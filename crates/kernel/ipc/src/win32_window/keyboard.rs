@@ -27,9 +27,9 @@ pub(super) struct KeyTransition { key: u8, pressed: bool }
 pub(super) struct QueuedMessage { pub id: u64, pub message: WinMessage, pub key: Option<KeyTransition>, pub bits: u32,
     /// Tick count at which the message was queued, which its retrieval reports.
     pub time: u32,
-    /// Packed desktop cursor position at which the message was queued, which
-    /// its retrieval reports.
-    pub pos: u32,
+    /// Screen point of the message: the input event's point for hardware
+    /// input, the desktop cursor when queued for every other message.
+    pub pos: (i32, i32),
     /// A character the display produced for a key: retrievable only once no
     /// earlier hardware message is still queued, as a character translated
     /// from its retrieved key-down would be.

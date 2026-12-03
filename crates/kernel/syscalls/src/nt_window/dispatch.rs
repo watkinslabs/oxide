@@ -94,7 +94,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     let Some(filter) = message_filter(state, hwnd, first, last) else { return Some(STATUS_INVALID_HANDLE); };
                     state.note_queue_access(cur.tid as u64, timekeeper::monotonic_ns());
                     if let Some(found) = state.peek_posted_with_flags(cur.tid as u64, filter, remove & !ipc::win32_window::queue_status::PM_REMOVE) {
-                        if copy_message(message, found).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+                        if copy_message(message, found, state.message_stamp(cur.tid as u64)).is_err() { return Some(STATUS_INVALID_PARAMETER); }
                         if remove & ipc::win32_window::queue_status::PM_REMOVE != 0 { let _ = state.peek_posted_with_flags(cur.tid as u64, filter, remove); }
                         (Some(STATUS_SUCCESS), None, None)
                     } else { (Some(STATUS_NO_MORE_ENTRIES), None, None) }
@@ -110,11 +110,11 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                             // which is indistinguishable from one that received
                             // it and ignored it.
                             hardware::note_get(found);
-                            if copy_message(message, found).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+                            if copy_message(message, found, state.message_stamp(cur.tid as u64)).is_err() { return Some(STATUS_INVALID_PARAMETER); }
                             (Some(STATUS_SUCCESS), None, None)
                         }
                         ipc::win32_window::QueueResult::Quit(code) => {
-                            if copy_message(message, ipc::win32_window::WinMessage { hwnd: None, message: ipc::win32_window::WM_QUIT, wparam: code as u64, lparam: 0 }).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+                            if copy_message(message, ipc::win32_window::WinMessage { hwnd: None, message: ipc::win32_window::WM_QUIT, wparam: code as u64, lparam: 0 }, state.message_stamp(cur.tid as u64)).is_err() { return Some(STATUS_INVALID_PARAMETER); }
                             (Some(0), None, None)
                         }
                         ipc::win32_window::QueueResult::Empty => {

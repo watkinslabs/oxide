@@ -132,7 +132,7 @@ mod nt_window{
     fn valid_window(hwnd:u64)->Option<WindowId>{u32::try_from(hwnd).ok().and_then(WindowId::from_raw)}
     fn message_filter(state:&WindowManager,hwnd:u64,first:u32,last:u32)->Option<MessageFilter>{
         let hwnd=u32::try_from(hwnd).ok().and_then(WindowId::from_raw);state.validate_message_filter(hwnd).ok()?;Some(MessageFilter{hwnd,first,last})}
-    fn copy_message(_:syscall::UserPtr<NtWindowMessage>,message:ipc::win32_window::WinMessage)->Result<(),syscall::Errno>{if crate::retrieval_status_fixture::copy(message){Ok(())}else{crate::hardware_view_fixture::copy(message)}}
+    fn copy_message(_:syscall::UserPtr<NtWindowMessage>,message:ipc::win32_window::WinMessage,stamp:ipc::win32_window::MessageStamp)->Result<(),syscall::Errno>{*crate::retrieval_status_fixture::STAMP.lock().unwrap()=Some(stamp);if crate::retrieval_status_fixture::copy(message){Ok(())}else{crate::hardware_view_fixture::copy(message)}}
     fn copy_rect(_:syscall::UserPtr<nt::NtWindowRect>,_:ipc::win32_window::WindowRect)->u64{panic!("unexpected rect")}
     fn read_rect(_:syscall::UserPtr<nt::NtWindowRect>)->Option<ipc::win32_window::WindowRect>{panic!("unexpected rect input")}
     struct CreateStructArgs;impl CreateStructArgs{fn empty(_:u64)->Self{Self}}

@@ -4,60 +4,84 @@ use crate::win32_window::{WindowId, WindowManager, WindowRect};
 
 fn window() -> WindowId { WindowId::from_raw(4).unwrap() }
 
-#[test]
-fn a_query_answers_the_stored_record_untouched() {
-    let stored = MouseTracking { hwnd: Some(window()), flags: TME_LEAVE, hover_time: 400 };
-    assert_eq!(track_action(stored, window(), TME_QUERY, 0, true, 400), TrackAction::Query(stored));
-}
+const HT_CLIENT: i32 = crate::win32_window::HTCLIENT;
 
 #[test]
-fn a_leave_request_over_a_window_the_pointer_left_posts_the_leave_at_once() {
-    let stored = MouseTracking::default();
-    assert_eq!(track_action(stored, window(), TME_LEAVE, 0, false, 400),
-        TrackAction::PostLeave { hwnd: window(), nonclient: false });
-    assert_eq!(track_action(stored, window(), TME_LEAVE | TME_NONCLIENT, 0, false, 400),
-        TrackAction::PostLeave { hwnd: window(), nonclient: true });
+fn a_leave_request_with_the_pointer_outside_posts_the_leave_at_once_and_keeps_the_record() {
+    let stored = MouseTracking { hwnd: Some(other()), flags: TME_HOVER, hover_time: 9 };
+    let (kept, work) = request(stored, window(), TME_LEAVE, 0, 400, None, crate::win32_window::HTNOWHERE);
+    assert_eq!((kept, work.posts, work.kill, work.arm), (stored, vec![(window(), WM_MOUSELEAVE)], None, None));
+    let (_, work) = request(stored, window(), TME_LEAVE | TME_NONCLIENT, 0, 400, None, crate::win32_window::HTNOWHERE);
+    assert_eq!(work.posts, vec![(window(), WM_NCMOUSELEAVE)]);
 }
 
 #[test]
 fn a_hover_request_takes_the_system_dwell_for_a_default_or_zero_request() {
     let stored = MouseTracking::default();
-    let TrackAction::Track(record) = track_action(stored, window(), TME_HOVER, HOVER_DEFAULT, true, 400) else { panic!("must track") };
-    assert_eq!(record.hover_time, 400);
-    let TrackAction::Track(record) = track_action(stored, window(), TME_HOVER, 0, true, 400) else { panic!("must track") };
-    assert_eq!(record.hover_time, 400);
-    let TrackAction::Track(record) = track_action(stored, window(), TME_HOVER, 90, true, 400) else { panic!("must track") };
-    assert_eq!(record.hover_time, 90);
+    for (asked, dwell) in [(HOVER_DEFAULT, 400), (0, 400), (90, 90)] {
+        let (record, work) = request(stored, window(), TME_HOVER, asked, 400, Some(window()), HT_CLIENT);
+        assert_eq!((record.hover_time, work.arm), (dwell, Some((window(), dwell))));
+    }
+    let (record, _) = request(stored, window(), TME_LEAVE, 90, 400, Some(window()), HT_CLIENT);
+    assert_eq!(record.hover_time, 400, "a request without hover takes the system dwell");
 }
 
 #[test]
 fn cancelling_the_last_tracked_event_stops_tracking() {
     let stored = MouseTracking { hwnd: Some(window()), flags: TME_LEAVE | TME_HOVER, hover_time: 400 };
-    let TrackAction::Track(record) = track_action(stored, window(), TME_CANCEL | TME_HOVER, 0, true, 400) else { panic!("must keep tracking") };
-    assert_eq!(record.flags, TME_LEAVE);
-    assert_eq!(track_action(stored, window(), TME_CANCEL | TME_HOVER | TME_LEAVE, 0, true, 400),
-        TrackAction::Stop { hwnd: Some(window()) });
+    let (record, work) = request(stored, window(), TME_CANCEL | TME_HOVER, 0, 400, Some(window()), HT_CLIENT);
+    assert_eq!((record.flags, work), (TME_LEAVE, TrackRequest::default()));
+    let (record, work) = request(stored, window(), TME_CANCEL | TME_HOVER | TME_LEAVE, 0, 400, Some(window()), HT_CLIENT);
+    assert_eq!((record, work.kill), (MouseTracking::default(), Some(window())));
 }
 
 #[test]
 fn cancelling_a_window_that_is_not_tracked_leaves_the_record_alone() {
-    let stored = MouseTracking { hwnd: Some(WindowId::from_raw(9).unwrap()), flags: TME_LEAVE, hover_time: 1 };
-    assert_eq!(track_action(stored, window(), TME_CANCEL | TME_LEAVE, 0, true, 400), TrackAction::Query(stored));
+    let stored = MouseTracking { hwnd: Some(other()), flags: TME_LEAVE, hover_time: 1 };
+    assert_eq!(request(stored, window(), TME_CANCEL | TME_LEAVE, 0, 400, Some(window()), HT_CLIENT), (stored, TrackRequest::default()));
 }
 
 #[test]
-fn the_record_is_stored_per_thread_and_the_pointer_test_uses_the_window_rect() {
-    let mut manager = WindowManager::new();
-    let id = manager.create(1, None, 0).unwrap();
-    manager.set_rect(id, WindowRect { left: 0, top: 0, right: 10, bottom: 10 }).unwrap();
-    manager.set_cursor_pos(5, 5, WindowRect { left: 0, top: 0, right: 100, bottom: 100 }, 1);
-    assert!(manager.pointer_inside(id));
-    manager.set_cursor_pos(50, 50, WindowRect { left: 0, top: 0, right: 100, bottom: 100 }, 2);
-    assert!(!manager.pointer_inside(id));
-    let record = MouseTracking { hwnd: Some(id), flags: TME_LEAVE, hover_time: 5 };
-    manager.set_mouse_tracking(1, record);
-    assert_eq!(manager.mouse_tracking(1), record);
-    assert_eq!(manager.mouse_tracking(2), MouseTracking::default());
+fn a_new_request_first_posts_the_leave_the_previous_window_still_owes() {
+    let stored = MouseTracking { hwnd: Some(other()), flags: TME_LEAVE, hover_time: 400 };
+    let (record, work) = request(stored, window(), TME_LEAVE, 0, 400, Some(window()), HT_CLIENT);
+    assert_eq!(work.posts, vec![(other(), WM_MOUSELEAVE)]);
+    assert_eq!((work.kill, work.arm), (Some(other()), Some((window(), 400))));
+    assert_eq!(record, MouseTracking { hwnd: Some(window()), flags: TME_LEAVE, hover_time: 400 });
+    let nc = MouseTracking { flags: TME_LEAVE | TME_NONCLIENT, ..stored };
+    let (_, work) = request(nc, window(), TME_HOVER, 0, 400, Some(window()), HT_CLIENT);
+    assert_eq!(work.posts, vec![(other(), WM_NCMOUSELEAVE)]);
+    let hover_only = MouseTracking { flags: TME_HOVER, ..stored };
+    assert!(request(hover_only, window(), TME_LEAVE, 0, 400, Some(window()), HT_CLIENT).1.posts.is_empty(), "no leave was owed");
+}
+
+#[test]
+fn a_request_over_a_child_of_the_requested_window_tracks_nothing() {
+    let stored = MouseTracking { hwnd: Some(window()), flags: TME_HOVER, hover_time: 400 };
+    let (record, work) = request(stored, window(), TME_HOVER, 0, 400, Some(other()), HT_CLIENT);
+    assert_eq!((record, work.kill, work.arm), (MouseTracking::default(), Some(window()), None));
+}
+
+#[test]
+fn the_request_hit_tests_the_window_under_the_pointer_not_the_rectangle() {
+    let mut w = WindowManager::new();
+    let parent = w.create(7, None, 0).unwrap();
+    w.set_rect(parent, WindowRect { left: 0, top: 0, right: 100, bottom: 100 }).unwrap();
+    w.show(7, parent, true).unwrap();
+    let child = w.create(7, Some(parent), 0).unwrap();
+    w.set_style_bits(child, crate::win32_window::styles::WS_VISIBLE | crate::win32_window::styles::WS_CHILD, 0).unwrap();
+    w.set_rect(child, WindowRect { left: 10, top: 10, right: 50, bottom: 50 }).unwrap();
+    w.set_cursor_pos(20, 20, WindowRect { left: 0, top: 0, right: 200, bottom: 200 }, 1);
+    let work = w.track_mouse_request(7, parent, TME_LEAVE, 0, 400);
+    assert_eq!(work.arm, None, "the pointer sits over the child inside the parent's rectangle");
+    assert_eq!(w.mouse_tracking(7), MouseTracking::default());
+    let work = w.track_mouse_request(7, child, TME_LEAVE, 0, 400);
+    assert_eq!(work.arm, Some((child, 400)));
+    w.set_cursor_pos(80, 80, WindowRect { left: 0, top: 0, right: 200, bottom: 200 }, 2);
+    let work = w.track_mouse_request(7, parent, TME_LEAVE, 0, 400);
+    assert_eq!(work.posts, vec![(child, WM_MOUSELEAVE)], "the child's owed leave goes first");
+    assert_eq!(w.mouse_tracking(7).hwnd, Some(parent));
+    assert_eq!(w.mouse_tracking(1), MouseTracking::default(), "records are per thread");
 }
 
 fn other() -> WindowId { WindowId::from_raw(8).unwrap() }

@@ -134,7 +134,7 @@ pub mod thread_input;
 pub use thread_input::{AttachError, ThreadInputs};
 #[path = "win32_window/mouse_track.rs"]
 pub mod mouse_track;
-pub use mouse_track::{track_action, MouseTracking, MouseTracks, TrackAction, TrackTick, DEFAULT_HOVER_TIME, HOVER_DEFAULT, TME_CANCEL, TME_HOVER, TME_LEAVE, TME_NONCLIENT, TME_QUERY};
+pub use mouse_track::{MouseTracking, MouseTracks, TrackRequest, TrackTick, DEFAULT_HOVER_TIME, HOVER_DEFAULT, TME_CANCEL, TME_HOVER, TME_LEAVE, TME_NONCLIENT, TME_QUERY};
 #[path = "win32_window/rawinput.rs"]
 pub mod rawinput;
 #[path = "win32_window/msg_time.rs"]
@@ -145,7 +145,7 @@ pub mod window_fnid;
 pub use window_fnid::{fnid_proc_index, make_fnid, CLIENT_PROC_COUNT, FNID_VALID};
 #[path = "win32_window/msg_pos.rs"]
 pub mod msg_pos;
-pub use msg_pos::{pack_pos, pos_x, pos_y};
+pub use msg_pos::{pack_pos, pos_x, pos_y, MessageStamp};
 #[path = "win32_window/pointer.rs"]
 pub mod pointer;
 #[path = "win32_window/placement.rs"]
@@ -292,8 +292,8 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
     next_timer_id: u64,
     /// Tick count of the message this thread last read.
     message_time: u32,
-    /// Packed position of the message this thread last read.
-    message_pos: u32,
+    /// Screen point of the message this thread last read.
+    message_pos: (i32, i32),
     /// Extra information this thread set, which the next retrieval resets.
     message_extra: i64,
     /// Pointers this thread has seen, in the order they were first reported.

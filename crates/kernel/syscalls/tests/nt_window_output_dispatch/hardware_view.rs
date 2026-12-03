@@ -101,3 +101,17 @@ fn nonremoving_flags_preserve_selected_hardware_entry(){
         assert_eq!(nt_window::GUI.lock()[0].state.read_selected_for_thread(41,id,false),Some(raw));
     }
 }
+
+#[test]
+fn hardware_get_writes_the_event_point_after_later_motion(){
+    use ipc::win32_window::WindowRect;
+    let _serial=SERIAL.lock().unwrap();
+    let (_,_,view)=fixture();
+    let event=nt_window::GUI.lock()[0].state.cursor_pos();
+    nt_window::GUI.lock()[0].state.set_cursor_pos(900,700,WindowRect{left:0,top:0,right:1024,bottom:768},0);
+    *crate::retrieval_status_fixture::STAMP.lock().unwrap()=None;
+    assert_eq!(nt_window::production::dispatch(request(nt::NtService::GetMessage,true)),Some(0));
+    assert_eq!(*COPIED.lock().unwrap(),Some(view));
+    assert_eq!(crate::retrieval_status_fixture::STAMP.lock().unwrap().map(|stamp|stamp.pt),Some(event));
+    assert_ne!(event,(900,700));
+}

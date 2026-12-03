@@ -21,19 +21,10 @@ pub const DEFAULT_HOVER_TIME: u32 = 400;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MouseTracking { pub hwnd: Option<WindowId>, pub flags: u32, pub hover_time: u32 }
 
-/// What a tracking request asks the caller to do next.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TrackAction {
-    /// Answer the stored record without changing it.
-    Query(MouseTracking),
-    /// The pointer is outside the tracked window: post the leave message now
-    /// (non-client when the request asked for it) and keep the stored record.
-    PostLeave { hwnd: WindowId, nonclient: bool },
-    /// Track this window, arming the hover timer for `hover_time` ms.
-    Track(MouseTracking),
-    /// Stop tracking; kill any armed hover timer for `hwnd`.
-    Stop { hwnd: Option<WindowId> },
-}
+/// One tracking request's owner work, in order: the leave posts, the hover
+/// timer to kill, then the timer to arm with its dwell.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TrackRequest { pub posts: Vec<(WindowId, u32)>, pub kill: Option<WindowId>, pub arm: Option<(WindowId, u32)> }
 
 /// The window, hit-test code and screen point the thread's last pointer
 /// message was prepared for.
@@ -103,9 +94,8 @@ pub fn tick(mut record: MouseTracking, anchor: &mut (i32, i32), under: Option<Wi
     let Some(tracked) = record.hwnd else { return (record, out); };
     let nonclient = record.flags & TME_NONCLIENT != 0;
     if record.flags & TME_LEAVE != 0 {
-        let leave = if under != Some(tracked) { true } else if hittest == super::HTCLIENT { nonclient } else { !nonclient };
-        if leave {
-            out.posts.push((tracked, if nonclient { WM_NCMOUSELEAVE } else { WM_MOUSELEAVE }, 0, 0));
+        if let Some(message) = pending_leave(record, under, hittest) {
+            out.posts.push((tracked, message, 0, 0));
             record.flags &= !TME_LEAVE;
         }
     }
@@ -122,24 +112,45 @@ pub fn tick(mut record: MouseTracking, anchor: &mut (i32, i32), under: Option<Wi
     (record, out)
 }
 
-/// Decide one tracking request. `pointer_inside` reports whether the pointer
-/// currently sits over the requested window. # C: O(1)
-pub fn track_action(stored: MouseTracking, hwnd: WindowId, flags: u32, hover_time: u32,
-    pointer_inside: bool, system_hover: u32) -> TrackAction {
-    if flags & TME_QUERY != 0 { return TrackAction::Query(stored); }
+/// The leave a leave-tracking record owes with the pointer over `under` at
+/// `hittest`: another window, or the other side of the client edge than the
+/// request names. # C: O(1)
+fn pending_leave(record: MouseTracking, under: Option<WindowId>, hittest: i32) -> Option<u32> {
+    let nonclient = record.flags & TME_NONCLIENT != 0;
+    let leave = if under != record.hwnd { true } else if hittest == super::HTCLIENT { nonclient } else { !nonclient };
+    leave.then_some(if nonclient { WM_NCMOUSELEAVE } else { WM_MOUSELEAVE })
+}
+
+/// Decide one tracking request (not a query) for `hwnd` against the stored
+/// record, with `under`/`hittest` the window under the pointer within `hwnd`
+/// and its hit test. A cancel clears the named events of a matching record
+/// only. A leave request while the pointer is outside `hwnd` posts the leave
+/// at once and keeps the record. Any other request first posts the leave the
+/// previous record still owes, drops it and its timer, and tracks `hwnd`
+/// only when the pointer is over `hwnd` itself. # C: O(1)
+pub fn request(stored: MouseTracking, hwnd: WindowId, flags: u32, hover_time: u32, system_hover: u32,
+    under: Option<WindowId>, hittest: i32) -> (MouseTracking, TrackRequest) {
+    let mut out = TrackRequest::default();
     if flags & TME_CANCEL != 0 {
-        if stored.hwnd != Some(hwnd) { return TrackAction::Query(stored); }
-        let remaining = stored.flags & !(flags & !TME_CANCEL);
-        if remaining & (TME_HOVER | TME_LEAVE) == 0 { return TrackAction::Stop { hwnd: stored.hwnd }; }
-        return TrackAction::Track(MouseTracking { hwnd: stored.hwnd, flags: remaining, hover_time: stored.hover_time });
+        if stored.hwnd != Some(hwnd) { return (stored, out); }
+        let record = MouseTracking { flags: stored.flags & !(flags & !TME_CANCEL), ..stored };
+        if record.flags & (TME_HOVER | TME_LEAVE) != 0 { return (record, out); }
+        out.kill = stored.hwnd;
+        return (MouseTracking::default(), out);
     }
-    if flags & TME_LEAVE != 0 && !pointer_inside {
-        return TrackAction::PostLeave { hwnd, nonclient: flags & TME_NONCLIENT != 0 };
+    if flags & TME_LEAVE != 0 && under.is_none() {
+        out.posts.push((hwnd, if flags & TME_NONCLIENT != 0 { WM_NCMOUSELEAVE } else { WM_MOUSELEAVE }));
+        return (stored, out);
     }
-    if !pointer_inside { return TrackAction::Stop { hwnd: stored.hwnd }; }
+    if let (Some(previous), true) = (stored.hwnd, stored.flags & TME_LEAVE != 0) {
+        if let Some(message) = pending_leave(stored, under, hittest) { out.posts.push((previous, message)); }
+    }
+    out.kill = stored.hwnd;
+    if under != Some(hwnd) { return (MouseTracking::default(), out); }
     let requested = if flags & TME_HOVER != 0 { hover_time } else { HOVER_DEFAULT };
     let dwell = if requested == HOVER_DEFAULT || requested == 0 { system_hover } else { requested };
-    TrackAction::Track(MouseTracking { hwnd: Some(hwnd), flags, hover_time: dwell })
+    out.arm = Some((hwnd, dwell));
+    (MouseTracking { hwnd: Some(hwnd), flags, hover_time: dwell }, out)
 }
 
 impl WindowManager {
@@ -153,11 +164,16 @@ impl WindowManager {
         self.tracks.update(tid, |thread| thread.last = LastMouse { hwnd: Some(hwnd), hittest, pos });
     }
 
-    /// A new tracking request rests its hover from the pointer's point now.
-    /// # C: O(N_threads + N_windows)
-    pub fn anchor_mouse_tracking(&mut self, tid: u64, scope: WindowId) {
-        let (_, _, pos) = self.mouse_window(tid, scope);
-        self.tracks.update(tid, |thread| thread.anchor = pos);
+    /// One TrackMouseEvent request (not a query) of thread `tid` for `hwnd`,
+    /// decided against the window under the pointer within `hwnd` as the
+    /// hover timer decides it; an armed request rests its hover from that
+    /// point. # C: O(N_threads + N_windows)
+    pub fn track_mouse_request(&mut self, tid: u64, hwnd: WindowId, flags: u32, hover_time: u32, system_hover: u32) -> TrackRequest {
+        let (under, hittest, pos) = self.mouse_window(tid, hwnd);
+        let (record, out) = request(self.tracks.thread(tid).record, hwnd, flags, hover_time, system_hover, under, hittest);
+        let armed = out.arm.is_some();
+        self.tracks.update(tid, |thread| { thread.record = record; if armed { thread.anchor = pos; } });
+        out
     }
 
     /// The window under the cursor within `scope`, its hit test and the point:
@@ -186,14 +202,6 @@ impl WindowManager {
         let (record, out) = tick(thread.record, &mut anchor, under, hittest, pos, client, hover, keys);
         self.tracks.update(tid, |thread| { thread.record = record; thread.anchor = anchor; });
         out
-    }
-
-    /// Whether the screen cursor sits inside one window's rectangle.
-    /// # C: O(N_windows)
-    pub fn pointer_inside(&self, id: WindowId) -> bool {
-        let Some(rect) = self.rect(id) else { return false; };
-        let (x, y) = self.cursor;
-        x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
     }
 }
 

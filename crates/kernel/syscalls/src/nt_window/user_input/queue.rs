@@ -33,17 +33,12 @@ pub(crate) fn mouse_tracking_for_current() -> Option<MouseTracking> {
     with_state(|state| state.mouse_tracking(tid))
 }
 
-/// # C: O(N_nt_processes + N_threads)
-pub(crate) fn set_mouse_tracking_for_current(record: MouseTracking) {
-    let Some(tid) = current_tid() else { return; };
-    with_state_mut(|state| state.set_mouse_tracking(tid, record));
-}
-
-/// Rest a new tracking request's hover from the pointer's point now.
+/// One TrackMouseEvent request (not a query) of the calling thread.
 /// # C: O(N_nt_processes + N_threads + N_windows)
-pub(crate) fn anchor_mouse_tracking_for_current(window: WindowId) {
-    let Some(tid) = current_tid() else { return; };
-    with_state_mut(|state| state.anchor_mouse_tracking(tid, window));
+pub(crate) fn track_mouse_request_for_current(window: WindowId, flags: u32, hover: u32, system_hover: u32)
+    -> Option<ipc::win32_window::TrackRequest> {
+    let tid = current_tid()?;
+    with_state_mut(|state| state.track_mouse_request(tid, window, flags, hover, system_hover))
 }
 
 /// One hover-timer tick on `window` for the calling thread.
@@ -56,11 +51,6 @@ pub(crate) fn mouse_tracking_tick_for_current(window: WindowId, hover: (i32, i32
         let keys = ipc::win32_window::mouse_track::mouse_keys(&state.async_keyboard_state(), swapped);
         state.mouse_tracking_tick(tid, window, hover, keys)
     })
-}
-
-/// # C: O(N_nt_processes + N_windows)
-pub(crate) fn pointer_inside_for_current(id: WindowId) -> bool {
-    with_state(|state| state.pointer_inside(id)).unwrap_or(false)
 }
 
 /// Whether one window belongs to the calling thread. # C: O(N_nt_processes + N_windows)
@@ -110,6 +100,13 @@ pub(crate) fn window_id(hwnd: u64) -> Option<ipc::win32_window::WindowId> { supe
 pub(crate) fn message_pos_for_current() -> u32 {
     let Some(tid) = current_tid() else { return 0; };
     with_state(|state| state.message_pos(tid)).unwrap_or(0)
+}
+
+/// Time and screen point of the message the calling thread last read.
+/// # C: O(N_nt_processes + N_queues)
+pub(crate) fn message_stamp_for_current() -> ipc::win32_window::MessageStamp {
+    let Some(tid) = current_tid() else { return ipc::win32_window::MessageStamp::default(); };
+    with_state(|state| state.message_stamp(tid)).unwrap_or_default()
 }
 
 /// Replace the calling thread's message extra information and report what it
