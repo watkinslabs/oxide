@@ -95,6 +95,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
                      "inode_goal", "mb_stream_req", "mb_group_prealloc", "mb_max_to_scan",
                      "mb_min_to_scan", "mb_order2_req", "mb_max_linear_groups", "mb_stats",
+                     "mb_prefetch", "mb_prefetch_limit",
                      "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
@@ -253,6 +254,26 @@ fn allocator_stats_control_gates_live_counters() {
     let before = st.mount.mb_stats_snapshot();
     let _ = st.mount.alloc_block(0).unwrap();
     assert_eq!(st.mount.mb_stats_snapshot(), before);
+}
+
+#[test]
+fn bitmap_prefetch_controls_bound_the_live_allocator_batch() {
+    let (st, _) = registered_mount("vdsurf14");
+    let attrs = crate::sysfs::mount_attrs(&st);
+    let batch = attrs.iter().find(|a| a.name == "mb_prefetch").expect("published");
+    let limit = attrs.iter().find(|a| a.name == "mb_prefetch_limit").expect("published");
+    assert_eq!(read_u64(&(batch.show)().unwrap()), 1);
+    assert_eq!(read_u64(&(limit.show)().unwrap()), 1);
+    assert_eq!((batch.store.as_ref().unwrap())(b"0\n"), Ok(2));
+    assert_eq!(st.mount.prefetch_allocator_bitmaps(0).unwrap(), 0);
+    assert_eq!((batch.store.as_ref().unwrap())(b"4\n"), Ok(2));
+    assert_eq!((limit.store.as_ref().unwrap())(b"0\n"), Ok(2));
+    assert_eq!(st.mount.prefetch_allocator_bitmaps(0).unwrap(), 0);
+    assert_eq!((limit.store.as_ref().unwrap())(b"1\n"), Ok(2));
+    assert_eq!(st.mount.prefetch_allocator_bitmaps(0).unwrap(), 1);
+    assert_eq!((limit.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    assert_eq!(read_u64(&(batch.show)().unwrap()), 4);
+    assert_eq!(read_u64(&(limit.show)().unwrap()), 1);
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values
