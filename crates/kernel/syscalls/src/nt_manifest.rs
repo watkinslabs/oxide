@@ -173,6 +173,7 @@ pub(crate) mod nt_process_create;
 mod nt_process_memory;
 mod nt_process_memory_policy;
 mod nt_vulkan_policy;
+mod nt_client_surface;
 mod nt_system_time;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_timer;

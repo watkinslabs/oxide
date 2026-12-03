@@ -50,6 +50,8 @@ pub enum BridgeCommand {
     /// The window's extended-frame band.
     ExtendedFrame { hwnd: u32, band: wire::extended_frame::ExtendedFrame },
     Destroy { hwnd: u32 },
+    /// Place a client surface over the window's client area, or forget it.
+    ClientSurface { hwnd: u32, surface: wire::client_surface::ClientSurface },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -164,6 +166,7 @@ fn decode_command(opcode: Opcode, hwnd: u64, p: &[u8]) -> Result<BridgeCommand, 
     Ok(match opcode {
         Opcode::Create => BridgeCommand::Create { hwnd: id, title: Vec::new(), rect: window_rect_from_wire(&p[..16])?, parent: wire::u64_at(p, 16).map_err(|_| TransportError::Unsupported)?, style: wire::u32_at(p, 24).map_err(|_| TransportError::Unsupported)?, ex_style: wire::u32_at(p, 28).map_err(|_| TransportError::Unsupported)? },
         Opcode::Destroy => BridgeCommand::Destroy { hwnd: id },
+        Opcode::ClientSurface => BridgeCommand::ClientSurface { hwnd: id, surface: wire::client_surface::ClientSurface::decode(p).map_err(|_| TransportError::Unsupported)? },
         Opcode::Commit => BridgeCommand::Commit { hwnd: id },
         Opcode::Reparent => BridgeCommand::Reparent { hwnd:id, parent:u32::try_from(wire::u64_at(p,0).map_err(|_| TransportError::Unsupported)?).map_err(|_| TransportError::Unsupported)?, rect:window_rect_from_wire(&p[8..])? },
         Opcode::ExtendedFrame => BridgeCommand::ExtendedFrame { hwnd: id, band: wire::extended_frame::ExtendedFrame::decode(p).map_err(|_| TransportError::InvalidFrame)? },

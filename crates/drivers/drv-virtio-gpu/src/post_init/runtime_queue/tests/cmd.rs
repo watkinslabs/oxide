@@ -1,4 +1,13 @@
+use alloc::sync::Arc;
+
 use super::*;
+use super::layout::NODATA_RESP_LEN;
+use super::ring::{CommandRing, Pending, COMMAND_CAPACITY};
+
+/// The command at the FIFO head, if the head is a command.
+fn pop_cmd(ring: &mut CommandRing) -> Option<RuntimeCmd> {
+    match ring.pop()? { Pending::Cmd(cmd) => Some(cmd), Pending::Release(_) => None }
+}
 
 fn flush(id: u32) -> RuntimeCmd { RuntimeCmd::Flush { res_id: id, x: 0, y: 0, w: 1, h: 1 } }
 
@@ -40,18 +49,18 @@ fn submit_3d_header_names_the_payload_descriptor_length() {
 
 #[test]
 fn map_blob_waiter_gets_the_reply_or_the_abort() {
-    let reply = alloc::sync::Arc::new(super::super::vram::MapReply::new_for_test());
-    let cmd = RuntimeCmd::MapBlob { res_id: 4, offset: 0x1000, reply: super::super::vram::MapReplyRef(reply.clone()) };
+    let reply = alloc::sync::Arc::new(crate::post_init::vram::MapReply::new_for_test());
+    let cmd = RuntimeCmd::MapBlob { res_id: 4, offset: 0x1000, reply: crate::post_init::vram::MapReplyRef(reply.clone()) };
     assert_eq!(cmd.resp_len(), crate::MAP_INFO_RESP_LEN);
     let mut resp = [0u8; 32];
     resp[..4].copy_from_slice(&crate::VIRTIO_GPU_RESP_OK_MAP_INFO.to_le_bytes());
     resp[24..28].copy_from_slice(&drm::VIRTIO_GPU_MAP_CACHE_WC.to_le_bytes());
     cmd.retire(&resp);
     assert_eq!(reply.answer(), Some(Some(drm::VIRTIO_GPU_MAP_CACHE_WC)));
-    let aborted = alloc::sync::Arc::new(super::super::vram::MapReply::new_for_test());
+    let aborted = alloc::sync::Arc::new(crate::post_init::vram::MapReply::new_for_test());
     let mut ring = CommandRing::new();
-    ring.push(&[RuntimeCmd::MapBlob { res_id: 5, offset: 0, reply: super::super::vram::MapReplyRef(aborted.clone()) }]);
-    ring.clear();
+    ring.push(&[RuntimeCmd::MapBlob { res_id: 5, offset: 0, reply: crate::post_init::vram::MapReplyRef(aborted.clone()) }]);
+    ring.clear(drop);
     assert_eq!(aborted.answer(), Some(None));
 }
 
@@ -69,10 +78,10 @@ fn an_error_reply_retires_without_failing_the_queue() {
 fn command_ring_keeps_fifo_order_without_allocation_on_retirement() {
     let mut ring = CommandRing::new();
     ring.push(&[flush(1), flush(2), flush(3)]);
-    assert_eq!(ring.pop(), Some(flush(1)));
-    assert_eq!(ring.pop(), Some(flush(2)));
-    assert_eq!(ring.pop(), Some(flush(3)));
-    assert_eq!(ring.pop(), None);
+    assert_eq!(pop_cmd(&mut ring), Some(flush(1)));
+    assert_eq!(pop_cmd(&mut ring), Some(flush(2)));
+    assert_eq!(pop_cmd(&mut ring), Some(flush(3)));
+    assert_eq!(pop_cmd(&mut ring), None);
 }
 
 #[test]
@@ -80,8 +89,8 @@ fn command_ring_refuses_a_batch_before_any_partial_enqueue() {
     let mut ring = CommandRing::new();
     for id in 0..(COMMAND_CAPACITY - 1) as u32 { assert!(ring.push_if_space(&[flush(id)])); }
     assert!(!ring.push_if_space(&[flush(COMMAND_CAPACITY as u32), flush(COMMAND_CAPACITY as u32 + 1)]));
-    assert_eq!(ring.len, COMMAND_CAPACITY - 1);
-    assert_eq!(ring.pop(), Some(flush(0)));
+    assert_eq!(ring.len(), COMMAND_CAPACITY - 1);
+    assert_eq!(pop_cmd(&mut ring), Some(flush(0)));
 }
 
 #[test]
@@ -210,7 +219,7 @@ fn create_and_transfer_carry_their_fence_on_the_device_timeline() {
     // A transfer dropped unanswered completes its fence in error.
     let mut ring = CommandRing::new();
     ring.push(&cmds[1..]);
-    ring.clear();
+    ring.clear(drop);
     assert!(tf.0.fence.is_signaled() && tf.0.fence.status() < 0);
 }
 
@@ -236,7 +245,7 @@ fn full_ring_drained_concurrently_admits_after_the_wait() {
     }, || parks += 1);
     assert!(admitted, "a transient full ring refused the batch");
     assert_eq!(parks, 1);
-    assert_eq!(ring.borrow().len, COMMAND_CAPACITY);
+    assert_eq!(ring.borrow().len(), COMMAND_CAPACITY);
 }
 
 #[test]

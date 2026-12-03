@@ -86,10 +86,13 @@ fi
 INCLUDE="$HEADERS/usr/x86_64-w64-mingw32/sys-root/mingw/include"
 [ -d "$INCLUDE" ] || die "mingw headers did not unpack to $INCLUDE"
 
+# The kernel is the display: the X11 and Wayland user drivers bind to a window
+# system that does not exist here and are not built (docs/31gb§1).
 if [ ! -f "$BUILD/Makefile" ]; then
     mkdir -p "$BUILD"
     ( cd "$BUILD" && CFLAGS="$PROFILE_CFLAGS" CXXFLAGS="$PROFILE_CFLAGS" x86_64_CFLAGS="-isystem $INCLUDE $PROFILE_CFLAGS" x86_64_CXXFLAGS="-isystem $INCLUDE $PROFILE_CFLAGS" \
-        "$SRC/configure" --enable-win64 --with-mingw=clang --disable-tests --disable-win16 CC=gcc )
+        "$SRC/configure" --enable-win64 --with-mingw=clang --disable-tests --disable-win16 \
+            --disable-winex11.drv --disable-winewayland.drv CC=gcc )
 fi
 
 make -C "$BUILD" -j"$JOBS"
@@ -131,4 +134,11 @@ unixlibs=$(find "$OUT/x86_64-unix" -maxdepth 1 -type f -name '*.so' | wc -l)
 [ -f "$OUT/x86_64-windows/wineboot.exe" ] || die "wineboot.exe absent from the PE catalog"
 grep -q wine_oxide_attach_thread <(nm -D --defined-only "$OUT/x86_64-unix/ntdll.so") \
     || die "ntdll.so does not export the Oxide attach entry — the patch set did not reach the build"
+# The kernel is the window system: win32u.so is the Oxide Vulkan layer that
+# Unix libraries link (docs/31gb§1), never the stock window system.
+win32u_exports="$(nm -D --defined-only "$OUT/x86_64-unix/win32u.so")"
+grep -qw __wine_get_vulkan_driver <<<"$win32u_exports" \
+    || die "win32u.so exports no Vulkan driver entry"
+! grep -qw __wine_set_user_driver <<<"$win32u_exports" \
+    || die "win32u.so is the stock window system — the Oxide win32u patch did not reach the build"
 echo "build-wine-runtime: wine=$WINE_VERSION profile=$WINE_PROFILE modules=$modules unixlibs=$unixlibs out=$OUT"

@@ -60,13 +60,12 @@ fn release_cursor(card_id: u32, state: CursorState) {
     crate::dumb::unref_cursor_handle(card_id, state.obj);
 }
 
-/// Drop the current hardware cursor before card teardown. Called while the
-/// scanout backend is still registered, preserving resource and dumb-buffer
-/// ownership symmetry.
-pub(crate) fn clear_cursor_state(card_id: u32) {
-    if let Some(state) = take_cursor(card_id) {
-        release_cursor(card_id, state);
-    }
+/// Drop the current hardware cursor at card teardown. `driver` is the card
+/// just unregistered: it releases the cursor object like any last reference.
+pub(crate) fn clear_cursor_state(card_id: u32, driver: Option<&Arc<dyn DrmDriver>>) {
+    let Some(state) = take_cursor(card_id) else { return };
+    if let Some(ops) = scanout_ops(card_id) { let _ = (ops.destroy_resource)(ops.driver_key, state.res_id); }
+    crate::dumb::unref_cursor_handle_to(card_id, state.obj, driver);
 }
 
 /// True iff `[ptr, ptr+len)` is a usable user range. # C: O(1)

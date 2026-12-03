@@ -32,6 +32,8 @@ pub(super) struct Log {
     pub(super) contexts: Vec<(u32, Vec<u8>)>, pub(super) creates: Vec<VirtgpuResourceParams>,
     pub(super) transfers: Vec<VirtgpuTransfer>, pub(super) submits: Vec<(u32, usize, Vec<u32>)>,
     pub(super) attached: Vec<(u32, u32, bool)>, pub(super) destroyed: Vec<u32>, pub(super) fences: Vec<VirtgpuFence>,
+    /// Guest pages the driver owns until its device released them.
+    pub(super) held: Vec<crate::dumb::GuestPages>,
 }
 pub(super) static LOG: Spinlock<Option<Log>, TaskList> = Spinlock::new(None);
 pub(super) fn log<R>(f: impl FnOnce(&mut Log) -> R) -> R { f(LOG.lock().get_or_insert_with(Log::default)) }
@@ -78,7 +80,9 @@ impl crate::DrmDriver for VirglDrv {
             Some(100 + l.creates.len() as u32)
         })
     }
-    fn virtgpu_resource_destroy(&self, resource_id: u32) -> bool { log(|l| l.destroyed.push(resource_id)); true }
+    fn virtgpu_release(&self, resource_id: u32, pages: Option<crate::dumb::GuestPages>) {
+        log(|l| { if resource_id != 0 { l.destroyed.push(resource_id); } l.held.extend(pages); });
+    }
     fn virtgpu_transfer(&self, transfer: &VirtgpuTransfer, fence: Option<VirtgpuFence>) -> bool {
         log(|l| { l.transfers.push(*transfer); l.fences.extend(fence); });
         true
@@ -191,6 +195,13 @@ fn mesa_virgl_screen_context_and_first_frame() {
     assert!(log(|l| l.destroyed.is_empty()));
     let mut fb_id = fb.fb_id;
     assert_eq!(ioctl(&file, crate::DRM_IOCTL_MODE_RMFB, ptr(&mut fb_id)), 0);
+    // The last reference hands the pages to the driver with the resource:
+    // they stay allocated until the driver's device released them.
+    let tex_pa = log(|l| l.creates[1].pa);
+    assert!(log(|l| l.held.iter().any(|p| p.pa() == tex_pa)));
+    assert!(!crate::dumb::hosted_released(tex_pa), "pages returned before the device released them");
+    log(|l| l.held.retain(|p| p.pa() != tex_pa));
+    assert!(crate::dumb::hosted_released(tex_pa));
     log(|l| {
         assert_eq!(l.destroyed, [102]);
         assert_eq!(l.contexts.len(), 1);

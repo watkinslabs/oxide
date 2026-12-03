@@ -110,8 +110,11 @@ pub trait DrmDriver: Send + Sync {
     fn virtgpu_transfer(&self, _transfer: &crate::VirtgpuTransfer,
         _fence: Option<crate::VirtgpuFence>) -> bool { false }
 
-    /// Retire a host resource after its DRM buffer ownership ends.
-    fn virtgpu_resource_destroy(&self, _resource_id: u32) -> bool { false }
+    /// An object's last reference dropped: retire its host resource
+    /// (`resource_id` 0 = none) and own `pages` until the device can no longer
+    /// reach them. A driver whose device never names guest pages drops them
+    /// at once. # Sleeps: n # C: O(1)
+    fn virtgpu_release(&self, _resource_id: u32, pages: Option<crate::dumb::GuestPages>) { drop(pages); }
     /// Facts `verify_blob` decides on; `None` → not a virtio-gpu driver. # C: O(1)
     fn virtgpu_blob_caps(&self) -> Option<crate::VirtgpuBlobCaps> { None }
 
