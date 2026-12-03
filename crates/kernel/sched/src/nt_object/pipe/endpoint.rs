@@ -7,7 +7,8 @@
 use alloc::{sync::Arc, vec::Vec};
 
 use super::instance::{NtPipeInstance, NtPipeLocalInfo, NtPipePeek, NtPipeSide};
-use super::io::{Issued, PipeCancel, PipeOp};
+use super::io::{Issued, PipeOp};
+use super::super::IoCancel;
 use super::named::NtPipe;
 use super::uapi::{FILE_SYNCHRONOUS_IO, STATUS_ILLEGAL_FUNCTION, STATUS_NOT_SUPPORTED};
 
@@ -60,7 +61,7 @@ impl NtPipeEndpoint {
     }
 
     /// `NtCancelIoFile[Ex]` over operations issued through this end. # C: O(ops)
-    pub fn cancel(&self, cancel: PipeCancel) -> bool {
+    pub fn cancel(&self, cancel: IoCancel) -> bool {
         self.instance.cancel(self.side, self.generation, |op| cancel.matches(op.owner()))
     }
 

@@ -109,7 +109,9 @@ impl Mount {
                     }
                 }
                 if entry.is_unwritten() == write_zeroes {
-                    self.set_extent_state(ino, &[(first as u32, count)], !write_zeroes)?;
+                    let size = (!keep_size && write_zeroes).then_some(end.min(
+                        (first + u64::from(count)) * bs));
+                    self.set_extent_state(ino, &[(first as u32, count)], !write_zeroes, size)?;
                 }
                 Ok(())
             })();

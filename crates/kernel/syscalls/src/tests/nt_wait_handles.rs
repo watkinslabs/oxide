@@ -50,3 +50,12 @@ fn a_console_handle_is_waitable_through_its_sync_event() {
     assert!(!object_waitable(&NtObject::new_condrv(2, ConDrvObject::Connection, None)));
     assert!(!object_waitable(&NtObject::new(NtObjectType::Device, 3)), "a device without a sync is not a wait target");
 }
+
+/// A driver host waits on its device manager beside its stop event; a
+/// refused wait leaves the host's request pump spinning (KI-1439).
+#[test]
+fn a_device_manager_is_waitable_and_an_irp_handle_is_not() {
+    use sched::nt_object::driver::NtDeviceManager;
+    assert!(object_waitable(&NtDeviceManager::create_object()));
+    assert!(!object_waitable(&sched::nt_object::NtObject::new(NtObjectType::IoRequest, 1)));
+}

@@ -38,7 +38,7 @@ fstests,ext4,ext4/019,,applicability unassessed,not run,not run,,fuzzers,_exclud
 fstests,ext4,ext4/020,,applicability unassessed,not run,not run,,auto quick ioctl rw defrag,_exclude_fs _require_defrag _require_scratch _require_test_program,
 fstests,ext4,ext4/021,,paired original guest case,pass,pass,B3658 paired fstests,auto quick,_exclude_fs _require_dumpe2fs _require_metadata_journaling _require_scratch,B3658 batch2 pass/pass
 fstests,ext4,ext4/022,,applicability unassessed,not run,not run,,auto quick attr dangerous,_exclude_fs _exclude_scratch_mount_option _require_attrs _require_command _require_dumpe2fs _require_scratch,
-fstests,ext4,ext4/023,,applicability unassessed,not run,not run,,auto quick scrub,_exclude_fs _require_scratch,
+fstests,ext4,ext4/023,,paired,pass,pass,unchanged upstream script,auto quick scrub,_exclude_fs _require_scratch,C1614 pass/pass
 fstests,ext4,ext4/024,,applicability unassessed,not run,not run,,auto quick encrypt dangerous,_exclude_fs _require_command _require_scratch_encryption,
 fstests,ext4,ext4/025,,applicability unassessed,not run,not run,,auto quick fuzzers dangerous,_exclude_fs _require_command _require_scratch_ext4_feature _require_scratch_nocheck,
 fstests,ext4,ext4/026,,paired,pass,pass,unchanged upstream script,auto quick attr,_exclude_fs _require_attrs _require_scratch _require_scratch_ext4_feature,initial pass/fail; B3637 pass/fail; B3640 pass/pass
@@ -64,7 +64,7 @@ fstests,ext4,ext4/045,,applicability unassessed,not run,not run,,auto dir,_exclu
 fstests,ext4,ext4/046,,applicability unassessed,not run,not run,,auto prealloc quick,_exclude_fs _require_check_dmesg _require_scratch _require_scratch_size _require_xfs_io_command,
 fstests,ext4,ext4/047,,partial runtime prerequisite coverage; inline DAX-flag workload unrun,not run,not run,F1650 real x86 SMP2 dax=inode and dax=always,auto quick dax,_exclude_fs _require_dax_iflag _require_scratch_dax_mountopt _require_scratch_ext4_feature,F1650 does not claim fstests pass
 fstests,ext4,ext4/048,,applicability unassessed,not run,not run,,auto quick dir,_exclude_fs _require_command _require_od_endian_flag _require_scratch,
-fstests,ext4,ext4/049,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_scratch,
+fstests,ext4,ext4/049,,paired,pass,pass,unchanged upstream script,auto quick,_exclude_fs _require_scratch,C1614 pass/pass
 fstests,ext4,ext4/050,,applicability unassessed,not run,not run,,auto ioctl quick,_exclude_fs _require_command _require_metadata_journaling _require_scratch _require_test_program,
 fstests,ext4,ext4/051,,applicability unassessed,not run,not run,,auto rw quick,_exclude_fs _require_command _require_metadata_journaling _require_scratch _require_scratch_shutdown,
 fstests,ext4,ext4/052,,applicability unassessed,not run,not run,,auto quick dir,_exclude_fs _require_loop _require_scratch_ext4_feature _require_test _require_test_program,
@@ -73,13 +73,13 @@ fstests,ext4,ext4/054,,applicability unassessed,not run,not run,,auto quick dang
 fstests,ext4,ext4/055,,applicability unassessed,not run,not run,,auto quota,_exclude_fs _exclude_scratch_mount_option _require_command _require_quota _require_scratch_nocheck _require_user,
 fstests,ext4,ext4/056,,applicability unassessed,not run,not run,,auto ioctl resize quick,_exclude_fs _require_scratch_size _require_test_program,
 fstests,ext4,ext4/057,,applicability unassessed,not run,not run,,auto ioctl,_exclude_fs _require_command _require_scratch _require_test_program,
-fstests,ext4,ext4/058,,applicability unassessed,not run,not run,,auto quick,_exclude_fs _require_scratch,
+fstests,ext4,ext4/058,,paired,pass,pass,unchanged upstream script,auto quick,_exclude_fs _require_scratch,C1614 initial failures; C1615 merged-main pass/pass and offline e2fsck clean
 fstests,ext4,ext4/059,,applicability unassessed,not run,not run,,auto resize quick,_exclude_fs _require_command _require_scratch_size_nocheck,
 fstests,ext4,ext4/060,,applicability unassessed,not run,not run,,auto resize quick,_exclude_fs _require_command _require_scratch_size_nocheck,
 fstests,ext4,ext4/061,,applicability unassessed,not run,not run,,auto rw stress atomicwrites,_require_aiodio _require_fio _require_fio_atomic_writes _require_scratch_write_atomic,
 fstests,ext4,ext4/062,,applicability unassessed,not run,not run,,auto rw stress atomicwrites,_require_aiodio _require_fio _require_fio_atomic_writes _require_scratch_write_atomic,
 fstests,ext4,ext4/063,,applicability unassessed,not run,not run,,auto atomicwrites,_require_atomic_write_test_commands _require_command _require_scratch_write_atomic_multi_fsblock,
-fstests,ext4,ext4/271,,applicability unassessed,not run,not run,,auto rw quick,_exclude_fs _exclude_scratch_mount_option _require_scratch,
+fstests,ext4,ext4/271,,paired,pass,pass,unchanged upstream script,auto rw quick,_exclude_fs _exclude_scratch_mount_option _require_scratch,C1614 pass/pass
 fstests,ext4,ext4/301,,applicability unassessed,not run,not run,,aio auto ioctl rw stress defrag,_exclude_fs _require_defrag _require_fio _require_odirect _require_scratch,
 fstests,ext4,ext4/302,,applicability unassessed,not run,not run,,aio auto ioctl rw stress defrag,_exclude_fs _require_defrag _require_fio _require_odirect _require_scratch,
 fstests,ext4,ext4/303,,applicability unassessed,not run,not run,,aio auto ioctl rw stress defrag,_exclude_fs _require_defrag _require_fio _require_odirect _require_scratch,
@@ -1525,8 +1525,8 @@ Oxide hosted,tests/ialloc_uninit_group_image.rs,concurrent::concurrent_allocatio
 Oxide hosted,tests/ialloc_uninit_group_image.rs,freeing_from_an_uninit_group_stays_consistent,,native,not applicable,pass,,,,
 Oxide hosted,tests/ialloc_uninit_group_image.rs,boot_image_create_and_remove_churn_stays_consistent,,native,not applicable,pass,,,,
 Oxide hosted,tests/indexed_casefold.rs,aliases_reach_the_same_leaf_after_directory_splits,,native,not applicable,pass,,,,
-Oxide hosted,tests/journal_create_eio_repro.rs,journald_rotation_churn_create_wrap,,native,not applicable,ignored,,,,
-Oxide hosted,tests/journal_create_eio_repro.rs,journald_user_journal_create_via_vfs,,native,not applicable,ignored,,,,
+Oxide hosted,tests/journal_create_eio_repro.rs,journald_rotation_churn_create_wrap,,native,not applicable,pass,C1616 bounded private mini-j image,,,
+Oxide hosted,tests/journal_create_eio_repro.rs,journald_user_journal_create_via_vfs,,native,not applicable,pass,C1616 bounded private mini-j image,,,
 Oxide hosted,tests/journal_image.rs,before_commit_does_not_publish_an_uncommitted_body,,native,not applicable,pass,,,,
 Oxide hosted,tests/journal_image.rs,after_commit_before_publish_is_not_replayed,,native,not applicable,pass,,,,
 Oxide hosted,tests/journal_image.rs,before_descriptor_does_not_publish_a_transaction_body,,native,not applicable,pass,,,,

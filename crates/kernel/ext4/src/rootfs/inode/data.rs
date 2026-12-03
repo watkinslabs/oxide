@@ -166,8 +166,18 @@ impl Ext4FileData {
             || self.swap_mutations.load(Ordering::Acquire) == 0) };
         Ok(())
     }
-    /// Re-read on-disk size and i_blocks into the VFS inode. # C: O(1)
+    /// Refresh durable usage without replacing a newer buffered EOF. # C: O(1)
     pub(crate) fn refresh_inode_usage(&self, inode: &Inode) {
+        if let Ok(i) = self.st.mount.read_inode(self.ino) {
+            publish_size_max(inode, i.size);
+            inode.set_blocks(i.i_blocks as u64);
+        }
+    }
+
+    /// Publish durable usage after the operation intentionally selected an
+    /// exact EOF, including a shrink or a partially completed extension.
+    /// # C: O(1)
+    pub(crate) fn refresh_inode_usage_exact(&self, inode: &Inode) {
         if let Ok(i) = self.st.mount.read_inode(self.ino) {
             publish_size(inode, i.size);
             inode.set_blocks(i.i_blocks as u64);

@@ -1,0 +1,17 @@
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -1751,6 +1751,14 @@ WORD WINAPI TileWindows( HWND parent, UINT flags, const RECT *rect, UINT count,
+             ++tile_count;
+     }
+ 
++    /* Oxide: no arrangeable window means nothing to tile; the grid below
++     * divides by its root, which is zero here. */
++    if (!tile_count)
++    {
++        HeapFree( GetProcessHeap(), 0, children );
++        return 0;
++    }
++
+     /* Determine root = ⌊√tile_count⌋. This is how many columns (if horizontal)
+      * or rows (if vertical) we have. */
+     for (root = 0; root * root <= tile_count; ++root)

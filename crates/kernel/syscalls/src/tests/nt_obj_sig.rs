@@ -128,3 +128,11 @@ fn notify_change_key_reads_a_true_boolean_from_a_word_whose_low_byte_is_zero_as_
     assert!(!call.subtree);
     assert!(notify_change_key([0, 0, 0, 0, 1, 4, 1, 0, 0, 1]).subtree);
 }
+
+#[test]
+fn only_the_full_pseudo_handle_words_name_the_caller() {
+    assert_eq!(pseudo_handle(u64::MAX), Some(PseudoHandle::CurrentProcess));
+    assert_eq!(pseudo_handle(u64::MAX - 1), Some(PseudoHandle::CurrentThread));
+    assert_eq!(pseudo_handle(0xffff_fffe), None, "a 32-bit table value is a real handle");
+    assert_eq!(pseudo_handle(4), None);
+}

@@ -8,6 +8,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
+use super::super::IoOwner;
 
 static NEXT_OP: AtomicU64 = AtomicU64::new(1);
 
@@ -28,24 +29,19 @@ impl PipeResult {
 /// Completion run once, outside every pipe lock, with the final result.
 pub type PipeCompletion = Box<dyn FnOnce(PipeResult) + Send>;
 
-/// Identity used by cancellation: issuing process, issuing thread and the
-/// caller's IO_STATUS_BLOCK address.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct PipeOpOwner { pub pid: u32, pub tid: u32, pub io_status: u64 }
-
 /// One issued operation.
 pub struct PipeOp {
     id: u64,
-    owner: PipeOpOwner,
+    owner: IoOwner,
     completion: PipeCompletion,
 }
 
 impl PipeOp {
-    pub fn new(owner: PipeOpOwner, completion: PipeCompletion) -> Self {
+    pub fn new(owner: IoOwner, completion: PipeCompletion) -> Self {
         Self { id: NEXT_OP.fetch_add(1, Ordering::Relaxed), owner, completion }
     }
     pub fn id(&self) -> u64 { self.id }
-    pub fn owner(&self) -> PipeOpOwner { self.owner }
+    pub fn owner(&self) -> IoOwner { self.owner }
     pub(super) fn finish(self, result: PipeResult) { (self.completion)(result) }
 }
 
@@ -58,25 +54,6 @@ pub enum Issued {
     Failed(u32),
     /// Held by the pipe; its completion runs when it retires.
     Pending,
-}
-
-/// Which operations a cancel request retires.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum PipeCancel {
-    /// `NtCancelIoFile`: every operation the calling thread issued.
-    Thread { pid: u32, tid: u32 },
-    /// `NtCancelIoFileEx`: operations of the process, one status block or all.
-    Process { pid: u32, io_status: Option<u64> },
-}
-
-impl PipeCancel {
-    pub const fn matches(&self, owner: PipeOpOwner) -> bool {
-        match *self {
-            Self::Thread { pid, tid } => owner.pid == pid && owner.tid == tid,
-            Self::Process { pid, io_status: None } => owner.pid == pid,
-            Self::Process { pid, io_status: Some(io) } => owner.pid == pid && owner.io_status == io,
-        }
-    }
 }
 
 /// Operations retired under a pipe lock, run after the lock is released.

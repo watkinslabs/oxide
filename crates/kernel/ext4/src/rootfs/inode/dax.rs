@@ -124,7 +124,7 @@ pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> 
         if let Err(error) = d.st.mount.prepare_dax_blocks(d.ino, off, end - off) {
             let cause = crate::rootfs::fserror::report(&d.st, error);
             let cleanup = d.st.mount.finish_dax_extension(d.ino, end, old_size);
-            d.refresh_inode_usage(inode);
+            d.refresh_inode_usage_exact(inode);
             return match cleanup {
                 Ok(()) => Err(cause),
                 Err(error) => Err(crate::rootfs::fserror::report(&d.st, error)),
@@ -155,7 +155,7 @@ pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> 
     if extending {
         let completed_end = if done == 0 { old_size } else { old_size.max(off + done as u64) };
         let finalized = d.st.mount.finish_dax_extension(d.ino, end, completed_end);
-        d.refresh_inode_usage(inode);
+        d.refresh_inode_usage_exact(inode);
         if let Err(error) = finalized {
             return Err(crate::rootfs::fserror::report(&d.st, error));
         }

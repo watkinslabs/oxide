@@ -97,7 +97,7 @@ fn test_split_convert_param_init() {
     for unwritten in [false, true] {
         for (i, range) in POSITIONS.into_iter().enumerate() {
             let f = Image::new(&[(10,100,3,unwritten)], 23);
-            f.mount.run_journaled(crate::JournalCredits::ZERO, |m| m.set_extent_state(f.ino, &[range], !unwritten)).unwrap();
+            f.mount.run_journaled(crate::JournalCredits::ZERO, |m| m.set_extent_state(f.ino, &[range], !unwritten, None)).unwrap();
             f.expect(&expected_split(i, unwritten));
         }
     }
@@ -174,7 +174,7 @@ fn split_convert_zeroout_enospc_preserves_each_data_segment() {
     for unwritten in [false, true] {
         for (i, range) in POSITIONS.into_iter().enumerate() {
             let f = full_image(unwritten, 23);
-            f.mount.run_journaled(crate::JournalCredits::ZERO, |m| m.set_extent_state(f.ino, &[range], !unwritten)).unwrap();
+            f.mount.run_journaled(crate::JournalCredits::ZERO, |m| m.set_extent_state(f.ino, &[range], !unwritten, None)).unwrap();
             expect_zeroout(&f, unwritten, i);
         }
     }

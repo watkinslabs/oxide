@@ -15,7 +15,6 @@ const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
 const OBJECT_NAME_INFORMATION: u32 = 1;
 const OBJECT_TYPE_INFORMATION: u32 = 2;
 const OBJECT_NAME_HEADER_BYTES: usize = 16;
-const OBJECT_TYPE_HEADER_BYTES: usize = 104;
 
 /// Return the handle's granted access in the x64 object-basic layout.
 /// # C: O(1) plus usercopy
@@ -26,6 +25,16 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let return_length = call.args.a4;
     if return_length != 0 && uaccess::put_user_u32(return_length, 0).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     let table = cur.thread_group.nt_handles();
+    // The caller's own process and thread have a type without a table
+    // entry; a driver host maps its own thread from this query (`31gi§6`).
+    if let Some(pseudo) = crate::nt_obj_sig::pseudo_handle(call.args.a0) {
+        if crate::nt_obj_sig::ulong(call.args.a1) != OBJECT_TYPE_INFORMATION { return Some(STATUS_INVALID_HANDLE); }
+        let kind = match pseudo {
+            crate::nt_obj_sig::PseudoHandle::CurrentProcess => sched::nt_object::NtObjectType::Process,
+            crate::nt_obj_sig::PseudoHandle::CurrentThread => sched::nt_object::NtObjectType::Thread,
+        };
+        return query_type(kind, call.args.a2, crate::nt_obj_sig::ulong(call.args.a3) as usize, return_length);
+    }
     let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
     let Some(object) = table.get(handle, 0) else { return Some(STATUS_INVALID_HANDLE); };
     // The information class and the buffer length are `ULONG`s; the length
@@ -113,18 +122,13 @@ fn query_type(kind: sched::nt_object::NtObjectType, output: u64, length: usize, 
         sched::nt_object::NtObjectType::WindowStation => "WindowStation", sched::nt_object::NtObjectType::Desktop => "Desktop", sched::nt_object::NtObjectType::KeyedEvent => "KeyedEvent",
         // A device handle comes only from a file open of the device's name.
         sched::nt_object::NtObjectType::Device => "File",
+        // Driver-host managers and IRP handles have no named type (`31gi§2`).
+        sched::nt_object::NtObjectType::DeviceManager | sched::nt_object::NtObjectType::IoRequest => "",
     };
-    let units: alloc::vec::Vec<u16> = name.encode_utf16().collect();
-    let bytes = units.len().checked_mul(2)?.checked_add(2)?;
-    let required = OBJECT_TYPE_HEADER_BYTES.checked_add(bytes)?;
-    if return_length != 0 && uaccess::put_user_u32(return_length, required as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-    if length < required { return Some(STATUS_INFO_LENGTH_MISMATCH); }
+    let record = crate::nt_object_type_info::encode(name, output)?;
+    if return_length != 0 && uaccess::put_user_u32(return_length, record.len() as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+    if length < record.len() { return Some(STATUS_INFO_LENGTH_MISMATCH); }
     if output == 0 { return Some(STATUS_INVALID_PARAMETER); }
-    let mut buffer = alloc::vec![0u8; required];
-    buffer[8..10].copy_from_slice(&(bytes as u16 - 2).to_ne_bytes());
-    buffer[10..12].copy_from_slice(&(bytes as u16).to_ne_bytes());
-    buffer[16..24].copy_from_slice(&(output + OBJECT_TYPE_HEADER_BYTES as u64).to_ne_bytes());
-    for (index, unit) in units.iter().enumerate() { buffer[OBJECT_TYPE_HEADER_BYTES + index * 2..OBJECT_TYPE_HEADER_BYTES + index * 2 + 2].copy_from_slice(&unit.to_ne_bytes()); }
-    if uaccess::copy_to_user(output, &buffer).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+    if uaccess::copy_to_user(output, &record).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     Some(STATUS_SUCCESS)
 }
