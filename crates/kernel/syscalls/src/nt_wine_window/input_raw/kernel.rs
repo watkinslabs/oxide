@@ -1,14 +1,14 @@
 //! Kernel binding: read the client records, call the canonical input owner and
 //! write the answers back.
-use ipc::win32_window::{thread_state, HotkeyError, MouseTracking, TrackAction};
+use ipc::win32_window::{thread_state, HotkeyError, MouseTracking};
 use crate::nt_window::user_input as owner;
 use super::*;
 
 const FALSE: u64 = 0;
 const TRUE: u64 = 1;
 const REFUSED: u64 = u32::MAX as u64;
-const WM_MOUSELEAVE: u32 = 0x02a3;
-const WM_NCMOUSELEAVE: u32 = 0x02a2;
+/// GetLastError of a request naming no window.
+const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
 /// The timer identity the tracking hover uses, as the reference reserves one
 /// system timer for it.
 const SYSTEM_TIMER_TRACK_MOUSE: u64 = 0xfffa;
@@ -65,35 +65,28 @@ fn track_mouse_event(pointer: u64) -> u64 {
 }
 
 /// TrackMouseEvent's work once its record is read; `report` answers a query
-/// with the tracking in force. The one owner both the call and the window
-/// manager's own tracking request reach. # C: O(N_windows + N_queues)
+/// with the tracking in force. The one owner the call, the window manager's
+/// own tracking request and the cross-thread request the owning thread
+/// receives all reach; another thread's window is handed to that thread.
+/// # C: O(N_windows + N_queues)
 pub(crate) fn track_mouse_event_for(flags: u32, hwnd: u64, hover: u32, report: impl FnOnce(MouseTracking) -> u64) -> u64 {
-    let Some(stored) = owner::mouse_tracking_for_current() else { return FALSE; };
-    if flags & ipc::win32_window::TME_QUERY != 0 { return report(stored); }
-    let Some(window) = owner::window_id(hwnd) else { return FALSE; };
-    if owner::window_is_current_thread(window) != Some(true) { return FALSE; }
-    let system = crate::nt_window::settings::mouse_hover_time_for_current().unwrap_or(ipc::win32_window::DEFAULT_HOVER_TIME);
-    match ipc::win32_window::track_action(stored, window, flags, hover, owner::pointer_inside_for_current(window), system) {
-        TrackAction::Query(record) => report(record),
-        TrackAction::PostLeave { hwnd, nonclient } => {
-            let message = if nonclient { WM_NCMOUSELEAVE } else { WM_MOUSELEAVE };
-            owner::post_message_for_current(hwnd.raw() as u64, message, 0, 0) as u64
-        }
-        TrackAction::Stop { hwnd } => {
-            if let Some(id) = hwnd { owner::kill_system_timer_for_current(id.raw() as u64, SYSTEM_TIMER_TRACK_MOUSE); }
-            owner::set_mouse_tracking_for_current(MouseTracking::default());
-            TRUE
-        }
-        TrackAction::Track(record) => {
-            if let Some(id) = stored.hwnd { owner::kill_system_timer_for_current(id.raw() as u64, SYSTEM_TIMER_TRACK_MOUSE); }
-            owner::set_mouse_tracking_for_current(record);
-            owner::anchor_mouse_tracking_for_current(window);
-            if let Some(id) = record.hwnd {
-                owner::set_system_timer_for_current(id.raw() as u64, SYSTEM_TIMER_TRACK_MOUSE, record.hover_time);
-            }
-            TRUE
-        }
+    if flags & ipc::win32_window::TME_QUERY != 0 {
+        let Some(stored) = owner::mouse_tracking_for_current() else { return FALSE; };
+        return report(stored);
     }
+    let current = owner::window_id(hwnd).and_then(owner::window_is_current_thread);
+    let Some(current) = current else { crate::nt_window::report_last_error(ERROR_INVALID_WINDOW_HANDLE); return FALSE; };
+    if !current {
+        let message = crate::nt_window::internal_message::WM_WINE_TRACKMOUSEEVENT;
+        return u64::from(crate::nt_window::send::notify_any(hwnd, message, u64::from(flags), u64::from(hover)));
+    }
+    let Some(window) = owner::window_id(hwnd) else { return FALSE; };
+    let system = crate::nt_window::settings::mouse_hover_time_for_current().unwrap_or(ipc::win32_window::DEFAULT_HOVER_TIME);
+    let Some(work) = owner::track_mouse_request_for_current(window, flags, hover, system) else { return FALSE; };
+    for (target, message) in work.posts { let _ = owner::post_message_for_current(target.raw() as u64, message, 0, 0); }
+    if let Some(id) = work.kill { owner::kill_system_timer_for_current(id.raw() as u64, SYSTEM_TIMER_TRACK_MOUSE); }
+    if let Some((id, dwell)) = work.arm { owner::set_system_timer_for_current(id.raw() as u64, SYSTEM_TIMER_TRACK_MOUSE, dwell); }
+    TRUE
 }
 
 /// The hover timer's WM_SYSTIMER as DispatchMessage takes it: post the leave

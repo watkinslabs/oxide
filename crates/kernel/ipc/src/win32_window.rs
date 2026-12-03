@@ -134,7 +134,7 @@ pub mod thread_input;
 pub use thread_input::{AttachError, ThreadInputs};
 #[path = "win32_window/mouse_track.rs"]
 pub mod mouse_track;
-pub use mouse_track::{track_action, MouseTracking, MouseTracks, TrackAction, TrackTick, DEFAULT_HOVER_TIME, HOVER_DEFAULT, TME_CANCEL, TME_HOVER, TME_LEAVE, TME_NONCLIENT, TME_QUERY};
+pub use mouse_track::{MouseTracking, MouseTracks, TrackRequest, TrackTick, DEFAULT_HOVER_TIME, HOVER_DEFAULT, TME_CANCEL, TME_HOVER, TME_LEAVE, TME_NONCLIENT, TME_QUERY};
 #[path = "win32_window/rawinput.rs"]
 pub mod rawinput;
 #[path = "win32_window/msg_time.rs"]
