@@ -30,6 +30,7 @@ HWND and the display bridge places over the client area.
 | bind | kernel, tagged service 604 `(hwnd, xid, 1)` | admission order: handle → XID (nonzero, ≤32 bit) → state (0/1); XID bound to at most one window of the process; ≤8 per window; window must be the caller's |
 | place | kernel → compositor opcode 13 `Place{xid, client rect in window coords}` | sent on bind and after every committed position from either origin; ACKed; refused placement rolls the binding back and bind fails |
 | adopt | compositor | checked reparent into the HWND's XID, configure x/y/size + stack Above, map (unmap when client area empty); an XID the compositor presents itself is refused |
+| show | compositor | a placed surface's rect counts as the window's drawn pixels for the `31gd` complete-picture map rule; placing a surface that completes a requested-visible top level maps it |
 | surface | `win32u.so` | `vkCreateXlibSurfaceKHR` on the XID; presentation support = Xlib presentation support for the root visual |
 | release | `win32u.so` → kernel 604 `(hwnd, xid, 0)` → opcode 13 `Detach` | compositor unmaps and reparents to root; creator destroys the XID after |
 | window destroyed | compositor | bound XIDs parked unmapped at the root before the HWND's XID is destroyed, so the swapchain outlives the window as a detached surface; kernel forgets bindings with the window record |
