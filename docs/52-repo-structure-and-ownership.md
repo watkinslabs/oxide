@@ -561,6 +561,14 @@ must use grouped paths from day one.
     and initial attach signal routing through the canonical signal sender;
     syscall adapters validate credentials, target eligibility and options.
 
+28. `crates/kernel/dma-buf` owns cross-device synchronization: the fence
+    object (completion, error, timestamp, callbacks, waits), array and chain
+    containers, context numbering, merge/flatten, and the `sync_file` file
+    with its ioctls (`47§19`). `crates/drivers/drm` owns `drm_syncobj` (per-file
+    handle tables, timeline points, waits, eventfd registration) over that
+    fence; a GPU driver produces fences only through it. The eventfd file type
+    belongs to `fs`; boot installs its resolver into `drm::syncobj`.
+
 ## 6
 
 1. Prefer explicit names over compressed abbreviations.
