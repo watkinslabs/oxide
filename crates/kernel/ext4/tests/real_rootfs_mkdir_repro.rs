@@ -1,9 +1,6 @@
-//! DIAGNOSTIC (env-gated, #[ignore]'d, never in CI): open the REAL boot rootfs
-//! image and reproduce the boot's `mkdir /var/log/journal/<machine-id> err=5`
-//! (journald) with the TRUE MountError — the boot swallows it as EIO. Run with:
-//!   OXIDE_ROOTFS_IMG=../images/output/live-gnome-x86_64-root.img \
-//!     cargo test -p ext4 --test real_rootfs_mkdir_repro -- --ignored --nocapture
-//! Skips cleanly if the env var is unset or the file is absent.
+//! Bounded regressions for namespace failures first observed on a desktop root
+//! image. Every case owns a fresh copy of the checked-in journaled image and
+//! constructs only the namespace state its contract requires.
 
 extern crate alloc;
 mod common;
@@ -14,38 +11,73 @@ use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 use sync::TaskList;
 
 const SECTOR: u32 = 512;
+const IMAGE: &[u8] = include_bytes!("mini-j.img");
+const MACHINE_ID: &str = "fa52435e5fe94e5cbb8bff1a050ba889";
 
-fn open_real() -> Option<(Arc<dyn BlockDevice>, ext4::Mount)> {
-    let path = std::env::var("OXIDE_ROOTFS_IMG").ok()?;
-    let bytes = std::fs::read(&path).ok()?;
-    eprintln!("loaded {} ({} bytes)", path, bytes.len());
+fn private_disk() -> Arc<MemDisk<TaskList>> {
+    let bytes = IMAGE.to_vec();
     let cap = (bytes.len() as u64) / (SECTOR as u64);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
     let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: bytes, ..Default::default() };
     disk.submit_sync(&mut req).unwrap();
+    disk
+}
+
+fn open_raw() -> (Arc<dyn BlockDevice>, ext4::Mount) {
+    let disk = private_disk();
     let dev: Arc<dyn BlockDevice> = disk;
-    let m = ext4::Mount::open(dev.clone()).expect("open real rootfs ext4");
-    Some((dev, m))
+    let m = ext4::Mount::open(dev.clone()).expect("open bounded ext4 image");
+    (dev, m)
+}
+
+fn ensure_raw_dir(m: &ext4::Mount, path: &[u8], parent: u32, name: &[u8]) -> u32 {
+    match m.lookup_path(path) {
+        Ok(ino) => ino,
+        Err(ext4::MountError::NotFound) => m.create_dir(parent, name, 0o755, 0, 0)
+            .unwrap_or_else(|error| panic!("create {}: {error:?}", String::from_utf8_lossy(path))),
+        Err(error) => panic!("lookup {}: {error:?}", String::from_utf8_lossy(path)),
+    }
+}
+
+fn prepare_raw_journal(m: &ext4::Mount) -> u32 {
+    let root = m.lookup_path(b"/").expect("root inode");
+    let var = ensure_raw_dir(m, b"/var", root, b"var");
+    let log = ensure_raw_dir(m, b"/var/log", var, b"log");
+    ensure_raw_dir(m, b"/var/log/journal", log, b"journal")
+}
+
+fn open_vfs(dev_id: u64) -> (Arc<MemDisk<TaskList>>, Arc<ext4::rootfs::Ext4Mount>, Arc<vfs::SuperBlock>) {
+    common::boot_hosted_pmm();
+    let disk = private_disk();
+    let m = ext4::rootfs::Ext4Mount::open(disk.clone()).expect("open bounded VFS image");
+    m.state().mount.begin_batch();
+    let fs: Arc<dyn vfs::fs::FileSystem> = m.clone();
+    let root = fs.root();
+    let sb = common::realize_sb(fs, root, dev_id, String::from("ext4"));
+    (disk, m, sb)
+}
+
+fn ensure_vfs_dir(st: &Arc<ext4::rootfs::RootfsState>, path: &[u8]) {
+    match st.mkdir_at(path, 0o755) {
+        Ok(()) | Err(vfs::VfsError::Eexist) => {}
+        Err(error) => panic!("create {}: {error:?}", String::from_utf8_lossy(path)),
+    }
+}
+
+fn prepare_vfs_journal(st: &Arc<ext4::rootfs::RootfsState>) -> String {
+    for path in [b"/var".as_slice(), b"/var/log", b"/var/log/journal"] { ensure_vfs_dir(st, path); }
+    let path = alloc::format!("/var/log/journal/{MACHINE_ID}");
+    ensure_vfs_dir(st, path.as_bytes());
+    path
 }
 
 #[test]
-#[ignore]
 fn real_journald_var_log_journal_mkdir() {
-    let Some((_d, m)) = open_real() else { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; };
-    // Resolve /var/log/journal (must exist in the image; journald pre-req).
-    let vlj = match m.lookup_path(b"/var/log/journal") {
-        Ok(ino) => { eprintln!("/var/log/journal ino={ino}"); ino }
-        Err(e) => { eprintln!("/var/log/journal lookup: {e:?} — trying /var/log");
-            match m.lookup_path(b"/var/log") { Ok(i)=>{eprintln!("/var/log ino={i}");
-                m.create_dir(i, b"journal", 0o755, 0, 0).unwrap_or_else(|e| panic!("mkdir /var/log/journal: {e:?}"))
-            } Err(e2)=>panic!("/var/log missing too: {e2:?}") } }
-    };
-    // The exact boot mkdir — surface the REAL MountError (boot showed EIO).
-    let mid = "fa52435e5fe94e5cbb8bff1a050ba889";
-    match m.create_dir(vlj, mid.as_bytes(), 0o755, 0, 0) {
-        Ok(ino) => eprintln!("OK: created /var/log/journal/{mid} ino={ino}"),
-        Err(e) => panic!("REPRO: mkdir /var/log/journal/{mid} -> {e:?} (the boot's swallowed EIO)"),
-    }
+    let (_disk, m) = open_raw();
+    let journal = prepare_raw_journal(&m);
+    let leaf = m.create_dir(journal, MACHINE_ID.as_bytes(), 0o755, 0, 0)
+        .unwrap_or_else(|error| panic!("mkdir journal machine directory: {error:?}"));
+    assert_eq!(m.lookup_path(alloc::format!("/var/log/journal/{MACHINE_ID}").as_bytes()), Ok(leaf));
 }
 
 /// The boot's rootfs mount runs with cross-op BATCHING enabled (framecache
@@ -55,17 +87,13 @@ fn real_journald_var_log_journal_mkdir() {
 /// commit + remount and verify. If create fails or the remount can't see it,
 /// that's the batching bug behind the boot's `mkdir ... err=5`.
 #[test]
-#[ignore]
 fn real_journal_mkdir_under_batching() {
-    let Some((disk, m)) = open_real() else { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; };
-    let vlj = m.lookup_path(b"/var/log/journal")
-        .or_else(|_| m.lookup_path(b"/var/log").and_then(|i| m.create_dir(i, b"journal", 0o755, 0, 0)))
-        .expect("/var/log/journal");
+    let (disk, m) = open_raw();
+    let vlj = prepare_raw_journal(&m);
     m.begin_batch();
-    let mid = "fa52435e5fe94e5cbb8bff1a050ba889";
-    let leaf = match m.create_dir(vlj, mid.as_bytes(), 0o755, 0, 0) {
-        Ok(i) => { eprintln!("batched mkdir /var/log/journal/{mid} ino={i}"); i }
-        Err(e) => panic!("REPRO (batched): mkdir /var/log/journal/{mid} -> {e:?}"),
+    let leaf = match m.create_dir(vlj, MACHINE_ID.as_bytes(), 0o755, 0, 0) {
+        Ok(i) => i,
+        Err(e) => panic!("REPRO (batched): mkdir /var/log/journal/{MACHINE_ID} -> {e:?}"),
     };
     // journald then creates files INSIDE the machine-id dir in the same session.
     for i in 0..8 {
@@ -79,38 +107,24 @@ fn real_journal_mkdir_under_batching() {
     // Remount: everything must be on disk and consistent.
     drop(m);
     let m2 = ext4::Mount::open(disk).expect("remount");
-    let l2 = m2.lookup_path(alloc::format!("/var/log/journal/{mid}").as_bytes())
+    let l2 = m2.lookup_path(alloc::format!("/var/log/journal/{MACHINE_ID}").as_bytes())
         .unwrap_or_else(|e| panic!("REPRO: journal dir lost across remount: {e:?}"));
     assert_eq!(l2, leaf, "machine-id dir persisted");
     for i in 0..8 {
-        let n = alloc::format!("/var/log/journal/{mid}/system@{i:016x}.journal");
+        let n = alloc::format!("/var/log/journal/{MACHINE_ID}/system@{i:016x}.journal");
         m2.lookup_path(n.as_bytes()).unwrap_or_else(|e| panic!("REPRO: journal file #{i} lost: {e:?}"));
     }
-    eprintln!("OK: batched journal tree persisted across remount");
 }
 
-/// True for "the filesystem is legitimately out of room" — a clean stop for a
-/// stress phase, NOT a bug. Anything else (Dir/BlockIo/Inode/Gdt/checksum/...)
-/// is a genuine backend fault we want to CATCH.
-fn is_capacity(e: &ext4::MountError) -> bool {
-    matches!(e, ext4::MountError::NoSpace | ext4::MountError::DirFull)
-}
-
-/// HEAVY metadata churn on the REAL rootfs under BATCHING (the boot's mount mode)
-/// to drive the fs into the mutated runtime state where the boot's
-/// `mkdir /var/log/journal/<id> err=5` fires, then do that exact mkdir + verify
-/// integrity across a remount. Every op must succeed OR fail with a capacity
-/// error; any Dir/BlockIo/Inode/checksum fault panics with the true variant.
+/// Bounded metadata churn under batching, followed by the journal-directory
+/// create and a remount. The fixed operation count fits the miniature image;
+/// capacity errors are failures rather than accepted early exits.
 #[test]
-#[ignore]
 fn real_rootfs_metadata_stress_then_journal_mkdir() {
-    let Some((disk, m)) = open_real() else { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; };
+    let (disk, m) = open_raw();
+    let journal = prepare_raw_journal(&m);
     let root = m.lookup_path(b"/").unwrap_or(2);
-    let base = match m.create_dir(root, b"stress", 0o755, 0, 0) {
-        Ok(i) => i,
-        Err(ref e) if is_capacity(e) => { eprintln!("SKIP: no room for /stress"); return; }
-        Err(e) => panic!("mkdir /stress -> {e:?}"),
-    };
+    let base = m.create_dir(root, b"stress", 0o755, 0, 0).expect("mkdir /stress");
     // A created directory must be readable before any later operation uses it
     // as a parent. This isolates a bad newly-written inode checksum from the
     // later allocator, directory-link, and batching paths.
@@ -132,43 +146,29 @@ fn real_rootfs_metadata_stress_then_journal_mkdir() {
     let mut dirs: alloc::vec::Vec<u32> = alloc::vec![base];
     let mut made = 0usize;
     let mut ops = 0usize;
-    let mut stopped_capacity = false;
-    // Churn: create dirs, files inside them, symlinks, hardlinks; periodically
-    // delete a subtree of files to recycle inodes/blocks (bitmap churn). Bounded
-    // so a big image doesn't run forever.
-    'outer: for round in 0..40 {
+    for round in 0..5 {
         // Pick a parent (round-robins across the growing dir set).
         let parent = dirs[round % dirs.len().max(1)];
-        // 30 subdirs this round.
-        for d in 0..30 {
+        for d in 0..3 {
             let name = alloc::format!("d_{round:02}_{d:02}");
-            match m.create_dir(parent, name.as_bytes(), 0o755, 0, 0) {
-                Ok(i) => { dirs.push(i); made += 1; ops += 1; }
-                Err(ref e) if is_capacity(e) => { stopped_capacity = true; break 'outer; }
-                Err(e) => panic!("stress mkdir {name} (round {round}) -> {e:?}"),
-            }
+            let ino = m.create_dir(parent, name.as_bytes(), 0o755, 0, 0)
+                .unwrap_or_else(|error| panic!("stress mkdir {name}: {error:?}"));
+            dirs.push(ino); made += 1; ops += 1;
             let dino = *dirs.last().unwrap();
-            // 12 files in each fresh dir (fills the dir block -> growth path).
-            for f in 0..12 {
+            for f in 0..10 {
                 let fname = alloc::format!("f_{f:02}.dat");
-                match m.create_file(dino, fname.as_bytes(), 0o644, 0, 0) {
-                    Ok(_) => { ops += 1; }
-                    Err(ref e) if is_capacity(e) => { stopped_capacity = true; break 'outer; }
-                    Err(e) => panic!("stress create_file {fname} in d {dino} -> {e:?}"),
-                }
+                m.create_file(dino, fname.as_bytes(), 0o644, 0, 0)
+                    .unwrap_or_else(|error| panic!("stress create {fname}: {error:?}"));
+                ops += 1;
             }
-            // A fast + slow symlink.
-            let _ = m.create_symlink(dino, b"sl", b"../..", 0, 0);
+            m.create_symlink(dino, b"sl", b"../..", 0, 0).expect("fast symlink");
             let long = alloc::format!("/very/deep/{}/x", "seg/".repeat(16));
-            match m.create_symlink(dino, b"ln", long.as_bytes(), 0, 0) {
-                Ok(_) | Err(ext4::MountError::NoSpace) | Err(ext4::MountError::DirFull) => {}
-                Err(e) => panic!("stress create_symlink slow -> {e:?}"),
-            }
+            m.create_symlink(dino, b"ln", long.as_bytes(), 0, 0).expect("slow symlink");
         }
         // Every few rounds, delete some files to churn the bitmaps.
         if round % 5 == 4 {
             if let Some(&victim_dir) = dirs.get(dirs.len().saturating_sub(3)) {
-                for f in 0..12 {
+                for f in 0..10 {
                     let fname = alloc::format!("f_{f:02}.dat");
                     match m.unlink(victim_dir, fname.as_bytes()) {
                         // No VFS above this raw-`Mount` driver, so the test is
@@ -183,25 +183,19 @@ fn real_rootfs_metadata_stress_then_journal_mkdir() {
         // Periodic durability trigger (jbd2 commit), like fsync during boot.
         if round % 8 == 7 { m.commit_batch().unwrap_or_else(|e| panic!("commit_batch round {round} -> {e:?}")); }
     }
-    eprintln!("churn done: made {made} dirs, {ops} ops, stopped_capacity={stopped_capacity}");
+    assert_eq!((made, ops), (15, 165));
 
     // THE boot op, now against the churned fs: mkdir /var/log/journal/<id>.
-    let vlj = m.lookup_path(b"/var/log/journal")
-        .or_else(|_| m.lookup_path(b"/var/log").and_then(|i| m.create_dir(i, b"journal", 0o755, 0, 0)))
-        .unwrap_or_else(|e| panic!("/var/log/journal after churn: {e:?}"));
-    let mid = "fa52435e5fe94e5cbb8bff1a050ba889";
-    match m.create_dir(vlj, mid.as_bytes(), 0o755, 0, 0) {
-        Ok(i) => eprintln!("OK: journald mkdir succeeded post-churn ino={i}"),
-        Err(ref e) if is_capacity(e) => eprintln!("journald mkdir hit capacity ({e:?}) — expected on a full image"),
-        Err(e) => panic!("REPRO: mkdir /var/log/journal/{mid} post-churn -> {e:?} (the boot EIO)"),
-    }
+    m.create_dir(journal, MACHINE_ID.as_bytes(), 0o755, 0, 0)
+        .expect("journal machine directory after churn");
     m.commit_batch().expect("final commit_batch");
 
     // Integrity: remount and confirm the tree is walkable (no corruption).
     drop(m);
     let m2 = ext4::Mount::open(disk).expect("remount after stress");
     m2.lookup_path(b"/stress").unwrap_or_else(|e| panic!("REPRO: /stress lost/corrupt after remount: {e:?}"));
-    eprintln!("OK: remount clean after metadata stress");
+    m2.lookup_path(alloc::format!("/var/log/journal/{MACHINE_ID}").as_bytes())
+        .expect("journal machine directory persisted");
 }
 
 /// Drive the boot's ACTUAL VFS path — `RootfsState::mkdir_at`/`write_file`/
@@ -211,157 +205,121 @@ fn real_rootfs_metadata_stress_then_journal_mkdir() {
 /// and verify. This is the layer above raw Mount that the boot uses; a
 /// framecache/VFS-path bug that the low-level API can't see surfaces here.
 #[test]
-#[ignore]
 fn real_rootfs_vfs_path_journald_workload() {
-    common::boot_hosted_pmm();
-    let path = match std::env::var("OXIDE_ROOTFS_IMG") { Ok(p) => p, Err(_) => { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; } };
-    let bytes = match std::fs::read(&path) { Ok(b) => b, Err(_) => { eprintln!("SKIP: image unreadable"); return; } };
-    let cap = (bytes.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: bytes, ..Default::default() };
-    disk.submit_sync(&mut req).unwrap();
-    let m = ext4::rootfs::Ext4Mount::open(disk).expect("open real rootfs (VFS layer)");
-    let st = m.state();
+    let (disk, m, sb) = open_vfs(0xE471_0DB2);
+    {
+        let st = m.state();
+        let jdir = prepare_vfs_journal(st);
+        for sub in ["a", "b", "c"] { ensure_vfs_dir(st, alloc::format!("{jdir}/{sub}").as_bytes()); }
+        st.symlink_at(b"a", alloc::format!("{jdir}/cur").as_bytes()).expect("create journal symlink");
+        st.rename_at(alloc::format!("{jdir}/a").as_bytes(), alloc::format!("{jdir}/a2").as_bytes())
+            .expect("rename journal directory");
+        st.unlink_at(alloc::format!("{jdir}/cur").as_bytes()).expect("unlink journal symlink");
 
-    // journald: mkdir the persistent journal dir tree via the VFS path.
-    let mid = "fa52435e5fe94e5cbb8bff1a050ba889";
-    let jdir = alloc::format!("/var/log/journal/{mid}");
-    let _ = st.mkdir_at(b"/var/log", 0o755);          // may already exist
-    let _ = st.mkdir_at(b"/var/log/journal", 0o755);
-    match st.mkdir_at(jdir.as_bytes(), 0o755) {
-        Ok(()) => eprintln!("OK: VFS mkdir_at {jdir}"),
-        Err(e) => panic!("REPRO (VFS path): mkdir_at {jdir} -> {e:?} (the boot EIO)"),
+        let dir = st.lookup_inode_any(jdir.as_bytes()).expect("journal directory inode");
+        let inode = dir.create_child("system.journal", 0o640, &vfs::CreateCtx::root())
+            .expect("create journal file");
+        let payload = b"bounded journal payload";
+        assert_eq!(inode.write(0, payload), Ok(payload.len()));
+        inode.i_mapping().expect("journal mapping").writeback().expect("journal writeback");
+        assert_eq!(st.read_file(alloc::format!("{jdir}/system.journal").as_bytes()).as_deref(), Some(payload.as_slice()));
+        sb.sync_fs(true).expect("sync VFS workload");
     }
-    // tmpfiles/journald metadata churn through the VFS path (the boot's ops):
-    // nested mkdir, symlink, rename, unlink — each must not EIO.
-    for sub in ["a", "b", "c"] {
-        let d = alloc::format!("{jdir}/{sub}");
-        st.mkdir_at(d.as_bytes(), 0o755).unwrap_or_else(|e| panic!("REPRO (VFS): mkdir_at {d} -> {e:?}"));
-    }
-    st.symlink_at(b"a", alloc::format!("{jdir}/cur").as_bytes())
-        .unwrap_or_else(|e| panic!("REPRO (VFS): symlink_at -> {e:?}"));
-    match st.rename_at(alloc::format!("{jdir}/a").as_bytes(), alloc::format!("{jdir}/a2").as_bytes()) {
-        Ok(()) | Err(vfs::VfsError::Enoent) => {}
-        Err(e) => panic!("REPRO (VFS): rename_at -> {e:?}"),
-    }
-    match st.unlink_at(alloc::format!("{jdir}/cur").as_bytes()) {
-        Ok(()) | Err(vfs::VfsError::Enoent) => {}
-        Err(e) => panic!("REPRO (VFS): unlink_at -> {e:?}"),
-    }
-    // Overwrite an EXISTING small regular file via the framecache write path
-    // (write_file is a single-block overwrite helper; pick a file that exists).
-    let mut dirty_file = None;
-    for cand in [&b"/etc/hostname"[..], b"/etc/machine-id", b"/etc/os-release"] {
-        if let Some(orig) = st.read_file(cand) {
-            if orig.is_empty() { continue; }
-            // Overwrite the first byte (write_file is a single-block, non-growing
-            // overwrite helper), then confirm the framecache read sees it.
-            let mut data = orig.clone();
-            data[0] ^= 0xFF;
-            let inode = st.lookup_inode_any(cand).expect("existing regular inode");
-            match inode.write(0, &data) {
-                Ok(n) if n == data.len() => {
-                    let back = st.read_file(cand).expect("read-back after write");
-                    assert_eq!(back[0], data[0], "framecache write visible to read");
-                    dirty_file = Some(inode);
-                    eprintln!("OK: framecache write+read coherent on an existing file");
-                }
-                result => panic!("REPRO (VFS): inode write returned {result:?}"),
-            }
-            break;
-        }
-    }
-    if let Some(inode) = dirty_file {
-        inode.i_mapping().expect("regular mapping").writeback().expect("writeback");
-        st.mount.commit_batch().expect("commit writeback");
-    }
-    eprintln!("OK: VFS-path journald workload clean");
+    drop(sb);
+    drop(m);
+    let remount = ext4::Mount::open(disk).expect("remount VFS workload image");
+    remount.lookup_path(alloc::format!("/var/log/journal/{MACHINE_ID}/a2").as_bytes()).expect("renamed directory persisted");
+    remount.lookup_path(alloc::format!("/var/log/journal/{MACHINE_ID}/system.journal").as_bytes()).expect("journal file persisted");
 }
 
-/// The boot image contains real merged-usr systemd symlinks whose targets are
-/// present on disk. Keep the VFS walk separate from the raw ext4 lookup so a
-/// resolver failure cannot be mistaken for a missing image entry.
+/// Keep the VFS symlink walk separate from raw ext4 lookup. Relative and
+/// absolute systemd-style links resolve to one target inode.
 #[test]
-#[ignore]
 fn real_rootfs_systemd_symlink_walk() {
-    common::boot_hosted_pmm();
-    let path = match std::env::var("OXIDE_ROOTFS_IMG") { Ok(p) => p, Err(_) => { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; } };
-    let bytes = std::fs::read(&path).expect("image readable");
-    let cap = (bytes.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: bytes, ..Default::default() };
-    disk.submit_sync(&mut req).unwrap();
-    let m = ext4::rootfs::Ext4Mount::open(disk).expect("open rootfs");
+    let (_disk, m, _sb) = open_vfs(0xE471_0DB3);
+    let st = m.state();
+    for path in [b"/usr".as_slice(), b"/usr/lib", b"/usr/lib/systemd", b"/usr/lib/systemd/system",
+        b"/etc", b"/etc/systemd", b"/etc/systemd/system"] { ensure_vfs_dir(st, path); }
+    let system = st.lookup_inode_any(b"/usr/lib/systemd/system").expect("systemd directory");
+    let target = system.create_child("multi-user.target", 0o644, &vfs::CreateCtx::root()).expect("systemd target");
+    st.symlink_at(b"multi-user.target", b"/usr/lib/systemd/system/default.target").expect("relative systemd link");
+    st.symlink_at(b"/usr/lib/systemd/system/multi-user.target", b"/etc/systemd/system/default.target")
+        .expect("absolute systemd link");
     let root_inode = vfs::fs::FileSystem::root(&*m).expect("root inode");
     let root = vfs::Dentry::new_root(Arc::clone(&root_inode));
     for path in ["/etc/systemd/system/default.target", "/usr/lib/systemd/system/default.target"] {
-        match vfs::path_lookup(root.clone(), root.clone(), path, vfs::LookupFlags::default()) {
-            Ok((inode, _)) => eprintln!("OK: VFS symlink walk {path} -> {:?} ino={}", inode.file_type(), inode.ino()),
-            Err(e) => panic!("VFS symlink walk {path}: {e:?}"),
-        }
+        let (inode, _) = vfs::path_lookup(root.clone(), root.clone(), path, vfs::LookupFlags::default())
+            .unwrap_or_else(|error| panic!("VFS symlink walk {path}: {error:?}"));
+        assert_eq!(inode.ino(), target.ino());
     }
 }
 
 #[test]
-#[ignore]
 fn real_run_udev_mkdir() {
-    let Some((_d, m)) = open_real() else { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; };
-    // /run is normally tmpfs at boot, but reproduce a mkdir at the ext4 /run dir
-    // (the underlay udevd may land on). First show what /run resolves to.
-    match m.lookup_path(b"/run") {
-        Ok(ino) => {
-            eprintln!("/run ino={ino}");
-            match m.create_dir(ino, b"udev", 0o755, 0, 0) {
-                Ok(c) => eprintln!("OK: created /run/udev ino={c}"),
-                Err(e) => eprintln!("REPRO: mkdir /run/udev -> {e:?}"),
-            }
-        }
-        Err(e) => eprintln!("/run lookup: {e:?}"),
-    }
+    let (disk, m) = open_raw();
+    let root = m.lookup_path(b"/").expect("root inode");
+    let run = ensure_raw_dir(&m, b"/run", root, b"run");
+    let udev = m.create_dir(run, b"udev", 0o755, 0, 0).expect("mkdir /run/udev");
+    m.commit_batch().expect("checkpoint udev mkdir");
+    drop(m);
+    let remount = ext4::Mount::open(disk).expect("remount udev image");
+    assert_eq!(remount.lookup_path(b"/run/udev"), Ok(udev));
 }
 
 #[test]
-#[ignore]
 fn real_hwdb_tmpfile_publish() {
-    common::boot_hosted_pmm();
-    let path = match std::env::var("OXIDE_ROOTFS_IMG") { Ok(p) => p, Err(_) => { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; } };
-    let bytes = match std::fs::read(&path) { Ok(b) => b, Err(_) => { eprintln!("SKIP: image unreadable"); return; } };
-    let cap = (bytes.len() as u64) / (SECTOR as u64);
-    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
-    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: bytes, ..Default::default() };
-    disk.submit_sync(&mut req).unwrap();
-    let m = ext4::rootfs::Ext4Mount::open(disk).expect("open real rootfs");
-    m.state().mount.begin_batch();
-    let fs: Arc<dyn vfs::fs::FileSystem> = m.clone();
-    let root = fs.root();
-    let sb = common::realize_sb(fs, root, 0xE471_0DB0, String::from("ext4"));
-    let udev = m.state().lookup_inode_any(b"/etc/udev").expect("lookup /etc/udev");
-    let old = udev.lookup("hwdb.bin").expect("existing hwdb.bin");
-    let tmp = udev.tmpfile(0o640, &vfs::CreateCtx::root()).expect("create hwdb tmpfile");
-    tmp.set_state(vfs::I_LINKABLE, 0);
-    let mut newer = alloc::vec::Vec::new();
-    for _ in 0..8 {
-        newer.push(udev.tmpfile(0o600, &vfs::CreateCtx::root()).expect("create newer orphan"));
-    }
-    tmp.setattr(&vfs::IDENTITY, &vfs::Iattr {
-        valid: vfs::ATTR_MODE,
-        mode: 0o444,
-        ..Default::default()
-    }).expect("chmod anonymous hwdb");
-    let payload = alloc::vec![0x48; 13_635_836];
-    let dentry = vfs::Dentry::new(None, String::from("(hwdb)"), Arc::clone(&tmp));
-    let file = vfs::File::new(Arc::clone(&tmp), dentry, vfs::OpenFlags::O_WRONLY);
-    assert_eq!(file.write(&payload).expect("buffer hwdb payload"), payload.len());
-    tmp.i_mapping().expect("hwdb mapping").writeback().expect("write back hwdb payload");
-    sb.sync_fs(true).expect("sync hwdb payload");
+    let (disk, m, sb) = open_vfs(0xE471_0DB0);
+    let payload = alloc::vec![0x48; 64 * 1024];
+    {
+        let st = m.state();
+        ensure_vfs_dir(st, b"/etc");
+        ensure_vfs_dir(st, b"/etc/udev");
+        let udev = st.lookup_inode_any(b"/etc/udev").expect("lookup /etc/udev");
+        let old = udev.create_child("hwdb.bin", 0o444, &vfs::CreateCtx::root()).expect("create old hwdb");
+        let tmp = udev.tmpfile(0o640, &vfs::CreateCtx::root()).expect("create hwdb tmpfile");
+        tmp.set_state(vfs::I_LINKABLE, 0);
+        let mut newer = alloc::vec::Vec::new();
+        for _ in 0..8 { newer.push(udev.tmpfile(0o600, &vfs::CreateCtx::root()).expect("create newer orphan")); }
+        tmp.setattr(&vfs::IDENTITY, &vfs::Iattr {
+            valid: vfs::ATTR_MODE,
+            mode: 0o444,
+            ..Default::default()
+        }).expect("chmod anonymous hwdb");
+        let dentry = vfs::Dentry::new(None, String::from("(hwdb)"), Arc::clone(&tmp));
+        let file = vfs::File::new(Arc::clone(&tmp), dentry, vfs::OpenFlags::O_WRONLY);
+        assert_eq!(file.write(&payload).expect("buffer hwdb payload"), payload.len());
+        tmp.i_mapping().expect("hwdb mapping").writeback().expect("write back hwdb payload");
+        sb.sync_fs(true).expect("sync hwdb payload");
 
-    assert_eq!(tmp.nlink(), 0, "anonymous hwdb starts unlinked");
-    assert_eq!(udev.link_child(&tmp, "hwdb.bin", &vfs::CreateCtx::root()), Err(vfs::VfsError::Eexist));
-    udev.link_child(&tmp, ".#hwdb.tmp", &vfs::CreateCtx::root()).expect("link temporary hwdb name");
-    udev.rename_child(".#hwdb.tmp", &udev, "hwdb.bin", 0, &vfs::CreateCtx::root()).expect("replace hwdb.bin");
-    assert_eq!(old.nlink(), 0);
-    assert_eq!(udev.lookup("hwdb.bin").expect("published hwdb").ino(), tmp.ino());
-    drop(newer);
-    drop(file);
+        assert_eq!(tmp.nlink(), 0, "anonymous hwdb starts unlinked");
+        assert_eq!(udev.link_child(&tmp, "hwdb.bin", &vfs::CreateCtx::root()), Err(vfs::VfsError::Eexist));
+        udev.link_child(&tmp, ".#hwdb.tmp", &vfs::CreateCtx::root()).expect("link temporary hwdb name");
+        udev.rename_child(".#hwdb.tmp", &udev, "hwdb.bin", 0, &vfs::CreateCtx::root()).expect("replace hwdb.bin");
+        assert_eq!(old.nlink(), 0);
+        assert_eq!(udev.lookup("hwdb.bin").expect("published hwdb").ino(), tmp.ino());
+        drop(newer);
+        drop(file);
+        sb.sync_fs(true).expect("sync published hwdb");
+    }
+    m.state().mount.commit_batch().expect("checkpoint published hwdb");
     drop(sb);
+    drop(m);
+    let remount = ext4::rootfs::Ext4Mount::open(disk).expect("remount hwdb image");
+    let fs: Arc<dyn vfs::fs::FileSystem> = remount.clone();
+    let root = fs.root();
+    let _remount_sb = common::realize_sb(fs, root, 0xE471_0DB4, String::from("ext4"));
+    let st = remount.state();
+    st.mount.lookup_path(b"/etc").expect("/etc persisted");
+    st.mount.lookup_path(b"/etc/udev").expect("/etc/udev persisted");
+    let ino = st.mount.lookup_path(b"/etc/udev/hwdb.bin").expect("published hwdb entry persisted");
+    let node = st.mount.read_inode(ino).expect("published hwdb inode");
+    assert!(node.is_reg(), "published inode mode={:#o}", node.mode);
+    assert_eq!(node.links_count, 1, "published inode must leave the orphan lifecycle");
+    assert_eq!(node.size, payload.len() as u64);
+    let actual = st.read_full_file(ino).expect("read published hwdb from durable extents");
+    assert_eq!(actual.len(), payload.len());
+    assert!(actual.iter().all(|&byte| byte == 0x48));
+    let via_vfs = st.read_file(b"/etc/udev/hwdb.bin").expect("buffered remount read");
+    assert_eq!(via_vfs.len(), payload.len());
+    assert!(via_vfs.iter().all(|&byte| byte == 0x48));
 }

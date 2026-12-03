@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 712** — 700 `OPEN`, 12 `IN-PROGRESS`.
+**Live issue count: 713** — 701 `OPEN`, 12 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1156,3 +1156,4 @@ representation, including every subauthority.
 | KI-1436 | OPEN | MISSING | med | The service control manager starts boot-start driver MountMgr in a driver host although the kernel owns \Device\MountPointManager (31gi§7): mountmgr.sys IoCreateDevice collides (STATUS_OBJECT_NAME_COLLISION), DriverEntry fails, service MountMgr reports a start failure every boot. Windows reports a kernel-loaded driver service as running from its \Driver\<name> object. | Decision recorded in 31gi§7: kernel nt_mount_mgr is the single owner. Needs the kernel to publish \Driver\MountMgr (and a \Driver directory) and the shipped services.exe to answer driver-service status/start from the driver object (Wine patch), instead of loading a second copy. | unowned |
 | KI-1437 | OPEN | MISSING | med | The kernel object server does not implement get_tcp_connections / get_udp_endpoints, which nsiproxy.sys uses for the TCP and UDP endpoint tables (GetTcpTable/GetExtendedTcpTable/netstat-style queries) once the driver host serves nsiproxy IRPs. | Only server-protocol callers in the shipped kernel drivers besides the device-manager set (31gi§3). server_request_kind answers STATUS_NOT_IMPLEMENTED. | unowned |
 | KI-1438 | OPEN | DEFECT | med | PnP-installed driver services winebus and winebth still fail to start (SetupDiInstallDevice error 31) although their driver host no longer crashes (KI-1428 fixed); cause not yet measured. | gen-f1668b setup log 15:49:47-48: Failed to start service winebth/winebus error 31, then control error 1062; winedevice 354 stays running. Earlier the same error came from the host crash; now the driver load itself fails (candidates: unix lib init, PnP manager requests, missing server requests). | unowned |
+| KI-1447 | OPEN | DEFECT | high | Failed project-quota slow-symlink creation releases the parent directory inode charge | On origin/main 4c5529a36 and B3857, quota_namespace_image::project_inherit_slow_symlink_accounts_and_limits_project_space returns Edquot as expected but project 124 dqb_curinodes falls from 1 to 0; no final-component unlink path is involved. The failed-create cleanup over-releases an existing charge. | ext4 |
