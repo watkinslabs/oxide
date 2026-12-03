@@ -40,7 +40,13 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == syscall::nt::NtService::NtAdjustGroupsToken { return Some(adjust_groups(call)); }
     if call.service == syscall::nt::NtService::NtAdjustPrivilegesToken { return Some(adjust_privileges(call)); }
     if call.service == syscall::nt::NtService::NtAllocateLocallyUniqueId { return Some(allocate_luid(call)); }
-    let Ok(object_call) = syscall::nt::decode_object(call) else { return None; };
+    // Only the token services are claimed here; any other object call is
+    // left to its own owner, whatever the caller's personality.
+    let object_call = match syscall::nt::decode_object(call) {
+        Ok(object @ (NtObjectCall::DuplicateToken { .. } | NtObjectCall::OpenProcessToken { .. }
+            | NtObjectCall::OpenThreadToken { .. } | NtObjectCall::QueryToken { .. })) => object,
+        _ => return None,
+    };
     let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
     let table = cur.thread_group.nt_handles();
