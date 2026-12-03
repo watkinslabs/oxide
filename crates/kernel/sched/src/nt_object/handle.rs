@@ -193,18 +193,18 @@ impl NtHandleTable {
         NtObject::new_file_with_share_and_info(id, file, info, Some(share), delete_state)
     }
 
-    /// Allocate an anonymous section object. # C: O(size)
-    pub fn new_section(&self, size: usize) -> Option<Arc<NtObject>> {
-        self.new_section_with_flags(size, 0)
+    /// Allocate a pagefile-backed section object over `memory`. # C: O(1)
+    pub fn new_section(&self, size: usize, memory: super::SectionMemory) -> Option<Arc<NtObject>> {
+        self.new_section_with_flags(size, 0, memory)
     }
-    /// Allocate an anonymous section with protocol-visible flags. # C: O(size)
-    pub fn new_section_with_flags(&self, size: usize, flags: u32) -> Option<Arc<NtObject>> {
-        self.new_section_with_protection(size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC)
+    /// Allocate a pagefile-backed section with protocol-visible flags. # C: O(1)
+    pub fn new_section_with_flags(&self, size: usize, flags: u32, memory: super::SectionMemory) -> Option<Arc<NtObject>> {
+        self.new_section_with_protection(size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, memory)
     }
-    /// Allocate an anonymous section with maximum view protection. # C: O(size)
-    pub fn new_section_with_protection(&self, size: usize, flags: u32, protection: vmm::VmaProt) -> Option<Arc<NtObject>> {
+    /// Allocate a pagefile-backed section with maximum view protection. # C: O(1)
+    pub fn new_section_with_protection(&self, size: usize, flags: u32, protection: vmm::VmaProt, memory: super::SectionMemory) -> Option<Arc<NtObject>> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        Some(NtObject::new_section(id, NtSection::new_with_protection(size, flags, protection)?))
+        Some(NtObject::new_section(id, NtSection::new_with_protection(size, flags, protection, memory)?))
     }
 
     /// Wrap a VFS file in a section object. # C: O(1)

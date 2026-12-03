@@ -73,23 +73,13 @@ pub struct NtFileInfo { pub fd_type: u32, pub cacheable: u32, pub options: u32 }
 mod file_info;
 #[path = "object/dir_query.rs"]
 mod dir_query;
+#[path = "object/section.rs"]
+mod section;
+pub use section::{NtSection, SectionMemory};
 
 #[cfg(test)]
 #[path = "object/tests.rs"]
 mod tests;
-/// Immutable byte backing for an anonymous NT section. Writable views use the
-/// VMM's normal private fault path until shared section-page ownership exists.
-pub struct NtSection {
-    bytes: Arc<[u8]>,
-    size: usize,
-    protection: vmm::VmaProt,
-    file: Option<vfs::FileRef>,
-    flags: u32,
-    image: Option<Arc<pe::ImageSection>>,
-    // The claim is intentionally retained for the section lifetime; dropping
-    // it before the last mapping closes would violate the inode share owner.
-    _file_share: Option<Arc<NtFileShare>>,
-}
 /// Target text carried by one NT symbolic-link object. # C: O(1)
 pub struct NtSymbolicLink { target: String }
 impl NtSymbolicLink {
@@ -97,73 +87,6 @@ impl NtSymbolicLink {
     pub fn new(target: String) -> Arc<Self> { Arc::new(Self { target }) }
     /// Return the link target. # C: O(1)
     pub fn target(&self) -> &str { &self.target }
-}
-impl NtSection {
-    /// Construct a zero-filled section backing. # C: O(size)
-    pub fn new(size: usize) -> Option<Arc<Self>> {
-        Self::new_with_flags(size, 0)
-    }
-    /// Construct zero-filled section backing with protocol-visible flags. # C: O(size)
-    pub fn new_with_flags(size: usize, flags: u32) -> Option<Arc<Self>> {
-        Self::new_with_protection(size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC)
-    }
-    /// Construct zero-filled section backing with maximum view protection. # C: O(size)
-    pub fn new_with_protection(size: usize, flags: u32, protection: vmm::VmaProt) -> Option<Arc<Self>> {
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size).ok()?;
-        bytes.resize(size, 0);
-        Some(Arc::new(Self { bytes: bytes.into(), size, protection, file: None, flags, image: None, _file_share: None }))
-    }
-    /// Construct a file-backed section retaining the VFS open description. # C: O(1)
-    pub fn from_file(file: vfs::FileRef, size: usize) -> Arc<Self> {
-        Self::from_file_with_flags(file, size, 0)
-    }
-    /// Construct file-backed section backing with protocol-visible flags. # C: O(1)
-    pub fn from_file_with_flags(file: vfs::FileRef, size: usize, flags: u32) -> Arc<Self> {
-        Self::from_file_with_protection(file, size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC)
-    }
-    /// Construct file-backed section backing with maximum view protection. # C: O(1)
-    pub fn from_file_with_protection(file: vfs::FileRef, size: usize, flags: u32, protection: vmm::VmaProt) -> Arc<Self> {
-        Arc::new(Self { bytes: Arc::from(&[][..]), size, protection, file: Some(file), flags, image: None, _file_share: None })
-    }
-    /// Construct a file-backed section retaining its mapping share claim. # C: O(1)
-    pub fn from_file_with_share(file: vfs::FileRef, size: usize, flags: u32, file_share: Arc<NtFileShare>) -> Arc<Self> {
-        Self::from_file_with_share_and_protection(file, size, flags, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, file_share)
-    }
-    /// Construct file-backed section backing with sharing and maximum protection. # C: O(1)
-    pub fn from_file_with_share_and_protection(file: vfs::FileRef, size: usize, flags: u32, protection: vmm::VmaProt, file_share: Arc<NtFileShare>) -> Arc<Self> {
-        Arc::new(Self { bytes: Arc::from(&[][..]), size, protection, file: Some(file), flags, image: None, _file_share: Some(file_share) })
-    }
-    /// Construct an image-attributed section over one parsed image. The view
-    /// bytes are the image's own layout, so the extent is SizeOfImage and the
-    /// retained file description exists only for identity, never for backing.
-    /// # C: O(1)
-    pub fn from_image(image: Arc<pe::ImageSection>, file: vfs::FileRef, flags: u32, file_share: Option<Arc<NtFileShare>>) -> Arc<Self> {
-        let size = image.size();
-        let protection = image_protection(&image);
-        Arc::new(Self { bytes: Arc::clone(&image.bytes), size, protection, file: Some(file), flags, image: Some(image), _file_share: file_share })
-    }
-    /// Return the image record when this section carries the image attribute. # C: O(1)
-    pub fn image(&self) -> Option<Arc<pe::ImageSection>> { self.image.clone() }
-    /// Return the section's byte backing for a VMA. # C: O(1)
-    pub fn bytes(&self) -> Arc<[u8]> { self.bytes.clone() }
-    /// Return the section extent. # C: O(1)
-    pub fn size(&self) -> usize { self.size }
-    /// Return the maximum protection permitted for views. # C: O(1)
-    pub fn protection(&self) -> vmm::VmaProt { self.protection }
-    /// Return the retained file description, if this is file-backed. # C: O(1)
-    pub fn file(&self) -> Option<vfs::FileRef> { self.file.clone() }
-    /// Return protocol-visible mapping flags. # C: O(1)
-    pub fn flags(&self) -> u32 { self.flags }
-}
-/// Widest view protection an image section admits: every span's own
-/// protection, plus write so a view can be relocated in place.
-/// # C: O(N_spans)
-fn image_protection(image: &pe::ImageSection) -> vmm::VmaProt {
-    let widest = image.max_prot();
-    let mut prot = vmm::VmaProt::READ | vmm::VmaProt::WRITE;
-    if widest.exec { prot |= vmm::VmaProt::EXEC; }
-    prot
 }
 
 impl NtObject {

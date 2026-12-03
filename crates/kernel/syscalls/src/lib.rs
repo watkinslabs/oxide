@@ -48,6 +48,8 @@ pub mod nt_section_image;
 // name; ungated so the load-order decision is hosted-tested.
 pub mod nt_builtin_image;
 mod nt_image_section;
+// Pagefile-backed section pages: allocation, the DIB run, the view backing.
+mod nt_section_memory;
 pub(crate) mod nt_transition_measure;
 include!("nt_manifest.rs");
 mod nt_wine_unix;

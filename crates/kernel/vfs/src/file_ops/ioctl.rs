@@ -99,6 +99,16 @@ pub enum FileIoctlCmd {
     SetExt4Tune(Ext4TuneParams),
     /// `EXT4_IOC_SWAP_BOOT`; carries CAP_SYS_ADMIN after mount-write admission.
     SwapExt4Boot(bool),
+    /// Warm this inode's complete extent tree into the canonical metadata cache.
+    Ext4PrecacheExtents,
+    /// Drop discretionary cached extent metadata; carries owner-or-capable admission.
+    Ext4ClearEsCache,
+    /// Return the userspace-visible ext4 inode state flags.
+    Ext4GetState,
+    /// Force the filesystem shutdown; carries validated mode and CAP_SYS_ADMIN.
+    Ext4Shutdown { mode: u32, cap_sys_admin: bool },
+    /// Flush and optionally erase the journal; carries validated flags and capability.
+    Ext4Checkpoint { flags: u32, cap_sys_admin: bool },
     /// Pre-copyin admission for `FITRIM`; carries CAP_SYS_ADMIN.
     FitTrimPrepare(bool),
     /// `FITRIM`: filesystem trim request after ABI-layer usercopy.

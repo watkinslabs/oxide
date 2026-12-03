@@ -128,3 +128,48 @@ fn a_premultiplied_section_blends_per_pixel_and_only_an_argb_source_may_ask_to()
     gdi.select_bitmap(mem, fields).unwrap();
     assert_eq!(gdi.alpha_blend(dst, whole, mem, whole, per_pixel), Err(GdiError::InvalidDimensions));
 }
+
+/// A DIB over a caller section is a window of that section's own run: bytes
+/// the process writes through a view of the section are what a blit reads,
+/// GDI drawing lands where the view reads, the bits pointer is the view plus
+/// the offset, and the object reports the caller's handle and offset.
+#[test]
+fn a_dib_over_a_caller_section_shares_the_sections_own_pages_from_its_offset() {
+    use super::super::super::DIBSECTION_BYTES;
+    let mut gdi = GdiManager::new();
+    let run = SectionRun::alloc(3 * SECTION_PAGE_BYTES).unwrap();
+    let base = run.pages()[0] as *mut u8;
+    // Two rows of two 32-bit pixels, top-down, starting four words past the
+    // second page's first byte.
+    let offset = (SECTION_PAGE_BYTES + 16) as u32;
+    let section = gdi.create_dib_section_over(header(2, -2, 32, BI_RGB), DIB_RGB_COLORS, &[], [0; 3],
+        alloc::sync::Arc::clone(&run), 0x2c, offset).unwrap();
+    // The view spans only the page the window touches, and it is the run's.
+    let (pages, len) = gdi.unmapped_section(section).unwrap();
+    assert_eq!((&pages[..], len), (&run.pages()[1..2], SECTION_PAGE_BYTES as u64));
+    // SAFETY: base addresses the live run; offset + 16 bytes stays inside its second page.
+    unsafe { core::ptr::write_unaligned(base.add(offset as usize + 12) as *mut u32, 0x0012_3456); }
+    let mem = gdi.create_dc(1, 1).unwrap();
+    gdi.select_bitmap(mem, section).unwrap();
+    let dst = gdi.create_dc(2, 2).unwrap();
+    gdi.bit_blt(dst, 0, 0, 2, 2, mem, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
+    assert_eq!(gdi.pixels(dst).unwrap(), &[0, 0, 0, 0x0012_3456]);
+    gdi.fill_rect(mem, Rect { left: 0, top: 0, right: 1, bottom: 1 }, 0x00ab_cdef).unwrap();
+    // SAFETY: same live run; the window's first word.
+    assert_eq!(unsafe { core::ptr::read_unaligned(base.add(offset as usize) as *const u32) }, 0x00ab_cdef);
+    // SAFETY: same live run; the word before the window is not the DIB's.
+    assert_eq!(unsafe { core::ptr::read_unaligned(base.add(offset as usize - 4) as *const u32) }, 0);
+    let view = SectionView { va: 0x7000_0000, len };
+    assert_eq!(gdi.set_section_view(section, view), Ok(0x7000_0010));
+    assert_eq!(gdi.bitmap(section).unwrap().user_bits(), 0x7000_0010);
+    let record = gdi.query_object(section, DIBSECTION_BYTES as i32, true).unwrap();
+    let record = record.record();
+    assert_eq!(u64::from_le_bytes(record[24..32].try_into().unwrap()), 0x7000_0010);
+    assert_eq!(u64::from_le_bytes(record[88..96].try_into().unwrap()), 0x2c);
+    assert_eq!(u32::from_le_bytes(record[96..100].try_into().unwrap()), offset);
+    // A window that leaves the section is refused; one ending on its last byte is not.
+    let last = (3 * SECTION_PAGE_BYTES - 16) as u32;
+    assert_eq!(gdi.create_dib_section_over(header(2, -2, 32, BI_RGB), DIB_RGB_COLORS, &[], [0; 3],
+        alloc::sync::Arc::clone(&run), 0x2c, last + 4), Err(GdiError::InvalidDimensions));
+    assert!(gdi.create_dib_section_over(header(2, -2, 32, BI_RGB), DIB_RGB_COLORS, &[], [0; 3], run, 0x2c, last).is_ok());
+}

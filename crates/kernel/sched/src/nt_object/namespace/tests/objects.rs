@@ -167,11 +167,16 @@ fn permanent_named_object_survives_final_handle_until_made_temporary() {
     assert!(lookup_object(path, NtObjectType::Event).is_none());
 }
 
+fn section_memory(pages: usize) -> crate::nt_object::SectionMemory {
+    let list: alloc::vec::Vec<u64> = (0..pages as u64).map(|page| page * 4096).collect();
+    crate::nt_object::SectionMemory::new(alloc::sync::Arc::from(list), alloc::sync::Arc::new(()))
+}
+
 #[test]
 fn named_section_publication_reuses_identity_and_reports_as_section() {
     let path = "\\BaseNamedObjects\\f1453_section";
-    let first = NtObject::new_section(9001, NtSection::new(4096).unwrap());
-    let second = NtObject::new_section(9002, NtSection::new(8192).unwrap());
+    let first = NtObject::new_section(9001, NtSection::new(4096, section_memory(1)).unwrap());
+    let second = NtObject::new_section(9002, NtSection::new(8192, section_memory(2)).unwrap());
     let (published, first_state) = publish(path, first.clone());
     let (reopened, second_state) = publish(path, second);
     assert_eq!(first_state, NamedObjectState::Created);

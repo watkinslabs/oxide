@@ -41,6 +41,7 @@ pub(crate) fn vfs_errno(error: MountError) -> vfs::VfsError {
         MountError::NoSpace | MountError::DirFull => V::Enospc,
         MountError::Dir(crate::dir::DirError::Exists) => V::Eexist,
         MountError::ReadOnly | MountError::JournalAborted => V::Erofs,
+        MountError::ForcedShutdown => V::Eio,
         MountError::MultipleMount => V::Ebusy,
         MountError::MountInterrupted => V::Etimedout,
         MountError::MmpBadMagic => V::Euclean,

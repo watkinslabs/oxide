@@ -10,6 +10,10 @@ use super::sync_file::{fs_err, ext4_sync_file};
 /// owning mount's device + page cache. Shared (ZST). # C: O(1)
 pub(crate) struct Ext4RegFileOps;
 
+fn operational(data: &Ext4FileData) -> KResult<()> {
+    if data.st.mount.is_forced_shutdown() { Err(VfsError::Eio) } else { Ok(()) }
+}
+
 impl FileOps for Ext4RegFileOps {
     fn getfsmap(&self, file: &vfs::File, request: &FsmapRequest,
         emit: &mut dyn FnMut(FsmapRecord) -> KResult<bool>) -> KResult<FsmapSummary>
@@ -23,6 +27,7 @@ impl FileOps for Ext4RegFileOps {
 
     /// Require the data key and enforce the parent/child policy boundary. # C: xattr I/O + key setup
     fn on_open_file(&self, file: &vfs::File) -> KResult<()> {
+        operational(file.inode().private::<Ext4FileData>().ok_or(VfsError::Eio)?)?;
         crate::rootfs::inode::crypt::require_key(file.inode())?;
         if let Some(parent) = file.dentry().parent().and_then(|d| d.inode()) {
             if !crate::rootfs::inode::crypt::permitted(&parent, file.inode())? {
@@ -37,6 +42,7 @@ impl FileOps for Ext4RegFileOps {
     }
 
     fn mmap_page_mkwrite(&self, inode: &InodeRef, off: u64) -> KResult<()> {
+        operational(inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?)?;
         if inode.i_flags() & vfs::inode::S_IMMUTABLE != 0 { return Err(VfsError::Eperm); }
         vfs::inode_times::file_update_time(inode);
         if inode.i_flags() & vfs::inode::S_DAX != 0 {
@@ -72,6 +78,7 @@ impl FileOps for Ext4RegFileOps {
         -> Option<KResult<usize>>
     {
         let d = file.inode().private_arc::<Ext4FileData>()?;
+        if let Err(error) = operational(&d) { return Some(Err(error)); }
         // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
         let _admit = unsafe { d.dio_admission.read() };
         if !self.can_odirect(file.inode()) { return None; }
@@ -108,6 +115,7 @@ impl FileOps for Ext4RegFileOps {
         -> Option<KResult<usize>>
     {
         let d = file.inode().private_arc::<Ext4FileData>()?;
+        if let Err(error) = operational(&d) { return Some(Err(error)); }
         let buf = match limits::write_limit(&d, off, buf.len()) {
             Ok(len) => &buf[..len],
             Err(error) => return Some(Err(error)),
@@ -265,6 +273,24 @@ impl FileOps for Ext4RegFileOps {
                 crate::rootfs::inode::swap_boot::swap(file, idmap, cred, cap)?;
                 Ok(FileIoctlReply::Done)
             }
+            FileIoctlCmd::Ext4PrecacheExtents => {
+                crate::rootfs::inode::control_ioctl::precache(file.inode())?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4ClearEsCache => {
+                crate::rootfs::inode::control_ioctl::clear(file.inode(), idmap, cred)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4GetState => Ok(FileIoctlReply::U32(
+                crate::rootfs::inode::control_ioctl::state(file.inode())?)),
+            FileIoctlCmd::Ext4Shutdown { mode, cap_sys_admin } => {
+                crate::rootfs::inode::control_ioctl::shutdown(file.inode(), mode, cap_sys_admin)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4Checkpoint { flags, cap_sys_admin } => {
+                crate::rootfs::inode::control_ioctl::checkpoint(file.inode(), flags, cap_sys_admin)?;
+                Ok(FileIoctlReply::Done)
+            }
             FileIoctlCmd::FitTrimPrepare(cap) => {
                 crate::rootfs::inode::meta::ext4_fitrim_prepare(file.inode(), cap)?;
                 Ok(FileIoctlReply::Done)
@@ -278,8 +304,9 @@ impl FileOps for Ext4RegFileOps {
     }
 
     fn read(&self, inode: &Inode, off: u64, buf: &mut [u8]) -> KResult<usize> {
-        if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::read(inode, off, buf); }
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        operational(d)?;
+        if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::read(inode, off, buf); }
         // SAFETY: buffered reads may sleep here before taking any frame lock.
         let _invalidate = unsafe { d.frames.invalidate_lock.read() };
         d.frames.read_framed(off, buf)
@@ -287,6 +314,7 @@ impl FileOps for Ext4RegFileOps {
 
     fn write(&self, inode: &Inode, off: u64, buf: &[u8]) -> KResult<usize> {
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        operational(d)?;
         let buf = &buf[..limits::write_limit(d, off, buf.len())?];
         if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::write(inode, off, buf); }
         let _mutation = d.begin_swap_mutation(inode)?;

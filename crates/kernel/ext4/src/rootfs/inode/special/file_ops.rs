@@ -142,6 +142,24 @@ impl FileOps for Ext4StatFileOps {
                 crate::rootfs::inode::swap_boot::swap(file, idmap, cred, cap)?;
                 Ok(FileIoctlReply::Done)
             }
+            FileIoctlCmd::Ext4PrecacheExtents => {
+                crate::rootfs::inode::control_ioctl::precache(file.inode())?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4ClearEsCache => {
+                crate::rootfs::inode::control_ioctl::clear(file.inode(), idmap, cred)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4GetState => Ok(FileIoctlReply::U32(
+                crate::rootfs::inode::control_ioctl::state(file.inode())?)),
+            FileIoctlCmd::Ext4Shutdown { mode, cap_sys_admin } => {
+                crate::rootfs::inode::control_ioctl::shutdown(file.inode(), mode, cap_sys_admin)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4Checkpoint { flags, cap_sys_admin } => {
+                crate::rootfs::inode::control_ioctl::checkpoint(file.inode(), flags, cap_sys_admin)?;
+                Ok(FileIoctlReply::Done)
+            }
             FileIoctlCmd::FitTrimPrepare(cap) => {
                 crate::rootfs::inode::meta::ext4_fitrim_prepare(file.inode(), cap)?;
                 Ok(FileIoctlReply::Done)

@@ -34,7 +34,7 @@ mod caret;
 mod argb;
 #[path = "bitmap/readback_colors.rs"]
 mod readback_colors;
-pub use section::{SectionBits, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
+pub use section::{SectionBits, SectionRun, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
 pub use readback_colors::{ReadbackColors, readback_colors};
 pub use transfer::{DibImage, DibReadback, dib_band_bytes, dib_readback, transfer_band};
@@ -109,7 +109,7 @@ impl Bitmap {
     pub fn section(&self) -> Option<&SectionBits> { self.bits.section() }
     /// Address the creating process reads and writes the bits at; zero until
     /// mapped and for every device-dependent bitmap. # C: O(1)
-    pub fn user_bits(&self) -> u64 { self.section().and_then(SectionBits::view).map_or(0, |view| view.va) }
+    pub fn user_bits(&self) -> u64 { self.section().map_or(0, SectionBits::user_bits) }
     /// Whether stored 32-bit words carry an alpha byte above 8-8-8 channels. # C: O(1)
     pub fn stores_alpha(&self) -> bool { pixels::stores_alpha(self.bpp, self.masks()) }
     /// Whether this bitmap reads back as an A8R8G8B8 image: 32-bit 8-8-8 storage
@@ -279,16 +279,17 @@ impl GdiManager {
     pub fn unmapped_section(&self, handle: u32) -> Option<(alloc::sync::Arc<[u64]>, u64)> {
         let section = self.bitmap(handle).ok()?.section()?;
         if section.view().is_some() { return None; }
-        Some((section.pages(), section.map_len()))
+        Some((section.pages()?, section.map_len()))
     }
 
-    /// Record where the process mapped one section. A view already recorded
-    /// wins; the caller then drops its own mapping. # C: O(bitmaps)
+    /// Record where the process mapped one section and answer its first pixel
+    /// byte there. A view already recorded wins; the caller then drops its own
+    /// mapping. # C: O(bitmaps)
     pub fn set_section_view(&mut self, handle: u32, view: SectionView) -> Result<u64, GdiError> {
         let bitmap = self.bitmap_mut(handle)?;
         let section = bitmap.bits.section_mut().ok_or(GdiError::NoSuchObject)?;
         if !section.set_view(view) { return Err(GdiError::InvalidDimensions); }
-        Ok(view.va)
+        Ok(section.user_bits())
     }
 
     /// User mappings of freed sections, handed to the process to unmap outside

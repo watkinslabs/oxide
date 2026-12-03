@@ -26,7 +26,8 @@ pub(crate) fn build_file_inode(st: Arc<RootfsState>, ino: u32, mode: u16, size: 
     let data = Arc::new(Ext4FileData { st, ino,
         dio_admission: sched::rwsem::RwSem::new(()),
         raw_flags: core::sync::atomic::AtomicU32::new(_raw_flags), size_hint: AtomicU64::new(size),
-        timestamp_staged: core::sync::atomic::AtomicBool::new(false), frames,
+        timestamp_staged: core::sync::atomic::AtomicBool::new(false),
+        extent_precached: core::sync::atomic::AtomicBool::new(false), frames,
         swap_mutations: Arc::new(AtomicU64::new(0)), swap_wait: sched::live::WaitList::new(),
         dio_count: AtomicU64::new(0), dio_wait: sched::live::WaitList::new(),
         xattrs: crate::rootfs::inode::data::Ext4XattrState::new() });

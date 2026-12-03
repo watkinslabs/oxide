@@ -68,14 +68,20 @@ fn read_bits(address: u64, len: usize) -> Option<Vec<u8>> {
 
 pub(super) fn dispatch(operation: Operation) -> u64 {
     match operation {
-        Operation::CreateDibSection { section, info, usage, bits_out, .. } => {
+        Operation::CreateDibSection { section, offset, info, usage, bits_out, .. } => {
             // The out-pointer is cleared before anything else is checked.
             if bits_out != 0 && uaccess::put_user_u64(bits_out, 0).is_err() { return 0; }
-            // A caller-supplied section is a mapped view this owner does not
-            // hand out; the object always owns its own storage.
-            if section != 0 { return 0; }
             let Some(info) = read_info(info) else { return 0; };
-            let Ok(handle) = crate::nt_gdi::create_dib_section_for_current(info.header, usage, &info.table, info.masks) else { return 0; };
+            // A caller section supplies the bits: its own pages from the
+            // offset on, which every view of the section shares.
+            let created = if section != 0 {
+                let Some(cur) = sched::live::current() else { return 0; };
+                let Some(run) = crate::nt_section_memory::dib_run(cur.thread_group.nt_handles(), section) else { return 0; };
+                crate::nt_gdi::create_dib_section_over_for_current(info.header, usage, &info.table, info.masks, run, section, offset)
+            } else {
+                crate::nt_gdi::create_dib_section_for_current(info.header, usage, &info.table, info.masks)
+            };
+            let Ok(handle) = created else { return 0; };
             // The bits live in the caller's address space from creation on.
             let Ok(bits) = crate::nt_gdi::publish_section_view_current(handle) else {
                 let _ = crate::nt_gdi::delete_paint_dc_current(handle);

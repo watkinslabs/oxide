@@ -1,0 +1,54 @@
+//! Pagefile-backed section memory: the shared run a section owns, the run a
+//! DIB over the section draws into, and the backing each view maps. Every
+//! view of one such section maps the section's own pages, so views share one
+//! store; a file view and an image view keep their own backings. Ungated so
+//! the view decision is hosted-tested.
+use alloc::sync::Arc;
+use ipc::section_run::SectionRun;
+use sched::nt_object::{NtHandle, NtHandleTable, NtSection, SectionMemory};
+
+/// Zeroed shared pages covering `size` bytes. # C: O(pages)
+pub(crate) fn alloc(size: usize) -> Option<SectionMemory> {
+    let run = SectionRun::alloc(size)?;
+    Some(SectionMemory::new(run.pages(), run))
+}
+
+/// The run behind a pagefile-backed section; none for a file or image section. # C: O(1)
+pub(crate) fn run(section: &NtSection) -> Option<Arc<SectionRun>> {
+    section.memory()?.owner().downcast::<SectionRun>().ok()
+}
+
+/// What one view at byte `off` of `section` maps.
+pub(crate) enum ViewSource {
+    /// A file view reads through its file, privately.
+    File(vfs::FileRef),
+    /// The backing and sharing of every other view.
+    Mapped(vmm::VmaBacking, vmm::VmaFlags),
+}
+
+/// A pagefile-backed view maps the section's own pages shared, so every view
+/// and every DIB over the section is one store; an image view copies its
+/// laid-out bytes privately. # C: O(1)
+pub(crate) fn view_source(section: &NtSection, off: u64) -> ViewSource {
+    if let Some(memory) = section.memory() {
+        return ViewSource::Mapped(vmm::VmaBacking::KernelPages { pages: memory.pages(), off: off as usize }, vmm::VmaFlags::SHARED);
+    }
+    if let Some(file) = section.file() { return ViewSource::File(file); }
+    ViewSource::Mapped(vmm::VmaBacking::KernelBytes { data: section.bytes(), off: off as usize }, vmm::VmaFlags::PRIVATE)
+}
+
+/// The run a DIB over the caller's section `handle` draws into. The handle
+/// must admit the read-write view the reference maps for the bits, of a
+/// section whose views may be written; anything else creates no DIB.
+/// # C: O(handles)
+pub(crate) fn dib_run(table: &NtHandleTable, handle: u64) -> Option<Arc<SectionRun>> {
+    let handle = NtHandle::from_raw(u32::try_from(handle).ok()?);
+    let object = table.get(handle, crate::nt_section_image::SECTION_MAP_WRITE)?;
+    let section = object.section()?;
+    if !section.protection().contains(vmm::VmaProt::WRITE) { return None; }
+    run(&section)
+}
+
+#[cfg(test)]
+#[path = "tests/nt_section_memory.rs"]
+mod tests;
