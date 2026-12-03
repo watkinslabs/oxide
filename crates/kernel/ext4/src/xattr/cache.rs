@@ -1,18 +1,24 @@
 //! Candidate leases keep cached storage alive until share admission finishes.
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(all(not(target_os = "oxide-kernel"), test))]
+use core::sync::atomic::AtomicBool;
 
 pub(crate) struct CacheEntry {
     id: u64,
     users: AtomicU32,
     wait: sched::live::WaitList,
+    #[cfg(all(not(target_os = "oxide-kernel"), test))]
+    remover_waiting: AtomicBool,
 }
 
 pub(super) struct CacheLease(Arc<CacheEntry>);
 
 impl CacheEntry {
     pub(super) fn new(id: u64) -> Arc<Self> {
-        Arc::new(Self { id, users: AtomicU32::new(0), wait: sched::live::WaitList::new() })
+        Arc::new(Self { id, users: AtomicU32::new(0), wait: sched::live::WaitList::new(),
+            #[cfg(all(not(target_os = "oxide-kernel"), test))]
+            remover_waiting: AtomicBool::new(false) })
     }
 
     pub(super) fn id(&self) -> u64 { self.id }
@@ -27,14 +33,23 @@ impl CacheEntry {
 
     /// The index entry is already removed and no buffer/allocator lock is held.
     pub(super) fn wait_unused(&self) {
+        #[cfg(all(not(target_os = "oxide-kernel"), test))]
+        self.remover_waiting.store(true, Ordering::Release);
         // SAFETY: candidate release publishes its last user before waking;
         // the remover owns no buffer or allocator lock while admitting sleep.
         unsafe { sched::live::wait_event_uninterruptible(&self.wait, || self.unused()); }
+        #[cfg(all(not(target_os = "oxide-kernel"), test))]
+        self.remover_waiting.store(false, Ordering::Release);
     }
 }
 
 impl CacheLease {
     pub(super) fn id(&self) -> u64 { self.0.id }
+
+    #[cfg(all(not(target_os = "oxide-kernel"), test))]
+    pub(super) fn remover_waiting_for_tests(&self) -> bool {
+        self.0.remover_waiting.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for CacheLease {

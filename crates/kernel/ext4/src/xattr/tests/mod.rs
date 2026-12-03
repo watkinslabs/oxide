@@ -172,3 +172,44 @@ fn encryption_context_and_inode_flag_publish_together() {
     mount.load_xattrs(ino, &stored).unwrap();
     assert_eq!(stored.get(ENCRYPTION_CONTEXT_KEY), Some(alloc::vec![2u8; 40]));
 }
+
+#[test]
+fn cached_candidate_lease_precedes_last_owner_retirement() {
+    use alloc::sync::Arc;
+    use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
+    use sync::TaskList;
+
+    const IMAGE: &[u8] = include_bytes!("../../../tests/mini.img");
+    const SECTOR: u32 = 512;
+    let blocks = (IMAGE.len() / SECTOR as usize) as u64;
+    let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, blocks);
+    let mut write = BlockRequest { op: BlockOp::Write, start_block: 0,
+        len_blocks: blocks as u32, buffer: IMAGE.to_vec(), ..Default::default() };
+    disk.submit_sync(&mut write).unwrap();
+    let device: Arc<dyn BlockDevice> = disk;
+    let mount = Arc::new(Mount::open(device).unwrap());
+    let ino = mount.create_file(2, b"leased-xattr", 0o600, 0, 0).unwrap();
+    let entries = alloc::vec![("user.large".to_string(), alloc::vec![0x5a; 300])];
+    mount.store_xattrs(ino, &entries).unwrap();
+    let (raw, _) = mount.read_inode_bytes(ino).unwrap();
+    let block = Mount::file_acl_of(&raw);
+    let free = mount.state_free_blocks();
+    let image = external::encode_block(&entries, mount.sb.block_size as usize).unwrap();
+    let lease = mount.xattr_cache_find(&image).expect("cached physical candidate");
+    assert_eq!(lease.id(), block);
+
+    let remover_mount = mount.clone();
+    let remover = std::thread::spawn(move || remover_mount.store_xattrs(ino, &[]));
+    for _ in 0..100_000 {
+        if lease.remover_waiting_for_tests() { break; }
+        std::thread::yield_now();
+    }
+    assert!(lease.remover_waiting_for_tests(), "last-owner retirement must wait for the candidate lease");
+    assert_eq!(Mount::file_acl_of(&mount.read_inode_bytes(ino).unwrap().0), block);
+    assert_eq!(mount.state_free_blocks(), free);
+
+    drop(lease);
+    remover.join().unwrap().unwrap();
+    assert_eq!(Mount::file_acl_of(&mount.read_inode_bytes(ino).unwrap().0), 0);
+    assert_eq!(mount.state_free_blocks(), free + 1);
+}
