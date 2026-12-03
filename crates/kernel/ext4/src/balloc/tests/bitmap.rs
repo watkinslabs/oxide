@@ -340,3 +340,39 @@ fn allocation_and_free_keep_bitmap_derived_indexes_exact() {
         assert_group_summary_matches_bitmap(&mount, group);
     }
 }
+
+/// A bitmap writer publishes the bitmap and its descriptor checksum as two
+/// metadata writes under the group owner. Allocator prefetch observing the
+/// pair between those writes must wait for the owner, not report a checksum
+/// failure (the SMP allocation failure that surfaced as writeback EIO).
+#[test]
+fn allocator_prefetch_waits_for_group_owner_between_bitmap_and_descriptor() {
+    use block::{BlockDevice, BlockRequest, MemDisk};
+    let image = include_bytes!("../../../tests/mini.img");
+    let disk = MemDisk::<sync::TaskList>::new(512, image.len() as u64 / 512);
+    disk.submit_sync(&mut BlockRequest::new_write(0, image.len() as u32 / 512, image.to_vec())).unwrap();
+    let options = crate::mount_opts::Ext4Behaviour {
+        mb_optimize_scan: Some(true), prefetch_block_bitmaps: true, ..Default::default()
+    };
+    let mount = Mount::open_with_behaviour(disk, true, options, false).unwrap();
+    assert!(mount.sb.has_metadata_csum(), "the race is only observable through a bitmap checksum");
+    let descriptors = mount.read_gdt_bytes().unwrap();
+    let group = (0..mount.sb.group_count()).find(|&g| !gdt::block_uninit(&descriptors, g, &mount.sb)).unwrap();
+    let off = gdt::parse_descriptor(&descriptors, group, &mount.sb).unwrap().block_bitmap * u64::from(mount.sb.block_size);
+    let original = mount.read_meta_byte_range(off, mount.sb.block_size as usize).unwrap();
+    let bit = find_first_clear(&original, mount.sb.clusters_in_group(group)).unwrap() as usize;
+    let mut torn = original.clone();
+    torn[bit / 8] |= 1 << (bit % 8);
+    mount.set_mb_prefetch(1);
+    let lock = mount.group_lock(group);
+    // SAFETY: hosted test thread, no spinlock held; stands in for a bitmap writer.
+    let owner = unsafe { lock.lock() };
+    mount.run_journaled(crate::JournalCredits::new(1, 0), |m| m.metadata_write(off, &torn)).unwrap();
+    std::thread::scope(|scope| {
+        let prefetch = scope.spawn(|| mount.prefetch_allocator_bitmaps(group));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        mount.run_journaled(crate::JournalCredits::new(1, 0), |m| m.metadata_write(off, &original)).unwrap();
+        drop(owner);
+        assert_eq!(prefetch.join().unwrap(), Ok(1), "prefetch read a bitmap/descriptor pair mid-update");
+    });
+}
