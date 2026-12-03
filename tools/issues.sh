@@ -11,6 +11,8 @@
 #   tools/issues.sh --claim KI-NNNN BRANCH                 OPEN -> IN-PROGRESS
 #   tools/issues.sh --transfer-claim KI-NNNN EXPECTED_OLD_BRANCH NEW_BRANCH
 #                                   guarded IN-PROGRESS claim handoff; same owner is a no-op
+#   tools/issues.sh --release-claim KI-NNNN EXPECTED_BRANCH
+#                                   guarded IN-PROGRESS -> OPEN after audit/reroute
 #   tools/issues.sh --fix KI-NNNN SHA    flip FIXED + move to archive ledger
 #   tools/issues.sh --count / --status-count / --summary   totals
 #   tools/issues.sh --check         validate shape, ids, caps, count line
