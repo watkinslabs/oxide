@@ -313,6 +313,7 @@ dependencies = [
  "timer",
  "utf8",
  "vfs",
+ "vmm",
 ]
 
 [[package]]
@@ -1294,7 +1295,6 @@ name = "windows-vulkan"
 version = "0.1.0"
 dependencies = [
  "libc",
- "pe",
  "syscall",
 ]
 

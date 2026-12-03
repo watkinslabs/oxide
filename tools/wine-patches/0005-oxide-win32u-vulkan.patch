@@ -1,0 +1,476 @@
+diff --git a/dlls/win32u/Makefile.in b/dlls/win32u/Makefile.in
+index 454fb25..85471b4 100644
+--- a/dlls/win32u/Makefile.in
++++ b/dlls/win32u/Makefile.in
+@@ -3,56 +3,14 @@ MODULE    = win32u.dll
+ UNIXLIB   = win32u.so
+ IMPORTLIB = win32u
+ IMPORTS   = ntdll
+-UNIX_CFLAGS  = $(FREETYPE_CFLAGS) $(FONTCONFIG_CFLAGS)
+-UNIX_LIBS    = $(CORETEXT_LIBS) $(APPKIT_LIBS) $(PTHREAD_LIBS) -lm
++UNIX_CFLAGS  = $(X_CFLAGS)
++UNIX_LIBS    = $(X_LIBS) $(PTHREAD_LIBS) -lm
+ 
+ EXTRADLLFLAGS = -nodefaultlibs
+ 
++# Oxide: the kernel is the window system. The Unix half carries the Vulkan
++# layer and the kernel-backed window facts it needs, nothing else.
+ SOURCES = \
+-	bitblt.c \
+-	bitmap.c \
+-	brush.c \
+-	class.c \
+-	clipboard.c \
+-	clipping.c \
+-	cursoricon.c \
+-	d3dkmt.c \
+-	dc.c \
+-	dce.c \
+-	defwnd.c \
+-	dib.c \
+-	dibdrv/bitblt.c \
+-	dibdrv/dc.c \
+-	dibdrv/graphics.c \
+-	dibdrv/objects.c \
+-	dibdrv/primitives.c \
+-	driver.c \
+-	emfdrv.c \
+-	font.c \
+-	freetype.c \
+-	gdiobj.c \
+-	hook.c \
+-	imm.c \
+-	input.c \
+ 	main.c \
+-	mapping.c \
+-	menu.c \
+-	message.c \
+-	opengl.c \
+-	opentype.c \
+-	painting.c \
+-	palette.c \
+-	path.c \
+-	pen.c \
+-	printdrv.c \
+-	rawinput.c \
+-	region.c \
+-	scroll.c \
+-	spy.c \
+-	syscall.c \
+-	sysparams.c \
+-	systray.c \
+-	vertical.c \
+-	vulkan.c \
+-	window.c \
+-	winstation.c
++	oxide.c \
++	vulkan.c
+diff --git a/dlls/win32u/oxide.c b/dlls/win32u/oxide.c
+new file mode 100644
+index 0000000..d3b3585
+--- /dev/null
++++ b/dlls/win32u/oxide.c
+@@ -0,0 +1,403 @@
++/*
++ * Oxide window-system library: the Unix half Unix libraries link as win32u.
++ *
++ * The kernel is the window system. This library carries the Vulkan layer
++ * only, and asks the kernel for every window fact it needs through the same
++ * win32u services the PE side calls. A Vulkan surface presents into a native
++ * X11 window this library creates on its own display connection; the kernel
++ * binds it to the HWND and the display places it over the client area, so
++ * the kernel stays the one owner of the window's geometry.
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <pthread.h>
++#include <stdlib.h>
++#include <X11/Xlib.h>
++
++#undef Status  /* the Windows headers name their own */
++typedef int Status;
++#undef ControlMask
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "win32u_private.h"
++#include "ntuser_private.h"
++#include "win32syscalls.h"
++#define WINE_VULKAN_NO_X11_TYPES
++#include "wine/vulkan_driver.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(vulkan);
++
++/* Kernel entry: the NT service namespace with the win32u-ordinal service
++ * (rdi = ordinal, rsi = Windows-order argument array) or the client-surface
++ * binding service (rdi = hwnd, rsi = display window, rdx = 1 bind, 0 release). */
++#define OXIDE_NT_SERVICE_NAMESPACE   0x4e54000000000000ull
++#define OXIDE_SERVICE_WIN32K         536
++#define OXIDE_SERVICE_CLIENT_SURFACE 604
++#define OXIDE_WIN32K_ARGS            17
++
++#define SYSCALL_ENTRY(id, name, args) OXIDE_ORDINAL_##name = id,
++enum oxide_win32k_ordinal { ALL_SYSCALLS };
++#undef SYSCALL_ENTRY
++
++static ULONG_PTR win32k( ULONG ordinal, const ULONG_PTR *args, UINT count )
++{
++#ifdef __x86_64__
++    ULONG_PTR envelope[OXIDE_WIN32K_ARGS] = {0};
++    ULONG_PTR result;
++    UINT i;
++
++    for (i = 0; i < count && i < OXIDE_WIN32K_ARGS; i++) envelope[i] = args[i];
++    __asm__ volatile( "syscall"
++                      : "=a" (result)
++                      : "0" (OXIDE_NT_SERVICE_NAMESPACE | OXIDE_SERVICE_WIN32K), "D" ((ULONG_PTR)ordinal), "S" (envelope)
++                      : "rcx", "r11", "memory" );
++    return result;
++#else
++#error "the Oxide window-system library has an x86-64 kernel entry only"
++#endif
++}
++
++static NTSTATUS bind_client_surface( HWND hwnd, Window window, BOOL bind )
++{
++    ULONG_PTR status;
++    __asm__ volatile( "syscall"
++                      : "=a" (status)
++                      : "0" (OXIDE_NT_SERVICE_NAMESPACE | OXIDE_SERVICE_CLIENT_SURFACE), "D" ((ULONG_PTR)hwnd),
++                        "S" ((ULONG_PTR)window), "d" ((ULONG_PTR)(bind ? 1 : 0))
++                      : "rcx", "r11", "memory" );
++    return status;
++}
++
++#define WIN32K(name, ...) win32k( OXIDE_ORDINAL_##name, (const ULONG_PTR[]){ __VA_ARGS__ }, \
++                                  sizeof((const ULONG_PTR[]){ __VA_ARGS__ }) / sizeof(ULONG_PTR) )
++
++/* win32u services the Vulkan layer calls; the kernel answers each. */
++
++ULONG_PTR WINAPI NtUserCallHwnd( HWND hwnd, DWORD code )
++{
++    return WIN32K( NtUserCallHwnd, (ULONG_PTR)hwnd, code );
++}
++
++ULONG_PTR WINAPI NtUserCallHwndParam( HWND hwnd, DWORD_PTR param, DWORD code )
++{
++    return WIN32K( NtUserCallHwndParam, (ULONG_PTR)hwnd, param, code );
++}
++
++HWND WINAPI NtUserCreateWindowEx( DWORD ex_style, UNICODE_STRING *class_name, UNICODE_STRING *version,
++                                  UNICODE_STRING *window_name, DWORD style, INT x, INT y, INT cx, INT cy,
++                                  HWND parent, HMENU menu, HINSTANCE instance, void *params, DWORD flags,
++                                  HINSTANCE client_instance, const WCHAR *class, BOOL ansi )
++{
++    return (HWND)WIN32K( NtUserCreateWindowEx, ex_style, (ULONG_PTR)class_name, (ULONG_PTR)version,
++                         (ULONG_PTR)window_name, style, (ULONG_PTR)(LONG_PTR)x, (ULONG_PTR)(LONG_PTR)y,
++                         (ULONG_PTR)(LONG_PTR)cx, (ULONG_PTR)(LONG_PTR)cy, (ULONG_PTR)parent, (ULONG_PTR)menu,
++                         (ULONG_PTR)instance, (ULONG_PTR)params, flags, (ULONG_PTR)client_instance,
++                         (ULONG_PTR)class, ansi );
++}
++
++BOOL WINAPI NtUserDestroyWindow( HWND hwnd )
++{
++    return WIN32K( NtUserDestroyWindow, (ULONG_PTR)hwnd );
++}
++
++NTSTATUS WINAPI NtGdiDdDDIAcquireKeyedMutex( D3DKMT_ACQUIREKEYEDMUTEX *params )
++{
++    return WIN32K( NtGdiDdDDIAcquireKeyedMutex, (ULONG_PTR)params );
++}
++
++NTSTATUS WINAPI NtGdiDdDDIReleaseKeyedMutex( D3DKMT_RELEASEKEYEDMUTEX *params )
++{
++    return WIN32K( NtGdiDdDDIReleaseKeyedMutex, (ULONG_PTR)params );
++}
++
++NTSTATUS WINAPI NtGdiDdDDIOpenNtHandleFromName( D3DKMT_OPENNTHANDLEFROMNAME *params )
++{
++    return WIN32K( NtGdiDdDDIOpenNtHandleFromName, (ULONG_PTR)params );
++}
++
++NTSTATUS WINAPI NtGdiDdDDIOpenSyncObjectNtHandleFromName( D3DKMT_OPENSYNCOBJECTNTHANDLEFROMNAME *params )
++{
++    return WIN32K( NtGdiDdDDIOpenSyncObjectNtHandleFromName, (ULONG_PTR)params );
++}
++
++NTSTATUS WINAPI NtGdiDdDDIShareObjects( UINT count, const D3DKMT_HANDLE *handles, OBJECT_ATTRIBUTES *attr,
++                                        UINT access, HANDLE *handle )
++{
++    return WIN32K( NtGdiDdDDIShareObjects, count, (ULONG_PTR)handles, (ULONG_PTR)attr, access, (ULONG_PTR)handle );
++}
++
++/* GDI services other Unix libraries call. */
++
++BOOL WINAPI NtGdiGetDCDword( HDC hdc, UINT method, DWORD *result )
++{
++    return WIN32K( NtGdiGetDCDword, (ULONG_PTR)hdc, method, (ULONG_PTR)result );
++}
++
++INT WINAPI NtGdiExtGetObjectW( HGDIOBJ handle, INT count, void *buffer )
++{
++    return WIN32K( NtGdiExtGetObjectW, (ULONG_PTR)handle, (ULONG_PTR)(LONG_PTR)count, (ULONG_PTR)buffer );
++}
++
++BOOL WINAPI NtGdiGetRasterizerCaps( RASTERIZER_STATUS *status, UINT size )
++{
++    return WIN32K( NtGdiGetRasterizerCaps, (ULONG_PTR)status, size );
++}
++
++HDC WINAPI NtGdiOpenDCW( UNICODE_STRING *device, const DEVMODEW *devmode, UNICODE_STRING *output, ULONG type,
++                         BOOL is_display, HANDLE hspool, DRIVER_INFO_2W *driver_info, void *pdev )
++{
++    return (HDC)WIN32K( NtGdiOpenDCW, (ULONG_PTR)device, (ULONG_PTR)devmode, (ULONG_PTR)output, type, is_display,
++                        (ULONG_PTR)hspool, (ULONG_PTR)driver_info, (ULONG_PTR)pdev );
++}
++
++HGDIOBJ WINAPI NtGdiSelectFont( HDC hdc, HGDIOBJ handle )
++{
++    return (HGDIOBJ)WIN32K( NtGdiSelectFont, (ULONG_PTR)hdc, (ULONG_PTR)handle );
++}
++
++BOOL WINAPI NtGdiTransformPoints( HDC hdc, const POINT *points_in, POINT *points_out, INT count, UINT mode )
++{
++    return WIN32K( NtGdiTransformPoints, (ULONG_PTR)hdc, (ULONG_PTR)points_in, (ULONG_PTR)points_out,
++                   (ULONG_PTR)(LONG_PTR)count, mode );
++}
++
++ULONG WINAPI NtUserGetSystemDpiForProcess( HANDLE process )
++{
++    return WIN32K( NtUserGetSystemDpiForProcess, (ULONG_PTR)process );
++}
++
++/* Stock objects come from the handle table the kernel publishes to the
++ * process, read exactly as the PE side reads it. */
++#define OXIDE_FIRST_GDI_HANDLE 32
++
++HGDIOBJ WINAPI GetStockObject( INT obj )
++{
++    GDI_SHARED_MEMORY *shared = (GDI_SHARED_MEMORY *)NtCurrentTeb()->Peb->GdiSharedHandleTable;
++    BOOL scaled = NtUserGetSystemDpiForProcess( NULL ) != USER_DEFAULT_SCREEN_DPI;
++    UINT index;
++
++    if (obj < 0 || obj > STOCK_LAST + 1 || obj == 9 || !shared) return 0;
++    switch (obj)
++    {
++    case OEM_FIXED_FONT:    if (scaled) obj = 9; break;
++    case SYSTEM_FONT:       if (scaled) obj = STOCK_LAST + 2; break;
++    case SYSTEM_FIXED_FONT: if (scaled) obj = STOCK_LAST + 3; break;
++    case DEFAULT_GUI_FONT:  if (scaled) obj = STOCK_LAST + 4; break;
++    }
++    index = obj + OXIDE_FIRST_GDI_HANDLE;
++    return ULongToHandle( index | (shared->Handles[index].Unique << NTGDI_HANDLE_TYPE_SHIFT) );
++}
++
++/* No WGL driver: the kernel has no OpenGL drawable owner yet, so OpenGL
++ * reports no pixel formats instead of binding to another window system. */
++const struct opengl_funcs *__wine_get_opengl_driver( UINT version )
++{
++    ERR( "no OpenGL driver: the window system has no GL drawable owner\n" );
++    return NULL;
++}
++
++/* Window facts. A DPI ratio here is {dpi, 1}; zero names the window's own. */
++
++ULONG_PTR zero_bits = 0;
++
++struct ratio get_dpi_for_window( HWND hwnd )
++{
++    struct ratio dpi = { NtUserCallHwnd( hwnd, NtUserCallHwnd_GetDpiForWindow ), 1 };
++    return dpi;
++}
++
++struct ratio get_win_monitor_dpi( HWND hwnd, struct ratio *raw_dpi )
++{
++    struct ratio dpi = { NtUserGetWinMonitorDpi( hwnd, MDT_EFFECTIVE_DPI ), 1 };
++    raw_dpi->num = NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI );
++    raw_dpi->den = 1;
++    return dpi;
++}
++
++static UINT ratio_dpi( struct ratio dpi )
++{
++    return dpi.den ? dpi.num / dpi.den : 0;
++}
++
++BOOL get_client_rect( HWND hwnd, RECT *rect, struct ratio dpi )
++{
++    return NtUserGetClientRect( hwnd, rect, ratio_dpi( dpi ) );
++}
++
++BOOL get_present_rect( HWND hwnd, RECT *rect, struct ratio dpi )
++{
++    return NtUserGetPresentRect( hwnd, rect, ratio_dpi( dpi ) );
++}
++
++/* A window with a Vulkan surface: nothing further is recorded here, the
++ * kernel holds the surface binding itself. */
++BOOL set_window_pixel_format( HWND hwnd, int format, BOOL internal )
++{
++    return NtUserIsWindow( hwnd );
++}
++
++/* No display-adapter registry is served to Unix code: the adapter LUID
++ * stays unknown and the Vulkan layer reports it invalid. */
++BOOL get_gpu_info_from_uuid( const GUID *uuid, LUID *luid, UINT32 *node_mask, char *name )
++{
++    return FALSE;
++}
++
++/* Shared D3DKMT objects. Exporting device memory or a semaphore as a
++ * Windows handle needs the kernel's D3DKMT object owner; there is none. */
++D3DKMT_HANDLE d3dkmt_create_resource( int fd, D3DKMT_HANDLE *global ) { return 0; }
++D3DKMT_HANDLE d3dkmt_open_resource( D3DKMT_HANDLE global, HANDLE shared, D3DKMT_HANDLE *mutex_local, D3DKMT_HANDLE *sync_local ) { return 0; }
++NTSTATUS d3dkmt_destroy_resource( D3DKMT_HANDLE local ) { return STATUS_INVALID_PARAMETER; }
++D3DKMT_HANDLE d3dkmt_create_sync( int fd, D3DKMT_HANDLE *global ) { return 0; }
++D3DKMT_HANDLE d3dkmt_open_sync( D3DKMT_HANDLE global, HANDLE shared ) { return 0; }
++NTSTATUS d3dkmt_destroy_sync( D3DKMT_HANDLE local ) { return STATUS_INVALID_PARAMETER; }
++NTSTATUS d3dkmt_destroy_mutex( D3DKMT_HANDLE local ) { return STATUS_INVALID_PARAMETER; }
++int d3dkmt_object_get_fd( D3DKMT_HANDLE local ) { return -1; }
++
++/* Client surfaces: one native X11 window per Vulkan surface. */
++
++static Display *display;
++static pthread_once_t display_once = PTHREAD_ONCE_INIT;
++
++static void open_display(void)
++{
++    /* Mesa's Xlib WSI requires a thread-safe display. */
++    if (!XInitThreads()) return;
++    if (!(display = XOpenDisplay( NULL ))) ERR( "cannot open the session display\n" );
++}
++
++static Display *client_display(void)
++{
++    pthread_once( &display_once, open_display );
++    return display;
++}
++
++struct oxide_client_surface
++{
++    struct client_surface base;
++    Window window;
++};
++
++static struct oxide_client_surface *impl_from_client_surface( struct client_surface *surface )
++{
++    return CONTAINING_RECORD( surface, struct oxide_client_surface, base );
++}
++
++static void destroy_client_surface( struct oxide_client_surface *surface )
++{
++    /* Release before destroying: the display parks the window first. A window
++     * already gone leaves nothing to release. */
++    if (surface->base.hwnd) bind_client_surface( surface->base.hwnd, surface->window, FALSE );
++    XDestroyWindow( display, surface->window );
++    XFlush( display );
++    free( surface );
++}
++
++struct client_surface *get_unused_client_surface( HWND hwnd, int format, BOOL raw )
++{
++    struct oxide_client_surface *surface;
++    XSetWindowAttributes attributes = { .override_redirect = True };
++    Display *dpy;
++    NTSTATUS status;
++
++    if (!NtUserIsWindow( hwnd ) || !(dpy = client_display())) return NULL;
++    if (!(surface = calloc( 1, sizeof(*surface) ))) return NULL;
++    surface->base.ref = 1;
++    surface->base.hwnd = hwnd;
++    surface->base.format = format;
++    surface->base.raw = raw;
++    list_init( &surface->base.entry );
++
++    /* Unmapped at the root until the display adopts it; this library never
++     * moves it afterwards. */
++    surface->window = XCreateWindow( dpy, DefaultRootWindow( dpy ), 0, 0, 1, 1, 0, CopyFromParent, InputOutput,
++                                     CopyFromParent, CWOverrideRedirect, &attributes );
++    /* The display adopts it on its own connection: it must exist there first. */
++    XSync( dpy, False );
++    if ((status = bind_client_surface( hwnd, surface->window, TRUE )))
++    {
++        ERR( "hwnd %p window %lx: client surface refused, status %#x\n", hwnd, surface->window, (UINT)status );
++        surface->base.hwnd = NULL;
++        destroy_client_surface( surface );
++        return NULL;
++    }
++    TRACE( "hwnd %p window %lx\n", hwnd, surface->window );
++    return &surface->base;
++}
++
++/* The display follows the kernel's committed geometry, and the WSI presents
++ * straight into the window: neither an update nor a present has work here. */
++void use_window_client_surface( struct client_surface *surface, BOOL use ) {}
++void client_surface_update( struct client_surface *surface ) {}
++void client_surface_present( struct client_surface *surface ) {}
++
++void client_surface_release( struct client_surface *client )
++{
++    if (InterlockedDecrement( &client->ref )) return;
++    destroy_client_surface( impl_from_client_surface( client ) );
++}
++
++/* The Vulkan driver: Xlib surfaces on the client windows. */
++
++static VkResult oxide_vulkan_surface_create( struct client_surface *client, const struct vulkan_instance *instance,
++                                             VkSurfaceKHR *handle )
++{
++    VkXlibSurfaceCreateInfoKHR info =
++    {
++        .sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR,
++        .dpy = client_display(),
++        .window = impl_from_client_surface( client )->window,
++    };
++    return instance->p_vkCreateXlibSurfaceKHR( instance->host.instance, &info, NULL, handle );
++}
++
++static VkBool32 oxide_get_physical_device_presentation_support( struct vulkan_physical_device *physical_device, uint32_t index )
++{
++    struct vulkan_instance *instance = physical_device->instance;
++    Display *dpy = client_display();
++
++    if (!dpy) return VK_FALSE;
++    return instance->p_vkGetPhysicalDeviceXlibPresentationSupportKHR( physical_device->host.physical_device, index, dpy,
++                                                                      XVisualIDFromVisual( DefaultVisual( dpy, DefaultScreen( dpy ) ) ) );
++}
++
++static void oxide_map_instance_extensions( struct vulkan_instance_extensions *extensions )
++{
++    if (extensions->has_VK_KHR_win32_surface) extensions->has_VK_KHR_xlib_surface = 1;
++    if (extensions->has_VK_KHR_xlib_surface) extensions->has_VK_KHR_win32_surface = 1;
++}
++
++static void oxide_map_device_extensions( struct vulkan_device_extensions *extensions )
++{
++    if (extensions->has_VK_KHR_external_memory_win32) extensions->has_VK_KHR_external_memory_fd = 1;
++    if (extensions->has_VK_KHR_external_memory_fd) extensions->has_VK_KHR_external_memory_win32 = 1;
++    if (extensions->has_VK_KHR_external_semaphore_win32) extensions->has_VK_KHR_external_semaphore_fd = 1;
++    if (extensions->has_VK_KHR_external_semaphore_fd) extensions->has_VK_KHR_external_semaphore_win32 = 1;
++    if (extensions->has_VK_KHR_external_fence_win32) extensions->has_VK_KHR_external_fence_fd = 1;
++    if (extensions->has_VK_KHR_external_fence_fd) extensions->has_VK_KHR_external_fence_win32 = 1;
++}
++
++static const struct vulkan_driver_funcs oxide_vulkan_driver_funcs =
++{
++    .p_vulkan_surface_create = oxide_vulkan_surface_create,
++    .p_get_physical_device_presentation_support = oxide_get_physical_device_presentation_support,
++    .p_map_instance_extensions = oxide_map_instance_extensions,
++    .p_map_device_extensions = oxide_map_device_extensions,
++};
++
++static UINT oxide_VulkanInit( UINT version, void *vulkan_handle, const struct vulkan_driver_funcs **driver_funcs )
++{
++    if (version != WINE_VULKAN_DRIVER_VERSION) return STATUS_INVALID_PARAMETER;
++    *driver_funcs = &oxide_vulkan_driver_funcs;
++    return STATUS_SUCCESS;
++}
++
++static const struct user_driver_funcs oxide_user_driver = { .pVulkanInit = oxide_VulkanInit };
++const struct user_driver_funcs *user_driver = &oxide_user_driver;
