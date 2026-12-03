@@ -63,7 +63,7 @@ fn dialog_control_lookup_from_first_child_reaches_every_identifier() {
     for (identifier, expected) in controls {
         let first = scene.windows.window_relative(dialog, GW_CHILD).unwrap();
         let found = scene.windows.hwnd_list(filter(Some(first), false, 0)).into_iter()
-            .find(|window| scene.windows.control_id(*window) == Some(identifier));
+            .find(|window| scene.windows.get_window_long_ptr(*window, crate::win32_window::GWLP_ID) == Ok(identifier));
         assert_eq!(found, Some(expected), "dialog control {identifier:#x}");
     }
 }

@@ -23,7 +23,7 @@ mod section;
 pub(crate) use section::{publish_section_view_current, reap_section_views_current};
 #[path = "nt_gdi/raster.rs"]
 mod raster;
-pub(crate) use raster::{with_gdi, colors_for, create_compatible_bitmap_for_current, create_dib_section_for_current, create_dib_section_over_for_current,
+pub(crate) use raster::{with_gdi, raster_dc, create_compatible_bitmap_for_current, create_dib_section_for_current, create_dib_section_over_for_current,
     create_hatch_brush_for_current, create_palette_for_current, create_halftone_palette_for_current,
     select_bitmap_for_current};
 #[path = "nt_gdi/brush.rs"]

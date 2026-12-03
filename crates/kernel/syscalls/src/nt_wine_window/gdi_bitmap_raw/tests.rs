@@ -77,3 +77,16 @@ fn create_dib_section_carries_the_section_and_its_offset() {
         Some(Operation::CreateDibSection { dc: 0, section: 0x2c, offset: 0x1_0010, info: 0x7f00, usage: 0, bits_out: 0x7f10 }));
     assert_eq!(decode(CREATE_DIB_SECTION, &[0, 0x2c, 0, 0x7f00, 0, 40, 0, 0]), None);
 }
+
+/// SetDIBits reaches the device call with the bitmap in its trailing handle
+/// and no destination extents: the rows go to that bitmap, not onto the
+/// context. A zero handle is the device call itself.
+#[test]
+fn set_dibits_names_its_bitmap_in_the_device_calls_trailing_handle() {
+    let mut args = [0u64; MAX_ARGUMENTS];
+    args[..16].copy_from_slice(&[7, 0, 0, 0, 0, 0, 0, 2, 16, 0x1000, 0x2000, 0, 0, 0, 0, 0x90]);
+    assert_eq!(decode(SET_DIBITS_TO_DEVICE, &args), Some(Operation::SetDiBits { dc: 7, bitmap: 0x90, start: 2, lines: 16,
+        bits: 0x1000, info: 0x2000, usage: 0 }));
+    args[15] = 0;
+    assert!(matches!(decode(SET_DIBITS_TO_DEVICE, &args), Some(Operation::SetDiBitsToDevice { dc: 7, start: 2, lines: 16, .. })));
+}

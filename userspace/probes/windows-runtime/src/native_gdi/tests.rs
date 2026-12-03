@@ -18,9 +18,10 @@ fn callback_abi_bounds_precede_any_pointer_dereference() {
     assert_eq!(std::mem::offset_of!(abi::TextRequest, height), 64);
     assert_eq!(std::mem::offset_of!(abi::TextRequest, background_mode), 96);
     let valid = request(); assert!(valid.valid());
+    assert!(abi::TextRequest { alignment: abi::TA_BASELINE | abi::TA_UPDATECP, ..valid }.valid(), "every text alignment is drawable");
     for bad in [abi::TextRequest { version: 0, ..valid }, abi::TextRequest { count: abi::MAX_UNITS + 1, ..valid },
         abi::TextRequest { width: i32::MIN, ..valid }, abi::TextRequest { background_mode: 0, ..valid },
-        abi::TextRequest { alignment: 24, ..valid }, abi::TextRequest { reserved: 1, ..valid },
+        abi::TextRequest { reserved: 1, ..valid },
         abi::TextRequest { height: i32::MIN, ..valid }, abi::TextRequest { flags: 0x80000000, ..valid },
         abi::TextRequest { flags: abi::CLIPPED, has_rect: 0, ..valid },
         abi::TextRequest { count: 1, text: u64::MAX, ..valid }] { assert!(!bad.valid()); assert!(bad.payload_bytes().is_none()); }
@@ -246,4 +247,47 @@ fn caption_origin_translates_glyphs_and_clip_without_changing_metrics() {
         let expected = if (56..73).contains(&x) && (3..25).contains(&y) { images[0][(y-3)*130+x-56] } else { 0 };
         assert_eq!(images[1][y*130+x], expected, "pixel ({x},{y})");
     }}
+}
+
+/// Records where each fill and upload lands.
+struct Placement { fills: Vec<Rect>, uploads: Vec<(i32, i32)> }
+impl Sink for Placement {
+    fn fill(&mut self, _: u64, rect: Rect, _: u32) -> Result<(), ()> { self.fills.push(rect); Ok(()) }
+    fn upload(&mut self, _: u64, x: i32, y: i32, _: &RasterSurface, _: Option<Rect>, _: bool) -> Result<(), ()> { self.uploads.push((x, y)); Ok(()) }
+}
+
+#[test]
+fn an_opaque_rectangle_with_no_text_fills_whatever_the_alignment() {
+    // A double-buffered editor sets the baseline alignment once and paints
+    // every background as an opaque rectangle with no text.
+    let bytes = std::fs::read("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf").unwrap();
+    let font = RasterFont::from_bytes(&bytes, 16.0).unwrap();
+    let request = abi::TextRequest { flags: abi::OPAQUE, rect: [3, 4, 50, 20], alignment: abi::TA_BASELINE, ..request() };
+    let mut sink = Placement { fills: Vec::new(), uploads: Vec::new() };
+    assert_eq!(render::draw(&font, &request, &[], None, &mut sink), Ok(0));
+    assert_eq!(sink.fills, vec![Rect { left: 3, top: 4, right: 50, bottom: 20 }]);
+    assert!(sink.uploads.is_empty());
+}
+
+#[test]
+fn a_run_is_placed_from_the_reference_point_its_alignment_names() {
+    let bytes = std::fs::read("/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf").unwrap();
+    let font = RasterFont::from_bytes(&bytes, 16.0).unwrap();
+    let text: Vec<u16> = "Typed".encode_utf16().collect();
+    let metrics = font.text_metrics_w(400, 0).unwrap();
+    let ascent = i32::from_le_bytes(metrics[4..8].try_into().unwrap());
+    let descent = i32::from_le_bytes(metrics[8..12].try_into().unwrap());
+    let width = font.measure_utf16(&text, i32::MAX).unwrap().width;
+    let place = |alignment: u32| {
+        let request = abi::TextRequest { count: text.len() as u32, x: 100, y: 40, alignment, ..request() };
+        let mut sink = Placement { fills: Vec::new(), uploads: Vec::new() };
+        assert_eq!(render::draw(&font, &request, &text, None, &mut sink), Ok(width));
+        sink.uploads[0]
+    };
+    let top = place(0);
+    assert_eq!(place(abi::TA_BASELINE), (top.0, top.1 - ascent));
+    assert_eq!(place(abi::TA_BOTTOM), (top.0, top.1 - ascent - descent));
+    assert_eq!(place(abi::TA_RIGHT), (top.0 - width, top.1));
+    assert_eq!(place(abi::TA_CENTER | abi::TA_BASELINE), (top.0 - width / 2, top.1 - ascent));
+    assert!(width > 0 && ascent > 0 && descent > 0);
 }

@@ -178,6 +178,21 @@ pub fn decode_fill(bytes: &[u8], expected_handle: u32) -> Result<(DcText, u32, (
     Ok((text, colorref_to_xrgb(get32(bytes, dc::BRUSH_COLOR))?, origin))
 }
 
+/// What a raster operation consumes from one record: the colours a pattern or
+/// monochrome conversion reads, the stretch mode, and the MM_TEXT translation
+/// that moves its logical coordinates onto the device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RasterAttrs { pub text: DcText, pub brush: u32, pub stretch_mode: u32, pub origin: (i64, i64) }
+
+/// A blit, pixel or device-independent transfer names logical coordinates the
+/// way a fill does: a parent drawing into its child's context through a moved
+/// window or viewport origin is admitted and reports that translation; other
+/// mapping modes refuse. # C: O(1)
+pub fn decode_raster(bytes: &[u8], expected_handle: u32) -> Result<RasterAttrs, Error> {
+    let (text, brush, origin) = decode_fill(bytes, expected_handle)?;
+    Ok(RasterAttrs { text, brush, stretch_mode: u32::from(get16(bytes, dc::STRETCH_BLT_MODE)), origin })
+}
+
 fn decode_text_inner(bytes: &[u8], expected_handle: u32, translated: bool) -> Result<(DcText, (i64, i64)), Error> {
     if bytes.len() != DC_ATTR_SIZE { return Err(Error::Length); }
     if get32(bytes, dc::HDC) != expected_handle || expected_handle & SLOT_MASK == 0

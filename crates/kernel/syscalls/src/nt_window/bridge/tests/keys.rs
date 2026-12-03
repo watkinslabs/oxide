@@ -68,3 +68,24 @@ fn text_after_an_ordinary_key_is_an_ordinary_character() {
     assert_eq!((character.message, character.wparam, character.lparam), (WM_CHAR, b'a' as u64, key.lparam));
 }
 
+
+/// An edit view inside a tab control that the display stacks above it: keys
+/// and their text are reported on the tab, and the text arrives after its key
+/// was already retrieved. Both reach the focused view.
+#[test]
+fn text_reported_on_a_sibling_after_its_key_was_retrieved_reaches_the_focus() {
+    const WS_CHILD: u32 = 0x4000_0000;
+    let (mut state, top) = state();
+    let view = state.create(17, Some(top), 0).unwrap();
+    let tab = state.create(17, Some(top), 0).unwrap();
+    for id in [view, tab] { state.set_window_styles(id, WS_CHILD, 0).unwrap(); }
+    state.set_focus(17, Some(view)).unwrap();
+    while next(&mut state).is_some() {}
+    let mut keys = SysKeyLatch::default();
+    assert!(deliver_keys(&mut state, &mut keys, &event(Opcode::Key, tab, words(&[0x48, 0x23, 1, 0]))));
+    let key = next(&mut state).unwrap();
+    assert_eq!((key.hwnd, key.message), (Some(view), gui::WM_KEYDOWN));
+    assert!(deliver_keys(&mut state, &mut keys, &event(Opcode::Text, tab, b"h".to_vec())));
+    let character = next(&mut state).unwrap();
+    assert_eq!((character.hwnd, character.message, character.wparam), (Some(view), WM_CHAR, b'h' as u64));
+}

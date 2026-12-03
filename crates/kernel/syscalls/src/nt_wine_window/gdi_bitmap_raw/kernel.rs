@@ -1,6 +1,8 @@
 //! Usercopy and owner calls for the bitmap, blit, pixel and palette ordinals.
 //! Module manifest: `objects.rs` owns creation and palette entry transfer;
-//! `raster.rs` owns the blits, pixels and device-independent transfers.
+//! `raster.rs` owns the blits, pixels and device-independent transfers;
+//! `blit_trace.rs` owns the bounded `debug-wintrace` record of the
+//! off-screen surface calls (compatible bitmap, select, blit).
 use super::{Operation, decode};
 #[path = "kernel/objects.rs"]
 mod objects;
@@ -8,12 +10,17 @@ mod objects;
 mod raster;
 #[path = "kernel/dib.rs"]
 mod dib;
+#[path = "kernel/blit_trace.rs"]
+mod blit_trace;
 
 /// Handle-returning calls answer NULL on failure and boolean ones zero; no
 /// status code reaches a Windows caller. The argument array already holds the
 /// whole logical list. # C: owner cost plus bounded usercopy
 pub(crate) fn descriptor(ordinal: u64, args: &[u64]) -> Option<u64> {
-    Some(dispatch(decode(ordinal, args)?))
+    let operation = decode(ordinal, args)?;
+    let result = dispatch(operation);
+    blit_trace::record(&operation, result);
+    Some(result)
 }
 
 fn dispatch(operation: Operation) -> u64 {
@@ -31,7 +38,7 @@ fn dispatch(operation: Operation) -> u64 {
         | Operation::DrawStream | Operation::SetMagicColors => objects::dispatch(operation),
         Operation::CreateDibSection { .. } | Operation::CreateDibitmap { .. }
         | Operation::CreateDibBrush { .. } | Operation::GetDiBits { .. }
-        | Operation::SetDiBitsToDevice { .. } | Operation::StretchDiBits { .. } => dib::dispatch(operation),
+        | Operation::SetDiBits { .. } | Operation::SetDiBitsToDevice { .. } | Operation::StretchDiBits { .. } => dib::dispatch(operation),
         _ => raster::dispatch(operation),
     }
 }

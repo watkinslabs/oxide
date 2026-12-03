@@ -132,5 +132,5 @@ fn raw_gdi_null_rect_normalizes_rectangle_flags_for_native_payload() {
         has_rect: 0, reserved: 0, background_mode: abi::BACKGROUND_OPAQUE, alignment: 0, current_x: 0, current_y: 0, break_extra: 0, break_rem: 0 };
     assert_eq!(admitted.flags, abi::GLYPH_INDEX);
     assert!(request.valid());
-    assert!(!abi::TextRequest { alignment: 1, ..request }.valid());
+    assert!(abi::TextRequest { alignment: abi::TA_UPDATECP, ..request }.valid());
 }

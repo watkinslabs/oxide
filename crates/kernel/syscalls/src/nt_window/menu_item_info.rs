@@ -102,11 +102,10 @@ fn write(menus: &mut MenuManager, menu: ipc::win32_menu::MenuId, position: u32, 
     // that appends a resource item leaves it zero.
     let Ok(text) = fields.read_text(|address| { let mut bytes = [0u8; 2]; uaccess::copy_from_user(&mut bytes, address).ok()?; Some(u16::from_le_bytes(bytes)) }) else { return 0; };
     if method == MenuItemMethod::InsertMenuItem {
-        let insert_position = if flags & ipc::win32_menu::MF_BYPOSITION != 0 && position == u32::MAX { menus.count(menu).ok().unwrap_or(usize::MAX) } else { position as usize };
         let item = ipc::win32_menu::MenuItem { id: fields.id_value().unwrap_or(0), state: fields.insert_flags(),
             text: text.unwrap_or_default(), submenu: fields.submenu_value().flatten() };
-        return menus.insert(menu, insert_position, item).is_ok() as u64;
+        return menus.insert_before(menu, position, flags, item).is_ok() as u64;
     }
-    let Ok(item_position) = menus.position(menu, position, flags) else { return 0; };
-    menus.set_item(menu, item_position, fields.id_value(), fields.type_value(), fields.state_value(), text, fields.submenu_value()).is_ok() as u64
+    let Ok((holder, item_position)) = menus.locate(menu, position, flags) else { return 0; };
+    menus.set_item(holder, item_position, fields.id_value(), fields.type_value(), fields.state_value(), text, fields.submenu_value()).is_ok() as u64
 }

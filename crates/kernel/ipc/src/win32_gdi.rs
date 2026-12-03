@@ -53,7 +53,7 @@ pub use dc_state::{DcKind, SavedDc, GDI_ERROR, SP_ERROR, START_PAGE_RESULT, JOB_
 
 #[path = "win32_gdi/blt.rs"]
 mod blt;
-pub use blt::{BltCoords, BlendFunction, TriVertex, GradientMode, StretchMode, rop3, rop_uses_source,
+pub use blt::{BltCoords, translate_point, BlendFunction, TriVertex, GradientMode, StretchMode, rop3, rop_uses_source,
     SRCCOPY, SRCAND, SRCPAINT, SRCINVERT, PATCOPY, NOMIRRORBITMAP, BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE,
     AC_SRC_OVER, AC_SRC_ALPHA, GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_FILL_TRIANGLE,
     FLOODFILLBORDER, FLOODFILLSURFACE};
@@ -77,7 +77,7 @@ mod bitmap;
 pub use bitmap::{SectionBits, SectionView, Storage, section_plan, SECTION_PAGE_BYTES, BITMAP_BYTES, DIBSECTION_BYTES};
 pub use bitmap::{Bitmap, BitmapPattern, MAX_BITMAP_BYTES, TYPE_BITMAP, bitmap_stride, dib_stride, normalize_bpp,
     default_masks, DibHeader, InfoLayout, PALETTE_INDEX_BYTES, Rgb, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS,
-    DibImage, DibReadback, dib_band_bytes, dib_readback, transfer_band, DIB_PAL_INDICES, CORE_HEADER_BYTES, INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, BITFIELD_BYTES};
+    DibImage, DibReadback, ReadbackColors, readback_colors, dib_band_bytes, dib_readback, transfer_band, DIB_PAL_INDICES, CORE_HEADER_BYTES, INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, BITFIELD_BYTES};
 #[path = "win32_gdi/palette.rs"]
 mod palette;
 pub use palette::{Palette, PaletteEntry, TYPE_PALETTE, CLR_INVALID, PC_RESERVED, PALETTE_VERSION,

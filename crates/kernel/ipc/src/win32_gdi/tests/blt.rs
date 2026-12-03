@@ -131,3 +131,22 @@ fn blits_reach_the_bitmap_a_memory_context_selected() {
     gdi.bit_blt(back, 0, 0, 2, 1, dst, 0, 0, SRCCOPY, colors(), 0x00ff_ffff).unwrap();
     assert_eq!(gdi.pixels(back).unwrap(), &[0x00ff_0000, 0x0000_00ff]);
 }
+
+/// A parent drawing into its child's context through a moved origin names its
+/// own client coordinates; the translation moves them onto the child's device
+/// pixels, so a band image drawn at the parent's (1,1) lands at the child's
+/// origin. Extents never change, and a translation out of range refuses.
+#[test]
+fn a_translated_blit_lands_at_the_device_position_its_origin_names() {
+    let logical = BltCoords { x: 1, y: 1, width: 3, height: 1 };
+    let device = logical.translated((-1, -1)).unwrap();
+    assert_eq!(device, BltCoords { x: 0, y: 0, width: 3, height: 1 });
+    assert_eq!(BltCoords { x: i32::MAX, y: 0, width: 1, height: 1 }.translated((1, 0)), None);
+    assert_eq!(translate_point(5, -3, (-7, 31)), Some((-2, 28)));
+    let mut gdi = GdiManager::new();
+    let src = seeded(&mut gdi, 3, 1, &[7, 8, 9]);
+    let dst = gdi.create_dc(4, 2).unwrap();
+    gdi.stretch_blt(dst, device, src, BltCoords { x: 0, y: 0, width: 3, height: 1 }, SRCCOPY, colors(),
+        0x00ff_ffff, COLORONCOLOR).unwrap();
+    assert_eq!(gdi.pixels(dst).unwrap(), &[7, 8, 9, 0, 0, 0, 0, 0]);
+}

@@ -209,3 +209,25 @@ fn owner_field_carries_low_sixteen_bits_of_any_process_id() {
     let bytes = entry.encode().unwrap();
     assert_eq!(&bytes[8..12], &[0x09, 0x95, 0, 0]);
 }
+
+/// A themed toolbar asks its rebar parent to draw the band image into the
+/// toolbar's own context after moving that context's viewport origin by the
+/// toolbar's offset; the theme then blits with a moved viewport origin of its
+/// own. The raster decode admits both and reports the summed translation.
+#[test]
+fn raster_snapshot_admits_a_moved_viewport_origin_and_reports_the_translation() {
+    let handle = TYPE_DC | 66;
+    let mut bytes = encode_dc_attr(handle, 374, 27, DcText::default()).unwrap();
+    put32(&mut bytes, dc::BRUSH_COLOR, 0x00f0f0f0);
+    put16(&mut bytes, dc::STRETCH_BLT_MODE, 4);
+    put32(&mut bytes, dc::VPORT_ORG, (-2i32) as u32); put32(&mut bytes, dc::VPORT_ORG + 4, (-31i32) as u32);
+    put32(&mut bytes, dc::WND_ORG, 5);
+    let attrs = decode_raster(&bytes, handle).unwrap();
+    assert_eq!(attrs, RasterAttrs { text: DcText::default(), brush: 0x00f0f0f0, stretch_mode: 4, origin: (-7, -31) });
+    assert_eq!(decode_text(&bytes, handle), Err(Error::UnsupportedTransform));
+    for (offset, value) in [(dc::MAP_MODE, 8), (dc::GRAPHICS_MODE, 2), (dc::LAYOUT, 1), (dc::VPORT_EXT, 2)] {
+        let mut invalid = bytes; put32(&mut invalid, offset, value);
+        assert_eq!(decode_raster(&invalid, handle), Err(Error::UnsupportedTransform));
+    }
+    assert!(decode_raster(&bytes, handle + 1).is_err());
+}
