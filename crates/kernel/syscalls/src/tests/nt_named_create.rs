@@ -29,3 +29,14 @@ fn attributes_are_optional_for_create_and_checked_in_order() {
     // unnamed object; it must create one, not be refused.
     assert!(!names_object(Some(Attributes { name: None, ..named })));
 }
+
+/// The prefix setup creates its boot event `OBJ_OPENIF | OBJ_INHERIT` so the
+/// service manager it starts holds the name (`31ab§3`).
+#[test]
+fn obj_inherit_marks_the_created_handle_inheritable() {
+    use crate::nt_duplicate_policy::HANDLE_FLAG_INHERIT;
+    assert_eq!(handle_flags(OBJ_OPENIF | 0x2), HANDLE_FLAG_INHERIT);
+    assert_eq!(handle_flags(0x2), HANDLE_FLAG_INHERIT);
+    assert_eq!(handle_flags(OBJ_OPENIF), 0);
+    assert_eq!(handle_flags(0), 0);
+}

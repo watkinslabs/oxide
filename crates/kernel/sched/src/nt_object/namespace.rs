@@ -142,7 +142,7 @@ pub fn resolve_symbolic_links(path: &str) -> Result<String, SymbolicLinkResoluti
 
 fn seed(namespace: &mut Namespace) {
     if !namespace.objects.is_empty() { return; }
-    for path in ["\\", "\\KnownDlls", "\\BaseNamedObjects", "\\Device", "\\Device\\NamedPipe", "\\??", "\\Sessions", "\\Windows", "\\Windows\\WindowStations"] {
+    for path in ["\\", "\\KnownDlls", "\\BaseNamedObjects", "\\KernelObjects", "\\Device", "\\Device\\NamedPipe", "\\??", "\\Sessions", "\\Windows", "\\Windows\\WindowStations"] {
         let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
         namespace.objects.push(NamedObject { path: path.into(), object: NtObject::new(NtObjectType::Directory, id), permanent: true });
     }

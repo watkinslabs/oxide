@@ -3,18 +3,16 @@
 //! A process started without a Windows parent first runs the shipped
 //! `wineboot.exe --init` with `WINEBOOTSTRAPMODE=1` and waits for it, then
 //! builds its own environment from the registry that setup wrote (`31ab§3`).
-//! Setup runs once per session: the first launcher takes the session lock,
-//! runs it and records completion; concurrent launchers wait on the lock and
-//! then skip. The `wine.inf` install is machine scope: `wineboot.exe` decides
+//! Setup runs once per object-server generation: the launch that creates the
+//! boot event (`boot_event`) runs it; a launch that finds the event waits on
+//! it. The `wine.inf` install is machine scope: `wineboot.exe` decides
 //! it from the machine configuration directory's `.update-timestamp`, which an
 //! account cannot open for writing, so a session setup only writes the
 //! account's volatile state and the launcher holds no install decision.
 //! Machine setup (`machine_setup`) runs the same setup launch as root.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -28,9 +26,6 @@ pub const WINEBOOT_COMMAND_LINE: &str = r#""C:\windows\system32\wineboot.exe" --
 pub const BOOTSTRAP_MODE: &str = "WINEBOOTSTRAPMODE";
 /// Launcher mode that runs the setup process itself, without a bootstrap.
 pub const BOOT_FLAG: &str = "--boot";
-/// Session lock and completion record, beside the session's registry socket.
-pub const LOCK_NAME: &str = "wineboot.lock";
-pub const DONE_NAME: &str = "wineboot.done";
 /// Bound on waiting for setup; past it the launch proceeds without it.
 pub const SETUP_WAIT: Duration = Duration::from_secs(5 * 60);
 const POLL: Duration = Duration::from_millis(20);
@@ -43,44 +38,13 @@ const SESSION_INPUTS: usize = 8;
 /// parentless application launch always needs one. # C: O(1)
 pub const fn binds_desktop(setup: bool, display: bool) -> bool { display || !setup }
 
-/// What a parentless launch does before its own handoff.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Step { RunSetup, AlreadyBooted }
-
-/// Setup runs unless this session already completed it. # C: O(1)
-/// Only a setup that completed records the session: a failed or interrupted
-/// setup leaves the prefix unchanged, so the next launch runs it again.
-pub const fn records_session(outcome: &SetupOutcome) -> bool { matches!(outcome, SetupOutcome::Exited(Some(0))) }
-
-pub const fn decide(done: bool) -> Step { if done { Step::AlreadyBooted } else { Step::RunSetup } }
+/// Only a setup that exited with success completed: machine setup exports
+/// nothing from a failed or interrupted one. # C: O(1)
+pub const fn setup_completed(outcome: &SetupOutcome) -> bool { matches!(outcome, SetupOutcome::Exited(Some(0))) }
 
 /// How the setup process ended.
 #[derive(Debug, Eq, PartialEq)]
 pub enum SetupOutcome { Exited(Option<i32>), TimedOut, SpawnFailed(io::ErrorKind) }
-
-/// Exclusive hold on one session's bootstrap.
-pub struct SessionBoot { _lock: File, done: PathBuf }
-
-impl SessionBoot {
-    /// Block until this launcher owns the session bootstrap. `session` is
-    /// the private per-session runtime directory. # C: O(1) + lock wait
-    pub fn acquire(session: &Path) -> io::Result<Self> {
-        let lock = OpenOptions::new().read(true).write(true).create(true).open(session.join(LOCK_NAME))?;
-        loop {
-            // SAFETY: flock on the descriptor of the live lock file this value owns.
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 { break; }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted { return Err(error); }
-        }
-        Ok(Self { _lock: lock, done: session.join(DONE_NAME) })
-    }
-
-    /// # C: O(1)
-    pub fn step(&self) -> Step { decide(self.done.exists()) }
-
-    /// Record that setup completed for this session. # C: O(1)
-    pub fn mark_done(&self) -> io::Result<()> { File::create(&self.done).map(drop) }
-}
 
 /// The setup launch's arguments: the parentless launch's own arguments with
 /// the image, Windows path and command line replaced by the setup process's.

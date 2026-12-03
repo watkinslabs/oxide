@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_CONFIG_DIR, MACHINE_SOCKET};
 use windows_registry::{export_default_user, serve_listener, Client, Hive, Registry, RegistryStore, Request, Response, Role, Root, ServerLimits};
-use windows_runtime::bootstrap::{records_session, run_setup};
+use windows_runtime::bootstrap::{run_setup, setup_completed};
 use windows_runtime::{default_profile, display_driver};
 use windows_runtime::profile::USERS_DIR;
 use windows_runtime::machine_setup::{RuntimeConfig, CONFIG_FILE, LAUNCHER, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
@@ -50,7 +50,7 @@ fn setup() -> Result<(), String> {
     let outcome = run_setup(Path::new(LAUNCHER), &config.setup_command(&socket, Path::new(SETUP_DATABASE)), None);
     eprintln!("windows-setup: installer outcome={outcome:?}");
     // A failed setup leaves the last Default user hive in place.
-    if !records_session(&outcome) { return Err(format!("installer did not complete: {outcome:?}")); }
+    if !setup_completed(&outcome) { return Err(format!("installer did not complete: {outcome:?}")); }
     // Every request the installer made has been answered; commit them before
     // reading the database back.
     let mut client = Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?;

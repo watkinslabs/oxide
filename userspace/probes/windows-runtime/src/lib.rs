@@ -25,6 +25,7 @@ pub mod profile_list;
 pub mod display_driver;
 pub mod default_profile;
 pub mod bootstrap;
+pub mod boot_event;
 pub mod machine_setup;
 mod preflight;
 mod launch_catalog;

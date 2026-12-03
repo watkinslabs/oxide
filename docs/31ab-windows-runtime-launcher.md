@@ -68,10 +68,17 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. 
   `WINEBOOTSTRAPMODE=1`, and waits up to 5 minutes. `--boot` itself runs no
   setup. A `--boot` with no `DISPLAY` runs without the desktop bridge
   (machine setup, `31x§2`); a `--launch` always binds it.
-- Once per session: `wineboot.lock` beside the registry socket is held
-  exclusively across check, run and record; `wineboot.done` records a setup
-  that exited. Concurrent launchers block on the lock and then skip. A
-  timed-out setup is left running and not recorded.
+- Once per object-server generation: before setup the launcher creates
+  `\KernelObjects\__wineboot_event` (notification event, `OBJ_OPENIF`). Created:
+  it runs setup. Name exists: setup of this generation ran or is running, and
+  the launcher waits on the event up to 5 minutes. Create failure: no setup.
+  The launcher closes its handle before the handoff. Setup opens the event
+  `OBJ_OPENIF|OBJ_INHERIT` and the service manager inherits it, so the name
+  lives until that generation's service manager exits (`31fl§6` shutdown) and
+  the next parentless launch runs setup again. The kernel admits exactly a
+  named event create, a non-alertable single wait and a close from a launcher
+  still in Linux personality; every other object service is NT-only.
+  `\KernelObjects` is a seeded namespace directory.
 - The application's environment is built after setup returns, so its registry
   layer reads what setup wrote: machine environment, `Volatile Environment`
   (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`,
@@ -82,7 +89,7 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. 
   account's session setup fails the record's read-write open, which the
   installer treats as installed: the install never runs with account
   authority and the launcher holds no install decision of its own.
-- Session setup still runs once per session for per-account volatile state
+- Session setup still runs once per generation for per-account volatile state
   (`Volatile Environment`, `HKCU\Environment`). The launcher never writes
   registry values or profile folders itself.
 - User scope: profile folders (Desktop, Documents, AppData, ...) are created

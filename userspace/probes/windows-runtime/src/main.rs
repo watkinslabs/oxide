@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use windows_runtime::{bootstrap, RuntimeRequest};
+use windows_runtime::{boot_event, bootstrap, RuntimeRequest};
 mod compositor;
 
 fn main() -> ExitCode {
@@ -154,7 +154,7 @@ fn user_paths() -> ExitCode {
 fn launch(args: &mut impl Iterator<Item = std::ffi::OsString>, session_boot: bool) -> ExitCode {
     let values = args.collect::<Vec<_>>();
     if !valid_launch_args(&values) { usage(); return ExitCode::from(2); }
-    if session_boot { if let Err(code) = boot_session(&values) { return code; } }
+    if session_boot { boot_session(&values); }
     let image = PathBuf::from(&values[0]);
     let windows_path = values[1].as_os_str().as_bytes();
     let command_line = values[2].as_os_str().as_bytes();
@@ -193,25 +193,28 @@ fn launch(args: &mut impl Iterator<Item = std::ffi::OsString>, session_boot: boo
 }
 
 /// Run the prefix setup before this launch reads its registry environment,
-/// once per session (`31ab§3`). The session directory is the one holding the
-/// registry socket. A setup that fails is reported and the launch proceeds,
-/// as a failed setup start does not stop the application it precedes.
-fn boot_session(values: &[std::ffi::OsString]) -> Result<(), ExitCode> {
-    let Some(session) = PathBuf::from(&values[9]).parent().map(PathBuf::from) else { usage(); return Err(ExitCode::from(2)); };
-    let boot = match bootstrap::SessionBoot::acquire(&session) {
-        Ok(boot) => boot,
-        Err(error) => { eprintln!("windows-runtime phase=bootstrap operation=session_lock outcome=fail error={error}"); return Err(ExitCode::from(1)); }
-    };
-    if boot.step() == bootstrap::Step::AlreadyBooted { eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome=already_booted"); return Ok(()); }
-    let (Ok(launcher), Some(args)) = (env::current_exe(), bootstrap::setup_arguments(values)) else {
-        eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome=fail error=launcher_unresolved"); return Ok(());
-    };
-    let outcome = bootstrap::run_setup(&launcher, &args, Some(bootstrap::SETUP_WAIT));
-    eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome={outcome:?}");
-    if bootstrap::records_session(&outcome) {
-        if let Err(error) = boot.mark_done() { eprintln!("windows-runtime phase=bootstrap operation=session_record outcome=fail error={error}"); }
+/// once per object-server generation (`31ab§3`): the launch that creates the
+/// boot event runs setup and waits for it; one that finds the event waits on
+/// it. A setup that fails, and an event that cannot be made, are reported and
+/// the launch proceeds, as a failed setup does not stop the application it
+/// precedes. The launcher's handle closes before the handoff.
+fn boot_session(values: &[std::ffi::OsString]) {
+    let (event, status) = boot_event::BootEvent::open();
+    match boot_event::step(status) {
+        boot_event::Step::NoEvent => { eprintln!("windows-runtime phase=bootstrap operation=boot_event outcome=fail ntstatus=0x{status:08x}"); }
+        boot_event::Step::AwaitSetup => {
+            let waited = event.as_ref().map_or(status, |event| event.wait(bootstrap::SETUP_WAIT.as_millis() as u64));
+            eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome=already_booted wait=0x{waited:08x}");
+        }
+        boot_event::Step::RunSetup => {
+            let (Ok(launcher), Some(args)) = (env::current_exe(), bootstrap::setup_arguments(values)) else {
+                eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome=fail error=launcher_unresolved"); return;
+            };
+            let outcome = bootstrap::run_setup(&launcher, &args, Some(bootstrap::SETUP_WAIT));
+            eprintln!("windows-runtime phase=bootstrap operation=prefix_setup outcome={outcome:?}");
+        }
     }
-    Ok(())
+    drop(event);
 }
 
 fn valid_launch_args(values: &[std::ffi::OsString]) -> bool {
