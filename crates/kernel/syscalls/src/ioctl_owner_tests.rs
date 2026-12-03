@@ -126,6 +126,12 @@ fn ext4_tune_codec_pins_the_native_232_byte_abi() {
 }
 
 #[test]
+fn ext4_swap_boot_is_a_no_argument_file_owned_ioctl() {
+    assert_eq!(EXT4_IOC_SWAP_BOOT, 0x0000_6611);
+    assert_eq!(ioctl_owner(EXT4_IOC_SWAP_BOOT, reg()), IoctlOwner::FileOps);
+}
+
+#[test]
 fn the_filesystem_ioctl_set_is_skipped_for_anon_fds_only() {
     assert!(fs_unlocked_ioctl_applies(reg()));
     assert!(fs_unlocked_ioctl_applies(IoctlFile { ft: FileType::Directory, anon: false }),

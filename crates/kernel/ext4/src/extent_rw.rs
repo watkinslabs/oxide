@@ -20,6 +20,7 @@
 // - shift: fallocate COLLAPSE_RANGE / INSERT_RANGE logical-block re-indexing.
 
 mod append;
+pub(crate) mod boot_swap;
 mod credits;
 mod collect;
 pub(crate) mod delalloc;
