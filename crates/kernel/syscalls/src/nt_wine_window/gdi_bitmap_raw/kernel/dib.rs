@@ -213,11 +213,13 @@ fn set_dibits_to_device(dc: u64, dst: Rect, src_x: i32, src_y: i32, start: u32, 
     if !request.header.is_valid(false) { return 0; }
     let Some(len) = image_bytes(&request.header) else { return 0; };
     let Some(source) = read_bits(bits, len) else { return 0; };
-    let Ok((colors, _)) = crate::nt_gdi::colors_for(dc) else { return 0; };
+    let Ok(raster) = crate::nt_gdi::raster_dc(dc) else { return 0; };
     let source_rect = ipc::win32_gdi::BltCoords { x: src_x, y: src_y, width: dst.width, height: dst.height };
-    let target = ipc::win32_gdi::BltCoords { x: dst.x, y: dst.y, width: dst.width, height: dst.height };
+    // The destination is logical in the context; the image's own rows are not.
+    let Some(target) = ipc::win32_gdi::BltCoords { x: dst.x, y: dst.y, width: dst.width, height: dst.height }
+        .translated(raster.origin) else { return 0; };
     crate::nt_gdi::with_gdi(|state| state.draw_dib(handle, target, source_rect, &request.header, &request.table,
-        request.masks, &source, start, lines, SRCCOPY, colors, ipc::win32_gdi::COLORONCOLOR)).unwrap_or(0) as u64
+        request.masks, &source, start, lines, SRCCOPY, raster.colors, ipc::win32_gdi::COLORONCOLOR)).unwrap_or(0) as u64
 }
 
 fn stretch_dibits(dc: u64, dst: Rect, src: Rect, bits: u64, info: u64, usage: u32, code: u32) -> u64 {
@@ -228,10 +230,12 @@ fn stretch_dibits(dc: u64, dst: Rect, src: Rect, bits: u64, info: u64, usage: u3
     if !request.header.is_valid(false) { return 0; }
     let Some(len) = image_bytes(&request.header) else { return 0; };
     let Some(source) = read_bits(bits, len) else { return 0; };
-    let Ok((colors, mode)) = crate::nt_gdi::colors_for(dc) else { return 0; };
+    let Ok(raster) = crate::nt_gdi::raster_dc(dc) else { return 0; };
     let source_rect = ipc::win32_gdi::BltCoords { x: src.x, y: src.y, width: src.width, height: src.height };
-    let target = ipc::win32_gdi::BltCoords { x: dst.x, y: dst.y, width: dst.width, height: dst.height };
+    // The destination is logical in the context; the image's own rows are not.
+    let Some(target) = ipc::win32_gdi::BltCoords { x: dst.x, y: dst.y, width: dst.width, height: dst.height }
+        .translated(raster.origin) else { return 0; };
     let lines = request.header.height.unsigned_abs();
     crate::nt_gdi::with_gdi(|state| state.draw_dib(handle, target, source_rect, &request.header, &request.table,
-        request.masks, &source, 0, lines, code, colors, mode)).unwrap_or(0) as u64
+        request.masks, &source, 0, lines, code, raster.colors, raster.mode)).unwrap_or(0) as u64
 }
