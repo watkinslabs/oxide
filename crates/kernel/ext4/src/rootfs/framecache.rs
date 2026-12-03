@@ -209,6 +209,9 @@ impl Ext4FrameStore {
         rmap
     }
 
+    /// Whether a replacement inode may converge here; final eviction is irreversible. # C: O(1)
+    pub(crate) fn accepts_inode(&self) -> bool { !self.evicting.load(Ordering::Acquire) }
+
     /// Caller holds `pages`, serializing the last removal with first publish.
     fn release_resident_cache_if_empty_locked(&self, empty: bool) {
         if !empty { return; }

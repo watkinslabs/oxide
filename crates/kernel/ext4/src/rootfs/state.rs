@@ -110,13 +110,15 @@ impl RootfsState {
     {
         let mut stores = self.frame_stores.lock();
         if let Some(store) = stores.get(&(ino, generation)).and_then(Weak::upgrade) {
-            // The canonical inode supplies the current size. A store can
-            // predate a size publication, but must never remain below the
-            // inode bound used by a page fault; otherwise a valid mid-file
-            // fill is misreported as a short read and becomes SIGBUS.
-            store.set_size_max(size);
-            let rmap = store.file_rmap();
-            return (store, rmap);
+            if store.accepts_inode() {
+                // The canonical inode supplies the current size. A store can
+                // predate a size publication, but must never remain below the
+                // inode bound used by a page fault; otherwise a valid mid-file
+                // fill is misreported as a short read and becomes SIGBUS.
+                store.set_size_max(size);
+                let rmap = store.file_rmap();
+                return (store, rmap);
+            }
         }
         let (store, rmap) = super::framecache::Ext4FrameStore::new(self.clone(), ino, generation, size);
         stores.insert((ino, generation), Arc::downgrade(&store));
