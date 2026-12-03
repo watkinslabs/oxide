@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 pub mod caret;
 pub mod extended_frame;
 pub mod icon;
+pub mod keymap;
 pub mod managed;
 pub mod title;
 
@@ -56,7 +57,11 @@ pub enum Opcode {
     Monitors = 0x101,
     /// i32 x,y; u32 width,height.
     Configure = 0x102,
-    /// u32 virtual_key, scan_code, pressed (0/1), modifiers.
+    /// u32 scan (E0 keys carry `keymap::SCAN_E0`, E1 keys `keymap::SCAN_E1`),
+    /// pressed (0/1), modifiers (key-lParam previous-state bit), locks (the
+    /// `keymap::LOCK_*` keys on before this transition).
+    /// The display reports the physical key; the virtual key it is belongs to
+    /// the keyboard layout of the thread receiving it.
     Key = 0x103,
     // 0x104 is unassigned: the display reports keys, never the characters
     // they make; characters come from TranslateMessage.
@@ -71,6 +76,8 @@ pub enum Opcode {
     /// i32 x,y; u32 width,height: the display has lost the pixels of that
     /// rectangle of the window and cannot restore them from what it retains.
     Damage = 0x109,
+    /// Desktop scoped: the display's keyboard layouts (`keymap`).
+    Keymap = 0x10a,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,10 +115,12 @@ impl Opcode {
         Ok(match value { 1 => Self::Create, 2 => Self::Destroy, 3 => Self::Visibility,
             4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 11 => Self::Icon, 12 => Self::ExtendedFrame, 0x101 => Self::Monitors,
             0x102 => Self::Configure, 0x103 => Self::Key,
-            0x105 => Self::Pointer, 0x106 => Self::Close, 0x107 => Self::Ack, 0x108 => Self::Focus, 0x109 => Self::Damage, _ => return Err(Error::Opcode) })
+            0x105 => Self::Pointer, 0x106 => Self::Close, 0x107 => Self::Ack, 0x108 => Self::Focus, 0x109 => Self::Damage, 0x10a => Self::Keymap, _ => return Err(Error::Opcode) })
     }
     /// # C: O(1)
     pub fn from_backend(self) -> bool { (self as u16) >= Self::Monitors as u16 }
+    /// Records about the desktop rather than one window carry no HWND. # C: O(1)
+    pub fn desktop_scoped(self) -> bool { matches!(self, Self::Monitors | Self::Keymap) }
 }
 
 impl Header {
@@ -129,7 +138,7 @@ impl Header {
     pub fn validate(self) -> Result<(), Error> {
         let n = self.length as usize;
         if n > MAX_PAYLOAD || self.sequence == 0 { return Err(Error::Length); }
-        if (self.opcode == Opcode::Monitors) != (self.hwnd == 0) { return Err(Error::Payload); }
+        if self.opcode.desktop_scoped() != (self.hwnd == 0) { return Err(Error::Payload); }
         let valid = match self.opcode {
             Opcode::Create => n == 32,
             Opcode::Reparent => n == 24,
@@ -145,6 +154,7 @@ impl Header {
             Opcode::Icon => n <= icon::MAX_BYTES,
             Opcode::ExtendedFrame => n == extended_frame::PAYLOAD_BYTES,
             Opcode::Monitors => n >= 4 && n <= 4 + MAX_MONITORS * 32 && (n - 4) % 32 == 0,
+            Opcode::Keymap => n <= keymap::MAX_BYTES,
         };
         if valid { Ok(()) } else { Err(Error::Length) }
     }
@@ -264,7 +274,11 @@ impl Record {
                 if flags & !(POSITION_ORDER | POSITION_ACTIVATE) != 0 || u32_at(p, 12)? != 0
                     || (flags & POSITION_ORDER == 0 && u64_at(p, 0)? != 0) { return Err(Error::Payload); }
             }
-            Opcode::Key => { if u32_at(p, 8)? > 1 { return Err(Error::Payload); } }
+            Opcode::Key => {
+                let scan = u32_at(p, 0)?;
+                if scan >= keymap::SCAN_LIMIT || scan & 0xff == 0 || u32_at(p, 4)? > 1 || u32_at(p, 12)? & !keymap::LOCKS != 0 { return Err(Error::Payload); }
+            }
+            Opcode::Keymap => { keymap::Keymap::decode(p)?; }
             Opcode::Title => { if p.contains(&0) || core::str::from_utf8(p).is_err() { return Err(Error::Payload); } }
             Opcode::Frame => {
                 let (width, height) = (u32_at(p, 0)?, u32_at(p, 4)?);

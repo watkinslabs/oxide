@@ -15,12 +15,12 @@ pub(crate) fn event(opcode: Opcode, id: WindowId, payload: Vec<u8>) -> Record {
 }
 pub(crate) fn words(values: &[u32]) -> Vec<u8> { values.iter().flat_map(|word| word.to_le_bytes()).collect() }
 pub(crate) fn deliver(state: &mut WindowManager, event: &Record) -> bool {
-    apply_event(state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), event, |_, _, _, _, _, _, _| panic!("unexpected pointer"))
+    apply_event(state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), event, None, |_, _, _, _, _, _, _| panic!("unexpected pointer"))
 }
 /// Deliver against a latch the caller keeps, so a run of key transitions is
 /// decided against the state the ones before it left.
 pub(crate) fn deliver_keys(state: &mut WindowManager, keys: &mut SysKeyLatch, event: &Record) -> bool {
-    apply_event(state, keys, &mut crate::nt_window::send::Queue::new(), event, |_, _, _, _, _, _, _| panic!("unexpected pointer"))
+    apply_event(state, keys, &mut crate::nt_window::send::Queue::new(), event, None, |_, _, _, _, _, _, _| panic!("unexpected pointer"))
 }
 pub(crate) fn next(state: &mut WindowManager) -> Option<WinMessage> {
     state.peek_for_thread(17, gui::MessageFilter { hwnd: None, first: 0, last: 0 }, true)
@@ -31,7 +31,7 @@ fn configure_packet_queues_owner_callbacks_before_geometry_changes(){
     let mut state=WindowManager::new();let id=state.create(17,None,42).unwrap();
     let old=WindowRect{left:0,top:0,right:300,bottom:200};state.set_rect(id,old).unwrap();
     let record=event(Opcode::Configure,id,words(&[10,20,400,250]));let mut sent=crate::nt_window::send::Queue::new();
-    assert!(apply_event(&mut state,&mut SysKeyLatch::default(),&mut sent,&record,|_,_,_,_,_,_,_|false));
+    assert!(apply_event(&mut state,&mut SysKeyLatch::default(),&mut sent,&record, None, |_,_,_,_,_,_,_|false));
     assert_eq!(state.rect(id),Some(old));assert!(sent.has_for_tid(17),"the display geometry waits for the window's thread");assert!(!sent.has_for_tid(18));
     assert!(next(&mut state).is_none(),"WM_SIZE must follow the nonclient callback, not packet arrival");
 }
@@ -109,8 +109,12 @@ fn configure_mutates_canonical_geometry_and_posts_only_paint() {
 #[test]
 fn raw_x11_key_fields_and_unknown_modifiers_are_rejected() {
     let (mut state, id) = state();
-    // The Alt context bit is this side's own: a source may not state it.
-    for fields in [[0, 38, 1, 0], [0x100, 38, 1, 0], [0x41, 0x100, 1, 0], [0x41, 0x1e, 1, 8], [0x41, 0x1e, 1, KEY_ALT]] {
+    // The Alt context bit and the extended bit are this side's own: a source
+    // may not state them, nor a scan code with no key, nor an unknown lock.
+    for fields in [[0, 1, 0, 0], [0x100, 1, 0, 0], [0x300, 1, 0, 0], [0x1e, 2, 0, 0], [0x1e, 1, 0, 8]] {
+        assert!(Record::new(Opcode::Key, 1, id.raw() as u64, words(&fields)).is_err());
+    }
+    for fields in [[0x1e, 1, KEY_ALT, 0], [0x1e, 1, KEY_EXTENDED, 0], [0x7f, 1, 0, 0]] {
         assert!(!deliver(&mut state, &event(Opcode::Key, id, words(&fields))));
     }
     assert_eq!(next(&mut state), None);
@@ -119,8 +123,8 @@ fn raw_x11_key_fields_and_unknown_modifiers_are_rejected() {
 #[test]
 fn malformed_and_stale_events_do_not_mutate_or_enqueue() {
     let (mut state, id) = state();
-    let mut malformed = event(Opcode::Key, id, words(&[0x41, 0x1e, 1, 0]));
-    malformed.payload[8] = 2;
+    let mut malformed = event(Opcode::Key, id, words(&[0x1e, 1, 0, 0]));
+    malformed.payload[4] = 2;
     assert!(!deliver(&mut state, &malformed));
     let mut wide = event(Opcode::Close, id, vec![]);
     wide.header.hwnd |= 1u64 << 32;
@@ -136,7 +140,7 @@ fn pointer_forwards_absolute_signed_client_coordinates_and_win32_buttons_once() 
     let (mut state, id) = state();
     let record = event(Opcode::Pointer, id, words(&[-4i32 as u32, 12, gui::MK_LBUTTON as u32, -120i32 as u32, 120]));
     let mut calls = 0;
-    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, |owner, target, x, y, buttons, wheel, hwheel| {
+    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |owner, target, x, y, buttons, wheel, hwheel| {
         calls += 1;
         assert!(owner.get(target).is_some());
         assert_eq!((target, x, y, buttons, wheel, hwheel), (id, -4, 12, 1, -120, 120)); true
@@ -184,7 +188,7 @@ fn bridge_pointer_reaches_canonical_capture_queue() {
     state.set_rect(capture, WindowRect { left: 100, top: 200, right: 300, bottom: 400 }).unwrap();
     state.set_capture(17, capture).unwrap();
     let record = event(Opcode::Pointer, id, words(&[1, 2, gui::MK_LBUTTON as u32, 120, -120i32 as u32]));
-    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, |state, id, x, y, buttons, wheel, hwheel| {
+    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |state, id, x, y, buttons, wheel, hwheel| {
         state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok()
     }));
     let motion = next(&mut state).unwrap();
@@ -289,18 +293,19 @@ fn bridge_key_queues_only_the_key_and_canonical_control_state() {
     const VK_CONTROL: u32 = 0x11;
     const VK_LCONTROL: u32 = 0xa2;
     let (mut state, id) = state();
-    assert!(deliver(&mut state, &event(Opcode::Key, id, words(&[VK_LCONTROL, 0x1d, 1, 0]))));
+    assert!(deliver(&mut state, &event(Opcode::Key, id, words(&[0x1d, 1, 0, 0]))));
     assert_ne!(state.async_key_state(VK_LCONTROL as i32) as u16 & 0x8000, 0);
     assert_eq!(next(&mut state).unwrap().wparam, VK_CONTROL as u64);
     assert_ne!(state.key_state(17, VK_CONTROL as i32) as u16 & 0x8000, 0);
-    assert!(deliver(&mut state, &event(Opcode::Key, id, words(&[0x41, 0x1e, 1, 0]))));
+    assert!(deliver(&mut state, &event(Opcode::Key, id, words(&[0x1e, 1, 0, 0]))));
     let key = next(&mut state).unwrap();
     assert_eq!(key.message, gui::WM_KEYDOWN);
     assert_eq!(next(&mut state), None, "the display queues no character beside the key");
     // Control+A translates against the retrieved key state to one control character.
-    let translation = gui::kbd_layout::translate(key.message, key.wparam, key.lparam, || state.keyboard_state(17));
-    assert_eq!(translation.post, Some((WM_CHAR, 0x01, key.lparam)));
-    assert!(deliver(&mut state, &event(Opcode::Key, id, words(&[VK_LCONTROL, 0x1d, 0, 0]))));
+    let us = gui::kbd_layout::KbdLayout::us(gui::locale_layout(gui::DEFAULT_LOCALE));
+    let translation = gui::kbd_layout::translate(key.message, key.wparam, key.lparam, |vkey, scan| gui::kbd_layout::to_unicode(&us, vkey, scan, &state.keyboard_state(17), &mut 0));
+    assert_eq!(translation.posts[0], Some((WM_CHAR, 0x01, key.lparam)));
+    assert!(deliver(&mut state, &event(Opcode::Key, id, words(&[0x1d, 0, 0, 0]))));
     next(&mut state).unwrap();
     assert_eq!(state.key_state(17, VK_CONTROL as i32) as u16 & 0x8000, 0);
 }
@@ -328,8 +333,8 @@ fn focused_child_on_another_thread_owns_keys_and_message_time_control_state() {
     state.set_focus(CHILD_TID, Some(child)).unwrap();
     let any = gui::MessageFilter { hwnd: None, first: 0, last: 0 };
     while state.peek_for_thread(CHILD_TID, any, true).is_some() {}
-    assert!(deliver(&mut state, &event(Opcode::Key, main, words(&[0xa2, 0x1d, 1, 0]))));
-    assert!(deliver(&mut state, &event(Opcode::Key, main, words(&[0xa2, 0x1d, 0, 0]))));
+    assert!(deliver(&mut state, &event(Opcode::Key, main, words(&[0x1d, 1, 0, 0]))));
+    assert!(deliver(&mut state, &event(Opcode::Key, main, words(&[0x1d, 0, 0, 0]))));
     assert_eq!(next(&mut state), None);
     let down = state.peek_for_thread(CHILD_TID, any, true).unwrap();
     assert_eq!((down.hwnd, down.message, down.wparam), (Some(child), gui::WM_KEYDOWN, VK_CONTROL as u64));
@@ -377,7 +382,7 @@ fn a_desktop_click_becomes_a_button_down_and_up_on_the_window_queue() {
     let (mut state, id) = state();
     let deliver_pointer = |state: &mut WindowManager, buttons: u32| {
         let record = event(Opcode::Pointer, id, words(&[9, 11, buttons, 0, 0]));
-        apply_event(state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, |state, id, x, y, buttons, wheel, hwheel| state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok())
+        apply_event(state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |state, id, x, y, buttons, wheel, hwheel| state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok())
     };
     assert!(deliver_pointer(&mut state, gui::MK_LBUTTON as u32));
     assert!(deliver_pointer(&mut state, 0));
@@ -397,11 +402,11 @@ fn a_desktop_click_becomes_a_button_down_and_up_on_the_window_queue() {
 fn a_desktop_focus_report_reaches_the_windows_thread_and_keys_follow_the_focus() {
     let (mut state, id) = state();
     let mut sent = crate::nt_window::send::Queue::new();
-    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut sent, &event(Opcode::Focus, id, words(&[1])), |_, _, _, _, _, _, _| false));
+    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut sent, &event(Opcode::Focus, id, words(&[1])), None, |_, _, _, _, _, _, _| false));
     assert_eq!(sent.queued(17), alloc::vec![(id.raw() as u64, crate::nt_window::internal_message::WM_WINE_DISPLAY_FOCUS, 1, 0)]);
     state.set_active(Some(id)).unwrap();
     state.set_focus(17, Some(id)).unwrap();
-    let key = event(Opcode::Key, id, words(&[0x41, 0x1e, 1, 0]));
+    let key = event(Opcode::Key, id, words(&[0x1e, 1, 0, 0]));
     assert!(deliver(&mut state, &key));
     assert_eq!(next(&mut state).map(|message| (message.message, message.wparam)), Some((gui::WM_KEYDOWN, 0x41)));
 }

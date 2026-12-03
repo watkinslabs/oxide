@@ -62,13 +62,19 @@ pub enum BridgeEvent {
     /// coordinates.
     Damage { hwnd: u32, rect: Rect },
     Input(InputEvent),
+    /// The display's keyboard layouts (`keymap`), desktop scoped.
+    Keymap(syscall::nt_compositor::keymap::Keymap),
     Close { hwnd: u32 },
     Destroyed { hwnd: u32 },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InputEvent {
-    Key { hwnd: u32, press: bool, virtual_key: u32, scan_code: u8, modifiers: u32 },
+    /// X form, before translation: an X keycode and an X modifier state.
+    Key { hwnd: u32, press: bool, keycode: u8, state: u32 },
+    /// Translated form: the physical scan code (`keyboard::evdev_x11_scan`),
+    /// the previous-state bit, and the lock keys on before the transition.
+    Scan { hwnd: u32, press: bool, scan: u32, modifiers: u32, locks: u32 },
     /// X forms, before translation: an X button number and an X modifier
     /// state, neither of which is a Win32 value.
     Button { hwnd: u32, press: bool, button: u8, x: i16, y: i16, state: u16 },
@@ -184,11 +190,18 @@ pub(crate) fn encode_event(event: &BridgeEvent, next: u64) -> Result<(Opcode, u6
         BridgeEvent::Damage { hwnd, rect } => Ok((Opcode::Damage, *hwnd as u64, wire_rect(*rect)?, next)),
         BridgeEvent::Close { hwnd } => Ok((Opcode::Close, *hwnd as u64, Vec::new(), next)),
         BridgeEvent::Destroyed { hwnd } => Ok((Opcode::Ack, *hwnd as u64, 0u32.to_le_bytes().to_vec(), next)),
-        BridgeEvent::Input(InputEvent::Key { hwnd, press, virtual_key, scan_code, modifiers }) => { if *virtual_key == 0 || *virtual_key > 0xff || *modifiers & !(crate::keyboard::KEY_EXTENDED | crate::keyboard::KEY_ALT | crate::keyboard::KEY_PREVIOUS) != 0 { return Err(TransportError::Unsupported); } let mut p = Vec::new(); p.extend_from_slice(&virtual_key.to_le_bytes()); p.extend_from_slice(&(*scan_code as u32).to_le_bytes()); p.extend_from_slice(&(*press as u32).to_le_bytes()); p.extend_from_slice(&modifiers.to_le_bytes()); Ok((Opcode::Key, *hwnd as u64, p, next)) }
+        BridgeEvent::Input(InputEvent::Scan { hwnd, press, scan, modifiers, locks }) => {
+            if *scan & 0xff == 0 || *scan >= syscall::nt_compositor::keymap::SCAN_LIMIT || *modifiers & !crate::keyboard::KEY_PREVIOUS != 0
+                || *locks & !syscall::nt_compositor::keymap::LOCKS != 0 { return Err(TransportError::Unsupported); }
+            let mut p = Vec::new();
+            for word in [*scan, *press as u32, *modifiers, *locks] { p.extend_from_slice(&word.to_le_bytes()); }
+            Ok((Opcode::Key, *hwnd as u64, p, next))
+        }
+        BridgeEvent::Keymap(keymap) => Ok((Opcode::Keymap, 0, keymap.encode().map_err(|_| TransportError::Unsupported)?, next)),
         // The X forms never reach the wire: an X modifier state read as a
         // Win32 button mask reports a click that did not happen and loses the
         // one that did, so the translation is not optional.
-        BridgeEvent::Input(InputEvent::Button { .. }) | BridgeEvent::Input(InputEvent::Motion { .. }) => Err(TransportError::Unsupported),
+        BridgeEvent::Input(InputEvent::Button { .. }) | BridgeEvent::Input(InputEvent::Motion { .. }) | BridgeEvent::Input(InputEvent::Key { .. }) => Err(TransportError::Unsupported),
         BridgeEvent::Input(InputEvent::Pointer { hwnd, x, y, buttons, wheel, hwheel }) => {
             if buttons & !crate::pointer::MK_ALL != 0 || i16::try_from(*wheel).is_err() || i16::try_from(*hwheel).is_err() { return Err(TransportError::Unsupported); }
             let mut p = Vec::new();

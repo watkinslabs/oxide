@@ -184,9 +184,12 @@ fn injected_pointer_and_keys_reach_the_bridge_under_a_compositor() {
     let pressed = pointer.iter().position(|(_, _, p)| wire::u32_at(p, 8) == Ok(MK_LBUTTON))
         .expect("a press carries MK_LBUTTON");
     assert!(pointer[pressed + 1..].iter().any(|(_, _, p)| wire::u32_at(p, 8) == Ok(0)), "the release clears the mask");
-    // 'a' is VK_A with the physical scan code, not the keysym or the keycode.
-    assert_eq!(wire::u32_at(&keys[0].2, 0), Ok(0x41));
-    assert_eq!(wire::u32_at(&keys[0].2, 4), Ok(0x1e));
-    assert_eq!(wire::u32_at(&keys[0].2, 8), Ok(1));
-    assert_eq!(wire::u32_at(&keys[1].2, 8), Ok(0));
+    // 'a' is the physical scan code, not the keysym, the keycode or a virtual
+    // key: which virtual key it is belongs to the kernel's layout, built from
+    // the keymap record that precedes every key.
+    let keymap = seen.iter().position(|op| *op == Opcode::Keymap).expect("the display publishes its keymap");
+    assert!(keymap < seen.iter().position(|op| *op == Opcode::Key).unwrap(), "the keymap precedes the keys; records {seen:?}");
+    assert_eq!(wire::u32_at(&keys[0].2, 0), Ok(0x1e));
+    assert_eq!(wire::u32_at(&keys[0].2, 4), Ok(1));
+    assert_eq!(wire::u32_at(&keys[1].2, 4), Ok(0));
 }

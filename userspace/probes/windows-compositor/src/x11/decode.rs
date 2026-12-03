@@ -14,7 +14,7 @@ pub fn decode_event(raw: &[u8]) -> Option<BridgeEvent> {
     match kind {
         ffi::CLIENT_MESSAGE => Some(BridgeEvent::Close { hwnd: xid(4) }),
         ffi::CONFIGURE_NOTIFY => Some(BridgeEvent::Configure { hwnd: xid(8), rect: Rect { left: i16::from_ne_bytes([raw[16], raw[17]]) as i32, top: i16::from_ne_bytes([raw[18], raw[19]]) as i32, right: i16::from_ne_bytes([raw[16], raw[17]]) as i32 + u16::from_ne_bytes([raw[20], raw[21]]) as i32, bottom: i16::from_ne_bytes([raw[18], raw[19]]) as i32 + u16::from_ne_bytes([raw[22], raw[23]]) as i32 } }),
-        ffi::KEY_PRESS | ffi::KEY_RELEASE => Some(BridgeEvent::Input(InputEvent::Key { hwnd: xid(12), press: kind == ffi::KEY_PRESS, virtual_key: 0, scan_code: raw[1], modifiers: u16::from_ne_bytes([raw[28], raw[29]]) as u32 })),
+        ffi::KEY_PRESS | ffi::KEY_RELEASE => Some(BridgeEvent::Input(InputEvent::Key { hwnd: xid(12), press: kind == ffi::KEY_PRESS, keycode: raw[1], state: u16::from_ne_bytes([raw[28], raw[29]]) as u32 })),
         ffi::BUTTON_PRESS | ffi::BUTTON_RELEASE => Some(BridgeEvent::Input(InputEvent::Button { hwnd: xid(12), press: kind == ffi::BUTTON_PRESS, button: raw[1], x: i16::from_ne_bytes([raw[24], raw[25]]), y: i16::from_ne_bytes([raw[26], raw[27]]), state: u16::from_ne_bytes([raw[28], raw[29]]) })),
         ffi::MOTION_NOTIFY => Some(BridgeEvent::Input(InputEvent::Motion { hwnd: xid(12), x: i16::from_ne_bytes([raw[24], raw[25]]), y: i16::from_ne_bytes([raw[26], raw[27]]), state: u16::from_ne_bytes([raw[28], raw[29]]) })),
         // A pointer-boundary focus event reports where the pointer is, not who

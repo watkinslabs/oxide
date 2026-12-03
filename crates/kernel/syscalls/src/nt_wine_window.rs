@@ -335,8 +335,18 @@ fn translate_raw_message(pointer: u64) -> u64 {
 /// # C: O(N_char_entries) plus the post
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) fn translate_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> u64 {
-    let translation = ipc::win32_window::kbd_layout::translate(message, wparam, lparam, crate::nt_window::keyboard_state_current);
-    if let Some((character, unit, char_lparam)) = translation.post {
+    use crate::nt_window::user_input as owner;
+    let translation = ipc::win32_window::kbd_layout::translate(message, wparam, lparam, |vkey, scan| {
+        // Layout and held accent are read outside the key-state read; each
+        // takes the GUI lock on its own.
+        let layout = owner::keyboard_layout_object_for_current(0);
+        let state = crate::nt_window::keyboard_state_current();
+        let mut held = owner::take_held_accent_for_current();
+        let typed = ipc::win32_window::kbd_layout::to_unicode(&layout, vkey, scan, &state, &mut held);
+        owner::hold_accent_for_current(held);
+        typed
+    });
+    for (character, unit, char_lparam) in translation.posts.into_iter().flatten() {
         crate::nt_window::position::dropdown_trace::sys_char(hwnd, character, unit);
         let _ = crate::nt_window::dispatch(NtCall {
             service: NtService::PostMessage,

@@ -67,23 +67,31 @@ fn xvfb_position_wire_controls_server_stack_order() {
     unsafe { ffi::xcb_disconnect(conn); }
 }
 
+/// The display publishes its keymap first, then reports keys as scan codes
+/// with no character and no virtual key: Shift+1 is scan 0x02, Control+A
+/// scan 0x1e, whatever they type.
 #[test]
-fn xvfb_xkb_layout_modifiers_reach_vk_wire_without_text() {
+fn xvfb_keys_reach_the_wire_as_scan_codes_after_the_keymap() {
     let server = xvfb();
     let mut backend = Backend::connect(Some(&server.display)).unwrap();
+    let Some(BridgeEvent::Keymap(keymap)) = backend.pending_event_for_test() else { panic!("the keymap record is the first event") };
+    assert!(!keymap.layouts.is_empty());
+    assert!(crate::protocol::encode_event(&BridgeEvent::Keymap(keymap), 1).is_ok());
     let hwnd = 0x61;
     backend.handle_command(BridgeCommand::Create { hwnd, title: Vec::new(), rect: Rect { left: 0, top: 0, right: 80, bottom: 40 }, parent: 0, style: 0, ex_style: 0 }).unwrap();
-    let press_shift = backend.map_input_for_test(InputEvent::Key { hwnd, press: true, virtual_key: 0, scan_code: 50, modifiers: 0 }).unwrap();
-    let shifted_one = backend.map_input_for_test(InputEvent::Key { hwnd, press: true, virtual_key: 0, scan_code: 10, modifiers: 0 }).unwrap();
+    let key = |backend: &mut Backend, press, keycode| backend.map_input_for_test(InputEvent::Key { hwnd, press, keycode, state: 0 });
+    let press_shift = key(&mut backend, true, 50).unwrap();
+    let shifted_one = key(&mut backend, true, 10).unwrap();
     assert_eq!(backend.pending_event_for_test(), None, "a key is reported without a character beside it");
-    if let BridgeEvent::Input(InputEvent::Key { virtual_key, .. }) = shifted_one { assert_eq!(virtual_key, 0x31); } else { panic!("shifted digit did not produce key event"); }
+    assert_eq!(shifted_one, BridgeEvent::Input(InputEvent::Scan { hwnd, press: true, scan: 0x02, modifiers: 0, locks: 0 }));
     assert!(crate::protocol::encode_event(&press_shift, 1).is_ok());
-    let _ = backend.map_input_for_test(InputEvent::Key { hwnd, press: false, virtual_key: 0, scan_code: 10, modifiers: 0 });
-    let _ = backend.map_input_for_test(InputEvent::Key { hwnd, press: false, virtual_key: 0, scan_code: 50, modifiers: 0 });
-    let _ = backend.map_input_for_test(InputEvent::Key { hwnd, press: true, virtual_key: 0, scan_code: 37, modifiers: 0 });
-    let ctrl_a = backend.map_input_for_test(InputEvent::Key { hwnd, press: true, virtual_key: 0, scan_code: 38, modifiers: 0 }).unwrap();
+    let released = key(&mut backend, false, 10).unwrap();
+    assert_eq!(released, BridgeEvent::Input(InputEvent::Scan { hwnd, press: false, scan: 0x02, modifiers: crate::keyboard::KEY_PREVIOUS, locks: 0 }));
+    let _ = key(&mut backend, false, 50);
+    let _ = key(&mut backend, true, 37);
+    let ctrl_a = key(&mut backend, true, 38).unwrap();
     assert_eq!(backend.pending_event_for_test(), None, "Control+A is a key, not a character");
-    if let BridgeEvent::Input(InputEvent::Key { virtual_key, .. }) = ctrl_a { assert_eq!(virtual_key, 0x41); } else { panic!("Ctrl+A did not produce key event"); }
+    assert_eq!(ctrl_a, BridgeEvent::Input(InputEvent::Scan { hwnd, press: true, scan: 0x1e, modifiers: 0, locks: 0 }));
 }
 
 // 31gd desktop geometry: actual X11 properties, no WM identity or session-name prerequisite.
@@ -258,8 +266,9 @@ fn xvfb_pointer_wire_carries_win32_buttons_and_wheel_not_x11_state() {
     let mut seen = Vec::new();
     for _ in 0..500 {
         // The server exposes the window as it maps it, which this test's
-        // window has no pixels to answer; that is a separate contract.
-        while let Some(event) = backend.poll_event() { if !matches!(event, BridgeEvent::Damage { .. }) { seen.push(event); } }
+        // window has no pixels to answer, and the keymap leads every
+        // connection's events; both are separate contracts.
+        while let Some(event) = backend.poll_event() { if !matches!(event, BridgeEvent::Damage { .. } | BridgeEvent::Keymap(_)) { seen.push(event); } }
         if seen.len() >= 4 { break; }
         std::thread::sleep(Duration::from_millis(2));
     }

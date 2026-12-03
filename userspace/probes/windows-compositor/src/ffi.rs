@@ -9,6 +9,8 @@ pub type Visualid = u32;
 #[repr(C)] pub struct XkbContext { _private: [u8; 0] }
 #[repr(C)] pub struct XkbKeymap { _private: [u8; 0] }
 #[repr(C)] pub struct XkbState { _private: [u8; 0] }
+#[repr(C)] pub struct XkbComposeTable { _private: [u8; 0] }
+#[repr(C)] pub struct XkbComposeState { _private: [u8; 0] }
 
 #[repr(C)]
 pub struct Screen { pub root: Window, pub default_colormap: u32, pub white_pixel: u32, pub black_pixel: u32, pub current_input_masks: u32, pub width_in_pixels: u16, pub height_in_pixels: u16, pub width_in_millimeters: u16, pub height_in_millimeters: u16, pub min_installed_maps: u16, pub max_installed_maps: u16, pub root_visual: Visualid, pub backing_stores: u8, pub save_unders: u8, pub root_depth: u8, pub allowed_depths: u8 }
@@ -96,9 +98,24 @@ extern "C" {
     pub fn xkb_x11_state_new_from_device(keymap: *mut XkbKeymap, c: *mut Connection, device_id: c_int) -> *mut XkbState;
     pub fn xkb_state_update_key(state: *mut XkbState, key: u32, direction: u32) -> u32;
     pub fn xkb_state_key_get_one_sym(state: *mut XkbState, key: u32) -> u32;
-    pub fn xkb_state_key_get_layout(state: *mut XkbState, key: u32) -> u32;
-    pub fn xkb_keymap_key_get_syms_by_level(keymap: *mut XkbKeymap, key: u32, layout: u32, level: u32, syms_out: *mut *const u32) -> c_int;
     pub fn xkb_state_mod_name_is_active(state: *mut XkbState, name: *const c_char, component: u32) -> c_int;
+    pub fn xkb_state_new(keymap: *mut XkbKeymap) -> *mut XkbState;
+    pub fn xkb_state_update_mask(state: *mut XkbState, depressed_mods: u32, latched_mods: u32, locked_mods: u32, depressed_layout: u32, latched_layout: u32, locked_layout: u32) -> u32;
+    pub fn xkb_state_key_get_utf32(state: *mut XkbState, key: u32) -> u32;
+    pub fn xkb_state_serialize_layout(state: *mut XkbState, components: u32) -> u32;
+    pub fn xkb_state_led_name_is_active(state: *mut XkbState, name: *const c_char) -> c_int;
+    pub fn xkb_keymap_min_keycode(keymap: *mut XkbKeymap) -> u32;
+    pub fn xkb_keymap_max_keycode(keymap: *mut XkbKeymap) -> u32;
+    pub fn xkb_keymap_num_layouts(keymap: *mut XkbKeymap) -> u32;
+    pub fn xkb_keymap_mod_get_index(keymap: *mut XkbKeymap, name: *const c_char) -> u32;
+    pub fn xkb_keysym_to_utf32(keysym: u32) -> u32;
+    pub fn xkb_compose_table_new_from_locale(context: *mut XkbContext, locale: *const c_char, flags: u32) -> *mut XkbComposeTable;
+    pub fn xkb_compose_table_unref(table: *mut XkbComposeTable);
+    pub fn xkb_compose_state_new(table: *mut XkbComposeTable, flags: u32) -> *mut XkbComposeState;
+    pub fn xkb_compose_state_unref(state: *mut XkbComposeState);
+    pub fn xkb_compose_state_feed(state: *mut XkbComposeState, keysym: u32) -> c_int;
+    pub fn xkb_compose_state_get_status(state: *mut XkbComposeState) -> c_int;
+    pub fn xkb_compose_state_get_one_sym(state: *mut XkbComposeState) -> u32;
     pub fn xcb_intern_atom(c: *mut Connection, only_if_exists: u8, name_len: u16, name: *const c_char) -> InternAtomCookie;
     pub fn xcb_intern_atom_reply(c: *mut Connection, cookie: InternAtomCookie, error: *mut *mut c_void) -> *mut InternAtomReply;
     pub fn xcb_get_property(c: *mut Connection, delete: u8, window: Window, property: Atom, type_: Atom, long_offset: u32, long_length: u32) -> GetPropertyCookie;

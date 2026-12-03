@@ -5,6 +5,11 @@ const VK_CONTROL: usize = 0x11;
 const VK_CAPITAL: usize = 0x14;
 
 fn state() -> [u8; 256] { [0; 256] }
+fn us() -> KbdLayout { KbdLayout::us(0x0409_0409) }
+fn map_virtual_key(code: u32, kind: u32) -> u32 { us().map_virtual_key(code, kind) }
+fn vkey_to_wchar(vkey: u32, keys: &[u8; 256]) -> Option<u16> { us().vkey_to_wchar(vkey, keys).map(|typed| typed.unit) }
+fn wchar_to_vkey(chr: u16) -> Option<u16> { us().wchar_to_vkey(chr) }
+fn key_name(lparam: u32) -> Option<alloc::vec::Vec<u16>> { us().key_name(lparam) }
 
 #[test]
 fn the_scan_table_covers_every_documented_code_and_both_prefix_pages() {
@@ -135,16 +140,19 @@ fn a_side_agnostic_name_request_resolves_a_right_modifier_to_its_left_twin() {
 fn translate_answers_the_key_range_packets_and_releases() {
     use super::translate::*;
     let none = || -> [u8; 256] { panic!("the key state is read only for a layout lookup") };
-    assert_eq!(translate(0x00ff, 0x41, 0, none), Translation { result: false, post: None });
-    assert_eq!(translate(WM_KEYUP, 0x41, 0x001e_0001, none), Translation { result: true, post: None });
-    assert_eq!(translate(WM_KEYUP, VK_PROCESSKEY, 0, none), Translation { result: false, post: None });
-    assert_eq!(translate(WM_CHAR, 0x61, 0, none), Translation { result: true, post: None });
-    assert_eq!(translate(WM_KEYDOWN, VK_PACKET, 0x00e9_0001, none), Translation { result: true, post: Some((WM_CHAR, 0xe9, 1)) });
-    assert_eq!(translate(WM_SYSKEYDOWN, VK_PACKET, 0x0066_0001, none), Translation { result: true, post: Some((WM_SYSCHAR, 0x66, 1)) });
-    assert_eq!(translate(WM_KEYDOWN, VK_PROCESSKEY, 0, none), Translation { result: false, post: None });
+    let us = us();
+    let t = |message: u32, wparam: u64, lparam: i64, state: &dyn Fn() -> [u8; 256]| translate(message, wparam, lparam, |vkey, scan| to_unicode(&us, vkey, scan, &state(), &mut 0));
+    let posts = |first| [first, None];
+    assert_eq!(t(0x00ff, 0x41, 0, &none), Translation { result: false, posts: posts(None) });
+    assert_eq!(t(WM_KEYUP, 0x41, 0x001e_0001, &none), Translation { result: true, posts: posts(None) });
+    assert_eq!(t(WM_KEYUP, VK_PROCESSKEY, 0, &none), Translation { result: false, posts: posts(None) });
+    assert_eq!(t(WM_CHAR, 0x61, 0, &none), Translation { result: true, posts: posts(None) });
+    assert_eq!(t(WM_KEYDOWN, VK_PACKET, 0x00e9_0001, &none), Translation { result: true, posts: posts(Some((WM_CHAR, 0xe9, 1))) });
+    assert_eq!(t(WM_SYSKEYDOWN, VK_PACKET, 0x0066_0001, &none), Translation { result: true, posts: posts(Some((WM_SYSCHAR, 0x66, 1))) });
+    assert_eq!(t(WM_KEYDOWN, VK_PROCESSKEY, 0, &none), Translation { result: false, posts: posts(None) });
     // A function key goes through the layout and makes no character.
-    assert_eq!(translate(WM_KEYDOWN, 0x70, 0x003b_0001, || [0; 256]), Translation { result: true, post: None });
+    assert_eq!(t(WM_KEYDOWN, 0x70, 0x003b_0001, &|| [0; 256]), Translation { result: true, posts: posts(None) });
     // A released scan code makes no character through ToUnicodeEx.
-    assert_eq!(to_unicode(0x41, 0x801e, &[0; 256]), None);
-    assert_eq!(to_unicode(0x41, 0x001e, &[0; 256]), Some(b'a' as u16));
+    assert_eq!(to_unicode(&us, 0x41, 0x801e, &[0; 256], &mut 0).count(), 0);
+    assert_eq!(to_unicode(&us, 0x41, 0x001e, &[0; 256], &mut 0).typed(), &[b'a' as u16]);
 }

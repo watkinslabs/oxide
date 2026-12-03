@@ -1,4 +1,5 @@
-//! US keyboard layout tables: scan-code to virtual key, virtual key to
+//! US keyboard layout tables (the layout every desktop has, and the one a
+//! control-key lookup always reads): scan-code to virtual key, virtual key to
 //! characters per modifier combination, and the scan-code key names.
 
 /// Scan-code flags carried alongside the virtual key in the scan table.
@@ -14,6 +15,8 @@ pub const WCH_NONE: u16 = 0xf000;
 /// Shift-state column selected by a modifier bit combination. Index is the
 /// OR of the modifier bits; the value is the character column.
 pub const MOD_NUMBER: [u8; 8] = [0, 1, 2, 3, 0, 1, 0, 0];
+/// Column value of a modifier combination the layout gives no characters.
+pub const SHFT_INVALID: u8 = 0x0f;
 pub const MAX_MOD_BITS: u16 = 7;
 pub const KBD_SHIFT: u16 = 1;
 pub const KBD_CTRL: u16 = 2;
@@ -27,21 +30,25 @@ pub const CAPLOK: u8 = 0x01;
 /// caps-lock-off mapping.
 pub const SGCAPS: u8 = 0x02;
 
-/// One virtual key's characters, one per modifier column.
+/// Character columns an entry can carry.
+pub const COLUMNS: usize = 4;
+
+/// One virtual key's characters, one per modifier column. A set `dead` bit
+/// marks that column's character as a dead key's accent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct VkToWchars { pub vkey: u8, pub attributes: u8, pub wch: [u16; 4], pub modifications: usize }
+pub struct VkToWchars { pub vkey: u8, pub attributes: u8, pub wch: [u16; COLUMNS], pub modifications: usize, pub dead: u8 }
 
 const fn two(vkey: u8, plain: u16, shifted: u16, attributes: u8) -> VkToWchars {
-    VkToWchars { vkey, attributes, wch: [plain, shifted, 0, 0], modifications: 2 }
+    VkToWchars { vkey, attributes, wch: [plain, shifted, 0, 0], modifications: 2, dead: 0 }
 }
 const fn three(vkey: u8, plain: u16, shifted: u16, control: u16) -> VkToWchars {
-    VkToWchars { vkey, attributes: 0, wch: [plain, shifted, control, 0], modifications: 3 }
+    VkToWchars { vkey, attributes: 0, wch: [plain, shifted, control, 0], modifications: 3, dead: 0 }
 }
 const fn four(vkey: u8, plain: u16, shifted: u16, control: u16, alt: u16) -> VkToWchars {
-    VkToWchars { vkey, attributes: 0, wch: [plain, shifted, control, alt], modifications: 4 }
+    VkToWchars { vkey, attributes: 0, wch: [plain, shifted, control, alt], modifications: 4, dead: 0 }
 }
 const fn one(vkey: u8, plain: u16) -> VkToWchars {
-    VkToWchars { vkey, attributes: 0, wch: [plain, 0, 0, 0], modifications: 1 }
+    VkToWchars { vkey, attributes: 0, wch: [plain, 0, 0, 0], modifications: 1, dead: 0 }
 }
 const fn letter(vkey: u8) -> VkToWchars { two(vkey, (vkey + 32) as u16, vkey as u16, CAPLOK) }
 

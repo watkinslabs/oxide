@@ -4,7 +4,6 @@ use std::ptr;
 
 use crate::ffi;
 use crate::geometry::{MonitorSnapshot, Rect};
-use crate::keyboard::{evdev_x11_scan, event_vk, key_flags};
 use crate::protocol::{validate_title, BridgeCommand, BridgeEvent, Frame, InputEvent, NativeTransport, TransportError};
 
 pub type Xid = u32;
@@ -40,6 +39,8 @@ mod icon;
 mod frame_material;
 #[path = "x11/trace.rs"]
 mod trace;
+#[path = "x11/keyboard.rs"]
+mod keyboard;
 pub use decode::decode_event;
 
 #[derive(Debug)]
@@ -65,7 +66,9 @@ struct Window { xid: Xid, parent: Xid, gc: ffi::Gcontext, rect: Rect, width: u32
     /// The window holds the desktop's focus, which picks its frame material.
     active: bool }
 
-pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keymap: *mut ffi::XkbKeymap, state: *mut ffi::XkbState, context: *mut ffi::XkbContext, max_request_bytes: usize, root: Xid, visual: ffi::Visualid, depth: u8, screen: Rect, atoms: Atoms, windows: BTreeMap<u32, Window>, xid_to_hwnd: BTreeMap<Xid, u32>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent> }
+pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keymap: *mut ffi::XkbKeymap, state: *mut ffi::XkbState, context: *mut ffi::XkbContext, max_request_bytes: usize, root: Xid, visual: ffi::Visualid, depth: u8, screen: Rect, atoms: Atoms, windows: BTreeMap<u32, Window>, xid_to_hwnd: BTreeMap<Xid, u32>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent>,
+    /// The display's keymap record, described once (`keyboard`).
+    layouts: Option<syscall::nt_compositor::keymap::Keymap> }
 
 #[derive(Clone, Copy)] struct Atoms { wm_protocols: ffi::Atom, wm_delete: ffi::Atom, wm_transient_for: ffi::Atom, net_wm_name: ffi::Atom, utf8_string: ffi::Atom, net_workarea: ffi::Atom, net_current_desktop: ffi::Atom, net_active_window: ffi::Atom, net_wm_state: ffi::Atom, net_wm_state_above: ffi::Atom, net_wm_user_time: ffi::Atom, net_wm_icon: ffi::Atom }
 
@@ -147,7 +150,14 @@ impl Backend {
         if state.is_null() { unsafe { ffi::xkb_keymap_unref(keymap); ffi::xkb_context_unref(context); ffi::xcb_disconnect(conn); } return Err(BackendError::X11); }
         Self::stage(started, "keymap-ready");
         let max_request_bytes = (unsafe { ffi::xcb_get_maximum_request_length(conn) } as usize).saturating_mul(4).min(64 * 1024);
-        Ok(Self { readback: readback::State::default(), conn, keymap, state, context, max_request_bytes, root, visual: screen.root_visual, depth: screen.root_depth, screen: screen_rect, atoms, windows: BTreeMap::new(), xid_to_hwnd: BTreeMap::new(), down_keys: BTreeMap::new(), extra_buttons: 0, pending: VecDeque::new() })
+        Ok(Self { readback: readback::State::default(), conn, keymap, state, context, max_request_bytes, root, visual: screen.root_visual, depth: screen.root_depth, screen: screen_rect, atoms, windows: BTreeMap::new(), xid_to_hwnd: BTreeMap::new(), down_keys: BTreeMap::new(), extra_buttons: 0, pending: VecDeque::new(), layouts: None }.with_keymap())
+    }
+
+    /// Queue the keymap record, the first thing the kernel hears after the
+    /// monitors: every key record is read against it. # C: O(keymap description)
+    fn with_keymap(mut self) -> Self {
+        if let Some(event) = self.keymap_event() { self.pending.push_back(event); }
+        self
     }
 
     /// `_NET_CURRENT_DESKTOP` and `_NET_WORKAREA` are published by a window
@@ -408,10 +418,11 @@ impl Backend {
     /// all and is dropped, which is the same answer the translation gives for
     /// a window destroyed between the server's dispatch and this poll.
     fn retarget_input(&self, input: InputEvent) -> Option<InputEvent> {
-        let xid = match input { InputEvent::Key { hwnd, .. } | InputEvent::Button { hwnd, .. } | InputEvent::Motion { hwnd, .. } | InputEvent::Pointer { hwnd, .. } | InputEvent::Focus { hwnd, .. } => hwnd };
+        let xid = match input { InputEvent::Key { hwnd, .. } | InputEvent::Scan { hwnd, .. } | InputEvent::Button { hwnd, .. } | InputEvent::Motion { hwnd, .. } | InputEvent::Pointer { hwnd, .. } | InputEvent::Focus { hwnd, .. } => hwnd };
         let hwnd = self.xid_to_hwnd.get(&xid).copied()?;
         Some(match input {
-            InputEvent::Key { press, virtual_key, scan_code, modifiers, .. } => InputEvent::Key { hwnd, press, virtual_key, scan_code, modifiers },
+            InputEvent::Key { press, keycode, state, .. } => InputEvent::Key { hwnd, press, keycode, state },
+            InputEvent::Scan { press, scan, modifiers, locks, .. } => InputEvent::Scan { hwnd, press, scan, modifiers, locks },
             InputEvent::Button { press, button, x, y, state, .. } => InputEvent::Button { hwnd, press, button, x, y, state },
             InputEvent::Motion { x, y, state, .. } => InputEvent::Motion { hwnd, x, y, state },
             InputEvent::Pointer { x, y, buttons, wheel, hwheel, .. } => InputEvent::Pointer { hwnd, x, y, buttons, wheel, hwheel },
@@ -419,22 +430,8 @@ impl Backend {
         })
     }
     fn map_input(&mut self, input: InputEvent) -> Option<BridgeEvent> {
-        if let InputEvent::Key { hwnd, press, virtual_key: _, scan_code: keycode, modifiers: _state } = input {
-            unsafe { ffi::xkb_state_update_key(self.state, keycode as u32, if press { 1 } else { 0 }); }
-            let keysym = unsafe { ffi::xkb_state_key_get_one_sym(self.state, keycode as u32) };
-            let scan = evdev_x11_scan(keycode as u32)?;
-            let layout = unsafe { ffi::xkb_state_key_get_layout(self.state, keycode as u32) };
-            let mut base_syms = ptr::null();
-            let base_count = unsafe { ffi::xkb_keymap_key_get_syms_by_level(self.keymap, keycode as u32, layout, 0, &mut base_syms) };
-            let base_keysym = if base_count > 0 && !base_syms.is_null() { unsafe { *base_syms } } else { keysym };
-            let virtual_key = event_vk(base_keysym, keysym)?;
-            let was_down = self.down_keys.get(&keycode).copied().unwrap_or(false);
-            let modifiers = key_flags(scan, press, was_down);
-            if press { self.down_keys.insert(keycode, true); } else { self.down_keys.remove(&keycode); }
-            // A key is reported as a key only: the character it makes is
-            // TranslateMessage's, from the key state the window's thread keeps.
-            Some(BridgeEvent::Input(InputEvent::Key { hwnd, press, virtual_key, scan_code: scan.code, modifiers }))
-        } else { self.map_pointer(input) }
+        if let InputEvent::Key { hwnd, press, keycode, .. } = input { self.map_key(hwnd, press, keycode) }
+ else { self.map_pointer(input) }
     }
 
     /// X reports the modifier state in effect before the event's own

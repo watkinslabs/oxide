@@ -33,8 +33,9 @@ fn retrieve(s: &mut WindowManager) -> WinMessage {
 /// TranslateMessage of one retrieved key: its character is posted to the
 /// window the key was retrieved for.
 fn translate(s: &mut WindowManager, key: WinMessage) {
-    let translation = crate::win32_window::kbd_layout::translate(key.message, key.wparam, key.lparam, || s.keyboard_state(TID));
-    let Some((message, wparam, lparam)) = translation.post else { return; };
+    let us = crate::win32_window::kbd_layout::KbdLayout::us(0x0409_0409);
+    let translation = crate::win32_window::kbd_layout::translate(key.message, key.wparam, key.lparam, |vkey, scan| crate::win32_window::kbd_layout::to_unicode(&us, vkey, scan, &s.keyboard_state(TID), &mut 0));
+    let Some((message, wparam, lparam)) = translation.posts[0] else { return; };
     let hwnd = key.hwnd.unwrap();
     s.post_to_window(hwnd, WinMessage { hwnd: Some(hwnd), message, wparam, lparam }).unwrap();
 }

@@ -23,9 +23,14 @@ pub(crate) fn name_copy_length(name: usize, capacity: i32) -> usize {
     name.min(capacity as usize - 1)
 }
 
-/// A character translation writes at most one character plus a terminator, and
-/// reports the character count. # C: O(1)
-pub(crate) const fn translated_length(produced: bool) -> i32 { if produced { 1 } else { 0 } }
+/// Characters one translation copies into a caller buffer of `size`, and
+/// whether a terminator fits after them. Nothing typed still writes one empty
+/// character. # C: O(1)
+pub(crate) fn copied_units(typed: usize, size: i32) -> (usize, bool) {
+    let size = size.max(0) as usize;
+    let copied = typed.max(1).min(size);
+    (copied, size > copied)
+}
 
 #[cfg(target_os = "oxide-kernel")]
 #[path = "keyboard_raw/kernel.rs"]
