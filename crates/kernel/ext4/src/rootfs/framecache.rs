@@ -104,6 +104,11 @@ pub(crate) struct Ext4FrameStore {
     generation: u32,
     /// One mapping lock covers buffered, mmap, DIO and queued readahead access.
     pub(crate) invalidate_lock: sched::rwsem::RwSem<()>,
+    /// Shared fs-verity descriptor, measurement and verified-tree-block map.
+    pub(crate) verity: sched::live::Mutex<Option<fsverity::Info>>,
+    /// Linux `EXT4_STATE_VERITY_IN_PROGRESS`: serializes the long tree build
+    /// without holding `i_rwsem` for its full duration.
+    pub(crate) verity_enabling: AtomicBool,
     /// Authoritative in-memory file size (bytes). A buffered `write(2)` grows
     /// this WITHOUT touching disk (Linux page-cache / delayed writeback); the
     /// on-disk `i_size` catches up only at `writeback`. `writeback_idxs` clamps
@@ -165,6 +170,8 @@ impl Ext4FrameStore {
         let s = Arc::new(Ext4FrameStore {
             st, ino, generation,
             invalidate_lock: sched::rwsem::RwSem::new(()),
+            verity: sched::live::Mutex::new(None),
+            verity_enabling: AtomicBool::new(false),
             size: AtomicU64::new(size),
             readahead_queued: AtomicBool::new(false),
             pages: Spinlock::new(BTreeMap::new()),
@@ -334,6 +341,7 @@ impl Ext4FrameStore {
             let valid = (total - window_start_byte) as usize;
             if valid < buf.len() { for b in &mut buf[valid..] { *b = 0; } }
         }
+        crate::rootfs::inode::verity::verify_range(self, dinode, crypt.as_deref(), first_blk, &buf)?;
         let mut target_pa: Option<u64> = None;
         for w in 0..window {
             let idx = start_idx + w;

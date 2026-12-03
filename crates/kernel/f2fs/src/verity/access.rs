@@ -43,19 +43,5 @@ pub fn enable(flags: u32) -> Result<(), VerityError> {
 
 /// What a caller reports for a refusal. # C: O(1)
 pub fn errno(e: VerityError) -> Errno {
-    match e {
-        VerityError::ReadOnlyFile => Errno::Eperm,
-        VerityError::AlreadyEnabled => Errno::Eexist,
-        VerityError::DescriptorTooLarge => Errno::Emsgsize,
-        VerityError::Corrupted => Errno::Euclean,
-        VerityError::NoDescriptor => Errno::Enodata,
-        // A file that must be signed and is not is a refusal of permission,
-        // not a claim that the file is malformed: the bytes are fine and this
-        // mount will not serve them.
-        VerityError::SignatureRequired => Errno::Eperm,
-        VerityError::NoKey => Errno::Enokey,
-        VerityError::BadSignature => Errno::Ekeyrejected,
-        VerityError::MalformedSignature => Errno::Ebadmsg,
-        _ => Errno::Einval,
-    }
+    e.errno()
 }

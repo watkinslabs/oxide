@@ -46,6 +46,27 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     let Ok(prepared) = crate::pe_exec::prepare_pe_process(cur, image_path.as_bytes(), &blob,
         Some(command.as_str()), &environment_refs, Some(&params), vp.as_ref(), catalog.as_deref(), tid, tid, false, bootstrap.as_deref()) else { return Err(INVALID_PARAMETER); };
     let Ok(continuation) = crate::pe_exec::PeLaunchContinuation::new(prepared) else { return Err(INVALID_PARAMETER); };
+    // A resolved VfsPath is the proof that this request's image name is also a
+    // real host pathname; without one the bytes came from the rootfs blob and
+    // name no file a reader could open.
+    let host_path = vp.as_ref().map(|_| image.as_str());
+    assemble_child(cur, tid, continuation, ChildIdentity { image_path: &image_path, host_path, command: &command },
+        catalog, bootstrap, unixlib_search)
+}
+
+/// Names the assembled child publishes as its identity.
+struct ChildIdentity<'a> { image_path: &'a str, host_path: Option<&'a str>, command: &'a str }
+
+/// Build the unpublished task around a prepared image. Its own frame
+/// (`noinline_for_stack`): the registry socket and task records it builds are
+/// never live while the image preparation above runs its deep path through
+/// image open, loader and inode build (KI-1391).
+/// # C: O(descriptors); # Sleeps: yes
+#[inline(never)]
+fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeLaunchContinuation, identity: ChildIdentity<'_>,
+    catalog: Option<Arc<pe::catalog::ModuleCatalog>>, bootstrap: Option<Arc<[u8]>>,
+    unixlib_search: Option<Arc<elf::UnixlibSearch>>)
+    -> Result<(Arc<sched::Task>, crate::pe_exec::PeLaunchContinuation), u64> {
     let prepared = continuation.prepared();
     // Each process owns its registry connection, as each process owns its
     // own server channel: the child gets a new stream to the same service,
@@ -76,11 +97,7 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     child.set_nt_peb(prepared.process.environment.peb.as_u64());
     child.set_nt_teb(prepared.process.environment.teb.as_u64());
     child.thread_group.set_nt_thread_start(prepared.process.thread_start);
-    // A resolved VfsPath is the proof that this request's image name is also a
-    // real host pathname; without one the bytes came from the rootfs blob and
-    // name no file a reader could open.
-    let host_path = vp.as_ref().map(|_| image.as_str());
-    super::identity::publish(&child, crate::nt_process_naming::comm_of(&image_path), host_path, command.as_str());
+    super::identity::publish(&child, crate::nt_process_naming::comm_of(identity.image_path), identity.host_path, identity.command);
     if let Some(catalog) = catalog { child.thread_group.set_nt_module_catalog(catalog); }
     child.thread_group.set_nt_bootstrap(bootstrap.as_deref());
     child.thread_group.set_nt_unixlib_search(unixlib_search);

@@ -48,9 +48,7 @@ fn with_entry<T>(f: impl FnOnce(&mut GuiEntry) -> T) -> Option<T> {
     let cur = sched::live::current().filter(|task| task.is_nt_personality())?;
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
-        .unwrap_or_else(|| { entries.push(new_entry(&group)); entries.len() - 1 });
+    let index = crate::nt_window::owner::entry_index(&mut entries, &group);
     Some(f(&mut entries[index]))
 }
 

@@ -47,7 +47,6 @@ mod erase_background;
 #[cfg(target_os = "oxide-kernel")]
 #[path = "nt_window/default_paint.rs"]
 mod default_paint;
-use owner::new_entry;
 #[path = "nt_window/control.rs"]
 mod control;
 // The one activation owner: active window and foreground process.
@@ -410,12 +409,7 @@ pub(crate) fn create_class_window_for_current(name: &[u16], parent: u64, owner: 
     let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(WindowError::InvalidParent)?) };
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
-        .unwrap_or_else(|| {
-            entries.push(new_entry(&group));
-            entries.len() - 1
-        });
+    let index = crate::nt_window::owner::entry_index(&mut entries, &group);
     if owner.is_some_and(|owner| entries[index].state.get(owner).is_none()) { return Err(WindowError::InvalidParent); }
     entries[index].state.create_class(cur.tid as u64, parent, name).map(|window| window.raw() as u64)
 }
@@ -430,12 +424,7 @@ pub(crate) fn create_class_window_by_atom_for_current(atom: u16, parent: u64, ow
     let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(WindowError::InvalidParent)?) };
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
-        .unwrap_or_else(|| {
-            entries.push(new_entry(&group));
-            entries.len() - 1
-        });
+    let index = crate::nt_window::owner::entry_index(&mut entries, &group);
     if owner.is_some_and(|owner| entries[index].state.get(owner).is_none()) { return Err(WindowError::InvalidParent); }
     entries[index].state.create_class_atom(cur.tid as u64, parent, atom).map(|window| window.raw() as u64)
 }

@@ -280,3 +280,63 @@ fn metadata_only_commit_preserves_loaded_allocation_indexes_in_both_modes() {
         }
     }
 }
+
+fn bitmap_summary(mount: &Mount, group: u32) -> (Option<u8>, Option<u8>) {
+    let bitmap = mount.allocation_bitmap_snapshot(group).unwrap();
+    super::scan::free_space_orders(&bitmap, mount.sb.clusters_in_group(group))
+}
+
+fn assert_group_summary_matches_bitmap(mount: &Mount, group: u32) {
+    let expected = bitmap_summary(mount, group);
+    let state = mount.state.lock();
+    assert_eq!(state.group_free_order.get(&group).copied(), expected.0);
+    assert_eq!(state.group_avg_fragment_order.get(&group).copied(), expected.1);
+    for (&order, groups) in &state.group_free_order_index {
+        assert_eq!(groups.contains(&group), expected.0 == Some(order), "largest order {order}");
+    }
+    for (&order, groups) in &state.group_avg_fragment_index {
+        assert_eq!(groups.contains(&group), expected.1 == Some(order), "average order {order}");
+    }
+}
+
+fn assert_group_summary_invalidated(mount: &Mount, group: u32) {
+    let state = mount.state.lock();
+    assert!(!state.group_free_order.contains_key(&group));
+    assert!(!state.group_avg_fragment_order.contains_key(&group));
+    assert!(state.group_free_order_index.values().all(|groups| !groups.contains(&group)));
+    assert!(state.group_avg_fragment_index.values().all(|groups| !groups.contains(&group)));
+}
+
+#[test]
+fn allocation_and_free_keep_bitmap_derived_indexes_exact() {
+    use block::{BlockDevice, BlockRequest, MemDisk};
+    let image = include_bytes!("../../../tests/mini-j.img");
+    let disk = MemDisk::<sync::TaskList>::new(512, image.len() as u64 / 512);
+    disk.submit_sync(&mut BlockRequest::new_write(0, image.len() as u32 / 512, image.to_vec())).unwrap();
+    let options = crate::mount_opts::Ext4Behaviour {
+        mb_optimize_scan: Some(true), prefetch_block_bitmaps: true, ..Default::default()
+    };
+    let mount = Mount::open_with_behaviour(disk, true, options, false).unwrap();
+    mount.prefetch_block_bitmaps().unwrap();
+    let group = *mount.state.lock().group_free_order.keys().next().unwrap();
+    assert_group_summary_matches_bitmap(&mount, group);
+    let initial = bitmap_summary(&mount, group);
+    let mut allocated = alloc::vec::Vec::new();
+    let mut crossed_order_boundary = false;
+    for _ in 0..128 {
+        let blocks = mount.try_alloc_run_in_group_reserved(
+            group, 8, None, None, false, None, true).unwrap().unwrap();
+        assert_eq!(blocks.len(), 8);
+        allocated.extend(blocks);
+        crossed_order_boundary |= bitmap_summary(&mount, group) != initial;
+        assert_group_summary_matches_bitmap(&mount, group);
+        if crossed_order_boundary { break; }
+    }
+    assert!(crossed_order_boundary, "test image must exercise an order-index transition");
+    for block in allocated.into_iter().rev() {
+        mount.free_block(block).unwrap();
+        assert_group_summary_invalidated(&mount, group);
+        mount.prefetch_block_bitmaps().unwrap();
+        assert_group_summary_matches_bitmap(&mount, group);
+    }
+}

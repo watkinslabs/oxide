@@ -71,6 +71,7 @@ net      = { path = "../net" }
 net = { path = "../net", features = ["hosted"] }
 block = { path = "../block" }
 boot-info = { path = "../../shared/boot-info" }
+fsverity = { path = "../fsverity" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 hal-x86_64 = { path = "../../arch/hal-x86_64" }

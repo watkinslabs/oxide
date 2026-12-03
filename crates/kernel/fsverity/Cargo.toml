@@ -1,0 +1,17 @@
+[package]
+name = "fsverity"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+crypt = { path = "../../shared/crypt" }
+pkey = { path = "../../shared/pkey" }
+syscall = { path = "../syscall" }
+vfs = { path = "../vfs" }
+
+[lints]
+workspace = true

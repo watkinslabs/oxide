@@ -28,6 +28,7 @@ mod meta;
 mod tune;
 mod swap_boot;
 mod control_ioctl;
+pub(crate) mod verity;
 mod move_extent;
 pub(super) mod regular;
 mod rename;

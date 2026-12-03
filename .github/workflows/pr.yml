@@ -147,6 +147,12 @@ jobs:
         run: |
           python3 tools/frame-size-gate.py "${{ steps.elf.outputs.path }}" \
             --baseline tools/frame-size-baseline-${{ matrix.arch }}.txt
+      - name: stack-chain gate
+        if: matrix.arch == 'x86_64'
+        run: |
+          python3 tools/stack-chain-gate.py --self-test
+          python3 tools/stack-chain-gate.py "${{ steps.elf.outputs.path }}" \
+            --arch x86_64 --chains tools/stack-chains-x86_64.txt
       - name: stack-depth gate
         run: |
           python3 tools/stack-depth-gate.py "${{ steps.elf.outputs.path }}" \

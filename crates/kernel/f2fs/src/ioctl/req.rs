@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use syscall::errno::Errno;
 
-use super::arg::{self, FsxAttr, ReadMetadata, VerityEnableHead};
+use super::arg::{self, FsxAttr};
 use super::uapi::*;
 
 /// What the caller asked for, decoded.
@@ -39,9 +39,6 @@ pub enum Req {
     SetPinFile(u32),
     PrecacheExtents,
     ResizeFs(u64),
-    EnableVerity { head: VerityEnableHead, salt: Vec<u8>, sig: Vec<u8> },
-    MeasureVerity { capacity: u16 },
-    ReadVerityMetadata(ReadMetadata),
     GetFsLabel,
     SetFsLabel(Vec<u8>),
     GetCompressBlocks,
@@ -113,15 +110,6 @@ pub fn decode(cmd: u32, p: &[u8], x: &Extra, _cap_sys_admin: bool) -> Result<Req
         SET_PIN_FILE => Req::SetPinFile(arg::u32_at(p, 0)?),
         PRECACHE_EXTENTS => Req::PrecacheExtents,
         RESIZE_FS => Req::ResizeFs(arg::u64_at(p, 0)?),
-        ENABLE_VERITY => {
-            let head = arg::verity_enable_head(p)?;
-            if x.first.len() != head.salt_size as usize
-                || x.second.len() != head.sig_size as usize
-            { return Err(Errno::Efault); }
-            Req::EnableVerity { head, salt: x.first.clone(), sig: x.second.clone() }
-        }
-        MEASURE_VERITY => Req::MeasureVerity { capacity: arg::u16_at(p, VD_SIZE)? },
-        READ_VERITY_METADATA => Req::ReadVerityMetadata(arg::read_metadata(p)?),
         FS_IOC_GETFSLABEL => Req::GetFsLabel,
         FS_IOC_SETFSLABEL => Req::SetFsLabel(x.first.clone()),
         GET_COMPRESS_BLOCKS => Req::GetCompressBlocks,

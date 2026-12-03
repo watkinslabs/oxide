@@ -1,12 +1,12 @@
 # ext4 compatibility
 
-Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Local kernel reference 7.2-rc4. Compare the pinned test inputs and expected results before crediting an existing Oxide test.
+Historical Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`. Filesystem test suite revision `d07dca72d2455f4ba8c660ad4c008541ccccb707`. Current KUnit inventory and expected behavior come only from the mandatory local Linux 7.2-rc4 reference; the unavailable historical comparison no longer contributes registrations.
 
 ## Verified coverage through B3658
 
 | Population | Inventory | Oxide evidence | Failures / incomplete | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 350 across 23 objects | 19 direct, 12 adapted, 15 partial | 0 in the mapped hosted cases | 304 unmapped; allocator and MMP controls use independently authored native fixtures |
+| Linux ext4 KUnit registrations | 18 across 4 objects | 6 ported, 10 adapted, 2 partial | 0 in the mapped hosted cases | 0 unmapped |
 | ext4-specific fstests | 71 | 10 passes | 0 in attempted set | 61 unrun |
 | Generic fstests candidates | 809 | 20 passes | 0 in attempted set | 789 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
@@ -60,35 +60,16 @@ Registrations include parameterized and config-conditional tests. The count desc
 
 | Status | Branch | Test area | Upstream registrations | Evidence |
 |---|---|---|---:|---|
-| Open | C1583 | balloc | 29 | Unmapped. |
-| Partial | C1586 | block_validity | 17 | Three direct, three adapted and two partial cases cover block bounds, zone layout and lifecycle, sparse references, and journal ownership. Nine remain unmapped. |
-| Open | C1583 | dir | 6 | Unmapped. |
-| Partial | B3658 | extents | 34 | 3 direct, 6 adapted, 10 partial, 15 unmapped. See the conversion and tree results below. |
-| Open | C1583 | extents_status | 33 | Unmapped. |
-| Partial | B3658 | fast_commit | 11 | Three replay registrations have partial native coverage. Eight writer, tracking and statistics registrations remain unmapped. |
-| Open | C1583 | fsmap | 7 | Unmapped. |
-| Partial | C1583 | hash | 7 | Five mapped cases cover 21 hash vectors, seed and signedness selection, folded names and opaque bytes. Invalid algorithm and keyless SipHash remain open. |
-| Open | C1583 | ialloc | 28 | Unmapped. |
-| Open | C1583 | indirect | 7 | Unmapped. |
-| Open | C1583 | inline | 11 | Unmapped. |
-| Active | C1583 | inode | 26 | Three mapped cases cover timestamp codecs and inode checksum fields on multiple slot formats. Special-file and hard-link timestamp semantics have separate image tests. |
-| Open | C1583 | ioctl | 6 | Unmapped. |
-| Focused pass | F1623 | mballoc | 32 | Independently authored allocation/free cases pass at 1, 4 and 64 KiB blocks with one-block and eight-block allocation units; four-group wraparound, exhaustion, disjoint release, reopen, counters and e2fsck agree. |
-| Open | C1583 | migrate | 11 | Unmapped. |
-| Focused pass | B3729 | mmp | 6 | Five direct and one adapted case cover checksum scope and errno, direct I/O failures, block bounds, clean/checker/active sequences, claim/release, failed publication, takeover, interrupted waits and the per-superblock updater owner. |
-| Open | C1583 | move_extent | 6 | Unmapped. |
-| Open | C1583 | namei | 15 | Unmapped. |
-| Focused pass | C1602 | orphan | 22 | Two ported, fifteen adapted and five partial mappings; zero unmapped. Real-media controls cover geometry, checksummed slots, list publication, recovery, read-only/freeze transitions and quota-assisted final release. |
-| Open | C1583 | resize | 8 | Unmapped. |
-| Open | C1583 | super | 12 | Unmapped. |
-| Open | C1583 | sysfs | 5 | Unmapped. |
-| Open | C1583 | xattr | 11 | Unmapped. |
+| Focused pass | C1611 | inode | 1 | The full 16-vector extra-timestamp decode family maps to the independent disk-field round-trip control. |
+| Focused pass | C1612 | mballoc | 7 | Allocation/free publication uses real-media bitmap and counter checks; buddy generation and mutation map to canonical bitmap summaries, exact invalidation/rebuild and a packed independent oracle. The slow cost case asserts no timing threshold, so only its repeated-mutation correctness is credited. |
+| Focused pass | B3658 | extents | 3 | All three parameter families map to independent real-image conversion controls; two mappings remain partial where Oxide has no second extent-status cache. |
+| Focused pass | C1608 | hash | 7 | Vectors, seed, invalid algorithm, keyless SipHash, signedness and casefold behavior all map to independent controls. |
 
-23 upstream objects, 350 case registrations. Guest suite inventory contains 71 ext4-specific and 809 generic numbered tests. Applicability and prerequisites must be evaluated per test. A skip remains outside the pass count.
+Four upstream objects, 18 case registrations. Guest suite inventory contains 71 ext4-specific and 809 generic numbered tests. Applicability and prerequisites must be evaluated per test. A skip remains outside the pass count.
 
 ### Extent conversion and tree cases
 
-The comparison revision registers three parameter families under the name `test_split_convert` and 31 additional cases. The local 7.2-rc4 source registers only the three families. The pinned families contain 12, 6 and 12 vectors respectively. Each family counts once in the registration total.
+The local 7.2-rc4 reference registers three parameter families under the name `test_split_convert`. They contain 12, 6 and 12 vectors respectively. Each family counts once in the registration total.
 
 The image tests use 1 KiB blocks, logical blocks 10–12 and physical blocks 100–102. They exhaust real bitmap space with an occupied inline root to force a split allocation. The first family verifies all 12 geometries and data vectors. The second verifies all six through ZERO_RANGE. The third verifies nine through completed direct I/O or writeback. Three non-endio vectors require a per-superblock zeroout limit of zero. Oxide uses a fixed 32 KiB maximum, and its block map has no separately observable extent-status tree. Both high-level registrations therefore have partial coverage.
 
@@ -112,7 +93,7 @@ The case CSV now includes the upstream group tags and directly invoked prerequis
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. The authoritative CSV records 21 ported mappings, 39 adapted mappings, 21 partial mappings and 269 unmapped registrations. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Against Linux 7.2-rc4, the authoritative CSV records 6 ported mappings, 10 adapted mappings, 2 partial mappings and zero unmapped registrations. Partial credit remains explicit and can overlap broader hosted coverage.
 
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 

@@ -34,7 +34,7 @@ impl FileOps for Ext4RegFileOps {
                 return Err(VfsError::Eperm);
             }
         }
-        Ok(())
+        crate::rootfs::inode::verity::on_open(file)
     }
 
     fn mmap_dax_frame(&self, inode: &Inode, off: u64) -> Option<u64> {
@@ -43,6 +43,7 @@ impl FileOps for Ext4RegFileOps {
 
     fn mmap_page_mkwrite(&self, inode: &InodeRef, off: u64) -> KResult<()> {
         operational(inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?)?;
+        if inode.i_flags() & vfs::inode::S_VERITY != 0 { return Err(VfsError::Eperm); }
         if inode.i_flags() & vfs::inode::S_IMMUTABLE != 0 { return Err(VfsError::Eperm); }
         vfs::inode_times::file_update_time(inode);
         if inode.i_flags() & vfs::inode::S_DAX != 0 {
@@ -79,6 +80,9 @@ impl FileOps for Ext4RegFileOps {
     {
         let d = file.inode().private_arc::<Ext4FileData>()?;
         if let Err(error) = operational(&d) { return Some(Err(error)); }
+        if file.inode().i_flags() & vfs::inode::S_VERITY != 0 {
+            return Some(Err(VfsError::Eperm));
+        }
         // SAFETY: synchronous I/O admission may sleep before taking inode or page locks.
         let _admit = unsafe { d.dio_admission.read() };
         if !self.can_odirect(file.inode()) { return None; }
@@ -291,6 +295,18 @@ impl FileOps for Ext4RegFileOps {
                 crate::rootfs::inode::control_ioctl::checkpoint(file.inode(), flags, cap_sys_admin)?;
                 Ok(FileIoctlReply::Done)
             }
+            FileIoctlCmd::EnableVerity(arg) => {
+                crate::rootfs::inode::verity::enable(file, arg)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::MeasureVerity => {
+                let (algorithm, digest) = crate::rootfs::inode::verity::measure(file.inode())?;
+                Ok(FileIoctlReply::VerityDigest { algorithm, digest })
+            }
+            FileIoctlCmd::ReadVerityMetadata { kind, offset, length } =>
+                Ok(FileIoctlReply::VerityMetadata(
+                    crate::rootfs::inode::verity::read_metadata(
+                        file.inode(), kind, offset, length)?)),
             FileIoctlCmd::FitTrimPrepare(cap) => {
                 crate::rootfs::inode::meta::ext4_fitrim_prepare(file.inode(), cap)?;
                 Ok(FileIoctlReply::Done)
@@ -315,6 +331,7 @@ impl FileOps for Ext4RegFileOps {
     fn write(&self, inode: &Inode, off: u64, buf: &[u8]) -> KResult<usize> {
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
         operational(d)?;
+        if inode.i_flags() & vfs::inode::S_VERITY != 0 { return Err(VfsError::Eperm); }
         let buf = &buf[..limits::write_limit(d, off, buf.len())?];
         if inode.i_flags() & vfs::inode::S_DAX != 0 { return crate::rootfs::inode::dax::write(inode, off, buf); }
         let _mutation = d.begin_swap_mutation(inode)?;
