@@ -97,6 +97,8 @@ pub enum FileIoctlCmd {
     ValidateExt4Tune(Ext4TuneParams),
     /// Publish a validated tune request.
     SetExt4Tune(Ext4TuneParams),
+    /// `EXT4_IOC_SWAP_BOOT`; carries CAP_SYS_ADMIN after mount-write admission.
+    SwapExt4Boot(bool),
     /// Pre-copyin admission for `FITRIM`; carries CAP_SYS_ADMIN.
     FitTrimPrepare(bool),
     /// `FITRIM`: filesystem trim request after ABI-layer usercopy.

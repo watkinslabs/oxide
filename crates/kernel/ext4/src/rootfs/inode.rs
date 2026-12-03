@@ -26,6 +26,7 @@ mod fallocate;
 mod truncate;
 mod meta;
 mod tune;
+mod swap_boot;
 mod move_extent;
 pub(super) mod regular;
 mod rename;

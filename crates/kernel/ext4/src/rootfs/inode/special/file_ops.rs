@@ -138,6 +138,10 @@ impl FileOps for Ext4StatFileOps {
             FileIoctlCmd::SetExt4Tune(params) => {
                 crate::rootfs::inode::tune::set(file.inode(), params)?; Ok(FileIoctlReply::Done)
             }
+            FileIoctlCmd::SwapExt4Boot(cap) => {
+                crate::rootfs::inode::swap_boot::swap(file, idmap, cred, cap)?;
+                Ok(FileIoctlReply::Done)
+            }
             FileIoctlCmd::FitTrimPrepare(cap) => {
                 crate::rootfs::inode::meta::ext4_fitrim_prepare(file.inode(), cap)?;
                 Ok(FileIoctlReply::Done)

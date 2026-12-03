@@ -13,6 +13,7 @@ pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, a
         uapi::EXT4_IOC_SETFSUUID => Some(ioctl_ext4_setfsuuid(cur, file, arg)),
         uapi::EXT4_IOC_GET_TUNE_SB_PARAM => Some(ioctl_ext4_get_tune(file, arg)),
         uapi::EXT4_IOC_SET_TUNE_SB_PARAM => Some(ioctl_ext4_set_tune(cur, file, arg)),
+        uapi::EXT4_IOC_SWAP_BOOT => Some(ioctl_ext4_swap_boot(cur, file)),
         uapi::FITRIM => Some(ioctl_fitrim(cur, file, arg)),
         uapi::FAT_IOCTL_GET_ATTRIBUTES => Some(ioctl_fat_get_attributes(file, arg)),
         uapi::FAT_IOCTL_SET_ATTRIBUTES => Some(ioctl_fat_set_attributes(cur, file, arg)),
@@ -20,6 +21,27 @@ pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, a
         uapi::VFAT_IOCTL_READDIR_SHORT => Some(ioctl_fat_readdir(file, arg, true)),
         _ => None,
     }
+}
+
+fn ioctl_ext4_swap_boot(cur: &sched::Task, file: &vfs::File) -> i64 {
+    if !file.f_mode().contains(vfs::Fmode::WRITE) {
+        return -(Errno::Ebadf.as_i32() as i64);
+    }
+    let m = file.vfsmount();
+    if let Some(ref mnt) = m {
+        if let Err(e) = vfs::mount::mnt_want_write(mnt) { return -(e as i64); }
+        if mnt.sb().is_readonly() {
+            vfs::mount::mnt_drop_write(mnt); return -(vfs::VfsError::Erofs as i64);
+        }
+    }
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    let rv = match file.unlocked_ioctl(&idmap, &cred,
+        vfs::FileIoctlCmd::SwapExt4Boot(cur.has_cap(sched::cap::SYS_ADMIN))) {
+        Ok(_) => 0, Err(e) => -(e as i64),
+    };
+    if let Some(ref mnt) = m { vfs::mount::mnt_drop_write(mnt); }
+    rv
 }
 
 fn ioctl_ext4_get_tune(file: &vfs::File, arg: u64) -> i64 {
