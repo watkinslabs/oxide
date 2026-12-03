@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 
-use crate::balloc::{find_first_clear, FreeCount};
+use crate::balloc::FreeCount;
 use crate::gdt;
 use crate::inode::{
     self, ExtentHeader, Inode, EXT4_EXT_MAGIC, I_BLOCK_LEN, S_IFDIR, S_IFMT, S_IFREG,
@@ -114,9 +114,16 @@ impl Mount {
     fn alloc_inode_inner(&self, hint: u32, directory: bool) -> Result<u32, MountError> {
         let groups = self.sb.group_count();
         if groups == 0 { return Err(MountError::NoSpace); }
+        let goal = self.inode_goal();
+        let (first_group, first_bit) = if goal != 0 && goal <= self.sb.inodes_count {
+            ((goal - 1) / self.sb.inodes_per_group, (goal - 1) % self.sb.inodes_per_group)
+        } else {
+            (hint % groups, 0)
+        };
         for off in 0..groups {
-            let g = (hint + off) % groups;
-            if let Some(ino) = self.try_alloc_inode_in_group(g, None, directory)? {
+            let g = (first_group + off) % groups;
+            let start = if off == 0 { first_bit } else { 0 };
+            if let Some(ino) = self.try_alloc_inode_in_group(g, None, start, directory)? {
                 return Ok(ino);
             }
         }
@@ -147,11 +154,12 @@ impl Mount {
         if ino < self.sb.first_ino || ino > self.sb.inodes_count { return Err(MountError::BadBlock); }
         let group = (ino - 1) / self.sb.inodes_per_group;
         let bit = (ino - 1) % self.sb.inodes_per_group;
-        self.try_alloc_inode_in_group(group, Some(bit), directory)?;
+        self.try_alloc_inode_in_group(group, Some(bit), 0, directory)?;
         Ok(())
     }
 
-    fn try_alloc_inode_in_group(&self, group: u32, exact: Option<u32>, directory: bool) -> Result<Option<u32>, MountError> {
+    fn try_alloc_inode_in_group(&self, group: u32, exact: Option<u32>, start: u32,
+        directory: bool) -> Result<Option<u32>, MountError> {
         let group_lock = self.group_lock(group);
         // SAFETY: process context, with no spinlock held.
         let _group_guard = unsafe { group_lock.lock() };
@@ -180,7 +188,7 @@ impl Mount {
             if bitmap[bit >> 3] & (1 << (bit & 7)) != 0 { return Ok(None); }
             if gd_orig.free_inodes_count == 0 { return Err(MountError::BadBlock); }
             bit
-        } else { match find_first_clear(&bitmap, self.sb.inodes_per_group) {
+        } else { match find_clear_from(&bitmap, self.sb.inodes_per_group, start) {
             Some(b) => b,
             None    => return Ok(None),
         } };
@@ -398,4 +406,9 @@ impl Mount {
             vfs::Timespec64::from_clock_ns(vfs::inode_times::realtime_now_ns()));
         bytes
     }
+}
+
+fn find_clear_from(bitmap: &[u8], max_bits: u32, start: u32) -> Option<usize> {
+    (start..max_bits).map(|bit| bit as usize)
+        .find(|&bit| bitmap.get(bit >> 3).is_some_and(|byte| byte & (1 << (bit & 7)) == 0))
 }

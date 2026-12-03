@@ -93,7 +93,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     let names: Vec<&'static str> = crate::sysfs::mount_attrs(&st).iter().map(|a| a.name).collect();
     for expected in ["delayed_allocation_blocks", "session_write_kbytes", "lifetime_write_kbytes",
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
-                     "reserved_clusters", "trigger_fs_error", "errors_count",
+                     "inode_goal", "reserved_clusters", "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
                      "first_error_errcode", "last_error_time", "last_error_ino",
                      "last_error_block", "last_error_errcode"] {
@@ -113,6 +113,27 @@ fn allocation_retry_limit_reaches_the_live_report() {
     for retries in 0..3 { assert!(st.mount.should_retry_allocation(retries)); }
     assert!(!st.mount.should_retry_allocation(3));
     assert_eq!(read_u64(&(attr.show)().unwrap()), before + 1);
+}
+
+#[test]
+fn inode_goal_reaches_the_live_allocator() {
+    let (st, _) = registered_mount("vdsurf6");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "inode_goal").expect("published");
+    let free: Vec<u32> = (st.mount.sb.first_ino..=st.mount.sb.inodes_count)
+        .filter(|&ino| !st.mount.inode_allocated(ino).unwrap()).take(2).collect();
+    let goal = free[1];
+    let value = alloc::format!("{goal}\n");
+    assert_eq!((attr.store.as_ref().unwrap())(value.as_bytes()), Ok(value.len()));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), u64::from(goal));
+    assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), u64::from(goal));
+    assert_eq!(st.mount.alloc_inode(0).unwrap(), goal);
+    assert!(!st.mount.inode_allocated(free[0]).unwrap(), "the earlier free inode was bypassed");
+    let ignored = st.mount.sb.inodes_count + 1;
+    let value = alloc::format!("{ignored}\n");
+    assert_eq!((attr.store.as_ref().unwrap())(value.as_bytes()), Ok(value.len()));
+    assert_eq!(st.mount.alloc_inode(0).unwrap(), free[0], "an out-of-range goal is ignored");
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values
