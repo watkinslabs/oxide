@@ -47,14 +47,29 @@ pub(crate) fn intersect_clip_rect_for_current(dc: u64, rect: Rect) -> u64 {
     entry.state.intersect_clip_rect(dc, rect).unwrap_or(CLIP_ERROR) as u64
 }
 
-/// Effective-clip snapshot for kernel callers. # C: O(processes + DCs)
+/// Effective-clip snapshot in the DC's logical coordinates, the box
+/// GetClipBox answers and a default erase fills: the device box with the
+/// record's MM_TEXT translation, the one every fill lands under, taken back
+/// off. # C: O(processes + DCs)
 pub(crate) fn app_clip_box_snapshot_for_current(dc: u64) -> Result<(u32, Rect), u64> {
-    let dc = u32::try_from(dc).map_err(|_| CLIP_ERROR as u64)?;
+    let handle = u32::try_from(dc).map_err(|_| CLIP_ERROR as u64)?;
     let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| CLIP_ERROR as u64)?;
     let current = sched::live::current().ok_or(CLIP_ERROR as u64)?;
-    let entries = GDI.lock();
-    let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(CLIP_ERROR as u64)?;
-    entry.state.get_app_clip_box(dc).map(|(kind, rect)| (kind as u32, rect)).map_err(|_| CLIP_ERROR as u64)
+    let (kind, rect) = {
+        let entries = GDI.lock();
+        let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(CLIP_ERROR as u64)?;
+        entry.state.get_app_clip_box(handle).map_err(|_| CLIP_ERROR as u64)?
+    };
+    // Usercopy of the bound record follows the owner lock's release.
+    let origin = match text::snapshot_binding(dc) {
+        Ok((_, Some(binding))) => binding.read_text_attr(handle).ok()
+            .and_then(|bytes| syscall::nt_gdi_client::decode_fill(&bytes, handle).ok()).map(|(_, _, origin)| origin),
+        _ => None,
+    };
+    let Some(origin) = origin else { return Ok((kind, rect)); };
+    let (left, top, right, bottom) = syscall::nt_gdi_client::logical_clip_box((rect.left, rect.top, rect.right, rect.bottom), origin)
+        .ok_or(CLIP_ERROR as u64)?;
+    Ok((kind, Rect { left, top, right, bottom }))
 }
 
 /// Initialize the complete signed RECT from one effective-clip snapshot. # C: O(processes + DCs)
