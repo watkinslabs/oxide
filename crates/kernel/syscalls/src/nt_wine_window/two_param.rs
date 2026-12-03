@@ -32,14 +32,7 @@ pub(crate) const FREE_ICON_PARAMS_BYTES: usize = 16;
 pub(crate) const UNHANDLED: u64 = 0;
 const DEVICE_NAME: &[u8] = b"\\\\.\\DISPLAY";
 
-const WS_BORDER: u32 = 0x0080_0000;
-const WS_DLGFRAME: u32 = 0x0040_0000;
-const WS_CAPTION: u32 = WS_BORDER | WS_DLGFRAME;
-const WS_THICKFRAME: u32 = 0x0004_0000;
-const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
-const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
-const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
-const WS_EX_STATICEDGE: u32 = 0x0002_0000;
+use ipc::win32_window::styles::{WS_CAPTION, WS_EX_CLIENTEDGE, WS_EX_TOOLWINDOW, WS_MINIMIZE};
 const SM_CYCAPTION: i32 = 4;
 const SM_CXDLGFRAME: i32 = 7;
 const SM_CXFRAME: i32 = 32;
@@ -148,15 +141,19 @@ impl AdjustParams {
 
 /// Frame growth from the client rectangle, in the metric owner's units.
 /// `metric` answers SM_* indexes with the nonclient defaults already applied.
+/// The frame grown is the one `WM_NCCALCSIZE` takes back off: the window
+/// draws and reserves only the styles its window manager leaves it
+/// (`own_styles`), so a frame the manager draws outside the window rectangle
+/// is not grown here either (KI-0811). The caption band follows the
+/// reference for a window that keeps its caption; the menu band always does.
 /// # C: O(1)
 pub(crate) fn adjust_window_rect(rect: Rect, params: AdjustParams, metric: impl Fn(i32) -> i32) -> Rect {
+    use ipc::win32_window::nonclient_frame::{client_inset, own_styles, FrameMetrics};
     let mut rect = rect;
-    let (style, ex_style) = (params.style, params.ex_style);
-    let mut adjust = if ex_style & (WS_EX_STATICEDGE | WS_EX_DLGMODALFRAME) == WS_EX_STATICEDGE { 1 }
-        else if ex_style & WS_EX_DLGMODALFRAME != 0 || style & (WS_THICKFRAME | WS_DLGFRAME) != 0 { 2 } else { 0 };
-    // Resize border = SM_CXFRAME beyond the dialog frame, plus the padded border.
-    if style & WS_THICKFRAME != 0 { adjust += metric(SM_CXFRAME) - metric(SM_CXDLGFRAME) + metric(SM_CXPADDEDBORDER); }
-    if style & (WS_BORDER | WS_DLGFRAME) != 0 || ex_style & WS_EX_DLGMODALFRAME != 0 { adjust += 1; }
+    let decorated = syscall::nt_compositor::managed::at_creation(params.style, params.ex_style);
+    let (style, ex_style) = own_styles(params.style & !WS_MINIMIZE, params.ex_style, decorated);
+    let m = FrameMetrics { frame: metric(SM_CXFRAME), dlg_frame: metric(SM_CXDLGFRAME), edge: metric(SM_CXEDGE), padded_border: metric(SM_CXPADDEDBORDER) };
+    let adjust = client_inset(style, ex_style & !WS_EX_CLIENTEDGE, m);
     rect.inflate(adjust, adjust);
     if style & WS_CAPTION == WS_CAPTION {
         rect.top -= if ex_style & WS_EX_TOOLWINDOW != 0 { metric(SM_CYSMCAPTION) } else { metric(SM_CYCAPTION) };
