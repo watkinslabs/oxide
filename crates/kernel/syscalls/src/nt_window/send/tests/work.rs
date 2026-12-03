@@ -117,3 +117,15 @@ fn a_display_burst_leaves_one_queued_configure_with_the_latest_record(){
     assert_eq!(q.start(2,None).unwrap().message.hwnd,8,"queue order is kept");
     assert_eq!(q.start(2,None).unwrap().message.record,Some(rec(201)));
 }
+#[test]
+fn a_burst_during_a_running_configure_leaves_exactly_one_more_at_the_latest_size(){
+    // The window thread is inside the configure it started; the desktop keeps
+    // reporting sizes. When it returns, one transaction remains: the newest.
+    const CONFIGURE:u32=0x8000_1000;
+    let mut q=Queue::new();let rec=|n:u8|{let mut r=[0u8;RECORD_BYTES];r[0]=7;r[8]=n;r};
+    assert!(q.admit_display(2,7,CONFIGURE,rec(0)));let running=q.start(2,None).unwrap();
+    for n in 1..=40u8{assert!(q.admit_display(2,7,CONFIGURE,rec(n)));}
+    assert_eq!(q.queued(2).len(),1);
+    let _=q.finish(2,running.token,Some(1));
+    assert_eq!(q.start(2,None).unwrap().message.record,Some(rec(40)));assert!(q.start(2,None).is_none());
+}

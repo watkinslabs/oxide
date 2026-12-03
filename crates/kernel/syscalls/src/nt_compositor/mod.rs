@@ -14,7 +14,7 @@ mod binding;
 #[cfg(target_os = "oxide-kernel")]
 mod worker;
 #[cfg(target_os = "oxide-kernel")]
-pub use binding::{bind_service, disconnect, enqueue, submit_current,
+pub use binding::{bind_service, disconnect, enqueue, submit_current, withdraw_frames_current,
     monitors, monitors_current, keyboard_layouts_current, wait_completion_current, set_event_handler, Source};
 #[cfg(test)]
 #[path = "tests/transport.rs"]

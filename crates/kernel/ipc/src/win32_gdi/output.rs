@@ -70,6 +70,17 @@ impl GdiManager {
         if state.lease.is_some()||state.width<=0||state.height<=0{return None;}
         Some(OutputToken{hwnd,dc,generation:state.pending_output.generation,damage:state.pending_output.damage?})
     }
+    /// Coverage of output the display gave back unsent rejoins the pending
+    /// bounds, clipped to the current backing (a resize may have shrunk it),
+    /// so the next capture carries it from the current pixels.
+    /// # C: O(windows + DCs)
+    pub fn reclaim_output(&mut self,hwnd:u32,dc:u32,rect:Rect)->bool{
+        if self.window_dc(hwnd)!=Some(dc){return false;}
+        let Some((_,state))=self.dcs.iter_mut().find(|(id,_)|*id==dc)else{return false;};
+        let clipped=Rect{left:rect.left.max(0),top:rect.top.max(0),right:rect.right.min(state.width),bottom:rect.bottom.min(state.height)};
+        if clipped.left>=clipped.right||clipped.top>=clipped.bottom{return false;}
+        state.pending_output.record(Some(clipped));true
+    }
     /// ACK never clears newer writes, resized storage, or a replacement backing. # C: O(windows + DCs)
     pub fn acknowledge_output(&mut self,token:OutputToken)->bool{
         if self.window_dc(token.hwnd)!=Some(token.dc){return false;}

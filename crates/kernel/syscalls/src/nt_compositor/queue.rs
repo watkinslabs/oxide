@@ -22,6 +22,8 @@ pub enum Completion { Pending, Presented, Failed(u32) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settled { Presented, Carried, Refused { opcode: Opcode, status: u32 } }
 pub(super) struct Prepared { bytes: Vec<u8>, hwnd: u64, opcode: Opcode }
+/// Frame payload offset of its damage rectangle, after extent, stride and format.
+const FRAME_DAMAGE_OFFSET: usize = 16;
 struct Entry { sequence: u64, hwnd: u64, opcode: Opcode, charge: usize, bytes: Option<Vec<u8>>, result: Completion, sent: bool, ack: Option<u32>, awaited: bool }
 pub struct Queue { entries: VecDeque<Entry>, bytes: usize, next: u64, dead: bool }
 
@@ -70,6 +72,36 @@ impl Queue {
         let entry = self.entries.iter_mut().find(|e| e.bytes.is_some())?;
         let sequence = entry.sequence;
         entry.bytes.take().map(|bytes| (sequence, bytes))
+    }
+    /// Take back every frame of `hwnd` the socket has not started: the union
+    /// of their damage, for the window's owner to fold into the frame that
+    /// replaces them. A display is handed a window's current pixels, not the
+    /// history of them: while the desktop drains slower than the window
+    /// paints, each queued frame is a picture the next one already replaces,
+    /// and keeping them shows every intermediate size of a live resize, ever
+    /// later, while the window's real extent waits behind them. A record
+    /// already handed to the socket is the desktop's and stays.
+    /// # C: O(records)
+    pub fn withdraw_frames(&mut self, hwnd: u64) -> Option<wire::Damage> {
+        if self.dead { return None; }
+        let mut union: Option<wire::Damage> = None;
+        let mut released = 0;
+        self.entries.retain(|e| {
+            if e.opcode != Opcode::Frame || e.hwnd != hwnd || e.awaited { return true; }
+            let Some(bytes) = e.bytes.as_ref() else { return true; };
+            let at = wire::HEADER_LEN + FRAME_DAMAGE_OFFSET;
+            let Some(damage) = bytes.get(at..at + 16).and_then(|b| wire::Damage::decode(b).ok()) else { return true; };
+            union = Some(match union { None => damage, Some(u) => wire::Damage { left: u.left.min(damage.left), top: u.top.min(damage.top),
+                right: u.right.max(damage.right), bottom: u.bottom.max(damage.bottom) } });
+            released += e.charge; false
+        });
+        self.bytes -= released; union
+    }
+    /// A drawing submission as `binding::submit` makes one: nobody awaits it.
+    #[cfg(test)]
+    pub(crate) fn enqueue_unawaited(&mut self, record: Record) -> Result<u64, TransportError> {
+        let mut prepared = Some(Prepared::new(record.header.opcode, record.header.hwnd, record.payload)?);
+        self.enqueue_prepared(&mut prepared, false)
     }
     /// Answers what the acknowledgement settled: pixels the desktop confirms
     /// it was handed, a control request it carried out, or a refusal.
