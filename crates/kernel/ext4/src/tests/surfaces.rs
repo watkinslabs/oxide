@@ -94,7 +94,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     for expected in ["delayed_allocation_blocks", "session_write_kbytes", "lifetime_write_kbytes",
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
                      "inode_goal", "mb_stream_req", "mb_group_prealloc", "mb_max_to_scan",
-                     "mb_min_to_scan", "mb_order2_req", "mb_max_linear_groups",
+                     "mb_min_to_scan", "mb_order2_req", "mb_max_linear_groups", "mb_stats",
                      "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
@@ -232,6 +232,27 @@ fn linear_group_limit_reaches_the_live_allocator() {
         alloc::vec![0, 1, 2, 3]);
     assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
     assert_eq!(read_u64(&(attr.show)().unwrap()), 2);
+}
+
+#[test]
+fn allocator_stats_control_gates_live_counters() {
+    let (st, _) = registered_mount("vdsurf13");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "mb_stats").expect("published");
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 0);
+    assert_eq!(st.mount.mb_stats_snapshot(), (0, 0, 0, 0));
+    let _ = st.mount.alloc_block(0).unwrap();
+    assert_eq!(st.mount.mb_stats_snapshot(), (0, 0, 0, 0));
+    assert_eq!((attr.store.as_ref().unwrap())(b"1\n"), Ok(2));
+    let _ = st.mount.alloc_block(0).unwrap();
+    let (requests, successes, allocated, groups) = st.mount.mb_stats_snapshot();
+    assert_eq!((requests, successes), (1, 1));
+    assert!(allocated >= 1);
+    assert!(groups >= 1);
+    assert_eq!((attr.store.as_ref().unwrap())(b"0\n"), Ok(2));
+    let before = st.mount.mb_stats_snapshot();
+    let _ = st.mount.alloc_block(0).unwrap();
+    assert_eq!(st.mount.mb_stats_snapshot(), before);
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values
