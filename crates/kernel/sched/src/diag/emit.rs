@@ -35,6 +35,34 @@ pub fn report_lockup(secs: u64, tid: u32, cur: Option<&Task>) {
     dump_tasks();
 }
 
+/// No context switch anywhere for `secs`: under voluntary preemption the CPU
+/// is held by a kernel path with no schedule point. Name that path first,
+/// before the task dump, so a dump the stall truncates still leaves it on
+/// the log: the current task, its last syscall, and the kernel PC the last
+/// timer interrupt found it at. # C: O(1) + O(tasks) dump
+#[cfg(feature = "debug-watchdog")]
+pub fn report_noprogress(secs: u64, cur: Option<&Task>) {
+    klog::write_raw(b"\n[WATCHDOG] no-progress: 0 context switches for ");
+    klog::write_dec_u64(secs);
+    klog::write_raw(b"s (parked wedge?) stuck current tid=");
+    match cur {
+        Some(t) => {
+            klog::write_dec_u64(t.tid as u64);
+            klog::write_raw(b" (");
+            klog::write_raw(t.comm_irq_safe().as_bytes());
+            klog::write_raw(b") runnable=");
+            klog::write_raw(if t.state() == crate::TaskState::Runnable { b"y" } else { b"n" });
+            klog::write_raw(b" last_syscall=");
+            emit_syscall(t.last_syscall_nr.load(Ordering::Relaxed));
+        }
+        None => klog::write_raw(b"none"),
+    }
+    emit_lockup_context();
+    emit_timer_state();
+    klog::write_raw(b"\n[WATCHDOG] task dump:\n");
+    dump_tasks();
+}
+
 #[cfg(feature = "debug-watchdog")]
 fn emit_hibernate_softirq() {
     let witness = softirq::hibernate_witness();

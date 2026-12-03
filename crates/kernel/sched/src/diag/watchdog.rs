@@ -5,7 +5,7 @@ use crate::{SchedClass, TaskState};
 use super::current_task;
 use super::ring::switches;
 #[cfg(feature = "debug-watchdog")]
-use super::emit::{dump_tasks, report_lockup};
+use super::emit::report_lockup;
 
 const STALL_NS: u64 = 10_000_000_000;
 
@@ -160,12 +160,7 @@ pub fn watchdog_tick(now_ns: u64) {
         let since = now_ns.wrapping_sub(WD_NOPROG_NS.load(Ordering::Relaxed));
         if since >= NOPROG_NS && !WD_NOPROG_FIRED.swap(true, Ordering::Relaxed) {
             #[cfg(feature = "debug-watchdog")]
-            {
-                klog::write_raw(b"\n[WATCHDOG] no-progress: 0 context switches for ");
-                klog::write_dec_u64(since / 1_000_000_000);
-                klog::write_raw(b"s (parked wedge?) task dump:\n");
-                dump_tasks();
-            }
+            super::emit::report_noprogress(since / 1_000_000_000, cur);
         }
     }
 }
