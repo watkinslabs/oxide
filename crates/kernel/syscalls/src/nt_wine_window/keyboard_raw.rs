@@ -12,8 +12,6 @@ pub(crate) const VK_KEY_SCAN_EX: u64 = 0x15f4;
 
 /// Key-state array the character translation reads.
 pub(crate) const KEY_STATE_BYTES: usize = 256;
-/// A translation whose key is released produces no character.
-pub(crate) const SCAN_KEY_UP: u32 = 0x8000;
 /// The character scan reports this when the layout produces no such character.
 pub(crate) const NO_SUCH_CHARACTER: u64 = 0xffff;
 

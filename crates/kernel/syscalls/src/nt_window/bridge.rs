@@ -179,25 +179,9 @@ pub(super) fn apply_event(
             let flags = 1 | (scan << 16) | modifiers | if decision.alt_context { KEY_ALT } else { 0 }
                 | if pressed { 0 } else { KEY_PREVIOUS | KEY_RELEASE };
             let target = state.keyboard_target(id);
-            keys.note_key_message(decision.message, flags as i64);
             let posted = state.post_compositor_key(target, WinMessage { hwnd: Some(target), message: decision.message, wparam: key as u64, lparam: flags as i64 }).is_ok();
             super::position::dropdown_trace::key(target.raw() as u64, decision.message, key as u64, flags as u64, posted);
             posted
-        }
-        Opcode::Text => {
-            let Ok(text) = core::str::from_utf8(p) else { return false; };
-            let target = state.display_char_target(id);
-            if state.check_message_capacity(target, text.encode_utf16().count()).is_err() { return false; }
-            // Text belongs to the key transition that produced it: a system
-            // key-down makes system characters, and they carry that key's own
-            // lParam so the default procedure reads its Alt context bit.
-            let (message, lparam) = keys.char_message();
-            for unit in text.encode_utf16() {
-                let character = WinMessage { hwnd: Some(target), message, wparam: unit as u64, lparam };
-                super::position::dropdown_trace::sys_char(target.raw() as u64, message, unit as u64);
-                if state.post_display_char(target, character).is_err() { return false; }
-            }
-            true
         }
         Opcode::Pointer => {
             let x = wire::u32_at(p, 0).unwrap_or(0) as i32;
@@ -391,7 +375,7 @@ mod live {
             let wait = Arc::clone(&entry.wait);
             // Keyboard and pointer traffic is what the idle timer measures;
             // configuration and damage from the display are not user input.
-            if accepted && matches!(record.header.opcode, Opcode::Key | Opcode::Text | Opcode::Pointer) { super::super::note_user_input(); }
+            if accepted && matches!(record.header.opcode, Opcode::Key | Opcode::Pointer) { super::super::note_user_input(); }
             (accepted, wait)
         };
         // The display is short of pixels it asked for, not waiting on an

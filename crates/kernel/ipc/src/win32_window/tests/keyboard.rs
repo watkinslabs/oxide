@@ -105,65 +105,61 @@ fn generic_modifier_uses_scan_and_extended_bit_for_sided_state() {
     }
 }
 
-/// Typing faster than the application retrieves: Ctrl+A then "ox". The
-/// display's characters must not overtake the key-downs queued before them,
-/// or the edit receives "ox" before Ctrl+A selects all and the next
-/// character replaces them.
-#[test]
-fn a_display_character_is_retrieved_only_after_the_input_queued_before_it() {
-    const VK_A: u8 = 0x41;
-    const VK_O: u8 = 0x4f;
-    const WM_CHAR: u32 = 0x0102;
-    let (mut state, id) = setup();
-    let character = |unit: u16| WinMessage { hwnd: Some(id), message: WM_CHAR, wparam: unit as u64, lparam: 1 };
-    key(&mut state, id, VK_LCONTROL, true).unwrap();
-    key(&mut state, id, VK_A, true).unwrap();
-    state.post_display_char(id, character(0x01)).unwrap();
-    key(&mut state, id, VK_A, false).unwrap();
-    key(&mut state, id, VK_LCONTROL, false).unwrap();
-    key(&mut state, id, VK_O, true).unwrap();
-    state.post_display_char(id, character(u16::from(b'o'))).unwrap();
-    key(&mut state, id, VK_O, false).unwrap();
-    let posted = |state: &mut WindowManager| match state.take_posted_for_thread(11, MessageFilter { hwnd: None, first: 0, last: 0 }) {
-        QueueResult::Message(message) => Some(message), _ => None };
-    let mut order = Vec::new();
-    // The retrieval offers posted messages before input, as GetMessage does.
-    loop {
-        if let Some(message) = posted(&mut state) { order.push((message.message, message.wparam)); continue; }
-        match next(&mut state) { Some(message) => order.push((message.message, message.wparam)), None => break }
-    }
-    assert_eq!(order, [(WM_KEYDOWN, VK_CONTROL as u64), (WM_KEYDOWN, VK_A as u64), (WM_CHAR, 0x01), (WM_KEYUP, VK_A as u64),
-        (WM_KEYUP, VK_CONTROL as u64), (WM_KEYDOWN, VK_O as u64), (WM_CHAR, u64::from(b'o')), (WM_KEYUP, VK_O as u64)]);
-}
-
-/// The live retrieval selects through `inspect_retrieval_for_thread`, which
-/// prefers a posted entry: a held display character must not be selected
-/// there either, or the posted path finds nothing to take and retrieval
-/// stalls behind it. Waiting sees the held character as not ready.
-#[test]
-fn the_live_selection_and_readiness_skip_a_held_display_character() {
-    const VK_O: u8 = 0x4f;
-    const VK_X: u8 = 0x58;
-    const WM_CHAR: u32 = 0x0102;
-    let (mut state, id) = setup();
-    let character = |unit: u8| WinMessage { hwnd: Some(id), message: WM_CHAR, wparam: unit as u64, lparam: 1 };
+/// The application's loop: retrieve through the live selection, translate
+/// every retrieved key the way TranslateMessage does, and post its character
+/// to the key's window. Answers (message, wParam) in retrieval order.
+fn pump(state: &mut WindowManager) -> Vec<(u32, u64)> {
+    use crate::win32_window::kbd_layout::translate;
     let all = MessageFilter { hwnd: None, first: 0, last: 0 };
-    for (vk, unit) in [(VK_O, b'o'), (VK_X, b'x')] {
-        key(&mut state, id, vk, true).unwrap();
-        state.post_display_char(id, character(unit)).unwrap();
-        key(&mut state, id, vk, false).unwrap();
-    }
     let mut order = Vec::new();
     while let Ok((selected, message, _)) = state.inspect_retrieval_for_thread(11, all, 0) {
         assert_eq!(state.read_selected_for_thread(11, selected, true), Some(message));
         order.push((message.message, message.wparam));
+        let translation = translate(message.message, message.wparam, message.lparam, || state.keyboard_state(11));
+        if let Some((character, unit, lparam)) = translation.post {
+            let hwnd = message.hwnd.unwrap();
+            state.post_to_window(hwnd, WinMessage { hwnd: Some(hwnd), message: character, wparam: unit, lparam }).unwrap();
+        }
     }
-    assert_eq!(order, [(WM_KEYDOWN, VK_O as u64), (WM_CHAR, u64::from(b'o')), (WM_KEYUP, VK_O as u64),
-        (WM_KEYDOWN, VK_X as u64), (WM_CHAR, u64::from(b'x')), (WM_KEYUP, VK_X as u64)]);
-    // A character alone behind input the waiter already scanned is not new.
+    order
+}
+const WM_CHAR: u32 = 0x0102;
+
+/// Typing faster than the application retrieves: Ctrl+A then "ox". Each
+/// character is made when its key-down is translated, so it follows that
+/// key-down and precedes the input queued after it; the edit sees Ctrl+A
+/// select all before "ox" replaces it.
+#[test]
+fn a_translated_character_follows_its_key_down_and_precedes_later_input() {
+    const VK_A: u8 = 0x41;
+    const VK_O: u8 = 0x4f;
+    let (mut state, id) = setup();
+    key(&mut state, id, VK_LCONTROL, true).unwrap();
+    key(&mut state, id, VK_A, true).unwrap();
+    key(&mut state, id, VK_A, false).unwrap();
+    key(&mut state, id, VK_LCONTROL, false).unwrap();
     key(&mut state, id, VK_O, true).unwrap();
-    state.post_display_char(id, character(b'o')).unwrap();
-    let (scanned, _, _) = state.inspect_retrieval_for_thread(11, all, 0).unwrap();
-    assert!(!state.has_message_since(11, all, Some(scanned)), "a held character is not a retrievable message");
-    assert!(state.has_message_since(11, all, None));
+    key(&mut state, id, VK_O, false).unwrap();
+    assert_eq!(pump(&mut state), [(WM_KEYDOWN, VK_CONTROL as u64), (WM_KEYDOWN, VK_A as u64), (WM_CHAR, 0x01), (WM_KEYUP, VK_A as u64),
+        (WM_KEYUP, VK_CONTROL as u64), (WM_KEYDOWN, VK_O as u64), (WM_CHAR, u64::from(b'o')), (WM_KEYUP, VK_O as u64)]);
+}
+
+/// "Hello World" typed as keys: one character per key-down, with Shift and
+/// the caps-lock toggle read from the key state the retrieval keeps.
+#[test]
+fn typed_keys_make_exactly_one_character_each() {
+    const VK_SPACE: u8 = 0x20;
+    let (mut state, id) = setup();
+    let tap = |state: &mut WindowManager, vk: u8| { key(state, id, vk, true).unwrap(); key(state, id, vk, false).unwrap(); };
+    key(&mut state, id, VK_LSHIFT, true).unwrap();
+    tap(&mut state, b'H');
+    key(&mut state, id, VK_LSHIFT, false).unwrap();
+    for vk in *b"ELLO" { tap(&mut state, vk); }
+    tap(&mut state, VK_SPACE);
+    tap(&mut state, VK_CAPITAL);
+    tap(&mut state, b'W');
+    tap(&mut state, VK_CAPITAL);
+    for vk in *b"ORLD" { tap(&mut state, vk); }
+    let text: Vec<u8> = pump(&mut state).iter().filter(|(message, _)| *message == WM_CHAR).map(|(_, unit)| *unit as u8).collect();
+    assert_eq!(text, b"Hello World");
 }

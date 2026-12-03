@@ -29,11 +29,7 @@ pub(super) struct QueuedMessage { pub id: u64, pub message: WinMessage, pub key:
     pub time: u32,
     /// Screen point of the message: the input event's point for hardware
     /// input, the desktop cursor when queued for every other message.
-    pub pos: (i32, i32),
-    /// A character the display produced for a key: retrievable only once no
-    /// earlier hardware message is still queued, as a character translated
-    /// from its retrieved key-down would be.
-    pub after_input: bool }
+    pub pos: (i32, i32) }
 
 fn generic(key: u8) -> u8 {
     match key { VK_LSHIFT | VK_RSHIFT => VK_SHIFT, VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
@@ -77,10 +73,7 @@ impl MessageQueue {
         self.note_message_time(entry.time);
         self.note_message_pos(entry.pos);
         self.note_message_extra(0);
-        if let Some(transition) = entry.key {
-            self.keyboard.apply(transition, false);
-            if transition.pressed { self.key_window = entry.message.hwnd; }
-        }
+        if let Some(transition) = entry.key { self.keyboard.apply(transition, false); }
         Some(entry.message)
     }
 }
@@ -100,7 +93,7 @@ impl WindowManager {
         let transition = KeyTransition { key: sided(raw, message.lparam), pressed };
         message.wparam = generic(raw) as u64;
         queue.changed |= super::queue_status::QS_KEY;
-        queue.messages.push_back(QueuedMessage { id: 0, message, key: Some(transition), bits: super::queue_status::QS_KEY, time: super::msg_time::tick_ms(), pos, after_input: false });
+        queue.messages.push_back(QueuedMessage { id: 0, message, key: Some(transition), bits: super::queue_status::QS_KEY, time: super::msg_time::tick_ms(), pos });
 
         self.keyboard.apply(transition, true);
         Ok(())

@@ -58,8 +58,8 @@ pub enum Opcode {
     Configure = 0x102,
     /// u32 virtual_key, scan_code, pressed (0/1), modifiers.
     Key = 0x103,
-    /// UTF-8 text.
-    Text = 0x104,
+    // 0x104 is unassigned: the display reports keys, never the characters
+    // they make; characters come from TranslateMessage.
     /// i32 x,y; u32 buttons; i32 wheel_delta.
     Pointer = 0x105,
     /// Empty: request WM_CLOSE; does not destroy the window.
@@ -107,7 +107,7 @@ impl Opcode {
     pub fn decode(value: u16) -> Result<Self, Error> {
         Ok(match value { 1 => Self::Create, 2 => Self::Destroy, 3 => Self::Visibility,
             4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 11 => Self::Icon, 12 => Self::ExtendedFrame, 0x101 => Self::Monitors,
-            0x102 => Self::Configure, 0x103 => Self::Key, 0x104 => Self::Text,
+            0x102 => Self::Configure, 0x103 => Self::Key,
             0x105 => Self::Pointer, 0x106 => Self::Close, 0x107 => Self::Ack, 0x108 => Self::Focus, 0x109 => Self::Damage, _ => return Err(Error::Opcode) })
     }
     /// # C: O(1)
@@ -139,7 +139,7 @@ impl Header {
             // Position, buttons, and both wheel axes: a tilt wheel is a
             // separate axis, not a second reading of the vertical one.
             Opcode::Pointer => n == 20,
-            Opcode::Title | Opcode::Text => n <= MAX_TITLE,
+            Opcode::Title => n <= MAX_TITLE,
             Opcode::Frame => n >= FRAME_HEADER_BYTES,
             Opcode::Caret => n >= caret::HEADER_BYTES && n <= caret::HEADER_BYTES + caret::MAX_MASK_BYTES,
             Opcode::Icon => n <= icon::MAX_BYTES,
@@ -265,7 +265,7 @@ impl Record {
                     || (flags & POSITION_ORDER == 0 && u64_at(p, 0)? != 0) { return Err(Error::Payload); }
             }
             Opcode::Key => { if u32_at(p, 8)? > 1 { return Err(Error::Payload); } }
-            Opcode::Title | Opcode::Text => { if p.contains(&0) || core::str::from_utf8(p).is_err() { return Err(Error::Payload); } }
+            Opcode::Title => { if p.contains(&0) || core::str::from_utf8(p).is_err() { return Err(Error::Payload); } }
             Opcode::Frame => {
                 let (width, height) = (u32_at(p, 0)?, u32_at(p, 4)?);
                 let damage = Damage::decode(&p[16..FRAME_HEADER_BYTES])?;
@@ -324,3 +324,7 @@ mod extended_frame_tests;
 #[cfg(test)]
 #[path="nt_compositor/tests/commit.rs"]
 mod commit_tests;
+
+#[cfg(test)]
+#[path="nt_compositor/tests/key_only.rs"]
+mod key_only_tests;

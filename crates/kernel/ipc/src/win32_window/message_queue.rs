@@ -10,7 +10,7 @@ impl MessageQueue {
     /// # C: O(1)
     pub fn post_input_at(&mut self, message: WinMessage, time: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         if self.messages.len() >= MESSAGE_QUEUE_LIMIT { return Err(QueueError::Full); }
-        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits: queue_status::hardware_bit(message.message), time, pos, after_input: false });
+        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits: queue_status::hardware_bit(message.message), time, pos });
         Ok(())
     }
     /// # C: O(1)
@@ -25,28 +25,13 @@ impl MessageQueue {
     pub fn post_with_bits_at(&mut self, message: WinMessage, bits: u32, time: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         if self.messages.len() >= MESSAGE_QUEUE_LIMIT { return Err(QueueError::Full); }
         self.changed |= bits;
-        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits, time, pos, after_input: false });
+        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits, time, pos });
         Ok(())
     }
-    /// Post a character the display produced for a key it reported. It is
-    /// held behind every hardware message queued before it, so a key-down is
-    /// always retrieved before its character. # C: O(1)
-    pub fn post_display_char(&mut self, message: WinMessage, pos: (i32, i32)) -> Result<(), QueueError> {
-        self.post_with_bits(message, queue_status::QS_POSTED, pos)?;
-        if let Some(entry) = self.messages.back_mut() { entry.after_input = true; }
-        Ok(())
-    }
-    /// The first entry `select` accepts among those retrievable now: a display
-    /// character (`post_display_char`) is skipped while any hardware message
-    /// queued before it remains. Every selection and readiness test goes
-    /// through here. # C: O(N_queued)
+    /// The first queued entry `select` accepts. Every selection and readiness
+    /// test goes through here. # C: O(N_queued)
     pub(super) fn first_retrievable(&self, mut select: impl FnMut(usize, &QueuedMessage) -> bool) -> Option<usize> {
-        let mut input_ahead = false;
-        self.messages.iter().enumerate().position(|(index, entry)| {
-            let held = entry.after_input && input_ahead;
-            input_ahead |= entry.hardware();
-            !held && select(index, entry)
-        })
+        self.messages.iter().enumerate().position(|(index, entry)| select(index, entry))
     }
     /// # C: O(N_queued)
     pub fn peek(&mut self, filter: MessageFilter, remove: bool) -> Option<WinMessage> {
@@ -62,8 +47,8 @@ impl MessageQueue {
     pub fn len(&self) -> usize { self.messages.len() }
     pub(super) fn cleanup_window(&mut self, id: WindowId) {
         // Keyboard input is addressed when its thread retrieves it, so a
-        // destroyed window does not take queued keys or their characters.
-        self.messages.retain(|entry| entry.message.hwnd != Some(id) || entry.key.is_some() || entry.after_input);
+        // destroyed window does not take queued keys.
+        self.messages.retain(|entry| entry.message.hwnd != Some(id) || entry.key.is_some());
         self.clear_drained_posted();
         if self.caret.hwnd == Some(id) { self.caret.destroy(); self.caret_generation = self.caret_generation.saturating_add(1); }
     }
