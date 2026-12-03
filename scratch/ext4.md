@@ -1,6 +1,6 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-03 at `1c986baef`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-03 at `5c4e48a80`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
@@ -42,7 +42,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE 6e235df12 | F1661-ext4-tune-superblock-ioctls | KI-1368 superblock-copy mutation owner | The selected copy, group-zero primary and every sparse backup are prepared under the canonical metadata writer in stable order; valid copies are mutated and checksummed together, corrupt backups remain for e2fsck, and `sb=` cannot create a second mutable label owner. UUID and tune ABI wiring remains on KI-1368 |
 | FIXED / SOURCE f78759fa2 | F1662-ext4-uuid-ioctls | KI-1368 filesystem UUID ABI | Native `fsuuid` probe/length/flags usercopy, typed VFS commands and capability/feature ordering match the reference contract. GET, `statfs` and swap identity read one canonical live UUID; SET journals every valid superblock copy through F1661's owner |
 | FIXED / SOURCE 356fad15b | F1663-ext4-tune-superblock-ioctls | KI-1368 tune-parameter ABI | Native 232-byte GET/SET requests use typed VFS commands, reference validation and capability/write ordering. One locked live tune owner feeds every mutable feature consumer, and the existing all-copy writer persists scalar, feature, seed and mount-option changes without a disk/live split |
-| FIXED / SOURCE 1c986baef | F1664-ext4-swap-boot-ioctl | KI-1369 boot-loader inode exchange | The privileged no-argument ioctl exchanges complete data identity with reserved inode 5 under caller and boot-inode operation locks; one metadata transaction prepares both inode slots before publication, then canonical mapping, quota and VFS owners publish the result |
+| FIXED / SOURCE 1c986baef + 5c4e48a80 | F1664-ext4-swap-boot-ioctl | KI-1369 boot-loader inode exchange | The privileged no-argument ioctl exchanges complete data identity with reserved inode 5 under caller and boot-inode operation locks; one metadata transaction prepares both inode slots before publication, then canonical mapping, quota and VFS owners publish the result |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
