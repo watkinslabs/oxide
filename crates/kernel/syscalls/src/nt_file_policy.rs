@@ -216,6 +216,27 @@ pub(crate) const fn disposition_information_valid(length: u32) -> bool {
 
 pub(crate) const fn disposition_requests_delete(value: u8) -> bool { value != 0 }
 
+/// Handle access `NtSetInformationFile` demands for one information class.
+/// Moving the file pointer needs no right at all: a handle opened for reading
+/// alone seeks with `SetFilePointerEx`. Renaming and disposition are delete
+/// operations; pipe modes are attributes. # C: O(1)
+pub(crate) const fn set_information_access(class: u32) -> u32 {
+    match class {
+        SET_INFO_BASIC | SET_INFO_PIPE => SET_ACCESS_WRITE_ATTRIBUTES,
+        SET_INFO_RENAME | SET_INFO_DISPOSITION => SET_ACCESS_DELETE,
+        SET_INFO_POSITION => 0,
+        _ => SET_ACCESS_WRITE_DATA,
+    }
+}
+const SET_INFO_BASIC: u32 = 4;
+const SET_INFO_RENAME: u32 = 10;
+const SET_INFO_DISPOSITION: u32 = 13;
+const SET_INFO_POSITION: u32 = 14;
+const SET_INFO_PIPE: u32 = 23;
+const SET_ACCESS_WRITE_DATA: u32 = 0x0002;
+const SET_ACCESS_WRITE_ATTRIBUTES: u32 = 0x0100;
+const SET_ACCESS_DELETE: u32 = 0x0001_0000;
+
 /// Decode a Windows FILETIME field for `FileBasicInformation`. Zero and
 /// `-1` are the NT leave-unchanged values; every other value is a positive
 /// count of 100-ns intervals since 1601 and is converted to the VFS's signed
@@ -287,6 +308,23 @@ mod tests {
         assert_eq!(delete_on_close_admission(0, 0), Some(false));
         assert_eq!(delete_on_close_admission(FILE_DELETE_ON_CLOSE, DELETE_ACCESS), Some(true));
         assert_eq!(delete_on_close_admission(FILE_DELETE_ON_CLOSE, 0), None);
+    }
+
+    /// A read-only handle (GENERIC_READ maps to READ_DATA | READ_ATTRIBUTES |
+    /// READ_EA | SYNCHRONIZE) must still seek: the CRT's `_fseeki64(SEEK_END)`
+    /// on an `rb` stream is FileStandardInformation then a position set.
+    #[test]
+    fn set_information_access_per_class() {
+        const READ_ONLY: u32 = 0x0012_0089;
+        assert_eq!(set_information_access(14), 0, "position");
+        assert_eq!(READ_ONLY & set_information_access(14), set_information_access(14));
+        assert_eq!(set_information_access(4), 0x0100, "basic");
+        assert_eq!(set_information_access(23), 0x0100, "pipe");
+        assert_eq!(set_information_access(10), 0x0001_0000, "rename");
+        assert_eq!(set_information_access(13), 0x0001_0000, "disposition");
+        assert_eq!(set_information_access(20), 0x0002, "end of file");
+        assert_eq!(set_information_access(19), 0x0002, "allocation");
+        assert_ne!(READ_ONLY & set_information_access(20), set_information_access(20));
     }
 
     #[test]
