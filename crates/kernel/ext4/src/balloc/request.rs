@@ -108,6 +108,7 @@ impl Mount {
                 let start = stream.or(preferred).unwrap_or_else(|| scan::scan_start(hint, groups, optimize, freest));
                 if optimize {
                     let start = goal_phys.map(|phys| m.group_of_block(phys)).unwrap_or(start);
+                    m.prefetch_allocator_bitmaps(start)?;
                     for group in m.optimized_group_order_for_request(
                         groups, requested_clusters, start, !flags.use_reserved) {
                         if let Some(run) = m.try_alloc_run_in_group_reserved(

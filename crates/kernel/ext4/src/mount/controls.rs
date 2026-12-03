@@ -27,17 +27,22 @@ pub(crate) struct AllocatorControls {
     mb_stat_successes: AtomicU64,
     mb_stat_allocated: AtomicU64,
     mb_stat_groups: AtomicU64,
+    mb_prefetch: AtomicU32,
+    mb_prefetch_limit: AtomicU32,
 }
 
 impl AllocatorControls {
-    pub(crate) fn new(cluster_ratio: u32, stripe: u32) -> Self {
+    pub(crate) fn new(cluster_ratio: u32, stripe: u32, groups: u32) -> Self {
+        let prefetch = groups.min(32);
         Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32),
             mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)),
             mb_stream_req: AtomicU32::new(16), mb_max_to_scan: AtomicU32::new(200),
             mb_min_to_scan: AtomicU32::new(10), mb_order2_req: AtomicU32::new(2),
             mb_max_linear_groups: AtomicU32::new(0), mb_stats: AtomicU32::new(0),
             mb_stat_requests: AtomicU64::new(0), mb_stat_successes: AtomicU64::new(0),
-            mb_stat_allocated: AtomicU64::new(0), mb_stat_groups: AtomicU64::new(0) }
+            mb_stat_allocated: AtomicU64::new(0), mb_stat_groups: AtomicU64::new(0),
+            mb_prefetch: AtomicU32::new(prefetch),
+            mb_prefetch_limit: AtomicU32::new(groups.min(prefetch.saturating_mul(4))) }
     }
 }
 
@@ -137,6 +142,26 @@ impl Mount {
     /// Enable or disable live allocator statistics without resetting them. # C: O(1)
     pub fn set_mb_stats(&self, value: u32) {
         self.allocator_controls.mb_stats.store(value, Ordering::Relaxed);
+    }
+
+    /// Allocation bitmaps loaded in one prefetch batch. # C: O(1)
+    pub fn mb_prefetch(&self) -> u32 {
+        self.allocator_controls.mb_prefetch.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live bitmap-prefetch batch size. # C: O(1)
+    pub fn set_mb_prefetch(&self, value: u32) {
+        self.allocator_controls.mb_prefetch.store(value, Ordering::Relaxed);
+    }
+
+    /// Maximum bitmap reads initiated by one allocator request. # C: O(1)
+    pub fn mb_prefetch_limit(&self) -> u32 {
+        self.allocator_controls.mb_prefetch_limit.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live per-request bitmap-prefetch ceiling. # C: O(1)
+    pub fn set_mb_prefetch_limit(&self, value: u32) {
+        self.allocator_controls.mb_prefetch_limit.store(value, Ordering::Relaxed);
     }
 
     /// Record one nonempty allocator request when statistics are enabled. # C: O(1)
