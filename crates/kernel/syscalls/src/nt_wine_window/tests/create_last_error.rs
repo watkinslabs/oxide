@@ -11,7 +11,7 @@ fn errors() -> Vec<u32> { STATE.with(|s| s.borrow().last_errors.clone()) }
 fn child_without_parent_is_tlw_with_wschild_before_any_window_exists() {
     let mut args = input(); args.a4 = CHILD;
     assert_eq!(create_window(args), 0);
-    assert_eq!(errors(), [create_error::ERROR_TLW_WITH_WSCHILD]);
+    assert_eq!(errors(), [create_menu::ERROR_TLW_WITH_WSCHILD]);
     STATE.with(|s| { let s = s.borrow(); assert!(s.class.is_none()); assert_eq!(s.destroyed, 0); });
     // A popup needs no parent.
     let mut args = input(); args.a4 = CHILD | POPUP;

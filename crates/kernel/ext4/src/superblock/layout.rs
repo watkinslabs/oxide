@@ -294,6 +294,8 @@ pub const SB_OFF_LAST_ORPHAN:    usize = 0xE8;
 pub const SB_OFF_MTIME:          usize = 0x2C;
 /// `s_wtime` (__le32 @0x30): last-write (superblock touch) wall-clock (secs).
 pub const SB_OFF_WTIME:          usize = 0x30;
+/// High eight bits of the 40-bit last-write timestamp.
+pub const SB_OFF_WTIME_HI:       usize = 0x274;
 /// `s_mkfs_time` (__le32 @0x108): filesystem creation wall-clock.
 pub const SB_OFF_MKFS_TIME:      usize = 0x108;
 /// `s_mnt_count` (__le16 @0x34): mounts since last fsck.

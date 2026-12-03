@@ -12,9 +12,11 @@
 // - io: raw byte-range block-device helpers shared by sibling modules.
 // - lifecycle: superblock state/mount-count/time writeback (mount = dirty,
 //   unmount = clean), the Linux ext4_setup_super / ext4_put_super half.
+// - log_control: per-mount filesystem-error emission policy.
 // - mmp: the per-superblock multiple-mount protection owner and disk record.
 // - quota: VFS quota backref and exact i_blocks delta charging.
 // - controls: live owners behind mount controls and diagnostics.
+// - sb_update: periodic lifetime-write accounting and superblock persistence.
 // - validity: Linux system-block ownership and block-validity checks.
 // - debug: diagnostics selected by the filesystem's `debug` mount policy.
 
@@ -55,10 +57,12 @@ mod io;
 mod indirect;
 pub(crate) mod inline;
 mod lifecycle;
+mod log_control;
 pub(crate) use lifecycle::OrphanRecoveryScope;
 mod mmp;
 mod ownership;
 mod quota;
+pub(crate) mod sb_update;
 mod validity;
 #[cfg(test)]
 mod external_journal_tests;
@@ -346,6 +350,8 @@ pub struct Mount {
     /// Allocation scans that exhausted the three-retry recovery limit.
     pub(crate) sra_exceeded_retry_limit: ::core::sync::atomic::AtomicU64,
     pub(crate) allocator_controls: controls::AllocatorControls,
+    pub(crate) sb_update: sb_update::SuperblockUpdate,
+    pub(crate) log_controls: log_control::LogControls,
     /// Emergency metadata reserve in filesystem clusters. The allocator and
     /// sysfs control share this one live owner.
     pub(crate) reserved_clusters: ::core::sync::atomic::AtomicU64,

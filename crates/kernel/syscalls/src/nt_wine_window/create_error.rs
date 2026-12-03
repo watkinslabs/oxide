@@ -8,8 +8,6 @@ pub(super) const ERROR_INVALID_PARAMETER: u32 = 87;
 pub(super) const ERROR_NOACCESS: u32 = 998;
 pub(super) const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
 pub(super) const ERROR_INVALID_MENU_HANDLE: u32 = 1401;
-/// WS_CHILD without a parent.
-pub(super) const ERROR_TLW_WITH_WSCHILD: u32 = 1406;
 pub(super) const ERROR_CANNOT_FIND_WND_CLASS: u32 = 1407;
 
 /// A dead parent or owner and a window gone mid-creation both name the

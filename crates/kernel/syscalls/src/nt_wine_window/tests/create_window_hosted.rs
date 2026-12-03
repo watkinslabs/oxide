@@ -35,6 +35,7 @@ struct State {
     registered_cursor: Option<u64>, registered_module: Option<u64>, registered_builtin: Option<bool>,
     user_reads: Vec<u64>,
     ensured_builtins: usize,
+    last_error: Option<u32>,
     /// Canonical-owner rejection the class creation answers, and the owner it was handed.
     class_error: Option<ipc::win32_window::WindowError>, class_owner: Option<u64>,
     /// Every LastError the creation path wrote, in order.
@@ -79,10 +80,6 @@ mod uaccess {
     }
     pub fn get_user_u64(_: u64) -> Result<u64, ()> { Ok(0x1400042c0) }
 }
-/// The thread LastError owner: recorded, not written to a TEB.
-mod nt_rtl {
-    pub fn set_last_win32_error(error: u64) -> u64 { super::STATE.with(|s| s.borrow_mut().last_errors.push(error as u32)); 0 }
-}
 /// The one status this fixture's rect step answers.
 mod nt_status_dos {
     pub fn nt_status_to_dos_error(status: u32) -> u32 { assert_eq!(status as u64, super::STATUS_INVALID_PARAMETER); 87 }
@@ -113,6 +110,8 @@ mod nt_window {
     pub fn set_message_only_current(_: u64) -> Result<(), ()> { panic!("message-only creation not covered by this fixture") }
     pub(crate) use create_lifecycle::CreateStructArgs;
     pub enum CreateReturnConvention { RawHandle }
+    /// The error the caller reads back from its thread environment block.
+    pub fn report_last_error(error: u32) { STATE.with(|s| { let mut s = s.borrow_mut(); s.last_error = Some(error); s.last_errors.push(error); }); }
     pub fn create_window_for_current(hwnd: u64, params: CreateStructArgs, _: CreateReturnConvention, _show: u32) -> u64 {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
@@ -232,6 +231,31 @@ fn zero_child_status_bar_style_is_accepted_by_raw_create_path() {
         assert_eq!(s.rect, Some([10, 20, 650, 500]));
         assert_eq!(s.lifecycle_calls, 1);
     });
+}
+
+/// A child naming no parent is refused with the top-level-child error before
+/// any window, coordinate fix or title read: nothing reaches the display, so
+/// no create can be refused there.
+#[test]
+fn a_child_without_a_parent_creates_nothing_and_reports_tlw_with_wschild() {
+    for style in [0x4000_0000u64, 0x5000_0000] { // WS_CHILD, WS_CHILD | WS_VISIBLE
+        let mut args = input(); args.a4 = style;
+        STATE.with(|s| s.borrow_mut().stack[9] = 0);
+        assert_eq!(create_window(args), 0, "style {style:#x}");
+        STATE.with(|s| { let s = s.borrow();
+            assert_eq!(s.last_error, Some(create_menu::ERROR_TLW_WITH_WSCHILD));
+            assert!(s.class.is_none(), "no window may be allocated");
+            assert_eq!((s.lifecycle_calls, s.destroyed), (0, 0));
+            assert!(s.rect.is_none() && s.metadata.is_none());
+        });
+    }
+    // A popup child and a parented child are unaffected.
+    for (style, parent) in [(0xc000_0000u64, 0u64), (0x4000_0000, 7)] {
+        let mut args = input(); args.a4 = style;
+        STATE.with(|s| s.borrow_mut().stack[9] = parent);
+        assert_eq!(create_window(args), 42, "style {style:#x}");
+        STATE.with(|s| assert_eq!(s.borrow().last_error, None));
+    }
 }
 
 #[test]

@@ -165,3 +165,7 @@ mod xvfb_managed_children;
 #[cfg(test)]
 #[path = "tests/xvfb_drain.rs"]
 mod xvfb_drain;
+
+#[cfg(test)]
+#[path = "tests/xvfb_puzzles.rs"]
+mod xvfb_puzzles;

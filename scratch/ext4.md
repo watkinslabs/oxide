@@ -1,10 +1,10 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-02 at `371cee63f`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-02 at `198bfb4f8`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
-Merged main includes the live inode goal, extent-zeroout ceiling, preallocation, scan-order, allocator-stat, bitmap-prefetch and FITRIM controls. B3826 owns the KI-1336 `mb_best_avail_max_trim_order` slice: one validated sysfs owner feeds the shared scan-goal generator used by both optimized allocation entry paths. Later short branches own the remaining superblock-threshold and rate-limit consumers. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes the live inode goal, extent-zeroout ceiling, preallocation, scan-order, allocator-stat, bitmap-prefetch, FITRIM and superblock-update controls. B3830 owns the KI-1336 error-rate-limit slice: the two sysfs values and filesystem-error emission share one per-mount owner, while error history and policy remain unconditional. Later short branches own warning/message consumers and the remaining audited sysfs files. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -31,6 +31,8 @@ Merged main includes the live inode goal, extent-zeroout ceiling, preallocation,
 | FIXED / SOURCE 958138b0d | B3822-ext4-sysfs-prefetch-limits | KI-1336 bitmap-prefetch slice | Live batch and per-request ceilings bound canonical bitmap-cache population before optimized order-index selection; zero disables the batch |
 | FIXED / SOURCE d23891676 | B3823-ext4-sysfs-trim-threshold | KI-1336 FITRIM threshold slice | FITRIM walks canonical allocation bitmaps under group ownership, masks pending frees and preallocations, returns successful discard bytes, and uses the one sysfs-visible minimum to skip or rescan previously covered groups |
 | FIXED / SOURCE 371cee63f | B3826-ext4-sysfs-best-avail-trim-order | KI-1336 best-available trim-order slice | One default-three, maximum-64 order ceiling drives the shared progressive scan-goal generator; zero disables goal reduction without shortening the real allocation request |
+| FIXED / SOURCE 5faf7aa2a | B3828-ext4-sysfs-superblock-update-thresholds | KI-1336 periodic superblock accounting slice | Live time and write thresholds gate post-commit work; the existing background owner journals 40-bit write time and lifetime kilobytes from the canonical disk counter baseline |
+| FIXED / SOURCE 198bfb4f8 | B3830-ext4-sysfs-rate-limits | KI-1336 filesystem-error rate-limit slice | Live interval and burst values gate the canonical filesystem-error log only; history, notifications and error policy remain unconditional |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -74,6 +76,8 @@ Merged main includes the live inode goal, extent-zeroout ceiling, preallocation,
 | FIXED / SOURCE 958138b0d | B3822-ext4-sysfs-prefetch-limits | 5c | Implement KI-1336 `mb_prefetch` / `mb_prefetch_limit` slice | Sysfs and optimized allocation share geometry-bounded bitmap-cache controls; validated canonical bitmap bytes feed the existing order summaries |
 | FIXED / SOURCE d23891676 | B3823-ext4-sysfs-trim-threshold | 5c | Implement KI-1336 `last_trim_minblks` and canonical FITRIM | Capability admission, bitmap-guided free-run discard, returned byte count, per-group coverage invalidation and the sysfs threshold share the mounted filesystem's existing owners |
 | FIXED / SOURCE 371cee63f | B3826-ext4-sysfs-best-avail-trim-order | 5c | Implement KI-1336 `mb_best_avail_max_trim_order` | Sysfs and both indexed candidate paths share one progressive scan-goal generator; the request length remains unchanged and values above Linux's 64-order bound are rejected |
+| FIXED / SOURCE 5faf7aa2a | B3828-ext4-sysfs-superblock-update-thresholds | 5c | Implement KI-1336 `sb_update_sec` / `sb_update_kb` | Sysfs and journal commit completion share one threshold owner; deferred work persists write time and lifetime kilobytes through the existing mounted-filesystem background lifetime |
+| FIXED / SOURCE 198bfb4f8 | B3830-ext4-sysfs-rate-limits | 5c | Implement KI-1336 `err_ratelimit_interval_ms` / `err_ratelimit_burst` | Sysfs and canonical filesystem-error emission share one per-mount limiter with Linux zero and signed-int value semantics; error recording and policy do not depend on log admission |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |

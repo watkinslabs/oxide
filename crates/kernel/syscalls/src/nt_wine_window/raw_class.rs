@@ -29,7 +29,7 @@ pub(super) fn create_window_descriptor(values: &[u64; 17]) -> u64 {
 pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> Option<u64>) -> u64 {
     match create_or_reject(args, read_arg) {
         Ok(hwnd) => hwnd,
-        Err(error) => { let _ = crate::nt_rtl::set_last_win32_error(u64::from(error)); 0 }
+        Err(error) => { crate::nt_window::report_last_error(error); 0 }
     }
 }
 
@@ -71,6 +71,16 @@ fn create_or_reject(args: SyscallArgs, read_arg: impl Fn(usize) -> Option<u64>) 
     let menu = read_arg(10).ok_or_else(|| reject(b"menu"))?;
     let (Some(class_instance), Some(create_params), Some(instance), Some(class_pointer)) =
         (read_arg(11), read_arg(12), read_arg(14), read_arg(15)) else { return Err(ERROR_NOACCESS); };
+    // The parent is settled before the title is read, the coordinates are
+    // fixed and any window exists: a child that names no parent creates nothing.
+    let message_root = crate::nt_window::desktop::resolve_message_for_current().map(u64::from);
+    let placement = super::create_menu::classify_parent(style as u32, parent, message_root);
+    let (child_parent, owner) = match placement {
+        super::create_menu::CreateParent::Child(parent) => (parent, 0),
+        super::create_menu::CreateParent::TopLevel { owner } => (0, owner),
+        super::create_menu::CreateParent::MessageOnly => (0, 0),
+        super::create_menu::CreateParent::ChildWithoutParent => return Err(super::create_menu::ERROR_TLW_WITH_WSCHILD),
+    };
     let Some(title) = read_optional_unicode_string(title_pointer) else {
         klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] reject-title-pointer ptr=");
         klog::write_hex_u64(title_pointer); klog::write_raw(b"\n");
@@ -79,15 +89,6 @@ fn create_or_reject(args: SyscallArgs, read_arg: impl Fn(usize) -> Option<u64>) 
     let title_buffer = if title_pointer == 0 { 0 } else {
         let address = title_pointer.checked_add(8).ok_or(ERROR_NOACCESS)?;
         uaccess::get_user_u64(address).map_err(|_| ERROR_NOACCESS)?
-    };
-    let message_root = crate::nt_window::desktop::resolve_message_for_current().map(u64::from);
-    let placement = super::create_menu::classify_parent(style as u32, parent, message_root);
-    let (child_parent, owner) = match placement {
-        // A child needs a parent; a popup does not. Decided before placement.
-        super::create_menu::CreateParent::Child(0) => return Err(ERROR_TLW_WITH_WSCHILD),
-        super::create_menu::CreateParent::Child(parent) => (parent, 0),
-        super::create_menu::CreateParent::TopLevel { owner } => (0, owner),
-        super::create_menu::CreateParent::MessageOnly => (0, 0),
     };
     let coordinates = geometry::Coordinates { x: x as i32, y: y as i32,
         width: width as i32, height: height as i32 };

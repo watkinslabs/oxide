@@ -102,6 +102,11 @@ impl Mount {
             self.abort_journal();
         }
         self.record_error(&error);
+        if self.allow_error_log() {
+            klog::write_raw(match phase { ErrorPhase::Metadata => b"EXT4-fs error: metadata\n",
+                ErrorPhase::Journal => b"EXT4-fs error: journal\n", ErrorPhase::Checkpoint => b"EXT4-fs error: checkpoint\n",
+                ErrorPhase::Cleanup => b"EXT4-fs error: cleanup\n" });
+        }
         #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
         {
             klog::write_raw(match phase { ErrorPhase::Metadata => b"[EXT4-ERROR metadata]",

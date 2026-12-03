@@ -145,6 +145,7 @@ impl Mount {
         state.running_generation = 0;
         drop(state);
         let reclaimed = self.retire_committed_frees()?;
+        if changed { self.maybe_queue_superblock_update(); }
         Ok(reclaimed || (changed && self.has_data_journal() && self.behaviour().barrier))
     }
 
