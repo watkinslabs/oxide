@@ -165,3 +165,10 @@ fn the_enumeration_end_status_is_the_one_win32_reports_as_no_more_items() {
     assert_eq!(STATUS_NO_MORE_ENTRIES, 0x8000_001a);
     assert_eq!(crate::nt_status_dos::nt_status_to_dos_error(STATUS_NO_MORE_ENTRIES as u32), ERROR_NO_MORE_ITEMS);
 }
+
+#[test]
+fn create_reports_new_or_existing_and_refuses_persistent_children_of_volatile_keys() {
+    assert_eq!(create_disposition(true), 1);
+    assert_eq!(create_disposition(false), 2);
+    assert_eq!(failure_status(syscall::registry_wire::ERROR_CHILD_MUST_BE_VOLATILE), 0xc000_0181);
+}

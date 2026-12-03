@@ -77,9 +77,9 @@ impl RegistryStore {
         if authority == Authority::Reader { if let Some(response) = self.deny_mutation(&request) { return response; } }
         match request {
             Request::Open { root, subkey } => self.registry.open_handle(root, &subkey).map_or_else(Response::Failure, Response::Handle),
-            Request::Create { root, subkey } => self.registry.create_handle(root, &subkey).map_or_else(Response::Failure, |handle| { self.dirty = true; Response::Handle(handle) }),
+            Request::Create { root, subkey, options } => self.registry.create_handle_with(root, &subkey, options).map_or_else(Response::Failure, |(handle, created)| { self.dirty = true; Response::Created { handle, created } }),
             Request::OpenRelative { key, subkey } => self.registry.open_relative_handle(key, &subkey).map_or_else(Response::Failure, Response::Handle),
-            Request::CreateRelative { key, subkey } => self.registry.create_relative_handle(key, &subkey).map_or_else(Response::Failure, |handle| { self.dirty = true; Response::Handle(handle) }),
+            Request::CreateRelative { key, subkey, options } => self.registry.create_relative_handle_with(key, &subkey, options).map_or_else(Response::Failure, |(handle, created)| { self.dirty = true; Response::Created { handle, created } }),
             Request::Rename { key, name } => self.registry.rename_key_handle(key, &name).map_or_else(Response::Failure, |_| { self.dirty = true; Response::Success }),
             Request::Set { key, name, value } => self.registry.set_value_handle(key, &name, value).map_or_else(Response::Failure, |_| { self.dirty = true; self.mark_changed(key); Response::Success }),
             Request::DeleteValue { key, name } => self.registry.delete_value_handle(key, &name).map_or_else(Response::Failure, |_| { self.dirty = true; self.mark_changed(key); Response::Success }),
@@ -115,15 +115,15 @@ impl RegistryStore {
 
     fn deny_mutation(&mut self, request: &Request) -> Option<Response> {
         let opened = match request {
-            Request::Create { root, subkey } => self.registry.open_handle(*root, subkey),
-            Request::CreateRelative { key, subkey } => self.registry.open_relative_handle(*key, subkey),
+            Request::Create { root, subkey, .. } => self.registry.open_handle(*root, subkey),
+            Request::CreateRelative { key, subkey, .. } => self.registry.open_relative_handle(*key, subkey),
             Request::Rename { key, .. } | Request::Set { key, .. } | Request::DeleteValue { key, .. } | Request::DeleteKey { key } | Request::LoadHiveRelative { key, .. } =>
                 self.registry.live_handle_path(*key).and(Err(Error::AccessDenied)),
             Request::LoadHive { root, subkey, .. } => join_path(root.path(), subkey).and(Err(Error::AccessDenied)),
             _ => return None,
         };
         Some(match opened {
-            Ok(handle) => Response::Handle(handle),
+            Ok(handle) => Response::Created { handle, created: false },
             Err(Error::MissingKey) if matches!(request, Request::Create { .. }) => Response::Failure(Error::AccessDenied),
             Err(Error::MissingKey) if matches!(request, Request::CreateRelative { key, .. } if self.registry.live_handle_path(*key).is_ok()) => Response::Failure(Error::AccessDenied),
             Err(error) => Response::Failure(error),

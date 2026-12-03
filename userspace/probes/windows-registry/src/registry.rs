@@ -57,8 +57,54 @@ impl Registry {
 
     /// Create a key relative to an existing opaque handle. # C: O(depth log N)
     pub fn create_relative_handle(&mut self, parent: KeyHandle, subkey: &str) -> Result<KeyHandle, Error> {
-        let path = self.live_handle_path(parent)?;
-        let child = self.create_relative_path(&path, subkey)?; self.allocate_handle(child)
+        Ok(self.create_relative_handle_with(parent, subkey, 0)?.0)
+    }
+
+    /// `NtCreateKey` relative to a handle: missing components take the
+    /// request's volatility; returns the handle and whether the key is new.
+    /// # C: O(depth log N)
+    pub fn create_relative_handle_with(&mut self, parent: KeyHandle, subkey: &str, options: u32) -> Result<(KeyHandle, bool), Error> {
+        let parent = self.live_handle_path(parent)?;
+        let display_parent = self.keys.get(&parent).ok_or(Error::MissingKey)?.path.clone();
+        let path = join_path(&display_parent, subkey)?;
+        let skip = display_parent.split('\\').count();
+        let (child, created) = self.create_components(&path, skip, options & registry_wire::REG_OPTION_VOLATILE != 0)?;
+        Ok((self.allocate_handle(child)?, created))
+    }
+
+    /// `NtCreateKey` below a predefined root. # C: O(depth log N)
+    pub fn create_handle_with(&mut self, root: Root, subkey: &str, options: u32) -> Result<(KeyHandle, bool), Error> {
+        let path = join_path(root.path(), subkey)?;
+        if !self.serves(root) { return Err(Error::MissingKey); }
+        let (child, created) = self.create_components(&path, root.path().split('\\').count(), options & registry_wire::REG_OPTION_VOLATILE != 0)?;
+        Ok((self.allocate_handle(child)?, created))
+    }
+
+    /// Create the components of `path` after its first `skip`, each missing
+    /// one volatile when `volatile`. A non-volatile key cannot be created
+    /// below a volatile one. # C: O(depth log N)
+    fn create_components(&mut self, path: &str, skip: usize, volatile: bool) -> Result<(String, bool), Error> {
+        let mut components = path.split('\\');
+        let mut current = String::new();
+        for (index, component) in components.by_ref().enumerate() {
+            if component.is_empty() { return Err(Error::InvalidPath); }
+            if index != 0 { current.push('\\'); }
+            current.push_str(component);
+            if index + 1 == skip { break; }
+        }
+        let mut parent_volatile = self.keys.get(&canonical(&current)).ok_or(Error::MissingKey)?.volatile;
+        let mut created = false;
+        for component in components {
+            if component.is_empty() { return Err(Error::InvalidPath); }
+            current.push('\\'); current.push_str(component);
+            let identity = canonical(&current);
+            if let Some(existing) = self.keys.get(&identity) { parent_volatile = existing.volatile; created = false; continue; }
+            if parent_volatile && !volatile { return Err(Error::ChildMustBeVolatile); }
+            self.keys.insert(identity, Key { path: current.clone(), values: BTreeMap::new(), volatile });
+            parent_volatile = volatile;
+            created = true;
+        }
+        Ok((canonical(path), created))
     }
 
     /// Rename one key and every descendant while preserving open-handle identity. # C: O(N_subtree log N)
@@ -165,18 +211,18 @@ impl Registry {
         for component in path.split('\\').skip(parent.split('\\').count()) {
             if component.is_empty() { return Err(Error::InvalidPath); }
             current.push('\\'); current.push_str(component); let identity = canonical(&current);
-            self.keys.entry(identity).or_insert_with(|| Key { path: current.clone(), values: BTreeMap::new() });
+            self.keys.entry(identity).or_insert_with(|| Key { path: current.clone(), values: BTreeMap::new(), volatile: false });
         }
         Ok(canonical(&path))
     }
 
     fn create_path(&mut self, path: &str) -> Result<String, Error> {
         let mut current = path.split('\\').next().unwrap_or(path).to_string();
-        self.keys.entry(canonical(&current)).or_insert_with(|| Key { path: current.clone(), values: BTreeMap::new() });
+        self.keys.entry(canonical(&current)).or_insert_with(|| Key { path: current.clone(), values: BTreeMap::new(), volatile: false });
         for component in path.split('\\').skip(1) {
             if component.is_empty() { return Err(Error::InvalidPath); }
             current.push('\\'); current.push_str(component); let identity = canonical(&current);
-            self.keys.entry(identity).or_insert_with(|| Key { path: current.clone(), values: BTreeMap::new() });
+            self.keys.entry(identity).or_insert_with(|| Key { path: current.clone(), values: BTreeMap::new(), volatile: false });
         }
         Ok(canonical(path))
     }
@@ -241,9 +287,11 @@ impl Registry {
     /// Encode the canonical owner state for a typed hive transaction. # C: O(N_values)
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::new(); bytes.extend_from_slice(MAGIC);
-        let records = self.keys.values().filter(|key| !is_root(&key.path)).count() as u32;
+        // Volatile keys live only as long as the service: never persisted.
+        let persisted = |key: &&Key| !is_root(&key.path) && !key.volatile;
+        let records = self.keys.values().filter(persisted).count() as u32;
         put_u32(&mut bytes, records);
-        for key in self.keys.values().filter(|key| !is_root(&key.path)) {
+        for key in self.keys.values().filter(persisted) {
             put_bytes(&mut bytes, key.path.as_bytes())?; put_u32(&mut bytes, key.values.len() as u32);
             for (display, value) in key.values.values() { put_bytes(&mut bytes, display.as_bytes())?; put_u32(&mut bytes, value.kind as u32); put_bytes(&mut bytes, &value.data)?; }
         }

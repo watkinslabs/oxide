@@ -22,7 +22,7 @@ pub fn classify(request: Request) -> Target {
         R::Open { root, .. } | R::Create { root, .. } | R::LoadHive { root, .. } if root != Root::CurrentUser => Target::Machine(request),
         R::Open { .. } | R::Create { .. } | R::LoadHive { .. } => Target::Account(request),
         R::OpenRelative { key, subkey } => by_key(key, |key| R::OpenRelative { key, subkey }),
-        R::CreateRelative { key, subkey } => by_key(key, |key| R::CreateRelative { key, subkey }),
+        R::CreateRelative { key, subkey, options } => by_key(key, |key| R::CreateRelative { key, subkey, options }),
         R::Rename { key, name } => by_key(key, |key| R::Rename { key, name }),
         R::Set { key, name, value } => by_key(key, |key| R::Set { key, name, value }),
         R::DeleteValue { key, name } => by_key(key, |key| R::DeleteValue { key, name }),
@@ -57,6 +57,7 @@ fn by_watch(id: u64, rebuild: impl FnOnce(u64) -> Request) -> Target {
 pub fn tag(response: Response) -> Response {
     match response {
         Response::Handle(handle) => Response::Handle(KeyHandle(handle.raw() | MACHINE_TAG)),
+        Response::Created { handle, created } => Response::Created { handle: KeyHandle(handle.raw() | MACHINE_TAG), created },
         Response::Subscription(id) => Response::Subscription(id | MACHINE_TAG),
         other => other,
     }
