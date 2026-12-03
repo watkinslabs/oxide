@@ -297,9 +297,7 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
     /// Extra information this thread set, which the next retrieval resets.
     message_extra: i64,
     /// Pointers this thread has seen, in the order they were first reported.
-    pointers: Vec<pointer::Pointer>,
-    /// Window the last key-down this thread retrieved went to (`key_target.rs`).
-    key_window: Option<WindowId> }
+    pointers: Vec<pointer::Pointer> }
 
 mod message_queue;
 

@@ -68,21 +68,21 @@ fn xvfb_position_wire_controls_server_stack_order() {
 }
 
 #[test]
-fn xvfb_xkb_layout_modifiers_reach_vk_text_wire() {
+fn xvfb_xkb_layout_modifiers_reach_vk_wire_without_text() {
     let server = xvfb();
     let mut backend = Backend::connect(Some(&server.display)).unwrap();
     let hwnd = 0x61;
     backend.handle_command(BridgeCommand::Create { hwnd, title: Vec::new(), rect: Rect { left: 0, top: 0, right: 80, bottom: 40 }, parent: 0, style: 0, ex_style: 0 }).unwrap();
     let press_shift = backend.map_input_for_test(InputEvent::Key { hwnd, press: true, virtual_key: 0, scan_code: 50, modifiers: 0 }).unwrap();
     let shifted_one = backend.map_input_for_test(InputEvent::Key { hwnd, press: true, virtual_key: 0, scan_code: 10, modifiers: 0 }).unwrap();
-    assert_eq!(backend.pending_event_for_test(), Some(BridgeEvent::Input(InputEvent::Text { hwnd, utf8: b"!".to_vec() })));
+    assert_eq!(backend.pending_event_for_test(), None, "a key is reported without a character beside it");
     if let BridgeEvent::Input(InputEvent::Key { virtual_key, .. }) = shifted_one { assert_eq!(virtual_key, 0x31); } else { panic!("shifted digit did not produce key event"); }
     assert!(crate::protocol::encode_event(&press_shift, 1).is_ok());
     let _ = backend.map_input_for_test(InputEvent::Key { hwnd, press: false, virtual_key: 0, scan_code: 10, modifiers: 0 });
     let _ = backend.map_input_for_test(InputEvent::Key { hwnd, press: false, virtual_key: 0, scan_code: 50, modifiers: 0 });
     let _ = backend.map_input_for_test(InputEvent::Key { hwnd, press: true, virtual_key: 0, scan_code: 37, modifiers: 0 });
     let ctrl_a = backend.map_input_for_test(InputEvent::Key { hwnd, press: true, virtual_key: 0, scan_code: 38, modifiers: 0 }).unwrap();
-    assert_eq!(backend.pending_event_for_test(), Some(BridgeEvent::Input(InputEvent::Text { hwnd, utf8: vec![1] })));
+    assert_eq!(backend.pending_event_for_test(), None, "Control+A is a key, not a character");
     if let BridgeEvent::Input(InputEvent::Key { virtual_key, .. }) = ctrl_a { assert_eq!(virtual_key, 0x41); } else { panic!("Ctrl+A did not produce key event"); }
 }
 

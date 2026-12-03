@@ -330,24 +330,20 @@ fn translate_raw_message(pointer: u64) -> u64 {
 }
 
 /// TranslateMessage of one retrieved message, the ordinal's and every kernel
-/// modal loop's. # C: O(1) plus the post
+/// modal loop's: the character the thread's key state and layout make is
+/// posted to the key message's own window (`kbd_layout::translate`).
+/// # C: O(N_char_entries) plus the post
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) fn translate_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> u64 {
-    const WM_KEYDOWN: u32 = 0x0100;
-    if crate::nt_compositor::monitors_current().is_some() {
-        // Desktop text already carries the active XKB layout's translation.
-        // Reapplying the legacy US-key conversion would duplicate every WM_CHAR
-        // and turn shortcuts into literal letters. Wine accepts the keyboard
-        // message range even when no character is produced (message.c).
-        return (0x0100..=0x0109).contains(&message) as u64;
+    let translation = ipc::win32_window::kbd_layout::translate(message, wparam, lparam, crate::nt_window::keyboard_state_current);
+    if let Some((character, unit, char_lparam)) = translation.post {
+        crate::nt_window::position::dropdown_trace::sys_char(hwnd, character, unit);
+        let _ = crate::nt_window::dispatch(NtCall {
+            service: NtService::PostMessage,
+            args: SyscallArgs { a0: hwnd, a1: character as u64, a2: unit, a3: char_lparam as u64, a4: 0, a5: 0 },
+        });
     }
-    if message != WM_KEYDOWN { return 0; }
-    let Some(character) = translated_key(wparam as u16) else { return 0; };
-    let status = crate::nt_window::dispatch(NtCall {
-        service: NtService::PostMessage,
-        args: SyscallArgs { a0: hwnd, a1: 0x0102, a2: character as u64, a3: lparam as u64, a4: 0, a5: 0 },
-    }).unwrap_or(STATUS_INVALID_PARAMETER);
-    (status == STATUS_SUCCESS) as u64
+    translation.result as u64
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -359,14 +355,6 @@ fn keyboard_query(ordinal: u64, value: u64) -> Option<u64> {
         WINE_SET_KEYBOARD_STATE => crate::nt_window::set_keyboard_state_current(value),
         _ => return None,
     })
-}
-
-fn translated_key(key: u16) -> Option<u16> {
-    match key {
-        0x08 | 0x09 | 0x0d | 0x20 => Some(key),
-        0x30..=0x39 | 0x41..=0x5a => Some(if (0x41..=0x5a).contains(&key) { key + 0x20 } else { key }),
-        _ => None,
-    }
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -422,13 +410,5 @@ mod tests {
         assert_eq!(item_info::MENUITEMINFO_BYTES, 80);
         assert_eq!(item_info::MENUITEMINFO_TYPE_MASK, 0x0000_6f64);
         assert_eq!(item_info::MENUITEMINFO_STATE_MASK & 0xffff, 0x0000_108b);
-    }
-
-    #[test]
-    fn raw_translate_key_contract_is_bounded() {
-        assert_eq!(translated_key(b'A' as u16), Some(b'a' as u16));
-        assert_eq!(translated_key(b'7' as u16), Some(b'7' as u16));
-        assert_eq!(translated_key(0x0d), Some(0x0d));
-        assert_eq!(translated_key(0x70), None);
     }
 }

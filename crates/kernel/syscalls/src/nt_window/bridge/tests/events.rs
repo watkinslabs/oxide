@@ -1,6 +1,6 @@
 use super::*;
 use crate::nt_window::show_window::commit::CommitShow;
-use super::super::key_message::WM_CHAR;
+use gui::kbd_layout::translate::WM_CHAR;
 use alloc::vec;
 
 pub(crate) fn state() -> (WindowManager, WindowId) {
@@ -117,33 +117,10 @@ fn raw_x11_key_fields_and_unknown_modifiers_are_rejected() {
 }
 
 #[test]
-fn unicode_text_reaches_focused_child_as_utf16_surrogate_units() {
-    let (mut state, id) = state();
-    let child = state.create(17, Some(id), 43).unwrap();
-    state.set_focus(17, Some(child)).unwrap();
-    while next(&mut state).is_some() {}
-    assert!(deliver(&mut state, &event(Opcode::Text, id, "A🦀".as_bytes().to_vec())));
-    for unit in "A🦀".encode_utf16() {
-        assert_eq!(next(&mut state), Some(WinMessage { hwnd: Some(child), message: WM_CHAR, wparam: unit as u64, lparam: 1 }));
-    }
-    assert_eq!(next(&mut state), None);
-}
-
-#[test]
-fn text_reported_on_another_top_level_window_reaches_the_input_focus() {
-    let (mut state, id) = state();
-    let other = state.create(17, None, 43).unwrap();
-    state.set_focus(17, Some(other)).unwrap();
-    while next(&mut state).is_some() {}
-    assert!(deliver(&mut state, &event(Opcode::Text, id, vec![b'X'])));
-    assert_eq!(next(&mut state).unwrap().hwnd, Some(other));
-}
-
-#[test]
 fn malformed_and_stale_events_do_not_mutate_or_enqueue() {
     let (mut state, id) = state();
-    let mut malformed = event(Opcode::Text, id, vec![b'X']);
-    malformed.payload[0] = 0xff;
+    let mut malformed = event(Opcode::Key, id, words(&[0x41, 0x1e, 1, 0]));
+    malformed.payload[8] = 2;
     assert!(!deliver(&mut state, &malformed));
     let mut wide = event(Opcode::Close, id, vec![]);
     wide.header.hwnd |= 1u64 << 32;
@@ -287,21 +264,6 @@ fn fill_queue(state: &mut WindowManager, id: WindowId, spare: usize) {
 }
 
 #[test]
-fn full_queue_text_rejects_entire_surrogate_pair_on_focused_child_owner() {
-    let (mut state, main) = state();
-    let child = state.create(23, Some(main), 0).unwrap();
-    state.set_focus(23, Some(child)).unwrap();
-    fill_queue(&mut state, child, 1);
-    assert!(!deliver(&mut state, &event(Opcode::Text, main, "🦀".as_bytes().to_vec())));
-    let filter = gui::MessageFilter { hwnd: None, first: WM_CHAR, last: WM_CHAR };
-    assert_eq!(state.peek_for_thread(23, filter, true), None);
-    assert!(state.check_message_capacity(child, 1).is_ok());
-    assert!(state.check_message_capacity(child, 2).is_err());
-    assert!(deliver(&mut state, &event(Opcode::Text, main, vec![b'X'])));
-    assert_eq!(state.peek_for_thread(23, filter, true).unwrap().wparam, b'X' as u64);
-}
-
-#[test]
 fn a_full_queue_does_not_refuse_display_geometry() {
     let (mut state, id) = state();
     fill_queue(&mut state, id, 0);
@@ -323,7 +285,7 @@ fn configure_coalesces_existing_paint_and_queues_no_geometry() {
 }
 
 #[test]
-fn bridge_key_and_text_deliver_one_character_and_canonical_control_state() {
+fn bridge_key_queues_only_the_key_and_canonical_control_state() {
     const VK_CONTROL: u32 = 0x11;
     const VK_LCONTROL: u32 = 0xa2;
     let (mut state, id) = state();
@@ -332,11 +294,12 @@ fn bridge_key_and_text_deliver_one_character_and_canonical_control_state() {
     assert_eq!(next(&mut state).unwrap().wparam, VK_CONTROL as u64);
     assert_ne!(state.key_state(17, VK_CONTROL as i32) as u16 & 0x8000, 0);
     assert!(deliver(&mut state, &event(Opcode::Key, id, words(&[0x41, 0x1e, 1, 0]))));
-    assert!(deliver(&mut state, &event(Opcode::Text, id, vec![b'A'])));
-    assert_eq!(next(&mut state).unwrap().message, gui::WM_KEYDOWN);
-    let character = next(&mut state).unwrap();
-    assert_eq!((character.message, character.wparam), (WM_CHAR, b'A' as u64));
-    assert_eq!(next(&mut state), None);
+    let key = next(&mut state).unwrap();
+    assert_eq!(key.message, gui::WM_KEYDOWN);
+    assert_eq!(next(&mut state), None, "the display queues no character beside the key");
+    // Control+A translates against the retrieved key state to one control character.
+    let translation = gui::kbd_layout::translate(key.message, key.wparam, key.lparam, || state.keyboard_state(17));
+    assert_eq!(translation.post, Some((WM_CHAR, 0x01, key.lparam)));
     assert!(deliver(&mut state, &event(Opcode::Key, id, words(&[VK_LCONTROL, 0x1d, 0, 0]))));
     next(&mut state).unwrap();
     assert_eq!(state.key_state(17, VK_CONTROL as i32) as u16 & 0x8000, 0);
@@ -357,7 +320,7 @@ fn creation_snapshot_publishes_canonical_styles_before_backend_readiness() {
 }
 
 #[test]
-fn focused_child_on_another_thread_owns_key_text_and_message_time_control_state() {
+fn focused_child_on_another_thread_owns_keys_and_message_time_control_state() {
     const CHILD_TID: u64 = 23;
     const VK_CONTROL: u32 = 0x11;
     let (mut state, main) = state();
@@ -366,38 +329,17 @@ fn focused_child_on_another_thread_owns_key_text_and_message_time_control_state(
     let any = gui::MessageFilter { hwnd: None, first: 0, last: 0 };
     while state.peek_for_thread(CHILD_TID, any, true).is_some() {}
     assert!(deliver(&mut state, &event(Opcode::Key, main, words(&[0xa2, 0x1d, 1, 0]))));
-    assert!(deliver(&mut state, &event(Opcode::Text, main, "🦀".as_bytes().to_vec())));
     assert!(deliver(&mut state, &event(Opcode::Key, main, words(&[0xa2, 0x1d, 0, 0]))));
     assert_eq!(next(&mut state), None);
     let down = state.peek_for_thread(CHILD_TID, any, true).unwrap();
     assert_eq!((down.hwnd, down.message, down.wparam), (Some(child), gui::WM_KEYDOWN, VK_CONTROL as u64));
     assert_ne!(state.key_state(CHILD_TID, VK_CONTROL as i32) as u16 & 0x8000, 0);
     assert_eq!(state.key_state(17, VK_CONTROL as i32), 0);
-    for unit in "🦀".encode_utf16() {
-        let text = state.peek_for_thread(CHILD_TID, any, true).unwrap();
-        assert_eq!((text.hwnd, text.message, text.wparam), (Some(child), WM_CHAR, unit as u64));
-    }
     assert_eq!(state.peek_for_thread(CHILD_TID, any, true).unwrap().message, gui::WM_KEYUP);
     assert_eq!(state.key_state(CHILD_TID, VK_CONTROL as i32) as u16 & 0x8000, 0);
     assert_eq!(state.peek_for_thread(CHILD_TID, any, true), None);
 }
 
-#[test]
-fn utf16_batch_rejects_entire_prefix_and_multiple_pairs_then_accepts_exact_capacity() {
-    let (mut state, id) = state();
-    let text = "A🦀𐐀";
-    let count = text.encode_utf16().count();
-    fill_queue(&mut state, id, count - 1);
-    let record = event(Opcode::Text, id, text.as_bytes().to_vec());
-    assert!(!deliver(&mut state, &record));
-    let characters = gui::MessageFilter { hwnd: None, first: WM_CHAR, last: WM_CHAR };
-    assert_eq!(state.peek_for_thread(17, characters, true), None);
-    assert!(state.check_message_capacity(id, count - 1).is_ok());
-    next(&mut state).unwrap();
-    assert!(deliver(&mut state, &record));
-    for unit in text.encode_utf16() { assert_eq!(state.peek_for_thread(17, characters, true).unwrap().wparam, unit as u64); }
-    assert_eq!(state.peek_for_thread(17, characters, true), None);
-}
 
 #[test]
 fn configure_move_only_and_unchanged_event_use_no_queue_slot() {

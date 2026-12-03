@@ -126,3 +126,25 @@ fn a_side_agnostic_name_request_resolves_a_right_modifier_to_its_left_twin() {
     let generic = key_name((0x36 << 16) | 0x0200_0000).unwrap();
     assert_eq!(generic.len(), "Shift".len());
 }
+
+/// TranslateMessage's answers outside the layout lookup: messages outside the
+/// key range answer false; a key-up translates to nothing yet answers true;
+/// a packet key-down carries its character in the lParam's high half; an
+/// input-method key goes to the input method.
+#[test]
+fn translate_answers_the_key_range_packets_and_releases() {
+    use super::translate::*;
+    let none = || -> [u8; 256] { panic!("the key state is read only for a layout lookup") };
+    assert_eq!(translate(0x00ff, 0x41, 0, none), Translation { result: false, post: None });
+    assert_eq!(translate(WM_KEYUP, 0x41, 0x001e_0001, none), Translation { result: true, post: None });
+    assert_eq!(translate(WM_KEYUP, VK_PROCESSKEY, 0, none), Translation { result: false, post: None });
+    assert_eq!(translate(WM_CHAR, 0x61, 0, none), Translation { result: true, post: None });
+    assert_eq!(translate(WM_KEYDOWN, VK_PACKET, 0x00e9_0001, none), Translation { result: true, post: Some((WM_CHAR, 0xe9, 1)) });
+    assert_eq!(translate(WM_SYSKEYDOWN, VK_PACKET, 0x0066_0001, none), Translation { result: true, post: Some((WM_SYSCHAR, 0x66, 1)) });
+    assert_eq!(translate(WM_KEYDOWN, VK_PROCESSKEY, 0, none), Translation { result: false, post: None });
+    // A function key goes through the layout and makes no character.
+    assert_eq!(translate(WM_KEYDOWN, 0x70, 0x003b_0001, || [0; 256]), Translation { result: true, post: None });
+    // A released scan code makes no character through ToUnicodeEx.
+    assert_eq!(to_unicode(0x41, 0x801e, &[0; 256]), None);
+    assert_eq!(to_unicode(0x41, 0x001e, &[0; 256]), Some(b'a' as u16));
+}
