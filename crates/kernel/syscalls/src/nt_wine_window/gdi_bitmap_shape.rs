@@ -92,6 +92,9 @@ pub enum Operation {
     GetBitmapDimension { bitmap: u64, size: u64 },
     SetBitmapDimension { bitmap: u64, x: i32, y: i32, previous: u64 },
     GetDiBits { dc: u64, bitmap: u64, start: u32, lines: u32, bits: u64, info: u64, usage: u32 },
+    /// SetDIBits: the device call's trailing handle names the bitmap that
+    /// takes the rows; the context only resolves palette colours.
+    SetDiBits { dc: u64, bitmap: u64, start: u32, lines: u32, bits: u64, info: u64, usage: u32 },
     SetDiBitsToDevice { dc: u64, dst: Rect, src_x: i32, src_y: i32, start: u32, lines: u32, bits: u64, info: u64, usage: u32 },
     StretchDiBits { dc: u64, dst: Rect, src: Rect, bits: u64, info: u64, usage: u32, code: u32 },
     BitBlt { dst: u64, dst_rect: Rect, src: u64, src_x: i32, src_y: i32, code: u32 },
@@ -146,6 +149,8 @@ pub fn decode(ordinal: u64, args: &[u64]) -> Option<Operation> {
         SET_BITMAP_DIMENSION => Operation::SetBitmapDimension { bitmap: args[0], x: scalar(args, 1), y: scalar(args, 2), previous: args[3] },
         GET_DIBITS => Operation::GetDiBits { dc: args[0], bitmap: args[1], start: dword(args, 2), lines: dword(args, 3),
             bits: args[4], info: args[5], usage: dword(args, 6) },
+        SET_DIBITS_TO_DEVICE if args[15] != 0 => Operation::SetDiBits { dc: args[0], bitmap: args[15], start: dword(args, 7),
+            lines: dword(args, 8), bits: args[9], info: args[10], usage: dword(args, 11) },
         SET_DIBITS_TO_DEVICE => Operation::SetDiBitsToDevice { dc: args[0],
             dst: Rect { x: scalar(args, 1), y: scalar(args, 2), width: scalar(args, 3), height: scalar(args, 4) },
             src_x: scalar(args, 5), src_y: scalar(args, 6), start: dword(args, 7), lines: dword(args, 8),

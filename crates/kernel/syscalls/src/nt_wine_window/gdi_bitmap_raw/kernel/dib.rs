@@ -95,6 +95,11 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
         Operation::CreateDibBrush { data, usage } => create_dib_brush(data, usage),
         Operation::GetDiBits { dc, bitmap, start, lines, bits, info, usage } =>
             get_dibits(dc, bitmap, start, lines, bits, info, usage),
+        Operation::SetDiBits { bitmap, start, lines, bits, info, usage, .. } => {
+            let Ok(bitmap) = u32::try_from(bitmap) else { return 0; };
+            if usage > ipc::win32_gdi::DIB_PAL_INDICES { return 0; }
+            set_di_bits(bitmap, start, lines, bits, info)
+        }
         Operation::SetDiBitsToDevice { dc, dst, src_x, src_y, start, lines, bits, info, usage } =>
             set_dibits_to_device(dc, dst, src_x, src_y, start, lines, bits, info, usage),
         Operation::StretchDiBits { dc, dst, src, bits, info, usage, code } =>
