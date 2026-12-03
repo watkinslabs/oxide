@@ -20,6 +20,8 @@ const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_KEY_DELETED: u64 = 0xc000_017c;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
+/// Ends a key or value enumeration; user-mode enumerators stop only on this status.
+pub const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
 
 const VALUE_BASIC_HEADER: usize = 12;
 const VALUE_FULL_HEADER: usize = 20;
@@ -199,6 +201,12 @@ pub fn failure_status(code: u8) -> u64 {
         wire::ERROR_ACCESS_DENIED => STATUS_ACCESS_DENIED,
         _ => STATUS_UNSUCCESSFUL,
     }
+}
+
+/// Entry one enumeration index names, or the status ending the enumeration
+/// for an index past the last entry. # C: O(1)
+pub fn enumeration_entry<T>(entries: &[T], index: u64) -> Result<&T, u64> {
+    usize::try_from(index).ok().and_then(|at| entries.get(at)).ok_or(STATUS_NO_MORE_ENTRIES)
 }
 
 #[cfg(test)]
