@@ -149,6 +149,12 @@ pub fn submit_current(opcode: Opcode, hwnd: u64, payload: Vec<u8>) -> Result<u64
     let cur = sched::live::current().ok_or(TransportError::Disconnected)?;
     submit(&cur.thread_group, opcode, hwnd, payload, false)
 }
+/// Take back the calling process's unsent frames of `hwnd` (`Queue::withdraw_frames`).
+/// No display, or none waiting, is `None`. # C: O(bindings + records); # Sleeps: no
+pub fn withdraw_frames_current(hwnd: u64) -> Option<syscall::nt_compositor::Damage> {
+    let cur = sched::live::current()?;
+    lookup(&cur.thread_group).ok()?.state.lock().queue.withdraw_frames(hwnd)
+}
 /// Wait outside GUI/GDI locks. Terminal completion is consumed for controls and frames alike.
 /// Timeout invalidates the connection: an abandoned transaction cannot later claim success.
 /// # C: O(bindings + records) + bounded wait; # Sleeps: yes

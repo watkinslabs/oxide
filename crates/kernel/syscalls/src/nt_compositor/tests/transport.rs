@@ -337,3 +337,30 @@ fn frame_payload() -> alloc::vec::Vec<u8> {
     payload.extend_from_slice(&0u32.to_le_bytes());
     payload
 }
+
+#[test]
+fn withdrawing_frames_takes_only_unsent_drawings_of_that_window_and_frees_their_capacity() {
+    let frame = |hwnd: u64, damage: wire::Damage| {
+        let mut payload = vec![0u8; wire::FRAME_HEADER_BYTES];
+        for (i, v) in [4u32, 4, 16, wire::PIXEL_BGRA8888].iter().enumerate() { payload[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes()); }
+        payload[16..32].copy_from_slice(&damage.encode());
+        payload.extend(core::iter::repeat_n(0u8, 16 * (damage.bottom - damage.top) as usize));
+        Record::new(Opcode::Frame, 1, hwnd, payload).unwrap()
+    };
+    let d = |l, t, r, b| wire::Damage { left: l, top: t, right: r, bottom: b };
+    let mut queue = Queue::new();
+    let socket = queue.enqueue_unawaited(frame(7, d(0, 0, 4, 4))).unwrap();
+    assert_eq!(queue.take_send().map(|(s, _)| s), Some(socket));
+    let control = queue.enqueue(Opcode::Visibility, 7, 1u32.to_le_bytes().to_vec()).unwrap();
+    queue.enqueue_unawaited(frame(7, d(0, 0, 4, 1))).unwrap();
+    let other = queue.enqueue_unawaited(frame(8, d(0, 0, 4, 4))).unwrap();
+    queue.enqueue_unawaited(frame(7, d(1, 2, 3, 4))).unwrap();
+    assert_eq!(queue.withdraw_frames(7), Some(d(0, 0, 4, 4)), "union of both unsent frames");
+    assert_eq!(queue.withdraw_frames(7), None, "nothing left to take back");
+    let order: alloc::vec::Vec<u64> = core::iter::from_fn(|| queue.take_send().map(|(s, _)| s)).collect();
+    assert_eq!(order, [control, other], "the awaited control and the other window's frame keep their order");
+    assert!(queue.sent(socket).is_ok(), "the frame in the socket is the desktop's");
+    // Every withdrawn slot is free again.
+    for _ in 0..wire::MAX_QUEUED_RECORDS - 3 { queue.enqueue(Opcode::Destroy, 1, vec![]).unwrap(); }
+    assert_eq!(queue.enqueue(Opcode::Destroy, 1, vec![]), Err(TransportError::Full));
+}

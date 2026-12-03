@@ -1,5 +1,5 @@
 // One bounded process-output pass; GUI/GDI locks never cross transport waits.
-use super::{commit_owed,flush_one,reserve_snapshot,reserve_prepared,PrepareError,PreparedFrame,publish_prepared};
+use super::{capture_replacing,commit_owed,flush_one,reclaim_withdrawn,reserve_prepared,PrepareError,PreparedFrame,publish_prepared};
 use super::super::{GDI,Arc,STATUS_SUCCESS};
 use super::transport::submit_frame;
 const STATUS_PENDING:u64=0x103;
@@ -10,9 +10,12 @@ pub(crate) fn submit_prepared_for_current(prepared:Result<PreparedFrame,u64>)->u
     let prepared=match prepared{Ok(prepared)=>prepared,Err(status)=>return status};
     let Some(current)=sched::live::current()else{return super::super::STATUS_INVALID_HANDLE;};
     let group=Arc::downgrade(&current.thread_group);
+    // Taken back outside GDI: the transport lock never nests in it.
+    let withdrawn=crate::nt_compositor::withdraw_frames_current(u64::from(prepared.token.hwnd));
     let prepared={
         let mut entries=GDI.lock();
         let Some(entry)=entries.iter_mut().find(|entry|entry.group.ptr_eq(&group))else{return super::super::STATUS_INVALID_HANDLE;};
+        reclaim_withdrawn(&mut entry.state,prepared.token.hwnd,prepared.token.dc,withdrawn);
         match reserve_prepared(&mut entry.state,prepared){Ok(prepared)=>prepared,
             Err(PrepareError::Settled)=>return STATUS_SUCCESS,
             Err(PrepareError::Busy)=>return STATUS_PENDING,Err(_)=>return super::super::STATUS_INVALID_HANDLE}
@@ -51,11 +54,13 @@ pub(crate) fn flush_pending_for_current(idle:bool){
     for candidate in candidates{
         // Window liveness belongs to GUI; hidden windows retain frames without mapping.
         if crate::nt_window::window_rect_for_current(candidate.hwnd).is_none(){continue;}
+        // A frame of this window still waiting for the socket is replaced,
+        // not followed: the capture below carries its coverage.
+        let withdrawn=crate::nt_compositor::withdraw_frames_current(u64::from(candidate.hwnd));
         let _=flush_one(||{
             let mut entries=GDI.lock();
             let Some(entry)=entries.iter_mut().find(|entry|entry.group.ptr_eq(&group))else{return Ok::<_,()>(None);};
-            let Some(current)=entry.state.pending_output(candidate.hwnd,candidate.dc)else{return Ok(None);};
-            reserve_snapshot(&mut entry.state,current)
+            capture_replacing(&mut entry.state,candidate.hwnd,candidate.dc,withdrawn)
         },|frame|{
             let sent=submit_frame(Ok(frame))==STATUS_SUCCESS;
             // Pixels reach the desktop from the flush, not from the paint that
