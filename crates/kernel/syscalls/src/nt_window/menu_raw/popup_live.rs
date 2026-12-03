@@ -21,9 +21,10 @@ fn create_params(lparam: u64) -> u64 {
     uaccess::get_user_u64(lparam).unwrap_or(0)
 }
 
-/// Run the popup-menu class procedure for one message.
+/// Run the popup-menu class procedure for one message; `ansi` is the
+/// caller's string kind, which the default procedure needs.
 /// # C: O(N_windows); # Sleeps: yes
-pub(crate) fn popup_menu_window_proc(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> u64 {
+pub(crate) fn popup_menu_window_proc(hwnd: u64, message: u32, wparam: u64, lparam: u64, ansi: bool) -> u64 {
     match popup_proc_action(message, wparam) {
         PopupProcAction::StoreMenu => {
             let menu = create_params(lparam);
@@ -43,6 +44,6 @@ pub(crate) fn popup_menu_window_proc(hwnd: u64, message: u32, wparam: u64, lpara
             0
         }
         PopupProcAction::ReportMenu => menu_of_window(hwnd),
-        PopupProcAction::Default => crate::nt_window::def_window_proc_for_current(hwnd, message, wparam, lparam as i64),
+        PopupProcAction::Default => crate::nt_window::def_window_proc_for_current(hwnd, message, wparam, lparam as i64, ansi),
     }
 }

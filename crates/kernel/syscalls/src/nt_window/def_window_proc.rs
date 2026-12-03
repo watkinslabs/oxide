@@ -7,7 +7,8 @@
 // Module manifest: `set_cursor.rs` and `mouse_activate.rs` hold the
 // parent-first WM_SETCURSOR and WM_MOUSEACTIVATE flows; `def_proc_effects.rs`
 // the effects that track a menu, call back into the client, build a send's
-// record or walk children.
+// record or walk children; `def_proc_text.rs` the window-text messages, whose
+// strings are of the caller's kind, ANSI or wide.
 use super::*;
 use ipc::win32_window::{DefaultAction, WindowId};
 use syscall::{nt::{NtCall, NtService}, SyscallArgs};
@@ -16,6 +17,7 @@ use winproc::cbt::{CbtParam, HCBT_SYSCOMMAND};
 #[path = "set_cursor.rs"] mod set_cursor;
 #[path = "mouse_activate.rs"] mod mouse_activate;
 #[path = "def_proc_effects.rs"] mod effects;
+#[path = "def_proc_text.rs"] pub(super) mod text;
 
 const RDW_ERASE: u32 = 0x0004;
 const RDW_VALIDATE: u32 = 0x0008;
@@ -31,14 +33,14 @@ pub(super) fn with_entry<T>(f: impl FnOnce(&mut GuiEntry) -> T) -> Option<T> {
     Some(f(entry))
 }
 
-fn win_bool(status: u64) -> u64 { (status == STATUS_SUCCESS) as u64 }
 
 fn native(service: NtService, a0: u64, a1: u64, a2: u64) -> u64 {
     dispatch(NtCall { service, args: SyscallArgs { a0, a1, a2, a3: 0, a4: 0, a5: 0 } }).unwrap_or(STATUS_INVALID_PARAMETER)
 }
 
-/// DefWindowProc for one message. # C: O(N_windows) plus the effect's owner; # Sleeps: yes
-pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> u64 {
+/// DefWindowProc for one message; `ansi` says whether the caller's strings
+/// are ANSI or wide. # C: O(N_windows) plus the effect's owner; # Sleeps: yes
+pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64, ansi: bool) -> u64 {
     let Some(window) = valid_window(hwnd) else { return 0; };
     // An enabled window's system command is offered to the CBT hook first.
     if message == WM_SYSCOMMAND && with_entry(|entry| entry.state.is_enabled(window)).unwrap_or(false)
@@ -71,9 +73,9 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> 
             }
             0
         }
-        DefaultAction::SetText => win_bool(native(NtService::SetWindowText, hwnd, lparam as u64, 0)),
-        DefaultAction::GetText => native(NtService::GetWindowText, hwnd, lparam as u64, wparam),
-        DefaultAction::GetTextLength => window_text_length_for_current(hwnd).unwrap_or(0),
+        DefaultAction::SetText => text::set(hwnd, lparam, ansi),
+        DefaultAction::GetText => text::get(hwnd, wparam, lparam, ansi),
+        DefaultAction::GetTextLength => text::length(hwnd, ansi),
         DefaultAction::Send { target, message, wparam, lparam, answer } => {
             let result = send::send_for_current(target.raw() as u64, message, wparam, lparam as u64);
             if answer { result } else { 0 }
