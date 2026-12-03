@@ -1,0 +1,100 @@
+use super::*;
+
+#[test]
+fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
+    let apps = parse(MANIFEST).unwrap();
+    let ids: Vec<&str> = apps.iter().map(|app| app.id.as_str()).collect();
+    assert_eq!(ids, ["notepad-plus-plus", "7-zip", "putty", "sumatrapdf", "irfanview", "puzzles"]);
+    for app in &apps {
+        assert!(!app.license.is_empty() && !app.version.is_empty(), "{app:?}");
+        assert!(app.install.starts_with(r"C:\Program Files\"), "{app:?}");
+        assert!(!app.entries.is_empty(), "{} offers no program", app.id);
+    }
+}
+
+#[test]
+fn malformed_rows_are_refused() {
+    let good = "app|x|X|1|MIT|https://example.invalid/x.zip|x.zip|0000000000000000000000000000000000000000000000000000000000000000|C:\\Program Files\\X\n";
+    assert!(parse(good).is_ok());
+    for bad in [good.replace("|MIT|", "|"), good.replace("https://", "http://"), good.replace("|x.zip|0", "|d/x.zip|0"), good.replace("|0000", "|ABCD"),
+        good.replace("C:\\Program Files\\X", "Program Files\\X"), good.replace("Files\\X", "Files\\..\\X"), format!("{good}{good}"),
+        format!("{good}entry|y|Y|y.exe|Game;\n"), format!("{good}entry|x|X|sub\\x.exe|Game;\n"), format!("{good}entry|x|X|x.exe|Game\n")] {
+        assert!(parse(&bad).is_err(), "accepted {bad}");
+    }
+}
+
+#[test]
+fn drive_paths_name_the_drive_letter_directory() {
+    assert_eq!(drive_path(r"C:\Program Files\Notepad++").as_deref(), Some("/windows/c/Program Files/Notepad++"));
+    assert_eq!(drive_path(r"d:\x\y.exe").as_deref(), Some("/windows/d/x/y.exe"));
+    for bad in [r"C:", r"C:\", r"C:x", r"1:\x", r"C:\a\\b", r"C:\a\..\b", r"\\server\share"] { assert_eq!(drive_path(bad), None, "{bad}"); }
+}
+
+#[test]
+fn desktop_entries_launch_the_wrapper_with_the_installed_windows_path() {
+    let unescape = |text: &str| { let mut out = String::new(); let mut chars = text.chars(); while let Some(c) = chars.next() { if c == '\\' { assert_eq!(chars.next(), Some('\\'), "malformed escape in {text}"); } out.push(c); } out };
+    let mut files = Vec::new();
+    for app in parse(MANIFEST).unwrap() {
+        for entry in &app.entries {
+            let (file, text) = desktop_entry(&app, entry);
+            let exec = text.lines().find_map(|line| line.strip_prefix("Exec=")).unwrap();
+            let argument = exec.strip_prefix("/usr/local/bin/windows-notepad-smoke \"").and_then(|rest| rest.strip_suffix('"')).unwrap();
+            assert_eq!(unescape(&unescape(argument)), format!("{}\\{}", app.install, entry.program));
+            assert!(text.contains(&format!("\nName={}\n", entry.name)) && text.contains("\nTerminal=false\n"), "{text}");
+            files.push(file);
+        }
+    }
+    let count = files.len(); files.sort(); files.dedup();
+    assert_eq!(files.len(), count, "desktop entry file names collide");
+    assert!(files.contains(&"oxide-notepad-plus-plus-notepad--.desktop".to_string()), "{files:?}");
+}
+
+fn mkfs(dir: &Path) -> PathBuf {
+    let image = dir.join("root.img");
+    fs::File::create(&image).unwrap().set_len(16 * 1024 * 1024).unwrap();
+    assert!(Command::new("mkfs.ext4").args(["-q", "-F"]).arg(&image).status().unwrap().success());
+    image
+}
+
+fn stat(image: &Path, path: &str) -> String {
+    String::from_utf8_lossy(&Command::new("debugfs").arg("-R").arg(format!("stat \"{path}\"")).arg(image).output().unwrap().stdout).into_owned()
+}
+
+/// A cached archive installs root-owned under its spaced `Program Files`
+/// path with its bytes intact; an absent archive skips; a wrong digest fails.
+#[test]
+fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
+    if Command::new("7z").arg("i").output().is_err() { eprintln!("7z absent: skipping install fixture"); return; }
+    let dir = std::env::temp_dir().join(format!("oxide-apps-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let tree = dir.join("tree");
+    fs::create_dir_all(tree.join("plug ins/deep")).unwrap();
+    fs::write(tree.join("app.exe"), b"MZ fixture app").unwrap();
+    fs::write(tree.join("plug ins/deep/x y.dll"), b"MZ fixture dll").unwrap();
+    // A private archive mode must not reach the image: staging owns the mode.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(tree.join("plug ins/deep/x y.dll"), fs::Permissions::from_mode(0o600)).unwrap();
+    let cache = dir.join("cache");
+    fs::create_dir_all(cache.join("fixture-1.0")).unwrap();
+    let archive = cache.join("fixture-1.0/fixture.zip");
+    assert!(Command::new("7z").arg("a").arg("-tzip").arg(&archive).arg(".").current_dir(&tree).stdout(std::process::Stdio::null()).status().unwrap().success());
+    let digest = sha256(&archive).unwrap();
+    let manifest = format!("app|fixture|Fixture|1.0|MIT|https://example.invalid/fixture.zip|fixture.zip|{digest}|C:\\Program Files\\Fixture App\nentry|fixture|Fixture|app.exe|Game;\napp|absent|Absent|2|MIT|https://example.invalid/a.zip|a.zip|{digest}|C:\\Program Files\\Absent\nentry|absent|Absent|a.exe|Game;\n");
+    let image = mkfs(&dir);
+    let desktops = stage_from(&image, &manifest, &cache).unwrap();
+    assert_eq!(desktops.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["oxide-fixture-app.desktop"]);
+    for (path, kind) in [("/windows/c/Program Files/Fixture App", "directory"), ("/windows/c/Program Files/Fixture App/plug ins/deep", "directory"), ("/windows/c/Program Files/Fixture App/plug ins/deep/x y.dll", "regular")] {
+        let text = stat(&image, path);
+        let mode = if kind == "regular" { "Mode:  0644" } else { "Mode:  0755" };
+        assert!(text.contains(&format!("Type: {kind}")) && text.contains(mode) && text.contains("User:     0   Group:     0"), "{path}: {text}");
+    }
+    let out = dir.join("dumped.dll");
+    assert!(Command::new("debugfs").arg("-R").arg(format!("dump \"/windows/c/Program Files/Fixture App/plug ins/deep/x y.dll\" {}", out.display())).arg(&image).output().unwrap().status.success());
+    assert_eq!(fs::read(&out).unwrap(), b"MZ fixture dll");
+    assert!(!stat(&image, "/windows/c/Program Files/Absent").contains("Type:"), "absent archive must install nothing");
+    // Restaging over an existing install replaces it in place.
+    assert_eq!(stage_from(&image, &manifest, &cache).unwrap().len(), 1);
+    let wrong = manifest.replacen(&digest, &"0".repeat(64), 1);
+    assert_eq!(stage_from(&image, &wrong, &cache), Err(2));
+    fs::remove_dir_all(&dir).unwrap();
+}

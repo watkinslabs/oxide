@@ -1,0 +1,172 @@
+//! Third-party application install (`apps.manifest`): each listed archive,
+//! verified by sha256 from the host cache, extracted and written root-owned
+//! under its `C:\Program Files` directory on the DOS drive, plus one desktop
+//! entry per listed program. An archive absent from the cache skips that
+//! application, so builds without the cache stage exactly what they did before.
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::DOS_ROOT;
+
+pub(super) const MANIFEST: &str = include_str!("apps.manifest");
+const CACHE_ENV: &str = "OXIDE_WINDOWS_APPS_CACHE";
+const DEFAULT_CACHE: &str = "../windows-apps";
+const DIR_MODE: &str = "040755";
+const FILE_MODE: &str = "0100644";
+const WRAPPER: &str = "/usr/local/bin/windows-notepad-smoke";
+const APP_FIELDS: usize = 9;
+const ENTRY_FIELDS: usize = 5;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Entry { pub name: String, pub program: String, pub categories: String }
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct App { pub id: String, pub name: String, pub version: String, pub license: String, pub url: String, pub archive: String, pub sha256: String, pub install: String, pub entries: Vec<Entry> }
+
+/// Characters a desktop-entry quoted argument or a debugfs quoted path cannot carry verbatim.
+fn unquotable(text: &str) -> bool { text.chars().any(|c| matches!(c, '"' | '`' | '$' | '\n' | '\r' | '|')) }
+
+/// Parse the manifest: `app` rows, then `entry` rows naming an earlier app.
+/// # C: O(manifest bytes)
+pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
+    let mut apps: Vec<App> = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let fields: Vec<&str> = line.split('|').collect();
+        let at = |what: &str| format!("manifest line {}: {what}", index + 1);
+        match fields[0] {
+            "app" if fields.len() == APP_FIELDS => {
+                let [_, id, name, version, license, url, archive, sha256, install] = fields[..] else { unreachable!() };
+                if apps.iter().any(|app| app.id == id) { return Err(at("duplicate app id")); }
+                if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) { return Err(at("sha256 is not 64 lowercase hex digits")); }
+                if !url.starts_with("https://") { return Err(at("official url must be https")); }
+                if archive.contains('/') || archive.is_empty() { return Err(at("archive is a bare file name")); }
+                if drive_path(install).is_none() || unquotable(install) { return Err(at("install dir is not a quotable drive path")); }
+                apps.push(App { id: id.into(), name: name.into(), version: version.into(), license: license.into(), url: url.into(), archive: archive.into(), sha256: sha256.into(), install: install.into(), entries: Vec::new() });
+            }
+            "entry" if fields.len() == ENTRY_FIELDS => {
+                let [_, id, name, program, categories] = fields[..] else { unreachable!() };
+                if program.contains(['\\', '/']) || program.is_empty() || unquotable(program) || unquotable(name) { return Err(at("program is a bare quotable file name")); }
+                if !categories.ends_with(';') { return Err(at("categories end with ';'")); }
+                let Some(app) = apps.iter_mut().find(|app| app.id == id) else { return Err(at("entry names no earlier app")) };
+                app.entries.push(Entry { name: name.into(), program: program.into(), categories: categories.into() });
+            }
+            _ => return Err(at("row is neither a complete app nor entry")),
+        }
+    }
+    Ok(apps)
+}
+
+/// Image path of a Windows drive path: the drive letter directory under the
+/// DOS root, then the remaining components. # C: O(path)
+pub(super) fn drive_path(windows: &str) -> Option<String> {
+    let mut chars = windows.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    let rest = windows.get(1..)?.strip_prefix(":\\")?;
+    if rest.split('\\').any(|part| part.is_empty() || part == "." || part == "..") { return None; }
+    Some(format!("{DOS_ROOT}/{}/{}", letter.to_ascii_lowercase(), rest.replace('\\', "/")))
+}
+
+/// `(file name, text)` of one program's desktop entry. A quoted Exec argument
+/// carries each literal backslash as four (string escape, then quoting).
+/// # C: O(path)
+pub(super) fn desktop_entry(app: &App, entry: &Entry) -> (String, String) {
+    let stem = entry.program.rsplit_once('.').map_or(entry.program.as_str(), |(stem, _)| stem).to_ascii_lowercase();
+    let file = format!("oxide-{}-{}.desktop", app.id, stem.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    let windows = format!("{}\\{}", app.install, entry.program);
+    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} through the Oxide NT runtime\nExec={WRAPPER} \"{}\"\nTerminal=false\nCategories={}\n",
+        entry.name, app.name, app.version, windows.replace('\\', "\\\\\\\\"), entry.categories);
+    (file, text)
+}
+
+/// debugfs request file creating `install`'s parents and tree root-owned
+/// from the extracted `source`. `dirs`/`files` are relative, parents first.
+/// # C: O(dirs + files)
+pub(super) fn install_script(install: &str, source: &Path, dirs: &[String], files: &[String]) -> String {
+    let mut out = String::new();
+    let mut parent = String::new();
+    let owned = |out: &mut String, path: &str, mode: &str| { for (field, value) in [("mode", mode), ("uid", "0"), ("gid", "0")] { out.push_str(&format!("sif \"{path}\" {field} {value}\n")); } };
+    for part in install.trim_start_matches('/').split('/') {
+        parent = format!("{parent}/{part}");
+        out.push_str(&format!("mkdir \"{parent}\"\n"));
+    }
+    owned(&mut out, install, DIR_MODE);
+    for dir in dirs { let path = format!("{install}/{dir}"); out.push_str(&format!("mkdir \"{path}\"\n")); owned(&mut out, &path, DIR_MODE); }
+    for file in files {
+        let path = format!("{install}/{file}");
+        out.push_str(&format!("rm \"{path}\"\nwrite \"{}\" \"{path}\"\n", source.join(file).display()));
+        owned(&mut out, &path, FILE_MODE);
+    }
+    out
+}
+
+/// Relative directories (parents first) and files of an extracted tree.
+fn walk(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut dirs, mut files) = (Vec::new(), Vec::new());
+    let mut pending = vec![PathBuf::new()];
+    while let Some(rel) = pending.pop() {
+        let mut children: Vec<_> = fs::read_dir(root.join(&rel)).map_err(|e| e.to_string())?.filter_map(Result::ok).collect();
+        children.sort_by_key(|entry| entry.file_name());
+        for child in children {
+            let path = rel.join(child.file_name());
+            let text = path.to_str().filter(|text| !unquotable(text)).ok_or_else(|| format!("unquotable name {}", path.display()))?.to_string();
+            let kind = child.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() { dirs.push(text); pending.push(path); } else if kind.is_file() { files.push(text); } else { return Err(format!("{text} is neither file nor directory")); }
+        }
+    }
+    dirs.sort_by_key(|dir| dir.matches('/').count());
+    Ok((dirs, files))
+}
+
+fn sha256(path: &Path) -> Option<String> {
+    let output = Command::new("sha256sum").arg(path).output().ok().filter(|output| output.status.success())?;
+    String::from_utf8_lossy(&output.stdout).split_whitespace().next().map(str::to_string)
+}
+
+/// Install every cached application and return its desktop entries.
+/// # C: O(archive bytes + debugfs writes)
+pub(super) fn stage(image: &Path) -> Result<Vec<(PathBuf, String)>, u8> {
+    let cache = std::env::var_os(CACHE_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CACHE));
+    stage_from(image, MANIFEST, &cache)
+}
+
+pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<Vec<(PathBuf, String)>, u8> {
+    let apps = parse(manifest).map_err(|error| { eprintln!("xtask rootfs: Windows apps {error}"); 2u8 })?;
+    let mut desktops = Vec::new();
+    for app in &apps {
+        let archive = cache.join(format!("{}-{}", app.id, app.version)).join(&app.archive);
+        if !archive.is_file() { eprintln!("xtask rootfs: Windows app {} {} skipped: {} absent (fetch {})", app.name, app.version, archive.display(), app.url); continue; }
+        if sha256(&archive).as_deref() != Some(app.sha256.as_str()) { eprintln!("xtask rootfs: Windows app {} archive {} fails its manifest sha256", app.name, archive.display()); return Err(2); }
+        let host = PathBuf::from(format!("target/smoke/windows-apps/{}", app.id));
+        let _ = fs::remove_dir_all(&host);
+        fs::create_dir_all(&host).map_err(|_| 1u8)?;
+        let extracted = Command::new("7z").arg("x").arg("-y").arg(format!("-o{}", host.display())).arg(fs::canonicalize(&archive).map_err(|_| 1u8)?).stdout(std::process::Stdio::null()).status();
+        if !matches!(extracted, Ok(status) if status.success()) { eprintln!("xtask rootfs: Windows app {} skipped: 7z could not extract {}", app.name, archive.display()); continue; }
+        let (dirs, files) = walk(&host).map_err(|error| { eprintln!("xtask rootfs: Windows app {} {error}", app.name); 2u8 })?;
+        let install = drive_path(&app.install).ok_or(2u8)?;
+        let script = PathBuf::from(format!("target/smoke/windows-apps/{}.debugfs", app.id));
+        fs::write(&script, install_script(&install, &host, &dirs, &files)).map_err(|_| 1u8)?;
+        let status = Command::new("debugfs").arg("-w").arg("-f").arg(&script).arg(image).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        if !matches!(status, Ok(status) if status.success()) { eprintln!("xtask rootfs: debugfs install of {} failed", app.name); return Err(2); }
+        for entry in &app.entries {
+            let program = format!("{install}/{}", entry.program);
+            if !is_regular(image, &program) { eprintln!("xtask rootfs: Windows app {} program {program} missing after install", app.name); return Err(2); }
+            let (name, text) = desktop_entry(app, entry);
+            let path = PathBuf::from("target/smoke").join(&name);
+            fs::write(&path, text).map_err(|_| 1u8)?;
+            desktops.push((path, name));
+        }
+        eprintln!("xtask rootfs: installed Windows app {} {} ({}) files={} at {}", app.name, app.version, app.license, files.len(), app.install);
+    }
+    Ok(desktops)
+}
+
+fn is_regular(image: &Path, path: &str) -> bool {
+    Command::new("debugfs").arg("-R").arg(format!("stat \"{path}\"")).arg(image).output()
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("Type: regular"))
+}
+
+#[cfg(test)]
+#[path = "apps_tests.rs"]
+mod tests;
