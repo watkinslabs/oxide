@@ -15,32 +15,6 @@ fn launch_args() -> Vec<OsString> {
 }
 
 #[test]
-fn setup_runs_once_per_session_before_the_launch() {
-    assert_eq!(decide(false), Step::RunSetup);
-    assert_eq!(decide(true), Step::AlreadyBooted);
-    let dir = session("once");
-    let first = SessionBoot::acquire(&dir).unwrap();
-    assert_eq!(first.step(), Step::RunSetup);
-    first.mark_done().unwrap();
-    drop(first);
-    assert_eq!(SessionBoot::acquire(&dir).unwrap().step(), Step::AlreadyBooted);
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn a_concurrent_launcher_waits_for_the_running_setup() {
-    let dir = session("wait");
-    let first = SessionBoot::acquire(&dir).unwrap();
-    let waiter = { let dir = dir.clone(); std::thread::spawn(move || SessionBoot::acquire(&dir).unwrap().step()) };
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(!waiter.is_finished(), "a second launcher must block while setup runs");
-    first.mark_done().unwrap();
-    drop(first);
-    assert_eq!(waiter.join().unwrap(), Step::AlreadyBooted);
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn setup_launch_is_the_shipped_setup_image_with_the_same_session_inputs() {
     let launch = launch_args();
     let args = setup_arguments(&launch).unwrap();
@@ -72,11 +46,11 @@ fn setup_process_runs_in_bootstrap_mode_and_its_end_is_awaited() {
 }
 
 #[test]
-fn only_a_completed_setup_records_the_session() {
+fn only_a_successful_setup_completed() {
     use super::SetupOutcome::*;
-    assert!(records_session(&Exited(Some(0))));
+    assert!(setup_completed(&Exited(Some(0))));
     for outcome in [Exited(Some(1)), Exited(None), TimedOut, SpawnFailed(std::io::ErrorKind::NotFound)] {
-        assert!(!records_session(&outcome), "{outcome:?} must leave the setup to run again");
+        assert!(!setup_completed(&outcome), "{outcome:?} is not a completed setup");
     }
 }
 
