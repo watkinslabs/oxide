@@ -11,6 +11,9 @@ mod transport;
 mod geom_trace;
 #[path="../../src/nt_window/key_message.rs"]
 mod key_message;
+#[path="../../src/nt_window/position/dropdown_trace.rs"]
+mod dropdown_trace_owner;
+mod position{pub(super) use super::dropdown_trace_owner as dropdown_trace;}
 #[path="../../src/nt_window/bridge.rs"]
 mod bridge;
 pub use queue::{Completion,TransportError};

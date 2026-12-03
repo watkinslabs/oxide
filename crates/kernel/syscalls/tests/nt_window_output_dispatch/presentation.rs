@@ -72,9 +72,9 @@ fn actual_capture_ack_preserves_concurrent_dirty_then_pump_retries(){
         production::capture_window(state,hwnd,dc,window).unwrap()};
     *nt_gdi::TRANSPORT.lock().unwrap()=Some(concurrent_write);
     assert_eq!(submit(prepared),0);assert!(!nt_gdi::clean(),"old ACK must not consume newer drawing");
-    *nt_gdi::TRANSPORT.lock().unwrap()=Some(|frame|{assert_eq!(pixel(frame,3),0xff987654);0});
+    *nt_gdi::TRANSPORT.lock().unwrap()=Some(|frame|{if !is_commit(frame){assert_eq!(pixel(frame,3),0xff987654);}0});
     nt_gdi::flush_pending_for_current(true);assert!(nt_gdi::clean());
-    assert_eq!(*EVENTS.lock().unwrap(),["frame","idle","frame","present"]);
+    assert_eq!(*EVENTS.lock().unwrap(),["frame","idle","frame","present","commit"]);
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn actual_capture_failed_ack_releases_reservation_and_later_pump_publishes(){
     assert_eq!(submit(prepared),0x103);assert!(!nt_gdi::clean());
     *nt_gdi::TRANSPORT.lock().unwrap()=Some(accept);
     nt_gdi::flush_pending_for_current(true);assert!(nt_gdi::clean());
-    assert_eq!(*EVENTS.lock().unwrap(),["frame","idle","frame","present"]);
+    assert_eq!(*EVENTS.lock().unwrap(),["frame","idle","frame","present","commit"]);
 }
 
 #[test]
