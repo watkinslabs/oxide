@@ -136,7 +136,7 @@ impl Mount {
                 }
                 // Linux discards reclaimable locality PAs after a failed
                 // mballoc scan and retries only when blocks were freed.
-                if retries == 3 || !m.has_prealloc() {
+                if !m.should_retry_allocation(retries) || !m.has_prealloc() {
                     #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                     log_alloc_no_space(b"run-scan-exhausted", u64::from(count), m.state_free_blocks(), m.sb.r_blocks_count);
                     if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa)? {

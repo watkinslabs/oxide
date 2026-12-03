@@ -56,7 +56,7 @@ mod writeback;
 pub(crate) mod tests;
 
 pub use cache::PageCache;
-pub use daemon::{spawn_daemons, wake_flusher};
+pub use daemon::{flusher_task_id, spawn_daemons, wake_flusher};
 pub use global::{
     background_threshold, dirty_action, dirty_expired, dirty_limit, install_clock,
     install_totalram_pages, nr_cached, nr_dirty, nr_writeback, totalram_pages, DirtyAction,
