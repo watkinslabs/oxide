@@ -340,6 +340,8 @@ pub struct Mount {
     /// live diagnostic count; transient immediate-allocation claims are not
     /// included.
     pub(crate) delayed_blocks: ::core::sync::atomic::AtomicU64,
+    /// Allocation scans that exhausted the three-retry recovery limit.
+    pub(crate) sra_exceeded_retry_limit: ::core::sync::atomic::AtomicU64,
     /// Emergency metadata reserve in filesystem clusters. The allocator and
     /// sysfs control share this one live owner.
     pub(crate) reserved_clusters: ::core::sync::atomic::AtomicU64,

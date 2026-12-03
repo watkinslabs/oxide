@@ -92,7 +92,8 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     assert_eq!(crate::sysfs::mount_dir(&st).as_deref(), Some(name.as_str()));
     let names: Vec<&'static str> = crate::sysfs::mount_attrs(&st).iter().map(|a| a.name).collect();
     for expected in ["delayed_allocation_blocks", "session_write_kbytes", "lifetime_write_kbytes",
-                     "inode_readahead_blks", "reserved_clusters", "trigger_fs_error", "errors_count",
+                     "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
+                     "reserved_clusters", "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
                      "first_error_errcode", "last_error_time", "last_error_ino",
                      "last_error_block", "last_error_errcode"] {
@@ -101,6 +102,17 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     for a in crate::sysfs::mount_attrs(&st) {
         assert_eq!(a.dir, name, "every report lives in the mount's own directory");
     }
+}
+
+#[test]
+fn allocation_retry_limit_reaches_the_live_report() {
+    let (st, _) = registered_mount("vdsurf5");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "sra_exceeded_retry_limit").expect("published");
+    let before = read_u64(&(attr.show)().unwrap());
+    for retries in 0..3 { assert!(st.mount.should_retry_allocation(retries)); }
+    assert!(!st.mount.should_retry_allocation(3));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), before + 1);
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values

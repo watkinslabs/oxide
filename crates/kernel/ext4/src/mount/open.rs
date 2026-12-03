@@ -340,6 +340,7 @@ impl Mount {
                        quota_activation: sched::rwsem::RwSem::new(()),
                        claimed_blocks: ::core::sync::atomic::AtomicU64::new(0),
                        delayed_blocks: ::core::sync::atomic::AtomicU64::new(0),
+                       sra_exceeded_retry_limit: ::core::sync::atomic::AtomicU64::new(0),
                        reserved_clusters: ::core::sync::atomic::AtomicU64::new(reserved_clusters),
                        journal_aborted,
                        error_record_dirty: ::core::sync::atomic::AtomicBool::new(false),
