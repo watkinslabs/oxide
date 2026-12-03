@@ -8,26 +8,40 @@ impl Mount {
     /// as the mballoc buddy presents them to allocation queries.
     /// # C: O(GDT blocks + block-size + live reservations)
     pub(crate) fn allocation_bitmap_snapshot(&self, group: u32) -> Result<Vec<u8>, MountError> {
+        self.with_verified_block_bitmap(group, b"block-bitmap-snapshot", |m, mut bitmap| {
+            m.mask_allocation_reservations(group, &mut bitmap);
+            bitmap
+        })
+    }
+
+    /// Read and verify group `group`'s block bitmap against its descriptor
+    /// checksum while holding the group owner, then the descriptor owner —
+    /// the order every bitmap writer takes. A writer publishes the bitmap and
+    /// the descriptor carrying its checksum as two metadata writes under those
+    /// owners, so only a reader inside them sees a matching pair (Linux
+    /// validates a block bitmap under `ext4_lock_group`). `f` runs under both
+    /// owners. # Lk: group then gdt # Sleeps: y # C: O(GDT blocks + block size)
+    fn with_verified_block_bitmap<R>(&self, group: u32, site: &'static [u8],
+        f: impl FnOnce(&Self, Vec<u8>) -> R) -> Result<R, MountError>
+    {
         let lock = self.group_lock(group);
-        // SAFETY: inspection follows the mutation order: allocation group then GDT.
+        // SAFETY: process context with no spinlock held; group owner precedes GDT.
         let _group = unsafe { lock.lock() };
         // SAFETY: no spinlock is held while canonical metadata reads may sleep.
         let _gdt = unsafe { self.gdt_lock.lock() };
         let descriptors = self.read_gdt_bytes()?;
         let gd = gdt::parse_descriptor(&descriptors, group, &self.sb)?;
-        let mut bitmap = if gdt::block_uninit(&descriptors, group, &self.sb) {
+        let bitmap = if gdt::block_uninit(&descriptors, group, &self.sb) {
             init_block_bitmap_for_group(&self.sb, &descriptors, group)?
         } else {
             let bytes = self.read_metadata_block_shared(gd.block_bitmap)?.as_ref().clone();
-            if !crate::csum::verify_block_bitmap_csum_at(
-                &self.sb, &descriptors, group, &bytes)
-            {
+            if !crate::csum::verify_block_bitmap_csum_at(&self.sb, &descriptors, group, &bytes) {
+                crate::mount::first_csum_failure(site, group as u64, gd.block_bitmap * self.sb.block_size as u64);
                 return Err(MountError::BadChecksum);
             }
             bytes
         };
-        self.mask_allocation_reservations(group, &mut bitmap);
-        Ok(bitmap)
+        Ok(f(self, bitmap))
     }
 
     /// Eagerly load every allocation bitmap requested by the Linux-compatible
@@ -35,24 +49,10 @@ impl Mount {
     /// read canonical metadata buffers; indexed scans derive group summaries.
     /// # C: O(groups * bitmap bytes + descriptor bytes)
     pub(crate) fn prefetch_block_bitmaps(&self) -> Result<(), MountError> {
-        let gdt_bytes = self.read_gdt_bytes()?;
         let indexed = self.optimize_scan();
         for group in 0..self.sb.group_count() {
-            let gd = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
-            let byte_off = gd.block_bitmap * self.sb.block_size as u64;
-            let uninit = gdt::block_uninit(&gdt_bytes, group, &self.sb);
-            let bitmap = if uninit {
-                init_block_bitmap_for_group(&self.sb, &gdt_bytes, group)?
-            } else {
-                let bitmap = self.read_meta_byte_range(byte_off, self.sb.block_size as usize)?;
-                if !crate::csum::verify_block_bitmap_csum_at(
-                    &self.sb, &gdt_bytes, group, &bitmap) {
-                    crate::mount::first_csum_failure(b"block-bitmap-prefetch", group as u64, byte_off);
-                    return Err(MountError::BadChecksum);
-                }
-                bitmap
-            };
-            if indexed { self.update_group_summary(group, &bitmap); }
+            self.with_verified_block_bitmap(group, b"block-bitmap-prefetch",
+                |m, bitmap| if indexed { m.update_group_summary(group, &bitmap); })?;
         }
         Ok(())
     }
@@ -65,22 +65,10 @@ impl Mount {
         let groups = self.sb.group_count();
         let count = groups.min(self.mb_prefetch()).min(self.mb_prefetch_limit());
         if count == 0 { return Ok(0); }
-        let gdt_bytes = self.read_gdt_bytes()?;
         for off in 0..count {
             let group = (start + off) % groups;
-            let gd = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
-            let byte_off = gd.block_bitmap * self.sb.block_size as u64;
-            let bitmap = if gdt::block_uninit(&gdt_bytes, group, &self.sb) {
-                init_block_bitmap_for_group(&self.sb, &gdt_bytes, group)?
-            } else {
-                let bitmap = self.read_meta_byte_range(byte_off, self.sb.block_size as usize)?;
-                if !crate::csum::verify_block_bitmap_csum_at(&self.sb, &gdt_bytes, group, &bitmap) {
-                    crate::mount::first_csum_failure(b"block-bitmap-prefetch", group as u64, byte_off);
-                    return Err(MountError::BadChecksum);
-                }
-                bitmap
-            };
-            self.update_group_summary(group, &bitmap);
+            self.with_verified_block_bitmap(group, b"block-bitmap-prefetch",
+                |m, bitmap| m.update_group_summary(group, &bitmap))?;
         }
         Ok(count)
     }
