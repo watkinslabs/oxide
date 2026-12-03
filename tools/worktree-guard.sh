@@ -17,7 +17,8 @@ for admin in "$admin_root"/*; do
     [ -d "$linked_root" ] || continue
     age=$((now - $(stat -c %Y "$admin/gitdir")))
     limit=$((max_hours * 3600))
-    if [ "$age" -gt "$limit" ]; then
+    # Refreshed = HEAD already contains the current origin/main; age counts only while it lags.
+    if [ "$age" -gt "$limit" ] && ! git -C "$linked_root" merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
         branch=$(git -C "$linked_root" symbolic-ref --short -q HEAD || echo detached)
         printf 'worktree-guard: STALE — %s branch=%s age=%ss limit=%ss\n' \
             "$linked_root" "$branch" "$age" "$limit" >&2

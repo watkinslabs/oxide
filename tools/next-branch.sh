@@ -61,7 +61,13 @@ claim_number() {
   tree=$(git rev-parse "${base}^{tree}")
   sha=$(git commit-tree "$tree" -p "$base" \
         -m "claim ${name} by $(hostname)/$$ at $(date -u +%Y-%m-%dT%H:%M:%SZ)")
-  git push -q origin "${sha}:refs/claims/${name}" 2>/dev/null
+  local err
+  if err=$(git push -q origin "${sha}:refs/claims/${name}" 2>&1); then return 0; fi
+  # Taken only when the claim ref now exists remotely; any other refusal is fatal, not a retry.
+  if git ls-remote --exit-code origin "refs/claims/${name}" >/dev/null 2>&1; then return 1; fi
+  echo "next-branch: claim push for ${name} refused (not a number collision):" >&2
+  printf '%s\n' "$err" >&2
+  exit 1
 }
 
 next_for() {
