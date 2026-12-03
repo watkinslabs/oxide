@@ -90,3 +90,19 @@ fn an_extra_request_outside_the_admitted_range_is_refused() {
     assert_eq!(manager.register_class_desc(ClassRegistration { cb_cls_extra: -1, ..local(MOD_A, 1) }), Err(WindowError::InvalidParent));
     assert!(manager.register_class_desc(ClassRegistration { cb_cls_extra: MAX_CLASS_EXTRA, ..local(MOD_A, 1) }).is_ok());
 }
+
+/// Creation names a dead parent before an unknown class, and an unknown class
+/// is its own error rather than a missing window.
+#[test]
+fn creation_reports_a_dead_parent_before_an_unknown_class() {
+    let mut manager = WindowManager::new();
+    let atom = manager.register_class_desc(local(MOD_A, 0x1000)).unwrap();
+    let dead = manager.create_class_atom(7, None, atom).unwrap();
+    manager.destroy(dead).unwrap();
+    const UNKNOWN: [u16; 1] = [b'Q' as u16];
+    assert_eq!(manager.create_class_from(7, Some(dead), &UNKNOWN, 0), Err(WindowError::InvalidParent));
+    assert_eq!(manager.create_class_atom(7, Some(dead), atom.wrapping_add(1)), Err(WindowError::InvalidParent));
+    assert_eq!(manager.create_class_from(7, None, &UNKNOWN, 0), Err(WindowError::NoSuchClass));
+    assert_eq!(manager.create_class_atom(7, None, atom.wrapping_add(1)), Err(WindowError::NoSuchClass));
+    assert!(manager.create_class_atom(7, None, atom).is_ok());
+}

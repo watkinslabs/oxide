@@ -62,6 +62,7 @@ mod create_context;
 
 #[cfg(target_os = "oxide-kernel")]
 mod create_abi;
+mod create_error;
 mod raw_class;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) mod raw_callback;

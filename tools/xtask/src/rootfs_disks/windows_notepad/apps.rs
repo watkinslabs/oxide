@@ -3,6 +3,8 @@
 //! under its `C:\Program Files` directory on the DOS drive, plus one desktop
 //! entry per listed program. An archive absent from the cache skips that
 //! application, so builds without the cache stage exactly what they did before.
+//! An `omit` row names an archive file the application's own installer does
+//! not place, so the result is the installed layout, not the portable one.
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,11 +19,12 @@ const FILE_MODE: &str = "0100644";
 const WRAPPER: &str = "/usr/local/bin/windows-notepad-smoke";
 const APP_FIELDS: usize = 9;
 const ENTRY_FIELDS: usize = 5;
+const OMIT_FIELDS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Entry { pub name: String, pub program: String, pub categories: String }
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct App { pub id: String, pub name: String, pub version: String, pub license: String, pub url: String, pub archive: String, pub sha256: String, pub install: String, pub entries: Vec<Entry> }
+pub(super) struct App { pub id: String, pub name: String, pub version: String, pub license: String, pub url: String, pub archive: String, pub sha256: String, pub install: String, pub entries: Vec<Entry>, pub omit: Vec<String> }
 
 /// Characters a desktop-entry quoted argument or a debugfs quoted path cannot carry verbatim.
 fn unquotable(text: &str) -> bool { text.chars().any(|c| matches!(c, '"' | '`' | '$' | '\n' | '\r' | '|')) }
@@ -43,7 +46,7 @@ pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
                 if !url.starts_with("https://") { return Err(at("official url must be https")); }
                 if archive.contains('/') || archive.is_empty() { return Err(at("archive is a bare file name")); }
                 if drive_path(install).is_none() || unquotable(install) { return Err(at("install dir is not a quotable drive path")); }
-                apps.push(App { id: id.into(), name: name.into(), version: version.into(), license: license.into(), url: url.into(), archive: archive.into(), sha256: sha256.into(), install: install.into(), entries: Vec::new() });
+                apps.push(App { id: id.into(), name: name.into(), version: version.into(), license: license.into(), url: url.into(), archive: archive.into(), sha256: sha256.into(), install: install.into(), entries: Vec::new(), omit: Vec::new() });
             }
             "entry" if fields.len() == ENTRY_FIELDS => {
                 let [_, id, name, program, categories] = fields[..] else { unreachable!() };
@@ -52,7 +55,14 @@ pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
                 let Some(app) = apps.iter_mut().find(|app| app.id == id) else { return Err(at("entry names no earlier app")) };
                 app.entries.push(Entry { name: name.into(), program: program.into(), categories: categories.into() });
             }
-            _ => return Err(at("row is neither a complete app nor entry")),
+            "omit" if fields.len() == OMIT_FIELDS => {
+                let [_, id, path] = fields[..] else { unreachable!() };
+                if path.is_empty() || unquotable(path) || path.contains('\\') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") { return Err(at("omitted path is a relative archive path")); }
+                let Some(app) = apps.iter_mut().find(|app| app.id == id) else { return Err(at("omit names no earlier app")) };
+                if app.omit.iter().any(|known| known == path) { return Err(at("duplicate omitted path")); }
+                app.omit.push(path.into());
+            }
+            _ => return Err(at("row is neither a complete app, entry nor omit")),
         }
     }
     Ok(apps)
@@ -81,9 +91,10 @@ pub(super) fn desktop_entry(app: &App, entry: &Entry) -> (String, String) {
 }
 
 /// debugfs request file creating `install`'s parents and tree root-owned
-/// from the extracted `source`. `dirs`/`files` are relative, parents first.
-/// # C: O(dirs + files)
-pub(super) fn install_script(install: &str, source: &Path, dirs: &[String], files: &[String]) -> String {
+/// from the extracted `source`. `dirs`/`files` are relative, parents first;
+/// each `omit` path is removed so restaging an earlier layout converges.
+/// # C: O(dirs + files + omit)
+pub(super) fn install_script(install: &str, source: &Path, dirs: &[String], files: &[String], omit: &[String]) -> String {
     let mut out = String::new();
     let mut parent = String::new();
     let owned = |out: &mut String, path: &str, mode: &str| { for (field, value) in [("mode", mode), ("uid", "0"), ("gid", "0")] { out.push_str(&format!("sif \"{path}\" {field} {value}\n")); } };
@@ -93,6 +104,7 @@ pub(super) fn install_script(install: &str, source: &Path, dirs: &[String], file
     }
     owned(&mut out, install, DIR_MODE);
     for dir in dirs { let path = format!("{install}/{dir}"); out.push_str(&format!("mkdir \"{path}\"\n")); owned(&mut out, &path, DIR_MODE); }
+    for file in omit { out.push_str(&format!("rm \"{install}/{file}\"\n")); }
     for file in files {
         let path = format!("{install}/{file}");
         out.push_str(&format!("rm \"{path}\"\nwrite \"{}\" \"{path}\"\n", source.join(file).display()));
@@ -143,10 +155,13 @@ pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<V
         fs::create_dir_all(&host).map_err(|_| 1u8)?;
         let extracted = Command::new("7z").arg("x").arg("-y").arg(format!("-o{}", host.display())).arg(fs::canonicalize(&archive).map_err(|_| 1u8)?).stdout(std::process::Stdio::null()).status();
         if !matches!(extracted, Ok(status) if status.success()) { eprintln!("xtask rootfs: Windows app {} skipped: 7z could not extract {}", app.name, archive.display()); continue; }
-        let (dirs, files) = walk(&host).map_err(|error| { eprintln!("xtask rootfs: Windows app {} {error}", app.name); 2u8 })?;
+        let (dirs, mut files) = walk(&host).map_err(|error| { eprintln!("xtask rootfs: Windows app {} {error}", app.name); 2u8 })?;
+        // A stale omit row is an error: the archive no longer has the shape it describes.
+        if let Some(missing) = app.omit.iter().find(|path| !files.contains(path)) { eprintln!("xtask rootfs: Windows app {} omits {missing}, absent from its archive", app.name); return Err(2); }
+        files.retain(|file| !app.omit.contains(file));
         let install = drive_path(&app.install).ok_or(2u8)?;
         let script = PathBuf::from(format!("target/smoke/windows-apps/{}.debugfs", app.id));
-        fs::write(&script, install_script(&install, &host, &dirs, &files)).map_err(|_| 1u8)?;
+        fs::write(&script, install_script(&install, &host, &dirs, &files, &app.omit)).map_err(|_| 1u8)?;
         let status = Command::new("debugfs").arg("-w").arg("-f").arg(&script).arg(image).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
         if !matches!(status, Ok(status) if status.success()) { eprintln!("xtask rootfs: debugfs install of {} failed", app.name); return Err(2); }
         for entry in &app.entries {
