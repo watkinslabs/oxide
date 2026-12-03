@@ -1,8 +1,9 @@
 //! Cross-operation journal batching (Mount::begin_batch/commit_batch). With
 //! batch mode on, metadata ops JOIN one running transaction (drained on trigger)
 //! instead of committing per-op — the fix for the systematic sysinit slowness.
-//! Verifies: (1) N creates auto-batch to ~1 commit and all persist, (2) a failed
-//! op mid-batch rolls back WITHOUT touching prior batched ops (per-op atomicity).
+//! Verifies: (1) N creates auto-batch to ~1 commit and all persist, (2) stopping
+//! a failed handle does not invent operation-local rollback for bytes already
+//! published to the shared running transaction.
 
 extern crate alloc;
 mod common;
@@ -71,22 +72,21 @@ fn batched_creates_defer_and_all_persist() {
     }
 }
 
-/// A failing op mid-batch rolls back ONLY its own staged blocks; prior and
-/// subsequent successful ops in the same running transaction are unaffected.
+/// Dirty metadata belongs to the running transaction, not to one handle's
+/// return value. Filesystem operations prepare or compensate their own changes.
 #[test]
-fn failed_op_rolls_back_without_touching_prior() {
+fn failed_handle_does_not_rewind_running_transaction() {
     common::boot_hosted_pmm();
     let raw = fresh_disk();
     let m = ext4::Mount::open(raw.clone() as Arc<dyn BlockDevice>).unwrap();
     let bs = m.sb.block_size as u64;
     // Non-critical scratch blocks (journal_image uses 100/120/130 the same way).
     let (a, b, c) = (140u64, 141u64, 142u64);
-    let b_orig = read_fs_block(&(raw.clone() as Arc<dyn BlockDevice>), b, bs as u32);
-
     m.begin_batch();
     // A: succeeds -> stays in the running txn.
     m.run_journaled(ext4::JournalCredits::new(1, 0), |mm| mm.metadata_write(a * bs, &alloc::vec![0xAA; bs as usize])).unwrap();
-    // B: stages then FAILS -> must be rolled back out of the shared shadow.
+    // B: publishes, then its handle reports failure. The dirty buffer remains
+    // transaction-owned; callers needing atomic failure prepare before this point.
     let r = m.run_journaled(ext4::JournalCredits::new(1, 0), |mm| {
         mm.metadata_write(b * bs, &alloc::vec![0xBB; bs as usize])?;
         Err::<(), _>(MountError::NotFound)
@@ -99,7 +99,7 @@ fn failed_op_rolls_back_without_touching_prior() {
 
     let disk = raw as Arc<dyn BlockDevice>;
     assert_eq!(read_fs_block(&disk, a, bs as u32)[0], 0xAA, "A committed");
+    assert!(read_fs_block(&disk, b, bs as u32).iter().all(|&byte| byte == 0xBB),
+        "B's published metadata remains in the running transaction");
     assert_eq!(read_fs_block(&disk, c, bs as u32)[0], 0xCC, "C committed");
-    assert_eq!(read_fs_block(&disk, b, bs as u32), b_orig,
-        "B rolled back — its failed staging never reached disk, prior/next ops intact");
 }
