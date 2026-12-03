@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 705** — 694 `OPEN`, 11 `IN-PROGRESS`.
+**Live issue count: 704** — 693 `OPEN`, 11 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1051,7 +1051,6 @@ representation, including every subauthority.
 | KI-1168 | OPEN | MISSING | low | ThreadDescriptorTableEntry (NtQueryInformationThread class 6) on x86-64 answers STATUS_NOT_IMPLEMENTED: no NT LDT owner for selector lookups | nt_info/thread_query.rs Class::Unsupported on x86-64 (aarch64 reference itself answers NOT_IMPLEMENTED). Reference checks length 12, selector range, GDT selectors (UNSUCCESSFUL), then reads its LDT copy. | chris@watkinslabs.com |
 | KI-1169 | OPEN | MISSING | med | SystemHandleInformation (16) and SystemExtendedHandleInformation (64) answer STATUS_INVALID_INFO_CLASS: no cross-process handle enumeration with object-type indices | nt_info/system_query.rs Class::Unsupported. NtHandleTable::live_handles exists per process; missing: a stable object-type index per NtObjectType and a walk over every NT process table. | chris@watkinslabs.com |
 | KI-1170 | OPEN | MISSING | low | SystemModuleInformation (11) and SystemModuleInformationEx (77) answer STATUS_INVALID_INFO_CLASS: no kernel image/module list in the RTL_PROCESS_MODULES record form | nt_info/system_query.rs Class::Unsupported. The reference answers three fixed module names; this kernel has a real module list (/proc/modules owner) not yet projected into the NT record. | chris@watkinslabs.com |
-| KI-1171 | OPEN | MISSING | low | SystemFirmwareTableInformation (76) answers STATUS_NOT_IMPLEMENTED: raw SMBIOS/ACPI table images are parsed at boot and not retained | nt_info/system_query.rs Class::Unsupported; firmware/src/smbios.rs keeps only parsed DMI identity. The reference enumerates and returns RSMB/ACPI/FIRM tables. | chris@watkinslabs.com |
 | KI-1172 | OPEN | MISSING | low | SystemRegistryQuotaInformation (37) answers STATUS_INVALID_INFO_CLASS: the registry is a userspace service with no quota accounting | nt_info/system_query.rs Class::Unsupported. The reference answers fixed 32 MB values. | chris@watkinslabs.com |
 | KI-1173 | OPEN | MISSING | low | Process and thread exit times are not recorded: ProcessTimes/ThreadTimes and the process list report ExitTime 0 even for exited objects | nt_info/process_query_exec.rs and thread_query_exec.rs pass 0 for ExitTime; sched Task has start_boottime_ns but no exit timestamp. | chris@watkinslabs.com |
 | KI-1174 | OPEN | MISSING | low | No ideal-processor preference per thread: ThreadIdealProcessor set is accepted without effect and ThreadIdealProcessorEx reports processor 0 | nt_info/thread_set_exec.rs and thread_query_exec.rs follow the reference stub; the scheduler has no ideal-CPU hint. | chris@watkinslabs.com |
