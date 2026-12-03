@@ -213,3 +213,36 @@ fn create_and_transfer_carry_their_fence_on_the_device_timeline() {
     ring.clear();
     assert!(tf.0.fence.is_signaled() && tf.0.fence.status() < 0);
 }
+
+/// A ring found full and drained by the worker before the producer looks
+/// again is a wait, never a refusal: the refusal made EXECBUFFER fail with
+/// the stream dropped, so later streams named objects the host never saw.
+#[test]
+fn full_ring_drained_concurrently_admits_after_the_wait() {
+    let mut ring = CommandRing::new();
+    ring.push(&core::array::from_fn::<_, COMMAND_CAPACITY, _>(|i| flush(i as u32)));
+    let ring = core::cell::RefCell::new(ring);
+    let batch = [flush(99)];
+    let mut parks = 0;
+    let admitted = super::admission::admit_waiting(|| false, || {
+        let mut r = ring.borrow_mut();
+        if !r.push_if_space(&batch) {
+            // The worker retires one command on another CPU right after the
+            // producer's locked attempt saw the ring full.
+            r.pop();
+            return super::admission::Admission::Full;
+        }
+        super::admission::Admission::Queued
+    }, || parks += 1);
+    assert!(admitted, "a transient full ring refused the batch");
+    assert_eq!(parks, 1);
+    assert_eq!(ring.borrow().len, COMMAND_CAPACITY);
+}
+
+#[test]
+fn refused_or_cancelled_admission_fails_without_parking() {
+    let mut parks = 0;
+    assert!(!super::admission::admit_waiting(|| false, || super::admission::Admission::Refused, || parks += 1));
+    assert!(!super::admission::admit_waiting(|| true, || super::admission::Admission::Queued, || parks += 1));
+    assert_eq!(parks, 0);
+}

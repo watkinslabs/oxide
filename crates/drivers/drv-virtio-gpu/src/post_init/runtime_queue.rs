@@ -7,6 +7,10 @@ use sync::{MutexGate as RuntimeQueueLockClass, Spinlock, TaskList as DriverLockC
 
 use super::{ctx_lock, damage, present};
 
+#[path = "runtime_queue/admission.rs"]
+mod admission;
+use admission::{admit_waiting, Admission};
+
 const COMMAND_CAPACITY: usize = 64;
 
 /// Completion fence a SUBMIT_3D carries. Equality is object identity.
@@ -271,6 +275,10 @@ impl RuntimeQueue {
     }
 
     fn enqueue(&self, key: virtio::VirtioChildDeviceKey, kind: QueueKind, cmds: &[RuntimeCmd]) -> bool {
+        self.admit(key, kind, cmds) == Admission::Queued
+    }
+
+    fn admit(&self, key: virtio::VirtioChildDeviceKey, kind: QueueKind, cmds: &[RuntimeCmd]) -> Admission {
         let mut state = self.state.lock_bh::<super::CtxBh>();
         Self::enqueue_locked(&mut state, key, kind, cmds)
     }
@@ -281,15 +289,15 @@ impl RuntimeQueue {
     fn enqueue_from_softirq(&self, key: virtio::VirtioChildDeviceKey,
         kind: QueueKind, cmds: &[RuntimeCmd]) -> bool {
         let mut state = self.state.lock();
-        Self::enqueue_locked(&mut state, key, kind, cmds)
+        Self::enqueue_locked(&mut state, key, kind, cmds) == Admission::Queued
     }
 
     fn enqueue_locked(state: &mut CommandRing, key: virtio::VirtioChildDeviceKey,
-        kind: QueueKind, cmds: &[RuntimeCmd]) -> bool {
-        if cmds.iter().any(|cmd| cmd.ctrl() != matches!(kind, QueueKind::Ctrl)) { return false; }
+        kind: QueueKind, cmds: &[RuntimeCmd]) -> Admission {
+        if cmds.iter().any(|cmd| cmd.ctrl() != matches!(kind, QueueKind::Ctrl)) { return Admission::Refused; }
         let work = match kind { QueueKind::Ctrl => ctrl_work, QueueKind::Cursor => cursor_work };
-        if !state.push_if_space(cmds) { return false; }
-        Self::schedule_if_idle(state, key, work)
+        if !state.push_if_space(cmds) { return Admission::Full; }
+        if Self::schedule_if_idle(state, key, work) { Admission::Queued } else { Admission::Refused }
     }
 
     fn enqueue_present(&self, key: virtio::VirtioChildDeviceKey, res_id: u32,
@@ -414,18 +422,16 @@ pub(super) fn enqueue_ctrl(key: virtio::VirtioChildDeviceKey, cmds: &[RuntimeCmd
 pub(super) fn enqueue_ctrl_wait(key: virtio::VirtioChildDeviceKey, cmds: &[RuntimeCmd]) -> bool {
     let Some(events) = find(key) else { return false };
     if cmds.is_empty() || cmds.len() > COMMAND_CAPACITY { return false; }
-    loop {
-        if events.cancelled.load(Ordering::Acquire) { return false; }
-        if events.ctrl.enqueue(key, QueueKind::Ctrl, cmds) { return true; }
-        if events.ctrl.has_space(cmds.len()) { return false; }
+    let cancelled = || events.cancelled.load(Ordering::Acquire);
+    admit_waiting(cancelled, || events.ctrl.admit(key, QueueKind::Ctrl, cmds), || {
         // SAFETY: ioctl/process context with no driver lock held; `take`
         // and `cancel` wake `space` after every state change it waits on.
         unsafe {
             let _ = sched::live::wait_event_uninterruptible(&events.ctrl.space, || {
-                events.cancelled.load(Ordering::Acquire) || events.ctrl.has_space(cmds.len())
+                cancelled() || events.ctrl.has_space(cmds.len())
             });
         }
-    }
+    })
 }
 
 /// CTRLQ admission from the `FbconFlush` softirq. # C: O(1)
