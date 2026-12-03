@@ -147,6 +147,7 @@ pub fn tick(now_ns: u64) {
     // This keeps home-block writeback off the timer's commit critical path.
     for m in &mounts { while_active(m, || {
         let _ = m.flush_error_history();
+        let _ = m.flush_superblock_update_active();
         let _ = m.checkpoint_pending_background();
     }); }
     // Outside the registry lock: a commit sleeps on device I/O, and holding a

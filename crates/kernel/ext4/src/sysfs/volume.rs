@@ -20,26 +20,6 @@ use alloc::vec::Vec;
 use crate::fsattr::{line_str, line_u64, Attr};
 use crate::rootfs::RootfsState;
 
-/// Two 512-byte sectors to the kilobyte the reports are counted in.
-const SECTOR_TO_KB_SHIFT: u32 = 1;
-
-/// Kilobytes written since the mount started, from the device's sector count
-/// then and now.
-///
-/// Saturating: the counters are monotonic, but a device unregistered and
-/// re-registered under this mount would restart its count, and a report that
-/// wrapped to near 2^64 would be read as a catastrophic write volume.
-/// # C: O(1)
-pub fn session_kbytes(now_sectors: u64, start_sectors: u64) -> u64 {
-    now_sectors.saturating_sub(start_sectors) >> SECTOR_TO_KB_SHIFT
-}
-
-/// Kilobytes written to the volume over its whole life: what the superblock
-/// recorded when it was last updated, plus this mount's own. # C: O(1)
-pub fn lifetime_kbytes(sb_kbytes: u64, session_kbytes: u64) -> u64 {
-    sb_kbytes.saturating_add(session_kbytes)
-}
-
 /// This mount's write reports. # C: O(1)
 pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
     let session_st = Arc::clone(st);
@@ -53,8 +33,7 @@ pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
         Attr::ro(dev, "session_write_kbytes",
                  Arc::new(move || Ok(line_u64(session_of(&session_st))))),
         Attr::ro(dev, "lifetime_write_kbytes", Arc::new(move || {
-            Ok(line_u64(lifetime_kbytes(lifetime_st.mount.sb.kbytes_written,
-                                        session_of(&lifetime_st))))
+            Ok(line_u64(lifetime_st.mount.lifetime_kbytes()))
         })),
         Attr::ro(dev, "sra_exceeded_retry_limit",
                  Arc::new(move || Ok(line_u64(sra_st.mount.sra_exceeded_retry_limit())))),
@@ -69,12 +48,13 @@ fn journal_task_line(task: Option<u32>) -> Vec<u8> {
 
 /// What this mount has written, now. # C: O(N disks)
 fn session_of(st: &Arc<RootfsState>) -> u64 {
-    session_kbytes(super::disk::sectors_written(&st.mount), st.wr_start)
+    st.mount.session_kbytes()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mount::sb_update::{lifetime_kbytes, session_kbytes};
 
     /// A sector is half a kilobyte, and the report is in kilobytes: a
     /// conversion the wrong way round reports twice or half the writing done.
