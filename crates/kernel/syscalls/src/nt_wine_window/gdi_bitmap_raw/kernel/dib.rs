@@ -9,6 +9,9 @@ use super::super::{Operation, Rect};
 const CBM_INIT: u32 = 4;
 /// Colour tables never exceed the eight-bit depth's range.
 const MAX_COLOR_TABLE: u32 = 256;
+/// `BITMAPINFOHEADER.biSizeImage` and `biClrUsed` byte offsets.
+const INFO_SIZE_IMAGE_OFFSET: u64 = 20;
+const INFO_CLR_USED_OFFSET: u64 = 32;
 
 /// One caller header and the colour table or channel masks behind it.
 struct Info { header: DibHeader, table: Vec<Rgb>, masks: [u32; 3], size: u32 }
@@ -146,14 +149,20 @@ fn get_dibits(dc: u64, bitmap: u64, start: u32, lines: u32, bits: u64, info: u64
     let (Ok(_), Ok(bitmap)) = (u32::try_from(dc), u32::try_from(bitmap)) else { return 0; };
     if usage > ipc::win32_gdi::DIB_PAL_COLORS { return 0; }
     let Some(request) = read_info(info) else { return 0; };
-    // A request with no depth and no destination asks for the bitmap's own
-    // shape; the owner fills the header in and reports it.
-    if bits == 0 || lines == 0 {
-        let Ok(header) = crate::nt_gdi::with_gdi(|state| state.dib_query_header(bitmap)) else { return 0; };
-        if request.header.bit_count != 0 { return 1; }
-        return u64::from(write_header(info, &header));
-    }
-    if !request.header.is_valid(false) { return 0; }
+    let size_image = match ipc::win32_gdi::dib_readback(&request.header, start, lines, bits != 0) {
+        None => return 0,
+        // No depth and no destination: the bitmap's own shape.
+        Some(ipc::win32_gdi::DibReadback::Shape) => {
+            let Ok(header) = crate::nt_gdi::with_gdi(|state| state.dib_query_header(bitmap)) else { return 0; };
+            return u64::from(write_header(info, &header));
+        }
+        // A depth and no destination: the caller learns how much to allocate.
+        Some(ipc::win32_gdi::DibReadback::Size { size_image }) => {
+            if crate::nt_gdi::with_gdi(|state| state.bitmap(bitmap).map(|_| ())).is_err() { return 0; }
+            return u64::from(write_size(info, request.size, size_image));
+        }
+        Some(ipc::win32_gdi::DibReadback::Rows { size_image }) => size_image,
+    };
     let Some(len) = image_bytes(&request.header) else { return 0; };
     let mut out = Vec::new();
     if out.try_reserve(len).is_err() { return 0; }
@@ -161,8 +170,19 @@ fn get_dibits(dc: u64, bitmap: u64, start: u32, lines: u32, bits: u64, info: u64
     let Ok(rows) = crate::nt_gdi::with_gdi(|state| state.take_dib_rows(bitmap, &request.header, &request.table,
         request.masks, &mut out, start, lines)) else { return 0; };
     if rows == 0 { return 0; }
-    if uaccess::copy_to_user(bits, &out).is_err() { return 0; }
+    // The destination holds the band the request named, not the whole image.
+    let Some(band) = ipc::win32_gdi::dib_band_bytes(&request.header, rows) else { return 0; };
+    if uaccess::copy_to_user(bits, &out[..band.min(out.len())]).is_err() { return 0; }
+    if !write_size(info, request.size, size_image) { return 0; }
     u64::from(rows)
+}
+
+/// A read-back with a depth rewrites the caller header's colour count and image
+/// size; a core header has neither field. # C: O(1)
+fn write_size(address: u64, header_size: u32, size_image: u32) -> bool {
+    if header_size == CORE_HEADER_BYTES { return true; }
+    uaccess::put_user_u32(address + INFO_CLR_USED_OFFSET, 0).is_ok()
+        && uaccess::put_user_u32(address + INFO_SIZE_IMAGE_OFFSET, size_image).is_ok()
 }
 
 /// Write back the header fields a shape query answers. # C: O(1)
