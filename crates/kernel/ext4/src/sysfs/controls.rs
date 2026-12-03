@@ -214,6 +214,48 @@ fn err_ratelimit(st: &Arc<RootfsState>, dev: &str, interval: bool) -> Attr {
         }))
 }
 
+fn warning_ratelimit(st: &Arc<RootfsState>, dev: &str, interval: bool) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    let name = if interval { "warning_ratelimit_interval_ms" } else { "warning_ratelimit_burst" };
+    Attr::rw(dev, name,
+        Arc::new(move || Ok(line_u64(u64::from(if interval {
+            show.mount.warning_ratelimit_interval_ms()
+        } else { show.mount.warning_ratelimit_burst() })))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            if interval { store.mount.set_warning_ratelimit_interval_ms(value)?; }
+            else { store.mount.set_warning_ratelimit_burst(value)?; }
+            Ok(bytes.len())
+        }))
+}
+
+fn msg_ratelimit(st: &Arc<RootfsState>, dev: &str, interval: bool) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    let name = if interval { "msg_ratelimit_interval_ms" } else { "msg_ratelimit_burst" };
+    Attr::rw(dev, name,
+        Arc::new(move || Ok(line_u64(u64::from(if interval {
+            show.mount.msg_ratelimit_interval_ms()
+        } else { show.mount.msg_ratelimit_burst() })))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            if interval { store.mount.set_msg_ratelimit_interval_ms(value)?; }
+            else { store.mount.set_msg_ratelimit_burst(value)?; }
+            Ok(bytes.len())
+        }))
+}
+
+fn log_count(st: &Arc<RootfsState>, dev: &str, warning: bool) -> Attr {
+    let st = Arc::clone(st);
+    let name = if warning { "warning_count" } else { "msg_count" };
+    Attr::ro(dev, name, Arc::new(move || Ok(line_u64(u64::from(if warning {
+        st.mount.warning_count()
+    } else { st.mount.msg_count() })))))
+}
+
 fn reserve(st: &Arc<RootfsState>, dev: &str) -> Attr {
     let show = Arc::clone(st);
     let store = Arc::clone(st);
@@ -255,6 +297,9 @@ pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
                 mb_prefetch(st, dev, false), mb_prefetch(st, dev, true),
                 last_trim_minblks(st, dev), sb_update(st, dev, true), sb_update(st, dev, false),
                 err_ratelimit(st, dev, true), err_ratelimit(st, dev, false),
+                warning_ratelimit(st, dev, true), warning_ratelimit(st, dev, false),
+                msg_ratelimit(st, dev, true), msg_ratelimit(st, dev, false),
+                log_count(st, dev, true), log_count(st, dev, false),
                 reserve(st, dev),
                 trigger(st, dev)]
 }
@@ -325,5 +370,34 @@ mod tests {
         assert_eq!((burst.store.as_ref().unwrap())(b"2\n"), Ok(2));
         assert!(st.mount.allow_error_log_at_for_tests(3));
         assert_eq!((interval.store.as_ref().unwrap())(b"2147483648\n"), Err(VfsError::Einval));
+    }
+
+    #[test]
+    fn warning_and_message_controls_drive_independent_consumers() {
+        let st = state();
+        let attrs = attrs(&st, "vda");
+        let warning_interval = attrs.iter().find(|attr| attr.name == "warning_ratelimit_interval_ms").unwrap();
+        let warning_burst = attrs.iter().find(|attr| attr.name == "warning_ratelimit_burst").unwrap();
+        let msg_interval = attrs.iter().find(|attr| attr.name == "msg_ratelimit_interval_ms").unwrap();
+        let msg_burst = attrs.iter().find(|attr| attr.name == "msg_ratelimit_burst").unwrap();
+        let warning_count = attrs.iter().find(|attr| attr.name == "warning_count").unwrap();
+        let msg_count = attrs.iter().find(|attr| attr.name == "msg_count").unwrap();
+        assert_eq!((warning_interval.show)().unwrap(), b"5000\n");
+        assert_eq!((warning_burst.show)().unwrap(), b"10\n");
+        assert_eq!((msg_interval.show)().unwrap(), b"5000\n");
+        assert_eq!((msg_burst.show)().unwrap(), b"10\n");
+        assert_eq!((warning_count.show)().unwrap(), b"0\n");
+        assert_eq!((msg_count.show)().unwrap(), b"0\n");
+        assert_eq!((warning_interval.store.as_ref().unwrap())(b"1000\n"), Ok(5));
+        assert_eq!((warning_burst.store.as_ref().unwrap())(b"1\n"), Ok(2));
+        assert_eq!((msg_interval.store.as_ref().unwrap())(b"1000\n"), Ok(5));
+        assert_eq!((msg_burst.store.as_ref().unwrap())(b"1\n"), Ok(2));
+        assert!(st.mount.allow_warning_log_at_for_tests(1));
+        assert!(!st.mount.allow_warning_log_at_for_tests(2));
+        assert!(st.mount.allow_message_log_at_for_tests(1));
+        assert!(!st.mount.allow_message_log_at_for_tests(2));
+        assert_eq!((warning_count.show)().unwrap(), b"2\n");
+        assert_eq!((msg_count.show)().unwrap(), b"2\n");
+        assert_eq!((msg_interval.store.as_ref().unwrap())(b"2147483648\n"), Err(VfsError::Einval));
     }
 }

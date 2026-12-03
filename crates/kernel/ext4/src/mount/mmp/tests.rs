@@ -254,6 +254,16 @@ fn direct_mmp_io_errors_reach_the_lifecycle_owner() {
 }
 
 #[test]
+fn runtime_mmp_read_failure_reaches_the_warning_consumer() {
+    let disk = fault_disk(mmp_image(SEQ_CLEAN, false, MMP_BLOCK));
+    let mount = Arc::new(Mount::open(disk.clone()).unwrap());
+    let _state = crate::rootfs::RootfsState::new(Arc::clone(&mount));
+    disk.fail_read.store(true, Ordering::Release);
+    mount.update_mmp(1);
+    assert_eq!(mount.warning_count(), 1);
+}
+
+#[test]
 fn per_superblock_owner_drives_mmp_without_a_registry() {
     let disk = disk(mmp_image(SEQ_CLEAN, false, MMP_BLOCK));
     let mount = Mount::open(disk.clone()).unwrap();
