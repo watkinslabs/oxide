@@ -11,16 +11,6 @@ pub(super) use zeroout::ZeroRange;
 
 use crate::mount::{Mount, MountError};
 
-/// Largest range converted by zeroing the media instead of splitting the
-/// extent, in kibibytes. Above it the extent is split so only the written
-/// blocks become initialized and the untouched remainder keeps reading as
-/// zeros for free.
-///
-/// Zeroing is O(range) device writes; splitting is O(1) metadata. Converting a
-/// whole preallocation on its first write turns one 4 KiB write into thousands
-/// of block writes — the cost `fallocate` exists to avoid.
-pub(crate) const MAX_ZEROOUT_KB: u32 = 32;
-
 impl Mount {
     /// Convert inline storage before an encryption context is attached. # C: O(inline bytes)
     pub(crate) fn convert_inline_for_encryption(&self, ino: u32,
@@ -211,9 +201,9 @@ impl Mount {
 
     /// Blocks convertible by zeroing rather than splitting, for this block size.
     /// # C: O(1)
-    fn max_zeroout_blocks(&self) -> u32 {
-        let bs = self.sb.block_size.max(1);
-        ((MAX_ZEROOUT_KB * 1024) / bs).max(1)
+    pub(crate) fn max_zeroout_blocks(&self) -> u32 {
+        let bytes = u64::from(self.extent_max_zeroout_kb()) * 1024;
+        (bytes / u64::from(self.sb.block_size.max(1))) as u32
     }
 
     /// Make `file_blk` initialized within its unwritten extent.
