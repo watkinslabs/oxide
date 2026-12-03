@@ -53,8 +53,10 @@ impl Mount {
         if target.is_empty() || disk_len == 0 || disk_len > bs {
             return Err(MountError::Inode(inode::InodeError::BadLen));
         }
-        self.create_op(|mount| mount.create_credits(Some(parent_ino),
-            usize::from(disk_len > I_BLOCK_LEN), metadata), |m| {
+        self.create_op(|mount| match parent {
+            Some(parent) => mount.create_credits_with_parent(parent, usize::from(disk_len > I_BLOCK_LEN), metadata),
+            None => mount.create_credits(Some(parent_ino), usize::from(disk_len > I_BLOCK_LEN), metadata),
+        }, |m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(parent_group, false, |new| {
                 let ino = new.ino;

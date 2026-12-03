@@ -30,6 +30,14 @@ impl Mount {
     pub(crate) fn plan_dir_insert(&self, plan: &mut CreditPlan<'_>, parent: u32)
         -> Result<(), MountError> {
         let node = self.read_inode(parent)?;
+        self.plan_dir_insert_with_inode(plan, &node)
+    }
+
+    /// Plan insertion from the locked parent image already owned by a namespace operation.
+    /// # C: O(directory and extent path depth)
+    pub(crate) fn plan_dir_insert_with_inode(&self, plan: &mut CreditPlan<'_>, node: &crate::inode::Inode)
+        -> Result<(), MountError> {
+        let parent = node.ino;
         let inline = node.i_flags & crate::inode::EXT4_INLINE_DATA_FL != 0;
         let indexed = node.i_flags & crate::htree::EXT4_INDEX_FL != 0;
         let index_enabled = self.live_feature_compat() & crate::superblock::COMPAT_DIR_INDEX != 0;
@@ -72,6 +80,16 @@ impl Mount {
         metadata: &crate::ialloc::CreateMetadata) -> Result<JournalCredits, MountError> {
         let mut plan = CreditPlan::new(self);
         if let Some(parent) = parent { self.plan_dir_insert(&mut plan, parent)?; }
+        self.plan_new_namespace_inode(&mut plan, child_blocks, metadata)?;
+        plan.finish()
+    }
+
+    /// Plan creation from the live parent inode carried by the namespace owner.
+    /// # C: O(directory path + quota and xattr placement)
+    pub(crate) fn create_credits_with_parent(&self, parent: &crate::inode::Inode, child_blocks: usize,
+        metadata: &crate::ialloc::CreateMetadata) -> Result<JournalCredits, MountError> {
+        let mut plan = CreditPlan::new(self);
+        self.plan_dir_insert_with_inode(&mut plan, parent)?;
         self.plan_new_namespace_inode(&mut plan, child_blocks, metadata)?;
         plan.finish()
     }

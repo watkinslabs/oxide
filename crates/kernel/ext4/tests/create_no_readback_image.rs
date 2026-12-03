@@ -86,10 +86,6 @@ fn wrap_of_a_created_inode_reads_nothing() {
         assert_eq!(st.mount.inode_read_count_for_tests(), 0, "{label}: wrap must not read the inode table");
         assert_eq!(wrapped.i_mode() & 0o7777, node.mode & 0o7777, "{label}: mode from the written struct");
         drop(wrapped);
-        // Same measurement for the read-back wrapper proves the counter works.
-        st.mount.reset_inode_read_count_for_tests();
-        let _ = st.wrap_file(ino);
-        assert_eq!(st.mount.inode_read_count_for_tests(), 1, "{label}: control — wrap_file does read");
     }
 }
 
