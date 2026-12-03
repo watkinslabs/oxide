@@ -18,7 +18,7 @@ const WINE_COMPAT_WINDOWS_DIR: &str = "/usr/lib/wine/x86_64-windows";
 const WINE64_COMPAT_WINDOWS_DIR: &str = "/usr/lib64/wine/x86_64-windows";
 const NLS_PATH: &str = "/usr/local/share/oxide/windows/nls/locale.nls";
 const CONFIG_PATH: &str = "/etc/oxide/windows-runtime.conf";
-const DESKTOP_PATH: &str = "/usr/share/applications/oxide-notepad.desktop";
+const DESKTOP_DIR: &str = "/usr/share/applications";
 const MIMEAPPS_PATH: &str = "/etc/xdg/mimeapps.list";
 // The native DOS drive namespace. A drive letter directory under the DOS root
 // is the drive, exactly as a prefix `dosdevices` entry is: `c` is the system
@@ -52,7 +52,7 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     verify_elf_dependencies(root_img, &[&launcher, &compositor, &registryd, &profile_creator, &machine_setup])?;
     let wrapper = write_wrapper()?;
     let config = write_config(&wine.profile)?;
-    let desktop = write_desktop_entry()?;
+    let desktops = write_desktop_entries()?;
     let mimeapps = write_mimeapps()?;
     let registry_db = write_registry_seed()?;
     let selected_root=format!("{IMAGE_ROOT}-{}",wine.profile);
@@ -63,7 +63,7 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     stage_file(root_img, &compositor, "/usr/local/bin/windows-compositor", "GNOME Windows bridge", "0100755")?;
     stage_file(root_img, &registryd, "/usr/local/bin/registryd", "registryd", "0100755")?;
     stage_file(root_img, &wrapper, "/usr/local/bin/windows-notepad-smoke", "wrapper", "0100755")?;
-    stage_file(root_img, &desktop, DESKTOP_PATH, "Notepad desktop entry", "0100644")?;
+    for (desktop, name) in &desktops { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "desktop entry", "0100644")?; }
     stage_file(root_img, &mimeapps, MIMEAPPS_PATH, "Windows executable MIME association", "0100644")?;
     stage_file(root_img, &config, CONFIG_PATH, "configuration", "0100644")?;
     stage_file(root_img, &registry_db, REGISTRY_DB, "registry seed", "0100644")?;
@@ -114,7 +114,25 @@ fn verify_elf_dependencies(image: &Path, roots: &[&PathBuf]) -> Result<(), u8> {
 }
 
 fn write_wrapper() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/windows-notepad-smoke"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, wrapper_script()).map_err(|_| 1u8)?; Ok(path) }
-fn write_desktop_entry() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/oxide-notepad.desktop"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, b"[Desktop Entry]\nType=Application\nName=Oxide Notepad\nComment=Run the staged Windows Notepad through the Oxide NT runtime\nExec=/usr/local/bin/windows-notepad-smoke\nTerminal=false\nCategories=Utility;TextEditor;\nMimeType=application/x-ms-dos-executable;application/x-msdownload;\n").map_err(|_| 1u8)?; Ok(path) }
+/// `(file name, entry)`: one desktop entry per shipped program the desktop
+/// offers, each launching the one wrapper with the program's Windows path
+/// (Notepad is the wrapper's default). A quoted Exec argument carries each
+/// literal backslash as four (desktop entry string escape, then quoting).
+const DESKTOP_ENTRIES: &[(&str, &str)] = &[
+    ("oxide-notepad.desktop", "[Desktop Entry]\nType=Application\nName=Oxide Notepad\nComment=Run the staged Windows Notepad through the Oxide NT runtime\nExec=/usr/local/bin/windows-notepad-smoke\nTerminal=false\nCategories=Utility;TextEditor;\nMimeType=application/x-ms-dos-executable;application/x-msdownload;\n"),
+    ("oxide-wordpad.desktop", r#"[Desktop Entry]
+Type=Application
+Name=Oxide WordPad
+Comment=Run the staged Windows WordPad through the Oxide NT runtime
+Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\Program Files\\\\Windows NT\\\\Accessories\\\\wordpad.exe"
+Terminal=false
+Categories=Office;WordProcessor;
+"#),
+];
+fn write_desktop_entries() -> Result<Vec<(PathBuf, &'static str)>, u8> {
+    fs::create_dir_all("target/smoke").map_err(|_| 1u8)?;
+    DESKTOP_ENTRIES.iter().map(|(name, text)| { let path = PathBuf::from("target/smoke").join(name); fs::write(&path, text).map_err(|_| 1u8)?; Ok((path, *name)) }).collect()
+}
 fn write_mimeapps() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/mimeapps.list"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, b"[Default Applications]\napplication/x-ms-dos-executable=oxide-notepad.desktop\napplication/x-msdownload=oxide-notepad.desktop\n").map_err(|_| 1u8)?; Ok(path) }
 fn write_config(profile: &str) -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/windows-runtime.conf"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, format!("OXIDE_WINE_PROFILE={profile}\nOXIDE_WINDOWS_CONFIG_DIR={}\nOXIDE_WINDOWS_RUNTIME={IMAGE_ROOT}\nOXIDE_WINDOWS_DLL_CATALOG={WINDOWS_DIR}\nOXIDE_WINDOWS_UNIXLIB={UNIXLIB_DIR}\nOXIDE_WINDOWS_NLS={NLS_PATH}\nOXIDE_WINDOWS_REGISTRY_SOCKET={REGISTRY_SOCKET}\nOXIDE_WINDOWS_REGISTRY_DATABASE={REGISTRY_DB}\nOXIDE_WINDOWS_DXVK={IMAGE_ROOT}/dxvk\nOXIDE_WINDOWS_VKD3D={IMAGE_ROOT}/vkd3d-proton\nOXIDE_WINDOWS_FAUDIO={IMAGE_ROOT}/faudio\n", machine::CONFIG_DIR)).map_err(|_| 1u8)?; Ok(path) }
 fn write_registry_seed() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/oxide-registry.empty"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, EMPTY_REGISTRY).map_err(|_| 1u8)?; Ok(path) }
@@ -132,6 +150,19 @@ if [ "$(cat "$OXIDE_WINDOWS_RUNTIME/wine-profile")" != "$OXIDE_WINE_PROFILE" ]; 
     exit 11
 fi
 printf '[WINDOWS-NOTEPAD] wine-profile=%s\n' "$OXIDE_WINE_PROFILE"
+# The one argument is the Windows path of a shipped program; Notepad when
+# absent. Every shipped program is a runtime catalog module, so the mapped
+# image is the catalog file of that name, exactly as Notepad's system32 path
+# maps the catalog's notepad.exe. The command line quotes a path holding a
+# space, as a shell launch does, so argv[0] is the whole path.
+default_program='C:\windows\system32\notepad.exe'
+program=${1:-$default_program}
+image="${program##*\\}"
+case "$program" in *" "*) command_line="\"$program\"" ;; *) command_line=$program ;; esac
+if [ -z "$image" ] || [ ! -f "$OXIDE_WINDOWS_DLL_CATALOG/$image" ]; then
+    printf '[WINDOWS-NOTEPAD] runtime-exit status=13 program-not-shipped program=%s\n' "$program"
+    exit 13
+fi
 # The configuration supplies image-owned read-only inputs. The per-user prefix,
 # database and socket come from the runtime itself, which owns that policy: a
 # normal user cannot write the root-owned defaults, and duplicating the
@@ -188,11 +219,11 @@ done
 # so the launch's own exit status is preserved.
 oxide_log="$(dirname "$OXIDE_WINDOWS_REGISTRY_DATABASE")/windows-launch-$OXIDE_WINE_PROFILE-$$.log"
 : > "$oxide_log" 2>/dev/null || oxide_log=/dev/null
-printf '[WINDOWS-NOTEPAD] launcher=%s wine-profile=%s log=%s\n' "$$" "$OXIDE_WINE_PROFILE" "$oxide_log"
+printf '[WINDOWS-NOTEPAD] launcher=%s wine-profile=%s program=%s log=%s\n' "$$" "$OXIDE_WINE_PROFILE" "$program" "$oxide_log"
 follower=""
 if [ "$oxide_log" != /dev/null ]; then tail -n +1 -f "$oxide_log" >&2 & follower=$!; fi
 status=0
-/usr/local/bin/windows-runtime --launch "$OXIDE_WINDOWS_DLL_CATALOG/notepad.exe" 'C:\windows\system32\notepad.exe' 'C:\windows\system32\notepad.exe' x86_64 "$OXIDE_WINDOWS_CONFIG_DIR" "$OXIDE_WINDOWS_RUNTIME" "$OXIDE_WINDOWS_DLL_CATALOG" "$OXIDE_WINDOWS_UNIXLIB" "$OXIDE_WINDOWS_NLS" "$OXIDE_WINDOWS_REGISTRY_SOCKET" "$OXIDE_WINDOWS_REGISTRY_DATABASE" 2>"$oxide_log" || status=$?
+/usr/local/bin/windows-runtime --launch "$OXIDE_WINDOWS_DLL_CATALOG/$image" "$program" "$command_line" x86_64 "$OXIDE_WINDOWS_CONFIG_DIR" "$OXIDE_WINDOWS_RUNTIME" "$OXIDE_WINDOWS_DLL_CATALOG" "$OXIDE_WINDOWS_UNIXLIB" "$OXIDE_WINDOWS_NLS" "$OXIDE_WINDOWS_REGISTRY_SOCKET" "$OXIDE_WINDOWS_REGISTRY_DATABASE" 2>"$oxide_log" || status=$?
 if [ -n "$follower" ]; then
     # Let the follower drain what the launch wrote last, then stop it.
     sleep 1
@@ -242,14 +273,53 @@ mod tests {
         // The application directory the loader searches comes from this image
         // path. Naming the drive root left every runtime module lookup outside
         // the launch-time catalog with nowhere on the image to resolve.
-        assert!(script.contains(&format!("'{IMAGE_WINDOWS_PATH}' '{IMAGE_WINDOWS_PATH}'")), "launch must name the system-directory image path");
+        assert!(script.contains(&format!("default_program='{IMAGE_WINDOWS_PATH}'")), "Notepad's system-directory image path stays the default");
+        assert!(script.contains(r#"--launch "$OXIDE_WINDOWS_DLL_CATALOG/$image" "$program" "$command_line" x86_64"#), "launch names the selected program");
+    }
+    /// Runs the wrapper's own program selection under each shell that may be
+    /// `/bin/sh`: Notepad by default, a path with spaces quoted on the command
+    /// line, and a program absent from the catalog refused before any launch.
+    #[test]
+    fn program_argument_selects_catalog_image_windows_path_and_command_line() {
+        let script = std::str::from_utf8(wrapper_script()).unwrap();
+        let start = script.find("default_program=").unwrap();
+        let end = start + script[start..].find("    exit 13\nfi\n").unwrap() + "    exit 13\nfi\n".len();
+        let shell = format!("{}printf '%s|%s|%s' \"$image\" \"$program\" \"$command_line\"\n", &script[start..end]);
+        let catalog = std::env::temp_dir().join(format!("oxide-program-select-{}", std::process::id()));
+        fs::create_dir_all(&catalog).unwrap();
+        for name in ["notepad.exe", "wordpad.exe"] { fs::write(catalog.join(name), b"MZ").unwrap(); }
+        let wordpad = r"C:\Program Files\Windows NT\Accessories\wordpad.exe";
+        for sh in ["sh", "dash", "bash"] {
+            if std::process::Command::new(sh).arg("-c").arg("true").output().is_err() { continue; }
+            let run = |args: &[&str]| { std::process::Command::new(sh).arg("-eu").arg("-c").arg(&shell).arg("select").args(args).env("OXIDE_WINDOWS_DLL_CATALOG", &catalog).output().unwrap() };
+            let out = run(&[]); assert!(out.status.success(), "{sh}: {out:?}");
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("notepad.exe|{IMAGE_WINDOWS_PATH}|{IMAGE_WINDOWS_PATH}"), "{sh}");
+            let out = run(&[wordpad]); assert!(out.status.success(), "{sh}: {out:?}");
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("wordpad.exe|{wordpad}|\"{wordpad}\""), "{sh}");
+            let out = run(&[r"C:\windows\system32\absent.exe"]);
+            assert_eq!(out.status.code(), Some(13), "{sh}: {out:?}"); assert!(String::from_utf8_lossy(&out.stdout).contains("program-not-shipped"));
+        }
+        fs::remove_dir_all(catalog).unwrap();
+    }
+    /// Each desktop entry's Exec, unescaped as the desktop entry rules do
+    /// (string escapes, then quoted-argument escapes), hands the wrapper the
+    /// program's real install path.
+    #[test]
+    fn desktop_entries_launch_the_wrapper_with_each_programs_install_path() {
+        // A backslash escapes only a backslash here; a lone one is malformed.
+        let unescape = |text: &str| { let mut out = String::new(); let mut chars = text.chars(); while let Some(c) = chars.next() { if c == '\\' { assert_eq!(chars.next(), Some('\\'), "malformed escape in {text}"); } out.push(c); } out };
+        let exec = |name: &str| { let (_, text) = DESKTOP_ENTRIES.iter().find(|(file, _)| *file == name).unwrap(); text.lines().find_map(|line| line.strip_prefix("Exec=")).unwrap().to_string() };
+        assert_eq!(exec("oxide-notepad.desktop"), "/usr/local/bin/windows-notepad-smoke");
+        let wordpad = exec("oxide-wordpad.desktop");
+        let argument = wordpad.strip_prefix("/usr/local/bin/windows-notepad-smoke \"").and_then(|rest| rest.strip_suffix('"')).unwrap();
+        assert_eq!(unescape(&unescape(argument)), r"C:\Program Files\Windows NT\Accessories\wordpad.exe");
     }
     #[test]
     fn separate_launchers_preserve_each_others_diagnostic_logs() {
         let script=std::str::from_utf8(wrapper_script()).unwrap();
         let start=script.find("oxide_log=").unwrap();
         let end=start+script[start..].find("follower=\"\"").unwrap();
-        let shell=format!("{}\nprintf '%s' \"$1\" >> \"$oxide_log\"\nprintf '%s\\n' \"$oxide_log\"\n",&script[start..end]);
+        let shell=format!("program=fixture\n{}\nprintf '%s' \"$1\" >> \"$oxide_log\"\nprintf '%s\\n' \"$oxide_log\"\n",&script[start..end]);
         let prefix=std::env::temp_dir().join(format!("oxide-launch-logs-{}",std::process::id()));
         fs::create_dir_all(&prefix).unwrap();
         let database=prefix.join("registry.db");

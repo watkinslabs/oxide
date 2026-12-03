@@ -45,7 +45,11 @@ mod teardown_fixture;
 mod mouse_activate_fixture;
 #[path="../src/nt_wine_window/cursor_raw.rs"] mod cursor_policy;
 #[path="nt_window_output_dispatch/set_cursor.rs"] mod set_cursor_fixture;
-mod nt_wine_window { pub(crate) mod cursor_raw {
+#[path="../src/wintrace.rs"] mod wintrace;
+mod nt_wine_window {
+    pub(crate) mod msg_filter { pub(crate) const MSGF_MAX: i32 = 8; }
+    pub(crate) mod position { pub(crate) fn set(_: &[u64; 7]) -> u64 { panic!("window position not covered by this fixture") } }
+    pub(crate) mod cursor_raw {
     pub(crate) use crate::cursor_policy::{set_cursor_step,SetCursorStep};
     pub(crate) use crate::set_cursor_fixture::apply_default_step;
 }}
