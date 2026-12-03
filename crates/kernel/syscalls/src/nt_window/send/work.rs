@@ -66,8 +66,14 @@ impl Queue {
         self.work.last_mut()?.event=Some(Arc::new(event));Some(token)
     }
     /// Queue display-driver work for the window's thread; nothing waits on it.
-    /// Caller holds the GUI lock. # C: O(N_threads)
+    /// A display reports state, not a history: while the same notification
+    /// for the window still waits unstarted, the newer record replaces its
+    /// record in place, so the thread applies only the latest state once and
+    /// a burst of notifications neither runs once per event nor fills the
+    /// inbox. Caller holds the GUI lock. # C: O(N_work + N_threads)
     pub(crate) fn admit_display(&mut self,target:u64,hwnd:u64,message:u32,record:[u8;RECORD_BYTES])->bool{
+        if let Some(w)=self.work.iter_mut().find(|w|w.sender==DISPLAY&&w.target==target&&!w.active&&w.event.is_none()
+            &&w.message.hwnd==hwnd&&w.message.message==message&&w.message.record.is_some()){w.message.record=Some(record);return true;}
         self.admit(DISPLAY,target,Message{hwnd,message,wparam:0,lparam:0,record:Some(record)}).is_some()
     }
     /// Queue work no thread of this process waits on: a display driver

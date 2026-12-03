@@ -47,21 +47,33 @@ fn display_resize_runs_owner_procedure_and_adopts_size_dependent_client_without_
     assert!(idle());
 }
 
+/// The display states geometry, not a history of it: a resize and the return
+/// to the original size, both reported before the window's thread runs, leave
+/// one queued configure holding the latest geometry. That one is compared at
+/// consumption against the geometry then current, so it is a no-op here; the
+/// window neither runs a transaction for the stale intermediate size nor ends
+/// anywhere but where the display last put it.
 #[test]
-fn queued_return_to_original_size_is_not_dropped_before_preceding_resize_commits(){
+fn queued_display_reports_coalesce_to_the_latest_geometry(){
     let _serial=SERIAL.lock().unwrap();let request=setup(5);
     let id=WindowId::from_raw(request.hwnd as u32).unwrap();let old=request.rect;
-    let resized=WindowRect{right:200,..old};
+    let resized=WindowRect{right:200,..old};let wider=WindowRect{right:400,..old};
     {
         let mut entries=GUI.lock();let e=&mut entries[0];e.state.set_rect(id,old).unwrap();
         assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,resized));
         assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,old));
     }
-    for (calls,expected) in [(3,resized),(6,old)] {
-        assert_eq!(send::pump_current(),Some(1));
-        assert_eq!(messages().len(),calls);
-        assert_eq!(GUI.lock()[0].state.rect(id),Some(expected));
+    assert_eq!(send::pump_current(),Some(1),"the latest report equals the current geometry");
+    assert!(messages().is_empty(),"no transaction for the superseded intermediate size");
+    assert_eq!(send::pump_current(),None,"one queued configure, not one per report");
+    {
+        let mut entries=GUI.lock();let e=&mut entries[0];
+        for step in 0..100 {assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,WindowRect{right:old.right+step,..old}));}
+        assert!(position::queue_compositor(&mut e.state,&mut e.sent,id,wider),"a burst past the inbox bound keeps the latest report");
     }
+    assert_eq!(send::pump_current(),Some(1));
+    assert_eq!(messages(),[0x46,0x83,0x47],"one transaction for the whole burst");
+    assert_eq!(GUI.lock()[0].state.rect(id),Some(wider));
     assert_eq!(send::pump_current(),None);
     ENV.with(|e|assert_eq!(e.borrow().publications,0));
 }
