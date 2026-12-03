@@ -7,6 +7,7 @@ use syscall::nt::{NtCall, NtService};
 use syscall::nt_wine_unix::WineUnixFunction;
 use crate::nt_time_common::NT_EPOCH_100NS;
 
+mod console;
 mod mapping;
 mod server;
 use server::*;
@@ -17,7 +18,6 @@ const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 #[cfg(test)]
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
-const STATUS_HANDLE_NOT_CLOSABLE: u64 = 0xc000_0235;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
@@ -86,6 +86,7 @@ const SERVER_REQ_MAP_VIEW: u32 = 67;
 const SERVER_REQ_MAP_IMAGE_VIEW: u32 = 68;
 const SERVER_REQ_GET_IMAGE_VIEW_INFO: u32 = 70;
 const SERVER_REQ_UNMAP_VIEW: u32 = 71;
+const SERVER_REQ_GET_NEXT_CONSOLE_REQUEST: u32 = 60;
 const SERVER_SEC_IMAGE: u32 = 0x0100_0000;
 const SERVER_SELECT_WAIT: u32 = 1;
 const SERVER_SELECT_WAIT_ALL: u32 = 2;

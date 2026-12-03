@@ -25,6 +25,12 @@ pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, l
     let Some(object) = table.get(native, FILE_READ_ATTRIBUTES) else {
         return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
     };
+    if let Some(console) = object.condrv() {
+        let (status, payload) = crate::nt_condrv::volume_information(console, class, length as usize);
+        if status != 0 { return finish(io_status, u64::from(status), 0); }
+        if uaccess::copy_to_user(information, &payload).is_err() { return STATUS_ACCESS_VIOLATION; }
+        return finish(io_status, STATUS_SUCCESS, payload.len() as u64);
+    }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let Some(mount) = file.vfsmount() else { return STATUS_INVALID_HANDLE; };
     let attrs = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);

@@ -6,6 +6,7 @@
 //! - handle: process-local handle allocation and generation checks.
 //! - file_share/file_delete: Windows file sharing and delete disposition.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
+//! - condrv: console device server, console and screen-buffer objects.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
 //! - wait_block: multi-object wait registrations woken by an object's signal.
 //! - registry_endpoint: one process's registry connection and its exchange gate.
@@ -13,6 +14,7 @@
 
 mod activation;
 mod completion;
+pub mod condrv;
 mod desktop;
 mod file_delete;
 #[allow(dead_code)]
@@ -36,7 +38,7 @@ pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBoo
 pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 pub use file_delete::NtDeleteOnClose;
 pub use file_share::NtFileShare;
-pub use handle::{NtHandle, NtHandleTable};
+pub use handle::{NtHandle, NtHandleTable, HANDLE_FLAG_INHERIT};
 pub use job::{assign as assign_job, breakaway_admitted, place_new_process, process_job,
     release_process as release_job_process, JobError, NtJob, NtJobLimits,
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,

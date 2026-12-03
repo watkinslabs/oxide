@@ -220,6 +220,9 @@ fn server_request_ids_match_wire_protocol() {
     assert_eq!(server_request_kind(68), Some(ServerRequest::MapImageView));
     assert_eq!(server_request_kind(70), Some(ServerRequest::GetImageViewInfo));
     assert_eq!(server_request_kind(71), Some(ServerRequest::UnmapView));
+    assert_eq!(server_request_kind(60), Some(ServerRequest::GetNextConsoleRequest));
+    assert_eq!(server_request_kind(59), None);
+    assert_eq!(server_request_kind(61), None);
     assert_eq!(server_request_kind(62), None);
     assert_eq!(server_request_kind(69), None);
     assert_eq!(server_request_kind(23), None);
@@ -241,4 +244,11 @@ fn a_call_on_the_zero_handle_is_an_access_violation() {
     assert_eq!(lookup_unixlib_entry(root, 0, 1), Err(STATUS_ACCESS_VIOLATION));
     assert_eq!(lookup_unixlib_entry(root, 0, vmm::MIN_USER_VA / 8), Err(STATUS_INVALID_PARAMETER), "a slot past page zero is not known to fault");
     assert_eq!(lookup_unixlib_entry(root, 0x4200, 0), Err(STATUS_INVALID_PARAMETER));
+}
+
+#[test]
+fn console_request_data_vectors_follow_the_request_record() {
+    assert_eq!(console::data_vector(0), (SERVER_DATA_ZERO_PTR, SERVER_DATA_ZERO_SIZE));
+    assert_eq!(console::data_vector(1), (SERVER_DATA_ONE_PTR, SERVER_DATA_ONE_SIZE));
+    assert_eq!(console::data_vector(4), (144, 152));
 }

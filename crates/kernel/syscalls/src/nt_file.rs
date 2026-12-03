@@ -376,6 +376,13 @@ fn native_io_values(cur: &sched::Task, handle: u32, event: u64, io_status: u64, 
     };
     let event_status = validate_io_event(cur, event);
     if event_status != STATUS_SUCCESS { return event_status; }
+    if let Some(console) = object.condrv() {
+        let reply = match crate::nt_condrv::file_io(cur, console, buffer, length, write) { Ok(reply) => reply, Err(status) => return status };
+        let status = u64::from(reply.status);
+        write_io_status(io_status, status, reply.information);
+        signal_io_event(cur, event);
+        return status;
+    }
     if let Some(endpoint) = object.pipe_endpoint() {
         let mut data = vec![0u8; length as usize];
         let mut result = if write {
@@ -549,6 +556,11 @@ fn flush(cur: &sched::Task, handle: u32, io_status: u64) -> u64 {
         .or_else(|| table.get(native, FILE_APPEND_DATA)) else {
         return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
     };
+    if let Some(console) = object.condrv() {
+        let status = u64::from(crate::nt_condrv::flush(cur, console));
+        write_io_status(io_status, status, 0);
+        return status;
+    }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let status = match file.vfs_fsync(false) {
         Ok(()) => STATUS_SUCCESS,
@@ -678,16 +690,33 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     // A name the kernel cannot decode is itself a failing open and must say so;
     // reporting only decodable ones leaves the worst case silent.
     let owner = cur.thread_group.leader_pid().tid as u64;
+    if let Some(status) = crate::nt_condrv::open_at_root(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
     let Some(path) = object_path_with_root(attrs, &cur.thread_group.nt_handles()) else {
         report_open_failure(owner, "<undecodable-object-name>", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     };
+    if crate::nt_device_io::names_object(&path) {
+        if let Some(status) = crate::nt_condrv::open_named(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
+    }
     let device = crate::nt_device_io::device_named(attrs, &path, &cur.thread_group.nt_handles());
     let status = match device {
         Some(device) => crate::nt_device_io::open(cur, output, desired, disposition.rejects_existing(), device),
         None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition),
     };
     if status != STATUS_SUCCESS { report_open_failure(owner, &path, status); }
+    inherit_on_success(cur, status, output, attrs)
+}
+
+/// Mark the handle a successful open wrote at `output` inheritable when
+/// the object attributes ask for it. # C: O(1)
+fn inherit_on_success(cur: &sched::Task, status: u64, output: u64, attrs: u64) -> u64 {
+    use crate::nt_duplicate_policy::{HANDLE_FLAG_INHERIT, OBJ_INHERIT};
+    if status != STATUS_SUCCESS { return status; }
+    let attributes = read_u32_at(attrs, crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
+    if attributes & OBJ_INHERIT == 0 { return status; }
+    if let Ok(raw) = read_u64(output) {
+        let _ = cur.thread_group.nt_handles().set_flags(sched::nt_object::NtHandle::from_raw(raw as u32), HANDLE_FLAG_INHERIT);
+    }
     status
 }
 
@@ -911,6 +940,7 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     let Some(object) = table.get(native, FILE_READ_ATTRIBUTES) else {
         return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
     };
+    if object.condrv().is_some() { return u64::from(crate::nt_condrv::file_information()); }
     if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
         let Some(endpoint) = object.pipe_endpoint() else { return STATUS_INVALID_HANDLE; };
         let (pipe_info, local_info) = endpoint.information();

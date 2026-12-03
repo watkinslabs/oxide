@@ -88,12 +88,15 @@ fn inherit_nt_standard_handles(cur: &sched::Task) -> Option<NtStandardHandles> {
             for previous in handles.into_iter().filter(|handle| *handle != sched::nt_object::NtHandle::invalid()) { let _ = table.close(previous); }
             return None;
         };
+        // The process's standard handles are inheritable, as any process
+        // creating children with inheritance expects of them.
+        let _ = table.set_flags(handle, sched::nt_object::HANDLE_FLAG_INHERIT);
         handles[index] = handle;
     }
     let raw = handles.map(|handle| handle.raw() as u64);
     Some(NtStandardHandles { params: elf_load::process_env::NtProcessParameters {
         current_directory: "C:\\Windows", current_directory_handle: 0,
-        console_handle: raw[1], standard_handles: raw,
+        console_handle: crate::nt_condrv_policy::INITIAL_CONSOLE_HANDLE, standard_handles: raw,
     }, handles })
 }
 
@@ -141,7 +144,9 @@ fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs:
     let enoexec = || -(syscall::errno::Errno::Enoexec.as_i32() as i64);
     let table = cur.thread_group.nt_handles();
     let mut stdio = inherit_nt_standard_handles(cur);
-    let params = stdio.as_ref().map(|stdio| &stdio.params);
+    let without_stdio = elf_load::process_env::NtProcessParameters { console_handle: crate::nt_condrv_policy::INITIAL_CONSOLE_HANDLE,
+        ..elf_load::process_env::NtProcessParameters::default_for() };
+    let params = Some(stdio.as_ref().map_or(&without_stdio, |stdio| &stdio.params));
     let prepared = match prepare_pe_process(cur, path, blob, command_line, environment, params, exec_vp, catalog,
         cur.tgid.load(core::sync::atomic::Ordering::Acquire), cur.tid, true, bootstrap) {
         Ok(prepared) => prepared,

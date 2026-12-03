@@ -116,3 +116,21 @@ fn a_child_starts_with_its_creators_descriptors_as_exec_leaves_them() {
     assert!(child.get(dropped).is_err(), "close-on-exec descriptors do not reach the child");
     assert!(parent.get(dropped).is_ok(), "the creator keeps its own table");
 }
+
+#[test]
+fn a_handle_list_holds_whole_handles_within_the_bound() {
+    assert_eq!(handle_list_count(0), Some(0));
+    assert_eq!(handle_list_count(16), Some(2));
+    assert_eq!(handle_list_count(12), None);
+    assert_eq!(handle_list_count((MAX_HANDLE_LIST + 1) * 8), None);
+}
+
+#[test]
+fn only_a_real_console_handle_is_duplicated_into_the_child() {
+    assert!(console_is_handle(0x44));
+    assert!(!console_is_handle(0), "no console");
+    assert!(!console_is_handle(u64::MAX), "allocate a console");
+    assert!(!console_is_handle((-2i64) as u64), "allocate a windowless console");
+    assert!(!console_is_handle((-3i64) as u64), "shell console");
+    assert!(!console_is_handle(1 << 40), "not a handle value");
+}
