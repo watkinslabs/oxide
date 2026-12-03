@@ -2,6 +2,7 @@ use super::*;
 use alloc::{vec, vec::Vec};
 
 mod robustness;
+#[path = "tests/image_format.rs"] mod image_format;
 #[path = "tests/shipped_catalog.rs"] mod shipped_catalog;
 #[path = "tests/image_section.rs"] mod image_section;
 #[path = "tests/builtin.rs"] mod builtin;
