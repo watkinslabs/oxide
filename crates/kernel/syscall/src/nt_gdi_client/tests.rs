@@ -231,3 +231,24 @@ fn raster_snapshot_admits_a_moved_viewport_origin_and_reports_the_translation() 
     }
     assert!(decode_raster(&bytes, handle + 1).is_err());
 }
+
+/// A caption that erases its background through its parent's procedure moves
+/// its viewport origin up by its own position first. The clip box it hands
+/// the parent's erase must be logical, or the fill lands that many rows above
+/// the area the paint was clipped to and the rows below it are never drawn.
+#[test]
+fn a_clip_box_reads_back_through_the_fill_translation() {
+    let handle = TYPE_DC | 66;
+    let mut bytes = encode_dc_attr(handle, 350, 30, DcText::default()).unwrap();
+    put32(&mut bytes, dc::VPORT_ORG + 4, (-4i32) as u32);
+    let (_, _, origin) = decode_fill(&bytes, handle).unwrap();
+    assert_eq!(origin, (0, -4));
+    let device = (0, 0, 350, 6);
+    let logical = logical_clip_box(device, origin).unwrap();
+    assert_eq!(logical, (0, 4, 350, 10));
+    // Filling the logical box under the fill translation names the device box.
+    let to_device = |v: i32, by: i64| (i64::from(v) + by) as i32;
+    assert_eq!((to_device(logical.0, origin.0), to_device(logical.1, origin.1), to_device(logical.2, origin.0), to_device(logical.3, origin.1)), device);
+    assert_eq!(logical_clip_box(device, (0, 0)), Some(device));
+    assert_eq!(logical_clip_box((i32::MAX, 0, i32::MAX, 0), (-1, 0)), None);
+}

@@ -63,6 +63,14 @@ impl QueryRequest {
         if matches!(self.kind, QUERY_GLYPHS | QUERY_ABC) && self.count != 0 && self.output == 0 { return false; }
         self.output.checked_add(bytes as u64).is_some()
     }
+    /// The request as the backend reads it from a `len`-byte payload copied
+    /// to `payload`: the header first, then any input words, which the
+    /// backend reads from right after the header. A payload with no bytes
+    /// past the header carries no input. # C: O(1)
+    pub fn placed(mut self, payload: u64, head: usize, len: usize) -> Self {
+        self.input = if len > head { payload + head as u64 } else { 0 };
+        self
+    }
     /// Validate complete callback output before any destination writes. # C: O(1)
     pub fn accepts(&self, out: &QueryOutput) -> bool {
         if !self.valid() || out.reserved != 0 || out.length > MAX_QUERY_BYTES
@@ -83,3 +91,7 @@ impl QueryRequest {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/query.rs"]
+mod tests;

@@ -178,6 +178,15 @@ pub fn decode_fill(bytes: &[u8], expected_handle: u32) -> Result<(DcText, u32, (
     Ok((text, colorref_to_xrgb(get32(bytes, dc::BRUSH_COLOR))?, origin))
 }
 
+/// A clip box found on the device, in the logical coordinates the record's
+/// MM_TEXT translation names it by: the box an application reads back and
+/// fills lands, through that same translation, on the pixels it clips to.
+/// `None` when a coordinate leaves the 32-bit range. # C: O(1)
+pub fn logical_clip_box(device: (i32, i32, i32, i32), origin: (i64, i64)) -> Option<(i32, i32, i32, i32)> {
+    let back = |value: i32, by: i64| i32::try_from(i64::from(value) - by).ok();
+    Some((back(device.0, origin.0)?, back(device.1, origin.1)?, back(device.2, origin.0)?, back(device.3, origin.1)?))
+}
+
 /// What a raster operation consumes from one record: the colours a pattern or
 /// monochrome conversion reads, the stretch mode, and the MM_TEXT translation
 /// that moves its logical coordinates onto the device.
