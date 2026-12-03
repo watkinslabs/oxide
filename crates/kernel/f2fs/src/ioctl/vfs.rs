@@ -182,8 +182,8 @@ pub fn unlocked_ioctl(file: &vfs::File, cred: &vfs::Cred, cmd: FileIoctlCmd)
         }
         FileIoctlCmd::FitTrim { start, len, minlen } => {
             let mut v = n.fs.volume_now();
-            v.trim_free_space(start, len, minlen).map_err(crate::mount::errno_to_vfs)?;
-            Ok(FileIoctlReply::Done)
+            let (trimmed, _) = v.trim_free_space(start, len, minlen).map_err(crate::mount::errno_to_vfs)?;
+            Ok(FileIoctlReply::FitTrim(trimmed))
         }
         _ => Err(VfsError::Enotty),
     }

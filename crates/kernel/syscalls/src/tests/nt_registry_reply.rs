@@ -144,3 +144,24 @@ fn owner_failures_map_to_the_status_the_object_manager_reports() {
     assert_eq!(failure_status(wire::ERROR_INVALID_PATH), 0xc000_000d);
     assert_eq!(failure_status(wire::ERROR_IO), 0xc000_0001);
 }
+
+/// Win32 ends an enumeration only on ERROR_NO_MORE_ITEMS (259); a caller that
+/// skips any other error and advances its index loops for ever otherwise.
+const ERROR_NO_MORE_ITEMS: u32 = 259;
+
+#[test]
+fn an_index_past_the_last_entry_ends_the_enumeration() {
+    let keys = ["Kerberos", "MSV1_0"];
+    assert_eq!(enumeration_entry(&keys, 0), Ok(&"Kerberos"));
+    assert_eq!(enumeration_entry(&keys, 1), Ok(&"MSV1_0"));
+    for index in [2, 3, u64::from(u32::MAX), u64::MAX] {
+        assert_eq!(enumeration_entry(&keys, index), Err(STATUS_NO_MORE_ENTRIES));
+    }
+    assert_eq!(enumeration_entry::<u8>(&[], 0), Err(STATUS_NO_MORE_ENTRIES));
+}
+
+#[test]
+fn the_enumeration_end_status_is_the_one_win32_reports_as_no_more_items() {
+    assert_eq!(STATUS_NO_MORE_ENTRIES, 0x8000_001a);
+    assert_eq!(crate::nt_status_dos::nt_status_to_dos_error(STATUS_NO_MORE_ENTRIES as u32), ERROR_NO_MORE_ITEMS);
+}

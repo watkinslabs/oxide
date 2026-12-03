@@ -13,7 +13,7 @@ const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
-const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_0001;
+use crate::nt_registry_reply::STATUS_NO_MORE_ENTRIES;
 const MAX_REGISTRY_TEXT: usize = 1 << 20;
 const MAX_REGISTRY_VALUE: usize = 1 << 24;
 const STATUS_PENDING: u64 = 0x0000_0103;
@@ -394,7 +394,7 @@ fn enumerate_value_native(call: NtCall) -> u64 {
     let remote = match remote_key_checked(&current, key, KEY_QUERY_VALUE) { Ok(key) => key, Err(status) => return status };
     let mut frame = Vec::new(); frame.push(registry_wire::ENUM_VALUES); frame.extend_from_slice(&remote.to_le_bytes());
     let Some(Reply::Values(values)) = transact(&frame) else { return STATUS_UNSUCCESSFUL; };
-    let Some((name, kind, data)) = values.get(index as usize) else { return STATUS_NO_MORE_ENTRIES; };
+    let (name, kind, data) = match crate::nt_registry_reply::enumeration_entry(&values, index) { Ok(entry) => entry, Err(status) => return status };
     let units: Vec<u16> = name.encode_utf16().collect();
     let Some(record) = crate::nt_registry_reply::value_enum_record(class, &units, *kind, data) else { return STATUS_INVALID_PARAMETER; };
     write_reply(&record, info, length, result, crate::nt_registry_reply::Ladder::OverflowOnly)
@@ -413,7 +413,7 @@ fn enumerate_key_native(call: NtCall) -> u64 {
     let remote = match remote_key_checked(&current, key, KEY_ENUMERATE_SUB_KEYS) { Ok(key) => key, Err(status) => return status };
     let mut frame = Vec::new(); frame.push(registry_wire::ENUM_KEYS); frame.extend_from_slice(&remote.to_le_bytes());
     let Some(Reply::Keys(keys)) = transact(&frame) else { return STATUS_UNSUCCESSFUL; };
-    let Some(child_name) = keys.get(index as usize) else { return STATUS_NO_MORE_ENTRIES; };
+    let child_name = match crate::nt_registry_reply::enumeration_entry(&keys, index) { Ok(name) => name, Err(status) => return status };
     let units: Vec<u16> = child_name.encode_utf16().collect();
     // Only the counting classes need the subkey's own contents; the classes
     // that just name it are answered from the enumeration reply alone.
