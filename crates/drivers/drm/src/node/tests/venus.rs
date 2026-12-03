@@ -72,7 +72,8 @@ impl crate::DrmDriver for VenusDrv {
         log(|l| l.attached.push((context_id, resource_id, attach)));
         true
     }
-    fn virtgpu_submit(&self, context_id: u32, ring_idx: u32, command: &[u8], _resources: &[u32]) -> bool {
+    fn virtgpu_submit(&self, context_id: u32, ring_idx: u32, command: &[u8], _resources: &[u32],
+        _fence: Option<crate::VirtgpuFence>) -> bool {
         log(|l| l.submits.push((context_id, ring_idx, command.len())));
         true
     }

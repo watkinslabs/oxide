@@ -9,6 +9,10 @@ mod core_api;
 mod virtgpu_api;
 mod ids;
 mod registry;
+/// Calling task's descriptor table for ioctls that create descriptors.
+mod fdenv;
+#[cfg(not(target_os = "oxide-kernel"))]
+pub use fdenv::set_current_for_tests;
 
 pub use core_api::{
     dpi_from_geometry, fixed_mode_dimensions_valid, mode_from_rect, ConnectorInfo, CrtcInfo, DrmDriver, EncoderInfo, Error, KResult, PlaneInfo,
@@ -17,7 +21,7 @@ pub use core_api::{
 };
 pub use virtgpu_api::{
     verify_blob, vram_cache_from_map_info, VirtgpuBlob, VirtgpuBlobCaps, VirtgpuBlobParams,
-    VirtgpuVram, VramCache,
+    VirtgpuFence, VirtgpuVram, VramCache, VIRTGPU_FENCE_DRIVER, VIRTGPU_FENCE_TIMELINE,
 };
 pub use ids::{
     connector_id_for, connector_idx_of, crtc_id_for, crtc_idx_of, encoder_id_for, encoder_idx_of,
@@ -50,3 +54,4 @@ pub mod kms_ext;
 pub mod modeset;
 pub mod std_modes;
 pub mod node;
+pub mod syncobj;

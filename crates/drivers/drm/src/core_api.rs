@@ -70,6 +70,13 @@ pub trait DrmDriver: Send + Sync {
     /// clients. # C: O(1)
     fn supports_render_node(&self) -> bool { true }
 
+    /// Linux `DRIVER_SYNCOBJ`: SYNCOBJ_* ioctls and `DRM_CAP_SYNCOBJ`. # C: O(1)
+    fn supports_syncobj(&self) -> bool { false }
+
+    /// Linux `DRIVER_SYNCOBJ_TIMELINE`: timeline syncobj ioctls and
+    /// `DRM_CAP_SYNCOBJ_TIMELINE`. # C: O(1)
+    fn supports_syncobj_timeline(&self) -> bool { false }
+
     /// VIRTGPU_GETPARAM: `Some(value)` if this is a virtio-gpu driver answering
     /// `param`; `None` → not a virtgpu driver (caller returns ENOTTY, matching
     /// Linux where non-virtgpu cards lack the ioctl). # C: O(1)
@@ -115,9 +122,14 @@ pub trait DrmDriver: Send + Sync {
         _attach: bool) -> bool { false }
 
     /// Admit one validated 3D command stream and its owned resource list.
-    /// # C: O(command bytes + resources)
+    /// A `fence` is ordered on the device timeline at admission and signaled
+    /// when the device answers the command. # C: O(command bytes + resources)
     fn virtgpu_submit(&self, _context_id: u32, _ring_idx: u32,
-        _command: &[u8], _resources: &[u32]) -> bool { false }
+        _command: &[u8], _resources: &[u32], _fence: Option<crate::VirtgpuFence>) -> bool { false }
+
+    /// Fence context of submissions that name no ring (`fence_drv.context`).
+    /// # C: O(1)
+    fn virtgpu_fence_context(&self) -> u64 { 0 }
 
     fn crtc_ids(&self) -> Vec<u32> { Vec::new() }
     fn connector_ids(&self) -> Vec<u32> { Vec::new() }

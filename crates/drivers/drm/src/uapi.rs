@@ -81,18 +81,9 @@ pub const DRM_IOCTL_MODE_CREATEPROPBLOB:    u64 = 0xc01064bd;
 pub const DRM_IOCTL_MODE_DESTROYPROPBLOB:   u64 = 0xc00464be;
 pub const DRM_IOCTL_MODE_CLOSEFB:           u64 = 0xc00864d0;
 
-// Sync-object ioctls (per `47§19`)
-pub const DRM_IOCTL_SYNCOBJ_CREATE:          u64 = 0xc00864bf;
-pub const DRM_IOCTL_SYNCOBJ_DESTROY:         u64 = 0xc00864c0;
-pub const DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD:    u64 = 0xc01864c1;
-pub const DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE:    u64 = 0xc01864c2;
-pub const DRM_IOCTL_SYNCOBJ_WAIT:            u64 = 0xc02864c3;
-pub const DRM_IOCTL_SYNCOBJ_RESET:           u64 = 0xc01064c4;
-pub const DRM_IOCTL_SYNCOBJ_SIGNAL:          u64 = 0xc01064c5;
-pub const DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT:   u64 = 0xc03064ca;
-pub const DRM_IOCTL_SYNCOBJ_QUERY:           u64 = 0xc01864cb;
-pub const DRM_IOCTL_SYNCOBJ_TRANSFER:        u64 = 0xc02064cc;
-pub const DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL: u64 = 0xc01864cd;
+// Sync-object ioctls and wire structs (`47§19`) live in their own child.
+mod syncobj;
+pub use syncobj::*;
 
 // PRIME (DMA-BUF)
 pub const DRM_IOCTL_PRIME_HANDLE_TO_FD: u64 = 0xc00c642d;

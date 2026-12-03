@@ -30,7 +30,7 @@ pub(crate) fn contained(f: &Arc<DmaFence>) -> Arc<DmaFence> {
 }
 
 /// Chain `prev_seqno` (0 for a non-chain). # C: O(1)
-pub(crate) fn prev_seqno(f: &DmaFence) -> u64 { data(f).map_or(0, |c| c.prev_seqno) }
+pub fn chain_prev_seqno(f: &DmaFence) -> u64 { data(f).map_or(0, |c| c.prev_seqno) }
 
 /// Link `fence` as point `seqno` after `prev`. A point later than a chain
 /// `prev` continues its context; otherwise the point opens a new context and
@@ -78,7 +78,7 @@ pub fn chain_find_seqno(fence: Arc<DmaFence>, seqno: u64) -> ChainPoint {
     let context = fence.context();
     let mut iter = Some(fence);
     while let Some(f) = iter.as_ref() {
-        if f.context() != context || prev_seqno(f) < seqno { break; }
+        if f.context() != context || chain_prev_seqno(f) < seqno { break; }
         iter = chain_walk(f);
     }
     ChainPoint::Fence(iter)

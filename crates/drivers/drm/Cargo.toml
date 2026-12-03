@@ -18,6 +18,7 @@ drv     = { path = "../drv" }
 syscall = { path = "../../kernel/syscall" }
 sched   = { path = "../../kernel/sched" }
 uaccess = { path = "../../kernel/uaccess" }
+dma-buf = { path = "../../kernel/dma-buf" }
 
 [features]
 debug-boot = []  # [DRMPROP] KMS plane/property ioctl trace (mutter primary-plane hunt)

@@ -6,10 +6,13 @@ use crate::dumb::{alloc_dumb_handle, dumb_size, free_buf_pages, order_for_bytes,
 use syscall::errno::Errno;
 
 /// Per-file context (`virtio_gpu_fpriv`): `num_rings` bounds EXECBUFFER's
-/// ring index; `ring_mask` only selects rings that post DRM fence events.
-struct FileContext { card_id: u32, token: u64, context_id: u32, num_rings: u32, ring_mask: u64 }
+/// ring index; `ring_mask` only selects rings that post DRM fence events;
+/// `base_fence_ctx` is the first of `num_rings` fence contexts, 0 until
+/// CONTEXT_INIT named a ring count.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct FileContext { pub(super) card_id: u32, pub(super) token: u64, pub(super) context_id: u32,
+    pub(super) num_rings: u32, pub(super) ring_mask: u64, pub(super) base_fence_ctx: u64 }
 static FILE_CONTEXTS: Spinlock<Vec<FileContext>, DriverLockClass> = Spinlock::new(Vec::new());
-const MAX_SUBMIT_BOS: usize = 256;
 
 /// DRM matches an ioctl by direction, type and number, not size: a caller
 /// built against an older (shorter) or newer struct is served with its own
@@ -18,15 +21,25 @@ const MAX_SUBMIT_BOS: usize = 256;
 /// transfers the caller's length are listed. # C: O(1)
 pub(in crate::node) fn canonical_request(req: u64) -> Option<(u64, usize)> {
     let sizeless = |r: u64| r & !(crate::IOC_SIZE_MASK << crate::IOC_SIZE_SHIFT);
-    [crate::DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB].into_iter()
+    [crate::DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB,
+     crate::DRM_IOCTL_SYNCOBJ_CREATE, crate::DRM_IOCTL_SYNCOBJ_DESTROY, crate::DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD,
+     crate::DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, crate::DRM_IOCTL_SYNCOBJ_WAIT, crate::DRM_IOCTL_SYNCOBJ_RESET,
+     crate::DRM_IOCTL_SYNCOBJ_SIGNAL, crate::DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, crate::DRM_IOCTL_SYNCOBJ_QUERY,
+     crate::DRM_IOCTL_SYNCOBJ_TRANSFER, crate::DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL,
+     crate::DRM_IOCTL_SYNCOBJ_EVENTFD].into_iter()
         .find(|canonical| sizeless(*canonical) == sizeless(req))
         .map(|canonical| (canonical, crate::ioc_size(req)))
 }
 
 /// The file's created context id, or 0 before CONTEXT_INIT. # C: O(files)
 pub(in crate::node) fn context_of(card_id: u32, token: u64) -> u32 {
-    FILE_CONTEXTS.lock().iter().find(|c| c.card_id == card_id && c.token == token)
-        .map_or(0, |c| c.context_id)
+    file_context(card_id, token).context_id
+}
+
+/// The file's context state; all zero before CONTEXT_INIT. # C: O(files)
+pub(super) fn file_context(card_id: u32, token: u64) -> FileContext {
+    FILE_CONTEXTS.lock().iter().find(|c| c.card_id == card_id && c.token == token).copied()
+        .unwrap_or(FileContext { card_id, token, ..Default::default() })
 }
 
 /// Dispatch virtio-gpu's driver-private UAPI.  The generic DRM node owns
@@ -41,80 +54,9 @@ pub(in crate::node) fn ioctl(driver: Option<Arc<dyn DrmDriver>>, req: u64, arg: 
         crate::DRM_IOCTL_VIRTGPU_RESOURCE_CREATE => resource_create(driver, arg, card_id, token),
         crate::DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB => super::blob::create_blob(driver, arg, card_id, token, user_size),
         crate::DRM_IOCTL_VIRTGPU_RESOURCE_INFO => resource_info(arg, card_id, token),
-        crate::DRM_IOCTL_VIRTGPU_EXECBUFFER => execbuffer(driver, arg, card_id, token),
+        crate::DRM_IOCTL_VIRTGPU_EXECBUFFER => super::submit::execbuffer(driver, arg, card_id, token),
         _ => -(Errno::Enotty.as_i32() as i64),
     }
-}
-
-fn execbuffer(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, token: u64) -> i64 {
-    let Ok(request) = crate::uarg::read_arg::<crate::DrmVirtgpuExecbuffer>(arg)
-        else { return -(Errno::Efault.as_i32() as i64) };
-    let Some(driver) = driver else { return -(Errno::Enotty.as_i32() as i64) };
-    let Some(caps) = driver.virtgpu_blob_caps().filter(|caps| caps.virgl_3d) else {
-        return -(Errno::Enosys.as_i32() as i64);
-    };
-    let num_rings = {
-        let contexts = FILE_CONTEXTS.lock();
-        contexts.iter().find(|c| c.card_id == card_id && c.token == token).map(|c| (c.context_id, c.num_rings))
-    };
-    let (context_id, num_rings) = num_rings.unwrap_or((0, 0));
-    if let Err(errno) = execbuffer_admission(request, num_rings, context_id, caps.max_command_bytes) {
-        return -(errno.as_i32() as i64);
-    }
-    let mut command = Vec::with_capacity(request.size as usize);
-    command.resize(request.size as usize, 0);
-    if !command.is_empty() && uaccess::copy_from_user(&mut command, request.command).is_err() {
-        return -(Errno::Efault.as_i32() as i64);
-    }
-    let mut handles = Vec::with_capacity(request.num_bo_handles as usize * 4);
-    handles.resize(request.num_bo_handles as usize * 4, 0u8);
-    if !handles.is_empty() && uaccess::copy_from_user(&mut handles, request.bo_handles).is_err() {
-        return -(Errno::Efault.as_i32() as i64);
-    }
-    let resources = {
-        let tables = TABLES.lock();
-        let mut resources = Vec::with_capacity(handles.len());
-        for raw in handles.chunks_exact(4) {
-            let handle = u32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
-            let Some(buf) = tables.find_buf_owned(card_id, token, handle) else {
-                return -(Errno::Enoent.as_i32() as i64);
-            };
-            if buf.resource_id == 0 { return -(Errno::Einval.as_i32() as i64); }
-            resources.push(buf.resource_id);
-        }
-        resources
-    };
-    if driver.virtgpu_submit(context_id,
-        if request.flags & crate::VIRTGPU_EXECBUF_RING_IDX != 0 { request.ring_idx } else { 0 },
-        &command, &resources) { 0 } else { -(Errno::Enotsupp.as_i32() as i64) }
-}
-
-/// EXECBUFFER admission in UAPI order: flag mask, ring index against the
-/// context's ring count, then this kernel's own limits. A zero-length stream
-/// is a valid submission (a pure fence point). # C: O(1)
-pub(super) fn execbuffer_admission(request: crate::DrmVirtgpuExecbuffer, num_rings: u32,
-    context_id: u32, max_command_bytes: u32) -> Result<(), Errno>
-{
-    let known = crate::VIRTGPU_EXECBUF_FENCE_FD_IN | crate::VIRTGPU_EXECBUF_FENCE_FD_OUT
-        | crate::VIRTGPU_EXECBUF_RING_IDX;
-    if request.flags & !known != 0 { return Err(Errno::Einval); }
-    if request.flags & crate::VIRTGPU_EXECBUF_RING_IDX != 0 && request.ring_idx >= num_rings {
-        return Err(Errno::Einval);
-    }
-    if request.size > max_command_bytes || request.num_bo_handles as usize > MAX_SUBMIT_BOS {
-        return Err(Errno::Einval);
-    }
-    // Fence and sync-object descriptors need a sync_file/syncobj owner this
-    // kernel does not yet have; accepting them and dropping synchronization
-    // would violate the UAPI completion contract.
-    if request.flags & (crate::VIRTGPU_EXECBUF_FENCE_FD_IN | crate::VIRTGPU_EXECBUF_FENCE_FD_OUT) != 0
-        || request.num_in_syncobjs != 0 || request.num_out_syncobjs != 0 {
-        return Err(Errno::Enotsupp);
-    }
-    // The context is created by CONTEXT_INIT; this kernel has no implicit
-    // default-context creation path yet.
-    if context_id == 0 { return Err(Errno::Einval); }
-    Ok(())
 }
 
 fn resource_create(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, token: u64) -> i64 {
@@ -187,6 +129,7 @@ fn context_init(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, toke
     let mut capset_id = 0u32;
     let mut num_rings = 0u32;
     let mut ring_mask = 0u64;
+    let mut rings_named = false;
     let mut debug_name = Vec::new();
     let mut seen = 0u8;
     for index in 0..request.num_params {
@@ -207,6 +150,7 @@ fn context_init(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, toke
                 if seen & 2 != 0 { return -(Errno::Einval.as_i32() as i64); }
                 if param.value > u32::MAX as u64 { return -(Errno::Einval.as_i32() as i64); }
                 num_rings = param.value as u32;
+                rings_named = true;
                 seen |= 2;
             }
             crate::VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK => {
@@ -237,7 +181,9 @@ fn context_init(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, toke
     let Some(context_id) = driver.virtgpu_context_init(capset_id, num_rings, &debug_name) else {
         return -(Errno::Enotsupp.as_i32() as i64);
     };
-    FILE_CONTEXTS.lock().push(FileContext { card_id, token, context_id, num_rings, ring_mask });
+    // One fence context per ring, reserved when the ring count is named.
+    let base_fence_ctx = if rings_named && num_rings <= 64 { dma_buf::context_alloc(num_rings as u64) } else { 0 };
+    FILE_CONTEXTS.lock().push(FileContext { card_id, token, context_id, num_rings, ring_mask, base_fence_ctx });
     0
 }
 

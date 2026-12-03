@@ -22,5 +22,5 @@ pub mod sync_file;
 pub use context::{context_alloc, seqno_is_later};
 pub use fence::{CallbackId, DmaFence, FenceWait, FENCE_DRIVER_STUB};
 pub use array::array_create;
-pub use chain::{chain_create, chain_find_seqno, chain_walk, ChainPoint};
+pub use chain::{chain_create, chain_find_seqno, chain_prev_seqno, chain_walk, ChainPoint};
 pub use unwrap::{unwrap, unwrap_merge};

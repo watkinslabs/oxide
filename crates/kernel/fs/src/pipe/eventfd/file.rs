@@ -81,6 +81,13 @@ pub fn make_eventfd_inode(initial: u64, semaphore: bool) -> InodeRef {
 /// # C: O(1)
 pub fn is_eventfd(inode: &InodeRef) -> bool { inode.private::<EventfdData>().is_some() }
 
+/// `eventfd_ctx_fdget`: the eventfd file at `fd` — EBADF for a closed
+/// descriptor, EINVAL for a live file of any other kind. # C: O(1)
+pub fn eventfd_fdget(fdt: &vfs::FdTable, fd: i32) -> Result<vfs::FileRef, syscall::errno::Errno> {
+    let file = fdt.get(fd).map_err(|_| syscall::errno::Errno::Ebadf)?;
+    if is_eventfd(file.inode()) { Ok(file) } else { Err(syscall::errno::Errno::Einval) }
+}
+
 /// `i_fop` for an eventfd inode. # C: O(1)
 struct EventfdFileOps;
 impl FileOps for EventfdFileOps {

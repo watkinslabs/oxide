@@ -6,6 +6,7 @@ use crate::{
     VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE, VIRTIO_GPU_CMD_RESOURCE_CREATE_3D,
     VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB, VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
     VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB, VIRTIO_GPU_CMD_SUBMIT_3D, VIRTIO_GPU_RESP_OK_MAP_INFO,
+    HDR_FENCE_ID_OFF, HDR_FLAGS_OFF, HDR_RING_IDX_OFF, VIRTIO_GPU_FLAG_FENCE, VIRTIO_GPU_FLAG_INFO_RING_IDX,
 };
 
 /// Encode the fixed virtio context-create command and bounded debug name.
@@ -32,10 +33,23 @@ pub fn encode_ctx_destroy(buf: &mut [u8], context_id: u32) -> usize {
     encode_hdr_only(buf, VIRTIO_GPU_CMD_CTX_DESTROY, 0, context_id)
 }
 
-/// Encode a `SUBMIT_3D` command header; the command stream is a second segment.
+/// Fence fields of a fenced command header: the fence id, and the ring the
+/// fence belongs to when it is a per-context ring fence.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct SubmitFenceInfo { pub fence_id: u64, pub ring_idx: Option<u8> }
+
+/// Encode a `SUBMIT_3D` command header; the command stream is a second
+/// segment. A fence sets `VIRTIO_GPU_FLAG_FENCE` and its id, plus
+/// `VIRTIO_GPU_FLAG_INFO_RING_IDX` and the ring for a ring fence.
 /// # C: O(1)
-pub fn encode_submit_3d(buf: &mut [u8], context_id: u32, command_bytes: u32) -> usize {
+pub fn encode_submit_3d(buf: &mut [u8], context_id: u32, command_bytes: u32, fence: Option<SubmitFenceInfo>) -> usize {
     encode_hdr_only(buf, VIRTIO_GPU_CMD_SUBMIT_3D, 0, context_id);
+    if let Some(f) = fence {
+        let ring_flag = if f.ring_idx.is_some() { VIRTIO_GPU_FLAG_INFO_RING_IDX } else { 0 };
+        write_u32_le(buf, HDR_FLAGS_OFF, VIRTIO_GPU_FLAG_FENCE | ring_flag);
+        write_u64_le(buf, HDR_FENCE_ID_OFF, f.fence_id);
+        buf[HDR_RING_IDX_OFF] = f.ring_idx.unwrap_or(0);
+    }
     write_u32_le(buf, 24, command_bytes);
     write_u32_le(buf, 28, 0);
     32

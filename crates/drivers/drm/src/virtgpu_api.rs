@@ -9,6 +9,16 @@ use crate::{
     VIRTGPU_BLOB_MEM_GUEST, VIRTGPU_BLOB_MEM_HOST3D, VIRTGPU_BLOB_MEM_HOST3D_GUEST,
 };
 
+/// Driver name and timeline name of a virtio-gpu submission fence.
+pub const VIRTGPU_FENCE_DRIVER: &str = "virtio_gpu";
+pub const VIRTGPU_FENCE_TIMELINE: &str = "controlq";
+
+/// Completion fence attached to one SUBMIT_3D. `ring_info`: the fence
+/// belongs to a per-file ring context, so the command header names the
+/// ring (`VIRTIO_GPU_FLAG_INFO_RING_IDX`).
+#[derive(Clone)]
+pub struct VirtgpuFence { pub fence: Arc<dma_buf::DmaFence>, pub ring_info: bool }
+
 /// Driver facts the blob validation ladder reads.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct VirtgpuBlobCaps {

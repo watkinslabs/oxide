@@ -92,6 +92,7 @@ drv-virtio-gpu    = { path = "../../drivers/drv-virtio-gpu" }
 drv-virtio-input  = { path = "../../drivers/drv-virtio-input" }
 drv-virtio-net    = { path = "../../drivers/drv-virtio-net" }
 drm               = { path = "../../drivers/drm" }
+dma-buf           = { path = "../dma-buf" }
 fbdev             = { path = "../../drivers/fbdev" }
 fbcon             = { path = "../../drivers/fbcon" }
 vt                = { path = "../../drivers/vt" }

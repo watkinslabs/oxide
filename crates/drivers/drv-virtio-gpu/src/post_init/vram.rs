@@ -118,7 +118,7 @@ pub fn create_host3d_blob(key: virtio::VirtioChildDeviceKey, res_id: u32,
     } else { None };
     let mut cmds = alloc::vec::Vec::with_capacity(3);
     if !params.cmd.is_empty() {
-        cmds.push(RuntimeCmd::Submit3d { context_id: params.ctx_id, ring_idx: 0, payload: Arc::new(params.cmd.clone()) });
+        cmds.push(RuntimeCmd::Submit3d { context_id: params.ctx_id, ring_idx: 0, payload: Arc::new(params.cmd.clone()), fence: None });
     }
     cmds.push(RuntimeCmd::CreateBlob { ctx_id: params.ctx_id, res_id, blob_mem: params.blob_mem,
         blob_flags: params.blob_flags, blob_id: params.blob_id, bytes: params.size, entry: None });
@@ -138,7 +138,7 @@ pub fn create_guest_blob(key: virtio::VirtioChildDeviceKey, res_id: u32, params:
     if res_id == 0 || params.guest_pa == 0 || params.size == 0 || params.size > u32::MAX as u64 { return false; }
     let mut cmds = alloc::vec::Vec::with_capacity(2);
     if !params.cmd.is_empty() {
-        cmds.push(RuntimeCmd::Submit3d { context_id: params.ctx_id, ring_idx: 0, payload: Arc::new(params.cmd.clone()) });
+        cmds.push(RuntimeCmd::Submit3d { context_id: params.ctx_id, ring_idx: 0, payload: Arc::new(params.cmd.clone()), fence: None });
     }
     cmds.push(RuntimeCmd::CreateBlob { ctx_id: params.ctx_id, res_id, blob_mem: params.blob_mem,
         blob_flags: params.blob_flags, blob_id: params.blob_id, bytes: params.size,
