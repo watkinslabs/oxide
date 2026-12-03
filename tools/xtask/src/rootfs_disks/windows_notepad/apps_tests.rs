@@ -10,15 +10,22 @@ fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
         assert!(app.install.starts_with(r"C:\Program Files\"), "{app:?}");
         assert!(!app.entries.is_empty(), "{} offers no program", app.id);
     }
+    // Notepad++ is staged as installed: settings in the account's %APPDATA%.
+    let npp = &apps[0];
+    assert_eq!(npp.omit, ["doLocalConf.xml"]);
+    assert!(apps[1..].iter().all(|app| app.omit.is_empty()));
 }
 
 #[test]
 fn malformed_rows_are_refused() {
     let good = "app|x|X|1|MIT|https://example.invalid/x.zip|x.zip|0000000000000000000000000000000000000000000000000000000000000000|C:\\Program Files\\X\n";
     assert!(parse(good).is_ok());
+    assert_eq!(parse(&format!("{good}omit|x|sub/a.xml\n")).unwrap()[0].omit, ["sub/a.xml"]);
     for bad in [good.replace("|MIT|", "|"), good.replace("https://", "http://"), good.replace("|x.zip|0", "|d/x.zip|0"), good.replace("|0000", "|ABCD"),
         good.replace("C:\\Program Files\\X", "Program Files\\X"), good.replace("Files\\X", "Files\\..\\X"), format!("{good}{good}"),
-        format!("{good}entry|y|Y|y.exe|Game;\n"), format!("{good}entry|x|X|sub\\x.exe|Game;\n"), format!("{good}entry|x|X|x.exe|Game\n")] {
+        format!("{good}entry|y|Y|y.exe|Game;\n"), format!("{good}entry|x|X|sub\\x.exe|Game;\n"), format!("{good}entry|x|X|x.exe|Game\n"),
+        format!("{good}omit|y|a.xml\n"), format!("{good}omit|x|\n"), format!("{good}omit|x|../a.xml\n"), format!("{good}omit|x|d\\a.xml\n"),
+        format!("{good}omit|x|/a.xml\n"), format!("{good}omit|x|a.xml\nomit|x|a.xml\n"), format!("{good}omit|x|a.xml|b\n")] {
         assert!(parse(&bad).is_err(), "accepted {bad}");
     }
 }
@@ -70,6 +77,7 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
     let tree = dir.join("tree");
     fs::create_dir_all(tree.join("plug ins/deep")).unwrap();
     fs::write(tree.join("app.exe"), b"MZ fixture app").unwrap();
+    fs::write(tree.join("portable.xml"), b"<portable/>").unwrap();
     fs::write(tree.join("plug ins/deep/x y.dll"), b"MZ fixture dll").unwrap();
     // A private archive mode must not reach the image: staging owns the mode.
     use std::os::unix::fs::PermissionsExt;
@@ -79,7 +87,7 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
     let archive = cache.join("fixture-1.0/fixture.zip");
     assert!(Command::new("7z").arg("a").arg("-tzip").arg(&archive).arg(".").current_dir(&tree).stdout(std::process::Stdio::null()).status().unwrap().success());
     let digest = sha256(&archive).unwrap();
-    let manifest = format!("app|fixture|Fixture|1.0|MIT|https://example.invalid/fixture.zip|fixture.zip|{digest}|C:\\Program Files\\Fixture App\nentry|fixture|Fixture|app.exe|Game;\napp|absent|Absent|2|MIT|https://example.invalid/a.zip|a.zip|{digest}|C:\\Program Files\\Absent\nentry|absent|Absent|a.exe|Game;\n");
+    let manifest = format!("app|fixture|Fixture|1.0|MIT|https://example.invalid/fixture.zip|fixture.zip|{digest}|C:\\Program Files\\Fixture App\nentry|fixture|Fixture|app.exe|Game;\nomit|fixture|portable.xml\napp|absent|Absent|2|MIT|https://example.invalid/a.zip|a.zip|{digest}|C:\\Program Files\\Absent\nentry|absent|Absent|a.exe|Game;\n");
     let image = mkfs(&dir);
     let desktops = stage_from(&image, &manifest, &cache).unwrap();
     assert_eq!(desktops.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["oxide-fixture-app.desktop"]);
@@ -92,6 +100,15 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
     assert!(Command::new("debugfs").arg("-R").arg(format!("dump \"/windows/c/Program Files/Fixture App/plug ins/deep/x y.dll\" {}", out.display())).arg(&image).output().unwrap().status.success());
     assert_eq!(fs::read(&out).unwrap(), b"MZ fixture dll");
     assert!(!stat(&image, "/windows/c/Program Files/Absent").contains("Type:"), "absent archive must install nothing");
+    assert!(!stat(&image, "/windows/c/Program Files/Fixture App/portable.xml").contains("Type:"), "omitted file must not be installed");
+    // Restaging the portable layout, then the installed one, removes the file again.
+    let portable = manifest.replace("omit|fixture|portable.xml\n", "");
+    stage_from(&image, &portable, &cache).unwrap();
+    assert!(stat(&image, "/windows/c/Program Files/Fixture App/portable.xml").contains("Type: regular"));
+    stage_from(&image, &manifest, &cache).unwrap();
+    assert!(!stat(&image, "/windows/c/Program Files/Fixture App/portable.xml").contains("Type:"), "restaging must remove an omitted file");
+    let stale = manifest.replace("omit|fixture|portable.xml", "omit|fixture|gone.xml");
+    assert_eq!(stage_from(&image, &stale, &cache), Err(2), "an omit row naming no archive file is stale");
     // Restaging over an existing install replaces it in place.
     assert_eq!(stage_from(&image, &manifest, &cache).unwrap().len(), 1);
     let wrong = manifest.replacen(&digest, &"0".repeat(64), 1);

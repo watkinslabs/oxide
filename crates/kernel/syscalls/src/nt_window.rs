@@ -397,12 +397,14 @@ pub(crate) mod drag;
 pub(crate) mod draw_icon;
 
 /// Create a Wine window by resolving its registered class in the canonical
-/// process window owner. # C: O(N_process_gui_states + N_classes + N_windows)
+/// process window owner; a dead parent or owner is reported before an
+/// unknown class. # C: O(N_process_gui_states + N_classes + N_windows)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn create_class_window_for_current(name: &[u16], parent: u64) -> Option<u64> {
-    let cur = sched::live::current()?;
-    if !cur.is_nt_personality() || parent > u32::MAX as u64 { return None; }
-    let parent = if parent == 0 { None } else { Some(ipc::win32_window::WindowId::from_raw(parent as u32)?) };
+pub(crate) fn create_class_window_for_current(name: &[u16], parent: u64, owner: u64) -> Result<u64, ipc::win32_window::WindowError> {
+    use ipc::win32_window::WindowError;
+    let cur = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(WindowError::InvalidParameter)?;
+    let parent = if parent == 0 { None } else { Some(valid_window(parent).ok_or(WindowError::InvalidParent)?) };
+    let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(WindowError::InvalidParent)?) };
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
@@ -411,16 +413,18 @@ pub(crate) fn create_class_window_for_current(name: &[u16], parent: u64) -> Opti
             entries.push(new_entry(&group));
             entries.len() - 1
         });
-    entries[index].state.create_class(cur.tid as u64, parent, name).ok().map(|window| window.raw() as u64)
+    if owner.is_some_and(|owner| entries[index].state.get(owner).is_none()) { return Err(WindowError::InvalidParent); }
+    entries[index].state.create_class(cur.tid as u64, parent, name).map(|window| window.raw() as u64)
 }
 
 /// Create a Wine window after resolving an integer-resource class atom in the
 /// canonical process window owner. # C: O(N_process_gui_states + N_classes + N_windows)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn create_class_window_by_atom_for_current(atom: u16, parent: u64) -> Option<u64> {
-    let cur = sched::live::current()?;
-    if !cur.is_nt_personality() || parent > u32::MAX as u64 { return None; }
-    let parent = if parent == 0 { None } else { Some(ipc::win32_window::WindowId::from_raw(parent as u32)?) };
+pub(crate) fn create_class_window_by_atom_for_current(atom: u16, parent: u64, owner: u64) -> Result<u64, ipc::win32_window::WindowError> {
+    use ipc::win32_window::WindowError;
+    let cur = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(WindowError::InvalidParameter)?;
+    let parent = if parent == 0 { None } else { Some(valid_window(parent).ok_or(WindowError::InvalidParent)?) };
+    let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(WindowError::InvalidParent)?) };
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
@@ -429,7 +433,8 @@ pub(crate) fn create_class_window_by_atom_for_current(atom: u16, parent: u64) ->
             entries.push(new_entry(&group));
             entries.len() - 1
         });
-    entries[index].state.create_class_atom(cur.tid as u64, parent, atom).ok().map(|window| window.raw() as u64)
+    if owner.is_some_and(|owner| entries[index].state.get(owner).is_none()) { return Err(WindowError::InvalidParent); }
+    entries[index].state.create_class_atom(cur.tid as u64, parent, atom).map(|window| window.raw() as u64)
 }
 
 /// Read the registered class name associated with one canonical HWND.
