@@ -41,6 +41,8 @@ fn check(service: nt::NtService, message: u64) {
         assert_eq!(state.destruction_order(root).unwrap(), [root, child, grandchild, sibling]);
         (root, child, grandchild, sibling)
     };
+    // Only a window whose display creation was acknowledged has a display counterpart to destroy.
+    for id in [root, child, grandchild, sibling] { nt_window::GUI.lock()[0].state.set_presentation_ready(id, true).unwrap(); }
     *PUBLISHED.lock().unwrap() = Some(Vec::new());
     let result = nt_window::production::dispatch(NtCall { service,
         args: syscall::SyscallArgs { a0: root.raw() as u64, a1: message, a2: 0, a3: 0, a4: 0, a5: 0 } });
