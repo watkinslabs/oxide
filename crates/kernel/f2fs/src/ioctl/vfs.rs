@@ -185,6 +185,29 @@ pub fn unlocked_ioctl(file: &vfs::File, cred: &vfs::Cred, cmd: FileIoctlCmd)
             let (trimmed, _) = v.trim_free_space(start, len, minlen).map_err(crate::mount::errno_to_vfs)?;
             Ok(FileIoctlReply::FitTrim(trimmed))
         }
+        FileIoctlCmd::EnableVerity(arg) => {
+            let log_blocksize = arg.block_size.trailing_zeros() as u8;
+            let algorithm = u8::try_from(arg.hash_algorithm).map_err(|_| VfsError::Einval)?;
+            let mut volume = n.fs.volume_now();
+            volume.enable_verity_signed(n.ino, algorithm, log_blocksize,
+                &arg.salt, &arg.signature).map_err(crate::mount::errno_to_vfs)?;
+            Ok(FileIoctlReply::Done)
+        }
+        FileIoctlCmd::MeasureVerity => {
+            let volume = n.fs.volume_now();
+            let inode = volume.read_inode(n.ino).map_err(crate::mount::errno_to_vfs)?;
+            let info = volume.verity_info(&inode, n.ino).map_err(crate::mount::errno_to_vfs)?;
+            Ok(FileIoctlReply::VerityDigest {
+                algorithm: u16::from(info.params.hash_alg),
+                digest: info.file_digest.clone(),
+            })
+        }
+        FileIoctlCmd::ReadVerityMetadata { kind, offset, length } => {
+            let volume = n.fs.volume_now();
+            let bytes = volume.verity_metadata(n.ino, kind, offset, length)
+                .map_err(crate::mount::errno_to_vfs)?;
+            Ok(FileIoctlReply::VerityMetadata(bytes))
+        }
         _ => Err(VfsError::Enotty),
     }
 }

@@ -44,9 +44,18 @@ fn the_version_label_and_trim_commands_belong_to_the_typed_stage() {
 }
 
 #[test]
+fn verity_commands_belong_only_to_the_shared_typed_stage() {
+    for cmd in [ENABLE_VERITY, MEASURE_VERITY, READ_VERITY_METADATA] {
+        assert_eq!(stage(cmd), Some(Stage::FileIoctl), "{cmd:#x}");
+        assert_eq!(spec(cmd), None, "raw codec must not claim {cmd:#x}");
+        assert!(!owns(cmd), "raw handler must not claim {cmd:#x}");
+    }
+}
+
+#[test]
 fn this_filesystems_own_commands_reach_the_raw_handler() {
     for cmd in [START_ATOMIC_WRITE, GARBAGE_COLLECT, SHUTDOWN,
-                ENABLE_VERITY, SEC_TRIM_FILE, GET_FEATURES] {
+                SEC_TRIM_FILE, GET_FEATURES] {
         assert_eq!(stage(cmd), Some(Stage::Raw), "{cmd:#x}");
         assert!(owns(cmd), "{cmd:#x}");
     }
@@ -73,15 +82,10 @@ fn an_argument_free_command_moves_nothing() {
     }
 }
 
-/// Three commands name further buffers through pointers inside the payload,
-/// and one carries its key past the size the number encodes. A layer copying
-/// only the encoded span would add a key with no bytes and enable verity with
-/// no salt.
+/// The label setter names a string whose live length is smaller than its
+/// fixed maximum.
 #[test]
 fn the_commands_that_name_further_buffers_say_so() {
-    assert_eq!(spec(ENABLE_VERITY).unwrap().indirect, Indirect::VerityEnable);
-    assert_eq!(spec(MEASURE_VERITY).unwrap().indirect, Indirect::VerityMeasure);
-    assert_eq!(spec(READ_VERITY_METADATA).unwrap().indirect, Indirect::VerityReadMetadata);
     assert_eq!(spec(FS_IOC_SETFSLABEL).unwrap().indirect, Indirect::LabelString);
 }
 
@@ -112,17 +116,7 @@ fn the_defragment_argument_travels_both_ways() {
 /// copies it never has to guess an address in the caller's memory.
 #[test]
 fn the_indirect_replies_name_their_own_destination() {
-    // The digest follows the head inside the caller's own argument.
-    assert_eq!(indirect_out(Indirect::VerityMeasure, 0x4000, &[]), Some(0x4000 + VD_DIGEST as u64));
-    // The metadata goes wherever the argument's own pointer field says.
-    let mut p = alloc::vec![0u8; VERITY_READ_METADATA_SIZE as usize];
-    p[VRM_BUF_PTR..VRM_BUF_PTR + 8].copy_from_slice(&0xdead_0000u64.to_le_bytes());
-    assert_eq!(indirect_out(Indirect::VerityReadMetadata, 0x4000, &p), Some(0xdead_0000));
-    // A payload too short to hold that pointer names nowhere at all, rather
-    // than an address made of whatever follows it.
-    assert_eq!(indirect_out(Indirect::VerityReadMetadata, 0x4000, &[0u8; 8]), None);
-    // Every other command has no indirect reply, and must not be handed one.
-    for i in [Indirect::None, Indirect::VerityEnable, Indirect::LabelString] {
+    for i in [Indirect::None, Indirect::LabelString] {
         assert_eq!(indirect_out(i, 0x4000, &[0u8; 64]), None, "{i:?}");
     }
 }

@@ -25,6 +25,7 @@ overlayfs = { path = "../overlayfs" }
 exfatfs = { path = "../exfatfs" }
 ntfs3   = { path = "../ntfs3" }
 f2fs    = { path = "../f2fs" }
+fsverity = { path = "../fsverity" }
 fscrypt = { path = "../fscrypt" }
 fscrypt-vfs = { path = "../fscrypt-vfs" }
 squashfs = { path = "../squashfs" }

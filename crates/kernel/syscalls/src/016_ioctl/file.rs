@@ -1,5 +1,6 @@
 use super::*;
 use crate::ioctl_uapi as uapi;
+use alloc::vec;
 
 pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, arg: u64) -> Option<i64> {
     match req {
@@ -21,12 +22,133 @@ pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, a
         uapi::EXT4_IOC_GETSTATE => Some(ioctl_ext4_getstate(file, arg)),
         uapi::EXT4_IOC_SHUTDOWN => Some(ioctl_ext4_shutdown(cur, file, arg)),
         uapi::EXT4_IOC_CHECKPOINT => Some(ioctl_ext4_checkpoint(cur, file, arg)),
+        uapi::FS_IOC_ENABLE_VERITY => Some(ioctl_enable_verity(file, arg)),
+        uapi::FS_IOC_MEASURE_VERITY => Some(ioctl_measure_verity(file, arg)),
+        uapi::FS_IOC_READ_VERITY_METADATA => Some(ioctl_read_verity_metadata(file, arg)),
         uapi::FITRIM => Some(ioctl_fitrim(cur, file, arg)),
         uapi::FAT_IOCTL_GET_ATTRIBUTES => Some(ioctl_fat_get_attributes(file, arg)),
         uapi::FAT_IOCTL_SET_ATTRIBUTES => Some(ioctl_fat_set_attributes(cur, file, arg)),
         uapi::VFAT_IOCTL_READDIR_BOTH => Some(ioctl_fat_readdir(file, arg, false)),
         uapi::VFAT_IOCTL_READDIR_SHORT => Some(ioctl_fat_readdir(file, arg, true)),
         _ => None,
+    }
+}
+
+fn ioctl_enable_verity(file: &vfs::File, arg: u64) -> i64 {
+    use fsverity::ioctl as abi;
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(
+        arg, u64::from(abi::VERITY_ENABLE_ARG_SIZE), 1) { return rv; }
+    let fixed = match user::get_bytes::<{ abi::VERITY_ENABLE_ARG_SIZE as usize }>(arg) {
+        Ok(bytes) => bytes, Err(rv) => return rv,
+    };
+    let head = match abi::decode_enable(&fixed) {
+        Ok(head) => head, Err(error) => return -(error.as_i32() as i64),
+    };
+    let cred = crate::pathresolve::current_cred();
+    if let Err(error) = file.inode().permission(vfs::MAY_WRITE, &cred) {
+        return -(error as i64);
+    }
+    if !file.f_mode().contains(vfs::Fmode::READ) {
+        return -(Errno::Ebadf.as_i32() as i64);
+    }
+    if file.inode().i_flags() & vfs::S_APPEND != 0 {
+        return -(Errno::Eperm.as_i32() as i64);
+    }
+    match file.inode().file_type() {
+        vfs::FileType::Directory => return -(Errno::Eisdir.as_i32() as i64),
+        vfs::FileType::Regular => {}
+        _ => return -(Errno::Einval.as_i32() as i64),
+    }
+    let mount = file.vfsmount();
+    if let Some(ref mount) = mount {
+        if let Err(error) = vfs::mount::mnt_get_write_access(mount) {
+            return -(error as i64);
+        }
+    }
+    if let Err(error) = file.inode().deny_write_access() {
+        if let Some(ref mount) = mount { vfs::mount::mnt_put_write_access(mount); }
+        return -(error as i64);
+    }
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let result = (|| {
+        let mut salt = vec![0u8; head.salt_size as usize];
+        if !salt.is_empty() {
+            crate::userbuf::validate_user_buf_readable(
+                head.salt_ptr, salt.len() as u64, 1).map_err(|error| -error)?;
+            user::get_into(head.salt_ptr, &mut salt).map_err(|error| -error)?;
+        }
+        let mut signature = vec![0u8; head.sig_size as usize];
+        if !signature.is_empty() {
+            crate::userbuf::validate_user_buf_readable(
+                head.sig_ptr, signature.len() as u64, 1).map_err(|error| -error)?;
+            user::get_into(head.sig_ptr, &mut signature).map_err(|error| -error)?;
+        }
+        file.unlocked_ioctl(&idmap, &cred,
+            vfs::FileIoctlCmd::EnableVerity(vfs::VerityEnableArg {
+                hash_algorithm: head.hash_algorithm, block_size: head.block_size,
+                salt, signature,
+            })).map_err(|error| error as i64)
+    })();
+    file.inode().allow_write_access();
+    if let Some(ref mount) = mount { vfs::mount::mnt_put_write_access(mount); }
+    match result { Ok(_) => 0, Err(error) => -error }
+}
+
+fn ioctl_measure_verity(file: &vfs::File, arg: u64) -> i64 {
+    use fsverity::ioctl as abi;
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    let (algorithm, digest) = match file.unlocked_ioctl(
+        &idmap, &cred, vfs::FileIoctlCmd::MeasureVerity) {
+        Ok(vfs::FileIoctlReply::VerityDigest { algorithm, digest }) => (algorithm, digest),
+        Ok(_) => return -(Errno::Enotty.as_i32() as i64),
+        Err(error) => return -(error as i64),
+    };
+    let size_ptr = match arg.checked_add(abi::VD_SIZE as u64) {
+        Some(pointer) => pointer, None => return -(Errno::Efault.as_i32() as i64),
+    };
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(size_ptr, 2, 1) { return rv; }
+    let capacity = match user::get_u16(size_ptr) {
+        Ok(value) => value as usize, Err(rv) => return rv,
+    };
+    if capacity < digest.len() { return -(Errno::Eoverflow.as_i32() as i64); }
+    let total = abi::VD_DIGEST as u64 + digest.len() as u64;
+    if let Err(rv) = crate::userbuf::validate_user_buf_writable(arg, total, 1) { return rv; }
+    let mut head = [0u8; abi::VERITY_DIGEST_HEAD_SIZE as usize];
+    head[abi::VD_ALGORITHM..abi::VD_ALGORITHM + 2].copy_from_slice(&algorithm.to_le_bytes());
+    head[abi::VD_SIZE..abi::VD_SIZE + 2].copy_from_slice(&(digest.len() as u16).to_le_bytes());
+    if let Err(rv) = user::put_bytes(arg, &head) { return rv; }
+    match user::put_bytes(arg + abi::VD_DIGEST as u64, &digest) { Ok(()) => 0, Err(rv) => rv }
+}
+
+fn ioctl_read_verity_metadata(file: &vfs::File, arg: u64) -> i64 {
+    use fsverity::ioctl as abi;
+    // Linux first requires a live verity info owner, then copies the request.
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    if let Err(error) = file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::MeasureVerity) {
+        return -(error as i64);
+    }
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(
+        arg, u64::from(abi::VERITY_READ_METADATA_SIZE), 1) { return rv; }
+    let fixed = match user::get_bytes::<{ abi::VERITY_READ_METADATA_SIZE as usize }>(arg) {
+        Ok(bytes) => bytes, Err(rv) => return rv,
+    };
+    let request = match abi::decode_read_metadata(&fixed) {
+        Ok(request) => request, Err(error) => return -(error.as_i32() as i64),
+    };
+    let bytes = match file.unlocked_ioctl(&idmap, &cred,
+        vfs::FileIoctlCmd::ReadVerityMetadata {
+            kind: request.kind, offset: request.offset, length: request.length,
+        }) {
+        Ok(vfs::FileIoctlReply::VerityMetadata(bytes)) => bytes,
+        Ok(_) => return -(Errno::Enotty.as_i32() as i64),
+        Err(error) => return -(error as i64),
+    };
+    if let Err(rv) = crate::userbuf::validate_user_buf_writable(
+        request.buf_ptr, bytes.len() as u64, 1) { return rv; }
+    match user::put_bytes(request.buf_ptr, &bytes) {
+        Ok(()) => bytes.len() as i64, Err(rv) => rv,
     }
 }
 
