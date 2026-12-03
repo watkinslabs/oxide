@@ -71,3 +71,17 @@ fn the_retrieved_point_is_kept_whole_while_the_position_query_packs_it() {
     assert_eq!(state.message_point(1), (40_000, -5), "the record's point is the queued screen point, unpacked");
     assert_eq!(state.message_pos(1), pack_pos(40_000, -5));
 }
+
+#[test]
+fn the_stamp_pairs_the_queued_time_with_the_queued_point_and_a_quit_takes_the_retrieval_cursor() {
+    let (mut state, window) = manager_with_window();
+    state.set_cursor_pos(11, 22, SCREEN, 0);
+    state.post_to_window_at(window, WinMessage { hwnd: Some(window), message: 0x0400, wparam: 0, lparam: 0 }, 0x1234).unwrap();
+    state.set_cursor_pos(300, 400, SCREEN, 0);
+    assert!(state.peek_for_thread(1, ALL, true).is_some());
+    assert_eq!(state.message_stamp(1), MessageStamp { time: 0x1234, pt: (11, 22) });
+    state.post_quit(1, 0);
+    state.set_cursor_pos(5, 6, SCREEN, 0);
+    assert!(matches!(state.take_posted_for_thread(1, ALL), crate::win32_window::QueueResult::Quit(0)));
+    assert_eq!(state.message_stamp(1).pt, (5, 6), "no queue entry carried the quit: the retrieval's cursor");
+}
