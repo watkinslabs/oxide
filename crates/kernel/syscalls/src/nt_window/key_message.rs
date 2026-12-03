@@ -1,5 +1,5 @@
-//! Which message one hardware key transition becomes, and the character
-//! message the text that follows it becomes.
+//! Which message one hardware key transition becomes. The character a key
+//! makes is TranslateMessage's to post (`kbd_layout::translate`).
 //!
 //! The keyboard source reports a transition, never a message: the decision
 //! between the ordinary and the system form of a key message belongs to the
@@ -8,14 +8,8 @@
 //! *after* it. A source that sampled its own modifier state could only report
 //! one of the two, so it reports neither.
 
-/// Ordinary and system key messages, and the two character messages the text
-/// following a key transition becomes.
-pub(crate) const WM_KEYDOWN: u32 = 0x0100;
-pub(crate) const WM_KEYUP: u32 = 0x0101;
-pub(crate) const WM_CHAR: u32 = 0x0102;
-pub(crate) const WM_SYSKEYDOWN: u32 = 0x0104;
-pub(crate) const WM_SYSKEYUP: u32 = 0x0105;
-pub(crate) const WM_SYSCHAR: u32 = 0x0106;
+/// Ordinary and system key messages.
+pub(crate) use ipc::win32_window::kbd_layout::translate::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
 
 /// The lParam context bit: the Alt state after this transition.
 pub(crate) const KEY_ALT: u32 = 1 << 29;
@@ -41,9 +35,6 @@ pub(crate) struct KeyDecision { pub message: u32, pub alt_context: bool }
 pub(crate) struct SysKeyLatch {
     lmenu: bool, rmenu: bool, lcontrol: bool, rcontrol: bool,
     alt_pressed: bool,
-    /// The key-down this process last decided, which the characters that
-    /// follow it are translated against.
-    pending_char: Option<(bool, i64)>,
 }
 
 impl SysKeyLatch {
@@ -88,26 +79,6 @@ impl SysKeyLatch {
         };
         self.track(vk, pressed);
         KeyDecision { message, alt_context: self.alt() }
-    }
-
-    /// Remember the key-down the following text belongs to. # C: O(1)
-    pub(crate) fn note_key_message(&mut self, message: u32, lparam: i64) {
-        self.pending_char = match message {
-            WM_KEYDOWN => Some((false, lparam)),
-            WM_SYSKEYDOWN => Some((true, lparam)),
-            _ => None,
-        };
-    }
-
-    /// The character message the text following the last key-down becomes, and
-    /// the lParam it carries. Text with no key-down before it is an ordinary
-    /// character with a single repeat count. # C: O(1)
-    pub(crate) fn char_message(&mut self) -> (u32, i64) {
-        match self.pending_char.take() {
-            Some((true, lparam)) => (WM_SYSCHAR, lparam),
-            Some((false, lparam)) => (WM_CHAR, lparam),
-            None => (WM_CHAR, 1),
-        }
     }
 }
 

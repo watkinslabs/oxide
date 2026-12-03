@@ -24,20 +24,34 @@ fn dialog() -> (WindowManager, WindowId, WindowId, WindowId) {
 fn key(s: &mut WindowManager, at: WindowId, message: u32, vkey: u64) {
     s.post_compositor_key(at, WinMessage { hwnd: Some(at), message, wparam: vkey, lparam: 1 }).unwrap();
 }
+/// Retrieve as GetMessage does: a posted message before queued input.
+fn retrieve(s: &mut WindowManager) -> WinMessage {
+    let (selected, message, _) = s.inspect_retrieval_for_thread(TID, ALL, 0).unwrap();
+    assert_eq!(s.read_selected_for_thread(TID, selected, true), Some(message));
+    message
+}
+/// TranslateMessage of one retrieved key: its character is posted to the
+/// window the key was retrieved for.
+fn translate(s: &mut WindowManager, key: WinMessage) {
+    let translation = crate::win32_window::kbd_layout::translate(key.message, key.wparam, key.lparam, || s.keyboard_state(TID));
+    let Some((message, wparam, lparam)) = translation.post else { return; };
+    let hwnd = key.hwnd.unwrap();
+    s.post_to_window(hwnd, WinMessage { hwnd: Some(hwnd), message, wparam, lparam }).unwrap();
+}
 
 #[test]
 fn typed_ahead_key_reaches_the_focus_at_retrieval() {
     let (mut s, _, list, combo) = dialog();
     key(&mut s, list, WM_SYSKEYDOWN, KEY_T);
-    s.post_display_char(list, WinMessage { hwnd: Some(list), message: WM_SYSCHAR, wparam: 't' as u64, lparam: 1 }).unwrap();
     key(&mut s, list, WM_SYSKEYDOWN, VK_DOWN);
     let first = s.peek_for_thread(TID, ALL, true).unwrap();
     assert_eq!((first.hwnd, first.message), (Some(list), WM_SYSKEYDOWN));
-    let ch = s.peek_for_thread(TID, ALL, true).unwrap();
-    assert_eq!((ch.hwnd, ch.message), (Some(list), WM_SYSCHAR), "a character goes where its key went");
+    translate(&mut s, first);
+    let ch = retrieve(&mut s);
+    assert_eq!((ch.hwnd, ch.message, ch.wparam), (Some(list), WM_SYSCHAR, 't' as u64), "a character goes where its key went");
     // The mnemonic moves focus while the next key is still queued.
     s.set_focus(TID, Some(combo)).unwrap();
-    let down = s.peek_for_thread(TID, ALL, true).unwrap();
+    let down = retrieve(&mut s);
     assert_eq!((down.hwnd, down.wparam), (Some(combo), VK_DOWN));
 }
 
@@ -82,7 +96,7 @@ fn a_key_with_no_window_left_still_updates_key_state() {
 }
 
 /// A tab control stacked over the edit view it contains: the display reports
-/// keys and text on the tab, which never holds the focus.
+/// keys on the tab, which never holds the focus.
 fn editor() -> (WindowManager, WindowId, WindowId) {
     let mut s = WindowManager::new();
     let top = s.create(TID, None, 0).unwrap();
@@ -93,47 +107,31 @@ fn editor() -> (WindowManager, WindowId, WindowId) {
     s.set_focus(TID, Some(view)).unwrap();
     (s, view, tab)
 }
-fn text(s: &mut WindowManager, at: WindowId, unit: u8) {
-    let target = s.display_char_target(at);
-    s.post_display_char(target, WinMessage { hwnd: Some(target), message: WM_CHAR, wparam: unit as u64, lparam: 1 }).unwrap();
-}
-
 #[test]
-fn a_key_and_its_text_reported_on_a_sibling_reach_the_focus() {
+fn a_key_reported_on_a_sibling_and_its_character_reach_the_focus() {
     let (mut s, view, tab) = editor();
     assert_eq!(s.keyboard_target(tab), view);
     let at = s.keyboard_target(tab);
     key(&mut s, at, WM_KEYDOWN, KEY_T);
-    text(&mut s, tab, b't');
     let down = s.peek_for_thread(TID, ALL, true).unwrap();
+    translate(&mut s, down);
     let ch = s.peek_for_thread(TID, ALL, true).unwrap();
     assert_eq!((down.hwnd, down.message), (Some(view), WM_KEYDOWN));
     assert_eq!((ch.hwnd, ch.message, ch.wparam), (Some(view), WM_CHAR, 't' as u64));
 }
 
 #[test]
-fn text_after_its_key_was_retrieved_goes_where_the_key_went() {
+fn a_character_translated_after_a_focus_change_goes_where_its_key_went() {
     let (mut s, view, tab) = editor();
     let at = s.keyboard_target(tab);
     key(&mut s, at, WM_KEYDOWN, KEY_T);
-    assert_eq!(s.peek_for_thread(TID, ALL, true).unwrap().hwnd, Some(view));
-    // The key's handler moves the focus before the display's text arrives.
+    let down = s.peek_for_thread(TID, ALL, true).unwrap();
+    assert_eq!(down.hwnd, Some(view));
+    // The focus moves between retrieval and translation.
     s.set_focus(TID, Some(tab)).unwrap();
-    text(&mut s, tab, b't');
+    translate(&mut s, down);
     let ch = s.peek_for_thread(TID, ALL, true).unwrap();
     assert_eq!((ch.hwnd, ch.message), (Some(view), WM_CHAR), "a character goes where its key went");
-}
-
-#[test]
-fn text_whose_key_window_is_gone_reaches_the_focus() {
-    let (mut s, view, tab) = editor();
-    let at = s.keyboard_target(tab);
-    key(&mut s, at, WM_KEYDOWN, KEY_T);
-    s.peek_for_thread(TID, ALL, true).unwrap();
-    s.set_focus(TID, Some(tab)).unwrap();
-    s.destroy(view).unwrap();
-    text(&mut s, tab, b't');
-    assert_eq!(s.peek_for_thread(TID, ALL, true).unwrap().hwnd, Some(tab));
 }
 
 #[test]

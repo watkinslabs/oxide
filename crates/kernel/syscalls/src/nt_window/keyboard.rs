@@ -20,15 +20,21 @@ pub(crate) fn get_async_key_state_current(key: u64) -> u64 {
     entry.state.async_key_state(key as u32 as i32) as u16 as u64
 }
 
+/// The calling thread's message-synchronized key state, all zero for a
+/// thread with no GUI state. # C: O(processes + queues + 256)
+pub(crate) fn keyboard_state_current() -> [u8; KEYBOARD_BYTES] {
+    let Some(cur) = sched::live::current() else { return [0; KEYBOARD_BYTES]; };
+    if !cur.is_nt_personality() { return [0; KEYBOARD_BYTES]; }
+    let entries = super::GUI.lock();
+    entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
+        .map_or([0; KEYBOARD_BYTES], |entry| entry.state.keyboard_state(cur.tid as u64))
+}
+
 /// Copies an owned 256-byte snapshot after GUI unlock. # C: O(processes + queues + 256)
 pub(crate) fn get_keyboard_state_current(destination: u64) -> u64 {
     let Some(cur) = sched::live::current() else { return 0; };
     if !cur.is_nt_personality() { return 0; }
-    let bytes = {
-        let entries = super::GUI.lock();
-        entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-            .map_or([0; KEYBOARD_BYTES], |entry| entry.state.keyboard_state(cur.tid as u64))
-    };
+    let bytes = keyboard_state_current();
     uaccess::copy_to_user(destination, &bytes).is_ok() as u64
 }
 
