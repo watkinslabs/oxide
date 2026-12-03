@@ -230,6 +230,12 @@ impl File {
         if !self.f_mode.contains(Fmode::LSEEK) {
             return Err(VfsError::Espipe);
         }
+        if let Some(result) = self.f_op.seek_file(self, whence, off) {
+            let new_pos = result?;
+            self.pos.store(new_pos, Ordering::Release);
+            self.f_op.on_seek_file(self, new_pos);
+            return Ok(new_pos);
+        }
         // SEEK_DATA(3)/SEEK_HOLE(4): the `off` arg is the START byte to scan
         // from (Linux `lseek` whence 3/4). A negative start is EINVAL; the
         // backend's `seek_hole_data` (generic: non-sparse, single EOF hole)
@@ -239,6 +245,7 @@ impl File {
             let which = if matches!(whence, SeekFrom::Hole) { HoleOrData::Hole } else { HoleOrData::Data };
             let new_pos = self.f_op.seek_hole_data(&self.inode, off as u64, which)?;
             self.pos.store(new_pos, Ordering::Release);
+            self.f_op.on_seek_file(self, new_pos);
             return Ok(new_pos);
         }
         let base = match whence {
@@ -252,6 +259,7 @@ impl File {
         if new < 0 { return Err(VfsError::Einval); }
         let new_pos = new as u64;
         self.pos.store(new_pos, Ordering::Release);
+        self.f_op.on_seek_file(self, new_pos);
         Ok(new_pos)
     }
 

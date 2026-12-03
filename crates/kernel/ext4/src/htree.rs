@@ -38,7 +38,98 @@ pub(crate) enum HtreeLookup {
     Fallback,
 }
 
+pub(crate) struct HtreeDirEntry {
+    pub(crate) major: u32,
+    pub(crate) minor: u32,
+    pub(crate) ino: u32,
+    pub(crate) file_type: u8,
+    pub(crate) name: alloc::vec::Vec<u8>,
+}
+
 impl Mount {
+    /// Collect one indexed directory in hash order's source representation.
+    /// The per-open file owner sorts and resumes these entries; this method
+    /// owns index descent, checksum admission and canonical name hashing.
+    /// # C: O(index blocks + directory entries)
+    pub(crate) fn htree_readdir_entries(
+        &self, dir_inode: &Inode,
+    ) -> Result<alloc::vec::Vec<HtreeDirEntry>, MountError> {
+        let root = self.read_file_block_meta_shared(dir_inode, 0)?;
+        if root.len() < 0x28 || !self.dx_block_valid(&root, 0x20) {
+            return Err(MountError::BadBlock);
+        }
+        if !crate::csum::verify_dx_tail(&self.sb, dir_inode.ino, dir_inode.generation,
+                                        &root, 0x20) {
+            return Err(MountError::BadChecksum);
+        }
+        let levels = usize::from(root[0x1E]);
+        if levels > self.max_dx_levels() { return Err(MountError::BadBlock); }
+        let hasher = DirectoryHash::for_dir(self, dir_inode, root[0x1C])?;
+        let mut leaf_blocks = alloc::vec::Vec::new();
+        let mut visited = alloc::collections::BTreeSet::new();
+        self.collect_all_htree_leaves(dir_inode, &root, 0x20, levels,
+                                      &mut visited, &mut leaf_blocks)?;
+
+        let mut out = alloc::vec::Vec::new();
+        let (dot, next) = dir::next_entry(&root, 0).map_err(MountError::Dir)?;
+        let (dotdot, _) = dir::next_entry(&root, next).map_err(MountError::Dir)?;
+        for (entry, major) in [(dot, 0), (dotdot, 2)] {
+            if entry.inode != 0 {
+                out.push(HtreeDirEntry { major, minor: 0, ino: entry.inode,
+                    file_type: entry.file_type, name: entry.name.to_vec() });
+            }
+        }
+
+        let usable = crate::csum::dir_usable_len(&self.sb, self.sb.block_size as usize);
+        for block in leaf_blocks {
+            let leaf = self.read_file_block_meta_shared(dir_inode, block)?;
+            if leaf.len() < usable { return Err(MountError::BadBlock); }
+            if self.sb.has_metadata_csum()
+                && !crate::csum::verify_dirent_tail(&self.sb, dir_inode.ino,
+                                                    dir_inode.generation, &leaf) {
+                return Err(MountError::BadChecksum);
+            }
+            dir::iter_active(&leaf[..usable], |entry| {
+                let (major, minor) = hasher.pair(entry.name);
+                out.push(HtreeDirEntry { major, minor, ino: entry.inode,
+                    file_type: entry.file_type, name: entry.name.to_vec() });
+                true
+            }).map_err(MountError::Dir)?;
+        }
+        Ok(out)
+    }
+
+    fn collect_all_htree_leaves(
+        &self, dir_inode: &Inode, node: &[u8], entries_off: usize, levels: usize,
+        visited: &mut alloc::collections::BTreeSet<u32>,
+        leaves: &mut alloc::vec::Vec<u32>,
+    ) -> Result<(), MountError> {
+        if !self.dx_block_valid(node, entries_off) { return Err(MountError::BadBlock); }
+        let count = usize::from(u16::from_le_bytes([
+            node[entries_off + 2], node[entries_off + 3],
+        ]));
+        for index in 0..count {
+            let off = entries_off + index * 8 + 4;
+            let block = u32::from_le_bytes(node[off..off + 4].try_into().unwrap()) & 0x0fff_ffff;
+            if !visited.insert(block) { return Err(MountError::BadBlock); }
+            if levels == 0 {
+                leaves.push(block);
+            } else {
+                let child = self.read_file_block_meta_shared(dir_inode, block)?;
+                if child.len() < 0x10 || !self.dx_block_valid(&child, 0x08) {
+                    return Err(MountError::BadBlock);
+                }
+                if !crate::csum::verify_dx_tail(&self.sb, dir_inode.ino,
+                                                dir_inode.generation, &child, 0x08) {
+                    return Err(MountError::BadChecksum);
+                }
+                self.collect_all_htree_leaves(dir_inode, &child, 0x08, levels - 1,
+                                              visited, leaves)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Find an abbreviated no-key search through the directory's hash tree.
     /// # C: O(index depth + collision leaves)
     pub(crate) fn htree_lookup_search(&self, dir_node: &Inode,

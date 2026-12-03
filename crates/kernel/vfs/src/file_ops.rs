@@ -156,14 +156,26 @@ pub trait FileOps: Send + Sync {
     /// FILE-carrying form. Linux hands the open DESCRIPTION to readdir, not the
     /// inode, so a backend can keep per-open cursor state across the paginated
     /// `getdents` calls that make up one listing. A backend whose entries are
-    /// inode state only (every synthetic fs, tmpfs, ext4) needs nothing from the
-    /// file and inherits the default; FUSE overrides it so the daemon's
-    /// `OPENDIR` handle — and therefore the daemon's own cursor — survives from
-    /// one page to the next instead of being re-opened and released per call.
+    /// inode state only (synthetic filesystems and tmpfs) needs nothing from the
+    /// file and inherits the default. FUSE overrides it to preserve the daemon's
+    /// `OPENDIR` handle; indexed ext4 overrides it for its hash tree and collision
+    /// continuation. Both states survive from one page to the next.
     /// # C: backend-dependent
     fn iterate_file(&self, file: &crate::File, ctx: &mut DirContext) -> KResult<()> {
         self.iterate(file.inode(), ctx)
     }
+
+    /// Filesystem-specific `llseek` calculation. `None` selects the generic
+    /// byte-offset owner; indexed directories use this to expose hash cookies
+    /// and their hash-space EOF instead of pretending the cursor is a byte.
+    /// # C: backend-dependent
+    fn seek_file(&self, _file: &File, _whence: crate::SeekFrom, _off: i64)
+        -> Option<KResult<u64>> { None }
+
+    /// Notification after any successful seek changed this description's
+    /// cursor. Per-open directory iterators discard continuation state here,
+    /// matching Linux `llseek` invalidation. # C: O(1)
+    fn on_seek_file(&self, _file: &File, _new_pos: u64) {}
 
     /// Does [`Self::iterate`] already emit `.` and `..`? Linux makes each
     /// filesystem call `dir_emit_dots` itself; a backend whose entries live on

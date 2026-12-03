@@ -34,6 +34,8 @@ impl<'a> DirectoryHash<'a> {
         self.hash(name).0
     }
 
+    pub(super) fn pair(&self, name: &[u8]) -> (u32, u32) { self.hash(name) }
+
     fn hash(&self, name: &[u8]) -> (u32, u32) {
         if let Some(encoding) = self.encoding {
             let mut folded = alloc::vec![0; vfs::path::PATH_MAX];
