@@ -70,7 +70,7 @@ use super::tests::message;
         let window = manager.create_class_atom(9, None, atom).unwrap();
         assert_eq!(manager.unregister_class(&name), Err(WindowError::ClassInUse));
         manager.destroy(window).unwrap();
-        assert_eq!(manager.unregister_class(&name), Ok(()));
+        assert_eq!(manager.unregister_class(&name), Ok(atom));
         assert_eq!(manager.class_wndproc_by_atom(atom), None);
     }
 

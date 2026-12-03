@@ -352,9 +352,9 @@ const USER_ATOM_BASE: u16 = 0xc000;
 const USER_ATOM_CAPACITY: usize = 0x4000;
 const USER_ATOM_MAX_LENGTH: usize = 255;
 
-/// System-wide string atoms used by RegisterWindowMessageW and the Win32
-/// window-station boundary. GUI process state remains separate from this table.
-struct AtomName { name: Vec<u16>, permanent: bool, property_refs: usize }
+/// System-wide string atoms: window message names, property names and window
+/// class names all draw from this one table, as `NtUserGetAtomName` reads it.
+struct AtomName { name: Vec<u16>, permanent: bool, property_refs: usize, class_refs: usize }
 
 pub struct UserAtomTable { names: Vec<Option<AtomName>> }
 
@@ -371,7 +371,7 @@ impl UserAtomTable {
         }
         let index = self.names.iter().position(Option::is_none).unwrap_or(self.names.len());
         if index >= USER_ATOM_CAPACITY - 1 { return None; }
-        let entry = Some(AtomName { name: name.to_vec(), permanent: true, property_refs: 0 });
+        let entry = Some(AtomName { name: name.to_vec(), permanent: true, property_refs: 0, class_refs: 0 });
         if index == self.names.len() { self.names.push(entry); } else { self.names[index] = entry; }
         USER_ATOM_BASE.checked_add(index as u16 + 1)
     }
@@ -400,7 +400,7 @@ pub struct WindowPresentRecord { pub window: WindowId, pub bounds: WindowRect, p
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum WindowError { NoSuchWindow, NoSuchClass, NoMemory, InvalidParent, InvalidParameter, ClassInUse, WrongThread, NoFocus, QueueFull, PaintActive, PaintNotActive, NotVisible }
 
-pub struct WindowManager { next: u32, next_end: u32, next_atom: u16, classes: Vec<WindowClass>, windows: Vec<(WindowId, OwnedWindow)>, rects: Vec<(WindowId, WindowRect)>, texts: Vec<(WindowId, Vec<u16>)>, dirty: Vec<(WindowId, PaintDamage)>, painting: Vec<(WindowId, PaintSession)>, queues: Vec<(u64, MessageQueue)>, timers: Vec<WindowTimer>, focus: Option<WindowId>, capture: Option<WindowId>, cursor: (i32, i32), buttons: u16, destroying: Vec<WindowId>, keyboard: KeyboardState, active: Option<WindowId>,
+pub struct WindowManager { next: u32, next_end: u32, classes: Vec<WindowClass>, windows: Vec<(WindowId, OwnedWindow)>, rects: Vec<(WindowId, WindowRect)>, texts: Vec<(WindowId, Vec<u16>)>, dirty: Vec<(WindowId, PaintDamage)>, painting: Vec<(WindowId, PaintSession)>, queues: Vec<(u64, MessageQueue)>, timers: Vec<WindowTimer>, focus: Option<WindowId>, capture: Option<WindowId>, cursor: (i32, i32), buttons: u16, destroying: Vec<WindowId>, keyboard: KeyboardState, active: Option<WindowId>,
     /// Cursor and icon objects, the displayed cursor and its show-count.
     cursors: cursor_object::CursorIcons, current_cursor: u64, cursor_count: i32,
     /// Cursor clip rectangle, its last-change tick, and the position history.
