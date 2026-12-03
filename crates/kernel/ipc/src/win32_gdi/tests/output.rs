@@ -135,3 +135,17 @@ fn invalid_explicit_requests_do_not_mutate_output(){
     assert_eq!(g.request_output(8,empty),Err(GdiError::InvalidDimensions));
     assert!(g.pending_outputs().unwrap().is_empty());
 }
+#[test]
+fn reclaimed_output_rejoins_pending_bounds_clipped_to_the_current_backing(){
+    // A frame the display gave back unsent: its coverage is owed again, and
+    // the capture that replaces it is taken from the pixels held now.
+    let mut g=GdiManager::new();let dc=g.acquire_window_dc(7,4,4).unwrap();
+    g.write_dc_pixel(dc,0,0,1).unwrap();let sent=g.pending_output(7,dc).unwrap();
+    assert!(g.reserve_output(sent));assert!(g.finish_output(sent,true));assert!(g.pending_outputs().unwrap().is_empty());
+    g.write_dc_pixel(dc,3,3,2).unwrap();
+    assert!(g.reclaim_output(7,dc,Rect{left:0,top:0,right:9,bottom:2}),"the part inside the backing is owed");
+    let next=g.pending_output(7,dc).unwrap();
+    assert_eq!(next.damage,Rect{left:0,top:0,right:4,bottom:4},"union of reclaimed and newer coverage");
+    assert!(!g.reclaim_output(7,dc,Rect{left:5,top:5,right:9,bottom:9}),"nothing of it lies in the backing");
+    assert!(!g.reclaim_output(8,dc,Rect{left:0,top:0,right:1,bottom:1}),"not this window's backing");
+}

@@ -77,6 +77,26 @@ pub(crate) fn reserve_prepared(state:&mut GdiManager,prepared:PreparedFrame)->Re
     Ok(prepared)
 }
 
+/// Frames of the window the transport had not started are taken back before
+/// its next capture (`nt_compositor::Queue::withdraw_frames`); their coverage
+/// rejoins the pending bounds here, so the one frame that replaces them is
+/// cut from the current pixels and covers everything they would have.
+/// # C: O(windows + DCs)
+pub(crate) fn reclaim_withdrawn(state:&mut GdiManager,hwnd:u32,dc:u32,withdrawn:Option<syscall::nt_compositor::Damage>){
+    let Some(d)=withdrawn else{return;};
+    let _=state.reclaim_output(hwnd,dc,ipc::win32_gdi::Rect{left:d.left,top:d.top,right:d.right,bottom:d.bottom});
+}
+
+/// The pump's capture of one window: what `withdrawn` gave back joins the
+/// pending output, which is then reserved and serialised from the current
+/// pixels. Caller holds the GDI owner lock. # C: O(DCs + frame pixels)
+pub(crate) fn capture_replacing(state:&mut GdiManager,hwnd:u32,dc:u32,withdrawn:Option<syscall::nt_compositor::Damage>)
+    ->Result<Option<(OutputToken,Record)>,()>{
+    reclaim_withdrawn(state,hwnd,dc,withdrawn);
+    let Some(current)=state.pending_output(hwnd,dc)else{return Ok(None);};
+    reserve_snapshot(state,current)
+}
+
 /// Exactly one finish accompanies each submitted reservation, including transport failure.
 /// # C: transport + completion cost
 pub(crate) fn publish_prepared(prepared:PreparedFrame,publish:impl FnOnce(Record)->u64,
@@ -143,3 +163,7 @@ mod tests;
 #[cfg(test)]
 #[path="output/tests/commit.rs"]
 mod commit_tests;
+
+#[cfg(test)]
+#[path="output/tests/supersede.rs"]
+mod supersede_tests;
