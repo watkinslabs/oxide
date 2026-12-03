@@ -31,18 +31,27 @@ impl WindowManager {
     pub fn position_class_style(&self,id:WindowId)->Option<u32>{
         let record=self.get(id)?;Some(record.class_atom.and_then(|atom|self.classes.iter().find(|c|c.atom==atom)).map_or(0,|c|c.style))
     }
-    /// Popup ownership is distinct from child parentage; reject cycles before mutation. # C: O(windows²)
+    /// Creation-time ownership of a top-level window. A child named as owner
+    /// stands for its top-level ancestor: the walk climbs parents while the
+    /// window is an effective child whose parent is not the desktop. The
+    /// desktop as owner means no owner. A child window is never owned; cycles
+    /// are refused before mutation. # C: O(windows²)
     pub fn set_popup_owner(&mut self,id:WindowId,owner:Option<WindowId>)->Result<(),WindowError> {
         let record=self.get(id).ok_or(WindowError::NoSuchWindow)?;
         if record.style&(WS_CHILD|WS_POPUP)==WS_CHILD{return Err(WindowError::InvalidParent);}
-        let mut cursor=owner;
-        for _ in 0..=self.windows.len(){
-            let Some(next)=cursor else{break;};
-            let r=self.get(next).ok_or(WindowError::NoSuchWindow)?;
-            if r.style&(WS_CHILD|WS_POPUP)==WS_CHILD{return Err(WindowError::InvalidParent);}
-            cursor=r.owner;
-        }
+        let owner=match owner {
+            Some(owner) if self.get(owner).ok_or(WindowError::NoSuchWindow)?.desktop_root=>None,
+            Some(owner)=>Some(self.top_level_owner(owner)?), None=>None };
         self.set_window_owner(id,owner).map(|_|()).map_err(|error|if error==WindowError::InvalidParameter{WindowError::InvalidParent}else{error})
+    }
+    /// The window that owns on behalf of `owner`. # C: O(windows²)
+    fn top_level_owner(&self,mut owner:WindowId)->Result<WindowId,WindowError> {
+        for _ in 0..=self.windows.len(){
+            let r=self.get(owner).ok_or(WindowError::NoSuchWindow)?;
+            if r.style&(WS_CHILD|WS_POPUP)!=WS_CHILD{return Ok(owner);}
+            match r.parent { Some(parent) if !self.get(parent).is_some_and(|p|p.desktop_root)=>owner=parent, _=>return Ok(owner) }
+        }
+        Err(WindowError::InvalidParent)
     }
     /// The owner link itself: refused when `id` is in the new owner's own
     /// owner chain. Answers the previous owner. # C: O(windows²)
