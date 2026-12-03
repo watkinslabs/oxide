@@ -180,6 +180,23 @@ fn last_trim_minblks(st: &Arc<RootfsState>, dev: &str) -> Attr {
         }))
 }
 
+fn sb_update(st: &Arc<RootfsState>, dev: &str, seconds: bool) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    let name = if seconds { "sb_update_sec" } else { "sb_update_kb" };
+    Attr::rw(dev, name,
+        Arc::new(move || Ok(line_u64(u64::from(if seconds {
+            show.mount.sb_update_sec()
+        } else { show.mount.sb_update_kb() })))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            if seconds { store.mount.set_sb_update_sec(value); }
+            else { store.mount.set_sb_update_kb(value); }
+            Ok(bytes.len())
+        }))
+}
+
 fn reserve(st: &Arc<RootfsState>, dev: &str) -> Attr {
     let show = Arc::clone(st);
     let store = Arc::clone(st);
@@ -219,7 +236,8 @@ pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
                 mb_best_avail_max_trim_order(st, dev),
                 mb_max_linear_groups(st, dev), mb_stats(st, dev), extent_max_zeroout(st, dev),
                 mb_prefetch(st, dev, false), mb_prefetch(st, dev, true),
-                last_trim_minblks(st, dev), reserve(st, dev),
+                last_trim_minblks(st, dev), sb_update(st, dev, true), sb_update(st, dev, false),
+                reserve(st, dev),
                 trigger(st, dev)]
 }
 
@@ -258,5 +276,19 @@ mod tests {
         assert_eq!(st.mount.error_record().count, before);
         assert_eq!(trigger_error(&st, b"fault\n", true), Ok(0));
         assert_eq!(st.mount.error_record().count, before + 1);
+    }
+
+    #[test]
+    fn superblock_update_controls_drive_the_commit_decision() {
+        let st = state();
+        let attrs = attrs(&st, "vda");
+        let sec = attrs.iter().find(|attr| attr.name == "sb_update_sec").unwrap();
+        let kb = attrs.iter().find(|attr| attr.name == "sb_update_kb").unwrap();
+        assert_eq!((sec.show)().unwrap(), b"3600\n");
+        assert_eq!((kb.show)().unwrap(), b"16384\n");
+        assert!(!st.mount.superblock_update_due_for_tests(2_000, 1_000, 20_001, 10_000));
+        assert_eq!((sec.store.as_ref().unwrap())(b"1000\n"), Ok(5));
+        assert_eq!((kb.store.as_ref().unwrap())(b"10000\n"), Ok(6));
+        assert!(st.mount.superblock_update_due_for_tests(2_000, 1_000, 20_001, 10_000));
     }
 }
