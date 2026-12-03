@@ -40,6 +40,12 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
     let _mutation = d.begin_swap_mutation(inode)?;
     let operation = mode & FALLOC_FL_MODE_MASK;
     if encrypted_shift_unsupported(inode.i_flags(), operation) { return Err(VfsError::Eopnotsupp); }
+    if operation == FALLOC_FL_WRITE_ZEROES
+        && !d.st.mount.dev.queue_limits().is_ok_and(|limits|
+            limits.max_write_zeroes_unmap_sectors() != 0)
+    {
+        return Err(VfsError::Eopnotsupp);
+    }
     let _admission = d.exclude_dio();
     let keep_size = mode & FALLOC_FL_KEEP_SIZE != 0;
     match operation {

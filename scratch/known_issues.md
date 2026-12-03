@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 706** — 692 `OPEN`, 14 `IN-PROGRESS`.
+**Live issue count: 707** — 692 `OPEN`, 15 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1150,3 +1150,4 @@ representation, including every subauthority.
 | KI-1426 | IN-PROGRESS C1614-ext4-fstests-quick-scratch | DEFECT | high | [CLAIMED C1614-ext4-fstests-quick-scratch 2026-12-03] ext4 mount system-zone assembly recursively sorts on the task stack | Pinned ext4/058 on Oxide reaches the task-stack guard in recursive slice sorting while mounting a 512-group scratch filesystem; ordered system-zone insertion/coalescing removes the recursive mount-time sort. | EXT4 |
 | KI-1427 | IN-PROGRESS C1614-ext4-fstests-quick-scratch | DEFECT | high | [CLAIMED C1614-ext4-fstests-quick-scratch 2026-12-03] blocking splice waits again after returning a partial prefix into a full private pipe | Pinned ext4/058 on Oxide leaves fsstress in splice after filling its private pipe; the same task cannot drain the pipe until splice returns its accepted prefix. | FS |
 | KI-1428 | IN-PROGRESS C1614-ext4-fstests-quick-scratch | DEFECT | high | [CLAIMED C1614-ext4-fstests-quick-scratch 2026-12-03] WRITE_ZEROES can publish initialized extents past durable EOF after partial failure | Pinned ext4/058 offline e2fsck reports initialized logical blocks 549-555 beyond inode 55 EOF. A hosted injected second-chunk metadata failure reproduces initialized extent publication while durable size remains behind. | EXT4 |
+| KI-1429 | IN-PROGRESS C1614-ext4-fstests-quick-scratch | DEFECT | high | [CLAIMED C1614-ext4-fstests-quick-scratch 2026-12-03] ext4 exposes FALLOC_FL_WRITE_ZEROES without backing-device unmap-zero capability | Pinned ext4/058 reference guest returns EOPNOTSUPP for WRITE_ZEROES on its virtio scratch device. Oxide executes software zero-and-initialize operations despite the same device advertising max_write_zeroes_unmap_sectors=0, and offline e2fsck finds initialized extents beyond EOF. | EXT4 |

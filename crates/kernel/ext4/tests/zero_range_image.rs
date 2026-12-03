@@ -6,7 +6,7 @@ mod common;
 use common::crash::CrashDisk;
 use ext4::rootfs::Ext4Mount;
 use std::{fs, io::Write, process::Command, sync::Arc};
-use vfs::{fs::FileSystem, uapi::{FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_WRITE_ZEROES, FALLOC_FL_ZERO_RANGE}};
+use vfs::{fs::FileSystem, uapi::{FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_WRITE_ZEROES, FALLOC_FL_ZERO_RANGE}, VfsError};
 
 const IMAGE: &[u8] = include_bytes!("mini.img");
 const SECTOR: u32 = 512;
@@ -49,9 +49,7 @@ fn zero_ranges_preserve_edge_bytes_and_physical_allocation() {
     inode.fallocate(FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE, 26 * bs, 2 * bs).unwrap();
     assert_eq!(m.read_inode(ino).unwrap().size, 24 * bs);
     assert!(mapping(&m.extent_map(ino).unwrap(), 27).unwrap().1);
-    inode.fallocate(FALLOC_FL_WRITE_ZEROES, bs, bs).unwrap();
-    assert!(!mapping(&m.extent_map(ino).unwrap(), 1).unwrap().1);
-    assert!(m.read_file_block(&m.read_inode(ino).unwrap(), 1).unwrap().iter().all(|b| *b == 0));
+    assert_eq!(inode.fallocate(FALLOC_FL_WRITE_ZEROES, bs, bs), Err(VfsError::Eopnotsupp));
     // Exercise the other unwritten -> initialized path with an external tree.
     m.write_at(ino, 2 * bs, &[0x43]).unwrap();
     m.truncate_inode(ino, 0).unwrap();
