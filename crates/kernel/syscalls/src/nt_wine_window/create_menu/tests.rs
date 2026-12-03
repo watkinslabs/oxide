@@ -29,3 +29,13 @@ fn a_child_of_the_message_root_is_message_only_and_other_parents_keep_their_mean
     assert_eq!(classify_parent(0, 0x100005, Some(ROOT)), CreateParent::TopLevel { owner: 0x100005 });
     assert_eq!(classify_parent(0, 0, None), CreateParent::TopLevel { owner: 0 });
 }
+
+#[test]
+fn a_child_naming_no_parent_has_no_placement() {
+    assert_eq!(classify_parent(WS_CHILD, 0, None), CreateParent::ChildWithoutParent);
+    assert_eq!(classify_parent(WS_CHILD, 0, Some(0x12)), CreateParent::ChildWithoutParent);
+    // POPUP wins: an owned top level needs no parent.
+    assert_eq!(classify_parent(WS_CHILD | WS_POPUP, 0, None), CreateParent::TopLevel { owner: 0 });
+    // HWND_MESSAGE is decided first.
+    assert_eq!(classify_parent(WS_CHILD, HWND_MESSAGE, None), CreateParent::MessageOnly);
+}

@@ -60,6 +60,18 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
     let Some(menu) = read_arg(10) else { klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] reject=menu\n"); return 0; };
     let (Some(class_instance), Some(create_params), Some(instance), Some(class_pointer)) =
         (read_arg(11), read_arg(12), read_arg(14), read_arg(15)) else { return 0; };
+    // The parent is settled before the coordinates are fixed and before any
+    // window exists: a child that names no parent creates nothing.
+    let message_root = crate::nt_window::desktop::resolve_message_for_current().map(u64::from);
+    let placement = super::create_menu::classify_parent(style as u32, parent, message_root);
+    let (child_parent, owner) = match placement {
+        super::create_menu::CreateParent::Child(parent) => (parent, 0),
+        super::create_menu::CreateParent::TopLevel { owner } => (0, owner),
+        super::create_menu::CreateParent::MessageOnly => (0, 0),
+        super::create_menu::CreateParent::ChildWithoutParent => {
+            crate::nt_window::report_last_error(super::create_menu::ERROR_TLW_WITH_WSCHILD); return 0;
+        }
+    };
     let coordinates = geometry::Coordinates { x: x as i32, y: y as i32,
         width: width as i32, height: height as i32 };
     let (coordinates, show_command) = match geometry::fix(style as u32, coordinates, create_context::defaults) {
@@ -80,13 +92,6 @@ pub(super) fn create_window_with(args: SyscallArgs, read_arg: impl Fn(usize) -> 
         let Some(address) = title_pointer.checked_add(8) else { return 0; };
         let Ok(buffer) = uaccess::get_user_u64(address) else { return 0; };
         buffer
-    };
-    let message_root = crate::nt_window::desktop::resolve_message_for_current().map(u64::from);
-    let placement = super::create_menu::classify_parent(style as u32, parent, message_root);
-    let (child_parent, owner) = match placement {
-        super::create_menu::CreateParent::Child(parent) => (parent, 0),
-        super::create_menu::CreateParent::TopLevel { owner } => (0, owner),
-        super::create_menu::CreateParent::MessageOnly => (0, 0),
     };
     let hwnd = if args.a1 <= u16::MAX as u64 {
         crate::nt_window::create_class_window_by_atom_for_current(args.a1 as u16, child_parent)
