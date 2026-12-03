@@ -8,16 +8,25 @@ pub(crate) const fn is_effective_child(style: u32) -> bool { ipc::win32_window::
 /// HWND_MESSAGE as the 64-bit parent argument carries it.
 pub(crate) const HWND_MESSAGE: u64 = (-3i64) as u64;
 
+/// Last error of a child creation that names no parent.
+pub(crate) const ERROR_TLW_WITH_WSCHILD: u32 = 1406;
+
 /// What a creation's parent argument makes of the new window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CreateParent { Child(u64), TopLevel { owner: u64 }, MessageOnly }
+pub(crate) enum CreateParent {
+    Child(u64), TopLevel { owner: u64 }, MessageOnly,
+    /// An effective child with a null parent: the creation fails with
+    /// `ERROR_TLW_WITH_WSCHILD` before any window exists.
+    ChildWithoutParent,
+}
 
 /// HWND_MESSAGE, or a child of the message-only top window named directly,
-/// makes a message-only window; otherwise a child is parented and any other
-/// window is owned by the window it names. # C: O(1)
+/// makes a message-only window; a child needs a parent; otherwise a child is
+/// parented and any other window is owned by the window it names. # C: O(1)
 pub(crate) fn classify_parent(style: u32, parent: u64, message_root: Option<u64>) -> CreateParent {
     let child = is_effective_child(style);
     if parent == HWND_MESSAGE || child && parent != 0 && Some(parent) == message_root { return CreateParent::MessageOnly; }
+    if child && parent == 0 { return CreateParent::ChildWithoutParent; }
     if child { CreateParent::Child(parent) } else { CreateParent::TopLevel { owner: parent } }
 }
 

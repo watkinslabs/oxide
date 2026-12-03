@@ -59,7 +59,7 @@ fn a_title_record_becomes_the_utf8_net_wm_name_of_the_window_text() {
     for (index, text) in cases.iter().enumerate() {
         let wide: Vec<u16> = text.encode_utf16().collect();
         let sequence = 2 + index as u64;
-        send(&mut peer, Opcode::Title, sequence, top, encode_title(&wide).unwrap()); ack(&mut peer, &mut backend, &mut transport, sequence);
+        send(&mut peer, Opcode::Title, sequence, top, encode_title(&wide)); ack(&mut peer, &mut backend, &mut transport, sequence);
         let (kind, name) = unsafe { property(conn, xid, Some("_NET_WM_NAME"), 0) };
         assert_eq!(kind, utf8, "{text}");
         assert_eq!(std::str::from_utf8(&name).unwrap(), *text);
