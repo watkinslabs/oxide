@@ -47,7 +47,7 @@ pub fn create_dumb(card_id: u32, token: u64, arg: u64) -> i64 {
         klog::write_dec_u64(order as u64);
         klog::write_raw(b"]\n");
     }
-    let pa = match pmm::setup::alloc_contig_object(pmm::Order(order)) { Some(p) => p, None => return enomem() };
+    let pa = match crate::dumb::alloc_object_pages(order) { Some(p) => p, None => return enomem() };
     #[cfg(feature = "debug-desktop")]
     {
         klog::write_raw(b"[DRMDUMB allocated pa=");

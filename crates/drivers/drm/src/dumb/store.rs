@@ -2,7 +2,7 @@
 //! GEM object's last reference takes: host resource, then guest pages.
 
 use super::*;
-use super::math::DUMB_PAGE_SIZE;
+use super::backing::free_buf_pages;
 
 pub static TABLES: Spinlock<DumbTables, DumbLockClass> = Spinlock::new(DumbTables::new());
 static NEXT_DUMB_HANDLE: AtomicU32 = AtomicU32::new(1);
@@ -55,22 +55,6 @@ pub fn bind_fb_scanout_resource(card_id: u32, fb_id: u32, res_id: u32) -> bool {
     if fb.scanout_res_id != 0 { return false; }
     fb.scanout_res_id = res_id;
     true
-}
-
-pub(crate) fn free_buf_pages(pa: u64, order: u8) {
-    // Host3d blobs carry no guest backing.
-    if pa == 0 { return; }
-    // Reached only from `release_object` handing back the run after the LAST
-    // handle and mmap reference went away.
-    // SAFETY: `pa`/`order` name the `alloc_contig_object` run this dumb buffer
-    // was created with, and the per-frame drop frees only at refcount zero, so a
-    // still-mapped VMA — which holds one object ref per page — keeps its page.
-    unsafe {
-        let frames = 1u64 << order;
-        for i in 0..frames {
-            pmm::setup::dec_object_ref_and_maybe_free_frame(pa + i * DUMB_PAGE_SIZE);
-        }
-    }
 }
 
 pub fn pin_mmap(card_id: u32, cookie: u64) -> Option<DumbMmapPin> {

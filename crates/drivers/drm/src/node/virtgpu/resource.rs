@@ -50,7 +50,7 @@ pub(super) fn create(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32,
     // A zero size is one page; the backing is whole pages.
     let size = crate::dumb::align_up_u64((rc.size as u64).max(1), hal::PAGE_SIZE_BYTES as u64);
     let order = order_for_bytes(size);
-    let Some(pa) = pmm::setup::alloc_contig_object(pmm::Order(order)) else { return neg(Errno::Enomem) };
+    let Some(pa) = crate::dumb::alloc_object_pages(order) else { return neg(Errno::Enomem) };
     params.pa = pa;
     params.size = size;
     let fence = device_fence(&driver);

@@ -42,7 +42,7 @@ pub(super) fn create_blob(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id:
     if params.guest_blob() {
         if size > u32::MAX as u64 { return errno(Errno::Einval); }
         let order = order_for_bytes(size);
-        let Some(pa) = pmm::setup::alloc_contig_object(pmm::Order(order)) else { return errno(Errno::Enomem) };
+        let Some(pa) = crate::dumb::alloc_object_pages(order) else { return errno(Errno::Enomem) };
         params.guest_pa = pa;
         backing = Some((pa, order));
     }
