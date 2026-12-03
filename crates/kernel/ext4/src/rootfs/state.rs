@@ -44,12 +44,6 @@ pub struct RootfsState {
     /// Page-cache hit / miss counters (boot trace proof of cache use).
     pub cache_hits:   core::sync::atomic::AtomicU64,
     pub cache_misses: core::sync::atomic::AtomicU64,
-    /// Sectors written to this mount's disk when the mount began, so the
-    /// session write report covers this mount and not the disk's whole life.
-    /// Zero for a mount whose device is not a registered disk: nothing is
-    /// accumulating its writes, so there is no baseline to take.
-    pub wr_start: u64,
-
 }
 
 impl RootfsState {
@@ -59,6 +53,7 @@ impl RootfsState {
         mount.install_self(&mount);
         mount.mmp.install_mount(&mount);
         let wr_start = crate::sysfs::disk::sectors_written(&mount);
+        mount.install_write_start(wr_start);
         let master_keys = fscrypt::Keyring::new();
         if let Some(dummy) = mount.opts().dummy_policy {
             master_keys.insert_system(dummy.policy().key, fscrypt::mount::dummy_master_key());
@@ -66,7 +61,6 @@ impl RootfsState {
         let st = Arc::new(Self {
             bitmap_maxbytes: mount.sb.bitmap_max_file_size(),
             mount,
-            wr_start,
             sb: sync::Spinlock::new(Weak::new()),
             frame_stores: sync::Spinlock::new(BTreeMap::new()),
             master_keys_handoff: sync::Spinlock::new(Some(master_keys)),
