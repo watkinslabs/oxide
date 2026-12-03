@@ -330,6 +330,8 @@ impl Backend {
         // the retained surface keeps what the application drew and no second
         // copy of the window exists to hold a composite.
         let overlay = window.caret.covered();
+        // A band composes the top level's whole tree, children included.
+        let placement = self.band_placement(window);
         let damage_width = (damage.right - damage.left) as usize;
         let payload_limit = self.max_request_bytes.saturating_sub(32).max(4);
         let tile_width = damage_width.min(payload_limit / 4).max(1);
@@ -339,8 +341,7 @@ impl Backend {
             for row in y..y + h {
                 let line = surface.run(row, x, w).ok_or(BackendError::InvalidCommand)?;
                 let touched = overlay.is_some_and(|o| (row as i32) >= o.top && (row as i32) < o.bottom && (x as i32) < o.right && ((x + w) as i32) > o.left);
-                let material = crate::frame_material::material(window.active);
-                let shown = |index: usize, pixel: u32| crate::frame_material::shown(window.extended, material, (x + index) as u32, row as u32, surface.width, surface.height, pixel);
+                let shown = |index: usize, pixel: u32| placement.map_or(pixel, |m| m.shown((x + index) as i64, row as i64, pixel));
                 if touched { for (index, pixel) in line.iter().enumerate() { damaged.extend_from_slice(&(shown(index, *pixel) ^ window.caret.xor_at((x + index) as i32, row as i32)).to_le_bytes()); } }
                 else { for (index, pixel) in line.iter().enumerate() { damaged.extend_from_slice(&shown(index, *pixel).to_le_bytes()); } }
             }

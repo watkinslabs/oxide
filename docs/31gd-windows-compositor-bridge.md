@@ -196,7 +196,7 @@ property back on a second connection.
 | Wire | ExtendedFrame opcode12, 20 bytes: u32 kind (0 none, 1 band, 2 whole), u32 left, top, right, bottom insets from the surface edges; kinds 0/2 carry zero insets |
 | Publication | On the call, at creation before visibility, after each geometry publication |
 | Pixels | Frame payloads carry the surface's own alpha byte; GDI drawing leaves it zero |
-| Composition | Inside the band: premultiplied source-over onto the desktop header-bar colour (focused `#ffffff`, unfocused `#fafafb`); outside: opaque. Band or focus change re-puts the retained surface |
+| Composition | Inside the band: premultiplied source-over onto the desktop header-bar colour (focused `#ffffff`, unfocused `#fafafb`); outside: opaque. The band is in top-level coordinates and covers child windows' pixels too. Band or focus change re-puts every held surface of the tree |
 
 ## Verification
 
