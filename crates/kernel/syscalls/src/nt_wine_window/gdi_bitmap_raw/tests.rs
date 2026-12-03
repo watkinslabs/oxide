@@ -68,3 +68,12 @@ fn calls_whose_arguments_the_owner_never_consults_decode_to_a_bare_operation() {
     assert_eq!(decode(CREATE_HALFTONE_PALETTE, &args), Some(Operation::CreateHalftonePalette));
 }
 
+
+/// The section handle and its DWORD offset both reach the owner: the bits
+/// start that many bytes into the caller's section.
+#[test]
+fn create_dib_section_carries_the_section_and_its_offset() {
+    assert_eq!(decode(CREATE_DIB_SECTION, &[0, 0x2c, 0xdead_0000_0001_0010, 0x7f00, 0, 40, 0, 0, 0x7f10]),
+        Some(Operation::CreateDibSection { dc: 0, section: 0x2c, offset: 0x1_0010, info: 0x7f00, usage: 0, bits_out: 0x7f10 }));
+    assert_eq!(decode(CREATE_DIB_SECTION, &[0, 0x2c, 0, 0x7f00, 0, 40, 0, 0]), None);
+}

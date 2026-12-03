@@ -1,6 +1,7 @@
 //! Device-independent bitmap headers, admission and sections; 31fk§4.
 use alloc::vec::Vec;
-use super::{Bitmap, GdiError, GdiManager, Rgb, SectionBits, Storage, dib_stride, pixels};
+use alloc::sync::Arc;
+use super::{Bitmap, GdiError, GdiManager, Rgb, SectionBits, SectionRun, Storage, dib_stride, pixels};
 
 /// Header compressions this owner names.
 pub const BI_RGB: u32 = 0;
@@ -139,6 +140,19 @@ impl GdiManager {
     /// bitfields; an explicit bitfield set with a zero mask is refused, as is
     /// one requested with palette colour indices. # C: O(width*height)
     pub fn create_dib_section(&mut self, header: DibHeader, usage: u32, table: &[Rgb], masks: [u32; 3]) -> Result<u32, GdiError> {
+        self.create_dib_section_in(header, usage, table, masks, None)
+    }
+
+    /// A DIB section whose bits are `run` from byte `offset` on: the memory of
+    /// the section the caller names by `handle`, so its views and the bits are
+    /// one store. A window past the section's end is refused. # C: O(width*height)
+    pub fn create_dib_section_over(&mut self, header: DibHeader, usage: u32, table: &[Rgb], masks: [u32; 3],
+        run: Arc<SectionRun>, handle: u64, offset: u32) -> Result<u32, GdiError> {
+        self.create_dib_section_in(header, usage, table, masks, Some((run, handle, offset)))
+    }
+
+    fn create_dib_section_in(&mut self, header: DibHeader, usage: u32, table: &[Rgb], masks: [u32; 3],
+        section: Option<(Arc<SectionRun>, u64, u32)>) -> Result<u32, GdiError> {
         if usage > DIB_PAL_COLORS { return Err(GdiError::InvalidDimensions); }
         if !header.is_valid(false) { return Err(GdiError::InvalidDimensions); }
         if header.planes != 1 && u32::from(header.planes) * u32::from(header.bit_count) > MAX_PLANAR_BITS {
@@ -161,7 +175,10 @@ impl GdiManager {
         if size > super::MAX_BITMAP_BYTES { return Err(GdiError::InvalidDimensions); }
         // The bits live in a mappable run, as the reference keeps them in the
         // creating process's own memory: GDI and the process share them.
-        let storage = SectionBits::alloc(size as usize).ok_or(GdiError::HandleLimit)?;
+        let storage = match section {
+            Some((run, handle, offset)) => SectionBits::over(run, handle, offset as usize, size as usize).ok_or(GdiError::InvalidDimensions)?,
+            None => SectionBits::alloc(size as usize).ok_or(GdiError::HandleLimit)?,
+        };
         let entries = header.color_table_len();
         let mut stored = Vec::new();
         stored.try_reserve_exact(entries as usize).map_err(|_| GdiError::HandleLimit)?;

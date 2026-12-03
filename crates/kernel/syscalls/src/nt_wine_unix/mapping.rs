@@ -14,7 +14,9 @@ pub(super) fn server_create_mapping(args: u64, request_size: u32, table: &sched:
     };
     let object = if file_raw == 0 {
         if requested_size == 0 || requested_size > SERVER_MAPPING_MAX_BYTES { return server_reply(args, STATUS_INVALID_PARAMETER); }
-        let Some(object) = table.new_section_with_flags(round_mapping_size(requested_size), flags) else { return server_reply(args, STATUS_NO_MEMORY); };
+        let size = round_mapping_size(requested_size);
+        let Some(memory) = crate::nt_section_memory::alloc(size) else { return server_reply(args, STATUS_NO_MEMORY); };
+        let Some(object) = table.new_section_with_flags(size, flags, memory) else { return server_reply(args, STATUS_NO_MEMORY); };
         object
     } else {
         let file_handle = sched::nt_object::NtHandle::from_raw(file_raw);
@@ -67,13 +69,13 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
     let mapped_size = round_mapping_size(size);
     if mapped_size == 0 || mapped_size as u64 > section.size() as u64 - start { return STATUS_INVALID_PARAMETER; }
     let protection = if access & SERVER_MAPPING_ACCESS_WRITE != 0 { vmm::VmaProt::READ | vmm::VmaProt::WRITE } else { vmm::VmaProt::READ };
-    let backing = if let Some(file) = section.file() {
-        vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: start }
-    } else {
-        vmm::VmaBacking::KernelBytes { data: section.bytes(), off: start as usize }
+    let (backing, sharing) = match crate::nt_section_memory::view_source(&section, start) {
+        crate::nt_section_memory::ViewSource::File(file) =>
+            (vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: start }, vmm::VmaFlags::PRIVATE),
+        crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
     };
     let placement = match base { 0 => vmm::MmapPlacement::Advisory(None), value => { let Some(address) = hal::UserVirtAddr::new(value) else { return STATUS_INVALID_PARAMETER; }; vmm::MmapPlacement::FixedNoReplace(address) } };
-    let mapped = match mm.mmap_with_may_at(placement, mapped_size, protection, protection, vmm::VmaFlags::PRIVATE | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
+    let mapped = match mm.mmap_with_may_at(placement, mapped_size, protection, protection, sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
         Ok(mapped) => mapped,
         Err(vmm::MmapError::Exists) => return STATUS_CONFLICTING_ADDRESSES,
         Err(vmm::MmapError::Vmm(_)) => return STATUS_NO_MEMORY,
@@ -120,13 +122,13 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Some(base) = hal::UserVirtAddr::new(base_raw) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let backing = if let Some(file) = section.file() {
-        vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset }
-    } else {
-        vmm::VmaBacking::KernelBytes { data: section.bytes(), off: offset as usize }
+    let (backing, sharing) = match crate::nt_section_memory::view_source(&section, offset) {
+        crate::nt_section_memory::ViewSource::File(file) =>
+            (vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset }, vmm::VmaFlags::PRIVATE),
+        crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
     };
     let mapped_size = round_mapping_size(size);
-    let mapped = match mm.mmap_with_may_at(vmm::MmapPlacement::FixedNoReplace(base), mapped_size, vmm::VmaProt::READ | vmm::VmaProt::EXEC, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, vmm::VmaFlags::PRIVATE | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
+    let mapped = match mm.mmap_with_may_at(vmm::MmapPlacement::FixedNoReplace(base), mapped_size, vmm::VmaProt::READ | vmm::VmaProt::EXEC, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
         Ok(mapped) => mapped,
         Err(vmm::MmapError::Exists) => return server_reply(args, STATUS_CONFLICTING_ADDRESSES),
         Err(vmm::MmapError::Vmm(_)) => return server_reply(args, STATUS_NO_MEMORY),
