@@ -108,13 +108,44 @@ fn superblock_shutdown_reaches_the_unmount_message_consumer() {
     assert_eq!(mount.msg_count(), 1);
 }
 
+const SELECTED_COPY_1K: u32 = 1500;
+
 fn dev_with_superblock_copy(block: usize) -> Arc<CountingDev> {
     const BLOCK: usize = 1024;
     let mut image = Vec::from(IMAGE);
-    image[block * BLOCK..(block + 1) * BLOCK]
-        .copy_from_slice(&IMAGE[BLOCK..2 * BLOCK]);
-    image[(block + 1) * BLOCK..(block + 2) * BLOCK]
-        .copy_from_slice(&IMAGE[2 * BLOCK..3 * BLOCK]);
+    let mut superblock = Vec::from(&image[BLOCK..2 * BLOCK]);
+    let parsed = crate::Superblock::parse(&superblock).unwrap();
+    assert!(block + 1 < parsed.blocks_count() as usize);
+
+    let descriptor_size = crate::gdt::desc_size_for(&parsed) as usize;
+    let descriptor_len = parsed.group_count() as usize * descriptor_size;
+    let mut descriptors = Vec::from(&image[2 * BLOCK..2 * BLOCK + descriptor_len]);
+    let mut descriptor = crate::gdt::parse_descriptor(&descriptors, 0, &parsed).unwrap();
+    let bitmap_off = descriptor.block_bitmap as usize * BLOCK;
+    let bitmap = &mut image[bitmap_off..bitmap_off + BLOCK];
+    for reserved in [block, block + 1] {
+        let bit = reserved - parsed.first_data_block as usize;
+        assert_eq!(bitmap[bit / 8] & (1 << (bit % 8)), 0, "selected copy must use free media");
+        bitmap[bit / 8] |= 1 << (bit % 8);
+    }
+
+    let free = parsed.free_blocks_count.checked_sub(2).unwrap();
+    superblock[crate::superblock::SB_OFF_FREE_BLOCKS_LO..crate::superblock::SB_OFF_FREE_BLOCKS_LO + 4]
+        .copy_from_slice(&(free as u32).to_le_bytes());
+    superblock[crate::superblock::SB_OFF_FREE_BLOCKS_HI..crate::superblock::SB_OFF_FREE_BLOCKS_HI + 4]
+        .copy_from_slice(&((free >> 32) as u32).to_le_bytes());
+    let parsed = crate::Superblock::parse(&superblock).unwrap();
+    descriptor.free_clusters_count = descriptor.free_clusters_count.checked_sub(2).unwrap();
+    crate::gdt::write_descriptor_counters(&mut descriptors, 0, &parsed, &descriptor).unwrap();
+    crate::csum::set_block_bitmap_csum(&parsed, &mut descriptors, 0, bitmap);
+    crate::csum::stamp_group_desc_csum(&parsed, &mut descriptors, 0);
+    crate::csum::stamp_superblock_csum(&parsed, &mut superblock);
+
+    image[BLOCK..2 * BLOCK].copy_from_slice(&superblock);
+    image[2 * BLOCK..2 * BLOCK + descriptor_len].copy_from_slice(&descriptors);
+    image[block * BLOCK..(block + 1) * BLOCK].copy_from_slice(&superblock);
+    image[(block + 1) * BLOCK..(block + 1) * BLOCK + descriptor_len]
+        .copy_from_slice(&descriptors);
     image_dev(image)
 }
 
@@ -390,14 +421,13 @@ fn on_disk_uid16_default_selects_the_same_owner_policy() {
 
 #[test]
 fn sb_selected_copy_and_primary_share_one_superblock_mutation() {
-    const COPY_1K: u32 = 1000;
     let fs = Ext4Mount::open_with_data(
-        dev_with_superblock_copy(COPY_1K as usize) as Arc<dyn BlockDevice>,
-        None, "sb=1000,noload",
+        dev_with_superblock_copy(SELECTED_COPY_1K as usize) as Arc<dyn BlockDevice>,
+        None, "sb=1500,noload",
     ).expect("mount from selected superblock copy");
     let mount = &fs.state().mount;
-    assert_eq!(mount.superblock_offset(), u64::from(COPY_1K) * 1024);
-    assert_eq!(mount.gdt_byte_offset(), u64::from(COPY_1K + 1) * 1024);
+    assert_eq!(mount.superblock_offset(), u64::from(SELECTED_COPY_1K) * 1024);
+    assert_eq!(mount.gdt_byte_offset(), u64::from(SELECTED_COPY_1K + 1) * 1024);
     assert_eq!(mount.group_desc(0).expect("selected GDT").inode_table, 50);
 
     let label = *b"selected-copy\0\0\0";
@@ -441,10 +471,9 @@ fn sb_selected_copy_and_primary_share_one_superblock_mutation() {
 
 #[test]
 fn sb_tune_mutation_updates_selected_copy_and_primary() {
-    const COPY_1K: u32 = 1000;
     let fs = Ext4Mount::open_with_data(
-        dev_with_superblock_copy(COPY_1K as usize) as Arc<dyn BlockDevice>,
-        None, "sb=1000,noload",
+        dev_with_superblock_copy(SELECTED_COPY_1K as usize) as Arc<dyn BlockDevice>,
+        None, "sb=1500,noload",
     ).expect("mount from selected superblock copy");
     let mount = &fs.state().mount;
     let mut tune = vfs::Ext4TuneParams::default();
