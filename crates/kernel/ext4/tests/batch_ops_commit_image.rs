@@ -7,11 +7,13 @@
 extern crate alloc;
 mod common;
 
+use alloc::string::String;
 use alloc::sync::Arc;
 
 use block::stats::StatsDev;
 use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 use sync::TaskList;
+use vfs::fs::FileSystem;
 
 const IMAGE: &[u8] = include_bytes!("mini-j.img");
 const SECTOR: u32 = 512;
@@ -23,6 +25,35 @@ fn fresh_disk() -> Arc<MemDisk<TaskList>> {
         op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: IMAGE.to_vec(), ..Default::default() };
     disk.submit_sync(&mut req).unwrap();
     disk
+}
+
+#[test]
+fn ordinary_writable_vfs_mount_batches_create_transactions() {
+    common::boot_hosted_pmm();
+    let raw = fresh_disk();
+    let base: Arc<dyn BlockDevice> = raw.clone();
+    let (dev, stats) = StatsDev::wrap(base);
+    let m = ext4::rootfs::Ext4Mount::open(dev).unwrap();
+    let fs: Arc<dyn FileSystem> = m.clone();
+    let sb = common::realize_sb(fs.clone(), fs.root(), 0x471, String::from("ext4"));
+    const N: usize = 20;
+    let (_, _, w0, _, _) = stats.snapshot();
+    for i in 0..N {
+        let name = alloc::format!("/v{i:03}");
+        m.state().create_at(name.as_bytes(), 0o644).expect("ordinary VFS create");
+    }
+    let (_, _, w1, _, _) = stats.snapshot();
+    eprintln!("ordinary VFS mount: {} write-ops during {N} creates", w1 - w0);
+    assert!(w1 - w0 < N as u64,
+        "ordinary writable mount must join one running transaction, got {} writes", w1 - w0);
+    m.super_ops().unwrap().sync_fs(true).unwrap();
+    drop(sb);
+    drop(m);
+    let reopened = ext4::Mount::open(raw as Arc<dyn BlockDevice>).unwrap();
+    for i in 0..N {
+        let name = alloc::format!("/v{i:03}");
+        assert!(reopened.lookup_path(name.as_bytes()).is_ok(), "created file {i} persisted");
+    }
 }
 
 /// Baseline: N independent create_file calls. They may join the mount's
