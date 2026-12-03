@@ -178,6 +178,24 @@ def cmd_transfer_claim(rid, expected_branch, new_branch):
     rewrite(ledger_path(), lines, load_rows(lines))
 
 
+def cmd_release_claim(rid, expected_branch):
+    """Compare-and-release one live claim after an audit reroutes or disproves it."""
+    if not expected_branch or re.search(r"[\s|\[\]]", expected_branch):
+        sys.exit("issues: claim branches must be nonempty ledger-safe tokens")
+    lines, rows = load(ledger_path())
+    i, c = find(rows, rid)
+    if c[1] != f"IN-PROGRESS {expected_branch}":
+        sys.exit(f"issues: {rid} is {c[1]}, expected IN-PROGRESS {expected_branch}")
+    markers = list(re.finditer(r"\[CLAIMED ([^\] ]+) (\d{4}-\d{2}-\d{2})\]", c[4]))
+    if (len(markers) != 1 or markers[0].start() != 0
+            or markers[0].group(1) != expected_branch or c[4].count("[CLAIMED ") != 1):
+        sys.exit(f"issues: {rid} needs exactly one leading claim marker matching {expected_branch}")
+    c[1] = "OPEN"
+    c[4] = c[4][markers[0].end():].lstrip()
+    lines[i] = fmt_row(c)
+    rewrite(ledger_path(), lines, load_rows(lines))
+
+
 def cmd_fix(rid, sha):
     lines, rows = load(ledger_path())
     i, c = find(rows, rid)
@@ -275,6 +293,8 @@ def main(argv):
         cmd_add(*argv[1:])
     elif cmd == "--transfer-claim" and len(argv) == 4:
         cmd_transfer_claim(argv[1], argv[2], argv[3])
+    elif cmd == "--release-claim" and len(argv) == 3:
+        cmd_release_claim(argv[1], argv[2])
     elif cmd == "--claim" and len(argv) == 3:
         cmd_claim(argv[1], argv[2])
     elif cmd == "--fix" and len(argv) == 3:

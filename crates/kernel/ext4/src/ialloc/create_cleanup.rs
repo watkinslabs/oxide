@@ -13,10 +13,16 @@ impl NewInode<'_> {
     pub(crate) fn initialized(&mut self) { self.initialized = true; }
     pub(crate) fn published(&mut self) { self.published = true; }
 
-    fn cleanup(&self) -> Result<(), MountError> {
+    /// Reclaim the allocated inode and report whether final inode deletion
+    /// released its quota charge. An uninitialized slot has no persisted
+    /// quota identity, so its caller still owns the precharge rollback.
+    fn cleanup(&self) -> Result<bool, MountError> {
         let unanchored = |error| self.mount.filesystem_error(error,
             crate::mount::ErrorPhase::Cleanup, crate::mount::ErrorDisposition::Abort);
-        if !self.initialized { return self.mount.free_inode_typed(self.ino, self.directory).map_err(unanchored); }
+        if !self.initialized {
+            self.mount.free_inode_typed(self.ino, self.directory).map_err(unanchored)?;
+            return Ok(false);
+        }
         let off = self.mount.inode_byte_offset(self.ino).map_err(unanchored)?;
         self.mount.orphan_add_with_metadata(self.ino,
             &[(off, self.mount.sb.inode_size as usize)], |_, bytes| {
@@ -30,7 +36,8 @@ impl NewInode<'_> {
             }).map_err(unanchored)?;
         self.mount.free_orphan_inode(self.ino).map_err(|error| {
             if self.mount.has_data_journal() { error } else { unanchored(error) }
-        })
+        })?;
+        Ok(true)
     }
 }
 
@@ -51,8 +58,7 @@ impl Mount {
         let mut owner = NewInode { mount: self, ino, directory, initialized: false, published: false };
         let result = f(&mut owner);
         if result.is_err() && !owner.published {
-            owner.cleanup()?;
-            cleaned()?;
+            if !owner.cleanup()? { cleaned()?; }
         }
         result
     }
