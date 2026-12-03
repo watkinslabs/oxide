@@ -3,6 +3,9 @@
 mod measure;
 #[path = "nt_native_gdi/coordinates.rs"]
 mod coordinates;
+#[path = "nt_native_gdi/alignment.rs"]
+mod alignment;
+pub use alignment::*;
 pub use measure::*;
 #[path = "nt_native_gdi/query.rs"]
 mod query;
@@ -61,7 +64,7 @@ impl TextRequest {
     pub fn fields_valid(&self) -> bool {
         self.version == VERSION && self.size as usize == core::mem::size_of::<Self>()
             && self.width.checked_abs().is_some_and(|w| w <= MAX_WIDTH) && (0..=1000).contains(&self.weight) && self.italic <= 1 && self.reserved == 0
-            && matches!(self.background_mode, TRANSPARENT | BACKGROUND_OPAQUE) && self.alignment == 0 && self.break_rem >= 0
+            && matches!(self.background_mode, TRANSPARENT | BACKGROUND_OPAQUE) && self.break_rem >= 0
             && self.dc != 0 && self.count <= MAX_UNITS
             && self.flags & !(OPAQUE | CLIPPED | GLYPH_INDEX | IGNORE_LANGUAGE | PDY) == 0 && self.has_rect <= 1
             && (self.flags & (OPAQUE | CLIPPED) == 0 || self.has_rect == 1)

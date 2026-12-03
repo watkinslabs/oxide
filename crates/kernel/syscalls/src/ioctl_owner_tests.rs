@@ -132,6 +132,20 @@ fn ext4_swap_boot_is_a_no_argument_file_owned_ioctl() {
 }
 
 #[test]
+fn ext4_control_ioctls_are_file_owned_with_native_encodings() {
+    for (cmd, expected) in [
+        (EXT4_IOC_PRECACHE_EXTENTS, 0x0000_6612),
+        (EXT4_IOC_CLEAR_ES_CACHE, 0x0000_6628),
+        (EXT4_IOC_GETSTATE, 0x4004_6629),
+        (EXT4_IOC_CHECKPOINT, 0x4004_662B),
+        (EXT4_IOC_SHUTDOWN, 0x8004_587D),
+    ] {
+        assert_eq!(cmd, expected);
+        assert_eq!(ioctl_owner(cmd, reg()), IoctlOwner::FileOps);
+    }
+}
+
+#[test]
 fn the_filesystem_ioctl_set_is_skipped_for_anon_fds_only() {
     assert!(fs_unlocked_ioctl_applies(reg()));
     assert!(fs_unlocked_ioctl_applies(IoctlFile { ft: FileType::Directory, anon: false }),

@@ -113,8 +113,8 @@ fn hilite_menu_item(hwnd: u64, raw: u64, item: u32, hilite: u32) -> u64 {
     let Some(menu) = menu_of(raw) else { return 0; };
     let by_position = hilite & MF_BYPOSITION != 0;
     let moved = with_entry(|entry| {
-        let position = entry.menus.position(menu, item, if by_position { MF_BYPOSITION } else { 0 }).ok()?;
-        entry.menus.hilite(menu, position, hilite & MF_HILITE_REQUEST != 0).ok()
+        let (holder, position) = entry.menus.locate(menu, item, if by_position { MF_BYPOSITION } else { 0 }).ok()?;
+        entry.menus.hilite(holder, position, hilite & MF_HILITE_REQUEST != 0).ok()
     }).flatten();
     let Some(moved) = moved else { return 0; };
     if moved { let _ = crate::nt_window::draw_menu_bar_for_current(hwnd); }

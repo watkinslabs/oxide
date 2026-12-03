@@ -42,6 +42,8 @@ pub mod item_info;
 pub mod method;
 #[path = "win32_menu/query.rs"]
 mod query;
+#[path = "win32_menu/locate.rs"]
+mod locate;
 #[path = "win32_menu/mnemonic.rs"]
 pub mod mnemonic;
 #[path = "win32_menu/draw.rs"]
@@ -135,13 +137,14 @@ impl MenuManager {
     }
 
     pub fn count(&self, menu: MenuId) -> Result<usize, MenuError> { Ok(self.menus[self.index(menu).ok_or(MenuError::NoSuchMenu)?].1.items.len()) }
+    /// The item `id` names under `flags`, wherever in the tree it lives.
+    /// # C: O(items reachable from `menu`)
     pub fn item(&self, menu: MenuId, id: u32, flags: u32) -> Result<&MenuItem, MenuError> {
-        let record = self.menus.get(self.index(menu).ok_or(MenuError::NoSuchMenu)?).ok_or(MenuError::NoSuchMenu)?;
-        if flags & MF_BYPOSITION != 0 { record.1.items.get(id as usize).ok_or(MenuError::NoSuchItem) } else { record.1.items.iter().find(|item| item.id == id).ok_or(MenuError::NoSuchItem) }
+        let (holder, position) = self.locate(menu, id, flags)?;
+        self.item_by_position(holder, position)
     }
-    pub fn position(&self, menu: MenuId, id: u32, flags: u32) -> Result<usize, MenuError> {
-        let record = self.menus.get(self.index(menu).ok_or(MenuError::NoSuchMenu)?).ok_or(MenuError::NoSuchMenu)?;
-        if flags & MF_BYPOSITION != 0 { ((id as usize) < record.1.items.len()).then_some(id as usize).ok_or(MenuError::NoSuchItem) } else { record.1.items.iter().position(|item| item.id == id).ok_or(MenuError::NoSuchItem) }
+    fn item_by_position(&self, menu: MenuId, position: usize) -> Result<&MenuItem, MenuError> {
+        self.menus.get(self.index(menu).ok_or(MenuError::NoSuchMenu)?).ok_or(MenuError::NoSuchMenu)?.1.items.get(position).ok_or(MenuError::NoSuchItem)
     }
     pub fn item_mut_by_position(&mut self, menu: MenuId, position: usize) -> Result<&mut MenuItem, MenuError> {
         self.record_mut(menu).ok_or(MenuError::NoSuchMenu)?.items.get_mut(position).ok_or(MenuError::NoSuchItem)
@@ -158,9 +161,10 @@ impl MenuManager {
         if let Some(submenu) = submenu { item.submenu = submenu; }
         Ok(())
     }
+    /// Detach the item `id` names from the menu that holds it. # C: O(items reachable from `menu`)
     pub fn remove(&mut self, menu: MenuId, id: u32, flags: u32) -> Result<MenuItem, MenuError> {
-        let position = self.position(menu, id, flags)?;
-        Ok(self.record_mut(menu).ok_or(MenuError::NoSuchMenu)?.items.remove(position))
+        let (holder, position) = self.locate(menu, id, flags)?;
+        Ok(self.record_mut(holder).ok_or(MenuError::NoSuchMenu)?.items.remove(position))
     }
     pub fn delete(&mut self, menu: MenuId, id: u32, flags: u32) -> Result<(), MenuError> {
         let item = self.remove(menu, id, flags)?;
@@ -199,9 +203,8 @@ impl MenuManager {
     fn index(&self, id: MenuId) -> Option<usize> { self.menus.iter().position(|(candidate, _)| *candidate == id) }
     fn record_mut(&mut self, id: MenuId) -> Option<&mut MenuRecord> { self.menus.iter_mut().find(|(candidate, _)| *candidate == id).map(|(_, record)| record) }
     fn item_mut(&mut self, menu: MenuId, id: u32, flags: u32) -> Result<&mut MenuItem, MenuError> {
-        let record = self.record_mut(menu).ok_or(MenuError::NoSuchMenu)?;
-        let item = if flags & MF_BYPOSITION != 0 { record.items.get_mut(id as usize) } else { record.items.iter_mut().find(|item| item.id == id) };
-        item.ok_or(MenuError::NoSuchItem)
+        let (holder, position) = self.locate(menu, id, flags)?;
+        self.item_mut_by_position(holder, position)
     }
 }
 

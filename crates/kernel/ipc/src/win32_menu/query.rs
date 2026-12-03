@@ -77,18 +77,22 @@ impl MenuManager {
     /// item gains the checked bit and is drawn as a radio button, and every
     /// other item of the range loses its checked bit while keeping the radio
     /// drawing it already had. A separator is skipped, and a missing member of
-    /// the range is skipped rather than ending the walk. Answers whether the
-    /// chosen item was reached.
-    /// # C: O((last - first) * (N_menus + N_items))
+    /// the range is skipped rather than ending the walk. A command range may
+    /// reach into submenus, but only members held by the same menu as the first
+    /// member found take part. Answers whether the chosen item was reached.
+    /// # C: O((last - first) * items reachable from `menu`)
     pub fn check_radio_item(&mut self, menu: MenuId, first: u32, last: u32, check: u32, flags: u32) -> bool {
         let mut done = false;
+        let mut holder = None;
         let mut current = first;
         while current <= last {
-            if let Ok(position) = self.position(menu, current, flags) {
-                if let Ok(item) = self.item_mut_by_position(menu, position) {
-                    if item.state & ITEM_TYPE_MASK != MF_SEPARATOR {
-                        if current == check { item.state |= MFT_RADIOCHECK | MFS_CHECKED; done = true; }
-                        else { item.state &= !MFS_CHECKED; }
+            if let Ok((found, position)) = self.locate(menu, current, flags) {
+                if *holder.get_or_insert(found) == found {
+                    if let Ok(item) = self.item_mut_by_position(found, position) {
+                        if item.state & ITEM_TYPE_MASK != MF_SEPARATOR {
+                            if current == check { item.state |= MFT_RADIOCHECK | MFS_CHECKED; done = true; }
+                            else { item.state &= !MFS_CHECKED; }
+                        }
                     }
                 }
             }

@@ -35,7 +35,9 @@ pub(super) fn justified_advances(font: &RasterFont, flags: u32, weight: i32, ita
     Ok(Some(positions.iter().map(|position| { let delta = position - previous; previous = *position; delta }).collect()))
 }
 
-pub(super) fn draw(font: &RasterFont, request: &abi::TextRequest, text: &[u16], advances: Option<&[i32]>, sink: &mut impl Sink) -> Result<(), ()> {
+/// Draw one run at the cell origin its DC's text alignment names, and answer
+/// the run's advance width, which a current-position run moves the position by.
+pub(super) fn draw(font: &RasterFont, request: &abi::TextRequest, text: &[u16], advances: Option<&[i32]>, sink: &mut impl Sink) -> Result<i32, ()> {
     if !request.valid() || text.len() != request.count as usize
         || advances.is_some_and(|a| a.len() != request.advance_count())
         || (request.advances != 0) != advances.is_some() { return Err(()); }
@@ -50,8 +52,15 @@ pub(super) fn draw(font: &RasterFont, request: &abi::TextRequest, text: &[u16], 
         Some(font.rasterize_positioned(text, advances, request.flags, request.foreground,
             (request.background_mode != abi::TRANSPARENT).then_some(request.background)).map_err(|_| ())?)
     };
+    let width = run_width(font, request, text, advances)?;
+    // A run of no text places nothing, so only a run with glyphs needs its cell.
+    let (left, top) = if text.is_empty() { (request.x, request.y) } else {
+        let metrics = font.text_metrics_w(request.weight, request.italic).map_err(|_| ())?;
+        let word = |at: usize| i32::from_le_bytes([metrics[at], metrics[at + 1], metrics[at + 2], metrics[at + 3]]);
+        abi::aligned_origin(request.x, request.y, request.alignment, width, word(TM_ASCENT), word(TM_DESCENT)).ok_or(())?
+    };
     let raster = match raster {
-        Some((x, y, raster)) => Some((request.x.checked_add(x).ok_or(())?, request.y.checked_add(y).ok_or(())?, raster)),
+        Some((x, y, raster)) => Some((left.checked_add(x).ok_or(())?, top.checked_add(y).ok_or(())?, raster)),
         None => None,
     };
     if request.flags & abi::OPAQUE != 0 { sink.fill(request.dc, rect, request.background)?; }
@@ -59,7 +68,23 @@ pub(super) fn draw(font: &RasterFont, request: &abi::TextRequest, text: &[u16], 
         sink.upload(request.dc, x, y, &raster,
             (request.flags & abi::CLIPPED != 0).then_some(rect), request.background_mode == abi::TRANSPARENT)?;
     }
-    Ok(())
+    Ok(width)
+}
+
+/// `TEXTMETRICW.tmAscent` and `tmDescent` byte offsets.
+const TM_ASCENT: usize = 4;
+const TM_DESCENT: usize = 8;
+
+/// The run's horizontal advance: the sum of the advances it is placed on, or
+/// its measured extent. # C: O(count)
+fn run_width(font: &RasterFont, request: &abi::TextRequest, text: &[u16], advances: Option<&[i32]>) -> Result<i32, ()> {
+    if text.is_empty() { return Ok(0); }
+    if let Some(advances) = advances {
+        let stride = if request.flags & abi::PDY != 0 { 2 } else { 1 };
+        return advances.iter().step_by(stride).try_fold(0i32, |total, advance| total.checked_add(*advance)).ok_or(());
+    }
+    let measured = if request.flags & abi::GLYPH_INDEX != 0 { font.measure_glyphs(text, i32::MAX) } else { font.measure_utf16(text, i32::MAX) };
+    measured.map(|measured| measured.width).map_err(|_| ())
 }
 
 fn upload_alpha(dc: u64, x: i32, y: i32, raster: &RasterSurface, clip: Option<Rect>) -> Result<(), ()> {

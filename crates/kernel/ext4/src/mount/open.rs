@@ -353,6 +353,8 @@ impl Mount {
                        error_report_generation: ::core::sync::atomic::AtomicU64::new(0),
                        reserved_clusters: ::core::sync::atomic::AtomicU64::new(reserved_clusters),
                        journal_aborted,
+                       forced_shutdown: ::core::sync::atomic::AtomicBool::new(false),
+                       ioctl_control: sched::live::Mutex::new(()),
                        error_record_dirty: ::core::sync::atomic::AtomicBool::new(false),
                        batch_full: ::core::sync::atomic::AtomicBool::new(false),
                        batch_wait: sched::live::WaitList::new(),

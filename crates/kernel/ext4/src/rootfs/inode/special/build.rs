@@ -24,6 +24,7 @@ pub(crate) fn build_stat_inode(
         raw_valid: core::sync::atomic::AtomicBool::new(true),
         link_target: ::sync::Spinlock::new(None),
         dir_start_lookup: core::sync::atomic::AtomicU32::new(0),
+        extent_precached: core::sync::atomic::AtomicBool::new(false),
         xattrs: crate::rootfs::inode::data::Ext4XattrState::new(), });
     let weak_sb = data.st.sb.lock().clone();
     let xattrs = vfs::SimpleXattrs::new();
