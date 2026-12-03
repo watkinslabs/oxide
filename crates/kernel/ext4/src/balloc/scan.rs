@@ -13,6 +13,11 @@ pub const LINEAR_SCAN_THRESHOLD: u32 = 16;
 /// mount named no preference. # C: O(1)
 pub fn optimize_scan_default(groups: u32) -> bool { groups >= LINEAR_SCAN_THRESHOLD }
 
+/// Whether a request enters the power-of-two buddy criterion. # C: O(1)
+pub fn order2_eligible(count: u32, minimum_fls: u32) -> bool {
+    count > 1 && count.is_power_of_two() && count.ilog2() + 1 >= minimum_fls
+}
+
 /// Return the largest power-of-two free order represented by a bitmap.
 /// The summary is advisory; the bitmap remains the allocation authority.
 /// # C: O(max_bits)
@@ -150,7 +155,7 @@ pub fn indexed_freest_group(
 pub fn indexed_candidates(
     largest: &alloc::collections::BTreeMap<u8, alloc::collections::BTreeSet<u32>>,
     average: &alloc::collections::BTreeMap<u8, alloc::collections::BTreeSet<u32>>,
-    groups: u32, count: u32, hint: u32, best_avail: bool,
+    groups: u32, count: u32, hint: u32, best_avail: bool, order2_req: u32,
 ) -> alloc::vec::Vec<u32> {
     if groups == 0 || count == 0 { return alloc::vec::Vec::new(); }
     let mut out = alloc::vec::Vec::new();
@@ -162,7 +167,7 @@ pub fn indexed_candidates(
             }
         }
     };
-    if count.is_power_of_two() && count > 1 {
+    if order2_eligible(count, order2_req) {
         append(largest, count.ilog2() as u8);
     }
     let mut goals = alloc::vec![count];
@@ -174,6 +179,32 @@ pub fn indexed_candidates(
         }
     }
     for goal in goals { append(average, fragment_order_for_len(goal)); }
+    out
+}
+
+/// Compose Linux's optimized group walk: a locality-preserving linear prefix,
+/// indexed candidates, then every remaining group exactly once. Index entries
+/// are summaries only; the caller still validates the canonical bitmap.
+/// # C: O(N_groups + N_indexed_groups)
+pub fn optimized_group_order(groups: u32, start: u32, linear_limit: u32,
+    indexed: &[u32]) -> alloc::vec::Vec<u32> {
+    if groups == 0 { return alloc::vec::Vec::new(); }
+    let start = start % groups;
+    let linear = linear_limit.min(groups);
+    let mut out = alloc::vec::Vec::with_capacity(groups as usize);
+    let mut seen = alloc::collections::BTreeSet::new();
+    for off in 0..linear {
+        let group = (start + off) % groups;
+        seen.insert(group);
+        out.push(group);
+    }
+    for &group in indexed {
+        if group < groups && seen.insert(group) { out.push(group); }
+    }
+    for off in linear..groups {
+        let group = (start + off) % groups;
+        if seen.insert(group) { out.push(group); }
+    }
     out
 }
 
@@ -285,7 +316,24 @@ mod tests {
         largest.insert(2, alloc::collections::BTreeSet::from([1, 5]));
         let mut average = alloc::collections::BTreeMap::new();
         average.insert(1, alloc::collections::BTreeSet::from([2, 5, 7]));
-        assert_eq!(indexed_candidates(&largest, &average, 8, 4, 5, true),
+        assert_eq!(indexed_candidates(&largest, &average, 8, 4, 5, true, 2),
             alloc::vec![5, 1, 7, 2]);
+    }
+
+    #[test]
+    fn order2_threshold_uses_fls_request_length() {
+        assert!(order2_eligible(2, 2));
+        assert!(!order2_eligible(2, 3));
+        assert!(order2_eligible(4, 3));
+        assert!(!order2_eligible(3, 2));
+        assert!(!order2_eligible(1, 0));
+    }
+
+    #[test]
+    fn optimized_order_puts_the_linear_prefix_before_indexes() {
+        assert_eq!(optimized_group_order(6, 4, 2, &[1, 5, 2]),
+            alloc::vec![4, 5, 1, 2, 0, 3]);
+        assert_eq!(optimized_group_order(4, 1, 0, &[3]), alloc::vec![3, 1, 2, 0]);
+        assert_eq!(optimized_group_order(3, 2, u32::MAX, &[1]), alloc::vec![2, 0, 1]);
     }
 }

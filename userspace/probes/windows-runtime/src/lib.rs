@@ -3,7 +3,6 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::io::AsRawFd;
@@ -28,7 +27,10 @@ pub mod default_profile;
 pub mod bootstrap;
 pub mod machine_setup;
 mod preflight;
-mod import_closure;
+mod launch_catalog;
+use launch_catalog::stage_module_paths_from_admitted_dirs;
+#[cfg(test)]
+use launch_catalog::stage_module_paths_from_dirs;
 mod dxvk;
 mod steam;
 pub mod environment;
@@ -387,79 +389,14 @@ impl RuntimeRequest {
         })?;
         validate_size(image.len() as u64)?;
         let root = pe::parse(&image).map_err(BuildError::InvalidRoot)?;
-        let root_name = image_path.file_name().ok_or(BuildError::InvalidUtf8Path)?.as_bytes();
-        let mut catalog = ModuleCatalog::new();
-        let mut modules = Vec::new();
         let available = stage_module_paths_from_admitted_dirs(&[dll_dir], component_paths)?;
-        // The schema module is the process API-set namespace: admitted first,
-        // handed to the kernel with the catalog, and the one source every
-        // contract below resolves through. A catalog without one resolves no
-        // contract, as a process with no namespace mapped would.
-        let schema = match available.get(import_closure::SCHEMA_MODULE) {
-            Some(path) => {
-                let blob = fs::read(path).map_err(|error| {
-                    eprintln!("windows-runtime: read {}: {error}", path.display()); BuildError::Io(error)
-                })?;
-                validate_size(blob.len() as u64)?;
-                catalog.add(import_closure::SCHEMA_MODULE, &blob).map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?;
-                Some(blob)
-            }
-            None => None,
-        };
-        let api_set = schema.as_deref().map(pe::apiset::Namespace::from_schema_image).transpose()
-            .map_err(|error| BuildError::InvalidModule { path: dll_dir.join("apisetschema.dll"), error })?;
-        let dependency_name = |name: &[u8], importer: &[u8]| import_closure::dependency_name(api_set.as_ref(), name, importer);
-        // A delayed dependency is bound on first use, so a PE that names one
-        // must still ship it: the launch catalog is the admitted byte source.
-        // Unlike a static import it is not required to exist -- Windows fails
-        // a delay import at first call, not at load -- so it is queued as
-        // optional and skipped when the admitted directory does not hold it.
-        let mut pending: Vec<(Vec<u8>, bool)> = Vec::new();
-        for import in root.imports().map_err(BuildError::InvalidRoot)? { pending.push((dependency_name(import.name, root_name)?, true)); }
-        for name in root.delay_dependencies().map_err(BuildError::InvalidRoot)? {
-            if let Ok(host) = dependency_name(name, root_name) { pending.push((host, false)); }
-        }
-        let mut seen = HashSet::new();
-        if let Some(blob) = &schema {
-            seen.insert(import_closure::SCHEMA_MODULE.to_vec());
-            modules.push(ModuleBuffer { name: import_closure::SCHEMA_MODULE.to_vec().into_boxed_slice(), image: blob.clone().into_boxed_slice() });
-        }
-        while let Some((name, required)) = pending.pop() {
-            if seen.contains(&name) { continue; }
-            let path = match available.get(&name) {
-                Some(path) => path,
-                // Not admitted: leave it unseen so a later static import of
-                // the same name still reports a missing module.
-                None if !required => continue,
-                None => return Err(BuildError::MissingModule { name: name.clone() }),
-            };
-            seen.insert(name.clone());
-            let blob = if let Some((_, image)) = component_paths.iter().zip(component_images).find(|(admitted, _)| *admitted == path) {
-                image.to_vec()
-            } else {
-                fs::read(&path).map_err(|error| {
-                    eprintln!("windows-runtime: read {}: {error}", path.display()); BuildError::Io(error)
-                })?
-            };
-            validate_size(blob.len() as u64)?;
-            let dependency = pe::parse(&blob).map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?;
-            let module_name = path.file_name().ok_or(BuildError::InvalidUtf8Path)?.as_bytes();
-            for import in dependency.imports().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })? {
-                match dependency_name(import.name, module_name) {
-                    Ok(host) => pending.push((host, required)),
-                    Err(error) if required => return Err(error),
-                    Err(_) => {}
-                }
-            }
-            for name in dependency.delay_dependencies().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })? {
-                if let Ok(host) = dependency_name(name, module_name) { pending.push((host, false)); }
-            }
-            catalog.add(module_name, &blob).map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?;
-            modules.push(ModuleBuffer { name: module_name.to_vec().into_boxed_slice(), image: blob.into_boxed_slice() });
-            if modules.len() > syscall::nt_exec::MAX_EXEC_MODULES { return Err(BuildError::CatalogTooLarge); }
+        let root_name = launch_catalog::windows_base_name(windows_path);
+        let modules = launch_catalog::stage(root_name, &image, &root, &available, component_paths, component_images)?;
+        let mut catalog = ModuleCatalog::new();
+        for module in &modules {
+            catalog.add(&module.name, &module.image).map_err(|error| BuildError::InvalidModule { path: PathBuf::from(OsStr::from_bytes(&module.name)), error })?;
         }
         let image = image.into_boxed_slice();
-        import_closure::validate(root_name, &image, &modules, api_set.as_ref())?;
         let unixlib_search = unixlib_dir.map(unixlib_search).transpose()?;
         let image_path = windows_path.to_vec().into_boxed_slice();
         let command_line = command_line.to_vec().into_boxed_slice();
@@ -575,51 +512,6 @@ fn user_ptr<T>(address: *const T) -> Result<UserPtr<T>, BuildError> {
 
 fn validate_size(size: u64) -> Result<(), BuildError> {
     if size == 0 || size > MAX_IMAGE_BYTES { Err(BuildError::TooLarge) } else { Ok(()) }
-}
-
-/// An import names its module file exactly; only a name without an extension
-/// takes `.dll`. Modules ship as `.drv`, `.ocx`, `.cpl`, `.acm` and more, so
-/// every regular file of the catalog is a candidate under its own name and an
-/// import that names none of them is a missing module.
-fn is_module_file(path: &Path) -> bool { path.is_file() }
-
-/// Build the PE search index before reading any module bytes. Wine's loader
-/// searches an ordered path list; this native launcher receives one primary
-/// directory plus already-selected component paths, so duplicate
-/// case-insensitive names are an ambiguity rather than a precedence decision.
-/// Sorting entries makes the reported pair stable despite filesystem order.
-#[cfg(test)]
-fn stage_module_paths_from_dirs(dll_dirs: &[&Path]) -> Result<HashMap<Vec<u8>, PathBuf>, BuildError> {
-    stage_module_paths_from_admitted_dirs(dll_dirs, &[])
-}
-
-fn stage_module_paths_from_admitted_dirs(dll_dirs: &[&Path], component_paths: &[PathBuf]) -> Result<HashMap<Vec<u8>, PathBuf>, BuildError> {
-    let mut paths = Vec::new();
-    for dll_dir in dll_dirs {
-        let entries = fs::read_dir(dll_dir).map_err(|error| {
-            eprintln!("windows-runtime: read_dir {}: {error}", dll_dir.display()); BuildError::Io(error)
-        })?;
-        for entry in entries {
-            let entry = entry.map_err(|error| {
-                eprintln!("windows-runtime: directory entry {}: {error}", dll_dir.display()); BuildError::Io(error)
-            })?;
-            let path = entry.path();
-            if is_module_file(&path) { paths.push(path); }
-        }
-    }
-    paths.extend(component_paths.iter().cloned());
-    paths.sort_by(|left, right| {
-        left.file_name().map(OsStr::as_bytes).cmp(&right.file_name().map(OsStr::as_bytes))
-    });
-    let mut available = HashMap::new();
-    for path in paths {
-        let name = path.file_name().ok_or(BuildError::InvalidUtf8Path)?.as_bytes();
-        let key = name.to_ascii_lowercase();
-        if let Some(first) = available.insert(key.clone(), path.clone()) {
-            return Err(BuildError::AmbiguousModule { name: key, first, second: path });
-        }
-    }
-    Ok(available)
 }
 
 /// Library directories searched for a Unix module's `DT_NEEDED` names after
@@ -761,7 +653,7 @@ mod tests {
             &base.join("prefix"), &base.join("runtime"), root, &base.join("unix"),
             &base.join("locale.nls"), &socket, &base.join("registry.db"),
         ).unwrap();
-        assert!(request.module_count() >= 8);
+        assert_eq!(request.module_count(), 2, "the API-set schema and runtime modules; the runtime loader binds the imports");
         drop(request);
         server.join().unwrap();
         fs::remove_dir_all(base).unwrap();
@@ -790,8 +682,10 @@ mod tests {
         assert_eq!(request.abi().image_len > 0, true);
         assert_eq!(request.abi().image_path_len, 14);
         assert_eq!(request.abi().command_line_len, 14);
-        assert!(request.module_count() >= 8);
-        assert!(request.module_count() < 64, "Notepad closure must fit the kernel catalog limit");
+        // The runtime loader binds every import in the process, honouring the
+        // image's manifest; the launcher pre-binds none of them. The schema
+        // module rides along as the process API-set namespace.
+        assert_eq!(request.module_count(), 2);
         assert_eq!(request.abi().module_count as usize, request.module_count());
         // The kernel takes the handover path only when the catalog carries the
         // runtime module, so its presence is the contract, not its absence.
@@ -902,18 +796,6 @@ mod tests {
             }
         }
         assert!(checked > 100, "Notepad import closure unexpectedly small: {checked}");
-    }
-
-    #[test]
-    fn installed_64_bit_wine_vulkan_modules_form_a_closed_pe_catalog() {
-        let Some(root) = wine_root() else { return };
-        for module in ["vulkan-1.dll", "winevulkan.dll"] {
-            let image = root.join(module);
-            if !image.is_file() { return; }
-            let request = RuntimeRequest::from_paths(&image, b"C:\\windows\\vulkan.exe", root).unwrap();
-            assert!(request.module_count() > 0, "{module} must retain its PE dependencies");
-            assert!(request.module_count() < 64, "{module} dependency closure must fit the NT catalog");
-        }
     }
 
     #[test]
