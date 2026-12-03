@@ -43,14 +43,40 @@ cp "$ISSUES_LEDGER" "$task_tmp/transferred"
 cmp "$ISSUES_LEDGER" "$task_tmp/transferred"
 "$tool" --transfer-claim KI-1098 B3670 B3670
 cmp "$ISSUES_LEDGER" "$task_tmp/transferred"
+# Release is compare-and-set too: stale and OPEN expectations preserve bytes.
+! "$tool" --release-claim KI-1098 B3669 2>/dev/null
+cmp "$ISSUES_LEDGER" "$task_tmp/transferred"
+! "$tool" --release-claim KI-1099 B3670 2>/dev/null
+cmp "$ISSUES_LEDGER" "$task_tmp/transferred"
+"$tool" --release-claim KI-1098 B3670
+"$tool" --check
+python3 - "$ISSUES_LEDGER" "$repo_root/tools" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+import issues
+_, rows = issues.load(sys.argv[1])
+_, row = issues.find(rows, 'KI-1098')
+assert row[1] == 'OPEN'
+assert '[CLAIMED ' not in row[4]
+assert row[4] == 'retained resource'
+assert row[5:] == ['unchanged evidence', 'ext4']
+PY
+cp "$ISSUES_LEDGER" "$task_tmp/released"
+! "$tool" --release-claim KI-1098 B3670 2>/dev/null
+cmp "$ISSUES_LEDGER" "$task_tmp/released"
+! "$tool" --transfer-claim KI-1098 B3670 B3671 2>/dev/null
+cmp "$ISSUES_LEDGER" "$task_tmp/released"
 # A second marker is an invalid handoff input, not permission to normalize it.
 python3 - "$ISSUES_LEDGER" <<'PY'
 import sys
 path = sys.argv[1]
-s = open(path).read().replace('retained resource', '[CLAIMED B3670 2026-11-30] retained resource')
+s = open(path).read().replace('| KI-1098 | OPEN ', '| KI-1098 | IN-PROGRESS B3670 ')
+s = s.replace('retained resource', '[CLAIMED B3670 2026-11-30] [CLAIMED B3670 2026-11-30] retained resource')
 open(path, 'w').write(s)
 PY
 cp "$ISSUES_LEDGER" "$task_tmp/malformed"
 ! "$tool" --transfer-claim KI-1098 B3670 B3671 2>/dev/null
+cmp "$ISSUES_LEDGER" "$task_tmp/malformed"
+! "$tool" --release-claim KI-1098 B3670 2>/dev/null
 cmp "$ISSUES_LEDGER" "$task_tmp/malformed"
 echo 'issue claim transfer: all controls pass'
