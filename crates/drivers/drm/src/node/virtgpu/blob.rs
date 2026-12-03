@@ -27,8 +27,10 @@ pub(super) fn open_handle(driver: &Arc<dyn DrmDriver>, card_id: u32, token: u64,
 }
 
 /// `DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB`. # C: O(cmd bytes) # Sleeps: y
-pub(super) fn create_blob(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, token: u64) -> i64 {
-    let Ok(mut request) = crate::uarg::read_arg::<crate::DrmVirtgpuResourceCreateBlob>(arg)
+pub(super) fn create_blob(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, token: u64,
+    user_size: usize) -> i64 {
+    // Callers built before `blob_hints` pass the 48-byte struct.
+    let Ok(mut request) = crate::uarg::read_arg_prefix::<crate::DrmVirtgpuResourceCreateBlob>(arg, user_size)
         else { return errno(Errno::Efault) };
     let Some(driver) = driver else { return errno(Errno::Enotty) };
     let Some(caps) = driver.virtgpu_blob_caps() else { return errno(Errno::Enotty) };
@@ -69,7 +71,7 @@ pub(super) fn create_blob(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id:
     open_handle(&driver, card_id, token, blob.resource_id);
     request.bo_handle = handle;
     request.res_handle = blob.resource_id;
-    if crate::uarg::write_arg(arg, request).is_err() {
+    if crate::uarg::write_arg_prefix(arg, request, user_size).is_err() {
         close_handle(&driver, card_id, token, handle);
         return errno(Errno::Efault);
     }

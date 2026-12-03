@@ -3,7 +3,7 @@
 //   blob  — RESOURCE_CREATE_BLOB, MAP, handle open/close in a 3D context, host-visible mmap
 
 mod ioctl;
-pub(super) use ioctl::{ioctl, release_file};
+pub(super) use ioctl::{canonical_request, ioctl, release_file};
 
 mod blob;
 pub(super) use blob::{gem_close, vram_mmap};

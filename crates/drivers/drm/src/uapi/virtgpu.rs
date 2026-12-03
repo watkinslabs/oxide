@@ -88,6 +88,13 @@ pub const VIRTIO_GPU_MAP_CACHE_CACHED: u32 = 0x01;
 pub const VIRTIO_GPU_MAP_CACHE_UNCACHED: u32 = 0x02;
 pub const VIRTIO_GPU_MAP_CACHE_WC: u32 = 0x03;
 
+/// `_IOC` size field of an ioctl request.
+pub const IOC_SIZE_SHIFT: u32 = 16;
+pub const IOC_SIZE_MASK: u64 = 0x3fff;
+
+/// Size the caller encoded in `req`. # C: O(1)
+pub const fn ioc_size(req: u64) -> usize { ((req >> IOC_SIZE_SHIFT) & IOC_SIZE_MASK) as usize }
+
 /// `struct drm_virtgpu_map`: `offset` is the mmap offset returned for `handle`.
 #[repr(C)]
 #[derive(Copy, Clone, Default, Debug, Eq, PartialEq)]

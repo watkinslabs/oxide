@@ -11,6 +11,18 @@ struct FileContext { card_id: u32, token: u64, context_id: u32, num_rings: u32, 
 static FILE_CONTEXTS: Spinlock<Vec<FileContext>, DriverLockClass> = Spinlock::new(Vec::new());
 const MAX_SUBMIT_BOS: usize = 256;
 
+/// DRM matches an ioctl by direction, type and number, not size: a caller
+/// built against an older (shorter) or newer struct is served with its own
+/// length — input zero-extended, output truncated. Map such a request to the
+/// canonical number and the caller's length. Only ioctls whose handler
+/// transfers the caller's length are listed. # C: O(1)
+pub(in crate::node) fn canonical_request(req: u64) -> Option<(u64, usize)> {
+    let sizeless = |r: u64| r & !(crate::IOC_SIZE_MASK << crate::IOC_SIZE_SHIFT);
+    [crate::DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB].into_iter()
+        .find(|canonical| sizeless(*canonical) == sizeless(req))
+        .map(|canonical| (canonical, crate::ioc_size(req)))
+}
+
 /// The file's created context id, or 0 before CONTEXT_INIT. # C: O(files)
 pub(in crate::node) fn context_of(card_id: u32, token: u64) -> u32 {
     FILE_CONTEXTS.lock().iter().find(|c| c.card_id == card_id && c.token == token)
@@ -19,14 +31,15 @@ pub(in crate::node) fn context_of(card_id: u32, token: u64) -> u32 {
 
 /// Dispatch virtio-gpu's driver-private UAPI.  The generic DRM node owns
 /// descriptor routing; driver identity decides whether the command exists.
-pub(in crate::node) fn ioctl(driver: Option<Arc<dyn DrmDriver>>, req: u64, arg: u64, card_id: u32, token: u64) -> i64 {
+pub(in crate::node) fn ioctl(driver: Option<Arc<dyn DrmDriver>>, req: u64, arg: u64, card_id: u32, token: u64,
+    user_size: usize) -> i64 {
     match req {
         crate::DRM_IOCTL_VIRTGPU_MAP => super::blob::map(arg, card_id, token),
         crate::DRM_IOCTL_VIRTGPU_GETPARAM => getparam(driver, arg),
         crate::DRM_IOCTL_VIRTGPU_GET_CAPS => get_caps(driver, arg),
         crate::DRM_IOCTL_VIRTGPU_CONTEXT_INIT => context_init(driver, arg, card_id, token),
         crate::DRM_IOCTL_VIRTGPU_RESOURCE_CREATE => resource_create(driver, arg, card_id, token),
-        crate::DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB => super::blob::create_blob(driver, arg, card_id, token),
+        crate::DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB => super::blob::create_blob(driver, arg, card_id, token, user_size),
         crate::DRM_IOCTL_VIRTGPU_RESOURCE_INFO => resource_info(arg, card_id, token),
         crate::DRM_IOCTL_VIRTGPU_EXECBUFFER => execbuffer(driver, arg, card_id, token),
         _ => -(Errno::Enotty.as_i32() as i64),

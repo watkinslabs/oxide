@@ -129,6 +129,7 @@ pub fn pin_mmap_backing(inode: &vfs::InodeRef, offset: u64) -> Option<crate::dum
 /// falls back to the generic CharDev path).
 /// # C: O(1)
 pub fn handle_drm_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
+    let (req, user_size) = virtgpu::canonical_request(req).unwrap_or((req, crate::ioc_size(req)));
     let inode = file.inode();
     let (kind, card_id) = drm_inode_parts(inode)?;
     use syscall::errno::Errno;
@@ -477,7 +478,7 @@ pub fn handle_drm_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
         | DRM_IOCTL_VIRTGPU_RESOURCE_CREATE | DRM_IOCTL_VIRTGPU_RESOURCE_INFO
         | DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB
         | DRM_IOCTL_VIRTGPU_EXECBUFFER | DRM_IOCTL_VIRTGPU_MAP => {
-            Some(virtgpu::ioctl(driver, req, arg, card_id, token))
+            Some(virtgpu::ioctl(driver, req, arg, card_id, token, user_size))
         }
         _ => Some(-(Errno::Enotty.as_i32() as i64)),
     }

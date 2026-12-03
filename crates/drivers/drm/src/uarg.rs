@@ -43,6 +43,28 @@ pub fn write_arg<T: Copy>(arg: u64, value: T) -> Result<(), Errno> {
     uaccess::copy_to_user(arg, &raw[..len])
 }
 
+/// Read a struct the caller declared as `user_len` bytes: a shorter caller
+/// struct is zero-extended, a longer one contributes only `size_of::<T>()`.
+/// # C: O(size_of::<T>())
+pub fn read_arg_prefix<T: Copy + Default>(arg: u64, user_len: usize) -> Result<T, Errno> {
+    let mut raw = [0u8; MAX_ARG_BYTES];
+    let len = core::mem::size_of::<T>();
+    if len > MAX_ARG_BYTES { return Err(Errno::Einval); }
+    uaccess::copy_from_user(&mut raw[..len.min(user_len)], arg)?;
+    // SAFETY: as `read_arg`; bytes past the caller's length are zero.
+    Ok(unsafe { core::ptr::read_unaligned(raw.as_ptr() as *const T) })
+}
+
+/// Write back only the caller's `user_len` bytes of `value`. # C: O(size_of::<T>())
+pub fn write_arg_prefix<T: Copy>(arg: u64, value: T, user_len: usize) -> Result<(), Errno> {
+    let mut raw = [0u8; MAX_ARG_BYTES];
+    let len = core::mem::size_of::<T>();
+    if len > MAX_ARG_BYTES { return Err(Errno::Einval); }
+    // SAFETY: as `write_arg`.
+    unsafe { core::ptr::copy_nonoverlapping((&value as *const T) as *const u8, raw.as_mut_ptr(), len); }
+    uaccess::copy_to_user(arg, &raw[..len.min(user_len)])
+}
+
 /// Copy a driver-identity string into a user buffer, truncated to the length
 /// the caller advertised. The caller's pointer and length are its own claim
 /// about its buffer; `uaccess` decides whether the range is really writable,

@@ -16,6 +16,8 @@ mod get_cap;
 mod identity;
 #[path = "tests/publication.rs"]
 mod publication;
+#[path = "tests/venus.rs"]
+mod venus;
 
 static LAST_SCANOUT_DRIVER_KEY: AtomicU32 = AtomicU32::new(0);
 
