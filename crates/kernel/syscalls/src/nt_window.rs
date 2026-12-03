@@ -75,7 +75,7 @@ mod nonclient;
 mod dc_lease;
 pub(crate) use dc_lease::dc_lease_context_for_current;
 pub(crate) use nonclient::nonclient_scroll_context_for_current;
-pub(crate) use control::{set_control_id_for_current, get_window_long_for_current, set_window_long_with_encoding_for_current, control_id_for_current};
+pub(crate) use control::{set_control_id_for_current, get_window_long_for_current, set_window_long_with_encoding_for_current};
 #[path = "nt_window/teardown.rs"]
 mod teardown;
 pub(crate) use teardown::cleanup_thread_at_exit;
