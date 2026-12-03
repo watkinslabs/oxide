@@ -149,6 +149,22 @@ impl WindowManager {
         [self.queues.iter().find(|(owner, _)| *owner == tid).and_then(|(_, queue)| queue.caret_blink_deadline()), self.next_timer_deadline(tid)].into_iter().flatten().min()
     }
 
+    /// A message wait's view of `tid`'s timed retrieval work at `now`: whether
+    /// timer work is already pending, and the next deadline worth parking
+    /// until. The caret blink is a system timer, so once elapsed it is
+    /// pending `QS_TIMER` work, consumed by the retrieval that follows; a wait
+    /// whose mask accepts no timers neither answers to it nor parks on it.
+    /// An elapsed deadline is never a park deadline: a wait parked on one
+    /// returns at once, which without a schedule point is a CPU-wide spin.
+    /// # C: O(N_queues + N_timers + N_windows)
+    pub fn message_wait_timers(&self, tid: u64, mask: u32, now_ns: u64) -> (bool, Option<u64>) {
+        let caret = self.queues.iter().find(|(owner, _)| *owner == tid).and_then(|(_, queue)| queue.caret_blink_deadline())
+            .filter(|_| mask & crate::win32_window::queue_status::QS_TIMER != 0);
+        let pending = caret.is_some_and(|deadline| deadline <= now_ns);
+        let park = [caret, self.next_timer_deadline(tid)].into_iter().flatten().filter(|deadline| *deadline > now_ns).min();
+        (pending, park)
+    }
+
     /// Return the canonical current caret client position for `tid`.
     /// # C: O(N_queues)
     pub fn current_caret_position(&self, tid: u64) -> Option<(i32, i32)> {

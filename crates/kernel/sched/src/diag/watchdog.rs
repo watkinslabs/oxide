@@ -5,7 +5,7 @@ use crate::{SchedClass, TaskState};
 use super::current_task;
 use super::ring::switches;
 #[cfg(feature = "debug-watchdog")]
-use super::emit::{dump_tasks, report_lockup};
+use super::emit::report_lockup;
 
 const STALL_NS: u64 = 10_000_000_000;
 
@@ -75,22 +75,27 @@ pub fn panic_on_lockup() -> bool { PANIC_ON_LOCKUP.load(Ordering::Acquire) }
 // the syscall it happened to enter through.
 #[cfg(feature = "debug-watchdog")]
 static WD_KERNEL_PC: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "debug-watchdog")]
+static WD_KERNEL_FP: AtomicU64 = AtomicU64::new(0);
 
 /// Remember the kernel instruction interrupted by the most recent outer IRQ.
 ///
 /// This is deliberately a relaxed diagnostic snapshot: it is written and
 /// consumed by the same CPU's interrupt path, and losing a race only makes a
 /// report name a slightly older interrupted instruction.
+/// `fp` is the interrupted frame pointer, whose chain names the callers.
 #[inline]
-pub fn note_interrupted_kernel_pc(pc: u64) {
+pub fn note_interrupted_kernel_pc(pc: u64, fp: u64) {
     #[cfg(feature = "debug-watchdog")]
-    WD_KERNEL_PC.store(pc, Ordering::Relaxed);
+    { WD_KERNEL_PC.store(pc, Ordering::Relaxed); WD_KERNEL_FP.store(fp, Ordering::Relaxed); }
     #[cfg(not(feature = "debug-watchdog"))]
-    let _ = pc;
+    let _ = (pc, fp);
 }
 
 #[cfg(feature = "debug-watchdog")]
 pub(crate) fn interrupted_kernel_pc() -> u64 { WD_KERNEL_PC.load(Ordering::Relaxed) }
+#[cfg(feature = "debug-watchdog")]
+pub(crate) fn interrupted_kernel_fp() -> u64 { WD_KERNEL_FP.load(Ordering::Relaxed) }
 
 #[cfg(feature = "debug-taskdump")]
 static WD_TASKDUMP_NS: AtomicU64 = AtomicU64::new(0);
@@ -160,12 +165,7 @@ pub fn watchdog_tick(now_ns: u64) {
         let since = now_ns.wrapping_sub(WD_NOPROG_NS.load(Ordering::Relaxed));
         if since >= NOPROG_NS && !WD_NOPROG_FIRED.swap(true, Ordering::Relaxed) {
             #[cfg(feature = "debug-watchdog")]
-            {
-                klog::write_raw(b"\n[WATCHDOG] no-progress: 0 context switches for ");
-                klog::write_dec_u64(since / 1_000_000_000);
-                klog::write_raw(b"s (parked wedge?) task dump:\n");
-                dump_tasks();
-            }
+            super::emit::report_noprogress(since / 1_000_000_000, cur);
         }
     }
 }
