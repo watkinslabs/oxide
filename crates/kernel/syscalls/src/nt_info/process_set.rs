@@ -11,7 +11,7 @@ use super::status::{INVALID_PARAMETER, NOT_IMPLEMENTED, NOT_SUPPORTED};
 pub const DEFAULT_STATUS: u64 = NOT_IMPLEMENTED;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Record { HardErrorMode, AffinityMask, PriorityClass, BasePriority, PriorityBoost, StackAllocation, PowerThrottling }
+pub enum Record { HardErrorMode, AffinityMask, PriorityClass, BasePriority, PriorityBoost, StackAllocation, PowerThrottling, MakeSystem }
 
 pub const BASE_PRIORITY: u32 = 5;
 pub const ACCESS_TOKEN: u32 = 9;
@@ -26,6 +26,10 @@ pub const POWER_THROTTLING_STATE: u32 = 77;
 pub const MANAGE_WRITES_TO_EXECUTABLE_MEMORY: u32 = 83;
 pub const WINE_MAKE_PROCESS_SYSTEM: u32 = 1000;
 pub const WINE_GRANT_ADMIN_TOKEN: u32 = 1002;
+
+/// `ProcessWineMakeProcessSystem` record: the shutdown-event handle the call
+/// writes back into the caller's buffer.
+pub const MAKE_SYSTEM_BYTES: u32 = 8;
 
 /// `PROCESS_STACK_ALLOCATION_INFORMATION` and its extended form, which
 /// prefixes a preferred node and three reserved words.
@@ -65,8 +69,8 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         ACCESS_TOKEN | WINE_GRANT_ADMIN_TOKEN => Some(Class::Unsupported(NOT_IMPLEMENTED)),
         // No per-syscall instrumentation return hook in the dispatcher.
         INSTRUMENTATION_CALLBACK => Some(Class::Unsupported(NOT_IMPLEMENTED)),
-        // No session-shutdown owner to signal when the last user process exits.
-        WINE_MAKE_PROCESS_SYSTEM => Some(Class::Unsupported(NOT_IMPLEMENTED)),
+        // Marks the named process system and answers the shutdown event (`31fl§6`).
+        WINE_MAKE_PROCESS_SYSTEM => decided(set(Exact(MAKE_SYSTEM_BYTES), Fault, Handle(SET)), Record::MakeSystem),
         _ => None,
     }
 }

@@ -204,6 +204,10 @@ pub fn lookup_object(path: &str, kind: NtObjectType) -> Option<Arc<NtObject>> {
 }
 
 /// Create or reopen one named event while retaining one canonical object. # C: O(N_namespace)
+/// A fresh object identity from the namespace's counter, for an unnamed
+/// kernel-owned object. # C: O(1)
+pub(super) fn next_object_id() -> u64 { OBJECT_NAMESPACE.lock().next_id.fetch_add(1, Ordering::Relaxed) }
+
 pub fn create_event(path: &str, manual_reset: bool, initial_state: bool) -> (Arc<NtObject>, NamedObjectState) {
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
