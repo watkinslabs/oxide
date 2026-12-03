@@ -66,15 +66,6 @@ impl ClientBinding {
         self.update_lease_dimensions(handle, width, height)
     }
 
-    /// Read and validate the complete client DC_ATTR record.  This is the
-    /// path used by render/measure consumers, so PE writes are observed rather
-    /// than replaced by a cached kernel-side text state.
-    pub fn read_dc_attr(&self, handle: u32) -> Result<[u8; abi::DC_ATTR_SIZE], ClientError> {
-        let bytes = self.read_text_attr(handle)?;
-        abi::decode_text(&bytes, handle).map_err(|_| ClientError::Codec)?;
-        Ok(bytes)
-    }
-
     /// Text consumers carry MM_TEXT origin separately from logical attributes.
     pub fn read_text_attr(&self, handle: u32) -> Result<[u8; abi::DC_ATTR_SIZE], ClientError> {
         self.validate_current()?;

@@ -53,7 +53,7 @@ pub use dc_state::{DcKind, SavedDc, GDI_ERROR, SP_ERROR, START_PAGE_RESULT, JOB_
 
 #[path = "win32_gdi/blt.rs"]
 mod blt;
-pub use blt::{BltCoords, BlendFunction, TriVertex, GradientMode, StretchMode, rop3, rop_uses_source,
+pub use blt::{BltCoords, translate_point, BlendFunction, TriVertex, GradientMode, StretchMode, rop3, rop_uses_source,
     SRCCOPY, SRCAND, SRCPAINT, SRCINVERT, PATCOPY, NOMIRRORBITMAP, BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE,
     AC_SRC_OVER, AC_SRC_ALPHA, GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_FILL_TRIANGLE,
     FLOODFILLBORDER, FLOODFILLSURFACE};

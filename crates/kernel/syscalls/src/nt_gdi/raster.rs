@@ -16,17 +16,27 @@ pub(crate) fn with_gdi<R>(action: impl FnOnce(&mut GdiManager) -> Result<R, GdiE
     brush::with_owner(action)
 }
 
-/// The device-context colours and stretch mode a raster operation consumes.
-/// A bound client owns them in shared memory, so they are read there and never
-/// mirrored in the owner. An unbound process falls back to the owner's own
-/// attributes. # C: O(processes)
-pub(crate) fn dc_state(dc: u64) -> Result<(Option<SharedDcColors>, u32), u64> {
+/// What one raster operation reads from a device context: its colours, its
+/// stretch mode, and the MM_TEXT translation that moves the logical
+/// coordinates it names onto the device.
+#[derive(Clone, Copy)]
+pub(crate) struct RasterDc { pub colors: SharedDcColors, pub mode: u32, pub origin: (i64, i64) }
+
+/// A bound client owns these in shared memory, so they are read there and
+/// never mirrored in the owner; a record whose window or viewport origin moved
+/// is admitted under that translation, as a fill on it is. An unbound process
+/// falls back to the owner's own attributes. # C: O(processes + DCs)
+pub(crate) fn raster_dc(dc: u64) -> Result<RasterDc, u64> {
     let (_, binding) = text::snapshot_binding(dc)?;
     let handle = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
-    let Some(binding) = binding else { return Ok((None, ipc::win32_gdi::BLACKONWHITE)); };
-    let bytes = binding.read_dc_attr(handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
-    let colors = brush::shared::colors(&bytes).map_err(|_| STATUS_INVALID_PARAMETER)?;
-    Ok((Some(colors), brush::shared::stretch_mode(&bytes)))
+    let Some(binding) = binding else {
+        return Ok(RasterDc { colors: owner_colors(handle)?, mode: ipc::win32_gdi::BLACKONWHITE, origin: (0, 0) });
+    };
+    let bytes = binding.read_text_attr(handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    let attrs = syscall::nt_gdi_client::decode_raster(&bytes, handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    Ok(RasterDc { colors: SharedDcColors { brush: attrs.brush, text: attrs.text.foreground,
+        background: attrs.text.background, background_mode: attrs.text.background_mode },
+        mode: attrs.stretch_mode, origin: attrs.origin })
 }
 
 /// Owner-held colours for a process whose client is not bound yet. # C: O(processes + DCs)
@@ -37,14 +47,6 @@ pub(crate) fn owner_colors(dc: u32) -> Result<SharedDcColors, u64> {
         Ok(SharedDcColors { brush, text: text.attributes.foreground, background: text.attributes.background,
             background_mode: text.attributes.background_mode })
     })
-}
-
-/// Resolve the colours a raster operation uses, preferring the client's own
-/// record. # C: O(processes + DCs)
-pub(crate) fn colors_for(dc: u64) -> Result<(SharedDcColors, u32), u64> {
-    let (shared, mode) = dc_state(dc)?;
-    let handle = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
-    match shared { Some(colors) => Ok((colors, mode)), None => Ok((owner_colors(handle)?, mode)) }
 }
 
 /// # C: O(processes + width*height)
