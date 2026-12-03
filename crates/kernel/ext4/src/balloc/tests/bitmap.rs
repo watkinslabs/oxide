@@ -64,10 +64,10 @@ fn first_clear_respects_max_bits_tail() {
 #[test]
 fn contiguous_run_requires_every_bit_and_stays_in_the_bitmap() {
     let bitmap = [0b0000_0011, 0b0001_0000];
-    assert_eq!(find_contiguous_run(&bitmap, 16, 3, 0, None), Some(13));
-    assert_eq!(find_contiguous_run(&bitmap, 8, 7, 0, None), None,
+    assert_eq!(find_contiguous_run(&bitmap, 16, 3, 0, None, 10, 200), Some(13));
+    assert_eq!(find_contiguous_run(&bitmap, 8, 7, 0, None, 10, 200), None,
                "a used bit breaks the requested run");
-    assert_eq!(find_contiguous_run(&bitmap, 16, 17, 0, None), None,
+    assert_eq!(find_contiguous_run(&bitmap, 16, 17, 0, None, 10, 200), None,
                "a request past the bitmap is not free");
 }
 
@@ -76,7 +76,7 @@ fn contiguous_run_prefers_the_smallest_sufficient_free_extent() {
     // Free runs are [2, 6) and [7, 10). For a three-block request Linux's
     // best-found policy chooses the exact-sized second run, not first-fit.
     let bitmap = [0b0100_0011, 0b0000_0000];
-    assert_eq!(find_contiguous_run(&bitmap, 10, 3, 0, None), Some(7));
+    assert_eq!(find_contiguous_run(&bitmap, 10, 3, 0, None, 10, 200), Some(7));
 }
 
 #[test]
@@ -91,7 +91,14 @@ fn contiguous_run_honors_linux_satisfied_scan_limit() {
     }
     // Eleventh extent: smaller than every extent considered by the limit.
     for bit in cursor..cursor + 3 { bitmap[bit >> 3] &= !(1 << (bit & 7)); }
-    assert_eq!(find_contiguous_run(&bitmap, (cursor + 3) as u32, 2, 0, None), Some(0));
+    assert_eq!(find_contiguous_run(&bitmap, (cursor + 3) as u32, 2, 0, None, 10, 200), Some(0));
+}
+
+#[test]
+fn contiguous_run_counts_short_extents_toward_the_maximum() {
+    let bitmap = [0b1111_0010];
+    assert_eq!(find_contiguous_run(&bitmap, 4, 2, 0, None, 10, 0), None);
+    assert_eq!(find_contiguous_run(&bitmap, 4, 2, 0, None, 10, 1), Some(2));
 }
 
 #[test]

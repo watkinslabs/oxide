@@ -93,7 +93,9 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     let names: Vec<&'static str> = crate::sysfs::mount_attrs(&st).iter().map(|a| a.name).collect();
     for expected in ["delayed_allocation_blocks", "session_write_kbytes", "lifetime_write_kbytes",
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
-                     "inode_goal", "extent_max_zeroout_kb", "reserved_clusters",
+                     "inode_goal", "mb_stream_req", "mb_group_prealloc", "mb_max_to_scan",
+                     "mb_min_to_scan",
+                     "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
                      "first_error_errcode", "last_error_time", "last_error_ino",
@@ -149,6 +151,51 @@ fn extent_zeroout_limit_reaches_the_live_owner() {
     assert_eq!(st.mount.max_zeroout_blocks(), 64 * 1024 / st.mount.sb.block_size);
     assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
     assert_eq!(read_u64(&(attr.show)().unwrap()), 64);
+}
+
+#[test]
+fn group_prealloc_limit_reaches_the_live_allocator() {
+    let (st, _) = registered_mount("vdsurf8");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "mb_group_prealloc").expect("published");
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 512);
+    assert_eq!((attr.store.as_ref().unwrap())(b"0x2\n"), Ok(4));
+    assert_eq!(st.mount.mb_group_prealloc(), 2);
+    assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    let invalid = alloc::format!("{}\n", st.mount.sb.clusters_per_group + 1);
+    assert_eq!((attr.store.as_ref().unwrap())(invalid.as_bytes()), Err(vfs::VfsError::Einval));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 2);
+}
+
+#[test]
+fn stream_request_limit_reaches_the_live_allocator() {
+    let (st, _) = registered_mount("vdsurf9");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "mb_stream_req").expect("published");
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 16);
+    assert_eq!((attr.store.as_ref().unwrap())(b"0x20\n"), Ok(5));
+    assert_eq!(st.mount.mb_stream_req(), 32);
+    assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 32);
+}
+
+#[test]
+fn scan_limits_reach_the_live_allocator() {
+    let (st, _) = registered_mount("vdsurf10");
+    let attrs = crate::sysfs::mount_attrs(&st);
+    let minimum = attrs.iter().find(|a| a.name == "mb_min_to_scan").expect("published");
+    let maximum = attrs.iter().find(|a| a.name == "mb_max_to_scan").expect("published");
+    assert_eq!(read_u64(&(minimum.show)().unwrap()), 10);
+    assert_eq!(read_u64(&(maximum.show)().unwrap()), 200);
+    assert_eq!((minimum.store.as_ref().unwrap())(b"0\n"), Ok(2));
+    assert_eq!((maximum.store.as_ref().unwrap())(b"1\n"), Ok(2));
+    let bitmap = [0b1111_0010];
+    assert_eq!(st.mount.find_contiguous_run_for_allocation(&bitmap, 4, 2, 0, None), Some(2));
+    assert_eq!((maximum.store.as_ref().unwrap())(b"0\n"), Ok(2));
+    assert_eq!(st.mount.find_contiguous_run_for_allocation(&bitmap, 4, 2, 0, None), None);
+    assert_eq!((maximum.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    assert_eq!(read_u64(&(minimum.show)().unwrap()), 0);
+    assert_eq!(read_u64(&(maximum.show)().unwrap()), 0);
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values
