@@ -133,7 +133,7 @@ fn finish(session: &ConDrvSession, submit: ConDrvSubmit) -> Reply {
 fn console_control(console: &Arc<ConDrvConsole>, code: u32, input: Vec<u8>, out_size: usize) -> Reply {
     match code {
         // Console control events have no delivery path to an NT process
-        // yet (KI-1408); the request is refused rather than dropped.
+        // yet (KI-1403); the request is refused rather than dropped.
         IOCTL_CONDRV_CTRL_EVENT => Reply::status(if input.len() != 8 { cd::STATUS_INVALID_PARAMETER } else { STATUS_NOT_IMPLEMENTED }),
         IOCTL_CONDRV_GET_PROCESS_LIST => {
             let (status, output) = cd::process_list_reply(&attached_processes(console), out_size);
@@ -188,11 +188,11 @@ pub(crate) fn control(cur: &sched::Task, object: &ConDrvObject, code: u32, input
         ConDrvObject::Server(server) => Reply::status(match code {
             IOCTL_CONDRV_CTRL_EVENT if input.len() != 8 => cd::STATUS_INVALID_PARAMETER,
             IOCTL_CONDRV_CTRL_EVENT if !server.session().hosts_console() => cd::STATUS_INVALID_HANDLE,
-            // Delivery of console control events: KI-1408.
+            // Delivery of console control events: KI-1403.
             IOCTL_CONDRV_CTRL_EVENT => STATUS_NOT_IMPLEMENTED,
             IOCTL_CONDRV_SETUP_INPUT if input.len() != 4 || out_size != 0 => cd::STATUS_INVALID_PARAMETER,
             // Clearing the terminal input is the windowed host's only use;
-            // taking over a terminal is the unix-console path (KI-1409).
+            // taking over a terminal is the unix-console path (KI-1404).
             IOCTL_CONDRV_SETUP_INPUT if input == [0; 4] => cd::STATUS_SUCCESS,
             IOCTL_CONDRV_SETUP_INPUT => STATUS_NOT_IMPLEMENTED,
             _ => cd::STATUS_INVALID_HANDLE,
