@@ -121,3 +121,47 @@ fn a_caller_image_draws_straight_onto_a_device_context() {
     assert_eq!(gdi.pixels(dc).unwrap(), &[0x00ff_0000, 0x0000_ff00]);
     assert_eq!(gdi.draw_dib(99, whole, whole, &head, &[], masks, &bits, 0, 1, SRCCOPY, colors(), COLORONCOLOR), Err(GdiError::NoSuchObject));
 }
+
+/// A read-back with a depth and no destination answers the image size of the
+/// caller's own header: the size a caller then allocates before asking again
+/// for rows. Leaving it unwritten handed back a zero-byte allocation that the
+/// row read-back then overran.
+#[test]
+fn a_depth_query_without_a_destination_answers_the_callers_image_size() {
+    let bottom_up = header(16, 16, 32);
+    assert_eq!(dib_readback(&bottom_up, 0, 16, false), Some(DibReadback::Size { size_image: 16 * 16 * 4 }));
+    // No rows, or a first row past the image, nulls the destination as well.
+    assert_eq!(dib_readback(&bottom_up, 0, 0, true), Some(DibReadback::Size { size_image: 1024 }));
+    assert_eq!(dib_readback(&bottom_up, 16, 4, true), Some(DibReadback::Size { size_image: 1024 }));
+    // Rows padded to four bytes: an 11-pixel 1-bit image is 4 bytes a row.
+    assert_eq!(dib_readback(&header(11, -11, 1), 0, 11, false), Some(DibReadback::Size { size_image: 44 }));
+    assert_eq!(dib_readback(&header(16, 16, 0), 0, 16, false), Some(DibReadback::Shape));
+    assert_eq!(dib_readback(&bottom_up, 0, 16, true), Some(DibReadback::Rows { size_image: 1024 }));
+}
+
+#[test]
+fn a_read_back_refuses_a_header_the_reference_refuses() {
+    assert_eq!(dib_readback(&header(0, 16, 32), 0, 16, false), None);
+    assert_eq!(dib_readback(&header(16, 0, 32), 0, 16, true), None);
+    assert_eq!(dib_readback(&header(16, 16, 12), 0, 16, false), None);
+    // A depth query asks for rows only when it passes a destination.
+    assert_eq!(dib_readback(&header(16, 16, 0), 0, 16, true), None);
+    let mut rle = header(16, 16, 8);
+    rle.compression = crate::win32_gdi::BI_RLE8;
+    assert_eq!(dib_readback(&rle, 0, 16, false), Some(DibReadback::Size { size_image: 256 }));
+    assert_eq!(dib_readback(&rle, 0, 16, true), None);
+    let mut planeless = header(16, 16, 32);
+    planeless.planes = 0;
+    assert_eq!(dib_readback(&planeless, 0, 16, true), None);
+    assert_eq!(dib_readback(&planeless, 0, 0, false), Some(DibReadback::Size { size_image: 1024 }));
+}
+
+/// The destination holds the rows the request named, so the bytes written back
+/// stop at that band even though the header describes a taller image.
+#[test]
+fn a_band_read_back_writes_only_the_bands_bytes() {
+    assert_eq!(dib_band_bytes(&header(16, 16, 32), 1), Some(64));
+    assert_eq!(dib_band_bytes(&header(16, -16, 32), 16), Some(1024));
+    assert_eq!(dib_band_bytes(&header(16, 16, 32), 40), Some(1024));
+    assert_eq!(dib_band_bytes(&header(11, 11, 1), 3), Some(12));
+}

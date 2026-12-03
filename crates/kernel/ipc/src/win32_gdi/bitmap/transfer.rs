@@ -1,7 +1,7 @@
 //! Device-independent image transfers: rows in, rows out, and rows drawn
 //! straight onto a device context; 31fk§4.
 use alloc::vec::Vec;
-use super::{DibHeader, GdiError, GdiManager, Rgb, BI_BITFIELDS, default_masks, dib_stride, pixels, resolve, encode};
+use super::{DibHeader, GdiError, GdiManager, Rgb, BI_BITFIELDS, BI_RLE4, BI_RLE8, default_masks, dib_stride, pixels, resolve, encode};
 use super::super::{BltCoords, SharedDcColors, StretchMode};
 
 /// One caller image: a header, its colour resolution and its stored bits.
@@ -51,6 +51,47 @@ pub fn transfer_band(top_down: bool, height: i32, start: u32, lines: u32) -> (i3
         let taken = (lines as i64).min(i64::from(height)) as i32;
         (height - lines.min(i32::MAX as u32) as i32 - start, 0, taken, lines)
     }
+}
+
+/// How one bitmap read-back request is answered. The caller's buffer holds
+/// only the band it named, so the bytes handed back never exceed that band;
+/// every admitted request with a depth also has its header's image size and
+/// colour count rewritten, which is how a caller learns what to allocate.
+/// | destination | depth | answer |
+/// |---|---|---|
+/// | none, or no rows, or first row past the image | 0 | `Shape`: the bitmap's own header |
+/// | same | nonzero, admitted | `Size`: image size written back, result 1 |
+/// | present with rows | admitted | `Rows`: at most `rows` rows copied, then image size |
+/// | any | not admitted | `None`: result 0, nothing written |
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DibReadback { Shape, Size { size_image: u32 }, Rows { size_image: u32 } }
+
+/// Classify one read-back request by the caller's header, first scan line, row
+/// count and whether it passed a destination. # C: O(1)
+pub fn dib_readback(header: &DibHeader, start: u32, lines: u32, has_bits: bool) -> Option<DibReadback> {
+    let rows_wanted = has_bits && lines != 0 && i64::from(start) < i64::from(header.height).abs();
+    if !rows_wanted && header.bit_count == 0 { return Some(DibReadback::Shape); }
+    if header.width <= 0 || header.height == 0 { return None; }
+    let depth = u32::from(header.bit_count);
+    let admitted = match header.compression {
+        // Compressed rows can be sized but never retrieved.
+        BI_RLE4 => depth == 4 && header.height > 0 && !rows_wanted,
+        BI_RLE8 => depth == 8 && header.height > 0 && !rows_wanted,
+        BI_BITFIELDS => (depth == 16 || depth == 32) && (lines == 0 || header.planes != 0),
+        super::BI_RGB => matches!(depth, 1 | 4 | 8 | 16 | 24 | 32) && (lines == 0 || header.planes != 0),
+        _ => false,
+    };
+    if !admitted { return None; }
+    let size_image = header.image_size()?;
+    Some(if rows_wanted { DibReadback::Rows { size_image } } else { DibReadback::Size { size_image } })
+}
+
+/// Bytes a band of `rows` rows occupies at the header's stride: the most a
+/// read-back may write into the caller's destination. # C: O(1)
+pub fn dib_band_bytes(header: &DibHeader, rows: u32) -> Option<usize> {
+    let stride = dib_stride(header.width, u32::from(header.bit_count))?;
+    let rows = i64::from(rows).min(i64::from(header.height).abs());
+    usize::try_from(i64::from(stride).checked_mul(rows)?).ok()
 }
 
 impl GdiManager {
