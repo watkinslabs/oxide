@@ -1232,6 +1232,7 @@ dependencies = [
  "crypt",
  "devfs",
  "fscrypt",
+ "fsverity",
  "fuse-transport",
  "hal",
  "hal-aarch64",
