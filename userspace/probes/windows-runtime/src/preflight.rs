@@ -71,7 +71,7 @@ pub(super) fn inspect(image_path: &Path, windows_path: &[u8], dll_dir: &Path, un
     if abi.image_path_len == 0 || abi.command_line_len == 0 || abi.environment_len == 0 { failures.push("launcher ABI contains an empty path, command line, or environment record".into()); }
     if abi.module_count as usize != request.module_count() { failures.push(format!("launcher ABI module count {} differs from owned catalog {}", abi.module_count, request.module_count())); }
     if !request.modules.iter().any(|module| module.name.eq_ignore_ascii_case(b"ntdll.dll")) { failures.push("the catalog carries no runtime module: the kernel cannot hand the process over to its loader".to_string()); }
-    else { checks.push("native ntdll ownership: excluded from launcher catalog".into()); }
+    else { checks.push("runtime module staged: the runtime loader binds every import".into()); }
     if request.records.iter().any(|record| record.name.as_u64() == 0 || record.image.as_u64() == 0 || record.image_len == 0) { failures.push("launcher ABI contains a null or empty module record".into()); }
     else { checks.push(format!("launcher ABI records: {} validated", request.records.len())); }
     match request.unixlib_search() {
@@ -80,7 +80,7 @@ pub(super) fn inspect(image_path: &Path, windows_path: &[u8], dll_dir: &Path, un
         _ => failures.push("launcher ABI carries no Unixlib search order".into()),
     }
     if !failures.is_empty() { return Err(PreflightError { failures: failures.into_boxed_slice() }); }
-    checks.push(format!("PE32+ Notepad dependency closure: {} modules", request.module_count()));
+    checks.push(format!("launch catalog: {} modules", request.module_count()));
     checks.push("registry endpoint: connected; database: readable and writable".into());
     checks.push("user32/GDI resources: user32.dll, gdi32.dll, win32u.so, locale.nls present".into());
     Ok(BootArtifactReport { image_bytes: abi.image_len, module_count: request.module_count(), checks: checks.into_boxed_slice() })
@@ -158,10 +158,10 @@ mod tests {
     fn root() -> Option<std::path::PathBuf> { ["/usr/lib64/wine/x86_64-windows", "/usr/lib/wine/x86_64-windows"].iter().map(Path::new).find(|path| path.join("notepad.exe").is_file()).map(Path::to_owned) }
     fn resources(base: &Path) { fs::create_dir_all(base.join("unix")).unwrap(); for name in ["user32.dll", "gdi32.dll"] { fs::write(base.join(name), [1]).unwrap(); } fs::write(base.join("unix/win32u.so"), [1]).unwrap(); fs::write(base.join("locale.nls"), [1]).unwrap(); }
     #[test]
-    fn staged_notepad_preflight_validates_real_closure_and_never_executes() {
+    fn staged_notepad_preflight_stages_the_runtime_module_and_never_executes() {
         let Some(wine) = root() else { return }; let base = std::env::temp_dir().join(format!("oxide-boot-preflight-{}", std::process::id())); fs::create_dir_all(&base).unwrap(); resources(&base);
         let socket = base.join("registry.sock"); let db = base.join("registry.db"); fs::write(&db, [1]).unwrap(); let listener = UnixListener::bind(&socket).unwrap(); let server = thread::spawn(move || { let _ = listener.accept(); });
-        let report = inspect(&wine.join("notepad.exe"), b"C:\\notepad.exe", &wine, &base.join("unix"), &base.join("locale.nls"), &socket, &db).unwrap(); assert!(report.module_count >= 8); assert!(report.checks.iter().any(|check| check.contains("native ntdll"))); server.join().unwrap(); let _ = fs::remove_dir_all(base);
+        let report = inspect(&wine.join("notepad.exe"), b"C:\\notepad.exe", &wine, &base.join("unix"), &base.join("locale.nls"), &socket, &db).unwrap(); assert_eq!(report.module_count, 1); assert!(report.checks.iter().any(|check| check.contains("runtime module staged"))); server.join().unwrap(); let _ = fs::remove_dir_all(base);
     }
     #[test]
     fn missing_registry_endpoint_fails_closed_before_handoff() {

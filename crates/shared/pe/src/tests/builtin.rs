@@ -57,3 +57,13 @@ fn a_file_without_exports_or_without_a_mark_is_looked_up_by_its_base_name() {
 fn a_non_ascii_name_names_no_runtime_module() {
     assert_eq!(lookup_name(&marked(PLACEHOLDER_MARK), "/windows/c/windows/system32/k\u{e9}rnel.dll".as_bytes()), None);
 }
+
+#[test]
+fn a_side_by_side_copy_is_looked_up_by_the_module_it_was_built_as() {
+    // Setup copies the v6 common-controls runtime module into its assembly
+    // directory under the import's name; its export name selects the v6
+    // runtime module, never the flat-name v5 one.
+    let b = with_export_name(marked(BUILTIN_MARK), b"comctl32_v6.dll");
+    let copy = br"C:\windows\winsxs\amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef\comctl32.dll";
+    assert_eq!(lookup_name(&b, copy).as_deref(), Some(&b"comctl32_v6.dll"[..]));
+}
