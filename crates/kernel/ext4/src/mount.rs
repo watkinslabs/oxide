@@ -352,6 +352,9 @@ pub struct Mount {
     pub(crate) allocator_controls: controls::AllocatorControls,
     pub(crate) sb_update: sb_update::SuperblockUpdate,
     pub(crate) log_controls: log_control::LogControls,
+    pub(crate) err_report_sec: ::core::sync::atomic::AtomicU32,
+    pub(crate) error_report_active: sched::live::Mutex<()>,
+    pub(crate) error_report_generation: ::core::sync::atomic::AtomicU64,
     /// Emergency metadata reserve in filesystem clusters. The allocator and
     /// sysfs control share this one live owner.
     pub(crate) reserved_clusters: ::core::sync::atomic::AtomicU64,

@@ -28,9 +28,9 @@ fn directory_hash_vectors() {
         (b"\x80\x81\x82\x83\x84", DX_HASH_TEA, &default, (0x21e3a154, 0x90112c3d)),
         (b"\x80\x81\x82\x83\x84", DX_HASH_TEA_UNSIGNED, &default, (0x9b648616, 0x011dd507)),
     ];
-    assert_eq!(dirhash(b"", DX_HASH_TEA, &default), (0x67452300, 0xefcdab89));
+    assert_eq!(dirhash(b"", DX_HASH_TEA, &default), Ok((0x67452300, 0xefcdab89)));
     for &(name, version, seed, expected) in cases {
-        assert_eq!(dirhash(name, version, seed), expected, "{name:?} version {version}");
+        assert_eq!(dirhash(name, version, seed), Ok(expected), "{name:?} version {version}");
     }
 }
 
@@ -57,6 +57,17 @@ fn folded_names_share_directory_hash_and_opaque_bytes_retain_their_hash() {
     assert_ne!(plain.hash(b"Alpha"), plain.hash(b"aLPHa"));
     assert_eq!(folded.hash(b"Alpha"), folded.hash(b"aLPHa"));
     assert_eq!(folded.hash(b"\xc3("), plain.hash(b"\xc3("));
+}
+
+#[test]
+fn an_invalid_version_is_rejected_without_a_hash_result() {
+    assert_eq!(dirhash(b"abc", DX_HASH_SIPHASH + 1, &[0; 4]),
+               Err(HashError::UnsupportedVersion));
+}
+
+#[test]
+fn siphash_without_an_encryption_key_is_rejected() {
+    assert_eq!(dirhash(b"name", DX_HASH_SIPHASH, &[0; 4]), Err(HashError::MissingKey));
 }
 
 #[test]

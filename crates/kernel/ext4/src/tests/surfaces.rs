@@ -4,6 +4,7 @@
 // this crate mount filesystems of their own concurrently, so every assertion
 // below is about ONE named mount rather than about a count of calls.
 
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -95,7 +96,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
                      "inode_goal", "mb_stream_req", "mb_group_prealloc", "mb_max_to_scan",
                      "mb_min_to_scan", "mb_order2_req", "mb_max_linear_groups", "mb_stats",
-                     "mb_best_avail_max_trim_order",
+                     "mb_best_avail_max_trim_order", "max_writeback_mb_bump",
                      "mb_prefetch", "mb_prefetch_limit", "last_trim_minblks",
                      "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
@@ -107,6 +108,95 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     for a in crate::sysfs::mount_attrs(&st) {
         assert_eq!(a.dir, name, "every report lives in the mount's own directory");
     }
+}
+
+/// The reference's unconditional per-mount array, including modes. Keep this
+/// independent of the constructors above: it is the audit oracle that makes
+/// an added, removed or accidentally writable file fail.
+const LINUX_MOUNT_ATTRS: &[(&str, u16)] = &[
+    ("delayed_allocation_blocks", crate::fsattr::RO),
+    ("session_write_kbytes", crate::fsattr::RO),
+    ("lifetime_write_kbytes", crate::fsattr::RO),
+    ("reserved_clusters", crate::fsattr::RW),
+    ("sra_exceeded_retry_limit", crate::fsattr::RO),
+    ("inode_readahead_blks", crate::fsattr::RW),
+    ("inode_goal", crate::fsattr::RW),
+    ("mb_stats", crate::fsattr::RW),
+    ("mb_max_to_scan", crate::fsattr::RW),
+    ("mb_min_to_scan", crate::fsattr::RW),
+    ("mb_order2_req", crate::fsattr::RW),
+    ("mb_stream_req", crate::fsattr::RW),
+    ("mb_group_prealloc", crate::fsattr::RW),
+    ("mb_max_linear_groups", crate::fsattr::RW),
+    ("max_writeback_mb_bump", crate::fsattr::RO),
+    ("extent_max_zeroout_kb", crate::fsattr::RW),
+    ("trigger_fs_error", crate::fsattr::WO),
+    ("err_ratelimit_interval_ms", crate::fsattr::RW),
+    ("err_ratelimit_burst", crate::fsattr::RW),
+    ("warning_ratelimit_interval_ms", crate::fsattr::RW),
+    ("warning_ratelimit_burst", crate::fsattr::RW),
+    ("msg_ratelimit_interval_ms", crate::fsattr::RW),
+    ("msg_ratelimit_burst", crate::fsattr::RW),
+    ("mb_best_avail_max_trim_order", crate::fsattr::RW),
+    ("errors_count", crate::fsattr::RO),
+    ("warning_count", crate::fsattr::RO),
+    ("msg_count", crate::fsattr::RO),
+    ("first_error_ino", crate::fsattr::RO),
+    ("last_error_ino", crate::fsattr::RO),
+    ("first_error_block", crate::fsattr::RO),
+    ("last_error_block", crate::fsattr::RO),
+    ("first_error_line", crate::fsattr::RO),
+    ("last_error_line", crate::fsattr::RO),
+    ("first_error_func", crate::fsattr::RO),
+    ("last_error_func", crate::fsattr::RO),
+    ("first_error_errcode", crate::fsattr::RO),
+    ("last_error_errcode", crate::fsattr::RO),
+    ("first_error_time", crate::fsattr::RO),
+    ("last_error_time", crate::fsattr::RO),
+    ("journal_task", crate::fsattr::RO),
+    ("mb_prefetch", crate::fsattr::RW),
+    ("mb_prefetch_limit", crate::fsattr::RW),
+    ("last_trim_minblks", crate::fsattr::RW),
+    ("sb_update_sec", crate::fsattr::RW),
+    ("sb_update_kb", crate::fsattr::RW),
+    ("err_report_sec", crate::fsattr::RW),
+];
+
+/// Oxide records error kind, inode, block and time, but its canonical error
+/// event deliberately carries no Rust source coordinate. Publishing zero or
+/// an empty string would pretend that an unavailable value had been recorded.
+const UNAVAILABLE_SOURCE_COORDINATES: &[&str] = &[
+    "first_error_line", "last_error_line", "first_error_func", "last_error_func",
+];
+
+#[test]
+fn mount_attribute_surface_exactly_accounts_for_linux() {
+    let (st, _) = registered_mount("vdsurf22");
+    let attrs = crate::sysfs::mount_attrs(&st);
+    let mut actual = BTreeMap::new();
+    for attr in &attrs {
+        assert!(actual.insert(attr.name, attr).is_none(), "duplicate attribute {}", attr.name);
+        assert!(LINUX_MOUNT_ATTRS.iter().any(|(name, _)| *name == attr.name),
+                "non-Linux mount attribute {}", attr.name);
+    }
+
+    for &(name, mode) in LINUX_MOUNT_ATTRS {
+        if UNAVAILABLE_SOURCE_COORDINATES.contains(&name) {
+            assert!(!actual.contains_key(name), "unrecorded source coordinate {name} is published");
+        } else {
+            let attr = actual.get(name)
+                .unwrap_or_else(|| panic!("Linux attribute {name} is absent"));
+            assert_eq!(attr.mode, mode, "wrong mode for {name}");
+            assert_eq!(attr.store.is_some(), mode != crate::fsattr::RO,
+                       "store callback and mode disagree for {name}");
+        }
+    }
+    assert_eq!(actual.len(), LINUX_MOUNT_ATTRS.len() - UNAVAILABLE_SOURCE_COORDINATES.len());
+
+    let bump = actual["max_writeback_mb_bump"];
+    assert_eq!((bump.show)().unwrap(), b"128\n");
+    assert!(!actual.contains_key("simulate_fail"),
+            "Linux publishes simulate_fail only with CONFIG_EXT4_DEBUG");
 }
 
 #[test]

@@ -406,6 +406,7 @@ impl RootfsState {
     fn shutdown(self: &Arc<Self>) {
         let mode = crate::commit_timer::unregister(&self.mount);
         if mode == crate::mount::WritebackState::Closed { return; }
+        self.mount.message_unmount();
         // The mount is no longer reachable, including when its last writeback fails.
         if let Some(dev) = crate::sysfs::mount_dir(self) {
             crate::surfaces::run_withdraw(&dev);

@@ -51,10 +51,19 @@ impl RateLimit {
     }
 }
 
-pub(crate) struct LogControls { error: RateLimit }
+pub(crate) struct LogControls {
+    error: RateLimit,
+    warning: RateLimit,
+    message: RateLimit,
+    warning_count: AtomicU32,
+    message_count: AtomicU32,
+}
 
 impl LogControls {
-    pub(crate) fn new() -> Self { Self { error: RateLimit::new() } }
+    pub(crate) fn new() -> Self {
+        Self { error: RateLimit::new(), warning: RateLimit::new(), message: RateLimit::new(),
+            warning_count: AtomicU32::new(0), message_count: AtomicU32::new(0) }
+    }
 }
 
 impl Mount {
@@ -78,14 +87,121 @@ impl Mount {
         self.log_controls.error.set_burst(value)
     }
 
+    /// Warning-log rate-limit interval in milliseconds. # C: O(1)
+    pub fn warning_ratelimit_interval_ms(&self) -> u32 {
+        self.log_controls.warning.interval_ms.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live warning-log interval. # C: O(1)
+    pub fn set_warning_ratelimit_interval_ms(&self, value: u32) -> vfs::KResult<()> {
+        self.log_controls.warning.set_interval_ms(value)
+    }
+
+    /// Warning messages admitted during one interval. # C: O(1)
+    pub fn warning_ratelimit_burst(&self) -> u32 {
+        self.log_controls.warning.burst.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live warning-log burst. # C: O(1)
+    pub fn set_warning_ratelimit_burst(&self, value: u32) -> vfs::KResult<()> {
+        self.log_controls.warning.set_burst(value)
+    }
+
+    /// General-message rate-limit interval in milliseconds. # C: O(1)
+    pub fn msg_ratelimit_interval_ms(&self) -> u32 {
+        self.log_controls.message.interval_ms.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live general-message interval. # C: O(1)
+    pub fn set_msg_ratelimit_interval_ms(&self, value: u32) -> vfs::KResult<()> {
+        self.log_controls.message.set_interval_ms(value)
+    }
+
+    /// General messages admitted during one interval. # C: O(1)
+    pub fn msg_ratelimit_burst(&self) -> u32 {
+        self.log_controls.message.burst.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live general-message burst. # C: O(1)
+    pub fn set_msg_ratelimit_burst(&self, value: u32) -> vfs::KResult<()> {
+        self.log_controls.message.set_burst(value)
+    }
+
+    /// Warning calls made since this mount was opened. # C: O(1)
+    pub fn warning_count(&self) -> u32 {
+        self.log_controls.warning_count.load(Ordering::Relaxed)
+    }
+
+    /// General-message calls made since this mount was opened. # C: O(1)
+    pub fn msg_count(&self) -> u32 {
+        self.log_controls.message_count.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn allow_error_log(&self) -> bool {
         self.log_controls.error.allow_at(timekeeper::monotonic_ns())
+    }
+
+    fn allow_warning_log_at(&self, now_ns: u64) -> bool {
+        self.log_controls.warning_count.fetch_add(1, Ordering::Relaxed);
+        self.log_controls.warning.allow_at(now_ns)
+    }
+
+    fn allow_message_log_at(&self, now_ns: u64) -> bool {
+        self.log_controls.message_count.fetch_add(1, Ordering::Relaxed);
+        self.log_controls.message.allow_at(now_ns)
+    }
+
+    pub(crate) fn warn_mmp_read_failure(&self) {
+        if self.allow_warning_log_at(timekeeper::monotonic_ns()) {
+            klog::write_raw(b"EXT4-fs warning: error while reading MMP block\n");
+        }
+    }
+
+    pub(crate) fn message_remount_readonly(&self) {
+        if self.allow_message_log_at(timekeeper::monotonic_ns()) {
+            klog::write_raw(b"EXT4-fs: remounting filesystem read-only\n");
+        }
+    }
+
+    pub(crate) fn message_unmount(&self) {
+        if self.allow_message_log_at(timekeeper::monotonic_ns()) {
+            klog::write_raw(b"EXT4-fs: unmounting filesystem\n");
+        }
+    }
+
+    pub(crate) fn message_error_report(&self, record: crate::errstat::ErrRecord) {
+        if self.allow_message_log_at(timekeeper::monotonic_ns()) {
+            klog::write_raw(b"EXT4-fs: error count since last fsck: ");
+            klog::write_dec_u64(u64::from(record.count));
+            klog::write_raw(b"\n");
+        }
+        write_error_event(b"EXT4-fs: initial error time=", record.first);
+        write_error_event(b"EXT4-fs: last error time=", record.last);
     }
 
     #[cfg(test)]
     pub(crate) fn allow_error_log_at_for_tests(&self, now_ns: u64) -> bool {
         self.log_controls.error.allow_at(now_ns)
     }
+
+    #[cfg(test)]
+    pub(crate) fn allow_warning_log_at_for_tests(&self, now_ns: u64) -> bool {
+        self.allow_warning_log_at(now_ns)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allow_message_log_at_for_tests(&self, now_ns: u64) -> bool {
+        self.allow_message_log_at(now_ns)
+    }
+}
+
+fn write_error_event(prefix: &'static [u8], event: crate::errstat::ErrEvent) {
+    if !event.is_set() { return; }
+    klog::write_raw(prefix); klog::write_dec_u64(event.time_secs);
+    klog::write_raw(b" inode="); klog::write_dec_u64(u64::from(event.ino));
+    klog::write_raw(b" block="); klog::write_dec_u64(event.block);
+    klog::write_raw(b" code="); klog::write_dec_u64(u64::from(event.errcode));
+    klog::write_raw(b"\n");
 }
 
 #[cfg(test)]

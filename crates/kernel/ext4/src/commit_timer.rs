@@ -41,6 +41,7 @@ struct Registered {
     /// next. `None` timestamp = no group done yet, so the next may start at
     /// once.
     itable: ItableProgress,
+    error_report: ErrorReportProgress,
 }
 
 /// How far lazy inode-table initialisation has got on one mount.
@@ -54,6 +55,15 @@ struct ItableProgress {
     /// Every group has been initialised; nothing left to walk.
     done: bool,
 }
+
+#[derive(Clone, Copy, Default)]
+struct ErrorReportProgress {
+    next_ns: Option<u64>,
+    arm_initial: bool,
+}
+
+const NS_PER_SEC: u64 = 1_000_000_000;
+const INITIAL_ERROR_REPORT_SEC: u64 = 5 * 60;
 
 /// Register `mount`'s journal for periodic commits. Idempotent per mount.
 /// # C: O(N_mounts)
@@ -77,10 +87,32 @@ pub fn flush_pass() {
 /// # C: O(N_mounts)
 pub fn register(mount: &Arc<Mount>) {
     block::pagecache::register_fs_flusher(flush_pass);
+    let has_errors = mount.error_record().count != 0;
     let mut g = MOUNTS.lock();
     if g.iter().any(|r| Weak::as_ptr(&r.mount) == Arc::as_ptr(mount)) { return; }
     g.push(Registered { mount: Arc::downgrade(mount), last_ns: None,
-                        itable: ItableProgress::default() });
+                        itable: ItableProgress::default(),
+                        error_report: ErrorReportProgress { next_ns: None, arm_initial: has_errors } });
+}
+
+pub(crate) fn ensure_error_report(mount: &Mount) {
+    let now_ns = timekeeper::monotonic_ns();
+    let mut g = MOUNTS.lock();
+    let seconds = mount.err_report_sec();
+    if seconds == 0 { return; }
+    let Some(r) = g.iter_mut().find(|r| r.mount.as_ptr() == mount as *const Mount) else { return };
+    if r.error_report.next_ns.is_none() {
+        r.error_report.arm_initial = false;
+        r.error_report.next_ns = Some(now_ns.saturating_add(u64::from(seconds).saturating_mul(NS_PER_SEC)));
+    }
+}
+
+pub(crate) fn reschedule_error_report_at(mount: &Mount, seconds: u32, now_ns: u64) {
+    let mut g = MOUNTS.lock();
+    let Some(r) = g.iter_mut().find(|r| r.mount.as_ptr() == mount as *const Mount) else { return };
+    r.error_report.arm_initial = false;
+    r.error_report.next_ns = (seconds != 0).then(||
+        now_ns.saturating_add(u64::from(seconds).saturating_mul(NS_PER_SEC)));
 }
 
 /// Remove this mount from future walks and drain any already-selected work
@@ -101,6 +133,12 @@ fn while_active(mount: &Mount, job: impl FnOnce()) {
     if *active == crate::mount::WritebackState::Writable && !mount.vfs_superblock().is_some_and(|sb| sb.sb_rdonly() || sb.is_frozen()) { job(); }
 }
 
+fn while_open(mount: &Mount, job: impl FnOnce()) {
+    // SAFETY: the periodic worker is process context and holds no filesystem lock.
+    let active = unsafe { mount.background_active.lock() };
+    if *active != crate::mount::WritebackState::Closed { job(); }
+}
+
 /// Checkpoint retained transactions, then commit every registered journal whose
 /// `commit=` interval has elapsed. The two operations intentionally belong to
 /// adjacent passes: a newly published commit remains replayable until the next
@@ -111,13 +149,29 @@ fn while_active(mount: &Mount, job: impl FnOnce()) {
 /// periodic in the kernel is paced by.
 /// # C: O(N_mounts) + O(dirty) per due mount
 pub fn tick(now_ns: u64) {
-    let (mounts, due): (Vec<Arc<Mount>>, Vec<Arc<Mount>>) = {
+    let (mounts, due, error_reports): (Vec<Arc<Mount>>, Vec<Arc<Mount>>, Vec<(Arc<Mount>, u64)>) = {
         let mut g = MOUNTS.lock();
         g.retain(|r| r.mount.strong_count() > 0);
         let mut mounts = Vec::new();
         let mut due = Vec::new();
+        let mut error_reports = Vec::new();
         for r in g.iter_mut() {
             let Some(m) = r.mount.upgrade() else { continue };
+            if r.error_report.arm_initial {
+                r.error_report.arm_initial = false;
+                let seconds = m.err_report_sec();
+                if seconds != 0 {
+                    r.error_report.next_ns = Some(now_ns.saturating_add(
+                        INITIAL_ERROR_REPORT_SEC.saturating_mul(NS_PER_SEC)));
+                }
+            }
+            if r.error_report.next_ns.is_some_and(|next| now_ns >= next) {
+                let seconds = m.err_report_sec();
+                r.error_report.next_ns = (seconds != 0).then(||
+                    now_ns.saturating_add(u64::from(seconds).saturating_mul(NS_PER_SEC)));
+                error_reports.push((Arc::clone(&m),
+                    m.error_report_generation.load(core::sync::atomic::Ordering::Acquire)));
+            }
             mounts.push(Arc::clone(&m));
             match r.last_ns {
                 // First sighting: start this mount's interval now rather than
@@ -139,8 +193,15 @@ pub fn tick(now_ns: u64) {
                 Some(_) => {}
             }
         }
-        (mounts, due)
+        (mounts, due, error_reports)
     };
+    for (m, generation) in error_reports {
+        // SAFETY: the timer walk runs in process context with no filesystem lock.
+        let _report = unsafe { m.error_report_active.lock() };
+        if m.error_report_generation.load(core::sync::atomic::Ordering::Acquire) == generation {
+            while_open(&m, || m.report_error_history());
+        }
+    }
     // A journal commit and its checkpoint are separate owners. Complete work
     // retained by the previous pass before publishing any new commit, but do
     // not immediately checkpoint a transaction this pass just committed.
