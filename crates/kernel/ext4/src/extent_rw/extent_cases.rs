@@ -187,6 +187,15 @@ fn split_convert_enospc_leaves_preallocation_crossing_eof_unwritten() {
     f.expect(&[(0,80,1,false),(2,82,1,false),(4,84,1,false),(10,100,3,true)]);
 }
 
+#[test]
+fn zeroout_limit_zero_splits_instead_of_initializing_the_whole_extent() {
+    let f = Image::new(&[(10, 100, 3, true)], 23);
+    let raw = f.mount.read_inode(f.ino).unwrap();
+    f.mount.set_extent_max_zeroout_kb(0);
+    assert_eq!(f.mount.convert_unwritten_at_cached(f.ino, 10, &raw), Ok(true));
+    f.expect(&[(10, 100, 1, false), (11, 101, 2, true)]);
+}
+
 mod tree;
 
 fn expect_zeroout(f: &Image, initially_unwritten: bool, i: usize) {

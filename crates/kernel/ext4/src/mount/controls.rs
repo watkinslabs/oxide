@@ -4,9 +4,15 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::Mount;
 
-#[derive(Default)]
 pub(crate) struct AllocatorControls {
     inode_goal: AtomicU32,
+    extent_max_zeroout_kb: AtomicU32,
+}
+
+impl Default for AllocatorControls {
+    fn default() -> Self {
+        Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32) }
+    }
 }
 
 impl Mount {
@@ -18,6 +24,16 @@ impl Mount {
     /// Replace the preferred inode number used by inode allocation. # C: O(1)
     pub fn set_inode_goal(&self, value: u32) {
         self.allocator_controls.inode_goal.store(value, Ordering::Relaxed);
+    }
+
+    /// Maximum extent size zeroed instead of split, in kibibytes. # C: O(1)
+    pub fn extent_max_zeroout_kb(&self) -> u32 {
+        self.allocator_controls.extent_max_zeroout_kb.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live extent zeroout ceiling. # C: O(1)
+    pub fn set_extent_max_zeroout_kb(&self, value: u32) {
+        self.allocator_controls.extent_max_zeroout_kb.store(value, Ordering::Relaxed);
     }
 
     /// Replace the live inode-table readahead window. # C: O(1)
