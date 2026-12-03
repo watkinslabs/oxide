@@ -8,6 +8,7 @@ mod exec;
 pub mod group_acct;
 pub mod shared_signal;
 mod nt_thread_start;
+mod nt_console;
 use crate::pid::PidIdentity;
 use crate::timer_model::slots::TimerTable;
 use crate::Task;
@@ -72,6 +73,8 @@ pub struct ThreadGroup {
     /// Job this NT process belongs to; written only by the job forest owner.
     pub(crate) nt_job: Spinlock<Option<Arc<crate::nt_object::NtJob>>, TaskListClass>,
     pub nt_window_station: Spinlock<Option<Arc<crate::nt_object::NtObject>>, TaskListClass>,
+    /// Console this NT process is attached to (`nt_console`).
+    nt_console: Spinlock<Option<Arc<crate::nt_object::condrv::ConDrvConsole>>, TaskListClass>,
     pub nt_default_desktop: Spinlock<crate::nt_object::ProcessDesktop, TaskListClass>,
     /// Recursive process-wide lock protecting the native PEB loader state.
     pub nt_peb_lock: crate::nt_object::NtMutant,
@@ -303,6 +306,7 @@ impl ThreadGroup {
             nt_handles: crate::nt_object::NtHandleTable::new(),
             nt_job: Spinlock::new(None),
             nt_window_station: Spinlock::new(None),
+            nt_console: Spinlock::new(None),
             nt_default_desktop: Spinlock::new(crate::nt_object::ProcessDesktop::new()),
             nt_peb_lock: crate::nt_object::NtMutant::new(None),
             nt_dll_directory: Spinlock::new(Vec::new()),

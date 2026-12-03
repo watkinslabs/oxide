@@ -82,6 +82,9 @@ mod nt_dos_drive;
 mod nt_mount_mgr;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_device_io;
+mod nt_condrv_policy;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_condrv;
 mod nt_file_name;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_name_vfs;

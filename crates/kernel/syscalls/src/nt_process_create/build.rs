@@ -13,7 +13,8 @@ pub(crate) struct OwnedRequest {
     pub image: String, pub image_path: String,
     pub command: String, pub environment: Vec<(String, String)>,
     pub current_directory: String, pub current_directory_handle: u64,
-    pub console_handle: u64, pub standard_handles: [u64; 3],
+    /// The child's starting handles and the values its parameters carry.
+    pub handles: super::handles::ChildHandles,
 }
 
 /// Build the unpublished child of `cur` for `request`, member of `cur`'s
@@ -22,7 +23,8 @@ pub(crate) struct OwnedRequest {
 pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     -> Result<(Arc<sched::Task>, crate::pe_exec::PeLaunchContinuation), u64> {
     let OwnedRequest { image, image_path, command, environment, current_directory,
-        current_directory_handle, console_handle, standard_handles } = request;
+        current_directory_handle, handles } = request;
+    let super::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
     let catalog = cur.thread_group.nt_module_catalog();
     let bootstrap = cur.thread_group.nt_bootstrap();
     let unixlib_search = cur.thread_group.nt_unixlib_search();
@@ -51,7 +53,7 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     // name no file a reader could open.
     let host_path = vp.as_ref().map(|_| image.as_str());
     assemble_child(cur, tid, continuation, ChildIdentity { image_path: &image_path, host_path, command: &command },
-        catalog, bootstrap, unixlib_search)
+        catalog, bootstrap, unixlib_search, handles)
 }
 
 /// Names the assembled child publishes as its identity.
@@ -65,7 +67,7 @@ struct ChildIdentity<'a> { image_path: &'a str, host_path: Option<&'a str>, comm
 #[inline(never)]
 fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeLaunchContinuation, identity: ChildIdentity<'_>,
     catalog: Option<Arc<pe::catalog::ModuleCatalog>>, bootstrap: Option<Arc<[u8]>>,
-    unixlib_search: Option<Arc<elf::UnixlibSearch>>)
+    unixlib_search: Option<Arc<elf::UnixlibSearch>>, handles: sched::nt_object::NtHandleTable)
     -> Result<(Arc<sched::Task>, crate::pe_exec::PeLaunchContinuation), u64> {
     let prepared = continuation.prepared();
     // Each process owns its registry connection, as each process owns its
@@ -93,6 +95,9 @@ fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeL
     child.set_session(cur.session());
     child.inherit_audit_identity(cur);
     child.set_nt_personality(true);
+    // Planned handles take their values before anything else is inserted,
+    // so the values the parameters carry stay theirs.
+    child.thread_group.nt_handles().adopt(handles);
     sched::initialize_new_thread(&child);
     child.set_nt_peb(prepared.process.environment.peb.as_u64());
     child.set_nt_teb(prepared.process.environment.teb.as_u64());

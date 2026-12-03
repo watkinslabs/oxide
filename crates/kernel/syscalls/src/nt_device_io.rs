@@ -1,6 +1,6 @@
 //! Kernel-owned NT devices: a file open of a device's object name and its
-//! control requests. The mount point manager is the one device; its answers
-//! come from `nt_mount_mgr` over the caller's drive roots.
+//! control requests. The mount point manager answers from `nt_mount_mgr`
+//! over the caller's drive roots; console-device handles go to `nt_condrv`.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -20,10 +20,15 @@ const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
 /// followed, when it is a device object. Names that map onto a drive
 /// (`/windows/...`) are file paths and skip the object walk. # C: O(depth × N_namespace)
 pub(crate) fn device_named(attrs: u64, path: &str, table: &sched::nt_object::NtHandleTable) -> Option<Arc<sched::nt_object::NtObject>> {
-    let below_drives = path.strip_prefix(crate::nt_dos_drive::DRIVE_ROOT).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    if below_drives { return None; }
+    if !names_object(path) { return None; }
     let resolved = crate::nt_directory::resolve_object_path(attrs, table)?;
     sched::nt_object::lookup_object(&resolved, sched::nt_object::NtObjectType::Device)
+}
+
+/// Whether open path `path` may name an object-namespace object: names
+/// that map onto a drive (`/windows/...`) are file paths. # C: O(1)
+pub(crate) fn names_object(path: &str) -> bool {
+    !path.strip_prefix(crate::nt_dos_drive::DRIVE_ROOT).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Open `device` for a file-open request: it exists, so a create-only
@@ -55,13 +60,23 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     for (index, slot) in tail.iter_mut().enumerate() { *slot = crate::nt_dispatch::stack_argument(6 + index)?; }
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
     let Some(request) = crate::nt_file_sig::device_control(args, tail) else { return Some(STATUS_INVALID_PARAMETER); };
-    if sched::nt_object::object_name(&object).as_deref() != Some(sched::nt_object::MOUNT_MANAGER_DEVICE) {
+    let console = object.condrv().cloned();
+    if console.is_none() && sched::nt_object::object_name(&object).as_deref() != Some(sched::nt_object::MOUNT_MANAGER_DEVICE) {
         return Some(STATUS_INVALID_DEVICE_REQUEST);
     }
     let (input_length, output_length) = (request.input_length as usize, request.output_length as usize);
     if input_length > MAX_CONTROL_BYTES || output_length > MAX_CONTROL_BYTES { return Some(STATUS_INVALID_PARAMETER); }
     let mut input = vec![0u8; input_length];
     if input_length != 0 && uaccess::copy_from_user(&mut input, request.input).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+    if let Some(console) = console {
+        let reply = crate::nt_condrv::control(&cur, &console, request.code, input, output_length);
+        let output = &reply.output[..reply.output.len().min(output_length)];
+        if !output.is_empty() && uaccess::copy_to_user(request.output, output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        let status = u64::from(reply.status);
+        crate::nt_file::write_io_status(request.io_status, status, reply.information);
+        crate::nt_file::signal_io_event(&cur, request.event);
+        return Some(status);
+    }
     let reply = crate::nt_mount_mgr::ioctl(request.code, &input, output_length,
         &crate::nt_file_name_vfs::drive_roots(), |root, name, cap| read_root_file(&cur, root, name, cap));
     if !reply.output.is_empty() && uaccess::copy_to_user(request.output, &reply.output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
