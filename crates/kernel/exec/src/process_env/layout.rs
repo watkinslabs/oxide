@@ -74,8 +74,9 @@ pub(super) const STR_OFF: usize = 0xd000;
 pub(super) const CURRENT_DIR: &str = "C:\\windows\\";
 pub(super) const PATH_SEPARATOR: char = '\\';
 pub(super) const CURRENT_DIR_STORAGE: usize = 0x400;
-pub(super) const API_SET_OFF: usize = 0x18000;
 pub(super) const PEB_PROCESS_HEAP_OFF: usize = 0x30;
+/// PEB.ApiSetMap.
+pub(super) const PEB_API_SET_MAP_OFF: usize = 0x68;
 /// PEB.ImageBaseAddress.
 pub(super) const PEB_IMAGE_BASE_OFF: usize = 0x10;
 pub(super) const PEB_NUMBER_OF_PROCESSORS_OFF: usize = 0xb8;
@@ -84,7 +85,7 @@ pub(super) const INITIAL_PROCESSOR_COUNT: u32 = 1;
 // Descriptors follow the complete PEB, within its dedicated page.
 pub(super) const TLS_BITMAP_DESC_OFF: usize = 0x800;
 pub(super) const TLS_EXP_BITMAP_DESC_OFF: usize = 0x820;
-pub(super) const BLOCK_BYTES: usize = 0x19000;
+pub(super) const BLOCK_BYTES: usize = 0x18000;
 pub(super) const ACTIVATION_LIST_OFF: usize = 8;
 pub(super) const POINTER_BYTES: usize = 8;
 pub(super) const WCHAR_BYTES: usize = 2;
@@ -93,7 +94,7 @@ const _: () = assert!(NT_DEBUG_INFO_OFFSET as usize + 8 + 1020 <= THREAD_SYSCALL
 const _: () = assert!(TEB_STATIC_UNICODE_BUFFER_OFF + TEB_STATIC_UNICODE_BUFFER_BYTES <= TEB_DEALLOCATION_STACK_OFF);
 const _: () = assert!(PARAM_EMPTY_STRING_OFF + PARAM_EMPTY_STRING_BYTES as usize <= PARAM_SIZE as usize);
 const _: () = assert!(MOD_OFF + MAX_MODULES * MOD_STRIDE <= STR_OFF);
-const _: () = assert!(ENV_OFF + ENV_BYTES <= API_SET_OFF);
+const _: () = assert!(ENV_OFF + ENV_BYTES <= BLOCK_BYTES);
 const _: () = assert!(PEB_DEBUG_OPTIONS_OFF + PEB_DEBUG_OPTIONS_BYTES <= TEB_OFF);
 const _: () = assert!(TEB_OFF + THREAD_TEB_BYTES <= PARAM_OFF);
 // The shared page carries its own layout in `user_shared_data`, which builds

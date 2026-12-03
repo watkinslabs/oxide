@@ -105,6 +105,13 @@ fn executable_entry(as_: &AddressSpace, entry: UserVirtAddr) -> bool {
 
 pub trait ImportResolver {
     fn resolve(&self, dll: &[u8], import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error>;
+    /// Resolve on behalf of `importer`, the module whose import or forwarder
+    /// names `dll`; only a resolver that consults the API-set namespace
+    /// selects by importer. # C: as `resolve`
+    fn resolve_for(&self, importer: &[u8], dll: &[u8], import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> {
+        let _ = importer;
+        self.resolve(dll, import)
+    }
 }
 pub struct PeExportModule<'a> {
     pub name: &'a [u8],
@@ -122,6 +129,15 @@ pub struct PeExportRef<'m, 'b> {
 pub struct PeGraphResolver<'m, 'b, R> {
     pub modules: &'m [PeExportRef<'m, 'b>],
     pub fallback: &'m R,
+    /// The process API-set namespace contract names resolve through.
+    pub api_set: Option<pe::apiset::Namespace<'m>>,
+}
+/// A resolver bound to the module whose imports it is binding.
+struct ImporterResolver<'r, R> { resolver: &'r R, importer: &'r [u8] }
+impl<R: ImportResolver> ImportResolver for ImporterResolver<'_, R> {
+    fn resolve(&self, dll: &[u8], import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> {
+        self.resolver.resolve_for(self.importer, dll, import)
+    }
 }
 impl ImportResolver for PeExportResolver<'_> {
     fn resolve(&self, dll: &[u8], import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> {
@@ -132,17 +148,21 @@ impl ImportResolver for PeExportResolver<'_> {
 }
 impl<R: ImportResolver> ImportResolver for PeGraphResolver<'_, '_, R> {
     fn resolve(&self, dll: &[u8], import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> {
-        self.resolve_graph(dll, import, 0)
+        self.resolve_graph(None, dll, import, 0)
+    }
+    fn resolve_for(&self, importer: &[u8], dll: &[u8], import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> {
+        self.resolve_graph(Some(pe::loader_name::base_name(importer)), dll, import, 0)
     }
 }
 impl<'m, 'b, R: ImportResolver> PeGraphResolver<'m, 'b, R> {
-    fn resolve_graph(&self, dll: &[u8], import: &pe::ImportThunk<'_>, depth: u8) -> Result<u64, pe::Error> {
+    fn resolve_graph(&self, importer: Option<&[u8]>, dll: &[u8], import: &pe::ImportThunk<'_>, depth: u8) -> Result<u64, pe::Error> {
         if depth >= 16 { return Err(pe::Error::Unsupported); }
+        // Contract names, in an import or a forwarder, load the host the
+        // namespace selects for the importing module.
+        let dll = pe::apiset::module_name(self.api_set.as_ref(), dll, importer).ok_or(pe::Error::Unsupported)?;
+        let dll: &[u8] = &dll;
         if ascii_eq_ignore_case(dll, b"ntdll.dll") {
             if let Ok(address) = self.fallback.resolve(dll, import) { return Ok(address); }
-        }
-        if let Some(target) = pe::apiset::target(dll) {
-            return self.resolve_graph(target, import, depth + 1);
         }
         if let Some(module) = self.modules.iter().find(|module| ascii_eq_ignore_case(module.name, dll)) {
             let target = module.image.export_target(import)?.ok_or(pe::Error::Unsupported)?;
@@ -164,11 +184,11 @@ impl<'m, 'b, R: ImportResolver> PeGraphResolver<'m, 'b, R> {
                         for byte in &symbol[1..] { if !byte.is_ascii_digit() { return Err(pe::Error::Einval); } ordinal = ordinal.checked_mul(10).and_then(|n| n.checked_add((byte - b'0') as u32)).ok_or(pe::Error::Einval)?; }
                         pe::ImportThunk::Ordinal(u16::try_from(ordinal).map_err(|_| pe::Error::Einval)?)
                     } else { pe::ImportThunk::Name { hint: 0, name: symbol } };
-                    self.resolve_graph(&forwarded_dll[..dll_len], &forwarded, depth + 1)
+                    self.resolve_graph(importer, &forwarded_dll[..dll_len], &forwarded, depth + 1)
                 }
             };
         }
-        self.fallback.resolve(dll, import)
+        match importer { Some(importer) => self.fallback.resolve_for(importer, dll, import), None => self.fallback.resolve(dll, import) }
     }
 }
 impl ImportResolver for NtRuntime {
@@ -353,10 +373,12 @@ fn load_pe_process_with_catalog_with_stack_bounds<R: ImportResolver>(blob: &[u8]
     let owned = pe::discover_owned_modules_detailed(input.image_path.as_bytes(), blob, &source,
         |name| ascii_eq_ignore_case(name, b"ntdll.dll") && source.load(name).is_none())
         .map_err(report_discover_failure)?;
-    let loaded = load_owned_pe_module_graph(&owned, as_, fallback, runtime.relay_call)?;
+    let api_set = catalog.api_set();
+    let loaded = load_owned_pe_module_graph(&owned, as_, fallback, runtime.relay_call, api_set)?;
     let mut environment_input = input.clone();
     environment_input.image_base = loaded[0].image.base;
     environment_input.image_size = loaded[0].image.size;
+    environment_input.api_set = api_set;
     let mut modules = alloc::vec::Vec::new();
     for (index, module) in loaded.iter().enumerate() {
         let full_name = if index == 0 { input.image_path } else {
@@ -394,7 +416,7 @@ fn load_pe_process_with_catalog_with_stack_bounds<R: ImportResolver>(blob: &[u8]
             return Err(error);
         }
     };
-    let initializers = match pe_init::collect_initializers(&loaded, &owned) {
+    let initializers = match pe_init::collect_initializers(&loaded, &owned, api_set.as_ref()) {
         Ok(initializers) => initializers,
         Err(error) => { let _ = as_.munmap(environment.base, environment.bytes); unmap_loaded_modules(as_, &loaded); return Err(error); }
     };
@@ -657,7 +679,7 @@ pub fn load_pe_module_set_with_resolver<'a, R: ImportResolver>(modules: &[pe::Mo
     }
     Ok(loaded)
 }
-pub fn load_pe_module_graph<'a, R: ImportResolver>(modules: &[pe::Module<'a>], as_: &AddressSpace, fallback: &R, relay_call: u64) -> Result<alloc::vec::Vec<PeLoadedModule<'a>>, pe::Error> {
+pub fn load_pe_module_graph<'a, R: ImportResolver>(modules: &[pe::Module<'a>], as_: &AddressSpace, fallback: &R, relay_call: u64, api_set: Option<pe::apiset::Namespace<'_>>) -> Result<alloc::vec::Vec<PeLoadedModule<'a>>, pe::Error> {
     let mut bases: alloc::vec::Vec<PeModuleBase<'a>> = alloc::vec::Vec::new();
     for module in modules {
         let size = module.image.size_of_image as usize;
@@ -683,10 +705,11 @@ pub fn load_pe_module_graph<'a, R: ImportResolver>(modules: &[pe::Module<'a>], a
     }
     let mut exports = alloc::vec::Vec::new();
     for (module, base) in modules.iter().zip(&bases) { exports.push(PeExportRef { name: module.name, image: &module.image, base: base.base }); }
-    let resolver = PeGraphResolver { modules: &exports, fallback };
+    let resolver = PeGraphResolver { modules: &exports, fallback, api_set };
     let mut loaded = alloc::vec::Vec::new();
     for (module, base) in modules.iter().zip(&bases) {
-        match load_pe_image_with_resolver_at_mode(module.image.raw, as_, &resolver, UserVirtAddr::new(base.base), relay_call, false, true, &[]) {
+        let bound = ImporterResolver { resolver: &resolver, importer: module.name };
+        match load_pe_image_with_resolver_at_mode(module.image.raw, as_, &bound, UserVirtAddr::new(base.base), relay_call, false, true, &[]) {
             Ok(image) => loaded.push(PeLoadedModule { name: module.name, image }),
             Err(error) => {
                 for entry in &bases { if let Some(address) = UserVirtAddr::new(entry.base) { let _ = as_.munmap(address, entry.size as usize); } }
@@ -696,12 +719,12 @@ pub fn load_pe_module_graph<'a, R: ImportResolver>(modules: &[pe::Module<'a>], a
     }
     Ok(loaded)
 }
-pub fn load_owned_pe_module_graph<'a, R: ImportResolver>(modules: &'a [pe::OwnedModule], as_: &AddressSpace, fallback: &R, relay_call: u64) -> Result<alloc::vec::Vec<PeLoadedModule<'a>>, pe::Error> {
+pub fn load_owned_pe_module_graph<'a, R: ImportResolver>(modules: &'a [pe::OwnedModule], as_: &AddressSpace, fallback: &R, relay_call: u64, api_set: Option<pe::apiset::Namespace<'_>>) -> Result<alloc::vec::Vec<PeLoadedModule<'a>>, pe::Error> {
     let mut views = alloc::vec::Vec::new();
     for module in modules {
         views.push(pe::Module { name: &module.name, image: pe::parse(&module.blob)? });
     }
-    load_pe_module_graph(&views, as_, fallback, relay_call)
+    load_pe_module_graph(&views, as_, fallback, relay_call, api_set)
 }
 fn validate_bound_imports(parsed: &pe::Image<'_>, image: &[u8], as_: &AddressSpace) -> Result<(), pe::Error> {
     for import in parsed.imports()? {

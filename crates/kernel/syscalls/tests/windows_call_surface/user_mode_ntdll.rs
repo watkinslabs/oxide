@@ -35,14 +35,14 @@ pub fn unbound_against_the_runtime_image(root: &Path) -> Option<(usize, Vec<Stri
     let exports: Vec<PeExportRef<'_, '_>> = modules.iter().enumerate()
         .map(|(index, (name, image))| PeExportRef { name: name.as_bytes(), image,
             base: FIRST_MODULE_BASE + index as u64 * MODULE_BASE_STRIDE }).collect();
-    let resolver = PeGraphResolver { modules: &exports, fallback: &NoFallback };
+    let resolver = PeGraphResolver { modules: &exports, fallback: &NoFallback, api_set: catalog::api_set() };
     let mut unbound = Vec::new();
     for (name, image) in &modules {
         for import in image.imports().unwrap_or_default() {
             for thunk in image.import_thunks(&import).unwrap_or_default() {
-                if resolver.resolve(import.name, &thunk).is_ok() { continue; }
+                if resolver.resolve_for(name.as_bytes(), import.name, &thunk).is_ok() { continue; }
                 let pe::ImportThunk::Name { name: symbol, .. } = thunk else { continue };
-                unbound.push(format!("{name} imports {}!{}", catalog::normalize(import.name), report::text(symbol)));
+                unbound.push(format!("{name} imports {}!{}", catalog::normalize(import.name, name), report::text(symbol)));
             }
         }
     }
@@ -56,7 +56,7 @@ pub fn resolve_in_the_runtime_image(root: &Path, names: &[&[u8]]) -> Option<Vec<
     let blob = catalog::read(root, catalog::RUNTIME_MODULE)?;
     let image = pe::parse(&blob).ok()?;
     let exports = [PeExportRef { name: catalog::RUNTIME_MODULE.as_bytes(), image: &image, base: FIRST_MODULE_BASE }];
-    let resolver = PeGraphResolver { modules: &exports, fallback: &NoFallback };
+    let resolver = PeGraphResolver { modules: &exports, fallback: &NoFallback, api_set: catalog::api_set() };
     Some(names.iter().filter(|name| resolver.resolve(catalog::RUNTIME_MODULE.as_bytes(),
         &pe::ImportThunk::Name { hint: 0, name }).is_err())
         .map(|name| report::text(name)).collect())

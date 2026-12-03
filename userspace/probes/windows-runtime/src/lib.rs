@@ -30,7 +30,7 @@ mod preflight;
 mod launch_catalog;
 use launch_catalog::stage_module_paths_from_admitted_dirs;
 #[cfg(test)]
-use launch_catalog::{dependency_name, stage_module_paths_from_dirs};
+use launch_catalog::stage_module_paths_from_dirs;
 mod dxvk;
 mod steam;
 pub mod environment;
@@ -653,7 +653,7 @@ mod tests {
             &base.join("prefix"), &base.join("runtime"), root, &base.join("unix"),
             &base.join("locale.nls"), &socket, &base.join("registry.db"),
         ).unwrap();
-        assert_eq!(request.module_count(), 1, "the runtime module alone; its loader binds the imports");
+        assert_eq!(request.module_count(), 2, "the API-set schema and runtime modules; the runtime loader binds the imports");
         drop(request);
         server.join().unwrap();
         fs::remove_dir_all(base).unwrap();
@@ -683,8 +683,9 @@ mod tests {
         assert_eq!(request.abi().image_path_len, 14);
         assert_eq!(request.abi().command_line_len, 14);
         // The runtime loader binds every import in the process, honouring the
-        // image's manifest; the launcher pre-binds none of them.
-        assert_eq!(request.module_count(), 1);
+        // image's manifest; the launcher pre-binds none of them. The schema
+        // module rides along as the process API-set namespace.
+        assert_eq!(request.module_count(), 2);
         assert_eq!(request.abi().module_count as usize, request.module_count());
         // The kernel takes the handover path only when the catalog carries the
         // runtime module, so its presence is the contract, not its absence.
@@ -902,12 +903,6 @@ mod tests {
         assert!(available.contains_key(b"dxgi.dll".as_slice()));
         assert!(!available.contains_key(b"d3d9.dll".as_slice()));
         fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn api_set_dependencies_use_their_kernel_host_identity() {
-        assert_eq!(dependency_name(b"api-ms-win-core-file-l1-2-0.dll"), b"kernelbase.dll");
-        assert_eq!(dependency_name(b"kernel32.dll"), b"kernel32.dll");
     }
 
     #[test]

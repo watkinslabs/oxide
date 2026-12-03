@@ -14,7 +14,8 @@ pub struct NtProcessEnvironment {
     pub loader_data: UserVirtAddr,
     pub environment: UserVirtAddr,
     pub tls: UserVirtAddr,
-    pub api_set_map: UserVirtAddr,
+    /// Address of the read-only API-set map, zero when the process has none.
+    pub api_set_map: u64,
     pub bytes: usize,
 }
 
@@ -27,6 +28,9 @@ pub struct EnvironmentInput<'a> {
     pub environment: &'a [(&'a str, &'a str)],
     pub process_id: u32,
     pub thread_id: u32,
+    /// The process API-set namespace published as `PEB.ApiSetMap`; `None`
+    /// leaves the field zero.
+    pub api_set: Option<pe::apiset::Namespace<'a>>,
 }
 
 /// Read one published PEB field back out of the mapped block. # C: O(1)
@@ -280,8 +284,11 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     let command_capacity = command_line.len().checked_mul(2).ok_or(Error::Einval)?;
     let _ = encode_x64_process_parameter_string(input.command_line, 2, command_capacity)?;
     let _ = encode_x64_process_parameter_string(&current_directory, 2, CURRENT_DIR_STORAGE)?;
-    let reservation = as_.mmap(None, BLOCK_BYTES, VmaProt::READ | VmaProt::WRITE,
-        VmaFlags::PRIVATE, VmaBacking::Anonymous, false).map_err(|_| Error::Einval)?;
+    let api_set_map = super::api_set::map(as_, input.api_set.as_ref())?;
+    let Ok(reservation) = as_.mmap(None, BLOCK_BYTES, VmaProt::READ | VmaProt::WRITE,
+        VmaFlags::PRIVATE, VmaBacking::Anonymous, false) else {
+        super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); return Err(Error::Einval);
+    };
     let base = reservation.as_u64();
     let mut block = vec![0u8; BLOCK_BYTES];
     put_u64(&mut block, PEB_OFF + PEB_IMAGE_BASE_OFF, input.image_base);
@@ -291,7 +298,7 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     // creates the process heap and publishes the handle in this slot.
     if heap == ProcessHeapOwner::Kernel { put_u64(&mut block, PEB_OFF + PEB_PROCESS_HEAP_OFF, PROCESS_HEAP_HANDLE); }
     put_u32(&mut block, PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF, INITIAL_PROCESSOR_COUNT);
-    put_u64(&mut block, PEB_OFF + 0x68, base + API_SET_OFF as u64);
+    put_u64(&mut block, PEB_OFF + PEB_API_SET_MAP_OFF, api_set_map);
     // Debug-channel options from the process's own WINEDEBUG, two pages above
     // the PEB where the runtime looks them up for every channel it resolves.
     let debug = input.environment.iter().find(|(name, _)| *name == "WINEDEBUG").map(|(_, value)| *value);
@@ -405,18 +412,16 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_u64(&mut block, PARAM_OFF + PARAM_ENVIRONMENT_SIZE_OFF, (env.len() * 2) as u64);
     // The published current-frame pointer addresses the final page of the
     // thread arena, disjoint from inline TEB, module TLS and debug storage.
-    put_api_set_map(&mut block, API_SET_OFF)?;
-    as_.munmap(reservation, BLOCK_BYTES).map_err(|_| Error::Einval)?;
+    let fail = || { let _ = as_.munmap(reservation, BLOCK_BYTES); super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); Error::Einval };
+    if as_.munmap(reservation, BLOCK_BYTES).is_err() { return Err(fail()); }
     let data = as_.stash_bytes(block.into_boxed_slice());
     if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), BLOCK_BYTES,
         VmaProt::READ | VmaProt::WRITE, VmaProt::READ | VmaProt::WRITE,
         VmaFlags::PRIVATE, VmaBacking::KernelBytes { data, off: 0 }).is_err() {
-        let _ = as_.munmap(reservation, BLOCK_BYTES); return Err(Error::Einval);
+        return Err(fail());
     }
-    if map_user_shared_data(as_).is_err() {
-        let _ = as_.munmap(reservation, BLOCK_BYTES); return Err(Error::Einval);
-    }
-    Ok(NtProcessEnvironment { base: reservation, peb: addr(base, PEB_OFF)?, teb: addr(base, TEB_OFF)?, process_parameters: addr(base, PARAM_OFF)?, loader_data: addr(base, LDR_OFF)?, environment: addr(base, ENV_OFF)?, tls: addr(base, TLS_OFF)?, api_set_map: addr(base, API_SET_OFF)?, bytes: BLOCK_BYTES })
+    if map_user_shared_data(as_).is_err() { return Err(fail()); }
+    Ok(NtProcessEnvironment { base: reservation, peb: addr(base, PEB_OFF)?, teb: addr(base, TEB_OFF)?, process_parameters: addr(base, PARAM_OFF)?, loader_data: addr(base, LDR_OFF)?, environment: addr(base, ENV_OFF)?, tls: addr(base, TLS_OFF)?, api_set_map, bytes: BLOCK_BYTES })
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -433,53 +438,9 @@ fn map_user_shared_data(as_: &AddressSpace) -> Result<(), Error> {
 #[cfg(not(target_os = "oxide-kernel"))]
 fn map_user_shared_data(_as_: &AddressSpace) -> Result<(), Error> { Ok(()) }
 
-fn put_api_set_map(block: &mut [u8], off: usize) -> Result<(), Error> {
-    const HEADER: usize = 28;
-    const HASH: usize = 8;
-    const ENTRY: usize = 24;
-    const VALUE: usize = 20;
-    let count = pe::apiset::entries().len();
-    let hash_off = off + HEADER;
-    let entry_off = hash_off + count * HASH;
-    let value_off = entry_off + count * ENTRY;
-    let mut text_off = value_off + count * VALUE;
-    let mut names = Vec::new();
-    for (index, &(name, target)) in pe::apiset::entries().iter().enumerate() {
-        let name = utf16_bytes(name)?;
-        let target = utf16_bytes(target)?;
-        let name_at = text_off + names.len() * 2;
-        names.extend_from_slice(&name[..name.len() - 1]);
-        let target_at = text_off + names.len() * 2;
-        names.extend_from_slice(&target[..target.len() - 1]);
-        put_u32(block, entry_off + index * ENTRY + 4, (name_at - off) as u32);
-        put_u32(block, entry_off + index * ENTRY + 8, ((name.len() - 1) * 2) as u32);
-        put_u32(block, entry_off + index * ENTRY + 12, ((name.len() - 1) * 2) as u32);
-        put_u32(block, entry_off + index * ENTRY + 16, (value_off + index * VALUE - off) as u32);
-        put_u32(block, entry_off + index * ENTRY + 20, 1);
-        put_u32(block, value_off + index * VALUE + 12, (target_at - off) as u32);
-        put_u32(block, value_off + index * VALUE + 16, ((target.len() - 1) * 2) as u32);
-    }
-    text_off = text_off.checked_add(names.len() * 2).ok_or(Error::Einval)?;
-    if text_off > block.len() { return Err(Error::Einval); }
-    copy_u16(block, value_off + count * VALUE, &names);
-    put_u32(block, off, 6);
-    put_u32(block, off + 4, (text_off - off) as u32);
-    put_u32(block, off + 12, count as u32);
-    put_u32(block, off + 16, (entry_off - off) as u32);
-    put_u32(block, off + 20, (hash_off - off) as u32);
-    put_u32(block, off + 24, 31);
-    for index in 0..count { put_u32(block, hash_off + index * HASH + 4, index as u32); }
-    Ok(())
-}
-
-
 fn utf16(s: &str) -> Result<Vec<u16>, Error> {
     if s.contains('\0') { return Err(Error::Einval); }
     let mut v: Vec<u16> = s.encode_utf16().collect(); v.push(0); Ok(v)
-}
-fn utf16_bytes(s: &[u8]) -> Result<Vec<u16>, Error> {
-    let text = core::str::from_utf8(s).map_err(|_| Error::Einval)?;
-    utf16(text)
 }
 fn addr(base: u64, off: usize) -> Result<UserVirtAddr, Error> { UserVirtAddr::new(base.checked_add(off as u64).ok_or(Error::Einval)?).ok_or(Error::Einval) }
 fn put_u32(b: &mut [u8], o: usize, v: u32) { b[o..o + 4].copy_from_slice(&v.to_le_bytes()); }

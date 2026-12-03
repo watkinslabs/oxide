@@ -140,3 +140,75 @@ fn windows_base_name_is_the_last_component() {
     assert_eq!(windows_base_name(b"C:/apps/SumatraPDF.exe"), b"SumatraPDF.exe");
     assert_eq!(windows_base_name(b"app.exe"), b"app.exe");
 }
+
+// Contract names resolve through the catalog's schema namespace (`31p`§4).
+
+fn contracts() -> Vec<u8> {
+    pe::fixture::namespace(&[
+        ("api-ms-win-crt-locale-l1-1-0", &[("", "ucrtbase.dll")]),
+        ("api-ms-win-core-split-l1-1-0", &[("", "kernelbase.dll"), ("kernel32.dll", "kernel32.dll")]),
+        ("api-ms-win-core-gone-l1-1-0", &[]),
+    ])
+}
+
+#[test]
+fn dependency_names_follow_the_namespace_for_their_importer() {
+    let bytes = contracts();
+    let map = pe::apiset::Namespace::new(&bytes).unwrap();
+    let name = |import: &[u8], importer: &[u8]| dependency_name(Some(&map), import, importer);
+    assert_eq!(name(b"API-MS-WIN-CRT-LOCALE-L1-1-0.dll", b"mines.exe").unwrap(), b"ucrtbase.dll");
+    assert_eq!(name(b"api-ms-win-core-split-l1-1-0.dll", b"mines.exe").unwrap(), b"kernelbase.dll");
+    assert_eq!(name(b"api-ms-win-core-split-l1-1-0.dll", b"/x/KERNEL32.dll").unwrap(), b"kernel32.dll");
+    assert_eq!(name(b"USER32.dll", b"mines.exe").unwrap(), b"user32.dll");
+    assert!(matches!(name(b"api-ms-win-core-gone-l1-1-0.dll", b"mines.exe"),
+        Err(BuildError::MissingModule { name }) if name == b"api-ms-win-core-gone-l1-1-0.dll"));
+    assert_eq!(dependency_name(None, b"api-ms-win-crt-locale-l1-1-0.dll", b"mines.exe").unwrap(), b"api-ms-win-crt-locale-l1-1-0.dll");
+}
+
+fn staged_catalog() -> Option<PathBuf> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let found = ["target/artifacts/wine/x86_64-release/x86_64-windows", "target/artifacts/wine/x86_64/x86_64-windows"]
+        .iter().map(|dir| root.join(dir)).find(|dir| dir.join("apisetschema.dll").is_file() && dir.join("ucrtbase.dll").is_file());
+    if found.is_none() { eprintln!("SKIPPED windows-runtime launch_catalog: staged catalog absent under target/artifacts/wine (KI-1315)"); }
+    found
+}
+
+/// A directory holding the named files: staged catalog modules by symlink,
+/// synthetic ones by content.
+fn stage(label: &str, staged: &[(&Path, &str)], synthetic: &[(&str, Vec<u8>)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oxide-apiset-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (catalog, name) in staged { std::os::unix::fs::symlink(catalog.join(name), dir.join(name)).unwrap(); }
+    for (name, bytes) in synthetic { std::fs::write(dir.join(name), bytes).unwrap(); }
+    dir
+}
+
+fn names(request: &RuntimeRequest) -> Vec<Vec<u8>> { request.modules.iter().map(|module| module.name.to_vec()).collect() }
+
+#[test]
+fn a_kernel_bound_ucrt_image_admits_its_contract_host_through_the_schema() {
+    let Some(catalog) = staged_catalog() else { return };
+    let root = pe::fixture::imports_image(b"api-ms-win-crt-locale-l1-1-0.dll");
+    let host = ("ucrtbase.dll", pe::fixture::image());
+    let with = stage("kernel-with", &[(&catalog, "apisetschema.dll")], &[host.clone(), ("mines.exe", root.clone())]);
+    let request = RuntimeRequest::from_paths(&with.join("mines.exe"), b"C:\\mines.exe", &with).unwrap();
+    assert_eq!(names(&request), [SCHEMA_MODULE.to_vec(), b"ucrtbase.dll".to_vec()]);
+    // Without the schema module the process has no namespace and the
+    // contract is an ordinary missing module: the reported failure before.
+    let without = stage("kernel-without", &[], &[host, ("mines.exe", root)]);
+    assert!(matches!(RuntimeRequest::from_paths(&without.join("mines.exe"), b"C:\\mines.exe", &without),
+        Err(BuildError::MissingModule { name }) if name == b"api-ms-win-crt-locale-l1-1-0.dll"));
+    let _ = std::fs::remove_dir_all(with);
+    let _ = std::fs::remove_dir_all(without);
+}
+
+#[test]
+fn a_runtime_bound_launch_hands_the_schema_over_with_the_runtime_module() {
+    let Some(catalog) = staged_catalog() else { return };
+    let root = pe::fixture::imports_image(b"api-ms-win-crt-locale-l1-1-0.dll");
+    let dir = stage("runtime", &[(&catalog, "apisetschema.dll"), (&catalog, "ntdll.dll")], &[("mines.exe", root)]);
+    let request = RuntimeRequest::from_paths(&dir.join("mines.exe"), b"C:\\mines.exe", &dir).unwrap();
+    assert_eq!(names(&request), [SCHEMA_MODULE.to_vec(), RUNTIME_MODULE.to_vec()]);
+    let _ = std::fs::remove_dir_all(dir);
+}

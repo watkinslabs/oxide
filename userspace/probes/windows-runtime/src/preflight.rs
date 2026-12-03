@@ -161,7 +161,7 @@ mod tests {
     fn staged_notepad_preflight_stages_the_runtime_module_and_never_executes() {
         let Some(wine) = root() else { return }; let base = std::env::temp_dir().join(format!("oxide-boot-preflight-{}", std::process::id())); fs::create_dir_all(&base).unwrap(); resources(&base);
         let socket = base.join("registry.sock"); let db = base.join("registry.db"); fs::write(&db, [1]).unwrap(); let listener = UnixListener::bind(&socket).unwrap(); let server = thread::spawn(move || { let _ = listener.accept(); });
-        let report = inspect(&wine.join("notepad.exe"), b"C:\\notepad.exe", &wine, &base.join("unix"), &base.join("locale.nls"), &socket, &db).unwrap(); assert_eq!(report.module_count, 1); assert!(report.checks.iter().any(|check| check.contains("runtime module staged"))); server.join().unwrap(); let _ = fs::remove_dir_all(base);
+        let report = inspect(&wine.join("notepad.exe"), b"C:\\notepad.exe", &wine, &base.join("unix"), &base.join("locale.nls"), &socket, &db).unwrap(); assert_eq!(report.module_count, 2); assert!(report.checks.iter().any(|check| check.contains("runtime module staged"))); server.join().unwrap(); let _ = fs::remove_dir_all(base);
     }
     #[test]
     fn missing_registry_endpoint_fails_closed_before_handoff() {

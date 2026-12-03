@@ -29,3 +29,4 @@ windows-registry = { path = "../windows-registry" }
 
 [dev-dependencies]
 ipc = { path = "../../../crates/kernel/ipc" }
+pe = { path = "../../../crates/shared/pe", features = ["hosted"] }  # PE + API-set namespace fixtures

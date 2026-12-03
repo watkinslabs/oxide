@@ -65,7 +65,7 @@
         let tracing_runtime = TracingNtRuntime { runtime: &runtime, missing: RefCell::new(None) };
         let result = load_pe_process_with_catalog_with_fallback(&notepad, &as_, &process_env::EnvironmentInput {
             image_base: 0, image_size: 0, image_path: "C:\\notepad.exe", command_line: "notepad.exe",
-            environment: &[], process_id: 42, thread_id: 43,
+            environment: &[], process_id: 42, thread_id: 43, api_set: None,
         }, 0x7000_0000, &runtime, &tracing_runtime, &catalog, None);
         assert!(result.is_ok(), "native NTDLL surface must load the installed Wine Notepad graph");
         let process = result.unwrap();
@@ -102,7 +102,7 @@
         let runtime = map_nt_runtime(&as_).expect("native NTDLL runtime must map");
         let process = load_pe_process_with_catalog(&image, &as_, &process_env::EnvironmentInput {
             image_base: 0, image_size: 0, image_path: "C:\\Windows\\System32\\imm32.dll",
-            command_line: "imm32.dll", environment: &[], process_id: 42, thread_id: 43,
+            command_line: "imm32.dll", environment: &[], process_id: 42, thread_id: 43, api_set: None,
         }, 0x7000_0000, &runtime, &catalog);
         assert!(process.is_ok(), "imm32 must be loadable for user32 dynamic attach");
         let process = process.unwrap();
@@ -273,8 +273,34 @@
             PeExportRef { name: b"forward.dll", image: &forwarded_image, base: 0x6000_0000 },
             PeExportRef { name: b"module.dll", image: &target_image, base: 0x7000_0000 },
         ];
-        let resolver = PeGraphResolver { modules: &modules, fallback: &RejectImports };
+        let resolver = PeGraphResolver { modules: &modules, fallback: &RejectImports, api_set: None };
         assert_eq!(resolver.resolve(b"forward.dll", &pe::ImportThunk::Name { hint: 0, name: b"NtClose" }).unwrap(), 0x7000_1010);
+    }
+
+    /// Contract names bind through the process namespace, choosing the host
+    /// value for the importing module; a hostless contract binds nothing.
+    #[test]
+    fn graph_resolver_binds_contracts_through_the_namespace_for_the_importer() {
+        let blob = exported_pe();
+        let image = pe::parse(&blob).unwrap();
+        let other = pe::parse(&blob).unwrap();
+        let modules = [
+            PeExportRef { name: b"module.dll", image: &image, base: 0x7000_0000 },
+            PeExportRef { name: b"other.dll", image: &other, base: 0x6000_0000 },
+        ];
+        let map = pe::fixture::namespace(&[
+            ("api-ms-win-test-split-l1-1-0", &[("", "module.dll"), ("special.dll", "other.dll")]),
+            ("api-ms-win-test-gone-l1-1-0", &[]),
+        ]);
+        let api_set = Some(pe::apiset::Namespace::new(&map).unwrap());
+        let resolver = PeGraphResolver { modules: &modules, fallback: &RejectImports, api_set };
+        let close = pe::ImportThunk::Name { hint: 0, name: b"NtClose" };
+        assert_eq!(resolver.resolve_for(b"app.exe", b"api-ms-win-test-split-l1-1-0.dll", &close).unwrap(), 0x7000_1010);
+        assert_eq!(resolver.resolve(b"api-ms-win-test-split-l1-1-0.dll", &close).unwrap(), 0x7000_1010);
+        assert_eq!(resolver.resolve_for(b"C:\\x\\SPECIAL.DLL", b"api-ms-win-test-split-l1-1-0.dll", &close).unwrap(), 0x6000_1010);
+        assert_eq!(resolver.resolve_for(b"app.exe", b"api-ms-win-test-gone-l1-1-0.dll", &close), Err(pe::Error::Unsupported));
+        let unmapped = PeGraphResolver { modules: &modules, fallback: &RejectImports, api_set: None };
+        assert_eq!(unmapped.resolve_for(b"app.exe", b"api-ms-win-test-split-l1-1-0.dll", &close), Err(pe::Error::Unsupported));
     }
 
     #[test]
@@ -561,7 +587,7 @@
         assert!(as_.vma_count() >= 4);
 
         let as_ = AddressSpace::new(0x40_000).unwrap();
-        let planned = load_pe_module_graph(&modules, &as_, &RejectImports, 0).unwrap();
+        let planned = load_pe_module_graph(&modules, &as_, &RejectImports, 0, None).unwrap();
         assert_eq!(planned.len(), 2);
         assert_eq!(planned[0].image.base, loaded[0].image.base);
         assert_ne!(planned[0].image.base, planned[1].image.base);
@@ -571,7 +597,7 @@
             pe::OwnedModule { name: b"second.dll".to_vec(), blob: second.clone() },
         ];
         let as_ = AddressSpace::new(0x40_000).unwrap();
-        let owned_loaded = load_owned_pe_module_graph(&owned, &as_, &RejectImports, 0).unwrap();
+        let owned_loaded = load_owned_pe_module_graph(&owned, &as_, &RejectImports, 0, None).unwrap();
         assert_eq!(owned_loaded.len(), 2);
         assert_eq!(owned_loaded[1].name, b"second.dll");
 
@@ -595,7 +621,7 @@
             pe::Module { name: b"module.dll", image: pe::parse(&dependency).unwrap() },
         ];
         let as_ = AddressSpace::new(0x40_000).unwrap();
-        let loaded = load_pe_module_graph(&modules, &as_, &RejectImports, 0).unwrap();
+        let loaded = load_pe_module_graph(&modules, &as_, &RejectImports, 0, None).unwrap();
         let root_vma = as_.find_vma(UserVirtAddr::new(loaded[0].image.base + 0x2090).unwrap()).unwrap();
         let data = match root_vma.backing { VmaBacking::KernelBytes { data, .. } => data, _ => panic!("PE image must be kernel-backed") };
         let iat = 0x2090usize;
@@ -636,7 +662,7 @@
         let stack_top = stack.as_u64() + 0x8000;
         let process = load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(&blob, &as_, &process_env::EnvironmentInput {
             image_base: 0, image_size: 0, image_path: "C:\\hello.exe", command_line: "hello.exe",
-            environment: &[], process_id: 1, thread_id: 2,
+            environment: &[], process_id: 1, thread_id: 2, api_set: None,
         }, stack.as_u64(), stack_top, &RejectImports, &[], None).unwrap();
         let vma = as_.find_vma(process.image.entry).unwrap();
         let data = match vma.backing { VmaBacking::KernelBytes { data, .. } => data, _ => panic!("Hello PE text must be kernel-backed") };
@@ -671,7 +697,7 @@
         let image = load_pe_image(&tiny_pe(), &as_).unwrap();
         let env = process_env::build(&process_env::EnvironmentInput {
             image_base: image.base, image_size: image.size, image_path: "C:\\notepad.exe",
-            command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1,
+            command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None,
         }, &as_).unwrap();
         let state = initial_entry_state_with_environment(&image, 0x6000_0000, &env).unwrap();
         assert_eq!(state.personality, ExecutionPersonality::Nt);
@@ -702,7 +728,7 @@
         let result = load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(
             &tiny_pe(), &as_, &process_env::EnvironmentInput {
                 image_base: 0, image_size: 0, image_path: "C:\\hello.exe",
-                command_line: "hello.exe", environment: &[], process_id: 1, thread_id: 2,
+                command_line: "hello.exe", environment: &[], process_id: 1, thread_id: 2, api_set: None,
             }, stack.as_u64(), stack_top + 0x1000, &RejectImports, &[], None);
         assert!(matches!(result, Err(pe::Error::Einval)));
         assert_eq!(as_.vma_count(), vmas_before);
@@ -713,7 +739,7 @@
         let as_ = AddressSpace::new(0x20_000).unwrap();
         let result = load_pe_process(&tiny_pe(), &as_, &process_env::EnvironmentInput {
             image_base: 0x1000_0000, image_size: 0x3000, image_path: "bad\0path",
-            command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1,
+            command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None,
         }, 0x6000_0000);
         assert!(matches!(result, Err(pe::Error::Einval)));
         assert_eq!(as_.vma_count(), 0);
@@ -724,7 +750,7 @@
         let as_ = AddressSpace::new(0x20_000).unwrap();
         let process = load_pe_process(&tiny_pe(), &as_, &process_env::EnvironmentInput {
             image_base: 0, image_size: 0, image_path: "C:\\notepad.exe",
-            command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1,
+            command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None,
         }, 0x6000_0000).unwrap();
         let vma = as_.find_vma(process.environment.base).unwrap();
         let data = match vma.backing { VmaBacking::KernelBytes { data, .. } => data, _ => panic!("environment must be kernel-backed") };
@@ -744,7 +770,7 @@
         let catalog = pe::catalog::ModuleCatalog::new();
         let process = load_pe_process_with_catalog(&imported_pe(), &as_, &process_env::EnvironmentInput {
             image_base: 0, image_size: 0, image_path: "C:\\notepad.exe",
-            command_line: "notepad.exe", environment: &[], process_id: 7, thread_id: 8,
+            command_line: "notepad.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog).unwrap();
         assert_eq!(process.image.size, 0x4000);
         assert!(process.environment.bytes >= 0x4000);
@@ -761,7 +787,7 @@
         catalog.add(b"ntdll.dll", &wine_ntdll).unwrap();
         let process = load_pe_process_with_catalog(&imported_pe(), &as_, &process_env::EnvironmentInput {
             image_base: 0, image_size: 0, image_path: "C:\\root.exe",
-            command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8,
+            command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog).unwrap();
         let vma = as_.find_vma(UserVirtAddr::new(process.image.base + 0x2090).unwrap()).unwrap();
         let data = match vma.backing { VmaBacking::KernelBytes { data, .. } => data, _ => panic!("PE image must be kernel-backed") };
@@ -822,7 +848,7 @@
         let target = as_.mmap(None, 4096, VmaProt::READ | VmaProt::EXEC,
             VmaFlags::PRIVATE, VmaBacking::KernelBytes { data, off: 0 }, false).unwrap();
         let owned = [pe::OwnedModule { name: b"imm32.dll".to_vec(), blob }];
-        let loaded = load_owned_pe_module_graph(&owned, &as_, &AnyResolver(target.as_u64()), 0)
+        let loaded = load_owned_pe_module_graph(&owned, &as_, &AnyResolver(target.as_u64()), 0, None)
             .unwrap_or_else(|error| panic!("imm32 graph load failed: {error:?}"));
         assert_eq!(loaded.len(), 1);
     }
@@ -857,7 +883,7 @@
         let plain = PeExportResolver { modules: &exports };
         let heap_alloc = pe::ImportThunk::Name { hint: 0, name: b"HeapAlloc" };
         assert!(plain.resolve(b"kernel32.dll", &heap_alloc).is_err(), "a forwarder must not bind through the plain export resolver");
-        let table = PeGraphResolver { modules: &references, fallback: &NtdllOnly };
+        let table = PeGraphResolver { modules: &references, fallback: &NtdllOnly, api_set: None };
         let mut unresolved = Vec::new();
         for import in parsed.imports().unwrap() {
             for thunk in parsed.import_thunks(&import).unwrap() {
@@ -946,7 +972,7 @@
         catalog.add(b"dep.dll", &exported_pe()).unwrap();
         let process = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput {
             image_base: 0, image_size: 0, image_path: "C:\\root.exe",
-            command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8,
+            command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog).unwrap();
         assert_eq!(process.initializers.len(), 1);
         assert_eq!(process.initializers[0].entry.as_u64(), process.initializers[0].base + 0x1010);
@@ -967,7 +993,7 @@
         assert_eq!(pe::parse(&dep).unwrap().tls_callback_rvas().unwrap(), vec![0x1015]);
         let mut catalog = pe::catalog::ModuleCatalog::new(); catalog.add(b"dep.dll", &dep).unwrap();
         let process = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput {
-            image_base: 0, image_size: 0, image_path: "C:\\root.exe", command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8,
+            image_base: 0, image_size: 0, image_path: "C:\\root.exe", command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog).unwrap();
         assert_eq!(process.initializers.len(), 2);
         assert_eq!(process.initializers[0].entry.as_u64(), process.initializers[0].base + 0x1015);
@@ -983,7 +1009,7 @@
         root[0x580 + 24..0x580 + 32].copy_from_slice(&(0x1000_0000u64 + 0x11d0).to_le_bytes());
         root[0x5d0..0x5d8].copy_from_slice(&(0x1000_0000u64 + 0x1015).to_le_bytes()); root[0x5d8..0x5e0].fill(0);
         let process = load_pe_process_with_resolver(&root, &as_, &process_env::EnvironmentInput {
-            image_base: 0, image_size: 0, image_path: "C:\\root.exe", command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8,
+            image_base: 0, image_size: 0, image_path: "C:\\root.exe", command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &RejectImports).unwrap();
         assert_eq!(process.initializers.len(), 1);
         assert_eq!(process.initializers[0].entry.as_u64(), process.image.base + 0x1015);
@@ -1001,7 +1027,7 @@
         catalog.add(&[0xff], &dependency).unwrap();
         let result = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput {
             image_base: 0, image_size: 0, image_path: "C:\\notepad.exe",
-            command_line: "notepad.exe", environment: &[], process_id: 7, thread_id: 8,
+            command_line: "notepad.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog);
         assert!(matches!(result, Err(pe::Error::Einval)));
         assert_eq!(as_.vma_count(), 1);

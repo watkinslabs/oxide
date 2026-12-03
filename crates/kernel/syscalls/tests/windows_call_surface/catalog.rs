@@ -45,9 +45,27 @@ pub fn read(root: &Path, name: &str) -> Option<Vec<u8>> {
     if path.is_file() { std::fs::read(path).ok() } else { None }
 }
 
-/// Import descriptors carry mixed-case names; the catalog is lowercase.
-/// # C: O(name bytes)
-pub fn normalize(raw: &[u8]) -> String {
-    let resolved = pe::apiset::target(raw).unwrap_or(raw);
-    String::from_utf8_lossy(resolved).to_ascii_lowercase()
+/// The catalog's API-set namespace image (its schema module's bytes), read
+/// once: the same owner the launcher and kernel resolve contracts through.
+/// # C: O(schema bytes) once
+pub fn schema() -> Option<&'static [u8]> {
+    static SCHEMA: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").join(CATALOG);
+        read(&root, "apisetschema.dll")
+    }).as_deref()
+}
+
+/// The process namespace for the audited catalog. # C: O(N_sections)
+pub fn api_set() -> Option<pe::apiset::Namespace<'static>> {
+    schema().and_then(|blob| pe::apiset::Namespace::from_schema_image(blob).ok())
+}
+
+/// Import descriptors carry mixed-case names and contracts; the catalog is
+/// lowercase host modules. `importer` selects a host-specific value.
+/// # C: O(name bytes + log N_contracts)
+pub fn normalize(raw: &[u8], importer: &str) -> String {
+    let resolved = pe::apiset::module_name(api_set().as_ref(), raw, Some(importer.as_bytes()))
+        .unwrap_or(std::borrow::Cow::Borrowed(raw));
+    String::from_utf8_lossy(&resolved).to_ascii_lowercase()
 }

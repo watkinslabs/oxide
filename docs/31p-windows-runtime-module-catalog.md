@@ -10,7 +10,7 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`31a`,`31h`,`52`,`53`. Provides: explicit owned
 - Dependency discovery is case-insensitive and first-seen; cycles are accepted and each module is loaded once.
 - Native NTDLL bootstrap modules may be marked built-in and resolved by the fallback resolver without a duplicate blob.
 - Catalog-backed process construction maps the discovered graph transactionally, builds loader metadata for every mapped module, and rolls back all mapped images on environment or entry failure.
-- The native API-set schema resolves `api-ms-win-core-console-l1-1-0` to `kernelbase.dll`, including imports with or without the `.dll` suffix.
+- Contract names resolve through the process API-set namespace (§4) before catalog lookup, in the launcher, discovery, binding, initializer ordering and `LdrLoadDll`.
 - Linux ELF loading and its search policy remain separate from the NT loader.
 
 ## 2 Tests
@@ -21,7 +21,7 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`31a`,`31h`,`52`,`53`. Provides: explicit owned
 - a catalog-backed PE process maps its root image, ordinary Wine DLLs, and the native NTDLL ABI page together;
 - native NTDLL exports take precedence for implemented services; the launcher never supplies a second `ntdll.dll` image that could shadow that page;
 - the installed Wine Notepad import/DLL contract remains covered by the normal debug suite.
-- the console API-set contract resolves to its schema host before catalog lookup.
+- contract resolution per §4 against an encoded namespace and the staged schema module (skipped, loudly, when unstaged).
 - filesystem probing preserves candidate order, maps only an absolute `Z:` path into the VFS, rejects malformed PE bytes, and retains the resolved path for loader metadata;
 - an alternate Unix `.so` lookup cannot satisfy an NT DLL request.
 
@@ -42,3 +42,19 @@ An image section (`NtCreateSection` with `SEC_IMAGE`, and the kernel's filesyste
 - The section and every view describe the laid-out module (`SectionImageInformation` included); the placeholder's own headers are never parsed.
 - Not yet derived: per-module load-order overrides and the version-resource order for unmarked files outside the system directory (KI-1232); substitution at section creation rather than view mapping is KI-1233.
 - Hosted tests: mark detection (terminator, magic, window length); lookup name; directory derivation and candidates; each table row; unmarked candidate skipped; `PREFER_NATIVE`; no reread of the runtime file.
+
+## 4 API-set namespace
+
+One owner: `pe::apiset` over the `.apiset` section (schema version 6) of the catalog's `apisetschema.dll`, read by file offset (`VirtualSize` bytes). No other contract table exists.
+
+| Consumer | Host argument |
+|---|---|
+| launcher closure, owned discovery, graph binding, initializer order | importer base name |
+| forwarder target | importer whose import is being bound |
+| `LdrLoadDll` bare name, presence query | none (default value) |
+
+- Import name: trailing spaces dropped; `.dll` appended when no `.`; non-contract or not-found names load as written.
+- Hash: `h = h * HashFactor + lower(c)` over units before the last `-` preceding any `.`; binary search on sorted hash entries; match also requires `HashedLength` and case-insensitive prefix equality, so the final version component does not select.
+- Value: entry with `ValueCount == 0`, or selected value with `ValueOffset == 0`, is hostless: `STATUS_DLL_NOT_FOUND`, reported as the contract name missing. Value 0 is the default; values 1.. are selected when their name equals the host exactly (case-insensitive).
+- Catalog admits `apisetschema.dll` only with a valid namespace; a catalog without one gives the process no namespace and resolves no contract.
+- Process map: the namespace bytes mapped verbatim, read-only, page-rounded, at their own address; `PEB.ApiSetMap` (`+0x68`) names it, zero when absent.

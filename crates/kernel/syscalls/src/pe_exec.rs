@@ -305,6 +305,9 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
     let input = elf_load::process_env::EnvironmentInput {
         image_base: 0, image_size: 0, image_path: path,
         command_line: command_line.unwrap_or(path), environment, process_id, thread_id,
+        // The process API-set map is the catalog's schema namespace: the same
+        // owner every kernel resolver and the launcher consult.
+        api_set: catalog.and_then(pe::catalog::ModuleCatalog::api_set),
     };
     // When the catalog stages the runtime module, the kernel maps two images
     // and enters the runtime's own initialization thunk. It does not walk the

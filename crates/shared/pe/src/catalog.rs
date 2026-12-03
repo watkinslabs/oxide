@@ -19,6 +19,11 @@ impl ModuleCatalog {
             return Err(Error::Einval);
         }
         parse(blob)?;
+        // The schema module is admitted only with a readable namespace: a
+        // process whose map fails to parse would silently lose every contract.
+        if crate::loader_name::matches_ascii(name, crate::apiset::layout::SCHEMA_MODULE) {
+            crate::apiset::Namespace::from_schema_image(blob)?;
+        }
         self.modules.push(OwnedModule { name: name.to_vec(), blob: blob.to_vec() });
         Ok(())
     }
@@ -30,10 +35,17 @@ impl ModuleCatalog {
     pub fn load(&self, name: &[u8]) -> Option<&[u8]> {
         self.modules.iter().find(|module| crate::loader_name::matches_ascii(name, &module.name)).map(|module| module.blob.as_slice())
     }
+
+    /// The process API-set namespace: the `.apiset` section of the cataloged
+    /// schema module, `None` when the catalog carries none. # C: O(N_modules)
+    pub fn api_set(&self) -> Option<crate::apiset::Namespace<'_>> {
+        self.load(crate::apiset::layout::SCHEMA_MODULE).and_then(|blob| crate::apiset::Namespace::from_schema_image(blob).ok())
+    }
 }
 
 impl<'a> ModuleSource<'a> for &'a ModuleCatalog {
     fn load(&self, name: &[u8]) -> Option<&'a [u8]> { (*self).load(name) }
+    fn api_set(&self) -> Option<crate::apiset::Namespace<'a>> { (*self).api_set() }
 }
 
 #[cfg(test)]
