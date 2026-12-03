@@ -65,6 +65,8 @@ fn exchange_swaps_two_files_atomically_across_remount() {
     assert_eq!(m.state().lookup_path(b"/xb"), Some(a_ino), "xb now holds a's inode");
 
     // Drop the mount, REMOUNT the same disk: the committed swap survives.
+    drop(root);
+    common::unmount(&sb);
     drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     assert_eq!(m2.state().lookup_path(b"/xa"), Some(b_ino), "remount: xa→b inode");
@@ -87,6 +89,8 @@ fn whiteout_plants_chardev_at_source_dst_gets_moved_inode_across_remount() {
     assert_ne!(wo_ino, src_ino, "whiteout is a NEW inode, not the moved one");
 
     // Drop + REMOUNT: assert the moved inode + the whiteout chardev persisted.
+    drop(root);
+    common::unmount(&sb);
     drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     assert_eq!(m2.state().lookup_path(b"/wdst"), Some(src_ino), "remount: wdst→moved inode");

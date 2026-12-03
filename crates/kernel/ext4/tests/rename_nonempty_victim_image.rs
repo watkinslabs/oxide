@@ -65,6 +65,7 @@ fn rename_dir_onto_nonempty_dir_is_enotempty_and_preserves_both() {
     let dst_raw = m.state().mount.read_inode(dst).expect("dst inode readable");
     assert!(dst_raw.is_dir() && dst_raw.links_count >= 2, "dst still a live directory");
 
+    common::unmount(&sb);
     drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     assert_eq!(m2.state().mount.lookup_path(b"/dst/keep"), Ok(keep),

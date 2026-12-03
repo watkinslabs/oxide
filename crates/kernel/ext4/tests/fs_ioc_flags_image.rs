@@ -116,6 +116,8 @@ fn chattr_flags_roundtrip_persist_and_preserve() {
     assert_ne!(inode.i_flags() & vfs::S_IMMUTABLE, 0, "S_IMMUTABLE mirrored in-core");
 
     // Persist across remount.
+    drop(inode);
+    common::unmount(&sb);
     drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     let node = m2.state().lookup_inode_any(b"/chattr.txt").expect("lookup after remount");
@@ -149,7 +151,9 @@ fn setflags_updates_ctime_and_iversion() {
     assert_eq!(m.state().mount.read_inode(ino).unwrap().ctime, t_fileattr(),
         "on-disk ctime stamped by SETFLAGS");
 
-    drop(inode); drop(sb); drop(m);
+    drop(inode);
+    common::unmount(&sb);
+    drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     let ino2 = m2.state().mount.lookup_path(b"/chattr-time.txt").expect("lookup after remount");
     assert_eq!(m2.state().mount.read_inode(ino2).unwrap().ctime, t_fileattr(),
@@ -190,6 +194,8 @@ fn project_ext4_persists_nonzero_project_id() {
     assert_eq!(inode.fileattr_get().unwrap().fsx_projid, 77);
     assert_eq!(m.state().mount.read_inode(ino).unwrap().i_projid, 77);
 
+    drop(inode);
+    common::unmount(&sb);
     drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     let node = m2.state().lookup_inode_any(b"/project.txt").expect("lookup after remount");
