@@ -1,6 +1,6 @@
 //! Live per-mount owners exposed through filesystem controls and reports.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::Mount;
 
@@ -20,6 +20,13 @@ pub(crate) struct AllocatorControls {
     mb_stream_req: AtomicU32,
     mb_max_to_scan: AtomicU32,
     mb_min_to_scan: AtomicU32,
+    mb_order2_req: AtomicU32,
+    mb_max_linear_groups: AtomicU32,
+    mb_stats: AtomicU32,
+    mb_stat_requests: AtomicU64,
+    mb_stat_successes: AtomicU64,
+    mb_stat_allocated: AtomicU64,
+    mb_stat_groups: AtomicU64,
 }
 
 impl AllocatorControls {
@@ -27,7 +34,10 @@ impl AllocatorControls {
         Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32),
             mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)),
             mb_stream_req: AtomicU32::new(16), mb_max_to_scan: AtomicU32::new(200),
-            mb_min_to_scan: AtomicU32::new(10) }
+            mb_min_to_scan: AtomicU32::new(10), mb_order2_req: AtomicU32::new(2),
+            mb_max_linear_groups: AtomicU32::new(0), mb_stats: AtomicU32::new(0),
+            mb_stat_requests: AtomicU64::new(0), mb_stat_successes: AtomicU64::new(0),
+            mb_stat_allocated: AtomicU64::new(0), mb_stat_groups: AtomicU64::new(0) }
     }
 }
 
@@ -97,6 +107,72 @@ impl Mount {
     /// Replace the live satisfied allocation scan limit. # C: O(1)
     pub fn set_mb_min_to_scan(&self, value: u32) {
         self.allocator_controls.mb_min_to_scan.store(value, Ordering::Relaxed);
+    }
+
+    /// Minimum `fls(request_clusters)` eligible for the power-of-two buddy criterion. # C: O(1)
+    pub fn mb_order2_req(&self) -> u32 {
+        self.allocator_controls.mb_order2_req.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live power-of-two buddy threshold. # C: O(1)
+    pub fn set_mb_order2_req(&self, value: u32) {
+        self.allocator_controls.mb_order2_req.store(value, Ordering::Relaxed);
+    }
+
+    /// Adjacent groups inspected before optimized allocator indexes. # C: O(1)
+    pub fn mb_max_linear_groups(&self) -> u32 {
+        self.allocator_controls.mb_max_linear_groups.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live optimized-scan locality prefix. # C: O(1)
+    pub fn set_mb_max_linear_groups(&self, value: u32) {
+        self.allocator_controls.mb_max_linear_groups.store(value, Ordering::Relaxed);
+    }
+
+    /// Whether multiblock allocator statistics are collected. # C: O(1)
+    pub fn mb_stats(&self) -> u32 {
+        self.allocator_controls.mb_stats.load(Ordering::Relaxed)
+    }
+
+    /// Enable or disable live allocator statistics without resetting them. # C: O(1)
+    pub fn set_mb_stats(&self, value: u32) {
+        self.allocator_controls.mb_stats.store(value, Ordering::Relaxed);
+    }
+
+    /// Record one nonempty allocator request when statistics are enabled. # C: O(1)
+    pub(crate) fn record_mb_request(&self) {
+        if self.mb_stats() != 0 {
+            self.allocator_controls.mb_stat_requests.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Record one group whose canonical bitmap was considered. # C: O(1)
+    pub(crate) fn record_mb_group(&self) {
+        if self.mb_stats() != 0 {
+            self.allocator_controls.mb_stat_groups.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Record newly allocated filesystem blocks. # C: O(1)
+    pub(crate) fn record_mb_blocks(&self, allocated: u32) {
+        if self.mb_stats() == 0 { return; }
+        self.allocator_controls.mb_stat_allocated.fetch_add(u64::from(allocated), Ordering::Relaxed);
+    }
+
+    /// Record a request that received its complete requested length. # C: O(1)
+    pub(crate) fn record_mb_success(&self) {
+        if self.mb_stats() != 0 {
+            self.allocator_controls.mb_stat_successes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Current allocator counters in Linux report order. # C: O(1)
+    #[cfg(test)]
+    pub(crate) fn mb_stats_snapshot(&self) -> (u64, u64, u64, u64) {
+        (self.allocator_controls.mb_stat_requests.load(Ordering::Relaxed),
+         self.allocator_controls.mb_stat_successes.load(Ordering::Relaxed),
+         self.allocator_controls.mb_stat_allocated.load(Ordering::Relaxed),
+         self.allocator_controls.mb_stat_groups.load(Ordering::Relaxed))
     }
 
     /// Replace the live inode-table readahead window. # C: O(1)

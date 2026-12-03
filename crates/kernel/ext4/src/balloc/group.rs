@@ -20,6 +20,7 @@ impl Mount {
         best_effort: bool, pa: Option<super::prealloc::PreallocRequest>, indexed: bool,
     ) -> Result<Option<Vec<u64>>, MountError>
     {
+        self.record_mb_group();
         let logical_offset = logical_start.map_or(0, |logical|
             self.sb.block_cluster_offset(u64::from(logical)));
         let wanted_clusters = self.sb.request_clusters(logical_offset, count)
@@ -121,6 +122,7 @@ impl Mount {
             .map_err(|_| MountError::BadBlock)?;
         self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap,
             FreeCount::Blocks(-i64::from(allocated_blocks)), None)?;
+        self.record_mb_blocks(allocated_blocks);
         let mut trimmed = Vec::new();
         if let Some(request) = pa {
             use super::prealloc::{PreallocOwner, InodePrealloc, GroupPrealloc};

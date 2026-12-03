@@ -75,6 +75,7 @@ impl Mount {
             .ok_or(MountError::BadBlock)?;
         let claimed_blocks = requested_clusters.checked_mul(self.sb.cluster_ratio)
             .ok_or(MountError::BadBlock)?;
+        self.record_mb_request();
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.faults.next_alloc_block.swap(false, Ordering::AcqRel) { return Err(MountError::BlockIo); }
         #[cfg(not(target_os = "oxide-kernel"))]
@@ -105,33 +106,26 @@ impl Mount {
                     m.group_for_request(groups, requested_clusters, hint, !flags.use_reserved)
                 } else { None };
                 let start = stream.or(preferred).unwrap_or_else(|| scan::scan_start(hint, groups, optimize, freest));
-                let mut tried = alloc::collections::BTreeSet::new();
                 if optimize {
-                    let mut candidates = {
-                        let s = m.state.lock();
-                        scan::indexed_candidates(&s.group_free_order_index,
-                            &s.group_avg_fragment_index, groups, requested_clusters, hint, !flags.use_reserved)
-                    };
-                    if let Some(goal_group) = goal_phys.map(|phys| m.group_of_block(phys)) {
-                        candidates.retain(|&group| group != goal_group);
-                        candidates.insert(0, goal_group);
-                    }
-                    for group in candidates {
-                        tried.insert(group);
+                    let start = goal_phys.map(|phys| m.group_of_block(phys)).unwrap_or(start);
+                    for group in m.optimized_group_order_for_request(
+                        groups, requested_clusters, start, !flags.use_reserved) {
                         if let Some(run) = m.try_alloc_run_in_group_reserved(
                             group, count, goal_phys, logical_start, false, pa, optimize)? {
+                            if run.len() >= requested as usize { m.record_mb_success(); }
                             if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
                             return Ok(run);
                         }
                     }
-                }
-                for off in 0..groups {
-                    let group = (start + off) % groups;
-                    if tried.contains(&group) { continue; }
-                    if let Some(run) = m.try_alloc_run_in_group_reserved(
-                        group, count, goal_phys, logical_start, false, pa, optimize)? {
-                        if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
-                        return Ok(run);
+                } else {
+                    for off in 0..groups {
+                        let group = (start + off) % groups;
+                        if let Some(run) = m.try_alloc_run_in_group_reserved(
+                            group, count, goal_phys, logical_start, false, pa, optimize)? {
+                            if run.len() >= requested as usize { m.record_mb_success(); }
+                            if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
+                            return Ok(run);
+                        }
                     }
                 }
                 // Linux discards reclaimable locality PAs after a failed
@@ -140,6 +134,7 @@ impl Mount {
                     #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                     log_alloc_no_space(b"run-scan-exhausted", u64::from(count), m.state_free_blocks(), m.sb.r_blocks_count);
                     if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa)? {
+                        if run.len() >= requested as usize { m.record_mb_success(); }
                         if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }
                         return Ok(run);
                     }
@@ -150,6 +145,7 @@ impl Mount {
                     freed = m.discard_inode_preallocations(count)?;
                     if freed == 0 {
                         if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa)? {
+                            if run.len() >= requested as usize { m.record_mb_success(); }
                             if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }
                             return Ok(run);
                         }
@@ -271,7 +267,7 @@ impl Mount {
     /// the descriptor count remains the fallback authority.
     fn group_for_request(&self, groups: u32, count: u32, hint: u32, best_avail: bool) -> Option<u32> {
         if count == 0 { return None; }
-        if count.is_power_of_two() && count > 1 {
+        if scan::order2_eligible(count, self.mb_order2_req()) {
             let wanted = count.ilog2() as u8;
             let s = self.state.lock();
             for (_, candidates) in s.group_free_order_index.range(wanted..) {
@@ -306,6 +302,24 @@ impl Mount {
             }
         }
         None
+    }
+
+    /// Return indexed allocation candidates under this mount's live buddy threshold. # C: O(N)
+    pub(crate) fn indexed_candidates_for_request(&self, groups: u32, count: u32, hint: u32,
+        best_avail: bool) -> Vec<u32>
+    {
+        let s = self.state.lock();
+        scan::indexed_candidates(&s.group_free_order_index, &s.group_avg_fragment_index,
+            groups, count, hint, best_avail, self.mb_order2_req())
+    }
+
+    /// Complete optimized group walk under this mount's live locality prefix. # C: O(N)
+    pub(crate) fn optimized_group_order_for_request(&self, groups: u32, count: u32,
+        start: u32, best_avail: bool) -> Vec<u32> {
+        let linear = self.mb_max_linear_groups().min(groups);
+        let indexed_start = if groups == 0 { 0 } else { (start + linear) % groups };
+        let indexed = self.indexed_candidates_for_request(groups, count, indexed_start, best_avail);
+        scan::optimized_group_order(groups, start, linear, &indexed)
     }
 
     /// Last resort before reporting the volume full: hand back the longest run
