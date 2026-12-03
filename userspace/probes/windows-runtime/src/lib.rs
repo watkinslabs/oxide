@@ -28,6 +28,7 @@ pub mod default_profile;
 pub mod bootstrap;
 pub mod machine_setup;
 mod preflight;
+mod import_closure;
 mod dxvk;
 mod steam;
 pub mod environment;
@@ -386,19 +387,43 @@ impl RuntimeRequest {
         })?;
         validate_size(image.len() as u64)?;
         let root = pe::parse(&image).map_err(BuildError::InvalidRoot)?;
+        let root_name = image_path.file_name().ok_or(BuildError::InvalidUtf8Path)?.as_bytes();
         let mut catalog = ModuleCatalog::new();
         let mut modules = Vec::new();
         let available = stage_module_paths_from_admitted_dirs(&[dll_dir], component_paths)?;
+        // The schema module is the process API-set namespace: admitted first,
+        // handed to the kernel with the catalog, and the one source every
+        // contract below resolves through. A catalog without one resolves no
+        // contract, as a process with no namespace mapped would.
+        let schema = match available.get(import_closure::SCHEMA_MODULE) {
+            Some(path) => {
+                let blob = fs::read(path).map_err(|error| {
+                    eprintln!("windows-runtime: read {}: {error}", path.display()); BuildError::Io(error)
+                })?;
+                validate_size(blob.len() as u64)?;
+                catalog.add(import_closure::SCHEMA_MODULE, &blob).map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?;
+                Some(blob)
+            }
+            None => None,
+        };
+        let api_set = schema.as_deref().map(pe::apiset::Namespace::from_schema_image).transpose()
+            .map_err(|error| BuildError::InvalidModule { path: dll_dir.join("apisetschema.dll"), error })?;
+        let dependency_name = |name: &[u8], importer: &[u8]| import_closure::dependency_name(api_set.as_ref(), name, importer);
         // A delayed dependency is bound on first use, so a PE that names one
         // must still ship it: the launch catalog is the admitted byte source.
         // Unlike a static import it is not required to exist -- Windows fails
         // a delay import at first call, not at load -- so it is queued as
         // optional and skipped when the admitted directory does not hold it.
-        let mut pending: Vec<(Vec<u8>, bool)> = root.imports().map_err(BuildError::InvalidRoot)?
-            .into_iter().map(|import| (dependency_name(import.name).to_ascii_lowercase(), true)).collect();
-        pending.extend(root.delay_dependencies().map_err(BuildError::InvalidRoot)?
-            .into_iter().map(|name| (dependency_name(name).to_ascii_lowercase(), false)));
+        let mut pending: Vec<(Vec<u8>, bool)> = Vec::new();
+        for import in root.imports().map_err(BuildError::InvalidRoot)? { pending.push((dependency_name(import.name, root_name)?, true)); }
+        for name in root.delay_dependencies().map_err(BuildError::InvalidRoot)? {
+            if let Ok(host) = dependency_name(name, root_name) { pending.push((host, false)); }
+        }
         let mut seen = HashSet::new();
+        if let Some(blob) = &schema {
+            seen.insert(import_closure::SCHEMA_MODULE.to_vec());
+            modules.push(ModuleBuffer { name: import_closure::SCHEMA_MODULE.to_vec().into_boxed_slice(), image: blob.clone().into_boxed_slice() });
+        }
         while let Some((name, required)) = pending.pop() {
             if seen.contains(&name) { continue; }
             let path = match available.get(&name) {
@@ -418,17 +443,23 @@ impl RuntimeRequest {
             };
             validate_size(blob.len() as u64)?;
             let dependency = pe::parse(&blob).map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?;
-            pending.extend(dependency.imports().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?
-                .into_iter().map(|import| (dependency_name(import.name).to_ascii_lowercase(), required)));
-            pending.extend(dependency.delay_dependencies().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?
-                .into_iter().map(|name| (dependency_name(name).to_ascii_lowercase(), false)));
             let module_name = path.file_name().ok_or(BuildError::InvalidUtf8Path)?.as_bytes();
+            for import in dependency.imports().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })? {
+                match dependency_name(import.name, module_name) {
+                    Ok(host) => pending.push((host, required)),
+                    Err(error) if required => return Err(error),
+                    Err(_) => {}
+                }
+            }
+            for name in dependency.delay_dependencies().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })? {
+                if let Ok(host) = dependency_name(name, module_name) { pending.push((host, false)); }
+            }
             catalog.add(module_name, &blob).map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?;
             modules.push(ModuleBuffer { name: module_name.to_vec().into_boxed_slice(), image: blob.into_boxed_slice() });
             if modules.len() > syscall::nt_exec::MAX_EXEC_MODULES { return Err(BuildError::CatalogTooLarge); }
         }
         let image = image.into_boxed_slice();
-        validate_import_closure(&image, &modules)?;
+        import_closure::validate(root_name, &image, &modules, api_set.as_ref())?;
         let unixlib_search = unixlib_dir.map(unixlib_search).transpose()?;
         let image_path = windows_path.to_vec().into_boxed_slice();
         let command_line = command_line.to_vec().into_boxed_slice();
@@ -608,45 +639,6 @@ fn unixlib_search(unixlib_dir: &Path) -> Result<elf::UnixlibSearch, BuildError> 
     let mut dirs: Vec<&[u8]> = vec![module];
     dirs.extend(SYSTEM_LIBRARY_DIRS.iter().filter(|dir| Path::new(dir).is_dir()).map(|dir| dir.as_bytes()));
     elf::UnixlibSearch::new(module, &dirs).map_err(|_| BuildError::InvalidLaunchConfiguration { field: "unixlib path" })
-}
-
-/// Use the shared PE API-set schema for graph identity, matching the kernel
-/// loader's dependency resolver instead of treating contracts as filesystem
-/// module names.
-fn dependency_name(name: &[u8]) -> &[u8] {
-    pe::apiset::target(name).unwrap_or(name)
-}
-
-/// Validate the complete PE dependency graph before constructing the raw
-/// kernel ABI. Native ntdll exports are resolved by the kernel-owned runtime;
-/// every other import must name a catalog member and an actual export in that
-/// member. This keeps the handoff all-or-nothing and avoids discovering a
-/// broken transitive import after an address space has been published.
-fn validate_import_closure(root: &[u8], modules: &[ModuleBuffer]) -> Result<(), BuildError> {
-    let mut images = HashMap::new();
-    for module in modules {
-        images.insert(module.name.to_ascii_lowercase(), module.image.as_ref());
-    }
-    let validate = |module_name: &[u8], image: &[u8]| -> Result<(), BuildError> {
-        let parsed = pe::parse(image).map_err(|error| BuildError::InvalidModule { path: PathBuf::from(String::from_utf8_lossy(module_name).into_owned()), error })?;
-        for import in parsed.imports().map_err(|error| BuildError::InvalidModule { path: PathBuf::from(String::from_utf8_lossy(module_name).into_owned()), error })? {
-            let dependency_name = pe::apiset::target(import.name).unwrap_or(import.name);
-            let Some(dependency) = images.get(&dependency_name.to_ascii_lowercase()) else {
-                return Err(BuildError::MissingModule { name: import.name.to_vec() });
-            };
-            let dependency = pe::parse(dependency).map_err(|error| BuildError::InvalidModule { path: PathBuf::from(String::from_utf8_lossy(dependency_name).into_owned()), error })?;
-            for thunk in parsed.import_thunks(&import).map_err(|error| BuildError::InvalidModule { path: PathBuf::from(String::from_utf8_lossy(module_name).into_owned()), error })? {
-                if dependency.export_target(&thunk).map_err(|error| BuildError::InvalidModule { path: PathBuf::from(String::from_utf8_lossy(&import.name).into_owned()), error })?.is_none() {
-                    let symbol = match thunk { pe::ImportThunk::Name { name, .. } => name.to_vec(), pe::ImportThunk::Ordinal(value) => value.to_le_bytes().to_vec() };
-                    return Err(BuildError::UnresolvedImport { module: module_name.to_vec(), dll: import.name.to_vec(), symbol });
-                }
-            }
-        }
-        Ok(())
-    };
-    validate(b"notepad.exe", root)?;
-    for module in modules { validate(&module.name, &module.image)?; }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1029,12 +1021,6 @@ mod tests {
         assert!(available.contains_key(b"dxgi.dll".as_slice()));
         assert!(!available.contains_key(b"d3d9.dll".as_slice()));
         fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn api_set_dependencies_use_their_kernel_host_identity() {
-        assert_eq!(dependency_name(b"api-ms-win-core-file-l1-2-0.dll"), b"kernelbase.dll");
-        assert_eq!(dependency_name(b"kernel32.dll"), b"kernel32.dll");
     }
 
     #[test]

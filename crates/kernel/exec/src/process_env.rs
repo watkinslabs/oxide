@@ -4,8 +4,10 @@
 //! host one, so both mappings stay testable from either;
 //! user_shared_data owns the fixed read-only NT shared page;
 //! debug_options builds the WINEDEBUG channel table published above the PEB;
-//! publish updates catalog-owned regions; runtime provides bounded environment views.
+//! publish updates catalog-owned regions; runtime provides bounded environment views;
+//! api_set maps the catalog's API-set namespace as the process `PEB.ApiSetMap`.
 mod layout;
+mod api_set;
 pub mod processor_features;
 mod user_shared_data;
 mod builder;

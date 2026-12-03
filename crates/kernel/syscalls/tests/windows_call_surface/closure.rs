@@ -25,8 +25,8 @@ fn dependencies(name: &str, blob: &[u8]) -> Vec<String> {
         // defect and the audit reports it rather than auditing less.
         let loader = image.loader_dependencies()
             .unwrap_or_else(|error| panic!("{name}: loader dependency walk failed with {error:?}"));
-        for dep in loader { push(catalog::normalize(&dep)); }
-        for dep in image.delay_dependencies().unwrap_or_default() { push(catalog::normalize(dep)); }
+        for dep in loader { push(catalog::normalize(&dep, name)); }
+        for dep in image.delay_dependencies().unwrap_or_default() { push(catalog::normalize(dep, name)); }
     }
     for (owner, loaded) in catalog::RUNTIME_LOADED {
         if owner == name { for value in loaded { push(value.to_string()); } }
@@ -73,7 +73,7 @@ pub fn imports_of(modules: &[(String, pe::Image<'_>)], from: &str) -> BTreeMap<V
     let mut out: BTreeMap<Vec<u8>, BTreeSet<String>> = BTreeMap::new();
     for (name, image) in modules {
         for import in image.imports().unwrap_or_default() {
-            if catalog::normalize(import.name) != from { continue; }
+            if catalog::normalize(import.name, name) != from { continue; }
             for thunk in image.import_thunks(&import).unwrap_or_default() {
                 if let pe::ImportThunk::Name { name: symbol, .. } = thunk {
                     out.entry(symbol.to_vec()).or_default().insert(name.clone());

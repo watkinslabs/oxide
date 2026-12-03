@@ -26,7 +26,7 @@ fn fixture(count: usize, environment: &[(&str, &str)]) -> (alloc::sync::Arc<Addr
     let as_ = AddressSpace::new(0x80000).unwrap();
     let modules: Vec<_> = (0..count).map(module).collect();
     let env = build_with_modules(&EnvironmentInput { image_base: 0x140000000, image_size: 0x1000,
-        image_path: "a.exe", command_line: "a.exe", environment, process_id: 7, thread_id: 8 }, &modules, &as_).unwrap();
+        image_path: "a.exe", command_line: "a.exe", environment, process_id: 7, thread_id: 8, api_set: None }, &modules, &as_).unwrap();
     let bytes = data(&as_, env.base);
     (as_, env, bytes)
 }
@@ -72,7 +72,7 @@ fn environment_one_word_past_capacity_rolls_back() {
     let as_ = AddressSpace::new(0x80000).unwrap();
     let value = "x".repeat(ENV_BYTES / 2 - 3);
     assert!(build(&EnvironmentInput { image_base: 1, image_size: 4096, image_path: "a", command_line: "a",
-        environment: &[("K", &value)], process_id: 1, thread_id: 1 }, &as_).is_err());
+        environment: &[("K", &value)], process_id: 1, thread_id: 1, api_set: None }, &as_).is_err());
     assert_eq!(as_.vma_count(), 0);
 }
 
@@ -252,7 +252,7 @@ fn a_caller_supplied_current_directory_is_published_with_its_separator() {
     let params = NtProcessParameters { current_directory: "C:\\users\\me", current_directory_handle: 0,
         console_handle: 0, standard_handles: [0; 3] };
     let env = build_with_modules_and_params(&EnvironmentInput { image_base: 0x140000000, image_size: 0x1000,
-        image_path: "a.exe", command_line: "a.exe", environment: &[], process_id: 7, thread_id: 8 },
+        image_path: "a.exe", command_line: "a.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None },
         &[module(0)], &params, &as_).unwrap();
     let bytes = data(&as_, env.base);
     let (_, words) = descriptor(&bytes, env.base.as_u64(), PARAM_OFF + PARAM_CURRENT_DIRECTORY_OFF);

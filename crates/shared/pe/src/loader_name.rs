@@ -20,6 +20,10 @@ pub fn matches_utf16(wanted: &[u8], current: &[u8]) -> bool {
         })
 }
 
+/// The module's base name: everything after the last path separator; the
+/// API-set host a value is selected for is matched against it. # C: O(name length)
+pub fn base_name(value: &[u8]) -> &[u8] { ascii_basename(value) }
+
 fn ascii_basename(value: &[u8]) -> &[u8] {
     let mut start = 0;
     for (index, byte) in value.iter().enumerate() { if *byte == b'\\' || *byte == b'/' { start = index + 1; } }

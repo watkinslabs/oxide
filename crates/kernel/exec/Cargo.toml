@@ -26,6 +26,7 @@ debug-execload = []  # per-exec ELF-loader trace (interp resolve/place); split f
 
 [dev-dependencies]
 proptest = "1"
+pe       = { path = "../../shared/pe", features = ["hosted"] }  # API-set namespace fixture encoder
 
 [lints]
 workspace = true
