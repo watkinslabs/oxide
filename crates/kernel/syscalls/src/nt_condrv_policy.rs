@@ -70,7 +70,7 @@ pub(crate) fn bare_device_is_output(access: u32, attached: bool) -> Result<bool,
 /// `ConsoleHandle` of a process the runtime launcher starts. The launcher
 /// stands where the desktop shell does: a console image it starts gets a
 /// console of its own (a host window); a GUI image drops the request.
-/// A terminal-attached start is not distinguished (KI-1404).
+/// A terminal-attached start is not distinguished (KI-1412).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) const INITIAL_CONSOLE_HANDLE: u64 = sched::nt_object::condrv::uapi::CONSOLE_HANDLE_ALLOC;
 

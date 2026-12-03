@@ -22,8 +22,8 @@ pub fn graphics_value() -> Value {
 
 /// Write the selection through an account registry session. # C: O(1) requests
 pub fn record(account: &mut Client) -> Result<(), String> {
-    let key = match account.execute(Request::Create { root: Root::CurrentUser, subkey: DRIVERS_KEY.to_owned() }) {
-        Ok(Response::Handle(key)) => key,
+    let key = match account.execute(Request::Create { root: Root::CurrentUser, subkey: DRIVERS_KEY.to_owned(), options: 0 }) {
+        Ok(Response::Created { handle: key, .. }) => key,
         other => return Err(format!("create {DRIVERS_KEY}: {other:?}")),
     };
     let result = match account.execute(Request::Set { key, name: GRAPHICS_VALUE.to_owned(), value: graphics_value() }) {

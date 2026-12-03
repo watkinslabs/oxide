@@ -107,7 +107,7 @@ impl Held {
     }
     fn record(&mut self, response: &Response) {
         match response {
-            Response::Handle(handle) => { self.handles.insert(*handle); }
+            Response::Handle(handle) | Response::Created { handle, .. } => { self.handles.insert(*handle); }
             Response::Subscription(id) => { self.watches.insert(*id); }
             _ => {}
         }

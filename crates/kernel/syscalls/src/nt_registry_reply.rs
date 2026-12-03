@@ -20,6 +20,14 @@ const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_KEY_DELETED: u64 = 0xc000_017c;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
+const STATUS_CHILD_MUST_BE_VOLATILE: u64 = 0xc000_0181;
+/// `REG_CREATED_NEW_KEY`.
+const REG_CREATED_NEW_KEY: u32 = 1;
+/// `REG_OPENED_EXISTING_KEY`.
+const REG_OPENED_EXISTING_KEY: u32 = 2;
+
+/// `NtCreateKey` disposition for a create that made (`true`) or opened the key. # C: O(1)
+pub fn create_disposition(created: bool) -> u32 { if created { REG_CREATED_NEW_KEY } else { REG_OPENED_EXISTING_KEY } }
 /// Ends a key or value enumeration; user-mode enumerators stop only on this status.
 pub const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
 
@@ -199,6 +207,7 @@ pub fn failure_status(code: u8) -> u64 {
         wire::ERROR_MISSING_KEY | wire::ERROR_MISSING_VALUE => STATUS_OBJECT_NAME_NOT_FOUND,
         wire::ERROR_DELETED => STATUS_KEY_DELETED,
         wire::ERROR_ACCESS_DENIED => STATUS_ACCESS_DENIED,
+        wire::ERROR_CHILD_MUST_BE_VOLATILE => STATUS_CHILD_MUST_BE_VOLATILE,
         _ => STATUS_UNSUCCESSFUL,
     }
 }

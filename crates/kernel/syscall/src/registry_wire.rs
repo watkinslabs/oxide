@@ -35,6 +35,8 @@ pub const RESPONSE_BYTES: u8 = 7;
 pub const RESPONSE_TEXT: u8 = 8;
 pub const RESPONSE_SUBSCRIPTION: u8 = 9;
 pub const RESPONSE_NOTIFICATION: u8 = 10;
+/// A create reply: the handle and whether the key was created (1) or opened (0).
+pub const RESPONSE_CREATED: u8 = 11;
 
 pub const ERROR_INVALID_PATH: u8 = 1;
 pub const ERROR_MISSING_KEY: u8 = 2;
@@ -44,5 +46,12 @@ pub const ERROR_IO: u8 = 5;
 pub const ERROR_DELETED: u8 = 6;
 /// Caller lacks write authority over the key's hive (`31ac§3`).
 pub const ERROR_ACCESS_DENIED: u8 = 7;
+/// A non-volatile key cannot be created below a volatile one.
+pub const ERROR_CHILD_MUST_BE_VOLATILE: u8 = 8;
+
+/// `REG_OPTION_VOLATILE`: the key is never written to the hive file.
+pub const REG_OPTION_VOLATILE: u32 = 0x1;
+/// `REG_OPTION_CREATE_LINK`: create a symbolic-link key.
+pub const REG_OPTION_CREATE_LINK: u32 = 0x2;
 
 pub const MAX_FRAME: usize = 1 << 24;
