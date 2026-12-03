@@ -12,33 +12,33 @@ use crate::{
 use alloc::vec::Vec;
 use sync::{Spinlock, TaskList};
 
-const VIRGL2_CAPSET: u32 = 2;
+pub(super) const VIRGL2_CAPSET: u32 = 2;
 /// Gallium targets and virgl formats/binds as Mesa's virgl driver names them.
 const PIPE_BUFFER: u32 = 0;
-const PIPE_TEXTURE_2D: u32 = 2;
+pub(super) const PIPE_TEXTURE_2D: u32 = 2;
 const VIRGL_FORMAT_R8_UNORM: u32 = 64;
-const VIRGL_FORMAT_B8G8R8X8_UNORM: u32 = 2;
+pub(super) const VIRGL_FORMAT_B8G8R8X8_UNORM: u32 = 2;
 const VIRGL_BIND_RENDER_TARGET: u32 = 1 << 1;
 const VIRGL_BIND_SAMPLER_VIEW: u32 = 1 << 3;
 const VIRGL_BIND_INDEX_BUFFER: u32 = 1 << 5;
-const VIRGL_BIND_SCANOUT: u32 = 1 << 18;
+pub(super) const VIRGL_BIND_SCANOUT: u32 = 1 << 18;
 const DEVICE_FENCE_CTX: u64 = 700;
 /// Mesa's command buffer holds 65K dwords; one flush carries far more than
 /// the old 3 KiB frame.
 const STREAM_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
-struct Log {
-    contexts: Vec<(u32, Vec<u8>)>, creates: Vec<VirtgpuResourceParams>, transfers: Vec<VirtgpuTransfer>,
-    submits: Vec<(u32, usize, Vec<u32>)>, attached: Vec<(u32, u32, bool)>, destroyed: Vec<u32>,
-    fences: Vec<VirtgpuFence>,
+pub(super) struct Log {
+    pub(super) contexts: Vec<(u32, Vec<u8>)>, pub(super) creates: Vec<VirtgpuResourceParams>,
+    pub(super) transfers: Vec<VirtgpuTransfer>, pub(super) submits: Vec<(u32, usize, Vec<u32>)>,
+    pub(super) attached: Vec<(u32, u32, bool)>, pub(super) destroyed: Vec<u32>, pub(super) fences: Vec<VirtgpuFence>,
 }
-static LOG: Spinlock<Option<Log>, TaskList> = Spinlock::new(None);
-fn log<R>(f: impl FnOnce(&mut Log) -> R) -> R { f(LOG.lock().get_or_insert_with(Log::default)) }
+pub(super) static LOG: Spinlock<Option<Log>, TaskList> = Spinlock::new(None);
+pub(super) fn log<R>(f: impl FnOnce(&mut Log) -> R) -> R { f(LOG.lock().get_or_insert_with(Log::default)) }
 /// The device answers every command admitted so far.
-fn device_answers() { for f in log(|l| core::mem::take(&mut l.fences)) { f.fence.signal(); } }
+pub(super) fn device_answers() { for f in log(|l| core::mem::take(&mut l.fences)) { f.fence.signal(); } }
 
-struct VirglDrv;
+pub(super) struct VirglDrv;
 impl crate::DrmDriver for VirglDrv {
     fn name(&self) -> &'static str { "virtio_gpu" }
     fn version(&self) -> (u32, u32, u32) { (0, 1, 0) }
@@ -94,12 +94,12 @@ impl crate::DrmDriver for VirglDrv {
     }
 }
 
-fn ioctl(file: &File, req: u64, arg: u64) -> i64 { handle_drm_ioctl(file, req, arg).unwrap() }
-fn ptr<T>(v: &mut T) -> u64 { v as *mut T as u64 }
+pub(super) fn ioctl(file: &File, req: u64, arg: u64) -> i64 { handle_drm_ioctl(file, req, arg).unwrap() }
+pub(super) fn ptr<T>(v: &mut T) -> u64 { v as *mut T as u64 }
 const EBUSY: i64 = -(syscall::errno::Errno::Ebusy as i64);
 const EEXIST: i64 = -(syscall::errno::Errno::Eexist as i64);
 
-fn setup() -> (u32, vfs::InodeRef) {
+pub(super) fn setup() -> (u32, vfs::InodeRef) {
     *LOG.lock() = None;
     crate::registry::clear_cards_for_tests();
     unregister_all();
@@ -107,7 +107,7 @@ fn setup() -> (u32, vfs::InodeRef) {
     (card_id, make_card_inode(card_id))
 }
 
-fn create(file: &File, target: u32, format: u32, bind: u32, width: u32, height: u32, size: u32)
+pub(super) fn create(file: &File, target: u32, format: u32, bind: u32, width: u32, height: u32, size: u32)
     -> DrmVirtgpuResourceCreate
 {
     let mut rc = DrmVirtgpuResourceCreate { target, format, bind, width, height, depth: 1, array_size: 1,
@@ -116,7 +116,7 @@ fn create(file: &File, target: u32, format: u32, bind: u32, width: u32, height: 
     rc
 }
 
-fn wait(file: &File, handle: u32, flags: u32) -> i64 {
+pub(super) fn wait(file: &File, handle: u32, flags: u32) -> i64 {
     let mut w = DrmVirtgpu3dWait { handle, flags };
     ioctl(file, crate::DRM_IOCTL_VIRTGPU_WAIT, ptr(&mut w))
 }

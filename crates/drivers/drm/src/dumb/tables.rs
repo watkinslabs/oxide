@@ -31,6 +31,8 @@ pub struct DumbBuf {
     /// Host-visible window of a mappable host3d blob; its last reference
     /// releases the host resource.
     pub vram: Option<Arc<dyn crate::VirtgpuVram>>,
+    /// The object's live dma-buf, reused by every export while it lives.
+    pub dma_buf: Option<vfs::WeakFile>,
 }
 
 impl core::fmt::Debug for DumbBuf {
@@ -118,6 +120,11 @@ impl DumbTables {
         if let Some(e) = self.handles.iter_mut().find(|e| e.card_id == card_id && e.token == token && e.handle == h) {
             e.prime = true;
         }
+    }
+
+    /// Remember `file` as object `obj`'s dma-buf. # C: O(n)
+    pub fn set_export(&mut self, card_id: u32, obj: u32, file: vfs::WeakFile) {
+        if let Some(b) = self.object_mut(card_id, obj) { b.dma_buf = Some(file); }
     }
 
     /// Open a new handle `h` on live object `obj` in file `token`. # C: O(n)

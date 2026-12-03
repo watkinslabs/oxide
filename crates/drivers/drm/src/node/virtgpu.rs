@@ -12,7 +12,7 @@ mod resource;
 mod submit;
 
 mod blob;
-pub(super) use blob::{gem_close, vram_mmap};
+pub(super) use blob::{gem_close, open_handle as gem_open, vram_mmap};
 pub use blob::VramMmap;
 
 #[cfg(test)]

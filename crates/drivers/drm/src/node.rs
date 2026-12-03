@@ -6,6 +6,8 @@
 // - `auth`: per-file magic, master ownership, client capability, user-copy helpers.
 // - `publication`: `/dev/dri/cardN` inode/file ops and model/devtmpfs publication.
 // - `scanout`: runtime scanout backend hook table installed by GPU drivers.
+// - `prime`: PRIME export/import of GEM objects as dma-buf files.
+// - `virtgpu`: virtio-gpu driver-private UAPI.
 // - `uapi`: local DRM ioctl wire structs and interface constants.
 // - `tests`: node publication, auth, and ioctl contract tests.
 
@@ -18,6 +20,8 @@ mod publication;
 mod scanout;
 mod uapi;
 mod virtgpu;
+mod prime;
+pub use prime::DrmPrimeHandle;
 pub use virtgpu::VramMmap;
 #[cfg(test)]
 mod tests;
@@ -483,9 +487,8 @@ pub fn handle_drm_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
         DRM_IOCTL_GEM_CLOSE => Some(virtgpu::gem_close(driver, card_id, token, arg)),
         r if is_syncobj_ioctl(r) => Some(crate::syncobj::ioctl(crate::syncobj::Features::of(driver.as_ref()),
             crate::syncobj::Caller { card_id, token }, req, arg, user_size)),
-        DRM_IOCTL_PRIME_HANDLE_TO_FD | DRM_IOCTL_PRIME_FD_TO_HANDLE => {
-            Some(-(Errno::Einval.as_i32() as i64))
-        }
+        DRM_IOCTL_PRIME_HANDLE_TO_FD => Some(prime::handle_to_fd(card_id, token, arg)),
+        DRM_IOCTL_PRIME_FD_TO_HANDLE => Some(prime::fd_to_handle(driver, card_id, token, arg)),
         r if virtgpu::is_virtgpu_ioctl(r) => Some(virtgpu::ioctl(driver, req, arg, card_id, token, user_size)),
         _ => Some(-(Errno::Enotty.as_i32() as i64)),
     }

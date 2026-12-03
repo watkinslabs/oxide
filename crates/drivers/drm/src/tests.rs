@@ -31,7 +31,7 @@ fn default_caps_all_one_or_set() {
     // from these before it can discover whether the cursor ioctls work.
     assert_eq!(default_cap(DRM_CAP_CURSOR_WIDTH), 64);
     assert_eq!(default_cap(DRM_CAP_CURSOR_HEIGHT), 64);
-    assert_eq!(default_cap(DRM_CAP_PRIME), 0);
+    assert_eq!(default_cap(DRM_CAP_PRIME), DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT); // every GEM device
     assert_eq!(default_cap(DRM_CAP_ADDFB2_MODIFIERS), 0);
     assert_eq!(default_cap(DRM_CAP_SYNCOBJ), 0);
     assert_eq!(default_cap(DRM_CAP_SYNCOBJ_TIMELINE), 0);

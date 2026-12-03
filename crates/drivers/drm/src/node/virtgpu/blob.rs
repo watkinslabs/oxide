@@ -12,7 +12,7 @@ fn errno(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
 /// Handle creation in a file whose context exists makes the resource visible
 /// to that context, as opening a GEM object does. # C: O(files)
-pub(super) fn open_handle(driver: &Arc<dyn DrmDriver>, card_id: u32, token: u64, resource_id: u32) {
+pub(in crate::node) fn open_handle(driver: &Arc<dyn DrmDriver>, card_id: u32, token: u64, resource_id: u32) {
     let context_id = context_of(card_id, token);
     if context_id != 0 && resource_id != 0 {
         let _ = driver.virtgpu_context_resource(context_id, resource_id, true);
