@@ -19,6 +19,13 @@ pub(crate) const fn multi_waitable(kind: NtObjectType) -> bool {
         | NtObjectType::Timer | NtObjectType::Process | NtObjectType::Thread | NtObjectType::Job)
 }
 
+/// Whether a wait can name `object`: a multi-waitable kind, or a device
+/// object that signals through its own sync event (a console handle).
+/// # C: O(1)
+pub(crate) fn object_waitable(object: &sched::nt_object::NtObject) -> bool {
+    multi_waitable(object.kind()) || (object.kind() == NtObjectType::Device && object.event().is_some())
+}
+
 /// First satisfied-slot status; a wait-any adds the slot index.
 pub(crate) const STATUS_WAIT_0: u64 = 0x0000_0000;
 /// First satisfied-slot status when the acquisition took an abandoned mutant.

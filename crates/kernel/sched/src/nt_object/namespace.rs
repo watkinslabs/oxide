@@ -162,7 +162,19 @@ fn seed(namespace: &mut Namespace) {
     let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
     namespace.objects.push(NamedObject { path: MOUNT_MANAGER_LINK.into(),
         object: NtObject::new_symbolic_link(id, MOUNT_MANAGER_DEVICE.into()), permanent: true });
+    // The console device and the DOS names of the caller's console.
+    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
+    namespace.objects.push(NamedObject { path: super::condrv::CONDRV_DEVICE.into(),
+        object: NtObject::new(NtObjectType::Device, id), permanent: true });
+    for (link, target) in CONSOLE_LINKS {
+        let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
+        namespace.objects.push(NamedObject { path: link.into(), object: NtObject::new_symbolic_link(id, target.into()), permanent: true });
+    }
 }
+
+/// DOS console names and the console-device names they reach.
+pub const CONSOLE_LINKS: [(&str, &str); 3] = [("\\??\\CONIN$", "\\Device\\ConDrv\\CurrentIn"),
+    ("\\??\\CONOUT$", "\\Device\\ConDrv\\CurrentOut"), ("\\??\\CON", "\\Device\\ConDrv\\Console")];
 
 /// Mount point manager device.
 pub const MOUNT_MANAGER_DEVICE: &str = "\\Device\\MountPointManager";

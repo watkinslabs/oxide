@@ -107,6 +107,7 @@ fn the_band_is_one_row_of_border_over_the_tallest_item() {
     let origin = MenuRect { left: 0, top: 0, right: FRAME_WIDTH, bottom: 768 };
     let bar = menus.bar_rect(menu, origin, &metrics).unwrap();
     assert_eq!(bar.bottom - origin.top, metrics.bar_height);
+    assert_eq!(bar.bottom - bar.top, metrics.bar_height, "the band's own height includes its top border row");
     for position in 0..NOTEPAD_BAR.len() {
         let rect = menus.bar_item_rect(menu, position, origin, &metrics).unwrap();
         assert_eq!(rect.top, origin.top + crate::win32_menu::BAR_TOP_BORDER);

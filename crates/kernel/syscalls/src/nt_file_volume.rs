@@ -14,7 +14,6 @@ const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
-const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 
 /// Answer filesystem-information queries for the file behind `handle`.
 /// # C: O(1), O(depth × lookup + drives × lookup) for volume and attribute
@@ -22,9 +21,15 @@ pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, l
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(handle);
-    let Some(object) = table.get(native, FILE_READ_ATTRIBUTES) else {
+    let Some(object) = table.get(native, crate::nt_file_volume_abi::VOLUME_QUERY_ACCESS) else {
         return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
     };
+    if let Some(console) = object.condrv() {
+        let (status, payload) = crate::nt_condrv::volume_information(console, class, length as usize);
+        if status != 0 { return finish(io_status, u64::from(status), 0); }
+        if uaccess::copy_to_user(information, &payload).is_err() { return STATUS_ACCESS_VIOLATION; }
+        return finish(io_status, STATUS_SUCCESS, payload.len() as u64);
+    }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let Some(mount) = file.vfsmount() else { return STATUS_INVALID_HANDLE; };
     let attrs = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);

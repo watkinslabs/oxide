@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) enum ServerRequest { CloseHandle, CreateEvent, EventOp, QueryEvent, Select, CreateMutex, ReleaseMutex, QueryMutex, CreateSemaphore, ReleaseSemaphore, QuerySemaphore, CreateMapping, OpenMapping, GetMappingInfo, GetImageMapAddress, MapView, MapImageView, GetImageViewInfo, UnmapView }
+pub(super) enum ServerRequest { CloseHandle, CreateEvent, EventOp, QueryEvent, Select, CreateMutex, ReleaseMutex, QueryMutex, CreateSemaphore, ReleaseSemaphore, QuerySemaphore, CreateMapping, OpenMapping, GetMappingInfo, GetImageMapAddress, MapView, MapImageView, GetImageViewInfo, UnmapView, GetNextConsoleRequest }
 
 pub(super) fn select_opcode_kind(op: u32) -> Option<u32> {
     match op { SERVER_SELECT_WAIT => Some(0), SERVER_SELECT_WAIT_ALL => Some(1), _ => None }
@@ -28,6 +28,7 @@ pub(super) fn server_request_kind(request: u32) -> Option<ServerRequest> {
         SERVER_REQ_MAP_IMAGE_VIEW => Some(ServerRequest::MapImageView),
         SERVER_REQ_GET_IMAGE_VIEW_INFO => Some(ServerRequest::GetImageViewInfo),
         SERVER_REQ_UNMAP_VIEW => Some(ServerRequest::UnmapView),
+        SERVER_REQ_GET_NEXT_CONSOLE_REQUEST => Some(ServerRequest::GetNextConsoleRequest),
         _ => None,
     }
 }
@@ -165,8 +166,9 @@ pub(super) fn server_call(args: u64) -> u64 {
     let Some(request_size_address) = wine_arg(args, SERVER_REQUEST_SIZE) else { return STATUS_INVALID_PARAMETER; };
     let Ok(request_size) = uaccess::get_user_u32(request_size_address) else { return STATUS_INVALID_PARAMETER; };
     let Some(request) = server_request_kind(request) else { return server_reply(args, STATUS_NOT_IMPLEMENTED); };
-    if request_size != 0 && !matches!(request, ServerRequest::Select | ServerRequest::CreateEvent | ServerRequest::CreateMutex | ServerRequest::CreateSemaphore | ServerRequest::CreateMapping | ServerRequest::OpenMapping) { return server_reply(args, STATUS_INVALID_PARAMETER); }
+    if request_size != 0 && !matches!(request, ServerRequest::Select | ServerRequest::CreateEvent | ServerRequest::CreateMutex | ServerRequest::CreateSemaphore | ServerRequest::CreateMapping | ServerRequest::OpenMapping | ServerRequest::GetNextConsoleRequest) { return server_reply(args, STATUS_INVALID_PARAMETER); }
     if matches!(request, ServerRequest::Select) { return server_select(args); }
+    if matches!(request, ServerRequest::GetNextConsoleRequest) { return super::console::next_console_request(args, request_size); }
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let table = cur.thread_group.nt_handles();
     if matches!(request, ServerRequest::CreateMapping) { return mapping::server_create_mapping(args, request_size, &table); }
@@ -181,18 +183,8 @@ pub(super) fn server_call(args: u64) -> u64 {
         ServerRequest::CloseHandle => {
             let Some(handle_address) = wine_arg(args, SERVER_HANDLE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-            let handle = sched::nt_object::NtHandle::from_raw(raw);
-            let object = table.get(handle, 0);
-            if object.is_none() { STATUS_INVALID_HANDLE } else {
-                if table.is_protected_from_close(handle) { return server_reply(args, STATUS_HANDLE_NOT_CLOSABLE); }
-                crate::nt_directory_notify::close(raw);
-                let key = object.filter(|object| object.kind() == sched::nt_object::NtObjectType::Key).map(|object| object.id());
-                match table.close_with_last(handle) {
-                    Some(true) => { if let Some(key) = key { crate::nt_registry::close_watches(key); crate::nt_registry::close_remote(key); } STATUS_SUCCESS }
-                    Some(false) => STATUS_SUCCESS,
-                    None => STATUS_INVALID_HANDLE,
-                }
-            }
+            // One close owner: the same cleanup hooks as NtClose.
+            crate::nt_dispatch::close_native_handle(&table, raw)
         }
         ServerRequest::CreateEvent => {
             let (Some(access_address), Some(manual_address), Some(initial_address)) = (wine_arg(args, SERVER_HANDLE), wine_arg(args, SERVER_EVENT_MANUAL_RESET), wine_arg(args, SERVER_EVENT_INITIAL_STATE)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -303,7 +295,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let (Some(current_address), Some(maximum_address)) = (wine_arg(args, SERVER_REPLY_VALUE), wine_arg(args, SERVER_REPLY_VALUE_TWO)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             if uaccess::put_user_u32(current_address, current).is_err() || uaccess::put_user_u32(maximum_address, maximum).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
         }
-        ServerRequest::Select | ServerRequest::CreateMapping | ServerRequest::OpenMapping | ServerRequest::GetMappingInfo | ServerRequest::GetImageMapAddress | ServerRequest::MapView | ServerRequest::MapImageView | ServerRequest::GetImageViewInfo | ServerRequest::UnmapView => STATUS_INVALID_PARAMETER,
+        ServerRequest::Select | ServerRequest::CreateMapping | ServerRequest::OpenMapping | ServerRequest::GetMappingInfo | ServerRequest::GetImageMapAddress | ServerRequest::MapView | ServerRequest::MapImageView | ServerRequest::GetImageViewInfo | ServerRequest::UnmapView | ServerRequest::GetNextConsoleRequest => STATUS_INVALID_PARAMETER,
     };
     server_reply(args, status)
 }

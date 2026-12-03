@@ -190,3 +190,29 @@ fn the_wallpaper_path_round_trips() {
     assert_eq!(store.read(action::GET_DESK_WALLPAPER, 96, true), Request::Path);
     assert_eq!(store.write(action::SET_DESK_WALLPAPER, 0, None), Request::Path);
 }
+
+/// A written record is read at its own offsets: the size field is not the
+/// border. A record whose size word lands in the border makes every frame
+/// 504 pixels wide and every window's minimum tracking width over 1000.
+#[test]
+fn a_written_nonclient_record_is_read_at_its_own_offsets() {
+    let mut record = [0u8; crate::win32_gdi::NONCLIENT_BYTES];
+    record[..4].copy_from_slice(&(crate::win32_gdi::NONCLIENT_BYTES as u32).to_le_bytes());
+    let words: [i32; 9] = [1, 16, 17, 18, 19, 12, 13, 20, 21];
+    for (word, offset) in words.iter().zip(NONCLIENT_DIMENSION_OFFSETS) { record[offset..offset + 4].copy_from_slice(&word.to_le_bytes()); }
+    for (index, offset) in NONCLIENT_FACE_OFFSETS.into_iter().enumerate() {
+        record[offset..offset + 4].copy_from_slice(&(-11 - index as i32).to_le_bytes());
+        record[offset + 23] = 1;
+    }
+    let (decoded, faces) = decode_nonclient_record(&record).unwrap();
+    assert_eq!(decoded, words);
+    for (index, offset) in NONCLIENT_FACE_OFFSETS.into_iter().enumerate() { assert_eq!(faces[index][..], record[offset..offset + LOGFONTW_BYTES]); }
+    let mut store = SystemParameters::new();
+    assert_eq!(store.write(action::SET_NONCLIENT_METRICS, 0, Some(StructWrite { words: &decoded, font: None })), Request::Applied);
+    store.set_nonclient_fonts(&faces);
+    let profile = store.nonclient_profile(crate::win32_gdi::NONCLIENT_BYTES as u32, 96).unwrap();
+    for offset in NONCLIENT_DIMENSION_OFFSETS { assert_eq!(profile[offset..offset + 4], record[offset..offset + 4], "word at {offset}"); }
+    assert_eq!(store.read(action::GET_BORDER, 96, true), Request::Word(1));
+    assert_eq!(decode_nonclient_record(&record[..crate::win32_gdi::NONCLIENT_LEGACY_BYTES]).map(|(w, _)| w), Some(words));
+    assert_eq!(decode_nonclient_record(&record[..400]), None);
+}

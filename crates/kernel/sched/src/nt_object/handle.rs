@@ -106,6 +106,12 @@ impl NtHandleTable {
         NtObject::new_mutant(id, owner)
     }
 
+    /// Allocate one console-device object; waits observe `sync`. # C: O(1)
+    pub fn new_condrv(&self, object: super::condrv::ConDrvObject, sync: Option<Arc<super::NtEvent>>) -> Arc<NtObject> {
+        let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
+        NtObject::new_condrv(id, object, sync)
+    }
+
     /// Allocate one job object; waits on it observe the job's own signal. # C: O(1)
     pub fn new_job(&self) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
@@ -113,7 +119,7 @@ impl NtHandleTable {
         Arc::new(NtObject { kind: NtObjectType::Job, id, event: Some(job.sync()), semaphore: None, mutant: None,
             timer: None, completion: None, activation: None, token: None, job: Some(job), pipe: None, pipe_endpoint: None, file: None, file_info: None,
             section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None) })
+            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None })
     }
 
     /// Wrap one pipe end in a handle object. # C: O(1)
@@ -124,7 +130,7 @@ impl NtHandleTable {
             mutant: None, timer: None, completion: None, activation: None, token: None, job: None,
             pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), file: None, file_info: None, section: None,
             symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None) })
+            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None })
     }
 
     /// Allocate a waitable NT timer with a stable identity. # C: O(1)
@@ -137,7 +143,7 @@ impl NtHandleTable {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         Arc::new(NtObject { kind: NtObjectType::CompletionPort, id, event: None, semaphore: None,
             mutant: None, timer: None, completion: Some(Arc::new(NtCompletionPort::new(concurrency))), activation: None, token: None, job: None,
-            file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None) })
+            file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None })
     }
 
     pub fn new_token(&self, uid: u32, gid: u32) -> Arc<NtObject> {
@@ -445,6 +451,13 @@ impl Drop for NtHandleTable {
         for entry in entries { if let Some(object) = entry.object { release(&object); } }
     }
 }
+
+#[path = "handle/inherit.rs"]
+mod inherit;
+pub use inherit::HANDLE_FLAG_INHERIT;
+#[cfg(test)]
+#[path = "handle/inherit_tests.rs"]
+mod inherit_tests;
 
 #[cfg(test)]
 #[path = "handle/lifetime_tests.rs"]

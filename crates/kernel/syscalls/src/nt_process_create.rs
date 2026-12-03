@@ -1,6 +1,7 @@
 //! x86-64 native process creation: validate the user ABI, prepare a PE image,
 //! then publish one fully initialized task and its process/thread objects.
-//! Children: policy validates creation flags; identity publishes canonical executable metadata.
+//! Children: policy validates creation flags; identity publishes canonical executable metadata;
+//! handles plans the child's inherited and duplicated handles.
 #![cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
@@ -11,6 +12,7 @@ mod policy;
 mod identity;
 use crate::nt_process_create_attrs as attrs;
 mod desktop;
+mod handles;
 pub(crate) mod build;
 pub(crate) mod desktop_launch;
 
@@ -81,8 +83,11 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let Some((image, image_path)) = image_paths(attrs.image_name) else { return INVALID_PARAMETER; };
     let Some((command, environment, current_directory, current_directory_handle, console_handle, standard_handles)) =
         process_parameters(c.process_parameters) else { return INVALID_PARAMETER; };
+    let list = match attrs.handle_list { Some(record) => match handles::read_list(record) { Ok(list) => Some(list), Err(status) => return status }, None => None };
+    let handles = handles::plan(cur.thread_group.nt_handles(), policy::inherits_process_handles(c.process_flags as u32),
+        list, console_handle, standard_handles);
     let request = build::OwnedRequest { image, image_path, command, environment, current_directory,
-        current_directory_handle, console_handle, standard_handles };
+        current_directory_handle, handles };
     let (child, continuation) = match build::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
     let table = cur.thread_group.nt_handles();
     let process = table.insert(table.new_process(Arc::clone(&child)),

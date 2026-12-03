@@ -173,7 +173,7 @@ pub(crate) fn resolve_wait_objects(handles: u64, count: u32)
         let raw = uaccess::get_user_u64(address).map_err(|_| ())? as u32;
         let native = sched::nt_object::NtHandle::from_raw(raw);
         let object = table.get(native, SYNCHRONIZE_ACCESS).ok_or(())?;
-        if !crate::nt_wait_handles::multi_waitable(object.kind()) { return Err(()); }
+        if !crate::nt_wait_handles::object_waitable(&object) { return Err(()); }
         objects.push(object);
     }
     Ok(objects)
@@ -195,17 +195,24 @@ pub(crate) fn close_native_handle(table: &sched::nt_object::NtHandleTable, raw: 
         return if live { STATUS_HANDLE_NOT_CLOSABLE } else { STATUS_INVALID_HANDLE };
     }
     let key = table.get(native, 0).filter(|object| object.kind() == sched::nt_object::NtObjectType::Key).map(|object| object.id());
+    // Closing any handle to a console connection detaches the closing
+    // process from its console.
+    let detaches = table.get(native, 0).is_some_and(|object| matches!(object.condrv(), Some(sched::nt_object::condrv::ConDrvObject::Connection)));
     // Notify the owner before removing the entry, but only after the same
     // validity and protection checks that govern the actual close.
     crate::nt_directory_notify::close(raw);
-    match table.close_with_last(native) {
+    let status = match table.close_with_last(native) {
         Some(true) => {
             if let Some(key) = key { crate::nt_registry::close_watches(key); crate::nt_registry::close_remote(key); }
             STATUS_SUCCESS
         }
         Some(false) => STATUS_SUCCESS,
         None => STATUS_INVALID_HANDLE,
+    };
+    if detaches && status == STATUS_SUCCESS {
+        if let Some(cur) = sched::live::current() { drop(cur.thread_group.detach_nt_console()); }
     }
+    status
 }
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_NOT_MAPPED_DATA: u64 = 0xc000_001d;
@@ -1160,7 +1167,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     let raw = match uaccess::get_user_u64(address) { Ok(raw) => raw as u32, Err(_) => return STATUS_INVALID_PARAMETER };
                     let native = sched::nt_object::NtHandle::from_raw(raw);
                     let Some(object) = table.get(native, SYNCHRONIZE_ACCESS) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-                    if !crate::nt_wait_handles::multi_waitable(object.kind()) { return STATUS_INVALID_HANDLE; }
+                    if !crate::nt_wait_handles::object_waitable(&object) { return STATUS_INVALID_HANDLE; }
                     pulse_epochs.push(object.event().map(|event| event.pulse_epoch()));
                     waitables.push(object);
                 }
