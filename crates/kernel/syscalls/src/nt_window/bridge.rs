@@ -1,5 +1,5 @@
 //! Canonical HWND snapshots and compositor event delivery; no backend window registry.
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 use ipc::win32_window::{self as gui, WindowId, WindowManager, WindowRect, WinMessage};
 use syscall::nt_compositor::{self as wire, Opcode, Record};
 
@@ -56,12 +56,27 @@ fn trace_title(hwnd: u64, units: usize, title: &[u8]) {
     }
 }
 
+/// A window's text as the display names it: UTF-8, ending at the first NUL,
+/// cut at the last whole character within the Title record's bound. Window
+/// text has no length limit, so the text never decides whether the window's
+/// geometry and visibility reach the display; only the name's tail is lost.
+/// # C: O(units)
+fn display_title(units: &[u16]) -> Vec<u8> {
+    let mut title = Vec::new();
+    for c in char::decode_utf16(units.iter().copied().take_while(|unit| *unit != 0)) {
+        let mut buf = [0u8; 4];
+        let encoded = c.unwrap_or(char::REPLACEMENT_CHARACTER).encode_utf8(&mut buf).as_bytes();
+        if title.len() + encoded.len() > wire::MAX_TITLE { break; }
+        title.extend_from_slice(encoded);
+    }
+    title
+}
+
 /// Owned copy; caller releases GUI lock before encoding or transport. # C: O(windows + title)
 pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
     let window = window(hwnd)?;
     let record = state.get(window)?;
-    let title = String::from_utf16_lossy(state.text(window)?).into_bytes();
-    if title.len() > wire::MAX_TITLE || title.contains(&0) { return None; }
+    let title = display_title(state.text(window)?);
     // The window name a desktop shows comes from here and nowhere else, so
     // when it is wrong on screen this line says whether the kernel held it.
     trace_title(hwnd, state.text(window).unwrap_or(&[]).len(), &title);
@@ -422,3 +437,7 @@ mod reparent_tests;
 #[cfg(test)]
 #[path = "bridge/tests/null_driver.rs"]
 mod null_driver_tests;
+
+#[cfg(test)]
+#[path = "bridge/tests/title.rs"]
+mod title_tests;
