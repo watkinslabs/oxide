@@ -15,7 +15,6 @@ const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
 const OBJECT_NAME_INFORMATION: u32 = 1;
 const OBJECT_TYPE_INFORMATION: u32 = 2;
 const OBJECT_NAME_HEADER_BYTES: usize = 16;
-const OBJECT_TYPE_HEADER_BYTES: usize = 104;
 
 /// Return the handle's granted access in the x64 object-basic layout.
 /// # C: O(1) plus usercopy
@@ -126,17 +125,10 @@ fn query_type(kind: sched::nt_object::NtObjectType, output: u64, length: usize, 
         // Driver-host managers and IRP handles have no named type (`31gi§2`).
         sched::nt_object::NtObjectType::DeviceManager | sched::nt_object::NtObjectType::IoRequest => "",
     };
-    let units: alloc::vec::Vec<u16> = name.encode_utf16().collect();
-    let bytes = units.len().checked_mul(2)?.checked_add(2)?;
-    let required = OBJECT_TYPE_HEADER_BYTES.checked_add(bytes)?;
-    if return_length != 0 && uaccess::put_user_u32(return_length, required as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-    if length < required { return Some(STATUS_INFO_LENGTH_MISMATCH); }
+    let record = crate::nt_object_type_info::encode(name, output)?;
+    if return_length != 0 && uaccess::put_user_u32(return_length, record.len() as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+    if length < record.len() { return Some(STATUS_INFO_LENGTH_MISMATCH); }
     if output == 0 { return Some(STATUS_INVALID_PARAMETER); }
-    let mut buffer = alloc::vec![0u8; required];
-    buffer[8..10].copy_from_slice(&(bytes as u16 - 2).to_ne_bytes());
-    buffer[10..12].copy_from_slice(&(bytes as u16).to_ne_bytes());
-    buffer[16..24].copy_from_slice(&(output + OBJECT_TYPE_HEADER_BYTES as u64).to_ne_bytes());
-    for (index, unit) in units.iter().enumerate() { buffer[OBJECT_TYPE_HEADER_BYTES + index * 2..OBJECT_TYPE_HEADER_BYTES + index * 2 + 2].copy_from_slice(&unit.to_ne_bytes()); }
-    if uaccess::copy_to_user(output, &buffer).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+    if uaccess::copy_to_user(output, &record).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     Some(STATUS_SUCCESS)
 }
