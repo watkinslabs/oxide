@@ -69,6 +69,28 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     Some(completion_status(size, copied))
 }
 
+/// Write `bytes` at `va` in another process's address space, page by page,
+/// stopping at the first page the target does not map writable. Returns the
+/// bytes written. # C: O(len / page)
+pub(crate) fn write_remote(target: &vmm::AddressSpace, va: u64, bytes: &[u8]) -> usize {
+    const PAGE: u64 = hal::PAGE_SIZE_BYTES as u64;
+    let mut written = 0;
+    while written < bytes.len() {
+        let Some(dst) = va.checked_add(written as u64) else { break; };
+        let count = (bytes.len() - written).min((PAGE - (dst & (PAGE - 1))) as usize);
+        let Some(page) = hal::UserVirtAddr::new(dst & !(PAGE - 1)) else { break; };
+        let Some(vma) = target.find_vma(page) else { break; };
+        if !vma.prot.contains(vmm::VmaProt::WRITE) { break; }
+        if pmm::user_as::prefault_user_range_with_access(target, dst & !(PAGE - 1), count as u64, vmm::FaultAccess::Write).is_err() { break; }
+        // SAFETY: the target range was just faulted writable; the source is
+        // a kernel buffer distinct from the target's user pages.
+        let n = unsafe { pmm::user_as::write_foreign_user(target, dst, &bytes[written..written + count]) };
+        written += n;
+        if n != count { break; }
+    }
+    written
+}
+
 fn copy_remote_process(read: bool, target: &vmm::AddressSpace, source: u64,
                        destination: u64, size: usize) -> usize {
     const PAGE: usize = hal::PAGE_SIZE_BYTES as usize;
@@ -93,7 +115,7 @@ fn copy_remote_process(read: bool, target: &vmm::AddressSpace, source: u64,
             n
         } else {
             if uaccess::copy_from_user(&mut scratch[..count], src).is_err() { break; }
-            unsafe { pmm::user_as::write_foreign_user(&target, dst, &scratch[..count]) }
+            write_remote(target, dst, &scratch[..count])
         };
         if n == 0 { break; }
         copied += n;

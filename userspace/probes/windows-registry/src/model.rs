@@ -56,10 +56,10 @@ impl KeyHandle {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)> }
+pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)>, pub(crate) volatile: bool }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied }
+pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile }
 
 impl From<io::Error> for Error { fn from(error: io::Error) -> Self { Self::Io(error.to_string()) } }
 
@@ -77,9 +77,9 @@ pub(crate) struct Subscription { pub(crate) key: KeyHandle, pub(crate) filter: u
 #[derive(Debug)]
 pub enum Request {
     Open { root: Root, subkey: String },
-    Create { root: Root, subkey: String },
+    Create { root: Root, subkey: String, options: u32 },
     OpenRelative { key: KeyHandle, subkey: String },
-    CreateRelative { key: KeyHandle, subkey: String },
+    CreateRelative { key: KeyHandle, subkey: String, options: u32 },
     Rename { key: KeyHandle, name: String },
     Set { key: KeyHandle, name: String, value: Value },
     DeleteValue { key: KeyHandle, name: String },
@@ -100,4 +100,4 @@ pub enum Request {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Response { Handle(KeyHandle), Value(Value), Keys(Vec<String>), Values(Vec<(String, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Success, Failure(Error) }
+pub enum Response { Handle(KeyHandle), Created { handle: KeyHandle, created: bool }, Value(Value), Keys(Vec<String>), Values(Vec<(String, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Success, Failure(Error) }
