@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use vfs::Timespec64;
 
 use crate::inode::InodeError;
@@ -69,12 +71,28 @@ impl Mount {
     /// Persist `s_volume_name` through the journal. Linux `FS_IOC_SETFSLABEL`
     /// copies exactly `EXT4_LABEL_MAX` zero-padded bytes. # C: O(SB rw)
     pub fn persist_fs_label(&self, label: &[u8; EXT4_LABEL_MAX]) -> Result<(), MountError> {
-        self.run_journaled(crate::JournalCredits::new(1, 0), |m| {
-            let offset = m.superblock_offset();
-            let mut sb = m.read_meta_byte_range(offset, SUPERBLOCK_LEN)?;
+        self.update_superblock_copies(|sb| {
             sb[SB_OFF_VOLUME_NAME..SB_OFF_VOLUME_NAME + EXT4_LABEL_MAX].copy_from_slice(label);
-            crate::csum::stamp_superblock_csum(&m.sb, &mut sb);
-            m.metadata_write(offset, &sb)
+        })
+    }
+
+    /// Prepare and publish one mutation across the selected superblock and all
+    /// geometry-defined copies. The canonical metadata writer owns ordering and
+    /// publishes the complete valid set in one transaction. A corrupt selected
+    /// copy is fatal; a corrupt backup is left for e2fsck, as Linux does.
+    /// # C: O(groups × log(groups) + copies × block I/O)
+    fn update_superblock_copies(&self, mut update: impl FnMut(&mut [u8]))
+        -> Result<(), MountError> {
+        let selected = self.superblock_offset();
+        let offsets = self.sb.superblock_copy_offsets(selected);
+        let ranges: Vec<_> = offsets.iter().map(|offset| (*offset, SUPERBLOCK_LEN)).collect();
+        self.metadata_modify_ranges(&ranges, |index, bytes| {
+            if !crate::csum::verify_superblock_csum(&self.sb, bytes) {
+                return if offsets[index] == selected { Err(MountError::BadChecksum) } else { Ok(()) };
+            }
+            update(bytes);
+            crate::csum::stamp_superblock_csum(&self.sb, bytes);
+            Ok(())
         })
     }
 

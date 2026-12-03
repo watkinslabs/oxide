@@ -1,3 +1,5 @@
+    use alloc::vec;
+
     use super::*;
 
     /// Build a minimum-viable 1024-byte ext4 superblock with the
@@ -360,6 +362,24 @@
         let sb = Superblock::parse(&b).unwrap();
         assert_eq!(sb.group_count(), 64);
         assert_eq!(sb.group_metadata_overhead(), 1 + 64 * 3 + 3 + 6);
+    }
+
+    #[test]
+    fn superblock_copy_offsets_include_selected_primary_and_sparse_backups() {
+        let mut b = make_sb(64 * 8, 64 * 128 + 1, 0, 128, 8,
+                            EXT4_SUPER_MAGIC, INCOMPAT_META_BG, 128);
+        b[0x14..0x18].copy_from_slice(&1u32.to_le_bytes());
+        b[0x5c..0x60].copy_from_slice(&COMPAT_SPARSE_SUPER2.to_le_bytes());
+        b[0x24c..0x250].copy_from_slice(&5u32.to_le_bytes());
+        b[0x250..0x254].copy_from_slice(&63u32.to_le_bytes());
+        let sb = Superblock::parse(&b).unwrap();
+        let selected = 1_000 * 1024;
+        assert_eq!(sb.superblock_copy_offsets(selected), vec![
+            SUPERBLOCK_OFFSET,
+            641 * 1024,
+            selected,
+            8_065 * 1024,
+        ]);
     }
 
     #[test]

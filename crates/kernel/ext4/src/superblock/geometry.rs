@@ -1,6 +1,8 @@
 //! Canonical ext4 block/cluster/group geometry conversions.
 
-use super::{INCOMPAT_META_BG, RO_COMPAT_BIGALLOC, Superblock, SuperblockError};
+use alloc::vec::Vec;
+
+use super::{INCOMPAT_META_BG, RO_COMPAT_BIGALLOC, SUPERBLOCK_OFFSET, Superblock, SuperblockError};
 
 impl Superblock {
     /// Validate complete mount geometry against the backing device. # C: O(1)
@@ -41,6 +43,29 @@ impl Superblock {
         if self.blocks_per_group == 0 { return 0; }
         self.blocks_count().saturating_sub(u64::from(self.first_data_block))
             .div_ceil(u64::from(self.blocks_per_group)) as u32
+    }
+
+    /// Byte offsets of every superblock copy, including a nonstandard copy
+    /// selected by `sb=`. Linux updates the selected primary and walks group
+    /// zero plus every sparse backup; sorting also gives the metadata writer a
+    /// stable lock order. # C: O(groups × log(groups))
+    pub(crate) fn superblock_copy_offsets(&self, selected: u64) -> Vec<u64> {
+        let mut offsets = Vec::new();
+        offsets.push(selected);
+        for group in 0..self.group_count() {
+            if !self.group_has_super(group) { continue; }
+            let offset = if group == 0 {
+                SUPERBLOCK_OFFSET
+            } else {
+                let block = u64::from(self.first_data_block)
+                    + u64::from(group) * u64::from(self.blocks_per_group);
+                block.saturating_mul(u64::from(self.block_size))
+            };
+            offsets.push(offset);
+        }
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets
     }
 
     /// Whether allocation bitmaps and descriptor free counts use clusters.
