@@ -13,7 +13,7 @@ use syscall::nt::{self, NtCall, NtWindowCall, NtWindowMessage};
 pub(crate) mod owner;
 #[path = "nt_window/class_background.rs"]
 mod class_background;
-pub(crate) use class_background::{register_class_desc_for_current, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, set_thread_dpi_context_for_current, creation_dpi_context_for_current};
+pub(crate) use class_background::{register_class_desc_for_current, release_process_classes, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, set_thread_dpi_context_for_current, creation_dpi_context_for_current};
 #[path = "nt_window/client_procs.rs"]
 mod client_procs;
 pub(crate) use client_procs::{publish_client_procs_for_current, claim_builtin_registration_for_current, claim_init_builtin_classes_callback_for_current, alloc_winproc_for_current, dialog_proc_for_current};
@@ -349,7 +349,10 @@ pub(crate) fn unregister_class_for_current(name: &[u16], instance: u64) -> bool 
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return false; };
-    entries[index].state.unregister_class_from(name, instance).is_ok()
+    let Ok(atom) = entries[index].state.unregister_class_from(name, instance) else { return false; };
+    drop(entries);
+    USER_ATOMS.lock().release_class_atom(atom);
+    true
 }
 
 #[path = "nt_window/menu.rs"]

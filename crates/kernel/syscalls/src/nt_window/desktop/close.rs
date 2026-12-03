@@ -16,9 +16,11 @@ const CLOSE_CPU: usize = 0;
 struct Pending { desktop: Arc<NtObject>, generation: u64 }
 
 /// Canonical process final exit (`sched::live::set_desktop_detach_hook`):
-/// detach from the desktop and its display connections, then consult the
-/// desktop close. # C: O(bindings^2); # Ctx: process exit, no GUI lock
+/// the process's window classes go, detach from the desktop and its display
+/// connections, then consult the desktop close.
+/// # C: O(bindings^2 + classes); # Ctx: process exit, no GUI lock
 pub fn process_exit(group: &Arc<ThreadGroup>) {
+    crate::nt_window::release_process_classes(group);
     if let Some(left) = crate::nt_compositor::disconnect(group) { after_detach(&left, group); }
 }
 

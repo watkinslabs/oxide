@@ -35,13 +35,16 @@ pub struct ClassRegistration<'a> { pub name: &'a [u16], pub wndproc: u64, pub cb
     pub unicode: bool, pub style: u32, pub background: u64, pub cursor: u64, pub icon: u64, pub icon_sm: u64, pub module: u64,
     pub menu_name: u64,
     /// A builtin registration is global whatever its style says.
-    pub builtin: bool }
+    pub builtin: bool,
+    /// The user-atom-table atom issued for a string name; an integral name
+    /// ("#32770") is its own atom and carries zero here.
+    pub atom: u16 }
 
 impl<'a> ClassRegistration<'a> {
     /// # C: O(1)
     pub const fn new(name: &'a [u16], wndproc: u64) -> Self {
         Self { name, wndproc, cb_cls_extra: 0, cb_wnd_extra: 0, unicode: true, style: 0, background: 0,
             cursor: 0, icon: 0, icon_sm: 0, module: 0, menu_name: 0,
-            builtin: false }
+            builtin: false, atom: 0 }
     }
 }

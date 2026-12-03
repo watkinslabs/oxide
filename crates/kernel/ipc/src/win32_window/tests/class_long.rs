@@ -6,7 +6,7 @@ fn manager() -> (WindowManager, super::super::WindowId, u16) {
     let name = [b'E' as u16, b'd' as u16, b'i' as u16, b't' as u16];
     let atom = manager.register_class_desc(ClassRegistration {
         cb_cls_extra: 8, cb_wnd_extra: 6, style: 0x0008, background: 5, cursor: 0x1_0001, icon: 7, icon_sm: 9, module: 0x4000,
-        ..ClassRegistration::new(&name, 0xdead_beef) }).unwrap();
+        atom: crate::win32_window::MIN_STRING_ATOM + 1, ..ClassRegistration::new(&name, 0xdead_beef) }).unwrap();
     let window = manager.create_class_atom(1, None, atom).unwrap();
     (manager, window, atom)
 }
@@ -73,7 +73,7 @@ fn the_class_extra_block_is_shared_by_every_window_of_the_class() {
     assert_eq!(manager.class_long(sibling, 4, 4), Ok(0x5566_7788));
     // Positive control: a window of another class reads its own block.
     let other = [b'O' as u16];
-    let second = manager.register_class_desc(ClassRegistration { cb_cls_extra: 8, ..ClassRegistration::new(&other, 1) }).unwrap();
+    let second = manager.register_class_desc(ClassRegistration { cb_cls_extra: 8, atom: crate::win32_window::MIN_STRING_ATOM + 2, ..ClassRegistration::new(&other, 1) }).unwrap();
     let stranger = manager.create_class_atom(1, None, second).unwrap();
     assert_eq!(manager.class_long(stranger, 4, 4), Ok(0));
 }

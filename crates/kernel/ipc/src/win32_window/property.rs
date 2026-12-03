@@ -50,7 +50,7 @@ impl UserAtomTable {
         }
         let index = self.names.iter().position(Option::is_none).unwrap_or(self.names.len());
         if index >= 0x4000 - 1 { return None; }
-        let entry = Some(super::AtomName { name: name.to_vec(), permanent: false, property_refs: 1 });
+        let entry = Some(super::AtomName { name: name.to_vec(), permanent: false, property_refs: 1, class_refs: 0 });
         if index == self.names.len() { self.names.push(entry); } else { self.names[index] = entry; }
         u16::try_from(0xc000usize + index + 1).ok()
     }
@@ -63,7 +63,7 @@ impl UserAtomTable {
         let Some(Some(entry)) = self.names.get_mut(index) else { return; };
         if entry.property_refs == 0 { return; }
         entry.property_refs -= 1;
-        if entry.property_refs == 0 && !entry.permanent { self.names[index] = None; }
+        if entry.property_refs == 0 && entry.class_refs == 0 && !entry.permanent { self.names[index] = None; }
     }
 }
 

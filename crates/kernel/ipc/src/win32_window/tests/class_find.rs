@@ -7,8 +7,11 @@ const NAME: [u16; 3] = [b'B' as u16, b'T' as u16, b'N' as u16];
 const MOD_A: u64 = 0x0001_0000;
 const MOD_B: u64 = 0x0002_0000;
 
+/// The user-atom-table atom of `NAME`: one name has one atom, whoever registers it.
+const NAME_ATOM: u16 = MIN_STRING_ATOM + 1;
+
 fn local(module: u64, wndproc: u64) -> ClassRegistration<'static> {
-    ClassRegistration { module, ..ClassRegistration::new(&NAME, wndproc) }
+    ClassRegistration { module, atom: NAME_ATOM, ..ClassRegistration::new(&NAME, wndproc) }
 }
 
 #[test]
@@ -16,7 +19,7 @@ fn two_modules_registering_one_name_get_two_classes() {
     let mut manager = WindowManager::new();
     let first = manager.register_class_desc(local(MOD_A, 0x1000)).unwrap();
     let second = manager.register_class_desc(local(MOD_B, 0x2000)).unwrap();
-    assert_ne!(first, second);
+    assert_eq!((first, second), (NAME_ATOM, NAME_ATOM), "the class atom is the name's atom");
     assert_eq!(manager.class_wndproc_from(&NAME, MOD_A), Some(0x1000));
     assert_eq!(manager.class_wndproc_from(&NAME, MOD_B), Some(0x2000));
     // Positive control: the same module twice is still a duplicate.
@@ -40,12 +43,12 @@ fn a_global_class_is_found_without_an_instance_match() {
     assert_eq!(manager.find_class_by_atom(atom, MOD_B).map(|class| class.atom), Some(atom));
     // A builtin registration is global whatever its style says.
     let other = [b'E' as u16];
-    manager.register_class_desc(ClassRegistration { builtin: true, module: MOD_A, ..ClassRegistration::new(&other, 0x4000) }).unwrap();
+    manager.register_class_desc(ClassRegistration { builtin: true, module: MOD_A, atom: NAME_ATOM + 1, ..ClassRegistration::new(&other, 0x4000) }).unwrap();
     assert_eq!(manager.class_wndproc_from(&other, MOD_B), Some(0x4000));
     // Positive control: the same registration without the global marks is
     // invisible from the other module.
     let third = [b'F' as u16];
-    manager.register_class_desc(ClassRegistration { module: MOD_A, ..ClassRegistration::new(&third, 0x5000) }).unwrap();
+    manager.register_class_desc(ClassRegistration { module: MOD_A, atom: NAME_ATOM + 2, ..ClassRegistration::new(&third, 0x5000) }).unwrap();
     assert_eq!(manager.class_wndproc_from(&third, MOD_B), None);
 }
 
@@ -66,7 +69,7 @@ fn unregistering_from_the_wrong_module_is_refused() {
     manager.register_class_desc(local(MOD_A, 0x1000)).unwrap();
     assert_eq!(manager.unregister_class_from(&NAME, MOD_B), Err(WindowError::NoSuchWindow));
     // Positive control: the registering module removes it.
-    assert_eq!(manager.unregister_class_from(&NAME, MOD_A), Ok(()));
+    assert_eq!(manager.unregister_class_from(&NAME, MOD_A), Ok(NAME_ATOM));
     assert_eq!(manager.class_wndproc_from(&NAME, MOD_A), None);
 }
 
@@ -77,7 +80,7 @@ fn a_live_window_blocks_unregistration() {
     let window = manager.create_class_from(7, None, &NAME, MOD_A).unwrap();
     assert_eq!(manager.unregister_class_from(&NAME, MOD_A), Err(WindowError::ClassInUse));
     manager.destroy(window).unwrap();
-    assert_eq!(manager.unregister_class_from(&NAME, MOD_A), Ok(()));
+    assert_eq!(manager.unregister_class_from(&NAME, MOD_A), Ok(NAME_ATOM));
 }
 
 #[test]
@@ -105,4 +108,47 @@ fn creation_reports_a_dead_parent_before_an_unknown_class() {
     assert_eq!(manager.create_class_from(7, None, &UNKNOWN, 0), Err(WindowError::NoSuchClass));
     assert_eq!(manager.create_class_atom(7, None, atom.wrapping_add(1)), Err(WindowError::NoSuchClass));
     assert!(manager.create_class_atom(7, None, atom).is_ok());
+}
+
+/// A string name with no atom from the user atom table is not registered:
+/// the class atom has one owner. An integral name is its own atom.
+#[test]
+fn a_string_class_needs_its_user_table_atom() {
+    let mut manager = WindowManager::new();
+    assert_eq!(manager.register_class_desc(ClassRegistration::new(&NAME, 1)), Err(WindowError::InvalidParent));
+    let integral = [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'7' as u16, b'0' as u16];
+    assert_eq!(manager.register_class_desc(ClassRegistration::new(&integral, 1)), Ok(32770));
+}
+
+/// Class, message and property names share one table: a class name's atom
+/// reads back as the name, and the slot lives while any holder remains.
+#[test]
+fn class_atoms_come_from_the_user_atom_table_and_read_back_as_their_name() {
+    let mut atoms = UserAtomTable::new();
+    let message = atoms.register(&[b'M' as u16]).unwrap();
+    let class = atoms.add_class_atom(&NAME).unwrap();
+    assert_ne!(class, message, "a class atom never names a message");
+    assert_eq!(atoms.name(class), Some(&NAME[..]));
+    assert_eq!(atoms.add_class_atom(&NAME), Some(class), "a second registration of the name shares its atom");
+    atoms.release_class_atom(class);
+    assert_eq!(atoms.name(class), Some(&NAME[..]), "one reference remains");
+    atoms.release_class_atom(class);
+    assert_eq!(atoms.name(class), None, "the last reference frees the name");
+}
+
+/// An exiting process's classes leave with it, and the class references its
+/// registrations took in the user atom table come back: the name goes once
+/// nothing else holds it.
+#[test]
+fn an_exiting_process_returns_its_class_atoms() {
+    let mut atoms = UserAtomTable::new();
+    let mut manager = WindowManager::new();
+    let atom = atoms.add_class_atom(&NAME).unwrap();
+    manager.register_class_desc(ClassRegistration { atom, ..ClassRegistration::new(&NAME, 1) }).unwrap();
+    let window = manager.create_class_atom(7, None, atom).unwrap();
+    let classes = manager.take_classes();
+    assert_eq!(classes.iter().map(|class| class.atom).collect::<Vec<_>>(), [atom], "a live window does not hold a class of an exiting process");
+    assert_eq!(manager.class_name(window), None);
+    for class in classes { atoms.release_class_atom(class.atom); }
+    assert_eq!(atoms.name(atom), None);
 }

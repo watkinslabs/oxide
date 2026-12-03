@@ -296,6 +296,12 @@ impl File {
     /// `file->private_data` slot write. # C: O(1)
     pub fn set_private_data(&self, v: u64) { self.private_data.store(v, Ordering::Release); }
 
+    /// Install a lazily allocated private owner exactly once. The returned
+    /// value is the observed slot on failure. # C: O(1)
+    pub fn compare_exchange_private_data(&self, current: u64, new: u64) -> Result<u64, u64> {
+        self.private_data.compare_exchange(current, new, Ordering::AcqRel, Ordering::Acquire)
+    }
+
     /// Revocation epoch this description was opened at (`0` = not bound to a
     /// revocable device). The device compares its current epoch against this
     /// to decide whether the description is dead. # C: O(1)
