@@ -11,7 +11,12 @@ app|7-zip|7-Zip|26.06|LGPL-2.1-or-later with BSD-3-Clause and unRAR restriction|
 app|putty|PuTTY|0.85|MIT|https://the.earth.li/~sgtatham/putty/0.85/w64/putty.zip|putty-0.85-w64.zip|e0b36e5381ecc78dd06a291bab25fb9d95bc991d0d864cf2741a5bde82816668|C:\Program Files\PuTTY
 app|sumatrapdf|SumatraPDF|3.6.1|GPL-3.0-only|https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip|SumatraPDF-3.6.1-64.zip|98b33a518d42986856d225064b0cd2d3643ecf78cbf84ab873d26cc51877a544|C:\Program Files\SumatraPDF
 app|irfanview|IrfanView|4.76|Freeware, non-commercial use|https://www.irfanview.info/files/iview476_x64.zip|iview476_x64.zip|37f10e9c6ecfeba3d5c0f16cc6f07bdda4ffdf85069613d25ec51f8e4733a9eb|C:\Program Files\IrfanView
+app|dxvk|DXVK|3.2|Zlib|https://github.com/doitsujin/dxvk/releases/download/v3.2/dxvk-3.2.tar.gz|dxvk-3.2.tar.gz|17449ed21602377971289eb2984750699825ac1bac3bbfa2426b2bba0f355692|C:\Program Files\DXVK
 app|puzzles|Simon Tatham's Portable Puzzle Collection|20261129.8291b01|MIT|https://www.chiark.greenend.org.uk/~sgtatham/puzzles/puzzles.zip|puzzles.zip|8230c73f8c1b57ea59d954d423f29e174cccc9ecc010e36ba3222ae198fb12ca|C:\Program Files\Puzzles
+# root|app id|archive directory installed as the tree. DXVK ships one DLL set
+# per architecture; the 64-bit set is installed. It offers no program: a
+# Direct3D program loads it from its own directory, where the loader looks first.
+root|dxvk|dxvk-3.2/x64
 # omit|app id|archive path an installed copy lacks. Notepad++'s installer writes
 # doLocalConf.xml only when asked to keep settings beside the program; without
 # it settings live in %APPDATA%\Notepad++, which an account can write.
