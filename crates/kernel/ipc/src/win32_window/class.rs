@@ -38,8 +38,14 @@ impl WindowManager {
         self.register_class_with_background(name, wndproc, cb_wnd_extra, unicode, style, 0)
     }
     /// Retain the raw hbrBackground with the class; the default procedure erases with it. # C: O(N_classes + name)
+    /// Hosted fixtures only: production registration enters through
+    /// `register_class_desc` with the atom the user atom table issued. Here a
+    /// name already registered keeps its atom and a new one takes the next
+    /// above every class atom this manager holds, read from its own classes.
     pub fn register_class_with_background(&mut self, name: &[u16], wndproc: u64, cb_wnd_extra: i32, unicode: bool, style: u32, background: u64) -> Result<u16, WindowError> {
-        self.register_class_desc(ClassRegistration { cb_wnd_extra, unicode, style, background, ..ClassRegistration::new(name, wndproc) })
+        let atom = self.classes.iter().find(|class| same_name(&class.name, name)).map(|class| class.atom)
+            .unwrap_or_else(|| self.classes.iter().map(|class| class.atom).filter(|atom| *atom >= MIN_STRING_ATOM).max().map_or(MIN_STRING_ATOM, |atom| atom.saturating_add(1)));
+        self.register_class_desc(ClassRegistration { cb_wnd_extra, unicode, style, background, atom, ..ClassRegistration::new(name, wndproc) })
     }
     /// Admit one whole WNDCLASSEXW into the canonical class owner. A name
     /// already registered by a module this registration would answer, with the
@@ -54,12 +60,12 @@ impl WindowManager {
         let local = registration_is_local(desc.style, desc.builtin);
         if desc.name.is_empty() { return Err(WindowError::InvalidParent); }
         if self.find_class(desc.name, desc.module).is_some_and(|class| class.local == local) { return Err(WindowError::InvalidParent); }
-        // An integral name ("#32769") is its own atom; every other name draws
-        // from the string-atom range, so the two can never meet.
+        // An integral name ("#32769") is its own atom; every other name is
+        // the string atom the user atom table issued for it, so a class atom
+        // names the class's own name wherever an atom is read back.
         let integral = integral_atom(desc.name);
         if integral.is_some_and(|atom| self.classes.iter().any(|class| class.atom == atom && class.local == local)) { return Err(WindowError::InvalidParent); }
-        let atom = integral.unwrap_or(self.next_atom.max(MIN_STRING_ATOM));
-        let next = if integral.is_some() { self.next_atom } else { atom.checked_add(1).ok_or(WindowError::NoSuchWindow)? };
+        let atom = match integral { Some(atom) => atom, None if desc.atom >= MIN_STRING_ATOM => desc.atom, None => return Err(WindowError::InvalidParent) };
         let mut owned_name = Vec::new();
         owned_name.try_reserve_exact(desc.name.len()).map_err(|_| WindowError::NoMemory)?;
         owned_name.extend_from_slice(desc.name);
@@ -73,7 +79,6 @@ impl WindowManager {
         // A local class precedes every global one of the same name, so a
         // lookup from its own module reaches it first.
         if local { self.classes.insert(0, class); } else { self.classes.push(class); }
-        self.next_atom = next;
         Ok(atom)
     }
     /// The class procedure in the class's own flavour. # C: O(N_classes)
@@ -156,15 +161,45 @@ impl WindowManager {
         self.class_name_by_atom(atom)
     }
     /// Remove a class only after all windows carrying its atom are gone. # C: O(N_classes + N_windows)
-    pub fn unregister_class(&mut self, name: &[u16]) -> Result<(), WindowError> { self.unregister_class_from(name, 0) }
+    pub fn unregister_class(&mut self, name: &[u16]) -> Result<u16, WindowError> { self.unregister_class_from(name, 0) }
     /// Remove a class the unregistering module is entitled to remove, and only
     /// once every window carrying its atom is gone. A class another module
     /// registered is not found at all. # C: O(N_classes + N_windows)
-    pub fn unregister_class_from(&mut self, name: &[u16], instance: u64) -> Result<(), WindowError> {
+    /// Answers the removed class's atom, whose user-atom-table reference the
+    /// caller releases.
+    pub fn unregister_class_from(&mut self, name: &[u16], instance: u64) -> Result<u16, WindowError> {
         let index = self.find_class_index(name, instance).ok_or(WindowError::NoSuchWindow)?;
         let atom = self.classes[index].atom;
         if self.windows.iter().any(|(_, window)| window.class_atom == Some(atom)) { return Err(WindowError::ClassInUse); }
         self.classes.remove(index);
-        Ok(())
+        Ok(atom)
     }
 }
+
+impl UserAtomTable {
+    /// Take one class reference on `name`'s atom, adding the name when absent.
+    /// # C: O(N_atoms * N_name)
+    pub fn add_class_atom(&mut self, name: &[u16]) -> Option<u16> {
+        if name.is_empty() || name.len() > 255 { return None; }
+        if let Some(index) = self.names.iter().position(|entry| entry.as_ref().is_some_and(|entry| same_name(&entry.name, name))) {
+            let entry = self.names[index].as_mut()?;
+            entry.class_refs = entry.class_refs.checked_add(1)?;
+            return MIN_STRING_ATOM.checked_add(u16::try_from(index + 1).ok()?);
+        }
+        let index = self.names.iter().position(Option::is_none).unwrap_or(self.names.len());
+        if index >= usize::from(u16::MAX - MIN_STRING_ATOM) { return None; }
+        let entry = Some(AtomName { name: name.to_vec(), permanent: false, property_refs: 0, class_refs: 1 });
+        if index == self.names.len() { self.names.push(entry); } else { self.names[index] = entry; }
+        MIN_STRING_ATOM.checked_add(u16::try_from(index + 1).ok()?)
+    }
+    /// Drop one class reference; the name goes when nothing else holds it.
+    /// # C: O(1)
+    pub fn release_class_atom(&mut self, atom: u16) {
+        let Some(index) = atom.checked_sub(MIN_STRING_ATOM).and_then(|value| value.checked_sub(1)).map(usize::from) else { return; };
+        let Some(Some(entry)) = self.names.get_mut(index) else { return; };
+        if entry.class_refs == 0 { return; }
+        entry.class_refs -= 1;
+        if entry.class_refs == 0 && entry.property_refs == 0 && !entry.permanent { self.names[index] = None; }
+    }
+}
+

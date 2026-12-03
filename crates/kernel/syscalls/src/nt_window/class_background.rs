@@ -4,8 +4,14 @@ use super::*;
 
 /// Admit a whole WNDCLASSEXW, cursor included, into the canonical class owner.
 /// # C: O(processes + classes)
+/// A string name takes its atom from the user atom table, the one owner
+/// `NtUserGetAtomName` reads, before the class record exists; a refused
+/// registration gives the reference back. # C: O(processes + classes + N_atoms)
 pub(crate) fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Option<u64> {
-    with_entry(|entry| entry.state.register_class_desc(desc).ok().map(|atom| atom as u64)).flatten()
+    let atom = if ipc::win32_window::integral_atom(desc.name).is_some() { 0 } else { USER_ATOMS.lock().add_class_atom(desc.name)? };
+    let result = with_entry(|entry| entry.state.register_class_desc(ipc::win32_window::ClassRegistration { atom, ..desc }).ok()).flatten();
+    if result.is_none() && atom != 0 { USER_ATOMS.lock().release_class_atom(atom); }
+    result.map(u64::from)
 }
 
 /// Raw class background, class style and client rectangle of a window the

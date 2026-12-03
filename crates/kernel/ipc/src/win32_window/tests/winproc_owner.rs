@@ -10,7 +10,7 @@ const NAME: [u16; 3] = [b'A' as u16, b'p' as u16, b'p' as u16];
 
 fn unicode_class() -> (WindowManager, super::super::WindowId) {
     let mut windows = WindowManager::new();
-    let atom = windows.register_class_desc(ClassRegistration::new(&NAME, PROC_W)).unwrap();
+    let atom = windows.register_class_desc(ClassRegistration { atom: crate::win32_window::MIN_STRING_ATOM + 1, ..ClassRegistration::new(&NAME, PROC_W) }).unwrap();
     let window = windows.create_class_atom(1, None, atom).unwrap();
     (windows, window)
 }
@@ -72,7 +72,7 @@ fn the_edit_control_handle_is_answered_unresolved_across_flavours() {
     assert_eq!(windows.window_proc_for(edit, true, true), PROC_A);
     // A builtin class procedure registered by address resolves to its slot,
     // and a window of it takes the creating call's flavour.
-    let atom = windows.register_class_desc(ClassRegistration { builtin: true, ..ClassRegistration::new(&NAME, PROC_W) }).unwrap();
+    let atom = windows.register_class_desc(ClassRegistration { builtin: true, atom: crate::win32_window::MIN_STRING_ATOM + 1, ..ClassRegistration::new(&NAME, PROC_W) }).unwrap();
     let window = windows.create_class_atom(1, None, atom).unwrap();
     assert_eq!(windows.get(window).unwrap().wndproc, edit);
     windows.set_creation_encoding(window, true).unwrap();

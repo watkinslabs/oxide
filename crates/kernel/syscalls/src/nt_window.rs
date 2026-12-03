@@ -349,7 +349,10 @@ pub(crate) fn unregister_class_for_current(name: &[u16], instance: u64) -> bool 
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return false; };
-    entries[index].state.unregister_class_from(name, instance).is_ok()
+    let Ok(atom) = entries[index].state.unregister_class_from(name, instance) else { return false; };
+    drop(entries);
+    USER_ATOMS.lock().release_class_atom(atom);
+    true
 }
 
 #[path = "nt_window/menu.rs"]
