@@ -6,7 +6,7 @@ Historical Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`.
 
 | Population | Inventory | Oxide evidence | Failures / incomplete | Ignored or pending |
 |---|---:|---:|---:|---|
-| Linux ext4 KUnit registrations | 18 across 4 objects | 6 ported, 5 adapted, 2 partial | 0 in the mapped hosted cases | 5 allocator cases unmapped |
+| Linux ext4 KUnit registrations | 18 across 4 objects | 6 ported, 10 adapted, 2 partial | 0 in the mapped hosted cases | 0 unmapped |
 | ext4-specific fstests | 71 | 10 passes | 0 in attempted set | 61 unrun |
 | Generic fstests candidates | 809 | 20 passes | 0 in attempted set | 789 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
@@ -61,7 +61,7 @@ Registrations include parameterized and config-conditional tests. The count desc
 | Status | Branch | Test area | Upstream registrations | Evidence |
 |---|---|---|---:|---|
 | Focused pass | C1611 | inode | 1 | The full 16-vector extra-timestamp decode family maps to the independent disk-field round-trip control. |
-| Partial | C1611 | mballoc | 7 | Two allocation/free cases map to the independent wraparound, exhaustion and free-range control; five buddy/marking/cost cases remain unmapped. |
+| Focused pass | C1612 | mballoc | 7 | Allocation/free publication uses real-media bitmap and counter checks; buddy generation and mutation map to canonical bitmap summaries, exact invalidation/rebuild and a packed independent oracle. The slow cost case asserts no timing threshold, so only its repeated-mutation correctness is credited. |
 | Focused pass | B3658 | extents | 3 | All three parameter families map to independent real-image conversion controls; two mappings remain partial where Oxide has no second extent-status cache. |
 | Focused pass | C1608 | hash | 7 | Vectors, seed, invalid algorithm, keyless SipHash, signedness and casefold behavior all map to independent controls. |
 
@@ -93,7 +93,7 @@ The case CSV now includes the upstream group tags and directly invoked prerequis
 
 ## Reproducible runs
 
-Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. The authoritative CSV records 21 ported mappings, 39 adapted mappings, 21 partial mappings and 269 unmapped registrations. An unmapped case can overlap existing hosted coverage.
+Generate the case-by-case TSV with `python3 tools/conformance/ext4-kunit-inventory.py /path/to/linux/fs/ext4`. Against Linux 7.2-rc4, the authoritative CSV records 6 ported mappings, 10 adapted mappings, 2 partial mappings and zero unmapped registrations. Partial credit remains explicit and can overlap broader hosted coverage.
 
 Run `cargo test --no-fail-fast -p ext4 --features hosted -- --test-threads=2` with TMPDIR on a filesystem large enough for the boot-image fixtures. The final ext4 hosted suite passed 965 tests with nine ignored.
 
