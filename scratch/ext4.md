@@ -1,10 +1,10 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-02 at `9c0e96922`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-02 at `6daf8cfb6`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
-Merged main includes the live inode goal, extent-zeroout ceiling, preallocation controls and extent scan bounds. B3820 owns the KI-1336 `mb_max_linear_groups` slice: optimized allocation inspects the configured adjacent prefix before its shared order indexes. Later short branches own the remaining allocator statistics, prefetch, trim and rate-limit consumers. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes the live inode goal, extent-zeroout ceiling, preallocation and scan-order controls. B3821 owns the KI-1336 `mb_stats` slice: one disabled-by-default switch gates request, full-grant, allocated-block and group-considered counters in the live allocator. Later short branches own the remaining prefetch, trim, superblock-threshold and rate-limit consumers. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -27,6 +27,7 @@ Merged main includes the live inode goal, extent-zeroout ceiling, preallocation 
 | FIXED / SOURCE 3a0283f8e | B3815-ext4-sysfs-scan-limits | KI-1336 allocator scan-limit slice | Live minimum and maximum extent counts bound satisfied best-fit and unsatisfied allocation scans; short extents count toward the maximum |
 | FIXED / SOURCE 66114fc6e | B3816-ext4-sysfs-order2-limit | KI-1336 power-of-two buddy threshold slice | One live `fls(request_clusters)` threshold gates power-of-two largest-free-order candidates in both optimized selection paths |
 | FIXED / SOURCE 9c0e96922 | B3820-ext4-sysfs-linear-scan-limit | KI-1336 linear-group prefix slice | One live group count preserves locality before optimized order-index candidates; the complete walk validates each canonical bitmap once |
+| FIXED / SOURCE 6daf8cfb6 | B3821-ext4-sysfs-allocator-stats | KI-1336 allocator-statistics slice | One disabled-by-default sysfs owner gates live request, full-grant, allocated-block and group-considered counters; disabling freezes rather than resets them |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -66,6 +67,7 @@ Merged main includes the live inode goal, extent-zeroout ceiling, preallocation 
 | FIXED / SOURCE 3a0283f8e | B3815-ext4-sysfs-scan-limits | 5c | Implement KI-1336 `mb_min_to_scan` / `mb_max_to_scan` slice | Sysfs and the bitmap extent scanner share one pair of owners; exact fits remain immediate while satisfied and unsatisfied searches use their respective limits |
 | FIXED / SOURCE 66114fc6e | B3816-ext4-sysfs-order2-limit | 5c | Implement KI-1336 `mb_order2_req` slice | Sysfs and both optimized candidate selectors share one threshold; non-power-of-two and one-cluster requests retain non-buddy criteria |
 | FIXED / SOURCE 9c0e96922 | B3820-ext4-sysfs-linear-scan-limit | 5c | Implement KI-1336 `mb_max_linear_groups` slice | Sysfs and optimized allocation share one adjacent-group prefix; zero enters the order indexes immediately and every group remains a once-only bitmap candidate |
+| FIXED / SOURCE 6daf8cfb6 | B3821-ext4-sysfs-allocator-stats | 5c | Implement KI-1336 `mb_stats` slice | Sysfs gates counters at the allocation events they measure; normalized bitmap grants count actual allocated blocks while complete requested lengths count success |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
