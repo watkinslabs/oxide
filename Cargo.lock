@@ -432,6 +432,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dma-buf"
+version = "0.1.0"
+dependencies = [
+ "sched",
+ "sync",
+ "syscall",
+ "uaccess",
+ "vfs",
+]
+
+[[package]]
 name = "dostime"
 version = "0.1.0"
 
