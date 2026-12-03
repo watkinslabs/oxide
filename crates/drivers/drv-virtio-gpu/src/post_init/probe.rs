@@ -113,7 +113,7 @@ pub fn get_display_info(
             None => klog::write_raw(b"none\n"),
         }
     }
-    use core::sync::atomic::{AtomicU32, AtomicU64};
+    use core::sync::atomic::AtomicU64;
     #[cfg(feature = "debug-boot")]
     {
         klog::write_raw(b"[INFO]  virtio-gpu display: enabled=");
@@ -154,8 +154,8 @@ pub fn get_display_info(
         features_negotiated: drv_features,
         display: info,
         edid,
-        resource_id_alloc: AtomicU32::new(1),
         blob_uuid_alloc: AtomicU64::new(1), capsets,
+        host_visible: resources.shared_memory.get(drm::VIRTIO_GPU_SHM_ID_HOST_VISIBLE),
     }, Some(parent)) {
         Ok(_) => {}
         Err(_) => {
@@ -396,10 +396,20 @@ pub(super) unsafe fn submit_raw_wait(
     buf_dma: u64, req_len: usize, resp_len: usize,
     ctrlq: &mut virtio::VirtioSplitQueue, waits: &CompletionWaits<'_>,
 ) -> bool {
-    if ctrlq.submit(&[
+    // SAFETY: forwarded caller contract.
+    unsafe { submit_raw_segments_wait(&[
         virtio::SplitQueueSeg { dma: buf_dma, len: req_len as u32, device_writes: false },
         virtio::SplitQueueSeg { dma: buf_dma + RESP_OFF, len: resp_len as u32, device_writes: true },
-    ]).is_err() { return false; }
+    ], ctrlq, waits) }
+}
+
+/// Post one CTRLQ descriptor chain and wait for it to retire.
+/// # SAFETY: as `submit_raw_wait`; every segment names caller-owned DMA memory.
+pub(super) unsafe fn submit_raw_segments_wait(
+    segs: &[virtio::SplitQueueSeg],
+    ctrlq: &mut virtio::VirtioSplitQueue, waits: &CompletionWaits<'_>,
+) -> bool {
+    if ctrlq.submit(segs).is_err() { return false; }
     let deadline = sched::deadline::clock::now_ns().saturating_add(super::limits::BOOT_COMPLETION_TIMEOUT_NS);
     let mut retired = false;
     // SAFETY: deferred init runs from kworker process context after transport

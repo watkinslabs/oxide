@@ -158,12 +158,7 @@ static TEST_LOCK: Spinlock<(), DriverLockClass> = Spinlock::new(());
 const NO_CONSOLE_OWNER_KEY: u32 = u32::MAX;
 static CONSOLE_OWNER_KEY: AtomicU32 = AtomicU32::new(NO_CONSOLE_OWNER_KEY);
 
-/// Boot fbcon scanout resource id (set up by `setup_scanout`).
-pub const BOOT_SCANOUT_RES_ID: u32 = 1;
-
-/// Runtime resource-id allocator. Boot fb is res_id 1; runtime KMS
-/// resources start at 2 so they never collide with the console fb.
-static NEXT_RUNTIME_RES_ID: AtomicU32 = AtomicU32::new(2);
+pub use crate::BOOT_SCANOUT_RES_ID;
 
 mod init;
 pub use init::{cancel_deferred_init, prepare_deferred_init, start_deferred_init};
@@ -200,6 +195,9 @@ use scanout::install_scanout_ctx;
 
 mod runtime;
 mod runtime_queue;
+mod runtime_submit;
+mod vram;
+pub use vram::{create_guest_blob, create_host3d_blob, VramObject};
 mod window_present;
 pub use window_present::{present_window_pixels, present_window_pixels_region};
 pub use runtime::{
@@ -208,11 +206,10 @@ pub use runtime::{
     create_context_for_key,
     create_resource_for_key,
     create_resource_3d_for_key,
-    create_resource_blob_for_key,
     destroy_context_for_key,
     destroy_resource_for_key,
     submit_3d_for_key,
-    attach_context_resource_for_key,
+    context_resource_for_key,
     flush_scanout_for_key,
     register_drm_hooks,
     restore_console_scanout_for_key,

@@ -1,5 +1,4 @@
 use super::super::*;
-use super::support::{key, test_device};
 use drm::DrmDriver;
 use pci::Bdf;
 
@@ -49,6 +48,7 @@ fn drm_accessors_skip_disabled_scanouts() {
         unique: drm_unique_from_bdf(Bdf { segment: 0, bus: 0, device: 0, function: 0 }),
         edid: None,
         capsets: alloc::vec::Vec::new(),
+        host_visible: None,
     };
     assert_eq!(
         driver.crtc_ids(),
@@ -142,10 +142,40 @@ fn drm_unique_uses_pci_bdf_bus_id() {
 }
 
 #[test]
-fn resource_id_increments() {
-    let device = test_device(key(0), Bdf { segment: 0, bus: 0, device: 0, function: 0 });
-    let first = device.next_resource_id();
-    let second = device.next_resource_id();
+fn resource_ids_are_unique_and_never_the_boot_console() {
+    let first = crate::alloc_resource_id();
+    let second = crate::alloc_resource_id();
     assert_ne!(first, second);
-    assert_eq!(second, first + 1);
+    assert!(first != 0 && first != crate::BOOT_SCANOUT_RES_ID);
+    assert!(second != 0 && second != crate::BOOT_SCANOUT_RES_ID);
+}
+
+fn venus_driver(features: u64, host_visible: bool) -> VirtioGpuDrm {
+    VirtioGpuDrm {
+        display: DisplayInfo::default(),
+        features_negotiated: features,
+        bdf: FIRST_TEST_BDF,
+        unique: drm_unique_from_bdf(FIRST_TEST_BDF),
+        edid: None,
+        capsets: alloc::vec![VirtioGpuCapsetInfo { id: 4, max_version: 0, max_size: 4, blob: alloc::vec![1, 2, 3, 4] }],
+        host_visible: host_visible.then(|| alloc::sync::Arc::new(HostVisible::new(0x10_0000_0000, 1 << 30))),
+    }
+}
+
+#[test]
+fn venus_capset_answers_version_zero_and_refuses_a_newer_version() {
+    let driver = venus_driver(0, false);
+    assert_eq!(driver.virtgpu_capset(4, 0), Some(alloc::vec![1, 2, 3, 4]));
+    assert_eq!(driver.virtgpu_capset(4, 1), None);
+    assert_eq!(driver.virtgpu_capset(1, 0), None);
+}
+
+#[test]
+fn host_visible_param_follows_the_discovered_window() {
+    let all = (1u64 << VIRTIO_GPU_F_VIRGL) | (1u64 << VIRTIO_GPU_F_RESOURCE_BLOB) | (1u64 << VIRTIO_GPU_F_CONTEXT_INIT);
+    assert_eq!(venus_driver(all, true).virtgpu_getparam(drm::VIRTGPU_PARAM_HOST_VISIBLE), Some(Ok(1)));
+    assert_eq!(venus_driver(all, false).virtgpu_getparam(drm::VIRTGPU_PARAM_HOST_VISIBLE), Some(Ok(0)));
+    let caps = venus_driver(all, true).virtgpu_blob_caps().unwrap();
+    assert!(caps.resource_blob && caps.virgl_3d && !caps.resource_uuid);
+    assert_eq!(venus_driver(all, true).virtgpu_getparam(drm::VIRTGPU_PARAM_SUPPORTED_CAPSET_IDS), Some(Ok(1 << 4)));
 }

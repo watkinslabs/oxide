@@ -216,7 +216,11 @@ pub fn release_file(card_id: u32, token: u64, driver: Option<alloc::sync::Arc<dy
             if let Ok(Some(fb)) = t.close_fb(card_id, token, id) { retired.push(fb); }
         }
         let handles = t.owned_handles(card_id, token).into_iter().filter_map(|handle| {
-            t.find_buf_owned(card_id, token, handle).map(|buf| (handle, buf.resource_id))
+            // A host3d blob's resource belongs to its host-visible object,
+            // released by the virtio-gpu node when that object's last
+            // reference drops; only guest-backed resources are retired here.
+            t.find_buf_owned(card_id, token, handle).map(|buf| (handle,
+                if buf.blob_mem == crate::VIRTGPU_BLOB_MEM_HOST3D { 0 } else { buf.resource_id }))
         }).collect::<Vec<_>>();
         (retired, handles)
     };

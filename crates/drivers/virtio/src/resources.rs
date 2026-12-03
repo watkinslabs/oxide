@@ -29,8 +29,8 @@ pub use handoff::{
 mod transport;
 pub use transport::{
     VirtioNetBootPayloads, VirtioNetRxBuffer, VirtioResources, VirtioSharedMemoryRegion,
-    VirtioTransportLocation,
-    VIRTIO_NET_RX_BOOT_POOL,
+    VirtioShmRegions, VirtioTransportLocation,
+    MAX_SHM_REGIONS, VIRTIO_NET_RX_BOOT_POOL,
 };
 
 mod dma_frame;

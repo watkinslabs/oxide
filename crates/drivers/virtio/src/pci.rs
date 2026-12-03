@@ -111,10 +111,27 @@ pub fn shared_memory_pa(cap: &VirtioPciCap, bars: &[pci::Bar; 6], shm_id: u32)
         pci::Bar::Mem64 { base, .. } => *base,
         _ => return None,
     };
+    // An unassigned BAR (base 0) places no region anywhere.
+    if bar == 0 { return None; }
     let offset = (u64::from(cap.offset_hi) << 32) | u64::from(cap.offset);
     let length = (u64::from(cap.length_hi) << 32) | u64::from(cap.length);
     if length == 0 { return None; }
     Some((bar.checked_add(offset)?, length))
+}
+
+/// Collect every shared-memory cap into an id-keyed set; each child selects
+/// its own region id (Linux `virtio_get_shm_region`). # C: O(N_caps)
+pub fn shared_memory_regions(vcaps: &heapless_v::VCapVec, bars: &[pci::Bar; 6])
+    -> crate::VirtioShmRegions
+{
+    let mut regions = crate::VirtioShmRegions::new();
+    for cap in vcaps.iter().filter(|cap| cap.cfg_type == VIRTIO_PCI_CAP_SHARED_MEMORY_CFG) {
+        let Some(id) = cap.shared_memory_id else { continue };
+        if let Some((base_pa, size_bytes)) = shared_memory_pa(cap, bars, id) {
+            let _ = regions.insert(crate::VirtioSharedMemoryRegion { id, base_pa, size_bytes });
+        }
+    }
+    regions
 }
 
 /// Decode one virtio vendor cap from config space. Returns None if the
@@ -317,5 +334,24 @@ mod tests {
         bars[2] = pci::Bar::Mem64 { base: 0x8000_0000, prefetch: true };
         assert_eq!(shared_memory_pa(&cap, &bars, 0x42), Some((0x1_8000_1000, 0x1_0000_2000)));
         assert_eq!(shared_memory_pa(&cap, &bars, 0x41), None);
+    }
+
+    #[test]
+    fn every_shared_memory_cap_is_found_by_its_own_id() {
+        let shm = |id, offset| VirtioPciCap {
+            cfg_type: VIRTIO_PCI_CAP_SHARED_MEMORY_CFG, bar: 4, offset, length: 0x1000,
+            notify_off_multiplier: 0, offset_hi: 0, length_hi: 0, shared_memory_id: Some(id),
+        };
+        let mut vcaps = heapless_v::VCapVec::new();
+        vcaps.push(shm(0, 0));
+        vcaps.push(shm(1, 0x4000));
+        let mut bars = [pci::Bar::None; 6];
+        bars[4] = pci::Bar::Mem64 { base: 0x10_0000_0000, prefetch: true };
+        let regions = shared_memory_regions(&vcaps, &bars);
+        assert_eq!(regions.get(1).map(|r| r.base_pa), Some(0x10_0000_4000));
+        assert_eq!(regions.get(0).map(|r| r.base_pa), Some(0x10_0000_0000));
+        assert_eq!(regions.get(2), None);
+        bars[4] = pci::Bar::Mem64 { base: 0, prefetch: true };
+        assert_eq!(shared_memory_regions(&vcaps, &bars).get(1), None);
     }
 }

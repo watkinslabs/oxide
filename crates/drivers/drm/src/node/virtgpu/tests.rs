@@ -1,0 +1,77 @@
+use super::ioctl::{execbuffer_admission, MAX_SUBMIT_BYTES};
+use crate::{
+    verify_blob, vram_cache_from_map_info, DrmVirtgpuExecbuffer, Error, VirtgpuBlobCaps, VramCache,
+    VIRTGPU_BLOB_FLAG_USE_CROSS_DEVICE, VIRTGPU_BLOB_FLAG_USE_MAPPABLE, VIRTGPU_BLOB_MEM_GUEST,
+    VIRTGPU_BLOB_MEM_HOST3D, VIRTGPU_BLOB_MEM_HOST3D_GUEST, VIRTGPU_EXECBUF_FENCE_FD_OUT,
+    VIRTGPU_EXECBUF_RING_IDX, VIRTIO_GPU_MAP_CACHE_CACHED, VIRTIO_GPU_MAP_CACHE_NONE,
+    VIRTIO_GPU_MAP_CACHE_UNCACHED, VIRTIO_GPU_MAP_CACHE_WC,
+};
+use syscall::errno::Errno;
+
+const VENUS: VirtgpuBlobCaps = VirtgpuBlobCaps {
+    resource_blob: true, virgl_3d: true, resource_uuid: false, blob_alignment: 0,
+};
+
+#[test]
+fn host3d_blob_carries_context_and_blob_id() {
+    let p = verify_blob(VENUS, 7, VIRTGPU_BLOB_MEM_HOST3D, VIRTGPU_BLOB_FLAG_USE_MAPPABLE, 42, 8, 4096, 0).unwrap();
+    assert_eq!((p.ctx_id, p.blob_id, p.size), (7, 42, 4096));
+    assert!(p.host3d_blob() && !p.guest_blob());
+    let hg = verify_blob(VENUS, 7, VIRTGPU_BLOB_MEM_HOST3D_GUEST, 0, 1, 0, 4096, 0).unwrap();
+    assert!(hg.host3d_blob() && hg.guest_blob());
+}
+
+#[test]
+fn guest_blob_rejects_host_fields_and_drops_context() {
+    let p = verify_blob(VENUS, 7, VIRTGPU_BLOB_MEM_GUEST, 0, 0, 0, 4096, 0).unwrap();
+    assert_eq!((p.ctx_id, p.blob_id), (0, 0));
+    assert_eq!(verify_blob(VENUS, 7, VIRTGPU_BLOB_MEM_GUEST, 0, 1, 0, 4096, 0), Err(Error::Inval));
+    assert_eq!(verify_blob(VENUS, 7, VIRTGPU_BLOB_MEM_GUEST, 0, 0, 4, 4096, 0), Err(Error::Inval));
+}
+
+#[test]
+fn blob_ladder_rejects_in_uapi_order() {
+    let no_blob = VirtgpuBlobCaps { resource_blob: false, ..VENUS };
+    assert_eq!(verify_blob(no_blob, 1, VIRTGPU_BLOB_MEM_GUEST, 0, 0, 0, 4096, 0), Err(Error::Inval));
+    assert_eq!(verify_blob(VENUS, 1, VIRTGPU_BLOB_MEM_HOST3D, 0x8, 0, 0, 4096, 0), Err(Error::Inval));
+    assert_eq!(verify_blob(VENUS, 1, VIRTGPU_BLOB_MEM_HOST3D, VIRTGPU_BLOB_FLAG_USE_CROSS_DEVICE, 0, 0, 4096, 0),
+        Err(Error::Inval));
+    assert_eq!(verify_blob(VENUS, 1, 0, 0, 0, 0, 4096, 0), Err(Error::Inval));
+    assert_eq!(verify_blob(VENUS, 1, VIRTGPU_BLOB_MEM_HOST3D, 0, 0, 6, 4096, 0), Err(Error::Inval));
+    let no_3d = VirtgpuBlobCaps { virgl_3d: false, ..VENUS };
+    assert_eq!(verify_blob(no_3d, 1, VIRTGPU_BLOB_MEM_HOST3D, 0, 0, 0, 4096, 0), Err(Error::Inval));
+    let aligned = VirtgpuBlobCaps { blob_alignment: 0x10000, ..VENUS };
+    assert_eq!(verify_blob(aligned, 1, VIRTGPU_BLOB_MEM_HOST3D, 0, 0, 0, 4096, 0), Err(Error::Inval));
+}
+
+fn exbuf(flags: u32, size: u32, ring_idx: u32) -> DrmVirtgpuExecbuffer {
+    DrmVirtgpuExecbuffer { flags, size, ring_idx, ..Default::default() }
+}
+
+#[test]
+fn ring_index_is_bounded_by_ring_count_not_the_poll_mask() {
+    // Venus initialises 64 rings with an empty poll mask and submits on ring 1.
+    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 1), 64, 3), Ok(()));
+    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 64), 64, 3), Err(Errno::Einval));
+    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 0), 0, 3), Err(Errno::Einval));
+}
+
+#[test]
+fn empty_stream_is_a_valid_submission() {
+    assert_eq!(execbuffer_admission(exbuf(0, 0, 0), 0, 3), Ok(()));
+    assert_eq!(execbuffer_admission(exbuf(0, MAX_SUBMIT_BYTES as u32 + 4, 0), 0, 3), Err(Errno::Einval));
+    assert_eq!(execbuffer_admission(exbuf(0x80, 0, 0), 0, 3), Err(Errno::Einval));
+}
+
+#[test]
+fn fence_descriptors_are_refused_not_dropped() {
+    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_FENCE_FD_OUT, 0, 0), 0, 3), Err(Errno::Enotsupp));
+}
+
+#[test]
+fn only_wc_and_uncached_change_the_user_protection() {
+    assert_eq!(vram_cache_from_map_info(VIRTIO_GPU_MAP_CACHE_CACHED), VramCache::Cached);
+    assert_eq!(vram_cache_from_map_info(VIRTIO_GPU_MAP_CACHE_NONE), VramCache::Cached);
+    assert_eq!(vram_cache_from_map_info(VIRTIO_GPU_MAP_CACHE_UNCACHED), VramCache::Uncached);
+    assert_eq!(vram_cache_from_map_info(VIRTIO_GPU_MAP_CACHE_WC | 0x10), VramCache::WriteCombine);
+}

@@ -1,7 +1,7 @@
 use super::super::*;
 use alloc::vec::Vec;
 use crate::device::DeviceKey;
-use core::sync::atomic::{AtomicU32, AtomicU64};
+use core::sync::atomic::AtomicU64;
 use pci::Bdf;
 use sync::{Spinlock, TaskList as DriverLockClass};
 
@@ -34,8 +34,8 @@ pub(super) fn test_device(device_key: DeviceKey, bdf: Bdf) -> VirtioGpuDev {
         features_negotiated: 0,
         display: DisplayInfo::default(),
         edid: None,
-        resource_id_alloc: AtomicU32::new(1),
         blob_uuid_alloc: AtomicU64::new(1),
         capsets: Vec::new(),
+        host_visible: None,
     }
 }

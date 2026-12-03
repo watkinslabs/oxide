@@ -294,7 +294,7 @@ pub fn install(device_key: virtio::VirtioChildDeviceKey, bdf: pci::Bdf, resource
     // config-space start/size aperture. Do the same instead of refusing a
     // device that has a usable config fallback.
     let shared_region = if resources.drv_features & VIRTIO_PMEM_F_SHMEM_REGION != 0 {
-        resources.shared_memory.filter(|region| region.id == VIRTIO_PMEM_REGION_ID)
+        resources.shared_memory.get(VIRTIO_PMEM_REGION_ID)
             .and_then(|region| region_from_geometry(region.base_pa, region.size_bytes))
     } else { None };
     let region = shared_region.or_else(|| PmemDevice::config_region(resources.device_cfg_va))?;

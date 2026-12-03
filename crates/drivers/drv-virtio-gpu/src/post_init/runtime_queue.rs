@@ -13,12 +13,15 @@ const COMMAND_CAPACITY: usize = 64;
 pub(super) enum RuntimeCmd {
     ContextCreate { context_id: u32, context_init: u32, nlen: u32, name: [u8; 64] },
     ContextDestroy { context_id: u32 },
-    ContextAttach { context_id: u32, resource_id: u32 },
-    Submit3d { context_id: u32, ring_idx: u32, command_bytes: u32,
-        payload: Arc<[u8; 3968]> },
+    ContextResource { context_id: u32, resource_id: u32, attach: bool },
+    /// The stream travels as a second, device-readable descriptor.
+    Submit3d { context_id: u32, ring_idx: u32, payload: Arc<Vec<u8>> },
     Create2d { res_id: u32, fmt: u32, w: u32, h: u32 },
     Create3d { res_id: u32, fmt: u32, w: u32, h: u32 },
-    CreateBlob { res_id: u32, blob_mem: u32, blob_flags: u32, blob_id: u64, bytes: u64 },
+    CreateBlob { ctx_id: u32, res_id: u32, blob_mem: u32, blob_flags: u32, blob_id: u64,
+        bytes: u64, entry: Option<(u64, u32)> },
+    MapBlob { res_id: u32, offset: u64, reply: super::vram::MapReplyRef },
+    UnmapBlob { res_id: u32 },
     AttachBacking { res_id: u32, dma: u64, bytes: u32 },
     DetachBacking { res_id: u32 },
     Unref { res_id: u32 },
@@ -41,19 +44,17 @@ impl RuntimeCmd {
                 crate::encode_ctx_create(buf, context_id, context_init, &name[..(nlen as usize).min(64)]),
             Self::ContextDestroy { context_id } =>
                 crate::encode_ctx_destroy(buf, context_id),
-            Self::ContextAttach { context_id, resource_id } =>
-                crate::encode_ctx_resource(buf, context_id, resource_id),
-            Self::Submit3d { context_id, command_bytes, payload, .. } => {
-                let n = crate::encode_submit_3d(buf, context_id, command_bytes);
-                let end = n + (command_bytes as usize).min(payload.len());
-                if end <= buf.len() { buf[n..end].copy_from_slice(&payload[..end - n]); end }
-                else { 0 }
-            }
+            Self::ContextResource { context_id, resource_id, attach } =>
+                crate::encode_ctx_resource(buf, context_id, resource_id, attach),
+            Self::Submit3d { context_id, payload, .. } =>
+                crate::encode_submit_3d(buf, context_id, payload.len() as u32),
             Self::Create2d { res_id, fmt, w, h } => crate::encode_resource_create_2d(buf, res_id, fmt, w, h),
             Self::Create3d { res_id, fmt, w, h } =>
                 crate::encode_resource_create_3d(buf, res_id, 2, fmt, 0, w, h, 1, 1, 0, 1, 0),
-            Self::CreateBlob { res_id, blob_mem, blob_flags, blob_id, bytes } =>
-                crate::encode_resource_create_blob(buf, res_id, blob_mem, blob_flags, blob_id, bytes),
+            Self::CreateBlob { ctx_id, res_id, blob_mem, blob_flags, blob_id, bytes, entry } =>
+                crate::encode_resource_create_blob(buf, ctx_id, res_id, blob_mem, blob_flags, blob_id, bytes, entry),
+            Self::MapBlob { res_id, offset, .. } => crate::encode_resource_map_blob(buf, res_id, offset),
+            Self::UnmapBlob { res_id } => crate::encode_resource_unmap_blob(buf, res_id),
             Self::AttachBacking { res_id, dma, bytes } => crate::encode_resource_attach_backing_one(buf, res_id, dma, bytes),
             Self::DetachBacking { res_id } => crate::encode_resource_detach_backing(buf, res_id),
             Self::Unref { res_id } => crate::encode_resource_unref(buf, res_id),
@@ -71,6 +72,36 @@ impl RuntimeCmd {
             Self::MoveCursor { x, y } => crate::encode_move_cursor(buf, x, y),
             _ => 0,
         }
+    }
+
+    /// Device-readable payload that follows the command header.
+    fn data(&self) -> &[u8] {
+        match self { Self::Submit3d { payload, .. } => payload.as_slice(), _ => &[] }
+    }
+
+    /// Bytes the device writes back for this command.
+    fn resp_len(&self) -> usize {
+        match self { Self::MapBlob { .. } => crate::MAP_INFO_RESP_LEN, _ => NODATA_RESP_LEN }
+    }
+
+    /// Deliver the device's reply to a waiting owner. Error replies are
+    /// reported and retired like any other: a refused command fails only its
+    /// own object, never the device. # C: O(1)
+    fn retire(&self, response: &[u8]) {
+        if let Self::MapBlob { reply, .. } = self {
+            reply.0.complete(crate::parse_map_info(response).ok());
+            return;
+        }
+        if crate::parse_nodata_resp(response).is_err() {
+            klog::write_raw(b"[virtio-gpu] command ");
+            klog::write_hex_u64(crate::read_u32_le(response, 0) as u64);
+            klog::write_raw(b" refused\n");
+        }
+    }
+
+    /// A command dropped unsubmitted (cancel/quiesce) fails its waiter.
+    fn abort(&self) {
+        if let Self::MapBlob { reply, .. } = self { reply.0.complete(None); }
     }
 
     fn after_ctrl(&self) -> Option<Self> {
@@ -126,7 +157,7 @@ impl CommandRing {
     }
 
     fn clear(&mut self) {
-        while self.pop().is_some() {}
+        while let Some(cmd) = self.pop() { cmd.abort(); }
     }
 
     fn present_plan(&self, res_id: u32, w: u32, h: u32,
@@ -152,14 +183,20 @@ impl CommandRing {
 struct RuntimeQueue {
     state: Spinlock<CommandRing, RuntimeQueueLockClass>,
     wait: sched::live::WaitList,
+    /// Process-context admitters parked on a full ring.
+    space: sched::live::WaitList,
     completion_queued: AtomicBool,
 }
+
+/// Response descriptor length for a command whose reply is a bare header.
+const NODATA_RESP_LEN: usize = 24;
 
 impl RuntimeQueue {
     const fn new() -> Self {
         Self {
             state: Spinlock::new(CommandRing::new()),
             wait: sched::live::WaitList::new(),
+            space: sched::live::WaitList::new(),
             completion_queued: AtomicBool::new(false),
         }
     }
@@ -219,6 +256,8 @@ impl RuntimeQueue {
         let mut state = self.state.lock_bh::<super::CtxBh>();
         let cmd = state.pop();
         if cmd.is_none() { state.running = false; }
+        drop(state);
+        self.space.wake_all();
         cmd
     }
 
@@ -226,7 +265,11 @@ impl RuntimeQueue {
         let mut state = self.state.lock_bh::<super::CtxBh>();
         state.clear();
         state.running = false;
+        drop(state);
+        self.space.wake_all();
     }
+
+    fn has_space(&self, count: usize) -> bool { self.state.lock_bh::<super::CtxBh>().can_push(count) }
 
     fn running(&self) -> bool { self.state.lock_bh::<super::CtxBh>().running }
 
@@ -291,6 +334,7 @@ pub(super) fn cancel(key: virtio::VirtioChildDeviceKey) {
     events.cancelled.store(true, Ordering::Release);
     events.ctrl.wait.wake_all();
     events.cursor.wait.wake_all();
+    events.ctrl.space.wake_all();
     // SAFETY: removal is process context; every worker observes cancelled and
     // returns its owned virtqueue before it marks itself idle.
     unsafe {
@@ -305,12 +349,37 @@ pub(super) fn enqueue_ctrl(key: virtio::VirtioChildDeviceKey, cmds: &[RuntimeCmd
     events.ctrl.enqueue(key, QueueKind::Ctrl, cmds)
 }
 
+/// Process-context CTRLQ admission that parks while the ring is full, the
+/// way a virtqueue producer waits for free descriptors. False only when the
+/// device is cancelled or the batch can never fit. # Sleeps: y # C: O(1)
+pub(super) fn enqueue_ctrl_wait(key: virtio::VirtioChildDeviceKey, cmds: &[RuntimeCmd]) -> bool {
+    let Some(events) = find(key) else { return false };
+    if cmds.is_empty() || cmds.len() > COMMAND_CAPACITY { return false; }
+    loop {
+        if events.cancelled.load(Ordering::Acquire) { return false; }
+        if events.ctrl.enqueue(key, QueueKind::Ctrl, cmds) { return true; }
+        if events.ctrl.has_space(cmds.len()) { return false; }
+        // SAFETY: ioctl/process context with no driver lock held; `take`
+        // and `cancel` wake `space` after every state change it waits on.
+        unsafe {
+            let _ = sched::live::wait_event_uninterruptible(&events.ctrl.space, || {
+                events.cancelled.load(Ordering::Acquire) || events.ctrl.has_space(cmds.len())
+            });
+        }
+    }
+}
+
 /// CTRLQ admission from the `FbconFlush` softirq. # C: O(1)
 pub(super) fn enqueue_ctrl_from_softirq(key: virtio::VirtioChildDeviceKey,
     cmds: &[RuntimeCmd]) -> bool {
     let Some(events) = find(key) else { return false };
     if events.cancelled.load(Ordering::Acquire) { return false; }
     events.ctrl.enqueue_from_softirq(key, QueueKind::Ctrl, cmds)
+}
+
+/// The device's runtime owner is gone or cancelled. # C: O(devices)
+pub(super) fn cancelled(key: virtio::VirtioChildDeviceKey) -> bool {
+    find(key).is_none_or(|events| events.cancelled.load(Ordering::Acquire))
 }
 
 pub(super) fn enqueue_cursor(key: virtio::VirtioChildDeviceKey, cmds: &[RuntimeCmd]) -> bool {
@@ -368,12 +437,14 @@ fn run_queue(raw_key: usize, kind: QueueKind) {
         };
         if let Some(cursor) = cmd.after_ctrl() {
             if enqueue_cursor(key, &[cursor]) { continue; }
+            cmd.abort();
             mark_quiesced(key);
             queue.cancel();
             events.idle_wait.wake_all();
             return;
         }
         let Some(mut owner) = take_queue(key, kind) else {
+            cmd.abort();
             queue.cancel();
             events.idle_wait.wake_all();
             return;
@@ -383,12 +454,11 @@ fn run_queue(raw_key: usize, kind: QueueKind) {
             // `owner`, so `buf_va`/`buf_dma` name the one 4 KiB command frame paired
             // with `owner.queue` and nothing else can submit on it concurrently; the
             // worker runs in process context holding no driver lock, which is what
-            // lets `submit_one_wait` sleep on the completion.
+            // lets the submit sleep on the completion.
             QueueKind::Ctrl => unsafe {
-                super::probe::submit_one_wait(owner.buf_va, owner.buf_dma,
-                    |buf| cmd.encode_ctrl(buf), &mut owner.queue, &super::probe::CompletionWaits {
-                        wake: &queue.wait, cancelled: &events.cancelled,
-                    })
+                super::runtime_submit::submit_wait(owner.buf_va, owner.buf_dma,
+                    |buf| cmd.encode_ctrl(buf), cmd.data(), cmd.resp_len(), &mut owner.queue,
+                    &super::probe::CompletionWaits { wake: &queue.wait, cancelled: &events.cancelled })
             },
             // SAFETY: same exclusive `owner` ownership as the Ctrl arm; the cursor
             // path writes a disjoint offset in that frame and has no response
@@ -398,10 +468,11 @@ fn run_queue(raw_key: usize, kind: QueueKind) {
                     |buf| cmd.encode_cursor(buf), &mut owner.queue, &queue.wait, &events.cancelled)
             },
         };
-        let ok = ok && match kind {
-            QueueKind::Ctrl => response_is_nodata(owner.buf_va),
-            QueueKind::Cursor => true,
-        };
+        if ok && matches!(kind, QueueKind::Ctrl) {
+            cmd.retire(super::runtime_submit::response(owner.buf_va, cmd.resp_len()));
+        } else if !ok {
+            cmd.abort();
+        }
         put_queue(key, kind, owner);
         if !ok {
             mark_quiesced(key);
@@ -410,15 +481,6 @@ fn run_queue(raw_key: usize, kind: QueueKind) {
             return;
         }
     }
-}
-
-fn response_is_nodata(buf_va: *mut u8) -> bool {
-    // SAFETY: submit_one_wait observed the used entry with acquire ordering;
-    // its fixed response header remains inside the worker-owned 4 KiB frame.
-    let response = unsafe {
-        core::slice::from_raw_parts(buf_va.add(super::probe::RESP_OFF as usize), 24)
-    };
-    crate::parse_nodata_resp(response).is_ok()
 }
 
 struct TakenQueue {
@@ -450,89 +512,5 @@ fn mark_quiesced(key: virtio::VirtioChildDeviceKey) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn flush(id: u32) -> RuntimeCmd { RuntimeCmd::Flush { res_id: id, x: 0, y: 0, w: 1, h: 1 } }
-
-    #[test]
-    fn context_commands_use_control_queue_and_exact_wire_sizes() {
-        let mut name = [0u8; 64];
-        name[..4].copy_from_slice(b"test");
-        let cmds = [
-            RuntimeCmd::ContextCreate { context_id: 3, context_init: 1, nlen: 4, name },
-            RuntimeCmd::ContextDestroy { context_id: 3 },
-            RuntimeCmd::ContextAttach { context_id: 3, resource_id: 7 },
-        ];
-        let mut buf = [0u8; 128];
-        assert!(cmds.iter().all(|cmd| cmd.ctrl()));
-        assert_eq!(cmds[0].encode_ctrl(&mut buf), 96);
-        assert_eq!(crate::read_u32_le(&buf, 0), crate::VIRTIO_GPU_CMD_CTX_CREATE);
-        assert_eq!(cmds[1].encode_ctrl(&mut buf), 24);
-        assert_eq!(crate::read_u32_le(&buf, 0), crate::VIRTIO_GPU_CMD_CTX_DESTROY);
-        assert_eq!(cmds[2].encode_ctrl(&mut buf), 32);
-        assert_eq!(crate::read_u32_le(&buf, 0), crate::VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE);
-    }
-
-    #[test]
-    fn submit_3d_keeps_header_and_command_stream_contiguous() {
-        let mut payload = [0u8; 3968];
-        payload[..4].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
-        let cmd = RuntimeCmd::Submit3d { context_id: 9, ring_idx: 0,
-            command_bytes: 4, payload: Arc::new(payload) };
-        let mut buf = [0u8; 4096];
-        assert!(cmd.ctrl());
-        assert_eq!(cmd.encode_ctrl(&mut buf), 36);
-        assert_eq!(crate::read_u32_le(&buf, 0), crate::VIRTIO_GPU_CMD_SUBMIT_3D);
-        assert_eq!(crate::read_u32_le(&buf, 16), 9);
-        assert_eq!(&buf[32..36], &[0xde, 0xad, 0xbe, 0xef]);
-    }
-
-    #[test]
-    fn command_ring_keeps_fifo_order_without_allocation_on_retirement() {
-        let mut ring = CommandRing::new();
-        ring.push(&[flush(1), flush(2), flush(3)]);
-        assert_eq!(ring.pop(), Some(flush(1)));
-        assert_eq!(ring.pop(), Some(flush(2)));
-        assert_eq!(ring.pop(), Some(flush(3)));
-        assert_eq!(ring.pop(), None);
-    }
-
-    #[test]
-    fn command_ring_refuses_a_batch_before_any_partial_enqueue() {
-        let mut ring = CommandRing::new();
-        for id in 0..(COMMAND_CAPACITY - 1) as u32 { assert!(ring.push_if_space(&[flush(id)])); }
-        assert!(!ring.push_if_space(&[flush(COMMAND_CAPACITY as u32), flush(COMMAND_CAPACITY as u32 + 1)]));
-        assert_eq!(ring.len, COMMAND_CAPACITY - 1);
-        assert_eq!(ring.pop(), Some(flush(0)));
-    }
-
-    #[test]
-    fn ctrl_barrier_emits_the_exact_cursor_command_after_retirement() {
-        let barrier = RuntimeCmd::QueueCursorUpdate {
-            res_id: 7, w: 64, h: 32, x: -3, y: 9, hot_x: 2, hot_y: 4,
-        };
-        assert_eq!(barrier.after_ctrl(), Some(RuntimeCmd::UpdateCursor {
-            res_id: 7, w: 64, h: 32, x: -3, y: 9, hot_x: 2, hot_y: 4,
-        }));
-    }
-
-    #[test]
-    fn ctrl_owner_remembers_a_committed_binding_before_the_next_plan() {
-        let mut ring = CommandRing::new();
-        let rect = present::Rect::full(8, 4);
-        let (first, n, bound) = ring.present_plan(7, 8, 4, rect);
-        assert_eq!(&first[..n], &[
-            RuntimeCmd::Transfer { res_id: 7, x: 0, y: 0, w: 8, h: 4, off: 0 },
-            RuntimeCmd::SetScanout { res_id: 7, w: 8, h: 4 },
-            RuntimeCmd::Flush { res_id: 7, x: 0, y: 0, w: 8, h: 4 },
-        ]);
-        ring.bound = bound;
-        let (same, n, bound) = ring.present_plan(7, 8, 4, rect);
-        assert_eq!(&same[..n], &[
-            RuntimeCmd::Transfer { res_id: 7, x: 0, y: 0, w: 8, h: 4, off: 0 },
-            RuntimeCmd::Flush { res_id: 7, x: 0, y: 0, w: 8, h: 4 },
-        ]);
-        assert_eq!(bound, None);
-    }
-}
+#[path = "runtime_queue/tests.rs"]
+mod tests;

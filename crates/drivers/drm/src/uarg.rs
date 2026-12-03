@@ -108,7 +108,8 @@ mod tests {
         for (name, source) in [
             ("node.rs", include_str!("node.rs")),
             ("node/client_caps.rs", include_str!("node/client_caps.rs")),
-            ("node/virtgpu.rs", include_str!("node/virtgpu.rs")),
+            ("node/virtgpu/ioctl.rs", include_str!("node/virtgpu/ioctl.rs")),
+            ("node/virtgpu/blob.rs", include_str!("node/virtgpu/blob.rs")),
             ("node/auth.rs", include_str!("node/auth.rs")),
             ("crtc/handlers.rs", include_str!("crtc/handlers.rs")),
             ("modeset.rs", include_str!("modeset.rs")),

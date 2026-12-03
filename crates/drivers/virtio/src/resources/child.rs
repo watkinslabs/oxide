@@ -8,7 +8,7 @@ pub struct VirtioChildResourceState {
     pub cfg_va: u64,
     pub device_cfg_va: u64,
     pub hhdm: u64,
-    pub shared_memory: Option<VirtioSharedMemoryRegion>,
+    pub shared_memory: VirtioShmRegions,
     pub net_boot_payloads: VirtioNetBootPayloads,
     queues: [Option<VirtQueueResource>; MAX_RESOURCE_QUEUES],
 }
@@ -21,7 +21,7 @@ impl VirtioChildResourceState {
             cfg_va,
             device_cfg_va: 0,
             hhdm,
-            shared_memory: None,
+            shared_memory: VirtioShmRegions::new(),
             net_boot_payloads: VirtioNetBootPayloads::new(0, 0, 0),
             queues: [None; MAX_RESOURCE_QUEUES],
         }
@@ -35,7 +35,7 @@ impl VirtioChildResourceState {
 
     /// Attach a transport-owned shared-memory aperture to child facts.
     /// # C: O(1)
-    pub const fn with_shared_memory(mut self, region: Option<VirtioSharedMemoryRegion>) -> Self {
+    pub const fn with_shared_memory(mut self, region: VirtioShmRegions) -> Self {
         self.shared_memory = region;
         self
     }
@@ -168,7 +168,7 @@ pub struct VirtioTransportProbeResult {
     pub device_cfg_va: u64,
     pub queue_resources: [VirtQueueResource; MAX_RESOURCE_QUEUES],
     pub net_boot_payloads: VirtioNetBootPayloads,
-    pub shared_memory: Option<VirtioSharedMemoryRegion>,
+    pub shared_memory: VirtioShmRegions,
 }
 
 impl VirtioTransportProbeResult {
@@ -181,7 +181,7 @@ impl VirtioTransportProbeResult {
         device_cfg_va: u64,
         queue_resources: [VirtQueueResource; MAX_RESOURCE_QUEUES],
         net_boot_payloads: VirtioNetBootPayloads,
-        shared_memory: Option<VirtioSharedMemoryRegion>,
+        shared_memory: VirtioShmRegions,
     ) -> Self {
         Self {
             hhdm,
