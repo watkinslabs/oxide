@@ -252,3 +252,23 @@ fn console_request_data_vectors_follow_the_request_record() {
     assert_eq!(console::data_vector(1), (SERVER_DATA_ONE_PTR, SERVER_DATA_ONE_SIZE));
     assert_eq!(console::data_vector(4), (144, 152));
 }
+
+#[test]
+fn driver_host_requests_are_routed_by_their_protocol_slots() {
+    for request in [139, 251, 252, 253, 254, 255, 256, 257, 258, 259] { assert!(device::is_device_request(request), "{request}"); }
+    for request in [138, 140, 250, 260, 60, 21] { assert!(!device::is_device_request(request), "{request}"); }
+}
+
+#[test]
+fn create_device_names_are_absolute_or_under_their_root() {
+    use sched::nt_object::driver::uapi::{STATUS_OBJECT_NAME_INVALID, STATUS_OBJECT_PATH_SYNTAX_BAD};
+    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<alloc::vec::Vec<u8>>();
+    assert_eq!(device::device_name(None, &[]), Ok(None));
+    assert_eq!(device::device_name(None, &utf16("\\Device\\Nsi")).unwrap().as_deref(), Some("\\Device\\Nsi"));
+    assert_eq!(device::device_name(None, &utf16("Device\\Nsi")), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    assert_eq!(device::device_name(Some("\\Device"), &utf16("Nsi")).unwrap().as_deref(), Some("\\Device\\Nsi"));
+    assert_eq!(device::device_name(Some("\\"), &utf16("Nsi")).unwrap().as_deref(), Some("\\Nsi"));
+    assert_eq!(device::device_name(Some("\\Device"), &utf16("\\Nsi")), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    assert_eq!(device::device_name(None, &[0x5c]), Err(STATUS_OBJECT_NAME_INVALID), "odd byte count");
+    assert_eq!(device::device_name(None, &[0x00, 0xd8]), Err(STATUS_OBJECT_NAME_INVALID), "lone surrogate");
+}

@@ -87,6 +87,9 @@ mod nt_device_io;
 mod nt_condrv_policy;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_condrv;
+// Driver-owned devices: caller-side IRP submit, wait and report (`31gi`).
+#[cfg(target_os = "oxide-kernel")]
+mod nt_driver_io;
 mod nt_file_name;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_name_vfs;

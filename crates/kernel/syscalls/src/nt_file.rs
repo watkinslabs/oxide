@@ -174,11 +174,15 @@ fn native_fs_control(call: NtCall) -> u64 {
     let (input, output) = (request.input, request.output);
     let input_length = u64::from(request.input_length);
     let output_length = u64::from(request.output_length);
+    let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2,
+        apc_context: request.apc_context, io_status: call.args.a4, buffer: 0 };
+    // A driver-owned device answers every file-system control itself.
+    if object.device_file().is_some() {
+        return crate::nt_driver_io::control(cur, &object, code, input, input_length as usize, output, output_length as usize, report);
+    }
     if code == FSCTL_GET_OBJECT_ID {
         return file_object_id(&object, call.args.a4, output, output_length);
     }
-    let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2,
-        apc_context: request.apc_context, io_status: call.args.a4, buffer: 0 };
     crate::nt_pipe::fs_control(cur, &object, code, report, input, input_length as usize, output, output_length as usize)
         .unwrap_or(STATUS_INVALID_HANDLE)
 }
@@ -271,6 +275,7 @@ fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report:
     if let Some(endpoint) = object.pipe_endpoint() {
         return crate::nt_pipe::io(cur, &object, &endpoint, report, length as usize, write);
     }
+    if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, offset, write); }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let mut data = vec![0u8; length as usize];
     let result = if write {
@@ -402,6 +407,7 @@ fn flush(cur: &sched::Task, handle: u32, io_status: u64) -> u64 {
         return status;
     }
     if let Some(endpoint) = object.pipe_endpoint() { return crate::nt_pipe::flush(cur, &object, &endpoint, io_status); }
+    if object.device_file().is_some() { return crate::nt_driver_io::flush(cur, &object, io_status); }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let status = match file.vfs_fsync(false) {
         Ok(()) => STATUS_SUCCESS,
@@ -419,8 +425,10 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let Some(object) = table.get(native, 0) else { return STATUS_INVALID_HANDLE; };
     let pipe = object.pipe_endpoint();
-    if object.file().is_none() && pipe.is_none() { return STATUS_INVALID_HANDLE; }
-    let cancelled = pipe.as_ref().is_some_and(|endpoint| crate::nt_pipe::cancel(cur, endpoint, ex, io));
+    let device = object.device_file().is_some();
+    if object.file().is_none() && pipe.is_none() && !device { return STATUS_INVALID_HANDLE; }
+    let cancelled = pipe.as_ref().is_some_and(|endpoint| crate::nt_pipe::cancel(cur, endpoint, ex, io))
+        || (device && crate::nt_driver_io::cancel(cur, &object, ex, io));
     let directory_watch = crate::nt_directory_notify::cancel(handle, cur.tid, io);
     let registry_watch = object.kind() == sched::nt_object::NtObjectType::Key
         && crate::nt_registry::cancel(object.id(), cur.tid, io);
@@ -545,7 +553,7 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     }
     let device = crate::nt_device_io::device_named(attrs, &path, &cur.thread_group.nt_handles());
     let status = match device {
-        Some(device) => crate::nt_device_io::open(cur, output, desired, disposition.rejects_existing(), device),
+        Some(device) => crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device),
         None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition),
     };
     if status != STATUS_SUCCESS { report_open_failure(owner, &path, status); }

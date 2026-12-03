@@ -26,6 +26,16 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let return_length = call.args.a4;
     if return_length != 0 && uaccess::put_user_u32(return_length, 0).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     let table = cur.thread_group.nt_handles();
+    // The caller's own process and thread have a type without a table
+    // entry; a driver host maps its own thread from this query (`31gi§6`).
+    if let Some(pseudo) = crate::nt_obj_sig::pseudo_handle(call.args.a0) {
+        if crate::nt_obj_sig::ulong(call.args.a1) != OBJECT_TYPE_INFORMATION { return Some(STATUS_INVALID_HANDLE); }
+        let kind = match pseudo {
+            crate::nt_obj_sig::PseudoHandle::CurrentProcess => sched::nt_object::NtObjectType::Process,
+            crate::nt_obj_sig::PseudoHandle::CurrentThread => sched::nt_object::NtObjectType::Thread,
+        };
+        return query_type(kind, call.args.a2, crate::nt_obj_sig::ulong(call.args.a3) as usize, return_length);
+    }
     let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
     let Some(object) = table.get(handle, 0) else { return Some(STATUS_INVALID_HANDLE); };
     // The information class and the buffer length are `ULONG`s; the length

@@ -8,13 +8,10 @@ use super::*;
 const SERVER_CONSOLE_SIGNAL: u64 = 16;
 const SERVER_CONSOLE_READ: u64 = 20;
 const SERVER_CONSOLE_STATUS: u64 = 24;
-/// Reply fields: variable-data size, then code, output id and out size.
-const SERVER_REPLY_DATA_SIZE: u64 = 4;
+/// Reply fields after the variable-data size: code, output id and out size.
 const SERVER_REPLY_CODE: u64 = 8;
 const SERVER_REPLY_OUTPUT: u64 = 12;
 const SERVER_REPLY_OUT_SIZE: u64 = 16;
-/// Caller's variable-reply buffer pointer in the request record.
-const SERVER_REPLY_DATA: u64 = 72;
 /// Request variable-data vectors: count of entries and their stride.
 const SERVER_DATA_MAX: u32 = 5;
 const SERVER_DATA_STRIDE: u64 = 16;
@@ -26,8 +23,9 @@ pub(super) const fn data_vector(index: u32) -> (u64, u64) {
     (SERVER_DATA_ZERO_PTR + index as u64 * SERVER_DATA_STRIDE, SERVER_DATA_ZERO_SIZE + index as u64 * SERVER_DATA_STRIDE)
 }
 
+/// The request's variable data, every vector in order. # C: O(request_size)
 #[cfg(target_os = "oxide-kernel")]
-fn request_data(args: u64, request_size: u32) -> Result<alloc::vec::Vec<u8>, u64> {
+pub(super) fn request_data(args: u64, request_size: u32) -> Result<alloc::vec::Vec<u8>, u64> {
     let count = uaccess::get_user_u32(args + SERVER_DATA_COUNT).map_err(|_| STATUS_INVALID_PARAMETER)?;
     if count > SERVER_DATA_MAX || request_size > CONSOLE_ANSWER_MAX { return Err(STATUS_INVALID_PARAMETER); }
     let mut data = alloc::vec::Vec::with_capacity(request_size as usize);

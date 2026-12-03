@@ -39,7 +39,7 @@ impl Rig {
     /// Open `device` with one client handle and run its CREATE through the
     /// host, which maps the file.
     fn opened(&self, device: &Arc<NtObject>, options: u32) -> Arc<NtObject> {
-        let file = NtDeviceManager::open(device, 77, 1, 0, options, Some(self.client));
+        let file = NtDeviceManager::open(device, 1, 0, options, Some(self.client));
         self.clients.insert(Arc::clone(&file), 0).unwrap();
         let NextRequest::Request { .. } = self.pump(idle()) else { panic!("no create") };
         self.manager.set_kernel_ptr(&file, FILE_PTR).unwrap();
@@ -70,7 +70,7 @@ fn sync_object_tracks_the_queue_and_create_carries_host_file_handle_and_device_p
     assert!(!rig.manager.sync().is_signaled());
     assert_eq!(rig.pump(idle()), NextRequest::Pending);
     let device = rig.device("\\Device\\F1668Create");
-    let file = NtDeviceManager::open(&device, 5, 0x12_0089, 3, SYNC_OPTIONS, Some(rig.client));
+    let file = NtDeviceManager::open(&device, 0x12_0089, 3, SYNC_OPTIONS, Some(rig.client));
     assert!(rig.manager.sync().is_signaled());
     let (params, next, tid, _, input) = request(rig.pump(idle()));
     assert!(!rig.manager.sync().is_signaled());
@@ -212,7 +212,7 @@ fn closing_the_manager_handle_destroys_it_and_fails_unfinished_irps() {
 fn last_handle_close_of_a_device_file_queues_one_close() {
     let rig = rig();
     let device = rig.device("\\Device\\F1668Close");
-    let file = NtDeviceManager::open(&device, 78, 1, 0, 0, Some(rig.client));
+    let file = NtDeviceManager::open(&device, 1, 0, 0, Some(rig.client));
     let first = rig.clients.insert(Arc::clone(&file), 0).unwrap();
     let second = rig.clients.insert(Arc::clone(&file), 0).unwrap();
     request(rig.pump(idle()));

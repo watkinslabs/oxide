@@ -55,6 +55,9 @@ impl NtDeviceManager {
         })
     }
 
+    /// `create_device_manager`: a fresh manager's handle object. # C: O(1)
+    pub fn create_object() -> Arc<NtObject> { NtObject::new_device_manager(namespace::next_object_id(), Self::new()) }
+
     /// Event a wait on the manager handle observes: IRPs are queued. # C: O(1)
     pub fn sync(&self) -> Arc<NtEvent> { Arc::clone(&self.sync) }
 
@@ -154,8 +157,8 @@ impl NtDeviceManager {
     /// Open `device`: a new device file and its queued CREATE (`31gi§5`,
     /// not awaited). A device with no live manager opens with no IRP.
     /// # C: O(1)
-    pub fn open(device: &Arc<NtObject>, id: u64, access: u32, sharing: u32, options: u32, requester: Option<Requester>) -> Arc<NtObject> {
-        let file = NtObject::new_device_file(id, Arc::clone(device), options);
+    pub fn open(device: &Arc<NtObject>, access: u32, sharing: u32, options: u32, requester: Option<Requester>) -> Arc<NtObject> {
+        let file = NtObject::new_device_file(namespace::next_object_id(), Arc::clone(device), options);
         if let Some(manager) = device.driver_device().and_then(|driver| driver.manager()) {
             let irp = NtIrp::new(IrpCall::Create { access, sharing, options }, Arc::downgrade(&manager), Some(Arc::clone(&file)),
                 requester, None, Vec::new(), 0, None);
@@ -200,6 +203,13 @@ impl NtDeviceManager {
             && irp.owner().is_some_and(|owner| scope.matches(owner))).cloned().collect();
         for irp in &matched { if irp.mark_canceled() { manager.cancel_known(&mut st, irp); } }
         !matched.is_empty()
+    }
+
+    /// Cancel one IRP whose caller stopped waiting. # C: O(1)
+    pub fn cancel_irp(irp: &Arc<NtIrp>) {
+        let Some(manager) = irp.manager() else { return; };
+        let mut st = manager.state.lock();
+        if irp.mark_canceled() { manager.cancel_known(&mut st, irp); }
     }
 
     /// `get_kernel_object_ptr`: newest pointer of `object`, 0 when unmapped. # C: O(N_map)

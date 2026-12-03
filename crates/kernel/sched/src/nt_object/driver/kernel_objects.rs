@@ -116,8 +116,6 @@ impl KernelObjects {
     /// Strong reference to the target of `ptr`. # C: O(log N)
     pub fn target(&self, ptr: u64) -> Option<KernelRef> { self.by_ptr.get(&ptr)?.target.upgrade() }
 
-    /// Whether `ptr` maps the object `key`. # C: O(log N)
-    pub fn maps(&self, ptr: u64, key: KernelKey) -> bool { self.by_ptr.get(&ptr).is_some_and(|entry| entry.target.key() == key) }
 
     /// Unmap every unowned entry whose target is gone; their pointers, in
     /// ascending order, each owe the host one FREE. # C: O(N)

@@ -8,6 +8,7 @@ use syscall::nt_wine_unix::WineUnixFunction;
 use crate::nt_time_common::NT_EPOCH_100NS;
 
 mod console;
+mod device;
 mod mapping;
 mod server;
 use server::*;
@@ -93,6 +94,10 @@ const SERVER_SELECT_WAIT_ALL: u32 = 2;
 const SERVER_SELECT_ALERTABLE: u32 = 1;
 const SERVER_SELECT_MAX_HANDLES: u32 = 64;
 const SERVER_DATA_COUNT: u64 = 64;
+/// Reply header: variable-data size the server wrote.
+const SERVER_REPLY_DATA_SIZE: u64 = 4;
+/// Caller's variable-reply buffer pointer in the request record.
+const SERVER_REPLY_DATA: u64 = 72;
 const SERVER_DATA_ZERO_PTR: u64 = 80;
 const SERVER_DATA_ZERO_SIZE: u64 = 88;
 const SERVER_DATA_ONE_PTR: u64 = 96;
