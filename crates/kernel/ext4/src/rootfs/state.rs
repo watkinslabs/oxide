@@ -34,6 +34,9 @@ pub struct RootfsState {
     /// by a later incarnation of the same on-disk slot.
     pub(crate) frame_stores: sync::Spinlock<
         BTreeMap<(u32, u32), Weak<super::framecache::Ext4FrameStore>>, sync::Inode>,
+    /// The reserved boot-loader inode has no pathname VFS inode to supply an
+    /// `i_rwsem`; this is its single operation lock for `SWAP_BOOT`.
+    pub(crate) boot_swap: sched::live::Mutex<()>,
     /// Construction handoff consumed by `set_sb`. Runtime key access goes
     /// only through the VFS superblock's `s_master_keys` slot.
     master_keys_handoff: sync::Spinlock<Option<Arc<fscrypt::Keyring>>, sync::Inode>,
@@ -63,6 +66,7 @@ impl RootfsState {
             mount,
             sb: sync::Spinlock::new(Weak::new()),
             frame_stores: sync::Spinlock::new(BTreeMap::new()),
+            boot_swap: sched::live::Mutex::new(()),
             master_keys_handoff: sync::Spinlock::new(Some(master_keys)),
             orphans: sync::Spinlock::new(Vec::new()),
             cache_hits:   core::sync::atomic::AtomicU64::new(0),

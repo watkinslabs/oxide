@@ -134,6 +134,7 @@ pub(crate) const FS_IOC_GETVERSION: u64 = 0x8008_7601;
 pub(crate) const FS_IOC_SETVERSION: u64 = 0x4008_7602;
 pub(crate) const EXT4_IOC_GETVERSION: u64 = 0x8008_6603;
 pub(crate) const EXT4_IOC_SETVERSION: u64 = 0x4008_6604;
+pub(crate) const EXT4_IOC_SWAP_BOOT: u64 = 0x0000_6611;
 pub(crate) const EXT4_IOC_GETFSUUID: u64 = 0x8008_662C;
 pub(crate) const EXT4_IOC_SETFSUUID: u64 = 0x4008_662C;
 pub(crate) const EXT4_IOC_GET_TUNE_SB_PARAM: u64 = 0x80E8_662D;
