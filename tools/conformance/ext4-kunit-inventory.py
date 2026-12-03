@@ -17,12 +17,21 @@ MAPPINGS = {
         "adapted, single-block clusters", "goal_group_wraparound_exhaustion_and_free_ranges"),
     ("test_free_blocks_simple", "mbt_layouts_gen_params"): (
         "adapted, single-block clusters", "goal_group_wraparound_exhaustion_and_free_ranges"),
-    ("test_mb_generate_buddy", "mbt_layouts_gen_params"): ("unmapped", ""),
-    ("test_mb_mark_used", "mbt_layouts_gen_params"): ("unmapped", ""),
-    ("test_mb_free_blocks", "mbt_layouts_gen_params"): ("unmapped", ""),
-    ("test_mark_diskspace_used", "mbt_layouts_gen_params"): ("unmapped", ""),
+    ("test_mb_generate_buddy", "mbt_layouts_gen_params"): (
+        "adapted, canonical bitmap summaries replace a second buddy hierarchy",
+        "packed_free_orders_match_independent_bit_oracle_across_word_boundaries"),
+    ("test_mb_mark_used", "mbt_layouts_gen_params"): (
+        "adapted, allocation updates bitmap-derived indexes",
+        "allocation_and_free_keep_bitmap_derived_indexes_exact"),
+    ("test_mb_free_blocks", "mbt_layouts_gen_params"): (
+        "adapted, free invalidates then exactly rebuilds bitmap-derived indexes",
+        "allocation_and_free_keep_bitmap_derived_indexes_exact"),
+    ("test_mark_diskspace_used", "mbt_layouts_gen_params"): (
+        "adapted, real-media bitmap and counter publication",
+        "goal_group_wraparound_exhaustion_and_free_ranges; allocation_and_free_keep_bitmap_derived_indexes_exact"),
     ("test_mb_mark_used_cost", "mbt_layouts_gen_params, { .speed = KUNIT_SPEED_SLOW }"): (
-        "unmapped", ""),
+        "adapted, repeated mutation correctness; reference timing is informational",
+        "allocation_and_free_keep_bitmap_derived_indexes_exact"),
     ("test_split_convert", "kunit_array_gen_params, test_split_convert_param_init, NULL"): (
         "adapted, all 12 extent and raw-data vectors on a 1 KiB image with real ENOSPC",
         "test_split_convert_param_init; split_convert_zeroout_enospc_preserves_each_data_segment"),
