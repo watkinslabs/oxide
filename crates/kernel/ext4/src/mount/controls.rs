@@ -21,6 +21,7 @@ pub(crate) struct AllocatorControls {
     mb_max_to_scan: AtomicU32,
     mb_min_to_scan: AtomicU32,
     mb_order2_req: AtomicU32,
+    mb_best_avail_max_trim_order: AtomicU32,
     mb_max_linear_groups: AtomicU32,
     mb_stats: AtomicU32,
     mb_stat_requests: AtomicU64,
@@ -39,6 +40,7 @@ impl AllocatorControls {
             mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)),
             mb_stream_req: AtomicU32::new(16), mb_max_to_scan: AtomicU32::new(200),
             mb_min_to_scan: AtomicU32::new(10), mb_order2_req: AtomicU32::new(2),
+            mb_best_avail_max_trim_order: AtomicU32::new(3),
             mb_max_linear_groups: AtomicU32::new(0), mb_stats: AtomicU32::new(0),
             mb_stat_requests: AtomicU64::new(0), mb_stat_successes: AtomicU64::new(0),
             mb_stat_allocated: AtomicU64::new(0), mb_stat_groups: AtomicU64::new(0),
@@ -124,6 +126,18 @@ impl Mount {
     /// Replace the live power-of-two buddy threshold. # C: O(1)
     pub fn set_mb_order2_req(&self, value: u32) {
         self.allocator_controls.mb_order2_req.store(value, Ordering::Relaxed);
+    }
+
+    /// Maximum order reduction used by the best-available indexed criterion. # C: O(1)
+    pub fn mb_best_avail_max_trim_order(&self) -> u32 {
+        self.allocator_controls.mb_best_avail_max_trim_order.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live best-available scan-goal reduction ceiling. # C: O(1)
+    pub fn set_mb_best_avail_max_trim_order(&self, value: u32) -> vfs::KResult<()> {
+        if value > 64 { return Err(vfs::VfsError::Einval); }
+        self.allocator_controls.mb_best_avail_max_trim_order.store(value, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Adjacent groups inspected before optimized allocator indexes. # C: O(1)
