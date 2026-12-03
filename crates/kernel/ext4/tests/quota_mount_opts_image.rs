@@ -94,7 +94,9 @@ fn seed_visible_user_quota_file(disk: &Arc<dyn BlockDevice>) -> u32 {
     let f = m.state().create_at(b"/aquota.user", 0o600).expect("create visible quota file");
     let ino = f.ino() as u32;
     m.state().mount.write_at(ino, 0, &empty_quota_file(USR_MAGIC)).expect("seed visible quota file");
-    drop(f); drop(sb); drop(m);
+    drop(f);
+    common::unmount(&sb);
+    drop(sb); drop(m);
     ino
 }
 

@@ -74,6 +74,11 @@ pub fn realize_sb(fs: Arc<dyn FileSystem>, root: Option<InodeHold>, dev: u64, s_
     sb
 }
 
+/// Run the hosted equivalent of the final VFS active-reference release.
+pub fn unmount(sb: &Arc<SuperBlock>) {
+    assert!(sb.deactivate_super(), "test superblock must own one active reference");
+}
+
 /// Fallible hosted realization path matching the VFS fill-super boundary.
 pub fn realize_sb_result(fs: Arc<dyn FileSystem>, root: Option<InodeHold>, _dev: u64, s_id: String) -> vfs::KResult<Arc<SuperBlock>> {
     let ty: Arc<dyn vfs::FileSystemType> =
