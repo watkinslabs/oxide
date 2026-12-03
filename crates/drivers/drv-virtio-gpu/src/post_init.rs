@@ -164,6 +164,8 @@ mod init;
 pub use init::{cancel_deferred_init, prepare_deferred_init, start_deferred_init};
 
 mod probe;
+/// Capset discovery during probe.
+mod capsets;
 
 mod limits;
 
