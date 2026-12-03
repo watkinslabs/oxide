@@ -84,9 +84,11 @@ impl Mount {
             let ranges = [(m.inode_byte_offset(ino)?, file.len()),
                 (m.inode_byte_offset(EXT4_BOOT_LOADER_INO)?, boot.len())];
             m.metadata_modify_ranges(&ranges, |index, bytes| {
-                let target = if index == 0 { ino } else { EXT4_BOOT_LOADER_INO };
                 #[cfg(not(target_os = "oxide-kernel"))]
-                m.check_inode_write_for_tests(target)?;
+                {
+                    let target = if index == 0 { ino } else { EXT4_BOOT_LOADER_INO };
+                    m.check_inode_write_for_tests(target)?;
+                }
                 let source = if index == 0 { &file } else { &boot };
                 bytes.copy_from_slice(source);
                 Ok(())
