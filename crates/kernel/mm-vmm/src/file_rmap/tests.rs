@@ -1,8 +1,46 @@
 use super::FileRmap;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::{
     AddressSpace, FileBacking, FileBackingError, VmaBacking, VmaFlags, VmaProt,
 };
 use alloc::sync::Arc;
+
+struct CacheOwner(AtomicUsize);
+
+impl super::FileCacheOwner for CacheOwner {
+    fn reclaim_clean_page(&self, pa: u64, index: u64) -> bool {
+        assert_eq!((pa, index), (0x4000, 7));
+        self.0.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+}
+
+#[test]
+fn file_page_reclaim_dispatches_only_to_its_mapping_owner() {
+    let target = FileRmap::new();
+    let target_cache = Arc::new(CacheOwner(AtomicUsize::new(0)));
+    let target_cache_trait: Arc<dyn super::FileCacheOwner> = target_cache.clone();
+    target.bind_cache_owner(Arc::downgrade(&target_cache_trait));
+    assert!(target.retain_resident_cache());
+    let unrelated = (0..64).map(|_| {
+        let mapping = FileRmap::new();
+        let cache = Arc::new(CacheOwner(AtomicUsize::new(0)));
+        let cache_trait: Arc<dyn super::FileCacheOwner> = cache.clone();
+        mapping.bind_cache_owner(Arc::downgrade(&cache_trait));
+        assert!(mapping.retain_resident_cache());
+        (mapping, cache)
+    }).collect::<alloc::vec::Vec<_>>();
+
+    assert!(target.reclaim_clean_page(0x4000, 7));
+    assert_eq!(target_cache.0.load(Ordering::Acquire), 1);
+    assert!(unrelated.iter().all(|(_, cache)| cache.0.load(Ordering::Acquire) == 0));
+    let cache_lifetime = Arc::downgrade(&target_cache);
+    drop(target_cache_trait);
+    drop(target_cache);
+    assert!(cache_lifetime.upgrade().is_some(), "resident mapping must pin its cache");
+    target.release_resident_cache();
+    assert!(cache_lifetime.upgrade().is_none(), "empty mapping must release its cache pin");
+}
 use alloc::vec::Vec;
 use hal::UserVirtAddr;
 

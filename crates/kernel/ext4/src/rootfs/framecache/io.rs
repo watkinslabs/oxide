@@ -232,12 +232,9 @@ impl Ext4FrameStore {
 }
 
 impl Ext4FrameStore {
-    pub(crate) fn page_mkwrite(&self, inode: &vfs::InodeRef, off: u64, immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>) -> KResult<()> {
+    pub(crate) fn page_mkwrite(&self, _inode: &vfs::InodeRef, off: u64, immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>) -> KResult<()> {
         let idx = off / PG as u64;
         let pa = self.lock_cache_page(idx)?;
-        // Bind before dirtying: writeback can run before the fault installs its PTE.
-        // SAFETY: the pinned and locked ext4 cache frame belongs to this inode and page index.
-        unsafe { pmm::setup::set_file_rmap_for_pa(pa, &inode.file_rmap(), idx as u64); }
         let start = idx * PG as u64;
         let end = self.size.load(Ordering::Acquire).min(start + PG as u64);
         if end <= start { self.unlock_cache_page(pa); return Err(VfsError::Eio); }

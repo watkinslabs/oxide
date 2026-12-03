@@ -41,6 +41,7 @@ pub struct InodeBuilder {
     btime:        Option<Timespec64>,
     version:      u64,
     mapping:      Option<Arc<dyn AddressSpaceOps>>,
+    file_rmap:    Option<Arc<vmm::FileRmap>>,
     private:      Arc<dyn Any + Send + Sync>,
     poll_subs:    Option<Arc<PollSubscribers>>,
     seal_carrier: Option<Arc<dyn SealCarrier>>,
@@ -56,7 +57,7 @@ impl InodeBuilder {
         InodeBuilder {
             ino, mode, i_op, i_fop, sb: Weak::new(), size: 0, blocks: 0, nlink: None, uid: 0, gid: 0,
             projid: 0, flags: 0, rdev: 0, generation: None, fsid: 0, atime: Timespec64::ZERO, mtime: Timespec64::ZERO, ctime: Timespec64::ZERO, btime: None,
-            version: 0, mapping: None, private: Arc::new(()), poll_subs: None, seal_carrier: None,
+            version: 0, mapping: None, file_rmap: None, private: Arc::new(()), poll_subs: None, seal_carrier: None,
             owner_persist: None, link: None, xattrs: None, xattr_account: None,
         }
     }
@@ -77,6 +78,7 @@ impl InodeBuilder {
     pub fn btime(mut self, b: Timespec64) -> Self { self.btime = Some(b); self }
     pub fn version(mut self, v: u64) -> Self { self.version = v; self }
     pub fn mapping(mut self, m: Arc<dyn AddressSpaceOps>) -> Self { self.mapping = Some(m); self }
+    pub fn file_rmap(mut self, rmap: Arc<vmm::FileRmap>) -> Self { self.file_rmap = Some(rmap); self }
     pub fn private(mut self, p: Arc<dyn Any + Send + Sync>) -> Self { self.private = p; self }
     pub fn poll_subs(mut self, p: PollSubscribers) -> Self { self.poll_subs = Some(Arc::new(p)); self }
     pub fn poll_subs_arc(mut self, p: Arc<PollSubscribers>) -> Self { self.poll_subs = Some(p); self }
@@ -136,7 +138,7 @@ impl InodeBuilder {
             i_sb: RwLock::<Weak<SuperBlock>, InodeClass>::new(self.sb),
             i_mapping: self.mapping,
             i_wb_err: crate::errseq::Errseq::new(),
-            i_file_rmap: vmm::FileRmap::new(),
+            i_file_rmap: self.file_rmap.unwrap_or_else(vmm::FileRmap::new),
             i_fsnotify_mask_counts: [const { AtomicU32::new(0) }; 32],
             i_op: self.i_op,
             i_fop: self.i_fop,

@@ -1,16 +1,8 @@
-use alloc::sync::{Arc, Weak};
-use alloc::vec::Vec;
-
-use sync::{Spinlock, TaskList as TaskListClass};
+use alloc::sync::Arc;
 
 use super::Ext4FrameStore;
 
-/// Every live regular-file mapping. This is the sole filesystem-side index
-/// used by the PMM shrinker to return an isolated file-LRU page to its owner.
-static ALL_STORES: Spinlock<Vec<Weak<Ext4FrameStore>>, TaskListClass> = Spinlock::new(Vec::new());
-
-pub(super) fn register_reclaim_store(s: &Arc<Ext4FrameStore>) {
-    ALL_STORES.lock().push(Arc::downgrade(s));
+pub(super) fn register_reclaim_store(_s: &Arc<Ext4FrameStore>) {
     let _ = pmm::shrinker::register_shrinker(pmm::shrinker::Shrinker {
         class: pmm::shrinker::ShrinkerClass::LruBacked,
         count_objects: count_clean_pages,
@@ -19,15 +11,7 @@ pub(super) fn register_reclaim_store(s: &Arc<Ext4FrameStore>) {
 }
 
 fn count_clean_pages() -> usize {
-    let stores: Vec<Weak<Ext4FrameStore>> = { ALL_STORES.lock().iter().cloned().collect() };
-    let count = stores.iter().filter_map(Weak::upgrade).map(|store| {
-        let pages = store.pages.lock();
-        let dirty = store.dirty.lock();
-        let writeback = store.writeback.lock();
-        pages.iter().filter(|(idx, page)| !dirty.contains_key(idx) && !writeback.contains_key(idx) && pmm::setup::frame_mapcount(page.pa) == 0).count()
-    }).sum();
-    ALL_STORES.lock().retain(|store| store.strong_count() > 0);
-    count
+    pmm::setup::reclaim_snapshot().map_or(0, |s| s.inactive_file as usize)
 }
 
 fn scan_clean_pages(target: usize) -> usize {
@@ -47,23 +31,47 @@ fn scan_clean_pages(target: usize) -> usize {
             let _ = pmm::setup::putback_isolated_lru(isolated);
             continue;
         }
-        let stores: Vec<Weak<Ext4FrameStore>> = { ALL_STORES.lock().iter().cloned().collect() };
-        let victim = stores.iter().filter_map(Weak::upgrade).find_map(|store| store.evict_clean_locked(pa));
-        if let Some(page) = victim {
+        let owner = pmm::setup::file_owner_and_index_for_pa(pa);
+        let cgid = pmm::setup::memcg_for_pa(pa);
+        if owner.is_some_and(|(owner, idx)| owner.reclaim_clean_page(pa, idx)) {
+            // SAFETY: the exact mapping owner removed this page-cache edge;
+            // the cloned owner above keeps callback storage alive across detach.
+            unsafe { pmm::setup::clear_file_rmap_for_pa(pa); }
             pmm::kassert!(pmm::setup::release_isolated_lru(isolated).is_ok(), "file reclaim release lru invariant");
             let _ = pmm::setup::unlock_page(pa);
             // SAFETY: cache entry and its sole object reference were removed;
             // mapcount was proven zero under the page lock.
-            unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(page.pa); }
-            cgroup::uncharge_memory(page.cgid, cgroup::MemoryKind::File, hal::PAGE_SIZE_BYTES);
+            unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
+            cgroup::uncharge_memory(cgid, cgroup::MemoryKind::File, hal::PAGE_SIZE_BYTES);
             released += 1;
         } else {
             let _ = pmm::setup::putback_isolated_lru(isolated);
             let _ = pmm::setup::unlock_page(pa);
         }
     }
-    ALL_STORES.lock().retain(|store| store.strong_count() > 0);
     released
+}
+
+impl vmm::FileCacheOwner for Ext4FrameStore {
+    fn reclaim_clean_page(&self, pa: u64, idx: u64) -> bool {
+        if pmm::setup::frame_mapcount(pa) != 0 { return false; }
+        let mut pages = self.pages.lock();
+        if pages.get(&idx).map(|page| page.pa) != Some(pa)
+            || self.dirty.lock().contains_key(&idx)
+            || self.writeback.lock().contains_key(&idx)
+        { return false; }
+        pages.remove(&idx);
+        let resident_pages = pages.len();
+        self.release_resident_cache_if_empty_locked(resident_pages == 0);
+        drop(pages);
+        let mut shadows = self.shadows.lock();
+        shadows.insert(idx, pmm::reclaim::workingset_eviction());
+        super::trim_shadows(&mut shadows, resident_pages);
+        #[cfg(feature = "debug-fillverify")]
+        self.sums.lock().remove(&idx);
+        vfs::memory_accounting::account_file_cache_remove(1);
+        true
+    }
 }
 
 /// Write back one canonical inode mapping for `auto_da_alloc`. The VFS inode

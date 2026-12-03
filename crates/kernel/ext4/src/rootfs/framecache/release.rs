@@ -41,6 +41,8 @@ impl Drop for Ext4FrameStore {
             "a dirty frame store must be pinned, so it cannot reach its final drop");
         let g = self.pages.lock();
         for (_idx, page) in g.iter() {
+            // SAFETY: final store destruction owns every remaining cache edge.
+            unsafe { pmm::setup::clear_file_rmap_for_pa(page.pa); }
             // SAFETY: each frame's remaining object reference belongs to this store.
             unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(page.pa); }
             cgroup::uncharge_memory(page.cgid, cgroup::MemoryKind::File, hal::PAGE_SIZE_BYTES);

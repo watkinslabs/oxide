@@ -133,6 +133,8 @@ pub(crate) struct Ext4FrameStore {
     writeback: Spinlock<BTreeMap<u64, u32>, TaskListClass>,
     /// Self-`Weak` for in-flight readahead/writeback guards. Set once in `new`.
     me: Spinlock<Weak<Ext4FrameStore>, TaskListClass>,
+    /// Canonical address-space/rmap owner stored in every resident file page.
+    rmap: Spinlock<Weak<vmm::FileRmap>, TaskListClass>,
     /// Final inode eviction has started.  Linux sets AS_EXITING and waits for
     /// inode writeback before `truncate_inode_pages_final`; once published,
     /// no new writeback may reach this inode's blocks.
@@ -162,11 +164,12 @@ pub(crate) struct Ext4FrameStore {
     sums: Spinlock<BTreeMap<u64, u64>, TaskListClass>,
 }
 
-
 impl Ext4FrameStore {
     /// Build a frame store for one `(ino, generation)` incarnation on mount
     /// `st`, seeded with the inode's current on-disk `size`. # C: O(1)
-    pub(crate) fn new(st: Arc<RootfsState>, ino: u32, generation: u32, size: u64) -> Arc<Ext4FrameStore> {
+    pub(crate) fn new(st: Arc<RootfsState>, ino: u32, generation: u32, size: u64)
+        -> (Arc<Ext4FrameStore>, Arc<vmm::FileRmap>)
+    {
         let s = Arc::new(Ext4FrameStore {
             st, ino, generation,
             invalidate_lock: sched::rwsem::RwSem::new(()),
@@ -179,6 +182,7 @@ impl Ext4FrameStore {
             delayed: crate::extent_rw::delalloc::DelayedBlocks::new(),
             writeback: Spinlock::new(BTreeMap::new()),
             me: Spinlock::new(Weak::new()),
+            rmap: Spinlock::new(Weak::new()),
             evicting: AtomicBool::new(false),
             active_writebacks: AtomicU32::new(0),
             writeback_wait: WaitList::new(),
@@ -189,16 +193,32 @@ impl Ext4FrameStore {
             sums: Spinlock::new(BTreeMap::new()),
         });
         *s.me.lock() = Arc::downgrade(&s);
+        let rmap = s.file_rmap();
         dirty::register_reclaim_store(&s);
-        s
+        (s, rmap)
     }
 
+    /// Canonical address-space owner shared with the VFS inode. # C: O(1)
+    pub(crate) fn file_rmap(self: &Arc<Self>) -> Arc<vmm::FileRmap> {
+        let mut slot = self.rmap.lock();
+        if let Some(rmap) = slot.upgrade() { return rmap; }
+        let rmap = vmm::FileRmap::new();
+        let cache: Arc<dyn vmm::FileCacheOwner> = self.clone();
+        rmap.bind_cache_owner(Arc::downgrade(&cache));
+        *slot = Arc::downgrade(&rmap);
+        rmap
+    }
+
+    /// Caller holds `pages`, serializing the last removal with first publish.
+    fn release_resident_cache_if_empty_locked(&self, empty: bool) {
+        if !empty { return; }
+        if let Some(rmap) = self.rmap.lock().upgrade() { rmap.release_resident_cache(); }
+    }
     fn finish_fill(&self) {
         if self.active_fills.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.fill_wait.wake_all();
         }
     }
-
     fn self_arc(&self) -> Arc<Ext4FrameStore> {
         self.me.lock().upgrade().expect("live frame store")
     }
@@ -397,6 +417,11 @@ impl Ext4FrameStore {
             cgroup::uncharge_memory(cgid, cgroup::MemoryKind::File, PG as u64);
             return Ok(existing.pa);
         }
+        // SAFETY: this unpublished live frame is entering this mapping's exact
+        // page index; PageMeta retains the owner until cache removal or final free.
+        let rmap = self.rmap.lock().upgrade().expect("live inode mapping");
+        pmm::kassert!(rmap.retain_resident_cache(), "resident file cache owner lifetime");
+        unsafe { pmm::setup::set_file_rmap_for_pa(pa, &rmap, idx); }
         pmm::setup::classify_file_page(pa, cgid);
         pmm::kassert!(pmm::setup::admit_file_lru(pa).is_ok(), "file lru admission invariant");
         g.insert(idx, FileCachePage { pa, cgid });
@@ -441,28 +466,6 @@ impl Ext4FrameStore {
         let _ = pmm::setup::unlock_page(pa);
         // SAFETY: exactly matches the transient non-PTE pin from lock_cache_page.
         unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
-    }
-
-    /// Remove one clean, unmapped page while its PMM page lock is held by the
-    /// shrinker. Dirty pages are categorically refused: writeback owns their
-    /// persistence transition and reclaim never drops data. # C: O(N_pages)
-    fn evict_clean_locked(&self, pa: u64) -> Option<FileCachePage> {
-        if pmm::setup::frame_mapcount(pa) != 0 { return None; }
-        let mut pages = self.pages.lock();
-        let idx = pages.iter().find_map(|(&idx, page)| (page.pa == pa).then_some(idx))?;
-        if self.dirty.lock().contains_key(&idx) || self.writeback.lock().contains_key(&idx) { return None; }
-        let page = pages.remove(&idx)?;
-        drop(pages);
-        // Reclaim leaves a shadow, stamped with the nonresident age, so a later
-        // `cachestat` can tell "evicted" from "never cached".
-        let resident_pages = self.pages.lock().len();
-        let mut shadows = self.shadows.lock();
-        shadows.insert(idx, pmm::reclaim::workingset_eviction());
-        trim_shadows(&mut shadows, resident_pages);
-        #[cfg(feature = "debug-fillverify")]
-        self.sums.lock().remove(&idx);
-        vfs::memory_accounting::account_file_cache_remove(1);
-        Some(page)
     }
 
     /// Set the authoritative in-memory `size` (truncate/fallocate: the size
