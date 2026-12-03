@@ -79,6 +79,7 @@ fn driver_with(edid: Option<Vec<u8>>) -> VirtioGpuDrm {
         edid,
         capsets: Vec::new(),
         host_visible: None,
+        fence_context: 1,
     }
 }
 

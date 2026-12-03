@@ -69,6 +69,11 @@ use crate::{
     DRM_IOCTL_MODE_GETGAMMA, DRM_IOCTL_MODE_SETGAMMA, DRM_IOCTL_MODE_GETFB,
     DRM_IOCTL_MODE_CURSOR, DRM_IOCTL_MODE_CURSOR2,
     DRM_IOCTL_MODE_LIST_LESSEES,
+    DRM_IOCTL_SYNCOBJ_CREATE, DRM_IOCTL_SYNCOBJ_DESTROY, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD,
+    DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, DRM_IOCTL_SYNCOBJ_WAIT, DRM_IOCTL_SYNCOBJ_RESET,
+    DRM_IOCTL_SYNCOBJ_SIGNAL, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, DRM_IOCTL_SYNCOBJ_QUERY,
+    DRM_IOCTL_SYNCOBJ_TRANSFER, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, DRM_IOCTL_SYNCOBJ_EVENTFD,
+    DRM_CAP_SYNCOBJ, DRM_CAP_SYNCOBJ_TIMELINE,
 };
 
 use vfs::File;
@@ -82,6 +87,16 @@ fn render_allowed(req: u64) -> bool {
         | DRM_IOCTL_VIRTGPU_RESOURCE_CREATE | DRM_IOCTL_VIRTGPU_RESOURCE_INFO
         | DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB
         | DRM_IOCTL_VIRTGPU_EXECBUFFER | DRM_IOCTL_VIRTGPU_MAP
+    ) || is_syncobj_ioctl(req)
+}
+
+/// Every SYNCOBJ_* ioctl; all are render-node ioctls. # C: O(1)
+fn is_syncobj_ioctl(req: u64) -> bool {
+    matches!(req,
+        DRM_IOCTL_SYNCOBJ_CREATE | DRM_IOCTL_SYNCOBJ_DESTROY | DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD
+        | DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE | DRM_IOCTL_SYNCOBJ_WAIT | DRM_IOCTL_SYNCOBJ_RESET
+        | DRM_IOCTL_SYNCOBJ_SIGNAL | DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT | DRM_IOCTL_SYNCOBJ_QUERY
+        | DRM_IOCTL_SYNCOBJ_TRANSFER | DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL | DRM_IOCTL_SYNCOBJ_EVENTFD
     )
 }
 
@@ -195,11 +210,15 @@ pub fn handle_drm_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
             // Delegate to driver.cap(); fall back to crate::default_cap.
             let Ok(cap) = crate::uarg::read_arg::<u64>(arg)
                 else { return Some(-(Errno::Efault.as_i32() as i64)) };
-            let val = match driver.as_ref() {
-                Some(d) => d.cap(cap),
-                None    => crate::default_cap(cap),
+            // Sync-object capabilities are the driver's declared features,
+            // decided by the core rather than the driver's own cap table.
+            let feat = crate::syncobj::Features::of(driver.as_ref());
+            let val = match (cap, driver.as_ref()) {
+                (DRM_CAP_SYNCOBJ, _) => feat.syncobj as u64,
+                (DRM_CAP_SYNCOBJ_TIMELINE, _) => feat.timeline as u64,
+                (_, Some(d)) => crate::advertised_cap(cap, d.cap(cap)),
+                (_, None) => crate::advertised_cap(cap, crate::default_cap(cap)),
             };
-            let val = crate::advertised_cap(cap, val);
             if crate::uarg::write_arg(arg + 8, val).is_err() {
                 return Some(-(Errno::Efault.as_i32() as i64));
             }
@@ -471,6 +490,8 @@ pub fn handle_drm_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
         },
         DRM_IOCTL_MODE_GETFB => Some(crate::kms_ext::get_fb(card_id, arg)),
         DRM_IOCTL_GEM_CLOSE => Some(virtgpu::gem_close(driver, card_id, token, arg)),
+        r if is_syncobj_ioctl(r) => Some(crate::syncobj::ioctl(crate::syncobj::Features::of(driver.as_ref()),
+            crate::syncobj::Caller { card_id, token }, req, arg, user_size)),
         DRM_IOCTL_PRIME_HANDLE_TO_FD | DRM_IOCTL_PRIME_FD_TO_HANDLE => {
             Some(-(Errno::Einval.as_i32() as i64))
         }

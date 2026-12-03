@@ -111,7 +111,7 @@ fn context_and_submit_wire_contracts_have_linux_sizes() {
     assert_eq!(encode_ctx_resource(&mut buf, 9, 12, false), 32);
     assert_eq!(read_u32_le(&buf, 0), VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE);
     assert_eq!(read_u32_le(&buf, 16), 9);
-    assert_eq!(encode_submit_3d(&mut buf, 9, 4096), 32);
+    assert_eq!(encode_submit_3d(&mut buf, 9, 4096, None), 32);
     assert_eq!(read_u32_le(&buf, 0), VIRTIO_GPU_CMD_SUBMIT_3D);
     assert_eq!(read_u32_le(&buf, 24), 4096);
 }

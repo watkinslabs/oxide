@@ -120,6 +120,7 @@ impl vfs::FileOps for DrmCardFileOps {
         }
         crate::dumb::release_file(card_id, token, crate::card(card_id));
         crate::node::virtgpu::release_file(card_id, token, crate::card(card_id));
+        crate::syncobj::release_file(card_id, token);
     }
 }
 
@@ -161,6 +162,7 @@ impl vfs::FileOps for DrmSinkFileOps {
             release_unique_ready(card_id, token);
             crate::dumb::release_file(card_id, token, crate::card(card_id));
             crate::node::virtgpu::release_file(card_id, token, crate::card(card_id));
+            crate::syncobj::release_file(card_id, token);
         }
     }
 }

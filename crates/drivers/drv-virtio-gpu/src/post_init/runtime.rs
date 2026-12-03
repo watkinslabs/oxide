@@ -64,10 +64,11 @@ pub fn destroy_resource_for_key(key: virtio::VirtioChildDeviceKey, resource_id: 
 /// Admit one 3D command stream. The resources it names were made visible to
 /// the context when their handles were opened. # Sleeps: y # C: O(command bytes)
 pub fn submit_3d_for_key(key: virtio::VirtioChildDeviceKey, context_id: u32,
-    ring_idx: u32, command: &[u8]) -> bool {
+    ring_idx: u32, command: &[u8], fence: Option<drm::VirtgpuFence>) -> bool {
     if context_id == 0 || command.len() > super::runtime_submit::MAX_PAYLOAD_BYTES { return false; }
     runtime_queue::enqueue_ctrl_wait(key, &[RuntimeCmd::Submit3d {
         context_id, ring_idx, payload: alloc::sync::Arc::new(command.to_vec()),
+        fence: fence.map(runtime_queue::SubmitFence),
     }])
 }
 

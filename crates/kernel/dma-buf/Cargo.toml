@@ -1,0 +1,22 @@
+[package]
+name = "dma-buf"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+sync    = { path = "../../shared/sync" }
+sched   = { path = "../sched" }
+syscall = { path = "../syscall" }
+vfs     = { path = "../vfs" }
+uaccess = { path = "../uaccess" }
+
+# Host builds (tests, tooling) get the hosted scheduler so wait lists exist.
+[target.'cfg(not(target_os = "oxide-kernel"))'.dependencies]
+sched = { path = "../sched", features = ["hosted"] }
+
+[lints]
+workspace = true

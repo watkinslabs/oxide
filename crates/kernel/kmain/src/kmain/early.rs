@@ -124,6 +124,8 @@ pub unsafe fn init(info: &BootInfo) {
     ::devfs::set_current_hooks(sched::live::current_mount_ns, sched::live::current_chroot_root);
     drv::set_devtmpfs_hook(devfs::add_device_node);
     drv::set_devtmpfs_del_hook(devfs::del_device_node);
+    // DRM syncobj eventfd registration resolves eventfds owned by `fs`.
+    drm::syncobj::set_eventfd_fdget(fs::pipe::eventfd::eventfd_fdget);
     // SAFETY: boot-only single-writer, pre-userspace; install_arch_default is idempotent (no-op if the slot is set) and cannot race a procfs reader here.
     unsafe { crate::boot_cmdline::install_arch_default(); }
     // Linux sizes printk after its early allocator is available, preserving

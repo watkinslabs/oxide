@@ -27,6 +27,17 @@ pub struct DrmVirtgpuGetCaps {
 pub const VIRTGPU_EXECBUF_FENCE_FD_IN: u32 = 0x01;
 pub const VIRTGPU_EXECBUF_FENCE_FD_OUT: u32 = 0x02;
 pub const VIRTGPU_EXECBUF_RING_IDX: u32 = 0x04;
+pub const VIRTGPU_EXECBUF_FLAGS: u32 = VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT
+    | VIRTGPU_EXECBUF_RING_IDX;
+/// In-syncobj flag: reset the syncobj once the submission consumed it.
+pub const VIRTGPU_EXECBUF_SYNCOBJ_RESET: u32 = 0x01;
+pub const VIRTGPU_EXECBUF_SYNCOBJ_FLAGS: u32 = VIRTGPU_EXECBUF_SYNCOBJ_RESET;
+
+/// One `drm_virtgpu_execbuffer_syncobj` entry; entries are `syncobj_stride`
+/// bytes apart and a shorter stride zero-extends.
+#[repr(C)]
+#[derive(Copy, Clone, Default, Debug, Eq, PartialEq)]
+pub struct DrmVirtgpuExecbufferSyncobj { pub handle: u32, pub flags: u32, pub point: u64 }
 pub const VIRTGPU_CONTEXT_PARAM_CAPSET_ID: u64 = 0x0001;
 pub const VIRTGPU_CONTEXT_PARAM_NUM_RINGS: u64 = 0x0002;
 pub const VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK: u64 = 0x0003;

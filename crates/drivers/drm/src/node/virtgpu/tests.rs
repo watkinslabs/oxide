@@ -1,4 +1,5 @@
-use super::ioctl::execbuffer_admission;
+use super::ioctl::FileContext;
+use super::submit::{execbuffer_admission, Timeline};
 
 const MAX: u32 = 3072;
 use crate::{
@@ -50,24 +51,47 @@ fn exbuf(flags: u32, size: u32, ring_idx: u32) -> DrmVirtgpuExecbuffer {
     DrmVirtgpuExecbuffer { flags, size, ring_idx, ..Default::default() }
 }
 
+const DEVICE_CTX: u64 = 40;
+
+fn ctx(num_rings: u32, base_fence_ctx: u64, ring_mask: u64) -> FileContext {
+    FileContext { card_id: 0, token: 1, context_id: 3, num_rings, ring_mask, base_fence_ctx }
+}
+
+fn admit(r: DrmVirtgpuExecbuffer, c: FileContext) -> Result<Timeline, Errno> {
+    execbuffer_admission(&r, &c, DEVICE_CTX, MAX)
+}
+
 #[test]
 fn ring_index_is_bounded_by_ring_count_not_the_poll_mask() {
     // Venus initialises 64 rings with an empty poll mask and submits on ring 1.
-    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 1), 64, 3, MAX), Ok(()));
-    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 64), 64, 3, MAX), Err(Errno::Einval));
-    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 0), 0, 3, MAX), Err(Errno::Einval));
+    assert_eq!(admit(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 1), ctx(64, 100, 0)),
+        Ok(Timeline { context: 101, ring_idx: 1, ring_info: true }));
+    assert_eq!(admit(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 64), ctx(64, 100, 0)), Err(Errno::Einval));
+    assert_eq!(admit(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 0), ctx(0, 100, 0)), Err(Errno::Einval));
+}
+
+#[test]
+fn ring_submission_needs_the_files_fence_contexts() {
+    assert_eq!(admit(exbuf(VIRTGPU_EXECBUF_RING_IDX, 0, 0), ctx(1, 0, 0)), Err(Errno::Einval));
+}
+
+#[test]
+fn ringless_submission_completes_on_the_device_context() {
+    assert_eq!(admit(exbuf(VIRTGPU_EXECBUF_FENCE_FD_OUT, 0, 5), ctx(0, 0, 0)),
+        Ok(Timeline { context: DEVICE_CTX, ring_idx: 0, ring_info: false }));
 }
 
 #[test]
 fn empty_stream_is_a_valid_submission() {
-    assert_eq!(execbuffer_admission(exbuf(0, 0, 0), 0, 3, MAX), Ok(()));
-    assert_eq!(execbuffer_admission(exbuf(0, MAX + 4, 0), 0, 3, MAX), Err(Errno::Einval));
-    assert_eq!(execbuffer_admission(exbuf(0x80, 0, 0), 0, 3, MAX), Err(Errno::Einval));
+    assert!(admit(exbuf(0, 0, 0), ctx(0, 0, 0)).is_ok());
+    assert_eq!(admit(exbuf(0, MAX + 4, 0), ctx(0, 0, 0)), Err(Errno::Einval));
+    assert_eq!(admit(exbuf(0x80, 0, 0), ctx(0, 0, 0)), Err(Errno::Einval));
 }
 
 #[test]
-fn fence_descriptors_are_refused_not_dropped() {
-    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_FENCE_FD_OUT, 0, 0), 0, 3, MAX), Err(Errno::Enotsupp));
+fn polled_ring_fence_events_are_refused_not_dropped() {
+    assert_eq!(admit(exbuf(VIRTGPU_EXECBUF_RING_IDX, 0, 2), ctx(4, 100, 0b100)), Err(Errno::Enotsupp));
+    assert!(admit(exbuf(VIRTGPU_EXECBUF_RING_IDX, 0, 1), ctx(4, 100, 0b100)).is_ok());
 }
 
 #[test]

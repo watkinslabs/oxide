@@ -172,6 +172,7 @@ pub fn install_with_drm_parent(
         edid,
         capsets,
         host_visible,
+        fence_context: dma_buf::context_alloc(1),
     });
     let card_id = drm::register_with_parent(drm_dev, parent);
     if card_id == u32::MAX {

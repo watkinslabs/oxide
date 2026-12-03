@@ -84,6 +84,10 @@ pub const VIRTIO_GPU_MAX_SCANOUTS: usize = 16;
 
 pub const VIRTIO_GPU_FLAG_FENCE:               u32 = 1 << 0;
 pub const VIRTIO_GPU_FLAG_INFO_RING_IDX:       u32 = 1 << 1;
+/// `virtio_gpu_ctrl_hdr` field offsets.
+pub const HDR_FLAGS_OFF: usize = 4;
+pub const HDR_FENCE_ID_OFF: usize = 8;
+pub const HDR_RING_IDX_OFF: usize = 20;
 
 // ============================================================
 // Wire structs (repr(C, packed) to match virtio 1.2 layout)

@@ -152,9 +152,7 @@ pub fn advertised_cap(cap: u64, val: u64) -> u64 {
         | DRM_CAP_ASYNC_PAGE_FLIP
         | DRM_CAP_ADDFB2_MODIFIERS
         | DRM_CAP_PAGE_FLIP_TARGET
-        | DRM_CAP_CRTC_IN_VBLANK_EVENT
-        | DRM_CAP_SYNCOBJ
-        | DRM_CAP_SYNCOBJ_TIMELINE => 0,
+        | DRM_CAP_CRTC_IN_VBLANK_EVENT => 0,
         _ => val,
     }
 }

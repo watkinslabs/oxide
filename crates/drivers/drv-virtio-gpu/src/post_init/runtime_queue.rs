@@ -9,13 +9,28 @@ use super::{ctx_lock, damage, present};
 
 const COMMAND_CAPACITY: usize = 64;
 
+/// Completion fence a SUBMIT_3D carries. Equality is object identity.
+#[derive(Clone)]
+pub(super) struct SubmitFence(pub(super) drm::VirtgpuFence);
+impl PartialEq for SubmitFence {
+    fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0.fence, &other.0.fence) }
+}
+impl Eq for SubmitFence {}
+impl core::fmt::Debug for SubmitFence {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "SubmitFence(ctx={} seqno={})", self.0.fence.context(), self.0.fence.seqno())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum RuntimeCmd {
     ContextCreate { context_id: u32, context_init: u32, nlen: u32, name: [u8; 64] },
     ContextDestroy { context_id: u32 },
     ContextResource { context_id: u32, resource_id: u32, attach: bool },
-    /// The stream travels as a second, device-readable descriptor.
-    Submit3d { context_id: u32, ring_idx: u32, payload: Arc<Vec<u8>> },
+    /// The stream travels as a second, device-readable descriptor; a fence
+    /// is ordered on the device timeline at admission and signaled by the
+    /// device's answer.
+    Submit3d { context_id: u32, ring_idx: u32, payload: Arc<Vec<u8>>, fence: Option<SubmitFence> },
     Create2d { res_id: u32, fmt: u32, w: u32, h: u32 },
     Create3d { res_id: u32, fmt: u32, w: u32, h: u32 },
     CreateBlob { ctx_id: u32, res_id: u32, blob_mem: u32, blob_flags: u32, blob_id: u64,
@@ -46,8 +61,9 @@ impl RuntimeCmd {
                 crate::encode_ctx_destroy(buf, context_id),
             Self::ContextResource { context_id, resource_id, attach } =>
                 crate::encode_ctx_resource(buf, context_id, resource_id, attach),
-            Self::Submit3d { context_id, payload, .. } =>
-                crate::encode_submit_3d(buf, context_id, payload.len() as u32),
+            Self::Submit3d { context_id, ring_idx, payload, fence } =>
+                crate::encode_submit_3d(buf, context_id, payload.len() as u32, fence.map(|f| crate::SubmitFenceInfo {
+                    fence_id: f.0.fence.seqno(), ring_idx: f.0.ring_info.then_some(ring_idx as u8) })),
             Self::Create2d { res_id, fmt, w, h } => crate::encode_resource_create_2d(buf, res_id, fmt, w, h),
             Self::Create3d { res_id, fmt, w, h } =>
                 crate::encode_resource_create_3d(buf, res_id, 2, fmt, 0, w, h, 1, 1, 0, 1, 0),
@@ -88,6 +104,10 @@ impl RuntimeCmd {
     /// reported and retired like any other: a refused command fails only its
     /// own object, never the device. # C: O(1)
     fn retire(&self, response: &[u8]) {
+        if let Self::Submit3d { fence: Some(f), .. } = self {
+            // The answer to a fenced command is the fence's completion.
+            f.0.fence.signal();
+        }
         if let Self::MapBlob { reply, .. } = self {
             reply.0.complete(crate::parse_map_info(response).ok());
             return;
@@ -99,9 +119,14 @@ impl RuntimeCmd {
         }
     }
 
-    /// A command dropped unsubmitted (cancel/quiesce) fails its waiter.
+    /// A command dropped unsubmitted (cancel/quiesce) fails its waiter; a
+    /// fence completes in error, as the device that would answer is gone.
     fn abort(&self) {
         if let Self::MapBlob { reply, .. } = self { reply.0.complete(None); }
+        if let Self::Submit3d { fence: Some(f), .. } = self {
+            f.0.fence.set_error(-(syscall::errno::Errno::Enodev.as_i32()));
+            f.0.fence.signal();
+        }
     }
 
     fn after_ctrl(&self) -> Option<Self> {
@@ -122,11 +147,13 @@ struct CommandRing {
     len: usize,
     running: bool,
     bound: Option<present::Binding>,
+    /// Last fence id issued (`fence_drv.current_fence_id`).
+    fence_seq: u64,
 }
 
 impl CommandRing {
     const fn new() -> Self {
-        Self { cmds: [const { None }; COMMAND_CAPACITY], head: 0, len: 0, running: false, bound: None }
+        Self { cmds: [const { None }; COMMAND_CAPACITY], head: 0, len: 0, running: false, bound: None, fence_seq: 0 }
     }
 
     fn can_push(&self, count: usize) -> bool {
@@ -141,9 +168,17 @@ impl CommandRing {
         }
     }
 
-    /// Admit an entire command sequence or leave the FIFO untouched.
+    /// Admit an entire command sequence or leave the FIFO untouched. Fences
+    /// take their ids here, in queue order, so ids on one timeline grow in
+    /// the order the device answers them.
     fn push_if_space(&mut self, cmds: &[RuntimeCmd]) -> bool {
         if !self.can_push(cmds.len()) { return false; }
+        for cmd in cmds {
+            if let RuntimeCmd::Submit3d { fence: Some(f), .. } = cmd {
+                self.fence_seq += 1;
+                f.0.fence.emit(self.fence_seq);
+            }
+        }
         self.push(cmds);
         true
     }

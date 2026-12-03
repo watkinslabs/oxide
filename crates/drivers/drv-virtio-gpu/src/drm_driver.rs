@@ -26,6 +26,8 @@ pub struct VirtioGpuDrm {
     pub capsets:             Vec<VirtioGpuCapsetInfo>,
     /// Host-visible window mappable blobs are placed in.
     pub host_visible:        Option<Arc<crate::HostVisible>>,
+    /// Fence context of submissions that name no ring.
+    pub fence_context:       u64,
 }
 
 impl drm::DrmDriver for VirtioGpuDrm {
@@ -184,16 +186,24 @@ impl drm::DrmDriver for VirtioGpuDrm {
 
     /// Resources named by the submission were attached when their handles
     /// opened in this context; the list only proves the caller owns them.
-    fn virtgpu_submit(&self, context_id: u32, ring_idx: u32, command: &[u8], _resources: &[u32]) -> bool {
+    fn virtgpu_submit(&self, context_id: u32, ring_idx: u32, command: &[u8], _resources: &[u32],
+        fence: Option<drm::VirtgpuFence>) -> bool {
         if self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) == 0 || ring_idx >= 64 { return false; }
         #[cfg(target_os = "oxide-kernel")]
         {
             let Some(key) = DEVICES.lock().iter().find(|d| d.bdf == self.bdf).map(|d| d.device_key) else { return false };
-            post_init::submit_3d_for_key(key, context_id, ring_idx, command)
+            post_init::submit_3d_for_key(key, context_id, ring_idx, command, fence)
         }
         #[cfg(not(target_os = "oxide-kernel"))]
-        { let _ = (context_id, ring_idx, command); false }
+        { let _ = (context_id, ring_idx, command, fence); false }
     }
+
+    fn virtgpu_fence_context(&self) -> u64 { self.fence_context }
+
+    // Linux virtio-gpu declares DRIVER_SYNCOBJ and DRIVER_SYNCOBJ_TIMELINE
+    // on every device, 2D or 3D.
+    fn supports_syncobj(&self) -> bool { true }
+    fn supports_syncobj_timeline(&self) -> bool { true }
 
     // ---- D5a read-only modeset enumeration over enabled scanouts ----
     fn crtc_ids(&self) -> alloc::vec::Vec<u32> {

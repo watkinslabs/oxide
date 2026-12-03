@@ -432,6 +432,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dma-buf"
+version = "0.1.0"
+dependencies = [
+ "sched",
+ "sync",
+ "syscall",
+ "uaccess",
+ "vfs",
+]
+
+[[package]]
 name = "dostime"
 version = "0.1.0"
 
@@ -440,6 +451,7 @@ name = "drm"
 version = "0.1.0"
 dependencies = [
  "devfs",
+ "dma-buf",
  "drv",
  "hal",
  "klog",
@@ -775,6 +787,7 @@ version = "0.1.0"
 dependencies = [
  "cmdline",
  "console",
+ "dma-buf",
  "drm",
  "drv",
  "drv-simplefb",
@@ -789,6 +802,7 @@ dependencies = [
  "pmm",
  "sched",
  "sync",
+ "syscall",
  "tty",
  "virtio",
 ]
@@ -2811,6 +2825,7 @@ dependencies = [
  "devfs",
  "device-mapper",
  "devpts",
+ "dma-buf",
  "drm",
  "drv",
  "drv-loop",
