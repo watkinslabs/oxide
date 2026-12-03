@@ -8,12 +8,13 @@
 
 extern crate alloc;
 
+use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
 use fs::pipe::{make_pipe_inode, pipe_data, queued};
 use fs::splice::{do_splice, do_tee, do_vmsplice_to_pipe, do_vmsplice_to_user};
 use syscall::errno::Errno;
-use vfs::{Dentry, File, FileType, InodeBuilder, InodeRef, OpenFlags,
+use vfs::{Dentry, File, FileOps, FileType, Inode, InodeBuilder, InodeRef, KResult, OpenFlags,
           default_file_ops, default_inode_ops, mk_mode};
 
 fn errno(e: Errno) -> i64 { -(e.as_i32() as i64) }
@@ -38,6 +39,24 @@ fn plain_file(ino: u64, flags: OpenFlags) -> vfs::FileRef {
         default_inode_ops(), default_file_ops()).build();
     let d = Dentry::new_root(inode.clone());
     File::new(inode, d, flags)
+}
+
+struct Source(usize);
+
+impl FileOps for Source {
+    fn read(&self, _inode: &Inode, off: u64, buf: &mut [u8]) -> KResult<usize> {
+        let off = off as usize;
+        let n = buf.len().min(self.0.saturating_sub(off));
+        buf[..n].fill(b'x');
+        Ok(n)
+    }
+}
+
+fn source_file(size: usize) -> vfs::FileRef {
+    let inode = InodeBuilder::new(0x9103, mk_mode(FileType::Regular, 0o644),
+        default_inode_ops(), Arc::new(Source(size))).size(size as u64).build();
+    let dentry = Dentry::new_root(inode.clone());
+    File::new(inode, dentry, OpenFlags::empty())
 }
 
 fn fill(wr: &File, bytes: &[u8]) {
@@ -122,6 +141,18 @@ fn splice_pipe_to_pipe_consumes_the_input() {
     // Hosted builds have no scheduler, so a read of an empty-but-open pipe
     // parks-and-degrades to EAGAIN; assert emptiness on the ring itself.
     assert_eq!(queued(pipe_data(&_ia).unwrap()), 0, "splice must have consumed the source");
+}
+
+/// A blocking file-to-pipe splice returns its full-pipe prefix so the same
+/// caller can drain the read end. Waiting for more output space here deadlocks
+/// the ordinary two-syscall file→pipe→file loop used by fsstress.
+#[test]
+fn file_to_pipe_returns_when_the_private_pipe_is_full() {
+    let source = source_file(128 * 1024);
+    let (inode, _read, write) = pipe_pair();
+    let capacity = fs::pipe::space(fs::pipe::pipe_data(&inode).unwrap());
+    assert_eq!(do_splice(&source, None, &write, None, capacity * 2, 0), capacity as i64);
+    assert_eq!(queued(fs::pipe::pipe_data(&inode).unwrap()), capacity);
 }
 
 /// Splicing a pipe to ITSELF is EINVAL.

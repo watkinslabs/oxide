@@ -180,7 +180,7 @@ impl Mount {
         if !ranges.iter().any(|&(_, blocks)| blocks != 0) { return Ok(()); }
         let convert = |m: &Self| {
             m.ordered_data_completed();
-            m.set_extent_state(ino, ranges, false)
+            m.set_extent_state(ino, ranges, false, None)
         };
         if self.current_handle() { return self.run_journaled_joined(convert); }
         let blocks = ranges.iter().try_fold(0usize, |n, r| n.checked_add(r.1 as usize)).ok_or(MountError::BadBlock)?;
@@ -199,12 +199,13 @@ impl Mount {
             None, None, true, || self.conversion_aliases(ino, ranges).map(|needed| needed <= aliases)).map(|_| ())
     }
 
-    pub(super) fn set_extent_state(&self, ino: u32, ranges: &[(u32, u32)], unwritten: bool)
+    pub(super) fn set_extent_state(&self, ino: u32, ranges: &[(u32, u32)], unwritten: bool,
+        size: Option<u64>)
         -> Result<(), MountError>
     {
         if !ranges.iter().any(|&(_, len)| len != 0) { return Ok(()); }
         self.mutate_extent_range(ino, super::punch::Change::State { ranges, unwritten },
-            None, None, true).map(|_| ())
+            size, None, true).map(|_| ())
     }
 
     /// Blocks convertible by zeroing rather than splitting, for this block size.
@@ -280,7 +281,7 @@ impl Mount {
 
         // Conversion shares the range editor: only the intersecting leaf and
         // changed index path participate, without rebuilding unrelated nodes.
-        self.set_extent_state(ino, &[(zero_from, zero_len)], false)?;
+        self.set_extent_state(ino, &[(zero_from, zero_len)], false, None)?;
         Ok(true)
     }
 

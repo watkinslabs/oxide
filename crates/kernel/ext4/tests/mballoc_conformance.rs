@@ -2,14 +2,40 @@
 extern crate alloc;
 mod common;
 
+use alloc::sync::Arc;
 use common::{crash::CrashDisk, fsck::e2fsck_clean};
 use ext4::{Mount, MountError};
-use std::{fs, process::Command};
+use std::{fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, process::Command,
+    sync::Mutex};
+use block::{BlockDevice, BlockOp, BlockRequest, KResult};
 
 const GROUPS: u32 = 4;
 const BLOCKS_PER_GROUP: u32 = 256;
 const GOAL: u32 = 1;
 const SECTOR: u32 = 512;
+
+struct FileDisk { file: Mutex<File>, blocks: u64 }
+
+impl BlockDevice for FileDisk {
+    fn block_size(&self) -> u32 { SECTOR }
+    fn capacity_blocks(&self) -> u64 { self.blocks }
+    fn submit_sync(&self, request: &mut BlockRequest) -> KResult<()> {
+        let offset = request.start_block * u64::from(SECTOR);
+        let len = (request.len_blocks * SECTOR) as usize;
+        let mut file = self.file.lock().unwrap();
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        match request.op {
+            BlockOp::Read => {
+                if request.buffer.len() < len { request.buffer.resize(len, 0); }
+                file.read_exact(&mut request.buffer[..len]).unwrap();
+            }
+            BlockOp::Write => file.write_all(&request.buffer[..len]).unwrap(),
+            _ => {}
+        }
+        Ok(())
+    }
+    fn flush(&self) -> KResult<()> { Ok(()) }
+}
 
 fn format_image(block_size: u32, cluster_ratio: u32) -> Vec<u8> {
     let path = std::env::temp_dir().join(format!("oxide-mballoc-{}-{block_size}-{cluster_ratio}.img",
@@ -118,4 +144,25 @@ fn goal_group_wraparound_exhaustion_and_free_ranges() {
 #[test]
 fn eight_block_clusters_wrap_exhaust_and_reopen_cleanly() {
     for block_size in [1024, 4096, 65536] { check_layout(block_size, 8); }
+}
+
+#[test]
+fn many_small_groups_build_system_zones_without_recursive_sorting() {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-ext4-small-groups-{}.img", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let file = File::create_new(&path).unwrap();
+    file.set_len(512 * 1024 * 1024).unwrap();
+    drop(file);
+    let output = Command::new("mke2fs").args([
+        "-q", "-F", "-t", "ext4", "-b", "4096", "-g", "256", "-m", "0",
+    ]).arg(&path).output().expect("mke2fs required for small-group fixture");
+    assert!(output.status.success(), "mke2fs: {}", String::from_utf8_lossy(&output.stderr));
+    let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let blocks = file.metadata().unwrap().len() / u64::from(SECTOR);
+    let mount = Mount::open(Arc::new(FileDisk { file: Mutex::new(file), blocks })).unwrap();
+    assert_eq!(mount.sb.blocks_per_group, 256);
+    assert_eq!(mount.sb.group_count(), 512);
+    drop(mount);
+    fs::remove_file(path).unwrap();
 }
