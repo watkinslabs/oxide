@@ -108,7 +108,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE c56aa0e57 | C1611-ext4-inode-contracts | 5 | Reconcile KUnit inventory to the mandatory current reference | Exact source registration identities replace the unavailable 350-case comparison snapshot; stale mappings and unclassified additions both fail generation |
 | FIXED / SOURCE 4333f3132 | C1612-ext4-mballoc-contracts | 5 | Classify and represent five mballoc KUnit contracts | All current registrations map; the slow cost case has no threshold assertion and receives correctness-only credit |
 | FIXED / MERGED f3b5648e7 | C1614-ext4-fstests-quick-scratch | 6 | Run/classify first shared-scratch quick fstests batch | ext4/023, /049, /058 and /271 pass unchanged on matched guests; merged-main /058 image passes independent offline e2fsck |
-| OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
+| ACTIVE 2/9 | C1616-ext4-native-ignored | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Two journal-create cases now execute independently on private copies of the bounded checked-in image; seven real-root cases remain. Cases execute and can fail independently; retained media ownership and cleanup proved |
 | BLOCKED-BY-2-7 | UNCLAIMED | 8 | E4-08 structural performance repair | Transfer KI-1092 claim; remove global scans first, then journal/fsync batching and lookup/open costs; matched function attribution precedes changes |
 | BLOCKED-BY-8 | UNCLAIMED | 9 | E4-10 final SMP=2 evidence and final qualification | One final concurrent both-architecture boot after the integrated performance candidate; zero unmapped applicable contracts, unexplained failures or reproducible blocker/critical/high defects; matched uninstrumented reference/Oxide repeats |
 
@@ -313,7 +313,7 @@ Coverage inventory is current classification state, not a fresh test run:
 | CURRENT INVENTORY | C1612-ext4-mballoc-contracts | 18 ext4 KUnit registrations / 4 objects | 18 recorded pass | Zero unmapped; partial mappings remain explicit and are not full-parameter credit |
 | CURRENT INVENTORY | UNCLAIMED | 71 ext4 fstests | 14 recorded paired passes | 57 unrun |
 | CURRENT INVENTORY | UNCLAIMED | 809 generic fstests candidates | 20 recorded paired passes | 789 unrun/applicability unclassified |
-| CURRENT INVENTORY | UNCLAIMED | 1,009 native entries in CSV | 1,000 recorded pass / 9 ignored at their recorded inputs | Not a fresh current-branch suite; do not aggregate old passes into branch qualification |
+| CURRENT INVENTORY | C1616-ext4-native-ignored | 1,009 native entries in CSV | 1,002 recorded pass / 7 ignored at their recorded inputs | The two C1616 journal-create cases passed on private bounded fixtures; the other results are not a fresh current-branch suite and must not be aggregated into branch qualification |
 | OPEN | UNCLAIMED | Shared publication syscall probe | Linux host is Btrfs: explicit SKIP77 | Run same probe on actual Linux ext4 and both Oxide guests |
 
 Test economy: first add one fault-sensitive reproduction for each missing contract, then run only the affected harness/cases during implementation. At integrated candidate only, run required cross-subsystem/architecture/media gates once; repeat for changed inputs or specific failures. Do not run the full suite for every edit. Performance target remains Linux parity, with no new ratio claim until measured.
