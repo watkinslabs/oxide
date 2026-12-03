@@ -98,8 +98,6 @@ extern "C" {
     pub fn xkb_state_key_get_one_sym(state: *mut XkbState, key: u32) -> u32;
     pub fn xkb_state_key_get_layout(state: *mut XkbState, key: u32) -> u32;
     pub fn xkb_keymap_key_get_syms_by_level(keymap: *mut XkbKeymap, key: u32, layout: u32, level: u32, syms_out: *mut *const u32) -> c_int;
-    pub fn xkb_state_key_get_utf8(state: *mut XkbState, key: u32, buffer: *mut c_char, size: usize) -> c_int;
-    pub fn xkb_keysym_to_utf8(keysym: u32, buffer: *mut c_char, size: usize) -> c_int;
     pub fn xkb_state_mod_name_is_active(state: *mut XkbState, name: *const c_char, component: u32) -> c_int;
     pub fn xcb_intern_atom(c: *mut Connection, only_if_exists: u8, name_len: u16, name: *const c_char) -> InternAtomCookie;
     pub fn xcb_intern_atom_reply(c: *mut Connection, cookie: InternAtomCookie, error: *mut *mut c_void) -> *mut InternAtomReply;

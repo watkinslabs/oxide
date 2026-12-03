@@ -99,30 +99,16 @@ pub fn key_lparam(scan: Scan, pressed: bool, was_down: bool) -> u32 {
         if pressed { 0 } else { KEY_RELEASE }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextError { Conversion, Truncated, InvalidUtf8, EmbeddedNul }
-
-/// xkb_keysym_to_utf8 counts its terminating NUL. No text on key release.
-pub fn keysym_utf8(buffer: &[u8], count: i32, pressed: bool) -> Result<Option<&str>, TextError> {
-    if !pressed || count == 0 { return Ok(None); }
-    let count = usize::try_from(count).map_err(|_| TextError::Conversion)?;
-    terminated_utf8(buffer, count - 1)
-}
-
-/// xkb_state_key_get_utf8 excludes its NUL and performs Control/case transforms.
-/// Prefer this over keysym-only conversion for application text.
-pub fn state_utf8(buffer: &[u8], count: i32, pressed: bool) -> Result<Option<&str>, TextError> {
-    if !pressed || count == 0 { return Ok(None); }
-    let count = usize::try_from(count).map_err(|_| TextError::Conversion)?;
-    terminated_utf8(buffer, count)
-}
-
-fn terminated_utf8(buffer: &[u8], length: usize) -> Result<Option<&str>, TextError> {
-    if buffer.get(length) != Some(&0) { return Err(TextError::Truncated); }
-    let bytes = &buffer[..length];
-    if bytes.contains(&0) { return Err(TextError::EmbeddedNul); }
-    let text = std::str::from_utf8(bytes).map_err(|_| TextError::InvalidUtf8)?;
-    Ok(if text.is_empty() { None } else { Some(text) })
+/// The virtual key one key event reports: the layout's base-level symbol,
+/// except that the keypad digits and decimal point are their own keys while
+/// Num Lock makes the event's symbol a keypad digit. # C: O(1)
+pub fn event_vk(base_keysym: u32, keysym: u32) -> Option<u32> {
+    const XK_KP_SEPARATOR: u32 = 0xffac;
+    const XK_KP_DECIMAL: u32 = 0xffae;
+    const XK_KP_0: u32 = 0xffb0;
+    const XK_KP_9: u32 = 0xffb9;
+    if keysym == XK_KP_SEPARATOR || keysym == XK_KP_DECIMAL || (XK_KP_0..=XK_KP_9).contains(&keysym) { return keysym_to_vk(keysym); }
+    keysym_to_vk(base_keysym).or_else(|| keysym_to_vk(keysym))
 }
 
 #[cfg(test)]
@@ -130,7 +116,7 @@ mod tests {
     use super::*;
     use std::ffi::c_char;
     use crate::ffi::{XkbContext, XkbKeymap, XkbState, xkb_context_new, xkb_context_unref,
-        xkb_keymap_unref, xkb_state_unref, xkb_state_update_key, xkb_state_key_get_one_sym, xkb_keysym_to_utf8};
+        xkb_keymap_unref, xkb_state_unref, xkb_state_update_key, xkb_state_key_get_one_sym};
 
     #[repr(C)]
     struct Names { rules: *const c_char, model: *const c_char, layout: *const c_char, variant: *const c_char, options: *const c_char }
@@ -138,23 +124,10 @@ mod tests {
     extern "C" {
         fn xkb_keymap_new_from_names(context: *mut XkbContext, names: *const Names, flags: u32) -> *mut XkbKeymap;
         fn xkb_state_new(keymap: *mut XkbKeymap) -> *mut XkbState;
-        fn xkb_state_key_get_utf8(state: *mut XkbState, key: u32, buffer: *mut c_char, size: usize) -> i32;
     }
 
     #[test]
-    fn actual_xkb_keysym_results_exclude_nul_on_wire() {
-        for (sym, expected) in [(0x61,"a"), (0xff0d,"\r"), (0x0101f642,"🙂")] {
-            let mut buffer = [0u8; 16];
-            // SAFETY: xkb_keysym_to_utf8 receives the complete writable buffer.
-            let count = unsafe { xkb_keysym_to_utf8(sym, buffer.as_mut_ptr().cast(), buffer.len()) };
-            assert_eq!(count as usize, expected.len() + 1);
-            assert_eq!(keysym_utf8(&buffer, count, true), Ok(Some(expected)));
-            assert_eq!(keysym_utf8(&buffer, count, false), Ok(None));
-        }
-    }
-
-    #[test]
-    fn actual_xkb_state_applies_shift_control_and_release() {
+    fn actual_xkb_state_applies_shift_and_release() {
         // SAFETY: xkb_context_new takes flags only and returns an owned context.
         let context = unsafe { xkb_context_new(0) };
         assert!(!context.is_null());
@@ -166,36 +139,20 @@ mod tests {
         // SAFETY: xkb_state_new borrows the live keymap and retains its own ref.
         let state = unsafe { xkb_state_new(keymap) };
         assert!(!state.is_null());
-        let read_a = || {
-            let mut buffer = [0u8; 16];
-            // SAFETY: xkb_state_key_get_utf8 receives live state and buffer.
-            let count = unsafe { xkb_state_key_get_utf8(state, 38, buffer.as_mut_ptr().cast(), buffer.len()) };
-            state_utf8(&buffer, count, true).unwrap().unwrap().to_owned()
-        };
-        assert_eq!(read_a(), "a");
+        // SAFETY: xkb_state_key_get_one_sym reads a valid key in the live state.
+        let read_a = || unsafe { xkb_state_key_get_one_sym(state, 38) };
+        assert_eq!(read_a(), b'a' as u32);
         // SAFETY: xkb_state_update_key uses a valid evdev key on live state.
         unsafe { xkb_state_update_key(state, 50, 1); }
-        assert_eq!(read_a(), "A");
-        let mut digit = [0u8; 8];
-        // SAFETY: live XKB state and complete writable digit buffer are passed.
-        let count = unsafe { xkb_state_key_get_utf8(state, 10, digit.as_mut_ptr().cast(), digit.len()) };
-        assert_eq!(state_utf8(&digit, count, true), Ok(Some("!")));
+        assert_eq!(read_a(), b'A' as u32);
         // SAFETY: xkb_state_key_get_one_sym reads a valid key in the live state.
         let shifted = unsafe { xkb_state_key_get_one_sym(state, 10) };
         assert_eq!(shifted, b'!' as u32);
-        assert_eq!(keysym_to_vk(shifted), None); // Text is not base key identity.
-        assert_eq!(keysym_to_vk(b'1' as u32), Some(0x31));
-        let mut truncated = [0u8; 1];
-        // SAFETY: XKB receives a one-byte buffer and must report required length.
-        let required = unsafe { xkb_state_key_get_utf8(state, 10, truncated.as_mut_ptr().cast(), truncated.len()) };
-        assert_eq!(required, 1);
-        assert_eq!(state_utf8(&truncated, required, true), Err(TextError::Truncated));
-        // SAFETY: xkb_state_update_key releases Shift then depresses Control.
-        unsafe { xkb_state_update_key(state, 50, 0); xkb_state_update_key(state, 37, 1); }
-        assert_eq!(read_a(), "\u{1}");
-        // SAFETY: xkb_state_update_key releases the previously pressed Control.
-        unsafe { xkb_state_update_key(state, 37, 0); }
-        assert_eq!(read_a(), "a");
+        assert_eq!(keysym_to_vk(shifted), None); // A shifted symbol is not base key identity.
+        assert_eq!(event_vk(b'1' as u32, shifted), Some(0x31));
+        // SAFETY: xkb_state_update_key releases the previously pressed Shift.
+        unsafe { xkb_state_update_key(state, 50, 0); }
+        assert_eq!(read_a(), b'a' as u32);
         // SAFETY: owned xkb state/keymap/context are released once in ref order.
         unsafe { xkb_state_unref(state); xkb_keymap_unref(keymap); xkb_context_unref(context); }
     }
@@ -308,41 +265,15 @@ mod tests {
         assert_eq!(evdev_x11_scan(256), None);
     }
 
+    /// Num Lock turns the keypad's Insert..Delete keys into digit keys; with it
+    /// off the base symbol names the navigation key.
     #[test]
-    fn text_counts_are_bounded_even_with_oversized_signed_results() {
-        for count in [i32::MIN, -2, -1] {
-            assert_eq!(state_utf8(b"a\0", count, true), Err(TextError::Conversion));
-        }
-        for count in [3, 32, i32::MAX] {
-            assert_eq!(state_utf8(b"a\0", count, true), Err(TextError::Truncated));
-            assert_eq!(keysym_utf8(b"a\0", count, true), Err(TextError::Truncated));
-        }
-        assert_eq!(state_utf8(b"a\0ignored", 1, true), Ok(Some("a")));
-        assert_eq!(keysym_utf8(b"a\0ignored", 2, true), Ok(Some("a")));
-        assert_eq!(state_utf8(b"a\0", i32::MAX, false), Ok(None));
-    }
-
-    #[test]
-    fn text_removes_only_terminator_preserves_control_and_supplementary() {
-        for text in ["a", "A", "9", "\t", "\r", "\u{8}", "\u{1}", "é", "🙂"] {
-            let mut buf = text.as_bytes().to_vec(); buf.push(0);
-            assert_eq!(keysym_utf8(&buf, buf.len() as i32, true), Ok(Some(text)));
-            assert_eq!(state_utf8(&buf, text.len() as i32, true), Ok(Some(text)));
-            assert_eq!(state_utf8(&buf, text.len() as i32, false), Ok(None));
-        }
-        assert_eq!(state_utf8("🙂\0".as_bytes(), 4, true).unwrap().unwrap().encode_utf16().collect::<Vec<_>>(), [0xd83d,0xde42]);
-    }
-
-    #[test]
-    fn text_rejects_failed_truncated_invalid_and_embedded_nul() {
-        assert_eq!(keysym_utf8(b"a\0", -1, true), Err(TextError::Conversion));
-        assert_eq!(keysym_utf8(b"a\0", 3, true), Err(TextError::Truncated));
-        assert_eq!(keysym_utf8(b"ab", 2, true), Err(TextError::Truncated));
-        assert_eq!(state_utf8(b"a\0", 2, true), Err(TextError::Truncated));
-        assert_eq!(keysym_utf8(b"\xff\0", 2, true), Err(TextError::InvalidUtf8));
-        assert_eq!(keysym_utf8(b"a\0b\0", 4, true), Err(TextError::EmbeddedNul));
-        assert_eq!(keysym_utf8(b"\0", 1, true), Ok(None));
-        assert_eq!(state_utf8(&[], 0, true), Ok(None));
-        assert_eq!(keysym_utf8(&[], -1, false), Ok(None));
+    fn keypad_digits_follow_num_lock() {
+        const XK_KP_INSERT: u32 = 0xff9e;
+        const XK_KP_DELETE: u32 = 0xff9f;
+        assert_eq!(event_vk(XK_KP_INSERT, 0xffb0), Some(0x60));
+        assert_eq!(event_vk(XK_KP_INSERT, XK_KP_INSERT), Some(0x2d));
+        assert_eq!(event_vk(XK_KP_DELETE, 0xffae), Some(0x6e));
+        assert_eq!(event_vk(b'a' as u32, b'A' as u32), Some(0x41));
     }
 }

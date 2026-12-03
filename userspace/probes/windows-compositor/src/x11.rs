@@ -4,7 +4,7 @@ use std::ptr;
 
 use crate::ffi;
 use crate::geometry::{MonitorSnapshot, Rect};
-use crate::keyboard::{evdev_x11_scan, key_flags, keysym_to_vk};
+use crate::keyboard::{evdev_x11_scan, event_vk, key_flags};
 use crate::protocol::{validate_title, BridgeCommand, BridgeEvent, Frame, InputEvent, NativeTransport, TransportError};
 
 pub type Xid = u32;
@@ -408,11 +408,10 @@ impl Backend {
     /// all and is dropped, which is the same answer the translation gives for
     /// a window destroyed between the server's dispatch and this poll.
     fn retarget_input(&self, input: InputEvent) -> Option<InputEvent> {
-        let xid = match input { InputEvent::Key { hwnd, .. } | InputEvent::Text { hwnd, .. } | InputEvent::Button { hwnd, .. } | InputEvent::Motion { hwnd, .. } | InputEvent::Pointer { hwnd, .. } | InputEvent::Focus { hwnd, .. } => hwnd };
+        let xid = match input { InputEvent::Key { hwnd, .. } | InputEvent::Button { hwnd, .. } | InputEvent::Motion { hwnd, .. } | InputEvent::Pointer { hwnd, .. } | InputEvent::Focus { hwnd, .. } => hwnd };
         let hwnd = self.xid_to_hwnd.get(&xid).copied()?;
         Some(match input {
             InputEvent::Key { press, virtual_key, scan_code, modifiers, .. } => InputEvent::Key { hwnd, press, virtual_key, scan_code, modifiers },
-            InputEvent::Text { utf8, .. } => InputEvent::Text { hwnd, utf8 },
             InputEvent::Button { press, button, x, y, state, .. } => InputEvent::Button { hwnd, press, button, x, y, state },
             InputEvent::Motion { x, y, state, .. } => InputEvent::Motion { hwnd, x, y, state },
             InputEvent::Pointer { x, y, buttons, wheel, hwheel, .. } => InputEvent::Pointer { hwnd, x, y, buttons, wheel, hwheel },
@@ -428,14 +427,12 @@ impl Backend {
             let mut base_syms = ptr::null();
             let base_count = unsafe { ffi::xkb_keymap_key_get_syms_by_level(self.keymap, keycode as u32, layout, 0, &mut base_syms) };
             let base_keysym = if base_count > 0 && !base_syms.is_null() { unsafe { *base_syms } } else { keysym };
-            let virtual_key = keysym_to_vk(base_keysym).or_else(|| keysym_to_vk(keysym))?;
+            let virtual_key = event_vk(base_keysym, keysym)?;
             let was_down = self.down_keys.get(&keycode).copied().unwrap_or(false);
             let modifiers = key_flags(scan, press, was_down);
             if press { self.down_keys.insert(keycode, true); } else { self.down_keys.remove(&keycode); }
-            if press {
-                let mut text = [0u8; 32]; let n = unsafe { ffi::xkb_state_key_get_utf8(self.state, keycode as u32, text.as_mut_ptr() as *mut libc::c_char, text.len()) };
-                if n > 0 { let bytes = &text[..(n as usize).saturating_add(1).min(text.len())]; if let Ok(Some(value)) = crate::keyboard::state_utf8(bytes, n, true) { self.pending.push_back(BridgeEvent::Input(InputEvent::Text { hwnd, utf8: value.as_bytes().to_vec() })); } }
-            }
+            // A key is reported as a key only: the character it makes is
+            // TranslateMessage's, from the key state the window's thread keeps.
             Some(BridgeEvent::Input(InputEvent::Key { hwnd, press, virtual_key, scan_code: scan.code, modifiers }))
         } else { self.map_pointer(input) }
     }

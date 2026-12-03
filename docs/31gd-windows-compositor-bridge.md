@@ -55,8 +55,10 @@ frames still require positive extents. X11 storage may need a private minimum
 not report that backing size as its Windows geometry. Child HWNDs use their
 parent XID; owned top-level popups use transient ownership instead of parenting.
 Creation, visibility, title, geometry, pixels and destruction flow from the
-canonical kernel window owner. Configure, keyboard/text, pointer and close
-events return to that owner. A WM_DELETE_WINDOW request becomes a Windows close
+canonical kernel window owner. Configure, key, pointer and close events
+return to that owner. Keys carry virtual key and scan code only; characters
+come from the application's TranslateMessage over the thread key state and
+layout, never from the backend (opcode 0x104 unassigned). A WM_DELETE_WINDOW request becomes a Windows close
 request, not an unconditional process kill. Stale handles/events are rejected.
 
 Reparent opcode9 carries canonical native-parent HWND u64 (zero means desktop)
