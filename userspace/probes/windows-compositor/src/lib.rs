@@ -133,6 +133,9 @@ mod xvfb_integration;
 #[path = "tests/xvfb_windows.rs"]
 mod xvfb_windows;
 #[cfg(test)]
+#[path = "tests/xvfb_icon.rs"]
+mod xvfb_icon;
+#[cfg(test)]
 #[path = "tests/xvfb_partial.rs"]
 mod xvfb_partial;
 

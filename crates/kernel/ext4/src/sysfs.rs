@@ -18,10 +18,12 @@
 //! Module manifest:
 //! - `build`:  `features/`, and what this build actually implements.
 //! - `disk`:   which registered disk a mount is on, and its write counters.
+//! - `controls`: live per-mount controls and their validation.
 //! - `errors`: the volume's error history, as the reports that read it.
 //! - `volume`: the per-mount reports about writes.
 
 mod build;
+mod controls;
 pub mod disk;
 mod errors;
 mod volume;
@@ -51,6 +53,7 @@ pub fn mount_dir(st: &Arc<RootfsState>) -> Option<String> { disk::name_of(&st.mo
 pub fn mount_attrs(st: &Arc<RootfsState>) -> Vec<Attr> {
     let Some(dev) = mount_dir(st) else { return Vec::new() };
     let mut out = volume::attrs(st, &dev);
+    out.extend(controls::attrs(st, &dev));
     out.extend(errors::attrs(st, &dev));
     out
 }

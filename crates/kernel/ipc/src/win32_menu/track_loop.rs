@@ -24,7 +24,7 @@ pub const WM_ENTERMENULOOP: u32 = 0x0211;
 pub const WM_EXITMENULOOP: u32 = 0x0212;
 
 pub const WM_MOUSEFIRST: u32 = 0x0200;
-pub const WM_MOUSELAST: u32 = 0x0209;
+pub const WM_MOUSELAST: u32 = 0x020e;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
@@ -33,7 +33,7 @@ pub const WM_RBUTTONDOWN: u32 = 0x0204;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_RBUTTONDBLCLK: u32 = 0x0206;
 pub const WM_KEYFIRST: u32 = 0x0100;
-pub const WM_KEYLAST: u32 = 0x0108;
+pub const WM_KEYLAST: u32 = 0x0109;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_CHAR: u32 = 0x0102;
 pub const WM_SYSKEYDOWN: u32 = 0x0104;
@@ -70,6 +70,8 @@ pub enum LoopAction {
     Pointer,
     Key { vk: u32 },
     Char { ch: u16 },
+    /// Another keyboard message (a release, a dead key), removed unacted on.
+    Keyboard,
     /// Anything else: dispatched to the window procedure it names.
     Other,
 }
@@ -94,7 +96,7 @@ pub fn classify(message: u32, wparam: u64, lparam: i64) -> LoopAction {
         return match message {
             WM_KEYDOWN | WM_SYSKEYDOWN => LoopAction::Key { vk: wparam as u32 },
             WM_CHAR | WM_SYSCHAR => LoopAction::Char { ch: wparam as u16 },
-            _ => LoopAction::Other,
+            _ => LoopAction::Keyboard,
         };
     }
     LoopAction::Other
@@ -116,6 +118,9 @@ pub enum LoopStep {
     /// Hand one retrieved message to the window procedure it names, the way
     /// the reference dispatches every message the loop does not consume.
     Dispatch(ProcCall),
+    /// TranslateMessage of a key the loop does not act on itself, so its
+    /// character reaches the loop as the next message.
+    Translate(ProcCall),
     /// Apply one tracking decision to the live windows.
     Effect(TrackEffect),
     /// Measure, place and show the top menu at the tracking point.
@@ -271,7 +276,8 @@ impl TrackLoop {
                 if let Some(event) = event { if event.menu.is_some() { self.tracker.mouse_move(menus, &event, &mut effects); } }
             }
             LoopAction::Pointer => {}
-            LoopAction::Key { vk } => { remove = true; self.key_down(menus, vk, &mut effects); }
+            LoopAction::Key { .. } => { remove = true; self.key_down(menus, msg, &mut effects); }
+            LoopAction::Keyboard => remove = true,
             LoopAction::Char { ch } => {
                 remove = true;
                 let chosen = self.tracker.char_key(menus, ch, &mut effects);

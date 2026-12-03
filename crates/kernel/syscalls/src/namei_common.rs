@@ -334,11 +334,6 @@ pub(crate) fn lookup_child_dentry(parent: &vfs::VfsPath, leaf: &str)
     }
 }
 
-/// Best-effort capture for callers whose operation resolves its own errno. # C: O(lookup)
-pub(crate) fn child_dentry(parent: &vfs::VfsPath, leaf: &str) -> Option<Arc<vfs::Dentry>> {
-    lookup_child_dentry(parent, leaf).ok().flatten()
-}
-
 /// Read-only check by the already-resolved owning mount. # C: O(log N)
 pub(crate) fn parent_mount_readonly(parent: &vfs::VfsPath) -> bool {
     parent.mount_pin().map(|pin| pin.mount())

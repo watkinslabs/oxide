@@ -103,6 +103,10 @@ mod create_lifecycle;
 mod create;
 #[path = "nt_window/bridge.rs"]
 pub(crate) mod bridge;
+#[path = "nt_window/icon_display.rs"]
+pub(crate) mod icon_display;
+#[path = "nt_window/icon_choice.rs"]
+mod icon_choice;
 #[path = "nt_window/geom_trace.rs"]
 mod geom_trace;
 #[path = "nt_window/keyboard.rs"]

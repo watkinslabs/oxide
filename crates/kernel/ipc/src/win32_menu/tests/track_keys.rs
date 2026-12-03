@@ -1,10 +1,12 @@
 use crate::win32_menu::popup::TPM_NONOTIFY;
 use crate::win32_menu::track::{TrackEffect, WM_COMMAND};
-use crate::win32_menu::track_loop::{LoopStep, RetrievedMessage, TrackLoop, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, WM_KEYDOWN};
+use crate::win32_menu::track_loop::{LoopStep, ProcCall, RetrievedMessage, TrackLoop, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, WM_CHAR, WM_KEYDOWN};
 use crate::win32_menu::{MenuId, MenuItem, MenuManager};
 use alloc::vec;
 use alloc::vec::Vec;
 
+const WM_KEYUP: u32 = 0x0101;
+const WM_SYSKEYUP: u32 = 0x0105;
 const OWNER: u32 = 7;
 const FILE_NEW: u32 = 100;
 
@@ -33,8 +35,11 @@ fn focus(menus: &mut MenuManager, menu: u32, position: u32) {
 fn focused(menus: &MenuManager, menu: u32) -> u32 { menus.focused_item(MenuId::from_raw(menu).unwrap()) }
 
 /// Feed one key and collect every step it queues.
-fn key(state: &mut TrackLoop, menus: &mut MenuManager, vk: u32) -> Vec<LoopStep> {
-    state.message(menus, RetrievedMessage { hwnd: OWNER as u64, message: WM_KEYDOWN, wparam: vk as u64, lparam: 0 }, None);
+fn key(state: &mut TrackLoop, menus: &mut MenuManager, vk: u32) -> Vec<LoopStep> { feed(state, menus, WM_KEYDOWN, vk as u64) }
+
+/// Feed one keyboard message and collect every step it queues.
+fn feed(state: &mut TrackLoop, menus: &mut MenuManager, message: u32, wparam: u64) -> Vec<LoopStep> {
+    assert!(state.message(menus, RetrievedMessage { hwnd: OWNER as u64, message, wparam, lparam: 0 }, None), "keyboard messages are always removed");
     let mut steps = Vec::new();
     loop {
         let step = state.next(menus);
@@ -48,13 +53,21 @@ fn effects(steps: &[LoopStep]) -> Vec<TrackEffect> {
     steps.iter().filter_map(|step| match step { LoopStep::Effect(effect) => Some(effect.clone()), _ => None }).collect()
 }
 
+/// The return key is not acted on: it is translated, and its character is.
+fn press_return(state: &mut TrackLoop, menus: &mut MenuManager) -> Vec<LoopStep> {
+    let steps = key(state, menus, VK_RETURN);
+    let translate = LoopStep::Translate(ProcCall { hwnd: OWNER as u64, message: WM_KEYDOWN, wparam: VK_RETURN as u64, lparam: 0 });
+    assert_eq!(steps, alloc::vec![translate, LoopStep::NextMessage]);
+    feed(state, menus, WM_CHAR, '\r' as u64)
+}
+
 #[test]
 fn return_on_a_bar_item_opens_its_popup() {
     let (mut menus, bar, _, _) = bar_chain();
     let mut state = tracking(bar);
     state.set_current(bar, 0);
     focus(&mut menus, bar, 0);
-    let steps = key(&mut state, &mut menus, VK_RETURN);
+    let steps = press_return(&mut state, &mut menus);
     assert!(effects(&steps).contains(&TrackEffect::ShowSubPopup { menu: bar, select_first: true }));
     // Opening a popup is not the end of tracking.
     assert_eq!(*steps.last().unwrap(), LoopStep::NextMessage);
@@ -66,9 +79,27 @@ fn return_on_a_popup_item_executes_it() {
     let mut state = tracking(bar);
     state.set_current(file, 9);
     focus(&mut menus, file, 0);
-    let steps = key(&mut state, &mut menus, VK_RETURN);
+    let steps = press_return(&mut state, &mut menus);
     assert!(effects(&steps).contains(&TrackEffect::Post { message: WM_COMMAND, wparam: FILE_NEW as u64, lparam: 0 }));
     assert!(matches!(steps.last().unwrap(), LoopStep::Done(_)));
+}
+
+#[test]
+fn a_mnemonic_key_is_translated_not_dropped() {
+    let (mut menus, bar, file, _) = bar_chain();
+    let mut state = tracking(bar);
+    state.set_current(file, 9);
+    let steps = key(&mut state, &mut menus, 'N' as u32);
+    assert_eq!(steps[0], LoopStep::Translate(ProcCall { hwnd: OWNER as u64, message: WM_KEYDOWN, wparam: 'N' as u64, lparam: 0 }));
+}
+
+#[test]
+fn a_key_release_is_removed_without_dispatch_or_effect() {
+    let (mut menus, bar, _, _) = bar_chain();
+    let mut state = tracking(bar);
+    state.set_current(bar, 0);
+    assert_eq!(feed(&mut state, &mut menus, WM_KEYUP, VK_MENU as u64), alloc::vec![LoopStep::NextMessage]);
+    assert_eq!(feed(&mut state, &mut menus, WM_SYSKEYUP, VK_MENU as u64), alloc::vec![LoopStep::NextMessage]);
 }
 
 #[test]

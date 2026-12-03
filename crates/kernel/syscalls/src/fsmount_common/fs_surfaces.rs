@@ -71,11 +71,11 @@ pub(crate) fn ext4_publish_surfaces(st: &Arc<ext4::rootfs::RootfsState>) {
         for d in e4s::GLOBAL_DIRS { let _ = sysfs::fs_subsys::publish_dir(e4s::SUBSYS, d); }
         for a in e4s::global_attrs() {
             let _ = sysfs::fs_subsys::publish_attr(e4s::SUBSYS, &a.dir, a.name, a.mode,
-                                                   a.show, None);
+                                                   a.show, a.store);
         }
     }
     for a in e4s::mount_attrs(st) {
-        let _ = sysfs::fs_subsys::publish_attr(e4s::SUBSYS, &a.dir, a.name, a.mode, a.show, None);
+        let _ = sysfs::fs_subsys::publish_attr(e4s::SUBSYS, &a.dir, a.name, a.mode, a.show, a.store);
     }
 }
 

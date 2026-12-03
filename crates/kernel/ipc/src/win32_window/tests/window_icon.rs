@@ -1,7 +1,7 @@
 use super::*;
 use crate::win32_window::{WindowId, WindowManager};
 
-fn icons(big: u64, small: u64, small2: u64) -> WindowIcons { WindowIcons { big, small, small2 } }
+fn icons(big: u64, small: u64, small2: u64) -> WindowIcons { WindowIcons { big, small, small2, published: false } }
 
 #[test]
 fn a_request_kind_outside_the_two_settable_icons_is_refused() {
@@ -64,4 +64,18 @@ fn the_table_is_keyed_by_window_and_an_unknown_window_is_refused() {
     let stray = WindowId::from_raw(0x777).unwrap();
     assert_eq!(manager.set_window_icon(stray, ICON_BIG, 1), None);
     assert_eq!(manager.window_icons(stray), WindowIcons::default());
+}
+
+#[test]
+fn a_shown_top_level_publishes_its_icons_once_until_an_installation_replaces_them() {
+    let mut manager = WindowManager::new();
+    let window = manager.create(1, None, 0).unwrap();
+    assert!(manager.claim_icon_publication(window));
+    assert!(!manager.claim_icon_publication(window));
+    // An installation on a child leaves the display holding nothing, so the
+    // next showing publishes again; one on a top level counts as published.
+    manager.set_icons_published(window, false);
+    assert!(manager.claim_icon_publication(window));
+    manager.set_icons_published(window, true);
+    assert!(!manager.claim_icon_publication(window));
 }
