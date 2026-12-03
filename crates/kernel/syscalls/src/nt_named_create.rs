@@ -33,6 +33,14 @@ pub(crate) const fn named_create(state: NamedObjectState, attributes: u32) -> (u
     }
 }
 
+/// Flags of a created handle: `OBJ_INHERIT` in the attributes word makes it
+/// inheritable, so a child created with handle inheritance receives it.
+/// # C: O(1)
+pub(crate) const fn handle_flags(attributes: u32) -> u32 {
+    use crate::nt_duplicate_policy::{HANDLE_FLAG_INHERIT, OBJ_INHERIT};
+    if attributes & OBJ_INHERIT != 0 { HANDLE_FLAG_INHERIT } else { 0 }
+}
+
 /// The `OBJECT_ATTRIBUTES` fields admission reads.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Attributes { pub length: u32, pub root: u64, pub attributes: u32,
