@@ -18,13 +18,16 @@ pub(crate) struct AllocatorControls {
     extent_max_zeroout_kb: AtomicU32,
     mb_group_prealloc: AtomicU32,
     mb_stream_req: AtomicU32,
+    mb_max_to_scan: AtomicU32,
+    mb_min_to_scan: AtomicU32,
 }
 
 impl AllocatorControls {
     pub(crate) fn new(cluster_ratio: u32, stripe: u32) -> Self {
         Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32),
             mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)),
-            mb_stream_req: AtomicU32::new(16) }
+            mb_stream_req: AtomicU32::new(16), mb_max_to_scan: AtomicU32::new(200),
+            mb_min_to_scan: AtomicU32::new(10) }
     }
 }
 
@@ -74,6 +77,26 @@ impl Mount {
     /// Replace the live locality-group file-size threshold. # C: O(1)
     pub fn set_mb_stream_req(&self, value: u32) {
         self.allocator_controls.mb_stream_req.store(value, Ordering::Relaxed);
+    }
+
+    /// Maximum free extents sampled before an unsatisfied scan stops. # C: O(1)
+    pub fn mb_max_to_scan(&self) -> u32 {
+        self.allocator_controls.mb_max_to_scan.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live unsatisfied allocation scan limit. # C: O(1)
+    pub fn set_mb_max_to_scan(&self, value: u32) {
+        self.allocator_controls.mb_max_to_scan.store(value, Ordering::Relaxed);
+    }
+
+    /// Minimum free extents sampled before a satisfied best-fit scan stops. # C: O(1)
+    pub fn mb_min_to_scan(&self) -> u32 {
+        self.allocator_controls.mb_min_to_scan.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live satisfied allocation scan limit. # C: O(1)
+    pub fn set_mb_min_to_scan(&self, value: u32) {
+        self.allocator_controls.mb_min_to_scan.store(value, Ordering::Relaxed);
     }
 
     /// Replace the live inode-table readahead window. # C: O(1)
