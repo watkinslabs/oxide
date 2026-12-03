@@ -241,6 +241,16 @@ impl FileOps for Ext4RegFileOps {
                 crate::rootfs::inode::meta::ext4_setfslabel(file.inode(), label)?;
                 Ok(FileIoctlReply::Done)
             }
+            FileIoctlCmd::GetExt4FsUuid =>
+                Ok(FileIoctlReply::Uuid(crate::rootfs::inode::meta::ext4_getfsuuid(file.inode())?)),
+            FileIoctlCmd::SetExt4FsUuidPrepare(cap) => {
+                crate::rootfs::inode::meta::ext4_setfsuuid_prepare(file.inode(), cap)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::SetExt4FsUuid(uuid) => {
+                crate::rootfs::inode::meta::ext4_setfsuuid(file.inode(), uuid)?;
+                Ok(FileIoctlReply::Done)
+            }
             FileIoctlCmd::FitTrimPrepare(cap) => {
                 crate::rootfs::inode::meta::ext4_fitrim_prepare(file.inode(), cap)?;
                 Ok(FileIoctlReply::Done)

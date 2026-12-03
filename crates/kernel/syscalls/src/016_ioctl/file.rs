@@ -9,6 +9,8 @@ pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, a
             Some(ioctl_setversion(file, arg)),
         uapi::FS_IOC_GETFSLABEL => Some(ioctl_getfslabel(file, arg)),
         uapi::FS_IOC_SETFSLABEL => Some(ioctl_setfslabel(cur, file, arg)),
+        uapi::EXT4_IOC_GETFSUUID => Some(ioctl_ext4_getfsuuid(file, arg)),
+        uapi::EXT4_IOC_SETFSUUID => Some(ioctl_ext4_setfsuuid(cur, file, arg)),
         uapi::FITRIM => Some(ioctl_fitrim(cur, file, arg)),
         uapi::FAT_IOCTL_GET_ATTRIBUTES => Some(ioctl_fat_get_attributes(file, arg)),
         uapi::FAT_IOCTL_SET_ATTRIBUTES => Some(ioctl_fat_set_attributes(cur, file, arg)),
@@ -16,6 +18,73 @@ pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, a
         uapi::VFAT_IOCTL_READDIR_SHORT => Some(ioctl_fat_readdir(file, arg, true)),
         _ => None,
     }
+}
+
+fn ioctl_ext4_getfsuuid(file: &vfs::File, arg: u64) -> i64 {
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(
+        arg, uapi::EXT4_FSUUID_HEADER_BYTES, 1) { return rv; }
+    let header = match user::get_bytes::<8>(arg) { Ok(v) => v, Err(rv) => return rv };
+    let (len, flags) = uapi::ext4_fsuuid_header(header);
+    if len == 0 {
+        if let Err(rv) = crate::userbuf::validate_user_buf_writable(arg, 4, 1) { return rv; }
+        return match user::put_u32(arg, uapi::EXT4_FSUUID_BYTES as u32) { Ok(()) => 0, Err(rv) => rv };
+    }
+    if !uapi::ext4_fsuuid_get_valid(len, flags) {
+        return -(Errno::Einval.as_i32() as i64);
+    }
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    let uuid = match file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::GetExt4FsUuid) {
+        Ok(vfs::FileIoctlReply::Uuid(v)) => v,
+        Ok(_) => return -(Errno::Enotty.as_i32() as i64),
+        Err(e) => return -(e as i64),
+    };
+    if let Err(rv) = crate::userbuf::validate_user_buf_writable(
+        arg, uapi::EXT4_FSUUID_HEADER_BYTES, 1) { return rv; }
+    let mut header = [0u8; 8];
+    header[..4].copy_from_slice(&(uapi::EXT4_FSUUID_BYTES as u32).to_ne_bytes());
+    if let Err(rv) = user::put_bytes(arg, &header) { return rv; }
+    let uuid_arg = match arg.checked_add(uapi::EXT4_FSUUID_HEADER_BYTES) {
+        Some(v) => v, None => return -(Errno::Efault.as_i32() as i64),
+    };
+    if let Err(rv) = crate::userbuf::validate_user_buf_writable(
+        uuid_arg, uapi::EXT4_FSUUID_BYTES as u64, 1) { return rv; }
+    match user::put_bytes(uuid_arg, &uuid) { Ok(()) => 0, Err(rv) => rv }
+}
+
+fn ioctl_ext4_setfsuuid(cur: &sched::Task, file: &vfs::File, arg: u64) -> i64 {
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    let cap = cur.has_cap(sched::cap::SYS_ADMIN);
+    if let Err(e) = file.unlocked_ioctl(
+        &idmap, &cred, vfs::FileIoctlCmd::SetExt4FsUuidPrepare(cap)) { return -(e as i64); }
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(
+        arg, uapi::EXT4_FSUUID_HEADER_BYTES, 1) { return rv; }
+    let header = match user::get_bytes::<8>(arg) { Ok(v) => v, Err(rv) => return rv };
+    let (len, flags) = uapi::ext4_fsuuid_header(header);
+    if !uapi::ext4_fsuuid_set_valid(len, flags) {
+        return -(Errno::Einval.as_i32() as i64);
+    }
+    let uuid_arg = match arg.checked_add(uapi::EXT4_FSUUID_HEADER_BYTES) {
+        Some(v) => v, None => return -(Errno::Efault.as_i32() as i64),
+    };
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(
+        uuid_arg, uapi::EXT4_FSUUID_BYTES as u64, 1) { return rv; }
+    let mut uuid = [0u8; uapi::EXT4_FSUUID_BYTES];
+    if let Err(rv) = user::get_into(uuid_arg, &mut uuid) { return rv; }
+    let m = file.vfsmount();
+    if let Some(ref mnt) = m {
+        if let Err(e) = vfs::mount::mnt_want_write(mnt) { return -(e as i64); }
+        if mnt.sb().is_readonly() {
+            vfs::mount::mnt_drop_write(mnt);
+            return -(vfs::VfsError::Erofs as i64);
+        }
+    }
+    let rv = match file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::SetExt4FsUuid(uuid)) {
+        Ok(_) => 0, Err(e) => -(e as i64),
+    };
+    if let Some(ref mnt) = m { vfs::mount::mnt_drop_write(mnt); }
+    rv
 }
 
 fn ioctl_fat_get_attributes(file: &vfs::File, arg: u64) -> i64 {

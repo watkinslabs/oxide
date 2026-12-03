@@ -19,8 +19,10 @@ const EXT4_SUPERBLOCK_OFFSET: usize = 1024;
 const EXT4_RO_COMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x64;
 const EXT4_INCOMPAT_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x60;
 const EXT4_LABEL_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x78;
+const EXT4_UUID_OFF: usize = EXT4_SUPERBLOCK_OFFSET + 0x68;
 const EXT4_LABEL_MAX: usize = 16;
 const RO_COMPAT_METADATA_CSUM: u32 = ext4::superblock::RO_COMPAT_METADATA_CSUM;
+const RO_COMPAT_GDT_CSUM: u32 = ext4::superblock::RO_COMPAT_GDT_CSUM;
 const INCOMPAT_CSUM_SEED: u32 = ext4::superblock::INCOMPAT_CSUM_SEED;
 
 fn shared_disk_from(image: Vec<u8>) -> Arc<dyn BlockDevice> {
@@ -36,10 +38,6 @@ fn shared_disk() -> Arc<dyn BlockDevice> {
     shared_disk_from(IMAGE.to_vec())
 }
 
-fn shared_mini_disk() -> Arc<dyn BlockDevice> {
-    shared_disk_from(MINI.to_vec())
-}
-
 fn no_metadata_csum_disk() -> Arc<dyn BlockDevice> {
     let mut image = IMAGE.to_vec();
     let mut ro = u32::from_le_bytes(
@@ -52,6 +50,36 @@ fn no_metadata_csum_disk() -> Arc<dyn BlockDevice> {
     );
     incompat &= !INCOMPAT_CSUM_SEED;
     image[EXT4_INCOMPAT_OFF..EXT4_INCOMPAT_OFF + 4].copy_from_slice(&incompat.to_le_bytes());
+    shared_disk_from(image)
+}
+
+fn mutable_uuid_disk() -> Arc<dyn BlockDevice> {
+    let mut image = IMAGE.to_vec();
+    let mut ro = u32::from_le_bytes(
+        image[EXT4_RO_COMPAT_OFF..EXT4_RO_COMPAT_OFF + 4].try_into().unwrap(),
+    );
+    ro &= !(RO_COMPAT_METADATA_CSUM | RO_COMPAT_GDT_CSUM);
+    image[EXT4_RO_COMPAT_OFF..EXT4_RO_COMPAT_OFF + 4].copy_from_slice(&ro.to_le_bytes());
+    let mut incompat = u32::from_le_bytes(
+        image[EXT4_INCOMPAT_OFF..EXT4_INCOMPAT_OFF + 4].try_into().unwrap(),
+    );
+    incompat &= !INCOMPAT_CSUM_SEED;
+    image[EXT4_INCOMPAT_OFF..EXT4_INCOMPAT_OFF + 4].copy_from_slice(&incompat.to_le_bytes());
+    shared_disk_from(image)
+}
+
+fn uuid_derived_checksum_disk() -> Arc<dyn BlockDevice> {
+    let mut image = MINI.to_vec();
+    let mut incompat = u32::from_le_bytes(
+        image[EXT4_INCOMPAT_OFF..EXT4_INCOMPAT_OFF + 4].try_into().unwrap(),
+    );
+    incompat &= !INCOMPAT_CSUM_SEED;
+    image[EXT4_INCOMPAT_OFF..EXT4_INCOMPAT_OFF + 4].copy_from_slice(&incompat.to_le_bytes());
+    let parsed = ext4::Superblock::parse(
+        &image[EXT4_SUPERBLOCK_OFFSET..EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SUPERBLOCK_LEN],
+    ).expect("parse UUID-derived checksum superblock");
+    ext4::csum::stamp_superblock_csum(&parsed,
+        &mut image[EXT4_SUPERBLOCK_OFFSET..EXT4_SUPERBLOCK_OFFSET + ext4::superblock::SUPERBLOCK_LEN]);
     shared_disk_from(image)
 }
 
@@ -97,7 +125,7 @@ fn getversion_reports_on_disk_generation() {
 
 #[test]
 fn setversion_rejects_metadata_csum_like_linux() {
-    let disk = shared_mini_disk();
+    let disk = uuid_derived_checksum_disk();
     let (m, _sb) = mount(disk);
     let inode = m.state().create_at(b"/version-csum.txt", 0o644).expect("create");
     let file = open_file(inode);
@@ -207,6 +235,65 @@ fn setfslabel_persists_zero_padded_label_across_remount() {
         file2.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(), FileIoctlCmd::GetFsLabel),
         Ok(FileIoctlReply::Label(*b"GNOME\0\0\0\0\0\0\0\0\0\0\0\0")),
     );
+}
+
+#[test]
+fn getfsuuid_reads_the_canonical_superblock_uuid() {
+    let disk = shared_disk();
+    let (m, _sb) = mount(disk);
+    let inode = m.state().lookup_inode_any(b"/").expect("root");
+    let file = open_file(inode);
+    let mut want = [0u8; 16];
+    want.copy_from_slice(&IMAGE[EXT4_UUID_OFF..EXT4_UUID_OFF + 16]);
+
+    assert_eq!(
+        file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(), FileIoctlCmd::GetExt4FsUuid),
+        Ok(FileIoctlReply::Uuid(want)),
+    );
+}
+
+#[test]
+fn setfsuuid_checks_capability_before_feature_admission() {
+    let disk = uuid_derived_checksum_disk();
+    let (m, _sb) = mount(disk);
+    let inode = m.state().lookup_inode_any(b"/").expect("root");
+    let file = open_file(inode);
+
+    assert_eq!(
+        file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::SetExt4FsUuidPrepare(false)),
+        Err(VfsError::Eperm),
+    );
+    assert_eq!(
+        file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::SetExt4FsUuidPrepare(true)),
+        Err(VfsError::Eopnotsupp),
+    );
+}
+
+#[test]
+fn setfsuuid_persists_and_updates_live_filesystem_identity() {
+    let disk = mutable_uuid_disk();
+    let (m, sb) = mount(disk.clone());
+    let inode = m.state().lookup_inode_any(b"/").expect("root");
+    let file = open_file(inode);
+    let uuid = *b"oxide-new-uuid!!";
+
+    file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::SetExt4FsUuidPrepare(true)).expect("prepare");
+    file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::SetExt4FsUuid(uuid)).expect("set UUID");
+    assert_eq!(
+        file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(), FileIoctlCmd::GetExt4FsUuid),
+        Ok(FileIoctlReply::Uuid(uuid)),
+    );
+    assert_eq!(sb.statfs().expect("statfs").f_fsid, ext4::superblock::uuid_to_fsid(&uuid));
+
+    drop(file);
+    drop(m);
+    assert!(sb.deactivate_super(), "final VFS deactivation persists UUID");
+    let (m2, _sb2) = mount(disk);
+    assert_eq!(m2.state().mount.fs_uuid().expect("UUID after remount"), uuid);
 }
 
 #[test]
