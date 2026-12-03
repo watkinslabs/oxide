@@ -6,6 +6,10 @@ pub const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x20b;
 pub const IMAGE_DIRECTORY_ENTRY_EXPORT: usize = 0;
 pub const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
 pub const IMAGE_DIRECTORY_ENTRY_EXCEPTION: usize = 3;
+/// Certificate table: its "address" is a file offset, not an RVA, and the
+/// table is never mapped (PE/COFF, attribute certificate table), so it is not
+/// bounded by the image size.
+pub const IMAGE_DIRECTORY_ENTRY_SECURITY: usize = 4;
 pub const IMAGE_DIRECTORY_ENTRY_BASERELOC: usize = 5;
 pub const IMAGE_DIRECTORY_ENTRY_TLS: usize = 9;
 pub const IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT: usize = 13;
@@ -17,6 +21,12 @@ pub const IMAGE_REL_BASED_DIR64: u16 = 10;
 const UNW_FLAG_EHANDLER: u8 = 0x01;
 const UNW_FLAG_UHANDLER: u8 = 0x02;
 const UNW_FLAG_CHAININFO: u8 = 0x04;
+/// Version-2 epilog descriptor: two slots describing epilog placement, no
+/// prolog operation, so unwinding consumes it without effect. Version 1 has
+/// no such code.
+const UWOP_EPILOG: u8 = 6;
+const UNWIND_VERSION_1: u8 = 1;
+const UNWIND_VERSION_EPILOG: u8 = 2;
 const UWOP_SAVE_XMM128: u8 = 8;
 const UWOP_SAVE_XMM128_FAR: u8 = 9;
 const MAX_UNWIND_CHAIN: usize = 32;
@@ -505,7 +515,7 @@ impl<'a> Image<'a> {
         if function.begin_rva >= function.end_rva || function.end_rva > self.size_of_image || function.unwind_rva & 3 != 0 { return Err(Error::Einval); }
         let header = self.rva_range(function.unwind_rva, 4)?;
         let version = header[0] & 7; let flags = header[0] >> 3;
-        if version != 1 { return Err(Error::Unsupported); }
+        if version != UNWIND_VERSION_1 && version != UNWIND_VERSION_EPILOG { return Err(Error::Unsupported); }
         if flags & !(UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER | UNW_FLAG_CHAININFO) != 0 || flags & UNW_FLAG_CHAININFO != 0 && flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) != 0 { return Err(Error::Einval); }
         let code_count = header[2]; let mut codes = Vec::with_capacity(code_count as usize);
         for index in 0..code_count as u32 {
@@ -576,6 +586,7 @@ impl<'a> Image<'a> {
                 3 => if code.op_info != 0 { return Err(Error::Einval); },
                 4 => { if slot == info.codes.len() { return Err(Error::Einval); } slot += 1; }
                 5 => { if slot + 1 >= info.codes.len() { return Err(Error::Einval); } slot += 2; }
+                UWOP_EPILOG if info.version == UNWIND_VERSION_EPILOG => { if slot == info.codes.len() { return Err(Error::Einval); } slot += 1; }
                 UWOP_SAVE_XMM128 => { if code.op_info >= 16 || slot == info.codes.len() { return Err(Error::Einval); } slot += 1; }
                 UWOP_SAVE_XMM128_FAR => { if code.op_info >= 16 || slot + 1 >= info.codes.len() { return Err(Error::Einval); } slot += 2; }
                 10 => bytes = bytes.checked_add(if code.op_info == 0 { 40 } else if code.op_info == 1 { 48 } else { return Err(Error::Einval) }).ok_or(Error::Einval)?,
@@ -636,6 +647,7 @@ impl<'a> Image<'a> {
                     if info.flags & UNW_FLAG_CHAININFO == 0 { return Ok(context); }
                     return Err(Error::Unsupported);
                 }
+                UWOP_EPILOG if info.version == UNWIND_VERSION_EPILOG => { if slot == info.codes.len() { return Err(Error::Einval); } slot += 1; }
                 UWOP_SAVE_XMM128 | UWOP_SAVE_XMM128_FAR => {
                     let extra = if code.unwind_op == UWOP_SAVE_XMM128 { 1 } else { 2 };
                     if slot + extra > info.codes.len() || code.op_info >= 16 { return Err(Error::Einval); }
@@ -687,7 +699,7 @@ pub fn parse(raw: &[u8]) -> Result<Image<'_>, Error> {
     let ndir = (u32(raw, opt + 108)? as usize).min(DIRECTORY_COUNT); let dir_end = opt.checked_add(112 + ndir * 8).ok_or(Error::Einval)?;
     if dir_end > opt_end { return Err(Error::Einval); }
     let mut directories = [DataDirectory { rva: 0, size: 0 }; DIRECTORY_COUNT];
-    for (i, d) in directories.iter_mut().enumerate().take(ndir) { d.rva = u32(raw, opt + 112 + i * 8)?; d.size = u32(raw, opt + 116 + i * 8)?; if d.size != 0 { range_in_image(d.rva, d.size, size_of_image)?; } }
+    for (i, d) in directories.iter_mut().enumerate().take(ndir) { d.rva = u32(raw, opt + 112 + i * 8)?; d.size = u32(raw, opt + 116 + i * 8)?; if d.size != 0 && i != IMAGE_DIRECTORY_ENTRY_SECURITY { range_in_image(d.rva, d.size, size_of_image)?; } }
     let table = opt_end; let table_end = table.checked_add(nsec * 40).ok_or(Error::Einval)?;
     if table_end > raw.len() || table_end as u32 > size_of_headers { return Err(Error::Einval); }
     let mut sections: Vec<Section> = Vec::with_capacity(nsec); let mut max_end = size_of_headers;
