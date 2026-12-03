@@ -1,6 +1,6 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-03 at `c56aa0e57`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-03 at `1971d5486`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
@@ -46,7 +46,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE 300c068c0 | F1665-ext4-shutdown-checkpoint-ioctls | KI-1370 shutdown, extent-state and checkpoint ioctls | Five native ioctl contracts reach the canonical filesystem shutdown, metadata-cache, extent-map and journal owners with Linux capability/usercopy/flag ordering, idempotent shutdown and serialized checkpoint erasure; no second state owner |
 | FIXED / SOURCE 35e198037 + 5f0f6a683 | F1666-ext4-fsverity-ioctls | KI-1371 fs-verity ioctl lifecycle | Generic usercopy and typed dispatch feed one shared descriptor/Merkle/signature engine used by ext4 and F2FS. Ext4 stores encrypted hidden metadata past EOF under durable orphan ownership, publishes the verity flag with orphan removal, verifies buffered reads, and preserves Linux unsupported-feature and metadata-read behavior |
 | FIXED / SOURCE c56aa0e57 | C1611-ext4-inode-contracts | KI-1396 current ext4 KUnit inventory | The generator requires an exact 18-for-18 registration identity match against Linux 7.2-rc4; the matrix retains thirteen mapped cases and only five real unmapped allocator cases |
-| ACTIVE | B3845-fsverity-test-dependency | Standalone fs-verity test compilation | The `fs` crate's source-included ioctl ABI tests need the same shared fs-verity UAPI owner they compile; add only the test dependency and prove the crate's targets build alone |
+| FIXED / SOURCE 1971d5486 | B3845-fsverity-test-dependency | KI-1397 standalone fs-verity test compilation | The `fs` crate's source-included ioctl ABI tests declare the same shared fs-verity UAPI owner they compile; all standalone targets build, and removing that edge reproduces the unresolved-crate failure |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
