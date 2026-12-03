@@ -182,6 +182,32 @@ pub fn indexed_candidates(
     out
 }
 
+/// Compose Linux's optimized group walk: a locality-preserving linear prefix,
+/// indexed candidates, then every remaining group exactly once. Index entries
+/// are summaries only; the caller still validates the canonical bitmap.
+/// # C: O(N_groups + N_indexed_groups)
+pub fn optimized_group_order(groups: u32, start: u32, linear_limit: u32,
+    indexed: &[u32]) -> alloc::vec::Vec<u32> {
+    if groups == 0 { return alloc::vec::Vec::new(); }
+    let start = start % groups;
+    let linear = linear_limit.min(groups);
+    let mut out = alloc::vec::Vec::with_capacity(groups as usize);
+    let mut seen = alloc::collections::BTreeSet::new();
+    for off in 0..linear {
+        let group = (start + off) % groups;
+        seen.insert(group);
+        out.push(group);
+    }
+    for &group in indexed {
+        if group < groups && seen.insert(group) { out.push(group); }
+    }
+    for off in linear..groups {
+        let group = (start + off) % groups;
+        if seen.insert(group) { out.push(group); }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +327,13 @@ mod tests {
         assert!(order2_eligible(4, 3));
         assert!(!order2_eligible(3, 2));
         assert!(!order2_eligible(1, 0));
+    }
+
+    #[test]
+    fn optimized_order_puts_the_linear_prefix_before_indexes() {
+        assert_eq!(optimized_group_order(6, 4, 2, &[1, 5, 2]),
+            alloc::vec![4, 5, 1, 2, 0, 3]);
+        assert_eq!(optimized_group_order(4, 1, 0, &[3]), alloc::vec![3, 1, 2, 0]);
+        assert_eq!(optimized_group_order(3, 2, u32::MAX, &[1]), alloc::vec![2, 0, 1]);
     }
 }

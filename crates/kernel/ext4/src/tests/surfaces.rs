@@ -94,7 +94,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     for expected in ["delayed_allocation_blocks", "session_write_kbytes", "lifetime_write_kbytes",
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
                      "inode_goal", "mb_stream_req", "mb_group_prealloc", "mb_max_to_scan",
-                     "mb_min_to_scan", "mb_order2_req",
+                     "mb_min_to_scan", "mb_order2_req", "mb_max_linear_groups",
                      "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
@@ -213,6 +213,25 @@ fn order2_limit_reaches_the_live_allocator() {
     assert!(st.mount.indexed_candidates_for_request(1, 2, 0, false).is_empty());
     assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
     assert_eq!(read_u64(&(attr.show)().unwrap()), 3);
+}
+
+#[test]
+fn linear_group_limit_reaches_the_live_allocator() {
+    let (st, _) = registered_mount("vdsurf12");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "mb_max_linear_groups").expect("published");
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 0);
+    {
+        let mut state = st.mount.state.lock();
+        state.group_free_order_index.entry(1).or_default().insert(2);
+    }
+    assert_eq!(st.mount.optimized_group_order_for_request(4, 2, 0, false),
+        alloc::vec![2, 0, 1, 3]);
+    assert_eq!((attr.store.as_ref().unwrap())(b"2\n"), Ok(2));
+    assert_eq!(st.mount.optimized_group_order_for_request(4, 2, 0, false),
+        alloc::vec![0, 1, 2, 3]);
+    assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 2);
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values
