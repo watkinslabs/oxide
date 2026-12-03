@@ -24,6 +24,29 @@ fn fresh_dev() -> Arc<dyn BlockDevice> {
     inner
 }
 
+fn error_history_dev() -> Arc<dyn BlockDevice> {
+    let mut image = Vec::from(IMAGE);
+    let start = crate::superblock::SUPERBLOCK_OFFSET as usize;
+    let end = start + crate::superblock::SUPERBLOCK_LEN;
+    let parsed = crate::Superblock::parse(&image[start..end]).unwrap();
+    let sb = &mut image[start..end];
+    sb[crate::errstat::SB_OFF_ERROR_COUNT..crate::errstat::SB_OFF_ERROR_COUNT + 4]
+        .copy_from_slice(&3u32.to_le_bytes());
+    sb[crate::errstat::SB_OFF_FIRST_ERROR_TIME..crate::errstat::SB_OFF_FIRST_ERROR_TIME + 4]
+        .copy_from_slice(&100u32.to_le_bytes());
+    sb[crate::errstat::SB_OFF_LAST_ERROR_TIME..crate::errstat::SB_OFF_LAST_ERROR_TIME + 4]
+        .copy_from_slice(&200u32.to_le_bytes());
+    sb[crate::errstat::SB_OFF_FIRST_ERROR_ERRCODE] = crate::errstat::code::EIO;
+    sb[crate::errstat::SB_OFF_LAST_ERROR_ERRCODE] = crate::errstat::code::EFSBADCRC;
+    crate::csum::stamp_superblock_csum(&parsed, sb);
+    let cap = (image.len() as u64) / (SECTOR as u64);
+    let inner: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
+    let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32,
+        buffer: image, ..Default::default() };
+    inner.submit_sync(&mut req).unwrap();
+    inner
+}
+
 /// A tick timestamp nobody else will reuse, and that always moves forward.
 /// The registry is global and these tests run in parallel, so a shared,
 /// monotonically increasing clock is what keeps one test's tick from looking
@@ -73,6 +96,51 @@ fn the_named_interval_decides_when_a_mount_is_due() {
         "commit=30 is not due one second in");
     assert_eq!(last_of(&fast.state().mount), Some(base + due::NS_PER_SEC),
         "commit=1 is");
+}
+
+#[test]
+fn existing_error_history_reports_after_five_minutes_and_reschedules_live() {
+    let _walk = drives_the_walk();
+    let m = Ext4Mount::open(error_history_dev()).expect("mounts");
+    let mount = Arc::clone(&m.state().mount);
+    assert_eq!(mount.error_record().count, 3);
+    assert_eq!(mount.msg_count(), 0);
+    let base = tick_now();
+    tick(base);
+    let initial = MOUNTS.lock().iter()
+        .find(|r| Weak::as_ptr(&r.mount) == Arc::as_ptr(&mount)).unwrap()
+        .error_report.next_ns;
+    assert_eq!(initial, Some(base + INITIAL_ERROR_REPORT_SEC * NS_PER_SEC));
+    mount.set_err_report_sec_at(24 * 60 * 60, base).unwrap();
+    let unchanged = MOUNTS.lock().iter()
+        .find(|r| Weak::as_ptr(&r.mount) == Arc::as_ptr(&mount)).unwrap()
+        .error_report.next_ns;
+    assert_eq!(unchanged, initial, "storing the current interval does not move the timer");
+
+    mount.set_err_report_sec_at(2, base).unwrap();
+    tick(base + 2 * NS_PER_SEC);
+    assert_eq!(mount.msg_count(), 1);
+    mount.set_err_report_sec_at(0, base + 2 * NS_PER_SEC).unwrap();
+    let disabled = MOUNTS.lock().iter()
+        .find(|r| Weak::as_ptr(&r.mount) == Arc::as_ptr(&mount)).unwrap()
+        .error_report.next_ns;
+    assert_eq!(disabled, None);
+}
+
+#[test]
+fn first_runtime_error_arms_the_live_report_owner() {
+    let _walk = drives_the_walk();
+    let m = Ext4Mount::open(fresh_dev()).expect("mounts");
+    let mount = Arc::clone(&m.state().mount);
+    let before = MOUNTS.lock().iter()
+        .find(|r| Weak::as_ptr(&r.mount) == Arc::as_ptr(&mount)).unwrap()
+        .error_report.next_ns;
+    assert_eq!(before, None);
+    mount.record_error(&crate::MountError::BadBlock);
+    let after = MOUNTS.lock().iter()
+        .find(|r| Weak::as_ptr(&r.mount) == Arc::as_ptr(&mount)).unwrap()
+        .error_report.next_ns;
+    assert!(after.is_some());
 }
 
 /// A dropped mount does not keep its registration — the timer holds a weak
