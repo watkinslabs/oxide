@@ -230,20 +230,24 @@ impl<S: SectorSource> Volume<S> {
                 self.read_past_end(&inode, ino, verity::metadata_pos(inode.size),
                                    size as usize)?
             }
-            super::uapi::VERITY_METADATA_TYPE_DESCRIPTOR =>
-                self.read_past_end(&inode, ino, loc.pos, loc.size as usize)?,
+            super::uapi::VERITY_METADATA_TYPE_DESCRIPTOR => {
+                let bytes = self.read_past_end(&inode, ino, loc.pos, loc.size as usize)?;
+                let d = verity::descriptor::parse(&bytes).map_err(|e| e.errno())?;
+                verity::descriptor::metadata_descriptor(&d)
+            }
             super::uapi::VERITY_METADATA_TYPE_SIGNATURE => {
                 let desc = self.read_past_end(&inode, ino, loc.pos, loc.size as usize)?;
                 let d = verity::descriptor::parse(&desc).map_err(|e| e.errno())?;
-                verity::descriptor::signature(&desc, &d).map_err(|e| e.errno())?
+                let signature = verity::descriptor::signature(&desc, &d)
+                    .map_err(|e| e.errno())?;
+                if signature.is_empty() { return Err(Errno::Enodata); }
+                signature
             }
             _ => return Err(Errno::Einval),
         };
         // A start past the end is not an error: it is the caller having read
         // everything, and it answers with nothing.
-        let from = (offset as usize).min(whole.len());
-        let to = (from + length as usize).min(whole.len());
-        Ok(whole[from..to].to_vec())
+        Ok(verity::descriptor::metadata_window(&whole, offset, length))
     }
 
     /// Discard the free space of the main area within `[start, start+len)`,

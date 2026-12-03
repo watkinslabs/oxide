@@ -15,6 +15,7 @@ crc   = { path = "../../shared/crc" }
 vfs   = { path = "../vfs" }
 fscrypt = { path = "../fscrypt" }
 fscrypt-vfs = { path = "../fscrypt-vfs" }
+fsverity = { path = "../fsverity" }
 crng  = { path = "../crng" }
 klog  = { path = "../../shared/klog" }
 kstrtox = { path = "../../shared/kstrtox" }

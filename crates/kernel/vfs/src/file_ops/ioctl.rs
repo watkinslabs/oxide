@@ -2,6 +2,8 @@
 // Pure ABI-adjacent data: the usercopy stays in the syscall layer, so a backend
 // sees an already-decoded command and returns an already-typed payload.
 
+use alloc::vec::Vec;
+
 /// Int-valued Linux `unlocked_ioctl` queue queries whose copy_to_user remains
 /// owned by the syscall ABI layer. # C: O(1)
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -67,9 +69,18 @@ impl Default for Ext4TuneParams {
     }
 }
 
+/// Fully copied and validated `FS_IOC_ENABLE_VERITY` argument.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerityEnableArg {
+    pub hash_algorithm: u32,
+    pub block_size: u32,
+    pub salt: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
 /// Linux `file_operations->unlocked_ioctl` operations whose usercopy remains
 /// in the syscall ABI layer. # C: O(1)
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileIoctlCmd {
     /// `EXT4_IOC_GETVERSION` / legacy `FS_IOC_GETVERSION`.
     GetVersion,
@@ -109,6 +120,12 @@ pub enum FileIoctlCmd {
     Ext4Shutdown { mode: u32, cap_sys_admin: bool },
     /// Flush and optionally erase the journal; carries validated flags and capability.
     Ext4Checkpoint { flags: u32, cap_sys_admin: bool },
+    /// Generic fs-verity enable request after all indirect usercopy.
+    EnableVerity(VerityEnableArg),
+    /// Return the enforced fs-verity measurement; ABI capacity stays in syscall code.
+    MeasureVerity,
+    /// Read one fs-verity metadata stream at a validated offset and length.
+    ReadVerityMetadata { kind: u64, offset: u64, length: u64 },
     /// Pre-copyin admission for `FITRIM`; carries CAP_SYS_ADMIN.
     FitTrimPrepare(bool),
     /// `FITRIM`: filesystem trim request after ABI-layer usercopy.
@@ -122,7 +139,7 @@ pub enum FileIoctlCmd {
 }
 
 /// Return payload for [`FileOps::unlocked_ioctl`]. # C: O(1)
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileIoctlReply {
     /// ioctl succeeded without a scalar payload.
     Done,
@@ -136,6 +153,10 @@ pub enum FileIoctlReply {
     Ext4Tune(Ext4TuneParams),
     /// FITRIM bytes successfully discarded, copied back into `range.len`.
     FitTrim(u64),
+    /// fs-verity digest algorithm and exact formatted digest bytes.
+    VerityDigest { algorithm: u16, digest: Vec<u8> },
+    /// fs-verity metadata bytes; ioctl return value is this vector's length.
+    VerityMetadata(Vec<u8>),
     /// Fixed-size filesystem-specific byte payload plus its valid length.
     Bytes([u8; 560], usize),
 }

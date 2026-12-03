@@ -287,6 +287,9 @@ fn ext4_fileattr_setproject(
 /// `persist_inode_xattrs` writeback the xattr ops use. # C: O(1) + 1 journaled
 /// inode write
 pub(crate) fn ext4_setattr(inode: &Inode, idmap: &Idmap, ia: &Iattr) -> KResult<()> {
+    if ia.valid & vfs::ATTR_SIZE != 0 && inode.i_flags() & vfs::inode::S_VERITY != 0 {
+        return Err(VfsError::Eperm);
+    }
     #[cfg(feature = "debug-fsync-latency")]
     { klog::write_raw(b"[EXT4-META] setattr ino=");
       klog::write_dec_u64(ext4_state_of(inode).map(|(_, ino)| ino as u64).unwrap_or(0));

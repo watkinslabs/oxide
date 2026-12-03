@@ -14,8 +14,7 @@ use super::VerityError;
 
 /// Where the metadata begins, given the file's data size. # C: O(1)
 pub fn metadata_pos(size: u64) -> u64 {
-    let rem = size % METADATA_ALIGN;
-    if rem == 0 { size } else { size.saturating_add(METADATA_ALIGN - rem) }
+    fsverity::metadata_pos(size)
 }
 
 /// The bytes of a verity file a read may return.

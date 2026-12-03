@@ -91,54 +91,6 @@ fn a_volatile_write_is_refused_by_definition() {
     assert_eq!(admit(&Req::VolatileWrite, &root(), &vol(), &reg()), Err(Errno::Eopnotsupp));
 }
 
-// ---- turning verity on ----------------------------------------------------
-
-fn enable() -> Req {
-    Req::EnableVerity {
-        head: crate::ioctl::arg::VerityEnableHead {
-            hash_algorithm: 1, block_size: 4096, salt_size: 0, salt_ptr: 0,
-            sig_size: 0, sig_ptr: 0,
-        },
-        salt: alloc::vec::Vec::new(),
-        sig: alloc::vec::Vec::new(),
-    }
-}
-
-#[test]
-fn sealing_needs_both_access_modes_a_regular_file_and_no_other_writer() {
-    assert_eq!(admit(&enable(), &root(), &vol(), &reg()), Ok(()));
-    assert_eq!(admit(&enable(), &Ctx { fmode_write: false, ..root() }, &vol(), &reg()),
-               Err(Errno::Eacces));
-    assert_eq!(admit(&enable(), &Ctx { fmode_read: false, ..root() }, &vol(), &reg()),
-               Err(Errno::Ebadf));
-    assert_eq!(admit(&enable(), &root(), &vol(),
-                     &FileFacts { append_only: true, ..reg() }), Err(Errno::Eperm));
-    assert_eq!(admit(&enable(), &root(), &vol(),
-                     &FileFacts { is_reg: false, is_dir: true, ..reg() }), Err(Errno::Eisdir));
-    assert_eq!(admit(&enable(), &root(), &vol(),
-                     &FileFacts { is_reg: false, ..reg() }), Err(Errno::Einval));
-    assert_eq!(admit(&enable(), &Ctx { writecount: 2, ..root() }, &vol(), &reg()),
-               Err(Errno::Etxtbsy));
-}
-
-/// A directory is reported as a directory, not as "not a regular file": the
-/// two are different answers and a tool walking a tree branches on them.
-#[test]
-fn a_directory_is_reported_as_a_directory_rather_than_as_the_wrong_kind() {
-    let d = FileFacts { is_reg: false, is_dir: true, ..reg() };
-    assert_eq!(admit(&enable(), &root(), &vol(), &d), Err(Errno::Eisdir));
-    let other = FileFacts { is_reg: false, is_dir: false, ..reg() };
-    assert_eq!(admit(&enable(), &root(), &vol(), &other), Err(Errno::Einval));
-}
-
-/// A second writer is reported LAST, after the mount: a read-only mount
-/// refuses whether or not anything else has the file open.
-#[test]
-fn the_mount_is_reported_ahead_of_a_second_writer() {
-    let c = Ctx { mnt_writable: false, writecount: 5, ..root() };
-    assert_eq!(admit(&enable(), &c, &vol(), &reg()), Err(Errno::Erofs));
-}
-
 // ---- pinning --------------------------------------------------------------
 
 #[test]

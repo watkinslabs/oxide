@@ -40,22 +40,6 @@ fn reg() -> FileFacts {
 
 // ---- the feature gates ----------------------------------------------------
 
-#[test]
-fn a_volume_without_verity_answers_no_verity_command() {
-    let mut v = vol();
-    v.features = 0;
-    assert_eq!(admit(&Req::MeasureVerity { capacity: 64 }, &root(), &v, &reg()),
-               Err(Errno::Eopnotsupp));
-}
-
-#[test]
-fn measuring_a_file_that_is_not_sealed_reports_no_such_data() {
-    assert_eq!(admit(&Req::MeasureVerity { capacity: 64 }, &root(), &vol(), &reg()),
-               Err(Errno::Enodata));
-    let sealed = FileFacts { verity: true, ..reg() };
-    assert_eq!(admit(&Req::MeasureVerity { capacity: 64 }, &root(), &vol(), &sealed), Ok(()));
-}
-
 // ---- compression ----------------------------------------------------------
 
 #[test]

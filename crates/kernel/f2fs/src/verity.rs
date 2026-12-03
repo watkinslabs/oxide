@@ -27,71 +27,17 @@
 //! - `info`:       what an inode's metadata comes to, held once per inode.
 //! - `signature`:  the built-in signature, and the keys it must reach.
 
-use syscall::errno::Errno;
-
 pub mod uapi;
 pub mod location;
-pub mod descriptor;
 pub mod access;
-pub mod merkle;
-pub mod walk;
+pub mod descriptor;
 pub mod info;
+pub mod merkle;
 pub mod signature;
-
-pub use descriptor::Descriptor;
-pub use info::Info;
+pub mod walk;
+pub use fsverity::{Descriptor, Info, VerityError};
 pub use location::{metadata_pos, Location};
-pub use signature::Policy;
-
-/// Why verity metadata could not be used.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum VerityError {
-    /// A version or record width outside the one layout that exists.
-    UnknownFormat,
-    /// The inode is marked verity but carries no location attribute.
-    NoDescriptor,
-    /// The record stops before the fixed part ends.
-    TruncatedDescriptor,
-    /// Wider than will be read.
-    DescriptorTooLarge,
-    /// The location points inside the data, past the file, or wraps.
-    Corrupted,
-    /// Reserved bytes are not zero, so the descriptor carries a field this
-    /// build would ignore.
-    ReservedSet,
-    /// A salt longer than the field holding it.
-    BadSalt,
-    /// A signature longer than the record holding it.
-    SignatureOverflow,
-    /// A hash this build cannot reproduce.
-    UnsupportedHash,
-    /// A tree block size the format does not admit, or too small for the
-    /// digest it must hold two of.
-    BadBlockSize,
-    /// A tree deeper than will be described.
-    TooManyLevels,
-    /// The descriptor was built over a file of a different length.
-    SizeMismatch,
-    /// The file may not be written or resized.
-    ReadOnlyFile,
-    /// Verity is already on.
-    AlreadyEnabled,
-    /// The file carries no built-in signature and this mount requires one.
-    SignatureRequired,
-    /// No certificate the signature's chain reaches is one this mount trusts,
-    /// including the case of a signed file and an empty keyring.
-    NoKey,
-    /// The signature is well formed and is not a signature over this file's
-    /// measurement by a key that should have produced it.
-    BadSignature,
-    /// The signature does not decode.
-    MalformedSignature,
-}
-
-impl VerityError {
-    /// What a caller reports for this. # C: O(1)
-    pub fn errno(self) -> Errno { access::errno(self) }
-}
+pub use fsverity::Policy;
 
 /// Everything a verity inode's metadata says, once both records are read.
 #[derive(Clone, PartialEq, Eq, Debug)]

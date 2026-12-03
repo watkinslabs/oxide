@@ -138,51 +138,14 @@ pub const FS_IOC_GETFSLABEL: u32 = ior(MAGIC_LABEL, 49, FSLABEL_MAX);
 pub const FS_IOC_SETFSLABEL: u32 = iow(MAGIC_LABEL, 50, FSLABEL_MAX);
 pub const FITRIM: u32 = iowr(MAGIC_XFS, 121, FSTRIM_RANGE_SIZE);
 
-pub const ENABLE_VERITY: u32 = iow(MAGIC_FS, 133, VERITY_ENABLE_ARG_SIZE);
-pub const MEASURE_VERITY: u32 = iowr(MAGIC_FS, 134, VERITY_DIGEST_HEAD_SIZE);
-pub const READ_VERITY_METADATA: u32 = iowr(MAGIC_FS, 135, VERITY_READ_METADATA_SIZE);
-
-// ---- verity argument layouts ---------------------------------------------
-
-/// `{ u32 version; u32 hash_algorithm; u32 block_size; u32 salt_size;
-///    u64 salt_ptr; u32 sig_size; u32 __reserved1; u64 sig_ptr;
-///    u64 __reserved2[11]; }`.
-pub const VERITY_ENABLE_ARG_SIZE: u32 = 128;
-pub const VE_VERSION: usize = 0;
-pub const VE_HASH_ALGORITHM: usize = 4;
-pub const VE_BLOCK_SIZE: usize = 8;
-pub const VE_SALT_SIZE: usize = 12;
-pub const VE_SALT_PTR: usize = 16;
-pub const VE_SIG_SIZE: usize = 24;
-pub const VE_RESERVED1: usize = 28;
-pub const VE_SIG_PTR: usize = 32;
-pub const VE_RESERVED2: usize = 40;
-/// The version every caller must set.
-pub const VERITY_ENABLE_VERSION: u32 = 1;
-/// The longest salt the descriptor can hold.
-pub const VERITY_MAX_SALT: usize = 32;
-/// The longest built-in signature accepted.
-pub const VERITY_MAX_SIGNATURE: usize = 16128;
-
-/// `{ u16 digest_algorithm; u16 digest_size; u8 digest[]; }` — the command
-/// number encodes only the fixed head.
-pub const VERITY_DIGEST_HEAD_SIZE: u32 = 4;
-pub const VD_ALGORITHM: usize = 0;
-pub const VD_SIZE: usize = 2;
-pub const VD_DIGEST: usize = 4;
-
-/// `{ u64 metadata_type; u64 offset; u64 length; u64 buf_ptr; u64 __reserved; }`.
-pub const VERITY_READ_METADATA_SIZE: u32 = 40;
-pub const VRM_TYPE: usize = 0;
-pub const VRM_OFFSET: usize = 8;
-pub const VRM_LENGTH: usize = 16;
-pub const VRM_BUF_PTR: usize = 24;
-pub const VRM_RESERVED: usize = 32;
-
-/// Metadata kinds the read command can name.
-pub const VERITY_METADATA_TYPE_MERKLE_TREE: u64 = 1;
-pub const VERITY_METADATA_TYPE_DESCRIPTOR: u64 = 2;
-pub const VERITY_METADATA_TYPE_SIGNATURE: u64 = 3;
+pub use fsverity::ioctl::{ENABLE_VERITY, MEASURE_VERITY, READ_VERITY_METADATA,
+    VERITY_ENABLE_ARG_SIZE, VERITY_DIGEST_HEAD_SIZE, VERITY_READ_METADATA_SIZE,
+    VE_VERSION, VE_HASH_ALGORITHM, VE_BLOCK_SIZE, VE_SALT_SIZE, VE_SALT_PTR,
+    VE_SIG_SIZE, VE_RESERVED1, VE_SIG_PTR, VE_RESERVED2, VERITY_ENABLE_VERSION,
+    VERITY_MAX_SALT, VERITY_MAX_SIGNATURE, VD_ALGORITHM, VD_SIZE, VD_DIGEST,
+    VRM_TYPE, VRM_OFFSET, VRM_LENGTH, VRM_BUF_PTR, VRM_RESERVED,
+    VERITY_METADATA_TYPE_MERKLE_TREE, VERITY_METADATA_TYPE_DESCRIPTOR,
+    VERITY_METADATA_TYPE_SIGNATURE};
 
 // ---- shutdown, trim-file and priority flag words -------------------------
 

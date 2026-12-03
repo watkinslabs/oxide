@@ -7,9 +7,7 @@ pub(crate) fn create_menu_for_current(popup: bool) -> u64 {
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
-        .unwrap_or_else(|| { entries.push(new_entry(&group)); entries.len() - 1 });
+    let index = crate::nt_window::owner::entry_index(&mut entries, &group);
     let result = if popup { entries[index].menus.create_popup() } else { entries[index].menus.create() };
     result.map(|menu| menu.raw() as u64).unwrap_or(STATUS_INVALID_PARAMETER)
 }

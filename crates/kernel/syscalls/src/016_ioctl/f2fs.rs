@@ -86,28 +86,11 @@ fn fetch_payload(p: Payload, arg: u64, buf: &mut [u8]) -> Result<(), i64> {
 
 /// Bring in whatever the fixed argument named through a pointer of its own.
 /// # C: O(bytes named)
-fn fetch_indirect(i: Indirect, arg: u64, payload: &mut alloc::vec::Vec<u8>, extra: &mut Extra)
+fn fetch_indirect(i: Indirect, arg: u64, _payload: &[u8], extra: &mut Extra)
     -> Result<(), i64> {
     use ioctl::uapi::*;
     match i {
-        Indirect::None | Indirect::VerityMeasure | Indirect::VerityReadMetadata => Ok(()),
-        Indirect::VerityEnable => {
-            let salt = le32(payload, VE_SALT_SIZE) as usize;
-            let sig = le32(payload, VE_SIG_SIZE) as usize;
-            if salt > 0 {
-                let at = le64(payload, VE_SALT_PTR);
-                validate_user_buf_readable(at, salt as u64, 1)?;
-                extra.first = vec![0u8; salt];
-                user::get_into(at, &mut extra.first)?;
-            }
-            if sig > 0 {
-                let at = le64(payload, VE_SIG_PTR);
-                validate_user_buf_readable(at, sig as u64, 1)?;
-                extra.second = vec![0u8; sig];
-                user::get_into(at, &mut extra.second)?;
-            }
-            Ok(())
-        }
+        Indirect::None => Ok(()),
         Indirect::LabelString => {
             // A string, not a buffer: only as far as the terminator has to be
             // readable, or a caller passing a short label at the end of a
@@ -221,11 +204,4 @@ fn le32(b: &[u8], at: usize) -> u32 {
     let mut w = [0u8; 4];
     w.copy_from_slice(&b[at..at + 4]);
     u32::from_le_bytes(w)
-}
-
-/// # C: O(1)
-fn le64(b: &[u8], at: usize) -> u64 {
-    let mut w = [0u8; 8];
-    w.copy_from_slice(&b[at..at + 8]);
-    u64::from_le_bytes(w)
 }

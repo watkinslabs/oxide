@@ -141,6 +141,10 @@ pub(crate) const EXT4_IOC_GETSTATE: u64 = 0x4004_6629;
 pub(crate) const EXT4_IOC_CHECKPOINT: u64 = 0x4004_662B;
 pub(crate) const EXT4_IOC_SHUTDOWN: u64 = 0x8004_587D;
 pub(crate) const EXT4_U32_BYTES: u64 = 4;
+
+pub(crate) const FS_IOC_ENABLE_VERITY: u64 = fsverity::ioctl::ENABLE_VERITY as u64;
+pub(crate) const FS_IOC_MEASURE_VERITY: u64 = fsverity::ioctl::MEASURE_VERITY as u64;
+pub(crate) const FS_IOC_READ_VERITY_METADATA: u64 = fsverity::ioctl::READ_VERITY_METADATA as u64;
 pub(crate) const EXT4_IOC_GETFSUUID: u64 = 0x8008_662C;
 pub(crate) const EXT4_IOC_SETFSUUID: u64 = 0x4008_662C;
 pub(crate) const EXT4_IOC_GET_TUNE_SB_PARAM: u64 = 0x80E8_662D;

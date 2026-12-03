@@ -39,6 +39,7 @@ impl InodeOps for Ext4RegInodeOps {
     }
 
     fn truncate(&self, inode: &Inode, len: u64) -> KResult<()> {
+        if inode.i_flags() & vfs::inode::S_VERITY != 0 { return Err(VfsError::Eperm); }
         let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
         let _mutation = d.begin_swap_mutation(inode)?;
         let _admission = d.exclude_dio();
