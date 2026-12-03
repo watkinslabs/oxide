@@ -43,17 +43,55 @@ fn fixed_system_zones(sb: &Superblock, superblock_offset: u64, gdt_len: usize)
 }
 
 fn normalize_zones(zones: &mut Vec<(u64, u64)>) {
-    zones.sort_unstable_by_key(|zone| zone.0);
-    let mut write = 0;
-    for read in 0..zones.len() {
-        if write != 0 && zones[read].0 <= zones[write - 1].1 {
-            zones[write - 1].1 = zones[write - 1].1.max(zones[read].1);
+    let pending = core::mem::take(zones);
+    for (start, end) in pending {
+        let first = zones.partition_point(|&(_, hi)| hi < start);
+        let mut merged_end = end;
+        let mut last = first;
+        while last < zones.len() && zones[last].0 <= merged_end {
+            merged_end = merged_end.max(zones[last].1);
+            last += 1;
+        }
+        if first == last {
+            zones.insert(first, (start, end));
         } else {
-            zones[write] = zones[read];
-            write += 1;
+            let merged_start = start.min(zones[first].0);
+            zones[first] = (merged_start, merged_end);
+            zones.drain(first + 1..last);
         }
     }
-    zones.truncate(write);
+}
+
+/// Insert one range into the canonical sorted system-zone set. Linux's
+/// `add_system_zone` does the same operation in its rbtree: reject overlap,
+/// then coalesce adjacent ranges. Journal discovery adds only a few ranges,
+/// so retaining the compact vector avoids a second tree without re-sorting
+/// every group-owned range on the mount task's stack. # C: O(zones)
+pub(crate) fn add_system_zone(
+    zones: &mut Vec<(u64, u64)>, start: u64, end: u64,
+) -> Result<(), gdt::GdtError> {
+    if start >= end { return Err(gdt::GdtError::BadGeometry); }
+    let index = zones.partition_point(|&(lo, _)| lo < start);
+    let left = index.checked_sub(1);
+    if left.is_some_and(|slot| zones[slot].1 > start)
+        || zones.get(index).is_some_and(|&(lo, _)| end > lo)
+    {
+        return Err(gdt::GdtError::BadGeometry);
+    }
+    let joins_right = zones.get(index).is_some_and(|&(lo, _)| end == lo);
+    if let Some(slot) = left.filter(|&slot| zones[slot].1 == start) {
+        if joins_right {
+            zones[slot].1 = zones[index].1;
+            zones.remove(index);
+        } else {
+            zones[slot].1 = end;
+        }
+    } else if joins_right {
+        zones[index].0 = start;
+    } else {
+        zones.insert(index, (start, end));
+    }
+    Ok(())
 }
 
 fn overlaps_sorted(zones: &[(u64, u64)], start: u64, end: u64) -> bool {
@@ -87,15 +125,12 @@ pub(crate) fn admit_system_zones(
             {
                 return Err(gdt::GdtError::BadGeometry);
             }
-            descriptor_zones.push((start, end));
+            add_system_zone(&mut descriptor_zones, start, end)?;
         }
     }
-    descriptor_zones.sort_unstable_by_key(|zone| zone.0);
-    if descriptor_zones.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-        return Err(gdt::GdtError::BadGeometry);
+    for (start, end) in descriptor_zones {
+        add_system_zone(&mut zones, start, end)?;
     }
-    zones.extend(descriptor_zones);
-    zones.sort_unstable_by_key(|zone| zone.0);
     Ok(zones)
 }
 
@@ -143,10 +178,23 @@ fn range_allowed(zones: &[(u64, u64)], first_data: u32, total: u64, start: u64, 
 #[cfg(test)]
 mod tests {
     use alloc::{vec, vec::Vec};
-    use super::{admit_system_zones, range_allowed};
+    use super::{add_system_zone, admit_system_zones, range_allowed};
     use crate::gdt::GdtError;
     use crate::superblock::{Superblock, EXT4_SUPER_MAGIC, INCOMPAT_64BIT,
         INCOMPAT_FLEX_BG, INCOMPAT_META_BG};
+
+    #[test]
+    fn journal_system_zones_insert_coalesce_and_reject_overlap() {
+        let mut zones = vec![(10, 20), (30, 40)];
+        add_system_zone(&mut zones, 20, 30).unwrap();
+        assert_eq!(zones, vec![(10, 40)]);
+        add_system_zone(&mut zones, 50, 60).unwrap();
+        add_system_zone(&mut zones, 45, 50).unwrap();
+        assert_eq!(zones, vec![(10, 40), (45, 60)]);
+        assert_eq!(add_system_zone(&mut zones, 39, 46), Err(GdtError::BadGeometry));
+        assert_eq!(add_system_zone(&mut zones, 45, 46), Err(GdtError::BadGeometry));
+        assert_eq!(zones, vec![(10, 40), (45, 60)]);
+    }
 
     fn two_group_descriptors(sb: &Superblock) -> Vec<u8> {
         let size = usize::from(sb.desc_size);

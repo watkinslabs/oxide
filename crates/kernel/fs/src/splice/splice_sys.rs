@@ -74,6 +74,17 @@ pub fn do_splice(in_file: &File, off_in: Option<&mut u64>,
             Err(e) if total == 0 => return err(e),
             Err(_)               => break,                       // partial count wins
         }
+        // A blocking splice may wait before its FIRST byte, but once it has
+        // moved a prefix it returns rather than waiting for new readiness.
+        // In particular, a caller filling a private pipe must regain control
+        // when that pipe is full so it can drain the other end itself.
+        let stalled = match case {
+            SpliceCase::FileToPipe => pipe::space(opipe.as_deref().unwrap()) == 0,
+            SpliceCase::PipeToFile => pipe::queued(ipipe.as_deref().unwrap()) == 0,
+            SpliceCase::PipeToPipe => pipe::queued(ipipe.as_deref().unwrap()) == 0
+                || pipe::space(opipe.as_deref().unwrap()) == 0,
+        };
+        if stalled { break; }
         // One batch is all a non-blocking caller is promised; looping would
         // re-enter the wait states and could return EAGAIN after progress.
         if nonblock { break; }

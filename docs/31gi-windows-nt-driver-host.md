@@ -68,7 +68,7 @@ Request numbers are the shipped runtime's protocol slots. Offsets are bytes into
 | `NtQueryVolumeInformationFile` | VOLUME (class) | — | data → information buffer |
 | `NtCancelIoFile(Ex)` | marks matching IRPs canceled; CANCEL queued once the host knows the IRP | — | — |
 
-- CREATE and CLOSE are queued, not awaited: the open succeeds and returns before the driver sees IRP_MJ_CREATE. A driver host opening its own device from its dispatch thread would otherwise wait on itself. The driver's create status therefore never reaches the opener (KI-1430).
+- CREATE and CLOSE are queued, not awaited: the open succeeds and returns before the driver sees IRP_MJ_CREATE. A driver host opening its own device from its dispatch thread would otherwise wait on itself. The driver's create status therefore never reaches the opener (KI-1435).
 - A refused submit (device deleted) returns its status with no IOSB, event or APC report.
 - Synchronous handle (`FILE_SYNCHRONOUS_IO_*`): the caller waits until the IRP finishes, then reports through `nt_io_report`. An interrupted wait cancels the IRP and reports `STATUS_CANCELLED`.
 - Overlapped handle: the caller waits until the host answers. Pending → returns `STATUS_PENDING`; the finish later reports IOSB, then APC or completion port, then event (`31fy` order). Finished before the answer → reports and returns the final status. Exactly one report per IRP.
@@ -82,7 +82,7 @@ Per manager: client pointer ↔ object. Mappable: event, file, device, device fi
 
 ## 7 Mount point manager owner
 
-`\Device\MountPointManager` and `\??\MountPointManager` are the kernel's (`nt_mount_mgr`), published at namespace seed. The shipped `mountmgr.sys` is registered as boot-start service `MountMgr`; when a driver host loads it, its device create collides (`OBJECT_NAME_COLLISION`) and the driver fails to start. One owner, never two. Windows-correct registration of a kernel-provided boot driver — the service control manager reporting it running from the kernel's `\Driver\MountMgr` object instead of starting a host copy — is KI-1431.
+`\Device\MountPointManager` and `\??\MountPointManager` are the kernel's (`nt_mount_mgr`), published at namespace seed. The shipped `mountmgr.sys` is registered as boot-start service `MountMgr`; when a driver host loads it, its device create collides (`OBJECT_NAME_COLLISION`) and the driver fails to start. One owner, never two. Windows-correct registration of a kernel-provided boot driver — the service control manager reporting it running from the kernel's `\Driver\MountMgr` object instead of starting a host copy — is KI-1436.
 
 ## 8 Server scope (KI-1427)
 

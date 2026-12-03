@@ -52,7 +52,7 @@ fn a_console_handle_is_waitable_through_its_sync_event() {
 }
 
 /// A driver host waits on its device manager beside its stop event; a
-/// refused wait leaves the host's request pump spinning (KI-1433).
+/// refused wait leaves the host's request pump spinning (KI-1439).
 #[test]
 fn a_device_manager_is_waitable_and_an_irp_handle_is_not() {
     use sched::nt_object::driver::NtDeviceManager;

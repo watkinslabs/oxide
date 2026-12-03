@@ -137,9 +137,12 @@ impl Mount {
                 self.overhead_blocks += journal_blocks;
             }
             for run in runs {
-                self.system_zones.push((run.phys, run.phys.saturating_add(u64::from(run.len))));
+                let end = run.phys.checked_add(u64::from(run.len))
+                    .ok_or(MountError::BadBlock)?;
+                super::super::validity::add_system_zone(
+                    &mut self.system_zones, run.phys, end,
+                )?;
             }
-            self.system_zones.sort_unstable_by_key(|zone| zone.0);
         }
         ctx.resolve_data_mode(journal_header.is_some(), revoke_available)
             .map_err(|_| MountError::UnsupportedFeature)?;
