@@ -360,7 +360,7 @@ mod tests {
         dev.submit_sync(&mut BlockRequest { op: BlockOp::Write, start_block: 0,
             len_blocks: image.len() as u32 / 512, buffer: image.to_vec(), ..Default::default() }).unwrap();
         let state = crate::rootfs::RootfsState::new(Arc::new(crate::Mount::open(dev).unwrap()));
-        Ext4FrameStore::new(state, 2, 0, 0)
+        Ext4FrameStore::new(state, 2, 0, 0).0
     }
 
     #[test]

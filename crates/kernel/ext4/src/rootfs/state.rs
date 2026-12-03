@@ -106,7 +106,7 @@ impl RootfsState {
     /// Return the one data store for `ino`, creating it before an inode is
     /// published when a path helper reaches the file first. # C: O(log N)
     pub(crate) fn frame_store(self: &Arc<Self>, ino: u32, generation: u32, size: u64)
-        -> Arc<super::framecache::Ext4FrameStore>
+        -> (Arc<super::framecache::Ext4FrameStore>, Arc<vmm::FileRmap>)
     {
         let mut stores = self.frame_stores.lock();
         if let Some(store) = stores.get(&(ino, generation)).and_then(Weak::upgrade) {
@@ -115,11 +115,12 @@ impl RootfsState {
             // inode bound used by a page fault; otherwise a valid mid-file
             // fill is misreported as a short read and becomes SIGBUS.
             store.set_size_max(size);
-            return store;
+            let rmap = store.file_rmap();
+            return (store, rmap);
         }
-        let store = super::framecache::Ext4FrameStore::new(self.clone(), ino, generation, size);
+        let (store, rmap) = super::framecache::Ext4FrameStore::new(self.clone(), ino, generation, size);
         stores.insert((ino, generation), Arc::downgrade(&store));
-        store
+        (store, rmap)
     }
 
     /// Retire only the registry entry owned by `store`. A replacement may
@@ -334,7 +335,7 @@ impl RootfsState {
         let total = inode.size as usize;
         let mut out = alloc::vec![0u8; total];
         let file = self.wrap_file(ino)?;
-        let store = self.frame_store(ino, inode.generation, inode.size);
+        let (store, _rmap) = self.frame_store(ino, inode.generation, inode.size);
         let was_resident = store.mincore_page(0);
         file.read(0, &mut out).ok()?;
         if was_resident { self.cache_hits.fetch_add(1, Ordering::Relaxed); }
@@ -391,7 +392,7 @@ impl RootfsState {
         let inode = self.mount.read_inode(ino).map_err(|_| ())?;
         if !inode.is_reg() { return Err(()); }
         let file = self.wrap_file(ino).ok_or(())?;
-        let store = self.frame_store(ino, inode.generation, inode.size);
+        let (store, _rmap) = self.frame_store(ino, inode.generation, inode.size);
         let was_resident = store.mincore_page(off);
         let n = file.read(off, dst).map_err(|_| ())?;
         if was_resident { self.cache_hits.fetch_add(1, Ordering::Relaxed); }
@@ -446,9 +447,9 @@ mod tests {
     #[test]
     fn frame_store_identity_includes_inode_generation() {
         let state = RootfsState::new(mount());
-        let first = state.frame_store(17, 0x1000, 4096);
-        let same_inode = state.frame_store(17, 0x1000, 8192);
-        let reincarnated_inode = state.frame_store(17, 0x1001, 4096);
+        let (first, _first_rmap) = state.frame_store(17, 0x1000, 4096);
+        let (same_inode, _same_rmap) = state.frame_store(17, 0x1000, 8192);
+        let (reincarnated_inode, _reincarnated_rmap) = state.frame_store(17, 0x1001, 4096);
 
         assert!(Arc::ptr_eq(&first, &same_inode),
             "one inode incarnation must retain one canonical address_space");
@@ -471,13 +472,14 @@ mod tests {
     #[test]
     fn stale_frame_store_retirement_preserves_replacement() {
         let state = RootfsState::new(mount());
-        let old = state.frame_store(17, 0x1000, 4096);
+        let (old, old_rmap) = state.frame_store(17, 0x1000, 4096);
         let stale = Arc::downgrade(&old);
         drop(old);
+        drop(old_rmap);
 
-        let replacement = state.frame_store(17, 0x1000, 8192);
+        let (replacement, _replacement_rmap) = state.frame_store(17, 0x1000, 8192);
         state.retire_frame_store(17, 0x1000, &stale);
-        let found = state.frame_store(17, 0x1000, 8192);
+        let (found, _found_rmap) = state.frame_store(17, 0x1000, 8192);
 
         assert!(Arc::ptr_eq(&replacement, &found),
             "late retirement must not remove a replacement mapping");

@@ -45,6 +45,15 @@ struct FileRmapState {
     targets: Vec<FileRmapTarget>,
     pending_writable: usize,
     writable_denied: bool,
+    cache_owner: Option<Weak<dyn FileCacheOwner>>,
+    resident_cache_owner: Option<Arc<dyn FileCacheOwner>>,
+}
+
+/// Canonical file-page cache reached from a resident page's mapping owner.
+/// Reclaim holds the page lock and an independent owner reference while this
+/// callback removes the exact clean, unmapped cache entry. # C: O(log N_pages)
+pub trait FileCacheOwner: Send + Sync {
+    fn reclaim_clean_page(&self, pa: u64, index: u64) -> bool;
 }
 
 /// Linux-shaped file reverse-map owner plus `i_mmap_writable` state. PageMeta
@@ -102,8 +111,38 @@ impl FileRmap {
                 targets: Vec::new(),
                 pending_writable: 0,
                 writable_denied: false,
+                cache_owner: None,
+                resident_cache_owner: None,
             }),
         })
+    }
+
+    /// Bind the one page-cache implementation belonging to this mapping.
+    /// The weak edge avoids mapping → cache → mapping lifetime cycles. # C: O(1)
+    pub fn bind_cache_owner(&self, owner: Weak<dyn FileCacheOwner>) {
+        let mut state = self.state.lock();
+        assert!(state.cache_owner.is_none(), "file cache owner already bound");
+        state.cache_owner = Some(owner);
+    }
+
+    /// Pin the cache while at least one resident page names this mapping.
+    /// # C: O(1)
+    pub fn retain_resident_cache(&self) -> bool {
+        let mut state = self.state.lock();
+        if state.resident_cache_owner.is_some() { return true; }
+        state.resident_cache_owner = state.cache_owner.as_ref().and_then(Weak::upgrade);
+        state.resident_cache_owner.is_some()
+    }
+
+    /// Drop the resident-page lifetime pin after the cache becomes empty.
+    /// # C: O(1)
+    pub fn release_resident_cache(&self) { self.state.lock().resident_cache_owner = None; }
+
+    /// Dispatch reclaim to the exact page-cache owner named by PageMeta.
+    /// # C: O(1) dispatch + owner callback
+    pub fn reclaim_clean_page(&self, pa: u64, index: u64) -> bool {
+        let owner = self.state.lock().resident_cache_owner.clone();
+        owner.is_some_and(|owner| owner.reclaim_clean_page(pa, index))
     }
 
     /// Linux `mapping_map_writable`: reserve a future `VM_SHARED|VM_MAYWRITE`

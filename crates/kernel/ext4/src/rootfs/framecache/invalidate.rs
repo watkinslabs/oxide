@@ -88,12 +88,18 @@ impl Ext4FrameStore {
                 index.and_then(|index| pages.remove(&index))
             };
             let Some(page) = page else { break; };
+            // SAFETY: cache removal transferred this exact file-mapping edge.
+            unsafe { pmm::setup::clear_file_rmap_for_pa(page.pa); }
             // SAFETY: removing the canonical entry transfers its single object reference here.
             unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(page.pa); }
             cgroup::uncharge_memory(page.cgid, cgroup::MemoryKind::File, PG as u64);
             n += 1;
         }
         if n != 0 { vfs::memory_accounting::account_file_cache_remove(n as u64); }
+        {
+            let pages = self.pages.lock();
+            self.release_resident_cache_if_empty_locked(pages.is_empty());
+        }
         let mut discarded = 0;
         let mut dirty = self.dirty.lock();
         while let Some(index) = dirty.range(lo..hi).next().map(|(&index, _)| index) {
@@ -149,6 +155,11 @@ impl Ext4FrameStore {
                 // replaced between the snapshot above and this removal.
                 if g.get(&idx).map(|page| page.pa) == Some(pa) { taken = g.remove(&idx); }
             }
+            if taken.is_some() {
+                // SAFETY: page lock excludes a concurrent fault/reclaim owner
+                // transition while this cache edge is unpublished.
+                unsafe { pmm::setup::clear_file_rmap_for_pa(pa); }
+            }
             let _ = pmm::setup::unlock_page(pa);
             if let Some(page) = taken {
                 #[cfg(feature = "debug-fillverify")]
@@ -165,6 +176,10 @@ impl Ext4FrameStore {
             // (a racing reader's transient pin) has also gone.
             unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(page.pa); }
             cgroup::uncharge_memory(page.cgid, cgroup::MemoryKind::File, PG as u64);
+        }
+        {
+            let pages = self.pages.lock();
+            self.release_resident_cache_if_empty_locked(pages.is_empty());
         }
         // Stale shadows in the range are cleared and counted: the caller has
         // declared it wants nothing from this range, history included.

@@ -139,10 +139,18 @@ pub unsafe fn set_file_rmap_for_pa(pa: u64, rmap: &Arc<vmm::FileRmap>, page_inde
 /// # Sleeps: no
 /// # C: O(1)
 pub fn file_rmap_for_pa(pa: u64) -> Option<Arc<vmm::FileRmap>> {
+    file_owner_and_index_for_pa(pa).map(|(owner, _)| owner)
+}
+
+/// Snapshot both fields of a resident file page's mapping under its owner lock.
+/// # Ctx: process
+/// # Sleeps: no
+/// # C: O(1)
+pub fn file_owner_and_index_for_pa(pa: u64) -> Option<(Arc<vmm::FileRmap>, u64)> {
     let meta = page_meta()?;
     let pfn = pfn(pa);
     let _owner = lock_owner(pfn);
-    clone_file_locked(meta, pfn)
+    Some((clone_file_locked(meta, pfn)?, meta.page_index(pfn)?))
 }
 
 /// Clone the resident frame's canonical anonymous rmap while the owner lock

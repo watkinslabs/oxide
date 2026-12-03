@@ -21,6 +21,7 @@ klog  = { path = "../../shared/klog" }
 kstrtox = { path = "../../shared/kstrtox" }
 hal   = { path = "../../arch/hal" }
 pmm   = { path = "../mm-pmm" }
+vmm   = { path = "../mm-vmm" }
 cgroup = { path = "../cgroup" }
 sched = { path = "../sched" }
 timer = { path = "../timer" }
@@ -28,7 +29,6 @@ timekeeper = { path = "../timekeeper" }
 
 [dev-dependencies]
 namespace-identity = { path = "../namespace-identity" }
-vmm       = { path = "../mm-vmm" }
 boot-info = { path = "../../shared/boot-info" }
 pmm       = { path = "../mm-pmm" }
 fs        = { path = "../fs" }

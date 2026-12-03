@@ -22,7 +22,7 @@ pub(crate) fn build_file_inode(st: Arc<RootfsState>, ino: u32, mode: u16, size: 
     generation: u32, _raw_flags: u32) -> InodeRef
 {
     let dax = st.mount.inode_dax_enabled(mode, _raw_flags);
-    let frames = st.frame_store(ino, generation, size);
+    let (frames, file_rmap) = st.frame_store(ino, generation, size);
     let data = Arc::new(Ext4FileData { st, ino,
         dio_admission: sched::rwsem::RwSem::new(()),
         raw_flags: core::sync::atomic::AtomicU32::new(_raw_flags), size_hint: AtomicU64::new(size),
@@ -46,6 +46,7 @@ pub(crate) fn build_file_inode(st: Arc<RootfsState>, ino: u32, mode: u16, size: 
         .generation(generation)
         .times(times.atime, times.mtime, times.ctime)
         .mapping(mapping)
+        .file_rmap(file_rmap)
         .xattrs(xattrs)
         .private(data);
     // Absent `i_crtime` ⇒ no STATX_BTIME (Linux `ext4_getattr`).
