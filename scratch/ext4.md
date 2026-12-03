@@ -22,7 +22,7 @@ Merged main includes B3812's live inode allocation goal and B3813's extent-zeroo
 | FIXED / SOURCE ff8dd6ae0 | B3810-ext4-sysfs-diagnostics | KI-1334 allocation-retry and journal-task diagnostics | Three-retry exhaustion increments one mount counter; the report names the persistent kflushd task that owns periodic commits |
 | FIXED / SOURCE ba8926889 | B3812-ext4-sysfs-inode-goal | KI-1336 inode allocation goal slice | Sysfs owns one preferred inode number; allocation begins at that inode when it is in range and otherwise retains placement policy |
 | FIXED / SOURCE 990ca5ba6 | B3813-ext4-sysfs-zeroout-limit | KI-1336 extent zeroout slice | One live KiB ceiling controls whole-extent initialization versus a real metadata split; zero disables opportunistic whole-extent zeroing |
-| ACTIVE | B3814-ext4-sysfs-group-prealloc | KI-1336 locality-group preallocation slice | One live cluster target sizes the retained locality tail; zero selects inode policy and values above one allocation group are rejected |
+| FIXED / SOURCE 022f11df4 | B3814-ext4-sysfs-group-prealloc | KI-1336 locality-group preallocation slice | One live cluster target sizes the retained locality tail; zero selects inode policy and values above one allocation group are rejected |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -57,7 +57,7 @@ Merged main includes B3812's live inode allocation goal and B3813's extent-zeroo
 | FIXED / SOURCE ff8dd6ae0 | B3810-ext4-sysfs-diagnostics | 5c | Close KI-1334 computed diagnostics | Retry exhaustion and periodic commit identity reach live sysfs reports; KI-1336 remains the only sysfs consumer gap |
 | FIXED / SOURCE ba8926889 | B3812-ext4-sysfs-inode-goal | 5c | Implement KI-1336 `inode_goal` slice | The writable value reaches inode bitmap selection; remaining KI-1336 controls retain their own missing-consumer boundary |
 | FIXED / SOURCE 990ca5ba6 | B3813-ext4-sysfs-zeroout-limit | 5c | Implement KI-1336 `extent_max_zeroout_kb` slice | Sysfs and both extent conversion decisions share one live owner; remaining KI-1336 controls retain their missing-consumer boundary |
-| ACTIVE | B3814-ext4-sysfs-group-prealloc | 5c | Implement KI-1336 `mb_group_prealloc` slice | Sysfs and locality allocation share one cluster-valued owner; mount defaults follow cluster and stripe geometry; zero disables group reservations |
+| FIXED / SOURCE 022f11df4 | B3814-ext4-sysfs-group-prealloc | 5c | Implement KI-1336 `mb_group_prealloc` slice | Sysfs and locality allocation share one cluster-valued owner; mount defaults follow cluster and stripe geometry; zero disables group reservations |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
