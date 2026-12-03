@@ -89,11 +89,27 @@ fn owner_lift_preserves_popup_order_and_popup_cannot_sink_below_owner(){
     let order=s.position_siblings(None);assert!(order.iter().position(|id|*id==root)<order.iter().position(|id|*id==a));
 }
 #[test]
-fn popup_owner_cycles_and_child_owners_are_rejected_before_mutation(){
-    let(mut s,root,a,_)=setup();let popup=s.create(TID,None,0).unwrap();
+fn popup_owner_cycles_are_rejected_before_mutation(){
+    let(mut s,root,_,_)=setup();let popup=s.create(TID,None,0).unwrap();
     s.set_popup_owner(popup,Some(root)).unwrap();
     assert_eq!(s.set_popup_owner(root,Some(popup)),Err(WindowError::InvalidParent));assert_eq!(s.get(root).unwrap().owner,None);
-    assert_eq!(s.set_popup_owner(popup,Some(a)),Err(WindowError::InvalidParent));assert_eq!(s.get(popup).unwrap().owner,Some(root));
+}
+#[test]
+fn a_child_named_as_owner_stands_for_its_top_level_ancestor(){
+    // A dialog created with a toolbar or panel child as its parent argument is
+    // owned by the frame that child lives in, not refused.
+    let(mut s,root,a,_)=setup();let grandchild=s.create(TID,Some(a),0).unwrap();s.set_window_styles(grandchild,WS_CHILD,0).unwrap();
+    let popup=s.create(TID,None,0).unwrap();s.set_window_styles(popup,WS_POPUP,0).unwrap();
+    assert_eq!(s.set_popup_owner(popup,Some(a)),Ok(()));assert_eq!(s.get(popup).unwrap().owner,Some(root));
+    let second=s.create(TID,None,0).unwrap();
+    assert_eq!(s.set_popup_owner(second,Some(grandchild)),Ok(()));assert_eq!(s.get(second).unwrap().owner,Some(root));
+}
+#[test]
+fn the_desktop_named_as_owner_leaves_the_window_unowned_and_a_child_is_never_owned(){
+    let(mut s,root,a,_)=setup();let desktop=s.create(TID,None,0).unwrap();s.set_desktop_root(desktop).unwrap();
+    let popup=s.create(TID,None,0).unwrap();
+    assert_eq!(s.set_popup_owner(popup,Some(desktop)),Ok(()));assert_eq!(s.get(popup).unwrap().owner,None);
+    assert_eq!(s.set_popup_owner(a,Some(root)),Err(WindowError::InvalidParent));assert_eq!(s.get(a).unwrap().owner,None);
 }
 #[test]
 fn lifting_owner_to_topmost_keeps_owned_popup_above_in_same_band(){
