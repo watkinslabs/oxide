@@ -236,18 +236,29 @@ fn named_pipe_cancellation_wakes_waiters_without_resetting_transport() {
     assert_eq!(&data, b"ok");
 }
 
+fn memory(pages: usize) -> SectionMemory {
+    let list: alloc::vec::Vec<u64> = (0..pages as u64).map(|page| 0x10_0000 + page * 4096).collect();
+    SectionMemory::new(alloc::sync::Arc::from(list), alloc::sync::Arc::new(pages))
+}
+
+/// A pagefile-backed section keeps its exact extent and the very pages it was
+/// given, and refuses pages that do not cover the extent.
 #[test]
-fn section_backing_is_zeroed_and_retains_exact_extent() {
-    let section = NtSection::new(8192).unwrap();
-    assert_eq!(section.size(), 8192); assert_eq!(section.bytes().len(), 8192);
-    assert!(section.bytes().iter().all(|byte| *byte == 0));
+fn section_backing_shares_the_given_pages_and_retains_exact_extent() {
+    let given = memory(2);
+    let section = NtSection::new(8000, given.clone()).unwrap();
+    assert_eq!(section.size(), 8000);
+    assert!(alloc::sync::Arc::ptr_eq(&section.memory().unwrap().pages(), &given.pages()));
+    assert_eq!(section.memory().unwrap().owner().downcast_ref::<usize>(), Some(&2));
+    assert!(section.bytes().is_empty());
+    assert!(NtSection::new(8193, memory(2)).is_none());
     let object = NtObject::new_section(3, section);
-    assert_eq!(object.kind(), NtObjectType::Section); assert_eq!(object.section().unwrap().size(), 8192);
+    assert_eq!(object.kind(), NtObjectType::Section); assert_eq!(object.section().unwrap().size(), 8000);
 }
 
 #[test]
 fn section_backing_retains_protocol_mapping_flags() {
-    let section = NtSection::new_with_flags(4096, 0x0100_0000).unwrap();
+    let section = NtSection::new_with_flags(4096, 0x0100_0000, memory(1)).unwrap();
     assert_eq!(section.flags(), 0x0100_0000);
 }
 

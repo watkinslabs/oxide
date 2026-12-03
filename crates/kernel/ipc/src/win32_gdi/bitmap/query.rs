@@ -17,6 +17,7 @@ const BM_BITS: usize = 24;
 const DS_BMIH: usize = BITMAP_BYTES;
 const DS_BITFIELDS: usize = DS_BMIH + INFO_HEADER_BYTES as usize;
 const DS_SECTION: usize = 88;
+const DS_OFFSET: usize = DS_SECTION + 8;
 /// The stock bitmap is one monochrome pixel with a two-byte caller row.
 const STOCK_EXTENT: i32 = 1;
 const STOCK_WIDTH_BYTES: i32 = 2;
@@ -66,12 +67,14 @@ impl Bitmap {
         put32(bytes, DS_BMIH + 28, header.y_ppm as u32);
         put32(bytes, DS_BMIH + 32, header.clr_used);
         put32(bytes, DS_BMIH + 36, header.clr_important);
-        // Only a bitfield section reports masks; its own storage stays private
-        // and the section handle and offset are zero for owner-allocated bits.
+        // Only a bitfield section reports masks. The section handle and offset
+        // are the caller's own, and zero for owner-allocated bits.
         if header.compression == BI_BITFIELDS {
             for (index, mask) in header.masks.iter().enumerate() { put32(bytes, DS_BITFIELDS + index * 4, *mask); }
         }
-        bytes[DS_SECTION..DS_SECTION + 8].copy_from_slice(&0u64.to_le_bytes());
+        let (section, offset) = self.section().map_or((0, 0), super::SectionBits::origin);
+        bytes[DS_SECTION..DS_SECTION + 8].copy_from_slice(&section.to_le_bytes());
+        put32(bytes, DS_OFFSET, offset);
         query.count = DIBSECTION_BYTES;
         query
     }

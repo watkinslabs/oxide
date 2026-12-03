@@ -69,6 +69,15 @@ pub(crate) fn create_dib_section_for_current(header: ipc::win32_gdi::DibHeader, 
         |state, handle| state.delete_bitmap(handle)).map_err(status)
 }
 
+/// A DIB section whose bits are the caller's section `run` from `offset`.
+/// # C: O(processes + width*height)
+pub(crate) fn create_dib_section_over_for_current(header: ipc::win32_gdi::DibHeader, usage: u32, table: &[Rgb], masks: [u32; 3],
+    run: alloc::sync::Arc<ipc::section_run::SectionRun>, handle: u64, offset: u32) -> Result<u32, u64> {
+    lifecycle::create_object_for_current(
+        |state| state.create_dib_section_over(header, usage, table, masks, run, handle, offset),
+        |state, handle| state.delete_bitmap(handle)).map_err(status)
+}
+
 /// # C: O(processes)
 pub(crate) fn create_hatch_brush_for_current(style: u32, color: u32) -> Result<u32, u64> {
     lifecycle::create_object_for_current(

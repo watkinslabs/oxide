@@ -1245,7 +1245,8 @@ fn dispatch_service(call: NtCall) -> u64 {
                         Err(status) => return status,
                     }
                 } else if file == 0 {
-                    let Some(object) = table.new_section_with_protection(size as usize, 0, protection) else { return STATUS_NO_MEMORY; };
+                    let Some(memory) = crate::nt_section_memory::alloc(size as usize) else { return STATUS_NO_MEMORY; };
+                    let Some(object) = table.new_section_with_protection(size as usize, 0, protection, memory) else { return STATUS_NO_MEMORY; };
                     object
                 } else {
                     let native = sched::nt_object::NtHandle::from_raw(file);
@@ -1330,15 +1331,14 @@ fn dispatch_service(call: NtCall) -> u64 {
                     Some(address) => vmm::MmapPlacement::FixedNoReplace(address),
                     None => vmm::MmapPlacement::AdvisoryAligned { hint: None, align: elf_load::nt_memory::ALLOCATION_GRANULARITY },
                 };
-                let backing = if let Some(file) = section.file() {
-                    vmm::VmaBacking::File {
+                let (backing, sharing) = match crate::nt_section_memory::view_source(&section, offset) {
+                    crate::nt_section_memory::ViewSource::File(file) => (vmm::VmaBacking::File {
                         backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset,
-                    }
-                } else {
-                    vmm::VmaBacking::KernelBytes { data: section.bytes(), off: offset as usize }
+                    }, vmm::VmaFlags::PRIVATE),
+                    crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
                 };
                 let mapped = match mm.mmap_with_may_at(placement, requested_size as usize, protection, protection,
-                    vmm::VmaFlags::PRIVATE | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
+                    sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
                     Ok(mapped) => mapped,
                     Err(vmm::MmapError::Exists) => return STATUS_CONFLICTING_ADDRESSES,
                     Err(vmm::MmapError::Vmm(_)) => return STATUS_NO_MEMORY,
