@@ -321,7 +321,7 @@ unsafe fn setup_scanout(
         device_key,
         w, h,
         cfg_va, hhdm.wrapping_add(base_pa), base_dma, fb_run.map_bytes, fb_bytes, fb_order, res_id,
-        ctrlq.take(), cursorq.take(), cmd_buf_va as u64, cmd_buf_pa, cmd_buf_dma, bdf, hhdm,
+        ctrlq.take(), cursorq.take(), cmd_buf_pa, cmd_buf_dma, bdf, hhdm,
     ) {
         return false;
     }
@@ -364,31 +364,6 @@ const NODATA_RESP_LEN: usize = 24;
 /// Offset of the device-writable response area inside the probe command frame.
 pub(super) const RESP_OFF: u64 = 0x200;
 
-/// Submit one data-only CURSORQ command and sleep until it retires. Cursor
-/// commands have no response descriptor by specification.
-pub(super) unsafe fn submit_cursor_one_wait<F: FnOnce(&mut [u8]) -> usize>(
-    buf_va: *mut u8, buf_dma: u64, encode: F,
-    cursorq: &mut virtio::VirtioSplitQueue,
-    wake: &sched::live::WaitList,
-    cancelled: &core::sync::atomic::AtomicBool,
-) -> bool {
-    let cursor_off = 0x100usize;
-    // The cursor area 0x100..0x200 is disjoint from the CTRLQ request (0..0x100)
-    // and reply (RESP_OFF) areas, so an in-flight cursor command cannot alias one
-    // SAFETY: caller's contract gives a live 4 KiB command frame; the scrub and
-    // encode slice stay within 0x100..0x200 and `req_len` above 0x100 is rejected
-    // before any descriptor names the region.
-    unsafe {
-        for k in cursor_off..cursor_off + 0x100usize {
-            core::ptr::write_volatile(buf_va.add(k), 0);
-        }
-        let req = core::slice::from_raw_parts_mut(buf_va.add(cursor_off), 0x100);
-        let req_len = encode(req);
-        if req_len == 0 || req_len > 0x100 { return false; }
-        submit_cursor_raw_wait(buf_dma + cursor_off as u64, req_len, cursorq, wake, cancelled)
-    }
-}
-
 /// Post one CTRLQ descriptor pair, then use the generic publish/recheck wait.
 /// # SAFETY: caller owns `ctrlq` and the complete mapped request/reply frame;
 /// this call is process context and holds no driver lock while it parks.
@@ -405,7 +380,7 @@ pub(super) unsafe fn submit_raw_wait(
 
 /// Post one CTRLQ descriptor chain and wait for it to retire.
 /// # SAFETY: as `submit_raw_wait`; every segment names caller-owned DMA memory.
-pub(super) unsafe fn submit_raw_segments_wait(
+unsafe fn submit_raw_segments_wait(
     segs: &[virtio::SplitQueueSeg],
     ctrlq: &mut virtio::VirtioSplitQueue, waits: &CompletionWaits<'_>,
 ) -> bool {
@@ -429,28 +404,3 @@ pub(super) unsafe fn submit_raw_segments_wait(
     retired
 }
 
-unsafe fn submit_cursor_raw_wait(
-    buf_dma: u64, req_len: usize,
-    cursorq: &mut virtio::VirtioSplitQueue,
-    wake: &sched::live::WaitList,
-    cancelled: &core::sync::atomic::AtomicBool,
-) -> bool {
-    if cursorq.submit(&[virtio::SplitQueueSeg { dma: buf_dma, len: req_len as u32, device_writes: false }]).is_err() { return false; }
-    let deadline = sched::deadline::clock::now_ns().saturating_add(super::limits::BOOT_COMPLETION_TIMEOUT_NS);
-    let mut retired = false;
-    // SAFETY: the worker owns this cursor queue and command frame while the
-    // generic wait publishes, sleeps, and rechecks the used-ring predicate.
-    let _ = unsafe {
-        sched::live::wait_event_uninterruptible_until(
-            wake, deadline, sched::deadline::clock::now_ns, || {
-                if cancelled.load(core::sync::atomic::Ordering::Acquire) { return true; }
-                match cursorq.pop_used() {
-                    Ok(Some(_)) => { retired = true; true }
-                    Ok(None) => false,
-                    Err(_) => true,
-                }
-            },
-        )
-    };
-    retired
-}

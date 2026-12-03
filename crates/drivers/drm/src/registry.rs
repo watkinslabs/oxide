@@ -80,16 +80,14 @@ pub fn cards() -> Vec<Arc<dyn DrmDriver>> {
 pub fn unregister(card_id: u32) -> bool {
     let mut g = CARDS.lock();
     let idx = card_id as usize;
-    if idx >= g.len() || g[idx].take().is_none() {
-        return false;
-    }
+    let Some(driver) = g.get_mut(idx).and_then(Option::take) else { return false };
     while matches!(g.last(), Some(None)) {
         g.pop();
     }
     drop(g);
     crtc::clear_card_state(card_id);
-    crate::kms_ext::clear_cursor_state(card_id);
-    dumb::clear_card_state(card_id);
+    crate::kms_ext::clear_cursor_state(card_id, Some(&driver));
+    dumb::clear_card_state(card_id, Some(&driver));
     node::unregister(card_id);
     true
 }
