@@ -53,9 +53,6 @@ pub(crate) fn set_keyboard_state_current(source: u64) -> u64 {
     let mut bytes = [0; KEYBOARD_BYTES];
     if uaccess::copy_from_user(&mut bytes, source).is_err() { return 0; }
     let mut entries = super::GUI.lock();
-    let index = entries.iter().position(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))).unwrap_or_else(|| {
-        entries.push(super::new_entry(&cur.thread_group));
-        entries.len() - 1
-    });
+    let index = super::owner::entry_index(&mut entries, &cur.thread_group);
     entries[index].state.set_keyboard_state(cur.tid as u64, &bytes); 1
 }
