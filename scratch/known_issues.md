@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 692** — 680 `OPEN`, 12 `IN-PROGRESS`.
+**Live issue count: 692** — 679 `OPEN`, 13 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
