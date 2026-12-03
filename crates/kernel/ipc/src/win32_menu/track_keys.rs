@@ -4,20 +4,18 @@
 //! open popup, moving the bar highlight and opening the popup of what it lands
 //! on are one decision, and the menu the loop follows changes with it.
 use alloc::vec::Vec;
-use super::{TrackLoop, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_UP};
+use super::{LoopStep, ProcCall, RetrievedMessage, TrackLoop, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_MENU, VK_RIGHT, VK_UP};
 use crate::win32_menu::popup::NO_SELECTED_ITEM;
-use crate::win32_menu::track::{hide_sub_popups, is_popup_menu, parent_menu, TrackEffect, EXEC_POPUP_SHOWN, ITEM_NEXT, ITEM_PREV};
+use crate::win32_menu::track::{hide_sub_popups, is_popup_menu, parent_menu, TrackEffect, ITEM_NEXT, ITEM_PREV};
 use crate::win32_menu::{MenuId, MenuManager};
 
-/// The character the return key carries. The reference never acts on the key
-/// itself: it translates the key into this character and the character arm
-/// executes the highlighted item.
-const RETURN_CHAR: u16 = '\r' as u16;
-
 impl TrackLoop {
-    /// Virtual keys the tracking loop acts on itself. # C: O(N_menus * N_items)
-    pub(super) fn key_down(&mut self, menus: &mut MenuManager, vk: u32, effects: &mut Vec<TrackEffect>) {
+    /// Virtual keys the tracking loop acts on itself; any other key is
+    /// translated, so return, space and a mnemonic come back as the character
+    /// the character arm acts on. # C: O(N_menus * N_items)
+    pub(super) fn key_down(&mut self, menus: &mut MenuManager, msg: RetrievedMessage, effects: &mut Vec<TrackEffect>) {
         let current = self.tracker.current_menu;
+        let vk = msg.wparam as u32;
         match vk {
             VK_MENU | VK_F10 => self.tracker.exit = true,
             VK_ESCAPE => self.key_escape(menus, effects),
@@ -31,11 +29,7 @@ impl TrackLoop {
             }
             VK_LEFT => self.key_left(menus, effects),
             VK_RIGHT => self.key_right(menus, effects),
-            VK_RETURN => {
-                let chosen = self.tracker.char_key(menus, RETURN_CHAR, effects);
-                if self.tracker.exit && chosen != EXEC_POPUP_SHOWN { self.executed = chosen; }
-            }
-            _ => {}
+            _ => self.steps.push_back(LoopStep::Translate(ProcCall { hwnd: msg.hwnd, message: msg.message, wparam: msg.wparam, lparam: msg.lparam })),
         }
     }
 

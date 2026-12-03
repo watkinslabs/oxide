@@ -103,6 +103,10 @@ mod create_lifecycle;
 mod create;
 #[path = "nt_window/bridge.rs"]
 pub(crate) mod bridge;
+#[path = "nt_window/icon_display.rs"]
+pub(crate) mod icon_display;
+#[path = "nt_window/icon_choice.rs"]
+mod icon_choice;
 #[path = "nt_window/geom_trace.rs"]
 mod geom_trace;
 #[path = "nt_window/keyboard.rs"]
@@ -290,13 +294,12 @@ pub(crate) use pump_trace as pump_profile;
 pub(crate) use pump_trace_off as pump_profile;
 pub use dispatch::dispatch;
 
-fn copy_message(destination: syscall::UserPtr<NtWindowMessage>, message: ipc::win32_window::WinMessage) -> Result<(), syscall::Errno> {
-    let mut bytes = [0u8; core::mem::size_of::<NtWindowMessage>()];
-    bytes[0..8].copy_from_slice(&(message.hwnd.map(|hwnd| hwnd.raw() as u64).unwrap_or(0)).to_le_bytes());
-    bytes[8..12].copy_from_slice(&message.message.to_le_bytes());
-    bytes[16..24].copy_from_slice(&message.wparam.to_le_bytes());
-    bytes[24..32].copy_from_slice(&(message.lparam as u64).to_le_bytes());
-    uaccess::copy_to_user(destination.as_u64(), &bytes)
+/// Write the caller's whole `MSG`: the retrieved message with the time and
+/// screen point its queue entry carried. # C: O(1)
+fn copy_message(destination: syscall::UserPtr<NtWindowMessage>, message: ipc::win32_window::WinMessage,
+    stamp: ipc::win32_window::MessageStamp) -> Result<(), syscall::Errno> {
+    const _: () = assert!(core::mem::size_of::<NtWindowMessage>() == crate::nt_wine_window::msg_filter::MSG_BYTES);
+    uaccess::copy_to_user(destination.as_u64(), &crate::nt_wine_window::msg_filter::encode(message, stamp.time, stamp.pt))
 }
 
 fn valid_window(hwnd: u64) -> Option<ipc::win32_window::WindowId> {

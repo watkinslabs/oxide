@@ -145,7 +145,7 @@ fn drive(state: &mut TrackLoop, desktop: &mut Desktop) -> Option<i32> {
         match state.next(&mut desktop.menus) {
             LoopStep::Done(command) => return Some(command),
             LoopStep::NextMessage => return None,
-            LoopStep::Send(_) | LoopStep::Dispatch(_) => state.call_result(Ok(0)),
+            LoopStep::Send(_) | LoopStep::Dispatch(_) | LoopStep::Translate(_) => state.call_result(Ok(0)),
             LoopStep::ShowTop => { state.set_current(state.top(), 0); }
             LoopStep::Effect(effect) => apply(state, desktop, effect),
             LoopStep::ShowSub { menu, position, submenu, select_first } => show_sub(state, desktop, menu, position, submenu, select_first),

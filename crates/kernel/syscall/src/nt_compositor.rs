@@ -2,6 +2,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 pub mod caret;
+pub mod icon;
 pub mod managed;
 
 pub const MAGIC: u32 = 0x4342584f;
@@ -43,6 +44,9 @@ pub enum Opcode {
     /// window before this record together is a complete picture of it; a
     /// display that waits to show a window until it is whole waits for this.
     Commit = 10,
+    /// The window's icon images in `_NET_WM_ICON` layout (`icon`); empty
+    /// when it has none.
+    Icon = 11,
     /// u32 count; count records of Rect monitor, Rect workarea (each i32 x,y; u32 width,height).
     Monitors = 0x101,
     /// i32 x,y; u32 width,height.
@@ -97,7 +101,7 @@ impl Opcode {
     /// # C: O(1)
     pub fn decode(value: u16) -> Result<Self, Error> {
         Ok(match value { 1 => Self::Create, 2 => Self::Destroy, 3 => Self::Visibility,
-            4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 0x101 => Self::Monitors,
+            4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 11 => Self::Icon, 0x101 => Self::Monitors,
             0x102 => Self::Configure, 0x103 => Self::Key, 0x104 => Self::Text,
             0x105 => Self::Pointer, 0x106 => Self::Close, 0x107 => Self::Ack, 0x108 => Self::Focus, 0x109 => Self::Damage, _ => return Err(Error::Opcode) })
     }
@@ -133,6 +137,7 @@ impl Header {
             Opcode::Title | Opcode::Text => n <= MAX_TITLE,
             Opcode::Frame => n >= FRAME_HEADER_BYTES,
             Opcode::Caret => n >= caret::HEADER_BYTES && n <= caret::HEADER_BYTES + caret::MAX_MASK_BYTES,
+            Opcode::Icon => n <= icon::MAX_BYTES,
             Opcode::Monitors => n >= 4 && n <= 4 + MAX_MONITORS * 32 && (n - 4) % 32 == 0,
         };
         if valid { Ok(()) } else { Err(Error::Length) }
@@ -263,6 +268,7 @@ impl Record {
             }
             Opcode::Monitors => { self.monitors()?; }
             Opcode::Caret => caret::validate_payload(p)?,
+            Opcode::Icon => icon::validate_payload(p)?,
             _ => {}
         } Ok(())
     }

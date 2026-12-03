@@ -30,6 +30,14 @@ pub const WM_DROPOBJECT: u32 = 0x022a;
 
 pub const SM_CXVSCROLL: i32 = 2;
 pub const SM_CYHSCROLL: i32 = 3;
+pub const SM_CXBORDER: i32 = 5;
+pub const SM_CYBORDER: i32 = 6;
+pub const SM_CXDLGFRAME: i32 = 7;
+pub const SM_CYDLGFRAME: i32 = 8;
+pub const SM_CXSIZE: i32 = 30;
+pub const SM_CYSIZE: i32 = 31;
+pub const SM_CXFRAME: i32 = 32;
+pub const SM_CYFRAME: i32 = 33;
 
 pub const SC_SIZE: u32 = 0xf000;
 pub const SC_MOVE: u32 = 0xf010;

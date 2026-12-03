@@ -2,20 +2,24 @@
 //!
 //! Sends and dispatches enter their window procedure synchronously. The loop's
 //! position stays in the process record across each call, so the step that
-//! asked for an `LRESULT` reads it from there when the call returns.
+//! asked for an `LRESULT` reads it from there when the call returns. Messages
+//! come through the shared modal retrieval (`message_queue::modal_live`):
+//! peeked and left queued, offered to the `MSGF_MENU` message filter, and
+//! removed only once the loop has decided they are its own.
 use super::entry::{current_tid, with_entry};
 use super::popup_window::{self, layout_of, window_rect};
 use super::session::{MenuSession, PendingTrack};
 use super::track_effects;
+use crate::nt_window::message_queue::modal_live;
 use crate::nt_window::send;
-use alloc::sync::Arc;
+use crate::nt_wine_window::msg_filter::MSGF_MENU;
 use alloc::vec::Vec;
 use ipc::win32_menu::chain::{self, BarChain, OpenMenu};
 use ipc::win32_menu::popup::{PopupHit, TPM_POPUPMENU};
 use ipc::win32_menu::track::PointerEvent;
 use ipc::win32_menu::track_loop::{classify, LoopAction, LoopStep, ProcCall, RetrievedMessage, TrackLoop};
 use ipc::win32_menu::{MenuId, MenuRect};
-use ipc::win32_window::{MessageFilter, WindowId};
+use ipc::win32_window::{MessageFilter, WinMessage, WindowId};
 
 /// Every message of every window of the calling thread.
 const ANY_MESSAGE: MessageFilter = MessageFilter { hwnd: None, first: 0, last: 0 };
@@ -148,13 +152,15 @@ fn drive() -> u64 {
         let Some(step) = with_entry(|entry| track.state.next(&mut entry.menus)) else { return 0; };
         match step {
             LoopStep::Done(executed) => return finish(executed),
-            LoopStep::Send(call) | LoopStep::Dispatch(call) => { put(track); call_window_proc(call); }
+            LoopStep::Send(call) => { put(track); call_window_proc(call); }
+            LoopStep::Dispatch(call) => { put(track); modal_live::dispatch_message(win_message(call)); }
+            LoopStep::Translate(call) => { put(track); modal_live::translate(win_message(call)); }
             LoopStep::Effect(effect) => { track_effects::apply(&mut track, effect); put(track); }
             LoopStep::ShowTop => { show_top(&mut track); put(track); }
             LoopStep::ShowSub { menu, position, submenu, select_first } => { track_effects::show_sub(&mut track, menu, position, submenu, select_first); put(track); }
             LoopStep::Close { menu } => { close_and_follow(&mut track, menu); put(track); }
             LoopStep::PressAt { point } => { initial_press(&mut track, point); put(track); }
-            LoopStep::NextMessage => { if !next_message(&mut track) { track.state.cancel(); } put(track); }
+            LoopStep::NextMessage => { put(track); if !next_message() { cancel(); } }
         }
     }
 }
@@ -164,6 +170,18 @@ fn drive() -> u64 {
 #[inline(never)]
 fn call_window_proc(call: ProcCall) {
     record(send::send_current(call.hwnd, call.message, call.wparam, call.lparam as u64));
+}
+
+/// The queue message one dispatch or translate step names. # C: O(1)
+fn win_message(call: ProcCall) -> WinMessage {
+    WinMessage { hwnd: u32::try_from(call.hwnd).ok().and_then(WindowId::from_raw), message: call.message, wparam: call.wparam, lparam: call.lparam }
+}
+
+/// End tracking: the queue can no longer answer. # C: O(N_process_gui_states)
+fn cancel() {
+    let Some(mut track) = take() else { return; };
+    track.state.cancel();
+    put(track);
 }
 
 /// Release the capture and report the chosen command. # C: O(N_windows)
@@ -216,45 +234,32 @@ fn initial_press(track: &mut PendingTrack, point: (i32, i32)) {
     let _ = with_entry(|entry| track.state.press(&mut entry.menus, &event));
 }
 
-/// Take the next message the loop must act on. A message the loop consumes is
-/// removed from the queue; one that ends tracking without being consumed stays
-/// for the application, as the reference leaves it. Reports whether tracking
-/// can continue. # C: O(N_queued); # Sleeps: yes
+/// Act on the next message, as the reference loop peeks without removing,
+/// offers the message to the `MSGF_MENU` filter, and removes it only once the
+/// loop has consumed it; a message that ends tracking without being consumed
+/// stays for the application. The loop is parked in the process record while
+/// the retrieval runs, since the ladder, the hooks and sent work enter window
+/// procedures. Reports whether tracking can continue.
+/// # C: O(N_queued * N_windows) plus the ladder and hooks; # Sleeps: yes
 #[inline(never)]
-fn next_message(track: &mut PendingTrack) -> bool {
-    let Some(tid) = current_tid() else { return false; };
+fn next_message() -> bool {
     if cancelled() { return false; }
-    let peeked = with_entry(|entry| {
-        entry.state.expire_timers(timekeeper::monotonic_ns());
-        entry.state.peek_for_thread(tid, ANY_MESSAGE, false)
-    }).flatten();
-    let Some(message) = peeked else {
-        if !track.state.idle() { return true; }
-        return wait_for_message(tid);
+    let peeked = modal_live::peek_message(ANY_MESSAGE, MSGF_MENU);
+    let Some(mut track) = take() else { return false; };
+    let message = match peeked {
+        Ok(message) => message,
+        Err(empty) => {
+            // The owner hears WM_ENTERIDLE once before the loop first waits.
+            let wait = track.state.idle();
+            put(track);
+            return !wait || empty.wait(ANY_MESSAGE);
+        }
     };
     let retrieved = RetrievedMessage { hwnd: message.hwnd.map_or(0, |window| window.raw() as u64),
         message: message.message, wparam: message.wparam, lparam: message.lparam };
     let event = resolve_pointer(&track.session, track.state.top(), retrieved);
     let remove = with_entry(|entry| track.state.message(&mut entry.menus, retrieved, event)).unwrap_or(true);
-    if remove {
-        let filter = MessageFilter { hwnd: message.hwnd, first: message.message, last: message.message };
-        with_entry(|entry| { let _ = entry.state.peek_for_thread(tid, filter, true); });
-    }
+    put(track);
+    if remove { modal_live::remove_message(message); }
     true
-}
-
-/// Park until this thread's queue can answer. # C: O(N_process_gui_states); # Sleeps: yes
-#[inline(never)]
-fn wait_for_message(tid: u64) -> bool {
-    let Some(wait) = with_entry(|entry| Arc::clone(&entry.wait)) else { return false; };
-    let Some(group) = sched::live::current().map(|cur| Arc::clone(&cur.thread_group)) else { return false; };
-    // SAFETY: the menu loop holds an owned wait-list reference and rechecks
-    // the canonical queue after every wake, without holding the GUI lock.
-    let outcome = unsafe { sched::live::wait_event_interruptible(&wait, || {
-        let mut entries = crate::nt_window::GUI.lock();
-        entries.retain(|entry| entry.group.upgrade().is_some());
-        entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
-            .is_some_and(|entry| entry.state.peek_for_thread(tid, ANY_MESSAGE, false).is_some())
-    }) };
-    outcome == sched::task::WaitOutcome::Ready
 }

@@ -38,7 +38,7 @@ pub fn system_metric_default(index: i32) -> Option<i32> {
         2 | 3 | 9 | 10 | 20 | 21 => SCROLL.max(8),
         5 | 6 => 1, 7 | 8 => 3,
         11 | 12 | 13 | 14 => 32,
-        30 => CAPTION.max(8), 32 | 33 => 3 + BORDER.max(1),
+        30 => CAPTION.max(8), 31 => CAPTION, 32 | 33 => 3 + BORDER.max(1),
         36 | 37 => DOUBLE_CLICK,
         45 | 46 => 2, 49 | 50 => 16, 52 => SMALL_CAPTION, 54 => CAPTION,
         68 | 69 => DRAG,

@@ -1,10 +1,10 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-02 at `064075070`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-02 at `7ac712853`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
-Merged main includes C1606's 12 mapped super-test registrations and B3799's indirect-bitmap ceiling. C1607 maps all five sysfs-test registrations against the existing live publication, feature, write-counter and error-history owners; KI-1326 records the omitted writable controls and computed diagnostics without claiming them as implemented. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes B3804's live sysfs controls and delayed-allocation diagnostic. B3810 closes KI-1334 with the allocator retry-limit counter and the persistent kflushd commit-task identity; KI-1336 owns the remaining allocator/rate-limit controls. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -18,6 +18,8 @@ Merged main includes C1606's 12 mapped super-test registrations and B3799's indi
 | FIXED / SOURCE 064075070 | C1606-ext4-superblock-coverage | KI-1306, KI-1317..KI-1321 superblock lifecycle contracts | All 12 registrations map with zero unmapped; format selectors, ext4 maxbytes, disk stripe hints, legacy GDT CRC16 and BIGALLOC cluster reserve follow Linux owners; KI-1322 records the honest partial indirect-bitmap ceiling |
 | FIXED / SOURCE 6d5b73ee1 | B3799-ext4-indirect-maxbytes | KI-1322 legacy indirect-bitmap file-size ceiling | Mount publishes pointer-tree and i_blocks bound; inode format selects the extent or bitmap ceiling for buffered/direct writes, fallocate and setattr; real VFS boundary and positive control pass |
 | FIXED / SOURCE 3f8bc0d95 | C1607-ext4-sysfs-coverage | KI-1325 five sysfs lifecycle and attribute registrations | One adapted and four partial mappings name live Oxide controls; KI-1326 owns every omitted writable or computed surface |
+| FIXED / SOURCE c2f531a31 | B3804-ext4-sysfs-controls | KI-1326 writable controls and delayed-allocation diagnostic | Readahead and reserve stores mutate canonical hot-path owners; privileged error injection records through the filesystem error owner; delayed reservations have a distinct live counter |
+| FIXED / SOURCE ff8dd6ae0 | B3810-ext4-sysfs-diagnostics | KI-1334 allocation-retry and journal-task diagnostics | Three-retry exhaustion increments one mount counter; the report names the persistent kflushd task that owns periodic commits |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -48,6 +50,8 @@ Merged main includes C1606's 12 mapped super-test registrations and B3799's indi
 | FIXED / SOURCE 064075070 | C1606-ext4-superblock-coverage | 5b | Represent all 12 superblock lifecycle registrations (KI-1306) | Twelve mapped, zero unmapped; real-media failure controls cover applicable admission boundaries; generator and CSV agree |
 | FIXED / SOURCE 6d5b73ee1 | B3799-ext4-indirect-maxbytes | 5b | Complete max-size mapping and close KI-1322 | Legacy writes clamp at the final addressable byte; writes and setattr beyond it return EFBIG; extent inodes retain the extent ceiling |
 | FIXED / SOURCE 3f8bc0d95 | C1607-ext4-sysfs-coverage | 5c | Represent all five sysfs registrations (KI-1325) | Five mapped, zero unmapped; existing publication and live-value controls pass; missing surface stays explicit as KI-1326 |
+| FIXED / SOURCE c2f531a31 | B3804-ext4-sysfs-controls | 5c | Close KI-1326 without inert sysfs files | Writable callbacks reach canonical readahead/reserve/error owners; delayed count covers reserve and writeback; missing-consumer surfaces remain explicit as KI-1336/KI-1334 |
+| FIXED / SOURCE ff8dd6ae0 | B3810-ext4-sysfs-diagnostics | 5c | Close KI-1334 computed diagnostics | Retry exhaustion and periodic commit identity reach live sysfs reports; KI-1336 remains the only sysfs consumer gap |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |

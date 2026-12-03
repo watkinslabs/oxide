@@ -14,6 +14,7 @@
 //   unmount = clean), the Linux ext4_setup_super / ext4_put_super half.
 // - mmp: the per-superblock multiple-mount protection owner and disk record.
 // - quota: VFS quota backref and exact i_blocks delta charging.
+// - controls: live owners behind mount controls and diagnostics.
 // - validity: Linux system-block ownership and block-validity checks.
 // - debug: diagnostics selected by the filesystem's `debug` mount policy.
 
@@ -32,6 +33,7 @@ use crate::superblock::{Superblock, SuperblockError};
 mod blocks;
 mod batch;
 mod commit_owner;
+mod controls;
 pub(crate) use commit_owner::JournalCommit;
 mod core;
 pub(crate) use core::{ctx_id, gdt_block_byte_offset_for};
@@ -334,6 +336,15 @@ pub struct Mount {
     pub(crate) journal_format: Option<crate::journal::JournalFormat>,
     pub(crate) quota_activation: sched::rwsem::RwSem<()>,
     pub(crate) claimed_blocks: ::core::sync::atomic::AtomicU64,
+    /// Logical filesystem blocks reserved by delayed allocation. This is the
+    /// live diagnostic count; transient immediate-allocation claims are not
+    /// included.
+    pub(crate) delayed_blocks: ::core::sync::atomic::AtomicU64,
+    /// Allocation scans that exhausted the three-retry recovery limit.
+    pub(crate) sra_exceeded_retry_limit: ::core::sync::atomic::AtomicU64,
+    /// Emergency metadata reserve in filesystem clusters. The allocator and
+    /// sysfs control share this one live owner.
+    pub(crate) reserved_clusters: ::core::sync::atomic::AtomicU64,
     pub(crate) system_zones: Vec<(u64, u64)>,
     /// Metadata and internal journal blocks excluded by BSD statfs.
     pub(crate) overhead_blocks: u64,

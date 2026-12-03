@@ -189,9 +189,6 @@ fn keyboard_menu(hwnd: u64, character: u32) -> Option<u32> {
     bar_of(hwnd).map(|(menu, _)| menu.raw()).or_else(|| system_menu_of(hwnd))
 }
 
-/// The `WM_NCCALCSIZE` parameter block begins with the rectangle the client
-/// area is being computed into.
-const NCCALCSIZE_CLIENT_RECT: usize = 16;
 /// The Alt flag one key message carries in the high word of its lParam.
 const KEYDATA_ALT: u64 = 0x2000_0000;
 
@@ -265,37 +262,3 @@ fn beep() {
     if crate::nt_window::USER_SETTINGS.lock().beep_enabled() { let _ = sound::beep::beep(BEEP_HZ, BEEP_MS); }
 }
 
-/// The hit-test code a point over one window's menu bar takes, ahead of the
-/// window's own client hit test. # C: O(N_windows)
-#[inline(never)]
-pub(crate) fn hit_test_for_current(hwnd: u64, lparam: i64) -> Option<i16> {
-    let window = WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
-    // The point a nonclient hit test carries and the rectangles it is compared
-    // against are in the same space the window rectangle is kept in, so the
-    // client rectangle here is the unnormalised one: its top is where the
-    // bar's band ends, and normalising that to zero leaves no band at all.
-    let (client, has_menu) = with_entry(|entry| {
-        let record = entry.state.get(window)?;
-        let has_menu = ipc::win32_window::nonclient_menu::window_has_menu_bar(record.style, record.ex_style, entry.state.menu(window));
-        Some((entry.state.client_rect_raw(window)?, has_menu))
-    }).flatten()?;
-    let x = (lparam as u64 as u16 as i16) as i32;
-    let y = (((lparam as u64) >> 16) as u16 as i16) as i32;
-    ipc::win32_window::nonclient_menu::menu_bar_hit_test(client.left, client.top, client.right, has_menu, x, y)
-}
-
-/// Take the menu bar's height off the top of the client rectangle one
-/// `WM_NCCALCSIZE` is computing. # C: O(N_items)
-#[inline(never)]
-pub(crate) fn nc_calc_size_for_current(hwnd: u64, lparam: u64) -> Option<u64> {
-    if lparam == 0 { return None; }
-    let mut bytes = [0u8; NCCALCSIZE_CLIENT_RECT];
-    if uaccess::copy_from_user(&mut bytes, lparam).is_err() { return None; }
-    let value = |index: usize| i32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
-    let (left, top, right) = (value(0), value(1), value(2));
-    let height = height_for_current(hwnd, right - left);
-    if height <= 0 { return None; }
-    let top = top.checked_add(height)?;
-    if uaccess::copy_to_user(lparam + 4, &top.to_le_bytes()).is_err() { return None; }
-    Some(0)
-}

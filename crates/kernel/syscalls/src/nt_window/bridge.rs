@@ -316,10 +316,20 @@ mod live {
         };
         publish(&group,Opcode::Reparent,hwnd,payload)
     }
-    /// Invoke after canonical visibility mutation and GUI unlock. # C: O(windows) + ACK; # Sleeps: yes
+    /// Invoke after canonical visibility mutation and GUI unlock. The first
+    /// showing of a top level also hands the display its icons.
+    /// # C: O(windows) + ACK, plus the icon publication; # Sleeps: yes
     pub(crate) fn publish_visibility_current(hwnd: u64) -> Result<(), TransportError> {
         let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
-        publish(&group, Opcode::Visibility, hwnd, (value.visible as u32).to_le_bytes().to_vec())
+        publish(&group, Opcode::Visibility, hwnd, (value.visible as u32).to_le_bytes().to_vec())?;
+        if value.visible { super::super::icon_display::shown_current(hwnd); }
+        Ok(())
+    }
+    /// The window's icon images, already encoded by the icon owner.
+    /// # C: O(windows + payload) + ACK; # Sleeps: yes
+    pub(crate) fn publish_icon_current(hwnd: u64, payload: Vec<u8>) -> Result<(), TransportError> {
+        let Some((group, _)) = current_update(hwnd)? else { return Ok(()); };
+        publish(&group, Opcode::Icon, hwnd, payload)
     }
     /// Invoke after canonical text mutation and GUI unlock. # C: O(windows + title) + ACK; # Sleeps: yes
     pub(crate) fn publish_title_current(hwnd: u64) -> Result<(), TransportError> {
@@ -393,7 +403,7 @@ mod live {
 
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use live::{handle_event, publish_create_current, publish_destroy_current,
-    publish_geometry_current, publish_reparent_current, publish_position_current, publish_title_current, publish_visibility_current};
+    publish_geometry_current, publish_icon_current, publish_reparent_current, publish_position_current, publish_title_current, publish_visibility_current};
 
 #[cfg(test)]
 #[path = "bridge/tests/events.rs"]

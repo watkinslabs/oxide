@@ -91,7 +91,9 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     let (st, name) = registered_mount("vdsurf1");
     assert_eq!(crate::sysfs::mount_dir(&st).as_deref(), Some(name.as_str()));
     let names: Vec<&'static str> = crate::sysfs::mount_attrs(&st).iter().map(|a| a.name).collect();
-    for expected in ["session_write_kbytes", "lifetime_write_kbytes", "errors_count",
+    for expected in ["delayed_allocation_blocks", "session_write_kbytes", "lifetime_write_kbytes",
+                     "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
+                     "reserved_clusters", "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
                      "first_error_errcode", "last_error_time", "last_error_ino",
                      "last_error_block", "last_error_errcode"] {
@@ -100,6 +102,43 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     for a in crate::sysfs::mount_attrs(&st) {
         assert_eq!(a.dir, name, "every report lives in the mount's own directory");
     }
+}
+
+#[test]
+fn allocation_retry_limit_reaches_the_live_report() {
+    let (st, _) = registered_mount("vdsurf5");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "sra_exceeded_retry_limit").expect("published");
+    let before = read_u64(&(attr.show)().unwrap());
+    for retries in 0..3 { assert!(st.mount.should_retry_allocation(retries)); }
+    assert!(!st.mount.should_retry_allocation(3));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), before + 1);
+}
+
+/// Writable reports change the same owners the hot paths read, refuse values
+/// outside the reference bounds, and retain the caller's byte count.
+#[test]
+fn mount_controls_change_live_owners() {
+    let (st, _) = registered_mount("vdsurf4");
+    let attrs = crate::sysfs::mount_attrs(&st);
+    let readahead = attrs.iter().find(|a| a.name == "inode_readahead_blks").expect("published");
+    let reserve = attrs.iter().find(|a| a.name == "reserved_clusters").expect("published");
+
+    assert_eq!((readahead.store.as_ref().unwrap())(b"  0x40\n"), Ok(7));
+    assert_eq!(st.mount.behaviour().inode_readahead_blks, 64);
+    assert_eq!(read_u64(&(readahead.show)().unwrap()), 64);
+    assert_eq!((readahead.store.as_ref().unwrap())(b"3\n"), Err(vfs::VfsError::Einval));
+    assert_eq!(st.mount.behaviour().inode_readahead_blks, 64);
+
+    assert_eq!((reserve.store.as_ref().unwrap())(b"7\n"), Ok(2));
+    assert_eq!(st.mount.metadata_reserve(), 7, "allocator admission reads the sysfs owner");
+    assert_eq!(read_u64(&(reserve.show)().unwrap()), 7);
+    let clusters = st.mount.sb.blocks_count() / u64::from(st.mount.sb.cluster_ratio);
+    let invalid = alloc::format!("{clusters}\n");
+    assert_eq!((reserve.store.as_ref().unwrap())(invalid.as_bytes()), Err(vfs::VfsError::Einval));
+    assert_eq!((reserve.store.as_ref().unwrap())(b"18446744073709551616\n"),
+               Err(vfs::VfsError::Einval));
+    assert_eq!(st.mount.metadata_reserve(), 7);
 }
 
 /// A mount that is not on a registered disk has no name to publish under, and

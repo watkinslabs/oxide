@@ -67,7 +67,7 @@ impl InputTranslator {
                 (message, wparam, Some(lparam))
             }
         };
-        Ok(NtWindowMessage { hwnd, message, padding: 0, wparam: wparam as u64, lparam: key_lparam.unwrap_or_else(|| mouse_lparam(self.x, self.y)) })
+        Ok(NtWindowMessage { hwnd, message, padding: 0, wparam: wparam as u64, lparam: key_lparam.unwrap_or_else(|| mouse_lparam(self.x, self.y)), time: 0, pt_x: 0, pt_y: 0, private: 0 })
     }
 
     fn translate_key(&mut self, virtual_key: u16, scan_code: u8, value: u8, extended: bool, alt: bool) -> Result<(u32, u32, i64), InputError> {
@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn move_uses_hit_window_and_signed_coordinates() {
         let mut input = InputTranslator::new();
-        assert_eq!(input.translate(HostInput::Move { x: -3, y: 0x1234 }, route(7)).unwrap(), NtWindowMessage { hwnd: 7, message: WM_MOUSEMOVE, padding: 0, wparam: 0, lparam: mouse_lparam(-3, 0x1234) });
+        assert_eq!(input.translate(HostInput::Move { x: -3, y: 0x1234 }, route(7)).unwrap(), NtWindowMessage { hwnd: 7, message: WM_MOUSEMOVE, padding: 0, wparam: 0, lparam: mouse_lparam(-3, 0x1234), time: 0, pt_x: 0, pt_y: 0, private: 0 });
         assert_eq!(input.cursor(), (-3, 0x1234));
     }
 

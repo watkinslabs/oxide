@@ -17,7 +17,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::fsattr::{line_u64, Attr};
+use crate::fsattr::{line_str, line_u64, Attr};
 use crate::rootfs::RootfsState;
 
 /// Two 512-byte sectors to the kilobyte the reports are counted in.
@@ -44,14 +44,27 @@ pub fn lifetime_kbytes(sb_kbytes: u64, session_kbytes: u64) -> u64 {
 pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
     let session_st = Arc::clone(st);
     let lifetime_st = Arc::clone(st);
+    let delayed_st = Arc::clone(st);
+    let sra_st = Arc::clone(st);
+    let journal_st = Arc::clone(st);
     alloc::vec![
+        Attr::ro(dev, "delayed_allocation_blocks",
+                 Arc::new(move || Ok(line_u64(delayed_st.mount.delayed_allocation_blocks())))),
         Attr::ro(dev, "session_write_kbytes",
                  Arc::new(move || Ok(line_u64(session_of(&session_st))))),
         Attr::ro(dev, "lifetime_write_kbytes", Arc::new(move || {
             Ok(line_u64(lifetime_kbytes(lifetime_st.mount.sb.kbytes_written,
                                         session_of(&lifetime_st))))
         })),
+        Attr::ro(dev, "sra_exceeded_retry_limit",
+                 Arc::new(move || Ok(line_u64(sra_st.mount.sra_exceeded_retry_limit())))),
+        Attr::ro(dev, "journal_task",
+                 Arc::new(move || Ok(journal_task_line(journal_st.mount.journal_task_id())))),
     ]
+}
+
+fn journal_task_line(task: Option<u32>) -> Vec<u8> {
+    task.map_or_else(|| line_str("<none>"), |tid| line_u64(u64::from(tid)))
 }
 
 /// What this mount has written, now. # C: O(N disks)
@@ -94,5 +107,11 @@ mod tests {
         assert_eq!(lifetime_kbytes(4096, 0), 4096);
         assert_eq!(lifetime_kbytes(4096, 100), 4196);
         assert_eq!(lifetime_kbytes(u64::MAX, 10), u64::MAX);
+    }
+
+    #[test]
+    fn journal_task_names_the_worker_or_none() {
+        assert_eq!(journal_task_line(None), b"<none>\n");
+        assert_eq!(journal_task_line(Some(47)), b"47\n");
     }
 }

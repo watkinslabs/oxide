@@ -37,7 +37,9 @@ pub fn spawn_daemons() -> Result<(), sched::live::SpawnError> {
     // SAFETY: called from the boot path once the runqueue is installed, with
     // the allocator and per-arch HAL state up; the entry never returns and
     // takes no argument.
-    unsafe { sched::live::spawn_kernel_thread(tid, "kflushd", kflushd, 0) }.map(|_| ())
+    let task = unsafe { sched::live::spawn_kernel_thread(tid, "kflushd", kflushd, 0) }?;
+    super::record_task_id(task.tid);
+    Ok(())
 }
 
 extern "C" fn kflushd(_arg: usize) -> ! {
