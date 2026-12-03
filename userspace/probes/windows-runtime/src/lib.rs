@@ -546,9 +546,11 @@ fn validate_size(size: u64) -> Result<(), BuildError> {
     if size == 0 || size > MAX_IMAGE_BYTES { Err(BuildError::TooLarge) } else { Ok(()) }
 }
 
-fn is_dll(path: &Path) -> bool {
-    path.extension().and_then(OsStr::to_str).is_some_and(|extension| extension.eq_ignore_ascii_case("dll"))
-}
+/// An import names its module file exactly; only a name without an extension
+/// takes `.dll`. Modules ship as `.drv`, `.ocx`, `.cpl`, `.acm` and more, so
+/// every regular file of the catalog is a candidate under its own name and an
+/// import that names none of them is a missing module.
+fn is_module_file(path: &Path) -> bool { path.is_file() }
 
 /// Build the PE search index before reading any module bytes. Wine's loader
 /// searches an ordered path list; this native launcher receives one primary
@@ -571,7 +573,7 @@ fn stage_module_paths_from_admitted_dirs(dll_dirs: &[&Path], component_paths: &[
                 eprintln!("windows-runtime: directory entry {}: {error}", dll_dir.display()); BuildError::Io(error)
             })?;
             let path = entry.path();
-            if is_dll(&path) { paths.push(path); }
+            if is_module_file(&path) { paths.push(path); }
         }
     }
     paths.extend(component_paths.iter().cloned());
@@ -962,12 +964,15 @@ mod tests {
     }
 
     #[test]
-    fn only_case_insensitive_dll_suffixes_enter_the_catalog() {
-        assert!(is_dll(std::path::Path::new("KERNEL32.DLL")));
-        assert!(is_dll(std::path::Path::new("ucrtbase.dll")));
-        assert!(!is_dll(std::path::Path::new("notepad.exe")));
-        assert!(!is_dll(std::path::Path::new("lib.dll.bak")));
-        assert!(!is_dll(std::path::Path::new("DLL")));
+    fn every_catalog_file_is_indexed_under_its_own_name_whatever_its_extension() {
+        let base = std::env::temp_dir().join(format!("oxide-windows-runtime-extensions-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("subdir.dll")).unwrap();
+        for name in ["KERNEL32.DLL", "winspool.drv", "msacm32.acm", "hhctrl.ocx"] { fs::write(base.join(name), b"MZ").unwrap(); }
+        let index = stage_module_paths_from_dirs(&[base.as_path()]).unwrap();
+        let mut keys: Vec<String> = index.keys().map(|key| String::from_utf8(key.clone()).unwrap()).collect(); keys.sort();
+        assert_eq!(keys, ["hhctrl.ocx", "kernel32.dll", "msacm32.acm", "winspool.drv"], "a directory is not a module; every file is one by name");
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
