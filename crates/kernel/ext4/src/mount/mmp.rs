@@ -277,6 +277,8 @@ impl MmpOwner {
                 state.failed = Some(error);
                 self.journal_aborted.store(true, Ordering::Release);
                 drop(state);
+                let mount = { self.mount.lock().upgrade() };
+                if let Some(mount) = mount { mount.warn_mmp_read_failure(); }
                 self.report(error, ErrorDisposition::Policy);
                 return;
             }
@@ -330,6 +332,9 @@ impl MmpOwner {
             Err(error) => {
                 state.active = false;
                 state.failed = Some(error);
+                drop(state);
+                let mount = { self.mount.lock().upgrade() };
+                if let Some(mount) = mount { mount.warn_mmp_read_failure(); }
                 return Err(error);
             }
         };

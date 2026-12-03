@@ -89,6 +89,25 @@ fn dropping_a_low_level_mount_does_not_commit_a_running_transaction() {
         "dropping a low-level mount must not commit behind its caller");
 }
 
+#[test]
+fn readonly_transition_reaches_the_message_consumer() {
+    let dev = fresh_dev();
+    let mount = crate::Mount::open(dev as Arc<dyn BlockDevice>).unwrap();
+    assert_eq!(mount.msg_count(), 0);
+    mount.mark_state_readonly().unwrap();
+    assert_eq!(mount.msg_count(), 1);
+}
+
+#[test]
+fn superblock_shutdown_reaches_the_unmount_message_consumer() {
+    let dev = fresh_dev();
+    let fs = Ext4Mount::open(dev as Arc<dyn BlockDevice>).unwrap();
+    let mount = Arc::clone(&fs.state().mount);
+    assert_eq!(mount.msg_count(), 0);
+    fs.super_ops().unwrap().put_super();
+    assert_eq!(mount.msg_count(), 1);
+}
+
 fn dev_with_superblock_copy(block: usize) -> Arc<CountingDev> {
     const BLOCK: usize = 1024;
     let mut image = Vec::from(IMAGE);

@@ -117,7 +117,11 @@ impl Mount {
 
     /// Qualify a read-only remount without retiring live orphan recovery.
     /// Freeze snapshots and final unmount have separate lifetime contracts. # C: O(checkpoint + SB I/O)
-    pub(crate) fn mark_state_readonly(&self) -> Result<(), MountError> { self.write_state(Transition::ReadOnly) }
+    pub(crate) fn mark_state_readonly(&self) -> Result<(), MountError> {
+        self.write_state(Transition::ReadOnly)?;
+        self.message_remount_readonly();
+        Ok(())
+    }
 
     /// Orphans may need disk writes even when the resulting mount is RO.
     /// Unknown RO-compatible layouts suppress orphan manipulation. # C: O(orphans)
