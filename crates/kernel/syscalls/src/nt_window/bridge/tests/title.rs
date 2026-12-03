@@ -21,12 +21,3 @@ fn a_text_past_the_title_bound_still_publishes_geometry_and_visibility() {
     // The record the title travels in accepts it.
     assert!(Record::new(Opcode::Title, 1, id.raw() as u64, value.title).is_ok());
 }
-
-#[test]
-fn a_title_ends_at_the_first_nul_and_an_unpaired_surrogate_is_replaced() {
-    assert_eq!(display_title(&[b'M' as u16, b'i' as u16, 0, b'X' as u16]), b"Mi");
-    assert_eq!(display_title(&[0xd800, b'a' as u16]), "\u{fffd}a".as_bytes());
-    assert_eq!(display_title(&"notes 🦀".encode_utf16().collect::<Vec<_>>()), "notes 🦀".as_bytes());
-    let exact: Vec<u16> = vec![b'a' as u16; wire::MAX_TITLE];
-    assert_eq!(display_title(&exact).len(), wire::MAX_TITLE);
-}

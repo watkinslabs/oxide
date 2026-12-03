@@ -11,7 +11,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
     // Every default-procedure message has one owner.
     if let NtWindowCall::DefaultProc { hwnd, message, wparam, lparam } = operation {
-        return Some(def_window_proc::for_current(hwnd, message, wparam, lparam));
+        // This service's strings are wide.
+        return Some(def_window_proc::for_current(hwnd, message, wparam, lparam, false));
     }
     if let NtWindowCall::BeginPaint { hwnd, rect } = operation { return Some(paint::begin(hwnd, rect)); }
     // SetFocus sends its notifications with no GUI lock held (`activation`).
@@ -197,17 +198,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 }
                 NtWindowCall::SetText { hwnd, text } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
-                    let mut value = alloc::vec::Vec::new();
-                    let mut terminated = false;
-                    for index in 0..=u16::MAX as usize {
-                        let Some(address) = text.as_u64().checked_add(index as u64 * 2) else { return Some(STATUS_INVALID_PARAMETER); };
-                        let mut bytes = [0u8; 2];
-                        if uaccess::copy_from_user(&mut bytes, address).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-                        let unit = u16::from_le_bytes(bytes);
-                        if unit == 0 { terminated = true; break; }
-                        value.push(unit);
-                    }
-                    if !terminated || state.set_text(window, &value).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+                    let Some(value) = def_window_proc::text::read_caller_text(text.as_u64(), false) else { return Some(STATUS_INVALID_PARAMETER); };
+                    if state.set_text(window, &value).is_err() { return Some(STATUS_INVALID_PARAMETER); }
                     (Some(STATUS_SUCCESS), None, None)
                 }
                 NtWindowCall::GetClientRect { hwnd, rect } => {
