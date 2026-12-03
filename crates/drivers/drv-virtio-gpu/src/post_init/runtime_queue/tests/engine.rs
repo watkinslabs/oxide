@@ -239,3 +239,21 @@ fn a_release_with_nothing_in_flight_returns_its_pages_at_once() {
     assert!(drm::dumb::hosted_released(PA));
     assert!(h.engine.idle() && h.ring.borrow().is_empty());
 }
+
+#[test]
+fn an_answered_fence_completes_the_earlier_fences_of_its_timeline() {
+    let mut h = Harness::new();
+    let (a, fa) = fenced_submit();
+    let (b, fb) = fenced_submit();
+    h.ring.borrow_mut().push_if_space(&[a, b]);
+    h.pass();
+    let heads = h.dev.take_heads();
+    assert_eq!(fa.context(), fb.context());
+    assert!(fb.is_later(&fa));
+    h.dev.answer(heads[1], crate::VIRTIO_GPU_RESP_OK_NODATA);
+    h.pass();
+    assert!(fb.is_signaled() && fa.is_signaled(), "a later point signaled before an earlier one");
+    h.dev.answer(heads[0], crate::VIRTIO_GPU_RESP_OK_NODATA);
+    h.pass();
+    assert!(h.engine.idle());
+}

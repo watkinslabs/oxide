@@ -102,6 +102,7 @@ impl Engine {
         while let Some(used) = vq.pop_used().map_err(|_| Transport)? {
             let i = self.inflight.iter().position(|f| f.head == used.head).ok_or(Transport)?;
             let done = self.inflight.swap_remove(i);
+            if let Some(f) = done.cmd.fence() { self.signal_earlier(&f.0.fence); }
             if self.kind == QueueKind::Ctrl {
                 let va = self.slots.as_ref().ok_or(Transport)?.slot_va(done.slot);
                 done.cmd.retire(wire::ctrl_response(va, done.cmd.resp_len()));
@@ -110,6 +111,14 @@ impl Engine {
             self.free |= 1 << done.slot;
         }
         Ok(())
+    }
+
+    /// An answered fence completes every earlier fence on its context: a
+    /// timeline never shows a later point signaled before an earlier one.
+    fn signal_earlier(&self, done: &alloc::sync::Arc<dma_buf::DmaFence>) {
+        for f in self.inflight.iter().filter_map(|f| f.cmd.fence()) {
+            if f.0.fence.context() == done.context() && done.is_later(&f.0.fence) { f.0.fence.signal(); }
+        }
     }
 
     fn submit(&mut self, vq: &mut virtio::VirtioSplitQueue, dma_env: (u64, pci::Bdf),
