@@ -80,3 +80,22 @@ fn a_detached_surface_is_forgotten_and_parked() {
     assert!(backend.handle_command(BridgeCommand::ClientSurface { hwnd: 1, surface: ClientSurface::Detach { xid: surface } }).is_err(), "a second detach names no surface");
     unsafe { ffi::xcb_disconnect(conn); }
 }
+
+#[test]
+fn a_top_level_whose_client_area_is_a_placed_surface_maps_without_a_frame() {
+    let server = xvfb(); let mut backend = Backend::connect(Some(&server.display)).unwrap();
+    let (conn, root) = unsafe { connect(&server.display) };
+    backend.handle_command(BridgeCommand::Create { hwnd: 1, parent: 0, style: 0, ex_style: 0, title: vec![], rect: Rect { left: 10, top: 10, right: 170, bottom: 130 } }).unwrap();
+    backend.handle_command(BridgeCommand::Show { hwnd: 1 }).unwrap();
+    let window = backend.xid_for(1).unwrap();
+    assert!(!unsafe { mapped(conn, window) }, "no picture yet: held back");
+    let surface = unsafe { create_surface(conn, root) };
+    let half = ClientSurface::Place { xid: surface, rect: WireRect { x: 0, y: 0, width: 160, height: 60 } };
+    backend.handle_command(BridgeCommand::ClientSurface { hwnd: 1, surface: half }).unwrap();
+    assert!(!unsafe { mapped(conn, window) }, "half the window is still nobody's pixels");
+    let whole = ClientSurface::Place { xid: surface, rect: WireRect { x: 0, y: 0, width: 160, height: 120 } };
+    backend.handle_command(BridgeCommand::ClientSurface { hwnd: 1, surface: whole }).unwrap();
+    assert!(unsafe { mapped(conn, window) }, "the surface covers the window: a complete picture");
+    assert!(unsafe { mapped(conn, surface) });
+    unsafe { ffi::xcb_disconnect(conn); }
+}
