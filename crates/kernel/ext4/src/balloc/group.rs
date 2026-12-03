@@ -4,6 +4,14 @@ use super::{FreeCount, group_first_block, init_block_bitmap_for_group};
 use super::runs::{find_contiguous_run, find_goal_run, find_longest_run};
 
 impl Mount {
+    /// Scan one allocation bitmap under this mount's live extent limits. # C: O(bitmap bits)
+    pub(crate) fn find_contiguous_run_for_allocation(&self, bitmap: &[u8], max_bits: u32,
+        count: u32, first_phys: u64, stripe: Option<u32>) -> Option<u32>
+    {
+        find_contiguous_run(bitmap, max_bits, count, first_phys, stripe,
+            self.mb_min_to_scan(), self.mb_max_to_scan())
+    }
+
     /// A normalized grant publishes its complete allocation once. The PA owns
     /// unused allocated blocks until an extent consumes or reclaim frees them.
     /// # C: O(blocks in group + grant)
@@ -53,10 +61,12 @@ impl Mount {
         let goal = goal_bit.and_then(|bit| find_goal_run(
             &bitmap, clusters, wanted_clusters, first_cluster, bit, stripe));
         let aligned = if goal.is_none() && wanted_clusters >= stripe && stripe > 1 {
-            find_contiguous_run(&bitmap, clusters, wanted_clusters, first_cluster, Some(stripe))
+            self.find_contiguous_run_for_allocation(
+                &bitmap, clusters, wanted_clusters, first_cluster, Some(stripe))
         } else { None };
         let start = goal.or(aligned).or_else(||
-            find_contiguous_run(&bitmap, clusters, wanted_clusters, first_cluster, None));
+            self.find_contiguous_run_for_allocation(
+                &bitmap, clusters, wanted_clusters, first_cluster, None));
         let (start, allocated_clusters) = match start {
             Some(start) => (start, wanted_clusters),
             None if best_effort => match find_longest_run(&bitmap, clusters, wanted_clusters) {

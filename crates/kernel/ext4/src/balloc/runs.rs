@@ -1,38 +1,36 @@
 pub(super) fn find_contiguous_run(bitmap: &[u8], max_bits: u32, count: u32, first_phys: u64,
-                       stripe: Option<u32>) -> Option<u32> {
+                       stripe: Option<u32>, min_to_scan: u32, max_to_scan: u32) -> Option<u32> {
     if count == 0 || count > max_bits { return None; }
     // ext4_mb_measure_extent() does not scan an unbounded number of free
-    // extents.  Linux accepts the best candidate after these limits: larger
-    // candidates need fewer samples, while unsatisfied candidates get more
-    // chances to find a run that can satisfy the request.
-    const MAX_TO_SCAN: u32 = 200;
-    const MIN_TO_SCAN: u32 = 10;
+    // extents. Larger candidates need fewer samples, while unsatisfied
+    // candidates get more chances to find a run that can satisfy the request.
     let mut best_aligned: Option<(u32, u32)> = None;
     let mut best_any: Option<(u32, u32)> = None;
     let mut found = 0u32;
     let mut run_start = 0;
     let mut run_len = 0;
     let mut consider = |start: u32, len: u32| -> bool {
-        if len < count { return false; }
         found += 1;
-        let candidate = start;
-        let replace = |best: &mut Option<(u32, u32)>| {
-            if best.is_none_or(|(old_len, old_start)|
-                len < old_len || (len == old_len && candidate < old_start)) {
-                *best = Some((len, candidate));
-            }
-        };
-        replace(&mut best_any);
-        if let Some(width) = stripe.filter(|width| *width > 1) {
-            let misalignment = (first_phys + u64::from(start)) % u64::from(width);
-            let aligned = start + if misalignment == 0 { 0 } else {
-                width - misalignment as u32
+        if len >= count {
+            let candidate = start;
+            let replace = |best: &mut Option<(u32, u32)>| {
+                if best.is_none_or(|(old_len, old_start)|
+                    len < old_len || (len == old_len && candidate < old_start)) {
+                    *best = Some((len, candidate));
+                }
             };
-            if aligned.saturating_add(count) <= start.saturating_add(len) {
-                let aligned_len = len - (aligned - start);
-                if best_aligned.is_none_or(|(old_len, old_start)|
-                    aligned_len < old_len || (aligned_len == old_len && aligned < old_start)) {
-                    best_aligned = Some((aligned_len, aligned));
+            replace(&mut best_any);
+            if let Some(width) = stripe.filter(|width| *width > 1) {
+                let misalignment = (first_phys + u64::from(start)) % u64::from(width);
+                let aligned = start + if misalignment == 0 { 0 } else {
+                    width - misalignment as u32
+                };
+                if aligned.saturating_add(count) <= start.saturating_add(len) {
+                    let aligned_len = len - (aligned - start);
+                    if best_aligned.is_none_or(|(old_len, old_start)|
+                        aligned_len < old_len || (aligned_len == old_len && aligned < old_start)) {
+                        best_aligned = Some((aligned_len, aligned));
+                    }
                 }
             }
         }
@@ -43,10 +41,7 @@ pub(super) fn find_contiguous_run(bitmap: &[u8], max_bits: u32, count: u32, firs
             return true;
         }
         let satisfied = best_aligned.map_or(len >= count, |(available, _)| available >= count);
-        if (satisfied && found >= MIN_TO_SCAN) || (!satisfied && found >= MAX_TO_SCAN) {
-            return true;
-        }
-        false
+        found > max_to_scan || (satisfied && found > min_to_scan)
     };
     for bit in 0..=max_bits {
         if bit < max_bits && bitmap[bit as usize >> 3] & (1u8 << (bit & 7)) == 0 {
