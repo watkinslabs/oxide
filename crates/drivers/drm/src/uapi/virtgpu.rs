@@ -10,6 +10,29 @@ pub const DRM_IOCTL_VIRTGPU_CONTEXT_INIT: u64 = 0xc010644b; // _IOWR('d',0x4b,dr
 pub const DRM_IOCTL_VIRTGPU_RESOURCE_CREATE: u64 = 0xc0386444; // _IOWR('d',0x44,drm_virtgpu_resource_create[56])
 pub const DRM_IOCTL_VIRTGPU_RESOURCE_INFO: u64 = 0xc0106445; // _IOWR('d',0x45,drm_virtgpu_resource_info[16])
 pub const DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB: u64 = 0xc038644a; // _IOWR('d',0x4a,drm_virtgpu_resource_create_blob[56])
+pub const DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST: u64 = 0xc02c6446; // _IOWR('d',0x46,drm_virtgpu_3d_transfer_from_host[44])
+pub const DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST: u64 = 0xc02c6447; // _IOWR('d',0x47,drm_virtgpu_3d_transfer_to_host[44])
+pub const DRM_IOCTL_VIRTGPU_WAIT: u64 = 0xc0086448; // _IOWR('d',0x48,drm_virtgpu_3d_wait[8])
+
+/// `VIRTGPU_WAIT` flag: report busy instead of sleeping.
+pub const VIRTGPU_WAIT_NOWAIT: u32 = 1;
+
+/// `struct drm_virtgpu_3d_box`.
+#[repr(C)]
+#[derive(Copy, Clone, Default, Debug, Eq, PartialEq)]
+pub struct DrmVirtgpu3dBox { pub x: u32, pub y: u32, pub z: u32, pub w: u32, pub h: u32, pub d: u32 }
+
+/// `struct drm_virtgpu_3d_transfer_to_host` / `_from_host` (same layout).
+#[repr(C)]
+#[derive(Copy, Clone, Default, Debug, Eq, PartialEq)]
+pub struct DrmVirtgpu3dTransfer {
+    pub bo_handle: u32, pub bx: DrmVirtgpu3dBox, pub level: u32, pub offset: u32, pub stride: u32, pub layer_stride: u32,
+}
+
+/// `struct drm_virtgpu_3d_wait`.
+#[repr(C)]
+#[derive(Copy, Clone, Default, Debug, Eq, PartialEq)]
+pub struct DrmVirtgpu3dWait { pub handle: u32, pub flags: u32 }
 
 /// `struct drm_virtgpu_get_caps` from the virtio-gpu UAPI.  `addr` points to
 /// the caller's writable capset blob; it is deliberately represented as an

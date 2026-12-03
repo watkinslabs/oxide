@@ -27,32 +27,33 @@ fn clear_card_state_releases_bound_scanout_resource() {
 #[test]
 fn mmap_pin_survives_card_remove_until_unpin() {
     let mut t = DumbTables::new();
-    t.insert_buf(DumbBuf { card_id: 0, handle: 1, resource_id: 0, blob_mem: 0, owner_token: 0, pa: 0x10_0000, size: 4096,
-        order: 0, w: 4, h: 4, pitch: 16, bpp: 32, refcnt: 1, mmap_refs: 0, deleted: false });
+    t.insert_buf(DumbBuf { card_id: 0, handle: 1, resource_id: 0, blob_mem: 0, pa: 0x10_0000, size: 4096,
+        order: 0, w: 4, h: 4, pitch: 16, bpp: 32, refcnt: 1, ..Default::default() }, 0);
     let pin = t.pin_mmap(0, 1).unwrap();
     assert_eq!(pin.pa, 0x10_0000);
     assert_eq!(t.find_buf(0, 1).unwrap().refcnt, 2);
     assert_eq!(t.find_buf(0, 1).unwrap().mmap_refs, 1);
-    assert_eq!(t.remove_card(0), (Vec::<(u64, u8)>::new(), Vec::new()));
+    let (freed, res) = t.remove_card(0);
+    assert!(freed.is_empty() && res.is_empty());
     assert!(t.find_buf(0, 1).is_none());
     assert_eq!(t.bufs.len(), 1);
-    assert!(t.bufs[0].deleted);
+    assert_eq!(t.bufs[0].handle_count, 0);
     assert_eq!(t.bufs[0].refcnt, 1);
     assert_eq!(t.bufs[0].mmap_refs, 1);
-    assert_eq!(t.unpin_mmap(0, 1), Some((0x10_0000, 0)));
+    assert_eq!(t.unpin_mmap(0, 1).map(|b| (b.pa, b.order)), Some((0x10_0000, 0)));
     assert!(t.bufs.is_empty());
 }
 
 #[test]
 fn closefb_defers_retirement_until_scanout_replaces_it() {
     let mut t = DumbTables::new();
-    t.insert_buf(DumbBuf { card_id: 0, handle: 7, resource_id: 0, blob_mem: 0, owner_token: 11, pa: 0x10_0000, size: 4096,
-        order: 0, w: 4, h: 4, pitch: 16, bpp: 32, refcnt: 2, mmap_refs: 0, deleted: false });
+    t.insert_buf(DumbBuf { card_id: 0, handle: 7, resource_id: 0, blob_mem: 0, pa: 0x10_0000, size: 4096,
+        order: 0, w: 4, h: 4, pitch: 16, bpp: 32, refcnt: 2, ..Default::default() }, 11);
     t.fbs.push(FbObj { card_id: 0, fb_id: 9, owner_token: 11, bound: true, w: 4, h: 4,
         pixel_format: DRM_FORMAT_XRGB8888, handles: [7, 0, 0, 0], pitches: [16, 0, 0, 0],
         offsets: [0; 4], scanout_res_id: 42 });
-    assert_eq!(t.close_fb(0, 11, 9), Ok(None));
+    assert!(matches!(t.close_fb(0, 11, 9), Ok(None)));
     assert!(t.find_fb(0, 9).is_some());
-    assert_eq!(t.replace_bound_fb(0, 9, 0), Some(([None, None, None, None], 42)));
+    assert!(matches!(t.replace_bound_fb(0, 9, 0), Some(([None, None, None, None], 42))));
     assert!(t.find_fb(0, 9).is_none());
 }

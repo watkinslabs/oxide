@@ -277,7 +277,8 @@ fn destroy_resource(_key: drm::node::ScanoutDriverKey, id: u32) -> bool {
 }
 
 #[cfg(target_os = "oxide-kernel")]
-fn present_drm(_key: drm::node::ScanoutDriverKey, id: u32, width: u32, height: u32, damage: drm::node::DamageRect) -> bool {
+fn present_drm(_key: drm::node::ScanoutDriverKey, id: u32, width: u32, height: u32, damage: drm::node::DamageRect,
+    _upload: bool) -> bool {
     let resources = RESOURCES.lock();
     let Some(resource) = resources.iter().find(|resource| resource.id == id && resource.width == width && resource.height == height
         && resource.format == drm::DRM_FORMAT_XRGB8888) else { return false; };
@@ -290,7 +291,8 @@ fn present_drm(_key: drm::node::ScanoutDriverKey, id: u32, width: u32, height: u
 }
 
 #[cfg(not(target_os = "oxide-kernel"))]
-fn present_drm(_key: drm::node::ScanoutDriverKey, _id: u32, _width: u32, _height: u32, _damage: drm::node::DamageRect) -> bool { false }
+fn present_drm(_key: drm::node::ScanoutDriverKey, _id: u32, _width: u32, _height: u32, _damage: drm::node::DamageRect,
+    _upload: bool) -> bool { false }
 
 fn restore_console(_key: drm::node::ScanoutDriverKey) -> bool { fbcon::kernel::force_repaint(); true }
 fn no_boot_resource(_key: drm::node::ScanoutDriverKey) -> u32 { 0 }

@@ -31,8 +31,12 @@ pub(super) enum RuntimeCmd {
     /// is ordered on the device timeline at admission and signaled by the
     /// device's answer.
     Submit3d { context_id: u32, ring_idx: u32, payload: Arc<Vec<u8>>, fence: Option<SubmitFence> },
-    Create2d { res_id: u32, fmt: u32, w: u32, h: u32 },
-    Create3d { res_id: u32, fmt: u32, w: u32, h: u32 },
+    Create2d { res_id: u32, fmt: u32, w: u32, h: u32, fence: Option<SubmitFence> },
+    /// Fenced like a submission: the fence completes when the device
+    /// answered the create.
+    Create3d { res_id: u32, params: drm::VirtgpuResourceParams, fence: Option<SubmitFence> },
+    /// Fenced 3D transfer in the submitting file's context.
+    Transfer3d { res_id: u32, transfer: drm::VirtgpuTransfer, fence: Option<SubmitFence> },
     CreateBlob { ctx_id: u32, res_id: u32, blob_mem: u32, blob_flags: u32, blob_id: u64,
         bytes: u64, entry: Option<(u64, u32)> },
     MapBlob { res_id: u32, offset: u64, reply: super::vram::MapReplyRef },
@@ -64,9 +68,24 @@ impl RuntimeCmd {
             Self::Submit3d { context_id, ring_idx, payload, fence } =>
                 crate::encode_submit_3d(buf, context_id, payload.len() as u32, fence.map(|f| crate::SubmitFenceInfo {
                     fence_id: f.0.fence.seqno(), ring_idx: f.0.ring_info.then_some(ring_idx as u8) })),
-            Self::Create2d { res_id, fmt, w, h } => crate::encode_resource_create_2d(buf, res_id, fmt, w, h),
-            Self::Create3d { res_id, fmt, w, h } =>
-                crate::encode_resource_create_3d(buf, res_id, 2, fmt, 0, w, h, 1, 1, 0, 1, 0),
+            Self::Create2d { res_id, fmt, w, h, fence } => {
+                let n = crate::encode_resource_create_2d(buf, res_id, fmt, w, h);
+                crate::set_fence(buf, fence.map(|f| crate::SubmitFenceInfo { fence_id: f.0.fence.seqno(), ring_idx: None }));
+                n
+            }
+            Self::Create3d { res_id, params: p, fence } => {
+                let n = crate::encode_resource_create_3d(buf, res_id, p.target, p.format, p.bind, p.width, p.height,
+                    p.depth, p.array_size, p.last_level, p.nr_samples, p.flags);
+                crate::set_fence(buf, fence.map(|f| crate::SubmitFenceInfo { fence_id: f.0.fence.seqno(), ring_idx: None }));
+                n
+            }
+            Self::Transfer3d { res_id, transfer: t, fence } => {
+                let b = t.bx;
+                let n = crate::encode_transfer_3d(buf, t.to_host, t.ctx_id, res_id, [b.x, b.y, b.z, b.w, b.h, b.d],
+                    t.offset, t.level, t.stride, t.layer_stride);
+                crate::set_fence(buf, fence.map(|f| crate::SubmitFenceInfo { fence_id: f.0.fence.seqno(), ring_idx: None }));
+                n
+            }
             Self::CreateBlob { ctx_id, res_id, blob_mem, blob_flags, blob_id, bytes, entry } =>
                 crate::encode_resource_create_blob(buf, ctx_id, res_id, blob_mem, blob_flags, blob_id, bytes, entry),
             Self::MapBlob { res_id, offset, .. } => crate::encode_resource_map_blob(buf, res_id, offset),
@@ -103,11 +122,18 @@ impl RuntimeCmd {
     /// Deliver the device's reply to a waiting owner. Error replies are
     /// reported and retired like any other: a refused command fails only its
     /// own object, never the device. # C: O(1)
-    fn retire(&self, response: &[u8]) {
-        if let Self::Submit3d { fence: Some(f), .. } = self {
-            // The answer to a fenced command is the fence's completion.
-            f.0.fence.signal();
+    /// Completion fence the command carries.
+    fn fence(&self) -> Option<&SubmitFence> {
+        match self {
+            Self::Submit3d { fence, .. } | Self::Create2d { fence, .. } | Self::Create3d { fence, .. }
+            | Self::Transfer3d { fence, .. } => fence.as_ref(),
+            _ => None,
         }
+    }
+
+    fn retire(&self, response: &[u8]) {
+        // The answer to a fenced command is the fence's completion.
+        if let Some(f) = self.fence() { f.0.fence.signal(); }
         if let Self::MapBlob { reply, .. } = self {
             reply.0.complete(crate::parse_map_info(response).ok());
             return;
@@ -123,7 +149,7 @@ impl RuntimeCmd {
     /// fence completes in error, as the device that would answer is gone.
     fn abort(&self) {
         if let Self::MapBlob { reply, .. } = self { reply.0.complete(None); }
-        if let Self::Submit3d { fence: Some(f), .. } = self {
+        if let Some(f) = self.fence() {
             f.0.fence.set_error(-(syscall::errno::Errno::Enodev.as_i32()));
             f.0.fence.signal();
         }
@@ -173,11 +199,9 @@ impl CommandRing {
     /// the order the device answers them.
     fn push_if_space(&mut self, cmds: &[RuntimeCmd]) -> bool {
         if !self.can_push(cmds.len()) { return false; }
-        for cmd in cmds {
-            if let RuntimeCmd::Submit3d { fence: Some(f), .. } = cmd {
-                self.fence_seq += 1;
-                f.0.fence.emit(self.fence_seq);
-            }
+        for f in cmds.iter().filter_map(RuntimeCmd::fence) {
+            self.fence_seq += 1;
+            f.0.fence.emit(self.fence_seq);
         }
         self.push(cmds);
         true
@@ -196,9 +220,9 @@ impl CommandRing {
     }
 
     fn present_plan(&self, res_id: u32, w: u32, h: u32,
-        rect: present::Rect) -> ([RuntimeCmd; present::MAX_STEPS], usize, Option<present::Binding>) {
+        rect: present::Rect, upload: bool) -> ([RuntimeCmd; present::MAX_STEPS], usize, Option<present::Binding>) {
         let next = present::Binding { res_id, w, h };
-        let (steps, n) = present::plan(self.bound, next, rect, damage::BYTES_PER_PIXEL as u32);
+        let (steps, n) = present::plan(self.bound, next, rect, damage::BYTES_PER_PIXEL as u32, upload);
         let mut cmds = core::array::from_fn(|_| RuntimeCmd::Unref { res_id: 0 });
         for (out, step) in cmds.iter_mut().zip(steps.iter()).take(n) {
             *out = match *step {
@@ -269,9 +293,9 @@ impl RuntimeQueue {
     }
 
     fn enqueue_present(&self, key: virtio::VirtioChildDeviceKey, res_id: u32,
-        w: u32, h: u32, rect: present::Rect) -> bool {
+        w: u32, h: u32, rect: present::Rect, upload: bool) -> bool {
         let mut state = self.state.lock_bh::<super::CtxBh>();
-        let (cmds, n, bound) = state.present_plan(res_id, w, h, rect);
+        let (cmds, n, bound) = state.present_plan(res_id, w, h, rect, upload);
         if n == 0 { return true; }
         if !state.push_if_space(&cmds[..n]) { return false; }
         if let Some(bound) = bound { state.bound = Some(bound); }
@@ -424,10 +448,10 @@ pub(super) fn enqueue_cursor(key: virtio::VirtioChildDeviceKey, cmds: &[RuntimeC
 }
 
 pub(super) fn enqueue_present(key: virtio::VirtioChildDeviceKey, res_id: u32,
-    w: u32, h: u32, rect: present::Rect) -> bool {
+    w: u32, h: u32, rect: present::Rect, upload: bool) -> bool {
     let Some(events) = find(key) else { return false };
     if events.cancelled.load(Ordering::Acquire) { return false; }
-    events.ctrl.enqueue_present(key, res_id, w, h, rect)
+    events.ctrl.enqueue_present(key, res_id, w, h, rect, upload)
 }
 
 pub(super) fn enqueue_destroy(key: virtio::VirtioChildDeviceKey, res_id: u32) -> bool {
@@ -491,7 +515,7 @@ fn run_queue(raw_key: usize, kind: QueueKind) {
             // worker runs in process context holding no driver lock, which is what
             // lets the submit sleep on the completion.
             QueueKind::Ctrl => unsafe {
-                super::runtime_submit::submit_wait(owner.buf_va, owner.buf_dma,
+                super::runtime_submit::submit_wait(owner.buf_va, owner.buf_dma, owner.dma_env,
                     |buf| cmd.encode_ctrl(buf), cmd.data(), cmd.resp_len(), &mut owner.queue,
                     &super::probe::CompletionWaits { wake: &queue.wait, cancelled: &events.cancelled })
             },
@@ -522,6 +546,8 @@ struct TakenQueue {
     queue: virtio::VirtioSplitQueue,
     buf_va: *mut u8,
     buf_dma: u64,
+    /// Kernel direct-map base and requester a payload run is mapped for.
+    dma_env: (u64, pci::Bdf),
 }
 
 fn take_queue(key: virtio::VirtioChildDeviceKey, kind: QueueKind) -> Option<TakenQueue> {
@@ -529,7 +555,7 @@ fn take_queue(key: virtio::VirtioChildDeviceKey, kind: QueueKind) -> Option<Take
     let ctx = ctxs.iter_mut().find(|ctx| ctx.device_key == key)?;
     if ctx.quiesced { return None; }
     let queue = match kind { QueueKind::Ctrl => ctx.ctrlq.take(), QueueKind::Cursor => ctx.cursorq.take() }?;
-    Some(TakenQueue { queue, buf_va: ctx.cmd_buf_va as *mut u8, buf_dma: ctx.cmd_buf_dma })
+    Some(TakenQueue { queue, buf_va: ctx.cmd_buf_va as *mut u8, buf_dma: ctx.cmd_buf_dma, dma_env: (ctx.hhdm, ctx.bdf) })
 }
 
 fn put_queue(key: virtio::VirtioChildDeviceKey, kind: QueueKind, owner: TakenQueue) {

@@ -1,4 +1,6 @@
 // D5b-1 DRM dumb buffers + ADDFB2 (offscreen half). Real, no façade:
+//   - tables owns GEM objects, per-file handles and FBs; store owns the
+//     global table, id allocation and the last-reference release path.
 //   - MODE_CREATE_DUMB allocates contiguous physical pages via the PMM
 //     buddy and tracks them in a DRM-card-owned handle table.
 //   - MODE_MAP_DUMB returns a DRM mmap cookie; mmap pins are tracked as
@@ -47,7 +49,9 @@ pub use math::{
     DRM_MMAP_COOKIE_BASE,
 };
 mod tables;
-pub use tables::{
+pub use tables::{DumbBuf, DumbMmapPin, DumbTables, FbObj, GemHandle, RetiredFb};
+mod store;
+pub use store::{
     alloc_dumb_handle,
     alloc_fb_id,
     bind_fb_scanout_resource,
@@ -59,14 +63,10 @@ pub use tables::{
     ref_cursor_handle,
     unref_cursor_handle,
     unpin_mmap,
-    DumbBuf,
-    DumbMmapPin,
-    DumbTables,
-    FbObj,
     TABLES,
     replace_bound_fb,
 };
-pub(crate) use tables::free_buf_pages;
+pub(crate) use store::{free_buf_pages, release_object};
 
 mod ioctl;
 pub use ioctl::{addfb, addfb2, addfb_for_token, addfb2_for_token, closefb, create_dumb, destroy_dumb, gem_close,

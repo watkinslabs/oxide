@@ -8,12 +8,10 @@ use dma_buf::{sync_file, unwrap, DmaFence, FenceWait};
 use syscall::errno::Errno;
 use vfs::OpenFlags;
 
-use super::ioctl::{file_context, FileContext};
+use super::ioctl::{ensure_context, file_context, FileContext};
 use crate::dumb::TABLES;
 use crate::syncobj::{self, Syncobj};
 use crate::{DrmDriver, DrmVirtgpuExecbuffer, DrmVirtgpuExecbufferSyncobj, VirtgpuFence};
-
-const MAX_SUBMIT_BOS: usize = 256;
 
 fn neg(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
@@ -23,8 +21,9 @@ fn neg(e: Errno) -> i64 { -(e.as_i32() as i64) }
 pub(super) struct Timeline { pub(super) context: u64, pub(super) ring_idx: u32, pub(super) ring_info: bool }
 
 /// EXECBUFFER admission in UAPI order: flag mask, ring index against the
-/// file's rings and their fence contexts, then this kernel's own limits. A
-/// zero-length stream is a valid submission (a pure fence point).
+/// file's rings and their fence contexts, then the stream the device can
+/// carry. A zero-length stream is a valid submission (a pure fence point).
+/// The context itself is created after admission when the file has none.
 /// # C: O(1)
 pub(super) fn execbuffer_admission(request: &DrmVirtgpuExecbuffer, ctx: &FileContext, device_fence_ctx: u64,
     max_command_bytes: u32) -> Result<Timeline, Errno>
@@ -37,22 +36,20 @@ pub(super) fn execbuffer_admission(request: &DrmVirtgpuExecbuffer, ctx: &FileCon
     } else {
         Timeline { context: device_fence_ctx, ring_idx: 0, ring_info: false }
     };
-    if request.size > max_command_bytes || request.num_bo_handles as usize > MAX_SUBMIT_BOS {
-        return Err(Errno::Einval);
-    }
     // Fence events on the DRM file need a typed event queue this node does
     // not have; a polled ring would never report completion.
     if ring && ctx.ring_mask & (1u64 << request.ring_idx) != 0 { return Err(Errno::Enotsupp); }
-    // The context is created by CONTEXT_INIT; this kernel has no implicit
-    // default-context creation path yet.
-    if ctx.context_id == 0 { return Err(Errno::Einval); }
+    // The stream is copied into one device buffer; a larger one cannot be
+    // allocated.
+    if request.size > max_command_bytes { return Err(Errno::Enomem); }
     Ok(timeline)
 }
 
-/// An out fence exists when a descriptor or syncobj will publish it.
-/// # C: O(1)
+/// An out fence exists when a descriptor, a syncobj or a buffer object's
+/// reservation will publish it. # C: O(1)
 pub(super) fn wants_out_fence(request: &DrmVirtgpuExecbuffer) -> bool {
     request.flags & crate::VIRTGPU_EXECBUF_FENCE_FD_OUT != 0 || request.num_out_syncobjs != 0
+        || request.num_bo_handles != 0
 }
 
 /// Read entry `i` of a syncobj descriptor array: `stride` bytes apart, a
@@ -88,6 +85,8 @@ pub(super) fn execbuffer(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: 
         Ok(t) => t,
         Err(e) => return neg(e),
     };
+    let ctx = ensure_context(&driver, card_id, token);
+    if ctx.context_id == 0 { return neg(Errno::Enomem); }
     let mut submit = Submit { fd: None, resets: Vec::new() };
     let result = run(&driver, &mut request, ctx, timeline, card_id, token, &mut submit);
     // Consumed in-syncobjs are reset whether or not the submission went out.
@@ -108,7 +107,7 @@ fn run(driver: &Arc<dyn DrmDriver>, request: &mut DrmVirtgpuExecbuffer, ctx: Fil
         fence: DmaFence::new(timeline.context, 0, crate::VIRTGPU_FENCE_DRIVER, crate::VIRTGPU_FENCE_TIMELINE),
         ring_info: timeline.ring_info,
     });
-    let resources = buffer_list(request, card_id, token)?;
+    let (resources, resvs) = buffer_list(request, card_id, token)?;
     let mut command = alloc::vec![0u8; request.size as usize];
     if !command.is_empty() && uaccess::copy_from_user(&mut command, request.command).is_err() {
         return Err(neg(Errno::Efault));
@@ -144,6 +143,8 @@ fn run(driver: &Arc<dyn DrmDriver>, request: &mut DrmVirtgpuExecbuffer, ctx: Fil
         return Err(neg(Errno::Enotsupp));
     }
     let Some(out) = out else { return Ok(()) };
+    // Implicit sync: every object the stream names is written until it ends.
+    for resv in resvs { resv.add_fence(Arc::clone(&out.fence), dma_buf::ResvUsage::Write); }
     if let (Some(fd), Some((t, _))) = (submit.fd.take(), fdt.as_ref()) {
         t.fd_install(fd, sync_file::create_file(Arc::clone(&out.fence), [0; dma_buf::uapi::SYNC_NAME_LEN]));
         request.fence_fd = fd;
@@ -155,19 +156,27 @@ fn run(driver: &Arc<dyn DrmDriver>, request: &mut DrmVirtgpuExecbuffer, ctx: Fil
     Ok(())
 }
 
-/// Copy the BO handle list and resolve each owned handle to its resource.
-fn buffer_list(request: &DrmVirtgpuExecbuffer, card_id: u32, token: u64) -> Result<Vec<u32>, i64> {
-    let mut handles = alloc::vec![0u8; request.num_bo_handles as usize * 4];
+/// Copy the BO handle list and resolve each owned handle to its resource
+/// and reservation.
+fn buffer_list(request: &DrmVirtgpuExecbuffer, card_id: u32, token: u64)
+    -> Result<(Vec<u32>, Vec<Arc<dma_buf::Resv>>), i64>
+{
+    let bytes = request.num_bo_handles as usize * 4;
+    let mut handles = Vec::new();
+    if handles.try_reserve_exact(bytes).is_err() { return Err(neg(Errno::Enomem)); }
+    handles.resize(bytes, 0u8);
     if !handles.is_empty() && uaccess::copy_from_user(&mut handles, request.bo_handles).is_err() {
         return Err(neg(Errno::Efault));
     }
     let tables = TABLES.lock();
     let mut resources = Vec::with_capacity(handles.len() / 4);
+    let mut resvs = Vec::with_capacity(handles.len() / 4);
     for raw in handles.chunks_exact(4) {
         let handle = u32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
         let Some(buf) = tables.find_buf_owned(card_id, token, handle) else { return Err(neg(Errno::Enoent)) };
         if buf.resource_id == 0 { return Err(neg(Errno::Einval)); }
         resources.push(buf.resource_id);
+        resvs.push(Arc::clone(&buf.resv));
     }
-    Ok(resources)
+    Ok((resources, resvs))
 }

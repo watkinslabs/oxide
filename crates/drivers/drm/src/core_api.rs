@@ -100,10 +100,15 @@ pub trait DrmDriver: Send + Sync {
     /// Destroy a context previously returned by `virtgpu_context_init`.
     fn virtgpu_context_destroy(&self, _context_id: u32) -> bool { false }
 
-    /// Create one host-backed 2D resource for a DRM-owned buffer. The node
-    /// supplies the already allocated backing; the driver owns virtio admission.
-    fn virtgpu_resource_create(&self, _pa: u64, _size: u64, _format: u32,
-        _width: u32, _height: u32) -> Option<u32> { None }
+    /// Create one host resource over a DRM-owned guest backing; `fence`
+    /// completes when the device answered the create. # Sleeps: y
+    fn virtgpu_resource_create(&self, _params: &crate::VirtgpuResourceParams,
+        _fence: Option<crate::VirtgpuFence>) -> Option<u32> { None }
+
+    /// Admit one transfer between a resource's guest backing and its host
+    /// copy; `fence` completes when the device answered it. # Sleeps: y
+    fn virtgpu_transfer(&self, _transfer: &crate::VirtgpuTransfer,
+        _fence: Option<crate::VirtgpuFence>) -> bool { false }
 
     /// Retire a host resource after its DRM buffer ownership ends.
     fn virtgpu_resource_destroy(&self, _resource_id: u32) -> bool { false }

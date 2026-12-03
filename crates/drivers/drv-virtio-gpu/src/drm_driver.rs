@@ -6,7 +6,7 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use pci::Bdf;
 
 use crate::{
-    DisplayInfo, VirtioGpuDev, VirtioGpuRect, VirtioGpuCapsetInfo, VIRTIO_GPU_F_CONTEXT_INIT,
+    DisplayInfo, VirtioGpuRect, VirtioGpuCapsetInfo, VIRTIO_GPU_F_CONTEXT_INIT,
     VIRTIO_GPU_F_RESOURCE_BLOB, VIRTIO_GPU_F_VIRGL,
 };
 #[cfg(target_os = "oxide-kernel")]
@@ -115,23 +115,34 @@ impl drm::DrmDriver for VirtioGpuDrm {
         { let _ = context_id; false }
     }
 
-    fn virtgpu_resource_create(&self, pa: u64, size: u64, format: u32,
-        width: u32, height: u32) -> Option<u32> {
-        let fmt = crate::drm_fourcc_to_virtio(format)?;
-        if width == 0 || height == 0 || VirtioGpuDev::bytes_per_pixel(fmt) == 0 { return None; }
+    /// The format and every 3D parameter pass through unchanged: the host
+    /// owns their meaning.
+    fn virtgpu_resource_create(&self, params: &drm::VirtgpuResourceParams,
+        fence: Option<drm::VirtgpuFence>) -> Option<u32> {
         #[cfg(target_os = "oxide-kernel")]
         {
             let key = DEVICES.lock().iter().find(|d| d.bdf == self.bdf).map(|d| d.device_key)?;
             let id = crate::alloc_resource_id();
-            let ok = if self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) != 0 {
-                post_init::create_resource_3d_for_key(key, id, fmt, width, height, pa, size)
+            let ok = if params.virgl && self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) != 0 {
+                post_init::create_resource_3d_for_key(key, id, *params, fence)
             } else {
-                post_init::create_resource_for_key(key, id, fmt, width, height, pa, size)
+                post_init::create_resource_for_key(key, id, *params, fence)
             };
             ok.then_some(id)
         }
         #[cfg(not(target_os = "oxide-kernel"))]
-        { let _ = (pa, size, fmt, width, height); None }
+        { let _ = (params, fence); None }
+    }
+
+    fn virtgpu_transfer(&self, transfer: &drm::VirtgpuTransfer, fence: Option<drm::VirtgpuFence>) -> bool {
+        #[cfg(target_os = "oxide-kernel")]
+        {
+            let Some(key) = DEVICES.lock().iter().find(|d| d.bdf == self.bdf).map(|d| d.device_key) else { return false };
+            let virgl = self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) != 0;
+            post_init::transfer_for_key(key, virgl, *transfer, fence)
+        }
+        #[cfg(not(target_os = "oxide-kernel"))]
+        { let _ = (transfer, fence); false }
     }
 
     fn virtgpu_resource_destroy(&self, resource_id: u32) -> bool {

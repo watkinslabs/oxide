@@ -153,7 +153,8 @@ mod kernel {
         resources.remove(pos); true
     }
 
-    fn present(key: drm::node::ScanoutDriverKey, id: u32, width: u32, height: u32, damage: drm::node::DamageRect) -> bool {
+    fn present(key: drm::node::ScanoutDriverKey, id: u32, width: u32, height: u32, damage: drm::node::DamageRect,
+        _upload: bool) -> bool {
         let call = PRESENT_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
         let resources = RESOURCES.lock();
         let Some(resource) = resources.iter().find(|resource| resource.key == key.raw() && resource.id == id

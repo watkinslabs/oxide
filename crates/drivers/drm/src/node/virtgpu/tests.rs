@@ -84,7 +84,9 @@ fn ringless_submission_completes_on_the_device_context() {
 #[test]
 fn empty_stream_is_a_valid_submission() {
     assert!(admit(exbuf(0, 0, 0), ctx(0, 0, 0)).is_ok());
-    assert_eq!(admit(exbuf(0, MAX + 4, 0), ctx(0, 0, 0)), Err(Errno::Einval));
+    // A stream longer than the one device buffer the driver can allocate is
+    // an allocation failure, not a malformed request.
+    assert_eq!(admit(exbuf(0, MAX + 4, 0), ctx(0, 0, 0)), Err(Errno::Enomem));
     assert_eq!(admit(exbuf(0x80, 0, 0), ctx(0, 0, 0)), Err(Errno::Einval));
 }
 

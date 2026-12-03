@@ -98,14 +98,14 @@ fn ctrl_barrier_emits_the_exact_cursor_command_after_retirement() {
 fn ctrl_owner_remembers_a_committed_binding_before_the_next_plan() {
     let mut ring = CommandRing::new();
     let rect = present::Rect::full(8, 4);
-    let (first, n, bound) = ring.present_plan(7, 8, 4, rect);
+    let (first, n, bound) = ring.present_plan(7, 8, 4, rect, true);
     assert_eq!(&first[..n], &[
         RuntimeCmd::Transfer { res_id: 7, x: 0, y: 0, w: 8, h: 4, off: 0 },
         RuntimeCmd::SetScanout { res_id: 7, w: 8, h: 4 },
         RuntimeCmd::Flush { res_id: 7, x: 0, y: 0, w: 8, h: 4 },
     ]);
     ring.bound = bound;
-    let (same, n, bound) = ring.present_plan(7, 8, 4, rect);
+    let (same, n, bound) = ring.present_plan(7, 8, 4, rect, true);
     assert_eq!(&same[..n], &[
         RuntimeCmd::Transfer { res_id: 7, x: 0, y: 0, w: 8, h: 4, off: 0 },
         RuntimeCmd::Flush { res_id: 7, x: 0, y: 0, w: 8, h: 4 },

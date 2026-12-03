@@ -6,6 +6,7 @@ use crate::{
     VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE, VIRTIO_GPU_CMD_RESOURCE_CREATE_3D,
     VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB, VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
     VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB, VIRTIO_GPU_CMD_SUBMIT_3D, VIRTIO_GPU_RESP_OK_MAP_INFO,
+    VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_3D,
     HDR_FENCE_ID_OFF, HDR_FLAGS_OFF, HDR_RING_IDX_OFF, VIRTIO_GPU_FLAG_FENCE, VIRTIO_GPU_FLAG_INFO_RING_IDX,
 };
 
@@ -44,15 +45,37 @@ pub struct SubmitFenceInfo { pub fence_id: u64, pub ring_idx: Option<u8> }
 /// # C: O(1)
 pub fn encode_submit_3d(buf: &mut [u8], context_id: u32, command_bytes: u32, fence: Option<SubmitFenceInfo>) -> usize {
     encode_hdr_only(buf, VIRTIO_GPU_CMD_SUBMIT_3D, 0, context_id);
-    if let Some(f) = fence {
-        let ring_flag = if f.ring_idx.is_some() { VIRTIO_GPU_FLAG_INFO_RING_IDX } else { 0 };
-        write_u32_le(buf, HDR_FLAGS_OFF, VIRTIO_GPU_FLAG_FENCE | ring_flag);
-        write_u64_le(buf, HDR_FENCE_ID_OFF, f.fence_id);
-        buf[HDR_RING_IDX_OFF] = f.ring_idx.unwrap_or(0);
-    }
+    set_fence(buf, fence);
     write_u32_le(buf, 24, command_bytes);
     write_u32_le(buf, 28, 0);
     32
+}
+
+/// Mark an encoded header fenced: `VIRTIO_GPU_FLAG_FENCE` and the fence id,
+/// plus `VIRTIO_GPU_FLAG_INFO_RING_IDX` and the ring for a ring fence.
+/// # C: O(1)
+pub fn set_fence(buf: &mut [u8], fence: Option<SubmitFenceInfo>) {
+    let Some(f) = fence else { return };
+    let ring_flag = if f.ring_idx.is_some() { VIRTIO_GPU_FLAG_INFO_RING_IDX } else { 0 };
+    write_u32_le(buf, HDR_FLAGS_OFF, VIRTIO_GPU_FLAG_FENCE | ring_flag);
+    write_u64_le(buf, HDR_FENCE_ID_OFF, f.fence_id);
+    buf[HDR_RING_IDX_OFF] = f.ring_idx.unwrap_or(0);
+}
+
+/// Encode `TRANSFER_TO_HOST_3D` (`to_host`) or `TRANSFER_FROM_HOST_3D` in
+/// context `ctx_id`: box, backing offset, level and strides. Writes 72
+/// bytes. # C: O(1)
+pub fn encode_transfer_3d(buf: &mut [u8], to_host: bool, ctx_id: u32, res_id: u32, bx: [u32; 6],
+    offset: u64, level: u32, stride: u32, layer_stride: u32) -> usize {
+    let ty = if to_host { VIRTIO_GPU_CMD_TRANSFER_TO_HOST_3D } else { VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D };
+    encode_hdr_only(buf, ty, 0, ctx_id);
+    for (index, value) in bx.iter().enumerate() { write_u32_le(buf, 24 + index * 4, *value); }
+    write_u64_le(buf, 48, offset);
+    write_u32_le(buf, 56, res_id);
+    write_u32_le(buf, 60, level);
+    write_u32_le(buf, 64, stride);
+    write_u32_le(buf, 68, layer_stride);
+    72
 }
 
 /// Encode `RESOURCE_CREATE_BLOB`: `ctx_id` names the allocating context of a
@@ -74,8 +97,8 @@ pub fn encode_resource_create_blob(buf: &mut [u8], ctx_id: u32, res_id: u32, blo
     72
 }
 
-/// Encode `CMD_RESOURCE_CREATE_3D` for one 2D texture resource.
-/// # C: O(1)
+/// Encode `CMD_RESOURCE_CREATE_3D`: the host resource description as the
+/// guest driver named it. # C: O(1)
 pub fn encode_resource_create_3d(buf: &mut [u8], res_id: u32, target: u32,
     fmt: u32, bind: u32, w: u32, h: u32, depth: u32, array_size: u32,
     last_level: u32, nr_samples: u32, flags: u32) -> usize {
@@ -106,9 +129,9 @@ pub fn encode_resource_unmap_blob(buf: &mut [u8], res_id: u32) -> usize {
     32
 }
 
-/// Largest SUBMIT_3D command stream this driver carries in one request; the
-/// runtime command frame reserves exactly this payload area.
-pub const MAX_COMMAND_BYTES: u32 = 0xC00;
+/// Largest SUBMIT_3D command stream this driver carries in one request: one
+/// physically contiguous device-readable run.
+pub const MAX_COMMAND_BYTES: u32 = 16 << 20;
 
 /// Bytes of a `RESP_OK_MAP_INFO` reply.
 pub const MAP_INFO_RESP_LEN: usize = 32;

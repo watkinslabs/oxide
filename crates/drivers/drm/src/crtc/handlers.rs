@@ -11,13 +11,19 @@ use crate::{crtc_idx_of, DrmModeCrtc};
 // SETCRTC / PAGE_FLIP handlers
 // ============================================================
 
-/// Resolve an FB id → its primary dumb buffer's (pa, w, h, fourcc).
-/// `None` if the fb or its handle is unknown. # C: O(n)
-fn fb_to_scanout(card_id: u32, fb_id: u32) -> Option<(u64, u32, u32, u32, u32, u32)> {
+/// What a framebuffer's primary plane scans out: a dumb buffer's guest pages
+/// through a private resource, or an object's own host resource.
+enum FbSource { Pages { pa: u64, pitch: u32, fmt: u32, existing: u32 }, Resource(u32) }
+
+/// Resolve an FB id → its primary object's scanout source and size. `None`
+/// if the fb is unknown. # C: O(n)
+fn fb_to_scanout(card_id: u32, fb_id: u32) -> Option<(FbSource, u32, u32)> {
     let t = crate::dumb::TABLES.lock();
     let fb = t.find_fb(card_id, fb_id)?;
-    let buf = t.find_buf(card_id, fb.handles[0])?;
-    Some((buf.pa, fb.w, fb.h, buf.pitch, fb.pixel_format, fb.scanout_res_id))
+    let buf = t.find_buf_object(card_id, fb.handles[0])?;
+    let src = if buf.resource_id != 0 { FbSource::Resource(buf.resource_id) }
+        else { FbSource::Pages { pa: buf.pa, pitch: buf.pitch, fmt: fb.pixel_format, existing: fb.scanout_res_id } };
+    Some((src, fb.w, fb.h))
 }
 
 fn release_new_scanout_resource(card_id: u32, res_id: u32) {
@@ -26,17 +32,26 @@ fn release_new_scanout_resource(card_id: u32, res_id: u32) {
     }
 }
 
-pub(crate) fn fb_scanout_resource(card_id: u32, ops: crate::node::ScanoutOps, fb_id: u32) -> Option<(u32, u32, u32)> {
-    let (pa, w, h, pitch, fmt, existing) = fb_to_scanout(card_id, fb_id)?;
-    if existing != 0 {
-        return Some((existing, w, h));
-    }
+/// Resource a framebuffer presents and whether presenting uploads it: an
+/// object with its own host resource (created through the virtio-gpu UAPI)
+/// is presented as the host holds it, without an upload; a dumb buffer gets
+/// a private resource over its pages, uploaded on every present.
+/// # C: O(n) # Sleeps: n
+pub(crate) fn fb_scanout_resource(card_id: u32, ops: crate::node::ScanoutOps, fb_id: u32)
+    -> Option<(u32, u32, u32, bool)>
+{
+    let (src, w, h) = fb_to_scanout(card_id, fb_id)?;
+    let (pa, pitch, fmt, existing) = match src {
+        FbSource::Resource(res_id) => return Some((res_id, w, h, false)),
+        FbSource::Pages { pa, pitch, fmt, existing } => (pa, pitch, fmt, existing),
+    };
+    if existing != 0 { return Some((existing, w, h, true)); }
     let res_id = (ops.create_from_pa)(ops.driver_key, pa, w, h, pitch, fmt)?;
     if !crate::dumb::bind_fb_scanout_resource(card_id, fb_id, res_id) {
         release_new_scanout_resource(card_id, res_id);
         return None;
     }
-    Some((res_id, w, h))
+    Some((res_id, w, h, true))
 }
 
 /// `MODE_SETCRTC` — parse `drm_mode_crtc`, validate crtc_id + fb_id,
@@ -85,13 +100,13 @@ pub fn set_crtc(card_id: u32, card: &alloc::sync::Arc<dyn crate::DrmDriver>, arg
         return 0;
     }
 
-    let (res_id, w, h) = match fb_scanout_resource(card_id, ops, c.fb_id) { Some(v) => v, None => return einval() };
+    let (res_id, w, h, upload) = match fb_scanout_resource(card_id, ops, c.fb_id) { Some(v) => v, None => return einval() };
     // Optionally validate the connector array pointer is sane when set.
     if c.set_connectors_ptr != 0
         && !user_ok(c.set_connectors_ptr, (c.count_connectors as u64) * 4) {
         return einval();
     }
-    if !(ops.present)(ops.driver_key, res_id, w, h, crate::node::DamageRect::full(w, h)) { return einval(); }
+    if !(ops.present)(ops.driver_key, res_id, w, h, crate::node::DamageRect::full(w, h), upload) { return einval(); }
     crate::diag::record(crate::diag::Present::SetCrtc, c.fb_id, res_id);
     set_current_fb(card_id, c.fb_id);
     set_owner(card_id, token);
@@ -111,8 +126,8 @@ pub fn page_flip(card_id: u32, card: &alloc::sync::Arc<dyn crate::DrmDriver>, ar
     if crtc_idx_of(f.crtc_id, count).is_none() { return einval(); }
     if f.fb_id == 0 { return einval(); }
     let ops = match scanout_ops(card_id) { Some(o) => o, None => return einval() };
-    let (res_id, w, h) = match fb_scanout_resource(card_id, ops, f.fb_id) { Some(v) => v, None => return einval() };
-    if !(ops.present)(ops.driver_key, res_id, w, h, crate::node::DamageRect::full(w, h)) { return einval(); }
+    let (res_id, w, h, upload) = match fb_scanout_resource(card_id, ops, f.fb_id) { Some(v) => v, None => return einval() };
+    if !(ops.present)(ops.driver_key, res_id, w, h, crate::node::DamageRect::full(w, h), upload) { return einval(); }
     crate::diag::record(crate::diag::Present::Flip, f.fb_id, res_id);
     set_current_fb(card_id, f.fb_id);
     set_owner(card_id, token);

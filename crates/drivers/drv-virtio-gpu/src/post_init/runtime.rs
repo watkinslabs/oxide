@@ -27,33 +27,42 @@ pub fn destroy_context_for_key(key: virtio::VirtioChildDeviceKey, context_id: u3
     runtime_queue::enqueue_ctrl(key, &[RuntimeCmd::ContextDestroy { context_id }])
 }
 
-/// Admit a 2D resource and its one contiguous backing in FIFO order.
+/// Admit a fenced 2D resource and its one contiguous backing in FIFO
+/// order. # Sleeps: y
 pub fn create_resource_for_key(key: virtio::VirtioChildDeviceKey, resource_id: u32,
-    fmt: u32, w: u32, h: u32, pa: u64, bytes: u64) -> bool {
-    if resource_id == 0 || w == 0 || h == 0 || bytes == 0 || bytes > u32::MAX as u64 {
-        return false;
-    }
-    let ctxs = ctx_lock();
-    let Some(ctx) = ctxs.iter().find(|ctx| ctx.device_key == key) else { return false };
-    if ctx.quiesced { return false; }
-    drop(ctxs);
-    runtime_queue::enqueue_ctrl(key, &[
-        RuntimeCmd::Create2d { res_id: resource_id, fmt, w, h },
-        RuntimeCmd::AttachBacking { res_id: resource_id, dma: pa, bytes: bytes as u32 },
+    params: drm::VirtgpuResourceParams, fence: Option<drm::VirtgpuFence>) -> bool {
+    let (fmt, w, h, bytes) = (params.format, params.width, params.height, params.size);
+    if resource_id == 0 || bytes == 0 || bytes > u32::MAX as u64 { return false; }
+    runtime_queue::enqueue_ctrl_wait(key, &[
+        RuntimeCmd::Create2d { res_id: resource_id, fmt, w, h, fence: fence.map(runtime_queue::SubmitFence) },
+        RuntimeCmd::AttachBacking { res_id: resource_id, dma: params.pa, bytes: bytes as u32 },
     ])
 }
 
+/// Admit a 3D resource, fenced, and its one contiguous backing in FIFO
+/// order. # Sleeps: y
 pub fn create_resource_3d_for_key(key: virtio::VirtioChildDeviceKey, resource_id: u32,
-    fmt: u32, w: u32, h: u32, pa: u64, bytes: u64) -> bool {
-    if resource_id == 0 || w == 0 || h == 0 || bytes == 0 || bytes > u32::MAX as u64 { return false; }
-    let ctxs = ctx_lock();
-    let Some(ctx) = ctxs.iter().find(|ctx| ctx.device_key == key) else { return false };
-    if ctx.quiesced { return false; }
-    drop(ctxs);
-    runtime_queue::enqueue_ctrl(key, &[
-        RuntimeCmd::Create3d { res_id: resource_id, fmt, w, h },
-        RuntimeCmd::AttachBacking { res_id: resource_id, dma: pa, bytes: bytes as u32 },
+    params: drm::VirtgpuResourceParams, fence: Option<drm::VirtgpuFence>) -> bool {
+    if resource_id == 0 || params.size == 0 || params.size > u32::MAX as u64 { return false; }
+    runtime_queue::enqueue_ctrl_wait(key, &[
+        RuntimeCmd::Create3d { res_id: resource_id, params, fence: fence.map(runtime_queue::SubmitFence) },
+        RuntimeCmd::AttachBacking { res_id: resource_id, dma: params.pa, bytes: params.size as u32 },
     ])
+}
+
+/// Admit one transfer: a fenced 3D transfer in the file's context, or (no
+/// 3D) a 2D upload of the box. # Sleeps: y
+pub fn transfer_for_key(key: virtio::VirtioChildDeviceKey, virgl: bool, transfer: drm::VirtgpuTransfer,
+    fence: Option<drm::VirtgpuFence>) -> bool {
+    let res_id = transfer.resource_id;
+    if res_id == 0 { return false; }
+    let cmd = if virgl {
+        RuntimeCmd::Transfer3d { res_id, transfer, fence: fence.map(runtime_queue::SubmitFence) }
+    } else {
+        let b = transfer.bx;
+        RuntimeCmd::Transfer { res_id, x: b.x, y: b.y, w: b.w, h: b.h, off: transfer.offset }
+    };
+    runtime_queue::enqueue_ctrl_wait(key, &[cmd])
 }
 
 pub fn destroy_resource_for_key(key: virtio::VirtioChildDeviceKey, resource_id: u32) -> bool {
@@ -96,7 +105,7 @@ pub fn create_scanout_from_pa_for_key(driver_key: drm::node::ScanoutDriverKey, p
     if ctx.quiesced { return None; }
     drop(ctxs);
     if !runtime_queue::enqueue_ctrl(owner, &[
-        RuntimeCmd::Create2d { res_id, fmt, w, h },
+        RuntimeCmd::Create2d { res_id, fmt, w, h, fence: None },
         RuntimeCmd::AttachBacking { res_id, dma: pa, bytes: bytes as u32 },
     ]) { return None; }
     Some(res_id)
@@ -115,7 +124,7 @@ pub fn unref_scanout_resource_for_key(driver_key: drm::node::ScanoutDriverKey, r
 /// Present `rect` of `res_id` by atomically admitting the transfer/bind/flush
 /// sequence to the one CTRLQ worker. # C: O(1)
 pub fn present_rect_for_key(driver_key: drm::node::ScanoutDriverKey, res_id: u32,
-    w: u32, h: u32, rect: present::Rect) -> bool
+    w: u32, h: u32, rect: present::Rect, upload: bool) -> bool
 {
     let owner = key_from_scanout_driver(driver_key);
     if w == 0 || h == 0 { return false; }
@@ -124,27 +133,27 @@ pub fn present_rect_for_key(driver_key: drm::node::ScanoutDriverKey, res_id: u32
     let Some(ctx) = ctxs.iter().find(|ctx| ctx.device_key == owner) else { return false };
     if ctx.quiesced { return false; }
     drop(ctxs);
-    runtime_queue::enqueue_present(owner, res_id, w, h, rect)
+    runtime_queue::enqueue_present(owner, res_id, w, h, rect, upload)
 }
 
 /// Bind a complete resource on scanout zero. # C: O(1)
 pub fn set_scanout_for_key(driver_key: drm::node::ScanoutDriverKey, res_id: u32, w: u32, h: u32) -> bool {
-    present_rect_for_key(driver_key, res_id, w, h, present::Rect::full(w, h))
+    present_rect_for_key(driver_key, res_id, w, h, present::Rect::full(w, h), true)
 }
 
 /// `ScanoutOps::present` — present the damaged region userspace reported.
 /// # C: O(1)
 pub fn present_for_key(driver_key: drm::node::ScanoutDriverKey, res_id: u32, w: u32, h: u32,
-    damage: drm::node::DamageRect) -> bool
+    damage: drm::node::DamageRect, upload: bool) -> bool
 {
     present_rect_for_key(driver_key, res_id, w, h,
-        present::Rect { x: damage.x, y: damage.y, w: damage.w, h: damage.h })
+        present::Rect { x: damage.x, y: damage.y, w: damage.w, h: damage.h }, upload)
 }
 
 /// Publish a cursor after its CTRLQ transfer/flush barrier has retired.
 /// # C: O(1)
 pub fn set_cursor_for_key(driver_key: drm::node::ScanoutDriverKey, res_id: u32,
-    w: u32, h: u32, x: i32, y: i32, hot_x: i32, hot_y: i32) -> bool
+    w: u32, h: u32, x: i32, y: i32, hot_x: i32, hot_y: i32, upload: bool) -> bool
 {
     let owner = key_from_scanout_driver(driver_key);
     let ctxs = ctx_lock();
@@ -158,10 +167,13 @@ pub fn set_cursor_for_key(driver_key: drm::node::ScanoutDriverKey, res_id: u32,
     }
     if w == 0 || h == 0 || w > 64 || h > 64 || hot_x < 0 || hot_y < 0
         || hot_x as u32 >= w || hot_y as u32 >= h { return false; }
+    // A host-rendered cursor image is already the host's copy.
+    let update = RuntimeCmd::QueueCursorUpdate { res_id, w, h, x, y, hot_x, hot_y };
+    if !upload { return runtime_queue::enqueue_ctrl(owner, &[RuntimeCmd::Flush { res_id, x: 0, y: 0, w, h }, update]); }
     runtime_queue::enqueue_ctrl(owner, &[
         RuntimeCmd::Transfer { res_id, x: 0, y: 0, w, h, off: 0 },
         RuntimeCmd::Flush { res_id, x: 0, y: 0, w, h },
-        RuntimeCmd::QueueCursorUpdate { res_id, w, h, x, y, hot_x, hot_y },
+        update,
     ])
 }
 
