@@ -287,3 +287,11 @@ fn mount_manager_device_is_reached_through_its_dos_name() {
     assert!(directory_entries(&lookup_directory(DOS_DEVICES).unwrap())
         .iter().any(|(name, kind)| name == "MountPointManager" && kind == "SymbolicLink"));
 }
+
+#[test]
+fn console_dos_names_reach_the_console_device_names() {
+    assert!(lookup_object(crate::nt_object::condrv::CONDRV_DEVICE, NtObjectType::Device).is_some());
+    assert_eq!(resolve_symbolic_links("\\??\\CONIN$").unwrap(), "\\Device\\ConDrv\\CurrentIn");
+    assert_eq!(resolve_symbolic_links("\\??\\conout$").unwrap(), "\\Device\\ConDrv\\CurrentOut");
+    assert_eq!(resolve_symbolic_links("\\DosDevices\\CON").unwrap(), "\\Device\\ConDrv\\Console");
+}
