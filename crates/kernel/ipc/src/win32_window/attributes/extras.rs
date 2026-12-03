@@ -3,11 +3,11 @@
 use super::*;
 
 impl WindowManager {
-    fn attributes(&self, id: WindowId) -> Option<&WindowAttributes> {
+    pub(super) fn attributes(&self, id: WindowId) -> Option<&WindowAttributes> {
         self.attributes.iter().find(|(window, _)| *window == id).map(|(_, entry)| entry)
     }
 
-    fn attributes_mut(&mut self, id: WindowId) -> Result<&mut WindowAttributes, WindowError> {
+    pub(super) fn attributes_mut(&mut self, id: WindowId) -> Result<&mut WindowAttributes, WindowError> {
         self.get(id).ok_or(WindowError::NoSuchWindow)?;
         if let Some(index) = self.attributes.iter().position(|(window, _)| *window == id) {
             return Ok(&mut self.attributes[index].1);
