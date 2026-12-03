@@ -341,6 +341,7 @@ impl Mount {
                        claimed_blocks: ::core::sync::atomic::AtomicU64::new(0),
                        delayed_blocks: ::core::sync::atomic::AtomicU64::new(0),
                        sra_exceeded_retry_limit: ::core::sync::atomic::AtomicU64::new(0),
+                       allocator_controls: Default::default(),
                        reserved_clusters: ::core::sync::atomic::AtomicU64::new(reserved_clusters),
                        journal_aborted,
                        error_record_dirty: ::core::sync::atomic::AtomicBool::new(false),
