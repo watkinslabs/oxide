@@ -207,6 +207,10 @@ impl NtObject {
     /// Return the timer primitive carried by a timer object. # C: O(1)
     pub fn timer(&self) -> Option<Arc<NtTimer>> { self.timer.clone() }
     pub fn job(&self) -> Option<Arc<NtJob>> { self.job.clone() }
+    /// The namespace object naming one pipe. # C: O(1)
+    pub(super) fn new_named_pipe(id: u64, pipe: Arc<NtPipe>) -> Arc<Self> {
+        Arc::new(Self { kind: NtObjectType::NamedPipe, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: Some(pipe), pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None) })
+    }
     pub fn pipe(&self) -> Option<Arc<NtPipe>> { self.pipe.clone() }
     pub fn pipe_endpoint(&self) -> Option<Arc<NtPipeEndpoint>> { self.pipe_endpoint.clone() }
 

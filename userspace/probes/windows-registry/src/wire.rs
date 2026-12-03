@@ -57,9 +57,9 @@ pub(super) fn decode_request(frame: &[u8]) -> Result<Request, Error> {
     let mut at = 0; let operation = take_u8(frame, &mut at).ok_or(Error::InvalidFile)?;
     let request = match operation {
         registry_wire::OPEN => Request::Open { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)? },
-        registry_wire::CREATE => Request::Create { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)? },
+        registry_wire::CREATE => Request::Create { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)?, options: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
         registry_wire::OPEN_RELATIVE => Request::OpenRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)? },
-        registry_wire::CREATE_RELATIVE => Request::CreateRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)? },
+        registry_wire::CREATE_RELATIVE => Request::CreateRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)?, options: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
         registry_wire::RENAME => Request::Rename { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), name: take_text(frame, &mut at)? },
         registry_wire::SET => Request::Set { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), name: take_text(frame, &mut at)?, value: take_value(frame, &mut at)? },
         registry_wire::DELETE_VALUE => Request::DeleteValue { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), name: take_text(frame, &mut at)? },
@@ -87,6 +87,7 @@ pub(super) fn encode_response(response: &Response) -> Result<Vec<u8>, Error> {
     match response {
         Response::Success => out.push(registry_wire::RESPONSE_SUCCESS),
         Response::Handle(handle) => { out.push(registry_wire::RESPONSE_HANDLE); put_u64(&mut out, handle.raw()); },
+        Response::Created { handle, created } => { out.push(registry_wire::RESPONSE_CREATED); put_u64(&mut out, handle.raw()); out.push(u8::from(*created)); },
         Response::Value(value) => { out.push(registry_wire::RESPONSE_VALUE); put_u32(&mut out, value.kind as u32); put_bytes(&mut out, &value.data)?; },
         Response::Keys(keys) => { out.push(registry_wire::RESPONSE_KEYS); put_u32(&mut out, keys.len().try_into().map_err(|_| Error::InvalidFile)?); for key in keys { put_text(&mut out, key)?; } },
         Response::Values(values) => { out.push(registry_wire::RESPONSE_VALUES); put_u32(&mut out, values.len().try_into().map_err(|_| Error::InvalidFile)?); for (name, value) in values { put_text(&mut out, name)?; put_u32(&mut out, value.kind as u32); put_bytes(&mut out, &value.data)?; } },
@@ -115,4 +116,4 @@ pub(super) fn take_u64(bytes: &[u8], at: &mut usize) -> Option<u64> { let end = 
 pub(super) fn put_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
 pub(super) fn error_code(error: &Error) -> u8 { match error { Error::InvalidPath => 1, Error::MissingKey => 2, Error::MissingValue => 3, Error::InvalidFile => 4, Error::Io(_) => 5, Error::Deleted => registry_wire::ERROR_DELETED,
     // Startup-only: a served request already holds the database lock.
-    Error::AlreadyServing => 5, Error::AccessDenied => registry_wire::ERROR_ACCESS_DENIED } }
+    Error::AlreadyServing => 5, Error::AccessDenied => registry_wire::ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => registry_wire::ERROR_CHILD_MUST_BE_VOLATILE } }

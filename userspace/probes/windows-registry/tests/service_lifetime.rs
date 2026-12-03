@@ -70,12 +70,14 @@ fn request_handle(stream: &mut UnixStream, operation: u8, name: &str) -> u64 {
     stream.set_read_timeout(Some(DEADLINE)).unwrap(); stream.set_write_timeout(Some(DEADLINE)).unwrap();
     let mut request = vec![operation, CURRENT_USER];
     request.extend_from_slice(&(name.len() as u32).to_le_bytes()); request.extend_from_slice(name.as_bytes());
+    if operation == registry_wire::CREATE { request.extend_from_slice(&0u32.to_le_bytes()); }
     stream.write_all(&(request.len() as u32).to_le_bytes()).unwrap(); stream.write_all(&request).unwrap();
     let mut length = [0; 4]; stream.read_exact(&mut length).unwrap();
-    assert_eq!(u32::from_le_bytes(length), 9, "root open must return a typed handle");
-    let mut response = [0; 9]; stream.read_exact(&mut response).unwrap();
-    assert_eq!(response[0], registry_wire::RESPONSE_HANDLE);
-    let handle = u64::from_le_bytes(response[1..].try_into().unwrap());
+    let expected = if operation == registry_wire::CREATE { 10 } else { 9 };
+    assert_eq!(u32::from_le_bytes(length), expected, "root open must return a typed handle");
+    let mut response = [0; 10]; stream.read_exact(&mut response[..expected as usize]).unwrap();
+    assert_eq!(response[0], if operation == registry_wire::CREATE { registry_wire::RESPONSE_CREATED } else { registry_wire::RESPONSE_HANDLE });
+    let handle = u64::from_le_bytes(response[1..9].try_into().unwrap());
     assert_ne!(handle, 0); handle
 }
 

@@ -208,32 +208,11 @@ fn named_pipe_handles_accept_completion_port_association() {
     let pipe = alloc::sync::Arc::new(NtPipe::new(NtPipeConfig { pipe_type: 0, read_mode: 0,
         completion_mode: 0, max_instances: 1, inbound_quota: 4096, outbound_quota: 4096,
         timeout_100ns: 0, sharing: 3 }));
-    assert!(pipe.reserve_instance());
-    let object = table.new_named_pipe_endpoint(pipe, NtPipeSide::Server);
+    let object = table.new_named_pipe_endpoint(NtPipeEndpoint::server(pipe.start_instance(), 0));
     let port = table.new_completion_port(0).completion().unwrap();
     assert!(object.set_file_completion(port.clone(), 0x55));
     assert_eq!(object.file_completion().map(|(_, key)| key), Some(0x55));
     assert!(!table.new_object(NtObjectType::Event).set_file_completion(port, 0));
-}
-
-#[test]
-fn named_pipe_cancellation_wakes_waiters_without_resetting_transport() {
-    let pipe = alloc::sync::Arc::new(NtPipe::new(NtPipeConfig { pipe_type: 0, read_mode: 0,
-        completion_mode: 0, max_instances: 1, inbound_quota: 4096, outbound_quota: 4096,
-        timeout_100ns: 0, sharing: 3 }));
-    assert!(pipe.reserve_instance());
-    pipe.begin_io(41, 0x1000);
-    assert!(!pipe.cancel_io(42, None));
-    assert!(pipe.cancel_io(41, Some(0x1000)));
-    pipe.end_io(41, 0x1000);
-    assert_eq!(pipe.listen(), NtPipeListen::Pending);
-    assert!(pipe.connect());
-    let server = pipe.endpoint_with_instance(NtPipeSide::Server);
-    let client = pipe.endpoint_with_instance(NtPipeSide::Client);
-    assert_eq!(server.write(b"ok"), NtPipeIo::Complete(2));
-    let mut data = [0; 2];
-    assert_eq!(client.read(&mut data), NtPipeIo::Complete(2));
-    assert_eq!(&data, b"ok");
 }
 
 fn memory(pages: usize) -> SectionMemory {

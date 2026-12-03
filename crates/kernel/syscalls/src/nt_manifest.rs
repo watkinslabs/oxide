@@ -102,6 +102,13 @@ mod nt_exec;
 mod nt_registry_connect;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file;
+// Named pipes: `nt_pipe` is the service shim, `nt_pipe_io` issues and
+// reports operations, `nt_pipe_name` decodes names and wait requests.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_pipe;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_pipe_io;
+mod nt_pipe_name;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 mod nt_process_image;
 #[cfg(target_os = "oxide-kernel")]
