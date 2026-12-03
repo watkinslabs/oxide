@@ -8,6 +8,7 @@ mod eventloop;
 mod ffi;
 mod geometry;
 mod keyboard;
+mod keymap;
 mod managed;
 mod styles;
 mod pointer;
@@ -23,7 +24,8 @@ mod frame_material;
 
 pub use geometry::{decode_cardinals, decode_work_area, MonitorSnapshot, Rect};
 pub use pointer::{buttons_from_state, button_mask, wheel_for, MK_ALL, MK_LBUTTON, WHEEL_DELTA};
-pub use keyboard::{evdev_x11_scan, key_flags, key_lparam, event_vk, keysym_to_vk, ModifierMasks, Modifiers, Scan};
+pub use keyboard::{evdev_x11_scan, key_flags, lock_bits};
+pub use keymap::{describe as describe_keymap, rules_layout_names};
 pub use readiness::{parse_args, publish_then_notify, Options, UsageError, READY_TOKEN};
 pub use protocol::{BridgeCommand, BridgeEvent, Frame, Inbound, InputEvent, NativeTransport, StreamTransport, TransportError};
 pub use managed::{at_creation, Managed};
@@ -88,16 +90,20 @@ mod tests {
     }
 
     #[test]
-    fn key_event_wire_contains_real_vk_scan_and_flags() {
-        let event = BridgeEvent::Input(InputEvent::Key { hwnd: 9, press: true, virtual_key: 0x41, scan_code: 0x1e, modifiers: keyboard::KEY_EXTENDED | keyboard::KEY_PREVIOUS });
+    fn key_event_wire_contains_the_scan_code_previous_state_and_locks() {
+        use syscall::nt_compositor::keymap::LOCK_NUM;
+        let event = BridgeEvent::Input(InputEvent::Scan { hwnd: 9, press: true, scan: 0x148, modifiers: keyboard::KEY_PREVIOUS, locks: LOCK_NUM });
         let (opcode, hwnd, payload, _) = protocol::encode_event(&event, 1).unwrap();
         assert_eq!(opcode, syscall::nt_compositor::Opcode::Key);
         assert_eq!(hwnd, 9);
-        assert_eq!(syscall::nt_compositor::u32_at(&payload, 0), Ok(0x41));
-        assert_eq!(syscall::nt_compositor::u32_at(&payload, 4), Ok(0x1e));
-        assert_eq!(syscall::nt_compositor::u32_at(&payload, 8), Ok(1));
-        assert_eq!(syscall::nt_compositor::u32_at(&payload, 12), Ok(keyboard::KEY_EXTENDED | keyboard::KEY_PREVIOUS));
-        let invalid = BridgeEvent::Input(InputEvent::Key { hwnd: 9, press: true, virtual_key: 0, scan_code: 0x1e, modifiers: 0 });
+        assert_eq!(syscall::nt_compositor::u32_at(&payload, 0), Ok(0x148));
+        assert_eq!(syscall::nt_compositor::u32_at(&payload, 4), Ok(1));
+        assert_eq!(syscall::nt_compositor::u32_at(&payload, 8), Ok(keyboard::KEY_PREVIOUS));
+        assert_eq!(syscall::nt_compositor::u32_at(&payload, 12), Ok(LOCK_NUM));
+        // The X form never reaches the wire, nor a scan code naming no key.
+        let raw = BridgeEvent::Input(InputEvent::Key { hwnd: 9, press: true, keycode: 38, state: 0 });
+        assert!(protocol::encode_event(&raw, 1).is_err());
+        let invalid = BridgeEvent::Input(InputEvent::Scan { hwnd: 9, press: true, scan: 0x100, modifiers: 0, locks: 0 });
         assert!(protocol::encode_event(&invalid, 1).is_err());
     }
 

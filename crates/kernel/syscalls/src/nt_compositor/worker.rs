@@ -1,6 +1,7 @@
 use alloc::sync::Arc;
 use syscall::nt_compositor::{self as wire, Opcode};
 use super::{binding::{self, Binding}, stream, Settled, TransportError};
+use ipc::win32_window::kbd_layout::Layouts as KbdLayouts;
 
 const LIFETIME_CHECK_NS: u64 = 100_000_000;
 const TRANSFER_TIMEOUT_NS: u64 = 5_000_000_000;
@@ -118,6 +119,14 @@ extern "C" fn reader(arg: usize) -> ! {
             if opcode == Opcode::Monitors {
                 match record.monitors() { Ok(monitors) => binding.state.lock().monitors = monitors,
                     Err(_) => { teardown(b"rx-monitors-decode", sequence, hwnd); break } }
+            } else if opcode == Opcode::Keymap {
+                // The layouts are built here, outside the binding lock; the
+                // record was validated whole when it was read.
+                match syscall::nt_compositor::keymap::Keymap::decode(&record.payload) {
+                    Ok(keymap) => { let layouts = KbdLayouts::from_keymap(&keymap, ipc::win32_window::DEFAULT_LOCALE);
+                        binding.state.lock().layouts = Some(layouts); }
+                    Err(_) => { teardown(b"rx-keymap-decode", sequence, hwnd); break }
+                }
             } else {
                 // GUI owner alone decides whether an event names a live HWND;
                 // the binder may have exited while its desktop stays attached.

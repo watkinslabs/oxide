@@ -14,7 +14,7 @@ fn setup() -> (WindowManager, WindowId, WindowId) {
 }
 fn focus(state: &mut WindowManager, sent: &mut crate::nt_window::send::Queue, id: WindowId, active: bool) -> bool {
     let record = Record::new(Opcode::Focus, 1, id.raw() as u64, (active as u32).to_le_bytes().to_vec()).unwrap();
-    apply_event(state, &mut SysKeyLatch::default(), sent, &record, |_, _, _, _, _, _, _| false)
+    apply_event(state, &mut SysKeyLatch::default(), sent, &record, None, |_, _, _, _, _, _, _| false)
 }
 
 #[test]

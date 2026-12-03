@@ -16,8 +16,13 @@ fn a_name_copy_always_leaves_room_for_the_terminator() {
     assert_eq!(name_copy_length(5, -1), 0);
 }
 
+/// A translation copies what fits and terminates when room is left; a dead
+/// key followed by an unrelated key types two characters.
 #[test]
-fn a_translation_reports_one_character_only_when_one_was_produced() {
-    assert_eq!(translated_length(true), 1);
-    assert_eq!(translated_length(false), 0);
+fn a_translation_copies_what_fits_and_terminates_when_room_is_left() {
+    assert_eq!(copied_units(1, 1), (1, false));
+    assert_eq!(copied_units(1, 2), (1, true));
+    assert_eq!(copied_units(2, 1), (1, false));
+    assert_eq!(copied_units(2, 8), (2, true));
+    assert_eq!(copied_units(0, 2), (1, true));
 }
