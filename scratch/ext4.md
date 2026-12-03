@@ -4,7 +4,7 @@ Reconciled 2026-12-03 at `bb5da81eb`. This is the single current execution plan.
 
 ## Current branch boundary
 
-The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohort and fixes KI-1361. C1609 completes the six directory-iteration contracts and fixes KI-1366 with Linux-shaped per-open hash ordering, cookies and llseek. The CSV's remaining KUnit queue is 244. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohort and fixes KI-1361. C1609 completes the six directory-iteration contracts and fixes KI-1366 with Linux-shaped per-open hash ordering, cookies and llseek. C1610 owns the six ioctl registrations as the next smallest bounded cohort; 238 registrations remain after it. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -38,6 +38,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE 818ffec0e | B3834-ext4-sysfs-final-attribute-audit | KI-1336 final sysfs surface | The compatibility-only writeback bump reads 128; the exact unconditional reference name/mode set is published or accounted for by unavailable source coordinates, and debug-only injection remains configuration-bound |
 | FIXED / SOURCE 3c6b81d20 | C1608-ext4-hash-contracts | KI-1361 and two hash KUnit contracts | One context validates the algorithm before every consumer; unknown versions and SipHash without an available key are rejected, both positive controls go red when disconnected, and all seven hash registrations are mapped |
 | FIXED / SOURCE bb5da81eb | C1609-ext4-directory-iteration-contracts | KI-1366 and six directory KUnit contracts | Indexed directories use one per-open hash-ordered continuation owner, Linux 64-bit major/minor cookies, hash-space llseek, i_version invalidation and final release; linear directories retain the canonical byte-cursor path. Focused 10/10, ext4 library 680/680 and both target checks pass; KI-1255 and newly routed baseline KI-1367 account for broader-suite reds |
+| ACTIVE | C1610-ext4-ioctl-contracts | Six unmapped ioctl contracts | Audit tune-superblock validation and updates, inode-data swap, immutable/DAX file attributes, forced shutdown and dispatch against the pinned reference owners; map existing behavior and repair reproduced divergences only through canonical VFS/ext4 owners |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -88,7 +89,8 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE 818ffec0e | B3834-ext4-sysfs-final-attribute-audit | 5c | Close KI-1336 with the final exact attribute audit | `max_writeback_mb_bump` exposes the reference compatibility value; one independent contract rejects missing, extra, duplicate or wrongly writable unconditional mount attributes while explicitly accounting for unavailable source coordinates |
 | FIXED / SOURCE 3c6b81d20 | C1608-ext4-hash-contracts | 5 | Classify and represent the two unmapped hash KUnit contracts | Invalid-version and missing-key behavior reach the canonical directory-hash owner; two adapted controls plus five existing ports leave zero unmapped hash registrations |
 | FIXED / SOURCE bb5da81eb | C1609-ext4-directory-iteration-contracts | 5 | Classify and represent the six directory KUnit contracts; fix KI-1366 | Linear and indexed iteration retain one entry-validation owner; indexed iteration adds the Linux per-open hash cursor, collision continuation and llseek shape; all six registrations map with zero unmapped |
-| OPEN | UNCLAIMED | 5 | Classify and represent the other 244 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
+| ACTIVE | C1610-ext4-ioctl-contracts | 5 | Classify and represent the six ioctl KUnit contracts | Each registration maps to an independent observable control or a routed defect; validation and mutation remain in their canonical superblock, inode and VFS owners |
+| OPEN | UNCLAIMED | 5 | Classify and represent the other 238 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
 | BLOCKED-BY-2-7 | UNCLAIMED | 8 | E4-08 structural performance repair | Transfer KI-1092 claim; remove global scans first, then journal/fsync batching and lookup/open costs; matched function attribution precedes changes |
