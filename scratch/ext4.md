@@ -4,7 +4,7 @@ Reconciled 2026-12-02 at `7ac712853`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes B3812's live inode allocation goal and B3813's extent-zeroout ceiling. B3814 owns the KI-1336 locality-group preallocation slice: one cluster-valued control sizes the real retained allocator tail and zero disables group reservations. Later short branches own the remaining scan, prefetch, trim and rate-limit consumers. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes B3812's live inode allocation goal, B3813's extent-zeroout ceiling and the group-preallocation target. B3814-ext4-sysfs-stream-threshold owns the adjacent KI-1336 `mb_stream_req` slice: one block-valued control selects group versus inode preallocation from the resulting file size. Later short branches own the remaining scan, prefetch, trim and rate-limit consumers. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -23,6 +23,7 @@ Merged main includes B3812's live inode allocation goal and B3813's extent-zeroo
 | FIXED / SOURCE ba8926889 | B3812-ext4-sysfs-inode-goal | KI-1336 inode allocation goal slice | Sysfs owns one preferred inode number; allocation begins at that inode when it is in range and otherwise retains placement policy |
 | FIXED / SOURCE 990ca5ba6 | B3813-ext4-sysfs-zeroout-limit | KI-1336 extent zeroout slice | One live KiB ceiling controls whole-extent initialization versus a real metadata split; zero disables opportunistic whole-extent zeroing |
 | FIXED / SOURCE 022f11df4 | B3814-ext4-sysfs-group-prealloc | KI-1336 locality-group preallocation slice | One live cluster target sizes the retained locality tail; zero selects inode policy and values above one allocation group are rejected |
+| FIXED / SOURCE 1bee25574 | B3814-ext4-sysfs-stream-threshold | KI-1336 stream-request threshold slice | One live block threshold selects locality-group policy only while the resulting file remains within the configured window |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -58,6 +59,7 @@ Merged main includes B3812's live inode allocation goal and B3813's extent-zeroo
 | FIXED / SOURCE ba8926889 | B3812-ext4-sysfs-inode-goal | 5c | Implement KI-1336 `inode_goal` slice | The writable value reaches inode bitmap selection; remaining KI-1336 controls retain their own missing-consumer boundary |
 | FIXED / SOURCE 990ca5ba6 | B3813-ext4-sysfs-zeroout-limit | 5c | Implement KI-1336 `extent_max_zeroout_kb` slice | Sysfs and both extent conversion decisions share one live owner; remaining KI-1336 controls retain their missing-consumer boundary |
 | FIXED / SOURCE 022f11df4 | B3814-ext4-sysfs-group-prealloc | 5c | Implement KI-1336 `mb_group_prealloc` slice | Sysfs and locality allocation share one cluster-valued owner; mount defaults follow cluster and stripe geometry; zero disables group reservations |
+| FIXED / SOURCE 1bee25574 | B3814-ext4-sysfs-stream-threshold | 5c | Implement KI-1336 `mb_stream_req` slice | Sysfs and the group-versus-inode policy decision share one block-valued owner; zero disables group policy for every nonempty request |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |

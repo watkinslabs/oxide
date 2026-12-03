@@ -1,16 +1,14 @@
 const SMALL_FILE_MIN_PREALLOC_BLOCKS: u32 = 4;
 const MAX_PREALLOC_TAIL_BLOCKS: u32 = 1024;
-const GROUP_PREALLOC_STREAM_BLOCKS: u64 = 16;
-
 /// Select locality preallocation only while the resulting file remains in
 /// Linux's small-file stream window. # C: O(1)
 pub(super) fn group_prealloc_eligible(
-    block_size: u64, current_size: u64, logical_start: u32, count: u32,
+    block_size: u64, current_size: u64, logical_start: u32, count: u32, stream_blocks: u32,
 ) -> bool {
     if block_size == 0 || count == 0 { return false; }
     let current_blocks = current_size.saturating_add(block_size - 1) / block_size;
     let request_end = u64::from(logical_start).saturating_add(u64::from(count));
-    current_blocks.max(request_end) <= GROUP_PREALLOC_STREAM_BLOCKS
+    current_blocks.max(request_end) <= u64::from(stream_blocks)
 }
 
 /// Size a regular-file data reservation using Linux's file-size windows.
@@ -90,10 +88,11 @@ mod tests {
 
     #[test]
     fn group_preallocation_stops_after_the_small_file_window() {
-        assert!(group_prealloc_eligible(4096, 0, 0, 16));
-        assert!(!group_prealloc_eligible(4096, 0, 0, 17));
-        assert!(!group_prealloc_eligible(4096, 16 * 4096, 16, 1));
-        assert!(!group_prealloc_eligible(4096, 0, 32, 1));
+        assert!(group_prealloc_eligible(4096, 0, 0, 16, 16));
+        assert!(!group_prealloc_eligible(4096, 0, 0, 17, 16));
+        assert!(!group_prealloc_eligible(4096, 16 * 4096, 16, 1, 16));
+        assert!(!group_prealloc_eligible(4096, 0, 32, 1, 16));
+        assert!(!group_prealloc_eligible(4096, 0, 0, 1, 0));
     }
 
     #[test]
