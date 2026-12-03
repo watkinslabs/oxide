@@ -8,6 +8,8 @@ use super::{MessageQueue, WindowId, WindowManager};
 
 /// Peek retrieval consumes only when this low-word bit is set.
 pub const PM_REMOVE: u32 = 0x0001;
+/// A peek that leaves the message queued.
+pub const PM_NOREMOVE: u32 = 0x0000;
 
 pub const QS_KEY: u32 = 0x0001;
 pub const QS_MOUSEMOVE: u32 = 0x0002;

@@ -78,10 +78,12 @@ fn default_hit_test(window: WindowId, lparam: i64) -> i64 {
     with_entry(|entry| entry.state.client_hit(window, lparam)).unwrap_or(0)
 }
 
-/// WM_SETICON: install the icon, then repaint a captioned frame.
+/// WM_SETICON: install the icon, hand a top level's icons to the display,
+/// then repaint a captioned frame.
 /// # C: O(N_windows) plus the copy callback and the paint; # Sleeps: yes
 pub(super) fn set_icon(hwnd: u64, kind: u64, icon: u64, caption: bool) -> u64 {
     let previous = user_input::set_window_icon_for_current(hwnd, kind, icon).unwrap_or(0);
+    super::icon_display::installed_current(hwnd);
     if caption { nonclient_frame::default_nc_paint(hwnd); }
     previous
 }
