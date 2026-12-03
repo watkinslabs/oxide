@@ -21,7 +21,7 @@ Merged main includes B3812's live inode allocation goal. B3813 replaces the fixe
 | FIXED / SOURCE c2f531a31 | B3804-ext4-sysfs-controls | KI-1326 writable controls and delayed-allocation diagnostic | Readahead and reserve stores mutate canonical hot-path owners; privileged error injection records through the filesystem error owner; delayed reservations have a distinct live counter |
 | FIXED / SOURCE ff8dd6ae0 | B3810-ext4-sysfs-diagnostics | KI-1334 allocation-retry and journal-task diagnostics | Three-retry exhaustion increments one mount counter; the report names the persistent kflushd task that owns periodic commits |
 | FIXED / SOURCE ba8926889 | B3812-ext4-sysfs-inode-goal | KI-1336 inode allocation goal slice | Sysfs owns one preferred inode number; allocation begins at that inode when it is in range and otherwise retains placement policy |
-| ACTIVE | B3813-ext4-sysfs-zeroout-limit | KI-1336 extent zeroout slice | One live KiB ceiling controls whole-extent initialization versus a real metadata split; zero disables opportunistic whole-extent zeroing |
+| FIXED / SOURCE 990ca5ba6 | B3813-ext4-sysfs-zeroout-limit | KI-1336 extent zeroout slice | One live KiB ceiling controls whole-extent initialization versus a real metadata split; zero disables opportunistic whole-extent zeroing |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -55,7 +55,7 @@ Merged main includes B3812's live inode allocation goal. B3813 replaces the fixe
 | FIXED / SOURCE c2f531a31 | B3804-ext4-sysfs-controls | 5c | Close KI-1326 without inert sysfs files | Writable callbacks reach canonical readahead/reserve/error owners; delayed count covers reserve and writeback; missing-consumer surfaces remain explicit as KI-1336/KI-1334 |
 | FIXED / SOURCE ff8dd6ae0 | B3810-ext4-sysfs-diagnostics | 5c | Close KI-1334 computed diagnostics | Retry exhaustion and periodic commit identity reach live sysfs reports; KI-1336 remains the only sysfs consumer gap |
 | FIXED / SOURCE ba8926889 | B3812-ext4-sysfs-inode-goal | 5c | Implement KI-1336 `inode_goal` slice | The writable value reaches inode bitmap selection; remaining KI-1336 controls retain their own missing-consumer boundary |
-| ACTIVE | B3813-ext4-sysfs-zeroout-limit | 5c | Implement KI-1336 `extent_max_zeroout_kb` slice | Sysfs and both extent conversion decisions share one live owner; remaining KI-1336 controls retain their missing-consumer boundary |
+| FIXED / SOURCE 990ca5ba6 | B3813-ext4-sysfs-zeroout-limit | 5c | Implement KI-1336 `extent_max_zeroout_kb` slice | Sysfs and both extent conversion decisions share one live owner; remaining KI-1336 controls retain their missing-consumer boundary |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
