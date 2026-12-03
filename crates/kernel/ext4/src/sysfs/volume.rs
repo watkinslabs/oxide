@@ -20,6 +20,9 @@ use alloc::vec::Vec;
 use crate::fsattr::{line_str, line_u64, Attr};
 use crate::rootfs::RootfsState;
 
+/// Legacy compatibility value exported by Linux; there is no live control.
+const MAX_WRITEBACK_MB_BUMP: u64 = 128;
+
 /// This mount's write reports. # C: O(1)
 pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
     let session_st = Arc::clone(st);
@@ -37,6 +40,8 @@ pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
         })),
         Attr::ro(dev, "sra_exceeded_retry_limit",
                  Arc::new(move || Ok(line_u64(sra_st.mount.sra_exceeded_retry_limit())))),
+        Attr::ro(dev, "max_writeback_mb_bump",
+                 Arc::new(|| Ok(line_u64(MAX_WRITEBACK_MB_BUMP)))),
         Attr::ro(dev, "journal_task",
                  Arc::new(move || Ok(journal_task_line(journal_st.mount.journal_task_id())))),
     ]
