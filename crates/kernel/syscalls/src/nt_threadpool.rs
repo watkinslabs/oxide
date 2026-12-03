@@ -501,29 +501,29 @@ fn spawn_user_callback_thread(cur: &sched::Task, callback: u64, arg1: u64, arg2:
     };
     let stack_limit = stack.as_u64();
     let stack_top = match stack_limit.checked_add(STACK_SIZE).map(|value| value & !0xf) {
-        Some(value) => value, None => { let _ = mm.munmap(stack, STACK_SIZE as usize); return STATUS_NO_MEMORY; }
+        Some(value) => value, None => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, STACK_SIZE as usize); return STATUS_NO_MEMORY; }
     };
-    let user_sp = match stack_top.checked_sub(8) { Some(value) => value, None => { let _ = mm.munmap(stack, STACK_SIZE as usize); return STATUS_NO_MEMORY; } };
+    let user_sp = match stack_top.checked_sub(8) { Some(value) => value, None => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, STACK_SIZE as usize); return STATUS_NO_MEMORY; } };
     let ntdll = crate::nt_loader_proc::module_base_by_name(cur, b"ntdll.dll").unwrap_or(0);
     let Some(exit_entry) = elf_load::pe_loader::resolve_nt_runtime_export(ntdll, b"RtlExitUserThread") else {
-        let _ = mm.munmap(stack, STACK_SIZE as usize); return STATUS_NOT_IMPLEMENTED;
+        let _ = elf_load::nt_unmap::unmap_range(&mm, stack, STACK_SIZE as usize); return STATUS_NOT_IMPLEMENTED;
     };
     if uaccess::put_user_u64(user_sp, exit_entry).is_err() {
-        let _ = mm.munmap(stack, STACK_SIZE as usize); return STATUS_INVALID_PARAMETER;
+        let _ = elf_load::nt_unmap::unmap_range(&mm, stack, STACK_SIZE as usize); return STATUS_INVALID_PARAMETER;
     }
     let tid = sched::live::next_tid();
     let teb = match elf_load::process_env::build_thread_teb_with_stack(
         cur.tgid.load(core::sync::atomic::Ordering::Acquire), tid, cur.nt_peb(),
         stack_limit, stack_top, &mm) {
         Ok(teb) => teb.as_u64(),
-        Err(_) => { let _ = mm.munmap(stack, STACK_SIZE as usize); return STATUS_NO_MEMORY; }
+        Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, STACK_SIZE as usize); return STATUS_NO_MEMORY; }
     };
     let child = match unsafe { sched::live::new_nt_thread_unpublished(
         tid, callback, user_sp, arg1, callback, teb, mm.clone(), cur.thread_group.clone()) } {
         Ok(child) => child,
         Err(_) => {
             if let Some(teb) = hal::UserVirtAddr::new(teb) { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); }
-            let _ = mm.munmap(stack, STACK_SIZE as usize); return STATUS_NO_MEMORY;
+            let _ = elf_load::nt_unmap::unmap_range(&mm, stack, STACK_SIZE as usize); return STATUS_NO_MEMORY;
         }
     };
     // `new_nt_thread_unpublished` seeds the first Windows argument (RCX).

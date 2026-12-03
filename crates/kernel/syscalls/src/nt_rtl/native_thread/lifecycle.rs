@@ -22,9 +22,9 @@ pub(super) fn prepare(task: &Task, creator: u64, generation: u64, output: u64) -
         parent.tgid.load(Ordering::Acquire), task.tid, parent.nt_peb(), stack.as_u64(),
         stack.as_u64() + request.stack_size, &mm) {
         Ok(teb) => teb,
-        Err(_) => { let _ = mm.munmap(stack, request.stack_size as usize); return abi::NO_MEMORY; }
+        Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); return abi::NO_MEMORY; }
     };
-    let rollback = || { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); let _ = mm.munmap(stack, request.stack_size as usize); };
+    let rollback = || { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); };
     if uaccess::put_user_u64(output, teb.as_u64()).is_err()
         || output.checked_add(8).is_none_or(|p| uaccess::put_user_u64(p, parent.nt_peb()).is_err()) { rollback(); return abi::INVALID; }
     let mut parent_state = parent.nt_native_thread.lock();
@@ -78,7 +78,7 @@ pub(crate) fn cleanup_at_exit(task: &Task) {
     // SAFETY: terminal task owns its mm until the canonical exit path drops it.
     let Some(mm) = (unsafe { task.mm_ref() }) else { return; };
     if let Some(teb) = hal::UserVirtAddr::new(task.nt_teb()) { let _ = elf_load::process_env::unmap_thread_teb(teb, mm); }
-    if let Some(stack) = hal::UserVirtAddr::new(child.stack) { let _ = mm.munmap(stack, child.size as usize); }
+    if let Some(stack) = hal::UserVirtAddr::new(child.stack) { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, child.size as usize); }
     task.set_nt_teb(0);
     task.nt_creation_pending.store(false, Ordering::Release);
 }

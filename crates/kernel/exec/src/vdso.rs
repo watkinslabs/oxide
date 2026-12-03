@@ -39,7 +39,7 @@ pub fn map_into(mm: &AddressSpace, blob: &[u8], machine: u16, vvar_pa: u64) -> O
         VmaBacking::KernelFrame { pa: vvar_pa }, true).ok()?;
     if mm.mmap(Some(image_hint), total, VmaProt::READ | VmaProt::EXEC, VmaFlags::PRIVATE,
         VmaBacking::KernelBytes { data, off: 0 }, true).is_err() {
-        let _ = mm.munmap(vvar_hint, PAGE);
+        let _ = crate::nt_unmap::unmap_range(&mm, vvar_hint, PAGE);
         return None;
     }
     if let Some(offset) = restorer { mm.set_vdso_rt_sigreturn(base + offset); }

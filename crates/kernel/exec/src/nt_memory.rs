@@ -200,7 +200,7 @@ pub fn allocate_with_write_watch(as_: &AddressSpace, base: Option<UserVirtAddr>,
             vmm::MmapError::Vmm(_) => NtStatus::NoMemory,
         })?;
     if write_watch && as_.register_write_watch(base.as_u64(), size).is_err() {
-        let _ = as_.munmap(base, size); return Err(NtStatus::InvalidParameter);
+        let _ = crate::nt_unmap::unmap_range(as_, base, size); return Err(NtStatus::InvalidParameter);
     }
     Ok(NtAllocation { base, size, protection: actual, reserved: !committed })
 }

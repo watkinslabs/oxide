@@ -53,9 +53,9 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
         Err(vmm::MmapError::Exists) => return Err(crate::nt_dispatch::STATUS_CONFLICTING_ADDRESSES),
         Err(vmm::MmapError::Vmm(_)) => return Err(crate::nt_dispatch::STATUS_NO_MEMORY),
     };
-    if !mm.set_mapping_origin(mapped) { let _ = mm.munmap(mapped, len); return Err(crate::nt_dispatch::STATUS_NO_MEMORY); }
+    if !mm.set_mapping_origin(mapped) { let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, len); return Err(crate::nt_dispatch::STATUS_NO_MEMORY); }
     if elf_load::nt_image_section::protect_view(mm, mapped, &image.spans).is_err() {
-        let _ = mm.munmap(mapped, len);
+        let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, len);
         return Err(decide::STATUS_INVALID_IMAGE_FORMAT);
     }
     // The view is mapped PE text. Publish its extent in the address space's PE

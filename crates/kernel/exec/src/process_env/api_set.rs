@@ -21,7 +21,7 @@ pub(super) fn map(as_: &AddressSpace, map: Option<&pe::apiset::Namespace<'_>>) -
     let bytes = mapped_bytes(map).ok_or(Error::Einval)?;
     let reservation = as_.mmap(None, bytes, VmaProt::READ, VmaFlags::PRIVATE, VmaBacking::Anonymous, false)
         .map_err(|_| Error::Einval)?;
-    as_.munmap(reservation, bytes).map_err(|_| Error::Einval)?;
+    crate::nt_unmap::unmap_range(as_, reservation, bytes).map_err(|_| Error::Einval)?;
     let mut image = alloc::vec![0u8; bytes];
     image[..map.bytes().len()].copy_from_slice(map.bytes());
     let data = as_.stash_bytes(image.into_boxed_slice());
@@ -34,7 +34,7 @@ pub(super) fn map(as_: &AddressSpace, map: Option<&pe::apiset::Namespace<'_>>) -
 /// # C: O(1)
 pub(super) fn unmap(as_: &AddressSpace, map: Option<&pe::apiset::Namespace<'_>>, address: u64) {
     let (Some(map), Some(base)) = (map, UserVirtAddr::new(address)) else { return };
-    if let Some(bytes) = mapped_bytes(map) { let _ = as_.munmap(base, bytes); }
+    if let Some(bytes) = mapped_bytes(map) { let _ = crate::nt_unmap::unmap_range(as_, base, bytes); }
 }
 
 #[cfg(test)]

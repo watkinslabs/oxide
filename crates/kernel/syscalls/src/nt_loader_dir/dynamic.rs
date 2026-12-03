@@ -393,4 +393,4 @@ fn narrow_name(wide: &[u8]) -> Option<Vec<u8>> {
 #[cfg(target_arch = "x86_64")]
 fn narrow_base_name(name: &[u8]) -> Vec<u8> { name.rsplit(|byte| *byte == b'\\' || *byte == b'/').next().unwrap_or(name).to_vec() }
 #[cfg(target_arch = "x86_64")]
-fn unmap(as_: &vmm::AddressSpace, base: u64, size: u32) { if let Some(base) = hal::UserVirtAddr::new(base) { let _ = as_.munmap(base, size as usize); } }
+fn unmap(as_: &vmm::AddressSpace, base: u64, size: u32) { if let Some(base) = hal::UserVirtAddr::new(base) { let _ = elf_load::nt_unmap::unmap_range(&as_, base, size as usize); } }

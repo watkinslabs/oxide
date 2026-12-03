@@ -1344,12 +1344,12 @@ fn dispatch_service(call: NtCall) -> u64 {
                     Err(vmm::MmapError::Vmm(_)) => return STATUS_NO_MEMORY,
                 };
                 if !mm.set_mapping_origin(mapped) {
-                    let _ = mm.munmap(mapped, requested_size as usize);
+                    let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, requested_size as usize);
                     return STATUS_NO_MEMORY;
                 }
                 if uaccess::put_user_u64(base.as_u64(), mapped.as_u64()).is_err()
                     || uaccess::put_user_u64(size.as_u64(), requested_size).is_err() {
-                    let _ = mm.munmap(mapped, requested_size as usize);
+                    let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, requested_size as usize);
                     return STATUS_INVALID_PARAMETER;
                 }
                 STATUS_SUCCESS
