@@ -68,6 +68,17 @@ pub fn gpu_plan_from_env(headless: bool, memory: &str) -> Result<GpuPlan, u8> {
         headless, memory, &hostmem))
 }
 
+/// `-vnc` arguments for `OXIDE_QEMU_VNC=<unix socket path>`: a display
+/// with a 2D surface beside a GL scanout, so `egl-headless` reads each frame
+/// back and QMP `screendump` has pixels. Unset or empty adds none. # C: O(1)
+pub fn vnc_args(value: Option<&str>) -> Option<[String; 2]> {
+    let path = value.filter(|path| !path.is_empty())?;
+    Some(["-vnc".to_string(), format!("unix:{path}")])
+}
+
+/// # C: O(1)
+pub fn vnc_args_from_env() -> Option<[String; 2]> { vnc_args(std::env::var("OXIDE_QEMU_VNC").ok().as_deref()) }
+
 fn env_dim(key: &str, dflt: u32) -> u32 {
     std::env::var(key).ok().and_then(|v| v.parse::<u32>().ok()).filter(|v| *v > 0).unwrap_or(dflt)
 }
@@ -96,5 +107,12 @@ mod tests {
         assert_eq!(plan.mem_object.as_deref(), Some("memory-backend-memfd,id=oxmem0,size=4G,share=on"));
         assert_eq!(plan.machine_suffix, ",memory-backend=oxmem0");
         assert_eq!(gpu_plan(GpuKind::Venus, 1, 1, false, "4G", "1G").display, "gtk,gl=on");
+    }
+
+    #[test]
+    fn vnc_adds_a_unix_socket_display_only_when_named() {
+        assert_eq!(vnc_args(None), None);
+        assert_eq!(vnc_args(Some("")), None);
+        assert_eq!(vnc_args(Some("/tmp/x/vnc.sock")), Some(["-vnc".to_string(), "unix:/tmp/x/vnc.sock".to_string()]));
     }
 }
