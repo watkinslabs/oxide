@@ -6,9 +6,8 @@ use syscall::nt::NtCall;
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-use crate::nt_duplicate_policy::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS};
+use crate::nt_duplicate_policy::{duplicate_access, source, source_access, Source, DUPLICATE_CLOSE_SOURCE};
 
 /// Duplicate one process-local NT handle from the seven-argument service
 /// shape: three handles, the output handle pointer, and three `ULONG`s the
@@ -29,21 +28,32 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         return Some(STATUS_INVALID_PARAMETER);
     }
     let table = cur.thread_group.nt_handles();
+    let kind = source(request.source);
     let source_handle = sched::nt_object::NtHandle::from_raw(request.source);
-    let Some(granted) = table.access(source_handle) else { return Some(STATUS_INVALID_HANDLE); };
-    let access = if request.options & DUPLICATE_SAME_ACCESS != 0 { granted } else {
-        if request.access & !granted != 0 { return Some(STATUS_ACCESS_DENIED); }
-        request.access
+    let entry_access = match kind {
+        Source::Table => { let Some(granted) = table.access(source_handle) else { return Some(STATUS_INVALID_HANDLE); }; granted }
+        Source::CurrentProcess | Source::CurrentThread => 0,
     };
-    let Some(duplicate) = table.duplicate(source_handle, access) else { return Some(STATUS_INVALID_HANDLE); };
-    let flags = crate::nt_duplicate_policy::duplicate_flags(request.attributes, request.options,
-        table.flags(source_handle).unwrap_or(0));
+    let access = match duplicate_access(source_access(kind, entry_access), request.access, request.options) {
+        Ok(access) => access, Err(status) => return Some(status),
+    };
+    // A pseudo-handle names the caller's own process or thread: the duplicate
+    // is a real handle to that object, as an open of it would return.
+    let duplicate = match kind {
+        Source::Table => table.duplicate(source_handle, access),
+        Source::CurrentProcess => cur.thread_group.leader_task().and_then(|task| table.insert(table.new_process(task), access)),
+        Source::CurrentThread => sched::registry::lookup(cur.tid).and_then(|task| table.insert(table.new_thread(task), access)),
+    };
+    let Some(duplicate) = duplicate else { return Some(STATUS_INVALID_HANDLE); };
+    let source_flags = if kind == Source::Table { table.flags(source_handle).unwrap_or(0) } else { 0 };
+    let flags = crate::nt_duplicate_policy::duplicate_flags(request.attributes, request.options, source_flags);
     let _ = table.set_flags(duplicate, flags);
     if uaccess::put_user_u64(request.target, u64::from(duplicate.raw())).is_err() {
         let _ = table.close(duplicate);
         return Some(STATUS_INVALID_PARAMETER);
     }
-    if request.options & DUPLICATE_CLOSE_SOURCE != 0 {
+    // Closing a pseudo-handle closes nothing.
+    if request.options & DUPLICATE_CLOSE_SOURCE != 0 && kind == Source::Table {
         // Source consumption is a normal NT close: object-specific owners
         // must observe it, while protected sources remain live.
         let _ = crate::nt_dispatch::close_native_handle(&table, source_handle.raw());
