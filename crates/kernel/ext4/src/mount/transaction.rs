@@ -209,7 +209,14 @@ impl Mount {
     {
         // SAFETY: activation ownership precedes journal admission and inode allocation.
         let _activation = unsafe { self.quota_activation.read() };
-        self.run_journaled_deferred(self.planned_credits(plan)?, f)
+        let scope = self.begin_journal(self.planned_credits(plan)?)?;
+        let result = f(self);
+        if matches!(result, Err(MountError::BlockIo))
+            && !self.journal_aborted.load(core::sync::atomic::Ordering::Acquire) {
+            self.filesystem_error(MountError::BlockIo, crate::mount::ErrorPhase::Metadata,
+                crate::mount::ErrorDisposition::Policy);
+        }
+        scope.finish_deferred(result)
     }
 
     /// Replay bypasses live allocation publication; retire derived indexes

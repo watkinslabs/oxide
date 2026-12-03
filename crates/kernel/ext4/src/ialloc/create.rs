@@ -75,7 +75,7 @@ impl Mount {
         cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
         let parent_ino = parent.ino;
-        self.create_op(|mount| mount.create_credits(Some(parent_ino), 0, metadata), |m| {
+        self.create_op(|mount| mount.create_credits_with_parent(parent, 0, metadata), |m| {
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(parent_group, false, |new| {
             let new_ino = new.ino;
@@ -199,7 +199,10 @@ impl Mount {
         charge: impl FnOnce() -> Result<(), MountError>,
         cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<(u32, inode::Inode), MountError> {
-        self.create_op(|mount| mount.create_credits(Some(parent_ino), 1, metadata), |m| {
+        self.create_op(|mount| match parent {
+            Some(parent) => mount.create_credits_with_parent(parent, 1, metadata),
+            None => mount.create_credits(Some(parent_ino), 1, metadata),
+        }, |m| {
             let bs = m.sb.block_size as usize;
             let parent_group = (parent_ino - 1) / m.sb.inodes_per_group;
             m.with_new_inode_cleanup(parent_group, true, |new| {
@@ -275,7 +278,7 @@ impl Mount {
         charge: impl FnOnce() -> Result<(), MountError>,
         cleanup: impl FnOnce() -> Result<(), MountError>,
     ) -> Result<u32, MountError> {
-        self.create_op(|mount| mount.create_credits(Some(parent.ino), 0, metadata), |m| m.create_mknod_in_transaction_with_parent(
+        self.create_op(|mount| mount.create_credits_with_parent(parent, 0, metadata), |m| m.create_mknod_in_transaction_with_parent(
             Some(parent), parent.ino, name, mode, rdev, uid, gid, metadata, charge, cleanup))
     }
 

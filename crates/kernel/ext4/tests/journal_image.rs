@@ -114,6 +114,7 @@ fn create_file_public_entry_is_atomic() {
     let m = ext4::Mount::open(disk.clone()).unwrap();
     let n = m.create_file(2, b"atomic", 0o644, 0, 0).unwrap();
     assert!(n > 0);
+    m.commit_batch().expect("explicit low-level durability boundary");
     // Re-open: file is visible (transaction committed).
     drop(m);
     let m2 = ext4::Mount::open(disk).unwrap();
