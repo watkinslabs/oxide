@@ -14,7 +14,7 @@ pub enum Record {
     ProcessorPerformance, FileCache, Interrupt, TimeAdjustment, KernelDebugger, CurrentTimeZone,
     NumaProcessorMap, SharedDataAlignment, LogicalProcessor, IdleCycleTime, ProcessId,
     DynamicTimeZone, CodeIntegrity, BrandString, KernelDebuggerEx, ProcessorFeatures, CpuSet,
-    LeapSecond, FeaturesBitMap, WineVersion,
+    LeapSecond, FeaturesBitMap, WineVersion, FirmwareTable,
 }
 
 pub const BASIC: u32 = 0;
@@ -122,8 +122,7 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         HANDLE | EXTENDED_HANDLE => Some(Class::Unsupported(INVALID_INFO_CLASS)),
         // No kernel-module list in the loader-module record form.
         MODULE | MODULE_EX => Some(Class::Unsupported(INVALID_INFO_CLASS)),
-        // No raw firmware-table owner (SMBIOS/ACPI images are parsed, not kept).
-        FIRMWARE_TABLE => Some(Class::Unsupported(NOT_IMPLEMENTED)),
+        FIRMWARE_TABLE => decided(query(Variable, Fault, Local), Record::FirmwareTable),
         // The registry is a userspace service with no quota accounting.
         REGISTRY_QUOTA => Some(Class::Unsupported(INVALID_INFO_CLASS)),
         _ => None,

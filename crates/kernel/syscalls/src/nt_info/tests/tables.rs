@@ -38,6 +38,21 @@ fn process_set_refusals_follow_the_reference() {
     assert!(ps::class(crate::nt_info::process_query::HANDLE_COUNT).is_none());
 }
 
+/// The service manager's marking: an exact handle-sized buffer, else
+/// LENGTH_MISMATCH; the named process admitted for SET_INFORMATION.
+#[test]
+fn make_process_system_takes_a_handle_sized_buffer_and_the_set_right() {
+    let (contract, record) = decided(ps::class(ps::WINE_MAKE_PROCESS_SYSTEM));
+    assert_eq!(record, ps::Record::MakeSystem);
+    assert_eq!((contract.length, contract.null, contract.target, contract.reports),
+        (Length::Exact(8), Null::Fault, Target::Handle(crate::nt_info::handle::PROCESS_SET_INFORMATION), false));
+    let decision = crate::nt_info::contract::decide(contract, 4, false, true, |_| Ok(()));
+    assert_eq!((decision.status, decision.transfer), (INFO_LENGTH_MISMATCH, None));
+    let decision = crate::nt_info::contract::decide(contract, 8, false, false, |_| Err(INVALID_HANDLE));
+    assert_eq!(decision.status, INVALID_HANDLE);
+    assert_eq!(crate::nt_info::contract::decide(contract, 8, false, true, |_| Ok(())).transfer, Some(8));
+}
+
 #[test]
 fn process_set_values_are_checked_before_the_handle() {
     assert_eq!(ps::affinity(0, 0b11), Err(INVALID_PARAMETER));

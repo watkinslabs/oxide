@@ -49,6 +49,7 @@ pub fn variable(record: Record, info: u64, length: u32, ret_len: u64) -> u64 {
             answer(bytes, SUCCESS)
         }
         Record::IdleCycleTime => idle_cycle_times(info, length, ret_len),
+        Record::FirmwareTable => firmware_table(info, length, ret_len),
         // The plain service names no query input, which the extended class requires.
         Record::CpuSet => INVALID_PARAMETER,
         Record::ProcessId => process_id(info, length, ret_len),
@@ -120,6 +121,27 @@ fn idle_cycle_times(info: u64, length: u32, ret_len: u64) -> u64 {
     if let Err(status) = rec::ex_fits(bytes.len() as u32, length) { return report(ret_len, Some(bytes.len() as u32), status); }
     if !write(info, &bytes) { return ACCESS_VIOLATION; }
     report(ret_len, Some(bytes.len() as u32), SUCCESS)
+}
+
+/// Class 76: the request header is read from the caller's buffer; the raw
+/// SMBIOS data comes from the firmware owner. # C: O(table)
+fn firmware_table(info: u64, length: u32, ret_len: u64) -> u64 {
+    use super::firmware_table as ft;
+    let header = if length < ft::HEADER_BYTES { (0, 0) } else {
+        match (uaccess::get_user_u32(info), uaccess::get_user_u32(info.wrapping_add(4))) {
+            (Ok(provider), Ok(action)) => (provider, action),
+            _ => return ACCESS_VIOLATION,
+        }
+    };
+    let data = firmware::smbios::rsmb();
+    let answer = ft::answer(length, header.0, header.1, data.as_deref());
+    if let Some(size) = answer.table_length {
+        if uaccess::put_user_u32(info.wrapping_add(ft::TABLE_LENGTH_OFFSET), size).is_err() { return ACCESS_VIOLATION; }
+    }
+    if let Some(table) = answer.table {
+        if !write(info.wrapping_add(u64::from(ft::HEADER_BYTES)), &table) { return ACCESS_VIOLATION; }
+    }
+    report(ret_len, Some(answer.reported), answer.status)
 }
 
 /// Every NT process the registry holds, leaders only. # C: O(tasks)

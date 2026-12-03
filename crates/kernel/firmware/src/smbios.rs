@@ -32,6 +32,18 @@ pub struct DmiId {
 }
 
 static DMI: Spinlock<Option<DmiId>, DmiLock> = Spinlock::new(None);
+/// The firmware's structure table in the raw SMBIOS data form, kept for the
+/// NT firmware-table provider `RSMB`.
+static RSMB: Spinlock<Option<Vec<u8>>, DmiLock> = Spinlock::new(None);
+
+/// Raw SMBIOS data header: calling method, major, minor, DMI revision, then
+/// the structure-table length (u32 LE).
+pub const RSMB_HEADER_BYTES: usize = 8;
+const END_OF_TABLE: u8 = 127;
+
+/// The firmware structure table as raw SMBIOS data (header + structures
+/// through end-of-table); `None` when no tables were found. # C: O(table) clone
+pub fn rsmb() -> Option<Vec<u8>> { RSMB.lock().clone() }
 
 /// Snapshot the decoded DMI identity for the sysfs `dmi` class. # C: O(1) clone
 pub fn dmi() -> Option<DmiId> { DMI.lock().clone() }
@@ -76,7 +88,7 @@ fn decode_ep3(hhdm: u64, ep: &[u8]) -> Option<DmiId> {
     if ep_len < 0x18 || ep_len > ep.len() || !checksum_ok(&ep[..ep_len]) { return None; }
     let max_len = u32::from_le_bytes(ep[0x0C..0x10].try_into().ok()?) as usize; // table max size
     let table_pa = u64::from_le_bytes(ep[0x10..0x18].try_into().ok()?);         // table address
-    decode_at(hhdm, table_pa, max_len)
+    decode_at(hhdm, table_pa, max_len, [ep[0x07], ep[0x08], ep[0x09]])
 }
 
 /// Decode from an SMBIOS 2.1 (`_SM_`) 32-bit entry point.
@@ -87,11 +99,12 @@ fn decode_ep2(hhdm: u64, ep: &[u8]) -> Option<DmiId> {
     if &ep[0x10..0x15] != b"_DMI_" || !checksum_ok(&ep[0x10..0x1F]) { return None; }
     let table_len = u16::from_le_bytes(ep[0x16..0x18].try_into().ok()?) as usize; // table length
     let table_pa = u32::from_le_bytes(ep[0x18..0x1C].try_into().ok()?) as u64;    // table address
-    decode_at(hhdm, table_pa, table_len)
+    decode_at(hhdm, table_pa, table_len, [ep[0x06], ep[0x07], ep[0x1E]])
 }
 
-/// View the SMBIOS structure table via the HHDM and decode it.
-fn decode_at(hhdm: u64, table_pa: u64, max_len: usize) -> Option<DmiId> {
+/// View the SMBIOS structure table via the HHDM, decode it and keep its raw
+/// form; `version` is the entry point's major, minor and revision.
+fn decode_at(hhdm: u64, table_pa: u64, max_len: usize, version: [u8; 3]) -> Option<DmiId> {
     if table_pa == 0 || max_len == 0 || max_len > SMBIOS_MAX_TABLE_LEN { return None; }
     // SAFETY: table_pa/max_len come from the validated entry point; the table
     // lies in the same HHDM-mapped firmware region as the anchor (GRUB
@@ -99,7 +112,34 @@ fn decode_at(hhdm: u64, table_pa: u64, max_len: usize) -> Option<DmiId> {
     let tbl: &[u8] = unsafe {
         core::slice::from_raw_parts((hhdm + table_pa) as *const u8, max_len)
     };
+    *RSMB.lock() = Some(rsmb_image(version, tbl));
     Some(decode_tables(tbl))
+}
+
+/// Raw SMBIOS data for `tbl`: the header naming `version` (major, minor,
+/// revision) and the structures through end-of-table, or through the last
+/// whole structure when the table has none. # C: O(table)
+pub fn rsmb_image(version: [u8; 3], tbl: &[u8]) -> Vec<u8> {
+    let table = &tbl[..table_extent(tbl)];
+    let mut out = Vec::with_capacity(RSMB_HEADER_BYTES + table.len());
+    out.extend_from_slice(&[0, version[0], version[1], version[2]]);
+    out.extend_from_slice(&(table.len() as u32).to_le_bytes());
+    out.extend_from_slice(table);
+    out
+}
+
+/// Bytes of `tbl` up to and including the end-of-table structure. # C: O(table)
+fn table_extent(tbl: &[u8]) -> usize {
+    let mut off = 0usize;
+    for _ in 0..MAX_STRUCTURES {
+        if off + 4 > tbl.len() { break; }
+        let flen = tbl[off + 1] as usize;
+        if flen < 4 || off + flen > tbl.len() { break; }
+        let end = off + flen + strset_span(&tbl[off + flen..]);
+        if tbl[off] == END_OF_TABLE { return end; }
+        off = end;
+    }
+    off
 }
 
 fn checksum_ok(bytes: &[u8]) -> bool {
@@ -131,7 +171,7 @@ fn decode_tables(tbl: &[u8]) -> DmiId {
             }
             2 => { out.board_vendor = s(0x04); out.board_name = s(0x05); out.board_version = s(0x06); }
             3 => { out.chassis_vendor = s(0x04); out.chassis_version = s(0x06); }
-            127 => break, // End-of-table
+            END_OF_TABLE => break,
             _ => {}
         }
         off += flen + strset_len;
@@ -181,7 +221,7 @@ fn store(id: DmiId) { *DMI.lock() = Some(id); }
 mod tests {
     use alloc::vec::Vec;
 
-    use super::{checksum_ok, decode_tables, fmt_uuid, smbios_string, strset_span};
+    use super::{checksum_ok, decode_tables, fmt_uuid, rsmb_image, smbios_string, strset_span, RSMB_HEADER_BYTES};
 
     #[test]
     fn string_set_indexes_are_one_based() {
@@ -233,5 +273,34 @@ mod tests {
         assert_eq!(id.product_uuid, b"12345678-9abc-def0-1122-334455667788");
         assert_eq!(id.board_vendor, b"QEMU");
         assert_eq!(id.board_name, b"Board");
+    }
+
+    /// The raw SMBIOS data form: version header, u32 length, structures
+    /// through end-of-table; trailing bytes past it are not part of the table.
+    #[test]
+    fn rsmb_image_keeps_structures_through_end_of_table() {
+        let mut table = Vec::new();
+        table.extend_from_slice(&[4, 0x2a, 0x00, 0x04]);
+        table.extend_from_slice(&[0u8; 0x2a - 4]);
+        table.extend_from_slice(b"QEMU\0pc\0\0");
+        table.extend_from_slice(&[127, 4, 0x01, 0x04, 0, 0]);
+        let used = table.len();
+        // Bytes past end-of-table that would parse as one more structure.
+        table.extend_from_slice(&[0x99, 4, 0, 0, 0, 0]);
+        let image = rsmb_image([2, 8, 0], &table);
+        assert_eq!(&image[..4], &[0, 2, 8, 0]);
+        assert_eq!(u32::from_le_bytes(image[4..8].try_into().unwrap()) as usize, used);
+        assert_eq!(&image[RSMB_HEADER_BYTES..], &table[..used]);
+    }
+
+    #[test]
+    fn rsmb_image_without_end_of_table_stops_at_the_last_whole_structure() {
+        let mut table = Vec::new();
+        table.extend_from_slice(&[1, 0x08, 1, 0, 1, 0, 0, 0]);
+        table.extend_from_slice(b"QEMU\0\0");
+        let whole = table.len();
+        table.extend_from_slice(&[2, 0x40, 0, 0]);
+        let image = rsmb_image([3, 0, 0], &table);
+        assert_eq!(image.len(), RSMB_HEADER_BYTES + whole);
     }
 }

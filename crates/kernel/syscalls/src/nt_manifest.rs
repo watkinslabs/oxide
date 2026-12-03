@@ -58,6 +58,8 @@ pub(crate) mod nt_desktop_names;
 // Desktop-process policy (`31fl§6`): launch inputs, waits and the desktop procedure.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) mod nt_desktop_process;
+// System processes and the object-server shutdown (`31fl§6`).
+pub(crate) mod nt_system_process;
 // nt_process_create (its sole real caller) is x86-64-only (KI-0713: no
 // AArch64 NtCreateUserProcess yet); kept hosted-testable on every host arch.
 #[cfg(any(test, target_arch = "x86_64"))]
