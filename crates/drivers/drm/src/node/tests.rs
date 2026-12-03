@@ -19,6 +19,10 @@ mod publication;
 #[path = "tests/venus.rs"]
 mod venus;
 mod venus_fences;
+#[path = "tests/virgl.rs"]
+mod virgl;
+#[path = "tests/prime.rs"]
+mod prime;
 
 static LAST_SCANOUT_DRIVER_KEY: AtomicU32 = AtomicU32::new(0);
 
@@ -34,13 +38,14 @@ fn record_destroy(driver_key: ScanoutDriverKey, _res_id: u32) -> bool {
     true
 }
 
-fn record_set_scanout(driver_key: ScanoutDriverKey, _res_id: u32, _w: u32, _h: u32, _d: DamageRect) -> bool {
+fn record_set_scanout(driver_key: ScanoutDriverKey, _res_id: u32, _w: u32, _h: u32, _d: DamageRect,
+    _upload: bool) -> bool {
     LAST_SCANOUT_DRIVER_KEY.store(driver_key.raw(), Ordering::Release);
     true
 }
 
 fn record_set_cursor(driver_key: ScanoutDriverKey, _res_id: u32, _w: u32, _h: u32,
-    _x: i32, _y: i32, _hot_x: i32, _hot_y: i32) -> bool {
+    _x: i32, _y: i32, _hot_x: i32, _hot_y: i32, _upload: bool) -> bool {
     LAST_SCANOUT_DRIVER_KEY.store(driver_key.raw(), Ordering::Release);
     true
 }
@@ -133,7 +138,7 @@ fn record_boot(driver_key: ScanoutDriverKey) -> u32 {
         let ops8 = scanout_ops(8).unwrap();
         assert_eq!(ops7.driver_key.raw(), 0x7001);
         assert_eq!(ops8.driver_key.raw(), 0x8002);
-        assert!((ops7.present)(ops7.driver_key, 42, 640, 480, DamageRect::full(640, 480)));
+        assert!((ops7.present)(ops7.driver_key, 42, 640, 480, DamageRect::full(640, 480), true));
         assert_eq!(LAST_SCANOUT_DRIVER_KEY.load(Ordering::Acquire), 0x7001);
         assert!((ops8.restore_console)(ops8.driver_key));
         assert_eq!(LAST_SCANOUT_DRIVER_KEY.load(Ordering::Acquire), 0x8002);

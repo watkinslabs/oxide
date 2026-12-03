@@ -40,7 +40,8 @@ const CLIP_RECT_BYTES: u64 = core::mem::size_of::<crate::damage::DrmClipRect>() 
 #[derive(Copy, Clone)]
 struct CursorState {
     card_id: u32,
-    handle: u32,
+    /// GEM object the cursor image holds a reference on.
+    obj: u32,
     res_id: u32,
 }
 
@@ -56,7 +57,7 @@ fn release_cursor(card_id: u32, state: CursorState) {
     if let Some(ops) = scanout_ops(card_id) {
         let _ = (ops.destroy_resource)(ops.driver_key, state.res_id);
     }
-    crate::dumb::unref_cursor_handle(card_id, state.handle);
+    crate::dumb::unref_cursor_handle(card_id, state.obj);
 }
 
 /// Drop the current hardware cursor before card teardown. Called while the
@@ -96,18 +97,18 @@ pub fn set_plane(card_id: u32, card: &Arc<dyn DrmDriver>, arg: u64, token: u64) 
         // driver contradicting itself, not a request worth serving.
         let set_cursor = match ops.set_cursor { Some(f) => f, None => return einval() };
         if p.fb_id == 0 {
-            if !set_cursor(ops.driver_key, 0, 0, 0, p.crtc_x, p.crtc_y, 0, 0) { return einval(); }
+            if !set_cursor(ops.driver_key, 0, 0, 0, p.crtc_x, p.crtc_y, 0, 0, false) { return einval(); }
             if let Some(old) = take_cursor(card_id) { release_cursor(card_id, old); }
             return 0;
         }
-        let (res_id, w, h) = match crate::crtc::fb_scanout_resource(card_id, ops, p.fb_id) {
+        let (res_id, w, h, upload) = match crate::crtc::fb_scanout_resource(card_id, ops, p.fb_id) {
             Some(v) => v, None => return einval(),
         };
         if w > 64 || h > 64 || p.crtc_w != w || p.crtc_h != h
             || p.src_x != 0 || p.src_y != 0 || p.src_w != w << 16 || p.src_h != h << 16 {
             return einval();
         }
-        return if set_cursor(ops.driver_key, res_id, w, h, p.crtc_x, p.crtc_y, 0, 0) { 0 } else { einval() };
+        return if set_cursor(ops.driver_key, res_id, w, h, p.crtc_x, p.crtc_y, 0, 0, upload) { 0 } else { einval() };
     }
     if idx != 0 { return einval(); }
     if p.fb_id == 0 {
@@ -119,10 +120,10 @@ pub fn set_plane(card_id: u32, card: &Arc<dyn DrmDriver>, arg: u64, token: u64) 
         }
         return 0;
     }
-    let (res_id, w, h) = match crate::crtc::fb_scanout_resource(card_id, ops, p.fb_id) {
+    let (res_id, w, h, upload) = match crate::crtc::fb_scanout_resource(card_id, ops, p.fb_id) {
         Some(v) => v, None => return einval(),
     };
-    if !(ops.present)(ops.driver_key, res_id, w, h, crate::node::DamageRect::full(w, h)) { return einval(); }
+    if !(ops.present)(ops.driver_key, res_id, w, h, crate::node::DamageRect::full(w, h), upload) { return einval(); }
     crate::crtc::set_current_fb(card_id, p.fb_id);
     crate::crtc::set_owner(card_id, token);
     0
@@ -159,10 +160,10 @@ pub fn atomic_primary(card_id: u32, card: &Arc<dyn DrmDriver>, crtc_id: u32, fb_
         }
         return 0;
     }
-    let (res_id, width, height) = match crate::crtc::fb_scanout_resource(card_id, ops, fb_id) {
+    let (res_id, width, height, upload) = match crate::crtc::fb_scanout_resource(card_id, ops, fb_id) {
         Some(v) => v, None => return einval(),
     };
-    let presented = (ops.present)(ops.driver_key, res_id, width, height, crate::node::DamageRect::full(width, height));
+    let presented = (ops.present)(ops.driver_key, res_id, width, height, crate::node::DamageRect::full(width, height), upload);
     if !presented || trace_budget() {
         klog::write_raw(b"[DRM-ATOMIC] resource="); klog::write_hex_u64(res_id as u64);
         klog::write_raw(if presented { b" present=ok\n" } else { b" present=fail\n" });
@@ -198,7 +199,7 @@ fn set_cursor(card_id: u32, card: &Arc<dyn DrmDriver>, token: u64, flags: u32, c
     }
     let set_cursor = match ops.set_cursor { Some(f) => f, None => return enxio() };
     if handle == 0 {
-        if !set_cursor(ops.driver_key, 0, 0, 0, x, y, 0, 0) { return einval(); }
+        if !set_cursor(ops.driver_key, 0, 0, 0, x, y, 0, 0, false) { return einval(); }
         if let Some(old) = take_cursor(card_id) { release_cursor(card_id, old); }
         return move_after_image(&ops, plan.mov, x, y);
     }
@@ -215,20 +216,20 @@ fn set_cursor(card_id: u32, card: &Arc<dyn DrmDriver>, token: u64, flags: u32, c
     if buf_w != width || buf_h != height || pitch != width.saturating_mul(4) {
         return einval();
     }
-    if !crate::dumb::ref_cursor_handle(card_id, token, handle) { return einval(); }
+    let Some(obj) = crate::dumb::ref_cursor_handle(card_id, token, handle) else { return einval() };
     let Some(res_id) = (ops.create_from_pa)(ops.driver_key, pa, width, height, width.saturating_mul(4), DRM_FORMAT_ARGB8888) else {
-        crate::dumb::unref_cursor_handle(card_id, handle);
+        crate::dumb::unref_cursor_handle(card_id, obj);
         return einval();
     };
-    if !set_cursor(ops.driver_key, res_id, width, height, x, y, hot_x, hot_y) {
+    if !set_cursor(ops.driver_key, res_id, width, height, x, y, hot_x, hot_y, true) {
         let _ = (ops.destroy_resource)(ops.driver_key, res_id);
-        crate::dumb::unref_cursor_handle(card_id, handle);
+        crate::dumb::unref_cursor_handle(card_id, obj);
         return einval();
     }
     let old = {
         let mut cursors = CURSORS.lock();
         let old = cursors.iter().position(|state| state.card_id == card_id).map(|idx| cursors.remove(idx));
-        cursors.push(CursorState { card_id, handle, res_id });
+        cursors.push(CursorState { card_id, obj, res_id });
         old
     };
     if let Some(old) = old { release_cursor(card_id, old); }
@@ -338,11 +339,11 @@ fn dirty_fb_inner(card_id: u32, arg: u64) -> i64 {
         DirtyVerdict::Refresh       => {}
     }
     let ops = match scanout_ops(card_id) { Some(o) => o, None => return einval() };
-    let (res_id, w, h) = match crate::crtc::fb_scanout_resource(card_id, ops, d.fb_id) {
+    let (res_id, w, h, upload) = match crate::crtc::fb_scanout_resource(card_id, ops, d.fb_id) {
         Some(v) => v, None => return einval(),
     };
     let damage = dirty_damage(&d, w, h);
-    if !(ops.present)(ops.driver_key, res_id, w, h, damage) { return einval(); }
+    if !(ops.present)(ops.driver_key, res_id, w, h, damage, upload) { return einval(); }
     crate::diag::record(crate::diag::Present::Dirty, d.fb_id, res_id);
     0
 }

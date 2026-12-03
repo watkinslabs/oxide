@@ -49,6 +49,7 @@ impl crate::DrmDriver for VenusDrv {
             | crate::VIRTGPU_PARAM_RESOURCE_BLOB | crate::VIRTGPU_PARAM_HOST_VISIBLE
             | crate::VIRTGPU_PARAM_CONTEXT_INIT => Ok(1),
             crate::VIRTGPU_PARAM_CROSS_DEVICE => Ok(0),
+            crate::VIRTGPU_PARAM_SUPPORTED_CAPSET_IDS => Ok(1 << VENUS_CAPSET),
             _ => Err(crate::Error::Inval),
         })
     }

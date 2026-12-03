@@ -17,18 +17,21 @@ pub struct ScanoutOps {
     pub create_from_pa: fn(driver_key: ScanoutDriverKey, pa: u64, w: u32, h: u32, pitch: u32, fmt_drm: u32) -> Option<u32>,
     /// Drop a previously-created runtime scanout resource.
     pub destroy_resource: fn(driver_key: ScanoutDriverKey, res_id: u32) -> bool,
-    /// Present `damage` of `res_id` on scanout 0. The driver uploads the
-    /// damaged region, binds the scanout when the binding changed, and
+    /// Present `damage` of `res_id` on scanout 0. With `upload` the driver
+    /// first uploads the damaged region from the guest backing (a dumb
+    /// buffer's private resource); a resource the host renders is presented
+    /// as is. The driver binds the scanout when the binding changed, and
     /// flushes. A rebind widens the upload to the whole surface, so a caller
     /// with no damage information passes `DamageRect::full`.
     pub present: fn(driver_key: ScanoutDriverKey, res_id: u32, w: u32, h: u32,
-                    damage: DamageRect) -> bool,
+                    damage: DamageRect, upload: bool) -> bool,
     /// Upload and publish a cursor resource on the driver's cursor queue.
     /// `None` on a card with no cursor plane, which is a distinct answer from a
     /// present entry point that fails: absent refuses the ioctl with `ENXIO`,
     /// present-and-failing with `EINVAL`.
+    /// `upload` as for `present`.
     pub set_cursor: Option<fn(driver_key: ScanoutDriverKey, res_id: u32, w: u32, h: u32,
-                              x: i32, y: i32, hot_x: i32, hot_y: i32) -> bool>,
+                              x: i32, y: i32, hot_x: i32, hot_y: i32, upload: bool) -> bool>,
     /// Move the currently published cursor without re-uploading it. `None` on a
     /// card that cannot move one, which refuses with `EFAULT`.
     pub move_cursor: Option<fn(driver_key: ScanoutDriverKey, x: i32, y: i32) -> bool>,

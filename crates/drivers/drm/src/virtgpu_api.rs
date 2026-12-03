@@ -19,6 +19,26 @@ pub const VIRTGPU_FENCE_TIMELINE: &str = "controlq";
 #[derive(Clone)]
 pub struct VirtgpuFence { pub fence: Arc<dma_buf::DmaFence>, pub ring_info: bool }
 
+/// One `RESOURCE_CREATE`: the host resource description, passed through
+/// unchanged (`format` is a virtio-gpu format), and its guest backing.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct VirtgpuResourceParams {
+    pub target: u32, pub format: u32, pub bind: u32, pub width: u32, pub height: u32, pub depth: u32,
+    pub array_size: u32, pub last_level: u32, pub nr_samples: u32, pub flags: u32,
+    /// 3D resource (`RESOURCE_CREATE_3D`) rather than a 2D one.
+    pub virgl: bool,
+    pub pa: u64,
+    pub size: u64,
+}
+
+/// One transfer between a resource's guest backing and its host copy.
+/// `ctx_id` is the submitting file's context (0 for a 2D device).
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct VirtgpuTransfer {
+    pub to_host: bool, pub ctx_id: u32, pub resource_id: u32,
+    pub bx: crate::DrmVirtgpu3dBox, pub offset: u64, pub level: u32, pub stride: u32, pub layer_stride: u32,
+}
+
 /// Driver facts the blob validation ladder reads.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct VirtgpuBlobCaps {

@@ -10,9 +10,9 @@ type TestDriverKey = crate::node::ScanoutDriverKey;
 
 fn scanout_key(raw: u32) -> TestDriverKey { TestDriverKey::from_raw(raw).unwrap() }
 fn test_create(_driver_key: TestDriverKey, _pa: u64, _w: u32, _h: u32, _pitch: u32, _fmt: u32) -> Option<u32> { None }
-fn test_present(_driver_key: TestDriverKey, _res_id: u32, _w: u32, _h: u32, _d: crate::node::DamageRect) -> bool { true }
+fn test_present(_driver_key: TestDriverKey, _res_id: u32, _w: u32, _h: u32, _d: crate::node::DamageRect, _upload: bool) -> bool { true }
 fn test_set_cursor(_driver_key: TestDriverKey, _res_id: u32, _w: u32, _h: u32,
-    _x: i32, _y: i32, _hot_x: i32, _hot_y: i32) -> bool { true }
+    _x: i32, _y: i32, _hot_x: i32, _hot_y: i32, _upload: bool) -> bool { true }
 fn test_move_cursor(_driver_key: TestDriverKey, _x: i32, _y: i32) -> bool { true }
 fn test_restore(_driver_key: TestDriverKey) -> bool { true }
 fn test_boot(_driver_key: TestDriverKey) -> u32 { 0 }
@@ -83,7 +83,6 @@ fn fb_plane_bounds_validation() {
     let buf = DumbBuf {
         card_id: 0,
         handle: 1, resource_id: 0, blob_mem: 0,
-        owner_token: 0,
         pa: 0x10_0000,
         size: 4096,
         order: 0,
@@ -92,8 +91,7 @@ fn fb_plane_bounds_validation() {
         pitch: 64,
         bpp: 32,
         refcnt: 1,
-        mmap_refs: 0,
-        deleted: false,
+        ..Default::default()
     };
 
     assert!(fb_plane_fits_buf(16, 16, DRM_FORMAT_XRGB8888, 64, 0, &buf));
@@ -125,7 +123,6 @@ fn table_insert_lookup_ref_unref() {
     t.insert_buf(DumbBuf {
         card_id: 0,
         handle: 1, resource_id: 0, blob_mem: 0,
-        owner_token: 0,
         pa: 0x10_0000,
         size: 4096,
         order: 0,
@@ -133,21 +130,18 @@ fn table_insert_lookup_ref_unref() {
         h: 4,
         pitch: 16,
         bpp: 32,
-        refcnt: 1,
-        mmap_refs: 0,
-        deleted: false,
-    });
+        refcnt: 1, ..Default::default() }, 0);
     assert!(t.find_buf(0, 1).is_some());
     assert!(t.find_buf(1, 1).is_none());
     assert!(t.find_buf(0, 2).is_none());
     assert!(t.ref_handle(0, 1));
     assert_eq!(t.find_buf(0, 1).unwrap().refcnt, 2);
     assert!(!t.ref_handle(0, 99));
-    assert_eq!(t.unref_handle(0, 1), None);
+    assert!(t.unref_handle(0, 1).is_none());
     assert_eq!(t.find_buf(0, 1).unwrap().refcnt, 1);
-    assert_eq!(t.unref_handle(0, 1), Some((0x10_0000, 0)));
+    assert_eq!(t.unref_handle(0, 1).map(|b| (b.pa, b.order)), Some((0x10_0000, 0)));
     assert!(t.find_buf(0, 1).is_none());
-    assert_eq!(t.unref_handle(0, 1), None);
+    assert!(t.unref_handle(0, 1).is_none());
 }
 
 #[test]
@@ -213,6 +207,7 @@ impl Drop for GlobalTablesClaim {
 fn reset_global_tables() {
     let mut t = TABLES.lock();
     t.bufs.clear();
+    t.handles.clear();
     t.fbs.clear();
 }
 
@@ -220,7 +215,6 @@ fn insert_global_buf(size: u64) {
     TABLES.lock().insert_buf(DumbBuf {
         card_id: 0,
         handle: 1, resource_id: 0, blob_mem: 0,
-        owner_token: 0,
         pa: 0x10_0000,
         size,
         order: 0,
@@ -228,10 +222,7 @@ fn insert_global_buf(size: u64) {
         h: 16,
         pitch: 64,
         bpp: 32,
-        refcnt: 1,
-        mmap_refs: 0,
-        deleted: false,
-    });
+        refcnt: 1, ..Default::default() }, 0);
 }
 
 #[test]
@@ -380,7 +371,6 @@ fn card_state_isolated() {
     t.insert_buf(DumbBuf {
         card_id: 0,
         handle: 1, resource_id: 0, blob_mem: 0,
-        owner_token: 0,
         pa: 0x10_0000,
         size: 4096,
         order: 0,
@@ -388,14 +378,10 @@ fn card_state_isolated() {
         h: 4,
         pitch: 16,
         bpp: 32,
-        refcnt: 1,
-        mmap_refs: 0,
-        deleted: false,
-    });
+        refcnt: 1, ..Default::default() }, 0);
     t.insert_buf(DumbBuf {
         card_id: 1,
         handle: 1, resource_id: 0, blob_mem: 0,
-        owner_token: 0,
         pa: 0x20_0000,
         size: 4096,
         order: 0,
@@ -403,10 +389,7 @@ fn card_state_isolated() {
         h: 4,
         pitch: 16,
         bpp: 32,
-        refcnt: 1,
-        mmap_refs: 0,
-        deleted: false,
-    });
+        refcnt: 1, ..Default::default() }, 0);
     t.fbs.push(FbObj {
         card_id: 0,
         fb_id: 7,
@@ -437,7 +420,8 @@ fn card_state_isolated() {
     assert_eq!(t.find_buf(1, 1).unwrap().pa, 0x20_0000);
     assert_eq!(t.find_fb(0, 7).unwrap().w, 4);
     assert_eq!(t.find_fb(1, 7).unwrap().w, 8);
-    assert_eq!(t.remove_card(0), (alloc::vec![(0x10_0000, 0)], Vec::new()));
+    let (freed, res) = t.remove_card(0);
+    assert_eq!((freed.iter().map(|b| (b.pa, b.order)).collect::<Vec<_>>(), res), (alloc::vec![(0x10_0000, 0)], Vec::new()));
     assert!(t.find_buf(0, 1).is_none());
     assert!(t.find_buf(1, 1).is_some());
     assert!(t.find_fb(0, 7).is_none());
@@ -450,7 +434,6 @@ fn card_remove_returns_scanout_resources() {
     t.insert_buf(DumbBuf {
         card_id: 0,
         handle: 1, resource_id: 0, blob_mem: 0,
-        owner_token: 0,
         pa: 0x10_0000,
         size: 4096,
         order: 0,
@@ -458,10 +441,7 @@ fn card_remove_returns_scanout_resources() {
         h: 4,
         pitch: 16,
         bpp: 32,
-        refcnt: 2,
-        mmap_refs: 0,
-        deleted: false,
-    });
+        refcnt: 2, ..Default::default() }, 0);
     t.fbs.push(FbObj {
         card_id: 0,
         fb_id: 7,
@@ -476,7 +456,8 @@ fn card_remove_returns_scanout_resources() {
         scanout_res_id: 42,
     });
 
-    assert_eq!(t.remove_card(0), (alloc::vec![(0x10_0000, 0)], alloc::vec![42]));
+    let (freed, res) = t.remove_card(0);
+    assert_eq!((freed.iter().map(|b| (b.pa, b.order)).collect::<Vec<_>>(), res), (alloc::vec![(0x10_0000, 0)], alloc::vec![42]));
     assert!(t.find_fb(0, 7).is_none());
     assert!(t.find_buf(0, 1).is_none());
 }

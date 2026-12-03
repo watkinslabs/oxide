@@ -27,6 +27,15 @@ impl crate::DrmDriver for FenceDrv {
     fn cap(&self, cap: u64) -> u64 { crate::default_cap(cap) }
     fn supports_syncobj(&self) -> bool { true }
     fn supports_syncobj_timeline(&self) -> bool { true }
+    // CONTEXT_INIT exists only on a device that negotiated it, for a capset
+    // the device lists.
+    fn virtgpu_getparam(&self, param: u64) -> Option<crate::KResult<u64>> {
+        Some(match param {
+            crate::VIRTGPU_PARAM_CONTEXT_INIT => Ok(1),
+            crate::VIRTGPU_PARAM_SUPPORTED_CAPSET_IDS => Ok(1 << 4),
+            _ => Err(crate::Error::Inval),
+        })
+    }
     fn virtgpu_context_init(&self, _capset_id: u32, _num_rings: u32, _name: &[u8]) -> Option<u32> { Some(5) }
     fn virtgpu_context_destroy(&self, _context_id: u32) -> bool { true }
     fn virtgpu_blob_caps(&self) -> Option<VirtgpuBlobCaps> {

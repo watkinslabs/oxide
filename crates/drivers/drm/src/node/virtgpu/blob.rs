@@ -1,25 +1,18 @@
 //! Blob objects: RESOURCE_CREATE_BLOB, MAP, per-context handle open/close and
 //! the host-visible window a mappable host3d blob is mmapped through.
 
-use alloc::{sync::Arc, vec::Vec};
-use sync::{Spinlock, TaskList as DriverLockClass};
+use alloc::sync::Arc;
 
 use super::ioctl::context_of;
-use crate::dumb::{alloc_dumb_handle, free_buf_pages, order_for_bytes, DumbBuf, TABLES};
-use crate::{DrmDriver, VirtgpuVram, VramCache, VIRTGPU_BLOB_MEM_HOST3D};
+use crate::dumb::{alloc_dumb_handle, free_buf_pages, order_for_bytes, release_object, DumbBuf, TABLES};
+use crate::{DrmDriver, VirtgpuVram, VramCache};
 use syscall::errno::Errno;
-
-/// GEM handle → host3d object. The entry is the handle's reference; each
-/// mapping VMA holds its own clone, so the host resource outlives a closed
-/// handle until the last mapping is gone.
-struct VramHandle { card_id: u32, handle: u32, obj: Arc<dyn VirtgpuVram> }
-static VRAM: Spinlock<Vec<VramHandle>, DriverLockClass> = Spinlock::new(Vec::new());
 
 fn errno(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
 /// Handle creation in a file whose context exists makes the resource visible
 /// to that context, as opening a GEM object does. # C: O(files)
-pub(super) fn open_handle(driver: &Arc<dyn DrmDriver>, card_id: u32, token: u64, resource_id: u32) {
+pub(in crate::node) fn open_handle(driver: &Arc<dyn DrmDriver>, card_id: u32, token: u64, resource_id: u32) {
     let context_id = context_of(card_id, token);
     if context_id != 0 && resource_id != 0 {
         let _ = driver.virtgpu_context_resource(context_id, resource_id, true);
@@ -49,7 +42,7 @@ pub(super) fn create_blob(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id:
     if params.guest_blob() {
         if size > u32::MAX as u64 { return errno(Errno::Einval); }
         let order = order_for_bytes(size);
-        let Some(pa) = pmm::setup::alloc_contig_object(pmm::Order(order)) else { return errno(Errno::Enomem) };
+        let Some(pa) = crate::dumb::alloc_object_pages(order) else { return errno(Errno::Enomem) };
         params.guest_pa = pa;
         backing = Some((pa, order));
     }
@@ -63,11 +56,13 @@ pub(super) fn create_blob(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id:
     };
     let handle = alloc_dumb_handle();
     let (pa, order) = backing.unwrap_or((0, 0));
+    // The object holds the host-visible window; each mapping VMA holds its
+    // own clone, so the host resource outlives the object's last handle
+    // until the last mapping is gone.
     TABLES.lock().insert_buf(DumbBuf {
-        card_id, handle, resource_id: blob.resource_id, blob_mem: params.blob_mem, owner_token: token,
-        pa, size, order, w: 0, h: 0, pitch: 0, bpp: 0, refcnt: 1, mmap_refs: 0, deleted: false,
-    });
-    if let Some(obj) = blob.vram { VRAM.lock().push(VramHandle { card_id, handle, obj }); }
+        card_id, handle, resource_id: blob.resource_id, blob_mem: params.blob_mem, pa, size, order, refcnt: 1,
+        vram: blob.vram, ..Default::default()
+    }, token);
     open_handle(&driver, card_id, token, blob.resource_id);
     request.bo_handle = handle;
     request.res_handle = blob.resource_id;
@@ -82,8 +77,9 @@ pub(super) fn create_blob(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id:
 pub(super) fn map(arg: u64, card_id: u32, token: u64) -> i64 {
     let Ok(mut request) = crate::uarg::read_arg::<crate::DrmVirtgpuMap>(arg)
         else { return errno(Errno::Efault) };
-    if TABLES.lock().find_buf_owned(card_id, token, request.handle).is_none() { return errno(Errno::Enoent); }
-    request.offset = crate::dumb::cookie_for(request.handle);
+    let Some(obj) = TABLES.lock().handle_entry(card_id, token, request.handle).map(|e| e.obj)
+        else { return errno(Errno::Enoent) };
+    request.offset = crate::dumb::cookie_for(obj);
     if crate::uarg::write_arg(arg, request).is_err() { return errno(Errno::Efault); }
     0
 }
@@ -100,45 +96,14 @@ pub(in crate::node) fn gem_close(driver: Option<Arc<dyn DrmDriver>>, card_id: u3
 }
 
 fn close_handle(driver: &Arc<dyn DrmDriver>, card_id: u32, token: u64, handle: u32) {
-    let Some((resource_id, blob_mem)) = TABLES.lock().find_buf_owned(card_id, token, handle)
-        .map(|buf| (buf.resource_id, buf.blob_mem)) else { return };
+    let Some(resource_id) = TABLES.lock().find_buf_owned(card_id, token, handle).map(|buf| buf.resource_id)
+        else { return };
     let context_id = context_of(card_id, token);
     if context_id != 0 && resource_id != 0 {
         let _ = driver.virtgpu_context_resource(context_id, resource_id, false);
     }
     let freed = TABLES.lock().close_handle(card_id, token, handle).ok().flatten();
-    if TABLES.lock().find_buf_object(card_id, handle).is_some() { return; }
-    if blob_mem == VIRTGPU_BLOB_MEM_HOST3D {
-        // The object's last reference (this handle or a mapping) releases it.
-        let dropped = take_vram(card_id, handle);
-        drop(dropped);
-    } else if resource_id != 0 {
-        let _ = driver.virtgpu_resource_destroy(resource_id);
-    }
-    if let Some((pa, order)) = freed { free_buf_pages(pa, order); }
-}
-
-fn take_vram(card_id: u32, handle: u32) -> Option<Arc<dyn VirtgpuVram>> {
-    let mut vram = VRAM.lock();
-    let index = vram.iter().position(|v| v.card_id == card_id && v.handle == handle)?;
-    Some(vram.remove(index).obj)
-}
-
-/// Drop handle references whose GEM object is gone (file release). # C: O(n)
-pub(super) fn reap_closed(card_id: u32) {
-    let dead = {
-        let tables = TABLES.lock();
-        let mut vram = VRAM.lock();
-        let mut dead = Vec::new();
-        let mut index = 0;
-        while index < vram.len() {
-            if vram[index].card_id == card_id && tables.find_buf_object(card_id, vram[index].handle).is_none() {
-                dead.push(vram.remove(index).obj);
-            } else { index += 1; }
-        }
-        dead
-    };
-    drop(dead);
+    if let Some(obj) = freed { release_object(card_id, obj); }
 }
 
 /// A host-visible window ready to map, and the reference the VMA keeps.
@@ -149,7 +114,7 @@ pub struct VramMmap { pub pa: u64, pub size: u64, pub cache: VramCache, pub obj:
 /// or the host refused the mapping. # C: O(n) # Sleeps: y
 pub(in crate::node) fn vram_mmap(card_id: u32, cookie: u64) -> Option<Result<VramMmap, Errno>> {
     let handle = crate::dumb::handle_of_cookie(cookie)?;
-    let obj = VRAM.lock().iter().find(|v| v.card_id == card_id && v.handle == handle).map(|v| v.obj.clone())?;
+    let obj = TABLES.lock().find_buf(card_id, handle).and_then(|b| b.vram.clone())?;
     Some(match obj.wait_mapped() {
         Some((pa, size, cache)) => Ok(VramMmap { pa, size, cache, obj }),
         None => Err(Errno::Einval),

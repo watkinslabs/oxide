@@ -1,5 +1,5 @@
 use super::*;
-use super::tables::free_buf_pages;
+use super::store::{release_fb, release_object};
 
 use syscall::errno::Errno;
 
@@ -47,7 +47,7 @@ pub fn create_dumb(card_id: u32, token: u64, arg: u64) -> i64 {
         klog::write_dec_u64(order as u64);
         klog::write_raw(b"]\n");
     }
-    let pa = match pmm::setup::alloc_contig_object(pmm::Order(order)) { Some(p) => p, None => return enomem() };
+    let pa = match crate::dumb::alloc_object_pages(order) { Some(p) => p, None => return enomem() };
     #[cfg(feature = "debug-desktop")]
     {
         klog::write_raw(b"[DRMDUMB allocated pa=");
@@ -56,10 +56,9 @@ pub fn create_dumb(card_id: u32, token: u64, arg: u64) -> i64 {
     }
     let handle = alloc_dumb_handle();
     TABLES.lock().insert_buf(DumbBuf {
-        card_id, handle, resource_id: 0, blob_mem: 0, owner_token: token, pa, size, order,
-        w: req.width, h: req.height, pitch, bpp: req.bpp, refcnt: 1,
-        mmap_refs: 0, deleted: false,
-    });
+        card_id, handle, pa, size, order, w: req.width, h: req.height, pitch, bpp: req.bpp, refcnt: 1,
+        ..Default::default()
+    }, token);
     req.handle = handle;
     req.pitch = pitch;
     req.size = size;
@@ -83,8 +82,8 @@ pub fn create_dumb(card_id: u32, token: u64, arg: u64) -> i64 {
 
 pub fn map_dumb(card_id: u32, token: u64, arg: u64) -> i64 {
     let mut req: DrmModeMapDumb = match arg_in(arg) { Ok(r) => r, Err(e) => return e };
-    if TABLES.lock().find_buf_owned(card_id, token, req.handle).is_none() { return einval(); }
-    req.offset = cookie_for(req.handle);
+    let Some(obj) = TABLES.lock().handle_entry(card_id, token, req.handle).map(|e| e.obj) else { return einval() };
+    req.offset = cookie_for(obj);
     if let Err(e) = arg_out(arg, req) { return e; }
     0
 }
@@ -95,7 +94,7 @@ pub fn destroy_dumb(card_id: u32, token: u64, arg: u64) -> i64 {
         let mut t = TABLES.lock();
         match t.close_handle(card_id, token, req.handle) { Ok(freed) => freed, Err(()) => return einval() }
     };
-    if let Some((pa, order)) = freed { free_buf_pages(pa, order); }
+    if let Some(obj) = freed { release_object(card_id, obj); }
     0
 }
 
@@ -139,10 +138,10 @@ pub fn addfb2_for_token(card_id: u32, token: u64, arg: u64) -> i64 {
     let fb_id = alloc_fb_id();
     {
         let mut t = TABLES.lock();
-        if !t.ref_handle_owned(card_id, token, req.handles[0]) { return einval(); }
+        let Some(obj) = t.ref_handle_owned(card_id, token, req.handles[0]) else { return einval() };
         t.fbs.push(FbObj {
             card_id, fb_id, owner_token: token, bound: false, w: req.width, h: req.height, pixel_format: req.pixel_format,
-            handles: req.handles, pitches: req.pitches, offsets: req.offsets, scanout_res_id: 0,
+            handles: [obj, 0, 0, 0], pitches: req.pitches, offsets: req.offsets, scanout_res_id: 0,
         });
     }
     req.fb_id = fb_id;
@@ -170,10 +169,10 @@ pub fn addfb_for_token(card_id: u32, token: u64, arg: u64) -> i64 {
     let fb_id = alloc_fb_id();
     {
         let mut t = TABLES.lock();
-        if !t.ref_handle_owned(card_id, token, req.handle) { return einval(); }
+        let Some(obj) = t.ref_handle_owned(card_id, token, req.handle) else { return einval() };
         t.fbs.push(FbObj {
             card_id, fb_id, owner_token: token, bound: false, w: req.width, h: req.height, pixel_format: fourcc,
-            handles: [req.handle, 0, 0, 0], pitches: [req.pitch, 0, 0, 0], offsets: [0; 4],
+            handles: [obj, 0, 0, 0], pitches: [req.pitch, 0, 0, 0], offsets: [0; 4],
             scanout_res_id: 0,
         });
     }
@@ -186,14 +185,14 @@ pub fn rmfb(card_id: u32, token: u64, arg: u64) -> i64 {
     let fb_id: u32 = match arg_in(arg) { Ok(v) => v, Err(e) => return e };
     let retired = match TABLES.lock().remove_owned_fb(card_id, token, fb_id) { Ok(v) => v, Err(()) => return einval() };
     crate::crtc::detach_fb(card_id, fb_id);
-    super::tables::release_fb(card_id, retired);
+    release_fb(card_id, retired);
     0
 }
 
 pub fn closefb(card_id: u32, token: u64, arg: u64) -> i64 {
     let req: DrmModeCloseFb = match arg_in(arg) { Ok(r) => r, Err(e) => return e };
     match TABLES.lock().close_fb(card_id, token, req.fb_id) {
-        Ok(Some(retired)) => super::tables::release_fb(card_id, retired),
+        Ok(Some(retired)) => release_fb(card_id, retired),
         Ok(None) => {}
         Err(()) => return einval(),
     }
@@ -203,33 +202,27 @@ pub fn closefb(card_id: u32, token: u64, arg: u64) -> i64 {
 pub fn gem_close(card_id: u32, token: u64, arg: u64) -> i64 {
     let req: DrmGemClose = match arg_in(arg) { Ok(r) => r, Err(e) => return e };
     let freed = match TABLES.lock().close_handle(card_id, token, req.handle) { Ok(v) => v, Err(()) => return einval() };
-    if let Some((pa, order)) = freed { free_buf_pages(pa, order); }
+    if let Some(obj) = freed { release_object(card_id, obj); }
     0
 }
 
-pub fn release_file(card_id: u32, token: u64, driver: Option<alloc::sync::Arc<dyn crate::DrmDriver>>) {
-    let (retired, handles) = {
+/// File release: retire the file's framebuffers, then close every handle it
+/// holds; an object another file, FB or mapping still references survives.
+/// # C: O(fbs + handles)
+pub fn release_file(card_id: u32, token: u64) {
+    let retired = {
         let mut t = TABLES.lock();
         let ids = t.owned_fb_ids(card_id, token);
         let mut retired = Vec::new();
         for id in ids {
             if let Ok(Some(fb)) = t.close_fb(card_id, token, id) { retired.push(fb); }
         }
-        let handles = t.owned_handles(card_id, token).into_iter().filter_map(|handle| {
-            // A host3d blob's resource belongs to its host-visible object,
-            // released by the virtio-gpu node when that object's last
-            // reference drops; only guest-backed resources are retired here.
-            t.find_buf_owned(card_id, token, handle).map(|buf| (handle,
-                if buf.blob_mem == crate::VIRTGPU_BLOB_MEM_HOST3D { 0 } else { buf.resource_id }))
-        }).collect::<Vec<_>>();
-        (retired, handles)
+        retired
     };
-    for fb in retired { super::tables::release_fb(card_id, fb); }
-    for (handle, resource_id) in handles {
+    for fb in retired { release_fb(card_id, fb); }
+    let handles = TABLES.lock().owned_handles(card_id, token);
+    for handle in handles {
         let freed = TABLES.lock().close_handle(card_id, token, handle).ok().flatten();
-        if let Some((pa, order)) = freed { free_buf_pages(pa, order); }
-        if resource_id != 0 && TABLES.lock().find_buf_object(card_id, handle).is_none() {
-            if let Some(driver) = driver.as_ref() { let _ = driver.virtgpu_resource_destroy(resource_id); }
-        }
+        if let Some(obj) = freed { release_object(card_id, obj); }
     }
 }

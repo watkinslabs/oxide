@@ -157,6 +157,9 @@ pub fn sys_ioctl(args: &SyscallArgs) -> i64 {
     // sync_file fences exported by GPU drivers; recognised by the fence
     // state their inode owns.
     if let Some(rv) = dma_buf::sync_file::handle_ioctl(&file, req, arg) { return rv; }
+    // dma-buf files exported by GPU drivers (PRIME): CPU-access sync, name,
+    // and implicit-sync fence export/import.
+    if let Some(rv) = dma_buf::buffer::handle_ioctl(&file, req, arg) { return rv; }
     // ALSA /dev/snd/* + OSS /dev/dsp,/dev/mixer — the `sound` ALSA core.
     if let Some(rv) = sound::handle_ioctl(&file, req, arg) { return rv; }
     // `/dev/videoN` — the V4L2 device core. It recognises its own files by the

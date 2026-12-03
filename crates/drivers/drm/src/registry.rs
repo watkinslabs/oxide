@@ -125,7 +125,8 @@ pub fn default_cap(cap: u64) -> u64 {
         // reports zero — it is a depth (24 for XRGB8888), never a bit count.
         DRM_CAP_DUMB_PREFERRED_DEPTH => 0,
         DRM_CAP_DUMB_PREFER_SHADOW => 0,
-        DRM_CAP_PRIME => 0,
+        // Every GEM device imports and exports dma-bufs.
+        DRM_CAP_PRIME => DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT,
         DRM_CAP_TIMESTAMP_MONOTONIC => 1,
         DRM_CAP_ASYNC_PAGE_FLIP => 0,
         // 64x64 is what the core answers for EVERY device that does not name a
@@ -147,8 +148,8 @@ pub fn default_cap(cap: u64) -> u64 {
 
 pub fn advertised_cap(cap: u64, val: u64) -> u64 {
     match cap {
-        DRM_CAP_PRIME
-        | DRM_CAP_VBLANK_HIGH_CRTC
+        DRM_CAP_PRIME => DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT,
+        DRM_CAP_VBLANK_HIGH_CRTC
         | DRM_CAP_ASYNC_PAGE_FLIP
         | DRM_CAP_ADDFB2_MODIFIERS
         | DRM_CAP_PAGE_FLIP_TARGET

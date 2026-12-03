@@ -98,14 +98,14 @@ fn ctrl_barrier_emits_the_exact_cursor_command_after_retirement() {
 fn ctrl_owner_remembers_a_committed_binding_before_the_next_plan() {
     let mut ring = CommandRing::new();
     let rect = present::Rect::full(8, 4);
-    let (first, n, bound) = ring.present_plan(7, 8, 4, rect);
+    let (first, n, bound) = ring.present_plan(7, 8, 4, rect, true);
     assert_eq!(&first[..n], &[
         RuntimeCmd::Transfer { res_id: 7, x: 0, y: 0, w: 8, h: 4, off: 0 },
         RuntimeCmd::SetScanout { res_id: 7, w: 8, h: 4 },
         RuntimeCmd::Flush { res_id: 7, x: 0, y: 0, w: 8, h: 4 },
     ]);
     ring.bound = bound;
-    let (same, n, bound) = ring.present_plan(7, 8, 4, rect);
+    let (same, n, bound) = ring.present_plan(7, 8, 4, rect, true);
     assert_eq!(&same[..n], &[
         RuntimeCmd::Transfer { res_id: 7, x: 0, y: 0, w: 8, h: 4, off: 0 },
         RuntimeCmd::Flush { res_id: 7, x: 0, y: 0, w: 8, h: 4 },
@@ -169,4 +169,47 @@ fn unfenced_header_keeps_flags_clear() {
     cmd.encode_ctrl(&mut buf);
     assert_eq!(crate::read_u32_le(&buf, crate::HDR_FLAGS_OFF), 0);
     assert_eq!(buf[crate::HDR_RING_IDX_OFF], 0);
+}
+
+fn device_fence(seq: u64) -> SubmitFence {
+    SubmitFence(drm::VirtgpuFence { fence: dma_buf::DmaFence::new(seq, 0, "virtio_gpu", "controlq"), ring_info: false })
+}
+
+#[test]
+fn create_and_transfer_carry_their_fence_on_the_device_timeline() {
+    let params = drm::VirtgpuResourceParams { target: 0, format: 64, bind: 1 << 5, width: 4096, height: 1, depth: 1,
+        array_size: 1, last_level: 0, nr_samples: 0, flags: 0, virgl: true, pa: 0x10_0000, size: 4096 };
+    let (cf, tf) = (device_fence(1), device_fence(1));
+    let transfer = drm::VirtgpuTransfer { to_host: false, ctx_id: 3, resource_id: 8,
+        bx: drm::DrmVirtgpu3dBox { x: 1, y: 2, z: 0, w: 16, h: 4, d: 1 }, offset: 0x40, level: 2, stride: 0, layer_stride: 0 };
+    let cmds = [RuntimeCmd::Create3d { res_id: 8, params, fence: Some(cf.clone()) },
+        RuntimeCmd::Transfer3d { res_id: 8, transfer, fence: Some(tf.clone()) }];
+    let mut ring = CommandRing::new();
+    assert!(ring.push_if_space(&cmds));
+    // Ids are issued in queue order on the device timeline.
+    assert_eq!((cf.0.fence.seqno(), tf.0.fence.seqno()), (1, 2));
+    let mut buf = [0u8; 128];
+    assert_eq!(cmds[0].encode_ctrl(&mut buf), 72);
+    assert_eq!(crate::read_u32_le(&buf, 0), crate::VIRTIO_GPU_CMD_RESOURCE_CREATE_3D);
+    assert_eq!(crate::read_u32_le(&buf, crate::HDR_FLAGS_OFF), crate::VIRTIO_GPU_FLAG_FENCE);
+    assert_eq!(crate::read_u64_le(&buf, crate::HDR_FENCE_ID_OFF), 1);
+    // Target, format and bind reach the host as the guest named them.
+    assert_eq!((crate::read_u32_le(&buf, 28), crate::read_u32_le(&buf, 32), crate::read_u32_le(&buf, 36)), (0, 64, 1 << 5));
+    let mut buf = [0u8; 128];
+    assert_eq!(cmds[1].encode_ctrl(&mut buf), 72);
+    assert_eq!(crate::read_u32_le(&buf, 0), crate::VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D);
+    assert_eq!(crate::read_u32_le(&buf, 16), 3, "transfer runs in the file's context");
+    assert_eq!(crate::read_u64_le(&buf, crate::HDR_FENCE_ID_OFF), 2);
+    assert_eq!((crate::read_u32_le(&buf, 24), crate::read_u32_le(&buf, 28), crate::read_u32_le(&buf, 36)), (1, 2, 16));
+    assert_eq!((crate::read_u64_le(&buf, 48), crate::read_u32_le(&buf, 56), crate::read_u32_le(&buf, 60)), (0x40, 8, 2));
+    let ok = [0u8; 24];
+    let mut ok = ok;
+    ok[..4].copy_from_slice(&crate::VIRTIO_GPU_RESP_OK_NODATA.to_le_bytes());
+    cmds[0].retire(&ok);
+    assert!(cf.0.fence.is_signaled() && !tf.0.fence.is_signaled());
+    // A transfer dropped unanswered completes its fence in error.
+    let mut ring = CommandRing::new();
+    ring.push(&cmds[1..]);
+    ring.clear();
+    assert!(tf.0.fence.is_signaled() && tf.0.fence.status() < 0);
 }

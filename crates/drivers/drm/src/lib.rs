@@ -21,7 +21,8 @@ pub use core_api::{
 };
 pub use virtgpu_api::{
     verify_blob, vram_cache_from_map_info, VirtgpuBlob, VirtgpuBlobCaps, VirtgpuBlobParams,
-    VirtgpuFence, VirtgpuVram, VramCache, VIRTGPU_FENCE_DRIVER, VIRTGPU_FENCE_TIMELINE,
+    VirtgpuFence, VirtgpuResourceParams, VirtgpuTransfer, VirtgpuVram, VramCache, VIRTGPU_FENCE_DRIVER,
+    VIRTGPU_FENCE_TIMELINE,
 };
 pub use ids::{
     connector_id_for, connector_idx_of, crtc_id_for, crtc_idx_of, encoder_id_for, encoder_idx_of,

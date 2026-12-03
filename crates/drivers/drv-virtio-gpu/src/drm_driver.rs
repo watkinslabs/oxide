@@ -6,7 +6,7 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use pci::Bdf;
 
 use crate::{
-    DisplayInfo, VirtioGpuDev, VirtioGpuRect, VirtioGpuCapsetInfo, VIRTIO_GPU_F_CONTEXT_INIT,
+    DisplayInfo, VirtioGpuRect, VirtioGpuCapsetInfo, VIRTIO_GPU_F_CONTEXT_INIT,
     VIRTIO_GPU_F_RESOURCE_BLOB, VIRTIO_GPU_F_VIRGL,
 };
 #[cfg(target_os = "oxide-kernel")]
@@ -88,12 +88,7 @@ impl drm::DrmDriver for VirtioGpuDrm {
     }
 
     fn virtgpu_context_init(&self, capset_id: u32, num_rings: u32, name: &[u8]) -> Option<u32> {
-        if self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) == 0
-            || self.features_negotiated & (1u64 << VIRTIO_GPU_F_CONTEXT_INIT) == 0
-            || num_rings > 64
-            || !self.capsets.iter().any(|c| c.id == capset_id) {
-            return None;
-        }
+        if !context_admissible(self.features_negotiated, &self.capsets, capset_id, num_rings) { return None; }
         #[cfg(target_os = "oxide-kernel")]
         {
             let key = DEVICES.lock().iter().find(|d| d.bdf == self.bdf).map(|d| d.device_key)?;
@@ -115,23 +110,34 @@ impl drm::DrmDriver for VirtioGpuDrm {
         { let _ = context_id; false }
     }
 
-    fn virtgpu_resource_create(&self, pa: u64, size: u64, format: u32,
-        width: u32, height: u32) -> Option<u32> {
-        let fmt = crate::drm_fourcc_to_virtio(format)?;
-        if width == 0 || height == 0 || VirtioGpuDev::bytes_per_pixel(fmt) == 0 { return None; }
+    /// The format and every 3D parameter pass through unchanged: the host
+    /// owns their meaning.
+    fn virtgpu_resource_create(&self, params: &drm::VirtgpuResourceParams,
+        fence: Option<drm::VirtgpuFence>) -> Option<u32> {
         #[cfg(target_os = "oxide-kernel")]
         {
             let key = DEVICES.lock().iter().find(|d| d.bdf == self.bdf).map(|d| d.device_key)?;
             let id = crate::alloc_resource_id();
-            let ok = if self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) != 0 {
-                post_init::create_resource_3d_for_key(key, id, fmt, width, height, pa, size)
+            let ok = if params.virgl && self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) != 0 {
+                post_init::create_resource_3d_for_key(key, id, *params, fence)
             } else {
-                post_init::create_resource_for_key(key, id, fmt, width, height, pa, size)
+                post_init::create_resource_for_key(key, id, *params, fence)
             };
             ok.then_some(id)
         }
         #[cfg(not(target_os = "oxide-kernel"))]
-        { let _ = (pa, size, fmt, width, height); None }
+        { let _ = (params, fence); None }
+    }
+
+    fn virtgpu_transfer(&self, transfer: &drm::VirtgpuTransfer, fence: Option<drm::VirtgpuFence>) -> bool {
+        #[cfg(target_os = "oxide-kernel")]
+        {
+            let Some(key) = DEVICES.lock().iter().find(|d| d.bdf == self.bdf).map(|d| d.device_key) else { return false };
+            let virgl = self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) != 0;
+            post_init::transfer_for_key(key, virgl, *transfer, fence)
+        }
+        #[cfg(not(target_os = "oxide-kernel"))]
+        { let _ = (transfer, fence); false }
     }
 
     fn virtgpu_resource_destroy(&self, resource_id: u32) -> bool {
@@ -305,4 +311,13 @@ impl VirtioGpuDrm {
         }
         None
     }
+}
+
+/// A context the device can create: a 3D device; capset 0 is the default
+/// context a 3D ioctl creates without CONTEXT_INIT, any other capset needs
+/// CONTEXT_INIT and a capset the device listed. # C: O(capsets)
+pub fn context_admissible(features: u64, capsets: &[VirtioGpuCapsetInfo], capset_id: u32, num_rings: u32) -> bool {
+    if features & (1u64 << VIRTIO_GPU_F_VIRGL) == 0 || num_rings > 64 { return false; }
+    capset_id == 0
+        || (features & (1u64 << VIRTIO_GPU_F_CONTEXT_INIT) != 0 && capsets.iter().any(|c| c.id == capset_id))
 }

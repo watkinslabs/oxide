@@ -26,7 +26,6 @@ fn drm_get_cap_clamps_unsupported_driver_advertisements() {
     let card_id = crate::register(Arc::new(OverreportDrv));
     let card = open_file(make_card_inode(card_id));
     let unsupported = [
-        crate::DRM_CAP_PRIME,
         crate::DRM_CAP_ASYNC_PAGE_FLIP,
         crate::DRM_CAP_ADDFB2_MODIFIERS,
         crate::DRM_CAP_PAGE_FLIP_TARGET,
@@ -41,6 +40,11 @@ fn drm_get_cap_clamps_unsupported_driver_advertisements() {
         assert_eq!(handle_drm_ioctl(&card, DRM_IOCTL_GET_CAP, req.as_mut_ptr() as u64), Some(0));
         assert_eq!(req[1], 0);
     }
+
+    // PRIME is the core's answer whatever the driver reports.
+    let mut prime = [crate::DRM_CAP_PRIME, u64::MAX];
+    assert_eq!(handle_drm_ioctl(&card, DRM_IOCTL_GET_CAP, prime.as_mut_ptr() as u64), Some(0));
+    assert_eq!(prime[1], crate::DRM_PRIME_CAP_IMPORT | crate::DRM_PRIME_CAP_EXPORT);
 
     let mut supported = [crate::DRM_CAP_DUMB_BUFFER, 0];
     assert_eq!(handle_drm_ioctl(&card, DRM_IOCTL_GET_CAP, supported.as_mut_ptr() as u64), Some(0));

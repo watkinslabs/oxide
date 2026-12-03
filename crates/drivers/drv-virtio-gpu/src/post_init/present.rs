@@ -77,15 +77,17 @@ pub const MAX_STEPS: usize = 3;
 /// created. So a rebind widens to the whole surface.
 ///
 /// An empty damage rect with an unchanged binding is a no-op — the caller then
-/// issues no device command at all. # C: O(1)
-pub fn plan(cur: Option<Binding>, next: Binding, damage: Rect, bytes_per_pixel: u32)
+/// issues no device command at all. Without `upload` (a resource the host
+/// renders, whose guest backing is not the image) no transfer is emitted.
+/// # C: O(1)
+pub fn plan(cur: Option<Binding>, next: Binding, damage: Rect, bytes_per_pixel: u32, upload: bool)
     -> ([Step; MAX_STEPS], usize)
 {
     let rebind = cur != Some(next);
     let rect = if rebind { Rect::full(next.w, next.h) } else { damage };
     let mut steps = [Step::SetScanout; MAX_STEPS];
     let mut n = 0;
-    if !rect.is_empty() {
+    if !rect.is_empty() && upload {
         steps[n] = Step::Transfer { rect, offset: rect.backing_offset(next.w, bytes_per_pixel) };
         n += 1;
     }
@@ -122,7 +124,7 @@ mod tests {
     fn bind(res_id: u32) -> Binding { Binding { res_id, w: W, h: H } }
 
     fn steps(cur: Option<Binding>, next: Binding, rect: Rect) -> alloc::vec::Vec<Step> {
-        let (s, n) = plan(cur, next, rect, BPP);
+        let (s, n) = plan(cur, next, rect, BPP, true);
         s[..n].to_vec()
     }
 
@@ -227,7 +229,7 @@ mod tests {
 
     #[test]
     fn plan_never_exceeds_its_declared_step_bound() {
-        let (_, n) = plan(None, bind(2), Rect::full(W, H), BPP);
+        let (_, n) = plan(None, bind(2), Rect::full(W, H), BPP, true);
         assert!(n <= MAX_STEPS);
     }
 }
