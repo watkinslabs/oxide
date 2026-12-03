@@ -13,6 +13,7 @@ pub(crate) enum ErrorAction { KeepGoing, StopWriting, Halt }
 
 static WARNED_ON_ERROR: AtomicBool = AtomicBool::new(false);
 const NS_PER_SEC: u64 = 1_000_000_000;
+const MAX_ERROR_REPORT_SEC: u32 = 365 * 24 * 60 * 60;
 
 /// The normal mount policy; forced abort overrides only continuation. # C: O(1)
 pub(crate) fn action_for(policy: ErrorsPolicy) -> ErrorAction {
@@ -128,13 +129,46 @@ impl Mount {
     /// # C: O(1)
     pub(crate) fn record_error(&self, error: &MountError) {
         let seconds = vfs::inode_times::realtime_now_ns() / NS_PER_SEC;
-        self.err.lock().record(ErrEvent { time_secs: seconds, ino: 0, block: 0,
-            errcode: crate::errstat::code_for(error) });
+        let first = {
+            let mut record = self.err.lock();
+            let first = record.count == 0;
+            record.record(ErrEvent { time_secs: seconds, ino: 0, block: 0,
+                errcode: crate::errstat::code_for(error) });
+            first
+        };
         self.error_record_dirty.store(true, Ordering::Release);
+        if first { crate::commit_timer::ensure_error_report(self); }
     }
 
     /// Snapshot the sole error-history owner. # C: O(1)
     pub fn error_record(&self) -> ErrRecord { *self.err.lock() }
+
+    /// Seconds between periodic error-history reports; zero disables them. # C: O(1)
+    pub fn err_report_sec(&self) -> u32 {
+        self.err_report_sec.load(Ordering::Relaxed)
+    }
+
+    /// Replace and reschedule the periodic error-history interval. # C: O(N mounts)
+    pub fn set_err_report_sec(&self, seconds: u32) -> vfs::KResult<()> {
+        self.set_err_report_sec_at(seconds, timekeeper::monotonic_ns())
+    }
+
+    pub(crate) fn set_err_report_sec_at(&self, seconds: u32, now_ns: u64) -> vfs::KResult<()> {
+        if seconds > MAX_ERROR_REPORT_SEC { return Err(vfs::VfsError::Einval); }
+        // SAFETY: the interval-changing caller is process context and holds no filesystem lock.
+        let _active = unsafe { self.error_report_active.lock() };
+        let previous = self.err_report_sec.swap(seconds, Ordering::AcqRel);
+        if previous != seconds {
+            crate::commit_timer::reschedule_error_report_at(self, seconds, now_ns);
+            self.error_report_generation.fetch_add(1, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn report_error_history(&self) {
+        let record = self.error_record();
+        if record.count != 0 { self.message_error_report(record); }
+    }
 
     /// Persist pending history from the existing background/lifecycle owner.
     /// Active mutation handles defer this work; no error callback waits for its

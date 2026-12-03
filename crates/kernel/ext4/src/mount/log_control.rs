@@ -169,6 +169,16 @@ impl Mount {
         }
     }
 
+    pub(crate) fn message_error_report(&self, record: crate::errstat::ErrRecord) {
+        if self.allow_message_log_at(timekeeper::monotonic_ns()) {
+            klog::write_raw(b"EXT4-fs: error count since last fsck: ");
+            klog::write_dec_u64(u64::from(record.count));
+            klog::write_raw(b"\n");
+        }
+        write_error_event(b"EXT4-fs: initial error time=", record.first);
+        write_error_event(b"EXT4-fs: last error time=", record.last);
+    }
+
     #[cfg(test)]
     pub(crate) fn allow_error_log_at_for_tests(&self, now_ns: u64) -> bool {
         self.log_controls.error.allow_at(now_ns)
@@ -183,6 +193,15 @@ impl Mount {
     pub(crate) fn allow_message_log_at_for_tests(&self, now_ns: u64) -> bool {
         self.allow_message_log_at(now_ns)
     }
+}
+
+fn write_error_event(prefix: &'static [u8], event: crate::errstat::ErrEvent) {
+    if !event.is_set() { return; }
+    klog::write_raw(prefix); klog::write_dec_u64(event.time_secs);
+    klog::write_raw(b" inode="); klog::write_dec_u64(u64::from(event.ino));
+    klog::write_raw(b" block="); klog::write_dec_u64(event.block);
+    klog::write_raw(b" code="); klog::write_dec_u64(u64::from(event.errcode));
+    klog::write_raw(b"\n");
 }
 
 #[cfg(test)]

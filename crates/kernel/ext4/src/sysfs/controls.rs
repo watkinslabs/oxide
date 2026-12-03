@@ -256,6 +256,19 @@ fn log_count(st: &Arc<RootfsState>, dev: &str, warning: bool) -> Attr {
     } else { st.mount.msg_count() })))))
 }
 
+fn err_report_sec(st: &Arc<RootfsState>, dev: &str) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    Attr::rw(dev, "err_report_sec",
+        Arc::new(move || Ok(line_u64(u64::from(show.mount.err_report_sec())))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            store.mount.set_err_report_sec(value)?;
+            Ok(bytes.len())
+        }))
+}
+
 fn reserve(st: &Arc<RootfsState>, dev: &str) -> Attr {
     let show = Arc::clone(st);
     let store = Arc::clone(st);
@@ -300,6 +313,7 @@ pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
                 warning_ratelimit(st, dev, true), warning_ratelimit(st, dev, false),
                 msg_ratelimit(st, dev, true), msg_ratelimit(st, dev, false),
                 log_count(st, dev, true), log_count(st, dev, false),
+                err_report_sec(st, dev),
                 reserve(st, dev),
                 trigger(st, dev)]
 }
@@ -399,5 +413,18 @@ mod tests {
         assert_eq!((warning_count.show)().unwrap(), b"2\n");
         assert_eq!((msg_count.show)().unwrap(), b"2\n");
         assert_eq!((msg_interval.store.as_ref().unwrap())(b"2147483648\n"), Err(VfsError::Einval));
+    }
+
+    #[test]
+    fn error_report_interval_is_live_bounded_and_disableable() {
+        let st = state();
+        let attrs = attrs(&st, "vda");
+        let interval = attrs.iter().find(|attr| attr.name == "err_report_sec").unwrap();
+        assert_eq!((interval.show)().unwrap(), b"86400\n");
+        assert_eq!((interval.store.as_ref().unwrap())(b"60\n"), Ok(3));
+        assert_eq!(st.mount.err_report_sec(), 60);
+        assert_eq!((interval.store.as_ref().unwrap())(b"31536001\n"), Err(VfsError::Einval));
+        assert_eq!((interval.store.as_ref().unwrap())(b"0\n"), Ok(2));
+        assert_eq!(st.mount.err_report_sec(), 0);
     }
 }
