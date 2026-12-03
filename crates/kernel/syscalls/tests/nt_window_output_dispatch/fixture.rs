@@ -43,7 +43,7 @@ mod uaccess{
 }
 mod nt_compositor{
     pub fn monitors_current()->Option<()>{Some(())}
-    pub use crate::protocol_fixture::{enqueue_current,submit_current,wait_completion_current,Completion};
+    pub use crate::protocol_fixture::{enqueue_current,submit_current,wait_completion_current,Completion,TransportError};
 }
 mod nt_milestone{pub fn desktop_ack(){crate::EVENTS.lock().unwrap().push("ack");}
     pub fn paint_present(){crate::EVENTS.lock().unwrap().push("present");}}
@@ -54,13 +54,14 @@ mod nt_gdi{
     pub(super) static GDI:Lock<Vec<Entry>>=Lock::new(Vec::new());
     pub(super) static TRANSPORT:Mutex<Option<fn(&syscall::nt_compositor::Record)->u64>>=Mutex::new(None);
     pub(super) mod output{
-        pub(crate) use crate::output::{flush_one,reserve_snapshot,reserve_prepared,PrepareError,PreparedFrame,publish_prepared};
+        pub(crate) use crate::output::{commit_owed,flush_one,reserve_snapshot,reserve_prepared,PrepareError,PreparedFrame,publish_prepared};
         mod transport{pub(crate) use super::super::submit_frame;}
         pub mod kernel{
             use crate::{sched,timekeeper};
             include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_gdi/output/kernel.rs"));
         }
     }
+    pub(crate) fn move_viewport_org_for_current(_:u64,_:(i32,i32),_:bool)->Result<(i32,i32),u64>{panic!("viewport origin not covered by this fixture")}
     pub fn delete_paint_dc_current(_:u32)->Result<(),()>{panic!("unexpected paint cleanup")}
     pub fn destroy_window_dc_for_current(hwnd:u32){crate::teardown_fixture::destroy_dc(hwnd)}
     pub fn flush_pending_for_current(idle:bool){
@@ -72,9 +73,12 @@ mod nt_gdi{
     pub(crate) fn submit_frame(frame:Result<syscall::nt_compositor::Record,u64>)->u64{
         assert!(nt_window::GUI.unlocked());assert!(GDI.unlocked());
         let frame=frame.unwrap();assert!(nt_window::window_rect_for_current(frame.header.hwnd as u32).is_some());
-        EVENTS.lock().unwrap().push("frame");
+        // A paint burst ends with a payload-free commit after the idle pass's frames.
+        let commit=frame.header.opcode==syscall::nt_compositor::Opcode::Commit;
+        EVENTS.lock().unwrap().push(if commit{"commit"}else{"frame"});
         let transport=*TRANSPORT.lock().unwrap();
         if let Some(transport)=transport{return transport(&frame);}
+        if commit{assert!(frame.payload.is_empty());return STATUS_SUCCESS;}
         assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0xffabcdefu32.to_le_bytes());STATUS_SUCCESS
     }
     pub fn setup(hwnd:u32){let task=sched::live::current().unwrap();let mut state=ipc::win32_gdi::GdiManager::new();
@@ -116,18 +120,41 @@ mod nt_window{
     struct Cleanup;
     impl Cleanup{fn cancel_window<T>(&mut self,_:T){}fn holds_dc(&self,_:u32)->bool{false}fn has_for_tid(&self,_:u64)->bool{false}fn release_property_atom<T>(&mut self,_:T){}}
     pub(super) struct Entry{pub(super) group:Weak<sched::thread_group::ThreadGroup>,pub(super) state:WindowManager,wait:Arc<Wait>,foreground:bool,
-        redraw:Cleanup,paint_callbacks:Cleanup,sent:Cleanup}
+        redraw:Cleanup,paint_callbacks:Cleanup,sent:Cleanup,native:bool,menus:ipc::win32_menu::MenuManager,
+        key_menu:ipc::win32_window::nonclient_menu::KeyMenuLatch}
     pub(super) static GUI:Lock<Vec<Entry>>=Lock::new(Vec::new());
     static USER_ATOMS:Lock<Cleanup>=Lock::new(Cleanup);
     fn new_entry(group:&Arc<sched::thread_group::ThreadGroup>)->Entry{Entry{group:Arc::downgrade(group),state:WindowManager::new(),
-        wait:Arc::new(Wait),foreground:false,redraw:Cleanup,paint_callbacks:Cleanup,sent:Cleanup}}
+        wait:Arc::new(Wait),foreground:false,redraw:Cleanup,paint_callbacks:Cleanup,sent:Cleanup,native:false,
+        menus:ipc::win32_menu::MenuManager::new(),key_menu:Default::default()}}
     mod owner{use super::*;
         /// The production entry lookup, which keeps the whole `GuiEntry`
         /// temporary out of the dispatcher's own frame.
         pub(super) fn entry_index(entries:&mut Vec<Entry>,group:&Arc<sched::thread_group::ThreadGroup>)->usize{
             entries.retain(|entry|entry.group.upgrade().is_some());
             if let Some(index)=entries.iter().position(|entry|entry.group.upgrade().is_some_and(|candidate|Arc::ptr_eq(&candidate,group))){return index;}
-            entries.push(new_entry(group));entries.len()-1}}
+            entries.push(new_entry(group));entries.len()-1}
+        pub(super) fn current_tid()->Option<u64>{sched::live::current().map(|task|task.tid as u64)}
+        pub(in crate::nt_window) fn post_to_owner(_:WindowId,_:ipc::win32_window::WinMessage)->bool{panic!("owner posts not covered by this fixture")}}
+    // The state accessor the destruction owner reads, as production resolves it.
+    mod access{use super::*;
+        pub(crate) fn with_state<T>(f:impl FnOnce(&WindowManager)->T)->Option<T>{
+            let cur=sched::live::current().filter(|task|task.is_nt_personality())?;
+            let entries=GUI.lock();
+            let entry=entries.iter().find(|entry|entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
+            Some(f(&entry.state))}}
+    // These windows have no parent and no desktop parent, so no notice is owed.
+    mod parent_notify{use super::*;
+        pub(super) fn notify_for_current(_:WindowId,_:ipc::win32_window::Lifetime){}
+        pub(super) fn post_desktop(_:&sched::Task,notices:&[(u64,i64)]){assert!(notices.is_empty(),"no desktop notice expected in this fixture");}
+        pub(super) fn desktop_destroy_notices(_:&[WindowId],_:&[WindowId])->Vec<(u64,i64)>{Vec::new()}}
+    mod drag{pub fn mark_idle_for_current(){}}
+    mod icon_display{pub fn installed_current(_:u64){panic!("icons not covered by this fixture")}}
+    mod families{pub fn help_context_for_current(_:u64)->u32{panic!("help not covered by this fixture")}}
+    mod message_queue{pub mod modal_live{pub fn next_message(_:ipc::win32_window::MessageFilter,_:Option<i32>)->Option<ipc::win32_window::WinMessage>{panic!("modal retrieval not covered by this fixture")}}}
+    mod scroll{pub mod track_live{
+        pub fn track_nonclient(_:u64,_:i32,_:u64){panic!("scroll tracking not covered by this fixture")}
+        pub fn nonclient_hover(_:u64,_:i32,_:bool,_:u64){panic!("scroll tracking not covered by this fixture")}}}
     mod native_input { pub(super) fn install() {} }
     fn valid_window(hwnd:u64)->Option<WindowId>{u32::try_from(hwnd).ok().and_then(WindowId::from_raw)}
     fn message_filter(state:&WindowManager,hwnd:u64,first:u32,last:u32)->Option<MessageFilter>{
@@ -151,7 +178,9 @@ mod nt_window{
     fn clipboard_forget_window(_:WindowId){}
     mod control_color{pub fn for_current(_:u64,_:u32,_:u64)->Option<u64>{None}}
     mod erase_background{pub mod kernel{pub fn for_current(_:u32,_:u64,_:u64)->Option<u64>{None}}}
-    mod desktop{pub fn resolve_for_current()->Option<u32>{Some(crate::set_cursor_fixture::desktop())}}
+    mod desktop{pub fn resolve_for_current()->Option<u32>{Some(crate::set_cursor_fixture::desktop())}
+        pub(crate) fn is_desktop_window_for_current(_:u32)->bool{false}
+}
     mod default_paint{pub fn for_current(_:u64)->u64{0}}
     mod retrieval{pub fn pump(){crate::retrieval_status_fixture::pump()}}
     pub(super) mod paint{
@@ -168,7 +197,8 @@ mod nt_window{
     // The pump profile reports to the console, which this fixture has none of.
     mod pump_profile{pub fn note_retrieval(){}}
     pub(crate) use crate::position_fixture as position;
-    pub(crate) use crate::internal_message;
+    pub(crate) mod internal_message{pub(crate) use crate::internal_message::*;
+        pub fn ime_target_for_current(_:u64)->Option<u64>{panic!("IME not covered by this fixture")}}
     /// The activation owner: its hosted policy from production; the live
     /// SetFocus and hide handoff are outside this fixture.
     pub(crate) mod activation{pub(crate) use crate::activation::*;
@@ -178,14 +208,20 @@ mod nt_window{
         pub fn send_for_current(_:u64,_:u32,_:u64,_:u64)->u64{panic!("plain sends not covered by this fixture")}}
     mod nonclient_frame {
         pub fn nc_paint_for_current(_:u64)->Option<u64>{panic!("nonclient paint not covered by this fixture")}
-        pub fn nc_calc_size_for_current(_:u64,_:u64)->Option<u64>{panic!("nonclient layout not covered by this fixture")}
+        pub fn nc_calc_size_for_current(_:u64,_:u64,_:u64)->Option<u64>{panic!("nonclient layout not covered by this fixture")}
+        pub fn default_nc_paint(_:u64){panic!("nonclient paint not covered by this fixture")}
     }
     mod menu_raw{pub mod bar{
         pub fn nc_paint_for_current(_:u64)->Option<u64>{None}
         pub fn nc_calc_size_for_current(_:u64,_:u64)->Option<u64>{None}
         pub fn hit_test_for_current(_:u64,_:i64)->Option<i16>{None}
         pub fn default_proc_for_current(_:u64,_:u32,_:u64,_:i64)->Option<u64>{None}}
-        pub fn cancel_mode_for_current(_:u64)->u64{panic!("menus not covered by this fixture")}}
+        pub fn cancel_mode_for_current(_:u64)->u64{panic!("menus not covered by this fixture")}
+        pub fn get_system_menu(_:u64,_:bool)->u64{panic!("menus not covered by this fixture")}
+        pub fn track_popup_at(_:u64,_:u32,_:i32,_:i32,_:u64)->u64{panic!("menus not covered by this fixture")}
+        pub fn top_popup_window()->Option<u64>{panic!("menus not covered by this fixture")}
+        pub fn menu_item_from_point(_:u64,_:u64,_:i32,_:i32)->u64{panic!("menus not covered by this fixture")}
+        pub fn context_help_id(_:u64)->u32{panic!("menus not covered by this fixture")}}
     pub(super) mod hardware{
         mod delivery {
             use crate::{sched, timekeeper};
@@ -213,7 +249,13 @@ mod nt_window{
     mod def_window_proc{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/def_window_proc.rs"));}
     pub(crate) use production::dispatch;
     mod redraw{pub fn for_current(_:u64,_:u64,_:u64,_:u32)->u64{panic!("redraw not covered by this fixture")}}
-    mod user_input{pub fn release_capture_for_current()->bool{panic!("capture not covered by this fixture")}}
+    mod user_input{pub fn release_capture_for_current()->bool{panic!("capture not covered by this fixture")}
+        pub fn set_capture_for_current(_:u64,_:u32)->Option<u64>{panic!("capture not covered by this fixture")}
+        pub fn message_stamp_for_current()->ipc::win32_window::MessageStamp{panic!("stamp not covered by this fixture")}
+        pub fn set_window_icon_for_current(_:u64,_:u64,_:u64)->Option<u64>{panic!("icons not covered by this fixture")}
+        pub fn load_image_for_current(_:u64,_:u64,_:u32,_:(i32,i32),_:u32)->u64{panic!("images not covered by this fixture")}
+        pub fn cursor_pos_for_current()->Option<(i32,i32)>{panic!("cursor not covered by this fixture")}
+        pub fn activate_keyboard_layout_for_current(_:u64)->Result<u64,()>{panic!("layouts not covered by this fixture")}}
     fn window_text_length_for_current(_:u64)->Option<u64>{panic!("text not covered by this fixture")}
     fn creation_dpi_context_for_current()->u32{panic!("window creation not covered by this fixture")}
     pub(super) fn setup()->u32{let task=sched::live::current().unwrap();let mut entry=new_entry(&task.thread_group);
@@ -240,14 +282,14 @@ fn call(service:nt::NtService)->NtCall{NtCall{service,args:syscall::SyscallArgs{
 fn actual_empty_peek_flushes_after_gui_unlock_before_return(){
     let _serial=SERIAL.lock().unwrap();setup();
     assert_eq!(nt_window::production::dispatch(call(nt::NtService::PeekMessage)),Some(nt_window::STATUS_NO_MORE_ENTRIES));
-    assert_eq!(*EVENTS.lock().unwrap(),["busy","idle","frame","present"]);
+    assert_eq!(*EVENTS.lock().unwrap(),["busy","idle","frame","present","commit"]);
     assert!(nt_gdi::clean());
 }
 #[test]
 fn actual_empty_get_flushes_after_gui_unlock_before_wait(){
     let _serial=SERIAL.lock().unwrap();setup();
     assert_eq!(nt_window::production::dispatch(call(nt::NtService::GetMessage)),Some(nt_window::STATUS_ALERTED));
-    assert_eq!(*EVENTS.lock().unwrap(),["busy","idle","frame","present","wait"]);
+    assert_eq!(*EVENTS.lock().unwrap(),["busy","idle","frame","present","commit","wait"]);
 }
 #[test]
 fn actual_explicit_submit_finishes_reserved_backing_outside_gui_and_gdi_locks(){
@@ -288,6 +330,9 @@ fn actual_the_busy_flush_grace_period_bounds_a_never_idle_application() {
     assert!(pump.allow(true, 1_000 + GRACE_NS * 4), "an idle point restarts the period");
     assert!(!pump.allow(false, 1_000 + GRACE_NS * 4 + 1));
 }
+
+/// A burst-ending commit, which carries no pixels.
+fn is_commit(record: &syscall::nt_compositor::Record) -> bool { record.header.opcode == syscall::nt_compositor::Opcode::Commit }
 
 /// Whole-surface coverage, the damage a fixture with no narrower one sends.
 fn whole(width: i32, height: i32) -> syscall::nt_compositor::Damage {

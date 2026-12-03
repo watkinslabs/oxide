@@ -18,6 +18,11 @@ mod sched {
     pub mod live { use super::*; pub fn current() -> Option<&'static Task> { CURRENT.with(|slot| *slot.borrow()) } }
 }
 
+// A caret made from a bitmap reads the GDI owner's copy; this harness creates solid carets only.
+mod nt_gdi {
+    pub(crate) fn caret_image_for_current(_: u32, _: usize) -> Option<(i32, i32, Vec<u32>)> { panic!("caret bitmaps not covered by this harness") }
+}
+
 mod timekeeper {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NOW: AtomicU64 = AtomicU64::new(1_000_000);
@@ -175,6 +180,9 @@ fn raw_get_caret_pos_rejects_no_caret_invalid_copyout_and_invalid_hwnd() {
     assert_eq!(raw_impl::dispatch_with_copyout(raw_impl::GET_CARET_POS_ORDINAL, [u64::MAX - 3, 0, 0, 0], |_, _| panic!("overflowing copyout")), Some(0));
 }
 
+/// A timer period at the window-timer clamp, so the clamp does not move its due time.
+const TIMER_PERIOD_MS: u32 = ipc::win32_window::USER_TIMER_MINIMUM;
+
 #[test]
 fn production_retrieval_deadline_joins_existing_timer_and_missing_is_unbounded() {
     let _guard = TEST_LOCK.lock().unwrap();
@@ -192,9 +200,9 @@ fn production_retrieval_deadline_joins_existing_timer_and_missing_is_unbounded()
     {
         let mut entries = nt_window::GUI.lock();
         let entry = entries.first_mut().unwrap();
-        entry.state.set_timer(41, Some(window), ipc::win32_window::WM_TIMER, 9, 10, 0, timekeeper::monotonic_ns()).unwrap();
+        entry.state.set_timer(41, Some(window), ipc::win32_window::WM_TIMER, 9, TIMER_PERIOD_MS, 0, timekeeper::monotonic_ns()).unwrap();
     }
-    assert_eq!(blink_impl::retrieval_deadline_for_current(), Some(caret_deadline.min(timekeeper::monotonic_ns() + 5_000_000)));
+    assert_eq!(blink_impl::retrieval_deadline_for_current(), Some(caret_deadline.min(timekeeper::monotonic_ns() + u64::from(TIMER_PERIOD_MS) * 1_000_000)));
     let filter = MessageFilter { hwnd: Some(window), first: WM_TIMER, last: WM_TIMER };
     {
         let mut entries = nt_window::GUI.lock();
