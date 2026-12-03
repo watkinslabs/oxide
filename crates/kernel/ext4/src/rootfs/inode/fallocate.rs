@@ -35,6 +35,7 @@ const PAGE_MASK: u64 = !(hal::PAGE_SIZE_BYTES - 1);
 /// # C: O(len/blocksize)
 pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KResult<()> {
     if mode & !EXT4_SUPPORTED_MODES != 0 { return Err(VfsError::Eopnotsupp); }
+    if inode.i_flags() & vfs::inode::S_VERITY != 0 { return Err(VfsError::Eperm); }
     let d = inode.private::<Ext4FileData>().ok_or(VfsError::Eio)?;
     let _mutation = d.begin_swap_mutation(inode)?;
     let operation = mode & FALLOC_FL_MODE_MASK;

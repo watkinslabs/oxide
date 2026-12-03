@@ -123,17 +123,6 @@ fn post(state: &mut WindowManager, id: WindowId, message: u32, wparam: u64, lpar
     state.post_to_window(id, WinMessage { hwnd: Some(id), message, wparam, lparam }).is_ok()
 }
 
-fn keyboard_target(state: &WindowManager, source: WindowId) -> WindowId {
-    let Some(focused) = state.focused() else { return source; };
-    let mut cursor = Some(focused);
-    // HWND parentage is canonical and acyclic. Never retarget into an unrelated top-level window.
-    while let Some(id) = cursor {
-        if id == source { return focused; }
-        cursor = state.get(id).and_then(|record| record.parent);
-    }
-    source
-}
-
 /// Process ownership was checked before supplying this canonical manager.
 /// Pointer mutation is delegated to that manager, never retained in the adapter.
 /// # C: O(windows + text + queued messages)
@@ -186,7 +175,7 @@ pub(super) fn apply_event(
             let decision = keys.key(key as u8, pressed);
             let flags = 1 | (scan << 16) | modifiers | if decision.alt_context { KEY_ALT } else { 0 }
                 | if pressed { 0 } else { KEY_PREVIOUS | KEY_RELEASE };
-            let target = keyboard_target(state, id);
+            let target = state.keyboard_target(id);
             keys.note_key_message(decision.message, flags as i64);
             let posted = state.post_compositor_key(target, WinMessage { hwnd: Some(target), message: decision.message, wparam: key as u64, lparam: flags as i64 }).is_ok();
             super::position::dropdown_trace::key(target.raw() as u64, decision.message, key as u64, flags as u64, posted);
@@ -194,7 +183,7 @@ pub(super) fn apply_event(
         }
         Opcode::Text => {
             let Ok(text) = core::str::from_utf8(p) else { return false; };
-            let target = keyboard_target(state, id);
+            let target = state.display_char_target(id);
             if state.check_message_capacity(target, text.encode_utf16().count()).is_err() { return false; }
             // Text belongs to the key transition that produced it: a system
             // key-down makes system characters, and they carry that key's own

@@ -115,39 +115,6 @@ fn a_synchronous_collection_is_told_apart_from_a_background_one() {
                Ok(Req::Gc { sync: true }));
 }
 
-/// The salt and the signature both arrive beside the argument, and both must
-/// match the lengths it declared.
-#[test]
-fn the_verity_salt_and_signature_arrive_beside_the_argument() {
-    let mut b = vec![0u8; VERITY_ENABLE_ARG_SIZE as usize];
-    put32(&mut b, VE_VERSION, VERITY_ENABLE_VERSION);
-    put32(&mut b, VE_BLOCK_SIZE, 4096);
-    put32(&mut b, VE_SALT_SIZE, 8);
-    put64(&mut b, VE_SALT_PTR, 0x1000);
-    put32(&mut b, VE_SIG_SIZE, 4);
-    put64(&mut b, VE_SIG_PTR, 0x2000);
-    let x = Extra { first: vec![1; 8], second: vec![2; 4] };
-    match decode(ENABLE_VERITY, &b, &x, true).unwrap() {
-        Req::EnableVerity { salt, sig, .. } => {
-            assert_eq!(salt.len(), 8);
-            assert_eq!(sig.len(), 4);
-        }
-        other => panic!("wrong request: {other:?}"),
-    }
-    let wrong = Extra { first: vec![1; 7], second: vec![2; 4] };
-    assert!(matches!(decode(ENABLE_VERITY, &b, &wrong, true), Err(Errno::Efault)));
-}
-
-/// The measurement's argument declares only how much room the caller has; the
-/// digest itself comes back.
-#[test]
-fn the_measurement_argument_declares_the_callers_capacity() {
-    let mut b = vec![0u8; VERITY_DIGEST_HEAD_SIZE as usize];
-    b[VD_SIZE..VD_SIZE + 2].copy_from_slice(&64u16.to_le_bytes());
-    assert_eq!(decode(MEASURE_VERITY, &b, &none(), true),
-               Ok(Req::MeasureVerity { capacity: 64 }));
-}
-
 #[test]
 fn the_label_arrives_as_a_string_beside_the_argument() {
     let x = Extra { first: b"disk\0".to_vec(), second: Vec::new() };

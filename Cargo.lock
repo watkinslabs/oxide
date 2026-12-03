@@ -1070,6 +1070,7 @@ dependencies = [
  "fs",
  "fscrypt",
  "fscrypt-vfs",
+ "fsverity",
  "hal",
  "hal-aarch64",
  "hal-x86_64",
@@ -1101,6 +1102,7 @@ dependencies = [
  "fs",
  "fscrypt",
  "fscrypt-vfs",
+ "fsverity",
  "klog",
  "lzo1x",
  "pkey",
@@ -1282,6 +1284,16 @@ version = "0.1.0"
 dependencies = [
  "crng",
  "fscrypt",
+ "syscall",
+ "vfs",
+]
+
+[[package]]
+name = "fsverity"
+version = "0.1.0"
+dependencies = [
+ "crypt",
+ "pkey",
  "syscall",
  "vfs",
 ]
@@ -2817,6 +2829,7 @@ dependencies = [
  "fs",
  "fscrypt",
  "fscrypt-vfs",
+ "fsverity",
  "hal",
  "hal-aarch64",
  "hal-x86_64",

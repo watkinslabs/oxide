@@ -3,10 +3,8 @@
 //!
 //! The direction is stated here rather than read off the command number
 //! because two of the encryption numbers carry direction bits that contradict
-//! what they do, and three of the verity commands name further buffers
-//! through pointers INSIDE their payload. A layer that copied by the encoded
-//! direction would read the caller's buffer for a query and write it for a
-//! set, and would silently ignore every indirect buffer.
+//! what they do. A layer that copied by the encoded direction would read the
+//! caller's buffer for a query and write it for a set.
 //!
 //! Answering `None` here means the command is not this filesystem's, which is
 //! the only thing that may produce `ENOTTY`. Nothing else in this module
@@ -35,14 +33,6 @@ pub enum Payload {
 pub enum Indirect {
     /// Everything the command touches is in the fixed payload.
     None,
-    /// Read `salt_size` bytes at `salt_ptr` and `sig_size` bytes at `sig_ptr`.
-    VerityEnable,
-    /// The head declares the caller's digest capacity; the reply is the head
-    /// followed by that many digest bytes, written back in place.
-    VerityMeasure,
-    /// Write up to `length` bytes of the named metadata at `buf_ptr`, and
-    /// report the byte count as the command's own result.
-    VerityReadMetadata,
     /// A NUL-terminated string of at most [`FSLABEL_MAX`] bytes, which the
     /// layer imports without requiring the whole buffer to be readable.
     LabelString,
@@ -110,13 +100,6 @@ pub fn spec(cmd: u32) -> Option<Spec> {
         DEFRAGMENT => inout(DEFRAGMENT_SIZE),
         FITRIM => inout(FSTRIM_RANGE_SIZE),
 
-        // Verity, each naming further buffers of its own.
-        ENABLE_VERITY => Spec::new(Payload::In(VERITY_ENABLE_ARG_SIZE), Indirect::VerityEnable),
-        MEASURE_VERITY =>
-            Spec::new(Payload::InOut(VERITY_DIGEST_HEAD_SIZE), Indirect::VerityMeasure),
-        READ_VERITY_METADATA => Spec::new(Payload::In(VERITY_READ_METADATA_SIZE),
-                                          Indirect::VerityReadMetadata),
-
         // The label, whose set form is a string rather than a fixed buffer.
         FS_IOC_GETFSLABEL => out(FSLABEL_MAX),
         FS_IOC_SETFSLABEL => Spec::new(Payload::In(FSLABEL_MAX), Indirect::LabelString),
@@ -146,6 +129,9 @@ pub enum Stage {
 /// Which stage owns `cmd`, or `None` when this filesystem does not answer it.
 /// # C: O(1)
 pub fn stage(cmd: u32) -> Option<Stage> {
+    if matches!(cmd, ENABLE_VERITY | MEASURE_VERITY | READ_VERITY_METADATA) {
+        return Some(Stage::FileIoctl);
+    }
     spec(cmd)?;
     Some(match cmd {
         FS_IOC_GETFLAGS | FS_IOC_SETFLAGS | FS_IOC_FSGETXATTR | FS_IOC_FSSETXATTR =>
@@ -161,7 +147,7 @@ pub fn stage(cmd: u32) -> Option<Stage> {
 pub fn owns(cmd: u32) -> bool { stage(cmd) == Some(Stage::Raw) }
 
 /// Does this filesystem answer `cmd` at any stage? # C: O(1)
-pub fn answers(cmd: u32) -> bool { spec(cmd).is_some() }
+pub fn answers(cmd: u32) -> bool { stage(cmd).is_some() }
 
 /// The fixed byte count a command's payload occupies, zero when none travels.
 /// # C: O(1)
@@ -201,21 +187,7 @@ pub fn takes_no_argument(cmd: u32) -> bool {
 /// copying: it is the one piece of that layer that DECIDES something, and a
 /// decision reached only through a caller's address space cannot be checked.
 /// # C: O(1)
-pub fn indirect_out(i: Indirect, arg: u64, payload: &[u8]) -> Option<u64> {
-    match i {
-        // The digest follows the head, inside the caller's own argument.
-        Indirect::VerityMeasure => Some(arg.wrapping_add(VD_DIGEST as u64)),
-        // The metadata goes to the buffer the argument named by pointer.
-        Indirect::VerityReadMetadata => {
-            let at = VRM_BUF_PTR;
-            let b = payload.get(at..at + 8)?;
-            let mut w = [0u8; 8];
-            w.copy_from_slice(b);
-            Some(u64::from_le_bytes(w))
-        }
-        _ => None,
-    }
-}
+pub fn indirect_out(_i: Indirect, _arg: u64, _payload: &[u8]) -> Option<u64> { None }
 
 /// The commands this filesystem answers, for the checks that must enumerate
 /// them rather than sample them. # C: O(1)
@@ -229,7 +201,7 @@ pub const ALL: &[u32] = &[
     START_ATOMIC_REPLACE, GET_DEV_ALIAS_FILE, IO_PRIO, SHUTDOWN,
     FS_IOC_GETVERSION, FS_IOC_SETVERSION, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS,
     FS_IOC_FSGETXATTR, FS_IOC_FSSETXATTR, FS_IOC_GETFSLABEL, FS_IOC_SETFSLABEL,
-    FITRIM, ENABLE_VERITY, MEASURE_VERITY, READ_VERITY_METADATA,
+    FITRIM,
 ];
 
 #[cfg(test)]

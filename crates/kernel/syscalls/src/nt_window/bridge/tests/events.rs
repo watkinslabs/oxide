@@ -130,13 +130,13 @@ fn unicode_text_reaches_focused_child_as_utf16_surrogate_units() {
 }
 
 #[test]
-fn unrelated_focus_does_not_steal_targeted_text() {
+fn text_reported_on_another_top_level_window_reaches_the_input_focus() {
     let (mut state, id) = state();
-    let unrelated = state.create(17, None, 43).unwrap();
-    state.set_focus(17, Some(unrelated)).unwrap();
+    let other = state.create(17, None, 43).unwrap();
+    state.set_focus(17, Some(other)).unwrap();
     while next(&mut state).is_some() {}
     assert!(deliver(&mut state, &event(Opcode::Text, id, vec![b'X'])));
-    assert_eq!(next(&mut state).unwrap().hwnd, Some(id));
+    assert_eq!(next(&mut state).unwrap().hwnd, Some(other));
 }
 
 #[test]

@@ -38,7 +38,7 @@ fn dispatch(operation: Operation) -> u64 {
         | Operation::DrawStream | Operation::SetMagicColors => objects::dispatch(operation),
         Operation::CreateDibSection { .. } | Operation::CreateDibitmap { .. }
         | Operation::CreateDibBrush { .. } | Operation::GetDiBits { .. }
-        | Operation::SetDiBitsToDevice { .. } | Operation::StretchDiBits { .. } => dib::dispatch(operation),
+        | Operation::SetDiBits { .. } | Operation::SetDiBitsToDevice { .. } | Operation::StretchDiBits { .. } => dib::dispatch(operation),
         _ => raster::dispatch(operation),
     }
 }

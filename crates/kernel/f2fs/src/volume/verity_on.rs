@@ -15,7 +15,6 @@
 //! whole block before hashing — the hash covers the block, not the bytes that
 //! happen to be live in it.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use syscall::errno::Errno;
@@ -24,13 +23,31 @@ use sectors::SectorSource;
 
 use crate::uapi::{BLKSIZE, XATTR_INDEX_VERITY};
 use crate::verity::descriptor::Descriptor;
-use crate::verity::merkle::{self, MAX_DIGEST_SIZE};
-use crate::verity::walk::digest_array;
+use crate::verity::merkle;
 use crate::verity::uapi::{LOCATION_VERSION, MAX_ROOT_HASH, MAX_SALT, XATTR_NAME};
 use crate::verity::{self, VerityError};
 use crate::xattr::{self, Attr};
 
 use super::Volume;
+
+struct TreeStore<'a, S: SectorSource> {
+    volume: &'a mut Volume<S>,
+    inode: &'a crate::node::Inode,
+    ino: u32,
+    tree_at: u64,
+}
+
+impl<S: SectorSource> merkle::TreeIo for TreeStore<'_, S> {
+    type Error = Errno;
+
+    fn read_data(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), Errno> {
+        self.volume.read_file(self.inode, self.ino, offset, buf).map(|_| ())
+    }
+
+    fn write_tree(&mut self, offset: u64, buf: &[u8]) -> Result<(), Errno> {
+        self.volume.write_metadata(self.ino, self.tree_at + offset, buf)
+    }
+}
 
 impl<S: SectorSource> Volume<S> {
     /// Seal `ino` under a hash tree, and return the root the reader will
@@ -152,38 +169,11 @@ impl<S: SectorSource> Volume<S> {
     /// # C: O(file bytes)
     fn build_tree(&mut self, inode: &crate::node::Inode, ino: u32, p: &merkle::Params,
                   tree_at: u64) -> Result<Vec<u8>, Errno> {
-        // An empty file has no blocks to attest to, so its root is the zero
-        // digest rather than the hash of nothing.
-        if inode.size == 0 { return Ok(vec![0u8; p.digest_size]); }
-        let bs = p.block_size;
-        let nblocks = inode.size.div_ceil(bs as u64);
-        let mut below: Vec<[u8; MAX_DIGEST_SIZE]> = Vec::new();
-        let mut buf = vec![0u8; bs];
-        for i in 0..nblocks {
-            buf.iter_mut().for_each(|b| *b = 0);
-            let at = i * bs as u64;
-            let take = (inode.size - at).min(bs as u64) as usize;
-            self.read_file(inode, ino, at, &mut buf[..take])?;
-            below.push(digest_array(&p.hash_block(&buf).map_err(|e| e.errno())?));
-        }
-        // Levels are built bottom-up but STORED root-first, so each level's
-        // blocks go at the start the geometry already computed for it.
-        for level in 0..p.num_levels {
-            let per = 1usize << p.log_arity;
-            let mut above: Vec<[u8; MAX_DIGEST_SIZE]> = Vec::new();
-            for (n, chunk) in below.chunks(per).enumerate() {
-                let mut block = vec![0u8; bs];
-                for (k, dg) in chunk.iter().enumerate() {
-                    block[k * p.digest_size..(k + 1) * p.digest_size]
-                        .copy_from_slice(&dg[..p.digest_size]);
-                }
-                let at = tree_at + (p.level_start[level] + n as u64) * bs as u64;
-                self.write_metadata(ino, at, &block)?;
-                above.push(digest_array(&p.hash_block(&block).map_err(|e| e.errno())?));
-            }
-            below = above;
-        }
-        Ok(below[0][..p.digest_size].to_vec())
+        let mut io = TreeStore { volume: self, inode, ino, tree_at };
+        merkle::build_tree(p, &mut io).map_err(|error| match error {
+            merkle::BuildError::Verity(error) => error.errno(),
+            merkle::BuildError::Storage(error) => error,
+        })
     }
 
     /// Write bytes past the file's own length, leaving the length alone.

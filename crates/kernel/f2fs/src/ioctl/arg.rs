@@ -116,74 +116,18 @@ pub struct VerityEnable {
 /// The two lengths and two addresses the enable argument names, which the
 /// copy layer needs before it can fetch either buffer. # C: O(1)
 pub fn verity_enable_head(b: &[u8]) -> Result<VerityEnableHead, Errno> {
-    if u32_at(b, VE_VERSION)? != VERITY_ENABLE_VERSION { return Err(Errno::Einval); }
-    if u32_at(b, VE_RESERVED1)? != 0 { return Err(Errno::Einval); }
-    for i in 0..11 {
-        if u64_at(b, VE_RESERVED2 + i * 8)? != 0 { return Err(Errno::Einval); }
-    }
-    // The tree's block size is a shift, so a size that is not a power of two
-    // describes a tree that cannot be indexed. Refused BEFORE the two length
-    // ceilings, because an unrepresentable geometry is the wider fault.
-    let block_size = u32_at(b, VE_BLOCK_SIZE)?;
-    if !block_size.is_power_of_two() { return Err(Errno::Einval); }
-    let salt_size = u32_at(b, VE_SALT_SIZE)?;
-    let sig_size = u32_at(b, VE_SIG_SIZE)?;
-    if salt_size as usize > VERITY_MAX_SALT { return Err(Errno::Emsgsize); }
-    if sig_size as usize > VERITY_MAX_SIGNATURE { return Err(Errno::Emsgsize); }
-    Ok(VerityEnableHead {
-        hash_algorithm: u32_at(b, VE_HASH_ALGORITHM)?,
-        block_size,
-        salt_size,
-        salt_ptr: u64_at(b, VE_SALT_PTR)?,
-        sig_size,
-        sig_ptr: u64_at(b, VE_SIG_PTR)?,
-    })
+    fsverity::ioctl::decode_enable(b)
 }
 
 /// The fixed part of the verity-enable argument.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct VerityEnableHead {
-    pub hash_algorithm: u32,
-    pub block_size: u32,
-    pub salt_size: u32,
-    pub salt_ptr: u64,
-    pub sig_size: u32,
-    pub sig_ptr: u64,
-}
+pub type VerityEnableHead = fsverity::ioctl::EnableHead;
 
 /// What the read-metadata argument names.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct ReadMetadata {
-    pub kind: u64,
-    pub offset: u64,
-    pub length: u64,
-    pub buf_ptr: u64,
-}
+pub type ReadMetadata = fsverity::ioctl::ReadMetadata;
 
 /// Decode the read-metadata argument. # C: O(1)
 pub fn read_metadata(b: &[u8]) -> Result<ReadMetadata, Errno> {
-    if u64_at(b, VRM_RESERVED)? != 0 { return Err(Errno::Einval); }
-    let offset = u64_at(b, VRM_OFFSET)?;
-    let asked = u64_at(b, VRM_LENGTH)?;
-    // A span that wraps names memory that does not exist. Checked on the
-    // caller's own numbers, before the length is clamped: clamping first
-    // would make an overflowing request look like an ordinary short one.
-    if offset.checked_add(asked).is_none() { return Err(Errno::Einval); }
-    let kind = u64_at(b, VRM_TYPE)?;
-    match kind {
-        VERITY_METADATA_TYPE_MERKLE_TREE | VERITY_METADATA_TYPE_DESCRIPTOR
-        | VERITY_METADATA_TYPE_SIGNATURE => {}
-        _ => return Err(Errno::Einval),
-    }
-    Ok(ReadMetadata {
-        kind,
-        offset,
-        // The byte count comes back in a signed result, so a longer request
-        // is SHORTENED rather than refused — a caller asking for everything
-        // gets what fits and asks again from where it stopped.
-        length: asked.min(i32::MAX as u64),
-        buf_ptr: u64_at(b, VRM_BUF_PTR)?,
-    })
+    fsverity::ioctl::decode_read_metadata(b)
 }
 
 #[cfg(test)]
