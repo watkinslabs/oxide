@@ -57,6 +57,34 @@ impl Mount {
         Ok(())
     }
 
+    /// Load one allocator prefetch batch from `start`, bounded by both live
+    /// sysfs controls. Oxide metadata reads are synchronous, so one batch is
+    /// completed before the canonical bitmap scan consumes its summaries.
+    /// # C: O(min(batch, limit, groups) * block size)
+    pub(crate) fn prefetch_allocator_bitmaps(&self, start: u32) -> Result<u32, MountError> {
+        let groups = self.sb.group_count();
+        let count = groups.min(self.mb_prefetch()).min(self.mb_prefetch_limit());
+        if count == 0 { return Ok(0); }
+        let gdt_bytes = self.read_gdt_bytes()?;
+        for off in 0..count {
+            let group = (start + off) % groups;
+            let gd = gdt::parse_descriptor(&gdt_bytes, group, &self.sb)?;
+            let byte_off = gd.block_bitmap * self.sb.block_size as u64;
+            let bitmap = if gdt::block_uninit(&gdt_bytes, group, &self.sb) {
+                init_block_bitmap_for_group(&self.sb, &gdt_bytes, group)?
+            } else {
+                let bitmap = self.read_meta_byte_range(byte_off, self.sb.block_size as usize)?;
+                if !crate::csum::verify_block_bitmap_csum_at(&self.sb, &gdt_bytes, group, &bitmap) {
+                    crate::mount::first_csum_failure(b"block-bitmap-prefetch", group as u64, byte_off);
+                    return Err(MountError::BadChecksum);
+                }
+                bitmap
+            };
+            self.update_group_summary(group, &bitmap);
+        }
+        Ok(count)
+    }
+
     pub(super) fn locate_block_offset(&self, phys: u64) -> Result<(u32, u32), MountError> {
         let bpg = self.sb.blocks_per_group as u64;
         if bpg == 0 || phys < self.sb.first_data_block as u64 {

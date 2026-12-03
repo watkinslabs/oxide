@@ -326,7 +326,7 @@ impl Mount {
         let journal_aborted = alloc::sync::Arc::new(::core::sync::atomic::AtomicBool::new(false));
         let reserved_clusters = sb.reserved_clusters();
         let allocator_controls = super::super::controls::AllocatorControls::new(
-            sb.cluster_ratio, behaviour.stripe);
+            sb.cluster_ratio, behaviour.stripe, sb.group_count());
         let mmp = super::super::mmp::MmpOwner::new(
             dev.clone(), &sb, journal_aborted.clone());
         let mut m = Self { overhead_blocks, dev, journal_backing, superblock_offset, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, wall_time_floor, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
