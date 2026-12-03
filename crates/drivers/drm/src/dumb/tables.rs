@@ -158,7 +158,9 @@ impl DumbTables {
     }
 
     pub fn pin_mmap(&mut self, card_id: u32, h: u32) -> Option<DumbMmapPin> {
-        let b = self.find_buf_mut(card_id, h)?;
+        // A host3d blob owns no guest pages (`pa == 0`); its mapping is the
+        // host-visible window, never guest frames.
+        let b = self.find_buf_mut(card_id, h).filter(|b| b.pa != 0)?;
         b.refcnt = b.refcnt.saturating_add(1);
         b.mmap_refs = b.mmap_refs.saturating_add(1);
         Some(DumbMmapPin { card_id, handle: h, pa: b.pa, size: b.size })
@@ -278,6 +280,8 @@ pub fn bind_fb_scanout_resource(card_id: u32, fb_id: u32, res_id: u32) -> bool {
 }
 
 pub(crate) fn free_buf_pages(pa: u64, order: u8) {
+    // Host3d blobs carry no guest backing.
+    if pa == 0 { return; }
     // Reached only from `close_handle` handing back the run after the LAST
     // handle and mmap reference went away.
     // SAFETY: `pa`/`order` name the `alloc_contig_object` run this dumb buffer

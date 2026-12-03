@@ -33,6 +33,13 @@ impl Drop for DrmDumbBacking {
     }
 }
 
+/// `vm_file` of a host-visible blob mapping: the open DRM file plus one
+/// reference on the blob object (Linux `drm_gem_vm_open`/`vm_close`).
+struct DrmVramVmaOwner {
+    _file: Option<vmm::VmaFileRef>,
+    _obj: alloc::sync::Arc<dyn drm::VirtgpuVram>,
+}
+
 /// The errno a failed huge-page file build reports. `ENODEV` for a granule
 /// this kernel has no pool for, `ENOMEM` for a pool that cannot promise the
 /// pages, `ENOSPC` for an inode it could not build — the three the reference's
@@ -210,6 +217,29 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
                                                 fd as i64, offset, vm_file.clone(), Some(backing), None, None, None, may_prot, file_vma_flags) {
                 Ok(va) => va as i64,
                 Err(error) => error,
+            };
+        }
+        // virtio-gpu host3d blob: the cookie names a window in the device's
+        // host-visible region (Linux `io_remap_pfn_range` with the caching
+        // the host answered). The VMA's owner keeps the blob object — and so
+        // its window — alive until the last fragment of the mapping retires.
+        if let Some(result) = drm::node::vram_mmap_backing(inode, offset) {
+            let window = match result { Ok(window) => window, Err(e) => return -(e.as_i32() as i64) };
+            if (flags & MAP_SHARED) == 0 || args.a1 > window.size {
+                return -(Errno::Einval.as_i32() as i64);
+            }
+            let cache = match window.cache {
+                drm::VramCache::Cached => vmm::PhysCacheMode::WriteBack,
+                drm::VramCache::Uncached => vmm::PhysCacheMode::Device,
+                drm::VramCache::WriteCombine => vmm::PhysCacheMode::WriteCombine,
+            };
+            let owner: vmm::VmaFileRef = alloc::sync::Arc::new(DrmVramVmaOwner {
+                _file: vm_file.clone(), _obj: window.obj,
+            });
+            return match pmm::user_as::glue_mmap_with_file(args.a0, args.a1, prot, args.a3, fd as i64, 0,
+                Some(owner), None, Some((window.pa, cache)), None, None, may_prot, vmm::VmaFlags::empty()) {
+                Ok(va) => va as i64,
+                Err(rv) => rv,
             };
         }
         // DRM dumb buffers: the `offset` is a MODE_MAP_DUMB cookie that

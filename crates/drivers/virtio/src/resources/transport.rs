@@ -5,9 +5,9 @@ pub struct VirtioResources {
     pub cfg_va: u64,
     pub device_cfg_va: u64,
     pub hhdm: u64,
-    /// Physical aperture owned by a virtio shared-memory provider, when the
-    /// transport advertised one to this child.
-    pub shared_memory: Option<VirtioSharedMemoryRegion>,
+    /// Shared-memory apertures the transport advertised to this child, keyed
+    /// by shared-memory id (Linux `virtio_get_shm_region`).
+    pub shared_memory: VirtioShmRegions,
     /// Features accepted by the transport for this child. Queue owners use
     /// transport-ring bits here; device protocols keep their own feature use.
     pub drv_features: u64,
@@ -16,7 +16,7 @@ pub struct VirtioResources {
 
 impl VirtioResources {
     pub const fn new(cfg_va: u64, hhdm: u64) -> Self {
-        Self { cfg_va, device_cfg_va: 0, hhdm, shared_memory: None, drv_features: 0, queues: [None; MAX_RESOURCE_QUEUES] }
+        Self { cfg_va, device_cfg_va: 0, hhdm, shared_memory: VirtioShmRegions::new(), drv_features: 0, queues: [None; MAX_RESOURCE_QUEUES] }
     }
 
     pub const fn with_device_cfg_va(mut self, device_cfg_va: u64) -> Self {
@@ -24,9 +24,9 @@ impl VirtioResources {
         self
     }
 
-    /// Attach the transport-owned shared-memory aperture to child resources.
+    /// Attach the transport-owned shared-memory apertures to child resources.
     /// # C: O(1)
-    pub const fn with_shared_memory(mut self, shared_memory: Option<VirtioSharedMemoryRegion>) -> Self {
+    pub const fn with_shared_memory(mut self, shared_memory: VirtioShmRegions) -> Self {
         self.shared_memory = shared_memory;
         self
     }
@@ -93,6 +93,40 @@ pub struct VirtioSharedMemoryRegion {
     pub id: u32,
     pub base_pa: u64,
     pub size_bytes: u64,
+}
+
+/// Every shared-memory capability one transport advertised. A device may
+/// publish several regions, each selected by its id (virtio 1.2 §4.1.4.7).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct VirtioShmRegions {
+    regions: [Option<VirtioSharedMemoryRegion>; MAX_SHM_REGIONS],
+}
+
+/// Shared-memory regions retained per transport; caps beyond this are ignored.
+pub const MAX_SHM_REGIONS: usize = 4;
+
+impl VirtioShmRegions {
+    /// # C: O(1)
+    pub const fn new() -> Self { Self { regions: [None; MAX_SHM_REGIONS] } }
+
+    /// Record `region`; a repeated id keeps the first cap, as a by-id lookup
+    /// that walks caps in order would. Returns false when full or duplicate.
+    /// # C: O(MAX_SHM_REGIONS)
+    pub fn insert(&mut self, region: VirtioSharedMemoryRegion) -> bool {
+        if self.get(region.id).is_some() { return false; }
+        let Some(slot) = self.regions.iter_mut().find(|slot| slot.is_none()) else { return false };
+        *slot = Some(region);
+        true
+    }
+
+    /// Region with shared-memory id `id`. # C: O(MAX_SHM_REGIONS)
+    pub fn get(&self, id: u32) -> Option<VirtioSharedMemoryRegion> {
+        self.regions.iter().flatten().find(|region| region.id == id).copied()
+    }
+}
+
+impl Default for VirtioShmRegions {
+    fn default() -> Self { Self::new() }
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]

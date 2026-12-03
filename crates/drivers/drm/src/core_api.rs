@@ -100,9 +100,19 @@ pub trait DrmDriver: Send + Sync {
 
     /// Retire a host resource after its DRM buffer ownership ends.
     fn virtgpu_resource_destroy(&self, _resource_id: u32) -> bool { false }
-    /// Create one guest-backed resource blob and attach its contiguous backing. # C: O(1)
-    fn virtgpu_resource_create_blob(&self, _pa: u64, _size: u64, _blob_flags: u32,
-        _blob_id: u64) -> Option<u32> { None }
+    /// Facts `verify_blob` decides on; `None` → not a virtio-gpu driver. # C: O(1)
+    fn virtgpu_blob_caps(&self) -> Option<crate::VirtgpuBlobCaps> { None }
+
+    /// Admit one validated blob: the context command stream first, then the
+    /// create, then (mappable host3d) the host-visible window mapping.
+    /// # C: O(cmd bytes)
+    fn virtgpu_resource_create_blob(&self, _params: &crate::VirtgpuBlobParams)
+        -> KResult<crate::VirtgpuBlob> { Err(Error::Inval) }
+
+    /// Make `resource_id` visible to `context_id` (a handle opened in that
+    /// context's file), or withdraw it when `attach` is false. # C: O(1)
+    fn virtgpu_context_resource(&self, _context_id: u32, _resource_id: u32,
+        _attach: bool) -> bool { false }
 
     /// Admit one validated 3D command stream and its owned resource list.
     /// # C: O(command bytes + resources)

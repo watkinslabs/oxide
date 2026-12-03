@@ -135,7 +135,8 @@ pub(super) fn qemu_run_aarch64_grub(
     let usb_scsi_devices = arm_usb_scsi_devices();
     let smp_str = smp.to_string();
     let headless = std::env::var("OXIDE_QEMU_HEADLESS").is_ok();
-    let gpu_dev = super::common::virtio_gpu_device_arg();
+    let gpu = super::gpu::gpu_plan_from_env(headless, &super::common::qemu_memory(DEFAULT_MEMORY)?)?;
+    let gpu_dev = gpu.device.clone();
     // Same OXIDE_QEMU_UART_SOCK plumbing as the x86 launcher.
     let uart_chardev: String = match std::env::var("OXIDE_QEMU_UART_SOCK") {
         Ok(p) if !p.is_empty() => {
@@ -160,7 +161,7 @@ pub(super) fn qemu_run_aarch64_grub(
     let pcap_args = super::common::pcap_filter_args();
     let share_args = super::common::host_share_args();
     let pmem_args = super::common::virtio_pmem_args();
-    let machine = "virt,gic-version=3,its=on".to_string();
+    let machine = format!("virt,gic-version=3,its=on{}", gpu.machine_suffix);
     let base_memory = super::common::qemu_memory(DEFAULT_MEMORY)?;
     let memory = if pmem_args.is_empty() {
         base_memory
@@ -203,6 +204,7 @@ pub(super) fn qemu_run_aarch64_grub(
     c.args(&pcap_args);
     c.args(&share_args);
     c.args(&pmem_args);
+    if let Some(object) = gpu.mem_object.as_ref() { c.args(["-object", object.as_str()]); }
     c.args([
         "-machine", machine.as_str(),
         "-cpu", "cortex-a72",
@@ -263,7 +265,7 @@ pub(super) fn qemu_run_aarch64_grub(
         "-device", usb_scsi_devices[1],
         "-chardev", uart_chardev.as_str(),
         "-serial", "chardev:ser0",
-        "-display", if headless { "none" } else { "gtk" },
+        "-display", gpu.display,
         "-no-reboot",
     ]);
     c.args(&hibernate_args);

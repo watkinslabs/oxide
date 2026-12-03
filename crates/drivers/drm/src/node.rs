@@ -18,6 +18,7 @@ mod publication;
 mod scanout;
 mod uapi;
 mod virtgpu;
+pub use virtgpu::VramMmap;
 #[cfg(test)]
 mod tests;
 
@@ -48,7 +49,7 @@ use crate::{
     DRM_IOCTL_VIRTGPU_GETPARAM, DRM_IOCTL_VIRTGPU_GET_CAPS, DRM_IOCTL_VIRTGPU_CONTEXT_INIT,
     DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, DRM_IOCTL_VIRTGPU_RESOURCE_INFO,
     DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB,
-    DRM_IOCTL_VIRTGPU_EXECBUFFER,
+    DRM_IOCTL_VIRTGPU_EXECBUFFER, DRM_IOCTL_VIRTGPU_MAP,
     DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_PRIME_HANDLE_TO_FD, DRM_IOCTL_PRIME_FD_TO_HANDLE,
     DRM_IOCTL_SET_VERSION, DRM_IOCTL_MODE_GETRESOURCES,
     DRM_IOCTL_MODE_ATOMIC,
@@ -80,7 +81,7 @@ fn render_allowed(req: u64) -> bool {
         | DRM_IOCTL_VIRTGPU_CONTEXT_INIT
         | DRM_IOCTL_VIRTGPU_RESOURCE_CREATE | DRM_IOCTL_VIRTGPU_RESOURCE_INFO
         | DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB
-        | DRM_IOCTL_VIRTGPU_EXECBUFFER
+        | DRM_IOCTL_VIRTGPU_EXECBUFFER | DRM_IOCTL_VIRTGPU_MAP
     )
 }
 
@@ -92,10 +93,21 @@ pub fn mmap_backing(inode: &vfs::InodeRef, offset: u64) -> Option<(u64, u64)> {
     crate::dumb::mmap_backing(card_id, offset)
 }
 
+/// Host-visible window behind a DRM mmap cookie, on card or render minors.
+/// `None` → not a host3d blob; the caller tries guest-page objects next.
+/// # C: O(n) # Sleeps: y (waits for the host's MAP_BLOB answer)
+pub fn vram_mmap_backing(inode: &vfs::InodeRef, offset: u64)
+    -> Option<Result<virtgpu::VramMmap, syscall::errno::Errno>>
+{
+    let (_, card_id) = drm_inode_parts(inode)?;
+    virtgpu::vram_mmap(card_id, offset)
+}
+
 /// Pin a DRM dumb buffer for a userspace VMA. The returned pin owns a mmap ref
 /// until `dumb::unpin_mmap` is called by the VMA backing's Drop path. # C: O(n)
 pub fn pin_mmap_backing(inode: &vfs::InodeRef, offset: u64) -> Option<crate::dumb::DumbMmapPin> {
-    let Some((DrmNodeKind::Card, card_id)) = drm_inode_parts(inode) else { return None; };
+    // GEM mmap is shared by card and render minors.
+    let (_, card_id) = drm_inode_parts(inode)?;
     let pin = crate::dumb::pin_mmap(card_id, offset);
     // A dumb buffer must be selected by the MODE_MAP_DUMB cookie before its
     // VMA can be installed. Retain this feature-gated miss/hit trace so an
@@ -117,6 +129,7 @@ pub fn pin_mmap_backing(inode: &vfs::InodeRef, offset: u64) -> Option<crate::dum
 /// falls back to the generic CharDev path).
 /// # C: O(1)
 pub fn handle_drm_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
+    let (req, user_size) = virtgpu::canonical_request(req).unwrap_or((req, crate::ioc_size(req)));
     let inode = file.inode();
     let (kind, card_id) = drm_inode_parts(inode)?;
     use syscall::errno::Errno;
@@ -457,15 +470,15 @@ pub fn handle_drm_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
             None    => Some(-(Errno::Einval.as_i32() as i64)),
         },
         DRM_IOCTL_MODE_GETFB => Some(crate::kms_ext::get_fb(card_id, arg)),
-        DRM_IOCTL_GEM_CLOSE => Some(crate::dumb::gem_close(card_id, token, arg)),
+        DRM_IOCTL_GEM_CLOSE => Some(virtgpu::gem_close(driver, card_id, token, arg)),
         DRM_IOCTL_PRIME_HANDLE_TO_FD | DRM_IOCTL_PRIME_FD_TO_HANDLE => {
             Some(-(Errno::Einval.as_i32() as i64))
         }
         DRM_IOCTL_VIRTGPU_GETPARAM | DRM_IOCTL_VIRTGPU_GET_CAPS | DRM_IOCTL_VIRTGPU_CONTEXT_INIT
         | DRM_IOCTL_VIRTGPU_RESOURCE_CREATE | DRM_IOCTL_VIRTGPU_RESOURCE_INFO
         | DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB
-        | DRM_IOCTL_VIRTGPU_EXECBUFFER => {
-            Some(virtgpu::ioctl(driver, req, arg, card_id, token))
+        | DRM_IOCTL_VIRTGPU_EXECBUFFER | DRM_IOCTL_VIRTGPU_MAP => {
+            Some(virtgpu::ioctl(driver, req, arg, card_id, token, user_size))
         }
         _ => Some(-(Errno::Enotty.as_i32() as i64)),
     }

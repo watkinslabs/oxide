@@ -15,7 +15,11 @@ const CAP_TYPE_SHIFT: u32 = 24;
 const CAP_BAR_MASK: u32 = 0xFF;
 const CAP_FIELD_BYTES: u8 = 4;
 const CAP_NOTIFY_TRAILER_BYTES: u8 = 20;
-const CAP_SHARED_MEMORY_TRAILER_BYTES: u8 = 28;
+/// A shared-memory cap is exactly `virtio_pci_cap64`: the 16-byte header plus
+/// `offset_hi` and `length_hi`; any other length is not a shared-memory cap.
+const CAP_SHARED_MEMORY_BYTES: u8 = 24;
+/// The header's `id` byte (after `bar`) selects one of several caps of a type.
+const CAP_ID_SHIFT: u32 = 8;
 
 /// `cfg_type` values per spec §4.1.4.3.
 pub const VIRTIO_PCI_CAP_COMMON_CFG:        u8 = 1;
@@ -111,10 +115,27 @@ pub fn shared_memory_pa(cap: &VirtioPciCap, bars: &[pci::Bar; 6], shm_id: u32)
         pci::Bar::Mem64 { base, .. } => *base,
         _ => return None,
     };
+    // An unassigned BAR (base 0) places no region anywhere.
+    if bar == 0 { return None; }
     let offset = (u64::from(cap.offset_hi) << 32) | u64::from(cap.offset);
     let length = (u64::from(cap.length_hi) << 32) | u64::from(cap.length);
     if length == 0 { return None; }
     Some((bar.checked_add(offset)?, length))
+}
+
+/// Collect every shared-memory cap into an id-keyed set; each child selects
+/// its own region id (Linux `virtio_get_shm_region`). # C: O(N_caps)
+pub fn shared_memory_regions(vcaps: &heapless_v::VCapVec, bars: &[pci::Bar; 6])
+    -> crate::VirtioShmRegions
+{
+    let mut regions = crate::VirtioShmRegions::new();
+    for cap in vcaps.iter().filter(|cap| cap.cfg_type == VIRTIO_PCI_CAP_SHARED_MEMORY_CFG) {
+        let Some(id) = cap.shared_memory_id else { continue };
+        if let Some((base_pa, size_bytes)) = shared_memory_pa(cap, bars, id) {
+            let _ = regions.insert(crate::VirtioSharedMemoryRegion { id, base_pa, size_bytes });
+        }
+    }
+    regions
 }
 
 /// Decode one virtio vendor cap from config space. Returns None if the
@@ -137,15 +158,10 @@ pub fn decode_one<R: ConfigSpaceReader>(r: &R, bdf: Bdf, cap: PciCap) -> Option<
     } else {
         0
     };
-    let offset_hi = if cfg_type == VIRTIO_PCI_CAP_SHARED_MEMORY_CFG && cap_len >= CAP_SHARED_MEMORY_TRAILER_BYTES {
-        r.read32(bdf, off.wrapping_add(16))
-    } else { 0 };
-    let length_hi = if cfg_type == VIRTIO_PCI_CAP_SHARED_MEMORY_CFG && cap_len >= CAP_SHARED_MEMORY_TRAILER_BYTES {
-        r.read32(bdf, off.wrapping_add(20))
-    } else { 0 };
-    let shared_memory_id = if cfg_type == VIRTIO_PCI_CAP_SHARED_MEMORY_CFG && cap_len >= CAP_SHARED_MEMORY_TRAILER_BYTES {
-        Some(r.read32(bdf, off.wrapping_add(24)))
-    } else { None };
+    let shm = cfg_type == VIRTIO_PCI_CAP_SHARED_MEMORY_CFG && cap_len == CAP_SHARED_MEMORY_BYTES;
+    let offset_hi = if shm { r.read32(bdf, off.wrapping_add(CAP_FIELD_BYTES * 4)) } else { 0 };
+    let length_hi = if shm { r.read32(bdf, off.wrapping_add(CAP_FIELD_BYTES * 5)) } else { 0 };
+    let shared_memory_id = shm.then_some((w1 >> CAP_ID_SHIFT) & CAP_VENDOR_MASK);
     Some(VirtioPciCap {
         cfg_type, bar, offset, length,
         notify_off_multiplier: notify_mult,
@@ -305,17 +321,42 @@ mod tests {
     fn shared_memory_cap_carries_wide_range_and_id() {
         let r = MapR { m: Mutex::new(HashMap::new()) };
         let bdf = Bdf { segment: 0, bus: 0, device: 2, function: 0 };
-        r.write32(bdf, 0x40, 0x081c_0009);
-        r.write32(bdf, 0x44, 0x0000_0002);
+        // virtio_pci_cap64: len 24, type 8; bar 2 and id 0x42 share the
+        // second dword; offset/length low then high halves follow.
+        r.write32(bdf, 0x40, 0x0818_0009);
+        r.write32(bdf, 0x44, 0x0000_4202);
         r.write32(bdf, 0x48, 0x0000_1000);
         r.write32(bdf, 0x4C, 0x0000_2000);
         r.write32(bdf, 0x50, 0x0000_0001);
         r.write32(bdf, 0x54, 0x0000_0001);
-        r.write32(bdf, 0x58, 0x0000_0042);
         let cap = decode_one(&r, bdf, PciCap { id: CAP_ID_VENDOR, cfg_off: 0x40 }).unwrap();
         let mut bars = [pci::Bar::None; 6];
         bars[2] = pci::Bar::Mem64 { base: 0x8000_0000, prefetch: true };
+        assert_eq!(cap.shared_memory_id, Some(0x42));
         assert_eq!(shared_memory_pa(&cap, &bars, 0x42), Some((0x1_8000_1000, 0x1_0000_2000)));
         assert_eq!(shared_memory_pa(&cap, &bars, 0x41), None);
+        // Any other length is not a shared-memory cap.
+        r.write32(bdf, 0x40, 0x081c_0009);
+        let cap = decode_one(&r, bdf, PciCap { id: CAP_ID_VENDOR, cfg_off: 0x40 }).unwrap();
+        assert_eq!(cap.shared_memory_id, None);
+    }
+
+    #[test]
+    fn every_shared_memory_cap_is_found_by_its_own_id() {
+        let shm = |id, offset| VirtioPciCap {
+            cfg_type: VIRTIO_PCI_CAP_SHARED_MEMORY_CFG, bar: 4, offset, length: 0x1000,
+            notify_off_multiplier: 0, offset_hi: 0, length_hi: 0, shared_memory_id: Some(id),
+        };
+        let mut vcaps = heapless_v::VCapVec::new();
+        vcaps.push(shm(0, 0));
+        vcaps.push(shm(1, 0x4000));
+        let mut bars = [pci::Bar::None; 6];
+        bars[4] = pci::Bar::Mem64 { base: 0x10_0000_0000, prefetch: true };
+        let regions = shared_memory_regions(&vcaps, &bars);
+        assert_eq!(regions.get(1).map(|r| r.base_pa), Some(0x10_0000_4000));
+        assert_eq!(regions.get(0).map(|r| r.base_pa), Some(0x10_0000_0000));
+        assert_eq!(regions.get(2), None);
+        bars[4] = pci::Bar::Mem64 { base: 0, prefetch: true };
+        assert_eq!(shared_memory_regions(&vcaps, &bars).get(1), None);
     }
 }

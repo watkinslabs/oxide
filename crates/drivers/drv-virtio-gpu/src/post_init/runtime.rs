@@ -18,7 +18,7 @@ pub fn create_context_for_key(key: virtio::VirtioChildDeviceKey, context_id: u32
     let mut debug_name = [0u8; 64];
     let nlen = name.len().min(debug_name.len());
     debug_name[..nlen].copy_from_slice(&name[..nlen]);
-    runtime_queue::enqueue_ctrl(key, &[RuntimeCmd::ContextCreate {
+    runtime_queue::enqueue_ctrl_wait(key, &[RuntimeCmd::ContextCreate {
         context_id, context_init, nlen: nlen as u32, name: debug_name,
     }])
 }
@@ -56,47 +56,25 @@ pub fn create_resource_3d_for_key(key: virtio::VirtioChildDeviceKey, resource_id
     ])
 }
 
-/// Admit one guest-backed resource blob and its contiguous backing. # C: O(1)
-pub fn create_resource_blob_for_key(key: virtio::VirtioChildDeviceKey, resource_id: u32,
-    blob_mem: u32, blob_flags: u32, blob_id: u64, pa: u64, bytes: u64) -> bool {
-    if resource_id == 0 || pa == 0 || bytes == 0 || bytes > u32::MAX as u64 { return false; }
-    let ctxs = ctx_lock();
-    let Some(ctx) = ctxs.iter().find(|ctx| ctx.device_key == key) else { return false };
-    if ctx.quiesced { return false; }
-    drop(ctxs);
-    runtime_queue::enqueue_ctrl(key, &[
-        RuntimeCmd::CreateBlob { res_id: resource_id, blob_mem, blob_flags, blob_id, bytes },
-        RuntimeCmd::AttachBacking { res_id: resource_id, dma: pa, bytes: bytes as u32 },
-    ])
-}
-
 pub fn destroy_resource_for_key(key: virtio::VirtioChildDeviceKey, resource_id: u32) -> bool {
     if resource_id == 0 { return false; }
     runtime_queue::enqueue_destroy(key, resource_id)
 }
 
-/// Admit a bounded 3D command stream after DRM has resolved its BO handles.
+/// Admit one 3D command stream. The resources it names were made visible to
+/// the context when their handles were opened. # Sleeps: y # C: O(command bytes)
 pub fn submit_3d_for_key(key: virtio::VirtioChildDeviceKey, context_id: u32,
-    ring_idx: u32, command: &[u8], resources: &[u32]) -> bool {
-    if context_id == 0 || command.is_empty() || command.len() > 3968 { return false; }
-    if resources.iter().any(|resource_id| *resource_id == 0) { return false; }
-    if resources.len() > 256 { return false; }
-    let mut payload = [0u8; 3968];
-    payload[..command.len()].copy_from_slice(command);
-    let mut cmds = Vec::with_capacity(resources.len() + 1);
-    for resource_id in resources {
-        cmds.push(RuntimeCmd::ContextAttach { context_id, resource_id: *resource_id });
-    }
-    cmds.push(RuntimeCmd::Submit3d {
-        context_id, ring_idx, command_bytes: command.len() as u32,
-        payload: alloc::sync::Arc::new(payload),
-    });
-    runtime_queue::enqueue_ctrl(key, &cmds)
+    ring_idx: u32, command: &[u8]) -> bool {
+    if context_id == 0 || command.len() > super::runtime_submit::MAX_PAYLOAD_BYTES { return false; }
+    runtime_queue::enqueue_ctrl_wait(key, &[RuntimeCmd::Submit3d {
+        context_id, ring_idx, payload: alloc::sync::Arc::new(command.to_vec()),
+    }])
 }
 
-pub fn attach_context_resource_for_key(key: virtio::VirtioChildDeviceKey,
-    context_id: u32, resource_id: u32) -> bool {
-    runtime_queue::enqueue_ctrl(key, &[RuntimeCmd::ContextAttach { context_id, resource_id }])
+/// Attach (or detach) one resource to a context. # Sleeps: y # C: O(1)
+pub fn context_resource_for_key(key: virtio::VirtioChildDeviceKey,
+    context_id: u32, resource_id: u32, attach: bool) -> bool {
+    runtime_queue::enqueue_ctrl_wait(key, &[RuntimeCmd::ContextResource { context_id, resource_id, attach }])
 }
 
 pub fn boot_scanout_res_id_for_key(_driver_key: drm::node::ScanoutDriverKey) -> u32 { BOOT_SCANOUT_RES_ID }
@@ -111,7 +89,7 @@ pub fn create_scanout_from_pa_for_key(driver_key: drm::node::ScanoutDriverKey, p
     if pitch as u64 != (w as u64).checked_mul(BYTES_PER_PIXEL)? { return None; }
     let bytes = (pitch as u64).checked_mul(h as u64)?;
     if bytes == 0 || bytes > u32::MAX as u64 { return None; }
-    let res_id = NEXT_RUNTIME_RES_ID.fetch_add(1, Ordering::AcqRel);
+    let res_id = crate::alloc_resource_id();
     let ctxs = ctx_lock();
     let ctx = ctxs.iter().find(|ctx| ctx.device_key == owner)?;
     if ctx.quiesced { return None; }

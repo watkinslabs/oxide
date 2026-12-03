@@ -1,0 +1,109 @@
+// 3D context, submit and blob command encoders, and the map-info reply.
+
+use crate::{
+    encode_hdr_only, read_u32_le, write_u32_le, write_u64_le, Error, KResult,
+    VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE, VIRTIO_GPU_CMD_CTX_CREATE, VIRTIO_GPU_CMD_CTX_DESTROY,
+    VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE, VIRTIO_GPU_CMD_RESOURCE_CREATE_3D,
+    VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB, VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
+    VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB, VIRTIO_GPU_CMD_SUBMIT_3D, VIRTIO_GPU_RESP_OK_MAP_INFO,
+};
+
+/// Encode the fixed virtio context-create command and bounded debug name.
+/// # C: O(name length)
+pub fn encode_ctx_create(buf: &mut [u8], context_id: u32, context_init: u32, name: &[u8]) -> usize {
+    encode_hdr_only(buf, VIRTIO_GPU_CMD_CTX_CREATE, 0, context_id);
+    write_u32_le(buf, 24, name.len().min(64) as u32);
+    write_u32_le(buf, 28, context_init);
+    for (index, byte) in name.iter().take(64).enumerate() { buf[32 + index] = *byte; }
+    96
+}
+
+/// Encode a context resource attach (`attach`) or detach command. # C: O(1)
+pub fn encode_ctx_resource(buf: &mut [u8], context_id: u32, resource_id: u32, attach: bool) -> usize {
+    let ty = if attach { VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE } else { VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE };
+    encode_hdr_only(buf, ty, 0, context_id);
+    write_u32_le(buf, 24, resource_id);
+    write_u32_le(buf, 28, 0);
+    32
+}
+
+/// Encode a context-destroy command. # C: O(1)
+pub fn encode_ctx_destroy(buf: &mut [u8], context_id: u32) -> usize {
+    encode_hdr_only(buf, VIRTIO_GPU_CMD_CTX_DESTROY, 0, context_id)
+}
+
+/// Encode a `SUBMIT_3D` command header; the command stream is a second segment.
+/// # C: O(1)
+pub fn encode_submit_3d(buf: &mut [u8], context_id: u32, command_bytes: u32) -> usize {
+    encode_hdr_only(buf, VIRTIO_GPU_CMD_SUBMIT_3D, 0, context_id);
+    write_u32_le(buf, 24, command_bytes);
+    write_u32_le(buf, 28, 0);
+    32
+}
+
+/// Encode `RESOURCE_CREATE_BLOB`: `ctx_id` names the allocating context of a
+/// host3d blob; a guest blob's single backing entry follows the fixed part.
+/// Writes 56 bytes, or 72 with an entry. # C: O(1)
+pub fn encode_resource_create_blob(buf: &mut [u8], ctx_id: u32, res_id: u32, blob_mem: u32,
+    blob_flags: u32, blob_id: u64, size: u64, entry: Option<(u64, u32)>) -> usize {
+    encode_hdr_only(buf, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB, 0, ctx_id);
+    write_u32_le(buf, 24, res_id);
+    write_u32_le(buf, 28, blob_mem);
+    write_u32_le(buf, 32, blob_flags);
+    write_u32_le(buf, 36, entry.is_some() as u32);
+    write_u64_le(buf, 40, blob_id);
+    write_u64_le(buf, 48, size);
+    let Some((addr, len)) = entry else { return 56 };
+    write_u64_le(buf, 56, addr);
+    write_u32_le(buf, 64, len);
+    write_u32_le(buf, 68, 0);
+    72
+}
+
+/// Encode `CMD_RESOURCE_CREATE_3D` for one 2D texture resource.
+/// # C: O(1)
+pub fn encode_resource_create_3d(buf: &mut [u8], res_id: u32, target: u32,
+    fmt: u32, bind: u32, w: u32, h: u32, depth: u32, array_size: u32,
+    last_level: u32, nr_samples: u32, flags: u32) -> usize {
+    encode_hdr_only(buf, VIRTIO_GPU_CMD_RESOURCE_CREATE_3D, 0, 0);
+    for (offset, value) in [(24, res_id), (28, target), (32, fmt), (36, bind),
+        (40, w), (44, h), (48, depth), (52, array_size), (56, last_level),
+        (60, nr_samples), (64, flags), (68, 0)] {
+        write_u32_le(buf, offset, value);
+    }
+    72
+}
+
+/// Encode `RESOURCE_MAP_BLOB`: place `res_id` at `offset` inside the
+/// host-visible region. Writes 40 bytes. # C: O(1)
+pub fn encode_resource_map_blob(buf: &mut [u8], res_id: u32, offset: u64) -> usize {
+    encode_hdr_only(buf, VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB, 0, 0);
+    write_u32_le(buf, 24, res_id);
+    write_u32_le(buf, 28, 0);
+    write_u64_le(buf, 32, offset);
+    40
+}
+
+/// Encode `RESOURCE_UNMAP_BLOB`. Writes 32 bytes. # C: O(1)
+pub fn encode_resource_unmap_blob(buf: &mut [u8], res_id: u32) -> usize {
+    encode_hdr_only(buf, VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB, 0, 0);
+    write_u32_le(buf, 24, res_id);
+    write_u32_le(buf, 28, 0);
+    32
+}
+
+/// Largest SUBMIT_3D command stream this driver carries in one request; the
+/// runtime command frame reserves exactly this payload area.
+pub const MAX_COMMAND_BYTES: u32 = 0xC00;
+
+/// Bytes of a `RESP_OK_MAP_INFO` reply.
+pub const MAP_INFO_RESP_LEN: usize = 32;
+
+/// `map_info` of a `RESP_OK_MAP_INFO`; any other reply type refuses the map.
+/// # C: O(1)
+pub fn parse_map_info(resp: &[u8]) -> KResult<u32> {
+    if resp.len() < MAP_INFO_RESP_LEN { return Err(Error::Inval); }
+    let ty = read_u32_le(resp, 0);
+    if ty != VIRTIO_GPU_RESP_OK_MAP_INFO { return Err(Error::BadResp(ty)); }
+    Ok(read_u32_le(resp, 24))
+}

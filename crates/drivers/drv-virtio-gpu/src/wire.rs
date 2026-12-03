@@ -316,38 +316,6 @@ pub fn encode_get_capset(buf: &mut [u8], id: u32, version: u32) -> usize {
     32
 }
 
-/// Encode the fixed virtio context-create command and bounded debug name.
-/// # C: O(name length)
-pub fn encode_ctx_create(buf: &mut [u8], context_id: u32, context_init: u32, name: &[u8]) -> usize {
-    encode_hdr_only(buf, VIRTIO_GPU_CMD_CTX_CREATE, 0, context_id);
-    write_u32_le(buf, 24, name.len().min(64) as u32);
-    write_u32_le(buf, 28, context_init);
-    for (index, byte) in name.iter().take(64).enumerate() { buf[32 + index] = *byte; }
-    96
-}
-
-/// Encode a context resource attach command. # C: O(1)
-pub fn encode_ctx_resource(buf: &mut [u8], context_id: u32, resource_id: u32) -> usize {
-    encode_hdr_only(buf, VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE, 0, context_id);
-    write_u32_le(buf, 24, resource_id);
-    write_u32_le(buf, 28, 0);
-    32
-}
-
-/// Encode a context-destroy command. # C: O(1)
-pub fn encode_ctx_destroy(buf: &mut [u8], context_id: u32) -> usize {
-    encode_hdr_only(buf, VIRTIO_GPU_CMD_CTX_DESTROY, 0, context_id)
-}
-
-/// Encode a `SUBMIT_3D` command header; the command stream is a second segment.
-/// # C: O(1)
-pub fn encode_submit_3d(buf: &mut [u8], context_id: u32, command_bytes: u32) -> usize {
-    encode_hdr_only(buf, VIRTIO_GPU_CMD_SUBMIT_3D, 0, context_id);
-    write_u32_le(buf, 24, command_bytes);
-    write_u32_le(buf, 28, 0);
-    32
-}
-
 /// Decode the fixed part of a capset-info response. The variable capset blob
 /// is deliberately kept separate so callers can validate the advertised size
 /// before allocating or accepting host-controlled bytes.
@@ -374,12 +342,19 @@ pub fn parse_capset_info(resp: &[u8]) -> KResult<VirtioGpuRespCapsetInfo> {
 /// Validate a variable-length `RESP_OK_CAPSET` and copy its payload out of
 /// the temporary DMA frame. The device does not own the returned allocation.
 /// # C: O(payload bytes)
-pub fn parse_capset(resp: &[u8], expected_id: u32, expected_version: u32) -> KResult<Vec<u8>> {
+pub fn parse_capset(resp: &[u8], expected_id: u32) -> KResult<Vec<u8>> {
     if resp.len() < 24 { return Err(Error::Inval); }
     if read_u32_le(resp, 0) != VIRTIO_GPU_RESP_OK_CAPSET { return Err(Error::BadResp(read_u32_le(resp, 0))); }
-    if expected_id == 0 || expected_version == 0 { return Err(Error::Inval); }
+    if !capset_id_valid(expected_id) { return Err(Error::Inval); }
     Ok(resp[24..].to_vec())
 }
+
+/// Highest capset id the virtio-gpu specification defines.
+pub const MAX_CAPSET_ID: u32 = 63;
+
+/// Capset ids are 1..=63; version 0 and an empty capset are valid (the
+/// Venus capset is version 0). # C: O(1)
+pub fn capset_id_valid(id: u32) -> bool { id != 0 && id <= MAX_CAPSET_ID }
 
 /// Encode `CMD_RESOURCE_CREATE_2D`. Writes 40 bytes.
 /// # C: O(1)
@@ -390,33 +365,6 @@ pub fn encode_resource_create_2d(buf: &mut [u8], res_id: u32, fmt: u32, w: u32, 
     write_u32_le(buf, 32, w);
     write_u32_le(buf, 36, h);
     40
-}
-
-/// Encode a guest-backed `RESOURCE_CREATE_BLOB` command. # C: O(1)
-pub fn encode_resource_create_blob(buf: &mut [u8], res_id: u32, blob_mem: u32,
-    blob_flags: u32, blob_id: u64, size: u64) -> usize {
-    encode_hdr_only(buf, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB, 0, 0);
-    write_u32_le(buf, 24, res_id);
-    write_u32_le(buf, 28, blob_mem);
-    write_u32_le(buf, 32, blob_flags);
-    write_u32_le(buf, 36, 1);
-    write_u64_le(buf, 40, blob_id);
-    write_u64_le(buf, 48, size);
-    56
-}
-
-/// Encode `CMD_RESOURCE_CREATE_3D` for one 2D texture resource.
-/// # C: O(1)
-pub fn encode_resource_create_3d(buf: &mut [u8], res_id: u32, target: u32,
-    fmt: u32, bind: u32, w: u32, h: u32, depth: u32, array_size: u32,
-    last_level: u32, nr_samples: u32, flags: u32) -> usize {
-    encode_hdr_only(buf, VIRTIO_GPU_CMD_RESOURCE_CREATE_3D, 0, 0);
-    for (offset, value) in [(24, res_id), (28, target), (32, fmt), (36, bind),
-        (40, w), (44, h), (48, depth), (52, array_size), (56, last_level),
-        (60, nr_samples), (64, flags), (68, 0)] {
-        write_u32_le(buf, offset, value);
-    }
-    72
 }
 
 /// Encode `CMD_RESOURCE_ATTACH_BACKING` with a single mem entry.
@@ -562,7 +510,7 @@ pub fn parse_nodata_resp(resp: &[u8]) -> KResult<()> {
 }
 
 // helpers
-fn encode_hdr_only(buf: &mut [u8], ty: u32, fence: u64, ctx: u32) -> usize {
+pub(crate) fn encode_hdr_only(buf: &mut [u8], ty: u32, fence: u64, ctx: u32) -> usize {
     if buf.len() < 24 { return 0; }
     for b in &mut buf[..24] { *b = 0; }
     write_u32_le(buf, 0, ty);
@@ -580,7 +528,7 @@ pub(crate) fn write_u32_le(buf: &mut [u8], off: usize, val: u32) {
     buf[off]     = b[0]; buf[off + 1] = b[1];
     buf[off + 2] = b[2]; buf[off + 3] = b[3];
 }
-fn write_u64_le(buf: &mut [u8], off: usize, val: u64) {
+pub(crate) fn write_u64_le(buf: &mut [u8], off: usize, val: u64) {
     let b = val.to_le_bytes();
     for i in 0..8 { buf[off + i] = b[i]; }
 }

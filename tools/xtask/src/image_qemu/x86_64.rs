@@ -221,12 +221,17 @@ pub(super) fn qemu_run_grub_x86_64(
     // by the fixed framebuffer driver. Primary virtio-GPU is a
     // separate native-driver validation topology: it deliberately removes the
     // firmware fallback and therefore must be requested, not accidental.
+    let base_memory = super::common::qemu_memory(DEFAULT_MEMORY)?;
+    let gpu = super::gpu::gpu_plan_from_env(headless, &base_memory)?;
+    // A Venus device is a virtio-gpu request: it replaces the 2D device.
     let display = display_plan(
         profile,
-        std::env::var_os("OXIDE_QEMU_VIRTIO_GPU").is_some(),
+        std::env::var_os("OXIDE_QEMU_VIRTIO_GPU").is_some() || gpu.mem_object.is_some(),
         std::env::var_os("OXIDE_QEMU_SIMPLEFB").is_some(),
     );
-    let gpu_dev = display.primary_virtio_gpu.then(|| super::common::virtio_gpu_device_arg());
+    let gpu_dev = display.primary_virtio_gpu.then(|| gpu.device.clone());
+    // Shared guest RAM / GL display only accompany the 3D device actually attached.
+    let gpu_display = if display.primary_virtio_gpu { gpu.display } else if headless { "none" } else { "gtk" };
     let uart_chardev = match std::env::var("OXIDE_QEMU_UART_SOCK") {
         Ok(p) if !p.is_empty() => {
             let _ = std::fs::remove_file(&p);
@@ -249,8 +254,8 @@ pub(super) fn qemu_run_grub_x86_64(
     let pcap_args = super::common::pcap_filter_args();
     let share_args = super::common::host_share_args();
     let pmem_args = super::common::virtio_pmem_args();
-    let machine = profile.machine().to_string();
-    let base_memory = super::common::qemu_memory(DEFAULT_MEMORY)?;
+    let mut machine = profile.machine().to_string();
+    if display.primary_virtio_gpu { machine.push_str(&gpu.machine_suffix); }
     let memory = if pmem_args.is_empty() {
         base_memory
     } else {
@@ -339,9 +344,12 @@ pub(super) fn qemu_run_grub_x86_64(
         "-serial", "chardev:ser0",
         // GTK shows the firmware framebuffer by default. OXIDE_QEMU_HEADLESS=1
         // suppresses graphics for CI/smoke.
-        "-display", if headless { "none" } else { "gtk" },
+        "-display", gpu_display,
         "-no-reboot",
     ]);
+    if let Some(object) = gpu.mem_object.as_ref().filter(|_| display.primary_virtio_gpu) {
+        c.args(["-object", object.as_str()]);
+    }
     for device in profile.input_devices() {
         c.args(["-device", device]);
     }

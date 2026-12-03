@@ -105,9 +105,12 @@ fn context_and_submit_wire_contracts_have_linux_sizes() {
     assert_eq!(read_u32_le(&buf, 0), VIRTIO_GPU_CMD_CTX_CREATE);
     assert_eq!(read_u32_le(&buf, 16), 9);
     assert_eq!(&buf[32..37], b"oxide");
-    assert_eq!(encode_ctx_resource(&mut buf, 9, 12), 32);
+    assert_eq!(encode_ctx_resource(&mut buf, 9, 12, true), 32);
     assert_eq!(read_u32_le(&buf, 0), VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE);
     assert_eq!(read_u32_le(&buf, 24), 12);
+    assert_eq!(encode_ctx_resource(&mut buf, 9, 12, false), 32);
+    assert_eq!(read_u32_le(&buf, 0), VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE);
+    assert_eq!(read_u32_le(&buf, 16), 9);
     assert_eq!(encode_submit_3d(&mut buf, 9, 4096), 32);
     assert_eq!(read_u32_le(&buf, 0), VIRTIO_GPU_CMD_SUBMIT_3D);
     assert_eq!(read_u32_le(&buf, 24), 4096);
@@ -132,9 +135,19 @@ fn capset_payload_requires_success_header_and_copies_only_payload() {
     let mut resp = vec![0u8; 28];
     write_u32_le(&mut resp, 0, VIRTIO_GPU_RESP_OK_CAPSET);
     resp[24..].copy_from_slice(&[1, 2, 3, 4]);
-    assert_eq!(parse_capset(&resp, 1, 1).unwrap(), vec![1, 2, 3, 4]);
+    assert_eq!(parse_capset(&resp, 1).unwrap(), vec![1, 2, 3, 4]);
     write_u32_le(&mut resp, 0, VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
-    assert_eq!(parse_capset(&resp, 1, 1), Err(Error::BadResp(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)));
+    assert_eq!(parse_capset(&resp, 1), Err(Error::BadResp(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)));
+}
+
+#[test]
+fn capset_ids_bound_the_set_and_version_zero_is_valid() {
+    // The host's Venus capset is id 4, max version 0.
+    assert!(capset_id_valid(4) && capset_id_valid(1) && capset_id_valid(MAX_CAPSET_ID));
+    assert!(!capset_id_valid(0) && !capset_id_valid(MAX_CAPSET_ID + 1));
+    let mut resp = vec![0u8; 24];
+    write_u32_le(&mut resp, 0, VIRTIO_GPU_RESP_OK_CAPSET);
+    assert!(parse_capset(&resp, 4).unwrap().is_empty());
 }
 
 #[test]
@@ -220,15 +233,42 @@ fn encode_resource_create_2d_layout() {
 
 #[test]
 fn encode_resource_create_blob_layout() {
-    let mut buf = [0u8; COMMAND_BUFFER_BYTES];
-    let n = encode_resource_create_blob(&mut buf, TEST_RESOURCE_ID, 1, 0, 0, 8192);
-    assert_eq!(n, 56);
+    // Guest blob: the one backing entry follows the fixed part inline.
+    let mut buf = [0u8; 72];
+    let n = encode_resource_create_blob(&mut buf, 0, TEST_RESOURCE_ID, 1, 0, 0, 8192, Some((0x5000, 8192)));
+    assert_eq!(n, 72);
     assert_eq!(read_u32_le(&buf, CTRL_TYPE_OFFSET), VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
     assert_eq!(read_u32_le(&buf, 24), TEST_RESOURCE_ID);
     assert_eq!(read_u32_le(&buf, 28), 1);
     assert_eq!(read_u32_le(&buf, 32), 0);
     assert_eq!(read_u32_le(&buf, 36), 1);
     assert_eq!(read_u64_le(&buf, 48), 8192);
+    assert_eq!(read_u64_le(&buf, 56), 0x5000);
+    assert_eq!(read_u32_le(&buf, 64), 8192);
+    // Host3d blob: allocated in context 5 by blob id, no entries.
+    let n = encode_resource_create_blob(&mut buf, 5, TEST_RESOURCE_ID, 2, 1, 0x77, 4096, None);
+    assert_eq!(n, 56);
+    assert_eq!(read_u32_le(&buf, 16), 5);
+    assert_eq!(read_u32_le(&buf, 36), 0);
+    assert_eq!(read_u64_le(&buf, 40), 0x77);
+}
+
+#[test]
+fn map_blob_layout_and_map_info_reply() {
+    let mut buf = [0u8; COMMAND_BUFFER_BYTES];
+    assert_eq!(encode_resource_map_blob(&mut buf, TEST_RESOURCE_ID, 0x20_0000), 40);
+    assert_eq!(read_u32_le(&buf, CTRL_TYPE_OFFSET), VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB);
+    assert_eq!(read_u32_le(&buf, 24), TEST_RESOURCE_ID);
+    assert_eq!(read_u64_le(&buf, 32), 0x20_0000);
+    assert_eq!(encode_resource_unmap_blob(&mut buf, TEST_RESOURCE_ID), 32);
+    assert_eq!(read_u32_le(&buf, CTRL_TYPE_OFFSET), VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB);
+    let mut resp = [0u8; MAP_INFO_RESP_LEN];
+    resp[..4].copy_from_slice(&VIRTIO_GPU_RESP_OK_MAP_INFO.to_le_bytes());
+    resp[24..28].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(parse_map_info(&resp), Ok(3));
+    resp[..4].copy_from_slice(&VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER.to_le_bytes());
+    assert!(parse_map_info(&resp).is_err());
+    assert!(parse_map_info(&resp[..24]).is_err());
 }
 
 #[test]

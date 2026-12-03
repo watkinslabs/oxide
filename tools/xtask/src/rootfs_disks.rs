@@ -50,6 +50,8 @@ mod probe_artifact;
 mod windows_ui;
 // - windows_vulkan: opt-in native Vulkan loader/physical-device smoke.
 mod windows_vulkan;
+// - vulkan_venus: opt-in guest Vulkan on the host GPU (virtio-gpu Venus).
+mod vulkan_venus;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -178,6 +180,9 @@ fn build_root(
     }
     if std::env::var_os("OXIDE_WINDOWS_VULKAN_SMOKE").is_some() {
         windows_vulkan::inject(&root_img, arch)?;
+    }
+    if std::env::var_os("OXIDE_VULKAN_VENUS_SMOKE").is_some() {
+        vulkan_venus::inject(&root_img, arch)?;
     }
     if std::env::var_os("OXIDE_REQUEST_KEY_SMOKE").is_some() {
         request_key::inject(&root_img, arch)?;

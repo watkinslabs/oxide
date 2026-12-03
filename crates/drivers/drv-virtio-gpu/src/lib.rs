@@ -11,6 +11,18 @@ extern crate alloc;
 mod wire;
 pub use wire::*;
 
+mod wire3d;
+pub use wire3d::*;
+
+mod drm_driver;
+pub use drm_driver::VirtioGpuDrm;
+
+mod resource_id;
+pub use resource_id::{alloc_resource_id, BOOT_SCANOUT_RES_ID};
+
+mod host_visible;
+pub use host_visible::{HostVisible, HostVisibleMm};
+
 mod edid;
 pub use edid::*;
 

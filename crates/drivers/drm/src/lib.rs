@@ -6,6 +6,7 @@ extern crate alloc;
 /// Fault-recoverable transfer of ioctl argument structs to and from user memory.
 mod uarg;
 mod core_api;
+mod virtgpu_api;
 mod ids;
 mod registry;
 
@@ -13,6 +14,10 @@ pub use core_api::{
     dpi_from_geometry, fixed_mode_dimensions_valid, mode_from_rect, ConnectorInfo, CrtcInfo, DrmDriver, EncoderInfo, Error, KResult, PlaneInfo,
     DEFAULT_SCREEN_DPI,
     VirtgpuCaps,
+};
+pub use virtgpu_api::{
+    verify_blob, vram_cache_from_map_info, VirtgpuBlob, VirtgpuBlobCaps, VirtgpuBlobParams,
+    VirtgpuVram, VramCache,
 };
 pub use ids::{
     connector_id_for, connector_idx_of, crtc_id_for, crtc_idx_of, encoder_id_for, encoder_idx_of,

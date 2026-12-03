@@ -1,7 +1,7 @@
 use super::super::*;
 use alloc::vec::Vec;
 use super::support::{key, test_ctrlq, test_device, TEST_LOCK};
-use core::sync::atomic::{AtomicU32, AtomicU64};
+use core::sync::atomic::AtomicU64;
 use pci::Bdf;
 
 const FIRST_DEVICE_KEY: u32 = 0x0010_0000;
@@ -31,9 +31,9 @@ fn install_and_lookup_roundtrip() {
             count_enabled: 1,
         },
         edid: None,
-        resource_id_alloc: AtomicU32::new(1),
         blob_uuid_alloc: AtomicU64::new(1),
             capsets: Vec::new(),
+            host_visible: None,
     }).unwrap();
     install(VirtioGpuDev {
         device_key: key(SECOND_DEVICE_KEY),
@@ -48,9 +48,9 @@ fn install_and_lookup_roundtrip() {
             count_enabled: SECOND_DISPLAY_COUNT,
         },
         edid: None,
-        resource_id_alloc: AtomicU32::new(1),
         blob_uuid_alloc: AtomicU64::new(1),
             capsets: Vec::new(),
+            host_visible: None,
     }).unwrap();
     assert!(is_present());
     let first = display_info_for_bdf(FIRST_DEVICE_BDF).unwrap();
