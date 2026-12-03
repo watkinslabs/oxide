@@ -1,4 +1,8 @@
 use super::*;
+use super::super::LongPtrError;
+
+/// The GWLP_ID read every caller, GetMenu included, goes through.
+fn id(manager: &WindowManager, window: WindowId) -> Option<u64> { manager.get_window_long_ptr(window, GWLP_ID).ok() }
 
 fn child(manager: &mut WindowManager) -> WindowId {
     let parent = manager.create(7, None, 0x1000).unwrap();
@@ -11,11 +15,11 @@ fn child(manager: &mut WindowManager) -> WindowId {
 fn control_pointer_width_zero_and_previous_value() {
     let mut manager = WindowManager::new();
     let window = child(&mut manager);
-    assert_eq!(manager.control_id(window), Some(0));
+    assert_eq!(id(&manager, window), Some(0));
     let mut previous = 0;
     for value in [1001, 0x1234_5678_9abc_def0, u64::MAX, 0] {
         assert_eq!(manager.set_control_id(window, value), Ok(previous));
-        assert_eq!(manager.control_id(window), Some(value));
+        assert_eq!(id(&manager, window), Some(value));
         assert_eq!(manager.get(window).unwrap().id_menu, value);
         assert_eq!(manager.menu(window), None);
         previous = value;
@@ -33,14 +37,14 @@ fn control_effective_child_mask_not_parent_presence() {
             assert_eq!(manager.set_menu(window, Some(8)), Err(WindowError::InvalidParent));
             let before = manager.get(window).unwrap();
             assert_eq!(manager.set_control_id(window, 0xffff_ffff_8000_0042), Ok(0));
-            assert_eq!(manager.control_id(window), Some(0xffff_ffff_8000_0042));
+            assert_eq!(id(&manager, window), Some(0xffff_ffff_8000_0042));
             assert_eq!(manager.menu(window), None);
             assert_eq!(manager.get(window).unwrap().style, before.style);
         } else {
             assert_eq!(manager.set_menu(window, Some(8)), Ok(None));
             let before = manager.get(window).unwrap();
             assert_eq!(manager.set_control_id(window, 42), Err(WindowError::InvalidParent));
-            assert_eq!(manager.control_id(window), None);
+            assert_eq!(id(&manager, window), Some(8), "a non-child's identifier slot is its menu handle");
             assert_eq!(manager.get(window), Some(before));
             assert_eq!(manager.menu(window), Some(8));
         }
@@ -56,7 +60,7 @@ fn control_menu_destruction_does_not_clear_numeric_alias() {
     manager.set_control_id(window, 42).unwrap();
     manager.clear_menu(42);
     assert_eq!(manager.menu(top), None);
-    assert_eq!(manager.control_id(window), Some(42));
+    assert_eq!(id(&manager, window), Some(42));
 }
 
 #[test]
@@ -68,8 +72,8 @@ fn control_destroyed_handle_cannot_mutate_survivor_or_reuse_id() {
     let new = child(&mut manager);
     assert_ne!(old, new);
     assert_eq!(manager.set_control_id(old, 12), Err(WindowError::NoSuchWindow));
-    assert_eq!(manager.control_id(old), None);
-    assert_eq!(manager.control_id(new), Some(0));
+    assert_eq!(manager.get_window_long_ptr(old, GWLP_ID), Err(LongPtrError::InvalidWindow));
+    assert_eq!(id(&manager, new), Some(0));
 }
 
 #[test]
@@ -85,7 +89,7 @@ fn control_class_creation_uses_same_record_and_process_namespace() {
     let mut other = WindowManager::new();
     let alias = child(&mut other);
     assert_eq!(alias, window);
-    assert_eq!(other.control_id(alias), Some(0));
+    assert_eq!(id(&other, alias), Some(0));
 }
 
 #[test]

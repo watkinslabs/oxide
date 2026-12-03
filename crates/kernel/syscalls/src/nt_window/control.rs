@@ -37,14 +37,3 @@ pub(crate) fn set_control_id_for_current(hwnd: u64, value: u64) -> Result<u64, (
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(())?;
     entry.state.set_control_id(window, value).map_err(|_| ())
 }
-
-/// Read the current process's child ID without conflating zero with failure.
-/// # C: O(N_process_gui_states + N_windows)
-/// # Lk: GUI; # Ctx: task; # Sleeps: no
-pub(crate) fn control_id_for_current(hwnd: u64) -> Option<u64> {
-    let current = sched::live::current().filter(|task| task.is_nt_personality())?;
-    let window = valid_window(hwnd)?;
-    let entries = GUI.lock();
-    let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
-    entry.state.control_id(window)
-}

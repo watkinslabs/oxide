@@ -69,7 +69,7 @@ pub(super) unsafe fn callback(pointer: *const abi::TextRequest) -> u64 {
             // SAFETY: non-null advances points at count copied, i32-aligned elements.
             Some(unsafe { std::slice::from_raw_parts(request.advances as *const i32, request.advance_count()) })
         };
-        u64::from(super::render::draw(&font, &request, text, advances, &mut super::render::NativeSink).is_ok())
+        super::render::draw(&font, &request, text, advances, &mut super::render::NativeSink).map_or(failure, abi::text_answer)
     }).unwrap_or(failure)
 }
 

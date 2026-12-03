@@ -130,6 +130,10 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
     let metrics = match crate::nt_gdi::text_metrics_for_current(dc) { Ok(metrics) => metrics, Err(_) => { text_trace::refused(dc, b"metrics"); return 0; } };
     let (height, width, weight, italic) = state.font.map(|font| (font.height, font.width, font.weight, font.italic as u32))
         .unwrap_or((metrics.height, 0, 0, 0));
+    // A current-position run is placed at the DC's current position, not at
+    // the point the call named.
+    let alignment = state.attributes.alignment;
+    let (x, y) = if alignment & syscall::nt_native_gdi::TA_UPDATECP != 0 { state.attributes.current_position } else { (x, y) };
     let has_rect = input.rect.is_some();
     let mut raw_rect = [0u8; 16];
     if let Some(rect) = input.rect { if uaccess::copy_from_user(&mut raw_rect, rect).is_err() { text_trace::refused(dc, b"rect"); return 0; } }
@@ -143,7 +147,13 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
         current_x: state.attributes.current_position.0, current_y: state.attributes.current_position.1,
         break_extra: state.break_extra, break_rem: state.break_rem };
     let Some(request) = request.translated(state.origin) else { text_trace::refused(dc, b"coordinates"); return 0; };
-    let status = crate::nt_native_gdi::begin(request);
-    text_trace::admitted(dc, input.flags, input.count, x, y, request.advances, status);
-    status
+    let answer = crate::nt_native_gdi::begin(request);
+    let drawn = syscall::nt_native_gdi::answer_drawn(answer);
+    text_trace::admitted(dc, input.flags, input.count, x, y, request.advances, drawn as u64);
+    if !drawn { return 0; }
+    let width = syscall::nt_native_gdi::answer_width(answer);
+    if let Some(position) = syscall::nt_native_gdi::updated_position(alignment, input.count, (x, y), width) {
+        let _ = crate::nt_gdi::set_text_position_for_current(dc, position);
+    }
+    1
 }

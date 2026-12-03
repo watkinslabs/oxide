@@ -26,13 +26,6 @@ impl WindowManager {
         record.id_menu = value;
         Ok(previous)
     }
-
-    /// Query an effective child's full pointer-width identifier, including zero.
-    /// # C: O(N_windows)
-    pub fn control_id(&self, window: WindowId) -> Option<u64> {
-        let record = self.get(window)?;
-        is_effective_child(record.style).then_some(record.id_menu)
-    }
 }
 
 #[cfg(test)]

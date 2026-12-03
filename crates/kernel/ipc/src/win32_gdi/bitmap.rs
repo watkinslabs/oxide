@@ -8,7 +8,8 @@
 //! the mappable storage a DIB section shares with its process; `query.rs`
 //! owns the BITMAP and DIBSECTION records an object query answers; `caret.rs`
 //! owns the XOR image a bitmap caret copies; `argb.rs` owns the ARGB
-//! readback of an icon's colour and mask bitmaps.
+//! readback of an icon's colour and mask bitmaps; `readback_colors.rs` owns
+//! the colour table or masks a DIB read-back converts with and hands back.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
 #[path = "bitmap/pixels.rs"]
@@ -31,8 +32,11 @@ mod query;
 mod caret;
 #[path = "bitmap/argb.rs"]
 mod argb;
+#[path = "bitmap/readback_colors.rs"]
+mod readback_colors;
 pub use section::{SectionBits, SectionRun, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
+pub use readback_colors::{ReadbackColors, readback_colors};
 pub use transfer::{DibImage, DibReadback, dib_band_bytes, dib_readback, transfer_band};
 pub use dib::{DibHeader, InfoLayout, PALETTE_INDEX_BYTES, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS, DIB_PAL_INDICES,
     CORE_HEADER_BYTES, INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, BITFIELD_BYTES};
