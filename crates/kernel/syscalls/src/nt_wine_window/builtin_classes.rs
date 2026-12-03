@@ -88,6 +88,21 @@ pub(crate) fn register_reporting(procedure: &mut impl FnMut(usize) -> Option<u64
     registered
 }
 
+/// The desktop window class and the message-only window class: the two a
+/// class query may name before the desktop window exists.
+const DESKTOP_CLASS: &str = "#32769";
+const MESSAGE_CLASS: &str = "Message";
+
+/// Whether a class-information query first resolves the desktop window, which
+/// is where the builtin classes are registered: every query except one naming
+/// the desktop or message class by string. An atom (`None`) names no string.
+/// # C: O(name)
+pub(crate) fn query_resolves_desktop(name: Option<&[u16]>) -> bool {
+    let same = |class: &str, name: &[u16]| class.len() == name.len()
+        && class.bytes().zip(name).all(|(byte, unit)| u8::try_from(*unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(&byte)));
+    name.is_none_or(|name| !same(DESKTOP_CLASS, name) && !same(MESSAGE_CLASS, name))
+}
+
 #[cfg(target_os = "oxide-kernel")]
 #[path = "builtin_classes/kernel.rs"]
 pub(crate) mod kernel;

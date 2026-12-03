@@ -288,11 +288,16 @@ fn unicode_string_buffer(pointer: u64) -> u64 {
 
 #[cfg(target_os = "oxide-kernel")]
 fn get_class_info_ex(args: &[u64; 17]) -> u64 {
-    let info = if args[1] <= u16::MAX as u64 {
-        crate::nt_window::class_info_by_atom_for_current(args[1] as u16, args[4] as u32 != 0)
-    } else {
+    let name = if args[1] <= u16::MAX as u64 { None } else {
         let Some(name) = read_unicode_string(args[1]) else { return 0; };
-        crate::nt_window::class_info_for_current(&name, args[0], args[4] as u32 != 0)
+        Some(name)
+    };
+    // The builtin classes exist once the desktop window does; a dialog's
+    // `#32770` is looked up here before any window of the process exists.
+    if builtin_classes::query_resolves_desktop(name.as_deref()) { let _ = builtin_classes::kernel::get_desktop_window(); }
+    let info = match name {
+        None => crate::nt_window::class_info_by_atom_for_current(args[1] as u16, args[4] as u32 != 0),
+        Some(name) => crate::nt_window::class_info_for_current(&name, args[0], args[4] as u32 != 0),
     };
     let Some((atom, wndproc, _, extra)) = info else { return 0; };
     let Some(class) = crate::nt_window::class_description_by_atom_for_current(atom) else { return 0; };

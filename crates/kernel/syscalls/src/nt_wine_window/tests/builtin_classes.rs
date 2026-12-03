@@ -55,3 +55,16 @@ fn a_refused_registration_is_not_counted() {
     assert_eq!(count, 13);
     assert_eq!(register_all(|_| None, |_| None, |_, _, _| panic!("no procedure, no registration")), 0);
 }
+
+/// A class query resolves the desktop window, registering the builtins, unless
+/// it names the desktop or message class by string (any case).
+#[test]
+fn a_class_query_resolves_the_desktop_except_for_the_desktop_and_message_classes() {
+    let units = |text: &str| text.encode_utf16().collect::<alloc::vec::Vec<u16>>();
+    assert!(query_resolves_desktop(None), "an atom query");
+    assert!(query_resolves_desktop(Some(&units("#32770"))), "the dialog class");
+    assert!(query_resolves_desktop(Some(&units("WFS_Frame"))));
+    assert!(!query_resolves_desktop(Some(&units("#32769"))));
+    assert!(!query_resolves_desktop(Some(&units("message"))));
+    assert!(query_resolves_desktop(Some(&units("Messages"))));
+}
