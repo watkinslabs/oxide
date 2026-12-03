@@ -57,6 +57,7 @@ mod io;
 mod indirect;
 pub(crate) mod inline;
 mod lifecycle;
+mod ioctl;
 mod log_control;
 pub(crate) use lifecycle::OrphanRecoveryScope;
 mod mmp;
@@ -78,6 +79,7 @@ pub enum MountError {
     ReadOnly,
     BlockIo,
     JournalAborted,
+    ForcedShutdown,
     Fscrypt(fscrypt::FscryptError),
     Superblock(SuperblockError),
     Gdt(GdtError),
@@ -420,6 +422,11 @@ pub struct Mount {
     /// call path.
     /// Journal publication failed. Further updates on this mounted journal are refused.
     pub(crate) journal_aborted: Arc<::core::sync::atomic::AtomicBool>,
+    /// Filesystem-wide forced-shutdown transition. Distinct from journal abort:
+    /// the default mode quiesces writers without aborting the clean journal.
+    pub(crate) forced_shutdown: ::core::sync::atomic::AtomicBool,
+    /// Serializes forced shutdown and explicit journal checkpoint operations.
+    pub(crate) ioctl_control: sched::live::Mutex<()>,
     /// Pending persistence hint; err remains the sole error-history owner.
     pub(crate) error_record_dirty: AtomicBool,
     pub(crate) batch_full: ::core::sync::atomic::AtomicBool,

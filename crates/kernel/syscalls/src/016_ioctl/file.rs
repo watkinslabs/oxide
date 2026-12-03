@@ -14,12 +14,62 @@ pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, a
         uapi::EXT4_IOC_GET_TUNE_SB_PARAM => Some(ioctl_ext4_get_tune(file, arg)),
         uapi::EXT4_IOC_SET_TUNE_SB_PARAM => Some(ioctl_ext4_set_tune(cur, file, arg)),
         uapi::EXT4_IOC_SWAP_BOOT => Some(ioctl_ext4_swap_boot(cur, file)),
+        uapi::EXT4_IOC_PRECACHE_EXTENTS => Some(ioctl_ext4_noarg(file,
+            vfs::FileIoctlCmd::Ext4PrecacheExtents)),
+        uapi::EXT4_IOC_CLEAR_ES_CACHE => Some(ioctl_ext4_noarg(file,
+            vfs::FileIoctlCmd::Ext4ClearEsCache)),
+        uapi::EXT4_IOC_GETSTATE => Some(ioctl_ext4_getstate(file, arg)),
+        uapi::EXT4_IOC_SHUTDOWN => Some(ioctl_ext4_shutdown(cur, file, arg)),
+        uapi::EXT4_IOC_CHECKPOINT => Some(ioctl_ext4_checkpoint(cur, file, arg)),
         uapi::FITRIM => Some(ioctl_fitrim(cur, file, arg)),
         uapi::FAT_IOCTL_GET_ATTRIBUTES => Some(ioctl_fat_get_attributes(file, arg)),
         uapi::FAT_IOCTL_SET_ATTRIBUTES => Some(ioctl_fat_set_attributes(cur, file, arg)),
         uapi::VFAT_IOCTL_READDIR_BOTH => Some(ioctl_fat_readdir(file, arg, false)),
         uapi::VFAT_IOCTL_READDIR_SHORT => Some(ioctl_fat_readdir(file, arg, true)),
         _ => None,
+    }
+}
+
+fn ioctl_ext4_noarg(file: &vfs::File, cmd: vfs::FileIoctlCmd) -> i64 {
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    match file.unlocked_ioctl(&idmap, &cred, cmd) {
+        Ok(_) => 0, Err(e) => -(e as i64),
+    }
+}
+
+fn ioctl_ext4_getstate(file: &vfs::File, arg: u64) -> i64 {
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    let state = match file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::Ext4GetState) {
+        Ok(vfs::FileIoctlReply::U32(v)) => v,
+        Ok(_) => return -(Errno::Enotty.as_i32() as i64), Err(e) => return -(e as i64),
+    };
+    if let Err(rv) = crate::userbuf::validate_user_buf_writable(arg, uapi::EXT4_U32_BYTES, 1) { return rv; }
+    match user::put_u32(arg, state) { Ok(()) => 0, Err(rv) => rv }
+}
+
+fn ioctl_ext4_shutdown(cur: &sched::Task, file: &vfs::File, arg: u64) -> i64 {
+    if !cur.has_cap(sched::cap::SYS_ADMIN) { return -(Errno::Eperm.as_i32() as i64); }
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(arg, uapi::EXT4_U32_BYTES, 1) { return rv; }
+    let mode = match user::get_u32(arg) { Ok(v) => v, Err(rv) => return rv };
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    match file.unlocked_ioctl(&idmap, &cred,
+        vfs::FileIoctlCmd::Ext4Shutdown { mode, cap_sys_admin: true }) {
+        Ok(_) => 0, Err(e) => -(e as i64),
+    }
+}
+
+fn ioctl_ext4_checkpoint(cur: &sched::Task, file: &vfs::File, arg: u64) -> i64 {
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(arg, uapi::EXT4_U32_BYTES, 1) { return rv; }
+    let flags = match user::get_u32(arg) { Ok(v) => v, Err(rv) => return rv };
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    match file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::Ext4Checkpoint {
+        flags, cap_sys_admin: cur.has_cap(sched::cap::SYS_ADMIN),
+    }) {
+        Ok(_) => 0, Err(e) => -(e as i64),
     }
 }
 

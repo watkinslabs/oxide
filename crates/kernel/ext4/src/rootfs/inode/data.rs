@@ -34,6 +34,8 @@ pub(crate) struct Ext4FileData {
     /// inode once per `write(2)`; fsync forces the latest value and starts the
     /// next burst.
     pub(crate) timestamp_staged: AtomicBool,
+    /// Whether a complete extent-tree walk has warmed the canonical metadata cache.
+    pub(crate) extent_precached: AtomicBool,
     /// D8: per-inode PMM frame store. `read`/`write`/`shared_frame` all serve
     /// from THESE frames (read==write==mmap coherency); writeback flushes
     /// dirty (mmap-written) frames to disk. Shared (same `Arc`) with this
@@ -196,6 +198,8 @@ pub(crate) struct Ext4StatData {
     /// hint so repeated namespace walks do not rescan a multi-block directory
     /// from block zero every time.
     pub(crate) dir_start_lookup: AtomicU32,
+    /// See [`Ext4FileData::extent_precached`].
+    pub(crate) extent_precached: AtomicBool,
     /// See [`Ext4XattrState`].
     pub(crate) xattrs: Ext4XattrState,
 }
