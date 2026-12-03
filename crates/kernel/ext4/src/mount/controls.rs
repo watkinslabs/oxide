@@ -21,6 +21,7 @@ pub(crate) struct AllocatorControls {
     mb_max_to_scan: AtomicU32,
     mb_min_to_scan: AtomicU32,
     mb_order2_req: AtomicU32,
+    mb_max_linear_groups: AtomicU32,
 }
 
 impl AllocatorControls {
@@ -28,7 +29,8 @@ impl AllocatorControls {
         Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32),
             mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)),
             mb_stream_req: AtomicU32::new(16), mb_max_to_scan: AtomicU32::new(200),
-            mb_min_to_scan: AtomicU32::new(10), mb_order2_req: AtomicU32::new(2) }
+            mb_min_to_scan: AtomicU32::new(10), mb_order2_req: AtomicU32::new(2),
+            mb_max_linear_groups: AtomicU32::new(0) }
     }
 }
 
@@ -108,6 +110,16 @@ impl Mount {
     /// Replace the live power-of-two buddy threshold. # C: O(1)
     pub fn set_mb_order2_req(&self, value: u32) {
         self.allocator_controls.mb_order2_req.store(value, Ordering::Relaxed);
+    }
+
+    /// Adjacent groups inspected before optimized allocator indexes. # C: O(1)
+    pub fn mb_max_linear_groups(&self) -> u32 {
+        self.allocator_controls.mb_max_linear_groups.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live optimized-scan locality prefix. # C: O(1)
+    pub fn set_mb_max_linear_groups(&self, value: u32) {
+        self.allocator_controls.mb_max_linear_groups.store(value, Ordering::Relaxed);
     }
 
     /// Replace the live inode-table readahead window. # C: O(1)
