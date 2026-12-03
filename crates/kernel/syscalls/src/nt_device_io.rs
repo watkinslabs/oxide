@@ -1,6 +1,7 @@
 //! Kernel-owned NT devices: a file open of a device's object name and its
 //! control requests. The mount point manager answers from `nt_mount_mgr`
-//! over the caller's drive roots; console-device handles go to `nt_condrv`.
+//! over the caller's drive roots; console-device handles go to `nt_condrv`;
+//! driver-owned devices and their files go to `nt_driver_io` (`31gi`).
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -32,10 +33,12 @@ pub(crate) fn names_object(path: &str) -> bool {
 }
 
 /// Open `device` for a file-open request: it exists, so a create-only
-/// disposition collides. # C: O(1)
-pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, rejects_existing: bool,
+/// disposition collides. A driver-owned device opens a device file
+/// (`nt_driver_io`). # C: O(1)
+pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, sharing: u32, options: u32, rejects_existing: bool,
                    device: Arc<sched::nt_object::NtObject>) -> u64 {
     if rejects_existing { return STATUS_OBJECT_NAME_COLLISION; }
+    if device.driver_device().is_some() { return crate::nt_driver_io::open(cur, output, desired, sharing, options, &device); }
     let table = cur.thread_group.nt_handles();
     let Some(handle) = table.insert(device, crate::nt_file_policy::granted_access(desired)) else {
         return STATUS_INVALID_PARAMETER;
@@ -55,11 +58,18 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if !cur.is_nt_personality() { return None; }
     let table = cur.thread_group.nt_handles();
     let object = table.get(sched::nt_object::NtHandle::from_raw(call.args.a0 as u32), 0)?;
-    if object.kind() != sched::nt_object::NtObjectType::Device { return None; }
+    let driver = object.device_file().is_some();
+    if object.kind() != sched::nt_object::NtObjectType::Device && !driver { return None; }
     let mut tail = [0u64; 4];
     for (index, slot) in tail.iter_mut().enumerate() { *slot = crate::nt_dispatch::stack_argument(6 + index)?; }
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
     let Some(request) = crate::nt_file_sig::device_control(args, tail) else { return Some(STATUS_INVALID_PARAMETER); };
+    if driver {
+        let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2, apc_context: request.apc_context,
+            io_status: request.io_status, buffer: 0 };
+        return Some(crate::nt_driver_io::control(&cur, &object, request.code, request.input, request.input_length as usize,
+            request.output, request.output_length as usize, report));
+    }
     let console = object.condrv().cloned();
     if console.is_none() && sched::nt_object::object_name(&object).as_deref() != Some(sched::nt_object::MOUNT_MANAGER_DEVICE) {
         return Some(STATUS_INVALID_DEVICE_REQUEST);

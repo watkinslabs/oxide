@@ -3,7 +3,7 @@
 //! Module manifest:
 //! - uapi: status, state, sharing and disposition values.
 //! - config: creation parameters and create-time admission.
-//! - io: pending operations, their results and cancellation filters.
+//! - io: pending operations and their results.
 //! - message: per-end message queues and read/write accounting.
 //! - instance: one server instance and its connection state machine.
 //! - named: the named pipe shared by its instances.
@@ -21,7 +21,7 @@ pub mod uapi;
 pub use config::NtPipeConfig;
 pub use endpoint::NtPipeEndpoint;
 pub use instance::{NtPipeInstance, NtPipeLocalInfo, NtPipePeek, NtPipeSide};
-pub use io::{Issued, PipeCancel, PipeCompletion, PipeOp, PipeOpOwner, PipeResult};
+pub use io::{Issued, PipeCompletion, PipeOp, PipeResult};
 pub use named::{NtPipe, NtPipeWait};
 
 #[cfg(test)]

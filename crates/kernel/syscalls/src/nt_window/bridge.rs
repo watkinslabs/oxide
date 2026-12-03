@@ -5,14 +5,18 @@ use syscall::nt_compositor::{self as wire, Opcode, Record};
 
 #[cfg(test)]
 use gui::{WM_MOVE, WM_SIZE};
-use super::key_message::{KEY_ALT, SysKeyLatch};
+use gui::kbd_layout::Layouts;
+use super::key_message::SysKeyLatch;
+#[cfg(test)]
+use super::key_message::KEY_ALT;
 const KEY_EXTENDED: u32 = 1 << 24;
+// Wire modifiers use the key-lParam previous-state bit only. The Alt context
+// bit and the extended bit are this side's own: the keyboard source reports a
+// physical key, and the layout and key state that decide them are here.
 const KEY_PREVIOUS: u32 = 1 << 30;
 const KEY_RELEASE: u32 = 1 << 31;
-// Wire modifiers use Win32 key-lParam bits, not X11 modifier masks. The Alt
-// context bit is not among them: the keyboard source reports a transition, and
-// the state that bit reports is this side's own.
-const KEY_FLAGS: u32 = KEY_EXTENDED | KEY_PREVIOUS;
+#[path = "bridge/key.rs"]
+mod key;
 const POINTER_FLAGS: u32 = 0x007f;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,16 +137,15 @@ fn post(state: &mut WindowManager, id: WindowId, message: u32, wparam: u64, lpar
 /// held. Auto-repeat off drops exactly these and nothing else, so the first
 /// press and every release still arrive.
 /// # C: O(1)
-pub(super) fn is_key_repeat(state: &WindowManager, record: &Record) -> bool {
+pub(super) fn is_key_repeat(state: &WindowManager, record: &Record, layouts: Option<&Layouts>) -> bool {
     if record.header.opcode != Opcode::Key { return false; }
-    let key = wire::u32_at(&record.payload, 0).unwrap_or(u32::MAX);
-    let pressed = wire::u32_at(&record.payload, 8) == Ok(1);
-    pressed && key <= 0xff && state.key_is_down(key as u8)
+    let (Some(id), Some(key)) = (window(record.header.hwnd), key::decode(&record.payload)) else { return false; };
+    key.pressed && key::stroke(state, id, &key, layouts).is_some_and(|stroke| state.key_is_down(stroke.vkey))
 }
 
 pub(super) fn apply_event(
     state: &mut WindowManager, keys: &mut SysKeyLatch, sent: &mut crate::nt_window::send::Queue, record: &Record,
-    pointer: impl FnOnce(&mut WindowManager, WindowId, i32, i32, u32, i32, i32) -> bool,
+    layouts: Option<&Layouts>, pointer: impl FnOnce(&mut WindowManager, WindowId, i32, i32, u32, i32, i32) -> bool,
 ) -> bool {
     if record.validate().is_err() { return false; }
     let Some(id) = window(record.header.hwnd) else { return false; };
@@ -165,24 +168,10 @@ pub(super) fn apply_event(
                 right: rect.x + rect.width as i32, bottom: rect.y + rect.height as i32 };
             state.expose_compositor_window(id, exposed).is_ok()
         }
-        Opcode::Key => {
-            let key = wire::u32_at(p, 0).unwrap_or(u32::MAX);
-            let scan = wire::u32_at(p, 4).unwrap_or(u32::MAX);
-            let pressed = wire::u32_at(p, 8) == Ok(1);
-            let modifiers = wire::u32_at(p, 12).unwrap_or(u32::MAX);
-            if key == 0 || key > 0xff || scan > 0xff || modifiers & !KEY_FLAGS != 0 { return false; }
-            // The source states the transition; which message it becomes, and
-            // the Alt context bit, are decided here against the key state this
-            // side keeps - before the transition for the message, after it for
-            // the bit.
-            let decision = keys.key(key as u8, pressed);
-            let flags = 1 | (scan << 16) | modifiers | if decision.alt_context { KEY_ALT } else { 0 }
-                | if pressed { 0 } else { KEY_PREVIOUS | KEY_RELEASE };
-            let target = state.keyboard_target(id);
-            let posted = state.post_compositor_key(target, WinMessage { hwnd: Some(target), message: decision.message, wparam: key as u64, lparam: flags as i64 }).is_ok();
-            super::position::dropdown_trace::key(target.raw() as u64, decision.message, key as u64, flags as u64, posted);
-            posted
-        }
+        // The source states the transition; the key it is, which message it
+        // becomes, and the Alt context bit, are decided here against the
+        // layout and key state this side keeps (`key`).
+        Opcode::Key => key::decode(p).is_some_and(|record| key::apply(state, keys, id, &record, layouts)),
         Opcode::Pointer => {
             let x = wire::u32_at(p, 0).unwrap_or(0) as i32;
             let y = wire::u32_at(p, 4).unwrap_or(0) as i32;
@@ -362,14 +351,16 @@ mod live {
         let Some(group) = crate::nt_compositor::membership::event_target(source.owner(), holder,
             |holder| source.serves(holder)) else { return false; };
         let group = &group;
+        // Read before the GUI lock: the binding's lock is never taken under it.
+        let layouts = if record.header.opcode == Opcode::Key { source.keyboard_layouts() } else { None };
         let (accepted, wait) = {
             let mut entries = super::super::GUI.lock();
             let Some(index) = entries.iter().position(|e| e.group.ptr_eq(&Arc::downgrade(group))) else { return false; };
             let entry = &mut entries[index];
             // A held key that repeats is a repeat only while the session wants
             // repeats; the first press and every release are never dropped.
-            if is_key_repeat(&entry.state, record) && !super::super::keyboard_auto_repeat() { return false; }
-            let accepted = apply_event(&mut entry.state, &mut entry.sys_key, &mut entry.sent, record, |state, id, x, y, buttons, wheel, hwheel| {
+            if is_key_repeat(&entry.state, record, layouts.as_ref()) && !super::super::keyboard_auto_repeat() { return false; }
+            let accepted = apply_event(&mut entry.state, &mut entry.sys_key, &mut entry.sent, record, layouts.as_ref(), |state, id, x, y, buttons, wheel, hwheel| {
                 state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok()
             });
             let wait = Arc::clone(&entry.wait);

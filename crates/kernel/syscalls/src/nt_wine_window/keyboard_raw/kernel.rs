@@ -25,17 +25,25 @@ fn read_key_state(pointer: u64) -> Option<[u8; KEY_STATE_BYTES]> {
     Some(state)
 }
 
-/// # C: O(N_char_entries)
+/// ToUnicodeEx against the layout `args[6]` names; the calling thread's held
+/// accent is consumed and replaced. # C: O(N_char_entries + N_dead)
 fn to_unicode(args: &[u64]) -> u64 {
     let (virt, scan, state, buffer, size) = (args[0] as u32, args[1] as u32, args[2], args[3], args[4] as i32);
     if state == 0 || size == 0 { return 0; }
     let Some(keys) = read_key_state(state) else { return 0; };
     if buffer == 0 { return 0; }
+    let layout = owner::keyboard_layout_object_for_current(args.get(6).copied().unwrap_or(0));
+    let mut held = owner::take_held_accent_for_current();
+    let typed = kbd_layout::to_unicode(&layout, virt, scan, &keys, &mut held);
+    owner::hold_accent_for_current(held);
     // A key-up transition produces no character but still clears the buffer.
-    let character = kbd_layout::to_unicode(virt, scan, &keys);
-    if uaccess::copy_to_user(buffer, &character.unwrap_or(0).to_le_bytes()).is_err() { return 0; }
-    if size > 1 && uaccess::copy_to_user(buffer.saturating_add(2), &[0, 0]).is_err() { return 0; }
-    translated_length(character.is_some()) as i64 as u64
+    let (copied, terminated) = copied_units(typed.len, size);
+    let units = if typed.len == 0 { &[0u16][..] } else { &typed.units[..copied] };
+    for (index, unit) in units.iter().enumerate() {
+        if uaccess::copy_to_user(buffer.saturating_add((index * 2) as u64), &unit.to_le_bytes()).is_err() { return 0; }
+    }
+    if terminated && uaccess::copy_to_user(buffer.saturating_add((copied * 2) as u64), &[0, 0]).is_err() { return 0; }
+    typed.count() as i64 as u64
 }
 
 /// # C: O(N_layouts)
@@ -63,11 +71,11 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
             write_name(args[0], &name, capacity).is_some() as u64
         }
         GET_KEY_NAME_TEXT if args.len() >= 3 => {
-            let Some(name) = kbd_layout::key_name(args[0] as u32) else { return Some(0); };
+            let Some(name) = owner::keyboard_layout_object_for_current(0).key_name(args[0] as u32) else { return Some(0); };
             write_name(args[1], &name, args[2] as i32).unwrap_or(0) as i64 as u64
         }
-        MAP_VIRTUAL_KEY_EX if args.len() >= 3 => kbd_layout::map_virtual_key(args[0] as u32, args[1] as u32) as u64,
-        VK_KEY_SCAN_EX if args.len() >= 2 => kbd_layout::wchar_to_vkey(args[0] as u16)
+        MAP_VIRTUAL_KEY_EX if args.len() >= 3 => owner::keyboard_layout_object_for_current(args[2]).map_virtual_key(args[0] as u32, args[1] as u32) as u64,
+        VK_KEY_SCAN_EX if args.len() >= 2 => owner::keyboard_layout_object_for_current(args[1]).wchar_to_vkey(args[0] as u16)
             .map_or(NO_SUCH_CHARACTER, u64::from),
         TO_UNICODE_EX if args.len() >= 5 => to_unicode(args),
         _ => return None,

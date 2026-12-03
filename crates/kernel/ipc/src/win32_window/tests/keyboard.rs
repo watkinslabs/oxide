@@ -115,8 +115,9 @@ fn pump(state: &mut WindowManager) -> Vec<(u32, u64)> {
     while let Ok((selected, message, _)) = state.inspect_retrieval_for_thread(11, all, 0) {
         assert_eq!(state.read_selected_for_thread(11, selected, true), Some(message));
         order.push((message.message, message.wparam));
-        let translation = translate(message.message, message.wparam, message.lparam, || state.keyboard_state(11));
-        if let Some((character, unit, lparam)) = translation.post {
+        let us = crate::win32_window::kbd_layout::KbdLayout::us(0x0409_0409);
+        let translation = translate(message.message, message.wparam, message.lparam, |vkey, scan| crate::win32_window::kbd_layout::to_unicode(&us, vkey, scan, &state.keyboard_state(11), &mut 0));
+        if let Some((character, unit, lparam)) = translation.posts[0] {
             let hwnd = message.hwnd.unwrap();
             state.post_to_window(hwnd, WinMessage { hwnd: Some(hwnd), message: character, wparam: unit, lparam }).unwrap();
         }

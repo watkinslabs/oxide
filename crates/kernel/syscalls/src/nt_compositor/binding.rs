@@ -2,6 +2,7 @@ use alloc::{sync::Arc, vec::Vec};
 use sched::thread_group::ThreadGroup;
 use sync::{Spinlock, TaskList};
 use syscall::nt_compositor::{Monitor, Opcode, Record};
+use ipc::win32_window::kbd_layout::Layouts as KbdLayouts;
 use super::{Completion, Queue, TransportError};
 
 const HANDSHAKE_NS: u64 = 5_000_000_000;
@@ -18,7 +19,9 @@ pub type EventHandler = fn(&Source<'_>, &Record) -> bool;
 static HANDLER: Spinlock<Option<EventHandler>, TaskList> = Spinlock::new(None);
 static BINDINGS: super::membership::Registry<Binding> = super::membership::Registry::new();
 
-pub(super) struct State { pub queue: Queue, pub monitors: Vec<Monitor>, pub incoming: u64 }
+/// `layouts` are the display's keyboard layouts (`keyboard_layouts`), absent
+/// until its keymap record arrives.
+pub(super) struct State { pub queue: Queue, pub monitors: Vec<Monitor>, pub incoming: u64, pub layouts: Option<KbdLayouts> }
 pub(super) struct Binding {
     pub capability: super::capability::Capability,
     pub state: Spinlock<State, TaskList>,
@@ -41,7 +44,7 @@ impl Binding {
         let old = {
             let mut state = self.state.lock();
             let old = core::mem::replace(&mut state.queue, Queue::new());
-            state.queue.close(); state.monitors.clear(); old
+            state.queue.close(); state.monitors.clear(); state.layouts = None; old
         };
         drop(old);
         // Owned capability teardown must wake both workers even if the task's
@@ -61,6 +64,8 @@ impl Source<'_> {
     pub fn owner(&self) -> Option<Arc<ThreadGroup>> { self.binding.group.upgrade() }
     /// Whether this connection is the one serving `group`. # C: O(bindings)
     pub fn serves(&self, group: &Arc<ThreadGroup>) -> bool { lookup(group).is_ok_and(|b| Arc::ptr_eq(&b, self.binding)) }
+    /// The keyboard layouts of this connection's display. # C: O(N_layouts)
+    pub fn keyboard_layouts(&self) -> Option<KbdLayouts> { self.binding.state.lock().layouts.clone() }
 }
 
 /// Install the canonical GUI event consumer before binding launchers. # C: O(1)
@@ -93,7 +98,7 @@ fn bind_current(fd: u64) -> Result<(), TransportError> {
     let cur = sched::live::current().ok_or(TransportError::Invalid)?;
     let file = crate::net_common::fd_file(fd).ok_or(TransportError::Unknown)?;
     let capability = super::capability::Capability::pin(&cur.thread_group, file)?;
-    let binding = Arc::new(Binding { capability, state: Spinlock::new(State { queue: Queue::try_new()?, monitors: Vec::new(), incoming: 0 }),
+    let binding = Arc::new(Binding { capability, state: Spinlock::new(State { queue: Queue::try_new()?, monitors: Vec::new(), incoming: 0, layouts: None }),
         wait: sched::live::WaitList::new() });
     BINDINGS.insert(binding.clone(), MAX_BINDINGS)?;
     if let Err(error) = super::worker::spawn(&binding) { retire(&binding); return Err(error); }
@@ -163,5 +168,13 @@ pub fn monitors(group: &Arc<ThreadGroup>) -> Option<Vec<Monitor>> {
     let binding = lookup(group).ok()?; let state = binding.state.lock();
     if state.queue.is_dead() || state.monitors.is_empty() { None } else { Some(state.monitors.clone()) }
 }
+/// The keyboard layouts of the display serving `group`'s desktop, absent
+/// while it has published no keymap. # C: O(bindings + N_layouts)
+fn keyboard_layouts(group: &Arc<ThreadGroup>) -> Option<KbdLayouts> {
+    let binding = lookup(group).ok()?; let state = binding.state.lock();
+    if state.queue.is_dead() { None } else { state.layouts.clone() }
+}
+/// # C: O(bindings + N_layouts)
+pub fn keyboard_layouts_current() -> Option<KbdLayouts> { keyboard_layouts(&sched::live::current()?.thread_group) }
 /// # C: O(bindings + monitors)
 pub fn monitors_current() -> Option<Vec<Monitor>> { monitors(&sched::live::current()?.thread_group) }

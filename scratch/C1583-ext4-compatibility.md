@@ -7,13 +7,13 @@ Historical Linux comparison revision `4f069ab1ec243e6b60dc438772905855c60774e8`.
 | Population | Inventory | Oxide evidence | Failures / incomplete | Ignored or pending |
 |---|---:|---:|---:|---|
 | Linux ext4 KUnit registrations | 18 across 4 objects | 6 ported, 10 adapted, 2 partial | 0 in the mapped hosted cases | 0 unmapped |
-| ext4-specific fstests | 71 | 10 passes | 0 in attempted set | 61 unrun |
+| ext4-specific fstests | 71 | 14 passes | 0 in attempted set | 57 unrun |
 | Generic fstests candidates | 809 | 20 passes | 0 in attempted set | 789 unrun, applicability unclassified |
 | C1586 additional named hosted cases | 7 | 7 | 0 | 2 direct, 3 adapted, 2 partial |
 | C1585 additional named hosted case | 1 | 1 | 0 | 13 geometry vectors, 3 failed before repair |
 | C1583 hosted ext4 cases | 974 | 965 | 0 | 9 ignored |
 
-Thirty unchanged fstests were attempted on both guest kernels. Linux passed all thirty. Oxide has now passed all thirty on x86, with zero skips. This is the attempted set, not full ext4 qualification. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The x86 release kernel used for the C1589 comparison has SHA-256 `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
+Thirty-four unchanged fstests were attempted on both guest kernels. Linux passed all thirty-four. Oxide has now passed all thirty-four on x86, with zero skips. This is the attempted set, not full ext4 qualification. C1614 added ext4/023, /049 and /271; C1615 qualified ext4/058 from merged main with candidate SHA-256 `ff88be7ebe2019c9fc2f1a0f158d6508026b436e81ea000dcafd988261e66519` and clean offline e2fsck. Evidence is retained under `/home/nd/oxide/ext4-evidence/C1615/058`. Linux KUnit provided the source inputs and expectations. Its native runner has no result in this comparison. The hosted suite includes the ports and additional Oxide regressions. Adding these populations would double-count coverage. The earlier C1589 x86 release kernel SHA-256 was `4d69ba30812ed5d3775ef0b5e33e4f230075abdcebf722385f7923ed92c9282f`.
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 

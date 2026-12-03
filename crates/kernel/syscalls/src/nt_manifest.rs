@@ -77,6 +77,8 @@ pub(crate) mod nt_ulong;
 pub(crate) mod nt_memory_args;
 pub(crate) mod nt_ldr_list;
 pub(crate) mod nt_obj_sig;
+// `NtQueryObject` type record layout; ungated for hosted tests.
+mod nt_object_type_info;
 pub(crate) mod nt_atom_name;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
@@ -87,6 +89,9 @@ mod nt_device_io;
 mod nt_condrv_policy;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_condrv;
+// Driver-owned devices: caller-side IRP submit, wait and report (`31gi`).
+#[cfg(target_os = "oxide-kernel")]
+mod nt_driver_io;
 mod nt_file_name;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_name_vfs;
@@ -107,6 +112,9 @@ mod nt_exec;
 mod nt_registry_connect;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file;
+// Overlapped I/O delivery shared by pipes and driver-host IRPs.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_io_report;
 // Named pipes: `nt_pipe` is the service shim, `nt_pipe_io` issues and
 // reports operations, `nt_pipe_name` decodes names and wait requests.
 #[cfg(target_os = "oxide-kernel")]

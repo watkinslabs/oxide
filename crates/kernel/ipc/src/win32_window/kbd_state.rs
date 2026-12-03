@@ -1,7 +1,9 @@
-//! Per-thread active keyboard layout.
+//! Per-thread active keyboard layout, and the dead-key accent a thread's last
+//! translation left held.
 //!
-//! A thread that never activated a layout reports the layout derived from the
-//! default user locale, with the locale in both halves of the handle.
+//! A thread that never activated a layout reports the layout the display has
+//! in effect, or with no display layout the one derived from the default user
+//! locale, with the locale in both halves of the handle.
 
 use alloc::vec::Vec;
 use super::{WindowManager, WindowId};
@@ -21,11 +23,14 @@ const WM_INPUTLANGCHANGE: u32 = 0x0051;
 /// Layout handle derived from one locale. # C: O(1)
 pub const fn locale_layout(locale: u32) -> u64 { ((locale << 16) | (locale & 0xffff)) as u64 }
 
-/// Layout name: the eight hexadecimal digits of the layout id, with a handle
-/// whose halves agree collapsing to its low half. # C: O(1)
+/// High-word bits that mark a layout id rather than a language.
+const LAYOUT_ID: u32 = 0xf000;
+
+/// Layout name: the eight hexadecimal digits of the layout's language, or of
+/// the whole handle when its high word is a layout id. # C: O(1)
 pub fn layout_name(layout: u64) -> Vec<u16> {
     let id = layout as u32;
-    let id = if id >> 16 == id & 0xffff { id & 0xffff } else { id };
+    let id = if (id >> 16) & LAYOUT_ID == 0 { id >> 16 } else { id };
     let mut name = Vec::new();
     for shift in (0..8).rev() {
         let digit = (id >> (shift * 4)) & 0xf;
@@ -52,16 +57,27 @@ pub fn activate_layout(layout: u64, locale: u32) -> Result<u64, LayoutError> {
 }
 
 impl WindowManager {
-    /// Active layout of one thread. # C: O(N_layouts)
-    pub fn keyboard_layout(&self, tid: u64) -> u64 {
-        self.layouts.iter().find(|(owner, _)| *owner == tid).map_or(locale_layout(DEFAULT_LOCALE), |(_, layout)| *layout)
+    /// Active layout of one thread, `default` when it activated none.
+    /// # C: O(N_layouts)
+    pub fn keyboard_layout_or(&self, tid: u64, default: u64) -> u64 {
+        self.layouts.iter().find(|(owner, _)| *owner == tid).map_or(default, |(_, layout)| *layout)
+    }
+
+    /// Active layout of one thread on a desktop with no display layout.
+    /// # C: O(N_layouts)
+    pub fn keyboard_layout(&self, tid: u64) -> u64 { self.keyboard_layout_or(tid, locale_layout(DEFAULT_LOCALE)) }
+
+    /// `activate_keyboard_layout_or` on a desktop with no display layout.
+    /// # C: O(N_layouts + N_windows)
+    pub fn activate_keyboard_layout(&mut self, tid: u64, layout: u64) -> Result<u64, LayoutError> {
+        self.activate_keyboard_layout_or(tid, layout, locale_layout(DEFAULT_LOCALE))
     }
 
     /// Install one thread's layout and answer the previous one. A thread that
-    /// had none reports the locale layout. The focused window of the calling
-    /// thread is told with WM_INPUTLANGCHANGE when the layout actually changes.
-    /// # C: O(N_layouts + N_windows)
-    pub fn activate_keyboard_layout(&mut self, tid: u64, layout: u64) -> Result<u64, LayoutError> {
+    /// had none reports `default`, the layout it was typing with. The focused
+    /// window of the calling thread is told with WM_INPUTLANGCHANGE when the
+    /// layout actually changes. # C: O(N_layouts + N_windows)
+    pub fn activate_keyboard_layout_or(&mut self, tid: u64, layout: u64, default: u64) -> Result<u64, LayoutError> {
         let installed = activate_layout(layout, DEFAULT_LOCALE)?;
         let stored = self.layouts.iter().position(|(owner, _)| *owner == tid);
         let previous = stored.map(|index| self.layouts[index].1);
@@ -73,7 +89,7 @@ impl WindowManager {
             }
             self.notify_layout_change(tid, installed);
         }
-        Ok(previous.unwrap_or_else(|| locale_layout(DEFAULT_LOCALE)))
+        Ok(previous.unwrap_or(default))
     }
 
     /// Record a thread's layout as a WM_INPUTLANGCHANGE reports it, with no
@@ -92,12 +108,29 @@ impl WindowManager {
         let _ = self.post_to_window(focus, message);
     }
 
-    /// Layouts the desktop offers. The locale layout is always present.
-    /// # C: O(N_layouts)
-    pub fn keyboard_layout_list(&self) -> Vec<u64> {
+    /// Layouts the desktop offers: the locale layout, the display's layouts
+    /// in keymap order, then any other a thread activated. # C: O(N_layouts)
+    pub fn keyboard_layout_list_with(&self, display: &[u64]) -> Vec<u64> {
         let mut list = alloc::vec![locale_layout(DEFAULT_LOCALE)];
-        for (_, layout) in &self.layouts { if !list.contains(layout) { list.push(*layout); } }
+        for layout in display.iter().chain(self.layouts.iter().map(|(_, layout)| layout)) { if !list.contains(layout) { list.push(*layout); } }
         list
+    }
+
+    /// Layouts on a desktop with no display layout. # C: O(N_layouts)
+    pub fn keyboard_layout_list(&self) -> Vec<u64> { self.keyboard_layout_list_with(&[]) }
+
+    /// The accent a thread's last dead key left held, released to the caller:
+    /// the translation that reads it puts back whatever it leaves held.
+    /// # C: O(N_held)
+    pub fn take_held_accent(&mut self, tid: u64) -> u16 {
+        let Some(index) = self.held_accents.iter().position(|(owner, _)| *owner == tid) else { return 0; };
+        self.held_accents.swap_remove(index).1
+    }
+
+    /// Hold one accent for a thread; zero holds none. # C: O(N_held)
+    pub fn hold_accent(&mut self, tid: u64, accent: u16) {
+        self.held_accents.retain(|(owner, _)| *owner != tid);
+        if accent != 0 && self.held_accents.try_reserve(1).is_ok() { self.held_accents.push((tid, accent)); }
     }
 
     /// # C: O(N_windows)
