@@ -19,7 +19,7 @@ pub struct JournalLog<'m> {
 }
 
 impl<'m> JournalLog<'m> {
-    pub(super) fn build(mount: &'m Mount) -> Result<Self, MountError> {
+    pub(crate) fn build(mount: &'m Mount) -> Result<Self, MountError> {
         let dev = mount.journal_backing.device(&mount.dev).ok_or(MountError::NotFound)?;
         let map = match &mount.journal_backing {
             crate::mount::JournalBacking::None => return Err(MountError::NotFound),
@@ -36,7 +36,7 @@ impl<'m> JournalLog<'m> {
         Ok(Self { mount, dev, map })
     }
 
-    pub(super) fn map(&self, jblk: u32) -> Option<u64> {
+    pub(crate) fn map(&self, jblk: u32) -> Option<u64> {
         match &self.map {
             JournalMap::Extents(extents) => {
                 let n = extents.partition_point(|&(lb, _, _)| lb <= jblk);
@@ -49,9 +49,9 @@ impl<'m> JournalLog<'m> {
         }
     }
 
-    pub(super) fn device(&self) -> &dyn BlockDevice { &*self.dev }
+    pub(crate) fn device(&self) -> &dyn BlockDevice { &*self.dev }
 
-    pub(super) fn write_journal_block(&self, jblk: u32, data: &[u8]) -> Result<(), MountError> {
+    pub(crate) fn write_journal_block(&self, jblk: u32, data: &[u8]) -> Result<(), MountError> {
         let lba = self.map(jblk).ok_or(MountError::NotFound)?;
         let bs = self.mount.sb.block_size as u64;
         // Journal traffic carries the mount's `journal_ioprio=`: it is the only

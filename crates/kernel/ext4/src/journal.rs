@@ -97,6 +97,9 @@ impl Mount {
     }
 
     pub(crate) fn check_journal_writable(&self) -> Result<(), MountError> {
+        if self.forced_shutdown.load(core::sync::atomic::Ordering::Acquire) {
+            return Err(MountError::ForcedShutdown);
+        }
         if self.journal_aborted.load(core::sync::atomic::Ordering::Acquire) {
             return Err(MountError::JournalAborted);
         }

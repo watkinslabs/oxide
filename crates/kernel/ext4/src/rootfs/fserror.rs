@@ -50,6 +50,7 @@ pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
         MountError::ReadOnly => b"read-only",
         MountError::BlockIo => b"block-io",
         MountError::JournalAborted => b"journal-aborted",
+        MountError::ForcedShutdown => b"forced-shutdown",
         MountError::Superblock(_) => b"superblock",
         MountError::Gdt(_) => b"gdt",
         MountError::Inode(_) => b"inode",

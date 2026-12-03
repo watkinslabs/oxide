@@ -27,6 +27,7 @@ mod truncate;
 mod meta;
 mod tune;
 mod swap_boot;
+mod control_ioctl;
 mod move_extent;
 pub(super) mod regular;
 mod rename;
