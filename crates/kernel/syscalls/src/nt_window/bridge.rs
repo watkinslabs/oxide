@@ -60,7 +60,7 @@ fn trace_title(hwnd: u64, units: usize, title: &[u8]) {
 pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
     let window = window(hwnd)?;
     let record = state.get(window)?;
-    let title = wire::title::encode_title(state.text(window)?)?;
+    let title = wire::title::encode_title(state.text(window)?);
     // The window name a desktop shows comes from here and nowhere else, so
     // when it is wrong on screen this line says whether the kernel held it.
     trace_title(hwnd, state.text(window).unwrap_or(&[]).len(), &title);
@@ -421,3 +421,7 @@ mod reparent_tests;
 #[cfg(test)]
 #[path = "bridge/tests/null_driver.rs"]
 mod null_driver_tests;
+
+#[cfg(test)]
+#[path = "bridge/tests/title.rs"]
+mod title_tests;
