@@ -171,6 +171,21 @@ fn test_zero_range_and_write_zeroes() {
 }
 
 #[test]
+fn write_zeroes_failure_keeps_initialized_prefix_inside_eof() {
+    let f = Image::new(&[(2,300,1,true), (3,400,1,true)], 1);
+    let bs = u64::from(f.mount.sb.block_size);
+    f.mount.fail_inode_write_for_tests(f.ino, 1);
+    assert_eq!(f.mount.zero_range_inode(f.ino, 2*bs, 2*bs, false, true),
+        Err(crate::MountError::BlockIo));
+    let raw = f.mount.read_inode(f.ino).unwrap();
+    let initialized_end = f.mount.extent_map(f.ino).unwrap().into_iter()
+        .filter(|&(_, _, _, unwritten)| !unwritten)
+        .map(|(start, _, len, _)| u64::from(start + len) * bs).max().unwrap_or(0);
+    assert!(raw.size >= initialized_end,
+        "partially initialized zero range must publish a matching durable EOF");
+}
+
+#[test]
 fn test_map_blocks_alloc_overlap_and_enospc() {
     let f = Image::new(&[(15,200,5,false)], 20);
     let bs = u64::from(f.mount.sb.block_size);
