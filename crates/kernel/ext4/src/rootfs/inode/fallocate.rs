@@ -126,7 +126,7 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
             let _invalidate = d.frames.lock_clean_range(off & PAGE_MASK, u64::MAX).map_err(|_| VfsError::Eio)?;
             d.frames.truncate_pages(inode, off & PAGE_MASK)?;
             let result = d.st.mount.collapse_range_inode(d.ino, off, len);
-            d.refresh_inode_usage(inode);
+            d.refresh_inode_usage_exact(inode);
             return result.map_err(|e| fs_err(&d.st, e));
         }
         // Open a hole at the offset and push the tail up; `i_size` grows by `len`.
