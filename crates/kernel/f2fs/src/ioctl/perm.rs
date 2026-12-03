@@ -273,27 +273,6 @@ pub fn admit(r: &Req, c: &Ctx, v: &VolFacts, f: &FileFacts) -> Result<(), Errno>
             Ok(())
         }
 
-        Req::EnableVerity { .. } => {
-            verity_enabled(v)?;
-            if !c.fmode_write { return Err(Errno::Eacces); }
-            // The tree is built by READING the file back, so a description
-            // opened only for the command itself cannot serve.
-            if !c.fmode_read { return Err(Errno::Ebadf); }
-            if f.append_only { return Err(Errno::Eperm); }
-            if f.is_dir { return Err(Errno::Eisdir); }
-            if !f.is_reg { return Err(Errno::Einval); }
-            want_write(c)?;
-            // Nothing may be writing while the tree is built, or the tree
-            // would attest bytes that changed under it.
-            if c.writecount > 1 { return Err(Errno::Etxtbsy); }
-            Ok(())
-        }
-        Req::MeasureVerity { .. } | Req::ReadVerityMetadata(_) => {
-            verity_enabled(v)?;
-            if !f.verity { return Err(Errno::Enodata); }
-            Ok(())
-        }
-
         Req::SetFsLabel(_) => {
             if !c.cap_sys_admin { return Err(Errno::Eperm); }
             want_write(c)
@@ -392,12 +371,6 @@ pub fn admit(r: &Req, c: &Ctx, v: &VolFacts, f: &FileFacts) -> Result<(), Errno>
 /// # C: O(1)
 fn want_write(c: &Ctx) -> Result<(), Errno> {
     if c.mnt_writable { Ok(()) } else { Err(Errno::Erofs) }
-}
-
-/// # C: O(1)
-/// # C: O(1)
-fn verity_enabled(v: &VolFacts) -> Result<(), Errno> {
-    if crate::features::has_verity(v.features) { Ok(()) } else { Err(Errno::Eopnotsupp) }
 }
 
 /// # C: O(1)

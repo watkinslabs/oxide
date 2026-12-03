@@ -14,6 +14,7 @@ vfs     = { path = "../vfs" }
 block   = { path = "../block" }
 fscrypt = { path = "../fscrypt" }
 fscrypt-vfs = { path = "../fscrypt-vfs" }
+fsverity = { path = "../fsverity" }
 sectors = { path = "../sectors" }
 crc     = { path = "../../shared/crc" }
 crng    = { path = "../crng" }

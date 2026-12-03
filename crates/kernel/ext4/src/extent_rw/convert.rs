@@ -12,6 +12,14 @@ pub(super) use zeroout::ZeroRange;
 use crate::mount::{Mount, MountError};
 
 impl Mount {
+    /// Evict inline storage before fs-verity appends its hidden tree. # C: O(file bytes)
+    pub(crate) fn convert_inline_for_verity(&self, ino: u32,
+        inode: &crate::inode::Inode) -> Result<(), MountError> {
+        if inode.i_flags & crate::inode::EXT4_INLINE_DATA_FL == 0 { return Ok(()); }
+        let credits = self.write_credits(ino, 0, 0)?;
+        self.run_journaled(credits, |m| m.convert_inline_data(ino, inode, 0, &[]))
+    }
+
     /// Convert inline storage before an encryption context is attached. # C: O(inline bytes)
     pub(crate) fn convert_inline_for_encryption(&self, ino: u32,
         inode: &crate::inode::Inode) -> Result<(), MountError> {

@@ -18,7 +18,6 @@ use syscall::errno::Errno;
 
 use crate::volume::Volume;
 
-use super::arg;
 use super::perm::{Ctx, DstFd};
 use super::reply::Reply;
 use super::req::Req;
@@ -220,31 +219,6 @@ pub fn exec<S: SectorSource>(v: &mut Volume<S>, ino: u32, c: &Ctx, r: &Req)
         Req::SetCompressOption { algorithm, log_cluster_size } => {
             v.set_compress_option(ino, *algorithm, *log_cluster_size)?;
             Outcome::Reply(Reply::done())
-        }
-
-        Req::EnableVerity { head, salt, sig } => {
-            let log_bs = head.block_size.trailing_zeros() as u8;
-            let alg = u8::try_from(head.hash_algorithm).map_err(|_| Errno::Einval)?;
-            v.enable_verity_signed(ino, alg, log_bs, salt, sig)?;
-            Outcome::Reply(Reply::done())
-        }
-        Req::MeasureVerity { capacity } => {
-            let inode = v.read_inode(ino)?;
-            let info = v.verity_info(&inode, ino)?;
-            let digest = info.file_digest.clone();
-            // The caller's buffer decides whether the answer fits, and a
-            // short one is told so rather than given a truncated digest that
-            // would compare unequal to every genuine one.
-            if (*capacity as usize) < digest.len() { return Err(Errno::Eoverflow); }
-            let mut head = alloc::vec![0u8; VERITY_DIGEST_HEAD_SIZE as usize];
-            arg::put_u16(&mut head, VD_ALGORITHM, u16::from(info.params.hash_alg))?;
-            arg::put_u16(&mut head, VD_SIZE, digest.len() as u16)?;
-            Outcome::Reply(Reply::payload(head).with_indirect(digest))
-        }
-        Req::ReadVerityMetadata(m) => {
-            let bytes = v.verity_metadata(ino, m.kind, m.offset, m.length)?;
-            let n = bytes.len() as i64;
-            Outcome::Reply(Reply { payload: None, indirect: Some(bytes), value: n })
         }
 
         // Owned by the generic and typed stages, which reach the same volume
