@@ -197,6 +197,23 @@ fn sb_update(st: &Arc<RootfsState>, dev: &str, seconds: bool) -> Attr {
         }))
 }
 
+fn err_ratelimit(st: &Arc<RootfsState>, dev: &str, interval: bool) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    let name = if interval { "err_ratelimit_interval_ms" } else { "err_ratelimit_burst" };
+    Attr::rw(dev, name,
+        Arc::new(move || Ok(line_u64(u64::from(if interval {
+            show.mount.err_ratelimit_interval_ms()
+        } else { show.mount.err_ratelimit_burst() })))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            if interval { store.mount.set_err_ratelimit_interval_ms(value)?; }
+            else { store.mount.set_err_ratelimit_burst(value)?; }
+            Ok(bytes.len())
+        }))
+}
+
 fn reserve(st: &Arc<RootfsState>, dev: &str) -> Attr {
     let show = Arc::clone(st);
     let store = Arc::clone(st);
@@ -237,6 +254,7 @@ pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
                 mb_max_linear_groups(st, dev), mb_stats(st, dev), extent_max_zeroout(st, dev),
                 mb_prefetch(st, dev, false), mb_prefetch(st, dev, true),
                 last_trim_minblks(st, dev), sb_update(st, dev, true), sb_update(st, dev, false),
+                err_ratelimit(st, dev, true), err_ratelimit(st, dev, false),
                 reserve(st, dev),
                 trigger(st, dev)]
 }
@@ -290,5 +308,22 @@ mod tests {
         assert_eq!((sec.store.as_ref().unwrap())(b"1000\n"), Ok(5));
         assert_eq!((kb.store.as_ref().unwrap())(b"10000\n"), Ok(6));
         assert!(st.mount.superblock_update_due_for_tests(2_000, 1_000, 20_001, 10_000));
+    }
+
+    #[test]
+    fn error_ratelimit_controls_drive_error_log_admission() {
+        let st = state();
+        let attrs = attrs(&st, "vda");
+        let interval = attrs.iter().find(|attr| attr.name == "err_ratelimit_interval_ms").unwrap();
+        let burst = attrs.iter().find(|attr| attr.name == "err_ratelimit_burst").unwrap();
+        assert_eq!((interval.show)().unwrap(), b"5000\n");
+        assert_eq!((burst.show)().unwrap(), b"10\n");
+        assert_eq!((interval.store.as_ref().unwrap())(b"1000\n"), Ok(5));
+        assert_eq!((burst.store.as_ref().unwrap())(b"1\n"), Ok(2));
+        assert!(st.mount.allow_error_log_at_for_tests(1));
+        assert!(!st.mount.allow_error_log_at_for_tests(2));
+        assert_eq!((burst.store.as_ref().unwrap())(b"2\n"), Ok(2));
+        assert!(st.mount.allow_error_log_at_for_tests(3));
+        assert_eq!((interval.store.as_ref().unwrap())(b"2147483648\n"), Err(VfsError::Einval));
     }
 }
