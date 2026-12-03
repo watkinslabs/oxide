@@ -1051,7 +1051,8 @@ fn dispatch_service(call: NtCall) -> u64 {
     } else { nt::decode_object(call).ok() };
     if let Some(object_call) = object_call {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+        let named = matches!(object_call, NtObjectCall::CreateEvent { attributes, .. } if crate::nt_directory::names_object(attributes));
+        if !crate::nt_prelaunch::admitted(cur.is_nt_personality(), &object_call, named) { return STATUS_INVALID_PARAMETER; }
         let table = cur.thread_group.nt_handles();
         return match object_call {
             NtObjectCall::CompareObjects { first, second } => compare_objects(&cur, first, second),
@@ -1075,6 +1076,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     let (status, opened) = crate::nt_named_create::named_create(state, flags);
                     if !opened { return status; }
                     let Some(native) = table.insert(object, granted_access) else { return STATUS_NO_MEMORY; };
+                    let _ = table.set_flags(native, crate::nt_named_create::handle_flags(flags));
                     if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() { let _ = table.close(native); return STATUS_INVALID_PARAMETER; }
                     return status;
                 }
@@ -1082,6 +1084,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 // while 1 is SynchronizationEvent (auto reset).
                 let object = table.new_event(event_type == 0, initial_state != 0);
                 let Some(native) = table.insert(object, granted_access) else { return STATUS_NO_MEMORY; };
+                if attributes != 0 { let _ = table.set_flags(native, crate::nt_named_create::handle_flags(uaccess::get_user_u32(attributes + 24).unwrap_or(0))); }
                 if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {
                     let _ = table.close(native);
                     STATUS_INVALID_PARAMETER

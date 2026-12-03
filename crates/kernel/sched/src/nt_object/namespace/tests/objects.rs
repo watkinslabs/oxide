@@ -295,3 +295,31 @@ fn console_dos_names_reach_the_console_device_names() {
     assert_eq!(resolve_symbolic_links("\\??\\conout$").unwrap(), "\\Device\\ConDrv\\CurrentOut");
     assert_eq!(resolve_symbolic_links("\\DosDevices\\CON").unwrap(), "\\Device\\ConDrv\\Console");
 }
+
+/// The prefix boot event (`31ab§3`): the first launcher creates it under the
+/// seeded `\KernelObjects`, a concurrent one opens the same object, and the
+/// name lives exactly as long as some process holds a handle (the service
+/// manager inherits one), so the next launch after the last close creates it
+/// afresh and runs setup again.
+#[test]
+fn boot_event_name_lives_as_long_as_a_handle_to_it() {
+    let path = "\\KernelObjects\\__wineboot_event";
+    let (event, state) = create_event(path, true, false);
+    assert_eq!(state, NamedObjectState::Created, "the seeded directory admits the boot event");
+    let launcher = super::super::NtHandleTable::new();
+    let services = super::super::NtHandleTable::new();
+    let held = launcher.insert(event.clone(), 0x001f_0003).unwrap();
+    let (again, state) = create_event(path, true, false);
+    assert_eq!(state, NamedObjectState::Existing);
+    assert!(core::ptr::eq(event.as_ref(), again.as_ref()));
+    let inherited = services.insert(again, 0x001f_0003).unwrap();
+    assert!(launcher.close(held));
+    assert!(lookup_object(path, NtObjectType::Event).is_some(), "the service manager's handle keeps the name");
+    assert!(services.close(inherited));
+    assert!(lookup_object(path, NtObjectType::Event).is_none(), "the generation ended with the last handle");
+    let (fresh, state) = create_event(path, true, false);
+    assert_eq!(state, NamedObjectState::Created);
+    assert!(!core::ptr::eq(event.as_ref(), fresh.as_ref()));
+    let table = super::super::NtHandleTable::new();
+    assert!(table.close(table.insert(fresh, 0x001f_0003).unwrap()));
+}
