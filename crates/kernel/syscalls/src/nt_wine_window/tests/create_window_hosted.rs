@@ -35,6 +35,11 @@ struct State {
     registered_cursor: Option<u64>, registered_module: Option<u64>, registered_builtin: Option<bool>,
     user_reads: Vec<u64>,
     ensured_builtins: usize,
+    /// Canonical-owner rejection the class creation answers, and the owner it was handed.
+    class_error: Option<ipc::win32_window::WindowError>, class_owner: Option<u64>,
+    /// Every LastError the creation path wrote, in order.
+    last_errors: Vec<u32>,
+    fail_metadata: bool,
 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 mod create_context {
@@ -73,6 +78,14 @@ mod uaccess {
         })
     }
     pub fn get_user_u64(_: u64) -> Result<u64, ()> { Ok(0x1400042c0) }
+}
+/// The thread LastError owner: recorded, not written to a TEB.
+mod nt_rtl {
+    pub fn set_last_win32_error(error: u64) -> u64 { super::STATE.with(|s| s.borrow_mut().last_errors.push(error as u32)); 0 }
+}
+/// The one status this fixture's rect step answers.
+mod nt_status_dos {
+    pub fn nt_status_to_dos_error(status: u32) -> u32 { assert_eq!(status as u64, super::STATUS_INVALID_PARAMETER); 87 }
 }
 mod nt_dispatch {
     pub fn stack_argument(index: usize) -> Option<u64> {
@@ -131,17 +144,18 @@ mod nt_window {
     pub fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64, ansi: bool) -> Result<(), ()> {
         STATE.with(|s| s.borrow_mut().instance = Some(instance));
         STATE.with(|s| s.borrow_mut().creation_ansi = Some(ansi));
-        STATE.with(|s| s.borrow_mut().metadata = Some((hwnd, style, ex_style, owner))); Ok(())
+        STATE.with(|s| s.borrow_mut().metadata = Some((hwnd, style, ex_style, owner)));
+        STATE.with(|s| if s.borrow().fail_metadata { Err(()) } else { Ok(()) })
     }
     pub fn set_control_id_for_current(hwnd: u64, id: u64) -> Result<(), ()> {
         STATE.with(|s| s.borrow_mut().control_id = Some((hwnd, id))); Ok(())
     }
-    pub fn create_class_window_by_atom_for_current(atom: u16, parent: u64) -> Option<u64> {
-        STATE.with(|s| { let mut s = s.borrow_mut(); s.class = Some((atom, parent));
-            (!s.fail_class).then_some(s.hwnd) })
+    pub fn create_class_window_by_atom_for_current(atom: u16, parent: u64, owner: u64) -> Result<u64, ipc::win32_window::WindowError> {
+        STATE.with(|s| { let mut s = s.borrow_mut(); s.class = Some((atom, parent)); s.class_owner = Some(owner);
+            match s.class_error { Some(error) => Err(error), None if s.fail_class => Err(ipc::win32_window::WindowError::NoSuchClass), None => Ok(s.hwnd) } })
     }
-    pub fn create_class_window_for_current(_: &[u16], parent: u64) -> Option<u64> {
-        create_class_window_by_atom_for_current(21, parent)
+    pub fn create_class_window_for_current(_: &[u16], parent: u64, owner: u64) -> Result<u64, ipc::win32_window::WindowError> {
+        create_class_window_by_atom_for_current(21, parent, owner)
     }
     pub fn set_window_menu_for_current(_: u64, menu: Option<u32>) -> Result<(), ()> {
         STATE.with(|s| { let mut s = s.borrow_mut(); s.menu = menu;
@@ -161,6 +175,7 @@ mod nt_window {
     }
 }
 #[path = "../create_menu.rs"] mod create_menu;
+#[path = "../create_error.rs"] mod create_error;
 #[path = "../raw_class.rs"] mod raw_class;
 
 /// Drive the production creation decision the way the dispatcher does: the
@@ -392,3 +407,4 @@ fn successful_creation_writes_no_console_text_without_the_trace_feature() {
 
 #[path = "create_geometry.rs"] mod create_geometry;
 #[path = "create_metadata_hosted.rs"] mod create_metadata_hosted;
+#[path = "create_last_error.rs"] mod create_last_error;

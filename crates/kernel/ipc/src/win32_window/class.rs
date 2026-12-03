@@ -126,16 +126,19 @@ impl WindowManager {
         self.create_class_from(owner_tid, parent, name, 0)
     }
     /// Create a window of the class the naming module reaches. # C: O(N_classes + N_windows)
+    /// A dead parent is reported before an unknown class.
     pub fn create_class_from(&mut self, owner_tid: u64, parent: Option<WindowId>, name: &[u16], instance: u64) -> Result<WindowId, WindowError> {
-        let atom = self.find_class(name, instance).ok_or(WindowError::NoSuchWindow)?.atom;
+        if parent.is_some_and(|parent| self.get(parent).is_none()) { return Err(WindowError::InvalidParent); }
+        let atom = self.find_class(name, instance).ok_or(WindowError::NoSuchClass)?.atom;
         self.create_class_atom(owner_tid, parent, atom)
     }
-    /// Create a window from a registered atom in the owner. # C: O(N_windows)
+    /// Create a window from a registered atom in the owner; a dead parent is
+    /// reported before an unknown class. # C: O(N_windows)
     pub fn create_class_atom(&mut self, owner_tid: u64, parent: Option<WindowId>, atom: u16) -> Result<WindowId, WindowError> {
-        let class = self.classes.iter().find(|class| class.atom == atom).ok_or(WindowError::NoSuchWindow)?;
+        if parent.is_some_and(|parent| self.get(parent).is_none()) { return Err(WindowError::InvalidParent); }
+        let class = self.classes.iter().find(|class| class.atom == atom).ok_or(WindowError::NoSuchClass)?;
         let wndproc = class.wndproc;
         let unicode = class.unicode;
-        if parent.is_some_and(|parent| self.get(parent).is_none()) { return Err(WindowError::InvalidParent); }
         let extra = WindowExtra::new(class.cb_wnd_extra as i32, 0).map_err(|error| match error {
             LongPtrError::NoMemory => WindowError::NoMemory,
             _ => WindowError::InvalidParent,
