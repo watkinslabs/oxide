@@ -446,6 +446,9 @@ pub enum NtService {
     NtSetDefaultUILanguage = 602,
     /// Store one window's extended-frame margins `(hwnd, left, right, top, bottom)`.
     DwmExtendFrame = 603,
+    /// Bind (`a2` = 1) or release (`a2` = 0) display window `a1` as a client
+    /// surface of window `a0` (`31gb§2`).
+    BindClientSurface = 604,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -522,6 +525,8 @@ pub enum NtWindowCall {
     KillTimer { hwnd: u64, id: u64 },
     /// Margins in MARGINS order; a negative one extends the frame over the whole client.
     ExtendFrame { hwnd: u64, left: i32, right: i32, top: i32, bottom: i32 },
+    /// Raw words; the window owner validates the XID width and the state.
+    ClientSurface { hwnd: u64, xid: u64, bind: u64 },
 }
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NtGdiCall {
@@ -1146,6 +1151,7 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 601 { return Some(NtCall { service: NtService::NtSetDefaultLocale, args }); }
     if service == 602 { return Some(NtCall { service: NtService::NtSetDefaultUILanguage, args }); }
     if service == 603 { return Some(NtCall { service: NtService::DwmExtendFrame, args }); }
+    if service == 604 { return Some(NtCall { service: NtService::BindClientSurface, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
         1 => NtService::FreeVirtualMemory,
@@ -1247,7 +1253,7 @@ pub fn decode_entry(entry: u64, args: SyscallArgs) -> Option<NtCall> {
 pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
     let a = call.args;
     match call.service {
-        NtService::RelayProbe | NtService::SetWindowRectValues | NtService::BindCompositor | NtService::DwmExtendFrame => Err(Errno::Enosys),
+        NtService::RelayProbe | NtService::SetWindowRectValues | NtService::BindCompositor | NtService::DwmExtendFrame | NtService::BindClientSurface => Err(Errno::Enosys),
         NtService::AllocateVirtualMemory => Ok(NtMemoryCall::Allocate {
             process: a.a0, base: UserPtr::new(a.a1)?, zero_bits: a.a2,
             size: UserPtr::new(a.a3)?, allocation_type: a.a4 as u32, protect: a.a5 as u32,
@@ -1490,6 +1496,7 @@ pub fn decode_window(call: NtCall) -> Result<NtWindowCall, Errno> {
         NtService::SetWindowTimer => Ok(NtWindowCall::SetTimer { hwnd: a.a0, id: a.a1, timeout_ms: a.a2 as u32, proc: a.a3 }),
         NtService::KillWindowTimer => Ok(NtWindowCall::KillTimer { hwnd: a.a0, id: a.a1 }),
         NtService::DwmExtendFrame => Ok(NtWindowCall::ExtendFrame { hwnd: a.a0, left: a.a1 as i32, right: a.a2 as i32, top: a.a3 as i32, bottom: a.a4 as i32 }),
+        NtService::BindClientSurface => Ok(NtWindowCall::ClientSurface { hwnd: a.a0, xid: a.a1, bind: a.a2 }),
         _ => Err(Errno::Enosys),
     }
 }

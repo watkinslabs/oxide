@@ -208,6 +208,8 @@ fn commit(t:&mut Transaction)->bool {
     // window's extent and the display refuses every later frame.
     let _=crate::nt_gdi::position_preserve_for_current(id.raw(),t.old,t.request.rect,t.valid,t.request.flags);
     if !compositor_origin(t.token)&&bridge::publish_geometry_current(t.request.hwnd).is_err(){return false;}
+    // Either origin can move the client area; its surfaces follow it.
+    super::super::client_surface::follow_for_current(t.request.hwnd);
     if t.request.visible.is_some()&&bridge::publish_visibility_current(t.request.hwnd).is_err(){return false;}
     for (hwnd,insertion) in stack {if bridge::publish_position_current(hwnd,Some(insertion),false).is_err(){return false;}}
     true

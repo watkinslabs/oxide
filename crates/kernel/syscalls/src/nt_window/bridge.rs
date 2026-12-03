@@ -305,6 +305,12 @@ mod live {
         let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
         publish_extended(&group, hwnd, value.extended)
     }
+    /// One client surface's placement or detachment (`31gb§2`); a window
+    /// the display does not hold publishes nothing. # C: O(windows) + ACK; # Sleeps: yes
+    pub(crate) fn publish_client_surface_current(hwnd: u64, surface: wire::client_surface::ClientSurface) -> Result<(), TransportError> {
+        let Some((group, _)) = current_update(hwnd)? else { return Ok(()); };
+        publish(&group, Opcode::ClientSurface, hwnd, surface.encode().map_err(|_| TransportError::Invalid)?)
+    }
     /// Invoke after canonical text mutation and GUI unlock. # C: O(windows + title) + ACK; # Sleeps: yes
     pub(crate) fn publish_title_current(hwnd: u64) -> Result<(), TransportError> {
         let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
@@ -380,7 +386,7 @@ mod live {
 }
 
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use live::{handle_event, publish_create_current, publish_destroy_current,
+pub(crate) use live::{handle_event, publish_client_surface_current, publish_create_current, publish_destroy_current,
     publish_extended_frame_current, publish_geometry_current, publish_icon_current, publish_reparent_current, publish_position_current, publish_title_current, publish_visibility_current};
 
 #[cfg(test)]

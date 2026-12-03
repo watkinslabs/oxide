@@ -268,6 +268,7 @@ pub(super) fn qemu_run_aarch64_grub(
         "-display", gpu.display,
         "-no-reboot",
     ]);
+    if let Some(vnc) = super::gpu::vnc_args_from_env() { c.args(&vnc); }
     c.args(&hibernate_args);
     if std::env::var_os("OXIDE_VIRTIO_NET_MULTIDEV_SMOKE").is_some() {
         c.args([

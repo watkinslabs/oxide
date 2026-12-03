@@ -6,6 +6,7 @@
 //! - `extras.rs`   — help context, layered attributes, window region.
 //! - `titlebar.rs` — title-bar element state from the window's styles.
 //! - `dwm_frame.rs` — extended-frame margins and the band they compose.
+//! - `client_surface.rs` — display windows a Vulkan WSI presents into.
 
 use alloc::vec::Vec;
 use super::{WindowError, WindowId, WindowManager, WindowRect};
@@ -39,6 +40,8 @@ pub struct WindowAttributes {
     pub nc_activated: bool,
     /// Extended-frame margins (`dwm_frame.rs`); absent means none set.
     pub dwm_margins: Option<DwmMargins>,
+    /// Display windows bound as client surfaces (`client_surface.rs`).
+    pub client_surfaces: Vec<u32>,
 }
 
 /// What an enable transition asks the caller to do beyond the style edit.
@@ -63,6 +66,9 @@ mod titlebar;
 #[path = "attributes/dwm_frame.rs"]
 mod dwm_frame;
 pub use dwm_frame::{extended_frame, DwmMargins};
+#[path = "attributes/client_surface.rs"]
+mod client_surface;
+pub use client_surface::{ClientSurfaceError, MAX_CLIENT_SURFACES};
 pub use titlebar::{title_bar_state, TITLE_BAR_ELEMENTS, STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_INVISIBLE,
     STATE_SYSTEM_UNAVAILABLE};
 
@@ -75,3 +81,6 @@ mod extras_tests;
 #[cfg(test)]
 #[path = "attributes/tests/dwm_frame.rs"]
 mod dwm_frame_tests;
+#[cfg(test)]
+#[path = "attributes/tests/client_surface.rs"]
+mod client_surface_tests;

@@ -179,3 +179,6 @@ mod xvfb_puzzles;
 #[cfg(test)]
 #[path = "tests/xvfb_extended_frame.rs"]
 mod xvfb_extended_frame;
+#[cfg(test)]
+#[path = "tests/xvfb_client_surface.rs"]
+mod xvfb_client_surface;
