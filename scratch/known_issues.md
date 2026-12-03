@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 671** — 661 `OPEN`, 10 `IN-PROGRESS`.
+**Live issue count: 672** — 662 `OPEN`, 10 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1115,3 +1115,4 @@ representation, including every subauthority.
 | KI-1336 | OPEN | MISSING | med | Ext4 sysfs omits allocator, prefetch, writeback, trim and rate-limit tuning files whose canonical consumers do not yet exist. | B3804 source audit: inode_goal, mb_* scan controls, group prealloc size, extent zeroout, rate-limit state, prefetch limits, trim minimum and superblock update thresholds have no single live per-mount owner consumed by the corresponding allocator/reporting paths. Publishing inert stores would create false controls; implement each with its consumer. | ext4 |
 | KI-1337 | OPEN | MISSING | low | The windows-compositor sets _NET_WM_ICON but no WM_HINTS icon pixmap/mask for a top level | B3806 published icons as _NET_WM_ICON only. The reference X11 driver also builds a colour pixmap (default visual depth) and a 1-bit mask pixmap (the inverted AND mask) from the large icon and sets them as WM_HINTS IconPixmapHint\|IconMaskHint, which a window manager without _NET_WM_ICON support reads. Needs depth-1 pixmap upload in the server bitmap bit order (setup bitmap_format_bit_order/scanline pad) plus an Xvfb readback of both pixmaps. | chris@watkinslabs.com |
 | KI-1338 | OPEN | DEFECT | low | TranslateMessage on the headless (non-desktop) path translates only WM_KEYDOWN; WM_SYSKEYDOWN never posts WM_SYSCHAR | nt_wine_window.rs::translate_message returns 0 for any message other than WM_KEYDOWN when no compositor monitors exist; the reference translates WM_SYSKEYDOWN to WM_SYSCHAR (and dead keys to WM_DEADCHAR/WM_SYSDEADCHAR) through the same switch. The menu loop now calls this owner for every unhandled key (B3806), so an Alt+mnemonic in a headless menu loop reaches nothing. The desktop path posts characters from the input layer and is unaffected. | chris@watkinslabs.com |
+| KI-1340 | OPEN | INFRA | low | tools/perf/test_windows_rootfs_payload_check.py test_cached_launchers_validate_profile_before_build_or_boot fails: the fixture never creates target/builds/check/home-x86_64.img, so the launcher dies on the missing image before the profile check it asserts. | Fails identically on origin/main and on F1658 with the staged Wine tree linked (21 pass, 1 fail); skipped silently when target/artifacts/wine is absent. | tooling |
