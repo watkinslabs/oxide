@@ -99,6 +99,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             .or_else(|| extents.first().map(|r| r.phys));
         let hint = goal_phys.map(|phys| m.group_of_block(phys)).unwrap_or(0);
         let group_prealloc = preallocate
+            && m.mb_group_prealloc() != 0
             && count <= GROUP_PREALLOC_MAX_REQUEST
             && super::prealloc::group_prealloc_eligible(
                 m.sb.block_size as u64, current_size, start as u32, count);
@@ -143,8 +144,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             reserve_count
         } else if preallocate {
             count.saturating_add(if group_prealloc {
-                super::prealloc::group_prealloc_blocks(
-                    m.sb.block_size as u64, m.behaviour().stripe)
+                m.mb_group_prealloc_blocks()
             } else { super::prealloc::tail_blocks(m.sb.block_size as u64, current_size, start as u32, count) })
         } else { count };
         let normalized_prefix = start.saturating_sub(allocation_start) as usize;
@@ -169,9 +169,8 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             // progressively smaller group PAs before accepting an exact run;
             // Linux mballoc can shorten a PA when a full group reservation
             // does not fit in one free extent.
-            let mut tail = super::prealloc::group_prealloc_blocks(
-                m.sb.block_size as u64, 0) / 2;
-            while tail >= 32 {
+            let mut tail = m.mb_group_prealloc_blocks() / 2;
+            while tail != 0 {
                 let candidate = count.saturating_add(tail);
                 allocated = allocation(candidate, 0);
                 if allocated.is_ok() { break; }

@@ -57,6 +57,19 @@ fn extent_max_zeroout(st: &Arc<RootfsState>, dev: &str) -> Attr {
         }))
 }
 
+fn mb_group_prealloc(st: &Arc<RootfsState>, dev: &str) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    Attr::rw(dev, "mb_group_prealloc",
+        Arc::new(move || Ok(line_u64(u64::from(show.mount.mb_group_prealloc())))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            store.mount.set_mb_group_prealloc(value)?;
+            Ok(bytes.len())
+        }))
+}
+
 fn reserve(st: &Arc<RootfsState>, dev: &str) -> Attr {
     let show = Arc::clone(st);
     let store = Arc::clone(st);
@@ -90,8 +103,8 @@ fn trigger_error(st: &Arc<RootfsState>, bytes: &[u8], capable: bool) -> vfs::KRe
 
 /// Controls one mounted filesystem publishes. # C: O(1)
 pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
-    alloc::vec![inode_readahead(st, dev), inode_goal(st, dev), extent_max_zeroout(st, dev),
-                reserve(st, dev), trigger(st, dev)]
+    alloc::vec![inode_readahead(st, dev), inode_goal(st, dev), mb_group_prealloc(st, dev),
+                extent_max_zeroout(st, dev), reserve(st, dev), trigger(st, dev)]
 }
 
 #[cfg(test)]

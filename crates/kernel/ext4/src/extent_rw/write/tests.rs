@@ -43,6 +43,34 @@ fn normalized_allocation_stops_at_both_inode_pa_neighbors() {
 }
 
 #[test]
+fn group_prealloc_control_sizes_the_live_locality_tail() {
+    let m = mount();
+    let ino = m.create_file(2, b"group-prealloc-control", 0o644, 0, 0).unwrap();
+    m.set_mb_group_prealloc(2).unwrap();
+
+    let runs = super::reserve_hole_runs(&m, 0, 0, &[], ino, 0, true, None).unwrap();
+
+    assert_eq!(runs[0].blocks.len(), 1);
+    let state = m.state.lock();
+    let tail: usize = state.group_prealloc.values().flatten()
+        .map(|pa| pa.blocks.len()).sum();
+    assert_eq!(tail, 2, "the configured cluster target owns the retained locality tail");
+}
+
+#[test]
+fn zero_group_prealloc_disables_locality_reservations() {
+    let m = mount();
+    let ino = m.create_file(2, b"group-prealloc-disabled", 0o644, 0, 0).unwrap();
+    m.set_mb_group_prealloc(0).unwrap();
+
+    let runs = super::reserve_hole_runs(&m, 0, 0, &[], ino, 0, true, None).unwrap();
+
+    assert_eq!(runs[0].blocks.len(), 1);
+    assert!(m.state.lock().group_prealloc.is_empty(),
+        "zero must select inode policy instead of retaining a locality tail");
+}
+
+#[test]
 fn failed_second_hole_and_failed_cleanup_abort_the_shared_transaction() {
     let (m, disk) = journal_mount();
     let free = m.state_free_blocks();
