@@ -53,6 +53,8 @@ pub mod win32_menu;
 /// Win32 accelerator tables used by the native NT GUI layer.
 pub mod win32_accel;
 pub mod win32_hook;
+/// Shared frames behind pagefile-backed NT sections and the DIBs drawn over them.
+pub mod section_run;
 /// Win32 GDI device-context and font state used by the native NT GUI layer.
 pub mod win32_gdi;
 /// Session-wide Win32 system parameters: the one owner of every setting the

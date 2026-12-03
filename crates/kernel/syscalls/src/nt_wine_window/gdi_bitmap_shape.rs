@@ -70,7 +70,7 @@ pub struct Rect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     CreateCompatibleBitmap { dc: u64, width: i32, height: i32 },
-    CreateDibSection { dc: u64, section: u64, info: u64, usage: u32, bits_out: u64 },
+    CreateDibSection { dc: u64, section: u64, offset: u32, info: u64, usage: u32, bits_out: u64 },
     CreateDibitmap { dc: u64, width: i32, height: i32, init: u32, bits: u64, info: u64, usage: u32 },
     CreateDibBrush { data: u64, usage: u32 },
     CreateHatchBrush { style: u32, color: u32 },
@@ -121,7 +121,7 @@ pub fn decode(ordinal: u64, args: &[u64]) -> Option<Operation> {
     if args.len() < argument_count(ordinal)? { return None; }
     Some(match ordinal {
         CREATE_COMPATIBLE_BITMAP => Operation::CreateCompatibleBitmap { dc: args[0], width: scalar(args, 1), height: scalar(args, 2) },
-        CREATE_DIB_SECTION => Operation::CreateDibSection { dc: args[0], section: args[1], info: args[3], usage: dword(args, 4), bits_out: args[8] },
+        CREATE_DIB_SECTION => Operation::CreateDibSection { dc: args[0], section: args[1], offset: dword(args, 2), info: args[3], usage: dword(args, 4), bits_out: args[8] },
         CREATE_DIBITMAP => Operation::CreateDibitmap { dc: args[0], width: scalar(args, 1), height: scalar(args, 2),
             init: dword(args, 3), bits: args[4], info: args[5], usage: dword(args, 6) },
         CREATE_DIB_BRUSH => Operation::CreateDibBrush { data: args[0], usage: dword(args, 1) },

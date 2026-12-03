@@ -8,9 +8,9 @@ const PAGE: usize = super::SECTION_PAGE_BYTES;
 /// One zeroed allocation of `2^order` pages; `pages` lists the first ones.
 pub struct Frames { base: *mut u8, layout: Layout, pages: Arc<[u64]> }
 
-// SAFETY: Frames exclusively owns its allocation; the raw base pointer is never shared outside the owning SectionBits borrow rules.
+// SAFETY: Frames exclusively owns its allocation; the bytes behind base are shared memory every view and DIB over the run reaches, like the user mappings of the kernel run.
 unsafe impl Send for Frames {}
-// SAFETY: shared access only yields `&[u8]` through SectionBits::deref, which is read-only.
+// SAFETY: Frames holds no interior state besides the immutable base, layout and page list; byte access goes through raw pointers.
 unsafe impl Sync for Frames {}
 
 impl Frames {
