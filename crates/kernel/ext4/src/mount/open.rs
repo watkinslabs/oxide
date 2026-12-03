@@ -325,6 +325,8 @@ impl Mount {
             .max().unwrap_or(0);
         let journal_aborted = alloc::sync::Arc::new(::core::sync::atomic::AtomicBool::new(false));
         let reserved_clusters = sb.reserved_clusters();
+        let allocator_controls = super::super::controls::AllocatorControls::new(
+            sb.cluster_ratio, behaviour.stripe);
         let mmp = super::super::mmp::MmpOwner::new(
             dev.clone(), &sb, journal_aborted.clone());
         let mut m = Self { overhead_blocks, dev, journal_backing, superblock_offset, self_ref: sync::Spinlock::new(alloc::sync::Weak::new()), sb, wall_time_floor, journal_format: None, system_zones, state: sync::Spinlock::new(state), group_locks: sync::Spinlock::new(alloc::collections::BTreeMap::new()), quota_sb: sync::Spinlock::new(alloc::sync::Weak::new()), err,
@@ -341,7 +343,7 @@ impl Mount {
                        claimed_blocks: ::core::sync::atomic::AtomicU64::new(0),
                        delayed_blocks: ::core::sync::atomic::AtomicU64::new(0),
                        sra_exceeded_retry_limit: ::core::sync::atomic::AtomicU64::new(0),
-                       allocator_controls: Default::default(),
+                       allocator_controls,
                        reserved_clusters: ::core::sync::atomic::AtomicU64::new(reserved_clusters),
                        journal_aborted,
                        error_record_dirty: ::core::sync::atomic::AtomicBool::new(false),

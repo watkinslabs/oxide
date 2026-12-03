@@ -4,14 +4,25 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::Mount;
 
+fn default_mb_group_prealloc(cluster_ratio: u32, stripe: u32) -> u32 {
+    let ratio = cluster_ratio.max(1);
+    let base = (512 / ratio).max(32);
+    let stripe_clusters = stripe.div_ceil(ratio);
+    if stripe > 1 {
+        base.div_ceil(stripe_clusters).saturating_mul(stripe_clusters)
+    } else { base }
+}
+
 pub(crate) struct AllocatorControls {
     inode_goal: AtomicU32,
     extent_max_zeroout_kb: AtomicU32,
+    mb_group_prealloc: AtomicU32,
 }
 
-impl Default for AllocatorControls {
-    fn default() -> Self {
-        Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32) }
+impl AllocatorControls {
+    pub(crate) fn new(cluster_ratio: u32, stripe: u32) -> Self {
+        Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32),
+            mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)) }
     }
 }
 
@@ -34,6 +45,23 @@ impl Mount {
     /// Replace the live extent zeroout ceiling. # C: O(1)
     pub fn set_extent_max_zeroout_kb(&self, value: u32) {
         self.allocator_controls.extent_max_zeroout_kb.store(value, Ordering::Relaxed);
+    }
+
+    /// Locality-group preallocation target, in filesystem clusters. # C: O(1)
+    pub fn mb_group_prealloc(&self) -> u32 {
+        self.allocator_controls.mb_group_prealloc.load(Ordering::Relaxed)
+    }
+
+    /// Locality-group preallocation target, converted to filesystem blocks. # C: O(1)
+    pub(crate) fn mb_group_prealloc_blocks(&self) -> u32 {
+        self.mb_group_prealloc().saturating_mul(self.sb.cluster_ratio)
+    }
+
+    /// Replace the locality-group preallocation target. # C: O(1)
+    pub fn set_mb_group_prealloc(&self, value: u32) -> vfs::KResult<()> {
+        if value > self.sb.clusters_per_group { return Err(vfs::VfsError::Einval); }
+        self.allocator_controls.mb_group_prealloc.store(value, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Replace the live inode-table readahead window. # C: O(1)
@@ -80,5 +108,19 @@ impl Mount {
     /// Persistent task that owns periodic journal commits. # C: O(1)
     pub fn journal_task_id(&self) -> Option<u32> {
         self.has_data_journal().then(block::pagecache::flusher_task_id).flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_mb_group_prealloc;
+
+    #[test]
+    fn group_preallocation_default_uses_clusters_and_stripes() {
+        assert_eq!(default_mb_group_prealloc(1, 0), 512);
+        assert_eq!(default_mb_group_prealloc(8, 0), 64);
+        assert_eq!(default_mb_group_prealloc(64, 0), 32);
+        assert_eq!(default_mb_group_prealloc(1, 768), 768);
+        assert_eq!(default_mb_group_prealloc(8, 768), 96);
     }
 }

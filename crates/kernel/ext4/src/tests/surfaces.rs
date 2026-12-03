@@ -93,7 +93,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     let names: Vec<&'static str> = crate::sysfs::mount_attrs(&st).iter().map(|a| a.name).collect();
     for expected in ["delayed_allocation_blocks", "session_write_kbytes", "lifetime_write_kbytes",
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
-                     "inode_goal", "extent_max_zeroout_kb", "reserved_clusters",
+                     "inode_goal", "mb_group_prealloc", "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
                      "first_error_errcode", "last_error_time", "last_error_ino",
@@ -149,6 +149,20 @@ fn extent_zeroout_limit_reaches_the_live_owner() {
     assert_eq!(st.mount.max_zeroout_blocks(), 64 * 1024 / st.mount.sb.block_size);
     assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
     assert_eq!(read_u64(&(attr.show)().unwrap()), 64);
+}
+
+#[test]
+fn group_prealloc_limit_reaches_the_live_allocator() {
+    let (st, _) = registered_mount("vdsurf8");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "mb_group_prealloc").expect("published");
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 512);
+    assert_eq!((attr.store.as_ref().unwrap())(b"0x2\n"), Ok(4));
+    assert_eq!(st.mount.mb_group_prealloc(), 2);
+    assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    let invalid = alloc::format!("{}\n", st.mount.sb.clusters_per_group + 1);
+    assert_eq!((attr.store.as_ref().unwrap())(invalid.as_bytes()), Err(vfs::VfsError::Einval));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 2);
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values
