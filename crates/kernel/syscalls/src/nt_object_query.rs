@@ -113,6 +113,8 @@ fn query_type(kind: sched::nt_object::NtObjectType, output: u64, length: usize, 
         sched::nt_object::NtObjectType::WindowStation => "WindowStation", sched::nt_object::NtObjectType::Desktop => "Desktop", sched::nt_object::NtObjectType::KeyedEvent => "KeyedEvent",
         // A device handle comes only from a file open of the device's name.
         sched::nt_object::NtObjectType::Device => "File",
+        // Driver-host managers and IRP handles have no named type (`31gi§2`).
+        sched::nt_object::NtObjectType::DeviceManager | sched::nt_object::NtObjectType::IoRequest => "",
     };
     let units: alloc::vec::Vec<u16> = name.encode_utf16().collect();
     let bytes = units.len().checked_mul(2)?.checked_add(2)?;

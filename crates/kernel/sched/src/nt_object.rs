@@ -7,6 +7,7 @@
 //! - file_share/file_delete: Windows file sharing and delete disposition.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - condrv: console device server, console and screen-buffer objects.
+//! - driver: driver-host device manager, devices, device files and IRPs.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
 //! - io_cancel: cancellation scope of a pending I/O operation (pipes, IRPs).
 //! - wait_block: multi-object wait registrations woken by an object's signal.
@@ -18,6 +19,7 @@ mod activation;
 mod completion;
 pub mod condrv;
 mod desktop;
+pub mod driver;
 mod file_delete;
 #[allow(dead_code)]
 mod file_share;
@@ -51,7 +53,7 @@ pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, Nt
 pub use mutant::{abandon_owned_mutants, NtMutant};
 pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use system_process::{is_system, is_user_process, make_system, shutdown_after_user_left, shutdown_disarm, shutdown_due, shutdown_event, Marking, Shutdown};
-pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path,
+pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path, unlink,
     create_pipe_instance, lookup_directory, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_pipe_instance, release_temporary, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,
     MAX_SYMBOLIC_LINK_DEPTH};
