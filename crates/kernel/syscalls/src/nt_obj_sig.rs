@@ -120,6 +120,16 @@ pub const fn notify_change_key(a: [u64; 10]) -> NotifyChangeKey {
         filter: ulong(a[5]), subtree: boolean(a[6]), buffer: a[7], length: ulong(a[8]), asynchronous: boolean(a[9]) }
 }
 
+/// Handle values naming the caller's own process and thread.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum PseudoHandle { CurrentProcess, CurrentThread }
+
+/// Which pseudo-handle a full handle word is, if any. # C: O(1)
+pub const fn pseudo_handle(raw: u64) -> Option<PseudoHandle> {
+    match raw { u64::MAX => Some(PseudoHandle::CurrentProcess), CURRENT_THREAD_HANDLE => Some(PseudoHandle::CurrentThread), _ => None }
+}
+const CURRENT_THREAD_HANDLE: u64 = u64::MAX - 1;
+
 #[cfg(test)]
 #[path = "tests/nt_obj_sig.rs"]
 mod tests;

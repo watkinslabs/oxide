@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use super::uapi::*;
 use super::*;
 use crate::nt_object::namespace::{create_pipe_instance, lookup_object, pipe_name, resolve_symbolic_links};
-use crate::nt_object::NtObjectType;
+use crate::nt_object::{IoCancel, IoOwner, NtObjectType};
 
 pub(super) type Log = Arc<Mutex<Vec<PipeResult>>>;
 
@@ -19,7 +19,7 @@ pub(super) fn config(message: bool, max_instances: u32) -> NtPipeConfig {
 
 pub(super) fn op(log: &Log, tid: u32, io_status: u64) -> PipeOp {
     let log = Arc::clone(log);
-    PipeOp::new(PipeOpOwner { pid: 7, tid, io_status }, Box::new(move |result| log.lock().unwrap().push(result)))
+    PipeOp::new(IoOwner { pid: 7, tid, io_status }, Box::new(move |result| log.lock().unwrap().push(result)))
 }
 
 pub(super) fn log() -> Log { Arc::new(Mutex::new(Vec::new())) }
@@ -157,12 +157,12 @@ fn cancel_by_status_block_reaches_another_threads_read() {
     let (_server, client) = connected(true);
     let log = log();
     assert_eq!(client.read(8, op(&log, 2, 0x10)), Issued::Pending);
-    assert!(!client.cancel(PipeCancel::Thread { pid: 7, tid: 3 }));
-    assert!(!client.cancel(PipeCancel::Process { pid: 7, io_status: Some(0x18) }));
-    assert!(client.cancel(PipeCancel::Process { pid: 7, io_status: Some(0x10) }));
+    assert!(!client.cancel(IoCancel::Thread { pid: 7, tid: 3 }));
+    assert!(!client.cancel(IoCancel::Process { pid: 7, io_status: Some(0x18) }));
+    assert!(client.cancel(IoCancel::Process { pid: 7, io_status: Some(0x10) }));
     assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_CANCELLED)]);
     assert_eq!(client.read(8, op(&log, 2, 0x20)), Issued::Pending);
-    assert!(client.cancel(PipeCancel::Thread { pid: 7, tid: 2 }));
+    assert!(client.cancel(IoCancel::Thread { pid: 7, tid: 2 }));
 }
 
 #[test]

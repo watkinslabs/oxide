@@ -324,6 +324,17 @@ pub fn make_permanent(object: &NtObject) {
     namespace.objects[index].permanent = true;
 }
 
+/// Remove `object`'s name now, whatever its permanence or handle count.
+/// # C: O(N_namespace)
+pub fn unlink(object: &NtObject) {
+    let removed = {
+        let mut namespace = OBJECT_NAMESPACE.lock();
+        let index = namespace.objects.iter().position(|entry| core::ptr::eq(entry.object.as_ref(), object));
+        index.map(|index| namespace.objects.remove(index))
+    };
+    drop(removed);
+}
+
 /// Return the canonical path of a directory object. # C: O(N_namespace)
 pub fn directory_path(object: &NtObject) -> Option<String> {
     let mut namespace = OBJECT_NAMESPACE.lock();

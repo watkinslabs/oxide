@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use super::connection_tests::{connected, log, op};
 use super::uapi::*;
 use super::*;
+use crate::nt_object::IoCancel;
 
 fn data(status: u32, bytes: &[u8]) -> Issued { Issued::Done(PipeResult { status, information: bytes.len(), data: bytes.to_vec() }) }
 
@@ -129,7 +130,7 @@ fn cancelled_held_write_drops_its_message() {
     let (server, client) = connected(false);
     let log = log();
     assert_eq!(server.write(alloc::vec![9u8; 100], op(&log, 1, 0x10)), Issued::Pending);
-    assert!(server.cancel(PipeCancel::Process { pid: 7, io_status: Some(0x10) }));
+    assert!(server.cancel(IoCancel::Process { pid: 7, io_status: Some(0x10) }));
     assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_CANCELLED)]);
     assert_eq!(client.peek(8).unwrap().available, 0);
 }

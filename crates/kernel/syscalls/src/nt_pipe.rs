@@ -5,10 +5,11 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::{string::String, sync::Arc};
-use sched::nt_object::{pipe_uapi::*, NtObject, NtPipeConfig, NtPipeEndpoint, NtPipeWait, PipeCancel};
+use sched::nt_object::{pipe_uapi::*, IoCancel, NtObject, NtPipeConfig, NtPipeEndpoint, NtPipeWait};
 use syscall::nt::NtCall;
 
-use crate::nt_pipe_io::{issue, user_bytes, PipeReport};
+use crate::nt_io_report::IoReport;
+use crate::nt_pipe_io::{issue, user_bytes};
 use crate::nt_pipe_name::{classify, wait_request, PipeTarget};
 
 const STATUS_ACCESS_VIOLATION: u32 = 0xc000_0005;
@@ -93,29 +94,29 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, opt
 }
 
 /// `NtReadFile`/`NtWriteFile` on a pipe end. # Sleeps: yes (synchronous handles)
-pub(crate) fn io(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint, report: PipeReport, length: usize, write: bool) -> u64 {
+pub(crate) fn io(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint, report: IoReport, length: usize, write: bool) -> u64 {
     if length > MAX_PIPE_IO { return u64::from(STATUS_INVALID_PARAMETER); }
     if write {
         let Some(data) = user_bytes(report.buffer, length) else { return u64::from(STATUS_ACCESS_VIOLATION); };
-        return issue(cur, object, endpoint, PipeReport { buffer: 0, ..report }, |op| endpoint.write(data, op));
+        return issue(cur, object, endpoint, IoReport { buffer: 0, ..report }, |op| endpoint.write(data, op));
     }
     issue(cur, object, endpoint, report, |op| endpoint.read(length, op))
 }
 
 /// `NtFlushBuffersFile` on a pipe end. # Sleeps: yes (synchronous handles)
 pub(crate) fn flush(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint, io_status: u64) -> u64 {
-    issue(cur, object, endpoint, PipeReport { event: 0, apc: 0, apc_context: 0, io_status, buffer: 0 }, |op| endpoint.flush(op))
+    issue(cur, object, endpoint, IoReport { event: 0, apc: 0, apc_context: 0, io_status, buffer: 0 }, |op| endpoint.flush(op))
 }
 
 /// `NtCancelIoFile` (`ex == false`) or `NtCancelIoFileEx`. # C: O(ops)
 pub(crate) fn cancel(cur: &sched::Task, endpoint: &NtPipeEndpoint, ex: bool, io: Option<u64>) -> bool {
     let pid = cur.thread_group.leader_pid().tid;
-    endpoint.cancel(if ex { PipeCancel::Process { pid, io_status: io } } else { PipeCancel::Thread { pid, tid: cur.tid } })
+    endpoint.cancel(if ex { IoCancel::Process { pid, io_status: io } } else { IoCancel::Thread { pid, tid: cur.tid } })
 }
 
 /// Pipe controls of `NtFsControlFile`; `None` when `object` is not a pipe
 /// end or the pipe device. # Sleeps: yes (synchronous handles, `FSCTL_PIPE_WAIT`)
-pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, report: PipeReport,
+pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, report: IoReport,
                          input: u64, input_length: usize, output: u64, output_length: usize) -> Option<u64> {
     if object.kind() == sched::nt_object::NtObjectType::Directory
         && sched::nt_object::directory_path(object).is_some_and(|path| path.eq_ignore_ascii_case(NAMED_PIPE_DEVICE)) {
@@ -123,14 +124,14 @@ pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, r
     }
     let endpoint = object.pipe_endpoint()?;
     let status = match code {
-        FSCTL_PIPE_LISTEN => return Some(issue(cur, object, &endpoint, PipeReport { buffer: 0, ..report }, |op| endpoint.listen(op))),
+        FSCTL_PIPE_LISTEN => return Some(issue(cur, object, &endpoint, IoReport { buffer: 0, ..report }, |op| endpoint.listen(op))),
         FSCTL_PIPE_DISCONNECT => endpoint.disconnect(),
         FSCTL_PIPE_IMPERSONATE => STATUS_SUCCESS,
         FSCTL_PIPE_PEEK => peek(&endpoint, output, output_length, report.io_status),
         FSCTL_PIPE_TRANSCEIVE => {
             if input_length > MAX_PIPE_IO || output_length > MAX_PIPE_IO { return Some(u64::from(STATUS_INVALID_PARAMETER)); }
             let Some(data) = user_bytes(input, input_length) else { return Some(u64::from(STATUS_ACCESS_VIOLATION)); };
-            return Some(issue(cur, object, &endpoint, PipeReport { buffer: output, ..report }, |op| endpoint.transceive(data, output_length, op)));
+            return Some(issue(cur, object, &endpoint, IoReport { buffer: output, ..report }, |op| endpoint.transceive(data, output_length, op)));
         }
         _ => STATUS_NOT_SUPPORTED,
     };
@@ -154,7 +155,7 @@ fn peek(endpoint: &NtPipeEndpoint, output: u64, output_length: usize, io_status:
 }
 
 /// Controls on the device directory: only `FSCTL_PIPE_WAIT`.
-fn device_control(code: u32, report: PipeReport, input: u64, input_length: usize) -> u32 {
+fn device_control(code: u32, report: IoReport, input: u64, input_length: usize) -> u32 {
     let status = match code {
         FSCTL_PIPE_WAIT => {
             if input_length > MAX_PIPE_IO { return STATUS_INVALID_PARAMETER; }

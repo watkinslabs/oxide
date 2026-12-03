@@ -154,8 +154,11 @@ pub(super) fn wine_object_path(args: u64, request_size: u32, table: &sched::nt_o
 }
 
 #[cfg(target_os = "oxide-kernel")]
+/// Reply header of a fixed-size reply: `error` at offset 0, variable-data
+/// size 0 at offset 4. The first reply field (offset 8) is the caller's and
+/// is not touched. # C: O(1)
 pub(super) fn server_reply(args: u64, status: u64) -> u64 {
-    let Some(reply_size_address) = wine_arg(args, SERVER_REPLY_SIZE) else { return STATUS_INVALID_PARAMETER; };
+    let Some(reply_size_address) = wine_arg(args, SERVER_REPLY_DATA_SIZE) else { return STATUS_INVALID_PARAMETER; };
     if uaccess::put_user_u32(args, status as u32).is_err() || uaccess::put_user_u32(reply_size_address, 0).is_err() { STATUS_INVALID_PARAMETER } else { status }
 }
 
@@ -165,6 +168,7 @@ pub(super) fn server_call(args: u64) -> u64 {
     let Ok(request) = uaccess::get_user_u32(args) else { return STATUS_INVALID_PARAMETER; };
     let Some(request_size_address) = wine_arg(args, SERVER_REQUEST_SIZE) else { return STATUS_INVALID_PARAMETER; };
     let Ok(request_size) = uaccess::get_user_u32(request_size_address) else { return STATUS_INVALID_PARAMETER; };
+    if super::device::is_device_request(request) { return super::device::dispatch(request, args, request_size); }
     let Some(request) = server_request_kind(request) else { return server_reply(args, STATUS_NOT_IMPLEMENTED); };
     if request_size != 0 && !matches!(request, ServerRequest::Select | ServerRequest::CreateEvent | ServerRequest::CreateMutex | ServerRequest::CreateSemaphore | ServerRequest::CreateMapping | ServerRequest::OpenMapping | ServerRequest::GetNextConsoleRequest) { return server_reply(args, STATUS_INVALID_PARAMETER); }
     if matches!(request, ServerRequest::Select) { return server_select(args); }
