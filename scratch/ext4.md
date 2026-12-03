@@ -1,10 +1,10 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-03 at `818ffec0e`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-03 at `3c6b81d20`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
-The ext4 sysfs cohort is complete at B3834: every unconditional reference mount attribute is published with the reference mode except the four source-coordinate fields the canonical Oxide error event cannot record. The final compatibility-only `max_writeback_mb_bump` reads 128, and one exact surface test owns the complete name/mode partition. KI-1336 is fixed. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohort: all seven registrations are mapped, and the canonical context now rejects an unknown algorithm or keyless SipHash before lookup, insert or split can consume hash zero. KI-1361 is fixed. The CSV's remaining KUnit queue is 249. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -36,6 +36,7 @@ The ext4 sysfs cohort is complete at B3834: every unconditional reference mount 
 | FIXED / SOURCE 7661c25be | B3831-ext4-sysfs-warning-message-controls | KI-1336 warning/message rate-limit slice | Independent live limiters gate runtime MMP warnings and lifecycle messages; counters advance before suppression exactly once per call |
 | FIXED / SOURCE be7708749 | B3833-ext4-sysfs-error-report-interval | KI-1336 periodic error-report slice | One daily-by-default live interval drives the canonical error-history snapshot through the existing mount registry; zero synchronously disables and one year is the maximum |
 | FIXED / SOURCE 818ffec0e | B3834-ext4-sysfs-final-attribute-audit | KI-1336 final sysfs surface | The compatibility-only writeback bump reads 128; the exact unconditional reference name/mode set is published or accounted for by unavailable source coordinates, and debug-only injection remains configuration-bound |
+| FIXED / SOURCE 3c6b81d20 | C1608-ext4-hash-contracts | KI-1361 and two hash KUnit contracts | One context validates the algorithm before every consumer; unknown versions and SipHash without an available key are rejected, both positive controls go red when disconnected, and all seven hash registrations are mapped |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -84,7 +85,8 @@ The ext4 sysfs cohort is complete at B3834: every unconditional reference mount 
 | FIXED / SOURCE 7661c25be | B3831-ext4-sysfs-warning-message-controls | 5c | Implement warning/message rate limits plus `warning_count` / `msg_count` | Runtime MMP read failure, read-only remount and unmount reach independent per-mount limiters; counters include calls suppressed by the live burst or interval |
 | FIXED / SOURCE be7708749 | B3833-ext4-sysfs-error-report-interval | 5c | Implement KI-1336 `err_report_sec` | Existing on-disk errors get Linux's first five-minute report; live changes reschedule one registry-owned deadline, first runtime errors arm it, and disable waits out or invalidates selected callbacks |
 | FIXED / SOURCE 818ffec0e | B3834-ext4-sysfs-final-attribute-audit | 5c | Close KI-1336 with the final exact attribute audit | `max_writeback_mb_bump` exposes the reference compatibility value; one independent contract rejects missing, extra, duplicate or wrongly writable unconditional mount attributes while explicitly accounting for unavailable source coordinates |
-| OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
+| FIXED / SOURCE 3c6b81d20 | C1608-ext4-hash-contracts | 5 | Classify and represent the two unmapped hash KUnit contracts | Invalid-version and missing-key behavior reach the canonical directory-hash owner; two adapted controls plus five existing ports leave zero unmapped hash registrations |
+| OPEN | UNCLAIMED | 5 | Classify and represent the remaining 249 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
 | BLOCKED-BY-2-7 | UNCLAIMED | 8 | E4-08 structural performance repair | Transfer KI-1092 claim; remove global scans first, then journal/fsync batching and lookup/open costs; matched function attribution precedes changes |

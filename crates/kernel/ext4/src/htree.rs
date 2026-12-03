@@ -24,7 +24,7 @@ pub(crate) fn stored_name_hash(mount: &Mount, dir: &Inode, name: &[u8])
         let root = mount.read_file_block_meta_shared(dir, 0)?;
         *root.get(0x1C).ok_or(MountError::BadBlock)?
     } else { mount.sb.def_hash_version };
-    Ok(DirectoryHash::for_dir(mount, dir, version).major(name))
+    Ok(DirectoryHash::for_dir(mount, dir, version)?.major(name))
 }
 
 /// `EXT4_INDEX_FL` in `i_flags` — directory uses an htree index.
@@ -74,7 +74,7 @@ impl Mount {
         let root = self.read_file_block_meta_shared(dir_node, 0)?;
         if root.len() < 0x28 { return Ok(HtreeLookup::Fallback); }
         let hash_version = root[0x1C];
-        let hash = DirectoryHash::for_dir(self, dir_node, hash_version).major(name);
+        let hash = DirectoryHash::for_dir(self, dir_node, hash_version)?.major(name);
         if !self.dx_block_valid(&root, 0x20) {
             return Ok(HtreeLookup::Fallback);
         }
@@ -116,7 +116,7 @@ impl Mount {
         // dx_root info: hash_version @ 0x1C (28), indirect_levels @ 0x1E (30).
         let hash_version = root[0x1C];
         let indirect = root[0x1E];
-        let hash = DirectoryHash::for_dir(self, dir_node, hash_version).major(name);
+        let hash = DirectoryHash::for_dir(self, dir_node, hash_version)?.major(name);
 
         let levels = usize::from(indirect);
         if levels > self.max_dx_levels() { return Err(MountError::BadBlock); }
@@ -165,7 +165,7 @@ impl Mount {
     ) -> Result<PreparedDirInsert<'m, 'n>, MountError> {
         let bs = self.sb.block_size as usize;
         let usable = crate::csum::dir_usable_len(&self.sb, bs);
-        let hasher = DirectoryHash::for_dir(self, dir_node, hash_version);
+        let hasher = DirectoryHash::for_dir(self, dir_node, hash_version)?;
         let dx_lblk = *frames.last().ok_or(MountError::BadBlock)?;
         let mut leased = alloc::vec![self.resolve_pblock(dir_node, leaf_lblk)?, self.resolve_pblock(dir_node, dx_lblk)?];
         leased.sort_unstable(); leased.dedup();
