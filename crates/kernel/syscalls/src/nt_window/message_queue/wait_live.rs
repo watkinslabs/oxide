@@ -25,9 +25,12 @@ pub(crate) fn msg_wait(count: u32, handles: u64, timeout_ms: u32, mask: u32) -> 
     let deadline = wait::deadline_ns(timekeeper::monotonic_ns(), timeout_ms);
     loop {
         let now = timekeeper::monotonic_ns();
+        // An elapsed caret blink is pending system-timer work; only future
+        // deadlines park (`ipc::win32_window` message_wait_timers).
         let Some((ready, queue_deadline, wait_list)) = super::live::with_entry(|entry, tid| {
             entry.state.expire_timers(now);
-            (super::ready::queue(entry,tid,mask), entry.state.next_retrieval_deadline(tid), Arc::clone(&entry.wait))
+            let (timer_pending, park) = entry.state.message_wait_timers(tid, mask, now);
+            (super::ready::queue(entry,tid,mask) || timer_pending, park, Arc::clone(&entry.wait))
         }) else { return wait::WAIT_FAILED; };
         let expired = deadline.is_some_and(|limit| now >= limit);
         let signaled = objects.iter().map(|object| object.is_signaled_at(tid, now));
