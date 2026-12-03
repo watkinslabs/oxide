@@ -14,6 +14,20 @@ pub(crate) fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegi
     result.map(u64::from)
 }
 
+/// Release the class atoms of a process at its final exit: its classes go
+/// with it, and each string class name drops the reference its registration
+/// took in the user atom table, so the name leaves once nothing else holds it.
+/// # C: O(processes + classes); # Ctx: process exit, no GUI lock held
+pub(crate) fn release_process_classes(group: &Arc<sched::thread_group::ThreadGroup>) {
+    let classes = {
+        let mut entries = GUI.lock();
+        let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(group))) else { return; };
+        entry.state.take_classes()
+    };
+    let mut atoms = USER_ATOMS.lock();
+    for class in classes { atoms.release_class_atom(class.atom); }
+}
+
 /// Raw class background, class style and client rectangle of a window the
 /// calling process owns. # C: O(processes + windows + classes)
 pub(crate) fn class_background_for_current(hwnd: u64) -> Option<(u64, u32, Option<ipc::win32_window::WindowRect>)> {

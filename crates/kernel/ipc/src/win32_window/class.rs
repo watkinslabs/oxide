@@ -174,6 +174,10 @@ impl WindowManager {
         self.classes.remove(index);
         Ok(atom)
     }
+    /// Every class of an exiting process leaves with it, windows or not; the
+    /// caller releases each string class atom's user-atom-table reference.
+    /// # C: O(1)
+    pub fn take_classes(&mut self) -> Vec<WindowClass> { core::mem::take(&mut self.classes) }
 }
 
 impl UserAtomTable {

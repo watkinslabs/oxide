@@ -135,3 +135,20 @@ fn class_atoms_come_from_the_user_atom_table_and_read_back_as_their_name() {
     atoms.release_class_atom(class);
     assert_eq!(atoms.name(class), None, "the last reference frees the name");
 }
+
+/// An exiting process's classes leave with it, and the class references its
+/// registrations took in the user atom table come back: the name goes once
+/// nothing else holds it.
+#[test]
+fn an_exiting_process_returns_its_class_atoms() {
+    let mut atoms = UserAtomTable::new();
+    let mut manager = WindowManager::new();
+    let atom = atoms.add_class_atom(&NAME).unwrap();
+    manager.register_class_desc(ClassRegistration { atom, ..ClassRegistration::new(&NAME, 1) }).unwrap();
+    let window = manager.create_class_atom(7, None, atom).unwrap();
+    let classes = manager.take_classes();
+    assert_eq!(classes.iter().map(|class| class.atom).collect::<Vec<_>>(), [atom], "a live window does not hold a class of an exiting process");
+    assert_eq!(manager.class_name(window), None);
+    for class in classes { atoms.release_class_atom(class.atom); }
+    assert_eq!(atoms.name(atom), None);
+}
