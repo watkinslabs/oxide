@@ -121,11 +121,17 @@ fn apply(call: Call, dpi: u32) -> u64 {
             }
         }
         Carrier::Nonclient => {
-            let Some(words) = read_words(call.ptr, ipc::win32_sysparams::NONCLIENT_DIMENSIONS.len(), 0, None, call.action) else { return FALSE; };
-            let Some(menu) = call.ptr.checked_add(ipc::win32_sysparams::NONCLIENT_FACE_OFFSETS[ipc::win32_sysparams::NONCLIENT_MENU_FACE] as u64) else { return FALSE; };
-            let Some(font) = read_font(menu) else { return FALSE; };
-            match parameters().lock().write(call.action, call.val as i32, Some(StructWrite { words: &words, font: Some(&font) })) {
-                Request::Applied => TRUE, _ => FALSE,
+            // The record is read whole at the size it quotes; every word and
+            // face sits at its own offset in it, not one after the other.
+            let Some(size) = (call.ptr != 0).then(|| uaccess::get_user_u32(call.ptr).ok()).flatten() else { return FALSE; };
+            if !super::record_size_admitted(call.action, size) { return FALSE; }
+            let mut record = alloc::vec![0u8; size as usize];
+            if uaccess::copy_from_user(&mut record, call.ptr).is_err() { return FALSE; }
+            let Some((words, faces)) = ipc::win32_sysparams::decode_nonclient_record(&record) else { return FALSE; };
+            let mut store = parameters().lock();
+            match store.write(call.action, call.val as i32, Some(StructWrite { words: &words, font: None })) {
+                Request::Applied => { store.set_nonclient_fonts(&faces); TRUE }
+                _ => FALSE,
             }
         }
         Carrier::Path => {

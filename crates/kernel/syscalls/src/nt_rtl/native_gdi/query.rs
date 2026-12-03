@@ -26,9 +26,9 @@ pub(crate) fn begin_query_checked(request: abi::QueryRequest) -> Option<u64> {
 /// `None` when the backend could not be entered. # C: O(payload) plus backend
 pub(super) fn run(mut request: abi::QueryRequest, bytes: &mut [u8], head: usize) -> Option<u64> {
     let caller = request;
-    let has_input = request.input != 0;
+    let len = bytes.len();
     let output = super::context::launch_checked(bytes, |payload, bytes| {
-        if has_input { request.input = payload + head as u64; }
+        request = request.placed(payload, head, len);
         // SAFETY: QueryRequest is a fully initialized integer-only repr(C) record without padding.
         bytes[..head].copy_from_slice(unsafe { core::slice::from_raw_parts((&request as *const abi::QueryRequest).cast(), head) });
     });
