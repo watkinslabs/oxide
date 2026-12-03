@@ -11,3 +11,5 @@ pub(crate) use kernel::{alloc_object_pages, free_buf_pages};
 mod hosted;
 #[cfg(not(target_os = "oxide-kernel"))]
 pub(crate) use hosted::{alloc_object_pages, free_buf_pages};
+#[cfg(not(target_os = "oxide-kernel"))]
+pub use hosted::hosted_released;

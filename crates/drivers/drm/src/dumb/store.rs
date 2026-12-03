@@ -1,8 +1,12 @@
 //! Global GEM store (`TABLES`), id allocation, and the one release path a
-//! GEM object's last reference takes: host resource, then guest pages.
+//! GEM object's last reference takes: the card driver owns the guest pages
+//! from there until its device released them.
+
+use alloc::sync::Arc;
 
 use super::*;
-use super::backing::free_buf_pages;
+use super::guest_pages::GuestPages;
+use crate::DrmDriver;
 
 pub static TABLES: Spinlock<DumbTables, DumbLockClass> = Spinlock::new(DumbTables::new());
 static NEXT_DUMB_HANDLE: AtomicU32 = AtomicU32::new(1);
@@ -11,16 +15,24 @@ static NEXT_FB_ID: AtomicU32 = AtomicU32::new(1);
 pub fn alloc_dumb_handle() -> u32 { NEXT_DUMB_HANDLE.fetch_add(1, Ordering::AcqRel) }
 pub fn alloc_fb_id() -> u32 { NEXT_FB_ID.fetch_add(1, Ordering::AcqRel) }
 
-/// Release an object whose last reference dropped: its host resource (a
-/// host-visible blob's window object owns that), then its guest pages.
-/// Called with no table lock held. # Sleeps: n # C: O(pages)
+/// Release an object whose last reference dropped. The card driver retires
+/// its host resource (a host-visible blob's window object owns that one) and
+/// takes the guest pages, returning them once its device can no longer reach
+/// them; without a card the device is gone and the pages return now.
+/// Called with no table lock held. # Sleeps: n # C: O(1)
 pub(crate) fn release_object(card_id: u32, obj: DumbBuf) {
+    release_object_to(crate::card(card_id).as_ref(), obj);
+}
+
+fn release_object_to(driver: Option<&Arc<dyn DrmDriver>>, obj: DumbBuf) {
     let DumbBuf { resource_id, vram, pa, order, .. } = obj;
-    if vram.is_some() { drop(vram); }
-    else if resource_id != 0 {
-        if let Some(driver) = crate::card(card_id) { let _ = driver.virtgpu_resource_destroy(resource_id); }
+    let resource_id = if vram.is_some() { 0 } else { resource_id };
+    drop(vram);
+    let pages = GuestPages::new(pa, order);
+    match driver {
+        Some(driver) => driver.virtgpu_release(resource_id, pages),
+        None => drop(pages),
     }
-    free_buf_pages(pa, order);
 }
 
 pub(super) fn release_scanout_resource(card_id: u32, res_id: u32) {
@@ -90,6 +102,13 @@ pub fn unref_cursor_handle(card_id: u32, obj: u32) {
     if let Some(obj) = freed { release_object(card_id, obj); }
 }
 
+/// `unref_cursor_handle` for a card being unregistered: `driver` is the
+/// removed card's, which still owns what its device can reach. # C: O(n)
+pub(crate) fn unref_cursor_handle_to(card_id: u32, obj: u32, driver: Option<&Arc<dyn DrmDriver>>) {
+    let freed = TABLES.lock().unref_handle(card_id, obj);
+    if let Some(obj) = freed { release_object_to(driver, obj); }
+}
+
 pub fn mmap_backing(card_id: u32, cookie: u64) -> Option<(u64, u64)> {
     let obj = handle_of_cookie(cookie)?;
     let t = TABLES.lock();
@@ -97,9 +116,11 @@ pub fn mmap_backing(card_id: u32, cookie: u64) -> Option<(u64, u64)> {
     Some((b.pa, b.size))
 }
 
-pub fn clear_card_state(card_id: u32) {
+/// Drop a removed card's objects. `driver` is the card just unregistered:
+/// its device may still hold the objects' pages until it is reset, so they
+/// take the same driver release as any last reference. # C: O(objects)
+pub fn clear_card_state(card_id: u32, driver: Option<&Arc<dyn DrmDriver>>) {
     let (freed, resources) = TABLES.lock().remove_card(card_id);
     for res_id in resources { release_scanout_resource(card_id, res_id); }
-    // The card is gone: only guest pages remain to return.
-    for obj in freed { free_buf_pages(obj.pa, obj.order); }
+    for obj in freed { release_object_to(driver, obj); }
 }

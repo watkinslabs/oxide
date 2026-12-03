@@ -124,18 +124,20 @@ pub(super) fn install_scanout_ctx(
     device_key: virtio::VirtioChildDeviceKey,
     w: u32, h: u32, cfg_va: u64, fb_va: u64, fb_dma: u64, fb_map_bytes: usize, fb_bytes: u64, fb_order: pmm::Order, res_id: u32,
     ctrlq: Option<virtio::VirtioSplitQueue>, cursorq: Option<virtio::VirtioSplitQueue>,
-    cmd_buf_va: u64, cmd_buf_pa: u64, cmd_buf_dma: u64, bdf: pci::Bdf, hhdm: u64,
+    cmd_buf_pa: u64, cmd_buf_dma: u64, bdf: pci::Bdf, hhdm: u64,
 ) -> bool {
     if !runtime_queue::install(device_key) { return false; }
     let mut ctxs = ctx_lock();
     if ctxs.iter().any(|ctx| ctx.device_key == device_key) {
         drop(ctxs);
+        // Never ran: no command was submitted, nothing is retained.
         runtime_queue::cancel(device_key);
+        runtime_queue::finish(device_key, true);
         return false;
     }
     ctxs.push(ScanoutCtx {
         device_key, cfg_va, w, h, fb_va, fb_dma, fb_map_bytes, fb_bytes, fb_order, res_id,
-        ctrlq, cursorq, cmd_buf_va, cmd_buf_pa, cmd_buf_dma, bdf, hhdm, fbdev_idx: None, quiesced: false,
+        ctrlq, cursorq, cmd_buf_pa, cmd_buf_dma, bdf, hhdm, fbdev_idx: None, quiesced: false,
     });
     true
 }
@@ -202,12 +204,14 @@ pub fn uninstall_scanout(device_key: virtio::VirtioChildDeviceKey) -> bool {
             None => None,
         }
     };
-    let ctx = match ctx {
-        Some(ctx) => ctx,
-        None => return false,
+    let Some(ctx) = ctx else {
+        // No context means nothing reachable to reset; retire the owner.
+        runtime_queue::finish(device_key, false);
+        return false;
     };
     // SAFETY: ctx was removed from the scanout registry before reset.
     let reset = unsafe { virtio::reset_device_sleepable(ctx.cfg_va) };
+    runtime_queue::finish(device_key, reset);
     release_scanout_dma(&ctx, reset);
     true
 }
@@ -250,13 +254,16 @@ pub fn shutdown_scanout(device_key: virtio::VirtioChildDeviceKey) -> bool {
     let cfg_va = {
         let mut guard = ctx_lock();
         let Some(ctx) = guard.iter_mut().find(|ctx| ctx.device_key == device_key) else {
+            drop(guard);
+            runtime_queue::finish(device_key, false);
             return false;
         };
         ctx.quiesced = true;
         ctx.cfg_va
     };
     // SAFETY: only the local shutdown marker was held, never the ctx lock.
-    let _ = unsafe { virtio::reset_device_sleepable(cfg_va) };
+    let reset = unsafe { virtio::reset_device_sleepable(cfg_va) };
+    runtime_queue::finish(device_key, reset);
     true
 }
 
@@ -269,9 +276,10 @@ pub fn uninstall_scanout_after_failed_probe(device_key: virtio::VirtioChildDevic
             None => None,
         }
     };
-    let ctx = match ctx {
-        Some(ctx) => ctx,
-        None => return false,
+    let Some(ctx) = ctx else {
+        // No context means nothing reachable to reset; retire the owner.
+        runtime_queue::finish(device_key, false);
+        return false;
     };
     // The probe reached ATTACH_BACKING before this unwind, so the device's
     // resource table names `fb_base_pa` as live backing and no DETACH is ever
@@ -280,6 +288,7 @@ pub fn uninstall_scanout_after_failed_probe(device_key: virtio::VirtioChildDevic
     // address the device may still write into back to the buddy allocator.
     // SAFETY: failed-probe unwind owns the removed ctx and holds no lock.
     let reset = unsafe { virtio::reset_device_sleepable(ctx.cfg_va) };
+    runtime_queue::finish(device_key, reset);
     release_scanout_dma(&ctx, reset);
     true
 }

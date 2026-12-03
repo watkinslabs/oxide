@@ -1,7 +1,8 @@
 // D5b-1 DRM dumb buffers + ADDFB2 (offscreen half). Real, no façade:
 //   - tables owns GEM objects, per-file handles and FBs; store owns the
 //     global table, id allocation and the last-reference release path;
-//     backing owns the guest pages behind an object.
+//     backing owns the guest pages behind an object; guest_pages is the
+//     owning handle a release hands to the device driver.
 //   - MODE_CREATE_DUMB allocates contiguous physical pages via the PMM
 //     buddy and tracks them in a DRM-card-owned handle table.
 //   - MODE_MAP_DUMB returns a DRM mmap cookie; mmap pins are tracked as
@@ -67,9 +68,13 @@ pub use store::{
     TABLES,
     replace_bound_fb,
 };
-pub(crate) use store::release_object;
+pub(crate) use store::{release_object, unref_cursor_handle_to};
 mod backing;
 pub(crate) use backing::{alloc_object_pages, free_buf_pages};
+#[cfg(not(target_os = "oxide-kernel"))]
+pub use backing::hosted_released;
+mod guest_pages;
+pub use guest_pages::GuestPages;
 
 mod ioctl;
 pub use ioctl::{addfb, addfb2, addfb_for_token, addfb2_for_token, closefb, create_dumb, destroy_dumb, gem_close,

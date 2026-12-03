@@ -16,7 +16,7 @@ fn clear_card_state_releases_bound_scanout_resource() {
         card_id: 3, fb_id: 9, owner_token: 0, bound: false, w: 4, h: 4, pixel_format: DRM_FORMAT_XRGB8888,
         handles: [0; 4], pitches: [16, 0, 0, 0], offsets: [0; 4], scanout_res_id: 77,
     });
-    clear_card_state(3);
+    clear_card_state(3, None);
     assert_eq!(DESTROYED_DRIVER_KEY.load(Ordering::Acquire), 0x3003);
     assert_eq!(DESTROYED_RES_ID.load(Ordering::Acquire), 77);
     assert!(TABLES.lock().find_fb(3, 9).is_none());
