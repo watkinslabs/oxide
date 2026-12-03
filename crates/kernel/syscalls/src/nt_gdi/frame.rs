@@ -13,13 +13,15 @@ pub(crate) fn client_damage(bounds: ipc::win32_window::WindowRect, client: ipc::
         right: bounds.right.checked_add(client.left)?, bottom: bounds.bottom.checked_add(client.top)? })
 }
 
-/// Snapshot XRGB pixels while the caller protects the GDI surface. The returned
+/// Snapshot surface pixels while the caller protects the GDI surface. The returned
 /// record has no borrowed surface memory and is enqueued only after unlocking.
 /// Only the damaged sub-rectangle travels, at its own stride: the display
 /// retains the surface across frames and repaints a re-expose from its own
 /// copy, so a whole window on the wire is a line of typed text's worth of
 /// pixels plus the rest of the window nobody changed. The payload states the
-/// surface extent it belongs to and the sub-rectangle it carries.
+/// surface extent it belongs to and the sub-rectangle it carries. Each pixel
+/// keeps the alpha byte the surface holds: GDI drawing leaves it zero, and the
+/// display reads it only inside an extended-frame band (`31gd§Extended frame`).
 /// # C: O(damage width * damage height)
 pub(crate) fn snapshot(hwnd: u32, sequence: u64, width: i32, height: i32, pixels: &[u32], damage: Damage) -> Result<Record, Error> {
     let width = u32::try_from(width).map_err(|_| Error::Payload)?;
@@ -37,7 +39,7 @@ pub(crate) fn snapshot(hwnd: u32, sequence: u64, width: i32, height: i32, pixels
     for y in damage.top as usize..damage.bottom as usize {
         let start = y * width as usize + damage.left as usize;
         for pixel in &pixels[start..start + (row / 4) as usize] {
-            payload.extend_from_slice(&(pixel | 0xff00_0000).to_le_bytes());
+            payload.extend_from_slice(&pixel.to_le_bytes());
         }
     }
     Record::new(Opcode::Frame, sequence, hwnd as u64, payload)
@@ -48,14 +50,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_owns_pixels_and_sets_opaque_alpha() {
-        let mut pixels = [0x0012_3456, 0x0078_9abc];
+    fn snapshot_owns_pixels_and_keeps_the_surface_alpha() {
+        let mut pixels = [0x0012_3456, 0xff78_9abc];
         let whole = Damage { left: 0, top: 0, right: 2, bottom: 1 };
         let record = snapshot(7, 1, 2, 1, &pixels, whole).unwrap();
         pixels.fill(0);
         assert_eq!(record.header.hwnd, 7);
         assert_eq!(Damage::decode(&record.payload[16..32]).unwrap(), whole);
-        assert_eq!(&record.payload[32..], &[0x56, 0x34, 0x12, 0xff, 0xbc, 0x9a, 0x78, 0xff]);
+        assert_eq!(&record.payload[32..], &[0x56, 0x34, 0x12, 0x00, 0xbc, 0x9a, 0x78, 0xff]);
         assert!(record.validate().is_ok());
     }
 
