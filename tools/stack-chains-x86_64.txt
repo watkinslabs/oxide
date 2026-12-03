@@ -1,0 +1,31 @@
+# Named stack chains, x86_64 (`tools/stack-chain-gate.py`). Budget = bytes
+# measured when the chain was pinned plus ~150 B for unrelated codegen drift;
+# a chain that grows past it fails. Lower the budget when a chain shrinks.
+
+# KI-1391: a raw win32u call reaching GetDesktopWindow builds the desktop
+# process; its image load opens the bootstrap interpreter, whose path walk
+# instantiates an ext4 regular-file inode. Pinned at 11112 B (was 20664 B
+# before the per-process GUI record, the prepared PE image and the child
+# assembly left the chain's frames).
+chain nt-desktop-launch 11264
+oxide_syscall_entry
+-> syscalls::nt_wine_window::chain::kernel::route
+=> syscalls::nt_wine_window::chain::kernel::legacy::route
+-> syscalls::nt_wine_window::builtin_classes::kernel::get_desktop_window
+-> syscalls::nt_window::desktop::resolve_for_current
+-> syscalls::nt_process_create::desktop_launch::start_for_current
+-> <vfs::namei::state::Nameidata>::walk
+=> <ext4::rootfs::inode::special::inode_ops::Ext4StatInodeOps as vfs::inode_ops::InodeOps>::lookup
+-> ext4::rootfs::inode::regular::build::build_file_inode
+end
+
+# NtCreateFile/NtOpenFile through the native service dispatcher to the same
+# inode build. Pinned at 10200 B.
+chain nt-open-file 10368
+oxide_syscall_entry
+-> syscalls::nt_dispatch::dispatch_service
+-> syscalls::nt_file::open_path
+-> <vfs::namei::state::Nameidata>::walk
+=> <ext4::rootfs::inode::special::inode_ops::Ext4StatInodeOps as vfs::inode_ops::InodeOps>::lookup
+-> ext4::rootfs::inode::regular::build::build_file_inode
+end

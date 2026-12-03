@@ -15,17 +15,18 @@ fn take_block() -> u32 { handle_space::owner_block(BLOCKS_TAKEN.fetch_add(1, Ord
 /// parked in `MsgWaitForMultipleObjectsEx` is woken by a queue post and by an
 /// object another thread signals, from one wait.
 #[inline(never)]
-pub(super) fn new_entry(group: &Arc<sched::thread_group::ThreadGroup>) -> GuiEntry {
+fn new_entry(group: &Arc<sched::thread_group::ThreadGroup>) -> GuiEntry {
     GuiEntry { group: Arc::downgrade(group), state: ipc::win32_window::WindowManager::new_in_block(take_block()),
         menus: ipc::win32_menu::MenuManager::new(), accelerators: ipc::win32_accel::AcceleratorTables::new(), dpi_context: 0, wait: group.nt_handles().waiter_list(),
         foreground: false, native: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_registered: false, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: false, key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0 }
 
 }
 
-/// Index of the calling process's entry, created on first use. Never inlined:
-/// it builds a whole `GuiEntry` as a temporary, and inlining that into every
-/// caller reserved the entry's full size on the stack of paths that already
-/// run close to the guard page.
+/// Index of the calling process's entry, created on first use: the one
+/// find-or-create owner of the process GUI record. Never inlined: it builds a
+/// whole `GuiEntry` (~3 KiB) as a temporary, and the open-coded copies this
+/// replaced reserved that size in 31 window-call frames, including the
+/// GetDesktopWindow path that launches the desktop process (KI-1391).
 /// # C: O(N_nt_processes)
 #[inline(never)]
 pub(in crate::nt_window) fn entry_index(entries: &mut Vec<GuiEntry>, group: &Arc<sched::thread_group::ThreadGroup>) -> usize {
