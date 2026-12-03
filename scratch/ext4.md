@@ -1,10 +1,10 @@
 # ext4 program — unified repair plan
 
-Reconciled 2026-12-03 at `7661c25be`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Reconciled 2026-12-03 at `be7708749`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
 
 ## Current branch boundary
 
-Merged main includes the live inode goal, extent-zeroout ceiling, preallocation, scan-order, allocator-stat, bitmap-prefetch, FITRIM, superblock-update and error-rate-limit controls. B3831 owns the KI-1336 warning/message slice: independent live limiters and counters serve runtime MMP warnings plus read-only-remount and unmount messages. Later short branches own periodic error reporting and the remaining audited read-only writeback attribute. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes the live inode goal, extent-zeroout ceiling, preallocation, scan-order, allocator-stat, bitmap-prefetch, FITRIM, superblock-update and all log-rate-limit controls. B3833 owns the KI-1336 periodic error-report slice: one live interval schedules the existing error-history owner through the existing mount registry, with synchronized disable and teardown. One final short branch owns `max_writeback_mb_bump` and the exact Linux attribute audit. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -34,6 +34,7 @@ Merged main includes the live inode goal, extent-zeroout ceiling, preallocation,
 | FIXED / SOURCE 5faf7aa2a | B3828-ext4-sysfs-superblock-update-thresholds | KI-1336 periodic superblock accounting slice | Live time and write thresholds gate post-commit work; the existing background owner journals 40-bit write time and lifetime kilobytes from the canonical disk counter baseline |
 | FIXED / SOURCE 198bfb4f8 | B3830-ext4-sysfs-rate-limits | KI-1336 filesystem-error rate-limit slice | Live interval and burst values gate the canonical filesystem-error log only; history, notifications and error policy remain unconditional |
 | FIXED / SOURCE 7661c25be | B3831-ext4-sysfs-warning-message-controls | KI-1336 warning/message rate-limit slice | Independent live limiters gate runtime MMP warnings and lifecycle messages; counters advance before suppression exactly once per call |
+| FIXED / SOURCE be7708749 | B3833-ext4-sysfs-error-report-interval | KI-1336 periodic error-report slice | One daily-by-default live interval drives the canonical error-history snapshot through the existing mount registry; zero synchronously disables and one year is the maximum |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -80,6 +81,7 @@ Merged main includes the live inode goal, extent-zeroout ceiling, preallocation,
 | FIXED / SOURCE 5faf7aa2a | B3828-ext4-sysfs-superblock-update-thresholds | 5c | Implement KI-1336 `sb_update_sec` / `sb_update_kb` | Sysfs and journal commit completion share one threshold owner; deferred work persists write time and lifetime kilobytes through the existing mounted-filesystem background lifetime |
 | FIXED / SOURCE 198bfb4f8 | B3830-ext4-sysfs-rate-limits | 5c | Implement KI-1336 `err_ratelimit_interval_ms` / `err_ratelimit_burst` | Sysfs and canonical filesystem-error emission share one per-mount limiter with Linux zero and signed-int value semantics; error recording and policy do not depend on log admission |
 | FIXED / SOURCE 7661c25be | B3831-ext4-sysfs-warning-message-controls | 5c | Implement warning/message rate limits plus `warning_count` / `msg_count` | Runtime MMP read failure, read-only remount and unmount reach independent per-mount limiters; counters include calls suppressed by the live burst or interval |
+| FIXED / SOURCE be7708749 | B3833-ext4-sysfs-error-report-interval | 5c | Implement KI-1336 `err_report_sec` | Existing on-disk errors get Linux's first five-minute report; live changes reschedule one registry-owned deadline, first runtime errors arm it, and disable waits out or invalidates selected callbacks |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
