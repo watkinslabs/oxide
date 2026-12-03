@@ -50,6 +50,7 @@ fn drm_accessors_skip_disabled_scanouts() {
         capsets: alloc::vec::Vec::new(),
         host_visible: None,
         fence_context: 1,
+        device_key: virtio::VirtioChildDeviceKey::from_raw(0),
     };
     assert_eq!(
         driver.crtc_ids(),
@@ -161,6 +162,7 @@ fn venus_driver(features: u64, host_visible: bool) -> VirtioGpuDrm {
         capsets: alloc::vec![VirtioGpuCapsetInfo { id: 4, max_version: 0, max_size: 4, blob: alloc::vec![1, 2, 3, 4] }],
         host_visible: host_visible.then(|| alloc::sync::Arc::new(HostVisible::new(0x10_0000_0000, 1 << 30))),
         fence_context: 1,
+        device_key: virtio::VirtioChildDeviceKey::from_raw(0),
     }
 }
 

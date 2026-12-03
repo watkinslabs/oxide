@@ -88,18 +88,16 @@ impl drm::VirtgpuVram for VramObject {
 impl Drop for VramObject {
     fn drop(&mut self) {
         // The last reference may drop under a caller's locks (VMA teardown),
-        // so this admission never sleeps.
+        // so this admission never sleeps and is never refused for room.
         let unref = RuntimeCmd::Unref { res_id: self.res_id };
-        let queued = match &self.window {
-            Some(_) => runtime_queue::enqueue_ctrl(self.key, &[RuntimeCmd::UnmapBlob { res_id: self.res_id }, unref]),
-            None => runtime_queue::enqueue_ctrl(self.key, &[unref]),
-        };
-        let Some(window) = &self.window else { return };
-        // FIFO order puts the unmap ahead of any later MAP_BLOB at this offset,
-        // so the range is reusable once admitted. Unadmitted means the device
-        // is gone or its ring is full; the range stays reserved.
-        if queued || runtime_queue::cancelled(self.key) { let _ = window.host.mm.lock().free(window.offset); }
-        else { klog::write_raw(b"[virtio-gpu] blob unmap not admitted; window range retained\n"); }
+        match &self.window {
+            Some(_) => { let _ = runtime_queue::enqueue_release(self.key, &[RuntimeCmd::UnmapBlob { res_id: self.res_id }, unref], None); }
+            None => { let _ = runtime_queue::enqueue_release(self.key, &[unref], None); }
+        }
+        // FIFO order puts the unmap ahead of any later MAP_BLOB at this
+        // offset, so the range is reusable once admitted; a stopped device
+        // maps nothing again.
+        if let Some(window) = &self.window { let _ = window.host.mm.lock().free(window.offset); }
     }
 }
 

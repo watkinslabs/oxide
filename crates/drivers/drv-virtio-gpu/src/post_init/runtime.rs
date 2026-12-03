@@ -65,9 +65,14 @@ pub fn transfer_for_key(key: virtio::VirtioChildDeviceKey, virgl: bool, transfer
     runtime_queue::enqueue_ctrl_wait(key, &[cmd])
 }
 
-pub fn destroy_resource_for_key(key: virtio::VirtioChildDeviceKey, resource_id: u32) -> bool {
-    if resource_id == 0 { return false; }
-    runtime_queue::enqueue_destroy(key, resource_id)
+/// A GEM object's last reference: UNREF its host resource (`resource_id` 0
+/// = none) and hold its guest `pages` until the device answered every
+/// command admitted before them, the reference's free-from-the-UNREF-reply.
+/// # Sleeps: n # C: O(1)
+pub fn release_resource_for_key(key: virtio::VirtioChildDeviceKey, resource_id: u32,
+    pages: Option<drm::dumb::GuestPages>) {
+    if resource_id == 0 { let _ = runtime_queue::enqueue_release(key, &[], pages); return; }
+    let _ = runtime_queue::enqueue_release(key, &[RuntimeCmd::Unref { res_id: resource_id }], pages);
 }
 
 /// Admit one 3D command stream. The resources it names were made visible to
@@ -118,7 +123,7 @@ pub fn unref_scanout_resource_for_key(driver_key: drm::node::ScanoutDriverKey, r
     let Some(ctx) = ctxs.iter().find(|ctx| ctx.device_key == owner) else { return false };
     if ctx.quiesced { return false; }
     drop(ctxs);
-    runtime_queue::enqueue_destroy(owner, res_id)
+    runtime_queue::enqueue_release(owner, &[RuntimeCmd::Unref { res_id }], None)
 }
 
 /// Present `rect` of `res_id` by atomically admitting the transfer/bind/flush

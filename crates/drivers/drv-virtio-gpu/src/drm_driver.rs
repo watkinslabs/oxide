@@ -28,6 +28,8 @@ pub struct VirtioGpuDrm {
     pub host_visible:        Option<Arc<crate::HostVisible>>,
     /// Fence context of submissions that name no ring.
     pub fence_context:       u64,
+    /// The virtio child whose runtime owner releases this card's objects.
+    pub device_key:          virtio::VirtioChildDeviceKey,
 }
 
 impl drm::DrmDriver for VirtioGpuDrm {
@@ -140,14 +142,16 @@ impl drm::DrmDriver for VirtioGpuDrm {
         { let _ = (transfer, fence); false }
     }
 
-    fn virtgpu_resource_destroy(&self, resource_id: u32) -> bool {
+    fn virtgpu_release(&self, resource_id: u32, pages: Option<drm::dumb::GuestPages>) {
         #[cfg(target_os = "oxide-kernel")]
         {
-            let Some(key) = DEVICES.lock().iter().find(|d| d.bdf == self.bdf).map(|d| d.device_key) else { return false };
-            post_init::destroy_resource_for_key(key, resource_id)
+            // Keyed by the child, not the device list: hot removal drops the
+            // list entry before the reset, and the runtime owner keeps the
+            // pages until then.
+            post_init::release_resource_for_key(self.device_key, resource_id, pages)
         }
         #[cfg(not(target_os = "oxide-kernel"))]
-        { let _ = resource_id; false }
+        { let _ = resource_id; drop(pages); }
     }
 
     fn virtgpu_blob_caps(&self) -> Option<drm::VirtgpuBlobCaps> {
