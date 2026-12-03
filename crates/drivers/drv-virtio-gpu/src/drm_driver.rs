@@ -88,12 +88,7 @@ impl drm::DrmDriver for VirtioGpuDrm {
     }
 
     fn virtgpu_context_init(&self, capset_id: u32, num_rings: u32, name: &[u8]) -> Option<u32> {
-        if self.features_negotiated & (1u64 << VIRTIO_GPU_F_VIRGL) == 0
-            || self.features_negotiated & (1u64 << VIRTIO_GPU_F_CONTEXT_INIT) == 0
-            || num_rings > 64
-            || !self.capsets.iter().any(|c| c.id == capset_id) {
-            return None;
-        }
+        if !context_admissible(self.features_negotiated, &self.capsets, capset_id, num_rings) { return None; }
         #[cfg(target_os = "oxide-kernel")]
         {
             let key = DEVICES.lock().iter().find(|d| d.bdf == self.bdf).map(|d| d.device_key)?;
@@ -316,4 +311,13 @@ impl VirtioGpuDrm {
         }
         None
     }
+}
+
+/// A context the device can create: a 3D device; capset 0 is the default
+/// context a 3D ioctl creates without CONTEXT_INIT, any other capset needs
+/// CONTEXT_INIT and a capset the device listed. # C: O(capsets)
+pub fn context_admissible(features: u64, capsets: &[VirtioGpuCapsetInfo], capset_id: u32, num_rings: u32) -> bool {
+    if features & (1u64 << VIRTIO_GPU_F_VIRGL) == 0 || num_rings > 64 { return false; }
+    capset_id == 0
+        || (features & (1u64 << VIRTIO_GPU_F_CONTEXT_INIT) != 0 && capsets.iter().any(|c| c.id == capset_id))
 }

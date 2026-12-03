@@ -181,3 +181,18 @@ fn host_visible_param_follows_the_discovered_window() {
     assert!(caps.resource_blob && caps.virgl_3d && !caps.resource_uuid);
     assert_eq!(venus_driver(all, true).virtgpu_getparam(drm::VIRTGPU_PARAM_SUPPORTED_CAPSET_IDS), Some(Ok(1 << 4)));
 }
+
+#[test]
+fn default_context_needs_3d_only_and_named_capsets_need_context_init() {
+    use crate::{context_admissible, VirtioGpuCapsetInfo, VIRTIO_GPU_F_CONTEXT_INIT, VIRTIO_GPU_F_VIRGL};
+    let caps = [VirtioGpuCapsetInfo { id: 2, max_version: 2, max_size: 0, blob: alloc::vec::Vec::new() }];
+    let virgl = 1u64 << VIRTIO_GPU_F_VIRGL;
+    let init = virgl | (1u64 << VIRTIO_GPU_F_CONTEXT_INIT);
+    assert!(context_admissible(virgl, &caps, 0, 0), "default context on a device without CONTEXT_INIT");
+    assert!(context_admissible(init, &caps, 0, 0));
+    assert!(!context_admissible(0, &caps, 0, 0), "no 3D, no context");
+    assert!(context_admissible(init, &caps, 2, 4));
+    assert!(!context_admissible(virgl, &caps, 2, 0), "a named capset needs CONTEXT_INIT");
+    assert!(!context_admissible(init, &caps, 4, 0), "unlisted capset");
+    assert!(!context_admissible(init, &caps, 2, 65));
+}

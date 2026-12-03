@@ -15,7 +15,7 @@ mod wire3d;
 pub use wire3d::*;
 
 mod drm_driver;
-pub use drm_driver::VirtioGpuDrm;
+pub use drm_driver::{context_admissible, VirtioGpuDrm};
 
 mod resource_id;
 pub use resource_id::{alloc_resource_id, BOOT_SCANOUT_RES_ID};
