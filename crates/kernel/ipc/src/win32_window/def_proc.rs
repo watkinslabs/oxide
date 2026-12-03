@@ -4,7 +4,9 @@
 //!
 //! Module manifest: `uapi.rs` holds the message, command and result numbers
 //! this table decides that no other owner defines; `effects.rs` holds the
-//! records an effect builds or reads and the decisions inside them.
+//! records an effect builds or reads and the decisions inside them;
+//! `text.rs` the window-text messages' conversion between a caller's string
+//! and the wide record.
 use super::*;
 use super::styles::{WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_LAYERED, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_POPUP,
     WS_THICKFRAME, WS_VISIBLE};
@@ -17,6 +19,8 @@ use super::hardware::WM_NCMOUSEMOVE;
 pub mod uapi;
 #[path = "def_proc/effects.rs"]
 pub mod effects;
+#[path = "def_proc/text.rs"]
+pub mod text;
 use uapi::*;
 
 /// Width of a pointer-sized class long.
