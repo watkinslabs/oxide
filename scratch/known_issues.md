@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 706** — 695 `OPEN`, 11 `IN-PROGRESS`.
+**Live issue count: 705** — 694 `OPEN`, 11 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1149,4 +1149,3 @@ representation, including every subauthority.
 | KI-1438 | OPEN | DEFECT | med | PnP-installed driver services winebus and winebth still fail to start (SetupDiInstallDevice error 31) although their driver host no longer crashes (KI-1428 fixed); cause not yet measured. | gen-f1668b setup log 15:49:47-48: Failed to start service winebth/winebus error 31, then control error 1062; winedevice 354 stays running. Earlier the same error came from the host crash; now the driver load itself fails (candidates: unix lib init, PnP manager requests, missing server requests). | unowned |
 | KI-1450 | OPEN | COVERAGE | med | nt_compositor stream tests eof_at_every_truncation_is_failure and fragmented_input_and_output_preserve_every_byte fail on origin/main (read_record returns Invalid where Disconnected expected) | cargo test -p syscalls --lib -- nt_compositor::tests on clean origin/main 9d7e6be29: 19 passed 2 failed; transport.rs:72 left Err(Invalid) right Err(Disconnected). Found by B3861; not touched there. | unowned |
 | KI-1451 | OPEN | PERF | med | windows-compositor pays an X round trip per ConfigureNotify (root_position translate) and per Commit after a resize (checked map + full retained replay via map_now), slowing frame drain during a live resize | Read in userspace/probes/windows-compositor/src/x11/translate.rs (root_position per non-synthetic top-level configure) and visibility.rs map_now (xcb_map_window_checked + request_check + replay_subtree) reached from commit() each time set_extent clears committed. Log loopy-resize.log shows op=map after nearly every configure-notify. Not measured for time; B3861 removed the kernel-side backlog, not this cost. | unowned |
-| KI-1452 | OPEN | DEFECT | med | fscrypt key re-add leaves a previously encrypted ext4 file unreadable with EAGAIN | B3869 qualification: removal_reports_busy_prunes_only_key_dentries_and_allows_readd fails at fscrypt_persistence_image.rs:131 after key re-add with Eagain on detached origin/main 43ae0b13d and unchanged B3869. The sibling persistence/remount case passes. B3869 regular-info fallback is not entered because this test has the canonical VFS inode; no attribution beyond the reproducible baseline. | ext4 |
