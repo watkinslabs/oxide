@@ -74,8 +74,7 @@ pub(crate) fn bare_device_is_output(access: u32, attached: bool) -> Result<bool,
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) const INITIAL_CONSOLE_HANDLE: u64 = sched::nt_object::condrv::uapi::CONSOLE_HANDLE_ALLOC;
 
-/// File-system information class naming the device record.
-pub(crate) const FILE_FS_DEVICE_INFORMATION: u32 = 4;
+pub(crate) use crate::nt_file_volume_abi::FILE_FS_DEVICE_INFORMATION;
 const STATUS_BUFFER_TOO_SMALL: u32 = 0xc000_0023;
 const STATUS_NOT_IMPLEMENTED: u32 = 0xc000_0002;
 
