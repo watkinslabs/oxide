@@ -5,7 +5,9 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. 
 ## 1 Contract
 
 - The launcher is an ELF userspace program and remains in the Linux personality while it reads the Windows image and DLL directory.
-- It validates every supplied non-native DLL as PE32+ and owns all buffers until the tagged handoff returns; native `ntdll.dll` is supplied by the kernel runtime and cannot be shadowed.
+- It validates every supplied DLL as PE32+ and owns all buffers until the tagged handoff returns.
+- Import binding has one owner, the process loader. When the admitted DLL directory holds the runtime module `ntdll.dll`, the launcher stages only it and the explicitly admitted components and binds no import: the runtime loader applies the image's manifest activation context (side-by-side redirection, e.g. Common-Controls 6.0), the application directory and the system search order in the process.
+- Only a catalog without the runtime module, mapped by the kernel graph loader (`31p§1`), is walked from the root's imports and validated before handoff; an unresolved import names the launched image's Windows base name as importer.
 - The launcher supplies a Windows-format image path separately from the Linux filesystem path used to read the image.
 - The launcher submits `ExecuteWithCatalog` through the shared NT ABI records; it never invokes a Linux syscall number to emulate a Windows call.
 - A Linux host returns its native unsupported-syscall error for the Oxide-only selector; the launcher does not translate that into success.
@@ -31,6 +33,8 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53`. 
 - a real installed 64-bit Wine Notepad image and DLL directory produce a complete owned request;
 - request records preserve 64-bit pointer/length layout and stable buffer addresses;
 - malformed or non-PE DLLs fail before a handoff can be attempted;
+- a root importing a manifest-selected v6-only ordinal, or an application-local DLL, is staged with the runtime module alone and not refused;
+- a kernel-bound catalog reports the launched image, not a fixed name, as the failing importer;
 - Linux-host execution reports unsupported tagged-kernel entry honestly;
 - the launcher compiles through the ordinary GNU userspace workspace.
 - a complete Steam launch record parses into one owned configuration;
