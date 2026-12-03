@@ -2,7 +2,8 @@
  * creates a window, a VK_KHR_win32_surface on it and a swapchain, and clears
  * each acquired image to a colour that cycles with the frame number. Every
  * stage prints one line, so a run says how far the present path reached.
- * Exit 0 only when every frame was acquired and presented. */
+ * Lines go to C:\vkclear.log. Exit 0 only when every frame was acquired
+ * and presented. */
 #define WIN32_LEAN_AND_MEAN
 #define VK_USE_PLATFORM_WIN32_KHR
 #define VK_NO_PROTOTYPES
@@ -62,6 +63,8 @@ int main(void)
     HMODULE loader;
     HWND hwnd;
     VkResult res;
+
+    if (!freopen( "C:\\vkclear.log", "w", stdout )) return 1;
 
     if (!(loader = LoadLibraryA( "vulkan-1.dll" ))) { printf( "[VKCLEAR] FAIL vulkan-1.dll error=%lu\n", GetLastError() ); return 1; }
     get_instance_proc = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress( loader, "vkGetInstanceProcAddr" );
