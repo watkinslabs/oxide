@@ -47,6 +47,13 @@ pub fn peb_image_base(as_: &AddressSpace, env: &NtProcessEnvironment) -> Option<
     peb_field(as_, env, PEB_OFF + PEB_IMAGE_BASE_OFF)
 }
 
+/// The console handle and standard-handle triplet the block's process
+/// parameters carry. # C: O(1)
+pub fn process_console_handles(as_: &AddressSpace, env: &NtProcessEnvironment) -> Option<(u64, [u64; 3])> {
+    let at = |offset: usize| peb_field(as_, env, PARAM_OFF + offset);
+    Some((at(0x10)?, [at(0x20)?, at(0x28)?, at(0x30)?]))
+}
+
 /// The process-heap handle the block names, zero while the runtime still owes
 /// it. # C: O(1)
 pub fn peb_process_heap(as_: &AddressSpace, env: &NtProcessEnvironment) -> Option<u64> {

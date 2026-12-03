@@ -318,7 +318,8 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
         api_set: catalog.and_then(pe::catalog::ModuleCatalog::api_set),
     };
     let process = match catalog.and_then(|catalog| catalog.load(elf_load::pe_runtime_loader::RUNTIME_MODULE)) {
-        Some(runtime_blob) => load_with_runtime(blob, runtime_blob, &as_, &input, stack.as_u64(), stack_top)?,
+        Some(runtime_blob) => load_with_runtime(blob, runtime_blob, &as_, &input,
+            params.unwrap_or(&elf_load::process_env::NtProcessParameters::default_for()), stack.as_u64(), stack_top)?,
         None => load_with_kernel_loader(blob, &as_, &input, stack.as_u64(), stack_top, catalog, params)?,
     };
     let startup = process.startup.facts();
@@ -352,8 +353,9 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
 fn load_with_runtime(blob: &[u8], runtime_blob: &[u8], as_: &alloc::sync::Arc<vmm::AddressSpace>,
-    input: &elf_load::process_env::EnvironmentInput<'_>, stack: u64, stack_top: u64) -> Result<elf_load::pe_loader::PeProcess, i64> {
-    let handover = elf_load::pe_runtime_loader::load(blob, runtime_blob, as_, input, stack, stack_top,
+    input: &elf_load::process_env::EnvironmentInput<'_>, params: &elf_load::process_env::NtProcessParameters<'_>,
+    stack: u64, stack_top: u64) -> Result<elf_load::pe_loader::PeProcess, i64> {
+    let handover = elf_load::pe_runtime_loader::load(blob, runtime_blob, as_, input, params, stack, stack_top,
         pe::nt_context::UserSelectors { cs: hal_x86_64::USER_CS_SELECTOR as u16, ss: hal_x86_64::USER_SS_SELECTOR as u16 })
         .map_err(|error| refused(b"runtime-handover", Some(error)))?;
     Ok(handover.into_process())
