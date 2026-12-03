@@ -71,6 +71,20 @@ fn zero_group_prealloc_disables_locality_reservations() {
 }
 
 #[test]
+fn stream_request_control_selects_group_policy() {
+    let m = mount();
+    let ino = m.create_file(2, b"stream-threshold", 0o644, 0, 0).unwrap();
+    m.set_mb_group_prealloc(2).unwrap();
+    m.set_mb_stream_req(0);
+
+    let runs = super::reserve_hole_runs(&m, 0, 0, &[], ino, 0, true, None).unwrap();
+
+    assert_eq!(runs[0].blocks.len(), 1);
+    assert!(m.state.lock().group_prealloc.is_empty(),
+        "a file beyond the live threshold must use inode policy");
+}
+
+#[test]
 fn failed_second_hole_and_failed_cleanup_abort_the_shared_transaction() {
     let (m, disk) = journal_mount();
     let free = m.state_free_blocks();

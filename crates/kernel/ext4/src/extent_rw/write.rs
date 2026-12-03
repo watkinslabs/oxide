@@ -102,7 +102,7 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
             && m.mb_group_prealloc() != 0
             && count <= GROUP_PREALLOC_MAX_REQUEST
             && super::prealloc::group_prealloc_eligible(
-                m.sb.block_size as u64, current_size, start as u32, count);
+                m.sb.block_size as u64, current_size, start as u32, count, m.mb_stream_req());
         // Linux captures the locality-group pointer before mballoc can block;
         // retain that owner for a fresh PA tail even if this task migrates
         // before the reservation is published.

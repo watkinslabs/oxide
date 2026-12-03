@@ -17,12 +17,14 @@ pub(crate) struct AllocatorControls {
     inode_goal: AtomicU32,
     extent_max_zeroout_kb: AtomicU32,
     mb_group_prealloc: AtomicU32,
+    mb_stream_req: AtomicU32,
 }
 
 impl AllocatorControls {
     pub(crate) fn new(cluster_ratio: u32, stripe: u32) -> Self {
         Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32),
-            mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)) }
+            mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)),
+            mb_stream_req: AtomicU32::new(16) }
     }
 }
 
@@ -62,6 +64,16 @@ impl Mount {
         if value > self.sb.clusters_per_group { return Err(vfs::VfsError::Einval); }
         self.allocator_controls.mb_group_prealloc.store(value, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Largest resulting file, in blocks, eligible for locality-group preallocation. # C: O(1)
+    pub fn mb_stream_req(&self) -> u32 {
+        self.allocator_controls.mb_stream_req.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live locality-group file-size threshold. # C: O(1)
+    pub fn set_mb_stream_req(&self, value: u32) {
+        self.allocator_controls.mb_stream_req.store(value, Ordering::Relaxed);
     }
 
     /// Replace the live inode-table readahead window. # C: O(1)
