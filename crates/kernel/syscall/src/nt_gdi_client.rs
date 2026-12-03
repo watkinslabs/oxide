@@ -40,6 +40,13 @@ pub mod dc {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error { Length, Handle, Pointer, ObjectPointer, Disabled, Color, Alignment, BackgroundMode, Dimensions, UnsupportedTransform }
 
+/// Owner field of a client entry for process `tgid`. The field is the
+/// 16-bit `ProcessId` beside the lock and count bits, so it carries the low
+/// 16 bits of the id; a larger id is not a reason to refuse the client table.
+/// # C: O(1)
+pub const fn owner_process_id(tgid: u32) -> u16 { (tgid & OWNER_PROCESS_ID_MASK) as u16 }
+const OWNER_PROCESS_ID_MASK: u32 = 0xffff;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HandleEntry { pub owner: u32, pub unique: u16, pub kind: u8, pub flags: u8, pub user_pointer: u64 }
 

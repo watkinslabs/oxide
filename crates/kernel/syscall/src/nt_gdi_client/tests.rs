@@ -197,3 +197,15 @@ fn fill_snapshot_admits_an_offset_window_origin_and_reports_the_translation() {
     assert_eq!(decode_fill(&anisotropic, handle), Err(Error::UnsupportedTransform));
     assert!(decode_fill(&bytes, handle + 1).is_err());
 }
+
+/// A process whose id exceeds 16 bits still gets a client table: the owner
+/// field takes the id's low 16 bits and leaves the lock/count half clear.
+#[test]
+fn owner_field_carries_low_sixteen_bits_of_any_process_id() {
+    assert_eq!(owner_process_id(0x1b9b), 0x1b9b);
+    assert_eq!(owner_process_id(0x0002_9509), 0x9509);
+    assert_eq!(owner_process_id(u32::MAX), 0xffff);
+    let entry = HandleEntry::for_handle(0x0001_0005, owner_process_id(0x0002_9509), 0).unwrap();
+    let bytes = entry.encode().unwrap();
+    assert_eq!(&bytes[8..12], &[0x09, 0x95, 0, 0]);
+}

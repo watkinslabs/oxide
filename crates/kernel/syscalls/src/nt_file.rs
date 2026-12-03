@@ -26,7 +26,6 @@ const STATUS_END_OF_FILE: u64 = 0xc000_0011;
 const FILE_READ_DATA: u32 = 0x0001;
 const FILE_WRITE_DATA: u32 = 0x0002;
 const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
 const FILE_LIST_DIRECTORY: u32 = 0x0001;
 const FILE_APPEND_DATA: u32 = 0x0004;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
@@ -43,7 +42,6 @@ const FILE_POSITION_INFORMATION: u32 = 14;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
 const FILE_RENAME_INFORMATION: u32 = 10;
 const FILE_DISPOSITION_INFORMATION: u32 = 13;
-const DELETE_ACCESS: u32 = 0x0001_0000;
 const FILE_INTERNAL_INFORMATION: u32 = 6;
 const FILE_EA_INFORMATION: u32 = 7;
 const FILE_ACCESS_INFORMATION: u32 = 8;
@@ -1030,11 +1028,7 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     } else if length < 8 { return STATUS_INVALID_PARAMETER; }
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
-    let required = match class {
-        FILE_BASIC_INFORMATION => FILE_WRITE_ATTRIBUTES,
-        FILE_DISPOSITION_INFORMATION => DELETE_ACCESS,
-        _ => FILE_WRITE_DATA,
-    };
+    let required = crate::nt_file_policy::set_information_access(class);
     let Some(object) = table.get(native, required) else {
         return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
     };
