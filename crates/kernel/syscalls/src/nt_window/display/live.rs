@@ -2,7 +2,7 @@
 //! DPI awareness context.
 use super::devmode::*;
 use super::raw::*;
-use crate::nt_window::{new_entry, rect_query, GUI};
+use crate::nt_window::{rect_query, GUI};
 use alloc::sync::Arc;
 use ipc::win32_window::{WindowId, WindowRect};
 
@@ -50,9 +50,7 @@ fn with_entry<R>(f: impl FnOnce(&mut crate::nt_window::GuiEntry) -> R) -> Option
     let cur = sched::live::current().filter(|cur| cur.is_nt_personality())?;
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
-        .unwrap_or_else(|| { entries.push(new_entry(&group)); entries.len() - 1 });
+    let index = crate::nt_window::owner::entry_index(&mut entries, &group);
     Some(f(&mut entries[index]))
 }
 

@@ -23,9 +23,7 @@ fn set_for_current(hwnd: u64, message: u32, id: u64, timeout_ms: u32, proc: u64)
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return 0; };
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
-        .unwrap_or_else(|| { entries.push(new_entry(&group)); entries.len() - 1 });
+    let index = crate::nt_window::owner::entry_index(&mut entries, &group);
     let now = timekeeper::monotonic_ns();
     match entries[index].state.set_timer(cur.tid as u64, target, message, id, timeout_ms, proc, now) {
         Ok(assigned) => arm_result(assigned),

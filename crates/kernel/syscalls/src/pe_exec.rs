@@ -29,13 +29,16 @@ pub struct PreparedPeProcess {
 /// single-use startup transaction stay unpublished until the caller has
 /// completed every fallible exec/child preparation step. Dropping it is the
 /// rollback for a failed launch: the private address space loses its last Arc
-/// and the mapped image is never installed in the task.
+/// and the mapped image is never installed in the task. The prepared process
+/// is boxed: the desktop launch builds a child from deep inside a window call,
+/// and a by-value result reserved its full size in every frame it passed
+/// on the way to the image open and inode build below (KI-1391).
 #[cfg(target_arch = "x86_64")]
-pub(crate) struct PeLaunchContinuation { prepared: Option<PreparedPeProcess> }
+pub(crate) struct PeLaunchContinuation { prepared: Option<alloc::boxed::Box<PreparedPeProcess>> }
 
 #[cfg(target_arch = "x86_64")]
 impl PeLaunchContinuation {
-    pub(crate) fn new(prepared: PreparedPeProcess) -> Result<Self, i64> {
+    pub(crate) fn new(prepared: alloc::boxed::Box<PreparedPeProcess>) -> Result<Self, i64> {
         if prepared.process.startup.personality != elf_load::pe_loader::ExecutionPersonality::Nt {
             return Err(-(syscall::errno::Errno::Enoexec.as_i32() as i64));
         }
@@ -43,7 +46,7 @@ impl PeLaunchContinuation {
     }
     pub(crate) fn prepared(&self) -> &PreparedPeProcess { self.prepared.as_ref().expect("launch continuation present") }
     pub(crate) fn startup(&self) -> &elf_load::pe_startup::PeStartupFacts { self.prepared().process.startup.facts() }
-    pub(crate) fn take(mut self) -> (PreparedPeProcess, elf_load::pe_startup::PeStartupFacts) {
+    pub(crate) fn take(mut self) -> (alloc::boxed::Box<PreparedPeProcess>, elf_load::pe_startup::PeStartupFacts) {
         let prepared = self.prepared.take().expect("launch continuation present");
         let startup = prepared.process.startup.finish();
         (prepared, startup)
@@ -178,7 +181,7 @@ fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs:
         }
     };
     let (prepared, startup) = continuation.take();
-    let PreparedPeProcess { mm: as_, stack, stack_top, process, initial_entry, initial_stack, initial_argument } = prepared;
+    let PreparedPeProcess { mm: as_, stack, stack_top, process, initial_entry, initial_stack, initial_argument } = *prepared;
     let incoming = alloc::sync::Arc::clone(&as_);
     cur.set_nt_personality(true);
     // SAFETY: exec owns this task's MM slot; root activation and residency
@@ -294,7 +297,7 @@ fn build_pe_address_space(cur: &sched::Task, stack_bytes: usize, replace_current
 /// `replace_current = true`; native child creation uses `false` and receives a
 /// fresh address space. # C: O(image + N_vmas)
 #[cfg(target_arch = "x86_64")]
-pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_line: Option<&str>, environment: &[(&str, &str)], params: Option<&elf_load::process_env::NtProcessParameters<'_>>, _exec_vp: Option<&vfs::VfsPath>, catalog: Option<&pe::catalog::ModuleCatalog>, process_id: u32, thread_id: u32, replace_current: bool, bootstrap: Option<&[u8]>) -> Result<PreparedPeProcess, i64> {
+pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_line: Option<&str>, environment: &[(&str, &str)], params: Option<&elf_load::process_env::NtProcessParameters<'_>>, _exec_vp: Option<&vfs::VfsPath>, catalog: Option<&pe::catalog::ModuleCatalog>, process_id: u32, thread_id: u32, replace_current: bool, bootstrap: Option<&[u8]>) -> Result<alloc::boxed::Box<PreparedPeProcess>, i64> {
     const STACK_BYTES: usize = 8 * 1024 * 1024;
     // The runtime's thread-start path scrubs a fixed extent below the startup
     // context before it resumes; the initial stack has to carry it.
@@ -309,62 +312,67 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
         // owner every kernel resolver and the launcher consult.
         api_set: catalog.and_then(pe::catalog::ModuleCatalog::api_set),
     };
-    // When the catalog stages the runtime module, the kernel maps two images
-    // and enters the runtime's own initialization thunk. It does not walk the
-    // module graph, does not bind a single import, and does not publish an
-    // export page: all of that is the runtime's work in user mode.
-    if let Some(runtime_blob) = catalog.and_then(|catalog| catalog.load(elf_load::pe_runtime_loader::RUNTIME_MODULE)) {
-        let handover = elf_load::pe_runtime_loader::load(blob, runtime_blob, &as_, &input, stack.as_u64(), stack_top,
-            pe::nt_context::UserSelectors { cs: hal_x86_64::USER_CS_SELECTOR as u16, ss: hal_x86_64::USER_SS_SELECTOR as u16 })
-            .map_err(|error| refused(b"runtime-handover", Some(error)))?;
-        let process = handover.into_process();
-        let startup = process.startup.facts();
-        let rnd = crate::exec_transition::exec_rnd(cur, 0);
-        // The runtime's Unix side is opened by the process dynamic loader, the
-        // same owner it has on a Unix host: relocation classes that execute a
-        // resolver, allocate a thread pointer, or run initializers belong to
-        // that loader and to nothing else. The bootstrap image therefore runs
-        // before the runtime's initialization thunk and publishes the resolved
-        // Unix-call tables; without it the runtime's first table query has no
-        // registration to find and the kernel has no way to make one.
-        let staged = match bootstrap {
-            Some(image) => Some(prepare_native_bootstrap(&as_, image, environment,
-                startup.transfer_entry.as_u64(), startup.stack_pointer.as_u64(),
-                startup.teb.as_u64(), startup.peb.as_u64(), process.entry.rcx, &rnd, enoexec())?),
-            None => None,
-        };
-        let resolved = crate::pe_transfer::transfer(crate::pe_transfer::PeTransfer {
-            entry: startup.transfer_entry.as_u64(), stack: startup.stack_pointer.as_u64(),
-            argument: process.entry.rcx }, staged);
-        return Ok(PreparedPeProcess { mm: as_, stack, stack_top, initial_entry: resolved.entry,
-            initial_stack: resolved.stack, initial_argument: resolved.argument, process });
-    }
-    let runtime = map_nt_runtime_box(&as_).map_err(|error| refused(b"map-nt-runtime", Some(error)))?;
-    let runtime_module = elf_load::process_env::NtModuleInput {
-        base: runtime.base.as_u64(), entry: 0, size: runtime.bytes as u32,
-        full_name: "C:\\Windows\\System32\\ntdll.dll", base_name: "ntdll.dll",
-    };
-    let process = match catalog.map_or_else(
-        || elf_load::pe_loader::load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(blob, &as_, &input, stack.as_u64(), stack_top, &*runtime, &[runtime_module], params),
-        |catalog| elf_load::pe_loader::load_pe_process_with_catalog_and_params_with_stack_bounds(blob, &as_, &input, stack.as_u64(), stack_top, &runtime, catalog, params),
-    ) {
-        Ok(process) => process,
-        Err(error) => {
-            let _ = elf_load::nt_unmap::unmap_range(&as_, runtime.base, runtime.bytes);
-            return Err(refused(b"load-pe-process", Some(error)));
-        }
+    let process = match catalog.and_then(|catalog| catalog.load(elf_load::pe_runtime_loader::RUNTIME_MODULE)) {
+        Some(runtime_blob) => load_with_runtime(blob, runtime_blob, &as_, &input, stack.as_u64(), stack_top)?,
+        None => load_with_kernel_loader(blob, &as_, &input, stack.as_u64(), stack_top, catalog, params)?,
     };
     let startup = process.startup.facts();
     let rnd = crate::exec_transition::exec_rnd(cur, 0);
+    // The runtime's Unix side is opened by the process dynamic loader, the
+    // same owner it has on a Unix host: relocation classes that execute a
+    // resolver, allocate a thread pointer, or run initializers belong to
+    // that loader and to nothing else. The bootstrap image therefore runs
+    // before the runtime's initialization thunk and publishes the resolved
+    // Unix-call tables; without it the runtime's first table query has no
+    // registration to find and the kernel has no way to make one.
     let staged = match bootstrap {
-        Some(blob) => Some(prepare_native_bootstrap(&as_, blob, environment, startup.transfer_entry.as_u64(), startup.stack_pointer.as_u64(), startup.teb.as_u64(), startup.peb.as_u64(), process.entry.rcx, &rnd, enoexec())?),
+        Some(image) => Some(prepare_native_bootstrap(&as_, image, environment,
+            startup.transfer_entry.as_u64(), startup.stack_pointer.as_u64(),
+            startup.teb.as_u64(), startup.peb.as_u64(), process.entry.rcx, &rnd, enoexec())?),
         None => None,
     };
     let resolved = crate::pe_transfer::transfer(crate::pe_transfer::PeTransfer {
         entry: startup.transfer_entry.as_u64(), stack: startup.stack_pointer.as_u64(),
         argument: process.entry.rcx }, staged);
-    Ok(PreparedPeProcess { mm: as_, stack, stack_top, initial_entry: resolved.entry,
-        initial_stack: resolved.stack, initial_argument: resolved.argument, process })
+    Ok(alloc::boxed::Box::new(PreparedPeProcess { mm: as_, stack, stack_top, initial_entry: resolved.entry,
+        initial_stack: resolved.stack, initial_argument: resolved.argument, process }))
+}
+
+/// Map the image and the catalog-staged runtime module; the process enters
+/// the runtime's own initialization thunk. The kernel does not walk the module
+/// graph, bind an import or publish an export page: that is the runtime's
+/// work in user mode. Its own frame (`noinline_for_stack`): the parsed images
+/// are dead before the bootstrap load below runs its path through image open
+/// and inode build (KI-1391). # C: O(image)
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn load_with_runtime(blob: &[u8], runtime_blob: &[u8], as_: &alloc::sync::Arc<vmm::AddressSpace>,
+    input: &elf_load::process_env::EnvironmentInput<'_>, stack: u64, stack_top: u64) -> Result<elf_load::pe_loader::PeProcess, i64> {
+    let handover = elf_load::pe_runtime_loader::load(blob, runtime_blob, as_, input, stack, stack_top,
+        pe::nt_context::UserSelectors { cs: hal_x86_64::USER_CS_SELECTOR as u16, ss: hal_x86_64::USER_SS_SELECTOR as u16 })
+        .map_err(|error| refused(b"runtime-handover", Some(error)))?;
+    Ok(handover.into_process())
+}
+
+/// Map the image with the kernel's own loader over the boxed runtime. Its own
+/// frame for the same reason as `load_with_runtime`. # C: O(image + imports)
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn load_with_kernel_loader(blob: &[u8], as_: &alloc::sync::Arc<vmm::AddressSpace>, input: &elf_load::process_env::EnvironmentInput<'_>,
+    stack: u64, stack_top: u64, catalog: Option<&pe::catalog::ModuleCatalog>,
+    params: Option<&elf_load::process_env::NtProcessParameters<'_>>) -> Result<elf_load::pe_loader::PeProcess, i64> {
+    let runtime = map_nt_runtime_box(as_).map_err(|error| refused(b"map-nt-runtime", Some(error)))?;
+    let runtime_module = elf_load::process_env::NtModuleInput {
+        base: runtime.base.as_u64(), entry: 0, size: runtime.bytes as u32,
+        full_name: "C:\\Windows\\System32\\ntdll.dll", base_name: "ntdll.dll",
+    };
+    catalog.map_or_else(
+        || elf_load::pe_loader::load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(blob, as_, input, stack, stack_top, &*runtime, &[runtime_module], params),
+        |catalog| elf_load::pe_loader::load_pe_process_with_catalog_and_params_with_stack_bounds(blob, as_, input, stack, stack_top, &runtime, catalog, params),
+    ).map_err(|error| {
+        let _ = elf_load::nt_unmap::unmap_range(as_, runtime.base, runtime.bytes);
+        refused(b"load-pe-process", Some(error))
+    })
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -660,8 +660,14 @@ ENTRY_RESERVE_CEILING ?= 6100
 # 12720 B, so that arch is over the same sum by more — it has simply never been
 # unlucky enough to take a demand page at the bottom of a driver probe.
 ENTRY_RESERVE_CEILING_x86 ?= 7200
+# Named chains through function-pointer dispatch (tools/stack-chains-x86_64.txt):
+# the depth walker stops at each indirect call, so a chain crossing a dispatch
+# table is summed end to end against its own recorded budget (KI-1391).
 stack-gate-x86: x86
 	python3 tools/stack-depth-gate.py --self-test
+	python3 tools/stack-chain-gate.py --self-test
+	python3 tools/stack-chain-gate.py $(KERNEL_ELF_x86_64) --arch x86_64 \
+	  --chains tools/stack-chains-x86_64.txt
 	python3 tools/stack-depth-gate.py $(KERNEL_ELF_x86_64) \
 	  --arch x86_64 --fail $(STACK_DEPTH_CEILING) \
 	  --stack-switch-map tools/stack-switches-x86_64.tsv \
