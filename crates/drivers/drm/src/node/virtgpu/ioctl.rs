@@ -9,8 +9,6 @@ use syscall::errno::Errno;
 /// ring index; `ring_mask` only selects rings that post DRM fence events.
 struct FileContext { card_id: u32, token: u64, context_id: u32, num_rings: u32, ring_mask: u64 }
 static FILE_CONTEXTS: Spinlock<Vec<FileContext>, DriverLockClass> = Spinlock::new(Vec::new());
-/// One SUBMIT_3D must fit the single CTRLQ command frame after its header.
-pub(super) const MAX_SUBMIT_BYTES: usize = 3968;
 const MAX_SUBMIT_BOS: usize = 256;
 
 /// The file's created context id, or 0 before CONTEXT_INIT. # C: O(files)
@@ -39,15 +37,15 @@ fn execbuffer(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, token:
     let Ok(request) = crate::uarg::read_arg::<crate::DrmVirtgpuExecbuffer>(arg)
         else { return -(Errno::Efault.as_i32() as i64) };
     let Some(driver) = driver else { return -(Errno::Enotty.as_i32() as i64) };
-    if !driver.virtgpu_blob_caps().is_some_and(|caps| caps.virgl_3d) {
+    let Some(caps) = driver.virtgpu_blob_caps().filter(|caps| caps.virgl_3d) else {
         return -(Errno::Enosys.as_i32() as i64);
-    }
+    };
     let num_rings = {
         let contexts = FILE_CONTEXTS.lock();
         contexts.iter().find(|c| c.card_id == card_id && c.token == token).map(|c| (c.context_id, c.num_rings))
     };
     let (context_id, num_rings) = num_rings.unwrap_or((0, 0));
-    if let Err(errno) = execbuffer_admission(request, num_rings, context_id) {
+    if let Err(errno) = execbuffer_admission(request, num_rings, context_id, caps.max_command_bytes) {
         return -(errno.as_i32() as i64);
     }
     let mut command = Vec::with_capacity(request.size as usize);
@@ -82,7 +80,7 @@ fn execbuffer(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id: u32, token:
 /// context's ring count, then this kernel's own limits. A zero-length stream
 /// is a valid submission (a pure fence point). # C: O(1)
 pub(super) fn execbuffer_admission(request: crate::DrmVirtgpuExecbuffer, num_rings: u32,
-    context_id: u32) -> Result<(), Errno>
+    context_id: u32, max_command_bytes: u32) -> Result<(), Errno>
 {
     let known = crate::VIRTGPU_EXECBUF_FENCE_FD_IN | crate::VIRTGPU_EXECBUF_FENCE_FD_OUT
         | crate::VIRTGPU_EXECBUF_RING_IDX;
@@ -90,7 +88,7 @@ pub(super) fn execbuffer_admission(request: crate::DrmVirtgpuExecbuffer, num_rin
     if request.flags & crate::VIRTGPU_EXECBUF_RING_IDX != 0 && request.ring_idx >= num_rings {
         return Err(Errno::Einval);
     }
-    if request.size as usize > MAX_SUBMIT_BYTES || request.num_bo_handles as usize > MAX_SUBMIT_BOS {
+    if request.size > max_command_bytes || request.num_bo_handles as usize > MAX_SUBMIT_BOS {
         return Err(Errno::Einval);
     }
     // Fence and sync-object descriptors need a sync_file/syncobj owner this

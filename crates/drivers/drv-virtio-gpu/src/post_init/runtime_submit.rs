@@ -14,7 +14,8 @@ const MAX_RESP_BYTES: usize = 0x30;
 /// Payload area offset inside the frame.
 const DATA_OFF: usize = 0x400;
 /// Largest command stream one SUBMIT_3D carries.
-pub const MAX_PAYLOAD_BYTES: usize = 0x1000 - DATA_OFF;
+pub const MAX_PAYLOAD_BYTES: usize = crate::MAX_COMMAND_BYTES as usize;
+const _: () = assert!(DATA_OFF + MAX_PAYLOAD_BYTES <= 0x1000);
 
 /// Encode and submit one CTRLQ command, then sleep until it retires.
 /// # Safety

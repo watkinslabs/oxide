@@ -150,6 +150,7 @@ impl drm::DrmDriver for VirtioGpuDrm {
             // blobs are refused rather than created without a UUID.
             resource_uuid: false,
             blob_alignment: 0,
+            max_command_bytes: crate::MAX_COMMAND_BYTES,
         })
     }
 

@@ -92,6 +92,10 @@ pub fn encode_resource_unmap_blob(buf: &mut [u8], res_id: u32) -> usize {
     32
 }
 
+/// Largest SUBMIT_3D command stream this driver carries in one request; the
+/// runtime command frame reserves exactly this payload area.
+pub const MAX_COMMAND_BYTES: u32 = 0xC00;
+
 /// Bytes of a `RESP_OK_MAP_INFO` reply.
 pub const MAP_INFO_RESP_LEN: usize = 32;
 

@@ -4,7 +4,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use sync::{Spinlock, TaskList as DriverLockClass};
 
-use super::ioctl::{context_of, MAX_SUBMIT_BYTES};
+use super::ioctl::context_of;
 use crate::dumb::{alloc_dumb_handle, free_buf_pages, order_for_bytes, DumbBuf, TABLES};
 use crate::{DrmDriver, VirtgpuVram, VramCache, VIRTGPU_BLOB_MEM_HOST3D};
 use syscall::errno::Errno;
@@ -36,7 +36,7 @@ pub(super) fn create_blob(driver: Option<Arc<dyn DrmDriver>>, arg: u64, card_id:
         request.blob_flags, request.blob_id, request.cmd_size, request.size, request.blob_hints)
         else { return errno(Errno::Einval) };
     if request.cmd_size != 0 {
-        if request.cmd_size as usize > MAX_SUBMIT_BYTES { return errno(Errno::Einval); }
+        if request.cmd_size > caps.max_command_bytes { return errno(Errno::Einval); }
         params.cmd.resize(request.cmd_size as usize, 0);
         if uaccess::copy_from_user(&mut params.cmd, request.cmd).is_err() { return errno(Errno::Efault); }
     }

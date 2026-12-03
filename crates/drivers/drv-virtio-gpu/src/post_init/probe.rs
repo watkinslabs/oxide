@@ -430,17 +430,16 @@ pub(super) unsafe fn submit_raw_segments_wait(
 }
 
 /// Read the device-config capset count and synchronously discover every
-/// advertised descriptor before publishing the DRM device. The config count
-/// and response ids are host-controlled, so both are bounded and validated;
-/// a malformed VIRGL advertisement fails probe rather than exposing a partial
-/// graphics capability set to userspace.
+/// advertised descriptor before publishing the DRM device. The count and
+/// response sizes are host-controlled and bounded; an out-of-range capset id
+/// discards the table (the device stays usable for 2D). `None` only for a
+/// transport failure.
 fn fetch_capsets(
     device_cfg_va: u64, hhdm: u64, bdf: pci::Bdf, cmd_buf_va: *mut u8, cmd_buf_dma: u64,
     ctrlq: &mut virtio::VirtioSplitQueue, waits: &CompletionWaits<'_>,
 ) -> Option<Vec<crate::VirtioGpuCapsetInfo>> {
     const NUM_CAPSETS_OFF: usize = 12;
     const MAX_CAPSETS: u32 = 64;
-    const MAX_CAPSET_ID: u32 = 63;
     if device_cfg_va == 0 { return None; }
     // SAFETY: the transport publishes a device-config MMIO mapping covering
     // the virtio-gpu config structure; offset 12 is its num_capsets field.
@@ -464,9 +463,9 @@ fn fetch_capsets(
         // region named above; no other producer can mutate this probe frame.
         let response = unsafe { core::slice::from_raw_parts(cmd_buf_va.add(RESP_OFF as usize), 40) };
         let info = crate::parse_capset_info(response).ok()?;
-        if info.capset_id == 0 || info.capset_id > MAX_CAPSET_ID || info.capset_max_version == 0 || info.capset_max_size == 0 {
-            return None;
-        }
+        // An id outside the specification discards the whole capset table
+        // but keeps the device, as the reference driver does.
+        if !crate::capset_id_valid(info.capset_id) { return Some(Vec::new()); }
         let mut capset: crate::VirtioGpuCapsetInfo = info.into();
         let response_bytes = 24usize.checked_add(capset.max_size as usize)?;
         if response_bytes > (1usize << 20) { return None; }
@@ -488,7 +487,7 @@ fn fetch_capsets(
         }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
         let response = unsafe { core::slice::from_raw_parts(blob_buf.va.add(RESP_OFF as usize), response_bytes) };
-        capset.blob = crate::parse_capset(response, capset.id, capset.max_version).ok()?;
+        capset.blob = crate::parse_capset(response, capset.id).ok()?;
         capsets.push(capset);
     }
     Some(capsets)

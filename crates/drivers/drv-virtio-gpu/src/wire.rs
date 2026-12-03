@@ -342,12 +342,19 @@ pub fn parse_capset_info(resp: &[u8]) -> KResult<VirtioGpuRespCapsetInfo> {
 /// Validate a variable-length `RESP_OK_CAPSET` and copy its payload out of
 /// the temporary DMA frame. The device does not own the returned allocation.
 /// # C: O(payload bytes)
-pub fn parse_capset(resp: &[u8], expected_id: u32, expected_version: u32) -> KResult<Vec<u8>> {
+pub fn parse_capset(resp: &[u8], expected_id: u32) -> KResult<Vec<u8>> {
     if resp.len() < 24 { return Err(Error::Inval); }
     if read_u32_le(resp, 0) != VIRTIO_GPU_RESP_OK_CAPSET { return Err(Error::BadResp(read_u32_le(resp, 0))); }
-    if expected_id == 0 || expected_version == 0 { return Err(Error::Inval); }
+    if !capset_id_valid(expected_id) { return Err(Error::Inval); }
     Ok(resp[24..].to_vec())
 }
+
+/// Highest capset id the virtio-gpu specification defines.
+pub const MAX_CAPSET_ID: u32 = 63;
+
+/// Capset ids are 1..=63; version 0 and an empty capset are valid (the
+/// Venus capset is version 0). # C: O(1)
+pub fn capset_id_valid(id: u32) -> bool { id != 0 && id <= MAX_CAPSET_ID }
 
 /// Encode `CMD_RESOURCE_CREATE_2D`. Writes 40 bytes.
 /// # C: O(1)

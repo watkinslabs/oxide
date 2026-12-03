@@ -135,9 +135,19 @@ fn capset_payload_requires_success_header_and_copies_only_payload() {
     let mut resp = vec![0u8; 28];
     write_u32_le(&mut resp, 0, VIRTIO_GPU_RESP_OK_CAPSET);
     resp[24..].copy_from_slice(&[1, 2, 3, 4]);
-    assert_eq!(parse_capset(&resp, 1, 1).unwrap(), vec![1, 2, 3, 4]);
+    assert_eq!(parse_capset(&resp, 1).unwrap(), vec![1, 2, 3, 4]);
     write_u32_le(&mut resp, 0, VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
-    assert_eq!(parse_capset(&resp, 1, 1), Err(Error::BadResp(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)));
+    assert_eq!(parse_capset(&resp, 1), Err(Error::BadResp(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)));
+}
+
+#[test]
+fn capset_ids_bound_the_set_and_version_zero_is_valid() {
+    // The host's Venus capset is id 4, max version 0.
+    assert!(capset_id_valid(4) && capset_id_valid(1) && capset_id_valid(MAX_CAPSET_ID));
+    assert!(!capset_id_valid(0) && !capset_id_valid(MAX_CAPSET_ID + 1));
+    let mut resp = vec![0u8; 24];
+    write_u32_le(&mut resp, 0, VIRTIO_GPU_RESP_OK_CAPSET);
+    assert!(parse_capset(&resp, 4).unwrap().is_empty());
 }
 
 #[test]

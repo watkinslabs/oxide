@@ -17,6 +17,8 @@ pub struct VirtgpuBlobCaps {
     pub resource_uuid: bool,
     /// Required size alignment; 0 = the device states none.
     pub blob_alignment: u64,
+    /// Largest command stream one submission carries to the device.
+    pub max_command_bytes: u32,
 }
 
 /// One validated blob request (`RESOURCE_CREATE_BLOB` after `verify_blob`).

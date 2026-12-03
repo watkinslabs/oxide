@@ -1,4 +1,6 @@
-use super::ioctl::{execbuffer_admission, MAX_SUBMIT_BYTES};
+use super::ioctl::execbuffer_admission;
+
+const MAX: u32 = 3072;
 use crate::{
     verify_blob, vram_cache_from_map_info, DrmVirtgpuExecbuffer, Error, VirtgpuBlobCaps, VramCache,
     VIRTGPU_BLOB_FLAG_USE_CROSS_DEVICE, VIRTGPU_BLOB_FLAG_USE_MAPPABLE, VIRTGPU_BLOB_MEM_GUEST,
@@ -9,7 +11,7 @@ use crate::{
 use syscall::errno::Errno;
 
 const VENUS: VirtgpuBlobCaps = VirtgpuBlobCaps {
-    resource_blob: true, virgl_3d: true, resource_uuid: false, blob_alignment: 0,
+    resource_blob: true, virgl_3d: true, resource_uuid: false, blob_alignment: 0, max_command_bytes: MAX,
 };
 
 #[test]
@@ -51,21 +53,21 @@ fn exbuf(flags: u32, size: u32, ring_idx: u32) -> DrmVirtgpuExecbuffer {
 #[test]
 fn ring_index_is_bounded_by_ring_count_not_the_poll_mask() {
     // Venus initialises 64 rings with an empty poll mask and submits on ring 1.
-    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 1), 64, 3), Ok(()));
-    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 64), 64, 3), Err(Errno::Einval));
-    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 0), 0, 3), Err(Errno::Einval));
+    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 1), 64, 3, MAX), Ok(()));
+    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 64), 64, 3, MAX), Err(Errno::Einval));
+    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_RING_IDX, 16, 0), 0, 3, MAX), Err(Errno::Einval));
 }
 
 #[test]
 fn empty_stream_is_a_valid_submission() {
-    assert_eq!(execbuffer_admission(exbuf(0, 0, 0), 0, 3), Ok(()));
-    assert_eq!(execbuffer_admission(exbuf(0, MAX_SUBMIT_BYTES as u32 + 4, 0), 0, 3), Err(Errno::Einval));
-    assert_eq!(execbuffer_admission(exbuf(0x80, 0, 0), 0, 3), Err(Errno::Einval));
+    assert_eq!(execbuffer_admission(exbuf(0, 0, 0), 0, 3, MAX), Ok(()));
+    assert_eq!(execbuffer_admission(exbuf(0, MAX + 4, 0), 0, 3, MAX), Err(Errno::Einval));
+    assert_eq!(execbuffer_admission(exbuf(0x80, 0, 0), 0, 3, MAX), Err(Errno::Einval));
 }
 
 #[test]
 fn fence_descriptors_are_refused_not_dropped() {
-    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_FENCE_FD_OUT, 0, 0), 0, 3), Err(Errno::Enotsupp));
+    assert_eq!(execbuffer_admission(exbuf(VIRTGPU_EXECBUF_FENCE_FD_OUT, 0, 0), 0, 3, MAX), Err(Errno::Enotsupp));
 }
 
 #[test]
