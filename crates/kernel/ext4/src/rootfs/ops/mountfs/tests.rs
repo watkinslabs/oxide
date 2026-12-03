@@ -389,7 +389,7 @@ fn on_disk_uid16_default_selects_the_same_owner_policy() {
 }
 
 #[test]
-fn sb_selects_one_superblock_and_gdt_layout_for_all_mount_consumers() {
+fn sb_selected_copy_and_primary_share_one_superblock_mutation() {
     const COPY_1K: u32 = 1000;
     let fs = Ext4Mount::open_with_data(
         dev_with_superblock_copy(COPY_1K as usize) as Arc<dyn BlockDevice>,
@@ -411,5 +411,5 @@ fn sb_selects_one_superblock_and_gdt_layout_for_all_mount_consumers() {
         crate::superblock::EXT4_LABEL_MAX,
     ).expect("primary label");
     assert_eq!(selected, label);
-    assert_eq!(primary, b"oxide-j\0\0\0\0\0\0\0\0\0", "primary copy is not a second owner");
+    assert_eq!(primary, label, "the selected copy cannot become a second mutable owner");
 }
