@@ -30,7 +30,7 @@ fn compatible_dc(hdc: u64) -> Option<u32> {
 /// Background colour of a scratch context this draw created; a fresh context
 /// starts with the default white. # C: O(processes + DCs)
 fn background_of(dc: u32) -> u32 {
-    crate::nt_gdi::colors_for(u64::from(dc)).map_or(raw::DEFAULT_BACKGROUND, |(colors, _)| colors.background)
+    crate::nt_gdi::raster_dc(u64::from(dc)).map_or(raw::DEFAULT_BACKGROUND, |raster| raster.colors.background)
 }
 
 /// Draw one frame of an icon or cursor object. A frame the object does not
@@ -42,11 +42,14 @@ fn draw_icon_ex(hdc: u64, x0: i32, y0: i32, icon: u64, width: i32, height: i32,
     let Some(mem_dc) = compatible_dc(hdc) else { return FALSE; };
     let width = raw::draw_extent(width, flags, frame.width, metric(raw::SM_CXICON));
     let height = raw::draw_extent(height, flags, frame.height, metric(raw::SM_CYICON));
-    let Ok((colors, _)) = crate::nt_gdi::colors_for(hdc) else {
+    // The position is logical in the caller's context; the scratch contexts
+    // this draw creates have no translation of their own.
+    let Some((raster, (x0, y0))) = crate::nt_gdi::raster_dc(hdc).ok()
+        .and_then(|raster| Some((raster, ipc::win32_gdi::translate_point(x0, y0, raster.origin)?))) else {
         let _ = crate::nt_gdi::delete_paint_dc_current(mem_dc);
         return FALSE;
     };
-    let colors = raw::icon_colors(colors);
+    let colors = raw::icon_colors(raster.colors);
     let offscreen = raw::is_brush(brush).then(|| offscreen_target(hdc, brush, width, height, colors)).flatten();
     let Ok(dest) = u32::try_from(offscreen.map_or(hdc, |(dc, _)| dc as u64)) else {
         let _ = crate::nt_gdi::delete_paint_dc_current(mem_dc);

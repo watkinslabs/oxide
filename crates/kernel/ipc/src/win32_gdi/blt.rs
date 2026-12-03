@@ -36,6 +36,22 @@ const RGB_MASK: u32 = 0x00ff_ffff;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BltCoords { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
 
+impl BltCoords {
+    /// Logical coordinates moved onto the device by a context's MM_TEXT
+    /// translation; extents are unchanged. A position the translation carries
+    /// out of range refuses. # C: O(1)
+    pub fn translated(self, origin: (i64, i64)) -> Option<BltCoords> {
+        let (x, y) = translate_point(self.x, self.y, origin)?;
+        Some(BltCoords { x, y, ..self })
+    }
+}
+
+/// One logical point under a context's MM_TEXT translation. # C: O(1)
+pub fn translate_point(x: i32, y: i32, origin: (i64, i64)) -> Option<(i32, i32)> {
+    let shift = |value: i32, by: i64| i64::from(value).checked_add(by).and_then(|value| i32::try_from(value).ok());
+    Some((shift(x, origin.0)?, shift(y, origin.1)?))
+}
+
 impl GdiManager {
     /// Copy with a full ternary raster operation. A code that does not read
     /// its source is the pattern-only operation instead. Source pixels are
