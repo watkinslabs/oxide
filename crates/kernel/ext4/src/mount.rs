@@ -63,6 +63,8 @@ mod mmp;
 mod ownership;
 mod quota;
 pub(crate) mod sb_update;
+mod tune;
+pub(crate) use tune::TuneState;
 mod validity;
 #[cfg(test)]
 mod external_journal_tests;
@@ -335,6 +337,8 @@ pub struct Mount {
     /// Mount-time geometry/format snapshot; live mutable fields are owned by
     /// canonical superblock metadata, including feature advertisement/counters.
     pub sb: Superblock,
+    /// Canonical live values for fields that online tuning may change.
+    pub(crate) tune: TuneState,
     /// Last known valid filesystem wall time, used only until the VFS clock
     /// provider is seeded. One mount-wide fallback feeds every timestamp.
     pub(crate) wall_time_floor: u32,

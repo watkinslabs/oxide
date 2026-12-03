@@ -49,6 +49,7 @@ pub(crate) const EXT4_LABEL_MAX: usize = 16;
 pub(crate) const EXT4_LABEL_BYTES: u64 = 17;
 pub(crate) const EXT4_FSUUID_HEADER_BYTES: u64 = 8;
 pub(crate) const EXT4_FSUUID_BYTES: usize = 16;
+pub(crate) const EXT4_TUNE_BYTES: u64 = 232;
 
 /// Decode ext4's native-endian flexible `struct fsuuid` header. # C: O(1)
 pub(crate) fn ext4_fsuuid_header(bytes: [u8; 8]) -> (u32, u32) {
@@ -64,6 +65,45 @@ pub(crate) fn ext4_fsuuid_get_valid(len: u32, flags: u32) -> bool {
 /// Linux SET requires exactly one UUID and no flags. # C: O(1)
 pub(crate) fn ext4_fsuuid_set_valid(len: u32, flags: u32) -> bool {
     len == EXT4_FSUUID_BYTES as u32 && flags == 0
+}
+
+/// Decode ext4's fixed native-endian online-tuning record. # C: O(1)
+pub(crate) fn ext4_tune_decode(b: &[u8; EXT4_TUNE_BYTES as usize]) -> vfs::Ext4TuneParams {
+    let u16n = |o| u16::from_ne_bytes(b[o..o + 2].try_into().unwrap());
+    let u32n = |o| u32::from_ne_bytes(b[o..o + 4].try_into().unwrap());
+    let u64n = |o| u64::from_ne_bytes(b[o..o + 8].try_into().unwrap());
+    let mut mount_opts = [0; 64]; mount_opts.copy_from_slice(&b[100..164]);
+    vfs::Ext4TuneParams {
+        set_flags: u32n(0), checkinterval: u32n(4), errors_behavior: u16n(8),
+        mnt_count: u16n(10), max_mnt_count: u16n(12), raid_stride: u16n(14),
+        last_check_time: u64n(16), reserved_blocks: u64n(24), blocks_count: u64n(32),
+        default_mnt_opts: u32n(40), reserved_uid: u32n(44), reserved_gid: u32n(48),
+        raid_stripe_width: u32n(52), encoding: u16n(56), encoding_flags: u16n(58),
+        def_hash_alg: b[60], feature_compat: u32n(64), feature_incompat: u32n(68),
+        feature_ro_compat: u32n(72), set_feature_compat_mask: u32n(76),
+        set_feature_incompat_mask: u32n(80), set_feature_ro_compat_mask: u32n(84),
+        clear_feature_compat_mask: u32n(88), clear_feature_incompat_mask: u32n(92),
+        clear_feature_ro_compat_mask: u32n(96), mount_opts,
+    }
+}
+
+/// Encode ext4's online-tuning record with every ABI padding byte zero. # C: O(1)
+pub(crate) fn ext4_tune_encode(p: &vfs::Ext4TuneParams) -> [u8; EXT4_TUNE_BYTES as usize] {
+    let mut b = [0; EXT4_TUNE_BYTES as usize];
+    macro_rules! put { ($o:expr, $v:expr) => {{
+        let bytes = $v.to_ne_bytes(); b[$o..$o + bytes.len()].copy_from_slice(&bytes);
+    }} }
+    put!(0, p.set_flags); put!(4, p.checkinterval); put!(8, p.errors_behavior);
+    put!(10, p.mnt_count); put!(12, p.max_mnt_count); put!(14, p.raid_stride);
+    put!(16, p.last_check_time); put!(24, p.reserved_blocks); put!(32, p.blocks_count);
+    put!(40, p.default_mnt_opts); put!(44, p.reserved_uid); put!(48, p.reserved_gid);
+    put!(52, p.raid_stripe_width); put!(56, p.encoding); put!(58, p.encoding_flags);
+    b[60] = p.def_hash_alg; put!(64, p.feature_compat); put!(68, p.feature_incompat);
+    put!(72, p.feature_ro_compat); put!(76, p.set_feature_compat_mask);
+    put!(80, p.set_feature_incompat_mask); put!(84, p.set_feature_ro_compat_mask);
+    put!(88, p.clear_feature_compat_mask); put!(92, p.clear_feature_incompat_mask);
+    put!(96, p.clear_feature_ro_compat_mask); b[100..164].copy_from_slice(&p.mount_opts);
+    b
 }
 pub(crate) const FILE_CLONE_RANGE_BYTES: u64 = 32;
 pub(crate) const DEDUPE_RANGE_BYTES: u64 = 24;
@@ -96,6 +136,8 @@ pub(crate) const EXT4_IOC_GETVERSION: u64 = 0x8008_6603;
 pub(crate) const EXT4_IOC_SETVERSION: u64 = 0x4008_6604;
 pub(crate) const EXT4_IOC_GETFSUUID: u64 = 0x8008_662C;
 pub(crate) const EXT4_IOC_SETFSUUID: u64 = 0x4008_662C;
+pub(crate) const EXT4_IOC_GET_TUNE_SB_PARAM: u64 = 0x80E8_662D;
+pub(crate) const EXT4_IOC_SET_TUNE_SB_PARAM: u64 = 0x40E8_662E;
 pub(crate) const EXT4_IOC_MOVE_EXT: u64 = 0xC028_660F;
 pub(crate) const FS_IOC_FSGETXATTR: u64 = 0x801C_581F;
 pub(crate) const FS_IOC_FSSETXATTR: u64 = 0x401C_5820;

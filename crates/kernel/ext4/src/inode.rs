@@ -161,18 +161,19 @@ impl Inode {
     /// table → inode_size * (ino - 1) within the group).
     /// # C: O(1)
     pub fn parse(buf: &[u8], sb: &Superblock) -> Result<Self, InodeError> {
-        Self::parse_owner_mode(buf, sb, false)
+        Self::parse_owner_mode(buf, sb, false,
+            sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0)
     }
 
     /// Decode an inode using this mount's legacy owner-width policy. # C: O(1)
     pub(crate) fn parse_nouid32(
-        buf: &[u8], sb: &Superblock, no_uid32: bool,
+        buf: &[u8], sb: &Superblock, no_uid32: bool, ea_inode: bool,
     ) -> Result<Self, InodeError> {
-        Self::parse_owner_mode(buf, sb, no_uid32)
+        Self::parse_owner_mode(buf, sb, no_uid32, ea_inode)
     }
 
     fn parse_owner_mode(
-        buf: &[u8], sb: &Superblock, no_uid32: bool,
+        buf: &[u8], sb: &Superblock, no_uid32: bool, ea_inode: bool,
     ) -> Result<Self, InodeError> {
         let isize = sb.inode_size as usize;
         if buf.len() < isize { return Err(InodeError::BadLen); }
@@ -212,7 +213,7 @@ impl Inode {
             i_blocks,
             fast_symlink: mode & S_IFMT == S_IFLNK
                 && i_flags_raw & (EXT4_EXTENTS_FL | EXT4_INLINE_DATA_FL) == 0
-                && if sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
+                && if ea_inode {
                     size_hi == 0 && size_lo > 0 && size_lo < I_BLOCK_LEN as u64
                 } else {
                     let ea_sectors = if crate::Mount::file_acl_of(buf) == 0 { 0 } else { (sb.block_size / 512) as u64 };

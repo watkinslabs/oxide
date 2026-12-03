@@ -16,6 +16,57 @@ pub enum IoctlIntCmd {
     Siocatmark,
 }
 
+/// Native fields of ext4's 232-byte online-tuning ABI. Padding is owned and
+/// zeroed by the syscall codec, never exposed to filesystem backends.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Ext4TuneParams {
+    pub set_flags: u32, pub checkinterval: u32,
+    pub errors_behavior: u16, pub mnt_count: u16, pub max_mnt_count: u16, pub raid_stride: u16,
+    pub last_check_time: u64, pub reserved_blocks: u64, pub blocks_count: u64,
+    pub default_mnt_opts: u32, pub reserved_uid: u32, pub reserved_gid: u32,
+    pub raid_stripe_width: u32, pub encoding: u16, pub encoding_flags: u16,
+    pub def_hash_alg: u8,
+    pub feature_compat: u32, pub feature_incompat: u32, pub feature_ro_compat: u32,
+    pub set_feature_compat_mask: u32, pub set_feature_incompat_mask: u32,
+    pub set_feature_ro_compat_mask: u32, pub clear_feature_compat_mask: u32,
+    pub clear_feature_incompat_mask: u32, pub clear_feature_ro_compat_mask: u32,
+    pub mount_opts: [u8; 64],
+}
+
+pub const EXT4_TUNE_FL_ERRORS_BEHAVIOR: u32 = 0x0000_0001;
+pub const EXT4_TUNE_FL_MNT_COUNT: u32 = 0x0000_0002;
+pub const EXT4_TUNE_FL_MAX_MNT_COUNT: u32 = 0x0000_0004;
+pub const EXT4_TUNE_FL_CHECKINTRVAL: u32 = 0x0000_0008;
+pub const EXT4_TUNE_FL_LAST_CHECK_TIME: u32 = 0x0000_0010;
+pub const EXT4_TUNE_FL_RESERVED_BLOCKS: u32 = 0x0000_0020;
+pub const EXT4_TUNE_FL_RESERVED_UID: u32 = 0x0000_0040;
+pub const EXT4_TUNE_FL_RESERVED_GID: u32 = 0x0000_0080;
+pub const EXT4_TUNE_FL_DEFAULT_MNT_OPTS: u32 = 0x0000_0100;
+pub const EXT4_TUNE_FL_DEF_HASH_ALG: u32 = 0x0000_0200;
+pub const EXT4_TUNE_FL_RAID_STRIDE: u32 = 0x0000_0400;
+pub const EXT4_TUNE_FL_RAID_STRIPE_WIDTH: u32 = 0x0000_0800;
+pub const EXT4_TUNE_FL_MOUNT_OPTS: u32 = 0x0000_1000;
+pub const EXT4_TUNE_FL_FEATURES: u32 = 0x0000_2000;
+pub const EXT4_TUNE_FL_EDIT_FEATURES: u32 = 0x0000_4000;
+pub const EXT4_TUNE_FL_FORCE_FSCK: u32 = 0x0000_8000;
+pub const EXT4_TUNE_FL_ENCODING: u32 = 0x0001_0000;
+pub const EXT4_TUNE_FL_ENCODING_FLAGS: u32 = 0x0002_0000;
+pub const EXT4_TUNE_OPS_SUPPORTED: u32 = 0x0003_ffff;
+
+impl Default for Ext4TuneParams {
+    fn default() -> Self {
+        Self { set_flags: 0, checkinterval: 0, errors_behavior: 0, mnt_count: 0,
+            max_mnt_count: 0, raid_stride: 0, last_check_time: 0, reserved_blocks: 0,
+            blocks_count: 0, default_mnt_opts: 0, reserved_uid: 0, reserved_gid: 0,
+            raid_stripe_width: 0, encoding: 0, encoding_flags: 0, def_hash_alg: 0,
+            feature_compat: 0, feature_incompat: 0, feature_ro_compat: 0,
+            set_feature_compat_mask: 0, set_feature_incompat_mask: 0,
+            set_feature_ro_compat_mask: 0, clear_feature_compat_mask: 0,
+            clear_feature_incompat_mask: 0, clear_feature_ro_compat_mask: 0,
+            mount_opts: [0; 64] }
+    }
+}
+
 /// Linux `file_operations->unlocked_ioctl` operations whose usercopy remains
 /// in the syscall ABI layer. # C: O(1)
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -38,6 +89,14 @@ pub enum FileIoctlCmd {
     SetExt4FsUuidPrepare(bool),
     /// `EXT4_IOC_SETFSUUID`: exact ext4 superblock UUID payload.
     SetExt4FsUuid([u8; 16]),
+    /// `EXT4_IOC_GET_TUNE_SB_PARAM`.
+    GetExt4Tune,
+    /// Capability admission before tune-parameter usercopy.
+    SetExt4TunePrepare(bool),
+    /// Validate and normalize a copied tune request before mount-write admission.
+    ValidateExt4Tune(Ext4TuneParams),
+    /// Publish a validated tune request.
+    SetExt4Tune(Ext4TuneParams),
     /// Pre-copyin admission for `FITRIM`; carries CAP_SYS_ADMIN.
     FitTrimPrepare(bool),
     /// `FITRIM`: filesystem trim request after ABI-layer usercopy.
@@ -61,6 +120,8 @@ pub enum FileIoctlReply {
     Label([u8; 17]),
     /// Exact ext4 filesystem UUID payload.
     Uuid([u8; 16]),
+    /// Ext4 online-tuning parameters or their validated normalized form.
+    Ext4Tune(Ext4TuneParams),
     /// FITRIM bytes successfully discarded, copied back into `range.len`.
     FitTrim(u64),
     /// Fixed-size filesystem-specific byte payload plus its valid length.

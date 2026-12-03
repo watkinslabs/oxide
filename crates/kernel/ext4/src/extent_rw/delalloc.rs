@@ -61,7 +61,7 @@ impl DelayedBlocks {
         // SAFETY: the group-descriptor mutex serializes admission with bitmap owners.
         let guard = unsafe { m.gdt_lock.lock() };
         let free = m.unclaimed_free_blocks();
-        if !has_free_blocks(free.saturating_sub(m.metadata_floor(flags)), want, m.sb.r_blocks_count, may_dip) {
+        if !has_free_blocks(free.saturating_sub(m.metadata_floor(flags)), want, m.live_reserved_blocks(), may_dip) {
             drop(guard);
             m.adjust_data_quota(raw.ino, Some(raw), 0, -bytes, false)?;
             return Err(MountError::NoSpace);
@@ -195,7 +195,7 @@ impl Mount {
         let ordinary = u64::from(want.saturating_sub(flags.delayed));
         // SAFETY: allocator admission runs in process context before bitmap selection.
         let _guard = unsafe { self.gdt_lock.lock() };
-        if ordinary != 0 && !has_free_blocks(self.unclaimed_free_blocks().saturating_sub(self.metadata_floor(flags)), ordinary, self.sb.r_blocks_count, may_dip) {
+        if ordinary != 0 && !has_free_blocks(self.unclaimed_free_blocks().saturating_sub(self.metadata_floor(flags)), ordinary, self.live_reserved_blocks(), may_dip) {
             return Err(MountError::NoSpace);
         }
         self.claimed_blocks.fetch_add(ordinary, Ordering::AcqRel);

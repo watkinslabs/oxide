@@ -3,7 +3,7 @@ use super::{Inode, Mount, MountError};
 impl Mount {
     /// # C: O(1)
     pub(crate) fn max_dx_levels(&self) -> usize {
-        if self.sb.feature_incompat & crate::superblock::INCOMPAT_LARGEDIR != 0 { 2 } else { 1 }
+        if self.live_feature_incompat() & crate::superblock::INCOMPAT_LARGEDIR != 0 { 2 } else { 1 }
     }
 
     /// Starting at the full index immediately above a leaf, split the

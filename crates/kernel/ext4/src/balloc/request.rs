@@ -133,7 +133,7 @@ impl Mount {
                 // mballoc scan and retries only when blocks were freed.
                 if !m.should_retry_allocation(retries) || !m.has_prealloc() {
                     #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
-                    log_alloc_no_space(b"run-scan-exhausted", u64::from(count), m.state_free_blocks(), m.sb.r_blocks_count);
+                    log_alloc_no_space(b"run-scan-exhausted", u64::from(count), m.state_free_blocks(), m.live_reserved_blocks());
                     if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa)? {
                         if run.len() >= requested as usize { m.record_mb_success(); }
                         if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }

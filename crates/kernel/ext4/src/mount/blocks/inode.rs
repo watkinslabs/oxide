@@ -6,7 +6,8 @@ impl Mount {
     /// Decode an inode using the owner-width policy selected for this mount.
     /// # C: O(inode_size)
     pub(crate) fn parse_inode(&self, buf: &[u8]) -> Result<Inode, crate::inode::InodeError> {
-        Inode::parse_nouid32(buf, &self.sb, self.behaviour().no_uid32)
+        Inode::parse_nouid32(buf, &self.sb, self.behaviour().no_uid32,
+            self.live_feature_incompat() & crate::superblock::INCOMPAT_EA_INODE != 0)
     }
 
     /// Read inode `ino` (1-indexed) from disk.

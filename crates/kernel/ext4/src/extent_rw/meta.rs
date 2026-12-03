@@ -98,7 +98,7 @@ impl Mount {
     /// publishes the complete valid set in one transaction. A corrupt selected
     /// copy is fatal; a corrupt backup is left for e2fsck, as Linux does.
     /// # C: O(groups × log(groups) + copies × block I/O)
-    fn update_superblock_copies(&self, mut update: impl FnMut(&mut [u8]))
+    pub(crate) fn update_superblock_copies(&self, mut update: impl FnMut(&mut [u8]))
         -> Result<(), MountError> {
         let selected = self.superblock_offset();
         let offsets = self.sb.superblock_copy_offsets(selected);

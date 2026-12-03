@@ -40,7 +40,7 @@ impl Mount {
         root[12..16].copy_from_slice(&dotdot.to_le_bytes());
         root[16..18].copy_from_slice(&((bs - 12) as u16).to_le_bytes());
         root[18] = 2; root[19] = dir::DT_DIR; root[20] = b'.'; root[21] = b'.';
-        root[0x1C] = self.sb.def_hash_version; // dx_root_info.hash_version
+        root[0x1C] = self.live_def_hash(); // dx_root_info.hash_version
         root[0x1D] = 8;                        // info_length
         root[0x1E] = 0;                        // indirect_levels
         let root_limit = crate::csum::dx_entry_limit(&self.sb, bs, 0x20);

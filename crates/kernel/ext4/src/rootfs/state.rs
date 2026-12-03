@@ -81,8 +81,8 @@ impl RootfsState {
     {
         let feat = crate::mount_opts::Ext4Features {
             quota: mount.sb.has_quota(),
-            project: mount.sb.has_project(),
-            encrypt: mount.sb.feature_incompat & crate::superblock::INCOMPAT_ENCRYPT != 0,
+            project: mount.live_has_project(),
+            encrypt: mount.live_feature_incompat() & crate::superblock::INCOMPAT_ENCRYPT != 0,
         };
         let mut next = alloc::boxed::Box::new(mount.opts());
         crate::mount_opts::configure_parsed(ctx, &feat, &mut next, false)?;
@@ -94,8 +94,8 @@ impl RootfsState {
     pub fn fs_features(&self) -> crate::mount_opts::Ext4Features {
         crate::mount_opts::Ext4Features {
             quota: self.mount.sb.has_quota(),
-            project: self.mount.sb.has_project(),
-            encrypt: self.mount.sb.feature_incompat & crate::superblock::INCOMPAT_ENCRYPT != 0,
+            project: self.mount.live_has_project(),
+            encrypt: self.mount.live_feature_incompat() & crate::superblock::INCOMPAT_ENCRYPT != 0,
         }
     }
 
@@ -176,8 +176,8 @@ impl RootfsState {
                 crate::timestamp::time_range_for_inode_size(self.mount.sb.inode_size as usize);
             live.set_time_gran(gran);
             live.set_time_range(min, max);
-            if self.mount.sb.feature_incompat & crate::superblock::INCOMPAT_CASEFOLD != 0 {
-                let strict = self.mount.sb.encoding_flags & 1 != 0;
+            if self.mount.live_feature_incompat() & crate::superblock::INCOMPAT_CASEFOLD != 0 {
+                let strict = self.mount.live_encoding_flags() & 1 != 0;
                 vfs::dentry::casefold::sb_enable_casefold(&live, "utf8", strict)
                     .map_err(|_| vfs::VfsError::Einval)?;
             }

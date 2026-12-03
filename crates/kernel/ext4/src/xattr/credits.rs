@@ -53,7 +53,7 @@ impl Mount {
             plan.add_unknown_allocation_groups(blocks.min(self.sb.group_count() as usize))?;
             plan.add_revokes(blocks)?;
         }
-        if block != 0 || self.sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
+        if block != 0 || self.live_feature_incompat() & crate::superblock::INCOMPAT_EA_INODE != 0 {
             self.plan_inode_quota(plan, ino)?;
         }
         Ok(())
@@ -69,10 +69,10 @@ impl Mount {
         let start = super::EXT4_GOOD_OLD_INODE_SIZE + if extra == 0 { super::DEFAULT_EXTRA_ISIZE } else { extra };
         if super::encode_ibody(&mut raw, start, size, entries).is_err() {
             self.plan_new_xattr_block(&mut plan)?;
-            if Self::file_acl_of(&raw) == 0 && self.sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE == 0 {
+            if Self::file_acl_of(&raw) == 0 && self.live_feature_incompat() & crate::superblock::INCOMPAT_EA_INODE == 0 {
                 self.plan_inode_quota(&mut plan, ino)?;
             }
-            if self.sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
+            if self.live_feature_incompat() & crate::superblock::INCOMPAT_EA_INODE != 0 {
                 for index in super::external::external_value_indices(entries, self.sb.block_size as usize)? {
                     self.plan_new_ea_value(&mut plan, entries[index].1.len())?;
                 }

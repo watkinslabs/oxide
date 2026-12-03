@@ -373,7 +373,7 @@ impl Mount {
         let mut bytes = self.new_inode_bytes(mode, nlink, uid, gid);
         // A legacy filesystem starts with zero block pointers. An extent
         // filesystem gives mapped files a valid empty tree in i_block.
-        if self.sb.has_extents() && matches!(mode & S_IFMT, S_IFREG | S_IFDIR | inode::S_IFLNK) {
+        if self.live_has_extents() && matches!(mode & S_IFMT, S_IFREG | S_IFDIR | inode::S_IFLNK) {
             bytes[0x20..0x24].copy_from_slice(&inode::EXT4_EXTENTS_FL.to_le_bytes());
             let hdr = ExtentHeader { magic: EXT4_EXT_MAGIC, entries: 0, max: 4, depth: 0, generation: 0 };
             let mut i_block = [0u8; I_BLOCK_LEN];

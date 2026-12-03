@@ -52,7 +52,7 @@ impl vfs::SuperOps for Ext4SuperOps {
         let m = &self.st.mount;
         let uuid = m.fs_uuid().map_err(|_| vfs::VfsError::Eio)?;
         let free_blocks = m.unclaimed_free_blocks();
-        let reserved = m.sb.r_blocks_count.saturating_add(m.metadata_reserve());
+        let reserved = m.live_reserved_blocks().saturating_add(m.metadata_reserve());
         Ok(vfs::SbStatFs {
             f_type: crate::EXT4_SUPER_MAGIC as u64,
             f_bsize: m.sb.block_size,
@@ -398,7 +398,7 @@ impl vfs::fs::FileSystem for Ext4Mount {
         self.state().set_sb(sb)
     }
     fn dentry_ops(&self) -> Option<&'static vfs::dentry::DentryOps> {
-        (self.state().mount.sb.feature_incompat & crate::superblock::INCOMPAT_CASEFOLD != 0)
+        (self.state().mount.live_feature_incompat() & crate::superblock::INCOMPAT_CASEFOLD != 0)
             .then_some(&vfs::dentry::casefold::GENERIC_CI_DENTRY_OPS)
     }
 }
