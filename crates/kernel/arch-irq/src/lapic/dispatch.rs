@@ -279,7 +279,7 @@ unsafe extern "C" fn oxide_irq_exit_to_user(regs: *mut hal_x86_64::PtRegs) {
         #[cfg(feature = "debug-watchdog")]
         // SAFETY: same checked, live interrupted frame; RIP is the kernel PC
         // the IRQ-return path is about to resume.
-        sched::diag::note_interrupted_kernel_pc(unsafe { (*regs).rip });
+        sched::diag::note_interrupted_kernel_pc(unsafe { (*regs).rip }, unsafe { (*regs).rbp });
         // This build uses VOLUNTARY preemption. Linux's
         // irqentry_exit_to_kernel_mode_preempt() only calls
         // irqentry_exit_cond_resched() when full kernel preemption is enabled;

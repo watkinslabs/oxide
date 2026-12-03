@@ -276,7 +276,7 @@ unsafe extern "C" fn oxide_irq_exit_to_user(regs: *mut hal_aarch64::SvcFrame) {
         #[cfg(feature = "debug-watchdog")]
         // SAFETY: same checked, live interrupted frame; ELR_EL1 is the
         // kernel PC the exception-return path is about to resume.
-        sched::diag::note_interrupted_kernel_pc(unsafe { (*regs).elr_el1 });
+        sched::diag::note_interrupted_kernel_pc(unsafe { (*regs).elr_el1 }, unsafe { (*regs).x18_x29[1] });
         // This build uses VOLUNTARY preemption. Linux's
         // irqentry_exit_to_kernel_mode_preempt() only calls
         // irqentry_exit_cond_resched() when full kernel preemption is enabled;

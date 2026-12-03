@@ -69,8 +69,9 @@ struct Window { xid: Xid, parent: Xid, gc: ffi::Gcontext, rect: Rect, width: u32
     active: bool }
 
 pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keymap: *mut ffi::XkbKeymap, state: *mut ffi::XkbState, context: *mut ffi::XkbContext, max_request_bytes: usize, root: Xid, visual: ffi::Visualid, depth: u8, screen: Rect, atoms: Atoms, windows: BTreeMap<u32, Window>, xid_to_hwnd: BTreeMap<Xid, u32>,
-    /// Client surfaces this backend placed, by XID, with their window (`client_surface`).
-    client_surfaces: BTreeMap<Xid, u32>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent>,
+    /// Client surfaces this backend placed, by XID, with their window and the
+    /// rectangle they cover in it (`client_surface`).
+    client_surfaces: BTreeMap<Xid, (u32, Rect)>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent>,
     /// The display's keymap record, described once (`keyboard`).
     layouts: Option<syscall::nt_compositor::keymap::Keymap> }
 

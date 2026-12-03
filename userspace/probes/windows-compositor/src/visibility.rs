@@ -2,10 +2,17 @@
 use super::{Backend,BackendError,ffi};
 impl Backend {
     /// `first_frame::may_map` against this window's current record. # C: O(log N_windows)
+    /// A placed client surface's rectangle counts as drawn: its pixels are
+    /// the window's (`31gb§2`). # C: O(areas + surfaces)
     pub(super) fn mappable(&self,hwnd:u32)->bool{
-        self.windows.get(&hwnd).is_some_and(|w|crate::first_frame::may_map(w.parent==self.root,w.requested_visible,w.width,w.height,
-            w.surface.as_ref().filter(|s|(s.width,s.height)==(w.width,w.height)).is_some_and(|s|crate::first_frame::complete(!s.areas().is_empty(),
-                s.holds(super::Rect{left:0,top:0,right:s.width as i32,bottom:s.height as i32}),w.committed))))
+        self.windows.get(&hwnd).is_some_and(|w|{
+            let mut owned=crate::coverage::Coverage::default();
+            if let Some(s)=w.surface.as_ref().filter(|s|(s.width,s.height)==(w.width,w.height)){for area in s.areas(){owned.cover(*area);}}
+            for rect in self.client_surface_cover(hwnd){owned.cover(rect);}
+            let whole=super::Rect{left:0,top:0,right:w.width as i32,bottom:w.height as i32};
+            crate::first_frame::may_map(w.parent==self.root,w.requested_visible,w.width,w.height,
+                crate::first_frame::complete(!owned.is_empty(),owned.holds(whole),w.committed))
+        })
     }
     /// The one place a window is mapped: its map-time background is prepared,
     /// the map requested, and everything retained for it and its visible

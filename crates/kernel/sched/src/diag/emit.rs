@@ -35,6 +35,58 @@ pub fn report_lockup(secs: u64, tid: u32, cur: Option<&Task>) {
     dump_tasks();
 }
 
+/// No context switch anywhere for `secs`: under voluntary preemption the CPU
+/// is held by a kernel path with no schedule point. Name that path first,
+/// before the task dump, so a dump the stall truncates still leaves it on
+/// the log: the current task, its last syscall, and the kernel PC the last
+/// timer interrupt found it at. # C: O(1) + O(tasks) dump
+#[cfg(feature = "debug-watchdog")]
+pub fn report_noprogress(secs: u64, cur: Option<&Task>) {
+    klog::write_raw(b"\n[WATCHDOG] no-progress: 0 context switches for ");
+    klog::write_dec_u64(secs);
+    klog::write_raw(b"s (parked wedge?) stuck current tid=");
+    match cur {
+        Some(t) => {
+            klog::write_dec_u64(t.tid as u64);
+            klog::write_raw(b" (");
+            klog::write_raw(t.comm_irq_safe().as_bytes());
+            klog::write_raw(b") runnable=");
+            klog::write_raw(if t.state() == crate::TaskState::Runnable { b"y" } else { b"n" });
+            klog::write_raw(b" last_syscall=");
+            emit_syscall(t.last_syscall_nr.load(Ordering::Relaxed));
+        }
+        None => klog::write_raw(b"none"),
+    }
+    emit_lockup_context();
+    emit_timer_state();
+    emit_kernel_trace();
+    klog::write_raw(b"\n[WATCHDOG] task dump:\n");
+    dump_tasks();
+}
+
+/// Return addresses of the frame chain under the last interrupted kernel PC.
+/// Each frame record is `[fp] = caller fp, [fp + 8] = return address` on
+/// both architectures; the walk stops at a non-kernel, unaligned or
+/// non-ascending frame pointer. # C: O(frames)
+#[cfg(feature = "debug-watchdog")]
+fn emit_kernel_trace() {
+    const KERNEL_HALF: u64 = 0xffff_8000_0000_0000;
+    const MAX_FRAMES: usize = 12;
+    const MAX_FRAME_BYTES: u64 = 64 * 1024;
+    let mut fp = super::watchdog::interrupted_kernel_fp();
+    klog::write_raw(b" kernel_trace=");
+    for _ in 0..MAX_FRAMES {
+        if fp < KERNEL_HALF || fp % 8 != 0 { break; }
+        // SAFETY: a kernel-half, aligned frame pointer recorded from an
+        // interrupted kernel frame on this CPU's live stack; a wedge report
+        // is the last output, so a stale pointer costs only the trace.
+        let (next, ret) = unsafe { (core::ptr::read_volatile(fp as *const u64), core::ptr::read_volatile((fp + 8) as *const u64)) };
+        klog::write_raw(b"0x"); klog::write_hex_u64(ret); klog::write_raw(b",");
+        if next <= fp || next - fp > MAX_FRAME_BYTES { break; }
+        fp = next;
+    }
+}
+
 #[cfg(feature = "debug-watchdog")]
 fn emit_hibernate_softirq() {
     let witness = softirq::hibernate_witness();

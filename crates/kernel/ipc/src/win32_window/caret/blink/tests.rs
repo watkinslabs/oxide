@@ -136,3 +136,26 @@ fn retrieval_deadline_joins_caret_and_timer_and_missing_both_is_unbounded() {
     manager.set_timer(11, Some(window), crate::win32_window::WM_TIMER, 1, 10, 0, 2_000).unwrap();
     assert_eq!(manager.next_retrieval_deadline(11), Some(10_002_000));
 }
+
+#[test]
+fn an_elapsed_caret_blink_is_pending_timer_work_never_a_park_deadline() {
+    use crate::win32_window::queue_status::{QS_ALLINPUT, QS_POSTMESSAGE, QS_TIMER};
+    let mut manager = WindowManager::new();
+    let window = manager.create(11, None, 0).unwrap();
+    manager.create_caret(11, window, 2, 16).unwrap();
+    manager.set_caret_pos(11, 4, 5).unwrap();
+    manager.show_caret(11, Some(window)).unwrap();
+    manager.arm_current_caret_blink(11, window, 3, 100, 20).unwrap();
+    // Before it elapses: park until it, nothing pending.
+    assert_eq!(manager.message_wait_timers(11, QS_ALLINPUT, 1_000), (false, Some(20_000_100)));
+    // Elapsed: timer work a QS_TIMER wait answers to, and no past park deadline.
+    assert_eq!(manager.message_wait_timers(11, QS_TIMER, 20_000_100), (true, None));
+    assert_eq!(manager.message_wait_timers(11, QS_ALLINPUT, 30_000_000), (true, None));
+    // A wait accepting no timers neither answers to nor parks on the blink.
+    assert_eq!(manager.message_wait_timers(11, QS_POSTMESSAGE, 1_000), (false, None));
+    assert_eq!(manager.message_wait_timers(11, QS_POSTMESSAGE, 30_000_000), (false, None));
+    // A future window timer remains a park deadline; an elapsed one does not.
+    manager.set_timer(11, Some(window), crate::win32_window::WM_TIMER, 1, 50, 0, 0).unwrap();
+    assert_eq!(manager.message_wait_timers(11, QS_POSTMESSAGE, 30_000_000), (false, Some(50_000_000)));
+    assert_eq!(manager.message_wait_timers(11, QS_POSTMESSAGE, 50_000_000), (false, None));
+}

@@ -3,7 +3,7 @@
 //! its window's XID over the client area the kernel names, keeps it above the
 //! window's own pixels, and parks it unmapped at the root when its window goes,
 //! so the creator's swapchain outlives the window as on a detached surface.
-use super::{Backend, BackendError, Xid};
+use super::{Backend, BackendError, Rect, Xid};
 use crate::ffi;
 use syscall::nt_compositor::client_surface::ClientSurface;
 
@@ -21,7 +21,7 @@ impl Backend {
                 let (width, height) = crate::extent::backing((rect.width, rect.height));
                 let values = [x as i32 as u32, y as i32 as u32, width, height, ffi::STACK_ABOVE];
                 let mask = ffi::CONFIGURE_X | ffi::CONFIGURE_Y | ffi::CONFIGURE_WIDTH | ffi::CONFIGURE_HEIGHT | ffi::CONFIGURE_STACK_MODE;
-                let adopt = self.client_surfaces.get(&xid) != Some(&hwnd);
+                let adopt = self.client_surfaces.get(&xid).map(|(owner, _)| *owner) != Some(hwnd);
                 super::trace::request(hwnd, xid, "client-surface", format_args!("parent={parent:#x} rect={rect:?} adopt={adopt}"));
                 let mut cookies = Vec::new();
                 // SAFETY: live connection; the XIDs are server identities the
@@ -33,11 +33,16 @@ impl Backend {
                     else { cookies.push(ffi::xcb_map_window_checked(self.conn, xid)); }
                 }
                 super::requests::finish(self.conn, hwnd, cookies)?;
-                self.client_surfaces.insert(xid, hwnd);
+                let covered = Rect { left: rect.x, top: rect.y, right: rect.x + rect.width as i32, bottom: rect.y + rect.height as i32 };
+                self.client_surfaces.insert(xid, (hwnd, covered));
+                // The surface's pixels are the window's: a top level waiting
+                // for a complete picture may now have one.
+                let map = self.windows.get(&hwnd).is_some_and(|w| w.requested_visible) && self.mappable(hwnd);
+                if map { self.map_now(hwnd)?; }
                 Ok(())
             }
             ClientSurface::Detach { .. } => {
-                if self.client_surfaces.get(&xid) != Some(&hwnd) { return Err(BackendError::InvalidCommand); }
+                if self.client_surfaces.get(&xid).map(|(owner, _)| *owner) != Some(hwnd) { return Err(BackendError::InvalidCommand); }
                 self.client_surfaces.remove(&xid);
                 self.park(hwnd, xid);
                 Ok(())
@@ -48,8 +53,14 @@ impl Backend {
     /// Move the client surfaces of windows about to be destroyed out of the
     /// subtree, unmapped at the root. # C: O(surfaces)
     pub(super) fn park_client_surfaces(&mut self, gone: &[u32]) {
-        let parked: Vec<(Xid, u32)> = self.client_surfaces.iter().filter(|(_, hwnd)| gone.contains(hwnd)).map(|(xid, hwnd)| (*xid, *hwnd)).collect();
+        let parked: Vec<(Xid, u32)> = self.client_surfaces.iter().filter(|(_, (hwnd, _))| gone.contains(hwnd)).map(|(xid, (hwnd, _))| (*xid, *hwnd)).collect();
         for (xid, hwnd) in parked { self.client_surfaces.remove(&xid); self.park(hwnd, xid); }
+    }
+
+    /// Rectangles of `hwnd` its placed client surfaces cover: pixels the
+    /// window owns without a frame of its own. # C: O(surfaces)
+    pub(super) fn client_surface_cover(&self, hwnd: u32) -> impl Iterator<Item = Rect> + '_ {
+        self.client_surfaces.values().filter(move |(owner, rect)| *owner == hwnd && rect.left < rect.right && rect.top < rect.bottom).map(|(_, rect)| *rect)
     }
 
     /// Unchecked: the creator may already have destroyed its window.
