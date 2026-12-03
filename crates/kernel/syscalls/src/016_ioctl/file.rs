@@ -129,9 +129,13 @@ fn ioctl_fitrim(cur: &sched::Task, file: &vfs::File, arg: u64) -> i64 {
     let range = match user::get_bytes::<{ uapi::FSTRIM_RANGE_BYTES as usize }>(arg) { Ok(b) => b, Err(rv) => return rv };
     let fld = |o: usize| { let mut v = [0u8; 8]; v.copy_from_slice(&range[o..o + 8]); u64::from_ne_bytes(v) };
     let (start, len, minlen) = (fld(0), fld(8), fld(16));
-    let rv = match file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::FitTrim { start, len, minlen }) { Ok(_) => 0, Err(e) => return -(e as i64) };
+    let trimmed = match file.unlocked_ioctl(&idmap, &cred, vfs::FileIoctlCmd::FitTrim { start, len, minlen }) {
+        Ok(vfs::FileIoctlReply::FitTrim(trimmed)) => trimmed,
+        Ok(_) => return -(Errno::Eio.as_i32() as i64),
+        Err(e) => return -(e as i64),
+    };
     let mut out = [0u8; uapi::FSTRIM_RANGE_BYTES as usize];
-    out[..8].copy_from_slice(&start.to_ne_bytes()); out[8..16].copy_from_slice(&len.to_ne_bytes()); out[16..24].copy_from_slice(&minlen.to_ne_bytes());
+    out[..8].copy_from_slice(&start.to_ne_bytes()); out[8..16].copy_from_slice(&trimmed.to_ne_bytes()); out[16..24].copy_from_slice(&minlen.to_ne_bytes());
     if let Err(fault) = user::put_bytes(arg, &out) { return fault; }
-    rv
+    0
 }

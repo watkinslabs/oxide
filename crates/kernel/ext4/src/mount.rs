@@ -255,6 +255,9 @@ pub struct MountState {
     pub(crate) group_avg_fragment_order: alloc::collections::BTreeMap<u32, u8>,
     /// Linux's average-fragment xarrays, represented by order-indexed sets.
     pub(crate) group_avg_fragment_index: alloc::collections::BTreeMap<u8, alloc::collections::BTreeSet<u32>>,
+    /// Groups whose complete free-space bitmap was successfully discarded.
+    /// A newly freed cluster clears membership before a later FITRIM scan.
+    pub(crate) trimmed_groups: alloc::collections::BTreeSet<u32>,
     /// Reusable locality-group data preallocation tails. Their allocation bits
     /// are durable; this index owns transfer to an extent or explicit reclaim.
     pub(crate) group_prealloc: alloc::collections::BTreeMap<(usize, u32, u8), Vec<crate::balloc::prealloc::GroupPrealloc>>,

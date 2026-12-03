@@ -90,17 +90,25 @@ pub(crate) fn ext4_setfslabel(inode: &Inode, label: [u8; EXT4_LABEL_MAX]) -> KRe
 }
 
 /// Linux ext4 `FITRIM` admission: CAP_SYS_ADMIN first, then block discard
-/// capability before any usercopy. Local ext4 has no discard-capable block op.
+/// capability before any usercopy.
 /// # C: O(1)
-pub(crate) fn ext4_fitrim_prepare(cap_sys_admin: bool) -> KResult<()> {
+pub(crate) fn ext4_fitrim_prepare(inode: &Inode, cap_sys_admin: bool) -> KResult<()> {
     if !cap_sys_admin { return Err(VfsError::Eperm); }
-    Err(VfsError::Eopnotsupp)
+    let (st, _ino) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    if st.mount.behaviour().noload
+        && st.mount.sb.feature_compat & crate::superblock::COMPAT_HAS_JOURNAL != 0 {
+        return Err(VfsError::Erofs);
+    }
+    if st.mount.dev.supports_discard()
+        && st.mount.dev.queue_limits().is_ok_and(|limits| limits.max_discard_sectors() != 0) {
+        Ok(())
+    } else { Err(VfsError::Eopnotsupp) }
 }
 
-/// `FITRIM` execution after ABI-layer usercopy. Unreachable until the block
-/// layer advertises discard support. # C: O(1)
-pub(crate) fn ext4_fitrim(_start: u64, _len: u64, _minlen: u64) -> KResult<()> {
-    Err(VfsError::Eopnotsupp)
+/// `FITRIM` execution after ABI-layer usercopy. # C: O(groups + bitmap bits)
+pub(crate) fn ext4_fitrim(inode: &Inode, start: u64, len: u64, minlen: u64) -> KResult<u64> {
+    let (st, _ino) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.trim_free_space(start, len, minlen)
 }
 
 /// `ext4_fileattr_set` — the `FS_IOC_SETFLAGS` backend: fold the user-modifiable

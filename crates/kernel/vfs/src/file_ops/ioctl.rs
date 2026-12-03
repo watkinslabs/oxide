@@ -53,6 +53,8 @@ pub enum FileIoctlReply {
     U32(u32),
     /// ioctl returned an ext4 label buffer including the trailing NUL byte.
     Label([u8; 17]),
+    /// FITRIM bytes successfully discarded, copied back into `range.len`.
+    FitTrim(u64),
     /// Fixed-size filesystem-specific byte payload plus its valid length.
     Bytes([u8; 560], usize),
 }
