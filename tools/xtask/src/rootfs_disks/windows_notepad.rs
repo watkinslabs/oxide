@@ -133,6 +133,46 @@ Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\Program Files\\\\Windows NT\\\\
 Terminal=false
 Categories=Office;WordProcessor;
 "#),
+    ("oxide-winemine.desktop", r#"[Desktop Entry]
+Type=Application
+Name=Oxide Minesweeper
+Comment=Play the staged Windows Minesweeper through the Oxide NT runtime
+Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\windows\\\\system32\\\\winemine.exe"
+Terminal=false
+Categories=Game;LogicGame;
+"#),
+    ("oxide-regedit.desktop", r#"[Desktop Entry]
+Type=Application
+Name=Oxide Registry Editor
+Comment=Browse the Windows registry through the Oxide NT runtime
+Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\windows\\\\regedit.exe"
+Terminal=false
+Categories=System;
+"#),
+    ("oxide-winecfg.desktop", r#"[Desktop Entry]
+Type=Application
+Name=Oxide Wine Configuration
+Comment=Configure the Windows runtime through the Oxide NT runtime
+Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\windows\\\\system32\\\\winecfg.exe"
+Terminal=false
+Categories=Settings;System;
+"#),
+    ("oxide-winefile.desktop", r#"[Desktop Entry]
+Type=Application
+Name=Oxide File Manager
+Comment=Browse files with the staged Windows file manager through the Oxide NT runtime
+Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\windows\\\\system32\\\\winefile.exe"
+Terminal=false
+Categories=System;FileManager;
+"#),
+    ("oxide-taskmgr.desktop", r#"[Desktop Entry]
+Type=Application
+Name=Oxide Task Manager
+Comment=Show Windows processes and performance through the Oxide NT runtime
+Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\windows\\\\system32\\\\taskmgr.exe"
+Terminal=false
+Categories=System;Monitor;
+"#),
 ];
 fn write_desktop_entries() -> Result<Vec<(PathBuf, &'static str)>, u8> {
     fs::create_dir_all("target/smoke").map_err(|_| 1u8)?;
@@ -337,9 +377,16 @@ mod tests {
         let unescape = |text: &str| { let mut out = String::new(); let mut chars = text.chars(); while let Some(c) = chars.next() { if c == '\\' { assert_eq!(chars.next(), Some('\\'), "malformed escape in {text}"); } out.push(c); } out };
         let exec = |name: &str| { let (_, text) = DESKTOP_ENTRIES.iter().find(|(file, _)| *file == name).unwrap(); text.lines().find_map(|line| line.strip_prefix("Exec=")).unwrap().to_string() };
         assert_eq!(exec("oxide-notepad.desktop"), "/usr/local/bin/windows-notepad-smoke");
-        let wordpad = exec("oxide-wordpad.desktop");
-        let argument = wordpad.strip_prefix("/usr/local/bin/windows-notepad-smoke \"").and_then(|rest| rest.strip_suffix('"')).unwrap();
-        assert_eq!(unescape(&unescape(argument)), r"C:\Program Files\Windows NT\Accessories\wordpad.exe");
+        // Each install path is where the reference setup places the program.
+        for (file, path) in [("oxide-wordpad.desktop", r"C:\Program Files\Windows NT\Accessories\wordpad.exe"),
+            ("oxide-winemine.desktop", r"C:\windows\system32\winemine.exe"), ("oxide-regedit.desktop", r"C:\windows\regedit.exe"),
+            ("oxide-winecfg.desktop", r"C:\windows\system32\winecfg.exe"), ("oxide-winefile.desktop", r"C:\windows\system32\winefile.exe"),
+            ("oxide-taskmgr.desktop", r"C:\windows\system32\taskmgr.exe")] {
+            let exec = exec(file);
+            let argument = exec.strip_prefix("/usr/local/bin/windows-notepad-smoke \"").and_then(|rest| rest.strip_suffix('"')).unwrap();
+            assert_eq!(unescape(&unescape(argument)), path, "{file}");
+        }
+        assert_eq!(DESKTOP_ENTRIES.len(), 7, "every entry's launch path is checked");
     }
     #[test]
     fn separate_launchers_preserve_each_others_diagnostic_logs() {
