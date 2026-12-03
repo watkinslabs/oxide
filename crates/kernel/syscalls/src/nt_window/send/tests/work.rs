@@ -99,3 +99,21 @@ fn display_work_owns_its_record_is_not_a_received_send_and_dies_with_its_window(
     assert_eq!(q.received_send(2),None,"no thread sent it");
     q.cancel_window(8);let _=q.finish(2,w.token,Some(1));assert!(!q.has_for_tid(2),"the destroyed window's display work is dropped");
 }
+#[test]
+fn a_display_burst_leaves_one_queued_configure_with_the_latest_record(){
+    // A live resize reports every pointer step. Each became its own queued
+    // position transaction, applied one stale size at a time, and a burst
+    // past the inbox bound refused the latest size outright.
+    const CONFIGURE:u32=0x8000_1000;
+    let mut q=Queue::new();let rec=|n:u8|{let mut r=[0u8;RECORD_BYTES];r[0]=7;r[8]=n;r};
+    for n in 0..=200u8{assert!(q.admit_display(2,7,CONFIGURE,rec(n)),"step {n} refused");}
+    assert!(q.admit_display(2,8,CONFIGURE,rec(1)),"another window keeps its own");
+    assert_eq!(q.queued(2).len(),2,"one pending configure per window");
+    let w=q.start(2,None).unwrap();assert_eq!(w.message.record,Some(rec(200)),"only the latest state is applied");
+    // Once the thread runs it, a newer report is new work after it.
+    assert!(q.admit_display(2,7,CONFIGURE,rec(201)));
+    assert_eq!(q.queued(2).len(),2);assert_eq!(w.message.hwnd,7);
+    let _=q.finish(2,w.token,Some(1));
+    assert_eq!(q.start(2,None).unwrap().message.hwnd,8,"queue order is kept");
+    assert_eq!(q.start(2,None).unwrap().message.record,Some(rec(201)));
+}

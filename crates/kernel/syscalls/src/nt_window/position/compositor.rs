@@ -1,5 +1,6 @@
 //! Incoming display geometry: the display queues WM_WINE_DISPLAY_CONFIGURE
-//! for the window's thread through the send owner; that thread plans it
+//! for the window's thread through the send owner, one pending per window
+//! holding the latest report (`send::Queue::admit_display`); that thread plans it
 //! (`plan`) against the geometry current when it runs and applies it as
 //! display-origin (`live::apply_display_for_current`).
 use ipc::win32_window::{WindowId,WindowManager,WindowRect};
