@@ -5,6 +5,10 @@ extern crate alloc;
 use vfs::SbStatFs;
 
 pub(crate) const FILE_FS_DEVICE_INFORMATION: u32 = 4;
+/// Handle access a file-system information query requires: none. A
+/// volume query through a handle opened only to synchronize (a drive
+/// root opened for its volume label) must succeed.
+pub(crate) const VOLUME_QUERY_ACCESS: u32 = 0;
 pub(crate) const FILE_FS_SIZE_INFORMATION: u32 = 3;
 pub(crate) const FILE_FS_ATTRIBUTE_INFORMATION: u32 = 5;
 pub(crate) const FILE_FS_VOLUME_INFORMATION: u32 = 1;
@@ -229,6 +233,12 @@ where T: FnOnce() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_synchronize_only_handle_may_query_its_volume() {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        assert_eq!(SYNCHRONIZE & VOLUME_QUERY_ACCESS, VOLUME_QUERY_ACCESS);
+    }
+
     use super::*;
 
     const DISK_DIRECTORY: FileDevice = FileDevice { kind: vfs::FileType::Directory, rdev_major: 0, dev_major: 8 };

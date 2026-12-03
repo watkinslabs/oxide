@@ -444,6 +444,8 @@ pub enum NtService {
     NtSetDefaultLocale = 601,
     /// Replace the user interface language this process reports.
     NtSetDefaultUILanguage = 602,
+    /// Store one window's extended-frame margins `(hwnd, left, right, top, bottom)`.
+    DwmExtendFrame = 603,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -518,6 +520,8 @@ pub enum NtWindowCall {
     InjectKey { key: u16, pressed: u32, repeat: u32 },
     SetTimer { hwnd: u64, id: u64, timeout_ms: u32, proc: u64 },
     KillTimer { hwnd: u64, id: u64 },
+    /// Margins in MARGINS order; a negative one extends the frame over the whole client.
+    ExtendFrame { hwnd: u64, left: i32, right: i32, top: i32, bottom: i32 },
 }
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NtGdiCall {
@@ -1141,6 +1145,7 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 600 { return Some(NtCall { service: NtService::NtInitializeNlsFiles, args }); }
     if service == 601 { return Some(NtCall { service: NtService::NtSetDefaultLocale, args }); }
     if service == 602 { return Some(NtCall { service: NtService::NtSetDefaultUILanguage, args }); }
+    if service == 603 { return Some(NtCall { service: NtService::DwmExtendFrame, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
         1 => NtService::FreeVirtualMemory,
@@ -1242,7 +1247,7 @@ pub fn decode_entry(entry: u64, args: SyscallArgs) -> Option<NtCall> {
 pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
     let a = call.args;
     match call.service {
-        NtService::RelayProbe | NtService::SetWindowRectValues | NtService::BindCompositor => Err(Errno::Enosys),
+        NtService::RelayProbe | NtService::SetWindowRectValues | NtService::BindCompositor | NtService::DwmExtendFrame => Err(Errno::Enosys),
         NtService::AllocateVirtualMemory => Ok(NtMemoryCall::Allocate {
             process: a.a0, base: UserPtr::new(a.a1)?, zero_bits: a.a2,
             size: UserPtr::new(a.a3)?, allocation_type: a.a4 as u32, protect: a.a5 as u32,
@@ -1484,6 +1489,7 @@ pub fn decode_window(call: NtCall) -> Result<NtWindowCall, Errno> {
         NtService::InjectKey => Ok(NtWindowCall::InjectKey { key: a.a0 as u16, pressed: a.a1 as u32, repeat: a.a2 as u32 }),
         NtService::SetWindowTimer => Ok(NtWindowCall::SetTimer { hwnd: a.a0, id: a.a1, timeout_ms: a.a2 as u32, proc: a.a3 }),
         NtService::KillWindowTimer => Ok(NtWindowCall::KillTimer { hwnd: a.a0, id: a.a1 }),
+        NtService::DwmExtendFrame => Ok(NtWindowCall::ExtendFrame { hwnd: a.a0, left: a.a1 as i32, right: a.a2 as i32, top: a.a3 as i32, bottom: a.a4 as i32 }),
         _ => Err(Errno::Enosys),
     }
 }
@@ -1688,3 +1694,4 @@ pub fn decode_terminate(call: NtCall) -> Result<(u64, u32), Errno> {
 #[path = "nt/ordinals.rs"] pub mod ordinals;
 #[path = "nt/windows_abi.rs"] pub mod windows_abi;
 #[cfg(test)] #[path = "nt/tests.rs"] mod tests;
+#[cfg(test)] #[path = "nt/extend_frame_tests.rs"] mod extend_frame_tests;

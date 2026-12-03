@@ -13,6 +13,10 @@ mod lifetime;
 pub(super) use lifetime::{retain_handle, release_handle};
 pub use lifetime::release_temporary;
 
+#[path = "namespace/named_pipe.rs"]
+mod named_pipe;
+pub use named_pipe::{create_pipe_instance, pipe_name, release_pipe_instance};
+
 struct NamedObject {
     path: String,
     object: Arc<NtObject>,
@@ -138,7 +142,7 @@ pub fn resolve_symbolic_links(path: &str) -> Result<String, SymbolicLinkResoluti
 
 fn seed(namespace: &mut Namespace) {
     if !namespace.objects.is_empty() { return; }
-    for path in ["\\", "\\KnownDlls", "\\BaseNamedObjects", "\\Device", "\\Device\\NamedPipe", "\\??", "\\??\\pipe", "\\Sessions", "\\Windows", "\\Windows\\WindowStations"] {
+    for path in ["\\", "\\KnownDlls", "\\BaseNamedObjects", "\\Device", "\\Device\\NamedPipe", "\\??", "\\Sessions", "\\Windows", "\\Windows\\WindowStations"] {
         let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
         namespace.objects.push(NamedObject { path: path.into(), object: NtObject::new(NtObjectType::Directory, id), permanent: true });
     }
@@ -147,6 +151,10 @@ fn seed(namespace: &mut Namespace) {
     let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
     namespace.objects.push(NamedObject { path: DOS_DEVICES_LINK.into(),
         object: NtObject::new_symbolic_link(id, DOS_DEVICES.into()), permanent: true });
+    // `\??\PIPE` reaches the named-pipe device that owns every pipe name.
+    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
+    namespace.objects.push(NamedObject { path: super::pipe::uapi::NAMED_PIPE_LINK.into(),
+        object: NtObject::new_symbolic_link(id, super::pipe::uapi::NAMED_PIPE_DEVICE.into()), permanent: true });
     // The mount point manager device and its DOS name.
     let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
     namespace.objects.push(NamedObject { path: MOUNT_MANAGER_DEVICE.into(),
@@ -154,7 +162,19 @@ fn seed(namespace: &mut Namespace) {
     let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
     namespace.objects.push(NamedObject { path: MOUNT_MANAGER_LINK.into(),
         object: NtObject::new_symbolic_link(id, MOUNT_MANAGER_DEVICE.into()), permanent: true });
+    // The console device and the DOS names of the caller's console.
+    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
+    namespace.objects.push(NamedObject { path: super::condrv::CONDRV_DEVICE.into(),
+        object: NtObject::new(NtObjectType::Device, id), permanent: true });
+    for (link, target) in CONSOLE_LINKS {
+        let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
+        namespace.objects.push(NamedObject { path: link.into(), object: NtObject::new_symbolic_link(id, target.into()), permanent: true });
+    }
 }
+
+/// DOS console names and the console-device names they reach.
+pub const CONSOLE_LINKS: [(&str, &str); 3] = [("\\??\\CONIN$", "\\Device\\ConDrv\\CurrentIn"),
+    ("\\??\\CONOUT$", "\\Device\\ConDrv\\CurrentOut"), ("\\??\\CON", "\\Device\\ConDrv\\Console")];
 
 /// Mount point manager device.
 pub const MOUNT_MANAGER_DEVICE: &str = "\\Device\\MountPointManager";
@@ -196,6 +216,10 @@ pub fn lookup_object(path: &str, kind: NtObjectType) -> Option<Arc<NtObject>> {
 }
 
 /// Create or reopen one named event while retaining one canonical object. # C: O(N_namespace)
+/// A fresh object identity from the namespace's counter, for an unnamed
+/// kernel-owned object. # C: O(1)
+pub(super) fn next_object_id() -> u64 { OBJECT_NAMESPACE.lock().next_id.fetch_add(1, Ordering::Relaxed) }
+
 pub fn create_event(path: &str, manual_reset: bool, initial_state: bool) -> (Arc<NtObject>, NamedObjectState) {
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);

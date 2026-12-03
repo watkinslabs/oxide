@@ -7,6 +7,7 @@
 //   records           — process and thread record layouts
 //   system_records    — system record layouts and size rules
 //   system_process    — process-list and process-id records
+//   firmware_table    — firmware-table provider requests (class 76)
 //   arch              — x86 brand string and feature word, or their refusal
 //   process_query / process_set / thread_query / thread_set /
 //   system_query / system_set — the class tables
@@ -18,6 +19,7 @@
 #[path = "nt_info/records.rs"] pub(crate) mod records;
 #[path = "nt_info/system_records.rs"] pub(crate) mod system_records;
 #[path = "nt_info/system_process.rs"] pub(crate) mod system_process;
+#[path = "nt_info/firmware_table.rs"] pub(crate) mod firmware_table;
 #[path = "nt_info/process_query.rs"] pub(crate) mod process_query;
 #[path = "nt_info/process_set.rs"] pub(crate) mod process_set;
 #[path = "nt_info/thread_query.rs"] pub(crate) mod thread_query;

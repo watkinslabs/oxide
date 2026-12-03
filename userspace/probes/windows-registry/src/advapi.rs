@@ -11,6 +11,8 @@ pub const ERROR_MORE_DATA: u32 = 234;
 pub const ERROR_GEN_FAILURE: u32 = 31;
 pub const ERROR_NO_MORE_ITEMS: u32 = 259;
 pub const ERROR_KEY_DELETED: u32 = 1018;
+/// `ERROR_CHILD_MUST_BE_VOLATILE`.
+pub const ERROR_CHILD_MUST_BE_VOLATILE: u32 = 1021;
 pub const ERROR_DATATYPE_MISMATCH: u32 = 1629;
 pub const ERROR_UNSUPPORTED_TYPE: u32 = 1630;
 
@@ -219,19 +221,19 @@ impl Advapi {
 
     fn open(&mut self, parent: u64, name: &[u16]) -> (u32, Option<u64>) {
         let result = if let Some(root) = root(parent) { self.client.open_utf16(root, name) } else { self.client.open_relative_utf16(KeyHandle(parent), name) };
-        match result { Ok(Response::Handle(handle)) => (ERROR_SUCCESS, Some(handle.raw())), Ok(Response::Failure(error)) => (status_handle(error), None), Ok(_) | Err(_) => (ERROR_GEN_FAILURE, None) }
+        match result { Ok(Response::Handle(handle) | Response::Created { handle, .. }) => (ERROR_SUCCESS, Some(handle.raw())), Ok(Response::Failure(error)) => (status_handle(error), None), Ok(_) | Err(_) => (ERROR_GEN_FAILURE, None) }
     }
 
     fn create(&mut self, parent: u64, name: &[u16]) -> Result<KeyHandle, u32> {
         let result = if let Some(root) = root(parent) { self.client.create_utf16(root, name) } else { self.client.create_relative_utf16(KeyHandle(parent), name) };
-        match result { Ok(Response::Handle(handle)) => Ok(handle), Ok(Response::Failure(error)) => Err(status_handle(error)), Ok(_) | Err(_) => Err(ERROR_GEN_FAILURE) }
+        match result { Ok(Response::Handle(handle) | Response::Created { handle, .. }) => Ok(handle), Ok(Response::Failure(error)) => Err(status_handle(error)), Ok(_) | Err(_) => Err(ERROR_GEN_FAILURE) }
     }
 }
 
 fn root(raw: u64) -> Option<Root> { match raw { HKEY_LOCAL_MACHINE => Some(Root::LocalMachine), HKEY_CURRENT_USER => Some(Root::CurrentUser), HKEY_CLASSES_ROOT => Some(Root::Classes), _ => None } }
 fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::MissingValue => ERROR_FILE_NOT_FOUND, Error::Deleted => ERROR_KEY_DELETED, Error::InvalidPath => ERROR_INVALID_PARAMETER, Error::Io(_) | Error::InvalidFile => ERROR_GEN_FAILURE,
     // Startup-only: reaching a client at all means the lock was taken.
-    Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied => ERROR_ACCESS_DENIED } }
+    Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied => ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => ERROR_CHILD_MUST_BE_VOLATILE } }
 fn status_handle(error: Error) -> u32 { match error { Error::MissingKey => ERROR_INVALID_HANDLE, other => status(other) } }
 fn copy_name(value: &str, buffer: &mut [u16], length: &mut u32) -> u32 {
     let encoded: Vec<u16> = value.encode_utf16().collect();

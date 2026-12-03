@@ -58,6 +58,8 @@ pub(crate) mod nt_desktop_names;
 // Desktop-process policy (`31fl§6`): launch inputs, waits and the desktop procedure.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) mod nt_desktop_process;
+// System processes and the object-server shutdown (`31fl§6`).
+pub(crate) mod nt_system_process;
 // nt_process_create (its sole real caller) is x86-64-only (KI-0713: no
 // AArch64 NtCreateUserProcess yet); kept hosted-testable on every host arch.
 #[cfg(any(test, target_arch = "x86_64"))]
@@ -82,6 +84,9 @@ mod nt_dos_drive;
 mod nt_mount_mgr;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_device_io;
+mod nt_condrv_policy;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_condrv;
 mod nt_file_name;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_name_vfs;
@@ -102,6 +107,13 @@ mod nt_exec;
 mod nt_registry_connect;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file;
+// Named pipes: `nt_pipe` is the service shim, `nt_pipe_io` issues and
+// reports operations, `nt_pipe_name` decodes names and wait requests.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_pipe;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_pipe_io;
+mod nt_pipe_name;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 mod nt_process_image;
 #[cfg(target_os = "oxide-kernel")]

@@ -102,8 +102,8 @@ mod create_lifecycle;
 mod create;
 #[path = "nt_window/bridge.rs"]
 pub(crate) mod bridge;
-#[path = "nt_window/icon_display.rs"]
-pub(crate) mod icon_display;
+#[path = "nt_window/icon_display.rs"] pub(crate) mod icon_display;
+#[path = "nt_window/dwm_frame.rs"] mod dwm_frame;
 #[path = "nt_window/icon_choice.rs"]
 mod icon_choice;
 #[path = "nt_window/geom_trace.rs"]
@@ -121,7 +121,7 @@ pub(crate) use query::hwnd_snapshot_for_current;
 mod accel;
 pub(crate) use accel::{accel_create_for_current, accel_copy_for_current, accel_destroy_for_current, accel_target_for_current};
 pub(crate) use keyboard::{get_key_state_current, get_async_key_state_current,
-    get_keyboard_state_current, set_keyboard_state_current, async_keyboard_state_current};
+    get_keyboard_state_current, keyboard_state_current, set_keyboard_state_current, async_keyboard_state_current};
 pub(crate) use bridge::handle_event as compositor_event;
 pub(crate) use create_lifecycle::{CreateReturnConvention, CreateStructArgs};
 pub(crate) use create::create_window_for_current;

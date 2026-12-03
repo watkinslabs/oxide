@@ -147,6 +147,25 @@ pub(crate) fn child_descriptors(parent: &vfs::FdTable) -> vfs::FdTable {
     table
 }
 
+/// Bound on a handle-list record's entries; a process table holds fewer.
+pub(crate) const MAX_HANDLE_LIST: u64 = 1 << 16;
+/// One x64 `HANDLE` in a handle-list record.
+const HANDLE_BYTES: u64 = 8;
+
+/// Entries a handle-list record of `size` bytes carries; `None` for a
+/// size no list of whole handles within the bound has. # C: O(1)
+pub(crate) fn handle_list_count(size: u64) -> Option<u64> {
+    (size % HANDLE_BYTES == 0 && size / HANDLE_BYTES <= MAX_HANDLE_LIST).then_some(size / HANDLE_BYTES)
+}
+
+/// Whether the child's `ConsoleHandle` is a parent handle the child gets
+/// a duplicate of. Zero (no console) and the negative allocation and
+/// shell markers pass through unchanged. # C: O(1)
+pub(crate) fn console_is_handle(console: u64) -> bool {
+    let value = console as i64;
+    value > 0 && value <= i32::MAX as i64
+}
+
 #[cfg(test)]
 #[path = "tests/nt_process_create_attrs.rs"]
 mod tests;

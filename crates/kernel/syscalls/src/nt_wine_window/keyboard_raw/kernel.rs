@@ -32,7 +32,7 @@ fn to_unicode(args: &[u64]) -> u64 {
     let Some(keys) = read_key_state(state) else { return 0; };
     if buffer == 0 { return 0; }
     // A key-up transition produces no character but still clears the buffer.
-    let character = if scan & SCAN_KEY_UP != 0 { None } else { kbd_layout::vkey_to_wchar(virt, &keys) };
+    let character = kbd_layout::to_unicode(virt, scan, &keys);
     if uaccess::copy_to_user(buffer, &character.unwrap_or(0).to_le_bytes()).is_err() { return 0; }
     if size > 1 && uaccess::copy_to_user(buffer.saturating_add(2), &[0, 0]).is_err() { return 0; }
     translated_length(character.is_some()) as i64 as u64

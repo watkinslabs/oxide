@@ -55,8 +55,10 @@ frames still require positive extents. X11 storage may need a private minimum
 not report that backing size as its Windows geometry. Child HWNDs use their
 parent XID; owned top-level popups use transient ownership instead of parenting.
 Creation, visibility, title, geometry, pixels and destruction flow from the
-canonical kernel window owner. Configure, keyboard/text, pointer and close
-events return to that owner. A WM_DELETE_WINDOW request becomes a Windows close
+canonical kernel window owner. Configure, key, pointer and close events
+return to that owner. Keys carry virtual key and scan code only; characters
+come from the application's TranslateMessage over the thread key state and
+layout, never from the backend (opcode 0x104 unassigned). A WM_DELETE_WINDOW request becomes a Windows close
 request, not an unconditional process kill. Stale handles/events are rejected.
 
 Reparent opcode9 carries canonical native-parent HWND u64 (zero means desktop)
@@ -185,6 +187,18 @@ differs. A monochrome icon or an image over the edge bound publishes nothing.
 The backend replaces `_NET_WM_ICON` (CARDINAL/32) on the window's XID and
 deletes it for an empty record. Hosted real-X-server regression reads the
 property back on a second connection.
+
+## Extended frame
+
+| Item | Contract |
+|---|---|
+| Edge | `DwmExtendFrameIntoClientArea` issues tagged service `DwmExtendFrame` (603) with `(hwnd, left, right, top, bottom)` in MARGINS order; null margins = `E_INVALIDARG`, unknown window = `E_HANDLE` |
+| Store | Margins live in the window record's attributes; dropped with the window |
+| Band | Per side: nonclient inset of the client rectangle + margin; any negative margin = whole surface; all zero = none; top levels only |
+| Wire | ExtendedFrame opcode12, 20 bytes: u32 kind (0 none, 1 band, 2 whole), u32 left, top, right, bottom insets from the surface edges; kinds 0/2 carry zero insets |
+| Publication | On the call, at creation before visibility, after each geometry publication |
+| Pixels | Frame payloads carry the surface's own alpha byte; GDI drawing leaves it zero |
+| Composition | Inside the band: premultiplied source-over onto the desktop header-bar colour (focused `#ffffff`, unfocused `#fafafb`); outside: opaque. The band is in top-level coordinates and covers child windows' pixels too. Band or focus change re-puts every held surface of the tree |
 
 ## Verification
 

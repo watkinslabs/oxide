@@ -42,3 +42,11 @@ fn an_abandoned_mutant_is_reported_once_to_its_acquirer() {
     assert!(!took_abandoned(&object, 42));
     assert!(!took_abandoned(&sched::nt_object::NtObject::new_event(2, true, true), 42));
 }
+
+#[test]
+fn a_console_handle_is_waitable_through_its_sync_event() {
+    use sched::nt_object::{condrv::ConDrvObject, NtEvent, NtObject};
+    assert!(object_waitable(&NtObject::new_condrv(1, ConDrvObject::Input, Some(NtEvent::new_shared(true, false)))));
+    assert!(!object_waitable(&NtObject::new_condrv(2, ConDrvObject::Connection, None)));
+    assert!(!object_waitable(&NtObject::new(NtObjectType::Device, 3)), "a device without a sync is not a wait target");
+}

@@ -78,8 +78,8 @@ impl RuntimeHandover {
 /// on; the loader has no business naming them itself.
 /// # C: O(image bytes + runtime bytes)
 pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
-    input: &process_env::EnvironmentInput<'_>, stack_base: u64, stack_top: u64,
-    selectors: nt_context::UserSelectors)
+    input: &process_env::EnvironmentInput<'_>, params: &process_env::NtProcessParameters<'_>,
+    stack_base: u64, stack_top: u64, selectors: nt_context::UserSelectors)
     -> Result<RuntimeHandover, pe::Error> {
     // The module's own service numbering, before anything is mapped.
     let runtime_parsed = pe::parse(runtime_blob)?;
@@ -112,7 +112,7 @@ pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
             full_name: RUNTIME_PATH, base_name: "ntdll.dll" },
     ];
     let environment = process_env::build_for_runtime_loader(&environment_input, &modules,
-        &process_env::NtProcessParameters::default_for(), stack_base, stack_top, as_)?;
+        params, stack_base, stack_top, as_)?;
 
     let entry_state = crate::pe_loader::initial_entry_state_with_environment(&image, stack_top, &environment)?;
     // The initial thread starts like every other: the thread-start routine

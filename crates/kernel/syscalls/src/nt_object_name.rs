@@ -10,6 +10,7 @@
 pub(crate) const ATTRIBUTES_LENGTH: u64 = 0;
 pub(crate) const ATTRIBUTES_ROOT_DIRECTORY: u64 = 8;
 pub(crate) const ATTRIBUTES_OBJECT_NAME: u64 = 16;
+pub(crate) const ATTRIBUTES_ATTRIBUTES: u64 = 24;
 /// Size the record declares of itself on this ABI. A caller declaring less has
 /// not filled the name and root fields this layer reads.
 pub(crate) const ATTRIBUTES_BYTES: u32 = 48;

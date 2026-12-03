@@ -81,36 +81,6 @@ fn one_alt_side_released_leaves_the_other_holding_the_context() {
 }
 
 #[test]
-fn text_after_a_system_key_down_is_a_system_character() {
-    let mut latch = SysKeyLatch::default();
-    let alt = down(&mut latch, VK_LMENU);
-    latch.note_key_message(alt.message, 0x2038_0001);
-    let f = down(&mut latch, VK_F);
-    latch.note_key_message(f.message, 0x2021_0001);
-    assert_eq!(latch.char_message(), (WM_SYSCHAR, 0x2021_0001));
-    // The key context is consumed: text with none before it is ordinary.
-    assert_eq!(latch.char_message(), (WM_CHAR, 1));
-}
-
-#[test]
-fn text_after_an_ordinary_key_down_is_an_ordinary_character() {
-    let mut latch = SysKeyLatch::default();
-    let a = down(&mut latch, VK_A);
-    latch.note_key_message(a.message, 0x001e_0001);
-    assert_eq!(latch.char_message(), (WM_CHAR, 0x001e_0001));
-}
-
-#[test]
-fn a_key_release_leaves_no_character_context_behind() {
-    let mut latch = SysKeyLatch::default();
-    let a = down(&mut latch, VK_A);
-    latch.note_key_message(a.message, 0x001e_0001);
-    let release = up(&mut latch, VK_A);
-    latch.note_key_message(release.message, 0xc01e_0001u32 as i32 as i64);
-    assert_eq!(latch.char_message(), (WM_CHAR, 1));
-}
-
-#[test]
 fn the_context_bit_is_the_bit_the_default_procedure_reads() {
     let mut latch = SysKeyLatch::default();
     let alt = down(&mut latch, VK_LMENU);

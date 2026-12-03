@@ -46,22 +46,6 @@ fn published_object_name_is_canonical_and_unnamed_objects_have_none() {
 }
 
 #[test]
-fn named_pipe_publication_preserves_one_namespace_identity() {
-    let table = super::super::NtHandleTable::new();
-    let config = super::super::NtPipeConfig { pipe_type: 0, read_mode: 0,
-        completion_mode: 0, max_instances: 1, inbound_quota: 4096,
-        outbound_quota: 4096, timeout_100ns: -1, sharing: 3 };
-    let first = table.new_named_pipe(config);
-    let (published, state) = publish("\\BaseNamedObjects\\oxide-pipe", first.clone());
-    assert_eq!(state, NamedObjectState::Created);
-    assert!(Arc::ptr_eq(&published, &first));
-    let second = table.new_named_pipe(config);
-    let (existing, state) = publish("\\basenamedobjects\\OXIDE-PIPE", second);
-    assert_eq!(state, NamedObjectState::Existing);
-    assert!(Arc::ptr_eq(&existing, &first));
-}
-
-#[test]
 fn named_event_creation_reuses_identity_and_rejects_type_collision() {
     let path = "\\BaseNamedObjects\\f1450_event";
     let (first, first_state) = create_event(path, false, false);
@@ -302,4 +286,12 @@ fn mount_manager_device_is_reached_through_its_dos_name() {
         .iter().any(|(name, kind)| name == "MountPointManager" && kind == "Device"));
     assert!(directory_entries(&lookup_directory(DOS_DEVICES).unwrap())
         .iter().any(|(name, kind)| name == "MountPointManager" && kind == "SymbolicLink"));
+}
+
+#[test]
+fn console_dos_names_reach_the_console_device_names() {
+    assert!(lookup_object(crate::nt_object::condrv::CONDRV_DEVICE, NtObjectType::Device).is_some());
+    assert_eq!(resolve_symbolic_links("\\??\\CONIN$").unwrap(), "\\Device\\ConDrv\\CurrentIn");
+    assert_eq!(resolve_symbolic_links("\\??\\conout$").unwrap(), "\\Device\\ConDrv\\CurrentOut");
+    assert_eq!(resolve_symbolic_links("\\DosDevices\\CON").unwrap(), "\\Device\\ConDrv\\Console");
 }

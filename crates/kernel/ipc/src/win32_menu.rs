@@ -105,12 +105,14 @@ impl MenuManager {
     }
 
     /// The band one bar of items claims: the top border plus the tallest row.
-    /// # C: O(N_items^2)
+    /// Its height is what the nonclient size calculation takes off the client
+    /// area and what `SM_CYMENU` grows a window rectangle by, so the border
+    /// row is inside it. # C: O(N_items^2)
     pub fn bar_rect(&self, menu: MenuId, origin: MenuRect, metrics: &MenuMetrics) -> Result<MenuRect, MenuError> {
         let count = self.count(menu)?;
         if count == 0 { return Ok(MenuRect { left: origin.left, top: origin.top, right: origin.left, bottom: origin.top }); }
         let last = self.bar_item_rect(menu, count - 1, origin, metrics)?;
-        Ok(MenuRect { left: origin.left, top: last.top, right: last.right, bottom: last.bottom })
+        Ok(MenuRect { left: origin.left, top: origin.top, right: last.right, bottom: last.bottom })
     }
 
     /// Destroy a menu and all of its owned items. # C: O(N_menus)

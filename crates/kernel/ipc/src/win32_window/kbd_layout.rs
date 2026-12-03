@@ -1,6 +1,7 @@
 //! Keyboard layout queries over the US layout tables: virtual key to scan
 //! code and back, virtual key to character, character to virtual key, and the
-//! scan-code key names.
+//! scan-code key names. Child: `translate` (TranslateMessage and
+//! ToUnicodeEx over these tables).
 
 use alloc::vec::Vec;
 use super::kbd_tables::*;
@@ -179,6 +180,10 @@ pub fn key_name(lparam: u32) -> Option<Vec<u16>> {
     if character == 0 { return Some(Vec::new()); }
     Some(alloc::vec![character])
 }
+
+#[path = "kbd_layout/translate.rs"]
+pub mod translate;
+pub use translate::{to_unicode, translate, Translation};
 
 #[cfg(test)]
 #[path = "tests/kbd_layout.rs"]

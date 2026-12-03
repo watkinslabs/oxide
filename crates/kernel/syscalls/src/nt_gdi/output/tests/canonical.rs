@@ -26,7 +26,7 @@ fn getdc_draw_release_without_endpaint_publishes_canonical_backing_then_becomes_
         // (1,1)-(3,3) and that sub-rectangle is the whole payload: the first
         // carried pixel is the fill, not the backing's untouched origin.
         assert_eq!(frame.payload.len(),PIXELS+2*2*4);
-        assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0xffabcdefu32.to_le_bytes());true
+        assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0x00abcdefu32.to_le_bytes());true
     },|token,success|{assert_eq!(token.dc,backing);assert!(success);owner.lock().unwrap().finish_output(token,success);}),Ok(FlushOutcome::Presented));
     assert!(owner.lock().unwrap().pending_outputs().unwrap().is_empty());
     assert_eq!(flush_one(||capture(&owner),|_|panic!("clean output published"),|_,_|panic!("clean ACK")),Ok(FlushOutcome::Clean));
@@ -92,7 +92,7 @@ fn explicit_clean_zero_frame_reserves_then_acknowledges_and_failure_remains_pend
     let busy=prepare_explicit(&mut g,7,dc).unwrap();
     assert!(matches!(reserve_prepared(&mut g,busy),Err(PrepareError::Busy)));
     let status=publish_prepared(prepared,|record|{
-        assert_eq!(&record.payload[PIXELS..PIXELS+4],&0xff000000u32.to_le_bytes());0
+        assert_eq!(&record.payload[PIXELS..PIXELS+4],&0x00000000u32.to_le_bytes());0
     },|token,success|{g.finish_output(token,success);});assert_eq!(status,0);
     // The busy explicit request may have advanced pending generation; finish it normally.
     let prepared=prepare_explicit(&mut g,7,dc).unwrap();

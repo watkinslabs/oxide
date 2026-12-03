@@ -5,6 +5,7 @@
 //! - `style.rs`    — style-bit edits, AlterWindowStyle and EnableWindow.
 //! - `extras.rs`   — help context, layered attributes, window region.
 //! - `titlebar.rs` — title-bar element state from the window's styles.
+//! - `dwm_frame.rs` — extended-frame margins and the band they compose.
 
 use alloc::vec::Vec;
 use super::{WindowError, WindowId, WindowManager, WindowRect};
@@ -36,6 +37,8 @@ pub struct WindowAttributes {
     pub region: Option<Vec<WindowRect>>,
     /// Whether the non-client area is currently drawn active.
     pub nc_activated: bool,
+    /// Extended-frame margins (`dwm_frame.rs`); absent means none set.
+    pub dwm_margins: Option<DwmMargins>,
 }
 
 /// What an enable transition asks the caller to do beyond the style edit.
@@ -57,6 +60,9 @@ pub use style::{ex_style_long_value, fix_ex_style, style_long_value};
 mod extras;
 #[path = "attributes/titlebar.rs"]
 mod titlebar;
+#[path = "attributes/dwm_frame.rs"]
+mod dwm_frame;
+pub use dwm_frame::{extended_frame, DwmMargins};
 pub use titlebar::{title_bar_state, TITLE_BAR_ELEMENTS, STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_INVISIBLE,
     STATE_SYSTEM_UNAVAILABLE};
 
@@ -66,3 +72,6 @@ mod style_tests;
 #[cfg(test)]
 #[path = "attributes/tests/extras.rs"]
 mod extras_tests;
+#[cfg(test)]
+#[path = "attributes/tests/dwm_frame.rs"]
+mod dwm_frame_tests;

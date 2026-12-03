@@ -1,0 +1,44 @@
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -66,11 +66,41 @@
+ /**********************************************************************
+  *           DwmExtendFrameIntoClientArea    (DWMAPI.@)
+  */
++/* Oxide: the kernel owns the window record and its extended-frame margins.
++ * The tagged service selector is the kernel's NT service namespace with the
++ * extend-frame service number; arguments travel in the kernel's syscall
++ * registers as (hwnd, left, right, top, bottom). */
++#define OXIDE_NT_SERVICE_NAMESPACE   0x4e54000000000000ull
++#define OXIDE_SERVICE_DWM_EXTEND_FRAME 603
++#define OXIDE_STATUS_INVALID_HANDLE  0xc0000008ull
++
+ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
+ {
++#ifdef __x86_64__
++    unsigned long long status;
++    register long long top __asm__("r10");
++    register long long bottom __asm__("r8");
++
++    TRACE("(%p, %p)\n", hwnd, margins);
++
++    if (!margins)
++        return E_INVALIDARG;
++    top = margins->cyTopHeight;
++    bottom = margins->cyBottomHeight;
++    __asm__ volatile( "syscall"
++                      : "=a" (status)
++                      : "0" (OXIDE_NT_SERVICE_NAMESPACE | OXIDE_SERVICE_DWM_EXTEND_FRAME),
++                        "D" ((ULONG_PTR)hwnd), "S" ((long long)margins->cxLeftWidth),
++                        "d" ((long long)margins->cxRightWidth), "r" (top), "r" (bottom)
++                      : "rcx", "r11", "memory" );
++    if (status == OXIDE_STATUS_INVALID_HANDLE)
++        return E_HANDLE;
++    return status ? E_FAIL : S_OK;
++#else
+     FIXME("(%p, %p) stub\n", hwnd, margins);
+ 
+     return S_OK;
++#endif
+ }
+ 
+ /**********************************************************************

@@ -98,7 +98,7 @@ pub use defer::{DeferBatches, DeferError, DeferredPosition, SWP_FRAMECHANGED, SW
     SWP_NOZORDER, SWP_SHOWWINDOW};
 #[path = "win32_window/attributes.rs"]
 mod attributes;
-pub use attributes::{ex_style_long_value, fix_ex_style, style_long_value, title_bar_state, EnableOutcome, LayeredAttributes, WindowAttributes,
+pub use attributes::{ex_style_long_value, fix_ex_style, style_long_value, title_bar_state, EnableOutcome, LayeredAttributes, DwmMargins, extended_frame, WindowAttributes,
     LWA_ALPHA, LWA_COLORKEY, STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_UNAVAILABLE,
     TITLE_BAR_ELEMENTS, ULW_ALPHA, ULW_COLORKEY, ULW_EX_NORESIZE, ULW_OPAQUE, WDA_NONE};
 #[path = "win32_window/clipboard.rs"]
@@ -297,9 +297,7 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
     /// Extra information this thread set, which the next retrieval resets.
     message_extra: i64,
     /// Pointers this thread has seen, in the order they were first reported.
-    pointers: Vec<pointer::Pointer>,
-    /// Window the last key-down this thread retrieved went to (`key_target.rs`).
-    key_window: Option<WindowId> }
+    pointers: Vec<pointer::Pointer> }
 
 mod message_queue;
 

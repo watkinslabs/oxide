@@ -115,6 +115,12 @@ decl_lock_class! {
     // releases it, formats the record, and only then takes this. No tracked
     // lock is ever acquired while it is held.
     PerfRing     = 93,
+    // One console session's host queue (`sched::nt_object::condrv`). Held
+    // while it sets or resets the session's sync events and wakes blocked
+    // clients (wait lists and wait blocks, `TaskList` 100), so an event's
+    // state never disagrees with the queue it reflects. Never nested with
+    // another session's lock; screen-buffer releases run after it drops.
+    NtConsole    = 94,
     // Internal gate of a SLEEPING mutex (`sched::live::Mutex`). Held only to
     // decide "take it or enqueue", never across the sleep itself, and the
     // enqueue takes the wait list (`TaskList`, 100) while holding it — so it

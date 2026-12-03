@@ -17,6 +17,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if let NtWindowCall::BeginPaint { hwnd, rect } = operation { return Some(paint::begin(hwnd, rect)); }
     // SetFocus sends its notifications with no GUI lock held (`activation`).
     if let NtWindowCall::SetFocus { hwnd } = operation { return Some(activation::set_focus_for_current(hwnd)); }
+    // The display is handed the band with no GUI lock held (`dwm_frame.rs`).
+    if let NtWindowCall::ExtendFrame { hwnd, left, right, top, bottom } = operation { return Some(dwm_frame::extend_for_current(hwnd, left, right, top, bottom)); }
     // Destruction sends its messages with no GUI lock held (`destroy.rs`).
     if let NtWindowCall::Destroy { hwnd } = operation { return Some(destroy::destroy_for_current(hwnd)); }
     // Every show has one owner, which sends its messages with no GUI lock held.
@@ -212,8 +214,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     let Some(record) = state.get(window) else { return Some(STATUS_INVALID_HANDLE); };
                     (Some(record.parent.map(|parent| parent.raw() as u64).unwrap_or(0)), None, None)
                 }
-                // Answered before the lock by the one show owner.
-                NtWindowCall::Show { .. } => return Some(STATUS_INVALID_PARAMETER),
+                // Answered before the lock by their one owners.
+                NtWindowCall::Show { .. } | NtWindowCall::ExtendFrame { .. } => return Some(STATUS_INVALID_PARAMETER),
                 NtWindowCall::Invalidate { hwnd, rect, erase } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     let requested = rect.and_then(|pointer| read_rect(pointer));

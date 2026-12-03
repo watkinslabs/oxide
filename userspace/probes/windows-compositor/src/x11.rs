@@ -4,7 +4,7 @@ use std::ptr;
 
 use crate::ffi;
 use crate::geometry::{MonitorSnapshot, Rect};
-use crate::keyboard::{evdev_x11_scan, key_flags, keysym_to_vk};
+use crate::keyboard::{evdev_x11_scan, event_vk, key_flags};
 use crate::protocol::{validate_title, BridgeCommand, BridgeEvent, Frame, InputEvent, NativeTransport, TransportError};
 
 pub type Xid = u32;
@@ -36,6 +36,8 @@ pub(crate) mod requests;
 mod title;
 #[path = "x11/icon.rs"]
 mod icon;
+#[path = "x11/frame_material.rs"]
+mod frame_material;
 #[path = "x11/trace.rs"]
 mod trace;
 pub use decode::decode_event;
@@ -57,7 +59,11 @@ struct Window { xid: Xid, parent: Xid, gc: ffi::Gcontext, rect: Rect, width: u32
     /// The window manager maps this window (it is not override-redirect).
     managed: bool,
     /// The window's background is its surface, set for a map in flight.
-    map_background: bool }
+    map_background: bool,
+    /// The band composed over frame material (`frame_material`).
+    extended: syscall::nt_compositor::extended_frame::ExtendedFrame,
+    /// The window holds the desktop's focus, which picks its frame material.
+    active: bool }
 
 pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keymap: *mut ffi::XkbKeymap, state: *mut ffi::XkbState, context: *mut ffi::XkbContext, max_request_bytes: usize, root: Xid, visual: ffi::Visualid, depth: u8, screen: Rect, atoms: Atoms, windows: BTreeMap<u32, Window>, xid_to_hwnd: BTreeMap<Xid, u32>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent> }
 
@@ -178,6 +184,7 @@ impl Backend {
             BridgeCommand::Position { hwnd, insertion, activate } => { self.position(hwnd, insertion, activate)?; Ok(Vec::new()) }
             BridgeCommand::Caret { hwnd, snapshot } => { self.update_caret(hwnd, snapshot)?; Ok(Vec::new()) }
             BridgeCommand::Commit { hwnd } => { self.commit(hwnd)?; Ok(Vec::new()) }
+            BridgeCommand::ExtendedFrame { hwnd, band } => { self.set_extended_frame(hwnd, band)?; Ok(Vec::new()) }
             BridgeCommand::Destroy { hwnd } => { self.destroy(hwnd)?; Ok(Vec::new()) }
         }
     }
@@ -252,7 +259,7 @@ impl Backend {
         // A top level has presented nothing yet: its first frame maps it.
         if crate::first_frame::may_map(!is_child, requested_visible, width, height, false) { unsafe { ffi::xcb_map_window(self.conn, xid); } }
         trace::request(hwnd, xid, "create", format_args!("parent={x_parent:#x} owner={parent:#x} override={override_redirect} rect={rect:?} visible={requested_visible}"));
-        self.windows.insert(hwnd, Window { xid, parent: x_parent, gc, rect, width, height, requested_visible, configure_sequence, surface: None, caret: crate::caret::Surface::default(), activation_pending: false, viewable: false, exposed: None, committed: false, managed: override_redirect == 0, map_background: false }); self.xid_to_hwnd.insert(xid, hwnd); Ok(())
+        self.windows.insert(hwnd, Window { xid, parent: x_parent, gc, rect, width, height, requested_visible, configure_sequence, surface: None, caret: crate::caret::Surface::default(), activation_pending: false, viewable: false, exposed: None, committed: false, managed: override_redirect == 0, map_background: false, extended: Default::default(), active: false }); self.xid_to_hwnd.insert(xid, hwnd); Ok(())
     }
 
     /// Apply one frame's sub-rectangle to the surface this backend retains for
@@ -323,6 +330,8 @@ impl Backend {
         // the retained surface keeps what the application drew and no second
         // copy of the window exists to hold a composite.
         let overlay = window.caret.covered();
+        // A band composes the top level's whole tree, children included.
+        let placement = self.band_placement(window);
         let damage_width = (damage.right - damage.left) as usize;
         let payload_limit = self.max_request_bytes.saturating_sub(32).max(4);
         let tile_width = damage_width.min(payload_limit / 4).max(1);
@@ -332,8 +341,9 @@ impl Backend {
             for row in y..y + h {
                 let line = surface.run(row, x, w).ok_or(BackendError::InvalidCommand)?;
                 let touched = overlay.is_some_and(|o| (row as i32) >= o.top && (row as i32) < o.bottom && (x as i32) < o.right && ((x + w) as i32) > o.left);
-                if touched { for (index, pixel) in line.iter().enumerate() { damaged.extend_from_slice(&(pixel ^ window.caret.xor_at((x + index) as i32, row as i32)).to_le_bytes()); } }
-                else { for pixel in line { damaged.extend_from_slice(&pixel.to_le_bytes()); } }
+                let shown = |index: usize, pixel: u32| placement.map_or(pixel, |m| m.shown((x + index) as i64, row as i64, pixel));
+                if touched { for (index, pixel) in line.iter().enumerate() { damaged.extend_from_slice(&(shown(index, *pixel) ^ window.caret.xor_at((x + index) as i32, row as i32)).to_le_bytes()); } }
+                else { for (index, pixel) in line.iter().enumerate() { damaged.extend_from_slice(&shown(index, *pixel).to_le_bytes()); } }
             }
             // Submit every tile before checking the batch, retaining each error cookie.
             // SAFETY: connection, window and graphics context are live for the backend, and the tile buffer covers data_len bytes.
@@ -398,11 +408,10 @@ impl Backend {
     /// all and is dropped, which is the same answer the translation gives for
     /// a window destroyed between the server's dispatch and this poll.
     fn retarget_input(&self, input: InputEvent) -> Option<InputEvent> {
-        let xid = match input { InputEvent::Key { hwnd, .. } | InputEvent::Text { hwnd, .. } | InputEvent::Button { hwnd, .. } | InputEvent::Motion { hwnd, .. } | InputEvent::Pointer { hwnd, .. } | InputEvent::Focus { hwnd, .. } => hwnd };
+        let xid = match input { InputEvent::Key { hwnd, .. } | InputEvent::Button { hwnd, .. } | InputEvent::Motion { hwnd, .. } | InputEvent::Pointer { hwnd, .. } | InputEvent::Focus { hwnd, .. } => hwnd };
         let hwnd = self.xid_to_hwnd.get(&xid).copied()?;
         Some(match input {
             InputEvent::Key { press, virtual_key, scan_code, modifiers, .. } => InputEvent::Key { hwnd, press, virtual_key, scan_code, modifiers },
-            InputEvent::Text { utf8, .. } => InputEvent::Text { hwnd, utf8 },
             InputEvent::Button { press, button, x, y, state, .. } => InputEvent::Button { hwnd, press, button, x, y, state },
             InputEvent::Motion { x, y, state, .. } => InputEvent::Motion { hwnd, x, y, state },
             InputEvent::Pointer { x, y, buttons, wheel, hwheel, .. } => InputEvent::Pointer { hwnd, x, y, buttons, wheel, hwheel },
@@ -418,14 +427,12 @@ impl Backend {
             let mut base_syms = ptr::null();
             let base_count = unsafe { ffi::xkb_keymap_key_get_syms_by_level(self.keymap, keycode as u32, layout, 0, &mut base_syms) };
             let base_keysym = if base_count > 0 && !base_syms.is_null() { unsafe { *base_syms } } else { keysym };
-            let virtual_key = keysym_to_vk(base_keysym).or_else(|| keysym_to_vk(keysym))?;
+            let virtual_key = event_vk(base_keysym, keysym)?;
             let was_down = self.down_keys.get(&keycode).copied().unwrap_or(false);
             let modifiers = key_flags(scan, press, was_down);
             if press { self.down_keys.insert(keycode, true); } else { self.down_keys.remove(&keycode); }
-            if press {
-                let mut text = [0u8; 32]; let n = unsafe { ffi::xkb_state_key_get_utf8(self.state, keycode as u32, text.as_mut_ptr() as *mut libc::c_char, text.len()) };
-                if n > 0 { let bytes = &text[..(n as usize).saturating_add(1).min(text.len())]; if let Ok(Some(value)) = crate::keyboard::state_utf8(bytes, n, true) { self.pending.push_back(BridgeEvent::Input(InputEvent::Text { hwnd, utf8: value.as_bytes().to_vec() })); } }
-            }
+            // A key is reported as a key only: the character it makes is
+            // TranslateMessage's, from the key state the window's thread keeps.
             Some(BridgeEvent::Input(InputEvent::Key { hwnd, press, virtual_key, scan_code: scan.code, modifiers }))
         } else { self.map_pointer(input) }
     }

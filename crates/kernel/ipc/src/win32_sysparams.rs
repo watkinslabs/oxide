@@ -290,6 +290,22 @@ pub const NONCLIENT_DIMENSION_OFFSETS: [usize; 9] = [4, 8, 12, 16, 20, 116, 120,
 /// Byte offsets the profile's faces sit at inside the record.
 pub const NONCLIENT_FACE_OFFSETS: [usize; NONCLIENT_FACES] = [24, 124, 224, 316, 408];
 
+/// What one written nonclient record carries: its dimension words in
+/// `NONCLIENT_DIMENSIONS` order, read at their own offsets after the size
+/// field, and its five faces in profile order. `None` when the record is
+/// shorter than its last face. # C: O(1)
+pub fn decode_nonclient_record(record: &[u8]) -> Option<([i32; 9], [[u8; LOGFONTW_BYTES]; NONCLIENT_FACES])> {
+    let mut words = [0i32; 9];
+    for (word, offset) in words.iter_mut().zip(NONCLIENT_DIMENSION_OFFSETS) {
+        *word = i32::from_le_bytes(record.get(offset..offset + 4)?.try_into().ok()?);
+    }
+    let mut faces = [[0u8; LOGFONTW_BYTES]; NONCLIENT_FACES];
+    for (face, offset) in faces.iter_mut().zip(NONCLIENT_FACE_OFFSETS) {
+        face.copy_from_slice(record.get(offset..offset + LOGFONTW_BYTES)?);
+    }
+    Some((words, faces))
+}
+
 /// The slot one reading action names. # C: O(N_entries)
 pub fn slot_of_get(action: u32) -> Option<usize> {
     if action == NO_ACTION { return None; }
