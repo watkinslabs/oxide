@@ -119,7 +119,7 @@ impl NtHandleTable {
         Arc::new(NtObject { kind: NtObjectType::Job, id, event: Some(job.sync()), semaphore: None, mutant: None,
             timer: None, completion: None, activation: None, token: None, job: Some(job), pipe: None, pipe_endpoint: None, file: None, file_info: None,
             section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None })
+            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
     }
 
     /// Wrap one pipe end in a handle object. # C: O(1)
@@ -130,7 +130,7 @@ impl NtHandleTable {
             mutant: None, timer: None, completion: None, activation: None, token: None, job: None,
             pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), file: None, file_info: None, section: None,
             symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None })
+            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
     }
 
     /// Allocate a waitable NT timer with a stable identity. # C: O(1)
@@ -143,7 +143,7 @@ impl NtHandleTable {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         Arc::new(NtObject { kind: NtObjectType::CompletionPort, id, event: None, semaphore: None,
             mutant: None, timer: None, completion: Some(Arc::new(NtCompletionPort::new(concurrency))), activation: None, token: None, job: None,
-            file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None })
+            file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
     }
 
     pub fn new_token(&self, uid: u32, gid: u32) -> Arc<NtObject> {
@@ -467,11 +467,19 @@ mod lifetime_tests;
 #[path = "handle/granted_access_tests.rs"]
 mod granted_access_tests;
 
-/// Drop one handle reference; the last handle to a job runs its close rule.
-/// # C: O(N_namespace) plus a kill-on-close termination
+/// Drop one handle reference; the last handle to a job runs its close
+/// rule, to a device file queues its CLOSE IRP, to a device manager
+/// destroys it (`31gi§2`).
+/// # C: O(N_namespace) plus a kill-on-close termination or manager teardown
 fn release(object: &Arc<NtObject>) -> bool {
     let last = namespace::release_handle(object);
-    if last { if let Some(job) = object.job() { job.last_handle_closed(); } }
+    if last {
+        if let Some(job) = object.job() { job.last_handle_closed(); }
+        if object.device_file().is_some() {
+            super::driver::NtDeviceManager::file_closed(object, crate::current().map(super::driver::NtDeviceManager::requester));
+        }
+        if let Some(manager) = object.device_manager() { manager.destroy(); }
+    }
     last
 }
 

@@ -24,6 +24,7 @@ pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, l
     let Some(object) = table.get(native, crate::nt_file_volume_abi::VOLUME_QUERY_ACCESS) else {
         return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
     };
+    if object.device_file().is_some() { return crate::nt_driver_io::volume(cur, &object, io_status, information, length, class); }
     if let Some(console) = object.condrv() {
         let (status, payload) = crate::nt_condrv::volume_information(console, class, length as usize);
         if status != 0 { return finish(io_status, u64::from(status), 0); }

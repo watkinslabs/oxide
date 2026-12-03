@@ -95,6 +95,16 @@ decl_lock_class! {
     MountTable   = 70,
     Namespace    = 75,
     FdTable      = 80,
+    // One driver-host device manager (`sched::nt_object::driver`): its
+    // device list, IRP queue, unfinished-IRP set and kernel-object map. Held
+    // while it inserts host handles and sets or resets the manager's sync
+    // event (handle tables and wait lists, `TaskList` 100). Handle closes,
+    // reference drops and IRP completions run after it is released.
+    NtDeviceManager = 86,
+    // One IRP's own state (`sched::nt_object::driver`): taken alone by a
+    // waiting caller, or nested directly inside `NtDeviceManager`. Never
+    // nested with another IRP's lock.
+    NtDeviceIo   = 87,
     SignalQueue  = 90,
     // Per-tid registry of open task-scoped perf events (`fs::perf::inherit`),
     // Linux's per-task `perf_event_context::event_list`. Snapshotted (Arcs
