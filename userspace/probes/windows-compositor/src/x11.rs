@@ -41,6 +41,8 @@ mod frame_material;
 mod trace;
 #[path = "x11/keyboard.rs"]
 mod keyboard;
+#[path = "x11/client_surface.rs"]
+mod client_surface;
 pub use decode::decode_event;
 
 #[derive(Debug)]
@@ -66,7 +68,9 @@ struct Window { xid: Xid, parent: Xid, gc: ffi::Gcontext, rect: Rect, width: u32
     /// The window holds the desktop's focus, which picks its frame material.
     active: bool }
 
-pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keymap: *mut ffi::XkbKeymap, state: *mut ffi::XkbState, context: *mut ffi::XkbContext, max_request_bytes: usize, root: Xid, visual: ffi::Visualid, depth: u8, screen: Rect, atoms: Atoms, windows: BTreeMap<u32, Window>, xid_to_hwnd: BTreeMap<Xid, u32>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent>,
+pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keymap: *mut ffi::XkbKeymap, state: *mut ffi::XkbState, context: *mut ffi::XkbContext, max_request_bytes: usize, root: Xid, visual: ffi::Visualid, depth: u8, screen: Rect, atoms: Atoms, windows: BTreeMap<u32, Window>, xid_to_hwnd: BTreeMap<Xid, u32>,
+    /// Client surfaces this backend placed, by XID, with their window (`client_surface`).
+    client_surfaces: BTreeMap<Xid, u32>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent>,
     /// The display's keymap record, described once (`keyboard`).
     layouts: Option<syscall::nt_compositor::keymap::Keymap> }
 
@@ -150,7 +154,7 @@ impl Backend {
         if state.is_null() { unsafe { ffi::xkb_keymap_unref(keymap); ffi::xkb_context_unref(context); ffi::xcb_disconnect(conn); } return Err(BackendError::X11); }
         Self::stage(started, "keymap-ready");
         let max_request_bytes = (unsafe { ffi::xcb_get_maximum_request_length(conn) } as usize).saturating_mul(4).min(64 * 1024);
-        Ok(Self { readback: readback::State::default(), conn, keymap, state, context, max_request_bytes, root, visual: screen.root_visual, depth: screen.root_depth, screen: screen_rect, atoms, windows: BTreeMap::new(), xid_to_hwnd: BTreeMap::new(), down_keys: BTreeMap::new(), extra_buttons: 0, pending: VecDeque::new(), layouts: None }.with_keymap())
+        Ok(Self { readback: readback::State::default(), conn, keymap, state, context, max_request_bytes, root, visual: screen.root_visual, depth: screen.root_depth, screen: screen_rect, atoms, windows: BTreeMap::new(), xid_to_hwnd: BTreeMap::new(), client_surfaces: BTreeMap::new(), down_keys: BTreeMap::new(), extra_buttons: 0, pending: VecDeque::new(), layouts: None }.with_keymap())
     }
 
     /// Queue the keymap record, the first thing the kernel hears after the
@@ -196,6 +200,7 @@ impl Backend {
             BridgeCommand::Commit { hwnd } => { self.commit(hwnd)?; Ok(Vec::new()) }
             BridgeCommand::ExtendedFrame { hwnd, band } => { self.set_extended_frame(hwnd, band)?; Ok(Vec::new()) }
             BridgeCommand::Destroy { hwnd } => { self.destroy(hwnd)?; Ok(Vec::new()) }
+            BridgeCommand::ClientSurface { hwnd, surface } => { self.client_surface(hwnd, surface)?; Ok(Vec::new()) }
         }
     }
 
@@ -390,9 +395,11 @@ impl Backend {
     fn destroy(&mut self, hwnd: u32) -> Result<(), BackendError> {
         let window = self.windows.remove(&hwnd).ok_or(BackendError::InvalidCommand)?;
         self.xid_to_hwnd.remove(&window.xid);
+        let mut gone = vec![hwnd];
         for descendant in self.subtree(window.xid) {
-            if let Some(gone) = self.windows.remove(&descendant) { self.xid_to_hwnd.remove(&gone.xid); }
+            if let Some(removed) = self.windows.remove(&descendant) { self.xid_to_hwnd.remove(&removed.xid); gone.push(descendant); }
         }
+        self.park_client_surfaces(&gone);
         trace::request(hwnd, window.xid, "destroy", format_args!(""));
         unsafe { ffi::xcb_destroy_window(self.conn, window.xid); ffi::xcb_flush(self.conn); }
         Ok(())
