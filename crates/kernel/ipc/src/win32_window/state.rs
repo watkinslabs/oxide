@@ -168,6 +168,7 @@ impl WindowManager {
         self.dirty.retain(|(window, _)| *window != id);
         self.note_paint_change(id, before);
         self.icons.remove(id);
+        self.forget_attributes(id);
         self.painting.retain(|(window, _)| *window != id);
         self.destroying.retain(|window| *window != id);
         if self.capture == Some(id) { self.capture = None; }

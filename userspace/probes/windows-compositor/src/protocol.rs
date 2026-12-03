@@ -47,6 +47,8 @@ pub enum BridgeCommand {
     Caret { hwnd: u32, snapshot: wire::caret::Snapshot },
     /// The kernel ended a paint burst for the window.
     Commit { hwnd: u32 },
+    /// The window's extended-frame band.
+    ExtendedFrame { hwnd: u32, band: wire::extended_frame::ExtendedFrame },
     Destroy { hwnd: u32 },
 }
 
@@ -159,6 +161,7 @@ fn decode_command(opcode: Opcode, hwnd: u64, p: &[u8]) -> Result<BridgeCommand, 
         Opcode::Destroy => BridgeCommand::Destroy { hwnd: id },
         Opcode::Commit => BridgeCommand::Commit { hwnd: id },
         Opcode::Reparent => BridgeCommand::Reparent { hwnd:id, parent:u32::try_from(wire::u64_at(p,0).map_err(|_| TransportError::Unsupported)?).map_err(|_| TransportError::Unsupported)?, rect:window_rect_from_wire(&p[8..])? },
+        Opcode::ExtendedFrame => BridgeCommand::ExtendedFrame { hwnd: id, band: wire::extended_frame::ExtendedFrame::decode(p).map_err(|_| TransportError::InvalidFrame)? },
         Opcode::Icon => BridgeCommand::SetIcon { hwnd: id, images: wire::icon::decode(p).map_err(|_| TransportError::InvalidFrame)? },
         Opcode::Caret => BridgeCommand::Caret { hwnd: id, snapshot: wire::caret::Snapshot::decode(p).map_err(|_| TransportError::InvalidFrame)? },
         Opcode::Visibility => if wire::u32_at(p, 0).map_err(|_| TransportError::Unsupported)? == 1 { BridgeCommand::Show { hwnd: id } } else { BridgeCommand::Hide { hwnd: id } },

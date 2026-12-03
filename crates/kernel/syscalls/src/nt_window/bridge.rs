@@ -16,7 +16,9 @@ const KEY_FLAGS: u32 = KEY_EXTENDED | KEY_PREVIOUS;
 const POINTER_FLAGS: u32 = 0x007f;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Snapshot { rect: wire::Rect, parent: u64, title: Vec<u8>, visible: bool, ready: bool, displayed: bool }
+pub(super) struct Snapshot { rect: wire::Rect, parent: u64, title: Vec<u8>, visible: bool, ready: bool, displayed: bool,
+    /// A top level's extended-frame band, absent when it stored no margins.
+    extended: Option<wire::extended_frame::ExtendedFrame> }
 
 fn window(hwnd: u64) -> Option<WindowId> { WindowId::from_raw(u32::try_from(hwnd).ok()?) }
 
@@ -77,7 +79,8 @@ pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
         parent: record.parent.or(record.owner).map_or(0, |id| id.raw() as u64), title, visible: record.is_visible(), ready: record.presentation_ready,
         // A message-only window has no place on the display, nor has the
         // desktop's own window: the host desktop presents (`31fl§6`).
-        displayed: !record.message_only && !record.desktop_root })
+        displayed: !record.message_only && !record.desktop_root,
+        extended: if record.parent.is_none() { state.window_extended_frame(window) } else { None } })
 }
 
 fn update_snapshot(state: &WindowManager, hwnd: u64) -> Result<Option<Snapshot>, ()> {
@@ -282,6 +285,7 @@ mod live {
         if shown(send(&group, Opcode::Create, hwnd, payload))? == Shown::NullDriver { return Ok(()); }
         let result = set_ready(&group, hwnd, true)
             .and_then(|()| publish(&group, Opcode::Title, hwnd, value.title))
+            .and_then(|()| publish_extended(&group, hwnd, value.extended))
             .and_then(|()| publish(&group, Opcode::Visibility, hwnd, (value.visible as u32).to_le_bytes().to_vec()));
         if result.is_err() {
             let _ = set_ready(&group, hwnd, false);
@@ -319,6 +323,15 @@ mod live {
         let Some((group, _)) = current_update(hwnd)? else { return Ok(()); };
         publish(&group, Opcode::Icon, hwnd, payload)
     }
+    /// A top level's extended-frame band, when it stored margins.
+    fn publish_extended(group: &Arc<ThreadGroup>, hwnd: u64, extended: Option<wire::extended_frame::ExtendedFrame>) -> Result<(), TransportError> {
+        extended.map_or(Ok(()), |band| publish(group, Opcode::ExtendedFrame, hwnd, band.encode()))
+    }
+    /// Invoke after the margins were stored and GUI unlock. # C: O(windows) + ACK; # Sleeps: yes
+    pub(crate) fn publish_extended_frame_current(hwnd: u64) -> Result<(), TransportError> {
+        let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
+        publish_extended(&group, hwnd, value.extended)
+    }
     /// Invoke after canonical text mutation and GUI unlock. # C: O(windows + title) + ACK; # Sleeps: yes
     pub(crate) fn publish_title_current(hwnd: u64) -> Result<(), TransportError> {
         let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
@@ -327,7 +340,9 @@ mod live {
     /// Invoke only on application geometry mutations, never incoming Configure. # C: O(windows) + ACK; # Sleeps: yes
     pub(crate) fn publish_geometry_current(hwnd: u64) -> Result<(), TransportError> {
         let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
-        publish(&group, Opcode::Geometry, hwnd, value.rect.encode_window().map_err(|_| TransportError::Invalid)?.to_vec())
+        publish(&group, Opcode::Geometry, hwnd, value.rect.encode_window().map_err(|_| TransportError::Invalid)?.to_vec())?;
+        // The band's edges include the nonclient insets the new extent may change.
+        publish_extended(&group, hwnd, value.extended)
     }
     /// Canonical positioning owns ordering; this only projects its admitted request.
     /// # C: O(windows) + ACK; # Sleeps: yes
@@ -391,7 +406,7 @@ mod live {
 
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use live::{handle_event, publish_create_current, publish_destroy_current,
-    publish_geometry_current, publish_icon_current, publish_reparent_current, publish_position_current, publish_title_current, publish_visibility_current};
+    publish_extended_frame_current, publish_geometry_current, publish_icon_current, publish_reparent_current, publish_position_current, publish_title_current, publish_visibility_current};
 
 #[cfg(test)]
 #[path = "bridge/tests/events.rs"]
@@ -414,3 +429,7 @@ mod null_driver_tests;
 #[cfg(test)]
 #[path = "bridge/tests/title.rs"]
 mod title_tests;
+
+#[cfg(test)]
+#[path = "bridge/tests/extended_frame.rs"]
+mod extended_frame_tests;

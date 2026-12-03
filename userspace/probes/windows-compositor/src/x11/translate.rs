@@ -62,7 +62,11 @@ impl Backend {
                 self.windows.get_mut(&hwnd)?.rect=rect;
                 Some(BridgeEvent::Configure { hwnd, rect })
             }
-            Some(BridgeEvent::Input(input)) => { let input = self.retarget_input(input)?; self.map_input(input) }
+            Some(BridgeEvent::Input(input)) => {
+                let input = self.retarget_input(input)?;
+                if let InputEvent::Focus { hwnd, focused } = input { self.note_frame_active(hwnd, focused); }
+                self.map_input(input)
+            }
             Some(BridgeEvent::WorkArea(_)) => self.snapshot_event(),
             other => other,
         }

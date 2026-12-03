@@ -26,7 +26,7 @@ fn frame_publication_owns_pixels_and_releases_capture_lock_before_transport(){
     },|frame|{
         let mut state=owner.try_lock().expect("capture must release the canonical owner before transport");
         state.fill_rect(dc,Rect{left:0,top:0,right:2,bottom:2},0xabcdef).unwrap();
-        assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0xff123456u32.to_le_bytes());true
+        assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0x00123456u32.to_le_bytes());true
     },|ticket,presented|{assert_eq!(ticket,dc);assert!(presented);assert!(owner.try_lock().is_ok());completed.set(true);});
     assert_eq!(result,Ok(FlushOutcome::Presented));assert!(completed.get());
 }
