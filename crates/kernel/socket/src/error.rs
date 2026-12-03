@@ -41,6 +41,7 @@ impl From<vfs::VfsError> for Error {
             vfs::VfsError::Echild => Self::Eio,
             vfs::VfsError::Erestartsys => Self::Erestartsys,
             vfs::VfsError::Eio => Self::Eio, vfs::VfsError::Enxio => Self::Enxio,
+            vfs::VfsError::E2big => Self::Einval,
             vfs::VfsError::Ebadf => Self::Ebadf, vfs::VfsError::Eagain => Self::Eagain,
             vfs::VfsError::Enomem => Self::Enomem, vfs::VfsError::Eacces => Self::Eacces,
             vfs::VfsError::Efault => Self::Efault, vfs::VfsError::Enotblk => Self::Enotblk,

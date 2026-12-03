@@ -11,6 +11,8 @@ use block::{BlockDevice, BlockOp, BlockRequest, MemDisk};
 use sync::TaskList;
 use vfs::fs::FileSystem;
 use vfs::{Dentry, File, FileIoctlCmd, FileIoctlReply, OpenFlags, SuperBlock, VfsError};
+use vfs::{Ext4TuneParams, EXT4_TUNE_FL_EDIT_FEATURES, EXT4_TUNE_FL_RESERVED_BLOCKS,
+          EXT4_TUNE_OPS_SUPPORTED};
 
 const IMAGE: &[u8] = include_bytes!("mini-j.img");
 const MINI: &[u8] = include_bytes!("mini.img");
@@ -294,6 +296,95 @@ fn setfsuuid_persists_and_updates_live_filesystem_identity() {
     assert!(sb.deactivate_super(), "final VFS deactivation persists UUID");
     let (m2, _sb2) = mount(disk);
     assert_eq!(m2.state().mount.fs_uuid().expect("UUID after remount"), uuid);
+}
+
+#[test]
+fn tune_get_and_validation_follow_the_native_contract() {
+    let disk = shared_disk();
+    let (m, _sb) = mount(disk);
+    let file = open_file(m.state().lookup_inode_any(b"/").expect("root"));
+    let got = match file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(), FileIoctlCmd::GetExt4Tune) {
+        Ok(FileIoctlReply::Ext4Tune(v)) => v,
+        _ => panic!("unexpected tune reply"),
+    };
+    assert_eq!(got.set_flags, EXT4_TUNE_OPS_SUPPORTED);
+    assert_eq!(got.blocks_count, m.state().mount.sb.blocks_count());
+    assert_eq!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::SetExt4TunePrepare(false)), Err(VfsError::Eperm));
+
+    let mut invalid = Ext4TuneParams::default();
+    invalid.mount_opts.fill(b'x'); invalid.set_flags = u32::MAX;
+    assert_eq!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::ValidateExt4Tune(invalid)), Err(VfsError::E2big));
+
+    let mut invalid = Ext4TuneParams::default();
+    invalid.set_flags = u32::MAX;
+    assert_eq!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::ValidateExt4Tune(invalid)), Err(VfsError::Eopnotsupp));
+    invalid = Ext4TuneParams::default();
+    invalid.set_flags = vfs::EXT4_TUNE_FL_ERRORS_BEHAVIOR;
+    invalid.errors_behavior = 4;
+    assert_eq!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::ValidateExt4Tune(invalid)), Err(VfsError::Einval));
+    invalid = Ext4TuneParams::default();
+    invalid.set_flags = vfs::EXT4_TUNE_FL_FEATURES | EXT4_TUNE_FL_EDIT_FEATURES;
+    assert_eq!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::ValidateExt4Tune(invalid)), Err(VfsError::Einval));
+    invalid = Ext4TuneParams::default();
+    invalid.set_flags = EXT4_TUNE_FL_EDIT_FEATURES;
+    invalid.clear_feature_compat_mask = 1;
+    assert_eq!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::ValidateExt4Tune(invalid)), Err(VfsError::Eopnotsupp));
+    invalid = Ext4TuneParams::default();
+    invalid.set_flags = vfs::EXT4_TUNE_FL_ENCODING;
+    invalid.encoding = 1;
+    assert_eq!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::ValidateExt4Tune(invalid)), Err(VfsError::Einval));
+}
+
+#[test]
+fn tune_set_persists_scalars_and_live_feature_admission_across_remount() {
+    let disk = mutable_uuid_disk();
+    let (m, sb) = mount(disk.clone());
+    let file = open_file(m.state().lookup_inode_any(b"/").expect("root"));
+    let before = sb.statfs().expect("statfs before").f_bavail;
+    let old_reserve = match file.unlocked_ioctl(
+        &vfs::IDENTITY, &vfs::Cred::root(), FileIoctlCmd::GetExt4Tune,
+    ) {
+        Ok(FileIoctlReply::Ext4Tune(v)) => v.reserved_blocks,
+        _ => panic!("unexpected tune reply"),
+    };
+    let mut params = Ext4TuneParams::default();
+    params.set_flags = EXT4_TUNE_FL_RESERVED_BLOCKS | EXT4_TUNE_FL_EDIT_FEATURES;
+    params.reserved_blocks = 7;
+    params.set_feature_compat_mask = ext4::superblock::COMPAT_STABLE_INODES;
+    params.mount_opts[..4].copy_from_slice(b"acl\0");
+    let params = match file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::ValidateExt4Tune(params)) {
+        Ok(FileIoctlReply::Ext4Tune(v)) => v,
+        _ => panic!("unexpected tune validation"),
+    };
+    file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(), FileIoctlCmd::SetExt4Tune(params))
+        .expect("set tune params");
+    let expected = before.saturating_add(old_reserve).saturating_sub(7);
+    assert_eq!(sb.statfs().expect("statfs after").f_bavail, expected);
+    assert_eq!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+        FileIoctlCmd::SetExt4FsUuidPrepare(true)), Err(VfsError::Eopnotsupp),
+        "stable-inodes admission must read the live feature owner");
+
+    drop(file); drop(m);
+    assert!(sb.deactivate_super(), "persist tune params");
+    let (m2, _sb2) = mount(disk);
+    let file2 = open_file(m2.state().lookup_inode_any(b"/").expect("root"));
+    let got = match file2.unlocked_ioctl(
+        &vfs::IDENTITY, &vfs::Cred::root(), FileIoctlCmd::GetExt4Tune,
+    ) {
+        Ok(FileIoctlReply::Ext4Tune(v)) => v,
+        _ => panic!("unexpected tune reply after remount"),
+    };
+    assert_eq!(got.reserved_blocks, 7);
+    assert_ne!(got.feature_compat & ext4::superblock::COMPAT_STABLE_INODES, 0);
+    assert_eq!(&got.mount_opts[..4], b"acl\0");
 }
 
 #[test]

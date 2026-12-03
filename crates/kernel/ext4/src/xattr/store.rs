@@ -69,7 +69,7 @@ impl Mount {
             encode_ibody(&mut bytes, hdr_off, isize, &[]).map_err(|_| MountError::NoSpace)?;
             let mut ea = Vec::new();
             let mut new_ea_sectors = 0u32;
-            if m.sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
+            if m.live_feature_incompat() & crate::superblock::INCOMPAT_EA_INODE != 0 {
                 for index in external::external_value_indices(entries, bs)? {
                     let (name, value) = &entries[index];
                     let (ea_ino, _) = m.lookup_create_ea_inode(ino, value)?;

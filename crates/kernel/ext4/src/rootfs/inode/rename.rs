@@ -175,7 +175,7 @@ fn plain_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], whiteout:
         // A directory gaining a new parent adds a `..` back-reference to it.
         let to_dir = mount.read_inode(s.to_p).map_err(|_| VfsError::Eio)?;
         if super::links::dir_link_max_reached(
-            to_dir.links_count, to_dir.i_flags, mount.sb.feature_ro_compat) {
+            to_dir.links_count, to_dir.i_flags, mount.live_feature_ro_compat()) {
             return Err(VfsError::Emlink);
         }
     }
@@ -304,7 +304,7 @@ fn cross_rename(s: &RenameSides<'_>, from_name: &[u8], to_name: &[u8], src: &cra
     if cross && src_is_dir != dst_is_dir {
         let gaining = if src_is_dir { s.to_p } else { s.from_p };
         let parent = mount.read_inode(gaining).map_err(|_| VfsError::Eio)?;
-        if super::links::dir_link_max_reached(parent.links_count, parent.i_flags, mount.sb.feature_ro_compat) {
+        if super::links::dir_link_max_reached(parent.links_count, parent.i_flags, mount.live_feature_ro_compat()) {
             return Err(VfsError::Emlink);
         }
     }

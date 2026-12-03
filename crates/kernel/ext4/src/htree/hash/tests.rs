@@ -52,7 +52,7 @@ fn high_name_bytes_distinguish_all_signed_and_unsigned_versions() {
 
 #[test]
 fn folded_names_share_directory_hash_and_opaque_bytes_retain_their_hash() {
-    let plain = DirectoryHash { version: DX_HASH_HALF_MD4, seed: &[0; 4], encoding: None };
+    let plain = DirectoryHash { version: DX_HASH_HALF_MD4, seed: [0; 4], encoding: None };
     let folded = DirectoryHash { encoding: Some(utf8::Encoding::from_charset("utf8").unwrap()), ..plain };
     assert_ne!(plain.hash(b"Alpha"), plain.hash(b"aLPHa"));
     assert_eq!(folded.hash(b"Alpha"), folded.hash(b"aLPHa"));

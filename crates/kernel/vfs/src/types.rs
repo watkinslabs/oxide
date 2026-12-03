@@ -133,6 +133,7 @@ pub enum VfsError {
     /// ENXIO — `open(2)` of a device node whose `(major,minor)` has no
     /// registered driver (Linux `chrdev_open`/`blkdev_open` miss).
     Enxio   = 6,
+    E2big   = 7,
     Ebadf   = 9,
     Enomem  = 12,
     Eacces  = 13,
@@ -257,7 +258,7 @@ impl VfsError {
     pub fn from_posix_errno(e: i32) -> VfsError {
         use VfsError::*;
         match e {
-            1 => Eperm, 2 => Enoent, 3 => Esrch, 4 => Eintr, 5 => Eio, 6 => Enxio,
+            1 => Eperm, 2 => Enoent, 3 => Esrch, 4 => Eintr, 5 => Eio, 6 => Enxio, 7 => E2big,
             9 => Ebadf, 10 => Echild, 11 => Eagain, 12 => Enomem, 13 => Eacces, 14 => Efault,
             15 => Enotblk, 16 => Ebusy, 17 => Eexist, 18 => Exdev, 19 => Enodev,
             20 => Enotdir, 21 => Eisdir, 22 => Einval, 24 => Emfile, 25 => Enotty,

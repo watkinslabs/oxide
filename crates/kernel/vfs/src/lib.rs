@@ -100,7 +100,7 @@ pub use file_ops::{MoveExtentOutcome, MoveExtentRequest};
 pub use fileattr::{FileAttrSource, clear_fileattr_hooks, fileattr_fill_flags, fileattr_fill_xflags, fileattr_get, fileattr_prepare_set, fileattr_set, set_fileattr_hooks};
 pub use inode_ops::{InodeOps, DefaultInodeOps, default_inode_ops, mk_mode, CreateCtx};
 pub use xattr::{SimpleXattrs, XattrAccounting, XattrError, XattrSlot};
-pub use file_ops::{FileOps, DefaultFileOps, default_file_ops, stream_write_iter_file, DirContext, DirEmit, FileIoctlCmd, FileIoctlReply, IoctlIntCmd};
+pub use file_ops::*;
 #[cfg(feature = "debug-getdents")]
 pub use file_ops::DirDebugBackend;
 pub use getattr::{fsid_to_dev, st_dev_for_fsid, generic_fillattr, vfs_getattr, default_perm_for, Kstat, S_IFMT, S_IFSOCK, S_IFLNK, S_IFREG, S_IFBLK, S_IFDIR, S_IFCHR, S_IFIFO};

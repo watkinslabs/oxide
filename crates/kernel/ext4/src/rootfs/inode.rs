@@ -7,6 +7,7 @@
 // - `fallocate`: `ext4_fallocate` mode dispatch + ext4's `inode_newsize_ok` policy.
 // - `special`: directory/symlink/device inode/file ops + builder.
 // - `meta`: shared `ext4_setattr` — in-core apply + on-disk metadata writeback.
+// - `tune`: typed ext4 online-superblock ioctl backend.
 // - `rename`: `ext4_rename2` — plain/EXCHANGE/WHITEOUT, `..` + nlink fixups.
 // - `links`: the `i_links_count` ceilings shared by mkdir / link / rename.
 // - `dio`: extent-mapped direct-I/O submission and poll completion ownership.
@@ -24,6 +25,7 @@ mod owner;
 mod fallocate;
 mod truncate;
 mod meta;
+mod tune;
 mod move_extent;
 pub(super) mod regular;
 mod rename;

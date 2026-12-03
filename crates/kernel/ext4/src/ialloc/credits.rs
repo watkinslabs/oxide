@@ -32,7 +32,7 @@ impl Mount {
         let node = self.read_inode(parent)?;
         let inline = node.i_flags & crate::inode::EXT4_INLINE_DATA_FL != 0;
         let indexed = node.i_flags & crate::htree::EXT4_INDEX_FL != 0;
-        let index_enabled = self.sb.feature_compat & crate::superblock::COMPAT_DIR_INDEX != 0;
+        let index_enabled = self.live_feature_compat() & crate::superblock::COMPAT_DIR_INDEX != 0;
         let blocks = if indexed { self.max_dx_levels() + 1 }
             else if inline && index_enabled { 3 }
             else if index_enabled && node.size <= u64::from(self.sb.block_size) || inline { 2 }

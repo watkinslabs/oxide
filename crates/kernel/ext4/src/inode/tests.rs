@@ -82,7 +82,8 @@ fn legacy_owner_codec_ignores_high_words_and_overflows_wide_writes() {
 
     buf[0x78..0x7A].copy_from_slice(&0x1234u16.to_le_bytes());
     buf[0x7A..0x7C].copy_from_slice(&0x5678u16.to_le_bytes());
-    let ino = Inode::parse_nouid32(&buf, &sb, true).expect("parse legacy owner");
+    let ino = Inode::parse_nouid32(&buf, &sb, true,
+        sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0).expect("parse legacy owner");
     assert_eq!(ino.uid, vfs::idmap::OVERFLOW_UID);
     assert_eq!(ino.gid, vfs::idmap::OVERFLOW_GID);
 }

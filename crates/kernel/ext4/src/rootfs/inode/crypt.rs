@@ -14,7 +14,7 @@ pub(crate) struct Ext4CryptOps;
 impl vfs::FscryptOperations for Ext4CryptOps {
     fn enabled(&self, sb: &vfs::SuperBlock) -> bool {
         sb.fs_info_as::<crate::rootfs::RootfsState>().is_some_and(|st|
-            st.mount.sb.feature_incompat & crate::superblock::INCOMPAT_ENCRYPT != 0)
+            st.mount.live_feature_incompat() & crate::superblock::INCOMPAT_ENCRYPT != 0)
     }
 
     fn get_context(&self, inode: &Inode) -> KResult<Vec<u8>> {
@@ -274,7 +274,7 @@ fn fs_facts(st: &crate::rootfs::RootfsState) -> FsFacts {
         max_file_bytes: extent_max.min(sector_max).min(i64::MAX as u64),
         blkbits: bits,
         max_name_len: crate::superblock::EXT4_NAME_LEN as usize,
-        stable_inodes: st.mount.sb.feature_compat & crate::superblock::COMPAT_STABLE_INODES != 0,
+        stable_inodes: st.mount.live_feature_compat() & crate::superblock::COMPAT_STABLE_INODES != 0,
         inodes_32bit: true,
         subblock_data_units: true,
     }
