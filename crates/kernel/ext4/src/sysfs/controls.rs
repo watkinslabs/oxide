@@ -155,6 +155,18 @@ fn mb_prefetch(st: &Arc<RootfsState>, dev: &str, limit: bool) -> Attr {
         }))
 }
 
+fn last_trim_minblks(st: &Arc<RootfsState>, dev: &str) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    Attr::rw(dev, "last_trim_minblks",
+        Arc::new(move || Ok(line_u64(show.mount.last_trim_minblks()))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            store.mount.set_last_trim_minblks(value);
+            Ok(bytes.len())
+        }))
+}
+
 fn reserve(st: &Arc<RootfsState>, dev: &str) -> Attr {
     let show = Arc::clone(st);
     let store = Arc::clone(st);
@@ -192,7 +204,8 @@ pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
                 mb_group_prealloc(st, dev), mb_scan_limit(st, dev, "mb_max_to_scan", false),
                 mb_scan_limit(st, dev, "mb_min_to_scan", true), mb_order2_req(st, dev),
                 mb_max_linear_groups(st, dev), mb_stats(st, dev), extent_max_zeroout(st, dev),
-                mb_prefetch(st, dev, false), mb_prefetch(st, dev, true), reserve(st, dev),
+                mb_prefetch(st, dev, false), mb_prefetch(st, dev, true),
+                last_trim_minblks(st, dev), reserve(st, dev),
                 trigger(st, dev)]
 }
 

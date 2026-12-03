@@ -223,7 +223,7 @@ fn fitrim_requires_cap_sys_admin_before_discard_check() {
 }
 
 #[test]
-fn fitrim_reports_no_discard_support_before_usercopy_like_linux() {
+fn fitrim_uses_the_live_discard_capability_and_reports_trimmed_bytes() {
     let disk = shared_disk();
     let (m, _sb) = mount(disk);
     let inode = m.state().lookup_inode_any(b"/").expect("root");
@@ -231,6 +231,11 @@ fn fitrim_reports_no_discard_support_before_usercopy_like_linux() {
 
     assert_eq!(
         file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(), FileIoctlCmd::FitTrimPrepare(true)),
-        Err(VfsError::Eopnotsupp),
+        Ok(FileIoctlReply::Done),
     );
+    assert!(matches!(
+        file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::FitTrim { start: 0, len: u64::MAX, minlen: 0 }),
+        Ok(FileIoctlReply::FitTrim(bytes)) if bytes != 0,
+    ));
 }

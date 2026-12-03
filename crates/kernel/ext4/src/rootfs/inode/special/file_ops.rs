@@ -55,12 +55,12 @@ impl FileOps for Ext4StatFileOps {
                 Ok(FileIoctlReply::Done)
             }
             FileIoctlCmd::FitTrimPrepare(cap) => {
-                crate::rootfs::inode::meta::ext4_fitrim_prepare(cap)?;
+                crate::rootfs::inode::meta::ext4_fitrim_prepare(file.inode(), cap)?;
                 Ok(FileIoctlReply::Done)
             }
             FileIoctlCmd::FitTrim { start, len, minlen } => {
-                crate::rootfs::inode::meta::ext4_fitrim(start, len, minlen)?;
-                Ok(FileIoctlReply::Done)
+                Ok(FileIoctlReply::FitTrim(crate::rootfs::inode::meta::ext4_fitrim(
+                    file.inode(), start, len, minlen)?))
             }
             _ => Err(VfsError::Enotty),
         }

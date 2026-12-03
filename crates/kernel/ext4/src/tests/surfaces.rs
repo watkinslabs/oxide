@@ -95,7 +95,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
                      "inode_goal", "mb_stream_req", "mb_group_prealloc", "mb_max_to_scan",
                      "mb_min_to_scan", "mb_order2_req", "mb_max_linear_groups", "mb_stats",
-                     "mb_prefetch", "mb_prefetch_limit",
+                     "mb_prefetch", "mb_prefetch_limit", "last_trim_minblks",
                      "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
@@ -274,6 +274,26 @@ fn bitmap_prefetch_controls_bound_the_live_allocator_batch() {
     assert_eq!((limit.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
     assert_eq!(read_u64(&(batch.show)().unwrap()), 4);
     assert_eq!(read_u64(&(limit.show)().unwrap()), 1);
+}
+
+#[test]
+fn trim_threshold_controls_the_live_fitrim_rescan() {
+    let (st, _) = registered_mount("vdsurf15");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "last_trim_minblks").expect("published");
+    let bytes = st.mount.trim_free_space(0, u64::MAX, 0).expect("initial trim");
+    assert!(bytes != 0);
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 0);
+    assert_eq!(st.mount.trim_free_space(0, u64::MAX, 0), Ok(0),
+        "an equally permissive trim skips groups already covered");
+    let freed = st.mount.alloc_block(0).expect("allocate after trim");
+    st.mount.free_block(freed).expect("free invalidates trim coverage");
+    assert!(st.mount.trim_free_space(0, u64::MAX, 0).expect("new free space rescans") != 0);
+    assert_eq!((attr.store.as_ref().unwrap())(b"1\n"), Ok(2));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 1);
+    assert!(st.mount.trim_free_space(0, u64::MAX, 0).expect("lower minimum rescans") != 0);
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 0,
+        "a successful FITRIM records the minimum it actually used");
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values

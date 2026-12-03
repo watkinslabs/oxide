@@ -13,6 +13,7 @@ mod request;
 pub mod reserve;
 mod runs;
 pub mod scan;
+mod trim;
 
 use bitmap::init_block_bitmap_for_group;
 pub use bitmap::group_first_block;
