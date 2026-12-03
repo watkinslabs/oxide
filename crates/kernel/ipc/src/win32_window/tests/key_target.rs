@@ -5,6 +5,7 @@ const WM_KEYDOWN: u32 = 0x0100;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_SYSKEYUP: u32 = 0x0105;
 const WM_SYSCHAR: u32 = 0x0106;
+const WM_CHAR: u32 = 0x0102;
 const VK_MENU: u64 = 0x12;
 const VK_DOWN: u64 = 0x28;
 const KEY_T: u64 = 0x54;
@@ -78,4 +79,68 @@ fn a_key_with_no_window_left_still_updates_key_state() {
     s.destroy(dlg).unwrap();
     assert!(s.peek_for_thread(TID, ALL, true).is_none());
     assert_eq!(s.key_state(TID, VK_MENU as i32) & 0x80, 0, "Alt is released");
+}
+
+/// A tab control stacked over the edit view it contains: the display reports
+/// keys and text on the tab, which never holds the focus.
+fn editor() -> (WindowManager, WindowId, WindowId) {
+    let mut s = WindowManager::new();
+    let top = s.create(TID, None, 0).unwrap();
+    let view = s.create(TID, Some(top), 0).unwrap();
+    let tab = s.create(TID, Some(top), 0).unwrap();
+    for id in [view, tab] { s.set_window_styles(id, WS_CHILD, 0).unwrap(); }
+    s.set_active(Some(top)).unwrap();
+    s.set_focus(TID, Some(view)).unwrap();
+    (s, view, tab)
+}
+fn text(s: &mut WindowManager, at: WindowId, unit: u8) {
+    let target = s.display_char_target(at);
+    s.post_display_char(target, WinMessage { hwnd: Some(target), message: WM_CHAR, wparam: unit as u64, lparam: 1 }).unwrap();
+}
+
+#[test]
+fn a_key_and_its_text_reported_on_a_sibling_reach_the_focus() {
+    let (mut s, view, tab) = editor();
+    assert_eq!(s.keyboard_target(tab), view);
+    let at = s.keyboard_target(tab);
+    key(&mut s, at, WM_KEYDOWN, KEY_T);
+    text(&mut s, tab, b't');
+    let down = s.peek_for_thread(TID, ALL, true).unwrap();
+    let ch = s.peek_for_thread(TID, ALL, true).unwrap();
+    assert_eq!((down.hwnd, down.message), (Some(view), WM_KEYDOWN));
+    assert_eq!((ch.hwnd, ch.message, ch.wparam), (Some(view), WM_CHAR, 't' as u64));
+}
+
+#[test]
+fn text_after_its_key_was_retrieved_goes_where_the_key_went() {
+    let (mut s, view, tab) = editor();
+    let at = s.keyboard_target(tab);
+    key(&mut s, at, WM_KEYDOWN, KEY_T);
+    assert_eq!(s.peek_for_thread(TID, ALL, true).unwrap().hwnd, Some(view));
+    // The key's handler moves the focus before the display's text arrives.
+    s.set_focus(TID, Some(tab)).unwrap();
+    text(&mut s, tab, b't');
+    let ch = s.peek_for_thread(TID, ALL, true).unwrap();
+    assert_eq!((ch.hwnd, ch.message), (Some(view), WM_CHAR), "a character goes where its key went");
+}
+
+#[test]
+fn text_whose_key_window_is_gone_reaches_the_focus() {
+    let (mut s, view, tab) = editor();
+    let at = s.keyboard_target(tab);
+    key(&mut s, at, WM_KEYDOWN, KEY_T);
+    s.peek_for_thread(TID, ALL, true).unwrap();
+    s.set_focus(TID, Some(tab)).unwrap();
+    s.destroy(view).unwrap();
+    text(&mut s, tab, b't');
+    assert_eq!(s.peek_for_thread(TID, ALL, true).unwrap().hwnd, Some(tab));
+}
+
+#[test]
+fn another_top_level_window_of_the_process_does_not_take_the_focus_keys() {
+    let (mut s, view, _) = editor();
+    let other = s.create(TID, None, 0).unwrap();
+    assert_eq!(s.keyboard_target(other), view);
+    s.set_focus(TID, None).unwrap();
+    assert_eq!(Some(s.keyboard_target(other)), s.active_window(), "with no focus the active window takes the keys");
 }
