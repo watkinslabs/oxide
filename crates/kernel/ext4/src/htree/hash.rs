@@ -13,21 +13,21 @@ enum HashError {
     MissingKey,
 }
 
-pub(super) struct DirectoryHash<'a> {
+pub(super) struct DirectoryHash {
     version: u8,
-    seed: &'a [u32; 4],
+    seed: [u32; 4],
     encoding: Option<utf8::Encoding>,
 }
 
-impl<'a> DirectoryHash<'a> {
-    pub(super) fn for_dir(mount: &'a crate::Mount, dir: &crate::inode::Inode,
+impl DirectoryHash {
+    pub(super) fn for_dir(mount: &crate::Mount, dir: &crate::inode::Inode,
                           stored_version: u8) -> Result<Self, crate::MountError> {
         let encoding = if dir.i_flags & crate::inode::flags::EXT4_CASEFOLD_FL != 0 {
             mount.vfs_superblock().and_then(|sb| sb.s_encoding())
         } else { None };
         let version = effective_version(stored_version, mount.sb.unsigned_dirhash);
         validate_version(version).map_err(|_| crate::MountError::BadBlock)?;
-        Ok(Self { version, seed: &mount.sb.hash_seed, encoding })
+        Ok(Self { version, seed: mount.live_hash_seed(), encoding })
     }
 
     pub(super) fn major(&self, name: &[u8]) -> u32 {
@@ -40,10 +40,10 @@ impl<'a> DirectoryHash<'a> {
         if let Some(encoding) = self.encoding {
             let mut folded = alloc::vec![0; vfs::path::PATH_MAX];
             if let Ok(len) = utf8::casefold_into(&encoding, name, &mut folded) {
-                return dirhash_valid(&folded[..len], self.version, self.seed);
+                return dirhash_valid(&folded[..len], self.version, &self.seed);
             }
         }
-        dirhash_valid(name, self.version, self.seed)
+        dirhash_valid(name, self.version, &self.seed)
     }
 }
 

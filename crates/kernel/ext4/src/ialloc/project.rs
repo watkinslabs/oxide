@@ -41,7 +41,7 @@ impl Mount {
         let cur = u32::from_le_bytes(bytes[OFF_FLAGS..OFF_FLAGS + 4].try_into()
             .map_err(|_| MountError::Inode(InodeError::BadLen))?);
         bytes[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&(cur | inherited).to_le_bytes());
-        if self.sb.has_project()
+        if self.live_has_project()
             && parent.i_flags & FS_PROJINHERIT_FL != 0
             && bytes.len() >= OFF_PROJID + 4
         {

@@ -80,7 +80,7 @@ impl Ext4StatInodeOps {
         if !crate::rootfs::inode::links::dir_link_headroom(inode.nlink()) {
             let pdir = d.st.mount.read_inode(d.ino).map_err(crate::rootfs::inode::regular::vfs_error_from_mount)?;
             if crate::rootfs::inode::links::dir_link_max_reached(
-                pdir.links_count, pdir.i_flags, d.st.mount.sb.feature_ro_compat) {
+                pdir.links_count, pdir.i_flags, d.st.mount.live_feature_ro_compat()) {
                 return Err(VfsError::Emlink);
             }
         }

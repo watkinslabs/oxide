@@ -33,7 +33,7 @@ pub(crate) fn ext4_fileattr_get(inode: &Inode) -> KResult<FileAttr> {
     // `file_getattr(2)` reads `fa_xflags` straight out of it, so the
     // backend, not the consumer, owns the translation.
     let mut fa = vfs::fileattr_fill_flags(flags);
-    fa.fsx_projid = if st.mount.sb.has_project() { raw.i_projid } else { 0 };
+    fa.fsx_projid = if st.mount.live_has_project() { raw.i_projid } else { 0 };
     Ok(fa)
 }
 
@@ -100,9 +100,10 @@ pub(crate) fn ext4_setfsuuid_prepare(inode: &Inode, cap_sys_admin: bool) -> KRes
     if !cap_sys_admin { return Err(VfsError::Eperm); }
     let (st, _ino) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
     let sb = &st.mount.sb;
-    let uuid_is_checksum_seed = sb.feature_incompat & INCOMPAT_CSUM_SEED == 0
-        && (sb.has_metadata_csum() || sb.feature_ro_compat & RO_COMPAT_GDT_CSUM != 0);
-    if uuid_is_checksum_seed || sb.feature_compat & COMPAT_STABLE_INODES != 0 { return Err(VfsError::Eopnotsupp); }
+    let incompat = st.mount.live_feature_incompat();
+    let uuid_is_checksum_seed = incompat & INCOMPAT_CSUM_SEED == 0
+        && (sb.has_metadata_csum() || st.mount.live_feature_ro_compat() & RO_COMPAT_GDT_CSUM != 0);
+    if uuid_is_checksum_seed || st.mount.live_feature_compat() & COMPAT_STABLE_INODES != 0 { return Err(VfsError::Eopnotsupp); }
     Ok(())
 }
 
@@ -237,7 +238,7 @@ fn ext4_ioctl_check_immutable(
     if (cur_flags & !EXT4_IMMUTABLE_FL) != (new_flags & !EXT4_IMMUTABLE_FL) {
         return Err(VfsError::Eperm);
     }
-    if st.mount.sb.has_project() {
+    if st.mount.live_has_project() {
         let raw = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
         if raw.i_projid != projid { return Err(VfsError::Eperm); }
     }
@@ -250,7 +251,7 @@ fn ext4_fileattr_setproject(
     ino: u32,
     projid: u32,
 ) -> KResult<()> {
-    if !st.mount.sb.has_project() {
+    if !st.mount.live_has_project() {
         return if projid == 0 { Ok(()) } else { Err(VfsError::Eopnotsupp) };
     }
     if st.mount.sb.inode_size as usize <= crate::csum::EXT4_GOOD_OLD_INODE_SIZE {

@@ -62,7 +62,7 @@ pub(crate) fn rollback_project_inode_transfer(st: &RootfsState, inode: &vfs::Ino
 }
 
 fn inherited_projid(mount: &Mount, parent_ino: u32, _mode: u16) -> vfs::KResult<u32> {
-    if !mount.sb.has_project() { return Ok(0); }
+    if !mount.live_has_project() { return Ok(0); }
     let parent = mount.read_inode(parent_ino).map_err(|_| vfs::VfsError::Eio)?;
     if parent.i_flags & vfs::inode::FS_PROJINHERIT_FL == 0 { return Ok(0); }
     Ok(parent.i_projid)

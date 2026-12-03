@@ -423,4 +423,41 @@ fn sb_selected_copy_and_primary_share_one_superblock_mutation() {
     ).expect("primary UUID");
     assert_eq!(selected, uuid);
     assert_eq!(primary, uuid, "UUID must use the shared all-copy mutation owner");
+
+    let mut tune = vfs::Ext4TuneParams::default();
+    tune.set_flags = vfs::EXT4_TUNE_FL_RESERVED_BLOCKS;
+    tune.reserved_blocks = 9;
+    tune = mount.validate_tune(tune).expect("validate tune");
+    mount.set_tune(&tune).expect("write tune copies");
+    let selected = mount.read_meta_byte_range(
+        mount.superblock_offset() + crate::superblock::SB_OFF_R_BLOCKS_LO as u64, 4,
+    ).expect("selected reserve");
+    let primary = mount.read_meta_byte_range(
+        crate::superblock::SUPERBLOCK_OFFSET + crate::superblock::SB_OFF_R_BLOCKS_LO as u64, 4,
+    ).expect("primary reserve");
+    assert_eq!(selected, 9u32.to_le_bytes());
+    assert_eq!(primary, 9u32.to_le_bytes(), "tune fields must use the shared all-copy owner");
+}
+
+#[test]
+fn sb_tune_mutation_updates_selected_copy_and_primary() {
+    const COPY_1K: u32 = 1000;
+    let fs = Ext4Mount::open_with_data(
+        dev_with_superblock_copy(COPY_1K as usize) as Arc<dyn BlockDevice>,
+        None, "sb=1000,noload",
+    ).expect("mount from selected superblock copy");
+    let mount = &fs.state().mount;
+    let mut tune = vfs::Ext4TuneParams::default();
+    tune.set_flags = vfs::EXT4_TUNE_FL_RESERVED_BLOCKS;
+    tune.reserved_blocks = 11;
+    tune = mount.validate_tune(tune).expect("validate tune");
+    mount.set_tune(&tune).expect("write tune copies");
+    let selected = mount.read_meta_byte_range(
+        mount.superblock_offset() + crate::superblock::SB_OFF_R_BLOCKS_LO as u64, 4,
+    ).expect("selected reserve");
+    let primary = mount.read_meta_byte_range(
+        crate::superblock::SUPERBLOCK_OFFSET + crate::superblock::SB_OFF_R_BLOCKS_LO as u64, 4,
+    ).expect("primary reserve");
+    assert_eq!(selected, 11u32.to_le_bytes());
+    assert_eq!(primary, 11u32.to_le_bytes(), "tune must update every superblock copy");
 }

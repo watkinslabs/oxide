@@ -18,7 +18,7 @@ use crate::inode::{Inode, no_data_op_errno, POLL_IN, POLL_OUT};
 use crate::poll_subs::PollSubscribers;
 use crate::types::{FileType, KResult, VfsError};
 
-mod ioctl; pub use ioctl::{FileIoctlCmd, FileIoctlReply, IoctlIntCmd};
+mod ioctl; pub use ioctl::*;
 mod fsmap;
 pub use fsmap::{FsmapKey, FsmapRecord, FsmapRequest, FsmapSummary,
     FMH_OF_DEV_T, FMR_OF_LAST, FMR_OF_SPECIAL_OWNER};

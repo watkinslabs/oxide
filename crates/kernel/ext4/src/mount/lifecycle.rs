@@ -84,7 +84,7 @@ impl Mount {
         }
         let now = (self.current_time().sec as u32).to_le_bytes();
         if transition == Transition::Mount {
-            if self.sb.feature_compat & COMPAT_DIR_INDEX != 0 {
+            if self.live_feature_compat() & COMPAT_DIR_INDEX != 0 {
                 let flags = &mut sb[SB_OFF_FLAGS..SB_OFF_FLAGS + 4];
                 let bits = u32::from_le_bytes((&*flags).try_into().unwrap());
                 if bits & (SIGNED_HASH | UNSIGNED_HASH) == 0 {

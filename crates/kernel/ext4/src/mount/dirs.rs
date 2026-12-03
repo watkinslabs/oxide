@@ -186,7 +186,7 @@ impl Mount {
         // (htree) directory instead of appending a 2nd linear block (Linux
         // `make_indexed_dir` at the 1→2 block boundary; keeps lookup O(log N)).
         use crate::superblock::COMPAT_DIR_INDEX;
-        if nblocks == 1 && (self.sb.feature_compat & COMPAT_DIR_INDEX) != 0 {
+        if nblocks == 1 && (self.live_feature_compat() & COMPAT_DIR_INDEX) != 0 {
             return self.htree_create(dir_ino, gen, name, child_ino, file_type);
         }
         let mut newblk = alloc::vec![0u8; bs];

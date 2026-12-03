@@ -33,7 +33,7 @@ impl CreateMetadata {
         -> Result<(), MountError> {
         if self.entries.is_empty() { return Ok(()); }
         mount.plan_new_xattr_block(plan)?;
-        if mount.sb.feature_incompat & crate::superblock::INCOMPAT_EA_INODE != 0 {
+        if mount.live_feature_incompat() & crate::superblock::INCOMPAT_EA_INODE != 0 {
             for (_, value) in &self.entries { mount.plan_new_ea_value(plan, value.len())?; }
         }
         Ok(())

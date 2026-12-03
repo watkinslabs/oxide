@@ -109,6 +109,23 @@ fn ext4_fsuuid_is_file_owned_and_uses_the_linux_flexible_header_contract() {
 }
 
 #[test]
+fn ext4_tune_codec_pins_the_native_232_byte_abi() {
+    assert_eq!(EXT4_IOC_GET_TUNE_SB_PARAM, 0x80E8_662D);
+    assert_eq!(EXT4_IOC_SET_TUNE_SB_PARAM, 0x40E8_662E);
+    for req in [EXT4_IOC_GET_TUNE_SB_PARAM, EXT4_IOC_SET_TUNE_SB_PARAM] {
+        assert_eq!(ioctl_owner(req, reg()), IoctlOwner::FileOps);
+    }
+    let mut p = vfs::Ext4TuneParams::default();
+    p.set_flags = 0x0003_ffff; p.last_check_time = 0x1122_3344_5566_7788;
+    p.reserved_blocks = 0x8877_6655_4433_2211; p.def_hash_alg = 5;
+    p.mount_opts[..8].copy_from_slice(b"acl,user");
+    let encoded = ext4_tune_encode(&p);
+    assert_eq!(encoded.len(), 232);
+    assert_eq!(&encoded[164..], &[0; 68], "all declared ABI padding is zero");
+    assert_eq!(ext4_tune_decode(&encoded), p);
+}
+
+#[test]
 fn the_filesystem_ioctl_set_is_skipped_for_anon_fds_only() {
     assert!(fs_unlocked_ioctl_applies(reg()));
     assert!(fs_unlocked_ioctl_applies(IoctlFile { ft: FileType::Directory, anon: false }),

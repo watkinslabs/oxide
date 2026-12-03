@@ -23,7 +23,7 @@ pub(crate) fn stored_name_hash(mount: &Mount, dir: &Inode, name: &[u8])
     let version = if dir.i_flags & EXT4_INDEX_FL != 0 {
         let root = mount.read_file_block_meta_shared(dir, 0)?;
         *root.get(0x1C).ok_or(MountError::BadBlock)?
-    } else { mount.sb.def_hash_version };
+    } else { mount.live_def_hash() };
     Ok(DirectoryHash::for_dir(mount, dir, version)?.major(name))
 }
 
