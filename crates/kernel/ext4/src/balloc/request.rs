@@ -107,11 +107,8 @@ impl Mount {
                 let start = stream.or(preferred).unwrap_or_else(|| scan::scan_start(hint, groups, optimize, freest));
                 let mut tried = alloc::collections::BTreeSet::new();
                 if optimize {
-                    let mut candidates = {
-                        let s = m.state.lock();
-                        scan::indexed_candidates(&s.group_free_order_index,
-                            &s.group_avg_fragment_index, groups, requested_clusters, hint, !flags.use_reserved)
-                    };
+                    let mut candidates = m.indexed_candidates_for_request(
+                        groups, requested_clusters, hint, !flags.use_reserved);
                     if let Some(goal_group) = goal_phys.map(|phys| m.group_of_block(phys)) {
                         candidates.retain(|&group| group != goal_group);
                         candidates.insert(0, goal_group);
@@ -271,7 +268,7 @@ impl Mount {
     /// the descriptor count remains the fallback authority.
     fn group_for_request(&self, groups: u32, count: u32, hint: u32, best_avail: bool) -> Option<u32> {
         if count == 0 { return None; }
-        if count.is_power_of_two() && count > 1 {
+        if scan::order2_eligible(count, self.mb_order2_req()) {
             let wanted = count.ilog2() as u8;
             let s = self.state.lock();
             for (_, candidates) in s.group_free_order_index.range(wanted..) {
@@ -306,6 +303,15 @@ impl Mount {
             }
         }
         None
+    }
+
+    /// Return indexed allocation candidates under this mount's live buddy threshold. # C: O(N)
+    pub(crate) fn indexed_candidates_for_request(&self, groups: u32, count: u32, hint: u32,
+        best_avail: bool) -> Vec<u32>
+    {
+        let s = self.state.lock();
+        scan::indexed_candidates(&s.group_free_order_index, &s.group_avg_fragment_index,
+            groups, count, hint, best_avail, self.mb_order2_req())
     }
 
     /// Last resort before reporting the volume full: hand back the longest run

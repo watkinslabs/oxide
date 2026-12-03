@@ -94,7 +94,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
     for expected in ["delayed_allocation_blocks", "session_write_kbytes", "lifetime_write_kbytes",
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
                      "inode_goal", "mb_stream_req", "mb_group_prealloc", "mb_max_to_scan",
-                     "mb_min_to_scan",
+                     "mb_min_to_scan", "mb_order2_req",
                      "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
                      "first_error_time", "first_error_ino", "first_error_block",
@@ -196,6 +196,23 @@ fn scan_limits_reach_the_live_allocator() {
     assert_eq!((maximum.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
     assert_eq!(read_u64(&(minimum.show)().unwrap()), 0);
     assert_eq!(read_u64(&(maximum.show)().unwrap()), 0);
+}
+
+#[test]
+fn order2_limit_reaches_the_live_allocator() {
+    let (st, _) = registered_mount("vdsurf11");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "mb_order2_req").expect("published");
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 2);
+    {
+        let mut state = st.mount.state.lock();
+        state.group_free_order_index.entry(1).or_default().insert(0);
+    }
+    assert_eq!(st.mount.indexed_candidates_for_request(1, 2, 0, false), alloc::vec![0]);
+    assert_eq!((attr.store.as_ref().unwrap())(b"3\n"), Ok(2));
+    assert!(st.mount.indexed_candidates_for_request(1, 2, 0, false).is_empty());
+    assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 3);
 }
 
 /// Writable reports change the same owners the hot paths read, refuse values

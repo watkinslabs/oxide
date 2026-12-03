@@ -99,6 +99,19 @@ fn mb_scan_limit(st: &Arc<RootfsState>, dev: &str, name: &'static str, minimum: 
         }))
 }
 
+fn mb_order2_req(st: &Arc<RootfsState>, dev: &str) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    Attr::rw(dev, "mb_order2_req",
+        Arc::new(move || Ok(line_u64(u64::from(show.mount.mb_order2_req())))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            store.mount.set_mb_order2_req(value);
+            Ok(bytes.len())
+        }))
+}
+
 fn reserve(st: &Arc<RootfsState>, dev: &str) -> Attr {
     let show = Arc::clone(st);
     let store = Arc::clone(st);
@@ -134,8 +147,8 @@ fn trigger_error(st: &Arc<RootfsState>, bytes: &[u8], capable: bool) -> vfs::KRe
 pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
     alloc::vec![inode_readahead(st, dev), inode_goal(st, dev), mb_stream_req(st, dev),
                 mb_group_prealloc(st, dev), mb_scan_limit(st, dev, "mb_max_to_scan", false),
-                mb_scan_limit(st, dev, "mb_min_to_scan", true), extent_max_zeroout(st, dev),
-                reserve(st, dev), trigger(st, dev)]
+                mb_scan_limit(st, dev, "mb_min_to_scan", true), mb_order2_req(st, dev),
+                extent_max_zeroout(st, dev), reserve(st, dev), trigger(st, dev)]
 }
 
 #[cfg(test)]

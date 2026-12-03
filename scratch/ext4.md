@@ -4,7 +4,7 @@ Reconciled 2026-12-02 at `7ac712853`. This is the single current execution plan.
 
 ## Current branch boundary
 
-Merged main includes the live inode goal, extent-zeroout ceiling, group-preallocation target and stream threshold. B3815 owns the paired KI-1336 `mb_min_to_scan` / `mb_max_to_scan` slice: both values bound the real free-extent scan. Later short branches own the remaining allocator, prefetch, trim and rate-limit consumers. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
+Merged main includes the live inode goal, extent-zeroout ceiling, preallocation controls and extent scan bounds. B3816 owns the KI-1336 `mb_order2_req` slice: one `fls(request_clusters)` threshold decides whether power-of-two buddy indexes participate. Later short branches own the remaining allocator, prefetch, trim and rate-limit consumers. KI-1092 retains a stale B3669 claim and must transfer to its eventual performance lane rather than starting a duplicate.
 
 | Status | Branch | Boundary | Evidence |
 |---|---|---|---|
@@ -25,6 +25,7 @@ Merged main includes the live inode goal, extent-zeroout ceiling, group-prealloc
 | FIXED / SOURCE 022f11df4 | B3814-ext4-sysfs-group-prealloc | KI-1336 locality-group preallocation slice | One live cluster target sizes the retained locality tail; zero selects inode policy and values above one allocation group are rejected |
 | FIXED / SOURCE 1bee25574 | B3814-ext4-sysfs-stream-threshold | KI-1336 stream-request threshold slice | One live block threshold selects locality-group policy only while the resulting file remains within the configured window |
 | FIXED / SOURCE 3a0283f8e | B3815-ext4-sysfs-scan-limits | KI-1336 allocator scan-limit slice | Live minimum and maximum extent counts bound satisfied best-fit and unsatisfied allocation scans; short extents count toward the maximum |
+| FIXED / SOURCE 66114fc6e | B3816-ext4-sysfs-order2-limit | KI-1336 power-of-two buddy threshold slice | One live `fls(request_clusters)` threshold gates power-of-two largest-free-order candidates in both optimized selection paths |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -62,6 +63,7 @@ Merged main includes the live inode goal, extent-zeroout ceiling, group-prealloc
 | FIXED / SOURCE 022f11df4 | B3814-ext4-sysfs-group-prealloc | 5c | Implement KI-1336 `mb_group_prealloc` slice | Sysfs and locality allocation share one cluster-valued owner; mount defaults follow cluster and stripe geometry; zero disables group reservations |
 | FIXED / SOURCE 1bee25574 | B3814-ext4-sysfs-stream-threshold | 5c | Implement KI-1336 `mb_stream_req` slice | Sysfs and the group-versus-inode policy decision share one block-valued owner; zero disables group policy for every nonempty request |
 | FIXED / SOURCE 3a0283f8e | B3815-ext4-sysfs-scan-limits | 5c | Implement KI-1336 `mb_min_to_scan` / `mb_max_to_scan` slice | Sysfs and the bitmap extent scanner share one pair of owners; exact fits remain immediate while satisfied and unsatisfied searches use their respective limits |
+| FIXED / SOURCE 66114fc6e | B3816-ext4-sysfs-order2-limit | 5c | Implement KI-1336 `mb_order2_req` slice | Sysfs and both optimized candidate selectors share one threshold; non-power-of-two and one-cluster requests retain non-buddy criteria |
 | OPEN | UNCLAIMED | 5 | Classify and represent the remaining 257 unmapped KUnit contracts | One independent Oxide contract per applicable behavior; classification is not implementation credit |
 | OPEN | UNCLAIMED | 6 | Run or classify all 850 outstanding fstests candidates | Matched inputs and explicit applicability; failures route to canonical owners |
 | OPEN | UNCLAIMED | 7 | Resolve nine ignored native real-root cases without shared mutable fixtures | Cases execute and can fail independently; retained media ownership and cleanup proved |
