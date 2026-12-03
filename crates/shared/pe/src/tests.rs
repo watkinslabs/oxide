@@ -7,29 +7,12 @@ mod robustness;
 #[path = "tests/image_section.rs"] mod image_section;
 #[path = "tests/builtin.rs"] mod builtin;
 
-pub(crate) const OPT: usize = 0x98;
-pub(crate) const SEC: usize = 0x188;
+pub(crate) use crate::fixture::{image, imports_image, OPT, SEC};
 
-pub(crate) fn image() -> Vec<u8> {
-    let mut b = vec![0u8; 0x800]; b[..2].copy_from_slice(b"MZ"); b[0x3c..0x40].copy_from_slice(&(0x80u32).to_le_bytes());
-    b[0x80..0x84].copy_from_slice(b"PE\0\0"); b[0x84..0x86].copy_from_slice(&IMAGE_FILE_MACHINE_AMD64.to_le_bytes()); b[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); b[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
-    b[OPT..OPT + 2].copy_from_slice(&IMAGE_NT_OPTIONAL_HDR64_MAGIC.to_le_bytes()); b[OPT + 16..OPT + 20].copy_from_slice(&0x1010u32.to_le_bytes()); b[OPT + 24..OPT + 32].copy_from_slice(&0x1000_0000u64.to_le_bytes()); b[OPT + 32..OPT + 36].copy_from_slice(&0x1000u32.to_le_bytes()); b[OPT + 36..OPT + 40].copy_from_slice(&0x200u32.to_le_bytes()); b[OPT + 56..OPT + 60].copy_from_slice(&0x3000u32.to_le_bytes()); b[OPT + 60..OPT + 64].copy_from_slice(&0x400u32.to_le_bytes()); b[OPT + 108..OPT + 112].copy_from_slice(&16u32.to_le_bytes());
-    b[SEC..SEC + 8].copy_from_slice(b".text\0\0\0"); b[SEC + 8..SEC + 12].copy_from_slice(&0x200u32.to_le_bytes()); b[SEC + 12..SEC + 16].copy_from_slice(&0x1000u32.to_le_bytes()); b[SEC + 16..SEC + 20].copy_from_slice(&0x200u32.to_le_bytes()); b[SEC + 20..SEC + 24].copy_from_slice(&0x400u32.to_le_bytes()); b[SEC + 36..SEC + 40].copy_from_slice(&(SectionFlags::MEM_READ | SectionFlags::MEM_EXECUTE).to_le_bytes()); b[0x410] = 0xcc; b
-}
-
-pub(crate) fn imports_image(dependency: &[u8]) -> Vec<u8> {
-    let mut b = image();
-    let dir = OPT + 112 + IMAGE_DIRECTORY_ENTRY_IMPORT * 8;
-    b[dir..dir + 4].copy_from_slice(&0x1100u32.to_le_bytes()); b[dir + 4..dir + 8].copy_from_slice(&40u32.to_le_bytes());
-    b[0x50c..0x510].copy_from_slice(&0x1160u32.to_le_bytes()); b[0x510..0x514].copy_from_slice(&0x1180u32.to_le_bytes());
-    let end = 0x560 + dependency.len(); b[0x560..end].copy_from_slice(dependency); b[end] = 0;
-    b[0x580..0x588].copy_from_slice(&0u64.to_le_bytes());
-    b
-}
-
-struct OneModule<'a> { name: &'a [u8], blob: &'a [u8] }
+struct OneModule<'a> { name: &'a [u8], blob: &'a [u8], api_set: Option<&'a [u8]> }
 impl<'a> ModuleSource<'a> for OneModule<'a> {
     fn load(&self, name: &[u8]) -> Option<&'a [u8]> { if crate::loader_name::matches_ascii(name, self.name) { Some(self.blob) } else { None } }
+    fn api_set(&self) -> Option<crate::apiset::Namespace<'a>> { self.api_set.map(|bytes| crate::apiset::Namespace::new(bytes).unwrap()) }
 }
 
 struct TwoModules<'a> { first: (&'a [u8], &'a [u8]), second: (&'a [u8], &'a [u8]) }
@@ -37,6 +20,7 @@ impl<'a> ModuleSource<'a> for TwoModules<'a> {
     fn load(&self, name: &[u8]) -> Option<&'a [u8]> {
         [self.first, self.second].into_iter().find(|(module, _)| crate::loader_name::matches_ascii(name, module)).map(|(_, blob)| blob)
     }
+    fn api_set(&self) -> Option<crate::apiset::Namespace<'a>> { None }
 }
 
 #[test] fn parses_pe32_plus_and_materializes_sections() {
@@ -118,8 +102,8 @@ fn executable_export_admission_rejects_data_section_targets() {
 fn discovers_transitive_modules_once_and_accepts_cycles() {
     let root = imports_image(b"dep.dll");
     let dep = imports_image(b"root.exe");
-    let source = OneModule { name: b"dep.dll", blob: &dep };
-    let modules = discover_modules(b"root.exe", &root, &source).unwrap();
+    let source = TwoModules { first: (b"dep.dll", &dep), second: (b"root.exe", &root) };
+    let modules = discover_owned_modules(b"root.exe", &root, &source).unwrap();
     assert_eq!(modules.len(), 2);
     assert_eq!(modules[0].name, b"root.exe");
     assert_eq!(modules[1].name, b"dep.dll");
@@ -162,7 +146,7 @@ fn discovers_forwarder_target_as_a_dll_dependency_before_mapping() {
 fn graph_identity_treats_omitted_dll_suffix_as_the_same_module() {
     let root = imports_image(b"dep");
     let dep = imports_image(b"dep.dll");
-    let source = OneModule { name: b"dep.dll", blob: &dep };
+    let source = OneModule { name: b"dep.dll", blob: &dep, api_set: None };
     let modules = discover_owned_modules(b"root.exe", &root, &source).unwrap();
     assert_eq!(modules.len(), 2);
     assert_eq!(modules[1].name, b"dep");
@@ -172,24 +156,38 @@ fn graph_identity_treats_omitted_dll_suffix_as_the_same_module() {
 fn api_set_dependencies_are_loaded_by_their_schema_host() {
     let root = imports_image(b"api-ms-win-core-file-l1-2-0.dll");
     let host = image();
-    let source = OneModule { name: b"kernelbase.dll", blob: &host };
-    let modules = discover_modules(b"root.exe", &root, &source).unwrap();
+    let map = crate::apiset::tests::namespace(&[("api-ms-win-core-file-l1-2-2", &[("", "kernelbase.dll")])]);
+    let source = OneModule { name: b"kernelbase.dll", blob: &host, api_set: Some(&map) };
+    let modules = discover_owned_modules(b"root.exe", &root, &source).unwrap();
     assert_eq!(modules.len(), 2);
     assert_eq!(modules[1].name, b"kernelbase.dll");
+    // Without the process namespace the contract is an ordinary missing file.
+    let bare = OneModule { name: b"kernelbase.dll", blob: &host, api_set: None };
+    assert_eq!(discover_owned_modules_detailed(b"root.exe", &root, &bare, |_| false).err(),
+        Some(DiscoverFailure::MissingModule { needed: b"api-ms-win-core-file-l1-2-0.dll".to_vec(), requested_by: b"root.exe".to_vec(), forwarded: false }));
+}
+
+#[test]
+fn a_hostless_contract_is_reported_as_the_missing_contract() {
+    let root = imports_image(b"api-ms-win-gone-l1-1-0.dll");
+    let map = crate::apiset::tests::namespace(&[("api-ms-win-gone-l1-1-0", &[])]);
+    let source = OneModule { name: b"other.dll", blob: &root, api_set: Some(&map) };
+    assert_eq!(discover_owned_modules_detailed(b"root.exe", &root, &source, |_| false).err(),
+        Some(DiscoverFailure::MissingModule { needed: b"api-ms-win-gone-l1-1-0.dll".to_vec(), requested_by: b"root.exe".to_vec(), forwarded: false }));
 }
 
 #[test]
 fn missing_dependency_fails_before_module_mapping() {
     let root = imports_image(b"missing.dll");
-    let source = OneModule { name: b"other.dll", blob: &root };
-    assert!(matches!(discover_modules(b"root.exe", &root, &source), Err(Error::Unsupported)));
+    let source = OneModule { name: b"other.dll", blob: &root, api_set: None };
+    assert!(matches!(discover_owned_modules(b"root.exe", &root, &source), Err(Error::Unsupported)));
 }
 
 #[test]
 fn owned_dependency_graph_keeps_runtime_blobs_after_source_lifetime() {
     let root = imports_image(b"dep.dll");
     let dep = image();
-    let source = OneModule { name: b"dep.dll", blob: &dep };
+    let source = TwoModules { first: (b"dep.dll", &dep), second: (b"root.exe", &root) };
     let modules = discover_owned_modules(b"root.exe", &root, &source).unwrap();
     assert_eq!(modules.len(), 2);
     assert_eq!(modules[0].name, b"root.exe");
@@ -201,7 +199,7 @@ fn owned_dependency_graph_keeps_runtime_blobs_after_source_lifetime() {
 fn owned_dependency_graph_can_exclude_runtime_bootstrap_modules() {
     let root = imports_image(b"ntdll.dll");
     let dependency = image();
-    let source = OneModule { name: b"ntdll.dll", blob: &dependency };
+    let source = OneModule { name: b"ntdll.dll", blob: &dependency, api_set: None };
     let modules = discover_owned_modules_with_builtins(b"root.exe", &root, &source, |name| name.eq_ignore_ascii_case(b"ntdll.dll")).unwrap();
     assert_eq!(modules.len(), 1);
     assert_eq!(modules[0].name, b"root.exe");
@@ -466,12 +464,12 @@ fn installed_wine_notepad_graph_is_closed_and_case_unique() {
         catalog.add(&name, &std::fs::read(path).unwrap()).unwrap();
     }
     let source = &catalog;
-    let modules = discover_modules(b"notepad.exe", &notepad, &source).unwrap();
+    let modules = discover_owned_modules(b"notepad.exe", &notepad, &source).unwrap();
     for (index, module) in modules.iter().enumerate() {
-        assert!(!modules[..index].iter().any(|previous| previous.name.eq_ignore_ascii_case(module.name)), "duplicate graph node");
-        for dependency in module.image.dependencies().unwrap() {
-            let name = crate::apiset::target(dependency).unwrap_or(dependency);
-            assert!(modules.iter().any(|candidate| candidate.name.eq_ignore_ascii_case(name)), "unclosed dependency graph");
+        assert!(!modules[..index].iter().any(|previous| previous.name.eq_ignore_ascii_case(&module.name)), "duplicate graph node");
+        for dependency in parse(&module.blob).unwrap().dependencies().unwrap() {
+            let name = crate::apiset::module_name(catalog.api_set().as_ref(), dependency, Some(&module.name)).unwrap();
+            assert!(modules.iter().any(|candidate| crate::loader_name::matches_ascii(&candidate.name, &name)), "unclosed dependency graph");
         }
     }
 }

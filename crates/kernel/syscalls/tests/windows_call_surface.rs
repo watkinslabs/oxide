@@ -76,13 +76,13 @@ fn audit() -> Option<report::Findings> {
     let space = AddressSpace::new(0x100_000).expect("audit address space must initialize");
     let runtime = map_nt_runtime(&space).expect("synthetic NT runtime must map");
     let tracing = TracingRuntime { runtime: &runtime, seen: RefCell::new(BTreeMap::new()) };
-    let resolver = PeGraphResolver { modules: &exports, fallback: &tracing };
+    let resolver = PeGraphResolver { modules: &exports, fallback: &tracing, api_set: catalog::api_set() };
     let mut unbound = Vec::new();
     for (name, image) in &modules {
         for import in image.imports().unwrap_or_default() {
-            let dll = catalog::normalize(import.name);
+            let dll = catalog::normalize(import.name, name);
             for thunk in image.import_thunks(&import).unwrap_or_default() {
-                if resolver.resolve(import.name, &thunk).is_ok() { continue; }
+                if resolver.resolve_for(name.as_bytes(), import.name, &thunk).is_ok() { continue; }
                 unbound.push(report::UnboundImport { importer: name.clone(), dll: dll.clone(), symbol: symbol_text(&thunk) });
             }
         }
@@ -250,7 +250,7 @@ fn the_closure_delays_no_module_whose_symbols_this_audit_must_see() {
     for (name, blob) in &discovered.modules {
         let Ok(image) = pe::parse(blob) else { continue };
         for dependency in image.delay_dependencies().unwrap_or_default() {
-            let dll = catalog::normalize(dependency);
+            let dll = catalog::normalize(dependency, name);
             if dll == WIN32U || dll == catalog::RUNTIME_MODULE { delayed.push(format!("{name} delays {dll}")); }
         }
     }

@@ -112,6 +112,19 @@ fn mb_order2_req(st: &Arc<RootfsState>, dev: &str) -> Attr {
         }))
 }
 
+fn mb_best_avail_max_trim_order(st: &Arc<RootfsState>, dev: &str) -> Attr {
+    let show = Arc::clone(st);
+    let store = Arc::clone(st);
+    Attr::rw(dev, "mb_best_avail_max_trim_order",
+        Arc::new(move || Ok(line_u64(u64::from(show.mount.mb_best_avail_max_trim_order())))),
+        Arc::new(move |bytes| {
+            let value = kstrtoul(skip_spaces(bytes), BASE_AUTO).map_err(parse_errno)?;
+            let value = u32::try_from(value).map_err(|_| VfsError::Erange)?;
+            store.mount.set_mb_best_avail_max_trim_order(value)?;
+            Ok(bytes.len())
+        }))
+}
+
 fn mb_max_linear_groups(st: &Arc<RootfsState>, dev: &str) -> Attr {
     let show = Arc::clone(st);
     let store = Arc::clone(st);
@@ -203,6 +216,7 @@ pub fn attrs(st: &Arc<RootfsState>, dev: &str) -> Vec<Attr> {
     alloc::vec![inode_readahead(st, dev), inode_goal(st, dev), mb_stream_req(st, dev),
                 mb_group_prealloc(st, dev), mb_scan_limit(st, dev, "mb_max_to_scan", false),
                 mb_scan_limit(st, dev, "mb_min_to_scan", true), mb_order2_req(st, dev),
+                mb_best_avail_max_trim_order(st, dev),
                 mb_max_linear_groups(st, dev), mb_stats(st, dev), extent_max_zeroout(st, dev),
                 mb_prefetch(st, dev, false), mb_prefetch(st, dev, true),
                 last_trim_minblks(st, dev), reserve(st, dev),

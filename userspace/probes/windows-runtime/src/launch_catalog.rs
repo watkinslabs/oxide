@@ -10,6 +10,11 @@
 //! resolves nothing. Only a catalog without the runtime module, which the
 //! kernel's own graph loader maps from the submitted bytes alone, is walked
 //! and validated here.
+//!
+//! Either way the catalog carries the schema module when the directory holds
+//! it: its namespace is the process `PEB.ApiSetMap` the kernel publishes and
+//! the one source every contract name resolves through (`31p`§4), here and in
+//! both loaders.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -21,6 +26,8 @@ use super::{validate_size, BuildError, ModuleBuffer};
 
 /// Module the kernel hands the process to when the catalog carries it.
 pub(crate) const RUNTIME_MODULE: &[u8] = b"ntdll.dll";
+/// Module whose `.apiset` section is the process API-set namespace.
+pub(crate) const SCHEMA_MODULE: &[u8] = pe::apiset::layout::SCHEMA_MODULE;
 
 /// Who binds the root image's imports. # C: O(1)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,14 +43,27 @@ pub(crate) fn binder(available: &HashMap<Vec<u8>, PathBuf>) -> Binder {
 /// Windows base name, used only to name the importer in a diagnostic.
 /// # C: O(staged module bytes)
 pub(crate) fn stage(root_name: &[u8], image: &[u8], root: &pe::Image<'_>, available: &HashMap<Vec<u8>, PathBuf>, component_paths: &[PathBuf], component_images: &[Box<[u8]>]) -> Result<Vec<ModuleBuffer>, BuildError> {
-    match binder(available) {
-        Binder::Runtime => stage_runtime(available, component_paths, component_images),
+    // A catalog without the schema module gives the process no namespace:
+    // no contract resolves, as with no map published.
+    let schema = available.get(SCHEMA_MODULE).map(|path| -> Result<ModuleBuffer, BuildError> {
+        let module = read_module(path, component_paths, component_images)?;
+        pe::apiset::Namespace::from_schema_image(&module.image).map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?;
+        Ok(module)
+    }).transpose()?;
+    let mut modules = match binder(available) {
+        Binder::Runtime => stage_runtime(available, component_paths, component_images)?,
         Binder::Kernel => {
-            let modules = stage_closure(root, available, component_paths, component_images)?;
-            validate_import_closure(root_name, image, &modules)?;
-            Ok(modules)
+            let api_set = schema.as_ref().and_then(|module| pe::apiset::Namespace::from_schema_image(&module.image).ok());
+            let modules = stage_closure(root, root_name, available, component_paths, component_images, api_set.as_ref())?;
+            validate_import_closure(root_name, image, &modules, api_set.as_ref())?;
+            modules
         }
+    };
+    if let Some(schema) = schema {
+        if !modules.iter().any(|module| module.name.eq_ignore_ascii_case(&schema.name)) { modules.insert(0, schema); }
     }
+    if modules.len() > syscall::nt_exec::MAX_EXEC_MODULES { return Err(BuildError::CatalogTooLarge); }
+    Ok(modules)
 }
 
 /// Base name of a Windows path: the component after the last separator.
@@ -84,12 +104,15 @@ fn read_module(path: &Path, component_paths: &[PathBuf], component_images: &[Box
 /// A delayed dependency is bound on first use, so it is queued as optional
 /// and skipped when the admitted directory does not hold it; a static one
 /// must exist. # C: O(closure bytes)
-fn stage_closure(root: &pe::Image<'_>, available: &HashMap<Vec<u8>, PathBuf>, component_paths: &[PathBuf], component_images: &[Box<[u8]>]) -> Result<Vec<ModuleBuffer>, BuildError> {
+/// A hostless contract is a missing module when statically imported and
+/// skipped when delayed. # C: O(closure bytes)
+fn stage_closure(root: &pe::Image<'_>, root_name: &[u8], available: &HashMap<Vec<u8>, PathBuf>, component_paths: &[PathBuf], component_images: &[Box<[u8]>], api_set: Option<&pe::apiset::Namespace<'_>>) -> Result<Vec<ModuleBuffer>, BuildError> {
     let mut modules = Vec::new();
-    let mut pending: Vec<(Vec<u8>, bool)> = root.imports().map_err(BuildError::InvalidRoot)?
-        .into_iter().map(|import| (dependency_name(import.name).to_ascii_lowercase(), true)).collect();
-    pending.extend(root.delay_dependencies().map_err(BuildError::InvalidRoot)?
-        .into_iter().map(|name| (dependency_name(name).to_ascii_lowercase(), false)));
+    let mut pending: Vec<(Vec<u8>, bool)> = Vec::new();
+    for import in root.imports().map_err(BuildError::InvalidRoot)? { pending.push((dependency_name(api_set, import.name, root_name)?, true)); }
+    for name in root.delay_dependencies().map_err(BuildError::InvalidRoot)? {
+        if let Ok(host) = dependency_name(api_set, name, root_name) { pending.push((host, false)); }
+    }
     let mut seen = HashSet::new();
     while let Some((name, required)) = pending.pop() {
         if seen.contains(&name) { continue; }
@@ -103,10 +126,16 @@ fn stage_closure(root: &pe::Image<'_>, available: &HashMap<Vec<u8>, PathBuf>, co
         seen.insert(name.clone());
         let module = read_module(path, component_paths, component_images)?;
         let dependency = pe::parse(&module.image).map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?;
-        pending.extend(dependency.imports().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?
-            .into_iter().map(|import| (dependency_name(import.name).to_ascii_lowercase(), required)));
-        pending.extend(dependency.delay_dependencies().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })?
-            .into_iter().map(|name| (dependency_name(name).to_ascii_lowercase(), false)));
+        for import in dependency.imports().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })? {
+            match dependency_name(api_set, import.name, &module.name) {
+                Ok(host) => pending.push((host, required)),
+                Err(error) if required => return Err(error),
+                Err(_) => {}
+            }
+        }
+        for name in dependency.delay_dependencies().map_err(|error| BuildError::InvalidModule { path: path.clone(), error })? {
+            if let Ok(host) = dependency_name(api_set, name, &module.name) { pending.push((host, false)); }
+        }
         modules.push(module);
         if modules.len() > syscall::nt_exec::MAX_EXEC_MODULES { return Err(BuildError::CatalogTooLarge); }
     }
@@ -158,18 +187,21 @@ pub(crate) fn stage_module_paths_from_admitted_dirs(dll_dirs: &[&Path], componen
     Ok(available)
 }
 
-/// Use the shared PE API-set schema for graph identity, matching the kernel
-/// loader's dependency resolver instead of treating contracts as filesystem
-/// module names.
-pub(crate) fn dependency_name(name: &[u8]) -> &[u8] {
-    pe::apiset::target(name).unwrap_or(name)
+/// The module one import of `importer` loads as, lowercase: the host the
+/// namespace selects for that importer, else the name as written. A contract
+/// with no host is a missing module named by the contract.
+/// # C: O(name + log N_contracts)
+pub(crate) fn dependency_name(api_set: Option<&pe::apiset::Namespace<'_>>, name: &[u8], importer: &[u8]) -> Result<Vec<u8>, BuildError> {
+    pe::apiset::module_name(api_set, name, Some(pe::loader_name::base_name(importer)))
+        .map(|resolved| resolved.to_ascii_lowercase())
+        .ok_or_else(|| BuildError::MissingModule { name: name.to_vec() })
 }
 
 /// Validate a kernel-bound graph before constructing the raw ABI: every
 /// import must name a catalog member and an actual export in that member, so
 /// the handoff is all-or-nothing. `root_name` names the root importer.
 /// # C: O(closure imports)
-pub(crate) fn validate_import_closure(root_name: &[u8], root: &[u8], modules: &[ModuleBuffer]) -> Result<(), BuildError> {
+pub(crate) fn validate_import_closure(root_name: &[u8], root: &[u8], modules: &[ModuleBuffer], api_set: Option<&pe::apiset::Namespace<'_>>) -> Result<(), BuildError> {
     let mut images = HashMap::new();
     for module in modules {
         images.insert(module.name.to_ascii_lowercase(), module.image.as_ref());
@@ -178,11 +210,11 @@ pub(crate) fn validate_import_closure(root_name: &[u8], root: &[u8], modules: &[
     let validate = |module_name: &[u8], image: &[u8]| -> Result<(), BuildError> {
         let parsed = pe::parse(image).map_err(|error| invalid(module_name, error))?;
         for import in parsed.imports().map_err(|error| invalid(module_name, error))? {
-            let dependency_name = dependency_name(import.name);
-            let Some(dependency) = images.get(&dependency_name.to_ascii_lowercase()) else {
+            let host = dependency_name(api_set, import.name, module_name)?;
+            let Some(dependency) = images.get(&host) else {
                 return Err(BuildError::MissingModule { name: import.name.to_vec() });
             };
-            let dependency = pe::parse(dependency).map_err(|error| invalid(dependency_name, error))?;
+            let dependency = pe::parse(dependency).map_err(|error| invalid(&host, error))?;
             for thunk in parsed.import_thunks(&import).map_err(|error| invalid(module_name, error))? {
                 if dependency.export_target(&thunk).map_err(|error| invalid(import.name, error))?.is_none() {
                     let symbol = match thunk { pe::ImportThunk::Name { name, .. } => name.to_vec(), pe::ImportThunk::Ordinal(value) => value.to_le_bytes().to_vec() };

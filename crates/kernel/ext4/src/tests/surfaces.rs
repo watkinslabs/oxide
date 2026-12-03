@@ -95,6 +95,7 @@ fn a_registered_mount_publishes_under_its_disks_name() {
                      "sra_exceeded_retry_limit", "journal_task", "inode_readahead_blks",
                      "inode_goal", "mb_stream_req", "mb_group_prealloc", "mb_max_to_scan",
                      "mb_min_to_scan", "mb_order2_req", "mb_max_linear_groups", "mb_stats",
+                     "mb_best_avail_max_trim_order",
                      "mb_prefetch", "mb_prefetch_limit", "last_trim_minblks",
                      "extent_max_zeroout_kb", "reserved_clusters",
                      "trigger_fs_error", "errors_count",
@@ -214,6 +215,27 @@ fn order2_limit_reaches_the_live_allocator() {
     assert!(st.mount.indexed_candidates_for_request(1, 2, 0, false).is_empty());
     assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
     assert_eq!(read_u64(&(attr.show)().unwrap()), 3);
+}
+
+#[test]
+fn best_available_trim_order_reaches_both_indexed_scan_paths() {
+    let (st, _) = registered_mount("vdsurf16");
+    let attr = crate::sysfs::mount_attrs(&st).into_iter()
+        .find(|a| a.name == "mb_best_avail_max_trim_order").expect("published");
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 3);
+    {
+        let mut state = st.mount.state.lock();
+        state.group_avg_fragment_index.entry(1).or_default().insert(0);
+    }
+    assert_eq!((attr.store.as_ref().unwrap())(b"1\n"), Ok(2));
+    assert!(st.mount.indexed_candidates_for_request(1, 16, 0, true).is_empty());
+    assert_eq!(st.mount.group_for_request(1, 16, 0, true), None);
+    assert_eq!((attr.store.as_ref().unwrap())(b"2\n"), Ok(2));
+    assert_eq!(st.mount.indexed_candidates_for_request(1, 16, 0, true), alloc::vec![0]);
+    assert_eq!(st.mount.group_for_request(1, 16, 0, true), Some(0));
+    assert_eq!((attr.store.as_ref().unwrap())(b"65\n"), Err(vfs::VfsError::Einval));
+    assert_eq!((attr.store.as_ref().unwrap())(b"4294967296\n"), Err(vfs::VfsError::Erange));
+    assert_eq!(read_u64(&(attr.show)().unwrap()), 2);
 }
 
 #[test]

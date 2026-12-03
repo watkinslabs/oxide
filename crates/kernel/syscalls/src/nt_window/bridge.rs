@@ -1,5 +1,5 @@
 //! Canonical HWND snapshots and compositor event delivery; no backend window registry.
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 use ipc::win32_window::{self as gui, WindowId, WindowManager, WindowRect, WinMessage};
 use syscall::nt_compositor::{self as wire, Opcode, Record};
 
@@ -60,8 +60,7 @@ fn trace_title(hwnd: u64, units: usize, title: &[u8]) {
 pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
     let window = window(hwnd)?;
     let record = state.get(window)?;
-    let title = String::from_utf16_lossy(state.text(window)?).into_bytes();
-    if title.len() > wire::MAX_TITLE || title.contains(&0) { return None; }
+    let title = wire::title::encode_title(state.text(window)?)?;
     // The window name a desktop shows comes from here and nowhere else, so
     // when it is wrong on screen this line says whether the kernel held it.
     trace_title(hwnd, state.text(window).unwrap_or(&[]).len(), &title);

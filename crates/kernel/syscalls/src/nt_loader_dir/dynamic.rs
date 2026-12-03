@@ -73,11 +73,13 @@ impl FilesystemCatalog {
             let image = pe::parse(&module_blob).map_err(|_| STATUS_INVALID_IMAGE_FORMAT)?;
             let dependencies = image.dependencies().map_err(|_| STATUS_INVALID_IMAGE_FORMAT)?;
             let parent = self.location_for(&module_name);
+            let host = pe::loader_name::base_name(&module_name);
             for dependency in dependencies {
-                let resolved = pe::apiset::target(dependency).unwrap_or(dependency);
-                if pe::loader_name::matches_ascii(resolved, b"ntdll.dll")
-                    || self.catalog.load(resolved).is_some() { continue; }
-                self.probe(resolved, None, Some(parent.as_slice()))?;
+                let Some(resolved) = pe::apiset::module_name(self.catalog.api_set().as_ref(), dependency, Some(host))
+                    .map(alloc::borrow::Cow::into_owned) else { return Err(STATUS_DLL_NOT_FOUND); };
+                if pe::loader_name::matches_ascii(&resolved, b"ntdll.dll")
+                    || self.catalog.load(&resolved).is_some() { continue; }
+                self.probe(&resolved, None, Some(parent.as_slice()))?;
             }
             index += 1;
         }
@@ -191,7 +193,19 @@ fn load_locked(cur: &sched::Task, name_descriptor: u64, module_output: u64) -> u
 #[cfg(target_arch = "x86_64")]
 fn load_wide_locked(cur: &sched::Task, wanted: &[u8], module_output: u64) -> u64 {
     if module_output == 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(narrow_wanted) = narrow_name(wanted) else { return STATUS_INVALID_PARAMETER; };
+    let Some(requested) = narrow_name(wanted) else { return STATUS_INVALID_PARAMETER; };
+    let seed = cur.thread_group.nt_module_catalog();
+    // The API-set lookup precedes the loaded-module and file searches: a bare
+    // contract name loads its default host, and a hostless contract is not
+    // found. A name carrying a path is never a contract.
+    let narrow_wanted = if requested.iter().any(|byte| *byte == b'\\' || *byte == b'/') { requested } else {
+        match pe::apiset::module_name(seed.as_deref().and_then(pe::catalog::ModuleCatalog::api_set).as_ref(), &requested, None) {
+            Some(name) => name.into_owned(),
+            None => { ldr_fail(b"apiset", &requested); return STATUS_DLL_NOT_FOUND; }
+        }
+    };
+    let wanted: Vec<u8> = narrow_wanted.iter().flat_map(|byte| [*byte, 0]).collect();
+    let wanted = wanted.as_slice();
     let Some(teb_peb) = cur.nt_teb().checked_add(TEB_PEB_OFFSET) else { return STATUS_INVALID_PARAMETER; };
     let peb = super::read_u64(teb_peb);
     if peb == 0 { return STATUS_DLL_NOT_FOUND; }
@@ -200,7 +214,6 @@ fn load_wide_locked(cur: &sched::Task, wanted: &[u8], module_output: u64) -> u64
         return STATUS_SUCCESS;
     }
     let Some(as_) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
-    let seed = cur.thread_group.nt_module_catalog();
     let directories = match super::search_directories(cur, wanted, 0) {
         Ok(value) => value.into_iter().filter_map(|value| narrow_name(&value)).collect(),
         Err(status) => return status,
@@ -215,14 +228,14 @@ fn load_wide_locked(cur: &sched::Task, wanted: &[u8], module_output: u64) -> u64
     let (exports, ntdll) = match loaded_exports(peb, &filesystem.catalog) { Ok(value) => value, Err(status) => return status };
     let references: Vec<PeExportRef<'_, '_>> = exports.iter().map(|module| PeExportRef { name: module.name, image: &module.image, base: module.base }).collect();
     let fallback = NtRuntimeFallback { ntdll };
-    let resolver = PeGraphResolver { modules: &references, fallback: &fallback };
+    let resolver = PeGraphResolver { modules: &references, fallback: &fallback, api_set: filesystem.catalog.api_set() };
     let catalog_source = &filesystem.catalog;
     let modules = match pe::discover_owned_modules_with_builtins(&name, &blob, &catalog_source,
         |candidate| pe::loader_name::matches_ascii(candidate, b"ntdll.dll") || loaded_module(peb, candidate)) {
         Ok(modules) => modules,
         Err(_) => { ldr_fail(b"discover", &narrow_wanted); return STATUS_DLL_NOT_FOUND; }
     };
-    let loaded = match elf_load::pe_loader::load_owned_pe_module_graph(&modules, &as_, &resolver, 0) {
+    let loaded = match elf_load::pe_loader::load_owned_pe_module_graph(&modules, &as_, &resolver, 0, filesystem.catalog.api_set()) {
         Ok(loaded) => loaded,
         Err(_) => { ldr_fail(b"map", &narrow_wanted); return STATUS_DLL_NOT_FOUND; }
     };
@@ -238,7 +251,7 @@ fn load_wide_locked(cur: &sched::Task, wanted: &[u8], module_output: u64) -> u64
     for (loaded, (full_name, base_name)) in loaded.iter().zip(&names) {
         inputs.push(elf_load::process_env::NtModuleInput { base: loaded.image.base, entry: loaded.image.entry.as_u64(), size: loaded.image.size, full_name, base_name });
     }
-    let initializers = match elf_load::pe_init::collect_dynamic_initializers(&loaded, &modules) {
+    let initializers = match elf_load::pe_init::collect_dynamic_initializers(&loaded, &modules, filesystem.catalog.api_set().as_ref()) {
         Ok(initializers) => initializers,
         Err(_) => { unmap_all(&as_, &loaded); return STATUS_INVALID_PARAMETER; },
     };

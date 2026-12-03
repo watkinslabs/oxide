@@ -80,6 +80,22 @@ pub fn best_available_goal_len(len: u32, trim_order: u8) -> Option<u32> {
     Some(1u32 << u32::from(order - trim_order))
 }
 
+/// Scan goals for Linux's best-available criterion. The real allocation
+/// request is never shortened; these goals only select average-fragment index
+/// candidates, and this is the single owner of progressive trimming. # C: O(max_trim)
+pub fn best_available_goals(len: u32, enabled: bool, max_trim: u32) -> alloc::vec::Vec<u32> {
+    if len == 0 { return alloc::vec::Vec::new(); }
+    let mut goals = alloc::vec![len];
+    if enabled {
+        for trim in 1..=max_trim.min(u32::from(u8::MAX)) {
+            if let Some(goal) = best_available_goal_len(len, trim as u8) {
+                if !goals.contains(&goal) { goals.push(goal); }
+            }
+        }
+    }
+    goals
+}
+
 /// Return Linux mballoc's order for the average free-fragment size.
 /// `bb_free / bb_fragments` is classified by the same `fls(len) - 2`
 /// function used by the reference implementation; groups with no free
@@ -156,6 +172,7 @@ pub fn indexed_candidates(
     largest: &alloc::collections::BTreeMap<u8, alloc::collections::BTreeSet<u32>>,
     average: &alloc::collections::BTreeMap<u8, alloc::collections::BTreeSet<u32>>,
     groups: u32, count: u32, hint: u32, best_avail: bool, order2_req: u32,
+    max_trim: u32,
 ) -> alloc::vec::Vec<u32> {
     if groups == 0 || count == 0 { return alloc::vec::Vec::new(); }
     let mut out = alloc::vec::Vec::new();
@@ -170,15 +187,9 @@ pub fn indexed_candidates(
     if order2_eligible(count, order2_req) {
         append(largest, count.ilog2() as u8);
     }
-    let mut goals = alloc::vec![count];
-    if best_avail {
-        for trim in 1..=3 {
-            if let Some(goal) = best_available_goal_len(count, trim) {
-                if !goals.contains(&goal) { goals.push(goal); }
-            }
-        }
+    for goal in best_available_goals(count, best_avail, max_trim) {
+        append(average, fragment_order_for_len(goal));
     }
-    for goal in goals { append(average, fragment_order_for_len(goal)); }
     out
 }
 
@@ -300,6 +311,14 @@ mod tests {
     }
 
     #[test]
+    fn best_available_goal_list_obeys_the_live_ceiling() {
+        assert_eq!(best_available_goals(100, true, 0), alloc::vec![100]);
+        assert_eq!(best_available_goals(100, true, 2), alloc::vec![100, 32, 16]);
+        assert_eq!(best_available_goals(3, true, 64), alloc::vec![3, 1]);
+        assert_eq!(best_available_goals(100, false, 64), alloc::vec![100]);
+    }
+
+    #[test]
     fn replacing_an_order_removes_stale_membership() {
         let mut index = alloc::collections::BTreeMap::new();
         replace_order_index(&mut index, 3, None, Some(1));
@@ -316,7 +335,7 @@ mod tests {
         largest.insert(2, alloc::collections::BTreeSet::from([1, 5]));
         let mut average = alloc::collections::BTreeMap::new();
         average.insert(1, alloc::collections::BTreeSet::from([2, 5, 7]));
-        assert_eq!(indexed_candidates(&largest, &average, 8, 4, 5, true, 2),
+        assert_eq!(indexed_candidates(&largest, &average, 8, 4, 5, true, 2, 3),
             alloc::vec![5, 1, 7, 2]);
     }
 

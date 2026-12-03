@@ -64,7 +64,11 @@ impl SectionFlags {
 }
 /// Supplies PE bytes for one dependency name. Search policy stays outside the
 /// parser so Linux filesystem paths cannot become implicit DLL search paths.
-pub trait ModuleSource<'a> { fn load(&self, name: &[u8]) -> Option<&'a [u8]>; }
+pub trait ModuleSource<'a> {
+    fn load(&self, name: &[u8]) -> Option<&'a [u8]>;
+    /// The process API-set namespace dependency names resolve through.
+    fn api_set(&self) -> Option<crate::apiset::Namespace<'a>>;
+}
 
 pub struct Module<'a> { pub name: &'a [u8], pub image: Image<'a> }
 
@@ -76,25 +80,6 @@ pub struct OwnedModule { pub name: Vec<u8>, pub blob: Vec<u8> }
     pub section_alignment: u32, pub file_alignment: u32, pub size_of_image: u32,
     pub size_of_headers: u32, pub sections: Vec<Section>,
     pub directories: [DataDirectory; DIRECTORY_COUNT],
-}
-
-/// Discover the transitive PE dependency graph in first-seen order. A module
-/// is parsed once, cycles are accepted, and missing dependencies fail before
-/// any module can be handed to an address-space mapper.
-pub fn discover_modules<'a, S: ModuleSource<'a>>(root_name: &'a [u8], root_blob: &'a [u8], source: &S) -> Result<Vec<Module<'a>>, Error> {
-    let mut modules = vec![Module { name: root_name, image: parse(root_blob)? }];
-    let mut index = 0;
-    while index < modules.len() {
-        let dependencies = modules[index].image.dependencies()?;
-        for dependency in dependencies {
-            let resolved = crate::apiset::target(dependency).unwrap_or(dependency);
-            if modules.iter().any(|module| crate::loader_name::matches_ascii(module.name, resolved)) { continue; }
-            let blob = source.load(resolved).ok_or(Error::Unsupported)?;
-            modules.push(Module { name: resolved, image: parse(blob)? });
-        }
-        index += 1;
-    }
-    Ok(modules)
 }
 
 /// Copy a runtime-supplied dependency graph into owned blobs. This is the
@@ -152,6 +137,7 @@ pub fn discover_owned_modules_with_builtins<'a, S: ModuleSource<'a>, F: Fn(&[u8]
 pub fn discover_owned_modules_detailed<'a, S: ModuleSource<'a>, F: Fn(&[u8]) -> bool>(
     root_name: &[u8], root_blob: &[u8], source: &S, is_builtin: F,
 ) -> Result<Vec<OwnedModule>, DiscoverFailure> {
+    let api_set = source.api_set();
     let mut modules = vec![OwnedModule { name: root_name.to_vec(), blob: root_blob.to_vec() }];
     let mut index = 0;
     while index < modules.len() {
@@ -160,9 +146,9 @@ pub fn discover_owned_modules_detailed<'a, S: ModuleSource<'a>, F: Fn(&[u8]) -> 
             let imports = image.imports()?;
             let mut names: Vec<(Vec<u8>, bool)> = imports.iter().map(|import| (import.name.to_vec(), false)).collect();
             for import in imports {
-                let resolved = crate::apiset::target(import.name).unwrap_or(import.name);
-                if is_builtin(resolved) { continue; }
-                let dependency = source.load(resolved).ok_or_else(|| DiscoverFailure::MissingModule {
+                let resolved = resolve_dependency(api_set.as_ref(), import.name, &modules[index].name, false)?;
+                if is_builtin(&resolved) { continue; }
+                let dependency = source.load(&resolved).ok_or_else(|| DiscoverFailure::MissingModule {
                     needed: resolved.to_vec(), requested_by: modules[index].name.clone(), forwarded: false,
                 })?;
                 let dependency = parse(dependency)?;
@@ -173,10 +159,10 @@ pub fn discover_owned_modules_detailed<'a, S: ModuleSource<'a>, F: Fn(&[u8]) -> 
             names
         };
         for (dependency, forwarded) in dependencies {
-            let resolved = crate::apiset::target(&dependency).unwrap_or(&dependency);
-            if is_builtin(resolved) { continue; }
-            if modules.iter().any(|module| crate::loader_name::matches_ascii(&module.name, resolved)) { continue; }
-            let blob = source.load(resolved).ok_or_else(|| DiscoverFailure::MissingModule {
+            let resolved = resolve_dependency(api_set.as_ref(), &dependency, &modules[index].name, forwarded)?;
+            if is_builtin(&resolved) { continue; }
+            if modules.iter().any(|module| crate::loader_name::matches_ascii(&module.name, &resolved)) { continue; }
+            let blob = source.load(&resolved).ok_or_else(|| DiscoverFailure::MissingModule {
                 needed: resolved.to_vec(), requested_by: modules[index].name.clone(), forwarded,
             })?;
             modules.push(OwnedModule { name: resolved.to_vec(), blob: blob.to_vec() });
@@ -184,6 +170,16 @@ pub fn discover_owned_modules_detailed<'a, S: ModuleSource<'a>, F: Fn(&[u8]) -> 
         index += 1;
     }
     Ok(modules)
+}
+/// The module one dependency of `importer` loads as: the API-set host the
+/// namespace selects for that importer, else the name as written. A contract
+/// with no host is a missing module named by the contract itself.
+/// # C: O(name + log N_contracts)
+fn resolve_dependency<'n>(api_set: Option<&crate::apiset::Namespace<'_>>, name: &'n [u8], importer: &[u8], forwarded: bool)
+    -> Result<alloc::borrow::Cow<'n, [u8]>, DiscoverFailure> {
+    crate::apiset::module_name(api_set, name, Some(crate::loader_name::base_name(importer))).ok_or_else(|| DiscoverFailure::MissingModule {
+        needed: name.to_vec(), requested_by: importer.to_vec(), forwarded,
+    })
 }
 impl<'a> Image<'a> {
     /// # C: O(N_sections)

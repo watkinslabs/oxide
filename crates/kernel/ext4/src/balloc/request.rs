@@ -266,7 +266,8 @@ impl Mount {
     /// fragment can satisfy the request, then falls back to the normal scan.
     /// Unknown groups are deliberately omitted until their bitmap is loaded;
     /// the descriptor count remains the fallback authority.
-    fn group_for_request(&self, groups: u32, count: u32, hint: u32, best_avail: bool) -> Option<u32> {
+    pub(crate) fn group_for_request(&self, groups: u32, count: u32, hint: u32,
+        best_avail: bool) -> Option<u32> {
         if count == 0 { return None; }
         if scan::order2_eligible(count, self.mb_order2_req()) {
             let wanted = count.ilog2() as u8;
@@ -284,16 +285,8 @@ impl Mount {
             // this chooses a scan candidate, never a short allocation.
         }
         let s = self.state.lock();
-        let mut goals = alloc::vec::Vec::new();
-        goals.push(count);
-        if best_avail {
-            for trim in 1..=3 {
-                if let Some(goal) = scan::best_available_goal_len(count, trim) {
-                    if !goals.contains(&goal) { goals.push(goal); }
-                }
-            }
-        }
-        for goal in goals {
+        for goal in scan::best_available_goals(
+            count, best_avail, self.mb_best_avail_max_trim_order()) {
             let wanted = scan::fragment_order_for_len(goal);
             for (_, candidates) in s.group_avg_fragment_index.range(wanted..) {
                 if let Some(group) = candidates.range(hint..groups).next()
@@ -311,7 +304,8 @@ impl Mount {
     {
         let s = self.state.lock();
         scan::indexed_candidates(&s.group_free_order_index, &s.group_avg_fragment_index,
-            groups, count, hint, best_avail, self.mb_order2_req())
+            groups, count, hint, best_avail, self.mb_order2_req(),
+            self.mb_best_avail_max_trim_order())
     }
 
     /// Complete optimized group walk under this mount's live locality prefix. # C: O(N)

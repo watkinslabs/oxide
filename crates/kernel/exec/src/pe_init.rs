@@ -9,21 +9,23 @@ pub struct PeInitTrampoline { pub base: UserVirtAddr, pub bytes: usize, pub entr
 
 /// Build dependency-first TLS/DLL attach calls. TLS callbacks use the same
 /// `(module_base, DLL_PROCESS_ATTACH, NULL)` ABI as a DLL entry point.
-pub fn collect_initializers<'a>(loaded: &[super::pe_loader::PeLoadedModule<'a>], modules: &[pe::OwnedModule]) -> Result<Vec<super::pe_loader::PeModuleInitializer>, pe::Error> {
+/// Dependencies resolve through the process API-set namespace `api_set`.
+/// # C: O(N_modules + N_imports)
+pub fn collect_initializers<'a>(loaded: &[super::pe_loader::PeLoadedModule<'a>], modules: &[pe::OwnedModule], api_set: Option<&pe::apiset::Namespace<'_>>) -> Result<Vec<super::pe_loader::PeModuleInitializer>, pe::Error> {
     let mut out = Vec::new();
     if loaded.len() != modules.len() || loaded.is_empty() { return Err(pe::Error::Einval); }
     let mut state = vec![0u8; modules.len()];
-    collect_module_initializers(0, loaded, modules, &mut state, &mut out, false)?;
+    collect_module_initializers(0, loaded, modules, api_set, &mut state, &mut out, false)?;
     Ok(out)
 }
 
 /// Collect initializers for a graph loaded by `LdrLoadDll`, including its root DLL.
 /// # C: O(N_modules + N_imports)
-pub fn collect_dynamic_initializers<'a>(loaded: &[super::pe_loader::PeLoadedModule<'a>], modules: &[pe::OwnedModule]) -> Result<Vec<super::pe_loader::PeModuleInitializer>, pe::Error> {
+pub fn collect_dynamic_initializers<'a>(loaded: &[super::pe_loader::PeLoadedModule<'a>], modules: &[pe::OwnedModule], api_set: Option<&pe::apiset::Namespace<'_>>) -> Result<Vec<super::pe_loader::PeModuleInitializer>, pe::Error> {
     let mut out = Vec::new();
     if loaded.len() != modules.len() || loaded.is_empty() { return Err(pe::Error::Einval); }
     let mut state = vec![0u8; modules.len()];
-    collect_module_initializers(0, loaded, modules, &mut state, &mut out, true)?;
+    collect_module_initializers(0, loaded, modules, api_set, &mut state, &mut out, true)?;
     Ok(out)
 }
 
@@ -31,16 +33,17 @@ pub fn collect_dynamic_initializers<'a>(loaded: &[super::pe_loader::PeLoadedModu
 /// loader's recursive process-attach path. Discovery order is not sufficient:
 /// an import table may list a dependent before the DLL it also depends on.
 fn collect_module_initializers<'a>(index: usize,
-    loaded: &[super::pe_loader::PeLoadedModule<'a>], modules: &[pe::OwnedModule],
+    loaded: &[super::pe_loader::PeLoadedModule<'a>], modules: &[pe::OwnedModule], api_set: Option<&pe::apiset::Namespace<'_>>,
     state: &mut [u8], out: &mut Vec<super::pe_loader::PeModuleInitializer>, include_root: bool) -> Result<(), pe::Error> {
     if state[index] == 2 { return Ok(()); }
     if state[index] == 1 { return Ok(()); }
     state[index] = 1;
     let dependencies = pe::parse(&modules[index].blob)?.dependencies()?;
+    let host = pe::loader_name::base_name(&modules[index].name);
     for dependency in dependencies {
-        let resolved = pe::apiset::target(dependency).unwrap_or(dependency);
-        let Some(dep_index) = modules.iter().position(|module| ascii_eq(module.name.as_slice(), resolved)) else { continue };
-        if dep_index != 0 { collect_module_initializers(dep_index, loaded, modules, state, out, include_root)?; }
+        let Some(resolved) = pe::apiset::module_name(api_set, dependency, Some(host)) else { continue };
+        let Some(dep_index) = modules.iter().position(|module| ascii_eq(module.name.as_slice(), &resolved)) else { continue };
+        if dep_index != 0 { collect_module_initializers(dep_index, loaded, modules, api_set, state, out, include_root)?; }
     }
     let callbacks = pe::parse(&modules[index].blob)?.tls_callback_rvas()?;
     if index != 0 || include_root {
