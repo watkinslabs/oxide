@@ -20,6 +20,7 @@ pub(crate) struct AllocatorControls {
     mb_stream_req: AtomicU32,
     mb_max_to_scan: AtomicU32,
     mb_min_to_scan: AtomicU32,
+    mb_order2_req: AtomicU32,
 }
 
 impl AllocatorControls {
@@ -27,7 +28,7 @@ impl AllocatorControls {
         Self { inode_goal: AtomicU32::new(0), extent_max_zeroout_kb: AtomicU32::new(32),
             mb_group_prealloc: AtomicU32::new(default_mb_group_prealloc(cluster_ratio, stripe)),
             mb_stream_req: AtomicU32::new(16), mb_max_to_scan: AtomicU32::new(200),
-            mb_min_to_scan: AtomicU32::new(10) }
+            mb_min_to_scan: AtomicU32::new(10), mb_order2_req: AtomicU32::new(2) }
     }
 }
 
@@ -97,6 +98,16 @@ impl Mount {
     /// Replace the live satisfied allocation scan limit. # C: O(1)
     pub fn set_mb_min_to_scan(&self, value: u32) {
         self.allocator_controls.mb_min_to_scan.store(value, Ordering::Relaxed);
+    }
+
+    /// Minimum `fls(request_clusters)` eligible for the power-of-two buddy criterion. # C: O(1)
+    pub fn mb_order2_req(&self) -> u32 {
+        self.allocator_controls.mb_order2_req.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live power-of-two buddy threshold. # C: O(1)
+    pub fn set_mb_order2_req(&self, value: u32) {
+        self.allocator_controls.mb_order2_req.store(value, Ordering::Relaxed);
     }
 
     /// Replace the live inode-table readahead window. # C: O(1)
