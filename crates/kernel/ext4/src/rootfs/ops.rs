@@ -297,7 +297,7 @@ impl RootfsState {
     /// # C: O(N parent entries) + (eviction cost when nothing holds the inode)
     pub fn unlink_at(self: &Arc<Self>, path: &[u8]) -> Result<(), vfs::VfsError> {
         let (pino, name) = self.parent_inode(path).ok_or(vfs::VfsError::Enoent)?;
-        let target = self.mount.lookup_path(path).map_err(|_| vfs::VfsError::Enoent)?;
+        let target = self.lookup_child_ino_bytes_result(pino, name).map_err(namei_error_from_mount)?;
         let inode = self.mount.read_inode(target).map_err(|_| vfs::VfsError::Eio)?;
         if inode.is_dir() { return Err(vfs::VfsError::Eisdir); }
         let name = name.to_vec();
