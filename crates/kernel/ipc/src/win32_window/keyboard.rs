@@ -77,7 +77,10 @@ impl MessageQueue {
         self.note_message_time(entry.time);
         self.note_message_pos(entry.pos);
         self.note_message_extra(0);
-        if let Some(transition) = entry.key { self.keyboard.apply(transition, false); }
+        if let Some(transition) = entry.key {
+            self.keyboard.apply(transition, false);
+            if transition.pressed { self.key_window = entry.message.hwnd; }
+        }
         Some(entry.message)
     }
 }
