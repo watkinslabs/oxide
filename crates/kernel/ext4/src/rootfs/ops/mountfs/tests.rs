@@ -412,4 +412,15 @@ fn sb_selected_copy_and_primary_share_one_superblock_mutation() {
     ).expect("primary label");
     assert_eq!(selected, label);
     assert_eq!(primary, label, "the selected copy cannot become a second mutable owner");
+
+    let uuid = *b"new-oxide-uuid!!";
+    mount.persist_fs_uuid(&uuid).expect("write UUID copies");
+    let selected = mount.read_meta_byte_range(
+        mount.superblock_offset() + crate::superblock::SB_OFF_UUID as u64, 16,
+    ).expect("selected UUID");
+    let primary = mount.read_meta_byte_range(
+        crate::superblock::SUPERBLOCK_OFFSET + crate::superblock::SB_OFF_UUID as u64, 16,
+    ).expect("primary UUID");
+    assert_eq!(selected, uuid);
+    assert_eq!(primary, uuid, "UUID must use the shared all-copy mutation owner");
 }

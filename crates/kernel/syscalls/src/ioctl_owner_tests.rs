@@ -92,6 +92,23 @@ fn an_unlisted_command_always_belongs_to_the_file() {
 }
 
 #[test]
+fn ext4_fsuuid_is_file_owned_and_uses_the_linux_flexible_header_contract() {
+    for req in [EXT4_IOC_GETFSUUID, EXT4_IOC_SETFSUUID] {
+        assert_eq!(ioctl_owner(req, reg()), IoctlOwner::FileOps);
+    }
+    assert_eq!(EXT4_IOC_GETFSUUID, 0x8008_662C);
+    assert_eq!(EXT4_IOC_SETFSUUID, 0x4008_662C);
+    assert!(ext4_fsuuid_get_valid(0, 99), "the GET size probe ignores flags");
+    assert!(ext4_fsuuid_get_valid(16, 0));
+    assert!(ext4_fsuuid_get_valid(32, 0));
+    assert!(!ext4_fsuuid_get_valid(15, 0));
+    assert!(!ext4_fsuuid_get_valid(16, 1));
+    assert!(ext4_fsuuid_set_valid(16, 0));
+    assert!(!ext4_fsuuid_set_valid(17, 0));
+    assert!(!ext4_fsuuid_set_valid(16, 1));
+}
+
+#[test]
 fn the_filesystem_ioctl_set_is_skipped_for_anon_fds_only() {
     assert!(fs_unlocked_ioctl_applies(reg()));
     assert!(fs_unlocked_ioctl_applies(IoctlFile { ft: FileType::Directory, anon: false }),

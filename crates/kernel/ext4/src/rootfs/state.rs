@@ -255,8 +255,8 @@ impl RootfsState {
     /// same UUID while documenting itself as `st_dev` — three numbers claiming
     /// to be one filesystem's identity, two of them documented as each other.
     /// # C: O(1)
-    pub fn uuid_fsid(&self) -> u64 {
-        crate::superblock::uuid_to_fsid(&self.mount.sb.uuid)
+    pub fn uuid_fsid(&self) -> Result<u64, crate::MountError> {
+        Ok(crate::superblock::uuid_to_fsid(&self.mount.fs_uuid()?))
     }
 
     /// Whole-path lookup → ext4 inode number.

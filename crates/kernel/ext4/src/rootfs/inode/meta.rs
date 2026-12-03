@@ -4,7 +4,8 @@ use vfs::{FileAttr, Iattr, Inode, KResult, Timespec64, VfsError};
 
 use super::data::{Ext4FileData, ext4_state_of};
 use crate::extent_rw::meta::InodeMetaUpdate;
-use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_VOLUME_NAME};
+use crate::superblock::{COMPAT_STABLE_INODES, EXT4_LABEL_MAX, INCOMPAT_CSUM_SEED,
+                        RO_COMPAT_GDT_CSUM, SB_OFF_VOLUME_NAME};
 
 // ext4 on-disk `i_flags` (@0x20) bits — IDENTICAL to the `FS_*_FL` chattr view.
 use crate::inode::flags::{EXT4_ENCRYPT_FL, EXT4_IMMUTABLE_FL,
@@ -87,6 +88,28 @@ pub(crate) fn ext4_setfslabel_prepare(cap_sys_admin: bool) -> KResult<()> {
 pub(crate) fn ext4_setfslabel(inode: &Inode, label: [u8; EXT4_LABEL_MAX]) -> KResult<()> {
     let (st, _ino) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
     st.mount.persist_fs_label(&label).map_err(|_| VfsError::Eio)
+}
+
+/// Read the canonical selected-superblock UUID. # C: O(1) metadata read
+pub(crate) fn ext4_getfsuuid(inode: &Inode) -> KResult<[u8; 16]> {
+    let (st, _ino) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.fs_uuid().map_err(|_| VfsError::Eio)
+}
+/// Admit UUID mutation before usercopy: capability, then UUID-derived identity. # C: O(1)
+pub(crate) fn ext4_setfsuuid_prepare(inode: &Inode, cap_sys_admin: bool) -> KResult<()> {
+    if !cap_sys_admin { return Err(VfsError::Eperm); }
+    let (st, _ino) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    let sb = &st.mount.sb;
+    let uuid_is_checksum_seed = sb.feature_incompat & INCOMPAT_CSUM_SEED == 0
+        && (sb.has_metadata_csum() || sb.feature_ro_compat & RO_COMPAT_GDT_CSUM != 0);
+    if uuid_is_checksum_seed || sb.feature_compat & COMPAT_STABLE_INODES != 0 { return Err(VfsError::Eopnotsupp); }
+    Ok(())
+}
+
+/// Journal the UUID through the single all-copy owner. # C: O(SB copies rw)
+pub(crate) fn ext4_setfsuuid(inode: &Inode, uuid: [u8; 16]) -> KResult<()> {
+    let (st, _ino) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.persist_fs_uuid(&uuid).map_err(|_| VfsError::Eio)
 }
 
 /// Linux ext4 `FITRIM` admission: CAP_SYS_ADMIN first, then block discard

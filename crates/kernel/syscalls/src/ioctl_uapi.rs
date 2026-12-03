@@ -47,6 +47,24 @@ pub(crate) const FSXATTR_BYTES: u64 = 28;
 pub(crate) const FSUUID2_BYTES: u64 = 17;
 pub(crate) const EXT4_LABEL_MAX: usize = 16;
 pub(crate) const EXT4_LABEL_BYTES: u64 = 17;
+pub(crate) const EXT4_FSUUID_HEADER_BYTES: u64 = 8;
+pub(crate) const EXT4_FSUUID_BYTES: usize = 16;
+
+/// Decode ext4's native-endian flexible `struct fsuuid` header. # C: O(1)
+pub(crate) fn ext4_fsuuid_header(bytes: [u8; 8]) -> (u32, u32) {
+    (u32::from_ne_bytes(bytes[..4].try_into().unwrap()),
+     u32::from_ne_bytes(bytes[4..].try_into().unwrap()))
+}
+
+/// Linux GET accepts a size probe (`len == 0`) or at least one UUID and no flags. # C: O(1)
+pub(crate) fn ext4_fsuuid_get_valid(len: u32, flags: u32) -> bool {
+    len == 0 || (len >= EXT4_FSUUID_BYTES as u32 && flags == 0)
+}
+
+/// Linux SET requires exactly one UUID and no flags. # C: O(1)
+pub(crate) fn ext4_fsuuid_set_valid(len: u32, flags: u32) -> bool {
+    len == EXT4_FSUUID_BYTES as u32 && flags == 0
+}
 pub(crate) const FILE_CLONE_RANGE_BYTES: u64 = 32;
 pub(crate) const DEDUPE_RANGE_BYTES: u64 = 24;
 pub(crate) const DEDUPE_INFO_BYTES: u64 = 32;
@@ -76,6 +94,8 @@ pub(crate) const FS_IOC_GETVERSION: u64 = 0x8008_7601;
 pub(crate) const FS_IOC_SETVERSION: u64 = 0x4008_7602;
 pub(crate) const EXT4_IOC_GETVERSION: u64 = 0x8008_6603;
 pub(crate) const EXT4_IOC_SETVERSION: u64 = 0x4008_6604;
+pub(crate) const EXT4_IOC_GETFSUUID: u64 = 0x8008_662C;
+pub(crate) const EXT4_IOC_SETFSUUID: u64 = 0x4008_662C;
 pub(crate) const EXT4_IOC_MOVE_EXT: u64 = 0xC028_660F;
 pub(crate) const FS_IOC_FSGETXATTR: u64 = 0x801C_581F;
 pub(crate) const FS_IOC_FSSETXATTR: u64 = 0x401C_5820;

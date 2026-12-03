@@ -4,7 +4,8 @@ use vfs::Timespec64;
 
 use crate::inode::InodeError;
 use crate::mount::{Mount, MountError};
-use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_ENCRYPT_PW_SALT, SB_OFF_VOLUME_NAME, SUPERBLOCK_LEN};
+use crate::superblock::{EXT4_LABEL_MAX, SB_OFF_ENCRYPT_PW_SALT, SB_OFF_UUID, SB_OFF_VOLUME_NAME,
+                        SUPERBLOCK_LEN};
 use crate::timestamp::{I_ATIME, I_ATIME_EXTRA, I_CTIME, I_CTIME_EXTRA, I_MTIME, I_MTIME_EXTRA,
                        set_crtime, set_xtime};
 
@@ -29,6 +30,14 @@ pub(crate) struct InodeMetaUpdate {
 }
 
 impl Mount {
+    /// Read the canonical filesystem UUID from the selected superblock copy.
+    /// This is the single live owner after `EXT4_IOC_SETFSUUID`; `self.sb.uuid`
+    /// remains the immutable mount-time geometry/checksum input. # C: O(SB read)
+    pub fn fs_uuid(&self) -> Result<[u8; 16], MountError> {
+        let bytes = self.read_meta_byte_range(self.superblock_offset() + SB_OFF_UUID as u64, 16)?;
+        bytes.try_into().map_err(|_| MountError::BlockIo)
+    }
+
     /// Read the persisted fscrypt password salt, if initialized. # C: O(SB read)
     pub(crate) fn encryption_pwsalt(&self) -> Result<Option<[u8; 16]>, MountError> {
         let sb = self.read_meta_byte_range(self.superblock_offset(), SUPERBLOCK_LEN)?;
@@ -73,6 +82,14 @@ impl Mount {
     pub fn persist_fs_label(&self, label: &[u8; EXT4_LABEL_MAX]) -> Result<(), MountError> {
         self.update_superblock_copies(|sb| {
             sb[SB_OFF_VOLUME_NAME..SB_OFF_VOLUME_NAME + EXT4_LABEL_MAX].copy_from_slice(label);
+        })
+    }
+
+    /// Persist `s_uuid` to every valid superblock copy in one transaction.
+    /// Feature admission belongs to the ioctl backend. # C: O(SB copies rw)
+    pub fn persist_fs_uuid(&self, uuid: &[u8; 16]) -> Result<(), MountError> {
+        self.update_superblock_copies(|sb| {
+            sb[SB_OFF_UUID..SB_OFF_UUID + uuid.len()].copy_from_slice(uuid);
         })
     }
 

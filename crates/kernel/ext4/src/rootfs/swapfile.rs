@@ -35,7 +35,7 @@ pub type SwapFileBacking = pmm::swap::SwapFileBacking;
 /// # C: O(1)
 pub fn swapfile_name(inode: &Inode) -> Option<String> {
     let file = inode.private::<Ext4FileData>()?;
-    Some(alloc::format!("ext4:{}:{}", file.st.uuid_fsid(), file.ino))
+    Some(alloc::format!("ext4:{}:{}", file.st.uuid_fsid().ok()?, file.ino))
 }
 
 impl Drop for SwapFileDevice {

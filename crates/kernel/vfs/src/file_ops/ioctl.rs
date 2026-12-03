@@ -32,6 +32,12 @@ pub enum FileIoctlCmd {
     SetFsLabelPrepare(bool),
     /// `FS_IOC_SETFSLABEL`: exact ext4 16-byte on-disk label payload.
     SetFsLabel([u8; 16]),
+    /// `EXT4_IOC_GETFSUUID`: ext4's canonical 16-byte filesystem UUID.
+    GetExt4FsUuid,
+    /// Pre-copyin admission for `EXT4_IOC_SETFSUUID`; carries CAP_SYS_ADMIN.
+    SetExt4FsUuidPrepare(bool),
+    /// `EXT4_IOC_SETFSUUID`: exact ext4 superblock UUID payload.
+    SetExt4FsUuid([u8; 16]),
     /// Pre-copyin admission for `FITRIM`; carries CAP_SYS_ADMIN.
     FitTrimPrepare(bool),
     /// `FITRIM`: filesystem trim request after ABI-layer usercopy.
@@ -53,6 +59,8 @@ pub enum FileIoctlReply {
     U32(u32),
     /// ioctl returned an ext4 label buffer including the trailing NUL byte.
     Label([u8; 17]),
+    /// Exact ext4 filesystem UUID payload.
+    Uuid([u8; 16]),
     /// FITRIM bytes successfully discarded, copied back into `range.len`.
     FitTrim(u64),
     /// Fixed-size filesystem-specific byte payload plus its valid length.

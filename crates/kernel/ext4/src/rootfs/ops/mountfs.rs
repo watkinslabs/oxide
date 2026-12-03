@@ -50,6 +50,7 @@ impl vfs::SuperOps for Ext4SuperOps {
     /// # C: O(1)
     fn statfs(&self) -> vfs::KResult<vfs::SbStatFs> {
         let m = &self.st.mount;
+        let uuid = m.fs_uuid().map_err(|_| vfs::VfsError::Eio)?;
         let free_blocks = m.unclaimed_free_blocks();
         let reserved = m.sb.r_blocks_count.saturating_add(m.metadata_reserve());
         Ok(vfs::SbStatFs {
@@ -60,7 +61,7 @@ impl vfs::SuperOps for Ext4SuperOps {
             f_bavail: free_blocks.saturating_sub(reserved),
             f_files: m.sb.inodes_count as u64,
             f_ffree: m.state_free_inodes() as u64,
-            f_fsid: crate::superblock::uuid_to_fsid(&m.sb.uuid),
+            f_fsid: crate::superblock::uuid_to_fsid(&uuid),
             f_flags: 0,
             f_namelen: crate::superblock::EXT4_NAME_LEN,
             f_frsize: m.sb.block_size,

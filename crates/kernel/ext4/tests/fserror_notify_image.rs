@@ -157,15 +157,15 @@ fn the_stable_identity_has_one_owner_and_is_not_the_mount_identity() {
     let st = m.state();
     let uuid = st.mount.sb.uuid;
 
-    assert_eq!(st.uuid_fsid(), ext4::superblock::uuid_to_fsid(&uuid),
+    assert_eq!(st.uuid_fsid().expect("UUID fsid"), ext4::superblock::uuid_to_fsid(&uuid),
                "the stable identity is the ONE fold, not a second hash of the same UUID");
-    assert_eq!(sb.statfs().expect("statfs").f_fsid, st.uuid_fsid(),
+    assert_eq!(sb.statfs().expect("statfs").f_fsid, st.uuid_fsid().expect("UUID fsid"),
                "and it is exactly what statfs reports as f_fsid");
 
     // The two number spaces are distinct: `st_dev` is assigned per mount and
     // the fixture's UUID is not zero, so conflating them cannot go unnoticed.
     assert_ne!(uuid, [0u8; 16], "fixture has a real UUID");
-    assert_ne!(st.uuid_fsid(), sb.s_dev,
+    assert_ne!(st.uuid_fsid().expect("UUID fsid"), sb.s_dev,
                "the stable identity is NOT the mount's st_dev");
     let root = m.root().expect("root inode");
     assert_eq!(root.fsid(), sb.s_dev,
