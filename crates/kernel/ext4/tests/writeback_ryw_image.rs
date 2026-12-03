@@ -127,3 +127,36 @@ fn inode_read_failure_keeps_dirty_pages_for_successful_writeback_retry() {
         assert_eq!(&actual[..expected.len()], expected);
     }
 }
+
+/// Reproduce the ARM hwdb writer's raw truncate followed by odd-sized buffered
+/// writes without depending on a retained desktop image.
+#[test]
+fn truncated_existing_file_accepts_batched_buffered_rewrite() {
+    common::boot_hosted_pmm();
+    let disk = build_disk();
+    let raw = Arc::new(ext4::Mount::open(disk.clone()).unwrap());
+    let ino = raw.lookup_path(b"/hello.txt").expect("existing file");
+    raw.begin_batch();
+    raw.truncate_inode(ino, 0).expect("truncate existing file");
+    let st = ext4::rootfs::RootfsState::new(raw.clone());
+    let inode = st.wrap_file(ino).expect("wrap truncated file");
+    let payload = std::vec![0x6d; 512 * 1024];
+    let mut off = 0usize;
+    while off < payload.len() {
+        let n = 1531usize.min(payload.len() - off);
+        assert_eq!(inode.write(off as u64, &payload[off..off + n]), Ok(n), "offset {off}");
+        off += n;
+    }
+    inode.i_mapping().unwrap().writeback().expect("framecache writeback");
+    raw.commit_batch().expect("commit batched rewrite");
+    drop(inode);
+    drop(st);
+    drop(raw);
+    let reopened = ext4::Mount::open(disk).expect("reopen");
+    let raw = reopened.read_inode(ino).expect("rewritten inode");
+    assert_eq!(raw.size, payload.len() as u64);
+    for (logical, expected) in payload.chunks(reopened.sb.block_size as usize).enumerate() {
+        let actual = reopened.read_file_block(&raw, logical as u32).expect("read rewritten block");
+        assert_eq!(&actual[..expected.len()], expected);
+    }
+}

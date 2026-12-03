@@ -239,9 +239,12 @@ fn keyring(st: &crate::rootfs::RootfsState) -> KResult<Arc<fscrypt::Keyring>> {
 /// Resolve regular-file crypto through the canonical inode cache. # C: key setup
 pub(crate) fn regular_info(st: &crate::rootfs::RootfsState, ino: u32)
     -> KResult<Option<Arc<Info>>> {
-    let inode = st.i_sb().and_then(|sb| sb.ilookup(super::ids::ext4_wrap_ino(ino)))
-        .ok_or(VfsError::Eio)?;
-    require_key(&inode)
+    if let Some(inode) = st.i_sb().and_then(|sb| sb.ilookup(super::ids::ext4_wrap_ino(ino))) {
+        return require_key(&inode);
+    }
+    let raw = st.mount.read_inode(ino).map_err(|_| VfsError::Eio)?;
+    if raw.i_flags & crate::inode::flags::EXT4_ENCRYPT_FL == 0 { Ok(None) }
+    else { Err(VfsError::Eio) }
 }
 
 fn canonical(inode: &Inode) -> KResult<Arc<Inode>> {
