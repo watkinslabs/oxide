@@ -29,6 +29,7 @@ pub(crate) struct AllocatorControls {
     mb_stat_groups: AtomicU64,
     mb_prefetch: AtomicU32,
     mb_prefetch_limit: AtomicU32,
+    last_trim_minblks: AtomicU64,
 }
 
 impl AllocatorControls {
@@ -42,7 +43,8 @@ impl AllocatorControls {
             mb_stat_requests: AtomicU64::new(0), mb_stat_successes: AtomicU64::new(0),
             mb_stat_allocated: AtomicU64::new(0), mb_stat_groups: AtomicU64::new(0),
             mb_prefetch: AtomicU32::new(prefetch),
-            mb_prefetch_limit: AtomicU32::new(groups.min(prefetch.saturating_mul(4))) }
+            mb_prefetch_limit: AtomicU32::new(groups.min(prefetch.saturating_mul(4))),
+            last_trim_minblks: AtomicU64::new(0) }
     }
 }
 
@@ -162,6 +164,16 @@ impl Mount {
     /// Replace the live per-request bitmap-prefetch ceiling. # C: O(1)
     pub fn set_mb_prefetch_limit(&self, value: u32) {
         self.allocator_controls.mb_prefetch_limit.store(value, Ordering::Relaxed);
+    }
+
+    /// Minimum cluster count completed by the last successful FITRIM. # C: O(1)
+    pub fn last_trim_minblks(&self) -> u64 {
+        self.allocator_controls.last_trim_minblks.load(Ordering::Relaxed)
+    }
+
+    /// Replace the live FITRIM rescan threshold. # C: O(1)
+    pub fn set_last_trim_minblks(&self, value: u64) {
+        self.allocator_controls.last_trim_minblks.store(value, Ordering::Relaxed);
     }
 
     /// Record one nonempty allocator request when statistics are enabled. # C: O(1)

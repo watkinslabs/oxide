@@ -140,6 +140,10 @@ impl Mount {
         if published && should_free() == Some(true) && self.optimize_scan() {
             for (group, _, bitmap) in bitmaps { self.update_group_summary(group, &bitmap); }
         }
+        if published && should_free() == Some(true) {
+            let mut state = self.state.lock();
+            for group in by_group.keys() { state.trimmed_groups.remove(group); }
+        }
         Ok(published)
     }
 
