@@ -1,11 +1,7 @@
-//! DIAGNOSTIC (env-gated, `#[ignore]`d, never in CI): reproduce the boot's
-//! `[NAMEI] openat-create path="/var/log/journal/<id>/user-1000.journal" err=5`.
-//! `openat` reports whatever `create_child` returns, and ext4's `create` ends
-//! `wrap_file(ino).ok_or(VfsError::Eio)` — so EIO means `create_file` allocated
-//! the inode and `read_inode` could not read it back. Drive the SAME VFS path
-//! (realized SB, batching on, like the boot) and surface the true `MountError`.
-//!   OXIDE_ROOTFS_IMG=../images/output/live-gnome-x86_64-root.img \
-//!     cargo test -p ext4 --test journal_create_eio_repro -- --ignored --nocapture
+//! Bounded regressions for the VFS create path that previously reported EIO
+//! while journald created or rotated journal files. Each case owns a fresh copy
+//! of the checked-in journaled image, enables cross-operation batching, and can
+//! fail independently without a retained desktop root image.
 
 extern crate alloc;
 mod common;
@@ -17,23 +13,22 @@ use sync::TaskList;
 
 const SECTOR: u32 = 512;
 const MACHINE_ID: &str = "fa52435e5fe94e5cbb8bff1a050ba889";
+const IMAGE: &[u8] = include_bytes!("mini-j.img");
 
-fn open_vfs() -> Option<(Arc<ext4::rootfs::Ext4Mount>, Arc<vfs::SuperBlock>)> {
+fn open_vfs() -> (Arc<ext4::rootfs::Ext4Mount>, Arc<vfs::SuperBlock>) {
     common::boot_hosted_pmm();
-    let path = std::env::var("OXIDE_ROOTFS_IMG").ok()?;
-    let bytes = std::fs::read(&path).ok()?;
-    eprintln!("loaded {} ({} bytes)", path, bytes.len());
+    let bytes = IMAGE.to_vec();
     let cap = (bytes.len() as u64) / (SECTOR as u64);
     let disk: Arc<MemDisk<TaskList>> = MemDisk::new(SECTOR, cap);
     let mut req = BlockRequest { op: BlockOp::Write, start_block: 0, len_blocks: cap as u32, buffer: bytes, ..Default::default() };
     disk.submit_sync(&mut req).unwrap();
-    let m = ext4::rootfs::Ext4Mount::open(disk).expect("open real rootfs (VFS layer)");
+    let m = ext4::rootfs::Ext4Mount::open(disk).expect("open bounded VFS fixture");
     // The boot mounts with cross-op batching enabled.
     m.state().mount.begin_batch();
     let fs: Arc<dyn vfs::fs::FileSystem> = m.clone();
     let root = fs.root();
     let sb = common::realize_sb(fs, root, 0xE471_0DB1, String::from("ext4"));
-    Some((m, sb))
+    (m, sb)
 }
 
 /// Report the RAW backend result for `ino` so a `wrap_file` `None` is
@@ -48,14 +43,11 @@ fn explain(m: &ext4::rootfs::Ext4Mount, ino: u32, what: &str) {
 
 /// journald's create, through the exact VFS entry `openat(O_CREAT)` uses.
 #[test]
-#[ignore]
 fn journald_user_journal_create_via_vfs() {
-    let Some((m, _sb)) = open_vfs() else { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; };
+    let (m, _sb) = open_vfs();
     let st = m.state();
     let jdir = alloc::format!("/var/log/journal/{MACHINE_ID}");
-    let _ = st.mkdir_at(b"/var/log", 0o755);
-    let _ = st.mkdir_at(b"/var/log/journal", 0o755);
-    let _ = st.mkdir_at(jdir.as_bytes(), 0o755);
+    prepare_journal_dir(st, &jdir);
     let dir = st.lookup_inode_any(jdir.as_bytes()).expect("journal dir inode");
     let ctx = vfs::CreateCtx::root();
     // journald creates system.journal, then user-<uid>.journal, plus rotations.
@@ -73,19 +65,25 @@ fn journald_user_journal_create_via_vfs() {
 
 fn dir_ino(i: &vfs::InodeRef) -> u32 { (i.ino() & 0xFFFF_FFFF) as u32 }
 
+fn prepare_journal_dir(st: &Arc<ext4::rootfs::RootfsState>, jdir: &str) {
+    for path in [b"/var".as_slice(), b"/var/log", b"/var/log/journal", jdir.as_bytes()] {
+        match st.mkdir_at(path, 0o755) {
+            Ok(()) | Err(vfs::VfsError::Eexist) => {}
+            Err(error) => panic!("create fixture directory {}: {error:?}", String::from_utf8_lossy(path)),
+        }
+    }
+}
+
 /// journald rotates: create → write → unlink → create again, many times, which
 /// recycles inode numbers through the bitmap. A recycled ino whose table slot
 /// or cached SB inode is stale is exactly the shape that makes `wrap_file`
 /// return `None` for one create and not the next.
 #[test]
-#[ignore]
 fn journald_rotation_churn_create_wrap() {
-    let Some((m, _sb)) = open_vfs() else { eprintln!("SKIP: set OXIDE_ROOTFS_IMG"); return; };
+    let (m, _sb) = open_vfs();
     let st = m.state();
     let jdir = alloc::format!("/var/log/journal/{MACHINE_ID}");
-    let _ = st.mkdir_at(b"/var/log", 0o755);
-    let _ = st.mkdir_at(b"/var/log/journal", 0o755);
-    let _ = st.mkdir_at(jdir.as_bytes(), 0o755);
+    prepare_journal_dir(st, &jdir);
     let dir = st.lookup_inode_any(jdir.as_bytes()).expect("journal dir inode");
     let ctx = vfs::CreateCtx::root();
     for round in 0..64u32 {
