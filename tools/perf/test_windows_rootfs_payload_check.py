@@ -90,6 +90,10 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.write("/etc/oxide/windows-runtime.conf", b"OXIDE_WINE_PROFILE=release\nOXIDE_WINDOWS_RUNTIME=/usr/local/lib/oxide/windows\n")
         self.write("/usr/share/applications/oxide-notepad.desktop",
                    b"Exec=/usr/local/bin/windows-notepad-smoke\n")
+        self.write("/usr/share/applications/oxide-wordpad.desktop",
+                   MODULE.WORDPAD_EXEC.encode() + b"\n")
+        self.write("/usr/local/lib/oxide/windows/x86_64-windows/wordpad.exe",
+                   (WINE_TREE / "x86_64-windows/wordpad.exe").read_bytes())
         self.write("/etc/xdg/mimeapps.list",
                    b"application/x-ms-dos-executable=oxide-notepad.desktop\n")
         self.write("/var/lib/oxide/registry.db", b"OXREG\0\1")
@@ -98,7 +102,7 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.debugfs("mkdir /windows/c/windows/system32")
         for field, value in (("mode", "040755"), ("uid", "0"), ("gid", "0")):
             self.debugfs(f"sif /windows/c/windows/system32 {field} {value}")
-        for name in MODULE.VERSIONED_MODULES + ("notepad.exe", "ntdll.dll", "imm32.dll"):
+        for name in MODULE.VERSIONED_MODULES + ("notepad.exe", "wordpad.exe", "ntdll.dll", "imm32.dll"):
             self.copy_module(name)
         self.debugfs("symlink /windows/z /")
 

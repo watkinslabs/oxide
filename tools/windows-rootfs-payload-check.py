@@ -37,6 +37,9 @@ UNIX_ROOT = "/"
 # and the ImmGetContext delay thunk resolves it, both at runtime through the
 # system directory.
 RUNTIME_LOADED_MODULES = ("imm32.dll",)
+# WordPad's install path, each literal backslash written as four in the
+# quoted Exec argument (desktop entry string escape, then quoting).
+WORDPAD_EXEC = r'Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\Program Files\\\\Windows NT\\\\Accessories\\\\wordpad.exe"'
 
 REQUIRED_FILES = (
     "/usr/local/bin/windows-runtime",
@@ -44,6 +47,7 @@ REQUIRED_FILES = (
     "/usr/local/bin/registryd",
     "/usr/local/bin/windows-notepad-smoke",
     f"{WINDOWS_CATALOG}/notepad.exe",
+    f"{WINDOWS_CATALOG}/wordpad.exe",
     # The NT runtime module is what the kernel hands each process over to: it
     # maps the executable and this module and enters the module's own
     # initialization thunk, which loads the rest of the graph in user mode. An
@@ -55,6 +59,7 @@ REQUIRED_FILES = (
     VERSION_STAMP,
     "/etc/oxide/windows-runtime.conf",
     "/usr/share/applications/oxide-notepad.desktop",
+    "/usr/share/applications/oxide-wordpad.desktop",
     "/etc/xdg/mimeapps.list",
     "/var/lib/oxide/registry.db",
 )
@@ -277,6 +282,9 @@ def check_image(path, expected_wine_version, expected_wine_profile="release"):
         mimeapps = image.dump("/etc/xdg/mimeapps.list", tmpdir).read_text()
         if "Exec=/usr/local/bin/windows-notepad-smoke" not in desktop:
             raise Failure("desktop entry does not launch the image-owned wrapper")
+        wordpad = image.dump("/usr/share/applications/oxide-wordpad.desktop", tmpdir).read_text()
+        if WORDPAD_EXEC not in wordpad.splitlines():
+            raise Failure("WordPad desktop entry does not launch the wrapper with its install path")
         if "application/x-ms-dos-executable=oxide-notepad.desktop" not in mimeapps:
             raise Failure("MIME association does not select the Notepad desktop entry")
     image.unchanged()
