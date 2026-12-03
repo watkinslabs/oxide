@@ -95,7 +95,7 @@ impl PeImageTransaction<'_> {
 
 impl Drop for PeImageTransaction<'_> {
     fn drop(&mut self) {
-        if !self.committed { let _ = self.as_.munmap(self.base, self.bytes); }
+        if !self.committed { let _ = crate::nt_unmap::unmap_range(self.as_, self.base, self.bytes); }
     }
 }
 
@@ -287,7 +287,7 @@ pub fn map_nt_runtime(as_: &AddressSpace) -> Result<NtRuntime, pe::Error> {
     let region_end = base.as_u64().checked_add(mapped_bytes as u64).ok_or(pe::Error::Einval)?;
     let support = match nt_support::publish(as_, region_base, region_end, Some(base.as_u64())) {
         Ok(support) => support,
-        Err(error) => { let _ = as_.munmap(base, mapped_bytes); return Err(error); }
+        Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, base, mapped_bytes); return Err(error); }
     };
     Ok(NtRuntime { base, bytes: mapped_bytes, relay_call: support.relay_call,
         wine_dispatcher: support.wine_dispatcher, wine_unix_dispatcher: support.wine_unix_dispatcher,
@@ -411,30 +411,30 @@ fn load_pe_process_with_catalog_with_stack_bounds<R: ImportResolver>(blob: &[u8]
     let mut entry = match initial_entry_state_with_environment(&loaded[0].image, stack_top, &environment) {
         Ok(entry) => entry,
         Err(error) => {
-            let _ = as_.munmap(environment.base, environment.bytes);
+            let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes);
             unmap_loaded_modules(as_, &loaded);
             return Err(error);
         }
     };
     let initializers = match pe_init::collect_initializers(&loaded, &owned, api_set.as_ref()) {
         Ok(initializers) => initializers,
-        Err(error) => { let _ = as_.munmap(environment.base, environment.bytes); unmap_loaded_modules(as_, &loaded); return Err(error); }
+        Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes); unmap_loaded_modules(as_, &loaded); return Err(error); }
     };
     let exit_entry = match resolve_nt_runtime_export(runtime.base.as_u64(), b"RtlExitUserProcess")
         .and_then(UserVirtAddr::new) { Some(entry) => entry, None => {
-            let _ = as_.munmap(environment.base, environment.bytes);
+            let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes);
             unmap_loaded_modules(as_, &loaded);
             return Err(pe::Error::Unsupported);
         }};
     let initializer_trampoline = match pe_init::map_with_exit(as_, entry.rip, &initializers, exit_entry) {
         Ok(trampoline) => Some(trampoline),
-        Err(error) => { let _ = as_.munmap(environment.base, environment.bytes); unmap_loaded_modules(as_, &loaded); return Err(error); }
+        Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes); unmap_loaded_modules(as_, &loaded); return Err(error); }
     };
     if let Some(trampoline) = initializer_trampoline { entry.rip = trampoline.entry; }
     let startup = match crate::pe_startup::PeStartupTransaction::begin(as_, &loaded[0].image, &environment, stack_base, stack_top, &entry, initializer_trampoline.as_ref()) {
         Ok(transaction) => transaction,
         Err(_) => {
-            let _ = as_.munmap(environment.base, environment.bytes);
+            let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes);
             unmap_loaded_modules(as_, &loaded);
             return Err(pe::Error::Einval);
         }
@@ -461,7 +461,7 @@ fn load_pe_process_with_catalog_with_fallback<R: ImportResolver>(blob: &[u8], as
 fn unmap_loaded_modules(as_: &AddressSpace, loaded: &[PeLoadedModule<'_>]) {
     for module in loaded {
         if let Some(base) = UserVirtAddr::new(module.image.base) {
-            let _ = as_.munmap(base, module.image.size as usize);
+            let _ = crate::nt_unmap::unmap_range(as_, base, module.image.size as usize);
         }
     }
 }
@@ -491,23 +491,23 @@ pub fn load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds<R:
         || process_env::build_with_modules_and_stack(&environment_input, &modules, stack_base, stack_top, as_),
         |params| process_env::build_with_modules_and_params_and_stack(&environment_input, &modules, params, stack_base, stack_top, as_)) {
         Ok(environment) => environment,
-        Err(error) => { let _ = as_.munmap(UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize); return Err(error); }
+        Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize); return Err(error); }
     };
     let entry = match initial_entry_state_with_environment(&image, stack_top, &environment) {
         Ok(entry) => entry,
-        Err(error) => { let _ = as_.munmap(environment.base, environment.bytes); let _ = as_.munmap(UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize); return Err(error); }
+        Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes); let _ = crate::nt_unmap::unmap_range(as_, UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize); return Err(error); }
     };
-    let initializers = match pe_init::collect_root_initializers(blob, &image) { Ok(initializers) => initializers, Err(error) => { let _ = as_.munmap(environment.base, environment.bytes); let _ = as_.munmap(UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize); return Err(error); } };
+    let initializers = match pe_init::collect_root_initializers(blob, &image) { Ok(initializers) => initializers, Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes); let _ = crate::nt_unmap::unmap_range(as_, UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize); return Err(error); } };
     let initializer_trampoline = match pe_init::map(as_, entry.rip, &initializers) {
         Ok(trampoline) => trampoline,
-        Err(error) => { let _ = as_.munmap(environment.base, environment.bytes); let _ = as_.munmap(UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize); return Err(error); }
+        Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes); let _ = crate::nt_unmap::unmap_range(as_, UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize); return Err(error); }
     };
     let entry = if let Some(trampoline) = initializer_trampoline { PeEntryState { rip: trampoline.entry, ..entry } } else { entry };
     let startup = match crate::pe_startup::PeStartupTransaction::begin(as_, &image, &environment, stack_base, stack_top, &entry, initializer_trampoline.as_ref()) {
         Ok(transaction) => transaction,
         Err(_) => {
-            let _ = as_.munmap(environment.base, environment.bytes);
-            let _ = as_.munmap(UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize);
+            let _ = crate::nt_unmap::unmap_range(as_, environment.base, environment.bytes);
+            let _ = crate::nt_unmap::unmap_range(as_, UserVirtAddr::new(image.base).ok_or(pe::Error::Einval)?, image.size as usize);
             return Err(pe::Error::Einval);
         }
     };
@@ -561,7 +561,7 @@ fn load_pe_image_with_resolver_at_mode<R: ImportResolver>(blob: &[u8], as_: &Add
     };
     let base = reservation.as_u64();
     if let Err(error) = pe::apply_relocations(&mut image, &parsed, base) {
-        let _ = as_.munmap(reservation, len);
+        let _ = crate::nt_unmap::unmap_range(as_, reservation, len);
         return Err(error);
     }
     // Relocations apply to image-owned absolute pointers. Bind external IAT
@@ -569,7 +569,7 @@ fn load_pe_image_with_resolver_at_mode<R: ImportResolver>(blob: &[u8], as_: &Add
     // an already-final external function pointer.
     if bind {
         if let Err(error) = bind_imports(&parsed, &mut image, resolver) {
-            let _ = as_.munmap(reservation, len);
+            let _ = crate::nt_unmap::unmap_range(as_, reservation, len);
             return Err(error);
         }
     }
@@ -583,7 +583,7 @@ fn load_pe_image_with_resolver_at_mode<R: ImportResolver>(blob: &[u8], as_: &Add
         let start = rva as usize;
         let end = start.checked_add(core::mem::size_of::<u64>()).ok_or(pe::Error::Einval)?;
         let Some(slot) = image.get_mut(start..end) else {
-            let _ = as_.munmap(reservation, len);
+            let _ = crate::nt_unmap::unmap_range(as_, reservation, len);
             return Err(pe::Error::Einval);
         };
         slot.copy_from_slice(&value.to_le_bytes());
@@ -605,7 +605,7 @@ fn load_pe_image_with_resolver_at_mode<R: ImportResolver>(blob: &[u8], as_: &Add
             }
         }
     }
-    as_.munmap(reservation, len).map_err(|_| pe::Error::Einval)?;
+    crate::nt_unmap::unmap_range(as_, reservation, len).map_err(|_| pe::Error::Einval)?;
     let data: Arc<[u8]> = as_.stash_bytes(image.into_boxed_slice());
     let image = &*data;
     as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), len,
@@ -672,7 +672,7 @@ pub fn load_pe_module_set_with_resolver<'a, R: ImportResolver>(modules: &[pe::Mo
         match load_pe_image_with_resolver(module.image.raw, as_, resolver) {
             Ok(image) => loaded.push(PeLoadedModule { name: module.name, image }),
             Err(error) => {
-                for module in loaded { if let Some(base) = UserVirtAddr::new(module.image.base) { let _ = as_.munmap(base, module.image.size as usize); } }
+                for module in loaded { if let Some(base) = UserVirtAddr::new(module.image.base) { let _ = crate::nt_unmap::unmap_range(as_, base, module.image.size as usize); } }
                 return Err(error);
             }
         }
@@ -687,7 +687,7 @@ pub fn load_pe_module_graph<'a, R: ImportResolver>(modules: &[pe::Module<'a>], a
             VmaFlags::PRIVATE, VmaBacking::Anonymous, false) {
             Ok(base) => base,
             Err(_) => {
-                for entry in &bases { let _ = as_.munmap(UserVirtAddr::new(entry.base).ok_or(pe::Error::Einval)?, entry.size as usize); }
+                for entry in &bases { let _ = crate::nt_unmap::unmap_range(as_, UserVirtAddr::new(entry.base).ok_or(pe::Error::Einval)?, entry.size as usize); }
                 return Err(pe::Error::Einval);
             }
         };
@@ -712,7 +712,7 @@ pub fn load_pe_module_graph<'a, R: ImportResolver>(modules: &[pe::Module<'a>], a
         match load_pe_image_with_resolver_at_mode(module.image.raw, as_, &bound, UserVirtAddr::new(base.base), relay_call, false, true, &[]) {
             Ok(image) => loaded.push(PeLoadedModule { name: module.name, image }),
             Err(error) => {
-                for entry in &bases { if let Some(address) = UserVirtAddr::new(entry.base) { let _ = as_.munmap(address, entry.size as usize); } }
+                for entry in &bases { if let Some(address) = UserVirtAddr::new(entry.base) { let _ = crate::nt_unmap::unmap_range(as_, address, entry.size as usize); } }
                 return Err(error);
             }
         }

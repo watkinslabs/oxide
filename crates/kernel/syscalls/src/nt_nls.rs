@@ -241,7 +241,7 @@ fn map_named(cur: &sched::Task, name: alloc::string::String, pointer: u64, size:
         None => true,
     };
     if uaccess::put_user_u64(pointer, address).is_err() || !extent_written {
-        let _ = mm.munmap(hal::UserVirtAddr::new(address).unwrap(), mapped as usize);
+        let _ = elf_load::nt_unmap::unmap_range(&mm, hal::UserVirtAddr::new(address).unwrap(), mapped as usize);
         return STATUS_INVALID_PARAMETER;
     }
     STATUS_SUCCESS

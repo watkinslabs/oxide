@@ -350,7 +350,7 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
     ) {
         Ok(process) => process,
         Err(error) => {
-            let _ = as_.munmap(runtime.base, runtime.bytes);
+            let _ = elf_load::nt_unmap::unmap_range(&as_, runtime.base, runtime.bytes);
             return Err(refused(b"load-pe-process", Some(error)));
         }
     };

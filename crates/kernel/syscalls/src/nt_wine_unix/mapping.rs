@@ -79,12 +79,12 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
         Err(vmm::MmapError::Vmm(_)) => return STATUS_NO_MEMORY,
     };
     if !mm.set_mapping_origin(mapped) {
-        let _ = mm.munmap(mapped, mapped_size);
+        let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, mapped_size);
         return STATUS_NO_MEMORY;
     }
     if uaccess::put_user_u64(base_address, mapped.as_u64()).is_err()
         || uaccess::put_user_u64(size_address, mapped_size as u64).is_err() {
-        let _ = mm.munmap(mapped, mapped_size);
+        let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, mapped_size);
         return STATUS_INVALID_PARAMETER;
     }
     STATUS_SUCCESS
@@ -132,7 +132,7 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
         Err(vmm::MmapError::Vmm(_)) => return server_reply(args, STATUS_NO_MEMORY),
     };
     if !mm.set_mapping_origin(mapped) {
-        let _ = mm.munmap(mapped, mapped_size);
+        let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, mapped_size);
         return server_reply(args, STATUS_NO_MEMORY);
     }
     // An image view IS mapped PE text: publish its extent so the syscall

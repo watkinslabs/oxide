@@ -158,12 +158,12 @@ pub fn build_thread_teb_with_stack(process_id: u32, thread_id: u32, peb: u64,
     // later TlsAlloc/TlsSetValue call owns their contents and must not inherit
     // values from the process that created this thread.
     put_u64(&mut teb, TEB_SYSCALL_FRAME_OFFSET, base + THREAD_SYSCALL_FRAME_OFF as u64);
-    as_.munmap(reservation, THREAD_TEB_BYTES).map_err(|_| Error::Einval)?;
+    crate::nt_unmap::unmap_range(as_, reservation, THREAD_TEB_BYTES).map_err(|_| Error::Einval)?;
     let data = as_.stash_bytes(teb.into_boxed_slice());
     if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), THREAD_TEB_BYTES,
         VmaProt::READ | VmaProt::WRITE, VmaProt::READ | VmaProt::WRITE,
         VmaFlags::PRIVATE, VmaBacking::KernelBytes { data, off: 0 }).is_err() {
-        let _ = as_.munmap(reservation, THREAD_TEB_BYTES);
+        let _ = crate::nt_unmap::unmap_range(as_, reservation, THREAD_TEB_BYTES);
         return Err(Error::Einval);
     }
     Ok(reservation)
@@ -412,8 +412,8 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_u64(&mut block, PARAM_OFF + PARAM_ENVIRONMENT_SIZE_OFF, (env.len() * 2) as u64);
     // The published current-frame pointer addresses the final page of the
     // thread arena, disjoint from inline TEB, module TLS and debug storage.
-    let fail = || { let _ = as_.munmap(reservation, BLOCK_BYTES); super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); Error::Einval };
-    if as_.munmap(reservation, BLOCK_BYTES).is_err() { return Err(fail()); }
+    let fail = || { let _ = crate::nt_unmap::unmap_range(as_, reservation, BLOCK_BYTES); super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); Error::Einval };
+    if crate::nt_unmap::unmap_range(as_, reservation, BLOCK_BYTES).is_err() { return Err(fail()); }
     let data = as_.stash_bytes(block.into_boxed_slice());
     if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), BLOCK_BYTES,
         VmaProt::READ | VmaProt::WRITE, VmaProt::READ | VmaProt::WRITE,

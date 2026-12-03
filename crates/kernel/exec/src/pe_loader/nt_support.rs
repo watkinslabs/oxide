@@ -175,7 +175,7 @@ pub fn map_and_publish(as_: &AddressSpace) -> Result<NtRuntimeSupport, pe::Error
     let end = base.as_u64().checked_add(mapped_bytes as u64).ok_or(pe::Error::Einval)?;
     match publish(as_, base.as_u64(), end, None) {
         Ok(support) => Ok(support),
-        Err(error) => { let _ = as_.munmap(base, mapped_bytes); Err(error) }
+        Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, base, mapped_bytes); Err(error) }
     }
 }
 

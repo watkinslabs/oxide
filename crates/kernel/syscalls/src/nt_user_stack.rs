@@ -33,7 +33,7 @@ fn free_user_stack(base: u64) -> u64 {
     let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
     if vma.start != base { return STATUS_INVALID_PARAMETER; }
     let size = vma.end.as_u64().checked_sub(vma.start.as_u64()).unwrap_or(0);
-    if size == 0 || mm.munmap(vma.start, size as usize).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
+    if size == 0 || elf_load::nt_unmap::unmap_range(&mm, vma.start, size as usize).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
     STATUS_SUCCESS
 }
 
@@ -58,15 +58,15 @@ fn create_user_stack(commit: u64, reserve: u64, zero_bits: u32,
     let Ok(stack) = mm.mmap(None, reserve as usize, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
         vmm::VmaFlags::PRIVATE, vmm::VmaBacking::Anonymous, false) else { return STATUS_NO_MEMORY; };
     let base = stack.as_u64();
-    let stack_base = match base.checked_add(reserve) { Some(value) => value, None => { let _ = mm.munmap(stack, reserve as usize); return STATUS_INVALID_PARAMETER; } };
+    let stack_base = match base.checked_add(reserve) { Some(value) => value, None => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, reserve as usize); return STATUS_INVALID_PARAMETER; } };
     let page = hal::PAGE_SIZE_BYTES as u64;
-    let Some(stack_limit) = base.checked_add(page.saturating_mul(2)) else { let _ = mm.munmap(stack, reserve as usize); return STATUS_INVALID_PARAMETER; };
+    let Some(stack_limit) = base.checked_add(page.saturating_mul(2)) else { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, reserve as usize); return STATUS_INVALID_PARAMETER; };
     let mut initial = [0u8; INITIAL_TEB_BYTES];
     initial[16..24].copy_from_slice(&stack_base.to_ne_bytes());
     initial[24..32].copy_from_slice(&stack_limit.to_ne_bytes());
     initial[32..40].copy_from_slice(&base.to_ne_bytes());
     if uaccess::copy_to_user(output, &initial).is_err() {
-        let _ = mm.munmap(stack, reserve as usize);
+        let _ = elf_load::nt_unmap::unmap_range(&mm, stack, reserve as usize);
         return STATUS_INVALID_PARAMETER;
     }
     let _ = commit;
