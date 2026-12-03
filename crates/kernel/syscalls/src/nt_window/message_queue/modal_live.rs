@@ -23,7 +23,9 @@ pub(crate) fn next_message(filter: MessageFilter, code: Option<i32>) -> Option<W
     loop {
         let message = retrieve(filter)?;
         if let Some(message) = message {
-            if code.is_some_and(|code| consumed(message, code)) { continue; }
+            // A quit ends the loop before any filter sees it, as GetMessage
+            // returning false does.
+            if message.message != ipc::win32_window::WM_QUIT && code.is_some_and(|code| consumed(message, code)) { continue; }
             return Some(message);
         }
     }
@@ -63,11 +65,11 @@ fn retrieve(filter: MessageFilter) -> Option<Option<WinMessage>> {
     }
 }
 
-/// `NtUserCallMsgFilter` on one retrieved message. # Sleeps: yes
+/// `NtUserCallMsgFilter` on one retrieved message, offered with the time and
+/// point its queue entry carried. # Sleeps: yes
 fn consumed(message: WinMessage, code: i32) -> bool {
-    let time = (timekeeper::monotonic_ns() / 1_000_000) as u32;
-    let pt = user_input::cursor_pos_for_current().unwrap_or((0, 0));
-    let mut record = msg_filter::encode(message, time, pt);
+    let stamp = user_input::message_stamp_for_current();
+    let mut record = msg_filter::encode(message, stamp.time, stamp.pt);
     winproc::call_msg_filter(code, &mut record)
 }
 

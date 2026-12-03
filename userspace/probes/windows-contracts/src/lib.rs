@@ -71,7 +71,7 @@ pub fn run() {
     assert_eq!(core::mem::size_of::<NtExecRequest>(), 112);
     assert_eq!(core::mem::size_of::<NtObjectAttributes>(), 48);
     assert_eq!(core::mem::size_of::<NtUnicodeString>(), 16);
-    assert_eq!(core::mem::size_of::<NtWindowMessage>(), 32);
+    assert_eq!(core::mem::size_of::<NtWindowMessage>(), 48);
     assert_eq!(core::mem::size_of::<NtWindowRect>(), 16);
     assert_eq!(core::mem::size_of::<MenuItemInfoW>(), 80);
     assert!(NtService::ExecuteWithCatalog.entry() >= syscall::nt::NT_SERVICE_NAMESPACE);

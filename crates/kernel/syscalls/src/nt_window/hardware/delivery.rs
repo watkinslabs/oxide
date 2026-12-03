@@ -14,14 +14,15 @@ pub(crate) fn deliver_for_current(operation: NtWindowCall, id: u64, view: WinMes
         _ => return Some(STATUS_INVALID_PARAMETER),
     };
     let current = sched::live::current()?;
-    {
+    let stamp = {
         let mut entries = GUI.lock();
         let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
         entry.state.note_queue_access(current.tid as u64, timekeeper::monotonic_ns());
         entry.state.read_selected_for_thread(current.tid as u64, id, get)?;
-    }
+        entry.state.message_stamp(current.tid as u64)
+    };
     if get { note_get(view); }
-    if copy_message(pointer, view).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+    if copy_message(pointer, view, stamp).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     if remove && !get {
         let mut entries = GUI.lock();
         if let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))) {

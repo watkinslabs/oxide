@@ -41,9 +41,9 @@ pub(super) fn context_system_menu(hwnd: u64, x: i32, y: i32, fallback: i64, lpar
 /// capture until the right button comes up, then send WM_CONTEXTMENU if the
 /// release is over one of the two as well. The wait takes its messages
 /// through the one modal retrieval, over the mouse range only, offered to the
-/// MSGF_MAX message filter; the release point is the screen point of the
-/// capture's client point, hit-tested by the default nonclient hit test
-/// itself, not by a WM_NCHITTEST send.
+/// MSGF_MAX message filter; the release is judged at the screen point its
+/// queue entry carried, hit-tested by the default nonclient hit test itself,
+/// not by a WM_NCHITTEST send.
 /// # C: O(N_messages * N_windows) plus the send; # Sleeps: yes
 pub(super) fn nc_right_press(hwnd: u64, window: WindowId, press_hit: i64) {
     let (first, last) = NC_RIGHT_PRESS_FILTER;
@@ -52,16 +52,9 @@ pub(super) fn nc_right_press(hwnd: u64, window: WindowId, press_hit: i64) {
     let end = loop {
         let filtered = message_queue::modal_live::next_message(filter, Some(crate::nt_wine_window::msg_filter::MSGF_MAX));
         let Some(message) = filtered else { break RightPressEnd::Interrupted; };
-        if message.message == ipc::win32_window::WM_QUIT {
-            break RightPressEnd::Quit { point: user_input::cursor_pos_for_current().unwrap_or((0, 0)) };
-        }
+        let point = user_input::message_stamp_for_current().pt;
+        if message.message == ipc::win32_window::WM_QUIT { break RightPressEnd::Quit { point }; }
         if right_press_released(message.message) {
-            // The retrieval hands the capture's client point; the release is
-            // judged at its screen point, as the message's own point is.
-            let lparam = message.lparam;
-            let client = (lparam as u64 as u16 as i16 as i32, (lparam as u64 >> 16) as u16 as i16 as i32);
-            let point = message.hwnd.and_then(|target| with_entry(|entry| entry.state.client_origin_screen(target)).flatten())
-                .map_or(client, |(x, y, mirrored)| (if mirrored { x - client.0 } else { x + client.0 }, y + client.1));
             let screen = (point.0 as u16 as i64) | ((point.1 as u16 as i64) << 16);
             break RightPressEnd::Released { hit: default_hit_test(hwnd, window, screen), point };
         }

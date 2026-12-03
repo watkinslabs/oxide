@@ -4,25 +4,25 @@ const WM_HOTKEY:u32=0x0312;
 
 impl MessageQueue {
     /// Post one hardware message, which contributes its own input class. # C: O(1)
-    pub fn post_input(&mut self, message: WinMessage, pos: u32) -> Result<(), QueueError> {
+    pub fn post_input(&mut self, message: WinMessage, pos: (i32, i32)) -> Result<(), QueueError> {
         self.post_input_at(message, msg_time::tick_ms(), pos)
     }
     /// # C: O(1)
-    pub fn post_input_at(&mut self, message: WinMessage, time: u32, pos: u32) -> Result<(), QueueError> {
+    pub fn post_input_at(&mut self, message: WinMessage, time: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         if self.messages.len() >= MESSAGE_QUEUE_LIMIT { return Err(QueueError::Full); }
         self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits: queue_status::hardware_bit(message.message), time, pos, after_input: false });
         Ok(())
     }
     /// # C: O(1)
-    pub fn post(&mut self, message: WinMessage, pos: u32) -> Result<(), QueueError> {
+    pub fn post(&mut self, message: WinMessage, pos: (i32, i32)) -> Result<(), QueueError> {
         self.post_with_bits(message, queue_status::QS_POSTED, pos)
     }
     /// Enqueue one message carrying the wake bits its origin sets. # C: O(1)
-    pub fn post_with_bits(&mut self, message: WinMessage, bits: u32, pos: u32) -> Result<(), QueueError> {
+    pub fn post_with_bits(&mut self, message: WinMessage, bits: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         self.post_with_bits_at(message, bits, msg_time::tick_ms(), pos)
     }
     /// Enqueue one message with the tick count and position it is stamped with. # C: O(1)
-    pub fn post_with_bits_at(&mut self, message: WinMessage, bits: u32, time: u32, pos: u32) -> Result<(), QueueError> {
+    pub fn post_with_bits_at(&mut self, message: WinMessage, bits: u32, time: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         if self.messages.len() >= MESSAGE_QUEUE_LIMIT { return Err(QueueError::Full); }
         self.changed |= bits;
         self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits, time, pos, after_input: false });
@@ -31,7 +31,7 @@ impl MessageQueue {
     /// Post a character the display produced for a key it reported. It is
     /// held behind every hardware message queued before it, so a key-down is
     /// always retrieved before its character. # C: O(1)
-    pub fn post_display_char(&mut self, message: WinMessage, pos: u32) -> Result<(), QueueError> {
+    pub fn post_display_char(&mut self, message: WinMessage, pos: (i32, i32)) -> Result<(), QueueError> {
         self.post_with_bits(message, queue_status::QS_POSTED, pos)?;
         if let Some(entry) = self.messages.back_mut() { entry.after_input = true; }
         Ok(())
@@ -77,7 +77,7 @@ impl MessageQueue {
     /// # C: O(1)
     pub fn post_quit(&mut self, code: i32) { self.quit = Some(code); self.changed |= queue_status::QS_POSTED; }
     pub(super) fn quit_pending(&self) -> bool { self.quit.is_some() }
-    pub(super) fn quit_message(&mut self, filter: MessageFilter, remove: bool, pos: u32) -> Option<WinMessage> {
+    pub(super) fn quit_message(&mut self, filter: MessageFilter, remove: bool, pos: (i32, i32)) -> Option<WinMessage> {
         let code = self.quit?;
         let message = WinMessage { hwnd: None, message: WM_QUIT, wparam: code as u64, lparam: 0 };
         if !filter.matches(message) { return None; }
@@ -87,7 +87,7 @@ impl MessageQueue {
         self.note_message_extra(0);
         Some(message)
     }
-    pub(super) fn take_quit_matching<F>(&mut self, matches: F, pos: u32) -> Option<i32>
+    pub(super) fn take_quit_matching<F>(&mut self, matches: F, pos: (i32, i32)) -> Option<i32>
     where F: Fn(WinMessage) -> bool {
         let code = self.quit?;
         let message = WinMessage { hwnd: None, message: WM_QUIT, wparam: code as u64, lparam: 0 };

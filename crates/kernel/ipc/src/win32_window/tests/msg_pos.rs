@@ -59,3 +59,15 @@ fn a_thread_with_no_queue_yet_keeps_the_extra_information_it_sets() {
     assert_eq!(state.set_message_extra(7, 5), 0);
     assert_eq!(state.message_extra(7), 5);
 }
+
+#[test]
+fn the_retrieved_point_is_kept_whole_while_the_position_query_packs_it() {
+    const WIDE: WindowRect = WindowRect { left: -100, top: -100, right: 70_000, bottom: 768 };
+    let (mut state, window) = manager_with_window();
+    state.set_cursor_pos(40_000, -5, WIDE, 0);
+    state.post_to_window(window, WinMessage { hwnd: Some(window), message: 0x0400, wparam: 0, lparam: 0 }).unwrap();
+    state.set_cursor_pos(3, 4, WIDE, 0);
+    assert!(state.peek_for_thread(1, ALL, true).is_some());
+    assert_eq!(state.message_point(1), (40_000, -5), "the record's point is the queued screen point, unpacked");
+    assert_eq!(state.message_pos(1), pack_pos(40_000, -5));
+}

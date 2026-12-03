@@ -112,6 +112,13 @@ pub(crate) fn message_pos_for_current() -> u32 {
     with_state(|state| state.message_pos(tid)).unwrap_or(0)
 }
 
+/// Time and screen point of the message the calling thread last read.
+/// # C: O(N_nt_processes + N_queues)
+pub(crate) fn message_stamp_for_current() -> ipc::win32_window::MessageStamp {
+    let Some(tid) = current_tid() else { return ipc::win32_window::MessageStamp::default(); };
+    with_state(|state| state.message_stamp(tid)).unwrap_or_default()
+}
+
 /// Replace the calling thread's message extra information and report what it
 /// replaced. # C: O(N_nt_processes + N_queues)
 pub(crate) fn set_message_extra_for_current(extra: i64) -> i64 {

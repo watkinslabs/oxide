@@ -478,7 +478,10 @@ pub enum NtHeapCall {
 #[repr(C)]
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct NtWindowMessage { pub hwnd: u64, pub message: u32, pub padding: u32, pub wparam: u64, pub lparam: i64 }
+/// `MSG` on the 64-bit ABI: the record a retrieval fills whole, time and
+/// screen point included.
+pub struct NtWindowMessage { pub hwnd: u64, pub message: u32, pub padding: u32, pub wparam: u64, pub lparam: i64,
+    pub time: u32, pub pt_x: i32, pub pt_y: i32, pub private: u32 }
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct NtWindowRect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }

@@ -4,6 +4,8 @@ use ipc::win32_window::{WinMessage,queue_status::*};
 use std::sync::atomic::{AtomicBool,Ordering};
 static COPY:Mutex<Option<WinMessage>>=Mutex::new(None);
 static SENT_PENDING:AtomicBool=AtomicBool::new(false);
+/// Time and point the last copy wrote into the caller's record.
+pub(super) static STAMP:Mutex<Option<ipc::win32_window::MessageStamp>>=Mutex::new(None);
 fn post(bits:u32)->WinMessage{
     let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;let hwnd=state.siblings_top_first(None)[0];
     let msg=WinMessage{hwnd:Some(hwnd),message:0x400,wparam:0,lparam:0};state.post_to_window_with_bits(hwnd,msg,bits).unwrap();msg
@@ -93,4 +95,19 @@ fn class_filter_skips_pending_paint_and_retains_region(){
     let mut request=call(nt::NtService::PeekMessage);request.args.a4=(QS_POSTMESSAGE<<16) as u64;
     assert_eq!(nt_window::production::dispatch(request),Some(nt_window::STATUS_NO_MORE_ENTRIES));
     assert!(nt_window::GUI.lock()[0].state.pending_paint_message(41).is_some());
+}
+
+#[test]
+fn get_writes_the_time_and_point_the_queue_entry_carried_not_the_cursor_now(){
+    use ipc::win32_window::{MessageStamp,WindowRect};
+    const SCREEN:WindowRect=WindowRect{left:0,top:0,right:1024,bottom:768};
+    let _serial=SERIAL.lock().unwrap();setup();
+    let message={let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;let hwnd=state.siblings_top_first(None)[0];
+        state.set_cursor_pos(33,44,SCREEN,0);
+        let msg=WinMessage{hwnd:Some(hwnd),message:0x400,wparam:0,lparam:0};state.post_to_window_at(hwnd,msg,0x1234).unwrap();
+        state.set_cursor_pos(500,600,SCREEN,0);msg};
+    *COPY.lock().unwrap()=Some(message);*STAMP.lock().unwrap()=None;
+    assert_eq!(nt_window::production::dispatch(call(nt::NtService::GetMessage)),Some(0));
+    assert_eq!(*STAMP.lock().unwrap(),Some(MessageStamp{time:0x1234,pt:(33,44)}));
+    assert_eq!(nt_window::GUI.lock()[0].state.message_pos(41),ipc::win32_window::pack_pos(33,44),"GetMessagePos answers the same point");
 }

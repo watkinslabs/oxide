@@ -145,7 +145,7 @@ pub mod window_fnid;
 pub use window_fnid::{fnid_proc_index, make_fnid, CLIENT_PROC_COUNT, FNID_VALID};
 #[path = "win32_window/msg_pos.rs"]
 pub mod msg_pos;
-pub use msg_pos::{pack_pos, pos_x, pos_y};
+pub use msg_pos::{pack_pos, pos_x, pos_y, MessageStamp};
 #[path = "win32_window/pointer.rs"]
 pub mod pointer;
 #[path = "win32_window/placement.rs"]
@@ -292,8 +292,8 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
     next_timer_id: u64,
     /// Tick count of the message this thread last read.
     message_time: u32,
-    /// Packed position of the message this thread last read.
-    message_pos: u32,
+    /// Screen point of the message this thread last read.
+    message_pos: (i32, i32),
     /// Extra information this thread set, which the next retrieval resets.
     message_extra: i64,
     /// Pointers this thread has seen, in the order they were first reported.

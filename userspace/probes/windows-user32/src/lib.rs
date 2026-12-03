@@ -235,14 +235,14 @@ impl User32 {
 
     /// Inspect one queued message, optionally removing it. # C: O(1) plus usercopy
     pub fn peek_message(&self, hwnd: u64, first: u32, last: u32, remove: bool) -> Result<Option<NtWindowMessage>, WindowError> {
-        let mut message = NtWindowMessage { hwnd: 0, message: 0, padding: 0, wparam: 0, lparam: 0 };
+        let mut message = NtWindowMessage { hwnd: 0, message: 0, padding: 0, wparam: 0, lparam: 0, time: 0, pt_x: 0, pt_y: 0, private: 0 };
         let result = invoke(NtService::PeekMessage, [(&mut message as *mut NtWindowMessage) as u64, hwnd, first as u64, last as u64, remove as u64, 0]);
         match result { Ok(_) => Ok(Some(message)), Err(WindowError::Status(STATUS_NO_MORE_ENTRIES)) => Ok(None), Err(error) => Err(error) }
     }
 
     /// Remove and return the next matching message, preserving GetMessageW's quit result. # C: O(1) plus scheduler wait
     pub fn get_message(&self, hwnd: u64, first: u32, last: u32) -> Result<GetMessageResult, WindowError> {
-        let mut message = NtWindowMessage { hwnd: 0, message: 0, padding: 0, wparam: 0, lparam: 0 };
+        let mut message = NtWindowMessage { hwnd: 0, message: 0, padding: 0, wparam: 0, lparam: 0, time: 0, pt_x: 0, pt_y: 0, private: 0 };
         invoke(NtService::GetMessage, [(&mut message as *mut NtWindowMessage) as u64, hwnd, first as u64, last as u64, 0, 0])?;
         Ok(classify_get_message(message))
     }
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn shared_message_layout_is_fixed_64_bit_abi() {
-        assert_eq!(std::mem::size_of::<NtWindowMessage>(), 32);
+        assert_eq!(std::mem::size_of::<NtWindowMessage>(), 48);
         assert_eq!(std::mem::align_of::<NtWindowMessage>(), 8);
         assert_eq!(std::mem::size_of::<NtWindowRect>(), 16);
         assert_eq!(std::mem::size_of::<MenuItemInfoW>(), 80);
@@ -404,8 +404,8 @@ mod tests {
 
     #[test]
     fn get_message_preserves_wm_quit_loop_termination() {
-        let ordinary = NtWindowMessage { hwnd: 7, message: WM_KEYDOWN, padding: 0, wparam: 0x41, lparam: 0 };
-        let quit = NtWindowMessage { hwnd: 0, message: WM_QUIT, padding: 0, wparam: 9, lparam: 0 };
+        let ordinary = NtWindowMessage { hwnd: 7, message: WM_KEYDOWN, padding: 0, wparam: 0x41, lparam: 0, time: 0, pt_x: 0, pt_y: 0, private: 0 };
+        let quit = NtWindowMessage { hwnd: 0, message: WM_QUIT, padding: 0, wparam: 9, lparam: 0, time: 0, pt_x: 0, pt_y: 0, private: 0 };
         assert_eq!(classify_get_message(ordinary), GetMessageResult::Message(ordinary));
         assert_eq!(classify_get_message(quit), GetMessageResult::Quit(quit));
     }
