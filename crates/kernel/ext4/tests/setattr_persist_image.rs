@@ -79,6 +79,8 @@ fn chmod_chown_utimes_survive_remount() {
     assert_eq!(inode.gid(), Some(D5_GID), "in-core gid");
 
     // Drop the mount, REMOUNT the same disk: the committed metadata survives.
+    drop(inode);
+    common::unmount(&sb);
     drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     let node = m2.state().lookup_inode_any(b"/d5.txt").expect("lookup d5.txt after remount");
@@ -120,6 +122,8 @@ fn size_setattr_persists_size_and_times_in_one_inode_write() {
     let after = st.mount.read_inode(ino).expect("raw after size setattr");
     assert_eq!(after.size, bs, "raw inode size changed by combined truncate");
     assert!(after.i_blocks < before.i_blocks, "truncate released blocks");
+    drop(inode);
+    common::unmount(&sb);
     drop(sb); drop(m);
 
     let (m2, _sb2) = mount(disk);

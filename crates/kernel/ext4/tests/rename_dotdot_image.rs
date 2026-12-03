@@ -67,6 +67,7 @@ fn cross_parent_dir_rename_fixes_dotdot_and_nlinks() {
     assert!(m.state().mount.lookup_path(b"/a/sub").is_err(), "a/sub gone");
 
     // Persist across remount.
+    common::unmount(&sb);
     drop(sb); drop(m);
     let (m2, _sb2) = mount(disk);
     assert_eq!(dotdot_of(&m2, sub), b, "remount: sub/.. persisted");
