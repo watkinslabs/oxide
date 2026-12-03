@@ -177,7 +177,7 @@ fn native_fs_control(call: NtCall) -> u64 {
     if code == FSCTL_GET_OBJECT_ID {
         return file_object_id(&object, call.args.a4, output, output_length);
     }
-    let report = crate::nt_pipe_io::PipeReport { event: request.event, apc: call.args.a2,
+    let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2,
         apc_context: request.apc_context, io_status: call.args.a4, buffer: 0 };
     crate::nt_pipe::fs_control(cur, &object, code, report, input, input_length as usize, output, output_length as usize)
         .unwrap_or(STATUS_INVALID_HANDLE)
@@ -244,12 +244,12 @@ fn native_io(call: NtCall, write: bool) -> u64 {
         // the reserved position value asks for the file's own pointer.
         if raw as i64 == FILE_USE_FILE_POINTER_POSITION { None } else { Some(raw) }
     };
-    let report = crate::nt_pipe_io::PipeReport { event: request.event, apc: call.args.a2,
+    let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2,
         apc_context: call.args.a3, io_status: request.io_status, buffer: request.buffer };
     native_io_values(cur, request.file, report, request.length, offset, write)
 }
 
-fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_pipe_io::PipeReport,
+fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report::IoReport,
                     length: u32, offset: Option<u64>, write: bool) -> u64 {
     let (event, io_status, buffer) = (report.event, report.io_status, report.buffer);
     if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }

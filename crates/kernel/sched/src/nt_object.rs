@@ -8,6 +8,7 @@
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - condrv: console device server, console and screen-buffer objects.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
+//! - io_cancel: cancellation scope of a pending I/O operation (pipes, IRPs).
 //! - wait_block: multi-object wait registrations woken by an object's signal.
 //! - registry_endpoint: one process's registry connection and its exchange gate.
 //! - system_process: system-process marking and the shared shutdown event.
@@ -21,6 +22,7 @@ mod file_delete;
 #[allow(dead_code)]
 mod file_share;
 mod handle;
+mod io_cancel;
 mod job;
 mod keyed_event;
 mod mutant;
@@ -55,7 +57,8 @@ pub use namespace::{create_event, create_keyed_event, create_semaphore, director
     MAX_SYMBOLIC_LINK_DEPTH};
 pub use object::{NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory};
 pub use pipe::{uapi as pipe_uapi, Issued as NtPipeIssued, NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeInstance,
-    NtPipeLocalInfo, NtPipePeek, NtPipeSide, NtPipeWait, PipeCancel, PipeCompletion, PipeOp, PipeOpOwner, PipeResult};
+    NtPipeLocalInfo, NtPipePeek, NtPipeSide, NtPipeWait, PipeCompletion, PipeOp, PipeResult};
+pub use io_cancel::{IoCancel, IoOwner};
 pub use timer::{merge_wait_deadline, timer_expiry_may_have_woken, NtTimer};
 pub use token::{sid_for_id, NtToken, NtTokenGroup, NtTokenPrivilege};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]

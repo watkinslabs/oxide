@@ -107,6 +107,9 @@ mod nt_exec;
 mod nt_registry_connect;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file;
+// Overlapped I/O delivery shared by pipes and driver-host IRPs.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_io_report;
 // Named pipes: `nt_pipe` is the service shim, `nt_pipe_io` issues and
 // reports operations, `nt_pipe_name` decodes names and wait requests.
 #[cfg(target_os = "oxide-kernel")]
