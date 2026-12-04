@@ -97,7 +97,7 @@ fn enable_measure_metadata_remount_and_tamper_detection_share_one_owner() {
     common::boot_hosted_pmm();
     let disk = formatted_disk(true);
     let plain = payload();
-    let (physical, ino, block_size);
+    let (physical, tree_physical, ino, block_size);
     {
         let (fs, sb) = mount(disk.clone(), 0xE471_1666);
         let inode = fs.state().create_at(b"/sealed", 0o644).expect("create file");
@@ -105,7 +105,8 @@ fn enable_measure_metadata_remount_and_tamper_detection_share_one_owner() {
         inode.i_mapping().expect("mapping").writeback().expect("writeback data");
         ino = ext4::rootfs::ext4_unwrap_ino(inode.ino());
         block_size = fs.state().mount.sb.block_size;
-        physical = fs.state().mount.extent_map(ino).expect("extent map")[0].1;
+        let extents = fs.state().mount.extent_map(ino).expect("extent map");
+        physical = extents[0].1;
 
         let file = readonly(&inode);
         file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
@@ -152,6 +153,12 @@ fn enable_measure_metadata_remount_and_tamper_detection_share_one_owner() {
         let inode_ref = inode.inode().clone();
         let writable = File::new(inode_ref.clone(), Dentry::new_root(inode_ref), OpenFlags::O_RDWR);
         assert_eq!(writable.open_hook(), Err(VfsError::Eperm));
+        let tree_logical = (fsverity::metadata_pos(plain.len() as u64) / u64::from(block_size)) as u32;
+        let extents = fs.state().mount.extent_map(ino).expect("sealed extent map");
+        tree_physical = extents.iter().find_map(|&(logical, physical, blocks, unwritten)| {
+            (!unwritten && logical <= tree_logical && tree_logical < logical + blocks)
+                .then_some(physical + u64::from(tree_logical - logical))
+        }).expect("mapped Merkle-tree block");
         sb.sync_filesystem().expect("sync sealed filesystem");
     }
     check_offline(&disk);
@@ -167,10 +174,17 @@ fn enable_measure_metadata_remount_and_tamper_detection_share_one_owner() {
     }
 
     flip_block(&disk, physical, block_size);
-    let (fs, _sb) = mount(disk, 0xE471_1668);
+    let (fs, _sb) = mount(disk.clone(), 0xE471_1668);
     let inode = fs.state().lookup_inode_any(b"/sealed").expect("sealed file after corruption");
     readonly(&inode).open_hook().expect("descriptor remains readable");
     let mut byte = [0];
+    assert_eq!(inode.read(0, &mut byte), Err(VfsError::Eio));
+
+    flip_block(&disk, physical, block_size);
+    flip_block(&disk, tree_physical, block_size);
+    let (fs, _sb) = mount(disk, 0xE471_166A);
+    let inode = fs.state().lookup_inode_any(b"/sealed").expect("sealed file after tree corruption");
+    readonly(&inode).open_hook().expect("descriptor survives tree corruption");
     assert_eq!(inode.read(0, &mut byte), Err(VfsError::Eio));
 }
 
