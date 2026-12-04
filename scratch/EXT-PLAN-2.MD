@@ -1,12 +1,13 @@
 # Ext4 completion plan 2
 
-Current 2026-12-04 at baseline `bb869f538`, with B3903 active on BIGALLOC qualification. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+Current 2026-12-04 at baseline `19e889825`, with B3904 complete on encryption and verity combination qualification. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
 
 ## 1 Baseline
 
 | Status | Branch | Item | Evidence |
 |---|---|---|---|
-| COMPLETE | B3903-ext4-bigalloc-qualification | Current lane | Candidate `35d48baf1`: hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 fixed; identical guest probe wired for final paired boot |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Current lane | Candidate `7409558b8`: all encryption/verity acceptance behaviors pass through existing owners; unfiltered native gate passes 1,520/1,520 with zero ignored |
+| COMPLETE | B3903-ext4-bigalloc-qualification | Prior lane | Merged as `a67448e78`; hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 fixed; identical guest probe wired for final paired boot |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Prior lane | Merged as `bb869f538`; unified hosted/kernel DAX data, MM device-PFN ownership and mutation revocation |
 | RECORDED PASS | B3900-ext4-dio-dax-mmap-qualification | Native ext4 gate | 1,512/1,512 pass; zero ignored |
 | RECORDED CLEAN | PROGRAM | Direct ext4 ledger | Zero open critical, high, medium, or low rows owned by ext4 after KI-1522 closure |
@@ -36,7 +37,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 |---|---|---:|---|---|---|
 | COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
 | FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Execute the probe only in the final paired boot |
-| OPEN | UNCLAIMED | 3 | Encryption and verity combinations | Common fscrypt and fs-verity owners plus ext4 storage adapters exist | Qualify combined encryption+verity media, software-fscrypt DIO, encrypted range shifts, remount, recovery, tamper detection and independent filesystem checks |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | 3 | Encryption and verity combinations | Combined media, software-DIO fallback, range admission, remount/recovery, key re-add, tamper and independent checks pass without production changes | Candidate `7409558b8`; unfiltered native gate passes 1,520/1,520 with zero ignored; integrate without a development boot |
 | UNCLASSIFIED | UNCLAIMED | 4 | Resize | User-entry and backend completeness not reconciled | Inventory actual entrypoints, admission, backup propagation, journal interaction, recovery and error ordering; implement only reproduced gaps |
 | UNCLASSIFIED | UNCLAIMED | 5 | Atomic writes | Capability and end-to-end semantics not reconciled | Inventory advertisement, alignment, range limits, partial failure, concurrency and durability; implement only reproduced gaps |
 | UNCLASSIFIED | UNCLAIMED | 6 | Mount-option combinations | Individual option machinery is broad; combinations are not classified | Build supported, conflicting and remount transition matrix; prove each accepted option reaches its operational owner and rejected combinations preserve Linux errno ordering |
@@ -71,7 +72,21 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | WIRED / FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | Guest boundary | `OXIDE_EXT4_BIGALLOC_SMOKE` injects one stock-tool format/mount/misaligned-refusal/aligned-shift/fsck probe into either architecture; no development boot |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Lane close | Candidate `35d48baf1`; KI-1522 fixed; BIGALLOC image 7/7, allocator geometry 4/4, fsmap 1/1, ext4 lib 690/690 and xtask probe 1/1 pass; both target checks pass with only KI-1521 on ARM |
 
-## 6 Coverage batches
+## 6 B3904 encryption and verity acceptance
+
+| Status | Branch | Step | Exit condition |
+|---|---|---|---|
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Contract and owner inventory | Oxide ioctl, buffered-I/O, DIO, range-shift, hidden-metadata and recovery entries converge on the shared fscrypt/fs-verity owners, one VFS crypto slot and one ext4 storage adapter; stale software-DIO and ciphertext-shift assumptions were corrected before production edits |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Fail-capable controls | Stock-tool `encrypt,verity` media exercises both owners together; software-DIO fallback, range errno, mutation rejection and independent corruption controls can fail at their observable boundaries |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Combined lifecycle | An encrypted regular file enables verity through the canonical hidden-metadata path; measurement and verified reads survive close, remount and busy key removal/re-add without a second data or inode owner; physical media contains no plaintext and passes `e2fsck` |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Software-fscrypt DIO | `O_DIRECT` on software-encrypted files falls back to the buffered software-transform owner; an odd-offset write/read remains coherent and encrypted across remount; inline-crypto DIO remains owned by its existing lane |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Encrypted range shifts | Collapse and insert return `EOPNOTSUPP` before mutation; encrypted zero-range preserves the surrounding plaintext across remount and independent check; verity retains immutable mutation rejection |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Recovery and rollback | Failure after hidden-tree construction but before valid descriptor publication rolls back to the original mutable file; data, orphan state and independent check survive remount, and a remounted retry publishes a complete verity file that verifies after another remount |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Tamper and independent checks | Separate data-block and Merkle-tree corruptions return `EIO` at verified read after fresh remounts; untouched controls remain readable and every non-corrupt final image passes `e2fsck` |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Architecture boundary | Hosted proof uses the production shared policy/storage code; x86_64 debug-all passes and aarch64 reaches only KI-1521's three unrelated `nt_file_name` warnings; no feature-specific guest probe or development boot is required |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Lane close | Candidate `7409558b8`; fscrypt media 4/4, verity media 2/2, ext4 lib 690/690, unfiltered native gate 1,520/1,520 and hosted isolation 185/185 pass with zero ignored; x86_64 debug-all passes and aarch64 stops only on KI-1521; no development boot |
+
+## 7 Coverage batches
 
 | Status | Branch | Order | Batch | Selection rule |
 |---|---|---:|---|---|
@@ -83,7 +98,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 
 Each batch records matched inputs, Linux result, Oxide result, applicability, failure owner, independent media result, and unverified cases.
 
-## 7 Closed boundaries
+## 8 Closed boundaries
 
 | Status | Branch | Boundary | Rule |
 |---|---|---|---|
@@ -95,7 +110,7 @@ Each batch records matched inputs, Linux result, Oxide result, applicability, fa
 | CLOSED | PROGRAM | Fscrypt, fs-verity base lifecycle, move-extents, FITRIM and control ioctls | Combination qualification remains in §3; do not build parallel implementations |
 | CLOSED | PROGRAM | Ignored native inventory and current KUnit mapping | Partial parameter coverage remains explicit; no stale unmapped count |
 
-## 8 Completion gate
+## 9 Completion gate
 
 | Status | Branch | Gate | Required result |
 |---|---|---|---|
