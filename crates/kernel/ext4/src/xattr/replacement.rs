@@ -17,11 +17,13 @@ pub(crate) struct XattrUpdate {
 impl Mount {
     pub(super) fn replace_xattr_storage(&self, ino: u32, target: &[u8],
         external: Option<NewXattrBlock<'_>>, old_block: Option<u64>, rewrite_old: bool,
-        ibody_refs: &[u32], block_refs: &[u32], update: Option<XattrUpdate>) -> Result<Vec<u32>, MountError>
+        ibody_refs: &[u32], block_refs: &[u32], new_refs: u64,
+        update: Option<XattrUpdate>) -> Result<Vec<u32>, MountError>
     {
         let mut counts = BTreeMap::<u32, (u64, u64)>::new();
         for &ea in ibody_refs { counts.entry(ea).or_default().0 += 1; }
         for &ea in block_refs { counts.entry(ea).or_default().1 += 1; }
+        let old_refs = (ibody_refs.len() + block_refs.len()) as u64;
         let candidates: Vec<_> = counts.keys().copied().collect();
         let inode_off = self.inode_byte_offset(ino)?;
         loop {
@@ -44,6 +46,9 @@ impl Mount {
             let feature_index = ranges.len();
             if advertise { ranges.push((self.superblock_offset(), SUPERBLOCK_LEN)); }
             self.account_i_blocks_delta64(ino, old, new)?;
+            if let Err(error) = self.account_ea_inode_refs(ino, old_refs, new_refs) {
+                return Err(self.rollback_i_blocks_delta64(ino, new, old, error));
+            }
             let result = self.with_prepared_orphan_add_many(&candidates, &ranges, |index, bytes| {
                 if !waiting.borrow().is_empty() { return Ok(()); }
                 if index == 0 && old_block.is_some() {
@@ -116,12 +121,19 @@ impl Mount {
                     return Ok(last.into_inner());
                 }
                 Ok(false) => {
+                    self.account_ea_inode_refs(ino, new_refs, old_refs)?;
                     self.account_i_blocks_delta64(ino, new, old)?;
                     let entries = waiting.into_inner();
                     if entries.is_empty() { return Err(MountError::BadBlock); }
                     for entry in entries { entry.wait_unused(); }
                 }
-                Err(error) => return Err(self.rollback_i_blocks_delta64(ino, new, old, error)),
+                Err(error) => {
+                    let error = match self.account_ea_inode_refs(ino, new_refs, old_refs) {
+                        Ok(()) => error,
+                        Err(rollback) => rollback,
+                    };
+                    return Err(self.rollback_i_blocks_delta64(ino, new, old, error));
+                }
             }
         }
     }
