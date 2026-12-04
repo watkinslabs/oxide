@@ -17,6 +17,8 @@ use crate::mount::{Mount, MountError};
 pub(crate) struct PendingCheckpoint {
     pub(crate) staged: BTreeMap<u64, StagedBlock>,
     pub(crate) seq: u32,
+    /// Logical fast-tail record rather than a full physical redo transaction.
+    pub(crate) fast: bool,
 }
 
 impl Mount {
@@ -132,8 +134,8 @@ mod tests {
     #[test]
     fn checkpoint_keeps_newest_image_for_repeated_home_block() {
         let pending = [
-            PendingCheckpoint { staged: [block(20, 1), block(22, 3)].into_iter().map(|b| (b.target_lba, b)).collect(), seq: 1 },
-            PendingCheckpoint { staged: [block(20, 2), block(21, 4)].into_iter().map(|b| (b.target_lba, b)).collect(), seq: 2 },
+            PendingCheckpoint { staged: [block(20, 1), block(22, 3)].into_iter().map(|b| (b.target_lba, b)).collect(), seq: 1, fast: false },
+            PendingCheckpoint { staged: [block(20, 2), block(21, 4)].into_iter().map(|b| (b.target_lba, b)).collect(), seq: 2, fast: false },
         ];
         let staged = coalesce_checkpoint_blocks(&pending);
         assert_eq!(staged.iter().map(|b| b.target_lba).collect::<Vec<_>>(), [20, 21, 22]);
