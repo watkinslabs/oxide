@@ -216,11 +216,13 @@ fn process_and_thread_all_access_carry_every_specific_bit() {
     const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
     const THREAD_RESUME: u32 = 0x1000;
     for right in [THREAD_SET_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, THREAD_RESUME, THREAD_ALL_ACCESS] {
-        assert_eq!(crate::nt_process_policy::process_granted_access(right, THREAD_ALL_ACCESS, SYNCHRONIZE), Some(right | SYNCHRONIZE));
+        assert_eq!(crate::nt_process_policy::process_granted_access(right, &THREAD, SYNCHRONIZE), Some(right | SYNCHRONIZE));
     }
     // Process rights above the low twelve bits: set-limited-information.
     const PROCESS_SET_LIMITED_INFORMATION: u32 = 0x2000;
-    assert!(crate::nt_process_policy::process_granted_access(PROCESS_SET_LIMITED_INFORMATION, PROCESS_ALL_ACCESS, SYNCHRONIZE).is_some());
-    // A generic right is not a specific one and stays refused.
-    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_ALL, THREAD_ALL_ACCESS, SYNCHRONIZE), None);
+    assert!(crate::nt_process_policy::process_granted_access(PROCESS_SET_LIMITED_INFORMATION, &PROCESS, SYNCHRONIZE).is_some());
+    // A generic right maps through the type's mapping.
+    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_ALL, &THREAD, SYNCHRONIZE), Some(THREAD_ALL_ACCESS));
+    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_READ, &THREAD, SYNCHRONIZE),
+        Some(STANDARD_RIGHTS_READ | THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT | SYNCHRONIZE));
 }
