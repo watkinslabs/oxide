@@ -1,6 +1,6 @@
-# ext4 program — unified repair plan
+# ext4 program — historical repair plan
 
-Reconciled 2026-12-03 against main `cc6681959`. This is the single current execution plan. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence. Branch notes describe implementation only and must not become competing plans. Historical sections below are evidence, not current completion claims.
+Superseded 2026-12-04 by `scratch/EXT-PLAN-2.MD`. Retained as historical implementation evidence; not current execution authority. The issue ledger owns defects; `scratch/C1583-ext4-cases.csv` owns case mappings; `scratch/C1583-ext4-compatibility.md` owns historical run evidence.
 
 ## Current branch boundary
 

@@ -76,9 +76,9 @@ impl AddressSpace {
                 // Device mappings install their owner frame for both mapping
                 // types. Page-cache frames do so only for MAP_SHARED; private
                 // file mappings retain the read-copy COW path below.
-                let device_frame = backing.direct_frame(file_off);
-                let direct = if let Some(pa) = device_frame {
-                    Some((pa, false))
+                let direct_device = backing.direct_frame(file_off);
+                let direct = if let Some(pa) = direct_device {
+                    Some((pa, false, false))
                 } else if vma.flags.contains(VmaFlags::SHARED) {
                     // A DAX frame is already the persistent object, so it has
                     // no cache lookup below to trigger page_mkwrite. Run the
@@ -93,7 +93,7 @@ impl AddressSpace {
                         }
                     }
                     if let Some(pa) = backing.dax_frame(file_off) {
-                        Some((pa, false))
+                        Some((pa, false, false))
                     } else if !cfg!(feature = "debug-no-shmem") {
                     // A WRITE fault on a shared mapping tells the object so
                     // before the frame is asked for, because for a file on a
@@ -103,14 +103,14 @@ impl AddressSpace {
                     // page is dirtied by the one event the filesystem sees for a
                     // mapped write. A read fault reserves nothing.
                     match backing.shared_frame(file_off) {
-                            Ok(frame) => frame.map(|frame| (frame.pa, frame.map_ref_held)),
+                            Ok(frame) => frame.map(|frame| (frame.pa, frame.map_ref_held, true)),
                             Err(FileBackingError::NoMem) => return Err(Error::NoMem),
                             Err(FileBackingError::Again) => return Err(Error::Again),
                             Err(_) => return Err(Error::Io),
                         }
                     } else { None }
                 } else { None };
-                if let Some((spa, map_ref_held)) = direct {
+                if let Some((spa, map_ref_held, pmm_tracked)) = direct {
                     #[cfg(feature = "debug-faultdiag")]
                     {
                         klog::write_raw(b"[file frame map] va="); klog::write_hex_u64(va_page);
@@ -119,20 +119,20 @@ impl AddressSpace {
                         klog::write_raw(b" ino="); klog::write_hex_u64(backing.ino());
                         klog::write_raw(b"\n");
                     }
-                    if !map_ref_held { inc_ref(spa); }
+                    if pmm_tracked && !map_ref_held { inc_ref(spa); }
                     // Linux `filemap_fault`: a resident page brought into
                     // this mapping is marked accessed, biasing it away from
                     // reclaim — UNLESS this file/VMA combination has no
                     // recency (`POSIX_FADV_NOREUSE`, `MADV_SEQUENTIAL`,
                     // `MADV_RANDOM`), in which case the page is left exactly
                     // where reclaim last put it.
-                    if crate::recency::vma_has_recency(vma.flags, backing.noreuse()) {
+                    if pmm_tracked && crate::recency::vma_has_recency(vma.flags, backing.noreuse()) {
                         mark_referenced(spa);
                     }
                     let mut pte_flags = vma.page_flags() | wp;
                     // A shared file read installs a clean leaf. Its first store
                     // must fault so the filesystem can admit and dirty the page.
-                    if device_frame.is_none() && vma.flags.contains(VmaFlags::SHARED)
+                    if direct_device.is_none() && vma.flags.contains(VmaFlags::SHARED)
                         && !matches!(access, FaultAccess::Write) {
                         pte_flags.remove(hal::PageFlags::WRITE);
                     }
@@ -143,10 +143,10 @@ impl AddressSpace {
                         self.map_if_absent_when::<M>(&vma, Va(va_page), Pa(spa), pte_flags, PageSize::P4K, || snapshot.current())
                     };
                     if installed != Ok(true) {
-                        dec_ref(spa);
+                        if pmm_tracked { dec_ref(spa); }
                         return installed.map(|_| ());
                     }
-                    if around_ok && !matches!(access, FaultAccess::Write) {
+                    if pmm_tracked && around_ok && !matches!(access, FaultAccess::Write) {
                         // SAFETY: the demand leaf is committed and the same
                         // live MMU/PMM callbacks govern adjacent PTE installs.
                         unsafe { self.map_file_fault_around::<M, _, _>(

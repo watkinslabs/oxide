@@ -148,6 +148,7 @@ impl AddressSpace {
             if vma.flags.contains(VmaFlags::SHARED) && !cfg!(feature = "debug-no-shmem") {
                 if let (VmaBacking::File { backing, off }, Some((src_pa, _))) = (&vma.backing, cur) {
                     let cur_pa = src_pa.0 & !(PAGE_SIZE_BYTES - 1);
+                    let cur_device_owned = vma.owns_device_frame(va_page, cur_pa);
                     let snapshot = crate::file_rmap::FileFaultSnapshot::new(vma.file_rmap.as_deref());
                     let foff = off.wrapping_add(va_page - vma.start.as_u64());
                     // Linux `wp_page_shared` calls `page_mkwrite` before it
@@ -164,9 +165,9 @@ impl AddressSpace {
                         Err(crate::vma::FileBackingError::Again) => return Err(Error::Again),
                         Err(_) => return Err(Error::Io),
                     }
-                    let shared = match backing.dax_frame(foff) {
-                        Some(pa) => Ok(Some(crate::vma::SharedFrame { pa, map_ref_held: false })),
-                        None => backing.shared_frame(foff),
+                    let (shared, pmm_tracked) = match backing.dax_frame(foff) {
+                        Some(pa) => (Ok(Some(crate::vma::SharedFrame { pa, map_ref_held: false })), false),
+                        None => (backing.shared_frame(foff), true),
                     };
                     let shared = match shared {
                         Ok(shared) => shared,
@@ -178,7 +179,7 @@ impl AddressSpace {
                         // A DAX write can allocate storage where a read previously
                         // mapped a hole. Retain the new frame across the PTE swap.
                         let replace = frame.pa != cur_pa;
-                        if replace && !frame.map_ref_held { inc_ref(frame.pa); }
+                        if pmm_tracked && replace && !frame.map_ref_held { inc_ref(frame.pa); }
                         let installed = {
                             let tree = self.vmas.read();
                             let valid_vma = tree.find_containing(va)
@@ -194,8 +195,8 @@ impl AddressSpace {
                         };
                         if replace && installed {
                             hal::tlb::shootdown_others_va(va_page, self.cpumask_full().as_words());
-                            dec_ref(cur_pa);
-                        } else if replace || frame.map_ref_held {
+                            if !cur_device_owned { dec_ref(cur_pa); }
+                        } else if pmm_tracked && (replace || frame.map_ref_held) {
                             dec_ref(frame.pa);
                         }
                         return Ok(());

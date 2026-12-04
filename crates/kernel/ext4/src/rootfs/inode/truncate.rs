@@ -12,6 +12,10 @@ pub(super) fn truncate_regular(inode: &Inode, data: &Ext4FileData, size: u64,
     let cache = data.frames.prepare_cache_truncate(size.min(inode.size()))?;
     let reserved = data.frames.delayed.prepare_truncate(&data.st.mount, data.ino, size)
         .map_err(|error| super::regular::fs_err(&data.st, error))?;
+    // Revoke DAX and page-cache PTEs while the old extent tree can still name
+    // their owner PFNs. The completion-side repeat closes racing faults.
+    inode.file_rmap().unmap_truncate_range(
+        size.div_ceil(hal::PAGE_SIZE_BYTES), u64::MAX);
     let raw = data.st.mount.read_inode(data.ino).map_err(|e| super::regular::fs_err(&data.st, e))?;
     let mut published = None;
     let old_size = inode.size();

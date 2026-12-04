@@ -50,8 +50,9 @@ impl GatherOps<Retired> for Zap<'_> {
             let size = match level { 1 => hal::PageSize::P1G, 2 => hal::PageSize::P2M, _ => hal::PageSize::P4K };
             self.step = size.bytes();
             self.mm.account_pte_remove(self.vma);
-            if matches!(self.vma.backing, VmaBacking::PhysRange { .. }) { Retired::NoRef }
-            else { Retired::Frame { pa: raw & Walker::PHYS_MASK & !(size.bytes() - 1), size } }
+            let pa = raw & Walker::PHYS_MASK & !(size.bytes() - 1);
+            if self.vma.owns_device_frame(va, pa) { Retired::NoRef }
+            else { Retired::Frame { pa, size } }
         } else if let Some(entry) = Walker::unpack_swap_entry(raw) {
             self.mm.account_swap_remove();
             Retired::Swap(entry)

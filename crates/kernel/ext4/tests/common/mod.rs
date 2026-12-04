@@ -9,6 +9,7 @@
 extern crate alloc;
 
 pub mod crash;
+pub mod dax;
 pub mod fsck;
 pub mod extent_tree;
 pub mod orphan_file;

@@ -252,10 +252,10 @@ fn private_and_shared_vmas_share_the_canonical_file_interval_owner() {
     hits.sort_unstable();
     assert_eq!(hits, alloc::vec![(0x11_000, 0x5000, 8, 1), (0x11_000, 0x9000, 8, 1)]);
     let mut tears = 0;
-    assert!(!mm.tear_file_page_if(uva(0x5000), &rmap, 7, || { tears += 1; true }));
+    assert!(!mm.tear_file_page_if(uva(0x5000), &rmap, 7, |_| { tears += 1; true }));
     assert_eq!(tears, 0, "a stale page-index candidate cannot tear a leaf");
     mm.account_pte_install_at(uva(0x5000));
-    assert!(mm.tear_file_page_if(uva(0x5000), &rmap, 8, || { tears += 1; true }));
+    assert!(mm.tear_file_page_if(uva(0x5000), &rmap, 8, |_| { tears += 1; true }));
     assert_eq!(tears, 1, "the live private file page reaches the machine half once");
 }
 
