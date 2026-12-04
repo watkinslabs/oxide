@@ -35,7 +35,7 @@ pub fn variable(record: Record, info: u64, length: u32, ret_len: u64) -> u64 {
             Err((status, len)) => report(ret_len, Some(len), status),
         },
         Record::Interrupt => {
-            let bytes = rec::interrupts(&alloc::vec![0u64; processors() as usize], (sched::posix_clock::TICK_NSEC / 100) as u32);
+            let bytes = rec::interrupts(processors(), crng::fill);
             if (length as usize) < bytes.len() { return report(ret_len, Some(bytes.len() as u32), INFO_LENGTH_MISMATCH); }
             answer(bytes, SUCCESS)
         }

@@ -128,14 +128,14 @@ pub fn file_cache(bytes: u64, faults: u32) -> [u8; 64] {
     out
 }
 
-/// `SYSTEM_INTERRUPT_INFORMATION` per processor. # C: O(cpus)
-pub fn interrupts(switches: &[u64], increment: u32) -> Vec<u8> {
-    let mut out = alloc::vec![0u8; switches.len() * INTERRUPT_BYTES as usize];
-    for (index, count) in switches.iter().enumerate() {
-        let at = index * INTERRUPT_BYTES as usize;
-        put(&mut out, at, &(*count).min(u32::MAX as u64).to_le_bytes()[..4]);
-        put(&mut out, at + 12, &increment.to_le_bytes());
-    }
+/// `SYSTEM_INTERRUPT_INFORMATION`, one record per processor, filled from the
+/// random source: the class is the random source of the shipped runtime's
+/// `RtlGenRandom` (`SystemFunction036`), whose RPC context handles, UUIDs and
+/// key material come from it, and the reference answers it with random bytes
+/// rather than interrupt statistics. # C: O(cpus)
+pub fn interrupts(cpus: u32, fill: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let mut out = alloc::vec![0u8; cpus as usize * INTERRUPT_BYTES as usize];
+    fill(&mut out);
     out
 }
 
