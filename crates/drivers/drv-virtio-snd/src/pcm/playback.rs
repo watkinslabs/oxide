@@ -203,7 +203,7 @@ pub fn pcm_hw_params(
     let ctx = match active_ctx_mut_for(&mut g, owner) { Some(c) => c, None => return false };
     let stream = match ctx.out_stream { Some(s) => s, None => return false };
     let ch = channels.clamp(1, 2);
-    let Some(ring) = Ring::new(period_bytes, buffer_bytes, SND_FRAME_BYTES as u32, MAX_MSGS) else { return false; };
+    let Some(ring) = Ring::new(period_bytes, buffer_bytes, PCM_RING_BYTES as u32, MAX_MSGS) else { return false; };
     if ctx.pcm_state == PcmState::Prepared || ctx.pcm_state == PcmState::Running {
         if pcm_ctl(ctx, VIRTIO_SND_R_PCM_STOP, stream) != Some(VIRTIO_SND_S_OK) { return false; }
         if pcm_ctl(ctx, VIRTIO_SND_R_PCM_RELEASE, stream) != Some(VIRTIO_SND_S_OK) { return false; }
@@ -277,7 +277,7 @@ pub fn pcm_submit(owner: sound::SoundOwnerKey, bytes: &[u8]) -> usize {
             let dst = ctx.hhdm.wrapping_add(ctx.tx_buf_pa + off) as *mut u8;
             // SAFETY: HHDM view of this Ctx's playback ring under the CTX lock;
             // `write_span` bounds `off + take` by the ring, which `Ring::new`
-            // kept inside the one-frame DMA area, and `bytes[done + i]` is in
+            // kept inside the PCM ring's DMA object, and `bytes[done + i]` is in
             // range because `take <= bytes.len() - done`.
             for i in 0..take { unsafe { core::ptr::write_volatile(dst.add(i), bytes[done + i]); } }
             ring.wrote(take);

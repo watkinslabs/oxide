@@ -79,11 +79,12 @@ pub fn install(p: SndInstall) -> Option<SndProbe> {
         if pa == 0 {
             continue;
         }
+        let bytes = if pa == frames.tx_buf_pa || pa == frames.rx_buf_pa { PCM_RING_BYTES } else { SND_FRAME_BYTES };
         let va = p.resources.hhdm.wrapping_add(pa) as *mut u8;
-        // SAFETY: HHDM view of a frame `SndProbeFrames::alloc` just took from
-        // the PMM, still owned solely by this probe and named by no descriptor
-        // yet; the loop clears exactly the one frame that was allocated.
-        unsafe { for i in 0..SND_FRAME_BYTES { core::ptr::write_volatile(va.add(i), 0); } }
+        // SAFETY: HHDM view of a frame or PCM ring `SndProbeFrames::alloc` just
+        // took from the PMM, still owned solely by this probe and named by no
+        // descriptor yet; `bytes` is exactly that allocation's size.
+        unsafe { for i in 0..bytes { core::ptr::write_volatile(va.add(i), 0); } }
     }
     let controlq = virtio::VirtioSplitQueue::new_with_features(
         controlq, p.resources.hhdm, p.resources.drv_features,
@@ -241,9 +242,9 @@ pub(super) fn stop_reset_free(mut ctx: Ctx) {
     // this terminal transport reset delay.
     let _ = unsafe { virtio::reset_device_sleepable(ctx.cfg_va) };
     free_frame(ctx.event_buf_pa);
-    free_object_frame(ctx.rx_buf_pa);
+    free_ring(ctx.rx_buf_pa);
     free_frame(ctx.rx_scratch_pa);
-    free_object_frame(ctx.tx_buf_pa);
+    free_ring(ctx.tx_buf_pa);
     free_frame(ctx.tx_scratch_pa);
     free_frame(ctx.scratch_pa);
 }
