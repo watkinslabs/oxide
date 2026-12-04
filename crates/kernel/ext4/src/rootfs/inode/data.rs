@@ -169,6 +169,7 @@ impl Ext4FileData {
     /// Refresh durable usage without replacing a newer buffered EOF. # C: O(1)
     pub(crate) fn refresh_inode_usage(&self, inode: &Inode) {
         if let Ok(i) = self.st.mount.read_inode(self.ino) {
+            self.raw_flags.store(i.i_flags, Ordering::Release);
             publish_size_max(inode, i.size);
             inode.set_blocks(i.i_blocks as u64);
         }
@@ -179,6 +180,7 @@ impl Ext4FileData {
     /// # C: O(1)
     pub(crate) fn refresh_inode_usage_exact(&self, inode: &Inode) {
         if let Ok(i) = self.st.mount.read_inode(self.ino) {
+            self.raw_flags.store(i.i_flags, Ordering::Release);
             publish_size(inode, i.size);
             inode.set_blocks(i.i_blocks as u64);
         }

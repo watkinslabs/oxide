@@ -213,14 +213,10 @@ impl RootfsState {
 
     /// Resolve `path` to a stat tuple for any file type.
     /// # C: O(path components × dir size)
-    pub fn stat_path(&self, path: &[u8]) -> Option<(u32, vfs::FileType, u64)> {
+    pub fn stat_path(self: &Arc<Self>, path: &[u8]) -> Option<(u32, vfs::FileType, u64)> {
         let ino = self.mount.lookup_path(path).ok()?;
-        let inode = self.mount.read_inode(ino).ok()?;
-        let ft = if inode.is_dir() { vfs::FileType::Directory }
-                 else if inode.is_reg() { vfs::FileType::Regular }
-                 else if inode.is_link() { vfs::FileType::Symlink }
-                 else { vfs::FileType::Regular };
-        Some((ino, ft, inode.size as u64))
+        let inode = self.wrap_any_ino(ino)?;
+        Some((ino, inode.file_type(), inode.size()))
     }
 
     /// Wrap any-type inode at `path` (stat consumers).
