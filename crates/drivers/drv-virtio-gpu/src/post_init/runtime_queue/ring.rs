@@ -81,18 +81,6 @@ impl CommandRing {
         Some(entry)
     }
 
-    /// Withdraw the `n` ordinary commands just admitted at the tail (their
-    /// worker could not be started); each fails its waiter.
-    pub(super) fn withdraw(&mut self, n: usize) {
-        for _ in 0..n {
-            match self.pending.pop_back() {
-                Some(Pending::Cmd(cmd)) => { self.admitted -= 1; cmd.abort(); }
-                Some(other) => { self.pending.push_back(other); return; }
-                None => return,
-            }
-        }
-    }
-
     /// Return an entry the worker could not submit yet to the FIFO head.
     pub(super) fn unpop(&mut self, entry: Pending) {
         if matches!(entry, Pending::Cmd(_)) { self.admitted += 1; }
