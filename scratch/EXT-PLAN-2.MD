@@ -1,12 +1,12 @@
 # Ext4 completion plan 2
 
-Current 2026-12-04 at baseline `acb8848cfeb0`. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+Current 2026-12-04 at baseline `7bb7efe20`, with B3901 candidate `a8db2f211`. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
 
 ## 1 Baseline
 
 | Status | Branch | Item | Evidence |
 |---|---|---|---|
-| READY TO CLOSE | B3901-ext4-dax-mmap-qualification | Current lane | Unified hosted/kernel DAX data path, MM device-PFN ownership and mutation revocation implemented; bounded qualification green |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Current lane | Candidate `a8db2f211` unifies hosted/kernel DAX data, MM device-PFN ownership and mutation revocation; bounded qualification green |
 | RECORDED PASS | B3900-ext4-dio-dax-mmap-qualification | Native ext4 gate | 1,512/1,512 pass; zero ignored |
 | RECORDED CLEAN | PROGRAM | Direct ext4 ledger | Zero critical, high, medium, or low direct ext4 rows |
 | RECORDED COMPLETE | C1612-ext4-mballoc-contracts | Current Linux contract registrations | 18/18 mapped; partial parameter mappings retain explicit gaps |
@@ -31,8 +31,8 @@ Recorded results are evidence at their named revisions, not fresh runs.
 
 | Status | Branch | Priority | Surface | Present state | Required proof |
 |---|---|---:|---|---|---|
-| READY TO CLOSE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | One device aperture now backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Commit and publish the green candidate; no boot until final integration |
-| OPEN | UNCLAIMED | 2 | BIGALLOC combinations | Core geometry, allocator, accounting, partial clusters, xattrs, quota and replay have focused coverage | Qualify broader feature combinations, malformed and large geometries, recovery cuts, both production guests and independent filesystem checks |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
+| NEXT | UNCLAIMED | 2 | BIGALLOC combinations | Core geometry, allocator, accounting, partial clusters, xattrs, quota and replay have focused coverage | Qualify broader feature combinations, malformed and large geometries, recovery cuts, both production guests and independent filesystem checks |
 | OPEN | UNCLAIMED | 3 | Encryption and verity combinations | Common fscrypt and fs-verity owners plus ext4 storage adapters exist | Qualify combined encryption+verity media, software-fscrypt DIO, encrypted range shifts, remount, recovery, tamper detection and independent filesystem checks |
 | UNCLASSIFIED | UNCLAIMED | 4 | Resize | User-entry and backend completeness not reconciled | Inventory actual entrypoints, admission, backup propagation, journal interaction, recovery and error ordering; implement only reproduced gaps |
 | UNCLASSIFIED | UNCLAIMED | 5 | Atomic writes | Capability and end-to-end semantics not reconciled | Inventory advertisement, alignment, range limits, partial failure, concurrency and durability; implement only reproduced gaps |
@@ -54,7 +54,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Reclaim and mutation | Fault, fork and both zap owners share one device-PFN predicate; real hosted PTEs are revoked before truncate/punch, refcounts remain unchanged, and active-swap writes are rejected |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Durability | Remount observes mapped overwrite and `e2fsck -f -n` accepts the final 16 MiB synthetic image |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Platform boundary | Common DAX logic uses the existing direct-map boundary on hosted and both kernel targets; no platform lifecycle fork remains |
-| READY TO CLOSE | B3901-ext4-dax-mmap-qualification | Lane close | KI-1518, KI-1519 and KI-1520 claimed; DAX image 1/1, DAX unit cohort 5/5, ext4 lib 690/690, VMM 506/506, PMM 319 pass plus 4/4 integration; x86 feature-gate passes; aarch64 target check passes and feature-gate reports only the three recorded external warnings |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Lane close | Candidate `a8db2f211`; KI-1518, KI-1519 and KI-1520 fixed; DAX image 1/1, DAX unit cohort 5/5, ext4 lib 690/690, VMM 506/506, PMM 319 pass plus 4/4 integration; both target checks pass; x86 feature-gate passes and aarch64 feature-gate reports only the three recorded external warnings |
 
 ## 5 Coverage batches
 
