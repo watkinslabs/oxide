@@ -1,8 +1,11 @@
 //! `windows-setup`: machine setup (`31x§2`), run as root at every boot by
 //! `oxide-windows-setup.service` before any account session starts. Serves
 //! the setup account's HKCU (machine roots go to the system registry
-//! service), runs the installer through the launcher, then exports the
-//! Default user hive (`31ac§3`) and the Default profile template (`31x§2`).
+//! service), runs the installer through the launcher, exports the Default
+//! user hive (`31ac§3`) and the Default profile template (`31x§2`), reports
+//! the unit ready, then keeps serving: the machine services the install
+//! started (service manager, Plug and Play, driver hosts) run as the setup
+//! account and reach the registry through this endpoint for their lifetime.
 
 use std::fs;
 use std::num::NonZeroUsize;
@@ -14,7 +17,7 @@ use std::process::ExitCode;
 use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_CONFIG_DIR, MACHINE_SOCKET};
 use windows_registry::{export_default_user, serve_listener, Client, Hive, Registry, RegistryStore, Request, Response, Role, Root, ServerLimits};
 use windows_runtime::bootstrap::{run_setup, setup_completed};
-use windows_runtime::{audio_endpoints, default_profile, display_driver};
+use windows_runtime::{audio_endpoints, default_profile, display_driver, service_ready};
 use windows_runtime::profile::USERS_DIR;
 use windows_runtime::machine_setup::{RuntimeConfig, CONFIG_FILE, LAUNCHER, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
 
@@ -26,6 +29,11 @@ fn main() -> ExitCode {
 }
 
 fn setup() -> Result<(), String> {
+    // Read before any child starts: only this process reports readiness.
+    let notify = std::env::var(service_ready::NOTIFY_SOCKET).ok();
+    // SAFETY: setup() runs on the main thread before any thread is spawned, so
+    // no concurrent reader of the environment exists while NOTIFY_SOCKET is removed.
+    unsafe { std::env::remove_var(service_ready::NOTIFY_SOCKET); }
     let text = fs::read_to_string(CONFIG_FILE).map_err(|error| format!("{CONFIG_FILE}: {error}"))?;
     let config = RuntimeConfig::parse(&text).map_err(|error| format!("{CONFIG_FILE}: {error:?}"))?;
     // One machine configuration directory: the one the registry service keeps
@@ -40,8 +48,8 @@ fn setup() -> Result<(), String> {
     let _ = fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?;
     let role = Role::Account { machine: PathBuf::from(MACHINE_SOCKET) };
-    std::thread::Builder::new().name("setup-registry".into())
-        .spawn(move || { if let Err(error) = serve_listener(listener, store, ServerLimits { max_clients: MAX_CLIENTS }, role) { eprintln!("windows-setup: registry: {error}"); } })
+    let server = std::thread::Builder::new().name("setup-registry".into())
+        .spawn(move || serve_listener(listener, store, ServerLimits { max_clients: MAX_CLIENTS }, role))
         .map_err(|error| format!("registry thread: {error}"))?;
     // The desktop process an install may start reads its graphics driver
     // list from this HKCU; it exists before the installer runs.
@@ -70,7 +78,13 @@ fn setup() -> Result<(), String> {
     let users = Path::new(USERS_DIR);
     let copied = default_profile::publish(&users.join(&account), users).map_err(|error| format!("{}: {error}", default_profile::template(users).display()))?;
     eprintln!("windows-setup: default profile from {account} dirs={} files={}", copied.dirs, copied.files);
-    Ok(())
+    service_ready::notify_ready(notify.as_deref()).map_err(|error| format!("{}: {error}", service_ready::NOTIFY_SOCKET))?;
+    // The endpoint outlives setup: its clients are the machine services.
+    match server.join() {
+        Ok(Ok(())) => Err("setup account registry stopped serving".into()),
+        Ok(Err(error)) => Err(format!("setup account registry: {error}")),
+        Err(_) => Err("setup account registry thread panicked".into()),
+    }
 }
 
 /// Create `path` with `mode` when absent; an existing directory gets `mode`
