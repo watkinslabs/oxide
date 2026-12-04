@@ -197,9 +197,6 @@ pub(crate) fn close_native_handle(table: &sched::nt_object::NtHandleTable, raw: 
     // Closing any handle to a console connection detaches the closing
     // process from its console.
     let detaches = table.get(native, 0).is_some_and(|object| matches!(object.condrv(), Some(sched::nt_object::condrv::ConDrvObject::Connection)));
-    // Notify the owner before removing the entry, but only after the same
-    // validity and protection checks that govern the actual close.
-    crate::nt_directory_notify::close(raw);
     let status = match table.close_with_last(native) {
         Some(true) => {
             if let Some(key) = key { crate::nt_registry::close_watches(key); crate::nt_registry::close_remote(key); }
@@ -707,24 +704,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         return STATUS_NOT_IMPLEMENTED;
     }
     if call.service == syscall::nt::NtService::NtSetInformationObject {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 > u32::MAX as u64 || call.args.a2 == 0 {
-            return STATUS_INVALID_PARAMETER;
-        }
-        let table = cur.thread_group.nt_handles();
-        let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-        if table.get(handle, 0).is_none() { return STATUS_INVALID_HANDLE; }
-        // Wine's implemented class is ObjectHandleFlagInformation (4), whose
-        // two ULONG fields control inherit/protect-from-close. The handle
-        // table owns both flags so close paths observe retained state.
-        if call.args.a1 != 4 || call.args.a3 < 8 { return STATUS_INVALID_PARAMETER; }
-        let Ok(inherit) = uaccess::get_user_u32(call.args.a2) else { return STATUS_INVALID_PARAMETER; };
-        let Some(protect_address) = call.args.a2.checked_add(4) else { return STATUS_INVALID_PARAMETER; };
-        let Ok(protect) = uaccess::get_user_u32(protect_address) else {
-            return STATUS_INVALID_PARAMETER;
-        };
-        if inherit > 1 || protect > 1 { return STATUS_INVALID_PARAMETER; }
-        return if table.set_flags(handle, inherit | (protect << 1)).is_some() { STATUS_SUCCESS } else { STATUS_INVALID_HANDLE };
+        return crate::nt_object_query::set_information(call.args);
     }
     if call.service == syscall::nt::NtService::NtMakeTemporaryObject {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
@@ -993,11 +973,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             if crate::nt_native_thread::request_termination(&target, status as u32) { return STATUS_SUCCESS; }
             return crate::s060_exit::sys_exit(&SyscallArgs { a0: status, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }) as u64;
         }
-        if crate::nt_native_thread::request_termination(&target, status as u32) { return STATUS_SUCCESS; }
-        // Cross-thread termination uses Linux's canonical forced-fatal signal
-        // path; it wakes a sleeping target and preserves scheduler teardown ownership.
-        let info = sched::sigsend::fault_info(sched::signum::Signum::Sigkill as u32, 0, 0, 0);
-        sched::live::force_sig_info_to_task(&target, info, sched::sigsend::ForceMode::Exit);
+        crate::nt_process_handles::kill_other_thread(&target, status as u32);
         return STATUS_SUCCESS;
     }
     if call.service == nt::NtService::NtSuspendThread {
@@ -1188,12 +1164,8 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let mut pulse_index = None;
                 let mut all_ready = || {
                     if wait_type == 0 {
-                        for (index, object) in waitables.iter().enumerate() {
-                            let ready = object.is_signaled_at(cur.tid as u64, timekeeper::monotonic_ns());
-                            let pulsed = object.event().map(|event| event.try_pulse_since(pulse_epochs[index].as_mut().unwrap())).unwrap_or(false);
-                            if !ready && !pulsed { return false; }
-                        }
-                        true
+                        // Test and acquire every object in one dispatcher step.
+                        sched::nt_object::try_wait_all(&waitables, cur.tid as u64, timekeeper::monotonic_ns(), &mut pulse_epochs)
                     } else {
                         for (index, object) in waitables.iter().enumerate() {
                             if object.is_signaled_at(cur.tid as u64, timekeeper::monotonic_ns()) { return true; }
@@ -1226,8 +1198,9 @@ fn dispatch_service(call: NtCall) -> u64 {
                     sched::NtWaitOutcome::UserApc => { cur.nt_apc_queue.request_delivery(); STATUS_USER_APC }
                     sched::NtWaitOutcome::Ready => {
                         if wait_type == 0 {
+                            // The predicate already acquired every object.
                             let mut abandoned = false;
-                            for object in &waitables { if object.try_wait_at(cur.tid as u64, timekeeper::monotonic_ns()) { abandoned |= crate::nt_wait_handles::took_abandoned(object, cur.tid as u64); } }
+                            for object in &waitables { abandoned |= crate::nt_wait_handles::took_abandoned(object, cur.tid as u64); }
                             crate::nt_wait_handles::satisfied(0, abandoned)
                         } else {
                             if let Some(index) = pulse_index { return crate::nt_wait_handles::satisfied(index, false); }

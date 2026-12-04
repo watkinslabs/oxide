@@ -75,17 +75,29 @@ impl NtMutant {
     /// Taking an abandoned mutant clears its abandoned state and leaves the
     /// grant for [`Self::take_abandoned_grant`]. # C: O(1)
     pub fn try_acquire(&self, tid: u64) -> bool {
-        if tid == 0 { return false; }
+        let taken = { let _g = super::dispatcher::lock(); self.try_acquire_locked(tid) };
+        if taken == Some(true) { self.index_owner(tid); }
+        taken.is_some()
+    }
+
+    /// [`Self::try_acquire`] under the held dispatcher lock: `Some(true)`
+    /// for a new owner, whom the caller indexes with
+    /// [`Self::index_acquired`] after the lock drops; `Some(false)` for a
+    /// recursive acquisition. # C: O(1)
+    pub(super) fn try_acquire_locked(&self, tid: u64) -> Option<bool> {
+        if tid == 0 { return None; }
         let owner = self.owner.load(Ordering::Acquire);
-        if owner == tid { return self.recursion.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| count.checked_add(1)).is_ok(); }
-        if owner != 0 { return false; }
+        if owner == tid { return self.recursion.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| count.checked_add(1)).ok().map(|_| false); }
+        if owner != 0 { return None; }
         if self.owner.compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             self.recursion.store(1, Ordering::Release);
             self.abandoned_grant.store(self.abandoned.swap(false, Ordering::AcqRel), Ordering::Release);
-            self.index_owner(tid);
-            true
-        } else { false }
+            Some(true)
+        } else { None }
     }
+
+    /// Record `tid`'s new ownership for thread-exit abandonment. # C: O(1)
+    pub(super) fn index_acquired(&self, tid: u64) { self.index_owner(tid); }
 
     /// Whether `tid`'s ownership came from an abandoned mutant, reported once:
     /// the wait that acquired it answers `STATUS_ABANDONED_WAIT_0 + index`. # C: O(1)

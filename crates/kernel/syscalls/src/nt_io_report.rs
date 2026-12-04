@@ -24,7 +24,7 @@ pub(crate) struct Delivery {
     mm: Arc<vmm::AddressSpace>,
     event: Option<Arc<sched::nt_object::NtEvent>>,
     port: Option<(Arc<sched::nt_object::NtCompletionPort>, u64)>,
-    tid: u32,
+    thread: sched::nt_apc::ApcThread,
     report: IoReport,
 }
 
@@ -37,7 +37,18 @@ impl Delivery {
             cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(report.event as u32), EVENT_MODIFY_STATE)
                 .and_then(|object| object.event())
         };
-        Some(Self { mm, event, port: object.file_completion(), tid: cur.tid, report })
+        let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
+        Some(Self { mm, event, port: object.file_completion(), thread, report })
+    }
+
+    /// Capture a report whose event the service resolved itself (a private
+    /// event of a synchronous request, or a caller event) and which posts
+    /// to no completion port. # C: O(1)
+    pub(crate) fn with_event(cur: &sched::Task, event: Arc<sched::nt_object::NtEvent>, report: IoReport) -> Option<Self> {
+        // SAFETY: the issuing task is current; its mm slot is stable while it runs this service.
+        let mm = unsafe { cur.mm_ref() }?.clone();
+        let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
+        Some(Self { mm, event: Some(event), port: None, thread, report })
     }
 
     /// The caller's event is reset when the operation is created. # C: O(1)
@@ -52,10 +63,8 @@ impl Delivery {
         block[8..].copy_from_slice(&information.to_le_bytes());
         if report.io_status != 0 { write_user(&self.mm, report.io_status, &block); }
         if report.apc != 0 {
-            if let Some(thread) = sched::registry::lookup(self.tid) {
-                let apc = sched::nt_apc::Apc { routine: report.apc, argument1: report.apc_context, argument2: report.io_status, argument3: 0, flags: 0 };
-                if thread.nt_apc_queue.push(apc).is_ok() { sched::live::wake_if_sleeping(&thread); }
-            }
+            let apc = sched::nt_apc::Apc { routine: report.apc, argument1: report.apc_context, argument2: report.io_status, argument3: 0, flags: 0 };
+            let _ = self.thread.queue(apc);
         } else if report.apc_context != 0 {
             if let Some((port, key)) = &self.port {
                 port.post(sched::nt_object::NtCompletionPacket { key: *key, overlapped: report.apc_context, status, information });
@@ -68,7 +77,10 @@ impl Delivery {
 /// Copy `bytes` to `va` in `mm`: through the caller's own mapping when `mm`
 /// is current, else through the target address space's page tables.
 fn write_user(mm: &Arc<vmm::AddressSpace>, va: u64, bytes: &[u8]) {
-    let local = sched::live::current().and_then(|cur| unsafe { cur.mm_ref() }.map(|own| Arc::ptr_eq(own, mm))).unwrap_or(false);
-    if local { let _ = uaccess::copy_to_user(va, bytes); return; }
-    crate::nt_process_memory::write_remote(mm, va, bytes);
+    // SAFETY: the running task's mm slot is stable while it runs this completion.
+    let current = sched::live::current().and_then(|cur| unsafe { cur.mm_ref() }.cloned());
+    match crate::nt_io_route::route(current.as_ref(), mm) {
+        crate::nt_io_route::Route::Local => { let _ = uaccess::copy_to_user(va, bytes); }
+        crate::nt_io_route::Route::Remote => { crate::nt_process_memory::write_remote(mm, va, bytes); }
+    }
 }

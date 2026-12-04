@@ -184,6 +184,13 @@ decl_lock_class! {
     // due entities under it and DROPS it before re-enqueueing them, so it is
     // never held while `Runqueue` is acquired.
     DlReplenish  = 111,
+    // NT dispatcher state (`sched::nt_object::dispatcher`): serialises every
+    // operation that removes a signal from an NT event, semaphore, mutant or
+    // timer (consume, reset, cancel, re-arm) against a wait-all's check and
+    // acquire of all its objects. A strict LEAF taken irqsave: callers may
+    // hold a console session (`NtConsole`, 94), a device manager (86) or a
+    // `TaskList` lock, and nothing is acquired or woken while it is held.
+    NtDispatcher = 112,
     // Serialises tty TRANSMISSION so two writers cannot interleave bytes now
     // that the emit happens after the port lock is released (`skizm.md` Step
     // 4e). Ranked just BELOW `Tty` because it is acquired first and held across

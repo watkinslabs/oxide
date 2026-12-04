@@ -429,7 +429,7 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
     if object.file().is_none() && pipe.is_none() && !device { return STATUS_INVALID_HANDLE; }
     let cancelled = pipe.as_ref().is_some_and(|endpoint| crate::nt_pipe::cancel(cur, endpoint, ex, io))
         || (device && crate::nt_driver_io::cancel(cur, &object, ex, io));
-    let directory_watch = crate::nt_directory_notify::cancel(handle, cur.tid, io);
+    let directory_watch = crate::nt_directory_notify::cancel(cur, &object, ex, io);
     let registry_watch = object.kind() == sched::nt_object::NtObjectType::Key
         && crate::nt_registry::cancel(object.id(), cur.tid, io);
     let status = if io.is_some() && !cancelled && !directory_watch && !registry_watch { STATUS_NOT_FOUND } else { STATUS_SUCCESS };
@@ -658,8 +658,9 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     let Some(share) = sched::nt_object::NtFileShare::claim(&file, desired, sharing) else {
         return STATUS_SHARING_VIOLATION;
     };
-    if !created && disposition.truncates_existing() && file.inode().truncate(0).is_err() {
-        return STATUS_ACCESS_DENIED;
+    if !created && disposition.truncates_existing() {
+        if let Some(status) = crate::nt_file_mapped::open_truncate_status(sched::nt_object::NtFileShare::is_user_mapped(file.as_ref())) { return status; }
+        if file.inode().truncate(0).is_err() { return STATUS_ACCESS_DENIED; }
     }
     let info = sched::nt_object::NtFileInfo::from_file(file.as_ref(), options);
     let object = table.new_file_with_share_and_delete_and_info(file, share, delete_state, info);
@@ -949,7 +950,14 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     let Ok(value) = read_u64(information) else { return STATUS_INVALID_PARAMETER; };
     let result = match class {
         FILE_POSITION_INFORMATION => { file.set_pos(value); Ok(()) }
-        FILE_END_OF_FILE_INFORMATION => file.inode().truncate(value).map_err(|_| ()),
+        FILE_END_OF_FILE_INFORMATION => {
+            let mapped = sched::nt_object::NtFileShare::is_user_mapped(file.as_ref());
+            if let Some(status) = crate::nt_file_mapped::set_eof_status(mapped, file.inode().size(), value) {
+                write_io_status(io_status, status, 0);
+                return status;
+            }
+            file.inode().truncate(value).map_err(|_| ())
+        }
         _ => return STATUS_INVALID_PARAMETER,
     };
     match result {

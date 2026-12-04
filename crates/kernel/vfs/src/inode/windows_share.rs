@@ -77,6 +77,9 @@ impl WindowsShareContext {
         Some(Arc::new(WindowsFileShare { inode, token }))
     }
 
+    /// Whether a section (file mapping) claim is live on this inode. # C: O(N_claims)
+    pub fn has_mapping_claim(&self) -> bool { self.state.lock().claims.iter().any(|claim| claim.mapping & MAPPING_ACCESS != 0) }
+
     fn release(&self, token: u64) {
         let mut state = self.state.lock();
         if let Some(index) = state.claims.iter().position(|claim| claim.token == token) {
@@ -178,6 +181,21 @@ mod tests {
         let image = c.claim_mapping(i.clone(), MAPPING_ACCESS | MAPPING_IMAGE).unwrap();
         assert!(c.claim(i.clone(), FILE_WRITE_DATA, VALID_SHARING).is_none());
         drop(image);
+    }
+
+    /// A section claim marks the inode user-mapped until it is released;
+    /// an ordinary open does not.
+    #[test]
+    fn mapping_claim_is_reported_while_live() {
+        let i = inode();
+        let c = i.windows_share_context();
+        let open = c.claim(i.clone(), FILE_WRITE_DATA, VALID_SHARING).unwrap();
+        assert!(!c.has_mapping_claim());
+        let section = c.claim_mapping(i.clone(), MAPPING_ACCESS).unwrap();
+        assert!(c.has_mapping_claim());
+        drop(section);
+        assert!(!c.has_mapping_claim());
+        drop(open);
     }
 
     #[test]

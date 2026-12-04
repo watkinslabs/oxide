@@ -1,14 +1,10 @@
-//! Native object identity, payloads, events, and semaphores.
+//! Native object identity and payloads; events and semaphores in children.
 
 use alloc::{string::String, sync::Arc};
-use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
 use sync::{Spinlock, TaskList as TaskListClass};
 use crate::{nt_termination::NtCompletion, Task};
 use super::{NtActivationContext, NtCompletionPort, NtDeleteOnClose, NtFileShare, NtJob,
     NtMutant, NtPipe, NtPipeEndpoint, NtTimer, NtToken};
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-use crate::live::WaitList;
 
 /// NT kernel object kinds exposed to the native runtime.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -68,7 +64,7 @@ pub struct NtObject {
     pub(super) delete_on_close: Option<Arc<NtDeleteOnClose>>,
     pub(super) file_completion: Spinlock<Option<(Arc<NtCompletionPort>, u64)>, TaskListClass>,
     /// Directory search filter; `None` until the first directory query.
-    pub(super) dir_query: Spinlock<Option<Option<Vec<u16>>>, TaskListClass>,
+    pub(super) dir_query: Spinlock<DirState, TaskListClass>,
     /// Console-device payload; `None` for every other object.
     pub(super) condrv: Option<super::condrv::ConDrvObject>,
     /// Driver-host payload; `None` for every other object.
@@ -81,9 +77,17 @@ pub struct NtFileInfo { pub fd_type: u32, pub cacheable: u32, pub options: u32 }
 mod file_info;
 #[path = "object/dir_query.rs"]
 mod dir_query;
+pub(crate) use dir_query::DirState;
+pub use dir_query::{DirWatch, DirWatchEnd};
 #[path = "object/section.rs"]
 mod section;
 pub use section::{NtSection, SectionMemory};
+#[path = "object/event.rs"]
+mod event;
+pub use event::NtEvent;
+#[path = "object/semaphore.rs"]
+mod semaphore;
+pub use semaphore::NtSemaphore;
 
 #[cfg(test)]
 #[path = "object/tests.rs"]
@@ -100,33 +104,33 @@ impl NtSymbolicLink {
 impl NtObject {
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
-        Arc::new(Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+        Arc::new(Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create an event-backed native object. # C: O(1)
     pub fn new_event(id: u64, manual_reset: bool, initial_state: bool) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::Event, id,
-            event: Some(Arc::new(NtEvent::new(manual_reset, initial_state))), semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+            event: Some(Arc::new(NtEvent::new(manual_reset, initial_state))), semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create a counting semaphore object. # C: O(1)
     pub fn new_semaphore(id: u64, initial: i64, maximum: i64) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::Semaphore, id, event: None,
-            semaphore: Some(Arc::new(NtSemaphore::new(initial as u32, maximum as u32))), mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+            semaphore: Some(Arc::new(NtSemaphore::new(initial as u32, maximum as u32))), mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create a keyed-event rendezvous object. # C: O(1)
     pub fn new_keyed_event(id: u64) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::KeyedEvent, id, event: None,
-            semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: Some(Arc::new(super::NtKeyedEvent::new())), handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+            semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: Some(Arc::new(super::NtKeyedEvent::new())), handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create a thread-owned NT mutant. # C: O(1)
     pub fn new_mutant(id: u64, owner: Option<u64>) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::Mutant, id, event: None, semaphore: None,
-            mutant: Some(NtMutant::new_shared(owner)), timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+            mutant: Some(NtMutant::new_shared(owner)), timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create a waitable NT timer object. # C: O(1)
     pub fn new_timer(id: u64, manual_reset: bool) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::Timer, id, event: None, semaphore: None,
             mutant: None, timer: Some(Arc::new(NtTimer::new(manual_reset))), completion: None, activation: None, token: None, file: None,
-            section: None, symbolic_link: None, task: None, job: None, pipe: None, pipe_endpoint: None, file_info: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+            section: None, symbolic_link: None, task: None, job: None, pipe: None, pipe_endpoint: None, file_info: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create a file object retaining the canonical VFS open description. # C: O(1)
     pub fn new_file(id: u64, file: vfs::FileRef) -> Arc<Self> {
@@ -142,25 +146,25 @@ impl NtObject {
     /// Create a file object while retaining its complete Windows descriptor metadata. # C: O(1)
     pub fn new_file_with_share_and_info(id: u64, file: vfs::FileRef, info: NtFileInfo,
                                         file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::File, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: Some(file), file_info: Some(info), section: None, symbolic_link: None, task: None, file_share, delete_on_close, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+        Arc::new(Self { kind: NtObjectType::File, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: Some(file), file_info: Some(info), section: None, symbolic_link: None, task: None, file_share, delete_on_close, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create an anonymous section object. # C: O(1)
     pub fn new_section(id: u64, section: Arc<NtSection>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Section, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: Some(section), symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+        Arc::new(Self { kind: NtObjectType::Section, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: Some(section), symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create one symbolic-link object identity. # C: O(1)
     pub fn new_symbolic_link(id: u64, target: String) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::SymbolicLink, id, event: None, semaphore: None, mutant: None, timer: None,
             completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: Some(NtSymbolicLink::new(target)),
-            task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+            task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create a process object backed by the canonical scheduler task. # C: O(1)
     pub fn new_process(id: u64, task: Arc<Task>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Process, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: Some(task), file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+        Arc::new(Self { kind: NtObjectType::Process, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: Some(task), file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Create a thread object backed by the canonical scheduler task. # C: O(1)
     pub fn new_thread(id: u64, task: Arc<Task>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Thread, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: Some(task), file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+        Arc::new(Self { kind: NtObjectType::Thread, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: Some(task), file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     /// Return the object's NT type. # C: O(1)
     pub fn kind(&self) -> NtObjectType { self.kind }
@@ -217,7 +221,7 @@ impl NtObject {
     pub fn job(&self) -> Option<Arc<NtJob>> { self.job.clone() }
     /// The namespace object naming one pipe. # C: O(1)
     pub(super) fn new_named_pipe(id: u64, pipe: Arc<NtPipe>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::NamedPipe, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: Some(pipe), pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+        Arc::new(Self { kind: NtObjectType::NamedPipe, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: Some(pipe), pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     pub fn pipe(&self) -> Option<Arc<NtPipe>> { self.pipe.clone() }
     pub fn pipe_endpoint(&self) -> Option<Arc<NtPipeEndpoint>> { self.pipe_endpoint.clone() }
@@ -229,14 +233,14 @@ impl NtObject {
             mutant: None, timer: None, completion: None, activation: Some(NtActivationContext::new()),
             token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None,
             symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
     pub fn activation_context(&self) -> Option<Arc<NtActivationContext>> { self.activation.clone() }
     pub fn token(&self) -> Option<Arc<NtToken>> { self.token.clone() }
     pub fn duplicate_token(id: u64, token: Arc<NtToken>) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::Token, id, event: None, semaphore: None, mutant: None,
             timer: None, completion: None, activation: None, token: Some(token), job: None, pipe: None, pipe_endpoint: None, file: None, section: None, symbolic_link: None,
-            task: None, file_info: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
+            task: None, file_info: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None })
     }
 
     /// Return the next armed timer deadline, or `None` for non-timers/disarmed timers. # C: O(1)
@@ -272,7 +276,15 @@ impl NtObject {
 
     /// Consume readiness, including a timer due at `now_ns`. # C: O(1)
     pub fn try_wait_at(&self, tid: u64, now_ns: u64) -> bool {
-        self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.try_wait_at(now_ns)), |m| m.try_acquire(tid)), |s| s.try_wait()), |e| e.try_wait())
+        if let Some(m) = self.mutant.as_ref() { return m.try_acquire(tid) || self.termination().is_some_and(|done| done.is_complete()); }
+        let _g = super::dispatcher::lock();
+        self.try_wait_at_locked(tid, now_ns)
+    }
+
+    /// [`Self::try_wait_at`] under the held dispatcher lock; a mutant newly
+    /// taken here is left for the caller to index. # C: O(1)
+    pub(super) fn try_wait_at_locked(&self, tid: u64, now_ns: u64) -> bool {
+        self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.try_wait_at_locked(now_ns)), |m| m.try_acquire_locked(tid).is_some()), |s| s.try_wait_locked()), |e| e.try_wait_locked())
             || self.termination().is_some_and(|done| done.is_complete())
     }
 
@@ -299,7 +311,7 @@ impl NtObject {
 
     /// Create a console-device object; waits observe `sync`. # C: O(1)
     pub fn new_condrv(id: u64, object: super::condrv::ConDrvObject, sync: Option<Arc<NtEvent>>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Device, id, event: sync, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: Some(object), driver: None })
+        Arc::new(Self { kind: NtObjectType::Device, id, event: sync, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(DirState::NEW), condrv: Some(object), driver: None })
     }
     /// Return the console-device payload. # C: O(1)
     pub fn condrv(&self) -> Option<&super::condrv::ConDrvObject> { self.condrv.as_ref() }
@@ -308,182 +320,3 @@ impl NtObject {
 /// Failure classes for the signal half of a native signal-and-wait operation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NtSignalError { Unsupported, LimitExceeded, NotOwner }
-/// Native event state backed by the scheduler's wait primitive.
-pub struct NtEvent {
-    manual_reset: bool,
-    signaled: core::sync::atomic::AtomicBool,
-    pulse_epoch: core::sync::atomic::AtomicU64,
-    pulse_claimed: core::sync::atomic::AtomicU64,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    waiters: WaitList,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    blocks: super::WaitBlocks,
-}
-
-/// Native counting semaphore state backed by the scheduler wait primitive.
-pub struct NtSemaphore {
-    count: core::sync::atomic::AtomicU32,
-    maximum: u32,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    waiters: WaitList,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    blocks: super::WaitBlocks,
-}
-
-impl NtSemaphore {
-    fn new(initial: u32, maximum: u32) -> Self {
-        Self { count: core::sync::atomic::AtomicU32::new(initial), maximum,
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new(),
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            blocks: super::WaitBlocks::new() }
-    }
-
-    /// Consume one permit without sleeping. # C: O(1)
-    pub fn try_wait(&self) -> bool {
-        let mut current = self.count.load(Ordering::Acquire);
-        while current != 0 {
-            match self.count.compare_exchange_weak(current, current - 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return true,
-                Err(next) => current = next,
-            }
-        }
-        false
-    }
-
-    /// Read whether at least one permit is available. # C: O(1)
-    pub fn is_signaled(&self) -> bool { self.count.load(Ordering::Acquire) != 0 }
-
-    /// Return current and maximum permit counts for NT queries. # C: O(1)
-    pub fn counts(&self) -> (u32, u32) { (self.count.load(Ordering::Acquire), self.maximum) }
-
-    /// Release permits and return the previous count, or `None` on overflow. # C: O(1)
-    pub fn release(&self, count: u32) -> Option<u32> {
-        if count == 0 { return None; }
-        let mut current = self.count.load(Ordering::Acquire);
-        loop {
-            let next = current.checked_add(count)?;
-            if next > self.maximum { return None; }
-            match self.count.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => {
-                    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-                    { self.waiters.wake_all(); self.blocks.wake(); }
-                    return Some(current);
-                }
-                Err(value) => current = value,
-            }
-        }
-    }
-
-    /// Wait for and consume one permit. # C: O(N_wakeups)
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait(&self, deadline_ns: u64, now: impl Fn() -> u64) -> crate::WaitOutcome {
-        // SAFETY: caller supplies process context and this predicate owns no external lock.
-        unsafe { crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, now, || self.try_wait()) }
-    }
-
-    /// Alertable semaphore wait with a distinct native APC outcome. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context and owns no semaphore/wait-list lock.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_alertable(&self, deadline_ns: u64, now: impl Fn() -> u64,
-                                 apc: impl FnMut() -> bool) -> crate::NtWaitOutcome {
-        // SAFETY: forwarded to the scheduler alertable wait contract.
-        unsafe { crate::live::wait_event_interruptible_until_user_apc(&self.waiters,
-            deadline_ns, now, apc, || self.try_wait()) }
-    }
-}
-
-impl NtEvent {
-    fn new(manual_reset: bool, initial_state: bool) -> Self {
-        Self { manual_reset, signaled: core::sync::atomic::AtomicBool::new(initial_state),
-            pulse_epoch: core::sync::atomic::AtomicU64::new(0),
-            pulse_claimed: core::sync::atomic::AtomicU64::new(0),
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new(),
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            blocks: super::WaitBlocks::new() }
-    }
-
-    /// Create a shared event a non-event object signals through. # C: O(1)
-    pub fn new_shared(manual_reset: bool, initial_state: bool) -> Arc<Self> { Arc::new(Self::new(manual_reset, initial_state)) }
-
-    /// Set the event and wake eligible waiters. # C: O(N_waiters)
-    pub fn set(&self) {
-        self.signaled.store(true, Ordering::Release);
-        #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        { if self.manual_reset { self.waiters.wake_all(); } else { self.waiters.wake_one(); } self.blocks.wake(); }
-    }
-
-    /// Reset the event so future waits block. # C: O(1)
-    pub fn reset(&self) { self.signaled.store(false, Ordering::Release); }
-
-    /// Publish one transient signal and wake the eligible existing waiters.
-    /// # C: O(N_waiters)
-    pub fn pulse(&self) -> bool {
-        let previous = self.signaled.swap(true, Ordering::AcqRel);
-        let epoch = self.pulse_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        self.pulse_claimed.store(epoch.wrapping_sub(1), Ordering::Release);
-        #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        { if self.manual_reset { self.waiters.wake_all(); } else { self.waiters.wake_one(); } self.blocks.wake(); }
-        self.signaled.store(false, Ordering::Release);
-        previous
-    }
-
-    /// Capture the pulse epoch before entering a wait. # C: O(1)
-    pub fn pulse_epoch(&self) -> u64 { self.pulse_epoch.load(Ordering::Acquire) }
-
-    /// Consume a pulse observed after `epoch`; manual events grant it to each
-    /// waiter, while synchronization events grant it to one waiter globally.
-    /// # C: O(1)
-    pub fn try_pulse_since(&self, epoch: &mut u64) -> bool {
-        let current = self.pulse_epoch.load(Ordering::Acquire);
-        if current == *epoch { return false; }
-        if self.manual_reset {
-            *epoch = current;
-            return true;
-        }
-        if self.pulse_claimed.compare_exchange(current.wrapping_sub(1), current,
-            Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            *epoch = current;
-            return true;
-        }
-        *epoch = current;
-        false
-    }
-
-    /// Consume one signal if available; manual-reset events remain signaled. # C: O(1)
-    pub fn try_wait(&self) -> bool {
-        if self.manual_reset { return self.signaled.load(Ordering::Acquire); }
-        self.signaled.compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    }
-
-    /// Read the signal state without consuming it. # C: O(1)
-    pub fn is_signaled(&self) -> bool { self.signaled.load(Ordering::Acquire) }
-
-    /// Return whether this event remains signaled after a wait. # C: O(1)
-    pub fn is_manual_reset(&self) -> bool { self.manual_reset }
-
-    /// Wait using the scheduler's interruptible predicate protocol. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context on a running task with no event
-    /// lock held; the scheduler wait loop may block and reacquires no caller lock.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait(&self, deadline_ns: u64, now: impl Fn() -> u64) -> crate::WaitOutcome {
-        let mut pulse_epoch = self.pulse_epoch();
-        // SAFETY: forwarded to the scheduler predicate loop under the same
-        // process-context and lock-ordering contract.
-        unsafe { crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, now,
-            || self.try_wait() || self.try_pulse_since(&mut pulse_epoch)) }
-    }
-
-    /// Alertable event wait with a distinct native APC outcome. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context and owns no event/wait-list lock.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_alertable(&self, deadline_ns: u64, now: impl Fn() -> u64,
-                                 apc: impl FnMut() -> bool) -> crate::NtWaitOutcome {
-        let mut pulse_epoch = self.pulse_epoch();
-        // SAFETY: forwarded to the scheduler alertable wait contract.
-        unsafe { crate::live::wait_event_interruptible_until_user_apc(&self.waiters,
-            deadline_ns, now, apc,
-            || self.try_wait() || self.try_pulse_since(&mut pulse_epoch)) }
-    }
-}

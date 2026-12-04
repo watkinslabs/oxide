@@ -52,6 +52,18 @@ pub const fn terminates_external_process(current_tgid: u32, target_tgid: u32) ->
     current_tgid != target_tgid
 }
 
+/// Handle 0 to `NtTerminateProcess` names the caller's own process with the
+/// caller spared: every other thread is killed and the call returns, so the
+/// caller can run process-detach alone before it exits. The handle is
+/// compared as the 32-bit server handle. # C: O(1)
+pub const fn terminates_other_threads_only(raw: u64) -> bool { raw as u32 == 0 }
+
+/// Threads a handle-0 termination kills: every member but the caller.
+/// # C: O(N)
+pub fn threads_to_kill(members: &[u32], caller: u32) -> impl Iterator<Item = u32> + '_ {
+    members.iter().copied().filter(move |&tid| tid != caller)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +133,19 @@ mod tests {
         assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK), Some(NT_THREAD_MAX_STACK));
         assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK + 1), None);
         assert_eq!(thread_stack_size(u64::MAX), None);
+    }
+
+    /// Handle 0 spares the caller and kills the rest; a table handle or
+    /// the -1 pseudo-handle does not take this path.
+    #[test]
+    fn handle_zero_kills_every_other_thread_and_spares_the_caller() {
+        assert!(terminates_other_threads_only(0));
+        assert!(terminates_other_threads_only(0xffff_ffff_0000_0000));
+        assert!(!terminates_other_threads_only(u64::MAX));
+        assert!(!terminates_other_threads_only(4));
+        let killed: alloc::vec::Vec<u32> = threads_to_kill(&[10, 11, 12], 11).collect();
+        assert_eq!(killed, [10, 12]);
+        assert_eq!(threads_to_kill(&[10], 10).count(), 0);
     }
 
     #[test]

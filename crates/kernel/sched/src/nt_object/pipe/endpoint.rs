@@ -1,10 +1,14 @@
 //! One handle object's view of a pipe instance end.
 //!
-//! Duplicated handles share the endpoint; its final drop closes the end.
-//! Dropping a server endpoint also retires the instance, unpublishing the
-//! pipe name with its last instance.
+//! Duplicated handles share the endpoint; closing its last handle closes
+//! the end, even while a blocked operation still references the endpoint,
+//! so that operation retires with `STATUS_PIPE_BROKEN` (or a pending listen
+//! with `STATUS_HANDLES_CLOSED`). Closing a server end also retires the
+//! instance, unpublishing the pipe name with its last instance. A final drop
+//! with no handle ever closed (an endpoint never inserted) closes it too.
 
 use alloc::{sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::instance::{NtPipeInstance, NtPipeLocalInfo, NtPipePeek, NtPipeSide};
 use super::io::{Issued, PipeOp};
@@ -17,19 +21,20 @@ pub struct NtPipeEndpoint {
     side: NtPipeSide,
     generation: u64,
     options: u32,
+    closed: AtomicBool,
 }
 
 impl NtPipeEndpoint {
     /// The server end of a freshly started instance.
     pub fn server(instance: Arc<NtPipeInstance>, options: u32) -> Self {
-        Self { instance, side: NtPipeSide::Server, generation: 0, options }
+        Self { instance, side: NtPipeSide::Server, generation: 0, options, closed: AtomicBool::new(false) }
     }
 
     /// Open a client end on the oldest listening instance of `pipe`.
     /// # C: O(listeners)
     pub fn connect(pipe: &NtPipe, access: u32, options: u32) -> Result<Self, u32> {
         let (instance, generation) = pipe.connect(access)?;
-        Ok(Self { instance, side: NtPipeSide::Client, generation, options })
+        Ok(Self { instance, side: NtPipeSide::Client, generation, options, closed: AtomicBool::new(false) })
     }
 
     pub fn side(&self) -> NtPipeSide { self.side }
@@ -87,9 +92,16 @@ impl NtPipeEndpoint {
     }
 }
 
-impl Drop for NtPipeEndpoint {
-    fn drop(&mut self) {
+impl NtPipeEndpoint {
+    /// Close this end once: the handle table calls it when the last handle
+    /// to the endpoint's object closes. # C: O(messages + ops)
+    pub fn close_end(&self) {
+        if self.closed.swap(true, Ordering::AcqRel) { return; }
         self.instance.close(self.side, self.generation);
         if self.side == NtPipeSide::Server { crate::nt_object::namespace::release_pipe_instance(self.instance.pipe()); }
     }
+}
+
+impl Drop for NtPipeEndpoint {
+    fn drop(&mut self) { self.close_end(); }
 }

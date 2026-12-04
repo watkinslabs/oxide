@@ -78,6 +78,14 @@ pub(crate) mod nt_ldr_list;
 pub(crate) mod nt_obj_sig;
 // `NtQueryObject` type record layout; ungated for hosted tests.
 mod nt_object_type_info;
+// ObjectHandleFlagInformation record and admission (query and set).
+mod nt_handle_flag_info;
+// NtPrivilegeCheck entry stride, verdict and write-back.
+mod nt_privilege_check;
+// Address space a completion's user writes go to.
+mod nt_io_route;
+// Truncation refusal of a user-mapped file.
+mod nt_file_mapped;
 pub(crate) mod nt_atom_name;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;

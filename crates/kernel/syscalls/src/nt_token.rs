@@ -216,7 +216,7 @@ fn integrity_level_bytes(base: u64) -> Option<Vec<u8>> {
 }
 
 fn privilege_check(call: NtCall) -> u64 {
-    const PRIVILEGE_SET_ALL_NECESSARY: u32 = 1;
+    use crate::nt_privilege_check as pc;
     const SE_PRIVILEGE_ENABLED: u32 = 2;
     if call.args.a0 > u32::MAX as u64 || call.args.a1 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
@@ -228,17 +228,21 @@ fn privilege_check(call: NtCall) -> u64 {
     let count = match uaccess::get_user_u32(call.args.a1) { Ok(value) if value <= 64 => value, _ => return STATUS_INVALID_PARAMETER };
     let control_address = match call.args.a1.checked_add(4) { Some(value) => value, None => return STATUS_INVALID_PARAMETER };
     let control = match uaccess::get_user_u32(control_address) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-    let privileges = token.privileges();
-    let mut matched = 0u32;
+    let mut entries = Vec::with_capacity(count as usize);
     for index in 0..count as u64 {
-        let Some(entry) = call.args.a1.checked_add(8).and_then(|base| base.checked_add(index.checked_mul(16)?)) else { return STATUS_INVALID_PARAMETER };
+        let Some(entry) = pc::entry_address(call.args.a1, index) else { return STATUS_INVALID_PARAMETER };
         let luid = match uaccess::get_user_u64(entry) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-        let Some(attributes_address) = entry.checked_add(8) else { return STATUS_INVALID_PARAMETER };
+        let Some(attributes_address) = entry.checked_add(pc::ATTRIBUTES_OFFSET) else { return STATUS_INVALID_PARAMETER };
         let attributes = match uaccess::get_user_u32(attributes_address) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-        if privileges.iter().any(|privilege| privilege.luid == luid && privilege.attributes & SE_PRIVILEGE_ENABLED != 0 && attributes & SE_PRIVILEGE_ENABLED != 0) { matched += 1; }
+        entries.push((luid, attributes));
     }
-    let has_privileges = if control & PRIVILEGE_SET_ALL_NECESSARY != 0 { matched == count } else { matched != 0 };
-    if uaccess::put_user_u32(call.args.a2, has_privileges as u32).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+    let privileges = token.privileges();
+    let has = pc::check(&mut entries, control, |luid| privileges.iter().any(|privilege| privilege.luid == luid && privilege.attributes & SE_PRIVILEGE_ENABLED != 0));
+    for (index, (_, attributes)) in entries.iter().enumerate() {
+        let Some(address) = pc::entry_address(call.args.a1, index as u64).and_then(|entry| entry.checked_add(pc::ATTRIBUTES_OFFSET)) else { return STATUS_INVALID_PARAMETER };
+        if uaccess::put_user_u32(address, *attributes).is_err() { return STATUS_INVALID_PARAMETER; }
+    }
+    if uaccess::copy_to_user(call.args.a2, &pc::result_record(has)).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
 }
 
 fn adjust_groups(call: NtCall) -> u64 {

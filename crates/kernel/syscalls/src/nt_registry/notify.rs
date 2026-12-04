@@ -5,7 +5,9 @@
 
 use super::*;
 
-struct RegistryWatch { key: u64, subscription: u64, owner_tid: u32, event: Arc<sched::nt_object::NtEvent>, io_status: u64 }
+/// One pending notification. `delivery` reports into the issuing process,
+/// whichever task closes the key or changes the value.
+struct RegistryWatch { key: u64, subscription: u64, owner_tid: u32, io_status: u64, delivery: crate::nt_io_report::Delivery }
 static REGISTRY_WATCHES: sync::Spinlock<Vec<RegistryWatch>, sync::TaskList> = sync::Spinlock::new(Vec::new());
 
 pub(super) fn notify_change_key(call: NtCall) -> u64 {
@@ -43,7 +45,10 @@ pub(super) fn notify_change_key(call: NtCall) -> u64 {
         }
     };
     let Some(Reply::Subscription(subscription)) = transact(&frame_subscribe(key_object.id(), request.filter as u64, request.subtree)) else { return STATUS_UNSUCCESSFUL; };
-    REGISTRY_WATCHES.lock().push(RegistryWatch { key: key_object.id(), subscription, owner_tid: current.tid, event: event.clone(), io_status: request.io });
+    let report = crate::nt_io_report::IoReport { event: 0, apc: 0, apc_context: 0, io_status: request.io, buffer: 0 };
+    let Some(delivery) = crate::nt_io_report::Delivery::with_event(&current, event.clone(), report) else { unsubscribe(subscription); return STATUS_INVALID_PARAMETER; };
+    delivery.arm();
+    REGISTRY_WATCHES.lock().push(RegistryWatch { key: key_object.id(), subscription, owner_tid: current.tid, io_status: request.io, delivery });
     if mode == crate::nt_registry_policy::NotifyEvent::Caller { return STATUS_PENDING; }
     // A synchronous request returns the status its completion wrote, after
     // the private event is set. A wait broken by the thread's termination
@@ -67,8 +72,7 @@ pub fn close_watches(key: u64) { let _ = finish_watches(key, None, None, STATUS_
 
 fn finish_watches(key: u64, owner_tid: Option<u32>, target_io_status: Option<u64>, status: u64) -> bool {
     let mut watches = REGISTRY_WATCHES.lock();
-    let mut finished = false;
-    let mut subscriptions = Vec::new();
+    let mut finished_watches = Vec::new();
     let mut index = 0;
     while index < watches.len() {
         let watch = &watches[index];
@@ -77,17 +81,15 @@ fn finish_watches(key: u64, owner_tid: Option<u32>, target_io_status: Option<u64
             index += 1;
             continue;
         }
-        let watch = watches.remove(index);
-        subscriptions.push(watch.subscription);
-        let _ = uaccess::put_user_u64(watch.io_status, status);
-        if let Some(status_information) = watch.io_status.checked_add(8) {
-            let _ = uaccess::put_user_u64(status_information, 0);
-        }
-        watch.event.set();
-        finished = true;
+        finished_watches.push(watches.remove(index));
     }
     drop(watches);
-    for subscription in subscriptions { unsubscribe(subscription); }
+    let finished = !finished_watches.is_empty();
+    for watch in finished_watches {
+        let subscription = watch.subscription;
+        watch.delivery.deliver(status as u32, 0, &[]);
+        unsubscribe(subscription);
+    }
     finished
 }
 
@@ -106,11 +108,7 @@ pub(super) fn notify_registry_key(key: u64, _change: u64) {
             let Some(position) = watches.iter().position(|watch| watch.subscription == subscription) else { continue };
             watches.remove(position)
         };
-        let _ = uaccess::put_user_u64(watch.io_status, STATUS_SUCCESS);
-        if let Some(status_information) = watch.io_status.checked_add(8) {
-            let _ = uaccess::put_user_u64(status_information, 0);
-        }
-        watch.event.set();
+        watch.delivery.deliver(STATUS_SUCCESS as u32, 0, &[]);
         unsubscribe(subscription);
     }
 }
