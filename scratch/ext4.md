@@ -54,6 +54,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE 4333f3132 | C1612-ext4-mballoc-contracts | Five mballoc KUnit contracts | Canonical bitmap summaries replace Linux's second buddy hierarchy; a repeated mutation control proves exact allocation update, free invalidation/rebuild and index membership, while real-media controls own durable bitmap/counter publication |
 | FIXED / MERGED f3b5648e7 | C1614-ext4-fstests-quick-scratch | ext4/023, /049, /058 and /271 | All four unchanged pinned scripts pass on Linux and Oxide; ext4/058 exposed and closed five canonical-owner defects, then passed from merged main with clean offline e2fsck |
 | FIXED / SOURCE 27e1399f4 | B3886-ext4-stack-frame | KI-1399 regular-inode construction stack | The canonical inode builder is advanced one field at a time so its by-value intermediates do not remain live together. On x86_64 the four ext4 lookup/build frames fall from 3,152 to 2,272 bytes; the pinned desktop-launch chain falls from 11,112 to 10,552 and open-file from 10,200 to 9,544. The same four ARM frames total 2,656 bytes. Focused image tests pass 36/36 and the complete native ext4 gate remains 1,492/1,492 |
+| FIXED / RECONCILED 6a11bbcbd | B3887-ext4-warnings-gate | KI-1129 hosted warnings gate | The recorded ten-warning ext4 failure is stale on current main: strict per-crate ext4 checking is clean, the warning wrapper's red/green controls pass, and all 184 workspace crates pass the isolated hosted gate. No warning suppression or second gate path was added |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
 | OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
 
@@ -62,7 +63,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | Gate | Current result | Finite remainder |
 |---|---|---|
 | Native ext4 package | 1,492/1,492 pass, 0 fail, 0 ignored after B3884 aligns directory reuse with committed-free ownership | Clean native gate |
-| Current severity | 0 critical; 0 high; 2 medium direct ext4/gate rows (KI-0181, KI-1129); 0 low | Reconcile or fix each named medium row |
+| Current severity | 0 critical; 0 high; 1 medium direct ext4/gate row (KI-0181); 0 low | Reconcile or fix the named medium row |
 | Core ownership | Allocation/reuse reconciled; inode/cache and xattr have focused passing owners | Namespace/inode/recovery and read/write/mmap/DIO are two open correctness areas; error/shutdown is one partial qualification area |
 | Feature groups | MMP and ioctl groups focused-pass; BIGALLOC focused-pass with qualification open | Eight bounded qualification groups remain: geometry, formats, journal modes, fast commit, xattr/quota/orphan, DIO/DAX/swap/mmap/reclaim, BIGALLOC combinations, encryption/verity; resize/atomic/mount options is one unclassified group |
 | Linux KUnit registrations | 18/18 mapped, zero unmapped | Partial mappings retain explicit parameter gaps |
