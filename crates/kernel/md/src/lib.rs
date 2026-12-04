@@ -173,6 +173,7 @@ impl Array {
     }
 
     fn child_request(&self, source: &BlockRequest, start_block: u64, len_blocks: u32, byte_offset: usize) -> KResult<BlockRequest> {
+        if source.atomic { return Err(BlockError::Eopnotsupp); }
         let bytes = (len_blocks as usize).checked_mul(self.block_size as usize).ok_or(BlockError::Einval)?;
         let buffer = match source.op {
             BlockOp::Read => vec![0u8; bytes],
@@ -182,7 +183,7 @@ impl Array {
         };
         Ok(BlockRequest { op: source.op, start_block, len_blocks, buffer, ioprio: source.ioprio,
             flags: source.flags, durability: source.durability, polled: source.polled, crypt: source.crypt.clone(),
-            writeback: source.writeback })
+            writeback: source.writeback, atomic: false })
     }
 
     fn submit_piece(&self, member: usize, member_block: u64, request: &mut BlockRequest,

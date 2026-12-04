@@ -147,7 +147,7 @@ fn scalar_with_rwf(op: &Op, write: bool) -> i64 {
         return err(Errno::Efault);
     }
     let result = if write {
-        let iocb = vfs::WriteIocb { append: effect.append, nowait: effect.nowait, more: false };
+        let iocb = vfs::WriteIocb { append: effect.append, nowait: effect.nowait, more: false, atomic: effect.atomic };
         if current { file.write_iocb(&bounce, iocb) } else { file.pwrite_iocb(&bounce, requested as i64, iocb) }
     } else if current {
         file.read_iocb(&mut bounce, effect.nowait)

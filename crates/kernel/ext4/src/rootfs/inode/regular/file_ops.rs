@@ -66,6 +66,14 @@ impl FileOps for Ext4RegFileOps {
         })
     }
 
+    fn can_atomic_write(&self, inode: &Inode) -> bool {
+        crate::rootfs::inode::atomic::can_write(inode)
+    }
+
+    fn atomic_write_file(&self, file: &vfs::File, off: u64, buf: &[u8]) -> KResult<usize> {
+        crate::rootfs::inode::atomic::write(file, off, buf)
+    }
+
     fn direct_io_alignment(&self, file: &vfs::File) -> usize {
         file.inode().private::<Ext4FileData>().map_or(0, |d| {
             if file.inode().i_flags() & vfs::inode::S_ENCRYPTED != 0 {

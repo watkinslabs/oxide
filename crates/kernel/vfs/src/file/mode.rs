@@ -23,6 +23,9 @@ bitflags::bitflags! {
         const PWRITE = 0x0000_0010;
         /// FMODE_EXEC — opened for execution (`do_open_execat`).
         const EXEC   = 0x0000_0020;
+        /// FMODE_CAN_ATOMIC_WRITE — this open's backend and inode can honor
+        /// `RWF_ATOMIC`. Linux `(1 << 7)`.
+        const CAN_ATOMIC_WRITE = 0x0000_0080;
         /// FMODE_PATH — O_PATH descriptor (no read/write, fd-ref only).
         const PATH   = 0x0000_4000;
         /// Mount write access held by this open description.

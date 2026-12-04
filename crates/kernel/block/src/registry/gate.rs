@@ -240,6 +240,14 @@ impl AdmissionDev {
         }
         Ok(())
     }
+
+    fn check_atomic(&self, request: &BlockRequest) -> KResult<()> {
+        if !request.atomic { return Ok(()); }
+        if request.op != crate::BlockOp::Write { return Err(BlockError::Einval); }
+        if self.queue_limits()?.admits_atomic_write(request.start_block, request.len_blocks) {
+            Ok(())
+        } else { Err(BlockError::Eopnotsupp) }
+    }
 }
 impl BlockDevice for AdmissionDev {
     fn is_read_only(&self) -> bool { self.inner.is_read_only() }
@@ -261,6 +269,7 @@ impl BlockDevice for AdmissionDev {
     fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
     fn submit(&self, mut request: BlockRequest, completion: BlockCompletion) {
         if let Err(e) = self.check_write_access(request.op) { completion(request, Err(e)); return; }
+        if let Err(e) = self.check_atomic(&request) { completion(request, Err(e)); return; }
         request.ioprio = crate::elevator::stamp(request.ioprio, sched::current_ioprio());
         let token = match self.admit() { Ok(token) => token, Err(error) => { completion(request, Err(error)); return; } };
         if request.op == crate::BlockOp::Discard {
@@ -273,6 +282,7 @@ impl BlockDevice for AdmissionDev {
     }
     fn submit_sync(&self, request: &mut BlockRequest) -> KResult<()> {
         self.check_write_access(request.op)?;
+        self.check_atomic(request)?;
         request.ioprio = crate::elevator::stamp(request.ioprio, sched::current_ioprio());
         let token = self.admit()?;
         let result = if request.op == crate::BlockOp::Discard { self.submit_discard_sync(request) } else { self.inner.submit_sync(request) };

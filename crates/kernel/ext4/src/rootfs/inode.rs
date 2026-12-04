@@ -11,6 +11,7 @@
 // - `rename`: `ext4_rename2` — plain/EXCHANGE/WHITEOUT, `..` + nlink fixups.
 // - `links`: the `i_links_count` ceilings shared by mkdir / link / rename.
 // - `dio`: extent-mapped direct-I/O submission and poll completion ownership.
+// - `atomic`: ext4 atomic-write capability, admission and publication.
 // - `dax`: persistent-memory extent translation for shared mappings.
 // - `move_extent`: ordered two-inode extent-move policy and cache coherence.
 
@@ -19,6 +20,7 @@ mod data;
 mod state_flags;
 pub(crate) mod crypt;
 mod dio;
+mod atomic;
 mod dax;
 mod links;
 mod owner;

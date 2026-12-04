@@ -199,6 +199,25 @@ impl Mount {
             None, None, true, || self.conversion_aliases(ino, ranges).map(|needed| needed <= aliases)).map(|_| ())
     }
 
+    /// Publish the metadata half of one completed hardware-atomic write. The
+    /// unwritten-state transition and EOF share one journal transaction, so a
+    /// replay exposes either the complete old logical range or the complete
+    /// new range. # C: O(extent paths + one inode)
+    pub(crate) fn complete_atomic_write(&self, ino: u32, ranges: &[(u32, u32)], size: u64)
+        -> Result<(), MountError> {
+        let blocks = ranges.iter().try_fold(0usize, |n, range|
+            n.checked_add(range.1 as usize)).ok_or(MountError::BadBlock)?;
+        let aliases = self.conversion_aliases(ino, ranges)?;
+        let credits = self.dio_completion_credits(ino, blocks.max(1), false, aliases)?;
+        self.run_journaled_deferred(credits, |m| {
+            m.ordered_data_completed();
+            if !ranges.is_empty() {
+                m.set_extent_state(ino, ranges, false, None)?;
+            }
+            m.set_inode_size(ino, size)
+        })
+    }
+
     pub(super) fn set_extent_state(&self, ino: u32, ranges: &[(u32, u32)], unwritten: bool,
         size: Option<u64>)
         -> Result<(), MountError>

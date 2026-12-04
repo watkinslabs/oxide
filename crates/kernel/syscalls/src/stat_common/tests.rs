@@ -69,6 +69,8 @@ fn kstat_timestamps_pass_through_unscaled() {
         size: 0, blksize: 4096, blocks: 0,
         atime: t, mtime: Timespec64::ZERO, ctime: t, btime: None,
         dev: vfs::Devt::from_kdev(0), change_cookie: 0, dio_mem_align: 0, dio_offset_align: 0,
+        atomic_write_unit_min: 0, atomic_write_unit_max: 0,
+        atomic_write_segments_max: 0, atomic_write_unit_max_opt: 0,
         result_mask: 0, attributes: 0, attributes_mask: 0,
     };
     let out = new_stat_from_kstat(&st, 0x0803).unwrap();

@@ -28,6 +28,8 @@ pub struct WriteIocb {
     /// Only a segment-forming backend consumes it; every other write path
     /// ignores it, exactly as a hint should behave.
     pub more: bool,
+    /// The complete buffer must land without a torn intermediate state.
+    pub atomic: bool,
 }
 
 impl File {
@@ -81,7 +83,9 @@ impl File {
         let f = self.flags();
         let pos = if iocb.append { self.inode.size() } else { off as u64 };
         let buf = &buf[..self.write_limit(pos, buf.len())?];
-        let n = if f.contains(OpenFlags::O_DIRECT)
+        let n = if iocb.atomic {
+            self.f_op.atomic_write_file(self, pos, buf)?
+        } else if f.contains(OpenFlags::O_DIRECT)
             && matches!(self.inode.file_type(), FileType::Regular)
         {
             match self.f_op.direct_write_file(self, pos, buf) {
@@ -160,7 +164,9 @@ impl File {
         let buf = &buf[..self.write_limit(off, buf.len())?];
         // D2: dispatch through the cached `file->f_op` (snapshotted at open).
         let nonblock = f.contains(OpenFlags::O_NONBLOCK) || iocb.nowait;
-        let n = if f.contains(OpenFlags::O_DIRECT)
+        let n = if iocb.atomic {
+            self.f_op.atomic_write_file(self, off, buf)?
+        } else if f.contains(OpenFlags::O_DIRECT)
             && matches!(self.inode.file_type(), FileType::Regular)
         {
             match self.f_op.direct_write_file(self, off, buf) {
