@@ -11,6 +11,78 @@ from pathlib import Path
 
 FSTESTS = "d07dca72d2455f4ba8c660ad4c008541ccccb707"
 
+EXT4_BATCHES = {
+    "feature-specific": frozenset({
+        "003", "024", "025", "030", "031", "032", "033", "035", "047",
+        "053", "056", "059", "060", "061", "062", "063", "306",
+    }),
+    "journal and recovery": frozenset({
+        "006", "007", "008", "009", "010", "011", "012", "013", "014",
+        "015", "016", "017", "018", "019", "021", "036", "037", "038",
+        "039", "050", "051", "054", "271",
+    }),
+    "namespace and metadata": frozenset({
+        "004", "005", "022", "023", "026", "027", "028", "029", "034",
+        "042", "043", "044", "045", "048", "049", "052", "055", "057",
+        "058", "305",
+    }),
+    "data and mapping": frozenset({
+        "001", "020", "040", "041", "046", "301", "302", "303", "304",
+        "307", "308",
+    }),
+}
+
+EXT4_PREREQUISITES = {
+    "004": "guest dump/restore tools",
+    "006": "guest e2fuzz and population tools",
+    "020": "MOVE_EXT helpers",
+    "029": "separate external-journal device",
+    "030": "DAX-capable paired scratch device",
+    "031": "DAX-capable paired scratch device",
+    "032": "loop device and backing store",
+    "033": "device-mapper sparse device with at least 4 GiB backing",
+    "034": "guest quota tools",
+    "045": "geometry for more than 65,000 subdirectories",
+    "046": "scratch device larger than 5 GiB",
+    "047": "DAX-capable paired scratch device",
+    "048": "1 GiB scratch geometry",
+    "052": "loop device and 20 GiB sparse backing",
+    "053": "loop external journal and guest quota tools",
+    "055": "guest quota tools and fsgqa accounts",
+    "056": "2 GiB scratch geometry",
+    "059": "1 GiB scratch geometry",
+    "060": "9 GiB scratch geometry",
+    "061": "atomic-write device and atomic-capable fio/libaio",
+    "062": "atomic-write device and atomic-capable fio/libaio",
+    "063": "multi-block atomic-write device and xfs_io support",
+    "301": "MOVE_EXT helpers and fio/libaio",
+    "302": "MOVE_EXT helpers and fio/libaio",
+    "303": "MOVE_EXT helpers and fio/libaio",
+    "304": "MOVE_EXT helpers and fio/libaio",
+    "306": "1 GiB growth geometry",
+    "307": "MOVE_EXT helpers",
+    "308": "MOVE_EXT helpers",
+}
+
+
+def ext4_inventory(names):
+    names = list(names)
+    expected = set().union(*EXT4_BATCHES.values())
+    actual = {name.removeprefix("ext4/") for name in names}
+    duplicate = len(names) != len(actual)
+    overlap = sum(len(cases) for cases in EXT4_BATCHES.values()) != len(expected)
+    if duplicate or overlap or actual != expected:
+        raise ValueError(f"ext4 classification mismatch: missing={sorted(expected - actual)} extra={sorted(actual - expected)} duplicate={duplicate} overlap={overlap}")
+
+
+def ext4_classification(name):
+    case = name.removeprefix("ext4/")
+    batches = [batch for batch, cases in EXT4_BATCHES.items() if case in cases]
+    if len(batches) != 1:
+        raise ValueError(f"unclassified ext4 case {name}")
+    prerequisite = EXT4_PREREQUISITES.get(case, "no additional paired-harness prerequisite recorded")
+    return f"classified applicable: {batches[0]}; exact workload unrun", prerequisite
+
 
 def hosted_tests(log):
     rows = []
@@ -114,10 +186,15 @@ def main():
             matches.extend(values)
         outcome = "not mapped" if not matches else "pass" if all(v == "pass" for v in matches) else "/".join(matches)
         writer.writerow(["ext4 KUnit", row["area"], row["case"], row["parameters"], row["status"], "source reference only", outcome, row["oxide_test"], "", "", ""])
-    for name, groups, checks in guest_cases(args.fstests):
+    guests = list(guest_cases(args.fstests))
+    ext4_inventory(name for name, _, _ in guests if name.startswith("ext4/"))
+    for name, groups, checks in guests:
         outcomes = [measured.pop((guest, name), "not run") for guest in ("linux", "oxide")]
         coverage = "paired" if "not run" not in outcomes else "applicability unassessed" if outcomes == ["not run"] * 2 else "one kernel measured"
-        writer.writerow(["fstests", name.split("/")[0], name, "", coverage, *outcomes, "unchanged upstream script" if coverage == "paired" else "", groups, checks, "; ".join(history.get(name, []))])
+        evidence = "unchanged upstream script" if coverage == "paired" else ""
+        if name.startswith("ext4/") and outcomes == ["not run"] * 2:
+            coverage, evidence = ext4_classification(name)
+        writer.writerow(["fstests", name.split("/")[0], name, "", coverage, *outcomes, evidence, groups, checks, "; ".join(history.get(name, []))])
     if measured:
         raise ValueError(f"cases absent from pinned fstests source: {sorted(measured)}")
     for i, (target, name, outcome) in enumerate(hosted):
