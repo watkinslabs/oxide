@@ -33,12 +33,16 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let Some(bootstrap_ptr) = read_u64(base.checked_add(96).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(bootstrap_len) = read_u64(base.checked_add(104).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(registry_socket) = read_u32(base.checked_add(112).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
+    let Some(unix_environment_ptr) = read_u64(base.checked_add(120).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
+    let Some(unix_environment_len) = read_u32(base.checked_add(128).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     if image_len == 0 || image_len > MAX_IMAGE_BYTES || path_len == 0 || path_len > 32 * 1024
         || command_len == 0 || command_len > 32 * 1024 || command_ptr == 0
         || environment_len == 0 || environment_len > 1024 * 1024 || environment_ptr == 0
         || module_count > MAX_MODULES || unixlib_dirs_len as usize > elf::unixlib_search::MAX_UNIXLIB_DIRS_BYTES
         || (module_count != 0 && modules_ptr == 0) || (unixlib_dirs_len != 0 && unixlib_dirs_ptr == 0)
-        || bootstrap_len > MAX_IMAGE_BYTES || (bootstrap_len != 0 && bootstrap_ptr == 0) { return Some(STATUS_INVALID_PARAMETER); }
+        || bootstrap_len > MAX_IMAGE_BYTES || (bootstrap_len != 0 && bootstrap_ptr == 0)
+        || unix_environment_len as usize > syscall::nt_unix_environ::MAX_UNIX_ENVIRONMENT_BYTES
+        || (unix_environment_len != 0 && unix_environment_ptr == 0) { return Some(STATUS_INVALID_PARAMETER); }
     let Some(image) = copy_bytes(image_ptr, image_len).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(path_bytes) = copy_bytes(path_ptr, path_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
     let Ok(path) = String::from_utf8(path_bytes) else { return Some(STATUS_INVALID_PARAMETER); };
@@ -46,10 +50,17 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let Ok(command_line) = String::from_utf8(command_bytes) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(environment_bytes) = copy_bytes(environment_ptr, environment_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(environment) = decode_environment(&environment_bytes) else { return Some(STATUS_INVALID_PARAMETER); };
+    // The bootstrap and the Unix environment it starts with are one record:
+    // the environment is meaningful only as that image's libc `environ`.
     let bootstrap = if bootstrap_len == 0 { None } else {
-        match copy_bytes(bootstrap_ptr, bootstrap_len).ok().flatten() {
-            Some(bytes) => Some(bytes), None => return Some(STATUS_INVALID_PARAMETER),
-        }
+        let Some(image) = copy_bytes(bootstrap_ptr, bootstrap_len).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
+        let unix_environ = if unix_environment_len == 0 { Vec::new() } else {
+            match copy_bytes(unix_environment_ptr, unix_environment_len as u64).ok().flatten() {
+                Some(bytes) => bytes, None => return Some(STATUS_INVALID_PARAMETER),
+            }
+        };
+        if syscall::nt_unix_environ::entries(&unix_environ).is_none() { return Some(STATUS_INVALID_PARAMETER); }
+        Some(alloc::sync::Arc::new(sched::nt_bootstrap::NtBootstrap { image: image.into_boxed_slice(), unix_environ: unix_environ.into_boxed_slice() }))
     };
     // The launcher connected the registry under its own credentials in its
     // own namespaces; admit that exact open file and record the service
@@ -86,7 +97,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         Ok(()) => {
             cur.thread_group.set_nt_module_catalog(alloc::sync::Arc::new(catalog));
             cur.thread_group.set_nt_unixlib_search(unixlib_search.map(alloc::sync::Arc::new));
-            cur.thread_group.set_nt_bootstrap(bootstrap.as_deref());
+            cur.thread_group.set_nt_bootstrap(bootstrap);
             cur.thread_group.set_nt_registry_endpoint(registry_endpoint);
             attach_interactive_desktop(cur);
             Some(STATUS_SUCCESS)

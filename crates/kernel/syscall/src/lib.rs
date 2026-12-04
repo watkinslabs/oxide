@@ -37,6 +37,7 @@ pub mod io_uring_ctl;
 pub mod nrs;
 pub mod nt;
 pub mod nt_exec;
+pub mod nt_unix_environ;
 pub mod nt_compositor;
 pub mod nt_native_thread;
 pub mod nt_native_gdi;

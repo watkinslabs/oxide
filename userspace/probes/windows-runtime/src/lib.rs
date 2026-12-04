@@ -278,6 +278,8 @@ pub struct RuntimeRequest {
     environment: Box<[u8]>,
     #[allow(dead_code)]
     bootstrap: Box<[u8]>,
+    #[allow(dead_code)]
+    unix_environment: Box<[u8]>,
     modules: Vec<ModuleBuffer>,
     #[allow(dead_code)]
     records: Box<[NtExecModule]>,
@@ -326,10 +328,12 @@ impl RuntimeRequest {
         // The launch's own registry session supplies the registry layer before
         // the kernel adopts it: one session per launch.
         let mut client = windows_registry::Client::from_stream(registry);
-        let environment = LaunchEnvironment::new(environment).with_paths(LoaderPaths::for_launch(prefix, nls, unixlib)).build(Some(&mut client))?;
+        let launch = LaunchEnvironment::new(environment).with_paths(LoaderPaths::for_launch(prefix, nls, unixlib));
+        let unix_environment = LaunchEnvironment::unix_block(&launch.unix()?)?;
+        let environment = launch.build(Some(&mut client))?;
         let registry = client.into_stream();
         Self::from_paths_with_environment_and_unixlib_and_paths_and_snapshots(image_path, windows_path, command_line, dll_catalog, Some(unixlib), &[], &[], environment)
-            .and_then(RuntimeRequest::attach_bootstrap)
+            .and_then(|request| request.attach_bootstrap(unix_environment))
             .map(|request| request.attach_registry(registry))
     }
 
@@ -404,6 +408,7 @@ impl RuntimeRequest {
         let command_line = command_line.to_vec().into_boxed_slice();
         let environment = environment.block()?;
         let bootstrap = Box::<[u8]>::default();
+        let unix_environment = Box::<[u8]>::default();
         let mut records = Vec::with_capacity(modules.len().max(1));
         for module in &modules {
             records.push(NtExecModule {
@@ -425,11 +430,14 @@ impl RuntimeRequest {
             unixlib_dirs: user_ptr(unixlib_dirs.as_ptr())?, unixlib_dirs_len: unixlib_dirs.len() as u32, _unixlib_dirs_padding: 0,
             bootstrap: user_ptr(bootstrap.as_ptr())?, bootstrap_len: 0,
             registry_socket: syscall::nt_exec::NO_REGISTRY_ENDPOINT, _registry_padding: 0,
+            unix_environment: user_ptr(unix_environment.as_ptr())?, unix_environment_len: 0, _unix_environment_padding: 0,
         };
-        Ok(Self { image, image_path, command_line, environment, bootstrap, modules, records, unixlib_search, unixlib_dirs, registry: None, request })
+        Ok(Self { image, image_path, command_line, environment, bootstrap, unix_environment, modules, records, unixlib_search, unixlib_dirs, registry: None, request })
     }
 
-    fn attach_bootstrap(mut self) -> Result<Self, BuildError> {
+    /// Carry this executable as the native bootstrap with the Unix
+    /// environment it starts from (`LaunchEnvironment::unix_block`).
+    fn attach_bootstrap(mut self, unix_environment: Box<[u8]>) -> Result<Self, BuildError> {
         let path = std::env::current_exe().map_err(BuildError::Io)?;
         let bytes = fs::read(&path).map_err(BuildError::Io)?;
         validate_size(bytes.len() as u64)?;
@@ -437,6 +445,9 @@ impl RuntimeRequest {
         self.request.bootstrap = user_ptr(bootstrap.as_ptr())?;
         self.request.bootstrap_len = bootstrap.len() as u64;
         self.bootstrap = bootstrap;
+        self.request.unix_environment = user_ptr(unix_environment.as_ptr())?;
+        self.request.unix_environment_len = u32::try_from(unix_environment.len()).map_err(|_| BuildError::InvalidEnvironment)?;
+        self.unix_environment = unix_environment;
         Ok(self)
     }
 
@@ -695,7 +706,7 @@ mod tests {
             "the catalog must carry the runtime module the kernel hands over to");
         // A catalog-only launch declines a registry rather than inheriting one.
         assert_eq!(request.registry_socket(), syscall::nt_exec::NO_REGISTRY_ENDPOINT);
-        assert_eq!(std::mem::size_of::<NtExecRequest>(), 120);
+        assert_eq!(std::mem::size_of::<NtExecRequest>(), 136);
         assert_eq!(std::mem::size_of::<NtExecModule>(), 32);
     }
 
@@ -738,6 +749,16 @@ mod tests {
             subkey: r"System\CurrentControlSet\Control\Session Manager\Environment".into() }).unwrap();
         assert!(matches!(opened, windows_registry::Response::Handle(_)));
         assert!(request.environment_entries().iter().any(|entry| entry == "OS=Windows_NT"), "registry layer must reach the block");
+        // The bootstrap's Unix environment is the launcher's own, unrenamed;
+        // the Windows block carries the host-only names as WINE_HOST_*.
+        let unix = syscall::nt_unix_environ::entries(&request.unix_environment).unwrap().map(<[u8]>::to_vec).collect::<Vec<_>>();
+        assert_eq!(request.abi().unix_environment_len as usize, request.unix_environment.len());
+        assert!(unix.iter().any(|entry| entry.starts_with(b"OXIDE_WINE_UNIXLIB_PATH=")));
+        if let Some(home) = std::env::var_os("HOME") {
+            let mut entry = b"HOME=".to_vec(); entry.extend_from_slice(home.as_bytes());
+            assert!(unix.contains(&entry), "native side reads the host HOME");
+            assert!(request.environment_entries().iter().any(|entry| entry.starts_with("WINE_HOST_HOME=")));
+        }
         assert_eq!(request.registry.as_ref().map(|stream| stream.as_raw_fd()), Some(fd),
             "the request must still own the connection whose descriptor it published");
         drop(through); drop(request);
@@ -917,7 +938,7 @@ mod tests {
         assert_eq!(std::mem::align_of::<NtExecRequest>(), 8);
         assert_eq!(std::mem::align_of::<NtExecModule>(), 8);
         assert_eq!(syscall::nt_exec::NO_REGISTRY_ENDPOINT, -1);
-        assert_eq!(std::mem::size_of::<NtExecRequest>(), 120);
+        assert_eq!(std::mem::size_of::<NtExecRequest>(), 136);
         assert_eq!(std::mem::size_of::<NtExecModule>(), 32);
     }
 

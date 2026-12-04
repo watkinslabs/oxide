@@ -125,7 +125,7 @@ pub fn try_commit_with_catalog_and_environment(cur: &sched::Task, path: &[u8], b
 }
 
 #[cfg(target_os = "oxide-kernel")]
-pub fn try_commit_with_catalog_and_environment_and_bootstrap(cur: &sched::Task, path: &[u8], blob: &[u8], catalog: &pe::catalog::ModuleCatalog, command_line: &str, environment: &[(String, String)], bootstrap: Option<&[u8]>) -> Result<(), i64> {
+pub fn try_commit_with_catalog_and_environment_and_bootstrap(cur: &sched::Task, path: &[u8], blob: &[u8], catalog: &pe::catalog::ModuleCatalog, command_line: &str, environment: &[(String, String)], bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>) -> Result<(), i64> {
     #[cfg(target_arch = "x86_64")]
     {
         let environment_refs: alloc::vec::Vec<(&str, &str)> = environment.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
@@ -136,7 +136,7 @@ pub fn try_commit_with_catalog_and_environment_and_bootstrap(cur: &sched::Task, 
 }
 
 #[cfg(target_arch = "x86_64")]
-fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs::VfsPath>, catalog: Option<&pe::catalog::ModuleCatalog>, command_line: Option<&str>, environment: &[(&str, &str)], bootstrap: Option<&[u8]>) -> Result<(), i64> {
+fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs::VfsPath>, catalog: Option<&pe::catalog::ModuleCatalog>, command_line: Option<&str>, environment: &[(&str, &str)], bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>) -> Result<(), i64> {
     let enoexec = || -(syscall::errno::Errno::Enoexec.as_i32() as i64);
     let table = cur.thread_group.nt_handles();
     let mut stdio = inherit_nt_standard_handles(cur);
@@ -303,7 +303,7 @@ fn build_pe_address_space(cur: &sched::Task, stack_bytes: usize, replace_current
 /// `replace_current = true`; native child creation uses `false` and receives a
 /// fresh address space. # C: O(image + N_vmas)
 #[cfg(target_arch = "x86_64")]
-pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_line: Option<&str>, environment: &[(&str, &str)], params: Option<&elf_load::process_env::NtProcessParameters<'_>>, _exec_vp: Option<&vfs::VfsPath>, catalog: Option<&pe::catalog::ModuleCatalog>, process_id: u32, thread_id: u32, replace_current: bool, bootstrap: Option<&[u8]>) -> Result<alloc::boxed::Box<PreparedPeProcess>, i64> {
+pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_line: Option<&str>, environment: &[(&str, &str)], params: Option<&elf_load::process_env::NtProcessParameters<'_>>, _exec_vp: Option<&vfs::VfsPath>, catalog: Option<&pe::catalog::ModuleCatalog>, process_id: u32, thread_id: u32, replace_current: bool, bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>) -> Result<alloc::boxed::Box<PreparedPeProcess>, i64> {
     const STACK_BYTES: usize = 8 * 1024 * 1024;
     // The runtime's thread-start path scrubs a fixed extent below the startup
     // context before it resumes; the initial stack has to carry it.
@@ -333,7 +333,7 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
     // Unix-call tables; without it the runtime's first table query has no
     // registration to find and the kernel has no way to make one.
     let staged = match bootstrap {
-        Some(image) => Some(prepare_native_bootstrap(&as_, image, environment,
+        Some(bootstrap) => Some(prepare_native_bootstrap(&as_, bootstrap,
             startup.transfer_entry.as_u64(), startup.stack_pointer.as_u64(),
             startup.teb.as_u64(), startup.peb.as_u64(), process.entry.rcx, &rnd, enoexec())?),
         None => None,
@@ -386,8 +386,7 @@ fn load_with_kernel_loader(blob: &[u8], as_: &alloc::sync::Arc<vmm::AddressSpace
 #[cfg(target_arch = "x86_64")]
 fn prepare_native_bootstrap(
     as_: &alloc::sync::Arc<vmm::AddressSpace>,
-    blob: &[u8],
-    environment: &[(&str, &str)],
+    bootstrap: &sched::nt_bootstrap::NtBootstrap,
     pe_entry: u64,
     pe_stack: u64,
     teb: u64,
@@ -400,7 +399,7 @@ fn prepare_native_bootstrap(
     let stack = as_.mmap(None, BOOTSTRAP_STACK_BYTES, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
         vmm::EXEC_STACK_VMA_FLAGS, vmm::VmaBacking::Anonymous, false).map_err(|_| enoexec)?;
     let stack_top = stack.as_u64().checked_add(BOOTSTRAP_STACK_BYTES as u64).ok_or(enoexec)?;
-    let image = match elf_load::load_image(elf_load::Image::embedded(blob), None, as_, rnd) {
+    let image = match elf_load::load_image(elf_load::Image::embedded(&bootstrap.image), None, as_, rnd) {
         Ok(image) => image,
         Err(error) => {
             log_bootstrap_failure(b"elf-load", error);
@@ -408,18 +407,26 @@ fn prepare_native_bootstrap(
         }
     };
     let argv_storage = vec![b"windows-runtime".to_vec(), b"--native-bootstrap".to_vec()];
-    let mut env_storage: Vec<Vec<u8>> = environment.iter().map(|(name, value)| format!("{name}={value}").into_bytes()).collect();
-    env_storage.push(format!("OXIDE_PE_ENTRY=0x{pe_entry:x}").into_bytes());
-    env_storage.push(format!("OXIDE_PE_STACK=0x{pe_stack:x}").into_bytes());
-    // The source-owned Wine adapter uses these canonical Oxide addresses to
-    // attach its existing thread_data record before any native constructor
-    // calls NtCurrentTeb(). They are bootstrap-only inputs, not a replacement
-    // for the kernel's GS/TEB publication.
-    env_storage.push(format!("OXIDE_NT_TEB=0x{teb:x}").into_bytes());
-    env_storage.push(format!("OXIDE_NT_PEB=0x{peb:x}").into_bytes());
-    // The runtime's initialization thunk reads its startup context from the
-    // first integer argument; the bootstrap restores it across the jump.
-    env_storage.push(format!("OXIDE_PE_ARG=0x{pe_argument:x}").into_bytes());
+    // The native side's libc `environ` is the launcher's own Unix
+    // environment, never the PEB's Windows block: native libraries read the
+    // host names (`XDG_RUNTIME_DIR`, `HOME`, `PATH`) the Windows block renames.
+    let (pe_entry, pe_stack, teb, peb, pe_argument) = (format!("0x{pe_entry:x}"), format!("0x{pe_stack:x}"),
+        format!("0x{teb:x}"), format!("0x{peb:x}"), format!("0x{pe_argument:x}"));
+    let owned: [(&[u8], &[u8]); 5] = [
+        (b"OXIDE_PE_ENTRY", pe_entry.as_bytes()), (b"OXIDE_PE_STACK", pe_stack.as_bytes()),
+        // The source-owned Wine adapter uses these canonical Oxide addresses to
+        // attach its existing thread_data record before any native constructor
+        // calls NtCurrentTeb(). They are bootstrap-only inputs, not a replacement
+        // for the kernel's GS/TEB publication.
+        (b"OXIDE_NT_TEB", teb.as_bytes()), (b"OXIDE_NT_PEB", peb.as_bytes()),
+        // The runtime's initialization thunk reads its startup context from the
+        // first integer argument; the bootstrap restores it across the jump.
+        (b"OXIDE_PE_ARG", pe_argument.as_bytes()),
+    ];
+    let Some(env_storage) = syscall::nt_unix_environ::bootstrap_envp(&bootstrap.unix_environ, &owned) else {
+        klog::write_raw(b"[WINDOWS-PE-BOOTSTRAP-FAIL] stage=unix-environ\n");
+        return Err(enoexec);
+    };
     let argv: Vec<&[u8]> = argv_storage.iter().map(|value| value.as_slice()).collect();
     let envp: Vec<&[u8]> = env_storage.iter().map(|value| value.as_slice()).collect();
     let plan = match elf_load::stack::plan_initial_stack(stack_top, BOOTSTRAP_STACK_BYTES as u64, &argv, &envp, rnd) {

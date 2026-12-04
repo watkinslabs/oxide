@@ -65,6 +65,12 @@ pub struct NtExecRequest {
     /// none; the kernel never reopens a path on the process's behalf.
     pub registry_socket: i32,
     pub _registry_padding: u32,
+    /// The launcher's own Unix environment (`nt_unix_environ` block): the
+    /// bootstrap's libc `environ`, inherited by NT children. `environment`
+    /// above is the separate Windows block the PEB carries.
+    pub unix_environment: UserPtr<u8>,
+    pub unix_environment_len: u32,
+    pub _unix_environment_padding: u32,
 }
 
 /// Absent registry endpoint. A launch may legitimately carry no registry.
@@ -79,7 +85,10 @@ mod tests {
         assert_eq!(core::mem::size_of::<NtExecModule>(), 32);
         assert_eq!(core::mem::size_of::<NtWineUnixlibRegistration>(), 48);
         assert_eq!(core::mem::align_of::<NtExecModule>(), 8);
-        assert_eq!(core::mem::size_of::<NtExecRequest>(), 120);
+        assert_eq!(core::mem::size_of::<NtExecRequest>(), 136);
+        assert_eq!(core::mem::offset_of!(NtExecRequest, registry_socket), 112);
+        assert_eq!(core::mem::offset_of!(NtExecRequest, unix_environment), 120);
+        assert_eq!(core::mem::offset_of!(NtExecRequest, unix_environment_len), 128);
         assert_eq!(core::mem::offset_of!(NtExecRequest, unixlib_dirs), 80);
         assert_eq!(core::mem::offset_of!(NtExecRequest, unixlib_dirs_len), 88);
         assert_eq!(core::mem::align_of::<NtExecRequest>(), 8);
