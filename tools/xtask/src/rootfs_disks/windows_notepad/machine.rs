@@ -68,13 +68,15 @@ pub(super) fn registry_text() -> &'static str {
      [Service]\nExecStart=/usr/local/bin/registryd --machine\n"
 }
 
-/// Root oneshot at every boot; the installer's record decides the install.
-/// No start timeout is set: an install that is still working is not a
+/// Root service at every boot; the installer's record decides the install.
+/// Ready once the install is exported; it keeps running because it serves
+/// the setup account's HKCU to the machine services the install started.
+/// The start wait is unbounded: an install that is still working is not a
 /// failure, and the unit stays the one owner of that wait.
 pub(super) fn setup_text() -> &'static str {
     "[Unit]\nDescription=Windows machine setup\nRequires=oxide-windows-registry.socket\nWants=oxide-windows-registry.service\n\
      After=local-fs.target oxide-windows-registry.socket oxide-windows-registry.service\nBefore=systemd-user-sessions.service\n\n\
-     [Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/local/bin/windows-setup\n\n\
+     [Service]\nType=notify\nTimeoutStartSec=infinity\nExecStart=/usr/local/bin/windows-setup\n\n\
      [Install]\nWantedBy=multi-user.target\n"
 }
 
