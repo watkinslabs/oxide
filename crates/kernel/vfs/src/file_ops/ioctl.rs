@@ -35,6 +35,17 @@ pub struct Ext4TuneParams {
     pub mount_opts: [u8; 64],
 }
 
+/// Native `struct ext4_new_group_input` copied by the syscall ABI owner.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Ext4NewGroupInput {
+    pub group: u32,
+    pub block_bitmap: u64,
+    pub inode_bitmap: u64,
+    pub inode_table: u64,
+    pub blocks_count: u32,
+    pub reserved_blocks: u16,
+}
+
 pub const EXT4_TUNE_FL_ERRORS_BEHAVIOR: u32 = 0x0000_0001;
 pub const EXT4_TUNE_FL_MNT_COUNT: u32 = 0x0000_0002;
 pub const EXT4_TUNE_FL_MAX_MNT_COUNT: u32 = 0x0000_0004;

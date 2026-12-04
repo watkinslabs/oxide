@@ -135,6 +135,8 @@ pub(crate) const FS_IOC_SETVERSION: u64 = 0x4008_7602;
 pub(crate) const EXT4_IOC_GETVERSION: u64 = 0x8008_6603;
 pub(crate) const EXT4_IOC_SETVERSION: u64 = 0x4008_6604;
 pub(crate) const EXT4_IOC_GROUP_EXTEND: u64 = 0x4008_6607;
+pub(crate) const EXT4_IOC_GROUP_ADD: u64 = 0x4028_6608;
+pub(crate) const EXT4_IOC_RESIZE_FS: u64 = 0x4008_6610;
 pub(crate) const EXT4_IOC_SWAP_BOOT: u64 = 0x0000_6611;
 pub(crate) const EXT4_IOC_PRECACHE_EXTENTS: u64 = 0x0000_6612;
 pub(crate) const EXT4_IOC_CLEAR_ES_CACHE: u64 = 0x0000_6628;
@@ -142,6 +144,19 @@ pub(crate) const EXT4_IOC_GETSTATE: u64 = 0x4004_6629;
 pub(crate) const EXT4_IOC_CHECKPOINT: u64 = 0x4004_662B;
 pub(crate) const EXT4_IOC_SHUTDOWN: u64 = 0x8004_587D;
 pub(crate) const EXT4_U32_BYTES: u64 = 4;
+pub(crate) const EXT4_NEW_GROUP_BYTES: u64 = 40;
+
+pub(crate) fn ext4_new_group_decode(bytes: &[u8; EXT4_NEW_GROUP_BYTES as usize])
+    -> vfs::Ext4NewGroupInput
+{
+    let u16_at = |off: usize| u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap());
+    let u32_at = |off: usize| u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+    let u64_at = |off: usize| u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
+    vfs::Ext4NewGroupInput {
+        group: u32_at(0), block_bitmap: u64_at(8), inode_bitmap: u64_at(16),
+        inode_table: u64_at(24), blocks_count: u32_at(32), reserved_blocks: u16_at(36),
+    }
+}
 
 pub(crate) const FS_IOC_ENABLE_VERITY: u64 = fsverity::ioctl::ENABLE_VERITY as u64;
 pub(crate) const FS_IOC_MEASURE_VERITY: u64 = fsverity::ioctl::MEASURE_VERITY as u64;
