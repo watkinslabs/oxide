@@ -1,62 +1,85 @@
-//! x86-64 forwarders: each exported service name jumps to the NTDLL stub it
-//! names, resolved on its first call and cached in its slot. A name NTDLL
-//! does not export answers `STATUS_NOT_IMPLEMENTED`.
+//! x86-64 forwarders: each exported name jumps to the NTDLL export it names,
+//! resolved on its first call and cached in its slot. A name NTDLL does not
+//! export answers `STATUS_NOT_IMPLEMENTED`.
+//!
+//! A Unix library calls these names with the System V convention (its
+//! `WINAPI` is empty); NTDLL's exports take the Windows convention. The
+//! forwarder moves the four register arguments, spills the fifth and sixth
+//! into the Windows stack slots and copies the System V stack arguments
+//! after them, then calls the export inside its own frame.
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::lookup::{self, Memory};
-use super::names::{for_each_service, SERVICE_COUNT};
+use super::names::{for_each_export, for_each_service, EXPORT_NAMES, FORWARD_COUNT, SERVICE_NAMES};
 
 /// Process PEB the loader list is read from; set once before any PE code runs.
 static PEB: AtomicU64 = AtomicU64::new(0);
-/// Resolved stub address per service, zero until its first call.
-static SLOTS: [AtomicU64; SERVICE_COUNT] = [const { AtomicU64::new(0) }; SERVICE_COUNT];
-static REPORTED: [AtomicBool; SERVICE_COUNT] = [const { AtomicBool::new(false) }; SERVICE_COUNT];
+/// Resolved target address per name, zero until its first call.
+static SLOTS: [AtomicU64; FORWARD_COUNT] = [const { AtomicU64::new(0) }; FORWARD_COUNT];
+static REPORTED: [AtomicBool; FORWARD_COUNT] = [const { AtomicBool::new(false) }; FORWARD_COUNT];
 
-macro_rules! names_table { ($($index:literal $name:ident),* $(,)?) => {
-    /// Service names, indexed like `SLOTS`.
-    pub(super) const NAMES: [&str; SERVICE_COUNT] = [$(stringify!($name)),*];
-} }
-for_each_service!(names_table);
+fn name_of(index: usize) -> &'static str {
+    SERVICE_NAMES.get(index).copied().unwrap_or_else(|| EXPORT_NAMES[index - SERVICE_NAMES.len()])
+}
 
 macro_rules! forwarders { ($($index:literal $name:ident),* $(,)?) => { $(
-    /// Forward to the NTDLL service stub of the same name.
+    /// Forward to the NTDLL export of the same name.
     #[unsafe(no_mangle)]
     #[unsafe(naked)]
-    pub unsafe extern "win64" fn $name() {
-        core::arch::naked_asm!("lea r11, [rip + {slots} + {offset}]", "jmp {resolve}",
-            slots = sym SLOTS, offset = const $index * 8, resolve = sym resolve_and_enter);
+    pub unsafe extern "C" fn $name() {
+        core::arch::naked_asm!("lea r11, [rip + {slots} + {offset}]", "jmp {enter}",
+            slots = sym SLOTS, offset = const $index * 8, enter = sym sysv_to_win64);
     }
 )* } }
 for_each_service!(forwarders);
+for_each_export!(forwarders);
 
 /// Record the process PEB. # C: O(1)
 pub fn set_peb(peb: u64) { PEB.store(peb, Ordering::Release); }
 
-/// Slot in r11. A resolved slot is entered directly; otherwise the Windows
-/// argument registers, the Windows callee-saved `rdi`/`rsi` and `xmm6-15`
-/// are kept across the System V resolver, which answers the target.
+/// System V arguments copied from the caller's stack: the widest NTDLL
+/// export takes 17 arguments, six of them in registers.
+pub(super) const STACK_ARGS: usize = 12;
+/// Callee frame: 32-byte home area, arguments five and six, then the copied
+/// stack arguments; a multiple of 16 so the call leaves the stack aligned.
+const FRAME: usize = 0x30 + 8 * STACK_ARGS;
+const _: () = assert!(FRAME % 16 == 0);
+
+/// Slot in r11, System V arguments in place. An unresolved slot is resolved
+/// first, keeping the argument registers across the System V resolver; the
+/// target is then called with the Windows convention. Callee-saved registers
+/// of both conventions survive: the target preserves `rbx`, `rbp`, `r12-15`.
 #[unsafe(naked)]
-unsafe extern "C" fn resolve_and_enter() {
+pub(super) unsafe extern "C" fn sysv_to_win64() {
     core::arch::naked_asm!(
-        "mov rax, [r11]", "test rax, rax", "jz 2f", "jmp rax",
-        "2:",
-        "push rcx", "push rdx", "push r8", "push r9", "push r11", "push rdi", "push rsi",
-        "sub rsp, 160",
-        "movdqu [rsp], xmm6", "movdqu [rsp + 16], xmm7", "movdqu [rsp + 32], xmm8", "movdqu [rsp + 48], xmm9",
-        "movdqu [rsp + 64], xmm10", "movdqu [rsp + 80], xmm11", "movdqu [rsp + 96], xmm12", "movdqu [rsp + 112], xmm13",
-        "movdqu [rsp + 128], xmm14", "movdqu [rsp + 144], xmm15",
+        "push rbp", "mov rbp, rsp",
+        "mov rax, [r11]", "test rax, rax", "jnz 2f",
+        "push rdi", "push rsi", "push rdx", "push rcx", "push r8", "push r9",
         "mov rdi, r11",
         "call {resolve}",
-        "movdqu xmm6, [rsp]", "movdqu xmm7, [rsp + 16]", "movdqu xmm8, [rsp + 32]", "movdqu xmm9, [rsp + 48]",
-        "movdqu xmm10, [rsp + 64]", "movdqu xmm11, [rsp + 80]", "movdqu xmm12, [rsp + 96]", "movdqu xmm13, [rsp + 112]",
-        "movdqu xmm14, [rsp + 128]", "movdqu xmm15, [rsp + 144]",
-        "add rsp, 160",
-        "pop rsi", "pop rdi", "pop r11", "pop r9", "pop r8", "pop rdx", "pop rcx",
-        "jmp rax",
-        resolve = sym resolve);
+        "pop r9", "pop r8", "pop rcx", "pop rdx", "pop rsi", "pop rdi",
+        "2:",
+        "sub rsp, {frame}",
+        "mov [rsp + 0x20], r8", "mov [rsp + 0x28], r9",
+        "mov r10, [rbp + 0x10]", "mov [rsp + 0x30], r10",
+        "mov r10, [rbp + 0x18]", "mov [rsp + 0x38], r10",
+        "mov r10, [rbp + 0x20]", "mov [rsp + 0x40], r10",
+        "mov r10, [rbp + 0x28]", "mov [rsp + 0x48], r10",
+        "mov r10, [rbp + 0x30]", "mov [rsp + 0x50], r10",
+        "mov r10, [rbp + 0x38]", "mov [rsp + 0x58], r10",
+        "mov r10, [rbp + 0x40]", "mov [rsp + 0x60], r10",
+        "mov r10, [rbp + 0x48]", "mov [rsp + 0x68], r10",
+        "mov r10, [rbp + 0x50]", "mov [rsp + 0x70], r10",
+        "mov r10, [rbp + 0x58]", "mov [rsp + 0x78], r10",
+        "mov r10, [rbp + 0x60]", "mov [rsp + 0x80], r10",
+        "mov r10, [rbp + 0x68]", "mov [rsp + 0x88], r10",
+        "mov r9, rcx", "mov r8, rdx", "mov rdx, rsi", "mov rcx, rdi",
+        "call rax",
+        "leave", "ret",
+        resolve = sym resolve, frame = const FRAME);
 }
 
-/// The answer for a service NTDLL does not export.
+/// The answer for a name NTDLL does not export.
 #[unsafe(naked)]
 unsafe extern "win64" fn not_implemented() {
     core::arch::naked_asm!("mov eax, 0xc0000002", "ret");
@@ -72,17 +95,22 @@ impl Memory for Current {
     fn u64(&self, at: u64) -> Option<u64> { (at != 0).then(|| unsafe { core::ptr::read_unaligned(at as *const u64) }) }
 }
 
-/// Resolve the service of `slot` and cache it. # C: O(modules + exports)
+/// Resolve the export of `slot` and cache it; a slot outside the table has
+/// no export. # C: O(modules + exports)
 extern "C" fn resolve(slot: *const AtomicU64) -> u64 {
-    let index = (slot as usize - SLOTS.as_ptr() as usize) / core::mem::size_of::<AtomicU64>();
-    let name = NAMES[index];
+    let offset = (slot as usize).wrapping_sub(SLOTS.as_ptr() as usize);
+    let index = offset / core::mem::size_of::<AtomicU64>();
+    if offset % core::mem::size_of::<AtomicU64>() != 0 || index >= FORWARD_COUNT {
+        return not_implemented as unsafe extern "win64" fn() as usize as u64;
+    }
+    let name = name_of(index);
     let peb = PEB.load(Ordering::Acquire);
     let found = (peb != 0).then(|| lookup::module_base(&Current, peb, lookup::NTDLL)).flatten()
         .and_then(|base| lookup::export_address(&Current, base, name));
     match found {
         Some(target) => { SLOTS[index].store(target, Ordering::Release); target }
         None => {
-            if !REPORTED[index].swap(true, Ordering::Relaxed) { eprintln!("windows-runtime: Unix-side {name} has no NTDLL stub yet"); }
+            if !REPORTED[index].swap(true, Ordering::Relaxed) { eprintln!("windows-runtime: Unix-side {name} has no NTDLL export yet"); }
             not_implemented as unsafe extern "win64" fn() as usize as u64
         }
     }

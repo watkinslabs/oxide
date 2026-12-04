@@ -20,7 +20,9 @@ FROZEN 2026-12-01. Dep:`31fd`,`01`,`02`,`06`,`13`,`31b`,`31l`,`31m`,`52`,`53`. P
 - Failed attachment or handle writeback joins the pthread. Successful pthreads release libc resources through normal pthread return. TEB/Windows-stack mappings remain Task-owned until canonical kernel exit after libc TLS teardown; NTDLL's private pthread key cannot outlive its borrowed TEB.
 - Enter saves the child's native continuation on its canonical Task. PE return and NT termination restore that continuation and return through libc; terminal kernel exit releases Windows mappings. Forced termination skips Windows callbacks; kernel never fabricates NPTL state or invokes libc from a raw child.
 - Forced termination is consumed at return-to-user before suspension when interrupted PC belongs to a registered PE and no native factory callback level is active. Native ELF execution completes before consuming termination, preserving libc lock/cleanup ownership. Explicit PE-return consumes queued termination too. Kernel process destruction remains authoritative for fatal process-wide teardown; native cleanup is not run on a different Task.
-- Private `NtQueryVirtualMemory` class `1006`, version `1`, carries factory registration, child prepare/ready, creator publication/completion, child enter/return/release. Its operations validate process ownership and task-owned creation phase before mutation.
+- System thread (`PsCreateSystemThread`, Unix side): op `CREATE_SYSTEM` runs the same factory admission, preparation, attachment and publication; PREPARE answers its native start and parameter; ENTER saves the continuation and answers `ENTERED_NATIVE`, and the child runs the start on its own pthread stack, never entering PE. Body return ends with status 1; `PsTerminateSystemThread(status)` is RETURN; a queued termination is consumed only at a PE PC, as above. Handle access maps like `NtCreateThreadEx`'s; never created suspended.
+- A system thread is absent from `NtGetNextThread`, the process thread list and `ThreadAmILastThread`; APC queueing and context get/set on it answer `STATUS_ACCESS_DENIED`; it runs no user-mode callbacks (`31fd§7`).
+- Private `NtQueryVirtualMemory` class `1006`, version `2`, carries factory registration, child prepare/ready, creator publication/completion, child enter/return/release and system-thread creation. Its operations validate process ownership and task-owned creation phase before mutation.
 
 ## 3 Tests
 
@@ -28,4 +30,4 @@ FROZEN 2026-12-01. Dep:`31fd`,`01`,`02`,`06`,`13`,`31b`,`31l`,`31m`,`52`,`53`. P
 - all published TEB pointers and IDs match the requested process/thread identity;
 - x86-64 and AArch64 kernel checks compile the same publication path;
 - the normal Windows compatibility suite includes the environment allocator tests.
-- Native factory tests exercise real pthread TLS, same TID at preparation/attachment/entry, failed attachment rollback, suspended publication and native return cleanup.
+- Native factory tests exercise real pthread TLS, same TID at preparation/attachment/entry, failed attachment rollback, suspended publication and native return cleanup; a system child passes the same gate and enters its native start.

@@ -33,7 +33,7 @@ pub mod dynamic;
 pub mod shared_object;
 pub use shared_object::{parse_shared_object, SharedObject};
 pub mod dynsym;
-pub use dynsym::{collect_dynamic_symbols, read_dynamic_symbol, DynamicSymbol};
+pub use dynsym::{collect_dynamic_symbols, collect_undefined_symbols, needed_names, read_dynamic_symbol, DynamicSymbol};
 pub mod hash;
 pub mod dwarf;
 pub mod cfa;

@@ -25,15 +25,19 @@ pub(super) fn prepare(task: &Task, creator: u64, generation: u64, output: u64) -
         Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); return abi::NO_MEMORY; }
     };
     let rollback = || { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); };
-    if uaccess::put_user_u64(output, teb.as_u64()).is_err()
-        || output.checked_add(8).is_none_or(|p| uaccess::put_user_u64(p, parent.nt_peb()).is_err()) { rollback(); return abi::INVALID; }
+    // Prepared: TEB, PEB, then the native start and parameter of a system thread (zero otherwise).
+    let (native_start, native_parameter) = if request.system { (request.start, request.parameter) } else { (0, 0) };
+    let words = [teb.as_u64(), parent.nt_peb(), native_start, native_parameter];
+    if words.iter().enumerate().any(|(i, word)| output.checked_add(8 * i as u64)
+        .is_none_or(|at| uaccess::put_user_u64(at, *word).is_err())) { rollback(); return abi::INVALID; }
     let mut parent_state = parent.nt_native_thread.lock();
     let Some(pending) = parent_state.request.as_mut().filter(|pending| pending.generation == generation && pending.child.is_none()) else {
         drop(parent_state); rollback(); return abi::INVALID;
     };
     pending.child = Some(task.tid);
     task.nt_native_thread.lock().child = Some(Child { creator, generation, phase: Phase::Preparing,
-        stack: stack.as_u64(), size: request.stack_size, start: request.start, parameter: request.parameter });
+        stack: stack.as_u64(), size: request.stack_size, start: request.start, parameter: request.parameter,
+        system: request.system });
     drop(parent_state);
     let _ = sched::nt_object::ThreadDesktop::inherit_thread(&parent, task);
     task.set_nt_peb(parent.nt_peb()); task.set_nt_teb(teb.as_u64()); task.set_nt_start_address(request.start);
@@ -52,7 +56,7 @@ pub(super) fn publish(parent: &Task) -> u64 {
     }
     drop(state);
     let table = parent.thread_group.nt_handles();
-    match crate::nt_thread_lifecycle::publish(&child, &table, crate::nt_access::THREAD_ALL_ACCESS, request.suspended,
+    match crate::nt_thread_lifecycle::publish(&child, &table, request.access, request.suspended,
         |handle| uaccess::put_user_u64(request.output, u64::from(handle.raw())).map_err(|_| ()),
         |child| { let _ = child.nt_native_thread.lock().advance(Phase::Ready, Phase::Published); },
         || crate::nt_thread_lifecycle::cancel_native_publication(&child)) {

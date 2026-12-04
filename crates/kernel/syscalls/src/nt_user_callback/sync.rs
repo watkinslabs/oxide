@@ -227,3 +227,31 @@ pub(crate) fn read_reply(reply: &Reply, max: usize) -> Option<Vec<u8>> {
     if len != 0 && uaccess::copy_from_user(&mut bytes, reply.ret_ptr).is_err() { return None; }
     Some(bytes)
 }
+
+/// A Unix library's `KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)`
+/// (`31fd§7`): one dispatcher level on the calling thread, its reply pointer
+/// and length written back, its status answered. `None` for another query.
+/// # C: O(len) plus the callback; # Sleeps: yes
+/// # Ctx: NT syscall work fn, IRQs on, no lock held
+pub(crate) fn unix_dispatch(call: syscall::nt::NtCall) -> Option<u64> {
+    use syscall::nt_native_callback as abi;
+    if call.service != syscall::nt::NtService::QueryVirtualMemory || call.args.a2 != abi::INFO_CLASS { return None; }
+    let a = call.args;
+    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return Some(abi::STATUS_INVALID_PARAMETER); };
+    let admitted = {
+        let state = task.nt_native_thread.lock();
+        super::unix_admit::admit(a.a3, state.callbacks_ready(), state.system_thread())
+    };
+    let len = match admitted { Ok(len) => len, Err(status) => return Some(status) };
+    let mut payload = Vec::new();
+    if payload.try_reserve_exact(len).is_err() { return Some(abi::STATUS_STACK_OVERFLOW); }
+    payload.resize(len, 0);
+    if len != 0 && uaccess::copy_from_user(&mut payload, a.a1).is_err() { return Some(abi::STATUS_ACCESS_VIOLATION); }
+    let reply = match call_with(Entry::Dispatcher { id: a.a0 as u32 }, &mut payload, |_, _| {}) {
+        Ok(reply) => reply, Err(status) => return Some(status),
+    };
+    if uaccess::put_user_u64(a.a4, reply.ret_ptr).is_err() || uaccess::put_user_u32(a.a5, reply.ret_len).is_err() {
+        return Some(abi::STATUS_ACCESS_VIOLATION);
+    }
+    Some(reply.status as u64)
+}

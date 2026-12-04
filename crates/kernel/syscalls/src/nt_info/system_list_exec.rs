@@ -155,24 +155,26 @@ fn processes() -> Vec<list::Process> {
         let name = task.exe_path().map(|path| path.encode_utf16().collect::<Vec<u16>>()).unwrap_or_default();
         let vm = task.clone_mm().map(|mm| crate::nt_process_vm_counters::encode(&mm.accounting_snapshot())).unwrap_or([0u8; 96]);
         let mut io = records::Io::default();
-        let threads = threads_of(&task).iter().map(|member| {
+        let threads = threads_of(&task).iter().filter_map(|member| {
             io.reads += member.io_syscr.load(Ordering::Relaxed);
             io.writes += member.io_syscw.load(Ordering::Relaxed);
             io.read_bytes += member.io_rchar.load(Ordering::Relaxed);
             io.write_bytes += member.io_wchar.load(Ordering::Relaxed);
+            // A system thread is not listed among the process's threads (`31n§2`).
+            if member.nt_native_thread.lock().system_thread() { return None; }
             let nt = member.nt_sched_snapshot();
             let state = match member.state() {
                 sched::TaskState::Zombie => list::THREAD_STATE_TERMINATED,
                 sched::TaskState::Runnable | sched::TaskState::Waking => list::THREAD_STATE_RUNNING,
                 _ => list::THREAD_STATE_WAITING,
             };
-            list::Thread {
+            Some(list::Thread {
                 kernel: records::ticks_100ns(member.stime_ns.load(Ordering::Relaxed)),
                 user: records::ticks_100ns(member.utime_ns.load(Ordering::Relaxed)),
                 create: nt_time_of_boottime(member.start_boottime_ns), tid: member.tid as u64,
                 priority: member.nt_current_priority() as u32, base_priority: nt.base_priority as u32, state,
                 start: member.nt_start_address(), teb: member.nt_teb(),
-            }
+            })
         }).collect();
         out.push(list::Process {
             create: nt_time_of_boottime(task.start_boottime_ns), user: records::ticks_100ns(user),

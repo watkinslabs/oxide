@@ -54,7 +54,8 @@ fn spawn(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &Args) -
     let runtime = cur.thread_group.nt_thread_start();
     if runtime.is_none() { return STATUS_INVALID_PARAMETER; }
     if crate::nt_native_thread::factory(cur).is_some() {
-        return crate::nt_native_thread::begin(cur, a.handle, a.start, a.parameter, stack_size, suspended);
+        return crate::nt_native_thread::begin(cur, a.handle, a.start, a.parameter, stack_size, suspended,
+            abi::granted_access(a.desired_access), false);
     }
     // SAFETY: the running NT task owns this address-space slot;
     // the clone pins it while the unpublished child is prepared.

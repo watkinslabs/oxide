@@ -65,7 +65,9 @@ fn produce(record: Record, task: &Task) -> Vec<u8> {
         Record::StartAddress => task.nt_start_address().to_le_bytes().to_vec(),
         Record::GroupInformation => records::group_affinity(affinity).to_vec(),
         Record::AmILastThread => {
-            let live = threads_of(task).iter().filter(|member| !matches!(member.state(), sched::TaskState::Zombie)).count();
+            // System threads do not count toward the process's last thread (`31n§2`).
+            let live = threads_of(task).iter().filter(|member| !matches!(member.state(), sched::TaskState::Zombie)
+                && !member.nt_native_thread.lock().system_thread()).count();
             word((live == 1) as u32)
         }
         Record::IsIoPending => word(task.core.in_iowait.load(Ordering::Acquire) as u32),

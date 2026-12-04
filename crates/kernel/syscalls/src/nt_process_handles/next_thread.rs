@@ -13,11 +13,13 @@ use crate::nt_thread_enum;
 /// The walk has passed the last thread of the process.
 const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
 
-/// Identities of one process's threads, in the registry's order. # C: O(N_tasks)
+/// Identities of one process's threads, in the registry's order; system
+/// threads are not among them (`31n§2`). # C: O(N_tasks)
 fn thread_order(tgid: u32) -> alloc::vec::Vec<u32> {
     let mut order: alloc::vec::Vec<u32> = sched::registry::thread_group(tgid).iter()
         .filter(|task| !task.reaped.load(core::sync::atomic::Ordering::Acquire)
-            && !task.kernel_thread.load(core::sync::atomic::Ordering::Acquire))
+            && !task.kernel_thread.load(core::sync::atomic::Ordering::Acquire)
+            && !task.nt_native_thread.lock().system_thread())
         .map(|task| task.tid)
         .collect();
     order.sort_unstable();

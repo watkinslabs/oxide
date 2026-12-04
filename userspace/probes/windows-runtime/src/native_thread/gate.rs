@@ -6,7 +6,8 @@ pub(super) trait Ops: Send + Sync + 'static {
     fn attach(&self, prepared: Prepared) -> Result<(), u64>;
     fn ready(&self) -> Result<(), u64>;
     fn publish(&self) -> Result<(), u64>;
-    fn enter(&self) -> u64;
+    /// Run the thread: PE entry, or the native start of a system thread.
+    fn enter(&self, prepared: Prepared) -> u64;
     fn release(&self);
 }
 
@@ -46,7 +47,7 @@ pub(super) fn create<O: Ops>(ops: Arc<O>, request: FactoryRequest) -> u64 {
             child_ops.release(); signal(&child_gate.prepared, status as u32); return;
         }
         signal(&child_gate.prepared, READY);
-        if wait(&child_gate.go) == START { let _ = child_ops.enter(); }
+        if wait(&child_gate.go) == START { let _ = child_ops.enter(prepared); }
         child_ops.release();
         // Returning through std's pthread entry releases native TLS/stack and
         // robust-list/clear-TID state on the very thread that acquired them.

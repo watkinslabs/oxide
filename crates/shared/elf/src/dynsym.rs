@@ -49,6 +49,35 @@ pub fn collect_dynamic_symbols<'a>(file: &'a [u8], object: &SharedObject<'_>) ->
     Ok(symbols)
 }
 
+/// Collect the undefined (imported) dynamic symbols: the names the dynamic
+/// loader binds against other objects. # C: O(N_symbols)
+pub fn collect_undefined_symbols<'a>(file: &'a [u8], object: &SharedObject<'_>) -> Result<alloc::vec::Vec<DynamicSymbol<'a>>, ElfError> {
+    let count = if let Some(hash) = object.dynamic.hash_addr { sysv_symbol_count(file, object, hash)? }
+        else if let Some(hash) = object.dynamic.gnu_hash_addr { gnu_symbol_count(file, object, hash)? }
+        else { return Err(ElfError::Einval); };
+    if count > MAX_DYNAMIC_SYMBOLS { return Err(ElfError::Einval); }
+    let mut symbols = alloc::vec::Vec::new();
+    for index in 1..count {
+        let symbol = read_dynamic_symbol(file, object, index)?;
+        if !symbol.defined && !symbol.name.is_empty() { symbols.push(symbol); }
+    }
+    Ok(symbols)
+}
+
+/// The object's `DT_NEEDED` names, in order. # C: O(needed)
+pub fn needed_names<'a>(file: &'a [u8], object: &SharedObject<'_>) -> Result<alloc::vec::Vec<&'a [u8]>, ElfError> {
+    let dynamic = &object.dynamic;
+    let strtab = dynamic.strtab_addr.ok_or(ElfError::Einval)?;
+    let strsz = dynamic.strtab_size.ok_or(ElfError::Einval)?;
+    let str_off = vaddr_to_file(object.parsed.loads.as_slice(), strtab, strsz).ok_or(ElfError::Einval)?;
+    let table = file.get(str_off..str_off.checked_add(strsz as usize).ok_or(ElfError::Einval)?).ok_or(ElfError::Einval)?;
+    dynamic.needed.iter().map(|off| {
+        let rest = table.get(*off as usize..).ok_or(ElfError::Einval)?;
+        let end = rest.iter().position(|b| *b == 0).ok_or(ElfError::Einval)?;
+        Ok(&rest[..end])
+    }).collect()
+}
+
 fn sysv_symbol_count(file: &[u8], object: &SharedObject<'_>, address: u64) -> Result<u64, ElfError> {
     let off = vaddr_to_file(object.parsed.loads.as_slice(), address, 8).ok_or(ElfError::Einval)?;
     Ok(u64::from(u32_at(file, off + 4)?))
@@ -101,6 +130,23 @@ mod tests {
         let loads = [LoadSegment { flags: crate::parser::PFlags::R, file_off: 0x200, file_sz: 0x80, vaddr: 0x1000, mem_sz: 0x1000, align: 0x1000 }];
         assert_eq!(vaddr_to_file(&loads, 0x1010, 16), Some(0x210));
         assert_eq!(vaddr_to_file(&loads, 0x1078, 16), None);
+    }
+
+    /// The host math library imports from the C library and needs it; its
+    /// imports never include its own exports.
+    #[test]
+    fn host_libm_imports_and_needed_names_are_collectible() {
+        let path = ["/lib64/libm.so.6", "/usr/lib64/libm.so.6", "/lib/x86_64-linux-gnu/libm.so.6"].into_iter()
+            .find(|path| std::path::Path::new(path).is_file()).expect("host math library");
+        let bytes = std::fs::read(path).unwrap();
+        let object = crate::parse_shared_object(&bytes, crate::EM_X86_64).unwrap();
+        let imports = collect_undefined_symbols(&bytes, &object).unwrap();
+        let exports = collect_dynamic_symbols(&bytes, &object).unwrap();
+        assert!(imports.iter().any(|symbol| symbol.name == b"qsort"));
+        assert!(imports.iter().all(|symbol| !symbol.defined));
+        assert!(!imports.iter().any(|symbol| symbol.name == b"sin"));
+        assert!(exports.iter().any(|symbol| symbol.name == b"sin"));
+        assert!(needed_names(&bytes, &object).unwrap().contains(&&b"libc.so.6"[..]));
     }
 
     #[test]

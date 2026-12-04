@@ -3,7 +3,7 @@ use crate::{Task, SchedClass};
 
 fn child() -> Child {
     Child { creator: 701, generation: 1, phase: Phase::Preparing,
-        stack: 0x10000, size: 0x10000, start: 0x400000, parameter: 9 }
+        stack: 0x10000, size: 0x10000, start: 0x400000, parameter: 9, system: false }
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn native_resume_and_terminal_status_remain_on_the_same_task() {
     assert!(!state.termination_ready(false));
     assert!(state.termination_ready(true));
     state.request = Some(Request { generation: 2, output: 0, start: 0, parameter: 0,
-        stack_size: 0x10000, suspended: false, child: None });
+        stack_size: 0x10000, suspended: false, child: None, access: 0, system: false });
     assert!(!state.termination_ready(true));
     state.request = None;
     let (frame, status) = state.finish(0).unwrap();
@@ -75,4 +75,19 @@ fn terminal_status_remains_visible_until_finish_or_cleanup_across_personality_ch
         assert!(guard.take_exiting_child().is_some());
         assert_eq!(native.pending_termination(), None);
     }
+}
+
+/// The system-thread mark lives on the child's own attachment, from
+/// preparation until its exit retires the attachment.
+#[test]
+fn system_thread_mark_follows_the_attachment() {
+    let task = Task::new(705, "native-system", SchedClass::Normal { weight: 1024 });
+    let mut state = task.nt_native_thread.lock();
+    assert!(!state.system_thread());
+    state.child = Some(child());
+    assert!(!state.system_thread());
+    state.child = Some(Child { system: true, ..child() });
+    assert!(state.system_thread());
+    assert!(state.take_exiting_child().is_some());
+    assert!(!state.system_thread());
 }

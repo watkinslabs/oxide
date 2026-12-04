@@ -141,4 +141,10 @@ grep -qw __wine_get_vulkan_driver <<<"$win32u_exports" \
     || die "win32u.so exports no Vulkan driver entry"
 ! grep -qw __wine_set_user_driver <<<"$win32u_exports" \
     || die "win32u.so is the stock window system — the Oxide win32u patch did not reach the build"
+# Every ntdll.so name a Unix library imports is served by the bootstrap image
+# or refuses that library at load; the classified set is checked in. A changed
+# set (new Wine, new patch) must be classified before it ships.
+IMPORTS="$REPO_ROOT/userspace/probes/windows-runtime/src/native_ntdll/unix_imports.txt"
+diff -u "$IMPORTS" <("$REPO_ROOT/tools/wine-unix-imports.sh" "$OUT/x86_64-unix") \
+    || die "Unix-library ntdll.so imports changed — classify them in native_ntdll/imports.rs and regenerate $IMPORTS"
 echo "build-wine-runtime: wine=$WINE_VERSION profile=$WINE_PROFILE modules=$modules unixlibs=$unixlibs out=$OUT"

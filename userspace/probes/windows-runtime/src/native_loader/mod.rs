@@ -1,8 +1,10 @@
-//! Module manifest: attach binds the libc thread to its NT identity; publish
-//! opens a Unix library through the process dynamic loader and registers its
-//! Unix-call table; helper is the kernel-entered loader callback (`31y§2`);
-//! platform holds the per-arch entry and return legs.
+//! Module manifest: attach binds the libc thread to its NT identity; imports
+//! refuses a Unix library importing an `ntdll.so` name nothing here serves;
+//! publish opens a Unix library through the process dynamic loader and
+//! registers its Unix-call table; helper is the kernel-entered loader
+//! callback (`31y§2`); platform holds the per-arch entry and return legs.
 mod attach;
+pub mod imports;
 mod publish;
 mod helper;
 #[cfg(target_arch = "x86_64")]
