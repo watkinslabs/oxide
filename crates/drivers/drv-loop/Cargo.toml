@@ -9,6 +9,7 @@ path = "src/lib.rs"
 block = { path = "../../kernel/block" }
 vfs   = { path = "../../kernel/vfs" }
 sync  = { path = "../../shared/sync" }
+sched = { path = "../../kernel/sched" }
 syscall = { path = "../../kernel/syscall" }
 
 [features]

@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use block::{BlockDevice, BlockError, BlockOp, BlockRequest, KResult};
-use sync::{Spinlock, TaskList as LoopLockClass};
+use sched::rwsem::RwSem;
 
 use crate::config::Window;
 use crate::size::{backing_offset, capacity_sectors, SECTOR_BYTES};
@@ -37,8 +37,9 @@ pub trait Backing: Send + Sync {
     fn writable(&self) -> bool;
 }
 
-/// State a bound loop device carries. Mutable through one lock, because a
-/// `SET_STATUS` and an in-flight request must not see half of a window change.
+/// State a bound loop device carries. Mutable through one sleeping semaphore,
+/// because a `SET_STATUS` and an in-flight request must not see half of a
+/// window change, while backing-file I/O is allowed to sleep.
 struct Bound {
     backing: alloc::sync::Arc<dyn Backing>,
     window: Window,
@@ -49,7 +50,7 @@ struct Bound {
 /// A `/dev/loopN`.
 pub struct LoopDevice {
     number: u32,
-    state: Spinlock<Option<Bound>, LoopLockClass>,
+    state: RwSem<Option<Bound>>,
     /// Capacity in 512-byte sectors, republished whenever the window or the
     /// backing size changes so the block layer never has to take the lock.
     sectors: AtomicU64,
@@ -60,14 +61,17 @@ impl LoopDevice {
     /// until something binds a backing store to it — which is exactly what an
     /// added-but-unconfigured `/dev/loopN` does. # C: O(1)
     pub fn new(number: u32) -> Self {
-        Self { number, state: Spinlock::new(None), sectors: AtomicU64::new(0) }
+        Self { number, state: RwSem::new(None), sectors: AtomicU64::new(0) }
     }
 
     /// # C: O(1)
     pub fn number(&self) -> u32 { self.number }
 
     /// # C: O(1)
-    pub fn is_bound(&self) -> bool { self.state.lock().is_some() }
+    pub fn is_bound(&self) -> bool {
+        // SAFETY: status queries run in process context and retain no spinlock.
+        unsafe { self.state.read() }.is_some()
+    }
 
     /// Bind `backing` with `window`, `flags` and `block_size`, and publish the
     /// resulting capacity. `EBUSY` when already bound — the reference refuses
@@ -75,7 +79,9 @@ impl LoopDevice {
     /// # C: O(1)
     pub fn bind(&self, backing: alloc::sync::Arc<dyn Backing>, window: Window,
                 flags: u32, block_size: u32) -> KResult<()> {
-        let mut state = self.state.lock();
+        // SAFETY: configuration runs in process context and backing callbacks
+        // retain the read side while they may sleep.
+        let mut state = unsafe { self.state.write() };
         if state.is_some() { return Err(BlockError::Ebusy); }
         let sectors = capacity_sectors(backing.size_bytes(), window.offset, window.sizelimit);
         *state = Some(Bound { backing, window, flags, block_size });
@@ -87,7 +93,9 @@ impl LoopDevice {
     /// caller distinguishes "already clear" from "cleared it".
     /// # C: O(1)
     pub fn unbind(&self) -> KResult<()> {
-        let mut state = self.state.lock();
+        // SAFETY: ioctl teardown runs in process context; the write side waits
+        // for all in-flight backing callbacks to finish.
+        let mut state = unsafe { self.state.write() };
         if state.take().is_none() { return Err(BlockError::Enxio); }
         self.sectors.store(0, Ordering::Release);
         Ok(())
@@ -96,7 +104,8 @@ impl LoopDevice {
     /// Re-read the backing size and republish the capacity — `LOOP_SET_CAPACITY`.
     /// Returns the new sector count. # C: O(1)
     pub fn refresh_capacity(&self) -> KResult<u64> {
-        let state = self.state.lock();
+        // SAFETY: capacity refresh runs in process context.
+        let state = unsafe { self.state.read() };
         let bound = state.as_ref().ok_or(BlockError::Enxio)?;
         let sectors = capacity_sectors(bound.backing.size_bytes(), bound.window.offset, bound.window.sizelimit);
         self.sectors.store(sectors, Ordering::Release);
@@ -107,7 +116,8 @@ impl LoopDevice {
     /// republished because a moved window resizes the device.
     /// # C: O(1)
     pub fn set_window(&self, window: Window, flags: u32) -> KResult<()> {
-        let mut state = self.state.lock();
+        // SAFETY: configuration runs in process context.
+        let mut state = unsafe { self.state.write() };
         let bound = state.as_mut().ok_or(BlockError::Enxio)?;
         bound.window = window;
         bound.flags = flags;
@@ -119,7 +129,8 @@ impl LoopDevice {
     /// Current window, flags and block size, or `ENXIO` when unbound.
     /// # C: O(1)
     pub fn status(&self) -> KResult<(Window, u32, u32)> {
-        let state = self.state.lock();
+        // SAFETY: status queries run in process context.
+        let state = unsafe { self.state.read() };
         let bound = state.as_ref().ok_or(BlockError::Enxio)?;
         Ok((bound.window, bound.flags, bound.block_size))
     }
@@ -128,7 +139,8 @@ impl LoopDevice {
     /// stores it and republishes nothing, since block size does not change
     /// how many bytes the device holds. # C: O(1)
     pub fn set_block_size(&self, bsize: u32) -> KResult<()> {
-        let mut state = self.state.lock();
+        // SAFETY: configuration runs in process context.
+        let mut state = unsafe { self.state.write() };
         let bound = state.as_mut().ok_or(BlockError::Enxio)?;
         bound.block_size = bsize;
         Ok(())
@@ -140,7 +152,10 @@ impl LoopDevice {
     /// truncated file yields holes, not an I/O error.
     /// # C: O(len)
     fn read_bytes(&self, pos: u64, len: usize) -> KResult<Vec<u8>> {
-        let state = self.state.lock();
+        // SAFETY: synchronous block submission runs in process context. The
+        // sleeping read side deliberately spans the backing-file callback so
+        // unbind and window changes cannot replace its media mid-request.
+        let state = unsafe { self.state.read() };
         let bound = state.as_ref().ok_or(BlockError::Enxio)?;
         let file_bytes = bound.backing.size_bytes();
         let at = backing_offset(bound.window.offset, bound.window.sizelimit, file_bytes,
@@ -156,7 +171,9 @@ impl LoopDevice {
     /// and the ioctl layer refuses the write earlier with the right errno.
     /// # C: O(len)
     fn write_bytes(&self, pos: u64, data: &[u8]) -> KResult<()> {
-        let state = self.state.lock();
+        // SAFETY: synchronous block submission runs in process context; see
+        // `read_bytes` for why the guard spans the backing callback.
+        let state = unsafe { self.state.read() };
         let bound = state.as_ref().ok_or(BlockError::Enxio)?;
         if bound.flags & LO_FLAGS_READ_ONLY != 0 || !bound.backing.writable() {
             return Err(BlockError::Eio);
@@ -180,7 +197,8 @@ impl LoopDevice {
 
 impl BlockDevice for LoopDevice {
     fn is_read_only(&self) -> bool {
-        self.state.lock().as_ref().is_some_and(|bound| bound.flags & LO_FLAGS_READ_ONLY != 0 || !bound.backing.writable())
+        // SAFETY: block-device policy queries run in process context.
+        unsafe { self.state.read() }.as_ref().is_some_and(|bound| bound.flags & LO_FLAGS_READ_ONLY != 0 || !bound.backing.writable())
     }
 
     /// The device always addresses in 512-byte sectors whatever logical block
@@ -195,7 +213,8 @@ impl BlockDevice for LoopDevice {
     /// backing whenever a caller requests one.
     /// # C: O(1)
     fn queue_limits(&self) -> KResult<block::QueueLimits> {
-        let write_cache = self.state.lock().as_ref().is_some_and(|bound| {
+        // SAFETY: queue-limit discovery runs in process context.
+        let write_cache = unsafe { self.state.read() }.as_ref().is_some_and(|bound| {
             bound.backing.writable()
                 && bound.flags & LO_FLAGS_READ_ONLY == 0
                 && bound.flags & crate::uapi::LO_FLAGS_DIRECT_IO == 0
@@ -233,7 +252,10 @@ impl BlockDevice for LoopDevice {
     }
 
     fn flush(&self) -> KResult<()> {
-        let state = self.state.lock();
+        // SAFETY: flush is synchronous process-context I/O. Retaining the
+        // sleeping read side keeps the backing bound without disabling
+        // preemption while the filesystem flush waits.
+        let state = unsafe { self.state.read() };
         let bound = state.as_ref().ok_or(BlockError::Enxio)?;
         bound.backing.flush()
     }
