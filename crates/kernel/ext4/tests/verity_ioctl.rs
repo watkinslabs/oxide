@@ -203,17 +203,43 @@ fn enable_requires_the_ext4_verity_feature_and_failed_publication_rolls_back() {
             FileIoctlCmd::EnableVerity(arg())), Err(VfsError::Eopnotsupp));
     }
 
-    let (fs, _sb) = mount(formatted_disk(true), 0xE471_1670);
-    let inode = fs.state().create_at(b"/rollback", 0o644).expect("create rollback file");
+    let disk = formatted_disk(true);
     let bytes = payload();
-    assert_eq!(inode.write(0, &bytes), Ok(bytes.len()));
-    inode.i_mapping().expect("mapping").writeback().expect("writeback data");
-    let file = readonly(&inode);
-    let mut invalid = arg();
-    invalid.signature = vec![0x55; 17];
-    assert!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
-        FileIoctlCmd::EnableVerity(invalid)).is_err());
-    assert_eq!(inode.i_flags() & vfs::inode::S_VERITY, 0);
-    file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
-        FileIoctlCmd::EnableVerity(arg())).expect("retry after rollback");
+    {
+        let (fs, sb) = mount(disk.clone(), 0xE471_1670);
+        let inode = fs.state().create_at(b"/rollback", 0o644).expect("create rollback file");
+        assert_eq!(inode.write(0, &bytes), Ok(bytes.len()));
+        inode.i_mapping().expect("mapping").writeback().expect("writeback data");
+        let file = readonly(&inode);
+        let mut invalid = arg();
+        invalid.signature = vec![0x55; 17];
+        assert!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::EnableVerity(invalid)).is_err());
+        assert_eq!(inode.i_flags() & vfs::inode::S_VERITY, 0);
+        let mut unchanged = vec![0; bytes.len()];
+        assert_eq!(inode.read(0, &mut unchanged), Ok(bytes.len()));
+        assert_eq!(unchanged, bytes);
+        sb.sync_filesystem().expect("persist rollback state");
+    }
+    check_offline(&disk);
+
+    {
+        let (fs, sb) = mount(disk.clone(), 0xE471_1671);
+        let inode = fs.state().lookup_inode_any(b"/rollback").expect("rollback file after remount");
+        assert_eq!(inode.i_flags() & vfs::inode::S_VERITY, 0);
+        let mut unchanged = vec![0; bytes.len()];
+        assert_eq!(inode.read(0, &mut unchanged), Ok(bytes.len()));
+        assert_eq!(unchanged, bytes);
+        readonly(&inode).unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::EnableVerity(arg())).expect("retry after remounted rollback");
+        sb.sync_filesystem().expect("persist retried verity publication");
+    }
+    check_offline(&disk);
+
+    let (fs, _sb) = mount(disk, 0xE471_1672);
+    let inode = fs.state().lookup_inode_any(b"/rollback").expect("sealed retry after remount");
+    readonly(&inode).open_hook().expect("open retried verity file");
+    let mut verified = vec![0; bytes.len()];
+    assert_eq!(inode.read(0, &mut verified), Ok(bytes.len()));
+    assert_eq!(verified, bytes);
 }
