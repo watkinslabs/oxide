@@ -6,10 +6,10 @@ Current 2026-12-04 at baseline `bb869f538`, with B3903 active on BIGALLOC qualif
 
 | Status | Branch | Item | Evidence |
 |---|---|---|---|
-| READY TO CLOSE | B3903-ext4-bigalloc-qualification | Current lane | Hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 repaired; identical guest probe wired for final paired boot |
+| COMPLETE | B3903-ext4-bigalloc-qualification | Current lane | Candidate `35d48baf1`: hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 fixed; identical guest probe wired for final paired boot |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Prior lane | Merged as `bb869f538`; unified hosted/kernel DAX data, MM device-PFN ownership and mutation revocation |
 | RECORDED PASS | B3900-ext4-dio-dax-mmap-qualification | Native ext4 gate | 1,512/1,512 pass; zero ignored |
-| ONE CLAIMED | B3903-ext4-bigalloc-qualification | Direct ext4 ledger | KI-1522 owns the reproduced BIGALLOC range-shift alignment defect |
+| RECORDED CLEAN | PROGRAM | Direct ext4 ledger | Zero open critical, high, medium, or low rows owned by ext4 after KI-1522 closure |
 | RECORDED COMPLETE | C1612-ext4-mballoc-contracts | Current Linux contract registrations | 18/18 mapped; partial parameter mappings retain explicit gaps |
 | EXTERNAL RED | PROGRAM | ARM feature/stack gates | KI-1521: three untouched `syscalls::nt_file_name` dead-code warnings block debug-all and the strict ARM link before stack analysis; not an ext4 defect |
 | EXTERNAL RED | PROGRAM | Lint ratchet | KI-0027: current `origin/main` and B3901 fail on the same 64 unit/rule keys; B3901 has two fewer findings |
@@ -35,7 +35,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | Status | Branch | Priority | Surface | Present state | Required proof |
 |---|---|---:|---|---|---|
 | COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
-| READY TO CLOSE | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Commit and publish the hosted candidate; execute the probe only in the final paired boot |
+| FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Execute the probe only in the final paired boot |
 | OPEN | UNCLAIMED | 3 | Encryption and verity combinations | Common fscrypt and fs-verity owners plus ext4 storage adapters exist | Qualify combined encryption+verity media, software-fscrypt DIO, encrypted range shifts, remount, recovery, tamper detection and independent filesystem checks |
 | UNCLASSIFIED | UNCLAIMED | 4 | Resize | User-entry and backend completeness not reconciled | Inventory actual entrypoints, admission, backup propagation, journal interaction, recovery and error ordering; implement only reproduced gaps |
 | UNCLASSIFIED | UNCLAIMED | 5 | Atomic writes | Capability and end-to-end semantics not reconciled | Inventory advertisement, alignment, range limits, partial failure, concurrency and durability; implement only reproduced gaps |
@@ -69,7 +69,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3903-ext4-bigalloc-qualification | Wide geometry | Sparse 4 GiB media with 1 MiB clusters spans 16 groups at ratio 256; two-cluster accounting survives reopen and `e2fsck` without a device-sized RAM copy |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Mutation and recovery | Allocation, partial-cluster punch and truncation each survive journal-publication cuts with exact `i_blocks`, data and independent `e2fsck`; combination media covers xattr/quota release |
 | WIRED / FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | Guest boundary | `OXIDE_EXT4_BIGALLOC_SMOKE` injects one stock-tool format/mount/misaligned-refusal/aligned-shift/fsck probe into either architecture; no development boot |
-| READY TO CLOSE | B3903-ext4-bigalloc-qualification | Lane close | KI-1522 claimed; BIGALLOC image 7/7, allocator geometry 4/4, fsmap 1/1, ext4 lib 690/690 and xtask probe 1/1 pass; both target checks pass with only KI-1521 on ARM |
+| COMPLETE | B3903-ext4-bigalloc-qualification | Lane close | Candidate `35d48baf1`; KI-1522 fixed; BIGALLOC image 7/7, allocator geometry 4/4, fsmap 1/1, ext4 lib 690/690 and xtask probe 1/1 pass; both target checks pass with only KI-1521 on ARM |
 
 ## 6 Coverage batches
 
