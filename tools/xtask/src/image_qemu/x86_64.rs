@@ -366,7 +366,7 @@ pub(super) fn qemu_run_grub_x86_64(
             "-device", "ich9-ahci,id=ahci,bus=pcie.0",
             "-drive", ahci_drive.as_str(),
             "-device", "ide-hd,drive=sata0,bus=ahci.0,serial=oxahci0",
-            "-drive", &format!("if=none,id=root,format=raw,file={}", root_img.display()),
+            "-drive", &super::root_media::root_drive_spec(&root_img),
             "-device", "virtio-blk-pci,drive=root,bus=pcie.0,serial=oxide-root,disable-legacy=on,num-queues=2",
             "-drive", &format!("if=none,id=home,format=raw,file={}", home_img.display()),
             "-device", "virtio-blk-pci,drive=home,bus=pcie.0,serial=oxide-home,disable-legacy=on,num-queues=2",
@@ -384,7 +384,7 @@ pub(super) fn qemu_run_grub_x86_64(
         ]),
         HardwareProfile::NativePci if native_root_ahci => c.args([
             "-device", "ich9-ahci,id=boot-ahci,bus=pcie.0",
-            "-drive", &format!("if=none,id=root,format=raw,file={}", root_img.display()),
+            "-drive", &super::root_media::root_drive_spec(&root_img),
             "-device", "ide-hd,drive=root,bus=boot-ahci.0,serial=oxide-root",
             "-drive", &format!("if=none,id=home,format=raw,file={}", home_img.display()),
             "-device", "ide-hd,drive=home,bus=boot-ahci.1,serial=oxide-home",
@@ -393,7 +393,7 @@ pub(super) fn qemu_run_grub_x86_64(
             "-device", "ich9-ahci,id=boot-ahci,bus=pcie.0",
             "-drive", &format!("if=none,id=home,format=raw,file={}", home_img.display()),
             "-device", "ide-hd,drive=home,bus=boot-ahci.0,serial=oxide-home",
-            "-drive", &format!("if=none,id=root,format=raw,file={}", root_img.display()),
+            "-drive", &super::root_media::root_drive_spec(&root_img),
             "-device", "virtio-blk-pci,drive=root,bus=pcie.0,serial=oxide-root,disable-legacy=on,num-queues=2",
         ]),
     };

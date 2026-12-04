@@ -155,7 +155,7 @@ pub(super) fn qemu_run_aarch64_grub(
     // Stage-2: ROOT + HOME disks attached as virtio-blk on aarch64 too
     // (lockstep with x86). The kernel identifies each by the virtio-blk
     // serial (oxide-root / oxide-home) via GET_ID.
-    let root_drive = format!("if=none,id=root,format=raw,file={}", root_img.display());
+    let root_drive = super::root_media::root_drive_spec(&root_img);
     let home_drive = format!("if=none,id=home,format=raw,file={}", home_img.display());
     let netdev = ssh_fwd_netdev();
     let pcap_args = super::common::pcap_filter_args();
