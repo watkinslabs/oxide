@@ -7,7 +7,9 @@
  *   setupdi SetupDiGetClassDevsW(DIGCF_PRESENT) interface paths;
  *   open    CreateFileW of each path as XInput opens it, HidD attributes,
  *           preparsed caps, and one overlapped input report read;
- *   pipe    opens of the service manager and Plug and Play RPC pipes.
+ *   pipe    opens of the service manager and Plug and Play RPC pipes;
+ *   obj     object-directory entries of \?? and \Device naming HID devices
+ *           or pipes, each link's target and an open of that target.
  * The log is written beside the executable (xinputprobe.log), else in
  * %TEMP%, else standard output, and flushed per line. */
 #include <windows.h>
@@ -18,6 +20,7 @@
 #include <cfgmgr32.h>
 #include <hidsdi.h>
 #include <hidpi.h>
+#include <winternl.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -148,6 +151,69 @@ static void pipe_open(const char *name)
     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
 }
 
+typedef struct { UNICODE_STRING Name; UNICODE_STRING TypeName; } PROBE_DIRECTORY_INFORMATION;
+NTSTATUS NTAPI NtOpenDirectoryObject(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *);
+NTSTATUS NTAPI NtQueryDirectoryObject(HANDLE, void *, ULONG, BOOLEAN, BOOLEAN, ULONG *, ULONG *);
+NTSTATUS NTAPI NtOpenSymbolicLinkObject(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *);
+NTSTATUS NTAPI NtQuerySymbolicLinkObject(HANDLE, UNICODE_STRING *, ULONG *);
+#define PROBE_DIRECTORY_QUERY 0x0001
+#define PROBE_SYMBOLIC_LINK_QUERY 0x0001
+
+static void object_open(const WCHAR *path)
+{
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    HANDLE h = NULL;
+    RtlInitUnicodeString(&name, path);
+    InitializeObjectAttributes(&attr, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    NTSTATUS st = NtOpenFile(&h, GENERIC_READ | SYNCHRONIZE, &attr, &io, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
+    say("obj   open %ls status=%#lx\n", path, st);
+    if (!st) CloseHandle(h);
+}
+
+static void object_link(const WCHAR *dir, const UNICODE_STRING *leaf)
+{
+    WCHAR path[512], target[512];
+    UNICODE_STRING name, value = { 0, sizeof(target) - sizeof(WCHAR), target };
+    OBJECT_ATTRIBUTES attr;
+    HANDLE h;
+    swprintf(path, ARRAYSIZE(path), L"%ls\\%.*ls", dir, leaf->Length / 2, leaf->Buffer);
+    RtlInitUnicodeString(&name, path);
+    InitializeObjectAttributes(&attr, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    NTSTATUS st = NtOpenSymbolicLinkObject(&h, PROBE_SYMBOLIC_LINK_QUERY, &attr);
+    if (!st) { st = NtQuerySymbolicLinkObject(h, &value, NULL); CloseHandle(h); }
+    target[st ? 0 : value.Length / 2] = 0;
+    say("obj   link status=%#lx target=%ls\n", st, target);
+    if (!st) object_open(target);
+    object_open(path);
+}
+
+static void object_dir(const WCHAR *dir)
+{
+    BYTE buffer[4096];
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attr;
+    HANDLE h;
+    ULONG context = 0, entries = 0;
+    RtlInitUnicodeString(&name, dir);
+    InitializeObjectAttributes(&attr, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    NTSTATUS st = NtOpenDirectoryObject(&h, PROBE_DIRECTORY_QUERY, &attr);
+    say("obj %ls open status=%#lx\n", dir, st);
+    if (st) return;
+    while (!NtQueryDirectoryObject(h, buffer, sizeof(buffer), TRUE, context == 0, &context, NULL)) {
+        PROBE_DIRECTORY_INFORMATION *info = (PROBE_DIRECTORY_INFORMATION *)buffer;
+        entries++;
+        WCHAR leaf[256];
+        swprintf(leaf, ARRAYSIZE(leaf), L"%.*ls", info->Name.Length / 2, info->Name.Buffer);
+        if (!wcsstr(_wcsupr(leaf), L"HID") && !wcsstr(leaf, L"PIPE") && wcsncmp(dir, L"\\Device", 7)) continue;
+        say("obj %ls entry %.*ls type %.*ls\n", dir, info->Name.Length / 2, info->Name.Buffer, info->TypeName.Length / 2, info->TypeName.Buffer);
+        if (info->TypeName.Length == 24 && !wcsncmp(info->TypeName.Buffer, L"SymbolicLink", 12)) object_link(dir, &info->Name);
+    }
+    say("obj %ls entries=%lu\n", dir, entries);
+    CloseHandle(h);
+}
+
 int main(int argc, char **argv)
 {
     int seconds = argc > 1 ? atoi(argv[1]) : 60;
@@ -164,6 +230,8 @@ int main(int argc, char **argv)
     setupdi_list("hid", &probe_hid_class);
     pipe_open("\\\\.\\pipe\\svcctl");
     pipe_open("\\\\.\\pipe\\wine_plugplay");
+    object_dir(L"\\??");
+    object_dir(L"\\Device");
     DWORD start = GetTickCount();
     UINT joys = joyGetNumDevs();
     say("start joyGetNumDevs=%u\n", joys);
