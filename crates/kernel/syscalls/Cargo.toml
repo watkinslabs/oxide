@@ -67,6 +67,7 @@ netlink = { path = "../netlink" }
 netfilter = { path = "../netfilter" }
 sync    = { path = "../../shared/sync" }
 syscall = { path = "../syscall" }
+ntsec = { path = "../../shared/ntsec" }
 crypt = { path = "../../shared/crypt" }
 timekeeper = { path = "../timekeeper" }
 uaccess = { path = "../uaccess" }

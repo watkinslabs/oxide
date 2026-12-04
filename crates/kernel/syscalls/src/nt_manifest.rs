@@ -47,6 +47,7 @@ pub(crate) mod nt_registry_policy;
 pub(crate) mod nt_registry_endpoint;
 pub(crate) mod nt_registry_exchange;
 pub(crate) mod nt_registry_reply;
+pub(crate) mod nt_registry_frames;
 pub(crate) mod nt_locale;
 pub(crate) mod nt_registry_path;
 // The loader's known-module directory and the generic-rights translation its
@@ -185,6 +186,8 @@ mod nt_signal_wait;
 mod nt_token;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_registry;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_descriptor_capture;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_directory_notify;
 #[cfg(target_os = "oxide-kernel")]

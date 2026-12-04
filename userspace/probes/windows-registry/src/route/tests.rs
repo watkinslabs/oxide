@@ -1,6 +1,6 @@
 //! Machine-hive routing, authority and Default-hive contracts (`31ac§3`).
 use super::*;
-use crate::{Hive, RegistryStore, Role, ServerLimits, Value, ValueType, Registry, REG_NOTIFY_CHANGE_LAST_SET, serve_listener, machine_authority, peer_uid, Authority};
+use crate::{Hive, RegistryStore, Role, ServerLimits, Value, ValueType, Registry, REG_NOTIFY_CHANGE_LAST_SET, serve_listener, peer_subject, Peers};
 use std::{fs, num::NonZeroUsize, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, sync::atomic::{AtomicU32, Ordering}, thread, time::{Duration, Instant}};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -18,12 +18,14 @@ fn uid() -> u32 {
 /// System service plus one account service; returns the account endpoint.
 struct Services { base: PathBuf, account: PathBuf, machine: PathBuf }
 impl Services {
-    fn start(label: &str, administrator: u32) -> Self {
+    /// `administrator`: whether machine callers act as an administrator or a
+    /// standard account, whatever groups the test runner holds.
+    fn start(label: &str, administrator: bool) -> Self {
         let base = dir(label);
         let machine = base.join("machine.sock"); let account = base.join("account.sock");
         let store = RegistryStore::open_exclusive(&base.join("machine.db"), Hive::Machine).unwrap();
         let listener = UnixListener::bind(&machine).unwrap();
-        thread::spawn(move || serve_listener(listener, store, LIMITS, Role::Machine { administrator }));
+        thread::spawn(move || serve_listener(listener, store, LIMITS, Role::Machine { peers: Peers::As(if administrator { ntsec::Subject::from_unix(0, 0, &[]) } else { ntsec::Subject::from_unix(uid(), uid(), &[]) }) }));
         let store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
         let listener = UnixListener::bind(&account).unwrap();
         let route = Role::Account { machine: machine.clone() };
@@ -35,14 +37,14 @@ impl Services {
 }
 impl Drop for Services { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.base); } }
 
-fn handle(response: Response) -> KeyHandle { match response { Response::Handle(key) | Response::Created { handle: key, .. } => key, other => panic!("expected handle: {other:?}") } }
+fn handle(response: Response) -> KeyHandle { match response { Response::Handle { handle: key, .. } | Response::Created { handle: key, .. } => key, other => panic!("expected handle: {other:?}") } }
 fn dword(value: u32) -> Value { Value { kind: ValueType::Dword, data: value.to_le_bytes().to_vec() } }
 
 #[test]
 fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
     let machine = |target| matches!(target, Target::Machine(_));
-    for root in [Root::LocalMachine, Root::Classes] { assert!(machine(classify(Request::Open { root, subkey: "x".into() }))); }
-    assert!(!machine(classify(Request::Create { root: Root::CurrentUser, subkey: "x".into(), options: 0 })));
+    for root in [Root::LocalMachine, Root::Classes] { assert!(machine(classify(Request::Open { root, subkey: "x".into(), access: ntsec::access::MAXIMUM_ALLOWED }))); }
+    assert!(!machine(classify(Request::Create { root: Root::CurrentUser, subkey: "x".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None })));
     let tagged = KeyHandle(0x1234 | MACHINE_TAG);
     match classify(Request::Set { key: tagged, name: "v".into(), value: dword(1) }) { Target::Machine(Request::Set { key, .. }) => assert_eq!(key, KeyHandle(0x1234)), other => panic!("{other:?}") }
     match classify(Request::Close { key: KeyHandle(0x1234) }) { Target::Account(Request::Close { key }) => assert_eq!(key, KeyHandle(0x1234)), other => panic!("{other:?}") }
@@ -50,16 +52,16 @@ fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
     assert!(!machine(classify(Request::EnumKeys { key: KeyHandle(crate::HKEY_CURRENT_USER) })));
     match classify(Request::PollSubscription { subscription: 7 | MACHINE_TAG }) { Target::Machine(Request::PollSubscription { subscription }) => assert_eq!(subscription, 7), other => panic!("{other:?}") }
     assert!(!machine(classify(Request::Unsubscribe { subscription: 7 })));
-    assert_eq!(tag(Response::Handle(KeyHandle(0x1000))), Response::Handle(KeyHandle(0x1000 | MACHINE_TAG)));
+    assert_eq!(tag(Response::Handle { handle: KeyHandle(0x1000), granted: 1 }), Response::Handle { handle: KeyHandle(0x1000 | MACHINE_TAG), granted: 1 });
     assert_eq!(tag(Response::Subscription(3)), Response::Subscription(3 | MACHINE_TAG));
     assert_eq!(tag(Response::Success), Response::Success);
 }
 
 #[test]
 fn machine_requests_round_trip_through_the_account_service() {
-    let services = Services::start("trip", uid());
+    let services = Services::start("trip", true);
     let mut client = services.client();
-    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Oxide".into(), options: 0 }).unwrap());
+    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_ne!(key.raw() & MACHINE_TAG, 0, "machine handle carries the hive tag");
     let watch = match client.execute(Request::Subscribe { key, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: false }).unwrap() { Response::Subscription(id) => id, other => panic!("{other:?}") };
     assert_ne!(watch & MACHINE_TAG, 0);
@@ -67,7 +69,7 @@ fn machine_requests_round_trip_through_the_account_service() {
     assert_eq!(client.execute(Request::Set { key, name: "Build".into(), value: dword(7) }).unwrap(), Response::Success);
     assert_eq!(client.execute(Request::PollSubscription { subscription: watch }).unwrap(), Response::Notification);
     assert_eq!(client.execute(Request::Query { key, name: "build".into() }).unwrap(), Response::Value(dword(7)));
-    let child = handle(client.execute(Request::CreateRelative { key, subkey: "Child".into(), options: 0 }).unwrap());
+    let child = handle(client.execute(Request::CreateRelative { key, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_eq!(client.execute(Request::EnumKeys { key }).unwrap(), Response::Keys(vec!["Child".into()]));
     assert_eq!(client.execute(Request::EnumValues { key }).unwrap(), Response::Values(vec![("Build".into(), dword(7))]));
     assert_eq!(client.execute(Request::QueryPath { key: child }).unwrap(), Response::Text(r"HKLM\Software\Oxide\Child".into()));
@@ -76,7 +78,7 @@ fn machine_requests_round_trip_through_the_account_service() {
     assert_eq!(client.execute(Request::DeleteValue { key, name: "Build".into() }).unwrap(), Response::Success);
     assert_eq!(client.execute(Request::Flush { key }).unwrap(), Response::Success);
     // HKCU stays in the account service, untagged.
-    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into(), options: 0 }).unwrap());
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_eq!(user.raw() & MACHINE_TAG, 0);
     assert_eq!(client.execute(Request::Set { key: user, name: "Theme".into(), value: dword(1) }).unwrap(), Response::Success);
     assert_eq!(client.execute(Request::Set { key, name: "Machine".into(), value: dword(2) }).unwrap(), Response::Success);
@@ -94,51 +96,60 @@ fn machine_requests_round_trip_through_the_account_service() {
 
 #[test]
 fn non_administrator_reads_the_machine_hive_and_is_denied_writes() {
-    let services = Services::start("deny", uid().wrapping_add(1));
+    let services = Services::start("deny", false);
     let mut client = services.client();
-    assert_eq!(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Missing".into(), options: 0 }).unwrap(), Response::Failure(Error::AccessDenied));
+    assert_eq!(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Missing".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap(), Response::Failure(Error::AccessDenied));
     // A create of an existing key opens it.
-    let classes = handle(client.execute(Request::Create { root: Root::Classes, subkey: String::new(), options: 0 }).unwrap());
+    let classes = handle(client.execute(Request::Create { root: Root::Classes, subkey: String::new(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_eq!(client.execute(Request::QueryPath { key: classes }).unwrap(), Response::Text(r"HKLM\Software\Classes".into()));
-    let software = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: "Software".into() }).unwrap());
+    let software = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: "Software".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap());
     assert_eq!(client.execute(Request::EnumKeys { key: software }).unwrap(), Response::Keys(vec!["Classes".into()]));
-    let reopened = handle(client.execute(Request::CreateRelative { key: software, subkey: "classes".into(), options: 0 }).unwrap());
+    let reopened = handle(client.execute(Request::CreateRelative { key: software, subkey: "classes".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_eq!(client.execute(Request::QueryPath { key: reopened }).unwrap(), Response::Text(r"HKLM\Software\Classes".into()));
     for request in [
         Request::Set { key: software, name: "v".into(), value: dword(1) },
         Request::DeleteValue { key: software, name: "v".into() },
         Request::DeleteKey { key: classes },
         Request::Rename { key: classes, name: "Other".into() },
-        Request::CreateRelative { key: software, subkey: "New".into(), options: 0 },
-        Request::LoadHive { root: Root::LocalMachine, subkey: "Loaded".into(), bytes: Vec::new() },
+        Request::CreateRelative { key: software, subkey: "New".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None },
     ] { assert_eq!(client.execute(request).unwrap(), Response::Failure(Error::AccessDenied)); }
+    // Loading a hive needs the restore privilege, not a key right.
+    assert_eq!(client.execute(Request::LoadHive { root: Root::LocalMachine, subkey: "Loaded".into(), bytes: Vec::new() }).unwrap(), Response::Failure(Error::PrivilegeNotHeld));
     // Handle validation precedes the authority check.
     assert_eq!(client.execute(Request::Set { key: KeyHandle(0x7777 | MACHINE_TAG), name: "v".into(), value: dword(1) }).unwrap(), Response::Failure(Error::MissingKey));
     // The reader's own hive stays writable.
-    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into(), options: 0 }).unwrap());
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_eq!(client.execute(Request::Set { key: user, name: "v".into(), value: dword(1) }).unwrap(), Response::Success);
 }
 
 #[test]
-fn administrator_authority_is_the_peer_uid() {
-    assert_eq!(machine_authority(0, 0), Authority::Writer);
-    assert_eq!(machine_authority(1000, 0), Authority::Reader);
+fn peer_identity_is_the_connecting_credentials() {
     let (left, _right) = UnixStream::pair().unwrap();
-    assert_eq!(peer_uid(&left).unwrap(), uid());
+    let administrators = ntsec::sid::administrators();
+    let subject = peer_subject(&left).unwrap();
+    assert_eq!(subject.user, ntsec::sid::unix_id(uid()));
+    // SAFETY: getgid takes no arguments, cannot fail and touches no memory of this test.
+    let gid = unsafe { libc::getgid() };
+    let mut groups = vec![0 as libc::gid_t; 256];
+    // SAFETY: getgroups writes at most the given count of gids into the test-owned vector.
+    let count = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
+    groups.truncate(count.max(0) as usize);
+    assert_eq!(subject, ntsec::Subject::from_unix(uid(), gid, &groups), "the peer's own credentials, supplementary groups included");
+    let _ = administrators;
 }
 
 #[test]
 fn classes_root_is_the_machine_software_classes_key() {
-    let services = Services::start("classes", uid());
+    let services = Services::start("classes", true);
     let mut client = services.client();
-    let progid = handle(client.execute(Request::Create { root: Root::Classes, subkey: ".oxide".into(), options: 0 }).unwrap());
+    let progid = handle(client.execute(Request::Create { root: Root::Classes, subkey: ".oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_eq!(client.execute(Request::Set { key: progid, name: String::new(), value: dword(3) }).unwrap(), Response::Success);
-    let machine = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: r"software\classes\.OXIDE".into() }).unwrap());
+    let machine = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: r"software\classes\.OXIDE".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap());
     assert_eq!(client.execute(Request::Query { key: machine, name: String::new() }).unwrap(), Response::Value(dword(3)));
     // HKCU classes are the user's own key, not merged into the classes root.
-    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Classes\.useronly".into(), options: 0 }).unwrap());
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Classes\.useronly".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_eq!(client.execute(Request::Close { key: user }).unwrap(), Response::Success);
-    assert_eq!(client.execute(Request::Open { root: Root::Classes, subkey: ".useronly".into() }).unwrap(), Response::Failure(Error::MissingKey));
+    assert_eq!(client.execute(Request::Open { root: Root::Classes, subkey: ".useronly".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap(), Response::Failure(Error::MissingKey));
     assert_eq!(client.execute(Request::EnumKeys { key: KeyHandle(HKEY_CLASSES_ROOT) }).unwrap(), Response::Keys(vec![".oxide".into()]));
 }
 
@@ -179,10 +190,10 @@ fn account_database_sheds_machine_copies_written_when_one_file_held_every_root()
     let machine = legacy.create_key(Root::LocalMachine, r"Software\Wine").unwrap(); legacy.set_value(&machine, "Version", dword(1)).unwrap();
     let user = legacy.create_key(Root::CurrentUser, r"Software\Wine").unwrap(); legacy.set_value(&user, "Theme", dword(2)).unwrap();
     legacy.save(&base.join("account.db")).unwrap();
-    let mut store = RegistryStore::open(&base.join("account.db"), Hive::Account).unwrap();
-    assert!(store.is_dirty(), "dropped machine records are rewritten away");
+    let store = RegistryStore::open(&base.join("account.db"), Hive::Account).unwrap();
+    assert!(!store.is_dirty(), "dropped machine records are rewritten away before the store serves");
     assert!(store.registry().open_key(Root::LocalMachine, r"Software\Wine").is_err());
-    store.flush().unwrap(); drop(store);
+    drop(store);
     let bytes = fs::read(base.join("account.db")).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("HKLM"));
     let (restored, dropped) = Registry::load(&base.join("account.db"), Hive::Account).unwrap();
@@ -194,9 +205,9 @@ fn account_database_sheds_machine_copies_written_when_one_file_held_every_root()
 
 #[test]
 fn a_departed_connection_releases_its_machine_handles() {
-    let services = Services::start("release", uid());
+    let services = Services::start("release", true);
     let mut client = services.client();
-    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: "Software".into(), options: 0 }).unwrap());
+    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     drop(client);
     // The account worker drops its machine session; the machine service then
     // closes the handle that session held.

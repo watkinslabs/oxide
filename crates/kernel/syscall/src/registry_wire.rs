@@ -23,6 +23,17 @@ pub const SUBSCRIBE: u8 = 18;
 pub const POLL_SUBSCRIPTION: u8 = 19;
 pub const UNSUBSCRIBE: u8 = 20;
 pub const LOAD_HIVE_RELATIVE: u8 = 21;
+/// `key u64, info u32` -> `RESPONSE_BYTES` self-relative descriptor.
+pub const QUERY_SECURITY: u8 = 22;
+/// `key u64, info u32, descriptor bytes` -> `RESPONSE_SUCCESS`.
+pub const SET_SECURITY: u8 = 23;
+
+// Frame layouts that carry access (`31ac§3`): OPEN `root u8, name, access
+// u32`; OPEN_RELATIVE `key u64, name, access u32`; CREATE `root u8, name,
+// options u32, access u32, descriptor bytes`; CREATE_RELATIVE `key u64,
+// name, options u32, access u32, descriptor bytes`. An empty descriptor is
+// none. RESPONSE_HANDLE is `handle u64, granted u32`; RESPONSE_CREATED
+// `handle u64, created u8, granted u32`.
 
 pub const RESPONSE_SUCCESS: u8 = 0;
 pub const RESPONSE_HANDLE: u8 = 1;
@@ -35,7 +46,8 @@ pub const RESPONSE_BYTES: u8 = 7;
 pub const RESPONSE_TEXT: u8 = 8;
 pub const RESPONSE_SUBSCRIPTION: u8 = 9;
 pub const RESPONSE_NOTIFICATION: u8 = 10;
-/// A create reply: the handle and whether the key was created (1) or opened (0).
+/// A create reply: the handle, whether the key was created (1) or opened
+/// (0), and the rights granted.
 pub const RESPONSE_CREATED: u8 = 11;
 
 pub const ERROR_INVALID_PATH: u8 = 1;
@@ -44,10 +56,16 @@ pub const ERROR_MISSING_VALUE: u8 = 3;
 pub const ERROR_INVALID_FILE: u8 = 4;
 pub const ERROR_IO: u8 = 5;
 pub const ERROR_DELETED: u8 = 6;
-/// Caller lacks write authority over the key's hive (`31ac§3`).
+/// The key's descriptor or the handle's grant refuses the access (`31ac§3`).
 pub const ERROR_ACCESS_DENIED: u8 = 7;
 /// A non-volatile key cannot be created below a volatile one.
 pub const ERROR_CHILD_MUST_BE_VOLATILE: u8 = 8;
+/// Hive save or load without the backup or restore privilege.
+pub const ERROR_PRIVILEGE_NOT_HELD: u8 = 9;
+/// A descriptor that does not decode, or lacks a part the operation needs.
+pub const ERROR_INVALID_SECURITY: u8 = 10;
+/// An owner the caller may not assign.
+pub const ERROR_INVALID_OWNER: u8 = 11;
 
 /// `REG_OPTION_VOLATILE`: the key is never written to the hive file.
 pub const REG_OPTION_VOLATILE: u32 = 0x1;

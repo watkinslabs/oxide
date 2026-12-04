@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_CONFIG_DIR, MACHINE_SOCKET};
 use windows_registry::{export_default_user, serve_listener, Client, Hive, Registry, RegistryStore, Request, Response, Role, Root, ServerLimits};
 use windows_runtime::bootstrap::{run_setup, setup_completed};
-use windows_runtime::{default_profile, display_driver};
+use windows_runtime::{audio_endpoints, default_profile, display_driver};
 use windows_runtime::profile::USERS_DIR;
 use windows_runtime::machine_setup::{RuntimeConfig, CONFIG_FILE, LAUNCHER, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
 
@@ -47,6 +47,10 @@ fn setup() -> Result<(), String> {
     // list from this HKCU; it exists before the installer runs.
     display_driver::record(&mut Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?)
         .map_err(|error| format!("setup account graphics driver: {error}"))?;
+    // The audio endpoint store exists with its descriptor before any account
+    // session's mmdevapi writes endpoints into it.
+    audio_endpoints::record(&mut Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?)
+        .map_err(|error| format!("audio endpoint store: {error}"))?;
     let outcome = run_setup(Path::new(LAUNCHER), &config.setup_command(&socket, Path::new(SETUP_DATABASE)), None);
     eprintln!("windows-setup: installer outcome={outcome:?}");
     // A failed setup leaves the last Default user hive in place.

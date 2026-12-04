@@ -344,18 +344,10 @@ fn allocate_luid(call: NtCall) -> u64 {
 fn own_token(cur: &sched::Task, table: &sched::nt_object::NtHandleTable) -> alloc::sync::Arc<sched::nt_object::NtObject> {
     let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
     let gid = cur.security.creds.egid.load(core::sync::atomic::Ordering::Acquire);
-    let object = table.new_token(uid, gid);
-    if let Some(token) = object.token() {
-        token.add_privilege(sched::nt_object::NtTokenPrivilege { luid: 23, attributes: 3 });
-        let mut groups = token.groups();
-        if let Some(extra) = cur.security.creds.group_list() {
-            groups.extend(extra.iter().copied().map(|gid| sched::nt_object::NtTokenGroup {
-                sid: sched::nt_object::sid_for_id(gid), attributes: 4,
-            }));
-        }
-        token.replace_groups(groups);
-    }
-    object
+    // The shared identity names the groups and privileges, so the registry
+    // service, which sees the same credentials, decides as this token would.
+    let extra = cur.security.creds.group_list();
+    table.new_token(uid, gid, extra.as_deref().unwrap_or(&[]))
 }
 
 fn insert_token(cur: &sched::Task, access: u32, output: syscall::UserPtr<u32>, table: &sched::nt_object::NtHandleTable) -> Option<u64> {

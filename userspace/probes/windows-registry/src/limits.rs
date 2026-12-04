@@ -1,5 +1,8 @@
 use syscall::registry_wire;
-pub(crate) const MAGIC: &[u8; 8] = b"OXREG\0\x01\0";
+/// Database format 2: every key carries its security descriptor.
+pub(crate) const MAGIC: &[u8; 8] = b"OXREG\0\x02\0";
+/// Database format 1, read only to upgrade it (`persist`).
+pub(crate) const MAGIC_V1: &[u8; 8] = b"OXREG\0\x01\0";
 pub(crate) const SUBTREE_MAGIC: &[u8; 8] = b"OXHIVE\0\x01";
 pub(crate) const MAX_RECORDS: u32 = 1 << 20;
 pub(crate) const MAX_BYTES: u32 = 1 << 24;

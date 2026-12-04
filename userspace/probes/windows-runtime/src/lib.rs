@@ -24,6 +24,7 @@ pub mod nt_names;
 pub mod profile;
 pub mod profile_list;
 pub mod display_driver;
+pub mod audio_endpoints;
 pub mod default_profile;
 pub mod bootstrap;
 pub mod boot_event;
@@ -746,8 +747,8 @@ mod tests {
         let through = unsafe { <UnixStream as std::os::unix::io::FromRawFd>::from_raw_fd(libc::dup(fd)) };
         let mut through = windows_registry::Client::from_stream(through);
         let opened = through.execute(windows_registry::Request::Open { root: windows_registry::Root::LocalMachine,
-            subkey: r"System\CurrentControlSet\Control\Session Manager\Environment".into() }).unwrap();
-        assert!(matches!(opened, windows_registry::Response::Handle(_)));
+            subkey: r"System\CurrentControlSet\Control\Session Manager\Environment".into(), access: windows_registry::ntsec::access::MAXIMUM_ALLOWED }).unwrap();
+        assert!(matches!(opened, windows_registry::Response::Handle { .. }));
         assert!(request.environment_entries().iter().any(|entry| entry == "OS=Windows_NT"), "registry layer must reach the block");
         // The bootstrap's Unix environment is the launcher's own, unrenamed;
         // the Windows block carries the host-only names as WINE_HOST_*.

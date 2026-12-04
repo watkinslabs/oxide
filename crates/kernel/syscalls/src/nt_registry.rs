@@ -14,8 +14,6 @@ const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 use crate::nt_registry_reply::STATUS_NO_MORE_ENTRIES;
-const MAX_REGISTRY_TEXT: usize = 1 << 20;
-const MAX_REGISTRY_VALUE: usize = 1 << 24;
 const STATUS_PENDING: u64 = 0x0000_0103;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_CANCELLED: u64 = 0xc000_0120;
@@ -28,17 +26,20 @@ const KEY_ENUMERATE_SUB_KEYS: u32 = 0x0008;
 const DELETE_ACCESS: u32 = 0x0001_0000;
 const FILE_WRITE_DATA: u32 = 0x0002;
 
-struct RegistryWatch { key: u64, subscription: u64, owner_tid: u32, event: Arc<sched::nt_object::NtEvent>, io_status: u64 }
-static REGISTRY_WATCHES: sync::Spinlock<Vec<RegistryWatch>, sync::TaskList> = sync::Spinlock::new(Vec::new());
 
-#[derive(Debug)]
-enum Reply { Success, Handle(u64), Created { handle: u64, created: bool }, Value { kind: u32, data: Vec<u8> }, Keys(Vec<String>), Values(Vec<(String, u32, Vec<u8>)>), KeyInfo { name: String, subkeys: u32, max_subkey: u32, values: u32, max_value_name: u32, max_value_data: u32 }, Bytes(Vec<u8>), #[allow(dead_code)] Text(String), Subscription(u64), Notification, Failure(u8) }
+use crate::nt_registry_frames::*;
+
+mod notify;
+mod security;
+pub use notify::{cancel, close_watches};
+use notify::notify_registry_key;
 
 /// Create the native key handle for the userspace-owned current-user root.
 /// # C: O(1) plus one NT handle-table insertion
 pub fn dispatch(call: NtCall) -> Option<u64> {
     // One list names the registry-owned services, so the endpoint guard below
     // can never claim a service this ladder would not have answered.
+    if let Some(status) = security::object_security(call) { return Some(status); }
     let handler: fn(NtCall) -> u64 = match call.service {
         NtService::RtlOpenCurrentUser => open_current_user,
         NtService::OpenKey | NtService::NtOpenKeyEx => open_key,
@@ -55,7 +56,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         NtService::NtFlushKey => flush_key_native,
         NtService::NtSaveKey => save_key_native,
         NtService::NtLoadKey => load_key_native,
-        NtService::NtNotifyChangeKey => notify_change_key,
+        NtService::NtNotifyChangeKey => notify::notify_change_key,
         _ => return None,
     };
     // A process whose launch admitted no endpoint has no registry at all.
@@ -65,113 +66,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         return Some(crate::nt_registry_endpoint::no_endpoint_status());
     }
     Some(handler(call))
-}
-
-fn notify_change_key(call: NtCall) -> u64 {
-    let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let Some(subtree) = crate::nt_dispatch::stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
-    let Some(buffer) = crate::nt_dispatch::stack_argument(7) else { return STATUS_INVALID_PARAMETER; };
-    let Some(length) = crate::nt_dispatch::stack_argument(8) else { return STATUS_INVALID_PARAMETER; };
-    let Some(asynchronous) = crate::nt_dispatch::stack_argument(9) else { return STATUS_INVALID_PARAMETER; };
-    let request = crate::nt_obj_sig::notify_change_key([call.args.a0, call.args.a1, call.args.a2,
-        call.args.a3, call.args.a4, call.args.a5, subtree, buffer, length, asynchronous]);
-    if request.apc != 0 || request.apc_context != 0 || request.io == 0 || !request.asynchronous {
-        return STATUS_INVALID_PARAMETER;
-    }
-    // The current registry owner exposes value mutation notifications only.
-    // Rejecting the other filters is important: a pending request must never
-    // claim completion for a mutation it cannot observe.
-    if !crate::nt_registry_policy::supported_request(
-        request.apc, request.apc_context, request.io, request.buffer, request.length,
-        request.asynchronous, request.filter,
-    ) {
-        return STATUS_NOT_IMPLEMENTED;
-    }
-    let key = request.key;
-    let table = current.thread_group.nt_handles();
-    let Some(key_object) = table.get(sched::nt_object::NtHandle::from_raw(key), KEY_NOTIFY) else { return STATUS_ACCESS_DENIED; };
-    if key_object.kind() != sched::nt_object::NtObjectType::Key { return STATUS_INVALID_PARAMETER; }
-    let event_handle = sched::nt_object::NtHandle::from_raw(request.event);
-    let Some(event_object) = table.get(event_handle, SYNCHRONIZE_ACCESS) else {
-        return if table.contains(event_handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_PARAMETER };
-    };
-    let Some(event) = event_object.event() else { return STATUS_INVALID_PARAMETER; };
-    let Some(Reply::Subscription(subscription)) = transact(&frame_subscribe(key_object.id(), request.filter as u64, request.subtree)) else { return STATUS_UNSUCCESSFUL; };
-    let mut watches = REGISTRY_WATCHES.lock();
-    watches.push(RegistryWatch { key: key_object.id(), subscription, owner_tid: current.tid, event, io_status: request.io });
-    STATUS_PENDING
-}
-
-/// Cancel pending notifications for one native key object and issuing thread.
-/// # C: O(N_watches)
-pub fn cancel(key: u64, owner_tid: u32, target_io_status: Option<u64>) -> bool {
-    finish_watches(key, Some(owner_tid), target_io_status, STATUS_CANCELLED)
-}
-
-/// Complete notifications before the final NT key object reference is closed.
-/// # C: O(N_watches)
-pub fn close_watches(key: u64) { let _ = finish_watches(key, None, None, STATUS_HANDLES_CLOSED); }
-
-fn finish_watches(key: u64, owner_tid: Option<u32>, target_io_status: Option<u64>, status: u64) -> bool {
-    let mut watches = REGISTRY_WATCHES.lock();
-    let mut finished = false;
-    let mut subscriptions = Vec::new();
-    let mut index = 0;
-    while index < watches.len() {
-        let watch = &watches[index];
-        if watch.key != key || owner_tid.is_some_and(|tid| watch.owner_tid != tid)
-            || target_io_status.is_some_and(|target| watch.io_status != target) {
-            index += 1;
-            continue;
-        }
-        let watch = watches.remove(index);
-        subscriptions.push(watch.subscription);
-        let _ = uaccess::put_user_u64(watch.io_status, status);
-        if let Some(status_information) = watch.io_status.checked_add(8) {
-            let _ = uaccess::put_user_u64(status_information, 0);
-        }
-        watch.event.set();
-        finished = true;
-    }
-    drop(watches);
-    for subscription in subscriptions { unsubscribe(subscription); }
-    finished
-}
-
-fn notify_registry_key(key: u64, _change: u64) {
-    let mut index = 0;
-    loop {
-        let subscription = {
-            let watches = REGISTRY_WATCHES.lock();
-            watches.iter().skip(index).find(|watch| watch.key == key).map(|watch| watch.subscription)
-        };
-        let Some(subscription) = subscription else { break };
-        let notified = matches!(transact(&frame_poll_subscription(subscription)), Some(Reply::Notification));
-        if !notified { index += 1; continue; }
-        let watch = {
-            let mut watches = REGISTRY_WATCHES.lock();
-            let Some(position) = watches.iter().position(|watch| watch.subscription == subscription) else { continue };
-            watches.remove(position)
-        };
-        let _ = uaccess::put_user_u64(watch.io_status, STATUS_SUCCESS);
-        if let Some(status_information) = watch.io_status.checked_add(8) {
-            let _ = uaccess::put_user_u64(status_information, 0);
-        }
-        watch.event.set();
-        unsubscribe(subscription);
-    }
-}
-
-fn frame_subscribe(key: u64, filter: u64, subtree: bool) -> Vec<u8> {
-    let mut frame = frame_key(registry_wire::SUBSCRIBE, key); frame.extend_from_slice(&filter.to_le_bytes()); frame.push(subtree as u8); frame
-}
-
-fn frame_poll_subscription(subscription: u64) -> Vec<u8> { frame_key(registry_wire::POLL_SUBSCRIPTION, subscription) }
-
-fn unsubscribe(subscription: u64) {
-    let frame = frame_key(registry_wire::UNSUBSCRIBE, subscription);
-    let _ = transact(&frame);
 }
 
 /// Release the userspace registry handle paired with a native NT key.
@@ -203,13 +97,15 @@ fn open_key(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !current.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
     if call.service == NtService::NtOpenKeyEx && crate::nt_ulong::ulong(call.args.a3) != 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(access) = crate::nt_access::KEY.grant(crate::nt_ulong::ulong(call.args.a1) as u32) else { return STATUS_ACCESS_DENIED; };
+    let desired = crate::nt_ulong::ulong(call.args.a1) as u32;
+    if !crate::nt_access::KEY.admitted(desired) { return STATUS_ACCESS_DENIED; }
     let (root, relative, name) = match key_name(call.args.a2, &current) { Ok(parts) => parts, Err(status) => return status };
-    let request = if let Some(handle) = relative { frame_relative(registry_wire::OPEN_RELATIVE, handle, &name) } else { frame_root(registry_wire::OPEN, root, &name) };
-    let Some(reply) = transact(&request) else { return STATUS_UNSUCCESSFUL; };
-    let Reply::Handle(remote) = reply else { return reply_status(reply); };
+    // The registry owner checks `desired` against the key's descriptor and
+    // answers the rights granted, which the handle then carries (`31ac§3`).
+    let Some(reply) = transact(&frame_open(root, relative, &name, desired)) else { return STATUS_UNSUCCESSFUL; };
+    let Reply::Handle { handle: remote, granted } = reply else { return reply_status(reply); };
     let handles = current.thread_group.nt_handles();
-    let Some(native) = handles.insert(sched::nt_object::NtObject::new(sched::nt_object::NtObjectType::Key, remote), access) else { return STATUS_NO_MEMORY; };
+    let Some(native) = handles.insert(sched::nt_object::NtObject::new(sched::nt_object::NtObjectType::Key, remote), granted) else { return STATUS_NO_MEMORY; };
     if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() { let _ = handles.close(native); return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
 }
@@ -220,31 +116,19 @@ fn create_key(call: NtCall) -> u64 {
     let options = crate::nt_ulong::ulong(call.args.a5) as u32;
     // Symbolic-link keys have no owner in the registry service yet.
     if options & registry_wire::REG_OPTION_CREATE_LINK != 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(access) = crate::nt_access::KEY.grant(crate::nt_ulong::ulong(call.args.a1) as u32) else { return STATUS_ACCESS_DENIED; };
+    let desired = crate::nt_ulong::ulong(call.args.a1) as u32;
+    if !crate::nt_access::KEY.admitted(desired) { return STATUS_ACCESS_DENIED; }
     let (root, relative, name) = match key_name(call.args.a2, &current) { Ok(parts) => parts, Err(status) => return status };
-    let mut request = if let Some(handle) = relative { frame_relative(registry_wire::CREATE_RELATIVE, handle, &name) } else { frame_root(registry_wire::CREATE, root, &name) };
-    request.extend_from_slice(&options.to_le_bytes());
-    let Some(reply) = transact(&request) else { return STATUS_UNSUCCESSFUL; };
-    let Reply::Created { handle: remote, created } = reply else { return reply_status(reply); };
+    let security = match security::object_attributes_descriptor(call.args.a2) { Ok(security) => security, Err(status) => return status };
+    let Some(reply) = transact(&frame_create(root, relative, &name, options, desired, &security)) else { return STATUS_UNSUCCESSFUL; };
+    let Reply::Created { handle: remote, created, granted } = reply else { return reply_status(reply); };
     let handles = current.thread_group.nt_handles();
-    let Some(native) = handles.insert(sched::nt_object::NtObject::new(sched::nt_object::NtObjectType::Key, remote), access) else { return STATUS_NO_MEMORY; };
+    let Some(native) = handles.insert(sched::nt_object::NtObject::new(sched::nt_object::NtObjectType::Key, remote), granted) else { return STATUS_NO_MEMORY; };
     if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() { let _ = handles.close(native); return STATUS_INVALID_PARAMETER; }
     if let Some(disposition) = crate::nt_dispatch::stack_argument(6).filter(|address| *address != 0) {
         let _ = uaccess::put_user_u32(disposition, crate::nt_registry_reply::create_disposition(created));
     }
     STATUS_SUCCESS
-}
-
-fn frame_root(operation: u8, root: u8, name: &str) -> Vec<u8> {
-    let mut frame = Vec::new(); frame.push(operation); frame.push(root); put_text(&mut frame, name); frame
-}
-
-fn frame_relative(operation: u8, key: u64, name: &str) -> Vec<u8> {
-    let mut frame = Vec::new(); frame.push(operation); frame.extend_from_slice(&key.to_le_bytes()); put_text(&mut frame, name); frame
-}
-
-fn frame_query(key: u64, name: &str) -> Vec<u8> {
-    let mut frame = Vec::new(); frame.push(registry_wire::QUERY); frame.extend_from_slice(&key.to_le_bytes()); put_text(&mut frame, name); frame
 }
 
 #[path = "nt_registry/system_colors.rs"]
@@ -254,9 +138,9 @@ pub(crate) use system_colors::stored_system_colors;
 /// Query one Image File Execution Options value through the canonical registry owner.
 pub(crate) fn query_ifeo_option(image: &str, value: &str) -> Result<Option<(u32, Vec<u8>)>, u64> {
     let path = alloc::format!("Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{image}");
-    let reply = transact(&frame_root(registry_wire::OPEN, 0, &path)).ok_or(STATUS_UNSUCCESSFUL)?;
+    let reply = transact(&frame_open(crate::nt_registry_path::ROOT_MACHINE, None, &path, KEY_QUERY_VALUE)).ok_or(STATUS_UNSUCCESSFUL)?;
     let handle = match reply {
-        Reply::Handle(handle) => handle,
+        Reply::Handle { handle, .. } => handle,
         Reply::Failure(2 | 3) => return Ok(None),
         other => return Err(reply_status(other)),
     };
@@ -269,32 +153,6 @@ pub(crate) fn query_ifeo_option(image: &str, value: &str) -> Result<Option<(u32,
     close_remote(handle);
     result
 }
-
-fn frame_set(key: u64, name: &str, kind: u32, data: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::new(); frame.push(registry_wire::SET); frame.extend_from_slice(&key.to_le_bytes()); put_text(&mut frame, name); frame.extend_from_slice(&kind.to_le_bytes()); put_bytes(&mut frame, data); frame
-}
-
-fn frame_delete_value(key: u64, name: &str) -> Vec<u8> {
-    let mut frame = Vec::new(); frame.push(registry_wire::DELETE_VALUE); frame.extend_from_slice(&key.to_le_bytes()); put_text(&mut frame, name); frame
-}
-
-fn frame_delete_key(key: u64) -> Vec<u8> { frame_key(registry_wire::DELETE_KEY, key) }
-
-fn frame_key(operation: u8, key: u64) -> Vec<u8> { let mut frame = Vec::new(); frame.push(operation); frame.extend_from_slice(&key.to_le_bytes()); frame }
-
-fn frame_save_hive(key: u64) -> Vec<u8> { frame_key(registry_wire::SAVE_HIVE, key) }
-
-fn frame_load_hive(root: u8, parent: Option<u64>, name: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::new();
-    match parent {
-        Some(key) => { frame.push(registry_wire::LOAD_HIVE_RELATIVE); frame.extend_from_slice(&key.to_le_bytes()); }
-        None => { frame.push(registry_wire::LOAD_HIVE_ROOT); frame.push(root); }
-    }
-    put_text(&mut frame, name); put_bytes(&mut frame, bytes); frame
-}
-
-fn put_text(frame: &mut Vec<u8>, text: &str) { put_bytes(frame, text.as_bytes()); }
-fn put_bytes(frame: &mut Vec<u8>, bytes: &[u8]) { frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes()); frame.extend_from_slice(bytes); }
 
 /// Exchange one framed request over this process's own registry connection.
 /// The endpoint gate orders this process's threads; no other process writes
@@ -319,24 +177,6 @@ impl crate::nt_registry_exchange::Stream for KernelStream {
     fn receive(&self, bytes: &mut [u8]) -> Option<usize> { self.0.read_kernel(bytes).ok() }
 }
 
-fn decode_reply(frame: &[u8]) -> Option<Reply> {
-    match *frame.first()? {
-        registry_wire::RESPONSE_SUCCESS if frame.len() == 1 => Some(Reply::Success),
-        registry_wire::RESPONSE_HANDLE if frame.len() == 9 => Some(Reply::Handle(u64::from_le_bytes(frame[1..9].try_into().ok()?))),
-        registry_wire::RESPONSE_CREATED if frame.len() == 10 && frame[9] <= 1 => Some(Reply::Created { handle: u64::from_le_bytes(frame[1..9].try_into().ok()?), created: frame[9] == 1 }),
-        registry_wire::RESPONSE_VALUE => { let kind = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?); let length = u32::from_le_bytes(frame.get(5..9)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_VALUE || frame.len() != 9 + length { return None; } Some(Reply::Value { kind, data: frame[9..].to_vec() }) },
-        registry_wire::RESPONSE_KEYS => { let mut at = 5; let count = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if count > 1 << 20 { return None; } let mut keys = Vec::new(); keys.try_reserve_exact(count).ok()?; for _ in 0..count { let length = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if length > MAX_REGISTRY_TEXT { return None; } let end = at.checked_add(length)?; keys.push(String::from_utf8(frame.get(at..end)?.to_vec()).ok()?); at = end; } if at != frame.len() { return None; } Some(Reply::Keys(keys)) },
-        registry_wire::RESPONSE_VALUES => { let mut at = 5; let count = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if count > 1 << 20 { return None; } let mut values = Vec::new(); values.try_reserve_exact(count).ok()?; for _ in 0..count { let name_len = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if name_len > MAX_REGISTRY_TEXT { return None; } let name_end = at.checked_add(name_len)?; let name = String::from_utf8(frame.get(at..name_end)?.to_vec()).ok()?; at = name_end; let kind = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let data_len = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if data_len > MAX_REGISTRY_VALUE { return None; } let data_end = at.checked_add(data_len)?; values.push((name, kind, frame.get(at..data_end)?.to_vec())); at = data_end; } if at != frame.len() { return None; } Some(Reply::Values(values)) },
-        registry_wire::RESPONSE_KEY_INFO => { let mut at = 1; let length = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if length > MAX_REGISTRY_TEXT { return None; } let end = at.checked_add(length)?; let name = String::from_utf8(frame.get(at..end)?.to_vec()).ok()?; at = end; let subkeys = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_subkey = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let values = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_value_name = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_value_data = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; if at != frame.len() { return None; } Some(Reply::KeyInfo { name, subkeys, max_subkey, values, max_value_name, max_value_data }) },
-        registry_wire::RESPONSE_BYTES => { let length = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_VALUE || frame.len() != 5 + length { return None; } Some(Reply::Bytes(frame[5..].to_vec())) },
-        registry_wire::RESPONSE_TEXT => { let length = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_TEXT || frame.len() != 5 + length { return None; } Some(Reply::Text(String::from_utf8(frame[5..].to_vec()).ok()?)) },
-        registry_wire::RESPONSE_SUBSCRIPTION if frame.len() == 9 => Some(Reply::Subscription(u64::from_le_bytes(frame[1..9].try_into().ok()?))),
-        registry_wire::RESPONSE_NOTIFICATION if frame.len() == 1 => Some(Reply::Notification),
-        registry_wire::RESPONSE_FAILURE if frame.len() == 2 => Some(Reply::Failure(frame[1])),
-        _ => None,
-    }
-}
-
 fn flush_key_native(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
@@ -358,7 +198,7 @@ fn save_key_native(call: NtCall) -> u64 {
     };
     if file_object.kind() != sched::nt_object::NtObjectType::File { return STATUS_INVALID_HANDLE; }
     let Some(file) = file_object.file() else { return STATUS_INVALID_HANDLE; };
-    let Some(Reply::Bytes(bytes)) = transact(&frame_save_hive(key)) else { return STATUS_UNSUCCESSFUL; };
+    let bytes = match transact(&frame_key(registry_wire::SAVE_HIVE, key)) { Some(Reply::Bytes(bytes)) => bytes, Some(reply) => return reply_status(reply), None => return STATUS_UNSUCCESSFUL };
     crate::nt_file::write_registry_hive(&file, &bytes)
 }
 
@@ -433,8 +273,9 @@ fn enumerate_key_native(call: NtCall) -> u64 {
 
 /// Counts of one subkey, opened for the duration of the enumeration reply.
 fn child_facts(parent: u64, name: &str) -> Result<crate::nt_registry_reply::KeyFacts, u64> {
-    let child = match transact(&frame_relative(registry_wire::OPEN_RELATIVE, parent, name)) {
-        Some(Reply::Handle(child)) => child,
+    // Counting a subkey's contents needs no right on it.
+    let child = match transact(&frame_open(crate::nt_registry_path::ROOT_MACHINE, Some(parent), name, 0)) {
+        Some(Reply::Handle { handle: child, .. }) => child,
         Some(reply) => return Err(reply_status(reply)),
         None => return Err(STATUS_UNSUCCESSFUL),
     };
@@ -496,7 +337,7 @@ fn delete_key_native(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let remote = match remote_key_checked(&current, call.args.a0 as u32, DELETE_ACCESS) { Ok(key) => key, Err(status) => return status };
-    match transact(&frame_delete_key(remote)) { Some(Reply::Success) => STATUS_SUCCESS, Some(reply) => reply_status(reply), None => STATUS_UNSUCCESSFUL }
+    match transact(&frame_key(registry_wire::DELETE_KEY, remote)) { Some(Reply::Success) => STATUS_SUCCESS, Some(reply) => reply_status(reply), None => STATUS_UNSUCCESSFUL }
 }
 
 fn set_value_parts(key: u32, name_ptr: u64, title: u64, kind: u64, data: u64, size: u64) -> u64 {
@@ -581,65 +422,4 @@ fn write_reply(record: &crate::nt_registry_reply::Record, info: u64, length: u64
         return STATUS_ACCESS_VIOLATION;
     }
     delivery.status
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn save_request_targets_the_canonical_registry_owner() {
-        assert_eq!(frame_save_hive(0x1122_3344_5566_7788), [registry_wire::SAVE_HIVE, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
-    }
-
-    #[test]
-    fn exported_hive_reply_is_bounded_and_decoded_without_copying_a_claimed_tail() {
-        let payload = b"OXHIVE\0\x01payload";
-        let mut reply = vec![registry_wire::RESPONSE_BYTES];
-        reply.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        reply.extend_from_slice(payload);
-        assert!(matches!(decode_reply(&reply), Some(Reply::Bytes(bytes)) if bytes == payload));
-
-        let mut malformed = reply.clone();
-        malformed[1..5].copy_from_slice(&((payload.len() as u32) - 1).to_le_bytes());
-        assert!(decode_reply(&malformed).is_none());
-    }
-
-    #[test]
-    fn reply_decoder_rejects_truncation_and_trailing_bytes() {
-        let mut value = vec![registry_wire::RESPONSE_VALUE];
-        value.extend_from_slice(&4u32.to_le_bytes());
-        value.extend_from_slice(&8u32.to_le_bytes());
-        value.extend_from_slice(b"data");
-        assert!(decode_reply(&value).is_none());
-
-        let mut success = vec![registry_wire::RESPONSE_SUCCESS, 0];
-        assert!(decode_reply(&success).is_none());
-        success.clear();
-        success.push(registry_wire::RESPONSE_SUCCESS);
-        success.push(0);
-        assert!(decode_reply(&success).is_none());
-    }
-
-    #[test]
-    fn reply_decoder_rejects_oversized_and_invalid_key_lists() {
-        let mut keys = vec![registry_wire::RESPONSE_KEYS];
-        keys.extend_from_slice(&(1u32 << 20 + 1).to_le_bytes());
-        assert!(decode_reply(&keys).is_none());
-
-        let mut keys = vec![registry_wire::RESPONSE_KEYS];
-        keys.extend_from_slice(&1u32.to_le_bytes());
-        keys.extend_from_slice(&2u32.to_le_bytes());
-        keys.extend_from_slice(&[b'x']);
-        assert!(decode_reply(&keys).is_none());
-    }
-
-    #[test]
-    fn registry_frames_encode_lengths_and_handles_little_endian() {
-        assert_eq!(frame_key(registry_wire::FLUSH, 0x0102_0304_0506_0708),
-            [registry_wire::FLUSH, 8, 7, 6, 5, 4, 3, 2, 1]);
-        assert_eq!(frame_set(9, "Name", 4, &[1, 2]),
-            [registry_wire::SET, 9, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0,
-                4, 0, 0, 0, b'N', b'a', b'm', b'e', 2, 0, 0, 0, 1, 2]);
-    }
 }

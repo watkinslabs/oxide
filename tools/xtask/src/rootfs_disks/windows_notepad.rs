@@ -35,7 +35,8 @@ const UNIX_ROOT: &str = "/";
 const IMAGE_WINDOWS_PATH: &str = r"C:\windows\system32\notepad.exe";
 const REGISTRY_DB: &str = "/var/lib/oxide/registry.db";
 const REGISTRY_SOCKET: &str = "/run/oxide/registry.sock";
-const EMPTY_REGISTRY: &[u8] = b"OXREG\0\x01\0\0\0\0\0";
+/// An empty database in the registry service's current format (`31ac§1`).
+const EMPTY_REGISTRY: &[u8] = b"OXREG\0\x02\0\0\0\0\0";
 
 /// Stage the complete 64-bit launcher boundary into the boot root image.
 /// # C: O(cargo + Wine catalog files + debugfs writes)
@@ -409,7 +410,7 @@ mod tests {
         fs::remove_dir_all(prefix).unwrap();
     }
     #[test]
-    fn registry_seed_is_versioned_and_not_executable() { assert_eq!(EMPTY_REGISTRY, b"OXREG\0\x01\0\0\0\0\0"); }
+    fn registry_seed_is_versioned_and_not_executable() { assert_eq!(EMPTY_REGISTRY, b"OXREG\0\x02\0\0\0\0\0"); }
     /// Nothing in staging may read a Wine the build host installed: the
     /// image's own packaged tree is the only catalog. The conventional Wine
     /// lookup paths still appear as symlinks *inside* the image, so each is

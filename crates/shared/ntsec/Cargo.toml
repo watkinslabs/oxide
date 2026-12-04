@@ -1,0 +1,22 @@
+[package]
+name = "ntsec"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# NT security model shared by the kernel's NT personality and the Windows
+# registry service: SID/ACL/descriptor codec, the access check, ACE
+# inheritance and the Unix-credential token identity. No kernel or OS
+# dependency, so every decision is driven by hosted tests.
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[features]
+default = []
+hosted = []
+
+[lints]
+workspace = true
