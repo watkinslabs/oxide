@@ -254,11 +254,11 @@ fn take_reserved(runs: &[ReservedRun], offsets: &mut [usize], lb: u32)
     None
 }
 
-fn consume_inode_reservation(runs: &[ReservedRun], logical: u32, physical: u64) {
+fn consume_inode_reservation(runs: &mut [ReservedRun], logical: u32, physical: u64) {
     for run in runs {
         if logical < run.logical_start { break; }
         if logical - run.logical_start < run.blocks.len() as u32 {
-            if let Some(lease) = &run.inode_lease { lease.consume(physical); }
+            if let Some(lease) = run.inode_lease.take() { lease.consume(physical); }
             break;
         }
     }
