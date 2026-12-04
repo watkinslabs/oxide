@@ -29,7 +29,7 @@ fn partial_final_group_extension_is_remountable_and_e2fsck_clean() {
 }
 
 #[test]
-fn added_group_is_remountable_and_e2fsck_clean() {
+fn added_group_is_remountable_and_offline_clean() {
     let image_sectors = IMAGE.len() as u64 / u64::from(SECTOR);
     let disk = MemDisk::<sync::TaskList>::new(SECTOR, (8193 + 8192) * 2);
     disk.submit_sync(&mut BlockRequest::new_write(
