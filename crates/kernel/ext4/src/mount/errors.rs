@@ -121,7 +121,14 @@ impl Mount {
         if behaviour.warn_on_error {
             klog::warn::warn_on_once(true, &WARNED_ON_ERROR, "ext4: filesystem error on warn_on_error mount");
         }
-        if action == ErrorAction::Halt { hal::kassert!(false, "ext4: panic forced after filesystem error"); }
+        if action == ErrorAction::Halt {
+            // Linux commits the error record before errors=panic halts the
+            // machine.  The normal worker cannot run after this point, and an
+            // aborted journal cannot safely carry the update, so publish only
+            // the protected superblock error region through its direct owner.
+            self.persist_error_history_before_halt();
+            hal::kassert!(false, "ext4: panic forced after filesystem error");
+        }
         error
     }
 
@@ -224,6 +231,21 @@ impl Mount {
         else { super::io_write_byte_range(&*self.dev, lba * bs, &bytes)?; }
         self.publish_home_metadata(&[crate::jbd2::StagedBlock { target_lba: lba, data: bytes }]);
         Ok(())
+    }
+
+    /// Last synchronous chance to preserve the volume error record before an
+    /// `errors=panic` halt.  Claim dirty before taking the snapshot so an
+    /// independently arriving event remains pending, exactly like the normal
+    /// lifecycle publisher.  Persistence failure cannot replace the panic.
+    /// # C: O(one superblock I/O)
+    fn persist_error_history_before_halt(&self) {
+        if self.dev.is_read_only()
+            || !self.error_record_dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        if self.persist_error_history_direct(self.error_record()).is_err() {
+            self.error_record_dirty.store(true, Ordering::Release);
+        }
     }
 
     /// Journal replay must not roll a newer, separately persisted error region
