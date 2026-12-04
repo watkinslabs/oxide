@@ -136,3 +136,64 @@ fn byte_step_constrains_period_and_buffer_bytes() {
     p.store(&b);
     assert!(refine_params(&b, &hw(), false).is_ok(), "an unstepped card keeps the request");
 }
+
+/// A buffer that is not a whole number of periods has no integer PERIODS
+/// value: refining it fails instead of committing a ring the driver cannot
+/// split into period messages.
+#[test]
+fn a_buffer_of_fractional_periods_is_refused() {
+    let one_page = Hw::new(1 << FMT_S16_LE, RATES_44_48, 2, 2, &Limits::new(4096, 4096, 1), PCM_INFO_MMAP | PCM_INFO_MMAP_VALID);
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    let mut p = Params::any();
+    p.set_iv(P_RATE, Interval::range(48_000, 48_000, true));
+    p.set_iv(P_PERIOD_SIZE, Interval::range(255, 255, true));
+    p.set_iv(P_BUFFER_SIZE, Interval::range(1023, 1023, true));
+    p.store(&b);
+    assert!(refine_params(&b, &one_page, false).is_err());
+}
+
+/// aplay's request on a one-page card: 4 periods near 5.33 ms leave the
+/// period size between 255 and 256 frames over a 1023-frame buffer. With a
+/// byte step the card can slice, HW_PARAMS commits a buffer of whole periods
+/// (or refuses); without one it commits 255 x 4 over 1023 frames.
+#[test]
+fn a_stepped_card_commits_a_buffer_of_whole_periods() {
+    let request = |b: &UserBuf| {
+        let mut p = Params::any();
+        p.set_mask(P_ACCESS, Mask::of(1 << ACCESS_RW_INTERLEAVED));
+        p.set_mask(P_FORMAT, Mask::of(1 << FMT_S16_LE));
+        p.set_iv(P_CHANNELS, Interval::range(2, 2, true));
+        p.set_iv(P_RATE, Interval::range(48_000, 48_000, true));
+        p.set_iv(P_PERIOD_TIME, Interval::range(5333, 5333, false));
+        p.set_iv(P_PERIOD_SIZE, Interval { openmin: true, openmax: true, ..Interval::range(255, 256, false) });
+        p.set_iv(P_PERIODS, Interval::range(4, 4, true));
+        p.set_iv(P_BUFFER_TIME, Interval { openmin: true, openmax: true, ..Interval::range(21312, 21313, false) });
+        p.set_iv(P_BUFFER_SIZE, Interval::range(1023, 1024, true));
+        p.store(b);
+    };
+    let stepped = Hw::new(1 << FMT_S16_LE, RATES_44_48, 2, 2, &Limits::new(4096, 4096, 64), PCM_INFO_MMAP | PCM_INFO_MMAP_VALID);
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    request(&b);
+    assert!(refine_params(&b, &stepped, true).is_err(), "no 64-byte period lies in that space");
+    // The same intent with the slack alsa-lib's near-search leaves.
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    let mut p = Params::any();
+    p.set_mask(P_FORMAT, Mask::of(1 << FMT_S16_LE));
+    p.set_iv(P_CHANNELS, Interval::range(2, 2, true));
+    p.set_iv(P_RATE, Interval::range(48_000, 48_000, true));
+    p.set_iv(P_PERIOD_TIME, Interval::range(5000, 6000, false));
+    p.set_iv(P_PERIODS, Interval::range(4, 4, true));
+    p.store(&b);
+    let r = refine_params(&b, &stepped, true).ok().flatten().expect("the stepped card commits");
+    assert_eq!(r.buffer_frames % r.period_frames, 0);
+    assert_eq!(r.period_bytes % 64, 0);
+    let unstepped = Hw::new(1 << FMT_S16_LE, RATES_44_48, 2, 2, &Limits::new(4096, 4096, 1), PCM_INFO_MMAP | PCM_INFO_MMAP_VALID);
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    request(&b);
+    let r = refine_params(&b, &unstepped, true).ok().flatten().expect("the unstepped card commits");
+    assert_ne!(r.buffer_bytes % r.period_bytes, 0, "the failure the step exists to prevent");
+}

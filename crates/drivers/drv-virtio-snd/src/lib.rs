@@ -58,6 +58,9 @@ const CTL_POLL_BUDGET: u32 = 2_000_000;
 const TX_POLL_BUDGET: u32 = 4_000_000;
 const EVENT_SIZE: usize = 8;
 const SND_FRAME_BYTES: usize = hal::PAGE_SIZE_BYTES as usize;
+/// Period/buffer byte step: a multiple of every frame size the stream
+/// formats allow (1, 2 or 4 bytes).
+const RING_STEP_BYTES: u32 = 64;
 /// Largest eventq the driver accepts: `prepost_eventq` writes one descriptor
 /// per slot into a one-frame descriptor table AND one buffer per slot into a
 /// one-frame event area, so the cap is whichever of the two runs out first.
@@ -123,9 +126,13 @@ fn identity(_owner: sound::SoundOwnerKey) -> sound::CardIdentity {
 }
 
 /// The playback ring and its period messages live in one PMM frame, so a
-/// buffer is at most one page of whole periods. # C: O(1)
+/// buffer is at most one page of whole periods. Every period is one
+/// message over a fixed slice of the ring, so periods and buffer are kept to
+/// whole `RING_STEP_BYTES` blocks: a whole number of frames for every
+/// supported format, and a buffer that is exactly `periods` periods.
+/// # C: O(1)
 fn hw_limits(_owner: sound::SoundOwnerKey) -> sound::ops::HwLimits {
-    sound::ops::HwLimits::new(SND_FRAME_BYTES as u32, SND_FRAME_BYTES as u32, 1)
+    sound::ops::HwLimits::new(SND_FRAME_BYTES as u32, SND_FRAME_BYTES as u32, RING_STEP_BYTES)
 }
 
 /// Blocking submit/receive only: no pause, no mmap. # C: O(1)
