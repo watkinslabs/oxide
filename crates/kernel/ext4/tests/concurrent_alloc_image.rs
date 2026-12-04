@@ -58,6 +58,7 @@ fn concurrent_creates_never_double_allocate_an_inode() {
         total - v.len(), total);
 
     // Consistency: every recorded inode must be a real, readable dir on remount.
+    m.commit_batch().expect("explicit low-level durability boundary");
     drop(m);
     let m2 = ext4::Mount::open(disk as Arc<dyn BlockDevice>).unwrap();
     for &ino in v.iter() {

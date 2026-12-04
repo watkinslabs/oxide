@@ -131,6 +131,7 @@ fn created_tree_persists_across_remount() {
         // Sanity: it's visible in the SAME mount instance before remount.
         assert_eq!(m.lookup_path(b"/persist").unwrap(), top, "created dir visible in same mount");
         let leaf = mkdir_p(&m, top, &["deep", "nested"]);
+        m.commit_batch().expect("explicit low-level durability boundary");
         (top, leaf)
     };
     // Reopen from the SAME MemDisk — the commit_metadata writes must be on disk.

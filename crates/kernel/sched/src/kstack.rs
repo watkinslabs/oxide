@@ -126,6 +126,7 @@ pub mod classify;
 /// aarch64 bad-stack probe body (`badstack::report`), installed by kmain.
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 pub mod badstack;
+mod recycle;
 pub use classify::{Span, StackKind, span_of};
 
 /// What each slot is, so a guard-page hit can NAME the stack.
@@ -301,15 +302,33 @@ pub fn describe_va(va: u64) -> Option<(usize, u32, bool, u32, u64, u64)> {
           slot_stack_lo(slot), slot_stack_top(slot)))
 }
 
-/// Slot free-list. `NEXT_FRESH` bumps into never-used slots; `FREED` recycles.
-static FREED: Spinlock<FreeList, KStackLock> = Spinlock::new(FreeList::new());
+/// Slot recycling (`recycle`): `NEXT_FRESH` bumps into never-used slots; a
+/// freed slot is reused only after a purge flushed it on every CPU.
+static RECYCLE: Spinlock<recycle::Recycler, KStackLock> = Spinlock::new(recycle::Recycler::new());
 static NEXT_FRESH: AtomicUsize = AtomicUsize::new(1);
 
-struct FreeList { slots: [u32; MAX_STACKS], len: usize }
-impl FreeList {
-    const fn new() -> Self { Self { slots: [0; MAX_STACKS], len: 0 } }
-    fn push(&mut self, s: u32) { if self.len < MAX_STACKS { self.slots[self.len] = s; self.len += 1; } }
-    fn pop(&mut self) -> Option<u32> { if self.len == 0 { None } else { self.len -= 1; Some(self.slots[self.len]) } }
+fn claim_fresh() -> Option<u32> {
+    let s = NEXT_FRESH.fetch_add(1, Ordering::AcqRel);
+    if s >= MAX_STACKS { NEXT_FRESH.fetch_sub(1, Ordering::AcqRel); return None; }
+    Some(s as u32)
+}
+
+/// Invalidate the freed slots' stack pages on this CPU and every other
+/// online CPU, waiting for all (Linux `flush_tlb_kernel_range`). The unmap
+/// already flushed the freeing CPU only. # C: O(batch * pages) + IPI round trip
+fn flush_slots_everywhere(slots: &[u32]) {
+    let (mut lo, mut hi) = (u64::MAX, 0u64);
+    for &slot in slots {
+        let base = slot_stack_lo(slot as usize);
+        for i in 0..STACK_PAGES {
+            // SAFETY: invalidating a translation of this unmapped, unowned slot
+            // page has no effect beyond this CPU's TLB.
+            unsafe { <Mmu as MmuOps>::flush_va(Va(base + i * PAGE)); }
+        }
+        lo = lo.min(base);
+        hi = hi.max(slot_stack_top(slot as usize));
+    }
+    if lo < hi { hal::tlb::shootdown_others_range(lo, hi, cpu::smp::online_cpumask().as_words()); }
 }
 
 #[inline]
@@ -370,7 +389,7 @@ impl Drop for GuardedStack {
             unsafe { <Mmu as MmuOps>::unmap(Va(lo + i * PAGE), PageSize::P4K); }
             frame_free(self.frames[i as usize]);
         }
-        FREED.lock().push(self.slot);
+        RECYCLE.lock().release(self.slot);
     }
 }
 
@@ -381,17 +400,8 @@ pub fn alloc() -> Option<GuardedStack> { alloc_from(frame_alloc) }
 fn alloc_from(frame_alloc: FrameAllocFn) -> Option<GuardedStack> {
     // Pick a slot WITHOUT holding the lock across frame alloc / mapping (those
     // take Buddy/PageTable-rank locks; KStack is a leaf above them).
-    let slot = {
-        let mut fl = FREED.lock();
-        match fl.pop() {
-            Some(s) => s,
-            None => {
-                let s = NEXT_FRESH.fetch_add(1, Ordering::AcqRel);
-                if s >= MAX_STACKS { NEXT_FRESH.fetch_sub(1, Ordering::AcqRel); return None; }
-                s as u32
-            }
-        }
-    };
+    let Some(slot) = recycle::next_slot(&RECYCLE, || NEXT_FRESH.load(Ordering::Acquire) < MAX_STACKS,
+        claim_fresh, flush_slots_everywhere) else { return None };
     let lo = slot_stack_lo(slot as usize);
     let mut frames = [0u64; STACK_PAGES as usize];
     let mut got = 0usize;
@@ -414,7 +424,7 @@ fn alloc_from(frame_alloc: FrameAllocFn) -> Option<GuardedStack> {
             unsafe { <Mmu as MmuOps>::unmap(Va(lo + i as u64 * PAGE), PageSize::P4K); }
             frame_free(frames[i]);
         }
-        FREED.lock().push(slot);
+        RECYCLE.lock().release(slot);
         return None;
     }
     // Zero the stack (the old Box was zero-initialized; keep that contract).

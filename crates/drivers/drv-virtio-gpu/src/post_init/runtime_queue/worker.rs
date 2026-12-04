@@ -12,6 +12,7 @@ use super::engine::{Engine, Orphans, QueueKind, Transport};
 use super::layout::{CTRL_SLOT_BYTES, CURSOR_SLOT_BYTES};
 use super::ring::{CommandRing, Pending, COMMAND_CAPACITY};
 use super::slots::Slots;
+use super::admission::{admit_waiting, Admission};
 use super::{ctx_lock, present};
 use crate::post_init::limits::{CTRL_INFLIGHT, CURSOR_INFLIGHT};
 
@@ -49,26 +50,31 @@ impl RuntimeQueue {
     }
 
     /// Admit `cmds` and get them a worker, or admit nothing. Called under the
-    /// state lock; the caller wakes `wait` on `Some(true)` after dropping it.
+    /// state lock, which decides fullness: `Ok(wake)` is admitted and the
+    /// caller wakes `wait` on `Ok(true)` after dropping it.
     fn enqueue_locked(state: &mut CommandRing, key: virtio::VirtioChildDeviceKey,
-        kind: QueueKind, cmds: &[RuntimeCmd]) -> Option<bool> {
-        if cmds.iter().any(|cmd| cmd.ctrl() != matches!(kind, QueueKind::Ctrl)) { return None; }
-        if !state.push_if_space(cmds) { return None; }
+        kind: QueueKind, cmds: &[RuntimeCmd]) -> Result<bool, Admission> {
+        if cmds.iter().any(|cmd| cmd.ctrl() != matches!(kind, QueueKind::Ctrl)) { return Err(Admission::Refused); }
+        if !state.push_if_space(cmds) { return Err(Admission::Full); }
         match Self::schedule(state, key, work_for(kind)) {
-            Kick::Started => Some(false),
-            Kick::Wake => Some(true),
-            Kick::Failed => { state.withdraw(cmds.len()); None }
+            Kick::Started => Ok(false),
+            Kick::Wake => Ok(true),
+            Kick::Failed => { state.withdraw(cmds.len()); Err(Admission::Refused) }
         }
     }
 
-    fn admitted(&self, kick: Option<bool>) -> bool {
-        if kick == Some(true) { self.wait.wake_all(); }
-        kick.is_some()
+    fn admitted(&self, kick: Result<bool, Admission>) -> Admission {
+        if kick == Ok(true) { self.wait.wake_all(); }
+        kick.map_or_else(|a| a, |_| Admission::Queued)
+    }
+
+    fn admit(&self, key: virtio::VirtioChildDeviceKey, kind: QueueKind, cmds: &[RuntimeCmd]) -> Admission {
+        let kick = Self::enqueue_locked(&mut self.state.lock_bh::<super::CtxBh>(), key, kind, cmds);
+        self.admitted(kick)
     }
 
     fn enqueue(&self, key: virtio::VirtioChildDeviceKey, kind: QueueKind, cmds: &[RuntimeCmd]) -> bool {
-        let kick = Self::enqueue_locked(&mut self.state.lock_bh::<super::CtxBh>(), key, kind, cmds);
-        self.admitted(kick)
+        self.admit(key, kind, cmds) == Admission::Queued
     }
 
     /// Softirq half of CTRLQ admission.  The process half above excludes this
@@ -76,7 +82,7 @@ impl RuntimeQueue {
     /// bare, exactly as the queue-lock contract requires.
     fn enqueue_from_softirq(&self, key: virtio::VirtioChildDeviceKey, kind: QueueKind, cmds: &[RuntimeCmd]) -> bool {
         let kick = Self::enqueue_locked(&mut self.state.lock(), key, kind, cmds);
-        self.admitted(kick)
+        self.admitted(kick) == Admission::Queued
     }
 
     fn enqueue_present(&self, key: virtio::VirtioChildDeviceKey, res_id: u32,
@@ -85,9 +91,9 @@ impl RuntimeQueue {
         let (cmds, n, bound) = state.present_plan(res_id, w, h, rect, upload);
         if n == 0 { return true; }
         let kick = Self::enqueue_locked(&mut state, key, QueueKind::Ctrl, &cmds[..n]);
-        if kick.is_some() { if let Some(bound) = bound { state.bound = Some(bound); } }
+        if kick.is_ok() { if let Some(bound) = bound { state.bound = Some(bound); } }
         drop(state);
-        self.admitted(kick)
+        self.admitted(kick) == Admission::Queued
     }
 
     /// Never refused for capacity and never sleeps: an object's last
@@ -233,10 +239,7 @@ pub(in crate::post_init) fn enqueue_ctrl(key: virtio::VirtioChildDeviceKey, cmds
 pub(in crate::post_init) fn enqueue_ctrl_wait(key: virtio::VirtioChildDeviceKey, cmds: &[RuntimeCmd]) -> bool {
     let Some(events) = find(key) else { return false };
     if cmds.is_empty() || cmds.len() > COMMAND_CAPACITY { return false; }
-    loop {
-        if events.cancelled() { return false; }
-        if events.ctrl.enqueue(key, QueueKind::Ctrl, cmds) { return true; }
-        if events.ctrl.has_space(cmds.len()) { return false; }
+    admit_waiting(|| events.cancelled(), || events.ctrl.admit(key, QueueKind::Ctrl, cmds), || {
         // SAFETY: ioctl/process context with no driver lock held; the worker
         // and `cancel` wake `space` after every state change it waits on.
         unsafe {
@@ -244,7 +247,7 @@ pub(in crate::post_init) fn enqueue_ctrl_wait(key: virtio::VirtioChildDeviceKey,
                 events.cancelled() || events.ctrl.has_space(cmds.len())
             });
         }
-    }
+    })
 }
 
 /// CTRLQ admission from the `FbconFlush` softirq. # C: O(1)

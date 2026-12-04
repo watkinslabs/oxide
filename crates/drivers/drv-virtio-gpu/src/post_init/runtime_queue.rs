@@ -6,6 +6,7 @@
 //   slots  — DMA command-slot pools
 //   layout — slot layout offsets
 //   worker — per-device registry, admission API, queue worker, teardown
+//   admission — admission outcome; process-context wait on a full ring
 
 use super::{ctx_lock, damage, present, CtxBh};
 
@@ -16,6 +17,7 @@ mod engine;
 mod slots;
 pub(super) mod layout;
 mod worker;
+mod admission;
 pub(super) use worker::{
     cancel, ctrlq_irq, cursorq_irq, enqueue_ctrl, enqueue_ctrl_from_softirq, enqueue_ctrl_wait,
     enqueue_cursor, enqueue_present, enqueue_release, finish, install,

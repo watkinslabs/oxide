@@ -15,13 +15,7 @@ pub(super) fn truncate_regular(inode: &Inode, data: &Ext4FileData, size: u64,
     let raw = data.st.mount.read_inode(data.ino).map_err(|e| super::regular::fs_err(&data.st, e))?;
     let mut published = None;
     let old_size = inode.size();
-    let bs = u64::from(data.st.mount.sb.block_size);
-    if size > old_size && old_size % bs != 0 {
-        data.frames.zero_mapped_range(old_size, size.min(old_size + bs - old_size % bs))?;
-    } else if size < old_size && size % bs != 0 {
-        data.frames.zero_mapped_range(size, size + bs - size % bs)?;
-    }
-    let result = data.st.mount.truncate_inode_inner(raw, old_size, size, meta, true, false,
+    let result = data.st.mount.truncate_inode_inner(raw, old_size, size, meta, true, true,
         &mut published);
     if let Some(sectors) = result.as_ref().ok().copied().or(published) {
         // A later leaf can fail after the new EOF and orphan entry committed.

@@ -51,11 +51,14 @@ impl Mount {
             }
             return self.set_inode_size_with_meta_count(ino, new_len, meta);
         }
-        if backing_edges && new_len % bs != 0 {
-            self.zero_block_part(&inode, new_len, bs - new_len % bs)?;
-        }
         // Even an unchanged EOF can have KEEP_SIZE extents beyond it.
         self.release_inode_prealloc(ino)?;
-        self.retire_extent_windows(ino, new_len.div_ceil(bs)..1u64 << 32, Some(new_len), meta, account_quota, published, &mut None)
+        let result = self.retire_extent_windows(ino, new_len.div_ceil(bs)..1u64 << 32,
+            Some(new_len), meta, account_quota, published, &mut None);
+        if backing_edges && new_len % bs != 0 && (result.is_ok() || published.is_some()) {
+            let current = self.read_inode(ino)?;
+            self.zero_block_part(&current, new_len, bs - new_len % bs)?;
+        }
+        result
     }
 }
