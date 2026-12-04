@@ -240,6 +240,7 @@ fn published_quota_block_update_is_restored_by_replay() {
         assert_eq!(got.dqb_bsoftlimit, CRASH_BSOFT, "committed limit survived the crash");
         assert_eq!(got.dqb_curspace, before.dqb_curspace, "usage untouched by the limit change");
         assert_eq!(got.dqb_curinodes, before.dqb_curinodes, "inode count untouched");
+        common::unmount(&sb);
         drop(sb);
         drop(m);
         dump(&disk)
@@ -312,15 +313,17 @@ fn rw_mount_flags_recovery_and_clean_unmount_clears_it() {
         let (m, sb) = mount(disk.clone());
         assert!(needs_recovery(&dump(&disk)), "a live rw mount is flagged for recovery");
         if release_filesystem_first {
+            common::unmount(&sb);
+            assert!(!needs_recovery(&dump(&disk)), "the final active release clears the flag");
             drop(m);
-            assert!(needs_recovery(&dump(&disk)), "the superblock still owns the mount");
             drop(sb);
         } else {
-            drop(sb);
-            assert!(needs_recovery(&dump(&disk)), "the direct handle still owns the mount");
             drop(m);
+            assert!(needs_recovery(&dump(&disk)), "an observer drop does not release the active mount");
+            common::unmount(&sb);
+            assert!(!needs_recovery(&dump(&disk)), "the final active release clears the flag");
+            drop(sb);
         }
-        assert!(!needs_recovery(&dump(&disk)), "a clean unmount clears the flag");
     }
 }
 
