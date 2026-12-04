@@ -116,6 +116,16 @@ impl Superblock {
         self.feature_ro_compat & RO_COMPAT_SPARSE_SUPER != 0
     }
 
+    /// True iff reserved descriptor blocks are owned by the resize inode. # C: O(1)
+    pub(crate) fn has_resize_inode(&self) -> bool {
+        self.feature_compat & COMPAT_RESIZE_INODE != 0
+    }
+
+    /// True iff the two-entry sparse-super backup layout is enabled. # C: O(1)
+    pub(crate) fn has_sparse_super2(&self) -> bool {
+        self.feature_compat & COMPAT_SPARSE_SUPER2 != 0
+    }
+
     /// True iff 48-bit or filesystem-block `i_blocks` encoding is enabled. # C: O(1)
     pub fn has_huge_file(&self) -> bool {
         self.feature_ro_compat & RO_COMPAT_HUGE_FILE != 0

@@ -59,6 +59,49 @@ pub const GD_OFF_FREE_BLOCKS_HI: usize = 0x2C;
 pub const GD_OFF_FREE_INODES_HI: usize = 0x2E;
 pub const GD_OFF_USED_DIRS_HI:   usize = 0x30;
 
+/// Encode a complete descriptor into slot `n`, replacing any prior bytes. # C: O(desc_size)
+pub(crate) fn write_new_descriptor(buf: &mut [u8], n: u32, sb: &Superblock, gd: &GroupDesc,
+    flags: u16, itable_unused: u32) -> Result<(), GdtError>
+{
+    let dsize = desc_size_for(sb) as usize;
+    let off = n as usize * dsize;
+    let slot = buf.get_mut(off..off + dsize).ok_or(GdtError::BadLen)?;
+    if dsize == 32 && (gd.block_bitmap >> 32 != 0 || gd.inode_bitmap >> 32 != 0
+        || gd.inode_table >> 32 != 0 || gd.free_clusters_count >> 16 != 0
+        || gd.free_inodes_count >> 16 != 0 || gd.used_dirs_count >> 16 != 0
+        || itable_unused >> 16 != 0)
+    {
+        return Err(GdtError::BadGeometry);
+    }
+    slot.fill(0);
+    slot[0x00..0x04].copy_from_slice(&(gd.block_bitmap as u32).to_le_bytes());
+    slot[0x04..0x08].copy_from_slice(&(gd.inode_bitmap as u32).to_le_bytes());
+    slot[0x08..0x0C].copy_from_slice(&(gd.inode_table as u32).to_le_bytes());
+    slot[GD_OFF_FREE_BLOCKS_LO..GD_OFF_FREE_BLOCKS_LO + 2]
+        .copy_from_slice(&(gd.free_clusters_count as u16).to_le_bytes());
+    slot[GD_OFF_FREE_INODES_LO..GD_OFF_FREE_INODES_LO + 2]
+        .copy_from_slice(&(gd.free_inodes_count as u16).to_le_bytes());
+    slot[GD_OFF_USED_DIRS_LO..GD_OFF_USED_DIRS_LO + 2]
+        .copy_from_slice(&(gd.used_dirs_count as u16).to_le_bytes());
+    slot[GD_OFF_FLAGS..GD_OFF_FLAGS + 2].copy_from_slice(&flags.to_le_bytes());
+    slot[GD_OFF_ITABLE_UNUSED_LO..GD_OFF_ITABLE_UNUSED_LO + 2]
+        .copy_from_slice(&(itable_unused as u16).to_le_bytes());
+    if dsize == 64 {
+        slot[0x20..0x24].copy_from_slice(&((gd.block_bitmap >> 32) as u32).to_le_bytes());
+        slot[0x24..0x28].copy_from_slice(&((gd.inode_bitmap >> 32) as u32).to_le_bytes());
+        slot[0x28..0x2C].copy_from_slice(&((gd.inode_table >> 32) as u32).to_le_bytes());
+        slot[GD_OFF_FREE_BLOCKS_HI..GD_OFF_FREE_BLOCKS_HI + 2]
+            .copy_from_slice(&((gd.free_clusters_count >> 16) as u16).to_le_bytes());
+        slot[GD_OFF_FREE_INODES_HI..GD_OFF_FREE_INODES_HI + 2]
+            .copy_from_slice(&((gd.free_inodes_count >> 16) as u16).to_le_bytes());
+        slot[GD_OFF_USED_DIRS_HI..GD_OFF_USED_DIRS_HI + 2]
+            .copy_from_slice(&((gd.used_dirs_count >> 16) as u16).to_le_bytes());
+        slot[GD_OFF_ITABLE_UNUSED_HI..GD_OFF_ITABLE_UNUSED_HI + 2]
+            .copy_from_slice(&((itable_unused >> 16) as u16).to_le_bytes());
+    }
+    Ok(())
+}
+
 /// Parse the `n`-th group descriptor out of `buf`. `buf` must
 /// hold at least `(n+1) * desc_size_for(sb)` bytes.
 /// # C: O(1)

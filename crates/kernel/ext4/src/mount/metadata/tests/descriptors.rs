@@ -87,3 +87,26 @@ fn descriptor_readahead_bound_uses_same_running_image() {
     assert_eq!(unused, 11);
     assert_eq!(descriptor, gdt::parse_descriptor(&table, 0, &m.sb).unwrap());
 }
+
+#[test]
+fn published_superblock_bytes_are_the_only_live_geometry_owner() {
+    let m = mount();
+    let grown = m.sb.blocks_count() + u64::from(m.sb.blocks_per_group);
+    let mut bytes = m.read_meta_byte_range(
+        m.superblock_offset(), crate::superblock::SUPERBLOCK_LEN).unwrap();
+    bytes[crate::superblock::SB_OFF_BLOCKS_LO..crate::superblock::SB_OFF_BLOCKS_LO + 4]
+        .copy_from_slice(&(grown as u32).to_le_bytes());
+    bytes[crate::superblock::SB_OFF_BLOCKS_HI..crate::superblock::SB_OFF_BLOCKS_HI + 4]
+        .copy_from_slice(&((grown >> 32) as u32).to_le_bytes());
+    crate::csum::stamp_superblock_csum(&m.sb, &mut bytes);
+
+    m.begin_batch();
+    m.run_journaled(crate::JournalCredits::new(1, 0), |m| {
+        m.metadata_write(m.superblock_offset(), &bytes)
+    }).unwrap();
+
+    assert_eq!(m.blocks_count(), grown);
+    assert_eq!(m.group_count(), m.sb.group_count() + 1);
+    assert_eq!(m.sb.blocks_count() + u64::from(m.sb.blocks_per_group), grown,
+        "the immutable format snapshot must not become a second mutable owner");
+}

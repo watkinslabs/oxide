@@ -134,6 +134,9 @@ fn ext4_swap_boot_is_a_no_argument_file_owned_ioctl() {
 #[test]
 fn ext4_control_ioctls_are_file_owned_with_native_encodings() {
     for (cmd, expected) in [
+        (EXT4_IOC_GROUP_EXTEND, 0x4008_6607),
+        (EXT4_IOC_GROUP_ADD, 0x4028_6608),
+        (EXT4_IOC_RESIZE_FS, 0x4008_6610),
         (EXT4_IOC_PRECACHE_EXTENTS, 0x0000_6612),
         (EXT4_IOC_CLEAR_ES_CACHE, 0x0000_6628),
         (EXT4_IOC_GETSTATE, 0x4004_6629),
@@ -143,6 +146,25 @@ fn ext4_control_ioctls_are_file_owned_with_native_encodings() {
         assert_eq!(cmd, expected);
         assert_eq!(ioctl_owner(cmd, reg()), IoctlOwner::FileOps);
     }
+}
+
+#[test]
+fn ext4_new_group_native_layout_keeps_64bit_block_addresses_and_padding() {
+    let mut raw = [0u8; EXT4_NEW_GROUP_BYTES as usize];
+    raw[0..4].copy_from_slice(&7u32.to_le_bytes());
+    raw[4..8].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+    raw[8..16].copy_from_slice(&0x1111_2222_3333_4444u64.to_le_bytes());
+    raw[16..24].copy_from_slice(&0x5555_6666_7777_8888u64.to_le_bytes());
+    raw[24..32].copy_from_slice(&0x9999_aaaa_bbbb_ccccu64.to_le_bytes());
+    raw[32..36].copy_from_slice(&123u32.to_le_bytes());
+    raw[36..38].copy_from_slice(&9u16.to_le_bytes());
+    raw[38..40].copy_from_slice(&0xffffu16.to_le_bytes());
+    assert_eq!(ext4_new_group_decode(&raw), vfs::Ext4NewGroupInput {
+        group: 7, block_bitmap: 0x1111_2222_3333_4444,
+        inode_bitmap: 0x5555_6666_7777_8888,
+        inode_table: 0x9999_aaaa_bbbb_cccc, blocks_count: 123,
+        reserved_blocks: 9,
+    });
 }
 
 #[test]

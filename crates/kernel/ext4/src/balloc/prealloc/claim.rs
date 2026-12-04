@@ -25,9 +25,9 @@ impl Mount {
     /// consumed by an inode.
     pub(crate) fn mask_allocation_reservations(&self, group: u32, bitmap: &mut [u8]) {
         let first = crate::balloc::group_first_block(&self.sb, group);
+        let end = first + u64::from(self.blocks_in_group(group));
         let mut s = self.state.lock();
         super::inode::prune(&mut s.inode_prealloc);
-        let end = first + u64::from(self.blocks_in_group(group));
         for range in s.pending_frees.iter_overlaps(first..end) {
             for block in range.start.max(first)..range.end.min(end) {
                 let bit = (block - first) / u64::from(self.sb.cluster_ratio);
@@ -102,7 +102,7 @@ impl Mount {
         self.publish_allocation(group, &descriptors, bitmap_offset, &bitmap,
             super::super::FreeCount::Blocks(-i64::from(blocks)), None)?;
         self.flush_pending_tx()?;
-        self.update_group_summary(group, &bitmap);
+        self.update_group_summary(group, &bitmap, self.sb.clusters_in_group(group));
         Ok(true)
     }
 }

@@ -50,7 +50,7 @@ impl Mount {
             plan.add_inode(value)?;
             plan.add_unknown_metadata(blocks.checked_add(4).ok_or(MountError::NoSpace)?)?;
             plan.add_superblock()?;
-            plan.add_unknown_allocation_groups(blocks.min(self.sb.group_count() as usize))?;
+            plan.add_unknown_allocation_groups(blocks.min(self.group_count() as usize))?;
             plan.add_revokes(blocks)?;
         }
         if block != 0 || self.live_feature_incompat() & crate::superblock::INCOMPAT_EA_INODE != 0 {

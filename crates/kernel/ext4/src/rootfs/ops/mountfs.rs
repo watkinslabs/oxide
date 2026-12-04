@@ -56,10 +56,10 @@ impl vfs::SuperOps for Ext4SuperOps {
         Ok(vfs::SbStatFs {
             f_type: crate::EXT4_SUPER_MAGIC as u64,
             f_bsize: m.sb.block_size,
-            f_blocks: m.sb.blocks_count().saturating_sub(if m.behaviour().minix_df { 0 } else { m.overhead_blocks }),
+            f_blocks: m.blocks_count().saturating_sub(if m.behaviour().minix_df { 0 } else { m.overhead_blocks }),
             f_bfree: free_blocks,
             f_bavail: free_blocks.saturating_sub(reserved),
-            f_files: m.sb.inodes_count as u64,
+            f_files: m.inodes_count() as u64,
             f_ffree: m.state_free_inodes() as u64,
             f_fsid: crate::superblock::uuid_to_fsid(&uuid),
             f_flags: 0,
@@ -101,7 +101,7 @@ impl vfs::SuperOps for Ext4SuperOps {
         }
         if !crate::rootfs::inode::is_ext4_ino(ino) { return None; }
         let raw_ino = crate::rootfs::inode::ext4_unwrap_ino(ino);
-        if raw_ino == 0 || raw_ino > self.st.mount.sb.inodes_count { return None; }
+        if raw_ino == 0 || raw_ino > self.st.mount.inodes_count() { return None; }
         let raw = self.st.mount.read_inode(raw_ino).ok()?;
         // A freed slot keeps its old contents apart from the link count, so
         // `nlink == 0` is how a handle to a deleted file is told apart from one

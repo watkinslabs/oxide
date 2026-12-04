@@ -308,6 +308,30 @@ impl FileOps for Ext4RegFileOps {
                 crate::rootfs::inode::control_ioctl::checkpoint(file.inode(), flags, cap_sys_admin)?;
                 Ok(FileIoctlReply::Done)
             }
+            FileIoctlCmd::Ext4ResizePrepare { cap_sys_resource, reject_bigalloc } => {
+                crate::rootfs::inode::control_ioctl::resize_prepare(
+                    file.inode(), cap_sys_resource, reject_bigalloc)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4ResizeEnd => {
+                crate::rootfs::inode::control_ioctl::resize_end(file.inode())?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4GroupExtend { blocks, cap_sys_resource } => {
+                crate::rootfs::inode::control_ioctl::group_extend(
+                    file.inode(), blocks, cap_sys_resource)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4GroupAdd { input, cap_sys_resource } => {
+                crate::rootfs::inode::control_ioctl::group_add(
+                    file.inode(), input, cap_sys_resource)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4ResizeFs { blocks, cap_sys_resource } => {
+                crate::rootfs::inode::control_ioctl::resize_fs(
+                    file.inode(), blocks, cap_sys_resource)?;
+                Ok(FileIoctlReply::Done)
+            }
             FileIoctlCmd::EnableVerity(arg) => {
                 crate::rootfs::inode::verity::enable(file, arg)?;
                 Ok(FileIoctlReply::Done)

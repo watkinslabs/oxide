@@ -52,3 +52,41 @@ pub(crate) fn checkpoint(inode: &Inode, flags: u32, cap_sys_admin: bool) -> KRes
     let (st, _) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
     st.mount.checkpoint_ioctl(flags)
 }
+
+/// Validate the shared online-resize gate against the canonical live superblock. # C: O(1)
+pub(crate) fn resize_prepare(inode: &Inode, cap_sys_resource: bool,
+    reject_bigalloc: bool) -> KResult<()>
+{
+    if !cap_sys_resource { return Err(VfsError::Eperm); }
+    let (st, _) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.resize_begin(reject_bigalloc)
+}
+
+/// Release the shared online-resize gate after every admitted ioctl path. # C: O(1)
+pub(crate) fn resize_end(inode: &Inode) -> KResult<()> {
+    let (st, _) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.resize_end();
+    Ok(())
+}
+
+/// Extend the existing final allocation group after capability and mount-write admission.
+/// # C: O(block size + GDT blocks)
+pub(crate) fn group_extend(inode: &Inode, blocks: u64, cap_sys_resource: bool) -> KResult<()> {
+    if !cap_sys_resource { return Err(VfsError::Eperm); }
+    let (st, _) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.group_extend(blocks).map_err(crate::mount::errors::vfs_errno)
+}
+
+pub(crate) fn group_add(inode: &Inode, input: vfs::Ext4NewGroupInput,
+    cap_sys_resource: bool) -> KResult<()>
+{
+    if !cap_sys_resource { return Err(VfsError::Eperm); }
+    let (st, _) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.group_add(input).map_err(crate::mount::errors::vfs_errno)
+}
+
+pub(crate) fn resize_fs(inode: &Inode, blocks: u64, cap_sys_resource: bool) -> KResult<()> {
+    if !cap_sys_resource { return Err(VfsError::Eperm); }
+    let (st, _) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.resize_fs(blocks).map_err(crate::mount::errors::vfs_errno)
+}

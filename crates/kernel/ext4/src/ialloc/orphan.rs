@@ -110,9 +110,10 @@ impl Mount {
     fn orphan_predecessor(&self, head: u32, ino: u32) -> Result<Option<u32>, MountError> {
         let mut previous = 0;
         let mut cur = head;
-        let mut remaining = self.sb.inodes_count;
+        let inodes = self.inodes_count();
+        let mut remaining = inodes;
         while cur != 0 {
-            if remaining == 0 || cur > self.sb.inodes_count { return Err(MountError::BadBlock); }
+            if remaining == 0 || cur > inodes { return Err(MountError::BadBlock); }
             if cur == ino { return Ok(Some(previous)); }
             previous = cur;
             let (bytes, _) = self.read_inode_bytes(cur)?;
@@ -200,7 +201,7 @@ impl Mount {
             let Some(previous) = m.orphan_predecessor(head, ino)? else { return m.metadata_modify_ranges(extra, &mut modify); };
             let (bytes, _) = m.read_inode_bytes(ino)?;
             let next = u32::from_le_bytes(bytes[I_OFF_DTIME..I_OFF_DTIME + 4].try_into().unwrap());
-            if next > m.sb.inodes_count || next == ino { return Err(MountError::BadBlock); }
+            if next > m.inodes_count() || next == ino { return Err(MountError::BadBlock); }
             if previous == 0 {
                 m.publish_orphan_links_with_metadata(&[(ino, 0)], Some(next), extra, &mut modify, || true, || true).map(|_| ())
             } else {
@@ -266,7 +267,7 @@ impl Mount {
     /// Reclaim every inode left on the orphan list by an interrupted update.
     /// # C: O(N_orphans × N_extents)
     pub(crate) fn orphan_cleanup(&self, entries: Option<&[u32]>) -> Result<(), MountError> {
-        let mut remaining = self.sb.inodes_count;
+        let mut remaining = self.inodes_count();
         let mut configured = false;
         loop {
             let head = self.read_sb_last_orphan()?;
@@ -312,12 +313,12 @@ impl Mount {
     }
 
     fn recover_orphan(&self, ino: u32) -> Result<bool, MountError> {
-        if ino < self.sb.first_ino || ino > self.sb.inodes_count
+        if ino < self.sb.first_ino || ino > self.inodes_count()
             || self.sb.is_quota_inode(ino) || ino == self.sb.orphan_file_inum { return Ok(false); }
         if !self.inode_allocated(ino)? { return Ok(false); }
         let inode = self.read_inode(ino)?;
         use crate::inode::{flags::EXT4_EA_INODE_FL, S_IFREG, S_IFLNK, S_IFSOCK, S_IFIFO, S_IFCHR, S_IFBLK};
-        if inode.dtime > self.sb.inodes_count || inode.dtime == ino
+        if inode.dtime > self.inodes_count() || inode.dtime == ino
             || !matches!(inode.file_type(), S_IFREG | S_IFDIR | S_IFLNK | S_IFSOCK | S_IFIFO | S_IFCHR | S_IFBLK) {
             return Ok(false);
         }
@@ -395,7 +396,7 @@ impl Mount {
             if let Some(previous) = self.orphan_predecessor(current, ino)? {
                 let (bytes, _) = self.read_inode_bytes(ino)?;
                 let next = u32::from_le_bytes(bytes[I_OFF_DTIME..I_OFF_DTIME + 4].try_into().unwrap());
-                if next > self.sb.inodes_count || next == ino { return Err(MountError::BadBlock); }
+                if next > self.inodes_count() || next == ino { return Err(MountError::BadBlock); }
                 if previous == 0 { head = Some(next); } else { link = Some((previous, next)); }
             }
         }

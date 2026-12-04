@@ -358,6 +358,7 @@ impl Mount {
                        journal_aborted,
                        forced_shutdown: ::core::sync::atomic::AtomicBool::new(false),
                        ioctl_control: sched::live::Mutex::new(()),
+                       resize_owner: core::sync::atomic::AtomicU64::new(0),
                        error_record_dirty: ::core::sync::atomic::AtomicBool::new(false),
                        batch_full: ::core::sync::atomic::AtomicBool::new(false),
                        batch_wait: sched::live::WaitList::new(),

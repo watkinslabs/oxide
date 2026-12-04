@@ -84,7 +84,7 @@ impl Mount {
     /// # C: O(1)
     pub(crate) fn allocation_credits(&self, groups: usize) -> Result<JournalCredits, MountError> {
         let mut plan = CreditPlan::new(self);
-        plan.add_unknown_allocation_groups(groups.min(self.sb.group_count() as usize))?;
+        plan.add_unknown_allocation_groups(groups.min(self.group_count() as usize))?;
         plan.finish()
     }
 
@@ -125,7 +125,7 @@ impl Mount {
         let claims = fresh.checked_add(1).and_then(|n| n.checked_mul(blocks)).ok_or(MountError::NoSpace)?;
         if let Some(ino) = ino { plan.add_inode(ino)?; } else { plan.add_unknown_metadata(1)?; }
         plan.add_unknown_metadata(nodes)?;
-        plan.add_unknown_allocation_groups(claims.min(self.sb.group_count() as usize))?;
+        plan.add_unknown_allocation_groups(claims.min(self.group_count() as usize))?;
         plan.add_revokes(claims)?;
         if inode.is_none_or(|i| self.inode_data_mode(i.mode, i.i_flags).journals_data()) {
             plan.add_unknown_metadata(blocks)?;
@@ -156,7 +156,7 @@ impl Mount {
         let fresh = nodes.checked_add(height.checked_mul(2).ok_or(MountError::NoSpace)?).ok_or(MountError::NoSpace)?;
         let claims = blocks.checked_add(fresh).ok_or(MountError::NoSpace)?;
         plan.add_unknown_metadata(fresh.checked_add(1).ok_or(MountError::NoSpace)?)?; // nodes + new inode slot
-        plan.add_unknown_allocation_groups(claims.min(self.sb.group_count() as usize))?;
+        plan.add_unknown_allocation_groups(claims.min(self.group_count() as usize))?;
         plan.add_revokes(claims)?;
         Ok(())
     }

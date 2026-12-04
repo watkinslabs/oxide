@@ -37,6 +37,13 @@ impl Mount {
         }
     }
 
+    pub(crate) fn publish_allocation_bounded(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
+        bitmap: &[u8], delta: FreeCount, limit: u64, inode_limit: u32) -> Result<(), MountError>
+    {
+        self.publish_allocation_change_bounded(group, gdt, bitmap_offset, bitmap, delta,
+            &[], |_, _| Ok(()), &[], limit, inode_limit)
+    }
+
     /// Compose caller-owned metadata with the bitmap, descriptor and free
     /// counter before any allocation change becomes visible. Extra ranges may
     /// share those blocks; their mutations observe the adjusted counters.
@@ -50,7 +57,16 @@ impl Mount {
 
     pub(super) fn publish_allocation_change(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
         bitmap: &[u8], delta: FreeCount, extra: &[(u64, usize)],
-        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, freed: &[u64]) -> Result<(), MountError>
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, freed: &[u64]) -> Result<(), MountError>
+    {
+        self.publish_allocation_change_bounded(group, gdt, bitmap_offset, bitmap, delta, extra,
+            modify, freed, self.blocks_count(), self.inodes_count())
+    }
+
+    fn publish_allocation_change_bounded(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
+        bitmap: &[u8], delta: FreeCount, extra: &[(u64, usize)],
+        mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, freed: &[u64],
+        limit: u64, inode_limit: u32) -> Result<(), MountError>
     {
         let (gd_off, gd) = self.gdt_slot(group, gdt);
         let sb_off = self.superblock_offset();
@@ -63,30 +79,37 @@ impl Mount {
             (sb_off, crate::superblock::SUPERBLOCK_LEN)]);
         ranges.extend_from_slice(extra);
         let seeds = [(bitmap_offset, bitmap), (gd_off, gd)];
-        self.metadata_modify_ranges_seeded_if(&ranges, &seeds, |index, slot| {
+        self.metadata_modify_ranges_seeded_bounded_if(&ranges, &seeds, limit, |index, slot| {
             match index {
                 0 => { if bitmap.len() as u64 != bs { slot.copy_from_slice(bitmap); } Ok(()) },
                 1 => { if gd.len() as u64 != bs { slot.copy_from_slice(gd); } Ok(()) },
-                2 => self.adjust_free_count(slot, delta),
+                2 => self.adjust_free_count_bounded(slot, delta, limit, inode_limit),
                 _ => modify(index - 3, slot),
             }
         }, || Some(freed)).map(|_| ())
     }
 
     pub(super) fn adjust_free_count(&self, sb_buf: &mut [u8], delta: FreeCount) -> Result<(), MountError> {
+        self.adjust_free_count_bounded(sb_buf, delta, self.blocks_count(), self.inodes_count())
+    }
+
+    fn adjust_free_count_bounded(&self, sb_buf: &mut [u8], delta: FreeCount, blocks: u64,
+        inodes: u32)
+        -> Result<(), MountError>
+    {
         match delta {
             FreeCount::Blocks(delta) => {
                 let lo = u32::from_le_bytes(sb_buf[SB_OFF_FREE_BLOCKS_LO..SB_OFF_FREE_BLOCKS_LO+4].try_into().unwrap());
                 let hi = u32::from_le_bytes(sb_buf[SB_OFF_FREE_BLOCKS_HI..SB_OFF_FREE_BLOCKS_HI+4].try_into().unwrap());
                 let old = u64::from(lo) | (u64::from(hi) << 32);
-                let next = old.checked_add_signed(delta).filter(|n| *n <= self.sb.blocks_count()).ok_or(MountError::BadBlock)?;
+                let next = old.checked_add_signed(delta).filter(|n| *n <= blocks).ok_or(MountError::BadBlock)?;
                 sb_buf[SB_OFF_FREE_BLOCKS_LO..SB_OFF_FREE_BLOCKS_LO+4].copy_from_slice(&(next as u32).to_le_bytes());
                 sb_buf[SB_OFF_FREE_BLOCKS_HI..SB_OFF_FREE_BLOCKS_HI+4].copy_from_slice(&((next >> 32) as u32).to_le_bytes());
             }
             FreeCount::Inodes(delta) => {
                 let off = crate::superblock::SB_OFF_FREE_INODES;
                 let old = u32::from_le_bytes(sb_buf[off..off+4].try_into().unwrap());
-                let next = old.checked_add_signed(delta).filter(|n| *n <= self.sb.inodes_count).ok_or(MountError::BadBlock)?;
+                let next = old.checked_add_signed(delta).filter(|n| *n <= inodes).ok_or(MountError::BadBlock)?;
                 sb_buf[off..off+4].copy_from_slice(&next.to_le_bytes());
             }
         }

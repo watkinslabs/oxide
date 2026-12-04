@@ -242,7 +242,7 @@ impl Mount {
 
     /// Replace the emergency metadata reserve. # C: O(1)
     pub fn set_reserved_clusters(&self, value: u64) -> vfs::KResult<()> {
-        let clusters = self.sb.blocks_count() / u64::from(self.sb.cluster_ratio);
+        let clusters = self.blocks_count() / u64::from(self.sb.cluster_ratio);
         if value >= clusters { return Err(vfs::VfsError::Einval); }
         self.reserved_clusters.store(value, Ordering::Release);
         Ok(())

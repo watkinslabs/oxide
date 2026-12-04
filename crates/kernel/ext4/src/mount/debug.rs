@@ -7,7 +7,7 @@ impl super::Mount {
         klog::write_raw(b"[EXT4-DEBUG mount bs=");
         klog::write_dec_u64(u64::from(self.sb.block_size));
         klog::write_raw(b" groups=");
-        klog::write_dec_u64(u64::from(self.sb.group_count()));
+        klog::write_dec_u64(u64::from(self.group_count()));
         klog::write_raw(b" bpg=");
         klog::write_dec_u64(u64::from(self.sb.blocks_per_group));
         klog::write_raw(b" ipg=");

@@ -1,4 +1,4 @@
-use crate::{gdt, inode::Inode, Mount, MountError};
+use crate::{inode::Inode, Mount, MountError};
 #[cfg(feature = "debug-fillverify")]
 use crate::inode::InodeError;
 
@@ -16,7 +16,7 @@ impl Mount {
     pub fn read_inode(&self, ino: u32) -> Result<Inode, MountError> {
         #[cfg(not(target_os = "oxide-kernel"))]
         if self.should_fail_inode_read_for_tests() { return Err(MountError::BlockIo); }
-        let (group, idx) = gdt::locate_inode(&self.sb, ino)?;
+        let (group, idx) = self.locate_inode(ino)?;
         let (gd, unused) = self.group_desc_with_unused(group)?;
         let off_in_table = (idx as u64) * (self.sb.inode_size as u64);
         let byte_off = gd.inode_table * (self.sb.block_size as u64) + off_in_table;
