@@ -597,6 +597,7 @@ name = "drv-loop"
 version = "0.1.0"
 dependencies = [
  "block",
+ "sched",
  "sync",
  "syscall",
  "vfs",

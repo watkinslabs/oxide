@@ -520,6 +520,10 @@ Matched hosted component measurements use 20 alternating process pairs on CPU 6 
 
 KI-1074 repaired by B3667 source591fd5291: named UNIX datagram receive snapshots the existing queue before pop, rights disposal, GC and copying. The production `recvfrom_opts` boundary regression fails on the former socket/BH context and passes after repair; peek/truncation, last-rights logical expiry, exactly-once backend release, EAGAIN and shutdown EOF checked. No direct same-kind GC recursion or measured speedup claimed. B3666 socketpair guest observations do not qualify the named-datagram branch; no new guest run for this lock-scope repair. Logs `B3667-dgram-{red,green}.log` under the existing evidence directory.
 
+## Final ext4 program gate
+
+Candidate `0b6dd9aef` passed the paired SMP=2 gate on 2026-12-04. x86_64 emitted `EXT4_BIGALLOC_GUEST_PASS arch=x86_64` and `filesystem_publication: PASS append-replace xattr-concurrency directory-exchange` in 11 seconds. Aarch64 emitted the corresponding two markers in 55 seconds. Both guests answered the serial RX probe; neither retained log contains `[BUG]`, `[BADSTACK]`, `[FAULT]`, or `[PANIC]`. The harness killed both guests after their accepted markers because the power button produced no serial shutdown activity; this gate does not claim clean-shutdown persistence.
+
 ## Fresh-media VFS shutdown controls
 
 | Status | Branch | Contract | Evidence | Remaining scope |

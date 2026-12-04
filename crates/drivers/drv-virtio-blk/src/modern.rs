@@ -34,7 +34,7 @@ pub use state::{
 #[cfg(target_os = "oxide-kernel")]
 pub use state::wake_completions;
 #[cfg(test)]
-pub(crate) use state::note_completion_interrupt_for_tests;
+pub(crate) use state::{note_completion_interrupt_for_tests, sleep_admitted};
 use state::*;
 
 mod drain;
