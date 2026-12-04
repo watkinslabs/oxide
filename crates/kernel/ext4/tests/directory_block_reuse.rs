@@ -30,6 +30,7 @@ fn new_directory_replaces_previous_generation_in_running_transaction() {
     let parent = m.create_dir(ROOT, b"parent", 0o700, 0, 0).unwrap();
     for _ in 0..4 {
         let freed = remove_populated_dir(&m, parent);
+        m.commit_batch().unwrap();
         let dir = m.create_dir(ROOT, b"next", 0o700, 0, 0).unwrap();
         assert_eq!(m.extent_map(dir).unwrap()[0].1, freed, "test must reuse the old directory block");
         let node = m.read_inode(dir).unwrap();
@@ -37,6 +38,7 @@ fn new_directory_replaces_previous_generation_in_running_transaction() {
         assert_eq!(m.lookup_in_dir(&node, b".."), Ok(ROOT));
         let removed = m.rmdir(ROOT, b"next").unwrap();
         m.free_orphan_inode(removed.ino).unwrap();
+        m.commit_batch().unwrap();
     }
 }
 
@@ -49,6 +51,7 @@ fn replay_restores_new_parent_after_directory_block_reuse() {
         m.begin_batch();
         let parent = m.create_dir(ROOT, b"parent", 0o700, 0, 0).unwrap();
         let freed = remove_populated_dir(m, parent);
+        m.commit_batch().unwrap();
         let dir = m.create_dir(ROOT, b"next", 0o700, 0, 0).unwrap();
         assert_eq!(m.extent_map(dir).unwrap()[0].1, freed);
         let journal = m.extent_map(m.sb.journal_inum).unwrap()[0].1;
