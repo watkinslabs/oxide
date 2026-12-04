@@ -93,6 +93,42 @@ fn register_devices(args: &[u64]) -> u64 {
     owner::register_raw_input_for_current(&batch).is_ok() as u64
 }
 
+/// # C: O(1)
+fn refuse(error: u32) -> u64 { crate::nt_window::report_last_error(error); REFUSED }
+
+/// The record the calling thread last retrieved, by its `WM_INPUT` handle.
+/// # C: O(N_queues)
+fn raw_input_data(args: &[u64]) -> u64 {
+    let (handle, command, data, size, header_size) = (args[0], args[1] as u32, args[2], args[3], args[4] as u32 as u64);
+    let record = owner::raw_record_for_current(handle);
+    let capacity = if data == 0 || record.is_none() { None } else {
+        let Ok(capacity) = uaccess::get_user_u32(size) else { return refuse(ERROR_INVALID_PARAMETER); };
+        Some(capacity)
+    };
+    match raw_data_answer(record, command, header_size, capacity) {
+        RawDataAnswer::Size(len) => if uaccess::put_user_u32(size, len).is_ok() { 0 } else { refuse(ERROR_INVALID_PARAMETER) },
+        RawDataAnswer::Data { bytes, len } => if uaccess::copy_to_user(data, &bytes[..len]).is_ok() { len as u64 } else { refuse(ERROR_INVALID_PARAMETER) },
+        RawDataAnswer::Refuse(error) => refuse(error),
+    }
+}
+
+/// Every raw record queued for the calling thread, packed in order; with no
+/// buffer, the size of the first. # C: O(N_queued)
+fn raw_input_buffer(args: &[u64]) -> u64 {
+    let (data, size, header_size) = (args[0], args[1], args[2] as u32 as u64);
+    if header_size != RAWINPUTHEADER_BYTES as u64 || size == 0 { return refuse(ERROR_INVALID_PARAMETER); }
+    if data == 0 {
+        if uaccess::put_user_u32(size, owner::first_raw_size_for_current()).is_err() { return refuse(ERROR_INVALID_PARAMETER); }
+        return 0;
+    }
+    let Ok(capacity) = uaccess::get_user_u32(size) else { return refuse(ERROR_INVALID_PARAMETER); };
+    let batch = owner::take_raw_for_current(capacity as usize);
+    if !batch.bytes.is_empty() && uaccess::copy_to_user(data, &batch.bytes).is_err() { return refuse(ERROR_INVALID_PARAMETER); }
+    if uaccess::put_user_u32(size, batch.next_size).is_err() { return refuse(ERROR_INVALID_PARAMETER); }
+    if batch.too_small { return refuse(ERROR_INSUFFICIENT_BUFFER); }
+    batch.count as u64
+}
+
 /// Answer the raw-input ordinals. # C: O(owner work)
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     Some(match ordinal {
@@ -100,15 +136,8 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         GET_RAW_INPUT_DEVICE_INFO if args.len() >= 4 => device_info_query(args),
         GET_REGISTERED_RAW_INPUT_DEVICES if args.len() >= 3 => registered_devices(args),
         REGISTER_RAW_INPUT_DEVICES if args.len() >= 3 => register_devices(args),
-        // No raw record is retained for a message until raw input is delivered
-        // to a queue; the reference answers the same when the calling thread
-        // holds none.
-        GET_RAW_INPUT_DATA if args.len() >= 5 => REFUSED,
-        GET_RAW_INPUT_BUFFER if args.len() >= 3 => {
-            if args[2] as usize != RAWINPUTHEADER_BYTES || args[1] == 0 { return Some(REFUSED); }
-            if uaccess::put_user_u32(args[1], 0).is_err() { return Some(REFUSED); }
-            0
-        }
+        GET_RAW_INPUT_DATA if args.len() >= 5 => raw_input_data(args),
+        GET_RAW_INPUT_BUFFER if args.len() >= 3 => raw_input_buffer(args),
         _ => return None,
     })
 }

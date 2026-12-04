@@ -176,6 +176,13 @@ fn hotkey_result(result: Result<Option<ipc::win32_window::Hotkey>, HotkeyError>)
     match result { Ok(_) => TRUE, Err(_) => FALSE }
 }
 
+/// Hand the calling process's clip to the display driver, which holds the
+/// host pointer inside it or lets it go. # C: O(N_nt_processes) + ACK; # Sleeps: yes
+pub(crate) fn clip_display() {
+    let Some((hwnd, rect)) = owner::clip_confinement_for_current() else { return; };
+    let _ = crate::nt_window::bridge::publish_clip_cursor_current(hwnd, rect);
+}
+
 /// Answer the cursor, capture, queue-status and tracking ordinals.
 /// # C: O(owner work)
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
@@ -201,7 +208,9 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
                 let Some(rect) = read_rect(args[0]) else { return Some(FALSE); };
                 Some(rect)
             };
-            owner::clip_cursor_for_current(request) as u64
+            if !owner::clip_cursor_for_current(request) { return Some(FALSE); }
+            clip_display();
+            TRUE
         }
         GET_MOUSE_MOVE_POINTS_EX if args.len() >= 5 => get_mouse_move_points(args),
         TRACK_MOUSE_EVENT if !args.is_empty() => track_mouse_event(args[0]),

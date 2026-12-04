@@ -13,6 +13,12 @@ const DEFAULT_MEMORY: &str = "4G";
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum HardwareProfile { Default, NativePci }
 
+/// The `-device` argument passing a host evdev node through, if one is named.
+/// # C: O(path)
+fn input_host_device(evdev: Option<&str>) -> Option<String> {
+    evdev.filter(|path| path.starts_with("/dev/input/") && !path.contains(',')).map(|path| format!("virtio-input-host-pci,evdev={path},bus=pcie.0"))
+}
+
 impl HardwareProfile {
     fn from_env() -> Result<Self, u8> {
         match std::env::var("OXIDE_QEMU_PROFILE").as_deref() {
@@ -401,6 +407,11 @@ pub(super) fn qemu_run_grub_x86_64(
     c.args(&hibernate_args);
     if let Some(gpu_dev) = gpu_dev {
         c.args(["-device", gpu_dev.as_str()]);
+    }
+    // A host evdev device (a uinput gamepad a harness drives) handed to the
+    // guest as a virtio input device with the host device's capabilities.
+    if let Some(device) = input_host_device(std::env::var("OXIDE_QEMU_INPUT_HOST").ok().as_deref()) {
+        c.args(["-device", device.as_str()]);
     }
     if std::env::var_os("OXIDE_VIRTIO_NET_MULTIDEV_SMOKE").is_some() {
         c.args([

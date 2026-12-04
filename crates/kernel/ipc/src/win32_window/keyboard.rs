@@ -29,7 +29,10 @@ pub(super) struct QueuedMessage { pub id: u64, pub message: WinMessage, pub key:
     pub time: u32,
     /// Screen point of the message: the input event's point for hardware
     /// input, the desktop cursor when queued for every other message.
-    pub pos: (i32, i32) }
+    pub pos: (i32, i32),
+    /// The raw record a `WM_INPUT` carries; its `lParam` is the handle the
+    /// raw-data query names it by.
+    pub raw: Option<super::rawinput::RawRecord> }
 
 fn generic(key: u8) -> u8 {
     match key { VK_LSHIFT | VK_RSHIFT => VK_SHIFT, VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
@@ -62,13 +65,15 @@ impl KeyboardState {
 impl MessageQueue {
     pub(super) fn read_entry(&mut self, index: usize, remove: bool) -> Option<WinMessage> {
         if !remove {
-            let (message, time, pos) = self.messages.get(index).map(|entry| (entry.message, entry.time, entry.pos))?;
+            let (message, time, pos, raw) = self.messages.get(index).map(|entry| (entry.message, entry.time, entry.pos, entry.raw))?;
+            self.note_raw_retrieved(message, raw);
             self.note_message_time(time);
             self.note_message_pos(pos);
             self.note_message_extra(0);
             return Some(message);
         }
         let entry = self.messages.remove(index)?;
+        self.note_raw_retrieved(entry.message, entry.raw);
         self.clear_drained_posted();
         self.note_message_time(entry.time);
         self.note_message_pos(entry.pos);
@@ -93,7 +98,7 @@ impl WindowManager {
         let transition = KeyTransition { key: sided(raw, message.lparam), pressed };
         message.wparam = generic(raw) as u64;
         queue.changed |= super::queue_status::QS_KEY;
-        queue.messages.push_back(QueuedMessage { id: 0, message, key: Some(transition), bits: super::queue_status::QS_KEY, time: super::msg_time::tick_ms(), pos });
+        queue.messages.push_back(QueuedMessage { id: 0, message, key: Some(transition), bits: super::queue_status::QS_KEY, time: super::msg_time::tick_ms(), pos, raw: None });
 
         self.keyboard.apply(transition, true);
         Ok(())

@@ -34,7 +34,7 @@ pub(super) fn deliver_gui_event(state:&mut ipc::win32_window::WindowManager,hwnd
     let rect=syscall::nt_compositor::Rect{x:0,y:0,width:4,height:4};
     let event=Record::new(Opcode::Configure,1,hwnd as u64,rect.encode_window().unwrap().to_vec()).unwrap();
     assert!(bridge::apply_event(state,&mut key_message::SysKeyLatch::default(),&mut crate::send::Queue::new(),&event,None,
-        |state,id,x,y,buttons,wheel,hwheel|state.post_compositor_pointer(id,x,y,buttons,wheel,hwheel).is_ok()));
+        |state,id,report|report.apply(state,id).is_ok()));
     let filter=MessageFilter{hwnd:WindowId::from_raw(hwnd),first:ipc::win32_window::WM_SIZE,last:ipc::win32_window::WM_SIZE};
     assert!(state.peek_for_thread(41,filter,false).is_some(),"Configure must queue GUI work without dispatching application paint");
 }

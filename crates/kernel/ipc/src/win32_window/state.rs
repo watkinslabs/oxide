@@ -282,26 +282,36 @@ impl WindowManager {
         if limit > 0 { *axis = (*axis).clamp(0, limit - 1); }
         self.post_input_to_window(window, WinMessage { hwnd: Some(window), message: WM_MOUSEMOVE, wparam: 0, lparam: mouse_lparam(self.cursor.0, self.cursor.1) })
     }
-    /// Convert one accepted Linux pointer event into a capture-aware message. # C: O(N_windows)
-    pub fn post_hardware_mouse(&mut self, ev_type: u16, code: u16, value: i32) -> Result<(), WindowError> {
+    /// Convert one accepted Linux pointer event into a capture-aware message.
+    /// The cursor stays inside the clip rectangle; the raw record reports the
+    /// device's own motion. Answers that record. # C: O(N_windows)
+    pub fn post_hardware_mouse(&mut self, ev_type: u16, code: u16, value: i32) -> Result<Option<rawinput::RawMouse>, WindowError> {
+        let mut transition = rawinput::MouseTransition::default();
         if ev_type == EV_REL && (code == REL_X || code == REL_Y) {
-            let axis = if code == REL_X { &mut self.cursor.0 } else { &mut self.cursor.1 };
-            *axis = axis.saturating_add(value);
-            return self.post_pointer(WM_MOUSEMOVE);
+            let mut point = self.cursor;
+            if code == REL_X { point.0 = point.0.saturating_add(value); transition.dx = value; }
+            else { point.1 = point.1.saturating_add(value); transition.dy = value; }
+            let point = self.clipped_point(point);
+            if point != self.cursor { self.cursor = point; self.post_pointer(WM_MOUSEMOVE)?; }
+            return Ok(transition.raw());
         }
         if ev_type == EV_REL && code == REL_WHEEL {
             let delta = value.saturating_mul(120).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-            return self.post_pointer_with(WM_MOUSEWHEEL, self.buttons as u32 | ((delta as u16 as u32) << 16));
+            transition.wheel = delta;
+            self.post_pointer_with(WM_MOUSEWHEEL, self.buttons as u32 | ((delta as u16 as u32) << 16))?;
+            return Ok(transition.raw());
         }
-        if ev_type != EV_KEY { return Ok(()); }
-        let (message, bit) = match code {
-            BTN_LEFT => (if value != 0 { WM_LBUTTONDOWN } else { WM_LBUTTONUP }, MK_LBUTTON),
-            BTN_RIGHT => (if value != 0 { WM_RBUTTONDOWN } else { WM_RBUTTONUP }, MK_RBUTTON),
-            BTN_MIDDLE => (if value != 0 { WM_MBUTTONDOWN } else { WM_MBUTTONUP }, MK_MBUTTON),
-            _ => return Ok(()),
+        if ev_type != EV_KEY { return Ok(None); }
+        let (message, bit, button) = match code {
+            BTN_LEFT => (if value != 0 { WM_LBUTTONDOWN } else { WM_LBUTTONUP }, MK_LBUTTON, rawinput::RawButton::Left),
+            BTN_RIGHT => (if value != 0 { WM_RBUTTONDOWN } else { WM_RBUTTONUP }, MK_RBUTTON, rawinput::RawButton::Right),
+            BTN_MIDDLE => (if value != 0 { WM_MBUTTONDOWN } else { WM_MBUTTONUP }, MK_MBUTTON, rawinput::RawButton::Middle),
+            _ => return Ok(None),
         };
         if value != 0 { self.buttons |= bit; } else { self.buttons &= !bit; }
-        self.post_pointer_with(message, self.buttons as u32)
+        transition.press(button, value != 0);
+        self.post_pointer_with(message, self.buttons as u32)?;
+        Ok(transition.raw())
     }
     pub(super) fn post_pointer(&mut self, message: u32) -> Result<(), WindowError> { self.post_pointer_with(message, self.buttons as u32) }
     pub(super) fn post_pointer_with(&mut self, message: u32, wparam: u32) -> Result<(), WindowError> {
@@ -311,6 +321,9 @@ impl WindowManager {
             (self.cursor.0 >= rect.left && self.cursor.0 < rect.right && self.cursor.1 >= rect.top && self.cursor.1 < rect.bottom).then_some(*id)
         }));
         let Some(window) = window else { return Err(WindowError::NoFocus); };
+        // A process that asked for raw input with no legacy messages takes
+        // the state change but not the message.
+        if self.raw_input.mouse_no_legacy() { return Ok(()); }
         // Raw input is queued in screen coordinates: the hit test that decides
         // whether the point is over the client area or the frame runs at
         // retrieval, and it is what translates the ones that are.

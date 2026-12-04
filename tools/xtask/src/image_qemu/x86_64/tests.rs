@@ -1,4 +1,4 @@
-use super::{DEFAULT_MEMORY, HardwareProfile, display_plan, native_root_uses_ahci_for, x86_grub_cfg};
+use super::{DEFAULT_MEMORY, HardwareProfile, display_plan, input_host_device, native_root_uses_ahci_for, x86_grub_cfg};
 use super::x86_display::DisplayPlan;
 use crate::image_qemu::bootargs::kernel_cmdline_for_root;
 
@@ -67,4 +67,12 @@ fn x86_grub_keeps_the_firmware_framebuffer_but_retains_serial_recovery() {
     assert!(cfg.contains("terminal_input serial console"));
     assert!(cfg.contains("terminal_output serial gfxterm"));
     assert!(cfg.contains("multiboot2 /boot/oxide-x86_64 root=/dev/root"));
+}
+
+#[test]
+fn a_named_host_input_node_passes_through_as_a_virtio_input_device() {
+    assert_eq!(input_host_device(Some("/dev/input/event21")).as_deref(), Some("virtio-input-host-pci,evdev=/dev/input/event21,bus=pcie.0"));
+    assert_eq!(input_host_device(None), None);
+    assert_eq!(input_host_device(Some("/tmp/x")), None, "only an input node");
+    assert_eq!(input_host_device(Some("/dev/input/event1,id=x")), None, "no injected device options");
 }

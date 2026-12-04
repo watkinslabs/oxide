@@ -143,9 +143,29 @@ pub(super) fn is_key_repeat(state: &WindowManager, record: &Record, layouts: Opt
     key.pressed && key::stroke(state, id, &key, layouts).is_some_and(|stroke| state.key_is_down(stroke.vkey))
 }
 
+/// One pointer report the display made for a window: an absolute position
+/// with the button state and wheel deltas, or a relative motion read while
+/// the cursor is confined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PointerReport {
+    Absolute { x: i32, y: i32, buttons: u32, wheel: i32, hwheel: i32 },
+    Relative { delta: (i32, i32), raw: (i32, i32) },
+}
+
+impl PointerReport {
+    /// Hand the report to the canonical cursor owner, answering the raw
+    /// record it makes. # C: O(windows³ + queues)
+    pub(super) fn apply(self, state: &mut WindowManager, id: WindowId) -> Result<Option<gui::rawinput::RawMouse>, gui::WindowError> {
+        match self {
+            Self::Absolute { x, y, buttons, wheel, hwheel } => state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel),
+            Self::Relative { delta, raw } => state.post_compositor_motion(id, delta, raw),
+        }
+    }
+}
+
 pub(super) fn apply_event(
     state: &mut WindowManager, keys: &mut SysKeyLatch, sent: &mut crate::nt_window::send::Queue, record: &Record,
-    layouts: Option<&Layouts>, pointer: impl FnOnce(&mut WindowManager, WindowId, i32, i32, u32, i32, i32) -> bool,
+    layouts: Option<&Layouts>, pointer: impl FnOnce(&mut WindowManager, WindowId, PointerReport) -> bool,
 ) -> bool {
     if record.validate().is_err() { return false; }
     let Some(id) = window(record.header.hwnd) else { return false; };
@@ -179,7 +199,12 @@ pub(super) fn apply_event(
             let wheel = wire::u32_at(p, 12).unwrap_or(0) as i32;
             let hwheel = wire::u32_at(p, 16).unwrap_or(0) as i32;
             if buttons & !POINTER_FLAGS != 0 || i16::try_from(wheel).is_err() || i16::try_from(hwheel).is_err() { return false; }
-            pointer(state, id, x, y, buttons, wheel, hwheel)
+            pointer(state, id, PointerReport::Absolute { x, y, buttons, wheel, hwheel })
+        }
+        Opcode::Motion => {
+            let word = |at| wire::u32_at(p, at).map(|value| value as i32);
+            let (Ok(dx), Ok(dy), Ok(raw_dx), Ok(raw_dy)) = (word(0), word(4), word(8), word(12)) else { return false; };
+            pointer(state, id, PointerReport::Relative { delta: (dx, dy), raw: (raw_dx, raw_dy) })
         }
         // The display's focus is a driver message the window's own thread
         // runs (`activation::display_focus_for_current`); a child has none.
@@ -333,6 +358,15 @@ mod live {
         payload.extend_from_slice(&flags.to_le_bytes()); payload.extend_from_slice(&0u32.to_le_bytes());
         publish(&group, Opcode::Position, hwnd, payload)
     }
+    /// The display driver's clip: hold the pointer inside `rect` on `hwnd`'s
+    /// surface and report device motion, or release it. Invoke after GUI
+    /// unlock. # C: O(1) + ACK; # Sleeps: yes
+    pub(crate) fn publish_clip_cursor_current(hwnd: u64, rect: Option<WindowRect>) -> Result<(), TransportError> {
+        let cur = sched::live::current().ok_or(TransportError::Disconnected)?;
+        if !cur.is_nt_personality() { return Err(TransportError::Invalid); }
+        let clip = wire::ClipCursor { rect: rect.map(|rect| (rect.left, rect.top, rect.right, rect.bottom)) };
+        publish(&cur.thread_group, Opcode::ClipCursor, hwnd, clip.encode())
+    }
     /// Cleanup list is captured from canonical destruction order before removal.
     /// HWND may already be gone; caller must not use this as an unvalidated syscall.
     /// # C: O(bindings) + ACK; # Sleeps: yes
@@ -366,13 +400,17 @@ mod live {
             // A held key that repeats is a repeat only while the session wants
             // repeats; the first press and every release are never dropped.
             if is_key_repeat(&entry.state, record, layouts.as_ref()) && !super::super::keyboard_auto_repeat() { return false; }
-            let accepted = apply_event(&mut entry.state, &mut entry.sys_key, &mut entry.sent, record, layouts.as_ref(), |state, id, x, y, buttons, wheel, hwheel| {
-                state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok()
+            let mut raw = None;
+            let accepted = apply_event(&mut entry.state, &mut entry.sys_key, &mut entry.sent, record, layouts.as_ref(), |state, id, report| {
+                report.apply(state, id).map(|record| raw = record).is_ok()
             });
-            let wait = Arc::clone(&entry.wait);
+            let mut wait = alloc::vec![Arc::clone(&entry.wait)];
             // Keyboard and pointer traffic is what the idle timer measures;
             // configuration and damage from the display are not user input.
-            if accepted && matches!(record.header.opcode, Opcode::Key | Opcode::Pointer) { super::super::note_user_input(); }
+            if accepted && matches!(record.header.opcode, Opcode::Key | Opcode::Pointer | Opcode::Motion) { super::super::note_user_input(); }
+            // Raw input is the desktop's: every process registered for it
+            // takes the record, not only the one holding the window.
+            if let Some(mouse) = raw { wait.extend(super::super::raw_dispatch::mouse(&mut entries, index, mouse)); }
             (accepted, wait)
         };
         // The display is short of pixels it asked for, not waiting on an
@@ -381,12 +419,13 @@ mod live {
         if accepted && matches!(record.header.opcode, Opcode::Damage | Opcode::Configure) {
             crate::nt_gdi::request_output_for_group(group);
         }
-        wait.wake_all(); accepted
+        for wait in wait { wait.wake_all(); }
+        accepted
     }
 }
 
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use live::{handle_event, publish_client_surface_current, publish_create_current, publish_destroy_current,
+pub(crate) use live::{handle_event, publish_clip_cursor_current, publish_client_surface_current, publish_create_current, publish_destroy_current,
     publish_extended_frame_current, publish_geometry_current, publish_icon_current, publish_reparent_current, publish_position_current, publish_title_current, publish_visibility_current};
 
 #[cfg(test)]

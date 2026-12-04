@@ -21,6 +21,7 @@ mod retained;
 mod extent;
 mod first_frame;
 mod frame_material;
+mod raw_motion;
 
 pub use geometry::{decode_cardinals, decode_work_area, MonitorSnapshot, Rect};
 pub use pointer::{buttons_from_state, button_mask, wheel_for, MK_ALL, MK_LBUTTON, WHEEL_DELTA};
@@ -182,3 +183,7 @@ mod xvfb_extended_frame;
 #[cfg(test)]
 #[path = "tests/xvfb_client_surface.rs"]
 mod xvfb_client_surface;
+
+#[cfg(test)]
+#[path = "tests/xvfb_clip.rs"]
+mod xvfb_clip;
