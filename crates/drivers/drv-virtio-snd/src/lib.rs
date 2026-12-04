@@ -129,7 +129,7 @@ fn hw_limits(_owner: sound::SoundOwnerKey) -> sound::ops::HwLimits {
     // runtime area may span many pages; this driver deliberately advertises
     // the exact area it can retain and map until the transport grows a
     // multi-page message pool.
-    (SND_FRAME_BYTES as u32, SND_FRAME_BYTES as u32)
+    sound::ops::HwLimits::new(SND_FRAME_BYTES as u32, SND_FRAME_BYTES as u32, 1)
 }
 
 /// Blocking submit/receive only: no pause, no mmap. # C: O(1)

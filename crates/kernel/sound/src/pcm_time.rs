@@ -41,6 +41,9 @@ impl PcmTime {
 
     pub fn stamp_trigger(&mut self) { self.trigger_ns = now_ns(self.kind); }
 
+    /// The status timestamp when timestamping is enabled. # C: O(1)
+    pub fn now_if_enabled(&self) -> Option<u64> { (self.mode == TSTAMP_ENABLE).then(|| now_ns(self.kind)) }
+
     pub fn write_status(&self, b: &UserBuf, state: u32) {
         if state == crate::uapi::STATE_OPEN { return; }
         write_timespec(b, ST_TRIGGER_SEC, ST_TRIGGER_NSEC, self.trigger_ns);

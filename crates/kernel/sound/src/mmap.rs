@@ -1,95 +1,85 @@
-//! PCM mmap ownership: one status page and one control page per substream.
+//! PCM mmap ownership: one status page (`snd_pcm_mmap_status`) and one
+//! control page (`snd_pcm_mmap_control`) per substream.
+//!
+//! Module manifest:
+//! - `page`: the frame behind each page (PMM in the kernel, heap in hosted tests).
 
-use crate::uapi::{PCM_MMAP_OFFSET_CONTROL, PCM_MMAP_OFFSET_CONTROL_OLD,
-    PCM_MMAP_OFFSET_STATUS, PCM_MMAP_OFFSET_STATUS_OLD};
+use crate::uapi::{MC_APPL_PTR, MC_AVAIL_MIN, MS_HW_PTR, MS_STATE, MS_SUSPENDED_STATE, MS_TSTAMP_NSEC,
+    MS_TSTAMP_SEC, PCM_MMAP_OFFSET_CONTROL, PCM_MMAP_OFFSET_CONTROL_OLD, PCM_MMAP_OFFSET_STATUS,
+    PCM_MMAP_OFFSET_STATUS_OLD};
+
+#[cfg(target_os = "oxide-kernel")]
+#[path = "mmap_page_kernel.rs"] mod page;
+#[cfg(not(target_os = "oxide-kernel"))]
+#[path = "mmap_page_hosted.rs"] mod page;
+
+const NS_PER_SEC: u64 = 1_000_000_000;
 
 #[derive(Default)]
 pub(crate) struct Pages {
-    #[cfg(target_os = "oxide-kernel")]
-    status_pa: u64,
-    #[cfg(target_os = "oxide-kernel")]
-    control_pa: u64,
+    status: Option<page::Frame>,
+    control: Option<page::Frame>,
 }
 
-fn is_status(off: u64) -> bool { off == PCM_MMAP_OFFSET_STATUS || off == PCM_MMAP_OFFSET_STATUS_OLD }
-fn is_control(off: u64) -> bool { off == PCM_MMAP_OFFSET_CONTROL || off == PCM_MMAP_OFFSET_CONTROL_OLD }
+/// The runtime words the status page shows.
+#[derive(Clone, Copy)]
+pub(crate) struct Status { pub state: u32, pub hw_ptr: u64, pub tstamp_ns: Option<u64> }
+
+pub(crate) fn is_status(off: u64) -> bool { off == PCM_MMAP_OFFSET_STATUS || off == PCM_MMAP_OFFSET_STATUS_OLD }
+pub(crate) fn is_control(off: u64) -> bool { off == PCM_MMAP_OFFSET_CONTROL || off == PCM_MMAP_OFFSET_CONTROL_OLD }
 
 impl Pages {
-    /// Return the sound-core page selected by a Linux PCM mmap offset.
-    /// # C: O(1)
-    pub(crate) fn frame(&mut self, off: u64) -> Option<u64> {
-        if !is_status(off) && !is_control(off) { return None; }
-        #[cfg(target_os = "oxide-kernel")]
-        {
-            let slot = if is_status(off) { &mut self.status_pa } else { &mut self.control_pa };
-            if *slot == 0 {
-                let pa = pmm::setup::alloc_object_frame()?;
-                if !pmm::setup::zero_frame(pa) {
-                    pmm::setup::release_object_frame(pa);
-                    return None;
-                }
-                *slot = pa;
-            }
-            return Some(*slot);
-        }
-        #[cfg(not(target_os = "oxide-kernel"))]
-        { None }
+    /// Allocate the status page on its first mmap. # C: O(page)
+    pub(crate) fn status_frame(&mut self) -> Option<u64> {
+        if self.status.is_none() { self.status = Some(page::Frame::alloc()?); }
+        self.status.as_ref().map(page::Frame::pa)
     }
 
-    /// Release the object-owned status/control pages after the substream is gone.
+    /// Allocate the control page on its first mmap, seeded with the words
+    /// the kernel held until then. # C: O(page)
+    pub(crate) fn control_frame(&mut self, appl_ptr: u64, avail_min: u64) -> Option<u64> {
+        if self.control.is_none() {
+            let frame = page::Frame::alloc()?;
+            frame.w64(MC_APPL_PTR, appl_ptr);
+            frame.w64(MC_AVAIL_MIN, avail_min);
+            self.control = Some(frame);
+        }
+        self.control.as_ref().map(page::Frame::pa)
+    }
+
+    /// Write the status page; nothing when it was never mapped. # C: O(1)
+    pub(crate) fn publish(&self, s: Status) {
+        let Some(frame) = self.status.as_ref() else { return; };
+        frame.w32(MS_STATE, s.state);
+        frame.w64(MS_HW_PTR, s.hw_ptr);
+        if let Some(ns) = s.tstamp_ns {
+            frame.w64(MS_TSTAMP_SEC, ns / NS_PER_SEC);
+            frame.w64(MS_TSTAMP_NSEC, ns % NS_PER_SEC);
+        }
+        frame.w32(MS_SUSPENDED_STATE, 0);
+    }
+
+    /// Userspace's application pointer, when the control page is mapped:
+    /// then the page is the pointer's only home. # C: O(1)
+    pub(crate) fn appl_ptr(&self) -> Option<u64> { self.control.as_ref().map(|f| f.r64(MC_APPL_PTR)) }
+
     /// # C: O(1)
+    pub(crate) fn avail_min(&self) -> Option<u64> { self.control.as_ref().map(|f| f.r64(MC_AVAIL_MIN)) }
+
+    /// Store the application pointer in the mapped control page. Returns
+    /// false when the page is not mapped. # C: O(1)
+    pub(crate) fn set_appl_ptr(&self, value: u64) -> bool {
+        self.control.as_ref().map(|f| f.w64(MC_APPL_PTR, value)).is_some()
+    }
+
+    /// # C: O(1)
+    pub(crate) fn set_avail_min(&self, value: u64) -> bool {
+        self.control.as_ref().map(|f| f.w64(MC_AVAIL_MIN, value)).is_some()
+    }
+
+    /// Release both pages after the substream is gone. # C: O(1)
     pub(crate) fn release(&mut self) {
-        #[cfg(target_os = "oxide-kernel")]
-        {
-            if self.status_pa != 0 { pmm::setup::release_object_frame(self.status_pa); self.status_pa = 0; }
-            if self.control_pa != 0 { pmm::setup::release_object_frame(self.control_pa); self.control_pa = 0; }
-        }
+        if let Some(frame) = self.status.take() { frame.release(); }
+        if let Some(frame) = self.control.take() { frame.release(); }
     }
 }
-
-/// Publish the runtime words userspace reads from the status page.
-/// # C: O(1)
-pub(crate) fn publish_status(pages: &Pages, state: u32, appl: u64, hw: u64, avail: u64) {
-    write_u32(pages, crate::uapi::ST_STATE, state);
-    write_u64(pages, crate::uapi::ST_APPL_PTR, appl);
-    write_u64(pages, crate::uapi::ST_HW_PTR, hw);
-    write_u64(pages, crate::uapi::ST_AVAIL, avail);
-    write_u64(pages, crate::uapi::ST_AVAIL_MAX, avail);
-}
-
-/// Read the application pointer userspace advanced in the control page.
-/// # C: O(1)
-pub(crate) fn control_appl(pages: &Pages) -> Option<u64> {
-    #[cfg(target_os = "oxide-kernel")]
-    {
-        if pages.control_pa == 0 { return None; }
-        let p = pmm::setup::frame_ptr(pages.control_pa)?;
-        // SAFETY: PMM owns the control page for this live substream and the
-        // offset is within its one-page allocation.
-        return Some(unsafe { core::ptr::read_volatile(p.add(crate::uapi::SP_CONTROL_APPL_PTR) as *const u64) });
-    }
-    #[cfg(not(target_os = "oxide-kernel"))]
-    { let _ = pages; None }
-}
-
-#[cfg(target_os = "oxide-kernel")]
-fn write_u32(pages: &Pages, off: usize, value: u32) {
-    if pages.status_pa == 0 || off + 4 > hal::PAGE_SIZE_BYTES as usize { return; }
-    let Some(p) = pmm::setup::frame_ptr(pages.status_pa) else { return; };
-    // SAFETY: PMM owns the status page and the bounded offset stays in it.
-    unsafe { core::ptr::write_volatile(p.add(off) as *mut u32, value); }
-}
-
-#[cfg(not(target_os = "oxide-kernel"))]
-fn write_u32(_pages: &Pages, _off: usize, _value: u32) {}
-
-#[cfg(target_os = "oxide-kernel")]
-fn write_u64(pages: &Pages, off: usize, value: u64) {
-    if pages.status_pa == 0 || off + 8 > hal::PAGE_SIZE_BYTES as usize { return; }
-    let Some(p) = pmm::setup::frame_ptr(pages.status_pa) else { return; };
-    // SAFETY: PMM owns the status page and the bounded offset stays in it.
-    unsafe { core::ptr::write_volatile(p.add(off) as *mut u64, value); }
-}
-
-#[cfg(not(target_os = "oxide-kernel"))]
-fn write_u64(_pages: &Pages, _off: usize, _value: u64) {}

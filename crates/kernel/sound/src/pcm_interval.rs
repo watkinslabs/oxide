@@ -91,6 +91,19 @@ impl Interval {
         Ok(changed)
     }
 
+    /// `snd_interval_step`: narrow to multiples of `step`. # C: O(1)
+    pub(crate) fn step(&mut self, step: u32) -> Result<bool, Errno> {
+        if self.empty { return Err(Errno::Einval); }
+        if step <= 1 { return Ok(false); }
+        let mut changed = false;
+        let n = self.min % step;
+        if n != 0 || self.openmin { self.min = self.min.saturating_add(step - n); self.openmin = false; changed = true; }
+        let n = self.max % step;
+        if n != 0 || self.openmax { self.max -= n; self.openmax = false; changed = true; }
+        if self.check_empty() { *self = Self::none(); return Err(Errno::Einval); }
+        Ok(changed)
+    }
+
     /// `snd_interval_refine_first`. # C: O(1)
     pub(crate) fn refine_first(&mut self) -> Result<bool, Errno> {
         if self.empty { return Err(Errno::Einval); }

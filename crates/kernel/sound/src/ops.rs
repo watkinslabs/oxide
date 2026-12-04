@@ -19,8 +19,18 @@ pub type Caps = Option<(u64, u64, u8, u8)>;
 /// ALSA PCM device number within one sound card.
 pub type PcmDevice = u32;
 
-/// Largest period and buffer, in bytes, the card's transfer path accepts.
-pub type HwLimits = (u32, u32);
+/// Transfer geometry a card accepts: the largest period and buffer in bytes,
+/// and the byte step both must be multiples of (1 when the card has none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HwLimits { pub max_period_bytes: u32, pub max_buffer_bytes: u32, pub byte_step: u32 }
+
+impl HwLimits {
+    /// # C: O(1)
+    pub const fn new(max_period_bytes: u32, max_buffer_bytes: u32, byte_step: u32) -> Self {
+        Self { max_period_bytes, max_buffer_bytes, byte_step }
+    }
+    fn usable(&self) -> bool { self.max_period_bytes != 0 && self.max_buffer_bytes != 0 }
+}
 
 pub struct SoundOps {
     pub identity: fn(crate::SoundOwnerKey) -> CardIdentity,
@@ -120,7 +130,7 @@ pub fn cap_caps(owner: crate::SoundOwnerKey) -> Caps {
 
 /// # C: O(cards)
 pub fn hw_limits(owner: crate::SoundOwnerKey) -> Option<HwLimits> {
-    ops_for(owner).map(|ops| (ops.hw_limits)(owner)).filter(|(period, buffer)| *period != 0 && *buffer != 0)
+    ops_for(owner).map(|ops| (ops.hw_limits)(owner)).filter(HwLimits::usable)
 }
 
 /// # C: O(cards)
@@ -275,7 +285,7 @@ pub fn cap_caps_for(owner: crate::SoundOwnerKey, device: PcmDevice) -> Caps {
 
 pub fn hw_limits_for(owner: crate::SoundOwnerKey, device: PcmDevice) -> Option<HwLimits> {
     device_ops(owner).map(|ops| (ops.hw_limits)(owner, device)).or_else(|| if device == 0 { hw_limits(owner) } else { None })
-        .filter(|(period, buffer)| *period != 0 && *buffer != 0)
+        .filter(HwLimits::usable)
 }
 
 pub fn info_flags_for(owner: crate::SoundOwnerKey, device: PcmDevice) -> u32 {

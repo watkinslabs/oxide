@@ -1,16 +1,24 @@
 // Provenance: BDL construction and the DMA ring arithmetic. A descriptor
 // crossing a 4 KiB boundary, or a period that is not a whole number of
-// 128-byte blocks, is rejected by the controller.
+// 128-byte blocks, is rejected by the controller; the ring is the buffer the
+// application negotiated, never a driver-chosen one.
 
 use super::*;
 
 #[test]
-fn periods_align_down_to_a_whole_number_of_blocks() {
-    assert_eq!(align_period(4096), 4096);
-    assert_eq!(align_period(4000), 3968);
-    assert_eq!(align_period(1), 128);
-    assert_eq!(align_period(127), 128);
-    assert_eq!(align_period(128), 128);
+fn the_ring_is_exactly_the_negotiated_buffer() {
+    assert_eq!(negotiated(1024, 8192, 16384), Some(Geometry { period_bytes: 1024, periods: 8 }));
+    assert_eq!(negotiated(4096, 8192, 16384), Some(Geometry { period_bytes: 4096, periods: 2 }));
+    assert_eq!(negotiated(4096, 16384, 16384).map(|g| g.buffer_bytes()), Some(16384));
+}
+
+#[test]
+fn a_ring_the_controller_cannot_walk_exactly_is_refused() {
+    assert_eq!(negotiated(4000, 8000, 16384), None, "period not a whole number of 128-byte blocks");
+    assert_eq!(negotiated(1024, 3000, 16384), None, "buffer not a whole number of periods");
+    assert_eq!(negotiated(4096, 32768, 16384), None, "buffer larger than the DMA area");
+    assert_eq!(negotiated(4096, 4096, 16384), None, "one period cannot be refilled while it plays");
+    assert_eq!(negotiated(0, 4096, 16384), None);
 }
 
 #[test]

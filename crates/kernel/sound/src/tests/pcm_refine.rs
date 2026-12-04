@@ -6,7 +6,7 @@ use crate::pcm_interval::{Interval, Mask};
 const RATES_44_48: u64 = (1 << 6) | (1 << 7);
 fn hw() -> Hw {
     Hw::new((1 << FMT_S16_LE) | (1 << FMT_S32_LE), RATES_44_48, 1, 2,
-        &Limits { max_period_bytes: 8192, max_buffer_bytes: 65536 }, PCM_INFO_MMAP | PCM_INFO_MMAP_VALID)
+        &Limits::new(8192, 65536, 1), PCM_INFO_MMAP | PCM_INFO_MMAP_VALID)
 }
 /// A caller record; the buffer must stay where the view points.
 fn record(raw: &mut [u8; HW_PARAMS_SIZE]) -> UserBuf { UserBuf::new(raw.as_mut_ptr() as u64, raw.len()).unwrap() }
@@ -107,4 +107,32 @@ fn refine_ioctl_leaves_choices_open() {
     assert!(refine_params(&b, &hw(), false).unwrap().is_none());
     let back = Params::load(&b);
     assert!(!back.mask(P_ACCESS).single() && !back.iv(P_RATE).single());
+}
+
+/// A card whose DMA engine walks 128-byte blocks: every period and buffer
+/// `HW_PARAMS` commits is a whole number of blocks, and a request for one
+/// that is not is refused rather than silently resized.
+#[test]
+fn byte_step_constrains_period_and_buffer_bytes() {
+    let stepped = Hw::new(1 << FMT_S16_LE, RATES_44_48, 2, 2, &Limits::new(4096, 16384, 128), PCM_INFO_MMAP | PCM_INFO_MMAP_VALID);
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    let mut p = Params::any();
+    p.set_iv(P_RATE, Interval::range(48_000, 48_000, true));
+    p.set_iv(P_PERIOD_SIZE, Interval::range(100, 1024, true));
+    p.store(&b);
+    let r = refine_params(&b, &stepped, true).unwrap().unwrap();
+    assert_eq!(r.period_bytes % 128, 0);
+    assert_eq!(r.buffer_bytes % 128, 0);
+    assert_eq!(r.buffer_bytes % r.period_bytes, 0);
+
+    let mut p = Params::any();
+    p.set_iv(P_PERIOD_BYTES, Interval::range(1000, 1000, true));
+    p.store(&b);
+    assert!(refine_params(&b, &stepped, false).is_err());
+
+    let mut p = Params::any();
+    p.set_iv(P_PERIOD_BYTES, Interval::range(1000, 1000, true));
+    p.store(&b);
+    assert!(refine_params(&b, &hw(), false).is_ok(), "an unstepped card keeps the request");
 }

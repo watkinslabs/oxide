@@ -11,6 +11,7 @@ extern crate alloc;
 // - `pcm_info`: the one writer for `struct snd_pcm_info`.
 // - `pcm_time`: PCM timestamp selection and ABI publication.
 // - `mmap`: PCM status/control pages and shared DMA-frame mapping.
+// - `runtime`: substream state/pointers, the single writer of the status and control pages.
 // - `pcm`,`capture`,`control`,`oss`,`ops`,`uapi`: ALSA/OSS functional groups.
 // - `pcm_interval`: snd_mask/snd_interval arithmetic the parameter rules apply.
 // - `pcm_channel`: CHANNEL_INFO areas and STATUS_EXT, shared by both stream directions.
@@ -22,6 +23,7 @@ mod ids;
 mod pcm_info;
 mod pcm_time;
 mod mmap;
+mod runtime;
 pub mod uapi;
 pub mod format;
 pub mod windows;

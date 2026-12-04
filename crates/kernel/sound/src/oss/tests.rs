@@ -18,7 +18,7 @@ fn yes(_owner: crate::SoundOwnerKey) -> bool { true }
 fn ident(_owner: crate::SoundOwnerKey) -> crate::CardIdentity {
     crate::CardIdentity::new(b"oss", b"oss-drv", b"OSS Card", b"OSS Card", b"OSS Mixer", b"", b"OSS PCM")
 }
-fn limits(_owner: crate::SoundOwnerKey) -> crate::ops::HwLimits { (4096, 16384) }
+fn limits(_owner: crate::SoundOwnerKey) -> crate::ops::HwLimits { crate::ops::HwLimits::new(4096, 16384, 1) }
 fn info_flags(_owner: crate::SoundOwnerKey) -> u32 { crate::uapi::PCM_INFO_PAUSE }
 fn pause(_owner: crate::SoundOwnerKey, _pause: bool) -> bool { true }
 fn no_pointer(_owner: crate::SoundOwnerKey) -> Option<u64> { None }

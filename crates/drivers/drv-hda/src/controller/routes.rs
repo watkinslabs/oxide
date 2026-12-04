@@ -202,7 +202,7 @@ impl Hda {
     /// sides for `alsa_format`/`rate`/`channels`.
     /// # C: O(periods + one command pair)
     pub fn prepare_playback(&mut self, device: u32, alsa_format: u32, rate: u32, channels: u8,
-                            period_bytes: u32) -> bool {
+                            period_bytes: u32, buffer_bytes: u32) -> bool {
         let Some(&(codec_index, route_index)) = self.playback_routes.get(device as usize) else { return false; };
         let Some(state) = self.codecs.get(codec_index) else { return false; };
         let codec = state.codec.clone();
@@ -216,8 +216,8 @@ impl Hda {
         let Some(format) = crate::stream_fmt::format_for(alsa_format, rate, u32::from(channels), par_pcm)
             else { return false; };
         let frame_bytes = sound::format::frame_bytes(alsa_format, u32::from(channels));
-        let period = crate::bdl::align_period(period_bytes.min(crate::stream::MAX_PERIOD_BYTES));
-        let geometry = Geometry { period_bytes: period, periods: crate::stream::PERIODS };
+        let Some(geometry) = crate::bdl::negotiated(period_bytes, buffer_bytes, crate::stream::BUFFER_BYTES)
+            else { return false; };
         let regs = self.regs;
         let Some(stream) = self.playback.get_mut(device as usize) else { return false; };
         if !stream.setup(&regs, format, geometry, frame_bytes) { return false; }
@@ -240,7 +240,7 @@ impl Hda {
     /// As [`Self::prepare_playback`], for the capture converter.
     /// # C: O(periods + one command pair)
     pub fn prepare_capture(&mut self, device: u32, alsa_format: u32, rate: u32, channels: u8,
-                           period_bytes: u32) -> bool {
+                           period_bytes: u32, buffer_bytes: u32) -> bool {
         let Some(&(codec_index, route_index)) = self.capture_routes.get(device as usize) else { return false; };
         let Some(state) = self.codecs.get(codec_index) else { return false; };
         let codec = state.codec.clone();
@@ -251,8 +251,8 @@ impl Hda {
         let Some(format) = crate::stream_fmt::format_for(alsa_format, rate, u32::from(channels), par_pcm)
             else { return false; };
         let frame_bytes = sound::format::frame_bytes(alsa_format, u32::from(channels));
-        let period = crate::bdl::align_period(period_bytes.min(crate::stream::MAX_PERIOD_BYTES));
-        let geometry = Geometry { period_bytes: period, periods: crate::stream::PERIODS };
+        let Some(geometry) = crate::bdl::negotiated(period_bytes, buffer_bytes, crate::stream::BUFFER_BYTES)
+            else { return false; };
         let regs = self.regs;
         let Some(stream) = self.capture.get_mut(device as usize) else { return false; };
         if !stream.setup(&regs, format, geometry, frame_bytes) { return false; }

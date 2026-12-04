@@ -40,7 +40,7 @@ fn cap_caps_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -> s
 }
 
 fn hw_limits(_owner: sound::SoundOwnerKey) -> sound::ops::HwLimits {
-    (stream::MAX_PERIOD_BYTES, stream::BUFFER_BYTES)
+    sound::ops::HwLimits::new(stream::MAX_PERIOD_BYTES, stream::BUFFER_BYTES, crate::uapi::PERIOD_ALIGN_BYTES)
 }
 
 fn hw_limits_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> sound::ops::HwLimits { hw_limits(_owner) }
@@ -56,26 +56,26 @@ fn period_bytes_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice
 fn config(_owner: sound::SoundOwnerKey) -> Option<(u32, u32, u32, u32)> { None }
 
 fn pcm_hw_params(owner: sound::SoundOwnerKey, format: u32, rate_hz: u32, channels: u8,
-                 period_bytes: u32, _buffer_bytes: u32) -> bool {
-    pcm_hw_params_for(owner, 0, format, rate_hz, channels, period_bytes, _buffer_bytes)
+                 period_bytes: u32, buffer_bytes: u32) -> bool {
+    pcm_hw_params_for(owner, 0, format, rate_hz, channels, period_bytes, buffer_bytes)
 }
 
 fn pcm_hw_params_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice,
                      format: u32, rate_hz: u32, channels: u8, period_bytes: u32,
-                     _buffer_bytes: u32) -> bool {
-    with_device(owner, |state| state.hda.prepare_playback(device, format, rate_hz, channels, period_bytes))
+                     buffer_bytes: u32) -> bool {
+    with_device(owner, |state| state.hda.prepare_playback(device, format, rate_hz, channels, period_bytes, buffer_bytes))
         .unwrap_or(false)
 }
 
 fn cap_hw_params(owner: sound::SoundOwnerKey, format: u32, rate_hz: u32, channels: u8,
-                 period_bytes: u32, _buffer_bytes: u32) -> bool {
-    cap_hw_params_for(owner, 0, format, rate_hz, channels, period_bytes, _buffer_bytes)
+                 period_bytes: u32, buffer_bytes: u32) -> bool {
+    cap_hw_params_for(owner, 0, format, rate_hz, channels, period_bytes, buffer_bytes)
 }
 
 fn cap_hw_params_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice,
                      format: u32, rate_hz: u32, channels: u8, period_bytes: u32,
-                     _buffer_bytes: u32) -> bool {
-    with_device(owner, |state| state.hda.prepare_capture(device, format, rate_hz, channels, period_bytes))
+                     buffer_bytes: u32) -> bool {
+    with_device(owner, |state| state.hda.prepare_capture(device, format, rate_hz, channels, period_bytes, buffer_bytes))
         .unwrap_or(false)
 }
 
