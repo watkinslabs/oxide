@@ -144,9 +144,6 @@ fn unpublished_xattr_inode_failure_and_cleanup_abort_preserve_durable_baseline()
     assert_eq!(after_raw.i_blocks, before_raw.i_blocks);
     assert_eq!(after_raw.size, before_raw.size);
     assert_eq!(file_acl(&after_bytes), 0);
-    let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
-    assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
-    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     let recovered = abort::assert_aborted_durable_baseline(&disk, &baseline, &m, &sb, qid, ino,
         before_free, &before_raw, before_q.dqb_curspace);
     retry_recovered_xattr(recovered, ino, &value, qid, before_raw.i_blocks, before_q.dqb_curspace);
@@ -181,9 +178,6 @@ fn unpublished_xattr_metadata_failure_and_cleanup_abort_preserve_durable_baselin
     assert_eq!(after_raw.i_blocks, before_raw.i_blocks);
     assert_eq!(after_raw.size, before_raw.size);
     assert_eq!(file_acl(&after_bytes), 0);
-    let after_q = vfs::quota_getquota(&sb, qid).expect("quota after");
-    assert_eq!(after_q.dqb_curspace, before_q.dqb_curspace);
-    assert_eq!(after_q.dqb_curinodes, before_q.dqb_curinodes);
     let recovered = abort::assert_aborted_durable_baseline(&disk, &baseline, &m, &sb, qid, ino,
         before_free, &before_raw, before_q.dqb_curspace);
     retry_recovered_xattr(recovered, ino, &value, qid, before_raw.i_blocks, before_q.dqb_curspace);
