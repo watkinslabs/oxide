@@ -23,7 +23,7 @@ pub struct HostAnswer<'a> {
 }
 
 /// The pumping host: its handle table, its thread and reply space.
-pub struct PumpHost<'a> { pub table: &'a NtHandleTable, pub thread: Requester, pub reply_max: usize }
+pub struct PumpHost<'a> { pub table: &'a NtHandleTable, pub thread: &'a crate::Task, pub reply_max: usize }
 
 /// What one pump call returns.
 #[derive(Debug, Eq, PartialEq)]
@@ -50,6 +50,8 @@ impl NtDeviceManager {
             let mut st = self.state.lock();
             if !st.live { return NextRequest::Error(STATUS_INVALID_HANDLE); }
             if let Some((irp, create_handle)) = st.current.take() {
+                // Its last reference (and its requester's) drops after the lock.
+                out.irps.push(Arc::clone(&irp));
                 if irp.call().awaited() {
                     irp.answer(answer.user_ptr, answer.pending);
                     if answer.prev.is_some() {
@@ -86,8 +88,9 @@ impl NtDeviceManager {
 
     fn hand_out(self: &Arc<Self>, st: &mut super::manager::State, host: &PumpHost<'_>, closes: &mut Vec<NtHandle>) -> NextRequest {
         let Some(irp) = st.queue.front().cloned() else { return NextRequest::Pending; };
-        let thread = irp.requester().unwrap_or(host.thread);
-        let client_thread = st.objects.ptr_of(thread.key);
+        // An IRP with no requester names the host's own thread.
+        let thread: &crate::Task = irp.requester().map_or(host.thread, |requester| requester.thread());
+        let client_thread = st.objects.ptr_of(KernelKey::thread(thread));
         if irp.in_size() as usize > host.reply_max { return NextRequest::Overflow { in_size: irp.in_size() }; }
         let file = irp.file();
         let next = match &file {
@@ -128,6 +131,9 @@ impl NtDeviceManager {
         out.run();
     }
 
-    /// Map key of the requesting thread `task`. # C: O(1)
-    pub fn requester(task: &crate::Task) -> Requester { Requester { key: KernelKey::thread(task), tid: task.tid } }
+    /// Requester for thread `task`: a counted reference taken through the
+    /// registry. `None` once `task` is unpublished (a retiring non-leader
+    /// closing its process's handles), which names the host thread as an
+    /// IRP with no thread does. # C: O(log N_tasks)
+    pub fn requester(task: &crate::Task) -> Option<Requester> { crate::registry::lookup(task.tid).map(Requester::new) }
 }

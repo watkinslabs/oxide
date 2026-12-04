@@ -166,7 +166,7 @@ mod kernel {
         let data: Vec<u8> = match super::super::console::request_data(args, request_size) { Ok(data) => data, Err(status) => return server_reply(args, status) };
         let prev = if prev == 0 { None } else { Some(NtHandle::from_raw(prev)) };
         let answer = HostAnswer { prev, status, user_ptr, pending: pending != 0, iosb_status, result, data: &data };
-        let host = PumpHost { table, thread: NtDeviceManager::requester(cur), reply_max: if reply_data == 0 { 0 } else { reply_max as usize } };
+        let host = PumpHost { table, thread: cur, reply_max: if reply_data == 0 { 0 } else { reply_max as usize } };
         let next = manager.next_request(answer, host);
         match next {
             NextRequest::Request { params, next, client_tid, client_thread, in_size, input } => {

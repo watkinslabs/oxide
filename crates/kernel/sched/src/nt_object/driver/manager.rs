@@ -29,6 +29,8 @@ pub(super) struct Deferred {
     pub completions: Vec<(IrpCompletion, IrpResult)>,
     pub refs: Vec<KernelRef>,
     pub objects: Vec<Arc<NtObject>>,
+    /// IRPs leaving the manager: each holds its requesting thread.
+    pub irps: Vec<Arc<NtIrp>>,
 }
 
 impl Deferred {
@@ -36,6 +38,7 @@ impl Deferred {
         for (completion, result) in self.completions { completion(result); }
         drop(self.refs);
         drop(self.objects);
+        drop(self.irps);
     }
 }
 
@@ -133,6 +136,7 @@ impl NtDeviceManager {
             st.queue.retain(|queued| !Arc::ptr_eq(queued, irp));
             Self::finish(st, irp, STATUS_FILE_DELETED, &[], 0, out);
         }
+        out.irps.extend(doomed);
         self.reset_if_idle(st);
         if let Some(index) = st.devices.iter().position(|owned| Arc::ptr_eq(owned, device)) { out.objects.push(st.devices.remove(index)); }
         namespace::unlink(device);
@@ -146,9 +150,9 @@ impl NtDeviceManager {
         if !core::mem::replace(&mut st.live, false) { return; }
         out.refs = st.objects.drain();
         for device in st.devices.clone() { self.delete_locked(&mut st, &device, &mut out); }
-        for irp in core::mem::take(&mut st.inflight) { Self::finish(&mut st, &irp, STATUS_FILE_DELETED, &[], 0, &mut out); }
-        st.queue.clear();
-        st.current = None;
+        for irp in core::mem::take(&mut st.inflight) { Self::finish(&mut st, &irp, STATUS_FILE_DELETED, &[], 0, &mut out); out.irps.push(irp); }
+        out.irps.extend(st.queue.drain(..));
+        out.irps.extend(st.current.take().map(|(irp, _)| irp));
         self.sync.reset();
         drop(st);
         out.run();

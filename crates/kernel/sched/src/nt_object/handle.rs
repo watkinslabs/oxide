@@ -497,7 +497,7 @@ fn release(object: &Arc<NtObject>) -> bool {
     if last {
         if let Some(job) = object.job() { job.last_handle_closed(); }
         if object.device_file().is_some() {
-            super::driver::NtDeviceManager::file_closed(object, crate::current().map(super::driver::NtDeviceManager::requester));
+            super::driver::NtDeviceManager::file_closed(object, crate::current().and_then(super::driver::NtDeviceManager::requester));
         }
         if let Some(manager) = object.device_manager() { manager.destroy(); }
     }

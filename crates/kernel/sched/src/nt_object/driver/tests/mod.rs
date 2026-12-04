@@ -5,7 +5,7 @@ extern crate std;
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use std::sync::Mutex;
 use super::*;
-use super::kernel_objects::key_of;
+use crate::Task;
 use super::uapi::*;
 use crate::nt_object::{lookup_object, IoCancel, IoOwner, NtHandle, NtHandleTable, NtObject, NtObjectType, MOUNT_MANAGER_DEVICE};
 
@@ -16,21 +16,19 @@ const SYNC_OPTIONS: u32 = 0x20;
 fn u32_at(params: &[u8], at: usize) -> u32 { u32::from_le_bytes(params[at..at + 4].try_into().unwrap()) }
 fn u64_at(params: &[u8], at: usize) -> u64 { u64::from_le_bytes(params[at..at + 8].try_into().unwrap()) }
 
-struct Rig { manager: Arc<NtDeviceManager>, table: NtHandleTable, clients: NtHandleTable, host: Requester, client: Requester, _thread: Arc<NtObject> }
+struct Rig { manager: Arc<NtDeviceManager>, table: NtHandleTable, clients: NtHandleTable, host: Arc<Task>, client: Requester }
+
+fn task(tid: u32) -> Arc<Task> { Arc::new(Task::new(tid, "nt-driver-test", crate::SchedClass::Normal { weight: 1024 })) }
 
 fn rig() -> Rig {
-    let thread = NtObject::new_event(0, true, false);
-    let client = NtObject::new_event(0, true, false);
-    let host = Requester { key: key_of(&thread), tid: 10 };
-    let client = Requester { key: key_of(&client), tid: 20 };
-    Rig { manager: NtDeviceManager::new(), table: NtHandleTable::new(), clients: NtHandleTable::new(), host, client, _thread: thread }
+    Rig { manager: NtDeviceManager::new(), table: NtHandleTable::new(), clients: NtHandleTable::new(), host: task(10), client: Requester::new(task(20)) }
 }
 
 fn idle<'a>() -> HostAnswer<'a> { HostAnswer { prev: None, status: 0, user_ptr: 0, pending: false, iosb_status: 0, result: 0, data: &[] } }
 
 impl Rig {
     fn pump(&self, answer: HostAnswer<'_>) -> NextRequest {
-        self.manager.next_request(answer, PumpHost { table: &self.table, thread: self.host, reply_max: 4096 })
+        self.manager.next_request(answer, PumpHost { table: &self.table, thread: &self.host, reply_max: 4096 })
     }
     fn device(&self, name: &str) -> Arc<NtObject> {
         self.manager.create_device(Some(name), DEVICE_PTR).unwrap();
@@ -39,7 +37,7 @@ impl Rig {
     /// Open `device` with one client handle and run its CREATE through the
     /// host, which maps the file.
     fn opened(&self, device: &Arc<NtObject>, options: u32) -> Arc<NtObject> {
-        let file = NtDeviceManager::open(device, 1, 0, options, Some(self.client));
+        let file = NtDeviceManager::open(device, 1, 0, options, Some(self.client.clone()));
         self.clients.insert(Arc::clone(&file), 0).unwrap();
         let NextRequest::Request { .. } = self.pump(idle()) else { panic!("no create") };
         self.manager.set_kernel_ptr(&file, FILE_PTR).unwrap();
@@ -52,7 +50,7 @@ type Log = Arc<Mutex<Vec<IrpResult>>>;
 fn submit(rig: &Rig, file: &Arc<NtObject>, call: IrpCall, input: Vec<u8>, out_size: u32, tid: u32, io_status: u64) -> (Arc<NtIrp>, Log) {
     let log: Log = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&log);
-    let irp = NtDeviceManager::submit(file, call, input, out_size, Some(rig.client), IoOwner { pid: 1, tid, io_status },
+    let irp = NtDeviceManager::submit(file, call, input, out_size, Some(rig.client.clone()), IoOwner { pid: 1, tid, io_status },
         Box::new(move |result| sink.lock().unwrap().push(result))).unwrap();
     (irp, log)
 }
@@ -70,7 +68,7 @@ fn sync_object_tracks_the_queue_and_create_carries_host_file_handle_and_device_p
     assert!(!rig.manager.sync().is_signaled());
     assert_eq!(rig.pump(idle()), NextRequest::Pending);
     let device = rig.device("\\Device\\F1668Create");
-    let file = NtDeviceManager::open(&device, 0x12_0089, 3, SYNC_OPTIONS, Some(rig.client));
+    let file = NtDeviceManager::open(&device, 0x12_0089, 3, SYNC_OPTIONS, Some(rig.client.clone()));
     assert!(rig.manager.sync().is_signaled());
     let (params, next, tid, _, input) = request(rig.pump(idle()));
     assert!(!rig.manager.sync().is_signaled());
@@ -148,7 +146,7 @@ fn input_larger_than_reply_space_overflows_and_stays_queued() {
     let device = rig.device("\\Device\\F1668Overflow");
     let file = rig.opened(&device, 0);
     let _write = submit(&rig, &file, IrpCall::Write { key: 0, pos: 0 }, vec![0; 100], 0, 1, 0x10);
-    let small = rig.manager.next_request(idle(), PumpHost { table: &rig.table, thread: rig.host, reply_max: 10 });
+    let small = rig.manager.next_request(idle(), PumpHost { table: &rig.table, thread: &rig.host, reply_max: 10 });
     assert_eq!(small, NextRequest::Overflow { in_size: 100 });
     assert!(rig.manager.sync().is_signaled());
     let (params, _, _, _, input) = request(rig.pump(idle()));
@@ -224,7 +222,7 @@ fn closing_the_manager_handle_destroys_it_and_fails_unfinished_irps() {
 fn last_handle_close_of_a_device_file_queues_one_close() {
     let rig = rig();
     let device = rig.device("\\Device\\F1668Close");
-    let file = NtDeviceManager::open(&device, 1, 0, 0, Some(rig.client));
+    let file = NtDeviceManager::open(&device, 1, 0, 0, Some(rig.client.clone()));
     let first = rig.clients.insert(Arc::clone(&file), 0).unwrap();
     let second = rig.clients.insert(Arc::clone(&file), 0).unwrap();
     request(rig.pump(idle()));
@@ -303,3 +301,6 @@ fn pdo_handle_names_the_device_the_interface_link_reaches() {
     let resolved = crate::nt_object::resolve_symbolic_links(&link_path.to_ascii_lowercase()).unwrap();
     assert!(Arc::ptr_eq(&crate::nt_object::lookup_named(&resolved).unwrap(), &pdo));
 }
+
+#[path = "requester.rs"]
+mod requester;
