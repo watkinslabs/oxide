@@ -97,12 +97,15 @@ pub(super) fn drive_path(windows: &str) -> Option<String> {
 
 /// `(file name, text)` of one program's desktop entry. A quoted Exec argument
 /// carries each literal backslash as four (string escape, then quoting).
+/// `Path` starts the program in its install directory, the working directory
+/// an installer's shortcut names; the NT process begins there on its drive.
 /// # C: O(path)
 pub(super) fn desktop_entry(app: &App, entry: &Entry) -> (String, String) {
     let stem = entry.program.rsplit_once('.').map_or(entry.program.as_str(), |(stem, _)| stem).to_ascii_lowercase();
     let file = format!("oxide-{}-{}.desktop", app.id, stem.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
     let windows = format!("{}\\{}", app.install, entry.program);
-    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} through the Oxide NT runtime\nExec={WRAPPER} \"{}\"\nTerminal=false\nCategories={}\n",
+    let directory = drive_path(&app.install).unwrap_or_default();
+    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} through the Oxide NT runtime\nExec={WRAPPER} \"{}\"\nPath={directory}\nTerminal=false\nCategories={}\n",
         entry.name, app.name, app.version, windows.replace('\\', "\\\\\\\\"), entry.categories);
     (file, text)
 }

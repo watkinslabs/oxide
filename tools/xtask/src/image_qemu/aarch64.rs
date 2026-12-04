@@ -175,6 +175,7 @@ pub(super) fn qemu_run_aarch64_grub(
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| crate::buildns::qemu_vsock_cid(repo, id));
     let vsock_dev = format!("vhost-vsock-pci,guest-cid={vsock_cid},disable-legacy=on,bus=pcie.0");
+    let audiodev = super::audio::audiodev_from_env()?;
     let vsock_dev2 = format!("vhost-vsock-pci,guest-cid={},disable-legacy=on,bus=pcie.0", vsock_cid + 1);
     let pidfile = crate::buildns::qemu_pidfile(repo, id, "aarch64");
     let _ = std::fs::remove_file(&pidfile);
@@ -244,7 +245,7 @@ pub(super) fn qemu_run_aarch64_grub(
         // F454: virtio-snd (modern id 0x1059). Null audio backend is enough
         // for the CONTROLQ probe (config harvest + PCM_INFO); PR-C swaps to
         // a wav backend to capture real PCM output.
-        "-audiodev", "none,id=snd0",
+        "-audiodev", audiodev.as_str(),
         "-device", "virtio-sound-pci,audiodev=snd0,disable-legacy=on,bus=pcie.0",
         // F1173: HD-Audio is a PCI class device, so it enumerates on this
         // machine's PCIe root complex exactly as it does on x86.
