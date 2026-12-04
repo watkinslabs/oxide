@@ -28,6 +28,16 @@
 DEFINE_GUID( probe_subtype_float, 0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 );
 
 static FILE *log_file;
+static LARGE_INTEGER qpc_freq;
+
+/* Milliseconds from the performance counter: a system service, unlike the
+ * tick count, which reads the shared user data page. */
+static ULONGLONG now_ms( void )
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter( &now );
+    return (ULONGLONG)(now.QuadPart * 1000 / qpc_freq.QuadPart);
+}
 
 static void say( const char *fmt, ... )
 {
@@ -102,6 +112,7 @@ int main( void )
     int sec, bad = 0;
 
     log_file = fopen( "C:\\wasapi-probe.log", "w" );
+    QueryPerformanceFrequency( &qpc_freq );
     if ((hr = CoInitializeEx( NULL, COINIT_MULTITHREADED )) < 0) return fail( "CoInitializeEx", hr );
     if ((hr = CoCreateInstance( &CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator,
                                 (void **)&enumerator )) < 0) return fail( "MMDeviceEnumerator", hr );
@@ -154,10 +165,10 @@ int main( void )
 
     for (sec = 0; sec < SECONDS; sec++)
     {
-        DWORD start = GetTickCount();
+        ULONGLONG start = now_ms();
         UINT32 signals = 0, timeouts = 0, released = 0, zero_reads = 0, writes = 0;
         double read_sum = 0;
-        while (GetTickCount() - start < 1000)
+        while (now_ms() - start < 1000)
         {
             BYTE *data;
             DWORD wait = WaitForSingleObject( event, WAIT_MS );
