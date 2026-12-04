@@ -458,6 +458,10 @@ pub trait FileOps: Send + Sync {
     /// answer `true` because bypassing the cache is vacuous there. # C: O(1)
     fn can_odirect(&self, _inode: &Inode) -> bool { false }
 
+    /// `FMODE_CAN_ATOMIC_WRITE` — the inode and its backing queue can honor a
+    /// complete torn-write-free direct request. # C: O(1)
+    fn can_atomic_write(&self, _inode: &Inode) -> bool { false }
+
     /// Synchronous direct read for `O_DIRECT` regular-file I/O.  This is the
     /// ordinary `read_iter` direct arm, distinct from `submit_direct`, which
     /// is only the queued `IOCB_HIPRI`/io_uring path.  `None` means that this
@@ -470,6 +474,12 @@ pub trait FileOps: Send + Sync {
     /// Synchronous direct write. See [`Self::direct_read_file`]. # C: backend-dependent
     fn direct_write_file(&self, _file: &File, _off: u64, _buf: &[u8])
         -> Option<KResult<usize>> { None }
+
+    /// One `RWF_ATOMIC` direct write. Backends must not fall back to buffered
+    /// I/O or split this request. # C: backend-dependent
+    fn atomic_write_file(&self, _file: &File, _off: u64, _buf: &[u8]) -> KResult<usize> {
+        Err(VfsError::Eopnotsupp)
+    }
 
     /// Direct-I/O alignment; zero means unrestricted. # C: O(1)
     fn direct_io_alignment(&self, _file: &File) -> usize { 0 }

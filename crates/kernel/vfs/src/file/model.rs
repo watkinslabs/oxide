@@ -134,6 +134,7 @@ impl File {
         if matches!(inode.file_type(), FileType::Regular) && inode.i_mapping().is_some() {
             f_mode |= Fmode::NOWAIT;
         }
+        if f_op.can_atomic_write(&inode) { f_mode |= Fmode::CAN_ATOMIC_WRITE; }
         // D11 (`16§97` lockref): the open file description pins its dentry with a
         // `d_count` ref (Linux `struct file` holds a `dget`'d `f_path.dentry`);
         // the matching `dput` is in `File::drop`.

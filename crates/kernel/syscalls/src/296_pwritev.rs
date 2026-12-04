@@ -9,7 +9,8 @@ use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
 use crate::iov::{import_iovec, IovDir};
-use crate::rwf::{pos_from_hilo, preadv_pos, rwf_effect, PreadvPos, RwDir, UIO_MAXIOV};
+use crate::rwf::{atomic_iov_admission, pos_from_hilo, preadv_pos, rwf_effect,
+    PreadvPos, RwDir, UIO_MAXIOV};
 
 fn errno(e: Errno) -> i64 { -(e.as_i32() as i64) }
 fn errno_vfs(e: vfs::VfsError) -> i64 { -(e as i64) }
@@ -93,6 +94,15 @@ fn positional_pwritev(args: &SyscallArgs, mut off: u64, flags: u64) -> i64 {
         Err(e) => { cur.account_write_result(e); return e; }
     };
     if ranges.is_empty() { cur.account_write_result(0); return 0; }
+    let eff = match rwf_effect(&file, flags, RwDir::Write) {
+        Ok(e)  => e,
+        Err(e) => { let r = errno(e); cur.account_write_result(r); return r; }
+    };
+    if eff.atomic {
+        if let Err(error) = atomic_iov_admission(iovcnt) {
+            let r = errno(error); cur.account_write_result(r); return r;
+        }
+    }
     let mut direct_off = off;
     for &(base, len) in &ranges {
         if let Err(e) = file.check_direct_io_alignment(base, direct_off, len) {
@@ -103,15 +113,11 @@ fn positional_pwritev(args: &SyscallArgs, mut off: u64, flags: u64) -> i64 {
             None => { let r = errno(Errno::Einval); cur.account_write_result(r); return r; }
         };
     }
-    let eff = match rwf_effect(&file, flags, RwDir::Write) {
-        Ok(e)  => e,
-        Err(e) => { let r = errno(e); cur.account_write_result(r); return r; }
-    };
     let want: u64 = ranges.iter().map(|(_, l)| *l as u64).sum();
     if let Err(e) = ::fs::inotify::check_file_area_perm(&file.inode(), true, Some(off), want) {
         let r = errno(e); cur.account_write_result(r); return r;
     }
-    let iocb = vfs::WriteIocb { append: eff.append, nowait: eff.nowait, more: false };
+    let iocb = vfs::WriteIocb { append: eff.append, nowait: eff.nowait, more: false, atomic: eff.atomic };
     let start = off;
     let mut total: u64 = 0;
     for (base, len) in ranges {
@@ -169,6 +175,40 @@ fn current_offset_writev(args: &SyscallArgs, flags: u64) -> i64 {
     let Some(fdt) = (unsafe { cur.fd_table_ref() }) else { return errno(Errno::Ebadf) };
     let fdt = fdt.as_ref();
     let Ok(file) = fdt.get(args.a0 as i32) else { return errno(Errno::Ebadf) };
+    if flags & crate::rwf::RWF_ATOMIC != 0 {
+        if !file.f_mode().contains(vfs::Fmode::WRITE) { return errno(Errno::Ebadf); }
+        let ranges = match import_iovec(args.a1, args.a2, IovDir::Source) {
+            Ok(ranges) => ranges,
+            Err(error) => return error,
+        };
+        if ranges.is_empty() { return 0; }
+        let eff = match rwf_effect(&file, flags, RwDir::Write) {
+            Ok(e) => e,
+            Err(e) => return errno(e),
+        };
+        if let Err(error) = atomic_iov_admission(args.a2) { return errno(error); }
+        let (base, len) = ranges[0];
+        let mut bounce = vec![0u8; len];
+        if uaccess::copy_from_user(&mut bounce, base).is_err() { return errno(Errno::Efault); }
+        let start = if eff.append { file.inode().size() } else { file.pos() };
+        if let Err(e) = ::fs::inotify::check_file_area_perm(&file.inode(), true, Some(start), len as u64) {
+            return errno(e);
+        }
+        let iocb = vfs::WriteIocb { append: eff.append, nowait: eff.nowait,
+            more: false, atomic: true };
+        let n = match file.write_iocb(&bounce, iocb) {
+            Ok(n) => n as i64,
+            Err(e) => errno_vfs(e),
+        };
+        cur.account_write_result(n);
+        if n <= 0 || !eff.dsync { return n; }
+        let end = file.pos();
+        return match rwf_write_sync(&file, end, n as u64,
+            vfs::SyncMode { dsync: eff.dsync, sync: eff.sync }) {
+            Ok(()) => n,
+            Err(e) => e,
+        };
+    }
     let eff = match rwf_effect(&file, flags, RwDir::Write) {
         Ok(e) => e,
         Err(e) => return errno(e),

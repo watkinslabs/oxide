@@ -12,6 +12,7 @@ struct DeferredDevice {
 }
 
 struct LimitedDiscardDevice { inner: Arc<dyn BlockDevice>, calls: AtomicU32, limits: QueueLimits }
+struct AtomicDevice { inner: Arc<dyn BlockDevice>, calls: AtomicU32, limits: QueueLimits }
 impl LimitedDiscardDevice {
     fn new() -> Arc<Self> {
         const BLOCK_SIZE: u32 = 512;
@@ -34,6 +35,46 @@ impl BlockDevice for LimitedDiscardDevice {
         self.inner.submit_sync(request)
     }
     fn flush(&self) -> KResult<()> { self.inner.flush() }
+}
+
+impl AtomicDevice {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemDisk::<TaskList>::new(512, 32), calls: AtomicU32::new(0),
+            limits: QueueLimits::for_logical_block_size(512).unwrap()
+                .with_atomic_writes(512, 4096, 4096).unwrap(),
+        })
+    }
+}
+impl BlockDevice for AtomicDevice {
+    fn block_size(&self) -> u32 { self.inner.block_size() }
+    fn queue_limits(&self) -> KResult<QueueLimits> { Ok(self.limits) }
+    fn capacity_blocks(&self) -> u64 { self.inner.capacity_blocks() }
+    fn submit_sync(&self, request: &mut BlockRequest) -> KResult<()> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.inner.submit_sync(request)
+    }
+    fn flush(&self) -> KResult<()> { self.inner.flush() }
+}
+
+#[test]
+fn registry_admission_rejects_atomic_requests_the_queue_cannot_honor() {
+    const NAME: &str = "registry-atomic-admission";
+    let raw = AtomicDevice::new();
+    let dev: Arc<dyn BlockDevice> = raw.clone();
+    assert_ne!(register(NAME, dev), 0);
+    let published = by_name(NAME).expect("published atomic disk");
+    let mut ok = BlockRequest::new_write(0, 8, alloc::vec![0x5a; 4096]).as_atomic();
+    assert_eq!(published.dev.submit_sync(&mut ok), Ok(()));
+    let accepted_calls = raw.calls.load(Ordering::Relaxed);
+    assert_ne!(accepted_calls, 0);
+    let mut crossing = BlockRequest::new_write(7, 2, alloc::vec![0x6b; 1024]).as_atomic();
+    assert_eq!(published.dev.submit_sync(&mut crossing), Err(BlockError::Eopnotsupp));
+    let mut too_large = BlockRequest::new_write(0, 9, alloc::vec![0x7c; 4608]).as_atomic();
+    assert_eq!(published.dev.submit_sync(&mut too_large), Err(BlockError::Eopnotsupp));
+    assert_eq!(raw.calls.load(Ordering::Relaxed), accepted_calls,
+        "rejected requests never reach the driver");
+    assert!(unregister(NAME));
 }
 
 impl DeferredDevice {

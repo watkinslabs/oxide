@@ -98,6 +98,12 @@ impl InodeOps for Ext4RegInodeOps {
                 k.dio_offset_align = o;
                 k.result_mask |= vfs::getattr::STATX_DIOALIGN;
             }
+            if request_mask & vfs::getattr::STATX_WRITE_ATOMIC != 0
+                && inode.file_type() == vfs::FileType::Regular
+            {
+                let (min, max) = crate::rootfs::inode::atomic::units(d).unwrap_or((0, 0));
+                vfs::getattr::fill_statx_atomic_writes(&mut k, min, max, 0);
+            }
         }
         k
     }

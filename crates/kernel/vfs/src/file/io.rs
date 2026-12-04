@@ -196,7 +196,7 @@ impl File {
     #[inline]
     pub fn write(&self, buf: &[u8]) -> KResult<usize> {
         let append = self.flags().contains(OpenFlags::O_APPEND);
-        self.write_iocb(buf, super::iocb::WriteIocb { append, nowait: false, more: false })
+        self.write_iocb(buf, super::iocb::WriteIocb { append, nowait: false, more: false, atomic: false })
     }
 
     /// `file_update_time` — after a modifying write, stamp
@@ -363,7 +363,7 @@ impl File {
         // description's own `O_APPEND` and no per-operation modifiers. A second
         // copy of the gate order here is exactly how the two drifted apart.
         let append = self.flags().contains(OpenFlags::O_APPEND);
-        self.pwrite_iocb(buf, off, super::iocb::WriteIocb { append, nowait: false, more: false })
+        self.pwrite_iocb(buf, off, super::iocb::WriteIocb { append, nowait: false, more: false, atomic: false })
     }
 
     /// `readv(2)` core (Linux `vfs_readv` -> `do_iter_read`): aggregate the
