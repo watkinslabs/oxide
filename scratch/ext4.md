@@ -60,8 +60,8 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 
 | Gate | Current result | Finite remainder |
 |---|---|---|
-| Native ext4 package | 1,486/1,492 pass, 6 fail, 0 ignored after B3882 routes clean unmount through the final active-superblock release | KI-1331 owns two failures; KI-1457 owns triage of the remaining 4 across 2 targets |
-| Current severity | 0 critical; 1 high (KI-1457); 4 medium direct ext4/gate rows (KI-0181, KI-1129, KI-1331, KI-1399); 0 low | Close the high gate first, then reconcile or fix each named medium row |
+| Native ext4 package | 1,490/1,492 pass, 2 fail, 0 ignored after B3883 completes the quota/xattr failure cohort | KI-1331 owns both remaining directory-reuse failures |
+| Current severity | 0 critical; 0 high; 4 medium direct ext4/gate rows (KI-0181, KI-1129, KI-1331, KI-1399); 0 low | Reconcile or fix each named medium row |
 | Core ownership | Allocation/reuse reconciled; inode/cache and xattr have focused passing owners | Namespace/inode/recovery and read/write/mmap/DIO are two open correctness areas; error/shutdown is one partial qualification area |
 | Feature groups | MMP and ioctl groups focused-pass; BIGALLOC focused-pass with qualification open | Eight bounded qualification groups remain: geometry, formats, journal modes, fast commit, xattr/quota/orphan, DIO/DAX/swap/mmap/reclaim, BIGALLOC combinations, encryption/verity; resize/atomic/mount options is one unclassified group |
 | Linux KUnit registrations | 18/18 mapped, zero unmapped | Partial mappings retain explicit parameter gaps |
@@ -331,7 +331,7 @@ Coverage inventory is current classification state, not a fresh test run:
 | CURRENT INVENTORY | C1612-ext4-mballoc-contracts | 18 ext4 KUnit registrations / 4 objects | 18 recorded pass | Zero unmapped; partial mappings remain explicit and are not full-parameter credit |
 | CURRENT INVENTORY | UNCLAIMED | 71 ext4 fstests | 14 recorded paired passes | 57 unrun |
 | CURRENT INVENTORY | UNCLAIMED | 809 generic fstests candidates | 20 recorded paired passes | 789 unrun/applicability unclassified |
-| CURRENT RUN | B3882-ext4-qtree-release-order | 1,492 native tests across 135 result summaries | 1,486 pass / 6 fail / 0 ignored after journal-replay and qtree failure tests release the active superblock instead of treating observer drops as unmount | KI-1331 owns two; KI-1457 owns the remaining one quota dirty/sync and three quota xattr-cleanup failures; the 1,009-entry CSV remains historical mapping evidence rather than current pass credit |
+| CURRENT RUN | B3883-ext4-quota-sync-order | 1,492 native tests across 135 result summaries | 1,490 pass / 2 fail / 0 ignored after visible quota setup uses whole-filesystem sync and first-xattr publication reserves and publishes through the canonical live feature owner | KI-1331 owns both remaining directory-reuse failures; the 1,009-entry CSV remains historical mapping evidence rather than current pass credit |
 | OPEN | UNCLAIMED | Shared publication syscall probe | Linux host is Btrfs: explicit SKIP77 | Run same probe on actual Linux ext4 and both Oxide guests |
 
 Test economy: first add one fault-sensitive reproduction for each missing contract, then run only the affected harness/cases during implementation. At integrated candidate only, run required cross-subsystem/architecture/media gates once; repeat for changed inputs or specific failures. Do not run the full suite for every edit. Performance target remains Linux parity, with no new ratio claim until measured.

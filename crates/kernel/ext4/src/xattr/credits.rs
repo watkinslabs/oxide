@@ -64,6 +64,9 @@ impl Mount {
         let (mut raw, _) = self.read_inode_bytes(ino)?;
         let mut plan = CreditPlan::new(self);
         self.plan_xattr_retirement(&mut plan, ino, &raw)?;
+        if self.live_feature_compat() & crate::superblock::COMPAT_EXT_ATTR == 0 {
+            plan.add_superblock()?;
+        }
         let size = self.sb.inode_size as usize;
         let extra = Self::extra_isize_of(&raw, size);
         let start = super::EXT4_GOOD_OLD_INODE_SIZE + if extra == 0 { super::DEFAULT_EXTRA_ISIZE } else { extra };
