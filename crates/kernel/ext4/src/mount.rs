@@ -53,6 +53,7 @@ pub(crate) mod errors;
 pub(crate) use errors::{ErrorPhase, ErrorDisposition};
 #[cfg(not(target_os = "oxide-kernel"))]
 mod faults;
+mod geometry;
 mod io;
 mod indirect;
 pub(crate) mod inline;

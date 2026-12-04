@@ -1,0 +1,48 @@
+use crate::mount::Mount;
+use crate::superblock::{INCOMPAT_64BIT, SB_OFF_BLOCKS_HI, SB_OFF_BLOCKS_LO, SUPERBLOCK_LEN};
+
+fn decode_blocks_count(bytes: &[u8], has_64bit: bool) -> Option<u64> {
+    let lo = u64::from(u32::from_le_bytes(
+        bytes.get(SB_OFF_BLOCKS_LO..SB_OFF_BLOCKS_LO + 4)?.try_into().ok()?));
+    let hi = if has_64bit {
+        u64::from(u32::from_le_bytes(
+            bytes.get(SB_OFF_BLOCKS_HI..SB_OFF_BLOCKS_HI + 4)?.try_into().ok()?))
+    } else { 0 };
+    Some(lo | hi << 32)
+}
+
+impl Mount {
+    /// Total filesystem blocks from the canonical current superblock image.
+    /// `Mount::sb` retains immutable format fields; it is not a second mutable
+    /// geometry owner. # C: O(1) cached metadata read
+    pub fn blocks_count(&self) -> u64 {
+        self.read_meta_byte_range(self.superblock_offset(), SUPERBLOCK_LEN).ok()
+            .and_then(|bytes| decode_blocks_count(
+                &bytes, self.sb.feature_incompat & INCOMPAT_64BIT != 0))
+            .unwrap_or_else(|| self.sb.blocks_count())
+    }
+
+    /// Number of block groups in the canonical current geometry. # C: O(1)
+    pub fn group_count(&self) -> u32 {
+        if self.sb.blocks_per_group == 0 { return 0; }
+        self.blocks_count().saturating_sub(u64::from(self.sb.first_data_block))
+            .div_ceil(u64::from(self.sb.blocks_per_group)) as u32
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_blocks_count;
+
+    #[test]
+    fn non_64bit_geometry_ignores_the_high_word() {
+        let mut bytes = [0u8; crate::superblock::SUPERBLOCK_LEN];
+        bytes[crate::superblock::SB_OFF_BLOCKS_LO..crate::superblock::SB_OFF_BLOCKS_LO + 4]
+            .copy_from_slice(&7u32.to_le_bytes());
+        bytes[crate::superblock::SB_OFF_BLOCKS_HI..crate::superblock::SB_OFF_BLOCKS_HI + 4]
+            .copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(decode_blocks_count(&bytes, false), Some(7));
+        assert_eq!(decode_blocks_count(&bytes, true), Some(7 | 9u64 << 32));
+    }
+}

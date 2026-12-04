@@ -56,7 +56,7 @@ impl vfs::SuperOps for Ext4SuperOps {
         Ok(vfs::SbStatFs {
             f_type: crate::EXT4_SUPER_MAGIC as u64,
             f_bsize: m.sb.block_size,
-            f_blocks: m.sb.blocks_count().saturating_sub(if m.behaviour().minix_df { 0 } else { m.overhead_blocks }),
+            f_blocks: m.blocks_count().saturating_sub(if m.behaviour().minix_df { 0 } else { m.overhead_blocks }),
             f_bfree: free_blocks,
             f_bavail: free_blocks.saturating_sub(reserved),
             f_files: m.sb.inodes_count as u64,
