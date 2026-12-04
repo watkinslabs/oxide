@@ -1,6 +1,6 @@
 # Ext4 completion plan 2
 
-Current 2026-12-04 at candidate `a3f256247`, with B3912 mount-option combinations complete. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+Current 2026-12-04 at canonical main `5f94b63c3`, with C1623 executing ext4 fstests coverage. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
 
 ## 1 Baseline
 
@@ -44,7 +44,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3906-ext4-resize-qualification | 4 | Resize | All three ioctl forms share canonical live geometry, one journal-backed engine and one resize admission owner; functional and architecture qualification is complete | Candidate `4fc406dbb`; KI-1551 fixed; final program boot remains owned by the §12 integration gate |
 | COMPLETE | B3911-ext4-atomic-write-qualification | 5 | Atomic writes | One queue capability and admission owner feeds VFS/statx, syscall policy and ext4's single-request publication path | Merged as `67bd066a9`; candidate `d2014fcdb`; KI-1552 fixed; §8 gates pass without a development boot |
 | COMPLETE | B3912-ext4-mount-option-combinations | 6 | Mount-option combinations | Canonical defaults, combinations, rejection, remount and observability are qualified | Candidate `a3f256247`; §9 complete; KI-1556 fixed; no development boot used |
-| OPEN | UNCLAIMED | 7 | Ext4 fstests | 14/71 recorded paired pass | Run 57 remaining cases in bounded thematic batches on matched Linux ext4 and Oxide media; route failures by canonical owner |
+| ACTIVE | C1623-ext4-fstests-coverage | 7 | Ext4 fstests | 14/71 recorded paired pass; KI-1557 claimed | Run or evidence-classify 57 remaining cases in bounded thematic batches; route failures by canonical owner |
 | OPEN | UNCLAIMED | 8 | Generic fstests applicability | 20/809 recorded paired pass | Classify 789 candidates before execution; run applicable cohorts and do not count inapplicable cases as defects |
 | OPEN | UNCLAIMED | 9 | Shared-publication syscall probe | Prior Linux host used Btrfs and returned SKIP77 | Run the same probe on Linux ext4 and both Oxide guests |
 | MEASURED | B3893-ext4-performance-audit | 10 | Performance | Ext4-owned cached pwrite improved from 8.07x to 4.71x Linux; remaining ratios lack ext4 attribution | Optimize only a function-attributed ext4 owner using matched repeated uninstrumented workloads |
@@ -136,7 +136,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 
 | Status | Branch | Order | Batch | Selection rule |
 |---|---|---:|---|---|
-| OPEN | UNCLAIMED | 1 | Ext4 feature-specific | DAX, BIGALLOC, encryption, verity, resize, atomic-write and mount-option cases follow their owning qualification lane |
+| ACTIVE | C1623-ext4-fstests-coverage | 1 | Ext4 feature-specific | DAX, BIGALLOC, encryption, verity, resize, atomic-write and mount-option cases follow their owning qualification lane |
 | OPEN | UNCLAIMED | 2 | Journal and recovery | Crash, replay, fsync, checkpoint, orphan and shutdown cases on independently formatted media |
 | OPEN | UNCLAIMED | 3 | Namespace and metadata | Directory, rename, link, xattr, ACL, quota, ioctl and inode lifecycle cases |
 | OPEN | UNCLAIMED | 4 | Data and mapping | Buffered, mmap, DIO, fallocate, reflink/remap applicability, writeback and reclaim cases |
