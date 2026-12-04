@@ -272,3 +272,22 @@ fn device_names_collide_with_the_kernel_mount_manager_and_need_a_parent() {
     assert_eq!(rig.manager.create_device(Some("\\Device\\F1668Dup"), 0x60), Err(STATUS_NO_MEMORY), "pointer taken");
     assert!(lookup_object("\\Device\\F1668Dup", NtObjectType::Device).is_none(), "refused device is not left named");
 }
+
+/// `IoGetDeviceProperty(DevicePropertyPhysicalDeviceObjectName)` reads the
+/// name of the handle `get_kernel_object_handle` gives for the PDO pointer;
+/// `IoSetDeviceInterfaceState` links the interface name to it. The PDO's
+/// published name is that name, and the link reaches the PDO.
+#[test]
+fn pdo_handle_names_the_device_the_interface_link_reaches() {
+    let rig = rig();
+    let pdo = rig.device("\\Device\\b3909_pdo_00000000");
+    let Ok(KernelRef::Object(mapped)) = rig.manager.kernel_target(DEVICE_PTR) else { panic!("pdo not mapped") };
+    assert!(Arc::ptr_eq(&mapped, &pdo));
+    let name = crate::nt_object::object_name(&mapped).unwrap();
+    assert_eq!(name, "\\Device\\b3909_pdo_00000000");
+    let link_path = "\\??\\HID#VID_045E&PID_028E&IG_00#b3909#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    let (link, _) = crate::nt_object::publish(link_path, rig.table.new_symbolic_link(name));
+    crate::nt_object::make_permanent(&link);
+    let resolved = crate::nt_object::resolve_symbolic_links(&link_path.to_ascii_lowercase()).unwrap();
+    assert!(Arc::ptr_eq(&crate::nt_object::lookup_named(&resolved).unwrap(), &pdo));
+}

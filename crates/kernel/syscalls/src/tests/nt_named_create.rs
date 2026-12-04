@@ -40,3 +40,19 @@ fn obj_inherit_marks_the_created_handle_inheritable() {
     assert_eq!(handle_flags(OBJ_OPENIF), 0);
     assert_eq!(handle_flags(0), 0);
 }
+
+/// A driver's device link (`OBJ_CASE_INSENSITIVE | OBJ_OPENIF | OBJ_PERMANENT`,
+/// its handle closed at once) keeps its name; reopening an existing link under
+/// `OBJ_OPENIF` succeeds and changes no permanence; a held name without it
+/// collides and returns no handle.
+#[test]
+fn symbolic_links_created_permanent_keep_their_name() {
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    let device_link = OBJ_CASE_INSENSITIVE | OBJ_OPENIF | OBJ_PERMANENT;
+    assert_eq!(symbolic_link_create(NamedObjectState::Created, device_link), (STATUS_SUCCESS, true, true));
+    assert_eq!(symbolic_link_create(NamedObjectState::Created, OBJ_CASE_INSENSITIVE), (STATUS_SUCCESS, true, false));
+    assert_eq!(symbolic_link_create(NamedObjectState::Existing, device_link), (STATUS_SUCCESS, true, false));
+    assert_eq!(symbolic_link_create(NamedObjectState::Existing, OBJ_PERMANENT), (STATUS_OBJECT_NAME_COLLISION, false, false));
+    assert_eq!(symbolic_link_create(NamedObjectState::TypeMismatch, device_link), (STATUS_OBJECT_TYPE_MISMATCH, false, false));
+    assert_eq!(symbolic_link_create(NamedObjectState::ParentMissing, device_link), (STATUS_OBJECT_NAME_NOT_FOUND, false, false));
+}

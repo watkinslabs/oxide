@@ -15,6 +15,7 @@ pub(crate) const STATUS_INVALID_DEVICE_REQUEST: u64 = 0xc000_0010;
 pub(crate) const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub(crate) const STATUS_NO_SUCH_DEVICE: u64 = 0xc000_000e;
 pub(crate) const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+pub(crate) const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 pub(crate) const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 pub(crate) const STATUS_OBJECT_NAME_COLLISION: u64 = 0xc000_0035;
 pub(crate) const STATUS_OBJECT_PATH_NOT_FOUND: u64 = 0xc000_003a;
@@ -73,6 +74,21 @@ pub(crate) const fn missing_status(parent_resolved: bool) -> u64 {
     if parent_resolved { STATUS_OBJECT_NAME_NOT_FOUND } else { STATUS_OBJECT_PATH_NOT_FOUND }
 }
 
+/// What a file open of a DOS-device object name found in the object namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DosDeviceObject { Device, Other, Missing }
+
+/// The failure status of a file open of a DOS-device object name; `None`
+/// opens the device. An object without a parse routine is no file.
+/// # C: O(1)
+pub(crate) const fn dos_device_status(found: DosDeviceObject) -> Option<u64> {
+    match found {
+        DosDeviceObject::Device => None,
+        DosDeviceObject::Other => Some(STATUS_OBJECT_TYPE_MISMATCH),
+        DosDeviceObject::Missing => Some(STATUS_OBJECT_NAME_NOT_FOUND),
+    }
+}
+
 /// The directory options are checked against what the opened name turned out
 /// to be, after the open, never against the name's spelling. # C: O(1)
 pub(crate) const fn directory_option_status(options: u32, is_directory: bool) -> Option<u64> {
@@ -84,6 +100,15 @@ pub(crate) const fn directory_option_status(options: u32, is_directory: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device link opens its device; a missing DOS-device name is a
+    /// missing name, never a malformed one; another object is no file.
+    #[test]
+    fn dos_device_names_open_devices_and_report_missing_names() {
+        assert_eq!(dos_device_status(DosDeviceObject::Device), None);
+        assert_eq!(dos_device_status(DosDeviceObject::Missing), Some(STATUS_OBJECT_NAME_NOT_FOUND));
+        assert_eq!(dos_device_status(DosDeviceObject::Other), Some(STATUS_OBJECT_TYPE_MISMATCH));
+    }
 
     /// A loader continues its search on exactly these two statuses and stops
     /// on every other one, so a missing intermediate directory must not be
