@@ -150,12 +150,20 @@ fn reserve_hole_runs(m: &Mount, first: u32, last: u32, extents: &[PhysRun], ino:
         let normalized_prefix = start.saturating_sub(allocation_start) as usize;
         let mut flags = m.data_reserve_flags(ino);
         flags.delayed = conversion.map_or(0, |c| c.credit(start as u32, count));
+        // Advisory data preallocation must not cover the metadata reserve.
+        // Existing PAs are bitmap-free, so include their masks; delayed credits
+        // restore this request's already-admitted data blocks to the limit.
+        let pa_limit = u32::try_from(m.unclaimed_free_blocks()
+            .saturating_add(u64::from(flags.delayed))
+            .saturating_sub(m.metadata_floor(flags))
+            .saturating_sub(u64::from(m.prealloc_free_blocks())))
+            .unwrap_or(u32::MAX).max(count);
         let stream_ino = if preallocate && !group_prealloc { Some(ino) } else { None };
-        let allocation = |reserve_count, offset| {
+        let allocation = |reserve_count: u32, offset: u32| {
             if preallocate {
                 let owner = group_owner.map(crate::balloc::prealloc::PreallocOwner::Group)
                     .unwrap_or(crate::balloc::prealloc::PreallocOwner::Inode(ino));
-                m.alloc_data_with_prealloc(stream_ino, hint, reserve_count, flags, goal_phys,
+                m.alloc_data_with_prealloc(stream_ino, hint, reserve_count.min(pa_limit), flags, goal_phys,
                     crate::balloc::prealloc::PreallocRequest { owner, logical: start as u32,
                         offset, requested: count })
             } else {
@@ -254,11 +262,11 @@ fn take_reserved(runs: &[ReservedRun], offsets: &mut [usize], lb: u32)
     None
 }
 
-fn consume_inode_reservation(runs: &mut [ReservedRun], logical: u32, physical: u64) {
+fn consume_inode_reservation(runs: &[ReservedRun], logical: u32, physical: u64) {
     for run in runs {
         if logical < run.logical_start { break; }
         if logical - run.logical_start < run.blocks.len() as u32 {
-            if let Some(lease) = run.inode_lease.take() { lease.consume(physical); }
+            if let Some(lease) = &run.inode_lease { lease.consume(physical); }
             break;
         }
     }

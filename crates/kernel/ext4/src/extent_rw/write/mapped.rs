@@ -129,7 +129,7 @@ impl Mount {
         // block writes use ordinary metadata allocation and must never seed a
         // data PA that a later file could consume.
         let allow_prealloc = inode.is_reg() && u64::from(first_lb) <= cur_blocks;
-        let mut reserved = reserve_hole_runs(
+        let reserved = reserve_hole_runs(
             self, first_lb, last_lb, &initial_extents, ino, cur_size, allow_prealloc, conversion
         )?;
         let mut reserved_at = vec![0usize; reserved.len()];
@@ -200,9 +200,6 @@ impl Mount {
                         match self.claim_prealloc_block_with_flags(block, flags) {
                             Ok(true) => {
                                 if let Some(c) = conversion { c.planned(lb, 1); }
-                                if pa_phys.is_some_and(|(_, inode_pa, _, _)| inode_pa) {
-                                    consume_inode_reservation(&mut reserved, lb, block);
-                                }
                                 cleanup_cluster = true;
                             }
                             // The reservation is stale -- the bitmap already owns
@@ -211,7 +208,7 @@ impl Mount {
                             // ordinary allocator serve this logical block.
                             Ok(false) => {
                                 if let Some((block, inode_pa, group_pa, cpu)) = pa_phys {
-                                    if inode_pa { consume_inode_reservation(&mut reserved, lb, block); }
+                                    if inode_pa { consume_inode_reservation(&reserved, lb, block); }
                                     if group_pa { self.consume_group_prealloc_on_cpu(
                                         cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu), self.group_of_block(block), block); }
                                 }
@@ -226,11 +223,11 @@ impl Mount {
                         ino, &mut ib, ioff, lb, vis,
                         physical.map(|(block, _, _, _, _, _, _)| block), charge_blocks,
                         cleanup_cluster)?;
-                    // A claimed inode-PA block has already left advisory
-                    // ownership, allowing pressure to reclaim the unused tail
-                    // while extent metadata is allocated. Group reservations
-                    // retain their rollback owner through publication.
-                    if let Some((block, _, group_pa, cpu)) = pa_phys {
+                    // Retire advisory ownership only after the extent owns the
+                    // physical block. Failed insertion frees its unpublished
+                    // bitmap claim; the retained reservation then aborts intact.
+                    if let Some((block, inode_pa, group_pa, cpu)) = pa_phys {
+                        if inode_pa { consume_inode_reservation(&reserved, lb, block); }
                         if group_pa { self.consume_group_prealloc_on_cpu(
                             cpu.unwrap_or_else(crate::balloc::prealloc::locality_cpu), self.group_of_block(block), block); }
                     }
