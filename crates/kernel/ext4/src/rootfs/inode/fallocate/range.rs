@@ -11,9 +11,9 @@ use vfs::{KResult, VfsError};
 /// strictly before EOF — collapsing to or past the end is a truncate, and is
 /// refused rather than silently reinterpreted.
 /// # C: O(1)
-pub(super) fn collapse_range_ok(off: u64, len: u64, size: u64, bs: u64) -> KResult<()> {
-    if bs == 0 { return Err(VfsError::Eio); }
-    if off % bs != 0 || len % bs != 0 { return Err(VfsError::Einval); }
+pub(super) fn collapse_range_ok(off: u64, len: u64, size: u64, alignment: u64) -> KResult<()> {
+    if alignment == 0 { return Err(VfsError::Eio); }
+    if off % alignment != 0 || len % alignment != 0 { return Err(VfsError::Einval); }
     let end = off.checked_add(len).ok_or(VfsError::Einval)?;
     if end >= size { return Err(VfsError::Einval); }
     Ok(())
@@ -26,9 +26,9 @@ pub(super) fn collapse_range_ok(off: u64, len: u64, size: u64, bs: u64) -> KResu
 /// is expressed against the remaining headroom (`maxbytes - size`) rather than
 /// as `size + len`, so it cannot itself overflow, and it reports `EFBIG`.
 /// # C: O(1)
-pub(super) fn insert_range_ok(off: u64, len: u64, size: u64, bs: u64, maxbytes: u64) -> KResult<()> {
-    if bs == 0 { return Err(VfsError::Eio); }
-    if off % bs != 0 || len % bs != 0 { return Err(VfsError::Einval); }
+pub(super) fn insert_range_ok(off: u64, len: u64, size: u64, alignment: u64, maxbytes: u64) -> KResult<()> {
+    if alignment == 0 { return Err(VfsError::Eio); }
+    if off % alignment != 0 || len % alignment != 0 { return Err(VfsError::Einval); }
     if off >= size { return Err(VfsError::Einval); }
     if len > maxbytes.saturating_sub(size) { return Err(VfsError::Efbig); }
     Ok(())

@@ -128,8 +128,8 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         }
         // Remove the range and pull the tail down; `i_size` shrinks by `len`.
         FALLOC_FL_COLLAPSE_RANGE => {
-            let bs = d.st.mount.sb.block_size as u64;
-            range::collapse_range_ok(off, len, d.size_hint.load(Ordering::Acquire), bs)?;
+            let alignment = u64::from(d.st.mount.sb.cluster_size);
+            range::collapse_range_ok(off, len, d.size_hint.load(Ordering::Acquire), alignment)?;
             let _invalidate = d.frames.lock_clean_range(off & PAGE_MASK, u64::MAX).map_err(|_| VfsError::Eio)?;
             d.frames.truncate_pages(inode, off & PAGE_MASK)?;
             let result = d.st.mount.collapse_range_inode(d.ino, off, len);
@@ -138,9 +138,9 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
         }
         // Open a hole at the offset and push the tail up; `i_size` grows by `len`.
         FALLOC_FL_INSERT_RANGE => {
-            let bs = d.st.mount.sb.block_size as u64;
+            let alignment = u64::from(d.st.mount.sb.cluster_size);
             let maxbytes = super::regular::limits::maxbytes(d);
-            range::insert_range_ok(off, len, d.size_hint.load(Ordering::Acquire), bs, maxbytes)?;
+            range::insert_range_ok(off, len, d.size_hint.load(Ordering::Acquire), alignment, maxbytes)?;
             let _invalidate = d.frames.lock_clean_range(off & PAGE_MASK, u64::MAX).map_err(|_| VfsError::Eio)?;
             d.frames.truncate_pages(inode, off & PAGE_MASK)?;
             let result = d.st.mount.insert_range_inode(d.ino, off, len);

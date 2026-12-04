@@ -166,3 +166,48 @@ fn many_small_groups_build_system_zones_without_recursive_sorting() {
     drop(mount);
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn sparse_wide_bigalloc_geometry_keeps_cluster_accounting_exact() {
+    let path = std::env::temp_dir().join(format!(
+        "oxide-ext4-wide-bigalloc-{}.img", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let file = File::create_new(&path).unwrap();
+    file.set_len(4 * 1024 * 1024 * 1024).unwrap();
+    drop(file);
+    let output = Command::new("mke2fs").args([
+        "-q", "-F", "-t", "ext4", "-b", "4096", "-C", "1048576", "-g", "256",
+        "-N", "4096", "-m", "0", "-O",
+        "none,extent,64bit,filetype,bigalloc,metadata_csum,has_journal",
+    ]).arg(&path).output().expect("mke2fs required for wide BIGALLOC fixture");
+    assert!(output.status.success(), "mke2fs: {}", String::from_utf8_lossy(&output.stderr));
+
+    let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let blocks = file.metadata().unwrap().len() / u64::from(SECTOR);
+    let disk: Arc<dyn BlockDevice> = Arc::new(FileDisk { file: Mutex::new(file), blocks });
+    let mount = Mount::open(disk.clone()).unwrap();
+    assert_eq!(mount.sb.cluster_ratio, 256);
+    assert_eq!(mount.sb.group_count(), 16);
+    let initial = mount.state_free_blocks();
+    let ino = mount.create_file(2, b"wide", 0o600, 0, 0).unwrap();
+    let cluster_blocks = u64::from(mount.sb.cluster_ratio);
+    mount.write_at(ino, 0, &[0x17; 4096]).unwrap();
+    mount.write_at(ino, (cluster_blocks + 1) * 4096, &[0x29; 4096]).unwrap();
+    assert_eq!(mount.read_inode(ino).unwrap().i_blocks, 2 * mount.sb.sectors_per_cluster());
+    assert_eq!(mount.state_free_blocks(), initial - 2 * cluster_blocks);
+    drop(mount);
+
+    let reopened = Mount::open(disk).unwrap();
+    assert_eq!(reopened.state_free_blocks(), initial - 2 * cluster_blocks);
+    let inode = reopened.read_inode(ino).unwrap();
+    assert_eq!(inode.i_blocks, 2 * reopened.sb.sectors_per_cluster());
+    assert_eq!(reopened.read_file_block(&inode, 0).unwrap(), vec![0x17; 4096]);
+    assert_eq!(reopened.read_file_block(&inode, cluster_blocks as u32 + 1).unwrap(), vec![0x29; 4096]);
+    drop(reopened);
+
+    let checked = Command::new("e2fsck").args(["-f", "-n"]).arg(&path)
+        .output().expect("e2fsck required for wide BIGALLOC fixture");
+    assert!(checked.status.success(), "e2fsck: {}{}",
+        String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
+    fs::remove_file(path).unwrap();
+}
