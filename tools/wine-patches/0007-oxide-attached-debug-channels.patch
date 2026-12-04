@@ -1,0 +1,53 @@
+--- a/dlls/ntdll/unix/debug.c
++++ b/dlls/ntdll/unix/debug.c
+@@ -365,6 +365,30 @@
+     init_done = TRUE;
+ }
+ 
++/***********************************************************************
++ *		dbg_init_attached
++ *
++ * An attached Oxide process: the kernel publishes the channel table two
++ * pages above the PEB, where dbg_init would have copied it, so the Unix side
++ * adopts it instead of parsing WINEDEBUG a second time; per-thread output
++ * buffers live in each attached thread's data block.
++ */
++void dbg_init_attached( const PEB *process_peb )
++{
++    struct __wine_debug_channel *options;
++    int count = 0;
++
++    if (init_done) return;
++    options = (struct __wine_debug_channel *)((char *)process_peb + (is_win64 ? 2 : 1) * page_size);
++    while (options[count].name[0]) count++;
++    setbuf( stdout, NULL );
++    setbuf( stderr, NULL );
++    default_flags = options[count].flags;
++    debug_options = options;
++    nb_debug_options = count;
++    init_done = TRUE;
++}
++
+ 
+ /***********************************************************************
+  *              NtTraceControl  (NTDLL.@)
+--- a/dlls/ntdll/unix/oxide.c
++++ b/dlls/ntdll/unix/oxide.c
+@@ -134,6 +134,7 @@
+     peb = process_peb;
+     oxide_attached = TRUE;
+     init_case_tables();
++    dbg_init_attached( process_peb );
+     status = STATUS_SUCCESS;
+ done:
+     pthread_mutex_unlock( &attach_mutex );
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -412,6 +412,7 @@
+ #endif
+ 
+ extern void dbg_init(void);
++extern void dbg_init_attached( const PEB *process_peb );
+ 
+ extern void close_inproc_sync( HANDLE handle );
+ 
