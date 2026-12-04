@@ -189,3 +189,33 @@ fn pipe_control_codes_follow_ctl_code_encoding() {
     assert_eq!(FSCTL_PIPE_WAIT, ctl(6, 0, 0));
     assert_eq!(FSCTL_PIPE_IMPERSONATE, ctl(7, 0, 0));
 }
+
+/// A thread blocked in a read keeps its own reference to the end; closing
+/// the last handle must still close the end and retire the read broken.
+#[test]
+fn last_handle_close_retires_a_blocked_read_held_by_the_reader() {
+    let (server, _client) = connected(false);
+    let table = crate::nt_object::NtHandleTable::new();
+    let object = table.new_named_pipe_endpoint(server);
+    let handle = table.insert(object.clone(), 0).unwrap();
+    let held = object.pipe_endpoint().unwrap();
+    let log = log();
+    assert_eq!(held.read(8, op(&log, 1, 0x10)), Issued::Pending);
+    assert!(table.close(handle));
+    assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_PIPE_BROKEN)]);
+}
+
+/// A blocked listen retires with STATUS_HANDLES_CLOSED on last close.
+#[test]
+fn last_handle_close_retires_a_blocked_listen() {
+    let pipe = Arc::new(NtPipe::new(config(true, 1)));
+    assert!(pipe.reserve_instance(true));
+    let table = crate::nt_object::NtHandleTable::new();
+    let object = table.new_named_pipe_endpoint(NtPipeEndpoint::server(pipe.start_instance(), 0));
+    let handle = table.insert(object.clone(), 0).unwrap();
+    let held = object.pipe_endpoint().unwrap();
+    let log = log();
+    assert_eq!(held.listen(op(&log, 1, 0x10)), Issued::Pending);
+    assert!(table.close(handle));
+    assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_HANDLES_CLOSED)]);
+}
