@@ -2,6 +2,7 @@
 //
 // This is a manifest. The shared boot cmdline, shared path/QEMU helpers, the
 // sound devices' host audio backend, the virtio-gpu device/display plan,
+// root-disk attachment + vCPU defaults (`root_media`),
 // serial-log placement, command dispatch, aarch64 GRUB booting, and x86_64
 // GRUB booting live in separate modules.
 
@@ -11,6 +12,7 @@ mod bootargs;
 mod commands;
 mod common;
 mod gpu;
+mod root_media;
 mod serial_log;
 mod x86_64;
 

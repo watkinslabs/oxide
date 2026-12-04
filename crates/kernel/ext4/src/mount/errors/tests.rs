@@ -73,6 +73,23 @@ fn continue_policy_persists_history_without_stopping_healthy_metadata() {
 }
 
 #[test]
+fn panic_policy_persists_history_before_halting() {
+    let (disk, m) = mount(ErrorsPolicy::Panic);
+    let halted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        m.filesystem_error(MountError::BadChecksum, ErrorPhase::Metadata,
+            ErrorDisposition::Policy);
+    }));
+    assert!(halted.is_err(), "errors=panic halts after recording the failure");
+
+    let reopened = Mount::open(disk).expect("panic path left a readable superblock");
+    assert_eq!(reopened.error_record().count, 1,
+        "the error record reaches stable media before the panic");
+    assert_eq!(reopened.error_record().last.errcode, crate::errstat::code::EFSBADCRC);
+    assert_ne!(reopened.sb.mount_state & crate::superblock::EXT4_ERROR_FS, 0,
+        "the durable filesystem state records the error before halting");
+}
+
+#[test]
 fn error_record_encoding_retains_unrelated_superblock_bytes() {
     let mut bytes = vec![0x65; crate::superblock::SUPERBLOCK_LEN];
     let record = ErrRecord { count: 2,

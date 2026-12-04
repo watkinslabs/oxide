@@ -140,11 +140,24 @@ impl FileOps for Ext4RegFileOps {
         let _inode_lock = file.inode().inode_lock();
         // SAFETY: direct write runs in process context and holds no spinlock;
         // the Linux-shaped invalidate semaphore may sleep under contention.
-        if off.checked_add(buf.len() as u64).is_none() { return Some(Err(VfsError::Einval)); }
+        let end = match off.checked_add(buf.len() as u64) {
+            Some(end) => end,
+            None => return Some(Err(VfsError::Einval)),
+        };
         let dev_bs = d.st.mount.dev.block_size() as u64;
         if dev_bs == 0 || off % dev_bs != 0 || buf.len() as u64 % dev_bs != 0 {
             return Some(Err(VfsError::Einval));
         }
+        // Linux invalidates clean cache pages before submitting DIO.  If a
+        // mapped/busy page cannot be detached, generic direct write returns
+        // zero and retries through buffered I/O; issuing DIO first would leave
+        // that resident page stale and corrupt the buffered view.
+        let clean = match d.frames.lock_clean_range(off, end) {
+            Ok(mapping) => mapping,
+            Err(()) => return Some(Err(VfsError::Eio)),
+        };
+        if !d.frames.invalidate_clean_pages(off, end) { return None; }
+        drop(clean);
         let write = || -> KResult<usize> {
             let mut done = 0;
             while done < buf.len() {

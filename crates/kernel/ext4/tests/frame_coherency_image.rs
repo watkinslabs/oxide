@@ -119,6 +119,16 @@ fn buffered_growth_is_visible_before_writeback() {
     let mut got = [0u8; 16];
     assert_eq!(db.read(0, &mut got).expect("reread buffered header"), hdr.len());
     assert_eq!(&got[..hdr.len()], hdr, "read(2) sees the new SQLite header before fsync");
+
+    let (_, _, helper_size) = st.stat_path(b"/sqlite-new.db").expect("stat helper");
+    assert_eq!(helper_size, hdr.len() as u64,
+        "path stat reads the resident inode size before writeback");
+    assert_eq!(st.read_file(b"/sqlite-new.db").as_deref(), Some(&hdr[..]),
+        "whole-file helper uses the resident EOF and frame store");
+    let mut helper = [0u8; 16];
+    assert_eq!(st.read_cached(db.ino() as u32, 0, &mut helper).expect("cached helper"), hdr.len());
+    assert_eq!(&helper[..hdr.len()], hdr,
+        "inode-number helper converges on the resident frame store");
 }
 
 #[test]
@@ -172,6 +182,64 @@ fn direct_write_invalidates_a_resident_mapped_frame() {
     let mut got = vec![0u8; bs];
     assert_eq!(inode.read(0, &mut got).expect("read after direct overwrite"), bs);
     assert_eq!(got, new, "buffered/mapped read sees the direct-I/O bytes");
+}
+
+#[test]
+fn direct_sector_overwrite_flushes_dirty_shared_page_and_preserves_neighbors() {
+    // Linux runs filemap_write_and_wait_range() before DIO.  The cache dirty
+    // unit here is a filesystem block, while the device accepts a smaller
+    // sector-aligned direct write.  Flush the dirty MAP_SHARED image first,
+    // then let the direct sector win without losing either dirty neighbor.
+    common::boot_hosted_pmm();
+    let disk = fresh_disk();
+    let dev: Arc<dyn BlockDevice> = disk.clone();
+    let mut expected;
+
+    {
+        let (m, _sb) = open_with_sb(dev.clone());
+        let st = m.state();
+        let root = st.lookup_path(b"/").expect("root");
+        let ino = st.mount.create_file(root, b"dio-dirty-mmap.bin", 0o644, 0, 0)
+            .expect("create direct-I/O coherence file");
+        let bs = st.mount.sb.block_size as usize;
+        assert!(bs <= PG && bs >= 2 * SECTOR as usize);
+        let base = alloc::vec![0x19u8; bs];
+        st.mount.write_at(ino, 0, &base).expect("seed allocated file");
+        let inode = st.wrap_file(ino).expect("wrap coherence file");
+
+        let frame = inode.i_mapping().unwrap().shared_frame(0)
+            .expect("fault shared page").expect("shared page present");
+        inode.mmap_page_mkwrite(0).expect("shared write fault admission");
+        let mapped = pmm::setup::frame_ptr(frame.pa).expect("shared frame pointer");
+        expected = alloc::vec![0u8; bs];
+        for (i, byte) in expected.iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(37).wrapping_add(0x43);
+        }
+        // SAFETY: page zero belongs to this inode and bs never exceeds PG.
+        unsafe { core::ptr::copy_nonoverlapping(expected.as_ptr(), mapped, bs); }
+
+        let direct_off = SECTOR as usize;
+        let direct_bytes = alloc::vec![0xE7u8; SECTOR as usize];
+        expected[direct_off..direct_off + direct_bytes.len()].copy_from_slice(&direct_bytes);
+        let direct = File::new(Arc::clone(&inode), Dentry::new_root(Arc::clone(&inode)),
+            OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+        assert_eq!(direct.pwrite(&direct_bytes, direct_off as i64)
+            .expect("sector-sized direct overwrite"), direct_bytes.len());
+
+        let mut coherent = alloc::vec![0u8; bs];
+        assert_eq!(inode.read(0, &mut coherent).expect("buffered read after DIO"), bs);
+        assert_eq!(coherent, expected,
+            "direct bytes win while dirty shared-page neighbors remain coherent");
+    }
+
+    let (m, _sb) = open_with_sb(dev);
+    let ino = m.state().lookup_path(b"/dio-dirty-mmap.bin").expect("file after remount");
+    let inode = m.state().wrap_file(ino).expect("wrap file after remount");
+    let mut persisted = alloc::vec![0u8; expected.len()];
+    assert_eq!(inode.read(0, &mut persisted).expect("read combined image after remount"),
+        expected.len());
+    assert_eq!(persisted, expected,
+        "pre-DIO dirty flush and direct overwrite persist as one combined image");
 }
 
 #[test]

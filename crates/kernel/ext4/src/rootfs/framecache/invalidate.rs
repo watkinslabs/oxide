@@ -25,6 +25,20 @@ pub(crate) fn evictable(mapped: bool, dirty: bool, under_writeback: bool) -> boo
 }
 
 impl Ext4FrameStore {
+    /// Flush has already made this byte range clean; now perform Linux's
+    /// pre-DIO `invalidate_inode_pages2_range()` admission.  A page that is
+    /// still mapped or otherwise busy cannot be detached safely, so report
+    /// failure and let the caller fall back to buffered I/O before issuing
+    /// any direct request.  Caller holds `invalidate_lock` exclusively.
+    /// # C: O(resident pages in range)
+    pub(crate) fn invalidate_clean_pages(&self, start: u64, end: u64) -> bool {
+        if start >= end { return true; }
+        let first = start / PG as u64;
+        let after = end.div_ceil(PG as u64);
+        self.try_invalidate_pages(first, after - 1);
+        self.pages.lock().range(first..after).next().is_none()
+    }
+
     /// Reflect a committed zero range into resident frames, including a
     /// partial page or a frame already mapped by a shared reader.
     /// # C: O(resident pages in range + resident bytes zeroed)

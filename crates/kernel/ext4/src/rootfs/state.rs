@@ -332,13 +332,10 @@ impl RootfsState {
     /// # C: O(file size)
     pub fn read_file(self: &Arc<Self>, path: &[u8]) -> Option<Vec<u8>> {
         let ino = self.mount.lookup_path(path).ok()?;
-        let inode = self.mount.read_inode(ino).ok()?;
-        if !inode.is_reg() { return None; }
-        let total = inode.size as usize;
-        let mut out = alloc::vec![0u8; total];
         let file = self.wrap_file(ino)?;
-        let (store, _rmap) = self.frame_store(ino, inode.generation, inode.size);
-        let was_resident = store.mincore_page(0);
+        let data = file.private::<super::inode::Ext4FileData>()?;
+        let mut out = alloc::vec![0u8; file.size() as usize];
+        let was_resident = data.frames.mincore_page(0);
         file.read(0, &mut out).ok()?;
         if was_resident { self.cache_hits.fetch_add(1, Ordering::Relaxed); }
         else { self.cache_misses.fetch_add(1, Ordering::Relaxed); }
@@ -391,11 +388,9 @@ impl RootfsState {
     /// Read regular file `ino` through its canonical frame store.
     /// Short read past EOF; holes read as zero. # C: O(dst.len)
     pub fn read_cached(self: &Arc<Self>, ino: u32, off: u64, dst: &mut [u8]) -> Result<usize, ()> {
-        let inode = self.mount.read_inode(ino).map_err(|_| ())?;
-        if !inode.is_reg() { return Err(()); }
         let file = self.wrap_file(ino).ok_or(())?;
-        let (store, _rmap) = self.frame_store(ino, inode.generation, inode.size);
-        let was_resident = store.mincore_page(off);
+        let data = file.private::<super::inode::Ext4FileData>().ok_or(())?;
+        let was_resident = data.frames.mincore_page(off);
         let n = file.read(off, dst).map_err(|_| ())?;
         if was_resident { self.cache_hits.fetch_add(1, Ordering::Relaxed); }
         else { self.cache_misses.fetch_add(1, Ordering::Relaxed); }
