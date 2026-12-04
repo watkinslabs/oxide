@@ -2,24 +2,6 @@
 
 use alloc::string::String;
 
-/// Fixed-layout offsets used by one DIRECTORY_BASIC_INFORMATION record.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct DirectoryRecordLayout {
-    pub record_len: usize,
-    pub name_offset: usize,
-    pub type_offset: usize,
-}
-
-/// Plan the variable-length record without touching user memory. # C: O(1)
-pub fn record_layout(name_bytes: usize, type_bytes: usize) -> Option<DirectoryRecordLayout> {
-    if name_bytes > (u16::MAX - 2) as usize || type_bytes > (u16::MAX - 2) as usize
-        || name_bytes & 1 != 0 || type_bytes & 1 != 0 { return None; }
-    let end = 32usize.checked_add(name_bytes)?.checked_add(2)?
-        .checked_add(type_bytes)?.checked_add(2)?;
-    Some(DirectoryRecordLayout { record_len: end.checked_add(3)? & !3,
-        name_offset: 32, type_offset: 32 + name_bytes + 2 })
-}
-
 /// Normalize an NT object path without consulting the namespace. # C: O(N)
 pub fn normalize_path(path: &str) -> Option<String> {
     if path.is_empty() || !path.starts_with('\\') || path.contains('/') { return None; }
@@ -64,14 +46,5 @@ mod tests {
             if path == "\\" { assert!(normalize_path(path).is_some()); }
             else { assert!(normalize_path(path).is_none(), "path must be rejected: {path}"); }
         }
-    }
-
-    #[test]
-    fn directory_record_layout_aligns_names_after_two_unicode_headers() {
-        assert_eq!(record_layout(14, 18), Some(DirectoryRecordLayout {
-            record_len: 68, name_offset: 32, type_offset: 48,
-        }));
-        assert!(record_layout(1, 2).is_none());
-        assert!(record_layout(usize::MAX, 2).is_none());
     }
 }

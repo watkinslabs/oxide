@@ -49,3 +49,25 @@ fn bootstrap_owned_names_replace_inherited_entries() {
 
 #[test]
 fn bootstrap_envp_refuses_a_malformed_block() { assert!(bootstrap_envp(b"A", &[]).is_none()); }
+
+#[test]
+fn get_reads_the_first_exact_name() {
+    let block = b"WINEDEBUGX=no\0WINEDEBUG=+hid\0WINEDEBUG=+late\0";
+    assert_eq!(get(block, b"WINEDEBUG"), Some(&b"+hid"[..]));
+    assert_eq!(get(block, b"WINE"), None, "prefix of a name is not the name");
+    assert_eq!(get(b"A=1", b"A"), None, "malformed block");
+}
+
+/// A service started with a fresh Windows block still traces with its
+/// creator's Unix WINEDEBUG; only a process with no native side reads the
+/// Windows block.
+#[test]
+fn debug_spec_follows_the_unix_environment() {
+    let unix = &b"HOME=/root\0WINEDEBUG=+ntoskrnl,+hidclass\0"[..];
+    let windows = [("WINEDEBUG", "-all"), ("PATH", "C:\\windows")];
+    assert_eq!(debug_spec(Some(unix), &windows), Some("+ntoskrnl,+hidclass"));
+    assert_eq!(debug_spec(Some(unix), &[]), Some("+ntoskrnl,+hidclass"), "fresh Windows block");
+    assert_eq!(debug_spec(Some(b"HOME=/root\0"), &windows), None, "unset in the Unix environment");
+    assert_eq!(debug_spec(None, &windows), Some("-all"));
+    assert_eq!(debug_spec(None, &[]), None);
+}

@@ -455,8 +455,7 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     // copy above — the child must already carry its events the instant it
     // becomes schedulable.
     fs::perf::inherit::on_fork(cur.tid, child_tid, (flags & CLONE_THREAD) != 0);
-    publication::commit(&child, (flags & CLONE_THREAD) != 0,
-        prepared_cgroup, prepared_pidfd);
+    publication::commit(&child, prepared_cgroup, prepared_pidfd);
     // The fork sideband follows infallible membership and registry publication,
     // so consumers never receive a child record for an aborted clone.
     crate::perf_sideband::note_fork(child_tid, child.tgid.load(Ordering::Relaxed),

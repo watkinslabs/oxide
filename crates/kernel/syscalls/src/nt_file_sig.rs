@@ -102,10 +102,11 @@ pub(crate) struct DirectoryObjectQuery {
 
 /// Decode the seven `NtQueryDirectoryObject` arguments. The two enumeration
 /// flags are `BOOLEAN`, and the context and returned-length slots are pointers
-/// the service writes rather than counts it may bound. # C: O(1)
+/// the service writes rather than counts it may bound; an unwritable context
+/// fails at its write, not here. # C: O(1)
 pub(crate) const fn directory_object_query(args: [u64; 6], tail: [u64; 1])
     -> Option<DirectoryObjectQuery> {
-    if args[1] == 0 || args[5] == 0 { return None; }
+    if args[1] == 0 { return None; }
     Some(DirectoryObjectQuery { directory: handle(args[0]), buffer: args[1], size: ulong(args[2]),
         single_entry: boolean(args[3]), restart: boolean(args[4]), context: args[5],
         return_length: tail[0] })

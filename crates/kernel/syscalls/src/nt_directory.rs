@@ -7,9 +7,7 @@ use syscall::nt::{NtCall, NtService};
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
-const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
-const STATUS_MORE_ENTRIES: u64 = 0x8000_0005;
+const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 use crate::nt_access::{DIRECTORY, DIRECTORY_QUERY, DIRECTORY_TRAVERSE};
 
 /// Open a named object-manager directory through the canonical NT namespace.
@@ -45,52 +43,17 @@ fn query(call: NtCall) -> u64 {
     let handle = sched::nt_object::NtHandle::from_raw(request.directory);
     let Some(object) = table.get(handle, DIRECTORY_QUERY) else { return STATUS_INVALID_HANDLE; };
     if object.kind() != sched::nt_object::NtObjectType::Directory { return STATUS_INVALID_HANDLE; }
-    let Ok(start) = uaccess::get_user_u32(context) else { return STATUS_INVALID_PARAMETER; };
     let mut entries = sched::nt_object::directory_entries(&object);
     if sched::nt_object::directory_path(&object).is_some_and(|path| crate::nt_dos_drive::is_dos_devices_directory(&path)) {
         entries = crate::nt_dos_drive::with_dos_links(entries, &crate::nt_file_name_vfs::drive_roots());
     }
-    let index = if restart { 0 } else { start as usize };
-    if index >= entries.len() {
-        if return_length != 0 && uaccess::put_user_u32(return_length, 32).is_err() { return STATUS_INVALID_PARAMETER; }
-        return STATUS_NO_MORE_ENTRIES;
-    }
-    let capacity = request.size as usize;
-    let mut output = alloc::vec::Vec::new();
-    let mut count = 0usize;
-    for (name, type_name) in entries.iter().skip(index) {
-        let name_bytes = name.encode_utf16().count().checked_mul(2).unwrap_or(usize::MAX);
-        let type_bytes = type_name.encode_utf16().count().checked_mul(2).unwrap_or(usize::MAX);
-        let layout = crate::nt_directory_abi::record_layout(name_bytes, type_bytes);
-        let Some(layout) = layout else { return STATUS_BUFFER_TOO_SMALL; };
-        let record = layout.record_len;
-        if output.len().checked_add(record).unwrap_or(usize::MAX) > capacity {
-            if count == 0 { if return_length != 0 { let _ = uaccess::put_user_u32(return_length, record as u32); } return STATUS_BUFFER_TOO_SMALL; }
-            break;
-        }
-        let base = output.len();
-        output.resize(base + record, 0);
-        put_unicode(&mut output, base, name_bytes as u16,
-            request.buffer + (base + layout.name_offset) as u64);
-        put_unicode(&mut output, base + 16, type_bytes as u16,
-            request.buffer + (base + layout.type_offset) as u64);
-        let mut offset = base + layout.name_offset;
-        for unit in name.encode_utf16() { output[offset..offset + 2].copy_from_slice(&unit.to_ne_bytes()); offset += 2; }
-        offset += 2;
-        for unit in type_name.encode_utf16() { output[offset..offset + 2].copy_from_slice(&unit.to_ne_bytes()); offset += 2; }
-        count += 1;
-        if request.single_entry { break; }
-    }
-    if uaccess::copy_to_user(request.buffer, &output).is_err() { return STATUS_INVALID_PARAMETER; }
-    if uaccess::put_user_u32(context, (index + count) as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-    if return_length != 0 && uaccess::put_user_u32(return_length, output.len() as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-    if index + count < entries.len() { STATUS_MORE_ENTRIES } else { 0 }
-}
-
-fn put_unicode(bytes: &mut [u8], offset: usize, length: u16, buffer: u64) {
-    bytes[offset..offset + 2].copy_from_slice(&length.to_ne_bytes());
-    bytes[offset + 2..offset + 4].copy_from_slice(&length.saturating_add(2).to_ne_bytes());
-    bytes[offset + 8..offset + 16].copy_from_slice(&buffer.to_ne_bytes());
+    // The context is read only to continue an enumeration.
+    let index = if restart { 0 } else { match uaccess::get_user_u32(context) { Ok(start) => start as usize, Err(_) => return STATUS_ACCESS_VIOLATION } };
+    let listing = syscall::nt_directory_list::list(&entries, index, request.size as usize, request.single_entry, request.buffer);
+    if !listing.bytes.is_empty() && uaccess::copy_to_user(request.buffer, &listing.bytes).is_err() { return STATUS_ACCESS_VIOLATION; }
+    if let Some(next) = listing.context { if uaccess::put_user_u32(context, next).is_err() { return STATUS_ACCESS_VIOLATION; } }
+    if return_length != 0 && uaccess::put_user_u32(return_length, listing.returned).is_err() { return STATUS_ACCESS_VIOLATION; }
+    u64::from(listing.status)
 }
 
 pub(crate) fn resolve_object_path(attributes: u64, table: &sched::nt_object::NtHandleTable) -> Option<alloc::string::String> {

@@ -101,7 +101,7 @@ impl BlockDevice for CountingDev {
 
 fn mount(dev: Arc<CountingDev>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>) {
     common::boot_hosted_pmm();
-    let m = ext4::rootfs::Ext4Mount::open_with_data(dev, None, "data=ordered").unwrap();
+    let m = ext4::rootfs::Ext4Mount::open_with_data(dev, None, "").unwrap();
     let fs: Arc<dyn FileSystem> = m.clone();
     let sb = common::realize_sb(fs.clone(), fs.root(), 0, "ext4".into());
     (m, sb)

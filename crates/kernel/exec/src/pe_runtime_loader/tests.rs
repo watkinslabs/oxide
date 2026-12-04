@@ -14,7 +14,7 @@ fn staged(name: &str) -> Option<Vec<u8>> {
 const TEST_SELECTORS: nt_context::UserSelectors = nt_context::UserSelectors { cs: 0x5b, ss: 0x53 };
 
 fn input<'a>() -> process_env::EnvironmentInput<'a> {
-    process_env::EnvironmentInput {
+    process_env::EnvironmentInput { debug: None,
         image_base: 0, image_size: 0, image_path: "C:\\windows\\system32\\notepad.exe",
         command_line: "notepad.exe", environment: &[], process_id: 42, thread_id: 43, api_set: None,
     }

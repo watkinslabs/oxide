@@ -349,7 +349,7 @@ fn on_disk_error_policy_is_the_mount_baseline_and_errors_option_overrides_it() {
 fn the_behavioural_options_land_where_their_consumers_read_them() {
     let dev = fresh_dev() as Arc<dyn BlockDevice>;
     let m = Ext4Mount::open_with_data(dev, None,
-        "errors=continue,commit=30,max_dir_size_kb=64,nodelalloc,discard,noload,debug")
+        "errors=continue,commit=30,max_dir_size_kb=64,nodelalloc,discard,debug")
         .expect("mounts");
     let b = m.state().opts().behaviour;
     assert_eq!(b.errors, crate::mount_opts::ErrorsPolicy::Continue);
@@ -357,10 +357,10 @@ fn the_behavioural_options_land_where_their_consumers_read_them() {
     assert_eq!(b.max_dir_size_bytes(), Some(64 * 1024));
     assert!(!b.delalloc);
     assert!(b.discard);
-    assert!(b.noload);
+    assert!(!b.noload);
     assert!(b.debug);
     assert!(b.barrier, "an option the string did not name keeps its default");
-    assert_eq!(b.data, crate::mount_opts::DataMode::Writeback, "noload has no active data journal");
+    assert_eq!(b.data, crate::mount_opts::DataMode::Ordered);
 }
 
 #[test]

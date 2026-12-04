@@ -117,38 +117,8 @@ pub enum SuperblockError {
     BadFilesystemGeometry,
 }
 
-/// `s_uuid` byte offset in the superblock.
-pub const SB_OFF_UUID:           usize = 0x68;
-pub const SB_OFF_JOURNAL_UUID:   usize = 0xD0;
-pub const SB_OFF_JOURNAL_INUM:   usize = 0xE0;
-pub const SB_OFF_JOURNAL_DEV:    usize = 0xE4;
-/// `s_volume_name` byte offset in the superblock; fixed 16-byte ext4 label.
-pub const SB_OFF_VOLUME_NAME:    usize = 0x78;
-/// `s_encrypt_pw_salt` byte offset; zero until initialized by fscrypt.
-pub const SB_OFF_ENCRYPT_PW_SALT: usize = 0x258;
-/// `EXT4_LABEL_MAX`: on-disk label bytes, not necessarily NUL-terminated.
-pub const EXT4_LABEL_MAX:        usize = 16;
-/// Hidden quota inode fields (`s_*_quota_inum`) per Linux `ext4_super_block`.
-pub const SB_OFF_USR_QUOTA_INUM: usize = 0x240;
-pub const SB_OFF_GRP_QUOTA_INUM: usize = 0x244;
-pub const SB_OFF_PRJ_QUOTA_INUM: usize = 0x26C;
-/// `s_checksum_seed` byte offset (when METADATA_CSUM_SEED feature on).
-pub const SB_OFF_CHECKSUM_SEED:  usize = 0x270;
-/// `s_encoding` / `s_encoding_flags` used when INCOMPAT_CASEFOLD is set.
-pub const SB_OFF_ENCODING:       usize = 0x27C;
-pub const SB_OFF_ENCODING_FLAGS: usize = 0x27E;
-pub const SB_OFF_ORPHAN_FILE_INUM: usize = 0x280;
-/// `s_kbytes_written` byte offset — lifetime kilobytes written to the volume.
-pub const SB_OFF_KBYTES_WRITTEN: usize = 0x178;
-pub const SB_OFF_MMP_UPDATE_INTERVAL: usize = 0x166;
-pub const SB_OFF_MMP_BLOCK: usize = 0x168;
-pub const SB_OFF_CREATOR_OS: usize = 0x48;
-pub const SB_OFF_RAID_STRIDE: usize = 0x164;
-pub const SB_OFF_RAID_STRIPE_WIDTH: usize = 0x170;
-pub const SB_OFF_CHECKSUM_TYPE: usize = 0x175;
-pub const SB_OFF_ENCRYPTION_LEVEL: usize = 0x176;
-/// `s_reserved_gdt_blocks` byte offset.
-pub const SB_OFF_RESERVED_GDT_BLOCKS: usize = 0xCE;
+mod offsets;
+pub use offsets::*;
 /// Parsed ext4 superblock fields used by both read + write paths.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Superblock {
@@ -192,6 +162,9 @@ pub struct Superblock {
     /// a mount default, not just e2fsck metadata: Linux seeds `s_mount_opt`
     /// from it before applying explicit `errors=` mount options.
     pub errors:          u16,
+    /// Default owners permitted to consume `s_r_blocks_count`.
+    pub reserved_uid:    u32,
+    pub reserved_gid:    u32,
     pub default_mount_opts: u32,
     pub feature_compat:   u32,
     pub feature_incompat: u32,
@@ -308,9 +281,17 @@ pub const SB_OFF_STATE:          usize = 0x3A;
 /// `s_errors` (__le16 @0x3C): on-disk ext4 error policy.
 pub const SB_OFF_ERRORS:         usize = 0x3C;
 pub const SB_OFF_DEFAULT_MOUNT_OPTS: usize = 0x100;
+pub const DEFM_DEBUG: u32 = 0x0001;
 pub const DEFM_BSDGROUPS: u32 = 0x0002;
+pub const DEFM_JMODE: u32 = 0x0060;
+pub const DEFM_JMODE_DATA: u32 = 0x0020;
+pub const DEFM_JMODE_ORDERED: u32 = 0x0040;
+pub const DEFM_JMODE_WRITEBACK: u32 = 0x0060;
 /// On-disk default selecting the live `nouid32` mount policy.
 pub const DEFM_UID16: u32 = 0x0010;
+pub const DEFM_NOBARRIER: u32 = 0x0100;
+pub const DEFM_DISCARD: u32 = 0x0400;
+pub const DEFM_NODELALLOC: u32 = 0x0800;
 /// `s_feature_incompat` (__le32 @0x60): incompatible-feature bitmask.
 pub const SB_OFF_FEATURE_COMPAT: usize = 0x5C;
 pub const SB_OFF_FEATURE_INCOMPAT: usize = 0x60;
@@ -436,6 +417,10 @@ impl Superblock {
             magic,
             mount_state:       rd_u16(buf, SB_OFF_STATE),
             errors:            rd_u16(buf, SB_OFF_ERRORS),
+            reserved_uid:      u32::from(rd_u16(buf, SB_OFF_DEF_RESUID))
+                | u32::from(rd_u16(buf, SB_OFF_DEF_RESUID_HI)) << 16,
+            reserved_gid:      u32::from(rd_u16(buf, SB_OFF_DEF_RESGID))
+                | u32::from(rd_u16(buf, SB_OFF_DEF_RESGID_HI)) << 16,
             default_mount_opts: rd_u32(buf, SB_OFF_DEFAULT_MOUNT_OPTS),
             feature_compat:    rd_u32(buf, SB_OFF_FEATURE_COMPAT),
             feature_incompat:  rd_u32(buf, SB_OFF_FEATURE_INCOMPAT),

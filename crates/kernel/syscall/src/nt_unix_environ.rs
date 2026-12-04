@@ -55,6 +55,28 @@ pub fn bootstrap_envp(block: &[u8], owned: &[(&[u8], &[u8])]) -> Option<Vec<Vec<
     Some(envp)
 }
 
+/// Value of `name` in a well-formed block, first entry winning as libc
+/// `getenv` reads it; `None` when absent or the block is malformed.
+/// # C: O(bytes)
+pub fn get<'a>(block: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    entries(block)?.find(|entry| entry.starts_with(name) && entry.get(name.len()) == Some(&b'=')).map(|entry| &entry[name.len() + 1..])
+}
+
+/// Debug-channel specification (`WINEDEBUG`) the process's runtime reads:
+/// the native side's Unix environment when the process has one, so every
+/// child inherits its creator's value whatever Windows block it is given;
+/// the Windows block only for a process with no native side.
+/// # C: O(bytes)
+pub fn debug_spec<'a>(unix: Option<&'a [u8]>, windows: &[(&'a str, &'a str)]) -> Option<&'a str> {
+    match unix {
+        Some(block) => get(block, DEBUG_VARIABLE.as_bytes()).and_then(|value| core::str::from_utf8(value).ok()),
+        None => windows.iter().find(|(name, _)| *name == DEBUG_VARIABLE).map(|(_, value)| *value),
+    }
+}
+
+/// Environment variable naming the runtime's debug channels.
+pub const DEBUG_VARIABLE: &str = "WINEDEBUG";
+
 fn valid_name(name: &[u8]) -> bool { !name.is_empty() && !name.contains(&b'=') && !name.contains(&0) }
 
 #[cfg(test)]
