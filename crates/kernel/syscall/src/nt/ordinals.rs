@@ -28,6 +28,16 @@ pub const RUNTIME_TABLE: u32 = 0;
 /// zero-valued selector is still distinguishable from an unfilled slot.
 const EMPTY: u16 = 0;
 
+/// Namespace a native caller sets above a runtime ordinal: the Unix side of
+/// NTDLL issues the same service numbering its PE stubs do, with the same
+/// argument convention, under a tag no Linux number carries.
+pub const ORDINAL_NAMESPACE: u64 = 0x4e54_0001_0000_0000;
+
+/// The runtime ordinal a tagged entry word carries. # C: O(1)
+pub const fn tagged_ordinal(entry: u64) -> Option<u32> {
+    if entry >> 32 == ORDINAL_NAMESPACE >> 32 { Some(entry as u32) } else { None }
+}
+
 /// Table a raw ordinal word names. # C: O(1)
 pub const fn table_of(id: u32) -> u32 { (id >> 12) & (TABLE_COUNT - 1) }
 

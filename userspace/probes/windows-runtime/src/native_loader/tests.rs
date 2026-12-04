@@ -106,33 +106,3 @@ fn registration_rejects_unowned_shapes_before_syscall() {
     assert_eq!(register_unixlib(b"win32u\0.so", 0x1000, 0x2000, &[0x1100]), Err(abi::INVALID));
 }
 
-/// The gate walks a library and its Wine-runtime dependencies: the audio
-/// and Vulkan libraries bind every `ntdll.so` name to a server here; the
-/// ones needing the Wine server or hosted configuration are refused by name,
-/// before the dynamic loader opens them.
-#[test]
-fn import_gate_admits_served_libraries_and_refuses_the_rest() {
-    use super::imports::{check, check_closure, Unserved, STATUS_PROCEDURE_NOT_FOUND};
-    let Some(dir) = unix_dir() else { return };
-    let ntdll = std::fs::read(dir.join("ntdll.so")).unwrap();
-    let object = elf::parse_shared_object(&ntdll, elf::EM_X86_64).unwrap();
-    let defined: std::collections::BTreeSet<String> = elf::collect_dynamic_symbols(&ntdll, &object).unwrap().iter()
-        .map(|symbol| String::from_utf8_lossy(symbol.name).into_owned()).collect();
-    let defines = |name: &str| defined.contains(name);
-    for served in ["winepulse.so", "winealsa.so", "winevulkan.so", "opengl32.so", "ws2_32.so", "wineps.so", "winegstreamer.so"] {
-        assert_eq!(check_closure(&dir.join(served), &defines).unwrap(), [], "{served}");
-        assert_eq!(check(&cpath(&dir, served)), Ok(()), "{served}");
-    }
-    let refused = |object: &str, name: &str| vec![Unserved { object: object.into(), name: name.into() }];
-    assert_eq!(check_closure(&dir.join("nsiproxy.so"), &defines).unwrap(), refused("nsiproxy.so", "wine_server_call"));
-    assert_eq!(check_closure(&dir.join("winspool.so"), &defines).unwrap(), refused("winspool.so", "ntdll_get_unix_file_name"));
-    let mut called = false;
-    assert_eq!(load(&cpath(&dir, "nsiproxy.so"), b"nsiproxy.so", abi::FLAG_BY_NAME, |_, _, _, _| { called = true; Ok(()) }),
-        Err(STATUS_PROCEDURE_NOT_FOUND));
-    assert!(!called);
-    // winevulkan.so needs win32u.so from the same directory: the walk reaches it.
-    let none = |_: &str| true;
-    let closure = check_closure(&dir.join("winevulkan.so"), &none).unwrap();
-    assert!(closure.iter().any(|entry| entry.object == "win32u.so"), "{closure:?}");
-    assert!(closure.iter().all(|entry| entry.object != "ntdll.so"));
-}

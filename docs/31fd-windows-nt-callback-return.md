@@ -82,7 +82,7 @@ Kernel-side state carried by the level and restored on return: x86 MXCSR and x87
 
 | Item | Contract |
 |---|---|
-| Entry | Unix library `KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)`; bootstrap image exports it ahead of `ntdll.so`; private `NtQueryVirtualMemory` class 1009 (`syscall::nt_native_callback`) |
+| Entry | Unix library `KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)`, the `ntdll.so` export (Oxide Wine patch); private `NtQueryVirtualMemory` class 1009 (`syscall::nt_native_callback`) |
 | Run | One `Dispatcher { id }` level on the calling thread through the §1 owner; `args` copied as its payload |
 | Answer | Callback's `NtCallbackReturn` status; its pointer/length written to `ret_ptr`/`ret_len` |
 | Refusal | Thread not PE-entered or a system thread (`31n§2`) → `STATUS_INVALID_PARAMETER`; `len` > 1 MiB → `STATUS_STACK_OVERFLOW`; unreadable `args` or unwritable outputs → `STATUS_ACCESS_VIOLATION` |

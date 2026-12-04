@@ -1,0 +1,530 @@
+diff --git a/dlls/ntdll/Makefile.in b/dlls/ntdll/Makefile.in
+index cf23792..58f3893 100644
+--- a/dlls/ntdll/Makefile.in
++++ b/dlls/ntdll/Makefile.in
+@@ -4,7 +4,7 @@ UNIXLIB   = ntdll.so
+ IMPORTLIB = ntdll
+ IMPORTS   = $(SYMCRYPT_PE_LIBS) $(ZLIB_PE_LIBS) $(MUSL_PE_LIBS)
+ EXTRAINCL = $(SYMCRYPT_PE_CFLAGS) $(ZLIB_PE_CFLAGS)
+-UNIX_CFLAGS  = $(HWLOC_CFLAGS)
++UNIX_CFLAGS  = $(HWLOC_CFLAGS) -include oxide_rename.h
+ UNIX_LIBS    = $(IOKIT_LIBS) $(COREFOUNDATION_LIBS) $(CORESERVICES_LIBS) $(RT_LIBS) $(PTHREAD_LIBS) $(I386_LIBS) $(PROCSTAT_LIBS) $(HWLOC_LIBS)
+ 
+ EXTRADLLFLAGS = -nodefaultlibs
+@@ -79,6 +79,8 @@ SOURCES = \
+ 
+ EXTRA_OBJS = unix/version.o
+ 
++unix_oxide_EXTRADEFS = -DOXIDE_KERNEL_ENTRIES
++
+ unix_loader_EXTRADEFS = \
+ 	-DBINDIR=\"${bindir}\" \
+ 	-DLIBDIR=\"${libdir}\" \
+diff --git a/dlls/ntdll/oxide_rename.h b/dlls/ntdll/oxide_rename.h
+new file mode 100644
+index 0000000..94a8862
+--- /dev/null
++++ b/dlls/ntdll/oxide_rename.h
+@@ -0,0 +1,279 @@
++/* Oxide: the Unix side of NTDLL enters the NT kernel for every system
++ * service and for its server-backed helpers (unix/oxide.c). Every Unix
++ * object of this module is compiled with this header first, so Wine's own
++ * implementations take these private, unexported names; the exported names
++ * are the kernel entries unix/oxide.c defines, compiled without them.
++ */
++#ifndef __WINE_NTDLL_OXIDE_RENAME_H
++#define __WINE_NTDLL_OXIDE_RENAME_H
++#ifndef OXIDE_KERNEL_ENTRIES
++
++#define NtAcceptConnectPort wine_unix_NtAcceptConnectPort
++#define NtAccessCheck wine_unix_NtAccessCheck
++#define NtAccessCheckAndAuditAlarm wine_unix_NtAccessCheckAndAuditAlarm
++#define NtAccessCheckByTypeAndAuditAlarm wine_unix_NtAccessCheckByTypeAndAuditAlarm
++#define NtAddAtom wine_unix_NtAddAtom
++#define NtAdjustGroupsToken wine_unix_NtAdjustGroupsToken
++#define NtAdjustPrivilegesToken wine_unix_NtAdjustPrivilegesToken
++#define NtAlertMultipleThreadByThreadId wine_unix_NtAlertMultipleThreadByThreadId
++#define NtAlertResumeThread wine_unix_NtAlertResumeThread
++#define NtAlertThread wine_unix_NtAlertThread
++#define NtAlertThreadByThreadId wine_unix_NtAlertThreadByThreadId
++#define NtAllocateLocallyUniqueId wine_unix_NtAllocateLocallyUniqueId
++#define NtAllocateReserveObject wine_unix_NtAllocateReserveObject
++#define NtAllocateUuids wine_unix_NtAllocateUuids
++#define NtAllocateVirtualMemory wine_unix_NtAllocateVirtualMemory
++#define NtAllocateVirtualMemoryEx wine_unix_NtAllocateVirtualMemoryEx
++#define NtAlpcAcceptConnectPort wine_unix_NtAlpcAcceptConnectPort
++#define NtAlpcConnectPort wine_unix_NtAlpcConnectPort
++#define NtAlpcCreatePort wine_unix_NtAlpcCreatePort
++#define NtAlpcDisconnectPort wine_unix_NtAlpcDisconnectPort
++#define NtAlpcImpersonateClientOfPort wine_unix_NtAlpcImpersonateClientOfPort
++#define NtAlpcSendWaitReceivePort wine_unix_NtAlpcSendWaitReceivePort
++#define NtApphelpCacheControl wine_unix_NtApphelpCacheControl
++#define NtAreMappedFilesTheSame wine_unix_NtAreMappedFilesTheSame
++#define NtAssignProcessToJobObject wine_unix_NtAssignProcessToJobObject
++#define NtCallbackReturn wine_unix_NtCallbackReturn
++#define NtCancelIoFile wine_unix_NtCancelIoFile
++#define NtCancelIoFileEx wine_unix_NtCancelIoFileEx
++#define NtCancelSynchronousIoFile wine_unix_NtCancelSynchronousIoFile
++#define NtCancelTimer wine_unix_NtCancelTimer
++#define NtClearEvent wine_unix_NtClearEvent
++#define NtClose wine_unix_NtClose
++#define NtCloseObjectAuditAlarm wine_unix_NtCloseObjectAuditAlarm
++#define NtCommitTransaction wine_unix_NtCommitTransaction
++#define NtCompareObjects wine_unix_NtCompareObjects
++#define NtCompareTokens wine_unix_NtCompareTokens
++#define NtCompleteConnectPort wine_unix_NtCompleteConnectPort
++#define NtConnectPort wine_unix_NtConnectPort
++#define NtContinue wine_unix_NtContinue
++#define NtContinueEx wine_unix_NtContinueEx
++#define NtConvertBetweenAuxiliaryCounterAndPerformanceCounter wine_unix_NtConvertBetweenAuxiliaryCounterAndPerformanceCounter
++#define NtCreateDebugObject wine_unix_NtCreateDebugObject
++#define NtCreateDirectoryObject wine_unix_NtCreateDirectoryObject
++#define NtCreateEvent wine_unix_NtCreateEvent
++#define NtCreateFile wine_unix_NtCreateFile
++#define NtCreateIoCompletion wine_unix_NtCreateIoCompletion
++#define NtCreateJobObject wine_unix_NtCreateJobObject
++#define NtCreateKey wine_unix_NtCreateKey
++#define NtCreateKeyTransacted wine_unix_NtCreateKeyTransacted
++#define NtCreateKeyedEvent wine_unix_NtCreateKeyedEvent
++#define NtCreateLowBoxToken wine_unix_NtCreateLowBoxToken
++#define NtCreateMailslotFile wine_unix_NtCreateMailslotFile
++#define NtCreateMutant wine_unix_NtCreateMutant
++#define NtCreateNamedPipeFile wine_unix_NtCreateNamedPipeFile
++#define NtCreatePagingFile wine_unix_NtCreatePagingFile
++#define NtCreatePort wine_unix_NtCreatePort
++#define NtCreateProcessEx wine_unix_NtCreateProcessEx
++#define NtCreateSection wine_unix_NtCreateSection
++#define NtCreateSectionEx wine_unix_NtCreateSectionEx
++#define NtCreateSemaphore wine_unix_NtCreateSemaphore
++#define NtCreateSymbolicLinkObject wine_unix_NtCreateSymbolicLinkObject
++#define NtCreateThread wine_unix_NtCreateThread
++#define NtCreateThreadEx wine_unix_NtCreateThreadEx
++#define NtCreateTimer wine_unix_NtCreateTimer
++#define NtCreateToken wine_unix_NtCreateToken
++#define NtCreateTransaction wine_unix_NtCreateTransaction
++#define NtCreateUserProcess wine_unix_NtCreateUserProcess
++#define NtDebugActiveProcess wine_unix_NtDebugActiveProcess
++#define NtDebugContinue wine_unix_NtDebugContinue
++#define NtDelayExecution wine_unix_NtDelayExecution
++#define NtDeleteAtom wine_unix_NtDeleteAtom
++#define NtDeleteFile wine_unix_NtDeleteFile
++#define NtDeleteKey wine_unix_NtDeleteKey
++#define NtDeleteValueKey wine_unix_NtDeleteValueKey
++#define NtDeviceIoControlFile wine_unix_NtDeviceIoControlFile
++#define NtDisplayString wine_unix_NtDisplayString
++#define NtDuplicateObject wine_unix_NtDuplicateObject
++#define NtDuplicateToken wine_unix_NtDuplicateToken
++#define NtEnumerateKey wine_unix_NtEnumerateKey
++#define NtEnumerateValueKey wine_unix_NtEnumerateValueKey
++#define NtFilterToken wine_unix_NtFilterToken
++#define NtFindAtom wine_unix_NtFindAtom
++#define NtFlushBuffersFile wine_unix_NtFlushBuffersFile
++#define NtFlushBuffersFileEx wine_unix_NtFlushBuffersFileEx
++#define NtFlushInstructionCache wine_unix_NtFlushInstructionCache
++#define NtFlushKey wine_unix_NtFlushKey
++#define NtFlushProcessWriteBuffers wine_unix_NtFlushProcessWriteBuffers
++#define NtFlushVirtualMemory wine_unix_NtFlushVirtualMemory
++#define NtFreeVirtualMemory wine_unix_NtFreeVirtualMemory
++#define NtFsControlFile wine_unix_NtFsControlFile
++#define NtGetContextThread wine_unix_NtGetContextThread
++#define NtGetCurrentProcessorNumber wine_unix_NtGetCurrentProcessorNumber
++#define NtGetNextProcess wine_unix_NtGetNextProcess
++#define NtGetNextThread wine_unix_NtGetNextThread
++#define NtGetNlsSectionPtr wine_unix_NtGetNlsSectionPtr
++#define NtGetWriteWatch wine_unix_NtGetWriteWatch
++#define NtImpersonateAnonymousToken wine_unix_NtImpersonateAnonymousToken
++#define NtImpersonateClientOfPort wine_unix_NtImpersonateClientOfPort
++#define NtInitializeNlsFiles wine_unix_NtInitializeNlsFiles
++#define NtInitiatePowerAction wine_unix_NtInitiatePowerAction
++#define NtIsProcessInJob wine_unix_NtIsProcessInJob
++#define NtListenPort wine_unix_NtListenPort
++#define NtLoadDriver wine_unix_NtLoadDriver
++#define NtLoadKey wine_unix_NtLoadKey
++#define NtLoadKey2 wine_unix_NtLoadKey2
++#define NtLoadKeyEx wine_unix_NtLoadKeyEx
++#define NtLockFile wine_unix_NtLockFile
++#define NtLockVirtualMemory wine_unix_NtLockVirtualMemory
++#define NtMakePermanentObject wine_unix_NtMakePermanentObject
++#define NtMakeTemporaryObject wine_unix_NtMakeTemporaryObject
++#define NtMapUserPhysicalPagesScatter wine_unix_NtMapUserPhysicalPagesScatter
++#define NtMapViewOfSection wine_unix_NtMapViewOfSection
++#define NtMapViewOfSectionEx wine_unix_NtMapViewOfSectionEx
++#define NtNotifyChangeDirectoryFile wine_unix_NtNotifyChangeDirectoryFile
++#define NtNotifyChangeKey wine_unix_NtNotifyChangeKey
++#define NtNotifyChangeMultipleKeys wine_unix_NtNotifyChangeMultipleKeys
++#define NtOpenDirectoryObject wine_unix_NtOpenDirectoryObject
++#define NtOpenEvent wine_unix_NtOpenEvent
++#define NtOpenFile wine_unix_NtOpenFile
++#define NtOpenIoCompletion wine_unix_NtOpenIoCompletion
++#define NtOpenJobObject wine_unix_NtOpenJobObject
++#define NtOpenKey wine_unix_NtOpenKey
++#define NtOpenKeyEx wine_unix_NtOpenKeyEx
++#define NtOpenKeyTransacted wine_unix_NtOpenKeyTransacted
++#define NtOpenKeyTransactedEx wine_unix_NtOpenKeyTransactedEx
++#define NtOpenKeyedEvent wine_unix_NtOpenKeyedEvent
++#define NtOpenMutant wine_unix_NtOpenMutant
++#define NtOpenProcess wine_unix_NtOpenProcess
++#define NtOpenProcessToken wine_unix_NtOpenProcessToken
++#define NtOpenProcessTokenEx wine_unix_NtOpenProcessTokenEx
++#define NtOpenSection wine_unix_NtOpenSection
++#define NtOpenSemaphore wine_unix_NtOpenSemaphore
++#define NtOpenSymbolicLinkObject wine_unix_NtOpenSymbolicLinkObject
++#define NtOpenThread wine_unix_NtOpenThread
++#define NtOpenThreadToken wine_unix_NtOpenThreadToken
++#define NtOpenThreadTokenEx wine_unix_NtOpenThreadTokenEx
++#define NtOpenTimer wine_unix_NtOpenTimer
++#define NtPowerInformation wine_unix_NtPowerInformation
++#define NtPrivilegeCheck wine_unix_NtPrivilegeCheck
++#define NtProtectVirtualMemory wine_unix_NtProtectVirtualMemory
++#define NtPulseEvent wine_unix_NtPulseEvent
++#define NtQueryAttributesFile wine_unix_NtQueryAttributesFile
++#define NtQueryDefaultLocale wine_unix_NtQueryDefaultLocale
++#define NtQueryDefaultUILanguage wine_unix_NtQueryDefaultUILanguage
++#define NtQueryDirectoryFile wine_unix_NtQueryDirectoryFile
++#define NtQueryDirectoryObject wine_unix_NtQueryDirectoryObject
++#define NtQueryEaFile wine_unix_NtQueryEaFile
++#define NtQueryEvent wine_unix_NtQueryEvent
++#define NtQueryFullAttributesFile wine_unix_NtQueryFullAttributesFile
++#define NtQueryInformationAtom wine_unix_NtQueryInformationAtom
++#define NtQueryInformationFile wine_unix_NtQueryInformationFile
++#define NtQueryInformationJobObject wine_unix_NtQueryInformationJobObject
++#define NtQueryInformationProcess wine_unix_NtQueryInformationProcess
++#define NtQueryInformationThread wine_unix_NtQueryInformationThread
++#define NtQueryInformationToken wine_unix_NtQueryInformationToken
++#define NtQueryInstallUILanguage wine_unix_NtQueryInstallUILanguage
++#define NtQueryIoCompletion wine_unix_NtQueryIoCompletion
++#define NtQueryKey wine_unix_NtQueryKey
++#define NtQueryLicenseValue wine_unix_NtQueryLicenseValue
++#define NtQueryMultipleValueKey wine_unix_NtQueryMultipleValueKey
++#define NtQueryMutant wine_unix_NtQueryMutant
++#define NtQueryObject wine_unix_NtQueryObject
++#define NtQueryPerformanceCounter wine_unix_NtQueryPerformanceCounter
++#define NtQuerySection wine_unix_NtQuerySection
++#define NtQuerySecurityObject wine_unix_NtQuerySecurityObject
++#define NtQuerySemaphore wine_unix_NtQuerySemaphore
++#define NtQuerySymbolicLinkObject wine_unix_NtQuerySymbolicLinkObject
++#define NtQuerySystemEnvironmentValue wine_unix_NtQuerySystemEnvironmentValue
++#define NtQuerySystemEnvironmentValueEx wine_unix_NtQuerySystemEnvironmentValueEx
++#define NtQuerySystemInformation wine_unix_NtQuerySystemInformation
++#define NtQuerySystemInformationEx wine_unix_NtQuerySystemInformationEx
++#define NtQuerySystemTime wine_unix_NtQuerySystemTime
++#define NtQueryTimer wine_unix_NtQueryTimer
++#define NtQueryTimerResolution wine_unix_NtQueryTimerResolution
++#define NtQueryValueKey wine_unix_NtQueryValueKey
++#define NtQueryVirtualMemory wine_unix_NtQueryVirtualMemory
++#define NtQueryVolumeInformationFile wine_unix_NtQueryVolumeInformationFile
++#define NtQueueApcThread wine_unix_NtQueueApcThread
++#define NtQueueApcThreadEx wine_unix_NtQueueApcThreadEx
++#define NtQueueApcThreadEx2 wine_unix_NtQueueApcThreadEx2
++#define NtRaiseException wine_unix_NtRaiseException
++#define NtRaiseHardError wine_unix_NtRaiseHardError
++#define NtReadFile wine_unix_NtReadFile
++#define NtReadFileScatter wine_unix_NtReadFileScatter
++#define NtReadRequestData wine_unix_NtReadRequestData
++#define NtReadVirtualMemory wine_unix_NtReadVirtualMemory
++#define NtRegisterThreadTerminatePort wine_unix_NtRegisterThreadTerminatePort
++#define NtReleaseKeyedEvent wine_unix_NtReleaseKeyedEvent
++#define NtReleaseMutant wine_unix_NtReleaseMutant
++#define NtReleaseSemaphore wine_unix_NtReleaseSemaphore
++#define NtRemoveIoCompletion wine_unix_NtRemoveIoCompletion
++#define NtRemoveIoCompletionEx wine_unix_NtRemoveIoCompletionEx
++#define NtRemoveProcessDebug wine_unix_NtRemoveProcessDebug
++#define NtRenameKey wine_unix_NtRenameKey
++#define NtReplaceKey wine_unix_NtReplaceKey
++#define NtReplyPort wine_unix_NtReplyPort
++#define NtReplyWaitReceivePort wine_unix_NtReplyWaitReceivePort
++#define NtReplyWaitReceivePortEx wine_unix_NtReplyWaitReceivePortEx
++#define NtRequestWaitReplyPort wine_unix_NtRequestWaitReplyPort
++#define NtResetEvent wine_unix_NtResetEvent
++#define NtResetWriteWatch wine_unix_NtResetWriteWatch
++#define NtRestoreKey wine_unix_NtRestoreKey
++#define NtResumeProcess wine_unix_NtResumeProcess
++#define NtResumeThread wine_unix_NtResumeThread
++#define NtRollbackTransaction wine_unix_NtRollbackTransaction
++#define NtSaveKey wine_unix_NtSaveKey
++#define NtSecureConnectPort wine_unix_NtSecureConnectPort
++#define NtSetContextThread wine_unix_NtSetContextThread
++#define NtSetDebugFilterState wine_unix_NtSetDebugFilterState
++#define NtSetDefaultLocale wine_unix_NtSetDefaultLocale
++#define NtSetDefaultUILanguage wine_unix_NtSetDefaultUILanguage
++#define NtSetEaFile wine_unix_NtSetEaFile
++#define NtSetEvent wine_unix_NtSetEvent
++#define NtSetEventBoostPriority wine_unix_NtSetEventBoostPriority
++#define NtSetInformationDebugObject wine_unix_NtSetInformationDebugObject
++#define NtSetInformationFile wine_unix_NtSetInformationFile
++#define NtSetInformationJobObject wine_unix_NtSetInformationJobObject
++#define NtSetInformationKey wine_unix_NtSetInformationKey
++#define NtSetInformationObject wine_unix_NtSetInformationObject
++#define NtSetInformationProcess wine_unix_NtSetInformationProcess
++#define NtSetInformationThread wine_unix_NtSetInformationThread
++#define NtSetInformationToken wine_unix_NtSetInformationToken
++#define NtSetInformationVirtualMemory wine_unix_NtSetInformationVirtualMemory
++#define NtSetIntervalProfile wine_unix_NtSetIntervalProfile
++#define NtSetIoCompletion wine_unix_NtSetIoCompletion
++#define NtSetIoCompletionEx wine_unix_NtSetIoCompletionEx
++#define NtSetLdtEntries wine_unix_NtSetLdtEntries
++#define NtSetSecurityObject wine_unix_NtSetSecurityObject
++#define NtSetSystemInformation wine_unix_NtSetSystemInformation
++#define NtSetSystemTime wine_unix_NtSetSystemTime
++#define NtSetThreadExecutionState wine_unix_NtSetThreadExecutionState
++#define NtSetTimer wine_unix_NtSetTimer
++#define NtSetTimerResolution wine_unix_NtSetTimerResolution
++#define NtSetValueKey wine_unix_NtSetValueKey
++#define NtSetVolumeInformationFile wine_unix_NtSetVolumeInformationFile
++#define NtShutdownSystem wine_unix_NtShutdownSystem
++#define NtSignalAndWaitForSingleObject wine_unix_NtSignalAndWaitForSingleObject
++#define NtSuspendProcess wine_unix_NtSuspendProcess
++#define NtSuspendThread wine_unix_NtSuspendThread
++#define NtSystemDebugControl wine_unix_NtSystemDebugControl
++#define NtTerminateJobObject wine_unix_NtTerminateJobObject
++#define NtTerminateProcess wine_unix_NtTerminateProcess
++#define NtTerminateThread wine_unix_NtTerminateThread
++#define NtTestAlert wine_unix_NtTestAlert
++#define NtTraceControl wine_unix_NtTraceControl
++#define NtTraceEvent wine_unix_NtTraceEvent
++#define NtUnloadDriver wine_unix_NtUnloadDriver
++#define NtUnloadKey wine_unix_NtUnloadKey
++#define NtUnlockFile wine_unix_NtUnlockFile
++#define NtUnlockVirtualMemory wine_unix_NtUnlockVirtualMemory
++#define NtUnmapViewOfSection wine_unix_NtUnmapViewOfSection
++#define NtUnmapViewOfSectionEx wine_unix_NtUnmapViewOfSectionEx
++#define NtWaitForAlertByThreadId wine_unix_NtWaitForAlertByThreadId
++#define NtWaitForDebugEvent wine_unix_NtWaitForDebugEvent
++#define NtWaitForKeyedEvent wine_unix_NtWaitForKeyedEvent
++#define NtWaitForMultipleObjects wine_unix_NtWaitForMultipleObjects
++#define NtWaitForMultipleObjects32 wine_unix_NtWaitForMultipleObjects32
++#define NtWaitForSingleObject wine_unix_NtWaitForSingleObject
++#define NtWorkerFactoryWorkerReady wine_unix_NtWorkerFactoryWorkerReady
++#define NtWriteFile wine_unix_NtWriteFile
++#define NtWriteFileGather wine_unix_NtWriteFileGather
++#define NtWriteRequestData wine_unix_NtWriteRequestData
++#define NtWriteVirtualMemory wine_unix_NtWriteVirtualMemory
++#define NtYieldExecution wine_unix_NtYieldExecution
++#define KeUserModeCallback wine_unix_KeUserModeCallback
++#define PsCreateSystemThread wine_unix_PsCreateSystemThread
++#define PsTerminateSystemThread wine_unix_PsTerminateSystemThread
++#endif /* OXIDE_KERNEL_ENTRIES */
++#endif
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index ff4cfed..1dbfedf 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -4331,7 +4331,12 @@ NTSTATUS unix_to_nt_file_name( const char *unix_name, WCHAR **nt, UINT dispositi
+ NTSTATUS ntdll_get_dos_file_name( const char *unix_name, WCHAR **dos, UINT disposition )
+ {
+     WCHAR *buffer;
+-    NTSTATUS status = unix_to_nt_file_name( unix_name, &buffer, disposition );
++    NTSTATUS status;
++
++    /* Oxide: DOS names resolve in the NT kernel's namespace; the hosted
++     * configuration directory this conversion reads does not exist. */
++    if (ntdll_oxide_attached()) return STATUS_NOT_IMPLEMENTED;
++    status = unix_to_nt_file_name( unix_name, &buffer, disposition );
+ 
+     if (buffer)
+     {
+@@ -4544,7 +4549,12 @@ NTSTATUS ntdll_get_unix_file_name( const WCHAR *dos, char **unix_name, UINT disp
+     UNICODE_STRING nt_name, true_nt_name;
+     OBJECT_ATTRIBUTES attr;
+     char *buffer = NULL;
+-    NTSTATUS status = get_nt_path( dos, &nt_name );
++    NTSTATUS status;
++
++    /* Oxide: DOS names resolve in the NT kernel's namespace; the hosted
++     * configuration directory this conversion reads does not exist. */
++    if (ntdll_oxide_attached()) return STATUS_NOT_IMPLEMENTED;
++    status = get_nt_path( dos, &nt_name );
+ 
+     if (status) return status;
+     InitializeObjectAttributes( &attr, &nt_name, 0, 0, NULL );
+diff --git a/dlls/ntdll/unix/oxide.c b/dlls/ntdll/unix/oxide.c
+index 27b56f1..7726163 100644
+--- a/dlls/ntdll/unix/oxide.c
++++ b/dlls/ntdll/unix/oxide.c
+@@ -7,13 +7,22 @@
+ 
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <unistd.h>
+ #include <sys/mman.h>
++#include <sys/syscall.h>
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+ #include "winternl.h"
+ #include "ddk/wdm.h"
+ #include "wine/oxide.h"
+ #include "unix_private.h"
++#include "ntsyscalls.h"
++#include "wine/asm.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(ntdll);
++
++/* Compiled without oxide_rename.h: the names here are the exported ones. */
++NTSYSAPI NTSTATUS KeUserModeCallback( ULONG id, const void *args, ULONG len, void **ret_ptr, ULONG *ret_len );
+ 
+ /* The thread data block the attached thread publishes. Its signal stack is
+  * never entered: the caller owns signal delivery, and the hosted thread
+@@ -65,6 +74,25 @@ static struct thread_data *alloc_attached_thread_data( TEB *teb )
+     return data;
+ }
+ 
++/* The process's case table, as the PE side maps it: the hosted startup that
++ * reads l_intl.nls never runs here. */
++#define NLS_SECTION_CASEMAP 10
++
++static void init_case_tables(void)
++{
++    USHORT *table = NULL;
++    SIZE_T size = 0;
++
++    if (uctable) return;
++    if (NtGetNlsSectionPtr( NLS_SECTION_CASEMAP, 0, NULL, (void **)&table, &size ) || !table)
++    {
++        ERR( "wine: no case table for the attached process\n" );
++        return;
++    }
++    uctable = table + 2;
++    lctable = table + table[1] + 2;
++}
++
+ DECLSPEC_EXPORT int32_t wine_oxide_attach_thread( uint64_t teb_address, uint64_t peb_address )
+ {
+     TEB *teb = (TEB *)(uintptr_t)teb_address;
+@@ -105,8 +133,119 @@ DECLSPEC_EXPORT int32_t wine_oxide_attach_thread( uint64_t teb_address, uint64_t
+      * only associations. Canonical IDs, user TLS and frames are untouched. */
+     peb = process_peb;
+     oxide_attached = TRUE;
++    init_case_tables();
+     status = STATUS_SUCCESS;
+ done:
+     pthread_mutex_unlock( &attach_mutex );
+     return status;
+ }
++
++/* Kernel entries. A Unix library calls the NTDLL system services by name
++ * with the System V convention; each exported service name issues the
++ * runtime ordinal NTDLL's own stub issues, under the kernel's native ordinal
++ * tag, with the stub's argument layout: four registers, the home area, the
++ * fifth and sixth arguments, then the stack arguments.
++ */
++#ifdef __x86_64__
++
++#define OXIDE_ORDINAL_NAMESPACE "0x4e54000100000000"
++
++__ASM_GLOBAL_FUNC( oxide_unix_syscall,
++                   "pushq %rbp\n\t"
++                   "movq %rsp,%rbp\n\t"
++                   "subq $0x90,%rsp\n\t"
++                   "movq %r8,0x20(%rsp)\n\t"
++                   "movq %r9,0x28(%rsp)\n\t"
++                   "movq 0x10(%rbp),%r11\n\tmovq %r11,0x30(%rsp)\n\t"
++                   "movq 0x18(%rbp),%r11\n\tmovq %r11,0x38(%rsp)\n\t"
++                   "movq 0x20(%rbp),%r11\n\tmovq %r11,0x40(%rsp)\n\t"
++                   "movq 0x28(%rbp),%r11\n\tmovq %r11,0x48(%rsp)\n\t"
++                   "movq 0x30(%rbp),%r11\n\tmovq %r11,0x50(%rsp)\n\t"
++                   "movq 0x38(%rbp),%r11\n\tmovq %r11,0x58(%rsp)\n\t"
++                   "movq 0x40(%rbp),%r11\n\tmovq %r11,0x60(%rsp)\n\t"
++                   "movq 0x48(%rbp),%r11\n\tmovq %r11,0x68(%rsp)\n\t"
++                   "movq 0x50(%rbp),%r11\n\tmovq %r11,0x70(%rsp)\n\t"
++                   "movq 0x58(%rbp),%r11\n\tmovq %r11,0x78(%rsp)\n\t"
++                   "movq 0x60(%rbp),%r11\n\tmovq %r11,0x80(%rsp)\n\t"
++                   "movq 0x68(%rbp),%r11\n\tmovq %r11,0x88(%rsp)\n\t"
++                   "movq %rcx,%r9\n\t"
++                   "movq %rdx,%r8\n\t"
++                   "movq %rsi,%rdx\n\t"
++                   "movq %rdi,%r10\n\t"
++                   "call 1f\n\t"
++                   "leave\n\t"
++                   "ret\n"
++                   "1:\tsyscall\n\t"
++                   "ret" )
++
++#define SYSCALL_ENTRY(id,name,args) \
++    __asm__( ".text\n\t.globl " #name "\n\t.type " #name ",@function\n" #name ":\n\t" \
++             "movabsq $" OXIDE_ORDINAL_NAMESPACE ",%rax\n\t" \
++             "orq $" #id ",%rax\n\t" \
++             "jmp " __ASM_NAME("oxide_unix_syscall") "\n\t" \
++             ".size " #name ",.-" #name "\n\t.previous" );
++ALL_SYSCALLS
++#undef SYSCALL_ENTRY
++
++#endif /* __x86_64__ */
++
++/* Private NtQueryVirtualMemory requests of the Oxide kernel, issued with
++ * its tagged service word and the host argument convention. */
++#define OXIDE_NT_QUERY_VIRTUAL_MEMORY 0x4e54000000000003ll
++#define OXIDE_NATIVE_THREAD_CLASS     1006
++#define OXIDE_NATIVE_THREAD_RETURN    5
++#define OXIDE_NATIVE_THREAD_SYSTEM    7
++#define OXIDE_NATIVE_CALLBACK_CLASS   1009
++
++static NTSTATUS oxide_query( ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR class, ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5 )
++{
++    long ret = syscall( OXIDE_NT_QUERY_VIRTUAL_MEMORY, a0, a1, class, a3, a4, a5 );
++    return ret == -1 ? STATUS_INVALID_PARAMETER : (NTSTATUS)ret;
++}
++
++/***********************************************************************
++ *              PsCreateSystemThread   (ntdll.so)
++ *
++ * An NT thread of this process created by the kernel's one creation owner;
++ * its pthread runs the native start routine and never enters PE.
++ */
++NTSTATUS WINAPI PsCreateSystemThread( HANDLE *handle, ULONG access, OBJECT_ATTRIBUTES *attr,
++                                      HANDLE process, CLIENT_ID *id, PRTL_THREAD_START_ROUTINE start, void *param )
++{
++    THREAD_BASIC_INFORMATION info;
++    NTSTATUS status;
++
++    if ((status = oxide_query( OXIDE_NATIVE_THREAD_SYSTEM, (ULONG_PTR)handle, OXIDE_NATIVE_THREAD_CLASS,
++                               (ULONG_PTR)start, (ULONG_PTR)param, access ))) return status;
++    if (!id) return STATUS_SUCCESS;
++    if ((status = NtQueryInformationThread( *handle, ThreadBasicInformation, &info, sizeof(info), NULL )))
++        return status;
++    *id = info.ClientId;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *              PsTerminateSystemThread   (ntdll.so)
++ *
++ * The system thread resumes its saved native continuation with the exit
++ * status; any other thread is terminated as an NT thread.
++ */
++NTSTATUS WINAPI PsTerminateSystemThread( NTSTATUS exit_code )
++{
++    for (;;)
++    {
++        oxide_query( OXIDE_NATIVE_THREAD_RETURN, (ULONG)exit_code, OXIDE_NATIVE_THREAD_CLASS, 0, 0, 0 );
++        NtTerminateThread( NtCurrentThread(), exit_code );
++    }
++}
++
++/***********************************************************************
++ *              KeUserModeCallback   (ntdll.so)
++ *
++ * One callback level on the calling thread, run by the kernel's
++ * synchronous callback owner.
++ */
++NTSTATUS KeUserModeCallback( ULONG id, const void *args, ULONG len, void **ret_ptr, ULONG *ret_len )
++{
++    return oxide_query( id, (ULONG_PTR)args, OXIDE_NATIVE_CALLBACK_CLASS, len, (ULONG_PTR)ret_ptr, (ULONG_PTR)ret_len );
++}
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index 06eb740..52862a2 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -288,6 +288,13 @@ unsigned int server_call_unlocked( void *req_ptr )
+     struct __server_request_info * const req = req_ptr;
+     unsigned int ret;
+ 
++    /* An attached Oxide process has no Wine server: the NT kernel owns
++     * every object. A request no kernel entry replaces is refused here. */
++    if (ntdll_oxide_attached())
++    {
++        ERR( "no Wine server in an attached Oxide process: request %d refused\n", req->u.req.request_header.req );
++        return STATUS_NOT_IMPLEMENTED;
++    }
+     if ((ret = send_request( data->request_fd, req ))) return ret;
+     return wait_reply( data->reply_fd, req );
+ }

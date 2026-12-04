@@ -65,7 +65,6 @@ records only the table it publishes.
 | 1000/1001 builtin | length ≠ 8 → `STATUS_INFO_LENGTH_MISMATCH`; foreign process → `STATUS_INVALID_HANDLE`; success writes the table handle |
 | 1002/1003 by name | foreign process → `STATUS_INVALID_HANDLE`; success writes `{module, table}` truncated to the buffer length; a failed load releases its handle |
 | 1004 unload | reads the module handle at the address; foreign process or unknown handle → `STATUS_INVALID_HANDLE` |
-| import nothing serves | before opening: any `ntdll.so` name the library or its same-directory Wine dependencies import that the bootstrap image neither forwards nor implements and `ntdll.so` cannot answer on an attached thread (`native_ntdll::imports`) → `STATUS_PROCEDURE_NOT_FOUND`, each name on stderr |
 | no object | `STATUS_DLL_NOT_FOUND` |
 | neither export | `STATUS_ENTRYPOINT_NOT_FOUND` |
 | init entry failure | its NTSTATUS |

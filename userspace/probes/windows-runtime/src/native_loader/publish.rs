@@ -29,13 +29,11 @@ pub(super) struct Table { pub base: u64, pub end: u64, pub entries: &'static [u6
 
 /// Open `path` (`RTLD_NOW`), select the table the query asks for, publish it
 /// through `register`, or run the init entry of a library exporting none.
-/// Status per `31y§2`: an import nothing here serves → PROCEDURE_NOT_FOUND
-/// (before the object is opened); no object → DLL_NOT_FOUND; neither entry →
+/// Status per `31y§2`: no object → DLL_NOT_FOUND; neither entry →
 /// ENTRYPOINT_NOT_FOUND; init or registration failure keeps its status. A
 /// failed by-name load closes its handle.
 pub fn load(path: &CStr, name: &[u8], flags: u32,
     register: impl FnOnce(&[u8], u64, u64, &[u64]) -> Result<(), u64>) -> Result<Loaded, u64> {
-    super::imports::check(path)?;
     // SAFETY: `path` is NUL-terminated; RTLD_NOW completes relocation here.
     let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
     if handle.is_null() { return Err(abi::STATUS_DLL_NOT_FOUND); }

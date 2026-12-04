@@ -53,3 +53,14 @@ fn no_ordinal_is_claimed_until_a_module_numbering_is_installed_and_none_after_it
     assert_eq!(call_for_ordinal(6, args()), None);
     assert!(!installed());
 }
+
+/// A native caller's tagged ordinal carries the stub's ordinal unchanged;
+/// neither a Linux number, a raw ordinal nor a tagged service word is one.
+#[test]
+fn tagged_ordinal_is_its_own_namespace() {
+    assert_eq!(tagged_ordinal(ORDINAL_NAMESPACE | 0x0f), Some(0x0f));
+    assert_eq!(tagged_ordinal(ORDINAL_NAMESPACE | 0x15a6), Some(0x15a6));
+    assert_eq!(tagged_ordinal(0x0f), None);
+    assert_eq!(tagged_ordinal(super::super::NT_SERVICE_NAMESPACE | 6), None);
+    assert_eq!(tagged_ordinal(NtService::Close.entry()), None);
+}

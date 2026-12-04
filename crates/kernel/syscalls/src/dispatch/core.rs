@@ -154,6 +154,18 @@ fn dispatch_routed_syscall(entry: (Option<u64>, u64), nr: u64, args: &SyscallArg
     // syscall entry/return frame is retained, but no Linux handler can claim
     // an NT service selector; the adapter separately checks NT task state.
     if let Some(call) = crate::nt_dispatch::decode_entry(nr, *args) { return dispatch_nt_call(call); }
+    // The Unix side of NTDLL issues a runtime ordinal under its own tag, from
+    // native code, with the stub's argument convention: the same decode.
+    if let Some(id) = syscall::nt::ordinals::tagged_ordinal(nr) {
+        if !sched::live::current().is_some_and(|task| task.is_nt_personality()) {
+            return crate::nt_wine_window::unclaimed::STATUS_INVALID_SYSTEM_SERVICE as i64;
+        }
+        let args = syscall::nt::windows_abi::windows_args(*args, crate::nt_dispatch::stack_argument);
+        return match syscall::nt::ordinals::call_for_ordinal(id, args) {
+            Some(call) => dispatch_nt_call(call),
+            None => crate::nt_wine_window::unclaimed::STATUS_INVALID_SYSTEM_SERVICE as i64,
+        };
+    }
     if let Some(rv) = dispatch_route_a(nr, args) { return rv; }
     if let Some(rv) = dispatch_route_b(nr, args) { return rv; }
     if let Some(rv) = dispatch_route_c(nr, args) { return rv; }

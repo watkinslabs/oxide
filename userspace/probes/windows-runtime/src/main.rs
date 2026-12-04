@@ -43,8 +43,6 @@ fn native_bootstrap() -> ExitCode {
         Some(value) => value,
         None => { eprintln!("windows-runtime bootstrap: missing OXIDE_NT_PEB"); return ExitCode::from(1); }
     };
-    // Unix-side NT service calls resolve through this PEB's loader list.
-    windows_runtime::native_ntdll::set_peb(peb);
     if let Err(error) = windows_runtime::attach_native_thread(&path, teb, peb) {
         eprintln!("windows-runtime bootstrap: native attachment failed: {error:?}");
         return ExitCode::from(1);
