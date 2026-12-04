@@ -158,7 +158,7 @@ impl RootfsState {
         let feat = self.fs_features();
         let mut next = alloc::boxed::Box::new(self.opts());
         let mut ctx = crate::mount_opts::parse_data(data, next.behaviour)?;
-        ctx.admit_remount(&next)?;
+        ctx.admit_remount(&next, self.mount.has_data_journal())?;
         crate::mount_opts::configure_parsed(&mut ctx, &feat, &mut next, quota_loaded)?;
         self.mount.set_opts(*next);
         Ok(())

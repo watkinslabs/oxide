@@ -70,9 +70,28 @@ impl Mount {
             }
             wanted
         } else { 0 };
+        use crate::superblock::{DEFM_BSDGROUPS, DEFM_DEBUG, DEFM_DISCARD, DEFM_JMODE,
+            DEFM_JMODE_DATA, DEFM_JMODE_ORDERED, DEFM_JMODE_WRITEBACK, DEFM_NOBARRIER,
+            DEFM_NODELALLOC, DEFM_UID16};
+        let data = match sb.default_mount_opts & DEFM_JMODE {
+            DEFM_JMODE_DATA => crate::mount_opts::DataMode::Journal,
+            DEFM_JMODE_ORDERED => crate::mount_opts::DataMode::Ordered,
+            DEFM_JMODE_WRITEBACK => crate::mount_opts::DataMode::Writeback,
+            _ => crate::mount_opts::DataMode::Ordered,
+        };
         Ok(crate::mount_opts::Ext4Behaviour {
-            grpid: sb.default_mount_opts & crate::superblock::DEFM_BSDGROUPS != 0,
-            no_uid32: sb.default_mount_opts & crate::superblock::DEFM_UID16 != 0,
+            debug: sb.default_mount_opts & DEFM_DEBUG != 0,
+            grpid: sb.default_mount_opts & DEFM_BSDGROUPS != 0,
+            no_uid32: sb.default_mount_opts & DEFM_UID16 != 0,
+            data,
+            barrier: sb.default_mount_opts & DEFM_NOBARRIER == 0,
+            discard: sb.default_mount_opts & DEFM_DISCARD != 0,
+            delalloc: ext3_readonly.is_none()
+                && sb.default_mount_opts & DEFM_NODELALLOC == 0,
+            journal_checksum: (sb.feature_ro_compat
+                & crate::superblock::RO_COMPAT_METADATA_CSUM != 0).then_some(true),
+            resuid: sb.reserved_uid,
+            resgid: sb.reserved_gid,
             want_extra_isize,
             stripe: sb.stripe_size(0),
             ..crate::mount_opts::Ext4Behaviour::for_sb_errors(sb.errors)
@@ -98,6 +117,7 @@ impl Mount {
     ) -> Result<Self, MountError> {
         let mut ctx = crate::Ext4MountOpts::default();
         ctx.behaviour = behaviour;
+        ctx.behaviour_baseline = behaviour;
         Self::open_with_options(dev, cleanup_orphans, &mut ctx, read_only)
     }
 
@@ -144,9 +164,16 @@ impl Mount {
                 )?;
             }
         }
-        ctx.resolve_data_mode(journal_header.is_some(), revoke_available)
+        ctx.resolve_data_mode(
+            journal_header.is_some(), revoke_available,
+            self.sb.default_mount_opts & crate::superblock::DEFM_JMODE != 0,
+        )
             .map_err(|_| MountError::UnsupportedFeature)?;
-        self.opts.lock().behaviour = ctx.behaviour;
+        {
+            let mut opts = self.opts.lock();
+            opts.behaviour = ctx.behaviour;
+            opts.behaviour_baseline = ctx.behaviour_baseline;
+        }
         self.journal_format = journal_header.map(|(header, bytes)| {
             crate::journal::JournalFormat::resolve(&header, &bytes, ctx.behaviour, &self.sb)
         }).transpose()?;
@@ -363,7 +390,8 @@ impl Mount {
                        batch_full: ::core::sync::atomic::AtomicBool::new(false),
                        batch_wait: sched::live::WaitList::new(),
                        opts: sync::Spinlock::new(crate::mount_opts::Ext4SbOpts {
-                           behaviour, ..Default::default() }),
+                           behaviour, behaviour_baseline: ctx.behaviour_baseline,
+                           ..Default::default() }),
                        #[cfg(not(target_os = "oxide-kernel"))]
                        test_cred: sync::Spinlock::new(None) };
         if !read_only {

@@ -38,6 +38,12 @@ impl Ext4SuperOps {
 impl vfs::SuperOps for Ext4SuperOps {
     fn put_super(&self) { self.st.shutdown(); }
 
+    fn show_options(&self) -> String {
+        crate::mount_opts::show_options(
+            &self.st.opts(), self.st.mount.superblock_offset(),
+            self.st.mount.group_count())
+    }
+
     fn power_freeze_capable(&self) -> bool { true }
 
     /// Linux `ext4_statfs`. `f_blocks` merges
@@ -162,7 +168,7 @@ impl vfs::SuperOps for Ext4SuperOps {
         let quota_loaded = (0..vfs::MAXQUOTAS)
             .any(|slot| sb.s_dquot.is_enabled(vfs::QuotaType::from_slot(slot)));
         let mut ctx = crate::mount_opts::parse_data(data, previous.behaviour)?;
-        ctx.admit_remount(&previous)?;
+        ctx.admit_remount(&previous, mount.has_data_journal())?;
         crate::mount_opts::configure_parsed(&mut ctx, &self.st.fs_features(), &mut next, quota_loaded)?;
         if next.behaviour.noload != previous.behaviour.noload { return Err(vfs::VfsError::Einval); }
         // SAFETY: remount runs in sleepable process context after the VFS sync.

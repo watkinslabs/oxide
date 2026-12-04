@@ -49,6 +49,24 @@
     }
 
     #[test]
+    fn parses_full_width_reserved_block_owners() {
+        let mut b = make_sb(
+            1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,
+        );
+        b[SB_OFF_DEF_RESUID..SB_OFF_DEF_RESUID + 2]
+            .copy_from_slice(&0x5678u16.to_le_bytes());
+        b[SB_OFF_DEF_RESUID_HI..SB_OFF_DEF_RESUID_HI + 2]
+            .copy_from_slice(&0x1234u16.to_le_bytes());
+        b[SB_OFF_DEF_RESGID..SB_OFF_DEF_RESGID + 2]
+            .copy_from_slice(&0xCDEFu16.to_le_bytes());
+        b[SB_OFF_DEF_RESGID_HI..SB_OFF_DEF_RESGID_HI + 2]
+            .copy_from_slice(&0x89ABu16.to_le_bytes());
+        let sb = Superblock::parse(&b).unwrap();
+        assert_eq!(sb.reserved_uid, 0x1234_5678);
+        assert_eq!(sb.reserved_gid, 0x89AB_CDEF);
+    }
+
+    #[test]
     fn feature_specific_format_selectors_gate_admission() {
         let mut b = make_sb(
             1024, 8192, 2, 8192, 1024, EXT4_SUPER_MAGIC, INCOMPAT_EXTENTS, 256,

@@ -188,7 +188,9 @@ fn journal_checksum_pair_is_explicit_and_last_one_wins() {
 
 #[test]
 fn async_commit_is_stateful_and_ordered_data_refuses_it() {
-    assert!(b("journal_async_commit").unwrap().journal_async_commit);
+    let asynchronous = b("journal_async_commit").unwrap();
+    assert!(asynchronous.journal_async_commit);
+    assert_eq!(asynchronous.journal_checksum, Some(true));
     assert!(refused("journal_async_commit=1"));
     assert!(crate::mount_opts::parse_data("journal_async_commit", Default::default()).is_ok());
     let writeback = crate::mount_opts::parse_data(

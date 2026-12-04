@@ -55,8 +55,13 @@ pub struct Ext4MountOpts {
     /// what the filesystem already has, so a remount that names one option
     /// does not reset the others.
     pub behaviour: Ext4Behaviour,
+    /// Immutable per-filesystem baseline used by `show_options` to distinguish
+    /// an effective override from a value inherited from the ext4 superblock.
+    pub(crate) behaviour_baseline: Ext4Behaviour,
     pub(crate) data_specified: bool,
+    pub(crate) data_error_specified: bool,
     pub(crate) delalloc_specified: bool,
+    pub(crate) journal_checksum_specified: bool,
     pub(crate) journal_target: Option<JournalTarget>,
     /// Shared fscrypt dummy policy requested by this mount operation.
     pub dummy_policy: Option<fscrypt::mount::DummyPolicy>,
@@ -109,6 +114,9 @@ pub struct Ext4SbOpts {
     /// consumer reads them from the mounted filesystem's option state, so a
     /// remount cannot leave two copies disagreeing.
     pub behaviour: Ext4Behaviour,
+    /// Mount-time on-disk defaults. This is comparison metadata, not a second
+    /// live policy owner: remount changes only `behaviour`.
+    pub behaviour_baseline: Ext4Behaviour,
     /// Canonical mount-wide dummy policy; inode contexts merely inherit it.
     pub dummy_policy: Option<fscrypt::mount::DummyPolicy>,
     /// Canonical choice of contents-encryption implementation.
