@@ -235,16 +235,33 @@ impl LaunchEnvironment {
     /// layer, then the registry layer read through `registry` when present.
     /// # C: O(host bytes + registry values × entries)
     pub fn build(self, registry: Option<&mut dyn RegistrySource>) -> Result<Environment, BuildError> {
-        let mut host: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-        for (name, value) in self.vars {
+        let mut env = Environment::from_host(self.unix()?);
+        env.add_dynamic(&account_name(std::env::var("USER").ok().as_deref()), &self.paths);
+        if let Some(registry) = registry { env.add_registry(registry); }
+        Ok(env)
+    }
+
+    /// The loader's own Unix environment: the host environment with the
+    /// launch variables applied, unrenamed. Native libraries read it as libc
+    /// `environ`; the Windows block `build` makes is a translation of it.
+    /// # C: O(host bytes)
+    pub fn unix(&self) -> Result<Vec<(OsString, OsString)>, BuildError> { self.unix_with(std::env::vars_os()) }
+
+    fn unix_with<I>(&self, host: I) -> Result<Vec<(OsString, OsString)>, BuildError> where I: IntoIterator<Item = (OsString, OsString)> {
+        let mut host: Vec<(OsString, OsString)> = host.into_iter().collect();
+        for (name, value) in &self.vars {
             if name.is_empty() || name.contains('=') || name.contains('\0') || value.contains('\0') { return Err(BuildError::InvalidEnvironment); }
             host.retain(|(key, _)| key.as_bytes() != name.as_bytes());
             host.push((name.into(), value.into()));
         }
-        let mut env = Environment::from_host(host);
-        env.add_dynamic(&account_name(std::env::var("USER").ok().as_deref()), &self.paths);
-        if let Some(registry) = registry { env.add_registry(registry); }
-        Ok(env)
+        Ok(host)
+    }
+
+    /// Native Unix environment block (`syscall::nt_unix_environ`) for `unix`.
+    /// # C: O(bytes)
+    pub fn unix_block(unix: &[(OsString, OsString)]) -> Result<Box<[u8]>, BuildError> {
+        syscall::nt_unix_environ::encode(unix.iter().map(|(name, value)| (name.as_bytes(), value.as_bytes())))
+            .map(Vec::into_boxed_slice).ok_or(BuildError::InvalidEnvironment)
     }
 
     /// Build with a registry session of its own on `socket`. # C: O(build)

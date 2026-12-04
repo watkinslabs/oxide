@@ -28,15 +28,7 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     let catalog = cur.thread_group.nt_module_catalog();
     let bootstrap = cur.thread_group.nt_bootstrap();
     let unixlib_search = cur.thread_group.nt_unixlib_search();
-    let mut child_environment = environment;
-    if bootstrap.is_some() && !child_environment.iter().any(|(name, _)| name == "OXIDE_WINE_UNIXLIB_PATH") {
-        if let Some(path) = unixlib_search.as_ref().and_then(|search| search.module_path(b"win32u.so")) {
-            if let Ok(path) = String::from_utf8(path) {
-                child_environment.push(("OXIDE_WINE_UNIXLIB_PATH".into(), path));
-            }
-        }
-    }
-    let environment_refs: Vec<(&str, &str)> = child_environment.iter().map(|(name, value)|
+    let environment_refs: Vec<(&str, &str)> = environment.iter().map(|(name, value)|
         (name.as_str(), value.as_str())).collect();
     let params = elf_load::process_env::NtProcessParameters {
         current_directory: current_directory.as_str(), current_directory_handle,
@@ -66,7 +58,7 @@ struct ChildIdentity<'a> { image_path: &'a str, host_path: Option<&'a str>, comm
 /// # C: O(descriptors); # Sleeps: yes
 #[inline(never)]
 fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeLaunchContinuation, identity: ChildIdentity<'_>,
-    catalog: Option<Arc<pe::catalog::ModuleCatalog>>, bootstrap: Option<Arc<[u8]>>,
+    catalog: Option<Arc<pe::catalog::ModuleCatalog>>, bootstrap: Option<Arc<sched::nt_bootstrap::NtBootstrap>>,
     unixlib_search: Option<Arc<elf::UnixlibSearch>>, handles: sched::nt_object::NtHandleTable)
     -> Result<(Arc<sched::Task>, crate::pe_exec::PeLaunchContinuation), u64> {
     let prepared = continuation.prepared();
@@ -104,7 +96,7 @@ fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeL
     child.thread_group.set_nt_thread_start(prepared.process.thread_start);
     super::identity::publish(&child, crate::nt_process_naming::comm_of(identity.image_path), identity.host_path, identity.command);
     if let Some(catalog) = catalog { child.thread_group.set_nt_module_catalog(catalog); }
-    child.thread_group.set_nt_bootstrap(bootstrap.as_deref());
+    child.thread_group.set_nt_bootstrap(bootstrap);
     child.thread_group.set_nt_unixlib_search(unixlib_search);
     child.thread_group.set_nt_registry_endpoint(registry);
     // The child joins its parent's station and desktop before publication. A

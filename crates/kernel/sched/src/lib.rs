@@ -84,6 +84,7 @@ pub mod exit;
 pub mod exec_flush;
 pub mod personality;
 pub mod nt_object;
+pub mod nt_bootstrap;
 pub mod nt_callback;
 pub mod nt_function_table;
 pub mod nt_native_thread;

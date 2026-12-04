@@ -183,3 +183,21 @@ fn launch_environment_reads_the_registry_the_setup_wrote() {
     assert_eq!(after.get("HOMEPATH"), Some(r"\users\alice"));
     assert_eq!(after.get("LOCALAPPDATA"), Some(r"C:\users\alice\AppData\Local"));
 }
+
+#[test]
+fn unix_environment_keeps_host_names_and_applies_launch_vars() {
+    let launch = LaunchEnvironment::new([("WINEPREFIX".to_owned(), "/pfx".to_owned()), ("HOME".to_owned(), "/home/l".to_owned())]);
+    let unix = launch.unix_with(host(&[("XDG_RUNTIME_DIR", "/run/user/1000"), ("HOME", "/home/u"), ("PATH", "/usr/bin")])).unwrap();
+    assert_eq!(unix, host(&[("XDG_RUNTIME_DIR", "/run/user/1000"), ("PATH", "/usr/bin"), ("WINEPREFIX", "/pfx"), ("HOME", "/home/l")]));
+    // The Windows block is the translation of exactly this environment.
+    let windows = Environment::from_host(unix.clone());
+    assert_eq!(windows.get("WINE_HOST_XDG_RUNTIME_DIR"), Some("/run/user/1000"));
+    assert_eq!(windows.get("XDG_RUNTIME_DIR"), None);
+    let block = LaunchEnvironment::unix_block(&unix).unwrap();
+    assert_eq!(&*block, &b"XDG_RUNTIME_DIR=/run/user/1000\0PATH=/usr/bin\0WINEPREFIX=/pfx\0HOME=/home/l\0"[..]);
+}
+
+#[test]
+fn unix_block_refuses_a_nul_in_a_value() {
+    assert!(LaunchEnvironment::unix_block(&[(OsString::from("A"), OsString::from_vec(b"x\0y".to_vec()))]).is_err());
+}

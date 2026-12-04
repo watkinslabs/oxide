@@ -91,9 +91,8 @@ pub struct ThreadGroup {
     /// Search order for Wine builtin ELF modules, recorded at the NT launch
     /// and inherited by NT children; libraries are read on demand at load.
     pub nt_unixlib_search: Spinlock<Option<Arc<elf::UnixlibSearch>>, TaskListClass>,
-    /// Immutable ELF bootstrap admitted with the NT launch request. Child NT
-    /// processes reuse this exact image instead of reopening a host path.
-    pub nt_bootstrap: Spinlock<Option<Arc<[u8]>>, TaskListClass>,
+    /// Native bootstrap admitted with the NT launch request, shared by NT children.
+    pub nt_bootstrap: Spinlock<Option<Arc<crate::nt_bootstrap::NtBootstrap>>, TaskListClass>,
     /// Runtime entries every thread of this process starts through (`nt_thread_start`).
     nt_thread_start: Spinlock<Option<pe::nt_context::RuntimeThreadStart>, TaskListClass>,
     /// This process's own registry connection. A launch admits the stream
@@ -387,11 +386,9 @@ impl ThreadGroup {
     /// Install or clear the search order used by later native loader calls. # C: O(1)
     pub fn set_nt_unixlib_search(&self, search: Option<Arc<elf::UnixlibSearch>>) { *self.nt_unixlib_search.lock() = search; }
     /// Return the immutable bootstrap admitted for this NT process. # C: O(1)
-    pub fn nt_bootstrap(&self) -> Option<Arc<[u8]>> { self.nt_bootstrap.lock().clone() }
-    /// Install or clear the immutable bootstrap used by later NT children. # C: O(bytes)
-    pub fn set_nt_bootstrap(&self, image: Option<&[u8]>) {
-        *self.nt_bootstrap.lock() = image.map(|bytes| Arc::<[u8]>::from(bytes));
-    }
+    pub fn nt_bootstrap(&self) -> Option<Arc<crate::nt_bootstrap::NtBootstrap>> { self.nt_bootstrap.lock().clone() }
+    /// Install or clear the bootstrap used by later NT children. # C: O(1)
+    pub fn set_nt_bootstrap(&self, bootstrap: Option<Arc<crate::nt_bootstrap::NtBootstrap>>) { *self.nt_bootstrap.lock() = bootstrap; }
     /// Return this process's registry connection. # C: O(1)
     pub fn nt_registry_endpoint(&self) -> Option<Arc<crate::nt_object::NtRegistryEndpoint>> { self.nt_registry_endpoint.lock().clone() }
     /// Install or clear the endpoint admitted for this NT process. The pin on
