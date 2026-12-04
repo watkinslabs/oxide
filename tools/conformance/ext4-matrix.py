@@ -64,6 +64,19 @@ EXT4_PREREQUISITES = {
     "308": "MOVE_EXT helpers",
 }
 
+GENERIC_CASES = frozenset(f"generic/{case:03}" for case in range(1, 810))
+GENERIC_EXT4_EXCLUDED = frozenset({"generic/740"})
+DEVICE_CHECK_MARKERS = (
+    "atomic_write", "block_device", "dax", "debugfs", "dm", "hugepage",
+    "large_scratch", "local_device", "logdev", "loop", "scsi", "scratch_16",
+    "scratch_size", "thp", "zloop", "zoned_device",
+)
+TOOL_CHECK_MARKERS = (
+    "aiodio", "btrfs_command", "command", "fio", "fssum", "group", "log_writes",
+    "math", "nobody", "populate_commands", "quota_foreign", "runas", "test_program",
+    "user", "xfs_io_command",
+)
+
 
 def ext4_inventory(names):
     names = list(names)
@@ -82,6 +95,35 @@ def ext4_classification(name):
         raise ValueError(f"unclassified ext4 case {name}")
     prerequisite = EXT4_PREREQUISITES.get(case, "no additional paired-harness prerequisite recorded")
     return f"classified applicable: {batches[0]}; exact workload unrun", prerequisite
+
+
+def generic_inventory(cases):
+    cases = list(cases)
+    names = {name for name, _ in cases}
+    excluded = {name for name, ext4_excluded in cases if ext4_excluded}
+    duplicate = len(cases) != len(names)
+    if duplicate or names != GENERIC_CASES or excluded != GENERIC_EXT4_EXCLUDED:
+        raise ValueError(f"generic classification mismatch: missing={sorted(GENERIC_CASES - names)} extra={sorted(names - GENERIC_CASES)} duplicate={duplicate} excluded={sorted(excluded)}")
+
+
+def prerequisite_classes(checks):
+    classes = set()
+    for check in checks.split():
+        if check.startswith("_exclude"):
+            classes.add("filesystem selection")
+        elif any(marker in check for marker in DEVICE_CHECK_MARKERS):
+            classes.add("device or geometry")
+        elif any(marker in check for marker in TOOL_CHECK_MARKERS):
+            classes.add("guest tool or account")
+        else:
+            classes.add("filesystem or VFS capability")
+    return ", ".join(sorted(classes)) if classes else "no declared runtime prerequisite"
+
+
+def generic_classification(name, checks):
+    if name in GENERIC_EXT4_EXCLUDED:
+        return "classified inapplicable: pinned script excludes ext4", "explicit _exclude_fs ext4"
+    return "classified applicable subject to prerequisites; exact workload unrun", f"prerequisite classes: {prerequisite_classes(checks)}"
 
 
 def hosted_tests(log):
@@ -134,7 +176,8 @@ def guest_cases(checkout):
             if len(groups) != 1:
                 raise ValueError(f"unrecognized groups in {member.name}")
             checks = re.findall(r"^[ \t]*(_(?:require|supported|exclude)_[a-zA-Z0-9_]+)\b", script, re.MULTILINE)
-            yield member.name.removeprefix("tests/"), " ".join(groups[0].split()), " ".join(sorted(set(checks)))
+            ext4_excluded = any("ext4" in line.split()[1:] for line in re.findall(r"^[ \t]*_exclude_fs[^\n]*", script, re.MULTILINE))
+            yield member.name.removeprefix("tests/"), " ".join(groups[0].split()), " ".join(sorted(set(checks))), ext4_excluded
 
 
 def main():
@@ -187,13 +230,16 @@ def main():
         outcome = "not mapped" if not matches else "pass" if all(v == "pass" for v in matches) else "/".join(matches)
         writer.writerow(["ext4 KUnit", row["area"], row["case"], row["parameters"], row["status"], "source reference only", outcome, row["oxide_test"], "", "", ""])
     guests = list(guest_cases(args.fstests))
-    ext4_inventory(name for name, _, _ in guests if name.startswith("ext4/"))
-    for name, groups, checks in guests:
+    ext4_inventory(name for name, _, _, _ in guests if name.startswith("ext4/"))
+    generic_inventory((name, excluded) for name, _, _, excluded in guests if name.startswith("generic/"))
+    for name, groups, checks, _ in guests:
         outcomes = [measured.pop((guest, name), "not run") for guest in ("linux", "oxide")]
         coverage = "paired" if "not run" not in outcomes else "applicability unassessed" if outcomes == ["not run"] * 2 else "one kernel measured"
         evidence = "unchanged upstream script" if coverage == "paired" else ""
         if name.startswith("ext4/") and outcomes == ["not run"] * 2:
             coverage, evidence = ext4_classification(name)
+        elif name.startswith("generic/") and outcomes == ["not run"] * 2:
+            coverage, evidence = generic_classification(name, checks)
         writer.writerow(["fstests", name.split("/")[0], name, "", coverage, *outcomes, evidence, groups, checks, "; ".join(history.get(name, []))])
     if measured:
         raise ValueError(f"cases absent from pinned fstests source: {sorted(measured)}")
