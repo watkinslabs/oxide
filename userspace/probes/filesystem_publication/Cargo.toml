@@ -1,0 +1,9 @@
+[package]
+name = "filesystem_publication"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+libc.workspace = true
+support.workspace = true
