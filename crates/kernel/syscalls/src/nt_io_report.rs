@@ -24,7 +24,7 @@ pub(crate) struct Delivery {
     mm: Arc<vmm::AddressSpace>,
     event: Option<Arc<sched::nt_object::NtEvent>>,
     port: Option<(Arc<sched::nt_object::NtCompletionPort>, u64)>,
-    tid: u32,
+    thread: sched::nt_apc::ApcThread,
     report: IoReport,
 }
 
@@ -37,7 +37,8 @@ impl Delivery {
             cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(report.event as u32), EVENT_MODIFY_STATE)
                 .and_then(|object| object.event())
         };
-        Some(Self { mm, event, port: object.file_completion(), tid: cur.tid, report })
+        let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
+        Some(Self { mm, event, port: object.file_completion(), thread, report })
     }
 
     /// The caller's event is reset when the operation is created. # C: O(1)
@@ -52,10 +53,8 @@ impl Delivery {
         block[8..].copy_from_slice(&information.to_le_bytes());
         if report.io_status != 0 { write_user(&self.mm, report.io_status, &block); }
         if report.apc != 0 {
-            if let Some(thread) = sched::registry::lookup(self.tid) {
-                let apc = sched::nt_apc::Apc { routine: report.apc, argument1: report.apc_context, argument2: report.io_status, argument3: 0, flags: 0 };
-                if thread.nt_apc_queue.push(apc).is_ok() { sched::live::wake_if_sleeping(&thread); }
-            }
+            let apc = sched::nt_apc::Apc { routine: report.apc, argument1: report.apc_context, argument2: report.io_status, argument3: 0, flags: 0 };
+            let _ = self.thread.queue(apc);
         } else if report.apc_context != 0 {
             if let Some((port, key)) = &self.port {
                 port.post(sched::nt_object::NtCompletionPacket { key: *key, overlapped: report.apc_context, status, information });

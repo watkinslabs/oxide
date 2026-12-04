@@ -107,6 +107,32 @@ impl Default for Queue {
     fn default() -> Self { Self::new() }
 }
 
+/// The thread an asynchronous operation reports its completion APC to,
+/// held by reference from issue to completion. A thread id is never
+/// re-resolved: after the issuer exits its id may name an unrelated thread,
+/// possibly in another process, which would run the issuer's routine
+/// address in its own address space. A completion for an exited issuer
+/// lands on the dead thread's queue and is never delivered.
+pub struct ApcThread(alloc::sync::Arc<crate::Task>);
+
+impl ApcThread {
+    /// Pin `task` as the APC target. # C: O(1)
+    pub fn new(task: alloc::sync::Arc<crate::Task>) -> Self { Self(task) }
+
+    /// Queue `apc` on the pinned thread and wake it when it sleeps; `false`
+    /// when its queue is full. # C: O(1)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub fn queue(&self, apc: Apc) -> bool {
+        if self.0.nt_apc_queue.push(apc).is_err() { return false; }
+        crate::live::wake_if_sleeping(&self.0);
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/nt_apc_thread.rs"]
+mod thread_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
