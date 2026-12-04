@@ -55,7 +55,8 @@ impl TuneState {
     }
 
     fn publish(&self, p: &Ext4TuneParams, seed: [u32; 4]) {
-        self.compat.store(p.feature_compat, Ordering::Release);
+        let _ = self.compat.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current|
+            Some((current & !SET_COMPAT) | (p.feature_compat & SET_COMPAT)));
         self.incompat.store(p.feature_incompat, Ordering::Release);
         self.ro_compat.store(p.feature_ro_compat, Ordering::Release);
         if p.set_flags & TUNE_RESERVED_BLOCKS != 0 { self.reserved_blocks.store(p.reserved_blocks, Ordering::Release); }
@@ -77,6 +78,10 @@ impl Mount {
     pub(crate) fn live_feature_compat(&self) -> u32 { self.tune.compat.load(Ordering::Acquire) }
     pub(crate) fn live_feature_incompat(&self) -> u32 { self.tune.incompat.load(Ordering::Acquire) }
     pub(crate) fn live_feature_ro_compat(&self) -> u32 { self.tune.ro_compat.load(Ordering::Acquire) }
+    /// Publish the internally managed xattr feature without racing online tune edits. # C: O(1)
+    pub(crate) fn publish_xattr_feature(&self) {
+        self.tune.compat.fetch_or(COMPAT_EXT_ATTR, Ordering::AcqRel);
+    }
     pub(crate) fn live_reserved_blocks(&self) -> u64 { self.tune.reserved_blocks.load(Ordering::Acquire) }
     pub(crate) fn live_def_hash(&self) -> u8 { self.tune.def_hash.load(Ordering::Acquire) }
     pub(crate) fn live_encoding_flags(&self) -> u16 { self.tune.encoding_flags.load(Ordering::Acquire) }

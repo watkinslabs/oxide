@@ -125,7 +125,7 @@ fn visible_quota_sync_updates_warm_file_and_persists_its_qtree() {
     let ino = file.ino() as u32;
     let seed = empty_project_quota_file();
     file.write(0, &seed).unwrap();
-    sb.sync_fs(true).unwrap();
+    sb.sync_filesystem().unwrap();
     let root = sb.s_root().unwrap();
     let path = vfs::path_lookup_path(root.clone(), root, "/project.quota", vfs::LookupFlags::default()).unwrap();
     sb.s_op.quota_on(&sb, vfs::QuotaType::Project, vfs::QFMT_VFS_V1, Some(&path)).unwrap();
