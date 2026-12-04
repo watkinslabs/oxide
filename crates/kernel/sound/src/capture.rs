@@ -116,6 +116,7 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
         PCM_PVERSION => match UserBuf::new(arg, 4) { Some(b) => { b.w32(0, SNDRV_PCM_VERSION); 0 } None => err(Errno::Efault) },
         PCM_INFO => pcm_info(owner, card, device, arg),
         PCM_TSTAMP | PCM_TTSTAMP => tstamp(owner, device, arg),
+        PCM_USER_PVERSION => crate::pcm::read_user_pversion(arg),
         PCM_HW_REFINE => match UserBuf::new(arg, HW_PARAMS_SIZE) { Some(b) => refine(owner, device, &b, false), None => err(Errno::Efault) },
         PCM_HW_PARAMS => match UserBuf::new(arg, HW_PARAMS_SIZE) { Some(b) => refine(owner, device, &b, true), None => err(Errno::Efault) },
         PCM_HW_FREE => {

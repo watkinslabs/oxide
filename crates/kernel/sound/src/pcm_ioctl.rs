@@ -52,6 +52,7 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
         PCM_PVERSION => write_int(arg, SNDRV_PCM_VERSION),
         PCM_INFO => pcm_info(owner, card, device, arg),
         PCM_TSTAMP | PCM_TTSTAMP => tstamp(owner, device, arg),
+        PCM_USER_PVERSION => read_user_pversion(arg),
         PCM_HW_REFINE => match UserBuf::new(arg, HW_PARAMS_SIZE) { Some(b) => refine(owner, device, &b, false), None => err(Errno::Efault) },
         PCM_HW_PARAMS => match UserBuf::new(arg, HW_PARAMS_SIZE) { Some(b) => refine(owner, device, &b, true), None => err(Errno::Efault) },
         PCM_HW_FREE => hw_free(owner, device),
@@ -196,6 +197,14 @@ fn drop_stream(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i6
     p.hw_ptr = 0;
     p.time.stamp_trigger();
     0
+}
+
+/// The protocol version the caller speaks; alsa-lib refuses the open when
+/// a 2.0.14+ device rejects it. The version only gates status/control mmap
+/// for a substream advertising application-pointer sync, which no substream
+/// here does, so reading it is the whole contract. # C: O(1)
+pub(crate) fn read_user_pversion(arg: u64) -> i64 {
+    match UserBuf::new(arg, 4) { Some(b) => { let _ = b.r32(0); 0 } None => err(Errno::Efault) }
 }
 
 fn write_int(arg: u64, v: u32) -> i64 {

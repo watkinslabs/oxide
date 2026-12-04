@@ -17,6 +17,7 @@ pub const PCM_PVERSION:  u64 = 0x00;
 pub const PCM_INFO:      u64 = 0x01;
 pub const PCM_TSTAMP:    u64 = 0x02;
 pub const PCM_TTSTAMP:   u64 = 0x03;
+pub const PCM_USER_PVERSION: u64 = 0x04;
 pub const PCM_HW_REFINE: u64 = 0x10;
 pub const PCM_HW_PARAMS: u64 = 0x11;
 pub const PCM_HW_FREE:   u64 = 0x12;
