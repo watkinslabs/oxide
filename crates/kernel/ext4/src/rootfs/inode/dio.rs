@@ -14,8 +14,10 @@ use sync::{Spinlock, Inode as InodeLockClass};
 use vfs::file_ops::{DirectIo, DirectSubmit};
 use vfs::{File, VfsError};
 
-use super::data::{DioToken, Ext4FileData};
-use crate::extent_rw::PhysRun;
+use super::data::{AsyncSwapMutation, DioToken, Ext4FileData};
+#[path = "dio/plan.rs"]
+mod plan;
+use plan::{dio_device_range, dio_write_plan, limit_crypto_plans};
 
 /// One extent-backed request aggregate. The block layer invokes the request
 /// callbacks; the io_uring completion is invoked only after every request has
@@ -29,6 +31,7 @@ pub(crate) struct DioState {
     work: Spinlock<Option<sched::live::workqueue::OneShotWork>, InodeLockClass>,
     done: Spinlock<Option<vfs::file_ops::DirectDone>, InodeLockClass>,
     token: Spinlock<Option<DioToken>, InodeLockClass>,
+    mutation: Spinlock<Option<AsyncSwapMutation>, InodeLockClass>,
     conversion: Spinlock<Option<ConversionReserve>, InodeLockClass>,
     remaining: AtomicU32,
     result_len: usize,
@@ -51,75 +54,10 @@ struct ConversionReserve {
     aliases: usize,
 }
 
-/// Map an in-place DIO write and record unwritten runs needing conversion. This is deliberately ungated so the Linux
-/// admission boundary is tested without a device or a boot. # C: O(extents)
-struct WritePlan {
-    requests: Vec<(usize, u64, usize)>,
-    unwritten: Vec<(u32, u32)>,
-}
-
-fn dio_write_plan(extents: &[PhysRun], off: u64, end: u64, bs: u64)
-    -> Option<WritePlan>
-{
-    let mut covered = off;
-    let mut plans = Vec::new();
-    let mut unwritten = Vec::new();
-    for run in extents {
-        let run_start = u64::from(run.logical) * bs;
-        let run_end = run_start.saturating_add(u64::from(run.len) * bs);
-        let start = core::cmp::max(off, run_start);
-        let finish = core::cmp::min(end, run_end);
-        if start >= finish { continue; }
-        if start != covered { return None; }
-        covered = finish;
-        let logical_blocks = (start - run_start) / bs;
-        plans.push(((start - off) as usize,
-                    run.phys.saturating_add(logical_blocks),
-                    (finish - start) as usize));
-        if run.unwritten {
-            unwritten.push(((start / bs) as u32, ((finish - start) / bs) as u32));
-        }
-    }
-    (covered == end).then_some(WritePlan { requests: plans, unwritten })
-}
-
-/// Translate an extent-relative byte range to device blocks. Linux iomap keeps
-/// DIO offsets at the block-device alignment, not the filesystem block
-/// alignment; a 512-byte request in a 4 KiB ext4 block therefore starts at
-/// the corresponding device sector rather than at the filesystem block head.
-/// # C: O(1)
-fn dio_device_range(phys_fs_block: u64, within_fs_block: u64, bytes: u64,
-                    fs_bs: u64, dev_bs: u64) -> Option<(u64, u64)> {
-    if fs_bs == 0 || dev_bs == 0 || fs_bs % dev_bs != 0
-        || within_fs_block % dev_bs != 0 || bytes % dev_bs != 0 {
-        return None;
-    }
-    let start = phys_fs_block.checked_mul(fs_bs / dev_bs)?
-        .checked_add(within_fs_block / dev_bs)?;
-    Some((start, bytes / dev_bs))
-}
-
-/// Split mapped requests before a narrow fscrypt DUN can wrap. # C: O(requests + splits)
-fn limit_crypto_plans(plans: Vec<(usize, u64, usize)>, off: u64, bs: u64,
-    crypt: Option<&fscrypt::Info>) -> Vec<(usize, u64, usize)> {
-    let Some(info) = crypt else { return plans };
-    let mut limited = Vec::new();
-    for (at, phys, bytes) in plans {
-        let mut done = 0u64;
-        let total = bytes as u64 / bs;
-        while done < total {
-            let logical = (off + at as u64) / bs + done;
-            let count = info.limit_io_blocks(logical, total - done).max(1);
-            limited.push((at + (done * bs) as usize, phys + done, (count * bs) as usize));
-            done += count;
-        }
-    }
-    limited
-}
-
 impl DioState {
     /// # C: O(1)
-    fn new(data: Arc<Ext4FileData>, io: DirectIo, token: DioToken, plans: &[(usize, u64, usize)],
+    fn new(data: Arc<Ext4FileData>, io: DirectIo, token: DioToken,
+           mutation: Option<AsyncSwapMutation>, plans: &[(usize, u64, usize)],
            result_len: usize, write: bool, invalidate_start: u64,
            invalidate_end: u64, unwritten: Vec<(u32, u32)>, conversion: Option<ConversionReserve>) -> Arc<Self>
     {
@@ -135,6 +73,7 @@ impl DioState {
             work: Spinlock::new(Some(sched::live::workqueue::OneShotWork::new(run_finish))),
             done: Spinlock::new(Some(io.done)),
             token: Spinlock::new(Some(token)),
+            mutation: Spinlock::new(mutation),
             conversion: Spinlock::new(conversion),
             remaining: AtomicU32::new(plans.len() as u32),
             result_len,
@@ -211,6 +150,8 @@ impl DioState {
         }
         let token = self.token.lock().take();
         drop(token);
+        let mutation = self.mutation.lock().take();
+        drop(mutation);
         let mut buf = core::mem::take(&mut *self.buf.lock());
         for part in &self.reads {
             if let Some(bytes) = part.buffer.lock().take() {
@@ -275,6 +216,12 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
     if !can_poll(file) || !file.f_op().can_odirect(file.inode()) {
         return DirectSubmit::Unsupported(io);
     }
+    let mutation = if io.write {
+        match data.begin_async_swap_mutation(file.inode()) {
+            Ok(token) => Some(token),
+            Err(error) => return DirectSubmit::Failed(error),
+        }
+    } else { None };
     let crypt = match crate::rootfs::inode::crypt::require_key(file.inode()) {
         Ok(info) => info,
         Err(error) => return DirectSubmit::Failed(error),
@@ -354,9 +301,6 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
             drop(invalidate);
             drop(inode_lock.take());
             if io.off % bs != 0 || request_end % bs != 0 { return DirectSubmit::Unsupported(io); }
-            let _mutation = match data.begin_swap_mutation(file.inode()) {
-                Ok(m) => m, Err(e) => return DirectSubmit::Failed(e),
-            };
             data.wait_dio();
             let _inode = file.inode().inode_lock();
             if request_end > file.inode().size() { return DirectSubmit::Unsupported(io); }
@@ -461,7 +405,7 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
     let write = io.write;
     let off = io.off;
     if write { file.file_update_time(); }
-    let state = DioState::new(data.clone(), io, token, &plans,
+    let state = DioState::new(data.clone(), io, token, mutation, &plans,
                               result_len, write, off, request_end, unwritten, conversion);
     if plans.is_empty() {
         state.finish();
