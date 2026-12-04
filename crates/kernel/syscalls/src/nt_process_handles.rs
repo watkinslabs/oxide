@@ -34,6 +34,10 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if process == u64::MAX { return None; }
         let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
         if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
+        if crate::nt_process_policy::terminates_other_threads_only(process) {
+            terminate_other_threads(&cur, status);
+            return Some(STATUS_SUCCESS);
+        }
         let table = cur.thread_group.nt_handles();
         let Some(target) = process_task(process, &table, PROCESS_TERMINATE) else {
             return Some(STATUS_INVALID_HANDLE);
@@ -126,6 +130,27 @@ pub(crate) fn valid_object_attributes(attributes: Option<syscall::UserPtr<u8>>) 
     let Ok(length) = uaccess::get_user_u32(address) else { return false; };
     length >= 48 && uaccess::get_user_u64(address + 8).ok() == Some(0)
         && uaccess::get_user_u64(address + 16).ok() == Some(0)
+}
+
+/// `NtTerminateProcess(0, code)`: record `code` on the process and every
+/// thread, then kill every thread but the caller. # C: O(N_threads)
+fn terminate_other_threads(cur: &sched::Task, code: u32) {
+    sched::nt_exit::terminate_process(cur, code);
+    let tgid = cur.tgid.load(core::sync::atomic::Ordering::Acquire);
+    let members = sched::registry::thread_group_members(tgid);
+    let tids: alloc::vec::Vec<u32> = members.iter().map(|task| task.tid).collect();
+    for tid in crate::nt_process_policy::threads_to_kill(&tids, cur.tid) {
+        if let Some(task) = members.iter().find(|task| task.tid == tid) { kill_other_thread(task, code); }
+    }
+}
+
+/// Kill a thread other than the caller: a native thread takes its pending
+/// termination at return to user; any other is sent Linux's forced-fatal
+/// signal, which wakes a sleeping target. # C: O(1)
+pub(crate) fn kill_other_thread(target: &alloc::sync::Arc<sched::Task>, code: u32) {
+    if crate::nt_native_thread::request_termination(target, code) { return; }
+    let info = sched::sigsend::fault_info(sched::signum::Signum::Sigkill as u32, 0, 0, 0);
+    sched::live::force_sig_info_to_task(target, info, sched::sigsend::ForceMode::Exit);
 }
 
 /// Terminate the calling process with NT exit code `code`: every thread and

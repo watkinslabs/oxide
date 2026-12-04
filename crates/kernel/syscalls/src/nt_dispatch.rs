@@ -976,11 +976,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             if crate::nt_native_thread::request_termination(&target, status as u32) { return STATUS_SUCCESS; }
             return crate::s060_exit::sys_exit(&SyscallArgs { a0: status, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }) as u64;
         }
-        if crate::nt_native_thread::request_termination(&target, status as u32) { return STATUS_SUCCESS; }
-        // Cross-thread termination uses Linux's canonical forced-fatal signal
-        // path; it wakes a sleeping target and preserves scheduler teardown ownership.
-        let info = sched::sigsend::fault_info(sched::signum::Signum::Sigkill as u32, 0, 0, 0);
-        sched::live::force_sig_info_to_task(&target, info, sched::sigsend::ForceMode::Exit);
+        crate::nt_process_handles::kill_other_thread(&target, status as u32);
         return STATUS_SUCCESS;
     }
     if call.service == nt::NtService::NtSuspendThread {
