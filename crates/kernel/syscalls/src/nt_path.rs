@@ -76,6 +76,14 @@ fn unix_namespace_path(dos: &str) -> Option<String> {
     Some(rest.into())
 }
 
+/// Whether absolute NT name `raw` names a DOS device that is no drive, UNC
+/// or Unix path (`\??\HID#VID_045E&PID_028E#...#{guid}`): only the object
+/// namespace resolves it, through the device link a driver published.
+/// # C: O(path length)
+pub fn names_dos_device_object(raw: &str) -> bool {
+    raw.starts_with('\\') && normalize_path(raw).is_some_and(|path| !path.starts_with('/'))
+}
+
 /// DOS device whose subtree is the Unix namespace.
 const UNIX_DEVICE: &str = "unix";
 
@@ -197,8 +205,21 @@ fn lexical_normalize(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use alloc::string::String;
-    use super::{join_root_path, normalize_absolute_path, normalize_path, render_windows_path,
+    use super::{join_root_path, names_dos_device_object, normalize_absolute_path, normalize_path, render_windows_path,
         resolve_object_path, windows_lookup_flags};
+
+    /// A device interface path (`\\?\HID#...#{guid}` as `\??\HID#...`) is an
+    /// object name, not a file path; drive, UNC, Unix, other absolute and
+    /// root-relative names stay file paths.
+    #[test]
+    fn device_interface_names_resolve_in_the_object_namespace() {
+        assert!(names_dos_device_object(r"\??\hid#vid_045e&pid_028e&xi_00#276&0000ffffffff028e045e&0&0&1#{6c53d5fd-6480-440f-b618-476750c5e1a6}"));
+        assert!(names_dos_device_object(r"\DosDevices\MountPointManager"));
+        for file in [r"\??\C:\windows\system32", r"\??\UNC\server\share\x", r"\??\unix\etc\hosts",
+                     r"\Device\NamedPipe\x", r"windows\system32", r"\??\C:"] {
+            assert!(!names_dos_device_object(file), "{file}");
+        }
+    }
 
     #[test]
     fn native_windows_lookup_uses_unicode_case_insensitive_vfs_policy() {
