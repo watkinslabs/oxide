@@ -14,7 +14,9 @@ use super::system_process as list;
 use super::system_query::{self as table, ExRecord, Record};
 use super::system_records as rec;
 
-fn processors() -> u32 { cpu::count().max(1) }
+/// The processor count every per-processor class answers for, the one the PEB
+/// publishes (`elf_load::process_env::processor_count`). # C: O(1)
+fn processors() -> u32 { elf_load::process_env::processor_count() }
 
 fn write(info: u64, bytes: &[u8]) -> bool { bytes.is_empty() || uaccess::copy_to_user(info, bytes).is_ok() }
 

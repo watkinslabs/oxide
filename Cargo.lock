@@ -1006,6 +1006,7 @@ name = "elf-load"
 version = "0.1.0"
 dependencies = [
  "aslr",
+ "cpu",
  "elf",
  "ext4",
  "hal",
