@@ -17,6 +17,10 @@ Thirty-four unchanged fstests were attempted on both guest kernels. Linux passed
 
 [Case-by-case matrix including the nine ignored tests](C1583-ext4-cases.csv) · [Matrix generator](../tools/conformance/ext4-matrix.py)
 
+## C1625 shared-publication probe
+
+The single `filesystem_publication` glibc probe replaces the former Python implementation and is built from one source for Linux, x86_64 Oxide and aarch64 Oxide. A fresh 64 MiB Linux ext4 filesystem passed append/fsync/replacement with a retained descriptor, eight generations of four concurrent user-xattr writers, and cross-directory file/directory `RENAME_EXCHANGE`; post-run `e2fsck -f -n` passed. The same binary returns SKIP77 on a Btrfs directory. Final guest injection orders its marker after the existing BIGALLOC service when both are enabled; the one paired program boot requires `EXT4_BIGALLOC_GUEST_PASS` before `filesystem_publication: PASS` on each architecture. Guest results remain pending that final boot.
+
 Merged baseline `8314fc099` contains candidate `bf5cee9ce`. Its final integration selection passed 1,080 ext4 cases with nine ignored and 1,967 VFS cases with one ignored. These totals include native regressions and do not increase upstream registration coverage. Both architecture service probes completed with status zero. Final matched ext4/039, generic/471 and generic/755 runs passed on both kernels: Linux 4/0/2 seconds, Oxide 8/4/2 seconds. Whole-second precision cannot support a ratio for the zero-duration control. Evidence: `/home/nd/ai/ext4-current/{final-native-summary.json,merge-kernels.sha256,merge-paired-linux.log,merge-paired-oxide.log}`.
 
 KI-1011 repair `c8c8dcd17` rejects public preallocation on indirect-format files before growth or allocation. Focused controls cover both allocation modes, unchanged size/block pointers/free space, buffered direct/indirect writes under delalloc and nodelalloc, and inline conversion. Internal DAX preparation retains initialized indirect allocation. F1650 separately qualifies real x86 SMP2 DAX runtime; these native cases do not receive that credit.

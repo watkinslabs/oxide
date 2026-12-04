@@ -25,6 +25,8 @@ mod swapfile;
 mod io_uring_ext4;
 // - ext4_bigalloc: opt-in production-guest BIGALLOC format/mount/mutation proof.
 mod ext4_bigalloc;
+// - filesystem_publication: one Linux/Oxide ext4 syscall publication probe.
+mod filesystem_publication;
 // - ata_identity: live `HDIO_GET_IDENTITY` probe against the AHCI disk.
 mod ata_identity;
 // - ata_sat: live SG_IO ATA PASS-THROUGH(16)/(32) probe against the AHCI disk.
@@ -197,6 +199,10 @@ fn build_root(
     }
     if std::env::var_os("OXIDE_EXT4_BIGALLOC_SMOKE").is_some() {
         ext4_bigalloc::inject(&root_img, arch)?;
+    }
+    if std::env::var_os("OXIDE_FILESYSTEM_PUBLICATION_SMOKE").is_some() {
+        filesystem_publication::inject(&root_img, arch,
+            std::env::var_os("OXIDE_EXT4_BIGALLOC_SMOKE").is_some())?;
     }
     if std::env::var_os("OXIDE_ATA_IDENTITY_SMOKE").is_some() {
         ata_identity::inject(&root_img, arch)?;
