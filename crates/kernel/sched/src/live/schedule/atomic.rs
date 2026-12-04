@@ -100,14 +100,18 @@ fn report(count: u32, shared_stack: bool, verdict: Recovery) {
             klog::write_primary_raw(b" current_tid=");
             klog::write_primary_dec_u64(task.tid as u64);
         }
-        let caller = core::panic::Location::caller();
-        klog::write_primary_raw(b" caller=");
-        klog::write_primary_raw(caller.file().as_bytes());
-        klog::write_primary_raw(b":");
-        klog::write_primary_dec_u64(caller.line() as u64);
     }
     #[cfg(not(feature = "debug-preempt"))]
     { let _ = shared_stack; }
+    // `#[track_caller]` carries the original schedule request through
+    // `schedule()` -> `schedule_once()` -> `recover()` to here. Keep this in
+    // production: it is allocation-free on the primary route and turns an
+    // otherwise anonymous count mismatch into the exact unsafe callsite.
+    let caller = core::panic::Location::caller();
+    klog::write_primary_raw(b" caller=");
+    klog::write_primary_raw(caller.file().as_bytes());
+    klog::write_primary_raw(b":");
+    klog::write_primary_dec_u64(caller.line() as u64);
     klog::write_primary_raw(b"\n");
 }
 
