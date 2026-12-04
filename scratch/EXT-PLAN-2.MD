@@ -6,7 +6,7 @@ Current 2026-12-04 at baseline `7c62443ee`, with B3904 active on encryption and 
 
 | Status | Branch | Item | Evidence |
 |---|---|---|---|
-| ACTIVE | B3904-ext4-encrypt-verity-qualification | Current lane | Audit found no open ext4-owned defect or competing live branch; qualify combinations through the existing shared fscrypt/fs-verity and ext4 storage owners |
+| HEAVY GATE PENDING | B3904-ext4-encrypt-verity-qualification | Current lane | Candidate `02805d905`: all encryption/verity acceptance behaviors pass through existing owners; unfiltered package gate requires explicit retained-root-image authorization |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Prior lane | Merged as `a67448e78`; hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 fixed; identical guest probe wired for final paired boot |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Prior lane | Merged as `bb869f538`; unified hosted/kernel DAX data, MM device-PFN ownership and mutation revocation |
 | RECORDED PASS | B3900-ext4-dio-dax-mmap-qualification | Native ext4 gate | 1,512/1,512 pass; zero ignored |
@@ -37,7 +37,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 |---|---|---:|---|---|---|
 | COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
 | FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Execute the probe only in the final paired boot |
-| ACTIVE | B3904-ext4-encrypt-verity-qualification | 3 | Encryption and verity combinations | Common fscrypt and fs-verity owners plus ext4 storage adapters exist; no current issue claim or live competing branch | Execute §6: qualify combined media, software-fscrypt DIO, encrypted range shifts, remount/recovery, tamper detection and independent filesystem checks; repair only reproduced gaps at the canonical owner |
+| HEAVY GATE PENDING | B3904-ext4-encrypt-verity-qualification | 3 | Encryption and verity combinations | Combined media, software-DIO fallback, range admission, remount/recovery, key re-add, tamper and independent checks pass without production changes | Run the unfiltered native package gate only with explicit retained-root-image authorization, then close §6 and integrate |
 | UNCLASSIFIED | UNCLAIMED | 4 | Resize | User-entry and backend completeness not reconciled | Inventory actual entrypoints, admission, backup propagation, journal interaction, recovery and error ordering; implement only reproduced gaps |
 | UNCLASSIFIED | UNCLAIMED | 5 | Atomic writes | Capability and end-to-end semantics not reconciled | Inventory advertisement, alignment, range limits, partial failure, concurrency and durability; implement only reproduced gaps |
 | UNCLASSIFIED | UNCLAIMED | 6 | Mount-option combinations | Individual option machinery is broad; combinations are not classified | Build supported, conflicting and remount transition matrix; prove each accepted option reaches its operational owner and rejected combinations preserve Linux errno ordering |
@@ -84,7 +84,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | Recovery and rollback | Failure after hidden-tree construction but before valid descriptor publication rolls back to the original mutable file; data, orphan state and independent check survive remount, and a remounted retry publishes a complete verity file that verifies after another remount |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | Tamper and independent checks | Separate data-block and Merkle-tree corruptions return `EIO` at verified read after fresh remounts; untouched controls remain readable and every non-corrupt final image passes `e2fsck` |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | Architecture boundary | Hosted proof uses the production shared policy/storage code; x86_64 debug-all passes and aarch64 reaches only KI-1521's three unrelated `nt_file_name` warnings; no feature-specific guest probe or development boot is required |
-| OPEN | B3904-ext4-encrypt-verity-qualification | Lane close | Focused real-media cases, affected crate suites, complete ext4 native gate, both target checks and plan/ledger reconciliation pass with zero unexplained skips; recorded external gate failures remain attributed to their canonical owners |
+| HEAVY GATE PENDING | B3904-ext4-encrypt-verity-qualification | Lane close | Candidate `02805d905`; fscrypt media 4/4, verity media 2/2, ext4 lib 690/690 and hosted isolation 185/185 pass; x86_64 debug-all passes and aarch64 stops only on KI-1521; unfiltered native package execution is withheld because retained multi-gigabyte root images require explicit authorization |
 
 ## 7 Coverage batches
 
