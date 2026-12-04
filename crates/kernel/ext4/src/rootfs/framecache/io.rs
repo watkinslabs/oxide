@@ -103,7 +103,10 @@ impl Ext4FrameStore {
     pub(crate) fn write_buffered(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>)
         -> KResult<usize>
     {
-        let disk = if immediate.is_some() || src.is_empty() { None } else {
+        let end = off.checked_add(src.len() as u64).ok_or(VfsError::Einval)?;
+        let bs = u64::from(self.st.mount.sb.block_size);
+        let reserved = self.delayed.covers(off / bs..end.div_ceil(bs));
+        let disk = if immediate.is_some() || src.is_empty() || reserved { None } else {
             Some(self.st.mount.read_inode(self.ino).map_err(|e| super::super::fserror::report(&self.st, e))?)
         };
         let mut done = 0usize;

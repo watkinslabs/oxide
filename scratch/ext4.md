@@ -61,20 +61,20 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE 166a7563d | B3891-ext4-data-coherence-audit | KI-1497 buffered/mmap/direct-I/O coherence | Synchronous and polled direct writes use the frame store's one pre-DIO invalidation owner after dirty-range writeback. A mapped or busy cache page makes the request fall back before device submission instead of leaving a stale resident image. The reproduced dirty shared-page/sector-overwrite case, all 1,496 native tests and both target checks pass |
 | FIXED / SOURCE 57b67d379 | B3892-ext4-error-shutdown-audit | KI-1499 errors=panic durability | The halt policy claims the same dirty error-history owner used by background and lifecycle persistence, writes only the protected superblock error region directly, stamps its checksum and error state, then panics. The planted reopen control changes from count 0 to the durable event; all 1,497 native tests and both target checks pass |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
-| OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
+| FOCUSED PASS | B3893-ext4-performance-audit | E4-08 performance | Current matched survey completed 80/80 batches per kernel. Cached pwrite fell 1,246.97 ns to 728.05 ns after repeated delayed writes stopped rereading the durable inode; remaining common syscall ratios are not ext4-specific evidence. E4-10 follows the integrated candidate |
 
 ## Finite completion scoreboard
 
 | Gate | Current result | Finite remainder |
 |---|---|---|
-| Native ext4 package | 1,497/1,497 pass, 0 fail, 0 ignored after B3892 preserves the error record before an errors=panic halt | Clean native gate |
+| Native ext4 package | 1,498/1,498 pass, 0 fail, 0 ignored after B3893 adds the delayed-mapping reuse control | Clean native gate |
 | Current severity | 0 critical; 0 high; 0 medium direct ext4/gate rows; 0 low | Direct severity ledger is clean |
 | Core ownership | Allocation/reuse, inode/cache, namespace/recovery, xattr, read/write/mmap/DIO and error/shutdown are reconciled with focused passing owners | Core owner reconciliation is complete; broader feature/media combinations remain qualification work |
-| Feature groups | MMP and ioctl groups focused-pass; BIGALLOC focused-pass with qualification open | Eight bounded qualification groups remain: geometry, formats, journal modes, fast commit, xattr/quota/orphan, DIO/DAX/swap/mmap/reclaim, BIGALLOC combinations, encryption/verity; resize/atomic/mount options is one unclassified group |
+| Feature groups | Geometry, MMP and ioctl groups focused-pass; BIGALLOC focused-pass with qualification open | Seven bounded qualification groups remain: formats, journal modes, fast commit, xattr/quota/orphan, DIO/DAX/swap/mmap/reclaim, BIGALLOC combinations, encryption/verity; resize/atomic/mount options is one unclassified group |
 | Linux KUnit registrations | 18/18 mapped, zero unmapped | Partial mappings retain explicit parameter gaps |
 | ext4 fstests | 14/71 recorded paired pass | 57 unrun |
 | generic fstests candidates | 20/809 recorded paired pass | 789 unrun or applicability-unclassified; these are candidates, not 789 implementation defects |
-| Performance | Historical matched survey still has ext4-adjacent read/write ratios above Linux; no current-main parity claim | One current matched E4-08 run after correctness is green, then repair reproduced ext4-owned regressions only |
+| Performance | B3893 current matched survey completed; pwrite 1,246.97 ns to 728.05 ns (41.6% reduction), 8.07x to 4.71x Linux. Common syscall/VFS/MM gaps remain outside ext4 attribution | E4-08 ext4-owned regression repaired; retain exact ratios without a parity claim |
 | Final runtime | Latest merged source passes both target checks; no current final runtime claim | One concurrent x86_64+aarch64 SMP=2 final boot after correctness and performance gates; no development boots |
 
 ## Stability contract
@@ -100,7 +100,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | RECONCILED / B3692 | B3767-ext4-hosted-gate-reconcile | 2c | Close stale high KI-1141 qualification blocker against its original repair | Current `make hosted-gate` passes 182 independently checked crates; no allow, annotation, duplicate call path or code change |
 | FIXED / SOURCE 166a7563d | B3891-ext4-data-coherence-audit | 3a | Close buffered/shared-mmap/direct-I/O range coherence | Dirty overlap flushes before DIO; clean cache pages invalidate before submission; mapped/busy collisions fall back through the buffered owner; combined bytes survive remount |
 | FIXED / SOURCE 57b67d379 | B3892-ext4-error-shutdown-audit | 3b | Close filesystem-error and shutdown core ownership | Continue, remount-ro and panic share one error record; panic publishes the protected region before halt. Abort ordering, three forced-shutdown modes, final lifecycle cleanup, offline consistency and error-history reopen controls pass |
-| OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: geometry, formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | Independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
+| OPEN | UNCLAIMED | 4 | Complete feature-surface correctness: formats, journal modes, fast commit, xattr/quota/orphans, DIO/DAX/swap/mmap/reclaim, BIGALLOC, encryption/verity, resize, atomic writes, ioctls and mount options | B3894 completed the geometry/media slice; remaining slices require independently formatted media, failure cuts, remount/recovery and honest admission; no parser-only feature credit |
 | FIXED / SOURCE 10ac65c89 | C1602-ext4-orphan-contracts | 5a | Represent all 22 orphan KUnit contracts and repair the discovered media-admission defect | Two ported, fifteen adapted, five partial and zero unmapped orphan registrations; generator and CSV agree |
 | FIXED / SOURCE 064075070 | C1606-ext4-superblock-coverage | 5b | Represent all 12 superblock lifecycle registrations (KI-1306) | Twelve mapped, zero unmapped; real-media failure controls cover applicable admission boundaries; generator and CSV agree |
 | FIXED / SOURCE 6d5b73ee1 | B3799-ext4-indirect-maxbytes | 5b | Complete max-size mapping and close KI-1322 | Legacy writes clamp at the final addressable byte; writes and setattr beyond it return EFBIG; extent inodes retain the extent ceiling |
@@ -320,7 +320,7 @@ qualification gaps, not alternate ownership implementations.
 
 | Status | Branch | Surface | Present / gap / required proof |
 |---|---|---|---|
-| PARTIAL | UNCLAIMED | Geometry, checksums, 64-bit, flex/meta groups, sparse super, huge files | Admission/codec/validity owners exist; complete count writers, large geometry and malformed-media bounds need qualification |
+| FOCUSED PASS | B3894-ext4-geometry-qualification | Geometry, checksums, 64-bit, flex/meta groups, sparse super, huge files | Four independently formatted 1/2/4/64 KiB layouts cover sparse-super variants, 64-bit, flex and multi-descriptor META_BG; each mutates, reopens and passes e2fsck. Two real-media malformed bounds reject before writes; 42 geometry/parser, 10 checksum and 3 wide-count controls pass. Large high-half/count coverage is synthetic; no multi-terabyte media claim |
 | PARTIAL | UNCLAIMED | Direct/indirect/extents, inline files/dirs/symlinks, indexed/casefold dirs | Distinct valid disk formats must remain; share policy, publication and lifetime rather than force one format. Fault/restart coverage incomplete |
 | PARTIAL | UNCLAIMED | Full journal modes, barriers, checksums, async commit, nojournal | Current-buffer/revoke/loaded-format and panic/error-region durability owners pass; full feature/media combinations remain qualification work |
 | PARTIAL | UNCLAIMED | Fast-commit recovery/emission | Recovery scan/apply exists with partial case mappings; native fast-commit emission unmeasured. External-journal admission and ownership are implemented with one registry claim, validated journal identity/geometry, and separate log/home devices. |
@@ -346,4 +346,4 @@ Test economy: first add one fault-sensitive reproduction for each missing contra
 
 ## Latest recorded performance boundary
 
-No matched timing run exists for current merged main `9e7db157b`. The latest B3657 survey predates this merge and contains 16 operation shapes. It records open+close 1.92x, named stat 1.41x, pread4KiB 3.61x, pwrite4KiB 3.17x, nullwritev 6.70x, madvise 3.90x, message pair 3.33x and empty poll 2.97x Linux time. Complete timings: `scratch/B3657-syscall-survey.csv`. No measured 1:1 claim. Descriptor-local reads prove bounded metadata work only.
+The B3893 matched current-main survey completed 80/80 batches per kernel. Final ratios are named stat 2.02x, open+close 2.75x, pread4KiB 3.88x, pwrite4KiB 4.71x, null writev 6.87x, madvise 4.29x, message pair 3.58x and empty poll 2.74x Linux time. The ext4-owned pwrite regression fell from 8.07x before repair; other operations moved together with run variance. Complete timings: `scratch/B3893-ext4-performance.csv`. No measured 1:1 claim.
