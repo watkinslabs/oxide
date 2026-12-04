@@ -51,7 +51,9 @@ pub fn mark_reaped(task: &Task) {
     task.reaped.store(true, Ordering::Release);
     task.pid.detach(task);
     let mut g = REG.lock_irqsave::<RegIrq>();
-    g.by_tid.remove(&task.tid);
+    let entry = g.by_tid.remove(&task.tid);
+    // An NT client id outlives reap while its thread object is referenced.
+    if let Some(weak) = entry.filter(|_| task.is_nt_personality()) { g.nt_retained.insert(task.tid, weak); }
     // Drop the vpid hint too if it currently names this exact (now-reaped)
     // task or is already dead — pure hygiene, `vpid.rs::lookup_by_vpid`
     // re-validates `reaped` on every hit regardless, so leaving it would

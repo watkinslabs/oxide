@@ -9,8 +9,8 @@ use alloc::{boxed::Box, sync::{Arc, Weak}, vec::Vec};
 use sync::{NtDeviceIo, Spinlock};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use crate::live::WaitList;
+use crate::Task;
 use super::super::{IoOwner, NtObject};
-use super::kernel_objects::KernelKey;
 use super::uapi::IrpCall;
 use super::NtDeviceManager;
 
@@ -21,9 +21,18 @@ pub struct IrpResult { pub status: u32, pub information: u64, pub data: Vec<u8> 
 /// Run once, outside every driver lock, with the final result.
 pub type IrpCompletion = Box<dyn FnOnce(IrpResult) + Send>;
 
-/// Thread that issued an IRP: its map key and thread id.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct Requester { pub key: KernelKey, pub tid: u32 }
+/// Thread that issued an IRP. The IRP holds a reference to it until the
+/// IRP is freed, so the host can open it by id while dispatching even after
+/// it exited and was reaped (`registry::lookup_client_id`).
+#[derive(Clone)]
+pub struct Requester(Arc<Task>);
+
+impl Requester {
+    /// Requester `task`. # C: O(1)
+    pub fn new(task: Arc<Task>) -> Self { Self(task) }
+    /// The requesting thread. # C: O(1)
+    pub fn thread(&self) -> &Arc<Task> { &self.0 }
+}
 
 struct State {
     /// Device file the IRP belongs to; `None` once finished or for FREE/CANCEL.
@@ -67,7 +76,7 @@ impl NtIrp {
     pub fn out_size(&self) -> u32 { self.out_size }
     /// Bytes of input handed to the host with the IRP. # C: O(1)
     pub fn in_size(&self) -> u32 { self.in_size }
-    pub(super) fn requester(&self) -> Option<Requester> { self.requester }
+    pub(super) fn requester(&self) -> Option<&Requester> { self.requester.as_ref() }
     pub(super) fn owner(&self) -> Option<IoOwner> { self.owner }
     pub(super) fn manager(&self) -> Option<Arc<NtDeviceManager>> { self.manager.upgrade() }
     pub(super) fn file(&self) -> Option<Arc<NtObject>> { self.st.lock().file.clone() }
