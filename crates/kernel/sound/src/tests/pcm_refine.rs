@@ -1,0 +1,110 @@
+//! Parameter negotiation as alsa-lib drives it: `HW_REFINE` narrows without
+//! choosing, a later restriction still fits, and `HW_PARAMS` chooses.
+use super::*;
+use crate::pcm_interval::{Interval, Mask};
+
+const RATES_44_48: u64 = (1 << 6) | (1 << 7);
+fn hw() -> Hw {
+    Hw::new((1 << FMT_S16_LE) | (1 << FMT_S32_LE), RATES_44_48, 1, 2,
+        &Limits { max_period_bytes: 8192, max_buffer_bytes: 65536 }, PCM_INFO_MMAP | PCM_INFO_MMAP_VALID)
+}
+/// A caller record; the buffer must stay where the view points.
+fn record(raw: &mut [u8; HW_PARAMS_SIZE]) -> UserBuf { UserBuf::new(raw.as_mut_ptr() as u64, raw.len()).unwrap() }
+
+/// `snd_pcm_hw_params_any`: every access, format and range the card offers
+/// survives, so the caller can still pick among them.
+#[test]
+fn refine_narrows_without_choosing() {
+    let mut p = Params::any();
+    refine(&mut p, &hw()).unwrap();
+    assert!(p.mask(P_ACCESS).test(ACCESS_MMAP_INTERLEAVED) && p.mask(P_ACCESS).test(ACCESS_RW_INTERLEAVED));
+    assert!(!p.mask(P_ACCESS).test(ACCESS_MMAP_NONINTERLEAVED));
+    assert!(p.mask(P_FORMAT).test(FMT_S16_LE) && p.mask(P_FORMAT).test(FMT_S32_LE) && !p.mask(P_FORMAT).test(FMT_U8));
+    assert_eq!((p.iv(P_CHANNELS).min, p.iv(P_CHANNELS).max), (1, 2));
+    assert_eq!((p.iv(P_RATE).min, p.iv(P_RATE).max), (44_100, 48_000));
+    assert_eq!((p.iv(P_SAMPLE_BITS).min, p.iv(P_SAMPLE_BITS).max), (16, 32));
+    assert_eq!((p.iv(P_FRAME_BITS).min, p.iv(P_FRAME_BITS).max), (16, 64));
+    assert!(p.iv(P_BUFFER_BYTES).max <= 65536 && p.iv(P_PERIOD_BYTES).max <= 8192);
+    assert_eq!(p.rmask, 0);
+}
+
+/// speaker-test's sequence: any, then RW interleaved access, S16, 2
+/// channels, 48 kHz — each a refine of the previous answer.
+#[test]
+fn a_later_restriction_still_fits() {
+    let hw = hw();
+    let mut p = Params::any();
+    refine(&mut p, &hw).unwrap();
+    p.set_mask(P_ACCESS, Mask::of(1 << ACCESS_RW_INTERLEAVED)); p.rmask = 1 << P_ACCESS;
+    refine(&mut p, &hw).unwrap();
+    p.set_mask(P_FORMAT, Mask::of(1 << FMT_S16_LE)); p.rmask = 1 << P_FORMAT;
+    refine(&mut p, &hw).unwrap();
+    p.set_iv(P_CHANNELS, Interval::range(2, 2, true)); p.rmask = 1 << P_CHANNELS;
+    refine(&mut p, &hw).unwrap();
+    p.set_iv(P_RATE, Interval::range(48_000, 48_000, true)); p.rmask = 1 << P_RATE;
+    refine(&mut p, &hw).unwrap();
+    assert_eq!(p.iv(P_FRAME_BITS).value(), 32);
+    p.set_iv(P_RATE, Interval::range(96_000, 96_000, true)); p.rmask = 1 << P_RATE;
+    assert_eq!(refine(&mut p, &hw), Err(Errno::Einval));
+}
+
+/// `HW_PARAMS` on an open request chooses the first access, format,
+/// channels and rate and the largest buffer, and writes the choice back.
+#[test]
+fn hw_params_chooses_one_configuration() {
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    Params::any().store(&b);
+    let r = refine_params(&b, &hw(), true).unwrap().unwrap();
+    assert_eq!((r.access, r.format, r.channels, r.rate), (ACCESS_MMAP_INTERLEAVED, FMT_S16_LE, 1, 44_100));
+    assert_eq!(r.frame_bytes, 2);
+    assert!(r.period_bytes <= 8192 && r.buffer_bytes <= 65536 && r.buffer_frames % r.period_frames == 0);
+    let back = Params::load(&b);
+    assert!(back.mask(P_ACCESS).single() && back.iv(P_BUFFER_SIZE).single());
+    assert_eq!((back.rate_num, back.rate_den, back.msbits), (44_100, 1, 16));
+    assert_eq!(back.info & PCM_INFO_MMAP, PCM_INFO_MMAP);
+}
+
+/// A fully specified request is committed as asked.
+#[test]
+fn hw_params_keeps_an_exact_request() {
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    let mut p = Params::any();
+    p.set_mask(P_ACCESS, Mask::of(1 << ACCESS_RW_INTERLEAVED));
+    p.set_mask(P_FORMAT, Mask::of(1 << FMT_S16_LE));
+    p.set_iv(P_CHANNELS, Interval::range(2, 2, true));
+    p.set_iv(P_RATE, Interval::range(48_000, 48_000, true));
+    p.set_iv(P_PERIOD_SIZE, Interval::range(1024, 1024, true));
+    p.set_iv(P_PERIODS, Interval::range(4, 4, true));
+    p.store(&b);
+    let r = refine_params(&b, &hw(), true).unwrap().unwrap();
+    assert_eq!((r.access, r.rate, r.channels, r.period_frames, r.buffer_frames), (ACCESS_RW_INTERLEAVED, 48_000, 2, 1024, 4096));
+    assert_eq!((r.period_bytes, r.buffer_bytes), (4096, 16384));
+}
+
+/// Refining a record that names no supported value fails.
+#[test]
+fn refine_refuses_what_the_card_lacks() {
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    let mut p = Params::any();
+    p.set_mask(P_FORMAT, Mask::of(1 << FMT_U8));
+    p.store(&b);
+    assert!(refine_params(&b, &hw(), false).is_err());
+    let mut p = Params::any();
+    p.set_iv(P_PERIOD_BYTES, Interval::range(1 << 20, 1 << 20, true));
+    p.store(&b);
+    assert!(refine_params(&b, &hw(), false).is_err());
+}
+
+/// `HW_REFINE` through the ioctl body writes the narrowed, unchosen space back.
+#[test]
+fn refine_ioctl_leaves_choices_open() {
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    Params::any().store(&b);
+    assert!(refine_params(&b, &hw(), false).unwrap().is_none());
+    let back = Params::load(&b);
+    assert!(!back.mask(P_ACCESS).single() && !back.iv(P_RATE).single());
+}

@@ -127,6 +127,26 @@ fn path_outside_every_drive_keeps_unix_name() {
     assert_eq!(nt_file_name::object_name("/etc", &[]), r"\??\unix/etc");
 }
 
+/// An NT process started from a Unix task begins in that task's working
+/// directory, DOS-spelled through the deepest drive and ending in a
+/// separator; outside every drive it is the `\\?\unix` spelling, and a task
+/// with no reachable directory starts in the Windows directory.
+#[test]
+fn initial_directory_is_the_unix_working_directory_on_its_drive() {
+    stage();
+    let roots = drive_roots();
+    let start = |cwd: Option<&str>, roots: &[DriveRoot]| nt_file_name::initial_directory(cwd, roots, "C:\\windows\\");
+    assert_eq!(start(Some("/windows/c/users"), &roots), r"C:\users\");
+    assert_eq!(start(Some("/windows/c"), &roots), r"C:\");
+    assert_eq!(start(Some("/srv/Data"), &roots), r"D:\");
+    assert_eq!(start(Some("/etc"), &roots), r"Z:\etc\");
+    assert_eq!(start(Some("/"), &roots), r"Z:\");
+    let only_c = [DriveRoot { index: 2, path: "/windows/c".into() }];
+    assert_eq!(start(Some("/home/user/games"), &only_c), r"\\?\unix\home\user\games\");
+    assert_eq!(start(None, &roots), r"C:\windows\");
+    assert_eq!(start(Some("relative"), &roots), r"C:\windows\");
+}
+
 /// A tie between drives sharing one root names the lowest letter.
 #[test]
 fn shared_root_names_lowest_letter() {

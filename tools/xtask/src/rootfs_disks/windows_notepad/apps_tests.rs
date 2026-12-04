@@ -4,16 +4,19 @@ use super::*;
 fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
     let apps = parse(MANIFEST).unwrap();
     let ids: Vec<&str> = apps.iter().map(|app| app.id.as_str()).collect();
-    assert_eq!(ids, ["notepad-plus-plus", "7-zip", "putty", "sumatrapdf", "irfanview", "dxvk", "puzzles"]);
+    assert_eq!(ids, ["notepad-plus-plus", "7-zip", "putty", "sumatrapdf", "irfanview", "dxvk", "vkquake", "librequake", "puzzles"]);
     for app in &apps {
         assert!(!app.license.is_empty() && !app.version.is_empty(), "{app:?}");
         assert!(app.install.starts_with(r"C:\Program Files\"), "{app:?}");
-        // DXVK is a DLL set programs load from their own directory.
-        assert_eq!(app.entries.is_empty(), app.id == "dxvk", "{} program entries", app.id);
+        // DXVK is a DLL set programs load from their own directory; LibreQuake is game data.
+        assert_eq!(app.entries.is_empty(), ["dxvk", "librequake"].contains(&app.id.as_str()), "{} program entries", app.id);
     }
     let dxvk = apps.iter().find(|app| app.id == "dxvk").unwrap();
     assert_eq!(dxvk.root.as_deref(), Some("dxvk-2.7.1/x64"));
-    assert!(apps.iter().all(|app| app.id == "dxvk" || app.root.is_none()));
+    // The game data installs as the engine's id1 game directory.
+    let data = apps.iter().find(|app| app.id == "librequake").unwrap();
+    assert_eq!((data.root.as_deref(), data.install.as_str()), (Some("lite/id1"), r"C:\Program Files\vkQuake\id1"));
+    assert!(apps.iter().all(|app| ["dxvk", "librequake"].contains(&app.id.as_str()) || app.root.is_none()));
     // Notepad++ is staged as installed: settings in the account's %APPDATA%.
     let npp = &apps[0];
     assert_eq!(npp.omit, ["doLocalConf.xml"]);
@@ -55,6 +58,7 @@ fn desktop_entries_launch_the_wrapper_with_the_installed_windows_path() {
             let argument = exec.strip_prefix("/usr/local/bin/windows-notepad-smoke \"").and_then(|rest| rest.strip_suffix('"')).unwrap();
             assert_eq!(unescape(&unescape(argument)), format!("{}\\{}", app.install, entry.program));
             assert!(text.contains(&format!("\nName={}\n", entry.name)) && text.contains("\nTerminal=false\n"), "{text}");
+            assert!(text.contains(&format!("\nPath={}\n", drive_path(&app.install).unwrap())), "{text}");
             files.push(file);
         }
     }

@@ -274,6 +274,7 @@ pub(super) fn qemu_run_grub_x86_64(
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| crate::buildns::qemu_vsock_cid(repo, id));
     let vsock_dev = format!("vhost-vsock-pci,guest-cid={vsock_cid},disable-legacy=on,bus=pcie.0");
+    let audiodev = super::audio::audiodev_from_env()?;
     let vsock_dev2 = format!("vhost-vsock-pci,guest-cid={},disable-legacy=on,bus=pcie.0", vsock_cid + 1);
     let pidfile = crate::buildns::qemu_pidfile(repo, id, "x86_64");
     let _ = std::fs::remove_file(&pidfile);
@@ -375,7 +376,7 @@ pub(super) fn qemu_run_grub_x86_64(
             "-device", "virtio-tablet-pci,id=tablet0,bus=pcie.0",
             "-device", "virtio-rng-pci,bus=pcie.0,disable-legacy=on",
             "-device", vsock_dev.as_str(),
-            "-audiodev", "none,id=snd0",
+            "-audiodev", audiodev.as_str(),
             "-device", "virtio-sound-pci,audiodev=snd0,disable-legacy=on,bus=pcie.0",
             // F1173: an Intel HD-Audio controller with a duplex codec, the
             // second sound card. Class 0x040300 is what drv-hda matches.

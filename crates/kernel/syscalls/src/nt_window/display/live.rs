@@ -1,15 +1,12 @@
 //! Live display and DPI routing over the primary display and the process's
 //! DPI awareness context.
 use super::devmode::*;
+use super::devices;
 use super::raw::*;
 use crate::nt_window::{rect_query, GUI};
 use alloc::sync::Arc;
 use ipc::win32_window::{WindowId, WindowRect};
 
-/// The single display source this kernel presents, and its monitor.
-const DISPLAY_NAME: [u16; 12] = [b'\\' as u16, b'\\' as u16, b'.' as u16, b'\\' as u16,
-    b'D' as u16, b'I' as u16, b'S' as u16, b'P' as u16, b'L' as u16, b'A' as u16, b'Y' as u16, b'1' as u16];
-const DISPLAY_STRING: [u16; 7] = [b'D' as u16, b'i' as u16, b's' as u16, b'p' as u16, b'l' as u16, b'a' as u16, b'y' as u16];
 /// The one monitor handle the display owner reports.
 const PRIMARY_MONITOR: u64 = 1;
 /// Colour depth of the composed desktop surface.
@@ -27,7 +24,7 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         GET_DPI_FOR_MONITOR => Some(dpi_for_monitor(arg(0), arg(1) as u32, arg(2), arg(3))),
         LOGICAL_TO_PHYSICAL_POINT => Some(convert_point(arg(0), arg(1), true)),
         PHYSICAL_TO_LOGICAL_POINT => Some(convert_point(arg(0), arg(1), false)),
-        ENUM_DISPLAY_DEVICES => Some(enum_devices(arg(0), arg(1) as u32, arg(2))),
+        ENUM_DISPLAY_DEVICES => Some(enum_devices(arg(0), arg(1) as u32, arg(2), arg(3) as u32)),
         ENUM_DISPLAY_SETTINGS => Some(enum_settings(arg(1) as u32, arg(2))),
         ENUM_DISPLAY_MONITORS => Some(enum_monitors(arg(0), arg(1), arg(2), arg(3))),
         CHANGE_DISPLAY_SETTINGS => Some(change_settings(arg(1), arg(3) as u32)),
@@ -101,18 +98,31 @@ fn convert_point(hwnd: u64, point: u64, to_physical: bool) -> u64 {
     1
 }
 
-/// One display device is present; any further index reports the end of the list.
-/// # C: O(1)
-fn enum_devices(device: u64, index: u32, output: u64) -> u64 {
-    if device != 0 || index != 0 { crate::nt_rtl::set_last_win32_error(ERROR_NO_MORE_FILES as u64); return 0; }
-    if output == 0 || uaccess::get_user_u32(output).ok().is_none() { return 0; }
-    let mut bytes = [0u8; DISPLAY_DEVICE_BYTES];
-    encode_device(&mut bytes, &DISPLAY_NAME, &DISPLAY_STRING, &DISPLAY_NAME, &DISPLAY_NAME,
-        DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE | DISPLAY_DEVICE_VGA_COMPATIBLE);
-    let Ok(size) = uaccess::get_user_u32(output) else { return 0; };
-    let length = (size as usize).min(DISPLAY_DEVICE_BYTES);
-    if length < 4 || uaccess::copy_to_user(output + 4, &bytes[4..length]).is_err() { return 0; }
-    1
+/// `NtUserEnumDisplayDevices(device, index, info, flags)`: an NTSTATUS, so a
+/// walk over `index` ends at the first index that names no device.
+/// # C: O(record); # Sleeps: usercopy only
+fn enum_devices(device: u64, index: u32, output: u64, flags: u32) -> u64 {
+    let Some(name) = device_name(device) else { return devices::STATUS_UNSUCCESSFUL; };
+    if output == 0 { return devices::STATUS_UNSUCCESSFUL; }
+    let Ok(cb) = uaccess::get_user_u32(output) else { return devices::STATUS_UNSUCCESSFUL; };
+    if cb == 0 { return devices::STATUS_UNSUCCESSFUL; }
+    let Some(found) = devices::find(&name, index) else { return devices::STATUS_UNSUCCESSFUL; };
+    let bytes = devices::record(found, flags);
+    for (offset, len) in devices::covered_fields(cb) {
+        if uaccess::copy_to_user(output + offset as u64, &bytes[offset..offset + len]).is_err() { return devices::STATUS_UNSUCCESSFUL; }
+    }
+    devices::STATUS_SUCCESS
+}
+
+/// The UTF-16 text of an optional `UNICODE_STRING`; absent or empty is the
+/// empty name. `None` for an unreadable or over-long name. # C: O(name)
+fn device_name(string: u64) -> Option<alloc::vec::Vec<u16>> {
+    if string == 0 { return Some(alloc::vec::Vec::new()); }
+    let length = uaccess::get_user_u16(string).ok()? as usize / 2;
+    if length == 0 { return Some(alloc::vec::Vec::new()); }
+    if length > devices::MAX_DEVICE_NAME_CHARS { return None; }
+    let buffer = uaccess::get_user_u64(string + 8).ok()?;
+    (0..length).map(|i| uaccess::get_user_u16(buffer + 2 * i as u64).ok()).collect()
 }
 
 /// The display produces exactly its current mode. `ENUM_CURRENT_SETTINGS` and
@@ -127,7 +137,8 @@ fn enum_settings(index: u32, output: u64) -> u64 {
     if output == 0 { return 0; }
     let Ok(size) = uaccess::get_user_u16(output + DEVMODE_SIZE as u64) else { return 0; };
     let mut bytes = [0u8; DEVMODE_BYTES];
-    encode_mode(&mut bytes, &DISPLAY_NAME, primary_mode());
+    let name: alloc::vec::Vec<u16> = devices::SOURCE_NAME.encode_utf16().collect();
+    encode_mode(&mut bytes, &name, primary_mode());
     let length = (size as usize).min(DEVMODE_BYTES);
     if length <= DEVMODE_FIELDS { return 0; }
     if uaccess::copy_to_user(output, &bytes[..length]).is_err() { return 0; }

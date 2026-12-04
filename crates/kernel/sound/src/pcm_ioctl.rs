@@ -1,6 +1,6 @@
 use syscall::errno::Errno;
 
-use crate::pcm::pcm_refine::{limits_for, refine_params};
+use crate::pcm::pcm_refine::{limits_for, refine_params, Hw};
 use crate::pcm::pcm_state::{is_registered, PCM};
 use crate::uapi::*;
 
@@ -13,7 +13,8 @@ fn caps(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Option<(u
 fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBuf, commit: bool) -> i64 {
     let Some((vf, vr, ch_min, ch_max)) = caps(owner, device) else { return err(Errno::Enodev); };
     let mmap = if crate::ops::pcm_mmap_available(owner, device) { PCM_INFO_MMAP | PCM_INFO_MMAP_VALID } else { 0 };
-    let r = match refine_params(b, vf, vr, ch_min, ch_max, &limits_for(owner, device), crate::ops::info_flags_for(owner, device) | mmap) { Ok(r) => r, Err(e) => return e };
+    let hw = Hw::new(vf, vr, ch_min, ch_max, &limits_for(owner, device), crate::ops::info_flags_for(owner, device) | mmap);
+    let r = match refine_params(b, &hw, commit) { Ok(Some(r)) => r, Ok(None) => return 0, Err(e) => return e };
     if commit {
         if !crate::ops::pcm_hw_params_for(owner, device, r.format, r.rate, r.channels as u8, r.period_bytes, r.buffer_bytes) {
             return err(Errno::Eio);
@@ -52,6 +53,7 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
         PCM_PVERSION => write_int(arg, SNDRV_PCM_VERSION),
         PCM_INFO => pcm_info(owner, card, device, arg),
         PCM_TSTAMP | PCM_TTSTAMP => tstamp(owner, device, arg),
+        PCM_USER_PVERSION => read_user_pversion(arg),
         PCM_HW_REFINE => match UserBuf::new(arg, HW_PARAMS_SIZE) { Some(b) => refine(owner, device, &b, false), None => err(Errno::Efault) },
         PCM_HW_PARAMS => match UserBuf::new(arg, HW_PARAMS_SIZE) { Some(b) => refine(owner, device, &b, true), None => err(Errno::Efault) },
         PCM_HW_FREE => hw_free(owner, device),
@@ -65,6 +67,13 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
         PCM_HWSYNC => { sync_hw_ptr(owner, device); 0 }
         PCM_DELAY => delay(owner, device, arg),
         PCM_STATUS => pcm_status(owner, device, arg),
+        PCM_STATUS_EXT => crate::pcm_channel::status_ext(arg, |arg| pcm_status(owner, device, arg)),
+        PCM_CHANNEL_INFO => crate::pcm_channel::channel_info(arg, |channel| {
+            let mmap = crate::ops::pcm_mmap_available(owner, device);
+            let guard = PCM.lock();
+            let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return Err(Errno::Enodev); };
+            crate::pcm_channel::channel_area(p.state, p.channels, p.frame_bytes, mmap, channel)
+        }),
         PCM_SYNC_PTR => sync_ptr(owner, device, arg),
         PCM_WRITEI => writei(owner, device, arg),
         PCM_READI => err(Errno::Ebadf),
@@ -196,6 +205,14 @@ fn drop_stream(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i6
     p.hw_ptr = 0;
     p.time.stamp_trigger();
     0
+}
+
+/// The protocol version the caller speaks; alsa-lib refuses the open when
+/// a 2.0.14+ device rejects it. The version only gates status/control mmap
+/// for a substream advertising application-pointer sync, which no substream
+/// here does, so reading it is the whole contract. # C: O(1)
+pub(crate) fn read_user_pversion(arg: u64) -> i64 {
+    match UserBuf::new(arg, 4) { Some(b) => { let _ = b.r32(0); 0 } None => err(Errno::Efault) }
 }
 
 fn write_int(arg: u64, v: u32) -> i64 {

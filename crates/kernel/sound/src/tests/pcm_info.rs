@@ -42,3 +42,32 @@ fn direct_pcm_info_reports_node_card_number() {
     let _ = cancel_card_reservation(owner1);
     let _ = cancel_card_reservation(owner0);
 }
+
+/// alsa-lib announces its protocol version right after PVERSION and fails
+/// the open when the device rejects it; both stream directions accept it
+/// and only a bad pointer faults.
+#[test]
+fn user_pversion_is_accepted_on_both_streams() {
+    let _guard = test_guard();
+    let owner = key(0x48);
+    let _ = pcm::unregister_card(owner);
+    let _ = capture::unregister_card(owner);
+    let _ = cancel_card_reservation(owner);
+    let _ = ops::clear(owner);
+    assert!(reserve_card(owner));
+    let card = card_number(owner).unwrap();
+    assert!(ops::register(owner, &TEST_OPS));
+    pcm::register_card(owner);
+    capture::register_card(owner);
+    let version: u32 = (2 << 16) | 18;
+    let arg = &version as *const u32 as u64;
+    let efault = -(syscall::errno::Errno::Efault.as_i32() as i64);
+    assert_eq!(pcm::handle(owner, card, 0, uapi::PCM_USER_PVERSION, arg), 0);
+    assert_eq!(capture::handle(owner, card, 0, uapi::PCM_USER_PVERSION, arg), 0);
+    assert_eq!(pcm::handle(owner, card, 0, uapi::PCM_USER_PVERSION, 0), efault);
+    assert_eq!(capture::handle(owner, card, 0, uapi::PCM_USER_PVERSION, 0), efault);
+    let _ = pcm::unregister_card(owner);
+    let _ = capture::unregister_card(owner);
+    let _ = ops::clear(owner);
+    let _ = cancel_card_reservation(owner);
+}
