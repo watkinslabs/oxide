@@ -63,7 +63,7 @@ TRIM_ROOTFS_CACHE  = $(XTASK) gc --keep 1000000 --cache-keep $(ROOTFS_CACHE_KEEP
         smoke-network-appliance-x86 \
         smoke-wait-diff-x86 smoke-wait-diff-arm smoke-wait-diff wait-diff-selftest \
         smoke-sockopt-diff-x86 smoke-sockopt-diff-arm smoke-sockopt-diff \
-        smoke-io-uring-ext4-x86 smoke-io-uring-ext4-arm smoke-io-uring-ext4 \
+        smoke-io-uring-ext4-x86 smoke-io-uring-ext4-arm smoke-io-uring-ext4 smoke-ext4-final \
         frame-gate frame-gate-x86 frame-gate-arm s3-resume-gate-x86 accept-s3-resume-x86 \
         uaccess-extable-gate uaccess-extable-gate-x86 uaccess-extable-gate-arm \
         stack-gate stack-gate-x86 stack-gate-arm \
@@ -1003,6 +1003,18 @@ smoke-io-uring-ext4-x86: x86
 smoke-io-uring-ext4-arm: arm
 	OXIDE_IO_URING_EXT4_SMOKE=1 SMOKE_ALIVE_PROBE= SMOKE_MARKER='io_uring_ext4_probe: PASS' ./tools/boot-smoke.sh arm $(IO_URING_EXT4_SMOKE_TIMEOUT)
 smoke-io-uring-ext4: smoke-io-uring-ext4-x86 smoke-io-uring-ext4-arm
+
+# Final ext4 program runtime: one concurrent SMP=2 boot per architecture.
+# The publication marker is admitted only after the required BIGALLOC service
+# completed, so one log proves both guest contracts without a development boot.
+EXT4_FINAL_SMOKE_TIMEOUT ?= 1200
+smoke-ext4-final:
+	@mkdir -p target/ext4-final-logs; rc=0; \
+	OXIDE_EXT4_BIGALLOC_SMOKE=1 OXIDE_FILESYSTEM_PUBLICATION_SMOKE=1 OXIDE_SMOKE_ATTEMPTS=1 SMOKE_ALIVE_PROBE= SMOKE_MARKER='filesystem_publication: PASS' SMOKE_REQUIRED_MARKERS='EXT4_BIGALLOC_GUEST_PASS' SMOKE_KEEP_LOG=target/ext4-final-logs/x86.log ./tools/boot-smoke.sh x86 $(EXT4_FINAL_SMOKE_TIMEOUT) & p1=$$!; \
+	OXIDE_EXT4_BIGALLOC_SMOKE=1 OXIDE_FILESYSTEM_PUBLICATION_SMOKE=1 OXIDE_SMOKE_ATTEMPTS=1 SMOKE_ALIVE_PROBE= SMOKE_MARKER='filesystem_publication: PASS' SMOKE_REQUIRED_MARKERS='EXT4_BIGALLOC_GUEST_PASS' SMOKE_KEEP_LOG=target/ext4-final-logs/arm.log ./tools/boot-smoke.sh arm $(EXT4_FINAL_SMOKE_TIMEOUT) & p2=$$!; \
+	wait $$p1 || rc=1; \
+	wait $$p2 || rc=1; \
+	exit $$rc
 
 # GNOME input classification smoke. Its injected script reports a single
 # tagged PASS/FAIL line; require the passing verdict from the boot log.
