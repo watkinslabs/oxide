@@ -1,6 +1,6 @@
 # Ext4 completion plan 2
 
-Current 2026-12-04 at candidate `cae654b5b`, with C1623 ext4 fstests coverage complete. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+Current 2026-12-04 at canonical main `654424a1f`, with C1624 executing generic fstests applicability. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
 
 ## 1 Baseline
 
@@ -45,7 +45,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3911-ext4-atomic-write-qualification | 5 | Atomic writes | One queue capability and admission owner feeds VFS/statx, syscall policy and ext4's single-request publication path | Merged as `67bd066a9`; candidate `d2014fcdb`; KI-1552 fixed; §8 gates pass without a development boot |
 | COMPLETE | B3912-ext4-mount-option-combinations | 6 | Mount-option combinations | Canonical defaults, combinations, rejection, remount and observability are qualified | Candidate `a3f256247`; §9 complete; KI-1556 fixed; no development boot used |
 | COMPLETE | C1623-ext4-fstests-coverage | 7 | Ext4 fstests | 14/71 recorded paired pass; 57/57 remaining cases classified applicable with exact workload and harness evidence | Candidate `cae654b5b`; fail-closed generator partitions all 71 cases; exact unrun workloads receive no pass credit; KI-1557 fixed |
-| OPEN | UNCLAIMED | 8 | Generic fstests applicability | 20/809 recorded paired pass | Classify 789 candidates before execution; run applicable cohorts and do not count inapplicable cases as defects |
+| ACTIVE | C1624-generic-fstests-applicability | 8 | Generic fstests applicability | 20/809 recorded paired pass; KI-1558 claimed | Classify 789 candidates before execution; run applicable cohorts and do not count inapplicable cases as defects |
 | OPEN | UNCLAIMED | 9 | Shared-publication syscall probe | Prior Linux host used Btrfs and returned SKIP77 | Run the same probe on Linux ext4 and both Oxide guests |
 | MEASURED | B3893-ext4-performance-audit | 10 | Performance | Ext4-owned cached pwrite improved from 8.07x to 4.71x Linux; remaining ratios lack ext4 attribution | Optimize only a function-attributed ext4 owner using matched repeated uninstrumented workloads |
 | EXIT GATE | UNCLAIMED | 11 | Final integration | Correctness and qualification lanes incomplete | Clean native gate, both target checks, zero unexplained applicable failures, then one concurrent x86_64 and aarch64 SMP=2 boot to the same marker |
@@ -140,7 +140,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | C1623-ext4-fstests-coverage | 2 | Journal and recovery | 17 unrun cases classified applicable; exact workload remains distinct from native owner evidence |
 | COMPLETE | C1623-ext4-fstests-coverage | 3 | Namespace and metadata | 13 unrun cases classified applicable; quota, external-journal, loop and large-directory prerequisites recorded |
 | COMPLETE | C1623-ext4-fstests-coverage | 4 | Data and mapping | 10 unrun cases classified applicable; MOVE_EXT, fio and large-device prerequisites recorded |
-| OPEN | UNCLAIMED | 5 | Generic applicability | Classify filesystem-independent prerequisites before spending guest time |
+| ACTIVE | C1624-generic-fstests-applicability | 5 | Generic applicability | Classify filesystem-independent prerequisites before spending guest time |
 
 Each batch records matched inputs, Linux result, Oxide result, applicability, failure owner, independent media result, and unverified cases.
 
