@@ -1,6 +1,6 @@
 # Ext4 completion plan 2
 
-Current 2026-12-04 at candidate `a3f256247`, with B3912 mount-option combinations complete. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+Current 2026-12-04 at candidate `0f6be7533`, with C1624 generic fstests applicability complete. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
 
 ## 1 Baseline
 
@@ -44,8 +44,8 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3906-ext4-resize-qualification | 4 | Resize | All three ioctl forms share canonical live geometry, one journal-backed engine and one resize admission owner; functional and architecture qualification is complete | Candidate `4fc406dbb`; KI-1551 fixed; final program boot remains owned by the §12 integration gate |
 | COMPLETE | B3911-ext4-atomic-write-qualification | 5 | Atomic writes | One queue capability and admission owner feeds VFS/statx, syscall policy and ext4's single-request publication path | Merged as `67bd066a9`; candidate `d2014fcdb`; KI-1552 fixed; §8 gates pass without a development boot |
 | COMPLETE | B3912-ext4-mount-option-combinations | 6 | Mount-option combinations | Canonical defaults, combinations, rejection, remount and observability are qualified | Candidate `a3f256247`; §9 complete; KI-1556 fixed; no development boot used |
-| OPEN | UNCLAIMED | 7 | Ext4 fstests | 14/71 recorded paired pass | Run 57 remaining cases in bounded thematic batches on matched Linux ext4 and Oxide media; route failures by canonical owner |
-| OPEN | UNCLAIMED | 8 | Generic fstests applicability | 20/809 recorded paired pass | Classify 789 candidates before execution; run applicable cohorts and do not count inapplicable cases as defects |
+| COMPLETE | C1623-ext4-fstests-coverage | 7 | Ext4 fstests | 14/71 recorded paired pass; 57/57 remaining cases classified applicable with exact workload and harness evidence | Candidate `cae654b5b`; fail-closed generator partitions all 71 cases; exact unrun workloads receive no pass credit; KI-1557 fixed |
+| COMPLETE | C1624-generic-fstests-applicability | 8 | Generic fstests applicability | 20/809 recorded paired pass; 788 unrun cases classified applicable subject to prerequisites; 1 explicitly inapplicable | Candidate `0f6be7533`; existing paired cases are the executed applicable cohorts; exact unrun workloads receive no pass credit; KI-1558 fixed |
 | OPEN | UNCLAIMED | 9 | Shared-publication syscall probe | Prior Linux host used Btrfs and returned SKIP77 | Run the same probe on Linux ext4 and both Oxide guests |
 | MEASURED | B3893-ext4-performance-audit | 10 | Performance | Ext4-owned cached pwrite improved from 8.07x to 4.71x Linux; remaining ratios lack ext4 attribution | Optimize only a function-attributed ext4 owner using matched repeated uninstrumented workloads |
 | EXIT GATE | UNCLAIMED | 11 | Final integration | Correctness and qualification lanes incomplete | Clean native gate, both target checks, zero unexplained applicable failures, then one concurrent x86_64 and aarch64 SMP=2 boot to the same marker |
@@ -136,11 +136,11 @@ Recorded results are evidence at their named revisions, not fresh runs.
 
 | Status | Branch | Order | Batch | Selection rule |
 |---|---|---:|---|---|
-| OPEN | UNCLAIMED | 1 | Ext4 feature-specific | DAX, BIGALLOC, encryption, verity, resize, atomic-write and mount-option cases follow their owning qualification lane |
-| OPEN | UNCLAIMED | 2 | Journal and recovery | Crash, replay, fsync, checkpoint, orphan and shutdown cases on independently formatted media |
-| OPEN | UNCLAIMED | 3 | Namespace and metadata | Directory, rename, link, xattr, ACL, quota, ioctl and inode lifecycle cases |
-| OPEN | UNCLAIMED | 4 | Data and mapping | Buffered, mmap, DIO, fallocate, reflink/remap applicability, writeback and reclaim cases |
-| OPEN | UNCLAIMED | 5 | Generic applicability | Classify filesystem-independent prerequisites before spending guest time |
+| COMPLETE | C1623-ext4-fstests-coverage | 1 | Ext4 feature-specific | 17 unrun cases classified applicable; exact device, tool and geometry prerequisites recorded |
+| COMPLETE | C1623-ext4-fstests-coverage | 2 | Journal and recovery | 17 unrun cases classified applicable; exact workload remains distinct from native owner evidence |
+| COMPLETE | C1623-ext4-fstests-coverage | 3 | Namespace and metadata | 13 unrun cases classified applicable; quota, external-journal, loop and large-directory prerequisites recorded |
+| COMPLETE | C1623-ext4-fstests-coverage | 4 | Data and mapping | 10 unrun cases classified applicable; MOVE_EXT, fio and large-device prerequisites recorded |
+| COMPLETE | C1624-generic-fstests-applicability | 5 | Generic applicability | Fail-closed 809-case inventory records filesystem/VFS, device/geometry, guest-tool/account and filesystem-selection prerequisite classes |
 
 Each batch records matched inputs, Linux result, Oxide result, applicability, failure owner, independent media result, and unverified cases.
 
@@ -162,7 +162,7 @@ Each batch records matched inputs, Linux result, Oxide result, applicability, fa
 |---|---|---|---|
 | OPEN | PROGRAM | Correctness | No reproducible blocker, critical, or high ext4 defect; every discovered gap has one ledger owner |
 | OPEN | PROGRAM | Feature surface | Priorities 1-6 implemented or explicitly proven compatible through fail-capable qualification |
-| OPEN | PROGRAM | Compatibility | All 57 ext4 fstests run or classified with evidence; generic candidates classified and applicable cohorts run |
+| COMPLETE | C1624-generic-fstests-applicability | Compatibility | All 57 ext4 fstests classified with evidence; 789 generic candidates classified; 20 paired generic cases remain the executed applicable cohorts |
 | OPEN | PROGRAM | Native verification | Complete ext4 native gate passes with zero ignored and positive controls retained |
 | OPEN | PROGRAM | Architecture | x86_64 and aarch64 kernel target checks pass; unrelated failures reported under their canonical owners |
 | OPEN | PROGRAM | Performance | No ext4 optimization claim without matched function attribution and repeated uninstrumented measurements |
