@@ -10,7 +10,7 @@ Current 2026-12-04 at baseline `7bb7efe20`, with B3901 candidate `a8db2f211`. Th
 | RECORDED PASS | B3900-ext4-dio-dax-mmap-qualification | Native ext4 gate | 1,512/1,512 pass; zero ignored |
 | RECORDED CLEAN | PROGRAM | Direct ext4 ledger | Zero critical, high, medium, or low direct ext4 rows |
 | RECORDED COMPLETE | C1612-ext4-mballoc-contracts | Current Linux contract registrations | 18/18 mapped; partial parameter mappings retain explicit gaps |
-| EXTERNAL RED | PROGRAM | ARM feature gate | KI-1521: three untouched `syscalls::nt_file_name` dead-code warnings; not an ext4 defect |
+| EXTERNAL RED | PROGRAM | ARM feature/stack gates | KI-1521: three untouched `syscalls::nt_file_name` dead-code warnings block debug-all and the strict ARM link before stack analysis; not an ext4 defect |
 | EXTERNAL RED | PROGRAM | Lint ratchet | KI-0027: current `origin/main` and B3901 fail on the same 64 unit/rule keys; B3901 has two fewer findings |
 | EXTERNAL RED | PROGRAM | Test-build gate | KI-0019: detached current `origin/main` and B3901 fail in the same two unrelated test crates |
 | NOT RUN | PROGRAM | Final runtime | No final x86_64 or aarch64 SMP=2 qualification boot |
@@ -56,7 +56,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Reclaim and mutation | Fault, fork and both zap owners share one device-PFN predicate; real hosted PTEs are revoked before truncate/punch, refcounts remain unchanged, and active-swap writes are rejected |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Durability | Remount observes mapped overwrite and `e2fsck -f -n` accepts the final 16 MiB synthetic image |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Platform boundary | Common DAX logic uses the existing direct-map boundary on hosted and both kernel targets; no platform lifecycle fork remains |
-| COMPLETE | B3901-ext4-dax-mmap-qualification | Lane close | Candidate `a8db2f211`; KI-1518, KI-1519 and KI-1520 fixed; DAX image 1/1, DAX unit cohort 5/5, ext4 lib 690/690, VMM 506/506, PMM 319 pass plus 4/4 integration; both target checks pass; x86 feature-gate passes and aarch64 feature-gate reports only KI-1521's three external warnings |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Lane close | Candidate `a8db2f211`; KI-1518, KI-1519 and KI-1520 fixed; DAX image 1/1, DAX unit cohort 5/5, ext4 lib 690/690, VMM 506/506, PMM 319 pass plus 4/4 integration; both target checks pass; x86 feature/frame gates pass and aarch64 strict gates stop only on KI-1521's three external warnings |
 
 ## 5 Coverage batches
 
