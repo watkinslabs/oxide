@@ -22,6 +22,7 @@ struct Cap {
     device: crate::ops::PcmDevice,
     state: u32,
     access: u32,
+    channels: u32,
     frame_bytes: u32,
     buffer_frames: u32,
     appl_ptr: u64,
@@ -32,7 +33,7 @@ struct Cap {
 static CAP: Spinlock<Vec<Cap>, L> = Spinlock::new(Vec::new());
 
 fn initial(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Cap {
-    Cap { owner, device, state: STATE_OPEN, access: ACCESS_RW_INTERLEAVED, frame_bytes: 4, buffer_frames: 1024, appl_ptr: 0, hw_ptr: 0,
+    Cap { owner, device, state: STATE_OPEN, access: ACCESS_RW_INTERLEAVED, channels: 2, frame_bytes: 4, buffer_frames: 1024, appl_ptr: 0, hw_ptr: 0,
           time: crate::pcm_time::PcmTime::new(), mmap: crate::mmap::Pages::default() }
 }
 
@@ -103,7 +104,7 @@ fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBu
         let Some(c) = guard.iter_mut().find(|c| c.owner == owner && c.device == device) else {
             return err(Errno::Enodev);
         };
-        c.access = r.access; c.frame_bytes = r.frame_bytes; c.buffer_frames = r.buffer_frames;
+        c.access = r.access; c.channels = r.channels; c.frame_bytes = r.frame_bytes; c.buffer_frames = r.buffer_frames;
         c.state = STATE_SETUP; c.appl_ptr = 0; c.hw_ptr = 0;
     }
     0
@@ -161,6 +162,13 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
         PCM_HWSYNC => { sync_hw_ptr(owner, device); 0 }
         PCM_DELAY => match UserBuf::new(arg, 8) { Some(b) => { b.w64(0, 0); 0 } None => err(Errno::Efault) },
         PCM_STATUS => status(owner, device, arg),
+        PCM_STATUS_EXT => crate::pcm_channel::status_ext(arg, |arg| status(owner, device, arg)),
+        PCM_CHANNEL_INFO => crate::pcm_channel::channel_info(arg, |channel| {
+            let mmap = crate::ops::pcm_mmap_available(owner, device);
+            let guard = CAP.lock();
+            let Some(c) = guard.iter().find(|c| c.owner == owner && c.device == device) else { return Err(Errno::Enodev); };
+            crate::pcm_channel::channel_area(c.state, c.channels, c.frame_bytes, mmap, channel)
+        }),
         PCM_SYNC_PTR => sync_ptr(owner, device, arg),
         PCM_READI => readi(owner, device, arg),
         PCM_WRITEI => err(Errno::Ebadf),

@@ -26,6 +26,8 @@ pub const PCM_STATUS:    u64 = 0x20;
 pub const PCM_DELAY:     u64 = 0x21;
 pub const PCM_HWSYNC:    u64 = 0x22;
 pub const PCM_SYNC_PTR:  u64 = 0x23;
+pub const PCM_STATUS_EXT: u64 = 0x24;
+pub const PCM_CHANNEL_INFO: u64 = 0x32;
 pub const PCM_PREPARE:   u64 = 0x40;
 pub const PCM_RESET:     u64 = 0x41;
 pub const PCM_START:     u64 = 0x42;
@@ -217,7 +219,14 @@ pub const ST_APPL_PTR: usize = 40;
 pub const ST_HW_PTR: usize = 48;
 pub const ST_AVAIL: usize = 64;
 pub const ST_AVAIL_MAX: usize = 72;
+pub const ST_AUDIO_TSTAMP_DATA: usize = 92;
 pub const STATUS_SIZE: usize = 152;
+// struct snd_pcm_channel_info (x86_64 / aarch64).
+pub const CHI_CHANNEL: usize = 0;
+pub const CHI_OFFSET: usize = 8;
+pub const CHI_FIRST: usize = 16;
+pub const CHI_STEP: usize = 20;
+pub const CHANNEL_INFO_SIZE: usize = 24;
 
 // snd_pcm_sync_ptr offsets (LP64, non-time64-relevant fields).
 pub const SP_FLAGS: usize = 0;

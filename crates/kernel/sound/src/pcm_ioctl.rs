@@ -66,6 +66,13 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
         PCM_HWSYNC => { sync_hw_ptr(owner, device); 0 }
         PCM_DELAY => delay(owner, device, arg),
         PCM_STATUS => pcm_status(owner, device, arg),
+        PCM_STATUS_EXT => crate::pcm_channel::status_ext(arg, |arg| pcm_status(owner, device, arg)),
+        PCM_CHANNEL_INFO => crate::pcm_channel::channel_info(arg, |channel| {
+            let mmap = crate::ops::pcm_mmap_available(owner, device);
+            let guard = PCM.lock();
+            let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return Err(Errno::Enodev); };
+            crate::pcm_channel::channel_area(p.state, p.channels, p.frame_bytes, mmap, channel)
+        }),
         PCM_SYNC_PTR => sync_ptr(owner, device, arg),
         PCM_WRITEI => writei(owner, device, arg),
         PCM_READI => err(Errno::Ebadf),
