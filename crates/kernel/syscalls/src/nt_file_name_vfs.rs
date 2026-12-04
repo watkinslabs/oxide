@@ -47,6 +47,14 @@ pub(crate) fn drive_roots() -> alloc::vec::Vec<crate::nt_dos_drive::DriveRoot> {
     })
 }
 
+/// Directory an NT process committed onto task `cur` begins in: its Unix
+/// working directory DOS-spelled (`nt_file_name::initial_directory`), else
+/// `fallback`. # C: O(depth + drives × lookup)
+pub(crate) fn initial_directory(cur: &sched::Task, fallback: &str) -> String {
+    let cwd = cur.fs_cwd_vfs().and_then(|cwd| render(&cwd, caller_root().as_ref()));
+    crate::nt_file_name::initial_directory(cwd.as_deref(), &drive_roots(), fallback)
+}
+
 /// Mount-manager record of the drive holding the open file `file` on
 /// device `file_dev` (`nt_dos_drive::dos_device` over the caller's drive
 /// roots); `None` for a file on no drive. `read_root_file` reads one

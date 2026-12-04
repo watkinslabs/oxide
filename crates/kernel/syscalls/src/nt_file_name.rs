@@ -8,6 +8,7 @@
 //! | object name | `\??\X:\rest` under the deepest drive root; `\??\unix/path` outside every root |
 //! | file name | object name after its first two components (`\rest`) |
 //! | Unix name | the VFS path, unchanged |
+//! | initial directory | DOS spelling of a Unix task's working directory (`initial_directory`) |
 
 extern crate alloc;
 use alloc::{string::String, vec::Vec};
@@ -16,6 +17,8 @@ use crate::nt_dos_drive::DriveRoot;
 /// Object-name prefix of a path outside every drive root; the Unix path follows verbatim.
 pub const UNIX_PREFIX: &str = "\\??\\unix";
 const DOS_DEVICES_PREFIX: &str = "\\??\\";
+/// DOS spelling of the `\??\unix` device (`\??\` respelled `\\?\`).
+const UNIX_DOS_PREFIX: &str = "\\\\?\\unix";
 
 /// Rest of `path` below directory `root`, `None` when `root` is not one of
 /// its ancestors (or itself). # C: O(path)
@@ -49,6 +52,22 @@ pub fn object_name(path: &str, roots: &[DriveRoot]) -> String {
         name.push_str(part);
     }
     name
+}
+
+/// DOS-spelled directory an NT process started from a Unix task begins in:
+/// the task's working directory `cwd` through the deepest drive root
+/// (`X:\rest\`), a directory outside every drive as `\\?\unix\rest\`,
+/// and `fallback` (the Windows directory) for a task with no reachable
+/// directory. Always ends in a separator. # C: O(drives × path)
+pub fn initial_directory(cwd: Option<&str>, roots: &[DriveRoot], fallback: &str) -> String {
+    let Some(cwd) = cwd.filter(|path| path.starts_with('/')) else { return String::from(fallback); };
+    let name = object_name(cwd, roots);
+    let mut dos = match name.strip_prefix(UNIX_PREFIX) {
+        Some(unix) => { let mut dos = String::from(UNIX_DOS_PREFIX); dos.push_str(&unix.replace('/', "\\")); dos }
+        None => String::from(&name[DOS_DEVICES_PREFIX.len()..]),
+    };
+    if !dos.ends_with('\\') { dos.push('\\'); }
+    dos
 }
 
 /// File name of a file-information reply: the object name with its volume

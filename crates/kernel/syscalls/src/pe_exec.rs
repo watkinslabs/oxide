@@ -55,7 +55,7 @@ impl PeLaunchContinuation {
 
 #[cfg(target_arch = "x86_64")]
 struct NtStandardHandles {
-    params: elf_load::process_env::NtProcessParameters<'static>,
+    raw: [u64; 3],
     handles: [sched::nt_object::NtHandle; 3],
 }
 
@@ -93,11 +93,7 @@ fn inherit_nt_standard_handles(cur: &sched::Task) -> Option<NtStandardHandles> {
         let _ = table.set_flags(handle, sched::nt_object::HANDLE_FLAG_INHERIT);
         handles[index] = handle;
     }
-    let raw = handles.map(|handle| handle.raw() as u64);
-    Some(NtStandardHandles { params: elf_load::process_env::NtProcessParameters {
-        current_directory: "C:\\Windows", current_directory_handle: 0,
-        console_handle: crate::nt_condrv_policy::INITIAL_CONSOLE_HANDLE, standard_handles: raw,
-    }, handles })
+    Some(NtStandardHandles { raw: handles.map(|handle| handle.raw() as u64), handles })
 }
 
 /// `None` means the image is not PE. `Some(Ok(()))` commits the PE task;
@@ -144,9 +140,14 @@ fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs:
     let enoexec = || -(syscall::errno::Errno::Enoexec.as_i32() as i64);
     let table = cur.thread_group.nt_handles();
     let mut stdio = inherit_nt_standard_handles(cur);
-    let without_stdio = elf_load::process_env::NtProcessParameters { console_handle: crate::nt_condrv_policy::INITIAL_CONSOLE_HANDLE,
-        ..elf_load::process_env::NtProcessParameters::default_for() };
-    let params = Some(stdio.as_ref().map_or(&without_stdio, |stdio| &stdio.params));
+    // A process started from a Unix task begins in that task's working
+    // directory on its drive, as a Windows shortcut's start-in directory does.
+    let defaults = elf_load::process_env::NtProcessParameters::default_for();
+    let directory = crate::nt_file_name_vfs::initial_directory(cur, defaults.current_directory);
+    let params = elf_load::process_env::NtProcessParameters { current_directory: &directory,
+        console_handle: crate::nt_condrv_policy::INITIAL_CONSOLE_HANDLE,
+        standard_handles: stdio.as_ref().map_or(defaults.standard_handles, |stdio| stdio.raw), ..defaults };
+    let params = Some(&params);
     let prepared = match prepare_pe_process(cur, path, blob, command_line, environment, params, exec_vp, catalog,
         cur.tgid.load(core::sync::atomic::Ordering::Acquire), cur.tid, true, bootstrap) {
         Ok(prepared) => prepared,
