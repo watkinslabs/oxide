@@ -7,6 +7,9 @@ mod raw;
 #[path = "display/devmode.rs"]
 pub(crate) mod devmode;
 
+#[path = "display/devices.rs"]
+mod devices;
+
 #[cfg(target_os = "oxide-kernel")]
 #[path = "display/live.rs"]
 mod live;

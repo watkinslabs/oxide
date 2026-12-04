@@ -50,6 +50,10 @@ pub(crate) mod nt_window_menu_popup_proc_contract;
 pub(crate) mod nt_window_display_contract;
 #[path = "nt_window/display/devmode.rs"]
 pub(crate) mod nt_window_devmode_contract;
+// `display/devices.rs` names its sibling record codec as `super::devmode`.
+use nt_window_devmode_contract as devmode;
+#[path = "nt_window/display/devices.rs"]
+pub(crate) mod nt_window_display_devices_contract;
 #[path = "nt_window/send/work.rs"]
 pub(crate) mod nt_window_send_contract;
 #[path = "nt_window/winproc.rs"]
