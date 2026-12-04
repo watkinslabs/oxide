@@ -9,6 +9,8 @@ const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_TIMEOUT: u64 = 0x0000_0102;
+/// A remover whose port lost its last handle while it waited.
+const STATUS_ABANDONED_WAIT_0: u64 = 0x0000_0080;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 use crate::nt_access::{IO_COMPLETION, IO_COMPLETION_MODIFY_STATE};
@@ -77,11 +79,14 @@ fn remove_io_completion(call: NtCall) -> u64 {
         let Ok(timeout) = syscall::UserPtr::<i64>::new(request.timeout) else { return STATUS_INVALID_PARAMETER; };
         match crate::nt_dispatch::wait_deadline(Some(timeout)) { Ok(value) => value, Err(status) => return status }
     };
+    let epoch = port.epoch();
     let packet = if let Some(packet) = port.try_remove() { packet } else {
         // SAFETY: the completion port remains alive through the wait and owns the scheduler wait list used by this predicate.
-        let outcome = unsafe { port.wait(deadline, timekeeper::monotonic_ns) };
-        if matches!(outcome, sched::WaitOutcome::TimedOut) { return STATUS_TIMEOUT; }
-        let Some(packet) = port.try_remove() else { return STATUS_TIMEOUT; };
+        let outcome = unsafe { port.wait(epoch, deadline, timekeeper::monotonic_ns) };
+        if outcome == sched::nt_object::PortWait::TimedOut { return STATUS_TIMEOUT; }
+        let Some(packet) = port.try_remove() else {
+            return if port.abandoned_since(epoch) { STATUS_ABANDONED_WAIT_0 } else { STATUS_TIMEOUT };
+        };
         packet
     };
     if uaccess::put_user_u64(request.key, packet.key).is_err()
@@ -108,17 +113,20 @@ fn remove_io_completion_ex(call: NtCall) -> u64 {
         let Ok(timeout) = syscall::UserPtr::<i64>::new(request.timeout) else { return STATUS_INVALID_PARAMETER; };
         match crate::nt_dispatch::wait_deadline(Some(timeout)) { Ok(value) => value, Err(status) => return status }
     };
+    let epoch = port.epoch();
     let mut packets = alloc::vec::Vec::new();
     while packets.len() < request.count as usize {
         if let Some(packet) = port.try_remove() { packets.push(packet); continue; }
         if !packets.is_empty() { break; }
         if request.alertable && cur.nt_apc_queue.request_delivery() { return STATUS_USER_APC; }
         // SAFETY: the completion port remains alive through the wait and owns the scheduler wait list used by this predicate.
-        let outcome = unsafe { port.wait(deadline, timekeeper::monotonic_ns) };
-        if matches!(outcome, sched::WaitOutcome::TimedOut) { return STATUS_TIMEOUT; }
-        if matches!(outcome, sched::WaitOutcome::Interrupted) && request.alertable
+        let outcome = unsafe { port.wait(epoch, deadline, timekeeper::monotonic_ns) };
+        if outcome == sched::nt_object::PortWait::TimedOut { return STATUS_TIMEOUT; }
+        if outcome == sched::nt_object::PortWait::Interrupted && request.alertable
             && cur.nt_apc_queue.request_delivery() { return STATUS_USER_APC; }
-        let Some(packet) = port.try_remove() else { return STATUS_TIMEOUT; };
+        let Some(packet) = port.try_remove() else {
+            return if port.abandoned_since(epoch) { STATUS_ABANDONED_WAIT_0 } else { STATUS_TIMEOUT };
+        };
         packets.push(packet);
     }
     for (index, packet) in packets.iter().enumerate() {

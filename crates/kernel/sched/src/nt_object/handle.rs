@@ -496,6 +496,7 @@ fn release(object: &Arc<NtObject>) -> bool {
     let last = namespace::release_handle(object);
     if last {
         if let Some(job) = object.job() { job.last_handle_closed(); }
+        if let Some(port) = object.completion() { port.last_handle_closed(); }
         if object.device_file().is_some() {
             super::driver::NtDeviceManager::file_closed(object, crate::current().and_then(super::driver::NtDeviceManager::requester));
         }

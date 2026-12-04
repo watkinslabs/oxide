@@ -39,7 +39,7 @@ mod token;
 mod wait_block;
 
 pub use activation::NtActivationContext;
-pub use completion::{NtCompletionPacket, NtCompletionPort};
+pub use completion::{NtCompletionPacket, NtCompletionPort, PortWait};
 pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
 pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 pub use file_delete::NtDeleteOnClose;
