@@ -14,7 +14,9 @@ use super::system_process as list;
 use super::system_query::{self as table, ExRecord, Record};
 use super::system_records as rec;
 
-fn processors() -> u32 { cpu::count().max(1) }
+/// The processor count every per-processor class answers for, the one the PEB
+/// publishes (`elf_load::process_env::processor_count`). # C: O(1)
+fn processors() -> u32 { elf_load::process_env::processor_count() }
 
 fn write(info: u64, bytes: &[u8]) -> bool { bytes.is_empty() || uaccess::copy_to_user(info, bytes).is_ok() }
 
@@ -35,7 +37,7 @@ pub fn variable(record: Record, info: u64, length: u32, ret_len: u64) -> u64 {
             Err((status, len)) => report(ret_len, Some(len), status),
         },
         Record::Interrupt => {
-            let bytes = rec::interrupts(&alloc::vec![0u64; processors() as usize], (sched::posix_clock::TICK_NSEC / 100) as u32);
+            let bytes = rec::interrupts(processors(), crng::fill);
             if (length as usize) < bytes.len() { return report(ret_len, Some(bytes.len() as u32), INFO_LENGTH_MISMATCH); }
             answer(bytes, SUCCESS)
         }

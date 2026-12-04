@@ -60,11 +60,14 @@ impl ThreadGroup {
     }
 
     /// The last thread retired, its NT code already latched (`group_dead`):
-    /// leave the job and the console, signal the NT process object, publish the group exit.
-    /// Runs outside `state`; the completion takes wait-list locks. # C: O(N_waiters)
+    /// leave the job and the console, close every handle the process holds,
+    /// signal the NT process object, publish the group exit.
+    /// Runs outside `state`; the completion takes wait-list locks.
+    /// # C: O(N_waiters + N_handles)
     fn group_ended(&self) {
         crate::nt_object::release_job_process(self);
         drop(self.detach_nt_console());
+        self.nt_handles.close_all();
         self.nt_process_done.complete();
         self.leader.publish_group_exit();
     }

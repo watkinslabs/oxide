@@ -81,7 +81,6 @@ pub(super) const PEB_API_SET_MAP_OFF: usize = 0x68;
 pub(super) const PEB_IMAGE_BASE_OFF: usize = 0x10;
 pub(super) const PEB_NUMBER_OF_PROCESSORS_OFF: usize = 0xb8;
 pub(super) const PROCESS_HEAP_HANDLE: u64 = 1;
-pub(super) const INITIAL_PROCESSOR_COUNT: u32 = 1;
 // Descriptors follow the complete PEB, within its dedicated page.
 pub(super) const TLS_BITMAP_DESC_OFF: usize = 0x800;
 pub(super) const TLS_EXP_BITMAP_DESC_OFF: usize = 0x820;

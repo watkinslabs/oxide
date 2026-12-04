@@ -57,3 +57,25 @@ fn concurrent_table_retirement_preserves_anchor_handle_and_name() {
     worker.join().unwrap();assert_eq!(anchor.handle_count(handle),Some(1));
     assert_eq!(anchor.close_with_last(handle),Some(true));assert!(namespace::lookup_object(path,NtObjectType::Event).is_none());
 }
+
+#[test]
+fn termination_closes_every_handle_at_once_and_admits_none_after() {
+    // A dead process's object table goes with the process: a named event it
+    // alone kept open loses its name at termination, however long the
+    // process object itself stays referenced.
+    let path="\\BaseNamedObjects\\terminated_process_handles";
+    let (object,_)=namespace::create_event(path,false,false);
+    let dying=NtHandleTable::new();let other=NtHandleTable::new();
+    let held=dying.insert(object.clone(),1).unwrap();dying.set_flags(held,2).unwrap();
+    let local=dying.new_object(NtObjectType::Event);let own=dying.insert(local.clone(),1).unwrap();
+    let watcher=other.insert(object.clone(),1).unwrap();
+    dying.close_all();
+    assert!(!dying.contains(held)&&!dying.contains(own),"protected or not, every handle closes");
+    assert_eq!(local.handle_refs.load(Ordering::Acquire),0);
+    assert_eq!(other.handle_count(watcher),Some(1),"another process's handle stands");
+    assert!(dying.insert(object.clone(),1).is_none(),"a terminated process takes no new handle");
+    assert_eq!(object.handle_refs.load(Ordering::Acquire),1);
+    assert_eq!(other.close_with_last(watcher),Some(true));
+    assert!(namespace::lookup_object(path,NtObjectType::Event).is_none());
+    drop(dying);
+}

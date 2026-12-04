@@ -35,7 +35,9 @@ pub fn run(class: u32, info: u64, length: u32, ret_len: u64) -> u64 {
     finish(Decision { ..decision }, info, ret_len, &bytes)
 }
 
-fn processors() -> u32 { cpu::count().max(1) }
+/// The processor count every per-processor class answers for, the one the PEB
+/// publishes (`elf_load::process_env::processor_count`). # C: O(1)
+fn processors() -> u32 { elf_load::process_env::processor_count() }
 
 fn produce(record: Record) -> Vec<u8> {
     match record {

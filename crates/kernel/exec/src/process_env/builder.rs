@@ -304,7 +304,7 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     // Left zero when the runtime owns the heap: its loader initialization
     // creates the process heap and publishes the handle in this slot.
     if heap == ProcessHeapOwner::Kernel { put_u64(&mut block, PEB_OFF + PEB_PROCESS_HEAP_OFF, PROCESS_HEAP_HANDLE); }
-    put_u32(&mut block, PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF, INITIAL_PROCESSOR_COUNT);
+    put_u32(&mut block, PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF, processor_count());
     put_u64(&mut block, PEB_OFF + PEB_API_SET_MAP_OFF, api_set_map);
     // Debug-channel options from the process's own WINEDEBUG, two pages above
     // the PEB where the runtime looks them up for every channel it resolves.
@@ -503,3 +503,9 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/arena.rs"]
 mod arena_tests;
+
+/// `PEB.NumberOfProcessors`: the processors the system information classes
+/// report, which is also the record count the runtime sizes its per-processor
+/// queries by (its random source reads one record per processor).
+/// # C: O(1)
+pub fn processor_count() -> u32 { cpu::count().max(1) }
