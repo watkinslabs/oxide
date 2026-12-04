@@ -1,6 +1,6 @@
 # Windows registry service
 
-FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31x`,`52`,`53`. Provides: one userspace registry owner for the initial Windows runtime.
+FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: one userspace registry owner for the initial Windows runtime.
 
 ## 1 Contract
 
@@ -9,15 +9,18 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31x`,`52`,`53`. Provides: one use
 - The owner exposes opaque 64-bit process-local key handles; predefined root handles cannot be closed and closed allocated handles become invalid.
 - Key and value lookup is case-insensitive and retains first-created display spelling.
 - Values retain Windows type tags and opaque byte payloads; UTF-16 conversion belongs to the Win32/advapi32 layer.
-- Persistence uses a versioned bounded file format, synced temporary-file replacement, and a synced containing directory. A malformed file is rejected rather than treated as an empty registry.
+- Persistence uses a versioned bounded file format, synced temporary-file replacement, and a synced containing directory. Format 2 stores each key's self-relative security descriptor; a format-1 file is upgraded at open (descriptors assigned by inheritance below the hive roots) and rewritten before the store serves. A malformed file is rejected rather than treated as an empty registry.
 - A runtime session opens one per-user database, marks mutations dirty, and flushes that same canonical owner explicitly; read-only sessions perform no write.
-- The typed service interface routes root and relative open/create, set, query, enumerate-keys, enumerate-values, and close through that session; responses carry the same opaque 64-bit handle, bounded result vectors, or an explicit error.
+- The typed service interface routes root and relative open/create, set, query, enumerate-keys, enumerate-values, descriptor query/set, and close through that session; opens and creates carry the desired access (a create also the creator's descriptor), and their responses carry the opaque 64-bit handle and the rights granted; other responses carry bounded result vectors or an explicit error.
 - Native NT key objects retain the service handle in the scheduler object; the
   service `CLOSE` is sent only when the final duplicated NT handle is removed,
   matching Wine's reference-counted server object lifetime.
 - The supported `NtNotifyChangeKey` value-mutation watch is owned by the key
   object, issuing TID, and IOSB; matching cancellation and final-object close
   complete the event and IOSB before removing the watch.
+  An asynchronous request completes the caller's event; a synchronous one
+  waits on a private event and returns the IOSB status, the caller's event
+  unused.
 - Hive transactions use a bounded, versioned export/import envelope owned by
   the same service. Export records are subtree-scoped; import validates and
   stages the decoded snapshot before committing it to the target key.
@@ -47,6 +50,7 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31x`,`52`,`53`. Provides: one use
 - persistence round-trip;
 - a first-run database holds only empty predefined roots;
 - malformed-file rejection;
+- access check per handle grant, create below an inheritable grant, descriptor query/set, descriptor persistence and format-1 upgrade, Default hive copy re-secured;
 - normal `windows-compat-test` execution.
 
 ## 3 Machine hive
@@ -55,11 +59,49 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31x`,`52`,`53`. Provides: one use
   account, owned by the system registry service (root) at
   `/var/lib/oxide/windows/machine.db`, endpoint
   `/run/oxide/windows/registry.sock`. Per-account databases hold HKCU only.
-- Caller identity is the connecting peer's credentials, as a key's security
-  descriptor grants administrators write and users read. Root mutates; other
-  callers open, query, enumerate and watch. A non-root create of a missing
-  key, set, delete, rename or hive load fails `ACCESS_DENIED`; a create of an
-  existing key requesting read rights opens it.
+- Every key carries a self-relative security descriptor (owner, group,
+  DACL, SACL). Caller identity is the token the shared NT identity derives
+  from the connecting peer's effective uid, gid and supplementary groups, the
+  same derivation as the kernel's NT token (`31ad`): uid 0 holds
+  Administrators, LocalSystem and the security, take-ownership, backup and
+  restore privileges; every other account holds Users, Interactive,
+  Authenticated Users, Everyone and its uid/gid SIDs.
+- An open runs the NT access check of the desired access (key generic
+  mapping; `MAXIMUM_ALLOWED` grants every allowed right) against the key's
+  descriptor and records the granted rights on the handle. A predefined root
+  handle is checked against the root key's descriptor at each use.
+
+| Operation through a handle | Needs |
+|---|---|
+| set value, delete value | `KEY_SET_VALUE` |
+| query value, enumerate values | `KEY_QUERY_VALUE` |
+| enumerate subkeys | `KEY_ENUMERATE_SUB_KEYS` |
+| watch | `KEY_NOTIFY` |
+| delete key | `DELETE` |
+| rename | `KEY_WRITE` |
+| query owner/group/DACL; SACL | `READ_CONTROL`; `ACCESS_SYSTEM_SECURITY` |
+| set owner/group; DACL; SACL | `WRITE_OWNER`; `WRITE_DAC`; `ACCESS_SYSTEM_SECURITY` |
+| hive save; hive load | backup privilege; restore privilege |
+| query key information, flush, close | none |
+
+- A create of a missing key needs `KEY_CREATE_SUB_KEY` on the deepest key
+  that exists; keys the same create adds are the creator's. Each new key's
+  descriptor follows the NT inheritance rules: owner and group from the
+  creator's descriptor, else the token; a DACL the creator names (not
+  defaulted) as given; else the parent's inheritable ACEs (generic rights
+  mapped, CREATOR OWNER/GROUP replaced, `INHERITED_ACE` set); else the
+  token's default DACL. The creator is granted its desired access. A create
+  of an existing key is an open. A set of owner requires an owner the caller
+  may assign.
+- Machine hive root: owner Administrators; protected, inherited DACL granting
+  Administrators and LocalSystem full control, CREATOR OWNER full control on
+  subkeys, Users `KEY_READ`. Account hive root: owner the account; protected,
+  inherited DACL granting the account, LocalSystem and Administrators full
+  control and restricted code `KEY_READ`.
+- Machine setup secures the audio endpoint store
+  `HKLM\Software\Microsoft\Windows\CurrentVersion\MMDevices\Audio`:
+  Users hold `KEY_READ | KEY_WRITE` inherited below it, so each session's
+  audio stack writes its own endpoints (deliberate deviation, KI-1514).
 - The per-account service is the account's single endpoint (`31d`): it
   serves HKCU and routes HKLM/HKCR roots, their handles and watches to the
   system service over a connection opened with the account's credentials.
@@ -71,11 +113,15 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31x`,`52`,`53`. Provides: one use
   less `Volatile Environment` (rewritten per logon) and `Software\Microsoft\
   Windows\CurrentVersion\Explorer\Shell Folders` (expanded paths naming the
   setup account's profile; shell folder resolution rebuilds it from `User
-  Shell Folders`); an absent per-account database is created from it.
+  Shell Folders`); an absent per-account database is created from it and
+  re-secured for its account: the root takes the account root descriptor
+  and every key below it the descriptor inheritance assigns.
 - The system endpoint is socket-activated: the service manager owns
   `/run/oxide/windows/registry.sock` (mode 0666) and passes the listener;
   `registryd --machine` binds it itself only when none is passed.
-- Hosted tests: routing by root/handle/watch, tag round-trip, root versus
-  account mutation outcome, create-existing as open, no machine value in a
-  per-account database, first-run copy of the Default hive, Default hive
-  exclusions, activation variables.
+- Hosted tests: routing by root/handle/watch, tag round-trip, Users read and
+  administrator write of the machine hive, create-existing as open, handle
+  grant per operation, inherited descriptors, descriptor query/set, privilege
+  for hive load, no machine value in a per-account database, first-run copy
+  of the Default hive and its re-securing, Default hive exclusions, audio
+  endpoint store descriptor, activation variables.

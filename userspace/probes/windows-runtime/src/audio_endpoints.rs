@@ -2,7 +2,7 @@
 //! service writes `MMDevices\Audio` and users only read it; here each
 //! account's mmdevapi writes the endpoints of its own session's sound
 //! server, so machine setup gives Users read and write on the subtree.
-//! Deliberate deviation, recorded in the ledger (KI-1512).
+//! Deliberate deviation, recorded in the ledger (KI-1514).
 
 use windows_registry::ntsec::{access::{KEY_ALL_ACCESS, KEY_READ, KEY_WRITE}, acl::{Ace, Acl, CONTAINER_INHERIT_ACE, INHERIT_ONLY_ACE}, descriptor::*, sid, Descriptor};
 use windows_registry::{Client, Request, Response, Root};
