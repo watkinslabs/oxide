@@ -79,7 +79,7 @@ pub fn pipe_to_file(inp: &PipeData, in_file: &File, out_file: &File,
     // `append` is false unconditionally: an `O_APPEND` splice output is
     // rejected by the admission ladder before any batch runs, so there is no
     // description here whose own flag could apply.
-    let iocb = WriteIocb { append: false, nowait: false,
+    let iocb = WriteIocb { append: false, nowait: false, atomic: false,
                            more: more_hint(user_more, len, n, queued) };
     let w = match if use_pos { out_file.pwrite_iocb(&buf[..n], *pos as i64, iocb) }
                   else { out_file.write_iocb(&buf[..n], iocb) } {

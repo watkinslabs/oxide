@@ -78,7 +78,7 @@ fn plain_write_carries_no_hint() {
 fn iocb_hint_reaches_the_backend() {
     let seen = Arc::new(Seen::default());
     let f = mk(Arc::new(HintOps(Arc::clone(&seen))), OpenFlags::O_RDWR);
-    let iocb = WriteIocb { append: false, nowait: false, more: true };
+    let iocb = WriteIocb { append: false, nowait: false, more: true, atomic: false };
     assert_eq!(f.write_iocb(b"hello", iocb), Ok(5));
     assert_eq!(seen.calls.load(O::Relaxed), 1);
     assert!(seen.more.load(O::Relaxed), "the hint must arrive, not be dropped in the ladder");
@@ -94,7 +94,7 @@ fn hint_and_nonblock_are_independent() {
     let seen = Arc::new(Seen::default());
     let f = mk(Arc::new(HintOps(Arc::clone(&seen))),
                OpenFlags::O_RDWR | OpenFlags::O_NONBLOCK);
-    let iocb = WriteIocb { append: false, nowait: false, more: true };
+    let iocb = WriteIocb { append: false, nowait: false, more: true, atomic: false };
     assert_eq!(f.write_iocb(b"abc", iocb), Ok(3));
     assert!(seen.more.load(O::Relaxed));
     assert!(seen.nonblock.load(O::Relaxed));
@@ -109,7 +109,7 @@ fn hintless_backend_still_receives_writes() {
     let seen = Arc::new(Seen::default());
     let f = mk(Arc::new(LegacyOps(Arc::clone(&seen))), OpenFlags::O_RDWR);
     assert_eq!(f.write(b"hello"), Ok(5));
-    assert_eq!(f.write_iocb(b"!", WriteIocb { append: false, nowait: false, more: true }), Ok(1));
+    assert_eq!(f.write_iocb(b"!", WriteIocb { append: false, nowait: false, more: true, atomic: false }), Ok(1));
     assert_eq!(seen.calls.load(O::Relaxed), 2, "both writes landed");
     assert_eq!(seen.bytes.load(O::Relaxed), 6);
     assert!(!seen.nonblock.load(O::Relaxed), "a blocking description took the blocking entry");
@@ -128,7 +128,7 @@ fn hintless_backend_still_receives_writes() {
 fn hinted_write_still_gated_on_fmode_write() {
     let seen = Arc::new(Seen::default());
     let f = mk(Arc::new(HintOps(Arc::clone(&seen))), OpenFlags::O_RDONLY);
-    let iocb = WriteIocb { append: false, nowait: false, more: true };
+    let iocb = WriteIocb { append: false, nowait: false, more: true, atomic: false };
     assert_eq!(f.write_iocb(b"nope", iocb), Err(VfsError::Ebadf));
     assert_eq!(seen.calls.load(O::Relaxed), 0);
 }

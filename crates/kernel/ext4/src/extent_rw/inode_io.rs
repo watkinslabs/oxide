@@ -8,7 +8,7 @@ impl Mount {
     /// Locate an inode slot without reading or copying its contents.
     /// # C: O(1) descriptor lookup
     pub(crate) fn inode_byte_offset(&self, ino: u32) -> Result<u64, MountError> {
-        let (group, index) = crate::gdt::locate_inode(&self.sb, ino)?;
+        let (group, index) = self.locate_inode(ino)?;
         let descriptor = self.group_desc(group)?;
         Ok(descriptor.inode_table * u64::from(self.sb.block_size)
             + u64::from(index) * u64::from(self.sb.inode_size))

@@ -105,6 +105,10 @@ pub struct BlockRequest {
     /// not a new caller write. Lifecycle owners may admit it while sealing
     /// new writes so pre-existing cache state reaches the medium.
     pub writeback:    bool,
+    /// The complete write payload must land or remain unchanged. Only a queue
+    /// with nonzero atomic-write limits may receive this semantic; drivers
+    /// advertising those limits own the all-or-nothing guarantee.
+    pub atomic:       bool,
 }
 
 impl Default for BlockRequest {
@@ -115,7 +119,7 @@ impl Default for BlockRequest {
     fn default() -> Self {
         Self { op: BlockOp::Read, start_block: 0, len_blocks: 0, buffer: Vec::new(), ioprio: sched::ioprio::DEFAULT,
                flags: crate::flags::RequestFlags::NONE, polled: false, crypt: None, writeback: false,
-               durability: crate::durability::Durability::NONE }
+               durability: crate::durability::Durability::NONE, atomic: false }
     }
 }
 
@@ -168,6 +172,12 @@ impl BlockRequest {
     /// Mark this as cache writeback after a caller write was admitted. # C: O(1)
     pub fn as_writeback(mut self) -> Self {
         self.writeback = true;
+        self
+    }
+
+    /// Require torn-write-free completion for the whole request. # C: O(1)
+    pub fn as_atomic(mut self) -> Self {
+        self.atomic = true;
         self
     }
 

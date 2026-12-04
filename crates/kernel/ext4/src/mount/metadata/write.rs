@@ -90,19 +90,56 @@ impl Mount {
     pub(crate) fn metadata_modify_ranges_seeded(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
     {
-        self.metadata_modify_ranges_seeded_if(ranges, seeds, modify, || Some(&[])).map(|_| ())
+        self.metadata_modify_ranges_seeded_bounded(ranges, seeds, self.blocks_count(), modify)
+    }
+
+    /// Resize-only publication after device-capacity preflight. `limit` is the
+    /// transaction's already-validated target geometry, not retained state. # C: O(N log N)
+    pub(crate) fn metadata_modify_ranges_seeded_bounded(&self, ranges: &[(u64, usize)],
+        seeds: &[(u64, &[u8])], limit: u64,
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        self.metadata_modify_ranges_seeded_bounded_with_gdt_if(ranges, seeds, limit, None, modify,
+            || Some(&[])).map(|_| ())
+    }
+
+    /// Resize publication makes descriptor length visible under the same state
+    /// lock as the metadata buffers carrying the new group. # C: O(N log N)
+    pub(crate) fn metadata_modify_ranges_seeded_resize(&self, ranges: &[(u64, usize)],
+        seeds: &[(u64, &[u8])], limit: u64, gdt_len: usize,
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
+    {
+        self.metadata_modify_ranges_seeded_bounded_with_gdt_if(ranges, seeds, limit, Some(gdt_len), modify,
+            || Some(&[])).map(|_| ())
     }
 
     /// # C: O(ranges log ranges + distinct block I/O)
     pub(crate) fn metadata_modify_ranges_seeded_if<'a>(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> Option<&'a [u64]>) -> Result<bool, MountError>
     {
+        self.metadata_modify_ranges_seeded_bounded_with_gdt_if(ranges, seeds, self.blocks_count(), None,
+            modify, admit)
+    }
+
+    pub(crate) fn metadata_modify_ranges_seeded_bounded_if<'a>(&self,
+        ranges: &[(u64, usize)], seeds: &[(u64, &[u8])], limit: u64,
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>,
+        admit: impl Fn() -> Option<&'a [u64]>) -> Result<bool, MountError>
+    {
+        self.metadata_modify_ranges_seeded_bounded_with_gdt_if(ranges, seeds, limit, None, modify, admit)
+    }
+
+    fn metadata_modify_ranges_seeded_bounded_with_gdt_if<'a>(&self, ranges: &[(u64, usize)],
+        seeds: &[(u64, &[u8])], limit: u64, gdt_len: Option<usize>,
+        modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>,
+        admit: impl Fn() -> Option<&'a [u64]>) -> Result<bool, MountError>
+    {
         if ranges.is_empty() { return Ok(admit().is_some()); }
         let bs = u64::from(self.sb.block_size);
         let mut lbas = Vec::with_capacity(ranges.len());
         for &(off, len) in ranges {
             let lba = off / bs;
-            if len == 0 || lba >= self.sb.blocks_count() || len as u64 > bs - off % bs {
+            if len == 0 || lba >= limit || len as u64 > bs - off % bs {
                 return Err(MountError::BadBlock);
             }
             lbas.push(lba);
@@ -111,11 +148,12 @@ impl Mount {
         lbas.dedup();
         let scope = if self.current_handle() { None }
             else { Some(self.begin_journal(crate::JournalCredits::new(lbas.len(), 0))?) };
-        let result = self.prepare_metadata_ranges(ranges, seeds, &lbas, modify, admit);
+        let result = self.prepare_metadata_ranges(ranges, seeds, &lbas, limit, gdt_len, modify, admit);
         match scope { Some(scope) => scope.finish(result), None => result }
     }
 
-    fn prepare_metadata_ranges<'a>(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])], lbas: &[u64],
+    fn prepare_metadata_ranges<'a>(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])], lbas: &[u64], limit: u64,
+        gdt_len: Option<usize>,
         mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> Option<&'a [u64]>)
         -> Result<bool, MountError>
     {
@@ -137,7 +175,7 @@ impl Mount {
             if self.should_fail_metadata_write_for_tests() { return Err(MountError::BlockIo); }
         }
         let Some(freed) = admit() else { return Ok(false); };
-        self.publish_prepared_with_frees(staged, freed)?;
+        self.publish_prepared_with_frees_bounded(staged, freed, limit, gdt_len)?;
         Ok(true)
     }
 
@@ -192,8 +230,15 @@ impl Mount {
     }
 
     fn publish_prepared_with_frees(&self, staged: Vec<StagedBlock>, freed: &[u64]) -> Result<(), MountError> {
+        self.publish_prepared_with_frees_bounded(staged, freed, self.blocks_count(), None)
+    }
+
+    fn publish_prepared_with_frees_bounded(&self, staged: Vec<StagedBlock>, freed: &[u64], limit: u64,
+        gdt_len: Option<usize>)
+        -> Result<(), MountError>
+    {
         let bs = self.sb.block_size as usize;
-        if staged.iter().any(|block| block.target_lba >= self.sb.blocks_count() || block.data.len() != bs) {
+        if staged.iter().any(|block| block.target_lba >= limit || block.data.len() != bs) {
             return Err(MountError::BadBlock);
         }
         let journal = self.has_data_journal();
@@ -212,6 +257,7 @@ impl Mount {
         }
         s.ensure_running_generation();
         s.metadata_epoch = s.metadata_epoch.wrapping_add(1);
+        if let Some(len) = gdt_len { s.gdt_len = len; }
         for block in staged {
             s.running_forgets.cancel(block.target_lba);
             s.running_buffers.as_mut().unwrap().insert(block.target_lba);

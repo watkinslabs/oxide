@@ -50,6 +50,9 @@ pub const STATX_BTIME:       u32 = 0x0000_0800;
 /// alignment pair. Request-GATED on purpose: resolving it can cost real work on
 /// a backend that has to consult the device, so a plain stat must not pay it.
 pub const STATX_DIOALIGN:    u32 = 0x0000_2000;
+/// Atomic-write unit fields and support attribute are request-gated because
+/// deriving them may consult filesystem and queue geometry.
+pub const STATX_WRITE_ATOMIC: u32 = 0x0001_0000;
 /// `STATX_CHANGE_COOKIE` (statx(2) ABI, bit 30) — the
 /// caller wants / the kernel filled `stx_change_attr`, the opaque monotonic
 /// change cookie an NFS-style client compares to detect a modification without
@@ -92,6 +95,7 @@ pub const STATX_ATTR_AUTOMOUNT: u64 = 0x0000_1000;
 pub const STATX_ATTR_VERITY:    u64 = 0x0010_0000;
 /// `STATX_ATTR_DAX` — the inode is served directly from persistent memory.
 pub const STATX_ATTR_DAX:       u64 = 0x0020_0000;
+pub const STATX_ATTR_WRITE_ATOMIC: u64 = 0x0040_0000;
 /// The pair the VFS advertises as authoritative on EVERY inode,
 /// independent of the backend. A backend's own
 /// `attributes_mask` is OR'd on top.
@@ -132,6 +136,10 @@ pub struct Kstat {
     /// Direct-I/O file-offset and length alignment, valid only with
     /// `STATX_DIOALIGN` in `result_mask`.
     pub dio_offset_align: u32,
+    pub atomic_write_unit_min: u32,
+    pub atomic_write_unit_max: u32,
+    pub atomic_write_segments_max: u32,
+    pub atomic_write_unit_max_opt: u32,
     pub result_mask: u32,
     pub attributes: u64,
     pub attributes_mask: u64,
@@ -366,12 +374,31 @@ pub fn generic_fillattr_with_super(inode: &Inode, idmap: &Idmap, sb: Option<&Sup
         // `result_mask` so a caller cannot read a fabricated alignment.
         dio_mem_align: 0,
         dio_offset_align: 0,
+        atomic_write_unit_min: 0,
+        atomic_write_unit_max: 0,
+        atomic_write_segments_max: 0,
+        atomic_write_unit_max_opt: 0,
         // Every base field above is filled; add BTIME only when present so
         // `stx_mask` reflects exactly the valid fields, no more.
         result_mask: STATX_BASIC_STATS | btime_bit,
         attributes,
         attributes_mask: STATX_ATTR_IMMUTABLE | STATX_ATTR_APPEND,
     }
+}
+
+/// Fill the request-gated atomic-write report. A zero minimum is a known
+/// unsupported answer: mask bits are still set while values and support stay
+/// clear. Linux 7.2 exposes exactly one user segment. # C: O(1)
+pub fn fill_statx_atomic_writes(st: &mut Kstat, unit_min: u32, unit_max: u32,
+    unit_max_opt: u32) {
+    st.result_mask |= STATX_WRITE_ATOMIC;
+    st.attributes_mask |= STATX_ATTR_WRITE_ATOMIC;
+    if unit_min == 0 { return; }
+    st.atomic_write_unit_min = unit_min;
+    st.atomic_write_unit_max = unit_max;
+    st.atomic_write_unit_max_opt = unit_max_opt;
+    st.atomic_write_segments_max = 1;
+    st.attributes |= STATX_ATTR_WRITE_ATOMIC;
 }
 
 /// `st_blocks` (Linux `stat.st_blocks`): the count of 512-byte units the file

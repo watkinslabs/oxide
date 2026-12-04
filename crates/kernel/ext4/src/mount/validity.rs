@@ -161,14 +161,14 @@ impl crate::mount::Mount {
     /// superblock, bitmap, or inode table as user file data. # C: O(zones)
     pub(crate) fn check_inode_blocks(&self, start: u64, len: u64) -> Result<(), crate::mount::MountError> {
         let zones = if self.behaviour().block_validity { self.system_zones.as_slice() } else { &[] };
-        if !range_allowed(zones, self.sb.first_data_block, self.sb.blocks_count(), start, len) {
+        if !range_allowed(zones, self.sb.first_data_block, self.blocks_count(), start, len) {
             return Err(crate::mount::MountError::BadBlock);
         }
         Ok(())
     }
 }
 
-fn range_allowed(zones: &[(u64, u64)], first_data: u32, total: u64, start: u64, len: u64) -> bool {
+pub(crate) fn range_allowed(zones: &[(u64, u64)], first_data: u32, total: u64, start: u64, len: u64) -> bool {
     // ext4_sb_block_valid checks geometry even when the system-zone tree is absent.
     if start <= u64::from(first_data) { return false; }
     let Some(end) = start.checked_add(len) else { return false; };

@@ -50,8 +50,9 @@ pub const COMPAT_STABLE_INODES: u32 = 0x0800;
 pub(crate) const SB_OFF_FLAGS: usize = 0x160;
 pub(crate) const SIGNED_HASH: u32 = 1;
 pub(crate) const UNSIGNED_HASH: u32 = 2;
-pub(super) const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
+pub(crate) const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
+pub(crate) const COMPAT_RESIZE_INODE: u32 = 0x0010;
 /// Extended attributes may occupy inode bodies and external blocks.
 pub const COMPAT_EXT_ATTR: u32 = 0x0008;
 pub const COMPAT_FAST_COMMIT: u32 = 0x0400;
@@ -259,6 +260,7 @@ pub struct Superblock {
 /// Field offsets we mutate when persisting counter updates back to
 /// the on-disk superblock. Exposed for `mount`'s writeback path.
 pub const SB_OFF_FREE_BLOCKS_LO: usize = 0x0C;
+pub const SB_OFF_INODES_COUNT:   usize = 0x00;
 pub const SB_OFF_BLOCKS_LO:      usize = 0x04;
 pub const SB_OFF_FREE_INODES:    usize = 0x10;
 /// `s_r_blocks_count_lo` (__le32 @0x08) — blocks reserved for the super-user.

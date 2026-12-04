@@ -46,6 +46,9 @@ pub struct QueueLimits {
     max_hw_discard_sectors: u32,
     max_discard_sectors: u32,
     discard_granularity: u32,
+    atomic_write_unit_min: u32,
+    atomic_write_unit_max: u32,
+    atomic_write_boundary: u32,
     features: QueueFeatures,
 }
 
@@ -63,7 +66,9 @@ impl QueueLimits {
             logical_block_size, physical_block_size, io_min, io_opt,
             max_write_zeroes_sectors: 0, max_write_zeroes_unmap_sectors: 0,
             max_hw_discard_sectors: 0, max_discard_sectors: 0,
-            discard_granularity: 0, features: QueueFeatures::empty(),
+            discard_granularity: 0, atomic_write_unit_min: 0,
+            atomic_write_unit_max: 0, atomic_write_boundary: 0,
+            features: QueueFeatures::empty(),
         })
     }
 
@@ -128,6 +133,56 @@ impl QueueLimits {
     pub const fn max_discard_sectors(self) -> u32 { self.max_discard_sectors }
     /// Discard alignment unit in bytes; zero means discard unsupported. # C: O(1)
     pub const fn discard_granularity(self) -> u32 { self.discard_granularity }
+
+    /// Add the effective atomic-write units a device guarantees. Units and
+    /// boundary are bytes; zero boundary means no boundary beyond `unit_max`.
+    /// The fields are one capability: invalid or partial tuples are rejected
+    /// instead of leaving an advertised limit no submission gate can honor.
+    /// # C: O(1)
+    pub const fn with_atomic_writes(mut self, unit_min: u32, unit_max: u32,
+        boundary: u32) -> KResult<Self> {
+        if unit_min == 0 || !unit_min.is_power_of_two() || !unit_max.is_power_of_two()
+            || unit_min > unit_max || !multiple_of(unit_min, self.logical_block_size)
+            || !multiple_of(unit_max, unit_min)
+            || (boundary != 0 && (!boundary.is_power_of_two()
+                || !multiple_of(boundary, unit_max))) {
+            return Err(BlockError::Einval);
+        }
+        self.atomic_write_unit_min = unit_min;
+        self.atomic_write_unit_max = unit_max;
+        self.atomic_write_boundary = boundary;
+        Ok(self)
+    }
+
+    /// Remove atomic-write publication while preserving all other topology.
+    /// Partition views use this when their start is not hardware-aligned.
+    /// # C: O(1)
+    pub const fn without_atomic_writes(mut self) -> Self {
+        self.atomic_write_unit_min = 0;
+        self.atomic_write_unit_max = 0;
+        self.atomic_write_boundary = 0;
+        self
+    }
+
+    /// Minimum and maximum torn-write-free request sizes in bytes. Zero means
+    /// unsupported and is reported only as the pair `(0, 0)`. # C: O(1)
+    pub const fn atomic_write_unit_min(self) -> u32 { self.atomic_write_unit_min }
+    pub const fn atomic_write_unit_max(self) -> u32 { self.atomic_write_unit_max }
+    pub const fn atomic_write_boundary(self) -> u32 { self.atomic_write_boundary }
+
+    /// Validate one request against the canonical queue geometry. Start and
+    /// length use this device's logical blocks. # C: O(1)
+    pub const fn admits_atomic_write(self, start_block: u64, len_blocks: u32) -> bool {
+        if self.atomic_write_unit_min == 0 || len_blocks == 0 { return false; }
+        let Some(start) = start_block.checked_mul(self.logical_block_size as u64) else { return false; };
+        let len = len_blocks as u64 * self.logical_block_size as u64;
+        if len > self.atomic_write_unit_max as u64
+            || len % self.atomic_write_unit_min as u64 != 0 { return false; }
+        start % self.atomic_write_unit_min as u64 == 0
+            && (self.atomic_write_boundary == 0
+                || start / self.atomic_write_boundary as u64
+                    == (start + len - 1) / self.atomic_write_boundary as u64)
+    }
     /// Immutable queue features. # C: O(1)
     pub const fn features(self) -> QueueFeatures { self.features }
 
@@ -155,6 +210,9 @@ impl QueueLimits {
             "discard_max_hw_bytes" => Some((self.max_hw_discard_sectors as u64) * LINUX_SECTOR_BYTES as u64),
             "discard_max_bytes" => Some((self.max_discard_sectors as u64) * LINUX_SECTOR_BYTES as u64),
             "discard_granularity" => Some(self.discard_granularity.into()),
+            "atomic_write_unit_min_bytes" => Some(self.atomic_write_unit_min.into()),
+            "atomic_write_unit_max_bytes" => Some(self.atomic_write_unit_max.into()),
+            "atomic_write_boundary_bytes" => Some(self.atomic_write_boundary.into()),
             "stable_writes" => Some(self.features.contains(QueueFeatures::STABLE_WRITES) as u64),
             "fua" => Some(self.fua() as u64),
             _ => None,

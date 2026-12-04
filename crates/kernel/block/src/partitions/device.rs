@@ -43,7 +43,15 @@ impl BlockDevice for PartitionDevice {
             synchronous: parent.synchronous,
         })
     }
-    fn queue_limits(&self) -> KResult<QueueLimits> { self.parent.queue_limits() }
+    fn queue_limits(&self) -> KResult<QueueLimits> {
+        let limits = self.parent.queue_limits()?;
+        let start = self.start_block.checked_mul(u64::from(self.block_size()))
+            .ok_or(BlockError::Einval)?;
+        let align = u64::from(limits.atomic_write_boundary()
+            .max(limits.atomic_write_unit_min()));
+        if align != 0 && start % align != 0 { Ok(limits.without_atomic_writes()) }
+        else { Ok(limits) }
+    }
     fn supports_discard(&self) -> bool { self.parent.supports_discard() }
     fn capacity_blocks(&self) -> u64 { self.capacity_blocks }
     fn submit(&self, mut request: BlockRequest, completion: BlockCompletion) {
@@ -77,6 +85,17 @@ mod tests {
     use alloc::vec;
     use sync::TaskList;
 
+    struct AtomicParent(Arc<dyn BlockDevice>);
+    impl BlockDevice for AtomicParent {
+        fn block_size(&self) -> u32 { self.0.block_size() }
+        fn queue_limits(&self) -> KResult<QueueLimits> {
+            QueueLimits::for_logical_block_size(512)?.with_atomic_writes(512, 4096, 4096)
+        }
+        fn capacity_blocks(&self) -> u64 { self.0.capacity_blocks() }
+        fn submit_sync(&self, request: &mut BlockRequest) -> KResult<()> { self.0.submit_sync(request) }
+        fn flush(&self) -> KResult<()> { self.0.flush() }
+    }
+
     #[test]
     fn partition_io_is_rebased_and_cannot_escape_its_extent() {
         let parent: Arc<dyn BlockDevice> = MemDisk::<TaskList>::new(512, 16);
@@ -89,5 +108,14 @@ mod tests {
         let mut overrun = BlockRequest { op: BlockOp::Read, start_block: 4, len_blocks: 1, buffer: vec![0; 512], ..Default::default() };
         assert_eq!(view.submit_sync(&mut overrun), Err(BlockError::Eio));
         assert_eq!(overrun.start_block, 4, "failed requests remain in partition coordinates");
+    }
+
+    #[test]
+    fn partition_atomic_capability_requires_an_aligned_start() {
+        let parent: Arc<dyn BlockDevice> = Arc::new(AtomicParent(MemDisk::<TaskList>::new(512, 32)));
+        let aligned = PartitionDevice::new(parent.clone(), 8, 8).unwrap();
+        let shifted = PartitionDevice::new(parent, 1, 8).unwrap();
+        assert_eq!(aligned.queue_limits().unwrap().atomic_write_unit_max(), 4096);
+        assert_eq!(shifted.queue_limits().unwrap().atomic_write_unit_max(), 0);
     }
 }

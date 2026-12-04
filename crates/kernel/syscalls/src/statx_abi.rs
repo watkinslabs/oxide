@@ -188,6 +188,12 @@ pub fn cp_statx(st: &Kstat, p: &StatxPathInfo, request_mask: u32) -> [u8; STATX_
         put_u32(&mut b, off::DIO_MEM_ALIGN, st.dio_mem_align);
         put_u32(&mut b, off::DIO_OFFSET_ALIGN, st.dio_offset_align);
     }
+    if st.result_mask & vfs::getattr::STATX_WRITE_ATOMIC != 0 {
+        put_u32(&mut b, off::ATOMIC_WRITE_UNIT_MIN, st.atomic_write_unit_min);
+        put_u32(&mut b, off::ATOMIC_WRITE_UNIT_MAX, st.atomic_write_unit_max);
+        put_u32(&mut b, off::ATOMIC_WRITE_SEGMENTS_MAX, st.atomic_write_segments_max);
+        put_u32(&mut b, off::ATOMIC_WRITE_UNIT_MAX_OPT, st.atomic_write_unit_max_opt);
+    }
     b
 }
 
@@ -227,6 +233,8 @@ mod tests {
             ctime: Timespec64 { sec: 1_700_000_000, nsec: 999_999_999 },
             btime: Some(Timespec64::from_secs(1_400_000_000)),
             dev: vfs::Devt::from_kdev(7), change_cookie: 0, dio_mem_align: 0, dio_offset_align: 0,
+            atomic_write_unit_min: 0, atomic_write_unit_max: 0,
+            atomic_write_segments_max: 0, atomic_write_unit_max_opt: 0,
             result_mask: STATX_BASIC_STATS | STATX_BTIME,
             attributes: STATX_ATTR_IMMUTABLE,
             attributes_mask: STATX_ATTR_IMMUTABLE | STATX_ATTR_APPEND | STATX_ATTR_AUTOMOUNT | STATX_ATTR_DAX,
@@ -314,6 +322,20 @@ mod tests {
         // The neighbouring field is untouched: a four-byte offset slip here
         // would corrupt `stx_subvol` instead.
         assert_eq!(rd_u64(&b, off::SUBVOL), 0);
+    }
+
+    #[test]
+    fn atomic_write_capability_reaches_its_four_wire_fields() {
+        let mut st = sample();
+        vfs::getattr::fill_statx_atomic_writes(&mut st, 4096, 65536, 0);
+        let b = cp_statx(&st, &StatxPathInfo::default(), vfs::getattr::STATX_WRITE_ATOMIC);
+        assert_eq!(rd_u32(&b, off::MASK) & vfs::getattr::STATX_WRITE_ATOMIC,
+            vfs::getattr::STATX_WRITE_ATOMIC);
+        assert_eq!(rd_u32(&b, off::ATOMIC_WRITE_UNIT_MIN), 4096);
+        assert_eq!(rd_u32(&b, off::ATOMIC_WRITE_UNIT_MAX), 65536);
+        assert_eq!(rd_u32(&b, off::ATOMIC_WRITE_SEGMENTS_MAX), 1);
+        assert_eq!(rd_u32(&b, off::ATOMIC_WRITE_UNIT_MAX_OPT), 0);
+        assert_ne!(rd_u64(&b, off::ATTRIBUTES) & vfs::getattr::STATX_ATTR_WRITE_ATOMIC, 0);
     }
 
     /// `stx_mask` reports exactly what was FILLED, never what was requested.

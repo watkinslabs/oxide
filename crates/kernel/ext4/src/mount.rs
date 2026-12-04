@@ -53,6 +53,7 @@ pub(crate) mod errors;
 pub(crate) use errors::{ErrorPhase, ErrorDisposition};
 #[cfg(not(target_os = "oxide-kernel"))]
 mod faults;
+mod geometry;
 mod io;
 mod indirect;
 pub(crate) mod inline;
@@ -63,10 +64,11 @@ pub(crate) use lifecycle::OrphanRecoveryScope;
 mod mmp;
 mod ownership;
 mod quota;
+mod resize;
 pub(crate) mod sb_update;
 mod tune;
 pub(crate) use tune::TuneState;
-mod validity;
+pub(crate) mod validity;
 #[cfg(test)]
 mod external_journal_tests;
 
@@ -123,6 +125,8 @@ pub enum MountError {
     UnsupportedFeature,
     /// Another writer or filesystem checker owns the MMP record.
     MultipleMount,
+    /// Another context owns online resize admission.
+    ResizeBusy,
     /// MMP admission was interrupted before ownership was established.
     MountInterrupted,
     /// The MMP record magic is malformed.
@@ -427,6 +431,7 @@ pub struct Mount {
     pub(crate) forced_shutdown: ::core::sync::atomic::AtomicBool,
     /// Serializes forced shutdown and explicit journal checkpoint operations.
     pub(crate) ioctl_control: sched::live::Mutex<()>,
+    pub(crate) resize_owner: ::core::sync::atomic::AtomicU64,
     /// Pending persistence hint; err remains the sole error-history owner.
     pub(crate) error_record_dirty: AtomicBool,
     pub(crate) batch_full: ::core::sync::atomic::AtomicBool,

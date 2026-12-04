@@ -88,10 +88,15 @@ const POINT_NEVER: u64 = 2;
 impl CrashDisk {
     /// Build a device seeded with `image`, powered on and not yet armed.
     pub fn new(image: &[u8], sector: u32) -> Arc<Self> {
-        let cap = (image.len() as u64) / (sector as u64);
+        Self::new_with_capacity(image, sector, (image.len() as u64) / u64::from(sector))
+    }
+
+    /// Build a device with zero-filled capacity beyond the seeded image. # C: O(image)
+    pub fn new_with_capacity(image: &[u8], sector: u32, cap: u64) -> Arc<Self> {
+        assert!(cap >= (image.len() as u64) / u64::from(sector));
         let inner: Arc<MemDisk<TaskList>> = MemDisk::new(sector, cap);
         let mut req = BlockRequest {
-            op: BlockOp::Write, start_block: 0, len_blocks: cap as u32,
+            op: BlockOp::Write, start_block: 0, len_blocks: (image.len() / sector as usize) as u32,
             buffer: image.to_vec(), ..Default::default() };
         inner.submit_sync(&mut req).expect("seed crash disk");
         Arc::new(Self {

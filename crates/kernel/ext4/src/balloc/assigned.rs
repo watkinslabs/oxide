@@ -78,7 +78,7 @@ impl Mount {
                 self.publish_allocation_change(group, &descriptors, off, &disk, super::FreeCount::Blocks(delta),
                     &[], |_, _| Ok(()), if assigned { &[] } else { &changed_blocks })?;
                 for block in changed_blocks { changed_bit(block); }
-                if indexed { self.update_group_summary(group, &disk); }
+                if indexed { self.update_group_summary(group, &disk, self.sb.clusters_in_group(group)); }
                 changed = changed.checked_add(u32::try_from(changed_count).map_err(|_| MountError::BadBlock)?)
                     .ok_or(MountError::BadBlock)?;
             }

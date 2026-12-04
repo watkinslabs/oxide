@@ -42,12 +42,24 @@ fn four_groups(groups: [(u64, u64, u64); 4]) -> Mount {
         }
     }
     mount.system_zones = build_system_zones(sb, superblock_offset, &descriptors);
+    let format = mount.sb;
+    mount.metadata_modify_ranges(&[(superblock_offset, crate::superblock::SUPERBLOCK_LEN)],
+        |_, bytes| {
+            bytes[crate::superblock::SB_OFF_BLOCKS_LO..crate::superblock::SB_OFF_BLOCKS_LO + 4]
+                .copy_from_slice(&format.blocks_count_lo.to_le_bytes());
+            bytes[crate::superblock::SB_OFF_BLOCKS_HI..crate::superblock::SB_OFF_BLOCKS_HI + 4]
+                .copy_from_slice(&format.blocks_count_hi.to_le_bytes());
+            crate::csum::stamp_superblock_csum(&format, bytes);
+            Ok(())
+        }).unwrap();
     mount
 }
 
 fn expect_ranges(mount: &Mount, ranges: &[(u64, u64, bool)]) {
+    let zones = if mount.behaviour().block_validity { mount.system_zones.as_slice() } else { &[] };
     for &(start, count, expected) in ranges {
-        assert_eq!(mount.check_inode_blocks(start, count).is_ok(), expected,
+        assert_eq!(super::range_allowed(zones, mount.sb.first_data_block,
+            mount.sb.blocks_count(), start, count), expected,
             "start={start} count={count}");
     }
 }

@@ -1,13 +1,13 @@
 // Hosted unit tests covering the BlockDevice + PageCache surface per `17§9`.
 
 extern crate alloc;
+mod atomic_write;
 use super::*;
 use alloc::boxed::Box;
 use crate::blockdev::{BlockDevice, BlockRequest, MemDisk};
 use crate::pagecache::{CachedPage, PageCache};
 use crate::types::{BlockError, BlockOp, InodeId, PageFlags, PAGE_BYTES};
 use crate::{QueueLimits, MAX_DISCARD_SECTORS};
-
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;

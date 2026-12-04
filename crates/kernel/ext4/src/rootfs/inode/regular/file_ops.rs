@@ -66,6 +66,14 @@ impl FileOps for Ext4RegFileOps {
         })
     }
 
+    fn can_atomic_write(&self, inode: &Inode) -> bool {
+        crate::rootfs::inode::atomic::can_write(inode)
+    }
+
+    fn atomic_write_file(&self, file: &vfs::File, off: u64, buf: &[u8]) -> KResult<usize> {
+        crate::rootfs::inode::atomic::write(file, off, buf)
+    }
+
     fn direct_io_alignment(&self, file: &vfs::File) -> usize {
         file.inode().private::<Ext4FileData>().map_or(0, |d| {
             if file.inode().i_flags() & vfs::inode::S_ENCRYPTED != 0 {
@@ -306,6 +314,30 @@ impl FileOps for Ext4RegFileOps {
             }
             FileIoctlCmd::Ext4Checkpoint { flags, cap_sys_admin } => {
                 crate::rootfs::inode::control_ioctl::checkpoint(file.inode(), flags, cap_sys_admin)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4ResizePrepare { cap_sys_resource, reject_bigalloc } => {
+                crate::rootfs::inode::control_ioctl::resize_prepare(
+                    file.inode(), cap_sys_resource, reject_bigalloc)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4ResizeEnd => {
+                crate::rootfs::inode::control_ioctl::resize_end(file.inode())?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4GroupExtend { blocks, cap_sys_resource } => {
+                crate::rootfs::inode::control_ioctl::group_extend(
+                    file.inode(), blocks, cap_sys_resource)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4GroupAdd { input, cap_sys_resource } => {
+                crate::rootfs::inode::control_ioctl::group_add(
+                    file.inode(), input, cap_sys_resource)?;
+                Ok(FileIoctlReply::Done)
+            }
+            FileIoctlCmd::Ext4ResizeFs { blocks, cap_sys_resource } => {
+                crate::rootfs::inode::control_ioctl::resize_fs(
+                    file.inode(), blocks, cap_sys_resource)?;
                 Ok(FileIoctlReply::Done)
             }
             FileIoctlCmd::EnableVerity(arg) => {

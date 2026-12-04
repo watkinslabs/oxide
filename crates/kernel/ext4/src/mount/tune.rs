@@ -98,7 +98,7 @@ impl Mount {
             errors_behavior: rd16(&b, SB_OFF_ERRORS), mnt_count: rd16(&b, SB_OFF_MNT_COUNT),
             max_mnt_count: rd16(&b, SB_OFF_MNT_COUNT + 2), raid_stride: rd16(&b, SB_OFF_RAID_STRIDE),
             last_check_time: u64::from(rd32(&b, OFF_LASTCHECK)), reserved_blocks: self.live_reserved_blocks(),
-            blocks_count: self.sb.blocks_count(), default_mnt_opts: rd32(&b, SB_OFF_DEFAULT_MOUNT_OPTS),
+            blocks_count: self.blocks_count(), default_mnt_opts: rd32(&b, SB_OFF_DEFAULT_MOUNT_OPTS),
             reserved_uid: u32::from(rd16(&b, OFF_DEF_RESUID)) | u32::from(rd16(&b, OFF_DEF_RESUID_HI)) << 16,
             reserved_gid: u32::from(rd16(&b, OFF_DEF_RESGID)) | u32::from(rd16(&b, OFF_DEF_RESGID_HI)) << 16,
             raid_stripe_width: rd32(&b, SB_OFF_RAID_STRIPE_WIDTH), encoding: rd16(&b, SB_OFF_ENCODING),
@@ -114,7 +114,7 @@ impl Mount {
         if !p.mount_opts.contains(&0) { return Err(VfsError::E2big); }
         if p.set_flags & !TUNE_SUPPORTED != 0 { return Err(VfsError::Eopnotsupp); }
         if p.set_flags & TUNE_ERRORS != 0 && p.errors_behavior > 3 { return Err(VfsError::Einval); }
-        if p.set_flags & TUNE_RESERVED_BLOCKS != 0 && p.reserved_blocks > self.sb.blocks_count() / 2 { return Err(VfsError::Einval); }
+        if p.set_flags & TUNE_RESERVED_BLOCKS != 0 && p.reserved_blocks > self.blocks_count() / 2 { return Err(VfsError::Einval); }
         if p.set_flags & TUNE_DEF_HASH != 0 && (p.def_hash_alg > MAX_HASH_ALG || p.def_hash_alg == SIPHASH_ALG) { return Err(VfsError::Einval); }
         if p.set_flags & TUNE_FEATURES != 0 && p.set_flags & TUNE_EDIT_FEATURES != 0 { return Err(VfsError::Einval); }
         let (compat, incompat, ro) = (self.live_feature_compat(), self.live_feature_incompat(), self.live_feature_ro_compat());

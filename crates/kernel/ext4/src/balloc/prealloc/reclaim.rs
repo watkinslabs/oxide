@@ -8,12 +8,13 @@ impl Mount {
     /// # C: O(N_groups * N_PAs + released PA blocks)
     pub(crate) fn discard_inode_preallocations(&self, needed: u32) -> Result<u32, MountError> {
         if needed == 0 { return Ok(0); }
+        let groups = self.group_count();
         let removed = {
             let mut state = self.state.lock();
             super::inode::prune(&mut state.inode_prealloc);
             let mut removed: Vec<(u32, Arc<super::inode::InodePrealloc>)> = Vec::new();
             let mut selected = 0u32;
-            for group in 0..self.sb.group_count() {
+            for group in 0..groups {
                 if selected >= needed { break; }
                 for (&ino, entries) in state.inode_prealloc.iter_mut() {
                     entries.retain(|pa| {

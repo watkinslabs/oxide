@@ -35,7 +35,7 @@ impl Mount {
     /// says the work finished is the only part that is journalled.
     /// # C: O(itable bytes) I/O
     pub fn init_inode_table(&self, n: u32) -> Result<bool, MountError> {
-        if n >= self.sb.group_count() { return Err(gdt::GdtError::BadLen.into()); }
+        if n >= self.group_count() { return Err(gdt::GdtError::BadLen.into()); }
         self.run_journaled(crate::JournalCredits::new(1, 0), |m| m.init_inode_table_in_transaction(n))
     }
 
@@ -62,7 +62,7 @@ impl Mount {
             return Err(MountError::Gdt(gdt::GdtError::BadItableUnused));
         }
         let table = gdt::parse_descriptor(&gdt_bytes, n, &self.sb)?.inode_table;
-        if table.checked_add(u64::from(geom.blocks_per_table)).is_none_or(|end| end > self.sb.blocks_count()) {
+        if table.checked_add(u64::from(geom.blocks_per_table)).is_none_or(|end| end > self.blocks_count()) {
             return Err(MountError::BadBlock);
         }
         let bs = self.sb.block_size as u64;
@@ -88,7 +88,7 @@ impl Mount {
     /// there on is already done.
     /// # C: O(N_groups) + O(itable bytes) I/O
     pub fn init_next_inode_table(&self, from: u32) -> Result<Option<u32>, MountError> {
-        let groups = self.sb.group_count();
+        let groups = self.group_count();
         let gdt_bytes = self.read_gdt_bytes()?;
         let next = decide::next_unzeroed_group(from, groups,
             |g| gdt::inode_zeroed(&gdt_bytes, g, &self.sb));

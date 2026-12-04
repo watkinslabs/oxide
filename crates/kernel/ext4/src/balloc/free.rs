@@ -138,7 +138,9 @@ impl Mount {
             else { self.adjust_free_count(slot, super::FreeCount::Blocks(freed_blocks.len() as i64)) }
         }, || should_free().map(|free| if free { freed_blocks.as_slice() } else { &[] }))?;
         if published && should_free() == Some(true) && self.optimize_scan() {
-            for (group, _, bitmap) in bitmaps { self.update_group_summary(group, &bitmap); }
+            for (group, _, bitmap) in bitmaps {
+                self.update_group_summary(group, &bitmap, self.sb.clusters_in_group(group));
+            }
         }
         if published && should_free() == Some(true) {
             let mut state = self.state.lock();

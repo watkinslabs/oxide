@@ -63,7 +63,7 @@ impl Mount {
             plan.add_inode(raw.ino)?;
             plan.add_unknown_metadata(depth + split)?;
             self.plan_free_blocks(&mut plan, &retired, &[])?;
-            plan.add_unknown_allocation_groups((split + detached).min(self.sb.group_count() as usize))?;
+            plan.add_unknown_allocation_groups((split + detached).min(self.group_count() as usize))?;
             plan.add_revokes(split + detached)?;
             if !retired.is_empty() || split + detached != 0 { self.plan_inode_quota(&mut plan, raw.ino)?; }
             let credits = plan.finish()?;

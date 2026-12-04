@@ -53,7 +53,7 @@ impl Mount {
             h.depth == 0 && usize::from(h.entries) + blocks <= usize::from(h.max)
         };
         if inline || inline_extents_fit {
-            plan.add_unknown_allocation_groups(blocks.min(self.sb.group_count() as usize))?;
+            plan.add_unknown_allocation_groups(blocks.min(self.group_count() as usize))?;
             plan.add_revokes(blocks)?;
         } else {
             self.plan_mapping_growth(plan, parent, blocks)?;

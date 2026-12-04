@@ -72,6 +72,8 @@ pub struct RwEffect {
     pub dsync: bool,
     /// Effective `IOCB_SYNC`.
     pub sync: bool,
+    /// Effective `IOCB_ATOMIC`.
+    pub atomic: bool,
 }
 
 /// Resolve one io_uring or vectored-I/O flag word against the open
@@ -81,11 +83,19 @@ pub struct RwEffect {
 pub fn rwf_effect(file: &vfs::File, flags: u64, dir: RwDir) -> Result<RwEffect, Errno> {
     let caps = RwCaps {
         nowait: file.f_mode().contains(vfs::Fmode::NOWAIT),
+        atomic_write: file.f_mode().contains(vfs::Fmode::CAN_ATOMIC_WRITE),
         o_append: file.flags().contains(vfs::OpenFlags::O_APPEND),
         inode_append_only: vfs::inode::is_append(file.inode()),
         ..RwCaps::default()
     };
     kiocb_set_rw_flags(flags, dir, &caps)
+}
+
+/// Linux imports an atomic write as one `ITER_UBUF`, so a non-empty request
+/// must contain exactly one userspace segment. Keep that generic iterator
+/// rule here rather than teaching ext4 about syscall iovecs. # C: O(1)
+pub fn atomic_iov_admission(segments: u64) -> Result<(), Errno> {
+    if segments == 1 { Ok(()) } else { Err(Errno::Einval) }
 }
 
 /// `kiocb_set_rw_flags()` in Linux's exact
@@ -112,6 +122,7 @@ pub fn kiocb_set_rw_flags(flags: u64, dir: RwDir, caps: &RwCaps) -> Result<RwEff
         nowait: flags & RWF_NOWAIT != 0,
         dsync:  flags & (RWF_DSYNC | RWF_SYNC) != 0,
         sync:   flags & RWF_SYNC != 0,
+        atomic: flags & RWF_ATOMIC != 0,
     };
     if flags & RWF_NOAPPEND != 0 && eff.append {
         // Clearing IOCB_APPEND on an append-only INODE is EPERM, not a silent
@@ -199,6 +210,14 @@ pub fn iov_import_seg(len: u64, total: u64) -> Result<IovSeg, Errno> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_write_has_one_segment_maximum() {
+        assert_eq!(atomic_iov_admission(1), Ok(()));
+        assert_eq!(atomic_iov_admission(0), Err(Errno::Einval));
+        assert_eq!(atomic_iov_admission(2), Err(Errno::Einval));
+        assert_eq!(atomic_iov_admission(UIO_MAXIOV), Err(Errno::Einval));
+    }
 
     /// The 64-bit rule: the offset is `pos_l`, and `pos_h` is IGNORED. A test
     /// that pins this is the whole point of the module — the pre-fix x86_64
