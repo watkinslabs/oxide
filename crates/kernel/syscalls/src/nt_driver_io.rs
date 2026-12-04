@@ -20,7 +20,7 @@ const MAX_IRP_BYTES: usize = 16 * 1024 * 1024;
 /// # C: O(1)
 pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, sharing: u32, options: u32, device: &Arc<NtObject>) -> u64 {
     let access = crate::nt_file_policy::granted_access(desired);
-    let file = NtDeviceManager::open(device, access, sharing, options, Some(NtDeviceManager::requester(cur)));
+    let file = NtDeviceManager::open(device, access, sharing, options, NtDeviceManager::requester(cur));
     let table = cur.thread_group.nt_handles();
     let Some(handle) = table.insert(file, access) else { return u64::from(STATUS_NO_MEMORY); };
     if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() {
@@ -45,7 +45,7 @@ fn issue(cur: &sched::Task, file: &Arc<NtObject>, call: IrpCall, input: Vec<u8>,
         let delivery = later.lock().take();
         if let Some(delivery) = delivery { delivery.deliver(result.status, result.information, &result.data); }
     });
-    let irp = match NtDeviceManager::submit(file, call, input, out_size, Some(NtDeviceManager::requester(cur)), owner, completion) {
+    let irp = match NtDeviceManager::submit(file, call, input, out_size, NtDeviceManager::requester(cur), owner, completion) {
         Ok(irp) => irp,
         Err(status) => return u64::from(status),
     };

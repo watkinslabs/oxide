@@ -31,14 +31,20 @@ pub(crate) type RegIrq = sync::NoopIrq;
 /// `272_unshare.rs`, which does not update this cache) without ever
 /// producing a wrong answer — only a slower one for that vpid until the next
 /// insert or successful lookup re-heals it.
+///
+/// `nt_retained` holds reaped NT-personality threads only: an NT client id
+/// names its thread object until the last reference to that object drops,
+/// not until reap (a driver IRP or a thread handle can outlive the thread).
+/// Linux-side lookups never read it; `lookup_client_id` does.
 pub(super) struct Registry {
-    pub(super) by_tid:    BTreeMap<u32, Weak<Task>>,
-    pub(super) vpid_hint: BTreeMap<u32, Weak<Task>>,
+    pub(super) by_tid:      BTreeMap<u32, Weak<Task>>,
+    pub(super) vpid_hint:   BTreeMap<u32, Weak<Task>>,
+    pub(super) nt_retained: BTreeMap<u32, Weak<Task>>,
 }
 
 impl Registry {
     const fn new() -> Self {
-        Self { by_tid: BTreeMap::new(), vpid_hint: BTreeMap::new() }
+        Self { by_tid: BTreeMap::new(), vpid_hint: BTreeMap::new(), nt_retained: BTreeMap::new() }
     }
 }
 
@@ -88,12 +94,14 @@ pub(super) fn hint_upsert(map: &mut BTreeMap<u32, Weak<Task>>, task: &Task, weak
 pub(super) fn prune_dead_locked(g: &mut Registry) {
     g.by_tid.retain(|_, w| w.strong_count() > 0);
     g.vpid_hint.retain(|_, w| w.strong_count() > 0);
+    g.nt_retained.retain(|_, w| w.strong_count() > 0);
 }
 
 #[cfg(any(test, feature = "hosted"))]
 pub(super) fn clear_locked(g: &mut Registry) {
     g.by_tid.clear();
     g.vpid_hint.clear();
+    g.nt_retained.clear();
     super::mm::clear_for_tests();
     // The zombie/waiter lists are keyed by tid, so a stale entry from an
     // earlier case answers `has_zombies`/`reap_one` for a task the reset just
