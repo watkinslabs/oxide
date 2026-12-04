@@ -126,22 +126,21 @@ pub(super) fn now_ns() -> u64 {
 #[cfg(target_os = "oxide-kernel")]
 #[inline]
 fn can_sleep() -> bool {
-    if sched::live::global().is_none() { return false; }
-    // Interrupt context must never sleep (Linux `in_interrupt()` /
-    // `might_sleep()`). The IRQ entry asm runs the dispatcher on the SHARED
-    // per-CPU hard-IRQ stack. Parking from there records a `Context.sp` pointing
-    // into that shared stack; the next IRQ on this CPU resets SP to the same top
-    // and overwrites the sleeper's frames, so it resumes with garbage return
-    // addresses — observed on aarch64 as an EL1 branch into `.data`. Spin instead:
-    // the caller's budget loop re-polls, which is what a Linux softirq does.
-    #[cfg(target_arch = "aarch64")]
-    if hal_aarch64::on_irq_stack() { return false; }
-    #[cfg(target_arch = "x86_64")]
-    if hal_x86_64::on_irq_stack() { return false; }
-    match sched::live::current() {
-        Some(t) => !matches!(t.sched_class(), sched::SchedClass::Idle),
-        None => false,
-    }
+    let idle = sched::live::current()
+        .is_none_or(|task| matches!(task.sched_class(), sched::SchedClass::Idle));
+    sleep_admitted(sched::live::global().is_some(), sched::preempt::in_atomic(), idle)
+}
+
+/// Decide whether a block wait may park the current task.
+///
+/// The polling fallback is required for every atomic context, not only an IRQ
+/// stack. A process holding a spin/preemption credit is just as unsleepable:
+/// parking it abandons the critical section and `schedule()` enters with a
+/// non-zero count. `sched::preempt::in_atomic()` is the canonical owner of all
+/// three facts (count, interrupt nesting, shared IRQ stack).
+/// # C: O(1)
+pub(crate) const fn sleep_admitted(scheduler_ready: bool, atomic: bool, idle: bool) -> bool {
+    scheduler_ready && !atomic && !idle
 }
 
 /// Register-then-recheck park for the block-wait condition variables
@@ -167,8 +166,9 @@ fn can_sleep() -> bool {
 #[track_caller]
 pub(super) fn park_blk_checked(list: &WaitList, deadline_ns: u64, done: impl FnMut() -> bool) {
     if can_sleep() {
-        // SAFETY: process context (can_sleep() ruled out IRQ-stack/idle), no
-        // lock held; this shared timed predicate loop owns the publication.
+        // SAFETY: process context (can_sleep() ruled out every atomic context
+        // and idle), no lock held; this shared timed predicate loop owns the
+        // publication.
         let _ = unsafe {
             sched::live::wait_event_uninterruptible_until(list, deadline_ns, now_ns, done)
         };

@@ -195,6 +195,16 @@ fn kernel_wait_path_parks_without_driver_owned_polling() {
     assert!(!state.contains("static BLK_TURN"), "turn waits must not cross devices");
 }
 
+#[test]
+fn block_wait_parks_only_in_sleepable_process_context() {
+    use crate::modern::sleep_admitted;
+
+    assert!(sleep_admitted(true, false, false));
+    assert!(!sleep_admitted(false, false, false), "no scheduler owns a park yet");
+    assert!(!sleep_admitted(true, true, false), "a held preemption credit must poll");
+    assert!(!sleep_admitted(true, false, true), "the idle task must not park itself");
+}
+
 /// A non-coherent device must observe the descriptor and available-ring entry
 /// before it observes the available-ring index. Publishing the index first
 /// lets an ARM device consume stale descriptors or a stale ring head.

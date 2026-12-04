@@ -311,7 +311,7 @@ impl Mount {
         state.commit_metadata_forgets();
         state.pin_checkpoint_metadata(&staged);
         state.pending_checkpoints.push(PendingCheckpoint {
-            staged: staged.into_iter().map(|block| (block.target_lba, block)).collect(), seq, fast: false });
+            staged: checkpoint::checkpoint_blocks(staged), seq, fast: false });
         state.journal_cursor = Some(cursor);
         state.journal_used = state.journal_used.saturating_add(transaction_blocks as u32);
         Ok(seq)

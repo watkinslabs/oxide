@@ -21,6 +21,23 @@ pub(crate) struct PendingCheckpoint {
     pub(crate) fast: bool,
 }
 
+/// Move staged home images into the checkpoint's ordered owner without the
+/// `BTreeMap::from_iter` bulk builder.
+///
+/// Rust's bulk builder first stable-sorts a temporary vector. On the 16 KiB
+/// ARM task stack that recursive sort sat below journal emission, virtio DMA
+/// mapping and PMM allocation and crossed the guard page. Incremental insert
+/// preserves the same ordered, last-image-wins map without adding a second
+/// staging/sort stack to the publication path.
+/// # C: O(N log N)
+pub(crate) fn checkpoint_blocks(
+    staged: impl IntoIterator<Item = StagedBlock>,
+) -> BTreeMap<u64, StagedBlock> {
+    let mut blocks = BTreeMap::new();
+    for block in staged { blocks.insert(block.target_lba, block); }
+    blocks
+}
+
 impl Mount {
     /// Complete the retained transaction while the caller owns the mount
     /// transaction gate. The pending value is restored on any I/O failure so
@@ -150,6 +167,16 @@ mod tests {
     #[test]
     fn checkpoint_empty_input_stays_empty() {
         assert!(coalesce_checkpoint_blocks(&[]).is_empty());
+    }
+
+    #[test]
+    fn checkpoint_builder_orders_large_input_and_keeps_the_last_image() {
+        let mut staged: Vec<_> = (0..512).rev().map(|lba| block(lba, 1)).collect();
+        staged.push(block(200, 9));
+        let blocks = checkpoint_blocks(staged);
+        assert_eq!(blocks.len(), 512);
+        assert_eq!(blocks.keys().copied().collect::<Vec<_>>(), (0..512).collect::<Vec<_>>());
+        assert_eq!(blocks[&200].data, alloc::vec![9; 4]);
     }
 
     #[test]

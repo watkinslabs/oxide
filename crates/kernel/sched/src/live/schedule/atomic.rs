@@ -71,38 +71,48 @@ fn reason(verdict: Recovery) -> &'static [u8] {
 
 #[track_caller]
 fn report(count: u32, shared_stack: bool, verdict: Recovery) {
-    klog::write_raw(b"[BUG] scheduling while atomic: preempt_count=");
-    klog::write_hex_u64(count as u64);
-    klog::write_raw(b" expected=");
-    klog::write_hex_u64(PREEMPT_DISABLED as u64);
-    klog::write_raw(reason(verdict));
-    klog::write_raw(if preempt::in_interrupt() { b" in_interrupt=1" } else { b" in_interrupt=0" });
+    // This function exists only because the caller is already atomic.  Normal
+    // printk fan-out may allocate in fbcon and synchronously write pstore;
+    // either can schedule and recursively enter this report.  Linux's printk
+    // defers unsafe console work here.  Oxide's equivalent is the existing
+    // primary route: dmesg plus the non-allocating serial console, with no
+    // auxiliary sink or persistent block I/O.
+    klog::write_primary_raw(b"[BUG] scheduling while atomic: preempt_count=");
+    klog::write_primary_hex_u64(count as u64);
+    klog::write_primary_raw(b" expected=");
+    klog::write_primary_hex_u64(PREEMPT_DISABLED as u64);
+    klog::write_primary_raw(reason(verdict));
+    klog::write_primary_raw(if preempt::in_interrupt() { b" in_interrupt=1" } else { b" in_interrupt=0" });
     #[cfg(feature = "debug-preempt")]
     {
-        klog::write_raw(if shared_stack { b" irq_stack=1" } else { b" irq_stack=0" });
-        klog::write_raw(b" sp=0x");
-        klog::write_hex_u64(current_sp());
+        klog::write_primary_raw(if shared_stack { b" irq_stack=1" } else { b" irq_stack=0" });
+        klog::write_primary_raw(b" sp=0x");
+        klog::write_primary_hex_u64(current_sp());
         // The innermost lock class the CPU still holds. The schedule site is
         // the victim — this names the lock the outgoing task is about to carry
         // off-CPU, which is the cause.
-        klog::write_raw(b" held_lock_rank=");
-        klog::write_dec_u64(sync::preempt_gate::held_rank() as u64);
+        klog::write_primary_raw(b" held_lock_rank=");
+        klog::write_primary_dec_u64(sync::preempt_gate::held_rank() as u64);
         // ...and every frame under it, with the line each was taken on. A rank
         // names a class; the sleep is caused by a specific acquisition.
         sync::preempt_gate::write_held_stack();
         if let Some(task) = crate::live::current() {
-            klog::write_raw(b" current_tid=");
-            klog::write_dec_u64(task.tid as u64);
+            klog::write_primary_raw(b" current_tid=");
+            klog::write_primary_dec_u64(task.tid as u64);
         }
-        let caller = core::panic::Location::caller();
-        klog::write_raw(b" caller=");
-        klog::write_raw(caller.file().as_bytes());
-        klog::write_raw(b":");
-        klog::write_dec_u64(caller.line() as u64);
     }
     #[cfg(not(feature = "debug-preempt"))]
     { let _ = shared_stack; }
-    klog::write_raw(b"\n");
+    // `#[track_caller]` carries the original schedule request through
+    // `schedule()` -> `schedule_once()` -> `recover()` to here. Keep this in
+    // production: it is allocation-free on the primary route and turns an
+    // otherwise anonymous count mismatch into the exact unsafe callsite.
+    let caller = core::panic::Location::caller();
+    klog::write_primary_raw(b" caller=");
+    klog::write_primary_raw(caller.file().as_bytes());
+    klog::write_primary_raw(b":");
+    klog::write_primary_dec_u64(caller.line() as u64);
+    klog::write_primary_raw(b"\n");
 }
 
 /// Validate the scheduler-owned preempt-disable level.  An interrupt, bottom
