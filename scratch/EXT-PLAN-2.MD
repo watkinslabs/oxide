@@ -11,6 +11,7 @@ Current 2026-12-04 at baseline `7bb7efe20`, with B3901 candidate `a8db2f211`. Th
 | RECORDED CLEAN | PROGRAM | Direct ext4 ledger | Zero critical, high, medium, or low direct ext4 rows |
 | RECORDED COMPLETE | C1612-ext4-mballoc-contracts | Current Linux contract registrations | 18/18 mapped; partial parameter mappings retain explicit gaps |
 | EXTERNAL RED | PROGRAM | ARM feature gate | KI-1521: three untouched `syscalls::nt_file_name` dead-code warnings; not an ext4 defect |
+| EXTERNAL RED | PROGRAM | Lint ratchet | KI-0027: current `origin/main` and B3901 fail on the same 64 unit/rule keys; B3901 has two fewer findings |
 | NOT RUN | PROGRAM | Final runtime | No final x86_64 or aarch64 SMP=2 qualification boot |
 
 Recorded results are evidence at their named revisions, not fresh runs.
