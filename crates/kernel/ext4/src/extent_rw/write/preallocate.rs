@@ -49,7 +49,6 @@ impl Mount {
     /// Allocation never publishes EOF: persistent stores and the extension
     /// finalizer own that boundary.
     /// # C: O(blocks in range × mapping depth)
-    #[cfg(any(target_os = "oxide-kernel", test))]
     pub(crate) fn prepare_dax_blocks(&self, ino: u32, offset: u64, len: u64) -> Result<(), MountError> {
         let inode = self.read_inode(ino)?;
         if !uses_indirect_blocks(&inode) { return self.preallocate_extents(inode, offset, len, true, None); }
@@ -67,7 +66,6 @@ impl Mount {
     /// The truncate owner also removes the linked orphan only after the new
     /// durable EOF and tail retirement are complete.
     /// # C: O(failed-tail extents + journal I/O)
-    #[cfg(any(target_os = "oxide-kernel", test))]
     pub(crate) fn finish_dax_extension(&self, ino: u32, planned_end: u64, completed_end: u64)
         -> Result<(), MountError>
     {

@@ -312,7 +312,7 @@ impl AddressSpace {
                         hal::tlb::shootdown_others_all(self.cpumask_full().as_words());
                         return Err(crate::map_walk_error(error));
                     }
-                    inc_ref(pa);
+                    if !vma.owns_device_frame(va, pa) { inc_ref(pa); }
                     tally.add(class_of(&vma.backing), step / PAGE_SIZE_BYTES);
                     // If parent's PTE was writable, remap RO so the
                     // next parent write also triggers COW split. The

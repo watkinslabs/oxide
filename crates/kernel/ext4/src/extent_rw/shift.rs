@@ -39,8 +39,10 @@ impl Mount {
         let raw = self.read_inode(ino)?;
         if raw.i_flags & inode::EXT4_EXTENTS_FL == 0 { return Err(MountError::NotExtents); }
         let bad = MountError::Inode(inode::InodeError::BadLen);
-        let bs = u64::from(self.sb.block_size);
-        if bs == 0 || len == 0 || (offset | len) % bs != 0 || offset >= raw.size { return Err(bad); }
+        let alignment = u64::from(self.sb.cluster_size);
+        if alignment == 0 || len == 0 || (offset | len) % alignment != 0 || offset >= raw.size {
+            return Err(bad);
+        }
         let (first, shift) = self.shift_units(offset, len)?;
         let mut remaining = u64::from(first)..1u64 << 32;
         let delta = if right { i64::from(shift) } else { -i64::from(shift) };

@@ -2,7 +2,6 @@ use vfs::Inode;
 
 use super::data::Ext4FileData;
 
-#[cfg(target_os = "oxide-kernel")]
 fn physical_at(d: &Ext4FileData, off: u64) -> Option<u64> {
     let bs = u64::from(d.st.mount.sb.block_size);
     let logical = off / bs;
@@ -14,18 +13,15 @@ fn physical_at(d: &Ext4FileData, off: u64) -> Option<u64> {
         .checked_add(off % bs)?;
     d.st.mount.dax_region()?.physical_address(byte, 1)
 }
-
-#[cfg(target_os = "oxide-kernel")]
 fn copy_from_pmem(pa: u64, dst: &mut [u8]) {
-    let src = (pmm::user_as::hhdm_offset() + pa) as *const u8;
+    let src = (pmm::setup::direct_map_base() + pa) as *const u8;
     // SAFETY: the DAX provider bounds-checked pa, HHDM covers the persistent
     // aperture, and dst is a live non-overlapping caller buffer.
     unsafe { core::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()); }
 }
 
-#[cfg(target_os = "oxide-kernel")]
 fn copy_to_pmem(src: &[u8], pa: u64) {
-    let dst = (pmm::user_as::hhdm_offset() + pa) as *mut u8;
+    let dst = (pmm::setup::direct_map_base() + pa) as *mut u8;
     // SAFETY: the DAX provider bounds-checked pa, HHDM covers the persistent
     // aperture, and src is a live non-overlapping caller buffer.
     unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()); }
@@ -75,8 +71,6 @@ pub(crate) fn page_mkwrite(inode: &Inode, off: u64) -> vfs::KResult<()> {
     d.refresh_inode_usage(inode);
     Ok(())
 }
-
-#[cfg(target_os = "oxide-kernel")]
 pub(crate) fn read(inode: &Inode, off: u64, buf: &mut [u8]) -> vfs::KResult<usize> {
     let d = inode.private::<Ext4FileData>().ok_or(vfs::VfsError::Eio)?;
     let _inode_lock = inode.inode_lock_shared();
@@ -99,12 +93,6 @@ pub(crate) fn read(inode: &Inode, off: u64, buf: &mut [u8]) -> vfs::KResult<usiz
     Ok(done)
 }
 
-#[cfg(not(target_os = "oxide-kernel"))]
-pub(crate) fn read(_inode: &Inode, _off: u64, _buf: &mut [u8]) -> vfs::KResult<usize> {
-    Err(vfs::VfsError::Eio)
-}
-
-#[cfg(target_os = "oxide-kernel")]
 pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> {
     let d = inode.private::<Ext4FileData>().ok_or(vfs::VfsError::Eio)?;
     if buf.is_empty() { return Ok(0); }
@@ -166,12 +154,6 @@ pub(crate) fn write(inode: &Inode, off: u64, buf: &[u8]) -> vfs::KResult<usize> 
     }
 }
 
-#[cfg(not(target_os = "oxide-kernel"))]
-pub(crate) fn write(_inode: &Inode, _off: u64, _buf: &[u8]) -> vfs::KResult<usize> {
-    Err(vfs::VfsError::Eio)
-}
-
-#[cfg(target_os = "oxide-kernel")]
 fn prepare_page_locked(d: &Ext4FileData, inode: &Inode, off: u64) -> vfs::KResult<()> {
     let size = inode.size();
     if off >= size { return Err(vfs::VfsError::Eio); }
@@ -193,9 +175,4 @@ fn prepare_page_locked(d: &Ext4FileData, inode: &Inode, off: u64) -> vfs::KResul
             .map_err(|e| crate::rootfs::fserror::report(&d.st, e))?;
     }
     Ok(())
-}
-
-#[cfg(not(target_os = "oxide-kernel"))]
-fn prepare_page_locked(_d: &Ext4FileData, _inode: &Inode, _off: u64) -> vfs::KResult<()> {
-    Err(vfs::VfsError::Eio)
 }

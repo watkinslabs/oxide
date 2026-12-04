@@ -159,6 +159,7 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
             file.f_mode().contains(vfs::Fmode::READ),
             file.f_mode().contains(vfs::Fmode::WRITE),
             path_noexec,
+            file.inode().is_swapfile(),
         ) {
             return e;
         }

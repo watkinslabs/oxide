@@ -1,0 +1,108 @@
+# Ext4 completion plan 2
+
+Current 2026-12-04 at baseline `bb869f538`, with B3903 active on BIGALLOC qualification. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+
+## 1 Baseline
+
+| Status | Branch | Item | Evidence |
+|---|---|---|---|
+| COMPLETE | B3903-ext4-bigalloc-qualification | Current lane | Candidate `35d48baf1`: hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 fixed; identical guest probe wired for final paired boot |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Prior lane | Merged as `bb869f538`; unified hosted/kernel DAX data, MM device-PFN ownership and mutation revocation |
+| RECORDED PASS | B3900-ext4-dio-dax-mmap-qualification | Native ext4 gate | 1,512/1,512 pass; zero ignored |
+| RECORDED CLEAN | PROGRAM | Direct ext4 ledger | Zero open critical, high, medium, or low rows owned by ext4 after KI-1522 closure |
+| RECORDED COMPLETE | C1612-ext4-mballoc-contracts | Current Linux contract registrations | 18/18 mapped; partial parameter mappings retain explicit gaps |
+| EXTERNAL RED | PROGRAM | ARM feature/stack gates | KI-1521: three untouched `syscalls::nt_file_name` dead-code warnings block debug-all and the strict ARM link before stack analysis; not an ext4 defect |
+| EXTERNAL RED | PROGRAM | Lint ratchet | KI-0027: current `origin/main` and B3901 fail on the same 64 unit/rule keys; B3901 has two fewer findings |
+| EXTERNAL RED | PROGRAM | Test-build gate | KI-0019: detached current `origin/main` and B3901 fail in the same two unrelated test crates |
+| NOT RUN | PROGRAM | Final runtime | No final x86_64 or aarch64 SMP=2 qualification boot |
+
+Recorded results are evidence at their named revisions, not fresh runs.
+
+## 2 Execution rules
+
+| Status | Branch | Rule | Acceptance |
+|---|---|---|---|
+| ACTIVE | PROGRAM | Linux shape first | Verify the Linux 7.2-rc4 mechanism and observable contract before design; encode behavior in independent Oxide tests |
+| ACTIVE | PROGRAM | One owner | No second mapping, extent, journal, allocation, durability, cache, or lifecycle state |
+| ACTIVE | PROGRAM | Reproduce before repair | One fail-capable focused control demonstrates the defect before production edits |
+| ACTIVE | PROGRAM | Canonical boundary | Route VFS, MM, block, scheduler, driver, and architecture defects to their owning subsystem |
+| ACTIVE | PROGRAM | Storage proof | Changed durable state survives reopen and an independent filesystem check where applicable |
+| ACTIVE | PROGRAM | Test economy | Focused cases during development; broader gates once on the coherent candidate |
+| ACTIVE | PROGRAM | Boot discipline | No development boots; one concurrent both-architecture boot at final integration |
+
+## 3 Remaining work matrix
+
+| Status | Branch | Priority | Surface | Present state | Required proof |
+|---|---|---:|---|---|---|
+| COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
+| FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Execute the probe only in the final paired boot |
+| OPEN | UNCLAIMED | 3 | Encryption and verity combinations | Common fscrypt and fs-verity owners plus ext4 storage adapters exist | Qualify combined encryption+verity media, software-fscrypt DIO, encrypted range shifts, remount, recovery, tamper detection and independent filesystem checks |
+| UNCLASSIFIED | UNCLAIMED | 4 | Resize | User-entry and backend completeness not reconciled | Inventory actual entrypoints, admission, backup propagation, journal interaction, recovery and error ordering; implement only reproduced gaps |
+| UNCLASSIFIED | UNCLAIMED | 5 | Atomic writes | Capability and end-to-end semantics not reconciled | Inventory advertisement, alignment, range limits, partial failure, concurrency and durability; implement only reproduced gaps |
+| UNCLASSIFIED | UNCLAIMED | 6 | Mount-option combinations | Individual option machinery is broad; combinations are not classified | Build supported, conflicting and remount transition matrix; prove each accepted option reaches its operational owner and rejected combinations preserve Linux errno ordering |
+| OPEN | UNCLAIMED | 7 | Ext4 fstests | 14/71 recorded paired pass | Run 57 remaining cases in bounded thematic batches on matched Linux ext4 and Oxide media; route failures by canonical owner |
+| OPEN | UNCLAIMED | 8 | Generic fstests applicability | 20/809 recorded paired pass | Classify 789 candidates before execution; run applicable cohorts and do not count inapplicable cases as defects |
+| OPEN | UNCLAIMED | 9 | Shared-publication syscall probe | Prior Linux host used Btrfs and returned SKIP77 | Run the same probe on Linux ext4 and both Oxide guests |
+| MEASURED | B3893-ext4-performance-audit | 10 | Performance | Ext4-owned cached pwrite improved from 8.07x to 4.71x Linux; remaining ratios lack ext4 attribution | Optimize only a function-attributed ext4 owner using matched repeated uninstrumented workloads |
+| EXIT GATE | UNCLAIMED | 11 | Final integration | Correctness and qualification lanes incomplete | Clean native gate, both target checks, zero unexplained applicable failures, then one concurrent x86_64 and aarch64 SMP=2 boot to the same marker |
+
+## 4 B3901 acceptance
+
+| Status | Branch | Step | Exit condition |
+|---|---|---|---|
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Hosted feasibility | Hosted PMM contiguous allocation is the block device and DAX aperture; no shadow bytes or fake mapping owner |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Positive control | Real-image test failed at DAX write with hosted `EIO` before unification, then passed through the canonical path |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | DAX data path | Real image covers extending write, direct overwrite and read; five focused DAX extension tests cover completed-prefix and orphan failure cleanup |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Fault path | Production shared read and write-protect handlers install and upgrade the same ext4 PFN without allocating a PMM frame |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Reclaim and mutation | Fault, fork and both zap owners share one device-PFN predicate; real hosted PTEs are revoked before truncate/punch, refcounts remain unchanged, and active-swap writes are rejected |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Durability | Remount observes mapped overwrite and `e2fsck -f -n` accepts the final 16 MiB synthetic image |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Platform boundary | Common DAX logic uses the existing direct-map boundary on hosted and both kernel targets; no platform lifecycle fork remains |
+| COMPLETE | B3901-ext4-dax-mmap-qualification | Lane close | Candidate `a8db2f211`; KI-1518, KI-1519 and KI-1520 fixed; DAX image 1/1, DAX unit cohort 5/5, ext4 lib 690/690, VMM 506/506, PMM 319 pass plus 4/4 integration; both target checks pass; x86 feature/frame gates pass and aarch64 strict gates stop only on KI-1521's three external warnings |
+
+## 5 B3903 BIGALLOC acceptance
+
+| Status | Branch | Step | Exit condition |
+|---|---|---|---|
+| COMPLETE | B3903-ext4-bigalloc-qualification | Contract inventory | Linux 7.2-rc4 requires cluster-aligned collapse/insert ranges and canonical cluster-unit geometry/accounting; the real-image positive control reproduced block-aligned admission before repair |
+| COMPLETE | B3903-ext4-bigalloc-qualification | Combination media | 64 MiB stock media combines 64 KiB clusters with checksum seed, flex groups, sparse-super2, orphan file, EA inode and project quota; mutation, reopen, unlink and `e2fsck` pass |
+| COMPLETE | B3903-ext4-bigalloc-qualification | Malformed admission | Four real-media cluster-size/group-relation corruptions reject before any write; the healthy sibling remains writable and independently clean |
+| COMPLETE | B3903-ext4-bigalloc-qualification | Wide geometry | Sparse 4 GiB media with 1 MiB clusters spans 16 groups at ratio 256; two-cluster accounting survives reopen and `e2fsck` without a device-sized RAM copy |
+| COMPLETE | B3903-ext4-bigalloc-qualification | Mutation and recovery | Allocation, partial-cluster punch and truncation each survive journal-publication cuts with exact `i_blocks`, data and independent `e2fsck`; combination media covers xattr/quota release |
+| WIRED / FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | Guest boundary | `OXIDE_EXT4_BIGALLOC_SMOKE` injects one stock-tool format/mount/misaligned-refusal/aligned-shift/fsck probe into either architecture; no development boot |
+| COMPLETE | B3903-ext4-bigalloc-qualification | Lane close | Candidate `35d48baf1`; KI-1522 fixed; BIGALLOC image 7/7, allocator geometry 4/4, fsmap 1/1, ext4 lib 690/690 and xtask probe 1/1 pass; both target checks pass with only KI-1521 on ARM |
+
+## 6 Coverage batches
+
+| Status | Branch | Order | Batch | Selection rule |
+|---|---|---:|---|---|
+| OPEN | UNCLAIMED | 1 | Ext4 feature-specific | DAX, BIGALLOC, encryption, verity, resize, atomic-write and mount-option cases follow their owning qualification lane |
+| OPEN | UNCLAIMED | 2 | Journal and recovery | Crash, replay, fsync, checkpoint, orphan and shutdown cases on independently formatted media |
+| OPEN | UNCLAIMED | 3 | Namespace and metadata | Directory, rename, link, xattr, ACL, quota, ioctl and inode lifecycle cases |
+| OPEN | UNCLAIMED | 4 | Data and mapping | Buffered, mmap, DIO, fallocate, reflink/remap applicability, writeback and reclaim cases |
+| OPEN | UNCLAIMED | 5 | Generic applicability | Classify filesystem-independent prerequisites before spending guest time |
+
+Each batch records matched inputs, Linux result, Oxide result, applicability, failure owner, independent media result, and unverified cases.
+
+## 7 Closed boundaries
+
+| Status | Branch | Boundary | Rule |
+|---|---|---|---|
+| CLOSED | PROGRAM | Batch sync/drop, JBD2 checksums/revokes/replay, fast commit and journal modes | Reopen only with new failing evidence |
+| CLOSED | PROGRAM | Htree creation/split/growth, indexed iteration and casefold | Reopen only with new failing evidence |
+| CLOSED | PROGRAM | Multiblock allocation, preallocation, unwritten extents and fallocate ranges | Reopen only with new failing evidence |
+| CLOSED | PROGRAM | Backup superblocks, ACLs, quotas, orphan lifecycle, MMP and external journals | Reopen only with new failing evidence |
+| CLOSED | PROGRAM | DIO/cache coherence and polled-write/swap lifetime | Reopen only with new failing evidence |
+| CLOSED | PROGRAM | Fscrypt, fs-verity base lifecycle, move-extents, FITRIM and control ioctls | Combination qualification remains in §3; do not build parallel implementations |
+| CLOSED | PROGRAM | Ignored native inventory and current KUnit mapping | Partial parameter coverage remains explicit; no stale unmapped count |
+
+## 8 Completion gate
+
+| Status | Branch | Gate | Required result |
+|---|---|---|---|
+| OPEN | PROGRAM | Correctness | No reproducible blocker, critical, or high ext4 defect; every discovered gap has one ledger owner |
+| OPEN | PROGRAM | Feature surface | Priorities 1-6 implemented or explicitly proven compatible through fail-capable qualification |
+| OPEN | PROGRAM | Compatibility | All 57 ext4 fstests run or classified with evidence; generic candidates classified and applicable cohorts run |
+| OPEN | PROGRAM | Native verification | Complete ext4 native gate passes with zero ignored and positive controls retained |
+| OPEN | PROGRAM | Architecture | x86_64 and aarch64 kernel target checks pass; unrelated failures reported under their canonical owners |
+| OPEN | PROGRAM | Performance | No ext4 optimization claim without matched function attribution and repeated uninstrumented measurements |
+| OPEN | PROGRAM | Runtime | One final concurrent x86_64 and aarch64 SMP=2 boot reaches the same named marker |

@@ -10,7 +10,7 @@ use hal::{MmuOps, Pa, PageFlags, PageSize, UserVirtAddr, Va};
 
 use crate::address_space::AddressSpace;
 use crate::vma::{FaultAccess, FaultKind, FileBacking, FileBackingError,
-    VmaBacking, VmaFlags, VmaProt};
+    SharedFrame, VmaBacking, VmaFlags, VmaProt};
 
 const PAGE: u64 = 4096;
 const VA: u64 = 0x40_0000;
@@ -47,7 +47,9 @@ impl FileBacking for ResidentFile {
         Err(FileBackingError::Io)
     }
     fn size_hint(&self) -> u64 { PAGE }
-    fn direct_frame(&self, _off: u64) -> Option<u64> { Some(self.pa) }
+    fn shared_frame(&self, _off: u64) -> Result<Option<SharedFrame>, FileBackingError> {
+        Ok(Some(SharedFrame { pa: self.pa, map_ref_held: false }))
+    }
     fn noreuse(&self) -> bool { self.noreuse }
 }
 
@@ -57,7 +59,7 @@ fn fault_references_resident_page(noreuse: bool) -> usize {
     let backing: Arc<dyn FileBacking> = Arc::new(ResidentFile { pa: frame, noreuse });
     let mm = AddressSpace::new(0x1000).expect("address space");
     mm.mmap(Some(UserVirtAddr::new(VA).unwrap()), PAGE as usize,
-        VmaProt::READ, VmaFlags::PRIVATE, VmaBacking::File { backing, off: 0 }, true)
+        VmaProt::READ, VmaFlags::SHARED, VmaBacking::File { backing, off: 0 }, true)
         .expect("file mapping");
     let referenced = Cell::new(0usize);
     // SAFETY: TestMmu owns the hosted leaf; frame is a live aligned allocation;

@@ -89,6 +89,12 @@ pub fn unmap_truncated_file_range(owner: &vmm::FileRmap, first: u64, end: u64) -
     unmapped
 }
 
+#[derive(Clone, Copy)]
+enum FileRetired {
+    Frame(u64),
+    Device,
+}
+
 struct FileGatherOps<'a> {
     root_pa: u64,
     hhdm: u64,
@@ -97,14 +103,14 @@ struct FileGatherOps<'a> {
     page: u64,
 }
 
-impl crate::tlb_gather::GatherOps for FileGatherOps<'_> {
-    fn tear_leaf(&mut self, va: u64) -> Option<u64> {
+impl crate::tlb_gather::GatherOps<FileRetired> for FileGatherOps<'_> {
+    fn tear_leaf(&mut self, va: u64) -> Option<FileRetired> {
         let uva = hal::UserVirtAddr::new(va)?;
         let mut torn = None;
-        self.target.tear_file_page_if(uva, self.owner, self.page, || {
+        self.target.tear_file_page_if(uva, self.owner, self.page, |vma| {
             // SAFETY: target is Arc-pinned by the rmap walk, its page-table
             // lock is held by tear_file_page_if, and HHDM covers its page tables.
-            torn = unsafe {
+            let pa = unsafe {
                 #[cfg(target_arch = "x86_64")]
                 { hal::pt_walker::unmap_4k_at_root::<hal_x86_64::vmm::PtWalkerX86>(self.root_pa, va, self.hhdm) }
                 #[cfg(target_arch = "aarch64")]
@@ -112,6 +118,11 @@ impl crate::tlb_gather::GatherOps for FileGatherOps<'_> {
                 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 { None }
             };
+            torn = pa.map(|pa| if vma.owns_device_frame(va, pa) {
+                FileRetired::Device
+            } else {
+                FileRetired::Frame(pa)
+            });
             torn.is_some()
         });
         torn
@@ -131,10 +142,12 @@ impl crate::tlb_gather::GatherOps for FileGatherOps<'_> {
         hal::tlb::shootdown_others_all(self.target.cpumask_full().as_words());
     }
 
-    fn free_frame(&mut self, pa: u64) {
-        // SAFETY: TlbGather completed local and remote invalidation before
-        // returning this formerly-present mapping reference.
-        unsafe { crate::setup::rmap_aware_dec_and_maybe_free(pa); }
+    fn free_frame(&mut self, retired: FileRetired) {
+        if let FileRetired::Frame(pa) = retired {
+            // SAFETY: TlbGather completed local and remote invalidation before
+            // returning this formerly-present mapping reference.
+            unsafe { crate::setup::rmap_aware_dec_and_maybe_free(pa); }
+        }
     }
 }
 
