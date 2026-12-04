@@ -7,6 +7,7 @@ license = "MPL-2.0"
 
 [dependencies]
 aslr = { path = "../aslr" }
+cpu  = { path = "../cpu" }
 ext4 = { path = "../ext4" }
 vfs  = { path = "../vfs" }
 elf      = { path = "../../shared/elf" }

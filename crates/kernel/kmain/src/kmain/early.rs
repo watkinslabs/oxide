@@ -103,6 +103,9 @@ pub unsafe fn init(info: &BootInfo) {
     unsafe { pstore::boot::init(); }
     // SAFETY: PMM up; HHDM offset just published; one-shot.
     unsafe { syscalls::vvar::init(); }
+    // The one NT shared page every Windows process maps; same boot contract.
+    // SAFETY: PMM, heap and HHDM are up on this single-CPU boot path; one-shot init of the NT shared frame.
+    unsafe { elf_load::process_env::init_user_shared_data(timekeeper::boottime_ns(), timekeeper::realtime_ns()); }
     // The ONE return-to-user work loop (Linux `exit_to_user_mode_loop`). Must
     // be installed before the first interrupt that can be taken from user
     // mode; the IRQ and exception exit paths call through the registry, since

@@ -1,5 +1,5 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList as TaskListClass};
 
 use crate::Task;
@@ -53,6 +53,9 @@ struct Entry {
 /// Process-local native handle table.
 pub struct NtHandleTable {
     entries: Spinlock<Vec<Entry>, TaskListClass>,
+    /// The process terminated: its handles were closed and the table admits
+    /// none. Written and read under `entries`.
+    terminated: AtomicBool,
     next_object_id: AtomicU64,
     /// The single per-process wait list: every synchronizable object this
     /// table holds and every window queue of the same process signal here, so
@@ -64,7 +67,7 @@ pub struct NtHandleTable {
 impl NtHandleTable {
     /// Create an empty process handle table. # C: O(1)
     pub fn new() -> Self {
-        Self { entries: Spinlock::new(Vec::new()), next_object_id: AtomicU64::new(1),
+        Self { entries: Spinlock::new(Vec::new()), terminated: AtomicBool::new(false), next_object_id: AtomicU64::new(1),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             waiters: Arc::new(WaitList::new()) }
     }
@@ -256,12 +259,13 @@ impl NtHandleTable {
     /// Insert an object with its granted access mask and return its handle. # C: O(N)
     pub fn insert(&self, object: Arc<NtObject>, access: u32) -> Option<NtHandle> {
         if !namespace::retain_handle(&object) { return None; }
-        let result = { let mut entries = self.entries.lock(); Self::insert_locked(&mut entries, object.clone(), access) };
+        let result = { let mut entries = self.entries.lock(); self.insert_locked(&mut entries, object.clone(), access) };
         if result.is_none() { release(&object); }
         result
     }
 
-    fn insert_locked(entries: &mut Vec<Entry>, object: Arc<NtObject>, access: u32) -> Option<NtHandle> {
+    fn insert_locked(&self, entries: &mut Vec<Entry>, object: Arc<NtObject>, access: u32) -> Option<NtHandle> {
+        if self.terminated.load(Ordering::Acquire) { return None; }
         let index = entries.iter().position(|entry| entry.object.is_none() && !entry.retired).unwrap_or(entries.len());
         if index >= HANDLE_INDEX_MASK as usize { return None; }
         if index == entries.len() {
@@ -426,7 +430,7 @@ impl NtHandleTable {
             let valid = entries.get(index - FIRST_INDEX).is_some_and(|entry|
                 entry.generation == generation && entry.access & desired_access == desired_access
                 && entry.object.as_ref().is_some_and(|candidate| Arc::ptr_eq(candidate, &object)));
-            if valid { Self::insert_locked(&mut entries, object.clone(), desired_access) } else { None }
+            if valid { self.insert_locked(&mut entries, object.clone(), desired_access) } else { None }
         };
         if result.is_none() { release(&object); }
         result
@@ -444,6 +448,22 @@ impl NtHandleTable {
     /// so a window message queue and the objects wake one list. # C: O(1)
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     pub fn waiter_list(&self) -> Arc<WaitList> { Arc::clone(&self.waiters) }
+}
+
+impl NtHandleTable {
+    /// Process termination closes every handle the process holds: the object
+    /// table goes with the process, not with the last reference to the
+    /// process, so an object a dead process kept open (its own thread or
+    /// process, a named event) is released and its name unlinked now. The
+    /// table admits no handle afterwards. # C: O(N_handles + N_namespace)
+    pub fn close_all(&self) {
+        let entries = {
+            let mut entries = self.entries.lock();
+            self.terminated.store(true, Ordering::Release);
+            core::mem::take(&mut *entries)
+        };
+        for entry in entries { if let Some(object) = entry.object { release(&object); } }
+    }
 }
 
 impl Drop for NtHandleTable {

@@ -179,3 +179,14 @@ fn process_id_request_order_is_size_then_string_then_id() {
     assert_eq!(list::process_id_fit(10, 12), (12, Ok(())));
     assert_eq!(list::file_part(&"C:\\x\\a.exe".encode_utf16().collect::<Vec<u16>>()), "a.exe".encode_utf16().collect::<Vec<u16>>());
 }
+
+#[test]
+fn interrupt_information_is_one_record_per_processor_filled_from_the_random_source() {
+    // The shipped runtime's RtlGenRandom reads this class as its random source;
+    // a constant answer gave every RPC context handle the same UUID.
+    let mut calls = 0;
+    let bytes = s::interrupts(3, |out| { calls += 1; for (i, b) in out.iter_mut().enumerate() { *b = i as u8 ^ 0x5a; } });
+    assert_eq!(bytes.len(), 3 * s::INTERRUPT_BYTES as usize);
+    assert_eq!(calls, 1);
+    assert!(bytes.iter().enumerate().all(|(i, b)| *b == i as u8 ^ 0x5a), "every byte comes from the source");
+}

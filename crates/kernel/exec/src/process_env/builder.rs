@@ -304,7 +304,7 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     // Left zero when the runtime owns the heap: its loader initialization
     // creates the process heap and publishes the handle in this slot.
     if heap == ProcessHeapOwner::Kernel { put_u64(&mut block, PEB_OFF + PEB_PROCESS_HEAP_OFF, PROCESS_HEAP_HANDLE); }
-    put_u32(&mut block, PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF, INITIAL_PROCESSOR_COUNT);
+    put_u32(&mut block, PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF, processor_count());
     put_u64(&mut block, PEB_OFF + PEB_API_SET_MAP_OFF, api_set_map);
     // Debug-channel options from the process's own WINEDEBUG, two pages above
     // the PEB where the runtime looks them up for every channel it resolves.
@@ -433,12 +433,14 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
 
 #[cfg(target_os = "oxide-kernel")]
 fn map_user_shared_data(as_: &AddressSpace) -> Result<(), Error> {
-    use super::user_shared_data::{page_bytes, USER_SHARED_DATA_BASE, USER_SHARED_DATA_BYTES};
+    use super::user_shared_data::{USER_SHARED_DATA_BASE, USER_SHARED_DATA_BYTES};
     let base = UserVirtAddr::new(USER_SHARED_DATA_BASE).ok_or(Error::Einval)?;
-    let data = as_.stash_bytes(page_bytes()?.into_boxed_slice());
+    // The system-wide frame, never a private copy: the timer tick writes it.
+    let pa = super::user_shared_frame::pa();
+    if pa == 0 { return Err(Error::Einval); }
     as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(base), USER_SHARED_DATA_BYTES,
         VmaProt::READ, VmaProt::READ, VmaFlags::PRIVATE,
-        VmaBacking::KernelBytes { data, off: 0 }).map_err(|_| Error::Einval)?;
+        VmaBacking::KernelFrame { pa }).map_err(|_| Error::Einval)?;
     Ok(())
 }
 
@@ -503,3 +505,9 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/arena.rs"]
 mod arena_tests;
+
+/// `PEB.NumberOfProcessors`: the processors the system information classes
+/// report, which is also the record count the runtime sizes its per-processor
+/// queries by (its random source reads one record per processor).
+/// # C: O(1)
+pub fn processor_count() -> u32 { cpu::count().max(1) }

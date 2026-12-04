@@ -114,7 +114,7 @@ fn encoded_x64_fields_and_utf16_buffers_match_the_published_pointers() {
     // No catalog namespace: the process publishes no API-set map.
     assert_eq!(read64(PEB_OFF + PEB_API_SET_MAP_OFF), 0);
     assert_eq!(read64(PEB_OFF + PEB_PROCESS_HEAP_OFF), PROCESS_HEAP_HANDLE);
-    assert_eq!(u32::from_le_bytes(bytes[PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF..PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF + 4].try_into().unwrap()), INITIAL_PROCESSOR_COUNT);
+    assert_eq!(u32::from_le_bytes(bytes[PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF..PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF + 4].try_into().unwrap()), super::super::builder::processor_count());
     assert_eq!(off, 0);
 }
 
@@ -340,4 +340,21 @@ fn winedebug_channel_table_is_published_two_pages_above_the_peb() {
     assert!(table[33..48].iter().all(|b| *b == 0));
     assert_eq!(e.teb.as_u64(), e.base.as_u64() + TEB_OFF as u64);
     assert!(TEB_OFF >= PEB_OFF + PEB_DEBUG_OPTIONS_OFF + PEB_DEBUG_OPTIONS_BYTES, "the table never overlaps the first TEB");
+}
+
+#[test]
+fn the_peb_reports_every_processor_the_system_classes_count() {
+    // The runtime sizes its per-processor queries (its random source among
+    // them) by PEB.NumberOfProcessors; a count below the system classes' made
+    // every such query fail with a length mismatch.
+    // SAFETY: add_cpu publishes hosted CPU entries in the test-owned topology; ids are unique to this test.
+    unsafe { for id in 0x7700..0x7704 { cpu::add_cpu(id, cpu::FLAG_ENABLED, id as u32); } }
+    let as_ = AddressSpace::new(0x20_000).unwrap();
+    let e = build(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\a.exe",
+        command_line: "a.exe", environment: &[], process_id: 3, thread_id: 4, api_set: None }, &as_).unwrap();
+    let vma = as_.find_vma(e.base).unwrap();
+    let VmaBacking::KernelBytes { data, .. } = vma.backing else { panic!("environment must be immutable kernel bytes") };
+    let count = u32::from_le_bytes(data[PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF..PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF + 4].try_into().unwrap());
+    assert!(count >= 4);
+    assert_eq!(count, super::super::builder::processor_count());
 }

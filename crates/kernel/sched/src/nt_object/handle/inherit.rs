@@ -65,7 +65,8 @@ impl NtHandleTable {
     fn place_owned(&self, pick: Pick) {
         let placed = {
             let mut entries = self.entries.lock();
-            if pick.index >= HANDLE_INDEX_MASK as usize || entries.try_reserve(pick.index + 1).is_err() { false } else {
+            if self.terminated.load(core::sync::atomic::Ordering::Acquire) { false }
+            else if pick.index >= HANDLE_INDEX_MASK as usize || entries.try_reserve(pick.index + 1).is_err() { false } else {
                 while entries.len() <= pick.index { entries.push(Entry { object: None, access: 0, flags: 0, generation: 1, retired: false }); }
                 let entry = &mut entries[pick.index];
                 if entry.object.is_some() || entry.retired { false } else {
