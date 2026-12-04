@@ -1,12 +1,13 @@
 # Ext4 completion plan 2
 
-Current 2026-12-04 at baseline `19e889825`, with B3904 complete on encryption and verity combination qualification. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+Current 2026-12-04 at baseline `9c0fc6769`, with B3906 active on online resize qualification. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
 
 ## 1 Baseline
 
 | Status | Branch | Item | Evidence |
 |---|---|---|---|
-| COMPLETE | B3904-ext4-encrypt-verity-qualification | Current lane | Candidate `7409558b8`: all encryption/verity acceptance behaviors pass through existing owners; unfiltered native gate passes 1,520/1,520 with zero ignored |
+| ACTIVE | B3906-ext4-resize-qualification | Current lane | Audit found no ext4 resize ioctl or backend and no competing issue/branch; implement one journal-owned resize engine beneath the three ABI forms |
+| COMPLETE | B3904-ext4-encrypt-verity-qualification | Prior lane | Merged as `9c0fc6769`; all encryption/verity acceptance behaviors pass through existing owners; unfiltered native gate passes 1,520/1,520 with zero ignored |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Prior lane | Merged as `a67448e78`; hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 fixed; identical guest probe wired for final paired boot |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Prior lane | Merged as `bb869f538`; unified hosted/kernel DAX data, MM device-PFN ownership and mutation revocation |
 | RECORDED PASS | B3900-ext4-dio-dax-mmap-qualification | Native ext4 gate | 1,512/1,512 pass; zero ignored |
@@ -38,7 +39,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
 | FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Execute the probe only in the final paired boot |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | 3 | Encryption and verity combinations | Combined media, software-DIO fallback, range admission, remount/recovery, key re-add, tamper and independent checks pass without production changes | Candidate `7409558b8`; unfiltered native gate passes 1,520/1,520 with zero ignored; integrate without a development boot |
-| UNCLASSIFIED | UNCLAIMED | 4 | Resize | User-entry and backend completeness not reconciled | Inventory actual entrypoints, admission, backup propagation, journal interaction, recovery and error ordering; implement only reproduced gaps |
+| ACTIVE | B3906-ext4-resize-qualification | 4 | Resize | Ext4 has no resize ioctl entrypoint or backend; existing geometry, allocator, journal, checksum and backup-superblock owners must remain authoritative | Execute §7: implement all three ABI forms over one engine; qualify admission, partial/full groups, resize-inode and meta-bg descriptors, backups, counters, recovery, remount and independent checks |
 | UNCLASSIFIED | UNCLAIMED | 5 | Atomic writes | Capability and end-to-end semantics not reconciled | Inventory advertisement, alignment, range limits, partial failure, concurrency and durability; implement only reproduced gaps |
 | UNCLASSIFIED | UNCLAIMED | 6 | Mount-option combinations | Individual option machinery is broad; combinations are not classified | Build supported, conflicting and remount transition matrix; prove each accepted option reaches its operational owner and rejected combinations preserve Linux errno ordering |
 | OPEN | UNCLAIMED | 7 | Ext4 fstests | 14/71 recorded paired pass | Run 57 remaining cases in bounded thematic batches on matched Linux ext4 and Oxide media; route failures by canonical owner |
@@ -86,7 +87,22 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | Architecture boundary | Hosted proof uses the production shared policy/storage code; x86_64 debug-all passes and aarch64 reaches only KI-1521's three unrelated `nt_file_name` warnings; no feature-specific guest probe or development boot is required |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | Lane close | Candidate `7409558b8`; fscrypt media 4/4, verity media 2/2, ext4 lib 690/690, unfiltered native gate 1,520/1,520 and hosted isolation 185/185 pass with zero ignored; x86_64 debug-all passes and aarch64 stops only on KI-1521; no development boot |
 
-## 7 Coverage batches
+## 7 B3906 online resize acceptance
+
+| Status | Branch | Step | Exit condition |
+|---|---|---|---|
+| ACTIVE | B3906-ext4-resize-qualification | Contract and owner inventory | Trace Oxide ioctl dispatch, mounted geometry, group descriptors, block/inode bitmaps, flex summaries, allocator indexes, superblock copies and journal publication; define one resize work function used by `GROUP_EXTEND`, `GROUP_ADD` and `RESIZE_FS` |
+| OPEN | B3906-ext4-resize-qualification | ABI and admission | Typed ioctl decoding preserves capability, read-only, unsupported-feature, busy, overflow, device-capacity and no-op/error ordering; malformed legacy group data is rejected before writes |
+| OPEN | B3906-ext4-resize-qualification | Existing-group extension | Extend the final partial group without inventing a group, publish exact block counts/free capacity through the canonical superblock/group owners, and preserve allocation correctness across remount |
+| OPEN | B3906-ext4-resize-qualification | New groups | Add complete and partial groups with initialized metadata, checksummed descriptors/bitmaps and exact free-block/free-inode accounting; allocator and inode allocation consume the new groups without a shadow geometry cache |
+| OPEN | B3906-ext4-resize-qualification | Descriptor layouts | Qualify reserved-GDT resize-inode growth and meta-bg descriptor placement, including conversion when descriptor capacity is exhausted; flex-bg and sparse-super variants retain their existing layout owners |
+| OPEN | B3906-ext4-resize-qualification | Backup propagation | Primary and required backup superblock/GDT copies publish the same geometry and checksums in one journal-owned mutation; untouched non-backup groups remain unchanged |
+| OPEN | B3906-ext4-resize-qualification | Recovery and concurrency | Failure cuts before and after journal publication expose either old or complete new geometry; allocation, statfs and concurrent resize admission never observe half-added groups; replay and retry converge |
+| OPEN | B3906-ext4-resize-qualification | Independent media | Stock-formatted resize-inode, meta-bg, flex-bg, sparse-super and 64-bit media grow on a bounded sparse device; reopen, allocation, namespace mutation and independent `e2fsck`/geometry inspection pass |
+| OPEN | B3906-ext4-resize-qualification | Architecture boundary | Hosted decision/storage code is shared by both targets; any guest-only ioctl probe is wired once for both architectures and deferred to the final paired boot |
+| OPEN | B3906-ext4-resize-qualification | Lane close | Fail-capable focused cases, affected owner suites, complete native ext4 gate, both target checks and plan/ledger reconciliation pass with zero unexplained skips |
+
+## 8 Coverage batches
 
 | Status | Branch | Order | Batch | Selection rule |
 |---|---|---:|---|---|
@@ -98,7 +114,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 
 Each batch records matched inputs, Linux result, Oxide result, applicability, failure owner, independent media result, and unverified cases.
 
-## 8 Closed boundaries
+## 9 Closed boundaries
 
 | Status | Branch | Boundary | Rule |
 |---|---|---|---|
@@ -110,7 +126,7 @@ Each batch records matched inputs, Linux result, Oxide result, applicability, fa
 | CLOSED | PROGRAM | Fscrypt, fs-verity base lifecycle, move-extents, FITRIM and control ioctls | Combination qualification remains in §3; do not build parallel implementations |
 | CLOSED | PROGRAM | Ignored native inventory and current KUnit mapping | Partial parameter coverage remains explicit; no stale unmapped count |
 
-## 9 Completion gate
+## 10 Completion gate
 
 | Status | Branch | Gate | Required result |
 |---|---|---|---|
