@@ -197,9 +197,6 @@ pub(crate) fn close_native_handle(table: &sched::nt_object::NtHandleTable, raw: 
     // Closing any handle to a console connection detaches the closing
     // process from its console.
     let detaches = table.get(native, 0).is_some_and(|object| matches!(object.condrv(), Some(sched::nt_object::condrv::ConDrvObject::Connection)));
-    // Notify the owner before removing the entry, but only after the same
-    // validity and protection checks that govern the actual close.
-    crate::nt_directory_notify::close(raw);
     let status = match table.close_with_last(native) {
         Some(true) => {
             if let Some(key) = key { crate::nt_registry::close_watches(key); crate::nt_registry::close_remote(key); }

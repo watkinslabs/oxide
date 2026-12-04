@@ -429,7 +429,7 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
     if object.file().is_none() && pipe.is_none() && !device { return STATUS_INVALID_HANDLE; }
     let cancelled = pipe.as_ref().is_some_and(|endpoint| crate::nt_pipe::cancel(cur, endpoint, ex, io))
         || (device && crate::nt_driver_io::cancel(cur, &object, ex, io));
-    let directory_watch = crate::nt_directory_notify::cancel(handle, cur.tid, io);
+    let directory_watch = crate::nt_directory_notify::cancel(cur, &object, ex, io);
     let registry_watch = object.kind() == sched::nt_object::NtObjectType::Key
         && crate::nt_registry::cancel(object.id(), cur.tid, io);
     let status = if io.is_some() && !cancelled && !directory_watch && !registry_watch { STATUS_NOT_FOUND } else { STATUS_SUCCESS };
