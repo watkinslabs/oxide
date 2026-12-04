@@ -10,7 +10,8 @@
 //!
 //! Building the bytes in a module that compiles off-target is what makes that
 //! decision testable: the mapping call is target-gated, and a test written
-//! beside it would never be compiled.
+//! beside it would never be compiled. The image seeds the one system-wide frame
+//! `user_shared_frame` owns; time fields are `user_shared_time`'s.
 
 use alloc::{vec, vec::Vec};
 use pe::Error;
@@ -57,6 +58,7 @@ pub fn page_bytes() -> Result<Vec<u8>, Error> {
     put_u32(&mut page, SYSTEM_CALL_OFF, SYSTEM_CALL_ARCHITECTURAL);
     page[PROCESSOR_FEATURES_OFF..PROCESSOR_FEATURES_OFF + PROCESSOR_FEATURE_MAX]
         .copy_from_slice(&processor_features::local());
+    super::user_shared_time::apply_static(&mut page);
     Ok(page)
 }
 

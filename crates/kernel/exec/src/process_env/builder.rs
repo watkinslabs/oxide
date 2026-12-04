@@ -433,12 +433,14 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
 
 #[cfg(target_os = "oxide-kernel")]
 fn map_user_shared_data(as_: &AddressSpace) -> Result<(), Error> {
-    use super::user_shared_data::{page_bytes, USER_SHARED_DATA_BASE, USER_SHARED_DATA_BYTES};
+    use super::user_shared_data::{USER_SHARED_DATA_BASE, USER_SHARED_DATA_BYTES};
     let base = UserVirtAddr::new(USER_SHARED_DATA_BASE).ok_or(Error::Einval)?;
-    let data = as_.stash_bytes(page_bytes()?.into_boxed_slice());
+    // The system-wide frame, never a private copy: the timer tick writes it.
+    let pa = super::user_shared_frame::pa();
+    if pa == 0 { return Err(Error::Einval); }
     as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(base), USER_SHARED_DATA_BYTES,
         VmaProt::READ, VmaProt::READ, VmaFlags::PRIVATE,
-        VmaBacking::KernelBytes { data, off: 0 }).map_err(|_| Error::Einval)?;
+        VmaBacking::KernelFrame { pa }).map_err(|_| Error::Einval)?;
     Ok(())
 }
 

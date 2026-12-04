@@ -76,6 +76,9 @@ pub unsafe fn tick_poll_combined(_from_user: bool) {
     // userspace __vdso_clock_gettime returns current time without
     // a syscall. Cheap (one TimerOps read + 4 atomic stores).
     syscalls::vvar::publish();
+    // NT shared page clocks (InterruptTime, SystemTime, TickCount): one BSP
+    // writer, lock-free three-word store order readers retry against.
+    elf_load::process_env::publish_user_shared_time(timekeeper::boottime_ns(), timekeeper::realtime_ns());
 }
 
 /// debug-zerotrap tid getter (fn-pointer, no capture). # C: O(1)
