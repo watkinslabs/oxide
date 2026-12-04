@@ -10,7 +10,7 @@ const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_INVALID_CID: u64 = 0xc000_000b;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
-pub(crate) use crate::nt_access::{PROCESS_ALL_ACCESS, SYNCHRONIZE, THREAD_ALL_ACCESS};
+pub(crate) use crate::nt_access::{SYNCHRONIZE, THREAD_ALL_ACCESS};
 const PROCESS_TERMINATE: u32 = 0x0000_0001;
 pub(crate) const PROCESS_CREATE_THREAD: u32 = 0x0000_0002;
 pub(crate) const PROCESS_VM_OPERATION: u32 = 0x0000_0008;
@@ -61,8 +61,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             (handle, desired_access, attributes, client_id, true),
         _ => return None,
     };
-    let all_access = if thread { THREAD_ALL_ACCESS } else { PROCESS_ALL_ACCESS };
-    let Some(access) = crate::nt_process_policy::process_granted_access(desired_access, all_access, SYNCHRONIZE)
+    let type_access = if thread { &crate::nt_access::THREAD } else { &crate::nt_access::PROCESS };
+    let Some(access) = crate::nt_process_policy::process_granted_access(desired_access, type_access, SYNCHRONIZE)
         .filter(|_| valid_object_attributes(attributes)) else { return Some(STATUS_INVALID_PARAMETER); };
     let process_id = match uaccess::get_user_u64(client_id.as_u64()) { Ok(value) => value, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
     let Some(thread_id_address) = client_id.as_u64().checked_add(8) else { return Some(STATUS_INVALID_PARAMETER); };
@@ -84,7 +84,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         sched::registry::lookup(leader_id).or(Some(candidate))
     };
     let Some(task) = task else { return Some(STATUS_INVALID_CID); };
-    if thread && !crate::nt_process_policy::thread_belongs_to_process(
+    if thread && !crate::nt_process_policy::thread_open_matches(
         process_id, task.tgid.load(core::sync::atomic::Ordering::Acquire)) {
         return Some(STATUS_INVALID_CID);
     }

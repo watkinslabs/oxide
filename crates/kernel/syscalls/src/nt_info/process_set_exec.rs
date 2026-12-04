@@ -54,14 +54,13 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32) -> u64 {
 /// `ProcessWineMakeProcessSystem` (`31fl§6`): the caller receives a
 /// SYNCHRONIZE handle to the shared shutdown event, then the named process is
 /// marked system. A new marking's released desktop user is consulted for the
-/// desktop close like a detach, and it stops counting as a user process.
-/// # C: O(1) plus the close and the user count
+/// desktop close like a detach.
+/// # C: O(1) plus the close
 fn make_system(cur: &Task, target: &Task, info: u64) -> u64 {
     let table = cur.thread_group.nt_handles();
     let Some(handle) = table.insert(sched::nt_object::shutdown_event(), crate::nt_access::SYNCHRONIZE) else { return NO_MEMORY; };
     if let sched::nt_object::Marking::Marked { released } = sched::nt_object::make_system(&target.thread_group) {
         if let Some(left) = released { crate::nt_window::desktop::close::after_detach(&left, &target.thread_group); }
-        crate::nt_system_process::kernel::user_left();
     }
     if uaccess::put_user_u64(info, u64::from(handle.raw())).is_err() {
         let _ = table.close(handle);
