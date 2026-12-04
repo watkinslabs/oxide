@@ -60,7 +60,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 
 | Gate | Current result | Finite remainder |
 |---|---|---|
-| Native ext4 package | 1,473/1,491 pass, 18 fail, 0 ignored after B3876 unifies create publication and explicit low-level durability boundaries | KI-1331 owns two failures; KI-1457 owns triage of the remaining 16 across 8 targets |
+| Native ext4 package | 1,479/1,492 pass, 13 fail, 0 ignored after B3878 orders cache/truncate completion and preserves the metadata reserve across data PA admission | KI-1331 owns two failures; KI-1457 owns triage of the remaining 11 across 6 targets |
 | Current severity | 0 critical; 1 high (KI-1457); 4 medium direct ext4/gate rows (KI-0181, KI-1129, KI-1331, KI-1399); 0 low | Close the high gate first, then reconcile or fix each named medium row |
 | Core ownership | Allocation/reuse reconciled; inode/cache and xattr have focused passing owners | Namespace/inode/recovery and read/write/mmap/DIO are two open correctness areas; error/shutdown is one partial qualification area |
 | Feature groups | MMP and ioctl groups focused-pass; BIGALLOC focused-pass with qualification open | Eight bounded qualification groups remain: geometry, formats, journal modes, fast commit, xattr/quota/orphan, DIO/DAX/swap/mmap/reclaim, BIGALLOC combinations, encryption/verity; resize/atomic/mount options is one unclassified group |
@@ -331,7 +331,7 @@ Coverage inventory is current classification state, not a fresh test run:
 | CURRENT INVENTORY | C1612-ext4-mballoc-contracts | 18 ext4 KUnit registrations / 4 objects | 18 recorded pass | Zero unmapped; partial mappings remain explicit and are not full-parameter credit |
 | CURRENT INVENTORY | UNCLAIMED | 71 ext4 fstests | 14 recorded paired passes | 57 unrun |
 | CURRENT INVENTORY | UNCLAIMED | 809 generic fstests candidates | 20 recorded paired passes | 789 unrun/applicability unclassified |
-| CURRENT RUN | B3876-ext4-create-publication | 1,491 native tests across 135 result summaries | 1,473 pass / 18 fail / 0 ignored after create uses the live parent owner and low-level remount fixtures explicitly checkpoint | KI-1331 owns two and KI-1457 owns the remaining 16; the 1,009-entry CSV remains historical mapping evidence rather than current pass credit |
+| CURRENT RUN | B3878-ext4-cache-publication | 1,492 native tests across 135 result summaries | 1,479 pass / 13 fail / 0 ignored after cache/truncate completion follows durable mapping publication and data PAs preserve the metadata reserve | KI-1331 owns two and KI-1457 owns the remaining 11; the 1,009-entry CSV remains historical mapping evidence rather than current pass credit |
 | OPEN | UNCLAIMED | Shared publication syscall probe | Linux host is Btrfs: explicit SKIP77 | Run same probe on actual Linux ext4 and both Oxide guests |
 
 Test economy: first add one fault-sensitive reproduction for each missing contract, then run only the affected harness/cases during implementation. At integrated candidate only, run required cross-subsystem/architecture/media gates once; repeat for changed inputs or specific failures. Do not run the full suite for every edit. Performance target remains Linux parity, with no new ratio claim until measured.
