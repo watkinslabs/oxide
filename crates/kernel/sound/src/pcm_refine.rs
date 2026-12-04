@@ -80,14 +80,12 @@ pub(crate) struct Hw {
     channels: (u32, u32),
     period_bytes_max: u32,
     buffer_bytes_max: u32,
+    byte_step: u32,
     info: u32,
 }
 
-/// Transfer-path ceiling the card driver reports.
-pub(crate) struct Limits {
-    pub max_period_bytes: u32,
-    pub max_buffer_bytes: u32,
-}
+/// Transfer geometry the card driver reports.
+pub(crate) type Limits = crate::ops::HwLimits;
 
 impl Hw {
     /// Constraints of a stream offering `formats` (ALSA format bits), `rates`
@@ -101,7 +99,8 @@ impl Hw {
         let negotiable = (0..64).filter(|f| format::mask_has(formats, *f)).fold(0u64, |m, f| m | 1 << f);
         Hw { access: Mask::of(access), formats: Mask::of(negotiable), rates, channels: (ch_min as u32, ch_max as u32),
             period_bytes_max: limits.max_period_bytes.max(PERIOD_BYTES_MIN),
-            buffer_bytes_max: limits.max_buffer_bytes.max(PERIOD_BYTES_MIN * PERIODS_MIN), info }
+            buffer_bytes_max: limits.max_buffer_bytes.max(PERIOD_BYTES_MIN * PERIODS_MIN),
+            byte_step: limits.byte_step.max(1), info }
     }
     fn rate_list(&self) -> impl Iterator<Item = u32> + '_ {
         format::RATE_HZ.iter().enumerate().filter(|(i, _)| self.rates >> i & 1 != 0).map(|(_, hz)| *hz)
@@ -125,10 +124,10 @@ impl Hw {
 
 /// The relation one rule applies to its target parameter.
 #[derive(Clone, Copy)]
-enum Op { Format, SampleBits, Mul(usize, usize), Div(usize, usize), MulDivK(usize, usize, u32), MulKDiv(usize, u32, usize), RateList, BufferBytesMax }
+enum Op { Format, SampleBits, Mul(usize, usize), Div(usize, usize), MulDivK(usize, usize, u32), MulKDiv(usize, u32, usize), RateList, BufferBytesMax, ByteStep }
 
 /// Target, relation and dependencies, in the order the core installs them.
-const RULES: [(usize, Op, &[usize]); 22] = [
+const RULES: [(usize, Op, &[usize]); 24] = [
     (P_FORMAT, Op::Format, &[P_SAMPLE_BITS]),
     (P_SAMPLE_BITS, Op::SampleBits, &[P_FORMAT, P_SAMPLE_BITS]),
     (P_SAMPLE_BITS, Op::Div(P_FRAME_BITS, P_CHANNELS), &[P_FRAME_BITS, P_CHANNELS]),
@@ -151,6 +150,8 @@ const RULES: [(usize, Op, &[usize]); 22] = [
     (P_BUFFER_TIME, Op::MulKDiv(P_BUFFER_SIZE, USEC_PER_SEC, P_RATE), &[P_BUFFER_SIZE, P_RATE]),
     (P_BUFFER_BYTES, Op::BufferBytesMax, &[P_BUFFER_BYTES]),
     (P_RATE, Op::RateList, &[P_RATE]),
+    (P_PERIOD_BYTES, Op::ByteStep, &[P_PERIOD_BYTES]),
+    (P_BUFFER_BYTES, Op::ByteStep, &[P_BUFFER_BYTES]),
 ];
 
 fn apply(p: &mut Params, hw: &Hw, var: usize, op: Op) -> Result<bool, Errno> {
@@ -175,6 +176,7 @@ fn apply(p: &mut Params, hw: &Hw, var: usize, op: Op) -> Result<bool, Errno> {
         Op::MulKDiv(a, k, b) => { let t = iv_mulkdiv(p.iv(a), k, p.iv(b)); p.iv_mut(var).refine(&t) }
         Op::RateList => p.iv_mut(var).refine_list(hw.rate_list()),
         Op::BufferBytesMax => p.iv_mut(var).refine(&Interval::range(0, hw.buffer_bytes_max, true)),
+        Op::ByteStep => p.iv_mut(var).step(hw.byte_step),
     }
 }
 
@@ -278,11 +280,8 @@ pub(crate) fn resolved(p: &Params) -> Option<Resolved> {
 /// # C: O(1)
 pub(crate) fn limits_for(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Limits {
     match crate::ops::hw_limits_for(owner, device) {
-        Some((period, buffer)) => Limits { max_period_bytes: period, max_buffer_bytes: buffer },
-        None => Limits {
-            max_period_bytes: hal::PAGE_SIZE_BYTES as u32,
-            max_buffer_bytes: hal::PAGE_SIZE_BYTES as u32 * PERIODS_MIN,
-        },
+        Some(limits) => limits,
+        None => Limits::new(hal::PAGE_SIZE_BYTES as u32, hal::PAGE_SIZE_BYTES as u32 * PERIODS_MIN, 1),
     }
 }
 

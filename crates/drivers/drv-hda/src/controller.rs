@@ -5,7 +5,6 @@
 
 use alloc::{sync::Arc, vec::Vec};
 
-use crate::bdl::Geometry;
 use crate::generic::{self, OutputRoute, Plan};
 use crate::graph::{self, Codec, CodecBus};
 use crate::regs::Regs;

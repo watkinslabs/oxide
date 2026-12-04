@@ -22,6 +22,8 @@ pub(super) struct Ctx {
     pub txq: Option<virtio::VirtioSplitQueue>,
     pub tx_buf_pa: u64,
     pub tx_scratch_pa: u64,
+    /// The negotiated playback ring and its message positions.
+    pub tx_ring: Option<crate::pcm::Ring>,
     pub pcm_state: PcmState,
     pub cfg_rate: u8,
     pub cfg_format: u8,
@@ -104,11 +106,11 @@ impl SndProbeFrames {
         frames.scratch_pa = pmm::setup::alloc_raw_frame()?;
         frames.event_buf_pa = pmm::setup::alloc_raw_frame()?;
         if need_tx {
-            frames.tx_buf_pa = pmm::setup::alloc_object_frame()?;
+            frames.tx_buf_pa = alloc_ring()?;
             frames.tx_scratch_pa = pmm::setup::alloc_raw_frame()?;
         }
         if need_rx {
-            frames.rx_buf_pa = pmm::setup::alloc_object_frame()?;
+            frames.rx_buf_pa = alloc_ring()?;
             frames.rx_scratch_pa = pmm::setup::alloc_raw_frame()?;
         }
         Some(frames)
@@ -148,9 +150,9 @@ impl Drop for SndProbeFrames {
         if self.owned {
             free_frame(self.scratch_pa);
             free_frame(self.event_buf_pa);
-            free_object_frame(self.tx_buf_pa);
+            free_ring(self.tx_buf_pa);
             free_frame(self.tx_scratch_pa);
-            free_object_frame(self.rx_buf_pa);
+            free_ring(self.rx_buf_pa);
             free_frame(self.rx_scratch_pa);
         }
     }
@@ -251,12 +253,18 @@ pub(super) fn free_frame(pa: u64) {
     }
 }
 
-pub(super) fn free_object_frame(pa: u64) {
+/// One PCM ring: a contiguous DMA object of `PCM_RING_ORDER` pages.
+/// # C: O(1)
+fn alloc_ring() -> Option<u64> { pmm::setup::alloc_contig_object(pmm::Order(PCM_RING_ORDER)) }
+
+/// # C: O(1)
+pub(super) fn free_ring(pa: u64) {
     if pa == 0 { return; }
     #[cfg(test)]
     if is_test_frame(pa) {
         free_frame(pa);
         return;
     }
-    pmm::setup::release_object_frame(pa);
+    pmm::setup::free_contig_object(pa, pmm::Order(PCM_RING_ORDER));
 }
+

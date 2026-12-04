@@ -1,4 +1,5 @@
 use super::*;
+use super::ring::{Ring, MSG_BYTES};
 
 pub(crate) const PERIOD_BYTES: usize = 2048;
 
@@ -71,44 +72,83 @@ fn tx_period_on_queue(
     head.and_then(|head| super::wait_for_period_completion(txq, head, ctx.cfg_va)).is_some()
 }
 
-/// Submit one bounded portion of the userspace-owned mmap ring without a
-/// staging copy.  The queue owns the DMA frame only until completion, so the
-/// synchronous wait preserves the same lifetime rule as the legacy path.
-pub(crate) fn mmap_commit(
-    owner: sound::SoundOwnerKey, appl: u64, hw: u64, frame_bytes: u32, buffer_frames: u32,
-) -> Option<u64> {
+/// Message slots one transfer scratch frame holds.
+const MAX_MSGS: u32 = (SND_FRAME_BYTES as u64 / MSG_BYTES) as u32;
+
+/// Reap every completed playback message: each advances the hardware
+/// position by one period. # C: O(completions)
+fn reap(txq: &mut virtio::VirtioSplitQueue, ring: &mut Ring) {
+    while let Ok(Some(_)) = txq.pop_used() { ring.completed(); }
+}
+
+/// Queue every whole period the application has made available, one
+/// message per period over the ring slot that holds it, then notify the
+/// device once. # C: O(periods)
+fn send_ready(ctx: &mut Ctx, txq: &mut virtio::VirtioSplitQueue) {
+    let (Some(stream), hhdm, scratch, buf) = (ctx.out_stream, ctx.hhdm, ctx.tx_scratch_pa, ctx.tx_buf_pa) else { return };
+    let Some(ring) = ctx.tx_ring.as_mut() else { return };
+    if scratch == 0 || buf == 0 { return; }
+    let mut sent = false;
+    while let Some(slot) = ring.next_message() {
+        let msg = scratch + u64::from(slot) * MSG_BYTES;
+        // SAFETY: HHDM view of this Ctx's transfer scratch frame under the CTX
+        // lock; `slot < periods <= MAX_MSGS` keeps the 4-byte header store in
+        // the slot's MSG_BYTES area inside the frame.
+        unsafe { core::ptr::write_volatile(hhdm.wrapping_add(msg) as *mut u32, stream); }
+        let data = buf + u64::from(slot) * u64::from(ring.period);
+        if txq.submit_no_kick(&[
+            virtio::SplitQueueSeg { dma: msg, len: SND_XFER_HDR_BYTES as u32, device_writes: false },
+            virtio::SplitQueueSeg { dma: data, len: ring.period, device_writes: false },
+            virtio::SplitQueueSeg { dma: msg + SND_XFER_STATUS_OFF, len: SND_XFER_STATUS_BYTES as u32, device_writes: true },
+        ]).is_err() { break; }
+        ring.sent();
+        sent = true;
+    }
+    if sent { txq.kick(); }
+}
+
+/// Run `f` on the playback context and its queue under the CTX lock.
+/// # C: O(1) plus `f`
+fn with_tx<R>(owner: sound::SoundOwnerKey, f: impl FnOnce(&mut Ctx, &mut virtio::VirtioSplitQueue) -> R) -> Option<R> {
     let mut g = CTX.lock_bh::<crate::state::SndBh>();
     let ctx = active_ctx_mut_for(&mut g, owner)?;
-    if ctx.pcm_state != PcmState::Running || ctx.tx_buf_pa == 0 || ctx.tx_scratch_pa == 0 {
-        return None;
-    }
-    let available = appl.wrapping_sub(hw).min(buffer_frames as u64);
-    if available == 0 { return Some(hw); }
-    let frames = available.min((ctx.cfg_period_bytes as u64 / frame_bytes as u64).max(1));
-    let bytes = (frames * frame_bytes as u64) as usize;
-    let ring_bytes = (buffer_frames * frame_bytes) as u64;
-    let start = (hw % buffer_frames as u64) * frame_bytes as u64;
-    let first = bytes.min((ring_bytes - start) as usize);
-    let second = bytes - first;
-    let xfer = ctx.hhdm.wrapping_add(ctx.tx_scratch_pa) as *mut u32;
-    // SAFETY: the scratch frame is private to this Ctx while CTX is held.
-    unsafe { core::ptr::write_volatile(xfer, ctx.out_stream?); }
-    let mut segs = [
-        virtio::SplitQueueSeg { dma: ctx.tx_scratch_pa, len: SND_XFER_HDR_BYTES as u32, device_writes: false },
-        virtio::SplitQueueSeg { dma: ctx.tx_buf_pa + start, len: first as u32, device_writes: false },
-        virtio::SplitQueueSeg { dma: ctx.tx_buf_pa + ring_bytes, len: 0, device_writes: false },
-        virtio::SplitQueueSeg { dma: ctx.tx_scratch_pa + SND_XFER_STATUS_OFF, len: SND_XFER_STATUS_BYTES as u32, device_writes: true },
-    ];
-    if second != 0 { segs[2] = virtio::SplitQueueSeg { dma: ctx.tx_buf_pa, len: second as u32, device_writes: false }; }
     let mut txq = ctx.txq.take()?;
-    let result = if second == 0 {
-        let short = [segs[0], segs[1], segs[3]];
-        txq.submit(&short)
-    } else {
-        txq.submit(&segs)
-    }.ok().and_then(|head| super::wait_for_period_completion(&mut txq, head, ctx.cfg_va));
+    let r = f(ctx, &mut txq);
     ctx.txq = Some(txq);
-    result.map(|_| hw + frames)
+    Some(r)
+}
+
+fn frames_of(ctx: &Ctx, bytes: u64) -> u64 {
+    bytes / super::accessors::frame_bytes(ctx.cfg_format, ctx.cfg_channels) as u64
+}
+
+/// The device's playback position in frames since PREPARE, after reaping
+/// completions. # C: O(completions)
+pub(crate) fn pointer(owner: sound::SoundOwnerKey) -> Option<u64> {
+    with_tx(owner, |ctx, txq| {
+        let mut ring = ctx.tx_ring?;
+        reap(txq, &mut ring);
+        ctx.tx_ring = Some(ring);
+        Some(frames_of(ctx, ring.hw))
+    })?
+}
+
+/// The application moved its pointer in the mmapped ring (SYNC_PTR):
+/// queue the newly whole periods once running. Returns the hardware
+/// position in frames. # C: O(periods)
+pub(crate) fn mmap_commit(
+    owner: sound::SoundOwnerKey, appl: u64, _hw: u64, frame_bytes: u32, _buffer_frames: u32,
+) -> Option<u64> {
+    with_tx(owner, |ctx, txq| {
+        let mut ring = ctx.tx_ring?;
+        reap(txq, &mut ring);
+        if ctx.pcm_state == PcmState::Prepared || ctx.pcm_state == PcmState::Running {
+            ring.set_appl(appl * u64::from(frame_bytes));
+        }
+        ctx.tx_ring = Some(ring);
+        if ctx.pcm_state == PcmState::Running { send_ready(ctx, txq); }
+        Some(frames_of(ctx, ring.hw))
+    })?
 }
 
 pub fn beep(hz: u32, ms: u32) -> bool { beep_diag(hz, ms) == 0 }
@@ -163,6 +203,7 @@ pub fn pcm_hw_params(
     let ctx = match active_ctx_mut_for(&mut g, owner) { Some(c) => c, None => return false };
     let stream = match ctx.out_stream { Some(s) => s, None => return false };
     let ch = channels.clamp(1, 2);
+    let Some(ring) = Ring::new(period_bytes, buffer_bytes, PCM_RING_BYTES as u32, MAX_MSGS) else { return false; };
     if ctx.pcm_state == PcmState::Prepared || ctx.pcm_state == PcmState::Running {
         if pcm_ctl(ctx, VIRTIO_SND_R_PCM_STOP, stream) != Some(VIRTIO_SND_S_OK) { return false; }
         if pcm_ctl(ctx, VIRTIO_SND_R_PCM_RELEASE, stream) != Some(VIRTIO_SND_S_OK) { return false; }
@@ -173,7 +214,8 @@ pub fn pcm_hw_params(
     ctx.cfg_rate = rate;
     ctx.cfg_format = format;
     ctx.cfg_channels = ch;
-    ctx.cfg_period_bytes = period_bytes.max(1).min(SND_FRAME_BYTES as u32);
+    ctx.cfg_period_bytes = period_bytes;
+    ctx.tx_ring = Some(ring);
     ctx.pcm_state = PcmState::Configured;
     true
 }
@@ -184,6 +226,7 @@ pub fn pcm_prepare(owner: sound::SoundOwnerKey) -> bool {
     if ctx.pcm_state == PcmState::Idle { return false; }
     let stream = match ctx.out_stream { Some(s) => s, None => return false };
     if pcm_ctl(ctx, VIRTIO_SND_R_PCM_PREPARE, stream) != Some(VIRTIO_SND_S_OK) { return false; }
+    if let Some(ring) = ctx.tx_ring.as_mut() { ring.reset(); }
     ctx.pcm_state = PcmState::Prepared;
     true
 }
@@ -195,6 +238,9 @@ pub fn pcm_trigger(owner: sound::SoundOwnerKey, start: bool) -> bool {
     let code = if start { VIRTIO_SND_R_PCM_START } else { VIRTIO_SND_R_PCM_STOP };
     if pcm_ctl(ctx, code, stream) != Some(VIRTIO_SND_S_OK) { return false; }
     ctx.pcm_state = if start { PcmState::Running } else { PcmState::Prepared };
+    if start {
+        if let Some(mut txq) = ctx.txq.take() { send_ready(ctx, &mut txq); ctx.txq = Some(txq); }
+    }
     true
 }
 
@@ -206,21 +252,83 @@ pub fn pcm_hw_free(owner: sound::SoundOwnerKey) -> bool {
     if pcm_ctl(ctx, VIRTIO_SND_R_PCM_RELEASE, stream) != Some(VIRTIO_SND_S_OK) {
         return false;
     }
+    if let Some(mut txq) = ctx.txq.take() {
+        if let Some(mut ring) = ctx.tx_ring { reap(&mut txq, &mut ring); }
+        ctx.txq = Some(txq);
+    }
+    ctx.tx_ring = None;
     ctx.pcm_state = PcmState::Idle;
     true
 }
 
+/// Copy application bytes into the ring (`write(2)`/WRITEI). Before START
+/// the ring fills and waits; while running every whole period is queued, and
+/// a full ring waits for the device to complete one, bounded by the poll
+/// budget. Returns the bytes accepted. # C: O(bytes + device completions)
 pub fn pcm_submit(owner: sound::SoundOwnerKey, bytes: &[u8]) -> usize {
-    let mut g = CTX.lock_bh::<crate::state::SndBh>();
-    let ctx = match active_ctx_mut_for(&mut g, owner) { Some(c) => c, None => return 0 };
-    if ctx.pcm_state != PcmState::Running { return 0; }
-    let stream = match ctx.out_stream { Some(s) => s, None => return 0 };
-    let chunk = (ctx.cfg_period_bytes as usize).max(1).min(SND_FRAME_BYTES);
-    let mut off = 0usize;
-    while off < bytes.len() {
-        let n = (bytes.len() - off).min(chunk);
-        if !tx_period(ctx, stream, &bytes[off..off + n]) { break; }
-        off += n;
+    let mut done = 0usize;
+    let mut polls = 0u32;
+    loop {
+        let step = with_tx(owner, |ctx, txq| {
+            if ctx.pcm_state != PcmState::Prepared && ctx.pcm_state != PcmState::Running { return None; }
+            let mut ring = ctx.tx_ring?;
+            reap(txq, &mut ring);
+            let (off, take) = ring.write_span(bytes.len() - done);
+            let dst = ctx.hhdm.wrapping_add(ctx.tx_buf_pa + off) as *mut u8;
+            // SAFETY: HHDM view of this Ctx's playback ring under the CTX lock;
+            // `write_span` bounds `off + take` by the ring, which `Ring::new`
+            // kept inside the PCM ring's DMA object, and `bytes[done + i]` is in
+            // range because `take <= bytes.len() - done`.
+            for i in 0..take { unsafe { core::ptr::write_volatile(dst.add(i), bytes[done + i]); } }
+            ring.wrote(take);
+            ctx.tx_ring = Some(ring);
+            if ctx.pcm_state == PcmState::Running { send_ready(ctx, txq); }
+            Some((take, ctx.pcm_state == PcmState::Running, ctx.cfg_va))
+        }).flatten();
+        let Some((take, running, cfg_va)) = step else { break };
+        done += take;
+        if done == bytes.len() || !running { break; }
+        if take == 0 {
+            if polls >= TX_POLL_BUDGET { break; }
+            polls += 1;
+            if cfg_va != 0 { let _ = virtio::read_status(cfg_va); }
+            core::hint::spin_loop();
+        }
     }
-    off
+    done
+}
+
+/// Wait for every queued period to complete, first padding a trailing
+/// partial period with silence so it is sent. # C: O(device completions)
+pub fn pcm_drain(owner: sound::SoundOwnerKey) -> bool {
+    let pad = with_tx(owner, |ctx, txq| {
+        let mut ring = ctx.tx_ring?;
+        let partial = (ring.appl % u64::from(ring.period)) as usize;
+        if partial != 0 && ctx.pcm_state == PcmState::Running {
+            let (off, take) = ring.write_span(ring.period as usize - partial);
+            let dst = ctx.hhdm.wrapping_add(ctx.tx_buf_pa + off) as *mut u8;
+            // SAFETY: as in `pcm_submit`: the span is inside the ring area.
+            for i in 0..take { unsafe { core::ptr::write_volatile(dst.add(i), 0); } }
+            ring.wrote(take);
+        }
+        ctx.tx_ring = Some(ring);
+        if ctx.pcm_state == PcmState::Running { send_ready(ctx, txq); }
+        Some(())
+    }).flatten();
+    if pad.is_none() { return true; }
+    let mut polls = 0u32;
+    loop {
+        let left = with_tx(owner, |ctx, txq| {
+            let mut ring = ctx.tx_ring?;
+            reap(txq, &mut ring);
+            ctx.tx_ring = Some(ring);
+            Some((ring.in_flight(), ctx.cfg_va))
+        }).flatten();
+        let Some((in_flight, cfg_va)) = left else { return true };
+        if in_flight == 0 { return true; }
+        if polls >= TX_POLL_BUDGET { return false; }
+        polls += 1;
+        if cfg_va != 0 { let _ = virtio::read_status(cfg_va); }
+        core::hint::spin_loop();
+    }
 }

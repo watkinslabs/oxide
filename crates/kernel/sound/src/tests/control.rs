@@ -15,7 +15,7 @@ fn ident(_owner: crate::SoundOwnerKey) -> crate::CardIdentity {
 }
 fn cfg(_owner: crate::SoundOwnerKey) -> Option<(u32, u32, u32, u32)> { Some((0, 0, 0, 0)) }
 fn caps(_owner: crate::SoundOwnerKey) -> ops::Caps { Some((1u64 << FMT_S16_LE, 1u64 << 6, 1, 2)) }
-fn limits(_owner: crate::SoundOwnerKey) -> ops::HwLimits { (4096, 16384) }
+fn limits(_owner: crate::SoundOwnerKey) -> ops::HwLimits { ops::HwLimits::new(4096, 16384, 1) }
 fn info_flags(_owner: crate::SoundOwnerKey) -> u32 { crate::uapi::PCM_INFO_PAUSE }
 fn period(_owner: crate::SoundOwnerKey) -> usize { 2048 }
 fn hw_params(_owner: crate::SoundOwnerKey, _format: u32, _rate_hz: u32, _channels: u8, _period_bytes: u32, _buffer_bytes: u32) -> bool { true }
