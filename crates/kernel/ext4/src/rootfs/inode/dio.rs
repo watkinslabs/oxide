@@ -303,6 +303,9 @@ pub(crate) fn submit(file: &File, mut io: DirectIo) -> DirectSubmit {
         Ok(mapping) => mapping,
         Err(()) => return DirectSubmit::Failed(VfsError::Eio),
     };
+    if io.write && !data.frames.invalidate_clean_pages(io.off, end) {
+        return DirectSubmit::Unsupported(io);
+    }
     let size = file.inode().size();
     // Extending and partial-tail writes need ext4 allocation/size publication
     // and therefore stay on the synchronous owner, just as Linux's iomap
