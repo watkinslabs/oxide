@@ -31,6 +31,8 @@ fn ace_order_decides_between_deny_and_allow() {
     assert_eq!(access_check(&deny_first, &user(), MAXIMUM_ALLOWED, &KEY), Ok(KEY_ALL_ACCESS & !KEY_SET_VALUE));
     let allow_first = sd(vec![Ace::allow(0, KEY_ALL_ACCESS, sid::users()), Ace::deny(0, KEY_SET_VALUE, sid::everyone())]);
     assert_eq!(access_check(&allow_first, &user(), KEY_SET_VALUE, &KEY), Ok(KEY_SET_VALUE));
+    // A deny after the allow removes nothing already granted, even when every right is asked for.
+    assert_eq!(access_check(&allow_first, &user(), MAXIMUM_ALLOWED, &KEY), Ok(KEY_ALL_ACCESS));
 }
 
 #[test]
