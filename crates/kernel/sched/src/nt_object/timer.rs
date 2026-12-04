@@ -42,18 +42,24 @@ impl NtTimer {
 
     /// Arm a relative timer. A zero period makes it one-shot. # C: O(1)
     pub fn arm(&self, due_ns: u64, period_ns: u64) {
-        self.signaled.store(false, Ordering::Release);
-        self.period_ns.store(period_ns, Ordering::Release);
-        self.due_ns.store(due_ns, Ordering::Release);
+        {
+            let _g = super::dispatcher::lock();
+            self.signaled.store(false, Ordering::Release);
+            self.period_ns.store(period_ns, Ordering::Release);
+            self.due_ns.store(due_ns, Ordering::Release);
+        }
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
         self.waiters.wake_all();
     }
 
     /// Disarm the timer and return whether it had been signaled. # C: O(1)
     pub fn cancel(&self) -> bool {
-        self.due_ns.store(DISARMED, Ordering::Release);
-        self.period_ns.store(0, Ordering::Release);
-        let was_signaled = self.signaled.swap(false, Ordering::AcqRel);
+        let was_signaled = {
+            let _g = super::dispatcher::lock();
+            self.due_ns.store(DISARMED, Ordering::Release);
+            self.period_ns.store(0, Ordering::Release);
+            self.signaled.swap(false, Ordering::AcqRel)
+        };
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
         self.waiters.wake_all();
         was_signaled
@@ -78,6 +84,11 @@ impl NtTimer {
     }
 
     pub fn try_wait_at(&self, now_ns: u64) -> bool {
+        let _g = super::dispatcher::lock();
+        self.try_wait_at_locked(now_ns)
+    }
+
+    pub(super) fn try_wait_at_locked(&self, now_ns: u64) -> bool {
         if !self.is_signaled_at(now_ns) { return false; }
         if self.manual_reset { true }
         else { self.signaled.compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire).is_ok() }

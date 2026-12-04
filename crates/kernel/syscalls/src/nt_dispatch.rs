@@ -1167,12 +1167,8 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let mut pulse_index = None;
                 let mut all_ready = || {
                     if wait_type == 0 {
-                        for (index, object) in waitables.iter().enumerate() {
-                            let ready = object.is_signaled_at(cur.tid as u64, timekeeper::monotonic_ns());
-                            let pulsed = object.event().map(|event| event.try_pulse_since(pulse_epochs[index].as_mut().unwrap())).unwrap_or(false);
-                            if !ready && !pulsed { return false; }
-                        }
-                        true
+                        // Test and acquire every object in one dispatcher step.
+                        sched::nt_object::try_wait_all(&waitables, cur.tid as u64, timekeeper::monotonic_ns(), &mut pulse_epochs)
                     } else {
                         for (index, object) in waitables.iter().enumerate() {
                             if object.is_signaled_at(cur.tid as u64, timekeeper::monotonic_ns()) { return true; }
@@ -1205,8 +1201,9 @@ fn dispatch_service(call: NtCall) -> u64 {
                     sched::NtWaitOutcome::UserApc => { cur.nt_apc_queue.request_delivery(); STATUS_USER_APC }
                     sched::NtWaitOutcome::Ready => {
                         if wait_type == 0 {
+                            // The predicate already acquired every object.
                             let mut abandoned = false;
-                            for object in &waitables { if object.try_wait_at(cur.tid as u64, timekeeper::monotonic_ns()) { abandoned |= crate::nt_wait_handles::took_abandoned(object, cur.tid as u64); } }
+                            for object in &waitables { abandoned |= crate::nt_wait_handles::took_abandoned(object, cur.tid as u64); }
                             crate::nt_wait_handles::satisfied(0, abandoned)
                         } else {
                             if let Some(index) = pulse_index { return crate::nt_wait_handles::satisfied(index, false); }

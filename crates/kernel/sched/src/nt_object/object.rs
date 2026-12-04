@@ -1,14 +1,11 @@
-//! Native object identity, payloads, events, and semaphores.
+//! Native object identity and payloads; events and semaphores in children.
 
 use alloc::{string::String, sync::Arc};
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
 use sync::{Spinlock, TaskList as TaskListClass};
 use crate::{nt_termination::NtCompletion, Task};
 use super::{NtActivationContext, NtCompletionPort, NtDeleteOnClose, NtFileShare, NtJob,
     NtMutant, NtPipe, NtPipeEndpoint, NtTimer, NtToken};
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-use crate::live::WaitList;
 
 /// NT kernel object kinds exposed to the native runtime.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -84,6 +81,12 @@ mod dir_query;
 #[path = "object/section.rs"]
 mod section;
 pub use section::{NtSection, SectionMemory};
+#[path = "object/event.rs"]
+mod event;
+pub use event::NtEvent;
+#[path = "object/semaphore.rs"]
+mod semaphore;
+pub use semaphore::NtSemaphore;
 
 #[cfg(test)]
 #[path = "object/tests.rs"]
@@ -272,7 +275,15 @@ impl NtObject {
 
     /// Consume readiness, including a timer due at `now_ns`. # C: O(1)
     pub fn try_wait_at(&self, tid: u64, now_ns: u64) -> bool {
-        self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.try_wait_at(now_ns)), |m| m.try_acquire(tid)), |s| s.try_wait()), |e| e.try_wait())
+        if let Some(m) = self.mutant.as_ref() { return m.try_acquire(tid) || self.termination().is_some_and(|done| done.is_complete()); }
+        let _g = super::dispatcher::lock();
+        self.try_wait_at_locked(tid, now_ns)
+    }
+
+    /// [`Self::try_wait_at`] under the held dispatcher lock; a mutant newly
+    /// taken here is left for the caller to index. # C: O(1)
+    pub(super) fn try_wait_at_locked(&self, tid: u64, now_ns: u64) -> bool {
+        self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.try_wait_at_locked(now_ns)), |m| m.try_acquire_locked(tid).is_some()), |s| s.try_wait_locked()), |e| e.try_wait_locked())
             || self.termination().is_some_and(|done| done.is_complete())
     }
 
@@ -308,182 +319,3 @@ impl NtObject {
 /// Failure classes for the signal half of a native signal-and-wait operation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NtSignalError { Unsupported, LimitExceeded, NotOwner }
-/// Native event state backed by the scheduler's wait primitive.
-pub struct NtEvent {
-    manual_reset: bool,
-    signaled: core::sync::atomic::AtomicBool,
-    pulse_epoch: core::sync::atomic::AtomicU64,
-    pulse_claimed: core::sync::atomic::AtomicU64,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    waiters: WaitList,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    blocks: super::WaitBlocks,
-}
-
-/// Native counting semaphore state backed by the scheduler wait primitive.
-pub struct NtSemaphore {
-    count: core::sync::atomic::AtomicU32,
-    maximum: u32,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    waiters: WaitList,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    blocks: super::WaitBlocks,
-}
-
-impl NtSemaphore {
-    fn new(initial: u32, maximum: u32) -> Self {
-        Self { count: core::sync::atomic::AtomicU32::new(initial), maximum,
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new(),
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            blocks: super::WaitBlocks::new() }
-    }
-
-    /// Consume one permit without sleeping. # C: O(1)
-    pub fn try_wait(&self) -> bool {
-        let mut current = self.count.load(Ordering::Acquire);
-        while current != 0 {
-            match self.count.compare_exchange_weak(current, current - 1, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return true,
-                Err(next) => current = next,
-            }
-        }
-        false
-    }
-
-    /// Read whether at least one permit is available. # C: O(1)
-    pub fn is_signaled(&self) -> bool { self.count.load(Ordering::Acquire) != 0 }
-
-    /// Return current and maximum permit counts for NT queries. # C: O(1)
-    pub fn counts(&self) -> (u32, u32) { (self.count.load(Ordering::Acquire), self.maximum) }
-
-    /// Release permits and return the previous count, or `None` on overflow. # C: O(1)
-    pub fn release(&self, count: u32) -> Option<u32> {
-        if count == 0 { return None; }
-        let mut current = self.count.load(Ordering::Acquire);
-        loop {
-            let next = current.checked_add(count)?;
-            if next > self.maximum { return None; }
-            match self.count.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => {
-                    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-                    { self.waiters.wake_all(); self.blocks.wake(); }
-                    return Some(current);
-                }
-                Err(value) => current = value,
-            }
-        }
-    }
-
-    /// Wait for and consume one permit. # C: O(N_wakeups)
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait(&self, deadline_ns: u64, now: impl Fn() -> u64) -> crate::WaitOutcome {
-        // SAFETY: caller supplies process context and this predicate owns no external lock.
-        unsafe { crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, now, || self.try_wait()) }
-    }
-
-    /// Alertable semaphore wait with a distinct native APC outcome. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context and owns no semaphore/wait-list lock.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_alertable(&self, deadline_ns: u64, now: impl Fn() -> u64,
-                                 apc: impl FnMut() -> bool) -> crate::NtWaitOutcome {
-        // SAFETY: forwarded to the scheduler alertable wait contract.
-        unsafe { crate::live::wait_event_interruptible_until_user_apc(&self.waiters,
-            deadline_ns, now, apc, || self.try_wait()) }
-    }
-}
-
-impl NtEvent {
-    fn new(manual_reset: bool, initial_state: bool) -> Self {
-        Self { manual_reset, signaled: core::sync::atomic::AtomicBool::new(initial_state),
-            pulse_epoch: core::sync::atomic::AtomicU64::new(0),
-            pulse_claimed: core::sync::atomic::AtomicU64::new(0),
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new(),
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            blocks: super::WaitBlocks::new() }
-    }
-
-    /// Create a shared event a non-event object signals through. # C: O(1)
-    pub fn new_shared(manual_reset: bool, initial_state: bool) -> Arc<Self> { Arc::new(Self::new(manual_reset, initial_state)) }
-
-    /// Set the event and wake eligible waiters. # C: O(N_waiters)
-    pub fn set(&self) {
-        self.signaled.store(true, Ordering::Release);
-        #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        { if self.manual_reset { self.waiters.wake_all(); } else { self.waiters.wake_one(); } self.blocks.wake(); }
-    }
-
-    /// Reset the event so future waits block. # C: O(1)
-    pub fn reset(&self) { self.signaled.store(false, Ordering::Release); }
-
-    /// Publish one transient signal and wake the eligible existing waiters.
-    /// # C: O(N_waiters)
-    pub fn pulse(&self) -> bool {
-        let previous = self.signaled.swap(true, Ordering::AcqRel);
-        let epoch = self.pulse_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        self.pulse_claimed.store(epoch.wrapping_sub(1), Ordering::Release);
-        #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        { if self.manual_reset { self.waiters.wake_all(); } else { self.waiters.wake_one(); } self.blocks.wake(); }
-        self.signaled.store(false, Ordering::Release);
-        previous
-    }
-
-    /// Capture the pulse epoch before entering a wait. # C: O(1)
-    pub fn pulse_epoch(&self) -> u64 { self.pulse_epoch.load(Ordering::Acquire) }
-
-    /// Consume a pulse observed after `epoch`; manual events grant it to each
-    /// waiter, while synchronization events grant it to one waiter globally.
-    /// # C: O(1)
-    pub fn try_pulse_since(&self, epoch: &mut u64) -> bool {
-        let current = self.pulse_epoch.load(Ordering::Acquire);
-        if current == *epoch { return false; }
-        if self.manual_reset {
-            *epoch = current;
-            return true;
-        }
-        if self.pulse_claimed.compare_exchange(current.wrapping_sub(1), current,
-            Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            *epoch = current;
-            return true;
-        }
-        *epoch = current;
-        false
-    }
-
-    /// Consume one signal if available; manual-reset events remain signaled. # C: O(1)
-    pub fn try_wait(&self) -> bool {
-        if self.manual_reset { return self.signaled.load(Ordering::Acquire); }
-        self.signaled.compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire).is_ok()
-    }
-
-    /// Read the signal state without consuming it. # C: O(1)
-    pub fn is_signaled(&self) -> bool { self.signaled.load(Ordering::Acquire) }
-
-    /// Return whether this event remains signaled after a wait. # C: O(1)
-    pub fn is_manual_reset(&self) -> bool { self.manual_reset }
-
-    /// Wait using the scheduler's interruptible predicate protocol. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context on a running task with no event
-    /// lock held; the scheduler wait loop may block and reacquires no caller lock.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait(&self, deadline_ns: u64, now: impl Fn() -> u64) -> crate::WaitOutcome {
-        let mut pulse_epoch = self.pulse_epoch();
-        // SAFETY: forwarded to the scheduler predicate loop under the same
-        // process-context and lock-ordering contract.
-        unsafe { crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, now,
-            || self.try_wait() || self.try_pulse_since(&mut pulse_epoch)) }
-    }
-
-    /// Alertable event wait with a distinct native APC outcome. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context and owns no event/wait-list lock.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_alertable(&self, deadline_ns: u64, now: impl Fn() -> u64,
-                                 apc: impl FnMut() -> bool) -> crate::NtWaitOutcome {
-        let mut pulse_epoch = self.pulse_epoch();
-        // SAFETY: forwarded to the scheduler alertable wait contract.
-        unsafe { crate::live::wait_event_interruptible_until_user_apc(&self.waiters,
-            deadline_ns, now, apc,
-            || self.try_wait() || self.try_pulse_since(&mut pulse_epoch)) }
-    }
-}

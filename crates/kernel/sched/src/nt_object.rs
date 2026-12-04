@@ -11,6 +11,7 @@
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
 //! - io_cancel: cancellation scope of a pending I/O operation (pipes, IRPs).
 //! - wait_block: multi-object wait registrations woken by an object's signal.
+//! - dispatcher: signal-removal lock and atomic wait-all acquisition.
 //! - registry_endpoint: one process's registry connection and its exchange gate.
 //! - system_process: system-process marking and the shared shutdown event.
 //! - tests: object identity, signaling, and handle lifetime coverage.
@@ -19,6 +20,7 @@ mod activation;
 mod completion;
 pub mod condrv;
 mod desktop;
+mod dispatcher;
 pub mod driver;
 mod file_delete;
 #[allow(dead_code)]
@@ -40,6 +42,7 @@ mod wait_block;
 
 pub use activation::NtActivationContext;
 pub use completion::{NtCompletionPacket, NtCompletionPort, PortWait};
+pub use dispatcher::try_wait_all;
 pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
 pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 pub use file_delete::NtDeleteOnClose;
