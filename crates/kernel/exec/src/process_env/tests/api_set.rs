@@ -6,7 +6,7 @@ use std::{eprintln, path::PathBuf, vec::Vec};
 use vmm::{AddressSpace, VmaBacking, VmaProt};
 
 fn input<'a>(api_set: Option<pe::apiset::Namespace<'a>>) -> EnvironmentInput<'a> {
-    EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\app.exe",
+    EnvironmentInput { debug: None, image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\app.exe",
         command_line: "app.exe", environment: &[], process_id: 1, thread_id: 1, api_set }
 }
 

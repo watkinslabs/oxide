@@ -63,7 +63,7 @@
         let as_ = AddressSpace::new(0x100_000).expect("Notepad integration address space must initialize");
         let runtime = map_nt_runtime(&as_).expect("native NTDLL runtime must map");
         let tracing_runtime = TracingNtRuntime { runtime: &runtime, missing: RefCell::new(None) };
-        let result = load_pe_process_with_catalog_with_fallback(&notepad, &as_, &process_env::EnvironmentInput {
+        let result = load_pe_process_with_catalog_with_fallback(&notepad, &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\notepad.exe", command_line: "notepad.exe",
             environment: &[], process_id: 42, thread_id: 43, api_set: None,
         }, 0x7000_0000, &runtime, &tracing_runtime, &catalog, None);
@@ -100,7 +100,7 @@
         }
         let as_ = AddressSpace::new(0x100_000).expect("imm32 integration address space must initialize");
         let runtime = map_nt_runtime(&as_).expect("native NTDLL runtime must map");
-        let process = load_pe_process_with_catalog(&image, &as_, &process_env::EnvironmentInput {
+        let process = load_pe_process_with_catalog(&image, &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\Windows\\System32\\imm32.dll",
             command_line: "imm32.dll", environment: &[], process_id: 42, thread_id: 43, api_set: None,
         }, 0x7000_0000, &runtime, &catalog);
@@ -660,7 +660,7 @@
         let stack = as_.mmap(None, 0x8000, VmaProt::READ | VmaProt::WRITE,
             VmaFlags::PRIVATE, VmaBacking::Anonymous, false).unwrap();
         let stack_top = stack.as_u64() + 0x8000;
-        let process = load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(&blob, &as_, &process_env::EnvironmentInput {
+        let process = load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(&blob, &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\hello.exe", command_line: "hello.exe",
             environment: &[], process_id: 1, thread_id: 2, api_set: None,
         }, stack.as_u64(), stack_top, &RejectImports, &[], None).unwrap();
@@ -695,7 +695,7 @@
     fn entry_state_uses_the_nt_teb_as_gs_base() {
         let as_ = AddressSpace::new(0x20_000).unwrap();
         let image = load_pe_image(&tiny_pe(), &as_).unwrap();
-        let env = process_env::build(&process_env::EnvironmentInput {
+        let env = process_env::build(&process_env::EnvironmentInput { debug: None,
             image_base: image.base, image_size: image.size, image_path: "C:\\notepad.exe",
             command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None,
         }, &as_).unwrap();
@@ -726,7 +726,7 @@
         let stack_top = stack.as_u64() + 0x8000;
         let vmas_before = as_.vma_count();
         let result = load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(
-            &tiny_pe(), &as_, &process_env::EnvironmentInput {
+            &tiny_pe(), &as_, &process_env::EnvironmentInput { debug: None,
                 image_base: 0, image_size: 0, image_path: "C:\\hello.exe",
                 command_line: "hello.exe", environment: &[], process_id: 1, thread_id: 2, api_set: None,
             }, stack.as_u64(), stack_top + 0x1000, &RejectImports, &[], None);
@@ -737,7 +737,7 @@
     #[test]
     fn failed_environment_setup_rolls_back_the_pe_mapping() {
         let as_ = AddressSpace::new(0x20_000).unwrap();
-        let result = load_pe_process(&tiny_pe(), &as_, &process_env::EnvironmentInput {
+        let result = load_pe_process(&tiny_pe(), &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0x1000_0000, image_size: 0x3000, image_path: "bad\0path",
             command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None,
         }, 0x6000_0000);
@@ -748,7 +748,7 @@
     #[test]
     fn process_environment_derives_image_metadata_from_the_mapped_pe() {
         let as_ = AddressSpace::new(0x20_000).unwrap();
-        let process = load_pe_process(&tiny_pe(), &as_, &process_env::EnvironmentInput {
+        let process = load_pe_process(&tiny_pe(), &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\notepad.exe",
             command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None,
         }, 0x6000_0000).unwrap();
@@ -768,7 +768,7 @@
         let as_ = AddressSpace::new(0x40_000).unwrap();
         let runtime = map_nt_runtime(&as_).unwrap();
         let catalog = pe::catalog::ModuleCatalog::new();
-        let process = load_pe_process_with_catalog(&imported_pe(), &as_, &process_env::EnvironmentInput {
+        let process = load_pe_process_with_catalog(&imported_pe(), &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\notepad.exe",
             command_line: "notepad.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog).unwrap();
@@ -785,7 +785,7 @@
         let mut wine_ntdll = exported_pe();
         wine_ntdll[0x560..0x569].copy_from_slice(b"ntdll.dll");
         catalog.add(b"ntdll.dll", &wine_ntdll).unwrap();
-        let process = load_pe_process_with_catalog(&imported_pe(), &as_, &process_env::EnvironmentInput {
+        let process = load_pe_process_with_catalog(&imported_pe(), &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\root.exe",
             command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog).unwrap();
@@ -970,7 +970,7 @@
         root[0x560..0x567].copy_from_slice(b"dep.dll");
         let mut catalog = pe::catalog::ModuleCatalog::new();
         catalog.add(b"dep.dll", &exported_pe()).unwrap();
-        let process = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput {
+        let process = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\root.exe",
             command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog).unwrap();
@@ -992,7 +992,7 @@
         dep[0x5d0..0x5d8].copy_from_slice(&(0x1000_0000u64 + 0x1015).to_le_bytes()); dep[0x5d8..0x5e0].fill(0);
         assert_eq!(pe::parse(&dep).unwrap().tls_callback_rvas().unwrap(), vec![0x1015]);
         let mut catalog = pe::catalog::ModuleCatalog::new(); catalog.add(b"dep.dll", &dep).unwrap();
-        let process = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput {
+        let process = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\root.exe", command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog).unwrap();
         assert_eq!(process.initializers.len(), 2);
@@ -1008,7 +1008,7 @@
         root[tls..tls + 4].copy_from_slice(&0x1180u32.to_le_bytes()); root[tls + 4..tls + 8].copy_from_slice(&40u32.to_le_bytes());
         root[0x580 + 24..0x580 + 32].copy_from_slice(&(0x1000_0000u64 + 0x11d0).to_le_bytes());
         root[0x5d0..0x5d8].copy_from_slice(&(0x1000_0000u64 + 0x1015).to_le_bytes()); root[0x5d8..0x5e0].fill(0);
-        let process = load_pe_process_with_resolver(&root, &as_, &process_env::EnvironmentInput {
+        let process = load_pe_process_with_resolver(&root, &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\root.exe", command_line: "root.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &RejectImports).unwrap();
         assert_eq!(process.initializers.len(), 1);
@@ -1025,7 +1025,7 @@
         let dependency = exported_pe();
         let mut catalog = pe::catalog::ModuleCatalog::new();
         catalog.add(&[0xff], &dependency).unwrap();
-        let result = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput {
+        let result = load_pe_process_with_catalog(&root, &as_, &process_env::EnvironmentInput { debug: None,
             image_base: 0, image_size: 0, image_path: "C:\\notepad.exe",
             command_line: "notepad.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None,
         }, 0x6000_0000, &runtime, &catalog);

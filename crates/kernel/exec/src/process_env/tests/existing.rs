@@ -23,7 +23,7 @@ proptest! {
     fn arbitrary_ascii_process_strings_map_or_reject_without_partial_state(
         path in "[A-Za-z0-9_./\\\\]{0,128}", command in "[A-Za-z0-9 _.-]{0,128}") {
         let as_ = AddressSpace::new(0x40_000).unwrap();
-        let result = build(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000,
+        let result = build(&EnvironmentInput { debug: None, image_base: 0x1400_0000, image_size: 0x5000,
             image_path: &path, command_line: &command, environment: &[("TEMP", "C:\\Temp")],
             process_id: 1, thread_id: 1, api_set: None }, &as_);
         if let Ok(env) = result {
@@ -38,7 +38,7 @@ proptest! {
 #[test]
 fn maps_self_consistent_nt_environment() {
     let as_ = AddressSpace::new(0x10_000).unwrap();
-    let e = build(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\notepad.exe", command_line: "notepad.exe file.txt", environment: &[("TEMP", "C:\\Temp"), ("PATH", "C:\\Windows")], process_id: 7, thread_id: 8, api_set: None }, &as_).unwrap();
+    let e = build(&EnvironmentInput { debug: None, image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\notepad.exe", command_line: "notepad.exe file.txt", environment: &[("TEMP", "C:\\Temp"), ("PATH", "C:\\Windows")], process_id: 7, thread_id: 8, api_set: None }, &as_).unwrap();
     assert!(e.peb.as_u64() >= e.base.as_u64() && e.teb.as_u64() < e.base.as_u64() + e.bytes as u64);
     assert_eq!(e.base.as_u64() % PAGE as u64, 0);
 }
@@ -46,7 +46,7 @@ fn maps_self_consistent_nt_environment() {
 #[test]
 fn supplied_windows_process_parameters_are_encoded() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let e = build_with_modules_and_params(&EnvironmentInput {
+    let e = build_with_modules_and_params(&EnvironmentInput { debug: None,
         image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\notepad.exe",
         command_line: "notepad.exe document.txt", environment: &[], process_id: 1, thread_id: 1, api_set: None,
     }, &[NtModuleInput { base: 0x1400_0000, entry: 0x1400_1000, size: 0x5000,
@@ -65,7 +65,7 @@ fn supplied_windows_process_parameters_are_encoded() {
 #[test]
 fn partial_standard_handle_triplet_is_rejected_before_mapping() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let result = build_with_modules_and_params(&EnvironmentInput {
+    let result = build_with_modules_and_params(&EnvironmentInput { debug: None,
         image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\hello.exe",
         command_line: "hello.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None,
     }, &[NtModuleInput { base: 0x1400_0000, entry: 0x1400_1000, size: 0x5000,
@@ -80,7 +80,7 @@ fn partial_standard_handle_triplet_is_rejected_before_mapping() {
 #[test]
 fn encoded_x64_fields_and_utf16_buffers_match_the_published_pointers() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let e = build(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000,
+    let e = build(&EnvironmentInput { debug: None, image_base: 0x1400_0000, image_size: 0x5000,
         image_path: "C:\\Windows\\notepad.exe", command_line: "notepad.exe a.txt",
         environment: &[("TEMP", "C:\\Temp")], process_id: 11, thread_id: 12, api_set: None }, &as_).unwrap();
     let vma = as_.find_vma(e.base).unwrap();
@@ -121,7 +121,7 @@ fn encoded_x64_fields_and_utf16_buffers_match_the_published_pointers() {
 #[test]
 fn initial_process_parameters_publish_wine_startup_identity() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let e = build(&EnvironmentInput {
+    let e = build(&EnvironmentInput { debug: None,
         image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\Windows\\notepad.exe",
         command_line: "notepad.exe", environment: &[], process_id: 73, thread_id: 74, api_set: None,
     }, &as_).unwrap();
@@ -140,7 +140,7 @@ fn initial_process_parameters_publish_wine_startup_identity() {
 #[test]
 fn normalized_process_parameters_publish_sizes_consumed_by_environment_apis() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let e = build(&EnvironmentInput {
+    let e = build(&EnvironmentInput { debug: None,
         image_base: 0x1400_0000, image_size: 0x5000,
         image_path: "C:\\Windows\\notepad.exe", command_line: "notepad.exe",
         environment: &[("TEMP", "C:\\Temp"), ("PATH", "C:\\Windows")],
@@ -162,7 +162,7 @@ fn normalized_process_parameters_publish_sizes_consumed_by_environment_apis() {
 #[test]
 fn loader_lists_publish_the_executable_and_ntdll_as_circular_entries() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let e = build_with_modules(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000,
+    let e = build_with_modules(&EnvironmentInput { debug: None, image_base: 0x1400_0000, image_size: 0x5000,
         image_path: "C:\\Windows\\notepad.exe", command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None }, &[
         NtModuleInput { base: 0x1400_0000, entry: 0x1400_1010, size: 0x5000, full_name: "C:\\Windows\\notepad.exe", base_name: "notepad.exe" },
         NtModuleInput { base: 0x7000_0000, entry: 0, size: 0x9000, full_name: "C:\\Windows\\System32\\ntdll.dll", base_name: "ntdll.dll" },
@@ -192,7 +192,7 @@ fn loader_records_remain_intact_when_the_module_list_reaches_the_string_arena() 
         modules.push(NtModuleInput { base: 0x7000_0000 + index * 0x10_000, entry: 0, size: 0x9000,
             full_name: "C:\\Windows\\System32\\module.dll", base_name: "module.dll" });
     }
-    let e = build_with_modules(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000,
+    let e = build_with_modules(&EnvironmentInput { debug: None, image_base: 0x1400_0000, image_size: 0x5000,
         image_path: "C:\\Windows\\notepad.exe", command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None }, &modules, &as_).unwrap();
     let vma = as_.find_vma(e.base).unwrap();
     let data = match vma.backing { VmaBacking::KernelBytes { data, .. } => data, _ => panic!("environment must be kernel-backed") };
@@ -204,7 +204,7 @@ fn loader_records_remain_intact_when_the_module_list_reaches_the_string_arena() 
 #[test]
 fn rejects_embedded_nul_without_mapping() {
     let as_ = AddressSpace::new(0x10_000).unwrap();
-    assert_eq!(build(&EnvironmentInput { image_base: 1, image_size: 1, image_path: "bad\0path", command_line: "", environment: &[], process_id: 1, thread_id: 1, api_set: None }, &as_), Err(Error::Einval));
+    assert_eq!(build(&EnvironmentInput { debug: None, image_base: 1, image_size: 1, image_path: "bad\0path", command_line: "", environment: &[], process_id: 1, thread_id: 1, api_set: None }, &as_), Err(Error::Einval));
     assert_eq!(as_.vma_count(), 0);
 }
 
@@ -212,7 +212,7 @@ fn rejects_embedded_nul_without_mapping() {
 fn rejects_oversized_strings_before_mapping_any_bytes() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
     let path = "x".repeat(BLOCK_BYTES);
-    let result = build(&EnvironmentInput { image_base: 1, image_size: 1,
+    let result = build(&EnvironmentInput { debug: None, image_base: 1, image_size: 1,
         image_path: &path, command_line: "", environment: &[], process_id: 1, thread_id: 1, api_set: None }, &as_);
     assert_eq!(result, Err(Error::Einval));
     assert_eq!(as_.vma_count(), 0);
@@ -222,7 +222,7 @@ fn rejects_oversized_strings_before_mapping_any_bytes() {
 fn rejects_oversized_current_directory_before_mapping_any_bytes() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
     let current_directory = "x".repeat(CURRENT_DIR_STORAGE / 2);
-    let result = build_with_modules_and_params(&EnvironmentInput {
+    let result = build_with_modules_and_params(&EnvironmentInput { debug: None,
         image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\notepad.exe",
         command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 1, api_set: None,
     }, &[NtModuleInput { base: 0x1400_0000, entry: 0x1400_1000, size: 0x5000,
@@ -287,7 +287,7 @@ fn thread_teb_rejects_one_sided_or_reversed_stack_bounds() {
 #[test]
 fn process_teb_publishes_native_tls_layout_and_reserved_bitmap_bits() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let e = build(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000,
+    let e = build(&EnvironmentInput { debug: None, image_base: 0x1400_0000, image_size: 0x5000,
         image_path: "C:\\Windows\\notepad.exe", command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 2, api_set: None }, &as_).unwrap();
     let vma = as_.find_vma(e.base).unwrap();
     let data = match vma.backing { VmaBacking::KernelBytes { data, .. } => data, _ => panic!("environment must be kernel-backed") };
@@ -312,7 +312,7 @@ fn process_teb_publishes_the_actual_exec_stack_nt_tib_bounds() {
     let stack = as_.mmap(None, 0x8000, VmaProt::READ | VmaProt::WRITE,
         VmaFlags::PRIVATE, VmaBacking::Anonymous, false).unwrap();
     let stack_top = stack.as_u64() + 0x8000;
-    let e = build_with_modules_and_stack(&EnvironmentInput {
+    let e = build_with_modules_and_stack(&EnvironmentInput { debug: None,
         image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\Windows\\notepad.exe",
         command_line: "notepad.exe", environment: &[], process_id: 1, thread_id: 2, api_set: None,
     }, &[NtModuleInput { base: 0x1400_0000, entry: 0x1400_1000, size: 0x5000,
@@ -328,9 +328,9 @@ fn process_teb_publishes_the_actual_exec_stack_nt_tib_bounds() {
 #[test]
 fn winedebug_channel_table_is_published_two_pages_above_the_peb() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let e = build(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000,
+    let e = build(&EnvironmentInput { debug: Some("warn+heap,notepad.exe:+relay"), image_base: 0x1400_0000, image_size: 0x5000,
         image_path: "C:\\Windows\\notepad.exe", command_line: "notepad.exe",
-        environment: &[("WINEDEBUG", "warn+heap,notepad.exe:+relay")], process_id: 1, thread_id: 1, api_set: None }, &as_).unwrap();
+        environment: &[("WINEDEBUG", "-all")], process_id: 1, thread_id: 1, api_set: None }, &as_).unwrap();
     let vma = as_.find_vma(e.base).unwrap();
     let (bytes, _) = match vma.backing { VmaBacking::KernelBytes { data, off } => (data, off), _ => panic!("environment must be immutable kernel bytes") };
     let table = &bytes[PEB_OFF + PEB_DEBUG_OPTIONS_OFF..];
@@ -350,7 +350,7 @@ fn the_peb_reports_every_processor_the_system_classes_count() {
     // SAFETY: add_cpu publishes hosted CPU entries in the test-owned topology; ids are unique to this test.
     unsafe { for id in 0x7700..0x7704 { cpu::add_cpu(id, cpu::FLAG_ENABLED, id as u32); } }
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let e = build(&EnvironmentInput { image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\a.exe",
+    let e = build(&EnvironmentInput { debug: None, image_base: 0x1400_0000, image_size: 0x5000, image_path: "C:\\a.exe",
         command_line: "a.exe", environment: &[], process_id: 3, thread_id: 4, api_set: None }, &as_).unwrap();
     let vma = as_.find_vma(e.base).unwrap();
     let VmaBacking::KernelBytes { data, .. } = vma.backing else { panic!("environment must be immutable kernel bytes") };

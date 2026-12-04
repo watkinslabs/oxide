@@ -177,7 +177,7 @@ mod tests {
         let image = super::pe_fixture();
         let as_ = AddressSpace::new(0).expect("address space");
         let before = as_.vma_count();
-        let input = EnvironmentInput { image_base: 0, image_size: 0, image_path: "C:\\notepad.exe", command_line: "notepad.exe", environment: &[("SystemRoot", "C:\\Windows")], process_id: 7, thread_id: 8 };
+        let input = EnvironmentInput { debug: None, image_base: 0, image_size: 0, image_path: "C:\\notepad.exe", command_line: "notepad.exe", environment: &[("SystemRoot", "C:\\Windows")], process_id: 7, thread_id: 8 };
         let result = load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(&image, &as_, &input, 0, 0, &NoImports, &[], None);
         assert!(result.is_err(), "zero stack bound must fail before publication");
         assert_eq!(as_.vma_count(), before, "failed launch must remove image and environment mappings");
