@@ -1,7 +1,8 @@
 //! Bounded persistent clients sharing one canonical registry transaction owner.
 use std::{collections::BTreeSet, io, num::NonZeroUsize, os::unix::{io::AsRawFd, net::{UnixListener, UnixStream}}, path::PathBuf,
     sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}}, thread};
-use crate::{Authority, KeyHandle, RegistryStore, Request, Response, limits::LAZY_FLUSH_INTERVAL, route, wire};
+use ntsec::Subject;
+use crate::{KeyHandle, RegistryStore, Request, Response, limits::LAZY_FLUSH_INTERVAL, route, wire};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ServerLimits { pub max_clients: NonZeroUsize }
@@ -9,27 +10,35 @@ pub struct ServerLimits { pub max_clients: NonZeroUsize }
 /// Which service one listener is (`31ac§3`).
 #[derive(Clone, Debug)]
 pub enum Role {
-    /// System service over the machine hive; a peer whose uid is
-    /// `administrator` writes, every other peer reads.
+    /// System service over the machine hive. The peer whose uid is
+    /// `administrator` acts as the machine's administrator (uid 0 on this
+    /// system; a test names its own uid).
     Machine { administrator: u32 },
     /// Account service over HKCU; machine roots go to `machine`.
     Account { machine: PathBuf },
 }
 
-/// Authority one peer uid holds over the machine hive. # C: O(1)
-pub fn machine_authority(peer: u32, administrator: u32) -> Authority {
-    if peer == administrator { Authority::Writer } else { Authority::Reader }
-}
+/// Maximum supplementary groups read from a peer.
+const MAX_PEER_GROUPS: usize = 256;
 
-/// Connecting peer's uid, as the kernel recorded it at connect. # C: O(1)
-pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+/// Token identity of the connecting peer, from the credentials the kernel
+/// recorded at connect: effective uid and gid and supplementary groups. A
+/// peer whose uid is `administrator` acts as the administrator. # C: O(groups)
+pub fn peer_subject(stream: &UnixStream, administrator: u32) -> io::Result<Subject> {
     let mut credentials = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: getsockopt writes at most `length` bytes into the local ucred owned by this frame for a live socket fd.
     let status = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut credentials as *mut libc::ucred).cast(), &mut length) };
     if status != 0 { return Err(io::Error::last_os_error()); }
     if length as usize != std::mem::size_of::<libc::ucred>() { return Err(io::Error::other("short peer credentials")); }
-    Ok(credentials.uid)
+    let mut groups = vec![0 as libc::gid_t; MAX_PEER_GROUPS];
+    let mut length = (groups.len() * std::mem::size_of::<libc::gid_t>()) as libc::socklen_t;
+    // SAFETY: getsockopt writes at most `length` bytes into the frame-owned gid vector for a live socket fd.
+    let status = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERGROUPS, groups.as_mut_ptr().cast(), &mut length) };
+    if status != 0 { return Err(io::Error::last_os_error()); }
+    groups.truncate(length as usize / std::mem::size_of::<libc::gid_t>());
+    if credentials.uid == administrator { return Ok(Subject::from_unix(ntsec::subject::ADMINISTRATOR_UID, ntsec::subject::ADMINISTRATOR_UID, &[])); }
+    Ok(Subject::from_unix(credentials.uid, credentials.gid, &groups))
 }
 
 struct Permit { active: Arc<AtomicUsize> }
@@ -73,9 +82,9 @@ pub fn serve_listener(listener: UnixListener, store: RegistryStore, limits: Serv
 /// Serve one connection for `role`; its remaining handles and watches close
 /// when it departs. Machine requests are forwarded outside the store mutex.
 pub fn serve_client(mut stream: UnixStream, owner: &Mutex<RegistryStore>, role: &Role) -> io::Result<()> {
-    let (authority, machine) = match role {
-        Role::Machine { administrator } => (machine_authority(peer_uid(&stream)?, *administrator), None),
-        Role::Account { machine } => (Authority::Writer, Some(route::Upstream::new(machine))),
+    let (subject, machine) = match role {
+        Role::Machine { administrator } => (peer_subject(&stream, *administrator)?, None),
+        Role::Account { machine } => (peer_subject(&stream, ntsec::subject::ADMINISTRATOR_UID)?, Some(route::Upstream::new(machine))),
     };
     let mut machine = machine; let mut held = Held::default();
     let served = wire::serve_requests(&mut stream, |request| {
@@ -85,7 +94,7 @@ pub fn serve_client(mut stream: UnixStream, owner: &Mutex<RegistryStore>, role: 
             (_, route::Target::Account(request) | route::Target::Machine(request)) => request,
         };
         held.forget(&local);
-        let response = locked(owner)?.execute_as(local, authority);
+        let response = locked(owner)?.execute_as(local, &subject);
         held.record(&response); Ok(response)
     });
     // A departed client cannot ask for a flush, so its last mutations commit
@@ -107,7 +116,7 @@ impl Held {
     }
     fn record(&mut self, response: &Response) {
         match response {
-            Response::Handle(handle) | Response::Created { handle, .. } => { self.handles.insert(*handle); }
+            Response::Handle { handle, .. } | Response::Created { handle, .. } => { self.handles.insert(*handle); }
             Response::Subscription(id) => { self.watches.insert(*id); }
             _ => {}
         }

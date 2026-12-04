@@ -21,8 +21,8 @@ pub fn classify(request: Request) -> Target {
     match request {
         R::Open { root, .. } | R::Create { root, .. } | R::LoadHive { root, .. } if root != Root::CurrentUser => Target::Machine(request),
         R::Open { .. } | R::Create { .. } | R::LoadHive { .. } => Target::Account(request),
-        R::OpenRelative { key, subkey } => by_key(key, |key| R::OpenRelative { key, subkey }),
-        R::CreateRelative { key, subkey, options } => by_key(key, |key| R::CreateRelative { key, subkey, options }),
+        R::OpenRelative { key, subkey, access } => by_key(key, |key| R::OpenRelative { key, subkey, access }),
+        R::CreateRelative { key, subkey, options, access, security } => by_key(key, |key| R::CreateRelative { key, subkey, options, access, security }),
         R::Rename { key, name } => by_key(key, |key| R::Rename { key, name }),
         R::Set { key, name, value } => by_key(key, |key| R::Set { key, name, value }),
         R::DeleteValue { key, name } => by_key(key, |key| R::DeleteValue { key, name }),
@@ -39,6 +39,8 @@ pub fn classify(request: Request) -> Target {
         R::Subscribe { key, filter, subtree } => by_key(key, |key| R::Subscribe { key, filter, subtree }),
         R::PollSubscription { subscription } => by_watch(subscription, |subscription| R::PollSubscription { subscription }),
         R::Unsubscribe { subscription } => by_watch(subscription, |subscription| R::Unsubscribe { subscription }),
+        R::QuerySecurity { key, info } => by_key(key, |key| R::QuerySecurity { key, info }),
+        R::SetSecurity { key, info, descriptor } => by_key(key, |key| R::SetSecurity { key, info, descriptor }),
     }
 }
 
@@ -56,8 +58,8 @@ fn by_watch(id: u64, rebuild: impl FnOnce(u64) -> Request) -> Target {
 /// Tag the handle or watch id a system-service reply carries. # C: O(1)
 pub fn tag(response: Response) -> Response {
     match response {
-        Response::Handle(handle) => Response::Handle(KeyHandle(handle.raw() | MACHINE_TAG)),
-        Response::Created { handle, created } => Response::Created { handle: KeyHandle(handle.raw() | MACHINE_TAG), created },
+        Response::Handle { handle, granted } => Response::Handle { handle: KeyHandle(handle.raw() | MACHINE_TAG), granted },
+        Response::Created { handle, created, granted } => Response::Created { handle: KeyHandle(handle.raw() | MACHINE_TAG), created, granted },
         Response::Subscription(id) => Response::Subscription(id | MACHINE_TAG),
         other => other,
     }

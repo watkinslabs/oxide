@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 libc = { workspace = true }
 syscall = { path = "../../../crates/kernel/syscall" }
+ntsec = { path = "../../../crates/shared/ntsec" }
 
 [lib]
 path = "src/lib.rs"
