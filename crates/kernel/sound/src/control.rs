@@ -113,6 +113,7 @@ pub(crate) fn handle_open(
         CTL_CARD_INFO => card_info(owner, card, arg),
         CTL_PCM_NEXT_DEVICE => pcm_next_device(owner, arg),
         CTL_PCM_INFO => pcm_info(owner, card, arg),
+        CTL_PCM_PREFER_SUBDEVICE => prefer_subdevice(arg),
         CTL_ELEM_LIST => control_elem::list(owner, arg),
         CTL_SUBSCRIBE => match file {
             Some(file) => subscribe(owner, file, arg),
@@ -124,6 +125,14 @@ pub(crate) fn handle_open(
         CTL_TLV_READ => control_elem::tlv_read(owner, arg),
         _ => err(Errno::Enotty),
     }
+}
+
+/// alsa-lib names its preferred PCM subdevice before every open and fails
+/// the open when the request is refused. Each stream here has one
+/// substream, so the preference does not change which one an open gets
+/// (KI ledger: preference not consulted at open). # C: O(1)
+fn prefer_subdevice(arg: u64) -> i64 {
+    match UserBuf::new(arg, 4) { Some(b) => { let _ = b.r32(0) as i32; 0 } None => err(Errno::Efault) }
 }
 
 fn card_info(owner: crate::SoundOwnerKey, card: u32, arg: u64) -> i64 {

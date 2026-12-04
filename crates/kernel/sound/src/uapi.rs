@@ -48,6 +48,7 @@ pub const CTL_TLV_WRITE:      u64 = 0x1b;
 pub const CTL_TLV_COMMAND:    u64 = 0x1c;
 pub const CTL_PCM_NEXT_DEVICE: u64 = 0x30;
 pub const CTL_PCM_INFO:       u64 = 0x31;
+pub const CTL_PCM_PREFER_SUBDEVICE: u64 = 0x32;
 
 // snd_ctl_elem_* constants and LP64 offsets.
 pub const CTL_ELEM_IFACE_CARD: u32 = 0;

@@ -276,3 +276,16 @@ fn an_element_write_queues_a_value_event_for_subscribers() {
     disarm(owner);
     events::unregister_card(owner);
 }
+
+/// alsa-lib's PCM open names a preferred subdevice on the control device
+/// first and gives up when that ioctl fails.
+#[test]
+fn control_accepts_pcm_subdevice_preference() {
+    let _guard = crate::tests::test_guard();
+    let owner = arm(0x5103);
+    for preferred in [-1i32, 0] {
+        assert_eq!(handle(owner, 3, CTL_PCM_PREFER_SUBDEVICE, &preferred as *const i32 as u64), 0);
+    }
+    assert_eq!(handle(owner, 3, CTL_PCM_PREFER_SUBDEVICE, 0), -(syscall::errno::Errno::Efault.as_i32() as i64));
+    disarm(owner);
+}
