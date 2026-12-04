@@ -41,11 +41,12 @@ impl Mount {
     /// # C: O(N_groups * N_group_PAs)
     pub(crate) fn discard_group_preallocations(&self, needed: u32) -> Result<u32, MountError> {
         if needed == 0 { return Ok(0); }
+        let groups = self.group_count();
         let (removed, free) = {
             let mut state = self.state.lock();
             let mut removed = Vec::new();
             let mut free = 0u32;
-            for group in 0..self.sb.group_count() {
+            for group in 0..groups {
                 if free >= needed { break; }
                 for (&key, entries) in state.group_prealloc.iter_mut() {
                     let owner_group = key.1;

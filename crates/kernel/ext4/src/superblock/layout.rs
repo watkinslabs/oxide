@@ -50,9 +50,9 @@ pub const COMPAT_STABLE_INODES: u32 = 0x0800;
 pub(crate) const SB_OFF_FLAGS: usize = 0x160;
 pub(crate) const SIGNED_HASH: u32 = 1;
 pub(crate) const UNSIGNED_HASH: u32 = 2;
-pub(super) const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
+pub(crate) const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
-pub(super) const COMPAT_RESIZE_INODE: u32 = 0x0010;
+pub(crate) const COMPAT_RESIZE_INODE: u32 = 0x0010;
 /// Extended attributes may occupy inode bodies and external blocks.
 pub const COMPAT_EXT_ATTR: u32 = 0x0008;
 pub const COMPAT_FAST_COMMIT: u32 = 0x0400;

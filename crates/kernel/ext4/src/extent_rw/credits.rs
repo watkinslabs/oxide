@@ -20,7 +20,7 @@ impl Mount {
         plan.add_unknown_metadata(undo_nodes)?;
         plan.add_unknown_metadata(retired)?;
         let allocations = data_and_nodes.checked_add(undo_nodes).ok_or(MountError::BadBlock)?;
-        plan.add_unknown_allocation_groups(allocations.checked_add(retired).ok_or(MountError::BadBlock)?.min(self.sb.group_count() as usize))?;
+        plan.add_unknown_allocation_groups(allocations.checked_add(retired).ok_or(MountError::BadBlock)?.min(self.group_count() as usize))?;
         plan.add_revokes(allocations.checked_add(retired).ok_or(MountError::BadBlock)?)
     }
 

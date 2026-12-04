@@ -6,27 +6,94 @@ use crate::superblock::{SB_OFF_BLOCKS_HI, SB_OFF_BLOCKS_LO, SB_OFF_FREE_BLOCKS_H
 
 #[path = "resize/automatic.rs"]
 mod automatic;
+#[path = "resize/backups.rs"]
+mod backups;
+
+fn resize_admission_decision(reserved_gdt: u16, compat: u32, primary: bool,
+    state: u16, bigalloc: bool, reject_bigalloc: bool) -> Result<(), vfs::VfsError>
+{
+    use crate::superblock::{COMPAT_RESIZE_INODE, COMPAT_SPARSE_SUPER2, EXT4_ERROR_FS};
+    if reserved_gdt != 0 && compat & COMPAT_RESIZE_INODE == 0 { return Err(vfs::VfsError::Euclean); }
+    if !primary || state & EXT4_ERROR_FS != 0 { return Err(vfs::VfsError::Eperm); }
+    if compat & COMPAT_SPARSE_SUPER2 != 0 || reject_bigalloc && bigalloc {
+        return Err(vfs::VfsError::Eopnotsupp);
+    }
+    Ok(())
+}
+
+struct ResizeGuard<'a> { mount: &'a Mount, release: bool }
+
+impl Drop for ResizeGuard<'_> {
+    fn drop(&mut self) {
+        if self.release {
+            self.mount.resize_owner.store(0, core::sync::atomic::Ordering::Release);
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-struct NewGroupPlan {
-    group: u32,
-    start: u64,
-    end: u64,
-    block_bitmap: u64,
-    inode_bitmap: u64,
-    inode_table: u64,
-    inode_table_blocks: u32,
-    blocks_count: u32,
-    free_blocks_count: u32,
-    reserved_blocks: u16,
-    gdt_len: usize,
+pub(super) struct NewGroupPlan {
+    pub(super) group: u32,
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) block_bitmap: u64,
+    pub(super) inode_bitmap: u64,
+    pub(super) inode_table: u64,
+    pub(super) inode_table_blocks: u32,
+    pub(super) blocks_count: u32,
+    pub(super) free_blocks_count: u32,
+    pub(super) reserved_blocks: u16,
+    pub(super) gdt_len: usize,
 }
 
 impl Mount {
+    /// Validate online-resize admission from the canonical live superblock image. # C: O(1)
+    fn resize_admission(&self, reject_bigalloc: bool) -> Result<(), vfs::VfsError> {
+        use crate::superblock::{SB_OFF_FEATURE_COMPAT, SB_OFF_RESERVED_GDT_BLOCKS, SB_OFF_STATE,
+            SUPERBLOCK_OFFSET};
+        let bytes = self.read_meta_byte_range(self.superblock_offset(), SUPERBLOCK_LEN)
+            .map_err(|_| vfs::VfsError::Eio)?;
+        let reserved = u16::from_le_bytes(bytes[SB_OFF_RESERVED_GDT_BLOCKS..
+            SB_OFF_RESERVED_GDT_BLOCKS + 2].try_into().unwrap());
+        let compat = u32::from_le_bytes(bytes[SB_OFF_FEATURE_COMPAT..
+            SB_OFF_FEATURE_COMPAT + 4].try_into().unwrap());
+        let state = u16::from_le_bytes(bytes[SB_OFF_STATE..SB_OFF_STATE + 2].try_into().unwrap());
+        resize_admission_decision(reserved, compat,
+            self.superblock_offset() == SUPERBLOCK_OFFSET, state,
+            self.sb.has_bigalloc(), reject_bigalloc)
+    }
+
+    /// Admit one ioctl resize owner until the matching end command. # C: O(1)
+    pub(crate) fn resize_begin(&self, reject_bigalloc: bool) -> Result<(), vfs::VfsError> {
+        self.resize_admission(reject_bigalloc)?;
+        let owner = crate::mount::ctx_id();
+        self.resize_owner.compare_exchange(0, owner, core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Acquire).map(|_| ()).map_err(|_| vfs::VfsError::Ebusy)
+    }
+
+    /// Release the ioctl resize owner held by this execution context. # C: O(1)
+    pub(crate) fn resize_end(&self) {
+        let owner = crate::mount::ctx_id();
+        let _ = self.resize_owner.compare_exchange(owner, 0, core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Acquire);
+    }
+
+    fn resize_operation(&self) -> Result<ResizeGuard<'_>, MountError> {
+        let owner = crate::mount::ctx_id();
+        if self.resize_owner.load(core::sync::atomic::Ordering::Acquire) == owner {
+            return Ok(ResizeGuard { mount: self, release: false });
+        }
+        self.resize_owner.compare_exchange(0, owner, core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Acquire)
+            .map(|_| ResizeGuard { mount: self, release: true })
+            .map_err(|_| MountError::ResizeBusy)
+    }
+
     /// Add exactly the next block group from a validated native resize record.
     /// # C: O(group metadata blocks + descriptor table)
     pub fn group_add(&self, input: vfs::Ext4NewGroupInput) -> Result<(), MountError> {
         if self.dev.is_read_only() { return Err(MountError::ReadOnly); }
+        let _resize = self.resize_operation()?;
         // SAFETY: resize ioctl execution is sleepable process context.
         let _control = unsafe { self.ioctl_control.lock() };
         self.group_add_locked(input)
@@ -34,7 +101,16 @@ impl Mount {
 
     fn group_add_locked(&self, input: vfs::Ext4NewGroupInput) -> Result<(), MountError> {
         let plan = self.plan_new_group(input)?;
-        self.run_journaled(crate::JournalCredits::new(plan.inode_table_blocks as usize + 4, 0),
+        let bs = self.sb.block_size as usize;
+        let gdt_blocks = plan.gdt_len.div_ceil(bs);
+        let backups = (1..=plan.group).filter(|group| self.sb.group_has_super(*group)).count();
+        let reserve = usize::from(self.sb.group_has_super(plan.group))
+            * usize::from(self.sb.reserved_gdt_blocks);
+        let owners = if self.sb.reserved_gdt_blocks == 0 { 0 }
+            else { usize::from(self.sb.reserved_gdt_blocks) + 2 };
+        let credits = plan.inode_table_blocks as usize + 4
+            + backups * (gdt_blocks + 1) + reserve + owners;
+        self.run_journaled(crate::JournalCredits::new(credits, 0),
             |mount| mount.publish_new_group(plan))
     }
 
@@ -73,7 +149,11 @@ impl Mount {
         let desc_block = plan.group as usize / desc_per_block;
         let desc_in_block = plan.group as usize % desc_per_block;
         let descriptor_offset = self.gdt_block_byte_offset(desc_block as u32);
-        let mut descriptor_block = self.read_meta_byte_range(descriptor_offset, bs)?;
+        let old_gdt_len = plan.gdt_len - usize::from(self.sb.desc_size);
+        let old_gdt_blocks = old_gdt_len.div_ceil(bs);
+        let mut descriptor_block = if desc_block >= old_gdt_blocks {
+            alloc::vec![0u8; bs]
+        } else { self.read_meta_byte_range(descriptor_offset, bs)? };
         let desc_off = desc_in_block * usize::from(self.sb.desc_size);
         let table_off = plan.group as usize * usize::from(self.sb.desc_size);
         descriptor_block[desc_off..desc_off + usize::from(self.sb.desc_size)]
@@ -95,12 +175,24 @@ impl Mount {
         let descriptor_index = ranges.len();
         ranges.push((descriptor_offset, bs));
         seeds.push((descriptor_offset, descriptor_block.as_slice()));
+        let copies = self.prepare_resize_copies(plan, &descriptors)?;
+        let copies_index = ranges.len();
+        for copy in &copies.blocks {
+            ranges.push((copy.offset, copy.data.len()));
+            if copy.offset % u64::from(self.sb.block_size) == 0 && copy.data.len() == bs {
+                seeds.push((copy.offset, copy.data.as_slice()));
+            }
+        }
         let superblock_index = ranges.len();
         ranges.push((self.superblock_offset(), SUPERBLOCK_LEN));
         self.metadata_modify_ranges_seeded_resize(&ranges, &seeds, plan.end, plan.gdt_len,
             |index, slot| {
                 if index == superblock_index {
-                    update_new_group_superblock(slot, &plan, &self.sb)
+                    update_new_group_superblock(slot, &plan, &self.sb, copies.consume_reserved)
+                } else if index >= copies_index {
+                    let copy = &copies.blocks[index - copies_index];
+                    if copy.data.len() != bs { slot.copy_from_slice(&copy.data); }
+                    Ok(())
                 } else if index <= descriptor_index { Ok(()) }
                 else { Err(MountError::BadBlock) }
             })?;
@@ -141,6 +233,7 @@ impl Mount {
         let old_gdt_blocks = old_gdt_len.div_ceil(bs);
         let new_gdt_blocks = gdt_len.div_ceil(bs);
         if new_gdt_blocks > old_gdt_blocks
+            && self.sb.feature_incompat & crate::superblock::INCOMPAT_META_BG == 0
             && (!self.sb.has_sparse_super() || !self.sb.has_resize_inode()
                 || self.sb.reserved_gdt_blocks == 0)
         {
@@ -203,6 +296,7 @@ impl Mount {
     pub fn group_extend(&self, target_blocks: u64) -> Result<(), MountError> {
         if self.dev.is_read_only() { return Err(MountError::ReadOnly); }
         if self.sb.has_bigalloc() { return Err(MountError::UnsupportedFeature); }
+        let _resize = self.resize_operation()?;
         // SAFETY: resize ioctl execution is sleepable process context.
         let _control = unsafe { self.ioctl_control.lock() };
         self.group_extend_locked(target_blocks)
@@ -271,13 +365,31 @@ impl Mount {
         let descriptor_offset = self.gdt_block_byte_offset(descriptor_block as u32);
         let descriptor_bytes = &descriptors[descriptor_block * bs..
             ((descriptor_block + 1) * bs).min(descriptors.len())];
-        let ranges = [(bitmap_offset, bitmap.len()), (descriptor_offset, descriptor_bytes.len()),
-            (self.superblock_offset(), SUPERBLOCK_LEN)];
-        let seeds = [(bitmap_offset, bitmap.as_slice()), (descriptor_offset, descriptor_bytes)];
+        let copies = self.prepare_extension_copies(
+            target_blocks, u64::from(added), descriptor_block as u32, descriptor_bytes)?;
+        let mut ranges = alloc::vec![(bitmap_offset, bitmap.len()),
+            (descriptor_offset, descriptor_bytes.len())];
+        let mut seeds: alloc::vec::Vec<(u64, &[u8])> = alloc::vec![
+            (bitmap_offset, bitmap.as_slice()), (descriptor_offset, descriptor_bytes)];
+        let copies_index = ranges.len();
+        for copy in &copies {
+            ranges.push((copy.offset, copy.data.len()));
+            if copy.offset % u64::from(self.sb.block_size) == 0 && copy.data.len() == bs {
+                seeds.push((copy.offset, copy.data.as_slice()));
+            }
+        }
+        let superblock_index = ranges.len();
+        ranges.push((self.superblock_offset(), SUPERBLOCK_LEN));
         self.metadata_modify_ranges_seeded(&ranges, &seeds, |index, slot| match index {
             0 => { if bitmap.len() != bs { slot.copy_from_slice(&bitmap); } Ok(()) }
             1 => { if descriptor_bytes.len() != bs { slot.copy_from_slice(descriptor_bytes); } Ok(()) }
-            2 => update_superblock_geometry(slot, target_blocks, u64::from(added), &self.sb),
+            _ if index == superblock_index =>
+                update_superblock_geometry(slot, target_blocks, u64::from(added), &self.sb),
+            _ if index >= copies_index => {
+                let copy = &copies[index - copies_index];
+                if copy.data.len() != bs { slot.copy_from_slice(&copy.data); }
+                Ok(())
+            }
             _ => Err(MountError::BadBlock),
         })?;
         self.invalidate_group_summaries([group]);
@@ -285,7 +397,7 @@ impl Mount {
     }
 }
 
-fn update_superblock_geometry(bytes: &mut [u8], blocks: u64, added_free: u64,
+pub(super) fn update_superblock_geometry(bytes: &mut [u8], blocks: u64, added_free: u64,
     format: &crate::Superblock) -> Result<(), MountError>
 {
     let free_lo = u32::from_le_bytes(bytes[SB_OFF_FREE_BLOCKS_LO..SB_OFF_FREE_BLOCKS_LO + 4]
@@ -306,8 +418,8 @@ fn update_superblock_geometry(bytes: &mut [u8], blocks: u64, added_free: u64,
     Ok(())
 }
 
-fn update_new_group_superblock(bytes: &mut [u8], plan: &NewGroupPlan,
-    format: &crate::Superblock) -> Result<(), MountError>
+pub(super) fn update_new_group_superblock(bytes: &mut [u8], plan: &NewGroupPlan,
+    format: &crate::Superblock, consume_reserved: bool) -> Result<(), MountError>
 {
     let old_blocks = u64::from(u32::from_le_bytes(bytes[SB_OFF_BLOCKS_LO..SB_OFF_BLOCKS_LO + 4]
         .try_into().unwrap())) | u64::from(u32::from_le_bytes(
@@ -341,136 +453,16 @@ fn update_new_group_superblock(bytes: &mut [u8], plan: &NewGroupPlan,
         .copy_from_slice(&(reserved as u32).to_le_bytes());
     bytes[SB_OFF_R_BLOCKS_HI..SB_OFF_R_BLOCKS_HI + 4]
         .copy_from_slice(&((reserved >> 32) as u32).to_le_bytes());
+    if consume_reserved {
+        let off = crate::superblock::SB_OFF_RESERVED_GDT_BLOCKS;
+        let count = u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap())
+            .checked_sub(1).ok_or(MountError::BadBlock)?;
+        bytes[off..off + 2].copy_from_slice(&count.to_le_bytes());
+    }
     crate::csum::stamp_superblock_csum(format, bytes);
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use alloc::sync::Arc;
-    use block::{BlockDevice, BlockRequest, MemDisk};
-
-    use crate::Mount;
-
-    const IMAGE: &[u8] = include_bytes!("../../tests/mini.img");
-
-    fn mount_with_room() -> (Arc<MemDisk<sync::TaskList>>, Mount) {
-        let sectors = IMAGE.len() as u64 / 512;
-        let disk = MemDisk::new(512, sectors + 256);
-        disk.submit_sync(&mut BlockRequest::new_write(0, sectors as u32, IMAGE.to_vec())).unwrap();
-        let mount = Mount::open(disk.clone()).unwrap();
-        (disk, mount)
-    }
-
-    fn mount_with_group_room() -> (Arc<MemDisk<sync::TaskList>>, Mount) {
-        let sectors = IMAGE.len() as u64 / 512;
-        let disk = MemDisk::new(512, 8193 * 2 + 8192 * 2);
-        disk.submit_sync(&mut BlockRequest::new_write(0, sectors as u32, IMAGE.to_vec())).unwrap();
-        let mount = Mount::open(disk.clone()).unwrap();
-        mount.group_extend(8193).unwrap();
-        (disk, mount)
-    }
-
-    fn next_group_input() -> vfs::Ext4NewGroupInput {
-        vfs::Ext4NewGroupInput { group: 1, block_bitmap: 8202, inode_bitmap: 8203,
-            inode_table: 8204, blocks_count: 8192, reserved_blocks: 0 }
-    }
-
-    #[test]
-    fn partial_final_group_extension_publishes_bitmap_descriptor_and_geometry_once() {
-        let (disk, mount) = mount_with_room();
-        let old_blocks = mount.blocks_count();
-        let old_free = mount.state_free_blocks();
-        let group = mount.group_count() - 1;
-        let old_group_free = mount.group_desc(group).unwrap().free_clusters_count;
-        let target = old_blocks + 32;
-
-        mount.group_extend(target).unwrap();
-
-        assert_eq!(mount.blocks_count(), target);
-        assert_eq!(mount.state_free_blocks(), old_free + 32);
-        assert_eq!(mount.group_desc(group).unwrap().free_clusters_count, old_group_free + 32);
-        drop(mount);
-        let reopened = Mount::open(disk).unwrap();
-        assert_eq!(reopened.blocks_count(), target);
-        assert_eq!(reopened.state_free_blocks(), old_free + 32);
-        assert_eq!(reopened.group_desc(group).unwrap().free_clusters_count, old_group_free + 32);
-        let mut reached_growth = false;
-        for _ in 0..old_free + 1 {
-            let block = reopened.alloc_block(0).unwrap();
-            if block >= old_blocks { reached_growth = true; break; }
-        }
-        assert!(reached_growth, "allocator must consume the geometry published by resize");
-    }
-
-    #[test]
-    fn group_extension_refuses_shrink_cross_group_and_device_overrun() {
-        let (_, mount) = mount_with_room();
-        let old = mount.blocks_count();
-        assert_eq!(mount.group_extend(0), Ok(()));
-        assert_eq!(mount.group_extend(old), Ok(()));
-        assert_eq!(mount.group_extend(old - 1), Err(crate::MountError::BadBlock));
-        assert_eq!(mount.group_extend(old + 129), Err(crate::MountError::BadBlock));
-        let group_end = u64::from(mount.sb.first_data_block)
-            + u64::from(mount.group_count()) * u64::from(mount.sb.blocks_per_group);
-        assert_eq!(mount.group_extend(group_end + 1), Err(crate::MountError::BadBlock));
-    }
-
-    #[test]
-    fn new_group_plan_owns_complete_preflight_geometry() {
-        let (_, mount) = mount_with_group_room();
-        let plan = mount.plan_new_group(next_group_input()).unwrap();
-        assert_eq!(plan, super::NewGroupPlan { group: 1, start: 8193, end: 16385,
-            block_bitmap: 8202, inode_bitmap: 8203, inode_table: 8204,
-            inode_table_blocks: 32, blocks_count: 8192, free_blocks_count: 8149,
-            reserved_blocks: 0, gdt_len: 128 });
-    }
-
-    #[test]
-    fn new_group_plan_rejects_every_metadata_overlap_before_publication() {
-        let (_, mount) = mount_with_group_room();
-        let valid = next_group_input();
-        let bad = [
-            vfs::Ext4NewGroupInput { group: 2, ..valid },
-            vfs::Ext4NewGroupInput { reserved_blocks: 2000, ..valid },
-            vfs::Ext4NewGroupInput { block_bitmap: 8193, ..valid },
-            vfs::Ext4NewGroupInput { inode_bitmap: valid.block_bitmap, ..valid },
-            vfs::Ext4NewGroupInput { block_bitmap: valid.inode_table, ..valid },
-            vfs::Ext4NewGroupInput { inode_table: 16384, ..valid },
-            vfs::Ext4NewGroupInput { blocks_count: 34, ..valid },
-        ];
-        for input in bad {
-            assert_eq!(mount.plan_new_group(input), Err(crate::MountError::BadBlock));
-        }
-        assert_eq!(mount.blocks_count(), 8193);
-        assert_eq!(mount.group_count(), 1);
-    }
-
-    #[test]
-    fn group_add_publishes_initialized_group_as_one_live_geometry() {
-        let (disk, mount) = mount_with_group_room();
-        let old_free = mount.state_free_blocks();
-        mount.group_add(next_group_input()).unwrap();
-        assert_eq!(mount.blocks_count(), 16385);
-        assert_eq!(mount.group_count(), 2);
-        assert_eq!(mount.state_free_blocks(), old_free + 8149);
-        let descriptor = mount.group_desc(1).unwrap();
-        assert_eq!(descriptor.block_bitmap, 8202);
-        assert_eq!(descriptor.inode_bitmap, 8203);
-        assert_eq!(descriptor.inode_table, 8204);
-        assert_eq!(descriptor.free_clusters_count, 8149);
-        assert_eq!(descriptor.free_inodes_count, 128);
-        let allocated = mount.alloc_block(8193).unwrap();
-        assert!(allocated >= 8193);
-        let inode = mount.alloc_inode(1).unwrap();
-        assert!(inode > 128);
-        let descriptor = mount.group_desc(1).unwrap();
-        assert_eq!(descriptor.free_clusters_count, 8148);
-        assert_eq!(descriptor.free_inodes_count, 127);
-        drop(mount);
-        let reopened = Mount::open(disk).unwrap();
-        assert_eq!(reopened.blocks_count(), 16385);
-        assert_eq!(reopened.group_count(), 2);
-        assert_eq!(reopened.group_desc(1).unwrap(), descriptor);
-    }
-}
+#[path = "resize/tests.rs"]
+mod tests;

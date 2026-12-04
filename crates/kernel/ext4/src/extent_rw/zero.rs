@@ -77,7 +77,7 @@ impl Mount {
                     let splits = state_change_split_nodes(depth, u64::from(entry.block) == first,
                         entry.real_len(), count, write_zeroes);
                     plan.add_unknown_metadata(depth + splits)?;
-                    plan.add_unknown_allocation_groups((splits + depth).min(self.sb.group_count() as usize))?;
+                    plan.add_unknown_allocation_groups((splits + depth).min(self.group_count() as usize))?;
                     plan.add_revokes(splits + depth)?;
                     if splits + depth != 0 { self.plan_inode_quota(&mut plan, ino)?; }
                     if entry.is_unwritten() && splits != 0 {

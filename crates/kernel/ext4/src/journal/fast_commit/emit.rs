@@ -133,7 +133,7 @@ fn inode_records(mount: &Mount, staged: &[StagedBlock]) -> Result<Option<Vec<Ino
     let mut records = Vec::new();
     for block in staged {
         let mut location = None;
-        for group in 0..mount.sb.group_count() {
+        for group in 0..mount.group_count() {
             let descriptor = mount.group_desc(group)?;
             let bytes = u64::from(mount.sb.inodes_per_group) * inode_size;
             let blocks = bytes.div_ceil(bs);

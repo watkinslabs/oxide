@@ -21,7 +21,7 @@ impl Mount {
             let _chain = unsafe { m.orphan_lock.lock() };
             let head = m.read_sb_last_orphan()?;
             let mut candidates: alloc::collections::BTreeSet<_> = inos.iter().copied().collect();
-            if candidates.iter().any(|&ino| ino == 0 || ino > m.sb.inodes_count) {
+            if candidates.iter().any(|&ino| ino == 0 || ino > m.inodes_count()) {
                 return Err(MountError::BadBlock);
             }
             let mut existing = alloc::collections::BTreeSet::new();

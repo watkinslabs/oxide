@@ -60,7 +60,7 @@ impl Mount {
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, freed: &[u64]) -> Result<(), MountError>
     {
         self.publish_allocation_change_bounded(group, gdt, bitmap_offset, bitmap, delta, extra,
-            modify, freed, self.sb.blocks_count(), self.sb.inodes_count)
+            modify, freed, self.blocks_count(), self.inodes_count())
     }
 
     fn publish_allocation_change_bounded(&self, group: u32, gdt: &[u8], bitmap_offset: u64,
@@ -90,7 +90,7 @@ impl Mount {
     }
 
     pub(super) fn adjust_free_count(&self, sb_buf: &mut [u8], delta: FreeCount) -> Result<(), MountError> {
-        self.adjust_free_count_bounded(sb_buf, delta, self.sb.blocks_count(), self.sb.inodes_count)
+        self.adjust_free_count_bounded(sb_buf, delta, self.blocks_count(), self.inodes_count())
     }
 
     fn adjust_free_count_bounded(&self, sb_buf: &mut [u8], delta: FreeCount, blocks: u64,

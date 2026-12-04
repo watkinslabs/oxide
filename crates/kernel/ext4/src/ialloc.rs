@@ -149,7 +149,7 @@ impl Mount {
     }
 
     pub(crate) fn inode_allocated(&self, ino: u32) -> Result<bool, MountError> {
-        let (group, index) = gdt::locate_inode(&self.sb, ino)?;
+        let (group, index) = self.locate_inode(ino)?;
         let descriptors = self.read_gdt_bytes()?;
         if gdt::inode_uninit(&descriptors, group, &self.sb) { return Ok(false); }
         let desc = gdt::parse_descriptor(&descriptors, group, &self.sb)?;
@@ -264,7 +264,7 @@ impl Mount {
     pub(crate) fn free_inode_typed_with_metadata(&self, ino: u32, directory: bool, extra: &[(u64, usize)],
         mut modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
     {
-        if ino == 0 || ino > self.sb.inodes_count {
+        if ino == 0 || ino > self.inodes_count() {
             return Err(MountError::Inode(inode::InodeError::BadLen));
         }
         self.run_journaled(self.inode_free_credits(extra)?, |m| {

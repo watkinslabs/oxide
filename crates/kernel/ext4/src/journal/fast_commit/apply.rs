@@ -86,7 +86,7 @@ impl Committed {
 
 impl Mount {
     fn replay_inode_present(&self, ino: u32) -> Result<bool, MountError> {
-        if ino > self.sb.inodes_count || (ino < self.sb.first_ino && ino != crate::superblock::EXT4_ROOT_INO)
+        if ino > self.inodes_count() || (ino < self.sb.first_ino && ino != crate::superblock::EXT4_ROOT_INO)
             || self.sb.is_quota_inode(ino) || ino == self.sb.orphan_file_inum { return Ok(false); }
         self.inode_allocated(ino)
     }

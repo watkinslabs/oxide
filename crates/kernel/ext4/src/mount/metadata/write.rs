@@ -90,7 +90,7 @@ impl Mount {
     pub(crate) fn metadata_modify_ranges_seeded(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>) -> Result<(), MountError>
     {
-        self.metadata_modify_ranges_seeded_bounded(ranges, seeds, self.sb.blocks_count(), modify)
+        self.metadata_modify_ranges_seeded_bounded(ranges, seeds, self.blocks_count(), modify)
     }
 
     /// Resize-only publication after device-capacity preflight. `limit` is the
@@ -117,7 +117,7 @@ impl Mount {
     pub(crate) fn metadata_modify_ranges_seeded_if<'a>(&self, ranges: &[(u64, usize)], seeds: &[(u64, &[u8])],
         modify: impl FnMut(usize, &mut [u8]) -> Result<(), MountError>, admit: impl Fn() -> Option<&'a [u64]>) -> Result<bool, MountError>
     {
-        self.metadata_modify_ranges_seeded_bounded_with_gdt_if(ranges, seeds, self.sb.blocks_count(), None,
+        self.metadata_modify_ranges_seeded_bounded_with_gdt_if(ranges, seeds, self.blocks_count(), None,
             modify, admit)
     }
 
@@ -230,7 +230,7 @@ impl Mount {
     }
 
     fn publish_prepared_with_frees(&self, staged: Vec<StagedBlock>, freed: &[u64]) -> Result<(), MountError> {
-        self.publish_prepared_with_frees_bounded(staged, freed, self.sb.blocks_count(), None)
+        self.publish_prepared_with_frees_bounded(staged, freed, self.blocks_count(), None)
     }
 
     fn publish_prepared_with_frees_bounded(&self, staged: Vec<StagedBlock>, freed: &[u64], limit: u64,

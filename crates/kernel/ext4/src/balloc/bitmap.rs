@@ -50,7 +50,7 @@ impl Mount {
     /// # C: O(groups * bitmap bytes + descriptor bytes)
     pub(crate) fn prefetch_block_bitmaps(&self) -> Result<(), MountError> {
         let indexed = self.optimize_scan();
-        for group in 0..self.sb.group_count() {
+        for group in 0..self.group_count() {
             self.with_verified_block_bitmap(group, b"block-bitmap-prefetch",
                 |m, bitmap| if indexed {
                     m.update_group_summary(group, &bitmap, m.sb.clusters_in_group(group));
@@ -64,7 +64,7 @@ impl Mount {
     /// completed before the canonical bitmap scan consumes its summaries.
     /// # C: O(min(batch, limit, groups) * block size)
     pub(crate) fn prefetch_allocator_bitmaps(&self, start: u32) -> Result<u32, MountError> {
-        let groups = self.sb.group_count();
+        let groups = self.group_count();
         let count = groups.min(self.mb_prefetch()).min(self.mb_prefetch_limit());
         if count == 0 { return Ok(0); }
         for off in 0..count {
@@ -84,7 +84,7 @@ impl Mount {
         let rel = phys - self.sb.first_data_block as u64;
         let group = (rel / bpg) as u32;
         let bit   = (rel % bpg) as u32;
-        if group >= self.sb.group_count() { return Err(MountError::BadBlock); }
+        if group >= self.group_count() { return Err(MountError::BadBlock); }
         if bit >= self.blocks_in_group(group) { return Err(MountError::BadBlock); }
         Ok((group, bit))
     }
@@ -99,7 +99,7 @@ impl Mount {
     }
 
     pub(super) fn blocks_in_group(&self, group: u32) -> u32 {
-        let total = self.sb.blocks_count();
+        let total = self.blocks_count();
         let bpg   = self.sb.blocks_per_group as u64;
         let first = self.sb.first_data_block as u64 + group as u64 * bpg;
         let end   = core::cmp::min(first + bpg, total);
@@ -170,9 +170,21 @@ fn mark_tail_used(bitmap: &mut [u8], clusters: u32) {
 }
 
 fn mark_group_backups(sb: &Superblock, group: u32, bitmap: &mut [u8]) {
-    if !sb.group_has_super(group) { return; }
     let gdt_blocks = div_ceil_u64(sb.group_count() as u64 * gdt::desc_size_for(sb) as u64, sb.block_size as u64);
-    let meta_blocks = 1 + gdt_blocks + sb.reserved_gdt_blocks as u64;
+    let has_super = sb.group_has_super(group);
+    let per_block = sb.block_size / u32::from(sb.desc_size);
+    let meta_group = if per_block == 0 { 0 } else { group / per_block };
+    let meta = sb.feature_incompat & crate::superblock::INCOMPAT_META_BG != 0;
+    let descriptors = if meta && meta_group >= sb.first_meta_bg {
+        let position = group % per_block;
+        u64::from(position <= 1 || position == per_block - 1)
+    } else if has_super {
+        if meta { u64::from(sb.first_meta_bg) } else { gdt_blocks }
+    } else { 0 };
+    let meta_blocks = descriptors + if has_super {
+        1 + u64::from(sb.reserved_gdt_blocks)
+    } else { 0 };
+    if meta_blocks == 0 { return; }
     let clusters = u64::from(sb.clusters_in_group(group));
     for bit in 0..core::cmp::min(sb.blocks_to_clusters_ceil(meta_blocks), clusters) {
         set_bit(bitmap, bit as usize);

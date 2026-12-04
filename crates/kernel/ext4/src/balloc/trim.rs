@@ -21,7 +21,7 @@ impl Mount {
         }
         let mut first = start / block_size;
         let blocks = len / block_size;
-        let max_blocks = self.sb.blocks_count();
+        let max_blocks = self.blocks_count();
         if blocks == 0 || first >= max_blocks { return Err(vfs::VfsError::Einval); }
         let mut last = first.saturating_add(blocks - 1).min(max_blocks - 1);
         let first_data = u64::from(self.sb.first_data_block);

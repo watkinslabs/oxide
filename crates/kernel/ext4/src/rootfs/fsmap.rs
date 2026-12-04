@@ -159,7 +159,7 @@ fn key_before(low: FsmapKey, high: FsmapKey) -> bool {
 
 fn data_map(mount: &Mount, low: u64, high: u64, out: &mut Output<'_>) -> KResult<bool> {
     let first = u64::from(mount.sb.first_data_block);
-    let blocks = mount.sb.blocks_count();
+    let blocks = mount.blocks_count();
     if blocks == 0 || low >= blocks { return Ok(true); }
     let scan_low = low.max(first);
     let scan_high = high.min(blocks - 1);
@@ -177,7 +177,7 @@ fn data_map(mount: &Mount, low: u64, high: u64, out: &mut Output<'_>) -> KResult
         let clusters = mount.sb.clusters_in_group(group);
         let ratio = u64::from(mount.sb.cluster_ratio);
         let group_last = (group_first + u64::from(mount.sb.blocks_per_group))
-            .min(mount.sb.blocks_count()) - 1;
+            .min(mount.blocks_count()) - 1;
         // mballoc queries cluster keys: include the cluster containing each
         // byte-derived endpoint, but never scan unrelated earlier/later bits.
         let mut bit = ((scan_low.max(group_first) - group_first) / ratio) as u32;
@@ -189,7 +189,7 @@ fn data_map(mount: &Mount, low: u64, high: u64, out: &mut Output<'_>) -> KResult
             while bit < stop && !bitmap_bit(&bitmap, bit)? { bit += 1; }
             let physical = group_first + u64::from(start) * ratio;
             let end = (group_first + u64::from(bit) * ratio)
-                .min(mount.sb.blocks_count());
+                .min(mount.blocks_count());
             let free = Raw { physical, length: end - physical, owner: OWN_FREE };
             while meta < metadata.len() && metadata[meta].physical <= free.physical {
                 if let Some(raw) = pending.take() { if !out.one(raw)? { return Ok(false); } }

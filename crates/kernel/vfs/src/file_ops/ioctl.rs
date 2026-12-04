@@ -131,8 +131,16 @@ pub enum FileIoctlCmd {
     Ext4Shutdown { mode: u32, cap_sys_admin: bool },
     /// Flush and optionally erase the journal; carries validated flags and capability.
     Ext4Checkpoint { flags: u32, cap_sys_admin: bool },
+    /// Validate ext4 online-resize admission before mount-write acquisition.
+    Ext4ResizePrepare { cap_sys_resource: bool, reject_bigalloc: bool },
+    /// Release the current execution context's ext4 online-resize admission.
+    Ext4ResizeEnd,
     /// Extend the existing final ext4 group; carries CAP_SYS_RESOURCE admission.
     Ext4GroupExtend { blocks: u64, cap_sys_resource: bool },
+    /// Add the next ext4 group from the native legacy layout record.
+    Ext4GroupAdd { input: Ext4NewGroupInput, cap_sys_resource: bool },
+    /// Grow ext4 to an exact block count through the shared resize engine.
+    Ext4ResizeFs { blocks: u64, cap_sys_resource: bool },
     /// Generic fs-verity enable request after all indirect usercopy.
     EnableVerity(VerityEnableArg),
     /// Return the enforced fs-verity measurement; ABI capacity stays in syscall code.

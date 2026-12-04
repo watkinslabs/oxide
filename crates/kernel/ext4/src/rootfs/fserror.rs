@@ -74,6 +74,7 @@ pub(crate) fn error_kind(e: &MountError) -> &'static [u8] {
         MountError::BadChecksum => b"bad-checksum",
         MountError::UnsupportedFeature => b"unsupported-feature",
         MountError::MultipleMount => b"multiple-mount",
+        MountError::ResizeBusy => b"resize-busy",
         MountError::MountInterrupted => b"mount-interrupted",
         MountError::MmpBadMagic => b"mmp-bad-magic",
         MountError::MmpBadChecksum => b"mmp-bad-checksum",

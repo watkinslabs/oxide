@@ -6,6 +6,7 @@ impl Mount {
     pub fn resize_fs(&self, target_blocks: u64) -> Result<(), MountError> {
         if self.dev.is_read_only() { return Err(MountError::ReadOnly); }
         if self.sb.has_bigalloc() { return Err(MountError::UnsupportedFeature); }
+        let _resize = self.resize_operation()?;
         // SAFETY: resize ioctl execution is sleepable process context.
         let _control = unsafe { self.ioctl_control.lock() };
         let mut current = self.blocks_count();

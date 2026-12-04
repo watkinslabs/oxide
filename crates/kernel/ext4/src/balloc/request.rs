@@ -232,7 +232,7 @@ impl Mount {
     /// implies. # C: O(1)
     pub(super) fn optimize_scan(&self) -> bool {
         self.behaviour().mb_optimize_scan
-            .unwrap_or_else(|| scan::optimize_scan_default(self.sb.group_count()))
+            .unwrap_or_else(|| scan::optimize_scan_default(self.group_count()))
     }
 
     /// The group with the most free blocks, from the cached group descriptors.
@@ -339,7 +339,7 @@ impl Mount {
     fn alloc_best_effort_run(&self, count: u32, logical_start: Option<u32>,
         pa: Option<prealloc::PreallocRequest>, total_blocks: u64) -> Result<Option<Vec<u64>>, MountError> {
         if count == 0 { return Ok(None); }
-        let groups = self.sb.group_count();
+        let groups = self.group_count();
         let gdt_bytes = self.read_gdt_bytes()?;
         let mut ranked: Vec<(u32, u32)> = Vec::new();
         for group in 0..groups {
