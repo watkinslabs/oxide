@@ -23,8 +23,12 @@ pub fn create_context_for_key(key: virtio::VirtioChildDeviceKey, context_id: u32
     }])
 }
 
+/// Retire a file's host context. Admitted like an object release: never
+/// refused for room and never sleeping, as the file's last reference may
+/// drop anywhere; FIFO order keeps it behind every command the context
+/// submitted. # Sleeps: n # C: O(1)
 pub fn destroy_context_for_key(key: virtio::VirtioChildDeviceKey, context_id: u32) -> bool {
-    runtime_queue::enqueue_ctrl(key, &[RuntimeCmd::ContextDestroy { context_id }])
+    runtime_queue::enqueue_release(key, &[RuntimeCmd::ContextDestroy { context_id }], None)
 }
 
 /// Admit a fenced 2D resource and its one contiguous backing in FIFO
