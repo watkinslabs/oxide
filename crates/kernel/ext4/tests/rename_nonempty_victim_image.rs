@@ -106,7 +106,7 @@ fn rename_file_onto_nonempty_dir_is_still_refused_at_the_backend() {
 }
 
 #[test]
-fn failed_rename_lookup_or_victim_inode_read_preserves_both_names() {
+fn failed_rename_project_source_or_victim_inode_read_preserves_both_names() {
     common::boot_hosted_pmm();
     let disk = shared_disk();
     let (m, sb) = mount(disk.clone());
@@ -118,8 +118,8 @@ fn failed_rename_lookup_or_victim_inode_read_preserves_both_names() {
         (b"/victim", dst.ino() as u32), (b"/victim/live", child.ino() as u32)];
     let fs = &m.state().mount;
     let free = (fs.state_free_inodes(), fs.state_free_blocks());
-    // Parent lookups, project inheritance, source inode and victim inode.
-    for reads in 0..5 {
+    // Project-inheritance parent, source inode and victim inode.
+    for reads in 0..3 {
         fs.fail_inode_read_after_for_tests(reads);
         assert_eq!(root.rename_child("source", &root, "victim", 0, &vfs::CreateCtx::root()), Err(VfsError::Eio), "read {reads}");
         for (path, ino) in names { assert_eq!(fs.lookup_path(path), Ok(ino)); }

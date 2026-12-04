@@ -5,6 +5,8 @@
 //! application, so builds without the cache stage exactly what they did before.
 //! An `omit` row names an archive file the application's own installer does
 //! not place, so the result is the installed layout, not the portable one.
+//! A `root` row names the archive directory whose contents are the installed
+//! tree, for archives that carry one build per architecture.
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,16 +22,24 @@ const WRAPPER: &str = "/usr/local/bin/windows-notepad-smoke";
 const APP_FIELDS: usize = 9;
 const ENTRY_FIELDS: usize = 5;
 const OMIT_FIELDS: usize = 3;
+const ROOT_FIELDS: usize = 3;
+/// Archive suffixes a gzip-compressed tar carries; 7z unpacks only the outer gzip layer.
+const TAR_GZ_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Entry { pub name: String, pub program: String, pub categories: String }
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct App { pub id: String, pub name: String, pub version: String, pub license: String, pub url: String, pub archive: String, pub sha256: String, pub install: String, pub entries: Vec<Entry>, pub omit: Vec<String> }
+pub(super) struct App { pub id: String, pub name: String, pub version: String, pub license: String, pub url: String, pub archive: String, pub sha256: String, pub install: String, pub entries: Vec<Entry>, pub omit: Vec<String>, pub root: Option<String> }
 
 /// Characters a desktop-entry quoted argument or a debugfs quoted path cannot carry verbatim.
 fn unquotable(text: &str) -> bool { text.chars().any(|c| matches!(c, '"' | '`' | '$' | '\n' | '\r' | '|')) }
 
-/// Parse the manifest: `app` rows, then `entry` rows naming an earlier app.
+/// A non-empty relative archive path without `.`/`..` components or separators a row cannot carry.
+fn relative_path(path: &str) -> bool {
+    !path.is_empty() && !unquotable(path) && !path.contains('\\') && !path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+/// Parse the manifest: `app` rows, then `entry`, `omit` and `root` rows naming an earlier app.
 /// # C: O(manifest bytes)
 pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
     let mut apps: Vec<App> = Vec::new();
@@ -46,7 +56,7 @@ pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
                 if !url.starts_with("https://") { return Err(at("official url must be https")); }
                 if archive.contains('/') || archive.is_empty() { return Err(at("archive is a bare file name")); }
                 if drive_path(install).is_none() || unquotable(install) { return Err(at("install dir is not a quotable drive path")); }
-                apps.push(App { id: id.into(), name: name.into(), version: version.into(), license: license.into(), url: url.into(), archive: archive.into(), sha256: sha256.into(), install: install.into(), entries: Vec::new(), omit: Vec::new() });
+                apps.push(App { id: id.into(), name: name.into(), version: version.into(), license: license.into(), url: url.into(), archive: archive.into(), sha256: sha256.into(), install: install.into(), entries: Vec::new(), omit: Vec::new(), root: None });
             }
             "entry" if fields.len() == ENTRY_FIELDS => {
                 let [_, id, name, program, categories] = fields[..] else { unreachable!() };
@@ -57,12 +67,19 @@ pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
             }
             "omit" if fields.len() == OMIT_FIELDS => {
                 let [_, id, path] = fields[..] else { unreachable!() };
-                if path.is_empty() || unquotable(path) || path.contains('\\') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") { return Err(at("omitted path is a relative archive path")); }
+                if !relative_path(path) { return Err(at("omitted path is a relative archive path")); }
                 let Some(app) = apps.iter_mut().find(|app| app.id == id) else { return Err(at("omit names no earlier app")) };
                 if app.omit.iter().any(|known| known == path) { return Err(at("duplicate omitted path")); }
                 app.omit.push(path.into());
             }
-            _ => return Err(at("row is neither a complete app, entry nor omit")),
+            "root" if fields.len() == ROOT_FIELDS => {
+                let [_, id, path] = fields[..] else { unreachable!() };
+                if !relative_path(path) { return Err(at("root is a relative archive directory")); }
+                let Some(app) = apps.iter_mut().find(|app| app.id == id) else { return Err(at("root names no earlier app")) };
+                if app.root.is_some() { return Err(at("duplicate root")); }
+                app.root = Some(path.into());
+            }
+            _ => return Err(at("row is neither a complete app, entry, omit nor root")),
         }
     }
     Ok(apps)
@@ -131,6 +148,20 @@ fn walk(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
     Ok((dirs, files))
 }
 
+/// Command extracting `archive` into `out`: tar for a gzip-compressed tar, 7z otherwise.
+/// # C: O(1)
+pub(super) fn extract_command(archive: &Path, out: &Path) -> Command {
+    let name = archive.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if TAR_GZ_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)) {
+        let mut command = Command::new("tar");
+        command.arg("-xzf").arg(archive).arg("-C").arg(out);
+        return command;
+    }
+    let mut command = Command::new("7z");
+    command.arg("x").arg("-y").arg(format!("-o{}", out.display())).arg(archive);
+    command
+}
+
 fn sha256(path: &Path) -> Option<String> {
     let output = Command::new("sha256sum").arg(path).output().ok().filter(|output| output.status.success())?;
     String::from_utf8_lossy(&output.stdout).split_whitespace().next().map(str::to_string)
@@ -153,15 +184,18 @@ pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<V
         let host = PathBuf::from(format!("target/smoke/windows-apps/{}", app.id));
         let _ = fs::remove_dir_all(&host);
         fs::create_dir_all(&host).map_err(|_| 1u8)?;
-        let extracted = Command::new("7z").arg("x").arg("-y").arg(format!("-o{}", host.display())).arg(fs::canonicalize(&archive).map_err(|_| 1u8)?).stdout(std::process::Stdio::null()).status();
-        if !matches!(extracted, Ok(status) if status.success()) { eprintln!("xtask rootfs: Windows app {} skipped: 7z could not extract {}", app.name, archive.display()); continue; }
-        let (dirs, mut files) = walk(&host).map_err(|error| { eprintln!("xtask rootfs: Windows app {} {error}", app.name); 2u8 })?;
+        let extracted = extract_command(&fs::canonicalize(&archive).map_err(|_| 1u8)?, &host).stdout(std::process::Stdio::null()).status();
+        if !matches!(extracted, Ok(status) if status.success()) { eprintln!("xtask rootfs: Windows app {} skipped: could not extract {}", app.name, archive.display()); continue; }
+        // A stale root row is an error: the archive no longer has the directory it names.
+        let tree = app.root.as_ref().map_or_else(|| host.clone(), |root| host.join(root));
+        if !tree.is_dir() { eprintln!("xtask rootfs: Windows app {} root {} absent from its archive", app.name, app.root.as_deref().unwrap_or("")); return Err(2); }
+        let (dirs, mut files) = walk(&tree).map_err(|error| { eprintln!("xtask rootfs: Windows app {} {error}", app.name); 2u8 })?;
         // A stale omit row is an error: the archive no longer has the shape it describes.
         if let Some(missing) = app.omit.iter().find(|path| !files.contains(path)) { eprintln!("xtask rootfs: Windows app {} omits {missing}, absent from its archive", app.name); return Err(2); }
         files.retain(|file| !app.omit.contains(file));
         let install = drive_path(&app.install).ok_or(2u8)?;
         let script = PathBuf::from(format!("target/smoke/windows-apps/{}.debugfs", app.id));
-        fs::write(&script, install_script(&install, &host, &dirs, &files, &app.omit)).map_err(|_| 1u8)?;
+        fs::write(&script, install_script(&install, &tree, &dirs, &files, &app.omit)).map_err(|_| 1u8)?;
         let status = Command::new("debugfs").arg("-w").arg("-f").arg(&script).arg(image).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
         if !matches!(status, Ok(status) if status.success()) { eprintln!("xtask rootfs: debugfs install of {} failed", app.name); return Err(2); }
         for entry in &app.entries {
