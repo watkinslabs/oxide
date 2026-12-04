@@ -371,6 +371,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_native_thread::dispatch(call) { return result; }
     if let Some(result) = crate::nt_native_gdi::dispatch(call) { return result; }
     if let Some(result) = crate::nt_native_loader::dispatch(call) { return result; }
+    if let Some(result) = crate::nt_user_callback::sync::unix_dispatch(call) { return result; }
     if call.service == syscall::nt::NtService::NtTestAlert {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
@@ -437,6 +438,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
             Ok(target) => target, Err(status) => return status,
         };
+        if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
         // The saved PtRegs is the canonical owner for the current task. A
         // remote task needs a scheduler-safe suspended-register snapshot,
         // which does not exist yet; do not report another task's state.
@@ -494,6 +496,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
             Ok(target) => target, Err(status) => return status,
         };
+        if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
         // A remote task needs its scheduler-owned stopped-register snapshot;
         // mutating a live task's frame from another CPU would race return.
         if target.tid != cur.tid { return STATUS_NOT_IMPLEMENTED; }
@@ -568,6 +571,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let target = match resolve_thread_target(&cur, thread, &table, THREAD_SET_CONTEXT) {
             Ok(target) => target, Err(status) => return status,
         };
+        if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
         let apc = sched::nt_apc::Apc { routine, argument1, argument2, argument3, flags };
         if target.nt_apc_queue.push(apc).is_err() { return STATUS_NO_MEMORY; }
         // Queueing an APC is also a scheduler wakeup event for an alertable

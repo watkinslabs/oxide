@@ -2,7 +2,9 @@
 //! work calls back through, and the synchronous callback owner (`31fd`).
 //!
 //! Module manifest: `sync_layout.rs` builds the user-stack images; `sync.rs`
-//! runs a callback level and completes it on `NtCallbackReturn`.
+//! runs a callback level and completes it on `NtCallbackReturn`, and serves a
+//! Unix library's `KeUserModeCallback`; `unix_admit.rs` decides whether that
+//! call may run.
 
 /// Callback ordinals, in the order the client's callback table declares them.
 /// The kernel issues no id outside this list (`31fd§1`).
@@ -20,7 +22,12 @@ pub(crate) const NT_USER_LOAD_IMAGE: u32 = 15;
 pub(crate) mod sync_layout;
 #[path = "nt_user_callback/sync.rs"]
 pub(crate) mod sync;
+#[path = "nt_user_callback/unix_admit.rs"]
+pub(crate) mod unix_admit;
 
 #[cfg(test)]
 #[path = "nt_user_callback/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "nt_user_callback/tests/unix_admit.rs"]
+mod unix_admit_tests;

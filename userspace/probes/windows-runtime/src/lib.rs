@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 pub mod native_loader;
 pub mod native_thread;
 pub mod native_gdi;
-pub mod native_ntdll;
 pub use native_loader::{attach_native_thread, NativeLoaderError};
 
 use pe::catalog::ModuleCatalog;

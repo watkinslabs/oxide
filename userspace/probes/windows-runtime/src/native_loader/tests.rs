@@ -105,3 +105,4 @@ fn registration_rejects_unowned_shapes_before_syscall() {
     assert_eq!(register_unixlib(b"win32u.so", 0x2000, 0x1000, &[0x2100]), Err(abi::INVALID));
     assert_eq!(register_unixlib(b"win32u\0.so", 0x1000, 0x2000, &[0x1100]), Err(abi::INVALID));
 }
+

@@ -48,12 +48,17 @@ pub enum Phase { Preparing, Ready, Published, Running, Returning }
 pub struct Request {
     pub generation: u64, pub output: u64, pub start: u64, pub parameter: u64,
     pub stack_size: u64, pub suspended: bool, pub child: Option<u32>,
+    /// Granted access of the published handle.
+    pub access: u32,
+    /// System thread: `start` is a native routine, never a PE entry (`31n§2`).
+    pub system: bool,
 }
 
 #[derive(Clone, Copy)]
 pub struct Child {
     pub creator: u32, pub generation: u64, pub phase: Phase,
     pub stack: u64, pub size: u64, pub start: u64, pub parameter: u64,
+    pub system: bool,
 }
 
 pub struct State {
@@ -69,6 +74,9 @@ impl State {
     }
     /// Windows callbacks require completed native attachment and PE entry. # C: O(1)
     pub fn callbacks_ready(&self) -> bool { self.child.is_none_or(|child| child.phase == Phase::Running) }
+    /// A system thread: excluded from the process's thread enumeration and
+    /// last-thread accounting, refuses APCs and context access (`31n§2`). # C: O(1)
+    pub fn system_thread(&self) -> bool { self.child.is_some_and(|child| child.system) }
     /// Native teardown cannot be parked by an NT suspend request. # C: O(1)
     pub fn returning(&self) -> bool { self.child.is_some_and(|child| child.phase == Phase::Returning) }
     /// Admit each attachment transition exactly once. # C: O(1)

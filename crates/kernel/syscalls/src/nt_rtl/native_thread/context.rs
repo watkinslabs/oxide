@@ -32,6 +32,7 @@ pub(super) fn enter(task: &Task) -> u64 {
         Some(child) if child.phase == Phase::Published => child,
         _ => return abi::NOT_READY,
     };
+    if child.system { return enter_native(task, frame); }
     // The attached child starts like every other thread (`nt_thread_start`):
     // the runtime's initialization thunk with the startup record on its
     // Windows stack. It leaves PE through thread termination, which restores
@@ -56,6 +57,20 @@ pub(super) fn enter(task: &Task) -> u64 {
     }
     #[cfg(target_arch = "x86_64")] { 0 }
     #[cfg(target_arch = "aarch64")] { started.context }
+}
+
+/// A system thread enters no PE: its continuation is saved exactly as for a
+/// PE entry, and ENTER answers `ENTERED_NATIVE` at the same point, where the
+/// child runs its native start. Its RETURN or a consumed termination resumes
+/// the saved continuation with the exit status. # C: O(1)
+fn enter_native(task: &Task, frame: *mut Registers) -> u64 {
+    let mut state = task.nt_native_thread.lock();
+    if !state.advance(Phase::Published, Phase::Running) { return abi::INVALID; }
+    let mut saved = [0u64; 40];
+    // SAFETY: complete active register frame fits the aligned task-owned buffer.
+    unsafe { core::ptr::copy_nonoverlapping(frame.cast::<u8>(), saved.as_mut_ptr().cast::<u8>(), core::mem::size_of::<Registers>()); }
+    state.resume = Some(saved);
+    abi::ENTERED_NATIVE
 }
 
 pub(super) fn return_native(task: &Task, status: u32) -> u64 {

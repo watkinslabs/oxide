@@ -77,3 +77,13 @@ Kernel-side state carried by the level and restored on return: x86 MXCSR and x87
 | Entry top | Hosted: switch publication reads `entry_top`, not the base stack (positive control: base-stack read fails the test) |
 | Guest | Notepad acceptance runs ≥3 nested callback levels (create → WM_NCCREATE → DefWindowProc → send) on x86-64; `make smoke` both arches |
 | Coverage | Zero `STATUS_PENDING` continuation control flow and zero completion kinds remain in window/GDI/hook/thread/loader callback producers; no completion op other than `NtCallbackReturn` (grep gate) |
+
+## 7 Unix-side callbacks
+
+| Item | Contract |
+|---|---|
+| Entry | Unix library `KeUserModeCallback(id, args, len, &ret_ptr, &ret_len)`, the `ntdll.so` export (Oxide Wine patch); private `NtQueryVirtualMemory` class 1009 (`syscall::nt_native_callback`) |
+| Run | One `Dispatcher { id }` level on the calling thread through the §1 owner; `args` copied as its payload |
+| Answer | Callback's `NtCallbackReturn` status; its pointer/length written to `ret_ptr`/`ret_len` |
+| Refusal | Thread not PE-entered or a system thread (`31n§2`) → `STATUS_INVALID_PARAMETER`; `len` > 1 MiB → `STATUS_STACK_OVERFLOW`; unreadable `args` or unwritable outputs → `STATUS_ACCESS_VIOLATION` |
+| Test | Hosted admission test on the ungated decision (positive control: system thread admitted fails it) |

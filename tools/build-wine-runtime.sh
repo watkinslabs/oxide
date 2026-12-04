@@ -141,4 +141,9 @@ grep -qw __wine_get_vulkan_driver <<<"$win32u_exports" \
     || die "win32u.so exports no Vulkan driver entry"
 ! grep -qw __wine_set_user_driver <<<"$win32u_exports" \
     || die "win32u.so is the stock window system — the Oxide win32u patch did not reach the build"
+# The Unix side of NTDLL never needs a Wine server (patch 0006): every
+# ntdll.so name a shipped Unix library imports must be a kernel entry, an
+# Oxide helper, a local implementation or a guarded refusal.
+python3 -I "$REPO_ROOT/tools/wine-unix-ntdll-check.py" "$OUT/x86_64-unix" \
+    || die "a Unix library import would reach a Wine-server path in ntdll.so"
 echo "build-wine-runtime: wine=$WINE_VERSION profile=$WINE_PROFILE modules=$modules unixlibs=$unixlibs out=$OUT"

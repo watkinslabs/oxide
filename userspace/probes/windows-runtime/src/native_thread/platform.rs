@@ -17,6 +17,15 @@ pub(super) unsafe fn enter() -> u64 {
     // SAFETY: caller owns the prepared native child and its ENTER continuation.
     unsafe { arch::enter() }
 }
+/// Run `start(parameter)` as a system thread's body: ENTER saves the
+/// continuation and answers `ENTERED_NATIVE`; the body's end, its
+/// `PsTerminateSystemThread` or a consumed termination resumes it with the
+/// exit status, which this returns.
+pub(super) unsafe fn enter_system(start: u64, parameter: u64) -> u64 {
+    // SAFETY: caller owns the published system child; `start` is the native
+    // routine its creator passed to `PsCreateSystemThread`.
+    unsafe { arch::enter_system(start, parameter) }
+}
 pub(super) fn factory_address() -> u64 { arch::factory as *const () as u64 }
 pub(super) fn factory_return_address() -> u64 { arch::factory_return as *const () as u64 }
 pub(super) fn pe_return_address() -> u64 { arch::pe_return as *const () as u64 }

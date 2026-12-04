@@ -33,10 +33,14 @@ impl Ops for Native {
     }
     fn ready(&self) -> Result<(), u64> { status(super::platform::call(abi::READY, 0, 0, 0, 0)) }
     fn publish(&self) -> Result<(), u64> { status(super::platform::call(abi::PUBLISH, 0, 0, 0, 0)) }
-    fn enter(&self) -> u64 {
+    fn enter(&self, prepared: Prepared) -> u64 {
         // SAFETY: prepared/attached current pthread is released by its creator;
         // ENTER restores this native continuation on PE return or termination.
-        unsafe { super::platform::enter() }
+        // A system thread's start is the native routine its creator named.
+        unsafe {
+            if prepared.native_start == 0 { super::platform::enter() }
+            else { super::platform::enter_system(prepared.native_start, prepared.native_parameter) }
+        }
     }
     fn release(&self) { let _ = super::platform::call(abi::RELEASE, 0, 0, 0, 0); }
 }

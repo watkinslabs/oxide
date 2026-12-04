@@ -4,7 +4,7 @@ use std::{cell::Cell, sync::{Mutex, mpsc}, time::Duration};
 thread_local! { static NATIVE_TLS: Cell<u64> = const { Cell::new(0) }; }
 
 struct Probe {
-    creator_tid: i64, fail_attach: bool, fail_publish: bool,
+    creator_tid: i64, fail_attach: bool, fail_publish: bool, system: bool,
     trace: Mutex<Vec<(&'static str, i64)>>, finished: Mutex<Option<mpsc::Sender<()>>>,
 }
 
@@ -25,7 +25,8 @@ impl Ops for Probe {
         // SAFETY: pthread_self is valid after libc's pthread entry initialization.
         assert_ne!(unsafe { libc::pthread_self() } as usize, 0);
         self.note("prepare");
-        Ok(Prepared { teb: 0x1000, peb: 0x2000 })
+        let (native_start, native_parameter) = if self.system { (0x5000, 0x77) } else { (0, 0) };
+        Ok(Prepared { teb: 0x1000, peb: 0x2000, native_start, native_parameter })
     }
     fn attach(&self, _: Prepared) -> Result<(), u64> {
         NATIVE_TLS.with(|slot| assert_eq!(slot.get(), tid() as u64));
@@ -39,10 +40,12 @@ impl Ops for Probe {
         self.note("publish");
         if self.fail_publish { Err(abi::INVALID) } else { Ok(()) }
     }
-    fn enter(&self) -> u64 {
+    fn enter(&self, prepared: Prepared) -> u64 {
         NATIVE_TLS.with(|slot| assert_eq!(slot.get(), tid() as u64));
         assert_eq!(self.trace.lock().unwrap().last().unwrap().0, "publish");
-        self.note("enter"); 0
+        // The child runs what its own preparation named: PE, or the native start.
+        assert_eq!((prepared.native_start, prepared.native_parameter), if self.system { (0x5000, 0x77) } else { (0, 0) });
+        self.note(if self.system { "enter-native" } else { "enter" }); 0
     }
     fn release(&self) {
         self.note("release");
@@ -50,9 +53,11 @@ impl Ops for Probe {
     }
 }
 
-fn run(fail_attach: bool, fail_publish: bool) -> (u64, Vec<(&'static str, i64)>) {
+fn run(fail_attach: bool, fail_publish: bool) -> (u64, Vec<(&'static str, i64)>) { run_kind(fail_attach, fail_publish, false) }
+
+fn run_kind(fail_attach: bool, fail_publish: bool, system: bool) -> (u64, Vec<(&'static str, i64)>) {
     let (tx, rx) = mpsc::channel();
-    let probe = Arc::new(Probe { creator_tid: tid(), fail_attach, fail_publish,
+    let probe = Arc::new(Probe { creator_tid: tid(), fail_attach, fail_publish, system,
         trace: Mutex::new(Vec::new()), finished: Mutex::new(Some(tx)) });
     let result = create(probe.clone(), FactoryRequest { creator: tid() as u64, generation: 1 });
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -65,6 +70,17 @@ fn real_libc_child_has_tls_before_attach_and_keeps_its_tid_through_entry() {
     let (result, trace) = run(false, false);
     assert_eq!(result, abi::SUCCESS);
     assert_eq!(trace.iter().map(|x| x.0).collect::<Vec<_>>(), ["prepare", "attach", "ready", "publish", "enter", "release"]);
+    let child_tid = trace[0].1;
+    assert!(trace.iter().filter(|x| x.0 != "publish").all(|x| x.1 == child_tid));
+}
+
+/// A system thread passes the same preparation and publication gate, then
+/// runs its native start on the same pthread instead of entering PE.
+#[test]
+fn system_child_runs_its_native_start_after_the_same_gate() {
+    let (result, trace) = run_kind(false, false, true);
+    assert_eq!(result, abi::SUCCESS);
+    assert_eq!(trace.iter().map(|x| x.0).collect::<Vec<_>>(), ["prepare", "attach", "ready", "publish", "enter-native", "release"]);
     let child_tid = trace[0].1;
     assert!(trace.iter().filter(|x| x.0 != "publish").all(|x| x.1 == child_tid));
 }
