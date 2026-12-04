@@ -52,3 +52,11 @@ pub(crate) fn checkpoint(inode: &Inode, flags: u32, cap_sys_admin: bool) -> KRes
     let (st, _) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
     st.mount.checkpoint_ioctl(flags)
 }
+
+/// Extend the existing final allocation group after capability and mount-write admission.
+/// # C: O(block size + GDT blocks)
+pub(crate) fn group_extend(inode: &Inode, blocks: u64, cap_sys_resource: bool) -> KResult<()> {
+    if !cap_sys_resource { return Err(VfsError::Eperm); }
+    let (st, _) = ext4_state_of(inode).ok_or(VfsError::Eio)?;
+    st.mount.group_extend(blocks).map_err(crate::mount::errors::vfs_errno)
+}

@@ -94,9 +94,13 @@ impl Mount {
         }
         let optimize = self.optimize_scan();
         let credits = self.allocation_credits(1)?;
+        let total_blocks = self.blocks_count();
+        let groups = if self.sb.blocks_per_group == 0 { 0 } else {
+            total_blocks.saturating_sub(u64::from(self.sb.first_data_block))
+                .div_ceil(u64::from(self.sb.blocks_per_group)) as u32
+        };
         self.run_journaled(credits, |m| {
             let _claim = m.claim_physical(claimed_blocks, flags)?;
-            let groups = m.sb.group_count();
             if groups == 0 { return Err(MountError::NoSpace); }
             let mut retries = 0u8;
             loop {
@@ -112,7 +116,7 @@ impl Mount {
                     for group in m.optimized_group_order_for_request(
                         groups, requested_clusters, start, !flags.use_reserved) {
                         if let Some(run) = m.try_alloc_run_in_group_reserved(
-                            group, count, goal_phys, logical_start, false, pa, optimize)? {
+                            group, count, goal_phys, logical_start, false, pa, optimize, total_blocks)? {
                             if run.len() >= requested as usize { m.record_mb_success(); }
                             if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
                             return Ok(run);
@@ -122,7 +126,7 @@ impl Mount {
                     for off in 0..groups {
                         let group = (start + off) % groups;
                         if let Some(run) = m.try_alloc_run_in_group_reserved(
-                            group, count, goal_phys, logical_start, false, pa, optimize)? {
+                            group, count, goal_phys, logical_start, false, pa, optimize, total_blocks)? {
                             if run.len() >= requested as usize { m.record_mb_success(); }
                             if let Some(ino) = ino { m.record_stream_goal(ino, group, groups); }
                             return Ok(run);
@@ -134,7 +138,7 @@ impl Mount {
                 if !m.should_retry_allocation(retries) || !m.has_prealloc() {
                     #[cfg(any(feature = "debug-boot", feature = "debug-eio"))]
                     log_alloc_no_space(b"run-scan-exhausted", u64::from(count), m.state_free_blocks(), m.live_reserved_blocks());
-                    if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa)? {
+                    if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa, total_blocks)? {
                         if run.len() >= requested as usize { m.record_mb_success(); }
                         if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }
                         return Ok(run);
@@ -145,7 +149,8 @@ impl Mount {
                 if freed == 0 {
                     freed = m.discard_inode_preallocations(count)?;
                     if freed == 0 {
-                        if let Some(run) = m.alloc_best_effort_run(count, logical_start, pa)? {
+                        if let Some(run) = m.alloc_best_effort_run(
+                            count, logical_start, pa, total_blocks)? {
                             if run.len() >= requested as usize { m.record_mb_success(); }
                             if let Some(ino) = ino { m.record_stream_goal(ino, m.group_of_block(run[0]), groups); }
                             return Ok(run);
@@ -332,7 +337,7 @@ impl Mount {
     /// and the deeper extent tree then costs more than the allocation saved.
     /// # C: O(N_groups) descriptor reads + one group scan
     fn alloc_best_effort_run(&self, count: u32, logical_start: Option<u32>,
-        pa: Option<prealloc::PreallocRequest>) -> Result<Option<Vec<u64>>, MountError> {
+        pa: Option<prealloc::PreallocRequest>, total_blocks: u64) -> Result<Option<Vec<u64>>, MountError> {
         if count == 0 { return Ok(None); }
         let groups = self.sb.group_count();
         let gdt_bytes = self.read_gdt_bytes()?;
@@ -345,7 +350,7 @@ impl Mount {
         ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         for (_, group) in ranked {
             if let Some(run) = self.try_alloc_run_in_group_reserved(
-                group, count, None, logical_start, true, pa, self.optimize_scan())? {
+                group, count, None, logical_start, true, pa, self.optimize_scan(), total_blocks)? {
                 return Ok(Some(run));
             }
         }

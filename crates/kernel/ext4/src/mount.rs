@@ -64,6 +64,7 @@ pub(crate) use lifecycle::OrphanRecoveryScope;
 mod mmp;
 mod ownership;
 mod quota;
+mod resize;
 pub(crate) mod sb_update;
 mod tune;
 pub(crate) use tune::TuneState;

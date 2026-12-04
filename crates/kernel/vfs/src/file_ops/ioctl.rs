@@ -120,6 +120,8 @@ pub enum FileIoctlCmd {
     Ext4Shutdown { mode: u32, cap_sys_admin: bool },
     /// Flush and optionally erase the journal; carries validated flags and capability.
     Ext4Checkpoint { flags: u32, cap_sys_admin: bool },
+    /// Extend the existing final ext4 group; carries CAP_SYS_RESOURCE admission.
+    Ext4GroupExtend { blocks: u64, cap_sys_resource: bool },
     /// Generic fs-verity enable request after all indirect usercopy.
     EnableVerity(VerityEnableArg),
     /// Return the enforced fs-verity measurement; ABI capacity stays in syscall code.

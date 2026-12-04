@@ -210,7 +210,8 @@ fn allocator_prepares_bitmap_descriptor_and_free_count_before_publication() {
         for index in 0..3 {
             handle.fail_metadata_write_after_for_tests(index);
             assert_eq!(handle.try_alloc_run_in_group_reserved(
-                0, 1, None, None, false, None, false), Err(MountError::BlockIo));
+                0, 1, None, None, false, None, false, handle.sb.blocks_count()),
+                Err(MountError::BlockIo));
             assert_eq!(snapshot(handle), original);
             handle.fail_metadata_write_after_for_tests(index);
             assert_eq!(handle.claim_replayed_inode(ino, true), Err(MountError::BlockIo));
@@ -325,7 +326,8 @@ fn allocation_and_free_keep_bitmap_derived_indexes_exact() {
     let mut crossed_order_boundary = false;
     for _ in 0..128 {
         let blocks = mount.try_alloc_run_in_group_reserved(
-            group, 8, None, None, false, None, true).unwrap().unwrap();
+            group, 8, None, None, false, None, true, mount.sb.blocks_count())
+            .unwrap().unwrap();
         assert_eq!(blocks.len(), 8);
         allocated.extend(blocks);
         crossed_order_boundary |= bitmap_summary(&mount, group) != initial;

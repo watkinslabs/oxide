@@ -102,7 +102,7 @@ impl Mount {
         self.publish_allocation(group, &descriptors, bitmap_offset, &bitmap,
             super::super::FreeCount::Blocks(-i64::from(blocks)), None)?;
         self.flush_pending_tx()?;
-        self.update_group_summary(group, &bitmap);
+        self.update_group_summary(group, &bitmap, self.sb.clusters_in_group(group));
         Ok(true)
     }
 }

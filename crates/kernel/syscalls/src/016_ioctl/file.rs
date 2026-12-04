@@ -8,6 +8,7 @@ pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, a
             Some(ioctl_getversion(file, arg)),
         uapi::EXT4_IOC_SETVERSION | uapi::FS_IOC_SETVERSION =>
             Some(ioctl_setversion(file, arg)),
+        uapi::EXT4_IOC_GROUP_EXTEND => Some(ioctl_ext4_group_extend(cur, file, arg)),
         uapi::FS_IOC_GETFSLABEL => Some(ioctl_getfslabel(file, arg)),
         uapi::FS_IOC_SETFSLABEL => Some(ioctl_setfslabel(cur, file, arg)),
         uapi::EXT4_IOC_GETFSUUID => Some(ioctl_ext4_getfsuuid(file, arg)),
@@ -32,6 +33,30 @@ pub(super) fn handle_file_ioctl(cur: &sched::Task, file: &vfs::File, req: u64, a
         uapi::VFAT_IOCTL_READDIR_SHORT => Some(ioctl_fat_readdir(file, arg, true)),
         _ => None,
     }
+}
+
+fn ioctl_ext4_group_extend(cur: &sched::Task, file: &vfs::File, arg: u64) -> i64 {
+    if !cur.has_cap(sched::cap::SYS_RESOURCE) { return -(Errno::Eperm.as_i32() as i64); }
+    if let Err(rv) = crate::userbuf::validate_user_buf_readable(
+        arg, uapi::EXT4_U32_BYTES, 1) { return rv; }
+    let blocks = match user::get_u32(arg) { Ok(value) => u64::from(value), Err(rv) => return rv };
+    let mount = file.vfsmount();
+    if let Some(ref mnt) = mount {
+        if let Err(error) = vfs::mount::mnt_want_write(mnt) { return -(error as i64); }
+        if mnt.sb().is_readonly() {
+            vfs::mount::mnt_drop_write(mnt);
+            return -(vfs::VfsError::Erofs as i64);
+        }
+    }
+    let idmap = vfs::mount::idmap_for(file.mnt_id());
+    let cred = crate::pathresolve::current_cred();
+    let result = match file.unlocked_ioctl(&idmap, &cred,
+        vfs::FileIoctlCmd::Ext4GroupExtend { blocks, cap_sys_resource: true }) {
+        Ok(_) => 0,
+        Err(error) => -(error as i64),
+    };
+    if let Some(ref mnt) = mount { vfs::mount::mnt_drop_write(mnt); }
+    result
 }
 
 fn ioctl_enable_verity(file: &vfs::File, arg: u64) -> i64 {

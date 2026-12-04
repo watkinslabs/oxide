@@ -16,10 +16,34 @@ impl Mount {
     /// `Mount::sb` retains immutable format fields; it is not a second mutable
     /// geometry owner. # C: O(1) cached metadata read
     pub fn blocks_count(&self) -> u64 {
-        self.read_meta_byte_range(self.superblock_offset(), SUPERBLOCK_LEN).ok()
-            .and_then(|bytes| decode_blocks_count(
-                &bytes, self.sb.feature_incompat & INCOMPAT_64BIT != 0))
-            .unwrap_or_else(|| self.sb.blocks_count())
+        let bs = u64::from(self.sb.block_size);
+        let selected = self.superblock_offset();
+        let lba = selected / bs;
+        let inner = (selected % bs) as usize;
+        loop {
+            let epoch = {
+                let state = self.state.lock();
+                if let Some(block) = state.metadata_image(lba) {
+                    return decode_blocks_count(&block[inner..],
+                        self.sb.feature_incompat & INCOMPAT_64BIT != 0)
+                        .unwrap_or_else(|| self.sb.blocks_count());
+                }
+                state.metadata_epoch
+            };
+            let Ok(bytes) = super::io::read_byte_range(&*self.dev, selected, SUPERBLOCK_LEN)
+                else { return self.sb.blocks_count(); };
+            let state = self.state.lock();
+            if let Some(block) = state.metadata_image(lba) {
+                return decode_blocks_count(&block[inner..],
+                    self.sb.feature_incompat & INCOMPAT_64BIT != 0)
+                    .unwrap_or_else(|| self.sb.blocks_count());
+            }
+            if state.metadata_epoch == epoch {
+                return decode_blocks_count(&bytes,
+                    self.sb.feature_incompat & INCOMPAT_64BIT != 0)
+                    .unwrap_or_else(|| self.sb.blocks_count());
+            }
+        }
     }
 
     /// Number of block groups in the canonical current geometry. # C: O(1)

@@ -308,6 +308,11 @@ impl FileOps for Ext4RegFileOps {
                 crate::rootfs::inode::control_ioctl::checkpoint(file.inode(), flags, cap_sys_admin)?;
                 Ok(FileIoctlReply::Done)
             }
+            FileIoctlCmd::Ext4GroupExtend { blocks, cap_sys_resource } => {
+                crate::rootfs::inode::control_ioctl::group_extend(
+                    file.inode(), blocks, cap_sys_resource)?;
+                Ok(FileIoctlReply::Done)
+            }
             FileIoctlCmd::EnableVerity(arg) => {
                 crate::rootfs::inode::verity::enable(file, arg)?;
                 Ok(FileIoctlReply::Done)

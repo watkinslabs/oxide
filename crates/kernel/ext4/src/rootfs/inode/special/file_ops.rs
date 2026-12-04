@@ -160,6 +160,11 @@ impl FileOps for Ext4StatFileOps {
                 crate::rootfs::inode::control_ioctl::checkpoint(file.inode(), flags, cap_sys_admin)?;
                 Ok(FileIoctlReply::Done)
             }
+            FileIoctlCmd::Ext4GroupExtend { blocks, cap_sys_resource } => {
+                crate::rootfs::inode::control_ioctl::group_extend(
+                    file.inode(), blocks, cap_sys_resource)?;
+                Ok(FileIoctlReply::Done)
+            }
             FileIoctlCmd::FitTrimPrepare(cap) => {
                 crate::rootfs::inode::meta::ext4_fitrim_prepare(file.inode(), cap)?;
                 Ok(FileIoctlReply::Done)

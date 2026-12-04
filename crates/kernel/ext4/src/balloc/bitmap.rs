@@ -52,7 +52,9 @@ impl Mount {
         let indexed = self.optimize_scan();
         for group in 0..self.sb.group_count() {
             self.with_verified_block_bitmap(group, b"block-bitmap-prefetch",
-                |m, bitmap| if indexed { m.update_group_summary(group, &bitmap); })?;
+                |m, bitmap| if indexed {
+                    m.update_group_summary(group, &bitmap, m.sb.clusters_in_group(group));
+                })?;
         }
         Ok(())
     }
@@ -68,7 +70,8 @@ impl Mount {
         for off in 0..count {
             let group = (start + off) % groups;
             self.with_verified_block_bitmap(group, b"block-bitmap-prefetch",
-                |m, bitmap| m.update_group_summary(group, &bitmap))?;
+                |m, bitmap| m.update_group_summary(
+                    group, &bitmap, m.sb.clusters_in_group(group)))?;
         }
         Ok(count)
     }
@@ -107,10 +110,10 @@ impl Mount {
     /// Caller holds group ownership or exclusive mount construction admission.
     /// Bytes remain owned only by the canonical metadata buffer.
     /// # C: O(block_size)
-    pub(super) fn update_group_summary(&self, group: u32, bitmap: &[u8]) {
+    pub(super) fn update_group_summary(&self, group: u32, bitmap: &[u8], clusters: u32) {
         let mut visible = bitmap.to_vec();
         self.mask_allocation_reservations(group, &mut visible);
-        let (order, avg) = scan::free_space_orders(&visible, self.sb.clusters_in_group(group));
+        let (order, avg) = scan::free_space_orders(&visible, clusters);
         let mut s = self.state.lock();
         let old_order = s.group_free_order.insert(group, order.unwrap_or(0));
         scan::replace_order_index(&mut s.group_free_order_index, group, old_order, order);
@@ -122,7 +125,7 @@ impl Mount {
 
     /// Reservation-mask changes retire only affected advisory group indexes.
     /// # C: O(groups log indexed groups)
-    pub(super) fn invalidate_group_summaries(&self, groups: impl IntoIterator<Item = u32>) {
+    pub(crate) fn invalidate_group_summaries(&self, groups: impl IntoIterator<Item = u32>) {
         let mut state = self.state.lock();
         for group in groups {
             let old = state.group_free_order.remove(&group);
@@ -140,7 +143,7 @@ pub fn group_first_block(sb: &Superblock, group: u32) -> u64 {
     sb.first_data_block as u64 + (group as u64) * (sb.blocks_per_group as u64)
 }
 
-pub(super) fn init_block_bitmap_for_group(sb: &Superblock, gdt_buf: &[u8], group: u32) -> Result<Vec<u8>, MountError> {
+pub(crate) fn init_block_bitmap_for_group(sb: &Superblock, gdt_buf: &[u8], group: u32) -> Result<Vec<u8>, MountError> {
     let bs = sb.block_size as usize;
     let mut bitmap = alloc::vec![0u8; bs];
     let clusters = sb.clusters_in_group(group);
@@ -151,9 +154,13 @@ pub(super) fn init_block_bitmap_for_group(sb: &Superblock, gdt_buf: &[u8], group
 }
 
 pub(super) fn blocks_in_group_sb(sb: &Superblock, group: u32) -> u32 {
+    blocks_in_group_for(sb, sb.blocks_count(), group)
+}
+
+pub(super) fn blocks_in_group_for(sb: &Superblock, total: u64, group: u32) -> u32 {
     let bpg = sb.blocks_per_group as u64;
     let first = group_first_block(sb, group);
-    let end = core::cmp::min(first + bpg, sb.blocks_count());
+    let end = core::cmp::min(first + bpg, total);
     end.saturating_sub(first) as u32
 }
 

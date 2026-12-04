@@ -18,6 +18,7 @@ impl Mount {
     pub(super) fn try_alloc_run_in_group_reserved(
         &self, group: u32, count: u32, goal_phys: Option<u64>, logical_start: Option<u32>,
         best_effort: bool, pa: Option<super::prealloc::PreallocRequest>, indexed: bool,
+        total_blocks: u64,
     ) -> Result<Option<Vec<u64>>, MountError>
     {
         self.record_mb_group();
@@ -50,7 +51,8 @@ impl Mount {
         // The bitmap contains durable claims, including a data PA currently
         // being inserted. Only the scan copy needs the reservation mask.
         self.mask_allocation_reservations(group, &mut bitmap);
-        let clusters = self.sb.clusters_in_group(group);
+        let group_blocks = super::bitmap::blocks_in_group_for(&self.sb, total_blocks, group);
+        let clusters = self.sb.blocks_to_clusters_ceil(u64::from(group_blocks)) as u32;
         let stripe = self.sb.blocks_to_clusters_ceil(u64::from(self.behaviour().stripe)) as u32;
         let first_phys = group_first_block(&self.sb, group);
         let first_cluster = self.sb.block_to_cluster(first_phys);
@@ -91,7 +93,7 @@ impl Mount {
         let reservation_end = reservation_start
             .checked_add(u64::from(allocated_clusters) * u64::from(self.sb.cluster_ratio))
             .ok_or(MountError::BadBlock)?
-            .min(first_phys + u64::from(self.blocks_in_group(group)));
+            .min(first_phys + u64::from(group_blocks));
         let grant_start = reservation_start
             .checked_add(u64::from(logical_offset))
             .ok_or(MountError::BadBlock)?;
@@ -117,7 +119,7 @@ impl Mount {
             u64::from(bitmap_start) * u64::from(self.sb.cluster_ratio)).ok_or(MountError::BadBlock)?;
         let allocated_end = allocated_start.checked_add(
             u64::from(bitmap_used) * u64::from(self.sb.cluster_ratio)).ok_or(MountError::BadBlock)?
-            .min(first_phys + u64::from(self.blocks_in_group(group)));
+            .min(first_phys + u64::from(group_blocks));
         let allocated_blocks = u32::try_from(allocated_end - allocated_start)
             .map_err(|_| MountError::BadBlock)?;
         self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap,
@@ -160,7 +162,7 @@ impl Mount {
             }
         }
         self.flush_pending_tx()?;
-        if indexed { self.update_group_summary(group, &disk_bitmap); }
+        if indexed { self.update_group_summary(group, &disk_bitmap, clusters); }
         let granted = (0..count).map(|n| grant_start + u64::from(n)).collect();
         drop(_gdt_guard);
         drop(_group_guard);
