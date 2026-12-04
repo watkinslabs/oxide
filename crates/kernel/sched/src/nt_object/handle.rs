@@ -146,9 +146,10 @@ impl NtHandleTable {
             file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
     }
 
-    pub fn new_token(&self, uid: u32, gid: u32) -> Arc<NtObject> {
+    /// Token object for effective `uid`/`gid` and supplementary `extra`. # C: O(extra)
+    pub fn new_token(&self, uid: u32, gid: u32, extra: &[u32]) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        NtObject::new_token(id, uid, gid)
+        NtObject::duplicate_token(id, Arc::new(super::NtToken::with_groups(uid, gid, extra)))
     }
 
     /// Allocate an activation-context identity with one caller reference. # C: O(1)

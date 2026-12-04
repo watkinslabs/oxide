@@ -77,3 +77,14 @@ fn descriptor_without_owner_is_invalid() {
     let mut key = sd(vec![]); key.owner = None;
     assert_eq!(access_check(&key, &root(), KEY_READ, &KEY), Err(Denied::InvalidDescriptor));
 }
+
+/// `NtQuerySecurityObject` / `NtSetSecurityObject` handle rights per part.
+#[test]
+fn security_information_parts_name_their_handle_rights() {
+    use crate::descriptor::*;
+    assert_eq!(query_rights(OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION), READ_CONTROL);
+    assert_eq!(query_rights(SACL_SECURITY_INFORMATION), ACCESS_SYSTEM_SECURITY);
+    assert_eq!(set_rights(OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION), WRITE_OWNER);
+    assert_eq!(set_rights(DACL_SECURITY_INFORMATION), WRITE_DAC);
+    assert_eq!(set_rights(DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION), WRITE_DAC | ACCESS_SYSTEM_SECURITY);
+}

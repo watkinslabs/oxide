@@ -56,7 +56,7 @@ impl Registry {
     /// Self-relative descriptor parts `info` names; reading the SACL needs
     /// `ACCESS_SYSTEM_SECURITY`, every other part `READ_CONTROL`. # C: O(descriptor)
     pub(crate) fn query_security(&self, handle: KeyHandle, info: u32, subject: &Subject) -> Result<Vec<u8>, Error> {
-        self.require(handle, subject, security_rights(info, rights::READ_CONTROL, rights::READ_CONTROL))?;
+        self.require(handle, subject, rights::query_rights(info))?;
         let path = self.live_handle_path(handle)?;
         self.security(&path)?.select(info).encode().ok_or(Error::InvalidSecurity)
     }
@@ -65,7 +65,7 @@ impl Registry {
     /// the DACL `WRITE_DAC`, the SACL `ACCESS_SYSTEM_SECURITY`. A new owner
     /// must be one the caller may assign. # C: O(descriptor)
     pub(crate) fn set_security(&mut self, handle: KeyHandle, info: u32, bytes: &[u8], subject: &Subject) -> Result<(), Error> {
-        self.require(handle, subject, security_rights(info, rights::WRITE_OWNER, rights::WRITE_DAC))?;
+        self.require(handle, subject, rights::set_rights(info))?;
         let path = self.live_handle_path(handle)?;
         let incoming = Descriptor::decode(bytes).ok_or(Error::InvalidSecurity)?;
         if info & OWNER_SECURITY_INFORMATION != 0 {
@@ -76,14 +76,4 @@ impl Registry {
         self.keys.get_mut(&path).ok_or(Error::MissingKey)?.security.apply(info, &incoming);
         Ok(())
     }
-}
-
-/// Rights a query or set of `info` needs: `owner` for owner, group and
-/// label; `dacl` for the DACL; system security for the SACL. # C: O(1)
-fn security_rights(info: u32, owner: u32, dacl: u32) -> u32 {
-    let mut needed = 0;
-    if info & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION) != 0 { needed |= owner; }
-    if info & DACL_SECURITY_INFORMATION != 0 { needed |= dacl; }
-    if info & SACL_SECURITY_INFORMATION != 0 { needed |= rights::ACCESS_SYSTEM_SECURITY; }
-    needed
 }

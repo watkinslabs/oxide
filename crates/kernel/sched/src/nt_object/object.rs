@@ -232,11 +232,6 @@ impl NtObject {
             desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
     }
     pub fn activation_context(&self) -> Option<Arc<NtActivationContext>> { self.activation.clone() }
-    pub fn new_token(id: u64, uid: u32, gid: u32) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Token, id, event: None, semaphore: None, mutant: None,
-            timer: None, completion: None, activation: None, token: Some(Arc::new(NtToken::new(uid, gid))), job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None,
-            section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(None), dir_query: Spinlock::new(None), condrv: None, driver: None })
-    }
     pub fn token(&self) -> Option<Arc<NtToken>> { self.token.clone() }
     pub fn duplicate_token(id: u64, token: Arc<NtToken>) -> Arc<Self> {
         Arc::new(Self { kind: NtObjectType::Token, id, event: None, semaphore: None, mutant: None,

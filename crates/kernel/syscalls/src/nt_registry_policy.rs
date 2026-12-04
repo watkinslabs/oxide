@@ -12,9 +12,10 @@ pub const fn flush_handle(raw: u64) -> Result<u32, u64> {
     if raw > u32::MAX as u64 { Err(STATUS_INVALID_HANDLE) } else { Ok(raw as u32) }
 }
 
-/// Whether the ABI shape can be owned by the current asynchronous NT bridge.
+/// Whether the ABI shape can be owned by the NT notification bridge.
 /// APC delivery and output records remain separate contracts; accepting them
 /// here without an owner would turn a pending request into a false success.
+/// Both modes are admitted: `notify_event` says which event completes each.
 ///
 /// The filter and the buffer length are `ULONG`s the caller stored into frame
 /// words, so only their low half is the value; the notification mode is a
@@ -26,7 +27,6 @@ pub const fn supported_request(
     io_status: u64,
     buffer: u64,
     length: u32,
-    asynchronous: bool,
     filter: u32,
 ) -> bool {
     apc == 0
@@ -35,13 +35,25 @@ pub const fn supported_request(
         && io_status.checked_add(8).is_some()
         && buffer == 0
         && length == 0
-        && asynchronous
         && filter == REG_NOTIFY_CHANGE_LAST_SET as u32
 }
 
+/// Event one notification request completes.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum NotifyEvent {
+    /// The caller's event; the request returns pending.
+    Caller,
+    /// A private synchronization event the service waits on before
+    /// returning the IOSB status; the caller's event argument is not used.
+    Private,
+}
+
+/// Which event completes a request in mode `asynchronous`. # C: O(1)
+pub const fn notify_event(asynchronous: bool) -> NotifyEvent { if asynchronous { NotifyEvent::Caller } else { NotifyEvent::Private } }
+
 #[cfg(test)]
 mod tests {
-    use super::{flush_handle, supported_request, STATUS_INVALID_HANDLE, REG_NOTIFY_CHANGE_LAST_SET};
+    use super::{flush_handle, notify_event, supported_request, NotifyEvent, STATUS_INVALID_HANDLE, REG_NOTIFY_CHANGE_LAST_SET};
 
     #[test]
     fn flush_rejects_unrepresentable_64_bit_handle_without_truncation() {
@@ -58,7 +70,7 @@ mod tests {
     const LAST_SET: u32 = REG_NOTIFY_CHANGE_LAST_SET as u32;
 
     fn valid() -> bool {
-        supported_request(0, 0, 0x1000, 0, 0, true, LAST_SET)
+        supported_request(0, 0, 0x1000, 0, 0, LAST_SET)
     }
 
     #[test]
@@ -66,20 +78,29 @@ mod tests {
         assert!(valid());
     }
 
+    /// A synchronous request (no caller event, mode FALSE) is admitted and
+    /// waits on a private event, as the NT service defines it.
+    #[test]
+    fn synchronous_request_waits_on_a_private_event() {
+        assert!(supported_request(0, 0, 0x1000, 0, 0, LAST_SET));
+        assert_eq!(notify_event(false), NotifyEvent::Private);
+        assert_eq!(notify_event(true), NotifyEvent::Caller);
+    }
+
     #[test]
     fn rejects_apc_delivery() {
-        assert!(!supported_request(1, 0, 0x1000, 0, 0, true, LAST_SET));
+        assert!(!supported_request(1, 0, 0x1000, 0, 0, LAST_SET));
     }
 
     #[test]
     fn rejects_invalid_filters() {
-        assert!(!supported_request(0, 0, 0x1000, 0, 0, true, LAST_SET | 0x0000_0001));
-        assert!(!supported_request(0, 0, 0x1000, 0, 0, true, 2));
+        assert!(!supported_request(0, 0, 0x1000, 0, 0, LAST_SET | 0x0000_0001));
+        assert!(!supported_request(0, 0, 0x1000, 0, 0, 2));
     }
 
     #[test]
     fn rejects_io_status_block_pointer_wraparound() {
-        assert!(!supported_request(0, 0, u64::MAX - 7, 0, 0, true, LAST_SET));
+        assert!(!supported_request(0, 0, u64::MAX - 7, 0, 0, LAST_SET));
     }
 
     /// The caller's filter and length reach the kernel in frame words whose
@@ -89,8 +110,8 @@ mod tests {
     fn admits_the_request_a_caller_stores_into_stale_frame_words() {
         let filter = crate::nt_obj_sig::ulong(0x7fff_dead_0000_0004);
         let length = crate::nt_obj_sig::ulong(0x1234_5678_0000_0000);
-        let asynchronous = crate::nt_obj_sig::boolean(0xdead_beef_0000_0001);
-        assert!(supported_request(0, 0, 0x1000, 0, length, asynchronous, filter));
+        assert!(crate::nt_obj_sig::boolean(0xdead_beef_0000_0001));
+        assert!(supported_request(0, 0, 0x1000, 0, length, filter));
     }
 
     #[test]

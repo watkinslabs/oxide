@@ -27,12 +27,9 @@ const SACL_PRESENT: u16 = 0x0010;
 const SACL_DEFAULTED: u16 = 0x0020;
 const FULL_ACCESS: u32 = 0x001f_01ff;
 const TOKEN_QUERY: u32 = 0x0008;
-const GENERIC_READ: u32 = 0x8000_0000;
-const GENERIC_WRITE: u32 = 0x4000_0000;
-const GENERIC_EXECUTE: u32 = 0x2000_0000;
-const GENERIC_ALL: u32 = 0x1000_0000;
 const STATUS_UNKNOWN_REVISION: u64 = 0xc000_005a;
 const STATUS_INVALID_SECURITY_DESCR: u64 = 0xc000_0079;
+const STATUS_PRIVILEGE_NOT_HELD: u64 = 0xc000_0061;
 const DACL_OFFSET: u64 = 16;
 const ABSOLUTE_DACL_OFFSET: u64 = 32;
 const SACL_OFFSET: u64 = 12;
@@ -451,17 +448,22 @@ fn access_check(call: NtCall) -> u64 {
     let token_handle = sched::nt_object::NtHandle::from_raw(crate::nt_obj_sig::handle(call.args.a1));
     let Some(token_object) = table.get(token_handle, TOKEN_QUERY) else { return if table.contains(token_handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
     let Some(token) = token_object.token() else { return STATUS_INVALID_HANDLE; };
-    let control = u16::from_le_bytes([descriptor[2], descriptor[3]]);
     let capacity = uaccess::get_user_u32(call.args.a5).unwrap_or(0);
     if uaccess::put_user_u32(call.args.a5, PRIVILEGE_SET_BYTES).is_err() { return STATUS_ACCESS_VIOLATION; }
     if capacity < PRIVILEGE_SET_BYTES { return 0xc000_0023; }
     if uaccess::copy_to_user(call.args.a4, &[0u8; PRIVILEGE_SET_BYTES as usize]).is_err() { return STATUS_ACCESS_VIOLATION; }
-    let mut desired = arguments.desired_access;
     let Some(mapping) = read_mapping(call.args.a3) else { return STATUS_ACCESS_VIOLATION; };
-    desired = map_generic(desired, mapping);
-    let dacl = u32::from_le_bytes(descriptor[16..20].try_into().unwrap());
-    let allowed = if control & DACL_PRESENT == 0 || dacl == 0 { desired } else { acl_access(call.args.a0, dacl, desired, token.uid(), token.gid()) };
-    if uaccess::put_user_u32(granted, allowed).is_err() || uaccess::put_user_u32(access_status, if allowed == desired { STATUS_SUCCESS as u32 } else { STATUS_ACCESS_DENIED as u32 }).is_err() { return STATUS_ACCESS_VIOLATION; }
+    let mapping = ntsec::Mapping { read: mapping[0], write: mapping[1], execute: mapping[2], all: mapping[3] };
+    let bytes = match crate::nt_descriptor_capture::capture(call.args.a0) { Ok(bytes) => bytes, Err(status) => return status };
+    let Some(sd) = ntsec::Descriptor::decode(&bytes) else { return STATUS_INVALID_SECURITY_DESCR; };
+    // One access check decides for this service and for the registry owner.
+    let (allowed, status) = match ntsec::access_check(&sd, &token.subject(), arguments.desired_access, &mapping) {
+        Ok(granted) => (granted, STATUS_SUCCESS),
+        Err(ntsec::Denied::AccessDenied) => (0, STATUS_ACCESS_DENIED),
+        Err(ntsec::Denied::PrivilegeNotHeld) => (0, STATUS_PRIVILEGE_NOT_HELD),
+        Err(ntsec::Denied::InvalidDescriptor) => return STATUS_INVALID_SECURITY_DESCR,
+    };
+    if uaccess::put_user_u32(granted, allowed).is_err() || uaccess::put_user_u32(access_status, status as u32).is_err() { return STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
 }
 
@@ -471,51 +473,12 @@ fn read_mapping(address: u64) -> Option<[u32; 4]> {
     Some(core::array::from_fn(|index| u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())))
 }
 
-fn map_generic(mut desired: u32, mapping: [u32; 4]) -> u32 {
-    if desired & GENERIC_READ != 0 { desired = desired & !GENERIC_READ | mapping[0]; }
-    if desired & GENERIC_WRITE != 0 { desired = desired & !GENERIC_WRITE | mapping[1]; }
-    if desired & GENERIC_EXECUTE != 0 { desired = desired & !GENERIC_EXECUTE | mapping[2]; }
-    if desired & GENERIC_ALL != 0 { desired = desired & !GENERIC_ALL | mapping[3]; }
-    desired
-}
-
 fn map_generic_mask(mask: u64, mapping: u64) -> u64 {
     if mask == 0 || mapping == 0 { return STATUS_INVALID_PARAMETER; }
     let Ok(mut value) = uaccess::get_user_u32(mask) else { return STATUS_INVALID_PARAMETER; };
     let Some(mapping) = read_mapping(mapping) else { return STATUS_INVALID_PARAMETER; };
-    value = map_generic(value, mapping);
+    value = ntsec::Mapping { read: mapping[0], write: mapping[1], execute: mapping[2], all: mapping[3] }.map(value);
     if uaccess::put_user_u32(mask, value).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
-}
-
-fn acl_access(sd: u64, offset: u32, desired: u32, uid: u32, gid: u32) -> u32 {
-    let acl = match sd.checked_add(offset as u64) { Some(value) => value, None => return 0 };
-    let mut header = [0u8; 8];
-    if uaccess::copy_from_user(&mut header, acl).is_err() { return 0; }
-    let size = u16::from_le_bytes([header[2], header[3]]) as u64;
-    let count = u16::from_le_bytes([header[4], header[5]]).min(256);
-    if size < 8 { return 0; }
-    let mut granted = 0;
-    let mut cursor = acl + 8;
-    for _ in 0..count {
-        let mut ace = [0u8; 8];
-        if cursor.saturating_sub(acl) + 8 > size || uaccess::copy_from_user(&mut ace, cursor).is_err() { return 0; }
-        let ace_size = u16::from_le_bytes([ace[2], ace[3]]) as u64;
-        if ace_size < 20 || cursor.saturating_sub(acl) + ace_size > size { return 0; }
-        let matches = sid_matches(cursor + 8, uid, gid);
-        let mask = u32::from_le_bytes(ace[4..8].try_into().unwrap());
-        if matches && ace[0] == 1 && mask & desired != 0 { return 0; }
-        if matches && ace[0] == 0 { granted |= mask & desired; if granted == desired { return granted; } }
-        cursor = match cursor.checked_add(ace_size) { Some(value) => value, None => return 0 };
-    }
-    granted
-}
-
-fn sid_matches(address: u64, uid: u32, gid: u32) -> bool {
-    let mut sid = [0u8; 16];
-    if uaccess::copy_from_user(&mut sid, address).is_err() || sid[0] != 1 || sid[1] != 2 { return false; }
-    let authority = u64::from_be_bytes([0, 0, sid[2], sid[3], sid[4], sid[5], sid[6], sid[7]]);
-    let subauthority = u32::from_le_bytes(sid[12..16].try_into().unwrap());
-    (authority == 5 && (subauthority == uid || subauthority == gid)) || (authority == 1 && subauthority == 0)
 }
 
 fn sid(authority: u64, subauthority: u32) -> [u8; 16] {

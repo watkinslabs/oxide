@@ -90,3 +90,22 @@ pub fn access_check(sd: &Descriptor, subject: &Subject, desired: u32, mapping: &
     if granted & wanted != wanted { return Err(Denied::AccessDenied); }
     if maximum { if granted == 0 { Err(Denied::AccessDenied) } else { Ok(granted) } } else { Ok(wanted) }
 }
+
+/// Handle rights reading the descriptor parts `info` names needs
+/// (`NtQuerySecurityObject`): the SACL needs `ACCESS_SYSTEM_SECURITY`, every
+/// other part `READ_CONTROL`. # C: O(1)
+pub const fn query_rights(info: u32) -> u32 { part_rights(info, READ_CONTROL, READ_CONTROL) }
+
+/// Handle rights replacing the parts `info` names needs
+/// (`NtSetSecurityObject`): owner, group and label need `WRITE_OWNER`, the
+/// DACL `WRITE_DAC`, the SACL `ACCESS_SYSTEM_SECURITY`. # C: O(1)
+pub const fn set_rights(info: u32) -> u32 { part_rights(info, WRITE_OWNER, WRITE_DAC) }
+
+const fn part_rights(info: u32, owner: u32, dacl: u32) -> u32 {
+    use crate::descriptor::{DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SACL_SECURITY_INFORMATION};
+    let mut needed = 0;
+    if info & (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION) != 0 { needed |= owner; }
+    if info & DACL_SECURITY_INFORMATION != 0 { needed |= dacl; }
+    if info & SACL_SECURITY_INFORMATION != 0 { needed |= ACCESS_SYSTEM_SECURITY; }
+    needed
+}
