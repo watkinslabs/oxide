@@ -25,6 +25,11 @@ use block::{BlockDevice, BlockOp, BlockRequest, KResult};
 
 const SECTOR: u32 = 512;
 
+// Each case needs a private writable copy of the multi-gigabyte boot image.
+// Keep those copies private, but admit only one at a time so the default
+// parallel harness cannot overcommit the tmpfs that owns them.
+static BOOT_IMAGE_SERIAL: Mutex<()> = Mutex::new(());
+
 struct RwFileDisk { f: Mutex<File>, cap: u64 }
 
 impl BlockDevice for RwFileDisk {
@@ -75,10 +80,13 @@ fn open_rw(path: &std::path::Path) -> ext4::Mount {
 
 /// A journalled copy of the real boot rootfs, the configuration the shipped
 /// image does NOT use and that a boot cannot currently survive.
-struct ScratchImage(std::path::PathBuf);
+struct ScratchImage {
+    path: std::path::PathBuf,
+    _serial: std::sync::MutexGuard<'static, ()>,
+}
 
 impl Drop for ScratchImage {
-    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.path); }
 }
 
 fn journalled_boot_image(tag: &str) -> Option<ScratchImage> {
@@ -86,10 +94,11 @@ fn journalled_boot_image(tag: &str) -> Option<ScratchImage> {
         .unwrap_or_else(|_| std::string::String::from("/home/nd/oxide/images/out/gnome-x86_64-root.img"));
     if File::open(&src).is_err() { eprintln!("SKIP: no boot image at {src}"); return None; }
     if !have("e2fsck") { eprintln!("SKIP: e2fsck absent"); return None; }
+    let serial = BOOT_IMAGE_SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     let path = scratch(tag);
     let _ = std::fs::remove_file(&path);
-    let image = ScratchImage(path);
-    let path = &image.0;
+    let image = ScratchImage { path, _serial: serial };
+    let path = &image.path;
     std::fs::copy(&src, &path).expect("copy boot image");
     let st = Command::new("tune2fs").arg("-O").arg("has_journal").arg(&path).status().ok()?;
     if !st.success() { eprintln!("SKIP: tune2fs could not add a journal"); return None; }
@@ -104,7 +113,7 @@ fn journalled_boot_image(tag: &str) -> Option<ScratchImage> {
 #[test]
 fn a_large_database_write_survives_on_a_journalled_boot_image() {
     let Some(image) = journalled_boot_image("hwdb") else { return };
-    let path = &image.0;
+    let path = &image.path;
     {
         let m = open_rw(&path);
         m.begin_batch();
@@ -135,7 +144,7 @@ fn a_large_database_write_survives_on_a_journalled_boot_image() {
 #[test]
 fn a_large_buffered_writeback_survives_on_a_journalled_boot_image() {
     let Some(image) = journalled_boot_image("writeback") else { return };
-    let path = &image.0;
+    let path = &image.path;
     common::boot_hosted_pmm();
     {
         let f = OpenOptions::new().read(true).write(true).open(&path).unwrap();
@@ -174,7 +183,7 @@ fn a_large_buffered_writeback_survives_on_a_journalled_boot_image() {
 #[test]
 fn a_large_writeback_survives_the_periodic_journal_owner() {
     let Some(image) = journalled_boot_image("periodic") else { return };
-    let path = &image.0;
+    let path = &image.path;
     common::boot_hosted_pmm();
     {
         let f = OpenOptions::new().read(true).write(true).open(&path).unwrap();
@@ -240,7 +249,7 @@ fn a_large_writeback_survives_the_periodic_journal_owner() {
 #[test]
 fn the_periodic_owner_does_not_break_a_large_extent_write() {
     let Some(image) = journalled_boot_image("periodic-raw") else { return };
-    let path = &image.0;
+    let path = &image.path;
     let outcome = {
         let m = Arc::new(open_rw(&path));
         m.begin_batch();
@@ -294,7 +303,7 @@ fn the_periodic_owner_does_not_break_a_large_extent_write() {
 #[test]
 fn sustained_writing_against_the_commit_owner_is_never_refused_for_space() {
     let Some(image) = journalled_boot_image("nospace") else { return };
-    let path = &image.0;
+    let path = &image.path;
     let outcome = {
         let m = Arc::new(open_rw(&path));
         m.begin_batch();
