@@ -48,6 +48,24 @@ impl Mount {
         vfs::quota::dquot_adjust_space(&sb, ids, used, reserved, enforce).map_err(MountError::Quota)
     }
 
+    /// Charge the referencing inode once per EA-inode value reference. The
+    /// hidden inode itself owns no dquot; its data-space charge is already
+    /// projected through the parent's `i_blocks`. # C: O(MAXQUOTAS log N)+FS
+    pub(crate) fn account_ea_inode_refs(&self, ino: u32, old: u64, new: u64)
+        -> Result<(), MountError>
+    {
+        if old == new { return Ok(()); }
+        let Some(sb) = self.active_data_quota(ino) else { return Ok(()); };
+        let raw = self.read_inode(ino)?;
+        if !owns_data_quota(&raw) { return Ok(()); }
+        let usage = vfs::DquotUsage { space: 0, reserved_space: 0, inodes: old.abs_diff(new) };
+        if new > old {
+            vfs::dquot_charge_usage(&sb, raw.uid, raw.gid, raw.i_projid, usage).map_err(MountError::Quota)
+        } else {
+            vfs::dquot_release_usage(&sb, raw.uid, raw.gid, raw.i_projid, usage).map_err(MountError::Quota)
+        }
+    }
+
     /// Acquire actual reservation accounting owners before truncate publication.
     /// Caller retains quota activation exclusion through completion. # C: O(active quota classes + inode lookup)
     pub(crate) fn prepare_reserved_quota_release(&self, ino: u32, bytes: u64)

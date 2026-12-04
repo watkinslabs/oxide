@@ -113,6 +113,12 @@ impl Mount {
                 .and_then(|sectors| u32::try_from(sectors).ok()).ok_or(MountError::BadBlock)?;
             let sectors = old.checked_sub(u64::from(value_sectors)).ok_or(MountError::BadBlock)?;
             self.account_i_blocks_delta64(parent, old, sectors)?;
+            let account_ref = matches!(source, EaSource::Inode(_));
+            if account_ref {
+                if let Err(error) = self.account_ea_inode_refs(parent, 1, 0) {
+                    return Err(self.rollback_i_blocks_delta64(parent, sectors, old, error));
+                }
+            }
             let mut ranges = alloc::vec![(offset, image.len())];
             if matches!(source, EaSource::Block(_)) { ranges.push((parent_off, self.sb.inode_size as usize)); }
             let result = self.detach_ea_inode_reference(ea, &ranges, |index, bytes| {
@@ -138,7 +144,12 @@ impl Mount {
             });
             let last = match result {
                 Ok(last) => last,
-                Err(error) => return Err(self.rollback_i_blocks_delta64(parent, sectors, old, error)),
+                Err(error) => {
+                    let error = if account_ref { match self.account_ea_inode_refs(parent, 0, 1) {
+                        Ok(()) => error, Err(rollback) => rollback,
+                    }} else { error };
+                    return Err(self.rollback_i_blocks_delta64(parent, sectors, old, error));
+                }
             };
             self.mark_inode_dirty(parent, false);
             if last { self.reclaim_detached_ea_inode(ea)?; }
@@ -178,6 +189,10 @@ impl Mount {
         let inode_off = self.inode_byte_offset(ino)?;
         let mut target = replacement.to_vec();
         crate::csum::stamp_inode_csum(&self.sb, ino, &mut target);
+        let original = self.read_metadata_block(block)?;
+        let mut quota_values = Vec::new();
+        collect_ea_inode_refs(&original, BLOCK_HDR_LEN, original.len(), &mut quota_values);
+        let quota_refs = quota_values.len() as u64;
         loop {
             let decision = core::cell::Cell::new(Some(false));
             let waiting = core::cell::RefCell::new(None);
@@ -186,6 +201,9 @@ impl Mount {
             let old = crate::inode::i_blocks(&current, &self.sb)?;
             let new = crate::inode::i_blocks(&target, &self.sb)?;
             self.account_i_blocks_delta64(ino, old, new)?;
+            if let Err(error) = self.account_ea_inode_refs(ino, quota_refs, 0) {
+                return Err(self.rollback_i_blocks_delta64(ino, new, old, error));
+            }
             let mut ranges = alloc::vec![(block * u64::from(self.sb.block_size), self.sb.block_size as usize)];
             if let Some(storage) = external.as_ref() { ranges.push((storage.block() * u64::from(self.sb.block_size), self.sb.block_size as usize)); }
             ranges.push((inode_off, self.sb.inode_size as usize));
@@ -219,9 +237,15 @@ impl Mount {
                 Ok(())
             }, || decision.get());
             match published {
-                Err(error) => return Err(self.rollback_i_blocks_delta64(ino, new, old, error)),
+                Err(error) => {
+                    let error = match self.account_ea_inode_refs(ino, 0, quota_refs) {
+                        Ok(()) => error, Err(rollback) => rollback,
+                    };
+                    return Err(self.rollback_i_blocks_delta64(ino, new, old, error));
+                }
                 Ok(true) => { self.mark_inode_dirty(ino, false); return Ok(()); }
                 Ok(false) => {
+                    self.account_ea_inode_refs(ino, 0, quota_refs)?;
                     self.account_i_blocks_delta64(ino, new, old)?;
                     if let Some(entry) = waiting.borrow_mut().take() { entry.wait_unused(); }
                     else if need_values.get() { self.release_ea_entries(EaSource::Block(block), ino)?; }

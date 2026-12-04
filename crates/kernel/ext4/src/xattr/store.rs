@@ -59,7 +59,7 @@ impl Mount {
                 let new_sectors = current_sectors.checked_sub(u64::from(old_ea_sectors)).ok_or(MountError::BadBlock)?;
                 crate::inode::set_i_blocks(&mut bytes, &m.sb, new_sectors)?;
                 let retired = m.replace_xattr_storage(ino, &bytes, None, (old_facl != 0).then_some(old_facl),
-                    false, &ibody_ea, &block_ea, update)?;
+                    false, &ibody_ea, &block_ea, 0, update)?;
                 published()?;
                 for ea in retired { m.reclaim_detached_ea_inode(ea)?; }
                 return Ok(());
@@ -118,7 +118,7 @@ impl Mount {
             if !rewrite { provisional.release_values()?; }
             let retired = m.replace_xattr_storage(ino, &bytes, storage,
                 (old_facl != 0 && block_nr != old_facl).then_some(old_facl),
-                rewrite && block_nr == old_facl, &ibody_ea, &block_ea, update)?;
+                rewrite && block_nr == old_facl, &ibody_ea, &block_ea, ea.len() as u64, update)?;
             provisional.published();
             published()?;
             if rewrite { m.xattr_cache_insert(block_nr, &blk); }
