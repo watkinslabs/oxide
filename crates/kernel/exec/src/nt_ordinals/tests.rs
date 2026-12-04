@@ -137,7 +137,7 @@ fn the_process_loader_installs_the_staged_module_numbering_when_the_catalog_carr
     let runtime = crate::pe_loader::map_nt_runtime(&as_).expect("the synthetic runtime page must map");
     // The graph load itself is not what this proves: the numbering is a fact
     // about the module and is installed whether or not the graph maps.
-    let _ = crate::pe_loader::load_pe_process_with_catalog(&notepad, &as_, &crate::process_env::EnvironmentInput {
+    let _ = crate::pe_loader::load_pe_process_with_catalog(&notepad, &as_, &crate::process_env::EnvironmentInput { debug: None,
         image_base: 0, image_size: 0, image_path: "C:\\notepad.exe", command_line: "notepad.exe",
         environment: &[], process_id: 42, thread_id: 43, api_set: None,
     }, 0x7000_0000, &runtime, &catalog);

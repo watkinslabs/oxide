@@ -312,6 +312,9 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
     let path = core::str::from_utf8(path).map_err(|_| refused(b"image-path-not-utf8", None))?;
     let (as_, stack, stack_top) = build_pe_address_space(cur, STACK_BYTES, replace_current)?;
     let input = elf_load::process_env::EnvironmentInput {
+        // A native side reads its channels from its inherited Unix
+        // environment, never from the Windows block this request carries.
+        debug: syscall::nt_unix_environ::debug_spec(bootstrap.map(|bootstrap| &*bootstrap.unix_environ), environment),
         image_base: 0, image_size: 0, image_path: path,
         command_line: command_line.unwrap_or(path), environment, process_id, thread_id,
         // The process API-set map is the catalog's schema namespace: the same

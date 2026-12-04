@@ -31,6 +31,10 @@ pub struct EnvironmentInput<'a> {
     /// The process API-set namespace published as `PEB.ApiSetMap`; `None`
     /// leaves the field zero.
     pub api_set: Option<pe::apiset::Namespace<'a>>,
+    /// Debug-channel specification the runtime reads (`WINEDEBUG`), chosen
+    /// by `syscall::nt_unix_environ::debug_spec`; `environment` is never
+    /// consulted for it.
+    pub debug: Option<&'a str>,
 }
 
 /// Read one published PEB field back out of the mapped block. # C: O(1)
@@ -306,9 +310,9 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     if heap == ProcessHeapOwner::Kernel { put_u64(&mut block, PEB_OFF + PEB_PROCESS_HEAP_OFF, PROCESS_HEAP_HANDLE); }
     put_u32(&mut block, PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF, processor_count());
     put_u64(&mut block, PEB_OFF + PEB_API_SET_MAP_OFF, api_set_map);
-    // Debug-channel options from the process's own WINEDEBUG, two pages above
-    // the PEB where the runtime looks them up for every channel it resolves.
-    let debug = input.environment.iter().find(|(name, _)| *name == "WINEDEBUG").map(|(_, value)| *value);
+    // Debug-channel options two pages above the PEB, where the runtime looks
+    // them up for every channel it resolves.
+    let debug = input.debug;
     let app = input.image_path.rsplit(['/', '\\']).next().unwrap_or(input.image_path);
     super::debug_options::parse(debug, app).write(&mut block[PEB_OFF + PEB_DEBUG_OPTIONS_OFF..PEB_OFF + PEB_DEBUG_OPTIONS_OFF + PEB_DEBUG_OPTIONS_BYTES]);
     // Normalized parameters own one page; strings and environment have

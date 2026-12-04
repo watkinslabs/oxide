@@ -171,3 +171,27 @@ fn exec_drain_ready_path_runs_through_the_production_wait_owner() {
     let out = unsafe { group.wait_exec_siblings() };
     assert_eq!(out, crate::task::WaitOutcome::Ready);
 }
+
+/// A thread built outside clone(2) (`NtCreateThreadEx`, the thread pool)
+/// joins its group unpublished; publication must count it, or its exit
+/// retires the last counted member and closes every NT handle of a process
+/// whose leader still runs (driver-host devices and pipe servers vanished).
+#[test]
+fn a_thread_published_outside_clone_is_a_live_member_until_it_exits() {
+    use crate::nt_object::NtObject;
+    use crate::task::{SchedClass, Task};
+    use crate::thread_group::ExitDisposition;
+
+    let leader = Arc::new(Task::new(98_301, "nt-leader", SchedClass::Normal { weight: 1024 }));
+    let group = Arc::clone(&leader.thread_group);
+    let held = group.nt_handles().insert(NtObject::new_event(98_302, true, false), 0).unwrap();
+    let mut worker = Task::new(98_303, "nt-thread", SchedClass::Normal { weight: 1024 });
+    worker.join_thread_group(Arc::clone(&group));
+    let worker = Arc::new(worker);
+    crate::live::publish_new_task(&worker);
+    assert_eq!(group.live_count(), 2, "publication counts the joined thread");
+
+    assert!(matches!(group.finish_exit(worker), ExitDisposition::ReleasedThread));
+    assert_eq!(group.live_count(), 1, "the leader still runs");
+    assert!(group.nt_handles().get(held, 0).is_some(), "a thread exit must not close the process's handles");
+}
