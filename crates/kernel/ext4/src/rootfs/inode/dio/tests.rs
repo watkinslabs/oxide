@@ -1,5 +1,6 @@
 use alloc::vec;
 use super::*;
+use crate::extent_rw::PhysRun;
 
 fn run(logical: u32, phys: u64, len: u32, unwritten: bool) -> PhysRun {
     PhysRun { logical, phys, len, unwritten }

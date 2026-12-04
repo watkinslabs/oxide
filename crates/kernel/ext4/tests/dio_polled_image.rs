@@ -86,6 +86,8 @@ impl BlockDevice for PollDisk {
 
 #[path = "dio_polled_image/ordered.rs"]
 mod ordered;
+#[path = "dio_polled_image/swap.rs"]
+mod swap;
 
 fn mount(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<SuperBlock>) {
     common::boot_hosted_pmm();

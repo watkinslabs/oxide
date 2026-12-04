@@ -11,7 +11,10 @@ use ::sync as sync;
 use super::super::state::RootfsState;
 #[path = "data/acl.rs"]
 mod acl;
+#[path = "data/io_lifetime.rs"]
+mod io_lifetime;
 pub(crate) use acl::set_inode_acl;
+pub(crate) use io_lifetime::{AsyncSwapMutation, DioToken};
 
 /// `i_private` for a regular ext4 file. Stat (size/perm) doesn't pull file
 /// contents; read(2)/mmap serve incrementally through the inode's canonical
@@ -83,89 +86,7 @@ impl Ext4XattrState {
     }
 }
 
-/// A mutation admitted before swap activation. Dropping it makes a pending
-/// activation observe that the operation has completed.
-pub(crate) struct SwapMutation<'a> { file: &'a Ext4FileData }
-
-/// Lifetime token for one direct transfer. Async ext4 I/O keeps this token in
-/// its completion owner; synchronous I/O drops it on return. # C: O(1)
-pub(crate) struct DioToken { file: Arc<Ext4FileData> }
-
-impl Drop for DioToken {
-    fn drop(&mut self) {
-        if self.file.dio_count.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.file.dio_wait.wake_all();
-        }
-    }
-}
-
-impl Drop for SwapMutation<'_> {
-    fn drop(&mut self) { self.file.finish_swap_mutation(); }
-}
-
 impl Ext4FileData {
-    /// Begin one direct transfer before its extent snapshot is taken. # C: O(1)
-    pub(crate) fn begin_dio(self: &Arc<Self>) -> DioToken {
-        self.dio_count.fetch_add(1, Ordering::AcqRel);
-        DioToken { file: self.clone() }
-    }
-
-    /// Wait until all direct transfers have released their extent snapshots.
-    /// # C: O(in-flight waiters)
-    pub(crate) fn wait_dio(&self) {
-        // SAFETY: truncate runs in process context; the predicate is the sole
-        // atomic state changed by DioToken::drop, and no lock is held here.
-        let _ = unsafe { sched::live::wait_event_uninterruptible(&self.dio_wait,
-            || self.dio_count.load(Ordering::Acquire) == 0) };
-    }
-
-    /// Close admission before draining outstanding extent snapshots. The guard
-    /// spans the change so a new submitter cannot race the final zero count.
-    /// # C: O(in-flight completions)
-    pub(crate) fn exclude_dio(&self) -> sched::rwsem::RwSemWriteGuard<'_, ()> {
-        // SAFETY: process-context mutation enters before taking mapping locks
-        // needed by completion, and no spinlock is held while waiting.
-        let admission = unsafe { self.dio_admission.write() };
-        self.wait_dio();
-        admission
-    }
-
-    fn finish_swap_mutation(&self) {
-        if self.swap_mutations.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.swap_wait.wake_all();
-        }
-    }
-
-    /// Admit one data/extent mutation unless the inode is a live swapfile.
-    /// The increment-before-test order closes the activation race: an activator
-    /// that publishes `S_SWAPFILE` waits for every earlier admission, while a
-    /// later admission sees the flag and is refused.
-    ///
-    /// The errno is `ETXTBSY`, the same answer the generic gate gives, because
-    /// the two are the same rejection seen from two heights: the generic gate
-    /// runs first and answers every ordinary call, and this one exists only to
-    /// catch a mutation that raced activation. A different errno here would
-    /// make the outcome depend on the timing.
-    pub(crate) fn begin_swap_mutation(&self, inode: &Inode) -> Result<SwapMutation<'_>, vfs::VfsError> {
-        self.swap_mutations.fetch_add(1, Ordering::AcqRel);
-        if inode.is_swapfile() {
-            self.finish_swap_mutation();
-            return Err(vfs::VfsError::Etxtbsy);
-        }
-        Ok(SwapMutation { file: self })
-    }
-
-    /// Publish swap ownership on the INODE, then wait until every mutation
-    /// admitted before publication has finished. The caller must release the
-    /// claim if its subsequent validation or persistence step fails.
-    pub(crate) fn begin_swap_activation(&self, inode: &Inode) -> Result<(), vfs::VfsError> {
-        inode.claim_swapfile()?;
-        // SAFETY: activation is process context, the inode claim closes later
-        // admissions, and the predicate holds no lock a mutation completion uses.
-        let _ = unsafe { sched::live::wait_event_uninterruptible(&self.swap_wait,
-            || self.swap_mutations.load(Ordering::Acquire) == 0) };
-        Ok(())
-    }
     /// Refresh durable usage without replacing a newer buffered EOF. # C: O(1)
     pub(crate) fn refresh_inode_usage(&self, inode: &Inode) {
         if let Ok(i) = self.st.mount.read_inode(self.ino) {
