@@ -163,3 +163,15 @@ fn default_hive_copy_is_resecured_for_the_new_account() {
     assert!(desktop.dacl.as_ref().unwrap().aces.contains(&Ace::allow(CONTAINER_INHERIT_ACE | INHERITED_ACE, KEY_ALL_ACCESS, account.user.clone())));
     drop(store); let _ = fs::remove_dir_all(base);
 }
+
+/// The empty seed images stage is already format 2: it loads without a rewrite.
+#[test]
+fn empty_format_two_database_needs_no_upgrade() {
+    let base = scratch("seed");
+    let path = base.join("seed.db");
+    fs::write(&path, b"OXREG\0\x02\0\0\0\0\0").unwrap();
+    let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
+    assert!(!rewrite);
+    assert_eq!(registry.keys.len(), 1);
+    let _ = fs::remove_dir_all(base);
+}
