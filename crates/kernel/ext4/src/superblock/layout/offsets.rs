@@ -1,0 +1,29 @@
+//! Named byte offsets in the on-disk `ext4_super_block`.
+
+pub const SB_OFF_UUID: usize = 0x68;
+pub const SB_OFF_JOURNAL_UUID: usize = 0xD0;
+pub const SB_OFF_JOURNAL_INUM: usize = 0xE0;
+pub const SB_OFF_JOURNAL_DEV: usize = 0xE4;
+pub const SB_OFF_VOLUME_NAME: usize = 0x78;
+pub const SB_OFF_ENCRYPT_PW_SALT: usize = 0x258;
+pub const EXT4_LABEL_MAX: usize = 16;
+pub const SB_OFF_USR_QUOTA_INUM: usize = 0x240;
+pub const SB_OFF_GRP_QUOTA_INUM: usize = 0x244;
+pub const SB_OFF_PRJ_QUOTA_INUM: usize = 0x26C;
+pub const SB_OFF_CHECKSUM_SEED: usize = 0x270;
+pub const SB_OFF_ENCODING: usize = 0x27C;
+pub const SB_OFF_ENCODING_FLAGS: usize = 0x27E;
+pub const SB_OFF_ORPHAN_FILE_INUM: usize = 0x280;
+pub const SB_OFF_KBYTES_WRITTEN: usize = 0x178;
+pub const SB_OFF_MMP_UPDATE_INTERVAL: usize = 0x166;
+pub const SB_OFF_MMP_BLOCK: usize = 0x168;
+pub const SB_OFF_CREATOR_OS: usize = 0x48;
+pub const SB_OFF_DEF_RESUID: usize = 0x50;
+pub const SB_OFF_DEF_RESGID: usize = 0x52;
+pub const SB_OFF_DEF_RESUID_HI: usize = 0x284;
+pub const SB_OFF_DEF_RESGID_HI: usize = 0x286;
+pub const SB_OFF_RAID_STRIDE: usize = 0x164;
+pub const SB_OFF_RAID_STRIPE_WIDTH: usize = 0x170;
+pub const SB_OFF_CHECKSUM_TYPE: usize = 0x175;
+pub const SB_OFF_ENCRYPTION_LEVEL: usize = 0x176;
+pub const SB_OFF_RESERVED_GDT_BLOCKS: usize = 0xCE;

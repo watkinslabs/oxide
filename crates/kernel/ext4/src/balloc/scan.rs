@@ -7,7 +7,8 @@
 /// order by default. Below it a linear walk visits every group cheaply; above
 /// it, a filesystem whose early groups are full makes that walk pay for its
 /// whole length on every allocation.
-pub const LINEAR_SCAN_THRESHOLD: u32 = 16;
+pub const LINEAR_SCAN_THRESHOLD: u32 =
+    crate::mount_opts::behaviour::MB_DEFAULT_LINEAR_SCAN_THRESHOLD;
 
 /// Whether a filesystem of `groups` groups scans in free-space order when the
 /// mount named no preference. # C: O(1)

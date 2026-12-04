@@ -1,12 +1,13 @@
 # Ext4 completion plan 2
 
-Current 2026-12-04 at baseline `018b4d6db`, with B3911 complete at candidate `d2014fcdb` and awaiting integration. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+Current 2026-12-04 at candidate `a3f256247`, with B3912 mount-option combinations complete. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
 
 ## 1 Baseline
 
 | Status | Branch | Item | Evidence |
 |---|---|---|---|
-| COMPLETE / INTEGRATION PENDING | B3911-ext4-atomic-write-qualification | Current lane | Candidate `d2014fcdb`; KI-1552 fixed; atomic capability, admission, one-request publication, concurrency and recovery proofs pass |
+| COMPLETE | B3912-ext4-mount-option-combinations | Current lane | Candidate `a3f256247`; KI-1556 fixed; Linux-shaped defaults, admission, remount and show-options share the canonical live option owner |
+| COMPLETE | B3911-ext4-atomic-write-qualification | Prior lane | Merged as `67bd066a9`; candidate `d2014fcdb` provides one queue/VFS/ext4 atomic-write path; KI-1552 fixed |
 | COMPLETE | B3906-ext4-resize-qualification | Prior lane | Merged as `018b4d6db`; candidate `4fc406dbb` implements one journal-owned resize engine beneath all three ABI forms; KI-1551 fixed |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | Prior lane | Merged as `9c0fc6769`; all encryption/verity acceptance behaviors pass through existing owners; unfiltered native gate passes 1,520/1,520 with zero ignored |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Prior lane | Merged as `a67448e78`; hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 fixed; identical guest probe wired for final paired boot |
@@ -40,9 +41,9 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
 | FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Execute the probe only in the final paired boot |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | 3 | Encryption and verity combinations | Combined media, software-DIO fallback, range admission, remount/recovery, key re-add, tamper and independent checks pass without production changes | Candidate `7409558b8`; unfiltered native gate passes 1,520/1,520 with zero ignored; integrate without a development boot |
-| COMPLETE | B3906-ext4-resize-qualification | 4 | Resize | All three ioctl forms share canonical live geometry, one journal-backed engine and one resize admission owner; functional and architecture qualification is complete | Candidate `4fc406dbb`; KI-1551 fixed; final program boot remains owned by the §11 integration gate |
-| COMPLETE / INTEGRATION PENDING | B3911-ext4-atomic-write-qualification | 5 | Atomic writes | One queue capability and admission owner feeds VFS/statx, syscall policy and ext4's single-request publication path | Candidate `d2014fcdb`; KI-1552 fixed; §8 focused/media/native/architecture gates pass without a development boot |
-| UNCLASSIFIED | UNCLAIMED | 6 | Mount-option combinations | Individual option machinery is broad; combinations are not classified | Build supported, conflicting and remount transition matrix; prove each accepted option reaches its operational owner and rejected combinations preserve Linux errno ordering |
+| COMPLETE | B3906-ext4-resize-qualification | 4 | Resize | All three ioctl forms share canonical live geometry, one journal-backed engine and one resize admission owner; functional and architecture qualification is complete | Candidate `4fc406dbb`; KI-1551 fixed; final program boot remains owned by the §12 integration gate |
+| COMPLETE | B3911-ext4-atomic-write-qualification | 5 | Atomic writes | One queue capability and admission owner feeds VFS/statx, syscall policy and ext4's single-request publication path | Merged as `67bd066a9`; candidate `d2014fcdb`; KI-1552 fixed; §8 gates pass without a development boot |
+| COMPLETE | B3912-ext4-mount-option-combinations | 6 | Mount-option combinations | Canonical defaults, combinations, rejection, remount and observability are qualified | Candidate `a3f256247`; §9 complete; KI-1556 fixed; no development boot used |
 | OPEN | UNCLAIMED | 7 | Ext4 fstests | 14/71 recorded paired pass | Run 57 remaining cases in bounded thematic batches on matched Linux ext4 and Oxide media; route failures by canonical owner |
 | OPEN | UNCLAIMED | 8 | Generic fstests applicability | 20/809 recorded paired pass | Classify 789 candidates before execution; run applicable cohorts and do not count inapplicable cases as defects |
 | OPEN | UNCLAIMED | 9 | Shared-publication syscall probe | Prior Linux host used Btrfs and returned SKIP77 | Run the same probe on Linux ext4 and both Oxide guests |
@@ -117,7 +118,21 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3911-ext4-atomic-write-qualification | Architecture boundary | x86_64 and aarch64 kernel target checks pass; ARM reports only KI-1521's three pre-existing `nt_file_name` warnings; no development boot was used |
 | COMPLETE | B3911-ext4-atomic-write-qualification | Lane close | Candidate `d2014fcdb`; KI-1552 fixed; atomic media 8/8, block atomic 5/5, RWF 10/10, statx 11/11 and ext4 lib 703/703 pass with zero ignored; every ext4 integration target compiles and both kernel targets pass |
 
-## 9 Coverage batches
+## 9 B3912 mount-option combination acceptance
+
+| Status | Branch | Step | Exit condition |
+|---|---|---|---|
+| COMPLETE | B3912-ext4-mount-option-combinations | Contract and owner inventory | Linux 7.2-rc4 parser/default/show/remount paths mapped before repair; live `Ext4SbOpts` remains the sole policy owner and immutable baseline metadata only drives rendering |
+| COMPLETE | B3912-ext4-mount-option-combinations | Parser and defaults | Full on-disk default mask, reserved UID/GID, capability-selected data mode, async-checksum implication, DAX default/explicit distinction and live show-options output are pinned |
+| COMPLETE | B3912-ext4-mount-option-combinations | Supported combinations | Matrix covers data, barrier, commit, allocation, discard, errors, DAX and lazy-init together; existing quota and operational-effect suites remain green |
+| COMPLETE | B3912-ext4-mount-option-combinations | Conflict and errno ordering | No-journal journal-only options reject before media mutation; live DAX, nombcache and delalloc-invalid remount changes return `EINVAL` without partial publication |
+| COMPLETE | B3912-ext4-mount-option-combinations | Remount transitions | RW/RO option changes publish one snapshot; 32 concurrent paired remount rounds produce no mixed state; rejected multi-option remounts retain the prior snapshot |
+| COMPLETE | B3912-ext4-mount-option-combinations | Data and journal behavior | Journal/no-journal admission, journal-format remount, journal-mode media, mount-option effects and fsync durability suites pass through existing owners |
+| COMPLETE | B3912-ext4-mount-option-combinations | Independent media | Combined mutation survives RW/RO, reopen and byte-exact readback; bundled stock-tool media passes independent `e2fsck`; rejected no-journal combinations leave bytes unchanged |
+| COMPLETE | B3912-ext4-mount-option-combinations | Architecture boundary | x86_64 and aarch64 target checks pass; ARM reports only KI-1521's three external warnings; no development boot used |
+| COMPLETE | B3912-ext4-mount-option-combinations | Lane close | Candidate `a3f256247`; matrix 5/5, mount-option units 86/86, ext4 lib 710/710 and complete serial native gate pass with zero ignored; both targets pass; KI-1556 fixed |
+
+## 10 Coverage batches
 
 | Status | Branch | Order | Batch | Selection rule |
 |---|---|---:|---|---|
@@ -129,7 +144,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 
 Each batch records matched inputs, Linux result, Oxide result, applicability, failure owner, independent media result, and unverified cases.
 
-## 10 Closed boundaries
+## 11 Closed boundaries
 
 | Status | Branch | Boundary | Rule |
 |---|---|---|---|
@@ -141,7 +156,7 @@ Each batch records matched inputs, Linux result, Oxide result, applicability, fa
 | CLOSED | PROGRAM | Fscrypt, fs-verity base lifecycle, move-extents, FITRIM and control ioctls | Combination qualification remains in §3; do not build parallel implementations |
 | CLOSED | PROGRAM | Ignored native inventory and current KUnit mapping | Partial parameter coverage remains explicit; no stale unmapped count |
 
-## 11 Completion gate
+## 12 Completion gate
 
 | Status | Branch | Gate | Required result |
 |---|---|---|---|

@@ -60,7 +60,13 @@ const DATA_WRITEBACK: &str = "writeback";
 
 /// DAX policy selected for one ext4 superblock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DaxMode { Inode, Always, Never }
+pub enum DaxMode {
+    /// No `dax=` option: inode flags decide, without an advertised override.
+    Default,
+    Inode,
+    Always,
+    Never,
+}
 
 /// File-data write I/O error policy selected by `data_err=`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,6 +119,8 @@ pub const NO_STRIPE: u32 = 0;
 pub const DEFAULT_INODE_READAHEAD_BLKS: u32 = 32;
 /// Size of the current Linux ext4 inode tail beyond the legacy 128 bytes.
 pub const DEFAULT_WANT_EXTRA_ISIZE: u32 = 32;
+/// Group count from which Linux enables free-space-order allocator scans.
+pub const MB_DEFAULT_LINEAR_SCAN_THRESHOLD: u32 = 16;
 
 impl ErrorsPolicy {
     /// Written `errors=` value → policy. # C: O(1)
@@ -296,10 +304,10 @@ impl Default for Ext4Behaviour {
             auto_da_alloc: true,
             inode_readahead_blks: DEFAULT_INODE_READAHEAD_BLKS,
             want_extra_isize: DEFAULT_WANT_EXTRA_ISIZE,
-            dio_read_nolock: false,
+            dio_read_nolock: true,
             prefetch_block_bitmaps: true,
             mbcache: true,
-            dax: DaxMode::Inode,
+            dax: DaxMode::Default,
         }
     }
 }

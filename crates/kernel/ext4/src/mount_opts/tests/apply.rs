@@ -144,14 +144,14 @@ fn remount_may_only_restate_the_live_dummy_policy() {
     let mut same = crate::mount_opts::parse_data(
         "test_dummy_encryption=v2", sb.behaviour,
     ).unwrap();
-    same.admit_remount(&sb).unwrap();
+    same.admit_remount(&sb, true).unwrap();
     crate::mount_opts::configure_parsed(&mut same, &encrypted(), &mut sb, FRESH).unwrap();
 
     let before = sb.clone();
     let mut changed = crate::mount_opts::parse_data(
         "test_dummy_encryption=v1", sb.behaviour,
     ).unwrap();
-    changed.admit_remount(&sb).unwrap();
+    changed.admit_remount(&sb, true).unwrap();
     assert_eq!(
         crate::mount_opts::configure_parsed(&mut changed, &encrypted(), &mut sb, FRESH).err(),
         Some(VfsError::Einval),
@@ -162,7 +162,7 @@ fn remount_may_only_restate_the_live_dummy_policy() {
     let mut request = crate::mount_opts::parse_data(
         "test_dummy_encryption", introducing.behaviour,
     ).unwrap();
-    request.admit_remount(&introducing).unwrap();
+    request.admit_remount(&introducing, true).unwrap();
     assert_eq!(
         crate::mount_opts::configure_parsed(
             &mut request, &encrypted(), &mut introducing, FRESH,

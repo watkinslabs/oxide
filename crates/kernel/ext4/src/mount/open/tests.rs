@@ -55,6 +55,39 @@ fn mount_defaults_rejects_declared_blocks_past_device() {
 }
 
 #[test]
+fn mount_defaults_inherit_reserved_block_owners() {
+    let mut image = include_bytes!("../../../tests/mini.img").to_vec();
+    let raw = &mut image[1024..2048];
+    raw[crate::superblock::SB_OFF_DEF_RESUID..crate::superblock::SB_OFF_DEF_RESUID + 2]
+        .copy_from_slice(&1000u16.to_le_bytes());
+    raw[crate::superblock::SB_OFF_DEF_RESGID..crate::superblock::SB_OFF_DEF_RESGID + 2]
+        .copy_from_slice(&1001u16.to_le_bytes());
+    let disk_opts = crate::superblock::DEFM_DEBUG | crate::superblock::DEFM_BSDGROUPS
+        | crate::superblock::DEFM_UID16 | crate::superblock::DEFM_JMODE_WRITEBACK
+        | crate::superblock::DEFM_NOBARRIER | crate::superblock::DEFM_DISCARD
+        | crate::superblock::DEFM_NODELALLOC;
+    raw[crate::superblock::SB_OFF_DEFAULT_MOUNT_OPTS
+        ..crate::superblock::SB_OFF_DEFAULT_MOUNT_OPTS + 4]
+        .copy_from_slice(&disk_opts.to_le_bytes());
+    let parsed = crate::Superblock::parse(raw).unwrap();
+    crate::csum::stamp_superblock_csum(&parsed, raw);
+    let sectors = image.len() / 512;
+    let disk = MemDisk::<sync::TaskList>::new(512, sectors as u64);
+    disk.submit_sync(&mut BlockRequest {
+        op: BlockOp::Write, start_block: 0, len_blocks: sectors as u32,
+        buffer: image, ..Default::default()
+    }).unwrap();
+    let defaults = crate::Mount::mount_defaults(&*disk, None, 1024).unwrap();
+    assert_eq!((defaults.resuid, defaults.resgid), (1000, 1001));
+    assert!(defaults.debug && defaults.grpid && defaults.no_uid32);
+    assert_eq!(defaults.data, crate::mount_opts::DataMode::Writeback);
+    assert!(!defaults.barrier && defaults.discard && !defaults.delalloc);
+    assert!(defaults.dio_read_nolock);
+    assert!(defaults.may_use_reserved(1000, &[]));
+    assert!(defaults.may_use_reserved(42, &[1001]));
+}
+
+#[test]
 fn mount_rejects_descriptor_metadata_past_the_filesystem() {
     let mut image = include_bytes!("../../../tests/mini.img").to_vec();
     let sb = crate::Superblock::parse(&image[1024..2048]).unwrap();

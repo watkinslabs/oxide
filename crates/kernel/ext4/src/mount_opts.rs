@@ -20,6 +20,7 @@ mod consistency;
 mod apply;
 mod recovery;
 mod admission;
+mod show;
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,7 @@ pub(crate) use ctx::JournalTarget;
 pub use consistency::{check_encryption_consistency, check_quota_consistency};
 pub use apply::{apply_encryption_options, apply_quota_options};
 pub use recovery::{JournalRecovery, recovery_action};
+pub(crate) use show::show_options;
 
 /// Parse and intra-string-validate one mount-data string, on top of the
 /// behaviour already in force.

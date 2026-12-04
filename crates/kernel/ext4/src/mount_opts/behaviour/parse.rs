@@ -113,7 +113,11 @@ impl Ext4Behaviour {
             OPT_NOWARN_ON_ERROR => { flag(val)?; self.warn_on_error = false; }
             OPT_JOURNAL_CHECKSUM => { flag(val)?; self.journal_checksum = Some(true); }
             OPT_NOJOURNAL_CHECKSUM => { flag(val)?; self.journal_checksum = Some(false); }
-            OPT_JOURNAL_ASYNC_COMMIT => { flag(val)?; self.journal_async_commit = true; }
+            OPT_JOURNAL_ASYNC_COMMIT => {
+                flag(val)?;
+                self.journal_async_commit = true;
+                self.journal_checksum = Some(true);
+            }
             OPT_ACL => { flag(val)?; self.posix_acl = true; }
             OPT_USER_XATTR => { flag(val)?; self.user_xattr = true; }
             OPT_AUTO_DA_ALLOC => self.auto_da_alloc = match val {

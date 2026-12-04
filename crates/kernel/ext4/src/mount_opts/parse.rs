@@ -32,6 +32,7 @@ impl Ext4MountOpts {
     pub fn parse_from(data: &str, behaviour: super::behaviour::Ext4Behaviour) -> KResult<Self> {
         let mut o = Self::default();
         o.behaviour = behaviour;
+        o.behaviour_baseline = behaviour;
         for tok in data.split(OPT_SEP) {
             if tok.is_empty() { continue; }
             let (key, val) = match tok.find(OPT_ASSIGN) {
@@ -71,7 +72,12 @@ impl Ext4MountOpts {
             // reaches `other` is a key nothing in this filesystem reads.
             if o.behaviour.parse_one(key, val)? {
                 if key == "data" { o.data_specified = true; }
+                if key == "data_err" { o.data_error_specified = true; }
                 if key == "delalloc" || key == "nodelalloc" { o.delalloc_specified = true; }
+                if key == "journal_checksum" || key == "nojournal_checksum"
+                    || key == "journal_async_commit" {
+                    o.journal_checksum_specified = true;
+                }
                 continue;
             }
             if parse_removed_ext4_option(key, val)? { continue; }
