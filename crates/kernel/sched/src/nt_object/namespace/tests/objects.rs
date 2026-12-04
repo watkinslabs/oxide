@@ -323,3 +323,26 @@ fn boot_event_name_lives_as_long_as_a_handle_to_it() {
     let table = super::super::NtHandleTable::new();
     assert!(table.close(table.insert(fresh, 0x001f_0003).unwrap()));
 }
+
+/// A driver host publishes a device interface link (`IoCreateSymbolicLink`:
+/// created permanent, its handle closed at once). A session's open of the
+/// interface path, in the lower case setupapi reports, still reaches the
+/// device through the link.
+#[test]
+fn permanent_device_link_outlives_its_handle_and_reaches_the_device() {
+    let device_path = "\\Device\\b3909_hid_pdo";
+    let link_path = "\\??\\HID#VID_045E&PID_028E&XI_00#b3909#{6c53d5fd-6480-440f-b618-476750c5e1a6}";
+    let table = super::super::NtHandleTable::new();
+    let (device, state) = publish(device_path, NtObject::new(NtObjectType::Device, next_object_id()));
+    assert_eq!(state, NamedObjectState::Created);
+    make_permanent(&device);
+    let (link, state) = publish(link_path, table.new_symbolic_link(device_path.into()));
+    assert_eq!(state, NamedObjectState::Created);
+    make_permanent(&link);
+    let handle = table.insert(link, 0x000f_0001).unwrap();
+    assert!(table.close(handle));
+    let resolved = resolve_symbolic_links(&link_path.to_ascii_lowercase()).unwrap();
+    let found = lookup_named(&resolved).unwrap();
+    assert!(Arc::ptr_eq(&found, &device));
+    assert!(lookup_named("\\??\\hid#vid_045e&pid_028e&xi_00#b3909_absent").is_none());
+}
