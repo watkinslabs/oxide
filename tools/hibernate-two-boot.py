@@ -266,6 +266,8 @@ def start_qemu(build_id, arch, disk, memory, smp, work, label, timeout):
         # in separate files.
         "OXIDE_SERIAL_LOG": str(qemu_log),
         "OXIDE_QEMU_PROFILE": "default",
+        # Resume needs the root filesystem the hibernated kernel last wrote.
+        "OXIDE_QEMU_ROOT_PERSIST": "1",
     })
     command = ["cargo", "run", "--quiet", "-p", "xtask", "--", "grub",
                "--arch", arch, "--id", build_id, "--run-existing", "--smp", str(smp)]

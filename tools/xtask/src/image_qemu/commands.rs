@@ -30,7 +30,7 @@ pub(crate) fn cmd_grub(rest: &[String]) -> Result<(), u8> {
         eprintln!("xtask grub: arch must be x86_64 or aarch64");
         return Err(2);
     }
-    let smp: u32 = parse_arg(rest, "--smp").and_then(|s| s.parse().ok()).unwrap_or(1);
+    let smp = super::root_media::smp_for(parse_arg(rest, "--smp"), &arch);
     let repo = prepare_rootfs(rest, &arch)?;
     // No debug features by default. The serial mirror of the console is
     // unconditional, so a default build boots and logs in with none of them;
@@ -89,7 +89,7 @@ where
 /// attached below) — NOT embedded; the EFI stub's ACPI RSDP brings up PCI
 /// (virtio-blk/net/gpu).
 fn cmd_grub_aarch64(rest: &[String]) -> Result<(), u8> {
-    let smp: u32 = parse_arg(rest, "--smp").and_then(|s| s.parse().ok()).unwrap_or(1);
+    let smp = super::root_media::smp_for(parse_arg(rest, "--smp"), "aarch64");
     let repo = prepare_rootfs(rest, "aarch64")?;
     // No debug features by default (parity with the x86 grub path).
     crate::cmd_kernel(rest)?;
@@ -120,7 +120,7 @@ fn cmd_run_existing(rest: &[String], arch: &str) -> Result<(), u8> {
         2u8
     })?;
     crate::buildns::validate(&id)?;
-    let smp: u32 = parse_arg(rest, "--smp").and_then(|s| s.parse().ok()).unwrap_or(1);
+    let smp = super::root_media::smp_for(parse_arg(rest, "--smp"), arch);
     let repo = repo_root();
     let root = crate::buildns::blobs_dir(&repo, Some(&id)).join(format!("root-{arch}.img"));
     crate::rootfs_disks::verify_cached_rootfs(&root)?;
