@@ -61,7 +61,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE 166a7563d | B3891-ext4-data-coherence-audit | KI-1497 buffered/mmap/direct-I/O coherence | Synchronous and polled direct writes use the frame store's one pre-DIO invalidation owner after dirty-range writeback. A mapped or busy cache page makes the request fall back before device submission instead of leaving a stale resident image. The reproduced dirty shared-page/sector-overwrite case, all 1,496 native tests and both target checks pass |
 | FIXED / SOURCE 57b67d379 | B3892-ext4-error-shutdown-audit | KI-1499 errors=panic durability | The halt policy claims the same dirty error-history owner used by background and lifecycle persistence, writes only the protected superblock error region directly, stamps its checksum and error state, then panics. The planted reopen control changes from count 0 to the durable event; all 1,497 native tests and both target checks pass |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
-| OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
+| IN PROGRESS | B3893-ext4-performance-audit | E4-08 performance | Run the committed matched Linux/Oxide syscall survey on current main; attribute only reproduced ext4-owned gaps before repair. E4-10 final evidence follows the integrated candidate |
 
 ## Finite completion scoreboard
 
@@ -74,7 +74,7 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | Linux KUnit registrations | 18/18 mapped, zero unmapped | Partial mappings retain explicit parameter gaps |
 | ext4 fstests | 14/71 recorded paired pass | 57 unrun |
 | generic fstests candidates | 20/809 recorded paired pass | 789 unrun or applicability-unclassified; these are candidates, not 789 implementation defects |
-| Performance | Historical matched survey still has ext4-adjacent read/write ratios above Linux; no current-main parity claim | One current matched E4-08 run after correctness is green, then repair reproduced ext4-owned regressions only |
+| Performance | B3893 owns the current-main matched survey; historical ext4-adjacent read/write ratios are evidence inputs, not a current parity claim | Complete the matched run, then repair reproduced ext4-owned regressions only |
 | Final runtime | Latest merged source passes both target checks; no current final runtime claim | One concurrent x86_64+aarch64 SMP=2 final boot after correctness and performance gates; no development boots |
 
 ## Stability contract
