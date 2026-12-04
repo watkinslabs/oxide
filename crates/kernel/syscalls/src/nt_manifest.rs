@@ -82,6 +82,8 @@ mod nt_object_type_info;
 mod nt_handle_flag_info;
 // NtPrivilegeCheck entry stride, verdict and write-back.
 mod nt_privilege_check;
+// Address space a completion's user writes go to.
+mod nt_io_route;
 pub(crate) mod nt_atom_name;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;

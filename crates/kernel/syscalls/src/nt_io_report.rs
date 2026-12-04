@@ -41,6 +41,16 @@ impl Delivery {
         Some(Self { mm, event, port: object.file_completion(), thread, report })
     }
 
+    /// Capture a report whose event the service resolved itself (a private
+    /// event of a synchronous request, or a caller event) and which posts
+    /// to no completion port. # C: O(1)
+    pub(crate) fn with_event(cur: &sched::Task, event: Arc<sched::nt_object::NtEvent>, report: IoReport) -> Option<Self> {
+        // SAFETY: the issuing task is current; its mm slot is stable while it runs this service.
+        let mm = unsafe { cur.mm_ref() }?.clone();
+        let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
+        Some(Self { mm, event: Some(event), port: None, thread, report })
+    }
+
     /// The caller's event is reset when the operation is created. # C: O(1)
     pub(crate) fn arm(&self) { if let Some(event) = &self.event { event.reset(); } }
 
@@ -67,7 +77,10 @@ impl Delivery {
 /// Copy `bytes` to `va` in `mm`: through the caller's own mapping when `mm`
 /// is current, else through the target address space's page tables.
 fn write_user(mm: &Arc<vmm::AddressSpace>, va: u64, bytes: &[u8]) {
-    let local = sched::live::current().and_then(|cur| unsafe { cur.mm_ref() }.map(|own| Arc::ptr_eq(own, mm))).unwrap_or(false);
-    if local { let _ = uaccess::copy_to_user(va, bytes); return; }
-    crate::nt_process_memory::write_remote(mm, va, bytes);
+    // SAFETY: the running task's mm slot is stable while it runs this completion.
+    let current = sched::live::current().and_then(|cur| unsafe { cur.mm_ref() }.cloned());
+    match crate::nt_io_route::route(current.as_ref(), mm) {
+        crate::nt_io_route::Route::Local => { let _ = uaccess::copy_to_user(va, bytes); }
+        crate::nt_io_route::Route::Remote => { crate::nt_process_memory::write_remote(mm, va, bytes); }
+    }
 }
