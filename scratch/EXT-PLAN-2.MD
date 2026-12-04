@@ -1,6 +1,6 @@
 # Ext4 completion plan 2
 
-Current 2026-12-04 at canonical main `10de65220`, with C1625 executing the shared-publication syscall probe. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
+Current 2026-12-04 at canonical main `e491641f9`, with C1625 candidate `ac7113d7b` containing the shared-publication syscall probe and the current main merge. This file is the single current ext4 execution plan. `scratch/ext4.md` is retained as historical implementation evidence; `scratch/C1583-ext4-cases.csv` owns case mappings, `scratch/C1583-ext4-compatibility.md` owns historical run evidence, and the issue ledger owns defects.
 
 ## 1 Baseline
 
@@ -18,7 +18,7 @@ Current 2026-12-04 at canonical main `10de65220`, with C1625 executing the share
 | EXTERNAL RED | PROGRAM | ARM feature/stack gates | KI-1521: three untouched `syscalls::nt_file_name` dead-code warnings block debug-all and the strict ARM link before stack analysis; not an ext4 defect |
 | EXTERNAL RED | PROGRAM | Lint ratchet | KI-0027: current `origin/main` and B3901 fail on the same 64 unit/rule keys; B3901 has two fewer findings |
 | EXTERNAL RED | PROGRAM | Test-build gate | KI-0019: detached current `origin/main` and B3901 fail in the same two unrelated test crates |
-| NOT RUN | PROGRAM | Final runtime | No final x86_64 or aarch64 SMP=2 qualification boot |
+| BLOCKED | PROGRAM | Final runtime | The single concurrent x86_64 and aarch64 SMP=2 qualification run was executed once; both guests hit KI-1564 before either ext4 marker |
 
 Recorded results are evidence at their named revisions, not fresh runs.
 
@@ -39,16 +39,16 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | Status | Branch | Priority | Surface | Present state | Required proof |
 |---|---|---:|---|---|---|
 | COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
-| FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Execute the probe only in the final paired boot |
+| FINAL RUN BLOCKED | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | The one final paired run reached neither BIGALLOC marker because KI-1564 fired first; do not repeat the boot until its owner repairs the blocker |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | 3 | Encryption and verity combinations | Combined media, software-DIO fallback, range admission, remount/recovery, key re-add, tamper and independent checks pass without production changes | Candidate `7409558b8`; unfiltered native gate passes 1,520/1,520 with zero ignored; integrate without a development boot |
 | COMPLETE | B3906-ext4-resize-qualification | 4 | Resize | All three ioctl forms share canonical live geometry, one journal-backed engine and one resize admission owner; functional and architecture qualification is complete | Candidate `4fc406dbb`; KI-1551 fixed; final program boot remains owned by the §12 integration gate |
 | COMPLETE | B3911-ext4-atomic-write-qualification | 5 | Atomic writes | One queue capability and admission owner feeds VFS/statx, syscall policy and ext4's single-request publication path | Merged as `67bd066a9`; candidate `d2014fcdb`; KI-1552 fixed; §8 gates pass without a development boot |
 | COMPLETE | B3912-ext4-mount-option-combinations | 6 | Mount-option combinations | Canonical defaults, combinations, rejection, remount and observability are qualified | Candidate `a3f256247`; §9 complete; KI-1556 fixed; no development boot used |
 | COMPLETE | C1623-ext4-fstests-coverage | 7 | Ext4 fstests | 14/71 recorded paired pass; 57/57 remaining cases classified applicable with exact workload and harness evidence | Candidate `cae654b5b`; fail-closed generator partitions all 71 cases; exact unrun workloads receive no pass credit; KI-1557 fixed |
 | COMPLETE | C1624-generic-fstests-applicability | 8 | Generic fstests applicability | 20/809 recorded paired pass; 788 unrun cases classified applicable subject to prerequisites; 1 explicitly inapplicable | Candidate `0f6be7533`; existing paired cases are the executed applicable cohorts; exact unrun workloads receive no pass credit; KI-1558 fixed |
-| WIRED / FINAL RUN PENDING | C1625-ext4-publication-probe | 9 | Shared-publication syscall probe | One glibc binary passes three cases on fresh Linux ext4 plus offline e2fsck and returns SKIP77 on Btrfs | Final paired target orders BIGALLOC then the identical publication binary on x86_64 and aarch64; KI-1559 remains open until both logs pass |
-| MEASURED | B3893-ext4-performance-audit | 10 | Performance | Ext4-owned cached pwrite improved from 8.07x to 4.71x Linux; remaining ratios lack ext4 attribution | Optimize only a function-attributed ext4 owner using matched repeated uninstrumented workloads |
-| EXIT GATE | UNCLAIMED | 11 | Final integration | Correctness and qualification lanes incomplete | Clean native gate, both target checks, zero unexplained applicable failures, then one concurrent x86_64 and aarch64 SMP=2 boot to the same marker |
+| IMPLEMENTED / RUNTIME BLOCKED | C1625-ext4-publication-probe | 9 | Shared-publication syscall probe | One glibc binary passes three cases on fresh Linux ext4 plus offline e2fsck and returns SKIP77 on Btrfs; the identical source builds for both Oxide targets | The one final paired run reached neither publication marker because KI-1564 fired during BIGALLOC startup; KI-1563 remains open until both guest results exist |
+| COMPLETE / NO CHANGE | B3893-ext4-performance-audit | 10 | Performance | Ext4-owned cached pwrite improved from 8.07x to 4.71x Linux; remaining ratios lack ext4 function attribution | No further optimization is authorized without matched, repeated, uninstrumented attribution to an ext4 owner |
+| BLOCKED | PROGRAM | 11 | Final integration | All implementation and inventory lanes are packaged; the one permitted concurrent final run failed before ext4 execution | KI-1564 must be repaired by the scheduler/block owner, then the final paired marker gate can be rerun |
 
 ## 4 B3901 acceptance
 
@@ -72,7 +72,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3903-ext4-bigalloc-qualification | Malformed admission | Four real-media cluster-size/group-relation corruptions reject before any write; the healthy sibling remains writable and independently clean |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Wide geometry | Sparse 4 GiB media with 1 MiB clusters spans 16 groups at ratio 256; two-cluster accounting survives reopen and `e2fsck` without a device-sized RAM copy |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Mutation and recovery | Allocation, partial-cluster punch and truncation each survive journal-publication cuts with exact `i_blocks`, data and independent `e2fsck`; combination media covers xattr/quota release |
-| WIRED / FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | Guest boundary | `OXIDE_EXT4_BIGALLOC_SMOKE` injects one stock-tool format/mount/misaligned-refusal/aligned-shift/fsck probe into either architecture; no development boot |
+| WIRED / FINAL RUN BLOCKED | B3903-ext4-bigalloc-qualification | Guest boundary | `OXIDE_EXT4_BIGALLOC_SMOKE` injects one stock-tool format/mount/misaligned-refusal/aligned-shift/fsck probe into either architecture; the single final paired run hit KI-1564 before its marker |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Lane close | Candidate `35d48baf1`; KI-1522 fixed; BIGALLOC image 7/7, allocator geometry 4/4, fsmap 1/1, ext4 lib 690/690 and xtask probe 1/1 pass; both target checks pass with only KI-1521 on ARM |
 
 ## 6 B3904 encryption and verity acceptance
@@ -161,9 +161,9 @@ Each batch records matched inputs, Linux result, Oxide result, applicability, fa
 | Status | Branch | Gate | Required result |
 |---|---|---|---|
 | OPEN | PROGRAM | Correctness | No reproducible blocker, critical, or high ext4 defect; every discovered gap has one ledger owner |
-| OPEN | PROGRAM | Feature surface | Priorities 1-6 implemented or explicitly proven compatible through fail-capable qualification |
+| COMPLETE | PROGRAM | Feature surface | Priorities 1-6 implemented or explicitly proven compatible through fail-capable qualification |
 | COMPLETE | C1624-generic-fstests-applicability | Compatibility | All 57 ext4 fstests classified with evidence; 789 generic candidates classified; 20 paired generic cases remain the executed applicable cohorts |
 | OPEN | PROGRAM | Native verification | Complete ext4 native gate passes with zero ignored and positive controls retained |
-| OPEN | PROGRAM | Architecture | x86_64 and aarch64 kernel target checks pass; unrelated failures reported under their canonical owners |
-| OPEN | PROGRAM | Performance | No ext4 optimization claim without matched function attribution and repeated uninstrumented measurements |
-| OPEN | PROGRAM | Runtime | One final concurrent x86_64 and aarch64 SMP=2 boot reaches the same named marker |
+| COMPLETE | C1625-ext4-publication-probe | Architecture | The one Rust/glibc publication source compiles for Linux, x86_64 Oxide and aarch64 Oxide; unrelated runtime failure is owned by KI-1564 |
+| COMPLETE / NO CHANGE | B3893-ext4-performance-audit | Performance | No ext4 optimization claim was made without matched function attribution and repeated uninstrumented measurements |
+| FAILED / BLOCKED | PROGRAM | Runtime | The single concurrent x86_64 and aarch64 SMP=2 run reached neither `EXT4_BIGALLOC_GUEST_PASS` nor `filesystem_publication: PASS`: both reported scheduling while atomic, and ARM then exhausted its guarded stack (KI-1564) |
