@@ -1,6 +1,7 @@
 //! Ext4 logical journal records, delimited by transaction ID and checksummed tails.
 
 mod apply;
+mod emit;
 
 use crate::jbd2::{JournalLogReader, JournalSuperblock, ReplayError};
 use crate::MountError;

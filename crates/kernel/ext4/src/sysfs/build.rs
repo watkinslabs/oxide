@@ -14,7 +14,6 @@
 //! - `meta_bg_resize`: there is no online resize.
 //! - `encryption`, `verity`, `casefold`, `encrypted_casefold`: no per-file
 //!   encryption, no verity trees, no case-insensitive lookup.
-//! - `fast_commit`: the journal has no fast-commit path.
 //! - `blocksize_gt_pagesize`: a block larger than a page is refused at mount.
 
 use alloc::sync::Arc;
@@ -34,7 +33,7 @@ const SUPPORTED: &str = "supported";
 /// zeroed group by group, paced, after it is mounted.
 /// `metadata_csum_seed` — the checksum seed stored in the superblock is
 /// honoured, so a volume keeps its checksums when its identifier changes.
-pub const IMPLEMENTED: &[&str] = &["lazy_itable_init", "metadata_csum_seed"];
+pub const IMPLEMENTED: &[&str] = &["lazy_itable_init", "metadata_csum_seed", "fast_commit"];
 
 /// One entry per implemented feature. # C: O(N features)
 pub fn attrs() -> Vec<Attr> {
@@ -54,8 +53,9 @@ mod tests {
         let names: Vec<&str> = attrs().iter().map(|a| a.name).collect();
         assert!(names.contains(&"lazy_itable_init"));
         assert!(names.contains(&"metadata_csum_seed"));
+        assert!(names.contains(&"fast_commit"));
         for absent in ["batched_discard", "meta_bg_resize", "encryption", "verity",
-                       "casefold", "fast_commit", "encrypted_casefold",
+                       "casefold", "encrypted_casefold",
                        "test_dummy_encryption_v2", "blocksize_gt_pagesize"] {
             assert!(!names.contains(&absent), "{absent} is published but not implemented");
         }
