@@ -28,6 +28,7 @@ pub mod default_profile;
 pub mod bootstrap;
 pub mod boot_event;
 pub mod machine_setup;
+pub mod service_ready;
 mod preflight;
 mod launch_catalog;
 use launch_catalog::stage_module_paths_from_admitted_dirs;

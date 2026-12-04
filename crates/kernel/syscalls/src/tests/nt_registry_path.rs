@@ -63,8 +63,17 @@ fn a_relative_path_must_not_restate_the_root_it_is_already_inside() {
 fn a_doubled_separator_names_nothing_at_all() {
     assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\\\Oxide"), Err(STATUS_OBJECT_NAME_INVALID));
     assert_eq!(classify_relative("Software\\\\Oxide"), Err(STATUS_OBJECT_NAME_INVALID));
-    // A trailing separator leaves an empty last component, which the caller
-    // is free to write: only an empty component with more path after it is
-    // an invalid name.
-    assert_eq!(classify_relative("Software\\"), Ok("Software\\".into()));
+}
+
+#[test]
+fn trailing_separators_name_the_key_before_them() {
+    // The device enumerator opens its cached roots spelled with a trailing
+    // separator ("System\CurrentControlSet\Enum\"); a create of
+    // "Subkey\\" makes "Subkey". The owner never sees the empty tail.
+    assert_eq!(classify_relative("System\\CurrentControlSet\\Enum\\"), Ok("System\\CurrentControlSet\\Enum".into()));
+    assert_eq!(classify_relative("Subkey4\\\\"), Ok("Subkey4".into()));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\"), Ok((ROOT_MACHINE, "Software".into())));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\\\"), Ok((ROOT_MACHINE, String::new())));
+    // Only separators after the namespace root name nothing at all.
+    assert_eq!(classify_absolute("\\\\\\"), Err(STATUS_OBJECT_NAME_INVALID));
 }

@@ -97,7 +97,7 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
 | `C:\Program Files`, `C:\Program Files\Common Files`, common shell folders | `/windows/c/...` | root | machine setup |
 | machine configuration directory: install record `.update-timestamp`, machine hive | `/var/lib/oxide/windows` | root, 0755; record 0644 | machine setup |
 
-- Machine setup: `oxide-windows-setup.service`, oneshot, root, every boot,
+- Machine setup: `oxide-windows-setup.service`, `Type=notify`, root, every boot,
   ordered before `systemd-user-sessions.service` and required by the
   `user@.service` drop-in. It runs the shipped `wineboot.exe --init` against
   the machine hive with the machine configuration directory as
@@ -108,8 +108,12 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   `/run/oxide/windows/setup/registry.sock` over `setup-user.db` in the
   configuration directory, runs the session setup launch (`31ab§3`) with no
   desktop bridge when no display exists, and after a zero exit exports the
-  Default user hive (`31ac§3`) and the Default profile template. A failed
-  install leaves the previous hive and template.
+  Default user hive (`31ac§3`) and the Default profile template, then reports
+  ready and keeps serving that HKCU: the machine services the install started
+  (service control manager, Plug and Play, driver hosts) run as the setup
+  account for the machine's lifetime, as Windows keeps the system account's
+  hive loaded. A failed install leaves the previous hive and template and
+  fails the unit.
 - Default profile template `C:\users\Default` (root, dirs 0755, files 0644):
   the setup account's profile as the install left it (shell folders created
   by shell32's registration), replaced whole after each completed install. A

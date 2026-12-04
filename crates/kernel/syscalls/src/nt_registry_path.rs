@@ -27,6 +27,7 @@ const CLASSES: &str = "software\\classes";
 /// # C: O(path.len())
 pub fn classify_relative(path: &str) -> Result<String, u64> {
     if path.starts_with(SEPARATOR) { return Err(STATUS_OBJECT_PATH_SYNTAX_BAD); }
+    let path = trim_trailing(path);
     reject_empty_component(path)?;
     Ok(path.to_string())
 }
@@ -37,8 +38,9 @@ pub fn classify_relative(path: &str) -> Result<String, u64> {
 /// # C: O(path.len())
 pub fn classify_absolute(path: &str) -> Result<(u8, String), u64> {
     if !path.starts_with(SEPARATOR) { return Err(STATUS_OBJECT_PATH_SYNTAX_BAD); }
-    reject_empty_component(&path[1..])?;
-    let rest = &path[1..];
+    if path[1..].starts_with(SEPARATOR) { return Err(STATUS_OBJECT_NAME_INVALID); }
+    let rest = trim_trailing(&path[1..]);
+    reject_empty_component(rest)?;
     let (head, tail) = split_component(rest);
     if !head.eq_ignore_ascii_case(NAMESPACE) { return Err(missing(tail)); }
     let Some(tail) = tail else { return Err(STATUS_OBJECT_NAME_NOT_FOUND); };
@@ -68,6 +70,10 @@ pub fn classify_absolute(path: &str) -> Result<(u8, String), u64> {
 fn missing(tail: Option<&str>) -> u64 {
     if tail.is_some() { STATUS_OBJECT_PATH_NOT_FOUND } else { STATUS_OBJECT_NAME_NOT_FOUND }
 }
+
+/// Separators after the last component name nothing: the path names the key
+/// before them, for an open and a create alike.
+fn trim_trailing(path: &str) -> &str { path.trim_end_matches(SEPARATOR) }
 
 fn reject_empty_component(path: &str) -> Result<(), u64> {
     let mut rest = path;
