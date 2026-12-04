@@ -1,5 +1,16 @@
 //! Raw input: the device inventory a process enumerates, and the usage
 //! registrations that decide which raw messages reach it.
+//!
+//! Module manifest:
+//! - `record.rs` — one raw record, the transition it reports, admission.
+//! - `queue.rs`  — raw records on a thread queue and the reads that take them.
+
+#[path = "rawinput/record.rs"]
+mod record;
+pub use record::*;
+#[path = "rawinput/queue.rs"]
+mod queue;
+pub use queue::{dispatch_mouse, raw_data_size, RawBatch};
 
 use alloc::vec::Vec;
 use super::WindowId;

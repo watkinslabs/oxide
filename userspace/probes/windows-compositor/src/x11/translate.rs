@@ -4,6 +4,13 @@ use super::*;
 
 impl Backend {
     pub(super) fn translate(&mut self, raw: *mut ffi::GenericEvent) -> Option<BridgeEvent> {
+        // SAFETY: every event xcb returns holds at least its 32-byte head.
+        if unsafe { *(raw as *const u8) } & 0x7f == ffi::GENERIC_EVENT {
+            let event = self.translate_generic(raw);
+            // SAFETY: the event was allocated by xcb for this caller and is not used after this free.
+            unsafe { libc::free(raw as *mut libc::c_void); }
+            return event;
+        }
         let bytes = unsafe { std::slice::from_raw_parts(raw as *const u8, 32) };
         let synthetic = bytes[0] & 0x80 != 0;
         let sequence = unsafe { (*raw).full_sequence };

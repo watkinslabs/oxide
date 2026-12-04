@@ -40,3 +40,29 @@ fn a_name_query_counts_its_terminator_and_an_unknown_command_answers_nothing() {
     assert_eq!(device_info_length(RIDI_DEVICENAME, 99), None);
     assert_eq!(device_info_length(0x1234, MOUSE_HANDLE), None);
 }
+
+fn record() -> RawRecord { RawRecord::mouse(RawMouse { last_x: 3, last_y: -4, ..RawMouse::default() }, 0) }
+
+#[test]
+fn the_raw_data_query_refuses_an_unknown_handle_before_a_wrong_header_size_and_that_before_an_unknown_command() {
+    assert_eq!(raw_data_answer(None, 0x1234, 7, Some(0)), RawDataAnswer::Refuse(ERROR_INVALID_HANDLE));
+    assert_eq!(raw_data_answer(Some(record()), RID_INPUT, 7, None), RawDataAnswer::Refuse(ERROR_INVALID_PARAMETER), "a wrong header size is refused even for a size query");
+    assert_eq!(raw_data_answer(Some(record()), 0x1234, RAWINPUTHEADER_BYTES as u64, Some(0)), RawDataAnswer::Refuse(ERROR_INVALID_PARAMETER));
+}
+
+#[test]
+fn with_no_buffer_the_raw_data_query_reports_the_size_its_command_needs() {
+    assert_eq!(raw_data_answer(Some(record()), RID_INPUT, RAWINPUTHEADER_BYTES as u64, None), RawDataAnswer::Size(RAWINPUT_BYTES as u32));
+    assert_eq!(raw_data_answer(Some(record()), RID_HEADER, RAWINPUTHEADER_BYTES as u64, None), RawDataAnswer::Size(RAWINPUTHEADER_BYTES as u32));
+}
+
+#[test]
+fn the_raw_data_query_writes_the_header_or_the_whole_record_into_a_buffer_that_holds_it() {
+    assert_eq!(raw_data_answer(Some(record()), RID_INPUT, RAWINPUTHEADER_BYTES as u64, Some(RAWINPUT_BYTES as u32 - 1)), RawDataAnswer::Refuse(ERROR_INSUFFICIENT_BUFFER));
+    let RawDataAnswer::Data { bytes, len } = raw_data_answer(Some(record()), RID_INPUT, RAWINPUTHEADER_BYTES as u64, Some(64)) else { panic!("a record fits"); };
+    assert_eq!(len, RAWINPUT_BYTES);
+    assert_eq!(i32::from_le_bytes(bytes[40..44].try_into().unwrap()), -4);
+    let RawDataAnswer::Data { bytes, len } = raw_data_answer(Some(record()), RID_HEADER, RAWINPUTHEADER_BYTES as u64, Some(RAWINPUTHEADER_BYTES as u32)) else { panic!("a header fits"); };
+    assert_eq!(len, RAWINPUTHEADER_BYTES);
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), RAWINPUT_BYTES as u32, "the header states the whole record's size");
+}

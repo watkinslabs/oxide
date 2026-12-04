@@ -136,3 +136,32 @@ extern "C" {
     pub fn xcb_query_tree_children(reply: *const QueryTreeReply) -> *mut Window;
     pub fn xcb_query_tree_children_length(reply: *const QueryTreeReply) -> c_int;
 }
+
+/// Pointer grabs and the input extension (`x11::clip`): the cursor clip a
+/// confined window holds, and the raw device motion read while it holds it.
+#[repr(C)] #[derive(Clone, Copy)] pub struct Cookie { pub sequence: c_uint }
+#[repr(C)] pub struct Extension { _private: [u8; 0] }
+#[repr(C)] pub struct QueryExtensionReply { pub response_type: u8, pub pad0: u8, pub sequence: u16, pub length: u32, pub present: u8, pub major_opcode: u8, pub first_event: u8, pub first_error: u8 }
+#[repr(C)] pub struct GrabPointerReply { pub response_type: u8, pub status: u8, pub sequence: u16, pub length: u32 }
+pub const GENERIC_EVENT: u8 = 35;
+pub const WINDOW_CLASS_INPUT_ONLY: u16 = 2;
+pub const GRAB_MODE_ASYNC: u8 = 1; pub const GRAB_STATUS_SUCCESS: u8 = 0;
+pub const CURRENT_TIME: u32 = 0; pub const NONE: u32 = 0;
+/// `XI_RawMotion` and the device selectors of the input extension.
+pub const XI_RAW_MOTION: u16 = 17; pub const XI_ALL_DEVICES: u16 = 0; pub const XI_ALL_MASTER_DEVICES: u16 = 1;
+/// `XIDeviceInfo` type of a slave pointer, the valuator class, and its relative mode.
+pub const XI_SLAVE_POINTER: u16 = 3; pub const XI_VALUATOR_CLASS: u16 = 2; pub const XI_MODE_RELATIVE: u8 = 0;
+
+#[link(name = ":libxcb-xinput.so.0")]
+extern "C" {
+    pub static mut xcb_input_id: Extension;
+    pub fn xcb_get_extension_data(c: *mut Connection, ext: *mut Extension) -> *const QueryExtensionReply;
+    pub fn xcb_grab_pointer(c: *mut Connection, owner_events: u8, grab_window: Window, event_mask: u16, pointer_mode: u8, keyboard_mode: u8, confine_to: Window, cursor: u32, time: u32) -> Cookie;
+    pub fn xcb_grab_pointer_reply(c: *mut Connection, cookie: Cookie, error: *mut *mut GenericError) -> *mut GrabPointerReply;
+    pub fn xcb_ungrab_pointer(c: *mut Connection, time: u32) -> VoidCookie;
+    pub fn xcb_input_xi_query_version(c: *mut Connection, major: u16, minor: u16) -> Cookie;
+    pub fn xcb_input_xi_query_version_reply(c: *mut Connection, cookie: Cookie, error: *mut *mut GenericError) -> *mut GenericEvent;
+    pub fn xcb_input_xi_select_events(c: *mut Connection, window: Window, num_mask: u16, masks: *const u16) -> VoidCookie;
+    pub fn xcb_input_xi_query_device(c: *mut Connection, deviceid: u16) -> Cookie;
+    pub fn xcb_input_xi_query_device_reply(c: *mut Connection, cookie: Cookie, error: *mut *mut GenericError) -> *mut u8;
+}

@@ -10,7 +10,7 @@ impl MessageQueue {
     /// # C: O(1)
     pub fn post_input_at(&mut self, message: WinMessage, time: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         if self.messages.len() >= MESSAGE_QUEUE_LIMIT { return Err(QueueError::Full); }
-        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits: queue_status::hardware_bit(message.message), time, pos });
+        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits: queue_status::hardware_bit(message.message), time, pos, raw: None });
         Ok(())
     }
     /// # C: O(1)
@@ -25,7 +25,7 @@ impl MessageQueue {
     pub fn post_with_bits_at(&mut self, message: WinMessage, bits: u32, time: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         if self.messages.len() >= MESSAGE_QUEUE_LIMIT { return Err(QueueError::Full); }
         self.changed |= bits;
-        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits, time, pos });
+        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits, time, pos, raw: None });
         Ok(())
     }
     /// The first queued entry `select` accepts. Every selection and readiness
@@ -124,7 +124,7 @@ impl QueuedMessage {
     }
     /// # C: O(1)
     pub(super) fn hardware(&self) -> bool {
-        self.bits & (queue_status::QS_KEY | queue_status::QS_MOUSEMOVE | queue_status::QS_MOUSEBUTTON) != 0
+        self.bits & (queue_status::QS_KEY | queue_status::QS_MOUSEMOVE | queue_status::QS_MOUSEBUTTON | queue_status::QS_RAWINPUT) != 0
     }
 }
 

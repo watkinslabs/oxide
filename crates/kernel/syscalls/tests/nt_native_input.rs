@@ -26,8 +26,19 @@ impl State {
     fn post_focused_key(&mut self, code: u16, pressed: bool, repeat: bool) -> Result<(), WindowError> {
         self.0.push(Delivered::Key(code, pressed, repeat)); Ok(())
     }
-    fn post_hardware_mouse(&mut self, ty: u16, code: u16, value: i32) -> Result<(), WindowError> {
-        self.0.push(Delivered::Mouse(ty, code, value)); Ok(())
+    fn post_hardware_mouse(&mut self, ty: u16, code: u16, value: i32) -> Result<Option<ipc::win32_window::rawinput::RawMouse>, WindowError> {
+        self.0.push(Delivered::Mouse(ty, code, value));
+        Ok(Some(ipc::win32_window::rawinput::RawMouse { last_x: value, ..Default::default() }))
+    }
+}
+
+/// The desktop raw dispatch the native path hands each pointer record to.
+mod raw_dispatch {
+    use super::*;
+    pub(crate) static RAW: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
+    pub(crate) fn mouse(entries: &mut [GuiEntry], holder: usize, mouse: ipc::win32_window::rawinput::RawMouse) -> Vec<Arc<Wait>> {
+        RAW.lock().unwrap().push((holder, mouse.last_x));
+        vec![Arc::clone(&entries[holder].wait)]
     }
 }
 
@@ -58,6 +69,7 @@ fn native_irq_producer_orders_input_and_preserves_release_under_pressure() {
         Delivered::Key(code, true, false), Delivered::Mouse(input::EV_REL, input::REL_X, 2),
         Delivered::Key(code, true, true), Delivered::Key(code, false, false),
     ]);
+    assert_eq!(*raw_dispatch::RAW.lock().unwrap(), [(0, 2)], "the pointer record reaches the desktop raw dispatch from the foreground process");
     GUI.lock()[0].state.0.clear();
     assert!(input::dispatch_native_key_event(code, true, false));
     let mut accepted = 0;

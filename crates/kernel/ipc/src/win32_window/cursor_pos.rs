@@ -59,6 +59,12 @@ impl WindowManager {
         true
     }
 
+    /// The rectangle the display holds the pointer inside: the installed clip
+    /// when it leaves part of the screen out, nothing otherwise. # C: O(1)
+    pub fn confinement(&self, screen: WindowRect) -> Option<WindowRect> {
+        self.cursor_clip.filter(|clip| *clip != screen)
+    }
+
     /// Move the cursor, clamped into the clip rectangle, and record the new
     /// position in the history. Answers whether the position changed.
     /// # C: O(1)
