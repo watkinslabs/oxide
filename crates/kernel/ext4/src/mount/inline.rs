@@ -325,7 +325,7 @@ fn encode_inline_body(raw: &mut [u8], body: &[u8]) -> Result<(), MountError> {
         let hdr = crate::csum::EXT4_GOOD_OLD_INODE_SIZE + extra;
         let mut entries = crate::xattr::decode_ibody(raw, hdr, raw.len())?;
         entries.retain(|(key, _)| key != "system.data");
-        if size > I_BLOCK_LEN { entries.push((String::from("system.data"), body[I_BLOCK_LEN..].to_vec())); }
+        entries.push((String::from("system.data"), body[size.min(I_BLOCK_LEN)..].to_vec()));
         crate::xattr::encode_ibody(raw, hdr, raw.len(), &entries).map_err(|_| MountError::NotExtents)?;
     }
     Ok(())
