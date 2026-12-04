@@ -1,10 +1,6 @@
 # Known issues
 
-<<<<<<< HEAD
 **Live issue count: 723** — 710 `OPEN`, 13 `IN-PROGRESS`.
-=======
-**Live issue count: 723** — 710 `OPEN`, 13 `IN-PROGRESS`.
->>>>>>> origin/main
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
