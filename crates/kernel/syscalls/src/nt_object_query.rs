@@ -3,6 +3,7 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use syscall::nt::{NtCall, NtService};
+use crate::nt_handle_flag_info as hfi;
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
@@ -15,6 +16,7 @@ const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
 const OBJECT_NAME_INFORMATION: u32 = 1;
 const OBJECT_TYPE_INFORMATION: u32 = 2;
 const OBJECT_NAME_HEADER_BYTES: usize = 16;
+const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 
 /// Return the handle's granted access in the x64 object-basic layout.
 /// # C: O(1) plus usercopy
@@ -25,6 +27,18 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let return_length = call.args.a4;
     if return_length != 0 && uaccess::put_user_u32(return_length, 0).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     let table = cur.thread_group.nt_handles();
+    let class = crate::nt_obj_sig::ulong(call.args.a1);
+    if class == hfi::OBJECT_HANDLE_FLAG_INFORMATION {
+        if let Err(status) = hfi::admit(class, crate::nt_obj_sig::ulong(call.args.a3)) { return Some(status); }
+        let raw = hfi::server_handle(call.args.a0);
+        let flags = if hfi::is_magic(raw) { 0 } else {
+            let Some(flags) = table.flags(sched::nt_object::NtHandle::from_raw(raw)) else { return Some(STATUS_INVALID_HANDLE); };
+            flags
+        };
+        if uaccess::copy_to_user(call.args.a2, &hfi::record_from_flags(flags)).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        if return_length != 0 && uaccess::put_user_u32(return_length, hfi::RECORD_BYTES as u32).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        return Some(STATUS_SUCCESS);
+    }
     // The caller's own process and thread have a type without a table
     // entry; a driver host maps its own thread from this query (`31gi§6`).
     if let Some(pseudo) = crate::nt_obj_sig::pseudo_handle(call.args.a0) {
@@ -55,6 +69,23 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         OBJECT_NAME_INFORMATION => query_name(&object, call.args.a2, length, return_length),
         OBJECT_TYPE_INFORMATION => query_type(object.kind(), call.args.a2, length, return_length),
         _ => Some(STATUS_INVALID_INFO_CLASS),
+    }
+}
+
+/// `NtSetInformationObject`: only `ObjectHandleFlagInformation` exists;
+/// the handle table owns both flags. # C: O(1) plus usercopy
+pub fn set_information(args: syscall::SyscallArgs) -> u64 {
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    if let Err(status) = hfi::admit(crate::nt_obj_sig::ulong(args.a1), crate::nt_obj_sig::ulong(args.a3)) { return status; }
+    let mut record = [0u8; hfi::RECORD_BYTES];
+    if uaccess::copy_from_user(&mut record, args.a2).is_err() { return STATUS_ACCESS_VIOLATION; }
+    let raw = hfi::server_handle(args.a0);
+    if hfi::is_magic(raw) { return hfi::STATUS_ACCESS_DENIED; }
+    let table = cur.thread_group.nt_handles();
+    match table.set_flags(sched::nt_object::NtHandle::from_raw(raw), hfi::flags_from_record(record)) {
+        Some(()) => STATUS_SUCCESS,
+        None => STATUS_INVALID_HANDLE,
     }
 }
 

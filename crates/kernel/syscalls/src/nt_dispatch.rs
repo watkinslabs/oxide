@@ -707,24 +707,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         return STATUS_NOT_IMPLEMENTED;
     }
     if call.service == syscall::nt::NtService::NtSetInformationObject {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 > u32::MAX as u64 || call.args.a2 == 0 {
-            return STATUS_INVALID_PARAMETER;
-        }
-        let table = cur.thread_group.nt_handles();
-        let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-        if table.get(handle, 0).is_none() { return STATUS_INVALID_HANDLE; }
-        // Wine's implemented class is ObjectHandleFlagInformation (4), whose
-        // two ULONG fields control inherit/protect-from-close. The handle
-        // table owns both flags so close paths observe retained state.
-        if call.args.a1 != 4 || call.args.a3 < 8 { return STATUS_INVALID_PARAMETER; }
-        let Ok(inherit) = uaccess::get_user_u32(call.args.a2) else { return STATUS_INVALID_PARAMETER; };
-        let Some(protect_address) = call.args.a2.checked_add(4) else { return STATUS_INVALID_PARAMETER; };
-        let Ok(protect) = uaccess::get_user_u32(protect_address) else {
-            return STATUS_INVALID_PARAMETER;
-        };
-        if inherit > 1 || protect > 1 { return STATUS_INVALID_PARAMETER; }
-        return if table.set_flags(handle, inherit | (protect << 1)).is_some() { STATUS_SUCCESS } else { STATUS_INVALID_HANDLE };
+        return crate::nt_object_query::set_information(call.args);
     }
     if call.service == syscall::nt::NtService::NtMakeTemporaryObject {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
