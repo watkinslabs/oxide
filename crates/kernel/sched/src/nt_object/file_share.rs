@@ -18,4 +18,13 @@ impl NtFileShare {
         file.inode().windows_share_context().claim_mapping(file.inode().clone(), access)
             .map(|inner| Arc::new(Self { _inner: inner }))
     }
+
+    /// Whether the file is user-mapped: a section object holds a mapping
+    /// claim, or a view still maps it after its section closed (the view's
+    /// file reverse-map edge). A shrink or open-truncate is refused while
+    /// either holds. # C: O(N_claims + N_vmas_for_file)
+    pub fn is_user_mapped(file: &vfs::File) -> bool {
+        let inode = file.inode();
+        inode.windows_share_context().has_mapping_claim() || inode.file_rmap().live_target_count() != 0
+    }
 }

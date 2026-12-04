@@ -84,6 +84,8 @@ mod nt_handle_flag_info;
 mod nt_privilege_check;
 // Address space a completion's user writes go to.
 mod nt_io_route;
+// Truncation refusal of a user-mapped file.
+mod nt_file_mapped;
 pub(crate) mod nt_atom_name;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
