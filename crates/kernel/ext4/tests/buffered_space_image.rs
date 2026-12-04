@@ -105,6 +105,26 @@ fn delayed_allocation_report_tracks_reserve_and_writeback() {
 }
 
 #[test]
+fn repeated_buffered_write_uses_the_existing_delayed_mapping() {
+    common::boot_hosted_pmm();
+    let disk = common::crash::CrashDisk::new(include_bytes!("mini.img"), 512);
+    let fs = ext4::rootfs::Ext4Mount::open_with_data(disk, None, "delalloc").unwrap();
+    let mount: Arc<dyn FileSystem> = fs.clone();
+    let _sb = common::realize_sb(mount.clone(), mount.root(), 0xe471, "ext4".into());
+    let file = fs.state().create_at(b"/repeat", 0o600).unwrap();
+    let block = u64::from(fs.state().mount.sb.block_size);
+
+    assert_eq!(file.write(3 * block, &[0x51]), Ok(1));
+    fs.state().mount.reset_inode_read_count_for_tests();
+    assert_eq!(file.write(3 * block + 8, &[0x52]), Ok(1));
+    assert_eq!(fs.state().mount.inode_read_count_for_tests(), 0,
+        "an in-core delayed mapping must answer a repeated buffered write");
+    assert_eq!(file.write(4 * block, &[0x53]), Ok(1));
+    assert!(fs.state().mount.inode_read_count_for_tests() > 0,
+        "a new logical block still consults the durable extent map");
+}
+
+#[test]
 fn shared_write_fault_claims_valid_blocks_and_rolls_back_failed_writeback() {
     common::boot_hosted_pmm();
     let disk = common::crash::CrashDisk::new(include_bytes!("mini.img"), 512);

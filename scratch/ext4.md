@@ -61,20 +61,20 @@ The ext4 sysfs cohort is complete at B3834. C1608 completes the hash KUnit cohor
 | FIXED / SOURCE 166a7563d | B3891-ext4-data-coherence-audit | KI-1497 buffered/mmap/direct-I/O coherence | Synchronous and polled direct writes use the frame store's one pre-DIO invalidation owner after dirty-range writeback. A mapped or busy cache page makes the request fall back before device submission instead of leaving a stale resident image. The reproduced dirty shared-page/sector-overwrite case, all 1,496 native tests and both target checks pass |
 | FIXED / SOURCE 57b67d379 | B3892-ext4-error-shutdown-audit | KI-1499 errors=panic durability | The halt policy claims the same dirty error-history owner used by background and lifecycle persistence, writes only the protected superblock error region directly, stamps its checksum and error state, then panics. The planted reopen control changes from count 0 to the durable event; all 1,497 native tests and both target checks pass |
 | EXIT-GATE | UNCLAIMED | E4-10 final SMP=2 integration | DAX provider and real-image mounts complete; run the one final concurrent both-architecture boot only after all correctness and performance changes |
-| OPEN | UNCLAIMED | E4-08 performance | Correctness and coverage classification precede implementation; E4-10 final evidence follows the integrated candidate |
+| FOCUSED PASS | B3893-ext4-performance-audit | E4-08 performance | Current matched survey completed 80/80 batches per kernel. Cached pwrite fell 1,246.97 ns to 728.05 ns after repeated delayed writes stopped rereading the durable inode; remaining common syscall ratios are not ext4-specific evidence. E4-10 follows the integrated candidate |
 
 ## Finite completion scoreboard
 
 | Gate | Current result | Finite remainder |
 |---|---|---|
-| Native ext4 package | 1,497/1,497 pass, 0 fail, 0 ignored after B3892 preserves the error record before an errors=panic halt | Clean native gate |
+| Native ext4 package | 1,498/1,498 pass, 0 fail, 0 ignored after B3893 adds the delayed-mapping reuse control | Clean native gate |
 | Current severity | 0 critical; 0 high; 0 medium direct ext4/gate rows; 0 low | Direct severity ledger is clean |
 | Core ownership | Allocation/reuse, inode/cache, namespace/recovery, xattr, read/write/mmap/DIO and error/shutdown are reconciled with focused passing owners | Core owner reconciliation is complete; broader feature/media combinations remain qualification work |
 | Feature groups | MMP and ioctl groups focused-pass; BIGALLOC focused-pass with qualification open | Eight bounded qualification groups remain: geometry, formats, journal modes, fast commit, xattr/quota/orphan, DIO/DAX/swap/mmap/reclaim, BIGALLOC combinations, encryption/verity; resize/atomic/mount options is one unclassified group |
 | Linux KUnit registrations | 18/18 mapped, zero unmapped | Partial mappings retain explicit parameter gaps |
 | ext4 fstests | 14/71 recorded paired pass | 57 unrun |
 | generic fstests candidates | 20/809 recorded paired pass | 789 unrun or applicability-unclassified; these are candidates, not 789 implementation defects |
-| Performance | Historical matched survey still has ext4-adjacent read/write ratios above Linux; no current-main parity claim | One current matched E4-08 run after correctness is green, then repair reproduced ext4-owned regressions only |
+| Performance | B3893 current matched survey completed; pwrite 1,246.97 ns to 728.05 ns (41.6% reduction), 8.07x to 4.71x Linux. Common syscall/VFS/MM gaps remain outside ext4 attribution | E4-08 ext4-owned regression repaired; retain exact ratios without a parity claim |
 | Final runtime | Latest merged source passes both target checks; no current final runtime claim | One concurrent x86_64+aarch64 SMP=2 final boot after correctness and performance gates; no development boots |
 
 ## Stability contract
@@ -346,4 +346,4 @@ Test economy: first add one fault-sensitive reproduction for each missing contra
 
 ## Latest recorded performance boundary
 
-No matched timing run exists for current merged main `9e7db157b`. The latest B3657 survey predates this merge and contains 16 operation shapes. It records open+close 1.92x, named stat 1.41x, pread4KiB 3.61x, pwrite4KiB 3.17x, nullwritev 6.70x, madvise 3.90x, message pair 3.33x and empty poll 2.97x Linux time. Complete timings: `scratch/B3657-syscall-survey.csv`. No measured 1:1 claim. Descriptor-local reads prove bounded metadata work only.
+The B3893 matched current-main survey completed 80/80 batches per kernel. Final ratios are named stat 2.02x, open+close 2.75x, pread4KiB 3.88x, pwrite4KiB 4.71x, null writev 6.87x, madvise 4.29x, message pair 3.58x and empty poll 2.74x Linux time. The ext4-owned pwrite regression fell from 8.07x before repair; other operations moved together with run variance. Complete timings: `scratch/B3893-ext4-performance.csv`. No measured 1:1 claim.
