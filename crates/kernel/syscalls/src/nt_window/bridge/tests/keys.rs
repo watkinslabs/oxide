@@ -113,7 +113,7 @@ fn german() -> Layouts {
     Layouts::from_keymap(&Keymap { active: 0, layouts: alloc::vec![de] }, gui::DEFAULT_LOCALE)
 }
 fn deliver_on(state: &mut WindowManager, keys: &mut SysKeyLatch, event: &Record, layouts: &Layouts) -> bool {
-    apply_event(state, keys, &mut crate::nt_window::send::Queue::new(), event, Some(layouts), |_, _, _, _, _, _, _| panic!("unexpected pointer"))
+    apply_event(state, keys, &mut crate::nt_window::send::Queue::new(), event, Some(layouts), |_, _, _| panic!("unexpected pointer"))
 }
 
 /// On a German display the key at the US Y position is Z, and right Alt is

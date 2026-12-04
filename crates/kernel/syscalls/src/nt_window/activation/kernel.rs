@@ -159,6 +159,11 @@ pub(crate) fn display_focus_for_current(hwnd: u64, focused: bool) {
     klog::write_hex_u64(Live.active());
     klog::write_raw(b"\n");
     flow::display_focus(&mut Live, hwnd, focused);
+    // Losing the foreground releases the cursor clip, and the display lets
+    // the pointer go with it.
+    if !focused && crate::nt_window::user_input::release_clip_for_current() {
+        let _ = crate::nt_window::bridge::publish_clip_cursor_current(hwnd, None);
+    }
     wake_current();
 }
 

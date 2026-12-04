@@ -57,6 +57,11 @@ pub enum Opcode {
     /// A client surface placed over, or detached from, the window's client
     /// area (`client_surface`).
     ClientSurface = 13,
+    /// u32 confined (0 release, 1 confine); i32 left,top,right,bottom: the
+    /// cursor clip rectangle in desktop coordinates, right and bottom
+    /// exclusive. While confined the display holds the pointer inside the
+    /// rectangle and reports device motion as `Motion`.
+    ClipCursor = 14,
     /// u32 count; count records of Rect monitor, Rect workarea (each i32 x,y; u32 width,height).
     Monitors = 0x101,
     /// i32 x,y; u32 width,height.
@@ -82,6 +87,10 @@ pub enum Opcode {
     Damage = 0x109,
     /// Desktop scoped: the display's keyboard layouts (`keymap`).
     Keymap = 0x10a,
+    /// i32 dx,dy; i32 raw dx,dy: one relative pointer report while the
+    /// cursor is confined, as pointer motion and as the device's own
+    /// unaccelerated motion.
+    Motion = 0x10b,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +104,32 @@ pub struct Header { pub opcode: Opcode, pub length: u32, pub sequence: u64, pub 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect { pub x: i32, pub y: i32, pub width: u32, pub height: u32 }
+
+/// The `ClipCursor` record: absent releases the confinement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipCursor { pub rect: Option<(i32, i32, i32, i32)> }
+
+impl ClipCursor {
+    /// # C: O(1)
+    pub fn encode(self) -> Vec<u8> {
+        let (confined, (left, top, right, bottom)) = match self.rect { Some(rect) => (1u32, rect), None => (0, (0, 0, 0, 0)) };
+        let mut out = Vec::with_capacity(20);
+        out.extend_from_slice(&confined.to_le_bytes());
+        for value in [left, top, right, bottom] { out.extend_from_slice(&value.to_le_bytes()); }
+        out
+    }
+    /// An inverted rectangle confines nothing and is refused. # C: O(1)
+    pub fn decode(p: &[u8]) -> Result<Self, Error> {
+        if p.len() != 20 { return Err(Error::Length); }
+        let word = |at| u32_at(p, at).map(|value| value as i32);
+        let rect = (word(4)?, word(8)?, word(12)?, word(16)?);
+        match u32_at(p, 0)? {
+            0 => Ok(Self { rect: None }),
+            1 if rect.0 <= rect.2 && rect.1 <= rect.3 => Ok(Self { rect: Some(rect) }),
+            _ => Err(Error::Payload),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Monitor { pub monitor: Rect, pub workarea: Rect }
@@ -117,9 +152,9 @@ impl Opcode {
     /// # C: O(1)
     pub fn decode(value: u16) -> Result<Self, Error> {
         Ok(match value { 1 => Self::Create, 2 => Self::Destroy, 3 => Self::Visibility,
-            4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 11 => Self::Icon, 12 => Self::ExtendedFrame, 13 => Self::ClientSurface, 0x101 => Self::Monitors,
+            4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 11 => Self::Icon, 12 => Self::ExtendedFrame, 13 => Self::ClientSurface, 14 => Self::ClipCursor, 0x101 => Self::Monitors,
             0x102 => Self::Configure, 0x103 => Self::Key,
-            0x105 => Self::Pointer, 0x106 => Self::Close, 0x107 => Self::Ack, 0x108 => Self::Focus, 0x109 => Self::Damage, 0x10a => Self::Keymap, _ => return Err(Error::Opcode) })
+            0x105 => Self::Pointer, 0x106 => Self::Close, 0x107 => Self::Ack, 0x108 => Self::Focus, 0x109 => Self::Damage, 0x10a => Self::Keymap, 0x10b => Self::Motion, _ => return Err(Error::Opcode) })
     }
     /// # C: O(1)
     pub fn from_backend(self) -> bool { (self as u16) >= Self::Monitors as u16 }
@@ -151,7 +186,8 @@ impl Header {
             Opcode::Geometry | Opcode::Configure | Opcode::Key | Opcode::Position | Opcode::Damage => n == 16,
             // Position, buttons, and both wheel axes: a tilt wheel is a
             // separate axis, not a second reading of the vertical one.
-            Opcode::Pointer => n == 20,
+            Opcode::Pointer | Opcode::ClipCursor => n == 20,
+            Opcode::Motion => n == 16,
             Opcode::Title => n <= MAX_TITLE,
             Opcode::Frame => n >= FRAME_HEADER_BYTES,
             Opcode::Caret => n >= caret::HEADER_BYTES && n <= caret::HEADER_BYTES + caret::MAX_MASK_BYTES,
@@ -296,6 +332,7 @@ impl Record {
             Opcode::Icon => icon::validate_payload(p)?,
             Opcode::ExtendedFrame => { extended_frame::ExtendedFrame::decode(p)?; }
             Opcode::ClientSurface => { client_surface::ClientSurface::decode(p)?; }
+            Opcode::ClipCursor => { ClipCursor::decode(p)?; }
             _ => {}
         } Ok(())
     }
@@ -352,3 +389,7 @@ mod commit_tests;
 #[cfg(test)]
 #[path="nt_compositor/tests/key_only.rs"]
 mod key_only_tests;
+
+#[cfg(test)]
+#[path="nt_compositor/tests/clip_cursor.rs"]
+mod clip_cursor_tests;

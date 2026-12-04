@@ -68,6 +68,36 @@ pub(crate) fn device_info_length(command: u32, handle: u64) -> Option<u32> {
     }
 }
 
+/// `GetLastError` values the raw-data reads report.
+pub(crate) const ERROR_INVALID_HANDLE: u32 = 6;
+pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
+pub(crate) const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+/// What the raw-data query does with the record it names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RawDataAnswer {
+    /// No buffer: store the size the command needs and answer zero.
+    Size(u32),
+    /// Write these leading bytes of the encoded record and answer their count.
+    Data { bytes: [u8; RAWINPUT_BYTES], len: usize },
+    /// Refuse with this error.
+    Refuse(u32),
+}
+
+/// The raw-data query's decision, in the reference's order: an unknown
+/// handle, then a wrong header size, then an unknown command; a header
+/// request reports the whole record's size in the header it writes.
+/// `capacity` is `*pcbSize`, read only when there is a buffer. # C: O(1)
+pub(crate) fn raw_data_answer(record: Option<RawRecord>, command: u32, header_size: u64, capacity: Option<u32>) -> RawDataAnswer {
+    let Some(record) = record else { return RawDataAnswer::Refuse(ERROR_INVALID_HANDLE); };
+    if header_size != RAWINPUTHEADER_BYTES as u64 { return RawDataAnswer::Refuse(ERROR_INVALID_PARAMETER); }
+    let header_only = match command { RID_HEADER => true, RID_INPUT => false, _ => return RawDataAnswer::Refuse(ERROR_INVALID_PARAMETER) };
+    let len = raw_data_size(&record, header_only);
+    let Some(capacity) = capacity else { return RawDataAnswer::Size(len as u32); };
+    if (capacity as usize) < len { return RawDataAnswer::Refuse(ERROR_INSUFFICIENT_BUFFER); }
+    RawDataAnswer::Data { bytes: record.encode(), len }
+}
+
 #[cfg(target_os = "oxide-kernel")]
 #[path = "rawinput_raw/kernel.rs"]
 pub(super) mod kernel;

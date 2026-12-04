@@ -43,6 +43,8 @@ mod trace;
 mod keyboard;
 #[path = "x11/client_surface.rs"]
 mod client_surface;
+#[path = "x11/clip.rs"]
+mod clip;
 pub use decode::decode_event;
 
 #[derive(Debug)]
@@ -73,7 +75,10 @@ pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keym
     /// rectangle they cover in it (`client_surface`).
     client_surfaces: BTreeMap<Xid, (u32, Rect)>, down_keys: BTreeMap<u8, bool>, extra_buttons: u32, pending: VecDeque<BridgeEvent>,
     /// The display's keymap record, described once (`keyboard`).
-    layouts: Option<syscall::nt_compositor::keymap::Keymap> }
+    layouts: Option<syscall::nt_compositor::keymap::Keymap>,
+    /// The input extension once a clip first needs it, and the confinement
+    /// in force (`clip`).
+    raw: Option<clip::RawInput>, clip: Option<clip::Clip> }
 
 #[derive(Clone, Copy)] struct Atoms { wm_protocols: ffi::Atom, wm_delete: ffi::Atom, wm_transient_for: ffi::Atom, net_wm_name: ffi::Atom, utf8_string: ffi::Atom, net_workarea: ffi::Atom, net_current_desktop: ffi::Atom, net_active_window: ffi::Atom, net_wm_state: ffi::Atom, net_wm_state_above: ffi::Atom, net_wm_user_time: ffi::Atom, net_wm_icon: ffi::Atom }
 
@@ -155,7 +160,7 @@ impl Backend {
         if state.is_null() { unsafe { ffi::xkb_keymap_unref(keymap); ffi::xkb_context_unref(context); ffi::xcb_disconnect(conn); } return Err(BackendError::X11); }
         Self::stage(started, "keymap-ready");
         let max_request_bytes = (unsafe { ffi::xcb_get_maximum_request_length(conn) } as usize).saturating_mul(4).min(64 * 1024);
-        Ok(Self { readback: readback::State::default(), conn, keymap, state, context, max_request_bytes, root, visual: screen.root_visual, depth: screen.root_depth, screen: screen_rect, atoms, windows: BTreeMap::new(), xid_to_hwnd: BTreeMap::new(), client_surfaces: BTreeMap::new(), down_keys: BTreeMap::new(), extra_buttons: 0, pending: VecDeque::new(), layouts: None }.with_keymap())
+        Ok(Self { readback: readback::State::default(), conn, keymap, state, context, max_request_bytes, root, visual: screen.root_visual, depth: screen.root_depth, screen: screen_rect, atoms, windows: BTreeMap::new(), xid_to_hwnd: BTreeMap::new(), client_surfaces: BTreeMap::new(), down_keys: BTreeMap::new(), extra_buttons: 0, pending: VecDeque::new(), layouts: None, raw: None, clip: None }.with_keymap())
     }
 
     /// Queue the keymap record, the first thing the kernel hears after the
@@ -200,7 +205,8 @@ impl Backend {
             BridgeCommand::Caret { hwnd, snapshot } => { self.update_caret(hwnd, snapshot)?; Ok(Vec::new()) }
             BridgeCommand::Commit { hwnd } => { self.commit(hwnd)?; Ok(Vec::new()) }
             BridgeCommand::ExtendedFrame { hwnd, band } => { self.set_extended_frame(hwnd, band)?; Ok(Vec::new()) }
-            BridgeCommand::Destroy { hwnd } => { self.destroy(hwnd)?; Ok(Vec::new()) }
+            BridgeCommand::Destroy { hwnd } => { if self.clip_window() == Some(hwnd) { self.release_clip(); } self.destroy(hwnd)?; Ok(Vec::new()) }
+            BridgeCommand::ClipCursor { hwnd, rect } => { self.clip_cursor(hwnd, rect)?; Ok(Vec::new()) }
             BridgeCommand::ClientSurface { hwnd, surface } => { self.client_surface(hwnd, surface)?; Ok(Vec::new()) }
         }
     }
@@ -448,6 +454,9 @@ impl Backend {
     /// for the fourth and fifth buttons, so their mask is carried here.
     fn map_pointer(&mut self, input: InputEvent) -> Option<BridgeEvent> {
         let (hwnd, x, y, state, transition) = match input {
+            // A confined pointer does not move where core motion reports it;
+            // its motion arrives as raw device motion instead (`clip`).
+            InputEvent::Motion { .. } if self.clip_window().is_some() => return None,
             InputEvent::Motion { hwnd, x, y, state } => (hwnd, x, y, state, None),
             InputEvent::Button { hwnd, press, button, x, y, state } => (hwnd, x, y, state, Some((press, button))),
             other => return Some(BridgeEvent::Input(other)),

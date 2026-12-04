@@ -15,12 +15,12 @@ pub(crate) fn event(opcode: Opcode, id: WindowId, payload: Vec<u8>) -> Record {
 }
 pub(crate) fn words(values: &[u32]) -> Vec<u8> { values.iter().flat_map(|word| word.to_le_bytes()).collect() }
 pub(crate) fn deliver(state: &mut WindowManager, event: &Record) -> bool {
-    apply_event(state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), event, None, |_, _, _, _, _, _, _| panic!("unexpected pointer"))
+    apply_event(state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), event, None, |_, _, _| panic!("unexpected pointer"))
 }
 /// Deliver against a latch the caller keeps, so a run of key transitions is
 /// decided against the state the ones before it left.
 pub(crate) fn deliver_keys(state: &mut WindowManager, keys: &mut SysKeyLatch, event: &Record) -> bool {
-    apply_event(state, keys, &mut crate::nt_window::send::Queue::new(), event, None, |_, _, _, _, _, _, _| panic!("unexpected pointer"))
+    apply_event(state, keys, &mut crate::nt_window::send::Queue::new(), event, None, |_, _, _| panic!("unexpected pointer"))
 }
 pub(crate) fn next(state: &mut WindowManager) -> Option<WinMessage> {
     state.peek_for_thread(17, gui::MessageFilter { hwnd: None, first: 0, last: 0 }, true)
@@ -31,7 +31,7 @@ fn configure_packet_queues_owner_callbacks_before_geometry_changes(){
     let mut state=WindowManager::new();let id=state.create(17,None,42).unwrap();
     let old=WindowRect{left:0,top:0,right:300,bottom:200};state.set_rect(id,old).unwrap();
     let record=event(Opcode::Configure,id,words(&[10,20,400,250]));let mut sent=crate::nt_window::send::Queue::new();
-    assert!(apply_event(&mut state,&mut SysKeyLatch::default(),&mut sent,&record, None, |_,_,_,_,_,_,_|false));
+    assert!(apply_event(&mut state,&mut SysKeyLatch::default(),&mut sent,&record, None, |_,_,_|false));
     assert_eq!(state.rect(id),Some(old));assert!(sent.has_for_tid(17),"the display geometry waits for the window's thread");assert!(!sent.has_for_tid(18));
     assert!(next(&mut state).is_none(),"WM_SIZE must follow the nonclient callback, not packet arrival");
 }
@@ -140,12 +140,25 @@ fn pointer_forwards_absolute_signed_client_coordinates_and_win32_buttons_once() 
     let (mut state, id) = state();
     let record = event(Opcode::Pointer, id, words(&[-4i32 as u32, 12, gui::MK_LBUTTON as u32, -120i32 as u32, 120]));
     let mut calls = 0;
-    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |owner, target, x, y, buttons, wheel, hwheel| {
+    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |owner, target, report| {
         calls += 1;
         assert!(owner.get(target).is_some());
-        assert_eq!((target, x, y, buttons, wheel, hwheel), (id, -4, 12, 1, -120, 120)); true
+        assert_eq!((target, report), (id, PointerReport::Absolute { x: -4, y: 12, buttons: 1, wheel: -120, hwheel: 120 })); true
     }));
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn confined_motion_forwards_the_pointer_delta_and_the_device_delta() {
+    let (mut state, id) = state();
+    let record = event(Opcode::Motion, id, words(&[5, -7i32 as u32, 4, -6i32 as u32]));
+    let mut seen = None;
+    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |_, target, report| {
+        seen = Some((target, report)); true
+    }));
+    assert_eq!(seen, Some((id, PointerReport::Relative { delta: (5, -7), raw: (4, -6) })));
+    let short = Record { header: wire::Header { length: 12, ..record.header }, payload: record.payload[..12].to_vec() };
+    assert!(!apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &short, None, |_, _, _| true), "a short motion record is refused");
 }
 
 #[test]
@@ -188,9 +201,7 @@ fn bridge_pointer_reaches_canonical_capture_queue() {
     state.set_rect(capture, WindowRect { left: 100, top: 200, right: 300, bottom: 400 }).unwrap();
     state.set_capture(17, capture).unwrap();
     let record = event(Opcode::Pointer, id, words(&[1, 2, gui::MK_LBUTTON as u32, 120, -120i32 as u32]));
-    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |state, id, x, y, buttons, wheel, hwheel| {
-        state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok()
-    }));
+    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |state, id, report| report.apply(state, id).is_ok()));
     let motion = next(&mut state).unwrap();
     // Capture redirects delivery only: the point is queued where it is on
     // screen, and the retrieval's hit test is what translates it.
@@ -382,7 +393,7 @@ fn a_desktop_click_becomes_a_button_down_and_up_on_the_window_queue() {
     let (mut state, id) = state();
     let deliver_pointer = |state: &mut WindowManager, buttons: u32| {
         let record = event(Opcode::Pointer, id, words(&[9, 11, buttons, 0, 0]));
-        apply_event(state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |state, id, x, y, buttons, wheel, hwheel| state.post_compositor_pointer(id, x, y, buttons, wheel, hwheel).is_ok())
+        apply_event(state, &mut SysKeyLatch::default(), &mut crate::nt_window::send::Queue::new(), &record, None, |state, id, report| report.apply(state, id).is_ok())
     };
     assert!(deliver_pointer(&mut state, gui::MK_LBUTTON as u32));
     assert!(deliver_pointer(&mut state, 0));
@@ -402,7 +413,7 @@ fn a_desktop_click_becomes_a_button_down_and_up_on_the_window_queue() {
 fn a_desktop_focus_report_reaches_the_windows_thread_and_keys_follow_the_focus() {
     let (mut state, id) = state();
     let mut sent = crate::nt_window::send::Queue::new();
-    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut sent, &event(Opcode::Focus, id, words(&[1])), None, |_, _, _, _, _, _, _| false));
+    assert!(apply_event(&mut state, &mut SysKeyLatch::default(), &mut sent, &event(Opcode::Focus, id, words(&[1])), None, |_, _, _| false));
     assert_eq!(sent.queued(17), alloc::vec![(id.raw() as u64, crate::nt_window::internal_message::WM_WINE_DISPLAY_FOCUS, 1, 0)]);
     state.set_active(Some(id)).unwrap();
     state.set_focus(17, Some(id)).unwrap();

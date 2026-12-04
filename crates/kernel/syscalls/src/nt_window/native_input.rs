@@ -33,19 +33,24 @@ pub(super) fn publish(entries: &[GuiEntry]) { input::set_native_key_focus(key_ow
 
 /// The compositor binding and GUI message queues are consulted in kworker context.
 fn deliver(event: Event) {
-    let wait = {
+    let waits = {
         let mut entries = GUI.lock();
         let Some(index) = foreground(&entries) else { return; };
         let entry = &mut entries[index];
         let result = match event {
-            Event::Key { code, pressed, repeat } => entry.state.post_focused_key(code, pressed, repeat),
+            Event::Key { code, pressed, repeat } => entry.state.post_focused_key(code, pressed, repeat).map(|()| None),
             Event::Mouse { ty, code, value } => entry.state.post_hardware_mouse(ty, code, value),
         };
+        let wait = alloc::sync::Arc::clone(&entry.wait);
         match result {
-            Ok(()) => Some(alloc::sync::Arc::clone(&entry.wait)),
-            Err(WindowError::QueueFull) => { klog::kwarn!("nt input: foreground window queue full"); None }
-            Err(_) => None,
+            Ok(raw) => {
+                let mut waits = alloc::vec![wait];
+                if let Some(mouse) = raw { waits.extend(super::raw_dispatch::mouse(&mut entries, index, mouse)); }
+                waits
+            }
+            Err(WindowError::QueueFull) => { klog::kwarn!("nt input: foreground window queue full"); alloc::vec::Vec::new() }
+            Err(_) => alloc::vec::Vec::new(),
         }
     };
-    if let Some(wait) = wait { wait.wake_all(); }
+    for wait in waits { wait.wake_all(); }
 }

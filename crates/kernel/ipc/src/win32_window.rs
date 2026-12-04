@@ -297,7 +297,9 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
     /// Extra information this thread set, which the next retrieval resets.
     message_extra: i64,
     /// Pointers this thread has seen, in the order they were first reported.
-    pointers: Vec<pointer::Pointer> }
+    pointers: Vec<pointer::Pointer>,
+    /// Handle and record of the `WM_INPUT` last retrieved, and the last handle issued (`rawinput::queue`).
+    raw_current: Option<(u64, rawinput::RawRecord)>, raw_handle: u32 }
 
 mod message_queue;
 

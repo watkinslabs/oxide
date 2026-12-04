@@ -263,6 +263,7 @@ pub(crate) fn placement_context_for_current(hwnd: u64) -> Option<crate::nt_wine_
 }
 
 #[path = "nt_window/native_input.rs"] mod native_input;
+#[path = "nt_window/raw_dispatch.rs"] mod raw_dispatch;
 
 // Module manifest: dispatch routes canonical GUI operations; menu owns menu adapters.
 #[path = "nt_window/dispatch.rs"]

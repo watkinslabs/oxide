@@ -85,7 +85,7 @@ pub(crate) fn kill_system_timer_for_current(hwnd: u64, id: u64) -> bool {
 /// Inject one pointer transition through the canonical hardware path.
 /// # C: O(N_windows + N_queues)
 pub(crate) fn inject_mouse_for_current(ev_type: u16, code: u16, value: i32) -> bool {
-    with_state_waking(|state| state.post_hardware_mouse(ev_type, code, value).is_ok()).unwrap_or(false)
+    super::super::raw_dispatch::inject_mouse_for_current(ev_type, code, value)
 }
 
 /// Inject one key transition on the focused window. # C: O(N_windows + N_queues)

@@ -31,6 +31,28 @@ pub(crate) fn clip_cursor_for_current(rect: Option<WindowRect>) -> bool {
     with_state_mut(|state| state.clip_cursor(rect, screen, now_ms())).unwrap_or(false)
 }
 
+/// What the display must do about the calling process's clip: the window
+/// whose surface the pointer is held by (the active one, else the focused
+/// one) and the rectangle, absent to release the pointer. # C: O(N_nt_processes)
+pub(crate) fn clip_confinement_for_current() -> Option<(u64, Option<WindowRect>)> {
+    let screen = virtual_screen();
+    with_state(|state| {
+        let window = state.active_window().or(state.focused())?;
+        Some((window.raw() as u64, state.confinement(screen)))
+    })?
+}
+
+/// Release the calling process's clip, as a change of foreground does.
+/// Answers whether one was confining the pointer. # C: O(N_nt_processes)
+pub(crate) fn release_clip_for_current() -> bool {
+    let screen = virtual_screen();
+    with_state_mut(|state| {
+        let confining = state.confinement(screen).is_some();
+        state.clip_cursor(None, screen, now_ms());
+        confining
+    }).unwrap_or(false)
+}
+
 /// # C: O(N_nt_processes)
 pub(crate) fn clip_cursor_rect_for_current() -> Option<WindowRect> {
     let screen = virtual_screen();

@@ -52,6 +52,9 @@ pub enum BridgeCommand {
     Destroy { hwnd: u32 },
     /// Place a client surface over the window's client area, or forget it.
     ClientSurface { hwnd: u32, surface: wire::client_surface::ClientSurface },
+    /// Hold the pointer inside the desktop rectangle (left, top, right,
+    /// bottom; right and bottom exclusive) on the window's behalf, or let it go.
+    ClipCursor { hwnd: u32, rect: Option<Rect> },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,6 +71,9 @@ pub enum BridgeEvent {
     Keymap(syscall::nt_compositor::keymap::Keymap),
     Close { hwnd: u32 },
     Destroyed { hwnd: u32 },
+    /// Device motion read while the cursor is confined: whole-pixel pointer
+    /// motion and the device's own unaccelerated motion.
+    Motion { hwnd: u32, delta: (i32, i32), raw: (i32, i32) },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -168,6 +174,7 @@ fn decode_command(opcode: Opcode, hwnd: u64, p: &[u8]) -> Result<BridgeCommand, 
         Opcode::Destroy => BridgeCommand::Destroy { hwnd: id },
         Opcode::ClientSurface => BridgeCommand::ClientSurface { hwnd: id, surface: wire::client_surface::ClientSurface::decode(p).map_err(|_| TransportError::Unsupported)? },
         Opcode::Commit => BridgeCommand::Commit { hwnd: id },
+        Opcode::ClipCursor => BridgeCommand::ClipCursor { hwnd: id, rect: wire::ClipCursor::decode(p).map_err(|_| TransportError::Unsupported)?.rect.map(|(left, top, right, bottom)| Rect { left, top, right, bottom }) },
         Opcode::Reparent => BridgeCommand::Reparent { hwnd:id, parent:u32::try_from(wire::u64_at(p,0).map_err(|_| TransportError::Unsupported)?).map_err(|_| TransportError::Unsupported)?, rect:window_rect_from_wire(&p[8..])? },
         Opcode::ExtendedFrame => BridgeCommand::ExtendedFrame { hwnd: id, band: wire::extended_frame::ExtendedFrame::decode(p).map_err(|_| TransportError::InvalidFrame)? },
         Opcode::Icon => BridgeCommand::SetIcon { hwnd: id, images: wire::icon::decode(p).map_err(|_| TransportError::InvalidFrame)? },
@@ -192,6 +199,11 @@ pub(crate) fn encode_event(event: &BridgeEvent, next: u64) -> Result<(Opcode, u6
         BridgeEvent::Configure { hwnd, rect } => Ok((Opcode::Configure, *hwnd as u64, wire_rect(*rect)?, next)),
         BridgeEvent::Damage { hwnd, rect } => Ok((Opcode::Damage, *hwnd as u64, wire_rect(*rect)?, next)),
         BridgeEvent::Close { hwnd } => Ok((Opcode::Close, *hwnd as u64, Vec::new(), next)),
+        BridgeEvent::Motion { hwnd, delta, raw } => {
+            let mut p = Vec::with_capacity(16);
+            for value in [delta.0, delta.1, raw.0, raw.1] { p.extend_from_slice(&value.to_le_bytes()); }
+            Ok((Opcode::Motion, *hwnd as u64, p, next))
+        }
         BridgeEvent::Destroyed { hwnd } => Ok((Opcode::Ack, *hwnd as u64, 0u32.to_le_bytes().to_vec(), next)),
         BridgeEvent::Input(InputEvent::Scan { hwnd, press, scan, modifiers, locks }) => {
             if *scan & 0xff == 0 || *scan >= syscall::nt_compositor::keymap::SCAN_LIMIT || *modifiers & !crate::keyboard::KEY_PREVIOUS != 0
