@@ -28,24 +28,24 @@ impl Client {
         let mut response = vec![0u8; length]; self.stream.read_exact(&mut response)?; decode_response(&response).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid registry response"))
     }
 
-    /// Open a key from a Windows UTF-16 subkey string. # C: O(name length)
-    pub fn open_utf16(&mut self, root: Root, subkey: &[u16]) -> io::Result<Response> {
-        self.execute(Request::Open { root, subkey: utf16_text(subkey).map_err(invalid_input)? })
+    /// Open a key from a Windows UTF-16 subkey string with `access`. # C: O(name length)
+    pub fn open_utf16(&mut self, root: Root, subkey: &[u16], access: u32) -> io::Result<Response> {
+        self.execute(Request::Open { root, subkey: utf16_text(subkey).map_err(invalid_input)?, access })
     }
 
-    /// Create a key from a Windows UTF-16 subkey string. # C: O(name length)
-    pub fn create_utf16(&mut self, root: Root, subkey: &[u16]) -> io::Result<Response> {
-        self.execute(Request::Create { root, subkey: utf16_text(subkey).map_err(invalid_input)?, options: 0 })
+    /// Create a key from a Windows UTF-16 subkey string with `access`. # C: O(name length)
+    pub fn create_utf16(&mut self, root: Root, subkey: &[u16], access: u32) -> io::Result<Response> {
+        self.execute(Request::Create { root, subkey: utf16_text(subkey).map_err(invalid_input)?, options: 0, access, security: None })
     }
 
-    /// Open a key relative to an existing Windows handle. # C: O(name length)
-    pub fn open_relative_utf16(&mut self, key: KeyHandle, subkey: &[u16]) -> io::Result<Response> {
-        self.execute(Request::OpenRelative { key, subkey: utf16_text(subkey).map_err(invalid_input)? })
+    /// Open a key relative to an existing Windows handle with `access`. # C: O(name length)
+    pub fn open_relative_utf16(&mut self, key: KeyHandle, subkey: &[u16], access: u32) -> io::Result<Response> {
+        self.execute(Request::OpenRelative { key, subkey: utf16_text(subkey).map_err(invalid_input)?, access })
     }
 
-    /// Create a key relative to an existing Windows handle. # C: O(name length)
-    pub fn create_relative_utf16(&mut self, key: KeyHandle, subkey: &[u16]) -> io::Result<Response> {
-        self.execute(Request::CreateRelative { key, subkey: utf16_text(subkey).map_err(invalid_input)?, options: 0 })
+    /// Create a key relative to an existing Windows handle with `access`. # C: O(name length)
+    pub fn create_relative_utf16(&mut self, key: KeyHandle, subkey: &[u16], access: u32) -> io::Result<Response> {
+        self.execute(Request::CreateRelative { key, subkey: utf16_text(subkey).map_err(invalid_input)?, options: 0, access, security: None })
     }
 
     /// Rename an open key through the canonical registry owner. # C: O(subtree)
@@ -91,10 +91,10 @@ fn utf16_text(units: &[u16]) -> Result<String, Error> {
 fn encode_request(request: &Request) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     match request {
-        Request::Open { root, subkey } => { out.extend_from_slice(&[1, root_code(*root)]); put_text(&mut out, subkey)?; }
-        Request::Create { root, subkey, options } => { out.extend_from_slice(&[2, root_code(*root)]); put_text(&mut out, subkey)?; put_u32(&mut out, *options); }
-        Request::OpenRelative { key, subkey } => { out.push(8); put_u64(&mut out, key.raw()); put_text(&mut out, subkey)?; }
-        Request::CreateRelative { key, subkey, options } => { out.push(9); put_u64(&mut out, key.raw()); put_text(&mut out, subkey)?; put_u32(&mut out, *options); }
+        Request::Open { root, subkey, access } => { out.extend_from_slice(&[registry_wire::OPEN, root_code(*root)]); put_text(&mut out, subkey)?; put_u32(&mut out, *access); }
+        Request::Create { root, subkey, options, access, security } => { out.extend_from_slice(&[registry_wire::CREATE, root_code(*root)]); put_text(&mut out, subkey)?; put_u32(&mut out, *options); put_u32(&mut out, *access); put_bytes(&mut out, security.as_deref().unwrap_or_default())?; }
+        Request::OpenRelative { key, subkey, access } => { out.push(registry_wire::OPEN_RELATIVE); put_u64(&mut out, key.raw()); put_text(&mut out, subkey)?; put_u32(&mut out, *access); }
+        Request::CreateRelative { key, subkey, options, access, security } => { out.push(registry_wire::CREATE_RELATIVE); put_u64(&mut out, key.raw()); put_text(&mut out, subkey)?; put_u32(&mut out, *options); put_u32(&mut out, *access); put_bytes(&mut out, security.as_deref().unwrap_or_default())?; }
         Request::Rename { key, name } => { out.push(10); put_u64(&mut out, key.raw()); put_text(&mut out, name)?; }
         Request::Set { key, name, value } => { out.push(3); put_u64(&mut out, key.raw()); put_text(&mut out, name)?; put_u32(&mut out, value.kind as u32); put_bytes(&mut out, &value.data)?; }
         Request::DeleteValue { key, name } => { out.push(registry_wire::DELETE_VALUE); put_u64(&mut out, key.raw()); put_text(&mut out, name)?; }
@@ -112,6 +112,8 @@ fn encode_request(request: &Request) -> Result<Vec<u8>, Error> {
         Request::Subscribe { key, filter, subtree } => { out.push(registry_wire::SUBSCRIBE); put_u64(&mut out, key.raw()); put_u64(&mut out, *filter); out.push(*subtree as u8); }
         Request::PollSubscription { subscription } => { out.push(registry_wire::POLL_SUBSCRIPTION); put_u64(&mut out, *subscription); }
         Request::Unsubscribe { subscription } => { out.push(registry_wire::UNSUBSCRIBE); put_u64(&mut out, *subscription); }
+        Request::QuerySecurity { key, info } => { out.push(registry_wire::QUERY_SECURITY); put_u64(&mut out, key.raw()); put_u32(&mut out, *info); }
+        Request::SetSecurity { key, info, descriptor } => { out.push(registry_wire::SET_SECURITY); put_u64(&mut out, key.raw()); put_u32(&mut out, *info); put_bytes(&mut out, descriptor)?; }
     } Ok(out)
 }
 
@@ -119,10 +121,10 @@ fn decode_response(frame: &[u8]) -> Result<Response, Error> {
     let Some(&code) = frame.first() else { return Err(Error::InvalidFile) };
     let response = match code {
         0 if frame.len() == 1 => Response::Success,
-        1 if frame.len() == 9 => Response::Handle(KeyHandle(u64::from_le_bytes(frame[1..9].try_into().unwrap()))),
-        registry_wire::RESPONSE_CREATED if frame.len() == 10 && frame[9] <= 1 => Response::Created { handle: KeyHandle(u64::from_le_bytes(frame[1..9].try_into().unwrap())), created: frame[9] == 1 },
+        registry_wire::RESPONSE_HANDLE if frame.len() == 13 => Response::Handle { handle: KeyHandle(u64::from_le_bytes(frame[1..9].try_into().unwrap())), granted: u32::from_le_bytes(frame[9..13].try_into().unwrap()) },
+        registry_wire::RESPONSE_CREATED if frame.len() == 14 && frame[9] <= 1 => Response::Created { handle: KeyHandle(u64::from_le_bytes(frame[1..9].try_into().unwrap())), created: frame[9] == 1, granted: u32::from_le_bytes(frame[10..14].try_into().unwrap()) },
         2 => { let mut at = 1; let kind = ValueType::decode(take_u32(frame, &mut at).ok_or(Error::InvalidFile)?).ok_or(Error::InvalidFile)?; Response::Value(Value { kind, data: take_bytes(frame, &mut at)?.to_vec() }) },
-        3 if frame.len() == 2 => Response::Failure(match frame[1] { 1 => Error::InvalidPath, 2 => Error::MissingKey, 3 => Error::MissingValue, 4 => Error::InvalidFile, 5 => Error::Io("remote I/O failure".into()), 6 => Error::Deleted, registry_wire::ERROR_ACCESS_DENIED => Error::AccessDenied, registry_wire::ERROR_CHILD_MUST_BE_VOLATILE => Error::ChildMustBeVolatile, _ => return Err(Error::InvalidFile) }),
+        registry_wire::RESPONSE_FAILURE if frame.len() == 2 => Response::Failure(crate::wire::error_from_code(frame[1]).ok_or(Error::InvalidFile)?),
         registry_wire::RESPONSE_KEYS => { let mut at = 1; let count = take_u32(frame, &mut at).ok_or(Error::InvalidFile)? as usize; if count > super::MAX_RECORDS as usize { return Err(Error::InvalidFile); } let mut keys = Vec::with_capacity(count); for _ in 0..count { keys.push(String::from_utf8(take_bytes(frame, &mut at)?.to_vec()).map_err(|_| Error::InvalidFile)?); } if at != frame.len() { return Err(Error::InvalidFile); } Response::Keys(keys) },
         registry_wire::RESPONSE_VALUES => { let mut at = 1; let count = take_u32(frame, &mut at).ok_or(Error::InvalidFile)? as usize; if count > super::MAX_RECORDS as usize { return Err(Error::InvalidFile); } let mut values = Vec::with_capacity(count); for _ in 0..count { let name = String::from_utf8(take_bytes(frame, &mut at)?.to_vec()).map_err(|_| Error::InvalidFile)?; let kind = ValueType::decode(take_u32(frame, &mut at).ok_or(Error::InvalidFile)?).ok_or(Error::InvalidFile)?; let data = take_bytes(frame, &mut at)?.to_vec(); values.push((name, Value { kind, data })); } if at != frame.len() { return Err(Error::InvalidFile); } Response::Values(values) },
         registry_wire::RESPONSE_KEY_INFO => { let mut at = 1; let name = String::from_utf8(take_bytes(frame, &mut at)?.to_vec()).map_err(|_| Error::InvalidFile)?; let subkeys = take_u32(frame, &mut at).ok_or(Error::InvalidFile)?; let max_subkey = take_u32(frame, &mut at).ok_or(Error::InvalidFile)?; let values = take_u32(frame, &mut at).ok_or(Error::InvalidFile)?; let max_value_name = take_u32(frame, &mut at).ok_or(Error::InvalidFile)?; let max_value_data = take_u32(frame, &mut at).ok_or(Error::InvalidFile)?; if at != frame.len() { return Err(Error::InvalidFile); } Response::KeyInfo(KeyInfo { name, subkeys, max_subkey, values, max_value_name, max_value_data }) },
@@ -159,7 +161,7 @@ mod tests {
         let server_database = database.clone();
         let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); serve_connection(&mut stream, &mut store).unwrap(); });
         let mut client = Client::connect(&socket).unwrap();
-        let key = match client.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0 }).unwrap() { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+        let key = match client.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap() { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
         assert_eq!(client.execute(Request::QueryPath { key }).unwrap(), Response::Text("HKCU\\Software\\Oxide".into()));
         assert_eq!(client.execute(Request::Set { key, name: "Build".into(), value: Value { kind: ValueType::Dword, data: vec![7, 0, 0, 0] } }).unwrap(), Response::Success);
         assert_eq!(client.execute(Request::Query { key, name: "build".into() }).unwrap(), Response::Value(Value { kind: ValueType::Dword, data: vec![7, 0, 0, 0] }));
@@ -167,8 +169,8 @@ mod tests {
         assert_eq!(client.enum_keys(key).unwrap(), Response::Keys(Vec::new()));
         assert_eq!(client.flush(key).unwrap(), Response::Success);
         let child_name: Vec<u16> = "Child".encode_utf16().chain([0]).collect();
-        let child = match client.create_relative_utf16(key, &child_name).unwrap() { Response::Created { handle: child, .. } => child, response => panic!("unexpected response: {response:?}") };
-        assert_eq!(client.open_relative_utf16(key, &child_name).unwrap(), Response::Handle(KeyHandle(child.raw() + 1)));
+        let child = match client.create_relative_utf16(key, &child_name, ntsec::access::KEY_READ).unwrap() { Response::Created { handle: child, .. } => child, response => panic!("unexpected response: {response:?}") };
+        assert_eq!(client.open_relative_utf16(key, &child_name, ntsec::access::KEY_READ).unwrap(), Response::Handle { handle: KeyHandle(child.raw() + 1), granted: ntsec::access::KEY_READ });
         drop(client); server.join().unwrap(); let _ = std::fs::remove_file(socket); let _ = std::fs::remove_file(database);
     }
 

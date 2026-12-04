@@ -503,6 +503,12 @@ must use grouped paths from day one.
     decoding plus reusable direct-dictionary work memory. Filesystems, swap,
     and hibernation consume it; none carries a second match finder or decoder.
 
+19b. `crates/shared/ntsec` owns the NT security model: SID/ACL/descriptor
+    encoding, the access check, ACE inheritance and the token identity of
+    Unix credentials. The kernel NT personality (tokens, `NtAccessCheck`, key
+    object rights) and the Windows registry service consume it; neither
+    carries a second access check or identity derivation (`31ac§3`).
+
 20. `crates/kernel/wireless` owns cfg80211 (`66`): the radio registry, channels,
     regulatory state, the scan/BSS cache, the connect state machine, key rules,
     station reporting, and the nl80211 family. It is a leaf over `netlink`,

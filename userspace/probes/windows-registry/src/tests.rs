@@ -5,12 +5,12 @@ fn registry_store_persists_case_insensitive_keys_and_values() {
     let path = std::env::temp_dir().join(format!("oxide-registry-store-{}.db", std::process::id()));
     let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0 }) { Response::Created { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
     assert_eq!(store.execute(Request::Set { key, name: "InstallPath".into(), value: Value { kind: ValueType::String, data: b"C:\\Oxide".to_vec() } }), Response::Success);
     assert_eq!(store.execute(Request::Flush { key }), Response::Success);
     drop(store);
     let mut reopened = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let opened = match reopened.execute(Request::Open { root: Root::CurrentUser, subkey: "software\\oxide".into() }) { Response::Handle(key) => key, other => panic!("unexpected response: {other:?}") };
+    let opened = match reopened.execute(Request::Open { root: Root::CurrentUser, subkey: "software\\oxide".into(), access: ntsec::access::MAXIMUM_ALLOWED }) { Response::Handle { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
     assert_eq!(reopened.execute(Request::Query { key: opened, name: "installpath".into() }), Response::Value(Value { kind: ValueType::String, data: b"C:\\Oxide".to_vec() }));
     let _ = fs::remove_file(path);
 }
@@ -73,7 +73,7 @@ fn rename_rebases_subtree_and_existing_handles() {
     let child = registry.create_relative_handle(parent, "Child").unwrap();
     registry.set_value_handle(child, "Value", Value { kind: ValueType::Dword, data: vec![9, 0, 0, 0] }).unwrap();
     registry.rename_key_handle(parent, "New").unwrap();
-    assert_eq!(registry.handles.get(&child), Some(&"HKCU\\SOFTWARE\\NEW\\CHILD".to_string()));
+    assert_eq!(registry.handles.get(&child).map(|opened| opened.path.as_str()), Some("HKCU\\SOFTWARE\\NEW\\CHILD"));
     assert_eq!(registry.query_value_handle(child, "value").unwrap().data, vec![9, 0, 0, 0]);
     assert_eq!(registry.open_relative_handle(parent, "Child"), Ok(KeyHandle(child.raw() + 1)));
     assert_eq!(registry.rename_key_handle(parent, "bad\\name"), Err(Error::InvalidPath));
@@ -144,8 +144,8 @@ fn subtree_notification_wakes_for_descendant_value_mutation() {
     let path = std::env::temp_dir().join(format!("oxide-registry-subtree-{}.db", std::process::id()));
     let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let parent = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0 }) { Response::Created { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
-    let child = match store.execute(Request::CreateRelative { key: parent, subkey: "Settings".into(), options: 0 }) { Response::Created { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
+    let parent = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
+    let child = match store.execute(Request::CreateRelative { key: parent, subkey: "Settings".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
     let subscription = match store.execute(Request::Subscribe { key: parent, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: true }) { Response::Subscription(id) => id, other => panic!("unexpected response: {other:?}") };
     assert_eq!(store.execute(Request::PollSubscription { subscription }), Response::Success);
     assert_eq!(store.execute(Request::Set { key: child, name: "Ready".into(), value: Value { kind: ValueType::Dword, data: vec![1, 0, 0, 0] } }), Response::Success);
@@ -256,7 +256,7 @@ fn one_commit_durable_before_connection_loss_and_both_roots_survive_restart() {
     let lock_path = path.with_extension("oxide-registry.lock");
     let _ = fs::remove_file(&path); let _ = fs::remove_file(&lock_path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let mut request = Vec::new(); request.push(registry_wire::CREATE); request.push(1); put_bytes(&mut request, b"Software\\UserState").unwrap(); request.extend_from_slice(&0u32.to_le_bytes());
+    let mut request = Vec::new(); request.push(registry_wire::CREATE); request.push(1); put_bytes(&mut request, b"Software\\UserState").unwrap(); request.extend_from_slice(&0u32.to_le_bytes()); request.extend_from_slice(&ntsec::access::KEY_ALL_ACCESS.to_le_bytes()); request.extend_from_slice(&0u32.to_le_bytes());
     let framed = (request.len() as u32).to_le_bytes();
     let mut input = framed.to_vec(); input.extend_from_slice(&request);
     let mut stream = std::io::Cursor::new(input);
@@ -307,17 +307,17 @@ fn classes_root_is_the_machine_classes_key_and_no_account_serves_it() {
 fn typed_service_operations_share_one_handle_owner_and_dirty_lifecycle() {
     let path = std::env::temp_dir().join(format!("oxide-registry-service-{}", std::process::id())); let _ = std::fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let handle = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0 }) { Response::Created { handle: handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
+    let handle = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
     assert!(store.is_dirty());
     assert_eq!(store.execute(Request::Set { key: handle, name: "Mode".into(), value: Value { kind: ValueType::String, data: b"test".to_vec() } }), Response::Success);
     assert_eq!(store.execute(Request::Query { key: handle, name: "mode".into() }), Response::Value(Value { kind: ValueType::String, data: b"test".to_vec() }));
-    let child = match store.execute(Request::CreateRelative { key: handle, subkey: "Child".into(), options: 0 }) { Response::Created { handle: child, .. } => child, response => panic!("unexpected response: {response:?}") };
+    let child = match store.execute(Request::CreateRelative { key: handle, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: child, .. } => child, response => panic!("unexpected response: {response:?}") };
     assert_eq!(store.execute(Request::EnumKeys { key: handle }), Response::Keys(vec!["Child".into()]));
     assert_eq!(store.execute(Request::DeleteKey { key: handle }), Response::Failure(Error::InvalidPath));
     assert_eq!(store.execute(Request::DeleteKey { key: child }), Response::Success);
     assert_eq!(store.execute(Request::Query { key: child, name: "mode".into() }), Response::Failure(Error::Deleted));
     assert_eq!(store.execute(Request::Close { key: child }), Response::Success);
-    assert_eq!(store.execute(Request::OpenRelative { key: handle, subkey: "Child".into() }), Response::Failure(Error::MissingKey));
+    assert_eq!(store.execute(Request::OpenRelative { key: handle, subkey: "Child".into(), access: ntsec::access::MAXIMUM_ALLOWED }), Response::Failure(Error::MissingKey));
     assert_eq!(store.execute(Request::DeleteValue { key: handle, name: "MODE".into() }), Response::Success);
     assert_eq!(store.execute(Request::Query { key: handle, name: "mode".into() }), Response::Failure(Error::MissingValue));
     assert_eq!(store.execute(Request::DeleteValue { key: handle, name: "mode".into() }), Response::Failure(Error::MissingValue));
@@ -329,9 +329,9 @@ fn typed_service_operations_share_one_handle_owner_and_dirty_lifecycle() {
 #[test]
 fn typed_service_enumerates_keys_and_values_in_stable_display_order() {
     let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-enum-{}", std::process::id())), crate::Hive::Account).unwrap();
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into(), options: 0 }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
-    let _ = store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide\z-child".into(), options: 0 });
-    let _ = store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide\A-child".into(), options: 0 });
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let _ = store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide\z-child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None });
+    let _ = store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide\A-child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None });
     let _ = store.execute(Request::Set { key, name: "z-value".into(), value: Value { kind: ValueType::Binary, data: vec![9] } });
     let _ = store.execute(Request::Set { key, name: "A-value".into(), value: Value { kind: ValueType::Dword, data: vec![1, 0, 0, 0] } });
     assert_eq!(store.execute(Request::EnumKeys { key }), Response::Keys(vec!["A-child".into(), "z-child".into()]));
@@ -372,8 +372,8 @@ fn framed_service_rejects_bounded_length_errors_before_dispatch() {
 fn canonical_owner_queues_exact_or_subtree_last_set_notifications() {
     let path = std::env::temp_dir().join(format!("oxide-registry-notify-{}", std::process::id())); let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Notify".into(), options: 0 }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
-    let child = match store.execute(Request::CreateRelative { key, subkey: "Child".into(), options: 0 }) { Response::Created { handle: child, .. } => child, response => panic!("unexpected response: {response:?}") };
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Notify".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let child = match store.execute(Request::CreateRelative { key, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: child, .. } => child, response => panic!("unexpected response: {response:?}") };
     let subscription = match store.execute(Request::Subscribe { key, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: false }) { Response::Subscription(id) => id, response => panic!("unexpected response: {response:?}") };
     assert_eq!(store.execute(Request::PollSubscription { subscription }), Response::Success);
     assert_eq!(store.execute(Request::Set { key: child, name: "ignored".into(), value: Value { kind: ValueType::Dword, data: vec![1, 0, 0, 0] } }), Response::Success);
@@ -388,7 +388,7 @@ fn canonical_owner_queues_exact_or_subtree_last_set_notifications() {
 fn notifications_are_one_shot_and_multiple_watchers_share_a_key() {
     let path = std::env::temp_dir().join(format!("oxide-registry-notify-lifetime-{}", std::process::id())); let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Lifetime".into(), options: 0 }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Lifetime".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
     let first = match store.execute(Request::Subscribe { key, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: false }) { Response::Subscription(id) => id, response => panic!("unexpected response: {response:?}") };
     let second = match store.execute(Request::Subscribe { key, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: false }) { Response::Subscription(id) => id, response => panic!("unexpected response: {response:?}") };
     assert_ne!(first, second);
@@ -404,7 +404,7 @@ fn notifications_are_one_shot_and_multiple_watchers_share_a_key() {
 fn explicit_unsubscribe_releases_a_pending_notification() {
     let path = std::env::temp_dir().join(format!("oxide-registry-unsubscribe-{}", std::process::id())); let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Unsubscribe".into(), options: 0 }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Unsubscribe".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
     let subscription = match store.execute(Request::Subscribe { key, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: false }) { Response::Subscription(id) => id, response => panic!("unexpected response: {response:?}") };
     assert_eq!(store.execute(Request::Unsubscribe { subscription }), Response::Success);
     assert_eq!(store.execute(Request::Unsubscribe { subscription }), Response::Failure(Error::MissingKey));
@@ -424,16 +424,18 @@ fn shared_wire_contract_keeps_relative_operations_distinct() {
 
 #[test]
 fn hive_export_import_is_subtree_scoped_and_atomic() {
+    // Saving and loading a hive need the backup and restore privileges.
+    let admin = ntsec::Subject::from_unix(0, 0, &[]);
     let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-hive-{}", std::process::id())), crate::Hive::Account).unwrap();
-    let source = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Source".into(), options: 0 }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
-    let child = match store.execute(Request::CreateRelative { key: source, subkey: "Child".into(), options: 0 }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let source = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Source".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let child = match store.execute(Request::CreateRelative { key: source, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
     assert_eq!(store.execute(Request::Set { key: child, name: "Value".into(), value: Value { kind: ValueType::Binary, data: vec![1, 2, 3] } }), Response::Success);
-    let bytes = match store.execute(Request::SaveHive { key: source }) { Response::Bytes(bytes) => bytes, response => panic!("unexpected response: {response:?}") };
-    let target = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Target".into(), options: 0 }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
-    assert_eq!(store.execute(Request::LoadHiveRelative { key: target, subkey: String::new(), bytes: bytes.clone() }), Response::Success);
-    let imported = match store.execute(Request::OpenRelative { key: target, subkey: "Child".into() }) { Response::Handle(key) => key, response => panic!("unexpected response: {response:?}") };
+    let bytes = match store.execute_as(Request::SaveHive { key: source }, &admin) { Response::Bytes(bytes) => bytes, response => panic!("unexpected response: {response:?}") };
+    let target = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Target".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    assert_eq!(store.execute_as(Request::LoadHiveRelative { key: target, subkey: String::new(), bytes: bytes.clone() }, &admin), Response::Success);
+    let imported = match store.execute(Request::OpenRelative { key: target, subkey: "Child".into(), access: ntsec::access::MAXIMUM_ALLOWED }) { Response::Handle { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
     assert_eq!(store.execute(Request::Query { key: imported, name: "value".into() }), Response::Value(Value { kind: ValueType::Binary, data: vec![1, 2, 3] }));
-    assert_eq!(store.execute(Request::LoadHiveRelative { key: target, subkey: String::new(), bytes: b"invalid".to_vec() }), Response::Failure(Error::InvalidFile));
+    assert_eq!(store.execute_as(Request::LoadHiveRelative { key: target, subkey: String::new(), bytes: b"invalid".to_vec() }, &admin), Response::Failure(Error::InvalidFile));
     assert_eq!(store.execute(Request::Query { key: imported, name: "value".into() }), Response::Value(Value { kind: ValueType::Binary, data: vec![1, 2, 3] }));
 }
 
@@ -443,14 +445,14 @@ fn volatile_keys_report_creation_refuse_persistent_children_and_are_never_saved(
     let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let volatile = registry_wire::REG_OPTION_VOLATILE;
-    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into(), options: 0 }), Response::Created { .. }));
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\ServiceCurrent".into(), options: volatile }) {
-        Response::Created { handle, created: true } => handle, other => panic!("unexpected response: {other:?}") };
-    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: r"software\servicecurrent".into(), options: volatile }),
+    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }), Response::Created { .. }));
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\ServiceCurrent".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None }) {
+        Response::Created { handle, created: true, .. } => handle, other => panic!("unexpected response: {other:?}") };
+    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: r"software\servicecurrent".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None }),
         Response::Created { created: false, .. }));
-    assert_eq!(store.execute(Request::CreateRelative { key, subkey: "Persistent".into(), options: 0 }), Response::Failure(Error::ChildMustBeVolatile));
-    assert!(matches!(store.execute(Request::CreateRelative { key, subkey: "Inner".into(), options: volatile }), Response::Created { created: true, .. }));
-    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Kept".into(), options: 0 }), Response::Created { created: true, .. }));
+    assert_eq!(store.execute(Request::CreateRelative { key, subkey: "Persistent".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }), Response::Failure(Error::ChildMustBeVolatile));
+    assert!(matches!(store.execute(Request::CreateRelative { key, subkey: "Inner".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None }), Response::Created { created: true, .. }));
+    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Kept".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }), Response::Created { created: true, .. }));
     assert_eq!(store.execute(Request::Set { key, name: "x".into(), value: Value { kind: ValueType::Dword, data: 1u32.to_le_bytes().to_vec() } }), Response::Success);
     assert_eq!(store.execute(Request::Flush { key }), Response::Success);
     drop(store);

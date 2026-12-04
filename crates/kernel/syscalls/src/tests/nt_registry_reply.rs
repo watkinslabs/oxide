@@ -137,7 +137,10 @@ fn the_longest_admitted_value_name_matches_the_registry_limit() {
 #[test]
 fn owner_failures_map_to_the_status_the_object_manager_reports() {
     use syscall::registry_wire as wire;
-    assert_eq!(failure_status(wire::ERROR_ACCESS_DENIED), 0xc000_0022, "reader mutation of the machine hive");
+    assert_eq!(failure_status(wire::ERROR_ACCESS_DENIED), 0xc000_0022, "descriptor or handle grant refuses the access");
+    assert_eq!(failure_status(wire::ERROR_PRIVILEGE_NOT_HELD), 0xc000_0061, "hive save or load without the privilege");
+    assert_eq!(failure_status(wire::ERROR_INVALID_SECURITY), 0xc000_0079);
+    assert_eq!(failure_status(wire::ERROR_INVALID_OWNER), 0xc000_005a);
     assert_eq!(failure_status(wire::ERROR_DELETED), 0xc000_017c, "operation on a deleted key");
     assert_eq!(failure_status(wire::ERROR_MISSING_KEY), 0xc000_0034);
     assert_eq!(failure_status(wire::ERROR_MISSING_VALUE), 0xc000_0034);

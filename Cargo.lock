@@ -1978,6 +1978,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntsec"
+version = "0.1.0"
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2457,6 +2461,7 @@ dependencies = [
  "namespace-identity",
  "network-namespace",
  "nt-heap",
+ "ntsec",
  "pe",
  "selinux",
  "selinux-runtime",
@@ -2869,6 +2874,7 @@ dependencies = [
  "nscg",
  "nt-heap",
  "ntfs3",
+ "ntsec",
  "overlayfs",
  "pci",
  "pe",

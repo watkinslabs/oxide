@@ -1,5 +1,6 @@
 //! One durable runtime registry owner.
 use super::*;
+use ntsec::Subject;
 impl RegistryStore {
     /// Load an existing database for `hive` or create a new one holding only
     /// its predefined roots, waiting for a contending session to finish.
@@ -33,14 +34,20 @@ impl RegistryStore {
             return Err(error.into());
         }
         let (registry, dirty) = match fs::symlink_metadata(path) {
-            // Dropped out-of-hive records are rewritten away at the next flush.
-            Ok(_) => Registry::load(path, hive)?,
+            // A format-1 file or out-of-hive records are rewritten before the
+            // store serves, so no older format outlives the open.
+            Ok(_) => {
+                let (registry, rewrite) = Registry::load(path, hive)?;
+                if rewrite { registry.save(path)?; }
+                (registry, false)
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 // A new database holds the predefined roots or the Default
                 // user hive. Machine contents are written by machine setup
                 // (`31x§2`), never by a hand-kept subset of it here.
                 let registry = match template.map(fs::read) {
-                    Some(Ok(bytes)) => Registry::decode(&bytes, hive)?,
+                    // The copy is re-secured for the account it now belongs to.
+                    Some(Ok(bytes)) => { let mut copy = Registry::decode(&bytes, hive)?; copy.reassign_account(&security::hive_owner(Some(hive)))?; copy }
                     Some(Err(error)) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
                     _ => Registry::new(hive),
                 };
@@ -67,66 +74,72 @@ impl RegistryStore {
     pub fn is_dirty(&self) -> bool { self.dirty }
 
     /// Execute one typed registry operation as the database's owner. # C: O(depth log N)
-    pub fn execute(&mut self, request: Request) -> Response { self.execute_as(request, Authority::Writer) }
+    pub fn execute(&mut self, request: Request) -> Response { let owner = self.registry.owner_subject(); self.execute_as(request, &owner) }
 
-    /// Execute one operation for a caller holding `authority`. A reader opens,
-    /// queries, enumerates and watches; a create of an existing key opens it;
-    /// a create of a missing key, set, delete, rename or hive load is denied
-    /// after the handle and path are validated. # C: O(depth log N)
-    pub fn execute_as(&mut self, request: Request, authority: Authority) -> Response {
-        if authority == Authority::Reader { if let Some(response) = self.deny_mutation(&request) { return response; } }
-        match request {
-            Request::Open { root, subkey } => self.registry.open_handle(root, &subkey).map_or_else(Response::Failure, Response::Handle),
-            Request::Create { root, subkey, options } => self.registry.create_handle_with(root, &subkey, options).map_or_else(Response::Failure, |(handle, created)| { self.dirty = true; Response::Created { handle, created } }),
-            Request::OpenRelative { key, subkey } => self.registry.open_relative_handle(key, &subkey).map_or_else(Response::Failure, Response::Handle),
-            Request::CreateRelative { key, subkey, options } => self.registry.create_relative_handle_with(key, &subkey, options).map_or_else(Response::Failure, |(handle, created)| { self.dirty = true; Response::Created { handle, created } }),
-            Request::Rename { key, name } => self.registry.rename_key_handle(key, &name).map_or_else(Response::Failure, |_| { self.dirty = true; Response::Success }),
-            Request::Set { key, name, value } => self.registry.set_value_handle(key, &name, value).map_or_else(Response::Failure, |_| { self.dirty = true; self.mark_changed(key); Response::Success }),
-            Request::DeleteValue { key, name } => self.registry.delete_value_handle(key, &name).map_or_else(Response::Failure, |_| { self.dirty = true; self.mark_changed(key); Response::Success }),
-            Request::DeleteKey { key } => self.registry.delete_key_handle(key).map_or_else(Response::Failure, |_| { self.dirty = true; Response::Success }),
-            Request::Query { key, name } => self.registry.query_value_handle(key, &name).map_or_else(Response::Failure, Response::Value),
-            Request::EnumKeys { key } => self.registry.subkeys_handle(key).map_or_else(Response::Failure, Response::Keys),
-            Request::EnumValues { key } => self.registry.values_handle(key).map_or_else(Response::Failure, Response::Values),
-            Request::QueryKey { key } => self.registry.query_key_handle(key).map_or_else(Response::Failure, Response::KeyInfo),
-            Request::Close { key } => self.registry.close_handle(key).map_or_else(Response::Failure, |_| { self.subscriptions.retain(|_, state| state.key != key); Response::Success }),
-            Request::Flush { key } => {
-                if !self.registry.handles.contains_key(&key) { return Response::Failure(Error::MissingKey); }
-                self.flush().map_or_else(|error| Response::Failure(error), |_| Response::Success)
+    /// Execute one operation for a caller acting as `subject` (`31ac§3`):
+    /// opens and creates are access-checked against the key's descriptor,
+    /// every other operation needs its right in the handle's grant, and hive
+    /// save and load need the backup and restore privileges. # C: O(depth log N + ACEs)
+    pub fn execute_as(&mut self, request: Request, subject: &Subject) -> Response {
+        self.try_execute(request, subject).unwrap_or_else(Response::Failure)
+    }
+
+    fn try_execute(&mut self, request: Request, subject: &Subject) -> Result<Response, Error> {
+        use ntsec::{access as rights, subject::{SE_BACKUP_PRIVILEGE, SE_RESTORE_PRIVILEGE}};
+        let privileged = |luid| if subject.has_privilege(luid) { Ok(()) } else { Err(Error::PrivilegeNotHeld) };
+        let registry = &mut self.registry;
+        Ok(match request {
+            Request::Open { root, subkey, access } => {
+                let path = registry.open_key(root, &subkey)?;
+                let (handle, granted) = registry.open_as(path, access, subject)?;
+                Response::Handle { handle, granted }
             }
-            Request::SaveHive { key } => self.registry.export_handle(key).map_or_else(Response::Failure, Response::Bytes),
-            Request::LoadHive { root, subkey, bytes } => self.load_hive(root, &subkey, &bytes)
-                .map_or_else(Response::Failure, |_| Response::Success),
-            Request::LoadHiveRelative { key, subkey, bytes } => self.load_hive_relative(key, &subkey, &bytes)
-                .map_or_else(Response::Failure, |_| Response::Success),
-            Request::QueryPath { key } => self.registry.path_for_handle(key).map_or_else(Response::Failure, Response::Text),
+            Request::OpenRelative { key, subkey, access } => {
+                let child = canonical(&join_path(&registry.live_handle_path(key)?, &subkey)?);
+                let (handle, granted) = registry.open_as(child, access, subject)?;
+                Response::Handle { handle, granted }
+            }
+            Request::Create { root, subkey, options, access, security } => {
+                let path = registry.root_target(root, &subkey)?;
+                let (handle, created, granted) = registry.create_as(&path, root.path().split('\\').count(), options, access, security.as_deref(), subject)?;
+                self.dirty |= created; Response::Created { handle, created, granted }
+            }
+            Request::CreateRelative { key, subkey, options, access, security } => {
+                let (path, skip) = registry.relative_target(key, &subkey)?;
+                let (handle, created, granted) = registry.create_as(&path, skip, options, access, security.as_deref(), subject)?;
+                self.dirty |= created; Response::Created { handle, created, granted }
+            }
+            Request::Rename { key, name } => { registry.require(key, subject, rights::KEY_WRITE)?; registry.rename_key_handle(key, &name)?; self.dirty = true; Response::Success }
+            Request::Set { key, name, value } => { registry.require(key, subject, rights::KEY_SET_VALUE)?; registry.set_value_handle(key, &name, value)?; self.dirty = true; self.mark_changed(key); Response::Success }
+            Request::DeleteValue { key, name } => { registry.require(key, subject, rights::KEY_SET_VALUE)?; registry.delete_value_handle(key, &name)?; self.dirty = true; self.mark_changed(key); Response::Success }
+            Request::DeleteKey { key } => { registry.require(key, subject, rights::DELETE)?; registry.delete_key_handle(key)?; self.dirty = true; Response::Success }
+            Request::Query { key, name } => { registry.require(key, subject, rights::KEY_QUERY_VALUE)?; Response::Value(registry.query_value_handle(key, &name)?) }
+            Request::EnumKeys { key } => { registry.require(key, subject, rights::KEY_ENUMERATE_SUB_KEYS)?; Response::Keys(registry.subkeys_handle(key)?) }
+            Request::EnumValues { key } => { registry.require(key, subject, rights::KEY_QUERY_VALUE)?; Response::Values(registry.values_handle(key)?) }
+            Request::QueryKey { key } => Response::KeyInfo(registry.query_key_handle(key)?),
+            Request::Close { key } => { registry.close_handle(key)?; self.subscriptions.retain(|_, state| state.key != key); Response::Success }
+            Request::Flush { key } => {
+                if !registry.handles.contains_key(&key) { return Err(Error::MissingKey); }
+                self.flush()?; Response::Success
+            }
+            Request::SaveHive { key } => { registry.live_handle_path(key)?; privileged(SE_BACKUP_PRIVILEGE)?; Response::Bytes(registry.export_handle(key)?) }
+            Request::LoadHive { root, subkey, bytes } => { join_path(root.path(), &subkey)?; privileged(SE_RESTORE_PRIVILEGE)?; self.load_hive(root, &subkey, &bytes)?; Response::Success }
+            Request::LoadHiveRelative { key, subkey, bytes } => { registry.live_handle_path(key)?; privileged(SE_RESTORE_PRIVILEGE)?; self.load_hive_relative(key, &subkey, &bytes)?; Response::Success }
+            Request::QueryPath { key } => Response::Text(registry.path_for_handle(key)?),
             Request::Subscribe { key, filter, subtree } => {
-                if filter != crate::REG_NOTIFY_CHANGE_LAST_SET || self.registry.path_for_handle(key).is_err() { return Response::Failure(Error::InvalidPath); }
+                if filter != crate::REG_NOTIFY_CHANGE_LAST_SET || registry.path_for_handle(key).is_err() { return Err(Error::InvalidPath); }
+                registry.require(key, subject, rights::KEY_NOTIFY)?;
                 let id = self.next_subscription; self.next_subscription = self.next_subscription.saturating_add(1);
                 self.subscriptions.insert(id, Subscription { key, filter, subtree, pending: false }); Response::Subscription(id)
             }
             Request::PollSubscription { subscription } => match self.subscriptions.get(&subscription).map(|state| state.pending) {
                 Some(true) => { self.subscriptions.remove(&subscription); Response::Notification }
                 Some(false) => Response::Success,
-                None => Response::Failure(Error::MissingKey),
+                None => return Err(Error::MissingKey),
             },
-            Request::Unsubscribe { subscription } => if self.subscriptions.remove(&subscription).is_some() { Response::Success } else { Response::Failure(Error::MissingKey) },
-        }
-    }
-
-    fn deny_mutation(&mut self, request: &Request) -> Option<Response> {
-        let opened = match request {
-            Request::Create { root, subkey, .. } => self.registry.open_handle(*root, subkey),
-            Request::CreateRelative { key, subkey, .. } => self.registry.open_relative_handle(*key, subkey),
-            Request::Rename { key, .. } | Request::Set { key, .. } | Request::DeleteValue { key, .. } | Request::DeleteKey { key } | Request::LoadHiveRelative { key, .. } =>
-                self.registry.live_handle_path(*key).and(Err(Error::AccessDenied)),
-            Request::LoadHive { root, subkey, .. } => join_path(root.path(), subkey).and(Err(Error::AccessDenied)),
-            _ => return None,
-        };
-        Some(match opened {
-            Ok(handle) => Response::Created { handle, created: false },
-            Err(Error::MissingKey) if matches!(request, Request::Create { .. }) => Response::Failure(Error::AccessDenied),
-            Err(Error::MissingKey) if matches!(request, Request::CreateRelative { key, .. } if self.registry.live_handle_path(*key).is_ok()) => Response::Failure(Error::AccessDenied),
-            Err(error) => Response::Failure(error),
+            Request::Unsubscribe { subscription } => if self.subscriptions.remove(&subscription).is_some() { Response::Success } else { return Err(Error::MissingKey) },
+            Request::QuerySecurity { key, info } => Response::Bytes(registry.query_security(key, info, subject)?),
+            Request::SetSecurity { key, info, descriptor } => { registry.set_security(key, info, &descriptor, subject)?; self.dirty = true; Response::Success }
         })
     }
 

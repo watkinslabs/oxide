@@ -13,6 +13,9 @@ pub const ERROR_NO_MORE_ITEMS: u32 = 259;
 pub const ERROR_KEY_DELETED: u32 = 1018;
 /// `ERROR_CHILD_MUST_BE_VOLATILE`.
 pub const ERROR_CHILD_MUST_BE_VOLATILE: u32 = 1021;
+/// `ERROR_PRIVILEGE_NOT_HELD` and `ERROR_INVALID_SECURITY_DESCR`.
+pub const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
+pub const ERROR_INVALID_SECURITY_DESCR: u32 = 1338;
 pub const ERROR_DATATYPE_MISMATCH: u32 = 1629;
 pub const ERROR_UNSUPPORTED_TYPE: u32 = 1630;
 
@@ -42,31 +45,31 @@ impl Advapi {
     /// Implement the legacy `RegOpenKeyW` entry point through the same
     /// canonical operation as `RegOpenKeyExW`. # C: O(name length)
     pub fn reg_open_key_w(&mut self, parent: u64, name: Option<&[u16]>) -> (u32, Option<u64>) {
-        self.reg_open_key_ex_w(parent, name, 0, 0)
+        self.reg_open_key_ex_w(parent, name, 0, ntsec::access::MAXIMUM_ALLOWED)
     }
 
     /// Implement legacy `RegCreateKeyW` through the canonical extended create operation. # C: O(name length)
     pub fn reg_create_key_w(&mut self, parent: u64, name: Option<&[u16]>) -> (u32, Option<u64>) {
-        self.reg_create_key_ex_w(parent, name, 0, 0, 0)
+        self.reg_create_key_ex_w(parent, name, 0, 0, ntsec::access::MAXIMUM_ALLOWED)
     }
 
     /// Implement the observable `RegOpenKeyExW` contract for safe Rust callers. # C: O(name length)
-    pub fn reg_open_key_ex_w(&mut self, parent: u64, name: Option<&[u16]>, options: u32, _access: u32) -> (u32, Option<u64>) {
+    pub fn reg_open_key_ex_w(&mut self, parent: u64, name: Option<&[u16]>, options: u32, access: u32) -> (u32, Option<u64>) {
         if options != 0 { return (ERROR_INVALID_PARAMETER, None); }
         if name.is_none() || name.unwrap_or(&[]).is_empty() || name == Some(&[0]) {
             if root(parent).is_some() { return (ERROR_SUCCESS, Some(parent)); }
         }
-        self.open(parent, name.unwrap_or(&[]))
+        self.open(parent, name.unwrap_or(&[]), access)
     }
 
     /// Implement the observable `RegCreateKeyExW` contract for safe Rust callers. # C: O(name length)
-    pub fn reg_create_key_ex_w(&mut self, parent: u64, name: Option<&[u16]>, reserved: u32, options: u32, _access: u32) -> (u32, Option<u64>) {
+    pub fn reg_create_key_ex_w(&mut self, parent: u64, name: Option<&[u16]>, reserved: u32, options: u32, access: u32) -> (u32, Option<u64>) {
         if reserved != 0 || options != 0 { return (ERROR_INVALID_PARAMETER, None); }
         let name = name.unwrap_or(&[]);
         if name.is_empty() || name == [0] {
             if root(parent).is_some() { return (ERROR_SUCCESS, Some(parent)); }
         }
-        match self.create(parent, name) { Ok(handle) => (ERROR_SUCCESS, Some(handle.raw())), Err(status) => (status, None) }
+        match self.create(parent, name, access) { Ok(handle) => (ERROR_SUCCESS, Some(handle.raw())), Err(status) => (status, None) }
     }
 
     /// Implement `RegQueryValueExW`, including size-only and short-buffer calls. # C: O(value bytes)
@@ -101,7 +104,7 @@ impl Advapi {
             Some(value) => match terminated_utf16(value) { Ok(value) => value, Err(error) => return error },
         };
         let opened = if let Some(subkey) = subkey {
-            let (status, handle) = self.open(key, subkey);
+            let (status, handle) = self.open(key, subkey, ntsec::access::KEY_QUERY_VALUE);
             if status != ERROR_SUCCESS { return status; }
             handle.map(KeyHandle)
         } else { None };
@@ -219,21 +222,22 @@ impl Advapi {
         *count = needed as u32; ERROR_SUCCESS
     }
 
-    fn open(&mut self, parent: u64, name: &[u16]) -> (u32, Option<u64>) {
-        let result = if let Some(root) = root(parent) { self.client.open_utf16(root, name) } else { self.client.open_relative_utf16(KeyHandle(parent), name) };
-        match result { Ok(Response::Handle(handle) | Response::Created { handle, .. }) => (ERROR_SUCCESS, Some(handle.raw())), Ok(Response::Failure(error)) => (status_handle(error), None), Ok(_) | Err(_) => (ERROR_GEN_FAILURE, None) }
+    fn open(&mut self, parent: u64, name: &[u16], access: u32) -> (u32, Option<u64>) {
+        let result = if let Some(root) = root(parent) { self.client.open_utf16(root, name, access) } else { self.client.open_relative_utf16(KeyHandle(parent), name, access) };
+        match result { Ok(Response::Handle { handle, .. } | Response::Created { handle, .. }) => (ERROR_SUCCESS, Some(handle.raw())), Ok(Response::Failure(error)) => (status_handle(error), None), Ok(_) | Err(_) => (ERROR_GEN_FAILURE, None) }
     }
 
-    fn create(&mut self, parent: u64, name: &[u16]) -> Result<KeyHandle, u32> {
-        let result = if let Some(root) = root(parent) { self.client.create_utf16(root, name) } else { self.client.create_relative_utf16(KeyHandle(parent), name) };
-        match result { Ok(Response::Handle(handle) | Response::Created { handle, .. }) => Ok(handle), Ok(Response::Failure(error)) => Err(status_handle(error)), Ok(_) | Err(_) => Err(ERROR_GEN_FAILURE) }
+    fn create(&mut self, parent: u64, name: &[u16], access: u32) -> Result<KeyHandle, u32> {
+        let result = if let Some(root) = root(parent) { self.client.create_utf16(root, name, access) } else { self.client.create_relative_utf16(KeyHandle(parent), name, access) };
+        match result { Ok(Response::Handle { handle, .. } | Response::Created { handle, .. }) => Ok(handle), Ok(Response::Failure(error)) => Err(status_handle(error)), Ok(_) | Err(_) => Err(ERROR_GEN_FAILURE) }
     }
 }
 
 fn root(raw: u64) -> Option<Root> { match raw { HKEY_LOCAL_MACHINE => Some(Root::LocalMachine), HKEY_CURRENT_USER => Some(Root::CurrentUser), HKEY_CLASSES_ROOT => Some(Root::Classes), _ => None } }
 fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::MissingValue => ERROR_FILE_NOT_FOUND, Error::Deleted => ERROR_KEY_DELETED, Error::InvalidPath => ERROR_INVALID_PARAMETER, Error::Io(_) | Error::InvalidFile => ERROR_GEN_FAILURE,
     // Startup-only: reaching a client at all means the lock was taken.
-    Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied => ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => ERROR_CHILD_MUST_BE_VOLATILE } }
+    Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied | Error::InvalidOwner => ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => ERROR_CHILD_MUST_BE_VOLATILE,
+    Error::PrivilegeNotHeld => ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => ERROR_INVALID_SECURITY_DESCR } }
 fn status_handle(error: Error) -> u32 { match error { Error::MissingKey => ERROR_INVALID_HANDLE, other => status(other) } }
 fn copy_name(value: &str, buffer: &mut [u16], length: &mut u32) -> u32 {
     let encoded: Vec<u16> = value.encode_utf16().collect();
@@ -319,7 +323,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap(); let server_database = database.clone();
         let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap();
-        let (_, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&"Software\\Oxide".encode_utf16().chain([0]).collect::<Vec<_>>()), 0, 0, 0); let key = key.unwrap();
+        let (_, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&"Software\\Oxide".encode_utf16().chain([0]).collect::<Vec<_>>()), 0, 0, ntsec::access::KEY_ALL_ACCESS); let key = key.unwrap();
         assert_eq!(api.reg_set_value_ex_w(key, None, 0, ValueType::String as u32, Some(b"default"), 7), ERROR_SUCCESS);
         assert_eq!(api.reg_delete_value_w(key, None), ERROR_SUCCESS);
         let mut kind = None; let mut count = 0; assert_eq!(api.reg_query_value_ex_w(key, None, 0, &mut kind, None, &mut count), ERROR_FILE_NOT_FOUND);
@@ -341,7 +345,7 @@ mod tests {
         let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap();
         let key_name: Vec<u16> = "Software\\Game\\Settings".encode_utf16().chain([0]).collect();
-        let (_, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&key_name), 0, 0, 0); let key = key.unwrap();
+        let (_, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&key_name), 0, 0, ntsec::access::KEY_ALL_ACCESS); let key = key.unwrap();
         let binary_name: Vec<u16> = "Blob".encode_utf16().chain([0]).collect();
         assert_eq!(api.reg_set_value_ex_w(key, Some(&binary_name), 0, ValueType::Binary as u32, Some(&[1, 2, 3]), 3), ERROR_SUCCESS);
         let subkey: Vec<u16> = "Software\\Game\\Settings".encode_utf16().chain([0]).collect();
@@ -370,7 +374,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap(); let server_database = database.clone();
         let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap(); let key_name: Vec<u16> = "Software\\Oxide".encode_utf16().chain([0]).collect();
-        let (created, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&key_name), 0, 0, 0); let key = key.unwrap(); assert_eq!(created, ERROR_SUCCESS);
+        let (created, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&key_name), 0, 0, ntsec::access::KEY_ALL_ACCESS); let key = key.unwrap(); assert_eq!(created, ERROR_SUCCESS);
         let (opened, opened_key) = api.reg_open_key_w(HKEY_CURRENT_USER, Some(&key_name)); assert_eq!(opened, ERROR_SUCCESS); assert!(opened_key.is_some());
         let data = b"oxide"; assert_eq!(api.reg_set_value_ex_w(key, None, 0, ValueType::String as u32, Some(data), data.len() as u32), ERROR_SUCCESS);
         let mut kind = None; let mut count = 0; assert_eq!(api.reg_query_value_ex_w(key, None, 0, &mut kind, None, &mut count), ERROR_SUCCESS); assert_eq!((kind, count), (Some(ValueType::String as u32), 5));
@@ -394,8 +398,8 @@ mod tests {
         let mut api = Advapi::connect(&socket).unwrap();
         let parent = "Software\\Oxide".encode_utf16().chain([0]).collect::<Vec<_>>();
         let child = "LongChild".encode_utf16().chain([0]).collect::<Vec<_>>();
-        let (status, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&parent), 0, 0, 0); assert_eq!(status, ERROR_SUCCESS);
-        let key = key.unwrap(); let (_, child_key) = api.reg_create_key_ex_w(key, Some(&child), 0, 0, 0); assert!(child_key.is_some());
+        let (status, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&parent), 0, 0, ntsec::access::KEY_ALL_ACCESS); assert_eq!(status, ERROR_SUCCESS);
+        let key = key.unwrap(); let (_, child_key) = api.reg_create_key_ex_w(key, Some(&child), 0, 0, ntsec::access::KEY_ALL_ACCESS); assert!(child_key.is_some());
         assert_eq!(api.reg_set_value_ex_w(key, Some(&"ValueName".encode_utf16().chain([0]).collect::<Vec<_>>()), 0, ValueType::Binary as u32, Some(&[1, 2, 3, 4]), 4), ERROR_SUCCESS);
         assert_eq!(api.reg_query_info_key_w(key, Some(&mut [0x55; 1]), None, 0, None, None, None, None, None, None, None, None), ERROR_INVALID_PARAMETER);
         let mut count = 0; let mut max_key = 0; let mut value_count = 0; let mut max_name = 0; let mut max_data = 0;

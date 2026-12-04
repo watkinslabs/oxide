@@ -1,4 +1,4 @@
-//! Module manifest: model records; registry database; store persistence; wire framing; service listener; account routing to the machine hive; Default user hive export; system service locations; socket activation; client/advapi adapters.
+//! Module manifest: model records; registry database; key security (root descriptors, hive owner, creator); access-checked operations; database persistence and hive transfer; store session; wire framing; service listener; account routing to the machine hive; Default user hive export; system service locations; socket activation; client/advapi adapters.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -9,6 +9,9 @@ use syscall::registry_wire;
 
 mod model;
 mod registry;
+mod security;
+mod checked;
+mod persist;
 mod store;
 mod wire;
 mod service;
@@ -23,11 +26,14 @@ pub use model::*;
 pub use client::Client;
 pub use advapi::Advapi;
 pub use wire::serve_connection;
-pub use service::{serve_listener, serve_client, machine_authority, peer_uid, Role, ServerLimits};
+pub use service::{serve_listener, serve_client, peer_subject, Peers, Role, ServerLimits};
+pub use security::{machine_root, account_root};
+pub use ntsec;
 pub use route::MACHINE_TAG;
 pub use default_user::{export_default_user, EXCLUDED as DEFAULT_USER_EXCLUDED};
 pub use limits::REG_NOTIFY_CHANGE_LAST_SET;
 use registry::*;
+use security::Creator;
 use limits::*;
 #[cfg(test)]
 mod tests;

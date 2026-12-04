@@ -56,10 +56,10 @@ mod tests;
 pub(super) fn decode_request(frame: &[u8]) -> Result<Request, Error> {
     let mut at = 0; let operation = take_u8(frame, &mut at).ok_or(Error::InvalidFile)?;
     let request = match operation {
-        registry_wire::OPEN => Request::Open { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)? },
-        registry_wire::CREATE => Request::Create { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)?, options: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
-        registry_wire::OPEN_RELATIVE => Request::OpenRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)? },
-        registry_wire::CREATE_RELATIVE => Request::CreateRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)?, options: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::OPEN => Request::Open { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)?, access: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::CREATE => Request::Create { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)?, options: take_u32(frame, &mut at).ok_or(Error::InvalidFile)?, access: take_u32(frame, &mut at).ok_or(Error::InvalidFile)?, security: take_security(frame, &mut at)? },
+        registry_wire::OPEN_RELATIVE => Request::OpenRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)?, access: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::CREATE_RELATIVE => Request::CreateRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)?, options: take_u32(frame, &mut at).ok_or(Error::InvalidFile)?, access: take_u32(frame, &mut at).ok_or(Error::InvalidFile)?, security: take_security(frame, &mut at)? },
         registry_wire::RENAME => Request::Rename { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), name: take_text(frame, &mut at)? },
         registry_wire::SET => Request::Set { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), name: take_text(frame, &mut at)?, value: take_value(frame, &mut at)? },
         registry_wire::DELETE_VALUE => Request::DeleteValue { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), name: take_text(frame, &mut at)? },
@@ -77,6 +77,8 @@ pub(super) fn decode_request(frame: &[u8]) -> Result<Request, Error> {
         registry_wire::SUBSCRIBE => Request::Subscribe { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), filter: take_u64(frame, &mut at).ok_or(Error::InvalidFile)?, subtree: take_u8(frame, &mut at).ok_or(Error::InvalidFile)? != 0 },
         registry_wire::POLL_SUBSCRIPTION => Request::PollSubscription { subscription: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
         registry_wire::UNSUBSCRIBE => Request::Unsubscribe { subscription: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::QUERY_SECURITY => Request::QuerySecurity { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), info: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::SET_SECURITY => Request::SetSecurity { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), info: take_u32(frame, &mut at).ok_or(Error::InvalidFile)?, descriptor: take_bytes(frame, &mut at)?.to_vec() },
         _ => return Err(Error::InvalidFile),
     };
     if at == frame.len() { Ok(request) } else { Err(Error::InvalidFile) }
@@ -86,8 +88,8 @@ pub(super) fn encode_response(response: &Response) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     match response {
         Response::Success => out.push(registry_wire::RESPONSE_SUCCESS),
-        Response::Handle(handle) => { out.push(registry_wire::RESPONSE_HANDLE); put_u64(&mut out, handle.raw()); },
-        Response::Created { handle, created } => { out.push(registry_wire::RESPONSE_CREATED); put_u64(&mut out, handle.raw()); out.push(u8::from(*created)); },
+        Response::Handle { handle, granted } => { out.push(registry_wire::RESPONSE_HANDLE); put_u64(&mut out, handle.raw()); put_u32(&mut out, *granted); },
+        Response::Created { handle, created, granted } => { out.push(registry_wire::RESPONSE_CREATED); put_u64(&mut out, handle.raw()); out.push(u8::from(*created)); put_u32(&mut out, *granted); },
         Response::Value(value) => { out.push(registry_wire::RESPONSE_VALUE); put_u32(&mut out, value.kind as u32); put_bytes(&mut out, &value.data)?; },
         Response::Keys(keys) => { out.push(registry_wire::RESPONSE_KEYS); put_u32(&mut out, keys.len().try_into().map_err(|_| Error::InvalidFile)?); for key in keys { put_text(&mut out, key)?; } },
         Response::Values(values) => { out.push(registry_wire::RESPONSE_VALUES); put_u32(&mut out, values.len().try_into().map_err(|_| Error::InvalidFile)?); for (name, value) in values { put_text(&mut out, name)?; put_u32(&mut out, value.kind as u32); put_bytes(&mut out, &value.data)?; } },
@@ -108,6 +110,10 @@ pub(super) fn take_value(bytes: &[u8], at: &mut usize) -> Result<Value, Error> {
     let kind = ValueType::decode(take_u32(bytes, at).ok_or(Error::InvalidFile)?).ok_or(Error::InvalidFile)?;
     Ok(Value { kind, data: take_bytes(bytes, at)?.to_vec() })
 }
+/// A create's optional descriptor: empty bytes are none.
+pub(super) fn take_security(bytes: &[u8], at: &mut usize) -> Result<Option<Vec<u8>>, Error> {
+    let descriptor = take_bytes(bytes, at)?; Ok((!descriptor.is_empty()).then(|| descriptor.to_vec()))
+}
 pub(super) fn take_text(bytes: &[u8], at: &mut usize) -> Result<String, Error> { String::from_utf8(take_bytes(bytes, at)?.to_vec()).map_err(|_| Error::InvalidFile) }
 pub(super) fn take_bytes<'a>(bytes: &'a [u8], at: &mut usize) -> Result<&'a [u8], Error> { let length = take_u32(bytes, at).ok_or(Error::InvalidFile)? as usize; if length > MAX_BYTES as usize { return Err(Error::InvalidFile); } let end = at.checked_add(length).ok_or(Error::InvalidFile)?; let value = bytes.get(*at..end).ok_or(Error::InvalidFile)?; *at = end; Ok(value) }
 pub(super) fn take_u8(bytes: &[u8], at: &mut usize) -> Option<u8> { let value = *bytes.get(*at)?; *at += 1; Some(value) }
@@ -116,4 +122,15 @@ pub(super) fn take_u64(bytes: &[u8], at: &mut usize) -> Option<u64> { let end = 
 pub(super) fn put_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
 pub(super) fn error_code(error: &Error) -> u8 { match error { Error::InvalidPath => 1, Error::MissingKey => 2, Error::MissingValue => 3, Error::InvalidFile => 4, Error::Io(_) => 5, Error::Deleted => registry_wire::ERROR_DELETED,
     // Startup-only: a served request already holds the database lock.
-    Error::AlreadyServing => 5, Error::AccessDenied => registry_wire::ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => registry_wire::ERROR_CHILD_MUST_BE_VOLATILE } }
+    Error::AlreadyServing => 5, Error::AccessDenied => registry_wire::ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => registry_wire::ERROR_CHILD_MUST_BE_VOLATILE,
+    Error::PrivilegeNotHeld => registry_wire::ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => registry_wire::ERROR_INVALID_SECURITY, Error::InvalidOwner => registry_wire::ERROR_INVALID_OWNER } }
+/// Error a failure code names; `None` for a code no service sends. # C: O(1)
+pub(crate) fn error_from_code(code: u8) -> Option<Error> {
+    Some(match code {
+        registry_wire::ERROR_INVALID_PATH => Error::InvalidPath, registry_wire::ERROR_MISSING_KEY => Error::MissingKey, registry_wire::ERROR_MISSING_VALUE => Error::MissingValue,
+        registry_wire::ERROR_INVALID_FILE => Error::InvalidFile, registry_wire::ERROR_IO => Error::Io("remote I/O failure".into()), registry_wire::ERROR_DELETED => Error::Deleted,
+        registry_wire::ERROR_ACCESS_DENIED => Error::AccessDenied, registry_wire::ERROR_CHILD_MUST_BE_VOLATILE => Error::ChildMustBeVolatile,
+        registry_wire::ERROR_PRIVILEGE_NOT_HELD => Error::PrivilegeNotHeld, registry_wire::ERROR_INVALID_SECURITY => Error::InvalidSecurity, registry_wire::ERROR_INVALID_OWNER => Error::InvalidOwner,
+        _ => return None,
+    })
+}

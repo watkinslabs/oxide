@@ -29,10 +29,25 @@ pub struct NtToken {
 }
 
 impl NtToken {
-    pub fn new(uid: u32, gid: u32) -> Self {
-        let mut groups = Vec::new();
-        groups.push(NtTokenGroup { sid: sid(5, gid), attributes: 4 });
-        Self { uid, gid, groups: Spinlock::new(groups), privileges: Spinlock::new(Vec::new()), default_dacl: Spinlock::new(None), session_id: AtomicU32::new(0) }
+    /// Token for effective `uid`/`gid`; groups and privileges are the shared
+    /// identity's (`ntsec::Subject::from_unix`), so the registry service's
+    /// access checks decide as this token would. # C: O(groups)
+    pub fn new(uid: u32, gid: u32) -> Self { Self::with_groups(uid, gid, &[]) }
+
+    /// Token for `uid`/`gid` and supplementary gids `extra`. # C: O(extra)
+    pub fn with_groups(uid: u32, gid: u32, extra: &[u32]) -> Self {
+        let subject = ntsec::Subject::from_unix(uid, gid, extra);
+        let privileges = subject.privileges.iter().map(|(luid, attributes)| NtTokenPrivilege { luid: *luid, attributes: *attributes }).collect();
+        Self { uid, gid, groups: Spinlock::new(token_groups(&subject)), privileges: Spinlock::new(privileges), default_dacl: Spinlock::new(None), session_id: AtomicU32::new(0) }
+    }
+
+    /// The security context this token acts in, for an access check: its
+    /// user, current groups and privileges. # C: O(groups + privileges)
+    pub fn subject(&self) -> ntsec::Subject {
+        let mut subject = ntsec::Subject::from_unix(self.uid, self.gid, &[]);
+        subject.groups = self.groups().iter().filter_map(|group| Some(ntsec::Group { sid: ntsec::Sid::decode(&group.sid)?.0, attributes: group.attributes })).collect();
+        subject.privileges = self.privileges().iter().map(|privilege| (privilege.luid, privilege.attributes)).collect();
+        subject
     }
     pub const fn uid(&self) -> u32 { self.uid }
     pub const fn gid(&self) -> u32 { self.gid }
@@ -92,7 +107,7 @@ impl NtToken {
     pub fn adjust_groups(&self, reset_to_default: bool, groups: Vec<NtTokenGroup>) -> Vec<NtTokenGroup> {
         let mut current = self.groups.lock();
         let previous = current.clone();
-        *current = if reset_to_default { alloc::vec![NtTokenGroup { sid: sid(5, self.gid), attributes: 4 }] } else { groups };
+        *current = if reset_to_default { token_groups(&ntsec::Subject::from_unix(self.uid, self.gid, &[])) } else { groups };
         previous
     }
     pub fn replace_groups(&self, groups: Vec<NtTokenGroup>) { *self.groups.lock() = groups; }
@@ -138,6 +153,17 @@ impl NtToken {
     pub fn set_session_id(&self, value: u32) { self.session_id.store(value, Ordering::Release); }
 }
 
+/// Token groups as fixed SID slots: every identity SID is at most two
+/// sub-authorities, and a shorter one is zero-padded. # C: O(groups)
+fn token_groups(subject: &ntsec::Subject) -> Vec<NtTokenGroup> {
+    subject.groups.iter().filter_map(|group| {
+        let bytes = group.sid.to_vec();
+        let mut sid = [0u8; 16];
+        sid.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+        Some(NtTokenGroup { sid, attributes: group.attributes })
+    }).collect()
+}
+
 /// Encode one Unix identity as a valid NT authority SID. # C: O(1)
 pub fn sid_for_id(subauthority: u32) -> [u8; 16] {
     sid(5, subauthority)
@@ -171,6 +197,20 @@ mod tests {
         assert!(!token.has_sid(&sid(5, 1001)));
     }
 
+    /// The token's groups and privileges are the shared identity's, so an
+    /// access check through `subject()` matches the registry service's.
+    #[test]
+    fn token_identity_is_the_shared_unix_identity() {
+        let token = NtToken::with_groups(1000, 1001, &[39]);
+        assert_eq!(token.subject(), ntsec::Subject::from_unix(1000, 1001, &[39]));
+        assert!(!token.subject().holds(&ntsec::sid::administrators(), false));
+        let root = NtToken::new(0, 0);
+        assert!(root.subject().holds(&ntsec::sid::administrators(), false));
+        assert!(root.subject().has_privilege(ntsec::subject::SE_RESTORE_PRIVILEGE));
+        token.replace_groups(vec![]);
+        assert!(!token.subject().holds(&ntsec::sid::users(), false), "adjusted groups reach the check");
+    }
+
     #[test]
     fn disabling_privileges_preserves_the_previous_state() {
         let token = NtToken::new(1000, 1001);
@@ -180,8 +220,8 @@ mod tests {
         let (previous, all_assigned) = token.adjust_privileges(true, &[]);
 
         assert!(all_assigned);
-        assert_eq!(previous, vec![privilege]);
-        assert_eq!(token.privileges.lock()[0].attributes, 1);
+        assert_eq!(previous.last(), Some(&privilege));
+        assert!(token.privileges.lock().iter().all(|held| held.attributes == 1));
     }
 
     #[test]
@@ -193,10 +233,11 @@ mod tests {
 
         let filtered = token.filtered(&[group], &[NtTokenPrivilege { luid: 0x22, attributes: 0 }]);
 
+        let held = |token: &NtToken| token.privileges().iter().find(|privilege| privilege.luid == 0x22).unwrap().attributes;
         assert!(!filtered.has_sid(&group));
-        assert_eq!(filtered.privileges()[0].attributes, 1);
+        assert_eq!(held(&filtered), 1);
         assert!(token.has_sid(&group));
-        assert_eq!(token.privileges()[0].attributes, 3);
+        assert_eq!(held(&token), 3);
     }
 
     #[test]
@@ -206,6 +247,7 @@ mod tests {
         assert_eq!(user.len(), 32);
         assert_eq!(u64::from_ne_bytes(user[..8].try_into().unwrap()), 0x1010);
         assert_eq!(&user[16..], &token.user_sid());
+        token.replace_groups(vec![NtTokenGroup { sid: sid(5, 1001), attributes: 4 }]);
         let groups = token.query_bytes(2, 0x2000).unwrap();
         assert_eq!(u32::from_ne_bytes(groups[..4].try_into().unwrap()), 1);
         assert_eq!(u64::from_ne_bytes(groups[8..16].try_into().unwrap()), 0x2018);
@@ -215,7 +257,6 @@ mod tests {
     #[test]
     fn query_privileges_contains_change_notify() {
         let token = NtToken::new(1000, 1001);
-        token.add_privilege(NtTokenPrivilege { luid: 23, attributes: 3 });
         let bytes = token.query_bytes(3, 0x3000).unwrap();
         assert_eq!(u32::from_ne_bytes(bytes[..4].try_into().unwrap()), 1);
         assert_eq!(u64::from_ne_bytes(bytes[8..16].try_into().unwrap()), 23);

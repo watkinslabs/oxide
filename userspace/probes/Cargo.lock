@@ -651,6 +651,10 @@ name = "nt-heap"
 version = "0.1.0"
 
 [[package]]
+name = "ntsec"
+version = "0.1.0"
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -878,6 +882,7 @@ dependencies = [
  "namespace-identity",
  "network-namespace",
  "nt-heap",
+ "ntsec",
  "pe",
  "selinux",
  "selinux-runtime",
@@ -1248,6 +1253,7 @@ name = "windows-registry"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "ntsec",
  "syscall",
 ]
 

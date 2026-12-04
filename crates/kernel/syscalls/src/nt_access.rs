@@ -150,23 +150,15 @@ pub static DIRECTORY: ObjectAccess = ObjectAccess {
     all: DIRECTORY_ALL_ACCESS,
 };
 
-pub const KEY_QUERY_VALUE: u32 = 0x0001;
-pub const KEY_SET_VALUE: u32 = 0x0002;
-pub const KEY_CREATE_SUB_KEY: u32 = 0x0004;
-pub const KEY_ENUMERATE_SUB_KEYS: u32 = 0x0008;
-pub const KEY_NOTIFY: u32 = 0x0010;
-pub const KEY_CREATE_LINK: u32 = 0x0020;
+// Key rights and mapping are the NT security model's, which the registry
+// owner's access checks use too.
+pub use ntsec::access::KEY_ALL_ACCESS;
 /// Selects which view of the registry a request means rather than granting a
 /// right, so a request carrying it is admitted and it reaches the handle.
-pub const KEY_WOW64_RES: u32 = 0x0300;
-pub const KEY_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED
-    | KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_ENUMERATE_SUB_KEYS | KEY_NOTIFY | KEY_CREATE_LINK;
+pub const KEY_WOW64_RES: u32 = ntsec::access::KEY_WOW64_64KEY | ntsec::access::KEY_WOW64_32KEY;
 pub static KEY: ObjectAccess = ObjectAccess {
     valid: KEY_ALL_ACCESS | SYNCHRONIZE | KEY_WOW64_RES,
-    read: STANDARD_RIGHTS_READ | KEY_NOTIFY | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE,
-    write: STANDARD_RIGHTS_WRITE | KEY_CREATE_SUB_KEY | KEY_SET_VALUE,
-    exec: STANDARD_RIGHTS_EXECUTE | KEY_CREATE_LINK | KEY_NOTIFY | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE,
-    all: KEY_ALL_ACCESS,
+    read: ntsec::access::KEY.read, write: ntsec::access::KEY.write, exec: ntsec::access::KEY.execute, all: ntsec::access::KEY.all,
 };
 
 /// Every right a process or thread handle can carry: the standard rights the

@@ -27,10 +27,6 @@ impl Hive {
     }
 }
 
-/// What one connected caller may do to a database: administrators write the
-/// machine hive, every other account reads it.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Authority { Writer, Reader }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
@@ -55,18 +51,24 @@ impl KeyHandle {
     pub const fn raw(self) -> u64 { self.0 }
 }
 
+/// One key: display path, values, volatility and its security descriptor.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)>, pub(crate) volatile: bool }
+pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)>, pub(crate) volatile: bool, pub(crate) security: ntsec::Descriptor }
+
+/// One open handle: the canonical key it names and the rights granted when
+/// it was opened, which every later operation through it is checked against.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Opened { pub(crate) path: String, pub(crate) granted: u32 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile }
+pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile, PrivilegeNotHeld, InvalidSecurity, InvalidOwner }
 
 impl From<io::Error> for Error { fn from(error: io::Error) -> Self { Self::Io(error.to_string()) } }
 
 /// Canonical userspace registry database. Key identity is case-insensitive;
 /// display spelling is retained for enumeration and persistence.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Registry { pub(crate) hive: Option<Hive>, pub(crate) keys: BTreeMap<String, Key>, pub(crate) handles: BTreeMap<KeyHandle, String>, pub(crate) deleted: BTreeSet<KeyHandle>, pub(crate) next_handle: u64 }
+pub struct Registry { pub(crate) hive: Option<Hive>, pub(crate) keys: BTreeMap<String, Key>, pub(crate) handles: BTreeMap<KeyHandle, Opened>, pub(crate) deleted: BTreeSet<KeyHandle>, pub(crate) next_handle: u64 }
 
 /// One runtime/user registry session backed by one Linux file.
 pub struct RegistryStore { pub(crate) registry: Registry, pub(crate) path: PathBuf, pub(crate) _lock: File, pub(crate) dirty: bool, pub(crate) subscriptions: BTreeMap<u64, Subscription>, pub(crate) next_subscription: u64 }
@@ -76,10 +78,12 @@ pub(crate) struct Subscription { pub(crate) key: KeyHandle, pub(crate) filter: u
 
 #[derive(Debug)]
 pub enum Request {
-    Open { root: Root, subkey: String },
-    Create { root: Root, subkey: String, options: u32 },
-    OpenRelative { key: KeyHandle, subkey: String },
-    CreateRelative { key: KeyHandle, subkey: String, options: u32 },
+    /// `access` is the caller's desired access; `security` an optional
+    /// self-relative descriptor for a key the create makes.
+    Open { root: Root, subkey: String, access: u32 },
+    Create { root: Root, subkey: String, options: u32, access: u32, security: Option<Vec<u8>> },
+    OpenRelative { key: KeyHandle, subkey: String, access: u32 },
+    CreateRelative { key: KeyHandle, subkey: String, options: u32, access: u32, security: Option<Vec<u8>> },
     Rename { key: KeyHandle, name: String },
     Set { key: KeyHandle, name: String, value: Value },
     DeleteValue { key: KeyHandle, name: String },
@@ -97,7 +101,10 @@ pub enum Request {
     Subscribe { key: KeyHandle, filter: u64, subtree: bool },
     PollSubscription { subscription: u64 },
     Unsubscribe { subscription: u64 },
+    /// Self-relative descriptor parts `info` names.
+    QuerySecurity { key: KeyHandle, info: u32 },
+    SetSecurity { key: KeyHandle, info: u32, descriptor: Vec<u8> },
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Response { Handle(KeyHandle), Created { handle: KeyHandle, created: bool }, Value(Value), Keys(Vec<String>), Values(Vec<(String, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Success, Failure(Error) }
+pub enum Response { Handle { handle: KeyHandle, granted: u32 }, Created { handle: KeyHandle, created: bool, granted: u32 }, Value(Value), Keys(Vec<String>), Values(Vec<(String, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Success, Failure(Error) }

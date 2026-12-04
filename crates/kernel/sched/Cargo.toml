@@ -25,6 +25,7 @@ vmm  = { path = "../../kernel/mm-vmm" }
 # allocator itself is a leaf crate with no scheduler dependency.
 nt-heap = { path = "../nt-heap" }
 syscall = { path = "../syscall" }
+ntsec = { path = "../../shared/ntsec" }
 uaccess = { path = "../uaccess" }
 network-namespace = { path = "../network-namespace" }
 namespace-identity = { path = "../namespace-identity" }

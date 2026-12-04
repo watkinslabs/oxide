@@ -25,7 +25,7 @@ fn only_empty_header_is_clean_disconnect() {
 
 #[test]
 fn failed_transaction_has_no_success_response() {
-    let request = vec![registry_wire::OPEN, 1, 0, 0, 0, 0];
+    let request = vec![registry_wire::OPEN, 1, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut bytes = (request.len() as u32).to_le_bytes().to_vec(); bytes.extend(request);
     let mut stream = peer(bytes);
     let mut calls = 0;
@@ -61,7 +61,7 @@ fn sets_do_not_each_commit_the_whole_database() {
     const SETS: usize = 47;
     let path = scratch("lazy-commit");
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let key = match execute_request(&mut store, Ok(Request::Create { root: Root::CurrentUser, subkey: "Software\\Startup".into(), options: 0 })).unwrap() {
+    let key = match execute_request(&mut store, Ok(Request::Create { root: Root::CurrentUser, subkey: "Software\\Startup".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None })).unwrap() {
         Response::Created { handle, .. } => handle, other => panic!("create answered {other:?}"),
     };
     let opened = database_identity(&path);
@@ -89,7 +89,7 @@ fn sets_do_not_each_commit_the_whole_database() {
 fn an_explicit_flush_request_still_reaches_the_database() {
     let path = scratch("explicit-flush");
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
-    let key = match execute_request(&mut store, Ok(Request::Create { root: Root::CurrentUser, subkey: "Software\\Explicit".into(), options: 0 })).unwrap() {
+    let key = match execute_request(&mut store, Ok(Request::Create { root: Root::CurrentUser, subkey: "Software\\Explicit".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None })).unwrap() {
         Response::Created { handle, .. } => handle, other => panic!("create answered {other:?}"),
     };
     execute_request(&mut store, set_request(key, "Durable")).unwrap();
@@ -112,7 +112,7 @@ fn a_disconnecting_connection_commits_its_unflushed_sets() {
     let mut frames = Vec::new();
     let mut create = vec![registry_wire::CREATE, 1u8];
     put_text(&mut create, "Software\\Disconnect").unwrap();
-    create.extend_from_slice(&0u32.to_le_bytes());
+    create.extend_from_slice(&0u32.to_le_bytes()); create.extend_from_slice(&ntsec::access::KEY_ALL_ACCESS.to_le_bytes()); create.extend_from_slice(&0u32.to_le_bytes());
     frames.extend_from_slice(&(create.len() as u32).to_le_bytes()); frames.extend_from_slice(&create);
     let mut stream = peer(frames);
     serve_connection(&mut stream, &mut store).unwrap();
