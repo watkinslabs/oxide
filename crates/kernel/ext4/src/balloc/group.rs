@@ -122,8 +122,11 @@ impl Mount {
             .min(first_phys + u64::from(group_blocks));
         let allocated_blocks = u32::try_from(allocated_end - allocated_start)
             .map_err(|_| MountError::BadBlock)?;
-        self.publish_allocation(group, &gdt_bytes, bbm_byte_off, &disk_bitmap,
-            FreeCount::Blocks(-i64::from(allocated_blocks)), None)?;
+        self.publish_allocation_bounded(group, &gdt_bytes, bbm_byte_off, &disk_bitmap,
+            FreeCount::Blocks(-i64::from(allocated_blocks)), total_blocks,
+            self.sb.inodes_per_group.saturating_mul(
+                total_blocks.saturating_sub(u64::from(self.sb.first_data_block))
+                    .div_ceil(u64::from(self.sb.blocks_per_group)) as u32))?;
         self.record_mb_blocks(allocated_blocks);
         let mut trimmed = Vec::new();
         if let Some(request) = pa {

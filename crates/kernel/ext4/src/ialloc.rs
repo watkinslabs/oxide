@@ -102,20 +102,27 @@ impl Mount {
     /// the on-disk bitmap + counters mutated.
     /// # C: O(N_groups * block_size) worst-case
     pub fn alloc_inode(&self, hint: u32) -> Result<u32, MountError> {
-        self.run_journaled(self.inode_allocation_credits()?, |m| m.alloc_inode_inner(hint, false))
+        let groups = self.group_count();
+        let total_blocks = self.blocks_count();
+        self.run_journaled(self.inode_allocation_credits()?, |m|
+            m.alloc_inode_inner(hint, false, groups, total_blocks))
     }
 
     /// Allocate one typed inode, publishing directory accounting with its bitmap.
     /// # C: O(groups * block_size)
     pub(crate) fn alloc_inode_typed_in_transaction(&self, hint: u32, directory: bool) -> Result<u32, MountError> {
-        self.run_journaled_joined(|m| m.alloc_inode_inner(hint, directory))
+        let groups = self.group_count();
+        let total_blocks = self.blocks_count();
+        self.run_journaled_joined(|m| m.alloc_inode_inner(hint, directory, groups, total_blocks))
     }
 
-    fn alloc_inode_inner(&self, hint: u32, directory: bool) -> Result<u32, MountError> {
-        let groups = self.sb.group_count();
+    fn alloc_inode_inner(&self, hint: u32, directory: bool, groups: u32,
+        total_blocks: u64) -> Result<u32, MountError>
+    {
         if groups == 0 { return Err(MountError::NoSpace); }
         let goal = self.inode_goal();
-        let (first_group, first_bit) = if goal != 0 && goal <= self.sb.inodes_count {
+        let inodes = groups.saturating_mul(self.sb.inodes_per_group);
+        let (first_group, first_bit) = if goal != 0 && goal <= inodes {
             ((goal - 1) / self.sb.inodes_per_group, (goal - 1) % self.sb.inodes_per_group)
         } else {
             (hint % groups, 0)
@@ -123,7 +130,8 @@ impl Mount {
         for off in 0..groups {
             let g = (first_group + off) % groups;
             let start = if off == 0 { first_bit } else { 0 };
-            if let Some(ino) = self.try_alloc_inode_in_group(g, None, start, directory)? {
+            if let Some(ino) = self.try_alloc_inode_in_group(
+                g, None, start, directory, total_blocks)? {
                 return Ok(ino);
             }
         }
@@ -151,15 +159,18 @@ impl Mount {
     }
 
     pub(crate) fn claim_replayed_inode(&self, ino: u32, directory: bool) -> Result<(), MountError> {
-        if ino < self.sb.first_ino || ino > self.sb.inodes_count { return Err(MountError::BadBlock); }
+        let groups = self.group_count();
+        if ino < self.sb.first_ino || ino > groups.saturating_mul(self.sb.inodes_per_group) {
+            return Err(MountError::BadBlock);
+        }
         let group = (ino - 1) / self.sb.inodes_per_group;
         let bit = (ino - 1) % self.sb.inodes_per_group;
-        self.try_alloc_inode_in_group(group, Some(bit), 0, directory)?;
+        self.try_alloc_inode_in_group(group, Some(bit), 0, directory, self.blocks_count())?;
         Ok(())
     }
 
     fn try_alloc_inode_in_group(&self, group: u32, exact: Option<u32>, start: u32,
-        directory: bool) -> Result<Option<u32>, MountError> {
+        directory: bool, total_blocks: u64) -> Result<Option<u32>, MountError> {
         let group_lock = self.group_lock(group);
         // SAFETY: process context, with no spinlock held.
         let _group_guard = unsafe { group_lock.lock() };
@@ -225,7 +236,11 @@ impl Mount {
         // clear EXT4_BG_INODE_UNINIT — exactly as Linux ext4_new_inode.
         gdt::on_inode_allocated(&mut gdt_bytes, group, &self.sb, final_bit as u32);
         crate::csum::stamp_group_desc_csum(&self.sb, &mut gdt_bytes, group);
-        self.publish_allocation(group, &gdt_bytes, ibm_byte_off, &bitmap, FreeCount::Inodes(-1), None)?;
+        self.publish_allocation_bounded(group, &gdt_bytes, ibm_byte_off, &bitmap,
+            FreeCount::Inodes(-1), total_blocks,
+            self.sb.inodes_per_group.saturating_mul(
+                total_blocks.saturating_sub(u64::from(self.sb.first_data_block))
+                    .div_ceil(u64::from(self.sb.blocks_per_group)) as u32))?;
         let ino = group * self.sb.inodes_per_group + final_bit as u32 + 1;
         Ok(Some(ino))
     }

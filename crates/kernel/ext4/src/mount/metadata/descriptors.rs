@@ -25,8 +25,9 @@ impl Mount {
         let size = usize::from(gdt::desc_size_for(&self.sb));
         let bs = u64::from(self.sb.block_size);
         let offset = u64::from(n).checked_mul(size as u64).ok_or(gdt::GdtError::BadLen)?;
+        let groups = self.group_count();
         let len = self.state.lock().gdt_len as u64;
-        if n >= self.sb.group_count() || size == 0 || bs == 0
+        if n >= groups || size == 0 || bs == 0
             || offset.checked_add(size as u64).is_none_or(|end| end > len) {
             return Err(gdt::GdtError::BadLen.into());
         }
