@@ -98,7 +98,6 @@ impl Mount {
         }
         if wake { block::pagecache::wake_flusher(); }
     }
-    #[track_caller]
     fn admit_journal(&self, credits: JournalCredits, reserved_slots: u32, recovery: bool) -> Result<Admitted, MountError> {
         let context = crate::mount::ctx_id();
         loop {
@@ -163,7 +162,6 @@ impl Mount {
     }
     /// Admit a complete operation before mapping/page/allocation locks.
     /// # C: O(log active)+required commit/checkpoint; # Ctx: process; # Sleeps: yes
-    #[track_caller]
     pub(crate) fn begin_journal(&self, credits: JournalCredits) -> Result<JournalScope<'_>, MountError> {
         self.begin_journal_scope(credits, false)
     }
@@ -171,7 +169,6 @@ impl Mount {
     pub(crate) fn begin_recovery_journal(&self, header: &crate::jbd2::JournalSuperblock) -> Result<JournalScope<'_>, MountError> {
         self.begin_journal_scope(self.recovery_credits(header)?, true)
     }
-    #[track_caller]
     fn begin_journal_scope(&self, credits: JournalCredits, recovery: bool) -> Result<JournalScope<'_>, MountError> {
         let admitted = self.admit_journal(self.effective_credits(credits), 0, recovery)?;
         Ok(JournalScope { mount: self, context: crate::mount::ctx_id(),

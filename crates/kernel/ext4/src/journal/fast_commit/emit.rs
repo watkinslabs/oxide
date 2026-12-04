@@ -238,7 +238,7 @@ impl Mount {
         state.commit_metadata_forgets();
         state.pin_checkpoint_metadata(staged);
         state.pending_checkpoints.push(PendingCheckpoint {
-            staged: staged.iter().cloned().map(|block| (block.target_lba, block)).collect(),
+            staged: super::super::checkpoint::checkpoint_blocks(staged.iter().cloned()),
             seq: tid,
             fast: true,
         });

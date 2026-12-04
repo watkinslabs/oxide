@@ -107,7 +107,6 @@ impl Mount {
 
     /// Reserve this operation's metadata homes and revokes before entering its body.
     /// Nested operations share the outer grant. # C: admission + F + journal I/O
-    #[track_caller]
     pub fn run_journaled<R>(&self, credits: JournalCredits,
         f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
     {
@@ -117,7 +116,6 @@ impl Mount {
 
     /// Commit immediate operations while leaving home writeback to checkpoint.
     /// # C: admission + F + journal I/O
-    #[track_caller]
     pub(crate) fn run_journaled_deferred<R>(&self, credits: JournalCredits,
         f: impl FnOnce(&Self) -> Result<R, MountError>) -> Result<R, MountError>
     {
@@ -158,7 +156,6 @@ impl Mount {
     /// # Ctx: process
     /// # Sleeps: yes on contention
     /// # C: O(1) admission; one waiter wake on contention
-    #[track_caller]
     pub(crate) fn txn_acquire(&self) {
         let me = ctx_id();
         if self.try_txn_acquire(me) { return; }
