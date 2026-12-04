@@ -420,8 +420,13 @@ pub unsafe fn spawn_user_thread_for_fork(
     Ok(arc)
 }
 
-/// Publish a fully initialized clone in the task/PID registry. # C: O(N_tasks)
+/// Publish a fully initialized clone in the task/PID registry. A thread
+/// that joined an existing group becomes one of its live members here, on
+/// every creation path (Linux `copy_process` raises `signal->live` for each
+/// `CLONE_THREAD` child): an uncounted thread's exit would end the group and
+/// close every handle the still-running process holds. # C: O(N_tasks)
 pub fn publish_new_task(task: &Arc<Task>) {
+    if !task.pid.is_group_leader() { task.thread_group.commit_member(); }
     crate::cgroup::commit_untracked_nt_task(task);
     crate::cgroup::with_group_writer(|| {
         crate::cgroup::sync_task_group(task);
