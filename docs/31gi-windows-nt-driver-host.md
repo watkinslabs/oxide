@@ -51,7 +51,7 @@ Request numbers are the shipped runtime's protocol slots. Offsets are bytes into
 
 `get_next_device_request` first answers the IRP the host holds (if any), then hands out the next:
 
-1. Answer: the IRP records `user_ptr`. An I/O IRP (READ/WRITE/FLUSH/IOCTL/VOLUME) records `pending` and becomes *answered*; `prev ≠ 0` finishes it with `iosb_status`, `result` and the data (truncated to the caller's output size). A canceled answered IRP queues CANCEL now that its pointer is known. Any other IRP is retired.
+1. Answer: the IRP records `user_ptr`. An I/O IRP (READ/WRITE/FLUSH/IOCTL/VOLUME) records `pending` and becomes *answered*; `prev ≠ 0` finishes it with `iosb_status`, `result` and the data (truncated to the caller's output size). A canceled answered IRP queues CANCEL now that its pointer is known. Any other IRP is retired. The `prev` handle and a CREATE's file handle are closed here, only when an IRP was current.
 2. Kernel objects whose last reference dropped while unowned are unmapped and one FREE IRP is queued per pointer, before the next IRP is chosen.
 3. Next: the head IRP's requester (`client_thread` = its mapped pointer in this manager, `client_tid`); an IRP with a file gets an IRP handle (`next`) in the host; CREATE gets a host handle to the new device file (closed when the host answers); CLOSE/READ/… carry the file's mapped pointer; the IRP's input moves to the reply. The sync object resets when the queue empties.
 
@@ -86,13 +86,13 @@ Per manager: client pointer ↔ object. Mappable: event, file, device, device fi
 
 ## 8 Server scope (KI-1427)
 
-One machine object namespace; machine services (service control manager, driver hosts) run as SYSTEM and persist across account sessions. Per-account setup (HKCU defaults, `Volatile Environment`, profile) binds to the logon session (`\Sessions\<n>\BaseNamedObjects`, token session id), not to the machine boot event. No per-account object servers. Revision of `31ab§3` and the generation shutdown rule follows under KI-1427.
+One machine object namespace; machine services (service control manager, driver hosts) run as SYSTEM and persist across account sessions. Per-account setup (HKCU defaults, `Volatile Environment`, profile) binds to the logon session (`\Sessions\<n>\BaseNamedObjects`, token session id), not to the machine boot event. No per-account object servers. No server-generation shutdown: driver hosts and the devices they publish live until machine shutdown (`31fl§6`). Revision of `31ab§3` follows under KI-1427.
 
 ## 9 Tests
 
 - manager sync tracks queue emptiness; FIFO hand-out; CREATE carries a host file handle and the device pointer; CLOSE/READ/… carry the file pointer.
 - answer before finish: overlapped waiter sees pending; finish with data truncated to the output size; exactly one completion.
-- `prev` finishes immediately; non-I/O IRPs retire on answer; `set_irp_result` finishes and is idempotent.
+- `prev` finishes immediately and is closed only while an IRP is current; non-I/O IRPs retire on answer; `set_irp_result` finishes and is idempotent.
 - input larger than reply space overflows without dequeuing.
 - cancel before dispatch queues CANCEL after the answer; cancel after the answer queues it at once; cancel scope matching.
 - delete device: name unlinked, pending IRPs fail `FILE_DELETED`, later submits refused; idempotent.

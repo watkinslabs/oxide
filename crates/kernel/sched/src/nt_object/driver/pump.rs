@@ -11,8 +11,9 @@ use super::uapi::*;
 
 /// The host's report on the IRP it held, from the pump request.
 pub struct HostAnswer<'a> {
-    /// The host finished the IRP before returning (`prev` handle given).
-    pub completed: bool,
+    /// The host finished the IRP before returning: its handle to that IRP,
+    /// which the answer closes when an IRP is current.
+    pub prev: Option<NtHandle>,
     pub status: u32,
     pub user_ptr: u64,
     pub pending: bool,
@@ -38,8 +39,10 @@ pub enum NextRequest {
 const HANDLE_ACCESS_ALL: u32 = 0;
 
 impl NtDeviceManager {
-    /// One `get_next_device_request`. Host handles the pump closes are
-    /// closed here, after the manager lock drops. # C: O(N_map + N_queue)
+    /// One `get_next_device_request`. Host handles the pump closes (the
+    /// answered IRP's `prev` handle and a CREATE's file handle, only while an
+    /// IRP is current) are closed here, after the manager lock drops.
+    /// # C: O(N_map + N_queue)
     pub fn next_request(self: &Arc<Self>, answer: HostAnswer<'_>, host: PumpHost<'_>) -> NextRequest {
         let mut out = Deferred::default();
         let mut closes: Vec<NtHandle> = Vec::new();
@@ -49,7 +52,7 @@ impl NtDeviceManager {
             if let Some((irp, create_handle)) = st.current.take() {
                 if irp.call().awaited() {
                     irp.answer(answer.user_ptr, answer.pending);
-                    if answer.completed {
+                    if answer.prev.is_some() {
                         Self::finish(&mut st, &irp, answer.iosb_status, answer.data, u64::from(answer.result), &mut out);
                     } else if irp.is_canceled() { self.cancel_known(&mut st, &irp); }
                 } else {
@@ -57,6 +60,7 @@ impl NtDeviceManager {
                     Self::finish(&mut st, &irp, answer.status, &[], 0, &mut out);
                 }
                 if let Some(handle) = create_handle { closes.push(handle); }
+                closes.extend(answer.prev);
             }
             self.reclaim_locked(&mut st);
             let next = self.hand_out(&mut st, &host, &mut closes);
