@@ -119,6 +119,16 @@ fn buffered_growth_is_visible_before_writeback() {
     let mut got = [0u8; 16];
     assert_eq!(db.read(0, &mut got).expect("reread buffered header"), hdr.len());
     assert_eq!(&got[..hdr.len()], hdr, "read(2) sees the new SQLite header before fsync");
+
+    let (_, _, helper_size) = st.stat_path(b"/sqlite-new.db").expect("stat helper");
+    assert_eq!(helper_size, hdr.len() as u64,
+        "path stat reads the resident inode size before writeback");
+    assert_eq!(st.read_file(b"/sqlite-new.db").as_deref(), Some(&hdr[..]),
+        "whole-file helper uses the resident EOF and frame store");
+    let mut helper = [0u8; 16];
+    assert_eq!(st.read_cached(db.ino() as u32, 0, &mut helper).expect("cached helper"), hdr.len());
+    assert_eq!(&helper[..hdr.len()], hdr,
+        "inode-number helper converges on the resident frame store");
 }
 
 #[test]
