@@ -13,6 +13,7 @@ const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_OBJECT_NAME_COLLISION: u64 = 0xc000_0035;
+const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_INVALID_DEVICE_REQUEST: u64 = 0xc000_0010;
 /// Largest buffered control transfer, as for file I/O.
 const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
@@ -24,6 +25,29 @@ pub(crate) fn device_named(attrs: u64, path: &str, table: &sched::nt_object::NtH
     if !names_object(path) { return None; }
     let resolved = crate::nt_directory::resolve_object_path(attrs, table)?;
     sched::nt_object::lookup_object(&resolved, sched::nt_object::NtObjectType::Device)
+}
+
+/// File open of a DOS-device object name (`nt_path::names_dos_device_object`,
+/// a device interface path): links followed, a device opens as for any
+/// device name; anything else fails with `nt_file_status::dos_device_status`.
+/// `None` when `raw` is no such name. # C: O(depth × N_namespace)
+pub(crate) fn open_dos_device(cur: &sched::Task, output: u64, desired: u32, sharing: u32, options: u32, rejects_existing: bool,
+                              attrs: u64, root: u64, raw: &str) -> Option<u64> {
+    use crate::nt_file_status::{dos_device_status, DosDeviceObject};
+    if root != 0 || !crate::nt_path::names_dos_device_object(raw) { return None; }
+    let table = cur.thread_group.nt_handles();
+    let object = crate::nt_directory::resolve_object_path(attrs, &table).and_then(|path| sched::nt_object::lookup_named(&path));
+    let found = match &object {
+        Some(object) if object.kind() == sched::nt_object::NtObjectType::Device => DosDeviceObject::Device,
+        Some(_) => DosDeviceObject::Other,
+        None => DosDeviceObject::Missing,
+    };
+    let status = match (dos_device_status(found), object) {
+        (None, Some(device)) => open(cur, output, desired, sharing, options, rejects_existing, device),
+        (failed, _) => failed.unwrap_or(STATUS_OBJECT_NAME_NOT_FOUND),
+    };
+    if status != STATUS_SUCCESS { crate::nt_file::report_open_failure(cur.thread_group.leader_pid().tid as u64, raw, status); }
+    Some(status)
 }
 
 /// Whether open path `path` may name an object-namespace object: names

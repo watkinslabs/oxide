@@ -137,7 +137,6 @@ const STATUS_MEMORY_NOT_ALLOCATED: u64 = 0xc000_00a0;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 #[cfg(target_os = "oxide-kernel")]
 const DELETE_ACCESS: u32 = 0x0001_0000;
-const STATUS_OBJECT_NAME_COLLISION: u64 = 0xc000_0035;
 const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 const STATUS_HANDLE_NOT_CLOSABLE: u64 = 0xc000_0235;
 const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
@@ -854,14 +853,15 @@ fn dispatch_service(call: NtCall) -> u64 {
         if call.args.a1 as u32 & !SYMBOLIC_LINK_ALL_ACCESS != 0 { return STATUS_INVALID_PARAMETER; }
         let Some(path) = crate::nt_directory::resolve_object_path_no_follow(call.args.a2, &cur.thread_group.nt_handles()) else { return STATUS_INVALID_PARAMETER; };
         let Some(target) = crate::nt_directory::read_name(call.args.a3) else { return STATUS_INVALID_PARAMETER; };
+        let Ok(attributes) = uaccess::get_user_u32(call.args.a2 + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES) else { return STATUS_INVALID_PARAMETER; };
         let table = cur.thread_group.nt_handles();
-        let object = table.new_symbolic_link(target);
-        let (object, state) = sched::nt_object::publish(&path, object);
-        if state == sched::nt_object::NamedObjectState::TypeMismatch { return STATUS_OBJECT_TYPE_MISMATCH; }
-        if state == sched::nt_object::NamedObjectState::ParentMissing { return STATUS_OBJECT_NAME_NOT_FOUND; }
+        let (object, state) = sched::nt_object::publish(&path, table.new_symbolic_link(target));
+        let (status, handle, permanent) = crate::nt_named_create::symbolic_link_create(state, attributes);
+        if !handle { return status; }
+        if permanent { sched::nt_object::make_permanent(&object); }
         let Some(handle) = table.insert(object, call.args.a1 as u32) else { return STATUS_NO_MEMORY; };
         if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
-        return if state == sched::nt_object::NamedObjectState::Existing { STATUS_OBJECT_NAME_COLLISION } else { STATUS_SUCCESS };
+        return status;
     }
     if call.service == syscall::nt::NtService::NtOpenSymbolicLinkObject {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };

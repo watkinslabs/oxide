@@ -215,6 +215,13 @@ pub fn lookup_object(path: &str, kind: NtObjectType) -> Option<Arc<NtObject>> {
         && entry.object.kind() == kind).map(|entry| Arc::clone(&entry.object))
 }
 
+/// Resolve a named object of any type without creating state. # C: O(N_namespace)
+pub fn lookup_named(path: &str) -> Option<Arc<NtObject>> {
+    let mut namespace = OBJECT_NAMESPACE.lock();
+    seed(&mut namespace);
+    namespace.objects.iter().find(|entry| equal(&entry.path, path)).map(|entry| Arc::clone(&entry.object))
+}
+
 /// Create or reopen one named event while retaining one canonical object. # C: O(N_namespace)
 /// A fresh object identity from the namespace's counter, for an unnamed
 /// kernel-owned object. # C: O(1)

@@ -544,6 +544,8 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
         return inherit_on_success(cur, status, output, attrs);
     }
     if let Some(status) = crate::nt_condrv::open_at_root(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
+    if let Some(status) = object_name(attrs).and_then(|(root, raw)| crate::nt_device_io::open_dos_device(cur, output,
+        desired, sharing, options, disposition.rejects_existing(), attrs, root, &raw)) { return inherit_on_success(cur, status, output, attrs); }
     let Some(path) = object_path_with_root(attrs, &cur.thread_group.nt_handles()) else {
         report_open_failure(owner, "<undecodable-object-name>", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;

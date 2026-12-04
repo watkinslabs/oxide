@@ -33,6 +33,18 @@ pub(crate) const fn named_create(state: NamedObjectState, attributes: u32) -> (u
     }
 }
 
+/// Outcome of `NtCreateSymbolicLinkObject` under a name: `named_create`,
+/// except that a link opened under `OBJ_OPENIF` reports success; and whether
+/// the created link's name is permanent (`OBJ_PERMANENT`), outliving its last
+/// handle as a driver's device link must. Returns (status, handle, permanent).
+/// # C: O(1)
+pub(crate) const fn symbolic_link_create(state: NamedObjectState, attributes: u32) -> (u64, bool, bool) {
+    let (status, handle) = named_create(state, attributes);
+    let status = if handle { STATUS_SUCCESS } else { status };
+    let permanent = matches!(state, NamedObjectState::Created) && attributes & OBJ_PERMANENT != 0;
+    (status, handle, permanent)
+}
+
 /// Flags of a created handle: `OBJ_INHERIT` in the attributes word makes it
 /// inheritable, so a child created with handle inheritance receives it.
 /// # C: O(1)
