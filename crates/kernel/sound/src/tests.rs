@@ -8,6 +8,7 @@ use crate::{cancel_card_reservation, card_number, owner, register_card, reserve_
 use crate::{capture, ops, oss, pcm, uapi};
 
 mod timestamp;
+mod mmap_pages;
 
 const CARD0_NODE_COUNT: usize = 9;
 const CARD1_NODE_COUNT: usize = 6;
@@ -44,7 +45,7 @@ fn hw_params(_owner: crate::SoundOwnerKey, _format: u32, _rate_hz: u32, _channel
 fn ident(_owner: crate::SoundOwnerKey) -> crate::CardIdentity {
     crate::CardIdentity::new(b"test", b"test-drv", b"Test Card", b"Test Card at test bus", b"Test Mixer", b"TEST:0001", b"Test PCM")
 }
-fn limits(_owner: crate::SoundOwnerKey) -> ops::HwLimits { (4096, 16384) }
+fn limits(_owner: crate::SoundOwnerKey) -> ops::HwLimits { ops::HwLimits::new(4096, 16384, 1) }
 fn info_flags(_owner: crate::SoundOwnerKey) -> u32 { 0 }
 fn pause(_owner: crate::SoundOwnerKey, _pause: bool) -> bool { true }
 fn no_pointer(_owner: crate::SoundOwnerKey) -> Option<u64> { None }

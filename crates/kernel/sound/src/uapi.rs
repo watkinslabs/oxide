@@ -142,6 +142,8 @@ pub const STREAM_CAPTURE: i32 = 1;
 pub const PCM_INFO_MMAP: u32 = 0x0000_0001;
 pub const PCM_INFO_MMAP_VALID: u32 = 0x0000_0002;
 pub const PCM_INFO_PAUSE: u32 = 0x0000_0008;
+/// The driver must see every application-pointer move: no control-page mmap.
+pub const PCM_INFO_SYNC_APPLPTR: u32 = 0x0000_0020;
 pub const PCM_INFO_INTERLEAVED: u32 = 0x0000_0100;
 pub const PCM_INFO_BLOCK_TRANSFER: u32 = 0x0001_0000;
 pub const PCM_INFO_RESUME: u32 = 0x0004_0000;
@@ -227,6 +229,18 @@ pub const CHI_OFFSET: usize = 8;
 pub const CHI_FIRST: usize = 16;
 pub const CHI_STEP: usize = 20;
 pub const CHANNEL_INFO_SIZE: usize = 24;
+
+// snd_pcm_mmap_status offsets (64-bit layout): the page mmapped at
+// PCM_MMAP_OFFSET_STATUS, and the `s` union of snd_pcm_sync_ptr at +8.
+pub const MS_STATE: usize = 0;
+pub const MS_HW_PTR: usize = 8;
+pub const MS_TSTAMP_SEC: usize = 16;
+pub const MS_TSTAMP_NSEC: usize = 24;
+pub const MS_SUSPENDED_STATE: usize = 32;
+// snd_pcm_mmap_control offsets: the page mmapped at PCM_MMAP_OFFSET_CONTROL,
+// and the `c` union of snd_pcm_sync_ptr at +72.
+pub const MC_APPL_PTR: usize = 0;
+pub const MC_AVAIL_MIN: usize = 8;
 
 // snd_pcm_sync_ptr offsets (LP64, non-time64-relevant fields).
 pub const SP_FLAGS: usize = 0;

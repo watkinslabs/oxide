@@ -2,9 +2,8 @@ use syscall::errno::Errno;
 
 use crate::pcm::pcm_refine::{limits_for, refine_params, Hw};
 use crate::pcm::pcm_state::{is_registered, PCM};
+use crate::runtime::BOUNDARY;
 use crate::uapi::*;
-
-const BOUNDARY: u64 = 0x4000_0000_0000;
 
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
@@ -28,9 +27,8 @@ fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBu
         p.frame_bytes = r.frame_bytes;
         p.period_frames = r.period_frames;
         p.buffer_frames = r.buffer_frames;
-        p.state = STATE_SETUP;
-        p.appl_ptr = 0;
-        p.hw_ptr = 0;
+        p.rt.reset_ptrs();
+        p.rt.set_state(STATE_SETUP);
     }
     0
 }
@@ -40,8 +38,8 @@ fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBu
 pub(crate) fn mmap_frame(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, offset: u64) -> Option<u64> {
     let mut guard = PCM.lock();
     let p = guard.iter_mut().find(|p| p.owner == owner && p.device == device)?;
-    if let Some(pa) = p.mmap.frame(offset) { return Some(pa); }
-    if p.state == STATE_OPEN || p.access != ACCESS_MMAP_INTERLEAVED { return None; }
+    if let Some(pa) = p.rt.frame(offset) { return Some(pa); }
+    if p.rt.state() == STATE_OPEN || p.access != ACCESS_MMAP_INTERLEAVED { return None; }
     drop(guard);
     crate::ops::pcm_mmap_frame_for(owner, device, false, offset)
 }
@@ -72,7 +70,7 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
             let mmap = crate::ops::pcm_mmap_available(owner, device);
             let guard = PCM.lock();
             let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return Err(Errno::Enodev); };
-            crate::pcm_channel::channel_area(p.state, p.channels, p.frame_bytes, mmap, channel)
+            crate::pcm_channel::channel_area(p.rt.state(), p.channels, p.frame_bytes, mmap, channel)
         }),
         PCM_SYNC_PTR => sync_ptr(owner, device, arg),
         PCM_WRITEI => writei(owner, device, arg),
@@ -87,15 +85,15 @@ pub fn write_bytes(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b
     let (fb, state) = {
         let guard = PCM.lock();
         let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return 0; };
-        (p.frame_bytes as u64, p.state)
+        (p.frame_bytes as u64, p.rt.state())
     };
     if state == STATE_OPEN || state == STATE_SETUP { return 0; }
     if state == STATE_PREPARED {
         if !crate::ops::pcm_trigger_for(owner, device, true) { return 0; }
         let mut guard = PCM.lock();
         let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return 0; };
-        p.state = STATE_RUNNING;
-        p.time.stamp_trigger();
+        p.rt.time.stamp_trigger();
+        p.rt.set_state(STATE_RUNNING);
     }
     let n = crate::ops::pcm_submit_for(owner, device, buf);
     if n > 0 {
@@ -103,9 +101,9 @@ pub fn write_bytes(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b
         let reported = crate::ops::pcm_pointer_for(owner, device);
         let mut guard = PCM.lock();
         let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return n; };
-        p.appl_ptr = p.appl_ptr.wrapping_add(frames) % BOUNDARY;
-        p.hw_ptr = reported.map(|f| f % BOUNDARY).unwrap_or(p.appl_ptr);
-        crate::mmap::publish_status(&p.mmap, p.state, p.appl_ptr, p.hw_ptr, p.buffer_frames as u64);
+        p.rt.advance_appl(frames);
+        let hw = reported.unwrap_or_else(|| p.rt.appl_ptr());
+        p.rt.set_hw_ptr(hw);
     }
     n
 }
@@ -118,8 +116,7 @@ fn sync_hw_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) {
     let Some(frames) = crate::ops::pcm_pointer_for(owner, device) else { return; };
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return; };
-    p.hw_ptr = frames % BOUNDARY;
-    crate::mmap::publish_status(&p.mmap, p.state, p.appl_ptr, p.hw_ptr, p.buffer_frames as u64);
+    p.rt.set_hw_ptr(frames);
 }
 
 /// SNDRV_PCM_IOCTL_DELAY: frames queued ahead of the hardware.
@@ -127,7 +124,7 @@ fn delay(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -
     sync_hw_ptr(owner, device);
     let guard = PCM.lock();
     let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    write_long(arg, p.appl_ptr.saturating_sub(p.hw_ptr))
+    write_long(arg, p.rt.delay(p.buffer_frames, false))
 }
 
 /// SNDRV_PCM_IOCTL_PAUSE: `arg` non-zero pauses, zero releases.
@@ -137,14 +134,14 @@ fn pause(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -
     {
         let guard = PCM.lock();
         let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-        if want_pause && p.state != STATE_RUNNING { return err(Errno::Ebadfd); }
-        if !want_pause && p.state != STATE_PAUSED { return err(Errno::Ebadfd); }
+        if want_pause && p.rt.state() != STATE_RUNNING { return err(Errno::Ebadfd); }
+        if !want_pause && p.rt.state() != STATE_PAUSED { return err(Errno::Ebadfd); }
     }
     if !crate::ops::pcm_pause_for(owner, device, want_pause) { return err(Errno::Enotty); }
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    p.state = if want_pause { STATE_PAUSED } else { STATE_RUNNING };
-    p.time.stamp_trigger();
+    p.rt.time.stamp_trigger();
+    p.rt.set_state(if want_pause { STATE_PAUSED } else { STATE_RUNNING });
     0
 }
 
@@ -153,7 +150,7 @@ fn drain(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
     let state = {
         let guard = PCM.lock();
         let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-        p.state
+        p.rt.state()
     };
     if state == STATE_OPEN { return err(Errno::Ebadfd); }
     if state == STATE_RUNNING && !crate::ops::pcm_drain_for(owner, device) { return err(Errno::Eio); }
@@ -164,8 +161,7 @@ fn drain(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
 fn reset(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    p.appl_ptr = 0;
-    p.hw_ptr = 0;
+    p.rt.reset_ptrs();
     0
 }
 
@@ -173,7 +169,7 @@ fn hw_free(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
     if !crate::ops::pcm_hw_free_for(owner, device) { return err(Errno::Eio); }
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    p.state = STATE_OPEN;
+    p.rt.set_state(STATE_OPEN);
     0
 }
 
@@ -181,9 +177,8 @@ fn prepare(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
     if !crate::ops::pcm_prepare_for(owner, device) { return err(Errno::Eio); }
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    p.state = STATE_PREPARED;
-    p.appl_ptr = 0;
-    p.hw_ptr = 0;
+    p.rt.reset_ptrs();
+    p.rt.set_state(STATE_PREPARED);
     0
 }
 
@@ -191,8 +186,8 @@ fn start(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
     if !crate::ops::pcm_trigger_for(owner, device, true) { return err(Errno::Eio); }
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    p.state = STATE_RUNNING;
-    p.time.stamp_trigger();
+    p.rt.time.stamp_trigger();
+    p.rt.set_state(STATE_RUNNING);
     0
 }
 
@@ -200,10 +195,9 @@ fn drop_stream(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i6
     if !crate::ops::pcm_trigger_for(owner, device, false) { return err(Errno::Eio); }
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    p.state = STATE_SETUP;
-    p.appl_ptr = 0;
-    p.hw_ptr = 0;
-    p.time.stamp_trigger();
+    p.rt.time.stamp_trigger();
+    p.rt.reset_ptrs();
+    p.rt.set_state(STATE_SETUP);
     0
 }
 
@@ -227,7 +221,7 @@ fn tstamp(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) 
     let b = match UserBuf::new(arg, 4) { Some(b) => b, None => return err(Errno::Efault) };
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    match p.time.set_kind(b.r32(0)) { Ok(()) => 0, Err(e) => err(e) }
+    match p.rt.time.set_kind(b.r32(0)) { Ok(()) => 0, Err(e) => err(e) }
 }
 
 fn pcm_info(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevice, arg: u64) -> i64 {
@@ -244,7 +238,8 @@ fn sw_params(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u6
     let st = b.r64(SWP_START_THRESHOLD);
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    if let Err(e) = p.time.apply_sw(&b) { return err(e); }
+    if let Err(e) = p.rt.time.apply_sw(&b) { return err(e); }
+    p.rt.set_avail_min(b.r64(SWP_AVAIL_MIN));
     p.start_threshold = if st == 0 { 1 } else { st };
     b.w64(SWP_BOUNDARY, BOUNDARY);
     0
@@ -255,15 +250,14 @@ fn pcm_status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u
     sync_hw_ptr(owner, device);
     let guard = PCM.lock();
     let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    let avail = p.buffer_frames as u64;
     b.zero(0, STATUS_SIZE);
-    b.w32(ST_STATE, p.state);
-    b.w64(ST_APPL_PTR, p.appl_ptr);
-    b.w64(ST_HW_PTR, p.hw_ptr);
+    let avail = p.rt.avail(p.buffer_frames, false);
+    b.w32(ST_STATE, p.rt.state());
+    b.w64(ST_APPL_PTR, p.rt.appl_ptr());
+    b.w64(ST_HW_PTR, p.rt.hw_ptr());
     b.w64(ST_AVAIL, avail);
     b.w64(ST_AVAIL_MAX, avail);
-    p.time.write_status(&b, p.state);
-    crate::mmap::publish_status(&p.mmap, p.state, p.appl_ptr, p.hw_ptr, avail);
+    p.rt.time.write_status(&b, p.rt.state());
     0
 }
 
@@ -273,20 +267,19 @@ fn sync_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64
     if flags & SYNC_PTR_HWSYNC != 0 { sync_hw_ptr(owner, device); }
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    if flags & SYNC_PTR_APPL == 0 {
-        p.appl_ptr = crate::mmap::control_appl(&p.mmap).unwrap_or_else(|| b.r64(SP_CONTROL_APPL_PTR));
-    }
+    if flags & SYNC_PTR_APPL == 0 { p.rt.set_appl_ptr(b.r64(SP_CONTROL_APPL_PTR)); }
+    if flags & SYNC_PTR_AVAIL_MIN == 0 { p.rt.set_avail_min(b.r64(SP_CONTROL_AVAIL_MIN)); }
     if p.access == ACCESS_MMAP_INTERLEAVED {
-        if let Some(hw) = crate::ops::pcm_mmap_commit_for(owner, device, false, p.appl_ptr, p.hw_ptr,
+        if let Some(hw) = crate::ops::pcm_mmap_commit_for(owner, device, false, p.rt.appl_ptr(), p.rt.hw_ptr(),
                                                           p.frame_bytes, p.buffer_frames) {
-            p.hw_ptr = hw % BOUNDARY;
+            p.rt.set_hw_ptr(hw);
         }
     }
-    b.w32(SP_STATUS_STATE, p.state);
-    b.w64(SP_STATUS_HW_PTR, p.hw_ptr);
-    b.w64(SP_CONTROL_APPL_PTR, p.appl_ptr);
-    p.time.write_sync(&b, p.state);
-    crate::mmap::publish_status(&p.mmap, p.state, p.appl_ptr, p.hw_ptr, p.buffer_frames as u64);
+    b.w32(SP_STATUS_STATE, p.rt.state());
+    b.w64(SP_STATUS_HW_PTR, p.rt.hw_ptr());
+    b.w64(SP_CONTROL_APPL_PTR, p.rt.appl_ptr());
+    b.w64(SP_CONTROL_AVAIL_MIN, p.rt.avail_min());
+    p.rt.time.write_sync(&b, p.rt.state());
     0
 }
 
@@ -297,7 +290,7 @@ fn writei(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) 
     let (fb, mut state, start_thr) = {
         let guard = PCM.lock();
         let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-        (p.frame_bytes as u64, p.state, p.start_threshold)
+        (p.frame_bytes as u64, p.rt.state(), p.start_threshold)
     };
     if fb == 0 || frames == 0 { return 0; }
     let bytes = frames * fb;
@@ -308,14 +301,14 @@ fn writei(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) 
         let appl = {
             let guard = PCM.lock();
             let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-            p.appl_ptr
+            p.rt.appl_ptr()
         };
         if appl + frames >= start_thr {
             if !crate::ops::pcm_trigger_for(owner, device, true) { return err(Errno::Eio); }
             let mut guard = PCM.lock();
             let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-            p.state = STATE_RUNNING;
-            p.time.stamp_trigger();
+            p.rt.time.stamp_trigger();
+            p.rt.set_state(STATE_RUNNING);
             state = STATE_RUNNING;
         }
     }
@@ -336,8 +329,9 @@ fn writei(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) 
         let reported = crate::ops::pcm_pointer_for(owner, device);
         let mut guard = PCM.lock();
         let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-        p.appl_ptr = p.appl_ptr.wrapping_add(wrote_frames) % BOUNDARY;
-        p.hw_ptr = reported.map(|f| f % BOUNDARY).unwrap_or(p.appl_ptr);
+        p.rt.advance_appl(wrote_frames);
+        let hw = reported.unwrap_or_else(|| p.rt.appl_ptr());
+        p.rt.set_hw_ptr(hw);
     }
     xf.w64(XFERI_RESULT, wrote_frames);
     if wrote_frames == 0 { err(Errno::Eio) } else { wrote_frames as i64 }

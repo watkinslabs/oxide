@@ -26,11 +26,16 @@ impl Geometry {
     pub fn buffer_bytes(&self) -> u32 { self.period_bytes * self.periods }
 }
 
-/// Round a requested period down to the 128-byte block the controller needs,
-/// never below one block. # C: O(1)
-pub fn align_period(bytes: u32) -> u32 {
-    let aligned = bytes - (bytes % PERIOD_ALIGN_BYTES);
-    if aligned == 0 { PERIOD_ALIGN_BYTES } else { aligned }
+/// The ring the application negotiated: `buffer_bytes` split into whole
+/// periods of `period_bytes`, both whole 128-byte blocks, inside the
+/// `max_buffer_bytes` DMA area. The hardware ring must be exactly the
+/// application's ring, or the stream position and the mmapped buffer
+/// disagree; anything else is refused. # C: O(1)
+pub fn negotiated(period_bytes: u32, buffer_bytes: u32, max_buffer_bytes: u32) -> Option<Geometry> {
+    if period_bytes == 0 || period_bytes % PERIOD_ALIGN_BYTES != 0 { return None; }
+    if buffer_bytes > max_buffer_bytes || buffer_bytes % period_bytes != 0 { return None; }
+    let periods = buffer_bytes / period_bytes;
+    (periods >= MIN_PERIODS).then_some(Geometry { period_bytes, periods })
 }
 
 /// Split a contiguous DMA buffer into one BDL entry per period, each raising

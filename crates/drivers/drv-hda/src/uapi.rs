@@ -132,6 +132,8 @@ pub const BDL_MAX_ENTRIES: usize = BDL_BYTES / BDL_ENTRY_BYTES;
 pub const BDL_IOC: u32 = 1 << 0;
 /// A period must be a whole number of 128-byte blocks.
 pub const PERIOD_ALIGN_BYTES: u32 = 128;
+/// A ring needs one period in flight and one being refilled.
+pub const MIN_PERIODS: u32 = 2;
 
 // ---- Stream format (SDxFMT and AC_VERB_SET_STREAM_FORMAT) ----
 pub const FMT_CHAN_MASK: u16 = 0x000f;
