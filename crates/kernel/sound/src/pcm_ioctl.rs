@@ -1,6 +1,6 @@
 use syscall::errno::Errno;
 
-use crate::pcm::pcm_refine::{limits_for, refine_params};
+use crate::pcm::pcm_refine::{limits_for, refine_params, Hw};
 use crate::pcm::pcm_state::{is_registered, PCM};
 use crate::uapi::*;
 
@@ -13,7 +13,8 @@ fn caps(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Option<(u
 fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBuf, commit: bool) -> i64 {
     let Some((vf, vr, ch_min, ch_max)) = caps(owner, device) else { return err(Errno::Enodev); };
     let mmap = if crate::ops::pcm_mmap_available(owner, device) { PCM_INFO_MMAP | PCM_INFO_MMAP_VALID } else { 0 };
-    let r = match refine_params(b, vf, vr, ch_min, ch_max, &limits_for(owner, device), crate::ops::info_flags_for(owner, device) | mmap) { Ok(r) => r, Err(e) => return e };
+    let hw = Hw::new(vf, vr, ch_min, ch_max, &limits_for(owner, device), crate::ops::info_flags_for(owner, device) | mmap);
+    let r = match refine_params(b, &hw, commit) { Ok(Some(r)) => r, Ok(None) => return 0, Err(e) => return e };
     if commit {
         if !crate::ops::pcm_hw_params_for(owner, device, r.format, r.rate, r.channels as u8, r.period_bytes, r.buffer_bytes) {
             return err(Errno::Eio);

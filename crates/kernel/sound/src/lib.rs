@@ -12,6 +12,7 @@ extern crate alloc;
 // - `pcm_time`: PCM timestamp selection and ABI publication.
 // - `mmap`: PCM status/control pages and shared DMA-frame mapping.
 // - `pcm`,`capture`,`control`,`oss`,`ops`,`uapi`: ALSA/OSS functional groups.
+// - `pcm_interval`: snd_mask/snd_interval arithmetic the parameter rules apply.
 // - `pcm_channel`: CHANNEL_INFO areas and STATUS_EXT, shared by both stream directions.
 // - `tests`: sound-crate integration tests for publication and routing.
 
@@ -30,6 +31,7 @@ pub mod elem;
 pub mod ops;
 mod pcm;
 mod pcm_channel;
+mod pcm_interval;
 mod capture;
 pub mod control;
 mod oss;

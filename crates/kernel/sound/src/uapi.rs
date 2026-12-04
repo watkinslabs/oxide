@@ -148,8 +148,8 @@ pub const PCM_INFO_RESUME: u32 = 0x0004_0000;
 
 // SNDRV_PCM_ACCESS_*.
 pub const ACCESS_RW_INTERLEAVED: u32 = 3;
+pub const ACCESS_MMAP_INTERLEAVED: u32 = 0;
 pub const ACCESS_MMAP_NONINTERLEAVED: u32 = 1;
-pub const ACCESS_MMAP_INTERLEAVED: u32 = 2;
 
 // SNDRV_PCM_FORMAT_* (ALSA enum) — the ones our device supports.
 pub const FMT_S8: u32 = 0;
