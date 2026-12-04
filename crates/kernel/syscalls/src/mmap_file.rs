@@ -205,6 +205,7 @@ impl FileBacking for InodeFileBacking {
     /// unwritable object, zero a post-EOF tail and dirty the page. An inode with
     /// no address space has nothing to tell. # C: O(indirection depth) blocks
     fn page_mkwrite(&self, off: u64) -> Result<(), FileBackingError> {
+        if self.file.inode().is_swapfile() { return Err(FileBackingError::Io); }
         self.file.inode().mmap_page_mkwrite(off).map_err(vfs_error)
     }
 

@@ -225,7 +225,7 @@ impl AddressSpace {
     /// Acquire the mapping read guard before the leaf lock. Keep the backing
     /// classification stable through the accounting update.
     /// # C: O(log N)
-    pub fn tear_file_page_if<F: FnOnce() -> bool>(
+    pub fn tear_file_page_if<F: FnOnce(&Vma) -> bool>(
         &self, va: UserVirtAddr, owner: &crate::FileRmap, page_index: u64, tear: F,
     ) -> bool {
         let tree = self.vmas.read();
@@ -240,7 +240,7 @@ impl AddressSpace {
         };
         if index != page_index { return false; }
         let _pt = self.lock_page_table();
-        if !tear() { return false; }
+        if !tear(vma) { return false; }
         self.accounting.remove_pte(vma);
         true
     }

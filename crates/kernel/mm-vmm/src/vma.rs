@@ -265,51 +265,6 @@ pub trait VmaFile: Send + Sync {}
 impl<T: Send + Sync> VmaFile for T {}
 pub type VmaFileRef = Arc<dyn VmaFile>;
 
-impl core::fmt::Debug for VmaBacking {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            VmaBacking::Anonymous => f.write_str("Anonymous"),
-            VmaBacking::File { off, .. } => write!(f, "File {{ off: {} }}", off),
-            VmaBacking::KernelBytes { data, off } => {
-                write!(f, "KernelBytes {{ len: {}, off: {} }}", data.len(), off)
-            }
-            VmaBacking::KernelFrame { pa } => write!(f, "KernelFrame {{ pa: {:#x} }}", pa),
-            VmaBacking::KernelPages { pages, off } => {
-                write!(f, "KernelPages {{ len: {}, off: {} }}", pages.len(), off)
-            }
-            VmaBacking::PhysRange { base_pa, cache } => {
-                write!(f, "PhysRange {{ base_pa: {:#x}, cache: {:?} }}", base_pa, cache)
-            }
-            VmaBacking::Special => f.write_str("Special"),
-        }
-    }
-}
-
-impl PartialEq for VmaBacking {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (VmaBacking::Anonymous, VmaBacking::Anonymous) => true,
-            (VmaBacking::File { backing: ab, off: ao },
-             VmaBacking::File { backing: bb, off: bo }) => {
-                alloc::sync::Arc::ptr_eq(ab, bb) && ao == bo
-            }
-            (VmaBacking::Special, VmaBacking::Special) => true,
-            (VmaBacking::KernelBytes { data: a, off: ao },
-             VmaBacking::KernelBytes { data: b, off: bo }) => {
-                alloc::sync::Arc::ptr_eq(a, b) && ao == bo
-            }
-            (VmaBacking::KernelFrame { pa: a }, VmaBacking::KernelFrame { pa: b }) => a == b,
-            (VmaBacking::KernelPages { pages: a, off: ao },
-             VmaBacking::KernelPages { pages: b, off: bo }) =>
-                Arc::ptr_eq(a, b) && ao == bo,
-            (VmaBacking::PhysRange { base_pa: a, cache: ac },
-             VmaBacking::PhysRange { base_pa: b, cache: bc }) => a == b && ac == bc,
-            _ => false,
-        }
-    }
-}
-impl Eq for VmaBacking {}
-
 /// Single virtual memory area. `start` ≤ `va` < `end` covers this VMA.
 /// Per `11§4`. `rss` is the per-VMA resident-page count.
 ///

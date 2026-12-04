@@ -187,11 +187,15 @@ pub fn validate_file_access(
     file_readable: bool,
     file_writable: bool,
     path_noexec: bool,
+    swapfile: bool,
 ) -> Result<(), i64> {
     match flags & MAP_TYPE {
         MAP_SHARED | MAP_SHARED_VALIDATE => {
             if (prot & PROT_WRITE) != 0 && !file_writable {
                 return Err(-(Errno::Eacces.as_i32() as i64));
+            }
+            if (prot & PROT_WRITE) != 0 && swapfile {
+                return Err(-(Errno::Etxtbsy.as_i32() as i64));
             }
             if !file_readable {
                 return Err(-(Errno::Eacces.as_i32() as i64));
@@ -368,33 +372,42 @@ mod tests {
 
     #[test]
     fn file_access_matches_linux_shared_write_then_read_order() {
-        let r = validate_file_access(MAP_SHARED, PROT_WRITE | PROT_EXEC, false, false, true);
+        let r = validate_file_access(MAP_SHARED, PROT_WRITE | PROT_EXEC, false, false, true, false);
         assert_eq!(r, Err(-(Errno::Eacces.as_i32() as i64)));
 
-        let r = validate_file_access(MAP_SHARED, PROT_WRITE, true, false, false);
+        let r = validate_file_access(MAP_SHARED, PROT_WRITE, true, false, false, false);
         assert_eq!(r, Err(-(Errno::Eacces.as_i32() as i64)));
 
-        let r = validate_file_access(MAP_SHARED, 0, false, true, false);
+        let r = validate_file_access(MAP_SHARED, 0, false, true, false, false);
         assert_eq!(r, Err(-(Errno::Eacces.as_i32() as i64)));
     }
 
     #[test]
     fn file_access_private_requires_read_and_noexec_blocks_exec() {
-        let r = validate_file_access(MAP_PRIVATE, 0, false, true, false);
+        let r = validate_file_access(MAP_PRIVATE, 0, false, true, false, false);
         assert_eq!(r, Err(-(Errno::Eacces.as_i32() as i64)));
 
-        let r = validate_file_access(MAP_PRIVATE, PROT_EXEC, true, false, true);
+        let r = validate_file_access(MAP_PRIVATE, PROT_EXEC, true, false, true, false);
         assert_eq!(r, Err(-(Errno::Eperm.as_i32() as i64)));
 
-        let r = validate_file_access(MAP_PRIVATE, PROT_EXEC, true, false, false);
+        let r = validate_file_access(MAP_PRIVATE, PROT_EXEC, true, false, false, false);
         assert_eq!(r, Ok(()));
     }
 
     #[test]
     fn file_access_invalid_map_type_defers_to_flag_validation() {
-        let r = validate_file_access(0, PROT_EXEC, false, false, true);
+        let r = validate_file_access(0, PROT_EXEC, false, false, true, false);
         assert_eq!(r, Ok(()));
         assert_eq!(validate(0), Err(-(Errno::Einval.as_i32() as i64)));
+    }
+
+    #[test]
+    fn writable_shared_swapfile_is_etxtbsy_after_fd_permissions() {
+        assert_eq!(validate_file_access(MAP_SHARED, PROT_WRITE, true, true, false, true),
+            Err(-(Errno::Etxtbsy.as_i32() as i64)));
+        assert_eq!(validate_file_access(MAP_SHARED, PROT_WRITE, true, false, false, true),
+            Err(-(Errno::Eacces.as_i32() as i64)));
+        assert_eq!(validate_file_access(MAP_PRIVATE, PROT_WRITE, true, true, false, true), Ok(()));
     }
 
     #[test]

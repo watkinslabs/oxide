@@ -82,6 +82,13 @@ pub(crate) fn ext4_fallocate(inode: &Inode, mode: u32, off: u64, len: u64) -> KR
             let mut done = crate::extent_rw::ZeroedBytes::default();
             let result = if punch {
                 let raw = d.st.mount.read_inode(d.ino).map_err(|e| fs_err(&d.st, e))?;
+                let first = off.div_ceil(hal::PAGE_SIZE_BYTES);
+                let after = end / hal::PAGE_SIZE_BYTES;
+                if first < after {
+                    // The extent tree is the DAX PFN owner, so revoke full-page
+                    // mappings before punch removes that ownership.
+                    inode.file_rmap().unmap_truncate_range(first, after);
+                }
                 if let Some(edge_end) = crate::extent_rw::punch_end(raw.size, off, len,
                     u64::from(d.st.mount.sb.block_size)).map_err(|e| fs_err(&d.st, e))? {
                     d.frames.zero_mapped_range(off, edge_end)?;

@@ -8,7 +8,67 @@
 use alloc::sync::Arc;
 
 use crate::file_rmap::FileRmap;
-use crate::vma::FileMmapSetup;
+use crate::vma::{FileMmapSetup, Vma, VmaBacking, VmaFlags};
+
+impl Vma {
+    /// Device-owned PFN this file VMA selects at `va`, if any. Fault and
+    /// teardown both use this query so a DAX PFN can never acquire or release
+    /// a PMM mapping reference on only one side of its lifetime. # C: O(log N)
+    pub fn mapped_device_frame(&self, va: u64) -> Option<u64> {
+        if va < self.start.as_u64() || va >= self.end.as_u64() { return None; }
+        match &self.backing {
+            VmaBacking::File { backing, off } => off.checked_add(va - self.start.as_u64())
+                .and_then(|file_off| backing.mapped_device_frame(
+                    file_off, self.flags.contains(VmaFlags::SHARED))),
+            VmaBacking::PhysRange { base_pa, .. } =>
+                base_pa.checked_add(va - self.start.as_u64()),
+            _ => None,
+        }
+    }
+
+    /// Whether the leaf is owned by a mapped device rather than PMM. # C: O(log N)
+    pub fn owns_device_frame(&self, va: u64, pa: u64) -> bool {
+        self.mapped_device_frame(va).is_some_and(|owned|
+            owned & !(hal::PAGE_SIZE_BYTES - 1) == pa & !(hal::PAGE_SIZE_BYTES - 1))
+    }
+}
+
+impl core::fmt::Debug for VmaBacking {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            VmaBacking::Anonymous => f.write_str("Anonymous"),
+            VmaBacking::File { off, .. } => write!(f, "File {{ off: {} }}", off),
+            VmaBacking::KernelBytes { data, off } =>
+                write!(f, "KernelBytes {{ len: {}, off: {} }}", data.len(), off),
+            VmaBacking::KernelFrame { pa } => write!(f, "KernelFrame {{ pa: {:#x} }}", pa),
+            VmaBacking::KernelPages { pages, off } =>
+                write!(f, "KernelPages {{ len: {}, off: {} }}", pages.len(), off),
+            VmaBacking::PhysRange { base_pa, cache } =>
+                write!(f, "PhysRange {{ base_pa: {:#x}, cache: {:?} }}", base_pa, cache),
+            VmaBacking::Special => f.write_str("Special"),
+        }
+    }
+}
+
+impl PartialEq for VmaBacking {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (VmaBacking::Anonymous, VmaBacking::Anonymous) => true,
+            (VmaBacking::File { backing: ab, off: ao },
+             VmaBacking::File { backing: bb, off: bo }) => Arc::ptr_eq(ab, bb) && ao == bo,
+            (VmaBacking::Special, VmaBacking::Special) => true,
+            (VmaBacking::KernelBytes { data: a, off: ao },
+             VmaBacking::KernelBytes { data: b, off: bo }) => Arc::ptr_eq(a, b) && ao == bo,
+            (VmaBacking::KernelFrame { pa: a }, VmaBacking::KernelFrame { pa: b }) => a == b,
+            (VmaBacking::KernelPages { pages: a, off: ao },
+             VmaBacking::KernelPages { pages: b, off: bo }) => Arc::ptr_eq(a, b) && ao == bo,
+            (VmaBacking::PhysRange { base_pa: a, cache: ac },
+             VmaBacking::PhysRange { base_pa: b, cache: bc }) => a == b && ac == bc,
+            _ => false,
+        }
+    }
+}
+impl Eq for VmaBacking {}
 
 /// File-backed mmap surface, per `11§4` + `17§5`. The demand-page
 /// handler calls `read_at(off, dst)` to populate a freshly-allocated
@@ -183,6 +243,15 @@ pub trait FileBacking: Send + Sync {
     /// DAX frame for a shared mapping of persistent filesystem storage. Private
     /// mappings must use the ordinary read-and-COW path instead. # C: O(log N)
     fn dax_frame(&self, _off: u64) -> Option<u64> { None }
+
+    /// Device-owned frame selected for this mapping. This is the single
+    /// ownership query used by both fault installation and PTE teardown:
+    /// direct device mappings apply to either mapping type, while filesystem
+    /// DAX applies only to MAP_SHARED. Such PFNs carry no PMM mapping reference.
+    /// # C: O(log N)
+    fn mapped_device_frame(&self, off: u64, shared: bool) -> Option<u64> {
+        self.direct_frame(off).or_else(|| shared.then(|| self.dax_frame(off)).flatten())
+    }
 
     /// `FMODE_NOREUSE` on the open file this mapping was established from
     /// (`POSIX_FADV_NOREUSE`, `fadvise64(2)`) — read by
