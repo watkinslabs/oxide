@@ -22,6 +22,8 @@ pub(super) struct Ctx {
     pub txq: Option<virtio::VirtioSplitQueue>,
     pub tx_buf_pa: u64,
     pub tx_scratch_pa: u64,
+    /// The negotiated playback ring and its message positions.
+    pub tx_ring: Option<crate::pcm::Ring>,
     pub pcm_state: PcmState,
     pub cfg_rate: u8,
     pub cfg_format: u8,

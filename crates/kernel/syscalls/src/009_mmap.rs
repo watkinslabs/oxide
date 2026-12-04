@@ -220,6 +220,12 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
                 Err(error) => error,
             };
         }
+        // ALSA PCM: a card that needs every application-pointer move refuses
+        // the control-page mapping here, as Linux does, so alsa-lib falls
+        // back to SYNC_PTR.
+        if let Some(Err(e)) = sound::mmap_admission(inode, offset) {
+            return -(e.as_i32() as i64);
+        }
         // virtio-gpu host3d blob: the cookie names a window in the device's
         // host-visible region (Linux `io_remap_pfn_range` with the caching
         // the host answered). The VMA's owner keeps the blob object — and so

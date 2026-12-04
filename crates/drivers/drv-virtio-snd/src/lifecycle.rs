@@ -119,7 +119,7 @@ pub fn install(p: SndInstall) -> Option<SndProbe> {
         out_stream: None,
         out_formats: 0, out_rates: 0, out_ch_min: 1, out_ch_max: 2,
         txq,
-        tx_buf_pa: frames.tx_buf_pa, tx_scratch_pa: frames.tx_scratch_pa,
+        tx_buf_pa: frames.tx_buf_pa, tx_scratch_pa: frames.tx_scratch_pa, tx_ring: None,
         pcm_state: PcmState::Idle,
         cfg_rate: VIRTIO_SND_PCM_RATE_44100,
         cfg_format: VIRTIO_SND_PCM_FMT_S16,

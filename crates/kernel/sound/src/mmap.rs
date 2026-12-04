@@ -28,6 +28,14 @@ pub(crate) struct Status { pub state: u32, pub hw_ptr: u64, pub tstamp_ns: Optio
 pub(crate) fn is_status(off: u64) -> bool { off == PCM_MMAP_OFFSET_STATUS || off == PCM_MMAP_OFFSET_STATUS_OLD }
 pub(crate) fn is_control(off: u64) -> bool { off == PCM_MMAP_OFFSET_CONTROL || off == PCM_MMAP_OFFSET_CONTROL_OLD }
 
+/// Whether an mmap of `off` is admitted at mmap(2) time for a substream
+/// whose card reports `info_flags`: the control page is refused when the
+/// card needs every application-pointer move, so alsa-lib falls back to
+/// SYNC_PTR; everything else is decided when the page faults. # C: O(1)
+pub(crate) fn admits(off: u64, info_flags: u32) -> bool {
+    !(is_control(off) && info_flags & crate::uapi::PCM_INFO_SYNC_APPLPTR != 0)
+}
+
 impl Pages {
     /// Allocate the status page on its first mmap. # C: O(page)
     pub(crate) fn status_frame(&mut self) -> Option<u64> {

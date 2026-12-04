@@ -170,6 +170,16 @@ pub(crate) fn wake_control(owner: crate::SoundOwnerKey) {
     }
 }
 
+/// mmap(2) admission for a `/dev/snd` PCM node; `None` for any other inode.
+/// The control page of a card that needs every application-pointer move is
+/// refused with ENXIO. # C: O(cards)
+pub fn mmap_admission(inode: &Inode, off: u64) -> Option<Result<(), syscall::errno::Errno>> {
+    let data = inode.private::<SndData>()?;
+    let (device, _) = pcm_kind(data.minor)?;
+    let flags = crate::ops::info_flags_for(data.owner, device);
+    Some(if crate::mmap::admits(off, flags) { Ok(()) } else { Err(syscall::errno::Errno::Enxio) })
+}
+
 /// Build a `/dev/snd/*` (or OSS) char-device inode for `minor`.
 /// # C: O(1)
 pub(crate) fn make_snd_inode(owner: crate::SoundOwnerKey, card: u32, minor: u64) -> InodeRef {

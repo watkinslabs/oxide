@@ -58,7 +58,7 @@ mod prepost;
             out_ch_max: 2,
             txq: None,
             tx_buf_pa: 0,
-            tx_scratch_pa: 0,
+            tx_scratch_pa: 0, tx_ring: None,
             pcm_state: PcmState::Idle,
             cfg_rate: VIRTIO_SND_PCM_RATE_44100,
             cfg_format: VIRTIO_SND_PCM_FMT_S16,
@@ -250,7 +250,8 @@ mod prepost;
         CTX.lock().push(c);
 
         assert_eq!(hw_limits(owner), sound::ops::HwLimits::new(SND_FRAME_BYTES as u32, SND_FRAME_BYTES as u32, 1));
-        assert_eq!(info_flags_for(owner, 0), sound::uapi::PCM_INFO_MMAP | sound::uapi::PCM_INFO_MMAP_VALID);
+        assert_eq!(info_flags_for(owner, 0), sound::uapi::PCM_INFO_MMAP | sound::uapi::PCM_INFO_MMAP_VALID
+            | sound::uapi::PCM_INFO_SYNC_APPLPTR, "every appl_ptr move must reach the message queue");
         assert_eq!(pcm_mmap_frame(owner, 0, false, 0), Some(test_frame_pa(0x0402)));
         assert_eq!(pcm_mmap_frame(owner, 0, true, 0), Some(test_frame_pa(0x0404)));
         assert_eq!(pcm_mmap_frame(owner, 0, false, 1), None);

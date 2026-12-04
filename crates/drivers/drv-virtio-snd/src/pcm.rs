@@ -26,15 +26,19 @@ pub(crate) fn wait_for_period_completion(
     }
 }
 
-mod accessors;
+pub(crate) mod accessors;
 pub use accessors::{
     cap_caps, cap_frame_size, cap_state, capture_ready, configured, frame_size, input_stream,
     output_stream, pcm_caps, pcm_state, period_bytes, playback_ready,
 };
 
+mod ring;
+pub(crate) use ring::Ring;
+
 mod playback;
-pub use playback::{beep, beep_diag, pcm_hw_free, pcm_hw_params, pcm_prepare, pcm_submit, pcm_trigger};
+pub use playback::{beep, beep_diag, pcm_drain, pcm_hw_free, pcm_hw_params, pcm_prepare, pcm_submit, pcm_trigger};
 pub(crate) use playback::mmap_commit as mmap_playback_commit;
+pub(crate) use playback::pointer as playback_pointer;
 pub(crate) use playback::{pcm_ctl, PERIOD_BYTES};
 
 mod capture;

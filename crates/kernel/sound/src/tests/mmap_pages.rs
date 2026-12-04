@@ -129,3 +129,16 @@ fn sync_ptr_takes_the_callers_appl_ptr_unless_asked_to_report_it() {
     assert_eq!(get_u64(&query, uapi::SP_CONTROL_AVAIL_MIN), 32);
     remove(owner);
 }
+
+/// A card that needs every application-pointer move (SYNC_APPLPTR) keeps
+/// its status page mappable and refuses the control page, so alsa-lib
+/// reports appl_ptr through SYNC_PTR, where the driver sees it.
+#[test]
+fn sync_applptr_cards_refuse_only_the_control_page() {
+    let sync = uapi::PCM_INFO_MMAP | uapi::PCM_INFO_SYNC_APPLPTR;
+    assert!(!crate::mmap::admits(uapi::PCM_MMAP_OFFSET_CONTROL, sync));
+    assert!(!crate::mmap::admits(uapi::PCM_MMAP_OFFSET_CONTROL_OLD, sync));
+    assert!(crate::mmap::admits(uapi::PCM_MMAP_OFFSET_STATUS, sync));
+    assert!(crate::mmap::admits(uapi::PCM_MMAP_OFFSET_DATA, sync));
+    assert!(crate::mmap::admits(uapi::PCM_MMAP_OFFSET_CONTROL, uapi::PCM_INFO_MMAP));
+}

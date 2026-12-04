@@ -39,7 +39,7 @@ pub mod control;
 mod oss;
 
 pub use cards::{cancel_card_reservation, card_number, owner, register_card, reserve_card, unregister_card, SoundOwnerKey};
-pub use device::handle_ioctl;
+pub use device::{handle_ioctl, mmap_admission};
 pub use identity::CardIdentity;
 
 #[cfg(test)]
