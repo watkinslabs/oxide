@@ -35,20 +35,20 @@ pub(crate) fn build_file_inode(st: Arc<RootfsState>, ino: u32, mode: u16, size: 
     let weak_sb = data.st.sb.lock().clone();
     let xattrs = vfs::SimpleXattrs::new();
     let mut b = InodeBuilder::new(ext4_wrap_ino(ino), mk_mode(FileType::Regular, mode & 0o7777),
-                      Arc::new(Ext4RegInodeOps), Arc::new(Ext4RegFileOps))
-        .sb(weak_sb)
-        .size(size)
-        .blocks(blocks)
-        .nlink(nlink)
-        .owner(uid, gid)
-        .projid(projid)
-        .i_flags(crate::rootfs::inode::state_flags::from_raw(_raw_flags, dax))
-        .generation(generation)
-        .times(times.atime, times.mtime, times.ctime)
-        .mapping(mapping)
-        .file_rmap(file_rmap)
-        .xattrs(xattrs)
-        .private(data);
+                      Arc::new(Ext4RegInodeOps), Arc::new(Ext4RegFileOps));
+    b = b.sb(weak_sb);
+    b = b.size(size);
+    b = b.blocks(blocks);
+    b = b.nlink(nlink);
+    b = b.owner(uid, gid);
+    b = b.projid(projid);
+    b = b.i_flags(crate::rootfs::inode::state_flags::from_raw(_raw_flags, dax));
+    b = b.generation(generation);
+    b = b.times(times.atime, times.mtime, times.ctime);
+    b = b.mapping(mapping);
+    b = b.file_rmap(file_rmap);
+    b = b.xattrs(xattrs);
+    b = b.private(data);
     // Absent `i_crtime` ⇒ no STATX_BTIME (Linux `ext4_getattr`).
     if let Some(bt) = times.btime { b = b.btime(bt); }
     b.build()
