@@ -12,7 +12,7 @@ fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
         assert_eq!(app.entries.is_empty(), app.id == "dxvk", "{} program entries", app.id);
     }
     let dxvk = apps.iter().find(|app| app.id == "dxvk").unwrap();
-    assert_eq!(dxvk.root.as_deref(), Some("dxvk-3.2/x64"));
+    assert_eq!(dxvk.root.as_deref(), Some("dxvk-2.7.1/x64"));
     assert!(apps.iter().all(|app| app.id == "dxvk" || app.root.is_none()));
     // Notepad++ is staged as installed: settings in the account's %APPDATA%.
     let npp = &apps[0];
