@@ -6,7 +6,7 @@ Current 2026-12-04 at baseline `9c0fc6769`, with B3906 active on online resize q
 
 | Status | Branch | Item | Evidence |
 |---|---|---|---|
-| ACTIVE | B3906-ext4-resize-qualification | Current lane | Audit found no ext4 resize ioctl or backend and no competing issue/branch; implement one journal-owned resize engine beneath the three ABI forms |
+| COMPLETE | B3906-ext4-resize-qualification | Current lane | Candidate `4fc406dbb` implements one journal-owned resize engine beneath all three ABI forms; KI-1551 fixed |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | Prior lane | Merged as `9c0fc6769`; all encryption/verity acceptance behaviors pass through existing owners; unfiltered native gate passes 1,520/1,520 with zero ignored |
 | COMPLETE | B3903-ext4-bigalloc-qualification | Prior lane | Merged as `a67448e78`; hosted BIGALLOC combinations, malformed/wide media and recovery are green; KI-1522 fixed; identical guest probe wired for final paired boot |
 | COMPLETE | B3901-ext4-dax-mmap-qualification | Prior lane | Merged as `bb869f538`; unified hosted/kernel DAX data, MM device-PFN ownership and mutation revocation |
@@ -39,7 +39,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3901-ext4-dax-mmap-qualification | 1 | DAX fault/write and mmap/reclaim | Candidate `a8db2f211`: one device aperture backs block I/O and DAX; fault, fork, truncate, punch and teardown use one PFN ownership predicate | Candidate committed and KI-1518, KI-1519 and KI-1520 fixed; no boot until final integration |
 | FINAL RUN PENDING | B3903-ext4-bigalloc-qualification | 2 | BIGALLOC combinations | Candidate `35d48baf1`: hosted combinations, malformed admission, sparse 4 GiB/1 MiB-cluster geometry and replay cuts pass; one guest probe is wired for both architectures | Execute the probe only in the final paired boot |
 | COMPLETE | B3904-ext4-encrypt-verity-qualification | 3 | Encryption and verity combinations | Combined media, software-DIO fallback, range admission, remount/recovery, key re-add, tamper and independent checks pass without production changes | Candidate `7409558b8`; unfiltered native gate passes 1,520/1,520 with zero ignored; integrate without a development boot |
-| ACTIVE | B3906-ext4-resize-qualification | 4 | Resize | All three ioctl forms share canonical live geometry, one journal-backed engine and one resize lock; focused functional qualification is complete | Execute the §7 lane-close gates without a development boot |
+| COMPLETE | B3906-ext4-resize-qualification | 4 | Resize | All three ioctl forms share canonical live geometry, one journal-backed engine and one resize admission owner; functional and architecture qualification is complete | Candidate `4fc406dbb`; KI-1551 fixed; final program boot remains owned by the §10 integration gate |
 | UNCLASSIFIED | UNCLAIMED | 5 | Atomic writes | Capability and end-to-end semantics not reconciled | Inventory advertisement, alignment, range limits, partial failure, concurrency and durability; implement only reproduced gaps |
 | UNCLASSIFIED | UNCLAIMED | 6 | Mount-option combinations | Individual option machinery is broad; combinations are not classified | Build supported, conflicting and remount transition matrix; prove each accepted option reaches its operational owner and rejected combinations preserve Linux errno ordering |
 | OPEN | UNCLAIMED | 7 | Ext4 fstests | 14/71 recorded paired pass | Run 57 remaining cases in bounded thematic batches on matched Linux ext4 and Oxide media; route failures by canonical owner |
@@ -91,7 +91,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 
 | Status | Branch | Step | Exit condition |
 |---|---|---|---|
-| COMPLETE | B3906-ext4-resize-qualification | Contract and owner inventory | All three ioctls route through typed file commands to the mount resize owner; live superblock metadata owns geometry, metadata buffers own descriptors/bitmaps, and one control lock serializes publication without a geometry cache |
+| COMPLETE | B3906-ext4-resize-qualification | Contract and owner inventory | All three ioctls route through typed file commands to the mount resize owner; live superblock metadata owns geometry, metadata buffers own descriptors/bitmaps, and one resize admission owner serializes publication without a geometry cache |
 | COMPLETE | B3906-ext4-resize-qualification | ABI and admission | Native encodings and payload layout are pinned; GROUP_EXTEND begins admission before copyin while GROUP_ADD and RESIZE_FS copy first; reserved-GDT corruption, backup-superblock, mounted-error, sparse-super2 and bigalloc ordering is hosted-pinned before mount-write admission |
 | COMPLETE | B3906-ext4-resize-qualification | Existing-group extension | One journal publication updates bitmap, descriptor, free count and canonical superblock geometry; remount preserves it, allocation exhausts the old region then enters new blocks, bounds reject shrink/cross-group/device overrun, and the grown image passes independent `e2fsck` |
 | COMPLETE | B3906-ext4-resize-qualification | New groups | Legacy-record and automatic extend-then-add paths share one publisher for complete/partial metadata and live geometry; block and inode allocation immediately consume the new group, and both ioctls reach that owner |
@@ -100,7 +100,7 @@ Recorded results are evidence at their named revisions, not fresh runs.
 | COMPLETE | B3906-ext4-resize-qualification | Recovery and concurrency | Early/middle/late preparation failures retain old geometry across reopen, concurrent legacy adds admit one publisher, and a cut after durable journal publish replays the first growth step before a retry converges on the requested target |
 | COMPLETE | B3906-ext4-resize-qualification | Independent media | Resize-inode conversion, meta-bg boundary growth, partial/full groups, replay/retry and namespace creation from newly added inode space survive reopen and pass the independent checker |
 | COMPLETE | B3906-ext4-resize-qualification | Architecture boundary | Shared hosted storage code and thin ioctl wiring compile for x86_64 and aarch64 kernel targets; no development boot was used |
-| OPEN | B3906-ext4-resize-qualification | Lane close | Fail-capable focused cases, affected owner suites, complete native ext4 gate, both target checks and plan/ledger reconciliation pass with zero unexplained skips |
+| COMPLETE | B3906-ext4-resize-qualification | Lane close | Candidate `4fc406dbb`; KI-1551 fixed; resize owner 10/10, media 8/8 and ext4 lib 703/703 pass with zero ignored; all integration targets compile; x86_64 and aarch64 target checks pass with only KI-1521's three external ARM warnings; no development boot |
 
 ## 8 Coverage batches
 
