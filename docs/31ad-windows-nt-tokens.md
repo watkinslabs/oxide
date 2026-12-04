@@ -7,7 +7,7 @@ Frozen: 2026-08-31
 
 - `NtOpenProcessToken` and `NtOpenThreadToken` expose current-task primary-token snapshots through process-local NT handles.
 - The token snapshots the existing task effective UID/GID and supplementary groups; Linux credential ownership and capability checks remain in the Linux/security layers.
-- Its user SID, groups and privileges are the shared NT identity of those credentials (`31ac§3`): uid 0 holds Administrators, LocalSystem and the security, take-ownership, backup and restore privileges; other accounts hold Users, Interactive, Authenticated Users, Everyone and their uid/gid SIDs; every token holds change-notify. `NtAccessCheck` runs the same NT access check the registry service runs, against the token's current groups and privileges.
+- Its user SID, groups and privileges are the shared NT identity of those credentials (`31ac§3`): uid 0 holds Administrators and LocalSystem, a member of the administrators group (`wheel`) holds Administrators, and both hold the security, take-ownership, backup and restore privileges; non-root accounts hold Users, Interactive, Authenticated Users, Everyone and their uid/gid SIDs; every token holds change-notify. `NtAccessCheck` runs the same NT access check the registry service runs, against the token's current groups and privileges.
 - `NtAdjustGroupsToken` can replace the bounded group list or restore the default group, without mutating Linux credentials.
 - `NtAdjustPrivilegesToken` supports bounded privilege-state updates, disable-all, prior-state output, and `STATUS_NOT_ALL_ASSIGNED` for unknown LUIDs.
 - `NtAllocateLocallyUniqueId` returns process-independent monotonic 64-bit LUID values through a validated one-pointer ABI.

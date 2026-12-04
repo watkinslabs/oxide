@@ -63,9 +63,12 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   DACL, SACL). Caller identity is the token the shared NT identity derives
   from the connecting peer's effective uid, gid and supplementary groups, the
   same derivation as the kernel's NT token (`31ad`): uid 0 holds
-  Administrators, LocalSystem and the security, take-ownership, backup and
-  restore privileges; every other account holds Users, Interactive,
-  Authenticated Users, Everyone and its uid/gid SIDs.
+  Administrators and LocalSystem; a member of the administrators group
+  (`wheel`, gid 10) holds Administrators; both hold the security,
+  take-ownership, backup and restore privileges enabled (no elevation
+  filtering, deliberate deviation KI-1517); every other account is a
+  standard user. Non-root accounts hold Users, Interactive, Authenticated
+  Users, Everyone and their uid/gid SIDs.
 - An open runs the NT access check of the desired access (key generic
   mapping; `MAXIMUM_ALLOWED` grants every allowed right) against the key's
   descriptor and records the granted rights on the handle. A predefined root

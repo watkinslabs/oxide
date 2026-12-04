@@ -3,10 +3,13 @@
 //! The kernel's NT token and the registry service's peer both come from the
 //! same effective uid, gid and supplementary groups, and both answer through
 //! `Subject::from_unix`, so an access check reaches the same decision in
-//! either place. Root is the machine's administrator and its service
-//! account: it holds Administrators and LocalSystem and the privileges that
-//! override object security. Every other account is a standard interactive
-//! user.
+//! either place. Root is the machine's service account: it holds
+//! Administrators and LocalSystem. A member of the administrators group
+//! (`wheel`, the group the system's authorization policy treats as
+//! administrators) is an administrator account: it holds Administrators.
+//! Both hold the privileges that override object security, enabled, as an
+//! administrator token without elevation filtering does. Every other account
+//! is a standard interactive user.
 
 use alloc::vec::Vec;
 use crate::{acl::{Ace, Acl}, sid::{self, Sid}};
@@ -34,6 +37,9 @@ const DEFAULT_PRIVILEGE: u32 = SE_PRIVILEGE_ENABLED_BY_DEFAULT | SE_PRIVILEGE_EN
 pub const GENERIC_ALL: u32 = 0x1000_0000;
 /// Uid of the account that administers the machine.
 pub const ADMINISTRATOR_UID: u32 = 0;
+/// Gid of the administrators group (`wheel`, reserved as gid 10 by the
+/// distribution's static uid/gid table).
+pub const ADMINISTRATORS_GID: u32 = 10;
 
 /// One token group and its `SE_GROUP_*` attributes.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,18 +68,22 @@ impl Subject {
         for id in extra { let sid = sid::unix_id(*id); if !groups.iter().any(|group| group.sid == sid) { groups.push(Group { sid, attributes: DEFAULT_GROUP }); } }
         groups.push(Group { sid: sid::everyone(), attributes: DEFAULT_GROUP });
         let mut privileges = alloc::vec![(SE_CHANGE_NOTIFY_PRIVILEGE, DEFAULT_PRIVILEGE)];
-        let (owner, service) = if uid == ADMINISTRATOR_UID {
+        let service = uid == ADMINISTRATOR_UID;
+        let administrator = service || gid == ADMINISTRATORS_GID || extra.contains(&ADMINISTRATORS_GID);
+        if administrator {
             groups.push(Group { sid: sid::administrators(), attributes: DEFAULT_GROUP | SE_GROUP_OWNER });
-            groups.push(Group { sid: sid::local_system(), attributes: DEFAULT_GROUP });
             for luid in [SE_SECURITY_PRIVILEGE, SE_TAKE_OWNERSHIP_PRIVILEGE, SE_BACKUP_PRIVILEGE, SE_RESTORE_PRIVILEGE] { privileges.push((luid, DEFAULT_PRIVILEGE)); }
-            (sid::administrators(), sid::administrators())
+        }
+        if service {
+            groups.push(Group { sid: sid::local_system(), attributes: DEFAULT_GROUP });
         } else {
             groups.push(Group { sid: sid::users(), attributes: DEFAULT_GROUP });
             groups.push(Group { sid: sid::interactive(), attributes: DEFAULT_GROUP });
-            (user.clone(), user.clone())
-        };
+        }
+        let owner = if administrator { sid::administrators() } else { user.clone() };
+        let defaulted = if service { sid::administrators() } else { user.clone() };
         groups.push(Group { sid: sid::authenticated_users(), attributes: DEFAULT_GROUP });
-        let default_dacl = Acl::new(alloc::vec![Ace::allow(0, GENERIC_ALL, service), Ace::allow(0, GENERIC_ALL, sid::local_system())]);
+        let default_dacl = Acl::new(alloc::vec![Ace::allow(0, GENERIC_ALL, defaulted), Ace::allow(0, GENERIC_ALL, sid::local_system())]);
         Self { user, groups, owner, primary_group, default_dacl, privileges }
     }
 

@@ -20,7 +20,7 @@ fn setup_lets_users_write_endpoint_keys_only_below_the_audio_store() {
     let socket = base.join("machine.sock");
     let store = RegistryStore::open_exclusive(&base.join("machine.db"), Hive::Machine).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
-    std::thread::spawn(move || serve_listener(listener, store, ServerLimits { max_clients: NonZeroUsize::new(4).unwrap() }, Role::Machine { administrator: uid() }));
+    std::thread::spawn(move || serve_listener(listener, store, ServerLimits { max_clients: NonZeroUsize::new(4).unwrap() }, Role::Machine { peers: windows_registry::Peers::As(windows_registry::ntsec::Subject::from_unix(0, 0, &[])) }));
     let mut client = Client::connect(&socket).unwrap();
     record(&mut client).unwrap();
     record(&mut client).unwrap();

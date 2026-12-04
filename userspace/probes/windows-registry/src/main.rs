@@ -19,8 +19,6 @@ use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_DATABASE, MACHINE_SOCKE
 
 const MAX_ACTIVE_CLIENTS: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 const MACHINE_FLAG: &str = "--machine";
-/// Administrators write the machine hive; on this system that is root.
-const ADMINISTRATOR_UID: u32 = 0;
 /// Every account connects to the system endpoint; its directory is listable.
 const MACHINE_DIR_MODE: u32 = 0o755;
 const MACHINE_SOCKET_MODE: u32 = 0o666;
@@ -39,7 +37,7 @@ fn main() -> ExitCode {
         };
         for path in [&socket, &database] { if let Err(error) = machine_dir(path) { eprintln!("cannot prepare {}: {error}", path.display()); return ExitCode::from(1); } }
         let store = RegistryStore::open_exclusive(&database, windows_registry::Hive::Machine);
-        return run(&socket, &database, store, Role::Machine { administrator: ADMINISTRATOR_UID }, Some(MACHINE_SOCKET_MODE), passed);
+        return run(&socket, &database, store, Role::Machine { peers: windows_registry::Peers::Credentials }, Some(MACHINE_SOCKET_MODE), passed);
     }
     let (socket, database, machine, default_user) = match args.as_slice() {
         [socket, database] => (socket, database, PathBuf::from(MACHINE_SOCKET), PathBuf::from(DEFAULT_USER_HIVE)),

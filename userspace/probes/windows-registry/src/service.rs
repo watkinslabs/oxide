@@ -10,21 +10,29 @@ pub struct ServerLimits { pub max_clients: NonZeroUsize }
 /// Which service one listener is (`31ac§3`).
 #[derive(Clone, Debug)]
 pub enum Role {
-    /// System service over the machine hive. The peer whose uid is
-    /// `administrator` acts as the machine's administrator (uid 0 on this
-    /// system; a test names its own uid).
-    Machine { administrator: u32 },
+    /// System service over the machine hive; `peers` names its callers.
+    Machine { peers: Peers },
     /// Account service over HKCU; machine roots go to `machine`.
     Account { machine: PathBuf },
+}
+
+/// Whose identity a machine-service caller acts with.
+#[derive(Clone, Debug)]
+pub enum Peers {
+    /// The connecting peer's credentials (`peer_subject`).
+    Credentials,
+    /// Every caller acts as this subject: a hosted test's stand-in for an
+    /// administrator or a standard account it cannot log in as.
+    As(Subject),
 }
 
 /// Maximum supplementary groups read from a peer.
 const MAX_PEER_GROUPS: usize = 256;
 
 /// Token identity of the connecting peer, from the credentials the kernel
-/// recorded at connect: effective uid and gid and supplementary groups. A
-/// peer whose uid is `administrator` acts as the administrator. # C: O(groups)
-pub fn peer_subject(stream: &UnixStream, administrator: u32) -> io::Result<Subject> {
+/// recorded at connect: effective uid and gid and supplementary groups.
+/// # C: O(groups)
+pub fn peer_subject(stream: &UnixStream) -> io::Result<Subject> {
     let mut credentials = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: getsockopt writes at most `length` bytes into the local ucred owned by this frame for a live socket fd.
@@ -37,7 +45,6 @@ pub fn peer_subject(stream: &UnixStream, administrator: u32) -> io::Result<Subje
     let status = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERGROUPS, groups.as_mut_ptr().cast(), &mut length) };
     if status != 0 { return Err(io::Error::last_os_error()); }
     groups.truncate(length as usize / std::mem::size_of::<libc::gid_t>());
-    if credentials.uid == administrator { return Ok(Subject::from_unix(ntsec::subject::ADMINISTRATOR_UID, ntsec::subject::ADMINISTRATOR_UID, &[])); }
     Ok(Subject::from_unix(credentials.uid, credentials.gid, &groups))
 }
 
@@ -83,8 +90,9 @@ pub fn serve_listener(listener: UnixListener, store: RegistryStore, limits: Serv
 /// when it departs. Machine requests are forwarded outside the store mutex.
 pub fn serve_client(mut stream: UnixStream, owner: &Mutex<RegistryStore>, role: &Role) -> io::Result<()> {
     let (subject, machine) = match role {
-        Role::Machine { administrator } => (peer_subject(&stream, *administrator)?, None),
-        Role::Account { machine } => (peer_subject(&stream, ntsec::subject::ADMINISTRATOR_UID)?, Some(route::Upstream::new(machine))),
+        Role::Machine { peers: Peers::Credentials } => (peer_subject(&stream)?, None),
+        Role::Machine { peers: Peers::As(subject) } => (subject.clone(), None),
+        Role::Account { machine } => (peer_subject(&stream)?, Some(route::Upstream::new(machine))),
     };
     let mut machine = machine; let mut held = Held::default();
     let served = wire::serve_requests(&mut stream, |request| {

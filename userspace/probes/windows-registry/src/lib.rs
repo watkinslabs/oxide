@@ -26,7 +26,7 @@ pub use model::*;
 pub use client::Client;
 pub use advapi::Advapi;
 pub use wire::serve_connection;
-pub use service::{serve_listener, serve_client, peer_subject, Role, ServerLimits};
+pub use service::{serve_listener, serve_client, peer_subject, Peers, Role, ServerLimits};
 pub use security::{machine_root, account_root};
 pub use ntsec;
 pub use route::MACHINE_TAG;

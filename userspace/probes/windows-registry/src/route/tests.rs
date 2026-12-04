@@ -1,6 +1,6 @@
 //! Machine-hive routing, authority and Default-hive contracts (`31ac§3`).
 use super::*;
-use crate::{Hive, RegistryStore, Role, ServerLimits, Value, ValueType, Registry, REG_NOTIFY_CHANGE_LAST_SET, serve_listener, peer_subject};
+use crate::{Hive, RegistryStore, Role, ServerLimits, Value, ValueType, Registry, REG_NOTIFY_CHANGE_LAST_SET, serve_listener, peer_subject, Peers};
 use std::{fs, num::NonZeroUsize, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, sync::atomic::{AtomicU32, Ordering}, thread, time::{Duration, Instant}};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -18,12 +18,14 @@ fn uid() -> u32 {
 /// System service plus one account service; returns the account endpoint.
 struct Services { base: PathBuf, account: PathBuf, machine: PathBuf }
 impl Services {
-    fn start(label: &str, administrator: u32) -> Self {
+    /// `administrator`: whether machine callers act as an administrator or a
+    /// standard account, whatever groups the test runner holds.
+    fn start(label: &str, administrator: bool) -> Self {
         let base = dir(label);
         let machine = base.join("machine.sock"); let account = base.join("account.sock");
         let store = RegistryStore::open_exclusive(&base.join("machine.db"), Hive::Machine).unwrap();
         let listener = UnixListener::bind(&machine).unwrap();
-        thread::spawn(move || serve_listener(listener, store, LIMITS, Role::Machine { administrator }));
+        thread::spawn(move || serve_listener(listener, store, LIMITS, Role::Machine { peers: Peers::As(if administrator { ntsec::Subject::from_unix(0, 0, &[]) } else { ntsec::Subject::from_unix(uid(), uid(), &[]) }) }));
         let store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
         let listener = UnixListener::bind(&account).unwrap();
         let route = Role::Account { machine: machine.clone() };
@@ -57,7 +59,7 @@ fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
 
 #[test]
 fn machine_requests_round_trip_through_the_account_service() {
-    let services = Services::start("trip", uid());
+    let services = Services::start("trip", true);
     let mut client = services.client();
     let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_ne!(key.raw() & MACHINE_TAG, 0, "machine handle carries the hive tag");
@@ -94,7 +96,7 @@ fn machine_requests_round_trip_through_the_account_service() {
 
 #[test]
 fn non_administrator_reads_the_machine_hive_and_is_denied_writes() {
-    let services = Services::start("deny", uid().wrapping_add(1));
+    let services = Services::start("deny", false);
     let mut client = services.client();
     assert_eq!(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Missing".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap(), Response::Failure(Error::AccessDenied));
     // A create of an existing key opens it.
@@ -124,15 +126,21 @@ fn non_administrator_reads_the_machine_hive_and_is_denied_writes() {
 fn peer_identity_is_the_connecting_credentials() {
     let (left, _right) = UnixStream::pair().unwrap();
     let administrators = ntsec::sid::administrators();
-    let subject = peer_subject(&left, uid().wrapping_add(1)).unwrap();
+    let subject = peer_subject(&left).unwrap();
     assert_eq!(subject.user, ntsec::sid::unix_id(uid()));
-    assert_eq!(subject.holds(&administrators, false), uid() == 0);
-    assert!(peer_subject(&left, uid()).unwrap().holds(&administrators, false), "the named administrator uid acts as the administrator");
+    // SAFETY: getgid takes no arguments, cannot fail and touches no memory of this test.
+    let gid = unsafe { libc::getgid() };
+    let mut groups = vec![0 as libc::gid_t; 256];
+    // SAFETY: getgroups writes at most the given count of gids into the test-owned vector.
+    let count = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
+    groups.truncate(count.max(0) as usize);
+    assert_eq!(subject, ntsec::Subject::from_unix(uid(), gid, &groups), "the peer's own credentials, supplementary groups included");
+    let _ = administrators;
 }
 
 #[test]
 fn classes_root_is_the_machine_software_classes_key() {
-    let services = Services::start("classes", uid());
+    let services = Services::start("classes", true);
     let mut client = services.client();
     let progid = handle(client.execute(Request::Create { root: Root::Classes, subkey: ".oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     assert_eq!(client.execute(Request::Set { key: progid, name: String::new(), value: dword(3) }).unwrap(), Response::Success);
@@ -197,7 +205,7 @@ fn account_database_sheds_machine_copies_written_when_one_file_held_every_root()
 
 #[test]
 fn a_departed_connection_releases_its_machine_handles() {
-    let services = Services::start("release", uid());
+    let services = Services::start("release", true);
     let mut client = services.client();
     let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
     drop(client);

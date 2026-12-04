@@ -201,8 +201,8 @@ mod tests {
     /// access check through `subject()` matches the registry service's.
     #[test]
     fn token_identity_is_the_shared_unix_identity() {
-        let token = NtToken::with_groups(1000, 1001, &[10]);
-        assert_eq!(token.subject(), ntsec::Subject::from_unix(1000, 1001, &[10]));
+        let token = NtToken::with_groups(1000, 1001, &[39]);
+        assert_eq!(token.subject(), ntsec::Subject::from_unix(1000, 1001, &[39]));
         assert!(!token.subject().holds(&ntsec::sid::administrators(), false));
         let root = NtToken::new(0, 0);
         assert!(root.subject().holds(&ntsec::sid::administrators(), false));
