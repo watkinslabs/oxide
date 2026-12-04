@@ -126,6 +126,7 @@ fn qtree_release_qinfo_failure_keeps_quota_off_retryable() {
     assert_eq!(vfs::quota_getnextquota(&recovered.sb, qid).expect("recovered record").0, qid);
 
     vfs::quota_off(&sb, vfs::QuotaType::Project).expect("retry quota_off after release qinfo failure");
+    common::unmount(&sb);
     drop(sb); drop(m);
 
     let (_m2, sb2) = mount_result(disk).expect("remount after release retry");
@@ -151,6 +152,7 @@ fn qtree_release_qinfo_failure_rollback_record_failure_keeps_quota_off_retryable
     assert_eq!(vfs::quota_getnextquota(&recovered.sb, qid).expect("recovered record").0, qid);
 
     vfs::quota_off(&sb, vfs::QuotaType::Project).expect("retry quota_off after failed release rollback");
+    common::unmount(&sb);
     drop(sb); drop(m);
 
     let (_m2, sb2) = mount_result(disk).expect("remount after release rollback retry");
