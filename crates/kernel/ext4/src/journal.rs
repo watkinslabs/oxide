@@ -87,6 +87,10 @@ impl Mount {
     /// # C: O(N staged) journal I/O; checkpoint I/O is owner-dependent
     pub(crate) fn commit_metadata_deferred(&self, staged: Vec<StagedBlock>) -> Result<u32, MountError> {
         self.check_journal_writable()?;
+        if self.state.lock().pending_checkpoints.iter().any(|pending| pending.fast) {
+            self.checkpoint_pending()?;
+        }
+        if let Some(sequence) = self.try_fast_commit(&staged)? { return Ok(sequence); }
         let result = self.publish_metadata(staged, None);
         if let Err(error) = result {
             if error == MountError::BlockIo || crate::mount::errors::is_inconsistency(&error) {
@@ -307,7 +311,7 @@ impl Mount {
         state.commit_metadata_forgets();
         state.pin_checkpoint_metadata(&staged);
         state.pending_checkpoints.push(PendingCheckpoint {
-            staged: staged.into_iter().map(|block| (block.target_lba, block)).collect(), seq });
+            staged: staged.into_iter().map(|block| (block.target_lba, block)).collect(), seq, fast: false });
         state.journal_cursor = Some(cursor);
         state.journal_used = state.journal_used.saturating_add(transaction_blocks as u32);
         Ok(seq)
