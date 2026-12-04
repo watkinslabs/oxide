@@ -80,6 +80,8 @@ pub(crate) mod nt_obj_sig;
 mod nt_object_type_info;
 // ObjectHandleFlagInformation record and admission (query and set).
 mod nt_handle_flag_info;
+// NtPrivilegeCheck entry stride, verdict and write-back.
+mod nt_privilege_check;
 pub(crate) mod nt_atom_name;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
