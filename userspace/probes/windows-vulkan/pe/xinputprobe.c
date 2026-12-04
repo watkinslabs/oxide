@@ -1,5 +1,6 @@
 /* Gamepad probe: report every XInput state change and the winmm joystick
- * view, one line each, to C:\xinputprobe.log, for <seconds> (argv[1], default 60). */
+ * view, one line each, to %TEMP%\xinputprobe.log (standard output when that
+ * cannot be created), for <seconds> (argv[1], default 60). */
 #include <windows.h>
 #include <xinput.h>
 #include <mmsystem.h>
@@ -9,12 +10,17 @@
 int main(int argc, char **argv)
 {
     int seconds = argc > 1 ? atoi(argv[1]) : 60;
-    FILE *log = fopen("C:\\xinputprobe.log", "w");
+    char path[MAX_PATH];
+    DWORD n = GetTempPathA(MAX_PATH - 20, path);
+    FILE *log;
+    lstrcpyA(path + n, "xinputprobe.log");
+    log = fopen(path, "w");
+    if (!log) log = stdout;
     XINPUT_STATE last[XUSER_MAX_COUNT] = {0};
     DWORD present[XUSER_MAX_COUNT];
     DWORD start = GetTickCount();
     UINT joys = joyGetNumDevs();
-    if (!log) return 1;
+    fprintf(log, "log %s\n", log == stdout ? "stdout" : path);
     fprintf(log, "start joyGetNumDevs=%u\n", joys);
     for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) present[i] = ERROR_DEVICE_NOT_CONNECTED + 1;
     for (UINT j = 0; j < joys && j < 4; j++) {
@@ -46,6 +52,6 @@ int main(int argc, char **argv)
         Sleep(16);
     }
     fprintf(log, "done\n");
-    fclose(log);
+    if (log != stdout) fclose(log);
     return 0;
 }
