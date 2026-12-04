@@ -21,10 +21,10 @@ pub fn valid_process_client_id(process_id: u64, thread_id: u64) -> bool {
     process_id != 0 && process_id <= u32::MAX as u64 && thread_id == 0
 }
 
-/// Validate the two non-zero identifiers required by `NtOpenThread`. # C: O(1)
+/// Validate an `NtOpenThread` CLIENT_ID: a non-zero thread id; the process
+/// id may be zero (`OpenThread` passes none). # C: O(1)
 pub fn valid_thread_client_id(process_id: u64, thread_id: u64) -> bool {
-    process_id != 0 && process_id <= u32::MAX as u64
-        && thread_id != 0 && thread_id <= u32::MAX as u64
+    process_id <= u32::MAX as u64 && thread_id != 0 && thread_id <= u32::MAX as u64
 }
 
 /// Match a thread's owning process against a native `CLIENT_ID`. # C: O(1)
@@ -32,9 +32,18 @@ pub fn thread_belongs_to_process(process_id: u64, task_process_id: u32) -> bool 
     process_id != 0 && process_id <= u32::MAX as u64 && process_id as u32 == task_process_id
 }
 
-/// Add the implicit wait right after validating a process access mask. # C: O(1)
-pub fn process_granted_access(desired: u32, all_access: u32, synchronize: u32) -> Option<u32> {
-    if desired & !all_access != 0 { None } else { Some(desired | synchronize) }
+/// Map a process or thread open's request through the type's generic
+/// mapping (the maximum allowed resolving to every right), refuse rights the
+/// type does not answer for, then add the implicit wait right. # C: O(1)
+pub fn process_granted_access(desired: u32, access: &crate::nt_access::ObjectAccess, synchronize: u32) -> Option<u32> {
+    access.grant(desired).map(|granted| granted | synchronize)
+}
+
+/// Resolve the identity an `NtOpenThread` CLIENT_ID names: the thread id
+/// alone selects the thread, as the reference server ignores the process id;
+/// a non-zero process id must still own the thread. # C: O(1)
+pub fn thread_open_matches(process_id: u64, task_process_id: u32) -> bool {
+    process_id == 0 || thread_belongs_to_process(process_id, task_process_id)
 }
 
 /// Identify a process-handle termination that must target another process
@@ -57,17 +66,26 @@ mod tests {
 
     #[test]
     fn process_access_adds_synchronize_without_accepting_unknown_bits() {
-        assert_eq!(process_granted_access(0x400, 0x0fff, 0x1000), Some(0x1400));
-        assert_eq!(process_granted_access(0x2000, 0x0fff, 0x1000), None);
+        use crate::nt_access::{PROCESS, THREAD, THREAD_ALL_ACCESS, PROCESS_ALL_ACCESS, MAXIMUM_ALLOWED, SYNCHRONIZE};
+        assert_eq!(process_granted_access(0x400, &PROCESS, SYNCHRONIZE), Some(0x400 | SYNCHRONIZE));
+        assert_eq!(process_granted_access(0x0400_0000, &PROCESS, SYNCHRONIZE), None, "reserved bit refused");
+        // The driver host's KeGetCurrentThread opens the client thread with
+        // the maximum allowed: every thread right, never a refusal.
+        assert_eq!(process_granted_access(MAXIMUM_ALLOWED, &THREAD, SYNCHRONIZE), Some(THREAD_ALL_ACCESS));
+        assert_eq!(process_granted_access(MAXIMUM_ALLOWED, &PROCESS, SYNCHRONIZE), Some(PROCESS_ALL_ACCESS));
     }
 
+    /// `OpenThread` passes no process id; the thread id alone names the thread.
     #[test]
-    fn thread_client_id_requires_both_native_ids() {
+    fn thread_client_id_needs_only_the_thread_id() {
         assert!(valid_thread_client_id(41, 42));
-        assert!(!valid_thread_client_id(0, 42));
+        assert!(valid_thread_client_id(0, 42));
         assert!(!valid_thread_client_id(41, 0));
         assert!(!valid_thread_client_id(u64::MAX, 42));
         assert!(!valid_thread_client_id(41, u64::MAX));
+        assert!(thread_open_matches(0, 41));
+        assert!(thread_open_matches(41, 41));
+        assert!(!thread_open_matches(42, 41));
     }
 
     #[test]

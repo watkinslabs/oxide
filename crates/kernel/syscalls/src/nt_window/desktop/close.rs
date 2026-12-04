@@ -17,12 +17,11 @@ struct Pending { desktop: Arc<NtObject>, generation: u64 }
 
 /// Canonical process final exit (`sched::live::set_desktop_detach_hook`):
 /// the process's window classes go, detach from the desktop and its display
-/// connections, consult the desktop close, then the server shutdown.
+/// connections, consult the desktop close.
 /// # C: O(bindings^2 + classes); # Ctx: process exit, no GUI lock
 pub fn process_exit(group: &Arc<ThreadGroup>) {
     crate::nt_window::release_process_classes(group);
     if let Some(left) = crate::nt_compositor::disconnect(group) { after_detach(&left, group); }
-    crate::nt_system_process::kernel::process_exit(group);
 }
 
 /// `leaving` has finished detaching from `left`: arm the close when only the

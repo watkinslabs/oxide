@@ -26,7 +26,7 @@ fn rig() -> Rig {
     Rig { manager: NtDeviceManager::new(), table: NtHandleTable::new(), clients: NtHandleTable::new(), host, client, _thread: thread }
 }
 
-fn idle<'a>() -> HostAnswer<'a> { HostAnswer { completed: false, status: 0, user_ptr: 0, pending: false, iosb_status: 0, result: 0, data: &[] } }
+fn idle<'a>() -> HostAnswer<'a> { HostAnswer { prev: None, status: 0, user_ptr: 0, pending: false, iosb_status: 0, result: 0, data: &[] } }
 
 impl Rig {
     fn pump(&self, answer: HostAnswer<'_>) -> NextRequest {
@@ -123,11 +123,23 @@ fn prev_finishes_the_irp_at_the_answer_and_non_io_irps_retire() {
     let device = rig.device("\\Device\\F1668Prev");
     let file = rig.opened(&device, 0);
     let (irp, log) = submit(&rig, &file, IrpCall::Read { key: 0, pos: 0 }, Vec::new(), 8, 1, 0x10);
-    request(rig.pump(idle()));
-    rig.pump(HostAnswer { completed: true, status: STATUS_SUCCESS, iosb_status: STATUS_SUCCESS, result: 3, data: &[1, 2, 3], user_ptr: 0x77, pending: false });
+    let (_, next, ..) = request(rig.pump(idle()));
+    let prev = Some(NtHandle::from_raw(next));
+    rig.pump(HostAnswer { prev, status: STATUS_SUCCESS, iosb_status: STATUS_SUCCESS, result: 3, data: &[1, 2, 3], user_ptr: 0x77, pending: false });
     assert_eq!(irp.result(), Some(IrpResult { status: STATUS_SUCCESS, information: 3, data: vec![1, 2, 3] }));
     assert_eq!(log.lock().unwrap().len(), 1);
     assert!(rig.manager.state.lock().inflight.is_empty(), "create, read retired");
+    assert!(!rig.table.contains(NtHandle::from_raw(next)), "the answer closes the current IRP's handle");
+}
+
+/// `prev` is closed only while an IRP is current: a pump with nothing
+/// current leaves the named handle, whatever it is, open.
+#[test]
+fn prev_without_a_current_irp_closes_nothing() {
+    let rig = rig();
+    let held = rig.table.insert(NtObject::new_event(0, true, false), 0).unwrap();
+    assert_eq!(rig.pump(HostAnswer { prev: Some(held), ..idle() }), NextRequest::Pending);
+    assert!(rig.table.contains(held), "no IRP was current: prev stays open");
 }
 
 #[test]

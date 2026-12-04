@@ -52,7 +52,7 @@ pub use job::{assign as assign_job, breakaway_admitted, place_new_process, proce
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
 pub use mutant::{abandon_owned_mutants, NtMutant};
 pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
-pub use system_process::{is_system, is_user_process, make_system, shutdown_after_user_left, shutdown_disarm, shutdown_due, shutdown_event, Marking, Shutdown};
+pub use system_process::{is_system, make_system, shutdown_event, Marking};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path, unlink,
     create_pipe_instance, lookup_directory, lookup_named, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_pipe_instance, release_temporary, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,

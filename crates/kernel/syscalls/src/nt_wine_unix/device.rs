@@ -164,10 +164,10 @@ mod kernel {
         let Ok((raw, prev, status, user_ptr, pending, iosb_status, result, reply_max, reply_data)) = fields else { return server_reply(args, STATUS_INVALID_PARAMETER); };
         let manager = match manager(cur, table, raw) { Ok(manager) => manager, Err(status) => return server_reply(args, status) };
         let data: Vec<u8> = match super::super::console::request_data(args, request_size) { Ok(data) => data, Err(status) => return server_reply(args, status) };
-        let answer = HostAnswer { completed: prev != 0, status, user_ptr, pending: pending != 0, iosb_status, result, data: &data };
+        let prev = if prev == 0 { None } else { Some(NtHandle::from_raw(prev)) };
+        let answer = HostAnswer { prev, status, user_ptr, pending: pending != 0, iosb_status, result, data: &data };
         let host = PumpHost { table, thread: NtDeviceManager::requester(cur), reply_max: if reply_data == 0 { 0 } else { reply_max as usize } };
         let next = manager.next_request(answer, host);
-        if prev != 0 { let _ = crate::nt_dispatch::close_native_handle(table, prev); }
         match next {
             NextRequest::Request { params, next, client_tid, client_thread, in_size, input } => {
                 let written = uaccess::copy_to_user(args + REPLY_FIELD, &params).is_ok()
