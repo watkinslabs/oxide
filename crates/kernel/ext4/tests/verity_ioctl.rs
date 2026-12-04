@@ -97,7 +97,7 @@ fn enable_measure_metadata_remount_and_tamper_detection_share_one_owner() {
     common::boot_hosted_pmm();
     let disk = formatted_disk(true);
     let plain = payload();
-    let (physical, ino, block_size);
+    let (physical, tree_physical, ino, block_size);
     {
         let (fs, sb) = mount(disk.clone(), 0xE471_1666);
         let inode = fs.state().create_at(b"/sealed", 0o644).expect("create file");
@@ -105,7 +105,8 @@ fn enable_measure_metadata_remount_and_tamper_detection_share_one_owner() {
         inode.i_mapping().expect("mapping").writeback().expect("writeback data");
         ino = ext4::rootfs::ext4_unwrap_ino(inode.ino());
         block_size = fs.state().mount.sb.block_size;
-        physical = fs.state().mount.extent_map(ino).expect("extent map")[0].1;
+        let extents = fs.state().mount.extent_map(ino).expect("extent map");
+        physical = extents[0].1;
 
         let file = readonly(&inode);
         file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
@@ -152,6 +153,12 @@ fn enable_measure_metadata_remount_and_tamper_detection_share_one_owner() {
         let inode_ref = inode.inode().clone();
         let writable = File::new(inode_ref.clone(), Dentry::new_root(inode_ref), OpenFlags::O_RDWR);
         assert_eq!(writable.open_hook(), Err(VfsError::Eperm));
+        let tree_logical = (fsverity::metadata_pos(plain.len() as u64) / u64::from(block_size)) as u32;
+        let extents = fs.state().mount.extent_map(ino).expect("sealed extent map");
+        tree_physical = extents.iter().find_map(|&(logical, physical, blocks, unwritten)| {
+            (!unwritten && logical <= tree_logical && tree_logical < logical + blocks)
+                .then_some(physical + u64::from(tree_logical - logical))
+        }).expect("mapped Merkle-tree block");
         sb.sync_filesystem().expect("sync sealed filesystem");
     }
     check_offline(&disk);
@@ -167,10 +174,17 @@ fn enable_measure_metadata_remount_and_tamper_detection_share_one_owner() {
     }
 
     flip_block(&disk, physical, block_size);
-    let (fs, _sb) = mount(disk, 0xE471_1668);
+    let (fs, _sb) = mount(disk.clone(), 0xE471_1668);
     let inode = fs.state().lookup_inode_any(b"/sealed").expect("sealed file after corruption");
     readonly(&inode).open_hook().expect("descriptor remains readable");
     let mut byte = [0];
+    assert_eq!(inode.read(0, &mut byte), Err(VfsError::Eio));
+
+    flip_block(&disk, physical, block_size);
+    flip_block(&disk, tree_physical, block_size);
+    let (fs, _sb) = mount(disk, 0xE471_166A);
+    let inode = fs.state().lookup_inode_any(b"/sealed").expect("sealed file after tree corruption");
+    readonly(&inode).open_hook().expect("descriptor survives tree corruption");
     assert_eq!(inode.read(0, &mut byte), Err(VfsError::Eio));
 }
 
@@ -189,17 +203,43 @@ fn enable_requires_the_ext4_verity_feature_and_failed_publication_rolls_back() {
             FileIoctlCmd::EnableVerity(arg())), Err(VfsError::Eopnotsupp));
     }
 
-    let (fs, _sb) = mount(formatted_disk(true), 0xE471_1670);
-    let inode = fs.state().create_at(b"/rollback", 0o644).expect("create rollback file");
+    let disk = formatted_disk(true);
     let bytes = payload();
-    assert_eq!(inode.write(0, &bytes), Ok(bytes.len()));
-    inode.i_mapping().expect("mapping").writeback().expect("writeback data");
-    let file = readonly(&inode);
-    let mut invalid = arg();
-    invalid.signature = vec![0x55; 17];
-    assert!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
-        FileIoctlCmd::EnableVerity(invalid)).is_err());
-    assert_eq!(inode.i_flags() & vfs::inode::S_VERITY, 0);
-    file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
-        FileIoctlCmd::EnableVerity(arg())).expect("retry after rollback");
+    {
+        let (fs, sb) = mount(disk.clone(), 0xE471_1670);
+        let inode = fs.state().create_at(b"/rollback", 0o644).expect("create rollback file");
+        assert_eq!(inode.write(0, &bytes), Ok(bytes.len()));
+        inode.i_mapping().expect("mapping").writeback().expect("writeback data");
+        let file = readonly(&inode);
+        let mut invalid = arg();
+        invalid.signature = vec![0x55; 17];
+        assert!(file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::EnableVerity(invalid)).is_err());
+        assert_eq!(inode.i_flags() & vfs::inode::S_VERITY, 0);
+        let mut unchanged = vec![0; bytes.len()];
+        assert_eq!(inode.read(0, &mut unchanged), Ok(bytes.len()));
+        assert_eq!(unchanged, bytes);
+        sb.sync_filesystem().expect("persist rollback state");
+    }
+    check_offline(&disk);
+
+    {
+        let (fs, sb) = mount(disk.clone(), 0xE471_1671);
+        let inode = fs.state().lookup_inode_any(b"/rollback").expect("rollback file after remount");
+        assert_eq!(inode.i_flags() & vfs::inode::S_VERITY, 0);
+        let mut unchanged = vec![0; bytes.len()];
+        assert_eq!(inode.read(0, &mut unchanged), Ok(bytes.len()));
+        assert_eq!(unchanged, bytes);
+        readonly(&inode).unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::EnableVerity(arg())).expect("retry after remounted rollback");
+        sb.sync_filesystem().expect("persist retried verity publication");
+    }
+    check_offline(&disk);
+
+    let (fs, _sb) = mount(disk, 0xE471_1672);
+    let inode = fs.state().lookup_inode_any(b"/rollback").expect("sealed retry after remount");
+    readonly(&inode).open_hook().expect("open retried verity file");
+    let mut verified = vec![0; bytes.len()];
+    assert_eq!(inode.read(0, &mut verified), Ok(bytes.len()));
+    assert_eq!(verified, bytes);
 }

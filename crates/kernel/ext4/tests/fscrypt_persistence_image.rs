@@ -10,22 +10,26 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use fscrypt::ioctl::arg::{AddKey, KeySpec};
 use fscrypt::ioctl::request::Request;
 use vfs::fs::FileSystem;
-use vfs::{CreateCtx, Dentry, File, OpenFlags, SuperBlock};
+use vfs::uapi::{FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_ZERO_RANGE};
+use vfs::{CreateCtx, Dentry, File, FileIoctlCmd, FileIoctlReply, OpenFlags, SuperBlock, VfsError};
 
 const IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const RAW_KEY: [u8; 64] = [0x5a; 64];
 const PLAIN: &[u8] = b"oxide-fscrypt-external-media-round-trip-7f4b";
 static IMAGE_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
-fn formatted_disk() -> Arc<dyn BlockDevice> {
+fn formatted_disk(verity: bool) -> Arc<dyn BlockDevice> {
     let path = std::env::temp_dir().join(format!(
         "oxide-fscrypt-media-{}-{}.img", std::process::id(),
         IMAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed)));
     let file = std::fs::File::create_new(&path).expect("create owned fscrypt fixture");
     file.set_len(IMAGE_BYTES).expect("size fscrypt fixture");
+    let features = if verity {
+        "none,has_journal,extent,filetype,extra_isize,encrypt,verity"
+    } else { "none,has_journal,extent,filetype,extra_isize,encrypt" };
     let output = std::process::Command::new("mke2fs").args([
         "-q", "-F", "-t", "ext4", "-b", "4096", "-I", "256", "-m", "0",
-        "-O", "none,has_journal,extent,filetype,extra_isize,encrypt",
+        "-O", features,
         "-E", "lazy_itable_init=0,lazy_journal_init=0",
     ]).arg(&path).output().expect("mke2fs required for fscrypt media qualification");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -44,6 +48,10 @@ fn mount(disk: Arc<dyn BlockDevice>) -> (Arc<ext4::rootfs::Ext4Mount>, Arc<Super
 
 fn file(inode: &vfs::InodeRef) -> vfs::FileRef {
     File::new(inode.clone(), Dentry::new_root(inode.clone()), OpenFlags::O_RDWR)
+}
+
+fn readonly(inode: &vfs::InodeRef) -> vfs::FileRef {
+    File::new(inode.clone(), Dentry::new_root(inode.clone()), OpenFlags::O_RDONLY)
 }
 
 fn caller() -> fscrypt_vfs::ioctl::Caller {
@@ -89,7 +97,7 @@ fn policy(id: [u8; fscrypt::uapi::KEY_IDENTIFIER_SIZE]) -> fscrypt::Policy {
 #[test]
 fn removal_reports_busy_prunes_only_key_dentries_and_allows_readd() {
     common::boot_hosted_pmm();
-    let disk = formatted_disk();
+    let disk = formatted_disk(false);
     let id = fscrypt::MasterKey::new(&RAW_KEY).unwrap().identifier();
     let (fs, sb) = mount(disk);
     let root = fs.root().expect("root inode");
@@ -135,7 +143,7 @@ fn removal_reports_busy_prunes_only_key_dentries_and_allows_readd() {
 #[test]
 fn ioctl_namespace_data_and_symlink_survive_remount_on_external_media() {
     common::boot_hosted_pmm();
-    let disk = formatted_disk();
+    let disk = formatted_disk(false);
     let master = fscrypt::MasterKey::new(&RAW_KEY).unwrap();
     let id = master.identifier();
     let expected_policy = fscrypt::ioctl::encode_policy(&policy(id));
@@ -184,4 +192,121 @@ fn ioctl_namespace_data_and_symlink_survive_remount_on_external_media() {
     assert!(!snapshot.windows(PLAIN.len()).any(|bytes| bytes == PLAIN),
             "plaintext must not appear on physical media");
     common::project_quota::check_image(&snapshot, "fscrypt-persistence");
+}
+
+#[test]
+fn software_direct_fallback_and_range_admission_preserve_encrypted_media() {
+    common::boot_hosted_pmm();
+    let disk = formatted_disk(false);
+    let id = fscrypt::MasterKey::new(&RAW_KEY).unwrap().identifier();
+    let mut expected = vec![0x31; 3 * 4096];
+    {
+        let (fs, sb) = mount(disk.clone());
+        let root = fs.root().expect("root inode");
+        add_key(&file(&root), id);
+        let vault = root.mkdir("dio-vault", 0o700, &CreateCtx::root()).expect("mkdir vault");
+        execute(&file(&vault), Request::SetPolicy(fscrypt::ioctl::encode_policy(&policy(id))));
+        let note = vault.create_child("note", 0o600, &CreateCtx::root())
+            .expect("create software-encrypted file");
+        assert_eq!(note.write(0, &expected), Ok(expected.len()));
+        let note_ref = note.inode().clone();
+        let direct = File::new(note_ref.clone(), Dentry::new_root(note_ref),
+            OpenFlags::O_RDWR | OpenFlags::O_DIRECT);
+        direct.open_hook().expect("open encrypted O_DIRECT file");
+        assert!(!direct.f_op().can_odirect(&note), "software fscrypt must use buffered fallback");
+        let replacement = b"oxide-buffered-fallback";
+        assert_eq!(direct.pwrite(replacement, 17), Ok(replacement.len()));
+        expected[17..17 + replacement.len()].copy_from_slice(replacement);
+        let mut immediate = vec![0; replacement.len()];
+        assert_eq!(direct.pread(&mut immediate, 17), Ok(replacement.len()));
+        assert_eq!(immediate, replacement);
+        assert_eq!(note.fallocate(FALLOC_FL_COLLAPSE_RANGE, 4096, 4096), Err(VfsError::Eopnotsupp));
+        assert_eq!(note.fallocate(FALLOC_FL_INSERT_RANGE, 4096, 4096), Err(VfsError::Eopnotsupp));
+        note.fallocate(FALLOC_FL_ZERO_RANGE, 4096, 4096).expect("zero encrypted range");
+        expected[4096..8192].fill(0);
+        direct.vfs_fsync(false).expect("persist fallback and zero range");
+        sb.sync_filesystem().expect("sync encrypted range media");
+    }
+    let (fs, sb) = mount(disk.clone());
+    let root = fs.root().expect("remounted root inode");
+    add_key(&file(&root), id);
+    let note = root.lookup("dio-vault").expect("lookup vault").lookup("note").expect("lookup note");
+    let mut got = vec![0; expected.len()];
+    assert_eq!(note.read(0, &mut got), Ok(expected.len()));
+    assert_eq!(got, expected);
+    sb.sync_filesystem().expect("final encrypted range sync");
+    let snapshot = common::project_quota::snapshot(&disk);
+    assert!(!snapshot.windows(b"oxide-buffered-fallback".len())
+        .any(|bytes| bytes == b"oxide-buffered-fallback"));
+    common::project_quota::check_image(&snapshot, "fscrypt-direct-range");
+}
+
+#[test]
+fn encrypted_verity_measurement_and_reads_survive_remount_and_key_readd() {
+    common::boot_hosted_pmm();
+    let disk = formatted_disk(true);
+    let id = fscrypt::MasterKey::new(&RAW_KEY).unwrap().identifier();
+    let plain: Vec<u8> = (0..70_000).map(|index| (index as u8).wrapping_mul(31).wrapping_add(9)).collect();
+    let digest = {
+        let (fs, sb) = mount(disk.clone());
+        let root = fs.root().expect("root inode");
+        add_key(&file(&root), id);
+        let vault = root.mkdir("verity-vault", 0o700, &CreateCtx::root()).expect("mkdir vault");
+        execute(&file(&vault), Request::SetPolicy(fscrypt::ioctl::encode_policy(&policy(id))));
+        let sealed = vault.create_child("sealed", 0o600, &CreateCtx::root())
+            .expect("create encrypted verity file");
+        assert_eq!(sealed.write(0, &plain), Ok(plain.len()));
+        sealed.i_mapping().expect("mapping").writeback().expect("writeback encrypted data");
+        let sealed_file = readonly(&sealed);
+        sealed_file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::EnableVerity(vfs::VerityEnableArg {
+                hash_algorithm: fsverity::uapi::HASH_ALG_SHA256 as u32,
+                block_size: 4096, salt: b"oxide-combined".to_vec(), signature: Vec::new(),
+            })).expect("enable verity on encrypted file");
+        let digest = match sealed_file.unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::MeasureVerity).expect("measure encrypted verity file") {
+            FileIoctlReply::VerityDigest { algorithm, digest } => {
+                assert_eq!(algorithm, fsverity::uapi::HASH_ALG_SHA256 as u16);
+                digest
+            }
+            reply => panic!("unexpected measurement: {reply:?}"),
+        };
+        assert_eq!(sealed.write(0, b"x"), Err(VfsError::Eperm));
+        sb.sync_filesystem().expect("sync encrypted verity file");
+        digest
+    };
+    {
+        let (fs, sb) = mount(disk.clone());
+        let root = fs.root().expect("remounted root inode");
+        let root_file = file(&root);
+        add_key(&root_file, id);
+        let vault = root.lookup("verity-vault").expect("lookup encrypted vault");
+        let sealed = vault.lookup("sealed").expect("lookup sealed file");
+        readonly(&sealed).open_hook().expect("open encrypted verity file");
+        let mut got = vec![0; plain.len()];
+        assert_eq!(sealed.read(0, &mut got), Ok(plain.len()));
+        assert_eq!(got, plain);
+        let measured = match readonly(&sealed).unlocked_ioctl(&vfs::IDENTITY, &vfs::Cred::root(),
+            FileIoctlCmd::MeasureVerity).expect("remeasure after remount") {
+            FileIoctlReply::VerityDigest { digest, .. } => digest,
+            reply => panic!("unexpected measurement: {reply:?}"),
+        };
+        assert_eq!(measured, digest);
+        sb.sync_filesystem().expect("settle verified inode before key removal");
+        assert_ne!(remove_key(&root_file, id) & fscrypt::uapi::KEY_REMOVAL_STATUS_FLAG_FILES_BUSY, 0);
+        assert_eq!(key_status(&root_file, id), fscrypt::uapi::KEY_STATUS_INCOMPLETELY_REMOVED);
+        add_key(&root_file, id);
+        assert_eq!(key_status(&root_file, id), fscrypt::uapi::KEY_STATUS_PRESENT);
+        drop(sealed);
+        drop(vault);
+        let reopened = root.lookup("verity-vault").expect("lookup after key re-add")
+            .lookup("sealed").expect("sealed after key re-add");
+        let mut after_readd = vec![0; plain.len()];
+        assert_eq!(reopened.read(0, &mut after_readd), Ok(plain.len()));
+        assert_eq!(after_readd, plain);
+        sb.sync_filesystem().expect("final combined sync");
+    }
+    let snapshot = common::project_quota::snapshot(&disk);
+    assert!(!snapshot.windows(plain.len()).any(|bytes| bytes == plain.as_slice()));
+    common::project_quota::check_image(&snapshot, "fscrypt-verity-combined");
 }
