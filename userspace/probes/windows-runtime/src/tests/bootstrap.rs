@@ -1,6 +1,6 @@
 use super::*;
+use crate::test_exec::{forking, write_executable};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 fn session(tag: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("oxide-boot-{tag}-{}", std::process::id()));
@@ -32,17 +32,22 @@ fn setup_process_runs_in_bootstrap_mode_and_its_end_is_awaited() {
     let dir = session("run");
     let script = dir.join("launcher");
     let seen = dir.join("seen");
-    fs::write(&script, format!("#!/bin/sh\nprintf '%s %s' \"$WINEBOOTSTRAPMODE\" \"$1\" > {}\nexit 3\n", seen.display())).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&script, &format!("#!/bin/sh\nprintf '%s %s' \"$WINEBOOTSTRAPMODE\" \"$1\" > {}\nexit 3\n", seen.display()));
     let args = setup_arguments(&launch_args()).unwrap();
-    assert_eq!(run_setup(&script, &args, Some(Duration::from_secs(10))), SetupOutcome::Exited(Some(3)));
+    assert_eq!(run(&script, &args, Some(Duration::from_secs(10))), SetupOutcome::Exited(Some(3)));
     assert_eq!(fs::read_to_string(&seen).unwrap(), format!("1 {BOOT_FLAG}"));
     let slow = dir.join("slow");
-    fs::write(&slow, "#!/bin/sh\nexec sleep 5\n").unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(run_setup(&slow, &args, Some(Duration::from_millis(100))), SetupOutcome::TimedOut);
-    assert!(matches!(run_setup(&dir.join("absent"), &args, Some(Duration::from_secs(1))), SetupOutcome::SpawnFailed(_)));
+    write_executable(&slow, "#!/bin/sh\nexec sleep 5\n");
+    assert_eq!(run(&slow, &args, Some(Duration::from_millis(100))), SetupOutcome::TimedOut);
+    assert!(matches!(run(&dir.join("absent"), &args, Some(Duration::from_secs(1))), SetupOutcome::SpawnFailed(_)));
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// The fixture lock is held shared across the fork, so no test thread is
+/// writing an executable a forked child could inherit.
+fn run(launcher: &Path, args: &[OsString], wait: Option<Duration>) -> SetupOutcome {
+    let _fork = forking();
+    run_setup(launcher, args, wait)
 }
 
 #[test]
@@ -65,11 +70,7 @@ fn only_a_setup_process_may_run_without_the_desktop_bridge() {
 fn an_unbounded_setup_wait_returns_at_exit() {
     let dir = session("unbounded");
     let script = dir.join("launcher");
-    fs::write(&script, "#!/bin/sh
-sleep 0.2
-exit 0
-").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(run_setup(&script, &setup_arguments(&launch_args()).unwrap(), None), SetupOutcome::Exited(Some(0)));
+    write_executable(&script, "#!/bin/sh\nsleep 0.2\nexit 0\n");
+    assert_eq!(run(&script, &setup_arguments(&launch_args()).unwrap(), None), SetupOutcome::Exited(Some(0)));
     fs::remove_dir_all(dir).unwrap();
 }
