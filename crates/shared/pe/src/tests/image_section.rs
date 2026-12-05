@@ -296,3 +296,63 @@ mod pages {
         }
     }
 }
+
+mod server_record {
+    use super::super::super::*;
+    use crate::fixture::{paged_image, OPT};
+    use crate::server_image::{server_image, PE_IMAGE_INFO_BYTES};
+
+    /// `paged_image` with a version resource in `.data`: type 16 -> name 1 ->
+    /// en-US leaf -> six bytes at RVA 0x3080.
+    fn versioned() -> alloc::vec::Vec<u8> {
+        let mut b = paged_image(0x1_8000_0000, true);
+        let dir = OPT + 112 + 2 * 8;
+        b[dir..dir + 4].copy_from_slice(&0x3000u32.to_le_bytes()); b[dir + 4..dir + 8].copy_from_slice(&0x100u32.to_le_bytes());
+        let res = 0x3000usize;
+        b[res..res + 0x100].fill(0);
+        for (at, id, target) in [(0usize, 16u32, 0x8000_0018u32), (0x18, 1, 0x8000_0030), (0x30, 0x409, 0x48)] {
+            b[res + at + 14..res + at + 16].copy_from_slice(&1u16.to_le_bytes());
+            b[res + at + 16..res + at + 20].copy_from_slice(&id.to_le_bytes());
+            b[res + at + 20..res + at + 24].copy_from_slice(&target.to_le_bytes());
+        }
+        b[res + 0x48..res + 0x4c].copy_from_slice(&0x3080u32.to_le_bytes()); b[res + 0x4c..res + 0x50].copy_from_slice(&6u32.to_le_bytes());
+        b[res + 0x80..res + 0x86].copy_from_slice(b"VERSIO");
+        b
+    }
+
+    /// Every record field lands at its offset in the 64-bit layout.
+    #[test]
+    fn the_record_carries_each_field_at_its_offset() {
+        let b = versioned();
+        let image = server_image(&parse(&b).unwrap(), b.len() as u64).unwrap();
+        let rec = image.encode(0x7000_1234_0000);
+        assert_eq!(rec.len(), PE_IMAGE_INFO_BYTES);
+        let u32_at = |at: usize| u32::from_le_bytes(rec[at..at + 4].try_into().unwrap());
+        assert_eq!(u64::from_le_bytes(rec[0..8].try_into().unwrap()), 0x1_8000_0000, "base");
+        assert_eq!(u64::from_le_bytes(rec[8..16].try_into().unwrap()), 0x7000_1234_0000, "map_addr");
+        assert_eq!(u32_at(32), 0x1000, "entry_point");
+        assert_eq!(u32_at(36), 0x7000, "map_size");
+        assert_eq!(u32_at(40), 0x1000, "alignment");
+        assert_eq!(u16::from_le_bytes(rec[64..66].try_into().unwrap()), 0x8664, "machine");
+        assert_eq!(rec[66] & 1, 1, "contains_code");
+        assert_eq!(rec[67], 0x04, "dynamically relocated");
+        assert_eq!(u32_at(72), 0x400, "header_size");
+        assert_eq!(u32_at(76), 0x1000, "header_map_size: the lowest section");
+        assert_eq!(u32_at(80), b.len() as u32, "file_size");
+        assert_eq!(image.version, b"VERSIO\0\0", "the version resource, padded to four bytes");
+        assert!(image.export_name.is_empty(), "a native image reports no export name");
+        assert!(image.takes_map_address() && !image.is_dll());
+    }
+
+    /// A runtime module is a builtin: it reports its export name, not a version.
+    #[test]
+    fn a_staged_builtin_reports_its_export_name() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/artifacts/wine/x86_64/x86_64-windows/kernel32.dll");
+        let Ok(b) = std::fs::read(path) else { std::eprintln!("kernel32.dll absent, skipped"); return };
+        let image = server_image(&parse(&b).unwrap(), b.len() as u64).unwrap();
+        assert!(image.wine_builtin && !image.wine_fakedll);
+        assert_eq!(image.export_name, b"KERNEL32.dll", "as the export directory names it");
+        assert!(image.version.is_empty());
+        assert!(image.is_dll() && image.takes_map_address());
+    }
+}

@@ -51,3 +51,23 @@ fn an_image_keeps_one_address_until_its_last_holder_goes() {
     let address32 = low.address(0x1000_0000, 0x7000, true);
     assert!(address32 >= IMAGE_RANGE_32.0 && address32 < IMAGE_RANGE_32.0 + IMAGE_RANGE_32.1, "a low base takes the 32-bit range");
 }
+
+/// The view's VMAs are the hold: the address outlives the section while a
+/// view maps the image, and returns to the range when the view is unmapped.
+#[test]
+fn an_image_address_is_released_with_the_last_view_vma() {
+    use vmm::{AddressSpace, MmapPlacement, VmaBacking, VmaFlags, VmaProt};
+    const KEY: u64 = 0xfeed_0100;
+    let section = NtImageMap::for_image(KEY);
+    let address = section.address(0x1_8000_0000, 0x3000, true);
+    assert_ne!(address, 0);
+    let as_ = AddressSpace::new(0x7_7000).unwrap();
+    let view = as_.mmap_with_may_at_file(MmapPlacement::Advisory(None), 0x3000, VmaProt::READ, VmaProt::READ,
+        VmaFlags::PRIVATE | VmaFlags::NT_SECTION_VIEW, VmaBacking::Anonymous, Some(view_file(None, &section))).unwrap();
+    // A protection split leaves two VMAs holding the one record.
+    as_.mprotect(view, 0x1000, VmaProt::empty()).unwrap();
+    drop(section);
+    assert_eq!(NtImageMap::for_image(KEY).current(), address, "the view holds the address after the section closed");
+    as_.munmap(view, 0x3000).unwrap();
+    assert_eq!(NtImageMap::for_image(KEY).current(), 0, "unmapping the last view released it");
+}

@@ -30,6 +30,20 @@ fn round_mapping_size(size: u64) -> usize {
     size.saturating_add(hal::PAGE_SIZE_BYTES - 1).min(usize::MAX as u64) as usize & !(hal::PAGE_SIZE_BYTES - 1) as usize
 }
 
+/// What an image mapping-information reply carries: the bytes written
+/// (`size`), the full extent (`total`), and which trailing parts fit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct MappingInfo { pub size: usize, pub total: usize, pub ver_len: usize, pub name_len: usize, pub exp: bool }
+
+/// Drop trailing parts (export name, then name, then version) until the reply
+/// fits `max`; the record itself is clamped to `max`. # C: O(1)
+pub(super) fn mapping_info_layout(record: usize, ver: usize, name: usize, exp: usize, max: usize) -> MappingInfo {
+    let total = record + ver + name + exp;
+    let size = [total, record + ver + name, record + ver].into_iter().find(|size| *size <= max).unwrap_or(record.min(max));
+    MappingInfo { size, total, ver_len: if size >= record + ver { ver } else { 0 },
+        name_len: if size >= record + ver + name { name } else { 0 }, exp: size == total }
+}
+
 pub(super) fn mapping_size(requested: u64, section_size: u64, start: u64) -> Option<u64> {
     if start >= section_size { return None; }
     let available = section_size - start;
@@ -79,6 +93,10 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
     STATUS_SUCCESS
 }
 
+/// The image's shared map address: a relocatable image takes one per image
+/// file from the image ranges, held by its sections and views
+/// (`sched::nt_object::image_map`); anything else is invalid. A non-DLL, or an
+/// exhausted range, replies 0.
 #[cfg(target_os = "oxide-kernel")]
 pub(super) fn server_get_image_map_address(args: u64, table: &sched::nt_object::NtHandleTable) -> u64 {
     let Some(handle_address) = wine_arg(args, 12) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -86,12 +104,11 @@ pub(super) fn server_get_image_map_address(args: u64, table: &sched::nt_object::
     let handle = sched::nt_object::NtHandle::from_raw(raw);
     let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), SERVER_SECTION_MAP_READ) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
     let Some(section) = object.section() else { return server_reply(args, STATUS_INVALID_HANDLE); };
-    if section.flags() & SERVER_SEC_IMAGE == 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
-    let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let Ok(address) = mm.get_unmapped_area(round_mapping_size(section.size() as u64)) else { return server_reply(args, STATUS_NO_MEMORY); };
+    let (Some(image), Some(map)) = (section.image(), section.image_map()) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
+    if section.flags() & SERVER_SEC_IMAGE == 0 || !image.server.takes_map_address() { return server_reply(args, STATUS_INVALID_PARAMETER); }
+    let address = map.address(image.preferred_base, image.server.map_size as u64, image.server.is_dll());
     let Some(reply_address) = wine_arg(args, 8) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    if uaccess::put_user_u64(reply_address, address.as_u64()).is_err() { return server_reply(args, STATUS_INVALID_PARAMETER); }
+    if uaccess::put_user_u64(reply_address, address).is_err() { return server_reply(args, STATUS_INVALID_PARAMETER); }
     server_reply(args, STATUS_SUCCESS)
 }
 
@@ -176,6 +193,9 @@ pub(super) fn server_unmap_view(args: u64) -> u64 {
     STATUS_SUCCESS
 }
 
+/// Size and flags of a mapping; for an image, the image record, version
+/// resource, NT file name and export name, each dropped from the tail while
+/// the caller's reply buffer cannot hold them. `total` is the full extent.
 #[cfg(target_os = "oxide-kernel")]
 pub(super) fn server_get_mapping_info(args: u64, table: &sched::nt_object::NtHandleTable) -> u64 {
     let (Some(handle_address), Some(access_address)) = (wine_arg(args, 12), wine_arg(args, 16)) else { return STATUS_INVALID_PARAMETER; };
@@ -183,16 +203,34 @@ pub(super) fn server_get_mapping_info(args: u64, table: &sched::nt_object::NtHan
     let handle = sched::nt_object::NtHandle::from_raw(raw);
     let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), access) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(section) = object.section() else { return STATUS_INVALID_HANDLE; };
+    let (Ok(reply_max), Ok(reply_data)) = (uaccess::get_user_u32(args + SERVER_REPLY_SIZE), uaccess::get_user_u64(args + SERVER_REPLY_DATA)) else { return STATUS_INVALID_PARAMETER; };
+    let mut layout = MappingInfo::default();
+    let mut data = alloc::vec::Vec::new();
+    if let (true, Some(image)) = (section.flags() & SERVER_SEC_IMAGE != 0, section.image()) {
+        let name = section.file().and_then(|file| crate::nt_file_name_vfs::object_name(&file)).unwrap_or_default();
+        let name: alloc::vec::Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let record = image.server.encode(section.image_map().map_or(0, |map| map.current()));
+        let max = if reply_data == 0 { 0 } else { reply_max as usize };
+        layout = mapping_info_layout(record.len(), image.server.version.len(), name.len(), image.server.export_name.len(), max);
+        data.extend_from_slice(&record[..record.len().min(layout.size)]);
+        if layout.size >= record.len() + image.server.version.len() { data.extend_from_slice(&image.server.version); }
+        if layout.size >= record.len() + image.server.version.len() + name.len() { data.extend_from_slice(&name); }
+        if layout.exp { data.extend_from_slice(&image.server.export_name); }
+        if !data.is_empty() && uaccess::copy_to_user(reply_data, &data).is_err() { return STATUS_INVALID_PARAMETER; }
+    }
     let fields = [
         (8, section.size() as u64), (16, section.flags() as u64), (20, 0),
-        (24, 0), (28, 0), (32, 0),
+        (24, layout.name_len as u64), (28, layout.ver_len as u64), (32, layout.total as u64),
     ];
     for (offset, value) in fields {
         let Some(address) = wine_arg(args, offset) else { return STATUS_INVALID_PARAMETER; };
         let result = if offset == 8 { uaccess::put_user_u64(address, value) } else { uaccess::put_user_u32(address, value as u32) };
         if result.is_err() { return STATUS_INVALID_PARAMETER; }
     }
-    server_reply(args, STATUS_SUCCESS)
+    if uaccess::put_user_u32(args, STATUS_SUCCESS as u32).is_err() || uaccess::put_user_u32(args + SERVER_REPLY_DATA_SIZE, data.len() as u32).is_err() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    STATUS_SUCCESS
 }
 
 #[cfg(target_os = "oxide-kernel")]

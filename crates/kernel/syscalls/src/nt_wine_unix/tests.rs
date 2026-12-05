@@ -286,3 +286,20 @@ fn create_device_names_are_absolute_or_under_their_root() {
     assert_eq!(device::device_name(None, &[0x5c]), Err(STATUS_OBJECT_NAME_INVALID), "odd byte count");
     assert_eq!(device::device_name(None, &[0x00, 0xd8]), Err(STATUS_OBJECT_NAME_INVALID), "lone surrogate");
 }
+
+/// An image mapping-information reply drops the export name, then the file
+/// name, then the version resource until it fits the caller's buffer; `total`
+/// always names the whole.
+#[test]
+fn mapping_info_drops_trailing_parts_until_the_reply_fits() {
+    use super::mapping::mapping_info_layout as layout;
+    let full = layout(96, 8, 20, 12, 4096);
+    assert_eq!((full.size, full.total, full.ver_len, full.name_len, full.exp), (136, 136, 8, 20, true));
+    let no_export = layout(96, 8, 20, 12, 130);
+    assert_eq!((no_export.size, no_export.ver_len, no_export.name_len, no_export.exp), (124, 8, 20, false));
+    let version_only = layout(96, 8, 20, 12, 110);
+    assert_eq!((version_only.size, version_only.ver_len, version_only.name_len), (104, 8, 0));
+    let record_only = layout(96, 8, 20, 12, 100);
+    assert_eq!((record_only.size, record_only.ver_len, record_only.total), (96, 0, 136));
+    assert_eq!(layout(96, 8, 20, 12, 0).size, 0, "no reply buffer: nothing written");
+}

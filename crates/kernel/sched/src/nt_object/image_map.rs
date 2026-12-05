@@ -108,4 +108,14 @@ impl Drop for NtImageMap {
     }
 }
 
+/// What one image view retains as its mapped file (`vm_file`): the section's
+/// share claim and the image's mapping record, released with the view's last
+/// VMA.
+struct ImageViewFile { _share: Option<vmm::VmaFileRef>, _map: Arc<NtImageMap> }
+
+/// The mapped file every VMA of one image view holds. # C: O(1)
+pub fn view_file(share: Option<vmm::VmaFileRef>, map: &Arc<NtImageMap>) -> vmm::VmaFileRef {
+    Arc::new(ImageViewFile { _share: share, _map: Arc::clone(map) })
+}
+
 #[cfg(test)] #[path = "image_map_tests.rs"] mod tests;

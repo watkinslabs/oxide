@@ -100,6 +100,8 @@ fn align_up(value: u32, align: u32) -> Option<u32> { value.checked_add(align - 1
 pub struct ImageSection {
     pub size: usize, pub spans: Vec<ViewSpan>, pub runs: Vec<crate::image_pages::ViewRun>,
     pub information: crate::image_info::ImageInformation, pub preferred_base: u64, pub entry_rva: u32,
+    /// The record a mapping-information server reply carries.
+    pub server: crate::server_image::ServerImage,
 }
 
 impl ImageSection {
@@ -126,5 +128,6 @@ pub fn image_section(blob: &[u8], file_size: u64) -> Result<ImageSection, Error>
     let spans = view_layout(&parsed)?;
     let view = materialize_view(&parsed)?;
     let runs = crate::image_pages::view_runs(&view, &spans, blob)?;
-    Ok(ImageSection { size: view.len(), spans, runs, information, preferred_base: parsed.image_base, entry_rva: parsed.entry_rva })
+    let server = crate::server_image::server_image(&parsed, file_size)?;
+    Ok(ImageSection { size: view.len(), spans, runs, information, preferred_base: parsed.image_base, entry_rva: parsed.entry_rva, server })
 }
