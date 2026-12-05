@@ -28,7 +28,7 @@ impl Disk {
     fn with(entries: &[(&[u8], Vec<u8>)]) -> Self { Self(entries.iter().map(|(path, blob)| (path.to_vec(), blob.clone())).collect()) }
     fn select(&self, file: &[u8], windows: &[u8], unix: &[u8]) -> Result<Selected, u64> { self.select_as(file, windows, unix, None) }
     fn select_as(&self, file: &[u8], windows: &[u8], unix: &[u8], order: Option<LoadOrder>) -> Result<Selected, u64> {
-        select(file, Some(windows), unix, Some(&runtime_dll_dir(RUNTIME_UNIX)), order, |path| self.0.get(path).cloned())
+        select(file, Some(windows), unix, Some(&runtime_dll_dir(RUNTIME_UNIX)), order, |path| self.0.get(path).cloned().map(|blob| (blob, ())))
     }
 }
 
@@ -72,11 +72,11 @@ const RUNTIME_D3D11: &[u8] = b"/usr/local/lib/oxide/windows/x86_64-windows/d3d11
 fn a_native_override_maps_the_system_folder_file_and_the_default_maps_the_builtin() {
     let disk = Disk::with(&[(RUNTIME_D3D11, runtime(0xb1))]);
     let dxvk = image(b"", 0xd1);
-    assert_eq!(disk.select(&dxvk, SYS_D3D11, SYS_D3D11_UNIX), Ok(Selected::Runtime(runtime(0xb1))));
+    assert_eq!(disk.select(&dxvk, SYS_D3D11, SYS_D3D11_UNIX), Ok(Selected::Runtime(runtime(0xb1), ())));
     for native in [LoadOrder::Native, LoadOrder::NativeBuiltin] {
         assert_eq!(disk.select_as(&dxvk, SYS_D3D11, SYS_D3D11_UNIX, Some(native)), Ok(Selected::File));
     }
-    assert_eq!(disk.select_as(&dxvk, SYS_D3D11, SYS_D3D11_UNIX, Some(LoadOrder::BuiltinNative)), Ok(Selected::Runtime(runtime(0xb1))));
+    assert_eq!(disk.select_as(&dxvk, SYS_D3D11, SYS_D3D11_UNIX, Some(LoadOrder::BuiltinNative)), Ok(Selected::Runtime(runtime(0xb1), ())));
     assert_eq!(disk.select_as(&dxvk, SYS_D3D11, SYS_D3D11_UNIX, Some(LoadOrder::Disabled)), Err(STATUS_DLL_NOT_FOUND));
 }
 
@@ -87,23 +87,23 @@ fn a_marked_file_asked_for_native_is_not_found() {
     let disk = Disk::with(&[(RUNTIME_KERNEL32, runtime(0xa9))]);
     for marked in [runtime(0x01), image(PLACEHOLDER_MARK, 0)] {
         assert_eq!(disk.select_as(&marked, SYS_KERNEL32, SYS_KERNEL32_UNIX, Some(LoadOrder::Native)), Err(STATUS_DLL_NOT_FOUND));
-        assert_eq!(disk.select_as(&marked, SYS_KERNEL32, SYS_KERNEL32_UNIX, Some(LoadOrder::NativeBuiltin)), Ok(Selected::Runtime(runtime(0xa9))));
+        assert_eq!(disk.select_as(&marked, SYS_KERNEL32, SYS_KERNEL32_UNIX, Some(LoadOrder::NativeBuiltin)), Ok(Selected::Runtime(runtime(0xa9), ())));
     }
-    assert_eq!(disk.select_as(&image(PLACEHOLDER_MARK, 0), SYS_KERNEL32, SYS_KERNEL32_UNIX, Some(LoadOrder::NativeBuiltin)), Ok(Selected::Runtime(runtime(0xa9))));
+    assert_eq!(disk.select_as(&image(PLACEHOLDER_MARK, 0), SYS_KERNEL32, SYS_KERNEL32_UNIX, Some(LoadOrder::NativeBuiltin)), Ok(Selected::Runtime(runtime(0xa9), ())));
 }
 
 #[test]
 fn a_placeholder_in_the_system_directory_lays_out_the_runtime_module() {
     let disk = Disk::with(&[(RUNTIME_KERNEL32, runtime(0xa1))]);
     let placeholder = image(PLACEHOLDER_MARK, 0x00);
-    assert_eq!(disk.select(&placeholder, SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::Runtime(runtime(0xa1))));
+    assert_eq!(disk.select(&placeholder, SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::Runtime(runtime(0xa1), ())));
 }
 
 #[test]
 fn a_runtime_copy_in_the_system_directory_lays_out_the_current_runtime_module() {
     // An older copy left by setup still loads the module the runtime ships.
     let disk = Disk::with(&[(RUNTIME_KERNEL32, runtime(0xa2))]);
-    assert_eq!(disk.select(&runtime(0x01), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::Runtime(runtime(0xa2))));
+    assert_eq!(disk.select(&runtime(0x01), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::Runtime(runtime(0xa2), ())));
 }
 
 #[test]
@@ -112,13 +112,13 @@ fn a_placeholder_without_a_runtime_module_fails_and_a_runtime_copy_falls_back_to
     assert_eq!(disk.select(&image(PLACEHOLDER_MARK, 0), SYS_KERNEL32, SYS_KERNEL32_UNIX), Err(STATUS_DLL_NOT_FOUND));
     assert_eq!(disk.select(&runtime(0x01), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::File));
     // No runtime launch, no runtime directory.
-    assert_eq!(select(&image(PLACEHOLDER_MARK, 0), Some(SYS_KERNEL32), SYS_KERNEL32_UNIX, None, None, |_| None), Err(STATUS_DLL_NOT_FOUND));
+    assert_eq!(select(&image(PLACEHOLDER_MARK, 0), Some(SYS_KERNEL32), SYS_KERNEL32_UNIX, None, None, |_| None::<(Vec<u8>, ())>), Err(STATUS_DLL_NOT_FOUND));
 }
 
 #[test]
 fn an_unmarked_candidate_is_not_a_runtime_module() {
     let disk = Disk::with(&[(RUNTIME_KERNEL32, image(b"", 0xa3)), (b"/usr/local/lib/oxide/windows/kernel32.dll", runtime(0xa4))]);
-    assert_eq!(disk.select(&image(PLACEHOLDER_MARK, 0), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::Runtime(runtime(0xa4))));
+    assert_eq!(disk.select(&image(PLACEHOLDER_MARK, 0), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::Runtime(runtime(0xa4), ())));
     let disk = Disk::with(&[(RUNTIME_KERNEL32, image(b"", 0xa3))]);
     assert_eq!(disk.select(&image(PLACEHOLDER_MARK, 0), SYS_KERNEL32, SYS_KERNEL32_UNIX), Err(STATUS_DLL_NOT_FOUND));
     // A marked candidate that is no loadable image reports the format, not absence.
@@ -136,17 +136,17 @@ fn a_real_module_outside_the_runtime_set_in_the_system_directory_is_laid_out_as_
 #[test]
 fn a_real_module_shadowing_a_runtime_name_follows_the_default_order() {
     let disk = Disk::with(&[(RUNTIME_KERNEL32, runtime(0xa7))]);
-    assert_eq!(disk.select(&image(b"", 0x55), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::Runtime(runtime(0xa7))));
+    assert_eq!(disk.select(&image(b"", 0x55), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::Runtime(runtime(0xa7), ())));
     // A runtime module that prefers native yields to the file.
     let mut prefers = runtime(0xa8); prefers[DLL_CHARACTERISTICS] = pe::builtin::DLLCHARACTERISTICS_PREFER_NATIVE as u8;
     let disk = Disk::with(&[(RUNTIME_KERNEL32, prefers)]);
     assert_eq!(disk.select(&image(b"", 0x55), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::File));
     // Outside the system directory the file is laid out without a lookup.
-    assert_eq!(select(&image(b"", 0x55), Some(br"C:\app\kernel32.dll"), b"/windows/c/app/kernel32.dll", Some(RUNTIME), None, |_| panic!("no lookup")), Ok(Selected::File));
+    assert_eq!(select(&image(b"", 0x55), Some(br"C:\app\kernel32.dll"), b"/windows/c/app/kernel32.dll", Some(RUNTIME), None, |_| -> Option<(Vec<u8>, ())> { panic!("no lookup") }), Ok(Selected::File));
 }
 
 #[test]
 fn the_runtime_module_itself_is_laid_out_without_a_second_read() {
     let own = runtime(0xa9);
-    assert_eq!(select(&own, Some(br"Z:\usr\local\lib\oxide\windows\x86_64-windows\kernel32.dll"), RUNTIME_KERNEL32, Some(RUNTIME), None, |_| panic!("no reread")), Ok(Selected::File));
+    assert_eq!(select(&own, Some(br"Z:\usr\local\lib\oxide\windows\x86_64-windows\kernel32.dll"), RUNTIME_KERNEL32, Some(RUNTIME), None, |_| -> Option<(Vec<u8>, ())> { panic!("no reread") }), Ok(Selected::File));
 }

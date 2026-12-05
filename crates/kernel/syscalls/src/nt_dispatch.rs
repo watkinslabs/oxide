@@ -706,7 +706,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 // whole image extent and cannot start part-way into it.
                 if let Some(image) = section.image() {
                     if offset != 0 { return STATUS_INVALID_PARAMETER; }
-                    let (mapped, len, status) = match crate::nt_image_section::map_view(&mm, &image, requested, section.view_file(), section.file()) {
+                    let (mapped, len, status) = match crate::nt_image_section::map_view(&mm, &image, section.image_pages(), requested, section.view_file(), section.file()) {
                         Ok(view) => view,
                         Err(status) => return status,
                     };
@@ -736,7 +736,8 @@ fn dispatch_service(call: NtCall) -> u64 {
                     Some(address) => vmm::MmapPlacement::FixedNoReplace(address),
                     None => vmm::MmapPlacement::AdvisoryAligned { hint: None, align: elf_load::nt_memory::ALLOCATION_GRANULARITY },
                 };
-                let (backing, sharing) = match crate::nt_section_memory::view_source(&section, offset) {
+                let Some(source) = crate::nt_section_memory::view_source(&section, offset) else { return STATUS_INVALID_PARAMETER; };
+                let (backing, sharing) = match source {
                     crate::nt_section_memory::ViewSource::File(file) => (vmm::VmaBacking::File {
                         backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset,
                     }, vmm::VmaFlags::PRIVATE),

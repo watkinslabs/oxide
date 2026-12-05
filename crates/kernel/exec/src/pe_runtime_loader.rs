@@ -71,10 +71,15 @@ impl RuntimeHandover {
     }
 }
 
-/// The files the image and the runtime module were read from, recorded on
-/// their module records for the debug events that name them.
+/// The files the image and the runtime module were opened as, recorded on
+/// their module records for the debug events that name them, and the files
+/// whose pages their bytes are (a runtime-marked file lays out another file's
+/// bytes), which back the start views.
 #[derive(Clone, Default)]
-pub struct ImageFiles { pub image: Option<vfs::FileRef>, pub runtime: Option<vfs::FileRef> }
+pub struct ImageFiles {
+    pub image: Option<vfs::FileRef>, pub runtime: Option<vfs::FileRef>,
+    pub image_pages: Option<alloc::sync::Arc<dyn vmm::FileBacking>>, pub runtime_pages: Option<alloc::sync::Arc<dyn vmm::FileBacking>>,
+}
 
 /// Map the executable and the runtime module, publish the process blocks, and
 /// return the entry state that enters the runtime's initialization thunk. The
@@ -97,8 +102,8 @@ pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
 
     // Both start images map through the one image-section view path
     // `NtMapViewOfSection` uses (`31e§3`).
-    let image = crate::nt_image_section::map_start_image(blob, as_, &[], None)?;
-    let runtime = crate::nt_image_section::map_start_image(runtime_blob, as_, &slots, None)?;
+    let image = crate::nt_image_section::map_start_image(blob, as_, &[], files.image_pages.as_ref(), None)?;
+    let runtime = crate::nt_image_section::map_start_image(runtime_blob, as_, &slots, files.runtime_pages.as_ref(), None)?;
     let thread_start = runtime_thread_start(&runtime_parsed, runtime.base)?;
     let init = UserVirtAddr::new(thread_start.init_thunk).ok_or(pe::Error::Einval)?;
     // Publish both mapped images in the address space's PE registry. It is the

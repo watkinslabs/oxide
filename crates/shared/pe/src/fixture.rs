@@ -17,6 +17,56 @@ pub fn image() -> Vec<u8> {
     b[SEC..SEC + 8].copy_from_slice(b".text\0\0\0"); b[SEC + 8..SEC + 12].copy_from_slice(&0x200u32.to_le_bytes()); b[SEC + 12..SEC + 16].copy_from_slice(&0x1000u32.to_le_bytes()); b[SEC + 16..SEC + 20].copy_from_slice(&0x200u32.to_le_bytes()); b[SEC + 20..SEC + 24].copy_from_slice(&0x400u32.to_le_bytes()); b[SEC + 36..SEC + 40].copy_from_slice(&(SectionFlags::MEM_READ | SectionFlags::MEM_EXECUTE).to_le_bytes()); b[0x410] = 0xcc; b
 }
 
+/// Relative address of the one absolute pointer `paged_image` relocates.
+pub const PAGED_POINTER_RVA: u32 = 0x1010;
+/// `paged_image`'s `.data` relative address: a whole writable file page.
+pub const PAGED_DATA_RVA: u32 = 0x3000;
+/// `paged_image`'s `.data` page that is part file, part zero.
+pub const PAGED_BOUNDARY_RVA: u32 = 0x4000;
+
+/// Three-section PE32+ image laid out page by page when `aligned`
+/// (FileAlignment 0x1000), else packed at FileAlignment 0x200: `.text` (R+X,
+/// two full pages, a pointer at `PAGED_POINTER_RVA` its one relocation),
+/// `.data` (R+W, 0x1800 file bytes in a 0x2800-byte section, the rest of its
+/// last file page foreign bytes), `.reloc` (R). SizeOfImage 0x7000.
+/// # C: O(file)
+pub fn paged_image(preferred: u64, aligned: bool) -> Vec<u8> {
+    let (align, text, data, reloc, len) = if aligned { (0x1000u32, 0x1000u32, 0x3000u32, 0x5000u32, 0x6000usize) }
+        else { (0x200, 0x400, 0x2400, 0x3c00, 0x3e00) };
+    let mut b = vec![0u8; len];
+    let put32 = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    b[..2].copy_from_slice(b"MZ"); put32(&mut b, 0x3c, 0x80);
+    b[0x80..0x84].copy_from_slice(b"PE\0\0"); b[0x84..0x86].copy_from_slice(&IMAGE_FILE_MACHINE_AMD64.to_le_bytes());
+    b[0x86..0x88].copy_from_slice(&3u16.to_le_bytes()); b[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
+    b[OPT..OPT + 2].copy_from_slice(&IMAGE_NT_OPTIONAL_HDR64_MAGIC.to_le_bytes());
+    put32(&mut b, OPT + 16, 0x1000); b[OPT + 24..OPT + 32].copy_from_slice(&preferred.to_le_bytes());
+    put32(&mut b, OPT + 32, 0x1000); put32(&mut b, OPT + 36, align); put32(&mut b, OPT + 56, 0x7000); put32(&mut b, OPT + 60, 0x400);
+    b[OPT + 70..OPT + 72].copy_from_slice(&0x0040u16.to_le_bytes()); put32(&mut b, OPT + 108, 16);
+    let dir = OPT + 112 + crate::IMAGE_DIRECTORY_ENTRY_BASERELOC * 8;
+    put32(&mut b, dir, 0x6000); put32(&mut b, dir + 4, 12);
+    let read = SectionFlags::MEM_READ;
+    for (index, (name, vsize, rva, raw_size, raw, flags)) in [
+        (b".text\0\0\0", 0x2000u32, 0x1000u32, 0x2000u32, text, read | SectionFlags::MEM_EXECUTE),
+        (b".data\0\0\0", 0x2800, PAGED_DATA_RVA, 0x1800, data, read | SectionFlags::MEM_WRITE),
+        (b".reloc\0\0", 0xc, 0x6000, align, reloc, read),
+    ].into_iter().enumerate() {
+        let at = SEC + index * 40;
+        b[at..at + 8].copy_from_slice(name);
+        put32(&mut b, at + 8, vsize); put32(&mut b, at + 12, rva); put32(&mut b, at + 16, raw_size);
+        put32(&mut b, at + 20, raw); put32(&mut b, at + 36, flags);
+    }
+    for at in 0..0x2000usize { b[text as usize + at] = (at % 251) as u8 | 1; }
+    let pointer = text as usize + (PAGED_POINTER_RVA - 0x1000) as usize;
+    b[pointer..pointer + 8].copy_from_slice(&(preferred + PAGED_DATA_RVA as u64).to_le_bytes());
+    for at in 0..0x1800usize { b[data as usize + at] = 0x5a; }
+    // The rest of .data's last file page belongs to no section and must not leak.
+    for at in data as usize + 0x1800..(data as usize + 0x2000).min(reloc as usize) { b[at] = 0xa5; }
+    let r = reloc as usize;
+    put32(&mut b, r, 0x1000); put32(&mut b, r + 4, 12);
+    b[r + 8..r + 10].copy_from_slice(&((10u16 << 12) | 0x10).to_le_bytes());
+    b
+}
+
 /// `image()` importing `dependency` (≤32 bytes) with no thunks. # C: O(1)
 pub fn imports_image(dependency: &[u8]) -> Vec<u8> {
     let mut b = image();

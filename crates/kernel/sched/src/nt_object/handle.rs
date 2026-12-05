@@ -234,9 +234,10 @@ impl NtHandleTable {
     }
 
     /// Wrap one parsed image in an image-attributed section object. # C: O(1)
-    pub fn new_image_section(&self, image: Arc<pe::ImageSection>, file: vfs::FileRef, flags: u32, share: Option<Arc<NtFileShare>>) -> Arc<NtObject> {
+    pub fn new_image_section(&self, image: Arc<pe::ImageSection>, file: vfs::FileRef, pages: Arc<dyn vmm::FileBacking>, flags: u32,
+        share: Option<Arc<NtFileShare>>) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        NtObject::new_section(id, NtSection::from_image(image, file, flags, share))
+        NtObject::new_section(id, NtSection::from_image(image, file, pages, flags, share))
     }
 
     /// Allocate a symbolic-link object with one immutable target. # C: O(1)

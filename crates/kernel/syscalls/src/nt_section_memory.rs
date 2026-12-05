@@ -27,14 +27,13 @@ pub(crate) enum ViewSource {
 }
 
 /// A pagefile-backed view maps the section's own pages shared, so every view
-/// and every DIB over the section is one store; an image view copies its
-/// laid-out bytes privately. # C: O(1)
-pub(crate) fn view_source(section: &NtSection, off: u64) -> ViewSource {
+/// and every DIB over the section is one store; a file view maps its file.
+/// None for a section with neither. # C: O(1)
+pub(crate) fn view_source(section: &NtSection, off: u64) -> Option<ViewSource> {
     if let Some(memory) = section.memory() {
-        return ViewSource::Mapped(vmm::VmaBacking::KernelPages { pages: memory.pages(), off: off as usize }, vmm::VmaFlags::SHARED);
+        return Some(ViewSource::Mapped(vmm::VmaBacking::KernelPages { pages: memory.pages(), off: off as usize }, vmm::VmaFlags::SHARED));
     }
-    if let Some(file) = section.file() { return ViewSource::File(file); }
-    ViewSource::Mapped(vmm::VmaBacking::KernelBytes { data: section.bytes(), off: off as usize }, vmm::VmaFlags::PRIVATE)
+    section.file().map(ViewSource::File)
 }
 
 /// The run a DIB over the caller's section `handle` draws into. The handle

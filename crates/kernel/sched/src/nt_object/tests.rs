@@ -210,7 +210,7 @@ fn section_backing_shares_the_given_pages_and_retains_exact_extent() {
     assert_eq!(section.size(), 8000);
     assert!(alloc::sync::Arc::ptr_eq(&section.memory().unwrap().pages(), &given.pages()));
     assert_eq!(section.memory().unwrap().owner().downcast_ref::<usize>(), Some(&2));
-    assert!(section.bytes().is_empty());
+    assert!(section.image_pages().is_none());
     assert!(NtSection::new(8193, memory(2)).is_none());
     let object = NtObject::new_section(3, section);
     assert_eq!(object.kind(), NtObjectType::Section); assert_eq!(object.section().unwrap().size(), 8000);

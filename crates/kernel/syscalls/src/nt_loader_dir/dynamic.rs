@@ -88,7 +88,7 @@ impl FilesystemCatalog {
             vfs::read_abs_flags(path, crate::nt_path::windows_lookup_flags()).ok()
         }) else { return Err(STATUS_DLL_NOT_FOUND); };
         let unix_path = crate::nt_path::normalize_narrow_path(&candidate).ok_or(STATUS_DLL_NOT_FOUND)?;
-        let blob = crate::nt_image_section::select_image_bytes(blob, &unix_path, self.unixlib.as_deref())?;
+        let (blob, _) = crate::nt_image_section::select_image(blob, &unix_path, self.unixlib.as_deref())?;
         pe::parse(&blob).map_err(|_| STATUS_INVALID_IMAGE_FORMAT)?;
         if self.catalog.add(name, &blob).is_err() { return Err(STATUS_INVALID_IMAGE_FORMAT); }
         self.locations.push((name.to_vec(), candidate));

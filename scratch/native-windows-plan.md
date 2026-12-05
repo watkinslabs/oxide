@@ -41,11 +41,11 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 | DESIGN | — | Ring-0 driver support: `.sys` loader, ntoskrnl/HAL export surface, IRQL, per-device ownership policy (GPU decided: Linux). Designed with the owner before any lane. |
 | TODO | — | Game goal on the native door: DXVK D3D11 game from the app grid, sound (KI-1532, KI-1533), pad, keyboard and mouse. vkd3d-proton D3D12 test (KI-1479). Final visible check on the desktop, with warning first. |
 | TODO | — | Second wineserver audit pass: window, queue, hook, clipboard, class, winstation, input. Then fix lanes for it. |
-| TODO | — | KI-1640 image map address and mapping info: per-image address reservation released with the last mapping (mm change approved 2026-12-05). |
+| DONE | F1681-shared-image-pages | KI-1640 image map address and mapping info: per-image address from the image ranges on the image's mapping record, held by sections and views (vm_file), released with the last; pe_image_info, version, name, export name. Placement at the map address not adopted (KI-1677). |
 | TODO | — | KI-1647 (unreachable library routines and kernel LdrLoadDll), KI-1648..1651 (exec details, debugger probe). |
 | TODO (Linux) | — | KI-1652 autofs automount on mount roots: Linux VFS defect (core change approved 2026-12-05). |
 | TODO | — | Absorb Wine into oxide (Rust), piece by piece. |
-| TODO | — | KI-1668 shared image pages (approved mm change, 2026-12-05): views backed by file pages, COW for relocated pages; own lane after F1680 |
+| DONE | F1681-shared-image-pages | KI-1668 shared image pages: views map the image file's pages privately (CoW), private pages only where the file page is not the view page (fixups, boundaries, misaligned spans); private read fault maps the resident cache page (KI-1675). |
 
 ## 5 Done so far
 
