@@ -99,8 +99,16 @@ enum Kind { Status, Register, Entry(Arc<Entry>) }
 struct FileData { instance: Arc<Instance>, kind: Kind }
 
 fn make_file(instance: Arc<Instance>, kind: Kind, ino: Ino, mode: u16) -> InodeRef {
-    InodeBuilder::new(ino, mk_mode(FileType::Regular, mode), vfs::default_inode_ops(), Arc::new(BinfmtFileOps))
+    InodeBuilder::new(ino, mk_mode(FileType::Regular, mode), Arc::new(BinfmtFileInodeOps), Arc::new(BinfmtFileOps))
         .private(Arc::new(FileData { instance, kind })).build()
+}
+
+/// `i_op` for the control and handler files. A write through `open(O_TRUNC)`
+/// (a shell's `>`) truncates first; the files hold no data, so the truncate
+/// is the size they already have (Linux `simple_setattr`).
+struct BinfmtFileInodeOps;
+impl InodeOps for BinfmtFileInodeOps {
+    fn truncate(&self, _inode: &Inode, _len: u64) -> KResult<()> { Ok(()) }
 }
 
 /// Dentries under the root: valid while the name still names the same object.

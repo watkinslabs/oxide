@@ -143,3 +143,13 @@ fn mounting_re_enables_a_disabled_instance() {
     let _fs = BinfmtMiscFs::new(inst.clone());
     assert!(inst.enabled());
 }
+
+/// A shell's `echo ... > register` opens with `O_TRUNC`; the truncate must
+/// succeed for the write to happen at all.
+#[test]
+fn every_file_accepts_the_truncate_a_redirect_opens_with() {
+    let (_i, root) = root_with(&["x"]);
+    for name in [BINFMT_STATUS, BINFMT_REGISTER, "x"] {
+        assert_eq!(root.lookup(name).unwrap().truncate(0), Ok(()), "{name}");
+    }
+}
