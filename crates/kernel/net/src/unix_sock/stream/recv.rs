@@ -103,10 +103,6 @@ impl UnixPair {
         // gate, and keep the ring Spinlock only around the snapshot/commit.
         // SAFETY: this receive runs in process context and holds no spinlock.
         let _recv_gate = unsafe { self.recv_gate.lock() };
-        // Reserve the snapshot while only the sleepable receive gate is held.
-        // `Vec::extend` below must not grow while the ring Spinlock is held:
-        // kernel allocation may reclaim and enter the scheduler.
-        let mut out = Vec::with_capacity(max);
         let mut g = match end {
             UnixEnd::A => self.b_to_a.lock(),
             UnixEnd::B => self.a_to_b.lock(),
@@ -141,11 +137,25 @@ impl UnixPair {
         // caller ends its receive instead of sleeping on data it may not glue.
         let ended_at_cursor = run.cause == StopCause::Sender && run.stop <= window.head;
         if ring_off >= data_end && report_count == 0 && !ended_at_cursor { return Ok(None); }
-        g.copy_range(ring_off, take, &mut out);
+        // An owned queue chunk is stable behind its Arc while the ring lock is
+        // dropped, so usercopy can read it directly. A range spanning chunks
+        // retains the general snapshot path.
+        let owned = if ring_off == 0 {
+            g.owned.front().filter(|chunk| take != 0 && take <= chunk.len()).cloned()
+        } else { None };
+        // Reserve the fallback snapshot while only the sleepable receive gate
+        // is held. Kernel allocation may reclaim and enter the scheduler.
+        let mut out = if owned.is_none() { Vec::with_capacity(take) } else { Vec::new() };
+        if owned.is_none() { g.copy_range(ring_off, take, &mut out); }
         // Do not invoke the usercopy while the receive-ring Spinlock is held:
         // a demand fault can enter inode_wait and schedule here.
         drop(g);
-        let (copied, commit) = copy(&out, rights_len, cred_out)?;
+        let result = match owned.as_ref() {
+            Some(chunk) => copy(&chunk[..take], rights_len, cred_out),
+            None => copy(&out, rights_len, cred_out),
+        };
+        drop(owned);
+        let (copied, commit) = result?;
         let commit = core::cmp::min(commit, take);
         let reached_stop = commit == take && ring_off.saturating_add(take) == cap;
         let cred_stop = run.cause == StopCause::Sender && reached_stop;

@@ -73,7 +73,7 @@ pub struct UnixRing {
     /// Owned payload chunks are the Rust equivalent of Linux receive-queue
     /// skbs. They precede the legacy byte buffer and avoid a second payload
     /// copy when the imported allocation can be transferred wholesale.
-    pub owned: VecDeque<Vec<u8>>,
+    pub owned: VecDeque<Arc<Vec<u8>>>,
     pub owned_len: usize,
     pub buf: VecDeque<u8>,
     pub closed_writer: bool,
@@ -127,7 +127,7 @@ impl UnixRing {
     pub fn append_owned(&mut self, data: Vec<u8>) {
         debug_assert!(self.buf.is_empty());
         self.owned_len += data.len();
-        self.owned.push_back(data);
+        self.owned.push_back(Arc::new(data));
     }
 
     /// # C: O(data.len())
@@ -153,7 +153,7 @@ impl UnixRing {
             let Some(front) = self.owned.front_mut() else { break };
             let take = core::cmp::min(count, front.len());
             if take == front.len() { self.owned.pop_front(); }
-            else { front.drain(..take); }
+            else { Arc::make_mut(front).drain(..take); }
             self.owned_len -= take;
             count -= take;
         }
