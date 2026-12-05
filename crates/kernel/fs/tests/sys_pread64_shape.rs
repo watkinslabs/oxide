@@ -55,9 +55,27 @@ static CURRENT: AtomicPtr<Task> = AtomicPtr::new(ptr::null_mut());
 static READ_OFF: AtomicU64 = AtomicU64::new(u64::MAX);
 static READ_LEN: AtomicUsize = AtomicUsize::new(usize::MAX);
 static READ_CALLS: AtomicUsize = AtomicUsize::new(0);
+static DESTINATION_READ_CALLS: AtomicUsize = AtomicUsize::new(0);
 static NEXT_INO: AtomicU64 = AtomicU64::new(0x1700);
 
 struct ReadOps;
+
+struct PrefixDestination {
+    bytes: [u8; userbuf::TEST_MAX_RW_COUNT],
+    copied: usize,
+    fault_at: usize,
+}
+
+impl vfs::ReadDestination for PrefixDestination {
+    fn remaining(&self) -> usize { self.bytes.len() - self.copied }
+
+    fn copy_from(&mut self, src: &[u8]) -> usize {
+        let take = src.len().min(self.fault_at.saturating_sub(self.copied));
+        self.bytes[self.copied..self.copied + take].copy_from_slice(&src[..take]);
+        self.copied += take;
+        take
+    }
+}
 
 impl FileOps for ReadOps {
     fn read(&self, _inode: &Inode, off: u64, buf: &mut [u8]) -> KResult<usize> {
@@ -68,6 +86,20 @@ impl FileOps for ReadOps {
             *b = (off as u8).wrapping_add(i as u8);
         }
         Ok(buf.len())
+    }
+
+    fn read_destination_file(&self, _file: &File, off: u64,
+        destination: &mut dyn vfs::ReadDestination, len: usize, _nonblock: bool) -> KResult<usize> {
+        DESTINATION_READ_CALLS.fetch_add(1, Ordering::SeqCst);
+        READ_OFF.store(off, Ordering::SeqCst);
+        READ_LEN.store(len, Ordering::SeqCst);
+        let mut bytes = [0u8; userbuf::TEST_MAX_RW_COUNT];
+        if len > bytes.len() { return Err(VfsError::Einval); }
+        for (i, byte) in bytes[..len].iter_mut().enumerate() {
+            *byte = (off as u8).wrapping_add(i as u8);
+        }
+        let copied = destination.copy_from(&bytes[..len]);
+        if copied == 0 && len != 0 { Err(VfsError::Efault) } else { Ok(copied) }
     }
 }
 
@@ -90,6 +122,7 @@ fn reset() {
     sched::set_current_hook(hooked_current);
     userbuf::reset();
     READ_CALLS.store(0, Ordering::SeqCst);
+    DESTINATION_READ_CALLS.store(0, Ordering::SeqCst);
     READ_LEN.store(usize::MAX, Ordering::SeqCst);
     READ_OFF.store(u64::MAX, Ordering::SeqCst);
 }
@@ -208,9 +241,27 @@ fn validates_original_count_then_clamps_backend_count_and_keeps_f_pos() {
     assert_eq!(userbuf::VALIDATE_LEN.load(Ordering::SeqCst), 32);
     assert_eq!(userbuf::CLAMP_INPUT.load(Ordering::SeqCst), 32);
     assert_eq!(READ_LEN.load(Ordering::SeqCst), userbuf::TEST_MAX_RW_COUNT);
+    assert_eq!(DESTINATION_READ_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(READ_CALLS.load(Ordering::SeqCst), 0);
     assert_eq!(READ_OFF.load(Ordering::SeqCst), 9);
     assert_eq!(&buf[..userbuf::TEST_MAX_RW_COUNT], &[9, 10, 11, 12, 13, 14, 15, 16]);
     assert_eq!(task.io_rchar.load(Ordering::SeqCst), userbuf::TEST_MAX_RW_COUNT as u64);
     assert_eq!(task.io_syscr.load(Ordering::SeqCst), 1);
+    reset();
+}
+
+#[test]
+fn destination_fault_after_a_prefix_returns_the_prefix() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset();
+    let file = mk_file(FileType::Regular, OpenFlags::O_RDONLY);
+    let mut destination = PrefixDestination {
+        bytes: [0; userbuf::TEST_MAX_RW_COUNT], copied: 0, fault_at: 3,
+    };
+
+    assert_eq!(file.pread_destination(&mut destination, 9), Ok(3));
+    assert_eq!(&destination.bytes[..3], &[9, 10, 11]);
+    assert_eq!(DESTINATION_READ_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(READ_CALLS.load(Ordering::SeqCst), 0);
     reset();
 }

@@ -13,12 +13,10 @@
 extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-
 use crate::file::File;
 use crate::inode::{Inode, no_data_op_errno, POLL_IN, POLL_OUT};
 use crate::poll_subs::PollSubscribers;
 use crate::types::{FileType, KResult, VfsError};
-
 mod ioctl; pub use ioctl::*;
 mod fsmap;
 pub use fsmap::{FsmapKey, FsmapRecord, FsmapRequest, FsmapSummary,
@@ -27,13 +25,10 @@ mod move_extent; pub use move_extent::{MoveExtentOutcome, MoveExtentRequest};
 mod dir; pub use dir::{DirContext, DirEmit, HoleOrData};
 #[cfg(feature = "debug-getdents")]
 pub use dir::DirDebugBackend;
-
 mod stream; pub use stream::{stream_write_iter_file, stream_write_iter_with};
+mod read_destination; pub use read_destination::{read_destination_file, ReadDestination};
 mod write_source; pub use write_source::{write_source_file, WriteSource};
-
-mod direct;
-pub use direct::{DirectDone, DirectIo, DirectSubmit};
-
+mod direct; pub use direct::{DirectDone, DirectIo, DirectSubmit};
 /// `file_operations` — the inode's `i_fop` data-path vtable. # Lk: callers hold
 /// no inode lock; an op serialises its own backend state.
 pub trait FileOps: Send + Sync {
@@ -130,6 +125,11 @@ pub trait FileOps: Send + Sync {
         self.read_nonblock(file.inode(), off, buf)
     }
 
+    /// Deferred destination; buffered filesystems may avoid the bounce. # C: O(len)
+    fn read_destination_file(&self, file: &File, off: u64,
+        destination: &mut dyn ReadDestination, len: usize, nonblock: bool) -> KResult<usize> {
+        read_destination_file(self, file, off, destination, len, nonblock)
+    }
     /// Non-blocking write. Default forwards to [`Self::write`]. # C: backend
     fn write_nonblock(&self, inode: &Inode, off: u64, buf: &[u8]) -> KResult<usize> {
         self.write(inode, off, buf)
