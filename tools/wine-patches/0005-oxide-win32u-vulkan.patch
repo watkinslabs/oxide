@@ -70,7 +70,7 @@ new file mode 100644
 index 0000000..d3b3585
 --- /dev/null
 +++ b/dlls/win32u/oxide.c
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,475 @@
 +/*
 + * Oxide window-system library: the Unix half Unix libraries link as win32u.
 + *
@@ -90,6 +90,7 @@ index 0000000..d3b3585
 +
 +#include <pthread.h>
 +#include <stdlib.h>
++#include <string.h>
 +#include <X11/Xlib.h>
 +
 +#undef Status  /* the Windows headers name their own */
@@ -316,11 +317,82 @@ index 0000000..d3b3585
 +    return NtUserIsWindow( hwnd );
 +}
 +
-+/* No display-adapter registry is served to Unix code: the adapter LUID
-+ * stays unknown and the Vulkan layer reports it invalid. */
++/* The display adapter the kernel owns, by its GDI display name: the same
++ * record and LUID the D3DKMT and display-configuration queries answer. */
++static BOOL display_adapter_luid( LUID *luid )
++{
++    D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME desc = {{0}};
++    static const WCHAR display1[] = {'\\','\\','.','\\','D','I','S','P','L','A','Y','1',0};
++
++    memcpy( desc.DeviceName, display1, sizeof(display1) );
++    if (WIN32K( NtUserCallOneParam, (ULONG_PTR)&desc, NtUserCallOneParam_D3DKMTOpenAdapterFromGdiDisplayName ))
++        return FALSE;
++    *luid = desc.AdapterLuid;
++    return TRUE;
++}
++
++struct gpu_rank
++{
++    VkPhysicalDeviceProperties2 properties2;
++    VkPhysicalDeviceIDProperties id;
++};
++
++/* The reference ranking of Vulkan GPUs: discrete, integrated, virtual, CPU,
++ * other; then by device UUID. */
++static int compare_gpu_rank( const void *v1, const void *v2 )
++{
++    static const int device_type_rank[6] = { 100, 1, 0, 2, 3, 200 };
++    const struct gpu_rank *d1 = v1, *d2 = v2;
++    int rank1, rank2;
++
++    rank1 = device_type_rank[ min( d1->properties2.properties.deviceType, ARRAY_SIZE(device_type_rank) - 1 ) ];
++    rank2 = device_type_rank[ min( d2->properties2.properties.deviceType, ARRAY_SIZE(device_type_rank) - 1 ) ];
++    if (rank1 != rank2) return rank1 - rank2;
++    return memcmp( d1->id.deviceUUID, d2->id.deviceUUID, sizeof(d1->id.deviceUUID) );
++}
++
++static GUID display_gpu_uuid;
++static char display_gpu_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
++static BOOL display_gpu_found;
++
++/* The display adapter reports no PCI identity, so, as in the reference, it
++ * is the first Vulkan GPU in the ranking. */
++static void find_display_gpu(void)
++{
++    static const struct vulkan_instance_extensions extensions = { .has_VK_KHR_get_physical_device_properties2 = 1 };
++    struct vulkan_instance *instance;
++    struct gpu_rank *ranks;
++    UINT i;
++
++    if (!(instance = vulkan_instance_create( &extensions ))) return;
++    if (!instance->physical_device_count || !(ranks = calloc( instance->physical_device_count, sizeof(*ranks) ))) return;
++    for (i = 0; i < instance->physical_device_count; i++)
++    {
++        ranks[i].id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
++        ranks[i].properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++        ranks[i].properties2.pNext = &ranks[i].id;
++        instance->p_vkGetPhysicalDeviceProperties2KHR( instance->physical_devices[i].host.physical_device, &ranks[i].properties2 );
++    }
++    qsort( ranks, instance->physical_device_count, sizeof(*ranks), compare_gpu_rank );
++    memcpy( &display_gpu_uuid, ranks[0].id.deviceUUID, sizeof(display_gpu_uuid) );
++    memcpy( display_gpu_name, ranks[0].properties2.properties.deviceName, sizeof(display_gpu_name) );
++    display_gpu_found = TRUE;
++    free( ranks );
++}
++
++/* The GPU a Vulkan device is: the display adapter's LUID for the device that
++ * drives it. The kernel publishes that one adapter only, so no other device
++ * is a known adapter (KI-1727). */
 +BOOL get_gpu_info_from_uuid( const GUID *uuid, LUID *luid, UINT32 *node_mask, char *name )
 +{
-+    return FALSE;
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++
++    pthread_once( &once, find_display_gpu );
++    if (!display_gpu_found || memcmp( uuid, &display_gpu_uuid, sizeof(*uuid) )) return FALSE;
++    if (!display_adapter_luid( luid )) return FALSE;
++    *node_mask = 1;
++    if (name) strcpy( name, display_gpu_name );
++    return TRUE;
 +}
 +
 +/* Shared D3DKMT objects. Exporting device memory or a semaphore as a
