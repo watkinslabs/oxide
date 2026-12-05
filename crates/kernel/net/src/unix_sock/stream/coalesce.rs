@@ -47,10 +47,23 @@ pub enum StopCause {
 /// One receive's run of glued segments. Which segments it reported ancillary
 /// data from is [`report_window`]'s answer, not the run's: a receive reports
 /// only the segments its copied bytes actually reached.
-pub struct Run {
+pub struct Run<'a> {
     /// Absolute stream offset the receive must stop at; never past `produced`.
     pub stop: u64,
     pub cause: StopCause,
+    /// Writer of the bytes at the cursor: the record covering it, `None` for
+    /// bytes no credential was stamped on.
+    pub identity: Option<&'a MsgCred>,
+}
+
+/// Whether two writer identities may be glued. A write carrying no credential
+/// is a writer of its own, distinct from every stamped one. # C: O(1)
+pub fn same_writer(a: Option<&MsgCred>, b: Option<&MsgCred>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same_sender(b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// The run a receive positioned at `cursor` may glue, given the queued segments
@@ -58,44 +71,39 @@ pub struct Run {
 /// cursors (`cursor` is past the ring's `consumed` for a MSG_PEEK continuation).
 /// `passcred` is whether the RECEIVING socket may pass credentials, which is
 /// the only condition under which a writer change is a boundary at all.
+/// Bytes before the first segment carry no credential and no descriptors.
 ///
-/// `committed` is the writer an IN-PROGRESS receive already glued bytes from —
-/// a MSG_WAITALL receive that drained the queue, slept for more data, and
-/// resumed. That latch outlives the sleep, so a segment written by anyone else
-/// ends the receive with what it already has, INCLUDING the segment the cursor
-/// now sits on: the answer is then `stop == cursor`, a run of no bytes that is
-/// a boundary, not an empty queue. Callers must tell those two apart.
+/// `committed` is the writer an IN-PROGRESS receive already glued bytes from
+/// (`Some(None)`: credential-less bytes) — a MSG_WAITALL receive that drained
+/// the queue, slept for more data, and resumed. That latch outlives the sleep,
+/// so a segment written by anyone else ends the receive with what it already
+/// has, INCLUDING the segment the cursor now sits on: the answer is then
+/// `stop == cursor`, a run of no bytes that is a boundary, not an empty queue.
+/// Callers must tell those two apart.
 /// # C: O(segments)
 pub fn coalesce_run<'a>(segments: impl Iterator<Item = Segment<'a>>,
-    cursor: u64, produced: u64, passcred: bool, committed: Option<&MsgCred>) -> Run
+    cursor: u64, produced: u64, passcred: bool, committed: Option<Option<&MsgCred>>) -> Run<'a>
 {
-    // Descriptors on the segment the cursor currently sits inside, and the
-    // credential the receive has committed to gluing on.
+    // Attributes of the segment the cursor currently sits inside.
     let mut current_rights = false;
-    let mut first_cred: Option<&MsgCred> = committed;
-    for seg in segments {
-        if seg.off <= cursor {
-            if passcred {
-                if let (Some(prev), Some(cred)) = (committed, seg.cred) {
-                    if !prev.same_sender(cred) { return Run { stop: cursor, cause: StopCause::Sender }; }
-                }
-            }
-            current_rights = seg.has_rights;
-            if seg.cred.is_some() { first_cred = seg.cred; }
-            continue;
-        }
-        if current_rights { return Run { stop: seg.off, cause: StopCause::Rights }; }
-        if passcred {
-            match (first_cred, seg.cred) {
-                (Some(prev), Some(cred)) if !prev.same_sender(cred) =>
-                    return Run { stop: seg.off, cause: StopCause::Sender },
-                (None, Some(cred)) => first_cred = Some(cred),
-                _ => {}
-            }
+    let mut identity: Option<&'a MsgCred> = None;
+    let mut later = segments.peekable();
+    while let Some(seg) = later.next_if(|seg| seg.off <= cursor) {
+        current_rights = seg.has_rights;
+        identity = seg.cred;
+    }
+    let first = committed.unwrap_or(identity);
+    if passcred && cursor < produced && !same_writer(first, identity) {
+        return Run { stop: cursor, cause: StopCause::Sender, identity };
+    }
+    for seg in later {
+        if current_rights { return Run { stop: seg.off, cause: StopCause::Rights, identity }; }
+        if passcred && !same_writer(first, seg.cred) {
+            return Run { stop: seg.off, cause: StopCause::Sender, identity };
         }
         current_rights = seg.has_rights;
     }
-    Run { stop: produced, cause: StopCause::Drained }
+    Run { stop: produced, cause: StopCause::Drained, identity }
 }
 
 /// Absolute stream offset a receive with nothing yet glued must stop at.
@@ -297,7 +305,7 @@ mod tests {
         // The receive already glued bytes from `a`, drained the queue, slept,
         // and woke to find `b` writing. It ends with what it has: no bytes.
         let s = segs(alloc::vec![(0, false, &b)]);
-        let run = coalesce_run(s.iter().copied(), 0, 4, true, Some(&a));
+        let run = coalesce_run(s.iter().copied(), 0, 4, true, Some(Some(&a)));
         assert_eq!(run.stop, 0, "a run of no bytes, ending exactly at the cursor");
         assert_eq!(run.cause, StopCause::Sender);
     }
@@ -307,7 +315,7 @@ mod tests {
         let a = cred(7);
         let same = cred(7);
         let s = segs(alloc::vec![(0, false, &same), (4, false, &same)]);
-        let run = coalesce_run(s.iter().copied(), 0, 8, true, Some(&a));
+        let run = coalesce_run(s.iter().copied(), 0, 8, true, Some(Some(&a)));
         assert_eq!(run.stop, 8);
         assert_eq!(run.cause, StopCause::Drained);
     }
@@ -317,7 +325,7 @@ mod tests {
         let a = cred(7);
         let b = cred(9);
         let s = segs(alloc::vec![(0, false, &b)]);
-        let run = coalesce_run(s.iter().copied(), 0, 4, false, Some(&a));
+        let run = coalesce_run(s.iter().copied(), 0, 4, false, Some(Some(&a)));
         assert_eq!(run.stop, 4);
         assert_eq!(run.cause, StopCause::Drained);
     }
@@ -329,7 +337,7 @@ mod tests {
         // Resuming mid-segment: the bytes still queued belong to `b`, so not one
         // of them may be glued onto `a`'s.
         let s = segs(alloc::vec![(0, false, &b)]);
-        let run = coalesce_run(s.iter().copied(), 3, 8, true, Some(&a));
+        let run = coalesce_run(s.iter().copied(), 3, 8, true, Some(Some(&a)));
         assert_eq!(run.stop, 3);
         assert_eq!(run.cause, StopCause::Sender);
     }
@@ -342,7 +350,7 @@ mod tests {
         // it would refuse to glue, nor ends a receive that should wait.
         let a = cred(7);
         let none: Vec<Segment<'_>> = Vec::new();
-        let run = coalesce_run(none.iter().copied(), 4, 4, true, Some(&a));
+        let run = coalesce_run(none.iter().copied(), 4, 4, true, Some(Some(&a)));
         assert_eq!(run.stop, 4);
         assert_eq!(run.cause, StopCause::Drained);
         // And with nothing committed, no queue state can end a run at the cursor.

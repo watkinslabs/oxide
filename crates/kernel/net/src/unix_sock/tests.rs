@@ -6,7 +6,8 @@ use super::*;
 // scm_gc owns rights graphs/collection; scm_release owns direct release boundaries;
 // oob owns the out-of-band byte contract; sigurg owns urgent-arrival owner notification;
 // shutdown owns close/reset semantics; filter owns datagram/seqpacket filtering;
-// worker_watch owns the systemd-udevd SOCK_DGRAM completion-delivery contract.
+// worker_watch owns the systemd-udevd SOCK_DGRAM completion-delivery contract;
+// control_boundaries owns write boundaries for sends without implicit credentials.
 mod support;
 use support::anon_file;
 use super::test_support::guard as test_guard;
@@ -23,3 +24,4 @@ mod shutdown;
 mod backpressure;
 mod filter;
 mod worker_watch;
+mod control_boundaries;

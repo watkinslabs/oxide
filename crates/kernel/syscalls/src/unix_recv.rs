@@ -173,10 +173,11 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
             // outlives the sleep a MSG_WAITALL receive does when the queue runs
             // dry, so a writer that arrives during that sleep ends the receive
             // instead of being glued onto another writer's bytes.
-            let mut committed: Option<net::unix_sock::MsgCred> = None;
+            // `Some(None)`: the glued bytes carried no credential, itself a writer.
+            let mut committed: Option<Option<net::unix_sock::MsgCred>> = None;
             loop {
                 let offset = if peek { total } else { 0 };
-                match pair.read_stream_with_offset(end, user.capacity - total, peek, offset, passcred, committed.as_ref(), inline, |data, _, _| {
+                match pair.read_stream_with_offset(end, user.capacity - total, peek, offset, passcred, committed.as_ref().map(Option::as_ref), inline, |data, _, _| {
                     let copied = user.copy_payload_fragment(total, data)?;
                     Ok::<_, i64>((copied, copied))
                 }) {
@@ -189,7 +190,7 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
                     Ok(Some((copied, files, _))) => {
                         total += copied;
                         let got_control = files.stops_waitall(passcred);
-                        if committed.is_none() { committed = files.committed_sender().cloned(); }
+                        if committed.is_none() { committed = files.committed_writer().map(Option::<&_>::cloned); }
                         if last_cred.is_none() { last_cred = files.committed_sender().cloned(); }
                         if !files.is_empty() && transfer.is_none() {
                             transfer = Some(net::transfer_guard());

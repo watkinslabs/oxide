@@ -220,7 +220,7 @@ fn stream_receive_ends_when_a_new_writer_arrives_during_a_waitall_sleep() {
     let committed = control.committed_sender().cloned().expect("the run names the writer it glued");
 
     pair.write_with_rights_and_creds(UnixEnd::A, b"second", classify_files(alloc::vec![]), (21, 22, 23)).unwrap();
-    let resumed = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, true, Some(&committed), false,
+    let resumed = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, true, Some(Some(&committed)), false,
         |data, _, _| Ok::<_, ()>((data.to_vec(), data.len()))).unwrap();
     let (bytes, control, cred) = resumed.expect("a writer change is a boundary, not an empty queue");
     assert!(bytes.is_empty(), "not one byte of the new writer is glued on");
@@ -243,7 +243,7 @@ fn stream_receive_reports_an_empty_queue_as_nothing_queued() {
     let (_, control, _) = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, true, None, false,
         |data, _, _| Ok::<_, ()>((data.to_vec(), data.len()))).unwrap().unwrap();
     let committed = control.committed_sender().cloned().unwrap();
-    let drained = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, true, Some(&committed), false,
+    let drained = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, true, Some(Some(&committed)), false,
         |data, _, _| Ok::<_, ()>((data.to_vec(), data.len()))).unwrap();
     assert!(drained.is_none(), "an exhausted queue is not a writer boundary");
 }
@@ -258,7 +258,7 @@ fn stream_waitall_resume_glues_more_bytes_from_the_same_writer() {
         |data, _, _| Ok::<_, ()>((data.to_vec(), data.len()))).unwrap().unwrap();
     let committed = control.committed_sender().cloned().unwrap();
     pair.write_with_rights_and_creds(UnixEnd::A, b"second", classify_files(alloc::vec![]), cred).unwrap();
-    let (more, _, _) = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, true, Some(&committed), false,
+    let (more, _, _) = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, true, Some(Some(&committed)), false,
         |data, _, _| Ok::<_, ()>((data.to_vec(), data.len()))).unwrap().unwrap();
     assert_eq!(more, b"second", "the same writer keeps being glued across the sleep");
 }
@@ -272,7 +272,7 @@ fn stream_committed_writer_binds_nothing_without_credential_passing() {
         |data, _, _| Ok::<_, ()>((data.to_vec(), data.len()))).unwrap().unwrap();
     let committed = control.committed_sender().cloned().unwrap();
     pair.write_with_rights_and_creds(UnixEnd::A, b"second", classify_files(alloc::vec![]), (21, 22, 23)).unwrap();
-    let (more, _, _) = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, false, Some(&committed), false,
+    let (more, _, _) = pair.read_stream_with_offset(UnixEnd::B, 64, false, 0, false, Some(Some(&committed)), false,
         |data, _, _| Ok::<_, ()>((data.to_vec(), data.len()))).unwrap().unwrap();
     assert_eq!(more, b"second", "the writer is not a boundary on a socket that passes no credentials");
 }
