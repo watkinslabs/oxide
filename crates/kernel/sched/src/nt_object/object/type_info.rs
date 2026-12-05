@@ -28,7 +28,7 @@ impl NtObjectType {
             Self::Event => "Event", Self::Semaphore => "Semaphore", Self::Mutant => "Mutant", Self::Timer => "Timer",
             Self::CompletionPort => "IoCompletion", Self::Token => "Token", Self::Key => "Key", Self::Job => "Job",
             Self::WindowStation => "WindowStation", Self::Desktop => "Desktop", Self::KeyedEvent => "KeyedEvent",
-            Self::Device => "Device", Self::Type => "Type", Self::ActivationContext | Self::DeviceManager | Self::IoRequest => return None,
+            Self::Device => "Device", Self::Type => "Type", Self::DebugObject => "DebugObject", Self::ActivationContext | Self::DeviceManager | Self::IoRequest => return None,
         };
         TYPE_NAMES.iter().position(|entry| *entry == name).map(|index| index as u32)
     }

@@ -37,6 +37,8 @@ pub enum NtObjectType {
     IoRequest,
     /// One object type, named below `\ObjectTypes`.
     Type,
+    /// A debug object a debugger reads state changes from.
+    DebugObject,
 }
 /// Stable identity and type of one native object.
 pub struct NtObject {
@@ -73,6 +75,8 @@ pub struct NtObject {
     pub(super) driver: Option<super::driver::DriverObject>,
     /// Registry service handle, connection and notification owner.
     pub(super) registry_key: Option<Arc<NtRegistryKey>>,
+    /// Debug-object payload; `None` for every other object.
+    pub(super) debug: Option<Arc<super::NtDebugObject>>,
     /// Name in its parent directory and, for a directory, its children.
     pub(super) ns: super::namespace::NsCell,
     /// Membership in the type's live object and handle counts.
@@ -123,7 +127,7 @@ impl NtSymbolicLink {
 
 impl NtObject {
     pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None, security: super::SecurityCell::new() }
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None, security: super::SecurityCell::new() }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
@@ -195,6 +199,15 @@ impl NtObject {
     pub fn kind(&self) -> NtObjectType { self.kind }
     /// Return the subsystem-owned stable identity. # C: O(1)
     pub fn id(&self) -> u64 { self.id }
+    /// Create a debug object with `flags`; waits observe its event signal. # C: O(1)
+    pub fn new_debug_object(id: u64, flags: u32) -> Arc<Self> {
+        let debug = super::NtDebugObject::new(flags);
+        let object = Arc::new(Self { event: Some(debug.sync()), debug: Some(Arc::clone(&debug)), ..Self::bare(NtObjectType::DebugObject, id) });
+        debug.set_object(&object);
+        object
+    }
+    /// The debug object a debug-object handle names. # C: O(1)
+    pub fn debug(&self) -> Option<Arc<super::NtDebugObject>> { self.debug.clone() }
     /// Return the registry key payload carried by a key object. # C: O(1)
     pub fn registry_key(&self) -> Option<Arc<NtRegistryKey>> { self.registry_key.clone() }
     /// Return the event primitive carried by an event object. # C: O(1)

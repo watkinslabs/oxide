@@ -36,7 +36,7 @@ fn the_completion_port_open_and_query_services_are_published() {
 fn the_token_ex_and_process_walk_services_are_published() {
     use syscall::nt::NtService as S;
     for (name, service) in [(&b"NtOpenProcessTokenEx"[..], S::NtOpenProcessTokenEx), (b"NtOpenThreadTokenEx", S::NtOpenThreadTokenEx),
-        (b"NtSuspendProcess", S::NtSuspendProcess), (b"NtResumeProcess", S::NtResumeProcess), (b"NtGetNextProcess", S::NtGetNextProcess)] {
+        (b"NtSuspendProcess", S::NtSuspendProcess), (b"NtResumeProcess", S::NtResumeProcess), (b"NtGetNextProcess", S::NtGetNextProcess), (b"NtCreateDebugObject", S::NtCreateDebugObject), (b"NtDebugActiveProcess", S::NtDebugActiveProcess), (b"NtRemoveProcessDebug", S::NtRemoveProcessDebug), (b"NtWaitForDebugEvent", S::NtWaitForDebugEvent), (b"NtDebugContinue", S::NtDebugContinue)] {
         assert_eq!(service_for_export(name), Some(service));
     }
 }

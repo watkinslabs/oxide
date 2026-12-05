@@ -119,6 +119,11 @@ impl NtHandleTable {
         NtObject::new_condrv(id, object, sync)
     }
 
+    /// Allocate one debug object with `flags`. # C: O(1)
+    pub fn new_debug_object(&self, flags: u32) -> Arc<NtObject> {
+        NtObject::new_debug_object(self.next_object_id.fetch_add(1, Ordering::Relaxed), flags)
+    }
+
     /// Allocate one job object; waits on it observe the job's own signal. # C: O(1)
     pub fn new_job(&self) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
@@ -530,6 +535,7 @@ fn release(object: &Arc<NtObject>) -> bool {
     let last = namespace::release_handle(object);
     if last {
         if let Some(job) = object.job() { job.last_handle_closed(); }
+        if let Some(debug) = object.debug() { super::debug_close(&debug); }
         if let Some(port) = object.completion() { port.last_handle_closed(); }
         if let Some(endpoint) = object.pipe_endpoint() { endpoint.close_end(); }
         if let Some(key) = object.registry_key() { key.last_handle_closed(super::STATUS_HANDLES_CLOSED); }

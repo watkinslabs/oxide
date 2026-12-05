@@ -129,6 +129,7 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
     elf_load::pe_modules::append(&mm, elf_load::pe_modules::PeRuntimeModule {
         base: mapped.as_u64(), size: mapped_size as u32,
         exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new() });
+    if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::image_mapped(&task, &mm, mapped.as_u64(), section.file()); }
     server_reply(args, STATUS_SUCCESS)
 }
 
@@ -163,10 +164,12 @@ pub(super) fn server_unmap_view(args: u64) -> u64 {
     let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
     if vma.start != base || !vma.flags.contains(vmm::VmaFlags::NT_SECTION_VIEW) || vma.mapping_origin.is_none() { return STATUS_MEMORY_NOT_ALLOCATED; }
     let Ok((start, len)) = mm.mapping_origin_extent(vma.mapping_origin.unwrap()) else { return STATUS_MEMORY_NOT_ALLOCATED; };
+    let image = elf_load::pe_modules::find(mm.root_pa(), start.as_u64()).is_some_and(|module| module.base == start.as_u64());
     if elf_load::nt_unmap::unmap_range(&mm, start, len).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
     // The extent no longer holds PE text; a record left behind would keep
     // answering for whatever maps here next.
     elf_load::pe_modules::unregister(mm.root_pa(), start.as_u64());
+    if image { if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
     STATUS_SUCCESS
 }
 

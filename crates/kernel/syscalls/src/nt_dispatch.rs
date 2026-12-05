@@ -707,7 +707,8 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_fls::dispatch(call) { return result; }
     if let Some(result) = crate::nt_format::dispatch(call) { return result; }
     if let Some(result) = crate::nt_oem::dispatch(call) { return result; }
-    if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile | nt::NtService::SetInformationDebugObject) {
+    if let Some(result) = crate::nt_debug_object::dispatch(call) { return result; }
+    if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile) {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
         return 0xc000_0002;
@@ -1069,6 +1070,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                         let _ = pmm::user_as::munmap_in(&mm, mapped, len);
                         return STATUS_INVALID_PARAMETER;
                     }
+                    if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::image_mapped(&task, &mm, mapped.as_u64(), section.file()); }
                     return status;
                 }
                 if requested.map(|address| address.as_u64() & 0xffff != 0).unwrap_or(false) { return STATUS_MAPPED_ALIGNMENT; }
@@ -1122,10 +1124,12 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
                 if !vma.flags.contains(vmm::VmaFlags::NT_SECTION_VIEW) || vma.mapping_origin.is_none() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 let Ok((start, len)) = mm.mapping_origin_extent(vma.mapping_origin.unwrap()) else { return STATUS_MEMORY_NOT_ALLOCATED; };
+                let image = vma.flags.contains(vmm::VmaFlags::NT_IMAGE_VIEW);
                 if elf_load::nt_unmap::unmap_range(&mm, start, len).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 // The extent no longer holds PE text; a record left behind
                 // would keep answering for whatever maps here next.
                 elf_load::pe_modules::unregister(mm.root_pa(), start.as_u64());
+                if image { if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
                 STATUS_SUCCESS
             }
             NtObjectCall::UnmapViewOfSectionEx { process, base, flags } => {
@@ -1136,10 +1140,12 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
                 if !vma.flags.contains(vmm::VmaFlags::NT_SECTION_VIEW) || vma.mapping_origin.is_none() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 let Ok((start, len)) = mm.mapping_origin_extent(vma.mapping_origin.unwrap()) else { return STATUS_MEMORY_NOT_ALLOCATED; };
+                let image = vma.flags.contains(vmm::VmaFlags::NT_IMAGE_VIEW);
                 if elf_load::nt_unmap::unmap_range(&mm, start, len).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 // The extent no longer holds PE text; a record left behind
                 // would keep answering for whatever maps here next.
                 elf_load::pe_modules::unregister(mm.root_pa(), start.as_u64());
+                if image { if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
                 STATUS_SUCCESS
             }
             NtObjectCall::QuerySection { section, class, info, length, return_length } => {

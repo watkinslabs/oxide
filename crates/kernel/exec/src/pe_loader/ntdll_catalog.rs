@@ -7,7 +7,7 @@
 
 use super::{CHKSTK_INDEX, C_SPECIFIC_HANDLER_INDEX, DBG_BREAK_POINT_INDEX};
 
-pub const NTDLL_EXPORTS: [&[u8]; 584] = [
+pub const NTDLL_EXPORTS: [&[u8]; 589] = [
     b"NtAllocateVirtualMemory", b"NtFreeVirtualMemory", b"NtProtectVirtualMemory", b"NtQueryVirtualMemory",
     b"NtTerminateProcess", b"NtCreateEvent", b"NtClose", b"NtSetEvent", b"NtResetEvent", b"NtWaitForSingleObject",
     b"NtCreateFile", b"NtOpenFile", b"NtReadFile", b"NtWriteFile", b"NtQueryInformationFile", b"NtSetInformationFile", b"NtQueryDirectoryFile", b"NtWaitForMultipleObjects",
@@ -314,7 +314,12 @@ pub const NTDLL_EXPORTS: [&[u8]; 584] = [
     b"NtRestoreKey",
     b"NtCreateKeyTransacted",
     b"NtOpenKeyTransacted",
-    b"NtOpenKeyTransactedEx"
+    b"NtOpenKeyTransactedEx",
+    b"NtCreateDebugObject",
+    b"NtDebugActiveProcess",
+    b"NtRemoveProcessDebug",
+    b"NtWaitForDebugEvent",
+    b"NtDebugContinue"
 ];
 
 /// Service a catalog index selects, or `None` for the machine-code entries and
@@ -856,6 +861,11 @@ pub fn service_for_index(index: usize) -> Option<syscall::nt::NtService> {
             581 => Some(syscall::nt::NtService::NtCreateKeyTransacted),
             582 => Some(syscall::nt::NtService::NtOpenKeyTransacted),
             583 => Some(syscall::nt::NtService::NtOpenKeyTransactedEx),
+            584 => Some(syscall::nt::NtService::NtCreateDebugObject),
+            585 => Some(syscall::nt::NtService::NtDebugActiveProcess),
+            586 => Some(syscall::nt::NtService::NtRemoveProcessDebug),
+            587 => Some(syscall::nt::NtService::NtWaitForDebugEvent),
+            588 => Some(syscall::nt::NtService::NtDebugContinue),
             // Neither machine-code entry traps; their selectors are never encoded.
             DBG_BREAK_POINT_INDEX | CHKSTK_INDEX | C_SPECIFIC_HANDLER_INDEX => None,
             _ => None,

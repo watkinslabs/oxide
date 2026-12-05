@@ -76,10 +76,15 @@ fn produce(record: Record, cur: &Task, target: &Task) -> (Vec<u8>, Option<u64>) 
             records::times(nt_time_of_boottime(target.start_boottime_ns), 0,
                 records::ticks_100ns(system), records::ticks_100ns(user)).to_vec()
         }
-        // No native debug object can be attached to a process here.
-        Record::DebugPort => 0u64.to_le_bytes().to_vec(),
-        Record::DebugObjectHandle => return (0u64.to_le_bytes().to_vec(), Some(PORT_NOT_SET)),
-        Record::DebugFlags => records::DEBUG_INHERIT.to_le_bytes().to_vec(),
+        // A debugged process reports a port of all ones and hands out a handle
+        // to its debug object; its flags say whether its children are debugged.
+        Record::DebugPort => if sched::nt_object::debug_object(group).is_some() { u64::MAX } else { 0 }.to_le_bytes().to_vec(),
+        Record::DebugObjectHandle => {
+            let handle = sched::nt_object::debug_object(group).and_then(|debug| debug.object())
+                .and_then(|object| cur.thread_group.nt_handles().insert(object, crate::nt_access::DEBUG_ALL_ACCESS));
+            return match handle { Some(handle) => (u64::from(handle.raw()).to_le_bytes().to_vec(), None), None => (0u64.to_le_bytes().to_vec(), Some(PORT_NOT_SET)) };
+        }
+        Record::DebugFlags => u32::from(sched::nt_object::debugs_children(group)).to_le_bytes().to_vec(),
         Record::HardErrorMode => cur.thread_group.nt_hard_error_mode.load(Ordering::Acquire).to_le_bytes().to_vec(),
         Record::PriorityClass => records::priority_class(config.foreground, priority_class_wire(config.class)).to_vec(),
         Record::HandleCount => group.nt_handles().live_handle_count().to_le_bytes().to_vec(),

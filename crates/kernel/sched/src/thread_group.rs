@@ -78,6 +78,8 @@ pub struct ThreadGroup {
     pub nt_security: crate::nt_object::SecurityCell,
     /// The last thread retired: a job termination no longer kills it.
     pub(crate) nt_ended: AtomicBool,
+    /// Debug object this process is debugged by (`nt_object::debug`).
+    pub(crate) nt_debug: Spinlock<crate::nt_object::DebugLink, TaskListClass>,
     /// Process id an NT creation named as this process's parent; zero when
     /// no NT creator made it.
     pub nt_parent_pid: AtomicU32,
@@ -318,6 +320,7 @@ impl ThreadGroup {
             nt_token: Spinlock::new(None),
             nt_security: crate::nt_object::SecurityCell::new(),
             nt_ended: AtomicBool::new(false),
+            nt_debug: Spinlock::new(crate::nt_object::DebugLink::default()),
             nt_parent_pid: AtomicU32::new(0),
             nt_window_station: Spinlock::new(None),
             nt_console: Spinlock::new(None),

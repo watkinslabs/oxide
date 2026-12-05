@@ -9,6 +9,7 @@
 //! - condrv: console device server, console and screen-buffer objects.
 //! - driver: driver-host device manager, devices, device files and IRPs.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
+//! - debug: debug objects, their event queues and the debugged-process links.
 //! - io_cancel: cancellation scope of a pending I/O operation (pipes, IRPs).
 //! - wait_block: multi-object wait registrations woken by an object's signal.
 //! - dispatcher: signal-removal lock and atomic wait-all acquisition.
@@ -20,6 +21,7 @@
 mod activation;
 mod completion;
 pub mod condrv;
+mod debug;
 mod desktop;
 mod dispatcher;
 pub mod driver;
@@ -45,6 +47,10 @@ mod token;
 mod wait_block;
 
 pub use activation::NtActivationContext;
+pub use debug::{attach as debug_attach, close as debug_close, debug_object, debugs_children, detach as debug_detach, generate as debug_generate,
+    place_new_process as debug_place_new_process, set_debug_children, DebugData, DebugError, DebugLink, Effects as DebugEffects, NtDebugEvent,
+    NtDebugObject, Taken as DebugTaken, WaitResult as DebugWait, DBG_CONTINUE, DBG_EXCEPTION_HANDLED, DBG_EXCEPTION_NOT_HANDLED, DBG_IDLE,
+    DBG_REPLY_LATER, DBG_REPLY_PENDING, DEBUG_KILL_ON_CLOSE};
 pub use completion::{NtCompletionPacket, NtCompletionPort, PortWait};
 pub use dispatcher::try_wait_all;
 pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};

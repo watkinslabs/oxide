@@ -64,7 +64,10 @@ pub(super) fn publish(parent: &Task) -> u64 {
         } else { uaccess::put_user_u64(request.output, u64::from(handle.raw())).map_err(|_| ()) },
         |child| { let _ = child.nt_native_thread.lock().advance(Phase::Ready, Phase::Published); },
         || crate::nt_thread_lifecycle::cancel_native_publication(&child)) {
-        Ok(()) => abi::SUCCESS,
+        Ok(()) => {
+            if !request.system { crate::nt_debug_object::report(&child, sched::nt_object::DebugData::CreateThread { start: request.start }); }
+            abi::SUCCESS
+        }
         Err(crate::nt_thread_lifecycle::PublishError::NoMemory) => abi::NO_MEMORY,
         Err(_) => abi::INVALID,
     }

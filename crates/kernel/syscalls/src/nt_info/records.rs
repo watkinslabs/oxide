@@ -8,8 +8,6 @@ pub const EXECUTE_OPTION_DISABLE: u32 = 0x1;
 pub const EXECUTE_OPTION_DISABLE_THUNK_EMULATION: u32 = 0x4;
 pub const EXECUTE_OPTION_PERMANENT: u32 = 0x8;
 pub const NATIVE_EXECUTE_FLAGS: u32 = EXECUTE_OPTION_DISABLE | EXECUTE_OPTION_DISABLE_THUNK_EMULATION | EXECUTE_OPTION_PERMANENT;
-/// A process created without a debug object inherits debugging to its children.
-pub const DEBUG_INHERIT: u32 = 1;
 /// Session every token this kernel builds carries.
 pub const SESSION_ID: u32 = syscall::nt_exec::INTERACTIVE_SESSION;
 /// Process quota defaults: pools and pagefile unlimited, a 50-page minimum

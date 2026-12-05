@@ -144,6 +144,7 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
             crate::nt_thread_lifecycle::PublishError::Writeback => STATUS_INVALID_PARAMETER,
         });
     }
+    crate::nt_debug_object::report(&child, sched::nt_object::DebugData::CreateThread { start: a.start });
     sched::live::nt_suspend::resume_task(&child);
     Ok(published.get())
 }

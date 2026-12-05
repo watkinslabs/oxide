@@ -21,6 +21,24 @@ pub fn resume_task(task: &Arc<Task>) {
     }
 }
 
+/// The threads of process `tgid` a process suspension reaches: every live
+/// thread except the system threads (`31n§2`). # C: O(N_tasks)
+pub fn process_members(tgid: u32) -> alloc::vec::Vec<Arc<Task>> {
+    crate::registry::thread_group_members(tgid).into_iter()
+        .filter(|task| !task.nt_termination.is_complete() && !task.nt_native_thread.lock().system_thread())
+        .collect()
+}
+
+/// Suspend (`true`) or resume (`false`) process `tgid` by one level: each
+/// member thread's own suspension; a thread at its limit keeps its count.
+/// # C: O(N_tasks)
+pub fn suspend_process(tgid: u32, suspend: bool) {
+    for task in process_members(tgid) {
+        if suspend { let _ = task.nt_suspend(); }
+        else if task.nt_resume() == 1 { resume_task(&task); }
+    }
+}
+
 /// Consume a pending NT suspension only at a return-to-user safe point. # C: O(schedule rounds)
 /// # SAFETY: caller is the running task on its own stack, with no lock held.
 pub unsafe fn suspend_current_if_requested() -> bool {

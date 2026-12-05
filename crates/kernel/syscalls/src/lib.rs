@@ -137,6 +137,10 @@ mod nt_printf;
 #[path = "nt_security.rs"]
 mod nt_security;
 mod nt_object_security_policy;
+#[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
+mod nt_debug_record;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_debug_object;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_object_security;
 mod nt_section_share;
