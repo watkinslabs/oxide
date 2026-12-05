@@ -298,8 +298,9 @@ fn enumerate_key_native(call: NtCall) -> u64 {
 
 /// Facts of one subkey, opened for the duration of the enumeration reply.
 fn child_facts(parent: &sched::nt_object::NtRegistryKey, name: &str) -> Result<(String, crate::nt_registry_reply::KeyFacts), u64> {
-    // Reading a subkey's facts needs no right on it.
-    let child = match transact_key(parent, &frame_open(crate::nt_registry_path::ROOT_MACHINE, Some(parent.remote()), name, 0)) {
+    // The facts are read through an open of the subkey asking whatever the
+    // caller may have: an open asking no right is refused, as every open is.
+    let child = match transact_key(parent, &frame_open(crate::nt_registry_path::ROOT_MACHINE, Some(parent.remote()), name, ntsec::access::MAXIMUM_ALLOWED)) {
         Some(Reply::Handle { handle: child, .. }) => child,
         Some(reply) => return Err(reply_status(reply)),
         None => return Err(STATUS_UNSUCCESSFUL),
