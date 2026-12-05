@@ -29,6 +29,17 @@ pub enum KernelTarget { Object(Weak<NtObject>), Thread(Weak<Task>), Process(Weak
 /// A strong reference to a map entry's target.
 pub enum KernelRef { Object(Arc<NtObject>), Thread(Arc<Task>), Process(Arc<ThreadGroup>) }
 
+impl KernelRef {
+    /// Death notice of the referenced identity. # C: O(1)
+    fn death(&self) -> &super::death::KernelObjectDeath {
+        match self {
+            Self::Object(object) => &object.kernel_death,
+            Self::Thread(task) => task.nt_object.death(),
+            Self::Process(group) => group.nt_process_object.death(),
+        }
+    }
+}
+
 impl KernelTarget {
     /// The mappable identity behind `object`: events, files, devices and
     /// device files by object; threads by task; processes by thread group.
@@ -95,6 +106,8 @@ impl KernelObjects {
     pub fn set(&mut self, target: KernelTarget, ptr: u64) -> bool {
         if self.by_ptr.contains_key(&ptr) { return false; }
         self.seq += 1;
+        // The caller holds the target, so this upgrade is never its last reference.
+        if let Some(live) = target.upgrade() { live.death().note_mapped(); }
         self.by_ptr.insert(ptr, Entry { target, owned: None, seq: self.seq });
         true
     }
@@ -118,7 +131,8 @@ impl KernelObjects {
 
 
     /// Unmap every unowned entry whose target is gone; their pointers, in
-    /// ascending order, each owe the host one FREE. # C: O(N)
+    /// ascending order, each owe the host one FREE. Run by the reclaim a
+    /// target's death schedules. # C: O(N)
     pub fn sweep(&mut self) -> Vec<u64> {
         let dead: Vec<u64> = self.by_ptr.iter().filter(|(_, entry)| entry.owned.is_none() && !entry.target.alive())
             .map(|(ptr, _)| *ptr).collect();

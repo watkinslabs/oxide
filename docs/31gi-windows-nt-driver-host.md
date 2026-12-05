@@ -52,8 +52,7 @@ Request numbers are the shipped runtime's protocol slots. Offsets are bytes into
 `get_next_device_request` first answers the IRP the host holds (if any), then hands out the next:
 
 1. Answer: the IRP records `user_ptr`. An I/O IRP (READ/WRITE/FLUSH/IOCTL/VOLUME) records `pending` and becomes *answered*; `prev ≠ 0` finishes it with `iosb_status`, `result` and the data (truncated to the caller's output size). A canceled answered IRP queues CANCEL now that its pointer is known. Any other IRP is retired. The `prev` handle and a CREATE's file handle are closed here, only when an IRP was current.
-2. Kernel objects whose last reference dropped while unowned are unmapped and one FREE IRP is queued per pointer, before the next IRP is chosen.
-3. Next: the head IRP's requester (`client_thread` = its mapped pointer in this manager, `client_tid`); an IRP with a file gets an IRP handle (`next`) in the host; CREATE gets a host handle to the new device file (closed when the host answers); CLOSE/READ/… carry the file's mapped pointer; the IRP's input moves to the reply. The sync object resets when the queue empties.
+2. Next: the head IRP's requester (`client_thread` = its mapped pointer in this manager, `client_tid`); an IRP with a file gets an IRP handle (`next`) in the host; CREATE gets a host handle to the new device file (closed when the host answers); CLOSE/READ/… carry the file's mapped pointer; the IRP's input moves to the reply. The sync object resets when the queue empties.
 
 ## 5 Caller side
 
@@ -78,7 +77,7 @@ Request numbers are the shipped runtime's protocol slots. Offsets are bytes into
 
 Per manager: client pointer ↔ object. Mappable: event, file, device, device file (by object identity); thread (by task), process (by thread group) — so every handle to one thread maps to one pointer. A map entry holds a weak target; `grab` makes it own a reference, `release` drops it. `get` returns the newest pointer for an object in that manager.
 
-- Reclamation is observed at the pump (§4 step 2), not at the instant of destruction; FREE still precedes any reuse of the pointer because the entry is removed only when FREE is queued.
+- Death: a mapped identity carries a death notice armed at mapping. Its final release (any context, any caller lock) only schedules a static process-context work item; the worker unmaps each manager's dead unowned entries, queues one FREE per pointer and sets that manager's sync, so an idle host wakes. FREE precedes any reuse of the pointer because the entry is removed only when FREE is queued.
 
 ## 7 Mount point manager owner
 
@@ -97,5 +96,6 @@ One machine object namespace; machine services (service control manager, driver 
 - cancel before dispatch queues CANCEL after the answer; cancel after the answer queues it at once; cancel scope matching.
 - delete device: name unlinked, pending IRPs fail `FILE_DELETED`, later submits refused; idempotent.
 - manager destroy fails every unfinished IRP and drops owned references.
-- map: set/get/grab/release error ladder, duplicate pointer, newest-pointer lookup, FREE queued for a dead unowned target and never for an owned one.
+- map: set/get/grab/release error ladder, duplicate pointer, newest-pointer lookup, FREE queued for a dead unowned target and never for an owned one; a mapped object or thread's final release arms the reclaim, which wakes an idle host.
+- an ending thread cancels its driver IRPs; a port-only IRP survives it.
 - name rules: collision with an existing object (the kernel mount manager), missing parent.

@@ -95,6 +95,10 @@ decl_lock_class! {
     MountTable   = 70,
     Namespace    = 75,
     FdTable      = 80,
+    // Registry of live driver-host device managers (`sched::nt_object::driver`
+    // death): the reclaim worker copies it out and releases it before taking
+    // any manager's own lock; nothing is acquired under it.
+    NtDeviceManagers = 85,
     // One driver-host device manager (`sched::nt_object::driver`): its
     // device list, IRP queue, unfinished-IRP set and kernel-object map. Held
     // while it inserts host handles and sets or resets the manager's sync

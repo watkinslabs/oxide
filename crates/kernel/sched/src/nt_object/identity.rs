@@ -10,12 +10,15 @@ use sync::{Spinlock, TaskList as TaskListClass};
 use crate::{thread_group::ThreadGroup, Task};
 use super::{namespace, NtObject};
 
-/// Weak slot holding a task's or thread group's canonical object.
-pub struct CanonicalObject(Spinlock<Weak<NtObject>, TaskListClass>);
+/// Weak slot holding a task's or thread group's canonical object, and the
+/// driver-host death notice of that task or thread group.
+pub struct CanonicalObject(Spinlock<Weak<NtObject>, TaskListClass>, super::driver::KernelObjectDeath);
 
 impl CanonicalObject {
     /// An empty slot. # C: O(1)
-    pub const fn new() -> Self { Self(Spinlock::new(Weak::new())) }
+    pub const fn new() -> Self { Self(Spinlock::new(Weak::new()), super::driver::KernelObjectDeath::new()) }
+    /// Death notice of the owning task or thread group. # C: O(1)
+    pub fn death(&self) -> &super::driver::KernelObjectDeath { &self.1 }
     /// The object while something references it. # C: O(1)
     pub fn existing(&self) -> Option<Arc<NtObject>> { self.0.lock().upgrade() }
     fn get_or(&self, make: impl FnOnce() -> Arc<NtObject>) -> Arc<NtObject> {
