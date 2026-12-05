@@ -94,6 +94,7 @@ mod nt_io_route;
 // Truncation refusal of a user-mapped file.
 mod nt_file_mapped;
 pub(crate) mod nt_atom_name;
+pub(crate) mod nt_registry_request;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
 mod nt_dos_drive;

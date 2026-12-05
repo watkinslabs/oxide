@@ -6,9 +6,6 @@
 
 use super::*;
 
-/// `OBJ_OPENLINK`: open a symbolic link itself.
-const OBJ_OPENLINK: u32 = 0x100;
-
 /// Where one open or create is sent.
 pub(super) struct KeyTarget {
     pub root: u8,
@@ -41,25 +38,23 @@ pub(super) fn own_sid(current: &sched::Task) -> String {
     ntsec::Sid::decode(&sched::nt_object::process_token(current).user_sid()).map(|(sid, _)| sid.to_string()).unwrap_or_default()
 }
 
-/// Target of an `OBJECT_ATTRIBUTES` at `attributes`. # C: O(name)
+/// Target of an `OBJECT_ATTRIBUTES` at `attributes` (`nt_registry_request`).
+/// # C: O(name)
 pub(super) fn key_name(attributes: u64, current: &sched::Task) -> Result<KeyTarget, u64> {
-    let mut bytes = [0u8; 48];
+    use crate::nt_registry_request::{key_attributes, key_start, KeyStart, OBJECT_ATTRIBUTES_BYTES};
+    let mut bytes = [0u8; OBJECT_ATTRIBUTES_BYTES];
     if uaccess::copy_from_user(&mut bytes, attributes).is_err() { return Err(STATUS_ACCESS_VIOLATION); }
-    let Ok(length) = bytes[0..4].try_into().map(u32::from_le_bytes) else { return Err(STATUS_INVALID_PARAMETER); };
-    if (length as usize) < bytes.len() { return Err(STATUS_INVALID_PARAMETER); }
-    let Ok(root) = bytes[8..16].try_into().map(u64::from_le_bytes) else { return Err(STATUS_INVALID_PARAMETER); };
-    let Ok(object_name) = bytes[16..24].try_into().map(u64::from_le_bytes) else { return Err(STATUS_INVALID_PARAMETER); };
-    let Ok(flags) = bytes[24..28].try_into().map(u32::from_le_bytes) else { return Err(STATUS_INVALID_PARAMETER); };
-    let open_link = if flags & OBJ_OPENLINK != 0 { registry_wire::REG_OPTION_OPEN_LINK } else { 0 };
-    let Some(name) = read_unicode_units(object_name).and_then(|units| String::from_utf16(&units).ok()) else { return Err(STATUS_INVALID_PARAMETER); };
-    if root == 0 {
-        let (hive, within) = syscall::registry_path::classify_absolute(&name, &own_sid(current))?;
-        let transport = current_transport().ok_or(STATUS_UNSUCCESSFUL)?;
-        return Ok(KeyTarget { root: hive, relative: None, name: within, transport, open_link });
+    let record = key_attributes(&bytes)?;
+    let open_link = crate::nt_registry_request::create_options(0, record.attributes);
+    let Some(name) = read_unicode_units(record.object_name).and_then(|units| String::from_utf16(&units).ok()) else { return Err(STATUS_INVALID_PARAMETER); };
+    match key_start(record.root, &name, &own_sid(current))? {
+        KeyStart::Hive { root, name } => Ok(KeyTarget { root, relative: None, name, transport: current_transport().ok_or(STATUS_UNSUCCESSFUL)?, open_link }),
+        KeyStart::Below { handle, name } => {
+            let Some(relative) = remote_key(current, handle as u32, 0) else { return Err(STATUS_INVALID_HANDLE); };
+            let transport = relative.transport();
+            Ok(KeyTarget { root: syscall::registry_path::ROOT_MACHINE, relative: Some(relative), name, transport, open_link })
+        }
     }
-    let Some(relative) = remote_key(current, root as u32, 0) else { return Err(STATUS_INVALID_HANDLE); };
-    let transport = relative.transport();
-    Ok(KeyTarget { root: syscall::registry_path::ROOT_MACHINE, relative: Some(relative), name: syscall::registry_path::classify_relative(&name)?, transport, open_link })
 }
 
 /// Kernel-internal open of `path` below predefined `root` in the calling

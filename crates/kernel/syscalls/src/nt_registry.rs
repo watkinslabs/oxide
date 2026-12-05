@@ -119,7 +119,8 @@ fn open_key(call: NtCall) -> u64 {
     if !current.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
     // Of the open options only `REG_OPTION_OPEN_LINK` has an effect; the
     // service ignores the rest, as the reference does.
-    let options = if call.service == NtService::NtOpenKeyEx { crate::nt_ulong::ulong(call.args.a3) as u32 & registry_wire::REG_OPTION_OPEN_LINK } else { 0 };
+    let ex_options = if call.service == NtService::NtOpenKeyEx { crate::nt_ulong::ulong(call.args.a3) as u32 } else { 0 };
+    let options = crate::nt_registry_request::open_options(ex_options, 0);
     let desired = crate::nt_ulong::ulong(call.args.a1) as u32;
     let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => return status };
     let options = options | target.open_link;

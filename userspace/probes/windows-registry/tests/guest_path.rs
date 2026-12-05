@@ -8,6 +8,10 @@ extern crate alloc;
 #[path = "../../../../crates/kernel/syscalls/src/nt_registry_frames.rs"]
 mod frames;
 
+#[allow(dead_code)]
+#[path = "../../../../crates/kernel/syscalls/src/nt_registry_request.rs"]
+mod request;
+
 use frames::{decode_reply, frame_as, frame_create, frame_key, frame_open, frame_set, resolve_reparse, Reply};
 use std::{io::{Read, Write}, num::NonZeroUsize, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, sync::atomic::{AtomicU32, Ordering}};
 use syscall::{registry_path, registry_wire};
@@ -68,20 +72,33 @@ impl Kernel {
     }
     /// `NtOpenKeyEx` of an absolute name (`\Registry\...`) or below `relative`.
     fn open(&mut self, relative: Option<u64>, name: &str) -> Result<u64, u64> { self.open_with(relative, name, 0) }
-    fn open_with(&mut self, relative: Option<u64>, name: &str, options: u32) -> Result<u64, u64> {
-        let target = match relative {
-            None => { let (root, within) = registry_path::classify_absolute(name, &self.own.clone())?; Target { root, relative: None, name: within } }
-            Some(key) => Target { root: registry_path::ROOT_MACHINE, relative: Some(key), name: registry_path::classify_relative(name)? },
-        };
-        match self.resolve(target, |t| frame_open(t.root, t.relative, &t.name, MAX, options))? {
+    fn open_with(&mut self, relative: Option<u64>, name: &str, options: u32) -> Result<u64, u64> { self.open_as(relative, name, options, ATTRIBUTES, MAX) }
+    /// `NtOpenKeyEx(access, attributes{RootDirectory, name, flags}, options)`.
+    fn open_as(&mut self, relative: Option<u64>, name: &str, ex_options: u32, flags: u32, access: u32) -> Result<u64, u64> {
+        let record = attributes_record(relative.unwrap_or(0), flags);
+        let attrs = request::key_attributes(&record)?;
+        let options = request::open_options(ex_options, attrs.attributes);
+        let target = self.target(attrs.root, name)?;
+        match self.resolve(target, |t| frame_open(t.root, t.relative, &t.name, access, options))? {
             Reply::Handle { handle, .. } => Ok(handle),
             other => Err(status(other)),
         }
     }
     /// `NtCreateKey` below `relative` with `options`.
-    fn create(&mut self, relative: u64, name: &str, options: u32) -> Result<u64, u64> {
-        let target = Target { root: registry_path::ROOT_MACHINE, relative: Some(relative), name: registry_path::classify_relative(name)? };
-        match self.resolve(target, |t| frame_create(t.root, t.relative, &t.name, options, MAX, &[], ""))? {
+    fn create(&mut self, relative: u64, name: &str, options: u32) -> Result<u64, u64> { self.create_as(relative, name, options, ATTRIBUTES | OBJ_OPENIF, MAX) }
+    fn target(&self, root: u64, name: &str) -> Result<Target, u64> {
+        Ok(match request::key_start(root, name, &self.own)? {
+            request::KeyStart::Hive { root, name } => Target { root, relative: None, name },
+            request::KeyStart::Below { handle, name } => Target { root: registry_path::ROOT_MACHINE, relative: Some(handle), name },
+        })
+    }
+    /// `NtCreateKey(access, attributes, index, class NULL, options)`.
+    fn create_as(&mut self, relative: u64, name: &str, options: u32, flags: u32, access: u32) -> Result<u64, u64> {
+        let record = attributes_record(relative, flags);
+        let attrs = request::key_attributes(&record)?;
+        let options = request::create_options(options, attrs.attributes);
+        let target = self.target(attrs.root, name)?;
+        match self.resolve(target, |t| frame_create(t.root, t.relative, &t.name, options, access, &[], ""))? {
             Reply::Created { handle, .. } => Ok(handle),
             other => Err(status(other)),
         }
@@ -139,6 +156,19 @@ impl Kernel {
 
 /// A service failure code; anything else is a malformed reply. Path
 /// classification statuses pass through as NTSTATUS values.
+/// `OBJ_CASE_INSENSITIVE`, which ntdll adds to every key request, and the
+/// `OBJ_OPENIF` it adds to a create.
+const ATTRIBUTES: u32 = 0x40;
+const OBJ_OPENIF: u32 = 0x80;
+
+fn attributes_record(root: u64, flags: u32) -> [u8; request::OBJECT_ATTRIBUTES_BYTES] {
+    let mut bytes = [0u8; request::OBJECT_ATTRIBUTES_BYTES];
+    bytes[0..4].copy_from_slice(&(request::OBJECT_ATTRIBUTES_BYTES as u32).to_le_bytes());
+    bytes[8..16].copy_from_slice(&root.to_le_bytes()); bytes[16..24].copy_from_slice(&1u64.to_le_bytes());
+    bytes[24..28].copy_from_slice(&flags.to_le_bytes());
+    bytes
+}
+
 fn status(reply: Reply) -> u64 { match reply { Reply::Failure(code) => u64::from(code), _ => 0xc000_0001 } }
 
 /// The guest's failing operations, in boot order: SetComputerNameEx's
@@ -202,4 +232,28 @@ fn guest_registry_sequence_as_root_and_as_the_account() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Every parameter shape advapi/kernelbase pass to NtCreateKey and
+/// NtOpenKeyEx, relative to an HKLM handle and crossing the
+/// CurrentControlSet link: options (none, volatile, backup-restore,
+/// open-link), WOW64 view bits, a NULL class.
+#[test]
+fn every_wrapper_parameter_shape_crosses_the_control_set_link() {
+    let guest = Guest::start(None, Subject::from_unix(0, 0, &[]));
+    let mut kernel = Kernel::new(&guest, Subject::from_unix(0, 0, &[]));
+    let hklm = kernel.open(None, r"\Registry\Machine").unwrap();
+    let path = r"System\CurrentControlSet\Control\ComputerName\ActiveComputerName";
+    kernel.reg_create(hklm, r"System\CurrentControlSet\Control\ComputerName", 0).unwrap();
+    let mut failures = Vec::new();
+    for (index, options) in [0u32, 0x1, 0x4, 0x8].into_iter().enumerate() {
+        for view in [0u32, 0x100, 0x200] {
+            let name = format!("{path}{index}{view:x}");
+            let made = kernel.create_as(hklm, &name, options, ATTRIBUTES | OBJ_OPENIF | if options & 0x8 != 0 { 0x100 } else { 0 }, MAX | view);
+            if made.is_err() { failures.push(format!("create {options:#x} {view:#x}: {made:x?}\n{}", kernel.trace.join("\n"))); }
+            let opened = kernel.open_as(Some(hklm), &name, options & 0x8, ATTRIBUTES, 0x2_0019 | view);
+            if opened.is_err() { failures.push(format!("open {options:#x} {view:#x}: {opened:x?}")); }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
