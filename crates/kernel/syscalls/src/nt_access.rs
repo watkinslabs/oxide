@@ -209,6 +209,133 @@ pub static THREAD: ObjectAccess = ObjectAccess {
     all: THREAD_ALL_ACCESS,
 };
 
+pub const SYMBOLIC_LINK_QUERY: u32 = 0x0001;
+pub const SYMBOLIC_LINK_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYMBOLIC_LINK_QUERY;
+pub static SYMBOLIC_LINK: ObjectAccess = ObjectAccess {
+    valid: SYMBOLIC_LINK_ALL_ACCESS | SYNCHRONIZE,
+    read: STANDARD_RIGHTS_READ | SYMBOLIC_LINK_QUERY,
+    write: STANDARD_RIGHTS_WRITE,
+    exec: STANDARD_RIGHTS_EXECUTE | SYMBOLIC_LINK_QUERY,
+    all: SYMBOLIC_LINK_ALL_ACCESS,
+};
+
+use crate::nt_section_image::{SECTION_ALL_ACCESS, SECTION_MAP_EXECUTE, SECTION_MAP_READ, SECTION_MAP_WRITE,
+    SECTION_QUERY, SECTION_VALID_ACCESS};
+pub static SECTION: ObjectAccess = ObjectAccess {
+    valid: SECTION_VALID_ACCESS,
+    read: STANDARD_RIGHTS_READ | SECTION_QUERY | SECTION_MAP_READ,
+    write: STANDARD_RIGHTS_WRITE | SECTION_MAP_WRITE,
+    exec: STANDARD_RIGHTS_EXECUTE | SECTION_MAP_EXECUTE,
+    all: SECTION_ALL_ACCESS,
+};
+
+pub const TOKEN_ASSIGN_PRIMARY: u32 = 0x0001;
+pub const TOKEN_DUPLICATE: u32 = 0x0002;
+pub const TOKEN_IMPERSONATE: u32 = 0x0004;
+pub const TOKEN_QUERY: u32 = 0x0008;
+pub const TOKEN_QUERY_SOURCE: u32 = 0x0010;
+pub const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+pub const TOKEN_ADJUST_GROUPS: u32 = 0x0040;
+pub const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
+pub const TOKEN_ADJUST_SESSIONID: u32 = 0x0100;
+pub const TOKEN_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | 0x01ff;
+pub static TOKEN: ObjectAccess = ObjectAccess {
+    valid: TOKEN_ALL_ACCESS | SYNCHRONIZE,
+    read: STANDARD_RIGHTS_READ | TOKEN_QUERY_SOURCE | TOKEN_QUERY | TOKEN_DUPLICATE,
+    write: STANDARD_RIGHTS_WRITE | TOKEN_ADJUST_SESSIONID | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_GROUPS | TOKEN_ADJUST_PRIVILEGES,
+    exec: STANDARD_RIGHTS_EXECUTE | TOKEN_IMPERSONATE | TOKEN_ASSIGN_PRIMARY,
+    all: TOKEN_ALL_ACCESS,
+};
+
+/// File, pipe end and device objects share the file mapping.
+pub const FILE_GENERIC_READ: u32 = 0x0012_0089;
+pub const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+pub const FILE_GENERIC_EXECUTE: u32 = 0x0012_00a0;
+pub const FILE_ALL_ACCESS: u32 = 0x001f_01ff;
+pub static FILE: ObjectAccess = ObjectAccess {
+    valid: FILE_ALL_ACCESS, read: FILE_GENERIC_READ, write: FILE_GENERIC_WRITE, exec: FILE_GENERIC_EXECUTE, all: FILE_ALL_ACCESS,
+};
+
+const WINSTA_ENUMDESKTOPS: u32 = 0x0001;
+const WINSTA_READATTRIBUTES: u32 = 0x0002;
+const WINSTA_ACCESSCLIPBOARD: u32 = 0x0004;
+const WINSTA_CREATEDESKTOP: u32 = 0x0008;
+const WINSTA_WRITEATTRIBUTES: u32 = 0x0010;
+const WINSTA_ACCESSGLOBALATOMS: u32 = 0x0020;
+const WINSTA_EXITWINDOWS: u32 = 0x0040;
+const WINSTA_ENUMERATE: u32 = 0x0100;
+const WINSTA_READSCREEN: u32 = 0x0200;
+pub const WINSTA_ALL_ACCESS: u32 = 0x037f;
+pub static WINDOW_STATION: ObjectAccess = ObjectAccess {
+    valid: STANDARD_RIGHTS_REQUIRED | WINSTA_ALL_ACCESS,
+    read: STANDARD_RIGHTS_READ | WINSTA_READSCREEN | WINSTA_ENUMERATE | WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS,
+    write: STANDARD_RIGHTS_WRITE | WINSTA_WRITEATTRIBUTES | WINSTA_CREATEDESKTOP | WINSTA_ACCESSCLIPBOARD,
+    exec: STANDARD_RIGHTS_EXECUTE | WINSTA_EXITWINDOWS | WINSTA_ACCESSGLOBALATOMS,
+    all: STANDARD_RIGHTS_REQUIRED | WINSTA_ALL_ACCESS,
+};
+
+const DESKTOP_READOBJECTS: u32 = 0x0001;
+const DESKTOP_CREATEWINDOW: u32 = 0x0002;
+const DESKTOP_CREATEMENU: u32 = 0x0004;
+const DESKTOP_HOOKCONTROL: u32 = 0x0008;
+const DESKTOP_JOURNALRECORD: u32 = 0x0010;
+const DESKTOP_JOURNALPLAYBACK: u32 = 0x0020;
+const DESKTOP_ENUMERATE: u32 = 0x0040;
+const DESKTOP_WRITEOBJECTS: u32 = 0x0080;
+const DESKTOP_SWITCHDESKTOP: u32 = 0x0100;
+pub const DESKTOP_ALL_ACCESS: u32 = 0x01ff;
+pub static DESKTOP: ObjectAccess = ObjectAccess {
+    valid: STANDARD_RIGHTS_REQUIRED | DESKTOP_ALL_ACCESS,
+    read: STANDARD_RIGHTS_READ | DESKTOP_ENUMERATE | DESKTOP_READOBJECTS,
+    write: STANDARD_RIGHTS_WRITE | DESKTOP_WRITEOBJECTS | DESKTOP_JOURNALPLAYBACK | DESKTOP_JOURNALRECORD
+        | DESKTOP_HOOKCONTROL | DESKTOP_CREATEMENU | DESKTOP_CREATEWINDOW,
+    exec: STANDARD_RIGHTS_EXECUTE | DESKTOP_SWITCHDESKTOP,
+    all: STANDARD_RIGHTS_REQUIRED | DESKTOP_ALL_ACCESS,
+};
+
+/// A type with no generic mapping of its own: generic rights grant nothing.
+pub static UNMAPPED: ObjectAccess = ObjectAccess { valid: !0, read: 0, write: 0, exec: 0, all: 0 };
+
+/// The access contract of an object type: the one place a handle operation
+/// that does not know the type in advance (duplication, an open by pointer)
+/// finds the generic mapping. # C: O(1)
+pub fn for_type(kind: sched::nt_object::NtObjectType) -> &'static ObjectAccess {
+    use sched::nt_object::NtObjectType as T;
+    match kind {
+        T::Process => &PROCESS, T::Thread => &THREAD,
+        T::File | T::NamedPipe | T::Device => &FILE,
+        T::Directory => &DIRECTORY, T::Section => &SECTION, T::SymbolicLink => &SYMBOLIC_LINK,
+        T::Event => &EVENT, T::Semaphore => &SEMAPHORE, T::Mutant => &MUTANT, T::Timer => &TIMER,
+        T::CompletionPort => &IO_COMPLETION, T::Token => &TOKEN, T::Key => &KEY, T::Job => &JOB,
+        T::WindowStation => &WINDOW_STATION, T::Desktop => &DESKTOP, T::KeyedEvent => &KEYED_EVENT,
+        T::ActivationContext | T::DeviceManager | T::IoRequest => &UNMAPPED,
+    }
+}
+
+/// Rights a handle records when no access check applies (a new object, a
+/// widened duplicate): `MAXIMUM_ALLOWED` stands for every right, generic rights
+/// become the type's specific ones, and the reserved handle-flag bits are
+/// dropped. # C: O(1)
+pub const fn handle_access(access: &ObjectAccess, desired: u32) -> u32 {
+    let desired = if desired & MAXIMUM_ALLOWED != 0 { GENERIC_ALL } else { desired };
+    access.map(desired) & !RESERVED_HANDLE_BITS
+}
+
+/// Rights an open of an existing object records. No right at all opens
+/// nothing (`STATUS_ACCESS_DENIED`); an object without a security
+/// descriptor grants whatever is asked, `MAXIMUM_ALLOWED` meaning every
+/// right. # C: O(1)
+pub const fn open_access(access: &ObjectAccess, desired: u32) -> Result<u32, u64> {
+    let mapped = access.map(desired & !MAXIMUM_ALLOWED) & !RESERVED_HANDLE_BITS;
+    if desired & MAXIMUM_ALLOWED != 0 { return Ok(access.all); }
+    if mapped == 0 { return Err(STATUS_ACCESS_DENIED); }
+    Ok(mapped)
+}
+
+/// Bits of an access word the handle table keeps for its own flags.
+const RESERVED_HANDLE_BITS: u32 = 0x0c00_0000;
+pub const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+
 /// The right one keyed-event operation needs. # C: O(1)
 pub const fn keyed_event_access(release: bool) -> u32 {
     if release { KEYEDEVENT_WAKE } else { KEYEDEVENT_WAIT }

@@ -144,13 +144,32 @@ fn server_select(args: u64) -> u64 {
 fn server_select(_args: u64) -> u64 { STATUS_INVALID_PARAMETER }
 
 #[cfg(target_os = "oxide-kernel")]
-pub(super) fn wine_object_path(args: u64, request_size: u32, table: &sched::nt_object::NtHandleTable) -> Result<Option<alloc::string::String>, u64> {
+pub(super) fn wine_object_path(args: u64, request_size: u32, table: &sched::nt_object::NtHandleTable) -> Result<Option<(alloc::string::String, u32)>, u64> {
     if request_size == 0 { return Ok(None); }
     let data_count = uaccess::get_user_u32(wine_arg(args, SERVER_DATA_COUNT).ok_or(STATUS_INVALID_PARAMETER)?).map_err(|_| STATUS_INVALID_PARAMETER)?;
     let data = uaccess::get_user_u64(wine_arg(args, SERVER_DATA_ZERO_PTR).ok_or(STATUS_INVALID_PARAMETER)?).map_err(|_| STATUS_INVALID_PARAMETER)?;
     let size = uaccess::get_user_u32(wine_arg(args, SERVER_DATA_ZERO_SIZE).ok_or(STATUS_INVALID_PARAMETER)?).map_err(|_| STATUS_INVALID_PARAMETER)?;
     if data_count != 1 || data == 0 || size != request_size { return Err(STATUS_INVALID_PARAMETER); }
-    crate::nt_directory::resolve_wine_object_path(data, size, table).ok_or(STATUS_INVALID_PARAMETER).map(Some)
+    crate::nt_directory::resolve_wine_object_path(data, size, table)
+}
+
+/// Server create tail, the request-side twin of the native create service:
+/// name `object` from the request's object attributes (or open the object
+/// holding the name under `OBJ_OPENIF`), install a handle with the mapped
+/// `access` and the requested inheritance, and write it at `reply_offset`.
+/// Returns the reply status. # C: O(depth × N_namespace + N_handles)
+#[cfg(target_os = "oxide-kernel")]
+pub(super) fn server_create_named(args: u64, request_size: u32, table: &sched::nt_object::NtHandleTable,
+                                  object: alloc::sync::Arc<sched::nt_object::NtObject>, access: u32, reply_offset: u64) -> u64 {
+    let named = match wine_object_path(args, request_size, table) { Ok(named) => named, Err(status) => return server_reply(args, status) };
+    let access = crate::nt_access::handle_access(crate::nt_access::for_type(object.kind()), access);
+    let (path, attributes) = match &named { Some((path, attributes)) => (Some(path.as_str()), *attributes), None => (None, 0) };
+    let (handle, status) = match crate::nt_named_create::create_in(table, path, attributes, object, access, crate::nt_named_create::named_create) {
+        Ok(result) => result, Err(status) => return server_reply(args, status),
+    };
+    let Some(reply_address) = wine_arg(args, reply_offset) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };
+    if uaccess::put_user_u64(reply_address, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); }
+    server_reply(args, status)
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -196,13 +215,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Ok(manual) = uaccess::get_user_u32(manual_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(initial) = uaccess::get_user_u32(initial_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             if manual > 1 || initial > 1 { STATUS_INVALID_PARAMETER } else {
-                let path = match wine_object_path(args, request_size, &table) { Ok(path) => path, Err(status) => return server_reply(args, status) };
-                let (object, state) = match path { Some(path) => sched::nt_object::create_event(&path, manual != 0, initial != 0), None => (table.new_event(manual != 0, initial != 0), sched::nt_object::NamedObjectState::Created) };
-                if state == sched::nt_object::NamedObjectState::TypeMismatch { return server_reply(args, STATUS_OBJECT_TYPE_MISMATCH); }
-                if state == sched::nt_object::NamedObjectState::ParentMissing { return server_reply(args, STATUS_OBJECT_NAME_NOT_FOUND); }
-                let Some(handle) = table.insert(object, access) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-                let Some(reply_address) = wine_arg(args, SERVER_REPLY_HANDLE) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };
-                if uaccess::put_user_u64(reply_address, u64::from(handle.raw())).is_err() { let _ = table.close(handle); STATUS_INVALID_PARAMETER } else if state == sched::nt_object::NamedObjectState::Existing { STATUS_OBJECT_NAME_COLLISION } else { STATUS_SUCCESS }
+                return server_create_named(args, request_size, &table, table.new_event(manual != 0, initial != 0), access, SERVER_REPLY_HANDLE);
             }
         }
         ServerRequest::EventOp => {
@@ -232,14 +245,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Ok(access) = uaccess::get_user_u32(access_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(owned) = uaccess::get_user_u32(owned_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             if owned > 1 { STATUS_INVALID_PARAMETER } else {
-                let path = match wine_object_path(args, request_size, &table) { Ok(path) => path, Err(status) => return server_reply(args, status) };
-                let fresh = table.new_mutant((owned != 0).then_some(cur.tid as u64));
-                let (object, state) = match path { Some(path) => sched::nt_object::publish(&path, fresh), None => (fresh, sched::nt_object::NamedObjectState::Created) };
-                if state == sched::nt_object::NamedObjectState::TypeMismatch { return server_reply(args, STATUS_OBJECT_TYPE_MISMATCH); }
-                if state == sched::nt_object::NamedObjectState::ParentMissing { return server_reply(args, STATUS_OBJECT_NAME_NOT_FOUND); }
-                let Some(handle) = table.insert(object, access) else { return server_reply(args, STATUS_NO_MEMORY); };
-                let Some(reply_address) = wine_arg(args, SERVER_REPLY_VALUE) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };
-                if uaccess::put_user_u64(reply_address, u64::from(handle.raw())).is_err() { let _ = table.close(handle); STATUS_INVALID_PARAMETER } else if state == sched::nt_object::NamedObjectState::Existing { STATUS_OBJECT_NAME_COLLISION } else { STATUS_SUCCESS }
+                return server_create_named(args, request_size, &table, table.new_mutant((owned != 0).then_some(cur.tid as u64)), access, SERVER_REPLY_VALUE);
             }
         }
         ServerRequest::ReleaseMutex => {
@@ -268,14 +274,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Ok(initial) = uaccess::get_user_u32(initial_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(maximum) = uaccess::get_user_u32(maximum_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             if maximum == 0 || initial > maximum { STATUS_INVALID_PARAMETER } else {
-                let path = match wine_object_path(args, request_size, &table) { Ok(path) => path, Err(status) => return server_reply(args, status) };
-                let fresh = table.new_semaphore(initial as i64, maximum as i64);
-                let (object, state) = match path { Some(path) => sched::nt_object::create_semaphore(&path, initial as i64, maximum as i64), None => (fresh, sched::nt_object::NamedObjectState::Created) };
-                if state == sched::nt_object::NamedObjectState::TypeMismatch { return server_reply(args, STATUS_OBJECT_TYPE_MISMATCH); }
-                if state == sched::nt_object::NamedObjectState::ParentMissing { return server_reply(args, STATUS_OBJECT_NAME_NOT_FOUND); }
-                let Some(handle) = table.insert(object, access) else { return server_reply(args, STATUS_NO_MEMORY); };
-                let Some(reply_address) = wine_arg(args, SERVER_REPLY_VALUE) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };
-                if uaccess::put_user_u64(reply_address, u64::from(handle.raw())).is_err() { let _ = table.close(handle); STATUS_INVALID_PARAMETER } else if state == sched::nt_object::NamedObjectState::Existing { STATUS_OBJECT_NAME_COLLISION } else { STATUS_SUCCESS }
+                return server_create_named(args, request_size, &table, table.new_semaphore(initial as i64, maximum as i64), access, SERVER_REPLY_VALUE);
             }
         }
         ServerRequest::ReleaseSemaphore => {

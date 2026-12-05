@@ -8,10 +8,6 @@ pub(super) fn server_create_mapping(args: u64, request_size: u32, table: &sched:
     let Ok(requested_size) = uaccess::get_user_u64(size_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(file_raw) = uaccess::get_user_u32(file_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     if access == 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
-    let path = match wine_object_path(args, request_size, table) {
-        Ok(path) => path,
-        Err(status) => return server_reply(args, status),
-    };
     let object = if file_raw == 0 {
         if requested_size == 0 || requested_size > SERVER_MAPPING_MAX_BYTES { return server_reply(args, STATUS_INVALID_PARAMETER); }
         let size = round_mapping_size(requested_size);
@@ -29,16 +25,7 @@ pub(super) fn server_create_mapping(args: u64, request_size: u32, table: &sched:
         let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, access) else { return server_reply(args, STATUS_SHARING_VIOLATION); };
         table.new_file_section_with_share(file, round_mapping_size(size), flags, share)
     };
-    let (object, state) = match path {
-        Some(path) => sched::nt_object::publish(&path, object),
-        None => (object, sched::nt_object::NamedObjectState::Created),
-    };
-    if state == sched::nt_object::NamedObjectState::TypeMismatch { return server_reply(args, STATUS_OBJECT_TYPE_MISMATCH); }
-    if state == sched::nt_object::NamedObjectState::ParentMissing { return server_reply(args, STATUS_OBJECT_NAME_NOT_FOUND); }
-    let Some(handle) = table.insert(object, access) else { return server_reply(args, STATUS_NO_MEMORY); };
-    let Some(reply_address) = wine_arg(args, SERVER_REPLY_HANDLE) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };
-    if uaccess::put_user_u64(reply_address, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); }
-    server_reply(args, if state == sched::nt_object::NamedObjectState::Existing { STATUS_OBJECT_NAME_COLLISION } else { STATUS_SUCCESS })
+    server_create_named(args, request_size, table, object, access, SERVER_REPLY_HANDLE)
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -208,17 +195,15 @@ pub(super) fn server_open_mapping(args: u64, request_size: u32, table: &sched::n
     let (Some(access_address), Some(attributes_address)) =
         (wine_arg(args, 12), wine_arg(args, 16)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(access) = uaccess::get_user_u32(access_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let Ok(_attributes) = uaccess::get_user_u32(attributes_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    if access == 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
+    let Ok(attributes) = uaccess::get_user_u32(attributes_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let path = match wine_object_path(args, request_size, table) {
-        Ok(Some(path)) => path,
-        Ok(None) => return server_reply(args, STATUS_INVALID_PARAMETER),
+        Ok(Some((path, _))) => path,
+        Ok(None) => return server_reply(args, crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD),
         Err(status) => return server_reply(args, status),
     };
-    let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::Section) else {
-        return server_reply(args, STATUS_OBJECT_NAME_NOT_FOUND);
+    let handle = match crate::nt_named_create::open_in(table, &path, attributes, sched::nt_object::NtObjectType::Section, access) {
+        Ok(handle) => handle, Err(status) => return server_reply(args, status),
     };
-    let Some(handle) = table.insert(object, access) else { return server_reply(args, STATUS_NO_MEMORY); };
     let Some(reply_address) = wine_arg(args, SERVER_REPLY_HANDLE) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };
     if uaccess::put_user_u64(reply_address, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); }
     server_reply(args, STATUS_SUCCESS)

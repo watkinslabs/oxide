@@ -24,7 +24,7 @@ fn device(path: &str) -> bool { path.eq_ignore_ascii_case(NAMED_PIPE_DEVICE) }
 /// # C: O(path × links)
 pub fn classify(root: Option<&str>, name: &str, resolve: impl Fn(&str) -> Option<String>) -> Option<PipeTarget> {
     let (body, trailing) = match name.strip_suffix('\\') { Some(body) if !body.is_empty() => (body, true), _ => (name, false) };
-    let path = if body.is_empty() { crate::nt_directory_abi::normalize_path(root?)? } else { crate::nt_directory_abi::join_path(root, body)? };
+    let path = if body.is_empty() { crate::nt_directory_abi::normalize_path(root?)? } else { crate::nt_directory_abi::join_path(root, body).ok()? };
     let resolved = resolve(&path)?;
     if device(&resolved) { return Some(PipeTarget::Device); }
     if trailing || sched::nt_object::namespace::pipe_name(&resolved).is_none() { return None; }

@@ -227,12 +227,13 @@ fn symbolic_link_walk_replaces_link_and_retains_suffix_case_insensitively() {
 }
 
 #[test]
-fn symbolic_link_walk_rejects_cycles_and_bounded_chains() {
+fn symbolic_link_walk_bounds_cycles_and_long_chains() {
     let first = NtObject::new_symbolic_link(9402, "\\??\\walk_b".into());
     let second = NtObject::new_symbolic_link(9403, "\\??\\walk_a".into());
     assert_eq!(publish("\\??\\walk_a", first).1, NamedObjectState::Created);
     assert_eq!(publish("\\??\\walk_b", second).1, NamedObjectState::Created);
-    assert_eq!(resolve_symbolic_links("\\??\\walk_a\\leaf"), Err(SymbolicLinkResolutionError::Loop));
+    // A cycle runs to the substitution bound, as any chain that long does.
+    assert_eq!(resolve_symbolic_links("\\??\\walk_a\\leaf"), Err(SymbolicLinkResolutionError::Depth));
 
     for index in 0..=MAX_SYMBOLIC_LINK_DEPTH {
         let name = alloc::format!("\\??\\walk_depth_{index}");
@@ -346,3 +347,6 @@ fn permanent_device_link_outlives_its_handle_and_reaches_the_device() {
     assert!(Arc::ptr_eq(&found, &device));
     assert!(lookup_named("\\??\\hid#vid_045e&pid_028e&xi_00#b3909_absent").is_none());
 }
+
+#[path = "sessions.rs"]
+mod sessions;

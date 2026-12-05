@@ -115,6 +115,8 @@ fn open_key(call: NtCall) -> u64 {
     let Reply::Handle { handle: remote, granted } = reply else { return reply_status(reply); };
     let handles = current.thread_group.nt_handles();
     let Some(native) = handles.insert(registry_key_object(remote, target.transport, true), granted) else { return STATUS_NO_MEMORY; };
+    let attributes = uaccess::get_user_u32(call.args.a2 + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
+    let _ = handles.set_flags(native, crate::nt_named_create::handle_flags(attributes));
     if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() { let _ = handles.close(native); return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
 }
@@ -133,6 +135,8 @@ fn create_key(call: NtCall) -> u64 {
     let Reply::Created { handle: remote, created, granted } = reply else { return reply_status(reply); };
     let handles = current.thread_group.nt_handles();
     let Some(native) = handles.insert(registry_key_object(remote, target.transport, true), granted) else { return STATUS_NO_MEMORY; };
+    let attributes = uaccess::get_user_u32(call.args.a2 + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
+    let _ = handles.set_flags(native, crate::nt_named_create::handle_flags(attributes));
     if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() { let _ = handles.close(native); return STATUS_INVALID_PARAMETER; }
     if let Some(disposition) = crate::nt_dispatch::stack_argument(6).filter(|address| *address != 0) {
         let _ = uaccess::put_user_u32(disposition, crate::nt_registry_reply::create_disposition(created));

@@ -33,9 +33,10 @@ fn target(cur: &sched::Task, attrs: u64) -> Option<PipeTarget> {
     classify(root_path.as_deref(), &name, |path| sched::nt_object::resolve_symbolic_links(path).ok())
 }
 
-fn put_handle(cur: &sched::Task, output: u64, object: Arc<NtObject>, desired: u32) -> u32 {
+fn put_handle(cur: &sched::Task, output: u64, object: Arc<NtObject>, desired: u32, flags: u32) -> u32 {
     let table = cur.thread_group.nt_handles();
     let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else { return STATUS_INVALID_PARAMETER; };
+    let _ = table.set_flags(handle, flags);
     if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
 }
@@ -64,7 +65,10 @@ pub(crate) fn create(call: NtCall) -> u64 {
     };
     let endpoint = NtPipeEndpoint::server(pipe.start_instance(), request.options);
     let object = cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint);
-    let status = put_handle(cur, request.handle_out, object, request.access);
+    // `CreatePipe` with an inheritable security attribute marks the server
+    // (read) end inheritable through `OBJ_INHERIT`.
+    let attributes = uaccess::get_user_u32(request.attributes + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
+    let status = put_handle(cur, request.handle_out, object, request.access, crate::nt_named_create::handle_flags(attributes));
     if status != STATUS_SUCCESS { return u64::from(status); }
     if request.io_status != 0 {
         crate::nt_file::write_io_status(request.io_status, u64::from(STATUS_SUCCESS), if created { FILE_CREATED } else { FILE_OPENED });
@@ -78,14 +82,14 @@ pub(crate) fn create(call: NtCall) -> u64 {
 pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: u32, rejects_existing: bool) -> Option<u64> {
     let status = match target(cur, attrs)? {
         PipeTarget::Device => match sched::nt_object::lookup_directory(NAMED_PIPE_DEVICE) {
-            Some(directory) => put_handle(cur, output, directory, desired),
+            Some(directory) => put_handle(cur, output, directory, desired, 0),
             None => STATUS_OBJECT_NAME_NOT_FOUND,
         },
         PipeTarget::Pipe(path) => match sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::NamedPipe).and_then(|object| object.pipe()) {
             None => STATUS_OBJECT_NAME_NOT_FOUND,
             Some(_) if rejects_existing => STATUS_OBJECT_NAME_COLLISION,
             Some(pipe) => match NtPipeEndpoint::connect(&pipe, desired, options) {
-                Ok(endpoint) => put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired),
+                Ok(endpoint) => put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0),
                 Err(status) => status,
             },
         },

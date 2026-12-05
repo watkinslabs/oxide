@@ -226,3 +226,31 @@ fn process_and_thread_all_access_carry_every_specific_bit() {
     assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_READ, &THREAD, SYNCHRONIZE),
         Some(STANDARD_RIGHTS_READ | THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT | SYNCHRONIZE));
 }
+
+/// A handle created without an access check records every right of the type
+/// for `MAXIMUM_ALLOWED`, the type's specific rights for a generic one, and
+/// never the bits the handle table keeps for its own flags.
+#[test]
+fn a_created_handle_maps_maximum_allowed_and_generic_rights_per_type() {
+    use sched::nt_object::NtObjectType as T;
+    assert_eq!(handle_access(for_type(T::Mutant), MAXIMUM_ALLOWED), MUTANT_ALL_ACCESS);
+    assert_eq!(handle_access(for_type(T::Timer), GENERIC_WRITE), STANDARD_RIGHTS_WRITE | TIMER_MODIFY_STATE);
+    assert_eq!(handle_access(for_type(T::SymbolicLink), GENERIC_READ), STANDARD_RIGHTS_READ | SYMBOLIC_LINK_QUERY);
+    assert_eq!(handle_access(for_type(T::Token), GENERIC_ALL), TOKEN_ALL_ACCESS);
+    assert_eq!(handle_access(for_type(T::File), GENERIC_READ), FILE_GENERIC_READ);
+    assert_eq!(handle_access(for_type(T::Section), GENERIC_EXECUTE), STANDARD_RIGHTS_EXECUTE | crate::nt_section_image::SECTION_MAP_EXECUTE);
+    assert_eq!(handle_access(for_type(T::Desktop), GENERIC_ALL), STANDARD_RIGHTS_REQUIRED | DESKTOP_ALL_ACCESS);
+    assert_eq!(handle_access(for_type(T::Event), EVENT_MODIFY_STATE | 0x0400_0000), EVENT_MODIFY_STATE);
+}
+
+/// An open records no right as a refusal, `MAXIMUM_ALLOWED` as every right,
+/// a generic right as the specific ones (`NtOpenMutant(GENERIC_READ)` once
+/// stored the raw generic bit).
+#[test]
+fn an_open_refuses_no_rights_and_maps_the_rest() {
+    assert_eq!(open_access(&MUTANT, 0), Err(STATUS_ACCESS_DENIED));
+    assert_eq!(open_access(&MUTANT, MAXIMUM_ALLOWED), Ok(MUTANT_ALL_ACCESS));
+    assert_eq!(open_access(&MUTANT, GENERIC_READ), Ok(STANDARD_RIGHTS_READ | MUTANT_QUERY_STATE));
+    assert_eq!(open_access(&TIMER, SYNCHRONIZE), Ok(SYNCHRONIZE));
+    assert_eq!(open_access(&SYMBOLIC_LINK, GENERIC_READ), Ok(STANDARD_RIGHTS_READ | SYMBOLIC_LINK_QUERY));
+}

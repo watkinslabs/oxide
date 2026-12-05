@@ -1,16 +1,12 @@
-//! `DuplicateHandle(..., bInheritHandle, options)` passes `OBJ_INHERIT` as
-//! the attributes; a certificate store opened over a registry key duplicates
-//! that key with inheritance requested and explicit access.
+//! Duplication between two handle tables standing for two processes.
 
 use super::*;
+use sched::nt_object::{NtHandleTable, NtObjectType};
+use crate::nt_access::{EVENT_ALL_ACCESS, EVENT_MODIFY_STATE, EVENT_QUERY_STATE, GENERIC_READ, GENERIC_WRITE, STANDARD_RIGHTS_READ,
+    STANDARD_RIGHTS_WRITE, SYNCHRONIZE};
 
-#[test]
-fn inheritable_duplicate_is_admitted() {
-    assert!(duplicate_admitted(CURRENT_PROCESS, CURRENT_PROCESS, 0x7fff_0000, 0));
-    assert!(duplicate_admitted(CURRENT_PROCESS, CURRENT_PROCESS, 0x7fff_0000, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE));
-    assert!(!duplicate_admitted(CURRENT_PROCESS, CURRENT_PROCESS, 0, 0), "no output slot");
-    assert!(!duplicate_admitted(0x1c, CURRENT_PROCESS, 0x7fff_0000, 0), "another process");
-    assert!(!duplicate_admitted(CURRENT_PROCESS, CURRENT_PROCESS, 0x7fff_0000, 0x8), "unknown option");
+fn request(source: NtHandle, access: u32, attributes: u32, options: u32) -> Duplicate {
+    Duplicate { source: source.raw(), access, attributes, options }
 }
 
 #[test]
@@ -21,23 +17,81 @@ fn inherit_attribute_and_same_attributes_choose_the_flags() {
     assert_eq!(duplicate_flags(0, DUPLICATE_SAME_ATTRIBUTES, 0x3), 0x3);
 }
 
-/// `DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), ...)` is how a
-/// thread obtains a real handle to itself; the pseudo-handles are sources
-/// with every right of their object.
+/// Pseudo-handles name the caller's own process, thread and tokens.
 #[test]
-fn pseudo_handles_are_sources_with_all_access() {
+fn pseudo_handles_name_the_callers_own_objects() {
     assert_eq!(source(0xffff_fffe), Source::CurrentThread);
     assert_eq!(source(0xffff_ffff), Source::CurrentProcess);
+    assert_eq!(source(0x7fff_ffff), Source::CurrentProcess);
+    assert_eq!(source(0xffff_fffc), Source::ProcessToken);
+    assert_eq!(source(0xffff_fffb), Source::ThreadToken);
+    assert_eq!(source(0xffff_fffa), Source::EffectiveToken);
     assert_eq!(source(0x24), Source::Table);
-    assert_eq!(source_access(Source::CurrentThread, 0), 0x001f_ffff);
-    assert_eq!(source_access(Source::CurrentProcess, 0), 0x001f_ffff);
-    assert_eq!(source_access(Source::Table, 0x0012_0089), 0x0012_0089);
+    assert!(is_current_process(u64::MAX) && is_current_process(0x7fff_ffff) && !is_current_process(0x24));
 }
 
+/// A handle goes from one process's table into another's.
 #[test]
-fn same_access_copies_and_explicit_access_cannot_exceed_the_source() {
-    assert_eq!(duplicate_access(0x001f_ffff, 0, DUPLICATE_SAME_ACCESS), Ok(0x001f_ffff));
-    assert_eq!(duplicate_access(0x001f_ffff, 0x0010_0000, 0), Ok(0x0010_0000));
-    assert_eq!(duplicate_access(0x0010_0000, 0x0010_0040, 0), Err(0xc000_0022));
-    assert_eq!(duplicate_access(0x0010_0000, 0, 0), Ok(0));
+fn a_handle_duplicates_into_another_process() {
+    let (parent, child) = (NtHandleTable::new(), NtHandleTable::new());
+    let event = parent.insert(parent.new_event(true, false), EVENT_ALL_ACCESS).unwrap();
+    let copy = duplicate(&parent, &child, None, request(event, 0, OBJ_INHERIT, DUPLICATE_SAME_ACCESS)).unwrap();
+    assert!(alloc::sync::Arc::ptr_eq(&parent.get(event, 0).unwrap(), &child.get(copy, 0).unwrap()));
+    assert_eq!(child.access(copy), Some(EVENT_ALL_ACCESS));
+    assert_eq!(child.flags(copy), Some(HANDLE_FLAG_INHERIT));
+    assert!(parent.close(event) && child.close(copy));
+}
+
+/// Generic rights map through the type, `MAXIMUM_ALLOWED` is every right, and
+/// a request wider than the source is granted: no object carries a security
+/// descriptor that could refuse it.
+#[test]
+fn requested_rights_map_and_may_widen() {
+    let table = NtHandleTable::new();
+    let event = table.insert(table.new_event(true, false), SYNCHRONIZE).unwrap();
+    let read = duplicate(&table, &table, None, request(event, GENERIC_READ, 0, 0)).unwrap();
+    assert_eq!(table.access(read), Some(STANDARD_RIGHTS_READ | EVENT_QUERY_STATE));
+    let all = duplicate(&table, &table, None, request(event, crate::nt_access::MAXIMUM_ALLOWED, 0, 0)).unwrap();
+    assert_eq!(table.access(all), Some(EVENT_ALL_ACCESS));
+    let write = duplicate(&table, &table, None, request(event, GENERIC_WRITE, 0, 0)).unwrap();
+    assert_eq!(table.access(write), Some(STANDARD_RIGHTS_WRITE | EVENT_MODIFY_STATE));
+    for handle in [event, read, all, write] { assert!(table.close(handle)); }
+}
+
+/// A same-process duplicate that closes its source keeps the source's value
+/// unless it widens the rights or the source is protected; the close then
+/// does not happen. Any other close-source duplicate closes the source,
+/// even a failed one.
+#[test]
+fn close_source_reuses_the_value_or_closes_whatever_happened() {
+    let table = NtHandleTable::new();
+    let event = table.insert(table.new_event(true, false), EVENT_ALL_ACCESS).unwrap();
+    let reused = duplicate(&table, &table, None, request(event, SYNCHRONIZE, OBJ_INHERIT, DUPLICATE_CLOSE_SOURCE)).unwrap();
+    assert_eq!(reused, event);
+    assert_eq!(table.access(reused), Some(SYNCHRONIZE));
+    assert_eq!(table.flags(reused), Some(HANDLE_FLAG_INHERIT));
+    assert!(!closes_source(DUPLICATE_CLOSE_SOURCE, true, event.raw(), Ok(reused)));
+    let widened = duplicate(&table, &table, None, request(event, EVENT_ALL_ACCESS, 0, DUPLICATE_CLOSE_SOURCE)).unwrap();
+    assert_ne!(widened, event);
+    assert!(closes_source(DUPLICATE_CLOSE_SOURCE, true, event.raw(), Ok(widened)));
+    assert!(closes_source(DUPLICATE_CLOSE_SOURCE, false, event.raw(), Err(0xc000_0008)), "a failed duplicate still closes");
+    assert!(!closes_source(0, false, event.raw(), Err(0xc000_0008)));
+    let protected = table.insert(table.new_event(true, false), EVENT_ALL_ACCESS).unwrap();
+    assert!(table.set_flags(protected, HANDLE_FLAG_PROTECT_FROM_CLOSE).is_some());
+    let fresh = duplicate(&table, &table, None, request(protected, SYNCHRONIZE, 0, DUPLICATE_CLOSE_SOURCE)).unwrap();
+    assert_ne!(fresh, protected, "a protected source is never reused");
+    assert!(table.close(event) && table.close(widened) && table.close(fresh));
+}
+
+/// A pseudo-handle source carries every right of its object.
+#[test]
+fn a_pseudo_source_carries_every_right_of_its_type() {
+    let table = NtHandleTable::new();
+    let own = table.new_object(NtObjectType::Process);
+    let handle = duplicate(&table, &table, Some(own), Duplicate { source: CURRENT_PROCESS_HANDLE, access: 0, attributes: 0,
+        options: DUPLICATE_SAME_ACCESS }).unwrap();
+    assert_eq!(table.access(handle), Some(crate::nt_access::PROCESS_ALL_ACCESS));
+    assert_eq!(duplicate(&table, &table, None, Duplicate { source: 0x4242, access: 0, attributes: 0, options: 0 }).err(),
+        Some(0xc000_0008));
+    assert!(table.close(handle));
 }

@@ -5,10 +5,8 @@
 use syscall::nt::{NtCall, NtService};
 
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
-const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
-use crate::nt_access::{DIRECTORY, DIRECTORY_QUERY, DIRECTORY_TRAVERSE};
+use crate::nt_access::{DIRECTORY, DIRECTORY_QUERY};
 
 /// Open a named object-manager directory through the canonical NT namespace.
 /// # C: O(1) plus one user write
@@ -16,18 +14,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == NtService::NtQueryDirectoryObject { return Some(query(call)); }
     if call.service != NtService::OpenDirectoryObject { return None; }
     let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
-    if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return Some(STATUS_INVALID_PARAMETER); }
-    let Some(granted_access) = DIRECTORY.grant(call.args.a1 as u32) else { return Some(STATUS_INVALID_PARAMETER); };
+    if !cur.is_nt_personality() || call.args.a0 == 0 || !DIRECTORY.admitted(call.args.a1 as u32) { return Some(STATUS_INVALID_PARAMETER); }
     let table = cur.thread_group.nt_handles();
-    let Some(path) = resolve_object_path(call.args.a2, &table) else { return Some(STATUS_INVALID_PARAMETER); };
-    let Some(handle) = table.open_directory(&path, granted_access) else {
-        return Some(STATUS_OBJECT_NAME_NOT_FOUND);
-    };
-    if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() {
-        let _ = table.close(handle);
-        return Some(STATUS_INVALID_PARAMETER);
-    }
-    Some(0)
+    Some(crate::nt_named_object::open(&table, call.args.a2, call.args.a0, sched::nt_object::NtObjectType::Directory, call.args.a1 as u32))
 }
 
 fn query(call: NtCall) -> u64 {
@@ -41,8 +30,9 @@ fn query(call: NtCall) -> u64 {
     let (restart, context) = (request.restart, request.context);
     let table = cur.thread_group.nt_handles();
     let handle = sched::nt_object::NtHandle::from_raw(request.directory);
-    let Some(object) = table.get(handle, DIRECTORY_QUERY) else { return STATUS_INVALID_HANDLE; };
-    if object.kind() != sched::nt_object::NtObjectType::Directory { return STATUS_INVALID_HANDLE; }
+    let object = match crate::nt_job::resolve(&table, u64::from(handle.raw()), sched::nt_object::NtObjectType::Directory, DIRECTORY_QUERY) {
+        Ok(object) => object, Err(status) => return status,
+    };
     let mut entries = sched::nt_object::directory_entries(&object);
     if sched::nt_object::directory_path(&object).is_some_and(|path| crate::nt_dos_drive::is_dos_devices_directory(&path)) {
         entries = crate::nt_dos_drive::with_dos_links(entries, &crate::nt_file_name_vfs::drive_roots());
@@ -56,28 +46,12 @@ fn query(call: NtCall) -> u64 {
     u64::from(listing.status)
 }
 
-pub(crate) fn resolve_object_path(attributes: u64, table: &sched::nt_object::NtHandleTable) -> Option<alloc::string::String> {
-    resolve_object_path_mode(attributes, table, true)
-}
-
-pub(crate) fn resolve_object_path_no_follow(attributes: u64, table: &sched::nt_object::NtHandleTable) -> Option<alloc::string::String> {
-    resolve_object_path_mode(attributes, table, false)
-}
-
-fn resolve_object_path_mode(attributes: u64, table: &sched::nt_object::NtHandleTable,
-                            follow_links: bool) -> Option<alloc::string::String> {
-    if attributes == 0 || uaccess::get_user_u32(attributes).ok()? < 48 { return None; }
-    let root = uaccess::get_user_u64(attributes + 8).ok()?;
-    let name_ptr = uaccess::get_user_u64(attributes + 16).ok()?;
-    let name = read_name(name_ptr)?;
-    if root > u32::MAX as u64 { return None; }
-    let root_path = if root == 0 { Some("\\".into()) } else {
-        let object = table.get(sched::nt_object::NtHandle::from_raw(root as u32), DIRECTORY_TRAVERSE)?;
-        sched::nt_object::directory_path(&object)
-    };
-    let path = crate::nt_directory_abi::join_path(root_path.as_deref(), &name)?;
-    if follow_links { sched::nt_object::resolve_symbolic_links(&path).ok() }
-    else { sched::nt_object::resolve_parent_symbolic_links(&path).ok() }
+/// Resolve the object path a user `OBJECT_ATTRIBUTES` names, under its
+/// case and link rules. # C: O(depth × N_namespace)
+pub(crate) fn resolve_object_path(attributes: u64, table: &sched::nt_object::NtHandleTable) -> Result<alloc::string::String, u64> {
+    let attrs = crate::nt_named_object::read_attributes(attributes)?;
+    crate::nt_named_create::admit_attributes(attrs, true)?;
+    crate::nt_named_object::resolve(table, &attrs.ok_or(STATUS_INVALID_PARAMETER)?)
 }
 
 /// Whether the user object attributes at `attributes` name an object. A
@@ -105,23 +79,25 @@ pub(crate) fn read_name(pointer: u64) -> Option<alloc::string::String> {
     crate::nt_process_parameters::decode_utf16(&units)
 }
 
-/// Decode Wine's inline object attributes into the canonical NT object path.
-/// # C: O(name length) plus one directory lookup
-pub(crate) fn resolve_wine_object_path(data: u64, size: u32, table: &sched::nt_object::NtHandleTable) -> Option<alloc::string::String> {
-    if data == 0 || size < 16 { return None; }
-    let root = uaccess::get_user_u32(data).ok()?;
-    let sd_len = uaccess::get_user_u32(data + 8).ok()? as usize;
-    let name_len = uaccess::get_user_u32(data + 12).ok()? as usize;
-    if sd_len != 0 || name_len == 0 || name_len & 1 != 0 || name_len >= 65534 || 16usize.checked_add(sd_len)?.checked_add(name_len)? > size as usize { return None; }
-    let root_path = if root == 0 { Some("\\".into()) } else {
-        let object = table.get(sched::nt_object::NtHandle::from_raw(root), DIRECTORY_TRAVERSE)?;
-        sched::nt_object::directory_path(&object)
-    }?;
-    let name_addr = data.checked_add(16)?.checked_add(sd_len as u64)?;
+/// Decode Wine's inline object attributes (root, attributes word, security
+/// descriptor and name lengths, then the name) into the canonical object path
+/// and the attributes word. # C: O(name length) plus one directory lookup
+pub(crate) fn resolve_wine_object_path(data: u64, size: u32, table: &sched::nt_object::NtHandleTable) -> Result<Option<(alloc::string::String, u32)>, u64> {
+    if data == 0 || size < 16 { return Err(STATUS_ACCESS_VIOLATION); }
+    let fault = |_| STATUS_INVALID_PARAMETER;
+    let root = uaccess::get_user_u32(data).map_err(fault)?;
+    let attributes = uaccess::get_user_u32(data + 4).map_err(fault)?;
+    let sd_len = uaccess::get_user_u32(data + 8).map_err(fault)? as usize;
+    let name_len = uaccess::get_user_u32(data + 12).map_err(fault)? as usize;
+    if 16 + sd_len + name_len > size as usize { return Err(STATUS_ACCESS_VIOLATION); }
+    if sd_len != 0 { return Err(STATUS_INVALID_PARAMETER); }
+    if name_len & 1 != 0 || name_len >= 65534 { return Err(crate::nt_named_create::STATUS_OBJECT_NAME_INVALID); }
+    if name_len == 0 { return Ok(None); }
+    let root_path = if root == 0 { None } else { Some(crate::nt_named_object::root_path(table, u64::from(root))?) };
+    let name_addr = data + 16 + sd_len as u64;
     let mut bytes = alloc::vec![0u8; name_len];
-    uaccess::copy_from_user(&mut bytes, name_addr).ok()?;
+    uaccess::copy_from_user(&mut bytes, name_addr).map_err(fault)?;
     let units = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<alloc::vec::Vec<_>>();
-    let name = crate::nt_process_parameters::decode_utf16(&units)?;
-    let path = crate::nt_directory_abi::join_path(Some(&root_path), &name)?;
-    sched::nt_object::resolve_symbolic_links(&path).ok()
+    let name = crate::nt_process_parameters::decode_utf16(&units).ok_or(crate::nt_named_create::STATUS_OBJECT_NAME_INVALID)?;
+    Ok(Some((crate::nt_named_create::resolve_joined(root_path.as_deref(), &name, attributes)?, attributes)))
 }

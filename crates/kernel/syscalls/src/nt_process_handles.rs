@@ -10,7 +10,7 @@ const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_INVALID_CID: u64 = 0xc000_000b;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
-pub(crate) use crate::nt_access::{SYNCHRONIZE, THREAD_ALL_ACCESS};
+pub(crate) use crate::nt_access::SYNCHRONIZE;
 const PROCESS_TERMINATE: u32 = 0x0000_0001;
 pub(crate) const PROCESS_CREATE_THREAD: u32 = 0x0000_0002;
 pub(crate) const PROCESS_VM_OPERATION: u32 = 0x0000_0008;
@@ -96,6 +96,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if !task.is_nt_personality() { return Some(STATUS_INVALID_CID); }
     let object = if thread { table.new_thread(task) } else { table.new_process(task) };
     let Some(native) = table.insert(object, access) else { return Some(STATUS_NO_MEMORY); };
+    let _ = table.set_flags(native, crate::nt_named_create::handle_flags(attribute_word(attributes)));
     if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {
         let _ = table.close(native);
         return Some(STATUS_INVALID_PARAMETER);
@@ -122,6 +123,11 @@ pub(crate) fn permits_current_process(raw: u64, cur: &sched::Task, access: u32) 
     let Some(target) = process_task(raw, table, access) else { return false; };
     target.tgid.load(core::sync::atomic::Ordering::Acquire)
         == cur.tgid.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// The attributes word of an optional `OBJECT_ATTRIBUTES`. # C: O(1)
+pub(crate) fn attribute_word(attributes: Option<syscall::UserPtr<u8>>) -> u32 {
+    attributes.and_then(|record| uaccess::get_user_u32(record.as_u64() + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).ok()).unwrap_or(0)
 }
 
 pub(crate) fn valid_object_attributes(attributes: Option<syscall::UserPtr<u8>>) -> bool {
