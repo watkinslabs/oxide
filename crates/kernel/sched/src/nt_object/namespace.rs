@@ -291,6 +291,15 @@ pub fn publish_name(name: &NsName, object: Arc<NtObject>, insensitive: bool) -> 
     }
 }
 
+/// Publish a permanent symbolic link at `path` naming `target` (a kernel
+/// owner's link, as the mount manager's drive links); an existing name is
+/// left as it is. # C: O(depth × children)
+pub fn publish_permanent_link(path: &str, target: String) -> NamedObjectState {
+    let (object, state) = publish(path, NtObject::new_symbolic_link(next_object_id(), target));
+    if state == NamedObjectState::Created { make_permanent(&object); }
+    state
+}
+
 /// Remove the permanence reference from a named object; with no other
 /// reference left the object, and so its name, goes. # C: O(siblings)
 pub fn make_temporary(object: &Arc<NtObject>) {

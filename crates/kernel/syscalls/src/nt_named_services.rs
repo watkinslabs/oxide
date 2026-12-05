@@ -6,13 +6,12 @@
 
 use syscall::nt::{NtCall, NtService};
 use sched::nt_object::{NamedObjectState, NtHandle, NtObjectType};
-use crate::nt_access::{SYMBOLIC_LINK, SYMBOLIC_LINK_QUERY};
+use crate::nt_access::SYMBOLIC_LINK_QUERY;
 use crate::nt_named_create::{symbolic_link_create, OBJ_OPENLINK};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
-const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 
 /// Route the named open and symbolic-link services. # C: O(1) plus the service
@@ -57,9 +56,9 @@ fn link_outcome(state: NamedObjectState, attributes: u32) -> (u64, bool) {
     (status, handle)
 }
 
-/// `NtOpenSymbolicLinkObject`: the last element is never followed. A drive or
-/// volume link is derived from the drive registry, exactly as the `\??`
-/// listing derives it. # C: O(depth × N_namespace)
+/// `NtOpenSymbolicLinkObject`: the last element is never followed. The
+/// mount manager's drive and volume links are reconciled with the drive
+/// registry first, as before a `\??` listing. # C: O(depth × N_namespace)
 fn open_link(table: &sched::nt_object::NtHandleTable, out: u64, desired: u32, attr: u64) -> u64 {
     if out == 0 { return STATUS_INVALID_PARAMETER; }
     if uaccess::put_user_u64(out, 0).is_err() { return STATUS_INVALID_PARAMETER; }
@@ -69,16 +68,8 @@ fn open_link(table: &sched::nt_object::NtHandleTable, out: u64, desired: u32, at
     };
     let path = match crate::nt_named_object::named_path(table, attrs) { Ok(path) => path, Err(status) => return status };
     let flags = attrs.map_or(0, |a| a.attributes);
+    crate::nt_dos_links::reconcile();
     let handle = match crate::nt_named_create::open_in(table, &path, flags, NtObjectType::SymbolicLink, desired, &crate::nt_named_object::OPEN) {
-        Err(STATUS_OBJECT_NAME_NOT_FOUND) => {
-            let Some(target) = path.absolute().and_then(|path| crate::nt_dos_drive::dos_link_target(path, &crate::nt_file_name_vfs::drive_roots())) else {
-                return STATUS_OBJECT_NAME_NOT_FOUND;
-            };
-            if let Err(status) = crate::nt_access::open_access(&SYMBOLIC_LINK, desired) { return status; }
-            match crate::nt_named_create::create_in(table, None, flags, table.new_symbolic_link(target), desired, crate::nt_named_create::named_create, &crate::nt_named_object::OPEN) {
-                Ok((handle, _)) => handle, Err(status) => return status,
-            }
-        }
         Err(status) => return status,
         Ok(handle) => handle,
     };

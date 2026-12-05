@@ -1,18 +1,18 @@
 //! DOS drive namespace derived from the VFS drive root.
 //!
 //! Each `/windows/<letter>` entry is a DOS drive (`nt_path` maps `X:` onto
-//! it); that directory is the only drive registry. The `\??` drive and
-//! volume links (listing and open alike, hence the user-mode drive bitmap)
-//! and the mount manager's answers are all computed from `drive_roots` on
-//! every query, never cached beside it.
+//! it); that directory is the only drive registry. The mount manager's
+//! answers are computed from `drive_roots` on every query. Its `\??` drive
+//! and volume links are permanent symbolic-link objects it publishes when a
+//! drive appears (`LinkLedger`): a caller may remove one
+//! (`DefineDosDevice(DDD_REMOVE_DEFINITION)`), and it stays removed until
+//! the drive is removed and appears again, as the mount manager's links do.
 
 extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 
 /// VFS directory holding one entry per DOS drive letter.
 pub const DRIVE_ROOT: &str = "/windows";
-/// Object type reported for a drive link.
-pub const DRIVE_LINK_TYPE: &str = "SymbolicLink";
 
 /// Zero-based drive number (`A` = 0) named by one drive-root entry. # C: O(1)
 pub fn drive_index(name: &str) -> Option<u8> {
@@ -89,23 +89,37 @@ pub fn dos_links(roots: &[DriveRoot]) -> Vec<DosLink> {
     }).collect()
 }
 
-/// `\??` children: published objects, then each derived link no published
-/// object already names. # C: O(entries × drives)
-pub fn with_dos_links(mut entries: Vec<(String, String)>, roots: &[DriveRoot]) -> Vec<(String, String)> {
-    for link in dos_links(roots) {
-        if entries.iter().any(|(existing, _)| existing.eq_ignore_ascii_case(&link.name)) { continue; }
-        entries.push((link.name, DRIVE_LINK_TYPE.into()));
-    }
-    entries
-}
+/// The links the mount manager has published, by name, for drives still
+/// present.
+#[derive(Debug, Default)]
+pub struct LinkLedger { names: Vec<String> }
 
-/// Target of the derived link named by object path `path` (a `\??` child,
-/// matched without case), `None` when no drive derives it. A published
-/// object of the same name is the caller's to prefer, as the listing does.
-/// # C: O(drives)
-pub fn dos_link_target(path: &str, roots: &[DriveRoot]) -> Option<String> {
-    let leaf = path.strip_prefix(sched::nt_object::DOS_DEVICES)?.strip_prefix('\\')?;
-    dos_links(roots).into_iter().find(|link| link.name.eq_ignore_ascii_case(leaf)).map(|link| link.target)
+/// One reconciliation: links to publish now, published names to retire.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Reconciled { pub publish: Vec<DosLink>, pub retire: Vec<String> }
+
+impl LinkLedger {
+    /// An empty ledger. # C: O(1)
+    pub const fn new() -> Self { Self { names: Vec::new() } }
+
+    /// Reconcile with the links the present drives derive: a link never
+    /// published is published once; a published name whose drive is gone is
+    /// retired; a published link a caller removed is not published again.
+    /// # C: O(links × published)
+    pub fn reconcile(&mut self, links: &[DosLink]) -> Reconciled {
+        let mut out = Reconciled::default();
+        self.names.retain(|name| {
+            let present = links.iter().any(|link| link.name.eq_ignore_ascii_case(name));
+            if !present { out.retire.push(name.clone()); }
+            present
+        });
+        for link in links {
+            if self.names.iter().any(|name| name.eq_ignore_ascii_case(&link.name)) { continue; }
+            self.names.push(link.name.clone());
+            out.publish.push(link.clone());
+        }
+        out
+    }
 }
 
 /// Drive holding the file at absolute VFS `path` on device `file_dev`.

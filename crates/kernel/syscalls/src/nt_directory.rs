@@ -33,10 +33,10 @@ fn query(call: NtCall) -> u64 {
     let object = match crate::nt_job::resolve(&table, u64::from(handle.raw()), sched::nt_object::NtObjectType::Directory, DIRECTORY_QUERY) {
         Ok(object) => object, Err(status) => return status,
     };
-    let mut entries = sched::nt_object::directory_entries(&object);
     if sched::nt_object::directory_path(&object).is_some_and(|path| crate::nt_dos_drive::is_dos_devices_directory(&path)) {
-        entries = crate::nt_dos_drive::with_dos_links(entries, &crate::nt_file_name_vfs::drive_roots());
+        crate::nt_dos_links::reconcile();
     }
+    let entries = sched::nt_object::directory_entries(&object);
     // The context is read only to continue an enumeration.
     let index = if restart { 0 } else { match uaccess::get_user_u32(context) { Ok(start) => start as usize, Err(_) => return STATUS_ACCESS_VIOLATION } };
     let listing = syscall::nt_directory_list::list(&entries, index, request.size as usize, request.single_entry, request.buffer);
