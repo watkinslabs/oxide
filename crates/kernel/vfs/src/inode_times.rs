@@ -146,8 +146,13 @@ pub fn atime_needs_update(c: &AtimeCtx, now: Timespec64) -> bool {
 /// persist. An SB-less inode (anon pidfd/pipe/socket) gets the raw `now_ns`
 /// (ns precision). # C: O(1)
 pub fn current_time(inode: &crate::inode::Inode, now_ns: u64) -> Timespec64 {
+    let sb = inode.i_sb();
+    current_time_on(sb.as_deref(), now_ns)
+}
+
+pub fn current_time_on(sb: Option<&crate::superblock::SuperBlock>, now_ns: u64) -> Timespec64 {
     let now = Timespec64::from_clock_ns(now_ns);
-    inode.i_sb().map(|sb| sb.timestamp_truncate(now)).unwrap_or(now)
+    sb.map(|sb| sb.timestamp_truncate(now)).unwrap_or(now)
 }
 
 /// `inode_set_ctime_current` — floor `now_ns` to the inode's
@@ -163,10 +168,15 @@ pub fn inode_set_ctime_current(inode: &crate::InodeRef, now_ns: u64) -> Timespec
 /// Buffered writes and shared write faults use the same clock and version flags.
 /// # C: O(1) plus filesystem metadata I/O
 pub fn file_update_time(inode: &crate::InodeRef) {
+    let sb = inode.i_sb();
+    file_update_time_on(inode, sb.as_deref());
+}
+
+pub fn file_update_time_on(inode: &crate::InodeRef, sb: Option<&crate::superblock::SuperBlock>) {
     if inode.file_type() != crate::FileType::Regular { return; }
     let raw = realtime_now_ns();
     if raw == 0 { return; }
-    let now = current_time(inode, raw);
-    let _ = crate::writeback::inode_update_time(
-        inode, now, crate::S_MTIME | crate::S_CTIME | crate::S_VERSION, raw);
+    let now = current_time_on(sb, raw);
+    let _ = crate::writeback::inode_update_time_on(
+        sb, inode, now, crate::S_MTIME | crate::S_CTIME | crate::S_VERSION, raw);
 }

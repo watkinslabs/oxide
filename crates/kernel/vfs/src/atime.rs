@@ -7,7 +7,7 @@
 // Every function here is UNGATED so the ladder is hosted-testable.
 
 use crate::inode::{is_noatime, Inode, InodeRef};
-use crate::inode_times::{atime_needs_update, current_time, realtime_now_ns, AtimeCtx};
+use crate::inode_times::{atime_needs_update, realtime_now_ns, AtimeCtx};
 use crate::mount::{mount_by_id, MNT_RDONLY};
 use crate::timespec::Timespec64;
 use crate::types::{FileType, OpenFlags};
@@ -26,9 +26,16 @@ pub fn mnt_flags_for(mnt_id: u64) -> u64 {
 /// Snapshot the live inode + its superblock into the pure policy input.
 /// # C: O(1)
 pub fn atime_ctx(mnt_flags: u64, inode: &Inode) -> AtimeCtx {
+    let sb = inode.i_sb();
+    atime_ctx_on(mnt_flags, inode, sb.as_deref())
+}
+
+pub fn atime_ctx_on(mnt_flags: u64, inode: &Inode,
+    sb: Option<&crate::superblock::SuperBlock>) -> AtimeCtx
+{
     AtimeCtx {
         mnt_flags,
-        sb_flags: inode.i_sb().map(|sb| sb.s_flags()).unwrap_or(0),
+        sb_flags: sb.map(|sb| sb.s_flags()).unwrap_or(0),
         inode_noatime: is_noatime(inode),
         is_dir: matches!(inode.file_type(), FileType::Directory),
         atime: inode.atime().unwrap_or(Timespec64::ZERO),
@@ -71,18 +78,22 @@ pub fn touch_atime(mnt_id: u64, inode: &InodeRef) {
 fn touch_atime_on(m: Option<&crate::mount::Mount>, inode: &InodeRef) {
     let raw = realtime_now_ns();
     if raw == 0 { return; }
-    let now = current_time(inode, raw);
-    let c = atime_ctx(m.map_or(0, |m| m.flags()), inode);
+    let inode_sb;
+    let sb = match m {
+        Some(mount) => Some(mount.sb().as_ref()),
+        None => { inode_sb = inode.i_sb(); inode_sb.as_deref() }
+    };
+    let now = crate::inode_times::current_time_on(sb, raw);
+    let c = atime_ctx_on(m.map_or(0, |m| m.flags()), inode, sb);
     if !touch_atime_needed(&c, now) { return; }
-    let sb = m.map(|m| m.sb().clone()).or_else(|| inode.i_sb());
-    if let Some(sb) = &sb { if !sb.sb_start_write_trylock() { return; } }
+    if let Some(sb) = sb { if !sb.sb_start_write_trylock() { return; } }
     if let Some(m) = m {
         if !crate::mount::mnt_try_get_write_access(m) {
-            if let Some(sb) = &sb { sb.sb_end_write(); }
+            if let Some(sb) = sb { sb.sb_end_write(); }
             return;
         }
     }
-    let _ = crate::writeback::inode_update_time(inode, now, S_ATIME, raw);
+    let _ = crate::writeback::inode_update_time_on(sb, inode, now, S_ATIME, raw);
     if let Some(m) = m { crate::mount::mnt_put_write_access(m); }
     if let Some(sb) = sb { sb.sb_end_write(); }
 }
