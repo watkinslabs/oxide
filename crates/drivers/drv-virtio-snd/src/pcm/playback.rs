@@ -76,9 +76,32 @@ fn tx_period_on_queue(
 const MAX_MSGS: u32 = (SND_FRAME_BYTES as u64 / MSG_BYTES) as u32;
 
 /// Reap every completed playback message: each advances the hardware
-/// position by one period. # C: O(completions)
-fn reap(txq: &mut virtio::VirtioSplitQueue, ring: &mut Ring) {
-    while let Ok(Some(_)) = txq.pop_used() { ring.completed(); }
+/// position by one period. Returns the periods completed. # C: O(completions)
+fn reap(txq: &mut virtio::VirtioSplitQueue, ring: &mut Ring) -> u32 {
+    let mut periods = 0;
+    while let Ok(Some(_)) = txq.pop_used() { if ring.completed() { periods += 1; } }
+    periods
+}
+
+/// TX-queue completion work: reap every card's finished playback messages
+/// and report each card that completed a period to the sound core, which
+/// re-reads the position and wakes pollers.
+/// # C: O(cards + completions) plus the sound core's update
+/// # Ctx: process (workqueue); takes and drops the CTX lock
+pub(crate) fn tx_complete() {
+    let elapsed: alloc::vec::Vec<sound::SoundOwnerKey> = {
+        let mut g = CTX.lock_bh::<crate::state::SndBh>();
+        g.iter_mut().filter_map(|ctx| {
+            let mut ring = ctx.tx_ring?;
+            let mut txq = ctx.txq.take()?;
+            let periods = reap(&mut txq, &mut ring);
+            ctx.txq = Some(txq);
+            ctx.tx_ring = Some(ring);
+            if periods == 0 || ctx.pcm_state != PcmState::Running { return None; }
+            crate::sound_owner(ctx.device_key)
+        }).collect()
+    };
+    for owner in elapsed { sound::period_elapsed(owner, 0, false); }
 }
 
 /// Queue every whole period the application has made available, one
@@ -122,32 +145,29 @@ fn frames_of(ctx: &Ctx, bytes: u64) -> u64 {
     bytes / super::accessors::frame_bytes(ctx.cfg_format, ctx.cfg_channels) as u64
 }
 
-/// The device's playback position in frames since PREPARE, after reaping
-/// completions. # C: O(completions)
+/// The device's playback position inside the ring in frames: the message
+/// completions the TX interrupt reaped. # C: O(1)
 pub(crate) fn pointer(owner: sound::SoundOwnerKey) -> Option<u64> {
-    with_tx(owner, |ctx, txq| {
-        let mut ring = ctx.tx_ring?;
-        reap(txq, &mut ring);
-        ctx.tx_ring = Some(ring);
-        Some(frames_of(ctx, ring.hw))
-    })?
+    let g = CTX.lock_bh::<crate::state::SndBh>();
+    let ctx = active_ctx_for(&g, owner)?;
+    let ring = ctx.tx_ring?;
+    Some(frames_of(ctx, ring.hw_offset()))
 }
 
 /// The application moved its pointer in the mmapped ring (SYNC_PTR):
-/// queue the newly whole periods once running. Returns the hardware
-/// position in frames. # C: O(periods)
+/// queue the newly whole periods once running. Returns the position inside
+/// the ring in frames. # C: O(periods)
 pub(crate) fn mmap_commit(
     owner: sound::SoundOwnerKey, appl: u64, _hw: u64, frame_bytes: u32, _buffer_frames: u32,
 ) -> Option<u64> {
     with_tx(owner, |ctx, txq| {
         let mut ring = ctx.tx_ring?;
-        reap(txq, &mut ring);
         if ctx.pcm_state == PcmState::Prepared || ctx.pcm_state == PcmState::Running {
             ring.set_appl(appl * u64::from(frame_bytes));
         }
         ctx.tx_ring = Some(ring);
         if ctx.pcm_state == PcmState::Running { send_ready(ctx, txq); }
-        Some(frames_of(ctx, ring.hw))
+        Some(frames_of(ctx, ring.hw_offset()))
     })?
 }
 
@@ -253,7 +273,7 @@ pub fn pcm_hw_free(owner: sound::SoundOwnerKey) -> bool {
         return false;
     }
     if let Some(mut txq) = ctx.txq.take() {
-        if let Some(mut ring) = ctx.tx_ring { reap(&mut txq, &mut ring); }
+        if let Some(mut ring) = ctx.tx_ring { let _ = reap(&mut txq, &mut ring); }
         ctx.txq = Some(txq);
     }
     ctx.tx_ring = None;
@@ -272,7 +292,7 @@ pub fn pcm_submit(owner: sound::SoundOwnerKey, bytes: &[u8]) -> usize {
         let step = with_tx(owner, |ctx, txq| {
             if ctx.pcm_state != PcmState::Prepared && ctx.pcm_state != PcmState::Running { return None; }
             let mut ring = ctx.tx_ring?;
-            reap(txq, &mut ring);
+            let _ = reap(txq, &mut ring);
             let (off, take) = ring.write_span(bytes.len() - done);
             let dst = ctx.hhdm.wrapping_add(ctx.tx_buf_pa + off) as *mut u8;
             // SAFETY: HHDM view of this Ctx's playback ring under the CTX lock;
@@ -320,7 +340,7 @@ pub fn pcm_drain(owner: sound::SoundOwnerKey) -> bool {
     loop {
         let left = with_tx(owner, |ctx, txq| {
             let mut ring = ctx.tx_ring?;
-            reap(txq, &mut ring);
+            let _ = reap(txq, &mut ring);
             ctx.tx_ring = Some(ring);
             Some((ring.in_flight(), ctx.cfg_va))
         }).flatten();

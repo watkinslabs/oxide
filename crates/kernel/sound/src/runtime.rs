@@ -5,8 +5,9 @@
 //! advances it there without a system call).
 
 use crate::mmap::{Pages, Status};
+use crate::pcm_hwptr::{Geometry, Tracker};
 use crate::pcm_time::PcmTime;
-use crate::uapi::STATE_OPEN;
+use crate::uapi::{STATE_OPEN, STATE_RUNNING};
 
 /// Pointer wrap point published through `sw_params.boundary`.
 pub(crate) const BOUNDARY: u64 = 0x4000_0000_0000;
@@ -16,6 +17,7 @@ pub(crate) struct Runtime {
     hw_ptr: u64,
     appl_ptr: u64,
     avail_min: u64,
+    hw: Tracker,
     pub time: PcmTime,
     pages: Pages,
 }
@@ -23,7 +25,7 @@ pub(crate) struct Runtime {
 impl Runtime {
     /// # C: O(1)
     pub(crate) fn new() -> Self {
-        Self { state: STATE_OPEN, hw_ptr: 0, appl_ptr: 0, avail_min: 1, time: PcmTime::new(), pages: Pages::default() }
+        Self { state: STATE_OPEN, hw_ptr: 0, appl_ptr: 0, avail_min: 1, hw: Tracker::default(), time: PcmTime::new(), pages: Pages::default() }
     }
 
     /// # C: O(1)
@@ -35,8 +37,13 @@ impl Runtime {
     /// # C: O(1)
     pub(crate) fn avail_min(&self) -> u64 { self.pages.avail_min().unwrap_or(self.avail_min) }
 
-    /// # C: O(1)
-    pub(crate) fn set_state(&mut self, state: u32) { self.state = state; self.publish(); }
+    /// Entering RUNNING (start, auto-start, pause release) restarts the
+    /// elapsed-time clock the lap check measures from. # C: O(1)
+    pub(crate) fn set_state(&mut self, state: u32) {
+        if state == STATE_RUNNING && self.state != STATE_RUNNING { self.start_clock(); }
+        self.state = state;
+        self.publish();
+    }
 
     /// # C: O(1)
     pub(crate) fn set_hw_ptr(&mut self, frames: u64) { self.hw_ptr = frames % BOUNDARY; self.publish(); }
@@ -55,8 +62,23 @@ impl Runtime {
     /// Advance the application pointer by `frames`. # C: O(1)
     pub(crate) fn advance_appl(&mut self, frames: u64) { self.set_appl_ptr(self.appl_ptr().wrapping_add(frames)); }
 
-    /// Both pointers back to zero (PREPARE, RESET, HW_PARAMS, DROP). # C: O(1)
-    pub(crate) fn reset_ptrs(&mut self) { self.set_appl_ptr(0); self.set_hw_ptr(0); }
+    /// Both pointers back to zero (PREPARE, RESET, HW_PARAMS, DROP); the
+    /// driver's ring position restarts with them. # C: O(1)
+    pub(crate) fn reset_ptrs(&mut self) { self.set_appl_ptr(0); self.set_hw_ptr(0); self.hw.reset(0, 0); }
+
+    /// The stream started or resumed now: elapsed-time lap detection
+    /// measures from here. # C: O(1)
+    fn start_clock(&mut self) { self.hw.start(crate::pcm_time::monotonic_ns()); }
+
+    /// Fold the driver's in-ring position `pos` into `hw_ptr`. `elapsed`
+    /// marks a period-elapsed update. True when `hw_ptr` moved. # C: O(1)
+    pub(crate) fn update_hw_ptr(&mut self, pos: u64, g: Geometry, elapsed: bool) -> bool {
+        let now = crate::pcm_time::monotonic_ns();
+        match self.hw.advance(self.hw_ptr, pos, g, elapsed, now) {
+            Some(hw) => { self.set_hw_ptr(hw); true }
+            None => false,
+        }
+    }
 
     /// Frames the application may transfer now: free space for playback,
     /// captured frames for capture. # C: O(1)

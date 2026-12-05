@@ -2,6 +2,7 @@ use syscall::errno::Errno;
 
 use crate::pcm::pcm_refine::{limits_for, refine_params, Hw};
 use crate::pcm::pcm_state::{is_registered, PCM};
+use crate::pcm_hwptr::Geometry;
 use crate::runtime::BOUNDARY;
 use crate::uapi::*;
 
@@ -62,7 +63,7 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
         PCM_DRAIN => drain(owner, device),
         PCM_PAUSE => pause(owner, device, arg),
         PCM_RESET => reset(owner, device),
-        PCM_HWSYNC => { sync_hw_ptr(owner, device); 0 }
+        PCM_HWSYNC => { let _ = update_hw_ptr(owner, device, false); 0 }
         PCM_DELAY => delay(owner, device, arg),
         PCM_STATUS => pcm_status(owner, device, arg),
         PCM_STATUS_EXT => crate::pcm_channel::status_ext(arg, |arg| pcm_status(owner, device, arg)),
@@ -96,32 +97,54 @@ pub fn write_bytes(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b
         p.rt.set_state(STATE_RUNNING);
     }
     let n = crate::ops::pcm_submit_for(owner, device, buf);
-    if n > 0 {
-        let frames = n as u64 / fb.max(1);
-        let reported = crate::ops::pcm_pointer_for(owner, device);
-        let mut guard = PCM.lock();
-        let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return n; };
-        p.rt.advance_appl(frames);
-        let hw = reported.unwrap_or_else(|| p.rt.appl_ptr());
-        p.rt.set_hw_ptr(hw);
-    }
+    if n > 0 { transferred(owner, device, n as u64 / fb.max(1)); }
     n
 }
 
-/// Refresh `hw_ptr` from the card's real DMA position when it reports one.
-/// Without a reporting card the core keeps `hw_ptr` at `appl_ptr`, which is
-/// the truthful answer for a blocking submit path.
-/// # C: O(1)
-fn sync_hw_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) {
-    let Some(frames) = crate::ops::pcm_pointer_for(owner, device) else { return; };
+/// Account `frames` the application just handed the card. A card that
+/// reports no ring position consumed them synchronously, so `hw_ptr` follows
+/// `appl_ptr`; otherwise the position is re-read. # C: O(1)
+fn transferred(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, frames: u64) {
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return; };
-    p.rt.set_hw_ptr(frames);
+    p.rt.advance_appl(frames);
+    if update_locked(owner, p, false).is_none() {
+        let appl = p.rt.appl_ptr();
+        p.rt.set_hw_ptr(appl);
+    }
+}
+
+/// Fold the card's ring position into `hw_ptr` while the stream runs. `None`
+/// when the card reports no position. # C: O(1)
+fn update_locked(owner: crate::SoundOwnerKey, p: &mut crate::pcm::pcm_state::Pcm, elapsed: bool) -> Option<bool> {
+    let pos = crate::ops::pcm_pointer_for(owner, p.device)?;
+    let state = p.rt.state();
+    if state != STATE_RUNNING && state != STATE_DRAINING { return Some(false); }
+    let g = Geometry { buffer: p.buffer_frames.into(), period: p.period_frames.into(), rate: p.rate };
+    Some(p.rt.update_hw_ptr(pos, g, elapsed))
+}
+
+/// Refresh `hw_ptr` from the card's ring position (HWSYNC, STATUS, DELAY,
+/// period elapsed). True when it moved. # C: O(1)
+pub(crate) fn update_hw_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, elapsed: bool) -> bool {
+    let mut guard = PCM.lock();
+    let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return false; };
+    update_locked(owner, p, elapsed).unwrap_or(false)
+}
+
+/// Readiness of a playback descriptor: writable once `avail_min` frames are
+/// free while prepared, running or paused; any other state is an error.
+/// # C: O(1)
+pub(crate) fn poll_mask(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> u32 {
+    let ok = vfs::POLL_OUT | vfs::POLL_WRNORM;
+    let guard = PCM.lock();
+    let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return ok | vfs::POLL_ERR; };
+    crate::pcm_elapsed::ready_mask(p.rt.state(), p.rt.avail(p.buffer_frames, false), p.rt.avail_min(), false, ok)
 }
 
 /// SNDRV_PCM_IOCTL_DELAY: frames queued ahead of the hardware.
 fn delay(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
-    sync_hw_ptr(owner, device);
+    let _ = update_hw_ptr(owner, device, false);
     let guard = PCM.lock();
     let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
     write_long(arg, p.rt.delay(p.buffer_frames, false))
@@ -247,7 +270,7 @@ fn sw_params(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u6
 
 fn pcm_status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let b = match UserBuf::new(arg, STATUS_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
-    sync_hw_ptr(owner, device);
+    let _ = update_hw_ptr(owner, device, false);
     let guard = PCM.lock();
     let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
     b.zero(0, STATUS_SIZE);
@@ -264,15 +287,16 @@ fn pcm_status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u
 fn sync_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let b = match UserBuf::new(arg, SYNC_PTR_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
     let flags = b.r32(SP_FLAGS);
-    if flags & SYNC_PTR_HWSYNC != 0 { sync_hw_ptr(owner, device); }
+    if flags & SYNC_PTR_HWSYNC != 0 { let _ = update_hw_ptr(owner, device, false); }
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
     if flags & SYNC_PTR_APPL == 0 { p.rt.set_appl_ptr(b.r64(SP_CONTROL_APPL_PTR)); }
     if flags & SYNC_PTR_AVAIL_MIN == 0 { p.rt.set_avail_min(b.r64(SP_CONTROL_AVAIL_MIN)); }
     if p.access == ACCESS_MMAP_INTERLEAVED {
-        if let Some(hw) = crate::ops::pcm_mmap_commit_for(owner, device, false, p.rt.appl_ptr(), p.rt.hw_ptr(),
-                                                          p.frame_bytes, p.buffer_frames) {
-            p.rt.set_hw_ptr(hw);
+        let committed = crate::ops::pcm_mmap_commit_for(owner, device, false, p.rt.appl_ptr(), p.rt.hw_ptr(),
+                                                        p.frame_bytes, p.buffer_frames);
+        if update_locked(owner, p, false).is_none() {
+            if let Some(hw) = committed { p.rt.set_hw_ptr(hw); }
         }
     }
     b.w32(SP_STATUS_STATE, p.rt.state());
@@ -325,14 +349,7 @@ fn writei(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) 
         if n < chunk { break; }
     }
     let wrote_frames = done / fb;
-    {
-        let reported = crate::ops::pcm_pointer_for(owner, device);
-        let mut guard = PCM.lock();
-        let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-        p.rt.advance_appl(wrote_frames);
-        let hw = reported.unwrap_or_else(|| p.rt.appl_ptr());
-        p.rt.set_hw_ptr(hw);
-    }
+    transferred(owner, device, wrote_frames);
     xf.w64(XFERI_RESULT, wrote_frames);
     if wrote_frames == 0 { err(Errno::Eio) } else { wrote_frames as i64 }
 }

@@ -4,6 +4,9 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use crate::bdl::{self, Geometry};
 use crate::platform::{now_ns, udelay};
 use crate::regs::Regs;
@@ -23,6 +26,38 @@ const RESET_TIMEOUT_NS: u64 = 300_000;
 /// How long a transfer waits for the hardware to free ring space.
 const XFER_TIMEOUT_NS: u64 = 500_000_000;
 
+/// The hardware read position of one stream descriptor, readable without
+/// the controller's process lock: the sound core samples it under its own
+/// substream lock, from a period-elapsed update or a pointer query.
+pub struct Pointer {
+    index: u8,
+    posbuf_va: u64,
+    buffer_bytes: AtomicU32,
+    frame_bytes: AtomicU32,
+}
+
+impl Pointer {
+    fn new(index: u8, posbuf_va: u64) -> Self {
+        Self { index, posbuf_va, buffer_bytes: AtomicU32::new(0), frame_bytes: AtomicU32::new(1) }
+    }
+
+    /// Byte position the hardware has reached in the buffer. # C: O(1)
+    pub fn bytes(&self, regs: &Regs) -> u32 {
+        let buffer = self.buffer_bytes.load(Ordering::Acquire);
+        if buffer == 0 { return 0; }
+        pmm::dma::invalidate_from_device(self.posbuf_va, core::mem::size_of::<u32>());
+        // SAFETY: `posbuf_va` is this stream's aligned slot in the live
+        // probe-owned DMA page, and invalidation made the device write visible.
+        let posbuf = unsafe { core::ptr::read_volatile(self.posbuf_va as *const u32) };
+        crate::position::select(posbuf, regs.r32(regs.sd(self.index) + SD_LPIB), buffer)
+    }
+
+    /// Frame position inside the ring; the sound core counts laps. # C: O(1)
+    pub fn frames(&self, regs: &Regs) -> u64 {
+        crate::position::frames(self.bytes(regs), self.frame_bytes.load(Ordering::Acquire))
+    }
+}
+
 /// One programmed stream descriptor.
 pub struct Stream {
     /// Stream descriptor index in the controller's register file.
@@ -37,13 +72,13 @@ pub struct Stream {
     pub posbuf_va: u64,
     pub geometry: Geometry,
     pub frame_bytes: u32,
+    /// Stream format word programmed at the last setup, which PREPARE
+    /// reprograms after resetting the descriptor.
+    pub format: Option<u16>,
     /// Byte offset the driver has filled to.
     pub write_off: u32,
-    /// Completed laps of the ring, so a pointer keeps counting past the end.
-    pub laps: u64,
-    /// Last hardware position seen, used to spot a lap.
-    pub last_position: u32,
     pub running: bool,
+    pub pointer: Arc<Pointer>,
 }
 
 impl Stream {
@@ -53,7 +88,8 @@ impl Stream {
         Self {
             index, tag, bdl_pa, bdl_va, buffer_pa, buffer_va, posbuf_va,
             geometry: Geometry { period_bytes: MAX_PERIOD_BYTES, periods: PERIODS },
-            frame_bytes: 4, write_off: 0, laps: 0, last_position: 0, running: false,
+            frame_bytes: 4, format: None, write_off: 0, running: false,
+            pointer: Arc::new(Pointer::new(index, posbuf_va)),
         }
     }
 
@@ -83,8 +119,6 @@ impl Stream {
             udelay(RESET_POLL_US);
         }
         self.write_off = 0;
-        self.laps = 0;
-        self.last_position = 0;
     }
 
     /// Write the BDL and program the descriptor for `format`.
@@ -105,6 +139,9 @@ impl Stream {
 
         self.geometry = geometry;
         self.frame_bytes = frame_bytes.max(1);
+        self.format = Some(format);
+        self.pointer.frame_bytes.store(self.frame_bytes, Ordering::Release);
+        self.pointer.buffer_bytes.store(geometry.buffer_bytes(), Ordering::Release);
         self.reset(regs);
         // SAFETY: `posbuf_va` is this stream's aligned u32 slot in the
         // probe-owned DMA page, kept alive until controller teardown.
@@ -139,24 +176,16 @@ impl Stream {
     }
 
     /// Byte position the hardware has reached in the buffer. # C: O(1)
-    pub fn position(&self, regs: &Regs) -> u32 {
-        let buffer = self.geometry.buffer_bytes();
-        if buffer == 0 { return 0; }
-        pmm::dma::invalidate_from_device(self.posbuf_va, core::mem::size_of::<u32>());
-        // SAFETY: `posbuf_va` is this stream's aligned slot in the live
-        // probe-owned DMA page, and invalidation made the device write visible.
-        let posbuf = unsafe { core::ptr::read_volatile(self.posbuf_va as *const u32) };
-        crate::position::select(posbuf, regs.r32(regs.sd(self.index) + SD_LPIB), buffer)
-    }
+    pub fn position(&self, regs: &Regs) -> u32 { self.pointer.bytes(regs) }
 
-    /// Frames the hardware has consumed since setup, counting laps so the
-    /// answer keeps rising past the end of the buffer.
-    /// # C: O(1)
-    pub fn frames(&mut self, regs: &Regs) -> u64 {
-        let position = self.position(regs);
-        if position < self.last_position { self.laps += 1; }
-        self.last_position = position;
-        bdl::total_frames(self.laps, self.geometry.buffer_bytes(), position, self.frame_bytes)
+    /// PREPARE: reset the descriptor and reprogram the last setup, so the
+    /// hardware restarts at the ring's first frame, then fill it with
+    /// silence. False before any setup. # C: O(periods + buffer)
+    pub fn prepare(&mut self, regs: &Regs) -> bool {
+        let Some(format) = self.format else { return false; };
+        if !self.setup(regs, format, self.geometry, self.frame_bytes) { return false; }
+        self.silence();
+        true
     }
 
     /// Copy `bytes` into the ring, waiting for the hardware to make room.

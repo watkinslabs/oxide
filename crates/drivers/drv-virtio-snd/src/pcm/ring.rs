@@ -72,6 +72,9 @@ impl Ring {
         true
     }
 
+    /// Byte offset of the hardware position inside the ring. # C: O(1)
+    pub(crate) fn hw_offset(&self) -> u64 { self.hw % self.bytes() }
+
     /// # C: O(1)
     pub(crate) fn in_flight(&self) -> u64 { (self.queued - self.hw) / u64::from(self.period) }
 }

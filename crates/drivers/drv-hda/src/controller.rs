@@ -9,7 +9,8 @@ use crate::generic::{self, OutputRoute, Plan};
 use crate::graph::{self, Codec, CodecBus};
 use crate::regs::Regs;
 use crate::ownership::RegLock;
-use crate::stream::Stream;
+use crate::period::Pending;
+use crate::stream::{Pointer, Stream};
 use crate::transport::{self, Rings};
 use crate::uapi::*;
 use crate::verb;
@@ -87,37 +88,69 @@ pub struct Hda {
 pub const MAX_JACKS: usize = 4;
 
 /// Immutable hard-IRQ endpoint for one controller. It shares only the
-/// bounded register/ring state with process-side codec commands.
+/// bounded register/ring state with process-side codec commands, plus each
+/// stream's lock-free position for the sound core's pointer reads.
 pub struct IrqEndpoint {
     regs: Regs,
     playback_indices: Vec<u8>,
     capture_indices: Vec<u8>,
+    playback: Vec<Arc<Pointer>>,
+    capture: Vec<Arc<Pointer>>,
+    /// Stream completions not yet reported as elapsed periods.
+    pub elapsed: Pending,
+}
+
+/// What one controller interrupt left for process context.
+pub struct IrqWork {
+    /// Codec responses were published (unsolicited jack events may wait).
+    pub responses: bool,
+    /// A stream completion was recorded and the period work must be queued.
+    pub periods: bool,
 }
 
 impl IrqEndpoint {
-    /// # C: O(1)
+    /// # C: O(streams)
     pub fn new(hda: &Hda) -> Self {
         Self {
             regs: hda.regs,
             playback_indices: hda.playback.iter().map(|stream| stream.index).collect(),
             capture_indices: hda.capture.iter().map(|stream| stream.index).collect(),
+            playback: hda.playback.iter().map(|stream| Arc::clone(&stream.pointer)).collect(),
+            capture: hda.capture.iter().map(|stream| Arc::clone(&stream.pointer)).collect(),
+            elapsed: Pending::new(),
         }
     }
 
-    /// Acknowledge one controller interrupt and publish completed responses.
-    /// # C: O(new responses)
-    pub fn handle(&self, ring_lock: &RegLock<Rings>) -> bool {
+    /// Acknowledge one controller interrupt: record each stream's buffer
+    /// completion and publish completed responses. # C: O(streams + new responses)
+    pub fn handle(&self, ring_lock: &RegLock<Rings>) -> IrqWork {
         let regs_guard = transport::lock_regs(ring_lock);
         let status = self.regs.r32(REG_INTSTS);
-        if status == 0 || status == u32::MAX { return false; }
+        if status == 0 || status == u32::MAX { return IrqWork { responses: false, periods: false }; }
+        let mut completed = 0u32;
         for index in self.playback_indices.iter().chain(self.capture_indices.iter()).copied() {
             if status & (1u32 << index) == 0 { continue; }
             let sd_status = self.regs.r8(self.regs.sd(index) + SD_STS);
             self.regs.w8(self.regs.sd(index) + SD_STS, SD_INT_MASK as u8);
-            let _ = sd_status;
+            if crate::period::completed(sd_status) { completed |= 1u32 << index; }
         }
         drop(regs_guard);
-        transport::service_rirb(&self.regs, ring_lock)
+        let periods = self.elapsed.note(completed);
+        IrqWork { responses: transport::service_rirb(&self.regs, ring_lock), periods }
+    }
+
+    /// Frame position inside one PCM device's ring. # C: O(1)
+    pub fn pointer(&self, device: u32, capture: bool) -> Option<u64> {
+        let streams = if capture { &self.capture } else { &self.playback };
+        Some(streams.get(device as usize)?.frames(&self.regs))
+    }
+
+    /// PCM devices, playback then capture, whose streams completed a period
+    /// since the last call. # C: O(streams)
+    pub fn take_elapsed(&self) -> (Vec<u32>, Vec<u32>) {
+        let mask = self.elapsed.take();
+        (crate::period::devices(mask, &self.playback_indices).collect(),
+         crate::period::devices(mask, &self.capture_indices).collect())
     }
 }
 

@@ -113,6 +113,7 @@ fn sync_ptr_takes_the_callers_appl_ptr_unless_asked_to_report_it() {
     install(owner);
     POINTER.store(64, Ordering::Release);
     assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_PREPARE, 0), 0);
+    assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_START, 0), 0, "HWSYNC reads the position of a running stream");
     let mut sync = [0u8; uapi::SYNC_PTR_SIZE];
     put_u32(&mut sync, uapi::SP_FLAGS, uapi::SYNC_PTR_HWSYNC);
     put_u64(&mut sync, uapi::SP_CONTROL_APPL_PTR, 200);

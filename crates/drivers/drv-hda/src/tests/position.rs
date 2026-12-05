@@ -29,3 +29,10 @@ fn an_out_of_range_position_is_not_reported_to_alsa() {
     assert_eq!(select(4096, 1024, 4096), 0);
     assert_eq!(select(1, 1, 0), 0);
 }
+
+#[test]
+fn the_pointer_is_a_frame_inside_the_ring_never_a_lap_count() {
+    assert_eq!(frames(3072, 4), 768);
+    assert_eq!(frames(4095, 4), 1023);
+    assert_eq!(frames(16, 0), 0);
+}

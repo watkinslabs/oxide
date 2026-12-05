@@ -12,6 +12,8 @@ extern crate alloc;
 // - `pcm_time`: PCM timestamp selection and ABI publication.
 // - `mmap`: PCM status/control pages and shared DMA-frame mapping.
 // - `runtime`: substream state/pointers, the single writer of the status and control pages.
+// - `pcm_hwptr`: hw_ptr lap accounting from a driver's in-ring position.
+// - `pcm_elapsed`: driver period-elapsed entry and PCM poll readiness.
 // - `pcm`,`capture`,`control`,`oss`,`ops`,`uapi`: ALSA/OSS functional groups.
 // - `pcm_interval`: snd_mask/snd_interval arithmetic the parameter rules apply.
 // - `pcm_channel`: CHANNEL_INFO areas and STATUS_EXT, shared by both stream directions.
@@ -24,6 +26,8 @@ mod pcm_info;
 mod pcm_time;
 mod mmap;
 mod runtime;
+mod pcm_hwptr;
+mod pcm_elapsed;
 pub mod uapi;
 pub mod format;
 pub mod windows;
@@ -41,6 +45,7 @@ mod oss;
 pub use cards::{cancel_card_reservation, card_number, owner, register_card, reserve_card, unregister_card, SoundOwnerKey};
 pub use device::{handle_ioctl, mmap_admission};
 pub use identity::CardIdentity;
+pub use pcm_elapsed::period_elapsed;
 
 #[cfg(test)]
 mod tests;
