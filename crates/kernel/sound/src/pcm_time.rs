@@ -60,6 +60,9 @@ impl PcmTime {
     }
 }
 
+/// Monotonic clock the hardware-pointer bookkeeping measures with. # C: O(1)
+pub(crate) fn monotonic_ns() -> u64 { now_ns(crate::uapi::TSTAMP_TYPE_MONOTONIC) }
+
 fn write_timespec(b: &UserBuf, sec_off: usize, nsec_off: usize, ns: u64) {
     b.w64(sec_off, ns / NS_PER_SEC);
     b.w64(nsec_off, ns % NS_PER_SEC);

@@ -92,7 +92,11 @@ impl FileOps for SndFileOps {
             if !subscribed { return 0; }
             return if crate::control::events::next_after(data.owner, cursor).is_some() { vfs::POLL_IN } else { 0 };
         }
-        vfs::POLL_IN | vfs::POLL_OUT
+        match pcm_kind(data.minor) {
+            Some((device, true)) => crate::capture::poll_mask(data.owner, device),
+            Some((device, false)) => crate::pcm::poll_mask(data.owner, device),
+            None => vfs::POLL_IN | vfs::POLL_OUT,
+        }
     }
     fn write(&self, inode: &Inode, _o: u64, b: &[u8]) -> KResult<usize> {
         let data = match inode.private::<SndData>() { Some(d) => d, None => return Err(VfsError::Einval) };
@@ -150,20 +154,30 @@ fn control_read(file: &File, data: &SndData, b: &mut [u8], nonblock: bool) -> KR
     Err(VfsError::Eagain)
 }
 
-/// Every live control inode, weakly held so an event can wake its readers and
-/// its epoll subscribers. Weak, so the registry never keeps an inode alive.
-static CONTROL_INODES: sync::Spinlock<Vec<(crate::SoundOwnerKey, alloc::sync::Weak<Inode>)>, sync::TaskList> =
+/// Every live control and PCM inode with its minor, weakly held so an event
+/// or a period can wake its readers and its epoll subscribers. Weak, so the
+/// registry never keeps an inode alive.
+static WAKE_INODES: sync::Spinlock<Vec<(crate::SoundOwnerKey, u64, alloc::sync::Weak<Inode>)>, sync::TaskList> =
     sync::Spinlock::new(Vec::new());
 
+fn live_inodes(owner: crate::SoundOwnerKey, minor: u64) -> Vec<InodeRef> {
+    let mut guard = WAKE_INODES.lock();
+    guard.retain(|(_, _, weak)| weak.strong_count() != 0);
+    guard.iter().filter(|(key, m, _)| *key == owner && *m == minor).filter_map(|(_, _, weak)| weak.upgrade()).collect()
+}
+
+/// Wake pollers of one PCM substream after its pointer advanced.
+/// # C: O(sound inodes)
+pub(crate) fn wake_pcm(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, capture: bool) {
+    for inode in live_inodes(owner, pcm_minor(device, capture)) {
+        if let Some(subs) = inode.poll_subscribers() { subs.notify(); }
+    }
+}
+
 /// Wake control-fd readers and pollers of `owner` after an event is queued.
-/// # C: O(control inodes)
+/// # C: O(sound inodes)
 pub(crate) fn wake_control(owner: crate::SoundOwnerKey) {
-    let live: Vec<InodeRef> = {
-        let mut guard = CONTROL_INODES.lock();
-        guard.retain(|(_, weak)| weak.strong_count() != 0);
-        guard.iter().filter(|(key, _)| *key == owner).filter_map(|(_, weak)| weak.upgrade()).collect()
-    };
-    for inode in live {
+    for inode in live_inodes(owner, MINOR_CONTROL) {
         if let Some(subs) = inode.poll_subscribers() { subs.notify_mask(vfs::POLL_IN); }
         #[cfg(target_os = "oxide-kernel")]
         if let Some(data) = inode.private::<SndData>() { data.control_wait.wake_all(); }
@@ -192,10 +206,10 @@ pub(crate) fn make_snd_inode(owner: crate::SoundOwnerKey, card: u32, minor: u64)
         }))
         .poll_subs(PollSubscribers::new())
         .build();
-    if minor == MINOR_CONTROL {
-        let mut guard = CONTROL_INODES.lock();
-        guard.retain(|(_, weak)| weak.strong_count() != 0);
-        guard.push((owner, Arc::downgrade(&inode)));
+    if minor == MINOR_CONTROL || pcm_kind(minor).is_some() {
+        let mut guard = WAKE_INODES.lock();
+        guard.retain(|(_, _, weak)| weak.strong_count() != 0);
+        guard.push((owner, minor, Arc::downgrade(&inode)));
     }
     inode
 }

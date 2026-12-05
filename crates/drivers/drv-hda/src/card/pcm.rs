@@ -87,12 +87,7 @@ fn pcm_prepare_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -
     with_device(owner, |device_state| {
         let Some(stream) = device_state.hda.playback.get_mut(device as usize) else { return false; };
         let regs = device_state.hda.regs;
-        stream.stop(&regs);
-        stream.write_off = 0;
-        stream.laps = 0;
-        stream.last_position = 0;
-        stream.silence();
-        true
+        stream.prepare(&regs)
     }).unwrap_or(false)
 }
 
@@ -104,11 +99,7 @@ fn cap_prepare_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -
     with_device(owner, |device_state| {
         let Some(stream) = device_state.hda.capture.get_mut(device as usize) else { return false; };
         let regs = device_state.hda.regs;
-        stream.stop(&regs);
-        stream.write_off = 0;
-        stream.laps = 0;
-        stream.last_position = 0;
-        true
+        stream.prepare(&regs)
     }).unwrap_or(false)
 }
 
@@ -175,12 +166,9 @@ fn pcm_pointer(owner: sound::SoundOwnerKey) -> Option<u64> {
     pcm_pointer_for(owner, 0)
 }
 
+/// Lock-free: the sound core reads it under its substream lock. # C: O(devices)
 fn pcm_pointer_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -> Option<u64> {
-    with_device(owner, |device_state| {
-        let stream = device_state.hda.playback.get_mut(device as usize)?;
-        let regs = device_state.hda.regs;
-        Some(stream.frames(&regs))
-    })?
+    super::pointer(owner, device, false)
 }
 
 fn cap_pointer(owner: sound::SoundOwnerKey) -> Option<u64> {
@@ -188,11 +176,7 @@ fn cap_pointer(owner: sound::SoundOwnerKey) -> Option<u64> {
 }
 
 fn cap_pointer_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -> Option<u64> {
-    with_device(owner, |device_state| {
-        let stream = device_state.hda.capture.get_mut(device as usize)?;
-        let regs = device_state.hda.regs;
-        Some(stream.frames(&regs))
-    })?
+    super::pointer(owner, device, true)
 }
 
 fn pcm_hw_free(owner: sound::SoundOwnerKey) -> bool {
@@ -260,6 +244,8 @@ fn pcm_mmap_frame(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice, ca
     })?
 }
 
+/// The DMA engine reads the ring directly: nothing to commit, and the
+/// position is the pointer's to report. # C: O(1)
 fn pcm_mmap_commit(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice, _capture: bool,
                    _appl: u64, hw: u64, _frame_bytes: u32, _buffer_frames: u32) -> Option<u64> { Some(hw) }
 

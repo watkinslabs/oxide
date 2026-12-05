@@ -91,14 +91,6 @@ pub fn split_at_wrap(size: u32, offset: u32, len: u32) -> (u32, u32) {
     (head, len - head)
 }
 
-/// Frames the hardware has consumed in total, from a byte position that
-/// wraps within the buffer plus the number of completed laps.
-/// # C: O(1)
-pub fn total_frames(laps: u64, buffer_bytes: u32, position: u32, frame_bytes: u32) -> u64 {
-    if frame_bytes == 0 { return 0; }
-    (laps * u64::from(buffer_bytes) + u64::from(position)) / u64::from(frame_bytes)
-}
-
 #[cfg(test)]
 #[path = "tests/bdl.rs"]
 mod tests;

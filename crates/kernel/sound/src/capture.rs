@@ -14,6 +14,7 @@ use syscall::errno::Errno;
 
 use crate::uapi::*;
 use crate::pcm::{limits_for, refine_params, Hw};
+use crate::pcm_hwptr::Geometry;
 use crate::runtime::{Runtime, BOUNDARY};
 
 struct Cap {
@@ -22,13 +23,15 @@ struct Cap {
     access: u32,
     channels: u32,
     frame_bytes: u32,
+    period_frames: u32,
     buffer_frames: u32,
+    rate: u32,
     rt: Runtime,
 }
 static CAP: Spinlock<Vec<Cap>, L> = Spinlock::new(Vec::new());
 
 fn initial(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Cap {
-    Cap { owner, device, access: ACCESS_RW_INTERLEAVED, channels: 2, frame_bytes: 4, buffer_frames: 1024, rt: Runtime::new() }
+    Cap { owner, device, access: ACCESS_RW_INTERLEAVED, channels: 2, frame_bytes: 4, period_frames: 512, buffer_frames: 1024, rate: 44100, rt: Runtime::new() }
 }
 
 /// # C: O(cards)
@@ -100,6 +103,7 @@ fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBu
             return err(Errno::Enodev);
         };
         c.access = r.access; c.channels = r.channels; c.frame_bytes = r.frame_bytes; c.buffer_frames = r.buffer_frames;
+        c.period_frames = r.period_frames; c.rate = r.rate;
         c.rt.reset_ptrs(); c.rt.set_state(STATE_SETUP);
     }
     0
@@ -153,7 +157,7 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
             };
             c.rt.time.stamp_trigger(); c.rt.reset_ptrs(); c.rt.set_state(STATE_SETUP); 0
         }
-        PCM_HWSYNC => { sync_hw_ptr(owner, device); 0 }
+        PCM_HWSYNC => { let _ = update_hw_ptr(owner, device, false); 0 }
         PCM_DELAY => delay(owner, device, arg),
         PCM_STATUS => status(owner, device, arg),
         PCM_STATUS_EXT => crate::pcm_channel::status_ext(arg, |arg| status(owner, device, arg)),
@@ -198,20 +202,55 @@ fn sw_params(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u6
     0
 }
 
-/// Refresh `hw_ptr` from the card's real capture position when it reports
-/// one; otherwise the core's own accounting is the truthful answer.
+/// Fold the card's capture ring position into `hw_ptr` while the stream
+/// runs. `None` when the card reports no position. # C: O(1)
+fn update_locked(c: &mut Cap, elapsed: bool) -> Option<bool> {
+    let pos = crate::ops::cap_pointer_for(c.owner, c.device)?;
+    let state = c.rt.state();
+    if state != STATE_RUNNING && state != STATE_DRAINING { return Some(false); }
+    let g = Geometry { buffer: c.buffer_frames.into(), period: c.period_frames.into(), rate: c.rate };
+    Some(c.rt.update_hw_ptr(pos, g, elapsed))
+}
+
+/// Refresh `hw_ptr` from the card's capture position (HWSYNC, STATUS, DELAY,
+/// period elapsed); a card without one keeps the core's accounting. True
+/// when it moved. # C: O(1)
+pub(crate) fn update_hw_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, elapsed: bool) -> bool {
+    let mut guard = CAP.lock();
+    let Some(c) = guard.iter_mut().find(|c| c.owner == owner && c.device == device) else { return false; };
+    update_locked(c, elapsed).unwrap_or(false)
+}
+
+/// Account `frames` the application just read. A card that reports no ring
+/// position delivered them synchronously, so `hw_ptr` follows `appl_ptr`.
 /// # C: O(1)
-fn sync_hw_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) {
-    let Some(frames) = crate::ops::cap_pointer_for(owner, device) else { return; };
+fn transferred(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, frames: u64) {
     let mut guard = CAP.lock();
     let Some(c) = guard.iter_mut().find(|c| c.owner == owner && c.device == device) else { return; };
-    c.rt.set_hw_ptr(frames);
+    c.rt.advance_appl(frames);
+    if update_locked(c, false).is_none() {
+        let appl = c.rt.appl_ptr();
+        c.rt.set_hw_ptr(appl);
+    }
+}
+
+/// Readiness of a capture descriptor: readable once `avail_min` frames are
+/// captured while prepared, running or paused. A card that reports no ring
+/// position delivers on demand in a blocking read, so it is always readable
+/// there. # C: O(1)
+pub(crate) fn poll_mask(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> u32 {
+    let ok = vfs::POLL_IN | vfs::POLL_RDNORM;
+    let positioned = crate::ops::cap_pointer_for(owner, device).is_some();
+    let guard = CAP.lock();
+    let Some(c) = guard.iter().find(|c| c.owner == owner && c.device == device) else { return ok | vfs::POLL_ERR; };
+    let avail = if positioned { c.rt.avail(c.buffer_frames, true) } else { u64::MAX };
+    crate::pcm_elapsed::ready_mask(c.rt.state(), avail, c.rt.avail_min(), true, ok)
 }
 
 /// SNDRV_PCM_IOCTL_DELAY: captured frames the application has not read.
 fn delay(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let Some(b) = UserBuf::new(arg, 8) else { return err(Errno::Efault); };
-    sync_hw_ptr(owner, device);
+    let _ = update_hw_ptr(owner, device, false);
     let guard = CAP.lock();
     let Some(c) = guard.iter().find(|c| c.owner == owner && c.device == device) else { return err(Errno::Enodev); };
     b.w64(0, c.rt.delay(c.buffer_frames, true));
@@ -220,7 +259,7 @@ fn delay(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -
 
 fn status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let b = match UserBuf::new(arg, STATUS_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
-    sync_hw_ptr(owner, device);
+    let _ = update_hw_ptr(owner, device, false);
     let guard = CAP.lock();
     let Some(c) = guard.iter().find(|c| c.owner == owner && c.device == device) else {
         return err(Errno::Enodev);
@@ -239,7 +278,7 @@ fn status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) 
 fn sync_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let b = match UserBuf::new(arg, SYNC_PTR_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
     let flags = b.r32(SP_FLAGS);
-    if flags & SYNC_PTR_HWSYNC != 0 { sync_hw_ptr(owner, device); }
+    if flags & SYNC_PTR_HWSYNC != 0 { let _ = update_hw_ptr(owner, device, false); }
     let mut guard = CAP.lock();
     let Some(c) = guard.iter_mut().find(|c| c.owner == owner && c.device == device) else {
         return err(Errno::Enodev);
@@ -247,9 +286,10 @@ fn sync_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64
     if flags & SYNC_PTR_APPL == 0 { c.rt.set_appl_ptr(b.r64(SP_CONTROL_APPL_PTR)); }
     if flags & SYNC_PTR_AVAIL_MIN == 0 { c.rt.set_avail_min(b.r64(SP_CONTROL_AVAIL_MIN)); }
     if c.access == ACCESS_MMAP_INTERLEAVED {
-        if let Some(hw) = crate::ops::pcm_mmap_commit_for(owner, device, true, c.rt.appl_ptr(), c.rt.hw_ptr(),
-                                                          c.frame_bytes, c.buffer_frames) {
-            c.rt.set_hw_ptr(hw);
+        let committed = crate::ops::pcm_mmap_commit_for(owner, device, true, c.rt.appl_ptr(), c.rt.hw_ptr(),
+                                                        c.frame_bytes, c.buffer_frames);
+        if update_locked(c, false).is_none() {
+            if let Some(hw) = committed { c.rt.set_hw_ptr(hw); }
         }
     }
     b.w32(SP_STATUS_STATE, c.rt.state());
@@ -299,15 +339,7 @@ fn readi(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -
         if got < chunk { break; }
     }
     let got_frames = done / fb;
-    {
-        let mut guard = CAP.lock();
-        let Some(c) = guard.iter_mut().find(|c| c.owner == owner && c.device == device) else {
-            return err(Errno::Enodev);
-        };
-        c.rt.advance_appl(got_frames);
-        let appl = c.rt.appl_ptr();
-        c.rt.set_hw_ptr(appl);
-    }
+    transferred(owner, device, got_frames);
     xf.w64(XFERI_RESULT, got_frames);
     if got_frames == 0 { err(Errno::Eio) } else { got_frames as i64 }
 }
@@ -339,15 +371,6 @@ pub fn read_bytes(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, bu
         c.frame_bytes as u64
     };
     let n = crate::ops::pcm_recv_for(owner, device, buf);
-    if n > 0 {
-        let frames = n as u64 / fb.max(1);
-        let mut guard = CAP.lock();
-        let Some(c) = guard.iter_mut().find(|c| c.owner == owner && c.device == device) else {
-            return n;
-        };
-        c.rt.advance_appl(frames);
-        let appl = c.rt.appl_ptr();
-        c.rt.set_hw_ptr(appl);
-    }
+    if n > 0 { transferred(owner, device, n as u64 / fb.max(1)); }
     n
 }

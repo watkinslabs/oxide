@@ -1,6 +1,7 @@
 use super::*;
 mod drain;
 mod prepost;
+mod tx;
     use core::sync::atomic::AtomicU64;
 
     static TEST_LOCK: Spinlock<(), DriverLockClass> = Spinlock::new(());
