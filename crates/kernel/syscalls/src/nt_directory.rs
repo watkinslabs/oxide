@@ -6,7 +6,7 @@ use syscall::nt::{NtCall, NtService};
 
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
-use crate::nt_access::{DIRECTORY, DIRECTORY_QUERY};
+use crate::nt_access::DIRECTORY_QUERY;
 
 /// Open a named object-manager directory through the canonical NT namespace.
 /// # C: O(1) plus one user write
@@ -14,7 +14,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == NtService::NtQueryDirectoryObject { return Some(query(call)); }
     if call.service != NtService::OpenDirectoryObject { return None; }
     let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
-    if !cur.is_nt_personality() || call.args.a0 == 0 || !DIRECTORY.admitted(call.args.a1 as u32) { return Some(STATUS_INVALID_PARAMETER); }
+    if !cur.is_nt_personality() || call.args.a0 == 0 { return Some(STATUS_INVALID_PARAMETER); }
     let table = cur.thread_group.nt_handles();
     Some(crate::nt_named_object::open(&table, call.args.a2, call.args.a0, sched::nt_object::NtObjectType::Directory, call.args.a1 as u32))
 }
@@ -64,7 +64,7 @@ pub(crate) fn names_object(attributes: u64) -> bool {
     let length = if name == 0 { 0 } else { match uaccess::get_user_u32(name) { Ok(raw) => raw as u16, Err(_) => return true } };
     crate::nt_named_create::names_object(Some(crate::nt_named_create::Attributes {
         length: crate::nt_named_create::OBJECT_ATTRIBUTES_BYTES, root: 0, attributes: 0,
-        name: (name != 0).then_some((name, length)) }))
+        name: (name != 0).then_some((name, length)), sd: 0 }))
 }
 
 pub(crate) fn read_name(pointer: u64) -> Option<alloc::string::String> {
@@ -82,7 +82,7 @@ pub(crate) fn read_name(pointer: u64) -> Option<alloc::string::String> {
 /// Decode Wine's inline object attributes (root, attributes word, security
 /// descriptor and name lengths, then the name) into the canonical object path
 /// and the attributes word. # C: O(name length) plus one directory lookup
-pub(crate) fn resolve_wine_object_path(data: u64, size: u32, table: &sched::nt_object::NtHandleTable) -> Result<Option<(alloc::string::String, u32)>, u64> {
+pub(crate) fn resolve_wine_object_path(data: u64, size: u32, table: &sched::nt_object::NtHandleTable) -> Result<WineObject, u64> {
     if data == 0 || size < 16 { return Err(STATUS_ACCESS_VIOLATION); }
     let fault = |_| STATUS_INVALID_PARAMETER;
     let root = uaccess::get_user_u32(data).map_err(fault)?;
@@ -90,14 +90,22 @@ pub(crate) fn resolve_wine_object_path(data: u64, size: u32, table: &sched::nt_o
     let sd_len = uaccess::get_user_u32(data + 8).map_err(fault)? as usize;
     let name_len = uaccess::get_user_u32(data + 12).map_err(fault)? as usize;
     if 16 + sd_len + name_len > size as usize { return Err(STATUS_ACCESS_VIOLATION); }
-    if sd_len != 0 { return Err(STATUS_INVALID_PARAMETER); }
+    let sd = if sd_len == 0 { None } else {
+        let mut bytes = alloc::vec![0u8; sd_len];
+        uaccess::copy_from_user(&mut bytes, data + 16).map_err(fault)?;
+        Some(crate::nt_object_security_policy::server_descriptor(&bytes).ok_or(crate::nt_descriptor_capture::STATUS_INVALID_SECURITY_DESCR)?)
+    };
     if name_len & 1 != 0 || name_len >= 65534 { return Err(crate::nt_named_create::STATUS_OBJECT_NAME_INVALID); }
-    if name_len == 0 { return Ok(None); }
+    if name_len == 0 { return Ok(WineObject { path: None, attributes, sd }); }
     let root_path = if root == 0 { None } else { Some(crate::nt_named_object::root_path(table, u64::from(root))?) };
     let name_addr = data + 16 + sd_len as u64;
     let mut bytes = alloc::vec![0u8; name_len];
     uaccess::copy_from_user(&mut bytes, name_addr).map_err(fault)?;
     let units = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<alloc::vec::Vec<_>>();
     let name = crate::nt_process_parameters::decode_utf16(&units).ok_or(crate::nt_named_create::STATUS_OBJECT_NAME_INVALID)?;
-    Ok(Some((crate::nt_named_create::resolve_joined(root_path.as_deref(), &name, attributes)?, attributes)))
+    Ok(WineObject { path: Some(crate::nt_named_create::resolve_joined(root_path.as_deref(), &name, attributes)?), attributes, sd })
 }
+
+/// A server request's object attributes: the resolved name (none for an
+/// unnamed object), the attribute flags and the creator's descriptor.
+pub(crate) struct WineObject { pub path: Option<alloc::string::String>, pub attributes: u32, pub sd: Option<ntsec::Descriptor> }

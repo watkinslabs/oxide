@@ -40,15 +40,6 @@ impl ObjectAccess {
         if access & GENERIC_ALL != 0 { access |= self.all; }
         access & !GENERIC_MASK
     }
-
-    /// Whether the mapped request asks only for rights this type answers for.
-    /// # C: O(1)
-    pub const fn admitted(&self, desired: u32) -> bool { self.map(desired) & !self.valid == 0 }
-
-    /// The mask a handle records for an admitted request. # C: O(1)
-    pub const fn grant(&self, desired: u32) -> Option<u32> {
-        if self.admitted(desired) { Some(self.map(desired)) } else { None }
-    }
 }
 
 pub const EVENT_QUERY_STATE: u32 = 0x0001;
@@ -355,6 +346,23 @@ pub const fn open_access(access: &ObjectAccess, desired: u32) -> Result<u32, u64
     if desired & MAXIMUM_ALLOWED != 0 { return Ok(access.all); }
     if mapped == 0 { return Err(STATUS_ACCESS_DENIED); }
     Ok(mapped)
+}
+
+/// The type's generic mapping as the access check reads it. # C: O(1)
+pub const fn mapping(access: &ObjectAccess) -> ntsec::Mapping {
+    ntsec::Mapping { read: access.read, write: access.write, execute: access.exec, all: access.all }
+}
+
+/// Rights an open of an object carrying `sd` records: the request mapped
+/// (nothing asked: `STATUS_ACCESS_DENIED`), then, when the object holds a
+/// descriptor, checked against it for `subject` — any refusal is
+/// `STATUS_ACCESS_DENIED`. # C: O(aces * groups)
+pub fn checked_access(access: &ObjectAccess, desired: u32, sd: Option<&ntsec::Descriptor>, subject: &dyn Fn() -> ntsec::Subject) -> Result<u32, u64> {
+    let Some(sd) = sd else { return open_access(access, desired); };
+    let rules = mapping(access);
+    let mapped = rules.map(desired) & !RESERVED_HANDLE_BITS;
+    if mapped == 0 { return Err(STATUS_ACCESS_DENIED); }
+    ntsec::access_check(sd, &subject(), mapped, &rules).map_err(|_| STATUS_ACCESS_DENIED)
 }
 
 /// Bits of an access word the handle table keeps for its own flags.

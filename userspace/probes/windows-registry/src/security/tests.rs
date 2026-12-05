@@ -107,7 +107,7 @@ fn query_and_set_security_drive_later_access_checks() {
         dacl: Some(Acl::new(vec![Ace::deny(0, KEY_QUERY_VALUE, sid::everyone()), Ace::allow(0, KEY_ALL_ACCESS, account.user.clone())])) };
     assert_eq!(store.execute_as(Request::SetSecurity { key, info: DACL_SECURITY_INFORMATION, descriptor: deny.encode().unwrap() }, &account), Response::Success);
     assert_eq!(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: KEY_QUERY_VALUE }, &account), Response::Failure(Error::AccessDenied));
-    assert_eq!(handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: MAXIMUM_ALLOWED }, &account)).1, KEY_ALL_ACCESS & !KEY_QUERY_VALUE);
+    assert_eq!(handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: MAXIMUM_ALLOWED }, &account)).1, (KEY_ALL_ACCESS | SYNCHRONIZE) & !KEY_QUERY_VALUE);
     let give_away = Descriptor { control: 0, owner: Some(sid::administrators()), group: None, sacl: None, dacl: None };
     let (owner_handle, _) = handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: WRITE_OWNER }, &account));
     // Only a subject that may restore (root running the suite) may assign another owner.

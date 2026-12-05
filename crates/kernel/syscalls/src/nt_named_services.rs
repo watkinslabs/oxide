@@ -6,7 +6,7 @@
 
 use syscall::nt::{NtCall, NtService};
 use sched::nt_object::{NamedObjectState, NtHandle, NtObjectType};
-use crate::nt_access::{ObjectAccess, DIRECTORY, EVENT, IO_COMPLETION, MUTANT, SECTION, SEMAPHORE, SYMBOLIC_LINK, SYMBOLIC_LINK_QUERY, TIMER};
+use crate::nt_access::{SYMBOLIC_LINK, SYMBOLIC_LINK_QUERY};
 use crate::nt_named_create::{symbolic_link_create, OBJ_OPENLINK};
 
 const STATUS_SUCCESS: u64 = 0;
@@ -17,13 +17,13 @@ const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 
 /// Route the named open and symbolic-link services. # C: O(1) plus the service
 pub fn dispatch(call: NtCall) -> Option<u64> {
-    let typed: Option<(NtObjectType, &ObjectAccess)> = match call.service {
-        NtService::NtOpenEvent => Some((NtObjectType::Event, &EVENT)),
-        NtService::NtOpenMutant => Some((NtObjectType::Mutant, &MUTANT)),
-        NtService::NtOpenSection => Some((NtObjectType::Section, &SECTION)),
-        NtService::NtOpenSemaphore => Some((NtObjectType::Semaphore, &SEMAPHORE)),
-        NtService::NtOpenTimer => Some((NtObjectType::Timer, &TIMER)),
-        NtService::NtOpenIoCompletion => Some((NtObjectType::CompletionPort, &IO_COMPLETION)),
+    let typed: Option<NtObjectType> = match call.service {
+        NtService::NtOpenEvent => Some(NtObjectType::Event),
+        NtService::NtOpenMutant => Some(NtObjectType::Mutant),
+        NtService::NtOpenSection => Some(NtObjectType::Section),
+        NtService::NtOpenSemaphore => Some(NtObjectType::Semaphore),
+        NtService::NtOpenTimer => Some(NtObjectType::Timer),
+        NtService::NtOpenIoCompletion => Some(NtObjectType::CompletionPort),
         NtService::NtCreateSymbolicLinkObject | NtService::NtOpenSymbolicLinkObject | NtService::NtQuerySymbolicLinkObject
             | NtService::NtCreateDirectoryObject => None,
         _ => return None,
@@ -34,22 +34,19 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let a = call.args;
     let desired = a.a1 as u32;
     Some(match (call.service, typed) {
-        (_, Some((kind, access))) => {
+        (_, Some(kind)) => {
             if a.a0 == 0 { return Some(STATUS_INVALID_PARAMETER); }
-            if !access.admitted(desired) { return Some(STATUS_INVALID_PARAMETER); }
             crate::nt_named_object::open(&table, a.a2, a.a0, kind, desired)
         }
         (NtService::NtCreateSymbolicLinkObject, _) => {
             if a.a0 == 0 || a.a3 == 0 { return Some(STATUS_INVALID_PARAMETER); }
-            let Some(access) = SYMBOLIC_LINK.grant(desired) else { return Some(STATUS_INVALID_PARAMETER); };
             let Some(target) = crate::nt_directory::read_name(a.a3) else { return Some(STATUS_INVALID_PARAMETER); };
-            crate::nt_named_object::create_with(&table, a.a2, a.a0, table.new_symbolic_link(target), access, OBJ_OPENLINK, link_outcome)
+            crate::nt_named_object::create_with(&table, a.a2, a.a0, table.new_symbolic_link(target), desired, OBJ_OPENLINK, link_outcome)
         }
         (NtService::NtOpenSymbolicLinkObject, _) => open_link(&table, a.a0, desired, a.a2),
         (NtService::NtCreateDirectoryObject, _) => {
             if a.a0 == 0 { return Some(STATUS_INVALID_PARAMETER); }
-            let Some(access) = DIRECTORY.grant(desired) else { return Some(STATUS_INVALID_PARAMETER); };
-            crate::nt_named_object::create(&table, a.a2, a.a0, table.new_object(NtObjectType::Directory), access)
+            crate::nt_named_object::create(&table, a.a2, a.a0, table.new_object(NtObjectType::Directory), desired)
         }
         _ => query_link(&table, a.a0, a.a1, a.a2),
     })
@@ -64,7 +61,7 @@ fn link_outcome(state: NamedObjectState, attributes: u32) -> (u64, bool) {
 /// volume link is derived from the drive registry, exactly as the `\??`
 /// listing derives it. # C: O(depth × N_namespace)
 fn open_link(table: &sched::nt_object::NtHandleTable, out: u64, desired: u32, attr: u64) -> u64 {
-    if out == 0 || !SYMBOLIC_LINK.admitted(desired) { return STATUS_INVALID_PARAMETER; }
+    if out == 0 { return STATUS_INVALID_PARAMETER; }
     if uaccess::put_user_u64(out, 0).is_err() { return STATUS_INVALID_PARAMETER; }
     let attrs = match crate::nt_named_object::read_attributes(attr) {
         Ok(attrs) => attrs.map(|a| crate::nt_named_create::Attributes { attributes: a.attributes | OBJ_OPENLINK, ..a }),
@@ -72,13 +69,13 @@ fn open_link(table: &sched::nt_object::NtHandleTable, out: u64, desired: u32, at
     };
     let path = match crate::nt_named_object::named_path(table, attrs) { Ok(path) => path, Err(status) => return status };
     let flags = attrs.map_or(0, |a| a.attributes);
-    let handle = match crate::nt_named_create::open_in(table, &path, flags, NtObjectType::SymbolicLink, desired) {
+    let handle = match crate::nt_named_create::open_in(table, &path, flags, NtObjectType::SymbolicLink, desired, &crate::nt_named_object::OPEN) {
         Err(STATUS_OBJECT_NAME_NOT_FOUND) => {
             let Some(target) = crate::nt_dos_drive::dos_link_target(&path, &crate::nt_file_name_vfs::drive_roots()) else {
                 return STATUS_OBJECT_NAME_NOT_FOUND;
             };
-            let access = match crate::nt_access::open_access(&SYMBOLIC_LINK, desired) { Ok(access) => access, Err(status) => return status };
-            match crate::nt_named_create::create_in(table, None, flags, table.new_symbolic_link(target), access, crate::nt_named_create::named_create) {
+            if let Err(status) = crate::nt_access::open_access(&SYMBOLIC_LINK, desired) { return status; }
+            match crate::nt_named_create::create_in(table, None, flags, table.new_symbolic_link(target), desired, crate::nt_named_create::named_create, &crate::nt_named_object::OPEN) {
                 Ok((handle, _)) => handle, Err(status) => return status,
             }
         }

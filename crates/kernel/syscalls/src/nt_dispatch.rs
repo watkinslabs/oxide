@@ -351,6 +351,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     if call.service == syscall::nt::NtService::WineUnixCall { return crate::nt_wine_unix::dispatch(call); }
     // Registry operations use the native userspace owner before the legacy
     // fail-closed guards below. This keeps the kernel free of registry state.
+    if let Some(result) = crate::nt_object_security::dispatch(call) { return result; }
     if let Some(result) = crate::nt_registry::dispatch(call) { return result; }
     if let Some(result) = crate::nt_job::dispatch(call) { return result; }
     if let Some(result) = crate::nt_device_io::dispatch(call) { return result; }
@@ -872,10 +873,9 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::CreateEvent { handle, desired_access, attributes, event_type, initial_state } => {
                 if event_type > 1 || initial_state > 1 { return STATUS_INVALID_PARAMETER; }
-                let Some(granted_access) = crate::nt_access::EVENT.grant(desired_access) else { return STATUS_INVALID_PARAMETER; };
                 // Native EVENT_TYPE 0 is NotificationEvent (manual reset),
                 // while 1 is SynchronizationEvent (auto reset).
-                crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_event(event_type == 0, initial_state != 0), granted_access)
+                crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_event(event_type == 0, initial_state != 0), desired_access)
             }
             NtObjectCall::Close { handle } => {
                 close_native_handle(&table, handle)
@@ -1018,10 +1018,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::CreateSection { handle, desired_access, size, protect, attributes, allocation_attributes, file }
             | NtObjectCall::CreateSectionNative { handle, desired_access, size, protect, attributes, allocation_attributes, file } => {
-                // The handle carries the mapped rights, never the generic ones
-                // the caller wrote: every later check names a specific right.
-                let Some(desired_access) = crate::nt_access::SECTION.grant(desired_access)
-                    .filter(|_| crate::nt_section_image::attributes_admitted(allocation_attributes)) else { return STATUS_INVALID_PARAMETER; };
+                if !crate::nt_section_image::attributes_admitted(allocation_attributes) { return STATUS_INVALID_PARAMETER; }
                 if crate::nt_section_image::image_needs_file(allocation_attributes, file) { return crate::nt_section_image::STATUS_INVALID_FILE_FOR_SECTION; }
                 if size > SECTION_MAX_BYTES || (size == 0 && allocation_attributes & SEC_IMAGE == 0) { return STATUS_INVALID_PARAMETER; }
                 let page = hal::PAGE_SIZE_BYTES as u64;

@@ -74,6 +74,8 @@ pub struct ThreadGroup {
     pub(crate) nt_job: Spinlock<Option<Arc<crate::nt_object::NtJob>>, TaskListClass>,
     /// Primary NT token; owned by `nt_object::token::owner`.
     pub(crate) nt_token: Spinlock<Option<Arc<crate::nt_object::NtToken>>, TaskListClass>,
+    /// Stored security descriptor of this process's object.
+    pub nt_security: crate::nt_object::SecurityCell,
     /// Process id an NT creation named as this process's parent; zero when
     /// no NT creator made it.
     pub nt_parent_pid: AtomicU32,
@@ -312,6 +314,7 @@ impl ThreadGroup {
             nt_handles: crate::nt_object::NtHandleTable::new(),
             nt_job: Spinlock::new(None),
             nt_token: Spinlock::new(None),
+            nt_security: crate::nt_object::SecurityCell::new(),
             nt_parent_pid: AtomicU32::new(0),
             nt_window_station: Spinlock::new(None),
             nt_console: Spinlock::new(None),

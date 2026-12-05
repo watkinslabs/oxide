@@ -151,8 +151,8 @@ fn server_select(args: u64) -> u64 {
 fn server_select(_args: u64) -> u64 { STATUS_INVALID_PARAMETER }
 
 #[cfg(target_os = "oxide-kernel")]
-pub(super) fn wine_object_path(args: u64, request_size: u32, table: &sched::nt_object::NtHandleTable) -> Result<Option<(alloc::string::String, u32)>, u64> {
-    if request_size == 0 { return Ok(None); }
+pub(super) fn wine_object_path(args: u64, request_size: u32, table: &sched::nt_object::NtHandleTable) -> Result<crate::nt_directory::WineObject, u64> {
+    if request_size == 0 { return Ok(crate::nt_directory::WineObject { path: None, attributes: 0, sd: None }); }
     let data_count = uaccess::get_user_u32(wine_arg(args, SERVER_DATA_COUNT).ok_or(STATUS_INVALID_PARAMETER)?).map_err(|_| STATUS_INVALID_PARAMETER)?;
     let data = uaccess::get_user_u64(wine_arg(args, SERVER_DATA_ZERO_PTR).ok_or(STATUS_INVALID_PARAMETER)?).map_err(|_| STATUS_INVALID_PARAMETER)?;
     let size = uaccess::get_user_u32(wine_arg(args, SERVER_DATA_ZERO_SIZE).ok_or(STATUS_INVALID_PARAMETER)?).map_err(|_| STATUS_INVALID_PARAMETER)?;
@@ -169,9 +169,8 @@ pub(super) fn wine_object_path(args: u64, request_size: u32, table: &sched::nt_o
 pub(super) fn server_create_named(args: u64, request_size: u32, table: &sched::nt_object::NtHandleTable,
                                   object: alloc::sync::Arc<sched::nt_object::NtObject>, access: u32, reply_offset: u64) -> u64 {
     let named = match wine_object_path(args, request_size, table) { Ok(named) => named, Err(status) => return server_reply(args, status) };
-    let access = crate::nt_access::handle_access(crate::nt_access::for_type(object.kind()), access);
-    let (path, attributes) = match &named { Some((path, attributes)) => (Some(path.as_str()), *attributes), None => (None, 0) };
-    let (handle, status) = match crate::nt_named_create::create_in(table, path, attributes, object, access, crate::nt_named_create::named_create) {
+    let security = crate::nt_named_create::Security { sd: named.sd.as_ref(), subject: &crate::nt_named_object::caller_subject };
+    let (handle, status) = match crate::nt_named_create::create_in(table, named.path.as_deref(), named.attributes, object, access, crate::nt_named_create::named_create, &security) {
         Ok(result) => result, Err(status) => return server_reply(args, status),
     };
     let Some(reply_address) = wine_arg(args, reply_offset) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };

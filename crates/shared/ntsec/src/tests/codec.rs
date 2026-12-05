@@ -67,7 +67,9 @@ fn select_and_apply_touch_only_the_named_parts() {
     let sd = Descriptor::decode(&software_root()).unwrap();
     let owner_only = sd.select(OWNER_SECURITY_INFORMATION);
     assert_eq!(owner_only.owner, sd.owner);
-    assert!(owner_only.group.is_none() && owner_only.dacl.is_none() && !owner_only.dacl_present());
+    // The control word is the descriptor's whole, as the object server answers it.
+    assert!(owner_only.group.is_none() && owner_only.dacl.is_none());
+    assert_eq!(owner_only.control, sd.control);
     let mut target = sd.clone();
     let replacement = Descriptor { control: SE_DACL_PRESENT, owner: Some(sid::users()), group: None, sacl: None, dacl: Some(Acl::new(vec![])) };
     target.apply(DACL_SECURITY_INFORMATION, &replacement);
@@ -82,4 +84,35 @@ fn relative_length_covers_every_component() {
     let header: [u8; RELATIVE_HEADER_BYTES] = bytes[..RELATIVE_HEADER_BYTES].try_into().unwrap();
     let length = relative_length(&header, |at, len| bytes.get(at..at + len).map(<[u8]>::to_vec));
     assert_eq!(length, Some(bytes.len()));
+}
+
+fn label(level: u32) -> Ace { Ace { kind: SYSTEM_MANDATORY_LABEL_ACE_TYPE, flags: 0, mask: 1, sid: sid::Sid::new(16, &[level]) } }
+
+#[test]
+fn stored_descriptor_takes_named_parts_then_old_then_token_defaults() {
+    let subject = crate::Subject::from_unix(1000, 1000, &[]);
+    let only_dacl = Descriptor { control: SE_DACL_PRESENT, owner: None, group: None, sacl: None, dacl: Some(Acl::new(vec![Ace::allow(0, 1, sid::users())])) };
+    let fresh = Descriptor::stored(None, &only_dacl, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, Some(&subject));
+    assert_eq!((fresh.owner.as_ref(), fresh.group.as_ref()), (Some(&subject.owner), Some(&subject.primary_group)));
+    assert_eq!(fresh.dacl, only_dacl.dacl);
+    assert!(fresh.sacl.is_none() && fresh.control & SE_SACL_PRESENT == 0);
+    // An owner set leaves the stored DACL; without a token nothing is defaulted.
+    let owner = Descriptor { control: 0, owner: Some(sid::administrators()), group: None, sacl: None, dacl: None };
+    let next = Descriptor::stored(Some(&fresh), &owner, OWNER_SECURITY_INFORMATION, None);
+    assert_eq!((next.owner, next.dacl), (Some(sid::administrators()), fresh.dacl.clone()));
+    // With no DACL stored and none named, the token's default DACL applies.
+    let defaulted = Descriptor::stored(None, &owner, OWNER_SECURITY_INFORMATION, Some(&subject));
+    assert_eq!(defaulted.dacl, Some(subject.default_dacl.clone()));
+    assert!(defaulted.dacl_present());
+}
+
+#[test]
+fn label_set_replaces_only_label_entries() {
+    let audit = Ace { kind: SYSTEM_AUDIT_ACE_TYPE, flags: 0, mask: 1, sid: sid::everyone() };
+    let old = Descriptor { control: SE_SACL_PRESENT, owner: Some(sid::users()), group: Some(sid::users()), sacl: Some(Acl::new(vec![audit.clone(), label(0x2000)])), dacl: None };
+    let incoming = Descriptor { control: SE_SACL_PRESENT, owner: None, group: None, sacl: Some(Acl::new(vec![label(0x3000), audit.clone()])), dacl: None };
+    let stored = Descriptor::stored(Some(&old), &incoming, LABEL_SECURITY_INFORMATION, None);
+    assert_eq!(stored.sacl.unwrap().aces, vec![audit, label(0x3000)]);
+    let queried = old.select(LABEL_SECURITY_INFORMATION);
+    assert_eq!(queried.sacl.unwrap().aces, vec![label(0x2000)]);
 }

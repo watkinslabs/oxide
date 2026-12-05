@@ -33,8 +33,6 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
     if !nt_thread_enum::flags_admitted(flags) { return STATUS_INVALID_PARAMETER; }
     if !nt_thread_enum::attributes_admitted(attributes) { return STATUS_INVALID_PARAMETER; }
     if out == 0 { return STATUS_INVALID_PARAMETER; }
-    // Rights map as any open: generics expand, the maximum is every right.
-    let access = match crate::nt_process_policy::process_granted_access(access, &crate::nt_access::THREAD, SYNCHRONIZE) { Ok(access) => access, Err(status) => return status };
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
@@ -60,6 +58,11 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
     let Some(tid) = nt_thread_enum::next_of(&order, last, backwards) else { return STATUS_NO_MORE_ENTRIES; };
     let Some(task) = sched::registry::lookup(tid) else { return STATUS_NO_MORE_ENTRIES; };
     let object = sched::nt_object::thread_object(&task);
+    // Rights are granted as any open: generics expand, the maximum is every
+    // right the thread's descriptor allows.
+    let sd = object.security().and_then(|cell| cell.get());
+    let effective = || crate::nt_named_object::caller_subject(crate::nt_named_create::Acting::Effective);
+    let access = match crate::nt_process_policy::process_granted_access(access, &crate::nt_access::THREAD, SYNCHRONIZE, sd.as_deref(), &effective) { Ok(access) => access, Err(status) => return status };
     let Some(native) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
     let flags = nt_thread_enum::handle_flags_from_attributes(attributes);
     if flags != 0 { let _ = table.set_flags(native, flags); }

@@ -1,6 +1,11 @@
 // Named-create outcomes: a held name opens only under OBJ_OPENIF.
 
 use super::*;
+use ntsec::{acl::Ace, descriptor::SE_DACL_PRESENT, sid, Acl, Descriptor, Subject};
+
+fn user(_: Acting) -> Subject { Subject::from_unix(1000, 1000, &[]) }
+fn stranger(_: Acting) -> Subject { Subject::from_unix(2000, 2000, &[]) }
+const SEC: Security<'static> = Security { sd: None, subject: &user };
 
 #[test]
 fn a_held_name_opens_only_a_same_typed_object_under_openif() {
@@ -81,15 +86,15 @@ fn a_held_name_reopens_under_openif_and_otherwise_installs_nothing() {
     let table = NtHandleTable::new();
     let name = path("Global\\b3916_global_mutex", OBJ_OPENIF);
     assert_eq!(name, "\\BaseNamedObjects\\b3916_global_mutex");
-    let (first, status) = create_in(&table, Some(&name), OBJ_OPENIF, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create).unwrap();
+    let (first, status) = create_in(&table, Some(&name), OBJ_OPENIF, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create, &SEC).unwrap();
     assert_eq!(status, STATUS_SUCCESS);
     let again = path("Local\\b3916_global_mutex", OBJ_OPENIF);
-    let (second, status) = create_in(&table, Some(&again), OBJ_OPENIF, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create).unwrap();
+    let (second, status) = create_in(&table, Some(&again), OBJ_OPENIF, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create, &SEC).unwrap();
     assert_eq!(status, STATUS_OBJECT_NAME_EXISTS);
     assert!(alloc::sync::Arc::ptr_eq(&table.get(first, 0).unwrap(), &table.get(second, 0).unwrap()));
     let live = table.live_handle_count();
-    assert_eq!(create_in(&table, Some(&name), 0, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create).err(), Some(STATUS_OBJECT_NAME_COLLISION));
-    assert_eq!(create_in(&table, Some(&name), OBJ_OPENIF, table.new_event(true, false), 0x001f_0003, named_create).err(), Some(STATUS_OBJECT_TYPE_MISMATCH));
+    assert_eq!(create_in(&table, Some(&name), 0, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create, &SEC).err(), Some(STATUS_OBJECT_NAME_COLLISION));
+    assert_eq!(create_in(&table, Some(&name), OBJ_OPENIF, table.new_event(true, false), 0x001f_0003, named_create, &SEC).err(), Some(STATUS_OBJECT_TYPE_MISMATCH));
     assert_eq!(table.live_handle_count(), live, "a refused create leaves no handle behind");
     assert!(table.close(first) && table.close(second));
     assert!(sched::nt_object::lookup_named(&name).is_none(), "the last close drops a temporary name");
@@ -108,14 +113,14 @@ fn an_unrooted_relative_name_is_a_syntax_error() {
 fn open_reports_name_path_type_then_access() {
     let table = NtHandleTable::new();
     let name = path("b3916_open_event", 0);
-    let (event, _) = create_in(&table, Some(&name), 0, table.new_event(true, false), 0x001f_0003, named_create).unwrap();
-    assert_eq!(open_in(&table, &path("b3916_absent", 0), 0, NtObjectType::Event, 0x0010_0000).err(), Some(STATUS_OBJECT_NAME_NOT_FOUND));
-    assert_eq!(open_in(&table, &path("b3916_absent_dir\\x", 0), 0, NtObjectType::Event, 0x0010_0000).err(), Some(STATUS_OBJECT_PATH_NOT_FOUND));
-    assert_eq!(open_in(&table, &name, 0, NtObjectType::Mutant, 0x0010_0000).err(), Some(STATUS_OBJECT_TYPE_MISMATCH));
-    assert_eq!(open_in(&table, &name, 0, NtObjectType::Event, 0).err(), Some(STATUS_ACCESS_DENIED));
-    let opened = open_in(&table, &name, 0, NtObjectType::Event, 0x0200_0000).unwrap();
+    let (event, _) = create_in(&table, Some(&name), 0, table.new_event(true, false), 0x001f_0003, named_create, &SEC).unwrap();
+    assert_eq!(open_in(&table, &path("b3916_absent", 0), 0, NtObjectType::Event, 0x0010_0000, &SEC).err(), Some(STATUS_OBJECT_NAME_NOT_FOUND));
+    assert_eq!(open_in(&table, &path("b3916_absent_dir\\x", 0), 0, NtObjectType::Event, 0x0010_0000, &SEC).err(), Some(STATUS_OBJECT_PATH_NOT_FOUND));
+    assert_eq!(open_in(&table, &name, 0, NtObjectType::Mutant, 0x0010_0000, &SEC).err(), Some(STATUS_OBJECT_TYPE_MISMATCH));
+    assert_eq!(open_in(&table, &name, 0, NtObjectType::Event, 0, &SEC).err(), Some(STATUS_ACCESS_DENIED));
+    let opened = open_in(&table, &name, 0, NtObjectType::Event, 0x0200_0000, &SEC).unwrap();
     assert_eq!(table.access(opened), Some(crate::nt_access::EVENT_ALL_ACCESS));
-    let generic = open_in(&table, &name, 0, NtObjectType::Event, 0x4000_0000).unwrap();
+    let generic = open_in(&table, &name, 0, NtObjectType::Event, 0x4000_0000, &SEC).unwrap();
     assert_eq!(table.access(generic), Some(crate::nt_access::STANDARD_RIGHTS_WRITE | crate::nt_access::EVENT_MODIFY_STATE));
     for handle in [event, opened, generic] { assert!(table.close(handle)); }
 }
@@ -126,10 +131,10 @@ fn open_reports_name_path_type_then_access() {
 fn obj_inherit_reaches_created_and_opened_handles_of_every_type() {
     let table = NtHandleTable::new();
     let name = path("b3916_inherit_mutex", 0);
-    let (created, _) = create_in(&table, Some(&name), OBJ_INHERIT, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create).unwrap();
-    let (unnamed, _) = create_in(&table, None, OBJ_INHERIT, table.new_semaphore(0, 1), 0x001f_0003, named_create).unwrap();
-    let opened = open_in(&table, &name, OBJ_INHERIT, NtObjectType::Mutant, MUTANT_ALL_ACCESS).unwrap();
-    let plain = open_in(&table, &name, 0, NtObjectType::Mutant, MUTANT_ALL_ACCESS).unwrap();
+    let (created, _) = create_in(&table, Some(&name), OBJ_INHERIT, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create, &SEC).unwrap();
+    let (unnamed, _) = create_in(&table, None, OBJ_INHERIT, table.new_semaphore(0, 1), 0x001f_0003, named_create, &SEC).unwrap();
+    let opened = open_in(&table, &name, OBJ_INHERIT, NtObjectType::Mutant, MUTANT_ALL_ACCESS, &SEC).unwrap();
+    let plain = open_in(&table, &name, 0, NtObjectType::Mutant, MUTANT_ALL_ACCESS, &SEC).unwrap();
     assert_eq!(table.flags(created), Some(crate::nt_duplicate_policy::HANDLE_FLAG_INHERIT));
     assert_eq!(table.flags(unnamed), Some(crate::nt_duplicate_policy::HANDLE_FLAG_INHERIT));
     assert_eq!(table.flags(opened), Some(crate::nt_duplicate_policy::HANDLE_FLAG_INHERIT));
@@ -143,8 +148,8 @@ fn a_permanent_name_outlives_its_handles_and_a_temporary_one_does_not() {
     let table = NtHandleTable::new();
     let permanent = path("b3916_permanent", 0);
     let temporary = path("b3916_temporary", 0);
-    let (a, _) = create_in(&table, Some(&permanent), OBJ_PERMANENT, table.new_event(true, false), 0x001f_0003, named_create).unwrap();
-    let (b, _) = create_in(&table, Some(&temporary), 0, table.new_event(true, false), 0x001f_0003, named_create).unwrap();
+    let (a, _) = create_in(&table, Some(&permanent), OBJ_PERMANENT, table.new_event(true, false), 0x001f_0003, named_create, &SEC).unwrap();
+    let (b, _) = create_in(&table, Some(&temporary), 0, table.new_event(true, false), 0x001f_0003, named_create, &SEC).unwrap();
     let object = table.get(a, 0).unwrap();
     assert!(table.close(a) && table.close(b));
     assert!(sched::nt_object::lookup_named(&permanent).is_some());
@@ -157,9 +162,40 @@ fn a_permanent_name_outlives_its_handles_and_a_temporary_one_does_not() {
 fn case_sensitivity_follows_the_attributes() {
     let table = NtHandleTable::new();
     let name = path("B3916Exact", 0);
-    let (event, _) = create_in(&table, Some(&name), 0, table.new_event(true, false), 0x001f_0003, named_create).unwrap();
+    let (event, _) = create_in(&table, Some(&name), 0, table.new_event(true, false), 0x001f_0003, named_create, &SEC).unwrap();
     let lower = path("b3916exact", 0);
-    assert_eq!(open_in(&table, &lower, 0, NtObjectType::Event, 0x0010_0000).err(), Some(STATUS_OBJECT_NAME_NOT_FOUND));
-    let folded = open_in(&table, &lower, OBJ_CASE_INSENSITIVE, NtObjectType::Event, 0x0010_0000).unwrap();
+    assert_eq!(open_in(&table, &lower, 0, NtObjectType::Event, 0x0010_0000, &SEC).err(), Some(STATUS_OBJECT_NAME_NOT_FOUND));
+    let folded = open_in(&table, &lower, OBJ_CASE_INSENSITIVE, NtObjectType::Event, 0x0010_0000, &SEC).unwrap();
     assert!(table.close(event) && table.close(folded));
+}
+
+/// A create's descriptor is stored on the new object (defaults from the
+/// creator's token) and every later open, and an `OBJ_OPENIF` create that
+/// finds the object, is checked against it.
+#[test]
+fn a_created_descriptor_decides_later_opens() {
+    let table = NtHandleTable::new();
+    let name = path("b3923_secured_event", 0);
+    let owner_only = Descriptor { control: SE_DACL_PRESENT, owner: None, group: None, sacl: None,
+        dacl: Some(Acl::new(alloc::vec![Ace::allow(0, crate::nt_access::EVENT_ALL_ACCESS, sid::unix_id(1000))])) };
+    let secured = Security { sd: Some(&owner_only), subject: &user };
+    let (event, _) = create_in(&table, Some(&name), 0, table.new_event(true, false), 0x001f_0003, named_create, &secured).unwrap();
+    let stored = table.get(event, 0).unwrap().security().unwrap().get().unwrap();
+    assert_eq!(stored.owner, Some(user(Acting::Process).owner), "owner defaulted from the creator's token");
+    let other = Security { sd: None, subject: &stranger };
+    assert_eq!(open_in(&table, &name, 0, NtObjectType::Event, 0x0010_0000, &other).err(), Some(STATUS_ACCESS_DENIED));
+    let again = path("b3923_secured_event", OBJ_OPENIF);
+    assert_eq!(create_in(&table, Some(&again), OBJ_OPENIF, table.new_event(true, false), 0x0010_0000, named_create, &other).err(), Some(STATUS_ACCESS_DENIED));
+    let mine = open_in(&table, &name, 0, NtObjectType::Event, 0x0200_0000, &SEC).unwrap();
+    assert_eq!(table.access(mine), Some(crate::nt_access::EVENT_ALL_ACCESS));
+    for handle in [event, mine] { assert!(table.close(handle)); }
+}
+
+/// A right the type names no use for is kept by a create, not refused.
+#[test]
+fn a_create_keeps_bits_the_type_does_not_name() {
+    let table = NtHandleTable::new();
+    let (event, _) = create_in(&table, None, 0, table.new_event(true, false), 0x0010_0800, named_create, &SEC).unwrap();
+    assert_eq!(table.access(event), Some(0x0010_0800));
+    assert!(table.close(event));
 }

@@ -10,7 +10,7 @@ const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_TIMEOUT: u64 = 0x0000_0102;
 /// A remover whose port lost its last handle while it waited.
 const STATUS_ABANDONED_WAIT_0: u64 = 0x0000_0080;
-use crate::nt_access::{IO_COMPLETION, IO_COMPLETION_MODIFY_STATE, IO_COMPLETION_QUERY_STATE};
+use crate::nt_access::{IO_COMPLETION_MODIFY_STATE, IO_COMPLETION_QUERY_STATE};
 
 pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == NtService::NtRemoveIoCompletionEx { return Some(remove_io_completion_ex(call)); }
@@ -29,10 +29,10 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
 fn create_io_completion(call: NtCall) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() || call.args.a0 == 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(granted_access) = IO_COMPLETION.grant(crate::nt_obj_sig::ulong(call.args.a1)) else { return STATUS_INVALID_PARAMETER; };
+    let desired_access = crate::nt_obj_sig::ulong(call.args.a1);
     let table = cur.thread_group.nt_handles();
     let object = table.new_completion_port(crate::nt_obj_sig::ulong(call.args.a3));
-    crate::nt_named_object::create(&table, call.args.a2, call.args.a0, object, granted_access)
+    crate::nt_named_object::create(&table, call.args.a2, call.args.a0, object, desired_access)
 }
 
 /// Post one completion packet from the five-argument service shape. The key,

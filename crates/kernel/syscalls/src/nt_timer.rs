@@ -12,7 +12,7 @@ const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 const STATUS_TIMER_RESUME_IGNORED: u64 = 0x4000_0025;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-use crate::nt_access::{TIMER, TIMER_MODIFY_STATE};
+use crate::nt_access::TIMER_MODIFY_STATE;
 const NT_EPOCH_OFFSET_NS: u64 = 11_644_473_600_000_000_000;
 
 /// Create, arm, or cancel a waitable native timer. Relative NT due times are
@@ -30,8 +30,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     Some(match object {
         NtObjectCall::CreateTimer { handle, desired_access, attributes, timer_type } => {
             if timer_type > 1 { return Some(STATUS_INVALID_PARAMETER); }
-            let Some(granted_access) = TIMER.grant(desired_access) else { return Some(STATUS_INVALID_PARAMETER); };
-            crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_timer(timer_type == 0), granted_access)
+            crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_timer(timer_type == 0), desired_access)
         }
         NtObjectCall::CancelTimer { handle, previous } => {
             let native = sched::nt_object::NtHandle::from_raw(handle);

@@ -100,6 +100,13 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         },
         None => sched::nt_object::process_token(parent_task),
     };
+    // Descriptors the process and thread attributes name are stored on the
+    // new objects: the process's defaulted from the creator's token, the
+    // thread's from the new process's.
+    let descriptor = |attributes: Option<syscall::UserPtr<u8>>| crate::nt_named_object::read_attributes(attributes.map_or(0, |ptr| ptr.as_u64()))
+        .and_then(crate::nt_named_object::creation_descriptor);
+    let process_sd = match descriptor(c.process_attributes) { Ok(sd) => sd, Err(status) => return status };
+    let thread_sd = match descriptor(c.thread_attributes) { Ok(sd) => sd, Err(status) => return status };
     let Some((image, image_path)) = image_paths(attrs.image_name) else { return INVALID_PARAMETER; };
     let Some((command, environment, current_directory, current_directory_handle, console_handle, standard_handles)) =
         process_parameters(c.process_parameters) else { return INVALID_PARAMETER; };
@@ -109,6 +116,12 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let request = build::OwnedRequest { parent: parent.clone(), image, image_path, command, environment, current_directory,
         current_directory_handle, handles };
     let (child, continuation) = match build::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
+    if let Some(sd) = process_sd.as_ref() {
+        child.thread_group.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
+    }
+    if let Some(sd) = thread_sd.as_ref() {
+        child.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(&child).subject()));
+    }
     let table = cur.thread_group.nt_handles();
     // The returned handles record mapped rights (MAXIMUM_ALLOWED is every
     // right) and the inheritance their object attributes ask for.

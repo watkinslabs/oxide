@@ -69,7 +69,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     };
     let type_access = if thread { &crate::nt_access::THREAD } else { &crate::nt_access::PROCESS };
     if !valid_object_attributes(attributes) { return Some(STATUS_INVALID_PARAMETER); }
-    let access = match crate::nt_process_policy::process_granted_access(desired_access, type_access, SYNCHRONIZE) { Ok(access) => access, Err(status) => return Some(status) };
     let process_id = match uaccess::get_user_u64(client_id.as_u64()) { Ok(value) => value, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
     let Some(thread_id_address) = client_id.as_u64().checked_add(8) else { return Some(STATUS_INVALID_PARAMETER); };
     let thread_id = match uaccess::get_user_u64(thread_id_address) { Ok(value) => value, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
@@ -97,6 +96,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     }
     if !task.is_nt_personality() { return Some(STATUS_INVALID_CID); }
     let object = if thread { sched::nt_object::thread_object(&task) } else { sched::nt_object::process_object(&task) };
+    let sd = object.security().and_then(|cell| cell.get());
+    let effective = || crate::nt_named_object::caller_subject(crate::nt_named_create::Acting::Effective);
+    let access = match crate::nt_process_policy::process_granted_access(desired_access, type_access, SYNCHRONIZE, sd.as_deref(), &effective) { Ok(access) => access, Err(status) => return Some(status) };
     let Some(native) = table.insert(object, access) else { return Some(STATUS_NO_MEMORY); };
     let _ = table.set_flags(native, crate::nt_named_create::handle_flags(attribute_word(attributes)));
     if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {

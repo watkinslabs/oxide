@@ -200,11 +200,11 @@ pub(super) fn server_open_mapping(args: u64, request_size: u32, table: &sched::n
     let Ok(access) = uaccess::get_user_u32(access_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(attributes) = uaccess::get_user_u32(attributes_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let path = match wine_object_path(args, request_size, table) {
-        Ok(Some((path, _))) => path,
-        Ok(None) => return server_reply(args, crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD),
+        Ok(crate::nt_directory::WineObject { path: Some(path), .. }) => path,
+        Ok(_) => return server_reply(args, crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD),
         Err(status) => return server_reply(args, status),
     };
-    let handle = match crate::nt_named_create::open_in(table, &path, attributes, sched::nt_object::NtObjectType::Section, access) {
+    let handle = match crate::nt_named_create::open_in(table, &path, attributes, sched::nt_object::NtObjectType::Section, access, &crate::nt_named_object::OPEN) {
         Ok(handle) => handle, Err(status) => return server_reply(args, status),
     };
     let Some(reply_address) = wine_arg(args, SERVER_REPLY_HANDLE) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };

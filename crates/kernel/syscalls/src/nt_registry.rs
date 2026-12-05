@@ -15,7 +15,6 @@ const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 use crate::nt_registry_reply::STATUS_NO_MORE_ENTRIES;
 const STATUS_PENDING: u64 = 0x0000_0103;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_CANCELLED: u64 = 0xc000_0120;
 const KEY_NOTIFY: u32 = 0x0010;
 const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
@@ -31,7 +30,7 @@ use crate::nt_registry_frames::*;
 
 mod hive;
 mod notify;
-mod security;
+pub(crate) mod security;
 mod services;
 pub use notify::cancel;
 use notify::notify_registry_key;
@@ -41,7 +40,6 @@ use notify::notify_registry_key;
 pub fn dispatch(call: NtCall) -> Option<u64> {
     // One list names the registry-owned services, so the endpoint guard below
     // can never claim a service this ladder would not have answered.
-    if let Some(status) = security::object_security(call) { return Some(status); }
     let handler: fn(NtCall) -> u64 = match call.service {
         NtService::RtlOpenCurrentUser => open_current_user,
         NtService::OpenKey | NtService::NtOpenKeyEx => open_key,
@@ -100,7 +98,7 @@ fn registry_key_object(remote: u64, transport: Arc<dyn sched::nt_object::NtRegis
 fn open_current_user(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !current.is_nt_personality() || call.args.a1 == 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(access) = crate::nt_access::KEY.grant(crate::nt_ulong::ulong(call.args.a0) as u32) else { return STATUS_ACCESS_DENIED; };
+    let access = match crate::nt_access::open_access(&crate::nt_access::KEY, crate::nt_ulong::ulong(call.args.a0) as u32) { Ok(access) => access, Err(status) => return status };
     let Some(transport) = current_transport() else { return STATUS_UNSUCCESSFUL; };
     let handles = current.thread_group.nt_handles();
     let object = registry_key_object(0x8000_0001, transport, false);
@@ -119,7 +117,6 @@ fn open_key(call: NtCall) -> u64 {
     if !current.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
     if call.service == NtService::NtOpenKeyEx && crate::nt_ulong::ulong(call.args.a3) != 0 { return STATUS_INVALID_PARAMETER; }
     let desired = crate::nt_ulong::ulong(call.args.a1) as u32;
-    if !crate::nt_access::KEY.admitted(desired) { return STATUS_ACCESS_DENIED; }
     let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => return status };
     // The registry owner checks `desired` against the key's descriptor and
     // answers the rights granted, which the handle then carries (`31ac§3`).
@@ -140,7 +137,6 @@ fn create_key(call: NtCall) -> u64 {
     // Symbolic-link keys have no owner in the registry service yet.
     if options & registry_wire::REG_OPTION_CREATE_LINK != 0 { return STATUS_INVALID_PARAMETER; }
     let desired = crate::nt_ulong::ulong(call.args.a1) as u32;
-    if !crate::nt_access::KEY.admitted(desired) { return STATUS_ACCESS_DENIED; }
     let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => return status };
     let security = match security::object_attributes_descriptor(call.args.a2) { Ok(security) => security, Err(status) => return status };
     // The class text the created key is given; absent is empty.

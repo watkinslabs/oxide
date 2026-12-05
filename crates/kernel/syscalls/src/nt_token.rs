@@ -113,7 +113,9 @@ fn put_token(cur: &sched::Task, token: Arc<NtToken>, access: u32, flags: u32, ou
 /// Open an existing token: rights admitted as any open, mapped generics;
 /// `attributes` may ask for an inheritable handle. # C: O(1)
 fn open_token(cur: &sched::Task, token: Arc<NtToken>, desired: u32, attributes: u32, out: u64) -> u64 {
-    match crate::nt_access::open_access(&crate::nt_access::TOKEN, desired) {
+    let sd = token.security().get();
+    let effective = || crate::nt_named_object::caller_subject(crate::nt_named_create::Acting::Effective);
+    match crate::nt_access::checked_access(&crate::nt_access::TOKEN, desired, sd.as_deref(), &effective) {
         Ok(access) => put_token(cur, token, access, crate::nt_named_create::handle_flags(attributes), out),
         Err(status) => status,
     }

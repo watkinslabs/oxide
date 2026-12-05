@@ -82,3 +82,23 @@ fn access_check_needs_a_non_anonymous_impersonation_token() {
     assert_eq!(token_kind(TokenKind::Impersonation(0)), Err(STATUS_BAD_IMPERSONATION_LEVEL));
     for level in 1..=3 { assert_eq!(token_kind(TokenKind::Impersonation(level)), Ok(())); }
 }
+
+/// Generic rights refuse the call; a descriptor missing owner or group is
+/// an invalid descriptor.
+#[test]
+fn refused_checks_answer_their_status() {
+    assert_eq!(refusal_status(ntsec::Refusal::GenericNotMapped), 0xc000_00e6);
+    assert_eq!(refusal_status(ntsec::Refusal::InvalidDescriptor), 0xc000_0079);
+}
+
+/// The privilege set reports the entries the check used and is never
+/// reported shorter than a one-entry set.
+#[test]
+fn privilege_set_reports_used_entries_at_least_one_entry_long() {
+    assert_eq!(privilege_record(None), alloc::vec::Vec::<u8>::new());
+    assert_eq!(privilege_set_length(0), 20);
+    let used = privilege_record(Some((8, 0x8000_0002)));
+    assert_eq!(used.len(), PRIVILEGE_ENTRY_BYTES);
+    assert_eq!(privilege_set_length(used.len()), 20);
+    assert_eq!(privilege_set_length(2 * PRIVILEGE_ENTRY_BYTES), 32);
+}

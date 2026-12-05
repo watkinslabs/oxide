@@ -4,6 +4,7 @@
 use super::*;
 
 fn mapped(descr: &ObjectAccess, desired: u32) -> u32 { descr.map(desired) }
+fn nobody() -> ntsec::Subject { ntsec::Subject::from_unix(1000, 1000, &[]) }
 
 #[test]
 fn standard_rights_are_the_published_numbers() {
@@ -78,7 +79,7 @@ fn keyed_event_maps_the_four_generic_rights_and_grants_no_generic_wait() {
     for generic in [GENERIC_READ, GENERIC_WRITE, GENERIC_EXECUTE, GENERIC_ALL] {
         assert_eq!(mapped(&KEYED_EVENT, generic) & SYNCHRONIZE, 0);
     }
-    assert_eq!(KEYED_EVENT.grant(SYNCHRONIZE), Some(SYNCHRONIZE));
+    assert_eq!(handle_access(&KEYED_EVENT, SYNCHRONIZE), SYNCHRONIZE);
     assert_eq!(keyed_event_access(true), KEYEDEVENT_WAKE);
     assert_eq!(keyed_event_access(false), KEYEDEVENT_WAIT);
 }
@@ -90,8 +91,8 @@ fn directory_maps_the_four_generic_rights() {
     assert_eq!(mapped(&DIRECTORY, GENERIC_WRITE), READ_CONTROL | DIRECTORY_CREATE_SUBDIRECTORY | DIRECTORY_CREATE_OBJECT);
     assert_eq!(mapped(&DIRECTORY, GENERIC_EXECUTE), READ_CONTROL | DIRECTORY_TRAVERSE | DIRECTORY_QUERY);
     assert_eq!(mapped(&DIRECTORY, GENERIC_ALL), DIRECTORY_ALL_ACCESS);
-    // A directory answers for no wait-object right.
-    assert!(!DIRECTORY.admitted(SYNCHRONIZE));
+    // A right the type names no use for is kept on an open, not refused.
+    assert_eq!(open_access(&DIRECTORY, SYNCHRONIZE), Ok(SYNCHRONIZE));
 }
 
 #[test]
@@ -119,7 +120,7 @@ fn the_standard_rights_a_loader_asks_for_are_admitted() {
     // the runtime's own object creation carries; refusing it fails the load.
     let request = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE;
     for descr in [&EVENT, &MUTANT, &SEMAPHORE, &TIMER, &IO_COMPLETION, &KEYED_EVENT] {
-        assert_eq!(descr.grant(request), Some(request));
+        assert_eq!(handle_access(descr, request), request);
     }
 }
 
@@ -127,23 +128,24 @@ fn the_standard_rights_a_loader_asks_for_are_admitted() {
 fn a_generic_write_handle_carries_the_specific_modify_right() {
     // The defect this guards: a granted mask that kept the generic bit could
     // not satisfy a later check for the specific right it stands for.
-    assert_eq!(EVENT.grant(GENERIC_WRITE).unwrap() & EVENT_MODIFY_STATE, EVENT_MODIFY_STATE);
-    assert_eq!(SEMAPHORE.grant(GENERIC_WRITE).unwrap() & SEMAPHORE_MODIFY_STATE, SEMAPHORE_MODIFY_STATE);
-    assert_eq!(TIMER.grant(GENERIC_WRITE).unwrap() & TIMER_MODIFY_STATE, TIMER_MODIFY_STATE);
-    assert_eq!(IO_COMPLETION.grant(GENERIC_WRITE).unwrap() & IO_COMPLETION_MODIFY_STATE, IO_COMPLETION_MODIFY_STATE);
-    assert_eq!(MUTANT.grant(GENERIC_READ).unwrap() & MUTANT_QUERY_STATE, MUTANT_QUERY_STATE);
-    assert_eq!(KEYED_EVENT.grant(GENERIC_WRITE).unwrap() & KEYEDEVENT_WAKE, KEYEDEVENT_WAKE);
+    assert_eq!(handle_access(&EVENT, GENERIC_WRITE) & EVENT_MODIFY_STATE, EVENT_MODIFY_STATE);
+    assert_eq!(handle_access(&SEMAPHORE, GENERIC_WRITE) & SEMAPHORE_MODIFY_STATE, SEMAPHORE_MODIFY_STATE);
+    assert_eq!(handle_access(&TIMER, GENERIC_WRITE) & TIMER_MODIFY_STATE, TIMER_MODIFY_STATE);
+    assert_eq!(handle_access(&IO_COMPLETION, GENERIC_WRITE) & IO_COMPLETION_MODIFY_STATE, IO_COMPLETION_MODIFY_STATE);
+    assert_eq!(handle_access(&MUTANT, GENERIC_READ) & MUTANT_QUERY_STATE, MUTANT_QUERY_STATE);
+    assert_eq!(handle_access(&KEYED_EVENT, GENERIC_WRITE) & KEYEDEVENT_WAKE, KEYEDEVENT_WAKE);
 }
 
 #[test]
-fn a_right_no_type_defines_is_refused() {
+fn a_right_no_type_defines_is_kept_not_refused() {
+    // Creates and opens keep every bit the mapping leaves; only a request
+    // mapping to nothing is refused, and only by an open.
     let stray = 0x0000_0800;
     for descr in [&EVENT, &MUTANT, &SEMAPHORE, &TIMER, &IO_COMPLETION, &KEYED_EVENT, &DIRECTORY] {
-        assert!(!descr.admitted(stray));
-        assert_eq!(descr.grant(stray), None);
+        assert_eq!(handle_access(descr, stray), stray);
+        assert_eq!(open_access(descr, stray), Ok(stray));
     }
-    // A mutant answers for no modify-state right of its own.
-    assert!(!MUTANT.admitted(0x0002));
+    assert_eq!(open_access(&MUTANT, 0x0002), Ok(0x0002));
 }
 
 #[test]
@@ -153,21 +155,21 @@ fn a_key_answers_for_every_right_a_runtime_opens_one_with() {
     const KEY_ALL: u32 = 0x000f_003f;
     const KEY_READ: u32 = 0x0002_0019;
     const KEY_WRITE: u32 = 0x0002_0006;
-    assert_eq!(KEY.grant(KEY_ALL), Some(KEY_ALL));
-    assert_eq!(KEY.grant(KEY_READ), Some(KEY_READ));
-    assert_eq!(KEY.grant(KEY_WRITE), Some(KEY_WRITE));
-    assert_eq!(KEY.grant(MAXIMUM_ALLOWED), Some(KEY_ALL_ACCESS));
-    assert_eq!(KEY.grant(GENERIC_READ), Some(KEY_READ));
-    assert_eq!(KEY.grant(GENERIC_WRITE), Some(KEY_WRITE));
+    assert_eq!(open_access(&KEY, KEY_ALL), Ok(KEY_ALL));
+    assert_eq!(open_access(&KEY, KEY_READ), Ok(KEY_READ));
+    assert_eq!(open_access(&KEY, KEY_WRITE), Ok(KEY_WRITE));
+    assert_eq!(open_access(&KEY, MAXIMUM_ALLOWED), Ok(KEY_ALL_ACCESS));
+    assert_eq!(open_access(&KEY, GENERIC_READ), Ok(KEY_READ));
+    assert_eq!(open_access(&KEY, GENERIC_WRITE), Ok(KEY_WRITE));
 }
 
 #[test]
 fn a_key_admits_the_registry_view_a_request_selects() {
     // These bits pick which registry view the request means; a loader asks
     // for one alongside its rights, and refusing it fails a legal open.
-    assert!(KEY.grant(0x0002_0019 | 0x0100).is_some());
-    assert!(KEY.grant(0x0002_0019 | 0x0200).is_some());
-    assert_eq!(KEY.grant(0x0000_0800), None);
+    assert_eq!(open_access(&KEY, 0x0002_0019 | 0x0100), Ok(0x0002_0019 | 0x0100));
+    assert_eq!(open_access(&KEY, 0x0002_0019 | 0x0200), Ok(0x0002_0019 | 0x0200));
+    assert_eq!(open_access(&KEY, 0x0000_0800), Ok(0x0000_0800));
 }
 
 #[test]
@@ -177,14 +179,14 @@ fn a_generic_right_reaches_an_event_handle_only_as_the_rights_it_names() {
     // through untouched, so a handle recorded the raw generic bit. Nothing
     // that later tests a handle's access looks for a generic bit, so the
     // right the caller asked for was absent from the mask it was granted.
-    assert_eq!(EVENT.grant(GENERIC_WRITE), Some(STANDARD_RIGHTS_WRITE | EVENT_MODIFY_STATE));
-    assert_eq!(EVENT.grant(GENERIC_READ), Some(STANDARD_RIGHTS_READ | EVENT_QUERY_STATE));
-    assert_eq!(EVENT.grant(GENERIC_EXECUTE), Some(STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE));
-    assert_eq!(EVENT.grant(GENERIC_ALL), Some(EVENT_ALL_ACCESS));
-    assert_eq!(SEMAPHORE.grant(GENERIC_WRITE), Some(STANDARD_RIGHTS_WRITE | SEMAPHORE_MODIFY_STATE));
-    assert_eq!(SEMAPHORE.grant(GENERIC_ALL), Some(SEMAPHORE_ALL_ACCESS));
-    for mask in [EVENT.grant(GENERIC_ALL), EVENT.grant(GENERIC_WRITE), SEMAPHORE.grant(GENERIC_ALL)] {
-        assert_eq!(mask.unwrap() & (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL), 0);
+    assert_eq!(handle_access(&EVENT, GENERIC_WRITE), (STANDARD_RIGHTS_WRITE | EVENT_MODIFY_STATE));
+    assert_eq!(handle_access(&EVENT, GENERIC_READ), (STANDARD_RIGHTS_READ | EVENT_QUERY_STATE));
+    assert_eq!(handle_access(&EVENT, GENERIC_EXECUTE), (STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE));
+    assert_eq!(handle_access(&EVENT, GENERIC_ALL), (EVENT_ALL_ACCESS));
+    assert_eq!(handle_access(&SEMAPHORE, GENERIC_WRITE), (STANDARD_RIGHTS_WRITE | SEMAPHORE_MODIFY_STATE));
+    assert_eq!(handle_access(&SEMAPHORE, GENERIC_ALL), (SEMAPHORE_ALL_ACCESS));
+    for mask in [handle_access(&EVENT, GENERIC_ALL), handle_access(&EVENT, GENERIC_WRITE), handle_access(&SEMAPHORE, GENERIC_ALL)] {
+        assert_eq!(mask & (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL), 0);
     }
 }
 
@@ -194,15 +196,15 @@ fn setting_an_event_needs_a_right_a_generic_write_handle_now_carries() {
     // 0x4000_0000, and NtSetEvent tests the handle for EVENT_MODIFY_STATE,
     // which that mask does not contain — so the set was refused on a handle
     // whose whole purpose was to permit it.
-    let granted = EVENT.grant(GENERIC_WRITE).unwrap();
+    let granted = handle_access(&EVENT, GENERIC_WRITE);
     assert_eq!(granted & EVENT_MODIFY_STATE, EVENT_MODIFY_STATE);
     assert_eq!(GENERIC_WRITE & EVENT_MODIFY_STATE, 0);
 }
 
 #[test]
-fn an_event_refuses_a_right_it_does_not_answer_for() {
-    assert_eq!(EVENT.grant(EVENT_ALL_ACCESS | 0x0000_0800), None);
-    assert_eq!(EVENT.grant(EVENT_ALL_ACCESS), Some(EVENT_ALL_ACCESS));
+fn an_event_keeps_a_right_it_does_not_answer_for() {
+    assert_eq!(handle_access(&EVENT, EVENT_ALL_ACCESS | 0x0000_0800), EVENT_ALL_ACCESS | 0x0000_0800);
+    assert_eq!(handle_access(&EVENT, EVENT_ALL_ACCESS), (EVENT_ALL_ACCESS));
 }
 
 #[test]
@@ -216,14 +218,14 @@ fn process_and_thread_all_access_carry_every_specific_bit() {
     const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
     const THREAD_RESUME: u32 = 0x1000;
     for right in [THREAD_SET_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, THREAD_RESUME, THREAD_ALL_ACCESS] {
-        assert_eq!(crate::nt_process_policy::process_granted_access(right, &THREAD, SYNCHRONIZE), Ok(right | SYNCHRONIZE));
+        assert_eq!(crate::nt_process_policy::process_granted_access(right, &THREAD, SYNCHRONIZE, None, &nobody), Ok(right | SYNCHRONIZE));
     }
     // Process rights above the low twelve bits: set-limited-information.
     const PROCESS_SET_LIMITED_INFORMATION: u32 = 0x2000;
-    assert!(crate::nt_process_policy::process_granted_access(PROCESS_SET_LIMITED_INFORMATION, &PROCESS, SYNCHRONIZE).is_ok());
+    assert!(crate::nt_process_policy::process_granted_access(PROCESS_SET_LIMITED_INFORMATION, &PROCESS, SYNCHRONIZE, None, &nobody).is_ok());
     // A generic right maps through the type's mapping.
-    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_ALL, &THREAD, SYNCHRONIZE), Ok(THREAD_ALL_ACCESS));
-    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_READ, &THREAD, SYNCHRONIZE),
+    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_ALL, &THREAD, SYNCHRONIZE, None, &nobody), Ok(THREAD_ALL_ACCESS));
+    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_READ, &THREAD, SYNCHRONIZE, None, &nobody),
         Ok(STANDARD_RIGHTS_READ | THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT | SYNCHRONIZE));
 }
 

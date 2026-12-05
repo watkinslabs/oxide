@@ -84,21 +84,54 @@ pub(crate) fn resolve_joined(root: Option<&str>, name: &str, attributes: u32) ->
     resolved.map_err(link_status)
 }
 
+/// Which of the caller's tokens a security decision reads.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Acting {
+    /// The process token: a new descriptor's defaults come from it.
+    Process,
+    /// The thread's token while it impersonates, else the process's: an
+    /// open is checked against it.
+    Effective,
+}
+
+/// The security a create or open carries: the descriptor the caller named
+/// for a new object, and the caller's identity as each decision reads it.
+pub(crate) struct Security<'a> { pub sd: Option<&'a ntsec::Descriptor>, pub subject: &'a dyn Fn(Acting) -> ntsec::Subject }
+
+impl Security<'_> {
+    /// Rights an open of `object` with `desired` records (`nt_access::checked_access`). # C: O(aces * groups)
+    pub(crate) fn open(&self, object: &NtObject, desired: u32) -> Result<u32, u64> {
+        let sd = object.security().and_then(|cell| cell.get());
+        crate::nt_access::checked_access(crate::nt_access::for_type(object.kind()), desired, sd.as_deref(), &|| (self.subject)(Acting::Effective))
+    }
+}
+
+/// All descriptor parts a new object's descriptor takes from its creator's.
+pub(crate) const ALL_PARTS: u32 = ntsec::descriptor::OWNER_SECURITY_INFORMATION | ntsec::descriptor::GROUP_SECURITY_INFORMATION
+    | ntsec::descriptor::DACL_SECURITY_INFORMATION | ntsec::descriptor::SACL_SECURITY_INFORMATION;
+
 /// Create under a resolved name (or none): place `object`, read the outcome
 /// with `outcome`, install a handle with `access` and the flags `attributes`
 /// ask for, and make a newly created name permanent under `OBJ_PERMANENT`.
-/// A refused name returns no handle; a failed install leaves no name.
-/// Returns the handle and the success status. # C: O(depth × N_namespace + N_handles)
-pub(crate) fn create_in(table: &NtHandleTable, path: Option<&str>, attributes: u32, object: Arc<NtObject>, access: u32,
-                        outcome: fn(NamedObjectState, u32) -> (u64, bool)) -> Result<(NtHandle, u64), u64> {
-    let (object, status, created) = match path {
+/// `desired` is the caller's request: a new object's handle records it
+/// mapped (`nt_access::handle_access`, nothing refused). A new object stores the creator's descriptor (defaults from the process
+/// token); an existing one opened under `OBJ_OPENIF` is access-checked as
+/// an open. A refused name returns no handle; a failed install leaves no
+/// name. Returns the handle and the success status. # C: O(depth × N_namespace + N_handles)
+pub(crate) fn create_in(table: &NtHandleTable, path: Option<&str>, attributes: u32, object: Arc<NtObject>, desired: u32,
+                        outcome: fn(NamedObjectState, u32) -> (u64, bool), security: &Security<'_>) -> Result<(NtHandle, u64), u64> {
+    let access = crate::nt_access::handle_access(crate::nt_access::for_type(object.kind()), desired);
+    if let (Some(sd), Some(cell)) = (security.sd, object.security()) { cell.store(sd, ALL_PARTS, Some(&(security.subject)(Acting::Process))); }
+    let (object, status, created, access) = match path {
         Some(path) => {
             let (object, state) = sched::nt_object::publish_as(path, object, case_insensitive(attributes));
             let (status, handle) = outcome(state, attributes);
             if !handle { return Err(status); }
-            (object, status, state == NamedObjectState::Created)
+            let created = state == NamedObjectState::Created;
+            let access = if created { access } else { security.open(&object, desired)? };
+            (object, status, created, access)
         }
-        None => (object, STATUS_SUCCESS, false),
+        None => (object, STATUS_SUCCESS, false, access),
     };
     let Some(handle) = table.insert(Arc::clone(&object), access) else {
         if created { sched::nt_object::unlink(&object); }
@@ -110,15 +143,16 @@ pub(crate) fn create_in(table: &NtHandleTable, path: Option<&str>, attributes: u
 }
 
 /// Open the object at a resolved name: an absent last element, an absent
-/// directory before it, a type other than `kind`, then no right at all.
+/// directory before it, a type other than `kind`, then the rights the
+/// object's descriptor grants (`Security::open`).
 /// # C: O(depth × N_namespace + N_handles)
-pub(crate) fn open_in(table: &NtHandleTable, path: &str, attributes: u32, kind: NtObjectType, desired: u32) -> Result<NtHandle, u64> {
+pub(crate) fn open_in(table: &NtHandleTable, path: &str, attributes: u32, kind: NtObjectType, desired: u32, security: &Security<'_>) -> Result<NtHandle, u64> {
     let object = sched::nt_object::lookup_as(path, case_insensitive(attributes)).map_err(|error| match error {
         sched::nt_object::NameLookupError::NameNotFound => STATUS_OBJECT_NAME_NOT_FOUND,
         sched::nt_object::NameLookupError::PathNotFound => STATUS_OBJECT_PATH_NOT_FOUND,
     })?;
     if object.kind() != kind { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
-    let access = crate::nt_access::open_access(crate::nt_access::for_type(kind), desired)?;
+    let access = security.open(&object, desired)?;
     let handle = table.insert(object, access).ok_or(STATUS_NO_MEMORY)?;
     let _ = table.set_flags(handle, handle_flags(attributes));
     Ok(handle)
@@ -127,7 +161,7 @@ pub(crate) fn open_in(table: &NtHandleTable, path: &str, attributes: u32, kind: 
 /// The `OBJECT_ATTRIBUTES` fields admission reads.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Attributes { pub length: u32, pub root: u64, pub attributes: u32,
-    pub name: Option<(u64, u16)> }
+    pub name: Option<(u64, u16)>, pub sd: u64 }
 
 /// Admit object attributes: a create may omit them, an open may not; the
 /// length must be the x64 record's; a name buffer is WCHAR-aligned and its

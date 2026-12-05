@@ -82,6 +82,7 @@ impl Task {
                 nt_thread_ui_languages: Spinlock::new((0, alloc::vec::Vec::new())),
                 nt_desktop: Spinlock::new(crate::nt_object::ThreadDesktop::default()),
                 nt_impersonation: Spinlock::new(None),
+                nt_security: crate::nt_object::SecurityCell::new(),
                 pid,
                 thread_group,
                 name: Spinlock::new(Task::pack_spawn_name(name)),

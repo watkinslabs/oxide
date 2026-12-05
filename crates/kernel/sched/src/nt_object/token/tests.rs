@@ -189,3 +189,28 @@ fn child_inherits_a_primary_copy() {
     assert_eq!(token.kind(), TokenKind::Primary);
     assert!(!alloc::sync::Arc::ptr_eq(&token, &source));
 }
+
+/// A token's own descriptor carries the high mandatory label with owner,
+/// group and DACL from the token; a duplicate keeps the label and takes its
+/// own defaults; a process or thread object's descriptor lives with the
+/// process or thread, so it outlives the object that answered one open.
+#[test]
+fn token_and_task_objects_carry_their_own_descriptors() {
+    use ntsec::acl::SYSTEM_MANDATORY_LABEL_ACE_TYPE;
+    let token = NtToken::new(1000, 1000);
+    let sd = token.security().get().unwrap();
+    let subject = token.subject();
+    assert_eq!((sd.owner.as_ref(), sd.group.as_ref()), (Some(&subject.owner), Some(&subject.primary_group)));
+    assert_eq!(sd.dacl.as_ref(), Some(&subject.default_dacl));
+    let label = &sd.sacl.as_ref().unwrap().aces[0];
+    assert_eq!((label.kind, label.sid.subs()), (SYSTEM_MANDATORY_LABEL_ACE_TYPE, &[0x3000u32][..]));
+    let copy = token.duplicate(true, 0, &[], &[]).unwrap();
+    assert_eq!(copy.security().get().unwrap().sacl, sd.sacl);
+    let task = alloc::sync::Arc::new(task(0x7a05));
+    let first = crate::nt_object::thread_object(&task);
+    let incoming = ntsec::Descriptor { control: 0, owner: Some(ntsec::sid::administrators()), group: None, sacl: None, dacl: None };
+    first.security().unwrap().store(&incoming, ntsec::descriptor::OWNER_SECURITY_INFORMATION, None);
+    drop(first);
+    let second = crate::nt_object::thread_object(&task);
+    assert_eq!(second.security().unwrap().get().unwrap().owner, Some(ntsec::sid::administrators()));
+}

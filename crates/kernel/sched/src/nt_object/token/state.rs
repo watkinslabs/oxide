@@ -80,6 +80,8 @@ pub struct NtToken {
     privileges: Spinlock<Vec<NtTokenPrivilege>, TaskListClass>,
     default_dacl: Spinlock<Option<Vec<u8>>, TaskListClass>,
     session_id: AtomicU32,
+    /// The token object's own descriptor (`label_descriptor`).
+    security: super::super::SecurityCell,
 }
 
 impl NtToken {
@@ -98,7 +100,8 @@ impl NtToken {
         Self { uid, gid, token_id: next_luid(), modified_id: AtomicU64::new(next_luid()), kind: TokenKind::Primary,
             elevation: TOKEN_ELEVATION_TYPE_DEFAULT, owner: subject.owner.to_vec(), primary_group: subject.primary_group.to_vec(),
             groups: Spinlock::new(token_groups(&subject)), privileges: Spinlock::new(privileges),
-            default_dacl: Spinlock::new(default_dacl), session_id: AtomicU32::new(syscall::nt_exec::INTERACTIVE_SESSION) }
+            default_dacl: Spinlock::new(default_dacl), session_id: AtomicU32::new(syscall::nt_exec::INTERACTIVE_SESSION),
+            security: super::super::SecurityCell::holding(label_descriptor(&subject)) }
     }
 
     /// Deep copy as a primary token or an impersonation token at `level`;
@@ -120,10 +123,14 @@ impl NtToken {
             group
         }).collect();
         let privileges = self.privileges().into_iter().filter(|privilege| !remove_privileges.contains(&privilege.luid)).collect();
-        Ok(Self { uid: self.uid, gid: self.gid, token_id: next_luid(), modified_id: AtomicU64::new(modified_id), kind,
+        let copy = Self { uid: self.uid, gid: self.gid, token_id: next_luid(), modified_id: AtomicU64::new(modified_id), kind,
             elevation: self.elevation, owner: self.owner.clone(), primary_group: self.primary_group.clone(),
             groups: Spinlock::new(groups), privileges: Spinlock::new(privileges),
-            default_dacl: Spinlock::new(self.default_dacl()), session_id: AtomicU32::new(self.session_id()) })
+            default_dacl: Spinlock::new(self.default_dacl()), session_id: AtomicU32::new(self.session_id()),
+            security: super::super::SecurityCell::new() };
+        let label = self.security.get().map_or_else(|| label_descriptor(&copy.subject()), |sd| (*sd).clone());
+        copy.security.store(&label, ntsec::descriptor::LABEL_SECURITY_INFORMATION, Some(&copy.subject()));
+        Ok(copy)
     }
 
     /// The security context this token acts in, for an access check: its
@@ -209,8 +216,27 @@ impl NtToken {
     pub fn set_default_dacl(&self, acl: Option<Vec<u8>>) { *self.default_dacl.lock() = acl; }
     pub fn session_id(&self) -> u32 { self.session_id.load(Ordering::Acquire) }
     pub fn set_session_id(&self, value: u32) { self.session_id.store(value, Ordering::Release); }
+    /// The token object's descriptor cell. # C: O(1)
+    pub fn security(&self) -> &super::super::SecurityCell { &self.security }
     /// A changed token gets a new modified id. # C: O(1)
     fn touch(&self) { self.modified_id.store(next_luid(), Ordering::Release); }
+}
+
+/// `SECURITY_MANDATORY_HIGH_RID`: every token's integrity level.
+const MANDATORY_HIGH_RID: u32 = 0x3000;
+/// `SECURITY_MANDATORY_LABEL_AUTHORITY`.
+const MANDATORY_LABEL_AUTHORITY: u64 = 16;
+/// `SYSTEM_MANDATORY_LABEL_NO_WRITE_UP`.
+const LABEL_NO_WRITE_UP: u32 = 0x1;
+
+/// A token's own descriptor: the high mandatory label, with owner, group
+/// and DACL from the token's own defaults. # C: O(groups)
+fn label_descriptor(subject: &ntsec::Subject) -> ntsec::Descriptor {
+    use ntsec::{acl::SYSTEM_MANDATORY_LABEL_ACE_TYPE, descriptor::{SE_SACL_PRESENT, LABEL_SECURITY_INFORMATION}};
+    let label = ntsec::Ace { kind: SYSTEM_MANDATORY_LABEL_ACE_TYPE, flags: 0, mask: LABEL_NO_WRITE_UP,
+        sid: ntsec::Sid::new(MANDATORY_LABEL_AUTHORITY, &[MANDATORY_HIGH_RID]) };
+    let sd = ntsec::Descriptor { control: SE_SACL_PRESENT, owner: None, group: None, sacl: Some(ntsec::Acl::new(alloc::vec![label])), dacl: None };
+    ntsec::Descriptor::stored(None, &sd, LABEL_SECURITY_INFORMATION, Some(subject))
 }
 
 /// Token groups as fixed SID slots: every identity SID is at most two

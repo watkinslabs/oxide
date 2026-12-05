@@ -126,7 +126,7 @@ use super::*;
 #[test]
 fn the_loader_mask_for_a_module_section_is_admitted() {
     let loader = STANDARD_RIGHTS_REQUIRED | SECTION_QUERY | SECTION_MAP_READ | SECTION_MAP_EXECUTE;
-    assert!(crate::nt_access::SECTION.admitted(loader));
+    assert_eq!(crate::nt_access::handle_access(&crate::nt_access::SECTION, loader), loader);
     assert_eq!(crate::nt_access::SECTION.map(loader), loader);
 }
 
@@ -136,14 +136,13 @@ fn a_generic_right_reaches_the_object_as_the_specific_rights_it_names() {
     const GENERIC_ALL: u32 = 0x1000_0000;
     assert_eq!(crate::nt_access::SECTION.map(GENERIC_READ), STANDARD_RIGHTS_READ | SECTION_QUERY | SECTION_MAP_READ);
     assert_eq!(crate::nt_access::SECTION.map(GENERIC_ALL), SECTION_ALL_ACCESS);
-    assert!(crate::nt_access::SECTION.admitted(GENERIC_READ) && crate::nt_access::SECTION.admitted(GENERIC_ALL));
 }
 
 #[test]
-fn a_right_this_type_does_not_answer_for_is_refused() {
-    // Bit 6 of the specific range names no section right.
-    assert!(!crate::nt_access::SECTION.admitted(0x0040));
-    assert!(crate::nt_access::SECTION.admitted(SECTION_VALID_ACCESS));
+fn a_right_this_type_does_not_answer_for_is_kept() {
+    // Bit 6 of the specific range names no section right; a create keeps it.
+    assert_eq!(crate::nt_access::handle_access(&crate::nt_access::SECTION, 0x0040), 0x0040);
+    assert_eq!(crate::nt_access::handle_access(&crate::nt_access::SECTION, SECTION_VALID_ACCESS), SECTION_VALID_ACCESS);
 }
 
 /// The loader opens a named section asking for whatever the type grants
@@ -152,5 +151,5 @@ fn a_right_this_type_does_not_answer_for_is_refused() {
 fn a_request_for_whatever_the_type_grants_reaches_the_object_as_every_right() {
     const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
     assert_eq!(crate::nt_access::SECTION.map(MAXIMUM_ALLOWED), SECTION_ALL_ACCESS);
-    assert!(crate::nt_access::SECTION.admitted(MAXIMUM_ALLOWED));
+    assert_eq!(crate::nt_access::handle_access(&crate::nt_access::SECTION, MAXIMUM_ALLOWED), SECTION_ALL_ACCESS);
 }

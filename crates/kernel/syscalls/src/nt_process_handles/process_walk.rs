@@ -69,9 +69,12 @@ pub(super) fn next(call: syscall::nt::NtCall) -> u64 {
     let mut position = last;
     while let Some(pid) = nt_thread_enum::next_of(&order, position, backwards) {
         position = Some(pid);
-        let Ok(granted) = crate::nt_process_policy::process_granted_access(access, &crate::nt_access::PROCESS, SYNCHRONIZE) else { continue; };
         let Some(task) = sched::registry::lookup(pid) else { continue; };
-        let Some(handle) = table.insert(sched::nt_object::process_object(&task), granted) else { return STATUS_NO_MEMORY; };
+        let object = sched::nt_object::process_object(&task);
+        let sd = object.security().and_then(|cell| cell.get());
+        let effective = || crate::nt_named_object::caller_subject(crate::nt_named_create::Acting::Effective);
+        let Ok(granted) = crate::nt_process_policy::process_granted_access(access, &crate::nt_access::PROCESS, SYNCHRONIZE, sd.as_deref(), &effective) else { continue; };
+        let Some(handle) = table.insert(object, granted) else { return STATUS_NO_MEMORY; };
         let _ = table.set_flags(handle, nt_thread_enum::handle_flags_from_attributes(attributes));
         if uaccess::put_user_u64(out, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
         return STATUS_SUCCESS;

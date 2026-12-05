@@ -136,7 +136,9 @@ mod nt_critical;
 mod nt_printf;
 #[path = "nt_security.rs"]
 mod nt_security;
-mod nt_default_descriptor;
+mod nt_object_security_policy;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_object_security;
 mod nt_section_share;
 #[path = "nt_time.rs"]
 mod nt_time;

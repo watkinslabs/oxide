@@ -13,6 +13,7 @@
 //! - wait_block: multi-object wait registrations woken by an object's signal.
 //! - dispatcher: signal-removal lock and atomic wait-all acquisition.
 //! - registry_endpoint: one process's registry connection and its exchange gate.
+//! - security: the stored security descriptor of each object identity.
 //! - system_process: system-process marking and the shared shutdown event.
 //! - tests: object identity, signaling, and handle lifetime coverage.
 
@@ -36,6 +37,7 @@ mod object;
 mod pipe;
 mod registry_key;
 mod registry_endpoint;
+mod security;
 mod system_process;
 mod timer;
 mod token;
@@ -57,6 +59,7 @@ pub use job::{assign as assign_job, breakaway_admitted, place_new_process, proce
     JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS};
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
 pub use mutant::{abandon_owned_mutants, server_count as mutant_server_count, NtMutant};
+pub use security::SecurityCell;
 pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use registry_key::{NtRegistryKey, NtRegistryTransport, RegistryWatch, RegistryWatchEnd};
 pub use system_process::{is_system, make_system, shutdown_event, Marking};

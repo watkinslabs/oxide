@@ -20,11 +20,12 @@ pub(crate) fn read_attributes(pointer: u64) -> Result<Option<Attributes>, u64> {
     let root = uaccess::get_user_u64(pointer + crate::nt_object_name::ATTRIBUTES_ROOT_DIRECTORY).map_err(fault)?;
     let name = uaccess::get_user_u64(pointer + crate::nt_object_name::ATTRIBUTES_OBJECT_NAME).map_err(fault)?;
     let attributes = uaccess::get_user_u32(pointer + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).map_err(fault)?;
+    let sd = uaccess::get_user_u64(pointer + crate::nt_object_name::ATTRIBUTES_SECURITY_DESCRIPTOR).map_err(fault)?;
     let name = if name == 0 { None } else {
         let length = uaccess::get_user_u32(name).map_err(fault)? as u16;
         Some((uaccess::get_user_u64(name + crate::nt_object_name::NAME_BUFFER).map_err(fault)?, length))
     };
-    Ok(Some(Attributes { length, root, attributes, name }))
+    Ok(Some(Attributes { length, root, attributes, name, sd }))
 }
 
 fn read_units(buffer: u64, length: u16) -> Result<String, u64> {
@@ -53,6 +54,28 @@ pub(crate) fn resolve(table: &NtHandleTable, attrs: &Attributes) -> Result<Strin
     resolve_joined(root.as_deref(), &name, attrs.attributes)
 }
 
+/// The caller's identity as a security decision reads it. # C: O(groups)
+pub(crate) fn caller_subject(acting: Acting) -> ntsec::Subject {
+    let Some(cur) = sched::live::current() else { return ntsec::Subject::from_unix(u32::MAX, u32::MAX, &[]); };
+    match acting {
+        Acting::Process => sched::nt_object::process_token(cur).subject(),
+        Acting::Effective => sched::nt_object::effective_token(cur).subject(),
+    }
+}
+
+/// The security of an open: no descriptor, the caller's identity. # C: O(1)
+pub(crate) const OPEN: Security<'static> = Security { sd: None, subject: &caller_subject };
+
+/// The descriptor a create's attributes name, captured; none when the
+/// record names none or its length is not admitted. A descriptor of another
+/// revision is `STATUS_UNKNOWN_REVISION`, a malformed one
+/// `STATUS_INVALID_SECURITY_DESCR`. # C: O(descriptor)
+pub(crate) fn creation_descriptor(attrs: Option<Attributes>) -> Result<Option<ntsec::Descriptor>, u64> {
+    let Some(a) = attrs.filter(|a| a.length == OBJECT_ATTRIBUTES_BYTES && a.sd != 0) else { return Ok(None); };
+    let bytes = crate::nt_descriptor_capture::capture(a.sd)?;
+    ntsec::Descriptor::decode(&bytes).map(Some).ok_or(crate::nt_descriptor_capture::STATUS_INVALID_SECURITY_DESCR)
+}
+
 fn publish_out(table: &NtHandleTable, handle: NtHandle, out: u64, status: u64) -> u64 {
     if uaccess::put_user_u64(out, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
     status
@@ -73,26 +96,27 @@ pub(crate) fn create_with(table: &NtHandleTable, attr: u64, out: u64, object: Ar
                           outcome: fn(NamedObjectState, u32) -> (u64, bool)) -> u64 {
     if uaccess::put_user_u64(out, 0).is_err() { return STATUS_INVALID_PARAMETER; }
     let attrs = match read_attributes(attr) { Ok(attrs) => attrs.map(|a| Attributes { attributes: a.attributes | forced, ..a }), Err(status) => return status };
+    let sd = match creation_descriptor(attrs) { Ok(sd) => sd, Err(status) => return status };
     if let Err(status) = admit_attributes(attrs, false) { return status; }
     let flags = attrs.map_or(0, |a| a.attributes);
     let path = match attrs.filter(|_| names_object(attrs)) {
         Some(attrs) => match resolve(table, &attrs) { Ok(path) => Some(path), Err(status) => return status },
         None => None,
     };
-    match create_in(table, path.as_deref(), flags, object, access, outcome) {
+    match create_in(table, path.as_deref(), flags, object, access, outcome, &Security { sd: sd.as_ref(), subject: &caller_subject }) {
         Ok((handle, status)) => publish_out(table, handle, out, status),
         Err(status) => status,
     }
 }
 
 /// Open service: name lookup, then the rights an open records
-/// (`nt_access::open_access`), then the handle. # C: O(depth × N_namespace + N_handles)
+/// (`Security::open`), then the handle. # C: O(depth × N_namespace + N_handles)
 pub(crate) fn open(table: &NtHandleTable, attr: u64, out: u64, kind: NtObjectType, desired: u32) -> u64 {
     if uaccess::put_user_u64(out, 0).is_err() { return STATUS_INVALID_PARAMETER; }
     let attrs = match read_attributes(attr) { Ok(attrs) => attrs, Err(status) => return status };
     let path = match named_path(table, attrs) { Ok(path) => path, Err(status) => return status };
     let flags = attrs.map_or(0, |a| a.attributes);
-    match open_in(table, &path, flags, kind, desired) { Ok(handle) => publish_out(table, handle, out, STATUS_SUCCESS), Err(status) => status }
+    match open_in(table, &path, flags, kind, desired, &OPEN) { Ok(handle) => publish_out(table, handle, out, STATUS_SUCCESS), Err(status) => status }
 }
 
 /// The resolved path an open's record names: admitted, named (an unrooted

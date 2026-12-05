@@ -4,3 +4,4 @@ mod codec;
 mod access;
 mod inherit;
 mod subject;
+mod mode;

@@ -1,22 +1,15 @@
-//! Baseline self-relative security descriptors for the Windows personality.
+//! Security-descriptor records and the access check for the Windows personality.
 
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::{vec, vec::Vec};
-use syscall::{nt::{NtCall, NtObjectCall}, SyscallArgs};
+use syscall::{nt::NtCall, SyscallArgs};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
-const READ_CONTROL: u32 = 0x0002_0000;
-const OWNER: u32 = 0x0000_0001;
-const GROUP: u32 = 0x0000_0002;
-const DACL: u32 = 0x0000_0004;
-const SACL: u32 = 0x0000_0008;
-const LABEL: u32 = 0x0000_0010;
 const SECURITY_DESCRIPTOR_REVISION: u8 = 1;
 const SID_REVISION: u8 = 1;
 const SID_MAX_SUB_AUTHORITIES: u8 = 15;
@@ -26,7 +19,7 @@ const DACL_DEFAULTED: u16 = 0x0008;
 const SACL_PRESENT: u16 = 0x0010;
 const SACL_DEFAULTED: u16 = 0x0020;
 const TOKEN_QUERY: u32 = 0x0008;
-const STATUS_UNKNOWN_REVISION: u64 = 0xc000_005a;
+const STATUS_UNKNOWN_REVISION: u64 = 0xc000_0058;
 const STATUS_INVALID_SECURITY_DESCR: u64 = 0xc000_0079;
 const STATUS_PRIVILEGE_NOT_HELD: u64 = 0xc000_0061;
 const DACL_OFFSET: u64 = 16;
@@ -44,9 +37,9 @@ const SECURITY_CONTROL_WORD_BYTES: usize = 4;
 const ABSOLUTE_DESCRIPTOR_BYTES: u32 = 40;
 const MAX_SECURITY_COMPONENT_BYTES: usize = 0x10000;
 
-/// Query the stable baseline descriptor attached to an NT object handle.
-/// Linux credentials supply the owner/group identity; no Linux syscall path
-/// reaches this adapter. # C: O(1) plus usercopy
+/// Descriptor-record services (`Rtl*SecurityDescriptor`, the security-object
+/// lifecycle) and `NtAccessCheck`; object descriptors are
+/// `nt_object_security`'s. # C: O(1) plus usercopy
 pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == syscall::nt::NtService::RtlSelfRelativeToAbsoluteSD {
         return Some(self_relative_to_absolute(call));
@@ -106,21 +99,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         return Some(STATUS_SUCCESS);
     }
     if call.service == syscall::nt::NtService::NtAccessCheck { return Some(access_check(call)); }
-    let Ok(NtObjectCall::QuerySecurity { handle, security_information, descriptor, length, return_length }) = syscall::nt::decode_object(call) else { return None; };
-    let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
-    if !cur.is_nt_personality() || security_information == 0 || security_information & !(OWNER | GROUP | DACL | SACL | LABEL) != 0 { return Some(STATUS_INVALID_PARAMETER); }
-    if security_information & (SACL | LABEL) != 0 { return Some(STATUS_ACCESS_DENIED); }
-    let table = cur.thread_group.nt_handles();
-    let native = sched::nt_object::NtHandle::from_raw(handle);
-    if table.get(native, READ_CONTROL).is_none() { return Some(if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); }
-    let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
-    let gid = cur.security.creds.egid.load(core::sync::atomic::Ordering::Acquire);
-    let bytes = crate::nt_default_descriptor::descriptor_bytes(security_information, uid, gid);
-    let required = bytes.len() as u32;
-    if let Some(out) = return_length { if uaccess::put_user_u32(out.as_u64(), required).is_err() { return Some(STATUS_INVALID_PARAMETER); } }
-    if descriptor.as_u64() == 0 || length < required { return Some(STATUS_BUFFER_TOO_SMALL); }
-    if uaccess::copy_to_user(descriptor.as_u64(), &bytes).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-    Some(STATUS_SUCCESS)
+    None
 }
 
 fn self_relative_to_absolute(call: NtCall) -> u64 {
@@ -330,7 +309,7 @@ fn new_security_object(output: u64) -> u64 {
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
     let gid = cur.security.creds.egid.load(core::sync::atomic::Ordering::Acquire);
-    let bytes = crate::nt_default_descriptor::descriptor_bytes(OWNER | GROUP | DACL, uid, gid);
+    let bytes = crate::nt_object_security_policy::new_object_record(uid, gid);
     let allocation = crate::nt_heap::dispatch(NtCall { service: syscall::nt::NtService::AllocateHeap,
         args: SyscallArgs { a0: 1, a1: 0, a2: bytes.len() as u64, a3: 0, a4: 0, a5: 0 } });
     let Some(descriptor) = allocation.filter(|address| *address != 0) else { return STATUS_NO_MEMORY; };
@@ -426,7 +405,6 @@ fn get_dacl(descriptor: u64, present: u64, dacl: u64, defaulted: u64) -> u64 {
 
 fn access_check(call: NtCall) -> u64 {
     const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
-    const PRIVILEGE_SET_BYTES: u32 = 20;
     let Some(granted) = crate::nt_dispatch::stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
     let Some(access_status) = crate::nt_dispatch::stack_argument(7) else { return STATUS_INVALID_PARAMETER; };
     let arguments = crate::nt_access_check_policy::args(
@@ -447,21 +425,26 @@ fn access_check(call: NtCall) -> u64 {
     // Only an impersonation token above the anonymous level checks access.
     if let Err(status) = crate::nt_access_check_policy::token_kind(token.kind()) { return status; }
     let capacity = uaccess::get_user_u32(call.args.a5).unwrap_or(0);
-    if uaccess::put_user_u32(call.args.a5, PRIVILEGE_SET_BYTES).is_err() { return STATUS_ACCESS_VIOLATION; }
-    if capacity < PRIVILEGE_SET_BYTES { return 0xc000_0023; }
-    if uaccess::copy_to_user(call.args.a4, &[0u8; PRIVILEGE_SET_BYTES as usize]).is_err() { return STATUS_ACCESS_VIOLATION; }
     let Some(mapping) = read_mapping(call.args.a3) else { return STATUS_ACCESS_VIOLATION; };
     let mapping = ntsec::Mapping { read: mapping[0], write: mapping[1], execute: mapping[2], all: mapping[3] };
     let bytes = match crate::nt_descriptor_capture::capture(call.args.a0) { Ok(bytes) => bytes, Err(status) => return status };
     let Some(sd) = ntsec::Descriptor::decode(&bytes) else { return STATUS_INVALID_SECURITY_DESCR; };
-    // One access check decides for this service and for the registry owner.
-    let (allowed, status) = match ntsec::access_check(&sd, &token.subject(), arguments.desired_access, &mapping) {
-        Ok(granted) => (granted, STATUS_SUCCESS),
-        Err(ntsec::Denied::AccessDenied) => (0, STATUS_ACCESS_DENIED),
-        Err(ntsec::Denied::PrivilegeNotHeld) => (0, STATUS_PRIVILEGE_NOT_HELD),
-        Err(ntsec::Denied::InvalidDescriptor) => return STATUS_INVALID_SECURITY_DESCR,
+    // One access check decides for this service and for every open.
+    let checked = match ntsec::token_access_check(&sd, &token.subject(), arguments.desired_access, &mapping) {
+        Ok(checked) => checked,
+        Err(refusal) => return crate::nt_access_check_policy::refusal_status(refusal),
     };
-    if uaccess::put_user_u32(granted, allowed).is_err() || uaccess::put_user_u32(access_status, status as u32).is_err() { return STATUS_ACCESS_VIOLATION; }
+    let record = crate::nt_access_check_policy::privilege_record(checked.privilege);
+    let required = crate::nt_access_check_policy::privilege_set_length(record.len());
+    if uaccess::put_user_u32(call.args.a5, required).is_err() { return STATUS_ACCESS_VIOLATION; }
+    if capacity < required { return STATUS_BUFFER_TOO_SMALL; }
+    let status = match checked.status { Ok(()) => STATUS_SUCCESS, Err(ntsec::Denied::PrivilegeNotHeld) => STATUS_PRIVILEGE_NOT_HELD, Err(_) => STATUS_ACCESS_DENIED };
+    let count = (record.len() / crate::nt_access_check_policy::PRIVILEGE_ENTRY_BYTES) as u32;
+    if uaccess::put_user_u32(call.args.a4, count).is_err()
+        || uaccess::copy_to_user(call.args.a4 + crate::nt_access_check_policy::PRIVILEGE_SET_HEADER_BYTES, &record).is_err()
+        || uaccess::put_user_u32(access_status, status as u32).is_err() || uaccess::put_user_u32(granted, checked.granted).is_err() {
+        return STATUS_ACCESS_VIOLATION;
+    }
     STATUS_SUCCESS
 }
 
