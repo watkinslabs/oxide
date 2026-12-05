@@ -106,6 +106,11 @@ fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, r
     if let Some(name) = file.as_ref().and_then(|file| crate::nt_file_name_vfs::object_name(file)) {
         return query_file_name(&name, output, length, return_length);
     }
+    // A file opened on a device is named by its device, with the overflow
+    // ladder a file name answers with.
+    if let Some(name) = object.device_file().and_then(|open| sched::nt_object::object_name(open.device())) {
+        return query_file_name(&name, output, length, return_length);
+    }
     let name = sched::nt_object::object_name(object).unwrap_or_default();
     if name.is_empty() {
         if return_length != 0 && uaccess::put_user_u32(return_length, OBJECT_NAME_HEADER_BYTES as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }

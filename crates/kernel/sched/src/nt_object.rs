@@ -49,7 +49,7 @@ pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBoo
 pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 pub use file_delete::NtDeleteOnClose;
 pub use file_share::NtFileShare;
-pub use identity::{process_object, process_object_of, thread_object, CanonicalObject};
+pub use identity::{group_process_object, process_object, process_object_of, thread_object, CanonicalObject};
 pub use handle::{HandleError, NtHandle, NtHandleTable, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE};
 pub use job::{assign as assign_job, breakaway_admitted, place_new_process, process_job,
     release_process as release_job_process, JobError, NtJob, NtJobLimits,

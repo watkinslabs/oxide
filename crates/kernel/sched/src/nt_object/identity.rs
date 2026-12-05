@@ -16,6 +16,8 @@ pub struct CanonicalObject(Spinlock<Weak<NtObject>, TaskListClass>);
 impl CanonicalObject {
     /// An empty slot. # C: O(1)
     pub const fn new() -> Self { Self(Spinlock::new(Weak::new())) }
+    /// The object while something references it. # C: O(1)
+    pub fn existing(&self) -> Option<Arc<NtObject>> { self.0.lock().upgrade() }
     fn get_or(&self, make: impl FnOnce() -> Arc<NtObject>) -> Arc<NtObject> {
         let mut slot = self.0.lock();
         if let Some(object) = slot.upgrade() { return object; }
@@ -35,6 +37,14 @@ pub fn thread_object(task: &Arc<Task>) -> Arc<NtObject> {
 /// The process object of the process `leader` leads. # C: O(1)
 pub fn process_object(leader: &Arc<Task>) -> Arc<NtObject> {
     process_object_of(&leader.thread_group, leader)
+}
+
+/// The process object of `group` while the group lives: the one in use, or
+/// a new one over its leader task (retained as a zombie until the whole
+/// group is released). # C: O(1)
+pub fn group_process_object(group: &ThreadGroup) -> Option<Arc<NtObject>> {
+    if let Some(object) = group.nt_process_object.existing() { return Some(object); }
+    group.leader_task().map(|leader| process_object_of(group, &leader))
 }
 
 /// The process object of `group`, carrying `leader` when it is created. # C: O(1)

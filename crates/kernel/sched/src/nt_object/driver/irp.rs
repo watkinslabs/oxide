@@ -127,14 +127,22 @@ impl NtIrp {
     /// Whether the host answered the dispatch with pending. # C: O(1)
     pub fn is_pending(&self) -> bool { let st = self.st.lock(); st.answered && st.pending }
 
-    /// Block until `ready` holds for this IRP; false when interrupted.
+    /// Whether the issuing service returns `STATUS_PENDING` for this IRP: an
+    /// overlapped request the driver marked pending does, even if it has
+    /// finished since, and its completion is reported as a later one.
+    /// # C: O(1)
+    pub fn reports_pending(&self, synchronous: bool) -> bool { !synchronous && self.is_pending() }
+
+    /// Block until `ready` holds for this IRP; only a fatal signal (the
+    /// thread terminating) interrupts, as the object server's wait for an
+    /// I/O request is interrupted by nothing else. False when interrupted.
     /// # Sleeps: yes # C: O(N_wakeups)
     /// # Safety: process context, no driver lock held.
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait(&self, now: impl Fn() -> u64, ready: impl Fn(&Self) -> bool) -> bool {
+    pub unsafe fn wait_killable(&self, ready: impl Fn(&Self) -> bool) -> bool {
         // SAFETY: caller is process context holding no driver lock; the
         // predicate takes and drops the IRP lock itself.
-        let outcome = unsafe { crate::live::wait_event_interruptible_until(&self.done, 0, now, || ready(self)) };
+        let outcome = unsafe { crate::live::wait_event_killable(&self.done, || ready(self)) };
         matches!(outcome, crate::WaitOutcome::Ready)
     }
 }

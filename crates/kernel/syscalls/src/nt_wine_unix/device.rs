@@ -143,8 +143,12 @@ mod kernel {
                 let object = match manager.kernel_target(user_ptr).map_err(u64::from)? {
                     KernelRef::Object(object) => object,
                     KernelRef::Thread(task) => sched::nt_object::thread_object(&task),
-                    KernelRef::Process(group) => sched::nt_object::process_object(&group.leader_task().ok_or(STATUS_INVALID_HANDLE)?),
+                    KernelRef::Process(group) => sched::nt_object::group_process_object(&group).ok_or(STATUS_INVALID_HANDLE)?,
                 };
+                // A handle made without an access check records the type's
+                // mapping of the request: generic rights and MAXIMUM_ALLOWED
+                // become the type's specific rights.
+                let access = crate::nt_access::handle_access(crate::nt_access::for_type(object.kind()), access);
                 Ok(put_handle(&table, args, object, access, 0))
             })(),
             _ => Err(STATUS_NOT_IMPLEMENTED),

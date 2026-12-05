@@ -273,9 +273,22 @@ pub(crate) const fn file_basic_unsupported_fields(
 
 pub(crate) use crate::nt_file_status::status_from_errno;
 
+const STATUS_CANCEL_NOT_FOUND: u64 = 0xc000_0225;
+
+/// Status of `NtCancelIoFile` (`ex` false) or `NtCancelIoFileEx`: only the
+/// process-wide form reports that nothing matched, whatever status block it
+/// named. # C: O(1)
+pub(crate) const fn cancel_status(ex: bool, any_cancelled: bool) -> u64 { if ex && !any_cancelled { STATUS_CANCEL_NOT_FOUND } else { 0 } }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_process_wide_cancel_reports_nothing_found() {
+        assert_eq!(cancel_status(true, false), 0xc000_0225, "a null status block still finds nothing");
+        assert_eq!(cancel_status(true, true), 0);
+        assert_eq!(cancel_status(false, false), 0, "the thread form never reports nothing found");
+    }
     #[test]
     fn directory_option_creates_a_directory_and_nothing_else_does() {
         // CreateDirectoryW is NtCreateFile(FILE_CREATE, FILE_DIRECTORY_FILE |

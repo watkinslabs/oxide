@@ -268,7 +268,6 @@ fn native_io(call: NtCall, write: bool) -> u64 {
 fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report::IoReport,
                     length: u32, offset: Option<u64>, write: bool) -> u64 {
     let (event, io_status, buffer) = (report.event, report.io_status, report.buffer);
-    if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }
     let required = if write { FILE_WRITE_DATA } else { FILE_READ_DATA };
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
@@ -286,6 +285,7 @@ fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report:
         return crate::nt_pipe::io(cur, &object, &endpoint, report, length as usize, write);
     }
     if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, offset, write); }
+    if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let mut data = vec![0u8; length as usize];
     let result = if write {
@@ -431,16 +431,17 @@ fn flush(cur: &sched::Task, handle: u32, io_status: u64) -> u64 {
 fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: u64) -> u64 {
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(handle);
-    let Some(object) = table.get(native, 0) else { return STATUS_INVALID_HANDLE; };
+    let object = match table.get_checked(native, None, 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let pipe = object.pipe_endpoint();
     let device = object.device_file().is_some();
-    if object.file().is_none() && pipe.is_none() && !device { return STATUS_INVALID_HANDLE; }
     let cancelled = pipe.as_ref().is_some_and(|endpoint| crate::nt_pipe::cancel(cur, endpoint, ex, io))
         || (device && crate::nt_driver_io::cancel(cur, &object, ex, io));
     let directory_watch = crate::nt_directory_notify::cancel(cur, &object, ex, io);
     let registry_watch = object.kind() == sched::nt_object::NtObjectType::Key
         && crate::nt_registry::cancel(&object, cur.thread_group.leader_pid().tid, cur.tid, io);
-    let status = if io.is_some() && !cancelled && !directory_watch && !registry_watch { STATUS_NOT_FOUND } else { STATUS_SUCCESS };
+    // Any object may be named; the process-wide form with nothing to cancel
+    // reports so, whatever status block it named.
+    let status = crate::nt_file_policy::cancel_status(ex, cancelled || directory_watch || registry_watch);
     if uaccess::put_user_u64(io_status, status).is_err() || put_io_status_information(io_status, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
     status
 }
