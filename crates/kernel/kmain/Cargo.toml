@@ -188,6 +188,7 @@ debug-taskdump = ["sched/debug-taskdump", "syscalls/debug-taskdump"]  # [TASKDUM
 debug-stack-guard = ["sched/debug-stack-guard"]  # C213: 0xa5 canary at each kernel-stack bottom, checked at every context switch. Non-masking (32B/stack, no layout/reuse change) — tests whether the ~90% disksize corruptor is a KERNEL-STACK OVERFLOW past a 16KB heap-Box stack into the adjacent static-heap block (zram compressor init deep frames). Never actually booted before.
 debug-polktrace = ["sched/debug-polktrace", "syscalls/debug-polktrace"]  # [POL] live per-syscall nr/ret stream for polkitd — authority-init stall hunt
 debug-startlat = ["syscalls/debug-startlat"]  # [SLOWSYS] single-call latency probe (>50ms dispatches, tid/tgid/exe)
+debug-ntreg = ["syscalls/debug-ntreg"]  # [WINDOWS-NT-REG] failed NT registry requests
 debug-winpump = ["syscalls/debug-winpump"]  # [WINDOWS-PUMP] per-retrieved-message attribution of the Win32 message pump
 debug-winframe = ["syscalls/debug-winframe"]  # [WINDOWS-FRAME] per-flush serialise/enqueue/acknowledge split
 debug-faultcost = ["pmm/debug-faultcost", "ext4/debug-faultcost", "drv-virtio-blk/debug-faultcost"]

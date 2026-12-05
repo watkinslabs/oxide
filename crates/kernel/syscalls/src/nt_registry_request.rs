@@ -58,6 +58,16 @@ pub(crate) const fn create_options(options: u32, attributes: u32) -> u32 {
     options | if attributes & OBJ_OPENLINK != 0 { registry_wire::REG_OPTION_OPEN_LINK } else { 0 }
 }
 
+/// Bytes of a counted UTF-16 name with `length`, `_maximum` and `buffer`: whole code
+/// units within `bound`, and a buffer when any are named. `MaximumLength`
+/// is not read: kernelbase builds the per-element names of a key walk from
+/// a sub-span of the caller's string and leaves it unset, and the
+/// reference never consults it for a name. # C: O(1)
+pub(crate) fn counted_name_bytes(length: u16, _maximum: u16, buffer: u64, bound: usize) -> Option<usize> {
+    let length = usize::from(length);
+    (length & 1 == 0 && length <= bound && !(length != 0 && buffer == 0)).then_some(length)
+}
+
 #[cfg(test)]
 #[path = "tests/nt_registry_request.rs"]
 mod tests;

@@ -30,3 +30,15 @@ fn a_name_starts_at_its_hive_or_below_its_root_key() {
         Ok(KeyStart::Below { handle: 9, name: r"System\CurrentControlSet\Control\ComputerName\ActiveComputerName".into() }));
     assert!(key_start(9, r"\Registry\Machine", "S-1-5-21-0").is_err());
 }
+
+/// KI-1645: kernelbase's per-element key walk (create_subkey/open_subkey)
+/// passes a UNICODE_STRING whose MaximumLength is whatever the stack held,
+/// often below Length; the name is still read by its Length.
+#[test]
+fn a_name_is_read_by_its_length_whatever_its_maximum() {
+    assert_eq!(counted_name_bytes(34, 6, 0x1000, 1024), Some(34), "MaximumLength left unset");
+    assert_eq!(counted_name_bytes(0, 0, 0, 1024), Some(0));
+    assert_eq!(counted_name_bytes(3, 3, 0x1000, 1024), None, "half a code unit");
+    assert_eq!(counted_name_bytes(4, 4, 0, 1024), None, "no buffer");
+    assert_eq!(counted_name_bytes(2048, 2048, 0x1000, 1024), None, "over the bound");
+}

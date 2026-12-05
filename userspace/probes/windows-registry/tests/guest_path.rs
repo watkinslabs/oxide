@@ -77,6 +77,7 @@ impl Kernel {
     fn open_as(&mut self, relative: Option<u64>, name: &str, ex_options: u32, flags: u32, access: u32) -> Result<u64, u64> {
         let record = attributes_record(relative.unwrap_or(0), flags);
         let attrs = request::key_attributes(&record)?;
+        read_name(name, relative.is_some())?;
         let options = request::open_options(ex_options, attrs.attributes);
         let target = self.target(attrs.root, name)?;
         match self.resolve(target, |t| frame_open(t.root, t.relative, &t.name, access, options))? {
@@ -96,6 +97,7 @@ impl Kernel {
     fn create_as(&mut self, relative: u64, name: &str, options: u32, flags: u32, access: u32) -> Result<u64, u64> {
         let record = attributes_record(relative, flags);
         let attrs = request::key_attributes(&record)?;
+        read_name(name, true)?;
         let options = request::create_options(options, attrs.attributes);
         let target = self.target(attrs.root, name)?;
         match self.resolve(target, |t| frame_create(t.root, t.relative, &t.name, options, access, &[], ""))? {
@@ -167,6 +169,15 @@ fn attributes_record(root: u64, flags: u32) -> [u8; request::OBJECT_ATTRIBUTES_B
     bytes[8..16].copy_from_slice(&root.to_le_bytes()); bytes[16..24].copy_from_slice(&1u64.to_le_bytes());
     bytes[24..28].copy_from_slice(&flags.to_le_bytes());
     bytes
+}
+
+/// The kernel reads the caller's UNICODE_STRING. kernelbase's per-element
+/// key walk (relative names) builds it from a sub-span of the caller's
+/// string with MaximumLength left as the stack held it: 0 here.
+fn read_name(name: &str, element_walk: bool) -> Result<usize, u64> {
+    let length = (name.encode_utf16().count() * 2) as u16;
+    let maximum = if element_walk { 0 } else { length };
+    request::counted_name_bytes(length, maximum, 0x1000, 1 << 21).ok_or(0xc000_000d)
 }
 
 fn status(reply: Reply) -> u64 { match reply { Reply::Failure(code) => u64::from(code), _ => 0xc000_0001 } }

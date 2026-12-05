@@ -26,8 +26,10 @@ impl KeyTarget {
     /// the name it names (`resolve_reparse`). # C: O(links) exchanges
     pub(super) fn resolve(self, frame: impl Fn(&KeyTarget) -> Vec<u8>) -> Result<(Reply, KeyTarget), u64> {
         let own = sched::live::current().map(|current| own_sid(&current)).unwrap_or_default();
-        resolve_reparse(self, &own, |target| target.transact(&frame(target)), |previous, root, name| Some(KeyTarget {
-            root, relative: None, name, transport: current_transport()?, open_link: previous.open_link }))
+        resolve_reparse(self, &own, |target| target.transact(&frame(target)), |previous, root, name| {
+            crate::wintrace::registry(b"reparse", u64::from(root), u64::from(previous.open_link), 0, &name);
+            Some(KeyTarget { root, relative: None, name, transport: current_transport()?, open_link: previous.open_link })
+        })
     }
 }
 

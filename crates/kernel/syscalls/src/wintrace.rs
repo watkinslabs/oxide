@@ -41,6 +41,24 @@ pub(crate) fn open_failure(status: u64, path: &str) {
     }
 }
 
+/// One NT registry event: `kind` (`open`, `create`, `reparse`, `handle`),
+/// the hive selector or root handle, the options or access, the status and
+/// the name. # C: O(name)
+#[cfg_attr(not(feature = "debug-ntreg"), allow(unused_variables))]
+pub(crate) fn registry(kind: &'static [u8], start: u64, options: u64, status: u64, name: &str) {
+    #[cfg(feature = "debug-ntreg")] {
+        klog::write_raw(b"[WINDOWS-NT-REG] ");
+        klog::write_raw(kind);
+        klog::write_raw(b" pid=");
+        klog::write_hex_u64(sched::live::current().map_or(0, |cur| u64::from(cur.thread_group.leader_pid().tid)));
+        klog::write_raw(b" start="); klog::write_hex_u64(start);
+        klog::write_raw(b" options="); klog::write_hex_u64(options);
+        klog::write_raw(b" status="); klog::write_hex_u64(status);
+        klog::write_raw(b" name="); klog::write_raw(name.as_bytes());
+        klog::write_raw(b"\n");
+    }
+}
+
 /// One resource directory lookup. # C: O(1)
 #[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 pub(crate) fn resource(ty: u64, name: u64, language: u64, level: u64, directory: bool, result: u64) {
