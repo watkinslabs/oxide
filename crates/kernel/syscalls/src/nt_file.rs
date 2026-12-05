@@ -132,6 +132,18 @@ pub(crate) fn read_registry_hive(cur: &sched::Task, attributes: u64) -> Result<a
     if length == 0 || length > REGISTRY_HIVE_MAX_BYTES { return Err(STATUS_INVALID_PARAMETER); }
     let Some(cred) = crate::pathresolve::file_cred_for(cur) else { return Err(STATUS_ACCESS_DENIED); };
     let file = vfs::file::open_file_path(&lookup, vfs::OpenFlags::O_RDONLY, cred, None).map_err(|_| STATUS_ACCESS_DENIED)?;
+    read_hive_bytes(&file, length)
+}
+
+/// Read a registry hive from an open file, from its start. # C: O(file bytes)
+pub(crate) fn read_registry_hive_file(file: &vfs::File) -> Result<alloc::vec::Vec<u8>, u64> {
+    let stat = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
+    let length = usize::try_from(stat.size).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    if length == 0 || length > REGISTRY_HIVE_MAX_BYTES { return Err(STATUS_INVALID_PARAMETER); }
+    read_hive_bytes(file, length)
+}
+
+fn read_hive_bytes(file: &vfs::File, length: usize) -> Result<alloc::vec::Vec<u8>, u64> {
     let mut bytes = alloc::vec![0; length];
     let mut at = 0;
     while at < bytes.len() {

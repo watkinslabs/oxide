@@ -234,7 +234,7 @@ impl Advapi {
 }
 
 fn root(raw: u64) -> Option<Root> { match raw { HKEY_LOCAL_MACHINE => Some(Root::LocalMachine), HKEY_CURRENT_USER => Some(Root::CurrentUser), HKEY_CLASSES_ROOT => Some(Root::Classes), _ => None } }
-fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::MissingValue => ERROR_FILE_NOT_FOUND, Error::Deleted => ERROR_KEY_DELETED, Error::InvalidPath => ERROR_INVALID_PARAMETER, Error::Io(_) | Error::InvalidFile => ERROR_GEN_FAILURE,
+fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::MissingValue => ERROR_FILE_NOT_FOUND, Error::Deleted => ERROR_KEY_DELETED, Error::CannotDelete => ERROR_ACCESS_DENIED, Error::InvalidPath => ERROR_INVALID_PARAMETER, Error::Io(_) | Error::InvalidFile => ERROR_GEN_FAILURE,
     // Startup-only: reaching a client at all means the lock was taken.
     Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied | Error::InvalidOwner => ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => ERROR_CHILD_MUST_BE_VOLATILE,
     Error::PrivilegeNotHeld => ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => ERROR_INVALID_SECURITY_DESCR } }

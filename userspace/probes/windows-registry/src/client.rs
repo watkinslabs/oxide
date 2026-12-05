@@ -114,6 +114,10 @@ fn encode_request(request: &Request) -> Result<Vec<u8>, Error> {
         Request::Unsubscribe { subscription } => { out.push(registry_wire::UNSUBSCRIBE); put_u64(&mut out, *subscription); }
         Request::QuerySecurity { key, info } => { out.push(registry_wire::QUERY_SECURITY); put_u64(&mut out, key.raw()); put_u32(&mut out, *info); }
         Request::SetSecurity { key, info, descriptor } => { out.push(registry_wire::SET_SECURITY); put_u64(&mut out, key.raw()); put_u32(&mut out, *info); put_bytes(&mut out, descriptor)?; }
+        Request::Unload { root, subkey } => { out.extend_from_slice(&[registry_wire::UNLOAD_ROOT, root_code(*root)]); put_text(&mut out, subkey)?; }
+        Request::UnloadRelative { key, subkey } => { out.push(registry_wire::UNLOAD_RELATIVE); put_u64(&mut out, key.raw()); put_text(&mut out, subkey)?; }
+        Request::SetWriteTime { key, time } => { out.push(registry_wire::SET_WRITE_TIME); put_u64(&mut out, key.raw()); put_u64(&mut out, *time); }
+        Request::Restore { key, bytes } => { out.push(registry_wire::RESTORE); put_u64(&mut out, key.raw()); put_bytes(&mut out, bytes)?; }
     } Ok(out)
 }
 

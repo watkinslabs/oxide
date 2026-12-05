@@ -5,19 +5,36 @@ use super::*;
 
 static WATCHED: sync::Spinlock<Vec<Weak<sched::nt_object::NtObject>>, sync::TaskList> = sync::Spinlock::new(Vec::new());
 
+/// `NtNotifyChangeKey(key, event, apc, context, io, filter, subtree,
+/// buffer, length, async)`. # C: one registry exchange, plus the wait
 pub(super) fn notify_change_key(call: NtCall) -> u64 {
+    let Some(tail) = stack_words::<4>(6) else { return STATUS_INVALID_PARAMETER; };
+    notify(crate::nt_obj_sig::notify_change_key([call.args.a0, call.args.a1, call.args.a2,
+        call.args.a3, call.args.a4, call.args.a5, tail[0], tail[1], tail[2], tail[3]]))
+}
+
+/// `NtNotifyChangeMultipleKeys(key, count, attributes, event, apc, context,
+/// io, filter, subtree, buffer, length, async)`: the further keys are not
+/// watched, as the object server watches only the first. # C: as `notify_change_key`
+pub(super) fn notify_change_multiple_keys(call: NtCall) -> u64 {
+    let Some(tail) = stack_words::<6>(6) else { return STATUS_INVALID_PARAMETER; };
+    notify(crate::nt_obj_sig::notify_change_key([call.args.a0, call.args.a3, call.args.a4,
+        call.args.a5, tail[0], tail[1], tail[2], tail[3], tail[4], tail[5]]))
+}
+
+fn stack_words<const N: usize>(first: usize) -> Option<[u64; N]> {
+    let mut words = [0u64; N];
+    for (index, word) in words.iter_mut().enumerate() { *word = crate::nt_dispatch::stack_argument(first + index)?; }
+    Some(words)
+}
+
+/// Register one notification: the key handle needs `KEY_NOTIFY`, the
+/// caller's event (asynchronous) `SYNCHRONIZE`; any filter is admitted. The
+/// APC, output buffer and further keys are ignored, as the object server
+/// ignores them. # C: one registry exchange, plus the wait
+fn notify(request: crate::nt_obj_sig::NotifyChangeKey) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let Some(subtree) = crate::nt_dispatch::stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
-    let Some(buffer) = crate::nt_dispatch::stack_argument(7) else { return STATUS_INVALID_PARAMETER; };
-    let Some(length) = crate::nt_dispatch::stack_argument(8) else { return STATUS_INVALID_PARAMETER; };
-    let Some(asynchronous) = crate::nt_dispatch::stack_argument(9) else { return STATUS_INVALID_PARAMETER; };
-    let request = crate::nt_obj_sig::notify_change_key([call.args.a0, call.args.a1, call.args.a2,
-        call.args.a3, call.args.a4, call.args.a5, subtree, buffer, length, asynchronous]);
-    if request.apc != 0 || request.apc_context != 0 || request.io == 0 { return STATUS_INVALID_PARAMETER; }
-    if !crate::nt_registry_policy::supported_request(request.apc, request.apc_context, request.io, request.buffer, request.length, request.filter) {
-        return STATUS_NOT_IMPLEMENTED;
-    }
     let table = current.thread_group.nt_handles();
     let handle = sched::nt_object::NtHandle::from_raw(request.key);
     let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Key), KEY_NOTIFY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
@@ -27,10 +44,8 @@ pub(super) fn notify_change_key(call: NtCall) -> u64 {
         crate::nt_registry_policy::NotifyEvent::Private => sched::nt_object::NtEvent::new_shared(false, false),
         crate::nt_registry_policy::NotifyEvent::Caller => {
             let event_handle = sched::nt_object::NtHandle::from_raw(request.event);
-            let Some(event_object) = table.get(event_handle, SYNCHRONIZE_ACCESS) else {
-                return if table.contains(event_handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_PARAMETER };
-            };
-            let Some(event) = event_object.event() else { return STATUS_INVALID_PARAMETER; };
+            let event_object = match table.get_checked(event_handle, Some(sched::nt_object::NtObjectType::Event), SYNCHRONIZE_ACCESS) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+            let Some(event) = event_object.event() else { return STATUS_OBJECT_TYPE_MISMATCH; };
             event
         }
     };
@@ -42,7 +57,7 @@ pub(super) fn notify_change_key(call: NtCall) -> u64 {
     delivery.arm();
     let transport = key.transport(); let unsubscribe = frame_key(registry_wire::UNSUBSCRIBE, subscription);
     let owner = sched::nt_object::IoOwner { pid: current.thread_group.leader_pid().tid, tid: current.tid, io_status: request.io };
-    key.add_watch(sched::nt_object::RegistryWatch::new(subscription, owner, Box::new(move |end| match end {
+    key.add_watch(sched::nt_object::RegistryWatch::new(subscription, owner, table.id(), request.key, Box::new(move |end| match end {
         sched::nt_object::RegistryWatchEnd::Notification => delivery.deliver(STATUS_SUCCESS as u32, 0, &[]),
         sched::nt_object::RegistryWatchEnd::Status(status) => { delivery.deliver(status, 0, &[]); let _ = transport.transact(&unsubscribe); }
     })));
@@ -56,6 +71,7 @@ pub(super) fn notify_change_key(call: NtCall) -> u64 {
     // SAFETY: NT dispatch is process context holding no spinlock; the Arc
     // keeps this private event alive for the complete wait.
     match unsafe { event.wait(0, timekeeper::monotonic_ns) } {
+        sched::WaitOutcome::Ready if request.io == 0 => STATUS_SUCCESS,
         sched::WaitOutcome::Ready => uaccess::get_user_u64(request.io).map_or(STATUS_ACCESS_VIOLATION, |status| status & u64::from(u32::MAX)),
         _ => { let _ = key.cancel(sched::nt_object::IoCancel::Process { pid: owner.pid, io_status: Some(request.io) }, STATUS_CANCELLED as u32); STATUS_CANCELLED }
     }
@@ -69,7 +85,10 @@ pub fn cancel(object: &sched::nt_object::NtObject, owner_pid: u32, owner_tid: u3
     }, STATUS_CANCELLED as u32))
 }
 
-pub(super) fn notify_registry_key(_change: u64) {
+/// After any registry mutation: complete every pending notification the
+/// registry owner now reports, whichever process and handle registered it.
+/// # C: one exchange per watched subscription
+pub(super) fn notify_registry_key() {
     let objects: Vec<Arc<sched::nt_object::NtObject>> = {
         let mut watched = WATCHED.lock(); watched.retain(|entry| entry.strong_count() != 0);
         watched.iter().filter_map(Weak::upgrade).collect()

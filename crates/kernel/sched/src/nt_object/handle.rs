@@ -53,6 +53,9 @@ pub struct NtHandleTable {
     /// none. Written and read under `entries`.
     terminated: AtomicBool,
     next_object_id: AtomicU64,
+    /// Identity of this table among every process's, naming the process a
+    /// per-handle close hook belongs to.
+    id: u64,
     /// The single per-process wait list: every synchronizable object this
     /// table holds and every window queue of the same process signal here, so
     /// one wait covers both (`31i§1` fanout).
@@ -63,7 +66,9 @@ pub struct NtHandleTable {
 impl NtHandleTable {
     /// Create an empty process handle table. # C: O(1)
     pub fn new() -> Self {
+        static NEXT_TABLE: AtomicU64 = AtomicU64::new(1);
         Self { entries: Spinlock::new(Vec::new()), terminated: AtomicBool::new(false), next_object_id: AtomicU64::new(1),
+            id: NEXT_TABLE.fetch_add(1, Ordering::Relaxed),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             waiters: Arc::new(WaitList::new()) }
     }
@@ -386,7 +391,18 @@ impl NtHandleTable {
 
     fn close_with_last_inner(&self, handle: NtHandle, duplicate_source: bool) -> Option<bool> {
         let object = self.take_entry(handle, duplicate_source).ok()?;
+        self.handle_closed(&object, handle);
         Some(release(&object))
+    }
+
+    /// Identity of this table among every process's. # C: O(1)
+    pub fn id(&self) -> u64 { self.id }
+
+    /// Per-handle close hook, run for every handle this table drops: a key
+    /// retires the notification registered through this very handle.
+    /// # C: O(N_watches)
+    fn handle_closed(&self, object: &Arc<NtObject>, handle: NtHandle) {
+        if let Some(key) = object.registry_key() { key.handle_closed(self.id, handle.raw()); }
     }
 
     /// Close one handle with a single table decision: an absent entry is
@@ -395,6 +411,7 @@ impl NtHandleTable {
     /// # C: O(1)
     pub fn close_checked(&self, handle: NtHandle) -> Result<(Arc<NtObject>, bool), HandleError> {
         let object = self.take_entry(handle, false)?;
+        self.handle_closed(&object, handle);
         let last = release(&object);
         Ok((object, last))
     }
@@ -459,14 +476,20 @@ impl NtHandleTable {
             self.terminated.store(true, Ordering::Release);
             core::mem::take(&mut *entries)
         };
-        for entry in entries { if let Some(object) = entry.object { release(&object); } }
+        self.release_all(entries);
+    }
+
+    fn release_all(&self, entries: Vec<Entry>) {
+        for (slot, entry) in entries.into_iter().enumerate() {
+            if let Some(object) = entry.object { self.handle_closed(&object, NtHandle::from_slot(slot)); release(&object); }
+        }
     }
 }
 
 impl Drop for NtHandleTable {
     fn drop(&mut self) {
         let entries = core::mem::take(&mut *self.entries.lock());
-        for entry in entries { if let Some(object) = entry.object { release(&object); } }
+        self.release_all(entries);
     }
 }
 

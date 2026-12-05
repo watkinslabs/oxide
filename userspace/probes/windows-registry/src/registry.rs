@@ -140,13 +140,15 @@ impl Registry {
 
     /// Rename one key and every descendant while preserving open-handle identity. # C: O(N_subtree log N)
     pub fn rename_key_handle(&mut self, key: KeyHandle, name: &str) -> Result<(), Error> {
-        if name.is_empty() || name.contains('\\') || name.contains('\0') { return Err(Error::InvalidPath); }
+        // The new name is one element; a hive root, which has no parent to
+        // rename it in, and a name a sibling holds cannot take it.
+        if name.is_empty() || name.contains('\\') || name.encode_utf16().count() > MAX_KEY_NAME_UNITS { return Err(Error::InvalidPath); }
         let old = self.live_handle_path(key)?;
-        if is_predefined(&old) { return Err(Error::InvalidPath); }
+        if is_predefined(&old) { return Err(Error::CannotDelete); }
         let (parent, _) = old.rsplit_once('\\').ok_or(Error::InvalidPath)?;
         let new_path = format!("{}\\{}", parent, name); let new_identity = canonical(&new_path);
         let prefix = format!("{}\\", old);
-        if self.keys.keys().any(|path| (*path == new_identity || path.starts_with(&format!("{}\\", new_identity))) && *path != old && !path.starts_with(&prefix)) { return Err(Error::InvalidPath); }
+        if self.keys.keys().any(|path| (*path == new_identity || path.starts_with(&format!("{}\\", new_identity))) && *path != old && !path.starts_with(&prefix)) { return Err(Error::CannotDelete); }
         let affected = self.keys.keys().filter(|path| **path == old || path.starts_with(&prefix)).cloned().collect::<Vec<_>>();
         for path in &affected {
             let mut key_record = self.keys.remove(path).ok_or(Error::MissingKey)?;
@@ -156,6 +158,21 @@ impl Registry {
         for opened in self.handles.values_mut() {
             if opened.path == old || opened.path.starts_with(&prefix) { let suffix = &opened.path[old.len()..]; opened.path = canonical(&format!("{}{}", new_path, suffix)); }
         }
+        Ok(())
+    }
+
+    /// Unload the hive at identity `path`: refused while any handle names
+    /// the key itself, and for a hive root; otherwise the key and its whole
+    /// subtree go. # C: O(N_keys + N_handles)
+    pub(crate) fn unload(&mut self, path: &str) -> Result<(), Error> {
+        let id = self.keys.get(path).ok_or(Error::MissingKey)?.id;
+        // The predefined root entries are names for the roots, not handles.
+        let open = self.handles.iter().any(|(handle, opened)| opened.key == id && !matches!(handle.0, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER | HKEY_CLASSES_ROOT));
+        if open { return Err(Error::CannotDelete); }
+        if is_predefined(path) { return Err(Error::AccessDenied); }
+        let prefix = format!("{}\\", path);
+        self.keys.retain(|identity, _| identity != path && !identity.starts_with(&prefix));
+        if let Some((parent, _)) = path.rsplit_once('\\') { if let Some(parent) = self.keys.get_mut(parent) { parent.modified = key_time(); } }
         Ok(())
     }
 

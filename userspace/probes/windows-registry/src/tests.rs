@@ -297,7 +297,7 @@ fn classes_root_is_the_machine_classes_key_and_no_account_serves_it() {
     assert_eq!(registry.subkeys_handle(Registry::root_handle(Root::Classes)).unwrap(), vec!["Oxide"]);
     // The predefined classes key cannot be removed from under its handle.
     let classes = registry.open_handle(Root::LocalMachine, r"Software\Classes").unwrap();
-    assert_eq!(registry.rename_key_handle(classes, "Moved"), Err(Error::InvalidPath));
+    assert_eq!(registry.rename_key_handle(classes, "Moved"), Err(Error::CannotDelete));
     let mut account = Registry::new(crate::Hive::Account);
     assert_eq!(account.create_key(Root::Classes, "Oxide"), Err(Error::MissingKey));
     assert_eq!(account.open_key(Root::Classes, ""), Err(Error::MissingKey));
@@ -523,4 +523,47 @@ fn names_fold_and_sort_by_lower_case() {
     registry.create_relative_handle(parent, "\u{c4}").unwrap();
     registry.create_relative_handle(parent, "\u{e4}").unwrap();
     assert_eq!(registry.subkeys_handle(parent).unwrap(), vec!["Foo_Bar", "FooBar", "\u{c4}"]);
+}
+
+/// A change notifies every subscription whose filter holds it, through any
+/// handle to the changed key, and a subtree subscription on a key above it;
+/// creating or deleting a subkey is a name change of its parent.
+#[test]
+fn notifications_reach_every_matching_subscription_and_filter() {
+    let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-notify-{}", std::process::id())), crate::Hive::Account).unwrap();
+    let open = |store: &mut RegistryStore, subkey: &str| match store.execute(Request::Create { root: Root::CurrentUser, subkey: subkey.into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
+    let watched = open(&mut store, r"Software\Watched");
+    let writer = open(&mut store, r"Software\Watched");
+    let subscribe = |store: &mut RegistryStore, key, filter, subtree| match store.execute(Request::Subscribe { key, filter, subtree }) { Response::Subscription(id) => id, response => panic!("unexpected response: {response:?}") };
+    let names = subscribe(&mut store, watched, crate::REG_NOTIFY_CHANGE_NAME, false);
+    let values = subscribe(&mut store, watched, crate::REG_NOTIFY_CHANGE_LAST_SET, false);
+    let software = open(&mut store, "Software");
+    let tree = subscribe(&mut store, software, crate::REG_NOTIFY_CHANGE_LAST_SET, true);
+    let poll = |store: &mut RegistryStore, subscription| store.execute(Request::PollSubscription { subscription });
+    assert_eq!(store.execute(Request::Set { key: writer, name: "v".into(), value: Value { kind: ValueType::Dword, data: vec![1, 0, 0, 0] } }), Response::Success);
+    assert_eq!(poll(&mut store, values), Response::Notification, "another handle's set reaches the watcher");
+    assert_eq!(poll(&mut store, tree), Response::Notification, "a subtree watcher above sees it");
+    assert_eq!(poll(&mut store, names), Response::Success, "a value set is no name change");
+    let _ = open(&mut store, r"Software\Watched\Child");
+    assert_eq!(poll(&mut store, names), Response::Notification, "a new subkey is a name change");
+}
+
+/// An unload refuses a key any handle still names (`STATUS_CANNOT_DELETE`)
+/// and a hive root, and otherwise removes the key and its subtree; a rename
+/// onto a sibling's name is refused the same way.
+#[test]
+fn unload_and_rename_refuse_as_the_object_server_does() {
+    let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-unload-{}", std::process::id())), crate::Hive::Account).unwrap();
+    let create = |store: &mut RegistryStore, subkey: &str| match store.execute(Request::Create { root: Root::CurrentUser, subkey: subkey.into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
+    let held = create(&mut store, r"Software\Hive\Inner");
+    let sibling = create(&mut store, r"Software\Other");
+    assert_eq!(store.execute(Request::Rename { key: sibling, name: "Hive".into() }), Response::Failure(Error::CannotDelete));
+    // A caller holding the restore privilege.
+    let restorer = ntsec::Subject::from_unix(0, 0, &[]);
+    assert_eq!(store.execute(Request::Unload { root: Root::CurrentUser, subkey: r"Software\Hive".into() }), Response::Failure(Error::PrivilegeNotHeld));
+    assert_eq!(store.execute_as(Request::Unload { root: Root::CurrentUser, subkey: r"Software\Hive\Inner".into() }, &restorer), Response::Failure(Error::CannotDelete));
+    assert_eq!(store.execute(Request::Close { key: held }), Response::Success);
+    assert_eq!(store.execute_as(Request::Unload { root: Root::CurrentUser, subkey: r"Software\Hive".into() }, &restorer), Response::Success);
+    assert!(store.registry().open_key(Root::CurrentUser, r"Software\Hive\Inner").is_err());
+    assert_eq!(store.execute_as(Request::Unload { root: Root::CurrentUser, subkey: String::new() }, &restorer), Response::Failure(Error::AccessDenied));
 }

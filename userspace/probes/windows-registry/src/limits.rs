@@ -11,6 +11,7 @@ pub(crate) const MAX_RECORDS: u32 = 1 << 20;
 pub(crate) const MAX_BYTES: u32 = 1 << 24;
 pub(crate) const MAX_FRAME: usize = registry_wire::MAX_FRAME;
 
+pub const REG_NOTIFY_CHANGE_NAME: u64 = 0x0000_0001;
 pub const REG_NOTIFY_CHANGE_LAST_SET: u64 = 0x0000_0004;
 
 /// Longest a committed-looking mutation may sit only in the live store before

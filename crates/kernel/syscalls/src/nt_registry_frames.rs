@@ -52,6 +52,14 @@ pub(crate) fn frame_load_hive(root: u8, parent: Option<u64>, name: &str, bytes: 
 pub(crate) fn frame_subscribe(key: u64, filter: u64, subtree: bool) -> Vec<u8> {
     let mut frame = frame_key(registry_wire::SUBSCRIBE, key); frame.extend_from_slice(&filter.to_le_bytes()); frame.push(subtree as u8); frame
 }
+/// Rename the key `key` to the one element `name`. # C: O(name)
+pub(crate) fn frame_rename(key: u64, name: &str) -> Vec<u8> { let mut frame = frame_key(registry_wire::RENAME, key); put_text(&mut frame, name); frame }
+/// Unload the hive at `name` below a root or a key. # C: O(name)
+pub(crate) fn frame_unload(root: u8, parent: Option<u64>, name: &str) -> Vec<u8> { named(registry_wire::UNLOAD_ROOT, registry_wire::UNLOAD_RELATIVE, root, parent, name) }
+/// Set a key's last-write time. # C: O(1)
+pub(crate) fn frame_set_write_time(key: u64, time: u64) -> Vec<u8> { let mut frame = frame_key(registry_wire::SET_WRITE_TIME, key); frame.extend_from_slice(&time.to_le_bytes()); frame }
+/// Replace a key's contents with a hive's. # C: O(bytes)
+pub(crate) fn frame_restore(key: u64, bytes: &[u8]) -> Vec<u8> { let mut frame = frame_key(registry_wire::RESTORE, key); put_bytes(&mut frame, bytes); frame }
 /// Query the descriptor parts `info` names. # C: O(1)
 pub(crate) fn frame_query_security(key: u64, info: u32) -> Vec<u8> { let mut frame = frame_key(registry_wire::QUERY_SECURITY, key); frame.extend_from_slice(&info.to_le_bytes()); frame }
 /// Replace the descriptor parts `info` names with `descriptor`'s. # C: O(descriptor)

@@ -47,3 +47,19 @@ fn the_token_ex_and_process_walk_services_are_published() {
 fn the_directory_create_service_is_published() {
     assert_eq!(service_for_export(b"NtCreateDirectoryObject"), Some(syscall::nt::NtService::NtCreateDirectoryObject));
 }
+
+/// Every key service the runtime exports is published, so none is refused
+/// before it reaches the registry owner.
+#[test]
+fn the_key_services_are_published() {
+    assert_eq!(service_for_export(b"NtNotifyChangeMultipleKeys"), Some(syscall::nt::NtService::NtNotifyChangeMultipleKeys));
+    assert_eq!(service_for_export(b"NtLoadKey2"), Some(syscall::nt::NtService::NtLoadKey2));
+    assert_eq!(service_for_export(b"NtLoadKeyEx"), Some(syscall::nt::NtService::NtLoadKeyEx));
+    assert_eq!(service_for_export(b"NtQueryMultipleValueKey"), Some(syscall::nt::NtService::NtQueryMultipleValueKey));
+    assert_eq!(service_for_export(b"NtSetInformationKey"), Some(syscall::nt::NtService::NtSetInformationKey));
+    assert_eq!(service_for_export(b"NtReplaceKey"), Some(syscall::nt::NtService::NtReplaceKey));
+    assert_eq!(service_for_export(b"NtRestoreKey"), Some(syscall::nt::NtService::NtRestoreKey));
+    assert_eq!(service_for_export(b"NtCreateKeyTransacted"), Some(syscall::nt::NtService::NtCreateKeyTransacted));
+    assert_eq!(service_for_export(b"NtOpenKeyTransacted"), Some(syscall::nt::NtService::NtOpenKeyTransacted));
+    assert_eq!(service_for_export(b"NtOpenKeyTransactedEx"), Some(syscall::nt::NtService::NtOpenKeyTransactedEx));
+}

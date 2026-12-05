@@ -78,6 +78,10 @@ pub(super) fn decode_request(frame: &[u8]) -> Result<Request, Error> {
         registry_wire::POLL_SUBSCRIPTION => Request::PollSubscription { subscription: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
         registry_wire::UNSUBSCRIBE => Request::Unsubscribe { subscription: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
         registry_wire::QUERY_SECURITY => Request::QuerySecurity { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), info: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::UNLOAD_ROOT => Request::Unload { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)? },
+        registry_wire::UNLOAD_RELATIVE => Request::UnloadRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)? },
+        registry_wire::SET_WRITE_TIME => Request::SetWriteTime { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), time: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::RESTORE => Request::Restore { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), bytes: take_bytes(frame, &mut at)?.to_vec() },
         registry_wire::SET_SECURITY => Request::SetSecurity { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), info: take_u32(frame, &mut at).ok_or(Error::InvalidFile)?, descriptor: take_bytes(frame, &mut at)?.to_vec() },
         _ => return Err(Error::InvalidFile),
     };
@@ -123,14 +127,14 @@ pub(super) fn put_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&va
 pub(super) fn error_code(error: &Error) -> u8 { match error { Error::InvalidPath => 1, Error::MissingKey => 2, Error::MissingValue => 3, Error::InvalidFile => 4, Error::Io(_) => 5, Error::Deleted => registry_wire::ERROR_DELETED,
     // Startup-only: a served request already holds the database lock.
     Error::AlreadyServing => 5, Error::AccessDenied => registry_wire::ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => registry_wire::ERROR_CHILD_MUST_BE_VOLATILE,
-    Error::PrivilegeNotHeld => registry_wire::ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => registry_wire::ERROR_INVALID_SECURITY, Error::InvalidOwner => registry_wire::ERROR_INVALID_OWNER } }
+    Error::PrivilegeNotHeld => registry_wire::ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => registry_wire::ERROR_INVALID_SECURITY, Error::InvalidOwner => registry_wire::ERROR_INVALID_OWNER, Error::CannotDelete => registry_wire::ERROR_CANNOT_DELETE } }
 /// Error a failure code names; `None` for a code no service sends. # C: O(1)
 pub(crate) fn error_from_code(code: u8) -> Option<Error> {
     Some(match code {
         registry_wire::ERROR_INVALID_PATH => Error::InvalidPath, registry_wire::ERROR_MISSING_KEY => Error::MissingKey, registry_wire::ERROR_MISSING_VALUE => Error::MissingValue,
         registry_wire::ERROR_INVALID_FILE => Error::InvalidFile, registry_wire::ERROR_IO => Error::Io("remote I/O failure".into()), registry_wire::ERROR_DELETED => Error::Deleted,
         registry_wire::ERROR_ACCESS_DENIED => Error::AccessDenied, registry_wire::ERROR_CHILD_MUST_BE_VOLATILE => Error::ChildMustBeVolatile,
-        registry_wire::ERROR_PRIVILEGE_NOT_HELD => Error::PrivilegeNotHeld, registry_wire::ERROR_INVALID_SECURITY => Error::InvalidSecurity, registry_wire::ERROR_INVALID_OWNER => Error::InvalidOwner,
+        registry_wire::ERROR_PRIVILEGE_NOT_HELD => Error::PrivilegeNotHeld, registry_wire::ERROR_INVALID_SECURITY => Error::InvalidSecurity, registry_wire::ERROR_INVALID_OWNER => Error::InvalidOwner, registry_wire::ERROR_CANNOT_DELETE => Error::CannotDelete,
         _ => return None,
     })
 }

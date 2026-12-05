@@ -19,8 +19,11 @@ pub enum Target { Account(Request), Machine(Request) }
 pub fn classify(request: Request) -> Target {
     use Request as R;
     match request {
-        R::Open { root, .. } | R::Create { root, .. } | R::LoadHive { root, .. } if root != Root::CurrentUser => Target::Machine(request),
-        R::Open { .. } | R::Create { .. } | R::LoadHive { .. } => Target::Account(request),
+        R::Open { root, .. } | R::Create { root, .. } | R::LoadHive { root, .. } | R::Unload { root, .. } if root != Root::CurrentUser => Target::Machine(request),
+        R::Open { .. } | R::Create { .. } | R::LoadHive { .. } | R::Unload { .. } => Target::Account(request),
+        R::UnloadRelative { key, subkey } => by_key(key, |key| R::UnloadRelative { key, subkey }),
+        R::SetWriteTime { key, time } => by_key(key, |key| R::SetWriteTime { key, time }),
+        R::Restore { key, bytes } => by_key(key, |key| R::Restore { key, bytes }),
         R::OpenRelative { key, subkey, access } => by_key(key, |key| R::OpenRelative { key, subkey, access }),
         R::CreateRelative { key, subkey, options, access, security, class } => by_key(key, |key| R::CreateRelative { key, subkey, options, access, security, class }),
         R::Rename { key, name } => by_key(key, |key| R::Rename { key, name }),

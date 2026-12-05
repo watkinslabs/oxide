@@ -81,7 +81,7 @@ pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, 
 pub(crate) struct Opened { pub(crate) path: String, pub(crate) granted: u32, pub(crate) key: u64 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile, PrivilegeNotHeld, InvalidSecurity, InvalidOwner }
+pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile, PrivilegeNotHeld, InvalidSecurity, InvalidOwner, CannotDelete }
 
 impl From<io::Error> for Error { fn from(error: io::Error) -> Self { Self::Io(error.to_string()) } }
 
@@ -125,6 +125,13 @@ pub enum Request {
     /// Self-relative descriptor parts `info` names.
     QuerySecurity { key: KeyHandle, info: u32 },
     SetSecurity { key: KeyHandle, info: u32, descriptor: Vec<u8> },
+    /// Unload the hive loaded at `subkey` below a root or a key.
+    Unload { root: Root, subkey: String },
+    UnloadRelative { key: KeyHandle, subkey: String },
+    /// Set a key's last-write time (FILETIME units).
+    SetWriteTime { key: KeyHandle, time: u64 },
+    /// Replace a key's values and subkeys with an exported hive's.
+    Restore { key: KeyHandle, bytes: Vec<u8> },
 }
 
 #[derive(Debug, PartialEq, Eq)]
