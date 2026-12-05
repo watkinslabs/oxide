@@ -208,3 +208,30 @@ fn a_file_sync_is_manual_and_starts_signaled() {
     assert!(sync.reset(), "reset reports the replaced state");
     assert!(!sync.set(), "set reports the replaced state");
 }
+
+struct Slot(bool);
+
+impl super::WaitSlot for Slot {
+    fn ready(&mut self, _now_ns: u64) -> bool { self.0 }
+    fn deadline(&mut self) -> Option<u64> { None }
+}
+
+/// The slot after the objects answers at index `objects.len()`, after every
+/// object; an abandoned mutant is reported with its slot.
+#[test]
+fn the_slot_after_the_objects_answers_last() {
+    let table = NtHandleTable::new();
+    let list = Arc::new(crate::live::WaitList::new());
+    let idle = table.new_event(false, false);
+    let mut select = Select::new(vec![idle.clone()], SelectOp::Any, TID);
+    // SAFETY: hosted; the slot is ready before any park.
+    assert_eq!(unsafe { select.wait_with(&list, 0, || 1, None, &mut Slot(true)) }, super::SelectOutcome::Satisfied(Satisfied { index: 1, abandoned: false }));
+    idle.event().unwrap().set();
+    // SAFETY: as above; the object is signaled.
+    assert_eq!(unsafe { select.wait_with(&list, 0, || 1, None, &mut Slot(true)) }, super::SelectOutcome::Satisfied(Satisfied { index: 0, abandoned: false }), "an object outranks the slot");
+    let mutant = table.new_mutant(Some(TID + 7));
+    crate::nt_object::abandon_owned_mutants(TID + 7);
+    let mut abandoned = Select::new(vec![table.new_event(false, false), mutant], SelectOp::Any, TID);
+    // SAFETY: as above; the abandoned mutant is free.
+    assert_eq!(unsafe { abandoned.wait_with(&list, 0, || 1, None, &mut Slot(true)) }, super::SelectOutcome::Satisfied(Satisfied { index: 1, abandoned: true }));
+}

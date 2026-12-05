@@ -44,46 +44,26 @@ pub(crate) const fn latches_input_idle(changed_mask: u32) -> bool {
 /// `WaitMessage` reports success for anything but an outright failure. # C: O(1)
 pub(crate) const fn wait_message_result(status: u32) -> u64 { (status != WAIT_FAILED) as u64 }
 
-/// What one pass of the message wait answers, before it parks again.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Step {
-    /// A named object at this wait index is signaled.
-    Object(u32),
-    /// The queue holds work in the named classes; it answers at its own slot.
-    Queue,
-    /// The timeout expired with nothing signaled.
-    TimedOut,
-    /// Nothing is ready: park on the process wait list.
-    Park,
-}
+/// `WAIT_ABANDONED_0`: the satisfied object was a mutant whose owner ended
+/// holding it.
+pub(crate) const WAIT_ABANDONED_0: u32 = 0x0000_0080;
+/// Key a message wait's restart record carries: its timeout is a value, not
+/// a pointer, and no pointer-timed wait records the null pointer.
+pub(crate) const RESTART_TIMEOUT_KEY: u64 = 0;
 
-/// Decide one pass of the wait over the objects and the queue, which shares
-/// the object wait list and occupies the slot after them. The lowest signaled
-/// wait index answers first, so a named object outranks the queue and both
-/// outrank the timeout. # C: O(N_objects)
-pub(crate) fn step(signaled: impl IntoIterator<Item = bool>, queue_ready: bool, expired: bool) -> Step {
-    for (index, ready) in signaled.into_iter().enumerate() {
-        if ready { return Step::Object(index as u32); }
+/// The value a message wait over `count` objects reports for a select
+/// outcome (the queue is the slot after the objects); `None` for a wait a
+/// Linux signal interrupted, which is restarted. # C: O(1)
+pub(crate) const fn select_result(outcome: sched::nt_object::SelectOutcome, count: u32) -> Option<u32> {
+    use sched::nt_object::SelectOutcome as Outcome;
+    match outcome {
+        Outcome::Satisfied(done) if done.index as u32 >= count => Some(queue_result(count)),
+        Outcome::Satisfied(done) if done.abandoned => Some(WAIT_ABANDONED_0 + done.index as u32),
+        Outcome::Satisfied(done) => Some(object_result(done.index as u32)),
+        Outcome::UserApc => Some(WAIT_IO_COMPLETION),
+        Outcome::TimedOut => Some(WAIT_TIMEOUT),
+        Outcome::Interrupted => None,
     }
-    if queue_ready { return Step::Queue; }
-    if expired { return Step::TimedOut; }
-    Step::Park
-}
-
-/// Encode the answer of one pass; a parked pass has no answer. # C: O(1)
-pub(crate) const fn step_result(step: Step, count: u32) -> Option<u32> {
-    match step {
-        Step::Object(index) => Some(object_result(index)),
-        Step::Queue => Some(queue_result(count)),
-        Step::TimedOut => Some(WAIT_TIMEOUT),
-        Step::Park => None,
-    }
-}
-
-/// The parked wait resumes for queue work in the named classes or for any
-/// named object, because both signal the one process wait list. # C: O(1)
-pub(crate) const fn wake_condition(queue_ready: bool, object_signaled: bool) -> bool {
-    queue_ready || object_signaled
 }
 
 #[cfg(test)]

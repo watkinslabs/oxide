@@ -26,7 +26,7 @@ mod live {
     use super::*;
     pub(crate) struct WaitList;
     pub(crate) fn current()->Option<Arc<Task>>{CURRENT.lock().unwrap().clone()}
-    pub(crate) unsafe fn wait_event_interruptible_until(_: &WaitList,deadline:u64,_clock:fn()->u64,ready:impl Fn()->bool)->task::WaitOutcome{
+    pub(crate) unsafe fn wait_event_interruptible_until(_: &WaitList,deadline:u64,_clock:fn()->u64,mut ready:impl FnMut()->bool)->task::WaitOutcome{
         assert_eq!(PARKS.fetch_add(1,Ordering::SeqCst),0,"message wait woke repeatedly without accepted work");
         IDLE_AT_PARK.store(IDLE.load(Ordering::SeqCst),Ordering::SeqCst);
         assert!(!ready(),"unexpected work before injection");
@@ -38,21 +38,34 @@ mod live {
 mod task {#[derive(PartialEq,Eq)]pub(crate) enum WaitOutcome{Ready,TimedOut}}
 mod nt_object {
     pub(crate) enum SelectOp{Any}
-    pub(crate) struct Satisfied{pub(crate) index:usize}
-    pub(crate) struct Select;
+    #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub(crate) struct Satisfied{pub(crate) index:usize,pub(crate) abandoned:bool}
+    #[derive(Debug,Clone,Copy,PartialEq,Eq)] pub(crate) enum SelectOutcome{Satisfied(Satisfied),UserApc,TimedOut,Interrupted}
+    pub(crate) trait WaitSlot{fn ready(&mut self,now:u64)->bool;fn deadline(&mut self)->Option<u64>;}
+    pub(crate) struct Select{count:usize}
     impl Select{
-        pub(crate) fn new(_:Vec<crate::nt_wait::Object>,_:SelectOp,_:u64)->Self{Select}
-        pub(crate) fn try_satisfy(&mut self,_now:u64)->Option<Satisfied>{crate::OBJECT_READY.load(crate::Ordering::SeqCst).then_some(Satisfied{index:0})}
-        pub(crate) fn ready(&self,_now:u64)->bool{crate::OBJECT_READY.load(crate::Ordering::SeqCst)}
-        pub(crate) fn watch(&self,_:&std::sync::Arc<crate::live::WaitList>)->Vec<()>{Vec::new()}
-        pub(crate) fn timer_deadline(&self)->Option<u64>{None}
+        pub(crate) fn new(objects:Vec<crate::nt_wait::Object>,_:SelectOp,_:u64)->Self{Select{count:objects.len()}}
+        /// The production select's order: objects, then the slot, then the
+        /// deadline; parks through the hosted wait seam.
+        pub(crate) unsafe fn wait_with(&mut self,list:&std::sync::Arc<crate::live::WaitList>,deadline:u64,clock:fn()->u64,_apc:Option<&()>,slot:&mut dyn WaitSlot)->SelectOutcome{
+            let object=||crate::OBJECT_READY.load(crate::Ordering::SeqCst)&&self.count>0;
+            loop{
+                let now=clock();
+                if object(){return SelectOutcome::Satisfied(Satisfied{index:0,abandoned:false});}
+                if slot.ready(now){return SelectOutcome::Satisfied(Satisfied{index:self.count,abandoned:false});}
+                if deadline!=0&&now>=deadline{return SelectOutcome::TimedOut;}
+                let park=match (deadline,slot.deadline()){(0,Some(b))=>b,(a,Some(b))=>a.min(b),(a,None)=>a};
+                let _=unsafe{crate::live::wait_event_interruptible_until(list,park,clock,||object()||slot.ready(clock()))};
+            }
+        }
     }
-    pub(crate) fn earliest_deadline(a:u64,b:Option<u64>)->u64{match (a,b){(0,Some(b))=>b,(a,Some(b))=>a.min(b),(a,None)=>a}}
 }
 mod nt_wait {
     pub(crate) struct Object;
     pub(crate) fn resolve_wait_objects(_handles:u64,count:u32)->Result<Vec<Object>,()>{Ok((0..count).map(|_|Object).collect())}
+    pub(crate) fn message_deadline(_:&crate::Task,_:u32,computed:Option<u64>)->Option<u64>{computed}
+    pub(crate) fn message_interrupted(_:&crate::Task,_:u32,_:Option<u64>)->u64{u64::MAX}
 }
+mod thread_group {pub(crate) type ThreadGroup=crate::Group;}
 static IDLE:AtomicUsize=AtomicUsize::new(0);
 static IDLE_AT_PARK:AtomicUsize=AtomicUsize::new(usize::MAX);
 mod drag {pub(crate) fn mark_idle_for_current(){crate::IDLE.fetch_add(1,crate::Ordering::SeqCst);}}
@@ -67,7 +80,8 @@ fn enqueue(queue:&mut sent::Queue,tid:u64,hwnd:u64)->u64{
 fn setup(){
     let group=Arc::new(Group);*CURRENT.lock().unwrap()=Some(Arc::new(Task{tid:2,thread_group:group.clone()}));
     *GUI.lock()=vec![GuiEntry{group:Arc::downgrade(&group),state:WindowManager::new(),sent:sent::Queue::new(),wait:Arc::new(live::WaitList)}];
-    NOW.store(0,Ordering::SeqCst);PARKS.store(0,Ordering::SeqCst);INJECT.store(false,Ordering::SeqCst);
+    // The monotonic clock never reads 0, the select's no-deadline value.
+    NOW.store(1_000,Ordering::SeqCst);PARKS.store(0,Ordering::SeqCst);INJECT.store(false,Ordering::SeqCst);
     EXPECT_WAKE.store(false,Ordering::SeqCst);OBJECT_READY.store(false,Ordering::SeqCst);ERROR.store(0,Ordering::SeqCst);
     IDLE.store(0,Ordering::SeqCst);IDLE_AT_PARK.store(usize::MAX,Ordering::SeqCst);
 }
@@ -91,23 +105,23 @@ fn invalid_and_excluded_status_masks_do_not_consume_sent_changes(){
 #[test]
 fn initially_queued_send_respects_mask_and_occupies_slot_after_objects(){
     let _serial=SERIAL.lock().unwrap();setup();enqueue(&mut GUI.lock()[0].sent,2,7);
-    assert_eq!(boundary::wait_live::msg_wait(1,0,0,QS_KEY),wait_policy::WAIT_TIMEOUT);
-    assert_eq!(boundary::wait_live::msg_wait(1,0,0,QS_SENDMESSAGE),1);
+    assert_eq!((boundary::wait_live::msg_wait(1,0,0,QS_KEY) as u32),wait_policy::WAIT_TIMEOUT);
+    assert_eq!((boundary::wait_live::msg_wait(1,0,0,QS_SENDMESSAGE) as u32),1);
     assert_eq!(PARKS.load(Ordering::SeqCst),0);
     OBJECT_READY.store(true,Ordering::SeqCst);
-    assert_eq!(boundary::wait_live::msg_wait(1,0,0,QS_SENDMESSAGE),0);
+    assert_eq!((boundary::wait_live::msg_wait(1,0,0,QS_SENDMESSAGE) as u32),0);
 }
 #[test]
 fn send_arriving_during_park_does_not_wake_excluded_class(){
     let _serial=SERIAL.lock().unwrap();setup();INJECT.store(true,Ordering::SeqCst);
-    assert_eq!(boundary::wait_live::msg_wait(0,0,1,QS_KEY),wait_policy::WAIT_TIMEOUT);
+    assert_eq!((boundary::wait_live::msg_wait(0,0,1,QS_KEY) as u32),wait_policy::WAIT_TIMEOUT);
     assert_eq!(PARKS.load(Ordering::SeqCst),1);
     assert_eq!(boundary::status::queue_status_for_current(QS_SENDMESSAGE),Some(0x00400040));
 }
 #[test]
 fn send_arriving_during_park_wakes_requested_class(){
     let _serial=SERIAL.lock().unwrap();setup();INJECT.store(true,Ordering::SeqCst);EXPECT_WAKE.store(true,Ordering::SeqCst);
-    assert_eq!(boundary::wait_live::msg_wait(1,0,1,QS_SENDMESSAGE),1);
+    assert_eq!((boundary::wait_live::msg_wait(1,0,1,QS_SENDMESSAGE) as u32),1);
     assert_eq!(PARKS.load(Ordering::SeqCst),1);
 }
 
@@ -122,19 +136,19 @@ fn public_status_reports_quit_arrival_and_reposting_after_acknowledgement(){
 #[test]
 fn message_wait_latches_input_idle_before_it_parks(){
     let _serial=SERIAL.lock().unwrap();setup();
-    assert_eq!(boundary::wait_live::msg_wait(0,0,1,QS_ALLINPUT),wait_policy::WAIT_TIMEOUT);
+    assert_eq!((boundary::wait_live::msg_wait(0,0,1,QS_ALLINPUT) as u32),wait_policy::WAIT_TIMEOUT);
     assert_eq!(PARKS.load(Ordering::SeqCst),1);
     assert_eq!(IDLE_AT_PARK.load(Ordering::SeqCst),1,"creator's input-idle wait must end before this thread parks");
 }
 #[test]
 fn reply_wait_does_not_latch_input_idle(){
     let _serial=SERIAL.lock().unwrap();setup();
-    assert_eq!(boundary::wait_live::msg_wait(0,0,1,QS_SENDMESSAGE|QS_SMRESULT),wait_policy::WAIT_TIMEOUT);
+    assert_eq!((boundary::wait_live::msg_wait(0,0,1,QS_SENDMESSAGE|QS_SMRESULT) as u32),wait_policy::WAIT_TIMEOUT);
     assert_eq!(IDLE.load(Ordering::SeqCst),0);
 }
 #[test]
 fn refused_wait_count_does_not_latch_input_idle(){
     let _serial=SERIAL.lock().unwrap();setup();
-    assert_eq!(boundary::wait_live::msg_wait(wait_policy::MAXIMUM_WAIT_OBJECTS,0,1,QS_ALLINPUT),wait_policy::WAIT_FAILED);
+    assert_eq!((boundary::wait_live::msg_wait(wait_policy::MAXIMUM_WAIT_OBJECTS,0,1,QS_ALLINPUT) as u32),wait_policy::WAIT_FAILED);
     assert_eq!(IDLE.load(Ordering::SeqCst),0);
 }

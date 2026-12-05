@@ -79,3 +79,22 @@ pub(crate) fn resolve_wait_objects(handles: u64, count: u32) -> Result<Vec<Arc<N
     let raws = read_handles(handles, count).map_err(|_| ())?;
     resolve(&cur, &raws).map_err(|_| ())
 }
+
+/// A message wait's deadline: resumed from the restart record when this call
+/// re-enters an interrupted one with the same timeout value, else
+/// `computed`. # C: O(1)
+pub(crate) fn message_deadline(cur: &sched::Task, timeout_ms: u32, computed: Option<u64>) -> Option<u64> {
+    let key = crate::nt_wine_window::queue_raw::wait::RESTART_TIMEOUT_KEY;
+    let resumed = cur.nt_wait_restart.take_if(|record| decide::resumed_deadline(Some(record), key, i64::from(timeout_ms)).is_some());
+    resumed.map(|record| Some(record.deadline_ns)).unwrap_or(computed)
+}
+
+/// A Linux signal interrupted a message wait: keep its deadline for the
+/// re-entered call and return the unconditional restart code. # C: O(1)
+pub(crate) fn message_interrupted(cur: &sched::Task, timeout_ms: u32, deadline: Option<u64>) -> u64 {
+    if let Some(deadline_ns) = deadline {
+        let key = crate::nt_wine_window::queue_raw::wait::RESTART_TIMEOUT_KEY;
+        cur.nt_wait_restart.save(sched::nt_wait_restart::Record { timeout: key, raw: i64::from(timeout_ms), deadline_ns });
+    }
+    syscall::restart::restart_nointr() as u64
+}
