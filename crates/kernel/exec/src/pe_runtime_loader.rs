@@ -71,6 +71,11 @@ impl RuntimeHandover {
     }
 }
 
+/// The files the image and the runtime module were read from, recorded on
+/// their module records for the debug events that name them.
+#[derive(Clone, Default)]
+pub struct ImageFiles { pub image: Option<vfs::FileRef>, pub runtime: Option<vfs::FileRef> }
+
 /// Map the executable and the runtime module, publish the process blocks, and
 /// return the entry state that enters the runtime's initialization thunk. The
 /// ring-3 selector pair comes from the caller because the resume path checks
@@ -79,7 +84,7 @@ impl RuntimeHandover {
 /// # C: O(image bytes + runtime bytes)
 pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
     input: &process_env::EnvironmentInput<'_>, params: &process_env::NtProcessParameters<'_>,
-    stack_base: u64, stack_top: u64, selectors: nt_context::UserSelectors)
+    stack_base: u64, stack_top: u64, selectors: nt_context::UserSelectors, files: ImageFiles)
     -> Result<RuntimeHandover, pe::Error> {
     // The module's own service numbering, before anything is mapped.
     let runtime_parsed = pe::parse(runtime_blob)?;
@@ -100,7 +105,7 @@ pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
     // text sharing this address space. Unwinding and the image-view queries
     // read the same registry; a handover that published nothing left every one
     // of them blind.
-    register_runtime_images(as_, blob, &image, runtime_blob, &runtime)?;
+    register_runtime_images(as_, blob, &image, runtime_blob, &runtime, files)?;
 
     let mut environment_input = input.clone();
     environment_input.image_base = image.base;
@@ -137,16 +142,18 @@ pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
 /// Register the two kernel-mapped images of a runtime handover.
 /// # C: O(PE metadata + export tables)
 fn register_runtime_images(as_: &AddressSpace, blob: &[u8], image: &PeLoadedImage,
-    runtime_blob: &[u8], runtime: &PeLoadedImage) -> Result<(), pe::Error>
+    runtime_blob: &[u8], runtime: &PeLoadedImage, files: ImageFiles) -> Result<(), pe::Error>
 {
     let parsed = [pe::parse(blob)?, pe::parse(runtime_blob)?];
     let images = [image, runtime];
+    let files = [files.image, files.runtime];
     let mut modules = alloc::vec::Vec::new();
-    for (image, parsed) in images.iter().zip(&parsed) {
+    for ((image, parsed), file) in images.iter().zip(&parsed).zip(files) {
         modules.push(crate::pe_modules::PeRuntimeModule {
             base: image.base, size: image.size,
             exception_rva: image.exception_directory.0, exception_size: image.exception_directory.1,
             exception_functions: parsed.exception_functions()?,
+            file: file.map(crate::pe_modules::ImageFile),
         });
     }
     crate::pe_modules::register(as_, &modules);

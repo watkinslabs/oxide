@@ -21,6 +21,14 @@ const NLS_PATH: &str = "/usr/local/share/oxide/windows/nls/locale.nls";
 const CONFIG_PATH: &str = "/etc/oxide/windows-runtime.conf";
 const DESKTOP_DIR: &str = "/usr/share/applications";
 const MIMEAPPS_PATH: &str = "/etc/xdg/mimeapps.list";
+/// The launch wrapper, under the name binfmt_misc runs for a Windows binary.
+const EXEC_INTERPRETER: &str = "/usr/local/bin/windows-exec";
+/// systemd-binfmt registers every line of this file at boot.
+const BINFMT_CONF: &str = "/usr/lib/binfmt.d/oxide-windows.conf";
+/// A DOS/PE image starts `MZ`; a bare PE image starts `PE`. Each runs the
+/// launch wrapper with the binary's path, as a Wine install registers its
+/// loader.
+const BINFMT_RULES: &str = ":windows:M::MZ::/usr/local/bin/windows-exec:\n:windowsPE:M::PE::/usr/local/bin/windows-exec:\n";
 // The native DOS drive namespace. A drive letter directory under the DOS root
 // is the drive, exactly as a prefix `dosdevices` entry is: `c` is the system
 // drive whose `windows/system32` is the machine directory (`system32.rs`), and
@@ -57,6 +65,7 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     let desktops = write_desktop_entries()?;
     let mimeapps = write_mimeapps()?;
     let registry_db = write_registry_seed()?;
+    let binfmt = write_binfmt_rules()?;
     let selected_root=format!("{IMAGE_ROOT}-{}",wine.profile);
     for dir in ["/usr/share/applications", "/etc/xdg", "/etc/oxide", "/var/lib/oxide", DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", format!("{selected_root}/dxvk").as_str(), format!("{selected_root}/vkd3d-proton").as_str(), format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
     profile::stage(root_img, &profile_creator)?;
@@ -65,6 +74,12 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     stage_file(root_img, &compositor, "/usr/local/bin/windows-compositor", "GNOME Windows bridge", "0100755")?;
     stage_file(root_img, &registryd, "/usr/local/bin/registryd", "registryd", "0100755")?;
     stage_file(root_img, &wrapper, "/usr/local/bin/windows-notepad-smoke", "wrapper", "0100755")?;
+    // A raw exec of a Windows binary reaches the same wrapper through
+    // binfmt_misc: the image registers it as the format's interpreter.
+    let _ = dbg(root_img, &format!("rm {EXEC_INTERPRETER}"));
+    dbg(root_img, &format!("symlink {EXEC_INTERPRETER} /usr/local/bin/windows-notepad-smoke"))?;
+    mkdir(root_img, "/usr/lib/binfmt.d")?;
+    stage_file(root_img, &binfmt, BINFMT_CONF, "binfmt_misc registration", "0100644")?;
     for (desktop, name) in &desktops { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "desktop entry", "0100644")?; }
     // Third-party programs install on the C drive; each listed program's
     // entry is staged only once its install is verified on the image.
@@ -181,6 +196,7 @@ fn write_desktop_entries() -> Result<Vec<(PathBuf, &'static str)>, u8> {
 }
 fn write_mimeapps() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/mimeapps.list"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, b"[Default Applications]\napplication/x-ms-dos-executable=oxide-notepad.desktop\napplication/x-msdownload=oxide-notepad.desktop\n").map_err(|_| 1u8)?; Ok(path) }
 fn write_config(profile: &str) -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/windows-runtime.conf"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, format!("OXIDE_WINE_PROFILE={profile}\nOXIDE_WINDOWS_CONFIG_DIR={}\nOXIDE_WINDOWS_RUNTIME={IMAGE_ROOT}\nOXIDE_WINDOWS_DLL_CATALOG={WINDOWS_DIR}\nOXIDE_WINDOWS_UNIXLIB={UNIXLIB_DIR}\nOXIDE_WINDOWS_NLS={NLS_PATH}\nOXIDE_WINDOWS_REGISTRY_SOCKET={REGISTRY_SOCKET}\nOXIDE_WINDOWS_REGISTRY_DATABASE={REGISTRY_DB}\nOXIDE_WINDOWS_DXVK={IMAGE_ROOT}/dxvk\nOXIDE_WINDOWS_VKD3D={IMAGE_ROOT}/vkd3d-proton\nOXIDE_WINDOWS_FAUDIO={IMAGE_ROOT}/faudio\nOXIDE_WINDOWS_DOS_ROOT={DOS_ROOT}\n", machine::CONFIG_DIR)).map_err(|_| 1u8)?; Ok(path) }
+fn write_binfmt_rules() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/oxide-windows.binfmt"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, BINFMT_RULES).map_err(|_| 1u8)?; Ok(path) }
 fn write_registry_seed() -> Result<PathBuf, u8> { let path = PathBuf::from("target/smoke/oxide-registry.empty"); fs::create_dir_all(path.parent().unwrap()).map_err(|_| 1u8)?; fs::write(&path, EMPTY_REGISTRY).map_err(|_| 1u8)?; Ok(path) }
 
 fn wrapper_script() -> &'static [u8] {
@@ -203,18 +219,46 @@ printf '[WINDOWS-NOTEPAD] wine-profile=%s\n' "$OXIDE_WINE_PROFILE"
 # space, as a shell launch does, so argv[0] is the whole path.
 default_program='C:\windows\system32\notepad.exe'
 program=${1:-$default_program}
+if [ "$#" -gt 0 ]; then shift; fi
+# A Unix path is what binfmt_misc hands this wrapper for a raw exec of a
+# Windows binary: the file runs from where it lies, named by the DOS drive
+# whose directory holds it, else through Z:, the link to the Unix root.
+image_path=
+case "$program" in
+    [A-Za-z]:\\*) ;;
+    *)
+        if [ -f "$program" ]; then
+            image_path=$(realpath "$program")
+            windows_path=
+            for drive_dir in "$OXIDE_WINDOWS_DOS_ROOT"/?; do
+                letter=${drive_dir##*/}
+                if [ ! -d "$drive_dir" ] || [ "$letter" = z ]; then continue; fi
+                base=$(realpath "$drive_dir")
+                case "$image_path" in
+                    "$base"/*) windows_path="$(printf '%s' "$letter" | tr a-z A-Z):\\$(printf '%s' "${image_path#"$base"/}" | tr / '\\')"; break ;;
+                esac
+            done
+            if [ -z "$windows_path" ]; then windows_path="Z:$(printf '%s' "$image_path" | tr / '\\')"; fi
+            program=$windows_path
+        fi ;;
+esac
 image="${program##*\\}"
 case "$program" in *" "*) command_line="\"$program\"" ;; *) command_line=$program ;; esac
+# The binary's own arguments follow its name, each quoted when it holds a space.
+for argument in "$@"; do
+    case "$argument" in *" "*) command_line="$command_line \"$argument\"" ;; *) command_line="$command_line $argument" ;; esac
+done
 # A program installed on its DOS drive maps that drive's file, as opening the
 # Windows path does: the drive letter directory under the DOS root, then the
 # path's components. Only a program absent from every drive is a catalog module.
-image_path=
+if [ -z "$image_path" ]; then
 case "$program" in
     [A-Za-z]:\\*)
         drive=$(printf '%s' "${program%%:*}" | tr 'A-Z' 'a-z')
         drive_file="$OXIDE_WINDOWS_DOS_ROOT/$drive/$(printf '%s' "${program#?:\\}" | tr '\\' /)"
         if [ -f "$drive_file" ]; then image_path=$drive_file; fi ;;
 esac
+fi
 if [ -z "$image_path" ]; then
     if [ -z "$image" ] || [ ! -f "$OXIDE_WINDOWS_DLL_CATALOG/$image" ]; then
         printf '[WINDOWS-NOTEPAD] runtime-exit status=13 program-not-shipped program=%s\n' "$program"
@@ -364,6 +408,16 @@ mod tests {
             assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("wordpad.exe|{wordpad}|\"{wordpad}\"|{}", cat("wordpad.exe")), "{sh}");
             let out = run(&[npp]); assert!(out.status.success(), "{sh}: {out:?}");
             assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("notepad++.exe|{npp}|\"{npp}\"|{}", installed.join("notepad++.exe").display()), "{sh}");
+            // A Unix path, as binfmt_misc passes it, maps to the drive holding
+            // the file, else to Z:; the binary's own arguments follow.
+            let unix = installed.join("notepad++.exe").display().to_string();
+            let out = run(&[&unix, "a b", "-x"]); assert!(out.status.success(), "{sh}: {out:?}");
+            let windows = r"C:\Program Files\Notepad++\notepad++.exe";
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("notepad++.exe|{windows}|\"{windows}\" \"a b\" -x|{unix}"), "{sh}");
+            let loose = catalog.join("wordpad.exe").display().to_string();
+            let out = run(&[&loose]); assert!(out.status.success(), "{sh}: {out:?}");
+            let z = format!("Z:{}", loose.replace('/', "\\"));
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("wordpad.exe|{z}|{z}|{loose}"), "{sh}");
             let out = run(&[r"C:\windows\system32\absent.exe"]);
             assert_eq!(out.status.code(), Some(13), "{sh}: {out:?}"); assert!(String::from_utf8_lossy(&out.stdout).contains("program-not-shipped"));
         }

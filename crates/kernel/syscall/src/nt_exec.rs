@@ -16,7 +16,9 @@ pub const MAX_EXEC_MODULES: usize = 64;
 pub struct NtExecModule {
     pub name: UserPtr<u8>,
     pub name_len: u32,
-    pub _padding: u32,
+    /// Descriptor of the file the image was read from, or `NO_FILE`. Debug
+    /// events for the image hand the debugger a handle to this file.
+    pub file: i32,
     pub image: UserPtr<u8>,
     pub image_len: u64,
 }
@@ -74,11 +76,15 @@ pub struct NtExecRequest {
     /// above is the separate Windows block the PEB carries.
     pub unix_environment: UserPtr<u8>,
     pub unix_environment_len: u32,
-    pub _unix_environment_padding: u32,
+    /// Descriptor of the file `image` was read from, or `NO_FILE`.
+    pub image_file: i32,
 }
 
 /// Absent registry endpoint. A launch may legitimately carry no registry.
 pub const NO_REGISTRY_ENDPOINT: i32 = -1;
+
+/// An image record that names no file (bytes from an in-memory snapshot).
+pub const NO_FILE: i32 = -1;
 
 #[cfg(test)]
 mod tests {

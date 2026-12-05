@@ -109,6 +109,10 @@ pub struct ThreadGroup {
     /// Canonical mutable PE module catalog shared by the process's NT threads.
     /// The lock permits loader publication without a shadow module registry.
     pub nt_module_catalog: Spinlock<Option<Arc<Spinlock<pe::catalog::ModuleCatalog, TaskListClass>>>, TaskListClass>,
+    /// The file the catalog's runtime module was read from, when the launch
+    /// named one: the runtime image of this process and of every child it
+    /// creates, named by the debug events for that image.
+    pub nt_runtime_file: Spinlock<Option<vfs::FileRef>, TaskListClass>,
     /// Search order for Wine builtin ELF modules, recorded at the NT launch
     /// and inherited by NT children; libraries are read on demand at load.
     pub nt_unixlib_search: Spinlock<Option<Arc<elf::UnixlibSearch>>, TaskListClass>,
@@ -139,7 +143,6 @@ pub struct ThreadGroup {
     /// Unwind function tables registered for dynamically generated code.
     pub nt_function_tables: Spinlock<Vec<crate::nt_function_table::Entry>, TaskListClass>,
     pub nt_wait_next: AtomicU64,
-    pub nt_io_completion: Spinlock<Option<Arc<crate::nt_object::NtCompletionPort>>, TaskListClass>,
     pub nt_search_path_mode: AtomicU32,
     /// `SEM_*` hard-error mode of this NT process; zero reports every error.
     pub nt_hard_error_mode: AtomicU32,
@@ -343,6 +346,7 @@ impl ThreadGroup {
             nt_dll_directories: Spinlock::new(Vec::new()), nt_dll_directory_next: AtomicU64::new(1),
             nt_module_refs: Spinlock::new(Vec::new()),
             nt_module_catalog: Spinlock::new(None),
+            nt_runtime_file: Spinlock::new(None),
             nt_unixlib_search: Spinlock::new(None),
             nt_bootstrap: Spinlock::new(None), nt_thread_start: Spinlock::new(None),
             nt_registry_endpoint: Spinlock::new(None),
@@ -353,7 +357,6 @@ impl ThreadGroup {
             nt_heap_lock: Spinlock::new(None),
             nt_heap: Spinlock::new(None),
             nt_callbacks: Spinlock::new(Vec::new()), nt_function_tables: Spinlock::new(Vec::new()), nt_wait_next: AtomicU64::new(1),
-            nt_io_completion: Spinlock::new(None),
             nt_search_path_mode: AtomicU32::new(0),
             nt_hard_error_mode: AtomicU32::new(0),
             nt_default_dll_search_flags: AtomicU32::new(0),

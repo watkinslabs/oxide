@@ -23,14 +23,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "aslr"
-version = "0.1.0"
-dependencies = [
- "crng",
- "hal",
-]
-
-[[package]]
 name = "ata_identity_probe"
 version = "0.1.0"
 dependencies = [
@@ -257,25 +249,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "elf-load"
-version = "0.1.0"
-dependencies = [
- "aslr",
- "cpu",
- "elf",
- "ext4",
- "hal",
- "klog",
- "pe",
- "pmm",
- "sync",
- "syscall",
- "uaccess",
- "vfs",
- "vmm",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -289,32 +262,6 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys",
-]
-
-[[package]]
-name = "ext4"
-version = "0.1.0"
-dependencies = [
- "block",
- "cgroup",
- "crc",
- "crng",
- "fscrypt",
- "fscrypt-vfs",
- "fsverity",
- "hal",
- "hal-aarch64",
- "hal-x86_64",
- "klog",
- "kstrtox",
- "pmm",
- "sched",
- "sync",
- "timekeeper",
- "timer",
- "utf8",
- "vfs",
- "vmm",
 ]
 
 [[package]]
@@ -351,43 +298,6 @@ checksum = "7894823fa221401399e2598f8b63f81ac77ff5c63248b7656779bff1632d7d3d"
 dependencies = [
  "hashbrown",
  "ttf-parser",
-]
-
-[[package]]
-name = "fscrypt"
-version = "0.1.0"
-dependencies = [
- "adiantum",
- "aes",
- "block",
- "blockcipher",
- "crng",
- "crypt",
- "sched",
- "siphash",
- "sm4",
- "sync",
- "syscall",
-]
-
-[[package]]
-name = "fscrypt-vfs"
-version = "0.1.0"
-dependencies = [
- "crng",
- "fscrypt",
- "syscall",
- "vfs",
-]
-
-[[package]]
-name = "fsverity"
-version = "0.1.0"
-dependencies = [
- "crypt",
- "pkey",
- "syscall",
- "vfs",
 ]
 
 [[package]]
@@ -1213,7 +1123,6 @@ version = "0.1.0"
 name = "windows-contracts"
 version = "0.1.0"
 dependencies = [
- "elf-load",
  "pe",
  "sched",
  "syscall",

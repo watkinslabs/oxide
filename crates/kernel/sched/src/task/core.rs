@@ -91,6 +91,10 @@ pub struct TaskCore {
     pub nt_suspend_ack: AtomicBool,
     /// An ordinary wake arriving while NT-suspended is retained until resume.
     pub nt_wake_pending: AtomicBool,
+    /// Stopped in a debug event's exception wait: its saved user frame is the
+    /// context the thread resumes with, read and written by other threads
+    /// until the debugger continues it.
+    pub nt_debug_stopped: AtomicBool,
     /// Linux `sched_yield`: consumed by `schedule()` before re-enqueueing current.
     pub yield_pending: AtomicBool,
     /// Linux `kthread_should_stop`: set by `kthread_stop`, polled by the thread's

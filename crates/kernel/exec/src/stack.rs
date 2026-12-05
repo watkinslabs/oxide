@@ -53,6 +53,7 @@ pub fn plan_initial_stack(
     argv: &[&[u8]],
     envp: &[&[u8]],
     rnd: &aslr::ExecRnd,
+    execfd: bool,
 ) -> Option<InitialStackPlan> {
     if argv.len() > MAX_STACK_VECTOR || envp.len() > MAX_STACK_VECTOR { return None; }
     let mut cursor = rnd.align_stack(stack_top);
@@ -63,7 +64,7 @@ pub fn plan_initial_stack(
     for s in envp.iter().rev().chain(argv.iter().rev()) {
         cursor = cursor.checked_sub(s.len().checked_add(1)? as u64)?;
     }
-    let n_auxv = AUXV_PAIRS.checked_add(1)?;
+    let n_auxv = AUXV_PAIRS.checked_add(1 + execfd as usize)?;
     let n_argv = argv.len().checked_add(1)?;
     let n_envp = envp.len().checked_add(1)?;
     let words = 1usize.checked_add(n_argv)?.checked_add(n_envp)?
@@ -97,6 +98,13 @@ pub struct AuxCreds {
     pub gid: u32,
     pub egid: u32,
     pub secure: bool,
+    /// `AT_FLAGS`: `AT_FLAGS_PRESERVE_ARGV0` when a binfmt_misc `P` handler
+    /// kept the caller's argv[0].
+    pub flags: u64,
+    /// `AT_EXECFD`: the descriptor an open-binary handler gave the
+    /// interpreter; the entry is present only then. The plan must be made
+    /// with the same presence.
+    pub execfd: Option<u32>,
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -174,7 +182,8 @@ pub fn build_user_stack_in(
     let env_base = 2 + argv.len();
     let aux_base = env_base + envp.len() + 1;
     let mut vector = alloc::vec::Vec::<u64>::new();
-    let count = aux_base + 2 * (AUXV_PAIRS + 1);
+    let pairs = AUXV_PAIRS + creds.execfd.is_some() as usize;
+    let count = aux_base + 2 * (pairs + 1);
     vector.try_reserve_exact(count).ok()?;
     vector.resize(count, 0);
     vector[0] = argv.len() as u64;
@@ -194,7 +203,7 @@ pub fn build_user_stack_in(
         (AT_PHNUM,   img.phnum as u64),
         (AT_PAGESZ,  crate::PAGE),
         (AT_BASE,    img.interp_base),
-        (AT_FLAGS,   0),
+        (AT_FLAGS,   creds.flags),
         (AT_ENTRY,   img.entry.as_u64()),
         (AT_UID,     creds.uid  as u64),
         (AT_EUID,    creds.euid as u64),
@@ -212,10 +221,11 @@ pub fn build_user_stack_in(
         // entry under that value. Non-zero = vDSO load VA per K14.
         (AT_SYSINFO_EHDR, vdso_ehdr),
     ];
-    for (words, (key, value)) in vector[aux_base..].chunks_exact_mut(2).zip(auxv) {
+    let execfd = creds.execfd.map(|fd| (AT_EXECFD, fd as u64));
+    for (words, (key, value)) in vector[aux_base..].chunks_exact_mut(2).zip(auxv.into_iter().chain(execfd)) {
         words.copy_from_slice(&[key, value]);
     }
-    vector[aux_base + 2 * AUXV_PAIRS..].copy_from_slice(&[AT_NULL, 0]);
+    vector[aux_base + 2 * pairs..].copy_from_slice(&[AT_NULL, 0]);
     let len = core::mem::size_of_val(vector.as_slice());
     let sp = cursor.checked_sub(len as u64)? & !0xf;
     if sp != plan.sp { return None; }
@@ -239,8 +249,8 @@ pub fn build_user_stack_in(
     let (arg_start, arg_end) = bounds(&vector[1..1 + argv.len()], argv);
     let (env_start, env_end) = bounds(&vector[env_base..env_base + envp.len()], envp);
     let mut saved = [(0u64, 0u64); AUXV_SLOTS];
-    let n = core::cmp::min(auxv.len(), AUXV_SLOTS);
-    saved[..n].copy_from_slice(&auxv[..n]);
+    let mut n = 0;
+    for pair in auxv.into_iter().chain(execfd).take(AUXV_SLOTS) { saved[n] = pair; n += 1; }
     Some(StackLayout { sp, arg_start, arg_end, env_start, env_end, auxv: saved, auxv_len: n })
 }
 

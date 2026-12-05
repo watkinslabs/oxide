@@ -12,7 +12,6 @@ name = "windows-contracts"
 path = "src/main.rs"
 
 [dependencies]
-elf-load = { path = "../../../crates/kernel/exec" }
 pe = { path = "../../../crates/shared/pe" }
 sched = { path = "../../../crates/kernel/sched", features = ["hosted"] }
 syscall = { path = "../../../crates/kernel/syscall" }

@@ -1,6 +1,6 @@
 # Windows NTDLL runtime boundary
 
-FROZEN 2026-09-04. Dep:`01`,`02`,`31a`,`31b`,`31d`,`31e`,`52`,`53`. Provides: PE import binding contract and the first NTDLL-compatible runtime seam.
+FROZEN 2026-12-05. Dep:`01`,`02`,`31a`,`31b`,`31d`,`31e`,`52`,`53`. Provides: PE import binding contract and the runtime-module boundary.
 
 ## 1 Contract
 
@@ -18,7 +18,8 @@ FROZEN 2026-09-04. Dep:`01`,`02`,`31a`,`31b`,`31d`,`31e`,`52`,`53`. Provides: PE
 | PE descriptor/thunk validation | `shared/pe` |
 | image relocation and writable IAT update | `exec::pe_loader` |
 | DLL search policy and module lifetime | NT userspace runtime |
-| bootstrap NTDLL syscall stubs for native NT services | `exec::pe_loader` |
+| NTDLL image: system-service stubs and every library routine | shipped runtime module (user mode) |
+| service-name to kernel service table (`exec::nt_service_names`) | kernel; system services only |
 | full NTDLL API surface and Win32-facing runtime | NT userspace runtime |
 | native service implementation | NT syscall adapter |
 
@@ -34,21 +35,18 @@ FROZEN 2026-09-04. Dep:`01`,`02`,`31a`,`31b`,`31d`,`31e`,`52`,`53`. Provides: PE
 - `RtlQueryEnvironmentVariable_U` matches a case-insensitive variable name only when the entry has exactly one `=` delimiter; malformed entries with a second delimiter and absent names return `STATUS_VARIABLE_NOT_FOUND` without changing the value buffer;
 - name and ordinal thunks preserve their exact values;
 - loaded module export tables resolve name and ordinal imports to base-plus-RVA addresses, with forwarders left for runtime policy;
-- the native NTDLL page owns the bootstrap module in the production catalog; a
-  Notepad graph that requires an unimplemented NTDLL export fails transactionally
-  instead of silently mapping Wine's NTDLL as a substitute;
-- the first x86-64 unary NTDLL stub preserves Windows nonvolatile `RDI`, moves `RCX` into the native first-argument register, and emits the tagged NT selector;
-- the six-argument stub translates `RCX,RDX,R8,R9,[RSP+28h],[RSP+30h]` to the native six-register order while preserving Windows nonvolatile registers;
+- the shipped runtime module is the only NTDLL; the kernel publishes no NTDLL export page and serves no user-mode library routine (`windows_call_surface` ratchet: zero);
+- every name in the kernel's service table is a system service of the shipped module;
 - a validated module set is mapped as one transaction and rolls back every prior image if a later module cannot bind;
-- module bases are reserved before binding, so inter-DLL imports resolve against actual ASLR-selected bases rather than preferred-base guesses;
+- module bases are reserved before binding, so inter-DLL imports resolve against actual ASLR-selected bases, not preferred-base guesses;
 - runtime-owned module blobs provide the explicit DLL search result; the kernel receives copied bytes and never derives a search path from Linux filesystem names;
 - a missing runtime binding prevents PE commit;
 - Linux ELF process construction remains unchanged when no PE input is present.
 
 ## 5 Wine Unix-call boundary
 
-The synthetic NTDLL also publishes Wine's private
-`__wine_unix_call_dispatcher` and `__wine_unixlib_handle` data exports. The
+The kernel's support region fills the shipped module's private
+`__wine_unix_call_dispatcher` and `__wine_unixlib_handle` data slots. The
 dispatcher translates Wine's `(unixlib_handle_t, code, args)` Windows ABI into
 the native NT entry; the handle is a nonzero opaque Oxide table identity, never
 a user-provided kernel function pointer. The kernel validates that identity
@@ -62,8 +60,8 @@ published by the runtime; an uninitialized relay descriptor is not a native
 call target.
 
 Tests verify the dispatcher encoding, service decoding, handle validation, and
-that the three private runtime exports are distinct, mapped, and backed by the
-synthetic NTDLL page.
+that the three private runtime slots are distinct, mapped, and filled in the
+shipped module's image.
 
 ## 6 PE-to-GNOME runtime frontier
 

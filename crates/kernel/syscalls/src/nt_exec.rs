@@ -35,6 +35,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let Some(registry_socket) = read_u32(base.checked_add(112).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(unix_environment_ptr) = read_u64(base.checked_add(120).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
     let Some(unix_environment_len) = read_u32(base.checked_add(128).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
+    let Some(image_fd) = read_u32(base.checked_add(132).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
+    let Ok(image_file) = handoff_file(image_fd as i32) else { return Some(STATUS_INVALID_PARAMETER); };
     if image_len == 0 || image_len > MAX_IMAGE_BYTES || path_len == 0 || path_len > 32 * 1024
         || command_len == 0 || command_len > 32 * 1024 || command_ptr == 0
         || environment_len == 0 || environment_len > 1024 * 1024 || environment_ptr == 0
@@ -76,6 +78,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         }
     };
     let mut catalog = pe::catalog::ModuleCatalog::new();
+    let mut runtime_file = None;
     for index in 0..module_count as u64 {
         let Some(record) = modules_ptr.checked_add(index.checked_mul(32).unwrap_or(u64::MAX)) else { return Some(STATUS_INVALID_PARAMETER); };
         let Some(name_len) = read_u32(record.checked_add(8).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
@@ -84,6 +87,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         let Some(name_ptr) = read_u64(record) else { return Some(STATUS_INVALID_PARAMETER); };
         let Some(blob_ptr) = read_u64(record.checked_add(16).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
         let Some(name) = copy_bytes(name_ptr, name_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
+        let Some(fd) = read_u32(record.checked_add(12).unwrap_or(0)) else { return Some(STATUS_INVALID_PARAMETER); };
+        let Ok(file) = handoff_file(fd as i32) else { return Some(STATUS_INVALID_PARAMETER); };
+        if pe::loader_name::matches_ascii(&name, elf_load::pe_runtime_loader::RUNTIME_MODULE) { runtime_file = file; }
         let Some(blob) = copy_bytes(blob_ptr, blob_len).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
         if catalog.add(&name, &blob).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     }
@@ -93,8 +99,11 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         let Some(bytes) = copy_bytes(unixlib_dirs_ptr, unixlib_dirs_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
         match elf::UnixlibSearch::decode(&bytes) { Ok(search) => Some(search), Err(_) => return Some(STATUS_INVALID_PARAMETER) }
     };
-    match crate::pe_exec::try_commit_with_catalog_and_environment_and_bootstrap(cur, path.as_bytes(), &image, &catalog, &command_line, &environment, bootstrap.as_deref()) {
+    let files = elf_load::pe_runtime_loader::ImageFiles { image: image_file, runtime: runtime_file };
+    let runtime_file = files.runtime.clone();
+    match crate::pe_exec::commit_with_catalog(cur, path.as_bytes(), &image, &catalog, &command_line, &environment, bootstrap.as_deref(), files) {
         Ok(()) => {
+            *cur.thread_group.nt_runtime_file.lock() = runtime_file;
             cur.thread_group.set_nt_module_catalog(alloc::sync::Arc::new(catalog));
             cur.thread_group.set_nt_unixlib_search(unixlib_search.map(alloc::sync::Arc::new));
             cur.thread_group.set_nt_bootstrap(bootstrap);
@@ -129,6 +138,16 @@ fn attach_interactive_desktop(cur: &sched::Task) {
 }
 
 fn read_u32(address: u64) -> Option<u32> { uaccess::get_user_u32(address).ok() }
+
+/// The regular file a handoff descriptor names, `None` for `NO_FILE`; any
+/// other descriptor that is not an open regular file refuses the handoff.
+/// # C: O(1)
+fn handoff_file(fd: i32) -> Result<Option<vfs::FileRef>, ()> {
+    if fd == syscall::nt_exec::NO_FILE { return Ok(None); }
+    let file = crate::net_common::fd_file(u64::try_from(fd).map_err(|_| ())?).ok_or(())?;
+    if file.inode().file_type() != vfs::FileType::Regular { return Err(()); }
+    Ok(Some(file))
+}
 fn read_u64(address: u64) -> Option<u64> { uaccess::get_user_u64(address).ok() }
 
 fn copy_bytes(address: u64, length: u64) -> Result<Option<Vec<u8>>, ()> {

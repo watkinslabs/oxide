@@ -11,22 +11,13 @@ use super::{LDR_LOAD_LIST_OFFSET, MODULE_BASE_NAME_OFFSET, MODULE_BASE_OFFSET, P
 #[cfg(target_arch = "aarch64")]
 const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
 
-/// The ntdll half of a runtime load's import resolution: ntdll is the native
-/// runtime, not a PE module, so its names resolve through the runtime export
-/// table. Everything else is answered by the loaded-module graph in front of
-/// this fallback, which also chases forwarded exports the way the reference
-/// follows a forwarder into whichever loaded module owns the target.
+/// The loaded-module graph answers every import, ntdll's included: the
+/// runtime module is a real image in the catalog with its own export table.
 #[cfg(target_arch = "x86_64")]
-struct NtRuntimeFallback { ntdll: u64 }
+struct NoFallback;
 #[cfg(target_arch = "x86_64")]
-impl ImportResolver for NtRuntimeFallback {
-    fn resolve(&self, dll: &[u8], import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> {
-        if !dll.eq_ignore_ascii_case(b"ntdll.dll") { return Err(pe::Error::Unsupported); }
-        match import {
-            pe::ImportThunk::Name { name, .. } => elf_load::pe_loader::resolve_nt_runtime_export(self.ntdll, name).ok_or(pe::Error::Unsupported),
-            pe::ImportThunk::Ordinal(_) => Err(pe::Error::Unsupported),
-        }
-    }
+impl ImportResolver for NoFallback {
+    fn resolve(&self, _dll: &[u8], _import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> { Err(pe::Error::Unsupported) }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -222,9 +213,9 @@ fn load_wide_locked(cur: &sched::Task, wanted: &[u8], module_output: u64) -> u64
         .find(|module| pe::loader_name::matches_ascii(&narrow_wanted, &module.name)) else { ldr_fail(b"catalog", &narrow_wanted); return STATUS_DLL_NOT_FOUND; };
     let name = root.name.clone();
     let blob = root.blob.clone();
-    let (exports, ntdll) = match loaded_exports(peb, &filesystem.catalog) { Ok(value) => value, Err(status) => return status };
+    let (exports, _ntdll) = match loaded_exports(peb, &filesystem.catalog) { Ok(value) => value, Err(status) => return status };
     let references: Vec<PeExportRef<'_, '_>> = exports.iter().map(|module| PeExportRef { name: module.name, image: &module.image, base: module.base }).collect();
-    let fallback = NtRuntimeFallback { ntdll };
+    let fallback = NoFallback;
     let resolver = PeGraphResolver { modules: &references, fallback: &fallback, api_set: filesystem.catalog.api_set() };
     let catalog_source = &filesystem.catalog;
     let modules = match pe::discover_owned_modules_with_builtins(&name, &blob, &catalog_source,

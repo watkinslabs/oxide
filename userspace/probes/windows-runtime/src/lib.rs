@@ -77,7 +77,7 @@ impl From<io::Error> for BuildError {
     fn from(error: io::Error) -> Self { Self::Io(error) }
 }
 
-struct ModuleBuffer { name: Box<[u8]>, image: Box<[u8]> }
+struct ModuleBuffer { name: Box<[u8]>, image: Box<[u8]>, file: Option<fs::File> }
 
 /// Windows architecture admitted by the native NT personality.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -273,6 +273,9 @@ pub struct RuntimeRequest {
     // would invalidate the handoff.
     #[allow(dead_code)]
     image: Box<[u8]>,
+    /// Open while the request carries its descriptor.
+    #[allow(dead_code)]
+    image_file: fs::File,
     #[allow(dead_code)]
     image_path: Box<[u8]>,
     #[allow(dead_code)]
@@ -393,7 +396,9 @@ impl RuntimeRequest {
         if component_paths.len() != component_images.len() && !component_images.is_empty() { return Err(BuildError::InvalidLaunchConfiguration { field: "dxvk" }); }
         if windows_path.is_empty() || windows_path.len() > u32::MAX as usize || windows_path.contains(&0) { return Err(BuildError::InvalidUtf8Path); }
         if command_line.is_empty() || command_line.len() > u32::MAX as usize || command_line.contains(&0) { return Err(BuildError::InvalidUtf8Path); }
-        let image = fs::read(image_path).map_err(|error| {
+        // The image is read through the descriptor the kernel is handed, so
+        // the file a debugger later receives is the one these bytes came from.
+        let (image, image_file) = launch_catalog::read_file(image_path).map_err(|error| {
             eprintln!("windows-runtime: read image {}: {error}", image_path.display()); BuildError::Io(error)
         })?;
         validate_size(image.len() as u64)?;
@@ -415,12 +420,13 @@ impl RuntimeRequest {
         let mut records = Vec::with_capacity(modules.len().max(1));
         for module in &modules {
             records.push(NtExecModule {
-                name: user_ptr(module.name.as_ptr())?, name_len: module.name.len() as u32, _padding: 0,
+                name: user_ptr(module.name.as_ptr())?, name_len: module.name.len() as u32,
+                file: module.file.as_ref().map_or(syscall::nt_exec::NO_FILE, |file| file.as_raw_fd()),
                 image: user_ptr(module.image.as_ptr())?, image_len: module.image.len() as u64,
             });
         }
         if records.is_empty() {
-            records.push(NtExecModule { name: user_ptr(image_path.as_ptr())?, name_len: 0, _padding: 0, image: user_ptr(image.as_ptr())?, image_len: 0 });
+            records.push(NtExecModule { name: user_ptr(image_path.as_ptr())?, name_len: 0, file: syscall::nt_exec::NO_FILE, image: user_ptr(image.as_ptr())?, image_len: 0 });
         }
         let records = records.into_boxed_slice();
         let unixlib_dirs = unixlib_search.as_ref().map(elf::UnixlibSearch::encode).unwrap_or_default().into_boxed_slice();
@@ -433,9 +439,9 @@ impl RuntimeRequest {
             unixlib_dirs: user_ptr(unixlib_dirs.as_ptr())?, unixlib_dirs_len: unixlib_dirs.len() as u32, _unixlib_dirs_padding: 0,
             bootstrap: user_ptr(bootstrap.as_ptr())?, bootstrap_len: 0,
             registry_socket: syscall::nt_exec::NO_REGISTRY_ENDPOINT, _registry_padding: 0,
-            unix_environment: user_ptr(unix_environment.as_ptr())?, unix_environment_len: 0, _unix_environment_padding: 0,
+            unix_environment: user_ptr(unix_environment.as_ptr())?, unix_environment_len: 0, image_file: image_file.as_raw_fd(),
         };
-        Ok(Self { image, image_path, command_line, environment, bootstrap, unix_environment, modules, records, unixlib_search, unixlib_dirs, registry: None, request })
+        Ok(Self { image, image_file, image_path, command_line, environment, bootstrap, unix_environment, modules, records, unixlib_search, unixlib_dirs, registry: None, request })
     }
 
     /// Carry this executable as the native bootstrap with the Unix

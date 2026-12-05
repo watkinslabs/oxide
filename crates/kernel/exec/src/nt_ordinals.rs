@@ -6,7 +6,7 @@
 //! reach the service the kernel implements instead of a Linux syscall that
 //! happens to have the same number.
 
-use crate::pe_loader::ntdll_catalog;
+use crate::nt_service_names;
 use syscall::nt::NtService;
 
 /// What one module's numbering contributed. The counts are about service
@@ -33,14 +33,14 @@ const MAX_SERVICE_BYTES: usize = 64;
 /// primary name rather than being read as services the kernel lacks.
 /// # C: O(name bytes + catalog)
 pub fn service_for_stub_name(name: &[u8]) -> Option<NtService> {
-    if let Some(service) = ntdll_catalog::service_for_export(name) { return Some(service); }
+    if let Some(service) = nt_service_names::service_for_export(name) { return Some(service); }
     let rest = name.strip_prefix(b"Zw")?;
     let end = rest.len().checked_add(2)?;
     if end > MAX_SERVICE_BYTES { return None; }
     let mut probe = [0u8; MAX_SERVICE_BYTES];
     probe[0] = b'N'; probe[1] = b't';
     probe[2..end].copy_from_slice(rest);
-    ntdll_catalog::service_for_export(&probe[..end])
+    nt_service_names::service_for_export(&probe[..end])
 }
 
 /// Pair each decoded service stub with the service the kernel publishes for

@@ -9,11 +9,10 @@ pub struct Win32uCall {
     pub importers: BTreeSet<String>,
     pub admitted: bool,
 }
-/// One ntdll name the closure imports. `present` is whether the synthetic
-/// kernel runtime publishes it; `user_mode` is whether the Windows ABI runs it
-/// in user mode, in which case a kernel entry is privilege the ABI never asks
-/// for and the name belongs in a loaded ntdll image instead.
-pub struct NtdllCall { pub name: Vec<u8>, pub present: bool, pub user_mode: bool }
+/// One ntdll name the closure imports. `present` is whether the runtime
+/// module's image exports it; `user_mode` is whether the Windows ABI runs it in
+/// user mode; `served` is whether the kernel serves it as a system service.
+pub struct NtdllCall { pub name: Vec<u8>, pub present: bool, pub user_mode: bool, pub served: bool }
 pub struct UnboundImport { pub importer: String, pub dll: String, pub symbol: String }
 
 pub struct Findings {
@@ -45,7 +44,7 @@ impl Findings {
     /// Names the kernel serves as a trap that the Windows ABI runs in user mode.
     /// # C: O(ntdll imports)
     pub fn user_mode_traps(&self) -> Vec<String> {
-        self.ntdll.iter().filter(|call| call.user_mode && call.present).map(|call| text(&call.name)).collect()
+        self.ntdll.iter().filter(|call| call.user_mode && call.served).map(|call| text(&call.name)).collect()
     }
     /// # C: O(unbound imports)
     pub fn unbound_lines(&self) -> Vec<String> {
@@ -64,6 +63,7 @@ impl Findings {
         let _ = writeln!(out, "| win32u ordinals unadmitted | {} |", self.win32u.iter().filter(|c| !c.admitted).count());
         let _ = writeln!(out, "| distinct ntdll imports | {} |", self.ntdll.len());
         let _ = writeln!(out, "| ntdll exports absent | {} |", self.ntdll.iter().filter(|c| !c.present).count());
+        let _ = writeln!(out, "| ntdll system services unserved | {} |", self.unserved_keys().len());
         let _ = writeln!(out, "| user-mode ntdll routines served as kernel traps | {} |", self.user_mode_traps().len());
         let _ = writeln!(out, "| imports that do not bind | {} |\n", self.unbound.len());
         let _ = writeln!(out, "## Closure\n\n{}\n", self.modules.join(", "));
@@ -101,7 +101,8 @@ pub fn emit(findings: &Findings) -> String {
 impl Findings {
     /// Stable ratchet keys for every open gap in the surface. # C: O(gaps)
     pub fn keys(&self) -> BTreeSet<String> {
-        self.win32u_keys().into_iter().chain(self.ntdll_keys()).chain(self.bind_keys()).chain(self.missing_keys()).chain(self.user_mode_trap_keys()).collect()
+        self.win32u_keys().into_iter().chain(self.ntdll_keys()).chain(self.bind_keys()).chain(self.missing_keys())
+            .chain(self.user_mode_trap_keys()).chain(self.unserved_keys()).collect()
     }
     /// # C: O(win32u imports)
     pub fn win32u_keys(&self) -> Vec<String> {
@@ -117,6 +118,11 @@ impl Findings {
     /// # C: O(ntdll imports)
     pub fn user_mode_trap_keys(&self) -> Vec<String> {
         self.user_mode_traps().into_iter().map(|name| format!("usermode-trap ntdll {name}")).collect()
+    }
+    /// System services the closure reaches that the kernel does not serve.
+    /// # C: O(ntdll imports)
+    pub fn unserved_keys(&self) -> Vec<String> {
+        self.ntdll.iter().filter(|call| !call.user_mode && !call.served).map(|call| format!("unserved ntdll {}", text(&call.name))).collect()
     }
     /// # C: O(unbound imports)
     pub fn bind_keys(&self) -> Vec<String> {

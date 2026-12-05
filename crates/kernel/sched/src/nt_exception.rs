@@ -16,6 +16,8 @@ use sync::{Spinlock, TaskList as TaskListClass};
 pub mod fault;
 #[path = "nt_exception/context.rs"]
 pub mod context;
+#[path = "nt_exception/thread_context.rs"]
+pub mod thread_context;
 
 pub const EXCEPTION_RECORD_BYTES: usize = 0x98;
 pub use pe::nt_context::CONTEXT_BYTES;

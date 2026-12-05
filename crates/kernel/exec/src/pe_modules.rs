@@ -11,6 +11,19 @@ pub struct PeRuntimeModule {
     pub exception_rva: u32,
     pub exception_size: u32,
     pub exception_functions: Vec<RuntimeFunction>,
+    /// The file the image was read from: a debug event for this image hands
+    /// the debugger a new handle to it. `None` for an image with no file.
+    pub file: Option<ImageFile>,
+}
+
+/// An open file an image was read from. Two records name the same file only
+/// when they hold the same open description.
+#[derive(Clone)]
+pub struct ImageFile(pub vfs::FileRef);
+impl PartialEq for ImageFile { fn eq(&self, other: &Self) -> bool { alloc::sync::Arc::ptr_eq(&self.0, &other.0) } }
+impl Eq for ImageFile {}
+impl core::fmt::Debug for ImageFile {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str("ImageFile") }
 }
 
 /// Runtime metadata prepared before a loader transaction publishes process state.
@@ -33,6 +46,7 @@ pub fn prepare_registrations<'a>(loaded: &[super::pe_loader::PeLoadedModule<'a>]
                 exception_rva: loaded.image.exception_directory.0,
                 exception_size: loaded.image.exception_directory.1,
                 exception_functions: parsed.exception_functions()?,
+                file: None,
             },
             export_rvas: parsed.export_rvas()?,
         })
@@ -121,7 +135,7 @@ mod tests {
     #[test]
     fn registry_finds_module_by_pc_and_preserves_exception_directory() {
         let as_ = AddressSpace::new(0x8_0000).unwrap();
-        let modules = [PeRuntimeModule { base: 0x1400_0000, size: 0x9000, exception_rva: 0x3000, exception_size: 0x60, exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x1000, end_rva: 0x1050, unwind_rva: 0x2000 }] }];
+        let modules = [PeRuntimeModule { base: 0x1400_0000, size: 0x9000, exception_rva: 0x3000, exception_size: 0x60, exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x1000, end_rva: 0x1050, unwind_rva: 0x2000 }], file: None }];
         register(&as_, &modules);
         assert_eq!(find(as_.root_pa(), 0x1400_1000), Some(modules[0].clone()));
         assert_eq!(find_exception(as_.root_pa(), 0x1400_1020), Some(0x1400_3000));
@@ -136,8 +150,8 @@ mod tests {
         let as_ = AddressSpace::new(0xc_0000).unwrap();
         assert_eq!(with_modules(as_.root_pa(), |modules| modules.len()), 0);
         let modules = [
-            PeRuntimeModule { base: 0x1_4000_0000, size: 0x2000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new() },
-            PeRuntimeModule { base: 0x7_bc00_0000, size: 0x8000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new() },
+            PeRuntimeModule { base: 0x1_4000_0000, size: 0x2000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new(), file: None },
+            PeRuntimeModule { base: 0x7_bc00_0000, size: 0x8000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new(), file: None },
         ];
         register(&as_, &modules);
         assert_eq!(with_modules(as_.root_pa(), |m| m.iter().map(|m| (m.base, m.size)).collect::<alloc::vec::Vec<_>>()),
@@ -149,8 +163,8 @@ mod tests {
     fn an_unregistered_image_stops_covering_its_range() {
         let as_ = AddressSpace::new(0xd_0000).unwrap();
         register(&as_, &[
-            PeRuntimeModule { base: 0x1_4000_0000, size: 0x2000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new() },
-            PeRuntimeModule { base: 0x7_bc00_0000, size: 0x8000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new() },
+            PeRuntimeModule { base: 0x1_4000_0000, size: 0x2000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new(), file: None },
+            PeRuntimeModule { base: 0x7_bc00_0000, size: 0x8000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new(), file: None },
         ]);
         register_exports(&as_, 0x1_4000_0000, alloc::vec![0x100]);
         unregister(as_.root_pa(), 0x1_4000_0000);
@@ -165,7 +179,7 @@ mod tests {
     #[test]
     fn exception_lookup_positive_control_rejects_uncovered_code() {
         let as_ = AddressSpace::new(0xa_0000).unwrap();
-        register(&as_, &[PeRuntimeModule { base: 0x1500_0000, size: 0x4000, exception_rva: 0x2000, exception_size: 12, exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x100, end_rva: 0x180, unwind_rva: 0x300 }] }]);
+        register(&as_, &[PeRuntimeModule { base: 0x1500_0000, size: 0x4000, exception_rva: 0x2000, exception_size: 12, exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x100, end_rva: 0x180, unwind_rva: 0x300 }], file: None }]);
         assert_eq!(find_exception(as_.root_pa(), 0x1500_0100), Some(0x1500_2000));
         assert_eq!(find_exception(as_.root_pa(), 0x1500_0180), None);
         clear(as_.root_pa());
@@ -176,7 +190,7 @@ mod tests {
         let as_ = AddressSpace::new(0xb_0000).unwrap();
         register(&as_, &[PeRuntimeModule {
             base: 0x1600_0000, size: 0x4000, exception_rva: 0x2000, exception_size: 12,
-            exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x100, end_rva: 0x180, unwind_rva: 0x4001 }],
+            exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x100, end_rva: 0x180, unwind_rva: 0x4001 }], file: None,
         }]);
         assert_eq!(find_exception(as_.root_pa(), 0x1600_0120), None);
         clear(as_.root_pa());
@@ -187,7 +201,7 @@ mod tests {
         let as_ = AddressSpace::new(0xc_0000).unwrap();
         register(&as_, &[PeRuntimeModule {
             base: 0x1700_0000, size: 0x2000, exception_rva: 0x1ff8, exception_size: 12,
-            exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x100, end_rva: 0x180, unwind_rva: 0x400 }],
+            exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x100, end_rva: 0x180, unwind_rva: 0x400 }], file: None,
         }]);
         assert_eq!(find_exception(as_.root_pa(), 0x1700_0120), None);
         clear(as_.root_pa());

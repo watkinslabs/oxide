@@ -244,7 +244,7 @@ unsafe fn spawn_user_blob_with_vpid(
     let default_argv: &[&[u8]] = &[b"/init"];
     let argv_ref: &[&[u8]] = if argv.is_empty() { default_argv } else { argv };
     let stack_plan = match elf_load::stack::plan_initial_stack(
-        stack_top, USER_STACK_LEN, argv_ref, &[b"TERM=vt100" as &[u8]], &rnd,
+        stack_top, USER_STACK_LEN, argv_ref, &[b"TERM=vt100" as &[u8]], &rnd, false,
     ) {
         Some(p) => p,
         None => { debug_irq! { klog::kerror!("user-blob: stack plan failed"); } return; }

@@ -96,47 +96,23 @@ fn inherit_nt_standard_handles(cur: &sched::Task) -> Option<NtStandardHandles> {
     Some(NtStandardHandles { raw: handles.map(|handle| handle.raw() as u64), handles })
 }
 
-/// `None` means the image is not PE. `Some(Ok(()))` commits the PE task;
-/// `Some(Err(errno))` means it was PE but could not be committed.
-/// # C: O(image + N_vmas)
-pub fn try_commit(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs::VfsPath>) -> Option<Result<(), i64>> {
-    if !matches!(elf_load::format::identify(blob), elf_load::format::BinaryFormat::Pe) { return None; }
-    #[cfg(target_arch = "x86_64")]
-    { Some(commit_x86(cur, path, blob, exec_vp, None, None, &[], None)) }
-    #[cfg(target_arch = "aarch64")]
-    { let _ = (cur, path, blob, exec_vp); Some(Err(-(syscall::errno::Errno::Enoexec.as_i32() as i64))) }
-}
-
-#[cfg(target_os = "oxide-kernel")]
-#[allow(dead_code)]
-pub fn try_commit_with_catalog(cur: &sched::Task, path: &[u8], blob: &[u8], catalog: &pe::catalog::ModuleCatalog) -> Result<(), i64> {
-    try_commit_with_catalog_and_environment(cur, path, blob, catalog, core::str::from_utf8(path).unwrap_or(""), &[])
-}
-
-#[cfg(target_os = "oxide-kernel")]
-#[allow(dead_code)]
-pub fn try_commit_with_catalog_and_command_line(cur: &sched::Task, path: &[u8], blob: &[u8], catalog: &pe::catalog::ModuleCatalog, command_line: &str) -> Result<(), i64> {
-    try_commit_with_catalog_and_environment(cur, path, blob, catalog, command_line, &[])
-}
-
-#[cfg(target_os = "oxide-kernel")]
-pub fn try_commit_with_catalog_and_environment(cur: &sched::Task, path: &[u8], blob: &[u8], catalog: &pe::catalog::ModuleCatalog, command_line: &str, environment: &[(String, String)]) -> Result<(), i64> {
-    try_commit_with_catalog_and_environment_and_bootstrap(cur, path, blob, catalog, command_line, environment, None)
-}
-
-#[cfg(target_os = "oxide-kernel")]
-pub fn try_commit_with_catalog_and_environment_and_bootstrap(cur: &sched::Task, path: &[u8], blob: &[u8], catalog: &pe::catalog::ModuleCatalog, command_line: &str, environment: &[(String, String)], bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>) -> Result<(), i64> {
+/// Commit the launcher's handoff: the calling task becomes the NT process
+/// whose image and runtime module the catalog carries (`31y`). This is the
+/// only way a PE image starts; `execve(2)` of one reaches it through the
+/// interpreter binfmt_misc registers for the format. # C: O(image + N_vmas)
+pub fn commit_with_catalog(cur: &sched::Task, path: &[u8], blob: &[u8], catalog: &pe::catalog::ModuleCatalog, command_line: &str, environment: &[(String, String)], bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>, files: elf_load::pe_runtime_loader::ImageFiles) -> Result<(), i64> {
     #[cfg(target_arch = "x86_64")]
     {
         let environment_refs: alloc::vec::Vec<(&str, &str)> = environment.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
-        commit_x86(cur, path, blob, None, Some(catalog), Some(command_line), &environment_refs, bootstrap)
+        commit_x86(cur, path, blob, catalog, command_line, &environment_refs, bootstrap, files)
     }
     #[cfg(target_arch = "aarch64")]
-    { let _ = (cur, path, blob, catalog, command_line, environment, bootstrap); Err(-(syscall::errno::Errno::Enoexec.as_i32() as i64)) }
+    { let _ = (cur, path, blob, catalog, command_line, environment, bootstrap, files); Err(-(syscall::errno::Errno::Enoexec.as_i32() as i64)) }
 }
 
 #[cfg(target_arch = "x86_64")]
-fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs::VfsPath>, catalog: Option<&pe::catalog::ModuleCatalog>, command_line: Option<&str>, environment: &[(&str, &str)], bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>) -> Result<(), i64> {
+fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], catalog: &pe::catalog::ModuleCatalog, command_line: &str, environment: &[(&str, &str)], bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>, files: elf_load::pe_runtime_loader::ImageFiles) -> Result<(), i64> {
+    let exec_vp: Option<&vfs::VfsPath> = None;
     let enoexec = || -(syscall::errno::Errno::Enoexec.as_i32() as i64);
     let table = cur.thread_group.nt_handles();
     let mut stdio = inherit_nt_standard_handles(cur);
@@ -148,8 +124,8 @@ fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs:
         console_handle: crate::nt_condrv_policy::INITIAL_CONSOLE_HANDLE,
         standard_handles: stdio.as_ref().map_or(defaults.standard_handles, |stdio| stdio.raw), ..defaults };
     let params = Some(&params);
-    let prepared = match prepare_pe_process(cur, path, blob, command_line, environment, params, exec_vp, catalog,
-        cur.tgid.load(core::sync::atomic::Ordering::Acquire), cur.tid, true, bootstrap) {
+    let prepared = match prepare_pe_process(cur, path, blob, Some(command_line), environment, params, exec_vp, catalog,
+        cur.tgid.load(core::sync::atomic::Ordering::Acquire), cur.tid, true, bootstrap, files) {
         Ok(prepared) => prepared,
         Err(error) => { close_stdio(&mut stdio, &table); return Err(error); },
     };
@@ -221,7 +197,7 @@ fn commit_x86(cur: &sched::Task, path: &[u8], blob: &[u8], exec_vp: Option<&vfs:
     // identity still describes that launcher, not the image now running in it.
     // `exec_vp` is the pinned host file this exec actually resolved, so `exe`
     // is published only when one exists rather than from the request's name.
-    if let Some(command_line) = command_line.filter(|line| !line.is_empty()) {
+    if !command_line.is_empty() {
         cur.set_cmdline(Some(alloc::string::String::from(command_line)));
     }
     if exec_vp.is_some() {
@@ -274,12 +250,6 @@ fn decide_selinux_box(cur: &sched::Task, file: Option<&vfs::VfsPath>) -> Result<
 
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
-fn map_nt_runtime_box(as_: &vmm::AddressSpace) -> Result<alloc::boxed::Box<elf_load::pe_loader::NtRuntime>, pe::Error> {
-    elf_load::pe_loader::map_nt_runtime(as_).map(alloc::boxed::Box::new)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[inline(never)]
 fn build_pe_address_space(cur: &sched::Task, stack_bytes: usize, replace_current: bool) -> Result<(alloc::sync::Arc<vmm::AddressSpace>, hal::UserVirtAddr, u64), i64> {
     let root = unsafe { hal_x86_64::mmu_ops::new_user_pml4() }.ok_or_else(|| nomem(b"[WINDOWS-PE-NOMEM] pml4\n"))?;
     let old = unsafe { cur.mm_ref() }.cloned();
@@ -303,7 +273,7 @@ fn build_pe_address_space(cur: &sched::Task, stack_bytes: usize, replace_current
 /// `replace_current = true`; native child creation uses `false` and receives a
 /// fresh address space. # C: O(image + N_vmas)
 #[cfg(target_arch = "x86_64")]
-pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_line: Option<&str>, environment: &[(&str, &str)], params: Option<&elf_load::process_env::NtProcessParameters<'_>>, _exec_vp: Option<&vfs::VfsPath>, catalog: Option<&pe::catalog::ModuleCatalog>, process_id: u32, thread_id: u32, replace_current: bool, bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>) -> Result<alloc::boxed::Box<PreparedPeProcess>, i64> {
+pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_line: Option<&str>, environment: &[(&str, &str)], params: Option<&elf_load::process_env::NtProcessParameters<'_>>, _exec_vp: Option<&vfs::VfsPath>, catalog: &pe::catalog::ModuleCatalog, process_id: u32, thread_id: u32, replace_current: bool, bootstrap: Option<&sched::nt_bootstrap::NtBootstrap>, files: elf_load::pe_runtime_loader::ImageFiles) -> Result<alloc::boxed::Box<PreparedPeProcess>, i64> {
     const STACK_BYTES: usize = 8 * 1024 * 1024;
     // The runtime's thread-start path scrubs a fixed extent below the startup
     // context before it resumes; the initial stack has to carry it.
@@ -319,13 +289,14 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
         command_line: command_line.unwrap_or(path), environment, process_id, thread_id,
         // The process API-set map is the catalog's schema namespace: the same
         // owner every kernel resolver and the launcher consult.
-        api_set: catalog.and_then(pe::catalog::ModuleCatalog::api_set),
+        api_set: catalog.api_set(),
     };
-    let process = match catalog.and_then(|catalog| catalog.load(elf_load::pe_runtime_loader::RUNTIME_MODULE)) {
-        Some(runtime_blob) => load_with_runtime(blob, runtime_blob, &as_, &input,
-            params.unwrap_or(&elf_load::process_env::NtProcessParameters::default_for()), stack.as_u64(), stack_top)?,
-        None => load_with_kernel_loader(blob, &as_, &input, stack.as_u64(), stack_top, catalog, params)?,
-    };
+    // The runtime module is the process's loader; a catalog without one has
+    // nothing that could load the image.
+    let runtime_blob = catalog.load(elf_load::pe_runtime_loader::RUNTIME_MODULE)
+        .ok_or_else(|| refused(b"runtime-module-missing", None))?;
+    let process = load_with_runtime(blob, runtime_blob, &as_, &input,
+        params.unwrap_or(&elf_load::process_env::NtProcessParameters::default_for()), stack.as_u64(), stack_top, files)?;
     let startup = process.startup.facts();
     let rnd = crate::exec_transition::exec_rnd(cur, 0);
     // The runtime's Unix side is opened by the process dynamic loader, the
@@ -358,32 +329,11 @@ pub fn prepare_pe_process(cur: &sched::Task, path: &[u8], blob: &[u8], command_l
 #[inline(never)]
 fn load_with_runtime(blob: &[u8], runtime_blob: &[u8], as_: &alloc::sync::Arc<vmm::AddressSpace>,
     input: &elf_load::process_env::EnvironmentInput<'_>, params: &elf_load::process_env::NtProcessParameters<'_>,
-    stack: u64, stack_top: u64) -> Result<elf_load::pe_loader::PeProcess, i64> {
+    stack: u64, stack_top: u64, files: elf_load::pe_runtime_loader::ImageFiles) -> Result<elf_load::pe_loader::PeProcess, i64> {
     let handover = elf_load::pe_runtime_loader::load(blob, runtime_blob, as_, input, params, stack, stack_top,
-        pe::nt_context::UserSelectors { cs: hal_x86_64::USER_CS_SELECTOR as u16, ss: hal_x86_64::USER_SS_SELECTOR as u16 })
+        pe::nt_context::UserSelectors { cs: hal_x86_64::USER_CS_SELECTOR as u16, ss: hal_x86_64::USER_SS_SELECTOR as u16 }, files)
         .map_err(|error| refused(b"runtime-handover", Some(error)))?;
     Ok(handover.into_process())
-}
-
-/// Map the image with the kernel's own loader over the boxed runtime. Its own
-/// frame for the same reason as `load_with_runtime`. # C: O(image + imports)
-#[cfg(target_arch = "x86_64")]
-#[inline(never)]
-fn load_with_kernel_loader(blob: &[u8], as_: &alloc::sync::Arc<vmm::AddressSpace>, input: &elf_load::process_env::EnvironmentInput<'_>,
-    stack: u64, stack_top: u64, catalog: Option<&pe::catalog::ModuleCatalog>,
-    params: Option<&elf_load::process_env::NtProcessParameters<'_>>) -> Result<elf_load::pe_loader::PeProcess, i64> {
-    let runtime = map_nt_runtime_box(as_).map_err(|error| refused(b"map-nt-runtime", Some(error)))?;
-    let runtime_module = elf_load::process_env::NtModuleInput {
-        base: runtime.base.as_u64(), entry: 0, size: runtime.bytes as u32,
-        full_name: "C:\\Windows\\System32\\ntdll.dll", base_name: "ntdll.dll",
-    };
-    catalog.map_or_else(
-        || elf_load::pe_loader::load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(blob, as_, input, stack, stack_top, &*runtime, &[runtime_module], params),
-        |catalog| elf_load::pe_loader::load_pe_process_with_catalog_and_params_with_stack_bounds(blob, as_, input, stack, stack_top, &runtime, catalog, params),
-    ).map_err(|error| {
-        let _ = elf_load::nt_unmap::unmap_range(as_, runtime.base, runtime.bytes);
-        refused(b"load-pe-process", Some(error))
-    })
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -432,7 +382,7 @@ fn prepare_native_bootstrap(
     };
     let argv: Vec<&[u8]> = argv_storage.iter().map(|value| value.as_slice()).collect();
     let envp: Vec<&[u8]> = env_storage.iter().map(|value| value.as_slice()).collect();
-    let plan = match elf_load::stack::plan_initial_stack(stack_top, BOOTSTRAP_STACK_BYTES as u64, &argv, &envp, rnd) {
+    let plan = match elf_load::stack::plan_initial_stack(stack_top, BOOTSTRAP_STACK_BYTES as u64, &argv, &envp, rnd, false) {
         Some(plan) => plan,
         None => {
             klog::write_raw(b"[WINDOWS-PE-BOOTSTRAP-FAIL] stage=stack-plan\n");

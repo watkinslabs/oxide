@@ -4,8 +4,6 @@
 //! object table, registry owner, path adapter, and user32 class registry. They
 //! never invoke a kernel or depend on an installed Wine tree.
 
-#[cfg(test)]
-use elf_load::pe_loader::ImportResolver;
 use pe::{parse, IMAGE_FILE_MACHINE_AMD64, IMAGE_NT_OPTIONAL_HDR64_MAGIC, SectionFlags};
 use sched::nt_object::{NtObjectType, NtHandleTable};
 use syscall::nt::{NtService, NtWindowMessage, NtWindowRect};
@@ -53,14 +51,6 @@ fn launch_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     (base, image)
 }
 
-#[cfg(test)]
-struct NoImports;
-
-#[cfg(test)]
-impl ImportResolver for NoImports {
-    fn resolve(&self, _dll: &[u8], _import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> { Err(pe::Error::Unsupported) }
-}
-
 /// Run the complete hosted contract suite. # C: O(1) plus fixture sizes
 pub fn run() {
     let image = pe_fixture();
@@ -68,7 +58,7 @@ pub fn run() {
     assert_eq!(parsed.entry_rva, 0x1010);
     assert_eq!(parsed.materialize().unwrap()[0x1010], 0xcc);
     assert_eq!(core::mem::size_of::<NtExecModule>(), 32);
-    assert_eq!(core::mem::size_of::<NtExecRequest>(), 112);
+    assert_eq!(core::mem::size_of::<NtExecRequest>(), 136);
     assert_eq!(core::mem::size_of::<NtObjectAttributes>(), 48);
     assert_eq!(core::mem::size_of::<NtUnicodeString>(), 16);
     assert_eq!(core::mem::size_of::<NtWindowMessage>(), 48);
@@ -118,13 +108,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::run;
-    use super::NoImports;
-    use elf_load::pe_loader::load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds;
-    use elf_load::process_env::EnvironmentInput;
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
     use std::thread;
-    use vmm::AddressSpace;
     use windows_registry::{serve_connection, Client, RegistryStore, Request, Response, Root, Value, ValueType};
     use windows_user32::{ClassError, User32};
 
@@ -170,16 +156,5 @@ mod tests {
         assert!(matches!(result, Err(ClassError::Service(_))));
         assert_eq!(classes.atom(&name).unwrap(), atom);
         assert!(classes.unregister_class_w(&name).is_ok());
-    }
-
-    #[test]
-    fn malformed_launch_rolls_back_every_vma_after_process_environment_failure() {
-        let image = super::pe_fixture();
-        let as_ = AddressSpace::new(0).expect("address space");
-        let before = as_.vma_count();
-        let input = EnvironmentInput { debug: None, image_base: 0, image_size: 0, image_path: "C:\\notepad.exe", command_line: "notepad.exe", environment: &[("SystemRoot", "C:\\Windows")], process_id: 7, thread_id: 8 };
-        let result = load_pe_process_with_resolver_and_modules_and_params_with_stack_bounds(&image, &as_, &input, 0, 0, &NoImports, &[], None);
-        assert!(result.is_err(), "zero stack bound must fail before publication");
-        assert_eq!(as_.vma_count(), before, "failed launch must remove image and environment mappings");
     }
 }

@@ -2,7 +2,7 @@
 // docs/53§0 (per-syscall-file modules). Holds the non-pub helpers
 // used by both 059_execve.rs and 322_execveat.rs: caught-signal
 // reset, per-execve state reset, user-path read, file-cap apply,
-// and shebang-chain resolution.
+// and the kernel side of the binfmt rewrite loop (`elf_load::binprm`).
 //
 // SvcFrame note (aarch64): the aarch64 execve_inner patches the
 // saved SVC frame via `crate::arch_frame::current_svc_frame()` so the
@@ -171,78 +171,114 @@ pub(crate) fn open_exec_image(path: &[u8])
     }
 }
 
-/// Resolve a `#!`-script chain per Linux's binfmt_script loader.
-///
-/// On entry:
-///   * `blob_owned` holds the file content the user asked execve to load
-///   * `path_owned` holds the path the user named
-///   * `argv_vec` holds the original argv (argv[0] is the user's choice)
-///
-/// On every iteration where `blob_owned` begins with `#!`:
-///   1. Parse `#!<interp>[ <opt-arg>]\n` from the first line (max 128 bytes).
-///   2. Splice argv: new argv = [interp, opt-arg?, original_path] ++ argv[1..].
-///      argv[0] of the original program is dropped, exactly as Linux does.
-///   3. Update `path_owned` to `interp`, re-read it from ext4 into
-///      `blob_owned`, and loop. Bail with ENOENT if interp missing.
-///
-/// Every interpreter is re-opened through the same `do_open_execat` gate the
-/// original file went through (Linux loops `search_binary_handler`, and each
-/// pass re-opens), so `mode 0000` or a `noexec` mount on `/bin/sh` denies the
-/// script too. `exec_path` tracks the resolved path of the file the credential
-/// transition must be computed from — Linux's `bprm->file` after the rewrite
-/// loop, which is the INTERPRETER, never the script. That is why a setuid shell
-/// script confers nothing.
-///
-/// Recursion cap = 4 (matches Linux `BINPRM_MAX_RECURSION`).
-/// Returns `Ok(())` when the chain terminates on a non-script blob.
-/// # C: O(N_chain × file_size)
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-pub(crate) fn resolve_shebang_chain(
-    blob_owned: &mut alloc::vec::Vec<u8>,
-    path_owned: &mut alloc::vec::Vec<u8>,
-    argv_vec: &mut alloc::vec::Vec<alloc::vec::Vec<u8>>,
-    exec_path: &mut Option<vfs::VfsPath>,
-) -> Result<(), i64> {
-    for _ in 0..4 {
-        if blob_owned.len() < 2 || &blob_owned[..2] != b"#!" {
-            return Ok(());
-        }
-        let head_end = blob_owned.iter().take(128).position(|&b| b == b'\n')
-            .unwrap_or_else(|| blob_owned.len().min(128));
-        let line = &blob_owned[2..head_end];
-        let mut i = 0usize;
-        while i < line.len() && (line[i] == b' ' || line[i] == b'\t') { i += 1; }
-        let interp_start = i;
-        while i < line.len() && line[i] != b' ' && line[i] != b'\t' { i += 1; }
-        let interp_end = i;
-        if interp_end == interp_start { return Err(-(Errno::Enoexec.as_i32() as i64)); }
-        let interp: alloc::vec::Vec<u8> = line[interp_start..interp_end].to_vec();
-        while i < line.len() && (line[i] == b' ' || line[i] == b'\t') { i += 1; }
-        let mut j = line.len();
-        while j > i && (line[j-1] == b' ' || line[j-1] == b'\t' || line[j-1] == b'\r') { j -= 1; }
-        let opt_arg: Option<alloc::vec::Vec<u8>> =
-            if j > i { Some(line[i..j].to_vec()) } else { None };
-        let cur_path: alloc::vec::Vec<u8> = path_owned.clone();
-        // Splice argv per Linux: drop original argv[0] (if any), prepend
-        // [interp, opt-arg?, original_path] in front of argv[1..].
-        let original_tail: alloc::vec::Vec<alloc::vec::Vec<u8>> =
-            if argv_vec.is_empty() {
-                alloc::vec::Vec::new()
-            } else {
-                argv_vec.drain(..).skip(1).collect()
-            };
-        argv_vec.push(interp.clone());
-        if let Some(a) = opt_arg { argv_vec.push(a); }
-        argv_vec.push(cur_path);
-        argv_vec.extend(original_tail);
-        // Update path → interp, re-open it through the full exec gate.
-        *path_owned = interp.clone();
-        let (blob, vp) = open_exec_image(&interp)?;
-        *blob_owned = blob;
-        *exec_path = vp;
+/// How the caller named the image (Linux `alloc_bprm`'s descriptor cases).
+#[derive(Clone, Copy, Default)]
+pub struct ExecOrigin {
+    /// A path through a close-on-exec descriptor: gone once exec closes it.
+    pub path_inaccessible: bool,
+    /// An empty-path descriptor exec: the task takes the file's own name.
+    pub comm_from_dentry: bool,
+}
+
+/// One opened executable: its bytes and, once the VFS is up, the path it was
+/// opened through (Linux `bprm->file`).
+pub(crate) struct ExecImage { pub blob: alloc::vec::Vec<u8>, pub vp: Option<vfs::VfsPath> }
+
+/// A negated errno, as every exec step reports it.
+pub(crate) struct ExecErr(pub i64);
+impl From<Errno> for ExecErr { fn from(e: Errno) -> Self { Self(-(e.as_i32() as i64)) } }
+
+/// The kernel's services for the rewrite loop: exec opens through the
+/// `do_open_execat` gate, and the caller's binfmt_misc handlers.
+struct KernelBinprm;
+impl elf_load::binprm::BinprmEnv for KernelBinprm {
+    type File = ExecImage;
+    type Pinned = vfs::VfsPath;
+    type Error = ExecErr;
+    fn head(&self, file: &ExecImage) -> [u8; elf_load::uapi::BINPRM_BUF_SIZE] {
+        let mut buf = [0u8; elf_load::uapi::BINPRM_BUF_SIZE];
+        let n = file.blob.len().min(buf.len());
+        buf[..n].copy_from_slice(&file.blob[..n]);
+        buf
     }
-    // Recursion cap exceeded (Linux `exec_binprm`: `if (depth > 5) return -ELOOP`).
-    Err(-(Errno::Eloop.as_i32() as i64))
+    fn open_exec(&mut self, path: &[u8]) -> Result<ExecImage, ExecErr> {
+        open_exec_image(path).map(|(blob, vp)| ExecImage { blob, vp }).map_err(ExecErr)
+    }
+    fn clone_open(&mut self, pinned: &vfs::VfsPath) -> Result<ExecImage, ExecErr> {
+        let blob = crate::pathresolve::read_exec_inode(pinned.inode()).ok_or(ExecErr::from(Errno::Eio))?;
+        Ok(ExecImage { blob, vp: Some(pinned.clone()) })
+    }
+    fn misc(&mut self, head: &[u8; elf_load::uapi::BINPRM_BUF_SIZE], interp: &[u8])
+        -> Option<elf_load::binprm::MiscRule<vfs::VfsPath>>
+    {
+        use ::fs::binfmt_misc::uapi::{MISC_FMT_CREDENTIALS, MISC_FMT_OPEN_BINARY, MISC_FMT_PRESERVE_ARGV0};
+        let entry = ::fs::binfmt_misc::current_for_exec().search(head, interp)?;
+        Some(elf_load::binprm::MiscRule {
+            interpreter: entry.interpreter.clone(),
+            preserve_argv0: entry.flags & MISC_FMT_PRESERVE_ARGV0 != 0,
+            open_binary: entry.flags & MISC_FMT_OPEN_BINARY != 0,
+            credentials: entry.flags & MISC_FMT_CREDENTIALS != 0,
+            fixed: entry.interp_file.clone(),
+        })
+    }
+}
+
+/// The two probe buffers are one contract: a handler's `offset + size` bound
+/// and the bytes exec reads are the same 256.
+const _: () = assert!(elf_load::uapi::BINPRM_BUF_SIZE == ::fs::binfmt_misc::uapi::BINPRM_BUF_SIZE);
+
+/// Run the binfmt_misc and `#!` handlers over the image the caller asked
+/// for (Linux `exec_binprm`). `filename` stays the name the task takes;
+/// the returned file is the native image. # C: O(rewrites × image)
+pub(crate) fn exec_binprm(filename: alloc::vec::Vec<u8>, image: ExecImage,
+    argv: alloc::vec::Vec<alloc::vec::Vec<u8>>, origin: ExecOrigin)
+    -> Result<elf_load::binprm::Binprm<ExecImage>, i64>
+{
+    let mut bprm = elf_load::binprm::Binprm::new(filename, image, argv, origin.path_inaccessible);
+    bprm.comm_from_dentry = origin.comm_from_dentry;
+    elf_load::binprm::exec_binprm(&mut bprm, &mut KernelBinprm).map_err(|e| e.0)?;
+    Ok(bprm)
+}
+
+/// The vnode credentials are computed from: the interpreter, or the binary a
+/// `C` handler names (Linux `bprm_creds_from_file`). # C: O(1)
+pub(crate) fn cred_file(bprm: &elf_load::binprm::Binprm<ExecImage>) -> Option<&vfs::VfsPath> {
+    if bprm.execfd_creds { bprm.executable.as_ref().and_then(|e| e.vp.as_ref()) } else { bprm.file.vp.as_ref() }
+}
+
+/// The task's new name (Linux `begin_new_exec`): the last component of what
+/// the caller asked for, or the loaded file's own name for a descriptor exec.
+/// # C: O(path)
+pub(crate) fn exec_comm(bprm: &elf_load::binprm::Binprm<ExecImage>) -> alloc::string::String {
+    if bprm.comm_from_dentry {
+        if let Some(vp) = bprm.file.vp.as_ref() { return vp.dentry().name(); }
+    }
+    let name = bprm.filename.rsplit(|b| *b == b'/').next().unwrap_or(&bprm.filename);
+    alloc::string::String::from_utf8_lossy(name).into_owned()
+}
+
+/// `AT_FLAGS` for the native image. # C: O(1)
+pub(crate) fn at_flags(bprm: &elf_load::binprm::Binprm<ExecImage>) -> u64 {
+    if bprm.preserve_argv0 { elf_load::uapi::AT_FLAGS_PRESERVE_ARGV0 } else { 0 }
+}
+
+/// Open the binary an open-binary handler hands its interpreter, before the
+/// point of no return so a failure is still reportable. # C: O(1)
+pub(crate) fn open_execfd(bprm: &elf_load::binprm::Binprm<ExecImage>) -> Result<Option<vfs::FileRef>, i64> {
+    if !bprm.have_execfd { return Ok(None); }
+    let vp = bprm.executable.as_ref().and_then(|e| e.vp.as_ref()).ok_or(-(Errno::Enoexec.as_i32() as i64))?;
+    image_file(vp).map(Some)
+}
+
+/// Install the binary's descriptor after close-on-exec ran, without
+/// close-on-exec itself, and report its number for `AT_EXECFD`. # C: O(fds)
+pub(crate) fn install_execfd(cur: &sched::Task, file: Option<vfs::FileRef>) -> Result<Option<u32>, i64> {
+    let Some(file) = file else { return Ok(None) };
+    // SAFETY: `cur` is the task performing this execve and execve is the sole
+    // fd-table mutator for it; the table was unshared just before this call.
+    let fdt = unsafe { cur.fd_table_ref() }.cloned().ok_or(-(Errno::Emfile.as_i32() as i64))?;
+    let (limit, _) = cur.rlimit(sched::rlimit::rlim::NOFILE);
+    fdt.alloc_limit(file, limit as usize).map(|fd| Some(fd as u32)).map_err(crate::namei_common::errno_from_vfs)
 }
 
 /// The file an exec image was read from, as the ELF loader wants it: Linux
@@ -251,11 +287,17 @@ pub(crate) fn resolve_shebang_chain(
 /// rather than private memory with nothing behind them.
 /// # C: O(1)
 pub(crate) fn image_backing(vp: &vfs::VfsPath) -> Result<alloc::sync::Arc<dyn vmm::FileBacking>, i64> {
-    let cred = sched::live::current().and_then(|task| crate::pathresolve::file_cred_for(task))
-        .ok_or(-(Errno::Eacces.as_i32() as i64))?;
-    let file = vfs::file::open_file_path(&vp, vfs::OpenFlags::O_RDONLY, cred, None).map_err(crate::namei_common::errno_from_vfs)?;
+    let file = image_file(vp)?;
     let path = file.dentry().dentry_path(None);
     Ok(crate::mmap_file::InodeFileBacking::new(file, path.into_bytes()))
+}
+
+/// A read-only open of an image file under the caller's credentials.
+/// # C: O(1)
+pub(crate) fn image_file(vp: &vfs::VfsPath) -> Result<vfs::FileRef, i64> {
+    let cred = sched::live::current().and_then(|task| crate::pathresolve::file_cred_for(task))
+        .ok_or(-(Errno::Eacces.as_i32() as i64))?;
+    vfs::file::open_file_path(vp, vfs::OpenFlags::O_RDONLY, cred, None).map_err(crate::namei_common::errno_from_vfs)
 }
 
 /// Open the pathname a PT_INTERP names through the same `do_open_execat` gate
