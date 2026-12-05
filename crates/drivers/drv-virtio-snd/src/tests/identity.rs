@@ -9,7 +9,8 @@ fn s(field: &[u8]) -> &[u8] { let n = field.iter().position(|&b| b == 0).unwrap_
 
 #[test]
 fn the_card_reports_linux_virtio_sound_names() {
-    let ln = longname("pci", "0000:00:04.0", "virtio2");
+    assert_eq!(longname(None, "platform0", "virtio2"), "VirtIO SoundCard at platform0/virtio2");
+    let ln = longname(Some("pci"), "0000:00:04.0", "virtio2");
     assert_eq!(ln, "VirtIO SoundCard at pci/0000:00:04.0/virtio2");
     let ident = card(ln.as_bytes());
     assert_eq!(s(&ident.driver), b"virtio-snd");

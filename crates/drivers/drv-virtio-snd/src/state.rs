@@ -68,9 +68,10 @@ pub static LAST_EVENT: AtomicU64 = AtomicU64::new(0);
 pub struct SndInstall {
     pub device_key: DeviceKey,
     pub resources: virtio::VirtioResources,
-    /// Transport parent's bus and address (`"pci"`, `"0000:00:04.0"`) and
-    /// this device's name (`"virtio2"`), as the card long name reports them.
-    pub parent_bus: &'static str,
+    /// The virtio device's transport parent: its bus (`Some("pci")`) and
+    /// address (`"0000:00:04.0"`), and the virtio device's own name
+    /// (`"virtio2"`), as the card long name reports them.
+    pub parent_bus: Option<&'static str>,
     pub parent_addr: alloc::string::String,
     pub name: alloc::string::String,
 }

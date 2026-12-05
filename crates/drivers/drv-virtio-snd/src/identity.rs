@@ -11,9 +11,13 @@ pub(crate) const CARD_NAME: &str = "VirtIO SoundCard";
 /// `snd_pcm_info.name` of PCM device 0.
 pub(crate) const PCM_NAME: &[u8] = b"VirtIO PCM 0";
 
-/// `"VirtIO SoundCard at <bus>/<parent>/<device>"`. # C: O(name)
-pub(crate) fn longname(parent_bus: &str, parent_addr: &str, name: &str) -> String {
-    alloc::format!("{} at {}/{}/{}", CARD_NAME, parent_bus, parent_addr, name)
+/// `"VirtIO SoundCard at <bus>/<parent>/<device>"`, or without the bus when
+/// the transport parent sits on none. # C: O(name)
+pub(crate) fn longname(parent_bus: Option<&str>, parent_addr: &str, name: &str) -> String {
+    match parent_bus {
+        Some(bus) => alloc::format!("{} at {}/{}/{}", CARD_NAME, bus, parent_addr, name),
+        None => alloc::format!("{} at {}/{}", CARD_NAME, parent_addr, name),
+    }
 }
 
 /// The card's identity; the PCM id is the driver name. # C: O(field widths)

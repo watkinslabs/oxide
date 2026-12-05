@@ -366,8 +366,8 @@ impl virtio::VirtioChildDriverOps<VirtioChildSession> for VirtioSndOps {
         let sp = match drv_virtio_snd::install(drv_virtio_snd::SndInstall {
             device_key,
             resources,
-            parent_bus: parent.bus,
-            parent_addr: parent.addr.clone(),
+            parent_bus: parent.parent_bus,
+            parent_addr: parent.parent_addr.clone().unwrap_or_default(),
             name: alloc::string::String::from(session.device_addr()),
         }) {
             Some(sp) => sp,
