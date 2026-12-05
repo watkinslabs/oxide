@@ -21,7 +21,7 @@ pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
 pub(crate) const ERROR_NOACCESS: u32 = 998;
 pub(crate) const ERROR_NO_MORE_FILES: u32 = 18;
 pub(crate) const ERROR_SUCCESS: u32 = 0;
-pub(crate) const ERROR_NOT_SUPPORTED: u32 = 50;
+pub(crate) const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
 /// `ChangeDisplaySettings` outcomes.
 pub(crate) const DISP_CHANGE_SUCCESSFUL: u64 = 0;

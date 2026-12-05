@@ -22,7 +22,7 @@ const MONITOR_NAME: &str = "\\\\.\\DISPLAY1\\Monitor0";
 const MONITOR_STRING: &str = "Generic Non-PnP Monitor";
 const MONITOR_ID: &str = "MONITOR\\Default_Monitor\\{4d36e96e-e325-11ce-bfc1-08002be10318}\\0000";
 const MONITOR_KEY: &str = "\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\{4d36e96e-e325-11ce-bfc1-08002be10318}\\0000";
-const MONITOR_INTERFACE: &str = "\\\\?\\DISPLAY#Default_Monitor#4&17f0ff54&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+pub(crate) const MONITOR_INTERFACE: &str = "\\\\?\\DISPLAY#Default_Monitor#4&17f0ff54&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
 
 /// Which record a query names: a source by index, or a monitor of the named source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
