@@ -48,6 +48,7 @@ pub mod nt_section_image;
 // Whether an image section lays out its file or the runtime module of that
 // name; ungated so the load-order decision is hosted-tested.
 pub mod nt_builtin_image;
+pub mod nt_load_order;
 mod nt_image_section;
 // Pagefile-backed section pages: allocation, the DIB run, the view backing.
 mod nt_section_memory;

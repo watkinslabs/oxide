@@ -59,11 +59,13 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
     Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()))))
 }
 
-/// Apply the builtin substitution to one image file's bytes. # C: O(runtime module bytes)
+/// Apply the builtin substitution to one image file's bytes, by the calling
+/// process's configured load order for the module. # C: O(runtime module bytes)
 pub(crate) fn select_image_bytes(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>) -> Result<Vec<u8>, u64> {
     let windows = core::str::from_utf8(unix_path).ok().and_then(crate::nt_path::render_windows_path);
     let dll_dir = unixlib.map(|search| crate::nt_builtin_image::runtime_dll_dir(search.module_dir()));
-    let selected = crate::nt_builtin_image::select(&blob, windows.as_deref().map(str::as_bytes), unix_path, dll_dir.as_deref(),
+    let configured = if dll_dir.is_some() { crate::nt_registry::load_order::configured(unix_path) } else { None };
+    let selected = crate::nt_builtin_image::select(&blob, windows.as_deref().map(str::as_bytes), unix_path, dll_dir.as_deref(), configured,
         |path| core::str::from_utf8(path).ok().and_then(|path| vfs::read_abs(path).ok()))?;
     Ok(match selected { crate::nt_builtin_image::Selected::File => blob, crate::nt_builtin_image::Selected::Runtime(module) => module })
 }

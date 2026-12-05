@@ -47,7 +47,7 @@ One definition: `crates/shared/winlayout`. Kernel, image staging, registry servi
 | `SETUP_SOCKET` | `/run/oxide/windows/setup/registry.sock` | HKCU endpoint of uid 0 |
 | account endpoint | `/run/user/<uid>/oxide/registry.sock` | HKCU endpoint of every other account (`31ac§3`) |
 
-DXVK's x64 modules are installed into the system folder. Which of a builtin or a file module an image section lays out is decided at section creation (`31p§3`) without the process's load order (open defect, ledger).
+DXVK's x64 modules are installed into the system folder; the module's load order (`31p§3`) decides whether a process maps them or the builtin.
 
 ## 5
 

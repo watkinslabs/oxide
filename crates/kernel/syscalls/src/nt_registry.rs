@@ -31,6 +31,7 @@ use crate::nt_registry_frames::*;
 mod channel;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod environment;
+pub(crate) mod load_order;
 mod hive;
 mod lookup;
 mod notify;
