@@ -4,9 +4,13 @@
 //! `HKCU\Software\Wine\AppDefaults\<app>\DllOverrides`, then
 //! `HKCU\Software\Wine\DllOverrides`; the explicit name first, then the
 //! base name after `*`, then (outside the system folder) the bare base name.
-//! Ungated: the registry reads stay in `nt_registry::load_order`.
+//! An unconfigured module outside the system folder takes native first when
+//! it is the process's main image, else the order its version resource's
+//! vendor implies. Ungated: the registry reads stay in `nt_registry::load_order`.
 
 use alloc::{string::String, vec::Vec};
+use pe::builtin::Mark;
+use pe::version_res::Company;
 
 /// Variable naming per-module load orders.
 pub const OVERRIDES_VARIABLE: &[u8] = b"WINEDLLOVERRIDES";
@@ -96,6 +100,32 @@ pub fn configured(nt_path: &str, system_dir: bool, env: &EnvOverrides, registry:
     if let Some(order) = value(&wildcard) { return Some(order); }
     if !system_dir { return value(basename); }
     None
+}
+
+/// Vendor prefixes of a version resource's `CompanyName`, compared
+/// caselessly, and the order each implies; any other vendor runs native first.
+const VENDORS: [(&str, LoadOrder); 2] = [("Microsoft", LoadOrder::Default), ("Twain Working Group", LoadOrder::Builtin)];
+
+/// Order a version resource implies: none is native first, an unreadable
+/// one or no company name the default, else by vendor prefix.
+/// # C: O(name)
+pub fn version_order(company: &Company) -> LoadOrder {
+    let name = match company { Company::Absent => return LoadOrder::NativeBuiltin, Company::Unknown => return LoadOrder::Default, Company::Name(name) => name };
+    let folded = |unit: u16| if unit < 0x80 { (unit as u8).to_ascii_lowercase() as u16 } else { unit };
+    VENDORS.iter().find(|(vendor, _)| vendor.len() <= name.len()
+        && vendor.bytes().zip(name.iter()).all(|(c, &unit)| c.to_ascii_lowercase() as u16 == folded(unit)))
+        .map_or(LoadOrder::NativeBuiltin, |(_, order)| *order)
+}
+
+/// The order of a module nothing configures. A module in the system
+/// folder, or a runtime-marked or placeholder file, takes the default; a
+/// process's main image takes native first; any other file the order its
+/// version resource implies (`company` reads it only then).
+/// # C: O(1) plus `company`
+pub fn unconfigured(mark: Mark, system_directory: bool, main_image: bool, company: impl FnOnce() -> Company) -> LoadOrder {
+    if system_directory || !matches!(mark, Mark::Native) { return LoadOrder::Default; }
+    if main_image { return LoadOrder::NativeBuiltin; }
+    version_order(&company())
 }
 
 /// Base name: drive and directories removed. # C: O(path)

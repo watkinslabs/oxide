@@ -45,7 +45,7 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     let (blob, pages) = match &opened {
         Some(file) => {
             let (blob, pages) = crate::nt_image_section::select_image_bytes(blob, file, &vp.dentry().absolute_path(),
-                cur.thread_group.nt_unixlib_search().as_deref())?;
+                cur.thread_group.nt_unixlib_search().as_deref(), true)?;
             (blob, Some(pages))
         }
         None => (blob, None),

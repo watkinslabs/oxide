@@ -85,7 +85,7 @@ fn system_module(name: &str) -> Option<(Vec<u8>, vfs::FileRef, vfs::FileRef)> {
     let file = crate::execve_common::image_file(&vp).ok()?;
     let bytes = crate::pathresolve::read_exec_inode(vp.inode())?;
     let unixlib = elf::UnixlibSearch::new(winlayout::UNIXLIB_DIR.as_bytes(), &[]).ok()?;
-    let (bytes, pages) = crate::nt_image_section::select_image_bytes(bytes, &file, path.as_bytes(), Some(&unixlib)).ok()?;
+    let (bytes, pages) = crate::nt_image_section::select_image_bytes(bytes, &file, path.as_bytes(), Some(&unixlib), false).ok()?;
     Some((bytes, file, pages))
 }
 

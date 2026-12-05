@@ -22,7 +22,7 @@ pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, file_ac
     let size = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).size as u64;
     if size == 0 { return Err(decide::STATUS_INVALID_FILE_FOR_SECTION); }
     let blob = read_file(&image_pages(&file), size).ok_or(decide::STATUS_INVALID_FILE_FOR_SECTION)?;
-    let (blob, source) = select_image_bytes(blob, &file, &file.dentry().absolute_path(), unixlib)?;
+    let (blob, source) = select_image_bytes(blob, &file, &file.dentry().absolute_path(), unixlib, false)?;
     let image = pe::image_section(&blob, size).map_err(|_| decide::STATUS_INVALID_IMAGE_FORMAT)?;
     decide::image_section_size(requested, image.size() as u64)?;
     let claim = crate::nt_section_file::claim(&file, flags, file_access)?;
@@ -67,16 +67,17 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, pages: 
 }
 
 /// Apply the builtin substitution to one image file's bytes, by the calling
-/// process's configured load order for the module: the bytes laid out and,
-/// for a runtime module, the file they are. # C: O(runtime module bytes)
-pub(crate) fn select_image(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>)
+/// process's configured load order for the module (`main_image`: the file is
+/// a new process's main image): the bytes laid out and, for a runtime
+/// module, the file they are. # C: O(runtime module bytes)
+pub(crate) fn select_image(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>, main_image: bool)
     -> Result<(Vec<u8>, Option<vfs::FileRef>), u64> {
     let windows = core::str::from_utf8(unix_path).ok().and_then(crate::nt_path::render_windows_path);
     let dll_dir = unixlib.map(|search| crate::nt_builtin_image::runtime_dll_dir(search.module_dir()));
     let configured = if dll_dir.is_some() { crate::nt_registry::load_order::configured(unix_path) } else { None };
     // A runtime module is opened first and read through that open file, so
     // the bytes laid out are the bytes of the file the views map.
-    let selected = crate::nt_builtin_image::select(&blob, windows.as_deref().map(str::as_bytes), unix_path, dll_dir.as_deref(), configured,
+    let selected = crate::nt_builtin_image::select(&blob, windows.as_deref().map(str::as_bytes), unix_path, dll_dir.as_deref(), configured, main_image,
         |path| {
             let path = core::str::from_utf8(path).ok()?;
             let vp = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path, vfs::LookupFlags::default()).ok()?;
@@ -91,9 +92,9 @@ pub(crate) fn select_image(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf
 
 /// `select_image` over the open `file` the bytes were read from: the bytes
 /// laid out and the file they are. # C: O(runtime module bytes)
-pub(crate) fn select_image_bytes(blob: Vec<u8>, file: &vfs::FileRef, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>)
-    -> Result<(Vec<u8>, vfs::FileRef), u64> {
-    let (blob, opened) = select_image(blob, unix_path, unixlib)?;
+pub(crate) fn select_image_bytes(blob: Vec<u8>, file: &vfs::FileRef, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>,
+    main_image: bool) -> Result<(Vec<u8>, vfs::FileRef), u64> {
+    let (blob, opened) = select_image(blob, unix_path, unixlib, main_image)?;
     Ok((blob, opened.unwrap_or_else(|| file.clone())))
 }
 

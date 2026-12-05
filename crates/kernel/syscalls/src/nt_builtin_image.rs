@@ -33,17 +33,11 @@ pub fn builtin_candidates(dll_dir: &[u8], name: &[u8]) -> [Vec<u8>; 2] {
     [join(PE_MODULE_SUBDIR), join(b"")]
 }
 
-/// The order an unconfigured module gets: the default for a file in the
-/// system directory or one carrying a runtime mark, else the file first.
-/// # C: O(1)
-pub const fn unconfigured(mark: Mark, system_directory: bool) -> LoadOrder {
-    if system_directory || !matches!(mark, Mark::Native) { LoadOrder::Default } else { LoadOrder::NativeBuiltin }
-}
-
 /// Choose the bytes an image section over `file` lays out. `windows_path` is
 /// the file's DOS spelling, `unix_path` its VFS path, `dll_dir` the runtime
 /// directory (none outside the NT personality), `configured` the module's
-/// configured order (`nt_load_order`), `read` one VFS read. Disabled, or a
+/// configured order and `main_image` whether `file` is a new process's main
+/// image (both for `nt_load_order`), `read` one VFS read. Disabled, or a
 /// runtime-marked or placeholder file asked for native, is
 /// `STATUS_DLL_NOT_FOUND`; a placeholder is the runtime module or nothing; a
 /// runtime-marked file is the runtime module, else itself; otherwise native
@@ -52,9 +46,10 @@ pub const fn unconfigured(mark: Mark, system_directory: bool) -> LoadOrder {
 /// unless builtin-only. Only a runtime-marked, parseable candidate is a
 /// runtime module. # C: O(candidate bytes)
 pub fn select<T, F: FnMut(&[u8]) -> Option<(Vec<u8>, T)>>(file: &[u8], windows_path: Option<&[u8]>, unix_path: &[u8],
-    dll_dir: Option<&[u8]>, configured: Option<LoadOrder>, mut read: F) -> Result<Selected<T>, u64> {
+    dll_dir: Option<&[u8]>, configured: Option<LoadOrder>, main_image: bool, mut read: F) -> Result<Selected<T>, u64> {
     let mark = pe::builtin::mark(file);
-    let mut order = configured.unwrap_or(unconfigured(mark, windows_path.is_some_and(in_system_directory)));
+    let mut order = configured.unwrap_or_else(|| crate::nt_load_order::unconfigured(mark,
+        windows_path.is_some_and(in_system_directory), main_image, || version_company(file)));
     if order == LoadOrder::Disabled { return Err(STATUS_DLL_NOT_FOUND); }
     match mark {
         Mark::Builtin if order == LoadOrder::Native => return Err(STATUS_DLL_NOT_FOUND),
@@ -85,6 +80,12 @@ pub fn select<T, F: FnMut(&[u8]) -> Option<(Vec<u8>, T)>>(file: &[u8], windows_p
         (LoadOrder::Builtin, None) => Err(status),
         (_, None) => Ok(Selected::File),
     }
+}
+
+/// The vendor `file`'s version resource names. # C: O(headers + resource)
+fn version_company(file: &[u8]) -> pe::version_res::Company {
+    pe::parse(file).and_then(|image| pe::server_image::server_image(&image, file.len() as u64))
+        .map_or(pe::version_res::Company::Unknown, |image| pe::version_res::company(&image.version))
 }
 
 #[cfg(test)] #[path = "tests/nt_builtin_image.rs"] mod tests;
