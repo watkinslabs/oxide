@@ -15,6 +15,21 @@ struct UserDestination {
     copied: usize,
 }
 
+fn fault_in_user_writable(base: u64, len: usize) -> vfs::KResult<()> {
+    if len == 0 { return Ok(()); }
+    let end = base.checked_add(len as u64).ok_or(vfs::VfsError::Efault)?;
+    let mut at = base;
+    let mut byte = [0u8; 1];
+    loop {
+        uaccess::copy_from_user(&mut byte, at).map_err(|_| vfs::VfsError::Efault)?;
+        uaccess::copy_to_user(at, &byte).map_err(|_| vfs::VfsError::Efault)?;
+        let next = (at | (hal::PAGE_SIZE_BYTES - 1)).saturating_add(1);
+        if next >= end { break; }
+        at = next;
+    }
+    Ok(())
+}
+
 impl vfs::ReadDestination for UserDestination {
     fn remaining(&self) -> usize { self.len - self.copied }
 
@@ -28,6 +43,18 @@ impl vfs::ReadDestination for UserDestination {
         let copied = len - left;
         self.copied += copied;
         copied
+    }
+
+    fn copy_from_atomic(&mut self, src: &[u8]) -> usize {
+        let len = src.len().min(self.remaining());
+        let copied = uaccess::copy_to_user_atomic(self.base + self.copied as u64, &src[..len]);
+        self.copied += copied;
+        copied
+    }
+
+    fn fault_in(&mut self, len: usize) -> vfs::KResult<()> {
+        if len > self.remaining() { return Err(vfs::VfsError::Einval); }
+        fault_in_user_writable(self.base + self.copied as u64, len)
     }
 }
 

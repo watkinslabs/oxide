@@ -153,11 +153,13 @@ impl Ext4FrameStore {
             let want = (len - written).min(PG - pgoff).min((total - cur) as usize);
             // SAFETY: the cache page is pinned and page-locked for this copy.
             let source = unsafe { core::slice::from_raw_parts(base.add(pgoff), want) };
-            let copied = destination.copy_from(source);
+            let copied = destination.copy_from_atomic(source);
             written += copied;
             self.unlock_cache_page(pa);
             if copied < want {
-                return if written == 0 { Err(VfsError::Efault) } else { Ok(written) };
+                if let Err(error) = destination.fault_in(want - copied) {
+                    return if written == 0 { Err(error) } else { Ok(written) };
+                }
             }
         }
         Ok(written)

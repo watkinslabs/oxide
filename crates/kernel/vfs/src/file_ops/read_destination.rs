@@ -17,6 +17,13 @@ pub trait ReadDestination {
     /// Publish at most `src.len()` bytes and return the successful prefix.
     /// # C: O(src.len)
     fn copy_from(&mut self, src: &[u8]) -> usize;
+
+    /// Publish only to resident storage. A short result asks the backend to
+    /// release its locks, fault in the remainder, and retry. # C: O(src.len)
+    fn copy_from_atomic(&mut self, src: &[u8]) -> usize { self.copy_from(src) }
+
+    /// Resolve writable destination pages outside backend locks. # C: O(len / page)
+    fn fault_in(&mut self, _len: usize) -> KResult<()> { Err(VfsError::Efault) }
 }
 
 /// Default destination dispatch for backends that require a kernel buffer.
