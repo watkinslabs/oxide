@@ -20,7 +20,7 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 | One door | App-grid launch, `execve("x.exe")` and NtCreateUserProcess all build the process through one kernel path. |
 | ntdll mapped by the kernel | The kernel maps the .exe and Wine's ntdll from one fixed system folder (the System32 equivalent). The first thread starts in ntdll's startup routine. ntdll loads other DLLs itself. |
 | Ring-0 drivers | `.sys` PE drivers load into kernel mode, as Windows does. This replaces the user-mode driver host. |
-| One device, one driver | A device is owned by either its Linux driver or its native Windows driver, never both. The GPU is the hard case. |
+| One device, one driver | A device is owned by either its Linux driver or its native Windows driver, never both. **The GPU is owned by Linux** (virtio-gpu/Venus); Windows reaches it through winevulkan, DXVK and vkd3d. |
 | Wine is absorbed | Wine's pieces become oxide over time (Rust). Wine changes go under `tools/wine-patches/` until then. |
 | binfmt_misc | Stays, Linux-shaped, for non-Windows formats only. |
 
@@ -38,12 +38,12 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 | Status | Branch | Item |
 |---|---|---|
 | DONE | F1680-native-pe-exec | Native PE start: kernel PE format, kernel-mapped ntdll, one door for every start. Retire the Linux helper launcher and the `.exe` binfmt rule. Closes KI-1653. |
-| DESIGN | — | Ring-0 driver support: `.sys` loader, ntoskrnl/HAL export surface, IRQL, device ownership policy (which driver wins per device, GPU first). Designed with the owner before any lane. |
+| DESIGN | — | Ring-0 driver support: `.sys` loader, ntoskrnl/HAL export surface, IRQL, per-device ownership policy (GPU decided: Linux). Designed with the owner before any lane. |
 | TODO | — | Game goal on the native door: DXVK D3D11 game from the app grid, sound (KI-1532, KI-1533), pad, keyboard and mouse. vkd3d-proton D3D12 test (KI-1479). Final visible check on the desktop, with warning first. |
 | TODO | — | Second wineserver audit pass: window, queue, hook, clipboard, class, winstation, input. Then fix lanes for it. |
-| WAITING | — | KI-1640 image map address and mapping info. Needs an mm change, awaiting approval. |
+| TODO | — | KI-1640 image map address and mapping info: per-image address reservation released with the last mapping (mm change approved 2026-12-05). |
 | TODO | — | KI-1647 (unreachable library routines and kernel LdrLoadDll), KI-1648..1651 (exec details, debugger probe). |
-| TODO (Linux) | — | KI-1652 autofs automount on mount roots. A Linux VFS defect, no longer on the `.exe` path. Core change, so ask first. |
+| TODO (Linux) | — | KI-1652 autofs automount on mount roots: Linux VFS defect (core change approved 2026-12-05). |
 | TODO | — | Absorb Wine into oxide (Rust), piece by piece. |
 | TODO | — | KI-1668 shared image pages (approved mm change, 2026-12-05): views backed by file pages, COW for relocated pages; own lane after F1680 |
 
@@ -57,5 +57,5 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 
 ## 6 Open decisions
 
-- Which driver owns the GPU: the Linux virtio-gpu/Venus stack or a native Windows ring-0 driver.
+- Decided: the GPU is owned by Linux (virtio-gpu/Venus).
 - Decided: system folder `/windows/c/windows/system32` (`C:\windows\system32`), defined once in `winlayout`.
