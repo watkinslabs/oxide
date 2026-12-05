@@ -132,6 +132,37 @@ impl Ext4FrameStore {
         Ok(written)
     }
 
+    /// Buffered read into a deferred destination. Cache bytes go straight to
+    /// userspace and a destination fault returns the successful prefix. # C: O(len)
+    pub(crate) fn read_framed_destination(&self, off: u64,
+        destination: &mut dyn vfs::ReadDestination, len: usize) -> KResult<usize> {
+        let total = self.size.load(Ordering::Acquire);
+        let mut written = 0usize;
+        while written < len {
+            let cur = off.checked_add(written as u64).ok_or(VfsError::Einval)?;
+            if cur >= total { break; }
+            let idx = cur / PG as u64;
+            let pgoff = (cur % PG as u64) as usize;
+            let pa = self.lock_cache_page(idx)
+                .inspect_err(|_| super::fill_err(b"lock-cache-page", self.ino, idx))?;
+            let Some(base) = pmm::setup::frame_ptr(pa) else {
+                super::fill_err(b"frame-ptr-none", self.ino, idx);
+                self.unlock_cache_page(pa);
+                return Err(VfsError::Eio);
+            };
+            let want = (len - written).min(PG - pgoff).min((total - cur) as usize);
+            // SAFETY: the cache page is pinned and page-locked for this copy.
+            let source = unsafe { core::slice::from_raw_parts(base.add(pgoff), want) };
+            let copied = destination.copy_from(source);
+            written += copied;
+            self.unlock_cache_page(pa);
+            if copied < want {
+                return if written == 0 { Err(VfsError::Efault) } else { Ok(written) };
+            }
+        }
+        Ok(written)
+    }
+
     /// Buffered `write(2)` (Linux `generic_perform_write`): copy `src` into the
     /// inode's page frames and tag them dirty — NO synchronous disk I/O. A
     /// partial or growing page is faulted in from disk first (RMW / zero-fill

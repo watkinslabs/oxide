@@ -1,8 +1,9 @@
 extern crate alloc;
 use alloc::sync::Arc;
+use alloc::vec;
 use core::sync::atomic::Ordering;
 
-use crate::file_ops::HoleOrData;
+use crate::file_ops::{HoleOrData, ReadDestination};
 use crate::types::{FileType, KResult, OpenFlags, VfsError};
 
 use super::{fire_read_hook, File, Fmode, SeekFrom, PAGE_SIZE};
@@ -308,6 +309,32 @@ impl File {
         if n > 0 {
             fire_read_hook(&self.inode, &self.dentry);
         }
+        Ok(n)
+    }
+
+    /// Positional read into a deferred destination. Buffered filesystems can
+    /// copy page-cache bytes directly; direct I/O and generic backends retain
+    /// the established kernel-buffer path. # C: depends on inode impl
+    pub fn pread_destination(&self, destination: &mut dyn ReadDestination, off: i64)
+        -> KResult<usize> {
+        if off < 0 { return Err(VfsError::Einval); }
+        if !self.f_mode.contains(Fmode::PREAD) { return Err(VfsError::Espipe); }
+        if !self.f_mode.contains(Fmode::READ) { return Err(VfsError::Ebadf); }
+        if matches!(self.inode.file_type(), FileType::Directory) {
+            return Err(VfsError::Eisdir);
+        }
+        let len = destination.remaining();
+        let f = self.flags();
+        if f.contains(OpenFlags::O_DIRECT) && matches!(self.inode.file_type(), FileType::Regular) {
+            let mut bounce = vec![0u8; len];
+            let read = self.pread(&mut bounce, off)?;
+            let copied = destination.copy_from(&bounce[..read]);
+            return if copied == 0 && read != 0 { Err(VfsError::Efault) } else { Ok(copied) };
+        }
+        let n = self.f_op.read_destination_file(self, off as u64, destination, len,
+            f.contains(OpenFlags::O_NONBLOCK))?;
+        crate::atime::file_accessed(self);
+        if n > 0 { fire_read_hook(&self.inode, &self.dentry); }
         Ok(n)
     }
 
