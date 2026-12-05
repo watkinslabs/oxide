@@ -25,7 +25,7 @@ FROZEN 2026-12-05. Dep:`01`,`02`,`11`,`13`,`14`,`31`,`31a`,`31b`,`31c`,`31d`,`31
 
 - Before the commit point every failure leaves the caller's Linux image unchanged; the exec door runs the execve commit steps (sibling threads, close-on-exec, credentials, signals, `exe`, ptrace exec event).
 - `cmdline` is the NT command line; `comm` the image base name; `exe` the opened file.
-- A file manager opens a `.exe` through the one handler for `application/x-ms-dos-executable` (`oxide-windows-executable.desktop`, `Exec=env %f`): `env` execs the file itself. The desktop library requires `Exec` to start with a program it can find, so a bare `%f` is refused.
+- A file manager opens a `.exe` through the one handler for `application/x-ms-dos-executable` (`oxide-windows-executable.desktop`, `Exec=env %f`): `env` execs the file itself. The desktop library requires `Exec` to start with a program it can find, so a bare `%f` is refused. Staging rebuilds the image's desktop database after every entry is in place (`windows_notepad::desktop_db`): the MIME cache is regenerated and the distribution default lists name this handler first for the type.
 
 ## 3
 

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::{dbg, dbg_ignore, probe_cargo, probe_cargo_bin};
 mod apps;
 mod catalog;
+mod desktop_db;
 mod machine;
 mod payload;
 mod profile;
@@ -99,6 +100,8 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     // program's entry is staged only once its install is verified.
     let installed = apps::stage(root_img)?;
     for (desktop, name) in &installed { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "application desktop entry", "0100644")?; }
+    // Every entry is in place: rebuild the database the desktop reads them through.
+    desktop_db::refresh(root_img, DESKTOP_DIR, PE_MIME_TYPE, PE_HANDLER_FILE)?;
     let _ = dbg(root_img, &format!("rm {DOS_DRIVE_Z}"));
     dbg(root_img, &format!("symlink {DOS_DRIVE_Z} {UNIX_ROOT}"))?;
     payload::verify(root_img, &wine.version, &wine.profile)?;
