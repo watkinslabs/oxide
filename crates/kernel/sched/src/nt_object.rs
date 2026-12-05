@@ -53,7 +53,7 @@ pub use job::{assign as assign_job, breakaway_admitted, place_new_process, proce
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
     JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS};
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
-pub use mutant::{abandon_owned_mutants, NtMutant};
+pub use mutant::{abandon_owned_mutants, server_count as mutant_server_count, NtMutant};
 pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use system_process::{is_system, make_system, shutdown_event, Marking};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path, unlink,

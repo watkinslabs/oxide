@@ -355,8 +355,11 @@ fn mutant_is_reentrant_and_release_requires_owner() {
     let mutant = NtObject::new_mutant(7, None).mutant().unwrap();
     assert!(mutant.try_acquire(41)); assert!(mutant.try_acquire(41));
     assert!(!mutant.try_acquire(42)); assert_eq!(mutant.release(42), Err(()));
-    assert_eq!(mutant.release(41), Ok(-2)); assert!(!mutant.is_signaled_for(42));
-    assert_eq!(mutant.release(41), Ok(-1)); assert!(mutant.is_signaled_for(42)); assert!(mutant.try_acquire(42));
+    // ReleaseMutant reports the previous NT count: -1 held twice, 0 once.
+    assert_eq!(mutant.release(41), Ok(-1)); assert!(!mutant.is_signaled_for(42));
+    assert_eq!(mutant.release(41), Ok(0)); assert!(mutant.is_signaled_for(42)); assert!(mutant.try_acquire(42));
+    assert_eq!(mutant.current_count(), 0);
+    assert_eq!((super::mutant::server_count(-1), super::mutant::server_count(0), super::mutant::server_count(1)), (2, 1, 0));
 }
 
 #[test]

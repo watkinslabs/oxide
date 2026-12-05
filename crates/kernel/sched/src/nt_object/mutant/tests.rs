@@ -9,14 +9,14 @@ fn a_waiter_acquires_a_mutant_its_owner_died_holding_as_abandoned() {
     assert!(mutant.try_acquire(owner));
     assert!(!mutant.try_acquire(waiter));
     abandon_owned_mutants(owner);
-    assert_eq!(mutant.basic_info(waiter), (0, false, true));
+    assert_eq!(mutant.basic_info(waiter), (1, false, true), "a free mutant counts 1");
     // SAFETY: hosted test; the predicate succeeds before any park.
     assert_eq!(unsafe { mutant.wait(waiter, 0, || 0) }, crate::WaitOutcome::Ready);
     assert!(mutant.take_abandoned_grant(waiter));
     assert!(!mutant.take_abandoned_grant(waiter), "an abandoned grant is reported once");
-    assert_eq!(mutant.basic_info(waiter), (-1, true, false));
-    assert_eq!(mutant.release(waiter), Ok(-1));
-    assert_eq!(mutant.basic_info(waiter), (0, false, false));
+    assert_eq!(mutant.basic_info(waiter), (0, true, false), "owned once counts 0");
+    assert_eq!(mutant.release(waiter), Ok(0));
+    assert_eq!(mutant.basic_info(waiter), (1, false, false));
 }
 
 #[test]
@@ -35,9 +35,9 @@ fn a_mutant_released_before_its_owner_exits_is_not_abandoned() {
     let (owner, waiter) = (9_021, 9_022);
     let mutant = NtMutant::new_shared(None);
     assert!(mutant.try_acquire(owner));
-    assert_eq!(mutant.release(owner), Ok(-1));
+    assert_eq!(mutant.release(owner), Ok(0));
     abandon_owned_mutants(owner);
-    assert_eq!(mutant.basic_info(waiter), (0, false, false));
+    assert_eq!(mutant.basic_info(waiter), (1, false, false));
     assert!(mutant.try_acquire(waiter));
     assert!(!mutant.take_abandoned_grant(waiter));
 }
@@ -48,7 +48,7 @@ fn another_threads_exit_leaves_ownership_alone() {
     let mutant = NtMutant::new_shared(Some(owner));
     abandon_owned_mutants(bystander);
     assert!(!mutant.try_acquire(waiter));
-    assert_eq!(mutant.basic_info(owner), (-1, true, false));
+    assert_eq!(mutant.basic_info(owner), (0, true, false));
 }
 
 #[test]

@@ -10,6 +10,7 @@ const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
+const STATUS_MUTANT_NOT_OWNED: u64 = 0xc000_0046;
 use crate::nt_access::{MUTANT, MUTANT_QUERY_STATE};
 
 /// Dispatch named/unnamed mutant creation and release; wait ownership remains in the
@@ -40,11 +41,16 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             };
             if object.kind() != sched::nt_object::NtObjectType::Mutant { return Some(STATUS_INVALID_HANDLE); }
             let Some(mutant) = object.mutant() else { return Some(STATUS_INVALID_HANDLE); };
-            let Ok(old) = mutant.release(cur.tid as u64) else { return Some(STATUS_ACCESS_DENIED); };
+            // A release by a thread that does not own the mutant fails with
+            // STATUS_MUTANT_NOT_OWNED and still reports the current count.
+            let (status, old) = match mutant.release(cur.tid as u64) {
+                Ok(old) => (STATUS_SUCCESS, old),
+                Err(()) => (STATUS_MUTANT_NOT_OWNED, mutant.current_count()),
+            };
             if let Some(previous) = previous {
                 if uaccess::put_user_u32(previous.as_u64(), old as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
             }
-            STATUS_SUCCESS
+            status
         }
         NtObjectCall::QueryMutant { handle, class, info, length, return_length } => {
             if class != 0 { return Some(STATUS_INVALID_INFO_CLASS); }
