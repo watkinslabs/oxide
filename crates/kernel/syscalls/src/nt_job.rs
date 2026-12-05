@@ -10,8 +10,6 @@ use sched::nt_object::{NtHandle, NtHandleTable, NtJob, NtObject, NtObjectType};
 use crate::nt_access::{JOB, JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES,
     JOB_OBJECT_TERMINATE, IO_COMPLETION_MODIFY_STATE};
 use crate::nt_job_abi::*;
-use crate::nt_named_create::{admit_attributes, named_create, names_object, Attributes, OBJ_PERMANENT,
-    STATUS_OBJECT_NAME_INVALID};
 
 const CURRENT_PROCESS: u64 = u64::MAX;
 const PROCESS_TERMINATE: u32 = 0x0001;
@@ -58,51 +56,12 @@ fn resolve_process(cur: &sched::Task, raw: u64, access: u32) -> Result<Arc<sched
     resolve(cur.thread_group.nt_handles(), raw, NtObjectType::Process, access)?.task().ok_or(STATUS_INVALID_HANDLE)
 }
 
-fn read_attributes(pointer: u64) -> Result<Option<Attributes>, u64> {
-    if pointer == 0 { return Ok(None); }
-    let fault = |_| STATUS_INVALID_PARAMETER;
-    let length = uaccess::get_user_u32(pointer).map_err(fault)?;
-    let root = uaccess::get_user_u64(pointer + 8).map_err(fault)?;
-    let name = uaccess::get_user_u64(pointer + 16).map_err(fault)?;
-    let attributes = uaccess::get_user_u32(pointer + 24).map_err(fault)?;
-    let name = if name == 0 { None } else {
-        let length = uaccess::get_user_u32(name).map_err(fault)? as u16;
-        Some((uaccess::get_user_u64(name + 8).map_err(fault)?, length))
-    };
-    Ok(Some(Attributes { length, root, attributes, name }))
-}
-
 /// `NtCreateJobObject` / `NtOpenJobObject`: the output handle is zeroed
 /// first, then attributes are admitted, then the name decides. # C: O(N_namespace)
 fn create(cur: &sched::Task, out: u64, access: u32, attr: u64, open: bool) -> u64 {
-    if uaccess::put_user_u64(out, 0).is_err() { return STATUS_INVALID_PARAMETER; }
-    let attrs = match read_attributes(attr) { Ok(attrs) => attrs, Err(status) => return status };
-    if let Err(status) = admit_attributes(attrs, open) { return status; }
     let table = cur.thread_group.nt_handles();
-    let granted = JOB.map(access);
-    let flags = attrs.map_or(0, |a| a.attributes);
-    let (object, status) = if open {
-        if !names_object(attrs) { return STATUS_OBJECT_TYPE_MISMATCH; }
-        let Some(path) = crate::nt_directory::resolve_object_path(attr, table) else { return STATUS_OBJECT_NAME_INVALID; };
-        let Some(object) = sched::nt_object::lookup_object(&path, NtObjectType::Job) else { return STATUS_OBJECT_NAME_NOT_FOUND; };
-        if granted == 0 { return STATUS_ACCESS_DENIED; }
-        (object, STATUS_SUCCESS)
-    } else if names_object(attrs) {
-        let Some(path) = crate::nt_directory::resolve_object_path(attr, table) else { return STATUS_OBJECT_NAME_INVALID; };
-        let (object, state) = sched::nt_object::publish(&path, table.new_job());
-        let (status, handle) = named_create(state, flags);
-        if !handle { return status; }
-        if state == sched::nt_object::NamedObjectState::Created && flags & OBJ_PERMANENT != 0 {
-            sched::nt_object::make_permanent(&object);
-        }
-        (object, status)
-    } else { (table.new_job(), STATUS_SUCCESS) };
-    let Some(native) = table.insert(object, granted) else { return STATUS_NO_MEMORY; };
-    if uaccess::put_user_u64(out, u64::from(native.raw())).is_err() {
-        let _ = table.close(native);
-        return STATUS_INVALID_PARAMETER;
-    }
-    status
+    if open { return crate::nt_named_object::open(table, attr, out, NtObjectType::Job, access); }
+    crate::nt_named_object::create(table, attr, out, table.new_job(), crate::nt_access::handle_access(&JOB, access))
 }
 
 /// Whether the process has begun its exit and can join no job. # C: O(1)

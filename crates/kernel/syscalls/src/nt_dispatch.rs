@@ -137,10 +137,7 @@ const STATUS_MEMORY_NOT_ALLOCATED: u64 = 0xc000_00a0;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 #[cfg(target_os = "oxide-kernel")]
 const DELETE_ACCESS: u32 = 0x0001_0000;
-const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 const STATUS_HANDLE_NOT_CLOSABLE: u64 = 0xc000_0235;
-const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
-const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_SUSPEND_COUNT_EXCEEDED: u64 = 0xc000_004a;
@@ -729,86 +726,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     if call.service == syscall::nt::NtService::NtNotifyChangeDirectoryFile {
         return crate::nt_directory_notify::dispatch(call);
     }
-    if call.service == syscall::nt::NtService::NtOpenEvent {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
-        let Some(access) = crate::nt_access::EVENT.grant(call.args.a1 as u32) else { return STATUS_INVALID_PARAMETER; };
-        let table = cur.thread_group.nt_handles();
-        let Some(path) = crate::nt_directory::resolve_object_path(call.args.a2, &table) else { return STATUS_INVALID_PARAMETER; };
-        let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::Event) else { return STATUS_OBJECT_NAME_NOT_FOUND; };
-        let Some(handle) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
-        if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
-        return STATUS_SUCCESS;
-    }
-    if call.service == syscall::nt::NtService::OpenKey {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        // Registry key handles need a typed NT object and namespace resolver;
-        // do not confuse the Linux VFS namespace with the Windows registry.
-        return STATUS_NOT_IMPLEMENTED;
-    }
-    if call.service == syscall::nt::NtService::NtOpenKeyEx {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        return STATUS_NOT_IMPLEMENTED;
-    }
-    if call.service == syscall::nt::NtService::NtOpenMutant {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
-        const MUTANT_ALL_ACCESS: u32 = 0x001f_0001;
-        if call.args.a1 as u32 & !MUTANT_ALL_ACCESS != 0 { return STATUS_INVALID_PARAMETER; }
-        let table = cur.thread_group.nt_handles();
-        let Some(path) = crate::nt_directory::resolve_object_path(call.args.a2, &table) else { return STATUS_INVALID_PARAMETER; };
-        let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::Mutant) else { return STATUS_OBJECT_NAME_NOT_FOUND; };
-        let Some(handle) = table.insert(object, call.args.a1 as u32) else { return STATUS_NO_MEMORY; };
-        if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
-        return STATUS_SUCCESS;
-    }
-    if call.service == syscall::nt::NtService::NtOpenProcess {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        // Process-handle acquisition needs a typed CLIENT_ID/attributes
-        // decoder and access check over the scheduler process owner.
-        return STATUS_NOT_IMPLEMENTED;
-    }
-    if call.service == syscall::nt::NtService::NtOpenSection {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
-        // The section type owns its own generic-right expansion, including a
-        // request for whatever the type grants; this arm never re-states it.
-        let desired = call.args.a1 as u32;
-        if !crate::nt_section_image::access_admitted(desired) { return STATUS_INVALID_PARAMETER; }
-        let table = cur.thread_group.nt_handles();
-        let Some(path) = crate::nt_directory::resolve_object_path(call.args.a2, &table) else { return STATUS_INVALID_PARAMETER; };
-        let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::Section) else { return STATUS_OBJECT_NAME_NOT_FOUND; };
-        let access = crate::nt_section_image::map_access(desired);
-        let Some(handle) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
-        if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
-        return STATUS_SUCCESS;
-    }
-    if call.service == syscall::nt::NtService::NtOpenSemaphore {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
-        let Some(access) = crate::nt_access::SEMAPHORE.grant(call.args.a1 as u32) else { return STATUS_INVALID_PARAMETER; };
-        let table = cur.thread_group.nt_handles();
-        let Some(path) = crate::nt_directory::resolve_object_path(call.args.a2, &table) else { return STATUS_INVALID_PARAMETER; };
-        let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::Semaphore) else { return STATUS_OBJECT_NAME_NOT_FOUND; };
-        let Some(handle) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
-        if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
-        return STATUS_SUCCESS;
-    }
-    if call.service == syscall::nt::NtService::NtOpenTimer {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
-        const TIMER_ALL_ACCESS: u32 = 0x001f_0003;
-        if call.args.a1 as u32 & !TIMER_ALL_ACCESS != 0 { return STATUS_INVALID_PARAMETER; }
-        let table = cur.thread_group.nt_handles();
-        let Some(path) = crate::nt_directory::resolve_object_path(call.args.a2, &table) else { return STATUS_INVALID_PARAMETER; };
-        let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::Timer) else { return STATUS_OBJECT_NAME_NOT_FOUND; };
-        let Some(handle) = table.insert(object, call.args.a1 as u32) else { return STATUS_NO_MEMORY; };
-        if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
-        return STATUS_SUCCESS;
-    }
+    if let Some(result) = crate::nt_named_services::dispatch(call) { return result; }
     if call.service == syscall::nt::NtService::NtCreateUserProcess {
         let Some(process_flags) = stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
         let Some(thread_flags) = stack_argument(7) else { return STATUS_INVALID_PARAMETER; };
@@ -825,61 +743,6 @@ fn dispatch_service(call: NtCall) -> u64 {
             let _ = (process_parameters, create_info, attribute_list);
             return STATUS_NOT_IMPLEMENTED;
         }
-    }
-    if call.service == syscall::nt::NtService::NtCreateSymbolicLinkObject {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 || call.args.a3 == 0 { return STATUS_INVALID_PARAMETER; }
-        const SYMBOLIC_LINK_ALL_ACCESS: u32 = 0x001f_0001;
-        if call.args.a1 as u32 & !SYMBOLIC_LINK_ALL_ACCESS != 0 { return STATUS_INVALID_PARAMETER; }
-        let Some(path) = crate::nt_directory::resolve_object_path_no_follow(call.args.a2, &cur.thread_group.nt_handles()) else { return STATUS_INVALID_PARAMETER; };
-        let Some(target) = crate::nt_directory::read_name(call.args.a3) else { return STATUS_INVALID_PARAMETER; };
-        let Ok(attributes) = uaccess::get_user_u32(call.args.a2 + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES) else { return STATUS_INVALID_PARAMETER; };
-        let table = cur.thread_group.nt_handles();
-        let (object, state) = sched::nt_object::publish(&path, table.new_symbolic_link(target));
-        let (status, handle, permanent) = crate::nt_named_create::symbolic_link_create(state, attributes);
-        if !handle { return status; }
-        if permanent { sched::nt_object::make_permanent(&object); }
-        let Some(handle) = table.insert(object, call.args.a1 as u32) else { return STATUS_NO_MEMORY; };
-        if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
-        return status;
-    }
-    if call.service == syscall::nt::NtService::NtOpenSymbolicLinkObject {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
-        const SYMBOLIC_LINK_ALL_ACCESS: u32 = 0x001f_0001;
-        if call.args.a1 as u32 & !SYMBOLIC_LINK_ALL_ACCESS != 0 { return STATUS_INVALID_PARAMETER; }
-        let table = cur.thread_group.nt_handles();
-        let Some(path) = crate::nt_directory::resolve_object_path_no_follow(call.args.a2, &table) else { return STATUS_INVALID_PARAMETER; };
-        // A published link wins; a drive or volume link is derived from the
-        // drive registry, exactly as the `\??` listing derives it.
-        let object = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::SymbolicLink).or_else(||
-            crate::nt_dos_drive::dos_link_target(&path, &crate::nt_file_name_vfs::drive_roots()).map(|target| table.new_symbolic_link(target)));
-        let Some(object) = object else { return STATUS_OBJECT_NAME_NOT_FOUND; };
-        let Some(handle) = table.insert(object, call.args.a1 as u32) else { return STATUS_NO_MEMORY; };
-        if uaccess::put_user_u64(call.args.a0, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
-        return STATUS_SUCCESS;
-    }
-    if call.service == syscall::nt::NtService::NtQuerySymbolicLinkObject {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a1 == 0 { return STATUS_INVALID_PARAMETER; }
-        const SYMBOLIC_LINK_QUERY: u32 = 1;
-        let table = cur.thread_group.nt_handles();
-        let native = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-        let Some(object) = table.get(native, SYMBOLIC_LINK_QUERY) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-        if object.kind() != sched::nt_object::NtObjectType::SymbolicLink { return STATUS_INVALID_HANDLE; }
-        let Some(link) = object.symbolic_link() else { return STATUS_INVALID_HANDLE; };
-        let mut bytes = alloc::vec::Vec::new();
-        for unit in link.target().encode_utf16() { bytes.extend_from_slice(&unit.to_ne_bytes()); }
-        bytes.extend_from_slice(&0u16.to_ne_bytes());
-        let Some(required) = u16::try_from(bytes.len()).ok() else { return STATUS_INVALID_PARAMETER; };
-        let Ok(header) = uaccess::get_user_u32(call.args.a1) else { return STATUS_INVALID_PARAMETER; };
-        let max = (header >> 16) as u16;
-        if call.args.a2 != 0 && uaccess::put_user_u32(call.args.a2, required as u32).is_err() { return STATUS_INVALID_PARAMETER; }
-        if max < required { return STATUS_BUFFER_TOO_SMALL; }
-        let Ok(buffer) = uaccess::get_user_u64(call.args.a1 + 8) else { return STATUS_INVALID_PARAMETER; };
-        if buffer == 0 || uaccess::copy_to_user(buffer, &bytes).is_err()
-            || uaccess::copy_to_user(call.args.a1, &(required - 2).to_ne_bytes()).is_err() { return STATUS_INVALID_PARAMETER; }
-        return STATUS_SUCCESS;
     }
     if let Some(result) = crate::nt_power::dispatch(call) { return result; }
     if let Some(result) = crate::nt_fls::dispatch(call) { return result; }
@@ -1049,26 +912,9 @@ fn dispatch_service(call: NtCall) -> u64 {
             NtObjectCall::CreateEvent { handle, desired_access, attributes, event_type, initial_state } => {
                 if event_type > 1 || initial_state > 1 { return STATUS_INVALID_PARAMETER; }
                 let Some(granted_access) = crate::nt_access::EVENT.grant(desired_access) else { return STATUS_INVALID_PARAMETER; };
-                if crate::nt_directory::names_object(attributes) {
-                    let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
-                    let (object, state) = sched::nt_object::create_event(&path, event_type == 0, initial_state != 0);
-                    let flags = uaccess::get_user_u32(attributes + 24).unwrap_or(0);
-                    let (status, opened) = crate::nt_named_create::named_create(state, flags);
-                    if !opened { return status; }
-                    let Some(native) = table.insert(object, granted_access) else { return STATUS_NO_MEMORY; };
-                    let _ = table.set_flags(native, crate::nt_named_create::handle_flags(flags));
-                    if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() { let _ = table.close(native); return STATUS_INVALID_PARAMETER; }
-                    return status;
-                }
                 // Native EVENT_TYPE 0 is NotificationEvent (manual reset),
                 // while 1 is SynchronizationEvent (auto reset).
-                let object = table.new_event(event_type == 0, initial_state != 0);
-                let Some(native) = table.insert(object, granted_access) else { return STATUS_NO_MEMORY; };
-                if attributes != 0 { let _ = table.set_flags(native, crate::nt_named_create::handle_flags(uaccess::get_user_u32(attributes + 24).unwrap_or(0))); }
-                if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {
-                    let _ = table.close(native);
-                    STATUS_INVALID_PARAMETER
-                } else { STATUS_SUCCESS }
+                crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_event(event_type == 0, initial_state != 0), granted_access)
             }
             NtObjectCall::Close { handle } => {
                 close_native_handle(&table, handle)
@@ -1216,11 +1062,10 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::CreateSection { handle, desired_access, size, protect, attributes, allocation_attributes, file }
             | NtObjectCall::CreateSectionNative { handle, desired_access, size, protect, attributes, allocation_attributes, file } => {
-                if !crate::nt_section_image::access_admitted(desired_access)
-                    || !crate::nt_section_image::attributes_admitted(allocation_attributes) { return STATUS_INVALID_PARAMETER; }
                 // The handle carries the mapped rights, never the generic ones
                 // the caller wrote: every later check names a specific right.
-                let desired_access = crate::nt_section_image::map_access(desired_access);
+                let Some(desired_access) = crate::nt_access::SECTION.grant(desired_access)
+                    .filter(|_| crate::nt_section_image::attributes_admitted(allocation_attributes)) else { return STATUS_INVALID_PARAMETER; };
                 if crate::nt_section_image::image_needs_file(allocation_attributes, file) { return crate::nt_section_image::STATUS_INVALID_FILE_FOR_SECTION; }
                 if size > SECTION_MAX_BYTES || (size == 0 && allocation_attributes & SEC_IMAGE == 0) { return STATUS_INVALID_PARAMETER; }
                 let page = hal::PAGE_SIZE_BYTES as u64;
@@ -1250,20 +1095,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, mapping_access) else { return STATUS_SHARING_VIOLATION; };
                     table.new_file_section_with_share_and_protection(file, size as usize, 0, protection, share)
                 };
-                if crate::nt_directory::names_object(attributes) {
-                    let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
-                    let (object, state) = sched::nt_object::publish(&path, object);
-                    if state == sched::nt_object::NamedObjectState::TypeMismatch { return STATUS_OBJECT_TYPE_MISMATCH; }
-                    if state == sched::nt_object::NamedObjectState::ParentMissing { return STATUS_OBJECT_NAME_NOT_FOUND; }
-                    let Some(native) = table.insert(object, desired_access) else { return STATUS_NO_MEMORY; };
-                    if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() { let _ = table.close(native); return STATUS_INVALID_PARAMETER; }
-                    return if state == sched::nt_object::NamedObjectState::Existing { 0xc000_0035 } else { STATUS_SUCCESS };
-                }
-                let Some(native) = table.insert(object, desired_access) else { return STATUS_NO_MEMORY; };
-                if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {
-                    let _ = table.close(native);
-                    STATUS_INVALID_PARAMETER
-                } else { STATUS_SUCCESS }
+                crate::nt_named_object::create(&table, attributes, handle.as_u64(), object, desired_access)
             }
             NtObjectCall::MapViewOfSection { section, process, base, zero_bits, offset, size, protect }
             | NtObjectCall::MapViewOfSectionNative { section, process, base, zero_bits, offset, size, protect } => {
