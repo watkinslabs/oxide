@@ -24,7 +24,7 @@ fn a_thread_end_spares_port_only_operations() {
 
 fn watch(log: &Arc<Mutex<Vec<u32>>>, port_bound: bool) -> DirWatch {
     let log = Arc::clone(log);
-    DirWatch::new(1, false, owner(9, port_bound), Box::new(move |end| {
+    DirWatch::new(owner(9, port_bound), Box::new(move |end| {
         if let DirWatchEnd::Status(status) = end { log.lock().unwrap().push(status); }
     }))
 }
@@ -38,8 +38,9 @@ fn a_process_last_close_cancels_its_port_only_waits() {
     let mine = a.insert(directory.clone(), 0).unwrap();
     let theirs = b.insert(directory.clone(), 0).unwrap();
     let log: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
-    directory.add_dir_watch(watch(&log, true));
-    directory.add_dir_watch(watch(&log, false));
+    let spec = crate::nt_object::NotifySpec { filter: 1, subtree: false, want_data: true };
+    directory.add_dir_watch(spec, watch(&log, true));
+    directory.add_dir_watch(spec, watch(&log, false));
     assert!(a.close(mine));
     assert_eq!(*log.lock().unwrap(), [STATUS_CANCELLED]);
     assert!(directory.has_dir_watches(), "the event-reported wait stays");

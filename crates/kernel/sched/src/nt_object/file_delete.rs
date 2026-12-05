@@ -87,10 +87,14 @@ fn remove_opened_name(dentry: &Arc<vfs::Dentry>, victim: &vfs::InodeRef) {
             || !parent_dentry.cached_child(&name).is_some_and(|c| Arc::ptr_eq(&c, dentry)) {
             return;
         }
-        let result = if victim.file_type() == vfs::FileType::Directory {
-            parent.rmdir_with_victim(&name, victim)
-        } else { parent.unlink_child_with_victim(&name, victim) };
-        if result.is_ok() { vfs::dcache::d_unlink(dentry); }
+        let directory = victim.file_type() == vfs::FileType::Directory;
+        let result = if directory { parent.rmdir_with_victim(&name, victim) } else { parent.unlink_child_with_victim(&name, victim) };
+        if result.is_err() { return; }
+        vfs::dcache::d_unlink(dentry);
+        drop(_guard);
+        // The removal is reported as an unlink(2) reports it, outside the
+        // directory lock.
+        vfs::fire_dirent_delete(&parent, &name, directory);
         return;
     }
 }

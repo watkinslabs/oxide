@@ -278,6 +278,8 @@ pub fn fire_move(old_parent: &InodeRef, new_parent: &InodeRef, moved: Option<&In
     if let Some(m) = moved { fire_self(m, FAN_MOVE_SELF); }
     vfs::file::dnotify_emit(old_parent, vfs::file::DN_RENAME);
     vfs::file::dnotify_emit(new_parent, vfs::file::DN_RENAME);
+    vfs::fire_dirent_observers(old_parent, old_name, is_dir, vfs::DIRENT_MOVED_FROM, c);
+    vfs::fire_dirent_observers(new_parent, new_name, is_dir, vfs::DIRENT_MOVED_TO, c);
 }
 
 /// An event on a file is reported on the file's OWN
@@ -315,7 +317,10 @@ pub(crate) fn fire_with_parent_for_test(inode: &InodeRef, mask_bit: u32,
 /// still-open file leaves behind. # C: O(1)
 fn d_unlinked(d: &Arc<vfs::Dentry>) -> bool { d.is_unhashed() && d.parent().is_some() }
 
-fn vfs_write_notify(inode: &InodeRef, d: &Arc<vfs::Dentry>) { fire_with_parent(inode, IN_MODIFY, d); }
+fn vfs_write_notify(inode: &InodeRef, d: &Arc<vfs::Dentry>) {
+    fire_with_parent(inode, IN_MODIFY, d);
+    vfs::fire_dirent_observers_for(d, vfs::DIRENT_MODIFY);
+}
 fn vfs_open_notify(inode: &InodeRef, d: &Arc<vfs::Dentry>)  { fire_with_parent(inode, IN_OPEN, d); }
 fn vfs_read_notify(inode: &InodeRef, d: &Arc<vfs::Dentry>)  { fire_with_parent(inode, IN_ACCESS, d); }
 fn vfs_close_notify(inode: &InodeRef, was_writable: bool, d: &Arc<vfs::Dentry>) {
@@ -352,6 +357,13 @@ pub(crate) fn vfs_setattr_notify(inode: &InodeRef, ia_valid: u32) {
     if mask & IN_MODIFY  != 0 { dn |= vfs::file::DN_MODIFY; }
     if mask & IN_ACCESS  != 0 { dn |= vfs::file::DN_ACCESS; }
     vfs::file::dnotify_emit(inode, dn);
+    // Directory-scoped observers learn of the entry's change through its
+    // named alias in its parent.
+    if mask & (FAN_ATTRIB | IN_MODIFY) != 0 {
+        if let Some(dentry) = vfs::d_find_hashed_alias(inode) {
+            vfs::fire_dirent_observers_for(&dentry, if mask & FAN_ATTRIB != 0 { vfs::DIRENT_ATTRIB } else { vfs::DIRENT_MODIFY });
+        }
+    }
 }
 
 /// Install all inotify event hooks into vfs. Called once at kernel_main.

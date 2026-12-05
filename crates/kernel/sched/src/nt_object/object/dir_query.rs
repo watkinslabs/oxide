@@ -1,39 +1,51 @@
 //! Directory state carried by the NT file object, shared by every handle to
 //! one open: the search filter the latest query established, and the
-//! pending directory-change waits (`NtNotifyChangeDirectoryFile`).
+//! directory's change notification (`NtNotifyChangeDirectoryFile`).
 //!
-//! A change wait belongs to the object, not to a handle value: it retires
-//! with a change record, by cancellation, or with `STATUS_HANDLES_CLOSED`
-//! when the object's last handle closes. Completion runs a closure the
-//! issuer captured, which reports into the issuing process.
-use alloc::{boxed::Box, vec::Vec};
+//! The first change wait fixes the directory's filter, subtree flag and
+//! whether records are kept; from then on every matching change is queued
+//! on the object, between waits too. A wait finding queued records takes
+//! them all at once; otherwise the next change completes the oldest pending
+//! wait with every record queued by then. A wait retires with records, by
+//! cancellation, or with `STATUS_HANDLES_CLOSED` at the object's last close.
+use alloc::{boxed::Box, collections::VecDeque, string::String, vec::Vec};
 use super::NtObject;
 use crate::nt_object::{IoCancel, IoOwner};
 
+/// One queued change: `FILE_ACTION_*`, the rename cookie pairing an old
+/// name with its new one (0: none), and the name below the directory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeRecord { pub action: u32, pub cookie: u32, pub name: String }
+
 /// How a directory-change wait ended.
 pub enum DirWatchEnd<'a> {
-    /// A dirent `leaf` changed with NT action `action`.
-    Change { leaf: &'a str, action: u32 },
-    /// Retired without a record (cancelled, handles closed).
+    /// Changes queued since the last wait took records (none when records
+    /// are not kept).
+    Changes(&'a [ChangeRecord]),
+    /// Retired without records (cancelled, handles closed).
     Status(u32),
 }
 
-/// One pending directory-change wait.
-pub struct DirWatch {
+/// What a directory reports, fixed by its first change wait.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct NotifySpec {
     /// `FILE_NOTIFY_CHANGE_*` mask.
     pub filter: u32,
     /// Also reports changes in directories below the watched one.
     pub subtree: bool,
+    /// Records are kept (the first wait gave a buffer).
+    pub want_data: bool,
+}
+
+/// One pending directory-change wait.
+pub struct DirWatch {
     pub owner: IoOwner,
     complete: Box<dyn FnOnce(DirWatchEnd<'_>) + Send>,
 }
 
 impl DirWatch {
-    /// Wait for changes in `filter` (below the directory too when
-    /// `subtree`), completed through `complete`. # C: O(1)
-    pub fn new(filter: u32, subtree: bool, owner: IoOwner, complete: Box<dyn FnOnce(DirWatchEnd<'_>) + Send>) -> Self {
-        Self { filter, subtree, owner, complete }
-    }
+    /// A wait completed through `complete`. # C: O(1)
+    pub fn new(owner: IoOwner, complete: Box<dyn FnOnce(DirWatchEnd<'_>) + Send>) -> Self { Self { owner, complete } }
     /// Retire the wait. # C: completion
     pub fn finish(self, end: DirWatchEnd<'_>) { (self.complete)(end) }
 }
@@ -41,11 +53,15 @@ impl DirWatch {
 /// Per-object directory state. # Lk: dir_query
 pub(crate) struct DirState {
     mask: Option<Option<Vec<u16>>>,
-    watches: Vec<DirWatch>,
+    spec: Option<NotifySpec>,
+    /// A change arrived that no wait has taken yet.
+    changed: bool,
+    records: VecDeque<ChangeRecord>,
+    watches: VecDeque<DirWatch>,
 }
 
 impl DirState {
-    pub(crate) const NEW: Self = Self { mask: None, watches: Vec::new() };
+    pub(crate) const NEW: Self = Self { mask: None, spec: None, changed: false, records: VecDeque::new(), watches: VecDeque::new() };
 }
 
 impl NtObject {
@@ -55,24 +71,40 @@ impl NtObject {
     /// Record the filter the latest query established. # C: O(1); # Lk: dir_query
     pub fn set_dir_query_mask(&self, mask: Option<Vec<u16>>) { self.dir_query.lock().mask = Some(mask); }
 
-    /// Queue a directory-change wait on this object. # C: O(1); # Lk: dir_query
-    pub fn add_dir_watch(&self, watch: DirWatch) { self.dir_query.lock().watches.push(watch); }
+    /// Queue a change wait; the first one fixes `spec`. A change already
+    /// queued completes it at once. # C: O(records); # Lk: dir_query
+    pub fn add_dir_watch(&self, spec: NotifySpec, watch: DirWatch) {
+        let ready = {
+            let mut state = self.dir_query.lock();
+            if state.spec.is_none() { state.spec = Some(spec); }
+            if !state.changed { state.watches.push_back(watch); return; }
+            state.changed = false;
+            (watch, Vec::from(core::mem::take(&mut state.records)))
+        };
+        ready.0.finish(DirWatchEnd::Changes(&ready.1));
+    }
+
+    /// What this directory reports, once a wait fixed it. # C: O(1)
+    pub fn dir_notify_spec(&self) -> Option<NotifySpec> { self.dir_query.lock().spec }
 
     /// Whether any change wait is pending. # C: O(1); # Lk: dir_query
     pub fn has_dir_watches(&self) -> bool { !self.dir_query.lock().watches.is_empty() }
 
-    /// Whether a pending wait reports changes below the directory. # C: O(N); # Lk: dir_query
-    pub fn has_subtree_dir_watches(&self) -> bool { self.dir_query.lock().watches.iter().any(|watch| watch.subtree) }
-
-    /// Remove the waits whose filter admits `required`; a change `nested`
-    /// below the directory is taken only by subtree waits.
-    /// # C: O(N); # Lk: dir_query
-    pub fn take_dir_watches(&self, required: u32, nested: bool) -> Vec<DirWatch> {
-        let mut state = self.dir_query.lock();
-        let (taken, kept) = core::mem::take(&mut state.watches).into_iter()
-            .partition(|watch| watch.filter & required != 0 && (watch.subtree || !nested));
-        state.watches = kept;
-        taken
+    /// A change of class `filter` happened to `name` (`nested`: below the
+    /// directory). Queued when the spec admits it; the oldest pending wait
+    /// then takes every queued record. # C: O(records)
+    pub fn dir_changed(&self, filter: u32, nested: bool, record: ChangeRecord) {
+        let ready = {
+            let mut state = self.dir_query.lock();
+            let Some(spec) = state.spec else { return };
+            if spec.filter & filter == 0 || (nested && !spec.subtree) { return; }
+            if spec.want_data { state.records.push_back(record); }
+            state.changed = true;
+            let Some(watch) = state.watches.pop_front() else { return };
+            state.changed = false;
+            (watch, Vec::from(core::mem::take(&mut state.records)))
+        };
+        ready.0.finish(DirWatchEnd::Changes(&ready.1));
     }
 
     /// Retire every wait `cancel` selects with `status`; returns whether
@@ -80,8 +112,8 @@ impl NtObject {
     pub fn cancel_dir_watches(&self, cancel: IoCancel, status: u32) -> bool {
         let taken: Vec<DirWatch> = {
             let mut state = self.dir_query.lock();
-            let (taken, kept) = core::mem::take(&mut state.watches).into_iter().partition(|watch| cancel.matches(watch.owner));
-            state.watches = kept;
+            let (taken, kept): (Vec<DirWatch>, Vec<DirWatch>) = core::mem::take(&mut state.watches).into_iter().partition(|watch| cancel.matches(watch.owner));
+            state.watches = kept.into();
             taken
         };
         let any = !taken.is_empty();
