@@ -7,20 +7,20 @@ fn a_satisfied_alert_wait_reports_alerted_rather_than_success() {
     // The caller distinguishes a wake from an expiry by this status, and
     // folds it to success itself; plain success here would be a wake the
     // address-wait layer could not tell from "the value already changed".
-    assert_eq!(wait_status(sched::WaitOutcome::Ready), STATUS_ALERTED);
+    assert_eq!(wait_status(sched::WaitOutcome::Ready), Some(STATUS_ALERTED));
     assert_ne!(STATUS_ALERTED, STATUS_SUCCESS);
 }
 
 #[test]
 fn an_expired_alert_wait_reports_a_timeout() {
-    assert_eq!(wait_status(sched::WaitOutcome::TimedOut), STATUS_TIMEOUT);
+    assert_eq!(wait_status(sched::WaitOutcome::TimedOut), Some(STATUS_TIMEOUT));
 }
 
 #[test]
-fn a_signal_wakeup_still_reports_alerted() {
-    // The flag is consumed by the predicate, so an interruption that races a
-    // real alert must not be reported as an expiry.
-    assert_eq!(wait_status(sched::WaitOutcome::Interrupted), STATUS_ALERTED);
+fn a_signal_wakeup_restarts_the_wait() {
+    // An interrupted wait found the flag lowered (a raised flag is consumed
+    // and reported Ready), so restarting loses no alert.
+    assert_eq!(wait_status(sched::WaitOutcome::Interrupted), None);
 }
 
 #[test]

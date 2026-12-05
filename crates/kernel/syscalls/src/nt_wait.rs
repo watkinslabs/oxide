@@ -50,15 +50,19 @@ pub(crate) fn run(cur: &sched::Task, select: &mut Select, alertable: bool, timeo
     if outcome == sched::nt_object::SelectOutcome::UserApc { cur.nt_apc_queue.request_delivery(); }
     match decide::outcome_status(outcome) {
         Some(status) => status,
-        None => {
-            if let Some(pointer) = timeout {
-                if let Ok(raw) = uaccess::get_user_u64(pointer.as_u64()) {
-                    cur.nt_wait_restart.save(sched::nt_wait_restart::Record { timeout: pointer.as_u64(), raw: raw as i64, deadline_ns });
-                }
-            }
-            syscall::restart::restart_nointr() as u64
+        None => interrupted(cur, timeout, deadline_ns),
+    }
+}
+
+/// A Linux signal interrupted a native wait: keep its deadline for the
+/// re-entered call and return the unconditional restart code. # C: O(1)
+pub(crate) fn interrupted(cur: &sched::Task, timeout: Option<syscall::UserPtr<i64>>, deadline_ns: u64) -> u64 {
+    if let Some(pointer) = timeout {
+        if let Ok(raw) = uaccess::get_user_u64(pointer.as_u64()) {
+            cur.nt_wait_restart.save(sched::nt_wait_restart::Record { timeout: pointer.as_u64(), raw: raw as i64, deadline_ns });
         }
     }
+    syscall::restart::restart_nointr() as u64
 }
 
 /// Wait on `objects` as one select. # Sleeps: yes
