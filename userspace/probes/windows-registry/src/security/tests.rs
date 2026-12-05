@@ -13,7 +13,7 @@ fn scratch(label: &str) -> PathBuf {
 fn admin() -> Subject { Subject::from_unix(0, 0, &[]) }
 fn user() -> Subject { Subject::from_unix(4242, 4242, &[]) }
 fn dword(value: u32) -> Value { Value { kind: ValueType::Dword, data: value.to_le_bytes().to_vec() } }
-fn create(root: Root, subkey: &str, access: u32, security: Option<Vec<u8>>) -> Request { Request::Create { root, subkey: subkey.into(), options: 0, access, security, class: String::new() } }
+fn create(root: Root, subkey: &str, access: u32, security: Option<Vec<u8>>) -> Request { Request::Create { root, subkey: subkey.into(), options: 0, access, security, class: Name::new() } }
 fn handle(response: Response) -> (KeyHandle, u32) {
     match response { Response::Handle { handle, granted } | Response::Created { handle, granted, .. } => (handle, granted), other => panic!("expected handle: {other:?}") }
 }
@@ -159,7 +159,7 @@ fn default_hive_copy_is_resecured_for_the_new_account() {
     let base = scratch("default");
     let setup = Subject::from_unix(0, 0, &[]);
     let mut template = Registry::new(Hive::Account);
-    template.keys.get_mut(&canonical("HKCU")).unwrap().security = account_root(&setup);
+    template.keys.get_mut(&canonical(NameStr::new("HKCU"))).unwrap().security = account_root(&setup);
     template.create_key(Root::CurrentUser, r"Control Panel\Desktop").unwrap();
     template.reassign_account(&setup).unwrap();
     assert_eq!(template.security(r"HKCU\Control Panel\Desktop").unwrap().owner, Some(sid::administrators()));
@@ -173,10 +173,11 @@ fn default_hive_copy_is_resecured_for_the_new_account() {
     drop(store); let _ = fs::remove_dir_all(base);
 }
 
-/// Format-2 (no class text or write time) and format-3 (no flags)
-/// databases load and are upgraded; a format-4 one loads without a rewrite.
+/// Format-2 (no class text or write time), format-3 (no flags) and format-4
+/// (UTF-8 names) databases load and are upgraded; a format-5 one loads
+/// without a rewrite.
 #[test]
-fn older_databases_are_upgraded_and_format_four_is_current() {
+fn older_databases_are_upgraded_and_format_five_is_current() {
     let base = scratch("seed");
     let path = base.join("seed.db");
     fs::write(&path, b"OXREG\0\x02\0\0\0\0\0").unwrap();
@@ -188,6 +189,10 @@ fn older_databases_are_upgraded_and_format_four_is_current() {
     assert!(rewrite);
     assert_eq!(registry.keys.len(), 1);
     fs::write(&path, b"OXREG\0\x04\0\0\0\0\0").unwrap();
+    let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
+    assert!(rewrite);
+    assert_eq!(registry.keys.len(), 1);
+    fs::write(&path, b"OXREG\0\x05\0\0\0\0\0").unwrap();
     let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
     assert!(!rewrite);
     assert_eq!(registry.keys.len(), 1);

@@ -23,6 +23,7 @@
 // version, the `/proc` bodies derived from them, module vermagic).
 // `registry_path.rs` — which hive an NT key path selects; the registry
 // service and the NT boundary resolve link reparses through it.
+// `registry_name.rs` — lossless registry name text and its fold order.
 
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -50,6 +51,7 @@ pub mod nt_gdi_client;
 pub mod nt_loader_name;
 pub mod nt_registry;
 pub mod nt_wine_unix;
+pub mod registry_name;
 pub mod registry_path;
 pub mod registry_wire;
 pub mod ptrace;

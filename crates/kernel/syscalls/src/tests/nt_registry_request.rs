@@ -1,4 +1,5 @@
 use super::*;
+use syscall::registry_name::NameStr;
 
 fn record(length: u32, root: u64, attributes: u32) -> [u8; OBJECT_ATTRIBUTES_BYTES] {
     let mut bytes = [0u8; OBJECT_ATTRIBUTES_BYTES];
@@ -25,10 +26,10 @@ fn every_option_the_wrappers_pass_is_admitted() {
 
 #[test]
 fn a_name_starts_at_its_hive_or_below_its_root_key() {
-    assert_eq!(key_start(0, r"\Registry\Machine\System", "S-1-5-21-0"), Ok(KeyStart::Hive { root: 0, name: "System".into() }));
-    assert_eq!(key_start(9, r"System\CurrentControlSet\Control\ComputerName\ActiveComputerName", "S-1-5-21-0"),
+    assert_eq!(key_start(0, NameStr::new(r"\Registry\Machine\System"), "S-1-5-21-0"), Ok(KeyStart::Hive { root: 0, name: "System".into() }));
+    assert_eq!(key_start(9, NameStr::new(r"System\CurrentControlSet\Control\ComputerName\ActiveComputerName"), "S-1-5-21-0"),
         Ok(KeyStart::Below { handle: 9, name: r"System\CurrentControlSet\Control\ComputerName\ActiveComputerName".into() }));
-    assert!(key_start(9, r"\Registry\Machine", "S-1-5-21-0").is_err());
+    assert!(key_start(9, NameStr::new(r"\Registry\Machine"), "S-1-5-21-0").is_err());
 }
 
 /// KI-1645: kernelbase's per-element key walk (create_subkey/open_subkey)

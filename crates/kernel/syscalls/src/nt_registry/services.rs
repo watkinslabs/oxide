@@ -22,7 +22,7 @@ pub(super) fn rename_key(call: NtCall) -> u64 {
     let Some(units) = read_unicode_units(call.args.a1) else { return STATUS_INVALID_PARAMETER; };
     if units.is_empty() { return STATUS_INVALID_PARAMETER; }
     let key = match remote_key_checked(&current, call.args.a0 as u32, KEY_WRITE) { Ok(key) => key, Err(status) => return status };
-    let Ok(name) = String::from_utf16(&units) else { return STATUS_INVALID_PARAMETER; };
+    let name = Name::from_utf16(&units);
     match transact_key(&key, &frame_rename(key.remote(), &name)) {
         Some(Reply::Success) => { notify_registry_key(); STATUS_SUCCESS }
         Some(reply) => reply_status(reply),
@@ -63,7 +63,7 @@ pub(super) fn query_multiple_values(call: NtCall) -> u64 {
     for index in 0..count {
         let Some(entry) = entries.checked_add(index * VALUE_ENTRY_BYTES) else { return STATUS_ACCESS_VIOLATION; };
         let Ok(name_at) = uaccess::get_user_u64(entry) else { return STATUS_ACCESS_VIOLATION; };
-        let Some(Ok(name)) = read_unicode_units(name_at).map(|units| String::from_utf16(&units)) else { return STATUS_INVALID_PARAMETER; };
+        let Some(name) = read_unicode_units(name_at).map(|units| Name::from_utf16(&units)) else { return STATUS_INVALID_PARAMETER; };
         let (kind, data) = match transact_key(&key, &frame_query(key.remote(), &name)) {
             Some(Reply::Value { kind, data }) => (kind, data),
             Some(reply) => return reply_status(reply),

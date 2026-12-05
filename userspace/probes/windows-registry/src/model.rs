@@ -22,7 +22,9 @@ impl Root {
 
     /// Key a predefined root names. The classes root is the machine hive's
     /// `Software\Classes`, not a merge with the user's classes (`31ac§3`).
-    pub(crate) fn path(self) -> &'static str {
+    pub(crate) fn path(self) -> &'static NameStr { NameStr::new(self.text()) }
+
+    pub(crate) fn text(self) -> &'static str {
         match self { Self::LocalMachine => "HKLM", Self::CurrentUser => "HKCU", Self::Classes => r"HKLM\Software\Classes", Self::Users => "HKU" }
     }
 }
@@ -70,9 +72,9 @@ impl ValueType {
 pub struct Value { pub kind: ValueType, pub data: Vec<u8> }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyInfo { pub name: String, pub subkeys: u32, pub max_subkey: u32, pub values: u32, pub max_value_name: u32, pub max_value_data: u32,
+pub struct KeyInfo { pub name: Name, pub subkeys: u32, pub max_subkey: u32, pub values: u32, pub max_value_name: u32, pub max_value_data: u32,
     /// Class text the key was created with, its longest among the subkeys, and the last-write time (FILETIME units).
-    pub class: String, pub max_class: u32, pub modified: u64 }
+    pub class: Name, pub max_class: u32, pub modified: u64 }
 
 #[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct KeyHandle(pub(crate) u64);
@@ -87,13 +89,13 @@ impl KeyHandle {
 /// key is a symbolic link: its `SymbolicLinkValue` names the key every
 /// lookup through it reaches.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)>, pub(crate) volatile: bool, pub(crate) security: ntsec::Descriptor,
-    pub(crate) id: u64, pub(crate) class: String, pub(crate) modified: u64, pub(crate) link: bool }
+pub struct Key { pub path: Name, pub(crate) values: BTreeMap<Name, (Name, Value)>, pub(crate) volatile: bool, pub(crate) security: ntsec::Descriptor,
+    pub(crate) id: u64, pub(crate) class: Name, pub(crate) modified: u64, pub(crate) link: bool }
 
 /// One open handle: the canonical key it names and the rights granted when
 /// it was opened, which every later operation through it is checked against.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Opened { pub(crate) path: String, pub(crate) granted: u32, pub(crate) key: u64 }
+pub(crate) struct Opened { pub(crate) path: Name, pub(crate) granted: u32, pub(crate) key: u64 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile, PrivilegeNotHeld, InvalidSecurity, InvalidOwner, CannotDelete, NameCollision }
@@ -103,7 +105,7 @@ impl From<io::Error> for Error { fn from(error: io::Error) -> Self { Self::Io(er
 /// Canonical userspace registry database. Key identity is case-insensitive;
 /// display spelling is retained for enumeration and persistence.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Registry { pub(crate) hive: Option<Hive>, pub(crate) keys: BTreeMap<String, Key>, pub(crate) handles: BTreeMap<KeyHandle, Opened>, pub(crate) next_handle: u64, pub(crate) next_key: u64 }
+pub struct Registry { pub(crate) hive: Option<Hive>, pub(crate) keys: BTreeMap<Name, Key>, pub(crate) handles: BTreeMap<KeyHandle, Opened>, pub(crate) next_handle: u64, pub(crate) next_key: u64 }
 
 /// One runtime/user registry session backed by one Linux file.
 pub struct RegistryStore { pub(crate) registry: Registry, pub(crate) path: PathBuf, pub(crate) _lock: File, pub(crate) dirty: bool, pub(crate) subscriptions: BTreeMap<u64, Subscription>, pub(crate) next_subscription: u64 }
@@ -115,26 +117,26 @@ pub(crate) struct Subscription { pub(crate) key: KeyHandle, pub(crate) filter: u
 pub enum Request {
     /// `access` is the caller's desired access; `options` may carry
     /// `REG_OPTION_OPEN_LINK`.
-    Open { root: Root, subkey: String, access: u32, options: u32 },
+    Open { root: Root, subkey: Name, access: u32, options: u32 },
     /// `security` is an optional self-relative descriptor and `class` the
     /// class text for the key the create makes; only the last element of
     /// `subkey` may be missing.
-    Create { root: Root, subkey: String, options: u32, access: u32, security: Option<Vec<u8>>, class: String },
-    OpenRelative { key: KeyHandle, subkey: String, access: u32, options: u32 },
-    CreateRelative { key: KeyHandle, subkey: String, options: u32, access: u32, security: Option<Vec<u8>>, class: String },
-    Rename { key: KeyHandle, name: String },
-    Set { key: KeyHandle, name: String, value: Value },
-    DeleteValue { key: KeyHandle, name: String },
+    Create { root: Root, subkey: Name, options: u32, access: u32, security: Option<Vec<u8>>, class: Name },
+    OpenRelative { key: KeyHandle, subkey: Name, access: u32, options: u32 },
+    CreateRelative { key: KeyHandle, subkey: Name, options: u32, access: u32, security: Option<Vec<u8>>, class: Name },
+    Rename { key: KeyHandle, name: Name },
+    Set { key: KeyHandle, name: Name, value: Value },
+    DeleteValue { key: KeyHandle, name: Name },
     DeleteKey { key: KeyHandle },
-    Query { key: KeyHandle, name: String },
+    Query { key: KeyHandle, name: Name },
     EnumKeys { key: KeyHandle },
     EnumValues { key: KeyHandle },
     QueryKey { key: KeyHandle },
     Close { key: KeyHandle },
     Flush { key: KeyHandle },
     SaveHive { key: KeyHandle },
-    LoadHive { root: Root, subkey: String, bytes: Vec<u8> },
-    LoadHiveRelative { key: KeyHandle, subkey: String, bytes: Vec<u8> },
+    LoadHive { root: Root, subkey: Name, bytes: Vec<u8> },
+    LoadHiveRelative { key: KeyHandle, subkey: Name, bytes: Vec<u8> },
     QueryPath { key: KeyHandle },
     Subscribe { key: KeyHandle, filter: u64, subtree: bool },
     PollSubscription { subscription: u64 },
@@ -143,8 +145,8 @@ pub enum Request {
     QuerySecurity { key: KeyHandle, info: u32 },
     SetSecurity { key: KeyHandle, info: u32, descriptor: Vec<u8> },
     /// Unload the hive loaded at `subkey` below a root or a key.
-    Unload { root: Root, subkey: String },
-    UnloadRelative { key: KeyHandle, subkey: String },
+    Unload { root: Root, subkey: Name },
+    UnloadRelative { key: KeyHandle, subkey: Name },
     /// Set a key's last-write time (FILETIME units).
     SetWriteTime { key: KeyHandle, time: u64 },
     /// Replace a key's values and subkeys with an exported hive's.
@@ -157,4 +159,4 @@ pub enum Request {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Response { Handle { handle: KeyHandle, granted: u32 },
     /// The name crossed a link key: look up `target` then `rest` instead.
-    Reparse { target: String, rest: String }, Created { handle: KeyHandle, created: bool, granted: u32 }, Value(Value), Keys(Vec<String>), Values(Vec<(String, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Success, Failure(Error) }
+    Reparse { target: Name, rest: Name }, Created { handle: KeyHandle, created: bool, granted: u32 }, Value(Value), Keys(Vec<Name>), Values(Vec<(Name, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(Name), Subscription(u64), Notification, Success, Failure(Error) }

@@ -3,8 +3,7 @@
 //! the name's start (a hive by absolute path, or a key handle), the options
 //! the service request carries, and the disposition reported.
 
-use alloc::string::String;
-use syscall::registry_wire;
+use syscall::{registry_name::{Name, NameStr}, registry_wire};
 
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 /// `OBJ_OPENLINK`: open a symbolic link itself.
@@ -29,14 +28,14 @@ pub(crate) fn key_attributes(record: &[u8; OBJECT_ATTRIBUTES_BYTES]) -> Result<K
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum KeyStart {
     /// An absolute name: the hive selector and the path within it.
-    Hive { root: u8, name: String },
+    Hive { root: u8, name: Name },
     /// A name below the key handle `RootDirectory` names.
-    Below { handle: u64, name: String },
+    Below { handle: u64, name: Name },
 }
 
 /// The start of `name` given `RootDirectory` `root` (0 for none), for a
 /// caller whose user SID is `own_sid`. # C: O(name)
-pub(crate) fn key_start(root: u64, name: &str, own_sid: &str) -> Result<KeyStart, u64> {
+pub(crate) fn key_start(root: u64, name: &NameStr, own_sid: &str) -> Result<KeyStart, u64> {
     if root == 0 {
         let (root, name) = syscall::registry_path::classify_absolute(name, own_sid)?;
         return Ok(KeyStart::Hive { root, name });

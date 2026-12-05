@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 pub use syscall::registry_wire;
+pub use syscall::registry_name::{Name, NameStr};
 
 mod model;
 mod registry;

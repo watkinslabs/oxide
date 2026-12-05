@@ -1,12 +1,16 @@
 //! Registry database persistence and hive transfer encoding.
 //!
-//! Format 4 records every persisted key as display path, self-relative
-//! security descriptor, class, last-write time, flags, then values.
-//! Formats 3 (no flags) and 2 (no class or time) are read only to upgrade
-//! them. Format 1 (no descriptors) is read only to upgrade it: its keys
+//! Format 5 records every persisted key as display path, self-relative
+//! security descriptor, class, last-write time, flags, then values; every
+//! name is WTF-8. Formats 4 (UTF-8 names), 3 (no flags) and 2 (no class or
+//! time) are read only to upgrade them: the store rewrites them in format 5
+//! before serving. Format 1 (no descriptors) is read only to upgrade it: its keys
 //! take the descriptors inheritance assigns below the hive roots, and the
-//! store rewrites the file in format 2 before serving (`31ac§3`).
+//! store rewrites the file in the current format before serving (`31ac§3`).
 use super::*;
+
+/// Format `encode` writes.
+const FORMAT: u8 = 5;
 
 impl Registry {
     /// Persist one registry database using a bounded, versioned binary format. # C: O(N_values)
@@ -55,7 +59,7 @@ impl Registry {
 
     /// Load a database for `hive`, retaining predefined roots and rejecting
     /// malformed input. The flag reports a load the store must rewrite: a
-    /// format-1 file, or records under a root the hive does not serve (a
+    /// file in an older format, or records under a root the hive does not serve (a
     /// database written when one file held every root). # C: O(file bytes)
     pub fn load(path: &Path, hive: Hive) -> Result<(Self, bool), Error> {
         Self::decode_scoped(&fs::read(path)?, Some(hive))
@@ -67,16 +71,14 @@ impl Registry {
     pub(crate) fn decode_scoped(bytes: &[u8], hive: Option<Hive>) -> Result<(Self, bool), Error> {
         let mut at = 0;
         if bytes.len() > MAX_BYTES as usize { return Err(Error::InvalidFile); }
-        let (secured, classed, flagged) = match bytes.get(..MAGIC.len()) {
-            Some(magic) if magic == MAGIC.as_slice() => (true, true, true),
-            Some(magic) if magic == MAGIC_V3.as_slice() => (true, true, false),
-            Some(magic) if magic == MAGIC_V2.as_slice() => (true, false, false),
-            Some(magic) if magic == MAGIC_V1.as_slice() => (false, false, false),
-            _ => return Err(Error::InvalidFile),
-        };
+        let format = [(MAGIC, FORMAT), (MAGIC_V4, 4), (MAGIC_V3, 3), (MAGIC_V2, 2), (MAGIC_V1, 1)].into_iter()
+            .find(|(magic, _)| bytes.get(..MAGIC.len()) == Some(magic.as_slice())).map(|(_, format)| format).ok_or(Error::InvalidFile)?;
+        let (secured, classed, flagged) = (format >= 2, format >= 3, format >= 4);
+        // Before format 5 every name was UTF-8.
+        let text = |bytes: &[u8]| text(bytes).and_then(|name| if format >= 5 || name.as_str().is_some() { Ok(name) } else { Err(Error::InvalidFile) });
         at += MAGIC.len();
         let records = get_u32(bytes, &mut at).ok_or(Error::InvalidFile)?; if records > MAX_RECORDS { return Err(Error::InvalidFile); }
-        let mut registry = Self::with_scope(hive); let mut rewrite = !flagged; let mut stamps = Vec::new();
+        let mut registry = Self::with_scope(hive); let mut rewrite = format < FORMAT; let mut stamps = Vec::new();
         for _ in 0..records {
             let path = text(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?)?;
             let security = if secured { Some(ntsec::Descriptor::decode(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?).ok_or(Error::InvalidFile)?) } else { None };
@@ -90,7 +92,7 @@ impl Registry {
                 Some((class, modified, flags & KEY_FLAG_LINK != 0))
             } else { None };
             let root = persisted_root(&path).ok_or(Error::InvalidFile)?;
-            let relative = path.split_once('\\').map_or("", |(_, rest)| rest);
+            let relative = path.split_once_separator().map_or(NameStr::new(""), |(_, rest)| rest);
             let key = if registry.serves(root) { Some(registry.create_key(root, relative)?) } else { join_path(root.path(), relative)?; rewrite = true; None };
             if let (Some(key), Some(security)) = (&key, security) { registry.keys.get_mut(key).ok_or(Error::MissingKey)?.security = security; }
             let values = get_u32(bytes, &mut at).ok_or(Error::InvalidFile)?; if values > MAX_RECORDS { return Err(Error::InvalidFile); }
@@ -114,11 +116,11 @@ impl Registry {
 
     pub(crate) fn export_handle(&self, handle: KeyHandle) -> Result<Vec<u8>, Error> {
         let path = &self.live_handle_path(handle)?;
-        let within = |key: &Key| canonical(&key.path) == *path || canonical(&key.path).starts_with(&format!("{}\\", path));
+        let within = |key: &Key| { let identity = canonical(&key.path); identity == *path || below(&identity, path) };
         let mut subset = Self::snapshot();
         for key in self.keys.values().filter(|key| within(key)) {
             let root = persisted_root(&key.path).ok_or(Error::InvalidPath)?;
-            let relative = key.path.split_once('\\').map_or("", |(_, rest)| rest);
+            let relative = key.path.split_once_separator().map_or(NameStr::new(""), |(_, rest)| rest);
             let target = subset.create_key(root, relative)?;
             let copy = subset.keys.get_mut(&target).ok_or(Error::MissingKey)?;
             copy.security = key.security.clone();
@@ -134,19 +136,19 @@ impl Registry {
 
     /// Import an exported subtree below `target`; each key keeps the
     /// descriptor the export carried, as a loaded hive keeps its own.
-    pub(crate) fn import_path(&mut self, target: &str, bytes: &[u8]) -> Result<(), Error> {
+    pub(crate) fn import_path(&mut self, target: &NameStr, bytes: &[u8]) -> Result<(), Error> {
         if bytes.get(..SUBTREE_MAGIC.len()) != Some(SUBTREE_MAGIC.as_slice()) { return Err(Error::InvalidFile); }
         let mut at = SUBTREE_MAGIC.len(); let source = text(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?)?;
         let (incoming, _) = Self::decode_scoped(bytes.get(at..).ok_or(Error::InvalidFile)?, None)?;
         let root = persisted_root(target).ok_or(Error::InvalidPath)?;
-        let target_relative = target.split_once('\\').map_or("", |(_, rest)| rest);
+        let target_relative = target.split_once_separator().map_or(NameStr::new(""), |(_, rest)| rest);
         let target = self.create_key(root, target_relative)?;
         let source_identity = canonical(&source);
         let mut stamps = Vec::new();
         for key in incoming.keys.values() {
             let identity = canonical(&key.path);
-            if is_root(&key.path) || (identity != source_identity && !identity.starts_with(&format!("{}\\", source_identity))) { continue; }
-            let relative = if identity == source_identity { String::new() } else { identity.strip_prefix(&(source_identity.clone() + "\\")).ok_or(Error::InvalidPath)?.to_string() };
+            if is_root(&key.path) || (identity != source_identity && !below(&identity, &source_identity)) { continue; }
+            let relative = if identity == source_identity { Name::new() } else { identity.tail(source_identity.len() + 1).to_owned() };
             let destination = relative_for_target(&target, &relative);
             let created = self.create_key(root, &destination)?;
             self.keys.get_mut(&created).ok_or(Error::MissingKey)?.security = key.security.clone();

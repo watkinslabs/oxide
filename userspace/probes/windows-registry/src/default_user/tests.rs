@@ -37,13 +37,13 @@ fn export_keeps_persistent_defaults_and_drops_logon_and_account_state() {
     // Environment, Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders (six), Volatile Environment Extra.
     assert_eq!(export_default_user(&account, &hive), Ok(8));
     let (exported, _) = Registry::load(&hive, Hive::Account).unwrap();
-    let has = |path: &str| exported.keys.contains_key(&canonical(path));
+    let has = |path: &str| exported.keys.contains_key(&canonical(NameStr::new(path)));
     assert!(has(r"HKCU\Environment") && has(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"));
     assert!(!has(r"HKCU\Volatile Environment"), "the logon environment is rewritten per logon");
     assert!(!has(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"), "expanded cache names the setup account");
     assert!(!has(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders\Nested"), "a whole excluded subtree is dropped");
     assert!(has(r"HKCU\Volatile Environment Extra"), "exclusion matches whole key names, not prefixes");
-    let value = exported.query_value(&canonical(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"), "Desktop").unwrap();
+    let value = exported.query_value(&canonical(NameStr::new(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")), "Desktop").unwrap();
     assert_eq!(value, text(r"%USERPROFILE%\Desktop"));
     fs::remove_dir_all(base).unwrap();
 }
@@ -54,7 +54,7 @@ fn a_new_account_starts_from_the_exported_hive() {
     setup_account(&account);
     export_default_user(&account, &hive).unwrap();
     let store = RegistryStore::open_account_exclusive(&base.join("oxide.db"), &hive).unwrap();
-    let shell = canonical(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+    let shell = canonical(NameStr::new(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"));
     assert_eq!(store.registry().query_value(&shell, "Desktop"), Ok(text(r"%USERPROFILE%\Desktop")));
     assert!(store.registry().open_key(Root::CurrentUser, "Volatile Environment").is_err());
     fs::remove_dir_all(base).unwrap();

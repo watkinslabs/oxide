@@ -14,8 +14,8 @@ mod request;
 
 use frames::{decode_reply, frame_as, frame_create, frame_key, frame_open, frame_set, resolve_reparse, Reply};
 use std::{io::{Read, Write}, num::NonZeroUsize, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, sync::atomic::{AtomicU32, Ordering}};
-use syscall::{registry_path, registry_wire};
-use windows_registry::{ntsec::Subject, serve_listener, Hive, Peers, RegistryStore, Role, ServerLimits};
+use syscall::{registry_name::{Name, NameStr}, registry_path, registry_wire};
+use windows_registry::{ntsec::Subject, serve_listener, Hive, Peers, Registry, RegistryStore, Role, ServerLimits};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 const LIMITS: ServerLimits = ServerLimits { max_clients: NonZeroUsize::new(16).unwrap() };
@@ -27,9 +27,14 @@ const OBJECT_NAME_NOT_FOUND: u64 = registry_wire::ERROR_MISSING_KEY as u64;
 /// sees connecting (the account service's identity).
 struct Guest { base: PathBuf, account: PathBuf }
 impl Guest {
-    fn start(account_db: Option<&str>, machine_peer: Subject) -> Self {
+    fn start(account_db: Option<&str>, machine_peer: Subject) -> Self { Self::start_from(None, account_db, None, machine_peer) }
+    /// Services over copies of captured databases: each opens (and so
+    /// upgrades) its copy as the guest's services do at boot.
+    fn start_from(machine_db: Option<&str>, account_db: Option<&str>, default_hive: Option<&str>, machine_peer: Subject) -> Self {
         let base = std::env::temp_dir().join(format!("oxide-guest-path-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&base); std::fs::create_dir_all(&base).unwrap();
+        if let Some(db) = machine_db { std::fs::copy(db, base.join("machine.db")).unwrap(); }
+        if let Some(hive) = default_hive { std::fs::copy(hive, base.join("default-user.hive")).unwrap(); }
         let machine = base.join("machine.sock"); let account = base.join("account.sock");
         let store = RegistryStore::open_exclusive(&base.join("machine.db"), Hive::Machine).unwrap();
         let listener = UnixListener::bind(&machine).unwrap();
@@ -47,7 +52,7 @@ impl Drop for Guest { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self
 /// One process's kernel registry endpoint: frames enclosed with its token.
 struct Kernel { stream: UnixStream, token: Vec<u8>, own: String, trace: Vec<String> }
 #[derive(Clone)]
-struct Target { root: u8, relative: Option<u64>, name: String }
+struct Target { root: u8, relative: Option<u64>, name: Name }
 
 impl Kernel {
     fn new(guest: &Guest, token: Subject) -> Self {
@@ -71,10 +76,11 @@ impl Kernel {
         out.map(|(reply, _)| reply)
     }
     /// `NtOpenKeyEx` of an absolute name (`\Registry\...`) or below `relative`.
-    fn open(&mut self, relative: Option<u64>, name: &str) -> Result<u64, u64> { self.open_with(relative, name, 0) }
-    fn open_with(&mut self, relative: Option<u64>, name: &str, options: u32) -> Result<u64, u64> { self.open_as(relative, name, options, ATTRIBUTES, MAX) }
+    fn open(&mut self, relative: Option<u64>, name: impl AsRef<NameStr>) -> Result<u64, u64> { self.open_with(relative, name, 0) }
+    fn open_with(&mut self, relative: Option<u64>, name: impl AsRef<NameStr>, options: u32) -> Result<u64, u64> { self.open_as(relative, name, options, ATTRIBUTES, MAX) }
     /// `NtOpenKeyEx(access, attributes{RootDirectory, name, flags}, options)`.
-    fn open_as(&mut self, relative: Option<u64>, name: &str, ex_options: u32, flags: u32, access: u32) -> Result<u64, u64> {
+    fn open_as(&mut self, relative: Option<u64>, name: impl AsRef<NameStr>, ex_options: u32, flags: u32, access: u32) -> Result<u64, u64> {
+        let name = name.as_ref();
         let record = attributes_record(relative.unwrap_or(0), flags);
         let attrs = request::key_attributes(&record)?;
         read_name(name, relative.is_some())?;
@@ -86,29 +92,30 @@ impl Kernel {
         }
     }
     /// `NtCreateKey` below `relative` with `options`.
-    fn create(&mut self, relative: u64, name: &str, options: u32) -> Result<u64, u64> { self.create_as(relative, name, options, ATTRIBUTES | OBJ_OPENIF, MAX) }
-    fn target(&self, root: u64, name: &str) -> Result<Target, u64> {
+    fn create(&mut self, relative: u64, name: impl AsRef<NameStr>, options: u32) -> Result<u64, u64> { self.create_as(relative, name, options, ATTRIBUTES | OBJ_OPENIF, MAX) }
+    fn target(&self, root: u64, name: &NameStr) -> Result<Target, u64> {
         Ok(match request::key_start(root, name, &self.own)? {
             request::KeyStart::Hive { root, name } => Target { root, relative: None, name },
             request::KeyStart::Below { handle, name } => Target { root: registry_path::ROOT_MACHINE, relative: Some(handle), name },
         })
     }
     /// `NtCreateKey(access, attributes, index, class NULL, options)`.
-    fn create_as(&mut self, relative: u64, name: &str, options: u32, flags: u32, access: u32) -> Result<u64, u64> {
+    fn create_as(&mut self, relative: u64, name: impl AsRef<NameStr>, options: u32, flags: u32, access: u32) -> Result<u64, u64> {
+        let name = name.as_ref();
         let record = attributes_record(relative, flags);
         let attrs = request::key_attributes(&record)?;
         read_name(name, true)?;
         let options = request::create_options(options, attrs.attributes);
         let target = self.target(attrs.root, name)?;
-        match self.resolve(target, |t| frame_create(t.root, t.relative, &t.name, options, access, &[], ""))? {
+        match self.resolve(target, |t| frame_create(t.root, t.relative, &t.name, options, access, &[], NameStr::new("")))? {
             Reply::Created { handle, .. } => Ok(handle),
             other => Err(status(other)),
         }
     }
     /// `NtCreateKey` of an absolute name.
-    fn create_absolute(&mut self, name: &str, options: u32) -> Result<u64, u64> {
-        let (root, within) = registry_path::classify_absolute(name, &self.own.clone())?;
-        match self.resolve(Target { root, relative: None, name: within }, |t| frame_create(t.root, t.relative, &t.name, options, MAX, &[], ""))? {
+    fn create_absolute(&mut self, name: impl AsRef<NameStr>, options: u32) -> Result<u64, u64> {
+        let (root, within) = registry_path::classify_absolute(name.as_ref(), &self.own.clone())?;
+        match self.resolve(Target { root, relative: None, name: within }, |t| frame_create(t.root, t.relative, &t.name, options, MAX, &[], NameStr::new("")))? {
             Reply::Created { handle, .. } => Ok(handle),
             other => Err(status(other)),
         }
@@ -134,9 +141,10 @@ impl Kernel {
     /// kernelbase `RegCreateKeyExW`: the whole name; on a missing
     /// intermediate the longest existing prefix opened element by element,
     /// then each remaining element created.
-    fn reg_create(&mut self, root: u64, name: &str, options: u32) -> Result<u64, u64> {
+    fn reg_create(&mut self, root: u64, name: impl AsRef<NameStr>, options: u32) -> Result<u64, u64> {
+        let name = name.as_ref();
         match self.create(root, name, options) { Err(OBJECT_NAME_NOT_FOUND) => {} other => return other }
-        let elements: Vec<&str> = name.split('\\').filter(|e| !e.is_empty()).collect();
+        let elements: Vec<&NameStr> = name.split_separator().filter(|e| !e.is_empty()).collect();
         let mut current = root; let mut at = 0;
         while at < elements.len() {
             let options = if at + 1 < elements.len() { 0 } else { options & registry_wire::REG_OPTION_OPEN_LINK };
@@ -174,8 +182,8 @@ fn attributes_record(root: u64, flags: u32) -> [u8; request::OBJECT_ATTRIBUTES_B
 /// The kernel reads the caller's UNICODE_STRING. kernelbase's per-element
 /// key walk (relative names) builds it from a sub-span of the caller's
 /// string with MaximumLength left as the stack held it: 0 here.
-fn read_name(name: &str, element_walk: bool) -> Result<usize, u64> {
-    let length = (name.encode_utf16().count() * 2) as u16;
+fn read_name(name: &NameStr, element_walk: bool) -> Result<usize, u64> {
+    let length = (name.unit_count() * 2) as u16;
     let maximum = if element_walk { 0 } else { length };
     request::counted_name_bytes(length, maximum, 0x1000, 1 << 21).ok_or(0xc000_000d)
 }
@@ -203,7 +211,7 @@ fn guest_sequence(kernel: &mut Kernel) -> Vec<(String, Result<u64, u64>)> {
         let created = kernel.reg_create(hklm, name, registry_wire::REG_OPTION_OPEN_LINK | registry_wire::REG_OPTION_CREATE_LINK);
         if let Ok(key) = created {
             let data: Vec<u8> = target.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            let set = kernel.transact(&frame_set(key, registry_wire::SYMBOLIC_LINK_VALUE, registry_wire::REG_LINK, &data));
+            let set = kernel.transact(&frame_set(key, NameStr::new(registry_wire::SYMBOLIC_LINK_VALUE), registry_wire::REG_LINK, &data));
             if set != Some(Reply::Success) { out.push((format!("set link {name}"), Err(0xdead))); }
             kernel.close(key);
         }
@@ -267,4 +275,63 @@ fn every_wrapper_parameter_shape_crosses_the_control_set_link() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Captured guest databases (format 4, written before names were WTF-8).
+/// The captured `machine.db` is truncated (its records run past the file
+/// end after 758 of 9154), so the machine service starts a fresh hive.
+const EXTRACT: &str = "/home/nd/oxide/lane-scratch/B3925/extract";
+fn captured(name: &str) -> Option<String> { let path = format!("{EXTRACT}/{name}"); std::path::Path::new(&path).exists().then_some(path) }
+
+/// Every captured database upgrades at open without losing a key, value,
+/// descriptor or stamp: the upgraded file decodes to the same registry the
+/// captured one does.
+#[test]
+fn captured_databases_upgrade_losslessly() {
+    let (mut checked, base) = (0, std::env::temp_dir().join(format!("oxide-guest-upgrade-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&base); std::fs::create_dir_all(&base).unwrap();
+    for (name, hive) in [("setup-user.db", Hive::Account), ("registry.db", Hive::Account), ("default-user.hive", Hive::Account)] {
+        let Some(source) = captured(name) else { continue };
+        let copy = base.join(name); std::fs::copy(&source, &copy).unwrap();
+        drop(RegistryStore::open(&copy, hive).unwrap());
+        let upgraded = std::fs::read(&copy).unwrap();
+        assert_eq!(&upgraded[..8], b"OXREG\0\x05\0", "{name} rewritten in the current format");
+        let (before, _) = Registry::load(std::path::Path::new(&source), hive).unwrap();
+        let (after, rewrite) = Registry::load(&copy, hive).unwrap();
+        assert!(!rewrite, "{name}");
+        assert_eq!(before.encode().unwrap(), after.encode().unwrap(), "{name} kept every record");
+        checked += 1;
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    eprintln!("upgraded {checked} captured databases");
+}
+
+/// The guest's boot-order request sequence over services that opened the
+/// captured (upgraded) databases, as the root setup process and as the
+/// account, plus names holding unpaired surrogates through the kernel's
+/// frames.
+#[test]
+fn guest_sequence_replays_over_upgraded_captured_databases() {
+    if captured("registry.db").is_none() { eprintln!("no captured databases"); return; }
+    // SAFETY: getuid/getgid read this process's credentials and cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let mut failures = Vec::new();
+    for (label, token, account) in [("uid0", Subject::from_unix(0, 0, &[]), "setup-user.db"), ("account", Subject::from_unix(uid, gid, &[]), "registry.db")] {
+        let guest = Guest::start_from(None, captured(account).as_deref(), captured("default-user.hive").as_deref(), token.clone());
+        let mut kernel = Kernel::new(&guest, token);
+        for (name, result) in guest_sequence(&mut kernel) {
+            // An account may not create machine keys; only setup's run must pass.
+            if label == "uid0" && result.is_err() { failures.push(format!("{label} {name}: {result:x?}\n{}", kernel.trace.join("\n"))); }
+        }
+        let hkcu = kernel.open(None, format!(r"\Registry\User\{}\Software", kernel.own)).expect("HKCU software");
+        let mut lone: Vec<u16> = "Lone".encode_utf16().collect(); lone.push(0xd800);
+        let key = kernel.create(hkcu, Name::from_utf16(&lone), 0).expect("surrogate key");
+        let value = Name::from_utf16(&[0xdc00]);
+        assert_eq!(kernel.transact(&frame_set(key, &value, 4, &[1, 0, 0, 0])), Some(Reply::Success));
+        let Some(Reply::Values(values)) = kernel.transact(&frame_key(registry_wire::ENUM_VALUES, key)) else { panic!("enumerate") };
+        assert_eq!(values, vec![(value, 4, vec![1, 0, 0, 0])]);
+        let Some(Reply::Keys(keys)) = kernel.transact(&frame_key(registry_wire::ENUM_KEYS, hkcu)) else { panic!("enumerate keys") };
+        assert!(keys.iter().any(|name| name.to_utf16() == lone), "{label}: the key keeps its unpaired surrogate");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

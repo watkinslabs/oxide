@@ -10,7 +10,7 @@ const ABSENT: [u8; 2] = [registry_wire::ERROR_MISSING_KEY, registry_wire::ERROR_
 /// Open one current-user key: `Some(None)` when it does not exist, `None`
 /// when the registry could not answer at all. # C: one registry exchange
 fn open(path: &str) -> Option<Option<u64>> {
-    match super::lookup::open_internal(syscall::registry_path::ROOT_CURRENT_USER, path, KEY_QUERY_VALUE).ok()? {
+    match super::lookup::open_internal(syscall::registry_path::ROOT_CURRENT_USER, syscall::registry_name::NameStr::new(path), KEY_QUERY_VALUE).ok()? {
         Reply::Handle { handle: key, .. } => Some(Some(key)),
         Reply::Failure(code) if ABSENT.contains(&code) => Some(None),
         _ => None,
@@ -19,7 +19,7 @@ fn open(path: &str) -> Option<Option<u64>> {
 
 /// # C: one registry exchange
 fn query(key: Option<u64>, name: &str) -> Option<alloc::vec::Vec<u8>> {
-    match transact(&frame_query(key?, name)) { Some(Reply::Value { data, .. }) => Some(data), _ => None }
+    match transact(&frame_query(key?, syscall::registry_name::NameStr::new(name))) { Some(Reply::Value { data, .. }) => Some(data), _ => None }
 }
 
 /// Every role's stored colour, `None` when the caller has no registry to ask.

@@ -34,7 +34,7 @@ impl RegistryStore {
             return Err(error.into());
         }
         let (registry, dirty) = match fs::symlink_metadata(path) {
-            // A format-1 file or out-of-hive records are rewritten before the
+            // An older-format file or out-of-hive records are rewritten before the
             // store serves, so no older format outlives the open.
             Ok(_) => {
                 let (mut registry, rewrite) = Registry::load(path, hive)?;
@@ -125,7 +125,7 @@ impl RegistryStore {
                 registry.require(key, subject, rights::DELETE)?;
                 let path = registry.live_handle_path(key).ok();
                 registry.delete_key_handle(key)?; self.dirty = true;
-                if let Some((parent, _)) = path.as_deref().and_then(|path| path.rsplit_once('\\')) { self.mark_changed(parent, REG_NOTIFY_CHANGE_NAME); }
+                if let Some((parent, _)) = path.as_deref().and_then(|path| path.rsplit_once_separator()) { self.mark_changed(parent, REG_NOTIFY_CHANGE_NAME); }
                 Response::Success
             }
             Request::Query { key, name } => { registry.require(key, subject, rights::KEY_QUERY_VALUE)?; Response::Value(registry.query_value_handle(key, &name)?) }
@@ -184,11 +184,11 @@ impl RegistryStore {
     /// subscription on that key whose filter holds the change, and every one
     /// on a key above it that watches its subtree, is now pending, whoever
     /// subscribed and through whichever handle. # C: O(N_subscriptions)
-    fn mark_changed(&mut self, changed: &str, change: u64) {
+    fn mark_changed(&mut self, changed: &NameStr, change: u64) {
         for state in self.subscriptions.values_mut() {
             if state.filter & change == 0 { continue; }
             let Ok(watched) = self.registry.live_handle_path(state.key) else { continue };
-            if watched == changed || state.subtree && changed.starts_with(&format!("{}\\", watched)) { state.pending = true; }
+            if *watched == *changed || state.subtree && below(changed, &watched) { state.pending = true; }
         }
     }
 
@@ -201,15 +201,14 @@ impl RegistryStore {
 
     fn created(&mut self, handle: KeyHandle) {
         let Ok(path) = self.registry.live_handle_path(handle) else { return };
-        if let Some((parent, _)) = path.rsplit_once('\\') { let parent = parent.to_string(); self.mark_changed(&parent, REG_NOTIFY_CHANGE_NAME); }
+        if let Some((parent, _)) = path.rsplit_once_separator() { let parent = parent.to_owned(); self.mark_changed(&parent, REG_NOTIFY_CHANGE_NAME); }
     }
 
     /// Replace the key at `path`'s values and subkeys with an exported
     /// hive's, atomically. # C: O(N_subtree + bytes)
-    fn restore(&mut self, path: &str, bytes: &[u8]) -> Result<(), Error> {
+    fn restore(&mut self, path: &NameStr, bytes: &[u8]) -> Result<(), Error> {
         let mut candidate = self.registry.clone();
-        let prefix = format!("{}\\", path);
-        candidate.keys.retain(|identity, _| !identity.starts_with(&prefix));
+        candidate.keys.retain(|identity, _| !below(identity, path));
         let display = { let key = candidate.keys.get_mut(path).ok_or(Error::Deleted)?; key.values.clear(); key.path.clone() };
         candidate.import_path(&display, bytes)?;
         self.registry = candidate; self.dirty = true;
@@ -217,12 +216,12 @@ impl RegistryStore {
         Ok(())
     }
 
-    fn load_hive(&mut self, root: Root, subkey: &str, bytes: &[u8]) -> Result<(), Error> {
+    fn load_hive(&mut self, root: Root, subkey: &NameStr, bytes: &[u8]) -> Result<(), Error> {
         let target = join_path(root.path(), subkey)?;
         self.commit_hive(target, bytes)
     }
 
-    fn load_hive_relative(&mut self, key: KeyHandle, subkey: &str, bytes: &[u8]) -> Result<(), Error> {
+    fn load_hive_relative(&mut self, key: KeyHandle, subkey: &NameStr, bytes: &[u8]) -> Result<(), Error> {
         let parent = self.registry.live_handle_path(key)?;
         // The loaded keys take the parent's own spelling, not its identity.
         let parent = self.registry.keys.get(&parent).ok_or(Error::Deleted)?.path.clone();
@@ -230,7 +229,7 @@ impl RegistryStore {
         self.commit_hive(target, bytes)
     }
 
-    fn commit_hive(&mut self, target: String, bytes: &[u8]) -> Result<(), Error> {
+    fn commit_hive(&mut self, target: Name, bytes: &[u8]) -> Result<(), Error> {
         let mut candidate = self.registry.clone();
         candidate.import_path(&target, bytes)?;
         self.registry = candidate;

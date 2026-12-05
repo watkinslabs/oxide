@@ -126,7 +126,8 @@ pub(super) fn take_value(bytes: &[u8], at: &mut usize) -> Result<Value, Error> {
 pub(super) fn take_security(bytes: &[u8], at: &mut usize) -> Result<Option<Vec<u8>>, Error> {
     let descriptor = take_bytes(bytes, at)?; Ok((!descriptor.is_empty()).then(|| descriptor.to_vec()))
 }
-pub(super) fn take_text(bytes: &[u8], at: &mut usize) -> Result<String, Error> { String::from_utf8(take_bytes(bytes, at)?.to_vec()).map_err(|_| Error::InvalidFile) }
+/// A framed name: well-formed WTF-8, which carries any UTF-16 unit sequence. # C: O(bytes)
+pub(super) fn take_text(bytes: &[u8], at: &mut usize) -> Result<Name, Error> { text(take_bytes(bytes, at)?) }
 pub(super) fn take_bytes<'a>(bytes: &'a [u8], at: &mut usize) -> Result<&'a [u8], Error> { let length = take_u32(bytes, at).ok_or(Error::InvalidFile)? as usize; if length > MAX_BYTES as usize { return Err(Error::InvalidFile); } let end = at.checked_add(length).ok_or(Error::InvalidFile)?; let value = bytes.get(*at..end).ok_or(Error::InvalidFile)?; *at = end; Ok(value) }
 pub(super) fn take_u8(bytes: &[u8], at: &mut usize) -> Option<u8> { let value = *bytes.get(*at)?; *at += 1; Some(value) }
 pub(super) fn take_u32(bytes: &[u8], at: &mut usize) -> Option<u32> { let end = at.checked_add(4)?; let value = u32::from_le_bytes(bytes.get(*at..end)?.try_into().ok()?); *at = end; Some(value) }
