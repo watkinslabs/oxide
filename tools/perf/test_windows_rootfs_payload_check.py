@@ -51,7 +51,7 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.image = self.root / "root.img"
         with self.image.open("wb") as image:
-            image.truncate(64 * 1024 * 1024)
+            image.truncate(128 * 1024 * 1024)
         subprocess.run(["mkfs.ext4", "-q", "-F", str(self.image)], check=True,
                        capture_output=True, text=True)
         for directory in (
@@ -61,7 +61,7 @@ class Ext4ValidatorTests(unittest.TestCase):
                 "/usr/local/lib/oxide/windows-release/x86_64-unix", "/usr/local/share",
                 "/usr/local/share/oxide", "/usr/local/share/oxide/windows-release",
                 "/usr/local/share/oxide/windows-release/nls", "/usr/share",
-                "/usr/share/applications", "/etc", "/etc/oxide", "/etc/xdg",
+                "/usr/share/applications", "/etc", "/etc/oxide", "/etc/systemd", "/etc/systemd/user",
                 "/var", "/var/lib", "/var/lib/oxide", "/usr/lib",
                 "/usr/lib/wine", "/usr/lib64", "/usr/lib64/wine",
                 "/windows", "/windows/c", "/windows/c/windows"):
@@ -71,10 +71,11 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.write("/etc/oxide/wine-profile", b"release\n")
         self.write("/usr/local/lib/oxide/windows-release/wine-profile", b"release\n")
         self.write("/usr/local/lib/oxide/windows-release/wine-build-id", (WINE_TREE / "wine-build-id").read_bytes())
-        self.write("/usr/local/bin/windows-runtime", b"runtime")
+        self.write("/usr/local/lib/oxide/nt-host", b"host")
+        self.write("/etc/systemd/user/oxide-windows-registry.socket", b"socket")
+        self.write("/etc/systemd/user/oxide-windows-registry.service", b"service")
         self.write("/usr/local/bin/windows-compositor", b"compositor")
         self.write("/usr/local/bin/registryd", b"registry")
-        self.write("/usr/local/bin/windows-notepad-smoke", b"wrapper")
         self.write("/usr/local/lib/oxide/windows/x86_64-windows/notepad.exe",
                    (WINE_TREE / "x86_64-windows/notepad.exe").read_bytes())
         self.write_native("/usr/local/lib/oxide/windows/x86_64-unix/ntdll.so", self.NTDLL)
@@ -87,16 +88,12 @@ class Ext4ValidatorTests(unittest.TestCase):
         self.write("/usr/local/lib/oxide/windows/x86_64-windows/imm32.dll", b"dll")
         self.write("/usr/local/lib/oxide/windows/x86_64-unix/kernel32.so", b"so")
         self.write("/usr/local/share/oxide/windows/nls/locale.nls", b"nls")
-        self.write("/etc/oxide/windows-runtime.conf", b"OXIDE_WINE_PROFILE=release\nOXIDE_WINDOWS_RUNTIME=/usr/local/lib/oxide/windows\n")
         self.write("/usr/share/applications/oxide-notepad.desktop",
-                   b"Exec=/usr/local/bin/windows-notepad-smoke\n")
+                   MODULE.NOTEPAD_EXEC.encode() + b"\n")
         self.write("/usr/share/applications/oxide-wordpad.desktop",
                    MODULE.WORDPAD_EXEC.encode() + b"\n")
         self.write("/usr/local/lib/oxide/windows/x86_64-windows/wordpad.exe",
                    (WINE_TREE / "x86_64-windows/wordpad.exe").read_bytes())
-        self.write("/etc/xdg/mimeapps.list",
-                   b"application/x-ms-dos-executable=oxide-notepad.desktop\n")
-        self.write("/var/lib/oxide/registry.db", b"OXREG\0\1")
         self.debugfs("symlink /usr/lib/wine/x86_64-windows /usr/local/lib/oxide/windows/x86_64-windows")
         self.debugfs("symlink /usr/lib64/wine/x86_64-windows /usr/local/lib/oxide/windows/x86_64-windows")
         self.debugfs("mkdir /windows/c/windows/system32")
@@ -104,6 +101,7 @@ class Ext4ValidatorTests(unittest.TestCase):
             self.debugfs(f"sif /windows/c/windows/system32 {field} {value}")
         for name in MODULE.VERSIONED_MODULES + ("notepad.exe", "wordpad.exe", "ntdll.dll", "imm32.dll"):
             self.copy_module(name)
+        self.debugfs("sif /windows/c/windows/system32/notepad.exe mode 0100755")
         self.debugfs("symlink /windows/z /")
 
     def tearDown(self):
@@ -192,6 +190,17 @@ class Ext4ValidatorTests(unittest.TestCase):
         for name in MODULE.VERSIONED_MODULES:
             self.debugfs(f"rm /usr/local/lib/oxide/windows/x86_64-windows/{name}")
         with self.assertRaisesRegex(MODULE.Failure, "unbacked"):
+            self.run_validator()
+
+    def test_real_ext4_fixture_rejects_the_retired_binfmt_rule(self):
+        self.debugfs("mkdir /usr/lib/binfmt.d")
+        self.write("/usr/lib/binfmt.d/oxide-windows.conf", b":windows:M::MZ::/usr/local/bin/windows-exec:\n")
+        with self.assertRaisesRegex(MODULE.Failure, "retired launcher path"):
+            self.run_validator()
+
+    def test_real_ext4_fixture_rejects_a_non_executable_program(self):
+        self.debugfs("sif /windows/c/windows/system32/notepad.exe mode 0100644")
+        with self.assertRaisesRegex(MODULE.Failure, "not executable"):
             self.run_validator()
 
     def test_real_ext4_fixture_rejects_missing_compositor(self):

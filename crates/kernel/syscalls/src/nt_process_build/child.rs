@@ -1,11 +1,15 @@
-//! The process-creation transaction on owned inputs: image, command line,
-//! environment and parameters already copied out of any user memory. Both
-//! NtCreateUserProcess and the desktop-process launch (`31fl§6`) build their
-//! child here; publication stays with the caller.
+//! A new NT process as a child (`31e§2`): image, command line, environment
+//! and parameters already copied out of any user memory. NtCreateUserProcess
+//! and the desktop-process start (`31fl§6`) build their child here;
+//! publication stays with the caller.
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::Ordering;
 use crate::nt_process_create_attrs as attrs;
-use super::{INVALID_PARAMETER, NO_MEMORY};
+use super::prepare::{ImageRequest, PeLaunchContinuation};
+use super::runtime::ProcessRuntime;
+
+const INVALID_PARAMETER: u64 = 0xc000_000d;
+const NO_MEMORY: u64 = 0xc000_0017;
 
 /// Every input the transaction consumes, owned.
 pub(crate) struct OwnedRequest {
@@ -17,47 +21,38 @@ pub(crate) struct OwnedRequest {
     pub command: String, pub environment: Vec<(String, String)>,
     pub current_directory: String, pub current_directory_handle: u64,
     /// The child's starting handles and the values its parameters carry.
-    pub handles: super::handles::ChildHandles,
+    pub handles: crate::nt_process_create::handles::ChildHandles,
 }
 
 /// Build the unpublished child of `cur` for `request`, member of `cur`'s
 /// station and desktop, entry armed. The caller publishes it, or drops it
 /// with the continuation on failure. # C: O(image + environment); # Sleeps: yes
 pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
-    -> Result<(Arc<sched::Task>, crate::pe_exec::PeLaunchContinuation), u64> {
+    -> Result<(Arc<sched::Task>, PeLaunchContinuation), u64> {
     let OwnedRequest { parent, image, image_path, command, environment, current_directory,
         current_directory_handle, handles } = request;
-    let super::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
-    let catalog = cur.thread_group.nt_module_catalog();
-    let bootstrap = cur.thread_group.nt_bootstrap();
-    let unixlib_search = cur.thread_group.nt_unixlib_search();
+    let crate::nt_process_create::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
     let environment_refs: Vec<(&str, &str)> = environment.iter().map(|(name, value)|
         (name.as_str(), value.as_str())).collect();
     let params = elf_load::process_env::NtProcessParameters {
         current_directory: current_directory.as_str(), current_directory_handle,
         console_handle, standard_handles,
     };
-    let (blob, vp) = match crate::nt_process_image::open_for_read(cur, &image) { Ok(v) => v, Err(status) => return Err(status) };
-    let vp = Some(vp);
+    let (blob, vp) = crate::nt_process_image::open_for_read(cur, &image)?;
     let tid = sched::live::next_tid();
-    // A child is loaded by the runtime module its parent's launch staged; a
-    // process with no catalog has no loader to give it.
-    let Some(module_catalog) = catalog.as_deref() else { return Err(INVALID_PARAMETER); };
-    // The child's image is the file just opened; its runtime module is the
-    // file the parent's launch read it from.
-    let files = elf_load::pe_runtime_loader::ImageFiles {
-        image: vp.as_ref().and_then(|vp| crate::execve_common::image_file(vp).ok()),
-        runtime: cur.thread_group.nt_runtime_file.lock().clone(),
-    };
-    let Ok(prepared) = crate::pe_exec::prepare_pe_process(cur, image_path.as_bytes(), &blob,
-        Some(command.as_str()), &environment_refs, Some(&params), vp.as_ref(), module_catalog, tid, tid, false, bootstrap.as_deref(), files) else { return Err(INVALID_PARAMETER); };
-    let Ok(continuation) = crate::pe_exec::PeLaunchContinuation::new(prepared) else { return Err(INVALID_PARAMETER); };
+    // A child runs its creator's runtime, with a registry connection of its own.
+    let runtime = ProcessRuntime::inherit(cur)?;
+    let request = ImageRequest { path: &image_path, blob: &blob, file: crate::execve_common::image_file(&vp).ok(),
+        command_line: &command, environment: &environment_refs, params: &params, initial: false };
+    let prepared = super::prepare::prepare(cur, request, &runtime, tid, tid, false).map_err(|_| INVALID_PARAMETER)?;
+    let continuation = PeLaunchContinuation::new(prepared).map_err(|_| INVALID_PARAMETER)?;
+    let vp = Some(vp);
     // A resolved VfsPath is the proof that this request's image name is also a
     // real host pathname; without one the bytes came from the rootfs blob and
     // name no file a reader could open.
     let host_path = vp.as_ref().map(|_| image.as_str());
     assemble_child(cur, tid, continuation, ChildIdentity { image_path: &image_path, host_path, command: &command },
-        catalog, bootstrap, unixlib_search, handles, parent.as_deref())
+        runtime, handles, parent.as_deref())
 }
 
 /// Names the assembled child publishes as its identity.
@@ -69,18 +64,10 @@ struct ChildIdentity<'a> { image_path: &'a str, host_path: Option<&'a str>, comm
 /// image open, loader and inode build (KI-1391).
 /// # C: O(descriptors); # Sleeps: yes
 #[inline(never)]
-fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeLaunchContinuation, identity: ChildIdentity<'_>,
-    catalog: Option<Arc<pe::catalog::ModuleCatalog>>, bootstrap: Option<Arc<sched::nt_bootstrap::NtBootstrap>>,
-    unixlib_search: Option<Arc<elf::UnixlibSearch>>, handles: sched::nt_object::NtHandleTable, parent: Option<&sched::Task>)
-    -> Result<(Arc<sched::Task>, crate::pe_exec::PeLaunchContinuation), u64> {
+fn assemble_child(cur: &sched::Task, tid: u32, continuation: PeLaunchContinuation, identity: ChildIdentity<'_>,
+    runtime: ProcessRuntime, handles: sched::nt_object::NtHandleTable, parent: Option<&sched::Task>)
+    -> Result<(Arc<sched::Task>, PeLaunchContinuation), u64> {
     let prepared = continuation.prepared();
-    // Each process owns its registry connection, as each process owns its
-    // own server channel: the child gets a new stream to the same service,
-    // never its creator's, so no two processes' frames meet on one stream.
-    let registry = match cur.thread_group.nt_registry_endpoint() {
-        Some(endpoint) => match crate::nt_registry_connect::for_child(&endpoint) { Ok(own) => Some(own), Err(status) => return Err(status) },
-        None => None,
-    };
 
     // Everything above is private and fallible.  From here the task is built
     // unpublished, so a caller cannot observe an image without its PEB/TEB.
@@ -106,19 +93,15 @@ fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeL
     child.set_nt_peb(prepared.process.environment.peb.as_u64());
     child.set_nt_teb(prepared.process.environment.teb.as_u64());
     child.thread_group.set_nt_thread_start(prepared.process.thread_start);
-    super::identity::publish(&child, crate::nt_process_naming::comm_of(identity.image_path), identity.host_path, identity.command);
-    if let Some(catalog) = catalog { child.thread_group.set_nt_module_catalog(catalog); }
-    *child.thread_group.nt_runtime_file.lock() = cur.thread_group.nt_runtime_file.lock().clone();
-    child.thread_group.set_nt_bootstrap(bootstrap);
-    child.thread_group.set_nt_unixlib_search(unixlib_search);
-    child.thread_group.set_nt_registry_endpoint(registry);
+    crate::nt_process_create::identity::publish(&child, crate::nt_process_naming::comm_of(identity.image_path), identity.host_path, identity.command);
+    runtime.install(&child.thread_group);
     // The child joins its parent's station and desktop before publication. A
     // child without membership could create no window that resolves against
     // the desktop root, and inheriting the objects rather than their names is
     // what keeps one canonical hierarchy instead of a per-process lookup.
     let parent = parent.unwrap_or(cur);
     child.thread_group.nt_parent_pid.store(parent.tgid.load(core::sync::atomic::Ordering::Acquire), core::sync::atomic::Ordering::Release);
-    if let Err(error) = super::inherit_desktop_membership(parent, &child) {
+    if let Err(error) = crate::nt_process_create::inherit_desktop_membership(parent, &child) {
         let _ = error;
         return Err(INVALID_PARAMETER);
     }

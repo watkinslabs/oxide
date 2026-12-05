@@ -29,6 +29,7 @@ const FILE_READ_DATA: u32 = 0x0001;
 use crate::nt_registry_frames::*;
 
 mod channel;
+#[cfg(target_arch = "x86_64")]
 pub(crate) mod environment;
 mod hive;
 mod lookup;

@@ -97,6 +97,8 @@ pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>, origin:
         Ok(bprm) => bprm,
         Err(rc) => return rc,
     };
+    // The other built-in format: a PE image starts as an NT process (`31e§2`).
+    if elf_load::format::pe_x86_64(&bprm.file.blob) { return crate::nt_process_build::exec::exec_image(cur, &bprm, &envp_vec); }
     exec_elf(cur, &bprm, &mut envp_vec)
 }
 

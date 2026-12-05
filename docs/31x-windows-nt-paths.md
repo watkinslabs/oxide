@@ -49,7 +49,7 @@ the same helper through the native NT adapter.
 
 Drive C: is one system-wide tree; profiles follow the Windows layout and
 ownership. Wine's names apply: `C:\users` is the profiles directory and the
-account directory name is the account name the launcher publishes
+account directory name is the account name the start publishes (`31e§5`)
 (`WINEUSERNAME`, i.e. `GetUserNameW`).
 
 | NT path | Unix path | Owner, mode | Created by, when |
@@ -106,7 +106,7 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   state (hardware, computer name, known DLLs) is rewritten every boot.
   `windows-setup` serves the setup account's (root's) HKCU at
   `/run/oxide/windows/setup/registry.sock` over `setup-user.db` in the
-  configuration directory, runs the session setup launch (`31ab§3`) with no
+  configuration directory, execs the installer (`31ab§3`) with no
   desktop bridge when no display exists, and after a zero exit exports the
   Default user hive (`31ac§3`) and the Default profile template, then reports
   ready and keeps serving that HKCU: the machine services the install started

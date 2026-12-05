@@ -27,7 +27,8 @@ fn doc_id_of(stem: &str) -> Option<String> {
     let mut id = String::with_capacity(8);
     id.push(bytes[0] as char);
     id.push(bytes[1] as char);
-    if bytes.len() >= 3 && bytes[2].is_ascii_lowercase() { id.push(bytes[2] as char); }
+    // Every lowercase letter after the number belongs to the id: `31ea` is not `31e`.
+    for byte in bytes[2..].iter().take_while(|byte| byte.is_ascii_lowercase()) { id.push(*byte as char); }
     // `<doc>-v<n>` companion form: `00-v2`, etc. Suffix extends the id
     // so the section_map for `00` isn't overwritten by `00-v2`.
     let leading_alpha = id.len();

@@ -7,8 +7,9 @@ fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
     assert_eq!(ids, ["notepad-plus-plus", "7-zip", "putty", "sumatrapdf", "irfanview", "dxvk", "vkquake", "librequake", "puzzles"]);
     for app in &apps {
         assert!(!app.license.is_empty() && !app.version.is_empty(), "{app:?}");
-        assert!(app.install.starts_with(r"C:\Program Files\"), "{app:?}");
-        // DXVK is a DLL set programs load from their own directory; LibreQuake is game data.
+        let system = app.id == "dxvk";
+        assert!(if system { app.install == r"C:\windows\system32" } else { app.install.starts_with(r"C:\Program Files\") }, "{app:?}");
+        // DXVK is a DLL set installed into the system folder; LibreQuake is game data.
         assert_eq!(app.entries.is_empty(), ["dxvk", "librequake"].contains(&app.id.as_str()), "{} program entries", app.id);
     }
     let dxvk = apps.iter().find(|app| app.id == "dxvk").unwrap();
@@ -48,15 +49,16 @@ fn drive_paths_name_the_drive_letter_directory() {
 }
 
 #[test]
-fn desktop_entries_launch_the_wrapper_with_the_installed_windows_path() {
-    let unescape = |text: &str| { let mut out = String::new(); let mut chars = text.chars(); while let Some(c) = chars.next() { if c == '\\' { assert_eq!(chars.next(), Some('\\'), "malformed escape in {text}"); } out.push(c); } out };
+fn desktop_entries_exec_the_installed_program_file() {
     let mut files = Vec::new();
     for app in parse(MANIFEST).unwrap() {
         for entry in &app.entries {
             let (file, text) = desktop_entry(&app, entry);
             let exec = text.lines().find_map(|line| line.strip_prefix("Exec=")).unwrap();
-            let argument = exec.strip_prefix("/usr/local/bin/windows-notepad-smoke \"").and_then(|rest| rest.strip_suffix('"')).unwrap();
-            assert_eq!(unescape(&unescape(argument)), format!("{}\\{}", app.install, entry.program));
+            // The program's own file, quoted (install paths hold spaces).
+            let program = exec.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap();
+            assert_eq!(program, format!("{}/{}", drive_path(&app.install).unwrap(), entry.program));
+            assert!(!exec.contains("windows-notepad-smoke") && !exec.contains('\\'), "{exec}");
             assert!(text.contains(&format!("\nName={}\n", entry.name)) && text.contains("\nTerminal=false\n"), "{text}");
             assert!(text.contains(&format!("\nPath={}\n", drive_path(&app.install).unwrap())), "{text}");
             files.push(file);

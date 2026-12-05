@@ -1,33 +1,79 @@
-# Windows PE execution commit
+# Windows PE execution
 
-FROZEN 2026-12-05. Dep:`01`,`02`,`11`,`13`,`14`,`31`,`31a`,`31b`,`31c`,`31d`,`31y`,`52`,`53`. Provides: x86-64 PE process commit for the runtime launcher's handoff.
+FROZEN 2026-12-05. Dep:`01`,`02`,`11`,`13`,`14`,`31`,`31a`,`31b`,`31c`,`31d`,`31p`,`31x`,`31y`,`31ac`,`52`,`53`. Provides: PE as a built-in exec format, the one process-build owner, the start image mapping, the Windows system layout, the inputs of a parentless start, the native side.
 
-## 1 Contract
+## 1
 
-- `execve(2)` never commits a PE image. A PE reaches its interpreter through the binfmt_misc handler the image registers (`31§13`); with none registered the exec is `ENOEXEC`.
-- The launcher's catalog handoff (`31y`) is the only PE commit. The catalog must carry the runtime module; the kernel maps the image and that module and enters the module's initialization, which loads everything else. The kernel publishes no export page and binds no import.
-- PE commit maps image, stack, PEB/TEB, and process parameters into a private address space.
-- PE commit publishes NT task state only after image and environment construction succeeds.
-- Failed PE construction leaves the caller's Linux image and task personality unchanged.
-- NT processes use canonical OS Tasks, ThreadGroups, PID namespaces, procfs and resource accounting; NT process handles reference those owners, never a parallel process registry.
-- Initial PE commit and native child-image creation publish executable basename through the canonical exec comm setter. A child receives its image name before task publication; the constructor's diagnostic name must not remain its process name. Existing comm byte truncation and exec notifications apply unchanged.
-- aarch64 rejects Windows PE execution because the supported Windows target is x86-64.
-
-## 2 Entry state
-
-| Field | Source |
+| Rule | Contract |
 |---|---|
-| `RIP` | PE optional-header entry RVA plus mapped image base |
-| `RSP` | 16-byte aligned stack top below x64 shadow space |
-| `GS_BASE` | first-thread TEB |
-| task personality | NT marker, separate from Linux `personality(2)` |
+| Format | x86-64 PE: `MZ`, `e_lfanew` → `PE\0\0`, COFF machine `0x8664`, optional-header magic `0x20b` |
+| Claim | tried first at every exec rewrite step, before binfmt_misc and `#!`; a registration cannot route it |
+| Other PE | 32-bit or foreign-machine PE is not built in: binfmt_misc may claim it, else `ENOEXEC` |
+| aarch64 | no built-in PE; the NT personality is x86-64 only |
+| Permission | the image passes the ordinary exec open gate (`MAY_EXEC`, noexec mounts); a 0644 PE is `EACCES` |
+| binfmt_misc | serves non-Windows formats only; the image registers no Windows rule |
 
-## 3 Tests
+## 2
 
-- a raw PE `execve(2)` with no handler registered is refused by the native loader, and with one registered runs its interpreter (`binprm::tests`);
-- a catalog without the runtime module cannot hand over;
-- PEB image base and size match the mapped image, not caller metadata;
-- malformed PE/environment input rolls back all mappings;
-- native child identity tests use real Task comm storage and exec notification hooks, check executable basename/truncation, and reject removal of the production identity publication hook;
-- Linux kernel target builds remain unchanged;
-- x86-64 and aarch64 kernel target checks pass.
+`syscalls::nt_process_build` builds every Windows process; no other module prepares an NT image.
+
+| Start | Shape | Runtime record |
+|---|---|---|
+| `execve(2)` of a PE (shell, desktop entry, setup) | in place: the calling task becomes the process (`exec`) | system layout (§5) |
+| `NtCreateUserProcess` | new task (`child`) | creator's, own registry connection |
+| desktop process (`31fl§6`) | new task (`child`) | creator's |
+
+- Before the commit point every failure leaves the caller's Linux image unchanged; the exec door runs the execve commit steps (sibling threads, close-on-exec, credentials, signals, `exe`, ptrace exec event).
+- `cmdline` is the NT command line; `comm` the image base name; `exe` the opened file.
+
+## 3
+
+- The executable and the runtime module map through the one image-view path NtMapViewOfSection uses (`elf_load::nt_image_section::map_view`).
+- A process's own view shares the section's bytes; a start view takes a copy relocated to its base with the runtime's dispatcher slots (`31y`) filled.
+- The kernel binds no import; the runtime's `LdrInitializeThunk` loads every other module through NtCreateSection/NtMapViewOfSection.
+
+## 4
+
+One definition: `crates/shared/winlayout`. Kernel, image staging, registry service and setup read it.
+
+| Name | Path | Role |
+|---|---|---|
+| `SYSTEM32` | `/windows/c/windows/system32` | `C:\windows\system32` through the drive root (`31x`); runtime and schema modules are read here; programs are 0755 |
+| `RUNTIME_ROOT` | `/usr/local/lib/oxide/windows` | Wine runtime (profile link) |
+| `PE_MODULE_DIR` / `UNIXLIB_DIR` | `<runtime>/x86_64-windows` / `<runtime>/x86_64-unix` | Wine PE modules / Unix-side libraries |
+| `NT_HOST` | `/usr/local/lib/oxide/nt-host` | native side (§6) |
+| `DATA_DIR` | `/usr/local/share/oxide/windows` | `nls/`, `wine.inf` |
+| `MACHINE_CONFIG_DIR` | `/var/lib/oxide/windows` | machine hive, Default user hive, installer record |
+| `SETUP_SOCKET` | `/run/oxide/windows/setup/registry.sock` | HKCU endpoint of uid 0 |
+| account endpoint | `/run/user/<uid>/oxide/registry.sock` | HKCU endpoint of every other account (`31ac§3`) |
+
+DXVK's x64 modules are installed into the system folder. Which of a builtin or a file module an image section lays out is decided at section creation (`31p§3`) without the process's load order (open defect, ledger).
+
+## 5
+
+| Input | Owner |
+|---|---|
+| image, DOS path | the exec's file; NT name over the drive roots, `\??\X:` prefix dropped, else `\\?\` |
+| command line | argv with argv[0] replaced by the DOS path; first argument always quoted; quoting round-trips |
+| current directory, standard handles | the task's cwd on its drive; fd 0/1/2 as inheritable NT file handles |
+| runtime and schema modules | `SYSTEM32\ntdll.dll`, `SYSTEM32\apisetschema.dll` (section byte selection, `31p§3`) |
+| Unix library search | `UNIXLIB_DIR`, then each existing host library directory (`31y§1`) |
+| native side | `NT_HOST`, entered first |
+| Unix environment | `envp` with `WINEPREFIX`=`MACHINE_CONFIG_DIR`, `WINEARCH`=`win64`, `LD_LIBRARY_PATH`=`UNIXLIB_DIR`; children inherit it |
+| Windows environment | host layer of the Unix environment, then `WINEDATADIR`/`WINEHOMEDIR`/`WINECONFIGDIR`/`WINEDLLDIR0` as drive names, `WINEUSERNAME` (`USER`, `LOGNAME`, `wine`), `SystemDrive`/`SystemRoot`, then the registry layer (machine, `Environment`, `Volatile Environment`, profile list, program files, computer name) |
+| registry | a connection to the token user's endpoint (§4); none listening → no registry (`31ac§3`) |
+| boot generation | when `\KernelObjects\__wineboot_event` exists the start waits for it, at most 5 minutes, before reading the registry; a signal restarts the exec |
+| station and desktop | the interactive station and default desktop are created and joined |
+| setup | owned by machine setup at boot (`31x§2`): it execs `SYSTEM32\wineboot.exe --init`; a start runs no setup |
+
+## 6
+
+`nt-host` is the process's Unix half: native thread attachment, factories, text, the Unix library loader helper (`31y§2`). Startup variables the kernel publishes in its environment: `OXIDE_PE_ENTRY`, `OXIDE_PE_STACK`, `OXIDE_PE_ARG`, `OXIDE_NT_TEB`, `OXIDE_NT_PEB`, `OXIDE_WINE_UNIXLIB_PATH`, `OXIDE_NT_INITIAL_PROCESS`. A parentless start with a non-empty `DISPLAY` spawns the compositor bridge (`31gd`) with `posix_spawn` and binds it before the runtime's first instruction; a child joins its creator's desktop.
+
+## 7
+
+- `elf-load` `format` and `binprm`: x86-64 PE claimed before a registered `MZ` handler and through a `#!` interpreter; i386, arm64, PE32 and bare `MZ` not built in.
+- `elf-load` `nt_image_section` and `pe_runtime_loader`: a section view shares the section bytes; a start view is a fixed-up copy, one allocation; a slot outside the image leaves no view; the real runtime module's slots are filled.
+- `syscalls` `nt_process_start`: environment layering, launch variables, account name, command-line quoting, DOS path.
+- `winlayout`: endpoint per uid; system folder below the C: drive.
+- `windows-runtime` `desktop_bridge` and `machine_setup`; `xtask` `windows_notepad`; `tools/windows-rootfs-payload-check.py`: no retired launcher, binfmt rule or wrapper; programs 0755; desktop entries name the program's own file.

@@ -12,12 +12,12 @@ use std::process::Command;
 /// `tools/build-wine-runtime.sh`, `tools/fetch-vendor.sh` and this gate.
 pub(super) const EXPECTED: &str = include_str!("../../../../wine-version");
 
-pub(super) const WINDOWS_DIR: &str = "/usr/local/lib/oxide/windows/x86_64-windows";
-pub(super) const UNIXLIB_DIR: &str = "/usr/local/lib/oxide/windows/x86_64-unix";
+pub(super) const WINDOWS_DIR: &str = winlayout::PE_MODULE_DIR;
+pub(super) const UNIXLIB_DIR: &str = winlayout::UNIXLIB_DIR;
 pub(super) const VERSION_STAMP: &str = "/usr/local/lib/oxide/windows/wine-version";
 /// Prefix setup input: the runtime data directory (parent of `nls/`) holds
 /// the install script `wineboot.exe` reads through `WINEDATADIR` (`31ab§3`).
-pub(super) const SETUP_INF: &str = "/usr/local/share/oxide/windows/wine.inf";
+pub(super) const SETUP_INF: &str = winlayout::SETUP_INF;
 /// Modules of the Notepad closure whose version resource names the Wine
 /// release. A module built by a different Wine cannot answer with this one.
 const VERSIONED: [&str; 6] = ["user32.dll", "gdi32.dll", "kernel32.dll", "comctl32.dll", "shell32.dll", "advapi32.dll"];

@@ -11,7 +11,7 @@ use alloc::string::String;
 /// a host pathname. A child whose image came from somewhere with no host
 /// pathname keeps no `exe` at all rather than reporting one that never existed.
 /// # C: O(comm.len() + host_path.len())
-pub(super) fn publish(child: &sched::Task, comm: &str, host_path: Option<&str>,
+pub(crate) fn publish(child: &sched::Task, comm: &str, host_path: Option<&str>,
                       command_line: &str) {
     if let Some(host_path) = host_path.filter(|path| !path.is_empty()) {
         child.set_exe_path(Some(String::from(host_path)));

@@ -8,8 +8,8 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [[bin]]
-name = "windows-runtime"
-path = "src/main.rs"
+name = "nt-host"
+path = "src/host_main.rs"
 
 [[bin]]
 name = "windows-profile"
@@ -26,6 +26,7 @@ pe = { path = "../../../crates/shared/pe" }
 syscall = { path = "../../../crates/kernel/syscall" }
 windows-gdi = { path = "../windows-gdi" }
 windows-registry = { path = "../windows-registry" }
+winlayout = { path = "../../../crates/shared/winlayout" }
 
 [dev-dependencies]
 ipc = { path = "../../../crates/kernel/ipc" }

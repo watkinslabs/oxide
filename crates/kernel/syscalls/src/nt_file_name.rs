@@ -18,6 +18,7 @@ use crate::nt_dos_drive::DriveRoot;
 pub const UNIX_PREFIX: &str = "\\??\\unix";
 const DOS_DEVICES_PREFIX: &str = "\\??\\";
 /// DOS spelling of the `\??\unix` device (`\??\` respelled `\\?\`).
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 const UNIX_DOS_PREFIX: &str = "\\\\?\\unix";
 
 /// Rest of `path` below directory `root`, `None` when `root` is not one of
@@ -59,6 +60,7 @@ pub fn object_name(path: &str, roots: &[DriveRoot]) -> String {
 /// (`X:\rest\`), a directory outside every drive as `\\?\unix\rest\`,
 /// and `fallback` (the Windows directory) for a task with no reachable
 /// directory. Always ends in a separator. # C: O(drives × path)
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn initial_directory(cwd: Option<&str>, roots: &[DriveRoot], fallback: &str) -> String {
     let Some(cwd) = cwd.filter(|path| path.starts_with('/')) else { return String::from(fallback); };
     let name = object_name(cwd, roots);

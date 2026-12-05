@@ -463,7 +463,6 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_loader_dir::dispatch(call) { return result; }
     if let Some(result) = crate::nt_loader_proc::dispatch(call) { return result; }
     if let Some(result) = crate::nt_delay_load::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_exec::dispatch(call) { return result; }
     if let Some(result) = crate::nt_duplicate::dispatch(call) { return result; }
     if let Some(result) = crate::nt_timer::dispatch(call) { return result; }
     if let Some(result) = crate::nt_completion::dispatch(call) { return result; }
@@ -599,8 +598,9 @@ fn dispatch_service(call: NtCall) -> u64 {
     } else { nt::decode_object(call).ok() };
     if let Some(object_call) = object_call {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        let named = matches!(object_call, NtObjectCall::CreateEvent { attributes, .. } if crate::nt_directory::names_object(attributes));
-        if !crate::nt_prelaunch::admitted(cur.is_nt_personality(), &object_call, named) { return STATUS_INVALID_PARAMETER; }
+        // Object services are the NT personality's; a Linux task has no
+        // handle table to name them through.
+        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
         let table = cur.thread_group.nt_handles();
         return match object_call {
             NtObjectCall::CompareObjects { first, second } => compare_objects(&cur, first, second),

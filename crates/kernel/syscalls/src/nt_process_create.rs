@@ -1,7 +1,8 @@
 //! x86-64 native process creation: validate the user ABI, prepare a PE image,
 //! then publish one fully initialized task and its process/thread objects.
 //! Children: policy validates creation flags; identity publishes canonical executable metadata;
-//! handles plans the child's inherited and duplicated handles.
+//! handles plans the child's inherited and duplicated handles. The build itself is
+//! `nt_process_build`'s.
 #![cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
@@ -9,11 +10,10 @@ use core::sync::atomic::Ordering;
 use syscall::nt::NtCall;
 
 mod policy;
-mod identity;
+pub(crate) mod identity;
 use crate::nt_process_create_attrs as attrs;
 mod desktop;
-mod handles;
-pub(crate) mod build;
+pub(crate) mod handles;
 pub(crate) mod desktop_launch;
 
 const SUCCESS: u64 = 0;
@@ -33,7 +33,7 @@ const PARAM_ENVIRONMENT_OFF: u64 = 0x80;
 /// Select the child's station/desktop from the parent and install it.
 /// The parent's own handles are admitted through its table so the child can
 /// never receive rights the parent did not hold.
-fn inherit_desktop_membership(parent: &sched::Task, child: &sched::Task)
+pub(crate) fn inherit_desktop_membership(parent: &sched::Task, child: &sched::Task)
     -> Result<(), crate::nt_process_membership::DesktopMembershipError> {
     let table = parent.thread_group.nt_handles();
     // Rights come from the parent's own handle on each object, so a child can
@@ -121,9 +121,9 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let list = match attrs.handle_list { Some(record) => match handles::read_list(record) { Ok(list) => Some(list), Err(status) => return status }, None => None };
     let handles = handles::plan(parent_task.thread_group.nt_handles(), policy::inherits_process_handles(c.process_flags as u32),
         list, console_handle, standard_handles);
-    let request = build::OwnedRequest { parent: parent.clone(), image, image_path, command, environment, current_directory,
+    let request = crate::nt_process_build::child::OwnedRequest { parent: parent.clone(), image, image_path, command, environment, current_directory,
         current_directory_handle, handles };
-    let (child, continuation) = match build::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
+    let (child, continuation) = match crate::nt_process_build::child::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
     if let Some(sd) = process_sd.as_ref() {
         child.thread_group.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
     }

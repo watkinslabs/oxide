@@ -1,39 +1,41 @@
 //! Machine setup inputs and launch (`31x§2`).
 use super::*;
-use crate::bootstrap::{BOOT_FLAG, WINEBOOT_COMMAND_LINE, WINEBOOT_WINDOWS_PATH};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
-const CONF: &str = "OXIDE_WINE_PROFILE=release\nOXIDE_WINDOWS_CONFIG_DIR=/var/lib/oxide/windows\nOXIDE_WINDOWS_RUNTIME=/usr/local/lib/oxide/windows\n\
-OXIDE_WINDOWS_DLL_CATALOG=/usr/local/lib/oxide/windows/x86_64-windows\nOXIDE_WINDOWS_UNIXLIB=/usr/local/lib/oxide/windows/x86_64-unix\n\
-OXIDE_WINDOWS_NLS=/usr/local/share/oxide/windows/nls/locale.nls\n";
-
+/// Machine setup starts the system folder's installer itself, natively, as
+/// the setup account, in bootstrap mode; no launcher stands between.
 #[test]
-fn configuration_names_every_runtime_input_absolutely() {
-    let config = RuntimeConfig::parse(CONF).unwrap();
-    assert_eq!(config.config_dir, PathBuf::from("/var/lib/oxide/windows"));
-    assert_eq!(config.dll_catalog, PathBuf::from("/usr/local/lib/oxide/windows/x86_64-windows"));
-    assert_eq!(RuntimeConfig::parse(&CONF.replace("OXIDE_WINDOWS_CONFIG_DIR=/var/lib/oxide/windows\n", "")), Err(ConfigError::Missing("OXIDE_WINDOWS_CONFIG_DIR")));
-    assert_eq!(RuntimeConfig::parse(&CONF.replace("NLS=/usr", "NLS=usr")), Err(ConfigError::Relative("OXIDE_WINDOWS_NLS")));
-    assert_eq!(RuntimeConfig::parse(&format!("{CONF}garbage\n")), Err(ConfigError::Malformed(7)));
-    let later = RuntimeConfig::parse(&format!("{CONF}# override\nOXIDE_WINDOWS_CONFIG_DIR=/srv/windows\n")).unwrap();
-    assert_eq!(later.config_dir, PathBuf::from("/srv/windows"), "the last assignment wins, as in the wrapper's shell");
+fn machine_setup_execs_the_system_folders_installer() {
+    let command = installer_command("root");
+    assert_eq!(command.get_program(), OsStr::new("/windows/c/windows/system32/wineboot.exe"));
+    assert_eq!(installer_arguments(&command), ["--init"]);
+    let env: Vec<_> = command.get_envs().map(|(name, value)| (name.to_owned(), value.map(OsStr::to_owned))).collect();
+    assert!(env.contains(&(BOOTSTRAP_MODE.into(), Some("1".into()))));
+    assert!(env.contains(&("USER".into(), Some("root".into()))));
+    // Root's account endpoint, which the kernel connects the installer to.
+    let mut root = [0u8; 64];
+    let len = winlayout::account_registry_socket(0, &mut root);
+    assert_eq!(SETUP_SOCKET.as_bytes(), &root[..len]);
 }
 
 #[test]
-fn machine_setup_is_the_session_setup_launch_on_the_machine_configuration() {
-    let config = RuntimeConfig::parse(CONF).unwrap();
-    let args = config.setup_command(Path::new(SETUP_SOCKET), Path::new(SETUP_DATABASE));
-    let text: Vec<&str> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
-    assert_eq!(text, [BOOT_FLAG, "/usr/local/lib/oxide/windows/x86_64-windows/wineboot.exe", WINEBOOT_WINDOWS_PATH, WINEBOOT_COMMAND_LINE,
-        "x86_64", "/var/lib/oxide/windows", "/usr/local/lib/oxide/windows", "/usr/local/lib/oxide/windows/x86_64-windows",
-        "/usr/local/lib/oxide/windows/x86_64-unix", "/usr/local/share/oxide/windows/nls/locale.nls", SETUP_SOCKET, SETUP_DATABASE]);
-    // A session's setup differs only in its registry endpoint and database.
-    let launch: Vec<OsString> = ["/img", "C:\\x", "x", "x86_64", "/var/lib/oxide/windows", "/usr/local/lib/oxide/windows",
-        "/usr/local/lib/oxide/windows/x86_64-windows", "/usr/local/lib/oxide/windows/x86_64-unix",
-        "/usr/local/share/oxide/windows/nls/locale.nls", SETUP_SOCKET, SETUP_DATABASE].into_iter().map(OsString::from).collect();
-    assert_eq!(crate::bootstrap::setup_arguments(&launch).unwrap(), args);
+fn only_a_clean_installer_exit_completes_setup() {
+    assert!(setup_completed(&SetupOutcome::Exited(Some(0))));
+    assert!(!setup_completed(&SetupOutcome::Exited(Some(1))));
+    assert!(!setup_completed(&SetupOutcome::Exited(None)));
+    assert!(!setup_completed(&SetupOutcome::SpawnFailed(std::io::ErrorKind::NotFound)));
+}
+
+#[test]
+fn account_name_strips_path_components_and_has_a_fallback() {
+    assert_eq!(account_name(Some("bob")), "bob");
+    assert_eq!(account_name(Some("dom\\carol")), "carol");
+    assert_eq!(account_name(Some("/x/dave")), "dave");
+    assert!(!account_name(None).is_empty());
 }
 
 /// The installer's observable record contract, as `wineboot --init` applies

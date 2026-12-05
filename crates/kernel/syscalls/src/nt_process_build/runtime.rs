@@ -50,7 +50,7 @@ impl ProcessRuntime {
         }
         let host = vfs::read_abs(winlayout::NT_HOST).map_err(|_| refused(winlayout::NT_HOST))?;
         let library_dirs: Vec<&[u8]> = core::iter::once(winlayout::UNIXLIB_DIR).chain(winlayout::SYSTEM_LIBRARY_DIRS)
-            .filter(|dir| vfs::lookup_abs(dir).is_ok_and(|vp| vp.inode().file_type() == vfs::FileType::Directory))
+            .filter(|dir| vfs::resolve_abs(dir).is_ok_and(|inode| inode.file_type() == vfs::FileType::Directory))
             .map(str::as_bytes).collect();
         let unixlib = elf::UnixlibSearch::new(winlayout::UNIXLIB_DIR.as_bytes(), &library_dirs).map_err(|_| enoexec())?;
         Ok(Self {
@@ -76,7 +76,7 @@ fn system_module(name: &str) -> Option<(Vec<u8>, vfs::FileRef)> {
     let mut path = String::from(winlayout::SYSTEM32);
     path.push('/');
     path.push_str(name);
-    let vp = vfs::lookup_abs(&path).ok()?;
+    let vp = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path, crate::nt_path::windows_lookup_flags()).ok()?;
     let file = crate::execve_common::image_file(&vp).ok()?;
     let bytes = crate::pathresolve::read_exec_inode(vp.inode())?;
     let unixlib = elf::UnixlibSearch::new(winlayout::UNIXLIB_DIR.as_bytes(), &[]).ok()?;
@@ -88,7 +88,8 @@ fn system_module(name: &str) -> Option<(Vec<u8>, vfs::FileRef)> {
 /// service that is not listening leaves the process without a registry.
 /// # Sleeps: yes
 fn account_registry(cur: &sched::Task) -> Option<Arc<sched::nt_object::NtRegistryEndpoint>> {
-    let uid = cur.cred().uid;
+    // The token's user is the effective uid of the starting task.
+    let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
     let mut buf = [0u8; 64];
     let len = winlayout::account_registry_socket(uid, &mut buf);
     let service = buf[..len].to_vec();

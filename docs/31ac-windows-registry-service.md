@@ -5,7 +5,7 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
 ## 1 Contract
 
 - `userspace/probes/windows-registry` owns registry state; kernel NT objects carry handles and synchronization only. The NT ABI records for the handoff are specified in `31d`.
-- Roots are HKLM, HKCU, and HKCR. HKCU state is selected by the launcher’s per-user database path.
+- Roots are HKLM, HKCU, and HKCR. HKCU state is the account service's database; the kernel connects a start to the token user's endpoint (`31e§4`).
 - The owner exposes opaque 64-bit process-local key handles; predefined root handles cannot be closed and closed allocated handles become invalid.
 - Key, value and class names are any UTF-16 unit sequence, unpaired surrogates included; the service, both wire codecs and the database carry them as WTF-8 (`syscall::registry_name`). Lookup is case-insensitive unit by unit through the NLS casing table's lower-case map and retains first-created display spelling; enumeration sorts by the folded UTF-16 units.
 - Values retain Windows type tags and opaque byte payloads; UTF-16 conversion belongs to the Win32/advapi32 layer.

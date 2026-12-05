@@ -98,7 +98,7 @@ fn user_client_pfn_services_round_trip_through_the_nt_namespace() {
         assert_eq!(decode(29, input).unwrap().service, NtService::PostMessage);
         assert_eq!(decode(30, input).unwrap().service, NtService::PeekMessage);
         assert_eq!(decode(31, input).unwrap().service, NtService::GetMessage);
-        assert_eq!(decode(36, input).unwrap().service, NtService::CreateSemaphore); assert_eq!(decode(37, input).unwrap().service, NtService::ReleaseSemaphore); assert_eq!(decode(38, input).unwrap().service, NtService::ExecuteWithCatalog); assert_eq!(decode(39, input).unwrap().service, NtService::CreateMutant); assert_eq!(decode(40, input).unwrap().service, NtService::ReleaseMutant); assert_eq!(decode(41, input).unwrap().service, NtService::QueryMutant); assert!(matches!(decode_loader(decode(38, SyscallArgs { a0: 0x1000, ..input }).unwrap()), Ok(NtLoaderCall::ExecuteWithCatalog { .. })));
+        assert_eq!(decode(36, input).unwrap().service, NtService::CreateSemaphore); assert_eq!(decode(37, input).unwrap().service, NtService::ReleaseSemaphore); assert_eq!(decode(39, input).unwrap().service, NtService::CreateMutant); assert_eq!(decode(40, input).unwrap().service, NtService::ReleaseMutant); assert_eq!(decode(41, input).unwrap().service, NtService::QueryMutant); assert!(decode(38, input).is_none(), "slot 38 names no service");
         assert_eq!(decode(32, input).unwrap().service, NtService::DefaultWindowProc);
         assert_eq!(decode(46, input).unwrap().service, NtService::LockFile);
         assert_eq!(decode(47, input).unwrap().service, NtService::UnlockFile);

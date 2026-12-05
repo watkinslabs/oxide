@@ -124,8 +124,6 @@ mod nt_dos83;
 mod nt_heap_lock;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_oem;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_exec;
 // Registry service connections: a child's request connection (x86-64, as
 // nt_process_create) and every connection's notification stream.
 #[cfg(target_os = "oxide-kernel")]
@@ -195,6 +193,8 @@ mod nt_compositor;
 pub use nt_window::desktop::close::process_exit as nt_desktop_detach;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 pub(crate) mod nt_process_create;
+// The one Windows process-build owner (`31e§2`).
+pub(crate) mod nt_process_build;
 mod nt_process_memory;
 mod nt_process_memory_policy;
 mod nt_vulkan_policy;

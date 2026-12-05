@@ -7,12 +7,14 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 makefile="$root/Makefile"
-exec_source="$root/crates/kernel/syscalls/src/pe_exec.rs"
+exec_source="$root/crates/kernel/syscalls/src/nt_process_build/exec.rs"
+binprm_source="$root/crates/kernel/exec/src/binprm.rs"
+execve_source="$root/crates/kernel/syscalls/src/059_execve/x86_64.rs"
+start_tests="$root/crates/kernel/syscalls/src/tests/nt_process_start"
 wine_window_source="$root/crates/kernel/syscalls/src/nt_wine_window/dispatch.rs"
 wine_window_owner="$root/crates/kernel/syscalls/src/nt_wine_window.rs"
 raw_class_source="$root/crates/kernel/syscalls/src/nt_wine_window/raw_class.rs"
 wine_unix_source="$root/crates/kernel/syscalls/src/nt_wine_unix.rs"
-runtime_source="$root/userspace/probes/windows-runtime/src/lib.rs"
 user32_source="$root/userspace/probes/windows-user32/src/lib.rs"
 loader_tests="$root/crates/kernel/exec/src/tests/pe_loader.rs"
 handover_tests="$root/crates/kernel/exec/src/pe_runtime_loader/tests.rs"
@@ -76,12 +78,8 @@ fi
 
 require_text "smoke admission" "$makefile" "SMOKE_MARKER='[WINDOWS-PE-START] entry='"
 require_text "desktop bridge staging" "$wrapper_source" 'probe_cargo("x86_64", "windows-compositor")'
-# The bridge's diagnostics must reach the console while the launch is still
-# running: an acceptance run stops the guest with Notepad up, so a replay that
-# waits for the launch to return never runs.
-require_text "desktop bridge log streaming" "$wrapper_source" 'tail -n +1 -f "$oxide_log" >&2'
-
-require_text "image-owned ELF dependency closure" "$wrapper_source" 'verify_elf_dependencies(root_img, &[&launcher, &compositor, &registryd])?;'
+require_text "native side staging" "$wrapper_source" 'stage_file(root_img, &host, winlayout::NT_HOST, "native side", "0100755")?;'
+require_text "image-owned ELF dependency closure" "$wrapper_source" 'verify_elf_dependencies(root_img, &[&host, &compositor, &registryd, &profile_creator, &machine_setup])?;'
 require_text "raw DC lease release routing" "$wine_window_source" 'if ordinal == WINE_RELEASE_DC { return Some(release_window_dc(args.a0, args.a1)); }'
 require_text "descriptor DC lease release routing" "$wine_window_source" 'WINE_RELEASE_DC => release_window_dc(args[0], args[1]),'
 require_text "DC release BOOL conversion" "$wine_window_owner" 'win_bool(crate::nt_gdi::release_window_dc_for_current(hwnd, dc))'
@@ -97,7 +95,7 @@ require_text "thread HWND revocation" "$root/crates/kernel/syscalls/src/060_exit
 require_text "raw client rectangle routing" "$wine_window_source" 'return Some(hwnd_param::dispatch_get_window_rects(args.a0, args.a1));'
 require_text "descriptor client rectangle routing" "$wine_window_source" 'return hwnd_param::dispatch_get_window_rects(args[0], args[1]);'
 require_text "smoke liveness" "$makefile" "SMOKE_ALIVE_MARKER='[WINDOWS-PE-START] entry='"
-require_text "smoke workload" "$makefile" "SMOKE_ALIVE_CMD=/usr/local/bin/windows-notepad-smoke"
+require_text "smoke workload" "$makefile" "SMOKE_ALIVE_CMD=/windows/c/windows/system32/notepad.exe"
 for marker in \
     "[WINDOWS-NT-UNIX] entry" \
     "[WINDOWS-NT-SERVER] entry" \
@@ -132,32 +130,29 @@ start_line="$(grep -nF '[WINDOWS-PE-START] entry=' "$exec_source" | cut -d: -f1 
 commit_line="$(grep -nF '[WINDOWS-PE-COMMIT] success' "$exec_source" | cut -d: -f1 | head -n1)"
 test -n "$start_line" -a -n "$commit_line"
 test "$start_line" -lt "$commit_line"
-require_text "real PE fixture" "$wrapper_source" 'let notepad = windows_source.join(NOTEPAD_FIXTURE);'
-require_text "declared fixture name" "$wrapper_source" 'const NOTEPAD_FIXTURE: &str = "notepad.exe";'
-require_text "64-bit fixture validation" "$wrapper_source" 'require_pe64(&notepad, "Wine 64-bit Notepad")?;'
-require_text "Unixlib sidecar directory" "$wrapper_source" 'const UNIXLIB_DIR: &str = "/usr/local/lib/oxide/windows/x86_64-unix";'
-require_text "Unixlib sidecar inventory" "$wrapper_source" 'let unixlibs = catalog_files(&unix_source, |path| is_suffix(path, "so"))?;'
-require_text "Unixlib staging" "$wrapper_source" 'stage_file(root_img, path, &format!("{UNIXLIB_DIR}/{name}"), "Wine Unixlib", "0100644")?;'
-require_text "real PE handoff" "$wrapper_source" "/usr/local/bin/windows-runtime --launch"
+# No launcher, wrapper or binfmt_misc rule: staging removes the retired path.
+require_text "retired launcher removal" "$wrapper_source" '"/usr/lib/binfmt.d/oxide-windows.conf"'
+if grep -Fq -- "--launch" "$wrapper_source"; then
+    echo "windows-notepad-harness: staging still names the retired launcher" >&2
+    exit 1
+fi
 
-# W1/W2: parse and load a real PE, resolve the complete graph, and reject
-# malformed or architecture-incompatible input before publishing a handoff.
-require_text "PE parse" "$runtime_source" "let root = pe::parse(&image).map_err(BuildError::InvalidRoot)?;"
-require_text "import discovery" "$runtime_source" "root.imports()"
-require_text "import closure" "$runtime_source" "validate_import_closure(&image, &modules)?;"
+# W1/W2: a PE is a built-in exec format claimed before any registered
+# handler, and execve hands it to the one process-build owner.
+require_text "built-in PE claim" "$binprm_source" "if env.built_in(&bprm.file) { return Ok(()); }"
+require_text "exec door" "$execve_source" "crate::nt_process_build::exec::exec_image(cur, &bprm, &envp_vec)"
+require_test "built-in PE positive" "$root/crates/kernel/exec/src/binprm/tests.rs" "a_built_in_pe_is_claimed_before_any_registered_handler"
+require_test "foreign PE negative" "$root/crates/kernel/exec/src/tests/format.rs" "other_pe_images_and_bare_mz_are_not_built_in"
 require_text "runtime-module loader" "$handover_tests" "let handover = load("
 require_test "runtime handover" "$handover_tests" "the_handover_maps_two_images_and_enters_the_runtimes_initialization_thunk"
 require_test "missing runtime negative" "$handover_tests" "a_catalog_without_the_runtime_module_cannot_hand_over"
 require_test "missing import negative" "$loader_tests" "default_loader_rejects_imports_without_an_nt_runtime"
-require_test "bad PE negative" "$runtime_source" "malformed_dll_is_rejected_before_handoff"
-require_test "bad architecture negative" "$runtime_source" "non_amd64_root_is_rejected_before_catalog_construction"
 
 # W2/W3: make the process environment observable and reject invalid launch
 # configuration rather than allowing a host environment to leak into PE state.
-require_text "environment block" "$runtime_source" "let environment = environment_block(environment)?;"
-require_text "environment ABI" "$runtime_source" "environment: user_ptr(environment.as_ptr())?"
-require_test "environment positive" "$runtime_source" "x64_environment_publishes_native_processor_architecture"
-require_test "environment negative" "$runtime_source" "malformed_launch_configuration_is_rejected_before_handoff"
+require_text "environment build" "$root/crates/kernel/syscalls/src/nt_process_build/start.rs" "let mut env = Environment::from_host(unix);"
+require_test "environment positive" "$start_tests/environment.rs" "registry_layer_expands_against_earlier_entries_and_appends_path"
+require_test "environment launch variables" "$start_tests/environment.rs" "the_unix_environment_is_envp_with_the_launch_variables_applied"
 require_text "PEB/TEB publication" "$exec_source" "cur.set_nt_peb(process.environment.peb.as_u64())"
 require_text "entry state" "$handover_tests" "assert_eq!(handover.entry.rcx, handover.context.as_u64());"
 
@@ -198,4 +193,4 @@ for contract in \
     "fn server_map_view(" "fn server_unmap_view("; do
     require_text "Wine image mapping" "$root/crates/kernel/syscalls/src/nt_wine_unix/mapping.rs" "$contract"
 done
-echo "windows-notepad-harness: PASS (W1-W5 PE, graph, environment, user32/GDI contracts, overview decision, and ordered runtime milestones verified)"
+echo "windows-notepad-harness: PASS (W1-W5 built-in PE, exec door, environment, user32/GDI contracts, overview decision, and ordered runtime milestones verified)"

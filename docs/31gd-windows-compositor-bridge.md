@@ -16,7 +16,7 @@ uses the session DISPLAY and authorization, never a private desktop or direct
 scanout overlay. Linux socket and graphics facilities provide transport and
 presentation; the kernel's existing USER32/GDI owners retain Windows semantics.
 
-The launcher supplies a connected AF_UNIX stream endpoint capability to the
+The native side of a parentless start (`31e§6`) supplies a connected AF_UNIX stream endpoint capability to the
 native process. Binding validates the endpoint and associates it with the
 canonical ThreadGroup. No global writable rendezvous or guessed process IDs
 authenticate clients. Endpoints and workers terminate with process teardown.

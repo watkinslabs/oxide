@@ -1,10 +1,13 @@
-//! Lifetime of the inherited desktop bridge capability during PE handoff.
+//! Desktop bridge of a parentless process (`31e§6`): the native side starts
+//! the compositor bridge child before the runtime's first instruction and
+//! binds it to this process's desktop. The child is spawned without copying
+//! the process (`posix_spawn`, a shared-memory vfork), so nothing of the NT
+//! address space is duplicated.
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::ffi::{CStr, CString};
 use std::time::{Duration, Instant};
 
 /// Descriptor the bridge child inherits for its readiness notification, past stdio.
@@ -20,9 +23,10 @@ const READY_TIMEOUT: Duration = Duration::from_secs(90);
 #[derive(Debug)]
 enum ReadyError { Gone, Timeout, Token(u8), Io(io::Error) }
 
-/// Own the child until exec replaces the launcher or launch fails.
+/// The bridge child and its endpoint. A bound session lives as long as the
+/// process; a failed one kills and reaps its child.
 pub struct Session {
-    child: Child,
+    child: libc::pid_t,
     endpoint: UnixStream,
     ready: Option<OwnedFd>,
 }
@@ -32,15 +36,14 @@ impl Session {
     /// or a silent nonzero exit is the whole diagnosis when the child wrote
     /// nothing, which is exactly the case this exists for.
     fn describe_child(&mut self) -> String {
-        use std::os::unix::process::ExitStatusExt;
-        match self.child.try_wait() {
-            Ok(None) => String::from("bridge child still running"),
-            Ok(Some(status)) => match (status.code(), status.signal()) {
-                (Some(code), _) => format!("bridge child exited with status {code}"),
-                (None, Some(signal)) => format!("bridge child killed by signal {signal}"),
-                _ => format!("bridge child ended: {status}"),
-            },
-            Err(error) => format!("bridge child status unavailable: {error}"),
+        let mut status = 0;
+        // SAFETY: non-blocking wait for this session's own child pid into a live local.
+        match unsafe { libc::waitpid(self.child, &mut status, libc::WNOHANG) } {
+            0 => String::from("bridge child still running"),
+            pid if pid < 0 => format!("bridge child status unavailable: {}", io::Error::last_os_error()),
+            _ if libc::WIFEXITED(status) => format!("bridge child exited with status {}", libc::WEXITSTATUS(status)),
+            _ if libc::WIFSIGNALED(status) => format!("bridge child killed by signal {}", libc::WTERMSIG(status)),
+            _ => format!("bridge child ended: {status:#x}"),
         }
     }
 
@@ -105,72 +108,79 @@ fn ready_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
-/// Runs between fork and exec: put the readiness write end where the child
-/// expects it and make sure exec does not close it.
-fn place_ready_fd(raw: RawFd) -> io::Result<()> {
-    if raw == READY_FD {
-        // SAFETY: async-signal-safe fcntl on this child's own descriptor table,
-        // clearing close-on-exec so the readiness end survives exec.
-        if unsafe { libc::fcntl(READY_FD, libc::F_SETFD, 0) } < 0 { return Err(io::Error::last_os_error()); }
-        return Ok(());
-    }
-    // SAFETY: async-signal-safe dup2 in the pre-exec child; the duplicate has
-    // close-on-exec clear by definition and stdio is already installed.
-    if unsafe { libc::dup2(raw, READY_FD) } < 0 { return Err(io::Error::last_os_error()); }
-    Ok(())
-}
-
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.endpoint.shutdown(std::net::Shutdown::Both);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // SAFETY: kill and reap this session's own child pid.
+        unsafe { libc::kill(self.child, libc::SIGKILL); libc::waitpid(self.child, core::ptr::null_mut(), 0); }
     }
 }
 
-/// Start in the Linux desktop session, before changing personality to NT.
-/// # C: O(process launch + compositor handshake)
+/// Compositor bridge program.
+const BRIDGE: &CStr = c"/usr/local/bin/windows-compositor";
+
+/// A parentless start with a display binds the bridge; a child joins its
+/// creator's desktop and a start without a display (a console program,
+/// machine setup) has none. # C: O(1)
+pub fn binds_desktop(initial_process: bool, display: Option<&std::ffi::OsStr>) -> bool {
+    initial_process && display.is_some_and(|display| !display.is_empty())
+}
+
+/// Start the bridge, wait for its readiness, bind it to this process's
+/// desktop. The bound session must outlive the process (`std::mem::forget`).
+/// # C: O(process start + compositor handshake)
 pub fn start() -> io::Result<Session> {
-    if std::env::var_os("DISPLAY").is_none_or(|value| value.is_empty()) {
-        return Err(io::Error::new(io::ErrorKind::NotConnected,
-            "DISPLAY is missing; start Notepad in an X11 or XWayland desktop session"));
-    }
-    let mut command = Command::new("/usr/local/bin/windows-compositor");
-    command.args(["--fd", "0", "--ready-fd"]).arg(READY_FD.to_string());
-    let mut session = spawn_bridge(&mut command)?;
-    // The kernel's handshake is a backstop, not a race with X startup: wait here
-    // for this launcher's own child to report itself ready first.
+    let mut session = spawn_bridge(BRIDGE, &[c"--fd", c"0", c"--ready-fd", c"3"])?;
+    // The kernel's handshake is a backstop, not a race with X startup: wait
+    // here for the bridge to report itself ready first.
     session.await_child_ready()?;
     // SAFETY: the descriptor remains owned by session through binding. The
-    // kernel validates and retains the connected socket capability, not this
-    // userspace descriptor number. No pointers cross this service boundary.
+    // kernel validates and retains the connected socket capability.
     let status = unsafe {
         libc::syscall(syscall::nt::NtService::BindCompositor.entry() as libc::c_long,
             session.endpoint.as_raw_fd() as libc::c_long)
     };
     if status == -1 { return Err(io::Error::last_os_error()); }
     if status != 0 {
-        // The bridge only fails because the child failed, and the child has so
-        // far died without writing anything. Its wait status is then the only
-        // evidence of why, so it is reported instead of the NTSTATUS alone.
         return Err(io::Error::other(format!("desktop bridge rejected: NTSTATUS 0x{status:08x}; {}",
             session.describe_child())));
     }
     Ok(session)
 }
 
-fn spawn_bridge(command: &mut Command) -> io::Result<Session> {
+/// Spawn `program` with the bridge endpoint at fd 0, stdout on /dev/null,
+/// stderr inherited and the readiness pipe at `READY_FD`. # C: O(spawn)
+fn spawn_bridge(program: &CStr, args: &[&CStr]) -> io::Result<Session> {
     let (endpoint, peer) = UnixStream::pair()?;
     let peer: OwnedFd = peer.into();
     let (reader, writer) = ready_pipe()?;
-    let raw = writer.as_raw_fd();
-    // SAFETY: the closure runs in the forked child before exec and calls only
-    // async-signal-safe descriptor operations on that child's own table.
-    unsafe { command.pre_exec(move || place_ready_fd(raw)); }
-    let child = command.stdin(Stdio::from(peer)).stdout(Stdio::null())
-        .stderr(Stdio::inherit()).spawn()?;
+    let mut argv: Vec<*mut libc::c_char> = core::iter::once(program).chain(args.iter().copied()).map(|arg| arg.as_ptr().cast_mut()).collect();
+    argv.push(core::ptr::null_mut());
+    let environ: Vec<CString> = std::env::vars_os().filter_map(|(name, value)| {
+        let mut entry = std::os::unix::ffi::OsStrExt::as_bytes(name.as_os_str()).to_vec();
+        entry.push(b'='); entry.extend_from_slice(std::os::unix::ffi::OsStrExt::as_bytes(value.as_os_str()));
+        CString::new(entry).ok()
+    }).collect();
+    let mut envp: Vec<*mut libc::c_char> = environ.iter().map(|entry| entry.as_ptr().cast_mut()).collect();
+    envp.push(core::ptr::null_mut());
+    let mut pid: libc::pid_t = 0;
+    // SAFETY: the file actions object is initialised, used once by posix_spawn
+    // and destroyed; every pointer it records (descriptor numbers, the
+    // /dev/null path literal) outlives the call, as do argv and envp.
+    let rc = unsafe {
+        let mut actions: libc::posix_spawn_file_actions_t = core::mem::zeroed();
+        libc::posix_spawn_file_actions_init(&mut actions);
+        libc::posix_spawn_file_actions_adddup2(&mut actions, peer.as_raw_fd(), 0);
+        libc::posix_spawn_file_actions_addopen(&mut actions, 1, c"/dev/null".as_ptr(), libc::O_WRONLY, 0);
+        libc::posix_spawn_file_actions_adddup2(&mut actions, writer.as_raw_fd(), READY_FD);
+        let rc = libc::posix_spawn(&mut pid, program.as_ptr(), &actions, core::ptr::null(), argv.as_ptr(), envp.as_ptr());
+        libc::posix_spawn_file_actions_destroy(&mut actions);
+        rc
+    };
+    if rc != 0 { return Err(io::Error::from_raw_os_error(rc)); }
     drop(writer);
-    Ok(Session { child, endpoint, ready: Some(reader) })
+    drop(peer);
+    Ok(Session { child: pid, endpoint, ready: Some(reader) })
 }
 
 #[cfg(test)]
@@ -180,20 +190,25 @@ mod tests {
 
     #[test]
     fn child_receives_a_duplex_socket_at_fd_zero() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "read line; printf '%s' \"$line\" >&0"]);
-        let mut session = spawn_bridge(&mut command).unwrap();
+        let mut session = spawn_bridge(c"/bin/sh", &[c"-c", c"read line; printf '%s' \"$line\" >&0"]).unwrap();
         session.endpoint.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
         session.endpoint.write_all(b"bridge-capability\n").unwrap();
         let mut reply = [0u8; 17];
         session.endpoint.read_exact(&mut reply).unwrap();
         assert_eq!(&reply, b"bridge-capability");
-        assert!(session.child.wait().unwrap().success());
+        assert_eq!(exit_code(&session), 0);
+    }
+
+    fn exit_code(session: &Session) -> i32 {
+        let mut status = 0;
+        // SAFETY: blocking reap of the session's own child into a live local.
+        assert_eq!(unsafe { libc::waitpid(session.child, &mut status, 0) }, session.child);
+        libc::WEXITSTATUS(status)
     }
 
     #[test]
     fn failed_spawn_is_not_a_started_bridge() {
-        let error = spawn_bridge(&mut Command::new("/nonexistent-oxide-compositor-fixture"));
+        let error = spawn_bridge(c"/nonexistent-oxide-compositor-fixture", &[]);
         assert!(matches!(error, Err(ref e) if e.kind() == io::ErrorKind::NotFound));
     }
 
@@ -230,20 +245,16 @@ mod tests {
 
     #[test]
     fn the_child_inherits_a_writable_readiness_fd_past_stdio() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "printf R >&3"]);
-        let mut session = spawn_bridge(&mut command).unwrap();
+        let mut session = spawn_bridge(c"/bin/sh", &[c"-c", c"printf R >&3"]).unwrap();
         session.await_child_ready().unwrap();
-        assert!(session.child.wait().unwrap().success());
+        assert_eq!(exit_code(&session), 0);
     }
 
     /// The whole point of the notification: by the time the launcher proceeds,
     /// the monitor record the kernel wants is already queued on the bridge.
     #[test]
     fn monitor_data_is_queued_before_readiness_is_reported() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "printf MON >&0; printf R >&3"]);
-        let mut session = spawn_bridge(&mut command).unwrap();
+        let mut session = spawn_bridge(c"/bin/sh", &[c"-c", c"printf MON >&0; printf R >&3"]).unwrap();
         session.await_child_ready().unwrap();
         session.endpoint.set_read_timeout(Some(std::time::Duration::from_millis(1))).unwrap();
         let mut queued = [0u8; 3];
@@ -253,11 +264,23 @@ mod tests {
 
     #[test]
     fn a_child_that_dies_before_readiness_reports_the_child_not_a_timeout() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "exit 3"]);
-        let mut session = spawn_bridge(&mut command).unwrap();
+        let mut session = spawn_bridge(c"/bin/sh", &[c"-c", c"exit 3"]).unwrap();
         let error = session.await_child_ready().unwrap_err();
         assert_ne!(error.kind(), io::ErrorKind::TimedOut);
         assert!(error.to_string().contains("never became ready"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::binds_desktop;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn only_a_parentless_start_with_a_display_binds_the_bridge() {
+        assert!(binds_desktop(true, Some(OsStr::new(":0"))));
+        assert!(!binds_desktop(true, Some(OsStr::new(""))));
+        assert!(!binds_desktop(true, None), "a console program in a shell with no display");
+        assert!(!binds_desktop(false, Some(OsStr::new(":0"))), "a child joins its creator's desktop");
     }
 }

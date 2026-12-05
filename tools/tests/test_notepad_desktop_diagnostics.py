@@ -94,7 +94,8 @@ def test_readback_flag_reaches_compositor_in_the_session_user_environment():
     spec.loader.exec_module(acceptance)
     assert acceptance.desktop_launch_command() == acceptance.DESKTOP_LAUNCH
     command = acceptance.desktop_launch_command(True)
-    assert b'--setuid "$uid" --setgid "$gid" env OXIDE_COMPOSITOR_READBACK=1 /usr/local/bin/windows-notepad-smoke' in command
+    assert b'--setuid "$uid" --setgid "$gid" ' in command
+    assert b'env OXIDE_COMPOSITOR_READBACK=1 /windows/c/windows/system32/notepad.exe' in command
     assert b'--env' in command
 
     uart = Mock()
@@ -116,7 +117,7 @@ def test_measure_trace_reaches_actual_desktop_launch_independently_of_readback()
              patch.dict(acceptance.os.environ, {'OXIDE_NOTEPAD_READBACK': readback, 'OXIDE_NOTEPAD_GDI_TRACE': '1'}):
             acceptance.launch_on_desktop(uart, Mock(), Mock(), 200)
         command = uart.sendall.call_args.args[0]
-        assert b'OXIDE_GDI_TRACE=1 /usr/local/bin/windows-notepad-smoke' in command
+        assert b'OXIDE_GDI_TRACE=1 /windows/c/windows/system32/notepad.exe' in command
         assert (b'OXIDE_COMPOSITOR_READBACK=1' in command) == (readback == '1')
         assert command.index(b'--setgid "$gid"') < command.index(b'OXIDE_GDI_TRACE=1')
 
@@ -126,4 +127,4 @@ def test_winedebug_is_forwarded_to_the_guest_launch():
     acceptance = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(acceptance)
     command = acceptance.desktop_launch_command(wine_debug="+file,warn+heap")
-    assert b"env WINEDEBUG=+file,warn+heap /usr/local/bin/windows-notepad-smoke" in command
+    assert b"env WINEDEBUG=+file,warn+heap /windows/c/windows/system32/notepad.exe" in command
