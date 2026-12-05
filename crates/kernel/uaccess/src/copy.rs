@@ -70,3 +70,13 @@ pub fn copy_from_user_atomic(dst: &mut [u8], src: u64) -> usize {
     // through the raw copy's exception-table fixup rather than the VM resolver.
     dst.len() - unsafe { raw_copy_from_user(dst.as_mut_ptr(), src, dst.len()) }
 }
+
+/// Copy a resident prefix to user memory without resolving a page fault.
+/// Returns the copied prefix so callers can release backend locks, fault in the
+/// destination, and retry. # C: O(len)
+pub fn copy_to_user_atomic(dst: u64, src: &[u8]) -> usize {
+    let _atomic = hal::fault_reentry::disable_usercopy_faults(fault_cpu);
+    // SAFETY: src is live and readable; the guard sends a user fault through
+    // the raw copy's exception-table fixup instead of the VM resolver.
+    src.len() - unsafe { raw_copy_to_user(dst, src.as_ptr(), src.len()) }
+}

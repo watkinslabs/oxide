@@ -1,7 +1,7 @@
 use core::sync::atomic::Ordering;
 use vfs::file_ops::{FileIoctlCmd, FileIoctlReply, FileOps, FsmapRecord,
     FsmapRequest, FsmapSummary, HoleOrData};
-use vfs::{Inode, InodeRef, KResult, VfsError, WriteSource};
+use vfs::{Inode, InodeRef, KResult, ReadDestination, VfsError, WriteSource};
 use crate::rootfs::inode::data::Ext4FileData;
 use super::limits;
 use super::sync_file::{fs_err, ext4_sync_file};
@@ -371,6 +371,18 @@ impl FileOps for Ext4RegFileOps {
         // SAFETY: buffered reads may sleep here before taking any frame lock.
         let _invalidate = unsafe { d.frames.invalidate_lock.read() };
         d.frames.read_framed(off, buf)
+    }
+
+    fn read_destination_file(&self, file: &vfs::File, off: u64,
+        destination: &mut dyn ReadDestination, len: usize, _nonblock: bool) -> KResult<usize> {
+        let d = file.inode().private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        operational(d)?;
+        if file.inode().i_flags() & vfs::inode::S_DAX != 0 {
+            return vfs::file_ops::read_destination_file(self, file, off, destination, len, false);
+        }
+        // SAFETY: buffered reads may sleep here before taking any frame lock.
+        let _invalidate = unsafe { d.frames.invalidate_lock.read() };
+        d.frames.read_framed_destination(off, destination, len)
     }
 
     fn write(&self, inode: &Inode, off: u64, buf: &[u8]) -> KResult<usize> {
