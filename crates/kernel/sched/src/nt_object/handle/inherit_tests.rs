@@ -76,5 +76,6 @@ fn inheritance_and_adoption_account_named_handles_exactly_once() {
     drop(child);
     assert_eq!(parent.handle_count(handle), Some(1));
     drop(parent);
+    drop(object);
     assert!(namespace::lookup_object(path, NtObjectType::Event).is_none());
 }

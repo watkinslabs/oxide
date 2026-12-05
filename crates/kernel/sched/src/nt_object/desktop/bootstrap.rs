@@ -43,14 +43,14 @@ pub fn bootstrap_desktop<'a>(table: &'a NtHandleTable, station_path: &str, deskt
     if state==NamedObjectState::TypeMismatch { return Err(DesktopBootstrapError::TypeCollision); }
     let station_handle=match table.insert(station.clone(),station_access) {
         Some(handle)=>handle,
-        None=>{namespace::release_temporary(&station,false);return Err(DesktopBootstrapError::NoHandles);}
+        None=>return Err(DesktopBootstrapError::NoHandles),
     };
     let prepared=(|| {
         let (desktop,state)=namespace::create_desktop(&path,station.clone()).map_err(DesktopBootstrapError::Namespace)?;
         if state==NamedObjectState::TypeMismatch { return Err(DesktopBootstrapError::TypeCollision); }
         let desktop_handle=match table.insert(desktop.clone(),desktop_access) {
             Some(handle)=>handle,
-            None=>{namespace::release_temporary(&desktop,false);return Err(DesktopBootstrapError::NoHandles);}
+            None=>return Err(DesktopBootstrapError::NoHandles),
         };
         Ok((desktop,desktop_handle))
     })();

@@ -18,14 +18,19 @@ pub fn pipe_name(path: &str) -> Option<&str> {
 
 /// `NtCreateNamedPipeFile` admission against the name: open or create the
 /// pipe at `path` and admit one more server instance. Returns the pipe and
-/// whether this call created it. # C: O(N_namespace)
+/// whether this call created it. The device directory holds the pipe's name
+/// object while the pipe has a server instance. # C: O(N_pipes)
 pub fn create_pipe_instance(path: &str, config: NtPipeConfig, disposition: u32) -> Result<(Arc<NtPipe>, bool), u32> {
     if !matches!(disposition, FILE_OPEN | FILE_CREATE | FILE_OPEN_IF) { return Err(STATUS_INVALID_PARAMETER); }
-    if pipe_name(path).is_none() { return Err(STATUS_OBJECT_NAME_INVALID); }
+    let Some(name) = pipe_name(path) else { return Err(STATUS_OBJECT_NAME_INVALID); };
+    let mut trail: Trail = Vec::new();
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        let Some(pipe) = entry.object.pipe() else { return Err(STATUS_OBJECT_TYPE_MISMATCH); };
+    let Some(device) = namespace.pipe_dir.clone() else { return Err(STATUS_OBJECT_NAME_INVALID); };
+    trail.push(Arc::clone(&device));
+    if let Some(existing) = tree::child(&mut namespace, &device, name, true) {
+        trail.push(Arc::clone(&existing));
+        let Some(pipe) = existing.pipe() else { return Err(STATUS_OBJECT_TYPE_MISMATCH); };
         if pipe.config().max_instances <= pipe.instances() { return Err(STATUS_INSTANCE_NOT_AVAILABLE); }
         if pipe.config().sharing != config.sharing || disposition == FILE_CREATE { return Err(STATUS_ACCESS_DENIED); }
         if !pipe.reserve_instance(true) { return Err(STATUS_INSTANCE_NOT_AVAILABLE); }
@@ -35,24 +40,28 @@ pub fn create_pipe_instance(path: &str, config: NtPipeConfig, disposition: u32) 
     let pipe = Arc::new(NtPipe::new(config));
     pipe.reserve_instance(false);
     let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    namespace.objects.push(NamedObject { path: path.into(), object: NtObject::new_named_pipe(id, Arc::clone(&pipe)), permanent: false });
+    let object = NtObject::new_named_pipe(id, Arc::clone(&pipe));
+    tree::link(&mut namespace, &device, name.into(), &object, true);
     Ok((pipe, true))
 }
 
-/// Name `pipe` is published under below the device, while it is
-/// published. # C: O(N_namespace)
-pub fn published_pipe_name(pipe: &Arc<NtPipe>) -> Option<String> {
-    let namespace = OBJECT_NAMESPACE.lock();
-    let entry = namespace.objects.iter().find(|entry| entry.object.pipe().is_some_and(|named| Arc::ptr_eq(&named, pipe)))?;
-    pipe_name(&entry.path).map(String::from)
+fn pipe_object(namespace: &mut Namespace, pipe: &Arc<NtPipe>) -> Option<(String, Arc<NtObject>)> {
+    let device = namespace.pipe_dir.clone()?;
+    tree::children(namespace, &device).into_iter().find(|(_, object)| object.pipe().is_some_and(|named| Arc::ptr_eq(&named, pipe)))
 }
 
-/// Drop one server instance; the last one unpublishes the name. # C: O(N_namespace)
+/// Name `pipe` is published under below the device, while it is
+/// published. # C: O(N_pipes)
+pub fn published_pipe_name(pipe: &Arc<NtPipe>) -> Option<String> {
+    let found = { let mut namespace = OBJECT_NAMESPACE.lock(); pipe_object(&mut namespace, pipe) };
+    found.map(|(name, _)| name)
+}
+
+/// Drop one server instance; the last one unpublishes the name. # C: O(N_pipes)
 pub fn release_pipe_instance(pipe: &Arc<NtPipe>) {
+    let mut held = None; let mut released = (None, None);
     let mut namespace = OBJECT_NAMESPACE.lock();
     if pipe.release_instance() != 0 { return; }
-    if let Some(index) = namespace.objects.iter().position(|entry|
-        entry.object.pipe().is_some_and(|named| Arc::ptr_eq(&named, pipe))) {
-        namespace.objects.remove(index);
-    }
+    if let Some((_, object)) = pipe_object(&mut namespace, pipe) { released = tree::unlink(&mut namespace, &object); held = Some(object); }
+    drop(namespace); drop(released); drop(held);
 }

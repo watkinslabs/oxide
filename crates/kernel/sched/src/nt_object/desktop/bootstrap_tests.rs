@@ -12,7 +12,7 @@ fn bootstrap_reopens_same_desktop_for_two_processes_and_preserves_other_handles(
     let desktop=second.desktop.clone();drop(first);
     assert_eq!(b.handle_count(second.desktop_handle),Some(1));
     assert!(Arc::ptr_eq(&namespace::lookup_object("\\Windows\\bootstrap_shared_station\\Default",super::super::super::NtObjectType::Desktop).unwrap(),&desktop));
-    second.commit();assert_eq!(b.live_handle_count(),2);drop(b);
+    second.commit();assert_eq!(b.live_handle_count(),2);drop(b);drop((desktop,thread));
     assert!(namespace::lookup_object("\\Windows\\bootstrap_shared_station\\Default",super::super::super::NtObjectType::Desktop).is_none());
 }
 

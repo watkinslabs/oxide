@@ -89,6 +89,8 @@ fn temporary_named_object_name_survives_until_last_handle_closes() {
     assert!(table.close(first));
     assert!(lookup_object(path, NtObjectType::Event).is_some());
     assert!(table.close(second));
+    assert!(lookup_object(path, NtObjectType::Event).is_some(), "the caller's reference keeps the name");
+    drop(object);
     assert!(lookup_object(path, NtObjectType::Event).is_none());
 }
 
@@ -112,6 +114,7 @@ fn one_process_closing_its_handle_does_not_unlink_an_object_another_still_holds(
     assert!(first_process.close(first));
     assert!(lookup_object(path, NtObjectType::Event).is_some(), "the second process still holds it");
     assert!(second_process.close(second));
+    drop(object);
     assert!(lookup_object(path, NtObjectType::Event).is_none());
 }
 
@@ -130,6 +133,7 @@ fn a_process_exiting_does_not_unlink_an_object_another_process_still_holds() {
     }
     assert!(lookup_object(path, NtObjectType::Event).is_some());
     assert!(survivor.close(survivor_handle));
+    drop(object);
     assert!(lookup_object(path, NtObjectType::Event).is_none());
 }
 
@@ -148,6 +152,7 @@ fn permanent_named_object_survives_final_handle_until_made_temporary() {
     let handle = table.insert(reopened.clone(), 0x0001_0000).unwrap();
     make_temporary(&reopened);
     assert!(table.close(handle));
+    drop((reopened, retained));
     assert!(lookup_object(path, NtObjectType::Event).is_none());
 }
 
@@ -220,7 +225,7 @@ fn named_symbolic_link_publication_reuses_identity_and_preserves_target() {
 #[test]
 fn symbolic_link_walk_replaces_link_and_retains_suffix_case_insensitively() {
     let target = NtObject::new_symbolic_link(9401, "\\Device\\HarddiskVolume1".into());
-    let (_, state) = publish("\\??\\walk_link", target);
+    let (_link, state) = publish("\\??\\walk_link", target);
     assert_eq!(state, NamedObjectState::Created);
     assert_eq!(resolve_symbolic_links("\\??\\WALK_LINK\\Windows\\x").unwrap(),
         "\\Device\\HarddiskVolume1\\Windows\\x");
@@ -230,18 +235,19 @@ fn symbolic_link_walk_replaces_link_and_retains_suffix_case_insensitively() {
 fn symbolic_link_walk_bounds_cycles_and_long_chains() {
     let first = NtObject::new_symbolic_link(9402, "\\??\\walk_b".into());
     let second = NtObject::new_symbolic_link(9403, "\\??\\walk_a".into());
-    assert_eq!(publish("\\??\\walk_a", first).1, NamedObjectState::Created);
-    assert_eq!(publish("\\??\\walk_b", second).1, NamedObjectState::Created);
+    let walk_a = publish("\\??\\walk_a", first); assert_eq!(walk_a.1, NamedObjectState::Created);
+    let walk_b = publish("\\??\\walk_b", second); assert_eq!(walk_b.1, NamedObjectState::Created);
     // A cycle runs to the substitution bound, as any chain that long does.
     assert_eq!(resolve_symbolic_links("\\??\\walk_a\\leaf"), Err(SymbolicLinkResolutionError::Depth));
 
+    let mut chain = alloc::vec::Vec::new();
     for index in 0..=MAX_SYMBOLIC_LINK_DEPTH {
         let name = alloc::format!("\\??\\walk_depth_{index}");
         let target = if index == MAX_SYMBOLIC_LINK_DEPTH {
             "\\Device\\depth_terminal".into()
         } else { alloc::format!("\\??\\walk_depth_{}", index + 1) };
-        assert_eq!(publish(&name, NtObject::new_symbolic_link(9500 + index as u64, target)).1,
-            NamedObjectState::Created);
+        let published = publish(&name, NtObject::new_symbolic_link(9500 + index as u64, target));
+        assert_eq!(published.1, NamedObjectState::Created); chain.push(published.0);
     }
     assert_eq!(resolve_symbolic_links("\\??\\walk_depth_0"), Err(SymbolicLinkResolutionError::Depth));
 }
@@ -249,7 +255,7 @@ fn symbolic_link_walk_bounds_cycles_and_long_chains() {
 #[test]
 fn symbolic_link_walk_does_not_follow_the_link_when_target_is_not_in_path() {
     let link = NtObject::new_symbolic_link(9404, "\\Device\\Target".into());
-    assert_eq!(publish("\\??\\walk_leaf", link).1, NamedObjectState::Created);
+    let (_link, state) = publish("\\??\\walk_leaf", link); assert_eq!(state, NamedObjectState::Created);
     assert_eq!(resolve_symbolic_links("\\??\\walk_leaf").unwrap(), "\\Device\\Target");
 }
 
@@ -317,10 +323,12 @@ fn boot_event_name_lives_as_long_as_a_handle_to_it() {
     assert!(launcher.close(held));
     assert!(lookup_object(path, NtObjectType::Event).is_some(), "the service manager's handle keeps the name");
     assert!(services.close(inherited));
-    assert!(lookup_object(path, NtObjectType::Event).is_none(), "the generation ended with the last handle");
+    let first = Arc::downgrade(&event); drop(event);
+    assert!(first.upgrade().is_none());
+    assert!(lookup_object(path, NtObjectType::Event).is_none(), "the generation ended with the last reference");
     let (fresh, state) = create_event(path, true, false);
     assert_eq!(state, NamedObjectState::Created);
-    assert!(!core::ptr::eq(event.as_ref(), fresh.as_ref()));
+    assert!(first.upgrade().is_none() && fresh.handle_refs.load(core::sync::atomic::Ordering::Acquire) == 0);
     let table = super::super::NtHandleTable::new();
     assert!(table.close(table.insert(fresh, 0x001f_0003).unwrap()));
 }
@@ -350,3 +358,35 @@ fn permanent_device_link_outlives_its_handle_and_reaches_the_device() {
 
 #[path = "sessions.rs"]
 mod sessions;
+
+/// A name holds its parent directory: a temporary directory whose own last
+/// outside reference is gone stays linked while a named child lives in it,
+/// and goes with that child.
+#[test]
+fn a_named_child_pins_its_temporary_parent_directory() {
+    let dir_path = "\\BaseNamedObjects\\b3922_private_dir";
+    let child_path = "\\BaseNamedObjects\\b3922_private_dir\\child";
+    let (dir, state) = publish(dir_path, NtObject::new(NtObjectType::Directory, 9901));
+    assert_eq!(state, NamedObjectState::Created);
+    let (child, state) = create_event(child_path, false, false);
+    assert_eq!(state, NamedObjectState::Created);
+    let weak_dir = Arc::downgrade(&dir); drop(dir);
+    assert!(weak_dir.upgrade().is_some(), "the child's name holds the directory");
+    assert!(lookup_directory(dir_path).is_some());
+    assert!(lookup_object(child_path, NtObjectType::Event).is_some());
+    assert_eq!(object_name(&child).as_deref(), Some(child_path));
+    drop(child);
+    assert!(weak_dir.upgrade().is_none(), "the last child going releases the directory");
+    assert!(lookup_directory(dir_path).is_none());
+}
+
+/// Every directory lists only its children, the root included, with the
+/// object type's own name.
+#[test]
+fn directory_listing_has_no_self_entry_and_names_every_type() {
+    let root = lookup_directory("\\").unwrap();
+    assert!(directory_entries(&root).iter().all(|(name, _)| !name.is_empty()));
+    let (_keyed, _) = create_keyed_event("\\BaseNamedObjects\\b3922_keyed");
+    assert!(directory_entries(&lookup_directory("\\BaseNamedObjects").unwrap())
+        .iter().any(|(name, kind)| name == "b3922_keyed" && kind == "KeyedEvent"));
+}

@@ -35,9 +35,18 @@ const CRIT_SEC_KEYED_EVENT: &str = "\\KernelObjects\\CritSecOutOfMemoryEvent";
 /// `\??` links: `GLOBALROOT` to the root, `Global` to `\??` itself.
 const DOS_ROOT_LINKS: [(&str, &str); 2] = [("\\??\\GLOBALROOT", "\\"), ("\\??\\Global", DOS_DEVICES)];
 
+/// Link a permanent seeded object at `path`, whose directory exists.
 fn push(namespace: &mut Namespace, path: String, make: impl FnOnce(u64) -> Arc<NtObject>) {
     let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    namespace.objects.push(NamedObject { path, object: make(id), permanent: true });
+    let object = make(id);
+    if path == "\\" { namespace.root = Some(object); return; }
+    let mut trail = Vec::new();
+    let Place::Free(parent, leaf) = place(namespace, &path, false, &mut trail) else {
+        hal::kassert!(false, "seeded object namespace path is not free below a directory");
+        return;
+    };
+    if path == super::super::pipe::uapi::NAMED_PIPE_DEVICE { namespace.pipe_dir = Some(Arc::clone(&object)); }
+    tree::link(namespace, &parent, leaf, &object, true);
 }
 
 fn directory(namespace: &mut Namespace, path: String) { push(namespace, path, |id| NtObject::new(NtObjectType::Directory, id)); }
@@ -71,7 +80,7 @@ fn session(namespace: &mut Namespace, id: u32) {
 
 /// Populate the namespace once. # C: O(seeded names)
 pub(super) fn seed(namespace: &mut Namespace) {
-    if !namespace.objects.is_empty() { return; }
+    if namespace.root.is_some() { return; }
     for path in DIRECTORIES { directory(namespace, path.into()); }
     session(namespace, SYSTEM_SESSION);
     session(namespace, DEFAULT_SESSION);

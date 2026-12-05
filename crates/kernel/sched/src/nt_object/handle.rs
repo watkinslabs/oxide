@@ -119,21 +119,14 @@ impl NtHandleTable {
     pub fn new_job(&self) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         let job = NtJob::new();
-        Arc::new(NtObject { kind: NtObjectType::Job, id, event: Some(job.sync()), semaphore: None, mutant: None,
-            timer: None, completion: None, activation: None, token: None, job: Some(job), pipe: None, pipe_endpoint: None, file: None, file_info: None,
-            section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(NtObject { event: Some(job.sync()), job: Some(job), ..NtObject::bare(NtObjectType::Job, id) })
     }
 
     /// Wrap one pipe end in a handle object. # C: O(1)
     pub fn new_named_pipe_endpoint(&self, endpoint: NtPipeEndpoint) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         let pipe = Arc::clone(endpoint.pipe());
-        Arc::new(NtObject { kind: NtObjectType::NamedPipe, id, event: None, semaphore: None,
-            mutant: None, timer: None, completion: None, activation: None, token: None, job: None,
-            pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), file: None, file_info: None, section: None,
-            symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(NtObject { pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), ..NtObject::bare(NtObjectType::NamedPipe, id) })
     }
 
     /// Allocate a waitable NT timer with a stable identity. # C: O(1)
@@ -144,9 +137,7 @@ impl NtHandleTable {
 
     pub fn new_completion_port(&self, concurrency: u32) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        Arc::new(NtObject { kind: NtObjectType::CompletionPort, id, event: None, semaphore: None,
-            mutant: None, timer: None, completion: Some(Arc::new(NtCompletionPort::new(concurrency))), activation: None, token: None, job: None,
-            file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(NtObject { completion: Some(Arc::new(NtCompletionPort::new(concurrency))), ..NtObject::bare(NtObjectType::CompletionPort, id) })
     }
 
     /// Allocate an activation-context identity with one caller reference. # C: O(1)
