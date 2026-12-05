@@ -380,8 +380,8 @@ fn register(call: NtCall) -> u64 {
         },
     });
     if uaccess::put_user_u64(call.args.a0, token).is_err() { let mut waits = cur.thread_group.nt_callbacks.lock(); waits.retain(|wait| wait.token != token); return STATUS_INVALID_PARAMETER; }
-    if object.is_signaled_at(cur.tid as u64, timekeeper::monotonic_ns())
-        && object.try_wait_at(cur.tid as u64, timekeeper::monotonic_ns()) {
+    if sched::nt_object::Select::new(alloc::vec![object.clone()], sched::nt_object::SelectOp::Any, cur.tid as u64)
+        .try_satisfy(timekeeper::monotonic_ns()).is_some() {
         if cur.nt_apc_queue.push(sched::nt_apc::Apc { routine: call.args.a2,
             argument1: call.args.a3, argument2: 0, argument3: 0, flags: 0 }).is_err() {
             cur.thread_group.nt_callbacks.lock().retain(|wait| wait.token != token);

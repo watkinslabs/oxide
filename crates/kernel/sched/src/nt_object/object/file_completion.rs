@@ -55,6 +55,10 @@ impl NtObject {
         let mut state = self.file_completion.lock();
         if !overlapped || state.port.is_some() { return Err(CompletionRefusal::Refused); }
         state.port = Some((port, key));
+        let skip_sync = state.modes & FILE_SKIP_SET_EVENT_ON_HANDLE != 0;
+        drop(state);
+        // Binding a port signals the object's own sync.
+        if let (false, Some(sync)) = (skip_sync, self.sync()) { sync.set(); }
         Ok(())
     }
 
@@ -62,6 +66,8 @@ impl NtObject {
     /// object takes modes. # C: O(1)
     pub fn add_completion_modes(&self, modes: u32) -> Result<(), CompletionRefusal> {
         if !self.overlapped().ok_or(CompletionRefusal::NotFile)? { return Err(CompletionRefusal::Refused); }
+        // Skipping the handle's signal leaves its sync unsignaled from now on.
+        if modes & FILE_SKIP_SET_EVENT_ON_HANDLE != 0 { if let Some(sync) = self.sync() { sync.reset(); } }
         self.file_completion.lock().modes |= modes & COMPLETION_MODES;
         Ok(())
     }

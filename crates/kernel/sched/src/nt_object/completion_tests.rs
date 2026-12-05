@@ -1,7 +1,10 @@
-//! Last-handle close of a completion port abandons its blocked removers.
+//! Completion-port removers: hand-off to the latest remover, last-handle
+//! abandonment, APC ordering.
 
 use super::*;
 use crate::nt_object::NtHandleTable;
+
+const PACKET: NtCompletionPacket = NtCompletionPacket { key: 1, overlapped: 2, status: 0, information: 3 };
 
 /// Closing one of two handles leaves removers waiting; closing the last
 /// wakes them as abandoned, and the wait reports it without blocking.
@@ -13,41 +16,63 @@ fn closing_the_last_port_handle_abandons_its_removers() {
     let first = table.insert(object.clone(), 0).unwrap();
     let second = table.insert(object, 0).unwrap();
     let epoch = port.epoch();
+    let remover = port.begin_remove().unwrap_err();
     assert!(table.close(first));
     assert!(!port.abandoned_since(epoch), "another handle keeps the port open");
     assert!(table.close(second));
     assert!(port.abandoned_since(epoch), "last close must abandon the waiter");
     // SAFETY: hosted process context; the predicate is already true.
-    assert_eq!(unsafe { port.wait(epoch, 0, || 0) }, PortWait::Abandoned);
+    assert_eq!(unsafe { port.wait(&remover, epoch, 0, || 0, None) }, PortWait::Abandoned);
 }
 
-/// A remover that starts after the close is not abandoned by it.
+/// A packet posted while a remover waits is handed to it: a thread that
+/// calls remove afterwards finds nothing to steal, and the woken remover
+/// owns the packet.
 #[test]
-fn a_later_remover_is_not_abandoned_by_an_earlier_close() {
+fn a_post_hands_the_packet_to_the_waiting_remover() {
     let port = NtCompletionPort::new(0);
-    port.last_handle_closed();
     let epoch = port.epoch();
-    assert!(!port.abandoned_since(epoch));
-    port.post(NtCompletionPacket { key: 1, overlapped: 2, status: 0, information: 3 });
-    // SAFETY: hosted process context; a packet is queued.
-    assert_eq!(unsafe { port.wait(epoch, 0, || 0) }, PortWait::Ready);
+    let remover = port.begin_remove().unwrap_err();
+    port.post(PACKET);
+    assert_eq!(port.try_remove(), None, "a later remover must not steal the handed packet");
+    assert!(!port.is_signaled(), "a handed packet does not signal the port");
+    // SAFETY: hosted process context; the remover already holds its packet.
+    assert_eq!(unsafe { port.wait(&remover, epoch, 0, || 0, None) }, PortWait::Ready(PACKET));
 }
 
-
-/// An APC queued to an alertable remover ends its wait; a queued packet
-/// outranks an APC already pending.
+/// Removers are served last in, first out.
 #[test]
-fn an_apc_ends_an_alertable_remove_but_not_a_ready_one() {
+fn the_latest_remover_is_served_first() {
+    let port = NtCompletionPort::new(0);
+    let older = port.begin_remove().unwrap_err();
+    let newer = port.begin_remove().unwrap_err();
+    port.post(PACKET);
+    assert_eq!(port.end_remove(&older), None);
+    assert_eq!(port.end_remove(&newer), Some(PACKET));
+}
+
+/// A remover withdrawing (timeout) after a post handed it a packet still
+/// returns the packet.
+#[test]
+fn a_withdrawal_racing_a_post_keeps_the_packet() {
+    let port = NtCompletionPort::new(0);
+    let remover = port.begin_remove().unwrap_err();
+    port.post(PACKET);
+    assert_eq!(port.end_remove(&remover), Some(PACKET));
+    port.post(PACKET);
+    assert_eq!(port.depth(), 1, "after withdrawal posts queue again");
+}
+
+/// An APC queued to an alertable remover ends its wait.
+#[test]
+fn an_apc_ends_an_alertable_remove() {
     let port = NtCompletionPort::new(0);
     let epoch = port.epoch();
-    let mut checks = 0;
-    let clock = core::cell::Cell::new(0u64);
-    let now = || { clock.set(clock.get() + 1); clock.get() };
-    // The APC arrives after the remover went to sleep.
-    // SAFETY: hosted process context; the deadline bounds the loop.
-    let outcome = unsafe { port.wait_alertable(epoch, 1_000, now, || { checks += 1; checks > 1 }) };
-    assert_eq!(outcome, PortWait::UserApc);
-    port.post(NtCompletionPacket { key: 1, overlapped: 2, status: 0, information: 3 });
-    // SAFETY: as above; a packet is queued.
-    assert_eq!(unsafe { port.wait_alertable(epoch, 0, || 0, || true) }, PortWait::Ready);
+    let queue = crate::nt_apc::Queue::new();
+    let _ = queue.push(crate::nt_apc::Apc { routine: 1, argument1: 0, argument2: 0, argument3: 0, flags: 0 });
+    let remover = port.begin_remove().unwrap_err();
+    // SAFETY: hosted process context; the APC is already queued.
+    assert_eq!(unsafe { port.wait(&remover, epoch, 0, || 1, Some(&queue)) }, PortWait::UserApc);
+    port.post(PACKET);
+    assert_eq!(port.depth(), 1, "a withdrawn remover takes no packet");
 }

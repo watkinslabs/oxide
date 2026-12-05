@@ -48,7 +48,7 @@ pub struct NtKeyedEvent {
 
 /// How one side of a rendezvous ended.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum KeyedOutcome { Paired, TimedOut, Interrupted }
+pub enum KeyedOutcome { Paired, TimedOut, Interrupted, UserApc }
 
 impl Default for NtKeyedEvent {
     fn default() -> Self { Self::new() }
@@ -83,20 +83,25 @@ impl NtKeyedEvent {
         paired
     }
 
-    /// Park this side until a partner claims it or the deadline passes. A
-    /// deadline of zero never expires. # C: O(N_wakeups * N_parked)
+    /// Park this side until a partner claims it, the deadline passes, or a
+    /// user APC is queued to an alertable caller (`apc`); a pairing outranks
+    /// the APC. A deadline of zero never expires. # C: O(N_wakeups * N_parked)
     /// # SAFETY: caller is process context holding no lock a waker needs.
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     pub unsafe fn rendezvous(&self, process: u32, key: u64, release: bool,
-                             deadline_ns: u64, now: impl Fn() -> u64) -> KeyedOutcome {
+                             deadline_ns: u64, now: impl Fn() -> u64, apc: Option<&crate::nt_apc::Queue>) -> KeyedOutcome {
         if self.try_pair(process, key, release) { return KeyedOutcome::Paired; }
         let seq = self.next_seq.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         self.parked.lock().push(KeyedWaiter { process, key, release, matched: false, seq });
         // SAFETY: the rendezvous point outlives this wait and the predicate
         // takes only the parked-list lock, which no waker holds across a wake.
+        let mut alerted = false;
         let outcome = unsafe {
-            crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, now,
-                || self.parked.lock().iter().any(|entry| entry.seq == seq && entry.matched))
+            crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, &now, || {
+                if self.parked.lock().iter().any(|entry| entry.seq == seq && entry.matched) { return true; }
+                alerted = apc.is_some_and(|queue| queue.alertable_pending(now()));
+                alerted
+            })
         };
         let mut parked = self.parked.lock();
         let claimed = parked.iter().any(|entry| entry.seq == seq && entry.matched);
@@ -106,6 +111,7 @@ impl NtKeyedEvent {
         // already consumed its half of the pairing, so the claim wins over
         // the expiry: reporting a timeout here would drop that wake.
         if claimed { return KeyedOutcome::Paired; }
+        if alerted { return KeyedOutcome::UserApc; }
         match outcome {
             crate::WaitOutcome::Ready => KeyedOutcome::Paired,
             crate::WaitOutcome::TimedOut => KeyedOutcome::TimedOut,

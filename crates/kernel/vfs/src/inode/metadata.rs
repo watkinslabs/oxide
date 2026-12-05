@@ -73,6 +73,8 @@ impl Inode {
 
     /// Canonical inode-owned Windows open/share state. # C: O(1)
     pub fn windows_share_context(&self) -> &super::windows_share::WindowsShareContext { &self.i_windows_share }
+    /// NT byte-range locks of every open of this inode. # C: O(1)
+    pub fn windows_lock_context(&self) -> &super::windows_locks::WindowsLockContext { &self.i_windows_locks }
     /// Read the inode-owned Windows file attributes. # C: O(1)
     pub fn windows_attributes(&self) -> super::windows_attributes::WindowsFileAttributes {
         super::windows_attributes::WindowsFileAttributes::from_raw(

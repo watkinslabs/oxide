@@ -24,7 +24,6 @@ const STATUS_NOT_FOUND: u64 = 0xc000_0225;
 const STATUS_END_OF_FILE: u64 = 0xc000_0011;
 const FILE_READ_DATA: u32 = 0x0001;
 const FILE_WRITE_DATA: u32 = 0x0002;
-const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 const FILE_LIST_DIRECTORY: u32 = 0x0001;
 const FILE_APPEND_DATA: u32 = 0x0004;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
@@ -182,7 +181,7 @@ fn native_fs_control(call: NtCall) -> u64 {
     };
     let handle = sched::nt_object::NtHandle::from_raw(request.file);
     let table = cur.thread_group.nt_handles();
-    let Some(object) = table.get(handle, 0) else { return STATUS_INVALID_HANDLE; };
+    let object = match table.get_checked(handle, None, crate::nt_file_policy::ioctl_access(request.code)) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let code = request.code;
     let (input, output) = (request.input, request.output);
     let input_length = u64::from(request.input_length);
@@ -793,7 +792,7 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     if class == crate::nt_file_name::UNIX_NAME_INFORMATION { return crate::nt_file_name_vfs::query_unix_name(&table, native, io_status, information, length); }
-    let object = match table.get_checked(native, None, FILE_READ_ATTRIBUTES) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+    let object = match table.get_checked(native, None, 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.condrv().is_some() { return u64::from(crate::nt_condrv::file_information()); }
     if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
         let Some(endpoint) = object.pipe_endpoint() else { return STATUS_INVALID_PARAMETER; };

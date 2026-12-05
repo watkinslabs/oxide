@@ -19,7 +19,7 @@ mod named;
 pub mod uapi;
 
 pub use config::NtPipeConfig;
-pub use endpoint::NtPipeEndpoint;
+pub use endpoint::{NtPipeEndpoint, Retirement as NtPipeRetirement};
 pub use instance::{NtPipeInstance, NtPipeLocalInfo, NtPipePeek, NtPipeSide};
 pub use io::{Issued, PipeCompletion, PipeOp, PipeResult};
 pub use named::{NtPipe, NtPipeWait};

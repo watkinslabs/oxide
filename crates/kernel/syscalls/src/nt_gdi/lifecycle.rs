@@ -44,15 +44,14 @@ impl ClientGate {
         let current = sched::live::current().ok_or(ClientError::NoCurrentProcess)?;
         if !current.is_nt_personality() || current.tid == 0 { return Err(ClientError::NoCurrentProcess); }
         let tid = current.tid as u64;
-        let outcome = unsafe { current.thread_group.nt_peb_lock.wait(tid, 0, timekeeper::monotonic_ns) };
-        if outcome != sched::WaitOutcome::Ready { return Err(ClientError::InvalidBinding); }
+        if !current.thread_group.acquire_peb_lock(tid) { return Err(ClientError::InvalidBinding); }
         Ok(Self { group: Arc::clone(&current.thread_group), tid })
     }
 
 }
 
 impl Drop for ClientGate {
-    fn drop(&mut self) { let _ = self.group.nt_peb_lock.release(self.tid); }
+    fn drop(&mut self) { let _ = self.group.release_peb_lock(self.tid); }
 }
 
 pub(super) fn entry_for_current(entries: &mut Vec<super::GdiEntry>, group: &Arc<sched::thread_group::ThreadGroup>) -> Result<usize, ClientError> {

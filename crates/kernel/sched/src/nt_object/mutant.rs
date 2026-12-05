@@ -3,8 +3,6 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList as TaskListClass};
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-use crate::live::WaitList;
 
 /// Mutants each NT thread owns, keyed by owner tid: the per-thread owned list
 /// thread termination walks to abandon them. Entries are added when a thread
@@ -25,8 +23,6 @@ pub struct NtMutant {
     /// Self reference for the owner index; empty for an untracked mutant.
     this: Weak<NtMutant>,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    waiters: WaitList,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     blocks: super::WaitBlocks,
 }
 
@@ -45,8 +41,6 @@ impl NtMutant {
     fn with_index(owner: Option<u64>, this: Weak<NtMutant>) -> Self {
         Self { owner: AtomicU64::new(owner.unwrap_or(0)), recursion: AtomicU32::new(if owner.is_some() { 1 } else { 0 }),
             abandoned: AtomicBool::new(false), abandoned_grant: AtomicBool::new(false), this,
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new(),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             blocks: super::WaitBlocks::new() }
     }
@@ -127,7 +121,7 @@ impl NtMutant {
         self.recursion.store(0, Ordering::Release);
         self.owner.store(0, Ordering::Release);
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        { self.waiters.wake_all(); self.blocks.wake(); }
+        self.blocks.wake();
     }
 
     /// Wait blocks of the multi-object waits naming this mutant. # C: O(1)
@@ -152,27 +146,6 @@ pub const fn nt_count(recursion: u32) -> i32 { 1i32.wrapping_sub(recursion as i3
 /// The recursion count the Wine server protocol carries for an NT count;
 /// its client converts back with `1 - count`. # C: O(1)
 pub const fn server_count(nt: i32) -> u32 { 1i32.wrapping_sub(nt) as u32 }
-
-impl NtMutant {
-
-    /// Wait and acquire using the scheduler predicate protocol. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context and keeps this object alive through the wait.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait(&self, tid: u64, deadline_ns: u64, now: impl Fn() -> u64) -> crate::WaitOutcome {
-        // SAFETY: the predicate only accesses this live mutant and its owned wait list.
-        unsafe { crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, now, || self.try_acquire(tid)) }
-    }
-
-    /// Alertable mutant wait with a distinct native APC outcome. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context and keeps this object alive.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_alertable(&self, tid: u64, deadline_ns: u64, now: impl Fn() -> u64,
-                                 apc: impl FnMut() -> bool) -> crate::NtWaitOutcome {
-        // SAFETY: forwarded to the scheduler alertable wait contract.
-        unsafe { crate::live::wait_event_interruptible_until_user_apc(&self.waiters,
-            deadline_ns, now, apc, || self.try_acquire(tid)) }
-    }
-}
 
 /// Abandon every NT mutant thread `tid` still owns: clear the owner, mark it
 /// abandoned and wake its waiters. Runs on both thread-exit paths.

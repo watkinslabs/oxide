@@ -10,8 +10,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// One-way completion waking every NT waiter and registered wait block.
 pub struct NtCompletion {
     completed: AtomicBool,
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    waiters: crate::live::WaitList,
     /// Wait blocks of multi-object waits naming this completion's object.
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     blocks: crate::nt_object::WaitBlocks,
@@ -25,8 +23,6 @@ impl NtCompletion {
         Self {
             completed: AtomicBool::new(false),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: crate::live::WaitList::new(),
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             blocks: crate::nt_object::WaitBlocks::new(),
             #[cfg(test)]
             woken_lists: core::sync::atomic::AtomicUsize::new(0),
@@ -36,8 +32,6 @@ impl NtCompletion {
     /// Publish terminal state once and wake every NT waiter. # C: O(N_waiters)
     pub fn complete(&self) -> bool {
         if self.completed.swap(true, Ordering::AcqRel) { return false; }
-        #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        self.waiters.wake_all();
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
         self.wake_watchers();
         true
@@ -58,26 +52,6 @@ impl NtCompletion {
 
     /// Test whether terminal state was published. # C: O(1)
     pub fn is_complete(&self) -> bool { self.completed.load(Ordering::Acquire) }
-
-    /// Wait for completion with native NT timeout semantics. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context and retains the completion's owner.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait(&self, deadline_ns: u64, now: impl Fn() -> u64) -> crate::WaitOutcome {
-        // SAFETY: this owner-held wait list outlives the predicate wait and
-        // completion has no lock that the scheduler wake path must acquire.
-        unsafe { crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, now, || self.is_complete()) }
-    }
-
-    /// Alertable wait variant returning the native APC outcome. # C: O(N_wakeups)
-    /// # SAFETY: caller is process context and retains the completion's owner.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_alertable(&self, deadline_ns: u64, now: impl Fn() -> u64,
-                                 apc: impl FnMut() -> bool) -> crate::NtWaitOutcome {
-        // SAFETY: forwarded to the shared alertable wait loop with a stable
-        // owner-held completion predicate and no caller lock held.
-        unsafe { crate::live::wait_event_interruptible_until_user_apc(
-            &self.waiters, deadline_ns, now, apc, || self.is_complete()) }
-    }
 }
 
 impl Default for NtCompletion { fn default() -> Self { Self::new() } }
@@ -117,7 +91,6 @@ mod tests {
         assert!(completion.complete());
         assert!(completion.is_complete());
         assert!(!completion.complete());
-        assert!(matches!(unsafe { completion.wait(0, || 0) }, crate::WaitOutcome::Ready));
     }
 
     use alloc::sync::Arc;
@@ -152,11 +125,5 @@ mod tests {
         assert_eq!(task.nt_termination.done.woken_lists.load(Ordering::Relaxed), 1);
         assert!(!task.nt_termination.complete());
         assert_eq!(task.nt_termination.done.woken_lists.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn incomplete_task_wait_honors_an_expired_deadline() {
-        let completion = NtCompletion::new();
-        assert!(matches!(unsafe { completion.wait(10, || 10) }, crate::WaitOutcome::TimedOut));
     }
 }

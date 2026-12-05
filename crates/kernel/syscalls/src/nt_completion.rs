@@ -70,16 +70,7 @@ fn remove_io_completion(call: NtCall) -> u64 {
         let Ok(timeout) = syscall::UserPtr::<i64>::new(request.timeout) else { return STATUS_INVALID_PARAMETER; };
         match crate::nt_dispatch::wait_deadline(Some(timeout)) { Ok(value) => value, Err(status) => return status }
     };
-    let epoch = port.epoch();
-    let packet = if let Some(packet) = port.try_remove() { packet } else {
-        // SAFETY: the completion port remains alive through the wait and owns the scheduler wait list used by this predicate.
-        let outcome = unsafe { port.wait(epoch, deadline, timekeeper::monotonic_ns) };
-        if outcome == sched::nt_object::PortWait::TimedOut { return STATUS_TIMEOUT; }
-        let Some(packet) = port.try_remove() else {
-            return if port.abandoned_since(epoch) { STATUS_ABANDONED_WAIT_0 } else { STATUS_TIMEOUT };
-        };
-        packet
-    };
+    let packet = match take_packet(&port, deadline, None) { Ok(packet) => packet, Err(status) => return status };
     if uaccess::put_user_u64(request.key, packet.key).is_err()
         || uaccess::put_user_u64(request.value, packet.overlapped).is_err()
         || uaccess::put_user_u64(request.io, packet.status as u64).is_err()
@@ -106,7 +97,6 @@ fn remove_io_completion_ex(call: NtCall) -> u64 {
 /// Remove up to `request.count` packets into the caller's entry array;
 /// `removed` counts the entries written. # Sleeps: yes
 fn remove_packets(cur: &sched::Task, request: &crate::nt_obj_sig::RemoveIoCompletionEx, removed: &mut u32) -> u64 {
-    const STATUS_USER_APC: u64 = 0x0000_00c0;
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(request.handle);
     let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::CompletionPort), IO_COMPLETION_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
@@ -115,25 +105,10 @@ fn remove_packets(cur: &sched::Task, request: &crate::nt_obj_sig::RemoveIoComple
         let Ok(timeout) = syscall::UserPtr::<i64>::new(request.timeout) else { return STATUS_INVALID_PARAMETER; };
         match crate::nt_dispatch::wait_deadline(Some(timeout)) { Ok(value) => value, Err(status) => return status }
     };
-    let epoch = port.epoch();
     let mut packets = alloc::vec::Vec::new();
+    match take_packet(&port, deadline, request.alertable.then_some(&cur.nt_apc_queue)) { Ok(packet) => packets.push(packet), Err(status) => return status }
     while packets.len() < request.count as usize {
-        if let Some(packet) = port.try_remove() { packets.push(packet); continue; }
-        if !packets.is_empty() { break; }
-        // An alertable remover also wakes for a user APC queued while it sleeps.
-        let outcome = if request.alertable {
-            // SAFETY: the completion port remains alive through the wait and owns the scheduler wait list used by this predicate.
-            unsafe { port.wait_alertable(epoch, deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) }
-        } else {
-            // SAFETY: the completion port remains alive through the wait and owns the scheduler wait list used by this predicate.
-            unsafe { port.wait(epoch, deadline, timekeeper::monotonic_ns) }
-        };
-        if outcome == sched::nt_object::PortWait::UserApc && cur.nt_apc_queue.request_delivery() { return STATUS_USER_APC; }
-        if outcome == sched::nt_object::PortWait::TimedOut { return STATUS_TIMEOUT; }
-        let Some(packet) = port.try_remove() else {
-            return if port.abandoned_since(epoch) { STATUS_ABANDONED_WAIT_0 } else { STATUS_TIMEOUT };
-        };
-        packets.push(packet);
+        match port.try_remove() { Some(packet) => packets.push(packet), None => break }
     }
     for (index, packet) in packets.iter().enumerate() {
         let Some(base) = request.info.checked_add(index as u64 * 32) else { return STATUS_INVALID_PARAMETER; };
@@ -179,6 +154,26 @@ fn set_io_callback(call: NtCall) -> u64 {
     };
     if file.bind_file_completion(port, call.args.a1).is_err() { return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
+}
+
+/// Take one packet: a queued one, or the packet a post hands this remover
+/// while it waits. An alertable remover (`apc`) also ends for a user APC,
+/// which a queued packet outranks.
+/// # Sleeps: yes
+fn take_packet(port: &sched::nt_object::NtCompletionPort, deadline: u64, apc: Option<&sched::nt_apc::Queue>) -> Result<sched::nt_object::NtCompletionPacket, u64> {
+    const STATUS_USER_APC: u64 = 0x0000_00c0;
+    let epoch = port.epoch();
+    if let Some(packet) = port.try_remove() { return Ok(packet); }
+    if let Some(queue) = apc { if queue.alertable_pending(timekeeper::monotonic_ns()) { queue.request_delivery(); return Err(STATUS_USER_APC); } }
+    let remover = match port.begin_remove() { Ok(packet) => return Ok(packet), Err(remover) => remover };
+    // SAFETY: the port outlives the wait through the caller's object reference; no lock is held.
+    match unsafe { port.wait(&remover, epoch, deadline, timekeeper::monotonic_ns, apc) } {
+        sched::nt_object::PortWait::Ready(packet) => Ok(packet),
+        sched::nt_object::PortWait::Abandoned => Err(STATUS_ABANDONED_WAIT_0),
+        sched::nt_object::PortWait::UserApc => { if let Some(queue) = apc { queue.request_delivery(); } Err(STATUS_USER_APC) }
+        sched::nt_object::PortWait::TimedOut => Err(STATUS_TIMEOUT),
+        sched::nt_object::PortWait::Interrupted => Err(syscall::restart::restart_nointr() as u64),
+    }
 }
 
 fn put_user_u64_at(address: u64, offset: u64, value: u64) -> Result<(), ()> {

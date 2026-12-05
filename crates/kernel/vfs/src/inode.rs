@@ -4,7 +4,8 @@
 // `locking` owns `i_rwsem` helpers,
 // `ops` owns the `i_op`/`i_fop` delegators, `builder` owns construction, and
 // `helpers`/`flags` own shared utility routines and ABI constants; `file_lock`
-// owns the inode-local advisory-lock context; `fileattr_shmem` owns the single
+// owns the inode-local advisory-lock context; `windows_share` and
+// `windows_locks` own the NT share claims and NT byte-range locks; `fileattr_shmem` owns the single
 // shmem-backed `i_op->fileattr_{get,set}` body shared by every shmem-backed
 // mount (tmpfs and the device filesystem's directory tree).
 
@@ -14,6 +15,7 @@ mod fileattr_shmem;
 mod flags;
 mod file_lock;
 mod windows_share;
+mod windows_locks;
 mod windows_attributes;
 mod helpers;
 mod hold;
@@ -55,6 +57,8 @@ pub use file_lock::{
 pub use windows_share::{mapping_claim, WindowsFileShare, WindowsShareContext, DELETE,
     FILE_APPEND_DATA, FILE_EXECUTE, FILE_READ_DATA, FILE_WRITE_DATA, GENERIC_ALL,
     GENERIC_READ, GENERIC_WRITE, SHARE_DELETE, SHARE_READ, SHARE_WRITE};
+pub use windows_locks::{lock_range as windows_lock_range, LockCompletion as WindowsLockCompletion, LockGrant as WindowsLockGrant,
+    LockRange as WindowsLockRange, WindowsLockContext, STATUS_FILE_LOCK_CONFLICT, STATUS_RANGE_NOT_LOCKED};
 pub use windows_attributes::{WindowsFileAttributes, FILE_ATTRIBUTE_ARCHIVE,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_SYSTEM};

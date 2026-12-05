@@ -6,18 +6,15 @@ use syscall::nt::{NtCall, NtObjectCall, NtService};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
-const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 /// A timer armed with the resume flag succeeds; the flag itself is reported
 /// as ignored rather than refused.
 const STATUS_TIMER_RESUME_IGNORED: u64 = 0x4000_0025;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 use crate::nt_access::TIMER_MODIFY_STATE;
-const NT_EPOCH_OFFSET_NS: u64 = 11_644_473_600_000_000_000;
 
-/// Create, arm, or cancel a waitable native timer. Relative NT due times are
-/// converted to the kernel monotonic clock; absolute system-time deadlines
-/// use the shared NT wall-clock conversion owned by the timekeeper.
+/// Create, arm, or cancel a waitable native timer. The timer itself keeps
+/// the due time on the monotonic clock and its expiry APC (`NtTimer::set`).
 pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == NtService::SetTimer { return Some(set_timer(call)); }
     let object = match syscall::nt::decode_object(call) {
@@ -40,12 +37,16 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             // The previous state is one `BOOLEAN` byte; a four-byte store
             // would write three bytes the caller never gave this service.
             if let Some(previous) = previous { if uaccess::copy_to_user(previous.as_u64(), &[was_signaled as u8]).is_err() { return Some(STATUS_ACCESS_VIOLATION); } }
-            table.wake_waiters(); STATUS_SUCCESS
+            STATUS_SUCCESS
         }
         _ => return None,
     })
 }
 
+const NT_EPOCH_OFFSET_NS: u64 = 11_644_473_600_000_000_000;
+
+/// Monotonic deadline of an NT due time: negative relative 100 ns ticks, or a
+/// positive absolute system time converted through the wall clock. # C: O(1)
 pub(crate) fn timer_deadline(due_time: i64) -> Option<u64> {
     if due_time <= 0 {
         let ticks = (-(due_time as i128)) as u128;
@@ -72,19 +73,17 @@ fn set_timer(call: NtCall) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     if request.when == 0 { return STATUS_ACCESS_VIOLATION; }
-    // An APC on expiry needs a timer-APC owner; claiming success for a
-    // callback that will never run is the refusal this must not become.
-    if request.callback != 0 { return STATUS_NOT_IMPLEMENTED; }
     let Ok(due_time) = uaccess::get_user_u64(request.when) else { return STATUS_ACCESS_VIOLATION; };
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(request.handle);
     let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Timer), TIMER_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(timer) = object.timer() else { return STATUS_INVALID_HANDLE; };
-    let Some(due) = timer_deadline(due_time as i64) else { return STATUS_INVALID_PARAMETER; };
-    let Some(period_ns) = (request.period as u64).checked_mul(1_000_000) else { return STATUS_INVALID_PARAMETER; };
-    let signaled = timer.is_signaled_at(timekeeper::monotonic_ns());
-    timer.arm(due, period_ns);
-    table.wake_waiters();
+    // A completion routine is queued to the setting thread at each expiry.
+    let apc = (request.callback != 0).then(|| sched::registry::lookup(cur.tid)).flatten()
+        .map(|thread| sched::nt_object::TimerApc { thread: alloc::sync::Arc::downgrade(&thread), routine: request.callback, argument: request.argument });
+    let clock = sched::nt_object::TimerClock { mono_ns: timekeeper::monotonic_ns(),
+        system_ticks: crate::nt_system_time::unix_ns_to_nt_100ns(timekeeper::realtime_ns()) as i64 };
+    let signaled = timer.set(due_time as i64, request.period, apc, clock);
     if request.state != 0 && uaccess::copy_to_user(request.state, &[signaled as u8]).is_err() { return STATUS_ACCESS_VIOLATION; }
     if request.resume { STATUS_TIMER_RESUME_IGNORED } else { STATUS_SUCCESS }
 }

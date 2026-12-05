@@ -9,6 +9,7 @@ pub mod group_acct;
 pub mod shared_signal;
 mod nt_thread_start;
 mod nt_console;
+mod nt_peb_lock;
 use crate::pid::PidIdentity;
 use crate::timer_model::slots::TimerTable;
 use crate::Task;
@@ -87,8 +88,9 @@ pub struct ThreadGroup {
     /// Console this NT process is attached to (`nt_console`).
     nt_console: Spinlock<Option<Arc<crate::nt_object::condrv::ConDrvConsole>>, TaskListClass>,
     pub nt_default_desktop: Spinlock<crate::nt_object::ProcessDesktop, TaskListClass>,
-    /// Recursive process-wide lock protecting the native PEB loader state.
-    pub nt_peb_lock: crate::nt_object::NtMutant,
+    /// Recursive process-wide lock protecting the native PEB loader state:
+    /// a mutant object, acquired through the one select owner.
+    nt_peb_lock: Arc<crate::nt_object::NtObject>,
     /// Process-local Windows DLL-directory override, encoded as UTF-16 bytes.
     pub nt_dll_directory: Spinlock<Vec<u8>, TaskListClass>,
     /// Process-local `LdrAddDllDirectory` entries as `(cookie, UTF-16 path)`.
@@ -325,7 +327,7 @@ impl ThreadGroup {
             nt_window_station: Spinlock::new(None),
             nt_console: Spinlock::new(None),
             nt_default_desktop: Spinlock::new(crate::nt_object::ProcessDesktop::new()),
-            nt_peb_lock: crate::nt_object::NtMutant::new(None),
+            nt_peb_lock: crate::nt_object::NtObject::new_mutant(0, None),
             nt_dll_directory: Spinlock::new(Vec::new()),
             nt_dll_directories: Spinlock::new(Vec::new()), nt_dll_directory_next: AtomicU64::new(1),
             nt_module_refs: Spinlock::new(Vec::new()),

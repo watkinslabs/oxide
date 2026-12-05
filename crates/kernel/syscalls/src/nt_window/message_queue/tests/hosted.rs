@@ -37,12 +37,20 @@ mod live {
 }
 mod task {#[derive(PartialEq,Eq)]pub(crate) enum WaitOutcome{Ready,TimedOut}}
 mod nt_object {
-    pub(crate) fn watch_object(_:&crate::nt_dispatch::Object,_:&std::sync::Arc<crate::live::WaitList>)->Option<()>{Some(())}
-    pub(crate) fn merge_wait_deadline(a:u64,b:Option<u64>)->u64{match (a,b){(0,Some(b))=>b,(a,Some(b))=>a.min(b),(a,None)=>a}}
+    pub(crate) enum SelectOp{Any}
+    pub(crate) struct Satisfied{pub(crate) index:usize}
+    pub(crate) struct Select;
+    impl Select{
+        pub(crate) fn new(_:Vec<crate::nt_wait::Object>,_:SelectOp,_:u64)->Self{Select}
+        pub(crate) fn try_satisfy(&mut self,_now:u64)->Option<Satisfied>{crate::OBJECT_READY.load(crate::Ordering::SeqCst).then_some(Satisfied{index:0})}
+        pub(crate) fn ready(&self,_now:u64)->bool{crate::OBJECT_READY.load(crate::Ordering::SeqCst)}
+        pub(crate) fn watch(&self,_:&std::sync::Arc<crate::live::WaitList>)->Vec<()>{Vec::new()}
+        pub(crate) fn timer_deadline(&self)->Option<u64>{None}
+    }
+    pub(crate) fn earliest_deadline(a:u64,b:Option<u64>)->u64{match (a,b){(0,Some(b))=>b,(a,Some(b))=>a.min(b),(a,None)=>a}}
 }
-mod nt_dispatch {
+mod nt_wait {
     pub(crate) struct Object;
-    impl Object{pub(crate) fn is_signaled_at(&self,_tid:u64,_now:u64)->bool{crate::OBJECT_READY.load(crate::Ordering::SeqCst)}}
     pub(crate) fn resolve_wait_objects(_handles:u64,count:u32)->Result<Vec<Object>,()>{Ok((0..count).map(|_|Object).collect())}
 }
 static IDLE:AtomicUsize=AtomicUsize::new(0);

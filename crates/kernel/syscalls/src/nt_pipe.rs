@@ -20,6 +20,8 @@ const PEEK_HEADER: usize = 16;
 const MAX_PIPE_IO: usize = 16 * 1024 * 1024;
 const ATTRIBUTES_ROOT: u64 = 8;
 const ATTRIBUTES_NAME: u64 = 16;
+/// Longest connection attribute name read from the caller.
+const MAX_ATTRIBUTE_NAME: usize = 64;
 
 /// Resolve `attrs` onto the named-pipe device, if it names it. # C: O(path × links)
 fn target(cur: &sched::Task, attrs: u64) -> Option<PipeTarget> {
@@ -71,6 +73,7 @@ pub(crate) fn create(call: NtCall) -> u64 {
         pipe.security().store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
     }
     let endpoint = NtPipeEndpoint::server(pipe.start_instance(), request.options);
+    endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
     let object = cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint);
     // `CreatePipe` with an inheritable security attribute marks the server
     // (read) end inheritable through `OBJ_INHERIT`.
@@ -96,7 +99,10 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, opt
             None => STATUS_OBJECT_NAME_NOT_FOUND,
             Some(_) if rejects_existing => STATUS_OBJECT_NAME_COLLISION,
             Some(pipe) => match NtPipeEndpoint::connect(&pipe, desired, options) {
-                Ok(endpoint) => put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0),
+                Ok(endpoint) => {
+                    endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
+                    put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0)
+                }
                 Err(status) => status,
             },
         },
@@ -139,6 +145,17 @@ pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, r
         FSCTL_PIPE_DISCONNECT => endpoint.disconnect(),
         FSCTL_PIPE_IMPERSONATE => impersonate(cur, endpoint.side()),
         FSCTL_PIPE_PEEK => peek(&endpoint, output, output_length, report.io_status),
+        FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE => {
+            let Some(name) = user_bytes(input, input_length.min(MAX_ATTRIBUTE_NAME)) else { return Some(u64::from(STATUS_ACCESS_VIOLATION)); };
+            match endpoint.connection_attribute(&name, output_length) {
+                Ok(value) => {
+                    if uaccess::copy_to_user(output, &value).is_err() { return Some(u64::from(STATUS_ACCESS_VIOLATION)); }
+                    if report.io_status != 0 { crate::nt_file::write_io_status(report.io_status, 0, value.len() as u64); }
+                    return Some(u64::from(STATUS_SUCCESS));
+                }
+                Err(status) => status,
+            }
+        }
         FSCTL_PIPE_TRANSCEIVE => {
             if input_length > MAX_PIPE_IO || output_length > MAX_PIPE_IO { return Some(u64::from(STATUS_INVALID_PARAMETER)); }
             let Some(data) = user_bytes(input, input_length) else { return Some(u64::from(STATUS_ACCESS_VIOLATION)); };
@@ -154,10 +171,10 @@ pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, r
 
 /// `FSCTL_PIPE_IMPERSONATE`: the server thread impersonates at the
 /// impersonation level. The client identity is not carried across the pipe,
-/// so the token is the server process's own (KI-1405). A client end cannot.
-/// # C: O(groups)
+/// so the token is the server process's own (KI-1405). A client end does not
+/// implement the control. # C: O(groups)
 fn impersonate(cur: &sched::Task, side: sched::nt_object::NtPipeSide) -> u32 {
-    if side != sched::nt_object::NtPipeSide::Server { return STATUS_ILLEGAL_FUNCTION; }
+    if side != sched::nt_object::NtPipeSide::Server { return STATUS_NOT_SUPPORTED; }
     match sched::nt_object::process_token(cur).duplicate(false, sched::nt_object::SECURITY_IMPERSONATION, &[], &[]) {
         Ok(token) => { sched::nt_object::set_thread_token(cur, Some(Arc::new(token))); STATUS_SUCCESS }
         Err(_) => STATUS_ILLEGAL_FUNCTION,

@@ -31,7 +31,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_semaphore(initial, maximum), desired_access)
         }
         NtObjectCall::ReleaseSemaphore { handle, count, previous } => {
-            if count == 0 { return Some(STATUS_INVALID_PARAMETER); }
             let native = sched::nt_object::NtHandle::from_raw(handle);
             let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Semaphore), SEMAPHORE_MODIFY_STATE) { Ok(object) => object, Err(error) => return Some(u64::from(error.status())) };
             let Some(semaphore) = object.semaphore() else { return Some(STATUS_INVALID_HANDLE); };

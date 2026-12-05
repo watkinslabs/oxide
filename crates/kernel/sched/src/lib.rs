@@ -90,6 +90,7 @@ pub mod nt_function_table;
 pub mod nt_native_thread;
 pub mod nt_alert;
 pub mod nt_apc;
+pub mod nt_wait_restart;
 pub mod nt_activation;
 pub mod nt_thread_info;
 pub mod nt_exception;

@@ -146,46 +146,7 @@ const STATUS_NOT_SAME_OBJECT: u64 = 0xc000_01ac;
 pub(crate) const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 #[cfg(target_os = "oxide-kernel")]
 const EVENT_MODIFY_STATE: u32 = 0x0002;
-#[cfg(target_os = "oxide-kernel")]
-const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
 
-/// The object one waited handle names with `SYNCHRONIZE`: a table entry, or
-/// the caller's own process or thread through its pseudo-handle (neither is
-/// signalled while the caller runs, so such a wait times out).
-/// # C: O(1)
-#[cfg(target_os = "oxide-kernel")]
-pub(crate) fn wait_object(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, raw: u32)
-    -> Result<alloc::sync::Arc<sched::nt_object::NtObject>, u64> {
-    let _ = table;
-    crate::nt_handle_obj::object(cur, raw, None, SYNCHRONIZE_ACCESS)
-}
-
-/// Resolve a user array of handles into synchronizable objects, as a wait does.
-/// A handle that is absent, unsynchronizable or of the wrong kind fails the whole
-/// array. # C: O(count)
-#[cfg(target_os = "oxide-kernel")]
-pub(crate) fn resolve_wait_objects(handles: u64, count: u32)
-    -> Result<alloc::vec::Vec<alloc::sync::Arc<sched::nt_object::NtObject>>, ()> {
-    let mut objects = alloc::vec::Vec::new();
-    if count == 0 { return Ok(objects); }
-    let cur = sched::live::current().ok_or(())?;
-    let table = cur.thread_group.nt_handles();
-    objects.try_reserve(count as usize).map_err(|_| ())?;
-    for index in 0..count as usize {
-        let address = crate::nt_wait_handles::slot_address(handles, index as u32).ok_or(())?;
-        let raw = uaccess::get_user_u64(address).map_err(|_| ())? as u32;
-        let object = wait_object(&cur, table, raw).map_err(|_| ())?;
-        if !crate::nt_wait_handles::object_waitable(&object) { return Err(()); }
-        objects.push(object);
-    }
-    Ok(objects)
-}
-#[cfg(target_os = "oxide-kernel")]
-const STATUS_TIMEOUT: u64 = 0x0000_0102;
-#[cfg(target_os = "oxide-kernel")]
-const STATUS_ALERTED: u64 = 0x0000_0101;
-#[cfg(target_os = "oxide-kernel")]
-const STATUS_USER_APC: u64 = 0x0000_00c0;
 
 #[cfg(target_os = "oxide-kernel")]
 /// Close one native handle and run every handle-owned cleanup hook. # C: O(N_handles)
@@ -219,7 +180,6 @@ const NT_CONTEXT_CONTROL: u32 = 0x0000_0001;
 #[cfg(target_os = "oxide-kernel")]
 const NT_CONTEXT_INTEGER: u32 = 0x0000_0002;
 const THREAD_SET_CONTEXT: u32 = 0x0010;
-const WAIT_MULTIPLE_LIMIT: u32 = 64;
 const SECTION_MAX_BYTES: u64 = 1 << 30;
 const SECTION_QUERY: u32 = 0x0001;
 const THREAD_TERMINATE: u32 = 0x0001;
@@ -722,6 +682,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_timer::dispatch(call) { return result; }
     if let Some(result) = crate::nt_completion::dispatch(call) { return result; }
     if let Some(result) = crate::nt_signal_wait::dispatch(call) { return result; }
+    if let Some(result) = crate::nt_sync_query::dispatch(call) { return result; }
     if let Some(result) = crate::nt_token::dispatch(call) { return result; }
     if let Some(result) = crate::nt_unwind::dispatch(call) { return result; }
     if let Some(result) = crate::nt_exception::dispatch(call) { return result; }
@@ -881,8 +842,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let native = sched::nt_object::NtHandle::from_raw(handle);
                 let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Event), EVENT_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                 let Some(event) = object.event() else { return STATUS_INVALID_HANDLE; };
-                let old = event.is_signaled();
-                event.set();
+                let old = event.set();
                 if let Some(previous) = previous { if uaccess::put_user_u32(previous.as_u64(), old as u32).is_err() { return STATUS_INVALID_PARAMETER; } }
                 STATUS_SUCCESS
             }
@@ -890,8 +850,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let native = sched::nt_object::NtHandle::from_raw(handle);
                 let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Event), EVENT_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                 let Some(event) = object.event() else { return STATUS_INVALID_HANDLE; };
-                let old = event.is_signaled();
-                event.reset();
+                let old = event.reset();
                 if let Some(previous) = previous { if uaccess::put_user_u32(previous.as_u64(), old as u32).is_err() { return STATUS_INVALID_PARAMETER; } }
                 STATUS_SUCCESS
             }
@@ -904,114 +863,15 @@ fn dispatch_service(call: NtCall) -> u64 {
                 STATUS_SUCCESS
             }
             NtObjectCall::WaitEvent { handle, alertable, timeout } => {
-                if alertable > 1 { return STATUS_INVALID_PARAMETER; }
-                let object = match wait_object(&cur, table, handle) { Ok(object) => object, Err(status) => return status };
-                let deadline = match wait_deadline(timeout) { Ok(deadline) => deadline, Err(status) => return status };
-                let outcome = if let Some(event) = object.event() {
-                    // SAFETY: NT dispatch is process context; the object Arc keeps the predicate alive while the scheduler may sleep.
-                    if alertable != 0 { unsafe { event.wait_alertable(deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) } }
-                    else { unsafe { event.wait(deadline, timekeeper::monotonic_ns) }.into() }
-                } else if let Some(semaphore) = object.semaphore() {
-                    // SAFETY: NT dispatch is process context; the object Arc keeps the predicate alive while the scheduler may sleep.
-                    if alertable != 0 { unsafe { semaphore.wait_alertable(deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) } }
-                    else { unsafe { semaphore.wait(deadline, timekeeper::monotonic_ns) }.into() }
-                } else if let Some(mutant) = object.mutant() {
-                    // SAFETY: NT dispatch is process context; the object Arc keeps the predicate alive while the scheduler may sleep.
-                    if alertable != 0 { unsafe { mutant.wait_alertable(cur.tid as u64, deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) } }
-                    else { unsafe { mutant.wait(cur.tid as u64, deadline, timekeeper::monotonic_ns) }.into() }
-                } else if let Some(timer) = object.timer() {
-                    // Timer deadlines participate in the same interruptible
-                    // wait loop as explicit NT timeout deadlines.
-                    if alertable != 0 { unsafe { timer.wait_alertable(deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) } }
-                    else { unsafe { timer.wait(deadline, timekeeper::monotonic_ns) }.into() }
-                } else if let Some(done) = object.termination() {
-                    // Process and thread objects are signaled by their
-                    // terminal completion (thread group or task), not by a
-                    // synthetic event or a Linux fd. The handle Arc pins the
-                    // owner until this wait returns.
-                    // SAFETY: NT dispatch is process context; the object Arc keeps the completion owner alive while the scheduler may sleep.
-                    if alertable != 0 { unsafe { done.wait_alertable(deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) } }
-                    else { unsafe { done.wait(deadline, timekeeper::monotonic_ns) }.into() }
-                } else { return STATUS_INVALID_HANDLE; };
-                match outcome {
-                    sched::NtWaitOutcome::Ready => crate::nt_wait_handles::satisfied(0, crate::nt_wait_handles::took_abandoned(&object, cur.tid as u64)),
-                    sched::NtWaitOutcome::UserApc => { cur.nt_apc_queue.request_delivery(); STATUS_USER_APC },
-                    sched::NtWaitOutcome::TimedOut => STATUS_TIMEOUT,
-                    sched::NtWaitOutcome::Interrupted => STATUS_ALERTED,
-                }
+                let objects = match crate::nt_wait::resolve(&cur, &[handle]) { Ok(objects) => objects, Err(status) => return status };
+                crate::nt_wait::wait(&cur, objects, sched::nt_object::SelectOp::Any, crate::nt_wait_handles::alertable(alertable as u64), timeout)
             }
             NtObjectCall::WaitMultiple { count, handles, wait_type, alertable, timeout } => {
-                if count == 0 || count > WAIT_MULTIPLE_LIMIT || wait_type > 1 || alertable > 1 { return STATUS_INVALID_PARAMETER; }
-                if alertable != 0 && cur.nt_apc_queue.request_delivery() { return STATUS_USER_APC; }
-                let mut waitables = alloc::vec::Vec::with_capacity(count as usize);
-                let mut pulse_epochs = alloc::vec::Vec::with_capacity(count as usize);
-                for index in 0..count as usize {
-                    let Some(address) = crate::nt_wait_handles::slot_address(handles.as_u64(), index as u32) else { return STATUS_INVALID_PARAMETER; };
-                    let raw = match uaccess::get_user_u64(address) { Ok(raw) => raw as u32, Err(_) => return STATUS_INVALID_PARAMETER };
-                    let object = match wait_object(&cur, table, raw) { Ok(object) => object, Err(status) => return status };
-                    if !crate::nt_wait_handles::object_waitable(&object) { return STATUS_INVALID_HANDLE; }
-                    pulse_epochs.push(object.event().map(|event| event.pulse_epoch()));
-                    waitables.push(object);
-                }
-                let deadline = match wait_deadline(timeout) { Ok(deadline) => deadline, Err(status) => return status };
-                // Each named object holds a wait block for this list, so a
-                // signal from any process wakes the wait.
-                let wait_list = table.waiter_list();
-                let _watches: alloc::vec::Vec<_> = waitables.iter()
-                    .filter_map(|object| sched::nt_object::watch_object(object, &wait_list)).collect();
-                // SAFETY: wait table and object Arcs remain alive for the complete wait.
-                let mut pulse_index = None;
-                let mut all_ready = || {
-                    if wait_type == 0 {
-                        // Test and acquire every object in one dispatcher step.
-                        sched::nt_object::try_wait_all(&waitables, cur.tid as u64, timekeeper::monotonic_ns(), &mut pulse_epochs)
-                    } else {
-                        for (index, object) in waitables.iter().enumerate() {
-                            if object.is_signaled_at(cur.tid as u64, timekeeper::monotonic_ns()) { return true; }
-                            if object.event().map(|event| event.try_pulse_since(pulse_epochs[index].as_mut().unwrap())).unwrap_or(false) {
-                                pulse_index = Some(index);
-                                return true;
-                            }
-                        }
-                        false
-                    }
-                };
-                let outcome = loop {
-                    let timer_deadline = waitables.iter().filter_map(|object| object.timer_deadline()).min();
-                    let wait_deadline = sched::nt_object::merge_wait_deadline(deadline, timer_deadline);
-                    let outcome = if alertable != 0 {
-                        unsafe { sched::live::wait_event_interruptible_until_user_apc(table.waiters(), wait_deadline,
-                            timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending(), &mut all_ready) }
-                    } else { unsafe { sched::live::wait_event_interruptible_until(table.waiters(), wait_deadline, timekeeper::monotonic_ns, &mut all_ready) }.into() };
-                    if matches!(outcome, sched::NtWaitOutcome::TimedOut)
-                        && sched::nt_object::timer_expiry_may_have_woken(deadline, timer_deadline, timekeeper::monotonic_ns()) {
-                        if all_ready() { break sched::NtWaitOutcome::Ready; }
-                        // The timer may have fired without completing a wait-all,
-                        // or it may have been canceled. Recompute its deadline;
-                        // never return a timeout for the stale timer deadline.
-                        continue;
-                    }
-                    break outcome;
-                };
-                match outcome {
-                    sched::NtWaitOutcome::UserApc => { cur.nt_apc_queue.request_delivery(); STATUS_USER_APC }
-                    sched::NtWaitOutcome::Ready => {
-                        if wait_type == 0 {
-                            // The predicate already acquired every object.
-                            let mut abandoned = false;
-                            for object in &waitables { abandoned |= crate::nt_wait_handles::took_abandoned(object, cur.tid as u64); }
-                            crate::nt_wait_handles::satisfied(0, abandoned)
-                        } else {
-                            if let Some(index) = pulse_index { return crate::nt_wait_handles::satisfied(index, false); }
-                            for (index, object) in waitables.iter().enumerate() {
-                                if object.try_wait_at(cur.tid as u64, timekeeper::monotonic_ns()) { return crate::nt_wait_handles::satisfied(index, crate::nt_wait_handles::took_abandoned(object, cur.tid as u64)); }
-                            }
-                            STATUS_ALERTED
-                        }
-                    }
-                    sched::NtWaitOutcome::TimedOut => STATUS_TIMEOUT,
-                    sched::NtWaitOutcome::Interrupted => STATUS_ALERTED,
-                }
+                if let Some(status) = crate::nt_wait_handles::count_status(count) { return status; }
+                let raws = match crate::nt_wait::read_handles(handles.as_u64(), count) { Ok(raws) => raws, Err(status) => return status };
+                if raws.iter().any(|&raw| crate::nt_wait_handles::is_pseudo_handle(raw as u64)) { return crate::nt_wait_handles::STATUS_INVALID_HANDLE; }
+                let objects = match crate::nt_wait::resolve(&cur, &raws) { Ok(objects) => objects, Err(status) => return status };
+                crate::nt_wait::wait(&cur, objects, crate::nt_wait_handles::select_op(wait_type), crate::nt_wait_handles::alertable(alertable as u64), timeout)
             }
             NtObjectCall::CreateSection { handle, desired_access, size, protect, attributes, allocation_attributes, file }
             | NtObjectCall::CreateSectionNative { handle, desired_access, size, protect, attributes, allocation_attributes, file } => {

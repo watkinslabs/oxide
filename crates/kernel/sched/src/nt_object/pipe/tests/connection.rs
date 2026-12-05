@@ -231,3 +231,19 @@ fn last_handle_close_retires_a_blocked_listen() {
     assert!(table.close(handle));
     assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_HANDLES_CLOSED)]);
 }
+
+/// Either end answers the process id of each side; another attribute name
+/// is an illegal function, a short output a length mismatch.
+#[test]
+fn connection_attributes_report_both_process_ids() {
+    let (server, client) = connected(false);
+    server.set_process(0x40);
+    client.set_process(0x58);
+    for end in [&server, &client] {
+        assert_eq!(end.connection_attribute(CLIENT_PROCESS_ID, 4), Ok(0x58u32.to_le_bytes()));
+        assert_eq!(end.connection_attribute(SERVER_PROCESS_ID, 8), Ok(0x40u32.to_le_bytes()));
+    }
+    assert_eq!(server.connection_attribute(b"ClientProcessId", 4), Err(STATUS_ILLEGAL_FUNCTION), "the name includes its terminator");
+    assert_eq!(server.connection_attribute(b"ClientSessionId\0", 4), Err(STATUS_ILLEGAL_FUNCTION));
+    assert_eq!(server.connection_attribute(SERVER_PROCESS_ID, 3), Err(STATUS_INFO_LENGTH_MISMATCH));
+}

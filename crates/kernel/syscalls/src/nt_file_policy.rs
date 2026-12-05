@@ -280,9 +280,19 @@ const STATUS_CANCEL_NOT_FOUND: u64 = 0xc000_0225;
 /// named. # C: O(1)
 pub(crate) const fn cancel_status(ex: bool, any_cancelled: bool) -> u64 { if ex && !any_cancelled { STATUS_CANCEL_NOT_FOUND } else { 0 } }
 
+/// Handle access a control code demands: its required-access field (bits
+/// 14-15) read as `FILE_READ_DATA` / `FILE_WRITE_DATA`. # C: O(1)
+pub(crate) const fn ioctl_access(code: u32) -> u32 { (code >> 14) & (FILE_READ_DATA | FILE_WRITE_DATA) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_control_code_names_the_data_access_it_needs() {
+        assert_eq!(ioctl_access(0x0011_400c), FILE_READ_DATA, "FSCTL_PIPE_PEEK reads");
+        assert_eq!(ioctl_access(0x0011_c017), FILE_READ_DATA | FILE_WRITE_DATA, "FSCTL_PIPE_TRANSCEIVE reads and writes");
+        assert_eq!(ioctl_access(0x0011_0008), 0, "FSCTL_PIPE_LISTEN needs no data access");
+    }
     #[test]
     fn only_the_process_wide_cancel_reports_nothing_found() {
         assert_eq!(cancel_status(true, false), 0xc000_0225, "a null status block still finds nothing");

@@ -66,6 +66,8 @@ pub struct NtObject {
     pub(super) file_share: Option<Arc<NtFileShare>>,
     #[allow(dead_code)]
     pub(super) delete_on_close: Option<Arc<NtDeleteOnClose>>,
+    /// This open's NT byte-range lock identity; `None` for non-files.
+    pub(super) file_locks: Option<super::NtFileLocks>,
     pub(super) file_completion: Spinlock<FileCompletion, TaskListClass>,
     /// Directory search filter; `None` until the first directory query.
     pub(super) dir_query: Spinlock<DirState, TaskListClass>,
@@ -127,7 +129,7 @@ impl NtSymbolicLink {
 
 impl NtObject {
     pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None, security: super::SecurityCell::new() }
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_locks: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None, security: super::SecurityCell::new() }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
@@ -171,7 +173,8 @@ impl NtObject {
     /// Create a file object while retaining its complete Windows descriptor metadata. # C: O(1)
     pub fn new_file_with_share_and_info(id: u64, file: vfs::FileRef, info: NtFileInfo,
                                         file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>) -> Arc<Self> {
-        Arc::new(Self { file: Some(file), file_info: Some(info), file_share, delete_on_close, ..Self::bare(NtObjectType::File, id) })
+        let file_locks = Some(super::NtFileLocks::new(file.inode().clone()));
+        Arc::new(Self { file: Some(file), file_info: Some(info), file_share, delete_on_close, file_locks, event: Some(fd_sync()), ..Self::bare(NtObjectType::File, id) })
     }
     /// Create an anonymous section object. # C: O(1)
     pub fn new_section(id: u64, section: Arc<NtSection>) -> Arc<Self> {
@@ -210,8 +213,13 @@ impl NtObject {
     pub fn debug(&self) -> Option<Arc<super::NtDebugObject>> { self.debug.clone() }
     /// Return the registry key payload carried by a key object. # C: O(1)
     pub fn registry_key(&self) -> Option<Arc<NtRegistryKey>> { self.registry_key.clone() }
-    /// Return the event primitive carried by an event object. # C: O(1)
-    pub fn event(&self) -> Option<Arc<NtEvent>> { self.event.clone() }
+    /// The event of an event object; `None` for every other kind, including
+    /// one that signals through an internal sync. # C: O(1)
+    pub fn event(&self) -> Option<Arc<NtEvent>> { if self.kind == NtObjectType::Event { self.event.clone() } else { None } }
+    /// The internal sync a file, pipe end, device, job or debug object
+    /// signals waits through; `None` for an event and for objects with their
+    /// own sync primitive. # C: O(1)
+    pub fn sync(&self) -> Option<Arc<NtEvent>> { if self.kind == NtObjectType::Event { None } else { self.event.clone() } }
     /// Return the semaphore primitive carried by a semaphore object. # C: O(1)
     pub fn semaphore(&self) -> Option<Arc<NtSemaphore>> { self.semaphore.clone() }
     /// Return the rendezvous point carried by a keyed-event object. # C: O(1)
@@ -223,7 +231,7 @@ impl NtObject {
     /// Apply the signal operation used by signal-and-wait. # C: O(1)
     pub fn signal_for_wait(&self, tid: u64) -> Result<(), NtSignalError> {
         match self.kind {
-            NtObjectType::Event => self.event.as_ref().ok_or(NtSignalError::Unsupported)?.set(),
+            NtObjectType::Event => { self.event.as_ref().ok_or(NtSignalError::Unsupported)?.set(); }
             NtObjectType::Semaphore => {
                 if self.semaphore.as_ref().ok_or(NtSignalError::Unsupported)?.release(1).is_none() {
                     return Err(NtSignalError::LimitExceeded);
@@ -238,13 +246,16 @@ impl NtObject {
         Ok(())
     }
 
-    /// Wait blocks of the primitive this object signals through: its event,
-    /// semaphore, mutant or terminal completion. # C: O(1)
+    /// Wait blocks of the sync this object signals through: its event or
+    /// internal sync, semaphore, mutant, timer, completion port or terminal
+    /// completion. A keyed event has none: it is always signaled. # C: O(1)
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     pub fn wait_blocks(&self) -> Option<&super::WaitBlocks> {
         if let Some(event) = self.event.as_ref() { return Some(&event.blocks); }
         if let Some(semaphore) = self.semaphore.as_ref() { return Some(&semaphore.blocks); }
         if let Some(mutant) = self.mutant.as_ref() { return Some(mutant.blocks()); }
+        if let Some(timer) = self.timer.as_ref() { return Some(&timer.blocks); }
+        if let Some(port) = self.completion.as_ref() { return Some(port.blocks()); }
         self.termination().map(|done| done.blocks())
     }
 
@@ -280,52 +291,45 @@ impl NtObject {
     /// Return the next armed timer deadline, or `None` for non-timers/disarmed timers. # C: O(1)
     pub fn timer_deadline(&self) -> Option<u64> { self.timer.as_ref().and_then(|timer| timer.deadline()) }
 
-    /// Test whether this object currently satisfies a wait. # C: O(1)
-    pub fn is_signaled(&self) -> bool {
-        self.is_signaled_for(0)
-    }
-
-    /// Test wait readiness for the calling NT thread. # C: O(1)
-    pub fn is_signaled_for(&self, tid: u64) -> bool {
-        self.is_signaled_at(tid, 0)
-    }
-
-    /// Timer-aware readiness probe. `now_ns == 0` is reserved for callers
-    /// that only inspect non-timer objects. A process or thread object is
-    /// signaled, without being consumed, once its `termination` completes. # C: O(1)
+    /// Whether this object would satisfy a wait by thread `tid` at
+    /// `now_ns` (0: timers are not evaluated); consumes nothing. # C: O(1)
     pub fn is_signaled_at(&self, tid: u64, now_ns: u64) -> bool {
-        self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.is_signaled_at(now_ns)), |m| m.is_signaled_for(tid)), |s| s.is_signaled()), |e| e.is_signaled())
-            || self.termination().is_some_and(|done| done.is_complete())
-    }
-
-    /// Consume one wait signal from this object. # C: O(1)
-    pub fn try_wait(&self) -> bool {
-        self.try_wait_for(0)
-    }
-
-    /// Consume one wait signal for the calling NT thread. # C: O(1)
-    pub fn try_wait_for(&self, tid: u64) -> bool {
-        self.try_wait_at(tid, 0)
-    }
-
-    /// Consume readiness, including a timer due at `now_ns`. # C: O(1)
-    pub fn try_wait_at(&self, tid: u64, now_ns: u64) -> bool {
-        if let Some(m) = self.mutant.as_ref() { return m.try_acquire(tid) || self.termination().is_some_and(|done| done.is_complete()); }
         let _g = super::dispatcher::lock();
-        self.try_wait_at_locked(tid, now_ns)
+        self.is_signaled_locked(tid, now_ns)
     }
 
-    /// [`Self::try_wait_at`] under the held dispatcher lock; a mutant newly
-    /// taken here is left for the caller to index. # C: O(1)
+    /// [`Self::is_signaled_at`] for a non-timer peek. # C: O(1)
+    pub fn is_signaled(&self) -> bool { self.is_signaled_at(0, 0) }
+
+    /// Readiness under the held dispatcher lock. A process or thread object
+    /// is signaled once its termination completes, a completion port while
+    /// it holds a packet, a keyed event always. # C: O(1)
+    pub(super) fn is_signaled_locked(&self, tid: u64, now_ns: u64) -> bool {
+        if let Some(event) = self.event.as_ref() { return event.is_signaled(); }
+        if let Some(semaphore) = self.semaphore.as_ref() { return semaphore.is_signaled(); }
+        if let Some(mutant) = self.mutant.as_ref() { return mutant.is_signaled_for(tid); }
+        if let Some(timer) = self.timer.as_ref() { return timer.is_signaled_locked(now_ns); }
+        if let Some(port) = self.completion.as_ref() { return port.depth() != 0; }
+        if self.keyed_event.is_some() { return true; }
+        self.termination().is_some_and(|done| done.is_complete())
+    }
+
+    /// Consume one wait signal under the held dispatcher lock; a mutant is
+    /// acquired by the select itself. # C: O(1)
     pub(super) fn try_wait_at_locked(&self, tid: u64, now_ns: u64) -> bool {
-        self.event.as_ref().map_or_else(|| self.semaphore.as_ref().map_or_else(|| self.mutant.as_ref().map_or_else(|| self.timer.as_ref().map_or(false, |t| now_ns != 0 && t.try_wait_at_locked(now_ns)), |m| m.try_acquire_locked(tid).is_some()), |s| s.try_wait_locked()), |e| e.try_wait_locked())
-            || self.termination().is_some_and(|done| done.is_complete())
+        if let Some(event) = self.event.as_ref() { return event.try_wait_locked(); }
+        if let Some(semaphore) = self.semaphore.as_ref() { return semaphore.try_wait_locked(); }
+        if let Some(timer) = self.timer.as_ref() { return timer.try_wait_at_locked(now_ns); }
+        self.is_signaled_locked(tid, now_ns)
     }
 
     /// Return the canonical VFS open description carried by a file object. # C: O(1)
     pub fn file(&self) -> Option<vfs::FileRef> { self.file.clone() }
     /// Return the descriptor metadata retained at NT file creation. # C: O(1)
     pub fn file_info(&self) -> Option<NtFileInfo> { self.file_info }
+
+    /// This file object's NT byte-range lock identity. # C: O(1)
+    pub fn file_locks(&self) -> Option<&super::NtFileLocks> { self.file_locks.as_ref() }
 
     /// Return shared pending-delete state for a file object. # C: O(1)
     pub fn delete_on_close(&self) -> Option<Arc<NtDeleteOnClose>> { self.delete_on_close.clone() }
@@ -345,6 +349,10 @@ impl NtObject {
     /// Return the console-device payload. # C: O(1)
     pub fn condrv(&self) -> Option<&super::condrv::ConDrvObject> { self.condrv.as_ref() }
 }
+
+/// Internal sync of a file or pipe end: manual-reset, signaled while no
+/// queued I/O on the object is outstanding. # C: O(1)
+pub fn fd_sync() -> Arc<NtEvent> { NtEvent::new_shared(true, true) }
 
 /// Failure classes for the signal half of a native signal-and-wait operation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

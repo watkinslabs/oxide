@@ -148,13 +148,10 @@ pub(crate) fn load_ascii(name: &[u8], module_output: u64) -> u64 {
 fn with_peb_lock(transaction: impl FnOnce(&sched::Task) -> u64) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() || cur.tid == 0 { return STATUS_INVALID_PARAMETER; }
-    // SAFETY: nt_peb_lock is the process-wide loader lock owned by this thread
-    // group; the tid identifies this waiter and the release below pairs with
-    // this acquisition on every return path.
-    let outcome = unsafe { cur.thread_group.nt_peb_lock.wait(cur.tid as u64, 0, timekeeper::monotonic_ns) };
-    if outcome != sched::WaitOutcome::Ready { return STATUS_INVALID_PARAMETER; }
+    // The release below pairs with this acquisition on every return path.
+    if !cur.thread_group.acquire_peb_lock(cur.tid as u64) { return STATUS_INVALID_PARAMETER; }
     let status = transaction(cur);
-    let _ = cur.thread_group.nt_peb_lock.release(cur.tid as u64);
+    let _ = cur.thread_group.release_peb_lock(cur.tid as u64);
     status
 }
 

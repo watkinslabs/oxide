@@ -12,7 +12,6 @@ use syscall::nt::NtService;
 
 pub const STATUS_SUCCESS: u64 = 0x0000_0000;
 pub const STATUS_TIMEOUT: u64 = 0x0000_0102;
-pub const STATUS_ALERTED: u64 = 0x0000_0101;
 pub const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 pub const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub const STATUS_INVALID_PARAMETER_1: u64 = 0xc000_00ef;
@@ -44,9 +43,9 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         NtService::NtOpenKeyedEvent =>
             Some(open(call.args.a0, call.args.a1 as u32, call.args.a2)),
         NtService::NtWaitForKeyedEvent =>
-            Some(rendezvous(call.args.a0, call.args.a1, call.args.a3, false)),
+            Some(rendezvous(call.args.a0, call.args.a1, call.args.a2, call.args.a3, false)),
         NtService::NtReleaseKeyedEvent =>
-            Some(rendezvous(call.args.a0, call.args.a1, call.args.a3, true)),
+            Some(rendezvous(call.args.a0, call.args.a1, call.args.a2, call.args.a3, true)),
         _ => None,
     }
 }
@@ -75,7 +74,7 @@ fn open(handle: u64, desired_access: u32, attributes: u64) -> u64 {
 }
 
 #[cfg(target_os = "oxide-kernel")]
-fn rendezvous(handle: u64, key: u64, timeout: u64, release: bool) -> u64 {
+fn rendezvous(handle: u64, key: u64, alertable: u64, timeout: u64, release: bool) -> u64 {
     if let Some(status) = key_status(key) { return status; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
@@ -90,20 +89,23 @@ fn rendezvous(handle: u64, key: u64, timeout: u64, release: bool) -> u64 {
     let pointer = if timeout == 0 { None } else {
         match syscall::UserPtr::<i64>::new(timeout) { Ok(pointer) => Some(pointer), Err(_) => return STATUS_INVALID_PARAMETER }
     };
-    let deadline = match crate::nt_dispatch::wait_deadline(pointer) { Ok(deadline) => deadline, Err(status) => return status };
+    let deadline = match crate::nt_wait::deadline(&cur, pointer) { Ok(deadline) => deadline, Err(status) => return status };
+    let apc = crate::nt_wait_handles::alertable(alertable).then_some(&cur.nt_apc_queue);
     let process = cur.tgid.load(core::sync::atomic::Ordering::Acquire);
     // SAFETY: process context on a rendezvous point retained by this handle
     // or by the shared default, holding no lock a partner needs to pair.
     let outcome = unsafe {
         match event.as_deref() {
-            Some(event) => event.rendezvous(process, key, release, deadline, timekeeper::monotonic_ns),
-            None => DEFAULT_KEYED_EVENT.rendezvous(process, key, release, deadline, timekeeper::monotonic_ns),
+            Some(event) => event.rendezvous(process, key, release, deadline, timekeeper::monotonic_ns, apc),
+            None => DEFAULT_KEYED_EVENT.rendezvous(process, key, release, deadline, timekeeper::monotonic_ns, apc),
         }
     };
     match outcome {
         sched::nt_object::KeyedOutcome::Paired => STATUS_SUCCESS,
         sched::nt_object::KeyedOutcome::TimedOut => STATUS_TIMEOUT,
-        sched::nt_object::KeyedOutcome::Interrupted => STATUS_ALERTED,
+        sched::nt_object::KeyedOutcome::UserApc => { cur.nt_apc_queue.request_delivery(); crate::nt_wait_handles::STATUS_USER_APC }
+        // A Linux signal never ends the wait: the call is restarted.
+        sched::nt_object::KeyedOutcome::Interrupted => syscall::restart::restart_nointr() as u64,
     }
 }
 

@@ -231,8 +231,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let handle = sched::nt_object::NtHandle::from_raw(raw);
             let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Event), EVENT_MODIFY_STATE) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
             if let Some(event) = object.event() {
-                let old = event.is_signaled();
-                match op { 0 => { event.pulse(); }, 1 => { event.set(); }, 2 => { event.reset(); }, _ => return server_reply(args, STATUS_INVALID_PARAMETER) }
+                let old = match op { 0 => event.pulse(), 1 => event.set(), 2 => event.reset(), _ => return server_reply(args, STATUS_INVALID_PARAMETER) };
                 let Some(reply_address) = wine_arg(args, SERVER_REPLY_STATE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
                 if uaccess::put_user_u32(reply_address, old as u32).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
             } else { STATUS_INVALID_HANDLE }

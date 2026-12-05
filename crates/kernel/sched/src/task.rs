@@ -143,6 +143,8 @@ pub struct Task {
 
     /// Per-thread alert flag behind the native alert-by-thread-id services.
     pub nt_alert: crate::nt_alert::NtAlert,
+    /// Deadline of a native wait a Linux signal interrupted (`nt_wait_restart`).
+    pub nt_wait_restart: crate::nt_wait_restart::WaitRestart,
 
     /// Task-owned terminal completion shared by NT process and thread handles.
     pub nt_termination: crate::nt_termination::NtTermination,

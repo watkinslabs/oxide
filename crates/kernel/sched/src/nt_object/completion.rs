@@ -1,9 +1,15 @@
-//! NT I/O completion-port queue.
+//! NT I/O completion port: packet queue, remover hand-off and the port's
+//! wait signal.
+//!
+//! A packet posted while removers wait is handed to the most recent waiting
+//! remover (removers are served last in, first out); only a packet no
+//! remover takes is queued. A woken remover therefore always owns its
+//! packet. The port satisfies an ordinary wait while packets are queued.
 
 extern crate alloc;
 
-use alloc::collections::VecDeque;
-use core::sync::atomic::{AtomicU64, Ordering};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use crate::live::WaitList;
 use sync::{Spinlock, TaskList as TaskListClass};
@@ -17,42 +23,96 @@ pub struct NtCompletionPacket {
     pub information: u64,
 }
 
+/// One waiting remover's claim: a posted packet is handed into it.
+pub struct Remover { packet: Spinlock<Option<NtCompletionPacket>, TaskListClass> }
+
+impl Remover {
+    fn filled(&self) -> bool { self.packet.lock().is_some() }
+}
+
+struct PortState { packets: VecDeque<NtCompletionPacket>, removers: Vec<Arc<Remover>> }
+
 /// Queue-backed NT completion port. # C: O(1) post, O(N) wake
 pub struct NtCompletionPort {
-    packets: Spinlock<VecDeque<NtCompletionPacket>, TaskListClass>,
+    state: Spinlock<PortState, TaskListClass>,
+    /// Queued packets; read under the dispatcher lock by a wait on the port.
+    depth: AtomicUsize,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    waiters: WaitList,
+    removers: WaitList,
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    blocks: super::WaitBlocks,
     concurrency: u32,
     /// Bumped when the port's last handle closes; a remover that began in
-    /// an earlier epoch and finds no packet is abandoned.
+    /// an earlier epoch and holds no packet is abandoned.
     close_epoch: AtomicU64,
 }
 
 /// Why a remover's wait ended.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum PortWait { Ready, Abandoned, TimedOut, Interrupted, UserApc }
+pub enum PortWait { Ready(NtCompletionPacket), Abandoned, TimedOut, Interrupted, UserApc }
 
 impl NtCompletionPort {
     pub fn new(concurrency: u32) -> Self {
-        Self { packets: Spinlock::new(VecDeque::new()),
+        Self { state: Spinlock::new(PortState { packets: VecDeque::new(), removers: Vec::new() }), depth: AtomicUsize::new(0),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new(), concurrency, close_epoch: AtomicU64::new(0) }
+            removers: WaitList::new(),
+            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+            blocks: super::WaitBlocks::new(),
+            concurrency, close_epoch: AtomicU64::new(0) }
     }
 
+    /// Hand `packet` to the most recent waiting remover, or queue it. # C: O(1)
     pub fn post(&self, packet: NtCompletionPacket) {
-        self.packets.lock().push_back(packet);
+        let handed = {
+            let mut state = self.state.lock();
+            match state.removers.pop() {
+                Some(remover) => { *remover.packet.lock() = Some(packet); true }
+                None => { state.packets.push_back(packet); self.depth.fetch_add(1, Ordering::AcqRel); false }
+            }
+        };
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        self.waiters.wake_one();
+        if handed { self.removers.wake_all(); } else { self.blocks.wake(); }
+        #[cfg(not(any(target_os = "oxide-kernel", test, feature = "hosted")))]
+        let _ = handed;
     }
 
-    pub fn try_remove(&self) -> Option<NtCompletionPacket> { self.packets.lock().pop_front() }
+    /// Remove the oldest queued packet. # C: O(1)
+    pub fn try_remove(&self) -> Option<NtCompletionPacket> {
+        let mut state = self.state.lock();
+        let packet = state.packets.pop_front()?;
+        self.depth.fetch_sub(1, Ordering::AcqRel);
+        Some(packet)
+    }
 
-    pub fn is_signaled(&self) -> bool { !self.packets.lock().is_empty() }
+    /// Remove a queued packet, or register as a waiting remover that the
+    /// next post hands its packet to. # C: O(1)
+    pub fn begin_remove(&self) -> Result<NtCompletionPacket, Arc<Remover>> {
+        let mut state = self.state.lock();
+        if let Some(packet) = state.packets.pop_front() { self.depth.fetch_sub(1, Ordering::AcqRel); return Ok(packet); }
+        let remover = Arc::new(Remover { packet: Spinlock::new(None) });
+        state.removers.push(Arc::clone(&remover));
+        Err(remover)
+    }
+
+    /// Withdraw `remover`; a packet handed to it before the withdrawal is
+    /// returned, so a claim racing a timeout is never lost. # C: O(N_removers)
+    pub fn end_remove(&self, remover: &Arc<Remover>) -> Option<NtCompletionPacket> {
+        let mut state = self.state.lock();
+        state.removers.retain(|held| !Arc::ptr_eq(held, remover));
+        remover.packet.lock().take()
+    }
+
+    /// Whether a packet is queued. # C: O(1)
+    pub fn is_signaled(&self) -> bool { self.depth() != 0 }
 
     /// Packets queued and not yet removed. # C: O(1)
-    pub fn depth(&self) -> usize { self.packets.lock().len() }
+    pub fn depth(&self) -> usize { self.depth.load(Ordering::Acquire) }
 
     pub fn concurrency(&self) -> u32 { self.concurrency }
+
+    /// Wait blocks of the waits naming this port. # C: O(1)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub(crate) fn blocks(&self) -> &super::WaitBlocks { &self.blocks }
 
     /// Epoch a remover captures before it first looks for a packet. # C: O(1)
     pub fn epoch(&self) -> u64 { self.close_epoch.load(Ordering::Acquire) }
@@ -61,45 +121,32 @@ impl NtCompletionPort {
     pub fn abandoned_since(&self, epoch: u64) -> bool { self.epoch() != epoch }
 
     /// The port's last handle closed: every remover blocked on it is woken
-    /// and, finding no packet, reports an abandoned wait. # C: O(N waiters)
+    /// and, holding no packet, reports an abandoned wait. # C: O(N waiters)
     pub fn last_handle_closed(&self) {
         self.close_epoch.fetch_add(1, Ordering::AcqRel);
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-        self.waiters.wake_all();
+        { self.removers.wake_all(); self.blocks.wake(); }
     }
 
-    /// Sleep until a packet is available, the last handle closes after
-    /// `epoch`, or the deadline expires.
+    /// Sleep until a post hands `remover` a packet, the last handle closes
+    /// after `epoch`, an alertable remover (`apc`) finds a user APC, or the
+    /// deadline (0: none) expires; withdraws the remover either way.
+    /// # Sleeps: yes
+    /// # SAFETY: process context holding no lock a poster takes.
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait(&self, epoch: u64, deadline_ns: u64, now: impl Fn() -> u64) -> PortWait {
-        // SAFETY: caller is process context and the queue predicate owns no
-        // caller lock while the scheduler parks the current task.
-        let outcome = unsafe { crate::live::wait_event_interruptible_until(&self.waiters, deadline_ns, now,
-            || self.is_signaled() || self.abandoned_since(epoch)) };
-        if self.is_signaled() { return PortWait::Ready; }
+    pub unsafe fn wait(&self, remover: &Arc<Remover>, epoch: u64, deadline_ns: u64, now: impl Fn() -> u64,
+                       apc: Option<&crate::nt_apc::Queue>) -> PortWait {
+        let mut alerted = false;
+        // SAFETY: forwarded contract; the predicate takes only the remover's
+        // own slot lock and the APC queue lock, neither held by a waker.
+        let outcome = unsafe { crate::live::wait_event_interruptible_until(&self.removers, deadline_ns, &now, || {
+            alerted = apc.is_some_and(|queue| queue.alertable_pending(now()));
+            remover.filled() || self.abandoned_since(epoch) || alerted
+        }) };
+        if let Some(packet) = self.end_remove(remover) { return PortWait::Ready(packet); }
         if self.abandoned_since(epoch) { return PortWait::Abandoned; }
-        match outcome { crate::WaitOutcome::TimedOut => PortWait::TimedOut, crate::WaitOutcome::Interrupted => PortWait::Interrupted, _ => PortWait::Ready }
-    }
-}
-
-impl NtCompletionPort {
-    /// Alertable remover's sleep: as `wait`, and also ended by a user APC
-    /// queued to the waiting thread (`apc`), which outranks only an empty
-    /// port. # Sleeps: yes
-    /// # SAFETY: caller is process context holding no lock a poster takes.
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_alertable(&self, epoch: u64, deadline_ns: u64, now: impl Fn() -> u64, apc: impl FnMut() -> bool) -> PortWait {
-        // SAFETY: forwarded to the scheduler alertable wait contract.
-        let outcome = unsafe { crate::live::wait_event_interruptible_until_user_apc(&self.waiters, deadline_ns, now, apc,
-            || self.is_signaled() || self.abandoned_since(epoch)) };
-        if self.is_signaled() { return PortWait::Ready; }
-        if self.abandoned_since(epoch) { return PortWait::Abandoned; }
-        match outcome {
-            crate::NtWaitOutcome::UserApc => PortWait::UserApc,
-            crate::NtWaitOutcome::TimedOut => PortWait::TimedOut,
-            crate::NtWaitOutcome::Ready => PortWait::Ready,
-            crate::NtWaitOutcome::Interrupted => PortWait::Interrupted,
-        }
+        if alerted { return PortWait::UserApc; }
+        match outcome { crate::WaitOutcome::Interrupted => PortWait::Interrupted, _ => PortWait::TimedOut }
     }
 }
 

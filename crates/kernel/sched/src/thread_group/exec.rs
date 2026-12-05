@@ -60,13 +60,14 @@ impl ThreadGroup {
     }
 
     /// The last thread retired, its NT code already latched (`group_dead`):
-    /// leave the console, close every handle the process holds (a job whose
+    /// drop its NT byte-range locks, leave the console, close every handle the process holds (a job whose
     /// last handle closes here no longer counts this process among those it
     /// kills), leave the job, signal the NT process object, publish the
     /// group exit. Runs outside `state`; the completion takes wait-list locks.
     /// # C: O(N_waiters + N_handles)
     fn group_ended(&self) {
         self.nt_ended.store(true, core::sync::atomic::Ordering::Release);
+        crate::nt_object::release_process_locks(self.leader.tid);
         drop(self.detach_nt_console());
         self.nt_handles.close_all();
         crate::nt_object::release_job_process(self);

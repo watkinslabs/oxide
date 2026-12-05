@@ -5,6 +5,7 @@
 //! - namespace: named-object namespace and publication.
 //! - handle: process-local handle allocation; values are (slot + 1) << 2.
 //! - file_share/file_delete: Windows file sharing and delete disposition.
+//! - file_locks: NT byte-range lock identity per open and release per process.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - condrv: console device server, console and screen-buffer objects.
 //! - driver: driver-host device manager, devices, device files and IRPs.
@@ -12,7 +13,8 @@
 //! - debug: debug objects, their event queues and the debugged-process links.
 //! - io_cancel: cancellation scope of a pending I/O operation (pipes, IRPs).
 //! - wait_block: multi-object wait registrations woken by an object's signal.
-//! - dispatcher: signal-removal lock and atomic wait-all acquisition.
+//! - dispatcher: the signal-removal lock every select step holds.
+//! - select: the one wait owner: test-and-satisfy, park, outcome order.
 //! - registry_endpoint: one process's registry connection and its exchange gate.
 //! - security: the stored security descriptor of each object identity.
 //! - system_process: system-process marking and the shared shutdown event.
@@ -26,6 +28,7 @@ mod desktop;
 mod dispatcher;
 pub mod driver;
 mod file_delete;
+mod file_locks;
 #[allow(dead_code)]
 mod file_share;
 mod handle;
@@ -40,6 +43,7 @@ mod pipe;
 mod registry_key;
 mod registry_endpoint;
 mod security;
+mod select;
 mod system_process;
 mod timer;
 mod token;
@@ -51,11 +55,11 @@ pub use debug::{attach as debug_attach, close as debug_close, debug_object, debu
     place_new_process as debug_place_new_process, set_debug_children, DebugData, DebugError, DebugLink, Effects as DebugEffects, NtDebugEvent,
     NtDebugObject, Taken as DebugTaken, WaitResult as DebugWait, DBG_CONTINUE, DBG_EXCEPTION_HANDLED, DBG_EXCEPTION_NOT_HANDLED, DBG_IDLE,
     DBG_REPLY_LATER, DBG_REPLY_PENDING, DEBUG_KILL_ON_CLOSE};
-pub use completion::{NtCompletionPacket, NtCompletionPort, PortWait};
-pub use dispatcher::try_wait_all;
+pub use completion::{NtCompletionPacket, NtCompletionPort, PortWait, Remover as CompletionRemover};
 pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
 pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 pub use file_delete::NtDeleteOnClose;
+pub use file_locks::{release_process_locks, NtFileLocks};
 pub use file_share::NtFileShare;
 pub use identity::{group_process_object, process_object, process_object_of, thread_object, CanonicalObject};
 pub use handle::{HandleEntry, HandleError, NtHandle, NtHandleTable, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE};
@@ -75,11 +79,14 @@ pub use namespace::{create_event, create_keyed_event, create_semaphore, director
     create_pipe_instance, published_pipe_name, lookup_directory, lookup_named, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_pipe_instance, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,
     MAX_SYMBOLIC_LINK_DEPTH};
-pub use object::{CompletionRefusal, DirWatch, DirWatchEnd, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE, FILE_SKIP_SET_USER_EVENT_ON_FAST_IO, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory, type_stats, TypeStats, TYPE_NAMES};
-pub use pipe::{uapi as pipe_uapi, Issued as NtPipeIssued, NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeInstance,
+pub use object::{fd_sync, CompletionRefusal, DirWatch, DirWatchEnd, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE, FILE_SKIP_SET_USER_EVENT_ON_FAST_IO, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory, type_stats, TypeStats, TYPE_NAMES};
+pub use pipe::{uapi as pipe_uapi, Issued as NtPipeIssued, NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeInstance, NtPipeRetirement,
     NtPipeLocalInfo, NtPipePeek, NtPipeSide, NtPipeWait, PipeCompletion, PipeOp, PipeResult};
 pub use io_cancel::{IoCancel, IoOwner, STATUS_HANDLES_CLOSED};
-pub use timer::{merge_wait_deadline, timer_expiry_may_have_woken, NtTimer};
+pub use timer::{NtTimer, TimerApc, TimerClock, TIMEOUT_INFINITE};
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+pub use select::acquire as acquire_mutant;
+pub use select::{earliest as earliest_deadline, waitable, Satisfied, Select, SelectOp, SelectOutcome};
 pub use token::{allocate_luid, effective_token, inherit_process_token, process_token, set_process_token, set_thread_token, sid_for_id, thread_token,
     BadImpersonationLevel, NtToken, NtTokenGroup, NtTokenPrivilege, TokenKind, SECURITY_ANONYMOUS, SECURITY_DELEGATION, SECURITY_IDENTIFICATION,
     SECURITY_IMPERSONATION, TOKEN_ELEVATION_TYPE_DEFAULT, TOKEN_ELEVATION_TYPE_FULL, TOKEN_ELEVATION_TYPE_LIMITED};

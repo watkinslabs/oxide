@@ -135,7 +135,7 @@ impl NtHandleTable {
     pub fn new_named_pipe_endpoint(&self, endpoint: NtPipeEndpoint) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         let pipe = Arc::clone(endpoint.pipe());
-        Arc::new(NtObject { pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), ..NtObject::bare(NtObjectType::NamedPipe, id) })
+        Arc::new(NtObject { pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), event: Some(super::object::fd_sync()), ..NtObject::bare(NtObjectType::NamedPipe, id) })
     }
 
     /// Allocate a waitable NT timer with a stable identity. # C: O(1)

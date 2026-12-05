@@ -502,14 +502,13 @@ fn set_search_path_mode(flags: u32) -> u64 {
 fn acquire_peb_lock() -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() || cur.tid == 0 { return STATUS_INVALID_PARAMETER; }
-    let outcome = unsafe { cur.thread_group.nt_peb_lock.wait(cur.tid as u64, 0, timekeeper::monotonic_ns) };
-    if outcome == sched::WaitOutcome::Ready { STATUS_SUCCESS } else { STATUS_INVALID_PARAMETER }
+    if cur.thread_group.acquire_peb_lock(cur.tid as u64) { STATUS_SUCCESS } else { STATUS_INVALID_PARAMETER }
 }
 
 fn release_peb_lock() -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() || cur.tid == 0 { return STATUS_INVALID_PARAMETER; }
-    if cur.thread_group.nt_peb_lock.release(cur.tid as u64).is_err() { return STATUS_INVALID_PARAMETER; }
+    if !cur.thread_group.release_peb_lock(cur.tid as u64) { return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
 }
 

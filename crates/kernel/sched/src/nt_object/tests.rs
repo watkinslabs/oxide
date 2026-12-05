@@ -131,60 +131,12 @@ fn semaphore_count_and_maximum_are_enforced() {
     assert!(semaphore.try_wait()); assert!(!semaphore.try_wait());
 }
 
+/// A release of 0 succeeds and reports the count without changing it.
 #[test]
-fn timer_deadlines_support_one_shot_periodic_and_cancel() {
-    let one_shot = NtObject::new_timer(4, false).timer().unwrap();
-    one_shot.arm(100, 0);
-    assert!(!one_shot.is_signaled_at(99));
-    assert!(one_shot.try_wait_at(100));
-    assert!(!one_shot.try_wait_at(101));
-    let periodic = NtObject::new_timer(5, true).timer().unwrap();
-    periodic.arm(200, 10);
-    assert!(periodic.try_wait_at(200));
-    assert!(periodic.try_wait_at(210));
-    assert!(periodic.cancel());
-    assert!(!periodic.is_signaled_at(220));
-}
-
-#[test]
-fn timer_expiry_is_not_hidden_by_an_infinite_wait_timeout() {
-    assert_eq!(super::merge_wait_deadline(0, Some(500)), 500);
-    assert_eq!(super::merge_wait_deadline(0, None), 0);
-    assert_eq!(super::merge_wait_deadline(700, Some(500)), 500);
-    assert_eq!(super::merge_wait_deadline(700, None), 700);
-    let timer = NtObject::new_timer(8, false).timer().unwrap();
-    timer.arm(900, 0);
-    assert_eq!(timer.deadline(), Some(900));
-    timer.cancel();
-    assert_eq!(timer.deadline(), None);
-}
-
-#[test]
-fn timer_wait_retries_after_expiry_or_cancellation_wakeup() {
-    assert!(super::timer_expiry_may_have_woken(0, Some(500), 500));
-    assert!(super::timer_expiry_may_have_woken(700, Some(500), 500));
-    assert!(!super::timer_expiry_may_have_woken(400, Some(500), 500));
-    assert!(!super::timer_expiry_may_have_woken(0, None, 500));
-
-    let timer = NtObject::new_timer(9, false).timer().unwrap();
-    timer.arm(500, 0);
-    let observed = timer.deadline();
-    timer.cancel();
-    assert!(super::timer_expiry_may_have_woken(0, observed, 500));
-    assert_eq!(timer.deadline(), None);
-}
-
-#[test]
-fn timer_cancel_clears_readiness_after_a_periodic_expiry() {
-    let timer = NtObject::new_timer(8, false).timer().unwrap();
-    timer.arm(100, 10);
-    assert!(timer.try_wait_at(100));
-    assert!(!timer.is_signaled_at(109));
-    timer.arm(200, 10);
-    assert!(timer.is_signaled_at(200));
-    assert!(timer.cancel());
-    assert!(!timer.is_signaled_at(210));
-    assert!(!timer.try_wait_at(210));
+fn a_zero_release_reports_the_count() {
+    let semaphore = NtObject::new_semaphore(3, 1, 2).semaphore().unwrap();
+    assert_eq!(semaphore.release(0), Some(1));
+    assert_eq!(semaphore.counts(), (1, 2));
 }
 
 #[test]
@@ -286,12 +238,12 @@ fn process_and_thread_objects_signal_without_consumption_once_their_owner_termin
     let task = alloc::sync::Arc::new(Task::new(43, "nt-child", SchedClass::Normal { weight: 1024 }));
     let process = NtObject::new_process(43, alloc::sync::Arc::clone(&task));
     let thread = NtObject::new_thread(43, alloc::sync::Arc::clone(&task));
-    assert!(!process.is_signaled_at(1, 1) && !thread.is_signaled_at(1, 1) && !process.try_wait_at(1, 1));
+    assert!(!process.is_signaled_at(1, 1) && !thread.is_signaled_at(1, 1) && !crate::nt_object::Select::new(alloc::vec![process.clone()], crate::nt_object::SelectOp::Any, 1).try_satisfy(1).is_some());
     assert!(task.nt_termination.complete());
     assert!(thread.is_signaled_at(1, 1) && !process.is_signaled_at(1, 1), "the process ends with its group");
     let _ = alloc::sync::Arc::clone(&task.thread_group).finish_exit(alloc::sync::Arc::clone(&task));
     assert!(process.is_signaled_at(1, 1) && thread.is_signaled_at(1, 1));
-    assert!(process.try_wait_at(1, 1) && process.try_wait_at(1, 1) && thread.try_wait_at(1, 1));
+    assert!(crate::nt_object::Select::new(alloc::vec![process.clone()], crate::nt_object::SelectOp::Any, 1).try_satisfy(1).is_some() && crate::nt_object::Select::new(alloc::vec![process.clone()], crate::nt_object::SelectOp::Any, 1).try_satisfy(1).is_some() && crate::nt_object::Select::new(alloc::vec![thread.clone()], crate::nt_object::SelectOp::Any, 1).try_satisfy(1).is_some());
 }
 
 #[test]
