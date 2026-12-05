@@ -212,8 +212,7 @@ fn pcm_info(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevic
     if caps(owner, device).is_none() || !is_registered(owner) { return err(Errno::Enodev); }
     let b = match UserBuf::new(arg, PCM_INFO_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
     let Some(ident) = crate::ops::identity(owner) else { return err(Errno::Enodev); };
-    crate::pcm_info::write(&b, card, device, STREAM_PLAYBACK, &ident.id,
-                           &crate::identity::pcm_stream_name(&ident, false));
+    crate::pcm_info::write(&b, card, device, STREAM_PLAYBACK, &ident);
     0
 }
 

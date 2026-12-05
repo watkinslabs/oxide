@@ -127,11 +127,12 @@ mod fmt;
 mod tx_irq;
 pub use tx_irq::tx_interrupt;
 
-/// Identity reported through SNDRV_CTL_IOCTL_CARD_INFO. # C: O(1)
-fn identity(_owner: sound::SoundOwnerKey) -> sound::CardIdentity {
-    sound::CardIdentity::new(b"virtio-snd", b"virtio_snd", b"virtio-snd",
-                             b"virtio sound card at virtio bus", b"virtio-snd", b"",
-                             b"virtio-snd PCM")
+/// Identity reported through SNDRV_CTL_IOCTL_CARD_INFO and PCM_INFO.
+/// # C: O(cards)
+fn identity(owner: sound::SoundOwnerKey) -> sound::CardIdentity {
+    let g = CTX.lock_bh::<crate::state::SndBh>();
+    let longname = active_ctx_for(&g, owner).map(|ctx| ctx.longname.clone()).unwrap_or_default();
+    crate::identity::card(longname.as_bytes())
 }
 
 /// A buffer is at most one PCM ring of whole periods, at least two of them
@@ -234,6 +235,7 @@ static SOUND_OPS: sound::ops::SoundOps = sound::ops::SoundOps {
     pcm_recv,
 };
 
+mod identity;
 mod pcm;
 pub use pcm::{
     beep, beep_diag, cap_caps, cap_frame_size, cap_hw_free, cap_hw_params, cap_prepare, pcm_drain,

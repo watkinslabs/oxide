@@ -114,12 +114,13 @@ fn control_pcm_info_reports_playback_and_capture_streams() {
     assert_eq!(handle(owner, 3, CTL_PCM_INFO, info.as_mut_ptr() as u64), 0);
     assert_eq!(u32_at(&info, PI_STREAM), STREAM_PLAYBACK as u32);
     assert_eq!(u32_at(&info, PI_CARD), 3);
-    assert_eq!(crate::identity::trim(&info[PI_NAME..PI_NAME + 80]), b"HDA Analog Playback");
+    assert_eq!(crate::identity::trim(&info[PI_NAME..PI_NAME + 80]), b"HDA Analog", "the PCM device's own name");
+    assert_eq!(crate::identity::trim(&info[PI_ID..PI_ID + 64]), b"HDA Analog", "the id defaults to the name");
 
     info.fill(0);
     put_u32(&mut info, PI_STREAM, STREAM_CAPTURE as u32);
     assert_eq!(handle(owner, 3, CTL_PCM_INFO, info.as_mut_ptr() as u64), 0);
-    assert_eq!(crate::identity::trim(&info[PI_NAME..PI_NAME + 80]), b"HDA Analog Capture");
+    assert_eq!(crate::identity::trim(&info[PI_NAME..PI_NAME + 80]), b"HDA Analog", "both directions share it");
 
     info.fill(0);
     put_u32(&mut info, PI_STREAM, 99);

@@ -10,7 +10,7 @@
 use syscall::errno::Errno;
 
 use crate::elem::{ElemId, MAX_ELEM_CHANNELS};
-use crate::identity::{pcm_stream_name, write_card_info};
+use crate::identity::write_card_info;
 use crate::uapi::*;
 
 #[path = "control_elem.rs"] mod control_elem;
@@ -172,7 +172,7 @@ fn pcm_info(owner: crate::SoundOwnerKey, card: u32, arg: u64) -> i64 {
     };
     if !available { return err(Errno::Enoent); }
     let Some(ident) = crate::ops::identity(owner) else { return err(Errno::Enodev); };
-    crate::pcm_info::write(&b, card, device, stream, &ident.id, &pcm_stream_name(&ident, stream == STREAM_CAPTURE));
+    crate::pcm_info::write(&b, card, device, stream, &ident);
     0
 }
 
