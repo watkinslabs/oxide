@@ -33,6 +33,17 @@ impl VmaTree {
         if start.as_u64() >= end { return; }
         let Some(end_key) = raw_end_key(end) else { return };
 
+        // The overwhelmingly common munmap shape removes one complete VMA.
+        // Transfer that object directly to the retirement list: collecting a
+        // key vector and cloning a middle fragment are split-range machinery.
+        if self.map.get(&start).is_some_and(|vma| vma.end.as_u64() == end) {
+            let vma = self.map_take(&start).expect("validated whole VMA");
+            crate::vm_ops::vma_closed(&vma);
+            removed.push(vma);
+            self.publish();
+            return;
+        }
+
         let mut keys: Vec<UserVirtAddr> = Vec::new();
         for (k, v) in self.overlapping(start, end_key) {
             if v.end.as_u64() > start.as_u64() {

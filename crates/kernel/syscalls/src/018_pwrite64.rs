@@ -61,6 +61,8 @@ impl vfs::WriteSource for UserSlice {
 /// `sys_pwrite64(fd, buf, cnt, off)` — slot 18. Mirrors pread64.
 /// # C: O(cnt)
 pub fn sys_pwrite64(args: &SyscallArgs) -> i64 {
+    #[cfg(feature = "debug-syscost")]
+    let setup_phase = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_PWRITE_SETUP);
     let fd  = args.a0 as i32;
     let buf = args.a1;
     let mut cnt = args.a2 as usize;
@@ -97,6 +99,10 @@ pub fn sys_pwrite64(args: &SyscallArgs) -> i64 {
         Err(e) => return e,
     };
     if let Err(e) = file.check_direct_io_alignment(buf, pos, cnt) { return -(e as i64); }
+    #[cfg(feature = "debug-syscost")]
+    drop(setup_phase);
+    #[cfg(feature = "debug-syscost")]
+    let backend_phase = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_PWRITE_BACKEND);
     let ret = if file.flags().contains(vfs::OpenFlags::O_DIRECT) {
         // Direct I/O owns alignment and DMA lifetime through kernel storage.
         let mut bounce = vec![0u8; cnt];
@@ -114,6 +120,12 @@ pub fn sys_pwrite64(args: &SyscallArgs) -> i64 {
             Err(e) => crate::namei_common::errno_from_vfs(e),
         }
     };
+    #[cfg(feature = "debug-syscost")]
+    drop(backend_phase);
+    #[cfg(feature = "debug-syscost")]
+    let account_phase = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_PWRITE_ACCOUNT);
     cur.account_write_result(ret);
+    #[cfg(feature = "debug-syscost")]
+    drop(account_phase);
     ret
 }

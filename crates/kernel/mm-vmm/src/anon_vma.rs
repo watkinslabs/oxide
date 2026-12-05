@@ -7,7 +7,7 @@
 // to every (mm, vma_range) that potentially references it.
 //
 // Linux design points kept:
-// - Lazy AnonVma: created on the first anonymous-VMA insert; cloned
+// - Lazy AnonVma: created on the first anonymous page fault; cloned
 //   into child VMAs at fork time so siblings share one chain.
 // - `Weak<AddressSpace>` references: when an AS dies, its targets
 //   stay in the chain as dangling weaks, lazily filtered by `walk`.

@@ -70,7 +70,7 @@ impl VmaTree {
     /// fork copy, and each fragment of a split alike.
     /// # C: O(log N)
     fn map_put(&mut self, key: UserVirtAddr, vma: Vma) {
-        self.mark(key);
+        self.mark_insert(key, &vma);
         crate::vm_ops::vma_opened(&vma);
         self.map.insert(key, vma);
     }
@@ -78,7 +78,10 @@ impl VmaTree {
     /// Put a VMA back that never left as far as `vm_ops` is concerned — a
     /// re-key, not a birth. Pairs with [`VmaTree::map_take`].
     /// # C: O(log N)
-    fn map_reinsert(&mut self, key: UserVirtAddr, vma: Vma) { self.mark(key); self.map.insert(key, vma); }
+    fn map_reinsert(&mut self, key: UserVirtAddr, vma: Vma) {
+        self.mark_insert(key, &vma);
+        self.map.insert(key, vma);
+    }
 
     /// Take a VMA out WITHOUT running `vm_ops->close`. Every caller either
     /// re-keys it or replaces it with fragments and then closes it
