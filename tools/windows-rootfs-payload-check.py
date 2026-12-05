@@ -2,8 +2,9 @@
 """Read-only manifest gate for the default x86 Notepad rootfs boundary.
 
 The check never mounts or writes the guest image. It verifies the files that
-the normal qemu-x86 assembly must publish, including the selected
-native bridge pair and the desktop/MIME launch path. The packaged Wine version
+the normal qemu-x86 assembly must publish (31e§4): the system folder with
+executable programs, the native side every NT process starts with, the desktop
+entries naming each program's own file, and none of the retired launcher path. The packaged Wine version
 stamp and the modules themselves establish which Wine the image carries.
 """
 import argparse
@@ -37,15 +38,18 @@ UNIX_ROOT = "/"
 # and the ImmGetContext delay thunk resolves it, both at runtime through the
 # system directory.
 RUNTIME_LOADED_MODULES = ("imm32.dll",)
-# WordPad's install path, each literal backslash written as four in the
-# quoted Exec argument (desktop entry string escape, then quoting).
-WORDPAD_EXEC = r'Exec=/usr/local/bin/windows-notepad-smoke "C:\\\\Program Files\\\\Windows NT\\\\Accessories\\\\wordpad.exe"'
+# Desktop entries run the program's own file in the system folder.
+NOTEPAD_EXEC = f"Exec={DOS_SYSTEM32}/notepad.exe"
+WORDPAD_EXEC = f"Exec={DOS_SYSTEM32}/wordpad.exe"
+# An image the exec door runs carries the execute bit.
+EXECUTABLE_MODE = "0755"
 
 REQUIRED_FILES = (
-    "/usr/local/bin/windows-runtime",
+    "/usr/local/lib/oxide/nt-host",
     "/usr/local/bin/windows-compositor",
     "/usr/local/bin/registryd",
-    "/usr/local/bin/windows-notepad-smoke",
+    "/etc/systemd/user/oxide-windows-registry.socket",
+    "/etc/systemd/user/oxide-windows-registry.service",
     f"{WINDOWS_CATALOG}/notepad.exe",
     f"{WINDOWS_CATALOG}/wordpad.exe",
     # The NT runtime module is what the kernel hands each process over to: it
@@ -57,11 +61,17 @@ REQUIRED_FILES = (
     f"{UNIX_CATALOG}/win32u.so",
     f"{NLS_ROOT}/locale.nls",
     VERSION_STAMP,
-    "/etc/oxide/windows-runtime.conf",
     "/usr/share/applications/oxide-notepad.desktop",
     "/usr/share/applications/oxide-wordpad.desktop",
-    "/etc/xdg/mimeapps.list",
-    "/var/lib/oxide/registry.db",
+)
+# The retired start path: a launcher, its wrapper and the binfmt_misc rule
+# routing a PE to it. None may remain (31e§1).
+RETIRED_FILES = (
+    "/usr/local/bin/windows-runtime",
+    "/usr/local/bin/windows-notepad-smoke",
+    "/usr/local/bin/windows-exec",
+    "/usr/lib/binfmt.d/oxide-windows.conf",
+    "/etc/oxide/windows-runtime.conf",
 )
 REQUIRED_LINKS = {
     "/usr/lib/wine/x86_64-windows": WINDOWS_CATALOG,
@@ -244,6 +254,15 @@ def check_image(path, expected_wine_version, expected_wine_profile="release"):
             missing.append(guest_path)
     if missing:
         raise Failure("missing required payload:\n  " + "\n  ".join(missing))
+    retired = []
+    for guest_path in RETIRED_FILES:
+        try:
+            image.stat(guest_path)
+            retired.append(guest_path)
+        except Failure:
+            pass
+    if retired:
+        raise Failure("retired launcher path still present:\n  " + "\n  ".join(retired))
     pe_catalog = image.entries(WINDOWS_CATALOG)
     unix_catalog = image.entries(UNIX_CATALOG)
     if not any(name.lower().endswith(".dll") for name in pe_catalog):
@@ -275,18 +294,15 @@ def check_image(path, expected_wine_version, expected_wine_profile="release"):
                 int.from_bytes(notepad[pe + 4:pe + 6], "little") != 0x8664 or
                 int.from_bytes(notepad[pe + 24:pe + 26], "little") != 0x20B):
             raise Failure("staged Notepad is not PE32+ AMD64")
-        config = image.dump("/etc/oxide/windows-runtime.conf", tmpdir).read_text()
-        if f"OXIDE_WINE_PROFILE={expected_wine_profile}" not in config.splitlines():
-            raise Failure("launch configuration does not name the selected Wine profile")
         desktop = image.dump("/usr/share/applications/oxide-notepad.desktop", tmpdir).read_text()
-        mimeapps = image.dump("/etc/xdg/mimeapps.list", tmpdir).read_text()
-        if "Exec=/usr/local/bin/windows-notepad-smoke" not in desktop:
-            raise Failure("desktop entry does not launch the image-owned wrapper")
+        if NOTEPAD_EXEC not in desktop.splitlines():
+            raise Failure("Notepad desktop entry does not run the system folder's notepad.exe")
         wordpad = image.dump("/usr/share/applications/oxide-wordpad.desktop", tmpdir).read_text()
         if WORDPAD_EXEC not in wordpad.splitlines():
-            raise Failure("WordPad desktop entry does not launch the wrapper with its install path")
-        if "application/x-ms-dos-executable=oxide-notepad.desktop" not in mimeapps:
-            raise Failure("MIME association does not select the Notepad desktop entry")
+            raise Failure("WordPad desktop entry does not run the system folder's wordpad.exe")
+        mode = re.search(r"Mode:\s+(\d+)", image.stat(f"{DOS_SYSTEM32}/notepad.exe"))
+        if not mode or mode[1] != EXECUTABLE_MODE:
+            raise Failure(f"{DOS_SYSTEM32}/notepad.exe is not executable")
     image.unchanged()
     return "payload: PASS"
 

@@ -18,7 +18,8 @@ const CACHE_ENV: &str = "OXIDE_WINDOWS_APPS_CACHE";
 const DEFAULT_CACHE: &str = "../windows-apps";
 const DIR_MODE: &str = "040755";
 const FILE_MODE: &str = "0100644";
-const WRAPPER: &str = "/usr/local/bin/windows-notepad-smoke";
+/// An image the exec door runs carries the execute bit (`31e§1`).
+const EXE_MODE: &str = "0100755";
 const APP_FIELDS: usize = 9;
 const ENTRY_FIELDS: usize = 5;
 const OMIT_FIELDS: usize = 3;
@@ -103,10 +104,10 @@ pub(super) fn drive_path(windows: &str) -> Option<String> {
 pub(super) fn desktop_entry(app: &App, entry: &Entry) -> (String, String) {
     let stem = entry.program.rsplit_once('.').map_or(entry.program.as_str(), |(stem, _)| stem).to_ascii_lowercase();
     let file = format!("oxide-{}-{}.desktop", app.id, stem.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
-    let windows = format!("{}\\{}", app.install, entry.program);
     let directory = drive_path(&app.install).unwrap_or_default();
-    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} through the Oxide NT runtime\nExec={WRAPPER} \"{}\"\nPath={directory}\nTerminal=false\nCategories={}\n",
-        entry.name, app.name, app.version, windows.replace('\\', "\\\\\\\\"), entry.categories);
+    // The entry runs the program's own file: a PE is a native executable.
+    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} on the Oxide NT kernel\nExec=\"{directory}/{}\"\nPath={directory}\nTerminal=false\nCategories={}\n",
+        entry.name, app.name, app.version, entry.program, entry.categories);
     (file, text)
 }
 
@@ -128,7 +129,8 @@ pub(super) fn install_script(install: &str, source: &Path, dirs: &[String], file
     for file in files {
         let path = format!("{install}/{file}");
         out.push_str(&format!("rm \"{path}\"\nwrite \"{}\" \"{path}\"\n", source.join(file).display()));
-        owned(&mut out, &path, FILE_MODE);
+        let executable = file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(".exe");
+        owned(&mut out, &path, if executable { EXE_MODE } else { FILE_MODE });
     }
     out
 }

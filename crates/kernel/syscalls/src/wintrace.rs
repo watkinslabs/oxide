@@ -59,6 +59,22 @@ pub(crate) fn registry(kind: &'static [u8], start: u64, options: u64, status: u6
     }
 }
 
+/// A registry exchange that failed below the reply, tearing the process's
+/// endpoint (KI-1671): the stage, the socket's errno and the process.
+/// # C: O(1)
+#[cfg_attr(not(feature = "debug-ntreg"), allow(unused_variables))]
+pub(crate) fn registry_exchange(stage: &'static [u8], errno: i64) {
+    #[cfg(feature = "debug-ntreg")] {
+        klog::write_raw(b"[WINDOWS-NT-REG-EXCHANGE] fail stage=");
+        klog::write_raw(stage);
+        klog::write_raw(b" errno=");
+        klog::write_hex_u64(errno as u64);
+        klog::write_raw(b" pid=");
+        klog::write_hex_u64(sched::live::current().map_or(0, |cur| u64::from(cur.thread_group.leader_pid().tid)));
+        klog::write_raw(b"\n");
+    }
+}
+
 /// One resource directory lookup. # C: O(1)
 #[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
 pub(crate) fn resource(ty: u64, name: u64, language: u64, level: u64, directory: bool, result: u64) {

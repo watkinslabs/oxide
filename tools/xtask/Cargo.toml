@@ -8,5 +8,8 @@ publish = false
 name = "xtask"
 path = "src/main.rs"
 
+[dependencies]
+winlayout = { path = "../../crates/shared/winlayout" }
+
 [lints]
 workspace = true

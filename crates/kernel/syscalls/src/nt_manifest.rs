@@ -64,6 +64,9 @@ pub(crate) mod nt_locale;
 #[allow(dead_code)]
 pub(crate) mod nt_known_dlls;
 pub(crate) mod nt_desktop_names;
+// The session desktop every start and the session's display owner join (`31e§6`).
+#[cfg(any(test, target_os = "oxide-kernel"))]
+pub(crate) mod nt_session_desktop;
 // Desktop-process policy (`31fl§6`): launch inputs, waits and the desktop procedure.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) mod nt_desktop_process;
@@ -124,8 +127,6 @@ mod nt_dos83;
 mod nt_heap_lock;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_oem;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_exec;
 // Registry service connections: a child's request connection (x86-64, as
 // nt_process_create) and every connection's notification stream.
 #[cfg(target_os = "oxide-kernel")]
@@ -164,6 +165,9 @@ mod nt_process_handles;
 mod nt_process_vm_counters;
 mod nt_process_image_policy;
 mod nt_process_command_line;
+// Parentless process start decisions (`31e§5`), ungated.
+#[cfg(any(test, target_arch = "x86_64"))]
+pub(crate) mod nt_process_start;
 #[cfg(any(test, target_os = "oxide-kernel"))]
 #[path = "nt_gdi/frame.rs"]
 mod nt_gdi_frame;
@@ -193,6 +197,8 @@ mod nt_compositor;
 pub use nt_window::desktop::close::process_exit as nt_desktop_detach;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 pub(crate) mod nt_process_create;
+// The one Windows process-build owner (`31e§2`).
+pub(crate) mod nt_process_build;
 mod nt_process_memory;
 mod nt_process_memory_policy;
 mod nt_vulkan_policy;

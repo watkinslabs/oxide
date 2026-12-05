@@ -20,6 +20,12 @@ pub const MAX_MONITORS: usize = 32;
 pub const MAX_TITLE: usize = 4096;
 pub const MAX_DIMENSION: u32 = 8192;
 pub const PIXEL_BGRA8888: u32 = 1;
+/// The session display's address a bind publishes on the session desktop
+/// (`31e§6`): `NAME=value` strings, each NUL-terminated, names from
+/// `DISPLAY_VARIABLES`, at most `MAX_DISPLAY_ADDRESS` bytes in all. Selector
+/// `BindCompositor`: a0 the bridge fd, a1 the block, a2 its length.
+pub const DISPLAY_VARIABLES: [&str; 2] = ["DISPLAY", "XAUTHORITY"];
+pub const MAX_DISPLAY_ADDRESS: usize = 4096;
 
 /// Payloads below list fields in wire order. Integers are little endian.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -114,3 +114,8 @@ pub const MAX_FRAME: usize = 1 << 24;
 /// Most link reparses one key name may cross; one more refuses the name
 /// with `STATUS_INVALID_PARAMETER`.
 pub const MAX_REPARSE: usize = 32;
+
+/// Value kind of a NUL-terminated UTF-16 string.
+pub const REG_SZ: u32 = 1;
+/// Value kind of a string whose `%NAME%` references expand against the environment.
+pub const REG_EXPAND_SZ: u32 = 2;

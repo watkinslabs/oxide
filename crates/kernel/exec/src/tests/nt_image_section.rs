@@ -191,3 +191,50 @@ fn the_reprotect_sequence_a_relocating_loader_performs_covers_every_section() {
     }
     assert_eq!(checked, 3, "the staged catalog must supply the three modules this covers");
 }
+
+fn backing(as_: &AddressSpace, at: UserVirtAddr) -> Arc<[u8]> {
+    match as_.find_vma(at).unwrap().backing { VmaBacking::KernelBytes { data, .. } => data, _ => panic!("image view is kernel bytes") }
+}
+
+/// One mapping path: a process's own view shares the section's bytes; a start
+/// view gets its own copy with the slot written, whole-image one allocation.
+#[test]
+fn a_start_view_is_the_section_view_with_its_own_fixed_up_copy() {
+    let blob = image(0x1000_0000);
+    let section = build(&blob, blob.len() as u64).unwrap();
+    let as_ = AddressSpace::new(0x21_000).unwrap();
+    let shared = map_view(&as_, &section, MmapPlacement::FixedNoReplace(UserVirtAddr::new(0x2000_0000).unwrap()), None, None).unwrap();
+    assert!(Arc::ptr_eq(&backing(&as_, shared), &section.bytes), "a process's view shares the section");
+    let parsed = pe::parse(&blob).unwrap();
+    let slots = [(0x3008u32, 0x1122_3344_5566_7788u64)];
+    let start = map_view(&as_, &section, MmapPlacement::Advisory(UserVirtAddr::new(0x1000_0000)), None,
+        Some(ViewFixups { parsed: &parsed, slots: &slots })).unwrap();
+    let copy = backing(&as_, start);
+    assert!(!Arc::ptr_eq(&copy, &section.bytes));
+    assert_eq!(&copy[0x3008..0x3010], &0x1122_3344_5566_7788u64.to_le_bytes());
+    assert_eq!(section.bytes[0x3008], 0, "the section itself is untouched");
+    assert_eq!(crate::nt_memory::query(&as_, UserVirtAddr::new(start.as_u64() + 0x3000).unwrap()).unwrap().allocation_base, start);
+    // A slot past the image is the image's layout refused, and leaves no view.
+    let wild = [(0x4000u32, 1u64)];
+    let taken = as_.snapshot_vmas().len();
+    assert_eq!(map_view(&as_, &section, MmapPlacement::Advisory(None), None, Some(ViewFixups { parsed: &parsed, slots: &wild })), Err(ViewError::Layout));
+    assert_eq!(as_.snapshot_vmas().len(), taken);
+}
+
+/// Every staged runtime executable maps as a start image (`map_start_image`).
+#[test]
+fn every_staged_executable_maps_as_a_start_image() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/artifacts/wine/x86_64/x86_64-windows");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let mut failed = alloc::vec::Vec::new();
+    let mut count = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".exe") { continue; }
+        let blob = std::fs::read(entry.path()).unwrap();
+        let as_ = AddressSpace::new(0x30_000 + count).unwrap();
+        count += 1;
+        if let Err(error) = map_start_image(&blob, &as_, &[], None) { failed.push((name, error)); }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}

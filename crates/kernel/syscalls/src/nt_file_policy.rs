@@ -76,11 +76,20 @@ pub(crate) const fn create_node(options: u32) -> NtCreateNode {
 }
 
 /// Translate `FILE_ATTRIBUTE_READONLY` on a newly-created NT node into the
-/// mode passed to the canonical VFS create owner. # C: O(1)
-pub(crate) const fn creation_mode(file_attributes: u32, directory: bool) -> u32 {
-    if directory {
+/// mode passed to the canonical VFS create owner. A file named `*.exe` or
+/// `*.com` gains execute wherever it grants read: a program a Windows
+/// process creates is one `execve(2)` runs (`31e§1`). # C: O(name)
+pub(crate) fn creation_mode(file_attributes: u32, directory: bool, name: &str) -> u32 {
+    let mode = if directory {
         if file_attributes & FILE_ATTRIBUTE_READONLY != 0 { 0o555 } else { 0o777 }
-    } else if file_attributes & FILE_ATTRIBUTE_READONLY != 0 { 0o444 } else { 0o666 }
+    } else if file_attributes & FILE_ATTRIBUTE_READONLY != 0 { 0o444 } else { 0o666 };
+    if executable_name(name) { mode | ((mode & 0o444) >> 2) } else { mode }
+}
+
+/// Whether a file name carries a program extension (`.exe`, `.com`). # C: O(1)
+pub(crate) fn executable_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() >= 4 && [b".exe".as_slice(), b".com"].iter().any(|ext| bytes[bytes.len() - 4..].eq_ignore_ascii_case(ext))
 }
 
 /// Return the open-option bits exposed by FileModeInformation; creation,
@@ -480,10 +489,15 @@ mod tests {
 
     #[test]
     fn readonly_creation_removes_all_write_bits() {
-        assert_eq!(creation_mode(FILE_ATTRIBUTE_READONLY, false), 0o444);
-        assert_eq!(creation_mode(FILE_ATTRIBUTE_READONLY, true), 0o555);
-        assert_eq!(creation_mode(0, false), 0o666);
-        assert_eq!(creation_mode(0, true), 0o777);
+        assert_eq!(creation_mode(FILE_ATTRIBUTE_READONLY, false, "a"), 0o444);
+        assert_eq!(creation_mode(FILE_ATTRIBUTE_READONLY, true, "d"), 0o555);
+        assert_eq!(creation_mode(0, false, "a.txt"), 0o666);
+        assert_eq!(creation_mode(0, true, "dir"), 0o777);
+        assert_eq!(creation_mode(0, false, "Setup.EXE"), 0o777);
+        assert_eq!(creation_mode(0, false, "x.com"), 0o777);
+        assert_eq!(creation_mode(FILE_ATTRIBUTE_READONLY, false, "x.exe"), 0o555);
+        assert_eq!(creation_mode(0, false, "x.exe.txt"), 0o666);
+        assert_eq!(creation_mode(0, false, "exe"), 0o666);
     }
 
     #[test]

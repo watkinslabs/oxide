@@ -4,7 +4,8 @@
 //! machine hive, run as root; a socket-activated start serves the passed
 //! listener instead of binding `<socket>`. `registryd <socket> <database>
 //! [<machine-socket> <default-user-hive>]`: one account's service over its
-//! HKCU, forwarding machine roots to the system service.
+//! HKCU, forwarding machine roots to the system service; socket-activated by
+//! the account's service manager, it serves the passed listener.
 
 use std::env;
 use std::fs;
@@ -44,8 +45,15 @@ fn main() -> ExitCode {
         [socket, database, machine, default_user] => (socket, database, machine.clone(), default_user.clone()),
         _ => { usage(); return ExitCode::from(2); }
     };
+    // An account service is socket-activated by the account's service
+    // manager (`31ac§3`); started by hand it binds the socket itself.
+    let passed = match windows_registry::activation::inherited_listener() {
+        Ok(passed) => passed,
+        Err(error) => { eprintln!("registryd: socket activation: {error}"); return ExitCode::from(1); }
+    };
+    if let Some(parent) = database.parent() { if let Err(error) = fs::create_dir_all(parent) { eprintln!("cannot prepare {}: {error}", parent.display()); return ExitCode::from(1); } }
     let store = RegistryStore::open_account_exclusive(database, &default_user);
-    run(socket, database, store, Role::Account { machine }, None, None)
+    run(socket, database, store, Role::Account { machine }, None, passed)
 }
 
 fn run(socket: &Path, database: &Path, store: Result<RegistryStore, windows_registry::Error>, role: Role, mode: Option<u32>, passed: Option<UnixListener>) -> ExitCode {

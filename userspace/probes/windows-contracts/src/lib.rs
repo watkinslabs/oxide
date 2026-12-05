@@ -7,7 +7,6 @@
 use pe::{parse, IMAGE_FILE_MACHINE_AMD64, IMAGE_NT_OPTIONAL_HDR64_MAGIC, SectionFlags};
 use sched::nt_object::{NtObjectType, NtHandleTable};
 use syscall::nt::{NtService, NtWindowMessage, NtWindowRect};
-use syscall::nt_exec::{NtExecModule, NtExecRequest};
 use syscall::nt_registry::{NtObjectAttributes, NtUnicodeString};
 use windows_path::WindowsPath;
 use windows_registry::{Registry, Root, Value, ValueType};
@@ -42,29 +41,18 @@ fn pe_fixture() -> Vec<u8> {
     image
 }
 
-fn launch_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
-    let base = std::env::temp_dir().join(format!("oxide-windows-e2e-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).expect("fixture directory");
-    let image = base.join("notepad.exe");
-    std::fs::write(&image, pe_fixture()).expect("fixture image");
-    (base, image)
-}
-
 /// Run the complete hosted contract suite. # C: O(1) plus fixture sizes
 pub fn run() {
     let image = pe_fixture();
     let parsed = parse(&image).expect("AMD64 PE32+ fixture must be accepted");
     assert_eq!(parsed.entry_rva, 0x1010);
     assert_eq!(parsed.materialize().unwrap()[0x1010], 0xcc);
-    assert_eq!(core::mem::size_of::<NtExecModule>(), 32);
-    assert_eq!(core::mem::size_of::<NtExecRequest>(), 136);
     assert_eq!(core::mem::size_of::<NtObjectAttributes>(), 48);
     assert_eq!(core::mem::size_of::<NtUnicodeString>(), 16);
     assert_eq!(core::mem::size_of::<NtWindowMessage>(), 48);
     assert_eq!(core::mem::size_of::<NtWindowRect>(), 16);
     assert_eq!(core::mem::size_of::<MenuItemInfoW>(), 80);
-    assert!(NtService::ExecuteWithCatalog.entry() >= syscall::nt::NT_SERVICE_NAMESPACE);
+    assert!(NtService::CreateEvent.entry() >= syscall::nt::NT_SERVICE_NAMESPACE);
     assert!(NtService::CreateEvent.entry() > 0x100);
     assert_ne!(WM_KEYDOWN, WM_CHAR);
 
@@ -94,15 +82,6 @@ pub fn run() {
     assert_eq!(classes.atom(&name).unwrap(), atom);
     assert!(classes.register_class_ex_w(&name, 0x1400_2020).is_err());
 
-    let (fixture_dir, image_path) = launch_fixture();
-    let request = windows_runtime::RuntimeRequest::from_paths_with_environment(
-        &image_path, b"C:\\Windows\\notepad.exe", b"notepad.exe", &fixture_dir,
-        [(String::from("OXIDE_NT_PERSONALITY"), String::from("native"))],
-    ).expect("owned launcher handoff");
-    assert_eq!(request.module_count(), 0);
-    assert_eq!(request.abi().module_count, 0);
-    assert!(request.abi().image_len > 0);
-    std::fs::remove_dir_all(fixture_dir).expect("fixture cleanup");
 }
 
 #[cfg(test)]

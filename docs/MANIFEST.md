@@ -50,7 +50,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31b-windows-process-environment.md` | FROZEN | 2026-12-01 | `01`,`02`,`06`,`11`,`14`,`31a`,`52` |
 | `31c-nt-memory.md` | FROZEN | 2026-08-31 | `01`,`02`,`06`,`11`,`31a`,`31b`,`53` |
 | `31d-nt-syscall-abi.md` | FROZEN | 2026-08-31 | `01`,`02`,`15`,`31c`,`53` |
-| `31e-windows-pe-exec.md` | FROZEN REVIEW | 2026-12-05 | `01`,`02`,`11`,`13`,`14`,`31`,`31a`,`31b`,`31c`,`31d`,`31y`,`52`,`53` |
+| `31e-windows-pe-exec.md` | FROZEN | 2026-12-05 | `01`,`02`,`11`,`13`,`14`,`31`,`31a`,`31b`,`31c`,`31d`,`31p`,`31x`,`31y`,`31ac`,`52`,`53` |
 | `31f-windows-nt-objects.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`52`,`53` |
 | `31g-windows-nt-synchronization.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31f`,`52`,`53` |
 | `31h-windows-ntdll-runtime.md` | FROZEN | 2026-12-05 | `01`,`02`,`31a`,`31b`,`31d`,`31e`,`52`,`53` |
@@ -70,7 +70,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31v-windows-nt-unwind.md` | FROZEN REVIEW | 2026-09-03 | `01`,`02`,`06`,`13`,`31d`,`31h`,`52`,`53` |
 | `31w-windows-nt-semaphores.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`52`,`53` |
 | `31x-windows-nt-paths.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`16`,`31ab`,`31ac`,`31d`,`31h`,`31p`,`52`,`53` |
-| `31y-windows-runtime-exec-handoff.md` | FROZEN | 2026-12-01 | `01`,`02`,`31a`,`31e`,`31fd`,`31ge`,`31h`,`31n`,`31p`,`52`,`53` |
+| `31y-windows-runtime-exec-handoff.md` | FROZEN | 2026-12-05 | `01`,`02`,`31a`,`31e`,`31fd`,`31ge`,`31h`,`31n`,`31p`,`52`,`53` |
 | `31z-windows-nt-mutants.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`31h`,`52`,`53` |
 | `31aa-windows-nt-completion-ports.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`31h`,`52`,`53` |
 | `31ad-windows-nt-tokens.md` | FROZEN REVIEW | 2026-08-31 | `01`,`02`,`06`,`13`,`31ac`,`31d`,`31f`,`31h`,`52`,`53` |
@@ -182,7 +182,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `31dx-windows-nt-ctype-wcstoul.md` | FROZEN | 2026-08-31 | `01`,`02`,`31h`,`52`,`53` |
 | `31co-windows-nt-io-completion-callback.md` | FROZEN REVIEW | 2026-12-05 | `01`,`02`,`06`,`13`,`31d`,`31f`,`31g`,`31h`,`31aa`,`31cn`,`52`,`53` |
 | `31cp-windows-nt-threadpool-waits.md` | FROZEN | 2026-09-04 | `01`,`02`,`06`,`13`,`31g`,`31h`,`31co`,`52`,`53` |
-| `31ab-windows-runtime-launcher.md` | FROZEN | 2026-08-31 | `01`,`02`,`29a`,`31a`,`31h`,`31p`,`31x`,`31y`,`52`,`53` |
+| `31ab-windows-runtime-launcher.md` | FROZEN | 2026-12-05 | `01`,`02`,`29a`,`31a`,`31e`,`31h`,`31p`,`31x`,`31y`,`52`,`53` |
 | `31ac-windows-registry-service.md` | FROZEN | 2026-09-06 | `01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53` |
 | `32-power-reset.md` | FROZEN | 2026-08-15 | `01`,`02`,`15`,`20`,`21`,`33` |
 | `32a-suspend-resume.md` | FROZEN REVIEW | 2026-08-15 | `01`,`02`,`06`,`13`,`15`,`20`,`21`,`23`,`32`,`33`,`35`,`54` |

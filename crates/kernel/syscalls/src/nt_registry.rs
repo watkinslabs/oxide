@@ -29,6 +29,7 @@ const FILE_READ_DATA: u32 = 0x0001;
 use crate::nt_registry_frames::*;
 
 mod channel;
+pub(crate) mod load_order;
 mod hive;
 mod lookup;
 mod notify;
@@ -214,9 +215,13 @@ impl sched::nt_object::NtRegistryTransport for KernelRegistryTransport {
         let frame = enclosed.as_deref().unwrap_or(frame);
         // SAFETY: registry services run in process context with no spinlock;
         // this retained endpoint outlives the wait and complete exchange.
-        let held = unsafe { self.0.enter(timekeeper::monotonic_ns) }?;
-        let socket = KernelStream(crate::net_common::inode_as_inet_socket(held.stream().inode())?);
-        crate::nt_registry_exchange::exchange(&held, &socket, frame)
+        let Some(held) = (unsafe { self.0.enter(timekeeper::monotonic_ns) }) else { crate::wintrace::registry_exchange(b"gate-interrupted", 0); return None; };
+        // A torn stream was reported when it tore; every later refusal is that one.
+        if held.is_torn() { return None; }
+        let socket = TracedStream { inner: KernelStream(crate::net_common::inode_as_inet_socket(held.stream().inode())?), failed: core::cell::Cell::new(None) };
+        let reply = crate::nt_registry_exchange::exchange(&held, &socket, frame);
+        if reply.is_none() { let (stage, errno) = socket.failed.get().unwrap_or((b"reply-length", 0)); crate::wintrace::registry_exchange(stage, errno); }
+        reply
     }
     fn endpoint(&self) -> Option<Arc<sched::nt_object::NtRegistryEndpoint>> { Some(Arc::clone(&self.0)) }
 }
@@ -229,6 +234,29 @@ fn current_transport() -> Option<Arc<dyn sched::nt_object::NtRegistryTransport>>
 impl crate::nt_registry_exchange::Stream for KernelStream {
     fn send(&self, bytes: &[u8]) -> Option<usize> { self.0.write_kernel(bytes).ok() }
     fn receive(&self, bytes: &mut [u8]) -> Option<usize> { self.0.read_kernel(bytes).ok() }
+}
+
+/// One request exchange's stream, keeping the first byte-level failure so a
+/// tear names its cause: an exchange that loses its framing tears the
+/// process's registry for good, and every later call answers only
+/// `STATUS_UNSUCCESSFUL` (F1680 boot 1).
+struct TracedStream { inner: KernelStream, failed: core::cell::Cell<Option<(&'static [u8], i64)>> }
+
+impl TracedStream {
+    fn note(&self, stage: &'static [u8], errno: i64) { if self.failed.get().is_none() { self.failed.set(Some((stage, errno))); } }
+}
+
+impl crate::nt_registry_exchange::Stream for TracedStream {
+    fn send(&self, bytes: &[u8]) -> Option<usize> {
+        match self.inner.0.write_kernel(bytes) { Ok(count) => Some(count), Err(error) => { self.note(b"send", error as i64); None } }
+    }
+    fn receive(&self, bytes: &mut [u8]) -> Option<usize> {
+        match self.inner.0.read_kernel(bytes) {
+            Ok(0) => { self.note(b"eof", 0); Some(0) }
+            Ok(count) => Some(count),
+            Err(error) => { self.note(b"receive", error as i64); None }
+        }
+    }
 }
 
 fn flush_key_native(call: NtCall) -> u64 {

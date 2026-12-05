@@ -1,7 +1,7 @@
 //! `windows-setup`: machine setup (`31x§2`), run as root at every boot by
 //! `oxide-windows-setup.service` before any account session starts. Serves
 //! the setup account's HKCU (machine roots go to the system registry
-//! service), runs the installer through the launcher, exports the Default
+//! service), execs the system folder's installer (`31e§2`), exports the Default
 //! user hive (`31ac§3`) and the Default profile template (`31x§2`), reports
 //! the unit ready, then keeps serving: the machine services the install
 //! started (service manager, Plug and Play, driver hosts) run as the setup
@@ -16,10 +16,9 @@ use std::process::ExitCode;
 
 use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_CONFIG_DIR, MACHINE_SOCKET};
 use windows_registry::{export_default_user, serve_listener, Client, Hive, Registry, RegistryStore, Request, Response, Role, Root, ServerLimits};
-use windows_runtime::bootstrap::{run_setup, setup_completed};
 use windows_runtime::{audio_endpoints, default_profile, display_driver, service_ready};
 use windows_runtime::profile::USERS_DIR;
-use windows_runtime::machine_setup::{RuntimeConfig, CONFIG_FILE, LAUNCHER, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
+use windows_runtime::machine_setup::{account_name, installer_command, run_installer, setup_completed, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
 
 const MAX_CLIENTS: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 const CONFIG_DIR_MODE: u32 = 0o755;
@@ -34,12 +33,10 @@ fn setup() -> Result<(), String> {
     // SAFETY: setup() runs on the main thread before any thread is spawned, so
     // no concurrent reader of the environment exists while NOTIFY_SOCKET is removed.
     unsafe { std::env::remove_var(service_ready::NOTIFY_SOCKET); }
-    let text = fs::read_to_string(CONFIG_FILE).map_err(|error| format!("{CONFIG_FILE}: {error}"))?;
-    let config = RuntimeConfig::parse(&text).map_err(|error| format!("{CONFIG_FILE}: {error:?}"))?;
     // One machine configuration directory: the one the registry service keeps
-    // the machine hive in is the one every launch names.
-    if config.config_dir != Path::new(MACHINE_CONFIG_DIR) { return Err(format!("{CONFIG_FILE} names {} as the configuration directory, not {MACHINE_CONFIG_DIR}", config.config_dir.display())); }
-    directory(&config.config_dir, CONFIG_DIR_MODE)?;
+    // the machine hive in is the one every start names (`WINECONFIGDIR`).
+    let config_dir = Path::new(MACHINE_CONFIG_DIR);
+    directory(config_dir, CONFIG_DIR_MODE)?;
     let socket = PathBuf::from(SETUP_SOCKET);
     let socket_dir = socket.parent().ok_or("setup socket has no directory")?;
     directory(socket_dir, SETUP_SOCKET_DIR_MODE)?;
@@ -59,7 +56,10 @@ fn setup() -> Result<(), String> {
     // session's mmdevapi writes endpoints into it.
     audio_endpoints::record(&mut Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?)
         .map_err(|error| format!("audio endpoint store: {error}"))?;
-    let outcome = run_setup(Path::new(LAUNCHER), &config.setup_command(&socket, Path::new(SETUP_DATABASE)), None);
+    // The account name the installer publishes is the one its profile is
+    // built under, and so the Default profile's source below.
+    let account = account_name(std::env::var("USER").ok().as_deref());
+    let outcome = run_installer(installer_command(&account));
     eprintln!("windows-setup: installer outcome={outcome:?}");
     // A failed setup leaves the last Default user hive in place.
     if !setup_completed(&outcome) { return Err(format!("installer did not complete: {outcome:?}")); }
@@ -73,8 +73,7 @@ fn setup() -> Result<(), String> {
     let keys = export_default_user(Path::new(SETUP_DATABASE), Path::new(DEFAULT_USER_HIVE)).map_err(|error| format!("{DEFAULT_USER_HIVE}: {error:?}"))?;
     eprintln!("windows-setup: default user hive keys={keys}");
     // The profile the installer built for the setup account, under the name
-    // the launcher published to it, becomes the Default profile template.
-    let account = windows_runtime::environment::account_name(std::env::var("USER").ok().as_deref());
+    // the installer published, becomes the Default profile template.
     let users = Path::new(USERS_DIR);
     let copied = default_profile::publish(&users.join(&account), users).map_err(|error| format!("{}: {error}", default_profile::template(users).display()))?;
     eprintln!("windows-setup: default profile from {account} dirs={} files={}", copied.dirs, copied.files);

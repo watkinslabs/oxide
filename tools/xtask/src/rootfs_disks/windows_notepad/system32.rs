@@ -9,9 +9,11 @@ use std::process::Command;
 
 use super::catalog::{parse_listing, WINDOWS_DIR};
 
-pub(super) const SYSTEM32: &str = "/windows/c/windows/system32";
+pub(super) const SYSTEM32: &str = winlayout::SYSTEM32;
 const DIR_MODE: &str = "040755";
 const FILE_MODE: &str = "0100644";
+/// An image the exec door runs carries the execute bit (`31e§1`).
+const EXE_MODE: &str = "0100755";
 
 /// Replace any `system32` link with the machine directory and copy each
 /// runtime module into it. # C: O(runtime module bytes)
@@ -57,9 +59,14 @@ pub(super) fn command_script(source: &Path, names: &[String], existing_dir: bool
     for name in names {
         let dest = format!("{SYSTEM32}/{name}");
         out.push_str(&format!("write {} {dest}\n", source.join(name).display()));
-        for (field, value) in [("mode", FILE_MODE), ("uid", "0"), ("gid", "0")] { out.push_str(&format!("sif {dest} {field} {value}\n")); }
+        for (field, value) in [("mode", file_mode(name)), ("uid", "0"), ("gid", "0")] { out.push_str(&format!("sif {dest} {field} {value}\n")); }
     }
     out
+}
+
+/// Mode of one staged module: executables run, libraries do not. # C: O(name)
+pub(super) fn file_mode(name: &str) -> &'static str {
+    if name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") { EXE_MODE } else { FILE_MODE }
 }
 
 fn is_directory(image: &Path) -> bool {
@@ -93,7 +100,8 @@ mod tests {
         for name in &names {
             let dest = format!("{SYSTEM32}/{name}");
             let write = at(&format!("write /tmp/dump/{name} {dest}"));
-            for field in ["mode 0100644", "uid 0", "gid 0"] { assert!(at(&format!("sif {dest} {field}")) > write); }
+            let mode = if name.ends_with(".exe") { "mode 0100755" } else { "mode 0100644" };
+            for field in [mode, "uid 0", "gid 0"] { assert!(at(&format!("sif {dest} {field}")) > write); }
         }
         assert!(!script.contains("symlink"), "system32 must never again be a link to the runtime directory");
         assert!(!script.contains("rm /windows/c/windows/system32/"), "a path through the old link reaches the runtime modules");

@@ -343,3 +343,31 @@ fn guest_sequence_replays_over_upgraded_captured_databases() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// A parentless start's registry traffic on one connection (F1680 boot 1):
+/// the exec door reads the registry layer of the environment, then the
+/// installer's ntdll opens the session-manager key and creates its own
+/// user hive root (`RtlOpenCurrentUser`) on the same stream.
+#[test]
+fn exec_environment_read_leaves_the_connection_usable() {
+    let guest = Guest::start(None, Subject::from_unix(0, 0, &[]));
+    let mut kernel = Kernel::new(&guest, Subject::from_unix(0, 0, &[]));
+    for (root, key) in [(registry_path::ROOT_MACHINE, r"System\CurrentControlSet\Control\Session Manager\Environment"),
+        (registry_path::ROOT_CURRENT_USER, "Environment"), (registry_path::ROOT_CURRENT_USER, "Volatile Environment"),
+        (registry_path::ROOT_MACHINE, r"Software\Microsoft\Windows NT\CurrentVersion\ProfileList"),
+        (registry_path::ROOT_MACHINE, r"Software\Microsoft\Windows\CurrentVersion"),
+        (registry_path::ROOT_MACHINE, r"System\CurrentControlSet\Control\ComputerName\ActiveComputerName")] {
+        let reply = kernel.resolve(Target { root, relative: None, name: Name::from(NameStr::new(key)) }, |t| frame_open(t.root, t.relative, &t.name, 1, 0));
+        eprintln!("env {key}: {reply:x?}");
+        if let Ok(Reply::Handle { handle, .. }) = reply {
+            eprintln!("  values: {:?}", kernel.transact(&frame_key(registry_wire::ENUM_VALUES, handle)).is_some());
+            kernel.close(handle);
+        }
+    }
+    let own = kernel.own.clone();
+    let session = kernel.open_as(None, r"\Registry\Machine\System\CurrentControlSet\Control\Session Manager", 0, ATTRIBUTES, 1);
+    let user = kernel.create_absolute(format!(r"\Registry\User\{own}"), 0);
+    eprintln!("session manager: {session:x?} user root: {user:x?}\n{}", kernel.trace.join("\n"));
+    assert_eq!(session, Err(OBJECT_NAME_NOT_FOUND), "the installer's first open is answered by the service");
+    assert!(user.is_ok(), "RtlOpenCurrentUser's create is answered by the service");
+}

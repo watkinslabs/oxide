@@ -2,8 +2,8 @@
 // `x86_64` and `aarch64` own the arch-specific execve entry/activation paths.
 #![cfg(target_os = "oxide-kernel")]
 
-mod fd_table;
-mod de_thread;
+pub(crate) mod fd_table;
+pub(crate) mod de_thread;
 #[cfg(all(target_arch = "x86_64", feature = "debug-execload"))] mod trace;
 #[cfg(target_arch = "aarch64")] mod aarch64;
 #[cfg(target_arch = "x86_64")] mod x86_64;

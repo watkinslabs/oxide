@@ -8,6 +8,7 @@ publish.workspace = true
 libc = { workspace = true }
 syscall = { path = "../../../crates/kernel/syscall" }
 ntsec = { path = "../../../crates/shared/ntsec" }
+winlayout = { path = "../../../crates/shared/winlayout" }
 
 [lib]
 path = "src/lib.rs"
