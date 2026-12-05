@@ -1,8 +1,10 @@
 //! Where one NT key path lands in the registry the owner keeps.
 //!
-//! The owner holds three hives; a caller names a key by an absolute object
-//! path, or relative to a key it already holds. Which hive a path selects,
-//! and the status a path that selects none earns, are decided here.
+//! The owner holds the machine hive, the class registrations, the user hive
+//! list (`\Registry\User` with `.Default`) and the caller's own user hive; a
+//! caller names a key by an absolute object path, or relative to a key it
+//! already holds. Which hive a path selects, and the status a path that
+//! selects none earns, are decided here.
 
 use alloc::string::{String, ToString};
 
@@ -10,6 +12,9 @@ use alloc::string::{String, ToString};
 pub const ROOT_MACHINE: u8 = 0;
 pub const ROOT_CURRENT_USER: u8 = 1;
 pub const ROOT_CLASSES: u8 = 2;
+/// The user hive list, `\Registry\User`: `.Default` and every account's
+/// registration.
+pub const ROOT_USERS: u8 = 3;
 
 const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
@@ -30,11 +35,12 @@ pub fn classify_relative(path: &str) -> Result<String, u64> {
     collapse(path)
 }
 
-/// Select the hive one absolute path names, and the path within it. The
-/// caller's spelling is preserved: only the leading components that select
-/// the hive are matched without regard to case.
+/// Select the hive one absolute path names, and the path within it, for a
+/// caller whose user SID is `own_sid` (text). The caller's spelling is
+/// preserved: only the leading components that select the hive are matched
+/// without regard to case.
 /// # C: O(path.len())
-pub fn classify_absolute(path: &str) -> Result<(u8, String), u64> {
+pub fn classify_absolute(path: &str, own_sid: &str) -> Result<(u8, String), u64> {
     if !path.starts_with(SEPARATOR) { return Err(STATUS_OBJECT_PATH_SYNTAX_BAD); }
     // The registry root is an entry of the root directory, which refuses an
     // empty element; once inside the registry, runs of separators after an
@@ -60,36 +66,43 @@ pub fn classify_absolute(path: &str) -> Result<(u8, String), u64> {
         };
     }
     if hive.eq_ignore_ascii_case(USER) {
-        // The component after the user hive selects which user; this system
-        // serves one, so it selects that one whatever it spells.
-        let Some(tail) = tail else { return Ok((ROOT_CURRENT_USER, String::new())); };
-        let (_selector, within) = split_component(tail);
-        return Ok((ROOT_CURRENT_USER, within.unwrap_or("").to_string()));
+        // The component after the user hive selects a hive: the caller's
+        // own SID its account hive, `.Default` the default user hive; no
+        // other account's hive is reachable, as the object server serves
+        // only its own user.
+        let Some(tail) = tail else { return Ok((ROOT_USERS, String::new())); };
+        let (selector, within) = split_component(tail);
+        if selector.eq_ignore_ascii_case(own_sid) { return Ok((ROOT_CURRENT_USER, within.unwrap_or("").to_string())); }
+        if selector.eq_ignore_ascii_case(DEFAULT_USER) { return Ok((ROOT_USERS, tail.to_string())); }
+        return Err(missing(within));
     }
     Err(missing(tail))
 }
 
 /// Object name of the key whose service-side spelling is `display`
-/// (`HKLM\Software\X`, `HKCU\Software`): the registry root, the machine
-/// hive or the user's own hive by SID, then the key's own components in
-/// their stored case. # C: O(display.len())
-pub fn nt_key_path(display: &str, user_uid: u32) -> String {
+/// (`HKLM\Software\X`, `HKCU\Software`, `HKU\.Default`): the registry
+/// root, the machine hive, the user hive list, or the caller's own hive by
+/// its SID `own_sid`, then the key's own components in their stored case.
+/// # C: O(display.len())
+pub fn nt_key_path(display: &str, own_sid: &str) -> String {
     let (root, rest) = display.split_once(SEPARATOR).map_or((display, None), |(root, rest)| (root, Some(rest)));
     let mut path = String::from(REGISTRY_ROOT);
     if root.eq_ignore_ascii_case(SERVICE_USER_ROOT) {
         path.push_str(USER_HIVE);
-        path.push_str(&alloc::format!("{SEPARATOR}{USER_SID_PREFIX}{user_uid}"));
-    } else { path.push_str(MACHINE_HIVE); }
+        path.push(SEPARATOR); path.push_str(own_sid);
+    } else if root.eq_ignore_ascii_case(SERVICE_USERS_ROOT) { path.push_str(USER_HIVE); }
+    else { path.push_str(MACHINE_HIVE); }
     if let Some(rest) = rest { path.push(SEPARATOR); path.push_str(rest); }
     path
 }
 
 /// Leaf name of the key `display` names: its last component, or for a hive
 /// root the name its registry parent knows it by. # C: O(display.len())
-pub fn key_leaf(display: &str, user_uid: u32) -> String {
+pub fn key_leaf(display: &str, own_sid: &str) -> String {
     match display.rsplit_once(SEPARATOR) {
         Some((_, leaf)) => leaf.to_string(),
-        None if display.eq_ignore_ascii_case(SERVICE_USER_ROOT) => alloc::format!("{USER_SID_PREFIX}{user_uid}"),
+        None if display.eq_ignore_ascii_case(SERVICE_USER_ROOT) => own_sid.to_string(),
+        None if display.eq_ignore_ascii_case(SERVICE_USERS_ROOT) => USER_HIVE[1..].to_string(),
         None => MACHINE_HIVE[1..].to_string(),
     }
 }
@@ -101,8 +114,10 @@ const MACHINE_HIVE: &str = "\\Machine";
 const USER_HIVE: &str = "\\User";
 /// Service-side spelling of the current user's hive root.
 const SERVICE_USER_ROOT: &str = "HKCU";
-/// SID prefix every local account is published under (`S-1-5-21-<uid>`).
-const USER_SID_PREFIX: &str = "S-1-5-21-";
+/// Service-side spelling of the user hive list.
+const SERVICE_USERS_ROOT: &str = "HKU";
+/// The default user hive's name below `\Registry\User`.
+pub const DEFAULT_USER: &str = ".Default";
 
 /// A component that names nothing is a missing path when more path follows it
 /// and a missing name when it is the last thing the caller asked for.
@@ -140,5 +155,5 @@ fn strip_prefix_folded<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 #[cfg(test)]
-#[path = "tests/nt_registry_path.rs"]
+#[path = "registry_path/tests.rs"]
 mod tests;

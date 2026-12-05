@@ -38,19 +38,27 @@ pub(super) fn same_name(left: &str, right: &str, insensitive: bool) -> bool {
 /// directory (the directory and the caller's leaf), or a failure of the walk.
 pub(super) enum Place { Found(Arc<NtObject>), Free(Arc<NtObject>, String), Missing(NamedObjectState) }
 
-/// Place `path` (absolute, already link-resolved) by walking the directory
-/// tree from the root: an absent directory element before the last is
-/// `ParentMissing`, a non-directory element `ParentNotDirectory`. Every
-/// reference taken on the way is left in `trail` so the caller drops it after
-/// releasing the namespace lock. Below the named-pipe device the rest of the
-/// path is one pipe name. # C: O(depth × children)
-pub(super) fn place(ns: &mut Namespace, path: &str, insensitive: bool, trail: &mut Vec<Arc<NtObject>>) -> Place {
-    let Some(root) = ns.root.clone() else { return Place::Missing(NamedObjectState::ParentMissing); };
-    trail.push(Arc::clone(&root));
-    if !path.starts_with('\\') { return Place::Missing(NamedObjectState::ParentMissing); }
-    if path == "\\" { return Place::Found(root); }
-    let mut rest = &path[1..];
-    let mut current = root;
+/// Place `name` (already link-resolved) by walking the directory tree from
+/// the root, or from the directory a `Below` name starts at: an absent
+/// directory element before the last is `ParentMissing`, a non-directory
+/// element `ParentNotDirectory`. Every reference taken on the way is left in
+/// `trail` so the caller drops it after releasing the namespace lock. Below
+/// the named-pipe device the rest of the path is one pipe name.
+/// # C: O(depth × children)
+pub(super) fn place(ns: &mut Namespace, name: &NsName, insensitive: bool, trail: &mut Vec<Arc<NtObject>>) -> Place {
+    let (mut current, mut rest) = match name {
+        NsName::Absolute(path) => {
+            let Some(root) = ns.root.clone() else { return Place::Missing(NamedObjectState::ParentMissing); };
+            trail.push(Arc::clone(&root));
+            if !path.starts_with('\\') { return Place::Missing(NamedObjectState::ParentMissing); }
+            if path == "\\" { return Place::Found(root); }
+            (root, &path[1..])
+        }
+        NsName::Below(dir, relative) => {
+            if relative.is_empty() { return Place::Found(Arc::clone(dir)); }
+            (Arc::clone(dir), relative.as_str())
+        }
+    };
     loop {
         let pipe_device = ns.pipe_dir.as_ref().is_some_and(|dir| Arc::ptr_eq(dir, &current));
         let (leaf, tail) = match rest.find('\\') { Some(at) if !pipe_device => (&rest[..at], Some(&rest[at + 1..])), _ => (rest, None) };
@@ -70,9 +78,9 @@ pub(super) fn place(ns: &mut Namespace, path: &str, insensitive: bool, trail: &m
     }
 }
 
-/// Object named exactly `path`, links not followed. # C: O(depth × children)
-pub(super) fn find(ns: &mut Namespace, path: &str, insensitive: bool, trail: &mut Vec<Arc<NtObject>>) -> Option<Arc<NtObject>> {
-    match place(ns, path, insensitive, trail) { Place::Found(object) => Some(object), _ => None }
+/// Object named exactly `name`, links not followed. # C: O(depth × children)
+pub(super) fn find(ns: &mut Namespace, name: &NsName, insensitive: bool, trail: &mut Vec<Arc<NtObject>>) -> Option<Arc<NtObject>> {
+    match place(ns, name, insensitive, trail) { Place::Found(object) => Some(object), _ => None }
 }
 
 /// Open-side reading of a placement: a free name or an element below a

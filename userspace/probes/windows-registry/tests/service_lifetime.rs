@@ -74,7 +74,9 @@ fn request_handle(stream: &mut UnixStream, operation: u8, name: &str) -> u64 {
     // and no class text.
     if operation == registry_wire::CREATE { request.extend_from_slice(&0u32.to_le_bytes()); }
     request.extend_from_slice(&windows_registry::ntsec::access::KEY_ALL_ACCESS.to_le_bytes());
+    // An open's options follow its access.
     if operation == registry_wire::CREATE { request.extend_from_slice(&0u32.to_le_bytes()); request.extend_from_slice(&0u32.to_le_bytes()); }
+    else { request.extend_from_slice(&0u32.to_le_bytes()); }
     stream.write_all(&(request.len() as u32).to_le_bytes()).unwrap(); stream.write_all(&request).unwrap();
     let mut length = [0; 4]; stream.read_exact(&mut length).unwrap();
     let expected = if operation == registry_wire::CREATE { 14 } else { 13 };
@@ -120,6 +122,8 @@ fn idle_persistent_client_does_not_block_another_client_or_split_store() {
     request_handle(&mut first, registry_wire::OPEN, "");
     // First has completed a real request and remains connected: accept order is established.
     let mut second = UnixStream::connect(&socket).unwrap();
+    // A create makes only the last element; the Default profile provides Software.
+    request_handle(&mut second, registry_wire::CREATE, "Software");
     let created = request_handle(&mut second, registry_wire::CREATE, "Software\\ConcurrentClients");
     let opened = request_handle(&mut first, registry_wire::OPEN, "Software\\ConcurrentClients");
     assert_ne!(created, opened, "both connections allocate from one canonical handle sequence");
@@ -170,6 +174,8 @@ fn declining_daemon_leaves_a_usable_shared_service_for_a_later_application() {
     fixture.spawn();
     wait_until("first daemon socket", || { assert!(fixture.children[0].try_wait().unwrap().is_none()); socket.exists() });
     let mut first = UnixStream::connect(&socket).unwrap();
+    // A create makes only the last element; the Default profile provides Software.
+    request_handle(&mut first, registry_wire::CREATE, "Software");
     let key = request_handle(&mut first, registry_wire::CREATE, "Software\\SharedService");
     set_dword(&mut first, key, "written-before-second-launch", 7);
     // A second application's launch attempts the daemon again, as the wrapper does.
@@ -196,6 +202,8 @@ fn a_run_of_sets_does_not_commit_the_database_once_per_set() {
     fixture.spawn();
     wait_until("daemon socket", || { assert!(fixture.children[0].try_wait().unwrap().is_none()); socket.exists() });
     let mut client = UnixStream::connect(&socket).unwrap();
+    // A create makes only the last element; the Default profile provides Software.
+    request_handle(&mut client, registry_wire::CREATE, "Software");
     let key = request_handle(&mut client, registry_wire::CREATE, "Software\\StartupBurst");
     let opened = database_identity(&database);
     for index in 0..SETS { set_dword(&mut client, key, &format!("Value{index}"), index); }

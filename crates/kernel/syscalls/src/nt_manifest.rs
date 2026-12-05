@@ -55,7 +55,6 @@ pub(crate) mod nt_registry_exchange;
 pub(crate) mod nt_registry_reply;
 pub(crate) mod nt_registry_frames;
 pub(crate) mod nt_locale;
-pub(crate) mod nt_registry_path;
 // The loader's known-module directory and the generic-rights translation its
 // two opens need. The call sites are the named-object opens (the directory
 // open and the section opens beneath it), which this crate keeps elsewhere.
@@ -95,9 +94,11 @@ mod nt_io_route;
 // Truncation refusal of a user-mapped file.
 mod nt_file_mapped;
 pub(crate) mod nt_atom_name;
+pub(crate) mod nt_registry_request;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
 mod nt_dos_drive;
+mod nt_dos_links;
 mod nt_mount_mgr;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_device_io;

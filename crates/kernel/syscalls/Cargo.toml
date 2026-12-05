@@ -139,6 +139,7 @@ debug-random-seed = []  # [RSEED] full syscall trace restricted to systemd-rando
 debug-gnome-syscall = ["kmacros/debug-gnome-syscall", "sched/debug-gnome-syscall"]
 debug-smp = []  # targeted ARM SVC return-frame diagnostics
 debug-startlat = []  # [SLOWSYS] single-call latency probe: prints only dispatches over 50ms (tid/tgid/exe) — names which call eats a service start-up interval
+debug-ntreg = []  # [WINDOWS-NT-REG] every failed NT key open/create (op, start, options, status, name), every link reparse and every refused key handle
 debug-winpump = []  # [WINDOWS-PUMP]/[WINDOWS-PUMP-SLOW] per-retrieved-message attribution of the Win32 pump: wall/user/system, kernel entries by ordinal, costliest single entry
 debug-winframe = []  # [WINDOWS-FRAME] per-flush split of one window frame: payload bytes, serialise, transport enqueue, desktop acknowledgement
 debug-syscost = []  # [SYSCOST] per-syscall profiler splitting on-CPU kernel path cost from blocking wait, all tasks (top-N every 200k calls)

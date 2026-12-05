@@ -29,11 +29,13 @@ const FILE_READ_DATA: u32 = 0x0001;
 use crate::nt_registry_frames::*;
 
 mod hive;
+mod lookup;
 mod notify;
 pub(crate) mod security;
 mod services;
 pub use notify::cancel;
 use notify::notify_registry_key;
+use lookup::key_name;
 
 /// Create the native key handle for the userspace-owned current-user root.
 /// # C: O(1) plus one NT handle-table insertion
@@ -115,13 +117,18 @@ fn open_current_user(call: NtCall) -> u64 {
 fn open_key(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !current.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
-    if call.service == NtService::NtOpenKeyEx && crate::nt_ulong::ulong(call.args.a3) != 0 { return STATUS_INVALID_PARAMETER; }
+    // Of the open options only `REG_OPTION_OPEN_LINK` has an effect; the
+    // service ignores the rest, as the reference does.
+    let ex_options = if call.service == NtService::NtOpenKeyEx { crate::nt_ulong::ulong(call.args.a3) as u32 } else { 0 };
+    let options = crate::nt_registry_request::open_options(ex_options, 0);
     let desired = crate::nt_ulong::ulong(call.args.a1) as u32;
-    let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => return status };
+    let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => { crate::wintrace::registry(b"open-name", call.args.a2, u64::from(ex_options), status, ""); return status } };
+    let options = options | target.open_link;
+    let (start, name) = (target.remote().unwrap_or(u64::from(target.root)), target.name.clone());
     // The registry owner checks `desired` against the key's descriptor and
     // answers the rights granted, which the handle then carries (`31ac§3`).
-    let Some(reply) = target.transact(&frame_open(target.root, target.relative.as_ref().map(|key| key.remote()), &target.name, desired)) else { return STATUS_UNSUCCESSFUL; };
-    let Reply::Handle { handle: remote, granted } = reply else { return reply_status(reply); };
+    let (reply, target) = match target.resolve(|target| frame_open(target.root, target.remote(), &target.name, desired, options)) { Ok(found) => found, Err(status) => { crate::wintrace::registry(b"open", start, u64::from(options), status, &name); return status } };
+    let Reply::Handle { handle: remote, granted } = reply else { let status = reply_status(reply); crate::wintrace::registry(b"open", start, u64::from(options), status, &name); return status; };
     let handles = current.thread_group.nt_handles();
     let Some(native) = handles.insert(registry_key_object(remote, target.transport, true), granted) else { return STATUS_NO_MEMORY; };
     let attributes = uaccess::get_user_u32(call.args.a2 + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
@@ -134,18 +141,18 @@ fn create_key(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !current.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
     let options = crate::nt_ulong::ulong(call.args.a5) as u32;
-    // Symbolic-link keys have no owner in the registry service yet.
-    if options & registry_wire::REG_OPTION_CREATE_LINK != 0 { return STATUS_INVALID_PARAMETER; }
     let desired = crate::nt_ulong::ulong(call.args.a1) as u32;
-    let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => return status };
+    let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => { crate::wintrace::registry(b"create-name", call.args.a2, u64::from(options), status, ""); return status } };
     let security = match security::object_attributes_descriptor(call.args.a2) { Ok(security) => security, Err(status) => return status };
     // The class text the created key is given; absent is empty.
     let class = if call.args.a4 == 0 { String::new() } else {
         let Some(Ok(class)) = read_unicode_units(call.args.a4).map(|units| String::from_utf16(&units)) else { return STATUS_INVALID_PARAMETER; };
         class
     };
-    let Some(reply) = target.transact(&frame_create(target.root, target.relative.as_ref().map(|key| key.remote()), &target.name, options, desired, &security, &class)) else { return STATUS_UNSUCCESSFUL; };
-    let Reply::Created { handle: remote, created, granted } = reply else { return reply_status(reply); };
+    let options = options | target.open_link;
+    let (start, name) = (target.remote().unwrap_or(u64::from(target.root)), target.name.clone());
+    let (reply, target) = match target.resolve(|target| frame_create(target.root, target.remote(), &target.name, options, desired, &security, &class)) { Ok(found) => found, Err(status) => { crate::wintrace::registry(b"create", start, u64::from(options), status, &name); return status } };
+    let Reply::Created { handle: remote, created, granted } = reply else { let status = reply_status(reply); crate::wintrace::registry(b"create", start, u64::from(options), status, &name); return status; };
     // A new key is a name change of its parent.
     if created { notify_registry_key(); }
     let handles = current.thread_group.nt_handles();
@@ -166,7 +173,7 @@ pub(crate) use system_colors::stored_system_colors;
 /// Query one Image File Execution Options value through the canonical registry owner.
 pub(crate) fn query_ifeo_option(image: &str, value: &str) -> Result<Option<(u32, Vec<u8>)>, u64> {
     let path = alloc::format!("Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{image}");
-    let reply = transact(&frame_open(crate::nt_registry_path::ROOT_MACHINE, None, &path, KEY_QUERY_VALUE)).ok_or(STATUS_UNSUCCESSFUL)?;
+    let reply = lookup::open_internal(syscall::registry_path::ROOT_MACHINE, &path, KEY_QUERY_VALUE)?;
     let handle = match reply {
         Reply::Handle { handle, .. } => handle,
         Reply::Failure(2 | 3) => return Ok(None),
@@ -199,7 +206,13 @@ struct KernelStream(Arc<net::sock::InetSocket>);
 struct KernelRegistryTransport(Arc<sched::nt_object::NtRegistryEndpoint>);
 
 impl sched::nt_object::NtRegistryTransport for KernelRegistryTransport {
+    /// Every request runs as the calling thread's effective token (its
+    /// impersonation token, else the process token), as the object server
+    /// checks key access against it (`31ac§3`).
     fn transact(&self, frame: &[u8]) -> Option<Vec<u8>> {
+        let subject = sched::live::current().and_then(|current| sched::nt_object::effective_token(&current).subject().encode());
+        let enclosed = subject.map(|subject| frame_as(&subject, frame));
+        let frame = enclosed.as_deref().unwrap_or(frame);
         // SAFETY: registry services run in process context with no spinlock;
         // this retained endpoint outlives the wait and complete exchange.
         let held = unsafe { self.0.enter(timekeeper::monotonic_ns) }?;
@@ -236,9 +249,9 @@ fn query_key_native(call: NtCall) -> u64 {
     let (display, facts) = match key_facts(&key, key.remote()) { Ok(found) => found, Err(status) => return status };
     // The name classes report the key's own name: its leaf, or under the
     // name class its whole object name.
-    let uid = sched::nt_object::process_token(&current).uid();
-    let name = if class == crate::nt_registry_reply::KeyClass::Name { crate::nt_registry_path::nt_key_path(&display, uid) }
-        else { crate::nt_registry_path::key_leaf(&display, uid) };
+    let own = lookup::own_sid(&current);
+    let name = if class == crate::nt_registry_reply::KeyClass::Name { syscall::registry_path::nt_key_path(&display, &own) }
+        else { syscall::registry_path::key_leaf(&display, &own) };
     let units: Vec<u16> = name.encode_utf16().collect();
     let record = crate::nt_registry_reply::key_record(class, &units, &facts);
     write_reply(&record, info, length, result, crate::nt_registry_reply::Ladder::HeaderIsMandatory)
@@ -289,7 +302,7 @@ fn enumerate_key_native(call: NtCall) -> u64 {
     // the subkey is opened for the reply; the name class names it whole.
     let (display, facts) = match child_facts(&key, child_name) { Ok(found) => found, Err(status) => return status };
     let name = if class == crate::nt_registry_reply::KeyClass::Name {
-        crate::nt_registry_path::nt_key_path(&display, sched::nt_object::process_token(&current).uid())
+        syscall::registry_path::nt_key_path(&display, &lookup::own_sid(&current))
     } else { child_name.clone() };
     let units: Vec<u16> = name.encode_utf16().collect();
     let record = crate::nt_registry_reply::key_record(class, &units, &facts);
@@ -300,7 +313,8 @@ fn enumerate_key_native(call: NtCall) -> u64 {
 fn child_facts(parent: &sched::nt_object::NtRegistryKey, name: &str) -> Result<(String, crate::nt_registry_reply::KeyFacts), u64> {
     // The facts are read through an open of the subkey asking whatever the
     // caller may have: an open asking no right is refused, as every open is.
-    let child = match transact_key(parent, &frame_open(crate::nt_registry_path::ROOT_MACHINE, Some(parent.remote()), name, ntsec::access::MAXIMUM_ALLOWED)) {
+    // A link subkey reports its own facts, so the open does not follow it.
+    let child = match transact_key(parent, &frame_open(syscall::registry_path::ROOT_MACHINE, Some(parent.remote()), name, ntsec::access::MAXIMUM_ALLOWED, registry_wire::REG_OPTION_OPEN_LINK)) {
         Some(Reply::Handle { handle: child, .. }) => child,
         Some(reply) => return Err(reply_status(reply)),
         None => return Err(STATUS_UNSUCCESSFUL),
@@ -392,7 +406,8 @@ fn reply_status(reply: Reply) -> u64 {
 fn remote_key_checked(current: &sched::Task, raw: u32, access: u32) -> Result<Arc<sched::nt_object::NtRegistryKey>, u64> {
     let table = current.thread_group.nt_handles();
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let object = table.get_checked(handle, Some(sched::nt_object::NtObjectType::Key), access).map_err(|error| u64::from(error.status()))?;
+    let object = table.get_checked(handle, Some(sched::nt_object::NtObjectType::Key), access)
+        .map_err(|error| { let status = u64::from(error.status()); crate::wintrace::registry(b"handle", u64::from(raw), u64::from(access), status, ""); status })?;
     object.registry_key().ok_or(STATUS_OBJECT_TYPE_MISMATCH)
 }
 
@@ -400,41 +415,14 @@ fn remote_key(current: &sched::Task, raw: u32, access: u32) -> Option<Arc<sched:
     remote_key_checked(current, raw, access).ok()
 }
 
-struct KeyTarget { root: u8, relative: Option<Arc<sched::nt_object::NtRegistryKey>>, name: String, transport: Arc<dyn sched::nt_object::NtRegistryTransport> }
-
-impl KeyTarget {
-    fn transact(&self, frame: &[u8]) -> Option<Reply> { decode_reply(&self.transport.transact(frame)?) }
-}
-
-fn key_name(attributes: u64, current: &sched::Task) -> Result<KeyTarget, u64> {
-    let mut bytes = [0u8; 48];
-    if uaccess::copy_from_user(&mut bytes, attributes).is_err() { return Err(STATUS_ACCESS_VIOLATION); }
-    let Ok(length) = bytes[0..4].try_into().map(u32::from_le_bytes) else { return Err(STATUS_INVALID_PARAMETER); };
-    if (length as usize) < bytes.len() { return Err(STATUS_INVALID_PARAMETER); }
-    let Ok(root) = bytes[8..16].try_into().map(u64::from_le_bytes) else { return Err(STATUS_INVALID_PARAMETER); };
-    let Ok(object_name) = bytes[16..24].try_into().map(u64::from_le_bytes) else { return Err(STATUS_INVALID_PARAMETER); };
-    let Some(name) = read_unicode(object_name) else { return Err(STATUS_INVALID_PARAMETER); };
-    if root == 0 {
-        let (hive, within) = crate::nt_registry_path::classify_absolute(&name)?;
-        let transport = current_transport().ok_or(STATUS_UNSUCCESSFUL)?;
-        return Ok(KeyTarget { root: hive, relative: None, name: within, transport });
-    }
-    let Some(relative) = remote_key(current, root as u32, 0) else { return Err(STATUS_INVALID_HANDLE); };
-    let transport = relative.transport();
-    Ok(KeyTarget { root: crate::nt_registry_path::ROOT_MACHINE, relative: Some(relative), name: crate::nt_registry_path::classify_relative(&name)?, transport })
-}
-
-fn read_unicode(address: u64) -> Option<String> { String::from_utf16(&read_unicode_units(address)?).ok() }
 
 /// Read one counted Unicode string as the code units the caller supplied, so
 /// a reply that echoes the name back reproduces it exactly.
 fn read_unicode_units(address: u64) -> Option<Vec<u16>> {
     if address == 0 { return None; }
     let mut descriptor = [0u8; 16]; uaccess::copy_from_user(&mut descriptor, address).ok()?;
-    let length = u16::from_le_bytes([descriptor[0], descriptor[1]]) as usize;
-    let maximum = u16::from_le_bytes([descriptor[2], descriptor[3]]) as usize;
     let buffer = u64::from_le_bytes(descriptor[8..16].try_into().ok()?);
-    if length > maximum || length & 1 != 0 || length > MAX_REGISTRY_TEXT * 2 || length != 0 && buffer == 0 { return None; }
+    let length = crate::nt_registry_request::counted_name_bytes(u16::from_le_bytes([descriptor[0], descriptor[1]]), u16::from_le_bytes([descriptor[2], descriptor[3]]), buffer, MAX_REGISTRY_TEXT * 2)?;
     let mut bytes = Vec::new(); bytes.try_reserve_exact(length).ok()?; bytes.resize(length, 0);
     if length != 0 { uaccess::copy_from_user(&mut bytes, buffer).ok()?; }
     Some(bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect())

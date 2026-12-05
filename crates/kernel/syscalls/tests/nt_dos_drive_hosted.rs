@@ -100,37 +100,30 @@ fn walk_inode(dir: &Arc<vfs::Inode>, name: &str) -> Arc<vfs::Inode> {
 }
 
 /// The image stages Z: as a link to `/`: the bitmap carries C and Z only,
-/// the `\??` listing adds one link per drive beside its published objects,
-/// and `Z:\` (`/windows/z` after the DOS mapping) lists the Unix root.
+/// the mount manager publishes one link per drive and volume once, and
+/// `Z:\` (`/windows/z` after the DOS mapping) lists the Unix root.
 #[test]
 fn unix_root_drive_is_enumerated_and_browsable() {
     stage(b"/");
     let roots = drive_roots();
-    let published = vec![("pipe".to_string(), "Directory".to_string()), ("C:".to_string(), "SymbolicLink".to_string())];
-    let entries = nt_dos_drive::with_dos_links(published, &roots);
-    let listed: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(listed, ["pipe", "C:", "Volume{00000000-0000-0000-0000-000000000043}",
-        "Volume{00000000-0000-0000-0000-00000000005a}", "Z:"]);
-    assert!(entries.iter().skip(1).all(|(_, kind)| kind == nt_dos_drive::DRIVE_LINK_TYPE));
+    let links = nt_dos_drive::dos_links(&roots);
+    let listed: Vec<(&str, &str)> = links.iter().map(|link| (link.name.as_str(), link.target.as_str())).collect();
+    assert_eq!(listed, [("Volume{00000000-0000-0000-0000-000000000043}", "\\Device\\HarddiskVolume1"), ("C:", "\\Device\\HarddiskVolume1"),
+        ("Volume{00000000-0000-0000-0000-00000000005a}", "\\Device\\HarddiskVolume2"), ("Z:", "\\Device\\HarddiskVolume2")]);
+    let entries: Vec<(String, String)> = links.iter().map(|link| (link.name.clone(), "SymbolicLink".to_string())).collect();
     let mask = logical_drives(&entries);
     assert_eq!(mask, DRIVE_C | DRIVE_Z, "drive bitmap {mask:#x}");
     assert!(nt_dos_drive::is_dos_devices_directory("\\??"));
     assert!(!nt_dos_drive::is_dos_devices_directory("\\DosDevices"));
 
-    // Opening a listed link answers its volume device; an entry that is no
-    // drive (dangling, file, non-letter) derives nothing.
-    let target = |path: &str| nt_dos_drive::dos_link_target(path, &roots);
-    assert_eq!(target("\\??\\C:").as_deref(), Some("\\Device\\HarddiskVolume1"));
-    assert_eq!(target("\\??\\z:").as_deref(), Some("\\Device\\HarddiskVolume2"));
-    assert_eq!(target("\\??\\volume{00000000-0000-0000-0000-00000000005A}").as_deref(), Some("\\Device\\HarddiskVolume2"));
-    for absent in ["\\??\\Q:", "\\??\\F:", "\\??\\unc", "\\Device\\C:", "\\??\\C:\\x", "\\??C:"] {
-        assert_eq!(target(absent), None, "{absent}");
-    }
-    for (name, _) in entries.iter().skip(2) {
-        let mut path = String::from("\\??\\");
-        path.push_str(name);
-        assert!(target(&path).is_some(), "listed {name} must open");
-    }
+    // Each link is published once; one a caller removes stays removed; a
+    // drive that goes retires its links and publishes them again on return.
+    let mut ledger = nt_dos_drive::LinkLedger::new();
+    assert_eq!(ledger.reconcile(&links).publish, links);
+    assert_eq!(ledger.reconcile(&links), nt_dos_drive::Reconciled::default(), "a removed link is not published again");
+    let without_z: Vec<_> = links.iter().filter(|link| !link.target.ends_with('2')).cloned().collect();
+    assert_eq!(ledger.reconcile(&without_z).retire, ["Volume{00000000-0000-0000-0000-00000000005a}", "Z:"]);
+    assert_eq!(ledger.reconcile(&links).publish, links[2..].to_vec(), "a drive that returns is published again");
 
     let z_root = walk("/windows/z").unwrap();
     assert_eq!(z_root.inode().file_type(), vfs::FileType::Directory);

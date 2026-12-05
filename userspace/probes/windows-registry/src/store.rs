@@ -37,8 +37,8 @@ impl RegistryStore {
             // A format-1 file or out-of-hive records are rewritten before the
             // store serves, so no older format outlives the open.
             Ok(_) => {
-                let (registry, rewrite) = Registry::load(path, hive)?;
-                if rewrite { registry.save(path)?; }
+                let (mut registry, rewrite) = Registry::load(path, hive)?;
+                if registry.ensure_default_user()? || rewrite { registry.save(path)?; }
                 (registry, false)
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -49,8 +49,9 @@ impl RegistryStore {
                     // The copy is re-secured for the account it now belongs to.
                     Some(Ok(bytes)) => { let mut copy = Registry::decode(&bytes, hive)?; copy.reassign_account(&security::hive_owner(Some(hive)))?; copy }
                     Some(Err(error)) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-                    _ => Registry::new(hive),
+                    _ => { let mut fresh = Registry::new(hive); if hive == Hive::Machine { fresh.seed_control_set_link()?; } fresh }
                 };
+                let mut registry = registry; registry.ensure_default_user()?;
                 registry.save(path)?;
                 (registry, false)
             }
@@ -89,32 +90,31 @@ impl RegistryStore {
         let privileged = |luid| if subject.has_privilege(luid) { Ok(()) } else { Err(Error::PrivilegeNotHeld) };
         let registry = &mut self.registry;
         Ok(match request {
-            Request::Open { root, subkey, access } => {
-                let path = registry.open_key(root, &subkey)?;
-                let (handle, granted) = registry.open_as(path, access, subject)?;
-                Response::Handle { handle, granted }
+            // The connection may run a request as any token it may assert.
+            Request::As { subject: asserted, request } => {
+                if !subject.may_assert(&asserted) { return Err(Error::AccessDenied); }
+                return self.try_execute(*request, &asserted);
             }
-            Request::OpenRelative { key, subkey, access } => {
-                let child = canonical(&join_path(&registry.live_handle_path(key)?, &subkey)?);
-                let (handle, granted) = registry.open_as(child, access, subject)?;
-                Response::Handle { handle, granted }
-            }
+            Request::Open { root, subkey, access, options } => { let start = registry.root_identity(root)?; registry.open_below(&start, &subkey, access, options, subject)? }
+            Request::OpenRelative { key, subkey, access, options } => { let start = registry.live_handle_path(key)?; registry.open_below(&start, &subkey, access, options, subject)? }
             Request::Create { root, subkey, options, access, security, class } => {
-                let path = registry.root_target(root, &subkey)?;
-                let (handle, created, granted) = registry.create_as(&path, root.path().split('\\').count(), options, access, security.as_deref(), &class, subject)?;
-                self.dirty |= created; self.created(handle, created); Response::Created { handle, created, granted }
+                let start = registry.root_identity(root)?;
+                let response = registry.create_below(&start, &subkey, options, access, security.as_deref(), &class, subject)?;
+                self.after_create(response)
             }
             Request::CreateRelative { key, subkey, options, access, security, class } => {
-                let (path, skip) = registry.relative_target(key, &subkey)?;
-                let (handle, created, granted) = registry.create_as(&path, skip, options, access, security.as_deref(), &class, subject)?;
-                self.dirty |= created; self.created(handle, created); Response::Created { handle, created, granted }
+                let start = registry.live_handle_path(key)?;
+                let response = registry.create_below(&start, &subkey, options, access, security.as_deref(), &class, subject)?;
+                self.after_create(response)
             }
             Request::Rename { key, name } => {
                 registry.require(key, subject, rights::KEY_WRITE)?; registry.rename_key_handle(key, &name)?; self.dirty = true;
                 let path = self.registry.live_handle_path(key)?; self.mark_changed(&path, REG_NOTIFY_CHANGE_NAME); Response::Success
             }
             Request::Set { key, name, value } => {
-                registry.require(key, subject, rights::KEY_SET_VALUE)?; registry.set_value_handle(key, &name, value)?; self.dirty = true;
+                registry.require(key, subject, rights::KEY_SET_VALUE)?;
+                registry.admits_value(&registry.live_handle_path(key)?, &name, value.kind)?;
+                registry.set_value_handle(key, &name, value)?; self.dirty = true;
                 let path = self.registry.live_handle_path(key)?; self.mark_changed(&path, REG_NOTIFY_CHANGE_LAST_SET); Response::Success
             }
             Request::DeleteValue { key, name } => {
@@ -192,9 +192,14 @@ impl RegistryStore {
         }
     }
 
-    /// A key a create made is a new name in its parent. # C: O(N_subscriptions)
-    fn created(&mut self, handle: KeyHandle, created: bool) {
-        if !created { return; }
+    /// A key a create made is a new name in its parent and dirties the
+    /// session. # C: O(N_subscriptions)
+    fn after_create(&mut self, response: Response) -> Response {
+        if let Response::Created { handle, created: true, .. } = response { self.dirty = true; self.created(handle); }
+        response
+    }
+
+    fn created(&mut self, handle: KeyHandle) {
         let Ok(path) = self.registry.live_handle_path(handle) else { return };
         if let Some((parent, _)) = path.rsplit_once('\\') { let parent = parent.to_string(); self.mark_changed(&parent, REG_NOTIFY_CHANGE_NAME); }
     }

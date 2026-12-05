@@ -37,11 +37,26 @@ fn root_records_the_profile_and_an_account_cannot() {
     let mut client = Client::connect(&socket).unwrap();
     record(&mut client, 1000, "oxide").unwrap();
     let (subkey, values) = entry(1000, "oxide");
-    let Ok(Response::Handle { handle: key, .. }) = client.execute(Request::Open { root: Root::LocalMachine, subkey, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED }) else { panic!("record missing") };
+    let Ok(Response::Handle { handle: key, .. }) = client.execute(Request::Open { root: Root::LocalMachine, subkey, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, options: 0 }) else { panic!("record missing") };
     for (name, value) in values { assert_eq!(client.execute(Request::Query { key, name: name.into() }).unwrap(), Response::Value(value)); }
     std::fs::remove_dir_all(base).unwrap();
     // Not the administrator: the machine hive refuses the record.
     let (base, socket) = machine("account", false);
     assert!(record(&mut Client::connect(&socket).unwrap(), 1000, "oxide").is_err());
     std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn the_account_is_registered_in_the_user_hive_list_as_a_link_to_its_hive() {
+    use windows_registry::registry_wire::REG_OPTION_OPEN_LINK;
+    let (base, socket) = machine("hive-list", true);
+    let mut client = Client::connect(&socket).unwrap();
+    record(&mut client, 1000, "oxide").unwrap();
+    record(&mut client, 1000, "oxide").unwrap();
+    let open = |options| Request::Open { root: Root::Users, subkey: account_sid(1000), access: windows_registry::ntsec::access::KEY_READ, options };
+    assert!(matches!(client.execute(open(REG_OPTION_OPEN_LINK)), Ok(Response::Handle { .. })), "the registration itself");
+    assert_eq!(client.execute(open(0)).unwrap(), Response::Reparse { target: format!(r"\Registry\User\{}", account_sid(1000)), rest: String::new() });
+    let Ok(Response::Keys(keys)) = client.execute(Request::EnumKeys { key: windows_registry::Registry::root_handle(Root::Users) }) else { panic!("enumerate") };
+    assert_eq!(keys, vec![".Default".to_string(), account_sid(1000)]);
+    let _ = std::fs::remove_dir_all(base);
 }

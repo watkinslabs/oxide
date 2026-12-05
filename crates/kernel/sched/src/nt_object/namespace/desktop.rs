@@ -37,7 +37,7 @@ fn publish(path: &str, object: Arc<NtObject>, kind: NtObjectType) -> Result<(Arc
     let mut trail: Trail = Vec::new();
     trail.push(Arc::clone(&object));
     let mut namespace = OBJECT_NAMESPACE.lock(); seed(&mut namespace);
-    let parent = find(&mut namespace, parent_path, true, &mut trail).ok_or(DesktopPublishError::ParentMissing)?;
+    let parent = find(&mut namespace, &NsName::Absolute(parent_path.into()), true, &mut trail).ok_or(DesktopPublishError::ParentMissing)?;
     trail.push(Arc::clone(&parent));
     if let Some(station) = station.as_ref() {
         if !Arc::ptr_eq(station, &parent) { return Err(DesktopPublishError::WrongStation); }

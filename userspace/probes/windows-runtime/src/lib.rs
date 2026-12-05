@@ -746,8 +746,8 @@ mod tests {
         // SAFETY: dup of the live descriptor `request` owns; the copy is owned by `through`.
         let through = unsafe { <UnixStream as std::os::unix::io::FromRawFd>::from_raw_fd(libc::dup(fd)) };
         let mut through = windows_registry::Client::from_stream(through);
-        let opened = through.execute(windows_registry::Request::Open { root: windows_registry::Root::LocalMachine,
-            subkey: r"System\CurrentControlSet\Control\Session Manager\Environment".into(), access: windows_registry::ntsec::access::MAXIMUM_ALLOWED }).unwrap();
+        let opened = through.follow(windows_registry::Request::Open { root: windows_registry::Root::LocalMachine,
+            subkey: r"System\CurrentControlSet\Control\Session Manager\Environment".into(), access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, options: 0 }).unwrap();
         assert!(matches!(opened, windows_registry::Response::Handle { .. }));
         assert!(request.environment_entries().iter().any(|entry| entry == "OS=Windows_NT"), "registry layer must reach the block");
         // The bootstrap's Unix environment is the launcher's own, unrenamed;

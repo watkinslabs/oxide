@@ -28,16 +28,19 @@ fn machine(label: &str) -> (RegistryStore, PathBuf) {
 #[test]
 fn users_read_the_machine_hive_and_only_the_administrator_writes() {
     let (mut store, base) = machine("defaults");
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Vendor");
     let (key, granted) = handle(store.execute_as(create(Root::LocalMachine, r"Software\Vendor", KEY_ALL_ACCESS, None), &admin()));
     assert_eq!(granted, KEY_ALL_ACCESS);
     assert_eq!(store.execute_as(Request::Set { key, name: "v".into(), value: dword(1) }, &admin()), Response::Success);
-    let (read, granted) = handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Vendor".into(), access: MAXIMUM_ALLOWED }, &user()));
+    let (read, granted) = handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Vendor".into(), access: MAXIMUM_ALLOWED, options: 0 }, &user()));
     assert_eq!(granted, KEY_READ);
     assert_eq!(store.execute_as(Request::Query { key: read, name: "v".into() }, &user()), Response::Value(dword(1)));
     assert_eq!(store.execute_as(Request::Set { key: read, name: "v".into(), value: dword(2) }, &user()), Response::Failure(Error::AccessDenied));
-    assert_eq!(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Vendor".into(), access: KEY_SET_VALUE }, &user()), Response::Failure(Error::AccessDenied));
+    assert_eq!(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Vendor".into(), access: KEY_SET_VALUE, options: 0 }, &user()), Response::Failure(Error::AccessDenied));
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Vendor\Child");
     assert_eq!(store.execute_as(create(Root::LocalMachine, r"Software\Vendor\Child", KEY_READ, None), &user()), Response::Failure(Error::AccessDenied));
     // A create of an existing key is an open, checked the same way.
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Vendor");
     assert_eq!(handle(store.execute_as(create(Root::LocalMachine, r"Software\Vendor", KEY_READ, None), &user())).1, KEY_READ);
     let sd = store.registry().security(r"HKLM\Software\Vendor").unwrap().clone();
     assert_eq!(sd.owner, Some(sid::administrators()));
@@ -57,15 +60,19 @@ fn explicit_inheritable_grant_admits_user_creates_below_it_only() {
     let (mut store, base) = machine("explicit");
     let grant = Descriptor { control: SE_DACL_PRESENT | SE_DACL_PROTECTED, owner: Some(sid::administrators()), group: Some(sid::local_system()), sacl: None,
         dacl: Some(Acl::new(vec![Ace::allow(CONTAINER_INHERIT_ACE, KEY_ALL_ACCESS, sid::administrators()), Ace::allow(CONTAINER_INHERIT_ACE, KEY_READ | KEY_WRITE, sid::users())])) };
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Shared");
     handle(store.execute_as(create(Root::LocalMachine, r"Software\Shared", KEY_ALL_ACCESS, Some(grant.encode().unwrap())), &admin()));
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Shared\Device\Properties");
     let (key, granted) = handle(store.execute_as(create(Root::LocalMachine, r"Software\Shared\Device\Properties", KEY_READ | KEY_WRITE, None), &user()));
     assert_eq!(granted, KEY_READ | KEY_WRITE);
     assert_eq!(store.execute_as(Request::Set { key, name: "Name".into(), value: dword(7) }, &user()), Response::Success);
     let sd = store.registry().security(r"HKLM\Software\Shared\Device\Properties").unwrap();
     assert_eq!(sd.owner, Some(sid::unix_id(4242)));
     assert!(sd.dacl.as_ref().unwrap().aces.contains(&Ace::allow(CONTAINER_INHERIT_ACE | INHERITED_ACE, KEY_READ | KEY_WRITE, sid::users())));
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Elsewhere");
     assert_eq!(store.execute_as(create(Root::LocalMachine, r"Software\Elsewhere", KEY_WRITE, None), &user()), Response::Failure(Error::AccessDenied));
     // A malformed explicit descriptor is refused before anything is created.
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Bad");
     assert_eq!(store.execute_as(create(Root::LocalMachine, r"Software\Bad", KEY_READ, Some(vec![1, 0, 0, 0])), &admin()), Response::Failure(Error::InvalidSecurity));
     assert!(store.registry().open_key(Root::LocalMachine, r"Software\Bad").is_err());
     drop(store); let _ = fs::remove_dir_all(base);
@@ -75,8 +82,9 @@ fn explicit_inheritable_grant_admits_user_creates_below_it_only() {
 #[test]
 fn handle_grant_bounds_each_operation() {
     let (mut store, base) = machine("grant");
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Bounded\Child");
     handle(store.execute_as(create(Root::LocalMachine, r"Software\Bounded\Child", KEY_ALL_ACCESS, None), &admin()));
-    let (query_only, granted) = handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Bounded".into(), access: KEY_QUERY_VALUE }, &admin()));
+    let (query_only, granted) = handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Bounded".into(), access: KEY_QUERY_VALUE, options: 0 }, &admin()));
     assert_eq!(granted, KEY_QUERY_VALUE);
     for request in [Request::Set { key: query_only, name: "v".into(), value: dword(1) }, Request::DeleteValue { key: query_only, name: "v".into() },
         Request::EnumKeys { key: query_only }, Request::DeleteKey { key: query_only }, Request::Rename { key: query_only, name: "x".into() },
@@ -85,7 +93,7 @@ fn handle_grant_bounds_each_operation() {
     }
     assert_eq!(store.execute_as(Request::Query { key: query_only, name: "absent".into() }, &admin()), Response::Failure(Error::MissingValue));
     // Hive save needs the backup privilege, whatever the handle grants.
-    let (all, _) = handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Bounded".into(), access: KEY_ALL_ACCESS }, &admin()));
+    let (all, _) = handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Bounded".into(), access: KEY_ALL_ACCESS, options: 0 }, &admin()));
     assert_eq!(store.execute_as(Request::SaveHive { key: all }, &user()), Response::Failure(Error::PrivilegeNotHeld));
     drop(store); let _ = fs::remove_dir_all(base);
 }
@@ -98,6 +106,7 @@ fn query_and_set_security_drive_later_access_checks() {
     let base = scratch("set");
     let mut store = RegistryStore::open(&base.join("account.db"), Hive::Account).unwrap();
     let account = security::hive_owner(Some(Hive::Account));
+    crate::tests::parents(&mut store, Root::CurrentUser, r"Software\Locked");
     let (key, _) = handle(store.execute_as(create(Root::CurrentUser, r"Software\Locked", KEY_ALL_ACCESS, None), &account));
     let bytes = match store.execute_as(Request::QuerySecurity { key, info: OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION }, &account) { Response::Bytes(bytes) => bytes, other => panic!("{other:?}") };
     let queried = Descriptor::decode(&bytes).unwrap();
@@ -106,10 +115,10 @@ fn query_and_set_security_drive_later_access_checks() {
     let deny = Descriptor { control: SE_DACL_PRESENT | SE_DACL_PROTECTED, owner: None, group: None, sacl: None,
         dacl: Some(Acl::new(vec![Ace::deny(0, KEY_QUERY_VALUE, sid::everyone()), Ace::allow(0, KEY_ALL_ACCESS, account.user.clone())])) };
     assert_eq!(store.execute_as(Request::SetSecurity { key, info: DACL_SECURITY_INFORMATION, descriptor: deny.encode().unwrap() }, &account), Response::Success);
-    assert_eq!(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: KEY_QUERY_VALUE }, &account), Response::Failure(Error::AccessDenied));
-    assert_eq!(handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: MAXIMUM_ALLOWED }, &account)).1, (KEY_ALL_ACCESS | SYNCHRONIZE) & !KEY_QUERY_VALUE);
+    assert_eq!(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: KEY_QUERY_VALUE, options: 0 }, &account), Response::Failure(Error::AccessDenied));
+    assert_eq!(handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: MAXIMUM_ALLOWED, options: 0 }, &account)).1, (KEY_ALL_ACCESS | SYNCHRONIZE) & !KEY_QUERY_VALUE);
     let give_away = Descriptor { control: 0, owner: Some(sid::administrators()), group: None, sacl: None, dacl: None };
-    let (owner_handle, _) = handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: WRITE_OWNER }, &account));
+    let (owner_handle, _) = handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: WRITE_OWNER, options: 0 }, &account));
     // Only a subject that may restore (root running the suite) may assign another owner.
     let expected = if account.may_own(&sid::administrators()) { Response::Success } else { Response::Failure(Error::InvalidOwner) };
     assert_eq!(store.execute_as(Request::SetSecurity { key: owner_handle, info: OWNER_SECURITY_INFORMATION, descriptor: give_away.encode().unwrap() }, &account), expected);
@@ -132,12 +141,12 @@ fn descriptors_persist_and_format_one_is_upgraded_at_open() {
     assert_eq!(store.registry().security(r"HKLM\Software\Old").unwrap().owner, Some(sid::administrators()));
     let grant = Descriptor { control: SE_DACL_PRESENT, owner: Some(sid::administrators()), group: Some(sid::local_system()), sacl: None,
         dacl: Some(Acl::new(vec![Ace::allow(CONTAINER_INHERIT_ACE, KEY_ALL_ACCESS, sid::users())])) };
-    let (key, _) = handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Old".into(), access: WRITE_DAC }, &admin()));
+    let (key, _) = handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Old".into(), access: WRITE_DAC, options: 0 }, &admin()));
     assert_eq!(store.execute_as(Request::SetSecurity { key, info: DACL_SECURITY_INFORMATION, descriptor: grant.encode().unwrap() }, &admin()), Response::Success);
     store.flush().unwrap(); drop(store);
     let mut reopened = RegistryStore::open(&path, Hive::Machine).unwrap();
     assert_eq!(reopened.registry().security(r"HKLM\Software\Old").unwrap().dacl, grant.dacl);
-    let (key, granted) = handle(reopened.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Old".into(), access: MAXIMUM_ALLOWED }, &user()));
+    let (key, granted) = handle(reopened.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Old".into(), access: MAXIMUM_ALLOWED, options: 0 }, &user()));
     assert_eq!(granted, KEY_ALL_ACCESS);
     assert_eq!(reopened.execute_as(Request::Query { key, name: "v".into() }, &user()), Response::Value(dword(5)));
     drop(reopened); let _ = fs::remove_dir_all(base);
@@ -164,10 +173,10 @@ fn default_hive_copy_is_resecured_for_the_new_account() {
     drop(store); let _ = fs::remove_dir_all(base);
 }
 
-/// A format-2 database (no class text or write time) loads and is upgraded;
-/// a format-3 one loads without a rewrite.
+/// Format-2 (no class text or write time) and format-3 (no flags)
+/// databases load and are upgraded; a format-4 one loads without a rewrite.
 #[test]
-fn format_two_database_is_upgraded_and_format_three_is_current() {
+fn older_databases_are_upgraded_and_format_four_is_current() {
     let base = scratch("seed");
     let path = base.join("seed.db");
     fs::write(&path, b"OXREG\0\x02\0\0\0\0\0").unwrap();
@@ -175,6 +184,10 @@ fn format_two_database_is_upgraded_and_format_three_is_current() {
     assert!(rewrite);
     assert_eq!(registry.keys.len(), 1);
     fs::write(&path, b"OXREG\0\x03\0\0\0\0\0").unwrap();
+    let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
+    assert!(rewrite);
+    assert_eq!(registry.keys.len(), 1);
+    fs::write(&path, b"OXREG\0\x04\0\0\0\0\0").unwrap();
     let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
     assert!(!rewrite);
     assert_eq!(registry.keys.len(), 1);
@@ -187,8 +200,27 @@ fn format_two_database_is_upgraded_and_format_three_is_current() {
 #[test]
 fn an_open_asking_nothing_is_refused_and_the_maximum_is_granted() {
     let (mut store, base) = machine("nothing");
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Quiet");
     let _ = handle(store.execute_as(create(Root::LocalMachine, r"Software\Quiet", KEY_ALL_ACCESS, None), &admin()));
-    assert_eq!(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Quiet".into(), access: 0 }, &user()), Response::Failure(Error::AccessDenied));
-    assert_eq!(handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Quiet".into(), access: MAXIMUM_ALLOWED }, &user())).1, KEY_READ);
+    assert_eq!(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Quiet".into(), access: 0, options: 0 }, &user()), Response::Failure(Error::AccessDenied));
+    assert_eq!(handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Quiet".into(), access: MAXIMUM_ALLOWED, options: 0 }, &user())).1, KEY_READ);
     drop(store); let _ = fs::remove_dir_all(base);
+}
+
+/// A request carries the caller's token: the connection's identity bounds
+/// which tokens it may assert, and the asserted one decides the access.
+#[test]
+fn a_request_runs_with_the_token_it_carries_within_the_connection_bound() {
+    let (mut store, base) = machine("asserted");
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Vendor");
+    handle(store.execute_as(create(Root::LocalMachine, r"Software\Vendor", KEY_ALL_ACCESS, None), &admin()));
+    let as_user = |request| Request::As { subject: user(), request: Box::new(request) };
+    let open = |access| Request::Open { root: Root::LocalMachine, subkey: r"Software\Vendor".into(), access, options: 0 };
+    assert_eq!(store.execute_as(as_user(open(KEY_SET_VALUE)), &admin()), Response::Failure(Error::AccessDenied), "an administrator connection acting for a user");
+    assert_eq!(handle(store.execute_as(as_user(open(MAXIMUM_ALLOWED)), &admin())).1, KEY_READ);
+    let as_admin = Request::As { subject: admin(), request: Box::new(open(KEY_SET_VALUE)) };
+    assert_eq!(store.execute_as(as_admin, &user()), Response::Failure(Error::AccessDenied), "a user connection cannot assert an administrator");
+    let mut reduced = user(); reduced.privileges.clear();
+    assert!(matches!(store.execute_as(Request::As { subject: reduced, request: Box::new(open(KEY_READ)) }, &user()), Response::Handle { .. }), "its own reduced token");
+    let _ = fs::remove_dir_all(base);
 }

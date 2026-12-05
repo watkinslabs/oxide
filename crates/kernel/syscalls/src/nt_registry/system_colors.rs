@@ -1,6 +1,6 @@
 //! Kernel-internal read of the current user's stored system colours through
 //! the process's registry connection; decoding stays with the colour codec.
-use super::{close_remote, frame_open, frame_query, transact, Reply, KEY_QUERY_VALUE};
+use super::{close_remote, frame_query, transact, Reply, KEY_QUERY_VALUE};
 use ipc::win32_gdi::{system_color_registry as codec, SystemColor, SYSTEM_COLOR_COUNT};
 use syscall::registry_wire;
 
@@ -10,7 +10,7 @@ const ABSENT: [u8; 2] = [registry_wire::ERROR_MISSING_KEY, registry_wire::ERROR_
 /// Open one current-user key: `Some(None)` when it does not exist, `None`
 /// when the registry could not answer at all. # C: one registry exchange
 fn open(path: &str) -> Option<Option<u64>> {
-    match transact(&frame_open(crate::nt_registry_path::ROOT_CURRENT_USER, None, path, KEY_QUERY_VALUE))? {
+    match super::lookup::open_internal(syscall::registry_path::ROOT_CURRENT_USER, path, KEY_QUERY_VALUE).ok()? {
         Reply::Handle { handle: key, .. } => Some(Some(key)),
         Reply::Failure(code) if ABSENT.contains(&code) => Some(None),
         _ => None,

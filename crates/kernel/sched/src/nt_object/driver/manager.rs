@@ -51,11 +51,13 @@ pub struct NtDeviceManager {
 impl NtDeviceManager {
     /// An empty manager; its sync object starts unsignalled. # C: O(1)
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
+        let manager = Arc::new(Self {
             state: Spinlock::new(State { live: true, devices: Vec::new(), queue: VecDeque::new(), current: None,
                 inflight: Vec::new(), objects: KernelObjects::default() }),
             sync: NtEvent::new_shared(true, false),
-        })
+        });
+        super::death::register(&manager);
+        manager
     }
 
     /// `create_device_manager`: a fresh manager's handle object. # C: O(1)

@@ -25,7 +25,7 @@ fn only_empty_header_is_clean_disconnect() {
 
 #[test]
 fn failed_transaction_has_no_success_response() {
-    let request = vec![registry_wire::OPEN, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    let request = vec![registry_wire::OPEN, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut bytes = (request.len() as u32).to_le_bytes().to_vec(); bytes.extend(request);
     let mut stream = peer(bytes);
     let mut calls = 0;
@@ -61,6 +61,7 @@ fn sets_do_not_each_commit_the_whole_database() {
     const SETS: usize = 47;
     let path = scratch("lazy-commit");
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
+    crate::tests::parents(&mut store, Root::CurrentUser, "Software\\Startup");
     let key = match execute_request(&mut store, Ok(Request::Create { root: Root::CurrentUser, subkey: "Software\\Startup".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() })).unwrap() {
         Response::Created { handle, .. } => handle, other => panic!("create answered {other:?}"),
     };
@@ -89,6 +90,7 @@ fn sets_do_not_each_commit_the_whole_database() {
 fn an_explicit_flush_request_still_reaches_the_database() {
     let path = scratch("explicit-flush");
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
+    crate::tests::parents(&mut store, Root::CurrentUser, "Software\\Explicit");
     let key = match execute_request(&mut store, Ok(Request::Create { root: Root::CurrentUser, subkey: "Software\\Explicit".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() })).unwrap() {
         Response::Created { handle, .. } => handle, other => panic!("create answered {other:?}"),
     };
@@ -109,6 +111,7 @@ fn an_explicit_flush_request_still_reaches_the_database() {
 fn a_disconnecting_connection_commits_its_unflushed_sets() {
     let path = scratch("disconnect-commit");
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
+    crate::tests::parents(&mut store, Root::CurrentUser, "Software\\Disconnect");
     let mut frames = Vec::new();
     let mut create = vec![registry_wire::CREATE, 1u8];
     put_text(&mut create, "Software\\Disconnect").unwrap();
@@ -121,4 +124,16 @@ fn a_disconnecting_connection_commits_its_unflushed_sets() {
     restored.registry().open_key(Root::CurrentUser, "software\\disconnect").expect("disconnect must commit the session");
     drop(restored);
     let _ = std::fs::remove_file(&path); let _ = std::fs::remove_file(path.with_extension("oxide-registry.lock"));
+}
+
+#[test]
+fn an_enclosed_request_decodes_with_its_subject_and_nests_no_other() {
+    let subject = ntsec::Subject::from_unix(1000, 1000, &[]);
+    let inner = vec![registry_wire::CLOSE, 1, 0, 0, 0, 0, 0, 0, 0];
+    let mut frame = vec![registry_wire::AS_SUBJECT];
+    put_bytes(&mut frame, &subject.encode().unwrap()).unwrap(); put_bytes(&mut frame, &inner).unwrap();
+    assert!(matches!(decode_request(&frame), Ok(Request::As { subject: decoded, request }) if decoded == subject && matches!(*request, Request::Close { key: KeyHandle(1) })));
+    let mut nested = vec![registry_wire::AS_SUBJECT];
+    put_bytes(&mut nested, &subject.encode().unwrap()).unwrap(); put_bytes(&mut nested, &frame).unwrap();
+    assert_eq!(decode_request(&nested).err(), Some(Error::InvalidFile));
 }

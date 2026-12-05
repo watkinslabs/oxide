@@ -39,7 +39,29 @@ pub fn suspend_process(tgid: u32, suspend: bool) {
     }
 }
 
-/// Consume a pending NT suspension only at a return-to-user safe point. # C: O(schedule rounds)
+/// Queue task work `payload` on `task` as system work: delivered even while
+/// the task is NT-suspended, as the object server runs a system APC in a
+/// suspended thread. A suspended task asleep at its checkpoint or in an
+/// interruptible wait wakes to run it; one that never ran starts, runs it
+/// and stops at the checkpoint; any other runs it at its next return.
+/// # C: O(1) + one wake
+pub fn add_system_work<T: crate::task_work::Callback + 'static>(task: &Arc<Task>, token: crate::task_work::TaskWork, payload: Arc<T>)
+    -> Result<(), (crate::task_work::TaskWork, Arc<T>)> {
+    crate::task_work::add(task, token, payload)?;
+    if task.claim_nt_system_wake() {
+        // SAFETY: Sleeping→Waking is exclusively claimed; placement owns the Arc.
+        unsafe { super::ttwu::place_runnable(Arc::clone(task), crate::preempt::hardirq_count() != 0); }
+    } else if task.claim_nt_system_start() {
+        // SAFETY: the Runnable-to-Waking claim excludes the final resume's
+        // initial placement; this Arc pins the task through activation.
+        unsafe { super::ttwu::place_runnable(Arc::clone(task), false); }
+    }
+    Ok(())
+}
+
+/// Consume a pending NT suspension only at a return-to-user safe point.
+/// System work queued while suspended (`add_system_work`) runs here, then
+/// the task suspends again. # C: O(schedule rounds)
 /// # SAFETY: caller is the running task on its own stack, with no lock held.
 pub unsafe fn suspend_current_if_requested() -> bool {
     let Some(cur) = super::current() else { return false };
@@ -51,9 +73,16 @@ pub unsafe fn suspend_current_if_requested() -> bool {
         let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable);
         return false;
     }
-    while cur.nt_suspend_requested() {
+    loop {
         // SAFETY: the task published its off-rq state at this safe checkpoint.
         unsafe { super::schedule(); }
+        if !cur.nt_suspend_requested() { break; }
+        // Woken for system work while still suspended: run it, then suspend
+        // again at this checkpoint.
+        if crate::task_work::pending(cur) { crate::task_work::run(cur); }
+        cur.set_sleep_state(WaitState::Uninterruptible);
+        cur.nt_suspend_ack.store(true, core::sync::atomic::Ordering::Release);
+        if !cur.nt_suspend_requested() { let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable); break; }
     }
     cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
     true

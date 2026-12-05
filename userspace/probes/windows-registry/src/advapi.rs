@@ -1,6 +1,6 @@
 //! Win32 registry operations backed by the canonical native service.
 
-use crate::{Client, Error, KeyHandle, Response, Root, Value, ValueType, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use crate::{Client, Error, KeyHandle, Request, Response, Root, Value, ValueType, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
 pub const ERROR_SUCCESS: u32 = 0;
 pub const ERROR_FILE_NOT_FOUND: u32 = 2;
@@ -11,6 +11,8 @@ pub const ERROR_MORE_DATA: u32 = 234;
 pub const ERROR_GEN_FAILURE: u32 = 31;
 pub const ERROR_NO_MORE_ITEMS: u32 = 259;
 pub const ERROR_KEY_DELETED: u32 = 1018;
+/// `ERROR_ALREADY_EXISTS`: a link create of an existing name.
+pub const ERROR_ALREADY_EXISTS: u32 = 183;
 /// `ERROR_CHILD_MUST_BE_VOLATILE`.
 pub const ERROR_CHILD_MUST_BE_VOLATILE: u32 = 1021;
 /// `ERROR_PRIVILEGE_NOT_HELD` and `ERROR_INVALID_SECURITY_DESCR`.
@@ -228,16 +230,20 @@ impl Advapi {
     }
 
     fn create(&mut self, parent: u64, name: &[u16], access: u32) -> Result<KeyHandle, u32> {
-        let result = if let Some(root) = root(parent) { self.client.create_utf16(root, name, access) } else { self.client.create_relative_utf16(KeyHandle(parent), name, access) };
-        match result { Ok(Response::Handle { handle, .. } | Response::Created { handle, .. }) => Ok(handle), Ok(Response::Failure(error)) => Err(status_handle(error)), Ok(_) | Err(_) => Err(ERROR_GEN_FAILURE) }
+        let subkey = crate::client::utf16_text(name).map_err(|_| ERROR_INVALID_PARAMETER)?;
+        let request = match root(parent) {
+            Some(root) => Request::Create { root, subkey, options: 0, access, security: None, class: String::new() },
+            None => Request::CreateRelative { key: KeyHandle(parent), subkey, options: 0, access, security: None, class: String::new() },
+        };
+        match self.client.create_path(request) { Ok(Response::Handle { handle, .. } | Response::Created { handle, .. }) => Ok(handle), Ok(Response::Failure(error)) => Err(status_handle(error)), Ok(_) | Err(_) => Err(ERROR_GEN_FAILURE) }
     }
 }
 
-fn root(raw: u64) -> Option<Root> { match raw { HKEY_LOCAL_MACHINE => Some(Root::LocalMachine), HKEY_CURRENT_USER => Some(Root::CurrentUser), HKEY_CLASSES_ROOT => Some(Root::Classes), _ => None } }
+fn root(raw: u64) -> Option<Root> { match raw { HKEY_LOCAL_MACHINE => Some(Root::LocalMachine), HKEY_CURRENT_USER => Some(Root::CurrentUser), HKEY_CLASSES_ROOT => Some(Root::Classes), HKEY_USERS => Some(Root::Users), _ => None } }
 fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::MissingValue => ERROR_FILE_NOT_FOUND, Error::Deleted => ERROR_KEY_DELETED, Error::CannotDelete => ERROR_ACCESS_DENIED, Error::InvalidPath => ERROR_INVALID_PARAMETER, Error::Io(_) | Error::InvalidFile => ERROR_GEN_FAILURE,
     // Startup-only: reaching a client at all means the lock was taken.
     Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied | Error::InvalidOwner => ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => ERROR_CHILD_MUST_BE_VOLATILE,
-    Error::PrivilegeNotHeld => ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => ERROR_INVALID_SECURITY_DESCR } }
+    Error::PrivilegeNotHeld => ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => ERROR_INVALID_SECURITY_DESCR, Error::NameCollision => ERROR_ALREADY_EXISTS } }
 fn status_handle(error: Error) -> u32 { match error { Error::MissingKey => ERROR_INVALID_HANDLE, other => status(other) } }
 fn copy_name(value: &str, buffer: &mut [u16], length: &mut u32) -> u32 {
     let encoded: Vec<u16> = value.encode_utf16().collect();

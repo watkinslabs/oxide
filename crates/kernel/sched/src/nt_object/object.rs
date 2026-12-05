@@ -83,6 +83,8 @@ pub struct NtObject {
     pub(super) ns: super::namespace::NsCell,
     /// Membership in the type's live object and handle counts.
     pub(super) type_count: type_info::TypeCount,
+    /// Driver-host death notice (`driver::death`).
+    pub(crate) kernel_death: super::driver::KernelObjectDeath,
     /// Unix path a file open of this device opens (`\Device\Null`).
     pub(super) unix_device: Option<&'static str>,
     /// Stored descriptor of an object whose identity is this object
@@ -129,7 +131,7 @@ impl NtSymbolicLink {
 
 impl NtObject {
     pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None, security: super::SecurityCell::new() }
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), kernel_death: super::driver::KernelObjectDeath::new(), unix_device: None, security: super::SecurityCell::new() }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {

@@ -1,6 +1,6 @@
 //! The host's request pump (`31gi§4`): answer the IRP the host holds,
-//! reclaim dead kernel objects, hand out the next IRP; and the host's
-//! late completion of a pending IRP.
+//! hand out the next IRP; the host's late completion of a pending IRP;
+//! the reclaim a kernel-object death schedules (`death`).
 
 use alloc::{sync::Arc, vec::Vec};
 use super::super::{NtHandle, NtHandleTable, NtObject};
@@ -64,25 +64,23 @@ impl NtDeviceManager {
                 if let Some(handle) = create_handle { closes.push(handle); }
                 closes.extend(answer.prev);
             }
-            self.reclaim_locked(&mut st);
             let next = self.hand_out(&mut st, &host, &mut closes);
             self.reset_if_idle(&st);
             next
         };
         for handle in closes { let _ = host.table.close(handle); }
         out.run();
-        // References the answer released die only now; their FREE is
-        // queued before the host pumps again.
-        let mut st = self.state.lock();
-        if st.live { self.reclaim_locked(&mut st); }
-        drop(st);
         next
     }
 
-    fn reclaim_locked(self: &Arc<Self>, st: &mut super::manager::State) {
+    /// Death notice (`death`): unmap every dead unowned entry, queue one
+    /// FREE per pointer and set the sync. # C: O(N_map)
+    pub(super) fn reclaim(self: &Arc<Self>) {
+        let mut st = self.state.lock();
+        if !st.live { return; }
         for ptr in st.objects.sweep() {
             let free = NtIrp::new(IrpCall::Free { obj: ptr }, Arc::downgrade(self), None, None, None, Vec::new(), 0, None);
-            self.enqueue(st, free);
+            self.enqueue(&mut st, free);
         }
     }
 

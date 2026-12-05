@@ -11,13 +11,14 @@ pub(crate) const MAX_REGISTRY_VALUE: usize = 1 << 24;
 
 /// One decoded service reply.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Reply { Success, Handle { handle: u64, granted: u32 }, Created { handle: u64, created: bool, granted: u32 }, Value { kind: u32, data: Vec<u8> }, Keys(Vec<String>), Values(Vec<(String, u32, Vec<u8>)>), KeyInfo { name: String, subkeys: u32, max_subkey: u32, values: u32, max_value_name: u32, max_value_data: u32, class: String, max_class: u32, modified: u64 }, Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Failure(u8) }
+pub(crate) enum Reply { Success, Reparse { target: String, rest: String }, Handle { handle: u64, granted: u32 }, Created { handle: u64, created: bool, granted: u32 }, Value { kind: u32, data: Vec<u8> }, Keys(Vec<String>), Values(Vec<(String, u32, Vec<u8>)>), KeyInfo { name: String, subkeys: u32, max_subkey: u32, values: u32, max_value_name: u32, max_value_data: u32, class: String, max_class: u32, modified: u64 }, Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Failure(u8) }
 
 /// Open `name` below predefined `root`, or below service handle `parent`,
-/// asking for `access`. # C: O(name)
-pub(crate) fn frame_open(root: u8, parent: Option<u64>, name: &str, access: u32) -> Vec<u8> {
+/// asking for `access`; `options` may carry `REG_OPTION_OPEN_LINK`.
+/// # C: O(name)
+pub(crate) fn frame_open(root: u8, parent: Option<u64>, name: &str, access: u32, options: u32) -> Vec<u8> {
     let mut frame = named(registry_wire::OPEN, registry_wire::OPEN_RELATIVE, root, parent, name);
-    frame.extend_from_slice(&access.to_le_bytes()); frame
+    frame.extend_from_slice(&access.to_le_bytes()); frame.extend_from_slice(&options.to_le_bytes()); frame
 }
 
 /// Create `name` with `options` and `access`; `security` is the creator's
@@ -67,6 +68,12 @@ pub(crate) fn frame_set_security(key: u64, info: u32, descriptor: &[u8]) -> Vec<
     let mut frame = frame_query_security(key, info); frame[0] = registry_wire::SET_SECURITY; put_bytes(&mut frame, descriptor); frame
 }
 
+/// `frame` run as the caller's token: `subject` is its byte form
+/// (`ntsec::Subject::encode`). # C: O(subject + frame)
+pub(crate) fn frame_as(subject: &[u8], frame: &[u8]) -> Vec<u8> {
+    let mut enclosed = alloc::vec![registry_wire::AS_SUBJECT]; put_bytes(&mut enclosed, subject); put_bytes(&mut enclosed, frame); enclosed
+}
+
 fn put_text(frame: &mut Vec<u8>, text: &str) { put_bytes(frame, text.as_bytes()); }
 fn put_bytes(frame: &mut Vec<u8>, bytes: &[u8]) { frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes()); frame.extend_from_slice(bytes); }
 
@@ -83,11 +90,39 @@ pub(crate) fn decode_reply(frame: &[u8]) -> Option<Reply> {
         registry_wire::RESPONSE_KEY_INFO => { let mut at = 1; let length = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if length > MAX_REGISTRY_TEXT { return None; } let end = at.checked_add(length)?; let name = String::from_utf8(frame.get(at..end)?.to_vec()).ok()?; at = end; let subkeys = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_subkey = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let values = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_value_name = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_value_data = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let length = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if length > MAX_REGISTRY_TEXT { return None; } let end = at.checked_add(length)?; let class = String::from_utf8(frame.get(at..end)?.to_vec()).ok()?; at = end; let max_class = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let modified = u64::from_le_bytes(frame.get(at..at + 8)?.try_into().ok()?); at += 8; if at != frame.len() { return None; } Some(Reply::KeyInfo { name, subkeys, max_subkey, values, max_value_name, max_value_data, class, max_class, modified }) },
         registry_wire::RESPONSE_BYTES => { let length = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_VALUE || frame.len() != 5 + length { return None; } Some(Reply::Bytes(frame[5..].to_vec())) },
         registry_wire::RESPONSE_TEXT => { let length = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_TEXT || frame.len() != 5 + length { return None; } Some(Reply::Text(String::from_utf8(frame[5..].to_vec()).ok()?)) },
+        registry_wire::RESPONSE_REPARSE => { let mut at = 1; let target = take_text(frame, &mut at)?; let rest = take_text(frame, &mut at)?; if at != frame.len() { return None; } Some(Reply::Reparse { target, rest }) },
         registry_wire::RESPONSE_SUBSCRIPTION if frame.len() == 9 => Some(Reply::Subscription(u64::from_le_bytes(frame[1..9].try_into().ok()?))),
         registry_wire::RESPONSE_NOTIFICATION if frame.len() == 1 => Some(Reply::Notification),
         registry_wire::RESPONSE_FAILURE if frame.len() == 2 => Some(Reply::Failure(frame[1])),
         _ => None,
     }
+}
+
+/// Run `exchange` for `first`, and for each link reparse a reply answers,
+/// for the name it names (the link's target, then the elements after the
+/// link), classified as an absolute key path for a caller whose user SID is
+/// `own_sid`; `reroute` builds that next
+/// request. More than `MAX_REPARSE` reparses refuse the name. Returns the
+/// last reply and the request that earned it. # C: O(links) exchanges
+pub(crate) fn resolve_reparse<T>(first: T, own_sid: &str, mut exchange: impl FnMut(&T) -> Option<Reply>,
+    mut reroute: impl FnMut(&T, u8, String) -> Option<T>) -> Result<(Reply, T), u64> {
+    const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
+    const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
+    let mut request = first;
+    for _ in 0..=registry_wire::MAX_REPARSE {
+        let reply = exchange(&request).ok_or(STATUS_UNSUCCESSFUL)?;
+        let Reply::Reparse { target, rest } = reply else { return Ok((reply, request)); };
+        let name = if rest.is_empty() { target } else { alloc::format!("{target}\\{rest}") };
+        let (root, within) = syscall::registry_path::classify_absolute(&name, own_sid)?;
+        request = reroute(&request, root, within).ok_or(STATUS_UNSUCCESSFUL)?;
+    }
+    Err(STATUS_INVALID_PARAMETER)
+}
+
+fn take_text(frame: &[u8], at: &mut usize) -> Option<String> {
+    let length = u32::from_le_bytes(frame.get(*at..*at + 4)?.try_into().ok()?) as usize; *at += 4;
+    if length > MAX_REGISTRY_TEXT { return None; }
+    let end = at.checked_add(length)?; let text = String::from_utf8(frame.get(*at..end)?.to_vec()).ok()?; *at = end; Some(text)
 }
 
 #[cfg(test)]

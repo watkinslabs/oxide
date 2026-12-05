@@ -5,7 +5,7 @@
 //! credentials. Machine handles and watch ids carry `MACHINE_TAG` on the
 //! account side; the system service never sees the tag.
 use std::{io, path::Path};
-use crate::{Client, Error, KeyHandle, Request, Response, Root, HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE};
+use crate::{Client, Error, KeyHandle, Request, Response, Root, HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
 /// Bit marking a handle or watch id the system service allocated. Both
 /// services allocate below it.
@@ -24,7 +24,12 @@ pub fn classify(request: Request) -> Target {
         R::UnloadRelative { key, subkey } => by_key(key, |key| R::UnloadRelative { key, subkey }),
         R::SetWriteTime { key, time } => by_key(key, |key| R::SetWriteTime { key, time }),
         R::Restore { key, bytes } => by_key(key, |key| R::Restore { key, bytes }),
-        R::OpenRelative { key, subkey, access } => by_key(key, |key| R::OpenRelative { key, subkey, access }),
+        // The subject travels with the request to whichever service runs it.
+        R::As { subject, request } => match classify(*request) {
+            Target::Account(request) => Target::Account(R::As { subject, request: Box::new(request) }),
+            Target::Machine(request) => Target::Machine(R::As { subject, request: Box::new(request) }),
+        },
+        R::OpenRelative { key, subkey, access, options } => by_key(key, |key| R::OpenRelative { key, subkey, access, options }),
         R::CreateRelative { key, subkey, options, access, security, class } => by_key(key, |key| R::CreateRelative { key, subkey, options, access, security, class }),
         R::Rename { key, name } => by_key(key, |key| R::Rename { key, name }),
         R::Set { key, name, value } => by_key(key, |key| R::Set { key, name, value }),
@@ -50,7 +55,7 @@ pub fn classify(request: Request) -> Target {
 fn by_key(key: KeyHandle, rebuild: impl FnOnce(KeyHandle) -> Request) -> Target {
     let raw = key.raw();
     // The machine predefined handles name system-service roots untagged.
-    if raw == HKEY_LOCAL_MACHINE || raw == HKEY_CLASSES_ROOT { return Target::Machine(rebuild(key)); }
+    if raw == HKEY_LOCAL_MACHINE || raw == HKEY_CLASSES_ROOT || raw == HKEY_USERS { return Target::Machine(rebuild(key)); }
     if raw & MACHINE_TAG != 0 { Target::Machine(rebuild(KeyHandle(raw & !MACHINE_TAG))) } else { Target::Account(rebuild(key)) }
 }
 

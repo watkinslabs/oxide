@@ -10,7 +10,7 @@ impl Registry {
 
     pub(crate) fn with_scope(hive: Option<Hive>) -> Self {
         let mut registry = Self { hive, keys: BTreeMap::new(), handles: BTreeMap::new(), next_handle: FIRST_HANDLE, next_key: 1 };
-        for root in [Root::LocalMachine, Root::CurrentUser, Root::Classes] {
+        for root in Root::ALL {
             if !registry.serves(root) { continue; }
             let path = root.path().to_string();
             let _ = registry.create_path(&path);
@@ -34,11 +34,35 @@ impl Registry {
         if self.serves(root) && self.keys.contains_key(&identity) { Ok(identity) } else { Err(Error::MissingKey) }
     }
 
-    /// Create all missing path components and return the canonical key handle. # C: O(depth log N)
+    /// Create every missing element of `subkey` below `root` as the hive's
+    /// owner, element by element as the object server's recursive create
+    /// does: a link on the way is followed to its target in this hive.
+    /// Returns the identity of the key the name reaches. # C: O(links × depth log N)
     pub fn create_key(&mut self, root: Root, subkey: &str) -> Result<String, Error> {
         let path = join_path(root.path(), subkey)?;
         if !self.serves(root) { return Err(Error::MissingKey); }
-        self.create_path(&path)
+        // While a hive is being built its root keys do not exist yet.
+        if !self.keys.contains_key(&canonical(root.path())) { return self.create_path(&path); }
+        let (mut root, mut subkey) = (root, subkey.to_string());
+        for _ in 0..=registry_wire::MAX_REPARSE {
+            match self.walk(&canonical(root.path()), &subkey, false)? {
+                Walk::Found(identity) => return Ok(identity),
+                Walk::Missing { parent, rest } => {
+                    let display = self.keys.get(&parent).ok_or(Error::MissingKey)?.path.clone();
+                    let skip = display.split('\\').count();
+                    let subject = self.owner_subject();
+                    return Ok(self.create_components(&format!("{}\\{}", display, rest.join("\\")), skip, false, &Creator::owner(&subject))?.0);
+                }
+                Walk::Reparse { target, rest } => {
+                    let name = if rest.is_empty() { target } else { format!("{target}\\{rest}") };
+                    let own = self.owner_subject().user.to_string();
+                    let (code, within) = syscall::registry_path::classify_absolute(&name, &own).map_err(|_| Error::MissingKey)?;
+                    root = Root::from_code(code).filter(|root| self.serves(*root)).ok_or(Error::MissingKey)?;
+                    subkey = within;
+                }
+            }
+        }
+        Err(Error::InvalidPath)
     }
 
     /// Security descriptor of one existing key. # C: O(log N)
@@ -167,7 +191,7 @@ impl Registry {
     pub(crate) fn unload(&mut self, path: &str) -> Result<(), Error> {
         let id = self.keys.get(path).ok_or(Error::MissingKey)?.id;
         // The predefined root entries are names for the roots, not handles.
-        let open = self.handles.iter().any(|(handle, opened)| opened.key == id && !matches!(handle.0, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER | HKEY_CLASSES_ROOT));
+        let open = self.handles.iter().any(|(handle, opened)| opened.key == id && !is_root_handle(handle.0));
         if open { return Err(Error::CannotDelete); }
         if is_predefined(path) { return Err(Error::AccessDenied); }
         let prefix = format!("{}\\", path);
@@ -242,7 +266,7 @@ impl Registry {
 
     /// Close one allocated handle; predefined roots remain valid. # C: O(log N)
     pub fn close_handle(&mut self, key: KeyHandle) -> Result<(), Error> {
-        if matches!(key.0, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER | HKEY_CLASSES_ROOT) { return Err(Error::InvalidPath); }
+        if is_root_handle(key.0) { return Err(Error::InvalidPath); }
         if self.handles.remove(&key).is_some() { Ok(()) } else { Err(Error::MissingKey) }
     }
 
@@ -256,7 +280,7 @@ impl Registry {
     /// A new key record with a fresh identity, written now. # C: O(1)
     pub(crate) fn new_key(&mut self, path: String, volatile: bool, security: ntsec::Descriptor) -> Key {
         let id = self.next_key; self.next_key += 1;
-        Key { path, values: BTreeMap::new(), volatile, security, id, class: String::new(), modified: key_time() }
+        Key { path, values: BTreeMap::new(), volatile, security, id, class: String::new(), modified: key_time(), link: false }
     }
 
     /// Allocate a handle to `path` holding `granted` rights. # C: O(log N)
@@ -339,17 +363,17 @@ pub(crate) fn key_time() -> u64 {
 }
 pub(super) fn is_root(path: &str) -> bool { ROOT_NAMES.iter().any(|(name, _)| path.eq_ignore_ascii_case(name)) }
 /// Spellings of the hive roots a persisted path starts with.
-const ROOT_NAMES: [(&str, Root); 3] = [("HKLM", Root::LocalMachine), ("HKCU", Root::CurrentUser), ("HKCR", Root::Classes)];
+const ROOT_NAMES: [(&str, Root); 4] = [("HKLM", Root::LocalMachine), ("HKCU", Root::CurrentUser), ("HKCR", Root::Classes), ("HKU", Root::Users)];
 /// A key a predefined handle names; it is never renamed or deleted.
 pub(super) fn is_predefined(identity: &str) -> bool {
-    [Root::LocalMachine, Root::CurrentUser, Root::Classes].iter().any(|root| identity == canonical(root.path()))
+    Root::ALL.iter().any(|root| identity == canonical(root.path()))
 }
 pub(super) fn persisted_root(path: &str) -> Option<Root> {
     let (root, suffix) = path.split_once('\\').map_or((path, ""), |(root, suffix)| (root, suffix));
     if suffix.is_empty() && !is_root(root) { return None; }
     ROOT_NAMES.iter().find(|(name, _)| root.eq_ignore_ascii_case(name)).map(|(_, root)| *root)
 }
-pub(super) fn root_handle(root: Root) -> u64 { match root { Root::LocalMachine => HKEY_LOCAL_MACHINE, Root::CurrentUser => HKEY_CURRENT_USER, Root::Classes => HKEY_CLASSES_ROOT } }
+pub(super) fn root_handle(root: Root) -> u64 { match root { Root::LocalMachine => HKEY_LOCAL_MACHINE, Root::CurrentUser => HKEY_CURRENT_USER, Root::Classes => HKEY_CLASSES_ROOT, Root::Users => HKEY_USERS } }
 /// `subkey` joined below `root`, element by element: a run of separators
 /// ends an element, a leading one names nothing (refused), and an element
 /// longer than a key name may be is refused. # C: O(subkey.len())

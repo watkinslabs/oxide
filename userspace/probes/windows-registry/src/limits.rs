@@ -1,7 +1,11 @@
 use syscall::registry_wire;
-/// Database format 3: every key carries its security descriptor, class text
-/// and last-write time.
-pub(crate) const MAGIC: &[u8; 8] = b"OXREG\0\x03\0";
+/// Database format 4: every key carries its security descriptor, class
+/// text, last-write time and flags (`KEY_FLAG_LINK`).
+pub(crate) const MAGIC: &[u8; 8] = b"OXREG\0\x04\0";
+/// Database format 3 (no flags), read only to upgrade it.
+pub(crate) const MAGIC_V3: &[u8; 8] = b"OXREG\0\x03\0";
+/// Key record flag: the key is a symbolic link.
+pub(crate) const KEY_FLAG_LINK: u8 = 0x1;
 /// Database format 2 (descriptors, no class or time), read only to upgrade it.
 pub(crate) const MAGIC_V2: &[u8; 8] = b"OXREG\0\x02\0";
 /// Database format 1, read only to upgrade it (`persist`).

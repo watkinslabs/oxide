@@ -7,7 +7,7 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::{string::String, sync::Arc, vec::Vec};
-use sched::nt_object::{NtHandle, NtHandleTable, NtObject, NtObjectType, NamedObjectState};
+use sched::nt_object::{NsName, NtHandle, NtHandleTable, NtObject, NtObjectType, NamedObjectState};
 use crate::nt_named_create::*;
 
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
@@ -36,22 +36,25 @@ fn read_units(buffer: u64, length: u16) -> Result<String, u64> {
     crate::nt_process_parameters::decode_utf16(&units).ok_or(STATUS_OBJECT_NAME_INVALID)
 }
 
-/// Path of the root directory handle: any object may be a root (no right is
-/// needed); one with no name roots no name. # C: O(N_namespace)
-pub(crate) fn root_path(table: &NtHandleTable, root: u64) -> Result<String, u64> {
+/// Where names below the root directory handle start: a named object at
+/// its path, an unnamed directory at itself (the object server looks a name
+/// up below the root object); any other unnamed object roots no name. No
+/// right is needed. # C: O(N_namespace)
+pub(crate) fn root_name(table: &NtHandleTable, root: u64) -> Result<NsName, u64> {
     if root > u32::MAX as u64 { return Err(STATUS_INVALID_HANDLE); }
     let object = table.get(NtHandle::from_raw(root as u32), 0).ok_or(STATUS_INVALID_HANDLE)?;
-    sched::nt_object::object_name(&object).ok_or(STATUS_OBJECT_TYPE_MISMATCH)
+    if let Some(path) = sched::nt_object::object_name(&object) { return Ok(NsName::Absolute(path)); }
+    if object.kind() == NtObjectType::Directory { Ok(NsName::Below(object, String::new())) } else { Err(STATUS_OBJECT_TYPE_MISMATCH) }
 }
 
 /// Resolve a named record to the absolute path its object lives at: the
 /// name joined to the root, then links followed in every element (all but
 /// the last under `OBJ_OPENLINK`) under the record's case rule. # C: O(depth × N_namespace)
-pub(crate) fn resolve(table: &NtHandleTable, attrs: &Attributes) -> Result<String, u64> {
+pub(crate) fn resolve(table: &NtHandleTable, attrs: &Attributes) -> Result<NsName, u64> {
     let (buffer, length) = attrs.name.ok_or(STATUS_OBJECT_NAME_INVALID)?;
     let name = read_units(buffer, length)?;
-    let root = if attrs.root == 0 { None } else { Some(root_path(table, attrs.root)?) };
-    resolve_joined(root.as_deref(), &name, attrs.attributes)
+    let root = if attrs.root == 0 { None } else { Some(root_name(table, attrs.root)?) };
+    resolve_joined(root, &name, attrs.attributes)
 }
 
 /// The caller's identity as a security decision reads it. # C: O(groups)
@@ -103,7 +106,7 @@ pub(crate) fn create_with(table: &NtHandleTable, attr: u64, out: u64, object: Ar
         Some(attrs) => match resolve(table, &attrs) { Ok(path) => Some(path), Err(status) => return status },
         None => None,
     };
-    match create_in(table, path.as_deref(), flags, object, access, outcome, &Security { sd: sd.as_ref(), subject: &caller_subject }) {
+    match create_in(table, path.as_ref(), flags, object, access, outcome, &Security { sd: sd.as_ref(), subject: &caller_subject }) {
         Ok((handle, status)) => publish_out(table, handle, out, status),
         Err(status) => status,
     }
@@ -122,7 +125,7 @@ pub(crate) fn open(table: &NtHandleTable, attr: u64, out: u64, kind: NtObjectTyp
 /// The resolved path an open's record names: admitted, named (an unrooted
 /// empty name is a syntax error, a rooted one names the root, which is no
 /// object of the opened type). # C: O(depth × N_namespace)
-pub(crate) fn named_path(table: &NtHandleTable, attrs: Option<Attributes>) -> Result<String, u64> {
+pub(crate) fn named_path(table: &NtHandleTable, attrs: Option<Attributes>) -> Result<NsName, u64> {
     admit_attributes(attrs, true)?;
     let attrs = attrs.ok_or(STATUS_INVALID_PARAMETER)?;
     if !names_object(Some(attrs)) {

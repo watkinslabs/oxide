@@ -73,15 +73,18 @@ pub(crate) const fn handle_flags(attributes: u32) -> u32 {
     if attributes & OBJ_INHERIT != 0 { HANDLE_FLAG_INHERIT } else { 0 }
 }
 
-/// Join a decoded name to its root directory's path and follow links in
-/// every element (all but the last under `OBJ_OPENLINK`) under the
-/// attributes' case rule. # C: O(depth × N_namespace)
-pub(crate) fn resolve_joined(root: Option<&str>, name: &str, attributes: u32) -> Result<alloc::string::String, u64> {
-    let path = crate::nt_directory_abi::join_path(root, name)?;
-    let insensitive = case_insensitive(attributes);
-    let resolved = if attributes & OBJ_OPENLINK != 0 { sched::nt_object::resolve_parent_symbolic_links_as(&path, insensitive) }
-        else { sched::nt_object::resolve_symbolic_links_as(&path, insensitive) };
-    resolved.map_err(link_status)
+/// Join a decoded name to its root (a path, or a directory object with no
+/// name) and follow links in every element (all but the last under
+/// `OBJ_OPENLINK`) under the attributes' case rule. # C: O(depth × N_namespace)
+pub(crate) fn resolve_joined(root: Option<sched::nt_object::NsName>, name: &str, attributes: u32) -> Result<sched::nt_object::NsName, u64> {
+    use sched::nt_object::NsName;
+    let joined = match root {
+        None => NsName::Absolute(crate::nt_directory_abi::join_path(None, name)?),
+        Some(NsName::Absolute(root)) => NsName::Absolute(crate::nt_directory_abi::join_path(Some(&root), name)?),
+        // The same element rules as below a named root: joined below `\`.
+        Some(NsName::Below(dir, _)) => NsName::Below(dir, crate::nt_directory_abi::join_path(Some("\\"), name)?[1..].into()),
+    };
+    sched::nt_object::resolve_name(joined, case_insensitive(attributes), attributes & OBJ_OPENLINK != 0).map_err(link_status)
 }
 
 /// Which of the caller's tokens a security decision reads.
@@ -118,13 +121,13 @@ pub(crate) const ALL_PARTS: u32 = ntsec::descriptor::OWNER_SECURITY_INFORMATION 
 /// token); an existing one opened under `OBJ_OPENIF` is access-checked as
 /// an open. A refused name returns no handle; a failed install leaves no
 /// name. Returns the handle and the success status. # C: O(depth × N_namespace + N_handles)
-pub(crate) fn create_in(table: &NtHandleTable, path: Option<&str>, attributes: u32, object: Arc<NtObject>, desired: u32,
+pub(crate) fn create_in(table: &NtHandleTable, path: Option<&sched::nt_object::NsName>, attributes: u32, object: Arc<NtObject>, desired: u32,
                         outcome: fn(NamedObjectState, u32) -> (u64, bool), security: &Security<'_>) -> Result<(NtHandle, u64), u64> {
     let access = crate::nt_access::handle_access(crate::nt_access::for_type(object.kind()), desired);
     if let (Some(sd), Some(cell)) = (security.sd, object.security()) { cell.store(sd, ALL_PARTS, Some(&(security.subject)(Acting::Process))); }
     let (object, status, created, access) = match path {
         Some(path) => {
-            let (object, state) = sched::nt_object::publish_as(path, object, case_insensitive(attributes));
+            let (object, state) = sched::nt_object::publish_name(path, object, case_insensitive(attributes));
             let (status, handle) = outcome(state, attributes);
             if !handle { return Err(status); }
             let created = state == NamedObjectState::Created;
@@ -146,8 +149,8 @@ pub(crate) fn create_in(table: &NtHandleTable, path: Option<&str>, attributes: u
 /// directory before it, a type other than `kind`, then the rights the
 /// object's descriptor grants (`Security::open`).
 /// # C: O(depth × N_namespace + N_handles)
-pub(crate) fn open_in(table: &NtHandleTable, path: &str, attributes: u32, kind: NtObjectType, desired: u32, security: &Security<'_>) -> Result<NtHandle, u64> {
-    let object = sched::nt_object::lookup_as(path, case_insensitive(attributes)).map_err(|error| match error {
+pub(crate) fn open_in(table: &NtHandleTable, path: &sched::nt_object::NsName, attributes: u32, kind: NtObjectType, desired: u32, security: &Security<'_>) -> Result<NtHandle, u64> {
+    let object = sched::nt_object::lookup_name(path, case_insensitive(attributes)).map_err(|error| match error {
         sched::nt_object::NameLookupError::NameNotFound => STATUS_OBJECT_NAME_NOT_FOUND,
         sched::nt_object::NameLookupError::PathNotFound => STATUS_OBJECT_PATH_NOT_FOUND,
     })?;

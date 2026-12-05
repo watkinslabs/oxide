@@ -57,6 +57,18 @@ pub enum NamedObjectState {
     ParentNotDirectory,
 }
 
+/// A name in the object namespace: from the root, or relative to a
+/// directory object that may itself have no name (an `OBJECT_ATTRIBUTES`
+/// root directory), as the object server looks a name up below its root
+/// object.
+#[derive(Clone)]
+pub enum NsName { Absolute(String), Below(Arc<NtObject>, String) }
+
+impl NsName {
+    /// The absolute path, when the name has one. # C: O(1)
+    pub fn absolute(&self) -> Option<&str> { match self { Self::Absolute(path) => Some(path), Self::Below(..) => None } }
+}
+
 /// Maximum number of native object symbolic-link substitutions in one walk.
 pub const MAX_SYMBOLIC_LINK_DEPTH: usize = 32;
 
@@ -116,18 +128,28 @@ pub fn resolve_symbolic_links(path: &str) -> Result<String, SymbolicLinkResoluti
 /// Follow native object-directory links in every element under the caller's
 /// case rule. A cycle ends at the substitution bound. # C: O(depth × N_namespace)
 pub fn resolve_symbolic_links_as(path: &str, insensitive: bool) -> Result<String, SymbolicLinkResolutionError> {
-    let initial = path_components(path)?;
+    match resolve_name(NsName::Absolute(path.into()), insensitive, false)? { NsName::Absolute(path) => Ok(path), NsName::Below(..) => Err(SymbolicLinkResolutionError::InvalidPath) }
+}
+
+/// Follow links in every element of `name` (all but the last when
+/// `parent_only`, `OBJ_OPENLINK`). A link with an absolute target makes the
+/// name absolute; a relative target stays below the same base.
+/// # C: O(depth × N_namespace)
+pub fn resolve_name(name: NsName, insensitive: bool, parent_only: bool) -> Result<NsName, SymbolicLinkResolutionError> {
+    let (mut base, initial) = match &name {
+        NsName::Absolute(path) => (None, path_components(path)?),
+        NsName::Below(dir, relative) => (Some(Arc::clone(dir)), if relative.is_empty() { Vec::new() } else { relative_components(relative)? }),
+    };
     let mut components: Vec<String> = initial.into_iter().map(String::from).collect();
+    let leaf = if parent_only { components.pop() } else { None };
     let mut depth = 0;
     loop {
         let mut trail = Trail::new();
         let mut namespace = OBJECT_NAMESPACE.lock();
         seed(&mut namespace);
         let mut replacement = None;
-        let mut prefix = String::from("\\");
         for index in 0..components.len() {
-            if prefix.len() != 1 { prefix.push('\\'); }
-            prefix.push_str(&components[index]);
+            let prefix = match &base { None => NsName::Absolute(make_path(&components[..=index])), Some(dir) => NsName::Below(Arc::clone(dir), components[..=index].join("\\")) };
             let Some(object) = find(&mut namespace, &prefix, insensitive, &mut trail) else { continue; };
             trail.push(Arc::clone(&object));
             if object.kind() != NtObjectType::SymbolicLink { continue; }
@@ -138,7 +160,7 @@ pub fn resolve_symbolic_links_as(path: &str, insensitive: bool) -> Result<String
                 else if target.starts_with('\\') { path_components(target)? }
                 else { relative_components(target)? };
             let target_components = target_components.into_iter().map(String::from).collect::<Vec<_>>();
-            let mut next = if target.starts_with('\\') { Vec::new() } else { components[..index].to_vec() };
+            let mut next = if target.starts_with('\\') { base = None; Vec::new() } else { components[..index].to_vec() };
             next.extend(target_components);
             next.extend_from_slice(&components[index + 1..]);
             components = next;
@@ -148,7 +170,10 @@ pub fn resolve_symbolic_links_as(path: &str, insensitive: bool) -> Result<String
         }
         drop(namespace);
         drop(trail);
-        if replacement.is_none() { return Ok(make_path(&components)); }
+        if replacement.is_none() {
+            components.extend(leaf);
+            return Ok(match base { None => NsName::Absolute(make_path(&components)), Some(dir) => NsName::Below(dir, components.join("\\")) });
+        }
     }
 }
 
@@ -176,13 +201,7 @@ pub fn resolve_parent_symbolic_links(path: &str) -> Result<String, SymbolicLinkR
 /// names a link itself still reaches it through linked parent directories.
 /// # C: O(depth × N_namespace)
 pub fn resolve_parent_symbolic_links_as(path: &str, insensitive: bool) -> Result<String, SymbolicLinkResolutionError> {
-    path_components(path)?;
-    if path == "\\" { return Ok(path.into()); }
-    let Some(parent_path) = parent(path) else { return Err(SymbolicLinkResolutionError::InvalidPath); };
-    let mut resolved = resolve_symbolic_links_as(parent_path, insensitive)?;
-    if resolved.len() != 1 { resolved.push('\\'); }
-    resolved.push_str(leaf(path));
-    Ok(resolved)
+    match resolve_name(NsName::Absolute(path.into()), insensitive, true)? { NsName::Absolute(path) => Ok(path), NsName::Below(..) => Err(SymbolicLinkResolutionError::InvalidPath) }
 }
 
 /// Resolve a case-insensitive absolute object-directory path. # C: O(N_namespace)
@@ -202,10 +221,16 @@ pub fn lookup_named(path: &str) -> Option<Arc<NtObject>> { lookup_as(path, true)
 /// telling an absent last element from an absent directory before it.
 /// # C: O(depth × children)
 pub fn lookup_as(path: &str, insensitive: bool) -> Result<Arc<NtObject>, NameLookupError> {
+    lookup_name(&NsName::Absolute(path.into()), insensitive)
+}
+
+/// `lookup_as` for a name from the root or below a directory object.
+/// # C: O(depth × children)
+pub fn lookup_name(name: &NsName, insensitive: bool) -> Result<Arc<NtObject>, NameLookupError> {
     let mut trail = Trail::new();
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
-    match place(&mut namespace, path, insensitive, &mut trail) {
+    match place(&mut namespace, name, insensitive, &mut trail) {
         Place::Found(object) => Ok(object),
         Place::Free(parent, _) => { trail.push(parent); Err(NameLookupError::NameNotFound) }
         Place::Missing(state) => Err(walk::open_error(state)),
@@ -242,10 +267,16 @@ pub fn publish(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObject
 /// otherwise. The name lives while the object does and pins its directory.
 /// # C: O(depth × children)
 pub fn publish_as(path: &str, object: Arc<NtObject>, insensitive: bool) -> (Arc<NtObject>, NamedObjectState) {
+    publish_name(&NsName::Absolute(path.into()), object, insensitive)
+}
+
+/// `publish_as` for a name from the root or below a directory object.
+/// # C: O(depth × children)
+pub fn publish_name(name: &NsName, object: Arc<NtObject>, insensitive: bool) -> (Arc<NtObject>, NamedObjectState) {
     let mut trail = Trail::new();
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
-    match place(&mut namespace, path, insensitive, &mut trail) {
+    match place(&mut namespace, name, insensitive, &mut trail) {
         Place::Found(existing) => {
             let state = if existing.kind() == object.kind() { NamedObjectState::Existing } else { NamedObjectState::TypeMismatch };
             trail.push(object);
@@ -258,6 +289,15 @@ pub fn publish_as(path: &str, object: Arc<NtObject>, insensitive: bool) -> (Arc<
         }
         Place::Missing(state) => (object, state),
     }
+}
+
+/// Publish a permanent symbolic link at `path` naming `target` (a kernel
+/// owner's link, as the mount manager's drive links); an existing name is
+/// left as it is. # C: O(depth × children)
+pub fn publish_permanent_link(path: &str, target: String) -> NamedObjectState {
+    let (object, state) = publish(path, NtObject::new_symbolic_link(next_object_id(), target));
+    if state == NamedObjectState::Created { make_permanent(&object); }
+    state
 }
 
 /// Remove the permanence reference from a named object; with no other

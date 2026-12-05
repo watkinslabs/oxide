@@ -270,10 +270,53 @@ fn a_dead_unowned_target_owes_one_free_and_an_owned_one_never_dies() {
     rig.manager.set_kernel_ptr(&loose, 0x50).unwrap();
     drop(owned);
     drop(loose);
+    reap_dead_kernel_objects();
     let (params, next, ..) = request(rig.pump(idle()));
     assert_eq!((u32_at(&params, 0), u64_at(&params, 8), next), (IRP_CALL_FREE, 0x50, 0));
     assert_eq!(rig.pump(idle()), NextRequest::Pending, "the owned entry keeps its target");
     assert!(rig.manager.kernel_target(0x40).is_ok());
+}
+
+#[test]
+fn a_mapped_object_death_wakes_an_idle_host_with_its_free() {
+    let rig = rig();
+    let unmapped = NtObject::new_event(11, true, false);
+    let event = NtObject::new_event(12, true, false);
+    let thread = task(31);
+    rig.manager.set_kernel_ptr(&event, 0x80).unwrap();
+    rig.manager.set_kernel_ptr(&crate::nt_object::thread_object(&thread), 0x90).unwrap();
+    assert!(!rig.manager.sync().is_signaled(), "idle host");
+    let before = mapped_deaths();
+    drop(event);
+    assert!(mapped_deaths() > before, "a mapped object's final release schedules the reclaim");
+    drop(thread);
+    assert!(mapped_deaths() > before + 1, "a mapped thread's final release schedules the reclaim");
+    drop(unmapped);
+    reap_dead_kernel_objects();
+    assert!(rig.manager.sync().is_signaled(), "the reclaim wakes the host");
+    let (params, next, ..) = request(rig.pump(idle()));
+    assert_eq!((u32_at(&params, 0), u64_at(&params, 8), next), (IRP_CALL_FREE, 0x80, 0));
+    let (params, ..) = request(rig.pump(idle()));
+    assert_eq!((u32_at(&params, 0), u64_at(&params, 8)), (IRP_CALL_FREE, 0x90));
+    assert_eq!(rig.pump(idle()), NextRequest::Pending);
+}
+
+#[test]
+fn an_ending_thread_cancels_its_driver_irps_but_not_port_only_ones() {
+    let rig = rig();
+    let device = rig.device("\\Device\\B3925ThreadExit");
+    let file = rig.opened(&device, 0);
+    let (_irp, _) = submit(&rig, &file, IrpCall::Read { key: 0, pos: 0 }, Vec::new(), 8, 3, 0x10);
+    request(rig.pump(idle()));
+    assert_eq!(rig.pump(HostAnswer { pending: true, status: STATUS_PENDING, user_ptr: 0x7170, ..idle() }), NextRequest::Pending);
+    let port_only = NtDeviceManager::submit(&file, IrpCall::Read { key: 0, pos: 0 }, Vec::new(), 8, None,
+        IoOwner { pid: 1, tid: 3, io_status: 0x20, port_bound: true }, Box::new(|_| {})).unwrap();
+    assert!(file.cancel_io(IoCancel::ThreadExit { pid: 1, tid: 3 }));
+    assert!(!port_only.is_canceled(), "a port-only IRP outlives its thread");
+    let (params, ..) = request(rig.pump(idle()));
+    assert_eq!(u32_at(&params, 0), IRP_CALL_READ, "the port-only read is handed out");
+    let (params, ..) = request(rig.pump(HostAnswer { pending: true, status: STATUS_PENDING, user_ptr: 0x8180, ..idle() }));
+    assert_eq!((u32_at(&params, 0), u64_at(&params, 8)), (IRP_CALL_CANCEL, 0x7170));
 }
 
 #[test]
