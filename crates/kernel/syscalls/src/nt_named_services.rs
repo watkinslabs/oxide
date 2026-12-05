@@ -11,8 +11,6 @@ use crate::nt_named_create::{symbolic_link_create, OBJ_OPENLINK};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
@@ -91,9 +89,7 @@ fn open_link(table: &sched::nt_object::NtHandleTable, out: u64, desired: u32, at
 fn query_link(table: &sched::nt_object::NtHandleTable, raw: u64, name: u64, returned: u64) -> u64 {
     if name == 0 || raw > u32::MAX as u64 { return STATUS_INVALID_PARAMETER; }
     let native = NtHandle::from_raw(raw as u32);
-    let Some(object) = table.get(native, 0) else { return STATUS_INVALID_HANDLE; };
-    if object.kind() != NtObjectType::SymbolicLink { return STATUS_OBJECT_TYPE_MISMATCH; }
-    if table.get(native, SYMBOLIC_LINK_QUERY).is_none() { return STATUS_ACCESS_DENIED; }
+    let object = match table.get_checked(native, Some(NtObjectType::SymbolicLink), SYMBOLIC_LINK_QUERY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(link) = object.symbolic_link() else { return STATUS_OBJECT_TYPE_MISMATCH; };
     let mut bytes = alloc::vec::Vec::new();
     for unit in link.target().encode_utf16() { bytes.extend_from_slice(&unit.to_ne_bytes()); }

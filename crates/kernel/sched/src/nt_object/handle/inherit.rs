@@ -4,12 +4,12 @@
 //! same object there; a moved table keeps every value it handed out.
 
 use alloc::{sync::Arc, vec::Vec};
-use super::{namespace, release, Entry, NtHandle, NtHandleTable, NtObject, FIRST_INDEX, HANDLE_INDEX_MASK};
+use super::{namespace, release, Entry, NtHandle, NtHandleTable, NtObject, MAX_HANDLE_ENTRIES};
 
 /// Handle flag marking an entry a child process inherits.
 pub const HANDLE_FLAG_INHERIT: u32 = 0x1;
 
-struct Pick { index: usize, generation: u16, object: Arc<NtObject>, access: u32, flags: u32 }
+struct Pick { index: usize, object: Arc<NtObject>, access: u32, flags: u32 }
 
 impl NtHandleTable {
     /// Copy `parent`'s inheritable handles into this table at the same
@@ -20,14 +20,12 @@ impl NtHandleTable {
             let source = parent.entries.lock();
             let pick = |index: usize, entry: &Entry| entry.object.as_ref()
                 .filter(|_| entry.flags & HANDLE_FLAG_INHERIT != 0)
-                .map(|object| Pick { index, generation: entry.generation, object: Arc::clone(object), access: entry.access, flags: entry.flags });
+                .map(|object| Pick { index, object: Arc::clone(object), access: entry.access, flags: entry.flags });
             match list {
                 None => source.iter().enumerate().filter_map(|(index, entry)| pick(index, entry)).collect(),
                 Some(list) => list.iter().filter_map(|raw| {
-                    let (index, generation) = NtHandle::from_raw(*raw).parts()?;
-                    let entry = source.get(index - FIRST_INDEX)?;
-                    if entry.generation != generation { return None; }
-                    pick(index - FIRST_INDEX, entry)
+                    let index = NtHandle::from_raw(*raw).slot()?;
+                    pick(index, source.get(index)?)
                 }).collect(),
             }
         };
@@ -51,7 +49,7 @@ impl NtHandleTable {
         let entries = core::mem::take(&mut *seed.entries.lock());
         for (index, entry) in entries.into_iter().enumerate() {
             let Some(object) = entry.object else { continue; };
-            self.place_owned(Pick { index, generation: entry.generation, object, access: entry.access, flags: entry.flags });
+            self.place_owned(Pick { index, object, access: entry.access, flags: entry.flags });
         }
     }
 
@@ -66,11 +64,11 @@ impl NtHandleTable {
         let placed = {
             let mut entries = self.entries.lock();
             if self.terminated.load(core::sync::atomic::Ordering::Acquire) { false }
-            else if pick.index >= HANDLE_INDEX_MASK as usize || entries.try_reserve(pick.index + 1).is_err() { false } else {
-                while entries.len() <= pick.index { entries.push(Entry { object: None, access: 0, flags: 0, generation: 1, retired: false }); }
+            else if pick.index >= MAX_HANDLE_ENTRIES || entries.try_reserve(pick.index + 1).is_err() { false } else {
+                while entries.len() <= pick.index { entries.push(Entry::default()); }
                 let entry = &mut entries[pick.index];
-                if entry.object.is_some() || entry.retired { false } else {
-                    *entry = Entry { object: Some(Arc::clone(&pick.object)), access: pick.access, flags: pick.flags, generation: pick.generation, retired: false };
+                if entry.object.is_some() { false } else {
+                    *entry = Entry { object: Some(Arc::clone(&pick.object)), access: pick.access, flags: pick.flags };
                     true
                 }
             }

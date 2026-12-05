@@ -7,12 +7,15 @@ use crate::live::WaitList;
 use super::{namespace, lookup_directory, NtCompletionPort, NtDeleteOnClose, NtFileInfo, NtFileShare,
     NtJob, NtObject, NtObjectType, NtPipeEndpoint, NtSection, NtToken};
 
-const HANDLE_INDEX_BITS: u32 = 16;
-const HANDLE_INDEX_MASK: u32 = (1 << HANDLE_INDEX_BITS) - 1;
-const FIRST_INDEX: usize = 1;
+/// Largest number of entries one table holds.
+const MAX_HANDLE_ENTRIES: usize = 0x00ff_ffff;
+/// Low handle bits that carry caller tags and never select an entry.
+const HANDLE_TAG_SHIFT: u32 = 2;
 const INVALID_HANDLE: u32 = u32::MAX;
 
-/// Opaque process-local NT handle.
+/// Opaque process-local NT handle. A value is `(slot + 1) << 2`: handles are
+/// multiples of four, the two low tag bits are ignored, and the lowest free
+/// slot is reused, as the object server numbers them.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(transparent)]
 pub struct NtHandle(u32);
@@ -27,16 +30,12 @@ impl NtHandle {
     /// Construct a handle from its native ABI representation. # C: O(1)
     pub const fn from_raw(raw: u32) -> Self { Self(raw) }
 
-    fn new(index: usize, generation: u16) -> Option<Self> {
-        if index > HANDLE_INDEX_MASK as usize || index == 0 || generation == 0 { return None; }
-        Some(Self(((generation as u32) << HANDLE_INDEX_BITS) | index as u32))
-    }
+    pub(super) const fn from_slot(slot: usize) -> Self { Self(((slot as u32) + 1) << HANDLE_TAG_SHIFT) }
 
-    fn parts(self) -> Option<(usize, u16)> {
-        if self.0 == INVALID_HANDLE { return None; }
-        let index = (self.0 & HANDLE_INDEX_MASK) as usize;
-        let generation = (self.0 >> HANDLE_INDEX_BITS) as u16;
-        if index == 0 || generation == 0 { None } else { Some((index, generation)) }
+    /// Table slot this value names, tag bits ignored. # C: O(1)
+    pub(super) const fn slot(self) -> Option<usize> {
+        let index = self.0 >> HANDLE_TAG_SHIFT;
+        if index == 0 || index as usize > MAX_HANDLE_ENTRIES { None } else { Some(index as usize - 1) }
     }
 }
 
@@ -45,8 +44,6 @@ struct Entry {
     object: Option<Arc<NtObject>>,
     access: u32,
     flags: u32,
-    generation: u16,
-    retired: bool,
 }
 
 /// Process-local native handle table.
@@ -239,27 +236,34 @@ impl NtHandleTable {
 
     fn insert_locked(&self, entries: &mut Vec<Entry>, object: Arc<NtObject>, access: u32) -> Option<NtHandle> {
         if self.terminated.load(Ordering::Acquire) { return None; }
-        let index = entries.iter().position(|entry| entry.object.is_none() && !entry.retired).unwrap_or(entries.len());
-        if index >= HANDLE_INDEX_MASK as usize { return None; }
+        let index = entries.iter().position(|entry| entry.object.is_none()).unwrap_or(entries.len());
+        if index >= MAX_HANDLE_ENTRIES { return None; }
         if index == entries.len() {
             entries.try_reserve(1).ok()?;
-            entries.push(Entry { object: None, access: 0, flags: 0, generation: 1, retired: false });
+            entries.push(Entry::default());
         }
         let entry = &mut entries[index];
-        if entry.generation == 0 { entry.generation = 1; }
         entry.object = Some(object);
         entry.access = access;
         entry.flags = 0;
-        NtHandle::new(index + FIRST_INDEX, entry.generation)
+        Some(NtHandle::from_slot(index))
     }
 
-    /// Resolve a handle only when its generation and access mask still match. # C: O(1)
+    /// Resolve a live handle whose granted rights include `required_access`. # C: O(1)
     pub fn get(&self, handle: NtHandle, required_access: u32) -> Option<Arc<NtObject>> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
-        if entry.generation != generation || entry.access & required_access != required_access { return None; }
+        let entry = entries.get(index)?;
+        if entry.access & required_access != required_access { return None; }
         entry.object.clone()
+    }
+
+    /// Object and granted rights of one live entry, from one snapshot. # C: O(1)
+    pub(super) fn entry(&self, handle: NtHandle) -> Option<(Arc<NtObject>, u32)> {
+        let index = handle.slot()?;
+        let entries = self.entries.lock();
+        let entry = entries.get(index)?;
+        Some((entry.object.clone()?, entry.access))
     }
 
     pub fn contains(&self, handle: NtHandle) -> bool {
@@ -271,7 +275,7 @@ impl NtHandleTable {
     pub fn live_handles(&self) -> Vec<NtHandle> {
         self.entries.lock().iter().enumerate()
             .filter(|(_, entry)| entry.object.is_some())
-            .filter_map(|(index, entry)| NtHandle::new(index + FIRST_INDEX, entry.generation))
+            .map(|(index, _)| NtHandle::from_slot(index))
             .collect()
     }
 
@@ -296,10 +300,10 @@ impl NtHandleTable {
     /// Return the rights granted to a live handle without resolving its object.
     /// # C: O(1)
     pub fn access(&self, handle: NtHandle) -> Option<u32> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
-        if entry.generation != generation || entry.object.is_none() { return None; }
+        let entry = entries.get(index)?;
+        if entry.object.is_none() { return None; }
         Some(entry.access)
     }
 
@@ -307,40 +311,38 @@ impl NtHandleTable {
     /// holding the table lock, so object queries cannot observe a torn count.
     /// # C: O(N)
     pub fn handle_count(&self, handle: NtHandle) -> Option<u32> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
+        let entry = entries.get(index)?;
         let object = entry.object.as_ref()?;
-        if entry.generation != generation { return None; }
         Some(object.handle_refs.load(Ordering::Acquire) as u32)
     }
 
     /// Return the granted rights and live object-handle count from one table
     /// snapshot for `NtQueryObject`. # C: O(N)
     pub fn access_and_handle_count(&self, handle: NtHandle) -> Option<(u32, u32)> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
+        let entry = entries.get(index)?;
         let object = entry.object.as_ref()?;
-        if entry.generation != generation { return None; }
         let count = object.handle_refs.load(Ordering::Acquire) as u32;
         Some((entry.access, count))
     }
 
     /// Return the user-visible handle flags. # C: O(1)
     pub fn flags(&self, handle: NtHandle) -> Option<u32> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
-        (entry.generation == generation && entry.object.is_some()).then_some(entry.flags)
+        let entry = entries.get(index)?;
+        (entry.object.is_some()).then_some(entry.flags)
     }
 
     /// Update the user-visible inherit/protect-from-close flags. # C: O(1)
     pub fn set_flags(&self, handle: NtHandle, flags: u32) -> Option<()> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let mut entries = self.entries.lock();
-        let entry = entries.get_mut(index - FIRST_INDEX)?;
-        if entry.generation != generation || entry.object.is_none() { return None; }
+        let entry = entries.get_mut(index)?;
+        if entry.object.is_none() { return None; }
         entry.flags = flags;
         Some(())
     }
@@ -349,10 +351,10 @@ impl NtHandleTable {
     /// same-process duplicate that closes its source keeps the source's value.
     /// # C: O(1)
     pub fn reassign(&self, handle: NtHandle, access: u32, flags: u32) -> Option<()> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let mut entries = self.entries.lock();
-        let entry = entries.get_mut(index - FIRST_INDEX)?;
-        if entry.generation != generation || entry.object.is_none() || entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return None; }
+        let entry = entries.get_mut(index)?;
+        if entry.object.is_none() || entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return None; }
         entry.access = access;
         entry.flags = flags;
         Some(())
@@ -383,29 +385,38 @@ impl NtHandleTable {
     }
 
     fn close_with_last_inner(&self, handle: NtHandle, duplicate_source: bool) -> Option<bool> {
-        let Some((index, generation)) = handle.parts() else { return None; };
+        let object = self.take_entry(handle, duplicate_source).ok()?;
+        Some(release(&object))
+    }
+
+    /// Close one handle with a single table decision: an absent entry is
+    /// `Invalid`, a protected one `AccessDenied` (not closable) and stays.
+    /// Returns the closed object and whether this was its last handle.
+    /// # C: O(1)
+    pub fn close_checked(&self, handle: NtHandle) -> Result<(Arc<NtObject>, bool), HandleError> {
+        let object = self.take_entry(handle, false)?;
+        let last = release(&object);
+        Ok((object, last))
+    }
+
+    fn take_entry(&self, handle: NtHandle, duplicate_source: bool) -> Result<Arc<NtObject>, HandleError> {
+        let index = handle.slot().ok_or(HandleError::Invalid)?;
         let mut entries = self.entries.lock();
-        let object = {
-            let Some(entry) = entries.get_mut(index - FIRST_INDEX) else { return None; };
-            if entry.generation != generation || entry.object.is_none() { return None; }
-            if !duplicate_source && entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return None; }
-            let object = entry.object.take();
-            entry.access = 0;
-            entry.flags = 0;
-            entry.generation = entry.generation.wrapping_add(1);
-            if entry.generation == 0 { entry.retired = true; }
-            object
-        };
-        drop(entries);
-        object.map(|object| release(&object))
+        let entry = entries.get_mut(index).ok_or(HandleError::Invalid)?;
+        if entry.object.is_none() { return Err(HandleError::Invalid); }
+        if !duplicate_source && entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return Err(HandleError::AccessDenied); }
+        let object = entry.object.take().ok_or(HandleError::Invalid)?;
+        entry.access = 0;
+        entry.flags = 0;
+        Ok(object)
     }
     /// Duplicate a handle with a subset of its granted rights. # C: O(1)
     pub fn duplicate(&self, handle: NtHandle, desired_access: u32) -> Option<NtHandle> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let object = {
             let entries = self.entries.lock();
-            let entry = entries.get(index - FIRST_INDEX)?;
-            if entry.generation != generation || entry.access & desired_access != desired_access {
+            let entry = entries.get(index)?;
+            if entry.access & desired_access != desired_access {
                 return None;
             }
             entry.object.clone()?
@@ -413,8 +424,8 @@ impl NtHandleTable {
         if !namespace::retain_handle(&object) { return None; }
         let result = {
             let mut entries = self.entries.lock();
-            let valid = entries.get(index - FIRST_INDEX).is_some_and(|entry|
-                entry.generation == generation && entry.access & desired_access == desired_access
+            let valid = entries.get(index).is_some_and(|entry|
+                entry.access & desired_access == desired_access
                 && entry.object.as_ref().is_some_and(|candidate| Arc::ptr_eq(candidate, &object)));
             if valid { self.insert_locked(&mut entries, object.clone(), desired_access) } else { None }
         };
@@ -459,6 +470,9 @@ impl Drop for NtHandleTable {
     }
 }
 
+#[path = "handle/checked.rs"]
+mod checked;
+pub use checked::HandleError;
 #[path = "handle/inherit.rs"]
 mod inherit;
 pub use inherit::HANDLE_FLAG_INHERIT;

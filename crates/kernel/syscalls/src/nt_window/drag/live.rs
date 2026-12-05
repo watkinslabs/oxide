@@ -86,7 +86,7 @@ fn wait_for_input_idle(process: u64, timeout_ms: u32) -> u64 {
     };
     let target = if process == CURRENT_PROCESS { Arc::clone(&cur.thread_group) } else {
         let table = cur.thread_group.nt_handles();
-        let Some(task) = crate::nt_process_handles::process_task(process, table,
+        let Ok(task) = crate::nt_process_handles::process_task(process, table,
             crate::nt_process_handles::PROCESS_QUERY_INFORMATION_ACCESS) else {
             return drag_raw::idle_result(IdleWake::Failed);
         };

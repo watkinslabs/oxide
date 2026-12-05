@@ -130,14 +130,6 @@ fn notify_change_key_reads_a_true_boolean_from_a_word_whose_low_byte_is_zero_as_
 }
 
 #[test]
-fn only_the_full_pseudo_handle_words_name_the_caller() {
-    assert_eq!(pseudo_handle(u64::MAX), Some(PseudoHandle::CurrentProcess));
-    assert_eq!(pseudo_handle(u64::MAX - 1), Some(PseudoHandle::CurrentThread));
-    assert_eq!(pseudo_handle(0xffff_fffe), None, "a 32-bit table value is a real handle");
-    assert_eq!(pseudo_handle(4), None);
-}
-
-#[test]
 fn a_remove_that_takes_no_packet_still_reports_one_entry() {
     assert_eq!(removed_entries(0), 1);
     assert_eq!(removed_entries(1), 1);

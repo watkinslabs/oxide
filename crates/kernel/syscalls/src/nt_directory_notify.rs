@@ -17,7 +17,6 @@ const STATUS_PENDING: u64 = 0x0000_0103;
 const STATUS_CANCELLED: u32 = 0xc000_0120;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_NOTIFY_ENUM_DIR: u64 = 0x0000_010c;
 const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
@@ -53,9 +52,7 @@ pub fn dispatch(call: NtCall) -> u64 {
     // The event is optional; a named one must be an event the caller may set.
     if request.event != 0 {
         let event_handle = sched::nt_object::NtHandle::from_raw(request.event);
-        let Some(event_object) = table.get(event_handle, 0) else { return STATUS_INVALID_HANDLE; };
-        if event_object.event().is_none() { return STATUS_OBJECT_TYPE_MISMATCH; }
-        if table.get(event_handle, EVENT_MODIFY_STATE).is_none() { return STATUS_ACCESS_DENIED; }
+        if let Err(error) = table.get_checked(event_handle, Some(sched::nt_object::NtObjectType::Event), EVENT_MODIFY_STATE) { return u64::from(error.status()); }
     }
     // The record, status block, APC or port packet, and event are delivered
     // into the issuing process wherever the change is observed. A wait on a

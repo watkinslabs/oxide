@@ -4,7 +4,7 @@
 
 use alloc::sync::Arc;
 use syscall::nt::NtCall;
-use sched::nt_object::{NtObject, NtObjectType};
+use sched::nt_object::NtObjectType;
 use crate::nt_duplicate_policy::{closes_source, duplicate, is_current_process, source, Duplicate, Source};
 
 const STATUS_SUCCESS: u64 = 0;
@@ -17,19 +17,6 @@ fn process(cur: &sched::Task, raw: u64) -> Result<Arc<sched::Task>, u64> {
     if is_current_process(raw) { return cur.thread_group.leader_task().ok_or(STATUS_INVALID_HANDLE); }
     let object = crate::nt_job::resolve(cur.thread_group.nt_handles(), raw, NtObjectType::Process, crate::nt_access::PROCESS_DUP_HANDLE)?;
     object.task().ok_or(STATUS_INVALID_HANDLE)
-}
-
-/// The caller's own object a pseudo-handle source names. # C: O(1)
-fn own_object(cur: &sched::Task, kind: Source) -> Result<Option<Arc<NtObject>>, u64> {
-    Ok(match kind {
-        Source::Table => None,
-        Source::CurrentProcess => Some(sched::nt_object::process_object(&cur.thread_group.leader_task().ok_or(STATUS_INVALID_HANDLE)?)),
-        Source::CurrentThread => Some(sched::nt_object::thread_object(&sched::registry::lookup(cur.tid).ok_or(STATUS_INVALID_HANDLE)?)),
-        Source::ProcessToken => Some(crate::nt_token::own_token_object(cur, crate::nt_token_pseudo::Own::Process)?),
-        Source::EffectiveToken => Some(crate::nt_token::own_token_object(cur, crate::nt_token_pseudo::Own::Effective)?),
-        // Names an object only while the thread impersonates.
-        Source::ThreadToken => Some(crate::nt_token::own_token_object(cur, crate::nt_token_pseudo::Own::Thread)?),
-    })
 }
 
 /// `NtDuplicateObject(source_process, source, target_process, target,
@@ -50,7 +37,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let src_task = match process(&cur, request.source_process) { Ok(task) => task, Err(status) => return Some(status) };
     let src = src_task.thread_group.nt_handles();
     let dst_task = process(&cur, request.target_process);
-    let result = match (&dst_task, own_object(&cur, source(request.source))) {
+    let result = match (&dst_task, crate::nt_handle_obj::own_object(&cur, source(request.source))) {
         (Err(status), _) => Err(*status),
         (_, Err(status)) => Err(status),
         (Ok(dst_task), Ok(own)) => duplicate(src, dst_task.thread_group.nt_handles(), own,

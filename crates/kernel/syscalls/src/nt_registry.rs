@@ -219,10 +219,7 @@ fn save_key_native(call: NtCall) -> u64 {
     };
     let file_handle = sched::nt_object::NtHandle::from_raw(call.args.a1 as u32);
     let table = current.thread_group.nt_handles();
-    let Some(file_object) = table.get(file_handle, FILE_WRITE_DATA) else {
-        return if table.contains(file_handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
-    if file_object.kind() != sched::nt_object::NtObjectType::File { return STATUS_INVALID_HANDLE; }
+    let file_object = match table.get_checked(file_handle, Some(sched::nt_object::NtObjectType::File), FILE_WRITE_DATA) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(file) = file_object.file() else { return STATUS_INVALID_HANDLE; };
     let bytes = match transact_key(&key, &frame_key(registry_wire::SAVE_HIVE, key.remote())) { Some(Reply::Bytes(bytes)) => bytes, Some(reply) => return reply_status(reply), None => return STATUS_UNSUCCESSFUL };
     crate::nt_file::write_registry_hive(&file, &bytes)
@@ -395,9 +392,7 @@ fn reply_status(reply: Reply) -> u64 {
 fn remote_key_checked(current: &sched::Task, raw: u32, access: u32) -> Result<Arc<sched::nt_object::NtRegistryKey>, u64> {
     let table = current.thread_group.nt_handles();
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let Some(object) = table.get(handle, 0) else { return Err(STATUS_INVALID_HANDLE); };
-    if object.kind() != sched::nt_object::NtObjectType::Key { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
-    if table.get(handle, access).is_none() { return Err(STATUS_ACCESS_DENIED); }
+    let object = table.get_checked(handle, Some(sched::nt_object::NtObjectType::Key), access).map_err(|error| u64::from(error.status()))?;
     object.registry_key().ok_or(STATUS_OBJECT_TYPE_MISMATCH)
 }
 

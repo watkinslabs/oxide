@@ -6,7 +6,7 @@
 //! is that every thread is reached exactly once and that running off the end
 //! is a status of its own rather than a failure.
 
-use super::{PROCESS_QUERY_INFORMATION_ACCESS, STATUS_ACCESS_DENIED, STATUS_INVALID_HANDLE,
+use super::{PROCESS_QUERY_INFORMATION_ACCESS, STATUS_INVALID_HANDLE,
     STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS, SYNCHRONIZE};
 use crate::nt_thread_enum;
 
@@ -43,12 +43,7 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
     let tgid = if process == u64::MAX {
         cur.tgid.load(core::sync::atomic::Ordering::Acquire)
     } else {
-        let Some(target) = super::process_task(process, table, PROCESS_QUERY_INFORMATION_ACCESS) else {
-            return if process <= u32::MAX as u64
-                && table.contains(sched::nt_object::NtHandle::from_raw(process as u32)) {
-                STATUS_ACCESS_DENIED
-            } else { STATUS_INVALID_HANDLE };
-        };
+        let target = match super::process_task(process, table, PROCESS_QUERY_INFORMATION_ACCESS) { Ok(target) => target, Err(status) => return status };
         target.tgid.load(core::sync::atomic::Ordering::Acquire)
     };
     // A supplied previous position must name a thread this process can see;
@@ -56,8 +51,7 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
     let last = if last == 0 { None } else {
         if last > u32::MAX as u64 { return STATUS_INVALID_HANDLE; }
         let handle = sched::nt_object::NtHandle::from_raw(last as u32);
-        let Some(object) = table.get(handle, 0) else { return STATUS_INVALID_HANDLE; };
-        if object.kind() != sched::nt_object::NtObjectType::Thread { return STATUS_INVALID_HANDLE; }
+        let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Thread), 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
         let Some(task) = object.task() else { return STATUS_INVALID_HANDLE; };
         Some(task.tid)
     };

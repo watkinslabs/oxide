@@ -9,7 +9,6 @@ use crate::nt_process_memory_policy::{completion_status, copy_operands, destinat
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const CURRENT_PROCESS: u64 = u64::MAX;
 const PROCESS_VM_OPERATION: u32 = 0x0008;
 const PROCESS_VM_READ: u32 = 0x0010;
@@ -32,9 +31,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if call.args.a0 > u32::MAX as u64 { return Some(STATUS_INVALID_HANDLE); }
         let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
         let table = cur.thread_group.nt_handles();
-        let Some(object) = table.get(handle, desired_access) else {
-            return Some(if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE });
-        };
+        let object = match table.get_checked(handle, None, desired_access) { Ok(object) => object, Err(error) => return Some(u64::from(error.status())) };
         let Some(target) = object.task() else { return Some(STATUS_INVALID_HANDLE); };
         Some(target)
     };

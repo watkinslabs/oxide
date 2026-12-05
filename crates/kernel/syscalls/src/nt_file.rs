@@ -260,9 +260,7 @@ fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report:
     let required = if write { FILE_WRITE_DATA } else { FILE_READ_DATA };
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
-    let Some(object) = table.get(native, required) else {
-        return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
+    let object = match table.get_checked(native, None, required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let event_status = validate_io_event(cur, event);
     if event_status != STATUS_SUCCESS { return event_status; }
     if let Some(console) = object.condrv() {
@@ -397,10 +395,8 @@ fn flush(cur: &sched::Task, handle: u32, io_status: u64) -> u64 {
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(handle);
     // Wine accepts either write or append access for NtFlushBuffersFile.
-    let Some(object) = table.get(native, FILE_WRITE_DATA)
-        .or_else(|| table.get(native, FILE_APPEND_DATA)) else {
-        return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
+    let object = match table.get_checked(native, None, FILE_WRITE_DATA)
+        .or_else(|_| table.get_checked(native, None, FILE_APPEND_DATA)) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if let Some(console) = object.condrv() {
         let status = u64::from(crate::nt_condrv::flush(cur, console));
         write_io_status(io_status, status, 0);
@@ -688,9 +684,7 @@ fn io(cur: &sched::Task, addr: u64, write: bool) -> u64 {
     let required = if write { FILE_WRITE_DATA } else { FILE_READ_DATA };
     let native = sched::nt_object::NtHandle::from_raw(request.handle);
     let table = cur.thread_group.nt_handles();
-    let Some(object) = table.get(native, required) else {
-        return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
+    let object = match table.get_checked(native, None, required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let event_status = validate_io_event(cur, request.event as u64);
     if event_status != STATUS_SUCCESS { return event_status; }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
@@ -777,9 +771,7 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     if class == crate::nt_file_name::UNIX_NAME_INFORMATION { return crate::nt_file_name_vfs::query_unix_name(&table, native, io_status, information, length); }
-    let Some(object) = table.get(native, FILE_READ_ATTRIBUTES) else {
-        return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
+    let object = match table.get_checked(native, None, FILE_READ_ATTRIBUTES) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.condrv().is_some() { return u64::from(crate::nt_condrv::file_information()); }
     if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
         let Some(endpoint) = object.pipe_endpoint() else { return STATUS_INVALID_PARAMETER; };
@@ -896,9 +888,7 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     let required = crate::nt_file_policy::set_information_access(class);
-    let Some(object) = table.get(native, required) else {
-        return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
+    let object = match table.get_checked(native, None, required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if class == FILE_PIPE_INFORMATION {
         if length < 8 { return STATUS_INVALID_PARAMETER; }
         let Some(endpoint) = object.pipe_endpoint() else { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; };
@@ -1025,9 +1015,7 @@ fn query_directory_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     }
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
-    let Some(object) = table.get(native, FILE_LIST_DIRECTORY) else {
-        return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
+    let object = match table.get_checked(native, None, FILE_LIST_DIRECTORY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     if file.inode().file_type() != vfs::FileType::Directory { return STATUS_INVALID_PARAMETER; }
     let parent_ino = file.dentry().parent().and_then(|d| d.inode()).map(|i| i.ino())

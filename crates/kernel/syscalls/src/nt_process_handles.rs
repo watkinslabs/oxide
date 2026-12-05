@@ -9,7 +9,6 @@ const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_INVALID_CID: u64 = 0xc000_000b;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 pub(crate) use crate::nt_access::SYNCHRONIZE;
 const PROCESS_TERMINATE: u32 = 0x0000_0001;
 pub(crate) const PROCESS_CREATE_THREAD: u32 = 0x0000_0002;
@@ -44,9 +43,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             return Some(STATUS_SUCCESS);
         }
         let table = cur.thread_group.nt_handles();
-        let Some(target) = process_task(process, &table, PROCESS_TERMINATE) else {
-            return Some(STATUS_INVALID_HANDLE);
-        };
+        let target = match process_task(process, &table, PROCESS_TERMINATE) { Ok(target) => target, Err(status) => return Some(status) };
         let current_tgid = cur.tgid.load(core::sync::atomic::Ordering::Acquire);
         let target_tgid = target.tgid.load(core::sync::atomic::Ordering::Acquire);
         if crate::nt_process_policy::terminates_external_process(current_tgid, target_tgid) {
@@ -112,12 +109,11 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
 /// Resolve one process handle to the canonical scheduler task it names.
 /// # C: O(1)
 pub(crate) fn process_task(raw: u64, table: &sched::nt_object::NtHandleTable, access: u32)
-    -> Option<alloc::sync::Arc<sched::Task>> {
-    if raw > u32::MAX as u64 { return None; }
+    -> Result<alloc::sync::Arc<sched::Task>, u64> {
+    if raw > u32::MAX as u64 { return Err(STATUS_INVALID_HANDLE); }
     let handle = sched::nt_object::NtHandle::from_raw(raw as u32);
-    let object = table.get(handle, access)?;
-    if object.kind() != sched::nt_object::NtObjectType::Process { return None; }
-    object.task()
+    let object = table.get_checked(handle, Some(sched::nt_object::NtObjectType::Process), access).map_err(|error| u64::from(error.status()))?;
+    object.task().ok_or(STATUS_INVALID_HANDLE)
 }
 
 /// Validate a process pseudo-handle or native handle against one caller's
@@ -125,7 +121,7 @@ pub(crate) fn process_task(raw: u64, table: &sched::nt_object::NtHandleTable, ac
 pub(crate) fn permits_current_process(raw: u64, cur: &sched::Task, access: u32) -> bool {
     if raw == u64::MAX { return true; }
     let table = cur.thread_group.nt_handles();
-    let Some(target) = process_task(raw, table, access) else { return false; };
+    let Ok(target) = process_task(raw, table, access) else { return false; };
     target.tgid.load(core::sync::atomic::Ordering::Acquire)
         == cur.tgid.load(core::sync::atomic::Ordering::Acquire)
 }

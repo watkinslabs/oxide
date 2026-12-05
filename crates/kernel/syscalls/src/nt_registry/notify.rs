@@ -20,8 +20,8 @@ pub(super) fn notify_change_key(call: NtCall) -> u64 {
     }
     let table = current.thread_group.nt_handles();
     let handle = sched::nt_object::NtHandle::from_raw(request.key);
-    let Some(object) = table.get(handle, KEY_NOTIFY) else { return STATUS_ACCESS_DENIED; };
-    let Some(key) = object.registry_key() else { return STATUS_INVALID_PARAMETER; };
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Key), KEY_NOTIFY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+    let Some(key) = object.registry_key() else { return STATUS_OBJECT_TYPE_MISMATCH; };
     let mode = crate::nt_registry_policy::notify_event(request.asynchronous);
     let event = match mode {
         crate::nt_registry_policy::NotifyEvent::Private => sched::nt_object::NtEvent::new_shared(false, false),

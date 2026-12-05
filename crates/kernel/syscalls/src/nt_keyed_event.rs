@@ -16,8 +16,6 @@ pub const STATUS_ALERTED: u64 = 0x0000_0101;
 pub const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 pub const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub const STATUS_INVALID_PARAMETER_1: u64 = 0xc000_00ef;
-pub const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
-pub const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 
 #[cfg(test)]
 pub use crate::nt_access::{KEYEDEVENT_ALL_ACCESS, KEYEDEVENT_WAIT, KEYEDEVENT_WAKE,
@@ -91,10 +89,7 @@ fn rendezvous(handle: u64, key: u64, timeout: u64, release: bool) -> u64 {
         if handle > u32::MAX as u64 { return STATUS_INVALID_HANDLE; }
         let table = cur.thread_group.nt_handles();
         let native = sched::nt_object::NtHandle::from_raw(handle as u32);
-        let Some(object) = table.get(native, required_access(release)) else {
-            return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-        };
-        if object.kind() != sched::nt_object::NtObjectType::KeyedEvent { return STATUS_OBJECT_TYPE_MISMATCH; }
+        let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::KeyedEvent), required_access(release)) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
         let Some(event) = object.keyed_event() else { return STATUS_INVALID_HANDLE; };
         Some(event)
     };

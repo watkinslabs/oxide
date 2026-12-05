@@ -33,16 +33,16 @@ fn a_handle_list_limits_inheritance_to_the_named_inheritable_handles() {
 }
 
 #[test]
-fn a_reused_slot_keeps_its_generation_in_the_child() {
+fn a_reused_slot_reaches_the_child_at_its_value() {
     let (parent, handles) = table_with(1);
     assert!(parent.close(handles[0]));
-    let reused = parent.insert(parent.new_event(true, false), 1).unwrap();
-    assert_ne!(reused, handles[0]);
+    let event = parent.new_event(true, false);
+    let reused = parent.insert(Arc::clone(&event), 1).unwrap();
+    assert_eq!(reused, handles[0], "the lowest free slot is reused at the same value");
     parent.set_flags(reused, HANDLE_FLAG_INHERIT).unwrap();
     let child = NtHandleTable::new();
     child.inherit_from(&parent, None);
-    assert!(child.get(reused, 0).is_some());
-    assert!(child.get(handles[0], 0).is_none());
+    assert!(Arc::ptr_eq(&child.get(reused, 0).unwrap(), &event));
 }
 
 #[test]

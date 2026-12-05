@@ -36,8 +36,6 @@ const REPLY_CLIENT_TID: u64 = 44;
 const REPLY_CLIENT_THREAD: u64 = 48;
 const REPLY_IN_SIZE: u64 = 56;
 /// Handle values naming the calling process and thread.
-const CURRENT_PROCESS: u32 = 0xffff_ffff;
-const CURRENT_THREAD: u32 = 0xffff_fffe;
 
 /// Object name of `create_device`: UTF-16LE `units` under the directory
 /// `root` names, or absolute. `None` for an unnamed device. # C: O(name)
@@ -66,11 +64,8 @@ mod kernel {
 
     /// Object behind handle `raw`, the calling process and thread included.
     fn object(cur: &sched::Task, table: &NtHandleTable, raw: u32) -> Result<Arc<NtObject>, u64> {
-        match raw {
-            CURRENT_PROCESS => cur.thread_group.leader_task().map(|task| sched::nt_object::process_object(&task)).ok_or(STATUS_INVALID_HANDLE),
-            CURRENT_THREAD => sched::registry::lookup(cur.tid).map(|task| sched::nt_object::thread_object(&task)).ok_or(STATUS_INVALID_HANDLE),
-            _ => table.get(NtHandle::from_raw(raw), 0).ok_or(STATUS_INVALID_HANDLE),
-        }
+        let _ = table;
+        crate::nt_handle_obj::object(cur, raw, None, 0)
     }
 
     fn manager(cur: &sched::Task, table: &NtHandleTable, raw: u32) -> Result<Arc<NtDeviceManager>, u64> {

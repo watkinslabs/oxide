@@ -3,7 +3,7 @@
 //! Module manifest:
 //! - object: native object identity, payloads, events, and semaphores.
 //! - namespace: named-object namespace and publication.
-//! - handle: process-local handle allocation and generation checks.
+//! - handle: process-local handle allocation; values are (slot + 1) << 2.
 //! - file_share/file_delete: Windows file sharing and delete disposition.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - condrv: console device server, console and screen-buffer objects.
@@ -50,7 +50,7 @@ pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, Des
 pub use file_delete::NtDeleteOnClose;
 pub use file_share::NtFileShare;
 pub use identity::{process_object, process_object_of, thread_object, CanonicalObject};
-pub use handle::{NtHandle, NtHandleTable, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE};
+pub use handle::{HandleError, NtHandle, NtHandleTable, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE};
 pub use job::{assign as assign_job, breakaway_admitted, place_new_process, process_job,
     release_process as release_job_process, JobError, NtJob, NtJobLimits,
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,

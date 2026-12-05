@@ -5,8 +5,6 @@
 use syscall::nt::{NtCall, NtObjectCall};
 
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_TIMEOUT: u64 = 0x0000_0102;
 const STATUS_ALERTED: u64 = 0x0000_0101;
 const STATUS_USER_APC: u64 = 0x0000_00c0;
@@ -23,17 +21,18 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
     let table = cur.thread_group.nt_handles();
     let signal = sched::nt_object::NtHandle::from_raw(signal);
-    let Some(signal_object) = table.get(signal, 0) else { return Some(STATUS_INVALID_HANDLE); };
+    // Each handle is judged on one snapshot: absent, then the wrong type,
+    // then the right that type's operation needs.
+    let signal_object = match table.get_checked(signal, None, 0) { Ok(object) => object, Err(error) => return Some(u64::from(error.status())) };
     let signal_access = match signal_object.kind() {
         sched::nt_object::NtObjectType::Event => EVENT_MODIFY_STATE,
         sched::nt_object::NtObjectType::Semaphore => SEMAPHORE_MODIFY_STATE,
         sched::nt_object::NtObjectType::Mutant => SYNCHRONIZE,
         _ => return Some(STATUS_OBJECT_TYPE_MISMATCH),
     };
-    if table.access(signal).unwrap_or(0) & signal_access != signal_access { return Some(STATUS_ACCESS_DENIED); }
+    let signal_object = match table.get_checked(signal, Some(signal_object.kind()), signal_access) { Ok(object) => object, Err(error) => return Some(u64::from(error.status())) };
     let wait = sched::nt_object::NtHandle::from_raw(wait);
-    let Some(wait_object) = table.get(wait, 0) else { return Some(STATUS_INVALID_HANDLE); };
-    if table.access(wait).unwrap_or(0) & SYNCHRONIZE != SYNCHRONIZE { return Some(STATUS_ACCESS_DENIED); }
+    let wait_object = match table.get_checked(wait, None, SYNCHRONIZE) { Ok(object) => object, Err(error) => return Some(u64::from(error.status())) };
     if !matches!(wait_object.kind(), sched::nt_object::NtObjectType::Event | sched::nt_object::NtObjectType::Semaphore | sched::nt_object::NtObjectType::Mutant | sched::nt_object::NtObjectType::Timer) {
         return Some(STATUS_OBJECT_TYPE_MISMATCH);
     }

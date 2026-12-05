@@ -176,6 +176,8 @@ impl NtObject {
     pub fn new_thread(id: u64, task: Arc<Task>) -> Arc<Self> {
         Arc::new(Self { task: Some(task), ..Self::bare(NtObjectType::Thread, id) })
     }
+    /// Handles to this object across every process table. # C: O(1)
+    pub fn handle_count(&self) -> u32 { self.handle_refs.load(core::sync::atomic::Ordering::Acquire) }
     /// Return the object's NT type. # C: O(1)
     pub fn kind(&self) -> NtObjectType { self.kind }
     /// Return the subsystem-owned stable identity. # C: O(1)
