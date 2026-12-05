@@ -7,11 +7,13 @@
 //! IRQ or BH state), so `Drop` only publishes a preallocated work item; the
 //! map sweep, IRP allocation and sync signal run on the worker in process
 //! context with no lock held (the delayed final put shape).
+//!
+//! Module manifest: `worker` the reclaim work item (`inert` without a
+//! running scheduler).
 
 use alloc::{sync::{Arc, Weak}, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sync::{NtDeviceManagers, Spinlock};
-use crate::live::workqueue::StaticWork;
 use super::manager::NtDeviceManager;
 
 /// Carried by every mappable identity (NT object, task, thread group);
@@ -32,11 +34,17 @@ impl Drop for KernelObjectDeath {
     fn drop(&mut self) {
         if !self.0.load(Ordering::Acquire) { return; }
         DEATHS.fetch_add(1, Ordering::Relaxed);
-        REAP.schedule();
+        worker::schedule();
     }
 }
 
-static REAP: StaticWork = StaticWork::new(reap, 0);
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+#[path = "death/worker.rs"]
+mod worker;
+#[cfg(not(any(target_os = "oxide-kernel", test, feature = "hosted")))]
+#[path = "death/inert.rs"]
+mod worker;
+
 /// Mapped carriers that died; observable by tests of the hook.
 static DEATHS: AtomicU64 = AtomicU64::new(0);
 static MANAGERS: Spinlock<Vec<Weak<NtDeviceManager>>, NtDeviceManagers> = Spinlock::new(Vec::new());
@@ -50,8 +58,6 @@ pub(super) fn register(manager: &Arc<NtDeviceManager>) {
     list.retain(|weak| weak.strong_count() != 0);
     list.push(Arc::downgrade(manager));
 }
-
-fn reap(_: usize) { reap_dead_kernel_objects(); }
 
 /// The reclaim worker's body: every live manager queues one FREE per dead
 /// unowned entry and sets its sync. # C: O(Σ N_map)
