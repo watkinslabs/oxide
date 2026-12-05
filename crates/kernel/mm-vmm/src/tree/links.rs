@@ -32,6 +32,8 @@ impl Links {
         };
         Self { anon, file }
     }
+
+    fn is_empty(&self) -> bool { self.anon.is_none() && self.file.is_none() }
 }
 
 type Batch<T> = BTreeMap<usize, (Arc<T>, Vec<u64>, Vec<Span>)>;
@@ -51,7 +53,19 @@ fn collect<T>(batch: &mut Batch<T>, old: Option<(Arc<T>, Span)>, new: Option<(Ar
 impl VmaTree {
     pub(super) fn mark(&mut self, key: UserVirtAddr) {
         if self.owner.is_some() {
-            self.before.entry(key).or_insert_with(|| self.map.get(&key).map(Links::from));
+            let old = self.map.get(&key).map(Links::from);
+            if old.as_ref().is_some_and(|links| !links.is_empty()) {
+                self.before.entry(key).or_insert(old);
+            }
+        }
+    }
+
+    pub(super) fn mark_insert(&mut self, key: UserVirtAddr, new: &Vma) {
+        if self.owner.is_some() {
+            let old = self.map.get(&key).map(Links::from);
+            if old.as_ref().is_some_and(|links| !links.is_empty()) || !Links::from(new).is_empty() {
+                self.before.entry(key).or_insert(old);
+            }
         }
     }
 

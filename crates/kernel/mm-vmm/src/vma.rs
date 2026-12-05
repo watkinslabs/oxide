@@ -359,11 +359,10 @@ impl Vma {
         flags: VmaFlags,
         backing: VmaBacking,
     ) -> Self {
-        // Anonymous VMAs get their family at map time. Private file mappings
-        // acquire one at their first COW page in the fault path.
-        let anon_vma = if matches!(backing, VmaBacking::Anonymous) {
-            Some(crate::anon_vma::AnonVma::new())
-        } else { None };
+        // Linux leaves `anon_vma` absent until the first anonymous page is
+        // faulted. An untouched mmap/munmap pair therefore allocates no rmap
+        // owner at all; the fault path installs it under the mmap writer.
+        let anon_vma = None;
         let file_rmap = match &backing {
             VmaBacking::File { backing, .. } => backing.file_rmap(),
             _ => None,

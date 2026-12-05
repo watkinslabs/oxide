@@ -42,7 +42,7 @@ impl AddressSpace {
     {
         // Clone the VMA then drop the read guard before File/SHARED backing I/O;
         // holding `vmas` across block sleep deadlocks peer mmap/munmap writers.
-        let vma = match self.vmas.read().find_containing(va) {
+        let mut vma = match self.vmas.read().find_containing(va) {
             Some(v) => v.clone(),
             None    => return Err(Error::Inval),    // EFAULT upstream
         };
@@ -54,6 +54,12 @@ impl AddressSpace {
         }
         let va_page = va.as_u64() & !(PAGE_SIZE_BYTES - 1);
         if self.brk_fault_past_current(&vma, va_page) { return Err(Error::Inval); }
+        if matches!(vma.backing, VmaBacking::Anonymous) && vma.anon_vma.is_none() {
+            let mut tree = self.vmas.write();
+            let Some(live) = tree.find_containing_mut(va) else { return Ok(()); };
+            if !super::commit::vma_matches(live, &vma) { return Ok(()); }
+            vma.anon_vma = Some(self.ensure_anon_owner(live));
+        }
         // Folded into every leaf this fill publishes, so the page is protected
         // by the same store that makes it visible rather than by a second pass
         // a peer thread's write could slip between.
