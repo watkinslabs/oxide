@@ -22,8 +22,9 @@ pub enum UnixStreamSendError { PeerClosed, WouldBlock }
 pub struct UnixPair {
     pub a_to_b: Spinlock<UnixRing, UnixLockClass>,
     pub b_to_a: Spinlock<UnixRing, UnixLockClass>,
-    /// Serializes stream readers while user memory is copied. The copy may
-    /// fault and sleep; it must never hold a ring Spinlock.
+    /// Serializes stream consumers and queue teardown while user memory is
+    /// copied. Writers only append under the ring lock, so an owned Vec's
+    /// payload allocation remains stable while this gate is held.
     pub(crate) recv_gate: sched::live::Mutex<()>,
     /// Reader of a_to_b (UnixEnd::B's read side) parks here.
     /// Writer (UnixEnd::A's write) wakes it after pushing.
@@ -73,7 +74,7 @@ pub struct UnixRing {
     /// Owned payload chunks are the Rust equivalent of Linux receive-queue
     /// skbs. They precede the legacy byte buffer and avoid a second payload
     /// copy when the imported allocation can be transferred wholesale.
-    pub owned: VecDeque<Arc<Vec<u8>>>,
+    pub owned: VecDeque<Vec<u8>>,
     pub owned_len: usize,
     pub buf: VecDeque<u8>,
     pub closed_writer: bool,
@@ -127,7 +128,7 @@ impl UnixRing {
     pub fn append_owned(&mut self, data: Vec<u8>) {
         debug_assert!(self.buf.is_empty());
         self.owned_len += data.len();
-        self.owned.push_back(Arc::new(data));
+        self.owned.push_back(data);
     }
 
     /// # C: O(data.len())
@@ -153,7 +154,7 @@ impl UnixRing {
             let Some(front) = self.owned.front_mut() else { break };
             let take = core::cmp::min(count, front.len());
             if take == front.len() { self.owned.pop_front(); }
-            else { Arc::make_mut(front).drain(..take); }
+            else { front.drain(..take); }
             self.owned_len -= take;
             count -= take;
         }

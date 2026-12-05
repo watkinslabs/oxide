@@ -35,6 +35,8 @@ impl UnixPair {
     /// other locks — never under the ring spinlock).
     /// # C: O(min(max, queue) + segments)
     pub fn read_passcred(&self, end: UnixEnd, max: usize, passcred: bool, inline: bool) -> Vec<u8> {
+        // SAFETY: stream reads run in process context and may take this sleepable gate.
+        let _recv_gate = unsafe { self.recv_gate.lock() };
         let mut rights_later: Vec<GcRights> = Vec::new();
         let out = {
             let mut g = match end {
@@ -131,6 +133,8 @@ impl UnixPair {
     /// MSG_PEEK variant of `read`: copy without draining.
     /// # C: O(min(max, queued))
     pub fn peek(&self, end: UnixEnd, max: usize, inline: bool) -> Vec<u8> {
+        // SAFETY: stream peeks run in process context and may take this sleepable gate.
+        let _recv_gate = unsafe { self.recv_gate.lock() };
         let mut g = match end {
             UnixEnd::A => self.b_to_a.lock(),
             UnixEnd::B => self.a_to_b.lock(),
