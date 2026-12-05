@@ -39,7 +39,7 @@ pub trait RegistrySource {
 
 impl RegistrySource for Client {
     fn values(&mut self, root: Root, key: &str) -> Option<Vec<(String, Value)>> {
-        let Ok(Response::Handle { handle, .. }) = self.execute(Request::Open { root, subkey: key.to_owned(), access: windows_registry::ntsec::access::KEY_READ }) else { return None; };
+        let Ok(Response::Handle { handle, .. }) = self.follow(Request::Open { root, subkey: key.to_owned(), access: windows_registry::ntsec::access::KEY_READ, options: 0 }) else { return None; };
         let values = match self.enum_values(handle) { Ok(Response::Values(values)) => Some(values), _ => None };
         // The session outlives this read (a launch hands it to the kernel), so
         // the handle is released here rather than left in the session.

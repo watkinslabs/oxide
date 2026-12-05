@@ -34,11 +34,34 @@ impl Registry {
         if self.serves(root) && self.keys.contains_key(&identity) { Ok(identity) } else { Err(Error::MissingKey) }
     }
 
-    /// Create all missing path components and return the canonical key handle. # C: O(depth log N)
+    /// Create every missing element of `subkey` below `root` as the hive's
+    /// owner, element by element as the object server's recursive create
+    /// does: a link on the way is followed to its target in this hive.
+    /// Returns the identity of the key the name reaches. # C: O(links × depth log N)
     pub fn create_key(&mut self, root: Root, subkey: &str) -> Result<String, Error> {
         let path = join_path(root.path(), subkey)?;
         if !self.serves(root) { return Err(Error::MissingKey); }
-        self.create_path(&path)
+        // While a hive is being built its root keys do not exist yet.
+        if !self.keys.contains_key(&canonical(root.path())) { return self.create_path(&path); }
+        let (mut root, mut subkey) = (root, subkey.to_string());
+        for _ in 0..=registry_wire::MAX_REPARSE {
+            match self.walk(&canonical(root.path()), &subkey, false)? {
+                Walk::Found(identity) => return Ok(identity),
+                Walk::Missing { parent, rest } => {
+                    let display = self.keys.get(&parent).ok_or(Error::MissingKey)?.path.clone();
+                    let skip = display.split('\\').count();
+                    let subject = self.owner_subject();
+                    return Ok(self.create_components(&format!("{}\\{}", display, rest.join("\\")), skip, false, &Creator::owner(&subject))?.0);
+                }
+                Walk::Reparse { target, rest } => {
+                    let name = if rest.is_empty() { target } else { format!("{target}\\{rest}") };
+                    let (code, within) = syscall::registry_path::classify_absolute(&name).map_err(|_| Error::MissingKey)?;
+                    root = Root::from_code(code).filter(|root| self.serves(*root)).ok_or(Error::MissingKey)?;
+                    subkey = within;
+                }
+            }
+        }
+        Err(Error::InvalidPath)
     }
 
     /// Security descriptor of one existing key. # C: O(log N)
@@ -256,7 +279,7 @@ impl Registry {
     /// A new key record with a fresh identity, written now. # C: O(1)
     pub(crate) fn new_key(&mut self, path: String, volatile: bool, security: ntsec::Descriptor) -> Key {
         let id = self.next_key; self.next_key += 1;
-        Key { path, values: BTreeMap::new(), volatile, security, id, class: String::new(), modified: key_time() }
+        Key { path, values: BTreeMap::new(), volatile, security, id, class: String::new(), modified: key_time(), link: false }
     }
 
     /// Allocate a handle to `path` holding `granted` rights. # C: O(log N)

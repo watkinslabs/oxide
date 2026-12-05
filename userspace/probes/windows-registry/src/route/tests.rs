@@ -23,10 +23,13 @@ impl Services {
     fn start(label: &str, administrator: bool) -> Self {
         let base = dir(label);
         let machine = base.join("machine.sock"); let account = base.join("account.sock");
-        let store = RegistryStore::open_exclusive(&base.join("machine.db"), Hive::Machine).unwrap();
+        let mut store = RegistryStore::open_exclusive(&base.join("machine.db"), Hive::Machine).unwrap();
+        // Machine setup's upper keys: a create makes only a name's last element.
+        store.registry_mut().create_key(Root::LocalMachine, r"Software\Classes").unwrap();
         let listener = UnixListener::bind(&machine).unwrap();
         thread::spawn(move || serve_listener(listener, store, LIMITS, Role::Machine { peers: Peers::As(if administrator { ntsec::Subject::from_unix(0, 0, &[]) } else { ntsec::Subject::from_unix(uid(), uid(), &[]) }) }));
-        let store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
+        let mut store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
+        store.registry_mut().create_key(Root::CurrentUser, r"Software\Classes").unwrap();
         let listener = UnixListener::bind(&account).unwrap();
         let route = Role::Account { machine: machine.clone() };
         thread::spawn(move || serve_listener(listener, store, LIMITS, route));
@@ -43,7 +46,7 @@ fn dword(value: u32) -> Value { Value { kind: ValueType::Dword, data: value.to_l
 #[test]
 fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
     let machine = |target| matches!(target, Target::Machine(_));
-    for root in [Root::LocalMachine, Root::Classes] { assert!(machine(classify(Request::Open { root, subkey: "x".into(), access: ntsec::access::MAXIMUM_ALLOWED }))); }
+    for root in [Root::LocalMachine, Root::Classes] { assert!(machine(classify(Request::Open { root, subkey: "x".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }))); }
     assert!(!machine(classify(Request::Create { root: Root::CurrentUser, subkey: "x".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() })));
     let tagged = KeyHandle(0x1234 | MACHINE_TAG);
     match classify(Request::Set { key: tagged, name: "v".into(), value: dword(1) }) { Target::Machine(Request::Set { key, .. }) => assert_eq!(key, KeyHandle(0x1234)), other => panic!("{other:?}") }
@@ -102,7 +105,7 @@ fn non_administrator_reads_the_machine_hive_and_is_denied_writes() {
     // A create of an existing key opens it.
     let classes = handle(client.execute(Request::Create { root: Root::Classes, subkey: String::new(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::QueryPath { key: classes }).unwrap(), Response::Text(r"HKLM\Software\Classes".into()));
-    let software = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: "Software".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap());
+    let software = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: "Software".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }).unwrap());
     assert_eq!(client.execute(Request::EnumKeys { key: software }).unwrap(), Response::Keys(vec!["Classes".into()]));
     let reopened = handle(client.execute(Request::CreateRelative { key: software, subkey: "classes".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::QueryPath { key: reopened }).unwrap(), Response::Text(r"HKLM\Software\Classes".into()));
@@ -144,12 +147,12 @@ fn classes_root_is_the_machine_software_classes_key() {
     let mut client = services.client();
     let progid = handle(client.execute(Request::Create { root: Root::Classes, subkey: ".oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::Set { key: progid, name: String::new(), value: dword(3) }).unwrap(), Response::Success);
-    let machine = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: r"software\classes\.OXIDE".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap());
+    let machine = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: r"software\classes\.OXIDE".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }).unwrap());
     assert_eq!(client.execute(Request::Query { key: machine, name: String::new() }).unwrap(), Response::Value(dword(3)));
     // HKCU classes are the user's own key, not merged into the classes root.
     let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Classes\.useronly".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::Close { key: user }).unwrap(), Response::Success);
-    assert_eq!(client.execute(Request::Open { root: Root::Classes, subkey: ".useronly".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap(), Response::Failure(Error::MissingKey));
+    assert_eq!(client.execute(Request::Open { root: Root::Classes, subkey: ".useronly".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }).unwrap(), Response::Failure(Error::MissingKey));
     assert_eq!(client.execute(Request::EnumKeys { key: KeyHandle(HKEY_CLASSES_ROOT) }).unwrap(), Response::Keys(vec![".oxide".into()]));
 }
 

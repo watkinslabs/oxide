@@ -37,7 +37,7 @@ fn root_records_the_profile_and_an_account_cannot() {
     let mut client = Client::connect(&socket).unwrap();
     record(&mut client, 1000, "oxide").unwrap();
     let (subkey, values) = entry(1000, "oxide");
-    let Ok(Response::Handle { handle: key, .. }) = client.execute(Request::Open { root: Root::LocalMachine, subkey, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED }) else { panic!("record missing") };
+    let Ok(Response::Handle { handle: key, .. }) = client.execute(Request::Open { root: Root::LocalMachine, subkey, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, options: 0 }) else { panic!("record missing") };
     for (name, value) in values { assert_eq!(client.execute(Request::Query { key, name: name.into() }).unwrap(), Response::Value(value)); }
     std::fs::remove_dir_all(base).unwrap();
     // Not the administrator: the machine hive refuses the record.

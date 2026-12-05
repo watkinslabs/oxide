@@ -24,7 +24,7 @@ pub fn classify(request: Request) -> Target {
         R::UnloadRelative { key, subkey } => by_key(key, |key| R::UnloadRelative { key, subkey }),
         R::SetWriteTime { key, time } => by_key(key, |key| R::SetWriteTime { key, time }),
         R::Restore { key, bytes } => by_key(key, |key| R::Restore { key, bytes }),
-        R::OpenRelative { key, subkey, access } => by_key(key, |key| R::OpenRelative { key, subkey, access }),
+        R::OpenRelative { key, subkey, access, options } => by_key(key, |key| R::OpenRelative { key, subkey, access, options }),
         R::CreateRelative { key, subkey, options, access, security, class } => by_key(key, |key| R::CreateRelative { key, subkey, options, access, security, class }),
         R::Rename { key, name } => by_key(key, |key| R::Rename { key, name }),
         R::Set { key, name, value } => by_key(key, |key| R::Set { key, name, value }),

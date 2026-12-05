@@ -37,11 +37,13 @@ pub const SET_WRITE_TIME: u8 = 26;
 pub const RESTORE: u8 = 27;
 
 // Frame layouts that carry access (`31ac§3`): OPEN `root u8, name, access
-// u32`; OPEN_RELATIVE `key u64, name, access u32`; CREATE `root u8, name,
-// options u32, access u32, descriptor bytes`; CREATE_RELATIVE `key u64,
-// name, options u32, access u32, descriptor bytes, class`. An empty descriptor is
-// none, an empty class no class text. RESPONSE_HANDLE is `handle u64, granted u32`; RESPONSE_CREATED
-// `handle u64, created u8, granted u32`.
+// u32, options u32`; OPEN_RELATIVE `key u64, name, access u32, options u32`;
+// CREATE `root u8, name, options u32, access u32, descriptor bytes, class`;
+// CREATE_RELATIVE `key u64, name, options u32, access u32, descriptor bytes,
+// class`. An empty descriptor is none, an empty class no class text.
+// `REG_OPTION_OPEN_LINK` in an open's or a create's options opens a link
+// key itself. RESPONSE_HANDLE is `handle u64, granted u32`; RESPONSE_CREATED
+// `handle u64, created u8, granted u32`; RESPONSE_REPARSE `target, rest`.
 
 pub const RESPONSE_SUCCESS: u8 = 0;
 pub const RESPONSE_HANDLE: u8 = 1;
@@ -57,6 +59,10 @@ pub const RESPONSE_NOTIFICATION: u8 = 10;
 /// A create reply: the handle, whether the key was created (1) or opened
 /// (0), and the rights granted.
 pub const RESPONSE_CREATED: u8 = 11;
+/// The name crossed a symbolic-link key: `target` (the link's absolute
+/// object path) and `rest` (the elements after the link, possibly empty)
+/// name the key to look up instead.
+pub const RESPONSE_REPARSE: u8 = 12;
 
 pub const ERROR_INVALID_PATH: u8 = 1;
 pub const ERROR_MISSING_KEY: u8 = 2;
@@ -76,10 +82,21 @@ pub const ERROR_INVALID_SECURITY: u8 = 10;
 pub const ERROR_INVALID_OWNER: u8 = 11;
 /// A rename onto an existing sibling, or an unload of a key still open.
 pub const ERROR_CANNOT_DELETE: u8 = 12;
+/// A link create of a name that exists.
+pub const ERROR_NAME_COLLISION: u8 = 13;
 
 /// `REG_OPTION_VOLATILE`: the key is never written to the hive file.
 pub const REG_OPTION_VOLATILE: u32 = 0x1;
 /// `REG_OPTION_CREATE_LINK`: create a symbolic-link key.
 pub const REG_OPTION_CREATE_LINK: u32 = 0x2;
+/// `REG_OPTION_OPEN_LINK`: open a symbolic-link key, not its target.
+pub const REG_OPTION_OPEN_LINK: u32 = 0x8;
+/// Name of the one value a link key holds, of type `REG_LINK`.
+pub const SYMBOLIC_LINK_VALUE: &str = "SymbolicLinkValue";
+/// `REG_LINK` value type.
+pub const REG_LINK: u32 = 6;
 
 pub const MAX_FRAME: usize = 1 << 24;
+/// Most link reparses one key name may cross; one more refuses the name
+/// with `STATUS_INVALID_PARAMETER`.
+pub const MAX_REPARSE: usize = 32;

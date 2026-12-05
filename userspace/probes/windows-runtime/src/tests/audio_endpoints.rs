@@ -24,7 +24,7 @@ fn setup_lets_users_write_endpoint_keys_only_below_the_audio_store() {
     let mut client = Client::connect(&socket).unwrap();
     record(&mut client).unwrap();
     record(&mut client).unwrap();
-    let key = match client.execute(Request::Open { root: Root::LocalMachine, subkey: AUDIO_KEY.into(), access: KEY_READ }).unwrap() { Response::Handle { handle, .. } => handle, other => panic!("{other:?}") };
+    let key = match client.execute(Request::Open { root: Root::LocalMachine, subkey: AUDIO_KEY.into(), access: KEY_READ, options: 0 }).unwrap() { Response::Handle { handle, .. } => handle, other => panic!("{other:?}") };
     let stored = match client.execute(Request::QuerySecurity { key, info: OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION }).unwrap() { Response::Bytes(bytes) => Descriptor::decode(&bytes).unwrap(), other => panic!("{other:?}") };
     assert_eq!(stored, descriptor());
     let user = Subject::from_unix(4242, 4242, &[]);
@@ -34,7 +34,7 @@ fn setup_lets_users_write_endpoint_keys_only_below_the_audio_store() {
     assert_eq!(access_check(&properties, &user, KEY_SET_VALUE | KEY_CREATE_SUB_KEY, &KEY), Ok(KEY_SET_VALUE | KEY_CREATE_SUB_KEY));
     let other = Subject::from_unix(4343, 4343, &[]);
     assert_eq!(access_check(&properties, &other, KEY_SET_VALUE, &KEY), Ok(KEY_SET_VALUE), "every account writes the shared store");
-    let parent = match client.execute(Request::Open { root: Root::LocalMachine, subkey: r"Software\Microsoft\Windows\CurrentVersion\MMDevices".into(), access: KEY_READ }).unwrap() { Response::Handle { handle, .. } => handle, other => panic!("{other:?}") };
+    let parent = match client.execute(Request::Open { root: Root::LocalMachine, subkey: r"Software\Microsoft\Windows\CurrentVersion\MMDevices".into(), access: KEY_READ, options: 0 }).unwrap() { Response::Handle { handle, .. } => handle, other => panic!("{other:?}") };
     let parent = match client.execute(Request::QuerySecurity { key: parent, info: DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION }).unwrap() { Response::Bytes(bytes) => Descriptor::decode(&bytes).unwrap(), other => panic!("{other:?}") };
     assert!(access_check(&parent, &user, KEY_CREATE_SUB_KEY, &KEY).is_err(), "the grant does not reach above the store");
     drop(client); let _ = std::fs::remove_dir_all(base);

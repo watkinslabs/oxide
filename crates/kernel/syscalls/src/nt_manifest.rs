@@ -55,7 +55,6 @@ pub(crate) mod nt_registry_exchange;
 pub(crate) mod nt_registry_reply;
 pub(crate) mod nt_registry_frames;
 pub(crate) mod nt_locale;
-pub(crate) mod nt_registry_path;
 // The loader's known-module directory and the generic-rights translation its
 // two opens need. The call sites are the named-object opens (the directory
 // open and the section opens beneath it), which this crate keeps elsewhere.

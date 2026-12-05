@@ -140,5 +140,5 @@ fn strip_prefix_folded<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 #[cfg(test)]
-#[path = "tests/nt_registry_path.rs"]
+#[path = "registry_path/tests.rs"]
 mod tests;

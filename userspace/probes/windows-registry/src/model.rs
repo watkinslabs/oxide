@@ -8,6 +8,11 @@ pub const HKEY_CURRENT_USER: u64 = 0x8000_0001;
 pub const HKEY_CLASSES_ROOT: u64 = 0x8000_0002;
 
 impl Root {
+    /// Root a wire or path-classification selector names. # C: O(1)
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code { syscall::registry_path::ROOT_MACHINE => Some(Self::LocalMachine), syscall::registry_path::ROOT_CURRENT_USER => Some(Self::CurrentUser), syscall::registry_path::ROOT_CLASSES => Some(Self::Classes), _ => None }
+    }
+
     /// Key a predefined root names. The classes root is the machine hive's
     /// `Software\Classes`, not a merge with the user's classes (`31ac§3`).
     pub(crate) fn path(self) -> &'static str {
@@ -70,10 +75,12 @@ impl KeyHandle {
 
 /// One key: display path, values, volatility, security descriptor, class
 /// text and last-write time. `id` is the key object's identity: a key
-/// deleted and created again under the same path is another key.
+/// deleted and created again under the same path is another key. A `link`
+/// key is a symbolic link: its `SymbolicLinkValue` names the key every
+/// lookup through it reaches.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)>, pub(crate) volatile: bool, pub(crate) security: ntsec::Descriptor,
-    pub(crate) id: u64, pub(crate) class: String, pub(crate) modified: u64 }
+    pub(crate) id: u64, pub(crate) class: String, pub(crate) modified: u64, pub(crate) link: bool }
 
 /// One open handle: the canonical key it names and the rights granted when
 /// it was opened, which every later operation through it is checked against.
@@ -81,7 +88,7 @@ pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, 
 pub(crate) struct Opened { pub(crate) path: String, pub(crate) granted: u32, pub(crate) key: u64 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile, PrivilegeNotHeld, InvalidSecurity, InvalidOwner, CannotDelete }
+pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile, PrivilegeNotHeld, InvalidSecurity, InvalidOwner, CannotDelete, NameCollision }
 
 impl From<io::Error> for Error { fn from(error: io::Error) -> Self { Self::Io(error.to_string()) } }
 
@@ -96,14 +103,16 @@ pub struct RegistryStore { pub(crate) registry: Registry, pub(crate) path: PathB
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Subscription { pub(crate) key: KeyHandle, pub(crate) filter: u64, pub(crate) subtree: bool, pub(crate) pending: bool }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Request {
-    /// `access` is the caller's desired access; `security` an optional
-    /// self-relative descriptor for a key the create makes.
-    Open { root: Root, subkey: String, access: u32 },
-    /// `class` is the class text a key the create makes is given.
+    /// `access` is the caller's desired access; `options` may carry
+    /// `REG_OPTION_OPEN_LINK`.
+    Open { root: Root, subkey: String, access: u32, options: u32 },
+    /// `security` is an optional self-relative descriptor and `class` the
+    /// class text for the key the create makes; only the last element of
+    /// `subkey` may be missing.
     Create { root: Root, subkey: String, options: u32, access: u32, security: Option<Vec<u8>>, class: String },
-    OpenRelative { key: KeyHandle, subkey: String, access: u32 },
+    OpenRelative { key: KeyHandle, subkey: String, access: u32, options: u32 },
     CreateRelative { key: KeyHandle, subkey: String, options: u32, access: u32, security: Option<Vec<u8>>, class: String },
     Rename { key: KeyHandle, name: String },
     Set { key: KeyHandle, name: String, value: Value },
@@ -135,4 +144,6 @@ pub enum Request {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Response { Handle { handle: KeyHandle, granted: u32 }, Created { handle: KeyHandle, created: bool, granted: u32 }, Value(Value), Keys(Vec<String>), Values(Vec<(String, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Success, Failure(Error) }
+pub enum Response { Handle { handle: KeyHandle, granted: u32 },
+    /// The name crossed a link key: look up `target` then `rest` instead.
+    Reparse { target: String, rest: String }, Created { handle: KeyHandle, created: bool, granted: u32 }, Value(Value), Keys(Vec<String>), Values(Vec<(String, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Success, Failure(Error) }

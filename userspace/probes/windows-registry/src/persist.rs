@@ -1,8 +1,9 @@
 //! Registry database persistence and hive transfer encoding.
 //!
-//! Format 2 records every persisted key as display path, self-relative
-//! security descriptor, then values; root records carry only their
-//! descriptor. Format 1 (no descriptors) is read only to upgrade it: its keys
+//! Format 4 records every persisted key as display path, self-relative
+//! security descriptor, class, last-write time, flags, then values.
+//! Formats 3 (no flags) and 2 (no class or time) are read only to upgrade
+//! them. Format 1 (no descriptors) is read only to upgrade it: its keys
 //! take the descriptors inheritance assigns below the hive roots, and the
 //! store rewrites the file in format 2 before serving (`31ac§3`).
 use super::*;
@@ -45,6 +46,7 @@ impl Registry {
             put_bytes(&mut bytes, &key.security.encode().ok_or(Error::InvalidSecurity)?)?;
             put_bytes(&mut bytes, key.class.as_bytes())?;
             bytes.extend_from_slice(&key.modified.to_le_bytes());
+            bytes.push(if key.link { KEY_FLAG_LINK } else { 0 });
             put_u32(&mut bytes, key.values.len() as u32);
             for (display, value) in key.values.values() { put_bytes(&mut bytes, display.as_bytes())?; put_u32(&mut bytes, value.kind.raw()); put_bytes(&mut bytes, &value.data)?; }
         }
@@ -65,15 +67,16 @@ impl Registry {
     pub(crate) fn decode_scoped(bytes: &[u8], hive: Option<Hive>) -> Result<(Self, bool), Error> {
         let mut at = 0;
         if bytes.len() > MAX_BYTES as usize { return Err(Error::InvalidFile); }
-        let (secured, classed) = match bytes.get(..MAGIC.len()) {
-            Some(magic) if magic == MAGIC.as_slice() => (true, true),
-            Some(magic) if magic == MAGIC_V2.as_slice() => (true, false),
-            Some(magic) if magic == MAGIC_V1.as_slice() => (false, false),
+        let (secured, classed, flagged) = match bytes.get(..MAGIC.len()) {
+            Some(magic) if magic == MAGIC.as_slice() => (true, true, true),
+            Some(magic) if magic == MAGIC_V3.as_slice() => (true, true, false),
+            Some(magic) if magic == MAGIC_V2.as_slice() => (true, false, false),
+            Some(magic) if magic == MAGIC_V1.as_slice() => (false, false, false),
             _ => return Err(Error::InvalidFile),
         };
         at += MAGIC.len();
         let records = get_u32(bytes, &mut at).ok_or(Error::InvalidFile)?; if records > MAX_RECORDS { return Err(Error::InvalidFile); }
-        let mut registry = Self::with_scope(hive); let mut rewrite = !classed; let mut stamps = Vec::new();
+        let mut registry = Self::with_scope(hive); let mut rewrite = !flagged; let mut stamps = Vec::new();
         for _ in 0..records {
             let path = text(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?)?;
             let security = if secured { Some(ntsec::Descriptor::decode(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?).ok_or(Error::InvalidFile)?) } else { None };
@@ -81,7 +84,10 @@ impl Registry {
                 let class = text(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?)?;
                 let end = at.checked_add(8).ok_or(Error::InvalidFile)?;
                 let modified = u64::from_le_bytes(bytes.get(at..end).ok_or(Error::InvalidFile)?.try_into().map_err(|_| Error::InvalidFile)?);
-                at = end; Some((class, modified))
+                at = end;
+                let flags = if flagged { let flags = *bytes.get(at).ok_or(Error::InvalidFile)?; at += 1; flags } else { 0 };
+                if flags & !KEY_FLAG_LINK != 0 { return Err(Error::InvalidFile); }
+                Some((class, modified, flags & KEY_FLAG_LINK != 0))
             } else { None };
             let root = persisted_root(&path).ok_or(Error::InvalidFile)?;
             let relative = path.split_once('\\').map_or("", |(_, rest)| rest);
@@ -99,9 +105,9 @@ impl Registry {
         if at != bytes.len() { return Err(Error::InvalidFile); }
         // Applied once every key exists: loading a subkey or a value is not a
         // write to the key that holds it.
-        for (key, (class, modified)) in stamps {
+        for (key, (class, modified, link)) in stamps {
             let record = registry.keys.get_mut(&key).ok_or(Error::MissingKey)?;
-            record.class = class; record.modified = modified;
+            record.class = class; record.modified = modified; record.link = link;
         }
         Ok((registry, rewrite))
     }
@@ -120,7 +126,7 @@ impl Registry {
         }
         subset.keys.retain(|_, key| is_root(&key.path) || within(key));
         for (identity, copy) in subset.keys.iter_mut() {
-            if let Some(source) = self.keys.get(identity) { copy.class = source.class.clone(); copy.modified = source.modified; }
+            if let Some(source) = self.keys.get(identity) { copy.class = source.class.clone(); copy.modified = source.modified; copy.link = source.link; }
         }
         let payload = subset.encode()?;
         let mut out = Vec::new(); out.extend_from_slice(SUBTREE_MAGIC); put_bytes(&mut out, path.as_bytes())?; out.extend_from_slice(&payload); Ok(out)
@@ -145,11 +151,11 @@ impl Registry {
             let created = self.create_key(root, &destination)?;
             self.keys.get_mut(&created).ok_or(Error::MissingKey)?.security = key.security.clone();
             for (display, value) in key.values.values() { self.set_value(&created, display, value.clone())?; }
-            stamps.push((created, key.class.clone(), key.modified));
+            stamps.push((created, key.class.clone(), key.modified, key.link));
         }
-        for (created, class, modified) in stamps {
+        for (created, class, modified, link) in stamps {
             let record = self.keys.get_mut(&created).ok_or(Error::MissingKey)?;
-            record.class = class; record.modified = modified;
+            record.class = class; record.modified = modified; record.link = link;
         }
         Ok(())
     }
