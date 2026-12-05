@@ -118,13 +118,6 @@ pub(crate) fn admit_machine(requested: u16, native: u16) -> Result<u16, u64> {
     }
 }
 
-/// Parent process id a process reports: the process its NT creation was
-/// made under (the parent attribute, else the creator), or, for a process
-/// no NT creation made (zero), its creating task's id. # C: O(1)
-pub(crate) const fn reported_parent(nt_parent: u32, unix_parent: u32) -> u32 {
-    if nt_parent != 0 { nt_parent } else { unix_parent }
-}
-
 /// Bytes an output record receives: the smaller of its slot and the record.
 /// # C: O(1)
 pub(crate) fn output_bytes(slot: u64, record: u64) -> u64 { slot.min(record) }

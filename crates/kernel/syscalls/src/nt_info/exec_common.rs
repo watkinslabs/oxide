@@ -108,6 +108,6 @@ pub fn threads_of(leader: &Task) -> alloc::vec::Vec<Arc<Task>> {
 /// The parent process id a process reports: the process an NT creation
 /// named as its parent, else its creating task's. # C: O(1)
 pub(crate) fn parent_id(task: &Task) -> u32 {
-    crate::nt_process_create_attrs::reported_parent(task.thread_group.nt_parent_pid.load(core::sync::atomic::Ordering::Acquire),
+    crate::nt_process_parent::reported_parent(task.thread_group.nt_parent_pid.load(core::sync::atomic::Ordering::Acquire),
         task.parent_tid.load(core::sync::atomic::Ordering::Acquire))
 }
