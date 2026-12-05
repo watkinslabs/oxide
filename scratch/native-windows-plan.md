@@ -1,0 +1,60 @@
+# Native Windows plan
+
+Status: ACTIVE 2026-12-05. Owner: Chris Watkins. Chart: https://claude.ai/artifact/EQpaNjxjxxGwtvFG22mKws
+
+## 1 Goal
+
+A real 64-bit Windows game is playable in an oxide VM on the desktop, running natively on oxide's own NT kernel with no Steam.
+
+Done means, on current main with 4 vCPUs and Venus on the host GPU:
+- vkQuake and a 64-bit Direct3D 11 game (rendered by DXVK) each launch from the GNOME app grid.
+- Both render in their window, take keyboard, mouse and gamepad input, and play audible sound.
+- vkd3d-proton runs a 64-bit Direct3D 12 test program.
+
+## 2 Identity (decided)
+
+| Rule | Meaning |
+|---|---|
+| Dual ABI | The kernel natively runs ELF and PE. It natively serves Linux and NT syscalls and objects. |
+| .exe is native | The kernel recognises PE as a built-in format beside ELF. It is never a binfmt_misc rule, helper or interpreter. |
+| One door | App-grid launch, `execve("x.exe")` and NtCreateUserProcess all build the process through one kernel path. |
+| ntdll mapped by the kernel | The kernel maps the .exe and Wine's ntdll from one fixed system folder (the System32 equivalent). The first thread starts in ntdll's startup routine. ntdll loads other DLLs itself. |
+| Ring-0 drivers | `.sys` PE drivers load into kernel mode, as Windows does. This replaces the user-mode driver host. |
+| One device, one driver | A device is owned by either its Linux driver or its native Windows driver, never both. The GPU is the hard case. |
+| Wine is absorbed | Wine's pieces become oxide over time (Rust). Wine changes go under `tools/wine-patches/` until then. |
+| binfmt_misc | Stays, Linux-shaped, for non-Windows formats only. |
+
+## 3 Standing rules
+
+- Any change to core kernel design needs the owner's explicit OK first. That covers exec, VFS, scheduler, locking, mm and drivers, and anything else that changes what the OS natively is.
+- Memory-management changes need explicit approval, per change.
+- No hacks, shims, fallbacks or second owners. Foundation first, every caller migrated, old owner deleted in the same lane.
+- One lane at a time. Every change merges to main with hosted tests and a positive control.
+- Boots reuse the built image. At most 2 boots per lane, then build a harness.
+- No 32-bit or WoW64 work. No Windows NT on ARM, but the aarch64 build stays green.
+
+## 4 Work
+
+| Status | Branch | Item |
+|---|---|---|
+| IN-PROGRESS | F1680-native-pe-exec | Native PE start: kernel PE format, kernel-mapped ntdll, one door for every start. Retire the Linux helper launcher and the `.exe` binfmt rule. Closes KI-1653. |
+| DESIGN | — | Ring-0 driver support: `.sys` loader, ntoskrnl/HAL export surface, IRQL, device ownership policy (which driver wins per device, GPU first). Designed with the owner before any lane. |
+| TODO | — | Game goal on the native door: DXVK D3D11 game from the app grid, sound (KI-1532, KI-1533), pad, keyboard and mouse. vkd3d-proton D3D12 test (KI-1479). Final visible check on the desktop, with warning first. |
+| TODO | — | Second wineserver audit pass: window, queue, hook, clipboard, class, winstation, input. Then fix lanes for it. |
+| WAITING | — | KI-1640 image map address and mapping info. Needs an mm change, awaiting approval. |
+| TODO | — | KI-1647 (unreachable library routines and kernel LdrLoadDll), KI-1648..1651 (exec details, debugger probe). |
+| TODO (Linux) | — | KI-1652 autofs automount on mount roots. A Linux VFS defect, no longer on the `.exe` path. Core change, so ask first. |
+| TODO | — | Absorb Wine into oxide (Rust), piece by piece. |
+
+## 5 Done so far
+
+| PR | What |
+|---|---|
+| #8041–#8051 | First wineserver audit pass: 218 of 226 divergences fixed in the kernel NT layer. |
+| #8052 | binfmt_misc (Linux-shaped) and the fake in-kernel ntdll deleted. Its `.exe` routing through binfmt_misc is replaced by F1680. |
+| #8039 | Gamepad reaches vkQuake. |
+
+## 6 Open decisions
+
+- Which driver owns the GPU: the Linux virtio-gpu/Venus stack or a native Windows ring-0 driver.
+- The system folder layout. F1680 proposes it.
