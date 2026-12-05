@@ -51,7 +51,10 @@ fn query(call: NtCall) -> u64 {
 pub(crate) fn resolve_object_path(attributes: u64, table: &sched::nt_object::NtHandleTable) -> Result<alloc::string::String, u64> {
     let attrs = crate::nt_named_object::read_attributes(attributes)?;
     crate::nt_named_create::admit_attributes(attrs, true)?;
-    crate::nt_named_object::resolve(table, &attrs.ok_or(STATUS_INVALID_PARAMETER)?)
+    // A device or console name is reached by path; below an unnamed
+    // directory there is none.
+    let name = crate::nt_named_object::resolve(table, &attrs.ok_or(STATUS_INVALID_PARAMETER)?)?;
+    name.absolute().map(alloc::string::String::from).ok_or(crate::nt_named_create::STATUS_OBJECT_TYPE_MISMATCH)
 }
 
 /// Whether the user object attributes at `attributes` name an object. A
@@ -97,15 +100,15 @@ pub(crate) fn resolve_wine_object_path(data: u64, size: u32, table: &sched::nt_o
     };
     if name_len & 1 != 0 || name_len >= 65534 { return Err(crate::nt_named_create::STATUS_OBJECT_NAME_INVALID); }
     if name_len == 0 { return Ok(WineObject { path: None, attributes, sd }); }
-    let root_path = if root == 0 { None } else { Some(crate::nt_named_object::root_path(table, u64::from(root))?) };
+    let root_name = if root == 0 { None } else { Some(crate::nt_named_object::root_name(table, u64::from(root))?) };
     let name_addr = data + 16 + sd_len as u64;
     let mut bytes = alloc::vec![0u8; name_len];
     uaccess::copy_from_user(&mut bytes, name_addr).map_err(fault)?;
     let units = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<alloc::vec::Vec<_>>();
     let name = crate::nt_process_parameters::decode_utf16(&units).ok_or(crate::nt_named_create::STATUS_OBJECT_NAME_INVALID)?;
-    Ok(WineObject { path: Some(crate::nt_named_create::resolve_joined(root_path.as_deref(), &name, attributes)?), attributes, sd })
+    Ok(WineObject { path: Some(crate::nt_named_create::resolve_joined(root_name, &name, attributes)?), attributes, sd })
 }
 
 /// A server request's object attributes: the resolved name (none for an
 /// unnamed object), the attribute flags and the creator's descriptor.
-pub(crate) struct WineObject { pub path: Option<alloc::string::String>, pub attributes: u32, pub sd: Option<ntsec::Descriptor> }
+pub(crate) struct WineObject { pub path: Option<sched::nt_object::NsName>, pub attributes: u32, pub sd: Option<ntsec::Descriptor> }

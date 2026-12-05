@@ -73,9 +73,11 @@ const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const OBJ_INHERIT: u32 = 0x2;
 const MUTANT_ALL_ACCESS: u32 = 0x001f_0001;
 
-fn path(name: &str, attributes: u32) -> alloc::string::String {
-    resolve_joined(Some(sched::nt_object::BASE_NAMED_OBJECTS), name, attributes).unwrap()
+fn path(name: &str, attributes: u32) -> sched::nt_object::NsName {
+    resolve_joined(Some(sched::nt_object::NsName::Absolute(sched::nt_object::BASE_NAMED_OBJECTS.into())), name, attributes).unwrap()
 }
+
+fn absolute(root: &str) -> Option<sched::nt_object::NsName> { Some(sched::nt_object::NsName::Absolute(root.into())) }
 
 /// `CreateMutex("Global\\x")` twice: kernelbase passes `OBJ_OPENIF` and the
 /// session directory as root. The second create returns a handle to the same
@@ -85,7 +87,7 @@ fn path(name: &str, attributes: u32) -> alloc::string::String {
 fn a_held_name_reopens_under_openif_and_otherwise_installs_nothing() {
     let table = NtHandleTable::new();
     let name = path("Global\\b3916_global_mutex", OBJ_OPENIF);
-    assert_eq!(name, "\\BaseNamedObjects\\b3916_global_mutex");
+    assert_eq!(name.absolute(), Some("\\BaseNamedObjects\\b3916_global_mutex"));
     let (first, status) = create_in(&table, Some(&name), OBJ_OPENIF, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create, &SEC).unwrap();
     assert_eq!(status, STATUS_SUCCESS);
     let again = path("Local\\b3916_global_mutex", OBJ_OPENIF);
@@ -97,14 +99,14 @@ fn a_held_name_reopens_under_openif_and_otherwise_installs_nothing() {
     assert_eq!(create_in(&table, Some(&name), OBJ_OPENIF, table.new_event(true, false), 0x001f_0003, named_create, &SEC).err(), Some(STATUS_OBJECT_TYPE_MISMATCH));
     assert_eq!(table.live_handle_count(), live, "a refused create leaves no handle behind");
     assert!(table.close(first) && table.close(second));
-    assert!(sched::nt_object::lookup_named(&name).is_none(), "the last close drops a temporary name");
+    assert!(sched::nt_object::lookup_named(name.absolute().unwrap()).is_none(), "the last close drops a temporary name");
 }
 
 #[test]
 fn an_unrooted_relative_name_is_a_syntax_error() {
-    assert_eq!(resolve_joined(None, "b3916_x", OBJ_OPENIF), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
-    assert_eq!(resolve_joined(Some("\\BaseNamedObjects"), "\\b3916_x", 0), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
-    assert_eq!(resolve_joined(Some("\\BaseNamedObjects"), "a\\\\b", 0), Err(STATUS_OBJECT_NAME_INVALID));
+    assert_eq!(resolve_joined(None, "b3916_x", OBJ_OPENIF).err(), Some(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    assert_eq!(resolve_joined(absolute("\\BaseNamedObjects"), "\\b3916_x", 0).err(), Some(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    assert_eq!(resolve_joined(absolute("\\BaseNamedObjects"), "a\\\\b", 0).err(), Some(STATUS_OBJECT_NAME_INVALID));
 }
 
 /// Open statuses in order: absent name, absent directory, other type, no
@@ -152,8 +154,8 @@ fn a_permanent_name_outlives_its_handles_and_a_temporary_one_does_not() {
     let (b, _) = create_in(&table, Some(&temporary), 0, table.new_event(true, false), 0x001f_0003, named_create, &SEC).unwrap();
     let object = table.get(a, 0).unwrap();
     assert!(table.close(a) && table.close(b));
-    assert!(sched::nt_object::lookup_named(&permanent).is_some());
-    assert!(sched::nt_object::lookup_named(&temporary).is_none());
+    assert!(sched::nt_object::lookup_named(permanent.absolute().unwrap()).is_some());
+    assert!(sched::nt_object::lookup_named(temporary.absolute().unwrap()).is_none());
     sched::nt_object::unlink(&object);
 }
 
@@ -198,4 +200,26 @@ fn a_create_keeps_bits_the_type_does_not_name() {
     let (event, _) = create_in(&table, None, 0, table.new_event(true, false), 0x0010_0800, named_create, &SEC).unwrap();
     assert_eq!(table.access(event), Some(0x0010_0800));
     assert!(table.close(event));
+}
+
+/// A directory object with no name is a root of its own: names below it
+/// are found in it, not by a path (the object server looks a name up below
+/// the root object); an absolute link target leaves it.
+#[test]
+fn an_unnamed_directory_roots_the_names_below_it() {
+    use sched::nt_object::NsName;
+    let table = NtHandleTable::new();
+    let dir = table.new_object(NtObjectType::Directory);
+    let below = |name: &str, attributes| resolve_joined(Some(NsName::Below(alloc::sync::Arc::clone(&dir), alloc::string::String::new())), name, attributes);
+    let name = below("b3925_event", 0).unwrap();
+    assert!(name.absolute().is_none(), "no path names it");
+    let (created, status) = create_in(&table, Some(&name), 0, table.new_event(true, false), 0x001f_0003, named_create, &SEC).unwrap();
+    assert_eq!(status, STATUS_SUCCESS);
+    let opened = open_in(&table, &below("B3925_EVENT", OBJ_CASE_INSENSITIVE).unwrap(), OBJ_CASE_INSENSITIVE, NtObjectType::Event, 0x0010_0000, &SEC).unwrap();
+    assert!(alloc::sync::Arc::ptr_eq(&table.get(created, 0).unwrap(), &table.get(opened, 0).unwrap()));
+    assert_eq!(open_in(&table, &below("b3925_absent", 0).unwrap(), 0, NtObjectType::Event, 0x0010_0000, &SEC).err(), Some(STATUS_OBJECT_NAME_NOT_FOUND));
+    assert_eq!(below("\\rooted", 0).err(), Some(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    let link = table.new_symbolic_link(alloc::string::String::from(sched::nt_object::BASE_NAMED_OBJECTS));
+    create_in(&table, Some(&below("b3925_link", 0).unwrap()), 0, link, 0x000f_0001, named_create, &SEC).unwrap();
+    assert_eq!(below("b3925_link\\x", 0).unwrap().absolute(), Some("\\BaseNamedObjects\\x"), "an absolute target leaves the directory");
 }

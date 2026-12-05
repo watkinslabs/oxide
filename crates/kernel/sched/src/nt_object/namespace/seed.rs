@@ -53,11 +53,12 @@ fn push(namespace: &mut Namespace, path: String, make: impl FnOnce(u64) -> Arc<N
     let object = make(id);
     if path == "\\" { namespace.root = Some(object); return; }
     let mut trail = Vec::new();
-    let Place::Free(parent, leaf) = place(namespace, &path, false, &mut trail) else {
+    let name = NsName::Absolute(path);
+    let Place::Free(parent, leaf) = place(namespace, &name, false, &mut trail) else {
         hal::kassert!(false, "seeded object namespace path is not free below a directory");
         return;
     };
-    if path == super::super::pipe::uapi::NAMED_PIPE_DEVICE { namespace.pipe_dir = Some(Arc::clone(&object)); }
+    if name.absolute() == Some(super::super::pipe::uapi::NAMED_PIPE_DEVICE) { namespace.pipe_dir = Some(Arc::clone(&object)); }
     tree::link(namespace, &parent, leaf, &object, true);
 }
 

@@ -71,7 +71,7 @@ fn open_link(table: &sched::nt_object::NtHandleTable, out: u64, desired: u32, at
     let flags = attrs.map_or(0, |a| a.attributes);
     let handle = match crate::nt_named_create::open_in(table, &path, flags, NtObjectType::SymbolicLink, desired, &crate::nt_named_object::OPEN) {
         Err(STATUS_OBJECT_NAME_NOT_FOUND) => {
-            let Some(target) = crate::nt_dos_drive::dos_link_target(&path, &crate::nt_file_name_vfs::drive_roots()) else {
+            let Some(target) = path.absolute().and_then(|path| crate::nt_dos_drive::dos_link_target(path, &crate::nt_file_name_vfs::drive_roots())) else {
                 return STATUS_OBJECT_NAME_NOT_FOUND;
             };
             if let Err(status) = crate::nt_access::open_access(&SYMBOLIC_LINK, desired) { return status; }

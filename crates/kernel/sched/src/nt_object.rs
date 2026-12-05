@@ -75,7 +75,7 @@ pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use registry_key::{NtRegistryKey, NtRegistryTransport, RegistryWatch, RegistryWatchEnd};
 pub use system_process::{is_system, make_system, shutdown_event, Marking};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path, unlink,
-    lookup_as, publish_as, resolve_symbolic_links_as, resolve_parent_symbolic_links_as, session_base_named_objects, NameLookupError,
+    lookup_as, lookup_name, publish_as, publish_name, resolve_name, resolve_symbolic_links_as, resolve_parent_symbolic_links_as, NsName, session_base_named_objects, NameLookupError,
     OBJ_CASE_INSENSITIVE, BASE_NAMED_OBJECTS, SESSIONS, SESSION_BNO_LINKS, SYSTEM_SESSION, DEFAULT_SESSION,
     create_pipe_instance, create_unnamed_pipe, published_pipe_name, lookup_directory, lookup_named, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_pipe_instance, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,

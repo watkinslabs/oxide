@@ -170,7 +170,7 @@ pub(super) fn server_create_named(args: u64, request_size: u32, table: &sched::n
                                   object: alloc::sync::Arc<sched::nt_object::NtObject>, access: u32, reply_offset: u64) -> u64 {
     let named = match wine_object_path(args, request_size, table) { Ok(named) => named, Err(status) => return server_reply(args, status) };
     let security = crate::nt_named_create::Security { sd: named.sd.as_ref(), subject: &crate::nt_named_object::caller_subject };
-    let (handle, status) = match crate::nt_named_create::create_in(table, named.path.as_deref(), named.attributes, object, access, crate::nt_named_create::named_create, &security) {
+    let (handle, status) = match crate::nt_named_create::create_in(table, named.path.as_ref(), named.attributes, object, access, crate::nt_named_create::named_create, &security) {
         Ok(result) => result, Err(status) => return server_reply(args, status),
     };
     let Some(reply_address) = wine_arg(args, reply_offset) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };
