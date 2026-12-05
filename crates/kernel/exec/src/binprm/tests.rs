@@ -44,6 +44,7 @@ impl BinprmEnv for Env {
         if self.files.contains_key(path) { Ok(F(path.to_vec())) } else { Err(Errno::Enoent) }
     }
     fn clone_open(&mut self, pinned: &Vec<u8>) -> Result<F, Errno> { Ok(F(pinned.clone())) }
+    fn built_in(&self, file: &F) -> bool { crate::format::pe_x86_64(&self.files[&file.0]) }
     fn misc(&mut self, head: &[u8; BINPRM_BUF_SIZE], _interp: &[u8]) -> Option<MiscRule<Vec<u8>>> {
         if self.disabled { return None; }
         let (_, interp, flags) = self.rules.iter().find(|(m, _, _)| head.starts_with(m))?;
@@ -54,6 +55,17 @@ impl BinprmEnv for Env {
 }
 
 const ELF: &[u8] = b"\x7fELF";
+
+/// An x86-64 PE32+ header: the built-in PE format.
+fn pe64() -> Vec<u8> {
+    let mut blob = vec![0u8; 0x80 + 4 + 20 + 2];
+    blob[..2].copy_from_slice(b"MZ");
+    blob[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    blob[0x80..0x84].copy_from_slice(b"PE\0\0");
+    blob[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+    blob[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+    blob
+}
 
 fn args(list: &[&str]) -> Vec<Vec<u8>> { list.iter().map(|a| a.as_bytes().to_vec()).collect() }
 fn text(v: &[Vec<u8>]) -> Vec<String> { v.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect() }
@@ -202,4 +214,25 @@ fn a_malformed_interpreter_line_is_enoexec() {
 fn an_empty_argv_gains_only_the_interpreter_and_path() {
     let mut env = Env::default().file("/x", b"MZ").file("/bin/wine", ELF).rule(b"MZ", "/bin/wine", "");
     assert_eq!(text(&run(&mut env, "/x", &[]).unwrap().argv), ["/bin/wine", "/x"]);
+}
+
+/// A registered `MZ` handler never sees a built-in PE: the image stays the
+/// native loader's, argv untouched, nothing opened besides the image.
+#[test]
+fn a_built_in_pe_is_claimed_before_any_registered_handler() {
+    let mut env = Env::default().file("/c/app.exe", &pe64()).file("/bin/wine", ELF).rule(b"MZ", "/bin/wine", "");
+    let b = run(&mut env, "/c/app.exe", &["app.exe", "-x"]).unwrap();
+    assert_eq!(b.file, F(b"/c/app.exe".to_vec()));
+    assert_eq!(text(&b.argv), ["app.exe", "-x"]);
+    assert_eq!(env.opened, [b"/c/app.exe".to_vec()]);
+}
+
+/// A script whose interpreter is a PE runs that PE natively.
+#[test]
+fn a_script_interpreter_that_is_a_pe_is_built_in() {
+    let mut env = Env::default().file("/s", b"#!/c/tool.exe -q\n").file("/c/tool.exe", &pe64())
+        .file("/bin/wine", ELF).rule(b"MZ", "/bin/wine", "");
+    let b = run(&mut env, "/s", &["s"]).unwrap();
+    assert_eq!(b.file, F(b"/c/tool.exe".to_vec()));
+    assert_eq!(text(&b.argv), ["/c/tool.exe", "-q", "/s"]);
 }

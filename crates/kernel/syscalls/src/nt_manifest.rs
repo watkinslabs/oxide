@@ -164,6 +164,8 @@ mod nt_process_handles;
 mod nt_process_vm_counters;
 mod nt_process_image_policy;
 mod nt_process_command_line;
+// Parentless process start decisions (`31e§5`), ungated.
+pub(crate) mod nt_process_start;
 #[cfg(any(test, target_os = "oxide-kernel"))]
 #[path = "nt_gdi/frame.rs"]
 mod nt_gdi_frame;
