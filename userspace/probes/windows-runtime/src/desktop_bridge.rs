@@ -1,8 +1,8 @@
-//! Desktop bridge of a parentless process (`31e§6`): the native side starts
-//! the compositor bridge child before the runtime's first instruction and
-//! binds it to this process's desktop. The child is spawned without copying
-//! the process (`posix_spawn`, a shared-memory vfork), so nothing of the NT
-//! address space is duplicated.
+//! The session desktop's display (`31e§6`): the session's owner
+//! (`windows-desktop`, one per graphical session) starts the compositor
+//! bridge child, waits for its readiness and binds it; every NT process the
+//! session's desktop holds is served by that one connection. The child is
+//! spawned with `posix_spawn`.
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -10,6 +10,8 @@ use std::os::unix::net::UnixStream;
 use std::ffi::{CStr, CString};
 use std::time::{Duration, Instant};
 
+/// A child already reaped by `Session::wait`.
+const REAPED: libc::pid_t = -1;
 /// Descriptor the bridge child inherits for its readiness notification, past stdio.
 const READY_FD: RawFd = 3;
 /// One byte written by the child once its monitor snapshot is queued on the bridge.
@@ -45,6 +47,24 @@ impl Session {
             _ if libc::WIFSIGNALED(status) => format!("bridge child killed by signal {}", libc::WTERMSIG(status)),
             _ => format!("bridge child ended: {status:#x}"),
         }
+    }
+
+    /// Block until the bridge child ends; its exit, as `describe_child`
+    /// spells it. # C: O(child lifetime)
+    pub fn wait(&mut self) -> String {
+        let mut status = 0;
+        loop {
+            // SAFETY: blocking wait for this session's own child pid into a live local.
+            let pid = unsafe { libc::waitpid(self.child, &mut status, 0) };
+            if pid < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted { continue; }
+            if pid < 0 { return format!("bridge child status unavailable: {}", io::Error::last_os_error()); }
+            break;
+        }
+        // Reaped: the pid may be reused, so the drop must not signal it.
+        self.child = REAPED;
+        if libc::WIFEXITED(status) { format!("bridge child exited with status {}", libc::WEXITSTATUS(status)) }
+        else if libc::WIFSIGNALED(status) { format!("bridge child killed by signal {}", libc::WTERMSIG(status)) }
+        else { format!("bridge child ended: {status:#x}") }
     }
 
     /// Block until the child publishes its monitor snapshot and says so. The
@@ -111,6 +131,7 @@ fn ready_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.endpoint.shutdown(std::net::Shutdown::Both);
+        if self.child == REAPED { return; }
         // SAFETY: kill and reap this session's own child pid.
         unsafe { libc::kill(self.child, libc::SIGKILL); libc::waitpid(self.child, core::ptr::null_mut(), 0); }
     }
@@ -119,15 +140,9 @@ impl Drop for Session {
 /// Compositor bridge program.
 const BRIDGE: &CStr = c"/usr/local/bin/windows-compositor";
 
-/// A parentless start with a display binds the bridge; a child joins its
-/// creator's desktop and a start without a display (a console program,
-/// machine setup) has none. # C: O(1)
-pub fn binds_desktop(initial_process: bool, display: Option<&std::ffi::OsStr>) -> bool {
-    initial_process && display.is_some_and(|display| !display.is_empty())
-}
-
-/// Start the bridge, wait for its readiness, bind it to this process's
-/// desktop. The bound session must outlive the process (`std::mem::forget`).
+/// Start the bridge, wait for its readiness, and bind it as the session
+/// desktop's display: the kernel joins the binder to the session desktop
+/// first (`31e§6`). The session lives as long as its owner holds it.
 /// # C: O(process start + compositor handshake)
 pub fn start() -> io::Result<Session> {
     let mut session = spawn_bridge(BRIDGE, &[c"--fd", c"0", c"--ready-fd", c"3"])?;
@@ -268,19 +283,5 @@ mod tests {
         let error = session.await_child_ready().unwrap_err();
         assert_ne!(error.kind(), io::ErrorKind::TimedOut);
         assert!(error.to_string().contains("never became ready"), "{error}");
-    }
-}
-
-#[cfg(test)]
-mod binding_tests {
-    use super::binds_desktop;
-    use std::ffi::OsStr;
-
-    #[test]
-    fn only_a_parentless_start_with_a_display_binds_the_bridge() {
-        assert!(binds_desktop(true, Some(OsStr::new(":0"))));
-        assert!(!binds_desktop(true, Some(OsStr::new(""))));
-        assert!(!binds_desktop(true, None), "a console program in a shell with no display");
-        assert!(!binds_desktop(false, Some(OsStr::new(":0"))), "a child joins its creator's desktop");
     }
 }

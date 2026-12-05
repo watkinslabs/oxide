@@ -64,6 +64,9 @@ pub(crate) mod nt_locale;
 #[allow(dead_code)]
 pub(crate) mod nt_known_dlls;
 pub(crate) mod nt_desktop_names;
+// The session desktop every start and the session's display owner join (`31e§6`).
+#[cfg(any(test, target_os = "oxide-kernel"))]
+pub(crate) mod nt_session_desktop;
 // Desktop-process policy (`31fl§6`): launch inputs, waits and the desktop procedure.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) mod nt_desktop_process;

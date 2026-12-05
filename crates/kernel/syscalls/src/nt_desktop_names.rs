@@ -8,7 +8,6 @@
 /// in the window-station directory of the session every process runs in.
 pub const INTERACTIVE_STATION: &str = "\\Sessions\\1\\Windows\\WindowStations\\WinSta0";
 /// Default desktop within the interactive station.
-#[cfg(target_arch = "x86_64")]
 pub const DEFAULT_DESKTOP: &str = "Default";
 
 /// Rights an NT process holds on its own station.

@@ -63,12 +63,14 @@ DXVK's x64 modules are installed into the system folder; the module's load order
 | Windows environment | exec: host layer of the Unix environment, then `WINEDATADIR`/`WINEHOMEDIR`/`WINECONFIGDIR`/`WINEDLLDIR0` as drive names, `WINEUSERNAME` (`USER`, `LOGNAME`, `wine`), `SystemDrive`/`SystemRoot`; the exec does no registry I/O. Native side at init (§6): the registry layer (machine `Environment`, account `Environment` and `Volatile Environment` created when absent, profile list, program files, computer name) through the process's own NT services, republished as `ProcessParameters.Environment` |
 | registry | a connection to the token user's endpoint (§4); none listening → no registry (`31ac§3`) |
 | boot generation | when `\KernelObjects\__wineboot_event` exists the start waits for it, at most 5 minutes, before its registry layer is read; a signal restarts the exec |
-| station and desktop | the interactive station and default desktop are created and joined |
+| station and desktop | the session desktop (§6) is joined, created on first use |
 | setup | owned by machine setup at boot (`31x§2`): it execs `SYSTEM32\wineboot.exe --init`; a start runs no setup |
 
 ## 6
 
-`nt-host` is the process's Unix half: native thread attachment, factories, text, the Unix library loader helper (`31y§2`). A parentless start's native side layers the registry environment (§5) before the runtime's first instruction. Startup variables the kernel publishes in its environment: `OXIDE_PE_ENTRY`, `OXIDE_PE_STACK`, `OXIDE_PE_ARG`, `OXIDE_NT_TEB`, `OXIDE_NT_PEB`, `OXIDE_WINE_UNIXLIB_PATH`, `OXIDE_NT_INITIAL_PROCESS`. A parentless start with a non-empty `DISPLAY` spawns the compositor bridge (`31gd`) with `posix_spawn` and binds it before the runtime's first instruction; a child joins its creator's desktop.
+`nt-host` is the process's Unix half: native thread attachment, factories, text, the Unix library loader helper (`31y§2`). A parentless start's native side layers the registry environment (§5) before the runtime's first instruction. Startup variables the kernel publishes in its environment: `OXIDE_PE_ENTRY`, `OXIDE_PE_STACK`, `OXIDE_PE_ARG`, `OXIDE_NT_TEB`, `OXIDE_NT_PEB`, `OXIDE_WINE_UNIXLIB_PATH`, `OXIDE_NT_INITIAL_PROCESS`. The native side binds no display.
+
+The session desktop is the session's: `\Sessions\1\Windows\WindowStations\WinSta0\Default`. Every parentless start joins it by name, reading no environment; a child joins its creator's desktop. One display owner per graphical session, `windows-desktop` (user unit `oxide-windows-desktop.service`, `WantedBy=graphical-session.target`), starts the compositor bridge (`31gd`); its bind joins it to the session desktop first, so its one connection serves every process the desktop holds (`nt_compositor::membership`).
 
 ## 7
 
@@ -76,4 +78,4 @@ DXVK's x64 modules are installed into the system folder; the module's load order
 - `elf-load` `nt_image_section` and `pe_runtime_loader`: a section view shares the section bytes; a start view is a fixed-up copy, one allocation; a slot outside the image leaves no view; the real runtime module's slots are filled.
 - `syscalls` `nt_process_start`: environment layering, launch variables, account name, command-line quoting, DOS path.
 - `winlayout`: endpoint per uid; system folder below the C: drive.
-- `windows-runtime` `initial_environment`: registry layer after the exec layers in reference order, block round trip, SID spelling; `desktop_bridge` and `machine_setup`; `xtask` `windows_notepad`; `tools/windows-rootfs-payload-check.py`: no retired launcher, binfmt rule or wrapper; programs 0755; desktop entries name the program's own file.
+- `windows-runtime` `initial_environment`: registry layer after the exec layers in reference order, block round trip, SID spelling; `desktop_bridge` and `machine_setup`; `syscalls` `nt_session_desktop`: every start, however launched, is served by the session owner's connection, and a process off the session desktop has none; `xtask` `windows_notepad`; `tools/windows-rootfs-payload-check.py`: no retired launcher, binfmt rule or wrapper; programs 0755; desktop entries name the program's own file.

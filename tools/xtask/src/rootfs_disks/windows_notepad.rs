@@ -33,6 +33,11 @@ const USER_UNIT_DIR: &str = "/etc/systemd/user";
 const USER_SOCKETS_WANTS: &str = "/etc/systemd/user/sockets.target.wants";
 const ACCOUNT_REGISTRY_SOCKET_UNIT: &str = "oxide-windows-registry.socket";
 const ACCOUNT_REGISTRY_SERVICE_UNIT: &str = "oxide-windows-registry.service";
+/// The session desktop's display owner (`31e§6`): one per graphical session,
+/// started with it by the account's service manager.
+const USER_SESSION_WANTS: &str = "/etc/systemd/user/graphical-session.target.wants";
+const SESSION_DESKTOP_UNIT: &str = "oxide-windows-desktop.service";
+const SESSION_DESKTOP_BIN: &str = "/usr/local/bin/windows-desktop";
 // The native DOS drive namespace. A drive letter directory under the DOS root
 // is the drive, exactly as a prefix `dosdevices` entry is: `c` is the system
 // drive whose `windows/system32` is the system folder (`system32.rs`), and
@@ -56,23 +61,28 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     let registryd = probe_cargo_bin("x86_64", "windows-registry", "registryd")?;
     let profile_creator = probe_cargo_bin("x86_64", "windows-runtime", "windows-profile")?;
     let machine_setup = probe_cargo_bin("x86_64", "windows-runtime", "windows-setup")?;
-    verify_elf_dependencies(root_img, &[&host, &compositor, &registryd, &profile_creator, &machine_setup])?;
+    let session_desktop = probe_cargo_bin("x86_64", "windows-runtime", "windows-desktop")?;
+    verify_elf_dependencies(root_img, &[&host, &compositor, &registryd, &profile_creator, &machine_setup, &session_desktop])?;
     let desktops = write_desktop_entries()?;
     let selected_root=format!("{IMAGE_ROOT}-{}",wine.profile);
-    for dir in ["/usr/share/applications", "/usr/local/lib/oxide", DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", USER_UNIT_DIR, USER_SOCKETS_WANTS, format!("{selected_root}/vkd3d-proton").as_str(), format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
+    for dir in ["/usr/share/applications", "/usr/local/lib/oxide", DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", USER_UNIT_DIR, USER_SOCKETS_WANTS, USER_SESSION_WANTS, format!("{selected_root}/vkd3d-proton").as_str(), format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
     for retired in RETIRED { let _ = dbg(root_img, &format!("rm {retired}")); }
     profile::stage(root_img, &profile_creator)?;
     machine::stage(root_img, &machine_setup)?;
     stage_file(root_img, &host, winlayout::NT_HOST, "native side", "0100755")?;
     stage_file(root_img, &compositor, "/usr/local/bin/windows-compositor", "GNOME Windows bridge", "0100755")?;
     stage_file(root_img, &registryd, "/usr/local/bin/registryd", "registryd", "0100755")?;
-    for (name, text) in [(ACCOUNT_REGISTRY_SOCKET_UNIT, account_socket_text()), (ACCOUNT_REGISTRY_SERVICE_UNIT, account_service_text())] {
+    stage_file(root_img, &session_desktop, SESSION_DESKTOP_BIN, "session desktop owner", "0100755")?;
+    for (name, text) in [(ACCOUNT_REGISTRY_SOCKET_UNIT, account_socket_text()), (ACCOUNT_REGISTRY_SERVICE_UNIT, account_service_text()), (SESSION_DESKTOP_UNIT, session_desktop_text())] {
         let source = write_smoke(name, text)?;
         stage_file(root_img, &source, &format!("{USER_UNIT_DIR}/{name}"), name, "0100644")?;
     }
     let link = format!("{USER_SOCKETS_WANTS}/{ACCOUNT_REGISTRY_SOCKET_UNIT}");
     let _ = dbg(root_img, &format!("rm {link}"));
     dbg(root_img, &format!("symlink {link} ../{ACCOUNT_REGISTRY_SOCKET_UNIT}"))?;
+    let link = format!("{USER_SESSION_WANTS}/{SESSION_DESKTOP_UNIT}");
+    let _ = dbg(root_img, &format!("rm {link}"));
+    dbg(root_img, &format!("symlink {link} ../{SESSION_DESKTOP_UNIT}"))?;
     for (desktop, name) in &desktops { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "desktop entry", "0100644")?; }
     // Preserve the Oxide-owned catalog as the source of truth while exposing
     // the conventional Wine lookup path inside the generated image.
@@ -168,6 +178,15 @@ fn account_service_text() -> &'static str {
      [Service]\nExecStart=/usr/local/bin/registryd %t/oxide/registry.sock %S/oxide/registry.db\nStateDirectory=oxide\nStateDirectoryMode=0700\n"
 }
 
+/// The session desktop's display owner: one per graphical session, bound for
+/// its lifetime. The service manager restarts it when its display goes, with
+/// no start limit: the session's desktop has no other display.
+fn session_desktop_text() -> &'static str {
+    "[Unit]\nDescription=Windows session desktop display\nPartOf=graphical-session.target\nAfter=graphical-session.target\nStartLimitIntervalSec=0\n\n\
+     [Service]\nExecStart=/usr/local/bin/windows-desktop\nRestart=on-failure\nRestartSec=2\n\n\
+     [Install]\nWantedBy=graphical-session.target\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +226,16 @@ mod tests {
         assert_eq!(expected, format!("/run/user/1000/{}", winlayout::ACCOUNT_REGISTRY_SOCKET));
         assert!(account_socket_text().contains(&format!("ListenStream=%t/{}\n", winlayout::ACCOUNT_REGISTRY_SOCKET)));
         assert!(account_service_text().contains("ExecStart=/usr/local/bin/registryd %t/oxide/registry.sock %S/oxide/registry.db\n"));
+    }
+
+    /// One display owner per graphical session runs the staged owner; no
+    /// desktop entry or start binds a display of its own.
+    #[test]
+    fn the_session_desktop_owner_starts_with_the_graphical_session() {
+        let text = session_desktop_text();
+        assert!(text.contains(&format!("ExecStart={SESSION_DESKTOP_BIN}\n")));
+        assert!(text.contains("WantedBy=graphical-session.target\n") && text.contains("PartOf=graphical-session.target\n"));
+        assert!(USER_SESSION_WANTS.ends_with("graphical-session.target.wants"));
     }
 
     /// Nothing in staging may read a Wine the build host installed.

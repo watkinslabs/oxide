@@ -16,6 +16,10 @@ name = "windows-profile"
 path = "src/profile_main.rs"
 
 [[bin]]
+name = "windows-desktop"
+path = "src/desktop_main.rs"
+
+[[bin]]
 name = "windows-setup"
 path = "src/setup_main.rs"
 

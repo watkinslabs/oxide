@@ -1,8 +1,9 @@
 //! `nt-host`: the native side of every NT process (`31e§6`). The kernel maps
 //! it beside the executable and the runtime module and enters it first; it
 //! attaches the process's Unix half (native thread, factories, text, the
-//! Unix library loader), binds the desktop bridge for a parentless start, and
-//! enters the runtime's initialization thunk. It is never run directly.
+//! Unix library loader), layers a parentless start's registry environment,
+//! and enters the runtime's initialization thunk. The desktop's display is the
+//! session's (`windows-desktop`); no process binds its own. It is never run directly.
 
 use std::env;
 use std::path::PathBuf;
@@ -37,11 +38,6 @@ fn run() -> Result<std::convert::Infallible, String> {
     // child's block is its creator's (`31e§5`).
     #[cfg(target_arch = "x86_64")]
     if initial { windows_runtime::initial_environment::publish(peb).map_err(|error| format!("initial environment: {error:?}"))?; }
-    if windows_runtime::desktop_bridge::binds_desktop(initial, env::var_os("DISPLAY").as_deref()) {
-        let session = windows_runtime::desktop_bridge::start().map_err(|error| format!("desktop bridge: {error}"))?;
-        // The binding lives as long as this process.
-        std::mem::forget(session);
-    }
     let entry = hex(ENTRY)?;
     let stack = hex(STACK)?;
     // The runtime's initialization thunk reads its startup context from the

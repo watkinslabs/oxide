@@ -45,21 +45,5 @@ pub(super) fn windows_environment(unix: &[(Vec<u8>, Vec<u8>)], roots: &[crate::n
     env.entries().to_vec()
 }
 
-/// Create this start's interactive station and default desktop and make them
-/// the process's membership. Without it no NT process has a station at all, so
-/// no window can resolve HWND zero and no child has anything to inherit.
-pub(super) fn attach_interactive_desktop(cur: &sched::Task) {
-    if cur.thread_group.nt_window_station.lock().is_some() { return; }
-    let table = cur.thread_group.nt_handles();
-    let Ok(bootstrap) = sched::nt_object::bootstrap_desktop(&table,
-        crate::nt_desktop_names::INTERACTIVE_STATION, crate::nt_desktop_names::DEFAULT_DESKTOP,
-        crate::nt_desktop_names::STATION_ACCESS, crate::nt_desktop_names::DESKTOP_ACCESS) else { return; };
-    {
-        let mut selected = cur.nt_desktop.lock();
-        if bootstrap.attach(&mut selected).is_err() { return; }
-    }
-    *cur.thread_group.nt_window_station.lock() = Some(alloc::sync::Arc::clone(&bootstrap.station));
-    let selected = cur.nt_desktop.lock().clone();
-    cur.thread_group.nt_default_desktop.lock().inherit_default(&selected);
-    bootstrap.commit();
-}
+/// Join this start to the session desktop (`crate::nt_session_desktop`).
+pub(super) fn attach_interactive_desktop(cur: &sched::Task) { crate::nt_session_desktop::join(cur); }
