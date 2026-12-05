@@ -57,7 +57,11 @@ pub(super) fn publish(parent: &Task) -> u64 {
     drop(state);
     let table = parent.thread_group.nt_handles();
     match crate::nt_thread_lifecycle::publish(&child, &table, request.access, request.suspended,
-        |handle| uaccess::put_user_u64(request.output, u64::from(handle.raw())).map_err(|_| ()),
+        |handle| if request.output == 0 {
+            // A kernel-held creation: the creator hands the handle on.
+            if let Some(pending) = parent.nt_native_thread.lock().request.as_mut() { pending.published = Some(handle.raw()); }
+            Ok(())
+        } else { uaccess::put_user_u64(request.output, u64::from(handle.raw())).map_err(|_| ()) },
         |child| { let _ = child.nt_native_thread.lock().advance(Phase::Ready, Phase::Published); },
         || crate::nt_thread_lifecycle::cancel_native_publication(&child)) {
         Ok(()) => abi::SUCCESS,

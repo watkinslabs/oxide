@@ -161,6 +161,8 @@ mod nt_thread_enum;
 mod nt_thread_create_args;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_thread_create;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_thread_remote;
 #[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
 mod nt_thread_start;
 mod nt_token_args;
