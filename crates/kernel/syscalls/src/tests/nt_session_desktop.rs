@@ -52,3 +52,48 @@ fn a_process_off_the_session_desktop_reaches_no_display() {
     assert_eq!(registry.serving(&other.thread_group).err(), Some(TransportError::NoDisplay));
     assert!(!super::join(&other), "a process kept on its own station is not the session's");
 }
+
+fn envp(entries: &[&str]) -> alloc::vec::Vec<alloc::vec::Vec<u8>> { entries.iter().map(|entry| entry.as_bytes().to_vec()).collect() }
+fn get<'a>(unix: &'a [super::Variable], name: &str) -> Option<&'a [u8]> { unix.iter().find(|(key, _)| key.as_slice() == name.as_bytes()).map(|(_, value)| value.as_slice()) }
+
+/// The owner publishes the session display at bind; a gtk-launch start under
+/// Wayland (no DISPLAY) and a start whose launcher named another display both
+/// get exactly the session's address.
+#[test]
+fn a_start_gets_the_session_display_whatever_its_launcher_carried() {
+    let owner = task(43200);
+    assert!(super::join(&owner));
+    let address = super::parse_address(b"DISPLAY=:0\0XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.ABC\0").unwrap();
+    let desktop = owner.thread_group.nt_default_desktop.lock().object().unwrap().desktop().unwrap();
+    desktop.publish_display(address);
+    let display = super::display();
+    for launcher in [envp(&["XDG_RUNTIME_DIR=/run/user/1000", "WAYLAND_DISPLAY=wayland-0", "HOME=/home/u"]), envp(&["DISPLAY=:99", "XAUTHORITY=/tmp/other", "HOME=/home/u"])] {
+        let unix = super::with_display(crate::nt_process_start::environment::unix_environment(&launcher), &display);
+        assert_eq!(get(&unix, "DISPLAY"), Some(&b":0"[..]));
+        assert_eq!(get(&unix, "XAUTHORITY"), Some(&b"/run/user/1000/.mutter-Xwaylandauth.ABC"[..]));
+        assert_eq!(unix.iter().filter(|(key, _)| key.as_slice() == b"DISPLAY").count(), 1);
+        assert_eq!(get(&unix, "HOME"), Some(&b"/home/u"[..]));
+    }
+}
+
+/// Positive control: a desktop no display owner published, a non-interactive
+/// one, gives none, and the launcher's display is still not taken.
+#[test]
+fn a_process_on_a_desktop_without_an_owner_gets_no_display() {
+    let station = NtObject::new(NtObjectType::WindowStation, 0x43_3000);
+    let desktop = NtObject::new_desktop(0x43_3001, station).unwrap().desktop().unwrap();
+    let display = super::display_of(&desktop);
+    assert!(display.is_empty());
+    let unix = super::with_display(crate::nt_process_start::environment::unix_environment(&envp(&["DISPLAY=:99"])), &display);
+    assert_eq!(get(&unix, "DISPLAY"), None);
+}
+
+#[test]
+fn a_bind_publishes_only_display_variables_once_each() {
+    assert_eq!(super::parse_address(b"").unwrap().len(), 0);
+    assert!(super::parse_address(b"HOME=/root\0").is_none());
+    assert!(super::parse_address(b"DISPLAY=:0\0DISPLAY=:1\0").is_none());
+    assert!(super::parse_address(b"DISPLAY=:0").is_none(), "unterminated");
+    assert!(super::parse_address(b"DISPLAY=\0").is_none());
+    assert!(super::parse_address(&alloc::vec![b'a'; syscall::nt_compositor::MAX_DISPLAY_ADDRESS + 1]).is_none());
+}

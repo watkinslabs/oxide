@@ -40,12 +40,16 @@ pub struct NtDesktop {
     /// The desktop's window with its desktop process: launch, root owner and
     /// pending close, under one lock.
     process: Spinlock<desktop_process::DesktopProcess, TaskListClass>,
+    /// Where this desktop's display is reached: the `NAME=value` pairs its
+    /// display owner published when it bound (`31e§6`); every process joining
+    /// the desktop is given them.
+    display: Spinlock<Option<Arc<[(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)]>>, TaskListClass>,
 }
 impl NtDesktop {
     /// Constructor is reached only through typed NT object creation. # C: O(1)
     pub(super) fn new(station: Arc<NtObject>) -> Result<Self, DesktopError> {
         if station.kind() != NtObjectType::WindowStation { return Err(DesktopError::WrongType); }
-        Ok(Self { station, message: Spinlock::new(None), users: core::sync::atomic::AtomicUsize::new(0), process: Spinlock::new(desktop_process::DesktopProcess::default()) })
+        Ok(Self { station, message: Spinlock::new(None), users: core::sync::atomic::AtomicUsize::new(0), process: Spinlock::new(desktop_process::DesktopProcess::default()), display: Spinlock::new(None) })
     }
     /// Retain the canonical station, not its process-local handle or numeric ID. # C: O(1)
     pub fn station(&self) -> Arc<NtObject> { Arc::clone(&self.station) }
@@ -70,6 +74,11 @@ impl NtDesktop {
     pub fn message_root(&self) -> Result<DesktopRoot, DesktopError> { let message = *self.message.lock(); message.ok_or(DesktopError::MissingRoot) }
     /// This desktop's window, once it has one. # C: O(1)
     pub fn root(&self) -> Result<DesktopRoot, DesktopError> { let root = self.process.lock().root; root.ok_or(DesktopError::MissingRoot) }
+    /// Record the display address its owner published; a later bind
+    /// replaces it. # C: O(1)
+    pub fn publish_display(&self, address: alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)>) { *self.display.lock() = Some(Arc::from(address)); }
+    /// The display address, while an owner has published one. # C: O(1)
+    pub fn display(&self) -> Option<Arc<[(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)]>> { self.display.lock().clone() }
     /// Processes attached to this desktop. # C: O(1)
     pub fn users(&self) -> usize { self.users.load(core::sync::atomic::Ordering::Acquire) }
     /// Retire this desktop's window at desktop teardown. # C: O(1)

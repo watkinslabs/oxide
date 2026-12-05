@@ -61,7 +61,9 @@ pub(crate) fn exec_image(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<crat
     let roots = crate::nt_file_name_vfs::drive_roots();
     let image_path = crate::nt_process_start::command_line::dos_path(&crate::nt_file_name::object_name(&unix_path, &roots));
     if let Err(rc) = super::start::await_boot(cur) { return rc; }
-    let unix = crate::nt_process_start::environment::unix_environment(envp);
+    // The display a start draws on is the session desktop's, which it joins
+    // at commit; the launcher's display variables are never consulted.
+    let unix = crate::nt_session_desktop::with_display(crate::nt_process_start::environment::unix_environment(envp), &crate::nt_session_desktop::display());
     let Some(block) = syscall::nt_unix_environ::encode(unix.iter().map(|(name, value)| (name.as_slice(), value.as_slice()))) else { return enoexec; };
     let runtime = match ProcessRuntime::from_layout(cur, block) { Ok(runtime) => runtime, Err(rc) => return rc };
     let environment = super::start::windows_environment(&unix, &roots);

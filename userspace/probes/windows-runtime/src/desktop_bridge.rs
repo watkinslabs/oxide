@@ -149,11 +149,15 @@ pub fn start() -> io::Result<Session> {
     // The kernel's handshake is a backstop, not a race with X startup: wait
     // here for the bridge to report itself ready first.
     session.await_child_ready()?;
-    // SAFETY: the descriptor remains owned by session through binding. The
-    // kernel validates and retains the connected socket capability.
+    // The display this owner's bridge reaches, as the session's environment
+    // names it, published on the session desktop with the bind.
+    let address = display_address(|name| std::env::var_os(name));
+    // SAFETY: the descriptor remains owned by session through binding and the
+    // address block outlives the call. The kernel validates and retains the
+    // connected socket capability and copies the block.
     let status = unsafe {
         libc::syscall(syscall::nt::NtService::BindCompositor.entry() as libc::c_long,
-            session.endpoint.as_raw_fd() as libc::c_long)
+            session.endpoint.as_raw_fd() as libc::c_long, address.as_ptr() as libc::c_long, address.len() as libc::c_long)
     };
     if status == -1 { return Err(io::Error::last_os_error()); }
     if status != 0 {
@@ -161,6 +165,19 @@ pub fn start() -> io::Result<Session> {
             session.describe_child())));
     }
     Ok(session)
+}
+
+/// The display address block a bind publishes: each set, non-empty
+/// `syscall::nt_compositor::DISPLAY_VARIABLES` entry as `NAME=value\0`.
+/// # C: O(variables)
+pub fn display_address(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<u8> {
+    let mut block = Vec::new();
+    for name in syscall::nt_compositor::DISPLAY_VARIABLES {
+        let Some(value) = lookup(name).filter(|value| !value.is_empty()) else { continue };
+        block.extend_from_slice(name.as_bytes()); block.push(b'=');
+        block.extend_from_slice(std::os::unix::ffi::OsStrExt::as_bytes(value.as_os_str())); block.push(0);
+    }
+    block
 }
 
 /// Spawn `program` with the bridge endpoint at fd 0, stdout on /dev/null,
@@ -283,5 +300,18 @@ mod tests {
         let error = session.await_child_ready().unwrap_err();
         assert_ne!(error.kind(), io::ErrorKind::TimedOut);
         assert!(error.to_string().contains("never became ready"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::display_address;
+    use std::ffi::OsString;
+
+    #[test]
+    fn the_bind_publishes_the_set_display_variables_nul_terminated() {
+        let block = display_address(|name| match name { "DISPLAY" => Some(OsString::from(":0")), "XAUTHORITY" => Some(OsString::from("")), _ => None });
+        assert_eq!(block, b"DISPLAY=:0\0");
+        assert!(display_address(|_| None).is_empty());
     }
 }

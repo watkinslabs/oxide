@@ -271,7 +271,7 @@ fn report_status(call: NtCall, status: u64) {
 fn dispatch_service(call: NtCall) -> u64 {
     if call.service == nt::NtService::BindCompositor {
         crate::nt_compositor::set_event_handler(crate::nt_window::compositor_event);
-        return crate::nt_compositor::bind_service(call.args.a0);
+        return crate::nt_compositor::bind_service(call.args.a0, call.args.a1, call.args.a2);
     }
     if let Some(result) = crate::nt_native_thread::dispatch(call) { return result; }
     if let Some(result) = crate::nt_native_gdi::dispatch(call) { return result; }
