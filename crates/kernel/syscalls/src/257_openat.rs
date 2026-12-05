@@ -134,6 +134,8 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
     let mut pty_allocation: Option<devpts::PtyAllocation> = None;
     #[cfg(feature = "debug-startlat")]
     __openlat.resolved();
+    #[cfg(feature = "debug-syscost")]
+    let __ph_open = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_OPEN);
     // O_TMPFILE short-circuits to anonymous inode creation. Each branch also
     // yields the mount identity the file was opened through.
     let (path, created, _path_display) = if (flags & O_TMPFILE) != 0 {
@@ -423,16 +425,18 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
     let file_cred = match crate::pathresolve::file_cred_for(&cur) {
         Some(cred) => cred, None => return -(Errno::Esrch.as_i32() as i64),
     };
-    match vfs::file::install_open_path(&fdt, &path, oflags,
-        file_cred, nofile, fifo_fop)
+    #[cfg(feature = "debug-syscost")]
+    drop(__ph_open);
+    #[cfg(feature = "debug-syscost")]
+    let __ph_install = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_INSTALL);
+    let result = match vfs::file::install_open_path(&fdt, &path, oflags,
+        file_cred, nofile, fifo_fop, |file| {
+            file.set_landlock_access(ll_access);
+            if created { file.set_created(); }
+        })
     {
         Ok(fd)  => {
             if let Some(allocation) = pty_allocation.as_mut() { allocation.commit(); }
-            // `FMODE_CREATED` (Linux `do_dentry_open`): this open is the one
-            // that created the file. `fcntl(F_CREATED_QUERY)` reads it back;
-            // before this the bit was defined but never set by any path.
-            if let Ok(f) = fdt.get(fd) { f.set_landlock_access(ll_access); }
-            if created { if let Ok(f) = fdt.get(fd) { f.set_created(); } }
             #[cfg(feature = "debug-atexit")]
             if let Some(pino) = probe_ino {
                 let tail = if path_str.len() > 28 { &path_str[path_str.len() - 28..] } else { path_str };
@@ -451,7 +455,10 @@ fn open_core_impl(args: &SyscallArgs, extra: vfs::LookupFlags, openat2: bool) ->
         Err(e)  => {
             -(e as i64)
         }
-    }
+    };
+    #[cfg(feature = "debug-syscost")]
+    drop(__ph_install);
+    result
 }
 
 #[cfg(feature = "debug-atexit")]

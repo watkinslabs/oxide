@@ -10,6 +10,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use sync::{Inode as InodeLockClass, Spinlock};
 
@@ -38,19 +39,28 @@ struct FileLockState { flock: Vec<FlockHolder>, posix: Vec<RecordLock>, nt: NtSt
 
 /// Canonical per-inode advisory-lock context (Linux `struct
 /// file_lock_context`).
-pub struct FileLockContext { state: Spinlock<FileLockState, InodeLockClass> }
+pub struct FileLockContext {
+    state: Spinlock<FileLockState, InodeLockClass>,
+    ever_used: AtomicBool,
+}
 
 impl FileLockContext {
     /// Construct empty inode lock state. # C: O(1)
     pub fn new() -> Self {
-        Self { state: Spinlock::new(FileLockState { flock: Vec::new(), posix: Vec::new(), nt: NtState::new() }) }
+        Self {
+            state: Spinlock::new(FileLockState { flock: Vec::new(), posix: Vec::new(), nt: NtState::new() }),
+            ever_used: AtomicBool::new(false),
+        }
     }
+
+    fn mark_used(&self) { self.ever_used.store(true, Ordering::Release); }
 
     /// Attempt BSD flock acquisition/conversion without sleeping. Linux
     /// removes a caller's existing flock before conflict detection, so a
     /// failed conversion is non-atomic and leaves no old flock behind.
     /// # C: O(N_holders)
     pub fn try_flock(&self, file_id: usize, want: FlockKind) -> FlockTry {
+        self.mark_used();
         let mut st = self.state.lock();
         Self::try_flock_locked(&mut st, file_id, want)
     }
@@ -60,6 +70,7 @@ impl FileLockContext {
     /// drops the gate before scheduling, so unlock cannot lose a wakeup.
     /// # C: O(N_holders)
     pub fn flock_or_park(&self, file_id: usize, want: FlockKind) -> FlockTry {
+        self.mark_used();
         let mut st = self.state.lock();
         let result = Self::try_flock_locked(&mut st, file_id, want);
         if matches!(result, FlockTry::Blocked { .. }) { crate::file_lock_park(self.wait_key()); }
@@ -104,6 +115,7 @@ impl FileLockContext {
     /// foreign lock overlaps, else report the blocker WITHOUT sleeping.
     /// `F_UNLCK` never blocks. # C: O(N_records^2)
     pub fn try_record_lock(&self, req: &RecordLock) -> RecordTry {
+        self.mark_used();
         let result = { let mut st = self.state.lock(); Self::try_record_locked(&mut st, req) };
         if matches!(result, RecordTry::Acquired { released: true }) { self.grant_nt(); }
         result
@@ -113,6 +125,7 @@ impl FileLockContext {
     /// wait queue while the state gate is still held — the same lost-wakeup
     /// close as [`Self::flock_or_park`], for `F_SETLKW`. # C: O(N_records^2)
     pub fn record_lock_or_park(&self, req: &RecordLock) -> RecordTry {
+        self.mark_used();
         let mut st = self.state.lock();
         let result = Self::try_record_locked(&mut st, req);
         if matches!(result, RecordTry::Blocked { .. }) { crate::file_lock_park(self.wait_key()); }
@@ -140,6 +153,7 @@ impl FileLockContext {
     /// record `owner` holds on this inode. `true` means waiters must be woken
     /// once the state lock is dropped. # C: O(N_records)
     pub fn remove_records_for(&self, owner: RecordOwner) -> bool {
+        if !self.ever_used.load(Ordering::Acquire) { return false; }
         let removed = records::remove_owner(&mut self.state.lock().posix, owner);
         if removed { self.grant_nt(); }
         removed
@@ -161,6 +175,7 @@ impl FileLockContext {
     /// releases the description's BSD flock AND its OFD byte-range records.
     /// `true` means waiters must be woken. # C: O(N_holders + N_records)
     pub fn release_file(&self, file_id: usize) -> bool {
+        if !self.ever_used.load(Ordering::Acquire) { return false; }
         let mut st = self.state.lock();
         let before = st.flock.len();
         st.flock.retain(|h| h.file_id != file_id);
