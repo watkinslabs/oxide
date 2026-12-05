@@ -40,14 +40,23 @@ pub const PH_RETURN_WORK: usize = 19;
 pub const PH_RETURN_LOOP: usize = 20;
 pub const PH_MPROTECT_TRANSACTION: usize = 21;
 pub const PH_MPROTECT_PTES: usize = 22;
-const PHASES: usize = 23;
+pub const PH_MMAP_SETUP: usize = 23;
+pub const PH_MMAP_TRANSACTION: usize = 24;
+pub const PH_MUNMAP_TRANSACTION: usize = 25;
+pub const PH_PWRITE_SETUP: usize = 26;
+pub const PH_PWRITE_BACKEND: usize = 27;
+pub const PH_PWRITE_ACCOUNT: usize = 28;
+pub const PH_CLOSE: usize = 29;
+const PHASES: usize = 30;
 const NAME: [&[u8]; PHASES] =
     [b"getname", b"resolve", b"open", b"install-fd", b"getattr", b"stat-writeback",
      b"send-import", b"send-prepare", b"send-payload", b"send-transport",
      b"read-backend", b"read-copyout", b"recv-import", b"recv-lookup",
      b"recv-admit", b"recv-backend", b"gettid-probe-control",
      b"gettid-entry-setup", b"gettid-entry-work", b"gettid-return-work", b"gettid-return-loop",
-     b"mprotect-transaction", b"mprotect-ptes"];
+     b"mprotect-transaction", b"mprotect-ptes", b"mmap-setup", b"mmap-transaction",
+     b"munmap-transaction", b"pwrite-setup", b"pwrite-backend", b"pwrite-account",
+     b"close"];
 
 static NS:  [AtomicU64; PHASES] = [const { AtomicU64::new(0) }; PHASES];
 static CNT: [AtomicU64; PHASES] = [const { AtomicU64::new(0) }; PHASES];

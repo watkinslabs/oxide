@@ -52,6 +52,8 @@ fn huge_setup_errno(e: ::fs::hugetlbfs::HugetlbSetupError) -> Errno {
 
 /// # C: O(log N_vmas)
 pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
+    #[cfg(feature = "debug-syscost")]
+    let setup_phase = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_MMAP_SETUP);
     let fd     = args.a4 as i32;
     let mut offset = args.a5;
     let flags  = args.a3;
@@ -391,10 +393,18 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
             return -(Errno::Eacces.as_i32() as i64);
         }
     }
+    #[cfg(feature = "debug-syscost")]
+    drop(setup_phase);
+    #[cfg(feature = "debug-syscost")]
+    let transaction_phase = crate::syscost_phase::Phase::start(
+        crate::syscost_phase::PH_MMAP_TRANSACTION,
+    );
     let result = pmm::user_as::glue_mmap_with_file(
         args.a0, len, prot, eff_flags, fd as i64, offset, vm_file, backing, phys_range,
         None, None, may_prot, file_vma_flags,
     );
+    #[cfg(feature = "debug-syscost")]
+    drop(transaction_phase);
     drop(seal_write_reservation);
     match result {
         Ok(va)  => {
