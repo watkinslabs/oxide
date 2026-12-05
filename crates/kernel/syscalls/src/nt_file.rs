@@ -24,7 +24,6 @@ const STATUS_NOT_FOUND: u64 = 0xc000_0225;
 const STATUS_END_OF_FILE: u64 = 0xc000_0011;
 const FILE_READ_DATA: u32 = 0x0001;
 const FILE_WRITE_DATA: u32 = 0x0002;
-const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 const FILE_LIST_DIRECTORY: u32 = 0x0001;
 const FILE_APPEND_DATA: u32 = 0x0004;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
@@ -37,8 +36,6 @@ const FILE_BASIC_INFORMATION: u32 = 4;
 const FILE_STANDARD_INFORMATION: u32 = 5;
 const FILE_POSITION_INFORMATION: u32 = 14;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
-const FILE_RENAME_INFORMATION: u32 = 10;
-const FILE_DISPOSITION_INFORMATION: u32 = 13;
 const FILE_INTERNAL_INFORMATION: u32 = 6;
 const FILE_EA_INFORMATION: u32 = 7;
 const FILE_ACCESS_INFORMATION: u32 = 8;
@@ -182,7 +179,7 @@ fn native_fs_control(call: NtCall) -> u64 {
     };
     let handle = sched::nt_object::NtHandle::from_raw(request.file);
     let table = cur.thread_group.nt_handles();
-    let Some(object) = table.get(handle, 0) else { return STATUS_INVALID_HANDLE; };
+    let object = match table.get_checked(handle, None, crate::nt_file_policy::ioctl_access(request.code)) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let code = request.code;
     let (input, output) = (request.input, request.output);
     let input_length = u64::from(request.input_length);
@@ -676,6 +673,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     };
     // A mapped image cannot be opened to be deleted on close.
     if delete && sched::nt_object::NtFileShare::is_image_mapped(file.as_ref()) { return STATUS_CANNOT_DELETE; }
+    if delete && crate::nt_file_policy::delete_on_close_read_only(disposition.allows_missing(), u32::from(file.inode().i_mode())) { return STATUS_CANNOT_DELETE; }
     if !created && disposition.truncates_existing() {
         if let Some(status) = crate::nt_file_mapped::open_truncate_status(sched::nt_object::NtFileShare::is_user_mapped(file.as_ref())) { return status; }
         if file.inode().truncate(0).is_err() { return STATUS_ACCESS_DENIED; }
@@ -793,7 +791,7 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     if class == crate::nt_file_name::UNIX_NAME_INFORMATION { return crate::nt_file_name_vfs::query_unix_name(&table, native, io_status, information, length); }
-    let object = match table.get_checked(native, None, FILE_READ_ATTRIBUTES) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+    let object = match table.get_checked(native, None, 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.condrv().is_some() { return u64::from(crate::nt_condrv::file_information()); }
     if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
         let Some(endpoint) = object.pipe_endpoint() else { return STATUS_INVALID_PARAMETER; };
@@ -904,9 +902,8 @@ fn set_information(cur: &sched::Task, addr: u64) -> u64 {
 fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
     if let Some(status) = crate::nt_file_completion::set(&cur.thread_group.nt_handles(), handle, class, information, length, io_status) { return status; }
-    if class == FILE_DISPOSITION_INFORMATION {
-        if !crate::nt_file_policy::disposition_information_valid(length) { return STATUS_INVALID_PARAMETER; }
-    } else if length < 8 { return STATUS_INVALID_PARAMETER; }
+    if let Some(status) = crate::nt_file_disposition::set(cur, handle, class, information, length, io_status) { return status; }
+    if length < 8 { return STATUS_INVALID_PARAMETER; }
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     let required = crate::nt_file_policy::set_information_access(class);
@@ -956,15 +953,6 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
         write_io_status(io_status, STATUS_SUCCESS, 0);
         return STATUS_SUCCESS;
     }
-    if class == FILE_RENAME_INFORMATION { return set_rename_information(file.as_ref(), information, length, io_status); }
-    if class == FILE_DISPOSITION_INFORMATION {
-        let mut value = [0u8; 1];
-        if uaccess::copy_from_user(&mut value, information).is_err() { return STATUS_INVALID_PARAMETER; }
-        let Some(state) = object.delete_on_close() else { return STATUS_INVALID_PARAMETER; };
-        state.set_armed(crate::nt_file_policy::disposition_requests_delete(value[0]));
-        write_io_status(io_status, STATUS_SUCCESS, 0);
-        return STATUS_SUCCESS;
-    }
     let Ok(value) = read_u64(information) else { return STATUS_INVALID_PARAMETER; };
     let result = match class {
         FILE_POSITION_INFORMATION => { file.set_pos(value); Ok(()) }
@@ -982,30 +970,6 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
         Ok(()) => { write_io_status(io_status, STATUS_SUCCESS, 0); STATUS_SUCCESS }
         Err(()) => { write_io_status(io_status, STATUS_ACCESS_DENIED, 0); STATUS_ACCESS_DENIED }
     }
-}
-
-fn set_rename_information(file: &vfs::File, information: u64, length: u32, io_status: u64) -> u64 {
-    const RENAME_HEADER_BYTES: usize = 20;
-    let length = length as usize;
-    if length < RENAME_HEADER_BYTES { return STATUS_INVALID_PARAMETER; }
-    let Ok(replace) = read_u32(information) else { return STATUS_INVALID_PARAMETER; };
-    let Ok(root) = read_u64_at(information, 8) else { return STATUS_INVALID_PARAMETER; };
-    let Ok(name_len) = read_u32_at(information, 16) else { return STATUS_INVALID_PARAMETER; };
-    let name_len = name_len as usize;
-    if replace > 1 || root != 0 || name_len == 0 || name_len & 1 != 0
-        || name_len > length - RENAME_HEADER_BYTES || name_len > 32766 { return STATUS_INVALID_PARAMETER; }
-    let mut bytes = vec![0u8; name_len];
-    let Some(name_address) = information.checked_add(RENAME_HEADER_BYTES as u64) else { return STATUS_INVALID_PARAMETER; };
-    if uaccess::copy_from_user(&mut bytes, name_address).is_err() { return STATUS_INVALID_PARAMETER; }
-    let Some(raw_target) = utf16_string(&bytes) else { return STATUS_INVALID_PARAMETER; };
-    let Some(target) = crate::nt_path::normalize_path(&raw_target) else { return STATUS_INVALID_PARAMETER; };
-    let source = vfs::path_from_bytes(&file.dentry().absolute_path());
-    let flags = if replace == 0 { vfs::namei::RENAME_NOREPLACE } else { 0 };
-    let status = crate::s082_rename::rename_kernel_paths(&source, &target, flags);
-    if status == 0 {
-        write_io_status(io_status, STATUS_SUCCESS, 0);
-        STATUS_SUCCESS
-    } else { crate::nt_file_policy::status_from_errno(status) }
 }
 
 fn query_directory(cur: &sched::Task, addr: u64) -> u64 {

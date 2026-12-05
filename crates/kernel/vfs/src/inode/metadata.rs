@@ -73,6 +73,8 @@ impl Inode {
 
     /// Canonical inode-owned Windows open/share state. # C: O(1)
     pub fn windows_share_context(&self) -> &super::windows_share::WindowsShareContext { &self.i_windows_share }
+    /// NT open count of this inode and its deferred deletions. # C: O(1)
+    pub fn windows_close_context(&self) -> &super::windows_close::WindowsCloseContext { &self.i_windows_close }
     /// Read the inode-owned Windows file attributes. # C: O(1)
     pub fn windows_attributes(&self) -> super::windows_attributes::WindowsFileAttributes {
         super::windows_attributes::WindowsFileAttributes::from_raw(

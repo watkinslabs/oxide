@@ -37,7 +37,7 @@ fn issue(cur: &sched::Task, file: &Arc<NtObject>, call: IrpCall, input: Vec<u8>,
     let Some(open) = file.device_file() else { return u64::from(STATUS_INVALID_PARAMETER); };
     let synchronous = open.options() & FILE_SYNCHRONOUS_IO != 0;
     let Some(delivery) = Delivery::new(cur, file, report) else { return u64::from(STATUS_INVALID_PARAMETER); };
-    let owner = IoOwner { pid: cur.thread_group.leader_pid().tid, tid: cur.tid, io_status: report.io_status };
+    let owner = IoOwner::issued(cur, file, report.io_status, report.apc_context, report.event);
     let handoff: Arc<Spinlock<Option<Delivery>, HandoffLock>> = Arc::new(Spinlock::new(None));
     let later = Arc::clone(&handoff);
     let completion = Box::new(move |result: IrpResult| {

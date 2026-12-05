@@ -1,4 +1,5 @@
-//! Native `NtNotifyChangeDirectoryFile` over the canonical VFS dirent stream.
+//! Native `NtNotifyChangeDirectoryFile` over the VFS directory-entry
+//! observer: creations, deletions, renames, writes and metadata changes.
 //!
 //! Waits are queued on the directory's file object (`sched::nt_object`
 //! `DirWatch`) and report through `nt_io_report` into the issuing process.
@@ -7,7 +8,7 @@
 
 use alloc::{boxed::Box, sync::{Arc, Weak}, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
-use sched::nt_object::{DirWatch, DirWatchEnd, IoCancel, IoOwner, NtObject};
+use sched::nt_object::{ChangeRecord, DirWatch, DirWatchEnd, IoCancel, IoOwner, NotifySpec, NtObject};
 use sync::{Spinlock, TaskList as NtDirectoryWatchLock};
 use syscall::nt::NtCall;
 use crate::nt_io_report::{Delivery, IoReport};
@@ -17,12 +18,8 @@ const STATUS_PENDING: u64 = 0x0000_0103;
 const STATUS_CANCELLED: u32 = 0xc000_0120;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_NO_MEMORY: u64 = 0xc000_0017;
-const STATUS_NOTIFY_ENUM_DIR: u64 = 0x0000_010c;
 const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
-const FILE_ACTION_ADDED: u32 = 1;
-const FILE_ACTION_REMOVED: u32 = 2;
 
 /// Directory file objects that have queued change waits, for the VFS dirent
 /// observer to find by inode. Weak: the waits live on the object and retire
@@ -61,12 +58,12 @@ pub fn dispatch(call: NtCall) -> u64 {
     let Some(delivery) = Delivery::new(&cur, &file_object, report) else { return STATUS_INVALID_PARAMETER; };
     delivery.arm();
     let length = crate::nt_directory_notify_policy::record_capacity(request.buffer, request.length);
-    let owner = IoOwner { pid: cur.thread_group.leader_pid().tid, tid: cur.tid, io_status: request.io_status };
-    file_object.add_dir_watch(DirWatch::new(filter, subtree, owner, Box::new(move |end| match end {
-        DirWatchEnd::Change { leaf, action } => {
-            let (status, data) = record(leaf, action, length);
-            let information = data.len() as u64;
-            delivery.deliver(status as u32, information, &data);
+    let owner = IoOwner::issued(&cur, &file_object, request.io_status, request.apc_context, u64::from(request.event));
+    let spec = NotifySpec { filter, subtree, want_data: request.buffer != 0 };
+    file_object.add_dir_watch(spec, DirWatch::new(owner, Box::new(move |end| match end {
+        DirWatchEnd::Changes(records) => {
+            let (status, data) = change_report(records, length);
+            delivery.deliver(status as u32, data.len() as u64, &data);
         }
         DirWatchEnd::Status(status) => delivery.deliver(status, 0, &[]),
     })));
@@ -83,10 +80,14 @@ pub fn cancel(cur: &sched::Task, object: &NtObject, ex: bool, io: Option<u64>) -
     object.cancel_dir_watches(if ex { IoCancel::Process { pid, io_status: io } } else { IoCancel::Thread { pid, tid: cur.tid } }, STATUS_CANCELLED)
 }
 
-fn observe(parent: &vfs::InodeRef, leaf: &str, child_dir: bool, action: u32) {
-    let required = if child_dir { crate::nt_directory_notify_policy::FILE_NOTIFY_CHANGE_DIR_NAME } else { crate::nt_directory_notify_policy::FILE_NOTIFY_CHANGE_FILE_NAME };
-    if action != vfs::DIRENT_CREATE && action != vfs::DIRENT_DELETE { return; }
-    let action = if action == vfs::DIRENT_CREATE { FILE_ACTION_ADDED } else { FILE_ACTION_REMOVED };
+/// The VFS directory-entry observer: queue the change on every watched
+/// directory it falls in, the directory itself or, for a subtree watch,
+/// one above it. # C: O(N_watched × depth)
+fn observe(parent: &vfs::InodeRef, leaf: &str, child_dir: bool, class: u32, cookie: u32) {
+    use crate::nt_directory_notify_policy as policy;
+    let filter = policy::filter_of(class, child_dir);
+    if filter == 0 { return; }
+    let action = policy::action_of(class);
     let objects: Vec<Arc<NtObject>> = {
         let mut watched = WATCHED.lock();
         watched.retain(|entry| entry.strong_count() != 0);
@@ -95,12 +96,12 @@ fn observe(parent: &vfs::InodeRef, leaf: &str, child_dir: bool, action: u32) {
     for object in objects {
         let Some(directory) = object.file() else { continue };
         if Arc::ptr_eq(directory.inode(), parent) {
-            for watch in object.take_dir_watches(required, false) { watch.finish(DirWatchEnd::Change { leaf, action }); }
+            object.dir_changed(filter, false, ChangeRecord { action, cookie, name: leaf.into() });
             continue;
         }
-        if !object.has_subtree_dir_watches() { continue; }
+        if !object.dir_notify_spec().is_some_and(|spec| spec.subtree) { continue; }
         let Some(name) = nested_name(directory.inode(), parent, leaf) else { continue };
-        for watch in object.take_dir_watches(required, true) { watch.finish(DirWatchEnd::Change { leaf: &name, action }); }
+        object.dir_changed(filter, true, ChangeRecord { action, cookie, name });
     }
 }
 
@@ -124,17 +125,11 @@ fn nested_name(directory: &vfs::InodeRef, parent: &vfs::InodeRef, leaf: &str) ->
     None
 }
 
-/// Status and bytes of one change record for a `length`-byte buffer. # C: O(leaf)
-fn record(leaf: &str, action: u32, length: usize) -> (u64, Vec<u8>) {
-    match encode(leaf, action, length) { Ok(bytes) => (STATUS_SUCCESS, bytes), Err(status) => (status, Vec::new()) }
-}
-
-fn encode(leaf: &str, action: u32, length: usize) -> Result<Vec<u8>, u64> {
-    let size = crate::nt_directory_notify_policy::record_size(leaf);
-    if size > length { return Err(STATUS_NOTIFY_ENUM_DIR); }
-    let mut bytes = Vec::new();
-    if bytes.try_reserve_exact(size).is_err() { return Err(STATUS_NO_MEMORY); }
-    bytes.resize(size, 0);
-    if crate::nt_directory_notify_policy::encode_record(leaf, action, &mut bytes).is_none() { return Err(STATUS_NOTIFY_ENUM_DIR); }
-    Ok(bytes)
+/// Status and bytes a wait completes with for `records` in a `length`-byte
+/// buffer: renames paired within the list, too many or none
+/// `STATUS_NOTIFY_ENUM_DIR`. # C: O(records)
+fn change_report(records: &[ChangeRecord], length: usize) -> (u64, Vec<u8>) {
+    let actions = crate::nt_directory_notify_policy::paired_actions(&records.iter().map(|record| (record.action, record.cookie)).collect::<Vec<_>>());
+    let named: Vec<(u32, &str)> = actions.iter().zip(records).map(|(action, record)| (*action, record.name.as_str())).collect();
+    match crate::nt_directory_notify_policy::encode_records(&named, length) { Ok(bytes) => (STATUS_SUCCESS, bytes), Err(status) => (status, Vec::new()) }
 }

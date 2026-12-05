@@ -75,15 +75,15 @@ fn a_process_object_signals_when_its_last_thread_ends_not_its_leader() {
     thread_exiting(&leader, 3);
     let _ = Arc::clone(&group).finish_exit(Arc::clone(&leader));
     leader.nt_termination.complete();
-    assert!(!process.is_signaled_at(1, 1) && !process.try_wait_at(1, 1), "leader exit leaves the process active");
-    assert!(matches!(unsafe { process.termination().unwrap().wait(10, || 10) }, crate::WaitOutcome::TimedOut));
+    assert!(!process.is_signaled_at(1, 1) && !crate::nt_object::Select::new(alloc::vec![process.clone()], crate::nt_object::SelectOp::Any, 1).try_satisfy(1).is_some(), "leader exit leaves the process active");
+    assert!(!process.termination().unwrap().is_complete());
     assert_eq!(process.wait_blocks().unwrap().woken(), 0);
     assert_eq!(group.nt_exit_code.get(), None, "the exit code reads STILL_ACTIVE");
 
     thread_exiting(&worker, 9);
     let _ = Arc::clone(&group).finish_exit(Arc::clone(&worker));
-    assert!(process.is_signaled_at(1, 1) && process.try_wait_at(1, 1));
-    assert!(matches!(unsafe { process.termination().unwrap().wait(10, || 10) }, crate::WaitOutcome::Ready));
+    assert!(process.is_signaled_at(1, 1) && crate::nt_object::Select::new(alloc::vec![process.clone()], crate::nt_object::SelectOp::Any, 1).try_satisfy(1).is_some());
+    assert!(process.termination().unwrap().is_complete());
     assert_eq!(process.wait_blocks().unwrap().woken(), 1);
     assert_eq!(group.nt_exit_code.get(), Some(9), "the last thread's code is the process code");
 }

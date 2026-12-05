@@ -10,8 +10,7 @@ fn a_waiter_acquires_a_mutant_its_owner_died_holding_as_abandoned() {
     assert!(!mutant.try_acquire(waiter));
     abandon_owned_mutants(owner);
     assert_eq!(mutant.basic_info(waiter), (1, false, true), "a free mutant counts 1");
-    // SAFETY: hosted test; the predicate succeeds before any park.
-    assert_eq!(unsafe { mutant.wait(waiter, 0, || 0) }, crate::WaitOutcome::Ready);
+    assert!(mutant.try_acquire(waiter));
     assert!(mutant.take_abandoned_grant(waiter));
     assert!(!mutant.take_abandoned_grant(waiter), "an abandoned grant is reported once");
     assert_eq!(mutant.basic_info(waiter), (0, true, false), "owned once counts 0");

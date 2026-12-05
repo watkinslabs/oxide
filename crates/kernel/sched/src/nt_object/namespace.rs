@@ -19,7 +19,7 @@ pub(super) use lifetime::{retain_handle, release_handle};
 
 #[path = "namespace/named_pipe.rs"]
 mod named_pipe;
-pub use named_pipe::{create_pipe_instance, pipe_name, published_pipe_name, release_pipe_instance};
+pub use named_pipe::{create_unnamed_pipe, create_pipe_instance, pipe_name, published_pipe_name, release_pipe_instance};
 
 #[path = "namespace/walk.rs"]
 mod walk;

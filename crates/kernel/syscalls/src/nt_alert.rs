@@ -21,15 +21,16 @@ pub const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 /// flag is raised, so a bound is required for the read itself.
 pub const MAX_ALERT_IDS: u64 = 4096;
 
-/// Status a completed alert wait reports. An alert outranks an expiry that
-/// lands in the same wakeup, because the flag has already been consumed by
-/// the time the outcome is examined.
+/// Status a completed alert wait reports, `None` for a wait a Linux signal
+/// interrupted, which is restarted rather than reported. An alert outranks
+/// an expiry that lands in the same wakeup, because the flag has already
+/// been consumed by the time the outcome is examined.
 /// # C: O(1)
-pub fn wait_status(outcome: sched::WaitOutcome) -> u64 {
+pub fn wait_status(outcome: sched::WaitOutcome) -> Option<u64> {
     match outcome {
-        sched::WaitOutcome::Ready => STATUS_ALERTED,
-        sched::WaitOutcome::TimedOut => STATUS_TIMEOUT,
-        sched::WaitOutcome::Interrupted => STATUS_ALERTED,
+        sched::WaitOutcome::Ready => Some(STATUS_ALERTED),
+        sched::WaitOutcome::TimedOut => Some(STATUS_TIMEOUT),
+        sched::WaitOutcome::Interrupted => None,
     }
 }
 
@@ -97,13 +98,17 @@ fn wait_for_alert(timeout: u64) -> u64 {
     let pointer = if timeout == 0 { None } else {
         match syscall::UserPtr::<i64>::new(timeout) { Ok(pointer) => Some(pointer), Err(_) => return STATUS_ACCESS_VIOLATION }
     };
-    let deadline = match crate::nt_dispatch::wait_deadline(pointer) {
+    let deadline = match crate::nt_wait::deadline(&cur, pointer) {
         Ok(deadline) => deadline,
         Err(status) => return status,
     };
     // SAFETY: process context on the current task's own alert flag, holding
     // no lock that an alerting thread must acquire to wake it.
-    wait_status(unsafe { cur.nt_alert.wait(deadline, timekeeper::monotonic_ns) })
+    match wait_status(unsafe { cur.nt_alert.wait(deadline, timekeeper::monotonic_ns) }) {
+        Some(status) => status,
+        // A Linux signal never ends the wait: record its deadline and restart.
+        None => crate::nt_wait::interrupted(&cur, pointer, deadline),
+    }
 }
 
 #[cfg(test)]

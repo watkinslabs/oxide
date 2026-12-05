@@ -31,8 +31,10 @@ pub mod msg_layout;
 mod nt_menu_text;
 pub mod nt_dispatch;
 mod nt_handle_obj;
-// Handle-array slots and admitted kinds shared by the multi-object waits.
+// Wait admission, slot layout, outcome statuses and interrupted-wait restart.
 mod nt_wait_handles;
+// Event, semaphore and timer queries and NtClearEvent.
+mod nt_sync_query;
 // Which personality owns a raw syscall word. An NT process runs PE service
 // stubs and native ELF text in one address space and the two numberings
 // overlap, so the routing rule is the caller's ORIGIN, not the personality.

@@ -81,6 +81,8 @@ pub const FILE_PIPE_SERVER_END: u32 = 1;
 /// `FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT`: a handle whose
 /// I/O completes before the service returns.
 pub const FILE_SYNCHRONOUS_IO: u32 = 0x0000_0030;
+/// `FILE_SYNCHRONOUS_IO_ALERT`: a synchronous wait a user APC ends.
+pub const FILE_SYNCHRONOUS_IO_ALERT: u32 = 0x0000_0010;
 /// `FILE_OPEN` create disposition.
 pub const FILE_OPEN: u32 = 1;
 /// `FILE_CREATE` create disposition.
@@ -113,3 +115,10 @@ pub const FSCTL_PIPE_TRANSCEIVE: u32 = 0x0011_c017;
 pub const FSCTL_PIPE_WAIT: u32 = 0x0011_0018;
 /// `FSCTL_PIPE_IMPERSONATE`: function 7, buffered, any access.
 pub const FSCTL_PIPE_IMPERSONATE: u32 = 0x0011_001c;
+/// `FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE`: function 12, buffered, any access.
+pub const FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE: u32 = 0x0011_0030;
+/// Connection attribute names, with their terminator.
+pub const CLIENT_PROCESS_ID: &[u8] = b"ClientProcessId\0";
+pub const SERVER_PROCESS_ID: &[u8] = b"ServerProcessId\0";
+/// `STATUS_INFO_LENGTH_MISMATCH`: the output cannot hold the value.
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xc000_0004;

@@ -20,6 +20,8 @@ const PEEK_HEADER: usize = 16;
 const MAX_PIPE_IO: usize = 16 * 1024 * 1024;
 const ATTRIBUTES_ROOT: u64 = 8;
 const ATTRIBUTES_NAME: u64 = 16;
+/// Longest connection attribute name read from the caller.
+const MAX_ATTRIBUTE_NAME: usize = 64;
 
 /// Resolve `attrs` onto the named-pipe device, if it names it. # C: O(path × links)
 fn target(cur: &sched::Task, attrs: u64) -> Option<PipeTarget> {
@@ -31,6 +33,15 @@ fn target(cur: &sched::Task, attrs: u64) -> Option<PipeTarget> {
         Some(sched::nt_object::directory_path(&object)?)
     };
     classify(root_path.as_deref(), &name, |path| sched::nt_object::resolve_symbolic_links(path).ok())
+}
+
+/// The root handle of a record that names nothing (`Some(0)` for no root
+/// either); `None` when the record carries a name. # C: O(1)
+fn nameless_root(attrs: u64) -> Option<u64> {
+    let name = uaccess::get_user_u64(attrs.checked_add(ATTRIBUTES_NAME)?).ok()?;
+    let length = if name == 0 { 0 } else { uaccess::get_user_u32(name).ok()? & 0xffff };
+    if length != 0 { return None; }
+    uaccess::get_user_u64(attrs.checked_add(ATTRIBUTES_ROOT)?).ok()
 }
 
 fn put_handle(cur: &sched::Task, output: u64, object: Arc<NtObject>, desired: u32, flags: u32) -> u32 {
@@ -62,15 +73,26 @@ pub(crate) fn create(call: NtCall) -> u64 {
     let sd = match crate::nt_named_object::read_attributes(request.attributes).and_then(crate::nt_named_object::creation_descriptor) {
         Ok(sd) => sd, Err(status) => return status,
     };
-    let Some(PipeTarget::Pipe(path)) = target(cur, request.attributes) else { return u64::from(STATUS_OBJECT_NAME_INVALID); };
-    let (pipe, created) = match sched::nt_object::create_pipe_instance(&path, config, request.disposition) {
-        Ok(admitted) => admitted, Err(status) => return u64::from(status),
+    // A pipe with no name still needs a root directory; it is published
+    // under no name and reached only through its server end.
+    let admitted = match nameless_root(request.attributes) {
+        Some(0) => return crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD,
+        Some(root) => match cur.thread_group.nt_handles().get_checked(sched::nt_object::NtHandle::from_raw(root as u32), None, 0) {
+            Err(error) => return u64::from(error.status()),
+            Ok(_) => sched::nt_object::create_unnamed_pipe(config, request.disposition).map(|pipe| (pipe, true)),
+        },
+        None => match target(cur, request.attributes) {
+            Some(PipeTarget::Pipe(path)) => sched::nt_object::create_pipe_instance(&path, config, request.disposition),
+            _ => return u64::from(STATUS_OBJECT_NAME_INVALID),
+        },
     };
+    let (pipe, created) = match admitted { Ok(admitted) => admitted, Err(status) => return u64::from(status) };
     // A new pipe stores its creator's descriptor; a further instance leaves it.
     if let (true, Some(sd)) = (created, sd.as_ref()) {
         pipe.security().store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
     }
     let endpoint = NtPipeEndpoint::server(pipe.start_instance(), request.options);
+    endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
     let object = cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint);
     // `CreatePipe` with an inheritable security attribute marks the server
     // (read) end inheritable through `OBJ_INHERIT`.
@@ -87,6 +109,19 @@ pub(crate) fn create(call: NtCall) -> u64 {
 /// open the device directory. `None` for names off the device.
 /// # C: O(N_namespace + listeners)
 pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: u32, rejects_existing: bool) -> Option<u64> {
+    // An open naming nothing relative to a pipe's server end connects a
+    // client to that pipe.
+    if let Some(root) = nameless_root(attrs).filter(|root| *root != 0 && *root <= u32::MAX as u64) {
+        let server = cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0)?.pipe_endpoint()?;
+        if server.side() != sched::nt_object::NtPipeSide::Server { return None; }
+        return Some(u64::from(match NtPipeEndpoint::connect(server.pipe(), desired, options) {
+            Ok(endpoint) => {
+                endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
+                put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0)
+            }
+            Err(status) => status,
+        }));
+    }
     let status = match target(cur, attrs)? {
         PipeTarget::Device => match sched::nt_object::lookup_directory(NAMED_PIPE_DEVICE) {
             Some(directory) => put_handle(cur, output, directory, desired, 0),
@@ -96,7 +131,10 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, opt
             None => STATUS_OBJECT_NAME_NOT_FOUND,
             Some(_) if rejects_existing => STATUS_OBJECT_NAME_COLLISION,
             Some(pipe) => match NtPipeEndpoint::connect(&pipe, desired, options) {
-                Ok(endpoint) => put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0),
+                Ok(endpoint) => {
+                    endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
+                    put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0)
+                }
                 Err(status) => status,
             },
         },
@@ -105,7 +143,7 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, opt
 }
 
 /// `NtReadFile`/`NtWriteFile` on a pipe end. # Sleeps: yes (synchronous handles)
-pub(crate) fn io(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint, report: IoReport, length: usize, write: bool) -> u64 {
+pub(crate) fn io(cur: &sched::Task, object: &Arc<NtObject>, endpoint: &NtPipeEndpoint, report: IoReport, length: usize, write: bool) -> u64 {
     if length > MAX_PIPE_IO { return u64::from(STATUS_INVALID_PARAMETER); }
     if write {
         let Some(data) = user_bytes(report.buffer, length) else { return u64::from(STATUS_ACCESS_VIOLATION); };
@@ -115,7 +153,7 @@ pub(crate) fn io(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint
 }
 
 /// `NtFlushBuffersFile` on a pipe end. # Sleeps: yes (synchronous handles)
-pub(crate) fn flush(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint, io_status: u64) -> u64 {
+pub(crate) fn flush(cur: &sched::Task, object: &Arc<NtObject>, endpoint: &NtPipeEndpoint, io_status: u64) -> u64 {
     issue(cur, object, endpoint, IoReport { event: 0, apc: 0, apc_context: 0, io_status, buffer: 0 }, |op| endpoint.flush(op))
 }
 
@@ -139,6 +177,17 @@ pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, r
         FSCTL_PIPE_DISCONNECT => endpoint.disconnect(),
         FSCTL_PIPE_IMPERSONATE => impersonate(cur, endpoint.side()),
         FSCTL_PIPE_PEEK => peek(&endpoint, output, output_length, report.io_status),
+        FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE => {
+            let Some(name) = user_bytes(input, input_length.min(MAX_ATTRIBUTE_NAME)) else { return Some(u64::from(STATUS_ACCESS_VIOLATION)); };
+            match endpoint.connection_attribute(&name, output_length) {
+                Ok(value) => {
+                    if uaccess::copy_to_user(output, &value).is_err() { return Some(u64::from(STATUS_ACCESS_VIOLATION)); }
+                    if report.io_status != 0 { crate::nt_file::write_io_status(report.io_status, 0, value.len() as u64); }
+                    return Some(u64::from(STATUS_SUCCESS));
+                }
+                Err(status) => status,
+            }
+        }
         FSCTL_PIPE_TRANSCEIVE => {
             if input_length > MAX_PIPE_IO || output_length > MAX_PIPE_IO { return Some(u64::from(STATUS_INVALID_PARAMETER)); }
             let Some(data) = user_bytes(input, input_length) else { return Some(u64::from(STATUS_ACCESS_VIOLATION)); };
@@ -154,10 +203,10 @@ pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, r
 
 /// `FSCTL_PIPE_IMPERSONATE`: the server thread impersonates at the
 /// impersonation level. The client identity is not carried across the pipe,
-/// so the token is the server process's own (KI-1405). A client end cannot.
-/// # C: O(groups)
+/// so the token is the server process's own (KI-1405). A client end does not
+/// implement the control. # C: O(groups)
 fn impersonate(cur: &sched::Task, side: sched::nt_object::NtPipeSide) -> u32 {
-    if side != sched::nt_object::NtPipeSide::Server { return STATUS_ILLEGAL_FUNCTION; }
+    if side != sched::nt_object::NtPipeSide::Server { return STATUS_NOT_SUPPORTED; }
     match sched::nt_object::process_token(cur).duplicate(false, sched::nt_object::SECURITY_IMPERSONATION, &[], &[]) {
         Ok(token) => { sched::nt_object::set_thread_token(cur, Some(Arc::new(token))); STATUS_SUCCESS }
         Err(_) => STATUS_ILLEGAL_FUNCTION,

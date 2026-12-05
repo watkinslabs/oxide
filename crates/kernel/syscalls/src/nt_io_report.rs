@@ -6,6 +6,8 @@
 //! address space, then the caller's APC is queued, or the handle's
 //! completion port is posted, and finally the caller's event is set — in
 //! that order, so a waiter woken by the event reads a final status block.
+//! With no caller event the object's own sync is set instead, so a wait on
+//! the file handle itself ends with the operation.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -23,6 +25,9 @@ pub(crate) struct IoReport { pub event: u64, pub apc: u64, pub apc_context: u64,
 pub(crate) struct Delivery {
     mm: Arc<vmm::AddressSpace>,
     event: Option<Arc<sched::nt_object::NtEvent>>,
+    /// The object's own sync: unsignaled while the operation is queued, set
+    /// at completion when no caller event takes the signal.
+    fd_sync: Option<Arc<sched::nt_object::NtEvent>>,
     port: Option<(Arc<sched::nt_object::NtCompletionPort>, u64)>,
     /// The object skips the port for an operation that never returned pending.
     skip_immediate: bool,
@@ -45,7 +50,8 @@ impl Delivery {
         if port.is_some() && report.apc != 0 { return None; }
         let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
         let skip_immediate = object.completion_modes() & sched::nt_object::FILE_SKIP_COMPLETION_PORT_ON_SUCCESS != 0;
-        Some(Self { mm, event, port, skip_immediate, thread, report })
+        let fd_sync = if object.completion_modes() & sched::nt_object::FILE_SKIP_SET_EVENT_ON_HANDLE != 0 { None } else { object.sync() };
+        Some(Self { mm, event, fd_sync, port, skip_immediate, thread, report })
     }
 
     /// Capture a report whose event the service resolved itself (a private
@@ -55,11 +61,15 @@ impl Delivery {
         // SAFETY: the issuing task is current; its mm slot is stable while it runs this service.
         let mm = unsafe { cur.mm_ref() }?.clone();
         let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
-        Some(Self { mm, event: Some(event), port: None, skip_immediate: false, thread, report })
+        Some(Self { mm, event: Some(event), fd_sync: None, port: None, skip_immediate: false, thread, report })
     }
 
-    /// The caller's event is reset when the operation is created. # C: O(1)
-    pub(crate) fn arm(&self) { if let Some(event) = &self.event { event.reset(); } }
+    /// The caller's event is reset when the operation is created, and the
+    /// object's sync while it is queued. # C: O(1)
+    pub(crate) fn arm(&self) {
+        if let Some(event) = &self.event { event.reset(); }
+        if let Some(sync) = &self.fd_sync { sync.reset(); }
+    }
 
     /// Deliver an operation that completed before the service returned:
     /// no packet when the object skips the port on success. # C: O(data)
@@ -84,7 +94,11 @@ impl Delivery {
                 port.post(sched::nt_object::NtCompletionPacket { key: *key, overlapped: report.apc_context, status, information });
             }
         }
-        if let Some(event) = &self.event { event.set(); }
+        match (&self.event, &self.fd_sync) {
+            (Some(event), _) => { event.set(); }
+            (None, Some(sync)) => { sync.set(); }
+            (None, None) => {}
+        }
     }
 }
 

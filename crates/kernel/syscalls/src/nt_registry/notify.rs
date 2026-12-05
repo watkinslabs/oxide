@@ -40,8 +40,10 @@ fn notify(request: crate::nt_obj_sig::NotifyChangeKey) -> u64 {
     let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Key), KEY_NOTIFY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(key) = object.registry_key() else { return STATUS_OBJECT_TYPE_MISMATCH; };
     let mode = crate::nt_registry_policy::notify_event(request.asynchronous);
+    // A synchronous request waits on a private event object of its own.
+    let private = table.new_event(false, false);
     let event = match mode {
-        crate::nt_registry_policy::NotifyEvent::Private => sched::nt_object::NtEvent::new_shared(false, false),
+        crate::nt_registry_policy::NotifyEvent::Private => match private.event() { Some(event) => event, None => return STATUS_INVALID_PARAMETER },
         crate::nt_registry_policy::NotifyEvent::Caller => {
             let event_handle = sched::nt_object::NtHandle::from_raw(request.event);
             let event_object = match table.get_checked(event_handle, Some(sched::nt_object::NtObjectType::Event), SYNCHRONIZE_ACCESS) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
@@ -56,7 +58,7 @@ fn notify(request: crate::nt_obj_sig::NotifyChangeKey) -> u64 {
     };
     delivery.arm();
     let transport = key.transport(); let unsubscribe = frame_key(registry_wire::UNSUBSCRIBE, subscription);
-    let owner = sched::nt_object::IoOwner { pid: current.thread_group.leader_pid().tid, tid: current.tid, io_status: request.io };
+    let owner = sched::nt_object::IoOwner::issued(&current, &object, request.io, 0, u64::from(request.event));
     key.add_watch(sched::nt_object::RegistryWatch::new(subscription, owner, table.id(), request.key, Box::new(move |end| match end {
         sched::nt_object::RegistryWatchEnd::Notification => delivery.deliver(STATUS_SUCCESS as u32, 0, &[]),
         sched::nt_object::RegistryWatchEnd::Status(status) => { delivery.deliver(status, 0, &[]); let _ = transport.transact(&unsubscribe); }
@@ -68,12 +70,12 @@ fn notify(request: crate::nt_obj_sig::NotifyChangeKey) -> u64 {
         if !watched.iter().any(|entry| core::ptr::eq(entry.as_ptr(), Arc::as_ptr(&object))) { watched.push(Arc::downgrade(&object)); }
     }
     if mode == crate::nt_registry_policy::NotifyEvent::Caller { return STATUS_PENDING; }
-    // SAFETY: NT dispatch is process context holding no spinlock; the Arc
-    // keeps this private event alive for the complete wait.
-    match unsafe { event.wait(0, timekeeper::monotonic_ns) } {
-        sched::WaitOutcome::Ready if request.io == 0 => STATUS_SUCCESS,
-        sched::WaitOutcome::Ready => uaccess::get_user_u64(request.io).map_or(STATUS_ACCESS_VIOLATION, |status| status & u64::from(u32::MAX)),
-        _ => { let _ = key.cancel(sched::nt_object::IoCancel::Process { pid: owner.pid, io_status: Some(request.io) }, STATUS_CANCELLED as u32); STATUS_CANCELLED }
+    // A Linux signal cancels the request and restarts the call.
+    let status = crate::nt_wait::wait(&current, alloc::vec![private], sched::nt_object::SelectOp::Any, false, None);
+    match status {
+        crate::nt_wait_handles::STATUS_WAIT_0 if request.io == 0 => STATUS_SUCCESS,
+        crate::nt_wait_handles::STATUS_WAIT_0 => uaccess::get_user_u64(request.io).map_or(STATUS_ACCESS_VIOLATION, |status| status & u64::from(u32::MAX)),
+        _ => { let _ = key.cancel(sched::nt_object::IoCancel::Process { pid: owner.pid, io_status: Some(request.io) }, STATUS_CANCELLED as u32); status }
     }
 }
 

@@ -89,6 +89,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     for (index, slot) in tail.iter_mut().enumerate() { *slot = crate::nt_dispatch::stack_argument(6 + index)?; }
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
     let Some(request) = crate::nt_file_sig::device_control(args, tail) else { return Some(STATUS_INVALID_PARAMETER); };
+    let access = crate::nt_file_policy::ioctl_access(request.code);
+    if let Err(error) = table.get_checked(sched::nt_object::NtHandle::from_raw(call.args.a0 as u32), None, access) { return Some(u64::from(error.status())); }
     if driver {
         let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2, apc_context: request.apc_context,
             io_status: request.io_status, buffer: 0 };

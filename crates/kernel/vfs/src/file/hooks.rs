@@ -37,6 +37,15 @@ const DIRENT_OBSERVER_SLOTS: usize = 4;
 /// encoding; observers consume the canonical VFS mutation fact.
 pub const DIRENT_CREATE: u32 = 1;
 pub const DIRENT_DELETE: u32 = 2;
+/// The entry left this directory by a rename; the cookie pairs it with its
+/// `DIRENT_MOVED_TO`.
+pub const DIRENT_MOVED_FROM: u32 = 3;
+/// The entry arrived in this directory by a rename.
+pub const DIRENT_MOVED_TO: u32 = 4;
+/// The entry's content changed (a write).
+pub const DIRENT_MODIFY: u32 = 5;
+/// The entry's metadata changed (attributes, times, ownership).
+pub const DIRENT_ATTRIB: u32 = 6;
 
 /// D30: typed inotify/fsnotify + pipe-accounting hook registry. Replaces the
 /// old per-slot transmuted `AtomicU64` storage (every load reinterpreted a
@@ -66,7 +75,9 @@ struct InodeHooks {
     dirent_create: Option<fn(&InodeRef, &str, bool)>,
     /// IN_DELETE — dirent removed from a watched parent inode. Same args.
     dirent_delete: Option<fn(&InodeRef, &str, bool)>,
-    dirent_observers: [Option<fn(&InodeRef, &str, bool, u32)>; DIRENT_OBSERVER_SLOTS],
+    /// Directory-entry observers: (directory, leaf, leaf-is-a-directory,
+    /// `DIRENT_*` class, rename cookie or 0).
+    dirent_observers: [Option<fn(&InodeRef, &str, bool, u32, u32)>; DIRENT_OBSERVER_SLOTS],
     /// `fsnotify_inoderemove` — the inode's LAST link is gone. Args: (inode).
     delete_self: Option<fn(&InodeRef)>,
     inode_evict: Option<fn(&InodeRef)>,
@@ -166,7 +177,7 @@ pub fn set_dirent_delete_hook(f: fn(&InodeRef, &str, bool)) { HOOKS.lock().diren
 /// subscribe (for example inotify and the NT directory-change owner); the
 /// fixed slots make ownership explicit and avoid replacing another consumer.
 /// # C: O(N) slot scan, N=4 fixed.
-pub fn set_dirent_observer_hook(f: fn(&InodeRef, &str, bool, u32)) {
+pub fn set_dirent_observer_hook(f: fn(&InodeRef, &str, bool, u32, u32)) {
     let mut h = HOOKS.lock();
     for slot in h.dirent_observers.iter_mut() {
         if slot.is_none() { *slot = Some(f); return; }
@@ -236,22 +247,32 @@ pub fn fire_fs_error(fsid: u64, inode: Option<&InodeRef>, error: i32) {
 pub fn fire_dirent_create(parent: &InodeRef, leaf: &str, leaf_is_dir: bool) {
     let h = HOOKS.lock().dirent_create;
     if let Some(f) = h { f(parent, leaf, leaf_is_dir); }
-    fire_dirent_observers(parent, leaf, leaf_is_dir, DIRENT_CREATE);
+    fire_dirent_observers(parent, leaf, leaf_is_dir, DIRENT_CREATE, 0);
 }
 
 /// Fire the dirent-delete hook (no-op when not installed). # C: O(1)
 pub fn fire_dirent_delete(parent: &InodeRef, leaf: &str, leaf_is_dir: bool) {
     let h = HOOKS.lock().dirent_delete;
     if let Some(f) = h { f(parent, leaf, leaf_is_dir); }
-    fire_dirent_observers(parent, leaf, leaf_is_dir, DIRENT_DELETE);
+    fire_dirent_observers(parent, leaf, leaf_is_dir, DIRENT_DELETE, 0);
 }
 
 /// Fire all generic directory-entry observers after a namespace mutation.
 /// Copying the fixed callback array before invocation prevents callbacks from
 /// running under the hook registry lock.
-pub fn fire_dirent_observers(parent: &InodeRef, leaf: &str, leaf_is_dir: bool, action: u32) {
+pub fn fire_dirent_observers(parent: &InodeRef, leaf: &str, leaf_is_dir: bool, action: u32, cookie: u32) {
     let observers = HOOKS.lock().dirent_observers;
-    for observer in observers.into_iter().flatten() { observer(parent, leaf, leaf_is_dir, action); }
+    for observer in observers.into_iter().flatten() { observer(parent, leaf, leaf_is_dir, action, cookie); }
+}
+
+/// Fire `class` for the entry `dentry` names in its parent directory: the
+/// directory-scoped leg of a change to the entry itself. # C: O(depth 1)
+pub fn fire_dirent_observers_for(dentry: &Arc<Dentry>, class: u32) {
+    if HOOKS.lock().dirent_observers.iter().all(Option::is_none) { return; }
+    let (Some(parent), name) = dentry.parent_and_name() else { return };
+    let Some(directory) = parent.inode() else { return };
+    let is_dir = dentry.inode().is_some_and(|inode| inode.file_type() == crate::FileType::Directory);
+    fire_dirent_observers(&directory, &name, is_dir, class, 0);
 }
 
 /// Fire the IN_OPEN hook (no-op when not installed). # C: O(1)

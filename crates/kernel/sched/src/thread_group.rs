@@ -9,6 +9,8 @@ pub mod group_acct;
 pub mod shared_signal;
 mod nt_thread_start;
 mod nt_console;
+mod nt_peb_lock;
+mod nt_io;
 use crate::pid::PidIdentity;
 use crate::timer_model::slots::TimerTable;
 use crate::Task;
@@ -87,8 +89,11 @@ pub struct ThreadGroup {
     /// Console this NT process is attached to (`nt_console`).
     nt_console: Spinlock<Option<Arc<crate::nt_object::condrv::ConDrvConsole>>, TaskListClass>,
     pub nt_default_desktop: Spinlock<crate::nt_object::ProcessDesktop, TaskListClass>,
-    /// Recursive process-wide lock protecting the native PEB loader state.
-    pub nt_peb_lock: crate::nt_object::NtMutant,
+    /// Recursive process-wide lock protecting the native PEB loader state:
+    /// a mutant object, acquired through the one select owner.
+    nt_peb_lock: Arc<crate::nt_object::NtObject>,
+    /// Objects this process issued NT I/O on (`thread_group/nt_io`).
+    nt_io: Spinlock<Vec<alloc::sync::Weak<crate::nt_object::NtObject>>, TaskListClass>,
     /// Process-local Windows DLL-directory override, encoded as UTF-16 bytes.
     pub nt_dll_directory: Spinlock<Vec<u8>, TaskListClass>,
     /// Process-local `LdrAddDllDirectory` entries as `(cookie, UTF-16 path)`.
@@ -309,13 +314,14 @@ fn release_reference(_task: Arc<Task>) {}
 impl ThreadGroup {
     /// Create a one-task group around its leader PID identity. # C: O(1)
     pub fn new(leader: Arc<PidIdentity>) -> Self {
+        let pid = leader.tid;
         Self {
             pgrp: Spinlock::new(Arc::clone(&leader)),
             session: Spinlock::new(Arc::clone(&leader)),
             leader,
             posix_timers: UnsafeCell::new(TimerTable::default()),
             rlimits: Spinlock::new(crate::rlimit::DEFAULT_RLIMITS),
-            nt_handles: crate::nt_object::NtHandleTable::new(),
+            nt_handles: crate::nt_object::NtHandleTable::for_process(pid),
             nt_job: Spinlock::new(None),
             nt_token: Spinlock::new(None),
             nt_security: crate::nt_object::SecurityCell::new(),
@@ -325,7 +331,8 @@ impl ThreadGroup {
             nt_window_station: Spinlock::new(None),
             nt_console: Spinlock::new(None),
             nt_default_desktop: Spinlock::new(crate::nt_object::ProcessDesktop::new()),
-            nt_peb_lock: crate::nt_object::NtMutant::new(None),
+            nt_peb_lock: crate::nt_object::NtObject::new_mutant(0, None),
+            nt_io: Spinlock::new(Vec::new()),
             nt_dll_directory: Spinlock::new(Vec::new()),
             nt_dll_directories: Spinlock::new(Vec::new()), nt_dll_directory_next: AtomicU64::new(1),
             nt_module_refs: Spinlock::new(Vec::new()),

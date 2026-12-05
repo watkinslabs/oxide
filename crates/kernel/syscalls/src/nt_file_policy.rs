@@ -25,7 +25,6 @@ pub(crate) enum CreateDisposition {
 
 const FILE_DELETE_ON_CLOSE: u32 = 0x0000_1000;
 const DELETE_ACCESS: u32 = 0x0001_0000;
-pub(crate) const FILE_DISPOSITION_INFORMATION_SIZE: u32 = 1;
 const NT_FILETIME_EPOCH_SECONDS: i64 = 11_644_473_600;
 
 const FILE_READ_DATA: u32 = 0x0001;
@@ -215,13 +214,10 @@ pub(crate) const fn delete_on_close_admission(options: u32, desired: u32) -> Opt
     else { Some(options & FILE_DELETE_ON_CLOSE != 0) }
 }
 
-/// `DoDeleteFile` is a one-byte BOOLEAN; every nonzero value requests delete.
-/// The length screen precedes handle lookup in the NT set-information path.
-pub(crate) const fn disposition_information_valid(length: u32) -> bool {
-    length >= FILE_DISPOSITION_INFORMATION_SIZE
-}
-
-pub(crate) const fn disposition_requests_delete(value: u8) -> bool { value != 0 }
+/// A delete-on-close open of an existing file whose mode grants no write
+/// is refused (`STATUS_CANNOT_DELETE`); a disposition that may create
+/// is not judged. # C: O(1)
+pub(crate) const fn delete_on_close_read_only(may_create: bool, mode: u32) -> bool { !may_create && mode & 0o222 == 0 }
 
 /// Handle access `NtSetInformationFile` demands for one information class.
 /// Moving the file pointer needs no right at all: a handle opened for reading
@@ -232,7 +228,9 @@ pub(crate) const fn set_information_access(class: u32) -> u32 {
         SET_INFO_BASIC => SET_ACCESS_WRITE_ATTRIBUTES,
         // Judged per end by `pipe_information_access` once the end is known.
         SET_INFO_PIPE => 0,
-        SET_INFO_RENAME | SET_INFO_DISPOSITION => SET_ACCESS_DELETE,
+        SET_INFO_RENAME | SET_INFO_DISPOSITION | SET_INFO_RENAME_EX | SET_INFO_DISPOSITION_EX => SET_ACCESS_DELETE,
+        // A hard link needs no right on the linked file.
+        SET_INFO_LINK | SET_INFO_LINK_EX => 0,
         SET_INFO_POSITION => 0,
         _ => SET_ACCESS_WRITE_DATA,
     }
@@ -242,6 +240,10 @@ pub(crate) const fn set_information_access(class: u32) -> u32 {
 /// completion modes with any handle. # C: O(1)
 pub(crate) const fn pipe_information_access(server: bool) -> u32 { if server { SET_ACCESS_WRITE_ATTRIBUTES } else { 0 } }
 const SET_INFO_BASIC: u32 = 4;
+const SET_INFO_LINK: u32 = 11;
+const SET_INFO_DISPOSITION_EX: u32 = 64;
+const SET_INFO_RENAME_EX: u32 = 65;
+const SET_INFO_LINK_EX: u32 = 72;
 const SET_INFO_RENAME: u32 = 10;
 const SET_INFO_DISPOSITION: u32 = 13;
 const SET_INFO_POSITION: u32 = 14;
@@ -280,9 +282,19 @@ const STATUS_CANCEL_NOT_FOUND: u64 = 0xc000_0225;
 /// named. # C: O(1)
 pub(crate) const fn cancel_status(ex: bool, any_cancelled: bool) -> u64 { if ex && !any_cancelled { STATUS_CANCEL_NOT_FOUND } else { 0 } }
 
+/// Handle access a control code demands: its required-access field (bits
+/// 14-15) read as `FILE_READ_DATA` / `FILE_WRITE_DATA`. # C: O(1)
+pub(crate) const fn ioctl_access(code: u32) -> u32 { (code >> 14) & (FILE_READ_DATA | FILE_WRITE_DATA) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_control_code_names_the_data_access_it_needs() {
+        assert_eq!(ioctl_access(0x0011_400c), FILE_READ_DATA, "FSCTL_PIPE_PEEK reads");
+        assert_eq!(ioctl_access(0x0011_c017), FILE_READ_DATA | FILE_WRITE_DATA, "FSCTL_PIPE_TRANSCEIVE reads and writes");
+        assert_eq!(ioctl_access(0x0011_0008), 0, "FSCTL_PIPE_LISTEN needs no data access");
+    }
     #[test]
     fn only_the_process_wide_cancel_reports_nothing_found() {
         assert_eq!(cancel_status(true, false), 0xc000_0225, "a null status block still finds nothing");
@@ -356,13 +368,10 @@ mod tests {
     }
 
     #[test]
-    fn disposition_uses_one_byte_boolean_and_accepts_any_nonzero_value() {
-        assert!(!disposition_information_valid(0));
-        assert!(disposition_information_valid(1));
-        assert!(disposition_information_valid(8));
-        assert!(!disposition_requests_delete(0));
-        assert!(disposition_requests_delete(1));
-        assert!(disposition_requests_delete(u8::MAX));
+    fn a_read_only_file_refuses_delete_on_close_unless_the_open_may_create() {
+        assert!(delete_on_close_read_only(false, 0o444));
+        assert!(!delete_on_close_read_only(false, 0o644));
+        assert!(!delete_on_close_read_only(true, 0o444), "a creating disposition is not judged");
     }
 
     #[test]

@@ -42,7 +42,6 @@ mod nt_file_scatter_policy;
 mod nt_file_gather_policy;
 mod nt_file_volume_abi;
 mod nt_loader_dir_policy;
-pub(crate) mod nt_file_lock_policy;
 // Completion-port binding and notification modes of a file or pipe end:
 // the ungated status ladder and the gated set-information arm.
 pub(crate) mod nt_file_completion_policy;
@@ -150,6 +149,8 @@ mod nt_file_gather;
 mod nt_file_volume;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_lock;
+// Disposition, rename and hard-link classes of NtSetInformationFile.
+mod nt_file_disposition;
 mod nt_duplicate_policy;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_duplicate;
@@ -198,6 +199,9 @@ mod nt_timer;
 mod nt_completion;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_signal_wait;
+// Native waits run through the one select owner (`sched::nt_object::Select`).
+#[cfg(target_os = "oxide-kernel")]
+mod nt_wait;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_token;
 mod nt_token_query;

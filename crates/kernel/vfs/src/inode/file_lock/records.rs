@@ -32,6 +32,9 @@ pub enum RecordOwner {
     /// is the open file description itself, so the lock dies with the
     /// description's last reference.
     Ofd(usize),
+    /// Every NT byte-range lock of the inode, seen by record locks as the
+    /// locks of this one foreign owner (`nt.rs`).
+    Nt,
 }
 
 impl RecordOwner {

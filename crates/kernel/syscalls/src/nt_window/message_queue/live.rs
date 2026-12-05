@@ -21,9 +21,12 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         queue_raw::POST_THREAD_MESSAGE => Some(post_thread(arg(0) as u32, arg(1) as u32, arg(2), arg(3))),
         queue_raw::REPLY_MESSAGE => Some(reply(arg(0))),
         queue_raw::MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX =>
-            Some(msg_wait(arg(0) as u32, arg(1), arg(2) as u32, arg(3) as u32) as u64),
-        queue_raw::WAIT_MESSAGE =>
-            Some(wait::wait_message_result(msg_wait(0, 0, wait::INFINITE, queue_status::QS_ALLINPUT))),
+            Some(msg_wait(arg(0) as u32, arg(1), arg(2) as u32, arg(3) as u32)),
+        queue_raw::WAIT_MESSAGE => {
+            let status = msg_wait(0, 0, wait::INFINITE, queue_status::QS_ALLINPUT);
+            // A restart code passes through; any other status is one value.
+            Some(if status > u64::from(u32::MAX) { status } else { wait::wait_message_result(status as u32) })
+        }
         queue_raw::SCHEDULE_DISPATCH_NOTIFICATION => Some(schedule_dispatch_notification(arg(0))),
         queue_raw::MESSAGE_BEEP => Some(message_beep()),
         queue_raw::MODIFY_USER_STARTUP_INFO_FLAGS => Some(modify_startup_info_flags(arg(0) as u32, arg(1) as u32)),

@@ -7,7 +7,6 @@ use syscall::nt::{NtCall, NtService};
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
-const STATUS_ALERTED: u64 = 0x0000_0101;
 const FORCE_DEBUG_INFO: u32 = 0x1000_0000;
 
 /// Dispatch the 64-bit user-layout critical-section operations.
@@ -89,9 +88,9 @@ fn enter(critical: u64) -> u64 {
     }
     let native = sched::nt_object::NtHandle::from_raw(raw);
     let Some(object) = table.get(native, SYNCHRONIZE) else { return STATUS_INVALID_PARAMETER; };
-    let Some(mutant) = object.mutant() else { return STATUS_INVALID_PARAMETER; };
-    let outcome = unsafe { mutant.wait(cur.tid as u64, 0, timekeeper::monotonic_ns) };
-    if outcome != sched::WaitOutcome::Ready { return STATUS_ALERTED; }
+    if object.mutant().is_none() { return STATUS_INVALID_PARAMETER; }
+    let status = crate::nt_wait::wait(&cur, alloc::vec![object], sched::nt_object::SelectOp::Any, false, None);
+    if status != crate::nt_wait_handles::STATUS_WAIT_0 && status != crate::nt_wait_handles::STATUS_ABANDONED_WAIT_0 { return status; }
     if uaccess::put_user_u64(owner_address, cur.tid as u64).is_err() || uaccess::put_user_u32(recursion_address, 1).is_err() { return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
 }

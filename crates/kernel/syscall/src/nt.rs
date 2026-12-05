@@ -495,6 +495,14 @@ pub enum NtService {
     NtWaitForDebugEvent = 626,
     /// Continue a taken debug event `(debug, client_id, status)`.
     NtDebugContinue = 627,
+    /// Query an event `(handle, class, info, length, return_length)`.
+    NtQueryEvent = 628,
+    /// Reset an event `(handle)`.
+    NtClearEvent = 629,
+    /// Query a semaphore `(handle, class, info, length, return_length)`.
+    NtQuerySemaphore = 630,
+    /// Query a timer `(handle, class, info, length, return_length)`.
+    NtQueryTimer = 631,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -1221,6 +1229,10 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 625 { return Some(NtCall { service: NtService::NtRemoveProcessDebug, args }); }
     if service == 626 { return Some(NtCall { service: NtService::NtWaitForDebugEvent, args }); }
     if service == 627 { return Some(NtCall { service: NtService::NtDebugContinue, args }); }
+    if service == 628 { return Some(NtCall { service: NtService::NtQueryEvent, args }); }
+    if service == 629 { return Some(NtCall { service: NtService::NtClearEvent, args }); }
+    if service == 630 { return Some(NtCall { service: NtService::NtQuerySemaphore, args }); }
+    if service == 631 { return Some(NtCall { service: NtService::NtQueryTimer, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
         1 => NtService::FreeVirtualMemory,
@@ -1414,7 +1426,7 @@ pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
         NtService::RtlAddAccessDeniedObjectAce => Err(Errno::Enosys),
         NtService::RtlAddAuditAccessObjectAce => Err(Errno::Enosys),
         NtService::RtlAddMandatoryAce => Err(Errno::Enosys),
-        NtService::RtlAcquireSRWLockExclusive | NtService::RtlAcquireSRWLockShared | NtService::RtlReleaseSRWLockExclusive | NtService::RtlReleaseSRWLockShared | NtService::RtlTryAcquireSRWLockExclusive | NtService::RtlWakeConditionVariable | NtService::RtlAddFunctionTable | NtService::RtlDeleteFunctionTable | NtService::RtlInstallFunctionTableCallback | NtService::RtlCompareString | NtService::RtlCopyUnicodeString | NtService::RtlEqualUnicodeString | NtService::RtlComputeCrc32 | NtService::RtlImageRvaToSection | NtService::RtlIsCurrentProcess | NtService::Wcslwr | NtService::NtAlertThreadByThreadId | NtService::NtAlertMultipleThreadByThreadId | NtService::NtWaitForAlertByThreadId | NtService::NtCreateKeyedEvent | NtService::NtOpenKeyedEvent | NtService::NtWaitForKeyedEvent | NtService::NtReleaseKeyedEvent | NtService::NtGetCurrentProcessorNumber | NtService::NtAreMappedFilesTheSame | NtService::NtContinueEx | NtService::NtGetNextThread | NtService::NtInitializeNlsFiles | NtService::NtSetDefaultLocale | NtService::NtSetDefaultUILanguage => Err(Errno::Enosys), NtService::NtOpenIoCompletion | NtService::NtQueryIoCompletion => Err(Errno::Enosys), NtService::NtOpenProcessTokenEx | NtService::NtOpenThreadTokenEx | NtService::NtSuspendProcess | NtService::NtResumeProcess | NtService::NtGetNextProcess | NtService::NtCreateDirectoryObject | NtService::NtNotifyChangeMultipleKeys | NtService::NtLoadKey2 | NtService::NtLoadKeyEx | NtService::NtQueryMultipleValueKey | NtService::NtSetInformationKey | NtService::NtReplaceKey | NtService::NtRestoreKey | NtService::NtCreateKeyTransacted | NtService::NtOpenKeyTransacted | NtService::NtOpenKeyTransactedEx | NtService::NtCreateDebugObject | NtService::NtDebugActiveProcess | NtService::NtRemoveProcessDebug | NtService::NtWaitForDebugEvent | NtService::NtDebugContinue => Err(Errno::Enosys),
+        NtService::RtlAcquireSRWLockExclusive | NtService::RtlAcquireSRWLockShared | NtService::RtlReleaseSRWLockExclusive | NtService::RtlReleaseSRWLockShared | NtService::RtlTryAcquireSRWLockExclusive | NtService::RtlWakeConditionVariable | NtService::RtlAddFunctionTable | NtService::RtlDeleteFunctionTable | NtService::RtlInstallFunctionTableCallback | NtService::RtlCompareString | NtService::RtlCopyUnicodeString | NtService::RtlEqualUnicodeString | NtService::RtlComputeCrc32 | NtService::RtlImageRvaToSection | NtService::RtlIsCurrentProcess | NtService::Wcslwr | NtService::NtAlertThreadByThreadId | NtService::NtAlertMultipleThreadByThreadId | NtService::NtWaitForAlertByThreadId | NtService::NtCreateKeyedEvent | NtService::NtOpenKeyedEvent | NtService::NtWaitForKeyedEvent | NtService::NtReleaseKeyedEvent | NtService::NtGetCurrentProcessorNumber | NtService::NtAreMappedFilesTheSame | NtService::NtContinueEx | NtService::NtGetNextThread | NtService::NtInitializeNlsFiles | NtService::NtSetDefaultLocale | NtService::NtSetDefaultUILanguage => Err(Errno::Enosys), NtService::NtOpenIoCompletion | NtService::NtQueryIoCompletion => Err(Errno::Enosys), NtService::NtOpenProcessTokenEx | NtService::NtOpenThreadTokenEx | NtService::NtSuspendProcess | NtService::NtResumeProcess | NtService::NtGetNextProcess | NtService::NtCreateDirectoryObject | NtService::NtNotifyChangeMultipleKeys | NtService::NtLoadKey2 | NtService::NtLoadKeyEx | NtService::NtQueryMultipleValueKey | NtService::NtSetInformationKey | NtService::NtReplaceKey | NtService::NtRestoreKey | NtService::NtCreateKeyTransacted | NtService::NtOpenKeyTransacted | NtService::NtOpenKeyTransactedEx | NtService::NtCreateDebugObject | NtService::NtDebugActiveProcess | NtService::NtRemoveProcessDebug | NtService::NtWaitForDebugEvent | NtService::NtDebugContinue => Err(Errno::Enosys), NtService::NtQueryEvent | NtService::NtClearEvent | NtService::NtQuerySemaphore | NtService::NtQueryTimer => Err(Errno::Enosys),
         NtService::RtlAddRefActivationContext => Err(Errno::Enosys),
         NtService::RtlAllocateAndInitializeSid => Err(Errno::Enosys),
         NtService::RtlAreAllAccessesGranted => Err(Errno::Enosys),

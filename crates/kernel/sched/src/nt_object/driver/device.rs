@@ -55,7 +55,7 @@ impl NtObject {
         Self::new_driver(NtObjectType::Device, id, DriverObject::Device(Arc::new(NtDriverDevice { manager, deleted: AtomicBool::new(false) })), None)
     }
     pub(super) fn new_device_file(id: u64, device: Arc<NtObject>, options: u32) -> Arc<Self> {
-        Self::new_driver(NtObjectType::File, id, DriverObject::File(Arc::new(NtDeviceFile { device, options, closed: AtomicBool::new(false) })), None)
+        Self::new_driver(NtObjectType::File, id, DriverObject::File(Arc::new(NtDeviceFile { device, options, closed: AtomicBool::new(false) })), Some(super::super::fd_sync()))
     }
     /// A host handle object for IRP `irp`. # C: O(1)
     pub fn new_irp_handle(id: u64, irp: Arc<NtIrp>) -> Arc<Self> {

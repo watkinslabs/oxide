@@ -14,7 +14,11 @@ use super::instance::{NtPipeInstance, NtPipeLocalInfo, NtPipePeek, NtPipeSide};
 use super::io::{Issued, PipeOp};
 use super::super::IoCancel;
 use super::named::NtPipe;
-use super::uapi::{FILE_SYNCHRONOUS_IO, STATUS_ILLEGAL_FUNCTION, STATUS_NOT_SUPPORTED};
+use super::uapi::{CLIENT_PROCESS_ID, FILE_SYNCHRONOUS_IO, FILE_SYNCHRONOUS_IO_ALERT, SERVER_PROCESS_ID, STATUS_ILLEGAL_FUNCTION, STATUS_INFO_LENGTH_MISMATCH, STATUS_NOT_SUPPORTED};
+
+/// How a synchronous issuer's wait for its operation ended.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Retirement { Retired, UserApc, Killed }
 
 pub struct NtPipeEndpoint {
     instance: Arc<NtPipeInstance>,
@@ -73,6 +77,25 @@ impl NtPipeEndpoint {
     /// Retire one held operation as cancelled. # C: O(ops)
     pub fn cancel_op(&self, id: u64) -> bool { self.instance.cancel(self.side, self.generation, |op| op.id() == id) }
 
+    /// Record the process that opened this end. # C: O(1)
+    pub fn set_process(&self, pid: u32) { self.instance.pids[self.side_index()].store(pid, Ordering::Release); }
+
+    fn side_index(&self) -> usize { if self.side == NtPipeSide::Server { 0 } else { 1 } }
+
+    /// `FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE`: `ClientProcessId` or
+    /// `ServerProcessId` (the attribute name with its terminator) as one
+    /// `ULONG`; another name is `STATUS_ILLEGAL_FUNCTION`, an output under
+    /// four bytes `STATUS_INFO_LENGTH_MISMATCH`. # C: O(name)
+    pub fn connection_attribute(&self, name: &[u8], output_length: usize) -> Result<[u8; 4], u32> {
+        let side = match name {
+            CLIENT_PROCESS_ID => 1,
+            SERVER_PROCESS_ID => 0,
+            _ => return Err(STATUS_ILLEGAL_FUNCTION),
+        };
+        if output_length < 4 { return Err(STATUS_INFO_LENGTH_MISMATCH); }
+        Ok(self.instance.pids[side].load(Ordering::Acquire).to_le_bytes())
+    }
+
     pub fn peek(&self, capacity: usize) -> Result<NtPipePeek, u32> { self.instance.peek(self.side, self.generation, capacity) }
     pub fn modes(&self) -> Result<[u32; 2], u32> { self.instance.modes(self.side, self.generation) }
     pub fn set_modes(&self, read_mode: u32, completion_mode: u32) -> u32 {
@@ -80,15 +103,28 @@ impl NtPipeEndpoint {
     }
     pub fn local_information(&self) -> Result<NtPipeLocalInfo, u32> { self.instance.local_information(self.side, self.generation) }
 
-    /// Block until `done` holds after an operation through this end retired.
-    /// Only a fatal signal ends the wait early; returns whether `done` held.
-    /// # Sleeps: yes
+    /// Whether a synchronous wait on this end is alertable. # C: O(1)
+    pub fn alertable(&self) -> bool { self.options & FILE_SYNCHRONOUS_IO_ALERT != 0 }
+
+    /// Block until `done` holds after an operation through this end retired,
+    /// or, on an alertable end (`apc`), until a user APC is queued: the
+    /// operation then stays pending and reports when it retires. Only a
+    /// fatal signal otherwise ends the wait. # Sleeps: yes
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_retired(&self, done: impl FnMut() -> bool) -> bool {
+    pub unsafe fn wait_retired(&self, mut done: impl FnMut() -> bool, apc: Option<&crate::nt_apc::Queue>) -> Retirement {
+        let mut alerted = false;
         // SAFETY: the caller is a native NT service in process context holding
         // no pipe lock; retirement wakes the instance wait list after unlock.
-        let outcome = unsafe { crate::live::wait_event(&self.instance.waiters, crate::WaitState::Killable, 0, || 0, done) };
-        matches!(outcome, crate::WaitOutcome::Ready)
+        let outcome = unsafe { crate::live::wait_event(&self.instance.waiters, crate::WaitState::Killable, 0, || 0, || {
+            if done() { return true; }
+            alerted = apc.is_some_and(|queue| queue.alertable_pending(timekeeper::monotonic_ns()));
+            alerted
+        }) };
+        match outcome {
+            crate::WaitOutcome::Ready if alerted && !done() => Retirement::UserApc,
+            crate::WaitOutcome::Ready => Retirement::Retired,
+            _ => Retirement::Killed,
+        }
     }
 }
 

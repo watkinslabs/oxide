@@ -6,6 +6,7 @@
 //! values and enqueue typed records here.
 
 use alloc::collections::VecDeque;
+use alloc::sync::Weak;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use sync::{Spinlock, TaskList as TaskListClass};
@@ -37,9 +38,15 @@ pub struct Apc {
     pub flags: u32,
 }
 
+/// Owner of a record queued with no owning object.
+const NO_OWNER: u64 = 0;
+
 pub struct Queue {
-    records: Spinlock<VecDeque<Apc>, TaskListClass>,
+    /// Queued records and the object owning each (`NO_OWNER` for none).
+    records: Spinlock<VecDeque<(u64, Apc)>, TaskListClass>,
     delivery_requested: AtomicBool,
+    /// Timers whose expiry queues an APC on this thread.
+    timers: Spinlock<alloc::vec::Vec<Weak<crate::nt_object::NtTimer>>, TaskListClass>,
 }
 
 impl Queue {
@@ -47,6 +54,7 @@ impl Queue {
         Self {
             records: Spinlock::new(VecDeque::new()),
             delivery_requested: AtomicBool::new(false),
+            timers: Spinlock::new(alloc::vec::Vec::new()),
         }
     }
 
@@ -57,20 +65,67 @@ impl Queue {
         if queue.len() >= MAX_QUEUED || queue.try_reserve(1).is_err() {
             return Err(apc);
         }
-        queue.push_back(apc);
+        queue.push_back((NO_OWNER, apc));
         Ok(())
+    }
+
+    /// Queue `apc` owned by `owner`, replacing a record the same owner has
+    /// still queued: one owner has at most one queued APC. # C: O(N_queued)
+    pub fn push_owned(&self, owner: u64, apc: Apc) -> Result<(), Apc> {
+        let mut queue = self.records.lock();
+        if let Some(index) = queue.iter().position(|(held, _)| *held == owner) { queue.remove(index); }
+        if queue.len() >= MAX_QUEUED || queue.try_reserve(1).is_err() { return Err(apc); }
+        queue.push_back((owner, apc));
+        Ok(())
+    }
+
+    /// Register a timer whose expiry queues an APC on this thread. # C: O(N_timers)
+    pub fn add_timer(&self, timer: Weak<crate::nt_object::NtTimer>) {
+        let mut timers = self.timers.lock();
+        timers.retain(|held| held.strong_count() != 0 && !Weak::ptr_eq(held, &timer));
+        timers.push(timer);
+    }
+
+    /// Forget timer `owner` and the APC it still has queued. # C: O(N_queued + N_timers)
+    pub fn remove_timer(&self, owner: u64) {
+        self.timers.lock().retain(|held| held.upgrade().is_some_and(|timer| timer.apc_owner() != owner));
+        let mut queue = self.records.lock();
+        queue.retain(|(held, _)| *held != owner);
+        if queue.is_empty() { self.delivery_requested.store(false, Ordering::Release); }
+    }
+
+    /// Queue the APC of every registered timer expired by `now_ns`. # C: O(N_timers)
+    pub fn poll_timers(&self, now_ns: u64) {
+        if now_ns == 0 { return; }
+        let timers: alloc::vec::Vec<_> = self.timers.lock().iter().filter_map(Weak::upgrade).collect();
+        for timer in timers {
+            if let Some(apc) = timer.take_apc(now_ns) { let _ = self.push_owned(timer.apc_owner(), apc); }
+        }
+    }
+
+    /// Earliest expiry of a registered timer that will queue an APC. # C: O(N_timers)
+    pub fn next_timer_due(&self) -> Option<u64> {
+        let timers: alloc::vec::Vec<_> = self.timers.lock().iter().filter_map(Weak::upgrade).collect();
+        timers.iter().filter_map(|timer| timer.apc_deadline()).min()
+    }
+
+    /// Whether an alertable wait at `now_ns` finds a user APC, timer expiry
+    /// APCs included. # C: O(N_timers)
+    pub fn alertable_pending(&self, now_ns: u64) -> bool {
+        self.poll_timers(now_ns);
+        !self.is_empty()
     }
 
     /// Remove the oldest APC at a user APC delivery point.
     pub fn pop(&self) -> Option<Apc> {
         let mut queue = self.records.lock();
-        let apc = queue.pop_front();
+        let apc = queue.pop_front().map(|(_, apc)| apc);
         if queue.is_empty() { self.delivery_requested.store(false, Ordering::Release); }
         apc
     }
 
     pub fn peek(&self) -> Option<Apc> {
-        self.records.lock().front().copied()
+        self.records.lock().front().map(|(_, apc)| *apc)
     }
 
     pub fn len(&self) -> usize {
@@ -81,13 +136,15 @@ impl Queue {
         self.len() == 0
     }
 
-    /// Observe queued records without arming user-return delivery. # C: O(1)
-    pub fn has_pending(&self) -> bool { !self.is_empty() }
+    /// Observe queued records without arming user-return delivery, timer
+    /// expiry APCs due now included. # C: O(N_timers)
+    pub fn has_pending(&self) -> bool { self.alertable_pending(timekeeper::monotonic_ns()) }
 
     /// Mark APCs already queued on this thread as deliverable by the next
     /// return-to-user pass. A request against an empty queue does not arm a
     /// future APC; a later enqueue needs its own alertable delivery point.
     pub fn request_delivery(&self) -> bool {
+        self.poll_timers(timekeeper::monotonic_ns());
         let queued = !self.records.lock().is_empty();
         self.delivery_requested.store(queued, Ordering::Release);
         queued
@@ -99,7 +156,7 @@ impl Queue {
 
     pub fn peek_deliverable(&self) -> Option<Apc> {
         if !self.delivery_requested.load(Ordering::Acquire) { return None; }
-        self.records.lock().front().copied()
+        self.records.lock().front().map(|(_, apc)| *apc)
     }
 }
 

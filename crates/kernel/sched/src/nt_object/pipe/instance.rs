@@ -61,6 +61,8 @@ pub type NtPipeLocalInfo = [u32; 10];
 pub struct NtPipeInstance {
     pipe: Arc<NtPipe>,
     inner: Spinlock<Inner, TaskListClass>,
+    /// Process id that opened each end, by side (server, client); 0 unset.
+    pub(super) pids: [core::sync::atomic::AtomicU32; 2],
     /// Woken after every retirement so synchronous issuers recheck.
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] pub(super) waiters: WaitList,
 }
@@ -72,6 +74,7 @@ impl NtPipeInstance {
         let server = End::new(FILE_PIPE_LISTENING_STATE, config.message_read(), config.nonblocking(), config.inbound_quota);
         let client = End::new(FILE_PIPE_DISCONNECTED_STATE, false, false, config.outbound_quota);
         Self { pipe, inner: Spinlock::new(Inner { ends: [server, client], listen: Vec::new(), generation: 0, linked: false }),
+            pids: [core::sync::atomic::AtomicU32::new(0), core::sync::atomic::AtomicU32::new(0)],
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] waiters: WaitList::new() }
     }
 
