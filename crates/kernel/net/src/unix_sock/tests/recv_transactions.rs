@@ -48,6 +48,29 @@ fn owned_stream_receive_copies_from_the_queued_allocation() {
 }
 
 #[test]
+fn final_release_waits_for_the_receive_transaction_gate() {
+    let _serial = test_guard();
+    let pair = alloc::sync::Arc::new(UnixPair::new());
+    pair.write_owned(UnixEnd::A, alloc::vec![1u8, 2, 3, 4], 64).unwrap();
+    // SAFETY: hosted test thread owns no spinlock and releases this gate below.
+    let gate = unsafe { pair.recv_gate.lock() };
+    let release = alloc::sync::Arc::clone(&pair);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        release.release_end(UnixEnd::B);
+        done_tx.send(()).unwrap();
+    });
+    started_rx.recv().unwrap();
+    assert!(done_rx.recv_timeout(std::time::Duration::from_millis(20)).is_err(),
+        "teardown must not clear the borrowed receive allocation");
+    drop(gate);
+    done_rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn stream_peek_clones_rights_without_consuming_queue() {
     let _serial = test_guard();
     let pair = UnixPair::new();

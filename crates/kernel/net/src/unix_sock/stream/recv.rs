@@ -137,11 +137,12 @@ impl UnixPair {
         // caller ends its receive instead of sleeping on data it may not glue.
         let ended_at_cursor = run.cause == StopCause::Sender && run.stop <= window.head;
         if ring_off >= data_end && report_count == 0 && !ended_at_cursor { return Ok(None); }
-        // An owned queue chunk is stable behind its Arc while the ring lock is
-        // dropped, so usercopy can read it directly. A range spanning chunks
-        // retains the general snapshot path.
+        // The receive gate excludes every consumer and teardown while the ring
+        // lock is dropped. Writers may move the Vec header in the deque but do
+        // not move or mutate its allocation, so the payload pointer stays live.
         let owned = if ring_off == 0 {
-            g.owned.front().filter(|chunk| take != 0 && take <= chunk.len()).cloned()
+            g.owned.front().filter(|chunk| take != 0 && take <= chunk.len())
+                .map(|chunk| (chunk.as_ptr(), take))
         } else { None };
         // Reserve the fallback snapshot while only the sleepable receive gate
         // is held. Kernel allocation may reclaim and enter the scheduler.
@@ -150,11 +151,14 @@ impl UnixPair {
         // Do not invoke the usercopy while the receive-ring Spinlock is held:
         // a demand fault can enter inode_wait and schedule here.
         drop(g);
-        let result = match owned.as_ref() {
-            Some(chunk) => copy(&chunk[..take], rights_len, cred_out),
+        let result = match owned {
+            Some((ptr, len)) => {
+                // SAFETY: recv_gate excludes queue consumers and teardown; writers only append.
+                let chunk = unsafe { core::slice::from_raw_parts(ptr, len) };
+                copy(chunk, rights_len, cred_out)
+            }
             None => copy(&out, rights_len, cred_out),
         };
-        drop(owned);
         let (copied, commit) = result?;
         let commit = core::cmp::min(commit, take);
         let reached_stop = commit == take && ring_off.saturating_add(take) == cap;
