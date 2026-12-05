@@ -27,7 +27,7 @@ impl Ext4FrameStore {
                 unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
                 return Err(VfsError::Eio);
             }
-            if self.pages.lock().get(&idx).map(|page| page.pa) == Some(pa) { return Ok(pa); }
+            if pmm::setup::file_mapping_matches_index(pa, idx) { return Ok(pa); }
             let _ = pmm::setup::unlock_page(pa);
             // SAFETY: release the transient non-PTE pin acquired above.
             unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }

@@ -188,6 +188,46 @@ pub(crate) static PERM_MARK_COUNT: core::sync::atomic::AtomicUsize =
 pub(crate) static MARK_COUNT: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 
+/// Serializes the rare zero/live transition across MARK_COUNT and the VFS
+/// lockless gate. Event reads never take it.
+static MARK_GATE_UPDATE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+fn lock_mark_gate_update() {
+    while MARK_GATE_UPDATE.compare_exchange_weak(false, true, Ordering::Acquire,
+        Ordering::Relaxed).is_err()
+    {
+        core::hint::spin_loop();
+    }
+}
+
+fn unlock_mark_gate_update() { MARK_GATE_UPDATE.store(false, Ordering::Release); }
+
+pub(crate) fn mark_add_arms(old: usize) -> bool { old == 0 }
+pub(crate) fn mark_remove_disarms(old: usize, removed: usize) -> bool { old == removed }
+
+/// Add live marks and arm the VFS static-key equivalent on the zero-to-live
+/// transition. # C: O(1)
+pub(crate) fn mark_count_add(count: usize) {
+    if count == 0 { return; }
+    lock_mark_gate_update();
+    if mark_add_arms(MARK_COUNT.load(Ordering::Relaxed)) { vfs::set_access_hooks_active(true); }
+    MARK_COUNT.fetch_add(count, Ordering::Release);
+    unlock_mark_gate_update();
+}
+
+/// Remove live marks and disarm the VFS access callbacks when the last mark
+/// leaves. The transition lock makes MARK_COUNT and the VFS gate one published
+/// state without putting any lock on event reads. # C: O(1)
+pub(crate) fn mark_count_remove(count: usize) {
+    if count == 0 { return; }
+    lock_mark_gate_update();
+    let old = MARK_COUNT.fetch_sub(count, Ordering::Release);
+    debug_assert!(old >= count);
+    if mark_remove_disarms(old, count) { vfs::set_access_hooks_active(false); }
+    unlock_mark_gate_update();
+}
+
 /// Event-bit summaries for marks attached above an inode. Linux reaches these
 /// through mount/superblock connectors; a per-bit count keeps this admission
 /// gate exact across mark replacement and removal.

@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sync::Spinlock;
 
@@ -112,6 +112,21 @@ impl sync::LockClass for HookReg { fn rank() -> u16 { 33 } fn name() -> &'static
 
 static HOOKS: Spinlock<InodeHooks, HookReg> = Spinlock::new(InodeHooks::new());
 
+/// Lockless fsnotify activity gate. The callback table is installed at boot,
+/// but a normal system has no live notification mark; do not take the
+/// global registry lock merely to reach the callback's own zero-mark check.
+static ACCESS_HOOKS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Generic observers are also installed lazily. Keep their absent path out of
+/// every successful write without coupling their lifetime to fsnotify marks.
+static DIRENT_OBSERVERS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Publish whether any fsnotify mark can consume open/read/write callbacks.
+/// The fs owner updates this on the global mark-count zero transition. # C: O(1)
+pub fn set_access_hooks_active(active: bool) {
+    ACCESS_HOOKS_ACTIVE.store(active, Ordering::Release);
+}
+
 /// Snapshot installed close hooks before running foreign callbacks. # C: O(1)
 pub(super) fn close_hooks() -> [Option<fn(&InodeRef, bool, &Arc<Dentry>)>; CLOSE_HOOK_SLOTS] {
     HOOKS.lock().close
@@ -180,7 +195,12 @@ pub fn set_dirent_delete_hook(f: fn(&InodeRef, &str, bool)) { HOOKS.lock().diren
 pub fn set_dirent_observer_hook(f: fn(&InodeRef, &str, bool, u32, u32)) {
     let mut h = HOOKS.lock();
     for slot in h.dirent_observers.iter_mut() {
-        if slot.is_none() { *slot = Some(f); return; }
+        if slot.is_none() {
+            *slot = Some(f);
+            drop(h);
+            DIRENT_OBSERVERS_ACTIVE.store(true, Ordering::Release);
+            return;
+        }
     }
     hal::kassert!(false, "DIRENT_OBSERVERS table full");
 }
@@ -261,6 +281,7 @@ pub fn fire_dirent_delete(parent: &InodeRef, leaf: &str, leaf_is_dir: bool) {
 /// Copying the fixed callback array before invocation prevents callbacks from
 /// running under the hook registry lock.
 pub fn fire_dirent_observers(parent: &InodeRef, leaf: &str, leaf_is_dir: bool, action: u32, cookie: u32) {
+    if !DIRENT_OBSERVERS_ACTIVE.load(Ordering::Acquire) { return; }
     let observers = HOOKS.lock().dirent_observers;
     for observer in observers.into_iter().flatten() { observer(parent, leaf, leaf_is_dir, action, cookie); }
 }
@@ -268,7 +289,7 @@ pub fn fire_dirent_observers(parent: &InodeRef, leaf: &str, leaf_is_dir: bool, a
 /// Fire `class` for the entry `dentry` names in its parent directory: the
 /// directory-scoped leg of a change to the entry itself. # C: O(depth 1)
 pub fn fire_dirent_observers_for(dentry: &Arc<Dentry>, class: u32) {
-    if HOOKS.lock().dirent_observers.iter().all(Option::is_none) { return; }
+    if !DIRENT_OBSERVERS_ACTIVE.load(Ordering::Acquire) { return; }
     let (Some(parent), name) = dentry.parent_and_name() else { return };
     let Some(directory) = parent.inode() else { return };
     let is_dir = dentry.inode().is_some_and(|inode| inode.file_type() == crate::FileType::Directory);
@@ -277,18 +298,23 @@ pub fn fire_dirent_observers_for(dentry: &Arc<Dentry>, class: u32) {
 
 /// Fire the IN_OPEN hook (no-op when not installed). # C: O(1)
 pub(crate) fn fire_open_hook(inode: &InodeRef, dentry: &Arc<Dentry>) {
+    if !ACCESS_HOOKS_ACTIVE.load(Ordering::Acquire) { return; }
     let h = HOOKS.lock().open;
     if let Some(f) = h { f(inode, dentry); }
 }
 
 /// Fire the IN_ACCESS hook (no-op when not installed). # C: O(1)
 pub(crate) fn fire_read_hook(inode: &InodeRef, dentry: &Arc<Dentry>) {
+    if !ACCESS_HOOKS_ACTIVE.load(Ordering::Acquire) { return; }
     let h = HOOKS.lock().read;
     if let Some(f) = h { f(inode, dentry); }
 }
 
 /// Fire the IN_MODIFY hook (no-op when not installed). # C: O(1)
 pub(crate) fn fire_write_hook(inode: &InodeRef, dentry: &Arc<Dentry>) {
-    let h = HOOKS.lock().write;
-    if let Some(f) = h { f(inode, dentry); }
+    if ACCESS_HOOKS_ACTIVE.load(Ordering::Acquire) {
+        let h = HOOKS.lock().write;
+        if let Some(f) = h { f(inode, dentry); }
+    }
+    fire_dirent_observers_for(dentry, DIRENT_MODIFY);
 }
