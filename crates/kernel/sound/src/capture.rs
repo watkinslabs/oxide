@@ -21,6 +21,10 @@ struct Cap {
     owner: crate::SoundOwnerKey,
     device: crate::ops::PcmDevice,
     access: u32,
+    format: u32,
+    subformat: u32,
+    rate_num: u32,
+    rate_den: u32,
     channels: u32,
     frame_bytes: u32,
     period_frames: u32,
@@ -31,17 +35,20 @@ struct Cap {
 static CAP: Spinlock<Vec<Cap>, L> = Spinlock::new(Vec::new());
 
 fn initial(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Cap {
-    Cap { owner, device, access: ACCESS_RW_INTERLEAVED, channels: 2, frame_bytes: 4, period_frames: 512, buffer_frames: 1024, rate: 44100, rt: Runtime::new() }
+    Cap { owner, device, access: ACCESS_RW_INTERLEAVED, format: FMT_S16_LE, subformat: 0, rate_num: 44100, rate_den: 1, channels: 2, frame_bytes: 4, period_frames: 512, buffer_frames: 1024, rate: 44100, rt: Runtime::new() }
 }
 
 /// # C: O(cards)
 pub(crate) fn register_card(owner: crate::SoundOwnerKey) {
+    let card = crate::card_number(owner).unwrap_or(0);
     let mut guard = CAP.lock();
     if !guard.iter().any(|c| c.owner == owner) {
         let count = crate::ops::pcm_devices(owner).max(1);
         for device in 0..count {
             if device == 0 || crate::ops::cap_caps_for(owner, device).is_some() {
-                guard.push(initial(owner, device));
+                let mut c = initial(owner, device);
+                c.rt.card = card;
+                guard.push(c);
             }
         }
     }
@@ -58,6 +65,19 @@ pub(crate) fn unregister_card(owner: crate::SoundOwnerKey) {
 /// # C: O(cards)
 pub(crate) fn registered_count() -> usize {
     CAP.lock().len()
+}
+
+/// Run `f` on `device`'s capture runtime and geometry under the registry
+/// lock. # C: O(cards)
+pub(crate) fn with<R>(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice,
+                      f: impl FnOnce(&mut Runtime, crate::substream::HwView) -> R) -> Option<R> {
+    let mut guard = CAP.lock();
+    let c = guard.iter_mut().find(|c| c.owner == owner && c.device == device)?;
+    let hw = crate::substream::HwView {
+        access: c.access, format: c.format, subformat: c.subformat, channels: c.channels, rate: c.rate,
+        rate_num: c.rate_num, rate_den: c.rate_den, period: c.period_frames, buffer: c.buffer_frames,
+    };
+    Some(f(&mut c.rt, hw))
 }
 
 fn is_registered(owner: crate::SoundOwnerKey) -> bool {
@@ -103,7 +123,9 @@ fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBu
             return err(Errno::Enodev);
         };
         c.access = r.access; c.channels = r.channels; c.frame_bytes = r.frame_bytes; c.buffer_frames = r.buffer_frames;
-        c.period_frames = r.period_frames; c.rate = r.rate;
+        c.period_frames = r.period_frames; c.rate = r.rate; c.format = r.format;
+        (c.subformat, c.rate_num, c.rate_den) = (r.subformat, r.rate_num, r.rate_den);
+        c.rt.sw = crate::runtime::SwParams::for_buffer(r.buffer_frames.into());
         c.rt.reset_ptrs(); c.rt.set_state(STATE_SETUP);
     }
     0
@@ -180,7 +202,7 @@ fn pcm_info(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevic
     }
     let b = match UserBuf::new(arg, PCM_INFO_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
     let Some(ident) = crate::ops::identity(owner) else { return err(Errno::Enodev); };
-    crate::pcm_info::write(&b, card, device, STREAM_CAPTURE, &ident);
+    crate::pcm_info::write(&b, &crate::pcm_info::info(owner, card, device, STREAM_CAPTURE, &ident));
     0
 }
 
@@ -197,6 +219,7 @@ fn sw_params(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u6
     let Some(c) = guard.iter_mut().find(|c| c.owner == owner && c.device == device) else { return err(Errno::Enodev); };
     if let Err(e) = c.rt.time.apply_sw(&b) { return err(e); }
     c.rt.set_avail_min(b.r64(SWP_AVAIL_MIN));
+    c.rt.sw = crate::runtime::SwParams::load(&b);
     b.w64(SWP_BOUNDARY, BOUNDARY);
     0
 }
@@ -208,7 +231,10 @@ fn update_locked(c: &mut Cap, elapsed: bool) -> Option<bool> {
     let state = c.rt.state();
     if state != STATE_RUNNING && state != STATE_DRAINING { return Some(false); }
     let g = Geometry { buffer: c.buffer_frames.into(), period: c.period_frames.into(), rate: c.rate };
-    Some(c.rt.update_hw_ptr(pos, g, elapsed))
+    let moved = c.rt.update_hw_ptr(pos, g, elapsed);
+    let err = c.rt.take_ptr_error();
+    crate::pcm_debug::report(c.rt.xrun_debug(), c.rt.card, c.device, true, elapsed, err, false);
+    Some(moved)
 }
 
 /// Refresh `hw_ptr` from the card's capture position (HWSYNC, STATUS, DELAY,
@@ -258,20 +284,15 @@ fn delay(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -
 
 fn status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let b = match UserBuf::new(arg, STATUS_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
+    match status_snap(owner, device) { Some(st) => { st.write(&b); 0 } None => err(Errno::Enodev) }
+}
+
+/// STATUS on the capture substream: refresh, then snapshot. # C: O(1)
+pub(crate) fn status_snap(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Option<crate::runtime::StatusSnap> {
     let _ = update_hw_ptr(owner, device, false);
-    let guard = CAP.lock();
-    let Some(c) = guard.iter().find(|c| c.owner == owner && c.device == device) else {
-        return err(Errno::Enodev);
-    };
-    b.zero(0, STATUS_SIZE);
-    let avail = c.rt.avail(c.buffer_frames, true);
-    b.w32(ST_STATE, c.rt.state());
-    b.w64(ST_APPL_PTR, c.rt.appl_ptr());
-    b.w64(ST_HW_PTR, c.rt.hw_ptr());
-    b.w64(ST_AVAIL, avail);
-    b.w64(ST_AVAIL_MAX, avail);
-    c.rt.time.write_status(&b, c.rt.state());
-    0
+    let mut guard = CAP.lock();
+    let c = guard.iter_mut().find(|c| c.owner == owner && c.device == device)?;
+    Some(c.rt.status(c.buffer_frames, true))
 }
 
 fn sync_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {

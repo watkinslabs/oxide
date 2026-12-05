@@ -89,6 +89,15 @@ impl FileOps for ProcRootOps {
         } else {
             Vec::new()
         };
+        // Entries other subsystems registered under `/proc` (`asound`, `bus`)
+        // are PDEs like the static ones and list beside them.
+        if crate::fs_info::static_entries_visible(&d.info) {
+            let reg = crate::reg::proc_reg();
+            let names = reg.child_names();
+            for name in crate::readdir::proc_root_registry(&names, |n| d.children.contains_key(n)) {
+                if let Some(i) = reg.lookup_path(name) { es.push(CookieEntry::new(String::from(name), i.ino(), i.file_type())); }
+            }
+        }
         // `hidepid` at the VISIBILITY threshold (Linux `proc_pid_readdir` →
         // `has_pid_permissions(fs_info, iter.task, HIDEPID_INVISIBLE)`): a
         // process the reader may not see is left out of the listing entirely.

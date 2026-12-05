@@ -155,6 +155,7 @@ pub const STATE_XRUN: u32 = 4;
 pub const STATE_DRAINING: u32 = 5;
 pub const STATE_PAUSED: u32 = 6;
 pub const STATE_SUSPENDED: u32 = 7;
+pub const STATE_DISCONNECTED: u32 = 8;
 
 // SNDRV_PCM_STREAM_*.
 pub const STREAM_PLAYBACK: i32 = 0;
@@ -164,6 +165,8 @@ pub const STREAM_CAPTURE: i32 = 1;
 pub const PCM_INFO_MMAP: u32 = 0x0000_0001;
 pub const PCM_INFO_MMAP_VALID: u32 = 0x0000_0002;
 pub const PCM_INFO_PAUSE: u32 = 0x0000_0008;
+/// Position known only per completed block (no elapsed-time check).
+pub const PCM_INFO_BATCH: u32 = 0x0000_0010;
 /// The driver must see every application-pointer move: no control-page mmap.
 pub const PCM_INFO_SYNC_APPLPTR: u32 = 0x0000_0020;
 pub const PCM_INFO_INTERLEAVED: u32 = 0x0000_0100;
@@ -224,6 +227,7 @@ pub const TSTAMP_TYPE_MONOTONIC: u32 = 1;
 pub const TSTAMP_TYPE_MONOTONIC_RAW: u32 = 2;
 
 // sw_params offsets (LP64): avail_min@16, start_threshold@32, boundary@64.
+pub const SWP_PERIOD_STEP: usize = 4;
 pub const SWP_AVAIL_MIN: usize = 16;
 pub const SWP_START_THRESHOLD: usize = 32;
 pub const SWP_STOP_THRESHOLD: usize = 40;
@@ -244,6 +248,7 @@ pub const ST_TSTAMP_SEC: usize = 24;
 pub const ST_TSTAMP_NSEC: usize = 32;
 pub const ST_APPL_PTR: usize = 40;
 pub const ST_HW_PTR: usize = 48;
+pub const ST_DELAY: usize = 56;
 pub const ST_AVAIL: usize = 64;
 pub const ST_AVAIL_MAX: usize = 72;
 pub const ST_AUDIO_TSTAMP_DATA: usize = 92;
@@ -288,6 +293,13 @@ pub const PI_CARD: usize = 12;
 pub const PI_ID: usize = 16;       // [64]
 pub const PI_NAME: usize = 80;     // [80]
 pub const PI_SUBNAME: usize = 160; // [32]
+pub const PI_NAME_WIDTH: usize = 80;
+pub const PI_SUBNAME_WIDTH: usize = 32;
+/// `SNDRV_PCM_CLASS_GENERIC` / `SNDRV_PCM_SUBCLASS_GENERIC_MIX`.
+pub const PCM_CLASS_GENERIC: u32 = 0;
+pub const PCM_SUBCLASS_GENERIC_MIX: u32 = 0;
+pub const PI_DEV_CLASS: usize = 192;
+pub const PI_DEV_SUBCLASS: usize = 196;
 pub const PI_SUBDEVICES_COUNT: usize = 200;
 pub const PI_SUBDEVICES_AVAIL: usize = 204;
 pub const PCM_INFO_SIZE: usize = 288;

@@ -17,6 +17,10 @@ extern crate alloc;
 // - `pcm_elapsed`: driver period-elapsed entry and PCM poll readiness.
 // - `pcm_wait`: substream state decisions (XRUN, drain done, wake ladder, HWSYNC).
 // - `pcm_sleep`: per-substream sleep a blocking transfer or drain waits on.
+// - `pcm_debug`: per-stream `xrun_debug` level and its XRUN/pointer reports.
+// - `substream`: direction-independent open bookkeeping and read-only view.
+// - `asound_text`: `/proc/asound` file bodies in their exact text formats.
+// - `asound_proc`: `/proc/asound` registration and per-card entries.
 // - `pcm`,`capture`,`control`,`oss`,`ops`,`uapi`: ALSA/OSS functional groups.
 // - `pcm_interval`: snd_mask/snd_interval arithmetic the parameter rules apply.
 // - `pcm_channel`: CHANNEL_INFO areas and STATUS_EXT, shared by both stream directions.
@@ -33,6 +37,10 @@ mod pcm_hwptr;
 mod pcm_elapsed;
 mod pcm_wait;
 mod pcm_sleep;
+mod pcm_debug;
+mod substream;
+mod asound_text;
+mod asound_proc;
 pub mod uapi;
 pub mod format;
 pub mod windows;
@@ -52,6 +60,7 @@ pub use cards::{cancel_card_reservation, card_number, owner, register_card, rese
 pub use device::{handle_ioctl, mmap_admission};
 pub use identity::CardIdentity;
 pub use pcm_elapsed::period_elapsed;
+pub use asound_proc::init as proc_init;
 
 #[cfg(test)]
 mod tests;

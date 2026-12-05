@@ -61,10 +61,19 @@ impl FileOps for SndFileOps {
         Ok(pa.map(|pa| vfs::SharedFrame { pa, map_ref_held: false }))
     }
 
-    /// A control descriptor's last close releases its element locks. # C: O(locks)
+    /// A PCM open records the substream's opener. # C: O(cards)
+    fn on_open_file(&self, file: &File) -> KResult<()> {
+        let data = file.inode().private::<SndData>().ok_or(VfsError::Einval)?;
+        if let Some((device, capture)) = pcm_kind(data.minor) { crate::substream::open(data.owner, device, capture); }
+        Ok(())
+    }
+
+    /// A control descriptor's last close releases its element locks; a PCM
+    /// descriptor's gives up its hold on the substream. # C: O(locks)
     fn on_release_file(&self, file: &File) {
         if let Some(data) = file.inode().private::<SndData>() {
             if data.minor == MINOR_CONTROL { crate::control::release(data.owner, file); }
+            if let Some((device, capture)) = pcm_kind(data.minor) { crate::substream::release(data.owner, device, capture); }
         }
     }
 
@@ -255,13 +264,21 @@ fn alsa_node_name(card: u32, minor: u64) -> String {
     }
 }
 
+/// ALSA character major.
+const ALSA_MAJOR: u32 = 116;
+/// Minors one card owns, and the offsets of its PCM ranges within them.
+const ALSA_MINORS_PER_CARD: u32 = 32;
+const ALSA_MINOR_PCM_PLAYBACK: u32 = 16;
+const ALSA_MINOR_PCM_CAPTURE: u32 = 24;
+
+/// Static ALSA minor numbering: the control node first, then one minor per
+/// PCM device in the card's playback and capture ranges. # C: O(1)
 fn alsa_dev_t(card: u32, minor: u64) -> (u32, u32) {
-    let base = card.checked_mul(32).expect("sound card minor overflow");
-    match minor {
-        MINOR_CONTROL => (116, base),
-        _ if pcm_kind(minor).is_some_and(|(_, capture)| !capture) => (116, base + 16 + ((minor - MINOR_PCM_P) / PCM_MINOR_STRIDE) as u32 * 8),
-        _ if pcm_kind(minor).is_some_and(|(_, capture)| capture) => (116, base + 24 + ((minor - MINOR_PCM_C) / PCM_MINOR_STRIDE) as u32 * 8),
-        _ => (116, base + minor as u32),
+    let base = card.checked_mul(ALSA_MINORS_PER_CARD).expect("sound card minor overflow");
+    match pcm_kind(minor) {
+        Some((device, false)) => (ALSA_MAJOR, base + ALSA_MINOR_PCM_PLAYBACK + device),
+        Some((device, true)) => (ALSA_MAJOR, base + ALSA_MINOR_PCM_CAPTURE + device),
+        None => (ALSA_MAJOR, base + minor as u32),
     }
 }
 
@@ -317,6 +334,23 @@ fn push_sound_node(
         }
         None => false,
     }
+}
+
+/// The ALSA minors a card's published nodes occupy, as `/proc/asound/devices`
+/// lists them (OSS nodes have their own major and are not listed). # C: O(nodes)
+pub(crate) fn minor_rows(card: u32, nodes: &[Arc<drv::Device>]) -> Vec<crate::asound_text::MinorRow> {
+    use crate::asound_text::{MinorKind, MinorRow};
+    nodes.iter().filter_map(|node| {
+        let (major, minor) = node.dev_t?;
+        if major != ALSA_MAJOR { return None; }
+        let sound_minor = u64::from(node.class);
+        let (device, kind) = match pcm_kind(sound_minor) {
+            Some((device, capture)) => (Some(device), if capture { MinorKind::Capture } else { MinorKind::Playback }),
+            None if sound_minor == MINOR_CONTROL => (None, MinorKind::Control),
+            None => return None,
+        };
+        Some(MinorRow { minor, card, device, kind })
+    }).collect()
 }
 
 /// # C: O(1)

@@ -101,6 +101,10 @@ fn pcm_devices_are_enumerated_and_published_independently() {
     let added = ADDED.lock().clone();
     assert!(has_name(&added, "snd/pcmC0D1p"));
     assert!(has_name(&added, "snd/pcmC0D1c"));
+    // One ALSA minor per PCM device inside the card's playback (16..24) and
+    // capture (24..32) ranges: device 1 playback must not land on capture 0.
+    assert!(has_node(&added, "snd/pcmC0D1p", (116, 17)));
+    assert!(has_node(&added, "snd/pcmC0D1c", (116, 25)));
 
     assert!(unregister_card(owner_id));
     let _ = ops::clear(owner_id);

@@ -18,6 +18,8 @@ pmm     = { path = "../mm-pmm" }
 klog    = { path = "../../shared/klog" }
 sched   = { path = "../sched" }
 timekeeper = { path = "../timekeeper" }
+procfs  = { path = "../procfs" }
+kernfs  = { path = "../kernfs" }
 
 [features]
 default = []

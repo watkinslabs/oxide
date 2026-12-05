@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::string::String;
 use std::vec::Vec;
 
-use procfs::readdir::{decimal_name, emit_resolved, proc_root_dynamic, push_resolved, PROC_SELF, PROC_THREAD_SELF};
+use procfs::readdir::{decimal_name, emit_resolved, proc_root_dynamic, proc_root_registry, push_resolved, PROC_SELF, PROC_THREAD_SELF};
 use vfs::{CookieEntry, DirContext, DirEmit, FileType};
 
 /// Inode numbers `/proc`'s root hands out, so no entry can accidentally test
@@ -155,6 +155,16 @@ fn the_dynamic_entry_set_is_exactly_the_two_magic_links_plus_every_live_pid() {
         std::vec![PROC_SELF, PROC_THREAD_SELF, "7", "9"]);
     assert_eq!(es.iter().map(|e| e.1).collect::<Vec<_>>(),
         std::vec![FileType::Symlink, FileType::Symlink, FileType::Directory, FileType::Directory]);
+}
+
+#[test]
+fn registry_entries_list_beside_the_static_ones_without_duplicates() {
+    // `/proc/asound` and `/proc/bus` are registered by their subsystems, not
+    // by procfs; a root listing must show them once, never repeat a static
+    // child that procfs already holds, and never repeat the magic links.
+    let reg: Vec<String> = ["asound", "bus", "net", "self", "sys"].iter().map(|n| String::from(*n)).collect();
+    let got = proc_root_registry(&reg, |n| n == "net" || n == "sys");
+    assert_eq!(got, std::vec!["asound", "bus"]);
 }
 
 // ------------------------------------------------------------ pagination --
