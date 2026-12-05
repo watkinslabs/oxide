@@ -33,6 +33,7 @@ pub fn mark_inode_dirty_on(sb: Option<&crate::superblock::SuperBlock>, inode: &I
     flags: u32, now_ns: u64)
 {
     let t = mark_dirty_transition(inode.i_state(), flags);
+    if !t.changed && t.clear == 0 && t.notify == 0 { return; }
     if t.clear != 0 { inode.set_state(0, t.clear); inode.set_dirtied_time_when(0); }
     if t.notify != 0 {
         if let Some(sb) = sb { sb.dirty_inode(inode, t.notify); }
