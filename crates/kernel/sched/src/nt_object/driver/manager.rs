@@ -101,6 +101,7 @@ impl NtDeviceManager {
                 NamedObjectState::Created => namespace::make_permanent(&device),
                 NamedObjectState::Existing | NamedObjectState::TypeMismatch => return Err(STATUS_OBJECT_NAME_COLLISION),
                 NamedObjectState::ParentMissing => return Err(STATUS_OBJECT_PATH_NOT_FOUND),
+                NamedObjectState::ParentNotDirectory => return Err(STATUS_OBJECT_TYPE_MISMATCH),
             }
         }
         let mut st = self.state.lock();

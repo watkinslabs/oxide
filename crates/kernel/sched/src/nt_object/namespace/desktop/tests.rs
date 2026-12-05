@@ -15,7 +15,9 @@ fn desktop_publication_reuses_canonical_namespace_identity_and_checks_parent() {
     let wrong=NtObject::new_desktop(1004,NtObject::new(NtObjectType::WindowStation,1001)).unwrap();
     assert!(matches!(publish_desktop(name,wrong),Err(DesktopPublishError::WrongStation)));
     assert!(matches!(publish_desktop("\\Windows\\absent_station\\Default",first.clone()),Err(DesktopPublishError::ParentMissing)));
-    assert!(matches!(publish_desktop("\\Windows\\..\\Default",first),Err(DesktopPublishError::InvalidPath)));
+    // `..` is an ordinary name element, so it names an absent station.
+    assert!(matches!(publish_desktop("\\Windows\\..\\Default",first.clone()),Err(DesktopPublishError::ParentMissing)));
+    assert!(matches!(publish_desktop("\\Windows\\\\Default",first),Err(DesktopPublishError::InvalidPath)));
 }
 
 /// A closed desktop's name is gone: reopening creates a new desktop, while a

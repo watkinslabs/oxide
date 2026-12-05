@@ -17,10 +17,7 @@ pub const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 pub const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub const STATUS_INVALID_PARAMETER_1: u64 = 0xc000_00ef;
 pub const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
-pub const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 pub const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
-pub const STATUS_OBJECT_NAME_COLLISION: u64 = 0xc000_0035;
-pub const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 
 #[cfg(test)]
 pub use crate::nt_access::{KEYEDEVENT_ALL_ACCESS, KEYEDEVENT_WAIT, KEYEDEVENT_WAKE,
@@ -73,19 +70,7 @@ fn create(handle: u64, desired_access: u32, attributes: u64, flags: u64) -> u64 
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
     let Some(access) = admitted_access(desired_access) else { return STATUS_INVALID_PARAMETER; };
-    if crate::nt_directory::names_object(attributes) {
-        let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
-        let (object, state) = sched::nt_object::create_keyed_event(&path);
-        if state == sched::nt_object::NamedObjectState::TypeMismatch { return STATUS_OBJECT_TYPE_MISMATCH; }
-        if state == sched::nt_object::NamedObjectState::ParentMissing { return STATUS_OBJECT_NAME_NOT_FOUND; }
-        let Some(native) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
-        if uaccess::put_user_u64(handle, u64::from(native.raw())).is_err() { let _ = table.close(native); return STATUS_INVALID_PARAMETER; }
-        return if state == sched::nt_object::NamedObjectState::Existing { STATUS_OBJECT_NAME_COLLISION } else { STATUS_SUCCESS };
-    }
-    let object = table.new_keyed_event();
-    let Some(native) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
-    if uaccess::put_user_u64(handle, u64::from(native.raw())).is_err() { let _ = table.close(native); return STATUS_INVALID_PARAMETER; }
-    STATUS_SUCCESS
+    crate::nt_named_object::create(&table, attributes, handle, table.new_keyed_event(), access)
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -93,15 +78,8 @@ fn open(handle: u64, desired_access: u32, attributes: u64) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
-    if attributes == 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(path) = crate::nt_directory::resolve_object_path(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
-    let Some(object) = sched::nt_object::lookup_object(&path, sched::nt_object::NtObjectType::KeyedEvent) else {
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    };
-    let Some(access) = admitted_access(desired_access) else { return STATUS_INVALID_PARAMETER; };
-    let Some(native) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
-    if uaccess::put_user_u64(handle, u64::from(native.raw())).is_err() { let _ = table.close(native); return STATUS_INVALID_PARAMETER; }
-    STATUS_SUCCESS
+    if admitted_access(desired_access).is_none() { return STATUS_INVALID_PARAMETER; }
+    crate::nt_named_object::open(&table, attributes, handle, sched::nt_object::NtObjectType::KeyedEvent, desired_access)
 }
 
 #[cfg(target_os = "oxide-kernel")]

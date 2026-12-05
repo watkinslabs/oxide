@@ -9,7 +9,10 @@ fn a_held_name_opens_only_a_same_typed_object_under_openif() {
     assert_eq!(named_create(NamedObjectState::Existing, 0), (STATUS_OBJECT_NAME_COLLISION, false));
     assert_eq!(named_create(NamedObjectState::TypeMismatch, OBJ_OPENIF), (STATUS_OBJECT_TYPE_MISMATCH, false));
     assert_eq!(named_create(NamedObjectState::TypeMismatch, 0), (STATUS_OBJECT_NAME_COLLISION, false));
-    assert_eq!(named_create(NamedObjectState::ParentMissing, OBJ_OPENIF), (STATUS_OBJECT_NAME_NOT_FOUND, false));
+    // A directory missing before the last element is an absent path; a
+    // non-directory there cannot hold a name.
+    assert_eq!(named_create(NamedObjectState::ParentMissing, OBJ_OPENIF), (STATUS_OBJECT_PATH_NOT_FOUND, false));
+    assert_eq!(named_create(NamedObjectState::ParentNotDirectory, OBJ_OPENIF), (STATUS_OBJECT_TYPE_MISMATCH, false));
 }
 
 #[test]
@@ -54,5 +57,109 @@ fn symbolic_links_created_permanent_keep_their_name() {
     assert_eq!(symbolic_link_create(NamedObjectState::Existing, device_link), (STATUS_SUCCESS, true, false));
     assert_eq!(symbolic_link_create(NamedObjectState::Existing, OBJ_PERMANENT), (STATUS_OBJECT_NAME_COLLISION, false, false));
     assert_eq!(symbolic_link_create(NamedObjectState::TypeMismatch, device_link), (STATUS_OBJECT_TYPE_MISMATCH, false, false));
-    assert_eq!(symbolic_link_create(NamedObjectState::ParentMissing, device_link), (STATUS_OBJECT_NAME_NOT_FOUND, false, false));
+    assert_eq!(symbolic_link_create(NamedObjectState::ParentMissing, device_link), (STATUS_OBJECT_PATH_NOT_FOUND, false, false));
+}
+
+// Create and open over the shared namespace and a real handle table.
+
+use sched::nt_object::{NtHandleTable, NtObjectType};
+const STATUS_OBJECT_PATH_SYNTAX_BAD: u64 = crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD;
+const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+const OBJ_INHERIT: u32 = 0x2;
+const MUTANT_ALL_ACCESS: u32 = 0x001f_0001;
+
+fn path(name: &str, attributes: u32) -> alloc::string::String {
+    resolve_joined(Some(sched::nt_object::BASE_NAMED_OBJECTS), name, attributes).unwrap()
+}
+
+/// `CreateMutex("Global\\x")` twice: kernelbase passes `OBJ_OPENIF` and the
+/// session directory as root. The second create returns a handle to the same
+/// object with `STATUS_OBJECT_NAME_EXISTS` (`ERROR_ALREADY_EXISTS`); without
+/// `OBJ_OPENIF` the held name is a collision that installs no handle.
+#[test]
+fn a_held_name_reopens_under_openif_and_otherwise_installs_nothing() {
+    let table = NtHandleTable::new();
+    let name = path("Global\\b3916_global_mutex", OBJ_OPENIF);
+    assert_eq!(name, "\\BaseNamedObjects\\b3916_global_mutex");
+    let (first, status) = create_in(&table, Some(&name), OBJ_OPENIF, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create).unwrap();
+    assert_eq!(status, STATUS_SUCCESS);
+    let again = path("Local\\b3916_global_mutex", OBJ_OPENIF);
+    let (second, status) = create_in(&table, Some(&again), OBJ_OPENIF, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create).unwrap();
+    assert_eq!(status, STATUS_OBJECT_NAME_EXISTS);
+    assert!(alloc::sync::Arc::ptr_eq(&table.get(first, 0).unwrap(), &table.get(second, 0).unwrap()));
+    let live = table.live_handle_count();
+    assert_eq!(create_in(&table, Some(&name), 0, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create).err(), Some(STATUS_OBJECT_NAME_COLLISION));
+    assert_eq!(create_in(&table, Some(&name), OBJ_OPENIF, table.new_event(true, false), 0x001f_0003, named_create).err(), Some(STATUS_OBJECT_TYPE_MISMATCH));
+    assert_eq!(table.live_handle_count(), live, "a refused create leaves no handle behind");
+    assert!(table.close(first) && table.close(second));
+    assert!(sched::nt_object::lookup_named(&name).is_none(), "the last close drops a temporary name");
+}
+
+#[test]
+fn an_unrooted_relative_name_is_a_syntax_error() {
+    assert_eq!(resolve_joined(None, "b3916_x", OBJ_OPENIF), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    assert_eq!(resolve_joined(Some("\\BaseNamedObjects"), "\\b3916_x", 0), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    assert_eq!(resolve_joined(Some("\\BaseNamedObjects"), "a\\\\b", 0), Err(STATUS_OBJECT_NAME_INVALID));
+}
+
+/// Open statuses in order: absent name, absent directory, other type, no
+/// right; `MAXIMUM_ALLOWED` grants every right of the type.
+#[test]
+fn open_reports_name_path_type_then_access() {
+    let table = NtHandleTable::new();
+    let name = path("b3916_open_event", 0);
+    let (event, _) = create_in(&table, Some(&name), 0, table.new_event(true, false), 0x001f_0003, named_create).unwrap();
+    assert_eq!(open_in(&table, &path("b3916_absent", 0), 0, NtObjectType::Event, 0x0010_0000).err(), Some(STATUS_OBJECT_NAME_NOT_FOUND));
+    assert_eq!(open_in(&table, &path("b3916_absent_dir\\x", 0), 0, NtObjectType::Event, 0x0010_0000).err(), Some(STATUS_OBJECT_PATH_NOT_FOUND));
+    assert_eq!(open_in(&table, &name, 0, NtObjectType::Mutant, 0x0010_0000).err(), Some(STATUS_OBJECT_TYPE_MISMATCH));
+    assert_eq!(open_in(&table, &name, 0, NtObjectType::Event, 0).err(), Some(STATUS_ACCESS_DENIED));
+    let opened = open_in(&table, &name, 0, NtObjectType::Event, 0x0200_0000).unwrap();
+    assert_eq!(table.access(opened), Some(crate::nt_access::EVENT_ALL_ACCESS));
+    let generic = open_in(&table, &name, 0, NtObjectType::Event, 0x4000_0000).unwrap();
+    assert_eq!(table.access(generic), Some(crate::nt_access::STANDARD_RIGHTS_WRITE | crate::nt_access::EVENT_MODIFY_STATE));
+    for handle in [event, opened, generic] { assert!(table.close(handle)); }
+}
+
+/// `OBJ_INHERIT` makes the created or opened handle inheritable, whatever the
+/// object type.
+#[test]
+fn obj_inherit_reaches_created_and_opened_handles_of_every_type() {
+    let table = NtHandleTable::new();
+    let name = path("b3916_inherit_mutex", 0);
+    let (created, _) = create_in(&table, Some(&name), OBJ_INHERIT, table.new_mutant(None), MUTANT_ALL_ACCESS, named_create).unwrap();
+    let (unnamed, _) = create_in(&table, None, OBJ_INHERIT, table.new_semaphore(0, 1), 0x001f_0003, named_create).unwrap();
+    let opened = open_in(&table, &name, OBJ_INHERIT, NtObjectType::Mutant, MUTANT_ALL_ACCESS).unwrap();
+    let plain = open_in(&table, &name, 0, NtObjectType::Mutant, MUTANT_ALL_ACCESS).unwrap();
+    assert_eq!(table.flags(created), Some(crate::nt_duplicate_policy::HANDLE_FLAG_INHERIT));
+    assert_eq!(table.flags(unnamed), Some(crate::nt_duplicate_policy::HANDLE_FLAG_INHERIT));
+    assert_eq!(table.flags(opened), Some(crate::nt_duplicate_policy::HANDLE_FLAG_INHERIT));
+    assert_eq!(table.flags(plain), Some(0));
+    for handle in [created, unnamed, opened, plain] { assert!(table.close(handle)); }
+}
+
+/// `OBJ_PERMANENT` keeps a created name after its last handle closes.
+#[test]
+fn a_permanent_name_outlives_its_handles_and_a_temporary_one_does_not() {
+    let table = NtHandleTable::new();
+    let permanent = path("b3916_permanent", 0);
+    let temporary = path("b3916_temporary", 0);
+    let (a, _) = create_in(&table, Some(&permanent), OBJ_PERMANENT, table.new_event(true, false), 0x001f_0003, named_create).unwrap();
+    let (b, _) = create_in(&table, Some(&temporary), 0, table.new_event(true, false), 0x001f_0003, named_create).unwrap();
+    let object = table.get(a, 0).unwrap();
+    assert!(table.close(a) && table.close(b));
+    assert!(sched::nt_object::lookup_named(&permanent).is_some());
+    assert!(sched::nt_object::lookup_named(&temporary).is_none());
+    sched::nt_object::unlink(&object);
+}
+
+/// Names compare exactly unless `OBJ_CASE_INSENSITIVE` asks otherwise.
+#[test]
+fn case_sensitivity_follows_the_attributes() {
+    let table = NtHandleTable::new();
+    let name = path("B3916Exact", 0);
+    let (event, _) = create_in(&table, Some(&name), 0, table.new_event(true, false), 0x001f_0003, named_create).unwrap();
+    let lower = path("b3916exact", 0);
+    assert_eq!(open_in(&table, &lower, 0, NtObjectType::Event, 0x0010_0000).err(), Some(STATUS_OBJECT_NAME_NOT_FOUND));
+    let folded = open_in(&table, &lower, OBJ_CASE_INSENSITIVE, NtObjectType::Event, 0x0010_0000).unwrap();
+    assert!(table.close(event) && table.close(folded));
 }

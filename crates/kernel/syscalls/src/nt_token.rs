@@ -56,15 +56,20 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             // the impersonation level a duplicate is made at; a caller that
             // asks for one is not making an error. The effective-only word is
             // a BOOLEAN, so only its low byte is the caller's value.
-            let _ = (attributes, effective_only);
+            let _ = effective_only;
             if !crate::nt_token_args::duplicate_type_admitted(u64::from(token_type))
-                || access & !TOKEN_ALL_ACCESS != 0 { return Some(STATUS_INVALID_PARAMETER); }
+                || !crate::nt_access::TOKEN.admitted(access) { return Some(STATUS_INVALID_PARAMETER); }
             let native = sched::nt_object::NtHandle::from_raw(token);
             let Some(object) = table.get(native, TOKEN_DUPLICATE) else {
                 return Some(if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE });
             };
             let Some(token) = object.token() else { return Some(STATUS_INVALID_HANDLE); };
+            // No rights asked copies the source handle's; others map through
+            // the token type, MAXIMUM_ALLOWED meaning every right.
+            let access = if access == 0 { table.access(native).unwrap_or(0) } else { crate::nt_access::handle_access(&crate::nt_access::TOKEN, access) };
             let Some(new_handle) = table.insert(table.duplicate_token(token), access) else { return Some(STATUS_INVALID_PARAMETER); };
+            let flags = if attributes == 0 { 0 } else { uaccess::get_user_u32(attributes + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0) };
+            let _ = table.set_flags(new_handle, crate::nt_named_create::handle_flags(flags));
             if uaccess::put_user_u64(handle.as_u64(), u64::from(new_handle.raw())).is_err() {
                 let _ = table.close(new_handle);
                 return Some(STATUS_ACCESS_VIOLATION);
@@ -72,11 +77,11 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             Some(STATUS_SUCCESS)
         }
         NtObjectCall::OpenProcessToken { process, desired_access, handle } => {
-            if process != CURRENT_PROCESS || desired_access & !TOKEN_ALL_ACCESS != 0 { return Some(STATUS_INVALID_PARAMETER); }
+            if process != CURRENT_PROCESS || !crate::nt_access::TOKEN.admitted(desired_access) { return Some(STATUS_INVALID_PARAMETER); }
             insert_token(&cur, desired_access, handle, &table)
         }
         NtObjectCall::OpenThreadToken { thread, desired_access, open_as_self, handle } => {
-            if thread != CURRENT_THREAD || open_as_self > 1 || desired_access & !TOKEN_ALL_ACCESS != 0 { return Some(STATUS_INVALID_PARAMETER); }
+            if thread != CURRENT_THREAD || open_as_self > 1 || !crate::nt_access::TOKEN.admitted(desired_access) { return Some(STATUS_INVALID_PARAMETER); }
             insert_token(&cur, desired_access, handle, &table)
         }
         NtObjectCall::QueryToken { token, class, info, length, return_length } => {
@@ -345,7 +350,7 @@ fn allocate_luid(call: NtCall) -> u64 {
 
 /// The caller's own token, built from its live credentials. Opening one and
 /// naming one answer the same token, so both reach it here.
-fn own_token(cur: &sched::Task, table: &sched::nt_object::NtHandleTable) -> alloc::sync::Arc<sched::nt_object::NtObject> {
+pub(crate) fn own_token(cur: &sched::Task, table: &sched::nt_object::NtHandleTable) -> alloc::sync::Arc<sched::nt_object::NtObject> {
     let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
     let gid = cur.security.creds.egid.load(core::sync::atomic::Ordering::Acquire);
     // The shared identity names the groups and privileges, so the registry
@@ -355,6 +360,7 @@ fn own_token(cur: &sched::Task, table: &sched::nt_object::NtHandleTable) -> allo
 }
 
 fn insert_token(cur: &sched::Task, access: u32, output: syscall::UserPtr<u32>, table: &sched::nt_object::NtHandleTable) -> Option<u64> {
+    let access = match crate::nt_access::open_access(&crate::nt_access::TOKEN, access) { Ok(access) => access, Err(status) => return Some(status) };
     let object = own_token(cur, table);
     let Some(handle) = table.insert(object, access) else { return Some(STATUS_INVALID_PARAMETER); };
     if uaccess::put_user_u64(output.as_u64(), u64::from(handle.raw())).is_err() { let _ = table.close(handle); return Some(STATUS_INVALID_PARAMETER); }

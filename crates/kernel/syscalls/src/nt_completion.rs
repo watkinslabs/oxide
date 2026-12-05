@@ -11,8 +11,6 @@ const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_TIMEOUT: u64 = 0x0000_0102;
 /// A remover whose port lost its last handle while it waited.
 const STATUS_ABANDONED_WAIT_0: u64 = 0x0000_0080;
-const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
-const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 use crate::nt_access::{IO_COMPLETION, IO_COMPLETION_MODIFY_STATE};
 
 pub fn dispatch(call: NtCall) -> Option<u64> {
@@ -31,17 +29,10 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
 fn create_io_completion(call: NtCall) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() || call.args.a0 == 0 { return STATUS_INVALID_PARAMETER; }
-    // A named port needs a namespace owner for the completion type; claiming
-    // the name silently would publish nothing under it.
-    if call.args.a2 != 0 { return STATUS_NOT_IMPLEMENTED; }
     let Some(granted_access) = IO_COMPLETION.grant(crate::nt_obj_sig::ulong(call.args.a1)) else { return STATUS_INVALID_PARAMETER; };
     let table = cur.thread_group.nt_handles();
     let object = table.new_completion_port(crate::nt_obj_sig::ulong(call.args.a3));
-    let Some(native) = table.insert(object, granted_access) else { return STATUS_NO_MEMORY; };
-    if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() {
-        let _ = table.close(native); return STATUS_INVALID_PARAMETER;
-    }
-    STATUS_SUCCESS
+    crate::nt_named_object::create(&table, call.args.a2, call.args.a0, object, granted_access)
 }
 
 /// Post one completion packet from the five-argument service shape. The key,

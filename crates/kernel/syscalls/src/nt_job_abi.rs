@@ -14,10 +14,8 @@ pub(crate) const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 pub(crate) const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 pub(crate) const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 pub(crate) const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
-pub(crate) const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 pub(crate) const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 pub(crate) const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
-pub(crate) const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 pub(crate) const STATUS_PROCESS_IS_TERMINATING: u64 = 0xc000_010a;
 
 pub(crate) const BASIC_ACCOUNTING: u32 = 1;

@@ -167,6 +167,8 @@ mod nt_semaphore;
 mod nt_job;
 mod nt_job_abi;
 mod nt_named_create;
+mod nt_named_object;
+mod nt_named_services;
 // Object services a launcher calls before its image handoff (`31ab§3`).
 mod nt_prelaunch;
 pub mod arch_prctl_abi;

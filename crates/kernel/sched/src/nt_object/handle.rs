@@ -372,9 +372,22 @@ impl NtHandleTable {
         Some(())
     }
 
+    /// Give a live, closable handle new rights and flags in place: a
+    /// same-process duplicate that closes its source keeps the source's value.
+    /// # C: O(1)
+    pub fn reassign(&self, handle: NtHandle, access: u32, flags: u32) -> Option<()> {
+        let (index, generation) = handle.parts()?;
+        let mut entries = self.entries.lock();
+        let entry = entries.get_mut(index - FIRST_INDEX)?;
+        if entry.generation != generation || entry.object.is_none() || entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return None; }
+        entry.access = access;
+        entry.flags = flags;
+        Some(())
+    }
+
     /// Test whether a user close is prohibited by the handle flags. # C: O(1)
     pub fn is_protected_from_close(&self, handle: NtHandle) -> bool {
-        self.flags(handle).is_some_and(|flags| flags & 2 != 0)
+        self.flags(handle).is_some_and(|flags| flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0)
     }
 
     /// Close one handle and release its object reference after table removal. # C: O(1)
@@ -402,7 +415,7 @@ impl NtHandleTable {
         let object = {
             let Some(entry) = entries.get_mut(index - FIRST_INDEX) else { return None; };
             if entry.generation != generation || entry.object.is_none() { return None; }
-            if !duplicate_source && entry.flags & 2 != 0 { return None; }
+            if !duplicate_source && entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return None; }
             let object = entry.object.take();
             entry.access = 0;
             entry.flags = 0;
@@ -476,6 +489,8 @@ impl Drop for NtHandleTable {
 #[path = "handle/inherit.rs"]
 mod inherit;
 pub use inherit::HANDLE_FLAG_INHERIT;
+/// Handle flag refusing a user close.
+pub const HANDLE_FLAG_PROTECT_FROM_CLOSE: u32 = 0x2;
 #[cfg(test)]
 #[path = "handle/inherit_tests.rs"]
 mod inherit_tests;

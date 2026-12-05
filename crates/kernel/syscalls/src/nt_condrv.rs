@@ -55,7 +55,7 @@ pub(crate) fn open_at_root(cur: &sched::Task, output: u64, desired: u32, attrs: 
 /// name. # C: O(depth × N_namespace)
 pub(crate) fn open_named(cur: &sched::Task, output: u64, desired: u32, attrs: u64) -> Option<u64> {
     let table = cur.thread_group.nt_handles();
-    let path = crate::nt_directory::resolve_object_path(attrs, &table)?;
+    let path = crate::nt_directory::resolve_object_path(attrs, &table).ok()?;
     let opened = match policy::device_member(&path)? {
         Ok(member) => open_member(cur, &table, member, crate::nt_file_policy::granted_access(desired)),
         Err(status) => Err(status),

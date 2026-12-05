@@ -7,7 +7,7 @@
 //! is a status of its own rather than a failure.
 
 use super::{PROCESS_QUERY_INFORMATION_ACCESS, STATUS_ACCESS_DENIED, STATUS_INVALID_HANDLE,
-    STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS, SYNCHRONIZE, THREAD_ALL_ACCESS};
+    STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS, SYNCHRONIZE};
 use crate::nt_thread_enum;
 
 /// The walk has passed the last thread of the process.
@@ -32,7 +32,7 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
         (call.args.a0, call.args.a1, call.args.a2 as u32, call.args.a3 as u32, call.args.a4 as u32, call.args.a5);
     if !nt_thread_enum::flags_admitted(flags) { return STATUS_INVALID_PARAMETER; }
     if !nt_thread_enum::attributes_admitted(attributes) { return STATUS_INVALID_PARAMETER; }
-    if access & !THREAD_ALL_ACCESS != 0 || out == 0 { return STATUS_INVALID_PARAMETER; }
+    let Some(access) = crate::nt_access::THREAD.grant(access).filter(|_| out != 0) else { return STATUS_INVALID_PARAMETER; };
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
