@@ -309,3 +309,27 @@ fn the_handover_publishes_the_callers_console_and_standard_handles() {
         .expect("the runtime handover must load");
     assert_eq!(process_env::process_console_handles(&as_, &handover.environment), Some((u64::MAX, [0x14, 0x18, 0x1c])));
 }
+
+/// Every staged executable hands over beside the real runtime module.
+#[test]
+fn every_staged_executable_hands_over_with_the_runtime_module() {
+    let _guard = crate::nt_ordinals::TABLE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(runtime_blob) = staged("ntdll.dll") else { return };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(CATALOG);
+    let mut failed = Vec::new();
+    let mut root = 0x200_000u64;
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".exe") { continue; }
+        let exe = std::fs::read(entry.path()).unwrap();
+        root += 0x1000;
+        let as_ = vmm::AddressSpace::new(root).unwrap();
+        let stack_bytes = 0x20_000usize;
+        let stack = as_.mmap(None, stack_bytes, VmaProt::READ | VmaProt::WRITE, VmaFlags::PRIVATE, VmaBacking::Anonymous, false).unwrap();
+        syscall::nt::ordinals::clear();
+        if let Err(error) = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS, ImageFiles::default()) {
+            failed.push((name, error));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}

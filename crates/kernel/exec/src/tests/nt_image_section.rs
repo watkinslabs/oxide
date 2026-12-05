@@ -220,3 +220,21 @@ fn a_start_view_is_the_section_view_with_its_own_fixed_up_copy() {
     assert_eq!(map_view(&as_, &section, MmapPlacement::Advisory(None), None, Some(ViewFixups { parsed: &parsed, slots: &wild })), Err(ViewError::Layout));
     assert_eq!(as_.snapshot_vmas().len(), taken);
 }
+
+/// Every staged runtime executable maps as a start image (`map_start_image`).
+#[test]
+fn every_staged_executable_maps_as_a_start_image() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/artifacts/wine/x86_64/x86_64-windows");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let mut failed = alloc::vec::Vec::new();
+    let mut count = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".exe") { continue; }
+        let blob = std::fs::read(entry.path()).unwrap();
+        let as_ = AddressSpace::new(0x30_000 + count).unwrap();
+        count += 1;
+        if let Err(error) = map_start_image(&blob, &as_, &[], None) { failed.push((name, error)); }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}

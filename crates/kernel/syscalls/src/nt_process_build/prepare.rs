@@ -105,7 +105,11 @@ pub(crate) fn prepare(cur: &sched::Task, request: ImageRequest<'_>, runtime: &su
     // nothing that could load the image.
     let runtime_blob = catalog.load(elf_load::pe_runtime_loader::RUNTIME_MODULE)
         .ok_or_else(|| refused(b"runtime-module-missing", None))?;
-    let process = load_with_runtime(blob, runtime_blob, &as_, &input, params, stack.as_u64(), stack_top, files)?;
+    let process = load_with_runtime(blob, runtime_blob, &as_, &input, params, stack.as_u64(), stack_top, files).inspect_err(|_| {
+        klog::write_raw(b"[WINDOWS-PE-REFUSED] image=");
+        klog::write_raw(path.as_bytes());
+        klog::write_raw(b"\n");
+    })?;
     let startup = process.startup.facts();
     let rnd = crate::exec_transition::exec_rnd(cur, 0);
     // The runtime's Unix side is opened by the process dynamic loader, the

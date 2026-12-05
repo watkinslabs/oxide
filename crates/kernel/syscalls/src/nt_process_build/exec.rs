@@ -67,7 +67,12 @@ pub(crate) fn exec_image(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<crat
     let environment = super::start::windows_environment(&unix, &roots, runtime.registry.as_ref());
     let argv = crate::nt_process_start::command_line::image_argv(&image_path, &bprm.argv);
     let Some(command_line) = crate::nt_process_start::command_line::build(&argv) else { return -(syscall::errno::Errno::E2big.as_i32() as i64); };
-    let start = Start { image_path: &image_path, unix_path: &unix_path, blob: &bprm.file.blob, file, vp, command_line: &command_line, environment: &environment };
+    // The main image is an image section like any other: a placeholder or
+    // runtime-marked file lays out the runtime module (`31p§3`).
+    let blob = match crate::nt_image_section::select_image_bytes(bprm.file.blob.clone(), unix_path.as_bytes(), Some(&runtime.unixlib)) {
+        Ok(blob) => blob, Err(_) => return enoexec,
+    };
+    let start = Start { image_path: &image_path, unix_path: &unix_path, blob: &blob, file, vp, command_line: &command_line, environment: &environment };
     match commit(cur, start, runtime) { Ok(()) => 0, Err(rc) => rc }
 }
 

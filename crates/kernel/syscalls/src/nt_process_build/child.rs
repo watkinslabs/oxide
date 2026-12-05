@@ -39,6 +39,10 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
         console_handle, standard_handles,
     };
     let (blob, vp) = crate::nt_process_image::open_for_read(cur, &image)?;
+    // The main image is an image section like any other: a placeholder or
+    // runtime-marked file lays out the runtime module (`31p§3`).
+    let blob = crate::nt_image_section::select_image_bytes(blob, &vp.dentry().absolute_path(),
+        cur.thread_group.nt_unixlib_search().as_deref())?;
     let tid = sched::live::next_tid();
     // A child runs its creator's runtime, with a registry connection of its own.
     let runtime = ProcessRuntime::inherit(cur)?;
