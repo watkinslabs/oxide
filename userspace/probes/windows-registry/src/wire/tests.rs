@@ -125,3 +125,15 @@ fn a_disconnecting_connection_commits_its_unflushed_sets() {
     drop(restored);
     let _ = std::fs::remove_file(&path); let _ = std::fs::remove_file(path.with_extension("oxide-registry.lock"));
 }
+
+#[test]
+fn an_enclosed_request_decodes_with_its_subject_and_nests_no_other() {
+    let subject = ntsec::Subject::from_unix(1000, 1000, &[]);
+    let inner = vec![registry_wire::CLOSE, 1, 0, 0, 0, 0, 0, 0, 0];
+    let mut frame = vec![registry_wire::AS_SUBJECT];
+    put_bytes(&mut frame, &subject.encode().unwrap()).unwrap(); put_bytes(&mut frame, &inner).unwrap();
+    assert!(matches!(decode_request(&frame), Ok(Request::As { subject: decoded, request }) if decoded == subject && matches!(*request, Request::Close { key: KeyHandle(1) })));
+    let mut nested = vec![registry_wire::AS_SUBJECT];
+    put_bytes(&mut nested, &subject.encode().unwrap()).unwrap(); put_bytes(&mut nested, &frame).unwrap();
+    assert_eq!(decode_request(&nested).err(), Some(Error::InvalidFile));
+}

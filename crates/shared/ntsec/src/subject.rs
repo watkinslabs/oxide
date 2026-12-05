@@ -1,5 +1,7 @@
 //! Token identity derived from Unix credentials.
 //!
+//! Module manifest: `assert` the byte form and the may-assert rule.
+//!
 //! The kernel's NT token and the registry service's peer both come from the
 //! same effective uid, gid and supplementary groups, and both answer through
 //! `Subject::from_unix`, so an access check reaches the same decision in
@@ -141,3 +143,6 @@ impl Subject {
         self.privileges.iter().any(|(held, attributes)| *held == luid && attributes & SE_PRIVILEGE_ENABLED != 0)
     }
 }
+
+#[path = "subject/assert.rs"]
+mod assert;

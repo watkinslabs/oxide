@@ -91,3 +91,15 @@ fn a_reparse_loop_is_refused_after_the_bound_and_a_bad_target_is_not_found() {
     let outside = reparse(r"\Nothing", "");
     assert_eq!(resolve_reparse((syscall::registry_path::ROOT_CURRENT_USER, String::new()), |_| decode_reply(&outside), |_, root, name| Some((root, name))).err(), Some(0xc000_0034));
 }
+
+#[test]
+fn a_request_carries_the_callers_token_around_its_frame() {
+    let subject = ntsec::Subject::from_unix(1000, 1000, &[]).encode().unwrap();
+    let inner = frame_key(registry_wire::CLOSE, 3);
+    let enclosed = frame_as(&subject, &inner);
+    assert_eq!(enclosed[0], registry_wire::AS_SUBJECT);
+    assert_eq!(&enclosed[1..5], &(subject.len() as u32).to_le_bytes());
+    assert_eq!(ntsec::Subject::decode(&enclosed[5..5 + subject.len()]), ntsec::Subject::decode(&subject));
+    assert_eq!(&enclosed[5 + subject.len()..9 + subject.len()], &(inner.len() as u32).to_le_bytes());
+    assert_eq!(&enclosed[9 + subject.len()..], inner.as_slice());
+}

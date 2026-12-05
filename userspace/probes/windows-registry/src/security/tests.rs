@@ -206,3 +206,21 @@ fn an_open_asking_nothing_is_refused_and_the_maximum_is_granted() {
     assert_eq!(handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Quiet".into(), access: MAXIMUM_ALLOWED, options: 0 }, &user())).1, KEY_READ);
     drop(store); let _ = fs::remove_dir_all(base);
 }
+
+/// A request carries the caller's token: the connection's identity bounds
+/// which tokens it may assert, and the asserted one decides the access.
+#[test]
+fn a_request_runs_with_the_token_it_carries_within_the_connection_bound() {
+    let (mut store, base) = machine("asserted");
+    crate::tests::parents(&mut store, Root::LocalMachine, r"Software\Vendor");
+    handle(store.execute_as(create(Root::LocalMachine, r"Software\Vendor", KEY_ALL_ACCESS, None), &admin()));
+    let as_user = |request| Request::As { subject: user(), request: Box::new(request) };
+    let open = |access| Request::Open { root: Root::LocalMachine, subkey: r"Software\Vendor".into(), access, options: 0 };
+    assert_eq!(store.execute_as(as_user(open(KEY_SET_VALUE)), &admin()), Response::Failure(Error::AccessDenied), "an administrator connection acting for a user");
+    assert_eq!(handle(store.execute_as(as_user(open(MAXIMUM_ALLOWED)), &admin())).1, KEY_READ);
+    let as_admin = Request::As { subject: admin(), request: Box::new(open(KEY_SET_VALUE)) };
+    assert_eq!(store.execute_as(as_admin, &user()), Response::Failure(Error::AccessDenied), "a user connection cannot assert an administrator");
+    let mut reduced = user(); reduced.privileges.clear();
+    assert!(matches!(store.execute_as(Request::As { subject: reduced, request: Box::new(open(KEY_READ)) }, &user()), Response::Handle { .. }), "its own reduced token");
+    let _ = fs::remove_dir_all(base);
+}

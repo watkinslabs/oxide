@@ -46,6 +46,9 @@ fn dword(value: u32) -> Value { Value { kind: ValueType::Dword, data: value.to_l
 #[test]
 fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
     let machine = |target| matches!(target, Target::Machine(_));
+    let enclosed = |request| Request::As { subject: ntsec::Subject::from_unix(1000, 1000, &[]), request: Box::new(request) };
+    assert!(matches!(classify(enclosed(Request::Open { root: Root::LocalMachine, subkey: "x".into(), access: 0, options: 0 })), Target::Machine(Request::As { .. })), "the token travels to the machine service");
+    assert!(matches!(classify(enclosed(Request::Close { key: KeyHandle(5) })), Target::Account(Request::As { .. })));
     for root in [Root::LocalMachine, Root::Classes] { assert!(machine(classify(Request::Open { root, subkey: "x".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }))); }
     assert!(!machine(classify(Request::Create { root: Root::CurrentUser, subkey: "x".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() })));
     let tagged = KeyHandle(0x1234 | MACHINE_TAG);

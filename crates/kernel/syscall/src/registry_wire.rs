@@ -35,6 +35,11 @@ pub const UNLOAD_RELATIVE: u8 = 25;
 pub const SET_WRITE_TIME: u8 = 26;
 /// `key u64, hive bytes` -> `RESPONSE_SUCCESS`: replace the key's contents.
 pub const RESTORE: u8 = 27;
+/// `subject bytes, request bytes` -> the request's reply: run the enclosed
+/// request with the subject (`ntsec::Subject::encode`), which the
+/// connection's own identity must be able to assert; otherwise
+/// `ERROR_ACCESS_DENIED`.
+pub const AS_SUBJECT: u8 = 28;
 
 // Frame layouts that carry access (`31ac§3`): OPEN `root u8, name, access
 // u32, options u32`; OPEN_RELATIVE `key u64, name, access u32, options u32`;

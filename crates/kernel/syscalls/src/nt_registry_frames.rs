@@ -68,6 +68,12 @@ pub(crate) fn frame_set_security(key: u64, info: u32, descriptor: &[u8]) -> Vec<
     let mut frame = frame_query_security(key, info); frame[0] = registry_wire::SET_SECURITY; put_bytes(&mut frame, descriptor); frame
 }
 
+/// `frame` run as the caller's token: `subject` is its byte form
+/// (`ntsec::Subject::encode`). # C: O(subject + frame)
+pub(crate) fn frame_as(subject: &[u8], frame: &[u8]) -> Vec<u8> {
+    let mut enclosed = alloc::vec![registry_wire::AS_SUBJECT]; put_bytes(&mut enclosed, subject); put_bytes(&mut enclosed, frame); enclosed
+}
+
 fn put_text(frame: &mut Vec<u8>, text: &str) { put_bytes(frame, text.as_bytes()); }
 fn put_bytes(frame: &mut Vec<u8>, bytes: &[u8]) { frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes()); frame.extend_from_slice(bytes); }
 

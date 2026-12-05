@@ -81,6 +81,13 @@ pub(super) fn decode_request(frame: &[u8]) -> Result<Request, Error> {
         registry_wire::UNLOAD_ROOT => Request::Unload { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)? },
         registry_wire::UNLOAD_RELATIVE => Request::UnloadRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)? },
         registry_wire::SET_WRITE_TIME => Request::SetWriteTime { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), time: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::AS_SUBJECT => {
+            let subject = ntsec::Subject::decode(take_bytes(frame, &mut at)?).ok_or(Error::InvalidFile)?;
+            let inner = take_bytes(frame, &mut at)?;
+            // One subject per request: an enclosed request names no other.
+            if inner.first() == Some(&registry_wire::AS_SUBJECT) { return Err(Error::InvalidFile); }
+            Request::As { subject, request: Box::new(decode_request(inner)?) }
+        }
         registry_wire::RESTORE => Request::Restore { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), bytes: take_bytes(frame, &mut at)?.to_vec() },
         registry_wire::SET_SECURITY => Request::SetSecurity { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), info: take_u32(frame, &mut at).ok_or(Error::InvalidFile)?, descriptor: take_bytes(frame, &mut at)?.to_vec() },
         _ => return Err(Error::InvalidFile),

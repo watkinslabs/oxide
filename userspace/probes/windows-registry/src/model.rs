@@ -141,6 +141,9 @@ pub enum Request {
     SetWriteTime { key: KeyHandle, time: u64 },
     /// Replace a key's values and subkeys with an exported hive's.
     Restore { key: KeyHandle, bytes: Vec<u8> },
+    /// Run `request` as `subject`, the calling thread's token, which the
+    /// connection's identity must be able to assert (`31ac§3`).
+    As { subject: ntsec::Subject, request: Box<Request> },
 }
 
 #[derive(Debug, PartialEq, Eq)]

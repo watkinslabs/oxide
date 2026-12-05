@@ -38,3 +38,31 @@ fn administrators_group_member_is_an_administrator_account() {
     assert!(admin.privileges.iter().any(|(luid, _)| *luid == SE_DEBUG_PRIVILEGE), "held, enableable");
     assert!(Subject::from_unix(1000, ADMINISTRATORS_GID, &[]).holds(&sid::administrators(), false));
 }
+
+#[test]
+fn a_subject_round_trips_its_byte_form_and_refuses_trailing_bytes() {
+    let mut subject = Subject::from_unix(1000, 1000, &[10, 44]);
+    subject.privileges[0].1 = 0;
+    let bytes = subject.encode().unwrap();
+    assert_eq!(Subject::decode(&bytes), Some(subject.clone()));
+    let mut trailing = bytes.clone(); trailing.push(0);
+    assert_eq!(Subject::decode(&trailing), None);
+    assert_eq!(Subject::decode(&bytes[..bytes.len() - 1]), None);
+}
+
+#[test]
+fn a_connection_asserts_its_own_reduced_token_and_a_trusted_one_any() {
+    let peer = Subject::from_unix(1000, 1000, &[44]);
+    let mut reduced = Subject::from_unix(1000, 1000, &[]);
+    reduced.privileges.clear();
+    assert!(peer.may_assert(&reduced), "the same user with fewer groups and privileges");
+    let mut extra = reduced.clone();
+    extra.groups.push(crate::Group { sid: crate::sid::administrators(), attributes: 0 });
+    assert!(!peer.may_assert(&extra), "a group the connection does not hold");
+    let mut privileged = reduced.clone();
+    privileged.privileges.push((super::super::subject::SE_RESTORE_PRIVILEGE, 0));
+    assert!(!peer.may_assert(&privileged), "a privilege the connection does not hold");
+    assert!(!peer.may_assert(&Subject::from_unix(2000, 2000, &[])), "another user");
+    let system = Subject::from_unix(0, 0, &[]);
+    assert!(system.may_assert(&Subject::from_unix(2000, 2000, &[])), "the trusted computing base asserts any token");
+}

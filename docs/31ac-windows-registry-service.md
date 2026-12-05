@@ -69,6 +69,14 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   filtering, deliberate deviation KI-1517); every other account is a
   standard user. Non-root accounts hold Users, Interactive, Authenticated
   Users, Everyone and their uid/gid SIDs.
+- The kernel encloses every NT caller's request with the calling thread's
+  effective token (impersonation token, else process token; `AS_SUBJECT`).
+  The service runs it with that token when the connection's own identity
+  may assert it: one holding the TCB privilege any token, otherwise a token
+  of the same user whose groups and privileges are among its own (the
+  `SCM_CREDENTIALS` rule); else `ERROR_ACCESS_DENIED`. The account service
+  forwards the enclosure to the system service, which checks it against its
+  own connection. Requests without an enclosure run as the connection.
 - An open runs the NT access check of the desired access (key generic
   mapping; `MAXIMUM_ALLOWED` grants every allowed right) against the key's
   descriptor and records the granted rights on the handle. A predefined root

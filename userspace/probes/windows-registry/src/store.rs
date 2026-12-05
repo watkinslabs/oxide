@@ -89,6 +89,11 @@ impl RegistryStore {
         let privileged = |luid| if subject.has_privilege(luid) { Ok(()) } else { Err(Error::PrivilegeNotHeld) };
         let registry = &mut self.registry;
         Ok(match request {
+            // The connection may run a request as any token it may assert.
+            Request::As { subject: asserted, request } => {
+                if !subject.may_assert(&asserted) { return Err(Error::AccessDenied); }
+                return self.try_execute(*request, &asserted);
+            }
             Request::Open { root, subkey, access, options } => { let start = registry.root_identity(root)?; registry.open_below(&start, &subkey, access, options, subject)? }
             Request::OpenRelative { key, subkey, access, options } => { let start = registry.live_handle_path(key)?; registry.open_below(&start, &subkey, access, options, subject)? }
             Request::Create { root, subkey, options, access, security, class } => {

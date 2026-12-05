@@ -203,7 +203,13 @@ struct KernelStream(Arc<net::sock::InetSocket>);
 struct KernelRegistryTransport(Arc<sched::nt_object::NtRegistryEndpoint>);
 
 impl sched::nt_object::NtRegistryTransport for KernelRegistryTransport {
+    /// Every request runs as the calling thread's effective token (its
+    /// impersonation token, else the process token), as the object server
+    /// checks key access against it (`31ac§3`).
     fn transact(&self, frame: &[u8]) -> Option<Vec<u8>> {
+        let subject = sched::live::current().and_then(|current| sched::nt_object::effective_token(&current).subject().encode());
+        let enclosed = subject.map(|subject| frame_as(&subject, frame));
+        let frame = enclosed.as_deref().unwrap_or(frame);
         // SAFETY: registry services run in process context with no spinlock;
         // this retained endpoint outlives the wait and complete exchange.
         let held = unsafe { self.0.enter(timekeeper::monotonic_ns) }?;

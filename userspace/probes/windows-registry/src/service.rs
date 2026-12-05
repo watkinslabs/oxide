@@ -117,6 +117,7 @@ struct Held { handles: BTreeSet<KeyHandle>, watches: BTreeSet<u64> }
 impl Held {
     fn forget(&mut self, request: &Request) {
         match request {
+            Request::As { request, .. } => self.forget(request),
             Request::Close { key } => { self.handles.remove(key); }
             Request::Unsubscribe { subscription } => { self.watches.remove(subscription); }
             _ => {}

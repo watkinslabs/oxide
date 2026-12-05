@@ -167,6 +167,7 @@ fn encode_request(request: &Request) -> Result<Vec<u8>, Error> {
         Request::UnloadRelative { key, subkey } => { out.push(registry_wire::UNLOAD_RELATIVE); put_u64(&mut out, key.raw()); put_text(&mut out, subkey)?; }
         Request::SetWriteTime { key, time } => { out.push(registry_wire::SET_WRITE_TIME); put_u64(&mut out, key.raw()); put_u64(&mut out, *time); }
         Request::Restore { key, bytes } => { out.push(registry_wire::RESTORE); put_u64(&mut out, key.raw()); put_bytes(&mut out, bytes)?; }
+        Request::As { subject, request } => { out.push(registry_wire::AS_SUBJECT); put_bytes(&mut out, &subject.encode().ok_or(Error::InvalidFile)?)?; put_bytes(&mut out, &encode_request(request)?)?; }
     } Ok(out)
 }
 
