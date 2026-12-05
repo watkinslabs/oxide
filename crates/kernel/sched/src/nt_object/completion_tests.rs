@@ -33,3 +33,21 @@ fn a_later_remover_is_not_abandoned_by_an_earlier_close() {
     assert_eq!(unsafe { port.wait(epoch, 0, || 0) }, PortWait::Ready);
 }
 
+
+/// An APC queued to an alertable remover ends its wait; a queued packet
+/// outranks an APC already pending.
+#[test]
+fn an_apc_ends_an_alertable_remove_but_not_a_ready_one() {
+    let port = NtCompletionPort::new(0);
+    let epoch = port.epoch();
+    let mut checks = 0;
+    let clock = core::cell::Cell::new(0u64);
+    let now = || { clock.set(clock.get() + 1); clock.get() };
+    // The APC arrives after the remover went to sleep.
+    // SAFETY: hosted process context; the deadline bounds the loop.
+    let outcome = unsafe { port.wait_alertable(epoch, 1_000, now, || { checks += 1; checks > 1 }) };
+    assert_eq!(outcome, PortWait::UserApc);
+    port.post(NtCompletionPacket { key: 1, overlapped: 2, status: 0, information: 3 });
+    // SAFETY: as above; a packet is queued.
+    assert_eq!(unsafe { port.wait_alertable(epoch, 0, || 0, || true) }, PortWait::Ready);
+}

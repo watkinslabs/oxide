@@ -32,7 +32,7 @@ fn actual_full_memory_capture_retains_source_and_reserves_canonical_backing(){
         assert_eq!(prepared.token.dc,backing);assert_ne!(backing,memory);
         assert_eq!(state.pixels(memory).unwrap(),&[0x123456;4]);
         assert_eq!(state.pixels(backing).unwrap(),&[0x123456;4]);
-        assert_eq!(pixel(&prepared.record,3),0xff123456);
+        assert_eq!(pixel(&prepared.record,3),0x00123456);
         assert!(state.reserve_output(prepared.token),"capture must not strand a reservation");
         state.finish_output(prepared.token,false);prepared};
     *nt_gdi::TRANSPORT.lock().unwrap()=Some(accept);
@@ -50,14 +50,14 @@ fn actual_region_capture_preserves_holes_and_nonclient_pixels(){
         let layout=PaintBacking{width:5,height:3,client:Rect{left:1,top:1,right:4,bottom:2}};
         let prepared={production::merge_window_region(state,hwnd,paint,0,0,3,1,Some((layout,region))).unwrap();crate::output::prepare_explicit(state,hwnd,state.window_dc(hwnd).unwrap()).unwrap()};
         assert_eq!(prepared.token.dc,backing);
-        for index in 0..15{assert_eq!(pixel(&prepared.record,index),if index==6||index==8{0xff445566}else{0xff112233});}
+        for index in 0..15{assert_eq!(pixel(&prepared.record,index),if index==6||index==8{0x00445566}else{0x00112233});}
         assert!(state.reserve_output(prepared.token));state.finish_output(prepared.token,false);prepared};
     *nt_gdi::TRANSPORT.lock().unwrap()=Some(accept);
     assert_eq!(submit(prepared),0);assert!(nt_gdi::clean());
 }
 
 fn concurrent_write(frame:&Record)->u64{
-    assert_eq!(pixel(frame,0),0xffabcdef);
+    assert_eq!(pixel(frame,0),0x00abcdef);
     let mut entries=nt_gdi::GDI.lock();let state=&mut entries[0].state;
     let backing=state.window_dc(frame.header.hwnd as u32).unwrap();
     state.write_dc_pixel(backing,1,1,0x987654).unwrap();
@@ -72,7 +72,7 @@ fn actual_capture_ack_preserves_concurrent_dirty_then_pump_retries(){
         production::capture_window(state,hwnd,dc,window).unwrap()};
     *nt_gdi::TRANSPORT.lock().unwrap()=Some(concurrent_write);
     assert_eq!(submit(prepared),0);assert!(!nt_gdi::clean(),"old ACK must not consume newer drawing");
-    *nt_gdi::TRANSPORT.lock().unwrap()=Some(|frame|{if !is_commit(frame){assert_eq!(pixel(frame,3),0xff987654);}0});
+    *nt_gdi::TRANSPORT.lock().unwrap()=Some(|frame|{if !is_commit(frame){assert_eq!(pixel(frame,3),0x00987654);}0});
     nt_gdi::flush_pending_for_current(true);assert!(nt_gdi::clean());
     assert_eq!(*EVENTS.lock().unwrap(),["frame","idle","frame","present","commit"]);
 }

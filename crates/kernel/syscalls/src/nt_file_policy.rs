@@ -44,6 +44,8 @@ const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const GENERIC_EXECUTE: u32 = 0x2000_0000;
 const GENERIC_ALL: u32 = 0x1000_0000;
+/// Ask for every right the object grants, resolved at handle creation.
+const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
 const FILE_DIRECTORY_FILE: u32 = 0x0001;
 #[cfg(test)]
 const UNSUPPORTED_FILE_ACCESS: u32 = 0x0008;
@@ -144,10 +146,11 @@ const NT_READ_ACCESS: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_READ_EA
 
 /// Replace the four generic rights with the file-specific rights they stand
 /// for, which is what a file object's generic mapping does before any access
-/// bit is examined.
-/// # C: O(1)
+/// bit is examined. `MAXIMUM_ALLOWED` is not a data access: the descriptor an
+/// open makes is chosen from the explicit rights alone, so a maximum-allowed
+/// open reads through a read-only descriptor. # C: O(1)
 pub(crate) const fn map_generic_access(desired: u32) -> u32 {
-    let mut specific = desired & !(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL);
+    let mut specific = desired & !(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL | MAXIMUM_ALLOWED);
     if desired & GENERIC_READ != 0 { specific |= FILE_GENERIC_READ; }
     if desired & GENERIC_WRITE != 0 { specific |= FILE_GENERIC_WRITE; }
     if desired & GENERIC_EXECUTE != 0 { specific |= FILE_GENERIC_EXECUTE; }
@@ -157,10 +160,14 @@ pub(crate) const fn map_generic_access(desired: u32) -> u32 {
 
 /// Rights a new file or pipe-end handle is granted: the file generic mapping
 /// applied to the request, plus SYNCHRONIZE. Storing an unmapped generic bit
-/// would refuse every data access the caller asked for. # C: O(1)
+/// would refuse every data access the caller asked for; a file carries no
+/// security descriptor, so `MAXIMUM_ALLOWED` grants every file right. # C: O(1)
 pub(crate) const fn granted_access(desired: u32) -> u32 {
-    map_generic_access(desired) | SYNCHRONIZE
+    let desired = if desired & MAXIMUM_ALLOWED != 0 { GENERIC_ALL } else { desired };
+    map_generic_access(desired) & !RESERVED_HANDLE_BITS | SYNCHRONIZE
 }
+/// Bits of an access word the handle table keeps for its own flags.
+const RESERVED_HANDLE_BITS: u32 = 0x0c00_0000;
 
 /// The mode one NT open resolves to.
 ///
@@ -222,12 +229,18 @@ pub(crate) const fn disposition_requests_delete(value: u8) -> bool { value != 0 
 /// operations; pipe modes are attributes. # C: O(1)
 pub(crate) const fn set_information_access(class: u32) -> u32 {
     match class {
-        SET_INFO_BASIC | SET_INFO_PIPE => SET_ACCESS_WRITE_ATTRIBUTES,
+        SET_INFO_BASIC => SET_ACCESS_WRITE_ATTRIBUTES,
+        // Judged per end by `pipe_information_access` once the end is known.
+        SET_INFO_PIPE => 0,
         SET_INFO_RENAME | SET_INFO_DISPOSITION => SET_ACCESS_DELETE,
         SET_INFO_POSITION => 0,
         _ => SET_ACCESS_WRITE_DATA,
     }
 }
+/// Handle access `FilePipeInformation` demands of one pipe end: the server
+/// end's modes are its attributes; a client end sets its own read and
+/// completion modes with any handle. # C: O(1)
+pub(crate) const fn pipe_information_access(server: bool) -> u32 { if server { SET_ACCESS_WRITE_ATTRIBUTES } else { 0 } }
 const SET_INFO_BASIC: u32 = 4;
 const SET_INFO_RENAME: u32 = 10;
 const SET_INFO_DISPOSITION: u32 = 13;
@@ -319,7 +332,9 @@ mod tests {
         assert_eq!(set_information_access(14), 0, "position");
         assert_eq!(READ_ONLY & set_information_access(14), set_information_access(14));
         assert_eq!(set_information_access(4), 0x0100, "basic");
-        assert_eq!(set_information_access(23), 0x0100, "pipe");
+        assert_eq!(set_information_access(23), 0, "pipe: judged per end");
+        assert_eq!(pipe_information_access(true), 0x0100, "pipe server end");
+        assert_eq!(pipe_information_access(false), 0, "pipe client end");
         assert_eq!(set_information_access(10), 0x0001_0000, "rename");
         assert_eq!(set_information_access(13), 0x0001_0000, "disposition");
         assert_eq!(set_information_access(20), 0x0002, "end of file");
@@ -384,6 +399,18 @@ mod tests {
         assert_eq!(granted & (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL), 0);
         assert_eq!(granted_access(GENERIC_READ) & (FILE_READ_DATA | SYNCHRONIZE), FILE_READ_DATA | SYNCHRONIZE);
         assert_eq!(granted_access(FILE_READ_DATA), FILE_READ_DATA | SYNCHRONIZE);
+    }
+
+    #[test]
+    fn a_maximum_allowed_open_is_granted_every_file_right() {
+        // NtCreateFile(MAXIMUM_ALLOWED): the object has no descriptor, so the
+        // handle records the type's full mask and admits read, write, query.
+        let maximum = MAXIMUM_ALLOWED;
+        assert_eq!(granted_access(maximum), FILE_ALL_ACCESS | SYNCHRONIZE);
+        assert_eq!(granted_access(maximum | FILE_READ_DATA) & MAXIMUM_ALLOWED, 0);
+        // The descriptor is still chosen from the explicit rights alone.
+        assert_eq!(open_mode(maximum, 0, false), NtOpenMode::ReadOnly);
+        assert_eq!(open_mode(maximum | FILE_GENERIC_WRITE, 0, false), NtOpenMode::WriteOnly);
     }
 
     #[test]

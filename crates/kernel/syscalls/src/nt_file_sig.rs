@@ -128,7 +128,6 @@ pub(crate) struct DirectoryWatch {
 
 /// Decode the nine `NtNotifyChangeDirectoryFile` arguments. # C: O(1)
 pub(crate) const fn directory_watch(args: [u64; 6], tail: [u64; 3]) -> Option<DirectoryWatch> {
-    if args[4] == 0 || args[5] == 0 { return None; }
     Some(DirectoryWatch { directory: handle(args[0]), event: handle(args[1]), apc: args[2],
         apc_context: args[3], io_status: args[4], buffer: args[5], length: ulong(tail[0]),
         filter: ulong(tail[1]), subtree: boolean(tail[2]) })

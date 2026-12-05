@@ -22,14 +22,17 @@ pub enum DirWatchEnd<'a> {
 pub struct DirWatch {
     /// `FILE_NOTIFY_CHANGE_*` mask.
     pub filter: u32,
+    /// Also reports changes in directories below the watched one.
+    pub subtree: bool,
     pub owner: IoOwner,
     complete: Box<dyn FnOnce(DirWatchEnd<'_>) + Send>,
 }
 
 impl DirWatch {
-    /// Wait for changes in `filter`, completed through `complete`. # C: O(1)
-    pub fn new(filter: u32, owner: IoOwner, complete: Box<dyn FnOnce(DirWatchEnd<'_>) + Send>) -> Self {
-        Self { filter, owner, complete }
+    /// Wait for changes in `filter` (below the directory too when
+    /// `subtree`), completed through `complete`. # C: O(1)
+    pub fn new(filter: u32, subtree: bool, owner: IoOwner, complete: Box<dyn FnOnce(DirWatchEnd<'_>) + Send>) -> Self {
+        Self { filter, subtree, owner, complete }
     }
     /// Retire the wait. # C: completion
     pub fn finish(self, end: DirWatchEnd<'_>) { (self.complete)(end) }
@@ -58,10 +61,16 @@ impl NtObject {
     /// Whether any change wait is pending. # C: O(1); # Lk: dir_query
     pub fn has_dir_watches(&self) -> bool { !self.dir_query.lock().watches.is_empty() }
 
-    /// Remove the waits whose filter admits `required`. # C: O(N); # Lk: dir_query
-    pub fn take_dir_watches(&self, required: u32) -> Vec<DirWatch> {
+    /// Whether a pending wait reports changes below the directory. # C: O(N); # Lk: dir_query
+    pub fn has_subtree_dir_watches(&self) -> bool { self.dir_query.lock().watches.iter().any(|watch| watch.subtree) }
+
+    /// Remove the waits whose filter admits `required`; a change `nested`
+    /// below the directory is taken only by subtree waits.
+    /// # C: O(N); # Lk: dir_query
+    pub fn take_dir_watches(&self, required: u32, nested: bool) -> Vec<DirWatch> {
         let mut state = self.dir_query.lock();
-        let (taken, kept) = core::mem::take(&mut state.watches).into_iter().partition(|watch| watch.filter & required != 0);
+        let (taken, kept) = core::mem::take(&mut state.watches).into_iter()
+            .partition(|watch| watch.filter & required != 0 && (watch.subtree || !nested));
         state.watches = kept;
         taken
     }

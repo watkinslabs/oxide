@@ -39,6 +39,14 @@ pub fn create_pipe_instance(path: &str, config: NtPipeConfig, disposition: u32) 
     Ok((pipe, true))
 }
 
+/// Name `pipe` is published under below the device, while it is
+/// published. # C: O(N_namespace)
+pub fn published_pipe_name(pipe: &Arc<NtPipe>) -> Option<String> {
+    let namespace = OBJECT_NAMESPACE.lock();
+    let entry = namespace.objects.iter().find(|entry| entry.object.pipe().is_some_and(|named| Arc::ptr_eq(&named, pipe)))?;
+    pipe_name(&entry.path).map(String::from)
+}
+
 /// Drop one server instance; the last one unpublishes the name. # C: O(N_namespace)
 pub fn release_pipe_instance(pipe: &Arc<NtPipe>) {
     let mut namespace = OBJECT_NAMESPACE.lock();

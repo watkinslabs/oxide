@@ -105,12 +105,14 @@ impl NtMutant {
         tid != 0 && self.owner.load(Ordering::Acquire) == tid && self.abandoned_grant.swap(false, Ordering::AcqRel)
     }
 
-    /// Release one recursive level and return the previous NT count. # C: O(1)
+    /// Release one recursive level and return the previous NT count. The NT
+    /// count is one less the recursion: 1 free, 0 owned once, -1 owned
+    /// twice. # C: O(1)
     pub fn release(&self, tid: u64) -> Result<i32, ()> {
         if tid == 0 || self.owner.load(Ordering::Acquire) != tid { return Err(()); }
         let count = self.recursion.load(Ordering::Acquire);
         if count == 0 { return Err(()); }
-        let previous = -(count as i32);
+        let previous = nt_count(count);
         if count == 1 { self.disown(tid, false); }
         else { self.recursion.store(count - 1, Ordering::Release); }
         Ok(previous)
@@ -136,8 +138,22 @@ impl NtMutant {
     /// `(current count, owned by caller, abandoned)`. # C: O(1)
     pub fn basic_info(&self, tid: u64) -> (i32, bool, bool) {
         let owner = self.owner.load(Ordering::Acquire);
-        (-(self.recursion.load(Ordering::Acquire) as i32), owner == tid && tid != 0, self.abandoned.load(Ordering::Acquire))
+        (nt_count(self.recursion.load(Ordering::Acquire)), owner == tid && tid != 0, self.abandoned.load(Ordering::Acquire))
     }
+
+    /// NT count of the mutant now, reported as the previous count of a
+    /// release that fails because the caller does not own it. # C: O(1)
+    pub fn current_count(&self) -> i32 { nt_count(self.recursion.load(Ordering::Acquire)) }
+}
+
+/// NT count of a mutant held `recursion` times. # C: O(1)
+pub const fn nt_count(recursion: u32) -> i32 { 1i32.wrapping_sub(recursion as i32) }
+
+/// The recursion count the Wine server protocol carries for an NT count;
+/// its client converts back with `1 - count`. # C: O(1)
+pub const fn server_count(nt: i32) -> u32 { 1i32.wrapping_sub(nt) as u32 }
+
+impl NtMutant {
 
     /// Wait and acquire using the scheduler predicate protocol. # C: O(N_wakeups)
     /// # SAFETY: caller is process context and keeps this object alive through the wait.

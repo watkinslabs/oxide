@@ -119,7 +119,8 @@ fn a_directory_watch_survives_stale_length_filter_and_subtree_words() {
     assert!(!decoded.subtree, "a stale frame word must not request a subtree watch");
     assert!(directory_watch([0x44, 0x45, 0, 0, 0x4000, 0x5000], [0x200, 1, STALE_BYTES | 1])
         .unwrap().subtree);
-    assert_eq!(directory_watch([0x44, 0x45, 0, 0, 0, 0x5000], [0x200, 1, 0]), None);
+    // A null buffer is a wait without data, not a malformed call.
+    assert_eq!(directory_watch([0x44, 0x45, 0, 0, 0x4000, 0], [0x200, 1, 0]).unwrap().buffer, 0);
 }
 
 #[test]

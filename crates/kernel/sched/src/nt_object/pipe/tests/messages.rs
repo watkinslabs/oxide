@@ -114,6 +114,20 @@ fn peek_reports_the_head_message_without_consuming() {
 }
 
 #[test]
+fn peek_of_a_drained_closing_end_is_broken() {
+    // PeekNamedPipe after the writer exits: data first, then PIPE_BROKEN
+    // (ERROR_BROKEN_PIPE), which output pumps read as end of stream.
+    let (server, client) = connected(false);
+    let log = log();
+    assert_eq!(client.write(b"end".to_vec(), op(&log, 2, 0x10)), Issued::Done(PipeResult::transferred(STATUS_SUCCESS, 3)));
+    drop(client);
+    let peek = server.peek(8).unwrap();
+    assert_eq!((peek.state, peek.available, peek.data.as_slice()), (FILE_PIPE_CLOSING_STATE, 3, &b"end"[..]));
+    assert_eq!(server.read(8, op(&log, 1, 0x20)), data(STATUS_SUCCESS, b"end"));
+    assert_eq!(server.peek(8).err(), Some(STATUS_PIPE_BROKEN));
+}
+
+#[test]
 fn transceive_writes_then_reads_one_reply_message() {
     let (server, client) = connected(true);
     let log = log();

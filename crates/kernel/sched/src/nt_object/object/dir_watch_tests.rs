@@ -13,7 +13,7 @@ type Log = Arc<Mutex<Vec<(u32, String)>>>;
 
 fn watch(log: &Log, filter: u32, tid: u32) -> DirWatch {
     let log = Arc::clone(log);
-    DirWatch::new(filter, IoOwner { pid: 1, tid, io_status: 0x100 }, Box::new(move |end| {
+    DirWatch::new(filter, false, IoOwner { pid: 1, tid, io_status: 0x100 }, Box::new(move |end| {
         let entry = match end { DirWatchEnd::Change { leaf, action } => (action, String::from(leaf)), DirWatchEnd::Status(status) => (status, String::new()) };
         log.lock().unwrap().push(entry);
     }))
@@ -59,9 +59,30 @@ fn change_and_cancel_select_by_filter_and_owner() {
     let log: Log = Arc::new(Mutex::new(Vec::new()));
     directory.add_dir_watch(watch(&log, 1, 7));
     directory.add_dir_watch(watch(&log, 2, 8));
-    for w in directory.take_dir_watches(1) { w.finish(DirWatchEnd::Change { leaf: "a.txt", action: 1 }); }
+    for w in directory.take_dir_watches(1, false) { w.finish(DirWatchEnd::Change { leaf: "a.txt", action: 1 }); }
     assert_eq!(*log.lock().unwrap(), [(1, String::from("a.txt"))]);
     assert!(!directory.cancel_dir_watches(IoCancel::Thread { pid: 1, tid: 7 }, 0xc000_0120));
     assert!(directory.cancel_dir_watches(IoCancel::Process { pid: 1, io_status: None }, 0xc000_0120));
     assert!(!directory.has_dir_watches());
+}
+
+/// A change below the watched directory is taken only by a subtree wait;
+/// a change in the directory itself is taken by both.
+#[test]
+fn a_nested_change_reaches_only_subtree_waits() {
+    let table = NtHandleTable::new();
+    let directory = table.new_object(NtObjectType::File);
+    let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let flat = watch(&log, 1, 7);
+    let deep = { let log = Arc::clone(&log); DirWatch::new(1, true, IoOwner { pid: 1, tid: 8, io_status: 0x200 }, Box::new(move |end| {
+        if let DirWatchEnd::Change { leaf, action } = end { log.lock().unwrap().push((action, String::from(leaf))); }
+    })) };
+    directory.add_dir_watch(flat);
+    directory.add_dir_watch(deep);
+    assert!(directory.has_subtree_dir_watches());
+    for w in directory.take_dir_watches(1, true) { w.finish(DirWatchEnd::Change { leaf: "sub\\a.txt", action: 1 }); }
+    assert_eq!(*log.lock().unwrap(), [(1, String::from("sub\\a.txt"))]);
+    assert!(!directory.has_subtree_dir_watches());
+    let taken = directory.take_dir_watches(1, false);
+    assert_eq!(taken.len(), 1, "the flat wait stays for a change in the directory itself");
 }

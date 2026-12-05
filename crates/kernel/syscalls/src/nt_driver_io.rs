@@ -59,7 +59,7 @@ fn issue(cur: &sched::Task, file: &Arc<NtObject>, call: IrpCall, input: Vec<u8>,
         return u64::from(STATUS_CANCELLED);
     }
     if let Some(result) = irp.result() {
-        delivery.deliver(result.status, result.information, &result.data);
+        delivery.deliver_immediate(result.status, result.information, &result.data);
         return u64::from(result.status);
     }
     *handoff.lock() = Some(delivery);

@@ -202,17 +202,47 @@ fn completion_port_retains_packets_until_removed() {
     assert_eq!(port.try_remove(), None);
 }
 
+/// CreateIoCompletionPort(handle, port, key): an overlapped pipe end binds
+/// once; a synchronous one, a second binding and a non-file are refused.
 #[test]
-fn named_pipe_handles_accept_completion_port_association() {
+fn an_overlapped_pipe_end_binds_to_one_completion_port_once() {
     let table = NtHandleTable::new();
     let pipe = alloc::sync::Arc::new(NtPipe::new(NtPipeConfig { pipe_type: 0, read_mode: 0,
-        completion_mode: 0, max_instances: 1, inbound_quota: 4096, outbound_quota: 4096,
+        completion_mode: 0, max_instances: 2, inbound_quota: 4096, outbound_quota: 4096,
+        timeout_100ns: 0, sharing: 3 }));
+    let object = table.new_named_pipe_endpoint(NtPipeEndpoint::server(pipe.start_instance(), 0));
+    let synchronous = table.new_named_pipe_endpoint(NtPipeEndpoint::server(pipe.start_instance(), 0x20));
+    let port = table.new_completion_port(0).completion().unwrap();
+    assert_eq!(object.overlapped(), Some(true));
+    assert_eq!(object.bind_file_completion(port.clone(), 0x55), Ok(()));
+    assert_eq!(object.file_completion().map(|(_, key)| key), Some(0x55));
+    assert_eq!(object.bind_file_completion(port.clone(), 0x66), Err(CompletionRefusal::Refused));
+    assert_eq!(object.file_completion().map(|(_, key)| key), Some(0x55));
+    assert_eq!(synchronous.bind_file_completion(port.clone(), 1), Err(CompletionRefusal::Refused));
+    assert_eq!(table.new_object(NtObjectType::Event).bind_file_completion(port, 0), Err(CompletionRefusal::NotFile));
+}
+
+/// SetFileCompletionNotificationModes: modes only accumulate, and
+/// skip-on-success drops the packet of a completion that never returned
+/// pending while a pending one still posts.
+#[test]
+fn skip_on_success_drops_only_a_non_pending_completion() {
+    let table = NtHandleTable::new();
+    let pipe = alloc::sync::Arc::new(NtPipe::new(NtPipeConfig { pipe_type: 0, read_mode: 0,
+        completion_mode: 0, max_instances: 2, inbound_quota: 4096, outbound_quota: 4096,
         timeout_100ns: 0, sharing: 3 }));
     let object = table.new_named_pipe_endpoint(NtPipeEndpoint::server(pipe.start_instance(), 0));
     let port = table.new_completion_port(0).completion().unwrap();
-    assert!(object.set_file_completion(port.clone(), 0x55));
-    assert_eq!(object.file_completion().map(|(_, key)| key), Some(0x55));
-    assert!(!table.new_object(NtObjectType::Event).set_file_completion(port, 0));
+    object.bind_file_completion(port, 9).unwrap();
+    assert!(object.completion_target(false).is_some());
+    assert_eq!(object.add_completion_modes(FILE_SKIP_COMPLETION_PORT_ON_SUCCESS | 0x80), Ok(()));
+    assert_eq!(object.completion_modes(), FILE_SKIP_COMPLETION_PORT_ON_SUCCESS);
+    assert!(object.completion_target(false).is_none());
+    assert_eq!(object.completion_target(true).map(|(_, key)| key), Some(9));
+    assert_eq!(object.add_completion_modes(FILE_SKIP_SET_EVENT_ON_HANDLE), Ok(()));
+    assert_eq!(object.completion_modes(), FILE_SKIP_COMPLETION_PORT_ON_SUCCESS | FILE_SKIP_SET_EVENT_ON_HANDLE);
+    let synchronous = table.new_named_pipe_endpoint(NtPipeEndpoint::server(pipe.start_instance(), 0x10));
+    assert_eq!(synchronous.add_completion_modes(FILE_SKIP_COMPLETION_PORT_ON_SUCCESS), Err(CompletionRefusal::Refused));
 }
 
 fn memory(pages: usize) -> SectionMemory {
@@ -325,8 +355,11 @@ fn mutant_is_reentrant_and_release_requires_owner() {
     let mutant = NtObject::new_mutant(7, None).mutant().unwrap();
     assert!(mutant.try_acquire(41)); assert!(mutant.try_acquire(41));
     assert!(!mutant.try_acquire(42)); assert_eq!(mutant.release(42), Err(()));
-    assert_eq!(mutant.release(41), Ok(-2)); assert!(!mutant.is_signaled_for(42));
-    assert_eq!(mutant.release(41), Ok(-1)); assert!(mutant.is_signaled_for(42)); assert!(mutant.try_acquire(42));
+    // ReleaseMutant reports the previous NT count: -1 held twice, 0 once.
+    assert_eq!(mutant.release(41), Ok(-1)); assert!(!mutant.is_signaled_for(42));
+    assert_eq!(mutant.release(41), Ok(0)); assert!(mutant.is_signaled_for(42)); assert!(mutant.try_acquire(42));
+    assert_eq!(mutant.current_count(), 0);
+    assert_eq!((super::mutant::server_count(-1), super::mutant::server_count(0), super::mutant::server_count(1)), (2, 1, 0));
 }
 
 #[test]

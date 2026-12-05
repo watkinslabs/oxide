@@ -297,8 +297,9 @@ impl NtPipeInstance {
         let inner = self.inner.lock();
         if !Self::current(&inner, side, generation) { return Err(STATUS_PIPE_DISCONNECTED); }
         let end = &inner.ends[side.index()];
-        let readable = end.state == FILE_PIPE_CONNECTED_STATE || (end.state == FILE_PIPE_CLOSING_STATE && !end.queue.is_empty());
-        if !readable { return Err(STATUS_INVALID_PIPE_STATE); }
+        // A closing end with nothing left to read is broken, as a read of it is.
+        if end.state == FILE_PIPE_CLOSING_STATE && end.queue.is_empty() { return Err(STATUS_PIPE_BROKEN); }
+        if end.state != FILE_PIPE_CONNECTED_STATE && end.state != FILE_PIPE_CLOSING_STATE { return Err(STATUS_INVALID_PIPE_STATE); }
         let available = end.queue.available();
         let mut reply = capacity.min(available);
         let message_length = if available != 0 && self.pipe.config().message_type() {

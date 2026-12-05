@@ -43,6 +43,13 @@ pub(super) fn wine_handle_flags(attributes: u32) -> u32 {
     if attributes & WINE_OBJ_INHERIT != 0 { NT_HANDLE_INHERIT } else { 0 }
 }
 
+/// Rights a handle made from a Unix descriptor records: the file mapping of
+/// the request, exactly as an open by name. An unmapped `GENERIC_READ`
+/// admitted no read at all; no right at all is `STATUS_ACCESS_DENIED`. # C: O(1)
+pub(super) fn fd_handle_access(access: u32) -> Result<u32, u64> {
+    crate::nt_access::open_access(&crate::nt_access::FILE, access)
+}
+
 #[cfg(target_os = "oxide-kernel")]
 pub(super) fn unix_fd_to_handle(args: u64) -> u64 {
     let Ok(fd) = uaccess::get_user_u32(args) else { return STATUS_INVALID_PARAMETER; };
@@ -55,8 +62,9 @@ pub(super) fn unix_fd_to_handle(args: u64) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     let Some(fdt) = cur.clone_fd_table() else { return STATUS_INVALID_PARAMETER; };
     let Ok(file) = fdt.get(fd as i32) else { return STATUS_INVALID_HANDLE; };
+    let granted = match fd_handle_access(access) { Ok(granted) => granted, Err(status) => return status };
     let object = cur.thread_group.nt_handles().new_file(file);
-    let Some(handle) = cur.thread_group.nt_handles().insert(object, access) else { return STATUS_INVALID_HANDLE; };
+    let Some(handle) = cur.thread_group.nt_handles().insert(object, granted) else { return STATUS_INVALID_HANDLE; };
     if cur.thread_group.nt_handles().set_flags(handle, wine_handle_flags(attributes)).is_none() {
         let _ = cur.thread_group.nt_handles().close(handle);
         return STATUS_INVALID_HANDLE;
@@ -252,11 +260,12 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Some(handle_address) = wine_arg(args, SERVER_HANDLE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let handle = sched::nt_object::NtHandle::from_raw(raw);
-            let Some(object) = table.get(handle, MUTANT_MODIFY_STATE) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
+            let Some(object) = table.get(handle, 0) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
             let Some(mutant) = object.mutant() else { return server_reply(args, STATUS_INVALID_HANDLE); };
-            let Ok(previous) = mutant.release(cur.tid as u64) else { return server_reply(args, STATUS_ACCESS_DENIED); };
+            // The reply carries the recursion count; the client reports `1 - count`.
+            let (status, previous) = match mutant.release(cur.tid as u64) { Ok(previous) => (STATUS_SUCCESS, previous), Err(()) => (STATUS_MUTANT_NOT_OWNED, mutant.current_count()) };
             let Some(reply_address) = wine_arg(args, SERVER_REPLY_VALUE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-            if uaccess::put_user_u32(reply_address, previous as u32).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+            if uaccess::put_user_u32(reply_address, sched::nt_object::mutant_server_count(previous)).is_err() { STATUS_INVALID_PARAMETER } else { status }
         }
         ServerRequest::QueryMutex => {
             let Some(handle_address) = wine_arg(args, SERVER_HANDLE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -266,7 +275,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Some(mutant) = object.mutant() else { return server_reply(args, STATUS_INVALID_HANDLE); };
             let (count, owned, abandoned) = mutant.basic_info(cur.tid as u64);
             let (Some(count_address), Some(owned_address), Some(abandoned_address)) = (wine_arg(args, SERVER_REPLY_VALUE), wine_arg(args, SERVER_REPLY_VALUE_TWO), wine_arg(args, SERVER_REPLY_VALUE_THREE)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-            if uaccess::put_user_u32(count_address, count as u32).is_err() || uaccess::put_user_u32(owned_address, owned as u32).is_err() || uaccess::put_user_u32(abandoned_address, abandoned as u32).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+            if uaccess::put_user_u32(count_address, sched::nt_object::mutant_server_count(count)).is_err() || uaccess::put_user_u32(owned_address, owned as u32).is_err() || uaccess::put_user_u32(abandoned_address, abandoned as u32).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
         }
         ServerRequest::CreateSemaphore => {
             let (Some(access_address), Some(initial_address), Some(maximum_address)) = (wine_arg(args, SERVER_SYNC_ACCESS), wine_arg(args, SERVER_SYNC_VALUE), wine_arg(args, SERVER_SYNC_VALUE_TWO)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -284,7 +293,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let handle = sched::nt_object::NtHandle::from_raw(raw);
             let Some(object) = table.get(handle, SEMAPHORE_MODIFY_STATE) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
             let Some(semaphore) = object.semaphore() else { return server_reply(args, STATUS_INVALID_HANDLE); };
-            let Some(previous) = semaphore.release(count) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
+            let Some(previous) = semaphore.release(count) else { return server_reply(args, STATUS_SEMAPHORE_LIMIT_EXCEEDED); };
             let Some(reply_address) = wine_arg(args, SERVER_REPLY_VALUE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             if uaccess::put_user_u32(reply_address, previous).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
         }

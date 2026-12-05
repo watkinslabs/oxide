@@ -43,7 +43,8 @@ mod uaccess{
 }
 mod nt_compositor{
     pub fn monitors_current()->Option<()>{Some(())}
-    pub use crate::protocol_fixture::{enqueue_current,submit_current,wait_completion_current,Completion,TransportError};
+    pub use crate::protocol_fixture::{enqueue_current,submit_current,wait_completion_current,withdraw_frames_current,Completion,TransportError};
+    pub use crate::protocol_fixture::queue::Queue;
 }
 mod nt_milestone{pub fn desktop_ack(){crate::EVENTS.lock().unwrap().push("ack");}
     pub fn paint_present(){crate::EVENTS.lock().unwrap().push("present");}}
@@ -54,7 +55,7 @@ mod nt_gdi{
     pub(super) static GDI:Lock<Vec<Entry>>=Lock::new(Vec::new());
     pub(super) static TRANSPORT:Mutex<Option<fn(&syscall::nt_compositor::Record)->u64>>=Mutex::new(None);
     pub(super) mod output{
-        pub(crate) use crate::output::{commit_owed,flush_one,reserve_snapshot,reserve_prepared,PrepareError,PreparedFrame,publish_prepared};
+        pub(crate) use crate::output::{capture_replacing,commit_owed,flush_one,reclaim_withdrawn,reserve_snapshot,reserve_prepared,PrepareError,PreparedFrame,publish_prepared};
         mod transport{pub(crate) use super::super::submit_frame;}
         pub mod kernel{
             use crate::{sched,timekeeper};
@@ -79,7 +80,7 @@ mod nt_gdi{
         let transport=*TRANSPORT.lock().unwrap();
         if let Some(transport)=transport{return transport(&frame);}
         if commit{assert!(frame.payload.is_empty());return STATUS_SUCCESS;}
-        assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0xffabcdefu32.to_le_bytes());STATUS_SUCCESS
+        assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0x00abcdefu32.to_le_bytes());STATUS_SUCCESS
     }
     pub fn setup(hwnd:u32){let task=sched::live::current().unwrap();let mut state=ipc::win32_gdi::GdiManager::new();
         let dc=state.acquire_window_dc(hwnd,2,2).unwrap();state.write_dc_pixel(dc,0,0,0xabcdef).unwrap();
@@ -257,6 +258,10 @@ mod nt_window{
         pub fn cursor_pos_for_current()->Option<(i32,i32)>{panic!("cursor not covered by this fixture")}
         pub fn activate_keyboard_layout_for_current(_:u64)->Result<u64,()>{panic!("layouts not covered by this fixture")}}
     fn window_text_length_for_current(_:u64)->Option<u64>{panic!("text not covered by this fixture")}
+    fn set_window_text_for_current(_:u64,_:&[u16])->Result<(),()>{panic!("text not covered by this fixture")}
+    fn internal_window_text_for_current(_:u64,_:&mut Vec<u16>)->Option<()>{panic!("text not covered by this fixture")}
+    mod dwm_frame{pub fn extend_for_current(_:u64,_:i32,_:i32,_:i32,_:i32)->u64{panic!("frame extension not covered by this fixture")}}
+    mod client_surface{pub fn bind_for_current(_:u64,_:u64,_:u64)->u64{panic!("client surfaces not covered by this fixture")}}
     fn creation_dpi_context_for_current()->u32{panic!("window creation not covered by this fixture")}
     pub(super) fn setup()->u32{let task=sched::live::current().unwrap();let mut entry=new_entry(&task.thread_group);
         let hwnd=entry.state.create(task.tid as u64,None,0).unwrap();

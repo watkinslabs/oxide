@@ -790,6 +790,9 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         write_io_status(io_status, STATUS_SUCCESS, needed as u64);
         return STATUS_SUCCESS;
     }
+    if let Some(endpoint) = object.pipe_endpoint() {
+        if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status) { return status; }
+    }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     if class == FILE_MODE_INFORMATION {
         if length < core::mem::size_of::<u32>() as u32 {
@@ -886,6 +889,7 @@ fn set_information(cur: &sched::Task, addr: u64) -> u64 {
 
 fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
+    if let Some(status) = crate::nt_file_completion::set(&cur.thread_group.nt_handles(), handle, class, information, length, io_status) { return status; }
     if class == FILE_DISPOSITION_INFORMATION {
         if !crate::nt_file_policy::disposition_information_valid(length) { return STATUS_INVALID_PARAMETER; }
     } else if length < 8 { return STATUS_INVALID_PARAMETER; }
@@ -897,7 +901,9 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     };
     if class == FILE_PIPE_INFORMATION {
         if length < 8 { return STATUS_INVALID_PARAMETER; }
-        let Some(endpoint) = object.pipe_endpoint() else { return STATUS_INVALID_HANDLE; };
+        let Some(endpoint) = object.pipe_endpoint() else { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; };
+        let server = endpoint.side() == sched::nt_object::NtPipeSide::Server;
+        if table.get(native, crate::nt_file_policy::pipe_information_access(server)).is_none() { return STATUS_ACCESS_DENIED; }
         let Ok(read_mode) = read_u32(information) else { return STATUS_INVALID_PARAMETER; };
         let Ok(completion_mode) = read_u32_at(information, 4) else { return STATUS_INVALID_PARAMETER; };
         let status = u64::from(endpoint.set_modes(read_mode, completion_mode));

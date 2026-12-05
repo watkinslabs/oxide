@@ -43,6 +43,13 @@ mod nt_file_gather_policy;
 mod nt_file_volume_abi;
 mod nt_loader_dir_policy;
 pub(crate) mod nt_file_lock_policy;
+// Completion-port binding and notification modes of a file or pipe end:
+// the ungated status ladder and the gated set-information arm.
+pub(crate) mod nt_file_completion_policy;
+// NtQueryIoCompletion class and length admission.
+mod nt_completion_query;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_file_completion;
 pub(crate) mod nt_registry_policy;
 pub(crate) mod nt_registry_endpoint;
 pub(crate) mod nt_registry_exchange;
@@ -129,6 +136,8 @@ mod nt_pipe;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_pipe_io;
 mod nt_pipe_name;
+// Name and standard information records of a pipe end.
+mod nt_pipe_info;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 mod nt_process_image;
 #[cfg(target_os = "oxide-kernel")]
