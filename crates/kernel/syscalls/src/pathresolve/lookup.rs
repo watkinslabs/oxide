@@ -60,6 +60,14 @@ fn raw_lookup_base() -> Result<(vfs::VfsPath, vfs::VfsPath, bool), vfs::VfsError
 /// Resolve raw user path text directly from the live cwd/root `struct path`,
 /// without first rendering cwd into a string. # C: O(components × dir-lookup)
 pub fn resolve_path_raw(raw: &str, no_follow_final: bool) -> Result<vfs::VfsPath, vfs::VfsError> {
+    resolve_path_raw_cred(raw, no_follow_final, current_cred())
+}
+
+/// [`resolve_path_raw`] walking with `cred` instead of the caller's own.
+/// # C: O(components × dir-lookup)
+pub fn resolve_path_raw_cred(raw: &str, no_follow_final: bool, cred: vfs::Cred)
+    -> Result<vfs::VfsPath, vfs::VfsError>
+{
     let raw = trim_mount_raw(raw)?;
     if let Some(p) = procfd_path(raw) { return Ok(p); }
     let (start, root, beneath) = raw_lookup_base()?;
@@ -67,7 +75,7 @@ pub fn resolve_path_raw(raw: &str, no_follow_final: bool) -> Result<vfs::VfsPath
     let root_mnt = root.mnt_id();
     let mut flags = vfs::LookupFlags { no_follow_final, ..Default::default() };
     flags.beneath = flags.beneath || beneath;
-    vfs::path_lookup_owned_cred(&start, &root, raw, flags, current_cred())
+    vfs::path_lookup_owned_cred(&start, &root, raw, flags, cred)
         .map_err(|e| {
             if e == vfs::VfsError::Enotdir { trace_lookup_enotdir(raw, start_mnt, root_mnt); }
             e

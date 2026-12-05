@@ -26,12 +26,28 @@ pub fn open_exec(path: &[u8]) -> Result<(alloc::vec::Vec<u8>, vfs::VfsPath), i64
     Ok((blob, vp))
 }
 
+/// `do_open_execat` under `cred` rather than the caller's: a binfmt_misc `F`
+/// handler pins its interpreter with the credentials of whoever opened
+/// `register`. Resolves and gates only; nothing is read.
+/// # C: O(components)
+pub fn open_exec_path_as(path: &[u8], cred: &vfs::Cred) -> Result<vfs::VfsPath, vfs::VfsError> {
+    let s = vfs::path_from_bytes(path);
+    let vp = super::lookup::resolve_path_raw_cred(&s, false, cred.clone())?;
+    exec_permission_as(&vp, cred).map_err(|rc| vfs::VfsError::from_errno((-rc) as i32))?;
+    Ok(vp)
+}
+
 /// The `may_open(..., MAY_EXEC, 0)` half of `do_open_execat`: the file-type
 /// ladder, `path_noexec` (`mount -o noexec`), then the DAC test. Split out so
 /// the shebang chain applies the identical gate to every interpreter it walks
 /// to — Linux re-opens each one through `do_open_execat`.
 /// # C: O(ngroups)
 pub fn exec_permission(vp: &vfs::VfsPath) -> Result<(), i64> {
+    exec_permission_as(vp, &super::cred::current_cred())
+}
+
+/// [`exec_permission`] judged with `cred`. # C: O(ngroups)
+fn exec_permission_as(vp: &vfs::VfsPath, cred: &vfs::Cred) -> Result<(), i64> {
     use syscall::errno::Errno;
     crate::execveat_at::may_exec_file_type(vp.inode().file_type())
         .map_err(|e| -(e.as_i32() as i64))?;
@@ -48,7 +64,7 @@ pub fn exec_permission(vp: &vfs::VfsPath) -> Result<(), i64> {
     // The sandbox execute right, applied to every interpreter in a shebang
     // chain because each one is opened for execution in turn.
     crate::landlock::check(vp, ::landlock::uapi::ACCESS_FS_EXECUTE)?;
-    vfs::inode_permission(vp.inode(), vfs::MAY_EXEC, &super::cred::current_cred())
+    vfs::inode_permission(vp.inode(), vfs::MAY_EXEC, cred)
         .map_err(crate::namei_common::errno_from_vfs)
 }
 

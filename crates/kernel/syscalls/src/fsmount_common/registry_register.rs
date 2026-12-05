@@ -359,13 +359,12 @@ pub(super) fn register_filesystems() {
         "autofs", AUTOFS_SUPER_MAGIC, FsFlags::empty(),
         Arc::new(::fs::autofs::AutofsContextOps), ::fs::autofs::AUTOFS_PARAMS,
     ));
-    // binfmt_misc's context operations carry no `parse_param` either: it keys
-    // its instance on the caller's user namespace, not on an option.
-    let _ = register_fs(FsType::with_parameters("binfmt_misc", BINFMTFS_MAGIC, FsFlags::empty(), Box::new(|ty, _, _, d: &str, sb_flags, p: &[vfs::fs::FsParameter]| -> R {
-        crate::fsmount_pseudo_params::admit_no_params(d, p)?;
-        let fs: Arc<dyn vfs::fs::FileSystem> = ::fs::binfmt_misc::BinfmtMiscFs::new();
-        mounted(ty, fs, None, "binfmt_misc", sb_flags)
-    }), Some(kernfs::mount_opts::NO_PARAMETERS)));
+    // binfmt_misc's context operations carry no `parse_param` either: every
+    // mount in one user namespace shares that namespace's superblock and
+    // handler list, and an unprivileged namespace may mount its own.
+    ::fs::binfmt_misc::set_interp_opener(crate::pathresolve::open_exec_path_as);
+    let _ = register_fs(FsType::with_context_parameters("binfmt_misc", BINFMTFS_MAGIC, FsFlags::FS_USERNS_MOUNT,
+        Arc::new(::fs::binfmt_misc::BinfmtMiscContextOps), kernfs::mount_opts::NO_PARAMETERS));
     // virtiofs is the same host share as 9P through a different protocol: a
     // FUSE superblock whose courier is a virtio queue rather than a daemon on
     // `/dev/fuse`. It reports itself as `virtiofs`, not as `fuse`, because
