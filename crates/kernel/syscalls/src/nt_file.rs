@@ -571,6 +571,12 @@ fn inherit_on_success(cur: &sched::Task, status: u64, output: u64, attrs: u64) -
     status
 }
 
+/// File open of a device backed by Unix path `path` (`\Device\Null`): the
+/// open is of that path, as an existing file. # C: O(path)
+pub(crate) fn open_unix_device(cur: &sched::Task, output: u64, desired: u32, path: &str, options: u32, sharing: u32) -> u64 {
+    open_path_resolved(cur, output, desired, path, options, sharing, 0, CreateDisposition::Open)
+}
+
 fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, options: u32,
              sharing: u32, file_attributes: u32, disposition: CreateDisposition) -> u64 {
     if sharing & !0x7 != 0 { return STATUS_INVALID_PARAMETER; }

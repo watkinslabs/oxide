@@ -62,6 +62,7 @@ pub(crate) fn names_object(path: &str) -> bool {
 pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, sharing: u32, options: u32, rejects_existing: bool,
                    device: Arc<sched::nt_object::NtObject>) -> u64 {
     if rejects_existing { return STATUS_OBJECT_NAME_COLLISION; }
+    if let Some(path) = device.unix_device() { return crate::nt_file::open_unix_device(cur, output, desired, path, options, sharing); }
     if device.driver_device().is_some() { return crate::nt_driver_io::open(cur, output, desired, sharing, options, &device); }
     let table = cur.thread_group.nt_handles();
     let Some(handle) = table.insert(device, crate::nt_file_policy::granted_access(desired)) else {

@@ -35,6 +35,8 @@ pub enum NtObjectType {
     DeviceManager,
     /// IRP handed to a driver host (`31gi§2`).
     IoRequest,
+    /// One object type, named below `\ObjectTypes`.
+    Type,
 }
 /// Stable identity and type of one native object.
 pub struct NtObject {
@@ -73,6 +75,10 @@ pub struct NtObject {
     pub(super) registry_key: Option<Arc<NtRegistryKey>>,
     /// Name in its parent directory and, for a directory, its children.
     pub(super) ns: super::namespace::NsCell,
+    /// Membership in the type's live object and handle counts.
+    pub(super) type_count: type_info::TypeCount,
+    /// Unix path a file open of this device opens (`\Device\Null`).
+    pub(super) unix_device: Option<&'static str>,
 }
 /// Windows file-descriptor metadata retained by the canonical NT file object.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -95,7 +101,7 @@ mod event;
 pub use event::NtEvent;
 #[path = "object/type_info.rs"]
 mod type_info;
-pub use type_info::TYPE_NAMES;
+pub use type_info::{type_stats, TypeStats, TYPE_NAMES};
 #[path = "object/semaphore.rs"]
 mod semaphore;
 pub use semaphore::NtSemaphore;
@@ -114,7 +120,7 @@ impl NtSymbolicLink {
 
 impl NtObject {
     pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, ns: super::namespace::NsCell::new() }
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
@@ -176,6 +182,10 @@ impl NtObject {
     pub fn new_thread(id: u64, task: Arc<Task>) -> Arc<Self> {
         Arc::new(Self { task: Some(task), ..Self::bare(NtObjectType::Thread, id) })
     }
+    /// Create a device whose file open opens Unix path `path`. # C: O(1)
+    pub fn new_unix_device(id: u64, path: &'static str) -> Arc<Self> { Arc::new(Self { unix_device: Some(path), ..Self::bare(NtObjectType::Device, id) }) }
+    /// Unix path a file open of this device opens. # C: O(1)
+    pub fn unix_device(&self) -> Option<&'static str> { self.unix_device }
     /// Handles to this object across every process table. # C: O(1)
     pub fn handle_count(&self) -> u32 { self.handle_refs.load(core::sync::atomic::Ordering::Acquire) }
     /// Return the object's NT type. # C: O(1)

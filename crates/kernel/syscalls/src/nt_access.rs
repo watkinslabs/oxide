@@ -293,6 +293,40 @@ pub static DESKTOP: ObjectAccess = ObjectAccess {
     all: STANDARD_RIGHTS_REQUIRED | DESKTOP_ALL_ACCESS,
 };
 
+const DELETE: u32 = 0x0001_0000;
+/// Type objects (`\ObjectTypes\*`).
+pub static OBJECT_TYPE: ObjectAccess = ObjectAccess {
+    valid: STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x1, read: STANDARD_RIGHTS_READ, write: STANDARD_RIGHTS_WRITE,
+    exec: STANDARD_RIGHTS_EXECUTE, all: STANDARD_RIGHTS_REQUIRED | 0x1,
+};
+const DEBUG_READ_EVENT: u32 = 0x0001;
+const DEBUG_PROCESS_ASSIGN: u32 = 0x0002;
+const DEBUG_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x0f;
+pub static DEBUG_OBJECT: ObjectAccess = ObjectAccess {
+    valid: DEBUG_ALL_ACCESS | SYNCHRONIZE, read: STANDARD_RIGHTS_READ | DEBUG_READ_EVENT,
+    write: STANDARD_RIGHTS_WRITE | DEBUG_PROCESS_ASSIGN, exec: STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE, all: DEBUG_ALL_ACCESS,
+};
+/// The two reserve-object types share one contract.
+pub static RESERVE: ObjectAccess = ObjectAccess {
+    valid: STANDARD_RIGHTS_REQUIRED | 0x3, read: STANDARD_RIGHTS_READ | 0x1, write: STANDARD_RIGHTS_WRITE | 0x2,
+    exec: STANDARD_RIGHTS_EXECUTE, all: STANDARD_RIGHTS_REQUIRED | 0x3,
+};
+const ALPC_PORT_QUERY_STATE: u32 = 0x0001;
+const ALPC_PORT_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | ALPC_PORT_QUERY_STATE;
+pub static ALPC_PORT: ObjectAccess = ObjectAccess {
+    valid: ALPC_PORT_ALL_ACCESS, read: STANDARD_RIGHTS_READ | ALPC_PORT_QUERY_STATE,
+    write: DELETE | ALPC_PORT_QUERY_STATE, exec: 0, all: ALPC_PORT_ALL_ACCESS,
+};
+
+/// Access contract of the type at index `index` of the type table
+/// (`sched::nt_object::TYPE_NAMES`). # C: O(1)
+pub fn for_type_index(index: usize) -> Option<&'static ObjectAccess> {
+    const TABLE: [&ObjectAccess; 23] = [&OBJECT_TYPE, &DIRECTORY, &SYMBOLIC_LINK, &TOKEN, &JOB, &PROCESS, &THREAD,
+        &DEBUG_OBJECT, &EVENT, &MUTANT, &SEMAPHORE, &TIMER, &KEYED_EVENT, &WINDOW_STATION, &DESKTOP, &FILE,
+        &IO_COMPLETION, &FILE, &SECTION, &KEY, &RESERVE, &RESERVE, &ALPC_PORT];
+    TABLE.get(index).copied()
+}
+
 /// A type with no generic mapping of its own: generic rights grant nothing.
 pub static UNMAPPED: ObjectAccess = ObjectAccess { valid: !0, read: 0, write: 0, exec: 0, all: 0 };
 
@@ -300,16 +334,7 @@ pub static UNMAPPED: ObjectAccess = ObjectAccess { valid: !0, read: 0, write: 0,
 /// that does not know the type in advance (duplication, an open by pointer)
 /// finds the generic mapping. # C: O(1)
 pub fn for_type(kind: sched::nt_object::NtObjectType) -> &'static ObjectAccess {
-    use sched::nt_object::NtObjectType as T;
-    match kind {
-        T::Process => &PROCESS, T::Thread => &THREAD,
-        T::File | T::NamedPipe | T::Device => &FILE,
-        T::Directory => &DIRECTORY, T::Section => &SECTION, T::SymbolicLink => &SYMBOLIC_LINK,
-        T::Event => &EVENT, T::Semaphore => &SEMAPHORE, T::Mutant => &MUTANT, T::Timer => &TIMER,
-        T::CompletionPort => &IO_COMPLETION, T::Token => &TOKEN, T::Key => &KEY, T::Job => &JOB,
-        T::WindowStation => &WINDOW_STATION, T::Desktop => &DESKTOP, T::KeyedEvent => &KEYED_EVENT,
-        T::ActivationContext | T::DeviceManager | T::IoRequest => &UNMAPPED,
-    }
+    kind.type_index().and_then(|index| for_type_index(index as usize)).unwrap_or(&UNMAPPED)
 }
 
 /// Rights a handle records when no access check applies (a new object, a

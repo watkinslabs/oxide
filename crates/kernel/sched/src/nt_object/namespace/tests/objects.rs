@@ -390,3 +390,19 @@ fn directory_listing_has_no_self_entry_and_names_every_type() {
     assert!(directory_entries(&lookup_directory("\\BaseNamedObjects").unwrap())
         .iter().any(|(name, kind)| name == "b3922_keyed" && kind == "KeyedEvent"));
 }
+
+/// The boot namespace holds the null, mailslot and socket devices, the DOS
+/// names `NUL` and `MAILSLOT` that reach them, and one type object per type.
+#[test]
+fn boot_namespace_seeds_the_well_known_devices_and_type_objects() {
+    let null = lookup_object(NULL_DEVICE, NtObjectType::Device).unwrap();
+    assert_eq!(null.unix_device(), Some("/dev/null"));
+    assert!(lookup_object(MAILSLOT_DEVICE, NtObjectType::Device).is_some());
+    assert!(lookup_object(AFD_DEVICE, NtObjectType::Device).is_some());
+    assert_eq!(resolve_symbolic_links("\\??\\NUL").unwrap(), NULL_DEVICE);
+    assert_eq!(resolve_symbolic_links("\\??\\MAILSLOT\\box").unwrap(), "\\Device\\MailSlot\\box");
+    let types = directory_entries(&lookup_directory(OBJECT_TYPES).unwrap());
+    assert_eq!(types.len(), super::super::TYPE_NAMES.len());
+    assert!(types.iter().all(|(_, kind)| kind == "Type"));
+    assert!(types.iter().any(|(name, _)| name == "Event"));
+}

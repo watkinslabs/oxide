@@ -15,6 +15,7 @@ const OBJECT_BASIC_INFORMATION: u32 = 0;
 const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
 const OBJECT_NAME_INFORMATION: u32 = 1;
 const OBJECT_TYPE_INFORMATION: u32 = 2;
+const OBJECT_TYPES_INFORMATION: u32 = 3;
 const OBJECT_NAME_HEADER_BYTES: usize = 16;
 /// Access bits a handle table keeps for its own inherit and protect flags.
 const RESERVED_HANDLE_BITS: u32 = 0x0c00_0000;
@@ -44,6 +45,13 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     // The information class and the buffer length are `ULONG`s; the length
     // arrives in a register and the return-length pointer in a frame word.
     let length = crate::nt_obj_sig::ulong(call.args.a3) as usize;
+    // The types list names no object; the handle is not consulted.
+    if class == OBJECT_TYPES_INFORMATION {
+        let Some((bytes, total)) = crate::nt_object_type_info::encode_all(call.args.a2, length) else { return Some(STATUS_INVALID_PARAMETER); };
+        if !bytes.is_empty() && uaccess::copy_to_user(call.args.a2, &bytes[..bytes.len().min(length)]).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        if return_length != 0 && uaccess::put_user_u32(return_length, total as u32).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        return Some(if total > length { STATUS_INFO_LENGTH_MISMATCH } else { STATUS_SUCCESS });
+    }
     // The basic record's size is judged before the handle.
     if class == OBJECT_BASIC_INFORMATION && length < OBJECT_BASIC_INFORMATION_BYTES { return Some(STATUS_INFO_LENGTH_MISMATCH); }
     // A pseudo-handle names the caller's own process, thread or token, with
@@ -145,22 +153,7 @@ fn query_file_name(name: &str, output: u64, length: usize, return_length: u64) -
 }
 
 fn query_type(kind: sched::nt_object::NtObjectType, output: u64, length: usize, return_length: u64) -> Option<u64> {
-    let name = match kind {
-        sched::nt_object::NtObjectType::Process => "Process", sched::nt_object::NtObjectType::Thread => "Thread",
-        sched::nt_object::NtObjectType::File => "File", sched::nt_object::NtObjectType::Directory => "Directory",
-        sched::nt_object::NtObjectType::Section => "Section", sched::nt_object::NtObjectType::SymbolicLink => "SymbolicLink",
-        sched::nt_object::NtObjectType::Event => "Event", sched::nt_object::NtObjectType::Semaphore => "Semaphore",
-        sched::nt_object::NtObjectType::Mutant => "Mutant", sched::nt_object::NtObjectType::Timer => "Timer",
-        sched::nt_object::NtObjectType::CompletionPort => "IoCompletion", sched::nt_object::NtObjectType::Token => "Token",
-        sched::nt_object::NtObjectType::Key => "Key", sched::nt_object::NtObjectType::Job => "Job",
-        sched::nt_object::NtObjectType::NamedPipe => "NamedPipe", sched::nt_object::NtObjectType::ActivationContext => "ActivationContext",
-        sched::nt_object::NtObjectType::WindowStation => "WindowStation", sched::nt_object::NtObjectType::Desktop => "Desktop", sched::nt_object::NtObjectType::KeyedEvent => "KeyedEvent",
-        // A device handle comes only from a file open of the device's name.
-        sched::nt_object::NtObjectType::Device => "File",
-        // Driver-host managers and IRP handles have no named type (`31gi§2`).
-        sched::nt_object::NtObjectType::DeviceManager | sched::nt_object::NtObjectType::IoRequest => "",
-    };
-    let record = crate::nt_object_type_info::encode(name, output)?;
+    let record = crate::nt_object_type_info::encode(&crate::nt_object_type_info::for_handle(kind), output)?;
     if return_length != 0 && uaccess::put_user_u32(return_length, record.len() as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     if length < record.len() { return Some(STATUS_INFO_LENGTH_MISMATCH); }
     if output == 0 { return Some(STATUS_INVALID_PARAMETER); }

@@ -32,7 +32,7 @@ pub(super) use tree::NsCell;
 
 #[path = "namespace/seed.rs"]
 mod seed;
-pub use seed::{session_base_named_objects, BASE_NAMED_OBJECTS, DEFAULT_SESSION, SESSIONS, SESSION_BNO_LINKS, SYSTEM_SESSION};
+pub use seed::{session_base_named_objects, AFD_DEVICE, MAILSLOT_DEVICE, NULL_DEVICE, OBJECT_TYPES, BASE_NAMED_OBJECTS, DEFAULT_SESSION, SESSIONS, SESSION_BNO_LINKS, SYSTEM_SESSION};
 use seed::seed;
 
 struct Namespace {

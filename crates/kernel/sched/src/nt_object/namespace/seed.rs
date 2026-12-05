@@ -21,7 +21,7 @@ pub const SESSIONS: &str = "\\Sessions";
 pub const SESSION_BNO_LINKS: &str = "\\Sessions\\BNOLINKS";
 
 /// Root-level directories.
-const DIRECTORIES: [&str; 13] = ["\\", "\\KnownDlls", BASE_NAMED_OBJECTS, "\\KernelObjects", "\\Device", "\\Device\\NamedPipe",
+const DIRECTORIES: [&str; 14] = ["\\", "\\KnownDlls", BASE_NAMED_OBJECTS, "\\KernelObjects", "\\Device", "\\Device\\NamedPipe", OBJECT_TYPES,
     "\\??", SESSIONS, SESSION_BNO_LINKS, "\\Windows", "\\Windows\\WindowStations", "\\Driver", "\\NLS"];
 
 /// Kernel memory-condition events: low ones start reset, high ones set.
@@ -31,6 +31,18 @@ const KERNEL_EVENTS: [(&str, bool); 6] = [
     ("\\KernelObjects\\HighPagedPoolCondition", true), ("\\KernelObjects\\HighNonPagedPoolCondition", true)];
 /// Keyed event critical sections fall back to when out of memory.
 const CRIT_SEC_KEYED_EVENT: &str = "\\KernelObjects\\CritSecOutOfMemoryEvent";
+
+/// Directory holding one type object per object type.
+pub const OBJECT_TYPES: &str = "\\ObjectTypes";
+/// Device whose file open is the Unix null device.
+pub const NULL_DEVICE: &str = "\\Device\\Null";
+const NULL_DEVICE_PATH: &str = "/dev/null";
+/// Mailslot device; every mailslot is named below it.
+pub const MAILSLOT_DEVICE: &str = "\\Device\\MailSlot";
+/// Socket device a Winsock provider opens.
+pub const AFD_DEVICE: &str = "\\Device\\Afd";
+/// DOS names of the null and mailslot devices.
+const DOS_DEVICE_LINKS: [(&str, &str); 2] = [("\\??\\NUL", NULL_DEVICE), ("\\??\\MAILSLOT", MAILSLOT_DEVICE)];
 
 /// `\??` links: `GLOBALROOT` to the root, `Global` to `\??` itself.
 const DOS_ROOT_LINKS: [(&str, &str); 2] = [("\\??\\GLOBALROOT", "\\"), ("\\??\\Global", DOS_DEVICES)];
@@ -96,6 +108,13 @@ pub(super) fn seed(namespace: &mut Namespace) {
     // The console device and the DOS names of the caller's console.
     push(namespace, super::super::condrv::CONDRV_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
     for (path, target) in CONSOLE_LINKS { link(namespace, path.into(), target.into()); }
+    push(namespace, NULL_DEVICE.into(), |id| NtObject::new_unix_device(id, NULL_DEVICE_PATH));
+    push(namespace, MAILSLOT_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
+    push(namespace, AFD_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
+    for (path, target) in DOS_DEVICE_LINKS { link(namespace, path.into(), target.into()); }
+    for name in super::super::TYPE_NAMES {
+        push(namespace, alloc::format!("{OBJECT_TYPES}\\{name}"), |id| NtObject::new(NtObjectType::Type, id));
+    }
     for (path, signaled) in KERNEL_EVENTS { push(namespace, path.into(), |id| NtObject::new_event(id, true, signaled)); }
     push(namespace, CRIT_SEC_KEYED_EVENT.into(), NtObject::new_keyed_event);
 }
