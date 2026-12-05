@@ -166,3 +166,12 @@ fn inotify_queue_overflow_reports_single_overflow_event() {
 }
 
 
+#[test]
+fn only_the_first_and_last_mark_toggle_the_vfs_access_hook_gate() {
+    assert!(crate::inotify::types::mark_add_arms(0));
+    assert!(!crate::inotify::types::mark_add_arms(1));
+    assert!(!crate::inotify::types::mark_remove_disarms(2, 1));
+    assert!(crate::inotify::types::mark_remove_disarms(1, 1));
+    assert!(crate::inotify::types::mark_remove_disarms(7, 7));
+}
+

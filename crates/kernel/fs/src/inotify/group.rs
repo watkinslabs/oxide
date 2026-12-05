@@ -10,7 +10,7 @@ use crate::inotify::layout::{encode_event, event_record_len};
 use crate::inotify::response::{parse_response_info, validate_response, validate_response_fd,
     AuditRule, AUDIT_RULE_LEN, FAN_ALLOW, FAN_INFO, RESPONSE_LEN};
 use crate::inotify::types::{
-    Event, InotifyData, PermState, IN_Q_OVERFLOW, MARK_COUNT, MNTNS_MARK_COUNT, NEXT_INOTIFY_INO,
+    Event, InotifyData, PermState, IN_Q_OVERFLOW, MNTNS_MARK_COUNT, NEXT_INOTIFY_INO,
     PERM_BITS, PERM_MARK_COUNT,
 };
 use crate::inotify::validate::{FAN_CLASS_PRE_CONTENT, FAN_ENABLE_AUDIT, FAN_REPORT_DIR_FID,
@@ -415,7 +415,7 @@ impl Drop for InotifyData {
         let group_kind = if self.fanotify { Ucount::FanotifyGroups } else { Ucount::InotifyInstances };
         vfs::fsnotify::dec_ucount(self.uid, group_kind, 1);
         // The live marks the group still held are gone with it.
-        if held > 0 { MARK_COUNT.fetch_sub(held, Ordering::AcqRel); }
+        crate::inotify::types::mark_count_remove(held);
     }
 }
 
