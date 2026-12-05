@@ -170,6 +170,23 @@ fn install_open_o_cloexec_sets_fd_flag_not_file_flag() {
 }
 
 #[test]
+fn install_open_configures_the_private_description_before_publication() {
+    let t = FdTable::new();
+    let i: InodeRef = MemFile::new(4);
+    let d = Dentry::new_root(Arc::clone(&i));
+    let path = crate::VfsPath::new(0, d, i, None).unwrap();
+    let fd = crate::file::install_open_path(&t, &path, OpenFlags::O_RDONLY,
+        crate::FileCred::root(), usize::MAX, None, |file| {
+            assert_eq!(t.get(0).err(), Some(VfsError::Ebadf));
+            file.set_landlock_access(0x1234);
+            file.set_created();
+        }).unwrap();
+    let file = t.get(fd).unwrap();
+    assert_eq!(file.landlock_access(), 0x1234);
+    assert!(file.f_mode().contains(crate::file::Fmode::CREATED));
+}
+
+#[test]
 fn install_open_o_tmpfile_does_not_require_directory_inode() {
     let t = FdTable::new();
     let i: InodeRef = MemFile::new(3);
