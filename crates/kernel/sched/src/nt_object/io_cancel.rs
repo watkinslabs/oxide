@@ -2,6 +2,9 @@
 //! object family that holds operations past the issuing service: named
 //! pipes and driver-host IRPs.
 
+/// `STATUS_HANDLES_CLOSED`: the owning object's final handle was removed.
+pub const STATUS_HANDLES_CLOSED: u32 = 0x8000_000a;
+
 /// Identity used by cancellation: issuing process, issuing thread and the
 /// caller's IO_STATUS_BLOCK address.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

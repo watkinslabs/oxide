@@ -43,7 +43,7 @@ pub const STATUS_PIPE_EMPTY: u32 = 0xc000_00d9;
 /// `STATUS_CANCELLED`.
 pub const STATUS_CANCELLED: u32 = 0xc000_0120;
 /// `STATUS_HANDLES_CLOSED`: the issuing end was closed.
-pub const STATUS_HANDLES_CLOSED: u32 = 0x8000_000a;
+pub use crate::nt_object::STATUS_HANDLES_CLOSED;
 /// `STATUS_PIPE_BROKEN`: the peer end was closed.
 pub const STATUS_PIPE_BROKEN: u32 = 0xc000_014b;
 
