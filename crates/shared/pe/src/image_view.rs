@@ -123,11 +123,19 @@ impl ImageSection {
 
 /// Build the image section one file's bytes describe. # C: O(SizeOfImage)
 pub fn image_section(blob: &[u8], file_size: u64) -> Result<ImageSection, Error> {
+    let mut section = image_layout(blob, file_size)?;
+    let view = materialize_view(&crate::parser::parse(blob)?)?;
+    section.runs = crate::image_pages::view_runs(&view, &section.spans, blob)?;
+    Ok(section)
+}
+
+/// The image section without its page plan (`runs` empty), for a view that
+/// plans its own pages after fixups (a process start). # C: O(N_sections)
+pub fn image_layout(blob: &[u8], file_size: u64) -> Result<ImageSection, Error> {
     let parsed = crate::parser::parse(blob)?;
     let information = crate::image_info::image_information(&parsed, file_size)?;
     let spans = view_layout(&parsed)?;
-    let view = materialize_view(&parsed)?;
-    let runs = crate::image_pages::view_runs(&view, &spans, blob)?;
     let server = crate::server_image::server_image(&parsed, file_size)?;
-    Ok(ImageSection { size: view.len(), spans, runs, information, preferred_base: parsed.image_base, entry_rva: parsed.entry_rva, server })
+    Ok(ImageSection { size: parsed.size_of_image as usize, spans, runs: Vec::new(), information,
+        preferred_base: parsed.image_base, entry_rva: parsed.entry_rva, server })
 }

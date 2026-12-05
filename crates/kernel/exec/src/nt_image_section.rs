@@ -142,7 +142,8 @@ pub fn map_start_image(blob: &[u8], as_: &AddressSpace, slots: &[(u32, u64)], fi
     // Malformed TLS must leave no view behind.
     crate::pe_loader::validate_tls_directory(&parsed)?;
     let _tls_callbacks = parsed.tls_callback_rvas()?;
-    let section = pe::image_section(blob, blob.len() as u64)?;
+    // The start view plans its own pages after its fixups.
+    let section = pe::image_layout(blob, blob.len() as u64)?;
     let placement = MmapPlacement::Advisory(UserVirtAddr::new(parsed.image_base));
     let base = map_view(as_, &section, placement, file, view_file, Some(ViewFixups { raw: blob, parsed: &parsed, slots }))
         .map_err(|_| pe::Error::Einval)?;

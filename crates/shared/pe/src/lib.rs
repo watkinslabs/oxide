@@ -10,7 +10,7 @@ pub mod image_view;
 pub mod image_pages;
 pub mod server_image;
 pub use image_info::{image_information, ImageInformation, SECTION_IMAGE_INFORMATION_BYTES};
-pub use image_view::{image_section, shared_writable_sections, materialize_view, view_alignment, view_layout, ImageSection, SpanProt, ViewSpan};
+pub use image_view::{image_layout, image_section, shared_writable_sections, materialize_view, view_alignment, view_layout, ImageSection, SpanProt, ViewSpan};
 pub use image_pages::{fill_view, view_runs, PageSource, ViewRun};
 pub mod nt_stub;
 pub mod nt_context;
