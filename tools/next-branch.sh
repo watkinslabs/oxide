@@ -41,33 +41,15 @@ git_max() {
     | sort -n | tail -1
 }
 
-# Refresh the claim namespace from origin, so `next_for` sees numbers other
-# lanes have taken but not yet built anything on. Failure is not fatal: a lane
-# with no network still gets the git-and-index answer it always got.
-fetch_claims() {
-  git fetch -q origin '+refs/claims/*:refs/claims/*' 2>/dev/null || true
-}
+# Claims go through the one reservation owner, tools/claim-ref.sh.
+CLAIM_REF="$(git rev-parse --show-toplevel)/tools/claim-ref.sh"
+fetch_claims() { "$CLAIM_REF" --fetch; }
 
-# Take NUMBER for TYPE by creating `refs/claims/<TYPE><nn>` on the remote. NOT
-# under refs/heads — a claim is not a branch and must never appear in the branch
-# list. Remote ref creation is atomic in any namespace, so this loses nothing.
-# The pushed
-# commit is empty and unique to this invocation, so a second lane pushing to the
-# same ref is a non-fast-forward and is refused. Returns non-zero if the number
-# is already taken.
+# Take NUMBER for TYPE: 0 = ours, 1 = taken by another lane; any other refusal is fatal.
 claim_number() {
-  local name=$1 base tree sha
-  base=$(git rev-parse origin/main 2>/dev/null || git rev-parse HEAD)
-  tree=$(git rev-parse "${base}^{tree}")
-  sha=$(git commit-tree "$tree" -p "$base" \
-        -m "claim ${name} by $(hostname)/$$ at $(date -u +%Y-%m-%dT%H:%M:%SZ)")
-  local err
-  if err=$(git push -q origin "${sha}:refs/claims/${name}" 2>&1); then return 0; fi
-  # Taken only when the claim ref now exists remotely; any other refusal is fatal, not a retry.
-  if git ls-remote --exit-code origin "refs/claims/${name}" >/dev/null 2>&1; then return 1; fi
-  echo "next-branch: claim push for ${name} refused (not a number collision):" >&2
-  printf '%s\n' "$err" >&2
-  exit 1
+  local rc=0
+  "$CLAIM_REF" "$1" || rc=$?
+  case $rc in 0) return 0 ;; 1) return 1 ;; *) exit 1 ;; esac
 }
 
 next_for() {
