@@ -7,6 +7,7 @@
 
 use core::sync::atomic::Ordering;
 
+use crate::file_ops::WriteSource;
 use crate::types::{FileType, KResult, OpenFlags, VfsError};
 
 use super::{File, Fmode};
@@ -33,6 +34,34 @@ pub struct WriteIocb {
 }
 
 impl File {
+    /// Positional write from a deferred source. Buffered filesystems can copy
+    /// directly into their page cache; other backends retain the default
+    /// materialise-once behavior. # C: depends on inode impl
+    pub fn pwrite_source(&self, source: &mut dyn WriteSource, off: i64) -> KResult<usize> {
+        if source.remaining() == 0 { return self.pwrite(&[], off); }
+        if off < 0 { return Err(VfsError::Einval); }
+        if !self.f_mode.contains(Fmode::PWRITE) { return Err(VfsError::Espipe); }
+        if !self.f_mode.contains(Fmode::WRITE)  { return Err(VfsError::Ebadf); }
+        if self.mnt_readonly() {
+            #[cfg(feature = "debug-mnt")]
+            self.trace_write_erofs(b"pwrite_source");
+            return Err(VfsError::Erofs);
+        }
+        let _sbw = self.file_start_write()?;
+        let pos = if self.flags().contains(OpenFlags::O_APPEND) {
+            self.inode.size()
+        } else { off as u64 };
+        let admitted = self.write_limit(pos, source.remaining())?;
+        let n = self.f_op.write_source_file(self, pos, source, admitted,
+            self.flags().contains(OpenFlags::O_NONBLOCK))?;
+        if n > 0 {
+            self.file_update_time();
+            super::fire_write_hook(&self.inode, &self.dentry);
+            self.generic_write_sync(pos + n as u64, n, crate::file::SyncMode::default())?;
+        }
+        Ok(n)
+    }
+
     /// Cursor-advancing read with the per-operation `IOCB_NOWAIT` modifier.
     /// The cursor update stays here with the VFS read owner so io_uring does
     /// not invent a second current-position protocol in its dispatcher.

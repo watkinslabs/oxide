@@ -1,7 +1,7 @@
 use core::sync::atomic::Ordering;
 use vfs::file_ops::{FileIoctlCmd, FileIoctlReply, FileOps, FsmapRecord,
     FsmapRequest, FsmapSummary, HoleOrData};
-use vfs::{Inode, InodeRef, KResult, VfsError};
+use vfs::{Inode, InodeRef, KResult, VfsError, WriteSource};
 use crate::rootfs::inode::data::Ext4FileData;
 use super::limits;
 use super::sync_file::{fs_err, ext4_sync_file};
@@ -407,6 +407,61 @@ impl FileOps for Ext4RegFileOps {
                 Ok(n) => { written += n; if n < length { break; } }
                 Err(_) if written != 0 => break,
                 Err(e) => return Err(e),
+            }
+        }
+        Ok(written)
+    }
+
+    fn write_source_file(&self, file: &vfs::File, off: u64,
+        source: &mut dyn WriteSource, len: usize, nonblock: bool) -> KResult<usize>
+    {
+        let d = file.inode().private::<Ext4FileData>().ok_or(VfsError::Eio)?;
+        operational(d)?;
+        if file.inode().i_flags() & vfs::inode::S_VERITY != 0 { return Err(VfsError::Eperm); }
+        let len = limits::write_limit(d, off, len)?;
+        if file.inode().i_flags() & vfs::inode::S_DAX != 0 {
+            return vfs::file_ops::write_source_file(self, file, off, source, len, nonblock);
+        }
+        let mut written = 0usize;
+        while written < len {
+            let pos = off.checked_add(written as u64).ok_or(VfsError::Efbig)?;
+            let capacity = d.st.mount.delayed_window();
+            let left = len - written;
+            let (result, window) = {
+                let _mutation = d.begin_swap_mutation(file.inode())?;
+                if capacity == 0 {
+                    let limit = left.min(crate::extent_rw::DATA_WRITE_CLUSTER_BYTES);
+                    match d.frames.lock_write_window(pos, limit) {
+                        Ok((window, handle, mapping, activation)) => {
+                            let result = d.frames.write_buffered_source(file.inode(), pos,
+                                source, window, Some(&activation));
+                            if let Ok(raw) = d.st.mount.read_inode(d.ino) {
+                                file.inode().set_blocks(raw.i_blocks);
+                            }
+                            drop(mapping);
+                            let published = handle.finish(Ok(())).map_err(|e| fs_err(&d.st, e));
+                            (result.and_then(|outcome| published.map(|_| outcome)), window)
+                        }
+                        Err(error) => (Err(fs_err(&d.st, error)), limit),
+                    }
+                } else {
+                    let window = left.min(capacity.saturating_sub(
+                        pos % u64::from(d.st.mount.sb.block_size)) as usize);
+                    // SAFETY: delayed writes retain the extent root across page and quota admission.
+                    let _mapping = unsafe { d.frames.invalidate_lock.read() };
+                    (d.frames.write_buffered_source(file.inode(), pos, source, window, None), window)
+                }
+            };
+            match result {
+                Ok(crate::rootfs::framecache::SourceWrite::Written(n)) => {
+                    written += n;
+                    if n < window { break; }
+                }
+                Ok(crate::rootfs::framecache::SourceWrite::Fault) => {
+                    source.fault_in(window)?;
+                }
+                Err(_) if written != 0 => break,
+                Err(error) => return Err(error),
             }
         }
         Ok(written)

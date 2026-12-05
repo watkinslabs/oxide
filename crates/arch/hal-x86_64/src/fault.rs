@@ -306,6 +306,18 @@ unsafe extern "C" fn oxide_fault_print_rust(regs: *mut PtRegs, cr2: u64) -> bool
         return false;
     }
 
+    // An atomic exception-table usercopy holds a page/filesystem lock and may
+    // not enter the demand-fault resolver. Recover the short copy first; its
+    // caller drops locks, faults the range in, and retries.
+    let atomic_usercopy = !f.from_user() && fixup_eligible(f.vector, cr2)
+        && hal::fault_reentry::usercopy_faults_disabled(fault_cpu);
+    if atomic_usercopy {
+        if let Some(fixup) = crate::exception_table::lookup(f.rip) {
+            f.rip = fixup;
+            return true;
+        }
+    }
+
     // Consult the registered handler first. A resolved fault (e.g.
     // demand-page) is normal kernel operation per `11§5` — silent in
     // production, no log line. Only log loudly when we're about to
