@@ -1,5 +1,6 @@
 //! `NtLockFile` / `NtUnlockFile` over the inode-owned NT lock state
-//! (`vfs::WindowsLockContext`), owned per open by the NT file object
+//! (kept with the record locks in `vfs::FileLockContext`, so they and
+//! `fcntl` locks of other owners refuse each other), owned per open by the NT file object
 //! (`sched::nt_object::NtFileOpen`).
 //!
 //! Order: the range pointers, the handle (no access right is required),
@@ -14,7 +15,7 @@
 use alloc::{boxed::Box, sync::Arc};
 use syscall::nt::{NtCall, NtService};
 use sync::{Spinlock, TaskList as LockSlotClass};
-use vfs::{WindowsLockGrant, WindowsLockRange};
+use vfs::{NtLockGrant as WindowsLockGrant, NtLockRange as WindowsLockRange};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_PENDING: u64 = 0x0000_0103;
@@ -54,7 +55,7 @@ fn file_object(cur: &sched::Task, raw: u32) -> Result<Arc<sched::nt_object::NtOb
 
 fn range(offset_ptr: u64, count_ptr: u64) -> Result<(u64, u64), u64> {
     let (Ok(offset), Ok(count)) = (uaccess::get_user_u64(offset_ptr), uaccess::get_user_u64(count_ptr)) else { return Err(STATUS_ACCESS_VIOLATION); };
-    vfs::windows_lock_range(offset, count).map_err(u64::from)
+    vfs::nt_lock_range(offset, count).map_err(u64::from)
 }
 
 fn lock(call: NtCall) -> u64 {
@@ -71,7 +72,7 @@ fn lock(call: NtCall) -> u64 {
     locks.note_process(pid);
     let report = crate::nt_io_report::IoReport { event: request.event, apc: request.apc, apc_context: request.apc_context, io_status: request.io_status, buffer: 0 };
     if request.dont_wait {
-        return match locks.context().lock(wanted, None) {
+        return match locks.context().nt_lock(wanted, None) {
             WindowsLockGrant::Granted => granted_now(&cur, report),
             _ => u64::from(vfs::STATUS_FILE_LOCK_CONFLICT),
         };
@@ -81,7 +82,7 @@ fn lock(call: NtCall) -> u64 {
         delivery.arm();
         let pending: Arc<Spinlock<Option<crate::nt_io_report::Delivery>, LockSlotClass>> = Arc::new(Spinlock::new(Some(delivery)));
         let later = Arc::clone(&pending);
-        return match locks.context().lock(wanted, Some(Box::new(move |status| {
+        return match locks.context().nt_lock(wanted, Some(Box::new(move |status| {
             if let Some(delivery) = later.lock().take() { delivery.deliver(status, 0, &[]); }
         }))) {
             WindowsLockGrant::Granted => match pending.lock().take() { Some(delivery) => { delivery.deliver_immediate(0, 0, &[]); STATUS_SUCCESS } None => STATUS_SUCCESS },
@@ -98,7 +99,7 @@ fn wait_granted(cur: &sched::Task, locks: &sched::nt_object::NtFileOpen, wanted:
     let list = Arc::new(sched::live::WaitList::new());
     let slot: Arc<Spinlock<Option<u32>, LockSlotClass>> = Arc::new(Spinlock::new(None));
     let (filled, woken) = (Arc::clone(&slot), Arc::clone(&list));
-    let id = match locks.context().lock(wanted, Some(Box::new(move |status| { *filled.lock() = Some(status); woken.wake_all(); }))) {
+    let id = match locks.context().nt_lock(wanted, Some(Box::new(move |status| { *filled.lock() = Some(status); woken.wake_all(); }))) {
         WindowsLockGrant::Granted => return granted_now(cur, report),
         WindowsLockGrant::Queued(id) => id,
         WindowsLockGrant::Conflict => return u64::from(vfs::STATUS_FILE_LOCK_CONFLICT),
@@ -106,7 +107,7 @@ fn wait_granted(cur: &sched::Task, locks: &sched::nt_object::NtFileOpen, wanted:
     // SAFETY: NT dispatch is process context holding no lock; the list and
     // slot are owned here and by the queued completion.
     let outcome = unsafe { sched::live::wait_event_interruptible(&list, || slot.lock().is_some()) };
-    if outcome == sched::WaitOutcome::Interrupted && locks.context().withdraw(id) { return syscall::restart::restart_nointr() as u64; }
+    if outcome == sched::WaitOutcome::Interrupted && locks.context().nt_withdraw(id) { return syscall::restart::restart_nointr() as u64; }
     let status = *slot.lock();
     match status { Some(status) if u64::from(status) == STATUS_SUCCESS => granted_now(cur, report), Some(status) => u64::from(status), None => STATUS_INVALID_PARAMETER }
 }
@@ -131,7 +132,7 @@ fn unlock(call: NtCall) -> u64 {
     let object = match file_object(&cur, request.file) { Ok(object) => object, Err(status) => return status };
     let (start, end) = match range(request.offset_ptr, request.count_ptr) { Ok(range) => range, Err(status) => return status };
     let Some(locks) = object.file_open() else { return STATUS_OBJECT_TYPE_MISMATCH; };
-    let status = match locks.context().unlock(locks.open(), start, end) { Ok(()) => STATUS_SUCCESS, Err(status) => u64::from(status) };
+    let status = match locks.context().nt_unlock(locks.open(), start, end) { Ok(()) => STATUS_SUCCESS, Err(status) => u64::from(status) };
     if request.io_status != 0 { crate::nt_file::write_io_status(request.io_status, status, 0); }
     status
 }

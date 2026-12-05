@@ -21,11 +21,15 @@ use super::flush;
 use super::fs::{build_inode, fuse_data, name_body};
 use super::proto::{self, Attr};
 
-/// The numeric identity behind a lock owner — what the scramble ciphers. Both
-/// owner kinds are a kernel address, and the daemon must never see either.
-/// # C: O(1)
+/// Identity of the one owner every NT byte-range lock is seen as; NT locks
+/// are kept by the inode's lock context, never sent to a daemon.
+const NT_LOCK_OWNER_IDENTITY: u64 = u64::MAX;
+
+/// The numeric identity behind a lock owner — what the scramble ciphers. The
+/// record owner kinds are a kernel address, and the daemon must never see
+/// either. # C: O(1)
 fn owner_identity(owner: RecordOwner) -> u64 {
-    match owner { RecordOwner::Files(a) => a as u64, RecordOwner::Ofd(a) => a as u64 }
+    match owner { RecordOwner::Files(a) => a as u64, RecordOwner::Ofd(a) => a as u64, RecordOwner::Nt => NT_LOCK_OWNER_IDENTITY }
 }
 
 /// Per-open file handle state (Linux `struct fuse_file`). Keyed by the reader's

@@ -1,6 +1,7 @@
 //! One NT open of an inode: each NT file object is one open, counted on the
 //! inode (`vfs::WindowsCloseContext`, whose last close runs deferred
-//! deletions) and owning NT byte-range locks (`vfs::WindowsLockContext`)
+//! deletions) and owning NT byte-range locks (kept with the record locks in
+//! `vfs::FileLockContext`)
 //! that go with its last reference; each process's locks go when it ends,
 //! whichever process still holds the open.
 
@@ -28,7 +29,7 @@ impl NtFileOpen {
     pub fn open(&self) -> u64 { self.open }
 
     /// The inode's lock owner. # C: O(1)
-    pub fn context(&self) -> &vfs::WindowsLockContext { self.inode.windows_lock_context() }
+    pub fn context(&self) -> &vfs::FileLockContext { self.inode.file_lock_context() }
 
     /// Record that process `pid` holds or waits for a lock here. # C: O(N_inodes of pid)
     pub fn note_process(&self, pid: u32) {
@@ -41,7 +42,7 @@ impl NtFileOpen {
 
 impl Drop for NtFileOpen {
     fn drop(&mut self) {
-        self.inode.windows_lock_context().remove_fd(self.open);
+        self.inode.file_lock_context().nt_remove_fd(self.open);
         self.inode.windows_close_context().close();
     }
 }
@@ -50,5 +51,5 @@ impl Drop for NtFileOpen {
 /// has, on every inode. # C: O(N_inodes of pid × N_locks)
 pub fn release_process_locks(pid: u32) {
     let Some(inodes) = PROCESSES.lock().remove(&pid) else { return; };
-    for inode in inodes.iter().filter_map(Weak::upgrade) { inode.windows_lock_context().remove_process(pid); }
+    for inode in inodes.iter().filter_map(Weak::upgrade) { inode.file_lock_context().nt_remove_process(pid); }
 }

@@ -161,3 +161,7 @@ pub fn setlkw(file: &vfs::FileRef, req: &RecordLock) -> i64 {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "posix_lock_nt_tests.rs"]
+mod nt_tests;
