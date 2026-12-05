@@ -4,14 +4,11 @@ use vmm::AddressSpace;
 #[test]
 fn layout_is_contiguous_and_ordered() {
     let at = support_offsets();
-    assert_eq!(at.run_once_continuation, 0);
-    assert!(at.run_once_continuation < at.wndproc_continuation);
-    assert!(at.wndproc_continuation < at.apc_continuation);
+    assert_eq!(at.apc_continuation, 0);
     assert!(at.apc_continuation < at.syscall_dispatcher_slot);
     assert_eq!(at.unix_call_dispatcher_slot, at.syscall_dispatcher_slot + SLOT_BYTES);
     assert_eq!(at.unixlib_handle_slot, at.syscall_dispatcher_slot + 2 * SLOT_BYTES);
-    assert_eq!(at.relay_call, at.syscall_dispatcher_slot + DATA_SLOT_COUNT * SLOT_BYTES);
-    assert!(at.relay_call < at.wine_dispatcher);
+    assert_eq!(at.wine_dispatcher, at.syscall_dispatcher_slot + DATA_SLOT_COUNT * SLOT_BYTES);
     assert!(at.wine_dispatcher < at.wine_unix_dispatcher);
     assert_eq!(at.table, at.unixlib_handle_datum + SLOT_BYTES);
     assert_eq!(at.table_end, at.table + syscall::nt_wine_unix::WINE_UNIX_FUNCTION_COUNT * SLOT_BYTES);
@@ -39,14 +36,12 @@ fn no_published_item_is_null_or_outside_the_region() {
     const BASE: u64 = 0x6000_0000;
     let support = describe(BASE).unwrap();
     let end = BASE + support.bytes;
-    for address in [support.run_once_continuation, support.wndproc_continuation, support.apc_continuation,
-        support.relay_call, support.wine_dispatcher, support.wine_unix_dispatcher,
+    for address in [support.apc_continuation,
+        support.wine_dispatcher, support.wine_unix_dispatcher,
         support.syscall_dispatcher_slot, support.unix_call_dispatcher_slot,
         support.unixlib_handle_slot, support.unixlib_handle_datum, support.table_address] {
         assert!(address >= BASE && address < end);
     }
-    assert!(support.wndproc_continuation != support.run_once_continuation);
-    assert!(support.apc_continuation != support.wndproc_continuation);
     assert!(support.wine_dispatcher != support.wine_unix_dispatcher);
 }
 
@@ -54,12 +49,8 @@ fn no_published_item_is_null_or_outside_the_region() {
 fn continuations_resolve_from_the_address_space_not_from_a_module_base() {
     let as_ = AddressSpace::new(0x7_3100).unwrap();
     let root = as_.root_pa();
-    assert_eq!(run_once_continuation(root), None);
-    assert_eq!(wndproc_continuation(root), None);
     assert_eq!(apc_continuation(root), None);
     let support = map_and_publish(&as_).unwrap();
-    assert_eq!(run_once_continuation(root), Some(support.run_once_continuation));
-    assert_eq!(wndproc_continuation(root), Some(support.wndproc_continuation));
     assert_eq!(apc_continuation(root), Some(support.apc_continuation));
     crate::elf_modules::clear(root);
 }

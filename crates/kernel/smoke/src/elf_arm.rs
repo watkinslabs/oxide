@@ -357,7 +357,7 @@ fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     crng::fill(&mut random16);
     let argv0: &[&[u8]] = &argv[..argc];
     let stack_plan = match elf_load::stack::plan_initial_stack(
-        stack_top, INIT_STACK_LEN, argv0, &[b"TERM=vt100" as &[u8]], &rnd, false,
+        stack_top, INIT_STACK_LEN, argv0, &[b"TERM=vt100" as &[u8]], init_path, &rnd, false,
     ) {
         Some(p) => p,
         None => { debug_irq! { klog::kerror!("init-arm: stack plan failed"); } return; }

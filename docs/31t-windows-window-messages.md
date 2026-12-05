@@ -1,6 +1,6 @@
 # Windows window and message core
 
-FROZEN 2026-08-31. Dep:`31g`,`31s`,`46`,`52`,`53`. Provides: the first kernel-owned state core for Wine `win32u` window handles and per-thread message queues.
+FROZEN 2026-08-31. Dep:`31g`,`46`,`52`,`53`. Provides: the first kernel-owned state core for Wine `win32u` window handles and per-thread message queues.
 
 ## 1 Contract
 

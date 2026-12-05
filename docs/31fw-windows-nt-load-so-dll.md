@@ -1,30 +1,21 @@
-# Windows NT builtin DLL load dispatch
+# Windows NT Winelib module load
 
-FROZEN 2026-09-03. Dep:`31h`,`31fp`,`31fv`,`52`,`53`. Provides: the Wine
-`unix_load_so_dll` dispatch route into the canonical process module owner.
+FROZEN 2026-09-03. Dep:`31e`,`31h`,`52`,`53`. Provides: the Unix-call answer to
+`unix_load_so_dll`, which names a Winelib module (an ELF library carrying a PE
+builtin).
 
 ## 1
 
-The fixed Wine request contains an embedded `UNICODE_STRING` at offset zero
-and an output module pointer at offset `16`. The Unix-call shim validates the
-request address and forwards those exact locations to the process DLL loader.
-That owner performs catalog lookup, dependency discovery, PE mapping, import
-binding, TLS/entry initialization, PEB loader-list publication, and runtime
-module registration as one transaction.
-
-The catalog is the current Oxide representation of Wine builtin modules: the
-module bytes are PE32+ images supplied by the Wine runtime package. No second
-`.so` catalog or alternate loader path is introduced. A missing module and a
-failed image transaction retain the loader's typed NT status.
-
-Exception/unwind and export metadata are parsed for the complete mapped graph
-before PEB loader lists, runtime module metadata, or process module references
-are published. A metadata failure therefore unmaps the private graph and leaves
-existing process state unchanged.
+The request carries an embedded `UNICODE_STRING` at offset zero and an output
+module pointer at offset `16`; malformed lengths or pointers are
+`STATUS_INVALID_PARAMETER`. The NT personality maps PE modules only (`31e§1`)
+and the runtime module's own loader maps every PE DLL; the kernel keeps no
+second loader. A name that resolves to no file is `STATUS_DLL_NOT_FOUND`; an
+existing file is never a loadable Winelib module and is
+`STATUS_INVALID_IMAGE_FORMAT`, which the runtime loader reports as
+`STATUS_INVALID_IMAGE_NOT_MZ`.
 
 ## 2
 
-Hosted dispatch keeps the slot and ABI compilable; target checks compile the
-actual route through `nt_loader_dir`. Runtime execution still requires a
-process with an installed Wine module catalog and is covered by the existing
-dynamic `LdrLoadDll` harness.
+Hosted: request envelope and name admission; the status for a missing and an
+existing file (`nt_wine_unix` tests).

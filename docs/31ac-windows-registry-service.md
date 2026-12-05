@@ -35,6 +35,7 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   values return `STATUS_INVALID_HANDLE` and never reach the registry owner.
 - The userspace `Advapi` adapter exposes the initial `RegOpenKeyExW`, `RegCreateKeyExW`, `RegQueryValueExW`, `RegGetValueW`, `RegSetValueExW`, `RegDeleteValueW`, `RegEnumKeyExW`, `RegEnumValueW`, and `RegCloseKey` behavior over the client; it preserves query-size probes, short-buffer `ERROR_MORE_DATA`, default values, no-more-item results, type restrictions, string termination, and reserved-argument validation. `RegQueryInfoKeyW` maps the same canonical key metadata to Windows character and byte units.
 - `registryd` exposes that interface over a bounded length-prefixed Unix stream. Each successful mutation is atomically committed before its response is sent, and the same store is flushed again at client-session end; framing errors never become registry success.
+- Kernel exchange (`nt_registry_exchange`): one request/reply per endpoint gate. A signal interrupting the send or reply wait fails only that call; its unsent request tail and owed reply stay on the endpoint and the next exchange sends and drains them before its own request. Only a stream error (EOF, bad length, socket failure) tears the endpoint.
 - The native Notepad smoke starts one `registryd` instance for the runtime
   session and exposes its endpoint as `OXIDE_REGISTRY_SOCKET`; the database path
   is `OXIDE_REGISTRY_DATABASE` and remains owned by the service.

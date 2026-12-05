@@ -65,7 +65,7 @@ impl RuntimeHandover {
     pub fn into_process(self) -> crate::pe_loader::PeProcess {
         crate::pe_loader::PeProcess {
             image: self.image, environment: self.environment, entry: self.entry,
-            startup: self.startup, initializers: alloc::vec::Vec::new(), initializer_trampoline: None,
+            startup: self.startup,
             thread_start: Some(self.thread_start),
         }
     }
@@ -164,9 +164,6 @@ fn register_runtime_images(as_: &AddressSpace, blob: &[u8], image: &PeLoadedImag
         });
     }
     crate::pe_modules::register(as_, &modules);
-    for (image, parsed) in images.iter().zip(&parsed) {
-        if let Some(rvas) = parsed.export_rvas()? { crate::pe_modules::register_exports(as_, image.base, rvas); }
-    }
     Ok(())
 }
 

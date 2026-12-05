@@ -231,7 +231,7 @@ fn server_request_ids_match_wire_protocol() {
     assert_eq!(server_request_kind(65), Some(ServerRequest::GetMappingInfo));
     assert_eq!(server_request_kind(66), Some(ServerRequest::GetImageMapAddress));
     assert_eq!(server_request_kind(67), Some(ServerRequest::MapView));
-    assert_eq!(server_request_kind(68), Some(ServerRequest::MapImageView));
+    assert_eq!(server_request_kind(68), None);
     assert_eq!(server_request_kind(70), Some(ServerRequest::GetImageViewInfo));
     assert_eq!(server_request_kind(71), Some(ServerRequest::UnmapView));
     assert_eq!(server_request_kind(60), Some(ServerRequest::GetNextConsoleRequest));
@@ -302,4 +302,10 @@ fn mapping_info_drops_trailing_parts_until_the_reply_fits() {
     let record_only = layout(96, 8, 20, 12, 100);
     assert_eq!((record_only.size, record_only.ver_len, record_only.total), (96, 0, 136));
     assert_eq!(layout(96, 8, 20, 12, 0).size, 0, "no reply buffer: nothing written");
+}
+
+#[test]
+fn load_so_dll_finds_no_winelib_module_and_reports_a_missing_file_as_not_found() {
+    assert_eq!(load_so_dll_status(true), STATUS_INVALID_IMAGE_FORMAT);
+    assert_eq!(load_so_dll_status(false), STATUS_DLL_NOT_FOUND);
 }

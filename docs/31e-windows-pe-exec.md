@@ -25,6 +25,7 @@ FROZEN 2026-12-05. Dep:`01`,`02`,`11`,`13`,`14`,`31`,`31a`,`31b`,`31c`,`31d`,`31
 
 - Before the commit point every failure leaves the caller's Linux image unchanged; the exec door runs the execve commit steps (sibling threads, close-on-exec, credentials, signals, `exe`, ptrace exec event).
 - `cmdline` is the NT command line; `comm` the image base name; `exe` the opened file.
+- A file manager opens a `.exe` through the one handler for `application/x-ms-dos-executable` (`oxide-windows-executable.desktop`, `Exec=env %f`): `env` execs the file itself. The desktop library requires `Exec` to start with a program it can find, so a bare `%f` is refused. Staging rebuilds the image's desktop database after every entry is in place (`windows_notepad::desktop_db`): the MIME cache is regenerated and the distribution default lists name this handler first for the type.
 
 ## 3
 
@@ -64,7 +65,7 @@ DXVK's x64 modules are installed into the system folder; the module's load order
 | registry | a connection to the token user's endpoint (§4); none listening → no registry (`31ac§3`) |
 | boot generation | when `\KernelObjects\__wineboot_event` exists the start waits for it, at most 5 minutes, before its registry layer is read; a signal restarts the exec |
 | station and desktop | the session desktop (§6) is joined, created on first use |
-| setup | owned by machine setup at boot (`31x§2`): it execs `SYSTEM32\wineboot.exe --init`; a start runs no setup |
+| setup | owned by machine setup at boot (`31x§2`): it execs `SYSTEM32\wineboot.exe --init`; a start runs no setup. As on Windows, the booted system performs setup, not a process start: the runtime's per-start setup trigger stands in for a boot an emulated prefix lacks. Every account session requires the setup unit, so its starts follow setup by unit ordering |
 
 ## 6
 

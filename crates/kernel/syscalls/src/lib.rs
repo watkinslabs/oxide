@@ -61,47 +61,15 @@ mod nt_wine_memory;
 mod nt_wine_unixlib_source;
 mod nt_wine_unwind;
 mod nt_continue_policy;
-#[cfg(any(test, target_arch = "x86_64"))]
-mod nt_unwind_policy;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_heap;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_loader_dir;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_loader_proc;
 #[cfg(target_os = "oxide-kernel")]
-mod nt_delay_load;
-#[cfg(target_arch = "x86_64")]
-mod nt_delay_load_policy;
-#[cfg(target_os = "oxide-kernel")]
 mod nt_directory;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_actctx;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_env;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_threadpool;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_user_stack;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_capability;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_exists;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_search_path;
 mod nt_access;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_acl;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_apiset;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_atom;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_power;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_fls;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_format;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_window;
 #[cfg(target_os = "oxide-kernel")]
@@ -118,23 +86,8 @@ mod nt_nls;
 mod nt_memory_lock;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_rtl;
-#[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
-mod nt_rtl_xstate;
-mod nt_bitmap;
-mod nt_unicode;
-mod nt_context;
 #[cfg(any(not(target_os = "oxide-kernel"), target_arch = "x86_64"))]
 mod nt_context_image;
-mod nt_sid;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_rtl_ansi;
-mod nt_debug;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_rtl_integer;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_critical;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_printf;
 #[path = "nt_security.rs"]
 mod nt_security;
 mod nt_object_security_policy;
@@ -154,8 +107,6 @@ mod nt_yield;
 mod nt_wine_timeout;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_object_query;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_sync;
 mod nt_alert;
 mod nt_keyed_event;
 mod nt_nls_policy;

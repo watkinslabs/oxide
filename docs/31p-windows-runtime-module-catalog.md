@@ -29,7 +29,7 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`31a`,`31h`,`52`,`53`. Provides: explicit owned
 
 An image section (`NtCreateSection` with `SEC_IMAGE`, and the kernel's filesystem probe) lays out the file it was given or the runtime module of the same name; the decision is made once, when the section's bytes are chosen.
 
-Load order of the module (`nt_load_order`): `WINEDLLOVERRIDES` in the process's Unix environment, then `HKCU\Software\Wine\AppDefaults\<main image file name>\DllOverrides`, then `HKCU\Software\Wine\DllOverrides`; each consulted for the module name (the base name in `C:\windows\system32`, the NT path elsewhere, `.dll` dropped), then `*<base name>`, then outside the system directory the bare base name. Values: tokens `n`/`b` separated by `,`, space or tab, at most two; none is disabled. `WINEDLLOVERRIDES` is `;`-separated `names=order` sets, a later set of a name replacing an earlier one. Unconfigured: default in the system directory or for a marked file, native-then-builtin otherwise.
+Load order of the module (`nt_load_order`): `WINEDLLOVERRIDES` in the process's Unix environment, then `HKCU\Software\Wine\AppDefaults\<main image file name>\DllOverrides`, then `HKCU\Software\Wine\DllOverrides`; each consulted for the module name (the base name in `C:\windows\system32`, the NT path elsewhere, `.dll` dropped), then `*<base name>`, then outside the system directory the bare base name. Values: tokens `n`/`b` separated by `,`, space or tab, at most two; none is disabled. `WINEDLLOVERRIDES` is `;`-separated `names=order` sets, a later set of a name replacing an earlier one. Unconfigured: default in the system directory or for a marked file; outside it, native-then-builtin for a new process's main image, else by the version resource (`pe::version_res`): none is native-then-builtin, an unreadable one or no `CompanyName` in the first `StringFileInfo` table the default, a `CompanyName` starting `Microsoft` the default, `Twain Working Group` builtin, any other vendor native-then-builtin (prefixes caseless).
 
 | Order (after the mark rule) | Laid out |
 |---|---|
@@ -45,8 +45,8 @@ Load order of the module (`nt_load_order`): `WINEDLLOVERRIDES` in the process's 
 - Runtime directory: parent of the process's Unix module directory (`31y§1`) when that ends in `/x86_64-unix`, else that directory. Candidates in order: `<dir>/x86_64-windows/<name>`, `<dir>/<name>`. Only a candidate carrying the `Wine builtin DLL` mark is a runtime module. A process without a Unix module directory finds none and consults no load order.
 - The file that is itself the first candidate is laid out without a second read.
 - The section and every view describe the laid-out module (`SectionImageInformation` included); the placeholder's own headers are never parsed.
-- Not yet derived: the version-resource order for unconfigured unmarked files outside the system directory; the order is applied at section creation, not at view mapping (ledger).
-- Hosted tests: `nt_load_order` grammar, wildcard and precedence; a native override maps DXVK's `d3d11.dll` in the system folder and the default maps the builtin; a marked file asked for native is not found; mark detection (terminator, magic, window length); lookup name; directory derivation and candidates; each table row; unmarked candidate skipped; `PREFER_NATIVE`; no reread of the runtime file.
+- The order is applied at section creation, not at view mapping (ledger).
+- Hosted tests: `nt_load_order` grammar, wildcard and precedence; a native override maps DXVK's `d3d11.dll` in the system folder and the default maps the builtin; a marked file asked for native is not found; mark detection (terminator, magic, window length); lookup name; directory derivation and candidates; each table row; unmarked candidate skipped; `PREFER_NATIVE`; no reread of the runtime file; main-image native-first; each vendor order and the absent/unreadable version resource; `CompanyName` reading.
 
 ## 4 API-set namespace
 

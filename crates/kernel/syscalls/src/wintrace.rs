@@ -75,16 +75,3 @@ pub(crate) fn registry_exchange(stage: &'static [u8], errno: i64) {
     }
 }
 
-/// One resource directory lookup. # C: O(1)
-#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
-pub(crate) fn resource(ty: u64, name: u64, language: u64, level: u64, directory: bool, result: u64) {
-    #[cfg(feature = "debug-wintrace")] {
-        klog::write_raw(b"[WINDOWS-RESOURCE] type=");
-        klog::write_hex_u64(ty); klog::write_raw(b" name=");
-        klog::write_hex_u64(name); klog::write_raw(b" lang=");
-        klog::write_hex_u64(language); klog::write_raw(b" level=");
-        klog::write_hex_u64(level); klog::write_raw(b" dir=");
-        klog::write_hex_u64(directory as u64); klog::write_raw(b" result=");
-        klog::write_hex_u64(result); klog::write_raw(b"\n");
-    }
-}

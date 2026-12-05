@@ -299,34 +299,11 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_job::dispatch(call) { return result; }
     if let Some(result) = crate::nt_device_io::dispatch(call) { return result; }
     if let Some(result) = crate::nt_file::dispatch_native(call) { return result; }
-    if let Some(result) = crate::nt_rtl::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_ip_string::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_md4::dispatch(call) { return result; }
-    if call.service == syscall::nt::NtService::RelayCall {
-        #[cfg(feature = "debug-faultdiag")]
-        {
-            klog::write_raw(b"[WINDOWS-PE-NT-DISPATCH] relay descriptor="); klog::write_hex_u64(call.args.a0);
-            klog::write_raw(b" index="); klog::write_hex_u64(call.args.a1);
-            klog::write_raw(b" stack="); klog::write_hex_u64(call.args.a2); klog::write_raw(b"\n");
-        }
-    }
-    if call.service == syscall::nt::NtService::RtlGetNativeSystemInformation {
-        let mut query = call;
-        query.service = syscall::nt::NtService::QuerySystemInformation;
-        return dispatch(query);
-    }
-    if let Some(result) = crate::nt_apiset::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_actctx::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_env::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_threadpool::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_user_stack::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_capability::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_exists::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_search_path::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_acl::dispatch(call) { return result; }
     if let Some(result) = crate::nt_directory::dispatch(call) { return result; }
     if let Some(result) = crate::nt_nls::dispatch(call) { return result; }
-    if call.service == syscall::nt::NtService::CallbackReturn { return crate::nt_rtl::callback_return(call); }
+    if call.service == syscall::nt::NtService::CallbackReturn {
+        return crate::nt_user_callback::sync::callback_return(call.args.a0, call.args.a1 as u32, call.args.a2 as u32);
+    }
     if call.service == syscall::nt::NtService::NtFlushInstructionCache {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() || call.args.a0 != CURRENT_PROCESS { return STATUS_INVALID_PARAMETER; }
@@ -450,9 +427,6 @@ fn dispatch_service(call: NtCall) -> u64 {
         }
     }
     if let Some(result) = crate::nt_power::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_fls::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_format::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_oem::dispatch(call) { return result; }
     if let Some(result) = crate::nt_debug_object::dispatch(call) { return result; }
     if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile) {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
@@ -460,9 +434,6 @@ fn dispatch_service(call: NtCall) -> u64 {
         return 0xc000_0002;
     }
     if let Some(result) = crate::nt_atom::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_loader_dir::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_loader_proc::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_delay_load::dispatch(call) { return result; }
     if let Some(result) = crate::nt_duplicate::dispatch(call) { return result; }
     if let Some(result) = crate::nt_timer::dispatch(call) { return result; }
     if let Some(result) = crate::nt_completion::dispatch(call) { return result; }
@@ -472,32 +443,9 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_unwind::dispatch(call) { return result; }
     if let Some(result) = crate::nt_exception::dispatch(call) { return result; }
     if let Some(result) = crate::nt_time::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_bitmap::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_unicode::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_context::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_sid::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_printf::dispatch(call) { return result; }
     if let Some(result) = crate::nt_security::dispatch(call) { return result; }
     if let Some(result) = crate::nt_time::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_threadpool::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_path_type::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_image::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_dos83::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_heap_lock::dispatch(call) { return result; }
     if let Some(result) = crate::nt_object_query::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_sync::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_srw::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_crc32::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_counted_string::dispatch(call) { return result; }
-    if let Some(result) = crate::nt_function_table::dispatch(call) { return result; }
-    if call.service == nt::NtService::RtlIsCurrentProcess {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        // The pseudo handle names this process by definition; any other handle
-        // does only when it resolves to the same object.
-        return (call.args.a0 == CURRENT_PROCESS
-            || compare_objects(&cur, call.args.a0, CURRENT_PROCESS) == STATUS_SUCCESS) as u64;
-    }
     if let Some(result) = crate::nt_alert::dispatch(call) { return result; }
     if let Some(result) = crate::nt_keyed_event::dispatch(call) { return result; }
     if let Some(result) = crate::nt_processor::dispatch(call) { return result; }
@@ -507,7 +455,6 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Ok(file_call) = nt::decode_file(call) {
         return crate::nt_file::dispatch(file_call);
     }
-    if let Some(result) = crate::nt_heap::dispatch(call) { return result; }
     if let Some(result) = crate::nt_window::dispatch(call) { return result; }
     if let Some(result) = crate::nt_gdi::dispatch(call) { return result; }
     if let Some(result) = crate::nt_vulkan::dispatch(call) { return result; }
@@ -520,11 +467,6 @@ fn dispatch_service(call: NtCall) -> u64 {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
         return crate::nt_process_handles::exit_current_process(cur, status) as u64;
-    }
-    if call.service == nt::NtService::RtlExitUserProcess {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        return crate::nt_process_handles::exit_current_process(cur, call.args.a0 as u32) as u64;
     }
     if call.service == nt::NtService::TerminateThread {
         let Ok(NtObjectCall::TerminateThread { thread, status }) = nt::decode_object(call) else { return STATUS_INVALID_PARAMETER; };
@@ -574,15 +516,6 @@ fn dispatch_service(call: NtCall) -> u64 {
             if uaccess::put_user_u32(count.as_u64(), previous).is_err() { return STATUS_INVALID_PARAMETER; }
         }
         return STATUS_SUCCESS;
-    }
-    if call.service == nt::NtService::RtlExitUserThread {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        sched::nt_exit::terminate_thread(cur, call.args.a0 as u32);
-        if let Some(target) = sched::registry::lookup(cur.tid) {
-            if crate::nt_native_thread::request_termination(&target, call.args.a0 as u32) { return STATUS_SUCCESS; }
-        }
-        return crate::s060_exit::sys_exit(&SyscallArgs { a0: call.args.a0, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }) as u64;
     }
     if matches!(call.service, nt::NtService::MapViewOfSection | nt::NtService::NtMapViewOfSectionEx) {
         // The allocation type is the ninth argument of the ten-argument form

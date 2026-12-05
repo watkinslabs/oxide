@@ -1,4 +1,6 @@
 use super::*;
+use pe::builtin::Mark;
+use pe::version_res::Company;
 use alloc::collections::BTreeMap;
 
 #[test]
@@ -59,4 +61,30 @@ fn an_explicit_path_is_named_by_its_path_then_the_wildcard_then_its_base_name() 
     let app = "\\??\\C:\\Games\\x\\d3d11.dll";
     assert_eq!(configured(app, false, &EnvOverrides::default(), &mut reg), Some(LoadOrder::Native));
     assert_eq!(reg.asked, ["app:C:\\Games\\x\\d3d11", "std:C:\\Games\\x\\d3d11", "app:*d3d11", "std:*d3d11", "app:d3d11", "std:d3d11"]);
+}
+
+fn named(name: &str) -> Company { Company::Name(name.encode_utf16().collect()) }
+
+#[test]
+fn an_unconfigured_module_takes_the_default_in_the_system_directory_or_when_marked() {
+    let never = || -> Company { panic!("version read") };
+    assert_eq!(unconfigured(Mark::Placeholder, false, false, never), LoadOrder::Default);
+    assert_eq!(unconfigured(Mark::Builtin, false, true, never), LoadOrder::Default);
+    assert_eq!(unconfigured(Mark::Native, true, true, never), LoadOrder::Default);
+}
+
+#[test]
+fn a_main_image_outside_the_system_folder_runs_native_first_whatever_its_vendor() {
+    assert_eq!(unconfigured(Mark::Native, false, true, || -> Company { panic!("version read") }), LoadOrder::NativeBuiltin);
+}
+
+#[test]
+fn any_other_unconfigured_module_takes_the_order_its_vendor_implies() {
+    assert_eq!(unconfigured(Mark::Native, false, false, || named("Microsoft Corporation")), LoadOrder::Default);
+    assert_eq!(unconfigured(Mark::Native, false, false, || named("MICROSOFT")), LoadOrder::Default);
+    assert_eq!(unconfigured(Mark::Native, false, false, || named("Twain Working Group, Inc")), LoadOrder::Builtin);
+    assert_eq!(unconfigured(Mark::Native, false, false, || named("Micro")), LoadOrder::NativeBuiltin);
+    assert_eq!(unconfigured(Mark::Native, false, false, || named("Valve")), LoadOrder::NativeBuiltin);
+    assert_eq!(unconfigured(Mark::Native, false, false, || Company::Absent), LoadOrder::NativeBuiltin);
+    assert_eq!(unconfigured(Mark::Native, false, false, || Company::Unknown), LoadOrder::Default);
 }

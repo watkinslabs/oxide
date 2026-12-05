@@ -112,46 +112,6 @@ pub(super) fn server_get_image_map_address(args: u64, table: &sched::nt_object::
     server_reply(args, STATUS_SUCCESS)
 }
 
-#[cfg(target_os = "oxide-kernel")]
-pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandleTable) -> u64 {
-    let (Some(mapping_address), Some(base_address), Some(size_address), Some(offset_address), Some(machine_address)) =
-        (wine_arg(args, 12), wine_arg(args, 16), wine_arg(args, 24), wine_arg(args, 32), wine_arg(args, 44)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let (Ok(raw), Ok(base_raw), Ok(size), Ok(offset), Ok(machine)) =
-        (uaccess::get_user_u32(mapping_address), uaccess::get_user_u64(base_address), uaccess::get_user_u64(size_address), uaccess::get_user_u64(offset_address), uaccess::get_user_u32(machine_address)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    if machine & 0xffff != 0x8664 || size == 0 || offset % hal::PAGE_SIZE_BYTES != 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
-    let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), SERVER_SECTION_MAP_READ) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
-    let Some(section) = object.section() else { return server_reply(args, STATUS_INVALID_HANDLE); };
-    if section.flags() & SERVER_SEC_IMAGE == 0 || offset >= section.size() as u64 || size > section.size() as u64 - offset || size > SERVER_MAPPING_MAX_BYTES { return server_reply(args, STATUS_INVALID_PARAMETER); }
-    let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let Some(base) = hal::UserVirtAddr::new(base_raw) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let Some(source) = crate::nt_section_memory::view_source(&section, offset) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let (backing, sharing) = match source {
-        crate::nt_section_memory::ViewSource::File(file) =>
-            (vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset }, vmm::VmaFlags::PRIVATE),
-        crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
-    };
-    let mapped_size = round_mapping_size(size);
-    let mapped = match mm.mmap_with_may_at_file(vmm::MmapPlacement::FixedNoReplace(base), mapped_size, vmm::VmaProt::READ | vmm::VmaProt::EXEC, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing, section.view_file()) {
-        Ok(mapped) => mapped,
-        Err(vmm::MmapError::Exists) => return server_reply(args, STATUS_CONFLICTING_ADDRESSES),
-        Err(vmm::MmapError::Vmm(_)) => return server_reply(args, STATUS_NO_MEMORY),
-    };
-    if !mm.set_mapping_origin(mapped) {
-        let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, mapped_size);
-        return server_reply(args, STATUS_NO_MEMORY);
-    }
-    // An image view IS mapped PE text: publish its extent so the syscall
-    // router can tell this module's service stubs from the native code that
-    // shares the address space.
-    elf_load::pe_modules::append(&mm, elf_load::pe_modules::PeRuntimeModule {
-        base: mapped.as_u64(), size: mapped_size as u32,
-        exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new(),
-        file: section.file().map(elf_load::pe_modules::ImageFile) });
-    if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::image_mapped(&task, &mm, mapped.as_u64(), section.file()); }
-    server_reply(args, STATUS_SUCCESS)
-}
 
 #[cfg(target_os = "oxide-kernel")]
 pub(super) fn server_get_image_view_info(args: u64, table: &sched::nt_object::NtHandleTable) -> u64 {
@@ -264,7 +224,5 @@ pub(super) fn server_map_view(_args: u64, _table: &sched::nt_object::NtHandleTab
 pub(super) fn server_unmap_view(_args: u64) -> u64 { STATUS_INVALID_PARAMETER }
 #[cfg(not(target_os = "oxide-kernel"))]
 pub(super) fn server_get_image_map_address(_args: u64, _table: &sched::nt_object::NtHandleTable) -> u64 { STATUS_INVALID_PARAMETER }
-#[cfg(not(target_os = "oxide-kernel"))]
-pub(super) fn server_map_image_view(_args: u64, _table: &sched::nt_object::NtHandleTable) -> u64 { STATUS_INVALID_PARAMETER }
 #[cfg(not(target_os = "oxide-kernel"))]
 pub(super) fn server_get_image_view_info(_args: u64, _table: &sched::nt_object::NtHandleTable) -> u64 { STATUS_INVALID_PARAMETER }

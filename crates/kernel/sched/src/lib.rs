@@ -86,7 +86,6 @@ pub mod personality;
 pub mod nt_object;
 pub mod nt_bootstrap;
 pub mod nt_callback;
-pub mod nt_function_table;
 pub mod nt_native_thread;
 pub mod nt_alert;
 pub mod nt_apc;

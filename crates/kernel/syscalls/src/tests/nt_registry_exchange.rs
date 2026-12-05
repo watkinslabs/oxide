@@ -24,9 +24,13 @@ const PROGRESS_WAIT: Duration = Duration::from_secs(5);
 /// blocked in its reply read, as a thread killed mid-exchange was.
 const STALL: &[u8] = b"stall";
 
+fn fault(error: std::io::Error) -> Fault {
+    if error.kind() == std::io::ErrorKind::Interrupted { Fault::Interrupted } else { Fault::Broken }
+}
+
 impl Stream for UnixStream {
-    fn send(&self, bytes: &[u8]) -> Option<usize> { (&*self).write(bytes).ok() }
-    fn receive(&self, bytes: &mut [u8]) -> Option<usize> { (&*self).read(bytes).ok() }
+    fn send(&self, bytes: &[u8]) -> Result<usize, Fault> { (&*self).write(bytes).map_err(fault) }
+    fn receive(&self, bytes: &mut [u8]) -> Result<usize, Fault> { (&*self).read(bytes).map_err(fault) }
 }
 
 /// Answer every request on one connection with its own payload, header and
@@ -141,11 +145,11 @@ fn a_parent_thread_stuck_mid_exchange_never_blocks_the_child() {
 }
 
 #[test]
-fn an_interrupted_exchange_releases_the_gate_and_tears_only_its_process() {
+fn a_failed_exchange_releases_the_gate_and_tears_only_its_process() {
     let service = service("interrupted");
     let parent = launched(&service);
     let child = child_endpoint(&parent, connect).unwrap();
-    // The reply read returns early, as a read woken by a fatal signal does.
+    // The reply read fails as a stream error (a read timeout here).
     assert_eq!(ask(&parent, STALL), None);
     assert!(parent.is_torn());
     assert!(parent.try_enter().is_some(), "the gate stayed held after the exchange returned");
@@ -179,3 +183,6 @@ fn an_oversized_reply_length_tears_the_endpoint() {
     assert_eq!(ask(&endpoint, b"q"), None);
     assert!(endpoint.is_torn());
 }
+
+#[path = "nt_registry_exchange_signal.rs"]
+mod signal;

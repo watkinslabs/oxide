@@ -40,16 +40,7 @@ pub(crate) fn process_default() -> Descriptor {
     Descriptor { control: SE_DACL_PRESENT, owner: Some(sid::administrators()), group: Some(sid::domain_users()), sacl: None, dacl: Some(dacl) }
 }
 
-/// Every specific and standard right of every object type.
-const FULL_ACCESS: u32 = 0x001f_01ff;
 
-/// The record `RtlNewSecurityObject` hands back: owned by the caller's uid
-/// with its gid as group, Everyone holding every right. # C: O(1)
-pub(crate) fn new_object_record(uid: u32, gid: u32) -> Vec<u8> {
-    let dacl = Acl::new(alloc::vec![Ace::allow(0, FULL_ACCESS, sid::everyone())]);
-    Descriptor { control: SE_DACL_PRESENT, owner: Some(sid::unix_id(uid)), group: Some(sid::unix_id(gid)), sacl: None, dacl: Some(dacl) }
-        .encode().unwrap_or_default()
-}
 
 /// The descriptor a set of `info` stores from the caller's `sd`: an owner
 /// or group named but absent refuses it; a SACL or label named makes the

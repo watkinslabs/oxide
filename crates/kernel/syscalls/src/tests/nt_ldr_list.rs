@@ -65,8 +65,6 @@ fn find_module_reaches_a_module_past_the_sixty_fourth() {
 #[test]
 fn every_load_order_walk_uses_this_walker() {
     for (file, source) in [
-        ("nt_loader_dir.rs", include_str!("../nt_loader_dir.rs")),
-        ("nt_loader_dir/dynamic.rs", include_str!("../nt_loader_dir/dynamic.rs")),
         ("nt_loader_proc.rs", include_str!("../nt_loader_proc.rs")),
         ("nt_wine_memory.rs", include_str!("../nt_wine_memory.rs")),
     ] {

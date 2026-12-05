@@ -12,8 +12,8 @@ use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
 use crate::execveat_at::{
-    AT_EXECVE_CHECK, AT_SYMLINK_NOFOLLOW, empty_path_verdict, fd_exec_path,
-    join_dirfd_path, may_exec_file_type, needs_dirfd_base, validate_flags,
+    AT_EXECVE_CHECK, AT_SYMLINK_NOFOLLOW, empty_path_verdict, exec_filename,
+    exec_path_inaccessible, may_exec_file_type, needs_dirfd_base, validate_flags,
 };
 use crate::pathresolve::AT_FDCWD;
 use crate::s059_execve::execve_inner;
@@ -74,66 +74,50 @@ fn exec_open_fd(dirfd: i32, argv: u64, envp: u64, flags: u32) -> i64 {
     // filesystem) still execs. That made-up name dies with a close-on-exec
     // descriptor, and the task is named for the file itself.
     let origin = crate::execve_common::ExecOrigin {
-        path_inaccessible: dirfd != AT_FDCWD && fdt.cloexec(dirfd).unwrap_or(false),
+        path_inaccessible: exec_path_inaccessible(dirfd, "", fdt.cloexec(dirfd).unwrap_or(false)),
         comm_from_dentry: dirfd != AT_FDCWD,
     };
-    exec_with_origin(fd_exec_path(dirfd), argv, envp, origin)
+    exec_with_origin(exec_filename(dirfd, ""), argv, envp, origin, None)
 }
 
 /// Non-empty pathname. Resolution starts at `dirfd` unless the pathname is
-/// absolute or `dirfd` is `AT_FDCWD` (`path_init`).
+/// absolute or `dirfd` is `AT_FDCWD` (`path_init`). A walk this shim made is
+/// the file exec runs (`do_open_execat`), never re-resolved by name; a
+/// dirfd-relative exec is named `/dev/fd/N/<pathname>` (`alloc_bprm`).
 /// # C: O(components × dir-lookup) + execve_inner cost
 fn exec_pathname(dirfd: i32, pathp: u64, argv: u64, envp: u64, flags: u32) -> i64 {
     let raw = match crate::namei_common::read_user_path(pathp) { Ok(s) => s, Err(rv) => return rv };
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
     let at_base  = needs_dirfd_base(dirfd, &raw);
     let check    = flags & AT_EXECVE_CHECK != 0;
-    let mut path = raw;
-    if at_base || nofollow || check {
-        // `AT_SYMLINK_NOFOLLOW` clears `LOOKUP_FOLLOW`.
-        let lf = vfs::LookupFlags { no_follow_final: nofollow, follow: !nofollow, ..Default::default() };
-        match crate::pathresolve::resolve_at_path(dirfd, &path, lf) {
-            Ok(vp) => {
-                if nofollow || check {
-                    if let Err(e) = may_exec_file_type(vp.inode().file_type()) { return err(e); }
-                }
-                // The full gate, mount included: Linux's `AT_EXECVE_CHECK`
-                // runs the same `may_open` a real exec would, so a `noexec`
-                // mount must answer EACCES here too.
-                if check {
-                    return match crate::pathresolve::exec_permission(&vp) { Ok(()) => 0, Err(rc) => rc };
-                }
-                if at_base {
-                    // `execve_inner` re-resolves from the task's cwd/root, so
-                    // the dirfd-relative walk has to be rendered back into a
-                    // pathname the second walk reaches.
-                    path = render_resolved(&vp, dirfd, &path);
-                }
-            }
-            // Only the dirfd-relative walk has no fallback: `execve_inner`
-            // would silently re-resolve against the cwd, which is the wrong
-            // directory. An absolute/AT_FDCWD miss keeps falling through so
-            // `execve_inner`'s own loader (including its ext4 rootfs path)
-            // still gets its turn and reports the error.
-            Err(rv) => if at_base || check { return rv; },
-        }
-    }
-    exec_with_path(path, argv, envp)
+    if !(at_base || nofollow || check) { return exec_with_origin(raw, argv, envp, Default::default(), None); }
+    // `AT_SYMLINK_NOFOLLOW` clears `LOOKUP_FOLLOW`.
+    let lf = vfs::LookupFlags { no_follow_final: nofollow, follow: !nofollow, ..Default::default() };
+    let vp = match crate::pathresolve::resolve_at_path(dirfd, &raw, lf) {
+        Ok(vp) => vp,
+        // An absolute or cwd-relative miss without AT_EXECVE_CHECK still
+        // reaches `execve_inner`'s own open, which reports the error.
+        Err(rv) => if at_base || check { return rv; } else { return exec_with_origin(raw, argv, envp, Default::default(), None); },
+    };
+    if let Err(e) = may_exec_file_type(vp.inode().file_type()) { return err(e); }
+    // The full gate, mount included: Linux's `AT_EXECVE_CHECK` runs the
+    // same `may_open` a real exec would, so a `noexec` mount answers EACCES.
+    if check { return match crate::pathresolve::exec_permission(&vp) { Ok(()) => 0, Err(rc) => rc }; }
+    let cloexec = dirfd_cloexec(dirfd);
+    let origin = crate::execve_common::ExecOrigin {
+        path_inaccessible: exec_path_inaccessible(dirfd, &raw, cloexec),
+        comm_from_dentry: false,
+    };
+    exec_with_origin(exec_filename(dirfd, &raw), argv, envp, origin, Some(vp))
 }
 
-/// Render a resolved `VfsPath` back to a pathname the follow-up walk in
-/// `execve_inner` reaches. Falls back to splicing the dirfd's own rendered
-/// directory path with the relative pathname when the target itself has no
-/// renderable path.
-/// # C: O(path len)
-fn render_resolved(vp: &vfs::VfsPath, dirfd: i32, rel: &str) -> String {
-    let rendered = vfs::mount::render_path_for_mount(vp.mnt_id(), vp.dentry());
-    if rendered.starts_with('/') && rendered.len() > 1 { return rendered; }
-    let cur = match sched::live::current() { Some(c) => c, None => return rendered };
+/// Whether `dirfd` is marked close-on-exec. # C: O(1)
+fn dirfd_cloexec(dirfd: i32) -> bool {
+    if dirfd == AT_FDCWD { return false; }
+    let Some(cur) = sched::live::current() else { return false; };
     // SAFETY: running task; sole reader of fd_table slot per `13§5`.
-    let fdt = match unsafe { cur.fd_table_ref() } { Some(t) => t.clone(), None => return rendered };
-    let f = match fdt.get(dirfd) { Ok(f) => f, Err(_) => return rendered };
-    join_dirfd_path(&vfs::mount::render_path_for_mount(f.mnt_id(), f.dentry()), rel)
+    let Some(fdt) = (unsafe { cur.fd_table_ref() }) else { return false; };
+    fdt.cloexec(dirfd).unwrap_or(false)
 }
 
 /// `AT_EXECVE_CHECK` for an exec'able reached through a file
@@ -149,14 +133,12 @@ fn exec_permission(inode: &vfs::InodeRef) -> i64 {
     }
 }
 
-/// Hand a resolved pathname to the shared execve body. `execve_inner` reads
-/// argv/envp from `a1`/`a2` and takes the pathname as its second argument.
+/// Hand the recorded name, and the file already opened for it when this
+/// shim walked one, to the shared execve body. `execve_inner` reads argv/envp
+/// from `a1`/`a2`.
 /// # C: execve_inner cost
-fn exec_with_path(path: String, argv: u64, envp: u64) -> i64 {
-    exec_with_origin(path, argv, envp, crate::execve_common::ExecOrigin::default())
-}
-
-fn exec_with_origin(path: String, argv: u64, envp: u64, origin: crate::execve_common::ExecOrigin) -> i64 {
+fn exec_with_origin(path: String, argv: u64, envp: u64, origin: crate::execve_common::ExecOrigin,
+    opened: Option<vfs::VfsPath>) -> i64 {
     let sa = SyscallArgs { a0: 0, a1: argv, a2: envp, a3: 0, a4: 0, a5: 0 };
-    execve_inner(&sa, path.into_bytes(), origin)
+    execve_inner(&sa, path.into_bytes(), origin, opened)
 }

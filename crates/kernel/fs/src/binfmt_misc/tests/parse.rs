@@ -152,3 +152,16 @@ fn the_windows_registration_the_image_ships_parses() {
         assert_eq!(p.flags, 0);
     }
 }
+
+/// A name is any bytes but NUL and `/`, UTF-8 or not; it carries the
+/// VFS's byte-preserving name encoding, so the directory entry and a
+/// lookup by the same bytes agree.
+#[test]
+fn a_name_may_be_any_bytes_but_nul_and_slash() {
+    let p = ok(b":\xff\xfe-x:M::MZ::/bin/x:");
+    assert_eq!(vfs::path_into_bytes(&p.name), b"\xff\xfe-x");
+    assert_eq!(p.name, vfs::path_from_bytes(b"\xff\xfe-x"));
+    // The delimiter search stops at a NUL, so a name holding one is refused.
+    bad(b":ab\0cd:M::MZ::/bin/x:");
+    bad(b":\xff/x:M::MZ::/bin/x:");
+}

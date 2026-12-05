@@ -71,7 +71,7 @@ pub(crate) fn exec_image(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<crat
     let Some(command_line) = crate::nt_process_start::command_line::build(&argv) else { return -(syscall::errno::Errno::E2big.as_i32() as i64); };
     // The main image is an image section like any other: a placeholder or
     // runtime-marked file lays out the runtime module (`31p§3`).
-    let (blob, pages) = match crate::nt_image_section::select_image_bytes(bprm.file.blob.clone(), &file, unix_path.as_bytes(), Some(&runtime.unixlib)) {
+    let (blob, pages) = match crate::nt_image_section::select_image_bytes(bprm.file.blob.clone(), &file, unix_path.as_bytes(), Some(&runtime.unixlib), true) {
         Ok(selected) => selected, Err(_) => return enoexec,
     };
     let start = Start { image_path: &image_path, unix_path: &unix_path, blob: &blob, pages, file, vp, command_line: &command_line, environment: &environment };

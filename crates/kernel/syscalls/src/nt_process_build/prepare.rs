@@ -196,7 +196,7 @@ fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap
     };
     let argv: Vec<&[u8]> = argv_storage.iter().map(|value| value.as_slice()).collect();
     let envp: Vec<&[u8]> = env_storage.iter().map(|value| value.as_slice()).collect();
-    let plan = match elf_load::stack::plan_initial_stack(stack_top, BOOTSTRAP_STACK_BYTES as u64, &argv, &envp, rnd, false) {
+    let plan = match elf_load::stack::plan_initial_stack(stack_top, BOOTSTRAP_STACK_BYTES as u64, &argv, &envp, winlayout::NT_HOST.as_bytes(), rnd, false) {
         Some(plan) => plan,
         None => {
             klog::write_raw(b"[WINDOWS-PE-BOOTSTRAP-FAIL] stage=stack-plan\n");

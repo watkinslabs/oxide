@@ -306,6 +306,8 @@ pub fn parse_register(src: &[u8]) -> Result<Parsed, VfsError> {
     }
     if line.buf[p] == b'\n' { p += 1; }
     if p != line.count { return Err(VfsError::Einval); }
-    let name = String::from_utf8(name).map_err(|_| VfsError::Einval)?;
+    // A name is any bytes but NUL and `/`; the VFS carries non-UTF-8 bytes
+    // in its one byte-preserving name encoding.
+    let name = vfs::path_from_bytes(&name);
     Ok(Parsed { name, matcher, interpreter, flags })
 }

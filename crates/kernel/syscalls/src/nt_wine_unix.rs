@@ -14,6 +14,8 @@ mod server;
 use server::*;
 
 const STATUS_SUCCESS: u64 = 0;
+const STATUS_INVALID_IMAGE_FORMAT: u64 = 0xc000_007b;
+const STATUS_DLL_NOT_FOUND: u64 = 0xc000_0135;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
@@ -81,7 +83,6 @@ const SERVER_REQ_OPEN_MAPPING: u32 = 64;
 const SERVER_REQ_GET_MAPPING_INFO: u32 = 65;
 const SERVER_REQ_GET_IMAGE_MAP_ADDRESS: u32 = 66;
 const SERVER_REQ_MAP_VIEW: u32 = 67;
-const SERVER_REQ_MAP_IMAGE_VIEW: u32 = 68;
 const SERVER_REQ_GET_IMAGE_VIEW_INFO: u32 = 70;
 const SERVER_REQ_UNMAP_VIEW: u32 = 71;
 const SERVER_REQ_GET_NEXT_CONSOLE_REQUEST: u32 = 60;
@@ -131,6 +132,15 @@ fn load_so_dll_request_valid(name_length: u16, name_maximum: u16,
     name_buffer: u64, module_output: u64) -> bool {
     name_length & 1 == 0 && name_maximum & 1 == 0 && name_length <= name_maximum
         && (name_maximum == 0 || name_buffer != 0) && module_output != 0
+}
+
+/// `load_so_dll` names a Winelib module: an ELF library carrying a PE
+/// builtin. The NT personality maps PE modules only (`31e§1`); every module
+/// the runtime ships is a PE file `LdrLoadDll` maps itself, so an existing
+/// file is never a loadable Winelib module and a missing one is not found.
+/// # C: O(1)
+fn load_so_dll_status(exists: bool) -> u64 {
+    if exists { STATUS_INVALID_IMAGE_FORMAT } else { STATUS_DLL_NOT_FOUND }
 }
 
 /// Convert the Linux-shaped result of the shared usermode-helper owner to the
@@ -291,7 +301,12 @@ fn load_so_dll(args: u64) -> u64 {
     if !load_so_dll_request_valid(name_length, name_maximum, name_buffer, module_output) {
         return STATUS_INVALID_PARAMETER;
     }
-    crate::nt_loader_dir::load_unixlib(args, module_output)
+    let mut bytes = alloc::vec![0u8; name_length as usize];
+    if uaccess::copy_from_user(&mut bytes, name_buffer).is_err() { return STATUS_INVALID_PARAMETER; }
+    let units: alloc::vec::Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let exists = crate::nt_path::decode_utf16(&units).and_then(|name| crate::nt_path::normalize_path(&name))
+        .is_some_and(|path| crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path, crate::nt_path::windows_lookup_flags()).is_ok());
+    load_so_dll_status(exists)
 }
 
 #[cfg(not(target_os = "oxide-kernel"))]

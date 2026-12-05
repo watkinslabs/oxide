@@ -9,9 +9,7 @@ const RETIRED: &[&str] = &["nt_callback::Completion", "Completion::NONE", "nt_ca
 /// Trees where `STATUS_PENDING` could only mean a suspended callback.
 const CALLBACK_TREES: &[&str] = &["nt_window", "nt_wine_window", "nt_rtl", "nt_user_callback"];
 /// Files in those trees whose `STATUS_PENDING` is NT semantics, not a callback suspension.
-const PENDING_ALLOWED: &[(&str, &str)] = &[
-    ("nt_rtl.rs", "RtlRunOnceBeginInitialize answers STATUS_PENDING to the thread that wins initialisation; run_once_execute_once_x86 still redirects the user frame to the InitOnce routine (reported, not on the sync owner)"),
-];
+const PENDING_ALLOWED: &[(&str, &str)] = &[];
 
 fn src() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("src") }
 

@@ -566,10 +566,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nt-heap"
-version = "0.1.0"
-
-[[package]]
 name = "ntsec"
 version = "0.1.0"
 
@@ -800,7 +796,6 @@ dependencies = [
  "landlock",
  "namespace-identity",
  "network-namespace",
- "nt-heap",
  "ntsec",
  "pe",
  "selinux",

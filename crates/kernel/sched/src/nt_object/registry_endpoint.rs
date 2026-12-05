@@ -1,5 +1,6 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
+use sync::{Spinlock, TaskList as TaskListClass};
 
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use crate::live::WaitList;
@@ -16,6 +17,29 @@ pub struct NtRegistryEndpoint<S = vfs::FileRef> {
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     waiters: WaitList,
     torn: AtomicBool,
+    debt: Spinlock<ExchangeDebt, TaskListClass>,
+}
+
+/// What an interrupted exchange still owes its stream: request bytes the
+/// service has not yet received and replies it will still send. The next
+/// exchange settles it before its own request, so the stream stays framed.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ExchangeDebt {
+    /// Tail of a request whose first bytes already left.
+    pub unsent: Vec<u8>,
+    /// Replies owed to abandoned requests, the partly read one included.
+    pub replies: u32,
+    /// Length prefix bytes of the first owed reply read so far.
+    pub header: [u8; 4],
+    /// How many of `header` are valid.
+    pub header_read: u8,
+    /// Body bytes of the first owed reply still unread, once its header is whole.
+    pub body_left: u32,
+}
+
+impl ExchangeDebt {
+    /// Nothing owed. # C: O(1)
+    pub fn is_settled(&self) -> bool { self.unsent.is_empty() && self.replies == 0 }
 }
 
 /// Exclusive use of one endpoint's stream for a whole request/reply exchange.
@@ -28,7 +52,8 @@ impl<S> NtRegistryEndpoint<S> {
     pub fn new(stream: S, service: Vec<u8>) -> Self {
         Self { stream, service, busy: AtomicBool::new(false),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: WaitList::new(), torn: AtomicBool::new(false) }
+            waiters: WaitList::new(), torn: AtomicBool::new(false),
+            debt: Spinlock::new(ExchangeDebt { unsent: Vec::new(), replies: 0, header: [0; 4], header_read: 0, body_left: 0 }) }
     }
     /// Socket address this connection was made to; a child connects here. # C: O(1)
     pub fn service(&self) -> &[u8] { &self.service }
@@ -51,8 +76,9 @@ impl<S> NtRegistryEndpoint<S> {
         }) };
         if outcome == crate::WaitOutcome::Ready { held } else { None }
     }
-    /// Whether an exchange stopped between its first sent byte and its full
-    /// reply, leaving the stream position unknown. # C: O(1)
+    /// Whether the stream's framing was lost to a stream error. An
+    /// interrupted exchange is not torn: its debt is settled by the next.
+    /// # C: O(1)
     pub fn is_torn(&self) -> bool { self.torn.load(Ordering::Acquire) }
     fn leave(&self) {
         self.busy.store(false, Ordering::Release);
@@ -70,6 +96,11 @@ impl<S> RegistryExchange<'_, S> {
     pub fn is_torn(&self) -> bool { self.endpoint.is_torn() }
     /// Record a torn exchange; framing on this stream cannot be recovered. # C: O(1)
     pub fn tear(&self) { self.endpoint.torn.store(true, Ordering::Release); }
+    /// Take what earlier interrupted exchanges still owe; only the gate
+    /// holder settles it. # C: O(1)
+    pub fn take_debt(&self) -> ExchangeDebt { core::mem::take(&mut *self.endpoint.debt.lock()) }
+    /// Leave `debt` for the next exchange to settle. # C: O(1)
+    pub fn owe(&self, debt: ExchangeDebt) { *self.endpoint.debt.lock() = debt; }
 }
 
 impl<S> Drop for RegistryExchange<'_, S> {

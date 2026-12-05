@@ -24,16 +24,6 @@ pub struct PeStartupFacts {
 pub struct PeStartupTransaction { facts: PeStartupFacts }
 
 impl PeStartupTransaction {
-    /// Validate the PE transfer address, NT environment pointers, and Windows
-    /// x64 stack contract against the address space that owns them.
-    /// # C: O(1)
-    pub fn begin(as_: &AddressSpace, image: &super::pe_loader::PeLoadedImage,
-        env: &super::process_env::NtProcessEnvironment, stack_base: u64,
-        stack_top: u64, state: &super::pe_loader::PeEntryState,
-        initializer: Option<&super::pe_init::PeInitTrampoline>) -> Result<Self, Error> {
-        let transfer = initializer.map_or(image.entry, |value| value.entry);
-        Self::begin_with_transfer(as_, image, env, stack_base, stack_top, state, transfer)
-    }
 
     /// Validate the same boundary against a caller-named transfer entry. The
     /// loader handover enters the runtime module's initialization thunk, which

@@ -73,7 +73,7 @@ pub use job::{assign as assign_job, breakaway_admitted, place_new_process, proce
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
 pub use mutant::{abandon_owned_mutants, server_count as mutant_server_count, NtMutant};
 pub use security::SecurityCell;
-pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
+pub use registry_endpoint::{ExchangeDebt, NtRegistryEndpoint, RegistryExchange};
 pub use registry_key::{NtRegistryKey, NtRegistryTransport, RegistryWatch, RegistryWatchEnd};
 pub use system_process::{is_system, make_system, shutdown_event, Marking};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path, unlink,

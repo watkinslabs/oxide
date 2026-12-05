@@ -4,7 +4,7 @@ use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
 use crate::execve_common::{
-    open_exec_image, reset_caught_signals, reset_per_execve_state, ExecImage,
+    reset_caught_signals, reset_per_execve_state, ExecImage,
 };
 
 use super::fd_table::unshare_fd_table_and_close_on_exec;
@@ -23,7 +23,8 @@ const EXEC_ENTRY_RFLAGS: u64 = 0x202;
 /// caller has already produced `path_owned` from whatever source.
 /// # SAFETY: syscall process context, IRQs enabled.
 /// # C: O(phdrs) + O(N_vmas) + O(1)
-pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>, origin: crate::execve_common::ExecOrigin) -> i64 {
+pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>, origin: crate::execve_common::ExecOrigin,
+    opened: Option<vfs::VfsPath>) -> i64 {
     let cur = match sched::live::current() {
         Some(c) => c,
         None => return -(Errno::Einval.as_i32() as i64),
@@ -50,7 +51,7 @@ pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>, origin:
     // Linux `do_open_execat`: the MAY_EXEC / noexec / file-type gate runs HERE,
     // before anything is committed, and `exec_vp` carries the very inode+mount
     // it ran against into the credential transition below.
-    let image = match open_exec_image(&path_owned) {
+    let image = match crate::execve_common::open_exec_target(&path_owned, opened) {
         Ok((blob, vp)) => ExecImage { blob, vp },
         Err(rc) => {
             #[cfg(feature = "debug-execload")]
@@ -351,7 +352,7 @@ fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
     let envp_slices: alloc::vec::Vec<&[u8]> = envp_vec.iter().map(|v| v.as_slice()).collect();
     let stack_plan = match elf_load::stack::plan_initial_stack(
         exec_user_stack_top, exec_user_stack_len as u64,
-        &argv_slices[..argc], &envp_slices[..envc], &rnd, execfd.is_some(),
+        &argv_slices[..argc], &envp_slices[..envc], &bprm.filename, &rnd, execfd.is_some(),
     ) {
         Some(p) => p,
         None => return -(Errno::Enomem.as_i32() as i64),

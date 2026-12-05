@@ -171,6 +171,19 @@ pub(crate) fn open_exec_image(path: &[u8])
     }
 }
 
+/// The image an exec runs: the file a caller's own walk already opened
+/// (execveat's dirfd-relative or no-follow walk, Linux `do_open_execat`),
+/// gated and read here, else the one `path` names.
+/// # C: O(image) plus a walk when nothing was opened
+pub(crate) fn open_exec_target(path: &[u8], opened: Option<vfs::VfsPath>)
+    -> Result<(alloc::vec::Vec<u8>, Option<vfs::VfsPath>), i64>
+{
+    let Some(vp) = opened else { return open_exec_image(path); };
+    crate::pathresolve::exec_permission(&vp)?;
+    let blob = crate::pathresolve::read_exec_inode(vp.inode()).ok_or(-(Errno::Eio.as_i32() as i64))?;
+    Ok((blob, Some(vp)))
+}
+
 /// How the caller named the image (Linux `alloc_bprm`'s descriptor cases).
 #[derive(Clone, Copy, Default)]
 pub struct ExecOrigin {

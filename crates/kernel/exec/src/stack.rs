@@ -44,6 +44,13 @@ pub const MAX_STACK_VECTOR: usize = 256;
 
 const AUXV_PAIRS: usize = 20;
 
+/// The `AT_EXECFN` string: the name the caller passed to exec, up to its
+/// first NUL. Planner and writer both size it here, so the planned stack
+/// pointer is the one the writer reaches. # C: O(name)
+pub fn execfn(exec_path: &[u8]) -> &[u8] {
+    exec_path.split(|&byte| byte == 0).next().unwrap_or(exec_path)
+}
+
 /// Compute the initial-stack cursor and vector base without writing a user
 /// address. This mirrors every decrement the writer performs below.
 /// # C: O(argc + envc)
@@ -52,13 +59,13 @@ pub fn plan_initial_stack(
     stack_len: u64,
     argv: &[&[u8]],
     envp: &[&[u8]],
+    exec_path: &[u8],
     rnd: &aslr::ExecRnd,
     execfd: bool,
 ) -> Option<InitialStackPlan> {
     if argv.len() > MAX_STACK_VECTOR || envp.len() > MAX_STACK_VECTOR { return None; }
     let mut cursor = rnd.align_stack(stack_top);
-    let execfn = if argv.is_empty() { b"\0".as_slice() } else { argv[0] };
-    for len in [16usize, PLATFORM.len(), execfn.len().checked_add(1)?] {
+    for len in [16usize, PLATFORM.len(), execfn(exec_path).len().checked_add(1)?] {
         cursor = cursor.checked_sub(len as u64)?;
     }
     for s in envp.iter().rev().chain(argv.iter().rev()) {
@@ -152,12 +159,8 @@ pub fn build_user_stack_in(
     let random_va  = push_bytes(as_, &mut cursor, random16)?;
     let platform_va = push_bytes(as_, &mut cursor, PLATFORM)?;
 
-    // F62 attempted to set AT_EXECFN to the real exec path — but that
-    // broke the shell's startup path. Revert to the legacy argv[0]
-    // value while we investigate.
-    let _ = exec_path;
-    let execfn_bytes: &[u8] = if !argv.is_empty() { argv[0] } else { b"\0" };
-    let execfn_va = push_cstr(as_, &mut cursor, execfn_bytes)?;
+    // `AT_EXECFN` names the file the caller passed to exec, not argv[0].
+    let execfn_va = push_cstr(as_, &mut cursor, execfn(exec_path))?;
 
     // Push envp then argv, each from the LAST element to the FIRST. The
     // cursor moves top-down, so pushing last→first makes the WITHIN-block

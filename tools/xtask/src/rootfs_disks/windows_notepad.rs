@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::{dbg, dbg_ignore, probe_cargo, probe_cargo_bin};
 mod apps;
 mod catalog;
+mod desktop_db;
 mod machine;
 mod payload;
 mod profile;
@@ -99,6 +100,8 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     // program's entry is staged only once its install is verified.
     let installed = apps::stage(root_img)?;
     for (desktop, name) in &installed { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "application desktop entry", "0100644")?; }
+    // Every entry is in place: rebuild the database the desktop reads them through.
+    desktop_db::refresh(root_img, DESKTOP_DIR, PE_MIME_TYPE, PE_HANDLER_FILE)?;
     let _ = dbg(root_img, &format!("rm {DOS_DRIVE_Z}"));
     dbg(root_img, &format!("symlink {DOS_DRIVE_Z} {UNIX_ROOT}"))?;
     payload::verify(root_img, &wine.version, &wine.profile)?;
@@ -150,12 +153,25 @@ fn desktop_entry(name: &str, comment: &str, program: &str, categories: &str) -> 
         winlayout::SYSTEM32, winlayout::SYSTEM32)
 }
 
+/// The handler a file manager opens a Windows executable with: the PE MIME
+/// type, executed as the file itself (the kernel runs PE natively, `31e§1`).
+/// A desktop entry's `Exec` must start with a program the desktop library
+/// can find, so the file is handed to `env`, which execs it unchanged.
+const PE_HANDLER_FILE: &str = "oxide-windows-executable.desktop";
+const PE_MIME_TYPE: &str = "application/x-ms-dos-executable";
+
+/// # C: O(1)
+fn pe_handler_entry() -> String {
+    format!("[Desktop Entry]\nType=Application\nName=Windows Program\nComment=Run a Windows program\nExec=env %f\nMimeType={PE_MIME_TYPE};\nNoDisplay=true\nTerminal=false\n")
+}
+
 fn write_desktop_entries() -> Result<Vec<(PathBuf, &'static str)>, u8> {
     fs::create_dir_all("target/smoke").map_err(|_| 1u8)?;
-    DESKTOP_ENTRIES.iter().map(|(file, name, comment, program, categories)| {
+    let programs = DESKTOP_ENTRIES.iter().map(|(file, name, comment, program, categories)| (*file, desktop_entry(name, comment, program, categories)));
+    programs.chain([(PE_HANDLER_FILE, pe_handler_entry())]).map(|(file, text)| {
         let path = PathBuf::from("target/smoke").join(file);
-        fs::write(&path, desktop_entry(name, comment, program, categories)).map_err(|_| 1u8)?;
-        Ok((path, *file))
+        fs::write(&path, text).map_err(|_| 1u8)?;
+        Ok((path, file))
     }).collect()
 }
 fn write_smoke(name: &str, text: &str) -> Result<PathBuf, u8> {
@@ -203,6 +219,17 @@ mod tests {
             assert!(text.contains("\nPath=/windows/c/windows/system32\n") && text.contains("\nTerminal=false\n"));
         }
         assert!(DESKTOP_ENTRIES.iter().any(|(file, ..)| *file == "oxide-notepad.desktop"));
+    }
+
+    /// A file manager opens a `.exe` by executing the file itself: the
+    /// entry claims the PE MIME type and passes only the file to `env`.
+    #[test]
+    fn the_pe_handler_executes_the_opened_file_itself() {
+        let text = pe_handler_entry();
+        assert!(text.contains("\nMimeType=application/x-ms-dos-executable;\n"));
+        assert_eq!(text.lines().find_map(|line| line.strip_prefix("Exec=")), Some("env %f"));
+        assert!(text.contains("\nNoDisplay=true\n"));
+        assert!(!text.contains("notepad") && !text.contains("windows-exec"));
     }
 
     /// The retired start path is removed from a reused image, and nothing

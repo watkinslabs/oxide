@@ -21,8 +21,6 @@ pub struct TaskCore {
     pub nt_native_thread: crate::nt_native_thread::Attachment,
     /// Win32 thread entry address published at native NT thread creation.
     pub nt_start_address: AtomicU64,
-    /// Thread-local Windows preferred UI-language multi-string and input mode.
-    pub nt_thread_ui_languages: Spinlock<(u32, alloc::vec::Vec<u16>), TaskListClass>,
     pub nt_desktop: Spinlock<crate::nt_object::ThreadDesktop, TaskListClass>,
     /// Impersonation token; owned by `nt_object::token::owner`.
     pub(crate) nt_impersonation: Spinlock<Option<Arc<crate::nt_object::NtToken>>, TaskListClass>,

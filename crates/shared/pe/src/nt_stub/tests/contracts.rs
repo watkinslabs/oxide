@@ -17,19 +17,6 @@ fn zero_arg_stub_uses_native_selector_without_consuming_registers() {
 }
 
 #[test]
-fn wndproc_continuation_stores_lresult_and_calls_callback_return() {
-    let bytes = encode_x64_wndproc_continuation(0x4e54_0000_0000_00da);
-    assert_eq!(&bytes[..4], &[0x48, 0x89, 0x04, 0x24]);
-    assert_eq!(&bytes[4..7], &[0x48, 0x89, 0xe1]);
-    assert_eq!(&bytes[7..12], &[0xba, 0x08, 0x00, 0x00, 0x00]);
-    assert!(bytes.windows(3).any(|window| window == [0x48, 0x89, 0xcf]));
-    assert!(bytes.windows(3).any(|window| window == [0x48, 0x89, 0xd6]));
-    assert!(bytes.windows(3).any(|window| window == [0x4c, 0x89, 0xc2]));
-    assert!(bytes.windows(2).any(|pair| pair == [0x0f, 0x05]));
-    assert_eq!(bytes.last(), Some(&0xcc));
-}
-
-#[test]
 fn six_arg_stub_translates_register_and_stack_arguments() {
     let bytes = encode_x64_six_arg_stub(0x4e54_0000_0000_0000);
     assert_eq!(&bytes[..8], &[0x57, 0x56, 0x48, 0x89, 0xcf, 0x48, 0x89, 0xd6]);
@@ -45,27 +32,6 @@ fn breakpoint_stub_matches_wine_x64_entry() {
     assert_eq!(encode_x64_breakpoint_stub(), [0xcc, 0xc3]);
 }
 
-#[test]
-fn relay_stub_preserves_the_wine_home_area_before_calling_target() {
-    let bytes = encode_x64_relay_stub(0x4e54_0000_0000_0216);
-    assert_eq!(&bytes[..15], &[0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x56, 0x57, 0x4c, 0x8d, 0x64]);
-    assert_eq!(bytes.windows(5).filter(|window| *window == [0x4c, 0x8d, 0x64, 0x24, 72]).count(), 2);
-    assert!(bytes.windows(5).any(|window| window == [0x49, 0x8d, 0x54, 0x24, 0]));
-    assert_eq!(&bytes[38..40], &[0x0f, 0x05]);
-    assert_eq!(&bytes[43..45], &[0x0f, 0x84]);
-    let displacement = i32::from_le_bytes(bytes[45..49].try_into().unwrap()) as isize;
-    let unresolved = (49isize + displacement) as usize;
-    assert_eq!(&bytes[unresolved..unresolved + 5], &[0xb8, 0x7a, 0x00, 0x00, 0xc0]);
-    assert_eq!(&bytes[49..54], &[0x4c, 0x8d, 0x64, 0x24, 72]);
-    assert_eq!(&bytes[54..58], &[0x48, 0x83, 0xec, 0x60]);
-    assert!(bytes.windows(5).any(|window| window == [0x4d, 0x8b, 0x54, 0x24, 0]));
-    assert!(bytes.windows(3).any(|window| window == [0x48, 0x85, 0xc0]));
-    assert!(bytes.windows(5).any(|window| window == [0xb8, 0x7a, 0x00, 0x00, 0xc0]));
-    assert!(bytes.windows(2).any(|window| window == [0xff, 0xd0]));
-    assert!(bytes.windows(4).any(|window| window == [0x48, 0x83, 0xc4, 0x60]));
-    assert!(bytes.windows(3).any(|window| window == [0x41, 0x5f, 0x41]));
-    assert!(bytes.windows(4).any(|window| window == [0x5d, 0x5b, 0xc3, 0xb8]));
-}
 
 #[test]
 fn wine_dispatcher_copies_all_x64_arguments_and_ordinal() {
