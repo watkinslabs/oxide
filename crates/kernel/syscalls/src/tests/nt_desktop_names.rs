@@ -2,7 +2,10 @@ use super::*;
 
 #[test]
 fn the_interactive_station_carries_the_name_applications_look_up() {
-    assert_eq!(INTERACTIVE_STATION, "\\Windows\\WindowStations\\WinSta0");
+    // The window-station directory a process's session names, as the
+    // window library builds it from the session id the process runs in.
+    let expected = alloc::format!("\\Sessions\\{}\\Windows\\WindowStations\\WinSta0", syscall::nt_exec::INTERACTIVE_SESSION);
+    assert_eq!(INTERACTIVE_STATION, expected);
     assert_eq!(DEFAULT_DESKTOP, "Default");
 }
 

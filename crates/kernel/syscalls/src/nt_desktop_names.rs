@@ -4,8 +4,9 @@
 //! expects to find, and a launch that invented its own would be invisible to
 //! every application that looks the standard ones up by name.
 
-/// Interactive window station created for the first NT process of a launch.
-pub const INTERACTIVE_STATION: &str = "\\Windows\\WindowStations\\WinSta0";
+/// Interactive window station created for the first NT process of a launch,
+/// in the window-station directory of the session every process runs in.
+pub const INTERACTIVE_STATION: &str = "\\Sessions\\1\\Windows\\WindowStations\\WinSta0";
 /// Default desktop within the interactive station.
 pub const DEFAULT_DESKTOP: &str = "Default";
 

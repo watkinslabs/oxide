@@ -11,7 +11,7 @@ use super::*;
 /// Session processes run in; its `BaseNamedObjects` is the root one.
 pub const SYSTEM_SESSION: u32 = 0;
 /// Interactive session seeded beside the system session.
-pub const DEFAULT_SESSION: u32 = 1;
+pub const DEFAULT_SESSION: u32 = syscall::nt_exec::INTERACTIVE_SESSION;
 
 /// Root directory holding every session-global Win32 name.
 pub const BASE_NAMED_OBJECTS: &str = "\\BaseNamedObjects";

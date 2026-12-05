@@ -330,6 +330,7 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_u32(&mut block, PEB_OFF + 0x80, 0x0001_0001);
     put_u32(&mut block, PEB_OFF + 0x84, 0);
     put_u64(&mut block, PEB_OFF + 0x238, base + TLS_EXP_BITMAP_DESC_OFF as u64);
+    put_u32(&mut block, PEB_OFF + PEB_SESSION_ID, syscall::nt_exec::INTERACTIVE_SESSION);
     // TlsExpansionBitmapBits is 32 ULONGs (1024 slots), initially clear.
     put_u32(&mut block, TLS_BITMAP_DESC_OFF, 64);
     put_u64(&mut block, TLS_BITMAP_DESC_OFF + 8, base + PEB_OFF as u64 + 0x80);

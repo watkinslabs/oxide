@@ -297,6 +297,9 @@ fn process_teb_publishes_native_tls_layout_and_reserved_bitmap_bits() {
     assert_eq!(read32(PEB_OFF + 0x84), 0);
     assert_eq!(read64(PEB_OFF + 0x78), e.base.as_u64() + TLS_BITMAP_DESC_OFF as u64);
     assert!(data[PEB_OFF + 0x240..PEB_OFF + 0x2c0].iter().all(|byte| *byte == 0));
+    // The process runs in the interactive session, where its named objects
+    // and window stations live.
+    assert_eq!(read32(PEB_OFF + PEB_SESSION_ID), syscall::nt_exec::INTERACTIVE_SESSION);
     assert_eq!(read64(PEB_OFF + 0x238), e.base.as_u64() + TLS_EXP_BITMAP_DESC_OFF as u64);
     assert_eq!(read32(TLS_BITMAP_DESC_OFF), 64);
     assert_eq!(read32(TLS_EXP_BITMAP_DESC_OFF), 1024);
