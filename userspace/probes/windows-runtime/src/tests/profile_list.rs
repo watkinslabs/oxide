@@ -22,10 +22,10 @@ fn machine(tag: &str, administrator: bool) -> (std::path::PathBuf, std::path::Pa
 
 #[test]
 fn the_sid_is_the_one_the_accounts_tokens_carry() {
-    assert_eq!(account_sid(1000), "S-1-5-21-1000");
-    assert_eq!(account_sid(0), "S-1-5-21-0");
+    assert_eq!(account_sid(1000), "S-1-5-21-0-0-0-1000");
+    assert_eq!(account_sid(0), "S-1-5-21-0-0-0-0");
     let (key, values) = entry(1000, "oxide");
-    assert_eq!(key, r"Software\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-21-1000");
+    assert_eq!(key, r"Software\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-21-0-0-0-1000");
     assert_eq!(values[0].0, "ProfileImagePath");
     assert_eq!(values[0].1.data, r"C:\users\oxide".encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
     assert_eq!((values[1].0, values[1].1.kind, values[1].1.data.as_slice()), ("Flags", ValueType::Dword, &[0u8, 0, 0, 0][..]));

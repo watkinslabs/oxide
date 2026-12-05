@@ -1,20 +1,32 @@
 use alloc::vec;
-use super::state::sid;
 use super::{NtToken, NtTokenGroup, NtTokenPrivilege, TokenKind, BadImpersonationLevel, SECURITY_ANONYMOUS, SECURITY_DELEGATION,
     SECURITY_IDENTIFICATION, SECURITY_IMPERSONATION};
 
 const ENABLED: u32 = 2;
 const REMOVED: u32 = 4;
 
+/// The user SID is the reference's five-sub-authority domain SID, its
+/// relative id the uid; every group SID keeps its own length.
+#[test]
+fn the_user_sid_is_a_domain_relative_id_of_the_uid() {
+    let token = NtToken::new(1000, 1001);
+    assert_eq!(token.user_sid().to_vec().len(), 28);
+    assert_eq!(token.user_sid().subs(), &[21, 0, 0, 0, 1000]);
+    let domain_users = ntsec::sid::domain_users();
+    token.replace_groups(vec![NtTokenGroup { sid: domain_users.clone(), attributes: 4 }]);
+    assert!(token.has_sid(&domain_users));
+    assert_eq!(token.groups()[0].sid.to_vec(), domain_users.to_vec());
+}
+
 #[test]
 fn replacing_groups_preserves_credential_snapshot() {
     let token = NtToken::new(1000, 1001);
-    let group = sid(5, 2000);
-    token.replace_groups(vec![NtTokenGroup { sid: group, attributes: 4 }]);
+    let group = ntsec::sid::unix_id(2000);
+    token.replace_groups(vec![NtTokenGroup { sid: group.clone(), attributes: 4 }]);
     assert_eq!(token.uid(), 1000);
     assert_eq!(token.gid(), 1001);
     assert!(token.has_sid(&group));
-    assert!(!token.has_sid(&sid(5, 1001)));
+    assert!(!token.has_sid(&ntsec::sid::unix_id(1001)));
 }
 
 /// The token's groups and privileges are the shared identity's, so an
@@ -107,10 +119,10 @@ fn duplicate_records_type_and_level() {
 #[test]
 fn filtered_groups_are_deny_only_and_privileges_removed() {
     let token = NtToken::new(1000, 1001);
-    let group = sid(5, 2000);
-    token.replace_groups(vec![NtTokenGroup { sid: group, attributes: 7 }]);
+    let group = ntsec::sid::unix_id(2000);
+    token.replace_groups(vec![NtTokenGroup { sid: group.clone(), attributes: 7 }]);
     token.add_privilege(NtTokenPrivilege { luid: 0x22, attributes: 3 });
-    let filtered = token.duplicate(true, 0, &[0x22], &[group]).unwrap();
+    let filtered = token.duplicate(true, 0, &[0x22], &[group.clone()]).unwrap();
     let kept = filtered.groups();
     assert_eq!(kept.len(), 1, "a disabled group stays listed");
     assert_eq!(kept[0].attributes, 1 | 0x10);
@@ -123,14 +135,14 @@ fn filtered_groups_are_deny_only_and_privileges_removed() {
 #[test]
 fn adjust_groups_returns_replaced_state() {
     let token = NtToken::new(1000, 1001);
-    let replacement = sid(5, 2000);
-    token.replace_groups(vec![NtTokenGroup { sid: replacement, attributes: 4 }]);
-    let previous = token.adjust_groups(false, vec![NtTokenGroup { sid: sid(5, 3000), attributes: 4 }]);
+    let replacement = ntsec::sid::unix_id(2000);
+    token.replace_groups(vec![NtTokenGroup { sid: replacement.clone(), attributes: 4 }]);
+    let previous = token.adjust_groups(false, vec![NtTokenGroup { sid: ntsec::sid::unix_id(3000), attributes: 4 }]);
     assert_eq!(previous, vec![NtTokenGroup { sid: replacement, attributes: 4 }]);
-    assert!(token.has_sid(&sid(5, 3000)));
+    assert!(token.has_sid(&ntsec::sid::unix_id(3000)));
     let previous = token.adjust_groups(true, alloc::vec::Vec::new());
-    assert_eq!(previous[0].sid, sid(5, 3000));
-    assert!(token.has_sid(&sid(5, 1001)));
+    assert_eq!(previous[0].sid, ntsec::sid::unix_id(3000));
+    assert!(token.has_sid(&ntsec::sid::unix_id(1001)));
 }
 
 /// Administrators-holding default tokens report elevated.

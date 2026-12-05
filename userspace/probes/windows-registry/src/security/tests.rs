@@ -174,10 +174,10 @@ fn default_hive_copy_is_resecured_for_the_new_account() {
 }
 
 /// Format-2 (no class text or write time), format-3 (no flags) and format-4
-/// (UTF-8 names) databases load and are upgraded; a format-5 one loads
-/// without a rewrite.
+/// (UTF-8 names) and format-5 (legacy SIDs) databases load and are
+/// upgraded; a format-6 one loads without a rewrite.
 #[test]
-fn older_databases_are_upgraded_and_format_five_is_current() {
+fn older_databases_are_upgraded_and_format_six_is_current() {
     let base = scratch("seed");
     let path = base.join("seed.db");
     fs::write(&path, b"OXREG\0\x02\0\0\0\0\0").unwrap();
@@ -193,6 +193,10 @@ fn older_databases_are_upgraded_and_format_five_is_current() {
     assert!(rewrite);
     assert_eq!(registry.keys.len(), 1);
     fs::write(&path, b"OXREG\0\x05\0\0\0\0\0").unwrap();
+    let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
+    assert!(rewrite);
+    assert_eq!(registry.keys.len(), 1);
+    fs::write(&path, b"OXREG\0\x06\0\0\0\0\0").unwrap();
     let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
     assert!(!rewrite);
     assert_eq!(registry.keys.len(), 1);

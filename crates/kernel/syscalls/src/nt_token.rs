@@ -209,7 +209,7 @@ fn filter_token(call: NtCall) -> u64 {
     if call.args.a5 == 0 { return STATUS_ACCESS_VIOLATION; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let deny_only: Vec<[u8; 16]> = if call.args.a2 == 0 { Vec::new() } else {
+    let deny_only: Vec<ntsec::Sid> = if call.args.a2 == 0 { Vec::new() } else {
         let Some(groups) = read_groups(call.args.a2, u64::MAX) else { return STATUS_INVALID_PARAMETER; };
         groups.into_iter().map(|group| group.sid).collect()
     };
@@ -317,11 +317,23 @@ fn read_groups(address: u64, length: u64) -> Option<Vec<sched::nt_object::NtToke
         let entry = address.checked_add(8)?.checked_add(index.checked_mul(16)?)?;
         let sid_address = uaccess::get_user_u64(entry).ok()?;
         let attributes = uaccess::get_user_u32(entry.checked_add(8)?).ok()?;
-        let mut sid = [0u8; 16];
-        if sid_address == 0 || uaccess::copy_from_user(&mut sid, sid_address).is_err() || sid[0] != 1 || sid[1] > 2 { return None; }
+        let sid = read_sid(sid_address)?;
         groups.push(sched::nt_object::NtTokenGroup { sid, attributes });
     }
     Some(groups)
+}
+
+/// One caller SID: its header names the sub-authority count, which bounds
+/// the rest (at most `SID_MAX_SUB_AUTHORITIES`). # C: O(subs)
+fn read_sid(address: u64) -> Option<ntsec::Sid> {
+    if address == 0 { return None; }
+    let mut header = [0u8; ntsec::sid::HEADER_BYTES];
+    uaccess::copy_from_user(&mut header, address).ok()?;
+    let count = usize::from(header[1]);
+    if header[0] != ntsec::sid::REVISION || count > ntsec::sid::MAX_SUB_AUTHORITIES { return None; }
+    let mut bytes = alloc::vec![0u8; ntsec::sid::HEADER_BYTES + 4 * count];
+    uaccess::copy_from_user(&mut bytes, address).ok()?;
+    Some(ntsec::Sid::decode(&bytes)?.0)
 }
 
 /// `NtAdjustPrivilegesToken`: the length bounds only the previous-state

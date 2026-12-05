@@ -66,7 +66,7 @@ fn owner_and_group_records() {
     let group = answer(Some(&token), TOKEN_PRIMARY_GROUP, 0x2000, 64);
     assert_eq!(&group.bytes[8..], ntsec::sid::unix_id(1001).to_vec().as_slice());
     let short = answer(Some(&token), TOKEN_OWNER, 0x2000, 8);
-    assert_eq!((short.status, short.required), (STATUS_BUFFER_TOO_SMALL, 24));
+    assert_eq!((short.status, short.required), (STATUS_BUFFER_TOO_SMALL, 8 + token.owner_sid().len() as u32));
 }
 
 /// Groups pack SIDs at their real length; logon-SID filters on the logon
@@ -77,13 +77,29 @@ fn groups_pack_real_sid_lengths() {
     let bytes = answer(Some(&token), TOKEN_GROUPS, 0x3000, 4096).bytes;
     let count = u32_at(&bytes, 0) as usize;
     assert_eq!(count, token.groups().len());
-    let everyone = token.groups().iter().position(|group| group.sid[1] == 1).expect("a one-sub-authority group");
-    assert!(bytes.len() < 8 + count * 16 + count * 16, "short SIDs are not padded");
+    let everyone = token.groups().iter().position(|group| group.sid.subs().len() == 1).expect("a one-sub-authority group");
+    let packed: usize = token.groups().iter().map(|group| group.sid.len()).sum();
+    assert_eq!(bytes.len(), 8 + count * 16 + packed, "each SID at its real length");
     let first_sid = u64_at(&bytes, 8) - 0x3000;
     assert_eq!(first_sid as usize, 8 + count * 16);
     let _ = everyone;
     let logon = answer(Some(&token), TOKEN_LOGON_SID, 0, 64);
     assert_eq!((logon.status, logon.required), (STATUS_SUCCESS, 8));
+}
+
+/// The user SID is the five-sub-authority domain SID, and every group SID
+/// is packed at its own length, the 28-byte domain SIDs included.
+#[test]
+fn user_and_group_sids_keep_their_full_length() {
+    let token = NtToken::new(1000, 1001);
+    let user = answer(Some(&token), TOKEN_USER, 0x5000, 64);
+    assert_eq!(&user.bytes[16..], ntsec::sid::unix_id(1000).to_vec().as_slice());
+    assert_eq!(user.required, 16 + 28u32);
+    let bytes = answer(Some(&token), TOKEN_GROUPS, 0x3000, 4096).bytes;
+    let groups = token.groups();
+    let packed: usize = groups.iter().map(|group| group.sid.len()).sum();
+    assert_eq!(bytes.len(), 8 + groups.len() * 16 + packed);
+    assert!(groups.iter().any(|group| group.sid == ntsec::sid::unix_id(1001)), "the primary group is a domain relative id");
 }
 
 /// The default DACL is the identity's, not a null one.

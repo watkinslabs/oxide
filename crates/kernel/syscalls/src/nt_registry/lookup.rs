@@ -37,7 +37,7 @@ impl KeyTarget {
 /// `\Registry\User`. # C: O(1)
 pub(super) fn own_sid(current: &sched::Task) -> alloc::string::String {
     use alloc::string::ToString;
-    ntsec::Sid::decode(&sched::nt_object::process_token(current).user_sid()).map(|(sid, _)| sid.to_string()).unwrap_or_default()
+    sched::nt_object::process_token(current).user_sid().to_string()
 }
 
 /// Target of an `OBJECT_ATTRIBUTES` at `attributes` (`nt_registry_request`).

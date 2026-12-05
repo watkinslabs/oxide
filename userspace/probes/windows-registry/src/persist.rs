@@ -1,16 +1,38 @@
 //! Registry database persistence and hive transfer encoding.
 //!
-//! Format 5 records every persisted key as display path, self-relative
+//! Format 6 records every persisted key as display path, self-relative
 //! security descriptor, class, last-write time, flags, then values; every
-//! name is WTF-8. Formats 4 (UTF-8 names), 3 (no flags) and 2 (no class or
-//! time) are read only to upgrade them: the store rewrites them in format 5
-//! before serving. Format 1 (no descriptors) is read only to upgrade it: its keys
+//! name is WTF-8 and every Unix-id SID domain relative. Formats 5
+//! (`S-1-5-21-<id>` SIDs), 4 (UTF-8 names), 3 (no flags) and 2 (no class or
+//! time) are read only to upgrade them: the store rewrites them in format 6
+//! before serving. An upgrade from before format 6 rewrites each legacy SID
+//! in descriptors, each key path element and each link target element that
+//! is one in text. Format 1 (no descriptors) is read only to upgrade it: its keys
 //! take the descriptors inheritance assigns below the hive roots, and the
 //! store rewrites the file in the current format before serving (`31ac§3`).
 use super::*;
 
 /// Format `encode` writes.
-const FORMAT: u8 = 5;
+const FORMAT: u8 = 6;
+
+/// `path` with every element that is a legacy Unix-id SID's text in the
+/// current form (an account's `HKU\<SID>` and `ProfileList\<SID>`).
+/// # C: O(path)
+fn legacy_sid_elements(path: &NameStr) -> Name {
+    let mut out = Name::new();
+    for (index, element) in path.split_separator().enumerate() {
+        if index != 0 { out.push_separator(); }
+        match element.as_str().and_then(ntsec::sid::upgrade_legacy_unix_text) { Some(sid) => out.push_str(&sid.to_string()), None => out.push(element) }
+    }
+    out
+}
+
+/// A link value's UTF-16 target with its legacy SID elements upgraded. # C: O(data)
+fn legacy_link_target(data: &[u8]) -> Vec<u8> {
+    if data.len() % 2 != 0 { return data.to_vec(); }
+    let units: Vec<u16> = data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    legacy_sid_elements(&Name::from_utf16(&units)).to_utf16().into_iter().flat_map(u16::to_le_bytes).collect()
+}
 
 impl Registry {
     /// Persist one registry database using a bounded, versioned binary format. # C: O(N_values)
@@ -71,7 +93,7 @@ impl Registry {
     pub(crate) fn decode_scoped(bytes: &[u8], hive: Option<Hive>) -> Result<(Self, bool), Error> {
         let mut at = 0;
         if bytes.len() > MAX_BYTES as usize { return Err(Error::InvalidFile); }
-        let format = [(MAGIC, FORMAT), (MAGIC_V4, 4), (MAGIC_V3, 3), (MAGIC_V2, 2), (MAGIC_V1, 1)].into_iter()
+        let format = [(MAGIC, FORMAT), (MAGIC_V5, 5), (MAGIC_V4, 4), (MAGIC_V3, 3), (MAGIC_V2, 2), (MAGIC_V1, 1)].into_iter()
             .find(|(magic, _)| bytes.get(..MAGIC.len()) == Some(magic.as_slice())).map(|(_, format)| format).ok_or(Error::InvalidFile)?;
         let (secured, classed, flagged) = (format >= 2, format >= 3, format >= 4);
         // Before format 5 every name was UTF-8.
@@ -80,8 +102,12 @@ impl Registry {
         let records = get_u32(bytes, &mut at).ok_or(Error::InvalidFile)?; if records > MAX_RECORDS { return Err(Error::InvalidFile); }
         let mut registry = Self::with_scope(hive); let mut rewrite = format < FORMAT; let mut stamps = Vec::new();
         for _ in 0..records {
-            let path = text(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?)?;
-            let security = if secured { Some(ntsec::Descriptor::decode(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?).ok_or(Error::InvalidFile)?) } else { None };
+            let mut path = text(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?)?;
+            let mut security = if secured { Some(ntsec::Descriptor::decode(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?).ok_or(Error::InvalidFile)?) } else { None };
+            if format < 6 {
+                path = legacy_sid_elements(&path);
+                if let Some(security) = &mut security { security.map_sids(ntsec::sid::upgrade_legacy_unix_id); }
+            }
             let stamp = if classed {
                 let class = text(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?)?;
                 let end = at.checked_add(8).ok_or(Error::InvalidFile)?;
@@ -99,7 +125,8 @@ impl Registry {
             for _ in 0..values {
                 let name = text(get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?)?;
                 let kind = ValueType::decode(get_u32(bytes, &mut at).ok_or(Error::InvalidFile)?).ok_or(Error::InvalidFile)?;
-                let data = get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?.to_vec();
+                let mut data = get_bytes(bytes, &mut at).ok_or(Error::InvalidFile)?.to_vec();
+                if format < 6 && kind.raw() == registry_wire::REG_LINK { data = legacy_link_target(&data); }
                 if let Some(key) = &key { registry.set_value(key, &name, Value { kind, data })?; }
             }
             if let (Some(key), Some(stamp)) = (key, stamp) { stamps.push((key, stamp)); }

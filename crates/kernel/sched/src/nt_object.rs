@@ -88,7 +88,7 @@ pub use timer::{NtTimer, TimerApc, TimerClock, TIMEOUT_INFINITE};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub use select::acquire as acquire_mutant;
 pub use select::{earliest as earliest_deadline, waitable, Satisfied, Select, SelectOp, SelectOutcome, WaitSlot};
-pub use token::{allocate_luid, effective_token, inherit_process_token, process_token, set_process_token, set_thread_token, sid_for_id, thread_token,
+pub use token::{allocate_luid, effective_token, inherit_process_token, process_token, set_process_token, set_thread_token, thread_token,
     BadImpersonationLevel, NtToken, NtTokenGroup, NtTokenPrivilege, TokenKind, SECURITY_ANONYMOUS, SECURITY_DELEGATION, SECURITY_IDENTIFICATION,
     SECURITY_IMPERSONATION, TOKEN_ELEVATION_TYPE_DEFAULT, TOKEN_ELEVATION_TYPE_FULL, TOKEN_ELEVATION_TYPE_LIMITED};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]

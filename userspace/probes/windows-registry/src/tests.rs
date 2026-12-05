@@ -434,3 +434,5 @@ mod notify;
 mod session;
 #[path = "tests/names.rs"]
 mod names;
+#[path = "tests/sids.rs"]
+mod sids;

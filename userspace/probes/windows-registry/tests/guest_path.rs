@@ -283,9 +283,13 @@ fn every_wrapper_parameter_shape_crosses_the_control_set_link() {
 const EXTRACT: &str = "/home/nd/oxide/lane-scratch/B3925/extract";
 fn captured(name: &str) -> Option<String> { let path = format!("{EXTRACT}/{name}"); std::path::Path::new(&path).exists().then_some(path) }
 
+/// Revision 1, two sub-authorities, NT authority, first sub-authority 21:
+/// the head of a legacy `S-1-5-21-<id>` SID.
+const LEGACY_SID_HEAD: [u8; 12] = [1, 2, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0];
+
 /// Every captured database upgrades at open without losing a key, value,
-/// descriptor or stamp: the upgraded file decodes to the same registry the
-/// captured one does.
+/// descriptor or stamp (the upgraded file decodes to the same registry the
+/// captured one does) and with no legacy account SID left.
 #[test]
 fn captured_databases_upgrade_losslessly() {
     let (mut checked, base) = (0, std::env::temp_dir().join(format!("oxide-guest-upgrade-{}", std::process::id())));
@@ -295,11 +299,15 @@ fn captured_databases_upgrade_losslessly() {
         let copy = base.join(name); std::fs::copy(&source, &copy).unwrap();
         drop(RegistryStore::open(&copy, hive).unwrap());
         let upgraded = std::fs::read(&copy).unwrap();
-        assert_eq!(&upgraded[..8], b"OXREG\0\x05\0", "{name} rewritten in the current format");
+        assert_eq!(&upgraded[..8], b"OXREG\0\x06\0", "{name} rewritten in the current format");
         let (before, _) = Registry::load(std::path::Path::new(&source), hive).unwrap();
         let (after, rewrite) = Registry::load(&copy, hive).unwrap();
         assert!(!rewrite, "{name}");
         assert_eq!(before.encode().unwrap(), after.encode().unwrap(), "{name} kept every record");
+        // The capture holds S-1-5-21-<id> owners and ACEs; none survives.
+        let legacy = |bytes: &[u8]| bytes.windows(LEGACY_SID_HEAD.len()).filter(|window| *window == LEGACY_SID_HEAD).count();
+        assert!(legacy(&std::fs::read(&source).unwrap()) > 0, "{name}: the capture predates the SID upgrade");
+        assert_eq!(legacy(&upgraded), 0, "{name}: every legacy account SID upgraded");
         checked += 1;
     }
     let _ = std::fs::remove_dir_all(&base);

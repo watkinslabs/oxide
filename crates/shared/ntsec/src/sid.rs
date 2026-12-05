@@ -105,7 +105,23 @@ pub fn local_system() -> Sid { Sid::new(NT_AUTHORITY, &[LOCAL_SYSTEM_RID]) }
 pub fn administrators() -> Sid { Sid::new(NT_AUTHORITY, &[BUILTIN_DOMAIN_RID, ALIAS_ADMINS_RID]) }
 /// `S-1-5-32-545`. # C: O(1)
 pub fn users() -> Sid { Sid::new(NT_AUTHORITY, &[BUILTIN_DOMAIN_RID, ALIAS_USERS_RID]) }
-/// `S-1-5-21-<id>`: the SID a Unix uid or gid is published as. # C: O(1)
-pub fn unix_id(id: u32) -> Sid { Sid::new(NT_AUTHORITY, &[NON_UNIQUE_RID, id]) }
+/// `S-1-5-21-0-0-0-<id>`: the SID a Unix uid or gid is published as, a
+/// relative id in the local non-unique domain, as the object server names
+/// its user (`S-1-5-21-0-0-0-1000`). # C: O(1)
+pub fn unix_id(id: u32) -> Sid { Sid::new(NT_AUTHORITY, &[NON_UNIQUE_RID, 0, 0, 0, id]) }
+
+/// The current form of a Unix-id SID stored before ids were domain relative
+/// ids: `S-1-5-21-<id>` (two sub-authorities, a shape no domain SID has)
+/// becomes `unix_id(id)`; `None` for any other SID. # C: O(1)
+pub fn upgrade_legacy_unix_id(sid: &Sid) -> Option<Sid> {
+    match sid.subs() { [NON_UNIQUE_RID, id] if sid.authority() == NT_AUTHORITY => Some(unix_id(*id)), _ => None }
+}
+
+/// `upgrade_legacy_unix_id` of a SID's text form (`S-1-5-21-<id>`). # C: O(text)
+pub fn upgrade_legacy_unix_text(text: &str) -> Option<Sid> {
+    let id = text.strip_prefix("S-1-5-21-")?;
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+    id.parse::<u32>().ok().map(unix_id)
+}
 /// `S-1-5-21-0-0-0-513`, the local domain's users group. # C: O(1)
 pub fn domain_users() -> Sid { Sid::new(NT_AUTHORITY, &[NON_UNIQUE_RID, 0, 0, 0, DOMAIN_USERS_RID]) }

@@ -36,10 +36,10 @@ pub fn allocate_luid() -> Option<u64> {
 
 fn next_luid() -> u64 { allocate_luid().unwrap_or(u64::MAX) }
 
-/// One Windows SID and its TOKEN_GROUPS attribute mask.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+/// One Windows SID (any length) and its TOKEN_GROUPS attribute mask.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NtTokenGroup {
-    pub sid: [u8; 16],
+    pub sid: ntsec::Sid,
     pub attributes: u32,
 }
 
@@ -112,7 +112,7 @@ impl NtToken {
     /// `remove_privileges` are dropped and `deny_only` groups keep matching
     /// only deny entries. The modified id carries over unless the copy is an
     /// impersonation token at a different level. # C: O(groups + privileges)
-    pub fn duplicate(&self, primary: bool, level: u32, remove_privileges: &[u64], deny_only: &[[u8; 16]]) -> Result<Self, BadImpersonationLevel> {
+    pub fn duplicate(&self, primary: bool, level: u32, remove_privileges: &[u64], deny_only: &[ntsec::Sid]) -> Result<Self, BadImpersonationLevel> {
         let kind = if primary { TokenKind::Primary } else {
             let above_source = matches!(self.kind, TokenKind::Impersonation(source) if level > source);
             if level > SECURITY_DELEGATION || above_source { return Err(BadImpersonationLevel); }
@@ -163,7 +163,7 @@ impl NtToken {
     /// # C: O(groups + privileges)
     pub fn subject(&self) -> ntsec::Subject {
         let mut subject = ntsec::Subject::from_unix(self.uid, self.gid, &[]);
-        subject.groups = self.groups().iter().filter_map(|group| Some(ntsec::Group { sid: ntsec::Sid::decode(&group.sid)?.0, attributes: group.attributes })).collect();
+        subject.groups = self.groups().into_iter().map(|group| ntsec::Group { sid: group.sid, attributes: group.attributes }).collect();
         subject.privileges = self.privileges().iter().map(|privilege| (privilege.luid, privilege.attributes)).collect();
         if let Some((owner, _)) = ntsec::Sid::decode(&self.owner) { subject.owner = owner; }
         if let Some(acl) = self.default_dacl().and_then(|bytes| ntsec::Acl::decode(&bytes)) { subject.default_dacl = acl; }
@@ -182,8 +182,8 @@ impl NtToken {
             elevation => elevation == TOKEN_ELEVATION_TYPE_FULL,
         }
     }
-    /// Return the stable NT SID derived from this token's Unix identity. # C: O(1)
-    pub fn user_sid(&self) -> [u8; 16] { sid(5, self.uid) }
+    /// The user SID this token's Unix identity is published as. # C: O(1)
+    pub fn user_sid(&self) -> ntsec::Sid { ntsec::sid::unix_id(self.uid) }
     /// Default owner SID of objects this token creates. # C: O(1)
     pub fn owner_sid(&self) -> &[u8] { &self.owner }
     /// Primary group SID. # C: O(1)
@@ -202,7 +202,7 @@ impl NtToken {
         previous
     }
     pub fn replace_groups(&self, groups: Vec<NtTokenGroup>) { *self.groups.lock() = groups; }
-    pub fn has_sid(&self, sid: &[u8; 16]) -> bool {
+    pub fn has_sid(&self, sid: &ntsec::Sid) -> bool {
         self.groups.lock().iter().any(|group| group.sid == *sid && group.attributes & SE_GROUP_ENABLED != 0)
     }
     /// Disable every privilege. # C: O(privileges)
@@ -264,28 +264,7 @@ fn label_descriptor(subject: &ntsec::Subject) -> ntsec::Descriptor {
     ntsec::Descriptor::stored(None, &sd, LABEL_SECURITY_INFORMATION, Some(subject))
 }
 
-/// Token groups as fixed SID slots: every identity SID is at most two
-/// sub-authorities, and a shorter one is zero-padded. # C: O(groups)
+/// The subject's groups as token groups. # C: O(groups)
 fn token_groups(subject: &ntsec::Subject) -> Vec<NtTokenGroup> {
-    subject.groups.iter().filter_map(|group| {
-        let bytes = group.sid.to_vec();
-        let mut sid = [0u8; 16];
-        sid.get_mut(..bytes.len())?.copy_from_slice(&bytes);
-        Some(NtTokenGroup { sid, attributes: group.attributes })
-    }).collect()
-}
-
-/// Encode one Unix identity as a valid NT authority SID. # C: O(1)
-pub fn sid_for_id(subauthority: u32) -> [u8; 16] {
-    sid(5, subauthority)
-}
-
-pub(super) fn sid(authority: u64, subauthority: u32) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    out[0] = 1; out[1] = 2;
-    let authority = authority.to_be_bytes();
-    out[2..8].copy_from_slice(&authority[2..]);
-    out[8..12].copy_from_slice(&21u32.to_le_bytes());
-    out[12..16].copy_from_slice(&subauthority.to_le_bytes());
-    out
+    subject.groups.iter().map(|group| NtTokenGroup { sid: group.sid.clone(), attributes: group.attributes }).collect()
 }
