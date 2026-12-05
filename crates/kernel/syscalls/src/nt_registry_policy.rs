@@ -4,9 +4,6 @@
 
 pub const REG_NOTIFY_CHANGE_LAST_SET: u64 = 0x0000_0004;
 pub const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-/// Status a notification retired by closing its key reports: the warning
-/// `STATUS_HANDLES_CLOSED`, the value the pipe and directory owners use.
-pub const STATUS_HANDLES_CLOSED: u64 = sched::nt_object::pipe_uapi::STATUS_HANDLES_CLOSED as u64;
 
 /// Admit the 64-bit NT handle argument without truncation. Native key handles
 /// are 32-bit table values, and an unrepresentable value is an invalid handle,
@@ -56,15 +53,7 @@ pub const fn notify_event(asynchronous: bool) -> NotifyEvent { if asynchronous {
 
 #[cfg(test)]
 mod tests {
-    use super::{flush_handle, notify_event, supported_request, NotifyEvent, STATUS_HANDLES_CLOSED, STATUS_INVALID_HANDLE, REG_NOTIFY_CHANGE_LAST_SET};
-
-    #[test]
-    fn a_close_retired_notification_reports_the_handles_closed_warning() {
-        // 0x8000000A is a warning: NT_ERROR is false, so a completion routine
-        // sees a normal cleanup, not a failure (0xC0000117 is STATUS_NO_LDT).
-        assert_eq!(STATUS_HANDLES_CLOSED, 0x8000_000a);
-        assert_eq!(STATUS_HANDLES_CLOSED >> 30, 2);
-    }
+    use super::{flush_handle, notify_event, supported_request, NotifyEvent, STATUS_INVALID_HANDLE, REG_NOTIFY_CHANGE_LAST_SET};
 
     #[test]
     fn flush_rejects_unrepresentable_64_bit_handle_without_truncation() {
