@@ -139,3 +139,16 @@ fn commands_are_zero_one_or_minus_one_with_one_newline() {
     assert_eq!(parse_command(b"2"), Err(VfsError::Einval));
     assert_eq!(parse_command(b"\n"), Err(VfsError::Einval));
 }
+
+/// The registration the image ships for Windows binaries, as systemd-binfmt
+/// writes each line.
+#[test]
+fn the_windows_registration_the_image_ships_parses() {
+    for (line, magic) in [(&b":windows:M::MZ::/usr/local/bin/windows-exec:\n"[..], &b"MZ"[..]),
+        (b":windowsPE:M::PE::/usr/local/bin/windows-exec:\n", b"PE")] {
+        let p = ok(line);
+        assert_eq!(p.matcher, Match::Magic { offset: 0, magic: magic.to_vec(), mask: None });
+        assert_eq!(p.interpreter, b"/usr/local/bin/windows-exec");
+        assert_eq!(p.flags, 0);
+    }
+}
