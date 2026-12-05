@@ -248,6 +248,9 @@ pub(crate) struct Resolved {
     pub buffer_frames: u32,
     pub period_bytes: u32,
     pub buffer_bytes: u32,
+    pub subformat: u32,
+    pub rate_num: u32,
+    pub rate_den: u32,
 }
 
 /// `HW_REFINE` (`commit` false) or `HW_PARAMS` on the caller's record: the
@@ -274,7 +277,8 @@ pub(crate) fn resolved(p: &Params) -> Option<Resolved> {
     let buffer_frames = p.iv(P_BUFFER_SIZE).value();
     if frame_bytes == 0 || period_frames == 0 || buffer_frames < period_frames { return None; }
     Some(Resolved { format, rate: p.iv(P_RATE).value(), channels, frame_bytes, access, period_frames, buffer_frames,
-        period_bytes: period_frames * frame_bytes, buffer_bytes: buffer_frames * frame_bytes })
+        period_bytes: period_frames * frame_bytes, buffer_bytes: buffer_frames * frame_bytes,
+        subformat: p.mask(P_SUBFORMAT).min().unwrap_or(SUBFORMAT_STD), rate_num: p.rate_num, rate_den: p.rate_den })
 }
 
 /// Limits from the card's ops, falling back to a one-page period.

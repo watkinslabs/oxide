@@ -43,6 +43,16 @@ pub fn proc_root_dynamic(vpids: &[u32]) -> Vec<(String, FileType)> {
     v
 }
 
+/// Top-level registry entries (`/proc/bus`, `/proc/asound`, …) a root
+/// listing adds: every registry child not already a static child and not one
+/// of the magic links the dynamic set lists. Order follows `registry`.
+/// # C: O(N log N)
+pub fn proc_root_registry<'a>(registry: &'a [String], is_static: impl Fn(&str) -> bool) -> Vec<&'a str> {
+    registry.iter().map(String::as_str)
+        .filter(|n| *n != PROC_SELF && *n != PROC_THREAD_SELF && !is_static(n))
+        .collect()
+}
+
 /// Append `names` to `out`, taking each entry's real inode number from
 /// `resolve`.
 ///

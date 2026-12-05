@@ -1,8 +1,7 @@
 use syscall::errno::Errno;
 
 use crate::uapi::{UserBuf, PCM_PROTO_TSTAMP_TYPE, SP_STATUS_TSTAMP_NSEC,
-    SP_STATUS_TSTAMP_SEC, ST_TSTAMP_NSEC, ST_TSTAMP_SEC, ST_TRIGGER_NSEC,
-    ST_TRIGGER_SEC, SWP_PROTO, SWP_TSTAMP_MODE, SWP_TSTAMP_TYPE, TSTAMP_ENABLE,
+    SP_STATUS_TSTAMP_SEC, SWP_PROTO, SWP_TSTAMP_MODE, SWP_TSTAMP_TYPE, TSTAMP_ENABLE,
     TSTAMP_TYPE_MONOTONIC_RAW, TSTAMP_TYPE_REALTIME};
 
 const NS_PER_SEC: u64 = 1_000_000_000;
@@ -43,14 +42,6 @@ impl PcmTime {
 
     /// The status timestamp when timestamping is enabled. # C: O(1)
     pub fn now_if_enabled(&self) -> Option<u64> { (self.mode == TSTAMP_ENABLE).then(|| now_ns(self.kind)) }
-
-    pub fn write_status(&self, b: &UserBuf, state: u32) {
-        if state == crate::uapi::STATE_OPEN { return; }
-        write_timespec(b, ST_TRIGGER_SEC, ST_TRIGGER_NSEC, self.trigger_ns);
-        if self.mode == TSTAMP_ENABLE {
-            write_timespec(b, ST_TSTAMP_SEC, ST_TSTAMP_NSEC, now_ns(self.kind));
-        }
-    }
 
     pub fn write_sync(&self, b: &UserBuf, state: u32) {
         if state == crate::uapi::STATE_OPEN { return; }

@@ -10,6 +10,7 @@ use crate::{capture, ops, oss, pcm, uapi};
 mod timestamp;
 mod mmap_pages;
 mod period_elapsed;
+mod asound_proc_card;
 
 const CARD0_NODE_COUNT: usize = 9;
 const CARD1_NODE_COUNT: usize = 6;

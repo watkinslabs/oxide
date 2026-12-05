@@ -6,14 +6,15 @@ pub(crate) struct Pcm {
     pub device: crate::ops::PcmDevice,
     pub access: u32,
     pub format: u32,
+    pub subformat: u32,
     pub rate: u32,
+    /// Exact rate as the fraction HW_PARAMS settled on.
+    pub rate_num: u32,
+    pub rate_den: u32,
     pub channels: u32,
     pub frame_bytes: u32,
     pub period_frames: u32,
     pub buffer_frames: u32,
-    pub start_threshold: u64,
-    /// `avail` at which a running stream overruns into XRUN.
-    pub stop_threshold: u64,
     pub rt: crate::runtime::Runtime,
 }
 
@@ -22,9 +23,10 @@ pub(crate) static PCM: Spinlock<Vec<Pcm>, L> = Spinlock::new(Vec::new());
 /// # C: O(cards)
 pub(crate) fn initial(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Pcm {
     Pcm {
-        owner, device, access: crate::uapi::ACCESS_RW_INTERLEAVED, format: crate::uapi::FMT_S16_LE, rate: 44100, channels: 2,
-        frame_bytes: 4, period_frames: 512, buffer_frames: 1024, start_threshold: 1, stop_threshold: 1024,
-        rt: crate::runtime::Runtime::new(),
+        owner, device, access: crate::uapi::ACCESS_RW_INTERLEAVED, format: crate::uapi::FMT_S16_LE, subformat: 0, rate: 44100,
+        rate_num: 44100, rate_den: 1, channels: 2,
+        frame_bytes: 4, period_frames: 512, buffer_frames: 1024,
+        rt: { let mut rt = crate::runtime::Runtime::new(); rt.sw = crate::runtime::SwParams::for_buffer(1024); rt },
     }
 }
 
@@ -36,6 +38,14 @@ pub(crate) fn with<R>(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice
 }
 
 impl Pcm {
+    /// The geometry HW_PARAMS committed. # C: O(1)
+    pub(crate) fn hw_view(&self) -> crate::substream::HwView {
+        crate::substream::HwView {
+            access: self.access, format: self.format, subformat: self.subformat, channels: self.channels, rate: self.rate,
+            rate_num: self.rate_num, rate_den: self.rate_den, period: self.period_frames, buffer: self.buffer_frames,
+        }
+    }
+
     /// Frames the application may write now. # C: O(1)
     pub(crate) fn avail(&self) -> u64 { self.rt.avail(self.buffer_frames, false) }
 
@@ -45,13 +55,15 @@ impl Pcm {
     /// # C: O(1)
     pub(crate) fn configure(&mut self, format: u32, rate: u32, channels: u32, frame_bytes: u32, period: u32, buffer: u32) {
         self.format = format;
+        self.subformat = 0;
         self.rate = rate;
+        self.rate_num = rate;
+        self.rate_den = 1;
         self.channels = channels;
         self.frame_bytes = frame_bytes;
         self.period_frames = period;
         self.buffer_frames = buffer;
-        self.start_threshold = 1;
-        self.stop_threshold = buffer.into();
+        self.rt.sw = crate::runtime::SwParams::for_buffer(buffer.into());
         self.rt.set_avail_min(period.into());
         self.rt.reset_ptrs();
         self.rt.set_state(crate::uapi::STATE_SETUP);
@@ -60,12 +72,15 @@ impl Pcm {
 
 /// # C: O(cards)
 pub(crate) fn register_card(owner: crate::SoundOwnerKey) {
+    let card = crate::card_number(owner).unwrap_or(0);
     let mut guard = PCM.lock();
     if !guard.iter().any(|p| p.owner == owner) {
         let count = crate::ops::pcm_devices(owner).max(1);
         for device in 0..count {
             if device == 0 || crate::ops::pcm_caps_for(owner, device).is_some() {
-                guard.push(initial(owner, device));
+                let mut p = initial(owner, device);
+                p.rt.card = card;
+                guard.push(p);
             }
         }
     }

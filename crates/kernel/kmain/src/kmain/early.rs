@@ -172,6 +172,8 @@ pub unsafe fn init(info: &BootInfo) {
     pmm::kassert!(bonding::link_kind::init(), "bond link kind registered once");
     drv_virtio_input::devfs::init();
     drv_virtio_input::procfs::init();
+    // `/proc/asound` and its top-level files exist before any card probes.
+    sound::proc_init();
     fbdev::devfs::init(); devpts::init();
     // Publishes /dev/vhci, through which a process presents a Bluetooth
     // controller to the host stack (`docs/62§4`). Failure is not fatal: the

@@ -79,3 +79,36 @@ fn reset_restarts_the_lap_at_the_current_pointer() {
     t.reset(hw, G.period);
     assert_eq!((t.base, t.interrupt), (0, 2048));
 }
+
+#[test]
+fn a_move_of_more_than_a_period_and_a_half_is_reported_as_lost_interrupts() {
+    let mut t = started();
+    let hw = t.advance(0, 1024, G, true, PERIOD_NS).unwrap();
+    assert_eq!(t.take_error(), None, "one period per update is the expected cadence");
+    let hw2 = t.advance(hw, 3072, G, true, 3 * PERIOD_NS).unwrap();
+    assert_eq!(hw2, 3072, "the move is still applied");
+    assert_eq!(t.take_error(), Some(PtrError::Lost { delta: 2048, new: 3072, old: 1024 }));
+    assert_eq!(t.take_error(), None, "taken once");
+}
+
+#[test]
+fn an_ignored_jump_is_reported_as_unexpected() {
+    let mut t = started();
+    assert_eq!(t.advance(G.buffer * 3, 0, G, false, PERIOD_NS), None);
+    assert_eq!(t.take_error(), Some(PtrError::Unexpected { pos: 0, new: G.buffer, old: G.buffer * 3 }));
+}
+
+#[test]
+fn the_elapsed_time_check_moves_by_whole_periods_the_clock_allows() {
+    // 3000 frames (62 ms at 48 kHz) after 1 ms of wall time is ahead of the
+    // clock by more than the 10 ms slack: with the check on, hw_ptr moves by
+    // the whole periods 1 ms allows (none); with it off the position stands.
+    let mut off = started();
+    assert_eq!(off.advance(0, 3000, G, false, 1_000_000), Some(3000));
+    let mut on = started();
+    on.set_jiffies_check(true);
+    assert_eq!(on.advance(0, 3000, G, false, 1_000_000), None);
+    assert_eq!(on.take_error(), Some(PtrError::Skipping { pos: 3000, delta: 3000, period: 1024, jdelta_ms: 1, delta_ms: 62, periods: 0, old: 0, new: 0 }));
+    // Within the slack the position is trusted.
+    assert_eq!(on.advance(0, 1024, G, false, 2 * PERIOD_NS), Some(1024));
+}
