@@ -73,6 +73,8 @@ pub(crate) mod nt_process_membership;
 // PS_ATTRIBUTE_LIST decoding and creation admission; same caller and gating.
 #[cfg(any(test, target_arch = "x86_64"))]
 pub(crate) mod nt_process_create_attrs;
+// Cross-architecture process-parent reporting from stored scheduler identity.
+pub(crate) mod nt_process_parent;
 pub(crate) mod nt_process_naming;
 pub(crate) mod nt_ulong;
 // Argument positions, ULONG widths and refusals of the virtual-memory and

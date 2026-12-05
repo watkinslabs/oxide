@@ -12,7 +12,8 @@
 // - `lease_policy`: lease flavour / break-state / set-lease validation decisions.
 // - `deleg`: delegation breaking on mutation (the non-open half of a break).
 // - `model`: constructors, path/accessors, flags, version, readahead methods.
-// - `io`: read/write/seek/pread/pwrite/readv/writev data paths.
+// - `io`: scalar read/write/seek plus readv and positional data paths.
+// - `write_iter`: kernel-buffer and deferred-source cursor writes.
 // - `iocb`: per-operation `RWF_*` write modifiers (append/nowait).
 // - `lifetime`: `Drop`, `get_file`, `fput`, `iput`, and `Debug`.
 // - `epoll`: weak eventpoll backlinks released from final `File::drop`.
@@ -43,6 +44,7 @@ mod deleg;
 mod epoll;
 mod hooks;
 mod io;
+mod write_iter;
 mod iocb;
 mod lease;
 mod lease_policy;

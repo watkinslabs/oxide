@@ -14,6 +14,8 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::vec::Vec;
+use alloc::vec;
+use core::ops::Deref;
 use syscall::errno::Errno;
 
 use crate::rwf::{iov_import_seg, IovSeg, UIO_MAXIOV};
@@ -32,13 +34,93 @@ const IOVEC_LEN_OFF: u64 = 8;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum IovDir { Dest, Source }
 
+const INLINE_IOVS: usize = 8;
+
+/// Imported iovec metadata. Ordinary vectors stay inline; larger arrays spill
+/// once while preserving the same slice surface for existing callers.
+pub struct ImportedIov {
+    inline: [(u64, usize); INLINE_IOVS],
+    len: usize,
+    spill: Vec<(u64, usize)>,
+    total: usize,
+    consumed: usize,
+}
+
+impl ImportedIov {
+    /// Empty imported vector. # C: O(1)
+    fn new() -> Self {
+        Self { inline: [(0, 0); INLINE_IOVS], len: 0, spill: Vec::new(), total: 0, consumed: 0 }
+    }
+
+    /// Append one validated segment, spilling only after the inline capacity.
+    /// # C: amortized O(1)
+    fn push(&mut self, range: (u64, usize)) {
+        if self.spill.is_empty() && self.len < INLINE_IOVS {
+            self.inline[self.len] = range;
+            self.len += 1;
+        } else {
+            if self.spill.is_empty() {
+                self.spill.reserve(self.len + 1);
+                self.spill.extend_from_slice(&self.inline[..self.len]);
+            }
+            self.spill.push(range);
+            self.len += 1;
+        }
+        self.total += range.1;
+    }
+
+    /// Materialise metadata for an owner that must retain it asynchronously.
+    /// # C: O(iovcnt)
+    pub fn into_vec(self) -> Vec<(u64, usize)> {
+        if self.spill.is_empty() { self.inline[..self.len].to_vec() } else { self.spill }
+    }
+}
+
+impl Deref for ImportedIov {
+    type Target = [(u64, usize)];
+    fn deref(&self) -> &Self::Target {
+        if self.spill.is_empty() { &self.inline[..self.len] } else { &self.spill }
+    }
+}
+
+impl vfs::WriteSource for ImportedIov {
+    fn remaining(&self) -> usize { self.total - self.consumed }
+
+    fn copy_prefix(&self, len: usize) -> vfs::KResult<Vec<Vec<u8>>> {
+        if len > self.remaining() { return Err(vfs::VfsError::Einval); }
+        let mut skip = self.consumed;
+        let mut left = len;
+        let mut out = Vec::new();
+        for &(base, seg_len) in self.iter() {
+            if skip >= seg_len { skip -= seg_len; continue; }
+            let start = skip;
+            skip = 0;
+            let take = core::cmp::min(left, seg_len - start);
+            if take != 0 {
+                let mut bytes = vec![0u8; take];
+                uaccess::copy_from_user(&mut bytes, base + start as u64)
+                    .map_err(|_| vfs::VfsError::Efault)?;
+                out.push(bytes);
+                left -= take;
+            }
+            if left == 0 { break; }
+        }
+        Ok(out)
+    }
+
+    fn advance(&mut self, len: usize) {
+        debug_assert!(len <= self.remaining());
+        self.consumed += len;
+    }
+}
+
 /// `import_iovec()`: validate the iovec array itself, then every segment, in
 /// full, BEFORE any I/O happens. Returns the accepted `(base, len)` list.
 ///
 /// `iovcnt == 0` is a legal zero-length operation returning an empty list, not
 /// an error; `iovcnt > UIO_MAXIOV` is `EINVAL`. # C: O(iovcnt)
-pub fn import_iovec(iov: u64, iovcnt: u64, dir: IovDir) -> Result<Vec<(u64, usize)>, i64> {
-    let mut out: Vec<(u64, usize)> = Vec::new();
+pub fn import_iovec(iov: u64, iovcnt: u64, dir: IovDir) -> Result<ImportedIov, i64> {
+    let mut out = ImportedIov::new();
     if iovcnt > UIO_MAXIOV { return Err(-(Errno::Einval.as_i32() as i64)); }
     if iovcnt == 0 { return Ok(out); }
     let array_bytes = iovcnt.checked_mul(IOVEC_SIZE).ok_or(-(Errno::Efault.as_i32() as i64))?;

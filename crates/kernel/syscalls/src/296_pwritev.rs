@@ -104,7 +104,7 @@ fn positional_pwritev(args: &SyscallArgs, mut off: u64, flags: u64) -> i64 {
         }
     }
     let mut direct_off = off;
-    for &(base, len) in &ranges {
+    for &(base, len) in ranges.iter() {
         if let Err(e) = file.check_direct_io_alignment(base, direct_off, len) {
             let r = errno_vfs(e); cur.account_write_result(r); return r;
         }
@@ -120,7 +120,7 @@ fn positional_pwritev(args: &SyscallArgs, mut off: u64, flags: u64) -> i64 {
     let iocb = vfs::WriteIocb { append: eff.append, nowait: eff.nowait, more: false, atomic: eff.atomic };
     let start = off;
     let mut total: u64 = 0;
-    for (base, len) in ranges {
+    for &(base, len) in ranges.iter() {
         let pos = crate::write_common::positional_write_pos(&file, off);
         let capped = match crate::write_common::rlimit_fsize_cap(&cur, &file, pos, len, total == 0) {
             Ok(n)                => n,
