@@ -46,6 +46,7 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 | TODO (Linux) | — | KI-1652 autofs automount on mount roots: Linux VFS defect (core change approved 2026-12-05). |
 | TODO | — | Absorb Wine into oxide (Rust), piece by piece. |
 | DONE | F1681-shared-image-pages | KI-1668 shared image pages: views map the image file's pages privately (CoW), private pages only where the file page is not the view page (fixups, boundaries, misaligned spans); private read fault maps the resident cache page (KI-1675). |
+| TODO (last) | — | Benchmark against Linux + Proton: same VM size, same Venus GPU, same game and benchmark, once on stock Fedora with Proton and once on oxide. Measure FPS, frame-time spikes, load time, input latency and memory. Decides where the Rust rewrite goes: core (ntdll, win32u unix half, input/drivers) in Rust, upstream Wine for the long tail. |
 
 ## 5 Done so far
 
