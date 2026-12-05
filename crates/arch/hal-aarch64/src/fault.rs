@@ -148,6 +148,19 @@ pub unsafe extern "C" fn oxide_fault_print_rust(esr: u64, far: u64, regs: &mut c
         return false;
     }
 
+    // A same-EL atomic usercopy must recover before the VM resolver: its caller
+    // owns the drop-lock, prefault and retry protocol.
+    #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+    if from_kernel && (((esr >> 26) & 0x3f) as u32) == EC_DATA_ABORT_SAME
+        && far < hal::USER_VA_END
+        && hal::fault_reentry::usercopy_faults_disabled(fault_cpu)
+    {
+        if let Some(fixup) = crate::exception_table::lookup(elr) {
+            regs.elr_el1 = fixup;
+            return true;
+        }
+    }
+
     // Consult the registered handler first. A resolved abort (e.g.
     // demand-page) is normal kernel operation per `11§5` — silent in
     // production, no log line. Only log loudly when the handler can't

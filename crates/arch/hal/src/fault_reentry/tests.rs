@@ -65,3 +65,18 @@ fn boot_guard_retires_against_the_state_it_claimed() {
     drop(outer);
     assert!(enter(boot_cpu, 0, TOP - 32).is_ok());
 }
+
+#[test]
+fn atomic_usercopy_disable_is_nested_and_retires_with_its_owner() {
+    fn boot_cpu() -> usize { 7 }
+    assert!(!usercopy_faults_disabled(boot_cpu));
+    let outer = disable_usercopy_faults(boot_cpu);
+    assert!(usercopy_faults_disabled(boot_cpu));
+    {
+        let _inner = disable_usercopy_faults(boot_cpu);
+        assert!(usercopy_faults_disabled(boot_cpu));
+    }
+    assert!(usercopy_faults_disabled(boot_cpu));
+    drop(outer);
+    assert!(!usercopy_faults_disabled(boot_cpu));
+}

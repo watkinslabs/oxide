@@ -484,6 +484,7 @@ impl Ext4FrameStore {
 
 }
 mod io;
+pub(crate) use io::SourceWrite;
 
 /// Name which leg of a page fill failed. The fault path turns any of them into
 /// the same `Eio`, and the same SIGBUS, so without this the log says a fill

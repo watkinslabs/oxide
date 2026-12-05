@@ -19,6 +19,7 @@ use sync::{RwLock, Inode as InodeClass};
 mod dentry_paths;
 mod file_fd;
 mod write_hint;
+mod write_source;
 mod superblock_ownership;
 mod statfs_at;
 
