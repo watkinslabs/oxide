@@ -7,31 +7,29 @@ use syscall::errno::Errno;
 
 use crate::clock_policy::ClockOps;
 use crate::time_common::current_ns_for_clock;
-use crate::userbuf::{validate_user_buf, validate_user_buf_writable};
-use crate::user_mem as um;
 
-const TIMESPEC_SIZE: u64 = 16;
-
-/// Errno carried back out of `userbuf`'s already-negated return value.
-fn errno_of(rv: i64) -> Errno {
-    if rv == -(Errno::Efault.as_i32() as i64) { Errno::Efault } else { Errno::Einval }
-}
+const TIMESPEC_SIZE: usize = 16;
 
 pub struct KernelClockOps;
 
 impl ClockOps for KernelClockOps {
     fn read_timespec(&mut self, ptr: u64) -> Result<(i64, i64), Errno> {
-        validate_user_buf(ptr, TIMESPEC_SIZE, 1).map_err(errno_of)?;
-        match (um::get_i64(ptr), um::get_i64(ptr + 8)) {
-            (Ok(s), Ok(n)) => Ok((s, n)),
-            _ => Err(Errno::Efault),
-        }
+        let mut raw = [0u8; TIMESPEC_SIZE];
+        // Match Linux get_timespec64(): import the complete ABI object with
+        // one fault-recoverable usercopy, without a separate VMA walk.
+        uaccess::copy_from_user(&mut raw, ptr).map_err(|_| Errno::Efault)?;
+        let sec = i64::from_ne_bytes(raw[..8].try_into().unwrap());
+        let nsec = i64::from_ne_bytes(raw[8..].try_into().unwrap());
+        Ok((sec, nsec))
     }
 
     fn write_timespec(&mut self, ptr: u64, sec: u64, nsec: u64) -> Result<(), Errno> {
-        validate_user_buf_writable(ptr, TIMESPEC_SIZE, 1).map_err(errno_of)?;
-        if um::put_u64(ptr, sec).is_err() || um::put_u64(ptr + 8, nsec).is_err() { return Err(Errno::Efault); }
-        Ok(())
+        let mut out = [0u8; TIMESPEC_SIZE];
+        out[..8].copy_from_slice(&sec.to_ne_bytes());
+        out[8..].copy_from_slice(&nsec.to_ne_bytes());
+        // Match Linux put_timespec64(): one fault-recoverable copy of the
+        // complete ABI object, without a separate writable-VMA walk.
+        uaccess::copy_to_user(ptr, &out).map_err(|_| Errno::Efault)
     }
 
     fn sample_ns(&mut self, clk_id: u64, _clock: ClockSpec) -> Result<u64, Errno> {
