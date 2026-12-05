@@ -47,9 +47,9 @@ fn tcp_urgent_tail(ctx: &SendContext<'_>, socket: &Arc<net::sock::InetSocket>,
 #[cfg(target_os = "oxide-kernel")]
 #[inline(never)]
 pub(super) fn send_inet(ctx: &SendContext<'_>, target: &SendFile, socket: &Arc<net::sock::InetSocket>,
-    message: Message, flags: u32, prepared: Box<InetPrepared>) -> KResult<usize>
+    message: Message, flags: u32, prepared: InetPrepared) -> KResult<usize>
 {
-    let (dest, control, autobind) = match *prepared {
+    let (dest, control, autobind) = match prepared {
         InetPrepared::Packet =>
             return crate::packet::send(socket, &message.payload, message.name.as_deref()),
         InetPrepared::Unix(scm) =>
@@ -178,7 +178,8 @@ fn send_unix_blocking(ctx: &SendContext<'_>, target: &SendFile,
             crate::control::StreamTarget::Stream(pair, end), .. } = &scm
             {
                 let payload = core::mem::take(&mut message.payload);
-                match pair.write_owned(*end, payload, cap) {
+                let implicit_cred = net::unix_sock::implicit_cred_needed(pair, *end, socket);
+                match pair.write_owned(*end, payload, cap, implicit_cred) {
                     Ok(n) => return Ok(n),
                     Err((net::unix_sock::UnixStreamSendError::PeerClosed, payload)) => {
                         message.payload = payload;

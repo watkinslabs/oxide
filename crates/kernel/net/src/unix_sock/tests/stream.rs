@@ -16,7 +16,7 @@ fn round_trip() {
 fn owned_payload_round_trip_preserves_fifo_and_releases_chunk() {
     let _serial = test_guard();
     let p = UnixPair::new();
-    p.write_owned(UnixEnd::A, b"moved-payload".to_vec(), 64).unwrap();
+    p.write_owned(UnixEnd::A, b"moved-payload".to_vec(), 64, true).unwrap();
     {
         let g = p.a_to_b.lock();
         assert_eq!(g.owned_len, 13);
@@ -26,6 +26,19 @@ fn owned_payload_round_trip_preserves_fifo_and_releases_chunk() {
     let g = p.a_to_b.lock();
     assert_eq!(g.owned_len, 0);
     assert!(g.owned.is_empty());
+}
+
+#[test]
+fn control_free_owned_payload_queues_no_ancillary_record() {
+    let _serial = test_guard();
+    let p = UnixPair::new();
+    p.write_owned(UnixEnd::A, b"plain".to_vec(), 64, false).unwrap();
+    {
+        let g = p.a_to_b.lock();
+        assert!(g.ancillary.is_empty(),
+            "a stream write nobody requested credentials for has no control record");
+    }
+    assert_eq!(p.read(UnixEnd::B, 64), b"plain");
 }
 
 #[test]

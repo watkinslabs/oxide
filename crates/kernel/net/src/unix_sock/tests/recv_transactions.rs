@@ -37,7 +37,7 @@ fn owned_stream_receive_copies_from_the_queued_allocation() {
     let pair = UnixPair::new();
     let payload = alloc::vec![1u8, 2, 3, 4];
     let queued = payload.as_ptr();
-    pair.write_owned(UnixEnd::A, payload, 64).unwrap();
+    pair.write_owned(UnixEnd::A, payload, 64, true).unwrap();
 
     let got = pair.read_stream_with(UnixEnd::B, 4, |data, rights, _| {
         assert_eq!(data.as_ptr(), queued);
@@ -51,7 +51,7 @@ fn owned_stream_receive_copies_from_the_queued_allocation() {
 fn final_release_waits_for_the_receive_transaction_gate() {
     let _serial = test_guard();
     let pair = alloc::sync::Arc::new(UnixPair::new());
-    pair.write_owned(UnixEnd::A, alloc::vec![1u8, 2, 3, 4], 64).unwrap();
+    pair.write_owned(UnixEnd::A, alloc::vec![1u8, 2, 3, 4], 64, true).unwrap();
     // SAFETY: hosted test thread owns no spinlock and releases this gate below.
     let gate = unsafe { pair.recv_gate.lock() };
     let release = alloc::sync::Arc::clone(&pair);

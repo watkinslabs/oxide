@@ -19,8 +19,8 @@ where F: FnMut(usize, i32) -> vfs::KResult<()>
     // The one point every socket-side rights transfer enters the global graph.
     #[cfg(test)]
     crate::test_support::assert_scm_owned();
-    let _transfer = net::transfer_guard();
     let total = files.len();
+    let _transfer = (total != 0).then(net::transfer_guard);
     let flags = if cloexec { OpenFlags::O_CLOEXEC } else { OpenFlags::empty() };
     let mut pending = files.into_iter();
     let mut installed = 0usize;

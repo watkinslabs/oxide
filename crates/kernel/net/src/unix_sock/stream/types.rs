@@ -85,7 +85,7 @@ pub struct UnixRing {
     pub consumed: u64,
     /// Per-write SCM_RIGHTS and sender credentials tagged with the absolute
     /// stream offset of their first byte. FIFO / ascending by offset.
-    pub ancillary: VecDeque<(u64, GcRights, crate::unix_sock::MsgCred)>,
+    pub ancillary: VecDeque<(u64, GcRights, Option<crate::unix_sock::MsgCred>)>,
     /// Absolute stream offset of the one out-of-band byte still awaiting a
     /// `recv(MSG_OOB)`. A second out-of-band send while this one is unread
     /// replaces it, demoting the earlier byte to ordinary in-band data.

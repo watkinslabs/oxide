@@ -130,7 +130,7 @@ impl UnixPair {
         // SAFETY: final release runs in process context and serializes queue teardown with receive.
         let _recv_gate = unsafe { self.recv_gate.lock() };
         let incoming = match end { UnixEnd::A => &self.b_to_a, UnixEnd::B => &self.a_to_b };
-        let (unread, fds): (bool, Vec<(u64, GcRights, crate::unix_sock::MsgCred)>) = {
+        let (unread, fds): (bool, Vec<(u64, GcRights, Option<crate::unix_sock::MsgCred>)>) = {
             let mut g = incoming.lock();
             let unread = g.queued_len() != 0 || !g.ancillary.is_empty();
             g.clear_data();
