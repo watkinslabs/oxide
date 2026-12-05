@@ -40,8 +40,11 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     let (blob, vp) = match crate::nt_process_image::open_for_read(cur, &image) { Ok(v) => v, Err(status) => return Err(status) };
     let vp = Some(vp);
     let tid = sched::live::next_tid();
+    // A child is loaded by the runtime module its parent's launch staged; a
+    // process with no catalog has no loader to give it.
+    let Some(module_catalog) = catalog.as_deref() else { return Err(INVALID_PARAMETER); };
     let Ok(prepared) = crate::pe_exec::prepare_pe_process(cur, image_path.as_bytes(), &blob,
-        Some(command.as_str()), &environment_refs, Some(&params), vp.as_ref(), catalog.as_deref(), tid, tid, false, bootstrap.as_deref()) else { return Err(INVALID_PARAMETER); };
+        Some(command.as_str()), &environment_refs, Some(&params), vp.as_ref(), module_catalog, tid, tid, false, bootstrap.as_deref()) else { return Err(INVALID_PARAMETER); };
     let Ok(continuation) = crate::pe_exec::PeLaunchContinuation::new(prepared) else { return Err(INVALID_PARAMETER); };
     // A resolved VfsPath is the proof that this request's image name is also a
     // real host pathname; without one the bytes came from the rootfs blob and

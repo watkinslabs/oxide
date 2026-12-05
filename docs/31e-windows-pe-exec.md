@@ -1,11 +1,11 @@
 # Windows PE execution commit
 
-FROZEN 2026-09-06. Dep:`01`,`02`,`11`,`13`,`14`,`31a`,`31b`,`31c`,`31d`,`52`,`53`. Provides: x86-64 PE selection and process commit at `execve`.
+FROZEN 2026-12-05. Dep:`01`,`02`,`11`,`13`,`14`,`31`,`31a`,`31b`,`31c`,`31d`,`31y`,`52`,`53`. Provides: x86-64 PE process commit for the runtime launcher's handoff.
 
 ## 1 Contract
 
-- ELF images remain on the existing Linux `execve` path.
-- A validated PE32+ image selects the NT personality before Linux ELF stack construction.
+- `execve(2)` never commits a PE image. A PE reaches its interpreter through the binfmt_misc handler the image registers (`31§13`); with none registered the exec is `ENOEXEC`.
+- The launcher's catalog handoff (`31y`) is the only PE commit. The catalog must carry the runtime module; the kernel maps the image and that module and enters the module's initialization, which loads everything else. The kernel publishes no export page and binds no import.
 - PE commit maps image, stack, PEB/TEB, and process parameters into a private address space.
 - PE commit publishes NT task state only after image and environment construction succeeds.
 - Failed PE construction leaves the caller's Linux image and task personality unchanged.
@@ -24,8 +24,8 @@ FROZEN 2026-09-06. Dep:`01`,`02`,`11`,`13`,`14`,`31a`,`31b`,`31c`,`31d`,`52`,`53
 
 ## 3 Tests
 
-- PE selection never enters the ELF loader;
-- the no-import Hello PE entry sequence is mapped byte-for-byte and targets the native NT terminate selector;
+- a raw PE `execve(2)` with no handler registered is refused by the native loader, and with one registered runs its interpreter (`binprm::tests`);
+- a catalog without the runtime module cannot hand over;
 - PEB image base and size match the mapped image, not caller metadata;
 - malformed PE/environment input rolls back all mappings;
 - native child identity tests use real Task comm storage and exec notification hooks, check executable basename/truncation, and reject removal of the production identity publication hook;

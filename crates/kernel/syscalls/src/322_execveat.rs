@@ -71,8 +71,13 @@ fn exec_open_fd(dirfd: i32, argv: u64, envp: u64, flags: u32) -> i64 {
     // `pathresolve::lookup::dup_fd_target` short-circuits to
     // `proc_fd_file` — a pure string fast-path that needs no `/proc` mount, so
     // a sealed memfd (whose synthetic d_path can never re-resolve on any
-    // filesystem) still execs.
-    exec_with_path(fd_exec_path(dirfd), argv, envp)
+    // filesystem) still execs. That made-up name dies with a close-on-exec
+    // descriptor, and the task is named for the file itself.
+    let origin = crate::execve_common::ExecOrigin {
+        path_inaccessible: dirfd != AT_FDCWD && fdt.cloexec(dirfd).unwrap_or(false),
+        comm_from_dentry: dirfd != AT_FDCWD,
+    };
+    exec_with_origin(fd_exec_path(dirfd), argv, envp, origin)
 }
 
 /// Non-empty pathname. Resolution starts at `dirfd` unless the pathname is
@@ -148,6 +153,10 @@ fn exec_permission(inode: &vfs::InodeRef) -> i64 {
 /// argv/envp from `a1`/`a2` and takes the pathname as its second argument.
 /// # C: execve_inner cost
 fn exec_with_path(path: String, argv: u64, envp: u64) -> i64 {
+    exec_with_origin(path, argv, envp, crate::execve_common::ExecOrigin::default())
+}
+
+fn exec_with_origin(path: String, argv: u64, envp: u64, origin: crate::execve_common::ExecOrigin) -> i64 {
     let sa = SyscallArgs { a0: 0, a1: argv, a2: envp, a3: 0, a4: 0, a5: 0 };
-    execve_inner(&sa, path.into_bytes())
+    execve_inner(&sa, path.into_bytes(), origin)
 }

@@ -15,6 +15,8 @@
 //   `persona` — the `MMAP_PAGE_ZERO` SVr4 emulation at the tail of the load.
 //   `stack` — initial-stack planning plus kernel-side argv/envp/auxv writes.
 //   `uapi`  — auxv keys.
+//   `binprm` — the exec rewrite loop over binfmt_misc and `#!` handlers.
+//   `shebang` — the `#!` interpreter line.
 //
 // Address randomisation is `aslr::ExecRnd`, drawn once per exec by the execve
 // work fn and threaded in — the loader never draws its own, so every mapping
@@ -48,6 +50,7 @@ pub mod vdso;
 pub mod unixlib;
 pub mod persona;
 pub mod shebang;
+pub mod binprm;
 mod place;
 pub mod pe_loader;
 pub mod pe_modules;

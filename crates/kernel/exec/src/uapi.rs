@@ -1,10 +1,14 @@
 pub(crate) const AT_NULL: u64 = 0;
+/// Linux `AT_EXECFD`: descriptor of the program an interpreter runs.
+pub(crate) const AT_EXECFD: u64 = 2;
 pub(crate) const AT_PHDR: u64 = 3;
 pub(crate) const AT_PHENT: u64 = 4;
 pub(crate) const AT_PHNUM: u64 = 5;
 pub(crate) const AT_PAGESZ: u64 = 6;
 pub(crate) const AT_BASE: u64 = 7;
 pub(crate) const AT_FLAGS: u64 = 8;
+/// `AT_FLAGS` bit: the interpreter's argv[0] is the caller's own.
+pub const AT_FLAGS_PRESERVE_ARGV0: u64 = 1;
 pub(crate) const AT_ENTRY: u64 = 9;
 pub(crate) const AT_UID: u64 = 11;
 pub(crate) const AT_EUID: u64 = 12;

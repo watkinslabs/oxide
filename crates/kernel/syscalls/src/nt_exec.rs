@@ -93,7 +93,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         let Some(bytes) = copy_bytes(unixlib_dirs_ptr, unixlib_dirs_len as u64).ok().flatten() else { return Some(STATUS_INVALID_PARAMETER); };
         match elf::UnixlibSearch::decode(&bytes) { Ok(search) => Some(search), Err(_) => return Some(STATUS_INVALID_PARAMETER) }
     };
-    match crate::pe_exec::try_commit_with_catalog_and_environment_and_bootstrap(cur, path.as_bytes(), &image, &catalog, &command_line, &environment, bootstrap.as_deref()) {
+    match crate::pe_exec::commit_with_catalog(cur, path.as_bytes(), &image, &catalog, &command_line, &environment, bootstrap.as_deref()) {
         Ok(()) => {
             cur.thread_group.set_nt_module_catalog(alloc::sync::Arc::new(catalog));
             cur.thread_group.set_nt_unixlib_search(unixlib_search.map(alloc::sync::Arc::new));

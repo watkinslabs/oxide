@@ -26,36 +26,41 @@ fn spacetab(b: u8) -> bool { b == b' ' || b == b'\t' }
 
 /// Parse the interpreter line of `blob`.
 ///
+/// The parse looks only at the probe buffer: the first `BINPRM_BUF_SIZE`
+/// bytes, zero-padded past the end of a shorter file. The line ends at its
+/// newline; with no newline in the buffer it is accepted only when a blank or
+/// NUL follows the interpreter inside the buffer, because otherwise the path
+/// may be cut short. The interpreter ends at the first blank or NUL; the
+/// argument is everything after the following blanks, trailing blanks
+/// removed, up to a NUL.
+///
 /// `None` when the file does not begin `#!`, when the line names no
-/// interpreter, or when the first line is longer than the buffer the parse
-/// looks at and so may be truncated.
+/// interpreter, or when the interpreter may be truncated.
 /// # C: O(BINPRM_BUF_SIZE)
 pub fn parse(blob: &[u8]) -> Option<Shebang<'_>> {
-    let buf = &blob[..core::cmp::min(blob.len(), BINPRM_BUF_SIZE)];
-    if buf.len() < 2 || buf[0] != b'#' || buf[1] != b'!' { return None; }
-    let body = &buf[2..];
-    // The line ends at the first newline. Without one, the line is only
-    // trustworthy if the whole buffer was the whole file — otherwise the
-    // interpreter path may be cut short, and running a prefix of a path is
-    // worse than refusing.
-    let mut end = match body.iter().position(|b| *b == b'\n') {
-        Some(n) => n,
-        None if blob.len() <= BINPRM_BUF_SIZE => body.len(),
-        None => return None,
-    };
-    while end > 0 && spacetab(body[end - 1]) { end -= 1; }
-    let line = &body[..end];
-    let start = line.iter().position(|b| !spacetab(*b))?;
-    let line = &line[start..];
-    if line.is_empty() { return None; }
-    match line.iter().position(|b| spacetab(*b)) {
-        None => Some(Shebang { interp: line, arg: None }),
-        Some(sep) => {
-            let rest = &line[sep..];
-            let at = rest.iter().position(|b| !spacetab(*b));
-            Some(Shebang { interp: &line[..sep], arg: at.map(|a| &rest[a..]) })
+    let n = core::cmp::min(blob.len(), BINPRM_BUF_SIZE);
+    let at = |i: usize| if i < n { blob[i] } else { 0 };
+    if at(0) != b'#' || at(1) != b'!' { return None; }
+    let buf_end = BINPRM_BUF_SIZE - 1;
+    let newline = (0..BINPRM_BUF_SIZE).take_while(|&i| at(i) != 0).find(|&i| at(i) == b'\n');
+    let mut i_end = match newline {
+        Some(e) => e,
+        None => {
+            let first = (2..=buf_end).find(|&i| !spacetab(at(i)))?;
+            (first..=buf_end).find(|&i| spacetab(at(i)) || at(i) == 0)?;
+            buf_end
         }
-    }
+    };
+    while spacetab(at(i_end - 1)) { i_end -= 1; }
+    let i_name = (2..=i_end).find(|&i| !spacetab(at(i)))?;
+    if i_name == i_end { return None; }
+    let i_sep = (i_name..=i_end).find(|&i| spacetab(at(i)) || at(i) == 0);
+    let i_arg = match i_sep { Some(sep) if at(sep) != 0 => (sep..=i_end).find(|&i| !spacetab(at(i))), _ => None };
+    let stop = |from: usize, limit: usize| (from..limit).find(|&i| at(i) == 0).unwrap_or(limit);
+    let interp_limit = match (i_arg, i_sep) { (Some(_), Some(sep)) => sep, _ => i_end };
+    let interp = &blob[i_name..stop(i_name, interp_limit)];
+    let arg = i_arg.map(|a| &blob[a..stop(a, i_end)]);
+    Some(Shebang { interp, arg })
 }
 
 #[cfg(test)]
@@ -129,5 +134,23 @@ mod tests {
     #[test]
     fn a_short_file_with_no_newline_is_whole() {
         assert_eq!(parse(b"#!/bin/sh").unwrap().interp, b"/bin/sh");
+    }
+
+    /// A long line with no newline is still runnable when a blank inside the
+    /// buffer proves the interpreter path is whole; the argument is cut at the
+    /// buffer's last byte.
+    #[test]
+    fn a_long_unterminated_line_with_a_whole_interpreter_runs() {
+        let mut blob = alloc::vec::Vec::from(&b"#!/bin/sh -c "[..]);
+        blob.resize(BINPRM_BUF_SIZE + 64, b'x');
+        let s = parse(&blob).unwrap();
+        assert_eq!(s.interp, b"/bin/sh");
+        assert_eq!(s.arg.unwrap().len(), BINPRM_BUF_SIZE - 1 - b"#!/bin/sh ".len());
+    }
+
+    /// A NUL ends the interpreter and the line; a newline after it is not seen.
+    #[test]
+    fn a_nul_ends_the_interpreter() {
+        assert_eq!(parse(b"#!/bin/sh\0 -x\n").unwrap(), Shebang { interp: b"/bin/sh", arg: None });
     }
 }

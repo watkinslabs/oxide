@@ -4,8 +4,7 @@ use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
 use crate::execve_common::{
-    open_exec_image, reset_caught_signals, reset_per_execve_state,
-    resolve_shebang_chain,
+    open_exec_image, reset_caught_signals, reset_per_execve_state, ExecImage,
 };
 
 use super::fd_table::unshare_fd_table_and_close_on_exec;
@@ -24,7 +23,7 @@ const EXEC_ENTRY_RFLAGS: u64 = 0x202;
 /// caller has already produced `path_owned` from whatever source.
 /// # SAFETY: syscall process context, IRQs enabled.
 /// # C: O(phdrs) + O(N_vmas) + O(1)
-pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>) -> i64 {
+pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>, origin: crate::execve_common::ExecOrigin) -> i64 {
     let cur = match sched::live::current() {
         Some(c) => c,
         None => return -(Errno::Einval.as_i32() as i64),
@@ -51,9 +50,8 @@ pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>) -> i64 
     // Linux `do_open_execat`: the MAY_EXEC / noexec / file-type gate runs HERE,
     // before anything is committed, and `exec_vp` carries the very inode+mount
     // it ran against into the credential transition below.
-    let mut exec_vp: Option<vfs::VfsPath>;
-    let v = match open_exec_image(&path_owned) {
-        Ok((v, vp)) => { exec_vp = vp; v }
+    let image = match open_exec_image(&path_owned) {
+        Ok((blob, vp)) => ExecImage { blob, vp },
         Err(rc) => {
             #[cfg(feature = "debug-execload")]
             {
@@ -78,8 +76,6 @@ pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>) -> i64 
             return rc;
         }
     };
-    let mut ext4_blob: Option<alloc::vec::Vec<u8>> = Some(v);
-    let mut blob: &[u8] = ext4_blob.as_deref().expect("just set");
     let mut argv_vec: alloc::vec::Vec<alloc::vec::Vec<u8>> = alloc::vec::Vec::new();
     let mut envp_vec: alloc::vec::Vec<alloc::vec::Vec<u8>> = alloc::vec::Vec::new();
     let mut total_bytes: usize = 0;
@@ -95,33 +91,34 @@ pub fn execve_inner(args: &SyscallArgs, path_owned: alloc::vec::Vec<u8>) -> i64 
             }
         }
     }
-    let mut path_owned = path_owned;
-    if ext4_blob.is_some() && blob.starts_with(b"#!") {
-        let mut owned = ext4_blob.take().expect("ext4_blob.is_some()");
-        if let Err(rc) = resolve_shebang_chain(&mut owned, &mut path_owned, &mut argv_vec, &mut exec_vp) {
-            return rc;
-        }
-        ext4_blob = Some(owned);
-        blob = ext4_blob.as_deref().expect("just set");
-    }
-    if let Some(result) = crate::pe_exec::try_commit(cur, &path_owned, blob, exec_vp.as_ref()) {
-        return match result { Ok(()) => 0, Err(rc) => rc };
-    }
-    exec_elf(cur, &path_owned, blob, exec_vp.as_ref(), &argv_vec, &mut envp_vec)
+    // Linux `exec_binprm`: the binfmt_misc and `#!` handlers rewrite the
+    // image and argv until a native image remains.
+    let bprm = match crate::execve_common::exec_binprm(path_owned, image, argv_vec, origin) {
+        Ok(bprm) => bprm,
+        Err(rc) => return rc,
+    };
+    exec_elf(cur, &bprm, &mut envp_vec)
 }
 
-/// Keep ELF image construction off the script and PE execution paths.
+/// Load the native image the rewrite loop left. `bprm.interp` names that
+/// image (the task's `exe`); `bprm.filename` is what the caller asked for
+/// (its name and `AT_EXECFN`).
 /// # C: O(ELF segments + argument bytes)
 #[inline(never)]
-fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&vfs::VfsPath>,
-    argv_vec: &[alloc::vec::Vec<u8>], envp_vec: &mut alloc::vec::Vec<alloc::vec::Vec<u8>>) -> i64
+fn exec_elf(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<ExecImage>,
+    envp_vec: &mut alloc::vec::Vec<alloc::vec::Vec<u8>>) -> i64
 {
+    let path_owned: &[u8] = &bprm.interp;
+    let blob: &[u8] = &bprm.file.blob;
+    let exec_vp = bprm.file.vp.as_ref();
+    let argv_vec: &[alloc::vec::Vec<u8>] = &bprm.argv;
     use hal::UserVirtAddr;
     use vmm::{AddressSpace, VmaBacking, VmaProt};
     // Linux `bprm_creds_from_file` — computed on the FINAL image (the
     // interpreter for a `#!` chain, which is why a setuid script confers
     // nothing) and BEFORE the point of no return, so EPERM is still returnable.
-    let mut creds = match crate::exec_transition::decide(cur, exec_vp) {
+    let cred_vp = crate::execve_common::cred_file(bprm);
+    let mut creds = match crate::exec_transition::decide(cur, cred_vp) {
         Ok(t) => t,
         Err(e) => return -(e.as_i32() as i64),
     };
@@ -129,11 +126,15 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     // and for the same reason: past this, a refusal has nowhere to go. A
     // domain change is a privilege boundary unless the policy exempts it, so
     // its verdict folds into the secure-exec flag the credential half set.
-    let selinux = match crate::exec_transition::selinux_decide(cur, exec_vp) {
+    let selinux = match crate::exec_transition::selinux_decide(cur, cred_vp) {
         Ok(p) => p,
         Err(e) => return -(e.as_i32() as i64),
     };
     creds.secure_exec |= selinux.secure_exec;
+    let execfd_file = match crate::execve_common::open_execfd(bprm) {
+        Ok(file) => file,
+        Err(rc) => return rc,
+    };
     #[cfg(feature = "debug-atexit")]
     {
         let is_target = path_owned.windows(9).any(|w| w == b"generator")
@@ -333,6 +334,12 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
         (*ctx_ptr).gs_base = 0;
     }
     unshare_fd_table_and_close_on_exec(&cur);
+    // Linux `begin_new_exec`: the binary an open-binary handler kept is
+    // installed after close-on-exec, as the lowest free descriptor.
+    let execfd = match crate::execve_common::install_execfd(&cur, execfd_file) {
+        Ok(fd) => fd,
+        Err(rc) => return rc,
+    };
     reset_caught_signals(&cur);
     reset_per_execve_state(&cur);
     // Linux's `create_elf_tables()`: AT_RANDOM is 16
@@ -342,7 +349,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
     let envp_slices: alloc::vec::Vec<&[u8]> = envp_vec.iter().map(|v| v.as_slice()).collect();
     let stack_plan = match elf_load::stack::plan_initial_stack(
         exec_user_stack_top, exec_user_stack_len as u64,
-        &argv_slices[..argc], &envp_slices[..envc], &rnd,
+        &argv_slices[..argc], &envp_slices[..envc], &rnd, execfd.is_some(),
     ) {
         Some(p) => p,
         None => return -(Errno::Enomem.as_i32() as i64),
@@ -385,7 +392,8 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
             // comm to the basename of the newly-exec'd file, overriding any
             // prior prctl(PR_SET_NAME) rename — a fresh program image gets a
             // fresh name.
-            let base = path_str.rsplit('/').next().unwrap_or(path_str.as_str());
+            let named = crate::execve_common::exec_comm(bprm);
+            let base = named.as_str();
             if !base.is_empty() {
                 // `__set_task_comm(me, kbasename(bprm->filename), true)`: the
                 // setter itself emits `perf_event_comm(tsk, exec)`, so the
@@ -422,7 +430,7 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
             &envp_slices[..envc],
             &img,
             &random16,
-            &path_owned,
+            &bprm.filename,
             vdso_ehdr,
             <hal_x86_64::X86CpuOps as hal::CpuOps>::cpu_hwcap(),
             <hal_x86_64::X86CpuOps as hal::CpuOps>::cpu_hwcap2(),
@@ -430,6 +438,8 @@ fn exec_elf(cur: &sched::Task, path_owned: &[u8], blob: &[u8], exec_vp: Option<&
                 uid: creds.new.ruid, euid: creds.new.euid,
                 gid: creds.new.rgid, egid: creds.new.egid,
                 secure: creds.secure_exec,
+                flags: crate::execve_common::at_flags(bprm),
+                execfd,
             },
             <hal_x86_64::X86CpuOps as hal::CpuOps>::cpu_min_sigstksz(),
         ) {
