@@ -84,7 +84,8 @@ impl UnixPair {
         super::super::collect_scm_rights();
         #[cfg(target_os = "oxide-kernel")]
         if !out.is_empty() {
-            self.writer_waiters(end.other()).wake_all();
+            let waiters = self.writer_waiters(end.other());
+            if waiters.has_waiters() { waiters.wake_all(); }
             super::super::wake_peer_subs(self, end, vfs::POLL_OUT);
         }
         out

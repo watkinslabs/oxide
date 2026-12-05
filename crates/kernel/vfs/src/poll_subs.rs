@@ -14,7 +14,7 @@
 extern crate alloc;
 use alloc::sync::Weak;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList as PollLockClass};
 
 /// Wait-queue state can be entered from a device wake callback. Linux protects
@@ -92,12 +92,17 @@ const ALWAYS_WAKE: u32 = crate::inode::POLL_ERR | crate::inode::POLL_HUP;
 /// SMP-ready when SMP lands).
 pub struct PollSubscribers {
     subs: PollIrqLock<Vec<Subscription>>,
+    /// Lockless `waitqueue_active` analogue. The list remains the owner; this
+    /// summary only lets the overwhelmingly common unwatched wake avoid its
+    /// irqsave lock.
+    subs_active: AtomicBool,
     /// Linux `pipe->fasync_readers` / `socket_wq->fasync_list`: the open file
     /// descriptions with `O_ASYNC` that want a SIGIO when THIS source becomes
     /// ready. It hangs off the same queue as the pollers precisely so every
     /// readiness site drives both without a second registry to keep in sync.
     /// `Weak<File>` so a closed description drops out on its own.
     fasync: PollIrqLock<Vec<crate::WeakFile>>,
+    fasync_active: AtomicBool,
     /// Monotonic notification counter for diagnostics and source-level tests.
     /// Epoll edge delivery does not consult this counter: the registered
     /// per-epitem callback itself is the edge identity.
@@ -107,7 +112,8 @@ pub struct PollSubscribers {
 impl PollSubscribers {
     /// # C: O(1)
     pub const fn new() -> Self {
-        Self { subs: PollIrqLock::new(Vec::new()), fasync: PollIrqLock::new(Vec::new()),
+        Self { subs: PollIrqLock::new(Vec::new()), subs_active: AtomicBool::new(false),
+               fasync: PollIrqLock::new(Vec::new()), fasync_active: AtomicBool::new(false),
                gen: AtomicU64::new(0) }
     }
 
@@ -120,6 +126,7 @@ impl PollSubscribers {
         if !l.iter().any(|w| w.upgrade().is_some_and(|f| alloc::sync::Arc::as_ptr(&f) == p)) {
             l.push(alloc::sync::Arc::downgrade(file));
         }
+        self.fasync_active.store(!l.is_empty(), Ordering::Release);
     }
 
     /// Unlink a description from the fasync list (Linux `fasync_remove_entry`).
@@ -128,12 +135,14 @@ impl PollSubscribers {
         let mut l = self.fasync.lock();
         let p = file.identity();
         l.retain(|w| w.upgrade().is_some_and(|f| f.identity() != p));
+        self.fasync_active.store(!l.is_empty(), Ordering::Release);
     }
 
     /// Live fasync registrations on this source (prunes dead entries). # C: O(N)
     pub fn fasync_len(&self) -> usize {
         let mut l = self.fasync.lock();
         l.retain(|w| w.upgrade().is_some());
+        self.fasync_active.store(!l.is_empty(), Ordering::Release);
         l.len()
     }
 
@@ -142,6 +151,7 @@ impl PollSubscribers {
     fn fasync_snapshot(&self) -> Vec<crate::FileRef> {
         let mut l = self.fasync.lock();
         l.retain(|w| w.upgrade().is_some());
+        self.fasync_active.store(!l.is_empty(), Ordering::Release);
         l.iter().filter_map(|w| w.upgrade()).collect()
     }
 
@@ -163,6 +173,7 @@ impl PollSubscribers {
     /// # C: O(N)
     fn fasync_notify(&self, events: u32) {
         use crate::file::{SIGIO, SIGURG};
+        if !self.fasync_active.load(Ordering::Acquire) { return; }
         let snapshot = self.fasync_snapshot();
         if snapshot.is_empty() { return; }
         for f in snapshot {
@@ -214,15 +225,22 @@ impl PollSubscribers {
     fn subscribe_flags(&self, id: u32, wake: Weak<dyn EpollNotify>, mask: u32, exclusive: bool) {
         let mut g = self.subs.lock();
         for s in g.iter_mut() {
-            if s.id == id { s.wake = wake; s.mask = mask; s.exclusive = exclusive; return; }
+            if s.id == id {
+                s.wake = wake; s.mask = mask; s.exclusive = exclusive;
+                self.subs_active.store(true, Ordering::Release);
+                return;
+            }
         }
         g.push(Subscription { id, wake, mask, exclusive });
+        self.subs_active.store(true, Ordering::Release);
     }
 
     /// Drop the subscription identified by `id`.
     /// # C: O(N)
     pub fn unsubscribe(&self, id: u32) {
-        self.subs.lock().retain(|s| s.id != id);
+        let mut g = self.subs.lock();
+        g.retain(|s| s.id != id);
+        self.subs_active.store(!g.is_empty(), Ordering::Release);
     }
 
     /// Wake every live subscriber regardless of interest. GC-prune dead
@@ -232,12 +250,14 @@ impl PollSubscribers {
     /// # C: O(N)
     pub fn notify(&self) {
         self.gen.fetch_add(1, Ordering::AcqRel);
-        let mut g = self.subs.lock();
-        g.retain(|s| s.wake.upgrade().is_some());
-        for s in g.iter() {
-            if let Some(a) = s.wake.upgrade() { a.notify_events(0); }
+        if self.subs_active.load(Ordering::Acquire) {
+            let mut g = self.subs.lock();
+            g.retain(|s| s.wake.upgrade().is_some());
+            self.subs_active.store(!g.is_empty(), Ordering::Release);
+            for s in g.iter() {
+                if let Some(a) = s.wake.upgrade() { a.notify_events(0); }
+            }
         }
-        drop(g);
         self.fasync_notify(0);
     }
 
@@ -261,8 +281,13 @@ impl PollSubscribers {
     /// # C: O(N)
     pub fn notify_mask(&self, events: u32) {
         self.gen.fetch_add(1, Ordering::AcqRel);
+        if !self.subs_active.load(Ordering::Acquire) {
+            self.fasync_notify(events);
+            return;
+        }
         let mut g = self.subs.lock();
         g.retain(|s| s.wake.upgrade().is_some());
+        self.subs_active.store(!g.is_empty(), Ordering::Release);
         let always = events & ALWAYS_WAKE != 0;
         let mut woke_exclusive = false;
         #[cfg(feature = "debug-pollnotify")]

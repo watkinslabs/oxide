@@ -90,9 +90,18 @@ impl UnixPair {
             None => crate::unix_sock::MsgCred::of_current(stable_cred),
         };
         if self.peer_gone(end) { return Err(UnixStreamSendError::PeerClosed); }
-        let receiver = self.gc_node(end.other());
-        let transition = receiver.pin();
-        rights.register(&receiver);
+        // Descriptor-free traffic never enters the AF_UNIX cycle graph. The
+        // transition pin exists only to bridge publishing SCM_RIGHTS edges;
+        // taking it for every ordinary byte write adds two atomic operations
+        // to a queue that the collector cannot reach through this message.
+        let transition = if rights.is_empty() {
+            None
+        } else {
+            let receiver = self.gc_node(end.other());
+            let transition = receiver.pin();
+            rights.register(&receiver);
+            Some(transition)
+        };
         let mut g = match end {
             UnixEnd::A => self.a_to_b.lock(),
             UnixEnd::B => self.b_to_a.lock(),
@@ -182,7 +191,7 @@ impl UnixPair {
             UnixEnd::A => &self.a_to_b_waiters,
             UnixEnd::B => &self.b_to_a_waiters,
         };
-        waiters.wake_all();
+        if waiters.has_waiters() { waiters.wake_all(); }
         // Targeted epoll wake, ungated: a wake that only compiles into the
         // kernel target is one the hosted suite can never prove fires. An
         // out-of-band byte also raises the receiver's priority readiness,
