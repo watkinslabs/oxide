@@ -35,6 +35,15 @@ fn target(cur: &sched::Task, attrs: u64) -> Option<PipeTarget> {
     classify(root_path.as_deref(), &name, |path| sched::nt_object::resolve_symbolic_links(path).ok())
 }
 
+/// The root handle of a record that names nothing (`Some(0)` for no root
+/// either); `None` when the record carries a name. # C: O(1)
+fn nameless_root(attrs: u64) -> Option<u64> {
+    let name = uaccess::get_user_u64(attrs.checked_add(ATTRIBUTES_NAME)?).ok()?;
+    let length = if name == 0 { 0 } else { uaccess::get_user_u32(name).ok()? & 0xffff };
+    if length != 0 { return None; }
+    uaccess::get_user_u64(attrs.checked_add(ATTRIBUTES_ROOT)?).ok()
+}
+
 fn put_handle(cur: &sched::Task, output: u64, object: Arc<NtObject>, desired: u32, flags: u32) -> u32 {
     let table = cur.thread_group.nt_handles();
     let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else { return STATUS_INVALID_PARAMETER; };
@@ -64,10 +73,20 @@ pub(crate) fn create(call: NtCall) -> u64 {
     let sd = match crate::nt_named_object::read_attributes(request.attributes).and_then(crate::nt_named_object::creation_descriptor) {
         Ok(sd) => sd, Err(status) => return status,
     };
-    let Some(PipeTarget::Pipe(path)) = target(cur, request.attributes) else { return u64::from(STATUS_OBJECT_NAME_INVALID); };
-    let (pipe, created) = match sched::nt_object::create_pipe_instance(&path, config, request.disposition) {
-        Ok(admitted) => admitted, Err(status) => return u64::from(status),
+    // A pipe with no name still needs a root directory; it is published
+    // under no name and reached only through its server end.
+    let admitted = match nameless_root(request.attributes) {
+        Some(0) => return crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD,
+        Some(root) => match cur.thread_group.nt_handles().get_checked(sched::nt_object::NtHandle::from_raw(root as u32), None, 0) {
+            Err(error) => return u64::from(error.status()),
+            Ok(_) => sched::nt_object::create_unnamed_pipe(config, request.disposition).map(|pipe| (pipe, true)),
+        },
+        None => match target(cur, request.attributes) {
+            Some(PipeTarget::Pipe(path)) => sched::nt_object::create_pipe_instance(&path, config, request.disposition),
+            _ => return u64::from(STATUS_OBJECT_NAME_INVALID),
+        },
     };
+    let (pipe, created) = match admitted { Ok(admitted) => admitted, Err(status) => return u64::from(status) };
     // A new pipe stores its creator's descriptor; a further instance leaves it.
     if let (true, Some(sd)) = (created, sd.as_ref()) {
         pipe.security().store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
@@ -90,6 +109,19 @@ pub(crate) fn create(call: NtCall) -> u64 {
 /// open the device directory. `None` for names off the device.
 /// # C: O(N_namespace + listeners)
 pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: u32, rejects_existing: bool) -> Option<u64> {
+    // An open naming nothing relative to a pipe's server end connects a
+    // client to that pipe.
+    if let Some(root) = nameless_root(attrs).filter(|root| *root != 0 && *root <= u32::MAX as u64) {
+        let server = cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0)?.pipe_endpoint()?;
+        if server.side() != sched::nt_object::NtPipeSide::Server { return None; }
+        return Some(u64::from(match NtPipeEndpoint::connect(server.pipe(), desired, options) {
+            Ok(endpoint) => {
+                endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
+                put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0)
+            }
+            Err(status) => status,
+        }));
+    }
     let status = match target(cur, attrs)? {
         PipeTarget::Device => match sched::nt_object::lookup_directory(NAMED_PIPE_DEVICE) {
             Some(directory) => put_handle(cur, output, directory, desired, 0),

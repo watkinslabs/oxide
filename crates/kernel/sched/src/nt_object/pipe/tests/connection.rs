@@ -247,3 +247,16 @@ fn connection_attributes_report_both_process_ids() {
     assert_eq!(server.connection_attribute(b"ClientSessionId\0", 4), Err(STATUS_ILLEGAL_FUNCTION));
     assert_eq!(server.connection_attribute(SERVER_PROCESS_ID, 3), Err(STATUS_INFO_LENGTH_MISMATCH));
 }
+
+/// A nameless pipe is published under no name; a client reaches it through
+/// its server end's pipe, and only a creating disposition makes one.
+#[test]
+fn an_unnamed_pipe_is_reached_through_its_server_end() {
+    use crate::nt_object::namespace::create_unnamed_pipe;
+    assert_eq!(create_unnamed_pipe(config(false, 1), FILE_OPEN).err(), Some(STATUS_INVALID_PARAMETER));
+    let pipe = create_unnamed_pipe(config(false, 1), FILE_CREATE).unwrap();
+    let server = NtPipeEndpoint::server(pipe.start_instance(), 0);
+    assert_eq!(published_pipe_name(&pipe), None);
+    let client = NtPipeEndpoint::connect(server.pipe(), GENERIC_READ | GENERIC_WRITE, 0).unwrap();
+    assert!(Arc::ptr_eq(client.instance(), server.instance()));
+}

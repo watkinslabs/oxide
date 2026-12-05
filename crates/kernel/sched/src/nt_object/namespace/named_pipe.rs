@@ -45,6 +45,16 @@ pub fn create_pipe_instance(path: &str, config: NtPipeConfig, disposition: u32) 
     Ok((pipe, true))
 }
 
+/// `NtCreateNamedPipeFile` with no name (beside a root directory): a pipe
+/// published under no name, reachable only by an open relative to its
+/// server end. # C: O(1)
+pub fn create_unnamed_pipe(config: NtPipeConfig, disposition: u32) -> Result<Arc<NtPipe>, u32> {
+    if !matches!(disposition, FILE_CREATE | FILE_OPEN_IF) { return Err(STATUS_INVALID_PARAMETER); }
+    let pipe = Arc::new(NtPipe::new(config));
+    pipe.reserve_instance(false);
+    Ok(pipe)
+}
+
 fn pipe_object(namespace: &mut Namespace, pipe: &Arc<NtPipe>) -> Option<(String, Arc<NtObject>)> {
     let device = namespace.pipe_dir.clone()?;
     tree::children(namespace, &device).into_iter().find(|(_, object)| object.pipe().is_some_and(|named| Arc::ptr_eq(&named, pipe)))
