@@ -153,20 +153,6 @@ pub fn file_owner_and_index_for_pa(pa: u64) -> Option<(Arc<vmm::FileRmap>, u64)>
     Some((clone_file_locked(meta, pfn)?, meta.page_index(pfn)?))
 }
 
-fn file_mapping_matches_locked(meta: &crate::PageMetaArr, pfn: hal::Pfn, index: u64) -> bool {
-    let Some(raw) = meta.mapping(pfn) else { return false };
-    !raw.is_null() && !is_anon(raw) && meta.page_index(pfn) == Some(index)
-}
-
-/// Test whether a live frame still belongs to a file mapping at `index`
-/// without cloning its mapping owner. # C: O(1)
-pub fn file_mapping_matches_index(pa: u64, index: u64) -> bool {
-    let Some(meta) = page_meta() else { return false };
-    let pfn = pfn(pa);
-    let _owner = lock_owner(pfn);
-    file_mapping_matches_locked(meta, pfn, index)
-}
-
 /// Clone the resident frame's canonical anonymous rmap while the owner lock
 /// keeps its raw Arc owner alive.
 /// # Ctx: process
@@ -283,28 +269,6 @@ mod tests {
         unsafe { drop_previous(old); }
         // SAFETY: the replaced anonymous owner was detached exactly once.
         unsafe { drop_previous(PreviousOwner::Anon(untag(anon_raw) as *const vmm::AnonVma)); }
-    }
-
-    #[test]
-    fn file_mapping_index_revalidation_rejects_detach_and_other_owner_types() {
-        let meta = meta();
-        let pfn = hal::Pfn(0);
-        let file = vmm::FileRmap::new();
-        let anon = vmm::AnonVma::new();
-        let owner = lock_owner(pfn);
-        let old = replace_locked(&meta, pfn, Arc::into_raw(Arc::clone(&file)) as *mut (), 7);
-        assert!(matches!(old, PreviousOwner::None));
-        assert!(file_mapping_matches_locked(&meta, pfn, 7));
-        assert!(!file_mapping_matches_locked(&meta, pfn, 8));
-        let old = replace_locked(&meta, pfn, anon_raw(Arc::into_raw(Arc::clone(&anon))), 7);
-        assert!(!file_mapping_matches_locked(&meta, pfn, 7));
-        // SAFETY: replacement transferred the file owner exactly once.
-        unsafe { drop_previous(old); }
-        let old = detach_locked(&meta, pfn);
-        assert!(!file_mapping_matches_locked(&meta, pfn, 7));
-        drop(owner);
-        // SAFETY: detach transferred the anonymous owner exactly once.
-        unsafe { drop_previous(old); }
     }
 
     #[test]
