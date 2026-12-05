@@ -179,7 +179,7 @@ fn send_unix_blocking(ctx: &SendContext<'_>, target: &SendFile,
             {
                 let payload = core::mem::take(&mut message.payload);
                 let implicit_cred = net::unix_sock::implicit_cred_needed(pair, *end, socket);
-                match pair.write_owned_maybe_cred(*end, payload, cap, implicit_cred) {
+                match pair.write_owned(*end, payload, cap, implicit_cred) {
                     Ok(n) => return Ok(n),
                     Err((net::unix_sock::UnixStreamSendError::PeerClosed, payload)) => {
                         message.payload = payload;

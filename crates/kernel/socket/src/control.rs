@@ -131,8 +131,7 @@ fn stream(payload: &[u8], target: &StreamTarget, scm: &Scm, cap: usize,
         StreamTarget::Stream(pair, end) => match supplied {
             Some(creds) => pair.write_with_rights_and_creds_bounded(*end, payload, rights,
                 (creds.pid, creds.uid, creds.gid), cap),
-            None => pair.write_with_rights_bounded_maybe_cred(*end, payload, rights,
-                implicit_cred, cap),
+            None => pair.write_with_rights_bounded(*end, payload, rights, implicit_cred, cap),
         }.map_err(|error| match error {
             net::unix_sock::UnixStreamSendError::PeerClosed => Error::Epipe,
             net::unix_sock::UnixStreamSendError::WouldBlock => Error::Eagain,

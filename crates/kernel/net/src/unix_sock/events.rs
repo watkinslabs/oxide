@@ -13,6 +13,10 @@ fn wants_sender_identity(socket: &crate::sock::InetSocket) -> bool {
 /// # C: O(1)
 pub fn implicit_cred_needed(pair: &UnixPair, end: UnixEnd,
     sender: &crate::sock::InetSocket) -> bool
+{ implicit_cred_needed_inner(pair, end, sender) }
+
+fn implicit_cred_needed_inner(pair: &UnixPair, end: UnixEnd,
+    sender: &crate::sock::InetSocket) -> bool
 {
     if wants_sender_identity(sender) || security::network::message_security_active() {
         return true;

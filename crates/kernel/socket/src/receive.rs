@@ -20,8 +20,7 @@ where F: FnMut(usize, i32) -> vfs::KResult<()>
     #[cfg(test)]
     crate::test_support::assert_scm_owned();
     let total = files.len();
-    let mut transfer = net::transfer_guard();
-    if total != 0 { transfer.arm(); }
+    let _transfer = (total != 0).then(net::transfer_guard);
     let flags = if cloexec { OpenFlags::O_CLOEXEC } else { OpenFlags::empty() };
     let mut pending = files.into_iter();
     let mut installed = 0usize;

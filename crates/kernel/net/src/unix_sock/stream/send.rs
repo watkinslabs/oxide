@@ -23,21 +23,12 @@ impl UnixPair {
     /// Enqueue an already-imported payload by transferring its allocation into
     /// the receive queue. Callers use this only when the whole payload fits.
     /// # C: O(1) amortized
-    pub fn write_owned(&self, end: UnixEnd, data: Vec<u8>, cap: usize)
+    pub fn write_owned(&self, end: UnixEnd, data: Vec<u8>, cap: usize, implicit_cred: bool)
         -> Result<usize, (UnixStreamSendError, Vec<u8>)> {
-        let len = data.len();
-        let mut owned = Some(data);
-        let result = self.write_inner(end, &[], GcRights::from_files(Vec::new()),
-            None, true, cap, false, Some(&mut owned));
-        match result {
-            Ok(_) => Ok(len),
-            Err(e) => Err((e, owned.take().unwrap())),
-        }
+        self.write_owned_inner(end, data, cap, implicit_cred)
     }
 
-    /// Transfer a syscall-imported payload, omitting the ancillary record when
-    /// neither endpoint requested an implicit sender identity. # C: O(1)
-    pub fn write_owned_maybe_cred(&self, end: UnixEnd, data: Vec<u8>, cap: usize,
+    fn write_owned_inner(&self, end: UnixEnd, data: Vec<u8>, cap: usize,
         implicit_cred: bool) -> Result<usize, (UnixStreamSendError, Vec<u8>)> {
         let len = data.len();
         let mut owned = Some(data);
@@ -64,13 +55,7 @@ impl UnixPair {
     }
 
     /// Enqueue one rights-bearing stream segment under a byte cap. # C: O(data.len() + rights)
-    pub fn write_with_rights_bounded(&self, end: UnixEnd, data: &[u8], rights: GcRights,
-        cap: usize) -> Result<usize, UnixStreamSendError>
-    { self.write_inner(end, data, rights, None, true, cap, false, None) }
-
-    /// Syscall stream send with Linux's conditional implicit-credential rule.
-    /// # C: O(data.len() + rights)
-    pub fn write_with_rights_bounded_maybe_cred(&self, end: UnixEnd, data: &[u8],
+    pub fn write_with_rights_bounded(&self, end: UnixEnd, data: &[u8],
         rights: GcRights, implicit_cred: bool, cap: usize) -> Result<usize, UnixStreamSendError>
     { self.write_inner(end, data, rights, None, implicit_cred, cap, false, None) }
 

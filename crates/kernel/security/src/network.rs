@@ -209,15 +209,17 @@ static MESSAGE_SECURITY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Install the one LSM-like source for `SCM_SECURITY` labels. # C: O(1)
 pub fn install_message_security(hook: MessageSecurityHook) -> Option<MessageSecurityHook> {
-    let old = MESSAGE_SECURITY.lock().replace(hook);
-    MESSAGE_SECURITY_ACTIVE.store(true, Ordering::Release);
-    old
+    set_message_security(Some(hook))
 }
 
 /// Remove the message-label source. # C: O(1)
 pub fn remove_message_security() -> Option<MessageSecurityHook> {
-    let old = MESSAGE_SECURITY.lock().take();
-    MESSAGE_SECURITY_ACTIVE.store(false, Ordering::Release);
+    set_message_security(None)
+}
+
+fn set_message_security(hook: Option<MessageSecurityHook>) -> Option<MessageSecurityHook> {
+    let old = core::mem::replace(&mut *MESSAGE_SECURITY.lock(), hook);
+    MESSAGE_SECURITY_ACTIVE.store(hook.is_some(), Ordering::Release);
     old
 }
 
