@@ -41,14 +41,18 @@ pub enum JobError {
     PortAlreadySet,
 }
 
+/// One direct member; `killed` once its job's termination killed it, so
+/// its exit reports no exit message to that job.
 #[derive(Clone)]
-struct Member { pid: u32, group: Weak<ThreadGroup> }
+struct Member { pid: u32, group: Weak<ThreadGroup>, killed: bool }
 
 struct JobState {
     limits: NtJobLimits,
     num_processes: u32,
     total_processes: u32,
-    terminating: bool,
+    /// Members of this job and its child jobs a termination killed that
+    /// have not yet left; the job's signal is raised when none remains.
+    kills_pending: u32,
     completion: Option<(Arc<NtCompletionPort>, u64)>,
     parent: Option<Arc<NtJob>>,
     children: Vec<Weak<NtJob>>,
@@ -64,7 +68,7 @@ pub struct NtJob {
 
 /// Work decided under `TREE` and performed after it is released.
 #[derive(Default)]
-struct Deferred { posts: Vec<(Arc<NtCompletionPort>, NtCompletionPacket)>, victims: Vec<Arc<ThreadGroup>> }
+struct Deferred { posts: Vec<(Arc<NtCompletionPort>, NtCompletionPacket)>, victims: Vec<Arc<ThreadGroup>>, signals: Vec<Arc<NtEvent>> }
 
 impl Deferred {
     fn post(&mut self, state: &JobState, msg: u64, pid: u64) {
@@ -74,6 +78,7 @@ impl Deferred {
     }
     fn run(self, exit_code: u32) {
         for (port, packet) in self.posts { port.post(packet); }
+        for signal in self.signals { signal.set(); }
         for group in self.victims { crate::nt_exit::kill_process(&group, exit_code); }
     }
 }
@@ -82,7 +87,7 @@ impl NtJob {
     /// Create an empty job with no limits. # C: O(1)
     pub fn new() -> Arc<Self> {
         Arc::new(Self { state: Spinlock::new(JobState { limits: NtJobLimits::default(), num_processes: 0,
-            total_processes: 0, terminating: false, completion: None, parent: None,
+            total_processes: 0, kills_pending: 0, completion: None, parent: None,
             children: Vec::new(), processes: Vec::new() }), sync: NtEvent::new_shared(true, false) })
     }
     /// Signal object waits on this job observe. # C: O(1)
@@ -135,15 +140,15 @@ impl NtJob {
         false
     }
 
-    /// Terminate every running process of this job and its child jobs with
-    /// `exit_code`, then signal the job. Each victim's job accounting is
-    /// released now, as its termination is decided; its later exit finds it
-    /// already released. # C: O(N_members)
+    /// Kill every running process of this job and its child jobs with
+    /// `exit_code`. Each victim leaves the job as it dies (`release_process`),
+    /// reporting no exit message to the job that killed it; the job's (and
+    /// each child job's) signal is raised once its killed members are gone,
+    /// at once when there were none. # C: O(N_members)
     pub fn terminate(self: &Arc<Self>, exit_code: u32) {
         let mut deferred = Deferred::default();
         { let _tree = TREE.lock(); terminate_locked(self, &mut deferred); }
         deferred.run(exit_code);
-        self.sync.set();
     }
 
     /// Closing the last handle kills the members when the job asked for it. # C: O(N_members)
@@ -250,7 +255,7 @@ fn add_locked(job: &Arc<NtJob>, group: &Arc<ThreadGroup>, pid: u32, deferred: &m
         common.state.lock().processes.retain(|member| !member.group.ptr_eq(&Arc::downgrade(group)));
     }
     *group.nt_job.lock() = Some(Arc::clone(job));
-    job.state.lock().processes.push(Member { pid, group: Arc::downgrade(group) });
+    job.state.lock().processes.push(Member { pid, group: Arc::downgrade(group), killed: false });
     let mut walk = Some(Arc::clone(job));
     while let Some(j) = walk {
         if current.as_ref().is_some_and(|common| Arc::ptr_eq(common, &j)) { break; }
@@ -265,32 +270,49 @@ fn add_locked(job: &Arc<NtJob>, group: &Arc<ThreadGroup>, pid: u32, deferred: &m
 
 fn release_locked(group: &ThreadGroup, deferred: &mut Deferred) {
     let Some(job) = group.nt_job.lock().clone() else { return; };
-    let pid = {
+    let (pid, killed) = {
         let mut state = job.state.lock();
         let Some(index) = state.processes.iter().position(|member| core::ptr::eq(member.group.as_ptr(), group)) else { return; };
-        state.processes.remove(index).pid
+        let member = state.processes.remove(index);
+        (member.pid, member.killed)
     };
     let mut walk = Some(job);
+    let mut direct = true;
     while let Some(j) = walk {
         let mut state = j.state.lock();
         hal::kassert!(state.num_processes != 0, "NT job active count underflow");
         state.num_processes -= 1;
-        if !state.terminating { deferred.post(&state, JOB_OBJECT_MSG_EXIT_PROCESS, pid as u64); }
+        // The job that killed this member reports no exit for it; the jobs
+        // above it report the exit as any other.
+        if !(direct && killed) { deferred.post(&state, JOB_OBJECT_MSG_EXIT_PROCESS, pid as u64); }
         if state.num_processes == 0 { deferred.post(&state, JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, 0); }
+        if killed && state.kills_pending != 0 {
+            state.kills_pending -= 1;
+            if state.kills_pending == 0 { deferred.signals.push(Arc::clone(&j.sync)); }
+        }
         walk = state.parent.clone();
+        direct = false;
     }
 }
 
-fn terminate_locked(job: &Arc<NtJob>, deferred: &mut Deferred) {
+/// Mark every running member of `job` and its child jobs killed and queue
+/// it; returns how many were marked. A job with none to wait for is
+/// signalled now. # C: O(N_members)
+fn terminate_locked(job: &Arc<NtJob>, deferred: &mut Deferred) -> u32 {
     let children: Vec<Arc<NtJob>> = job.state.lock().children.iter().filter_map(Weak::upgrade).collect();
-    for child in children { terminate_locked(&child, deferred); }
-    job.state.lock().terminating = true;
-    let members: Vec<Arc<ThreadGroup>> = job.state.lock().processes.iter().filter_map(|m| m.group.upgrade()).collect();
-    for group in members {
-        release_locked(&group, deferred);
+    let mut killed = 0;
+    for child in children { killed += terminate_locked(&child, deferred); }
+    let mut state = job.state.lock();
+    for member in state.processes.iter_mut().filter(|member| !member.killed) {
+        let Some(group) = member.group.upgrade() else { continue; };
+        if group.nt_ended.load(core::sync::atomic::Ordering::Acquire) { continue; }
+        member.killed = true;
+        killed += 1;
         deferred.victims.push(group);
     }
-    job.state.lock().terminating = false;
+    state.kills_pending += killed;
+    if state.kills_pending == 0 { deferred.signals.push(Arc::clone(&job.sync)); }
+    killed
 }
 
 fn report_existing(job: &Arc<NtJob>, target: &Option<(Arc<NtCompletionPort>, u64)>, deferred: &mut Deferred) {

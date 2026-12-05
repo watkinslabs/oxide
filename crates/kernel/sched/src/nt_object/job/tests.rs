@@ -136,22 +136,48 @@ fn creation_follows_the_breakaway_rules_and_the_explicit_list() {
     assert_eq!(job.accounting().1, 3, "a refused child releases its inherited membership");
 }
 
+/// A termination kills; each member leaves its jobs as it dies. The job
+/// that killed it reports no exit for it, the jobs above it do, and the
+/// active-zero message and the job's signal follow the last death.
 #[test]
-fn termination_releases_members_quietly_and_signals_the_job() {
+fn termination_reports_and_signals_after_the_members_die() {
     let (parent, parent_port) = port_job(1);
     let (job, port) = port_job(2);
-    let p = process(57);
+    let (p, q) = (process(57), process(58));
     assign(&parent, &p, 57).unwrap();
     assign(&job, &p, 57).unwrap();
+    assign(&job, &q, 58).unwrap();
     drain(&parent_port, 1); drain(&port, 2);
     assert!(!job.sync().is_signaled());
     job.terminate(3);
-    assert_eq!(drain(&port, 2), [(JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, 0)]);
-    assert_eq!(drain(&parent_port, 1), [(JOB_OBJECT_MSG_EXIT_PROCESS, 57), (JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, 0)]);
-    assert!(job.sync().is_signaled());
-    assert_eq!(p.group_exit_status(), None, "a group with no leader task has nothing to kill");
+    assert!(drain(&port, 2).is_empty() && drain(&parent_port, 1).is_empty(), "nothing is reported before a member dies");
+    assert_eq!(job.accounting().1, 2, "members count until they die");
+    assert!(!job.sync().is_signaled());
     release_process(&p);
     assert!(drain(&port, 2).is_empty());
+    assert_eq!(drain(&parent_port, 1), [(JOB_OBJECT_MSG_EXIT_PROCESS, 57)]);
+    assert!(!job.sync().is_signaled(), "one killed member still lives");
+    release_process(&q);
+    assert_eq!(drain(&port, 2), [(JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, 0)]);
+    assert_eq!(drain(&parent_port, 1), [(JOB_OBJECT_MSG_EXIT_PROCESS, 58), (JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, 0)]);
+    assert!(job.sync().is_signaled());
+    release_process(&p);
+    assert!(drain(&port, 2).is_empty(), "a member leaves once");
+}
+
+/// A process whose last thread already retired is not killed again: its
+/// own exit reports as any exit. An empty job is signalled at once.
+#[test]
+fn termination_skips_an_ended_member_and_signals_an_empty_job() {
+    let (job, port) = port_job(3);
+    let p = process(59);
+    assign(&job, &p, 59).unwrap();
+    drain(&port, 3);
+    p.nt_ended.store(true, core::sync::atomic::Ordering::Release);
+    job.terminate(1);
+    assert!(job.sync().is_signaled(), "nothing to wait for");
+    release_process(&p);
+    assert_eq!(drain(&port, 3), [(JOB_OBJECT_MSG_EXIT_PROCESS, 59), (JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, 0)]);
 }
 
 #[test]
@@ -180,7 +206,8 @@ fn closing_the_last_handle_terminates_only_a_kill_on_close_job() {
         assert!(table.close(first));
         assert_eq!(job.accounting().1, 1, "a remaining handle keeps the job open");
         assert!(table.close(second));
-        assert_eq!(job.accounting().1, if ended { 0 } else { 1 });
+        assert_eq!(job.accounting().1, 1, "a killed member counts until it dies");
+        release_process(&p);
         assert_eq!(object.is_signaled_at(0, 0), ended, "a job object waits on its own signal");
     }
 }
