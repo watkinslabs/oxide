@@ -46,6 +46,60 @@ mod userbuf {
     }
 }
 
+mod rwf { pub const UIO_MAXIOV: u64 = 1024; }
+
+mod iov {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    pub enum IovDir { Source }
+
+    pub struct ImportedIov { ranges: Vec<(u64, usize)>, total: usize, consumed: usize }
+
+    impl vfs::WriteSource for ImportedIov {
+        fn remaining(&self) -> usize { self.total - self.consumed }
+
+        fn copy_prefix(&self, len: usize) -> vfs::KResult<Vec<Vec<u8>>> {
+            let mut left = len;
+            let mut skip = self.consumed;
+            let mut out = Vec::new();
+            for &(base, seg_len) in &self.ranges {
+                if skip >= seg_len { skip -= seg_len; continue; }
+                let start = skip;
+                skip = 0;
+                let take = left.min(seg_len - start);
+                let mut bytes = vec![0u8; take];
+                uaccess::copy_from_user(&mut bytes, base + start as u64).map_err(|_| vfs::VfsError::Efault)?;
+                out.push(bytes);
+                left -= take;
+                if left == 0 { break; }
+            }
+            Ok(out)
+        }
+
+        fn advance(&mut self, len: usize) { self.consumed += len; }
+    }
+
+    pub fn import_iovec(iov: u64, iovcnt: u64, _dir: IovDir) -> Result<ImportedIov, i64> {
+        use syscall::errno::Errno;
+        if iovcnt > crate::rwf::UIO_MAXIOV { return Err(-(Errno::Einval.as_i32() as i64)); }
+        if iovcnt != 0 { crate::userbuf::validate_user_buf(iov, iovcnt * 16, 8)?; }
+        let mut ranges = Vec::new();
+        let mut total = 0usize;
+        for index in 0..iovcnt {
+            let at = iov + index * 16;
+            let base = crate::user_mem::get_u64(at).map_err(|_| -(Errno::Efault.as_i32() as i64))?;
+            let len = crate::user_mem::get_u64(at + 8).map_err(|_| -(Errno::Efault.as_i32() as i64))?;
+            if len == 0 { continue; }
+            crate::userbuf::validate_user_buf_readable(base, len, 1)?;
+            let take = (len as usize).min(crate::userbuf::MAX_RW_COUNT - total);
+            if take != 0 { ranges.push((base, take)); total += take; }
+            if total == crate::userbuf::MAX_RW_COUNT { break; }
+        }
+        Ok(ImportedIov { ranges, total, consumed: 0 })
+    }
+}
+
 mod socket {
     #[derive(Clone, Copy)]
     #[repr(i64)]
@@ -54,10 +108,9 @@ mod socket {
     pub struct SendContext<'a> { _task: &'a sched::Task }
     impl<'a> SendContext<'a> { pub fn new(task: &'a sched::Task) -> Self { Self { _task: task } } }
 
-    pub fn writev(_context: &SendContext<'_>, file: vfs::FileRef, bufs: &[&[u8]])
-        -> Result<usize, Error>
-    {
-        file.write_iter(bufs).map_err(|_| Error::Eio)
+    pub fn writev_source(_context: &SendContext<'_>, file: vfs::FileRef,
+        source: &mut dyn vfs::WriteSource) -> Result<usize, Error> {
+        file.write_source(source).map_err(|_| Error::Eio)
     }
 }
 

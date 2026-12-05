@@ -142,6 +142,31 @@ pub fn writev(ctx: &SendContext<'_>, file: vfs::FileRef, bufs: &[&[u8]]) -> KRes
     complete(ctx, 0, result)
 }
 
+/// Write one deferred-copy iterator through a retained file. Discard-only
+/// backends consume lengths directly; AF_UNIX materialises one message because
+/// its queue owns payload bytes after this call returns. # C: backend-dependent
+pub fn writev_source(ctx: &SendContext<'_>, file: vfs::FileRef,
+    source: &mut dyn vfs::WriteSource) -> KResult<usize> {
+    let target = SendFile::new(file);
+    #[cfg(target_os = "oxide-kernel")]
+    if matches!(target.kind(), SendKind::Inet(socket) if matches!(*socket.kind.lock(),
+        net::sock::SockKind::Unix(_, _) | net::sock::SockKind::UnixMsgPair(_, _)
+            | net::sock::SockKind::UnixDgram(_)))
+    {
+        let len = source.remaining();
+        let bufs = source.copy_prefix(len).map_err(Error::from)?;
+        let mut payload = Vec::new();
+        payload.try_reserve_exact(len).map_err(|_| Error::Enomem)?;
+        for buf in &bufs { payload.extend_from_slice(buf); }
+        let message = Message { payload, requested_len: len, ..Message::default() };
+        let outcome = send_retained(ctx, &target, message, 0, unresolved_address())?;
+        source.advance(outcome.bytes);
+        return Ok(outcome.bytes);
+    }
+    let result = target.file().write_source(source).map_err(Error::from);
+    complete(ctx, 0, result)
+}
+
 /// Resolve one netlink send destination: the supplied `msg_name`, else the
 /// socket's connected destination. Only the supplied one is capability-gated;
 /// the connected pair was admitted when the socket connected. # C: O(1)

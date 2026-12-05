@@ -5,7 +5,8 @@
 //   ioctl.rs  — `unlocked_ioctl` command/reply shapes.
 //   dir.rs    — directory-iteration shapes (`DirEmit`, `DirContext`) and the
 //               `SEEK_HOLE`/`SEEK_DATA` selector.
-//   stream.rs — the default vectored-write engine backends reuse.
+//   stream.rs — the default kernel-buffer vectored-write engine backends reuse.
+//   write_source.rs — deferred-copy write iterator shared with syscall importers.
 //   direct.rs — queued direct-transfer shapes; fsmap.rs — reverse-map shapes.
 //   move_extent.rs — typed two-file extent-move request/outcome.
 
@@ -27,8 +28,8 @@ mod dir; pub use dir::{DirContext, DirEmit, HoleOrData};
 #[cfg(feature = "debug-getdents")]
 pub use dir::DirDebugBackend;
 
-mod stream;
-pub use stream::{stream_write_iter_file, stream_write_iter_with};
+mod stream; pub use stream::{stream_write_iter_file, stream_write_iter_with};
+mod write_source; pub use write_source::{write_source_file, WriteSource};
 
 mod direct;
 pub use direct::{DirectDone, DirectIo, DirectSubmit};
@@ -139,6 +140,13 @@ pub trait FileOps: Send + Sync {
     /// preserves stream/regular-file partial-progress semantics. # C: O(sum lens)
     fn write_iter_file(&self, file: &File, off: u64, bufs: &[&[u8]], nonblock: bool) -> KResult<usize> {
         stream_write_iter_file(self, file, off, bufs, nonblock)
+    }
+
+    /// Deferred source: discard backends advance without payload copy; default
+    /// materialises once and retains one transaction. # C: O(len)
+    fn write_source_file(&self, file: &File, off: u64, source: &mut dyn WriteSource,
+        len: usize, nonblock: bool) -> KResult<usize> {
+        write_source_file(self, file, off, source, len, nonblock)
     }
 
     /// `f_op->iterate_shared` — emit child entries through `ctx`, resuming at the
@@ -415,16 +423,9 @@ pub trait FileOps: Send + Sync {
     /// only the metadata a reader needs to see it (the size), skipping
     /// timestamps.
     ///
-    /// The default reproduces which Linux `file_operations` install an `fsync`
-    /// slot at all, because `vfs_fsync_range` returns `EINVAL` for the ones
-    /// that do not. Byte-addressable descriptions (regular file, directory,
-    /// block device) get `noop_fsync` here and the caller then runs the
-    /// page-cache / journal flush; every stream or anon description — pipe and
-    /// FIFO (`pipefifo_fops`), socket (`socket_file_ops`), eventfd / epoll /
-    /// timerfd / signalfd / inotify / userfaultfd (anon inodes), and character
-    /// devices (`memory_fops`, `tty_fops`) — has no `fsync` slot and is
-    /// `EINVAL`. A backend with real per-open flush state overrides this.
-    /// # C: O(1)
+    /// Byte-addressable descriptions get the generic page-cache/journal flush;
+    /// stream, anon, and character descriptions have no slot and return
+    /// `EINVAL`. Stateful backends override. # C: O(1)
     fn fsync(&self, file: &File, _datasync: bool) -> KResult<()> {
         match file.inode().file_type() {
             FileType::Regular | FileType::Directory | FileType::BlockDev => Ok(()),
@@ -432,30 +433,14 @@ pub trait FileOps: Send + Sync {
         }
     }
 
-    /// Does an `fsync` on this description have page-cache data to write back
-    /// BEFORE the backend commits its own durable state?
-    ///
-    /// Deliberately NOT "is `fsync` legal here" — that answer belongs to
-    /// [`Self::fsync`] alone, so a backend that installs a real `fsync` slot on
-    /// a type the generic table calls streaming (Linux does have such
-    /// character devices) keeps its own answer and cannot be overruled by a
-    /// list kept elsewhere. This is only the writeback-ordering question, and
-    /// the byte-addressable types are exactly the ones that can have a page
-    /// cache. # C: O(1)
+    /// Whether page-cache writeback precedes backend durable-state commit.
+    /// Legality remains owned by [`Self::fsync`]. # C: O(1)
     fn fsync_needs_writeback(&self, file: &File) -> bool {
         crate::file::fsync_slot_present(file.inode().file_type())
     }
 
-    /// `FMODE_CAN_ODIRECT` — does this backend have a real `a_ops->direct_IO`,
-    /// i.e. an I/O path that genuinely bypasses the page cache?
-    ///
-    /// The bit is set from whether the backend's address-space ops install a
-    /// `direct_IO` callback, and `open(2)` returns `EINVAL` for `O_DIRECT`
-    /// without it. Default `false` — a backend must claim direct I/O, never
-    /// inherit the claim, because the failure mode of being wrong is that a
-    /// caller relying on cache bypass for correctness gets silently buffered
-    /// I/O and no indication. Backends whose pages ARE the store (tmpfs/shmem)
-    /// answer `true` because bypassing the cache is vacuous there. # C: O(1)
+    /// `FMODE_CAN_ODIRECT`: default false; a backend must explicitly guarantee
+    /// cache bypass. Memory-backed stores may claim vacuous bypass. # C: O(1)
     fn can_odirect(&self, _inode: &Inode) -> bool { false }
 
     /// `FMODE_CAN_ATOMIC_WRITE` — the inode and its backing queue can honor a
@@ -484,16 +469,9 @@ pub trait FileOps: Send + Sync {
     /// Direct-I/O alignment; zero means unrestricted. # C: O(1)
     fn direct_io_alignment(&self, _file: &File) -> usize { 0 }
 
-    /// `f_op->llseek` SEEK_HOLE/SEEK_DATA core (Linux `generic_file_llseek` →
-    /// `*_seek_hole_data`): map the starting byte `offset` to the next data byte
-    /// (`HoleOrData::Data`) or the next hole (`HoleOrData::Hole`) and return the
-    /// resulting absolute position. The generic default treats the file as fully
-    /// data with a single implicit hole at EOF — correct for in-memory /
-    /// non-sparse backends (tmpfs/procfs/memfd): SEEK_DATA returns `offset`
-    /// unchanged, SEEK_HOLE returns `i_size`, and an `offset >= i_size` (at or
-    /// past EOF, where no data and no further hole exist) is `ENXIO`. A sparse
-    /// backend (ext4 with hole-punch) overrides this to walk its extent map.
-    /// # C: O(1) generic; backend-dependent override
+    /// SEEK_HOLE/SEEK_DATA: generic files are fully data with one implicit hole
+    /// at EOF; sparse backends override with extent lookup. At/past EOF is
+    /// `ENXIO`. # C: O(1) generic; backend-dependent override
     fn seek_hole_data(&self, inode: &Inode, offset: u64, which: HoleOrData) -> KResult<u64> {
         let size = inode.size();
         // At or past EOF there is neither data nor a subsequent hole → ENXIO

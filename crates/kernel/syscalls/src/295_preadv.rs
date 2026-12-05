@@ -79,7 +79,7 @@ fn do_preadv(args: &SyscallArgs, v2: bool) -> i64 {
     // zero-length preadv2 with an unsupported RWF bit still returns 0.
     if ranges.is_empty() { cur.account_read_result(0); return 0; }
     let mut direct_off = off;
-    for &(base, len) in &ranges {
+    for &(base, len) in ranges.iter() {
         if let Err(e) = file.check_direct_io_alignment(base, direct_off, len) {
             let r = errno_vfs(e); cur.account_read_result(r); return r;
         }
@@ -103,7 +103,7 @@ fn do_preadv(args: &SyscallArgs, v2: bool) -> i64 {
         Err(e) => { let r = errno(e); cur.account_read_result(r); return r; }
     };
     let mut total: u64 = 0;
-    for (base, len) in ranges {
+    for &(base, len) in ranges.iter() {
         // Keep the filesystem call entirely on kernel-owned storage. The
         // user destination is faultable and must only be touched through
         // `uaccess`, after the read has completed.

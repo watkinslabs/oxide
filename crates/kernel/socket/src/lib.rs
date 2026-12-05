@@ -57,7 +57,7 @@ pub use filter::{FilterError, FilterFile};
 pub use message::{Message, SendOutcome};
 pub use oob::{OobPlan, tcp_oob_plan, unix_oob_plan};
 pub use receive::{ReceiveFdResult, install_received_fds};
-pub use send::{ImportMode, MessageIo, SendContext, send, send_io, write, writev};
+pub use send::{ImportMode, MessageIo, SendContext, send, send_io, write, writev, writev_source};
 pub use target::{SendFile, SendKind};
 
 #[cfg(test)]
