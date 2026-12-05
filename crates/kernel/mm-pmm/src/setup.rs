@@ -59,7 +59,7 @@ pub use page_lock::{lock_page, try_lock_page, unlock_page};
 pub use pagecache_frames::install_page_cache_frames;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use rmap::anon_owner_and_index;
-pub use rmap::{anon_vma_for_pa, clear_anon_rmap_for_pa, clear_file_rmap_for_pa, file_mapping_matches_index, file_owner_and_index_for_pa, file_rmap_for_pa, set_anon_rmap_for_pa, set_file_rmap_for_pa};
+pub use rmap::{anon_vma_for_pa, clear_anon_rmap_for_pa, clear_file_rmap_for_pa, file_owner_and_index_for_pa, file_rmap_for_pa, set_anon_rmap_for_pa, set_file_rmap_for_pa};
 // free-while-mapped peer-scan repair: opt-in DIAG only. The always-on
 // never-free-a-mapped-page invariant lives in `refs::release_frame_on_zero`
 // (cheap own-mapcount check); the expensive cross-AS page-table scan below is
