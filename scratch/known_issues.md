@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 752** — 738 `OPEN`, 14 `IN-PROGRESS`.
+**Live issue count: 753** — 738 `OPEN`, 15 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1196,3 +1196,4 @@ representation, including every subauthority.
 | KI-1695 | OPEN | DEFECT | low | virtio-snd card identity diverges from Linux: driver "virtio_snd", shortname "virtio-snd", longname "virtio sound card at virtio bus"; Linux uses driver "virtio-snd", shortname "VirtIO SoundCard", longname "VirtIO SoundCard at <bus>/<dev>", PCM name "VirtIO PCM". Userspace matching on card names (ACP, WirePlumber rules) sees non-Linux strings. | drv-virtio-snd/src/lib.rs identity(); reference virtio_card.h/virtio_card.c card setup. | B3944-audio-period-elapsed-default-sink |
 | KI-1696 | OPEN | DEFECT | low | PCM write/drain still spin inside drivers (HDA Stream::write 500 ms poll, virtio-snd pcm_submit/pcm_drain TX_POLL_BUDGET spin that also reaps TX completions) instead of the core sleeping on avail >= avail_min and being woken by period_elapsed (Linux wait_for_avail). The TX IRQ work is the period owner; the spin loops are a second reaper kept only for blocking-write progress. | B3944: period_elapsed + poll wake now exist (sound/src/pcm_elapsed.rs); writei/write_bytes still call driver submit which spins. playback.rs pcm_submit/pcm_drain call reap(). | B3944-audio-period-elapsed-default-sink |
 | KI-1697 | OPEN | DEFECT | low | HDA raw hw:1,0 stalled-writer probe: after one period wait succeeds, snd_pcm_avail_update returns -25 (ENOTTY) on the next iterations, so some ioctl alsa-lib issues after writei is unhandled by the playback ioctl table. | lane-scratch/B3944/boot/v1/uart.log RAW section: hw:1,0 stall 0 avail 49 -> wait_rc 1 after 17 ms -> 1066 (period wake works); stall 1/2 avail_before -25. virtio hw:0,0 never errors. Unmeasured: which ioctl nr. | B3944-audio-period-elapsed-default-sink |
+| KI-1698 | IN-PROGRESS B3947-unix-queue-backend-owner | PERF | high | [CLAIMED B3947-unix-queue-backend-owner 2026-12-05] Unix sendmsg/recvmsg remains the largest measured non-MM absolute syscall gap after B3945 | Accepted B3940 median is 1327.095 ns versus matched Linux 441.832 ns (3.00x, +885.263 ns). B3945 phase attribution places send at 776 ns (130 ns import, 78 ns payload) and recv at 625 ns (135 ns admission, 364 ns backend), so the next work must inspect queue ownership, wake/admission, and receive lifetime rather than tune the payload loop. | socket / ipc |
