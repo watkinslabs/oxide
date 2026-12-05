@@ -784,8 +784,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let target = match resolve_thread_target(&cur, thread, &table, THREAD_SUSPEND_RESUME) {
             Ok(target) => target, Err(error) => return error,
         };
-        let previous = target.nt_resume();
-        if previous == 1 { sched::live::nt_suspend::resume_task(&target); }
+        let previous = sched::live::nt_suspend::resume_thread(&target);
         if let Some(count) = count {
             if uaccess::put_user_u32(count.as_u64(), previous).is_err() { return STATUS_INVALID_PARAMETER; }
         }

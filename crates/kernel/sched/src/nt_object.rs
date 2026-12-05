@@ -52,7 +52,7 @@ mod token;
 mod wait_block;
 
 pub use activation::NtActivationContext;
-pub use debug::{attach as debug_attach, close as debug_close, debug_object, debugs_children, detach as debug_detach, generate as debug_generate,
+pub use debug::{resume_delayed_debug_events, attach as debug_attach, close as debug_close, debug_object, debugs_children, detach as debug_detach, generate as debug_generate,
     place_new_process as debug_place_new_process, set_debug_children, DebugData, DebugError, DebugLink, Effects as DebugEffects, NtDebugEvent,
     NtDebugObject, Taken as DebugTaken, WaitResult as DebugWait, DBG_CONTINUE, DBG_EXCEPTION_HANDLED, DBG_EXCEPTION_NOT_HANDLED, DBG_IDLE,
     DBG_REPLY_LATER, DBG_REPLY_PENDING, DEBUG_KILL_ON_CLOSE};

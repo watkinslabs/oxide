@@ -6,24 +6,28 @@ use crate::Task;
 pub const NT_MAX_SUSPEND_COUNT: u32 = 127;
 
 impl Task {
-    /// Increase the NT suspend depth, returning the prior depth or overflow. # C: O(1)
+    /// Increase the thread's own NT suspend depth, returning its prior own
+    /// depth or overflow. # C: O(1)
     pub fn nt_suspend(&self) -> Result<u32, ()> {
         let result = self.nt_suspend_count.fetch_update(Ordering::AcqRel, Ordering::Acquire,
             |count| (count < NT_MAX_SUSPEND_COUNT).then_some(count + 1));
         match result {
-            Ok(previous) => {
-                if previous == 0 {
-                    crate::preempt::resched::set_tsk_need_resched(self);
-                    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-                    if self.on_cpu.load(Ordering::Acquire) {
-                        crate::live::ttwu::resched_curr(self.cpu.load(Ordering::Acquire) as u32);
-                    }
-                }
-                Ok(previous)
-            }
+            Ok(previous) => { if previous == 0 { self.nt_request_stop(); } Ok(previous) }
             Err(_) => Err(()),
         }
     }
+
+    /// Send a running thread to its suspend checkpoint. # C: O(1)
+    pub(crate) fn nt_request_stop(&self) {
+        crate::preempt::resched::set_tsk_need_resched(self);
+        #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+        if self.on_cpu.load(Ordering::Acquire) {
+            crate::live::ttwu::resched_curr(self.cpu.load(Ordering::Acquire) as u32);
+        }
+    }
+
+    /// The thread's own suspend depth, apart from its process's. # C: O(1)
+    pub fn nt_own_suspend_count(&self) -> u32 { self.nt_suspend_count.load(Ordering::Acquire) }
 
     /// Decrease the NT suspend depth without allowing an underflow. Returns
     /// the depth observed before the resume request. # C: O(1)
@@ -32,9 +36,11 @@ impl Task {
             |count| Some(count.saturating_sub(1))).unwrap_or(0)
     }
 
-    /// Whether this task owes its own NT suspension checkpoint. # C: O(1)
+    /// Whether this task owes an NT suspension checkpoint: its own depth,
+    /// or its process's for any thread but a system thread. # C: O(1)
     pub fn nt_suspend_requested(&self) -> bool {
         self.nt_suspend_count.load(Ordering::Acquire) != 0
+            || self.thread_group.nt_process_suspend.load(Ordering::Acquire) != 0 && !self.nt_native_thread.lock().system_thread()
     }
 
     /// Claim the single activation of an off-runqueue NT child. # C: O(1)
