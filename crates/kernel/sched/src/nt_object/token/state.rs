@@ -97,8 +97,12 @@ impl NtToken {
         let privileges = subject.privileges.iter().map(|(luid, attributes)| NtTokenPrivilege { luid: *luid, attributes: *attributes }).collect();
         let mut dacl = Vec::new();
         let default_dacl = subject.default_dacl.encode_into(&mut dacl).map(|()| dacl);
+        // An administrator account's token is the limited half of a linked
+        // pair; the service account's and a standard user's are unsplit.
+        let administrator = subject.holds(&ntsec::sid::administrators(), false) && !subject.holds(&ntsec::sid::local_system(), false);
+        let elevation = if administrator { TOKEN_ELEVATION_TYPE_LIMITED } else { TOKEN_ELEVATION_TYPE_DEFAULT };
         Self { uid, gid, token_id: next_luid(), modified_id: AtomicU64::new(next_luid()), kind: TokenKind::Primary,
-            elevation: TOKEN_ELEVATION_TYPE_DEFAULT, owner: subject.owner.to_vec(), primary_group: subject.primary_group.to_vec(),
+            elevation, owner: subject.owner.to_vec(), primary_group: subject.primary_group.to_vec(),
             groups: Spinlock::new(token_groups(&subject)), privileges: Spinlock::new(privileges),
             default_dacl: Spinlock::new(default_dacl), session_id: AtomicU32::new(syscall::nt_exec::INTERACTIVE_SESSION),
             security: super::super::SecurityCell::holding(label_descriptor(&subject)) }
@@ -132,6 +136,27 @@ impl NtToken {
         copy.security.store(&label, ntsec::descriptor::LABEL_SECURITY_INFORMATION, Some(&copy.subject()));
         Ok(copy)
     }
+
+    /// The other half of a linked pair: an identification-level
+    /// impersonation token of the opposite elevation (full for a limited
+    /// token, limited for a full one); `None` for an unsplit token.
+    /// # C: O(groups + privileges)
+    pub fn linked(&self) -> Option<Self> {
+        let elevation = match self.elevation {
+            TOKEN_ELEVATION_TYPE_LIMITED => TOKEN_ELEVATION_TYPE_FULL,
+            TOKEN_ELEVATION_TYPE_FULL => TOKEN_ELEVATION_TYPE_LIMITED,
+            _ => return None,
+        };
+        let mut linked = Self::with_groups(self.uid, self.gid, &[]);
+        linked.groups = Spinlock::new(self.groups());
+        linked.kind = TokenKind::Impersonation(SECURITY_IDENTIFICATION);
+        linked.elevation = elevation;
+        linked.set_session_id(self.session_id());
+        Some(linked)
+    }
+
+    /// Set this token's elevation type. # C: O(1)
+    pub fn set_elevation(&mut self, elevation: u32) { self.elevation = elevation; }
 
     /// The security context this token acts in, for an access check: its
     /// user, current groups, privileges, owner and default DACL.

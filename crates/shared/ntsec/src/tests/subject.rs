@@ -29,6 +29,12 @@ fn administrators_group_member_is_an_administrator_account() {
     assert!(admin.holds(&sid::administrators(), false) && admin.holds(&sid::users(), false));
     assert!(!admin.holds(&sid::local_system(), false));
     assert_eq!(admin.owner, sid::administrators());
-    assert!(admin.may_own(&sid::administrators()) && admin.has_privilege(SE_RESTORE_PRIVILEGE));
+    assert!(admin.may_own(&sid::administrators()));
+    // The administrator set: twenty-one privileges, the override ones held
+    // but disabled until adjusted, four enabled.
+    assert_eq!(admin.privileges.len(), 21);
+    assert!(!admin.has_privilege(SE_RESTORE_PRIVILEGE) && !admin.has_privilege(SE_DEBUG_PRIVILEGE));
+    for luid in [SE_CHANGE_NOTIFY_PRIVILEGE, SE_LOAD_DRIVER_PRIVILEGE, SE_IMPERSONATE_PRIVILEGE, SE_CREATE_GLOBAL_PRIVILEGE] { assert!(admin.has_privilege(luid)); }
+    assert!(admin.privileges.iter().any(|(luid, _)| *luid == SE_DEBUG_PRIVILEGE), "held, enableable");
     assert!(Subject::from_unix(1000, ADMINISTRATORS_GID, &[]).holds(&sid::administrators(), false));
 }

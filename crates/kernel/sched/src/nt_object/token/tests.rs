@@ -214,3 +214,22 @@ fn token_and_task_objects_carry_their_own_descriptors() {
     let second = crate::nt_object::thread_object(&task);
     assert_eq!(second.security().unwrap().get().unwrap().owner, Some(ntsec::sid::administrators()));
 }
+
+/// An administrator account's token is the limited half of a linked pair,
+/// not elevated; its linked token is the full, elevated identification
+/// token. A standard user's token and the service account's are unsplit.
+#[test]
+fn administrator_tokens_are_limited_with_a_full_linked_token() {
+    use super::{TOKEN_ELEVATION_TYPE_DEFAULT, TOKEN_ELEVATION_TYPE_FULL, TOKEN_ELEVATION_TYPE_LIMITED, SECURITY_IDENTIFICATION};
+    let admin = NtToken::with_groups(1000, 1000, &[ntsec::subject::ADMINISTRATORS_GID]);
+    assert_eq!(admin.elevation(), TOKEN_ELEVATION_TYPE_LIMITED);
+    assert!(!admin.is_elevated());
+    let linked = admin.linked().unwrap();
+    assert_eq!((linked.elevation(), linked.kind()), (TOKEN_ELEVATION_TYPE_FULL, TokenKind::Impersonation(SECURITY_IDENTIFICATION)));
+    assert!(linked.is_elevated());
+    assert_eq!(linked.linked().unwrap().elevation(), TOKEN_ELEVATION_TYPE_LIMITED);
+    for unsplit in [NtToken::new(1000, 1000), NtToken::new(0, 0)] {
+        assert_eq!(unsplit.elevation(), TOKEN_ELEVATION_TYPE_DEFAULT);
+        assert!(unsplit.linked().is_none());
+    }
+}

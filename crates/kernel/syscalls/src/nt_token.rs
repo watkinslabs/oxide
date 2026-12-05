@@ -19,6 +19,7 @@ const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_LUIDS_EXHAUSTED: u64 = 0xc000_0075;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const STATUS_INVALID_ACL: u64 = 0xc000_0077;
+const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_NO_TOKEN: u64 = 0xc000_007c;
 const STATUS_BAD_IMPERSONATION_LEVEL: u64 = 0xc000_00a5;
 const STATUS_CANT_OPEN_ANONYMOUS: u64 = 0xc000_00a6;
@@ -178,6 +179,20 @@ fn query_token(cur: &sched::Task, raw: u64, class: u32, info: Option<u64>, lengt
     let token = if query::reads_token(class) {
         match token_handle(cur, raw, TOKEN_QUERY) { Ok((token, _)) => Some(token), Err(status) => return status }
     } else { None };
+    // A linked token is a new token the caller receives a handle to, with
+    // every right; an unsplit token has none (a null handle).
+    if class == query::TOKEN_LINKED_TOKEN {
+        if let Some(rl) = return_length { if uaccess::put_user_u32(rl, 8).is_err() { return STATUS_ACCESS_VIOLATION; } }
+        let Some(info) = info else { return STATUS_ACCESS_VIOLATION; };
+        let handle = match token.as_ref().and_then(|token| token.linked()) {
+            Some(linked) => {
+                let table = cur.thread_group.nt_handles();
+                match table.insert(table.duplicate_token(Arc::new(linked)), TOKEN_ALL_ACCESS) { Some(handle) => u64::from(handle.raw()), None => return STATUS_NO_MEMORY }
+            }
+            None => 0,
+        };
+        return if uaccess::put_user_u64(info, handle).is_ok() { STATUS_SUCCESS } else { STATUS_ACCESS_VIOLATION };
+    }
     let answer = query::answer(token.as_deref(), class, info.unwrap_or(0), length);
     if let Some(rl) = return_length { if uaccess::put_user_u32(rl, answer.required).is_err() { return STATUS_ACCESS_VIOLATION; } }
     if answer.status != STATUS_SUCCESS { return answer.status; }
@@ -250,13 +265,16 @@ fn privilege_check(call: NtCall) -> u64 {
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let (token, _) = match token_handle(&cur, call.args.a0, TOKEN_QUERY) { Ok(found) => found, Err(status) => return status };
     if token.kind().is_anonymous() { return STATUS_BAD_IMPERSONATION_LEVEL; }
-    let count = match uaccess::get_user_u32(call.args.a1) { Ok(value) if value <= 64 => value, _ => return STATUS_INVALID_PARAMETER };
+    // Any count is a request: the set is read entry by entry, and an entry
+    // the caller cannot supply ends the call.
+    let count = match uaccess::get_user_u32(call.args.a1) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
     let control = match uaccess::get_user_u32(call.args.a1 + 4) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-    let mut entries = Vec::with_capacity(count as usize);
+    let mut entries = Vec::new();
     for index in 0..u64::from(count) {
         let Some(entry) = pc::entry_address(call.args.a1, index) else { return STATUS_INVALID_PARAMETER };
         let luid = match uaccess::get_user_u64(entry) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
         let attributes = match uaccess::get_user_u32(entry + pc::ATTRIBUTES_OFFSET) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
+        if entries.try_reserve(1).is_err() { return STATUS_NO_MEMORY; }
         entries.push((luid, attributes));
     }
     let privileges = token.privileges();

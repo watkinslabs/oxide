@@ -63,10 +63,12 @@ fn set_access_token(cur: &Task, target: &Task, token: u64) -> u64 {
 }
 
 /// `ProcessWineGrantAdminToken`: a new primary token for the process's
-/// identity holding Administrators. # C: O(groups)
+/// identity holding Administrators, unsplit (default elevation, so
+/// elevated). # C: O(groups)
 fn grant_admin_token(target: &Task) {
     let token = sched::nt_object::process_token(target);
-    let admin = sched::nt_object::NtToken::with_groups(token.uid(), token.gid(), &[ntsec::subject::ADMINISTRATORS_GID]);
+    let mut admin = sched::nt_object::NtToken::with_groups(token.uid(), token.gid(), &[ntsec::subject::ADMINISTRATORS_GID]);
+    admin.set_elevation(sched::nt_object::TOKEN_ELEVATION_TYPE_DEFAULT);
     sched::nt_object::set_process_token(&target.thread_group, alloc::sync::Arc::new(admin));
 }
 
