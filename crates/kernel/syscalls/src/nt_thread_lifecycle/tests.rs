@@ -148,3 +148,13 @@ fn writeback_fault_rolls_back_private_teb_and_stack_after_closing_handle() {
     assert!(mm.find_vma(stack).is_none());
     assert_eq!(mm.vma_count(), 0);
 }
+
+/// A terminated thread refuses suspension (access denied) and user APCs
+/// (unsuccessful); a live one accepts both.
+#[test]
+fn terminated_thread_refuses_suspend_and_apc() {
+    assert_eq!(suspendable(true), Err(0xc000_0022));
+    assert_eq!(apc_target(true), Err(0xc000_0001));
+    assert_eq!(suspendable(false), Ok(()));
+    assert_eq!(apc_target(false), Ok(()));
+}

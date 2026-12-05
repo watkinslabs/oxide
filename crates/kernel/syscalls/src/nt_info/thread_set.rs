@@ -15,6 +15,7 @@ pub const DEFAULT_STATUS: u64 = NOT_IMPLEMENTED;
 pub enum Record {
     ZeroTlsCell, Priority, BasePriority, AffinityMask, HideFromDebugger, StartAddress, GroupInformation,
     Name, NativeName, Wow64Context, AlignmentFaultFixup, PowerThrottling, IdealProcessor, PriorityBoost,
+    ImpersonationToken,
 }
 
 pub const PRIORITY: u32 = 2;
@@ -82,8 +83,8 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         // No write-exception owner for executable memory on this kernel.
         #[cfg(target_arch = "aarch64")]
         MANAGE_WRITES_TO_EXECUTABLE_MEMORY => Some(Class::Unsupported(NOT_SUPPORTED)),
-        // No impersonation-token slot on the thread.
-        IMPERSONATION_TOKEN => Some(Class::Unsupported(NOT_IMPLEMENTED)),
+        // One token handle; zero reverts to the process token.
+        IMPERSONATION_TOKEN => decided(set(ExactOrInvalid(8), Fault, Handle(SET)), Record::ImpersonationToken),
         _ => None,
     }
 }

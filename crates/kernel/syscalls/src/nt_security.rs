@@ -25,7 +25,6 @@ const DACL_PRESENT: u16 = 0x0004;
 const DACL_DEFAULTED: u16 = 0x0008;
 const SACL_PRESENT: u16 = 0x0010;
 const SACL_DEFAULTED: u16 = 0x0020;
-const FULL_ACCESS: u32 = 0x001f_01ff;
 const TOKEN_QUERY: u32 = 0x0008;
 const STATUS_UNKNOWN_REVISION: u64 = 0xc000_005a;
 const STATUS_INVALID_SECURITY_DESCR: u64 = 0xc000_0079;
@@ -116,7 +115,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if table.get(native, READ_CONTROL).is_none() { return Some(if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); }
     let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
     let gid = cur.security.creds.egid.load(core::sync::atomic::Ordering::Acquire);
-    let bytes = descriptor_bytes(security_information, uid, gid);
+    let bytes = crate::nt_default_descriptor::descriptor_bytes(security_information, uid, gid);
     let required = bytes.len() as u32;
     if let Some(out) = return_length { if uaccess::put_user_u32(out.as_u64(), required).is_err() { return Some(STATUS_INVALID_PARAMETER); } }
     if descriptor.as_u64() == 0 || length < required { return Some(STATUS_BUFFER_TOO_SMALL); }
@@ -331,7 +330,7 @@ fn new_security_object(output: u64) -> u64 {
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
     let gid = cur.security.creds.egid.load(core::sync::atomic::Ordering::Acquire);
-    let bytes = descriptor_bytes(OWNER | GROUP | DACL, uid, gid);
+    let bytes = crate::nt_default_descriptor::descriptor_bytes(OWNER | GROUP | DACL, uid, gid);
     let allocation = crate::nt_heap::dispatch(NtCall { service: syscall::nt::NtService::AllocateHeap,
         args: SyscallArgs { a0: 1, a1: 0, a2: bytes.len() as u64, a3: 0, a4: 0, a5: 0 } });
     let Some(descriptor) = allocation.filter(|address| *address != 0) else { return STATUS_NO_MEMORY; };
@@ -444,10 +443,9 @@ fn access_check(call: NtCall) -> u64 {
     if let Some(status) = crate::nt_access_check_policy::refusal(arguments, readable) { return status; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let table = cur.thread_group.nt_handles();
-    let token_handle = sched::nt_object::NtHandle::from_raw(crate::nt_obj_sig::handle(call.args.a1));
-    let Some(token_object) = table.get(token_handle, TOKEN_QUERY) else { return if table.contains(token_handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-    let Some(token) = token_object.token() else { return STATUS_INVALID_HANDLE; };
+    let token = match crate::nt_token::token_handle(&cur, u64::from(crate::nt_obj_sig::handle(call.args.a1)), TOKEN_QUERY) { Ok((token, _)) => token, Err(status) => return status };
+    // Only an impersonation token above the anonymous level checks access.
+    if let Err(status) = crate::nt_access_check_policy::token_kind(token.kind()) { return status; }
     let capacity = uaccess::get_user_u32(call.args.a5).unwrap_or(0);
     if uaccess::put_user_u32(call.args.a5, PRIVILEGE_SET_BYTES).is_err() { return STATUS_ACCESS_VIOLATION; }
     if capacity < PRIVILEGE_SET_BYTES { return 0xc000_0023; }
@@ -481,26 +479,6 @@ fn map_generic_mask(mask: u64, mapping: u64) -> u64 {
     if uaccess::put_user_u32(mask, value).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
 }
 
-fn sid(authority: u64, subauthority: u32) -> [u8; 16] {
-    let mut out = [0u8; 16]; out[0] = 1; out[1] = 2;
-    let authority = authority.to_be_bytes();
-    out[2..8].copy_from_slice(&authority[2..]);
-    out[8..12].copy_from_slice(&21u32.to_le_bytes()); out[12..16].copy_from_slice(&subauthority.to_le_bytes()); out
-}
-
-fn descriptor_bytes(info: u32, uid: u32, gid: u32) -> Vec<u8> {
-    let owner = if info & OWNER != 0 { Some(sid(5, uid)) } else { None };
-    let group = if info & GROUP != 0 { Some(sid(5, gid)) } else { None };
-    let dacl = if info & DACL != 0 { Some([2u8, 0, 28, 0, 1, 0, 0, 0, 0, 0, 20, 0, FULL_ACCESS as u8, (FULL_ACCESS >> 8) as u8, (FULL_ACCESS >> 16) as u8, (FULL_ACCESS >> 24) as u8, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) } else { None };
-    let mut out = vec![0u8; 20]; let mut offset = 20u32;
-    out[0] = SECURITY_DESCRIPTOR_REVISION; let mut control = SELF_RELATIVE;
-    if dacl.is_some() { control |= DACL_PRESENT; } out[2..4].copy_from_slice(&control.to_le_bytes());
-    for (field, data) in [(4usize, owner.map(|x| x.to_vec())), (8, group.map(|x| x.to_vec())), (16, dacl.map(|x| x.to_vec()))] {
-        if let Some(data) = data { out[field..field + 4].copy_from_slice(&offset.to_le_bytes()); out.extend_from_slice(&data); offset += data.len() as u32; }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,17 +492,5 @@ mod tests {
         assert_eq!(u64::from_le_bytes(absolute[16..24].try_into().unwrap()), 0x2222);
         assert_eq!(u64::from_le_bytes(absolute[24..32].try_into().unwrap()), 0x3333);
         assert_eq!(u64::from_le_bytes(absolute[32..40].try_into().unwrap()), 0x4444);
-    }
-
-    #[test]
-    fn descriptor_offsets_and_acl_sizes_are_self_relative() {
-        let bytes = descriptor_bytes(OWNER | GROUP | DACL, 1000, 1001);
-        assert_eq!(bytes.len(), 80);
-        assert_eq!(u16::from_le_bytes([bytes[2], bytes[3]]), SELF_RELATIVE | DACL_PRESENT);
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 20);
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 36);
-        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 52);
-        assert_eq!(u16::from_le_bytes([bytes[54], bytes[55]]), 28);
-        assert_eq!(u16::from_le_bytes([bytes[62], bytes[63]]), 20);
     }
 }

@@ -149,12 +149,6 @@ impl NtHandleTable {
             file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
     }
 
-    /// Token object for effective `uid`/`gid` and supplementary `extra`. # C: O(extra)
-    pub fn new_token(&self, uid: u32, gid: u32, extra: &[u32]) -> Arc<NtObject> {
-        let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        NtObject::duplicate_token(id, Arc::new(super::NtToken::with_groups(uid, gid, extra)))
-    }
-
     /// Allocate an activation-context identity with one caller reference. # C: O(1)
     pub fn new_activation_context(&self) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
@@ -165,6 +159,7 @@ impl NtHandleTable {
     pub fn new_key(&self) -> Arc<NtObject> {
         self.new_object(NtObjectType::Key)
     }
+    /// A handle-table object naming `token`. # C: O(1)
     pub fn duplicate_token(&self, token: Arc<NtToken>) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         NtObject::duplicate_token(id, token)

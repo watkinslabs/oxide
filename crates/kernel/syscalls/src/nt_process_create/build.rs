@@ -9,6 +9,9 @@ use super::{INVALID_PARAMETER, NO_MEMORY};
 
 /// Every input the transaction consumes, owned.
 pub(crate) struct OwnedRequest {
+    /// The process the child is created under (`PS_ATTRIBUTE_PARENT_PROCESS`);
+    /// `None` is the creator.
+    pub parent: Option<Arc<sched::Task>>,
     /// VFS path to open and the DOS spelling the child's PEB carries.
     pub image: String, pub image_path: String,
     pub command: String, pub environment: Vec<(String, String)>,
@@ -22,7 +25,7 @@ pub(crate) struct OwnedRequest {
 /// with the continuation on failure. # C: O(image + environment); # Sleeps: yes
 pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     -> Result<(Arc<sched::Task>, crate::pe_exec::PeLaunchContinuation), u64> {
-    let OwnedRequest { image, image_path, command, environment, current_directory,
+    let OwnedRequest { parent, image, image_path, command, environment, current_directory,
         current_directory_handle, handles } = request;
     let super::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
     let catalog = cur.thread_group.nt_module_catalog();
@@ -45,7 +48,7 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     // name no file a reader could open.
     let host_path = vp.as_ref().map(|_| image.as_str());
     assemble_child(cur, tid, continuation, ChildIdentity { image_path: &image_path, host_path, command: &command },
-        catalog, bootstrap, unixlib_search, handles)
+        catalog, bootstrap, unixlib_search, handles, parent.as_deref())
 }
 
 /// Names the assembled child publishes as its identity.
@@ -59,7 +62,7 @@ struct ChildIdentity<'a> { image_path: &'a str, host_path: Option<&'a str>, comm
 #[inline(never)]
 fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeLaunchContinuation, identity: ChildIdentity<'_>,
     catalog: Option<Arc<pe::catalog::ModuleCatalog>>, bootstrap: Option<Arc<sched::nt_bootstrap::NtBootstrap>>,
-    unixlib_search: Option<Arc<elf::UnixlibSearch>>, handles: sched::nt_object::NtHandleTable)
+    unixlib_search: Option<Arc<elf::UnixlibSearch>>, handles: sched::nt_object::NtHandleTable, parent: Option<&sched::Task>)
     -> Result<(Arc<sched::Task>, crate::pe_exec::PeLaunchContinuation), u64> {
     let prepared = continuation.prepared();
     // Each process owns its registry connection, as each process owns its
@@ -103,7 +106,9 @@ fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeL
     // child without membership could create no window that resolves against
     // the desktop root, and inheriting the objects rather than their names is
     // what keeps one canonical hierarchy instead of a per-process lookup.
-    if let Err(error) = super::inherit_desktop_membership(cur, &child) {
+    let parent = parent.unwrap_or(cur);
+    child.thread_group.nt_parent_pid.store(parent.tgid.load(core::sync::atomic::Ordering::Acquire), core::sync::atomic::Ordering::Release);
+    if let Err(error) = super::inherit_desktop_membership(parent, &child) {
         let _ = error;
         return Err(INVALID_PARAMETER);
     }

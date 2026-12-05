@@ -4,6 +4,19 @@ use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 use sched::{Task, nt_object::{NtHandle, NtHandleTable}};
 
+const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
+
+/// A terminated thread cannot be suspended. # C: O(1)
+pub(crate) const fn suspendable(terminated: bool) -> Result<(), u64> {
+    if terminated { Err(STATUS_ACCESS_DENIED) } else { Ok(()) }
+}
+
+/// A terminated thread accepts no user APC. # C: O(1)
+pub(crate) const fn apc_target(terminated: bool) -> Result<(), u64> {
+    if terminated { Err(STATUS_UNSUCCESSFUL) } else { Ok(()) }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PublishError { NoMemory, Writeback }
 

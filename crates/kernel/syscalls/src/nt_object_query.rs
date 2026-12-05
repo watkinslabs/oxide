@@ -31,7 +31,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if class == hfi::OBJECT_HANDLE_FLAG_INFORMATION {
         if let Err(status) = hfi::admit(class, crate::nt_obj_sig::ulong(call.args.a3)) { return Some(status); }
         let raw = hfi::server_handle(call.args.a0);
-        let flags = if hfi::is_magic(raw) { 0 } else {
+        let flags = if hfi::is_magic(raw, sched::nt_object::thread_token(&cur).is_some()) { 0 } else {
             let Some(flags) = table.flags(sched::nt_object::NtHandle::from_raw(raw)) else { return Some(STATUS_INVALID_HANDLE); };
             flags
         };
@@ -81,7 +81,7 @@ pub fn set_information(args: syscall::SyscallArgs) -> u64 {
     let mut record = [0u8; hfi::RECORD_BYTES];
     if uaccess::copy_from_user(&mut record, args.a2).is_err() { return STATUS_ACCESS_VIOLATION; }
     let raw = hfi::server_handle(args.a0);
-    if hfi::is_magic(raw) { return hfi::STATUS_ACCESS_DENIED; }
+    if hfi::is_magic(raw, sched::nt_object::thread_token(&cur).is_some()) { return hfi::STATUS_ACCESS_DENIED; }
     let table = cur.thread_group.nt_handles();
     match table.set_flags(sched::nt_object::NtHandle::from_raw(raw), hfi::flags_from_record(record)) {
         Some(()) => STATUS_SUCCESS,

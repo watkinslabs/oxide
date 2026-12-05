@@ -18,8 +18,11 @@ for admin in "$admin_root"/*; do
     age=$((now - $(stat -c %Y "$admin/gitdir")))
     limit=$((max_hours * 3600))
     # Refreshed = HEAD already contains the current origin/main; age counts only while it lags.
-    if [ "$age" -gt "$limit" ] && ! git -C "$linked_root" merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
-        branch=$(git -C "$linked_root" symbolic-ref --short -q HEAD || echo detached)
+    # Commit hooks export GIT_DIR for their own worktree. Clear it for linked
+    # queries or `git -C` still resolves HEAD/index through the caller.
+    linked_git=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$linked_root")
+    if [ "$age" -gt "$limit" ] && ! "${linked_git[@]}" merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
+        branch=$("${linked_git[@]}" symbolic-ref --short -q HEAD || echo detached)
         printf 'worktree-guard: STALE — %s branch=%s age=%ss limit=%ss\n' \
             "$linked_root" "$branch" "$age" "$limit" >&2
         stale=1

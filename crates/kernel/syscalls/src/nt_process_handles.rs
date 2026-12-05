@@ -21,11 +21,16 @@ pub(crate) const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x0000_0400;
 /// process namespace gains a cross-process owner. # C: O(log N)
 #[path = "nt_process_handles/next_thread.rs"]
 mod next_thread;
+#[path = "nt_process_handles/process_walk.rs"]
+mod process_walk;
 
 pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == syscall::nt::NtService::NtGetNextThread {
         return Some(next_thread::dispatch(call));
     }
+    if call.service == syscall::nt::NtService::NtGetNextProcess { return Some(process_walk::next(call)); }
+    if call.service == syscall::nt::NtService::NtSuspendProcess { return Some(process_walk::suspend_or_resume(call, true)); }
+    if call.service == syscall::nt::NtService::NtResumeProcess { return Some(process_walk::suspend_or_resume(call, false)); }
     if call.service == syscall::nt::NtService::TerminateProcess {
         let (process, status) = match syscall::nt::decode_terminate(call) {
             Ok(values) => values,
@@ -66,8 +71,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         _ => return None,
     };
     let type_access = if thread { &crate::nt_access::THREAD } else { &crate::nt_access::PROCESS };
-    let Some(access) = crate::nt_process_policy::process_granted_access(desired_access, type_access, SYNCHRONIZE)
-        .filter(|_| valid_object_attributes(attributes)) else { return Some(STATUS_INVALID_PARAMETER); };
+    if !valid_object_attributes(attributes) { return Some(STATUS_INVALID_PARAMETER); }
+    let access = match crate::nt_process_policy::process_granted_access(desired_access, type_access, SYNCHRONIZE) { Ok(access) => access, Err(status) => return Some(status) };
     let process_id = match uaccess::get_user_u64(client_id.as_u64()) { Ok(value) => value, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
     let Some(thread_id_address) = client_id.as_u64().checked_add(8) else { return Some(STATUS_INVALID_PARAMETER); };
     let thread_id = match uaccess::get_user_u64(thread_id_address) { Ok(value) => value, Err(_) => return Some(STATUS_INVALID_PARAMETER) };

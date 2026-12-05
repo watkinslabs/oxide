@@ -20,6 +20,7 @@ const SUCCESS: u64 = 0;
 const INVALID_PARAMETER: u64 = 0xc000_000d;
 const NO_MEMORY: u64 = 0xc000_0017;
 const ACCESS_DENIED: u64 = 0xc000_0022;
+const INVALID_HANDLE: u64 = 0xc000_0008;
 const CREATE_SUSPENDED: u32 = 1;
 const PS_CREATE_SUCCESS: u64 = 6;
 const PARAM_CURRENT_DIRECTORY_OFF: u64 = 0x38;
@@ -71,22 +72,41 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let attrs = match attrs::admit(&records, policy::inherits_process_handles(c.process_flags as u32)) {
         Ok(attrs) => attrs, Err(status) => return status,
     };
+    // The parent attribute names the process the child is created under:
+    // its handles, job chain, desktop and token, and the parent id the child
+    // reports. Without it the creator is the parent.
+    let parent = match attrs.parent {
+        Some(raw) => match crate::nt_job::resolve(cur.thread_group.nt_handles(), raw, sched::nt_object::NtObjectType::Process,
+            crate::nt_access::PROCESS_CREATE_PROCESS).and_then(|object| object.task().ok_or(INVALID_HANDLE)) {
+            Ok(task) => Some(task), Err(status) => return status,
+        },
+        None => None,
+    };
+    let parent_task: &sched::Task = parent.as_deref().unwrap_or(cur);
     // Job admission precedes any image work: a refused breakaway and a job
     // list naming a handle without the assignment right fail the creation.
     let breakaway = policy::requests_breakaway(c.process_flags as u32);
-    if breakaway && !sched::nt_object::breakaway_admitted(&cur.thread_group) { return ACCESS_DENIED; }
+    if breakaway && !sched::nt_object::breakaway_admitted(&parent_task.thread_group) { return ACCESS_DENIED; }
     let jobs = match attrs.job_list {
         Some(list) => match crate::nt_job::creation_jobs(cur.thread_group.nt_handles(), list.value,
             crate::nt_job_abi::job_list_count(list.size)) { Ok(jobs) => jobs, Err(status) => return status },
         None => Vec::new(),
     };
+    // An explicit token must allow query and primary assignment; the child
+    // runs a primary copy of it, or of its creator's process token.
+    let token = match attrs.token {
+        Some(raw) => match crate::nt_token::token_handle(cur, raw, crate::nt_access::TOKEN_QUERY | crate::nt_access::TOKEN_ASSIGN_PRIMARY) {
+            Ok((token, _)) => token, Err(status) => return status,
+        },
+        None => sched::nt_object::process_token(parent_task),
+    };
     let Some((image, image_path)) = image_paths(attrs.image_name) else { return INVALID_PARAMETER; };
     let Some((command, environment, current_directory, current_directory_handle, console_handle, standard_handles)) =
         process_parameters(c.process_parameters) else { return INVALID_PARAMETER; };
     let list = match attrs.handle_list { Some(record) => match handles::read_list(record) { Ok(list) => Some(list), Err(status) => return status }, None => None };
-    let handles = handles::plan(cur.thread_group.nt_handles(), policy::inherits_process_handles(c.process_flags as u32),
+    let handles = handles::plan(parent_task.thread_group.nt_handles(), policy::inherits_process_handles(c.process_flags as u32),
         list, console_handle, standard_handles);
-    let request = build::OwnedRequest { image, image_path, command, environment, current_directory,
+    let request = build::OwnedRequest { parent: parent.clone(), image, image_path, command, environment, current_directory,
         current_directory_handle, handles };
     let (child, continuation) = match build::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
     let table = cur.thread_group.nt_handles();
@@ -118,12 +138,13 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     }
     // The child joins its creator's job chain and the listed jobs last, so no
     // later failure can leave an unstarted process counted in a job.
-    if let Err(error) = sched::nt_object::place_new_process(&cur.thread_group, &child.thread_group,
+    if let Err(error) = sched::nt_object::place_new_process(&parent_task.thread_group, &child.thread_group,
         child.tgid.load(Ordering::Acquire), breakaway, &jobs) {
         let _ = table.close(thread);
         let _ = table.close(process);
         return crate::nt_job_abi::job_error_status(error);
     }
+    sched::nt_object::inherit_process_token(&child.thread_group, &token);
     let _ = continuation.take();
     sched::live::publish_new_task(&child);
     if policy::initial_thread_suspended(c.process_flags as u32, c.thread_flags as u32) { let _ = child.nt_suspend(); }

@@ -11,7 +11,7 @@ use super::status::{INVALID_PARAMETER, NOT_IMPLEMENTED, NOT_SUPPORTED};
 pub const DEFAULT_STATUS: u64 = NOT_IMPLEMENTED;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Record { HardErrorMode, AffinityMask, PriorityClass, BasePriority, PriorityBoost, StackAllocation, PowerThrottling, MakeSystem }
+pub enum Record { HardErrorMode, AffinityMask, PriorityClass, BasePriority, PriorityBoost, StackAllocation, PowerThrottling, MakeSystem, AccessToken, GrantAdminToken }
 
 pub const BASE_PRIORITY: u32 = 5;
 pub const ACCESS_TOKEN: u32 = 9;
@@ -26,6 +26,8 @@ pub const POWER_THROTTLING_STATE: u32 = 77;
 pub const MANAGE_WRITES_TO_EXECUTABLE_MEMORY: u32 = 83;
 pub const WINE_MAKE_PROCESS_SYSTEM: u32 = 1000;
 pub const WINE_GRANT_ADMIN_TOKEN: u32 = 1002;
+/// `PROCESS_ACCESS_TOKEN`: token handle and thread handle.
+pub const ACCESS_TOKEN_BYTES: u32 = 16;
 
 /// `ProcessWineMakeProcessSystem` record: the shutdown-event handle the call
 /// writes back into the caller's buffer.
@@ -65,8 +67,10 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         // No write-exception owner for executable memory on this kernel.
         #[cfg(target_arch = "aarch64")]
         MANAGE_WRITES_TO_EXECUTABLE_MEMORY => Some(Class::Unsupported(NOT_SUPPORTED)),
-        // No primary-token owner per process: tokens are built per open.
-        ACCESS_TOKEN | WINE_GRANT_ADMIN_TOKEN => Some(Class::Unsupported(NOT_IMPLEMENTED)),
+        // `PROCESS_ACCESS_TOKEN` (token, thread): the process's primary token.
+        ACCESS_TOKEN => decided(set(Exact(ACCESS_TOKEN_BYTES), Fault, Handle(SET)), Record::AccessToken),
+        // No record: the process is given an administrator token.
+        WINE_GRANT_ADMIN_TOKEN => decided(set(Variable, Skip, Handle(SET)), Record::GrantAdminToken),
         // No per-syscall instrumentation return hook in the dispatcher.
         INSTRUMENTATION_CALLBACK => Some(Class::Unsupported(NOT_IMPLEMENTED)),
         // Marks the named process system and answers the shutdown event (`31fl§6`).
