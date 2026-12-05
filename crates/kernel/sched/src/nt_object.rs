@@ -59,7 +59,7 @@ pub use system_process::{is_system, make_system, shutdown_event, Marking};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path, unlink,
     lookup_as, publish_as, resolve_symbolic_links_as, resolve_parent_symbolic_links_as, session_base_named_objects, NameLookupError,
     OBJ_CASE_INSENSITIVE, BASE_NAMED_OBJECTS, SESSIONS, SESSION_BNO_LINKS, SYSTEM_SESSION, DEFAULT_SESSION,
-    create_pipe_instance, lookup_directory, lookup_named, lookup_object, make_permanent, make_temporary, object_name, publish,
+    create_pipe_instance, published_pipe_name, lookup_directory, lookup_named, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_pipe_instance, release_temporary, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,
     MAX_SYMBOLIC_LINK_DEPTH};
 pub use object::{CompletionRefusal, DirWatch, DirWatchEnd, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE, FILE_SKIP_SET_USER_EVENT_ON_FAST_IO, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory};

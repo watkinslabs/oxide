@@ -195,3 +195,26 @@ pub(crate) fn query(endpoint: &NtPipeEndpoint, local: bool) -> Result<alloc::vec
     let words: alloc::vec::Vec<u32> = if local { endpoint.local_information()?.to_vec() } else { endpoint.modes()?.to_vec() };
     Ok(words.iter().flat_map(|word| word.to_le_bytes()).collect())
 }
+
+/// `FileNameInformation`/`FileStandardInformation` of a pipe end into
+/// `length` bytes at `information`; `None` for other classes. The status
+/// block carries the status and the bytes written. # C: O(name)
+pub(crate) fn file_information(endpoint: &NtPipeEndpoint, class: u32, information: u64, length: u32, io_status: u64) -> Option<u64> {
+    use crate::nt_pipe_info as info;
+    if !info::answers(class) { return None; }
+    if let Some(status) = info::length_status(class, length) { return Some(u64::from(status)); }
+    let local = match endpoint.local_information() { Ok(local) => local, Err(status) => return Some(u64::from(status)) };
+    let (status, bytes) = if class == info::FILE_NAME_INFORMATION {
+        let Some(name) = sched::nt_object::published_pipe_name(endpoint.pipe()) else { return Some(u64::from(STATUS_PIPE_DISCONNECTED)); };
+        info::name_information(&name, length as usize)
+    } else {
+        (STATUS_SUCCESS, info::standard_information(local[LOCAL_INBOUND_QUOTA], local[LOCAL_OUTBOUND_QUOTA], local[LOCAL_READ_AVAILABLE]).to_vec())
+    };
+    if uaccess::copy_to_user(information, &bytes).is_err() { return Some(u64::from(STATUS_ACCESS_VIOLATION)); }
+    crate::nt_file::write_io_status(io_status, u64::from(status), bytes.len() as u64);
+    Some(u64::from(status))
+}
+/// Word positions in `FILE_PIPE_LOCAL_INFORMATION`.
+const LOCAL_INBOUND_QUOTA: usize = 4;
+const LOCAL_READ_AVAILABLE: usize = 5;
+const LOCAL_OUTBOUND_QUOTA: usize = 6;

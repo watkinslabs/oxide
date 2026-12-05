@@ -136,6 +136,8 @@ mod nt_pipe;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_pipe_io;
 mod nt_pipe_name;
+// Name and standard information records of a pipe end.
+mod nt_pipe_info;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 mod nt_process_image;
 #[cfg(target_os = "oxide-kernel")]

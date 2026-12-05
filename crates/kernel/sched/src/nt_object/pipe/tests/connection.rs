@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use super::uapi::*;
 use super::*;
-use crate::nt_object::namespace::{create_pipe_instance, lookup_object, pipe_name, resolve_symbolic_links};
+use crate::nt_object::namespace::{create_pipe_instance, lookup_object, pipe_name, published_pipe_name, resolve_symbolic_links};
 use crate::nt_object::{IoCancel, IoOwner, NtObjectType};
 
 pub(super) type Log = Arc<Mutex<Vec<PipeResult>>>;
@@ -64,6 +64,18 @@ fn instance_admission_follows_disposition_sharing_and_limit() {
     assert!(lookup_object(path, NtObjectType::NamedPipe).is_some());
     drop(second);
     assert!(lookup_object(path, NtObjectType::NamedPipe).is_none());
+}
+
+/// FileNameInformation of a pipe end names the pipe below the device, as it
+/// was created; the name goes with the last server instance.
+#[test]
+fn a_published_pipe_reports_its_name_below_the_device() {
+    let path = "\\Device\\NamedPipe\\lrpc\\Name-Test";
+    let (pipe, _) = create_pipe_instance(path, config(true, 1), FILE_OPEN_IF).unwrap();
+    let server = NtPipeEndpoint::server(pipe.start_instance(), 0);
+    assert_eq!(published_pipe_name(&pipe).as_deref(), Some("lrpc\\Name-Test"));
+    drop(server);
+    assert_eq!(published_pipe_name(&pipe), None);
 }
 
 #[test]

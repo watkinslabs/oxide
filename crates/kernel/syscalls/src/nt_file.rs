@@ -790,6 +790,9 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         write_io_status(io_status, STATUS_SUCCESS, needed as u64);
         return STATUS_SUCCESS;
     }
+    if let Some(endpoint) = object.pipe_endpoint() {
+        if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status) { return status; }
+    }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     if class == FILE_MODE_INFORMATION {
         if length < core::mem::size_of::<u32>() as u32 {
