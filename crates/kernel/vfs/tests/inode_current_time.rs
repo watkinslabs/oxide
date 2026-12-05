@@ -10,7 +10,7 @@ mod common;
 
 use vfs::fs::FileSystem;
 use vfs::inode::InodeBuilder;
-use vfs::inode_times::{current_time, inode_set_ctime_current};
+use vfs::inode_times::{current_time, current_time_on, inode_set_ctime_current};
 use vfs::timespec::NSEC_PER_SEC;
 use vfs::{default_file_ops, default_inode_ops, mk_mode, FileType, InodeRef, SuperBlock, Timespec64};
 
@@ -56,6 +56,16 @@ fn sb_less_inode_keeps_full_precision() {
     let t = 3 * NSEC_PER_SEC as u64 + 999;
     assert_eq!(current_time(&node, t), Timespec64::new(3, 999),
         "anon inode has no s_time_gran to floor to");
+}
+
+#[test]
+fn explicit_superblock_snapshot_does_not_reacquire_the_inode_owner() {
+    let sb = sb_with_gran(1_000_000);
+    let node = node(None);
+    let t = 3 * NSEC_PER_SEC as u64 + 123_456_789;
+    assert!(node.i_sb().is_none(), "positive control inode has no implicit owner");
+    assert_eq!(current_time_on(Some(&sb), t), Timespec64::new(3, 123_000_000),
+        "the caller's pinned superblock supplies timestamp policy");
 }
 
 #[test]

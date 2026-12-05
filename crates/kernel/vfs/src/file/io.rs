@@ -148,20 +148,35 @@ impl File {
     /// gated. # C: O(1) or sleeps
     pub(crate) fn file_start_write(&self) -> KResult<SbWriteGuard> {
         if !matches!(self.inode.file_type(), FileType::Regular) {
-            return Ok(SbWriteGuard(None));
+            return Ok(SbWriteGuard { sb: None, started: false });
         }
-        match self.inode.i_sb() {
-            Some(sb) => if sb.sb_start_write() { Ok(SbWriteGuard(Some(sb))) } else { Err(VfsError::Erofs) },
-            None     => Ok(SbWriteGuard(None)),
-        }
+        let sb = self.inode.i_sb();
+        let started = match &sb {
+            Some(sb) if sb.sb_start_write() => true,
+            Some(_) => return Err(VfsError::Erofs),
+            None => false,
+        };
+        Ok(SbWriteGuard { sb, started })
     }
 
     /// `generic_write_check_limits`' superblock half: clamp `len` to what the
     /// filesystem's maximum file size leaves at `off`, or `EFBIG` when the
     /// write starts beyond it. An inode with no live superblock is unbounded.
     /// # C: O(1)
-    pub(crate) fn write_limit(&self, off: u64, len: usize) -> KResult<usize> {
-        match self.inode.i_sb() {
+    pub(crate) fn write_limit_after_start(&self, guard: &SbWriteGuard, off: u64,
+        len: usize) -> KResult<usize>
+    {
+        if matches!(self.inode.file_type(), FileType::Regular) {
+            return self.write_limit_on(guard.superblock(), off, len);
+        }
+        let sb = self.inode.i_sb();
+        self.write_limit_on(sb.as_deref(), off, len)
+    }
+
+    fn write_limit_on(&self, sb: Option<&crate::superblock::SuperBlock>, off: u64,
+        len: usize) -> KResult<usize>
+    {
+        match sb {
             Some(sb) => sb.generic_write_check_limits(off, len).ok_or(VfsError::Efbig),
             None     => Ok(len),
         }
@@ -209,6 +224,10 @@ impl File {
     /// the op is skipped. # C: O(1) + one backend inode writeback
     pub fn file_update_time(&self) {
         crate::inode_times::file_update_time(&self.inode);
+    }
+
+    pub(crate) fn file_update_time_on(&self, sb: Option<&crate::superblock::SuperBlock>) {
+        crate::inode_times::file_update_time_on(&self.inode, sb);
     }
 
     /// `lseek(2)` SEEK_SET / CUR / END. Returns the new position.
@@ -446,9 +465,15 @@ impl File {
 /// in-flight writer (`sb_writers()`); `Drop` releases it on every return/error
 /// path. `None` = not freeze-gated (anon file / no superblock / non-regular).
 /// # C: O(1)
-pub(crate) struct SbWriteGuard(Option<Arc<crate::superblock::SuperBlock>>);
+pub(crate) struct SbWriteGuard {
+    sb: Option<Arc<crate::superblock::SuperBlock>>,
+    started: bool,
+}
+impl SbWriteGuard {
+    pub(crate) fn superblock(&self) -> Option<&crate::superblock::SuperBlock> { self.sb.as_deref() }
+}
 impl Drop for SbWriteGuard {
     fn drop(&mut self) {
-        if let Some(sb) = self.0.take() { sb.sb_end_write(); }
+        if self.started { self.sb.as_ref().expect("started write has superblock").sb_end_write(); }
     }
 }

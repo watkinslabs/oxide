@@ -47,15 +47,15 @@ impl File {
             self.trace_write_erofs(b"pwrite_source");
             return Err(VfsError::Erofs);
         }
-        let _sbw = self.file_start_write()?;
+        let sbw = self.file_start_write()?;
         let pos = if self.flags().contains(OpenFlags::O_APPEND) {
             self.inode.size()
         } else { off as u64 };
-        let admitted = self.write_limit(pos, source.remaining())?;
+        let admitted = self.write_limit_after_start(&sbw, pos, source.remaining())?;
         let n = self.f_op.write_source_file(self, pos, source, admitted,
             self.flags().contains(OpenFlags::O_NONBLOCK))?;
         if n > 0 {
-            self.file_update_time();
+            self.file_update_time_on(sbw.superblock());
             super::fire_write_hook(&self.inode, &self.dentry);
             self.generic_write_sync(pos + n as u64, n, crate::file::SyncMode::default())?;
         }
@@ -108,10 +108,10 @@ impl File {
         if iocb.nowait && self.write_blocks() { return Err(VfsError::Eopnotsupp); }
         // Freeze admission (`file_start_write`); the guard releases on every
         // return path below.
-        let _sbw = self.file_start_write()?;
+        let sbw = self.file_start_write()?;
         let f = self.flags();
         let pos = if iocb.append { self.inode.size() } else { off as u64 };
-        let buf = &buf[..self.write_limit(pos, buf.len())?];
+        let buf = &buf[..self.write_limit_after_start(&sbw, pos, buf.len())?];
         let n = if iocb.atomic {
             self.f_op.atomic_write_file(self, pos, buf)?
         } else if f.contains(OpenFlags::O_DIRECT)
@@ -131,7 +131,7 @@ impl File {
             self.f_op.write(&self.inode, pos, buf)?
         };
         if n > 0 {
-            self.file_update_time();
+            self.file_update_time_on(sbw.superblock());
             super::fire_write_hook(&self.inode, &self.dentry);
             self.generic_write_sync(pos + n as u64, n, crate::file::SyncMode::default())?;
         }
@@ -168,7 +168,7 @@ impl File {
         // D27: admit as a sb-freeze in-flight writer (Linux `file_start_write`).
         // Frozen sb sleeps until thaw; guard's Drop runs `sb_end_write` on every
         // return/error path below.
-        let _sbw = self.file_start_write()?;
+        let sbw = self.file_start_write()?;
         #[cfg(feature = "debug-zram-lifecycle")]
         klog::write_raw(b"[ZRAM-TEST] vfs-write-sb\n");
         // FMODE_ATOMIC_POS: hold `f_pos_lock` across the offset pick (incl.
@@ -190,7 +190,7 @@ impl File {
         #[cfg(feature = "debug-zram-lifecycle")]
         klog::write_raw(b"[ZRAM-TEST] vfs-write-append\n");
         let off = if iocb.append { self.inode.size() } else { self.pos.load(Ordering::Acquire) };
-        let buf = &buf[..self.write_limit(off, buf.len())?];
+        let buf = &buf[..self.write_limit_after_start(&sbw, off, buf.len())?];
         // D2: dispatch through the cached `file->f_op` (snapshotted at open).
         let nonblock = f.contains(OpenFlags::O_NONBLOCK) || iocb.nowait;
         let n = if iocb.atomic {
@@ -215,7 +215,7 @@ impl File {
         drop(pos_guard); // release before the (possibly lock-taking) inotify hook
         // inotify IN_MODIFY hook (no-op when nothing installed).
         if n > 0 {
-            self.file_update_time();
+            self.file_update_time_on(sbw.superblock());
             super::fire_write_hook(&self.inode, &self.dentry);
             self.generic_write_sync(off + n as u64, n, crate::file::SyncMode::default())?; // `generic_write_sync`
         }

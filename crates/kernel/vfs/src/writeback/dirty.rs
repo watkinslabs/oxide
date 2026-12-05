@@ -90,7 +90,14 @@ pub fn sync_lazytime_on(sb: Option<&crate::superblock::SuperBlock>, inode: &Inod
 pub fn inode_update_time(inode: &InodeRef, now: Timespec64, s_flags: u32, now_ns: u64)
     -> KResult<()>
 {
-    let lazytime = inode.i_sb().is_some_and(|sb| sb.is_lazytime());
+    let sb = inode.i_sb();
+    inode_update_time_on(sb.as_deref(), inode, now, s_flags, now_ns)
+}
+
+pub fn inode_update_time_on(sb: Option<&crate::superblock::SuperBlock>, inode: &InodeRef,
+    now: Timespec64, s_flags: u32, now_ns: u64) -> KResult<()>
+{
+    let lazytime = sb.is_some_and(|sb| sb.is_lazytime());
     if is_eager_timestamp(lazytime) {
         inode.update_time(now, s_flags)?;
         // A deferral outstanding from before the mount was remounted
@@ -99,11 +106,11 @@ pub fn inode_update_time(inode: &InodeRef, now: Timespec64, s_flags: u32, now_ns
         // Linux's `I_DIRTY_INODE` supersede, and keeps the flip from leaving a
         // debt bit that no forcing point owes anything for.
         if inode.i_state() & crate::inode::I_DIRTY_TIME != 0 {
-            mark_inode_dirty(inode, I_DIRTY_SYNC, now_ns);
+            mark_inode_dirty_on(sb, inode, I_DIRTY_SYNC, now_ns);
         }
         return Ok(());
     }
     generic_update_time(inode, now, s_flags)?;
-    mark_inode_dirty(inode, time_dirty_flag(lazytime), now_ns);
+    mark_inode_dirty_on(sb, inode, time_dirty_flag(lazytime), now_ns);
     Ok(())
 }

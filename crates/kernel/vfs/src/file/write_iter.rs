@@ -23,20 +23,22 @@ impl File {
             self.trace_write_erofs(_trace);
             return Err(VfsError::Erofs);
         }
-        let _sbw = self.file_start_write()?;
+        let sbw = self.file_start_write()?;
         let f = self.flags();
         let nonblock = f.contains(OpenFlags::O_NONBLOCK);
         let pos_guard = if self.atomic_pos() { Some(self.f_pos_lock.lock()) } else { None };
         let is_append = f.contains(OpenFlags::O_APPEND);
         let append_guard = if is_append && self.atomic_pos() { Some(self.inode.inode_lock()) } else { None };
         let base = if is_append { self.inode.size() } else { self.pos.load(Ordering::Acquire) };
-        let admitted = if requested == 0 { 0 } else { self.write_limit(base, requested)? };
+        let admitted = if requested == 0 { 0 } else {
+            self.write_limit_after_start(&sbw, base, requested)?
+        };
         let total = if admitted == 0 { 0 } else { dispatch(base, admitted, nonblock)? };
         if self.f_op.write_advances_pos() { self.pos.store(base + total as u64, Ordering::Release); }
         drop(append_guard);
         drop(pos_guard);
         if total > 0 {
-            self.file_update_time();
+            self.file_update_time_on(sbw.superblock());
             fire_write_hook(&self.inode, &self.dentry);
             self.generic_write_sync(base + total as u64, total, crate::file::SyncMode::default())?;
         }
