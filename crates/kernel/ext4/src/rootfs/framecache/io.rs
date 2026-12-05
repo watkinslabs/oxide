@@ -6,6 +6,41 @@ pub(crate) enum SourceWrite {
 }
 
 impl Ext4FrameStore {
+    /// Pin and lock a published cache page for buffered I/O. The resident hit
+    /// lookup acquires the transient object pin under the same index lock;
+    /// only a miss enters the fill path. # C: O(log N) hit
+    pub(super) fn lock_cache_page(&self, idx: u64) -> KResult<u64> {
+        loop {
+            let resident = {
+                let pages = self.pages.lock();
+                pages.get(&idx).map(|page| {
+                    // SAFETY: `pages` keeps the published object reference live
+                    // until this transient I/O reference has been acquired.
+                    unsafe { pmm::setup::inc_object_ref(page.pa); }
+                    page.pa
+                })
+            };
+            let Some(pa) = resident else { self.ensure_page(idx)?; continue; };
+            if !pmm::setup::lock_page(pa) {
+                // SAFETY: page validation failed before taking a lock. Release
+                // exactly the transient reference acquired under pages above.
+                unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
+                return Err(VfsError::Eio);
+            }
+            if self.pages.lock().get(&idx).map(|page| page.pa) == Some(pa) { return Ok(pa); }
+            let _ = pmm::setup::unlock_page(pa);
+            // SAFETY: release the transient non-PTE pin acquired above.
+            unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
+        }
+    }
+
+    /// Finish one `lock_cache_page` transaction. # C: O(1)
+    pub(super) fn unlock_cache_page(&self, pa: u64) {
+        let _ = pmm::setup::unlock_page(pa);
+        // SAFETY: exactly matches the transient non-PTE pin from lock_cache_page.
+        unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
+    }
+
     /// Zero initialized mappings through the canonical plaintext page cache.
     /// Holes and unwritten extents already read as zero and stay uninstantiated.
     /// Caller holds mapping exclusion exclusively. # C: O(mapped blocks)

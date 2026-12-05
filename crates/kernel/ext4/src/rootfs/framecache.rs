@@ -126,6 +126,8 @@ pub(crate) struct Ext4FrameStore {
     /// `page_mkwrite` immediately before a shared mapping becomes writable;
     /// read-side frame lookup remains clean.
     dirty: Spinlock<BTreeMap<u64, u8>, TaskListClass>,
+    #[cfg(test)]
+    dirty_inode_publications: AtomicU32,
     pub(crate) delayed: crate::extent_rw::delalloc::DelayedBlocks,
     /// Per-index writeback references. A page can be dirtied and queued again
     /// while an earlier flush is still copying it, so this is a count rather
@@ -179,6 +181,8 @@ impl Ext4FrameStore {
             readahead_queued: AtomicBool::new(false),
             pages: Spinlock::new(BTreeMap::new()),
             dirty: Spinlock::new(BTreeMap::new()),
+            #[cfg(test)]
+            dirty_inode_publications: AtomicU32::new(0),
             delayed: crate::extent_rw::delalloc::DelayedBlocks::new(),
             writeback: Spinlock::new(BTreeMap::new()),
             me: Spinlock::new(Weak::new()),
@@ -435,40 +439,6 @@ impl Ext4FrameStore {
         #[cfg(feature = "debug-fillverify")]
         self.sums.lock().insert(idx, fsum);
         Ok(pa)
-    }
-
-    /// Pin and lock a published cache page for buffered I/O.  The object pin
-    /// closes lookup versus reclaim; the PMM page lock serializes this I/O
-    /// with clean eviction and writeback state transitions.  The caller owns
-    /// one object pin and the page lock on success.
-    fn lock_cache_page(&self, idx: u64) -> KResult<u64> {
-        loop {
-            let pa = self.ensure_page(idx)?;
-            {
-                let pages = self.pages.lock();
-                if pages.get(&idx).map(|page| page.pa) != Some(pa) { continue; }
-                // SAFETY: `pages` proves the store's object reference exists
-                // until this transient I/O reference has been acquired.
-                unsafe { pmm::setup::inc_object_ref(pa); }
-            }
-            if !pmm::setup::lock_page(pa) {
-                // SAFETY: page validation failed before taking a lock. Release
-                // exactly the transient reference acquired under pages above.
-                unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
-                return Err(VfsError::Eio);
-            }
-            if self.pages.lock().get(&idx).map(|page| page.pa) == Some(pa) { return Ok(pa); }
-            let _ = pmm::setup::unlock_page(pa);
-            // SAFETY: release the transient non-PTE pin acquired above.
-            unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
-        }
-    }
-
-    /// Finish one `lock_cache_page` transaction. # C: O(1)
-    fn unlock_cache_page(&self, pa: u64) {
-        let _ = pmm::setup::unlock_page(pa);
-        // SAFETY: exactly matches the transient non-PTE pin from lock_cache_page.
-        unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
     }
 
     /// Set the authoritative in-memory `size` (truncate/fallocate: the size

@@ -281,6 +281,10 @@ pub(crate) fn sys_poll_deadline(fds_ptr: u64, nfds: u64, deadline_ns: Option<u64
 }
 
 fn poll_no_fds(cur: &sched::Task, deadline_ns: Option<u64>) -> i64 {
+    let timed_out = deadline_ns.map(|dl| monotonic_ns() >= dl).unwrap_or(false);
+    if let Some(out) = wait_verdict(0, timed_out, deliverable_signal_pending(cur)) {
+        return out;
+    }
     let waiter = PollWaiter::new();
     loop {
         let observed = waiter.generation();

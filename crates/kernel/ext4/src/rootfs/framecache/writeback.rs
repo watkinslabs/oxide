@@ -380,6 +380,21 @@ mod tests {
     }
 
     #[test]
+    fn repeated_writes_publish_inode_dirt_only_on_the_clean_to_dirty_transition() {
+        let store = store();
+        store.mark_dirty(7, 0b01);
+        store.mark_dirty(7, 0b10);
+        store.mark_dirty(7, 0b11);
+        assert_eq!(store.dirty_inode_publications.load(Ordering::Relaxed), 1);
+        let pages = store.take_dirty_window(7 * PG as u64, 8 * PG as u64);
+        store.finish_pages(&pages, Default::default());
+        store.mark_dirty(7, 0b01);
+        assert_eq!(store.dirty_inode_publications.load(Ordering::Relaxed), 2);
+        let pages = store.take_dirty_window(7 * PG as u64, 8 * PG as u64);
+        store.finish_pages(&pages, Default::default());
+    }
+
+    #[test]
     fn completion_preserves_retry_and_other_writeback_state() {
         let store = store();
         let weak = Arc::downgrade(&store);

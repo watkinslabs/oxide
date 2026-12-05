@@ -10,6 +10,9 @@ use vfs::{Dentry, FdTable, File, FileOps, FileType, InodeBuilder, OpenFlags,
 mod poll {
     pub mod poll_common {
         use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicU32, Ordering};
+
+        static NEW_CALLS: AtomicU32 = AtomicU32::new(0);
 
         /// Return the hosted schedule clock. # C: O(1)
         pub fn monotonic_ns() -> u64 { 0 }
@@ -17,7 +20,7 @@ mod poll {
         pub struct PollWaiter;
         impl PollWaiter {
             /// Allocate the hosted waiter adapter. # C: O(1)
-            pub fn new() -> Arc<Self> { Arc::new(Self) }
+            pub fn new() -> Arc<Self> { NEW_CALLS.fetch_add(1, Ordering::Relaxed); Arc::new(Self) }
             /// Accept one hosted subscription. # C: O(1)
             pub fn subscribe(self: &Arc<Self>, _subs: &vfs::PollSubscribers) {}
             /// Remove one hosted subscription. # C: O(1)
@@ -29,6 +32,9 @@ mod poll {
                 panic!("ownership schedule unexpectedly parked");
             }
         }
+
+        pub fn reset_new_calls() { NEW_CALLS.store(0, Ordering::Relaxed); }
+        pub fn new_calls() -> u32 { NEW_CALLS.load(Ordering::Relaxed) }
     }
 }
 
@@ -87,7 +93,18 @@ fn begin_test() -> MutexGuard<'static, ()> {
     production_poll::set_post_snapshot_hook(None);
     production_poll::set_test_current(None);
     *GATES.lock().unwrap() = None;
+    poll::poll_common::reset_new_calls();
     guard
+}
+
+#[test]
+fn zero_timeout_with_no_fds_returns_without_allocating_a_waiter() {
+    let _guard = begin_test();
+    install_current(Arc::new(FdTable::new()));
+    let args = SyscallArgs { a0: 0, a1: 0, a2: 0, ..SyscallArgs::default() };
+    assert_eq!(production_poll::sys_poll(&args), 0);
+    assert_eq!(poll::poll_common::new_calls(), 0);
+    production_poll::set_test_current(None);
 }
 
 fn close_and_reuse() {
