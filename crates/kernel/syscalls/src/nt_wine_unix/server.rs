@@ -43,6 +43,13 @@ pub(super) fn wine_handle_flags(attributes: u32) -> u32 {
     if attributes & WINE_OBJ_INHERIT != 0 { NT_HANDLE_INHERIT } else { 0 }
 }
 
+/// Rights a handle made from a Unix descriptor records: the file mapping of
+/// the request, exactly as an open by name. An unmapped `GENERIC_READ`
+/// admitted no read at all; no right at all is `STATUS_ACCESS_DENIED`. # C: O(1)
+pub(super) fn fd_handle_access(access: u32) -> Result<u32, u64> {
+    crate::nt_access::open_access(&crate::nt_access::FILE, access)
+}
+
 #[cfg(target_os = "oxide-kernel")]
 pub(super) fn unix_fd_to_handle(args: u64) -> u64 {
     let Ok(fd) = uaccess::get_user_u32(args) else { return STATUS_INVALID_PARAMETER; };
@@ -55,8 +62,9 @@ pub(super) fn unix_fd_to_handle(args: u64) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     let Some(fdt) = cur.clone_fd_table() else { return STATUS_INVALID_PARAMETER; };
     let Ok(file) = fdt.get(fd as i32) else { return STATUS_INVALID_HANDLE; };
+    let granted = match fd_handle_access(access) { Ok(granted) => granted, Err(status) => return status };
     let object = cur.thread_group.nt_handles().new_file(file);
-    let Some(handle) = cur.thread_group.nt_handles().insert(object, access) else { return STATUS_INVALID_HANDLE; };
+    let Some(handle) = cur.thread_group.nt_handles().insert(object, granted) else { return STATUS_INVALID_HANDLE; };
     if cur.thread_group.nt_handles().set_flags(handle, wine_handle_flags(attributes)).is_none() {
         let _ = cur.thread_group.nt_handles().close(handle);
         return STATUS_INVALID_HANDLE;

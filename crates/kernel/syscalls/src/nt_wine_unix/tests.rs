@@ -180,6 +180,20 @@ fn fd_to_handle_preserves_only_the_reference_inherit_attribute() {
 }
 
 #[test]
+fn fd_to_handle_records_the_file_mapping_of_the_request() {
+    const FILE_READ_DATA: u32 = 0x0001;
+    const FILE_WRITE_DATA: u32 = 0x0002;
+    const FILE_ALL_ACCESS: u32 = 0x001f_01ff;
+    // wine_server_fd_to_handle(fd, GENERIC_READ, ...) must admit ReadFile.
+    let read = fd_handle_access(crate::nt_access::GENERIC_READ).unwrap();
+    assert_eq!(read & FILE_READ_DATA, FILE_READ_DATA);
+    assert_eq!(read & crate::nt_access::GENERIC_READ, 0);
+    assert_eq!(fd_handle_access(crate::nt_access::GENERIC_WRITE).unwrap() & FILE_WRITE_DATA, FILE_WRITE_DATA);
+    assert_eq!(fd_handle_access(crate::nt_access::MAXIMUM_ALLOWED), Ok(FILE_ALL_ACCESS));
+    assert_eq!(fd_handle_access(0), Err(crate::nt_access::STATUS_ACCESS_DENIED));
+}
+
+#[test]
 fn the_runtime_handle_reaches_its_function_with_no_published_table() {
     // No Unix-side object has published a table in this address space.
     // The runtime's own calls are served by the kernel's function table
