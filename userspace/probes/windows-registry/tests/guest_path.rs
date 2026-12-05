@@ -1,0 +1,205 @@
+//! The guest's registry path, hosted (KI-1645): a machine service over a
+//! fresh machine hive, an account service over the account hive a boot left
+//! behind, and the kernel's own frames, token enclosure and link-reparse
+//! reissue driving them as kernelbase drives `NtCreateKey`/`NtOpenKeyEx`.
+extern crate alloc;
+
+#[allow(dead_code)]
+#[path = "../../../../crates/kernel/syscalls/src/nt_registry_frames.rs"]
+mod frames;
+
+use frames::{decode_reply, frame_as, frame_create, frame_key, frame_open, frame_set, resolve_reparse, Reply};
+use std::{io::{Read, Write}, num::NonZeroUsize, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, sync::atomic::{AtomicU32, Ordering}};
+use syscall::{registry_path, registry_wire};
+use windows_registry::{ntsec::Subject, serve_listener, Hive, Peers, RegistryStore, Role, ServerLimits};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+const LIMITS: ServerLimits = ServerLimits { max_clients: NonZeroUsize::new(16).unwrap() };
+const MAX: u32 = 0x0200_0000;
+const OBJECT_NAME_NOT_FOUND: u64 = registry_wire::ERROR_MISSING_KEY as u64;
+
+/// Machine and account services as the guest runs them; `account_db` is the
+/// account hive to serve (copied), `machine_peer` whom the machine service
+/// sees connecting (the account service's identity).
+struct Guest { base: PathBuf, account: PathBuf }
+impl Guest {
+    fn start(account_db: Option<&str>, machine_peer: Subject) -> Self {
+        let base = std::env::temp_dir().join(format!("oxide-guest-path-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&base); std::fs::create_dir_all(&base).unwrap();
+        let machine = base.join("machine.sock"); let account = base.join("account.sock");
+        let store = RegistryStore::open_exclusive(&base.join("machine.db"), Hive::Machine).unwrap();
+        let listener = UnixListener::bind(&machine).unwrap();
+        std::thread::spawn(move || serve_listener(listener, store, LIMITS, Role::Machine { peers: Peers::As(machine_peer) }));
+        if let Some(db) = account_db { std::fs::copy(db, base.join("account.db")).unwrap(); }
+        let store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
+        let listener = UnixListener::bind(&account).unwrap();
+        let role = Role::Account { machine: machine.clone() };
+        std::thread::spawn(move || serve_listener(listener, store, LIMITS, role));
+        Self { base, account }
+    }
+}
+impl Drop for Guest { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.base); } }
+
+/// One process's kernel registry endpoint: frames enclosed with its token.
+struct Kernel { stream: UnixStream, token: Vec<u8>, own: String, trace: Vec<String> }
+#[derive(Clone)]
+struct Target { root: u8, relative: Option<u64>, name: String }
+
+impl Kernel {
+    fn new(guest: &Guest, token: Subject) -> Self {
+        let own = token.user.to_string();
+        Self { stream: UnixStream::connect(&guest.account).unwrap(), token: token.encode().unwrap(), own, trace: Vec::new() }
+    }
+    fn transact(&mut self, frame: &[u8]) -> Option<Reply> {
+        let frame = frame_as(&self.token, frame);
+        self.stream.write_all(&(frame.len() as u32).to_le_bytes()).unwrap(); self.stream.write_all(&frame).unwrap();
+        let mut length = [0u8; 4]; self.stream.read_exact(&mut length).unwrap();
+        let mut reply = vec![0u8; u32::from_le_bytes(length) as usize]; self.stream.read_exact(&mut reply).unwrap();
+        decode_reply(&reply)
+    }
+    fn resolve(&mut self, first: Target, frame: impl Fn(&Target) -> Vec<u8>) -> Result<Reply, u64> {
+        let own = self.own.clone();
+        let this = core::cell::RefCell::new(self);
+        let out = resolve_reparse(first, &own, |target| {
+            let mut me = this.borrow_mut(); let reply = me.transact(&frame(target));
+            me.trace.push(format!("{} {:?} -> {:?}", target.root, target.name, reply)); reply
+        }, |_, root, name| Some(Target { root, relative: None, name }));
+        out.map(|(reply, _)| reply)
+    }
+    /// `NtOpenKeyEx` of an absolute name (`\Registry\...`) or below `relative`.
+    fn open(&mut self, relative: Option<u64>, name: &str) -> Result<u64, u64> { self.open_with(relative, name, 0) }
+    fn open_with(&mut self, relative: Option<u64>, name: &str, options: u32) -> Result<u64, u64> {
+        let target = match relative {
+            None => { let (root, within) = registry_path::classify_absolute(name, &self.own.clone())?; Target { root, relative: None, name: within } }
+            Some(key) => Target { root: registry_path::ROOT_MACHINE, relative: Some(key), name: registry_path::classify_relative(name)? },
+        };
+        match self.resolve(target, |t| frame_open(t.root, t.relative, &t.name, MAX, options))? {
+            Reply::Handle { handle, .. } => Ok(handle),
+            other => Err(status(other)),
+        }
+    }
+    /// `NtCreateKey` below `relative` with `options`.
+    fn create(&mut self, relative: u64, name: &str, options: u32) -> Result<u64, u64> {
+        let target = Target { root: registry_path::ROOT_MACHINE, relative: Some(relative), name: registry_path::classify_relative(name)? };
+        match self.resolve(target, |t| frame_create(t.root, t.relative, &t.name, options, MAX, &[], ""))? {
+            Reply::Created { handle, .. } => Ok(handle),
+            other => Err(status(other)),
+        }
+    }
+    /// `NtCreateKey` of an absolute name.
+    fn create_absolute(&mut self, name: &str, options: u32) -> Result<u64, u64> {
+        let (root, within) = registry_path::classify_absolute(name, &self.own.clone())?;
+        match self.resolve(Target { root, relative: None, name: within }, |t| frame_create(t.root, t.relative, &t.name, options, MAX, &[], ""))? {
+            Reply::Created { handle, .. } => Ok(handle),
+            other => Err(status(other)),
+        }
+    }
+    /// win32u `reg_create_key` with no root: the whole absolute name; on a
+    /// missing intermediate, `\Registry\<hive>` then each element below
+    /// it, link options only on the last.
+    fn win32u_create(&mut self, name: &str, options: u32) -> Result<u64, u64> {
+        match self.create_absolute(name, options) { Err(OBJECT_NAME_NOT_FOUND) => {} other => return other }
+        let rest = name.strip_prefix(r"\Registry\").unwrap();
+        let mut elements = rest.split('\\');
+        let hive = elements.next().unwrap();
+        let mut current = self.create_absolute(&format!(r"\Registry\{hive}"), options & !(registry_wire::REG_OPTION_CREATE_LINK | registry_wire::REG_OPTION_OPEN_LINK))?;
+        let elements: Vec<&str> = elements.collect();
+        for (index, element) in elements.iter().enumerate() {
+            let options = if index + 1 < elements.len() { options & !(registry_wire::REG_OPTION_CREATE_LINK | registry_wire::REG_OPTION_OPEN_LINK) } else { options };
+            let key = self.create(current, element, options)?;
+            self.close(current); current = key;
+        }
+        Ok(current)
+    }
+    fn close(&mut self, key: u64) { let _ = self.transact(&frame_key(registry_wire::CLOSE, key)); }
+    /// kernelbase `RegCreateKeyExW`: the whole name; on a missing
+    /// intermediate the longest existing prefix opened element by element,
+    /// then each remaining element created.
+    fn reg_create(&mut self, root: u64, name: &str, options: u32) -> Result<u64, u64> {
+        match self.create(root, name, options) { Err(OBJECT_NAME_NOT_FOUND) => {} other => return other }
+        let elements: Vec<&str> = name.split('\\').filter(|e| !e.is_empty()).collect();
+        let mut current = root; let mut at = 0;
+        while at < elements.len() {
+            let options = if at + 1 < elements.len() { 0 } else { options & registry_wire::REG_OPTION_OPEN_LINK };
+            match self.open_with(Some(current), elements[at], options) {
+                Ok(key) => { if current != root { self.close(current); } current = key; at += 1; }
+                Err(OBJECT_NAME_NOT_FOUND) => break,
+                Err(status) => return Err(status),
+            }
+        }
+        while at < elements.len() {
+            let options = if at + 1 < elements.len() { options & !registry_wire::REG_OPTION_CREATE_LINK } else { options };
+            let key = self.create(current, elements[at], options)?;
+            if current != root { self.close(current); }
+            current = key; at += 1;
+        }
+        Ok(current)
+    }
+}
+
+/// A service failure code; anything else is a malformed reply. Path
+/// classification statuses pass through as NTSTATUS values.
+fn status(reply: Reply) -> u64 { match reply { Reply::Failure(code) => u64::from(code), _ => 0xc000_0001 } }
+
+/// The guest's failing operations, in boot order: SetComputerNameEx's
+/// keys, services' volatile ServiceCurrent then its database root, the
+/// probe's reg.exe add, the class registrations mfplat and setupapi write.
+fn guest_sequence(kernel: &mut Kernel) -> Vec<(String, Result<u64, u64>)> {
+    let hklm = kernel.open(None, r"\Registry\Machine").expect("HKLM");
+    let mut out = Vec::new();
+    // win32u's registrations, in its own order: the hardware-profile and
+    // control roots non-volatile first, then a source's volatile key.
+    out.push(("win32u config".into(), kernel.win32u_create(r"\Registry\Machine\System\CurrentControlSet\Hardware Profiles\Current", 0)));
+    out.push(("win32u enum".into(), kernel.win32u_create(r"\Registry\Machine\System\CurrentControlSet\Enum", 0)));
+    out.push(("win32u control".into(), kernel.win32u_create(r"\Registry\Machine\System\CurrentControlSet\Control", 0)));
+    out.push(("win32u video".into(), kernel.win32u_create(r"\Registry\Machine\System\CurrentControlSet\Control\Video\{00000000-0000-0000-0000-000000000000}\0000", registry_wire::REG_OPTION_VOLATILE)));
+    // The installer's link keys (setupapi: REG_OPTION_OPEN_LINK |
+    // REG_OPTION_CREATE_LINK, then SymbolicLinkValue REG_LINK, no NUL).
+    let links = std::fs::read_to_string("/home/nd/oxide/lane-scratch/B3925/extract/wineinf-links.txt").unwrap_or_default();
+    for line in links.lines() {
+        let Some((name, target)) = line.split_once('|') else { continue };
+        let target = target.trim_matches('"');
+        let created = kernel.reg_create(hklm, name, registry_wire::REG_OPTION_OPEN_LINK | registry_wire::REG_OPTION_CREATE_LINK);
+        if let Ok(key) = created {
+            let data: Vec<u8> = target.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let set = kernel.transact(&frame_set(key, registry_wire::SYMBOLIC_LINK_VALUE, registry_wire::REG_LINK, &data));
+            if set != Some(Reply::Success) { out.push((format!("set link {name}"), Err(0xdead))); }
+            kernel.close(key);
+        }
+        out.push((format!("link {name}"), created));
+    }
+    for (name, options) in [
+        (r"System\CurrentControlSet\Services\Tcpip\Parameters", 0),
+        (r"System\CurrentControlSet\Control\ComputerName\ComputerName", 0),
+        (r"SYSTEM\CurrentControlSet\Control\ServiceCurrent", registry_wire::REG_OPTION_VOLATILE),
+        (r"System\CurrentControlSet\Services", 0),
+        (r"SYSTEM\CurrentControlSet\Control\B3925Probe", 0),
+        (r"System\CurrentControlSet\Enum\ROOT\WINE\winebus", 0),
+        (r"Software\Microsoft\Windows\CurrentVersion\Internet Settings\ZoneMap\ProtocolDefaults", 0),
+        (r"Software\Classes\MediaFoundation\Transforms\{00000000-0000-0000-0000-000000000000}", 0),
+    ] {
+        out.push((name.to_string(), kernel.reg_create(hklm, name, options)));
+    }
+    out
+}
+
+#[test]
+fn guest_registry_sequence_as_root_and_as_the_account() {
+    let extracted = "/home/nd/oxide/lane-scratch/B3925/extract/registry.db";
+    let account_db = std::path::Path::new(extracted).exists().then_some(extracted);
+    let mut failures = Vec::new();
+    // SAFETY: getuid/getgid read this process's credentials and cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    for (label, token) in [("uid0", Subject::from_unix(0, 0, &[])), ("account", Subject::from_unix(uid, gid, &[]))] {
+        // The machine service sees the account service, which runs as root
+        // for setup and as the account in a session.
+        let peer = if label == "uid0" { Subject::from_unix(0, 0, &[]) } else { Subject::from_unix(uid, gid, &[]) };
+        let guest = Guest::start(account_db, peer);
+        let mut kernel = Kernel::new(&guest, token);
+        for (name, result) in guest_sequence(&mut kernel) {
+            eprintln!("{label} {name}: {result:x?}");
+            if label == "uid0" && result.is_err() { failures.push(format!("{label} {name}: {result:x?}\n{}", kernel.trace.join("\n"))); }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
