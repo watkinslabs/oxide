@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 746** — 733 `OPEN`, 13 `IN-PROGRESS`.
+**Live issue count: 747** — 734 `OPEN`, 13 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1190,3 +1190,4 @@ representation, including every subauthority.
 | KI-1599 | OPEN | DEFECT | med | Pending pipe/driver ops of an exiting thread are not cancelled; closing a process last handle to a shared object does not cancel its IOCP asyncs (audit C:P14, C:P16) | io_cancel.rs has no thread-exit or per-process-close caller. Reference cancel_terminating_thread_asyncs / async_close_obj_handle. | B3919-nt-file-pipe-io-divergences |
 | KI-1600 | OPEN | DEFECT | med | Sync remaining: wait race returns wrong index/ALERTED (D:5.2), Linux signal aborts non-alertable wait (5.3), remove hand-off steal (5.5), completion/file/pipe handles not waitable (5.7, 5.33), timer APC/cancel/period/cross-process wake (5.24-5.28), missing query services (5.29), signal-and-wait kinds/atomicity (5.30-5.31) | Rows from part-5 audit not re-verified this lane except as noted; each needs the dispatcher owner. Not attempted. | B3919-nt-file-pipe-io-divergences |
 | KI-1601 | OPEN | DEFECT | med | mapped_file_lifetime hosted test fails: anonymous_mapping_transfers_the_creator_reference_to_the_file expects i_count 0 after dropping the backing, observes 2, and the test binary then hangs | cargo test -p syscalls --test mapped_file_lifetime on B3919 after merging origin/main 2d21efe07; branch touches no file the test includes (mmap_file.rs, anon_dname.rs, vfs). Memory/VFS lifetime area; left untouched. | B3919-nt-file-pipe-io-divergences |
+| KI-1602 | OPEN | COVERAGE | med | syscalls integration targets red once the test build compiles again: native_process_identity (2), nt_system_metrics (1), quota_block_* (classic 9, dispatch 7, freeze 2, quotaon 5, readonly 5, unknown 3, xfs 8, xfs_qstat 1), quota_xfs_onoff_unsupported (1), mapped_file_lifetime (KI-1601); nt_window_caret_publisher, ppoll_sigmask_hosted, pselect6_sigmask_hosted gave no result within 120 s | Per-target cargo test -p syscalls --test <t> on B3919 after the KI-1593 build fix (merged origin/main 2d21efe07). None of these targets includes a file B3919 changed; failures were hidden while the crate test build failed. Not diagnosed. | B3919-nt-file-pipe-io-divergences |
