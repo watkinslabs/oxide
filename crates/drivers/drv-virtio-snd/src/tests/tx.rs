@@ -36,7 +36,7 @@ fn tx_completion_work_owns_reaping_and_the_pointer_only_reads() {
     };
     let mut txq = virtio::VirtioSplitQueue::new(resource, 0).unwrap();
     let mut ring = Ring::new(PERIOD, BUFFER, BUFFER, QUEUE_SIZE as u32).unwrap();
-    ring.wrote(BUFFER as usize);
+    ring.set_appl(u64::from(BUFFER));
     let mut heads = [0u16; 4];
     for head in heads.iter_mut() {
         *head = txq.submit_no_kick(&[virtio::SplitQueueSeg { dma: 0x1000, len: PERIOD, device_writes: false }]).unwrap();

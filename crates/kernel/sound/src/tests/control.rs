@@ -23,13 +23,13 @@ fn yes(_owner: crate::SoundOwnerKey) -> bool { true }
 fn pause(_owner: crate::SoundOwnerKey, _pause: bool) -> bool { true }
 fn no_pointer(_owner: crate::SoundOwnerKey) -> Option<u64> { None }
 fn trigger(_owner: crate::SoundOwnerKey, _start: bool) -> bool { true }
-fn submit(_owner: crate::SoundOwnerKey, b: &[u8]) -> usize { b.len() }
+fn copy(_owner: crate::SoundOwnerKey, _off: u64, _b: &[u8]) -> bool { true }
 fn recv(_owner: crate::SoundOwnerKey, b: &mut [u8]) -> usize { b.len() }
 
 static TEST_OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, config: cfg, pcm_caps: caps, cap_caps: caps, hw_limits: limits, info_flags: info_flags, period_bytes: period,
     pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_pause: pause, pcm_drain: yes,
-    pcm_pointer: no_pointer, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_pointer: no_pointer, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: trigger, cap_pointer: no_pointer,
     cap_hw_free: yes, pcm_recv: recv,
 };

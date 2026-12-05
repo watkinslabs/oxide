@@ -69,16 +69,6 @@ pub fn encode(entry: &Bdle) -> [u32; 4] {
      if entry.ioc { BDL_IOC } else { 0 }]
 }
 
-/// Free bytes between the hardware's read position and the driver's write
-/// position in a `size`-byte ring, leaving the ring never completely full so
-/// full and empty stay distinguishable.
-/// # C: O(1)
-pub fn writable(size: u32, write: u32, hw_read: u32) -> u32 {
-    if size == 0 { return 0; }
-    let used = write.wrapping_sub(hw_read) % size;
-    size - used - 1
-}
-
 /// Advance a ring offset. # C: O(1)
 pub fn advance(size: u32, offset: u32, by: u32) -> u32 {
     if size == 0 { 0 } else { (offset + by) % size }

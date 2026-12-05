@@ -77,6 +77,8 @@ pub enum Errno {
     Ebadmsg           = 74,
     Eoverflow         = 75,
     Ebadfd            = 77,
+    /// `ESTRPIPE` — a suspended ALSA PCM stream cannot transfer until resumed.
+    Estrpipe          = 86,
     Eusers            = 87,
     Enoprotoopt       = 92,
     Eopnotsupp        = 95,

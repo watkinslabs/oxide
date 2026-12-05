@@ -165,7 +165,7 @@ fn pcm_pause_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice, _
 fn pcm_drain_for(owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> bool { pcm_drain(owner) }
 fn pcm_pointer_for(owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> Option<u64> { pcm::playback_pointer(owner) }
 fn pcm_hw_free_for(owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> bool { pcm_hw_free(owner) }
-fn pcm_submit_for(owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice, bytes: &[u8]) -> usize { pcm_submit(owner, bytes) }
+fn pcm_copy_for(owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice, off: u64, bytes: &[u8]) -> bool { pcm_copy(owner, off, bytes) }
 fn cap_hw_params_for(owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice, f: u32, r: u32, c: u8, p: u32, b: u32) -> bool { cap_hw_params(owner, f, r, c, p, b) }
 fn cap_prepare_for(owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> bool { cap_prepare(owner) }
 fn cap_trigger_for(owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice, start: bool) -> bool { cap_trigger(owner, start) }
@@ -183,7 +183,7 @@ fn pcm_mmap_frame(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice, ca
     (pa != 0).then_some(pa + offset)
 }
 
-fn pcm_mmap_commit(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice, capture: bool,
+fn pcm_ack(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice, capture: bool,
                    appl: u64, hw: u64, frame_bytes: u32, buffer_frames: u32) -> Option<u64> {
     if device != 0 || frame_bytes == 0 || buffer_frames == 0
         || (frame_bytes as u64).checked_mul(buffer_frames as u64)? > PCM_RING_BYTES as u64 {
@@ -198,10 +198,10 @@ static PCM_DEVICE_OPS: sound::ops::PcmDeviceOps = sound::ops::PcmDeviceOps {
     info_flags: info_flags_for, period_bytes: period_bytes_for,
     pcm_hw_params: pcm_hw_params_for, pcm_prepare: pcm_prepare_for, pcm_trigger: pcm_trigger_for,
     pcm_pause: pcm_pause_for, pcm_drain: pcm_drain_for, pcm_pointer: pcm_pointer_for,
-    pcm_hw_free: pcm_hw_free_for, pcm_submit: pcm_submit_for,
+    pcm_hw_free: pcm_hw_free_for, pcm_copy: pcm_copy_for,
     cap_hw_params: cap_hw_params_for, cap_prepare: cap_prepare_for, cap_trigger: cap_trigger_for,
     cap_pointer: cap_pointer_for, cap_hw_free: cap_hw_free_for, pcm_recv: pcm_recv_for,
-    pcm_mmap_frame, pcm_mmap_commit,
+    pcm_mmap_frame, pcm_ack,
 };
 
 fn pcm_pause(_owner: sound::SoundOwnerKey, _pause: bool) -> bool { false }
@@ -226,7 +226,7 @@ static SOUND_OPS: sound::ops::SoundOps = sound::ops::SoundOps {
     pcm_prepare,
     pcm_trigger,
     pcm_hw_free,
-    pcm_submit,
+    pcm_copy,
     cap_hw_params,
     cap_prepare,
     cap_trigger,
@@ -238,7 +238,7 @@ mod pcm;
 pub use pcm::{
     beep, beep_diag, cap_caps, cap_frame_size, cap_hw_free, cap_hw_params, cap_prepare, pcm_drain,
     cap_state, cap_trigger, capture_ready, configured, frame_size, input_stream, output_stream,
-    pcm_caps, pcm_hw_free, pcm_hw_params, pcm_prepare, pcm_recv, pcm_state, pcm_submit,
+    pcm_caps, pcm_hw_free, pcm_hw_params, pcm_prepare, pcm_recv, pcm_state, pcm_copy,
     pcm_trigger, period_bytes, playback_ready,
 };
 use pcm::{pcm_ctl, PERIOD_BYTES};

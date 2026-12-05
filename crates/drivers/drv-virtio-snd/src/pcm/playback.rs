@@ -75,28 +75,31 @@ fn tx_period_on_queue(
 /// Message slots one transfer scratch frame holds.
 const MAX_MSGS: u32 = (SND_FRAME_BYTES as u64 / MSG_BYTES) as u32;
 
-/// Reap every completed playback message: each advances the hardware
-/// position by one period. Returns the periods completed. # C: O(completions)
-fn reap(txq: &mut virtio::VirtioSplitQueue, ring: &mut Ring) -> u32 {
+/// Retire every message the device returned: each advances the hardware
+/// position by one period of a configured ring (a ring released since the
+/// message was queued counts nothing). Returns the periods completed.
+/// # C: O(completions)
+fn reap(txq: &mut virtio::VirtioSplitQueue, ring: &mut Option<Ring>) -> u32 {
     let mut periods = 0;
-    while let Ok(Some(_)) = txq.pop_used() { if ring.completed() { periods += 1; } }
+    while let Ok(Some(_)) = txq.pop_used() {
+        if ring.as_mut().is_some_and(Ring::completed) { periods += 1; }
+    }
     periods
 }
 
-/// TX-queue completion work: reap every card's finished playback messages
-/// and report each card that completed a period to the sound core, which
-/// re-reads the position and wakes pollers.
+/// TX-queue completion work, the only reaper of the TX queue: retire every
+/// card's finished playback messages and report each card that completed a
+/// period to the sound core, which re-reads the position, wakes sleeping
+/// writers and pollers, and ends an underrun or a finished drain.
 /// # C: O(cards + completions) plus the sound core's update
 /// # Ctx: process (workqueue); takes and drops the CTX lock
 pub(crate) fn tx_complete() {
     let elapsed: alloc::vec::Vec<sound::SoundOwnerKey> = {
         let mut g = CTX.lock_bh::<crate::state::SndBh>();
         g.iter_mut().filter_map(|ctx| {
-            let mut ring = ctx.tx_ring?;
             let mut txq = ctx.txq.take()?;
-            let periods = reap(&mut txq, &mut ring);
+            let periods = reap(&mut txq, &mut ctx.tx_ring);
             ctx.txq = Some(txq);
-            ctx.tx_ring = Some(ring);
             if periods == 0 || ctx.pcm_state != PcmState::Running { return None; }
             crate::sound_owner(ctx.device_key)
         }).collect()
@@ -154,8 +157,8 @@ pub(crate) fn pointer(owner: sound::SoundOwnerKey) -> Option<u64> {
     Some(frames_of(ctx, ring.hw_offset()))
 }
 
-/// The application moved its pointer in the mmapped ring (SYNC_PTR):
-/// queue the newly whole periods once running. Returns the position inside
+/// The sound core moved the application pointer (after a copy, or an mmap
+/// SYNC_PTR): queue the newly whole periods once running. Returns the position inside
 /// the ring in frames. # C: O(periods)
 pub(crate) fn mmap_commit(
     owner: sound::SoundOwnerKey, appl: u64, _hw: u64, frame_bytes: u32, _buffer_frames: u32,
@@ -272,83 +275,43 @@ pub fn pcm_hw_free(owner: sound::SoundOwnerKey) -> bool {
     if pcm_ctl(ctx, VIRTIO_SND_R_PCM_RELEASE, stream) != Some(VIRTIO_SND_S_OK) {
         return false;
     }
-    if let Some(mut txq) = ctx.txq.take() {
-        if let Some(mut ring) = ctx.tx_ring { let _ = reap(&mut txq, &mut ring); }
-        ctx.txq = Some(txq);
-    }
     ctx.tx_ring = None;
     ctx.pcm_state = PcmState::Idle;
     true
 }
 
-/// Copy application bytes into the ring (`write(2)`/WRITEI). Before START
-/// the ring fills and waits; while running every whole period is queued, and
-/// a full ring waits for the device to complete one, bounded by the poll
-/// budget. Returns the bytes accepted. # C: O(bytes + device completions)
-pub fn pcm_submit(owner: sound::SoundOwnerKey, bytes: &[u8]) -> usize {
-    let mut done = 0usize;
-    let mut polls = 0u32;
-    loop {
-        let step = with_tx(owner, |ctx, txq| {
-            if ctx.pcm_state != PcmState::Prepared && ctx.pcm_state != PcmState::Running { return None; }
-            let mut ring = ctx.tx_ring?;
-            let _ = reap(txq, &mut ring);
-            let (off, take) = ring.write_span(bytes.len() - done);
-            let dst = ctx.hhdm.wrapping_add(ctx.tx_buf_pa + off) as *mut u8;
-            // SAFETY: HHDM view of this Ctx's playback ring under the CTX lock;
-            // `write_span` bounds `off + take` by the ring, which `Ring::new`
-            // kept inside the PCM ring's DMA object, and `bytes[done + i]` is in
-            // range because `take <= bytes.len() - done`.
-            for i in 0..take { unsafe { core::ptr::write_volatile(dst.add(i), bytes[done + i]); } }
-            ring.wrote(take);
-            ctx.tx_ring = Some(ring);
-            if ctx.pcm_state == PcmState::Running { send_ready(ctx, txq); }
-            Some((take, ctx.pcm_state == PcmState::Running, ctx.cfg_va))
-        }).flatten();
-        let Some((take, running, cfg_va)) = step else { break };
-        done += take;
-        if done == bytes.len() || !running { break; }
-        if take == 0 {
-            if polls >= TX_POLL_BUDGET { break; }
-            polls += 1;
-            if cfg_va != 0 { let _ = virtio::read_status(cfg_va); }
-            core::hint::spin_loop();
-        }
-    }
-    done
+/// Copy application bytes into the ring at byte offset `off`; the sound
+/// core chose the span from its pointers and acknowledges it afterwards
+/// (`mmap_commit`), which is what queues the messages. # C: O(bytes)
+pub fn pcm_copy(owner: sound::SoundOwnerKey, off: u64, bytes: &[u8]) -> bool {
+    with_tx(owner, |ctx, _| {
+        let ring = ctx.tx_ring?;
+        if off.checked_add(bytes.len() as u64)? > ring.bytes() { return None; }
+        let dst = ctx.hhdm.wrapping_add(ctx.tx_buf_pa + off) as *mut u8;
+        // SAFETY: HHDM view of this Ctx's playback ring under the CTX lock;
+        // `off + bytes.len()` was checked against the ring, which `Ring::new`
+        // kept inside the PCM ring's DMA object.
+        for (i, byte) in bytes.iter().enumerate() { unsafe { core::ptr::write_volatile(dst.add(i), *byte); } }
+        Some(())
+    }).flatten().is_some()
 }
 
-/// Wait for every queued period to complete, first padding a trailing
-/// partial period with silence so it is sent. # C: O(device completions)
+/// DRAIN began: pad a trailing partial period with silence and send it, so
+/// the last frames reach the device as a whole message. Never waits; the
+/// TX completions drive the core's drain to its end. # C: O(period)
 pub fn pcm_drain(owner: sound::SoundOwnerKey) -> bool {
-    let pad = with_tx(owner, |ctx, txq| {
-        let mut ring = ctx.tx_ring?;
-        let partial = (ring.appl % u64::from(ring.period)) as usize;
-        if partial != 0 && ctx.pcm_state == PcmState::Running {
-            let (off, take) = ring.write_span(ring.period as usize - partial);
-            let dst = ctx.hhdm.wrapping_add(ctx.tx_buf_pa + off) as *mut u8;
-            // SAFETY: as in `pcm_submit`: the span is inside the ring area.
-            for i in 0..take { unsafe { core::ptr::write_volatile(dst.add(i), 0); } }
-            ring.wrote(take);
-        }
+    with_tx(owner, |ctx, txq| {
+        let Some(mut ring) = ctx.tx_ring else { return };
+        let partial = ring.appl % u64::from(ring.period);
+        if partial == 0 || ctx.pcm_state != PcmState::Running { return; }
+        let pad = u64::from(ring.period) - partial;
+        let off = ring.appl % ring.bytes();
+        let dst = ctx.hhdm.wrapping_add(ctx.tx_buf_pa + off) as *mut u8;
+        // SAFETY: as in `pcm_copy`: periods divide the ring, so the padding
+        // ends at the current period's end, inside the ring area.
+        for i in 0..pad as usize { unsafe { core::ptr::write_volatile(dst.add(i), 0); } }
+        ring.set_appl(ring.appl + pad);
         ctx.tx_ring = Some(ring);
-        if ctx.pcm_state == PcmState::Running { send_ready(ctx, txq); }
-        Some(())
-    }).flatten();
-    if pad.is_none() { return true; }
-    let mut polls = 0u32;
-    loop {
-        let left = with_tx(owner, |ctx, txq| {
-            let mut ring = ctx.tx_ring?;
-            let _ = reap(txq, &mut ring);
-            ctx.tx_ring = Some(ring);
-            Some((ring.in_flight(), ctx.cfg_va))
-        }).flatten();
-        let Some((in_flight, cfg_va)) = left else { return true };
-        if in_flight == 0 { return true; }
-        if polls >= TX_POLL_BUDGET { return false; }
-        polls += 1;
-        if cfg_va != 0 { let _ = virtio::read_status(cfg_va); }
-        core::hint::spin_loop();
-    }
+        send_ready(ctx, txq);
+    }).is_some()
 }

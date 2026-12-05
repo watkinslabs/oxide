@@ -33,7 +33,10 @@ fn timestamp_type_selects_the_status_clock_for_playback_and_capture() {
     put_u32(&mut sw, uapi::SWP_TSTAMP_MODE, uapi::TSTAMP_ENABLE);
     put_u32(&mut sw, uapi::SWP_PROTO, uapi::PCM_PROTO_TSTAMP_TYPE);
     put_u32(&mut sw, uapi::SWP_TSTAMP_TYPE, uapi::TSTAMP_TYPE_MONOTONIC);
-    assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_SW_PARAMS, sw.as_mut_ptr() as u64), 0);
+    put_u64(&mut sw, uapi::SWP_AVAIL_MIN, 1);
+    put_u64(&mut sw, uapi::SWP_STOP_THRESHOLD, crate::runtime::BOUNDARY);
+    assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_SW_PARAMS, sw.as_mut_ptr() as u64),
+        test_err(syscall::errno::Errno::Ebadfd), "SW_PARAMS needs a configured stream");
     assert_eq!(capture::handle(owner, 0, 0, uapi::PCM_SW_PARAMS, sw.as_mut_ptr() as u64), 0);
 
     let mut playback_kind = uapi::TSTAMP_TYPE_MONOTONIC_RAW;
@@ -48,6 +51,9 @@ fn timestamp_type_selects_the_status_clock_for_playback_and_capture() {
     let mut open_status = [0u8; uapi::STATUS_SIZE];
     assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_STATUS, open_status.as_mut_ptr() as u64), 0);
     assert_eq!(get_u64(&open_status, uapi::ST_TSTAMP_SEC), 0);
+    pcm::test_setup(owner, 0);
+    put_u32(&mut sw, uapi::SWP_TSTAMP_TYPE, uapi::TSTAMP_TYPE_MONOTONIC_RAW);
+    assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_SW_PARAMS, sw.as_mut_ptr() as u64), 0);
     assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_PREPARE, 0), 0);
     assert_eq!(capture::handle(owner, 0, 0, uapi::PCM_PREPARE, 0), 0);
     assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_START, 0), 0);

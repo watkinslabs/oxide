@@ -63,15 +63,6 @@ fn a_descriptor_encodes_address_length_and_the_interrupt_flag() {
 }
 
 #[test]
-fn ring_space_never_lets_full_look_like_empty() {
-    assert_eq!(writable(1024, 0, 0), 1023);
-    assert_eq!(writable(1024, 512, 0), 511);
-    // The hardware has caught up to one byte behind the writer.
-    assert_eq!(writable(1024, 0, 1), 0);
-    assert_eq!(writable(0, 0, 0), 0);
-}
-
-#[test]
 fn ring_offsets_advance_and_split_at_the_wrap() {
     assert_eq!(advance(1024, 1000, 24), 0);
     assert_eq!(advance(1024, 1000, 25), 1);

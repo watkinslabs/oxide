@@ -54,14 +54,14 @@ fn yes(_owner: crate::SoundOwnerKey) -> bool { true }
 fn no(_owner: crate::SoundOwnerKey) -> bool { false }
 fn trigger(_owner: crate::SoundOwnerKey, _start: bool) -> bool { true }
 fn fail_trigger(_owner: crate::SoundOwnerKey, _start: bool) -> bool { false }
-fn submit(_owner: crate::SoundOwnerKey, b: &[u8]) -> usize { b.len() }
+fn copy(_owner: crate::SoundOwnerKey, _off: u64, _b: &[u8]) -> bool { true }
 fn recv(_owner: crate::SoundOwnerKey, b: &mut [u8]) -> usize { b.len() }
 fn route_cfg(owner: crate::SoundOwnerKey) -> Option<(u32, u32, u32, u32)> { ROUTED.lock().push(owner); Some((0, 0, 0, 0)) }
 fn route_caps(owner: crate::SoundOwnerKey) -> ops::Caps { ROUTED.lock().push(owner); Some((1u64 << crate::uapi::FMT_S16_LE, 1u64 << 6, 1, 2)) }
 fn route_period(owner: crate::SoundOwnerKey) -> usize { ROUTED.lock().push(owner); 2048 }
 fn route_yes(owner: crate::SoundOwnerKey) -> bool { ROUTED.lock().push(owner); true }
 fn route_trigger(owner: crate::SoundOwnerKey, _start: bool) -> bool { ROUTED.lock().push(owner); true }
-fn route_submit(owner: crate::SoundOwnerKey, b: &[u8]) -> usize { ROUTED.lock().push(owner); b.len() }
+fn route_copy(owner: crate::SoundOwnerKey, _off: u64, _b: &[u8]) -> bool { ROUTED.lock().push(owner); true }
 fn route_recv(owner: crate::SoundOwnerKey, b: &mut [u8]) -> usize { ROUTED.lock().push(owner); b.len() }
 fn route_hw_params(owner: crate::SoundOwnerKey, _format: u32, _rate_hz: u32, _channels: u8, _period_bytes: u32, _buffer_bytes: u32) -> bool {
     ROUTED.lock().push(owner);
@@ -71,7 +71,7 @@ fn route_hw_params(owner: crate::SoundOwnerKey, _format: u32, _rate_hz: u32, _ch
 static TEST_OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags: info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: no_pointer, cap_pointer: no_pointer,
     config: cfg, pcm_caps: caps, cap_caps: caps, period_bytes: period,
-    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: trigger, cap_hw_free: yes, pcm_recv: recv,
 };
 
@@ -91,7 +91,7 @@ fn multi_pause(owner: crate::SoundOwnerKey, _device: ops::PcmDevice, paused: boo
 fn multi_drain(owner: crate::SoundOwnerKey, _device: ops::PcmDevice) -> bool { yes(owner) }
 fn multi_pointer(owner: crate::SoundOwnerKey, _device: ops::PcmDevice) -> Option<u64> { no_pointer(owner) }
 fn multi_hw_free(owner: crate::SoundOwnerKey, _device: ops::PcmDevice) -> bool { yes(owner) }
-fn multi_submit(owner: crate::SoundOwnerKey, _device: ops::PcmDevice, bytes: &[u8]) -> usize { submit(owner, bytes) }
+fn multi_copy(owner: crate::SoundOwnerKey, _device: ops::PcmDevice, off: u64, bytes: &[u8]) -> bool { copy(owner, off, bytes) }
 fn multi_recv(owner: crate::SoundOwnerKey, _device: ops::PcmDevice, bytes: &mut [u8]) -> usize { recv(owner, bytes) }
 fn multi_mmap(_owner: crate::SoundOwnerKey, _device: ops::PcmDevice, _capture: bool, _offset: u64) -> Option<u64> { None }
 fn multi_mmap_commit(_owner: crate::SoundOwnerKey, _device: ops::PcmDevice, _capture: bool, _appl: u64, hw: u64, _frame_bytes: u32, _buffer_frames: u32) -> Option<u64> { Some(hw) }
@@ -110,7 +110,7 @@ static MULTI_DEVICE_OPS: ops::PcmDeviceOps = ops::PcmDeviceOps {
     pcm_drain: multi_drain,
     pcm_pointer: multi_pointer,
     pcm_hw_free: multi_hw_free,
-    pcm_submit: multi_submit,
+    pcm_copy: multi_copy,
     cap_hw_params: multi_hw_params,
     cap_prepare: multi_prepare,
     cap_trigger: multi_trigger,
@@ -118,34 +118,34 @@ static MULTI_DEVICE_OPS: ops::PcmDeviceOps = ops::PcmDeviceOps {
     cap_hw_free: multi_hw_free,
     pcm_recv: multi_recv,
     pcm_mmap_frame: multi_mmap,
-    pcm_mmap_commit: multi_mmap_commit,
+    pcm_ack: multi_mmap_commit,
 };
 
 static PLAYBACK_ONLY_OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags: info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: no_pointer, cap_pointer: no_pointer,
     config: cfg, pcm_caps: caps, cap_caps: no_caps, period_bytes: period,
-    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: trigger, cap_hw_free: yes, pcm_recv: recv,
 };
 
 static CAPTURE_ONLY_OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags: info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: no_pointer, cap_pointer: no_pointer,
     config: cfg, pcm_caps: no_caps, cap_caps: caps, period_bytes: period,
-    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: trigger, cap_hw_free: yes, pcm_recv: recv,
 };
 
 static NO_PCM_OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags: info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: no_pointer, cap_pointer: no_pointer,
     config: cfg, pcm_caps: no_caps, cap_caps: no_caps, period_bytes: period,
-    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: trigger, cap_hw_free: yes, pcm_recv: recv,
 };
 
 static FAIL_STOP_FREE_OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags: info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: no_pointer, cap_pointer: no_pointer,
     config: cfg, pcm_caps: caps, cap_caps: caps, period_bytes: period,
-    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: fail_trigger, pcm_hw_free: no, pcm_submit: submit,
+    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: fail_trigger, pcm_hw_free: no, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: fail_trigger, cap_hw_free: no, pcm_recv: recv,
 };
 
@@ -153,7 +153,7 @@ static ROUTE_OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags: info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: no_pointer, cap_pointer: no_pointer,
     config: route_cfg, pcm_caps: route_caps, cap_caps: route_caps, period_bytes: route_period,
     pcm_hw_params: route_hw_params, pcm_prepare: route_yes, pcm_trigger: route_trigger, pcm_hw_free: route_yes,
-    pcm_submit: route_submit, cap_hw_params: route_hw_params, cap_prepare: route_yes, cap_trigger: route_trigger,
+    pcm_copy: route_copy, cap_hw_params: route_hw_params, cap_prepare: route_yes, cap_trigger: route_trigger,
     cap_hw_free: route_yes, pcm_recv: route_recv,
 };
 

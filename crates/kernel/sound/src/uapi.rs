@@ -34,6 +34,7 @@ pub const PCM_START:     u64 = 0x42;
 pub const PCM_DROP:      u64 = 0x43;
 pub const PCM_DRAIN:     u64 = 0x44;
 pub const PCM_PAUSE:     u64 = 0x45;
+pub const PCM_XRUN:      u64 = 0x48;
 pub const PCM_WRITEI:    u64 = 0x50;
 pub const PCM_READI:     u64 = 0x51;
 
@@ -204,6 +205,9 @@ pub const TSTAMP_TYPE_MONOTONIC_RAW: u32 = 2;
 // sw_params offsets (LP64): avail_min@16, start_threshold@32, boundary@64.
 pub const SWP_AVAIL_MIN: usize = 16;
 pub const SWP_START_THRESHOLD: usize = 32;
+pub const SWP_STOP_THRESHOLD: usize = 40;
+pub const SWP_SILENCE_THRESHOLD: usize = 48;
+pub const SWP_SILENCE_SIZE: usize = 56;
 pub const SWP_BOUNDARY: usize = 64;
 pub const SWP_TSTAMP_MODE: usize = 0;
 pub const SWP_PROTO: usize = 72;
