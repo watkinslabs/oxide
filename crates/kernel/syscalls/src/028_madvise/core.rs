@@ -280,6 +280,18 @@ fn apply_vma<O: MadviseOps>(ops: &mut O, advice: u64, vma: &vmm::Vma, start: u64
     }
 }
 
+/// Fast destructive advice for a range wholly contained by one indexed VMA.
+/// The live syscall obtains only that VMA instead of cloning every mapping;
+/// ranges spanning a boundary retain the general ordered walker. # C: O(1) + eviction
+pub(crate) fn madvise_single_vma<O: MadviseOps>(ops: &mut O, advice: u64, vma: &vmm::Vma,
+    start: u64, end: u64) -> Option<i64> {
+    if !matches!(advice, MADV_DONTNEED | MADV_DONTNEED_LOCKED)
+        || start < vma.start.as_u64() || end > vma.end.as_u64() {
+        return None;
+    }
+    Some(apply_vma(ops, advice, vma, start, end))
+}
+
 /// Linux `do_madvise()` over a stable VMA snapshot. Mutations are delegated to
 /// `ops` so hosted tests can assert ordering without a live page table.
 /// # C: O(N_vmas + pages for destructive advice)
@@ -364,12 +376,10 @@ impl MadviseOps for LiveOps {
 }
 
 #[cfg(target_os = "oxide-kernel")]
-fn current_mm_vmas() -> Result<(alloc::sync::Arc<vmm::AddressSpace>, alloc::vec::Vec<vmm::Vma>), Errno> {
+fn current_mm() -> Result<alloc::sync::Arc<vmm::AddressSpace>, Errno> {
     let cur = sched::live::current().ok_or(Errno::Einval)?;
     // SAFETY: mm slot single-mutator per `13§5`; running task on this CPU.
-    let mm = unsafe { cur.mm_ref() }.ok_or(Errno::Einval)?.clone();
-    let vmas = mm.snapshot_vmas();
-    Ok((mm, vmas))
+    Ok(unsafe { cur.mm_ref() }.ok_or(Errno::Einval)?.clone())
 }
 
 /// `sys_madvise(addr, len, advice)` — slot 28.
@@ -377,10 +387,26 @@ fn current_mm_vmas() -> Result<(alloc::sync::Arc<vmm::AddressSpace>, alloc::vec:
 /// # C: O(N_vmas + pages for destructive advice)
 #[cfg(target_os = "oxide-kernel")]
 pub fn sys_madvise(args: &SyscallArgs) -> i64 {
-    let (mm, vmas) = match current_mm_vmas() {
+    if !advice_valid(args.a2) { return err(Errno::Einval); }
+    if let Err(e) = check_input_range(args.a0, args.a1) { return err(e); }
+    if args.a1 == 0 { return 0; }
+    if args.a2 == MADV_HWPOISON { return err(Errno::Eperm); }
+    let mm = match current_mm() {
         Ok(v) => v,
         Err(e) => return err(e),
     };
-    let mut ops = LiveOps { mm, local: true };
+    let mut ops = LiveOps { mm: alloc::sync::Arc::clone(&mm), local: true };
+    let len = page_align_len(args.a1).expect("validated madvise length");
+    let end = args.a0 + len;
+    if matches!(args.a2, MADV_DONTNEED | MADV_DONTNEED_LOCKED) {
+        if let Some(start) = hal::UserVirtAddr::new(args.a0) {
+            if let Some(vma) = mm.find_vma(start) {
+                if let Some(result) = madvise_single_vma(&mut ops, args.a2, &vma, args.a0, end) {
+                    return result;
+                }
+            }
+        }
+    }
+    let vmas = mm.snapshot_vmas();
     madvise_vmas(args.a0, args.a1, args.a2, &vmas, &mut ops)
 }

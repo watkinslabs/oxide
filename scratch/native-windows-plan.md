@@ -37,7 +37,7 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 
 | Status | Branch | Item |
 |---|---|---|
-| DONE (unmerged, verify boot 4 passed; reuse-images/f1680) | F1680-native-pe-exec | Native PE start: kernel PE format, kernel-mapped ntdll, one door for every start. Retire the Linux helper launcher and the `.exe` binfmt rule. Closes KI-1653. |
+| DONE | F1680-native-pe-exec | Native PE start: kernel PE format, kernel-mapped ntdll, one door for every start. Retire the Linux helper launcher and the `.exe` binfmt rule. Closes KI-1653. |
 | DESIGN | — | Ring-0 driver support: `.sys` loader, ntoskrnl/HAL export surface, IRQL, device ownership policy (which driver wins per device, GPU first). Designed with the owner before any lane. |
 | TODO | — | Game goal on the native door: DXVK D3D11 game from the app grid, sound (KI-1532, KI-1533), pad, keyboard and mouse. vkd3d-proton D3D12 test (KI-1479). Final visible check on the desktop, with warning first. |
 | TODO | — | Second wineserver audit pass: window, queue, hook, clipboard, class, winstation, input. Then fix lanes for it. |
@@ -58,4 +58,4 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 ## 6 Open decisions
 
 - Which driver owns the GPU: the Linux virtio-gpu/Venus stack or a native Windows ring-0 driver.
-- The system folder layout. F1680 proposes it.
+- Decided: system folder `/windows/c/windows/system32` (`C:\windows\system32`), defined once in `winlayout`.
