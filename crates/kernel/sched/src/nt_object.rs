@@ -33,6 +33,7 @@ mod mutant;
 pub mod namespace;
 mod object;
 mod pipe;
+mod registry_key;
 mod registry_endpoint;
 mod system_process;
 mod timer;
@@ -55,6 +56,7 @@ pub use job::{assign as assign_job, breakaway_admitted, place_new_process, proce
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
 pub use mutant::{abandon_owned_mutants, NtMutant};
 pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
+pub use registry_key::{NtRegistryKey, NtRegistryTransport, RegistryWatch, RegistryWatchEnd};
 pub use system_process::{is_system, make_system, shutdown_event, Marking};
 pub use namespace::{create_event, create_keyed_event, create_semaphore, directory_entries, directory_path, unlink,
     lookup_as, publish_as, resolve_symbolic_links_as, resolve_parent_symbolic_links_as, session_base_named_objects, NameLookupError,
@@ -65,7 +67,7 @@ pub use namespace::{create_event, create_keyed_event, create_semaphore, director
 pub use object::{DirWatch, DirWatchEnd, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory};
 pub use pipe::{uapi as pipe_uapi, Issued as NtPipeIssued, NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeInstance,
     NtPipeLocalInfo, NtPipePeek, NtPipeSide, NtPipeWait, PipeCompletion, PipeOp, PipeResult};
-pub use io_cancel::{IoCancel, IoOwner};
+pub use io_cancel::{IoCancel, IoOwner, STATUS_HANDLES_CLOSED};
 pub use timer::{merge_wait_deadline, timer_expiry_may_have_woken, NtTimer};
 pub use token::{sid_for_id, NtToken, NtTokenGroup, NtTokenPrivilege};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
