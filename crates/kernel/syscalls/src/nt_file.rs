@@ -622,7 +622,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
             let Some(name) = parent.last_component.clone() else { return STATUS_INVALID_PARAMETER; };
             let ctx = vfs::CreateCtx { idmap: &vfs::IDENTITY, cred: &crate::pathresolve::current_cred(), umask: cur.umask() as u16 };
             let mode = crate::nt_file_policy::creation_mode(file_attributes,
-                options & FILE_DIRECTORY_FILE != 0);
+                options & FILE_DIRECTORY_FILE != 0, &name);
             // A directory create goes through the one mkdir owner, exactly as
             // mkdirat(2) does; the regular-file create made a zero-length file
             // under the directory's name.
