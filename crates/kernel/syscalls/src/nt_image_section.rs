@@ -41,19 +41,13 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
             hint: hal::UserVirtAddr::new(image.preferred_base), align: elf_load::nt_memory::ALLOCATION_GRANULARITY,
         },
     };
-    let widest = elf_load::nt_image_section::span_protection(image.max_prot()) | vmm::VmaProt::WRITE;
-    let mapped = match mm.mmap_with_may_at_file(placement, len, vmm::VmaProt::READ, widest,
-        vmm::VmaFlags::PRIVATE | vmm::VmaFlags::NT_SECTION_VIEW | vmm::VmaFlags::NT_IMAGE_VIEW,
-        vmm::VmaBacking::KernelBytes { data: Arc::clone(&image.bytes), off: 0 }, view_file) {
+    // The one image-view path (`31e§3`); a process's own loader relocates.
+    let mapped = match elf_load::nt_image_section::map_view(mm, image, placement, view_file, None) {
         Ok(mapped) => mapped,
-        Err(vmm::MmapError::Exists) => return Err(crate::nt_dispatch::STATUS_CONFLICTING_ADDRESSES),
-        Err(vmm::MmapError::Vmm(_)) => return Err(crate::nt_dispatch::STATUS_NO_MEMORY),
+        Err(elf_load::nt_image_section::ViewError::Exists) => return Err(crate::nt_dispatch::STATUS_CONFLICTING_ADDRESSES),
+        Err(elf_load::nt_image_section::ViewError::NoMemory) => return Err(crate::nt_dispatch::STATUS_NO_MEMORY),
+        Err(elf_load::nt_image_section::ViewError::Layout) => return Err(decide::STATUS_INVALID_IMAGE_FORMAT),
     };
-    if !mm.set_mapping_origin(mapped) { let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, len); return Err(crate::nt_dispatch::STATUS_NO_MEMORY); }
-    if elf_load::nt_image_section::protect_view(mm, mapped, &image.spans).is_err() {
-        let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, len);
-        return Err(decide::STATUS_INVALID_IMAGE_FORMAT);
-    }
     // The view is mapped PE text. Publish its extent in the address space's PE
     // registry: the syscall router reads it to tell this module's service
     // stubs from the native code sharing the address space, and the image-view
