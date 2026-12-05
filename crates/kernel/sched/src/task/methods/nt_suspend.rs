@@ -44,6 +44,40 @@ impl Task {
         self.cas_state(crate::TaskState::Runnable, crate::TaskState::Waking).is_ok()
     }
 
+    /// Claim an NT-suspended task for system work (the object server runs
+    /// a system APC in a suspended thread): one asleep at its suspend
+    /// checkpoint, or in an interruptible wait, goes Sleeping→Waking while
+    /// its suspension stays requested; it runs the work and suspends again.
+    /// # C: O(1)
+    pub fn claim_nt_system_wake(&self) -> bool {
+        if !self.nt_suspend_requested() { return false; }
+        let mut seen = self.state.load(Ordering::Acquire);
+        loop {
+            if crate::TaskState::from_u8(seen) != Some(crate::TaskState::Sleeping) { return false; }
+            let at_checkpoint = self.nt_suspend_ack.load(Ordering::Acquire);
+            if !at_checkpoint && crate::WaitState::from_state_bits(seen) != crate::WaitState::Interruptible { return false; }
+            let next = (seen & !crate::TaskState::LIFECYCLE_MASK) | crate::TaskState::Waking as u8;
+            match self.state.compare_exchange_weak(seen, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    self.nt_suspend_ack.store(false, Ordering::Release);
+                    self.wake_seq.fetch_add(1, Ordering::AcqRel);
+                    return true;
+                }
+                Err(now) => seen = now,
+            }
+        }
+    }
+
+    /// Claim the first activation of a suspended NT child that never ran,
+    /// for system work: it starts, runs the work on its way to user mode and
+    /// stops at the suspend checkpoint before its first user instruction.
+    /// # C: O(1)
+    pub fn claim_nt_system_start(&self) -> bool {
+        if self.nt_creation_pending.load(Ordering::Acquire) || !self.nt_suspend_requested()
+            || self.on_rq.load(Ordering::Acquire) || self.on_cpu.load(Ordering::Acquire) { return false; }
+        self.cas_state(crate::TaskState::Runnable, crate::TaskState::Waking).is_ok()
+    }
+
     /// Claim a sleeping task for the final NT resume. # C: O(1)
     pub(crate) fn claim_nt_wake(&self) -> bool {
         if self.nt_suspend_requested() { return false; }
@@ -76,6 +110,34 @@ mod tests {
         for expected in 0..NT_MAX_SUSPEND_COUNT { assert_eq!(task.nt_suspend(), Ok(expected)); }
         assert_eq!(task.nt_suspend(), Err(()));
         assert_eq!(task.nt_suspend_count.load(Ordering::Acquire), NT_MAX_SUSPEND_COUNT);
+    }
+
+    /// System work reaches a suspended thread at its checkpoint or in an
+    /// interruptible wait, never one in an uninterruptible wait, and starts
+    /// one that never ran; its suspension stays requested throughout.
+    #[test]
+    fn system_work_wakes_a_suspended_thread_and_starts_one_that_never_ran() {
+        let new = |tid| alloc::sync::Arc::new(Task::new(tid, "nt-system-work", SchedClass::Normal { weight: 1024 }));
+        let at_checkpoint = new(98_430);
+        at_checkpoint.set_sleep_state(WaitState::Uninterruptible);
+        assert!(!at_checkpoint.claim_nt_system_wake(), "nothing to deliver past while not suspended");
+        assert_eq!(at_checkpoint.nt_suspend(), Ok(0));
+        assert!(!at_checkpoint.claim_nt_system_wake(), "an uninterruptible wait is not interrupted");
+        at_checkpoint.nt_suspend_ack.store(true, Ordering::Release);
+        assert!(at_checkpoint.claim_nt_system_wake());
+        assert_eq!(at_checkpoint.state(), TaskState::Waking);
+        assert!(at_checkpoint.nt_suspend_requested() && !at_checkpoint.nt_suspend_ack.load(Ordering::Acquire));
+        let waiting = new(98_431);
+        waiting.set_sleep_state(WaitState::Interruptible);
+        assert_eq!(waiting.nt_suspend(), Ok(0));
+        assert!(waiting.claim_nt_system_wake(), "an interruptible wait ends for system work");
+        let unstarted = new(98_432);
+        assert!(!unstarted.claim_nt_system_start(), "an unsuspended child is the final resume's to place");
+        assert_eq!(unstarted.nt_suspend(), Ok(0));
+        assert!(!unstarted.claim_nt_initial_wake());
+        assert!(unstarted.claim_nt_system_start());
+        assert_eq!(unstarted.state(), TaskState::Waking);
+        assert!(!unstarted.claim_nt_system_start(), "one activation");
     }
 
     #[test]

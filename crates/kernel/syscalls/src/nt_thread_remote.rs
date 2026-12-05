@@ -53,7 +53,7 @@ fn in_target(task: &Task, args: &Args, caller: &NtHandleTable) -> Result<NtHandl
 
 /// The target thread that runs the creation: the process's first live
 /// thread that is neither a system thread nor suspended, else its first live
-/// thread (which runs it once resumed). # C: O(N_tasks)
+/// thread, which runs it as system work while suspended. # C: O(N_tasks)
 fn runner(target: &ThreadGroup) -> Option<Arc<Task>> {
     let tgid = target.leader_task()?.tgid.load(Ordering::Acquire);
     let live: alloc::vec::Vec<Arc<Task>> = sched::registry::thread_group(tgid).into_iter().filter(|task| !task.reaped.load(Ordering::Acquire)
@@ -71,7 +71,9 @@ pub(crate) fn create(cur: &Task, table: &NtHandleTable, target: &Task, a: &Args)
     let request = Arc::new(Request { args: run, caller: Arc::clone(&cur.thread_group), done: AtomicBool::new(false),
         result: Spinlock::new(None), waiters: sched::live::WaitList::new() });
     let token = task_work::TaskWork::try_new().ok_or(STATUS_NO_MEMORY)?;
-    if task_work::add(&runner, token, Arc::clone(&request)).is_err() { return Err(STATUS_PROCESS_IS_TERMINATING); }
+    // The creation is system work: a suspended runner runs it and stays
+    // suspended, as the object server runs a system APC.
+    if sched::live::nt_suspend::add_system_work(&runner, token, Arc::clone(&request)).is_err() { return Err(STATUS_PROCESS_IS_TERMINATING); }
     // SAFETY: process context of a syscall; the predicate reads the request
     // state its runner publishes before waking this list.
     let outcome = unsafe { sched::live::wait_event_killable(&request.waiters, || request.done.load(Ordering::Acquire)) };
