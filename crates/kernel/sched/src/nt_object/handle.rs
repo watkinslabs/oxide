@@ -39,6 +39,9 @@ impl NtHandle {
     }
 }
 
+/// One live handle as a table snapshot lists it.
+pub struct HandleEntry { pub handle: NtHandle, pub object: Arc<NtObject>, pub access: u32, pub flags: u32 }
+
 #[derive(Default)]
 struct Entry {
     object: Option<Arc<NtObject>>,
@@ -282,6 +285,12 @@ impl NtHandleTable {
             .filter(|(_, entry)| entry.object.is_some())
             .map(|(index, _)| NtHandle::from_slot(index))
             .collect()
+    }
+
+    /// Every live entry, in table order, from one snapshot. # C: O(N)
+    pub fn snapshot(&self) -> Vec<HandleEntry> {
+        self.entries.lock().iter().enumerate().filter_map(|(slot, entry)| entry.object.as_ref().map(|object|
+            HandleEntry { handle: NtHandle::from_slot(slot), object: Arc::clone(object), access: entry.access, flags: entry.flags })).collect()
     }
 
     /// Return the number of live handles in this process table from one

@@ -14,7 +14,7 @@ pub enum Record {
     ProcessorPerformance, FileCache, Interrupt, TimeAdjustment, KernelDebugger, CurrentTimeZone,
     NumaProcessorMap, SharedDataAlignment, LogicalProcessor, IdleCycleTime, ProcessId,
     DynamicTimeZone, CodeIntegrity, BrandString, KernelDebuggerEx, ProcessorFeatures, CpuSet,
-    LeapSecond, FeaturesBitMap, WineVersion, FirmwareTable,
+    LeapSecond, FeaturesBitMap, WineVersion, FirmwareTable, HandleList, ExtendedHandleList,
 }
 
 pub const BASIC: u32 = 0;
@@ -118,8 +118,8 @@ pub fn class(class: u32) -> Option<Class<Record>> {
         LEAP_SECOND => decided(query(Minimum(LEAP_SECOND_BYTES), Fault, Local), Record::LeapSecond),
         FEATURES_BITMAP => decided(query(Exact(FEATURES_BITMAP_BYTES), Fault, Local), Record::FeaturesBitMap),
         WINE_VERSION => decided(query(Variable, Fault, Local), Record::WineVersion),
-        // No cross-process handle enumeration owner (object-type index, owner pid).
-        HANDLE | EXTENDED_HANDLE => Some(Class::Unsupported(INVALID_INFO_CLASS)),
+        HANDLE => decided(query(Variable, Fault, Local), Record::HandleList),
+        EXTENDED_HANDLE => decided(query(Variable, Fault, Local), Record::ExtendedHandleList),
         // No kernel-module list in the loader-module record form.
         MODULE | MODULE_EX => Some(Class::Unsupported(INVALID_INFO_CLASS)),
         FIRMWARE_TABLE => decided(query(Variable, Fault, Local), Record::FirmwareTable),
