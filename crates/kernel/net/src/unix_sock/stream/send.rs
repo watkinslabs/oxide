@@ -17,7 +17,7 @@ impl UnixPair {
 
     /// Append as many bytes as fit under the sender's queue cap. # C: O(data.len())
     pub fn write_bounded(&self, end: UnixEnd, data: &[u8], cap: usize) -> Result<usize, UnixStreamSendError> {
-        self.write_inner(end, data, GcRights::from_files(Vec::new()), None, cap, false, None)
+        self.write_inner(end, data, GcRights::from_files(Vec::new()), None, true, cap, false, None)
     }
 
     /// Enqueue an already-imported payload by transferring its allocation into
@@ -28,7 +28,21 @@ impl UnixPair {
         let len = data.len();
         let mut owned = Some(data);
         let result = self.write_inner(end, &[], GcRights::from_files(Vec::new()),
-            None, cap, false, Some(&mut owned));
+            None, true, cap, false, Some(&mut owned));
+        match result {
+            Ok(_) => Ok(len),
+            Err(e) => Err((e, owned.take().unwrap())),
+        }
+    }
+
+    /// Transfer a syscall-imported payload, omitting the ancillary record when
+    /// neither endpoint requested an implicit sender identity. # C: O(1)
+    pub fn write_owned_maybe_cred(&self, end: UnixEnd, data: Vec<u8>, cap: usize,
+        implicit_cred: bool) -> Result<usize, (UnixStreamSendError, Vec<u8>)> {
+        let len = data.len();
+        let mut owned = Some(data);
+        let result = self.write_inner(end, &[], GcRights::from_files(Vec::new()),
+            None, implicit_cred, cap, false, Some(&mut owned));
         match result {
             Ok(_) => Ok(len),
             Err(e) => Err((e, owned.take().unwrap())),
@@ -46,29 +60,35 @@ impl UnixPair {
 
     /// Enqueue a classified canonical SCM_RIGHTS batch. # C: O(data.len() + rights)
     pub fn write_with_rights(&self, end: UnixEnd, data: &[u8], rights: GcRights) -> Result<usize, UnixStreamError> {
-        self.write_inner(end, data, rights, None, usize::MAX, false, None).map_err(|_| UnixStreamError::PeerClosed)
+        self.write_inner(end, data, rights, None, true, usize::MAX, false, None).map_err(|_| UnixStreamError::PeerClosed)
     }
 
     /// Enqueue one rights-bearing stream segment under a byte cap. # C: O(data.len() + rights)
     pub fn write_with_rights_bounded(&self, end: UnixEnd, data: &[u8], rights: GcRights,
         cap: usize) -> Result<usize, UnixStreamSendError>
-    { self.write_inner(end, data, rights, None, cap, false, None) }
+    { self.write_inner(end, data, rights, None, true, cap, false, None) }
+
+    /// Syscall stream send with Linux's conditional implicit-credential rule.
+    /// # C: O(data.len() + rights)
+    pub fn write_with_rights_bounded_maybe_cred(&self, end: UnixEnd, data: &[u8],
+        rights: GcRights, implicit_cred: bool, cap: usize) -> Result<usize, UnixStreamSendError>
+    { self.write_inner(end, data, rights, None, implicit_cred, cap, false, None) }
 
     /// Enqueue rights with an explicitly validated SCM_CREDENTIALS record. # C: O(data.len() + rights)
     pub fn write_with_rights_and_creds(&self, end: UnixEnd, data: &[u8], rights: GcRights, creds: (u32, u32, u32)) -> Result<usize, UnixStreamError> {
-        self.write_inner(end, data, rights, Some(creds), usize::MAX, false, None).map_err(|_| UnixStreamError::PeerClosed)
+        self.write_inner(end, data, rights, Some(creds), true, usize::MAX, false, None).map_err(|_| UnixStreamError::PeerClosed)
     }
 
     /// Enqueue one credential-bearing stream segment under a byte cap. # C: O(data.len() + rights)
     pub fn write_with_rights_and_creds_bounded(&self, end: UnixEnd, data: &[u8], rights: GcRights,
         creds: (u32, u32, u32), cap: usize) -> Result<usize, UnixStreamSendError>
-    { self.write_inner(end, data, rights, Some(creds), cap, false, None) }
+    { self.write_inner(end, data, rights, Some(creds), true, cap, false, None) }
 
     /// `oob` marks the byte as the one awaiting `recv(MSG_OOB)`; its offset is
     /// recorded under the same ring lock that queues it, so no concurrent
     /// in-band write can be mistaken for it. # C: O(data.len() + rights)
     pub(super) fn write_inner(&self, end: UnixEnd, data: &[u8], rights: GcRights,
-        supplied_creds: Option<(u32, u32, u32)>, cap: usize, oob: bool,
+        supplied_creds: Option<(u32, u32, u32)>, implicit_cred: bool, cap: usize, oob: bool,
         owned: Option<&mut Option<Vec<u8>>>) -> Result<usize, UnixStreamSendError> {
         let owned_data = owned.as_ref().and_then(|slot| slot.as_ref()).map(Vec::as_slice);
         let data_len = owned_data.map_or(data.len(), |payload| payload.len());
@@ -86,8 +106,9 @@ impl UnixPair {
         trace_dbus_stream(owned_data.unwrap_or(data));
         let stable_cred = match end { UnixEnd::A => self.cred_a.get(), UnixEnd::B => self.cred_b.get() }.ids();
         let sender_cred = match supplied_creds {
-            Some(ids) => crate::unix_sock::MsgCred::from_supplied(ids),
-            None => crate::unix_sock::MsgCred::of_current(stable_cred),
+            Some(ids) => Some(crate::unix_sock::MsgCred::from_supplied(ids)),
+            None if implicit_cred => Some(crate::unix_sock::MsgCred::of_current(stable_cred)),
+            None => None,
         };
         if self.peer_gone(end) { return Err(UnixStreamSendError::PeerClosed); }
         // Descriptor-free traffic never enters the AF_UNIX cycle graph. The
@@ -137,7 +158,7 @@ impl UnixPair {
                 klog::write_raw(b"]\n");
             }
         }
-        if data_len != 0 || !rights.is_empty() {
+        if !rights.is_empty() || sender_cred.is_some() {
             let off = g.produced;
             g.ancillary.push_back((off, rights, sender_cred));
         }

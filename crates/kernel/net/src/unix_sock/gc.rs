@@ -49,7 +49,7 @@ struct GcBatch {
 pub struct GcRights(Option<Arc<GcBatch>>);
 
 /// Collect after a receive-side file transfer has dropped its temporary roots.
-pub struct GcTransferGuard;
+pub struct GcTransferGuard { armed: bool }
 
 impl GcNode {
     /// Allocate one stable receive-queue identity. # C: O(1)
@@ -212,10 +212,15 @@ pub fn classify_files(files: Vec<vfs::FileRef>) -> GcRights {
 }
 
 /// Start a receive-side transfer scope. Declare before the received files. # C: O(1)
-pub fn transfer_guard() -> GcTransferGuard { GcTransferGuard }
+pub fn transfer_guard() -> GcTransferGuard { GcTransferGuard { armed: false } }
+
+impl GcTransferGuard {
+    /// Request collection after received file roots leave this scope. # C: O(1)
+    pub fn arm(&mut self) { self.armed = true; }
+}
 
 impl Drop for GcTransferGuard {
-    fn drop(&mut self) { collect(); }
+    fn drop(&mut self) { if self.armed { collect(); } }
 }
 
 /// Run one serialized AF_UNIX SCM_RIGHTS collection pass. # C: O(nodes + rights edges squared)

@@ -114,7 +114,7 @@ pub(crate) fn validate_scm_no_rights(ctx: &SendContext<'_>, control: &[u8]) -> K
 }
 
 fn stream(payload: &[u8], target: &StreamTarget, scm: &Scm, cap: usize,
-    include_control: bool, oob: bool) -> KResult<usize>
+    include_control: bool, oob: bool, implicit_cred: bool) -> KResult<usize>
 {
     let rights = net::classify_files(if include_control { scm.files.clone() } else { Vec::new() });
     let supplied = if include_control { scm.creds } else { None };
@@ -131,7 +131,8 @@ fn stream(payload: &[u8], target: &StreamTarget, scm: &Scm, cap: usize,
         StreamTarget::Stream(pair, end) => match supplied {
             Some(creds) => pair.write_with_rights_and_creds_bounded(*end, payload, rights,
                 (creds.pid, creds.uid, creds.gid), cap),
-            None => pair.write_with_rights_bounded(*end, payload, rights, cap),
+            None => pair.write_with_rights_bounded_maybe_cred(*end, payload, rights,
+                implicit_cred, cap),
         }.map_err(|error| match error {
             net::unix_sock::UnixStreamSendError::PeerClosed => Error::Epipe,
             net::unix_sock::UnixStreamSendError::WouldBlock => Error::Eagain,
@@ -274,7 +275,7 @@ pub(crate) fn prepare_unix(ctx: &SendContext<'_>, socket: &Arc<net::sock::InetSo
 }
 
 /// Commit one prepared AF_UNIX send transaction. # C: O(payload)
-pub(crate) fn send_unix_once(ctx: &SendContext<'_>, _socket: &Arc<net::sock::InetSocket>,
+pub(crate) fn send_unix_once(ctx: &SendContext<'_>, socket: &Arc<net::sock::InetSocket>,
     message: &Message, scm: &UnixScm, cap: usize, offset: usize, body: usize, oob: bool)
     -> KResult<usize>
 {
@@ -288,9 +289,16 @@ pub(crate) fn send_unix_once(ctx: &SendContext<'_>, _socket: &Arc<net::sock::Ine
         // The out-of-band tail is the payload's LAST byte; the body loop stops
         // one short of it and this step queues it as the urgent record.
         UnixScm::Stream { scm, target } if oob =>
-            stream(&message.payload[body..], target, scm, cap, offset == 0, true),
-        UnixScm::Stream { scm, target } =>
-            stream(&message.payload[offset..body], target, scm, cap, offset == 0, false),
+            stream(&message.payload[body..], target, scm, cap, offset == 0, true, true),
+        UnixScm::Stream { scm, target } => {
+            let implicit_cred = match target {
+                StreamTarget::Stream(pair, end) =>
+                    net::unix_sock::implicit_cred_needed(pair, *end, socket),
+                StreamTarget::Message(_, _) => true,
+            };
+            stream(&message.payload[offset..body], target, scm, cap, offset == 0, false,
+                implicit_cred)
+        }
     }
 }
 

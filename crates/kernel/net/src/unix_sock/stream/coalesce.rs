@@ -30,7 +30,7 @@ use crate::unix_sock::MsgCred;
 pub struct Segment<'a> {
     pub off: u64,
     pub has_rights: bool,
-    pub cred: &'a MsgCred,
+    pub cred: Option<&'a MsgCred>,
 }
 
 /// Why one receive's run of glued segments ended.
@@ -76,20 +76,20 @@ pub fn coalesce_run<'a>(segments: impl Iterator<Item = Segment<'a>>,
     for seg in segments {
         if seg.off <= cursor {
             if passcred {
-                if let Some(prev) = committed {
-                    if !prev.same_sender(seg.cred) { return Run { stop: cursor, cause: StopCause::Sender }; }
+                if let (Some(prev), Some(cred)) = (committed, seg.cred) {
+                    if !prev.same_sender(cred) { return Run { stop: cursor, cause: StopCause::Sender }; }
                 }
             }
             current_rights = seg.has_rights;
-            first_cred = Some(seg.cred);
+            if seg.cred.is_some() { first_cred = seg.cred; }
             continue;
         }
         if current_rights { return Run { stop: seg.off, cause: StopCause::Rights }; }
         if passcred {
-            match first_cred {
-                Some(prev) if !prev.same_sender(seg.cred) =>
+            match (first_cred, seg.cred) {
+                (Some(prev), Some(cred)) if !prev.same_sender(cred) =>
                     return Run { stop: seg.off, cause: StopCause::Sender },
-                None => first_cred = Some(seg.cred),
+                (None, Some(cred)) => first_cred = Some(cred),
                 _ => {}
             }
         }
@@ -137,7 +137,7 @@ mod tests {
     fn cred(pid: u32) -> MsgCred { MsgCred::from_ids((pid, 0, 0)) }
 
     fn segs<'a>(items: Vec<(u64, bool, &'a MsgCred)>) -> Vec<Segment<'a>> {
-        items.into_iter().map(|(off, has_rights, cred)| Segment { off, has_rights, cred }).collect()
+        items.into_iter().map(|(off, has_rights, cred)| Segment { off, has_rights, cred: Some(cred) }).collect()
     }
 
     #[test]

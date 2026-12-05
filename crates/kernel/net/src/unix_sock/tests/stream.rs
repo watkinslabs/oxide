@@ -29,6 +29,19 @@ fn owned_payload_round_trip_preserves_fifo_and_releases_chunk() {
 }
 
 #[test]
+fn control_free_owned_payload_queues_no_ancillary_record() {
+    let _serial = test_guard();
+    let p = UnixPair::new();
+    p.write_owned_maybe_cred(UnixEnd::A, b"plain".to_vec(), 64, false).unwrap();
+    {
+        let g = p.a_to_b.lock();
+        assert!(g.ancillary.is_empty(),
+            "a stream write nobody requested credentials for has no control record");
+    }
+    assert_eq!(p.read(UnixEnd::B, 64), b"plain");
+}
+
+#[test]
 fn stream_usercopy_runs_without_receive_spinlock() {
     let _serial = test_guard();
     let p = UnixPair::new();

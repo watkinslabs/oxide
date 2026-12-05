@@ -1,5 +1,29 @@
 use super::{UnixEnd, UnixMsgPair, UnixPair};
 
+fn wants_sender_identity(socket: &crate::sock::InetSocket) -> bool {
+    socket.opts.base.passcred.on()
+        || socket.opts.base.generic.flag(crate::sock_opts::sol_socket::flag::SCM_PIDFD)
+}
+
+/// Whether an ordinary stream send must pin its sender identity. Linux adds
+/// implicit credentials only when either endpoint requests credentials/pidfd,
+/// when the destination has no userspace socket owner, or when the security
+/// layer needs a per-message context. The peer is resolved through the same
+/// canonical file owner used for wakeups, never through a mirrored option bit.
+/// # C: O(1)
+pub fn implicit_cred_needed(pair: &UnixPair, end: UnixEnd,
+    sender: &crate::sock::InetSocket) -> bool
+{
+    if wants_sender_identity(sender) || security::network::message_security_active() {
+        return true;
+    }
+    let peer = match end { UnixEnd::A => UnixEnd::B, UnixEnd::B => UnixEnd::A };
+    let Some(file) = pair.gc_node(peer).owner_file() else { return true };
+    let Ok(socket) = file.inode().i_private().clone().downcast::<crate::sock::InetSocket>()
+        else { return true };
+    wants_sender_identity(&socket)
+}
+
 /// Wake the PEER end's epoll subscribers -- the end whose `read` would now
 /// succeed. When `end == A` we just wrote to a_to_b (peer = B), and vice versa.
 ///

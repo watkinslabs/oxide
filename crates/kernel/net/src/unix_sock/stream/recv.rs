@@ -60,10 +60,12 @@ impl IntoIterator for StreamFiles {
 }
 
 /// The queued ancillary records as the coalescing rule sees them. # C: O(1)
-fn segments(ancillary: &alloc::collections::VecDeque<(u64, GcRights, super::super::MsgCred)>)
+fn segments(ancillary: &alloc::collections::VecDeque<(u64, GcRights, Option<super::super::MsgCred>)>)
     -> impl Iterator<Item = Segment<'_>>
 {
-    ancillary.iter().map(|(off, rights, cred)| Segment { off: *off, has_rights: !rights.is_empty(), cred })
+    ancillary.iter().map(|(off, rights, cred)| Segment {
+        off: *off, has_rights: !rights.is_empty(), cred: cred.as_ref()
+    })
 }
 
 impl UnixPair {
@@ -130,8 +132,8 @@ impl UnixPair {
         }
         // Rendered for the READER's pid namespace.
         let head = if report_count == 0 { None } else { g.ancillary.get(report_start) };
-        let cred_out = head.map(|(_, _, cred)| cred.ids_for_reader());
-        let sender = head.map(|(_, _, cred)| cred.clone());
+        let cred_out = head.and_then(|(_, _, cred)| cred.as_ref().map(MsgCred::ids_for_reader));
+        let sender = head.and_then(|(_, _, cred)| cred.clone());
         // A run the committed writer ended at the cursor carries no bytes and no
         // ancillary data, yet is NOT an empty queue: report it so a MSG_WAITALL
         // caller ends its receive instead of sleeping on data it may not glue.

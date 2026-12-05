@@ -157,7 +157,7 @@ impl UnixPair {
     /// # C: O(rights)
     pub fn write_oob(&self, end: UnixEnd, byte: u8, rights: GcRights,
         creds: Option<(u32, u32, u32)>, cap: usize) -> Result<usize, UnixStreamSendError>
-    { self.write_inner(end, &[byte], rights, creds, cap, true, None) }
+    { self.write_inner(end, &[byte], rights, creds, true, cap, true, None) }
 
     /// Whether a byte awaits `recv(MSG_OOB)` on the ring `end` reads. # C: O(1)
     pub fn has_oob(&self, end: UnixEnd) -> bool { self.recv_ring(end).lock().oob.is_some() }

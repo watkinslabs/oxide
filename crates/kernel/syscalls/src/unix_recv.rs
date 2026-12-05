@@ -146,7 +146,7 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
         Selection::Urgent(pair, end) => return recv_urgent(&pair, end, sock, user, flags, inline),
         Selection::Normal(target) => target,
     };
-    let _transfer = net::transfer_guard();
+    let mut transfer = net::transfer_guard();
     let peek = flags & MSG_PEEK != 0;
     let passcred = sock.opts.base.passcred.on();
     let deadline = net::sock::compute_deadline_ns(sock.opts.base.rcvtimeo_ns.load(Ordering::Acquire));
@@ -191,6 +191,7 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
                         let got_control = files.stops_waitall(passcred);
                         if committed.is_none() { committed = files.committed_sender().cloned(); }
                         if last_cred.is_none() { last_cred = files.committed_sender().cloned(); }
+                        if !files.is_empty() { transfer.arm(); }
                         all_files.extend(files);
                         if !net::unix_sock::stream_recv_continues(waitall, peek, total, user.capacity, got_control) {
                             if let Err(e) = finish_inq(sock, user, all_files, last_cred.clone(), inq(sock), flags, 0, sa.as_bytes()) { return e; }
@@ -256,6 +257,7 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
                     let mut out_flags = 0;
                     if full > copied { out_flags |= MSG_TRUNC as u32; }
                     let carried = msg.creds.clone();
+                    if !msg.fds.is_empty() { transfer.arm(); }
                     if let Err(e) = finish(sock, user, msg.fds, Some(carried), flags, out_flags, sa.as_bytes()) { return e; }
                     sock.note_receive_now();
                     return if flags & MSG_TRUNC != 0 { full as i64 } else { copied as i64 };
@@ -292,6 +294,7 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
                     if msg.payload.len() > copied { out_flags |= MSG_TRUNC as u32; }
                     let sa = encoded_sockaddr_un(sender.as_ref().map(|addr| addr.display.as_slice()));
                     let carried = msg.creds.clone();
+                    if !msg.fds.is_empty() { transfer.arm(); }
                     if let Err(e) = finish(sock, user, msg.fds, Some(carried), flags, out_flags, sa.as_bytes()) { return e; }
                     sock.note_receive_now();
                     return if flags & MSG_TRUNC != 0 { msg.payload.len() as i64 } else { copied as i64 };
