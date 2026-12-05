@@ -2,7 +2,7 @@ use syscall::errno::Errno;
 
 use crate::pcm::pcm_refine::{limits_for, refine_params, Hw};
 use crate::pcm::pcm_state::{is_registered, with, PCM};
-use crate::pcm::pcm_xfer::{self, update_hw_ptr, update_locked, stop_if};
+use crate::pcm::pcm_xfer::{self, update_locked, stop_if};
 use crate::runtime::BOUNDARY;
 use crate::uapi::*;
 
@@ -22,6 +22,7 @@ fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBu
         let set = with(owner, device, |p| {
             p.access = r.access;
             p.configure(r.format, r.rate, r.channels, r.frame_bytes, r.period_frames, r.buffer_frames);
+            (p.subformat, p.rate_num, p.rate_den) = (r.subformat, r.rate_num, r.rate_den);
         });
         if set.is_none() { return err(Errno::Enodev); }
     }
@@ -212,7 +213,7 @@ fn pcm_info(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevic
     if caps(owner, device).is_none() || !is_registered(owner) { return err(Errno::Enodev); }
     let b = match UserBuf::new(arg, PCM_INFO_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
     let Some(ident) = crate::ops::identity(owner) else { return err(Errno::Enodev); };
-    crate::pcm_info::write(&b, card, device, STREAM_PLAYBACK, &ident);
+    crate::pcm_info::write(&b, &crate::pcm_info::info(owner, card, device, STREAM_PLAYBACK, &ident));
     0
 }
 
@@ -233,8 +234,7 @@ fn sw_params(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u6
         else if silence_size > silence_threshold || silence_threshold > u64::from(p.buffer_frames) { return Err(Errno::Einval); }
         p.rt.time = time;
         p.rt.set_avail_min(b.r64(SWP_AVAIL_MIN));
-        p.start_threshold = b.r64(SWP_START_THRESHOLD);
-        p.stop_threshold = b.r64(SWP_STOP_THRESHOLD);
+        p.rt.sw = crate::runtime::SwParams::load(&b);
         b.w64(SWP_BOUNDARY, BOUNDARY);
         let running = matches!(p.rt.state(), STATE_RUNNING | STATE_DRAINING | STATE_PAUSED);
         let ended = running && crate::ops::pcm_pointer_for(owner, device).is_some() && pcm_xfer::settle(p);
@@ -252,18 +252,7 @@ fn sw_params(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u6
 
 fn pcm_status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let b = match UserBuf::new(arg, STATUS_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
-    let _ = update_hw_ptr(owner, device, false);
-    let guard = PCM.lock();
-    let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    b.zero(0, STATUS_SIZE);
-    let avail = p.rt.avail(p.buffer_frames, false);
-    b.w32(ST_STATE, p.rt.state());
-    b.w64(ST_APPL_PTR, p.rt.appl_ptr());
-    b.w64(ST_HW_PTR, p.rt.hw_ptr());
-    b.w64(ST_AVAIL, avail);
-    b.w64(ST_AVAIL_MAX, avail);
-    p.rt.time.write_status(&b, p.rt.state());
-    0
+    match pcm_xfer::status(owner, device) { Some(st) => { st.write(&b); 0 } None => err(Errno::Enodev) }
 }
 
 fn sync_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {

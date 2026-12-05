@@ -16,5 +16,6 @@ pub(crate) use pcm_refine::{limits_for, refine_params, Hw};
 pub use pcm_ioctl::write_bytes;
 #[cfg(test)] pub(crate) use pcm_ioctl::handle;
 pub(crate) use pcm_ioctl::{ioctl, mmap_frame, poll_mask, read_user_pversion};
-pub(crate) use pcm_xfer::update_hw_ptr;
+pub(crate) use pcm_xfer::{inject_xrun, status, update_hw_ptr};
+pub(crate) use pcm_state::with;
 pub(crate) use pcm_xfer::{kernel_drop, kernel_hw_params, kernel_prepare, kernel_write};

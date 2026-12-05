@@ -62,16 +62,29 @@ pub(crate) fn update_locked(owner: crate::SoundOwnerKey, p: &mut Pcm, elapsed: b
     if state != STATE_RUNNING && state != STATE_DRAINING { return Some(Update::default()); }
     let g = Geometry { buffer: p.buffer_frames.into(), period: p.period_frames.into(), rate: p.rate };
     let moved = p.rt.update_hw_ptr(pos, g, elapsed);
+    let err = p.rt.take_ptr_error();
+    crate::pcm_debug::report(p.rt.xrun_debug(), p.rt.card, p.device, false, elapsed, err, false);
     Some(Update { moved, stop: settle(p) })
 }
 
-/// Apply the state `avail` implies to a running or draining stream; true
-/// when the hardware must now be stopped. # C: O(1)
+/// Apply the state `avail` implies to a running or draining stream (noting
+/// it for STATUS's high-water mark); true when the hardware must now be
+/// stopped. # C: O(1)
 pub(crate) fn settle(p: &mut Pcm) -> bool {
-    match pcm_wait::update_state(p.rt.state(), p.avail(), p.buffer_frames.into(), p.stop_threshold) {
-        Some(next) => { p.rt.time.stamp_trigger(); p.rt.set_state(next); true }
+    let avail = p.avail();
+    p.rt.note_avail(avail);
+    match pcm_wait::update_state(p.rt.state(), avail, p.buffer_frames.into(), p.rt.sw.stop_threshold) {
+        Some(next) => { enter(p, next); true }
         None => false,
     }
+}
+
+/// Stamp the trigger time and enter `next`; an XRUN is reported at the
+/// stream's `xrun_debug` level. # C: O(1)
+fn enter(p: &mut Pcm, next: u32) {
+    p.rt.time.stamp_trigger();
+    p.rt.set_state(next);
+    if next == STATE_XRUN { crate::pcm_debug::report(p.rt.xrun_debug(), p.rt.card, p.device, false, false, None, true); }
 }
 
 /// Stop the hardware after an update ended the stream. # C: O(driver trigger)
@@ -87,6 +100,13 @@ pub(crate) fn update_hw_ptr(owner: crate::SoundOwnerKey, device: crate::ops::Pcm
     let u = with(owner, device, |p| update_locked(owner, p, elapsed)).flatten();
     stop_if(owner, device, u);
     u.is_some_and(|u| u.moved)
+}
+
+/// STATUS on the playback substream: refresh a running pointer, then the
+/// snapshot (which resets the `avail` high-water mark). # C: O(1) plus a driver stop
+pub(crate) fn status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Option<crate::runtime::StatusSnap> {
+    let _ = update_hw_ptr(owner, device, false);
+    with(owner, device, |p| p.rt.status(p.buffer_frames, false))
 }
 
 /// Start the hardware from PREPARED into `state` (RUNNING, or DRAINING for
@@ -202,7 +222,7 @@ fn commit(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, frames: u6
         let _ = crate::ops::pcm_ack_for(owner, device, false, p.rt.appl_ptr(), p.rt.hw_ptr(), p.frame_bytes, p.buffer_frames);
         if crate::ops::pcm_pointer_for(owner, device).is_none() { let appl = p.rt.appl_ptr(); p.rt.set_hw_ptr(appl); }
         let queued = u64::from(p.buffer_frames).saturating_sub(p.avail());
-        Ok((p.rt.state() == STATE_PREPARED && queued >= p.start_threshold).then_some(STATE_RUNNING))
+        Ok((p.rt.state() == STATE_PREPARED && queued >= p.rt.sw.start_threshold).then_some(STATE_RUNNING))
     }).ok_or(Errno::Enodev)?
 }
 
@@ -266,11 +286,22 @@ pub(crate) fn drain(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, 
 pub(crate) fn xrun(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> Result<(), Errno> {
     let stop = with(owner, device, |p| {
         let stop = pcm_wait::xrun(p.rt.state())?;
-        if stop { p.rt.time.stamp_trigger(); p.rt.set_state(STATE_XRUN); }
+        if stop { enter(p, STATE_XRUN); }
         Ok::<_, Errno>(stop)
     }).ok_or(Errno::Enodev)??;
     stop_if(owner, device, Some(Update { moved: false, stop }));
     Ok(())
+}
+
+/// XRUN injection: a running (or draining) stream is stopped in XRUN, any
+/// other state is left alone. # C: O(driver trigger)
+pub(crate) fn inject_xrun(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) {
+    let stop = with(owner, device, |p| {
+        let running = matches!(p.rt.state(), STATE_RUNNING | STATE_DRAINING);
+        if running { enter(p, STATE_XRUN); }
+        running
+    }).unwrap_or(false);
+    stop_if(owner, device, Some(Update { moved: false, stop }));
 }
 
 /// HWSYNC: re-read the pointer of a running or draining stream, or the

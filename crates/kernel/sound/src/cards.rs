@@ -58,6 +58,7 @@ pub fn register_card(owner: SoundOwnerKey) -> bool {
         rollback_card_registration(owner);
         return false;
     }
+    crate::asound_proc::register_card(owner, card);
     true
 }
 
@@ -139,9 +140,22 @@ pub fn owner() -> Option<SoundOwnerKey> {
     CARDS.lock().first().map(|record| record.owner)
 }
 
+/// Published cards in card-number order with their ALSA minors, for
+/// `/proc/asound`. # C: O(cards * nodes)
+pub(crate) fn published() -> Vec<(SoundOwnerKey, u32, Vec<crate::asound_text::MinorRow>)> {
+    let cards = CARDS.lock();
+    let mut out: Vec<_> = cards.iter().filter(|r| !r.nodes.is_empty())
+        .map(|r| (r.owner, r.card, crate::device::minor_rows(r.card, &r.nodes))).collect();
+    out.sort_by_key(|r| r.1);
+    out
+}
+
 /// Remove ALSA/OSS nodes for the card being removed.
 /// # C: O(nodes * depth)
 pub fn unregister_card(owner: SoundOwnerKey) -> bool {
+    // The proc entries go first, while the card still resolves its identity.
+    let published = CARDS.lock().iter().find(|record| record.owner == owner).map(|record| (record.card, !record.nodes.is_empty()));
+    if let Some((card, true)) = published { crate::asound_proc::unregister_card(owner, card); }
     let record = {
         let mut cards = CARDS.lock();
         let Some(idx) = cards.iter().position(|record| record.owner == owner) else {

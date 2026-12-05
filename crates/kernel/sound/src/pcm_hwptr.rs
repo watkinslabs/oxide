@@ -18,6 +18,22 @@ impl Geometry {
     fn buffer_ns(&self) -> u64 { self.buffer.saturating_mul(NS_PER_SEC) / u64::from(self.rate) }
 }
 
+/// An implausible pointer update `xrun_debug` reports: a jump of a buffer
+/// plus a period or more (ignored), or more than a period and a half since
+/// the previous update (applied; period wakeups or readers were late).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PtrError {
+    Unexpected { pos: u64, new: u64, old: u64 },
+    Lost { delta: u64, new: u64, old: u64 },
+    /// The elapsed-time check found the position ahead of the wall clock and
+    /// moved `hw_ptr` by the whole periods the clock allows instead.
+    Skipping { pos: u64, delta: u64, period: u64, jdelta_ms: u64, delta_ms: u64, periods: u64, old: u64, new: u64 },
+}
+
+/// Slack the elapsed-time check allows the position over the wall clock.
+const JCHECK_SLACK_NS: u64 = NS_PER_SEC / 100;
+const NS_PER_MS: u64 = 1_000_000;
+
 /// Lap and period bookkeeping behind one substream's `hw_ptr`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tracker {
@@ -27,6 +43,11 @@ pub(crate) struct Tracker {
     interrupt: u64,
     /// Monotonic time of the last update that read the position.
     stamp_ns: u64,
+    /// Diagnostic the last `advance` raised, until taken.
+    error: Option<PtrError>,
+    /// `xrun_debug` asked for the elapsed-time check (never for a card that
+    /// reports its position only per completed block).
+    jcheck: bool,
 }
 
 impl Tracker {
@@ -39,11 +60,18 @@ impl Tracker {
     /// START or PAUSE release: elapsed time restarts here. # C: O(1)
     pub(crate) fn start(&mut self, now_ns: u64) { self.stamp_ns = now_ns; }
 
+    /// Enable or disable the elapsed-time position check. # C: O(1)
+    pub(crate) fn set_jiffies_check(&mut self, on: bool) { self.jcheck = on; }
+
+    /// The diagnostic the last update raised, if any. # C: O(1)
+    pub(crate) fn take_error(&mut self) -> Option<PtrError> { self.error.take() }
+
     /// The new `hw_ptr` for in-ring position `pos`, or `None` when it does not
     /// move (or the position is implausible and is ignored). `elapsed` says
     /// the caller is a period-elapsed update. # C: O(1)
     pub(crate) fn advance(&mut self, old: u64, pos: u64, g: Geometry, elapsed: bool, now_ns: u64) -> Option<u64> {
         if !g.usable() { return None; }
+        self.error = None;
         let pos = if pos >= g.buffer { 0 } else { pos };
         let mut base = self.base;
         let mut new = base + pos;
@@ -58,8 +86,22 @@ impl Tracker {
             base = next_lap(base, g.buffer);
             new = base + pos;
         }
-        let delta = (new + BOUNDARY - old) % BOUNDARY;
-        if delta >= g.buffer + g.period { return None; }
+        let mut delta = (new + BOUNDARY - old) % BOUNDARY;
+        if delta >= g.buffer + g.period {
+            self.error = Some(PtrError::Unexpected { pos, new, old });
+            return None;
+        }
+        let jdelta = now_ns.saturating_sub(self.stamp_ns);
+        if self.jcheck && delta.saturating_mul(NS_PER_SEC) / u64::from(g.rate) > jdelta + JCHECK_SLACK_NS {
+            let periods = jdelta / (g.period * NS_PER_SEC / u64::from(g.rate) + JCHECK_SLACK_NS);
+            let moved = (old + periods * g.period) % BOUNDARY;
+            self.error = Some(PtrError::Skipping { pos, delta, period: g.period, jdelta_ms: jdelta / NS_PER_MS,
+                delta_ms: delta * 1000 / u64::from(g.rate), periods, old, new: moved });
+            new = moved;
+            base = new - new % g.buffer;
+            delta = 0;
+        }
+        if delta > g.period + g.period / 2 { self.error = Some(PtrError::Lost { delta, new, old }); }
         self.stamp_ns = now_ns;
         if new == old { return None; }
         if elapsed {
