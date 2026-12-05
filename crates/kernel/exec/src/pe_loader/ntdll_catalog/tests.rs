@@ -40,3 +40,10 @@ fn the_token_ex_and_process_walk_services_are_published() {
         assert_eq!(service_for_export(name), Some(service));
     }
 }
+
+/// Directory objects are created through the published service, so private
+/// namespaces reach the kernel's object directory owner.
+#[test]
+fn the_directory_create_service_is_published() {
+    assert_eq!(service_for_export(b"NtCreateDirectoryObject"), Some(syscall::nt::NtService::NtCreateDirectoryObject));
+}
