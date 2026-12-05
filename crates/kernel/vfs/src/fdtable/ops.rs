@@ -13,7 +13,7 @@ impl FdTable {
         g.open_fds.iter().zip(&g.reserved)
             .map(|(open, reserved)| (open & !reserved).count_ones() as usize).sum()
     }
-    pub fn capacity(&self) -> usize { self.inner.lock().capacity }
+    pub fn capacity(&self) -> usize { self.inner.lock().files.len() }
     pub fn live_fds(&self) -> Vec<i32> {
         let g = self.inner.lock();
         let mut v = Vec::with_capacity(g.open_fds.iter().map(|w| w.count_ones() as usize).sum());
@@ -23,7 +23,7 @@ impl FdTable {
                 let b = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 let fd = wi * WORD_BITS + b;
-                if fd < g.capacity && !g.is_reserved(fd) { v.push(fd as i32); }
+                if fd < g.files.len() && g.files[fd].is_some() { v.push(fd as i32); }
             }
         }
         v
@@ -33,12 +33,7 @@ impl FdTable {
         #[cfg(feature = "debug-fdlife")]
         let object = file.identity() as u64;
         let max = if limit < FD_TABLE_MAX { limit } else { FD_TABLE_MAX };
-        let result = {
-            let mut g = self.inner.lock();
-            let fd = g.alloc_fd_below(0, max)?;
-            self.publish(fd as usize, file);
-            Ok(fd)
-        };
+        let result = self.inner.lock().alloc_fd_below(file, 0, max);
         #[cfg(feature = "debug-fdlife")]
         if let Ok(fd) = result { super::debug::record_object(self, super::debug::OP_ALLOC, fd, -1, object); }
         result
@@ -49,12 +44,7 @@ impl FdTable {
         let object = file.identity() as u64;
         let max = if limit < FD_TABLE_MAX { limit } else { FD_TABLE_MAX };
         let cloexec = flags.contains(OpenFlags::O_CLOEXEC);
-        let result = {
-            let mut g = self.inner.lock();
-            let fd = g.alloc_fd_flags_below(0, max, cloexec)?;
-            self.publish(fd as usize, file);
-            Ok(fd)
-        };
+        let result = self.inner.lock().alloc_fd_flags_below(file, 0, max, cloexec);
         #[cfg(feature = "debug-fdlife")]
         if let Ok(fd) = result { super::debug::record_object(self, super::debug::OP_ALLOC, fd, cloexec as i32, object); }
         result
@@ -92,8 +82,8 @@ impl FdTable {
         }
         #[cfg(feature = "debug-fdlife")]
         let object = file.identity() as u64;
+        g.files[i] = Some(file);
         g.set_reserved(i, false);
-        self.publish(i, file);
         #[cfg(feature = "debug-fdlife")]
         super::debug::record_object(self, super::debug::OP_INSTALL, fd, -1, object);
         Ok(())
@@ -111,14 +101,13 @@ impl FdTable {
         }
     }
     pub fn get(&self, fd: i32) -> KResult<crate::FileRef> {
+        let g = self.inner.lock();
         if fd < 0 { return Err(VfsError::Ebadf); }
         let i = fd as usize;
-        let _rcu = sync::rcu_read_lock();
-        let raw = self.slots.get(i).map(|slot| slot.load(core::sync::atomic::Ordering::Acquire))
-            .unwrap_or(core::ptr::null_mut());
-        if raw.is_null() { return Err(VfsError::Ebadf); }
-        // SAFETY: slot replacement retains the published Arc through this grace period.
-        unsafe { Arc::increment_strong_count(raw); Ok(Arc::from_raw(raw)) }
+        match g.files.get(i).and_then(|s| s.clone()) {
+            Some(f) => Ok(f),
+            None => Err(VfsError::Ebadf),
+        }
     }
     /// Remove and flush a descriptor; final internal release may be deferred.
     /// # C: O(N_records)
@@ -140,16 +129,16 @@ impl FdTable {
         let i = fd as usize;
         let removed = {
             let mut g = self.inner.lock();
-            match self.take_published(i) {
-                Some(f) => {
+            match g.files.get_mut(i) {
+                Some(slot) if slot.is_some() => {
+                    let f = slot.take();
                     g.set_open(i, false);
                     g.set_cloexec_bit(i, false);
-                    Some(f)
+                    f
                 }
                 _ => return Err(VfsError::Ebadf),
             }
         };
-        let removed = removed.map(|file| self.retire(file));
         #[cfg(feature = "debug-fdlife")]
         super::debug::record_object(self, super::debug::OP_CLOSE, fd, -1,
             removed.as_ref().map_or(0, |f| f.identity() as u64));
@@ -177,12 +166,7 @@ impl FdTable {
     pub fn dup_file_min_limit(&self, file: &crate::FileRef, min: i32, cloexec: bool, limit: usize) -> KResult<i32> {
         let max = if limit < FD_TABLE_MAX { limit } else { FD_TABLE_MAX };
         if min < 0 || min as usize >= max { return Err(VfsError::Einval); }
-        let n = {
-            let mut g = self.inner.lock();
-            let fd = g.alloc_fd_flags_below(min as usize, max, cloexec)?;
-            self.publish(fd as usize, Arc::clone(file));
-            fd
-        };
+        let n = self.inner.lock().alloc_fd_flags_below(Arc::clone(file), min as usize, max, cloexec)?;
         crate::file::fire_clone_hook(file);
         #[cfg(feature = "debug-fdlife")]
         super::debug::record_object(self, super::debug::OP_DUP, min, n, file.identity() as u64);
@@ -205,7 +189,8 @@ impl FdTable {
             let mut g = self.inner.lock();
             g.ensure_capacity(nf);
             if g.is_reserved(nf) { return Err(VfsError::Ebusy); }
-            let old = self.replace_published(nf, Arc::clone(&f));
+            let old = g.files[nf].take();
+            g.files[nf] = Some(Arc::clone(&f));
             g.set_open(nf, true);
             g.set_cloexec_bit(nf, false);
             g.set_reserved(nf, false);
@@ -215,7 +200,7 @@ impl FdTable {
         // Linux `do_dup2`: a replaced occupant leaves the descriptor table, so
         // it runs the full `filp_close(tofree, files)` — record-lock release
         // included, not a bare fput.
-        if let Some(old) = replaced { let _ = super::close::filp_close(super::close::files_owner(self), self.retire(old)); }
+        if let Some(old) = replaced { let _ = super::close::filp_close(super::close::files_owner(self), old); }
         #[cfg(feature = "debug-fdlife")]
         super::debug::record_object(self, super::debug::OP_DUP2, old_fd, new_fd, f.identity() as u64);
         Ok(new_fd)
@@ -236,7 +221,8 @@ impl FdTable {
             let mut g = self.inner.lock();
             g.ensure_capacity(nf);
             if g.is_reserved(nf) { return Err(VfsError::Ebusy); }
-            let old = self.replace_published(nf, Arc::clone(&f));
+            let old = g.files[nf].take();
+            g.files[nf] = Some(Arc::clone(&f));
             g.set_open(nf, true);
             g.set_cloexec_bit(nf, cloexec);
             g.set_reserved(nf, false);
@@ -246,7 +232,7 @@ impl FdTable {
         // Linux `do_dup2`: a replaced occupant leaves the descriptor table, so
         // it runs the full `filp_close(tofree, files)` — record-lock release
         // included, not a bare fput.
-        if let Some(old) = replaced { let _ = super::close::filp_close(super::close::files_owner(self), self.retire(old)); }
+        if let Some(old) = replaced { let _ = super::close::filp_close(super::close::files_owner(self), old); }
         #[cfg(feature = "debug-fdlife")]
         super::debug::record_object(self, super::debug::OP_DUP3, old_fd, new_fd, f.identity() as u64);
         Ok(new_fd)
@@ -268,7 +254,8 @@ impl FdTable {
             let mut g = self.inner.lock();
             g.ensure_capacity(nf);
             if g.is_reserved(nf) { return Err(VfsError::Ebusy); }
-            let old = self.replace_published(nf, Arc::clone(&file));
+            let old = g.files[nf].take();
+            g.files[nf] = Some(Arc::clone(&file));
             g.set_open(nf, true);
             g.set_cloexec_bit(nf, cloexec);
             g.set_reserved(nf, false);
@@ -278,7 +265,7 @@ impl FdTable {
         // A replaced occupant leaves the descriptor table, so it takes the
         // full close path — record-lock release included — not a bare put.
         if let Some(old) = replaced {
-            let _ = super::close::filp_close(super::close::files_owner(self), self.retire(old));
+            let _ = super::close::filp_close(super::close::files_owner(self), old);
         }
         Ok(new_fd)
     }
@@ -303,28 +290,26 @@ impl FdTable {
         let g = self.inner.lock();
         let words = sane_fdtable_words(&g.open_fds);
         let nfiles = words * WORD_BITS;
-        let cloned = Self::new();
-        for fd in 0..nfiles {
-            if let Some(f) = self.clone_slot_locked(fd) {
-                crate::file::fire_clone_hook(&f);
-                cloned.publish(fd, f);
-            }
+        let mut files: Vec<Option<crate::FileRef>> = Vec::with_capacity(nfiles);
+        for slot in g.files.iter().take(nfiles) {
+            if let Some(f) = slot.as_ref() { crate::file::fire_clone_hook(f); }
+            files.push(slot.clone());
         }
-        *cloned.inner.lock() = FdTableInner {
-            capacity: nfiles,
+        files.resize_with(nfiles, || None);
+        Self { inner: sync::Spinlock::new(FdTableInner {
+            files,
             open_fds: g.open_fds[..words].iter().zip(&g.reserved[..words])
                 .map(|(open, reserved)| open & !reserved).collect(),
             cloexec: g.cloexec[..words].iter().zip(&g.reserved[..words])
                 .map(|(flags, reserved)| flags & !reserved).collect(),
             reserved: alloc::vec![0; words],
-        };
-        cloned
+        }) }
     }
     pub fn fork_clone_close_range(&self, first: u32, last: u32, cloexec_only: bool) -> Self {
         let g = self.inner.lock();
         let words = sane_fdtable_words(&g.open_fds);
         let nfiles = words * WORD_BITS;
-        let cloned = Self::new();
+        let mut files: Vec<Option<crate::FileRef>> = Vec::with_capacity(nfiles);
         let mut open_fds = g.open_fds[..words].to_vec();
         let mut cloexec = g.cloexec[..words].to_vec();
         for wi in 0..words {
@@ -332,23 +317,21 @@ impl FdTable {
             cloexec[wi] &= !g.reserved[wi];
         }
         for fd in 0..nfiles {
-            if g.is_reserved(fd) { continue; }
+            if g.is_reserved(fd) { files.push(None); continue; }
             let in_range = (fd as u64) >= first as u64 && (fd as u64) <= last as u64;
             if in_range && !cloexec_only {
+                files.push(None);
                 open_fds[word_idx(fd)] &= !bit_mask(fd);
                 cloexec[word_idx(fd)] &= !bit_mask(fd);
                 continue;
             }
-            if let Some(f) = self.clone_slot_locked(fd) {
-                crate::file::fire_clone_hook(&f);
-                cloned.publish(fd, f);
-            }
+            if let Some(f) = g.files.get(fd).and_then(|s| s.as_ref()) { crate::file::fire_clone_hook(f); }
+            files.push(g.files.get(fd).cloned().unwrap_or(None));
             if in_range && cloexec_only { cloexec[word_idx(fd)] |= bit_mask(fd); }
         }
-        *cloned.inner.lock() = FdTableInner {
-            capacity: nfiles, open_fds, cloexec, reserved: alloc::vec![0; words],
-        };
-        cloned
+        Self { inner: sync::Spinlock::new(FdTableInner {
+            files, open_fds, cloexec, reserved: alloc::vec![0; words],
+        }) }
     }
     pub fn close_on_exec(&self) {
         let removed = {
@@ -362,8 +345,9 @@ impl FdTable {
                     let fd = wi * WORD_BITS + b;
                     if g.is_reserved(fd) { continue; }
                     #[cfg(feature = "debug-fdlife")]
-                    let object = self.clone_slot_locked(fd).map_or(0, |f| f.identity() as u64);
-                    if let Some(f) = self.take_published(fd) { removed.push(f); }
+                    let object = g.files.get(fd).and_then(|s| s.as_ref())
+                        .map_or(0, |f| f.identity() as u64);
+                    if let Some(f) = g.files.get_mut(fd).and_then(|s| s.take()) { removed.push(f); }
                     g.set_open(fd, false);
                     #[cfg(feature = "debug-fdlife")]
                     super::debug::record_object(self, super::debug::OP_CLOSE_EXEC, fd as i32, -1, object);
@@ -373,7 +357,7 @@ impl FdTable {
             removed
         };
         let owner = super::close::files_owner(self);
-        for f in removed { let _ = super::close::filp_close(owner, self.retire(f)); }
+        for f in removed { let _ = super::close::filp_close(owner, f); }
     }
     pub fn close_range(&self, first: u32, last: u32, cloexec_only: bool) {
         let removed = {
@@ -391,7 +375,7 @@ impl FdTable {
                     if cloexec_only {
                         g.set_cloexec_bit(fd, true);
                     } else {
-                        if let Some(f) = self.take_published(fd) { removed.push(f); }
+                        if let Some(f) = g.files.get_mut(fd).and_then(|s| s.take()) { removed.push(f); }
                         g.set_open(fd, false);
                         g.set_cloexec_bit(fd, false);
                         #[cfg(feature = "debug-fdlife")]
@@ -402,6 +386,6 @@ impl FdTable {
             removed
         };
         let owner = super::close::files_owner(self);
-        for f in removed { let _ = super::close::filp_close(owner, self.retire(f)); }
+        for f in removed { let _ = super::close::filp_close(owner, f); }
     }
 }

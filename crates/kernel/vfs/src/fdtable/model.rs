@@ -1,9 +1,6 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use alloc::sync::Arc;
-use core::ptr;
-use core::sync::atomic::{AtomicPtr, Ordering};
 
 use sync::{FdTable as FdTableClass, Spinlock};
 
@@ -26,7 +23,7 @@ pub(super) fn sane_fdtable_words(open_fds: &[u64]) -> usize {
 
 #[derive(Default)]
 pub(super) struct FdTableInner {
-    pub(super) capacity: usize,
+    pub(super) files:    Vec<Option<crate::FileRef>>,
     pub(super) open_fds: Vec<u64>,
     pub(super) cloexec:  Vec<u64>,
     pub(super) reserved: Vec<u64>,
@@ -34,7 +31,7 @@ pub(super) struct FdTableInner {
 
 impl FdTableInner {
     pub(super) fn ensure_capacity(&mut self, idx: usize) {
-        self.capacity = self.capacity.max(idx + 1);
+        if self.files.len() <= idx { self.files.resize_with(idx + 1, || None); }
         let words = word_idx(idx) + 1;
         if self.open_fds.len() < words {
             self.open_fds.resize(words, 0);
@@ -81,20 +78,23 @@ impl FdTableInner {
         if fd >= max { return Err(VfsError::Emfile); }
         Ok(fd)
     }
-    pub(super) fn alloc_fd_flags_below(&mut self, min: usize, max: usize, cloexec: bool) -> KResult<i32> {
+    pub(super) fn alloc_fd_flags_below(&mut self, file: crate::FileRef, min: usize, max: usize,
+                                       cloexec: bool) -> KResult<i32> {
         let fd = self.find_free_fd(min, max)?;
         self.ensure_capacity(fd);
+        self.files[fd] = Some(file);
         self.set_open(fd, true);
         self.set_cloexec_bit(fd, cloexec);
         self.set_reserved(fd, false);
         Ok(fd as i32)
     }
-    pub(super) fn alloc_fd_below(&mut self, min: usize, max: usize) -> KResult<i32> {
-        self.alloc_fd_flags_below(min, max, false)
+    pub(super) fn alloc_fd_below(&mut self, file: crate::FileRef, min: usize, max: usize) -> KResult<i32> {
+        self.alloc_fd_flags_below(file, min, max, false)
     }
     pub(super) fn reserve_fd_below(&mut self, min: usize, max: usize, cloexec: bool) -> KResult<i32> {
         let fd = self.find_free_fd(min, max)?;
         self.ensure_capacity(fd);
+        self.files[fd] = None;
         self.set_open(fd, true);
         self.set_cloexec_bit(fd, cloexec);
         self.set_reserved(fd, true);
@@ -104,53 +104,13 @@ impl FdTableInner {
 
 pub struct FdTable {
     pub(super) inner: Spinlock<FdTableInner, FdTableClass>,
-    pub(super) slots: alloc::boxed::Box<[AtomicPtr<crate::FileHandle>]>,
 }
 
 impl FdTable {
-    pub fn new() -> Self {
-        let slots = (0..FD_TABLE_MAX).map(|_| AtomicPtr::new(ptr::null_mut()))
-            .collect::<Vec<_>>().into_boxed_slice();
+    pub const fn new() -> Self {
         Self { inner: Spinlock::new(FdTableInner {
-            capacity: 0, open_fds: Vec::new(), cloexec: Vec::new(), reserved: Vec::new(),
-        }), slots }
-    }
-
-    pub(super) fn publish(&self, fd: usize, file: crate::FileRef) {
-        let slot = &self.slots[fd];
-        let raw = Arc::into_raw(file).cast_mut();
-        let old = slot.swap(raw, Ordering::AcqRel);
-        debug_assert!(old.is_null());
-    }
-
-    pub(super) fn replace_published(&self, fd: usize, file: crate::FileRef) -> Option<crate::FileRef> {
-        let slot = self.slots.get(fd)?;
-        let raw = Arc::into_raw(file).cast_mut();
-        self.published_from_raw(slot.swap(raw, Ordering::AcqRel))
-    }
-
-    pub(super) fn take_published(&self, fd: usize) -> Option<crate::FileRef> {
-        let slot = self.slots.get(fd)?;
-        self.published_from_raw(slot.swap(ptr::null_mut(), Ordering::AcqRel))
-    }
-
-    fn published_from_raw(&self, raw: *mut crate::FileHandle) -> Option<crate::FileRef> {
-        if raw.is_null() { return None; }
-        // SAFETY: slot removal transfers its published Arc to this writer.
-        Some(unsafe { Arc::from_raw(raw) })
-    }
-
-    pub(super) fn retire(&self, published: crate::FileRef) -> crate::FileRef {
-        let caller = Arc::clone(&published);
-        sync::call_rcu(alloc::boxed::Box::new(move || drop(published)));
-        caller
-    }
-
-    pub(super) fn clone_slot_locked(&self, fd: usize) -> Option<crate::FileRef> {
-        let raw = self.slots.get(fd)?.load(Ordering::Acquire);
-        if raw.is_null() { return None; }
-        // SAFETY: caller holds the writer lock, so the published Arc cannot retire.
-        unsafe { Arc::increment_strong_count(raw); Some(Arc::from_raw(raw)) }
+            files: Vec::new(), open_fds: Vec::new(), cloexec: Vec::new(), reserved: Vec::new(),
+        }) }
     }
 }
 
@@ -160,20 +120,17 @@ impl Default for FdTable {
 
 impl Drop for FdTable {
     fn drop(&mut self) {
-        let mut files = Vec::new();
-        for slot in self.slots.iter_mut() {
-            let raw = *slot.get_mut();
-            if raw.is_null() { continue; }
-            // SAFETY: exclusive final drop consumes each published slot Arc once.
-            files.push(unsafe { Arc::from_raw(raw) });
-        }
+        let files = {
+            let mut inner = self.inner.lock();
+            core::mem::take(&mut inner.files)
+        };
         // Linux `put_files_struct` → `close_files` → `filp_close(file, files)`
         // for every open descriptor. The POSIX record locks this table owns die
         // with it, so a process exiting while holding an `fcntl(F_SETLK)` byte
         // range must release it here — otherwise a peer parked in
         // `fcntl(F_SETLKW)` waits on a holder that no longer exists, forever.
         let owner = super::close::files_owner(self);
-        for file in files {
+        for file in files.into_iter().flatten() {
             let _ = super::close::filp_close(owner, file);
         }
     }

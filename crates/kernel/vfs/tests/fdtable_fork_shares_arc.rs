@@ -63,10 +63,7 @@ fn close_one_keeps_description_alive() {
     let held = child.get(fd).unwrap();
     parent.close(fd).unwrap();
     assert!(parent.get(fd).is_err(), "parent slot gone");
-    // The child and local `held` remain live. The removed publication retains
-    // one RCU retirement reference until pre-existing lockless readers drain.
-    assert_eq!(held.f_count(), 3, "description pinned through RCU retirement");
-    sync::rcu_barrier();
-    assert_eq!(held.f_count(), 2, "grace period leaves only child and local reference");
+    // child + local `held` still alive.
+    assert_eq!(held.f_count(), 2, "description alive via child reference");
     assert!(child.get(fd).is_ok(), "child still has the open description");
 }
