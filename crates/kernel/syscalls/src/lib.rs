@@ -135,6 +135,7 @@ mod nt_critical;
 mod nt_printf;
 #[path = "nt_security.rs"]
 mod nt_security;
+mod nt_default_descriptor;
 #[path = "nt_time.rs"]
 mod nt_time;
 mod nt_time_common;
