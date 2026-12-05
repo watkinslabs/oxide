@@ -127,6 +127,8 @@ impl UnixPair {
         use core::sync::atomic::Ordering::{AcqRel, Release};
         let released = match end { UnixEnd::A => &self.released_a, UnixEnd::B => &self.released_b };
         if released.swap(true, AcqRel) { return; }
+        // SAFETY: final release runs in process context and serializes queue teardown with receive.
+        let _recv_gate = unsafe { self.recv_gate.lock() };
         let incoming = match end { UnixEnd::A => &self.b_to_a, UnixEnd::B => &self.a_to_b };
         let (unread, fds): (bool, Vec<(u64, GcRights, crate::unix_sock::MsgCred)>) = {
             let mut g = incoming.lock();
@@ -213,6 +215,8 @@ impl UnixPair {
     pub fn abort_unaccepted(&self) {
         use core::sync::atomic::Ordering::{AcqRel, Release};
         if self.peer_gone_b.swap(true, AcqRel) { return; }
+        // SAFETY: listener abort runs in process context and serializes teardown with receive.
+        let _recv_gate = unsafe { self.recv_gate.lock() };
         {
             let mut incoming = self.a_to_b.lock();
             self.end_error(UnixEnd::B).set(ECONNRESET);
