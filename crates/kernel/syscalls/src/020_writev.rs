@@ -179,11 +179,17 @@ pub fn sys_writev(args: &SyscallArgs) -> i64 {
         };
         for bytes in &trace_bufs { trace_stderr_echo(fd, bytes); }
     }
-    // One VFS iterator call owns the complete imported iovec. Record-oriented
-    // socket file-ops preserve one-message semantics; streams and regular files
-    // use the shared partial-progress iterator.
-    let context = socket::SendContext::new(cur);
-    let wr = socket::writev_source(&context, file.clone(), &mut source);
+    // Only sockets need the send-policy context and family classification.
+    // Linux sends ordinary files straight through vfs_writev/do_iter_write;
+    // constructing SendContext here used to lock and clone the task's Landlock
+    // domain, clone the file, and probe three socket owners even for /dev/null.
+    // One VFS iterator call still owns the complete imported iovec.
+    let wr = if file.inode().file_type() == vfs::FileType::Socket {
+        let context = socket::SendContext::new(cur);
+        socket::writev_source(&context, file.clone(), &mut source)
+    } else {
+        file.write_source(&mut source).map_err(socket::Error::from)
+    };
     #[cfg(feature = "debug-udevdb")]
     {
         let rv = match &wr { Ok(n) => *n as i64, Err(e) => -(*e as i64) };

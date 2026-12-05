@@ -101,12 +101,25 @@ mod iov {
 }
 
 mod socket {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
     #[derive(Clone, Copy)]
     #[repr(i64)]
     pub enum Error { Eio = vfs::VfsError::Eio as i64 }
 
+    impl From<vfs::VfsError> for Error {
+        fn from(_error: vfs::VfsError) -> Self { Self::Eio }
+    }
+
+    pub static CONTEXT_CONSTRUCTIONS: AtomicUsize = AtomicUsize::new(0);
+
     pub struct SendContext<'a> { _task: &'a sched::Task }
-    impl<'a> SendContext<'a> { pub fn new(task: &'a sched::Task) -> Self { Self { _task: task } } }
+    impl<'a> SendContext<'a> {
+        pub fn new(task: &'a sched::Task) -> Self {
+            CONTEXT_CONSTRUCTIONS.fetch_add(1, Ordering::SeqCst);
+            Self { _task: task }
+        }
+    }
 
     pub fn writev_source(_context: &SendContext<'_>, file: vfs::FileRef,
         source: &mut dyn vfs::WriteSource) -> Result<usize, Error> {
@@ -162,6 +175,7 @@ fn reset() {
     WRITE_LEN_SUM.store(0, Ordering::SeqCst);
     WRITE_OFF_FIRST.store(u64::MAX, Ordering::SeqCst);
     ERROR_ON_CALL.store(0, Ordering::SeqCst);
+    socket::CONTEXT_CONSTRUCTIONS.store(0, Ordering::SeqCst);
 }
 
 fn mk_file(flags: OpenFlags) -> vfs::FileRef {
@@ -279,6 +293,8 @@ fn max_rw_count_caps_aggregate_iovec_import_and_accounts() {
     assert_eq!(file.pos(), 28);
     assert_eq!(task.io_wchar.load(Ordering::SeqCst), userbuf::MAX_RW_COUNT as u64);
     assert_eq!(task.io_syscw.load(Ordering::SeqCst), 1);
+    assert_eq!(socket::CONTEXT_CONSTRUCTIONS.load(Ordering::SeqCst), 0,
+        "ordinary writev must bypass socket policy and owner classification");
     reset();
 }
 
