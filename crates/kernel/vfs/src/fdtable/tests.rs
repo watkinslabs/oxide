@@ -81,3 +81,17 @@ fn fork_clone_does_not_inherit_parent_reservations() {
     assert!(matches!(child.get(reserved), Err(VfsError::Ebadf)));
     assert!(table.try_fd_install(reserved, file(8)).is_ok());
 }
+
+#[test]
+fn retired_slot_owner_survives_until_the_rcu_grace_period() {
+    let table = FdTable::new();
+    let installed = file(9);
+    let weak = Arc::downgrade(&installed);
+    let fd = table.alloc(installed).unwrap();
+    let retired = table.take_published(fd as usize).expect("published slot");
+    let retired = table.retire(retired);
+    drop(retired);
+    assert!(weak.upgrade().is_some(), "retired publication pins an in-flight reader");
+    sync::rcu_barrier();
+    assert!(weak.upgrade().is_none(), "the grace period releases retired ownership");
+}
