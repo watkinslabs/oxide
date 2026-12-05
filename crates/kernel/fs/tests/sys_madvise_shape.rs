@@ -91,6 +91,21 @@ fn holes_return_enomem_after_mapped_prefix_side_effects() {
 }
 
 #[test]
+fn single_vma_dontneed_uses_one_direct_eviction_and_boundaries_fall_back() {
+    let vma = anon(0x4000_0000, 2, VmaFlags::PRIVATE, VmaProt::READ | VmaProt::WRITE);
+    let mut ops = Ops::default();
+
+    assert_eq!(madvise_syscall::madvise_single_vma(
+        &mut ops, 4, &vma, 0x4000_0000, 0x4000_1000), Some(0));
+    assert_eq!(ops.evicts, vec![(0x4000_0000, PAGE)]);
+    assert_eq!(madvise_syscall::madvise_single_vma(
+        &mut ops, 4, &vma, 0x4000_1000, 0x4000_3000), None);
+    assert_eq!(madvise_syscall::madvise_single_vma(
+        &mut ops, 0, &vma, 0x4000_0000, 0x4000_1000), None);
+    assert_eq!(ops.evicts.len(), 1);
+}
+
+#[test]
 fn dontneed_locked_gate_matches_locked_variant() {
     let vmas = [anon(0x4000_0000, 1, VmaFlags::PRIVATE | VmaFlags::LOCKED,
         VmaProt::READ | VmaProt::WRITE)];
