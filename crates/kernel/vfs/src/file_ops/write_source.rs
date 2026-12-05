@@ -18,6 +18,25 @@ pub trait WriteSource {
     /// # C: O(len)
     fn copy_prefix(&self, len: usize) -> KResult<Vec<Vec<u8>>>;
 
+    /// Copy a resident prefix directly into backend-owned storage. A short
+    /// result means user memory faulted; the backend must release its locks
+    /// before calling `fault_in` and retrying the uncopied range. # C: O(len)
+    fn copy_into(&self, dst: &mut [u8]) -> KResult<usize> {
+        let owned = self.copy_prefix(dst.len())?;
+        let mut done = 0;
+        for bytes in owned {
+            let take = core::cmp::min(bytes.len(), dst.len() - done);
+            dst[done..done + take].copy_from_slice(&bytes[..take]);
+            done += take;
+            if done == dst.len() { break; }
+        }
+        Ok(done)
+    }
+
+    /// Resolve readable user pages without backend page/filesystem locks.
+    /// Kernel-owned sources are already resident. # C: O(len / page)
+    fn fault_in(&self, _len: usize) -> KResult<()> { Ok(()) }
+
     /// Commit `len` bytes of successful backend progress. # C: O(1)
     fn advance(&mut self, len: usize);
 }

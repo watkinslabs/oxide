@@ -48,3 +48,25 @@ pub fn copy_to_user(dst: u64, src: &[u8]) -> Result<(), Errno> {
     let left = unsafe { raw_copy_to_user(dst, src.as_ptr(), src.len()) };
     if left == 0 { Ok(()) } else { Err(Errno::Efault) }
 }
+
+#[cfg(target_arch = "x86_64")]
+fn fault_cpu() -> usize {
+    use hal::CpuOps;
+    hal_x86_64::X86CpuOps::current_cpu() as usize
+}
+
+#[cfg(target_arch = "aarch64")]
+fn fault_cpu() -> usize {
+    use hal::CpuOps;
+    hal_aarch64::ArmCpuOps::current_cpu() as usize
+}
+
+/// Copy a resident user prefix without resolving a page fault. Returns the
+/// number of bytes copied; a short result asks the caller to drop its locks,
+/// fault in the uncopied range, and retry. # C: O(len)
+pub fn copy_from_user_atomic(dst: &mut [u8], src: u64) -> usize {
+    let _atomic = hal::fault_reentry::disable_usercopy_faults(fault_cpu);
+    // SAFETY: dst is live and writable; the guard makes a user fault recover
+    // through the raw copy's exception-table fixup rather than the VM resolver.
+    dst.len() - unsafe { raw_copy_from_user(dst.as_mut_ptr(), src, dst.len()) }
+}

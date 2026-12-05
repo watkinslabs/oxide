@@ -1,5 +1,10 @@
 use super::*;
 
+pub(crate) enum SourceWrite {
+    Written(usize),
+    Fault,
+}
+
 impl Ext4FrameStore {
     /// Zero initialized mappings through the canonical plaintext page cache.
     /// Holes and unwritten extents already read as zero and stay uninstantiated.
@@ -127,6 +132,67 @@ impl Ext4FrameStore {
             }
         }
         Ok(done)
+    }
+
+    /// Buffered write from a deferred source. Resident bytes land directly in
+    /// the locked cache page; a zero-byte atomic copy reports `Fault` so the
+    /// caller can release every filesystem lock before faulting the range in.
+    /// # C: O(len)
+    pub(crate) fn write_buffered_source(&self, inode: &vfs::Inode, off: u64,
+        source: &mut dyn vfs::WriteSource, len: usize,
+        immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>) -> KResult<SourceWrite>
+    {
+        let end = off.checked_add(len as u64).ok_or(VfsError::Einval)?;
+        let bs = u64::from(self.st.mount.sb.block_size);
+        let reserved = self.delayed.covers(off / bs..end.div_ceil(bs));
+        let disk = if immediate.is_some() || len == 0 || reserved { None } else {
+            Some(self.st.mount.read_inode(self.ino).map_err(|e| super::super::fserror::report(&self.st, e))?)
+        };
+        let mut done = 0usize;
+        while done < len {
+            let cur = off.checked_add(done as u64).ok_or(VfsError::Einval)?;
+            let offset = (cur % PG as u64) as usize;
+            let mut chunk = (PG - offset).min(len - done);
+            let block_size = self.st.mount.sb.block_size as usize;
+            chunk = chunk.min(block_size - (cur % block_size as u64) as usize);
+            let copied = self.write_buffered_source_chunk(inode, cur, source, chunk,
+                immediate, disk.as_ref())?;
+            if copied == 0 {
+                return Ok(if done == 0 { SourceWrite::Fault } else { SourceWrite::Written(done) });
+            }
+            source.advance(copied);
+            done += copied;
+            if copied < chunk { break; }
+        }
+        Ok(SourceWrite::Written(done))
+    }
+
+    fn write_buffered_source_chunk(&self, inode: &vfs::Inode, off: u64,
+        source: &dyn vfs::WriteSource, len: usize,
+        immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>,
+        disk: Option<&crate::Inode>) -> KResult<usize>
+    {
+        let end = off.checked_add(len as u64).ok_or(VfsError::Einval)?;
+        let idx = off / PG as u64;
+        let offset = (off % PG as u64) as usize;
+        if let Some(activation) = immediate { self.prepare_immediate(off, len, activation)?; }
+        let pa = self.lock_cache_page(idx)?;
+        let result = (|| {
+            let base = pmm::setup::frame_ptr(pa).ok_or(VfsError::Eio)?;
+            if let Some(raw) = disk { self.reserve_delayed_range(raw, off, end)?; }
+            // SAFETY: the page lock pins this frame and the range stays inside
+            // the cache page. Atomic usercopy cannot enter the VM resolver.
+            let dst = unsafe { core::slice::from_raw_parts_mut(base.add(offset), len) };
+            let copied = source.copy_into(dst)?;
+            if copied != 0 {
+                let copied_end = off.checked_add(copied as u64).ok_or(VfsError::Einval)?;
+                self.mark_dirty(idx, self.dirty_mask(off, copied_end));
+                super::super::inode::publish_size_max(inode, copied_end);
+            }
+            Ok(copied)
+        })();
+        self.unlock_cache_page(pa);
+        result
     }
 
     fn write_buffered_chunk(&self, inode: &vfs::Inode, off: u64, src: &[u8], immediate: Option<&sched::rwsem::RwSemReadGuard<'_, ()>>, disk: Option<&crate::Inode>)

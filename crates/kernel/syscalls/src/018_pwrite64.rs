@@ -1,6 +1,7 @@
 // 018 pwrite64 — one syscall, one file (docs/53 §0). Moved verbatim from fs.rs.
 
 use alloc::vec;
+use alloc::vec::Vec;
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 
@@ -9,6 +10,53 @@ fn current_task() -> Option<&'static sched::Task> { sched::live::current() }
 
 #[cfg(not(target_os = "oxide-kernel"))]
 fn current_task() -> Option<&'static sched::Task> { sched::current() }
+
+struct UserSlice {
+    base: u64,
+    len: usize,
+    consumed: usize,
+}
+
+fn fault_in_user_readable(base: u64, len: usize) -> vfs::KResult<()> {
+    if len == 0 { return Ok(()); }
+    let end = base.checked_add(len as u64).ok_or(vfs::VfsError::Efault)?;
+    let mut at = base;
+    let mut byte = [0u8; 1];
+    loop {
+        uaccess::copy_from_user(&mut byte, at).map_err(|_| vfs::VfsError::Efault)?;
+        let next = (at | (hal::PAGE_SIZE_BYTES - 1)).saturating_add(1);
+        if next >= end { break; }
+        at = next;
+    }
+    Ok(())
+}
+
+impl vfs::WriteSource for UserSlice {
+    fn remaining(&self) -> usize { self.len - self.consumed }
+
+    fn copy_prefix(&self, len: usize) -> vfs::KResult<Vec<Vec<u8>>> {
+        if len > self.remaining() { return Err(vfs::VfsError::Einval); }
+        let mut bytes = vec![0u8; len];
+        uaccess::copy_from_user(&mut bytes, self.base + self.consumed as u64)
+            .map_err(|_| vfs::VfsError::Efault)?;
+        Ok(vec![bytes])
+    }
+
+    fn copy_into(&self, dst: &mut [u8]) -> vfs::KResult<usize> {
+        if dst.len() > self.remaining() { return Err(vfs::VfsError::Einval); }
+        Ok(uaccess::copy_from_user_atomic(dst, self.base + self.consumed as u64))
+    }
+
+    fn fault_in(&self, len: usize) -> vfs::KResult<()> {
+        if len > self.remaining() { return Err(vfs::VfsError::Einval); }
+        fault_in_user_readable(self.base + self.consumed as u64, len)
+    }
+
+    fn advance(&mut self, len: usize) {
+        debug_assert!(len <= self.remaining());
+        self.consumed += len;
+    }
+}
 
 /// `sys_pwrite64(fd, buf, cnt, off)` — slot 18. Mirrors pread64.
 /// # C: O(cnt)
@@ -49,18 +97,22 @@ pub fn sys_pwrite64(args: &SyscallArgs) -> i64 {
         Err(e) => return e,
     };
     if let Err(e) = file.check_direct_io_alignment(buf, pos, cnt) { return -(e as i64); }
-    // Read the faultable source before entering VFS. A range check alone does
-    // not recover a concurrent unmap; `copy_from_user` does.
-    let mut bounce = vec![0u8; cnt];
-    if cnt != 0 && uaccess::copy_from_user(&mut bounce, buf).is_err() {
-        return -(Errno::Efault.as_i32() as i64);
-    }
-    // Route through File::pwrite for the full Linux gate chain (negative off →
-    // EINVAL, !FMODE_PWRITE → ESPIPE, !FMODE_WRITE → EBADF, mnt_readonly →
-    // EROFS, O_APPEND forces i_size), instead of inode().write directly.
-    let ret = match file.pwrite(&bounce, off as i64) {
-        Ok(n) => n as i64,
-        Err(e) => crate::namei_common::errno_from_vfs(e),
+    let ret = if file.flags().contains(vfs::OpenFlags::O_DIRECT) {
+        // Direct I/O owns alignment and DMA lifetime through kernel storage.
+        let mut bounce = vec![0u8; cnt];
+        if cnt != 0 && uaccess::copy_from_user(&mut bounce, buf).is_err() {
+            return -(Errno::Efault.as_i32() as i64);
+        }
+        match file.pwrite(&bounce, off as i64) {
+            Ok(n) => n as i64,
+            Err(e) => crate::namei_common::errno_from_vfs(e),
+        }
+    } else {
+        let mut source = UserSlice { base: buf, len: cnt, consumed: 0 };
+        match file.pwrite_source(&mut source, off as i64) {
+            Ok(n) => n as i64,
+            Err(e) => crate::namei_common::errno_from_vfs(e),
+        }
     };
     cur.account_write_result(ret);
     ret

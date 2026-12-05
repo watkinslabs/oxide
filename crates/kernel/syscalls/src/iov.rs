@@ -108,10 +108,58 @@ impl vfs::WriteSource for ImportedIov {
         Ok(out)
     }
 
+    fn copy_into(&self, dst: &mut [u8]) -> vfs::KResult<usize> {
+        if dst.len() > self.remaining() { return Err(vfs::VfsError::Einval); }
+        let mut skip = self.consumed;
+        let mut done = 0;
+        for &(base, seg_len) in self.iter() {
+            if skip >= seg_len { skip -= seg_len; continue; }
+            let start = skip;
+            skip = 0;
+            let take = core::cmp::min(dst.len() - done, seg_len - start);
+            let copied = uaccess::copy_from_user_atomic(&mut dst[done..done + take], base + start as u64);
+            done += copied;
+            if copied != take || done == dst.len() { break; }
+        }
+        Ok(done)
+    }
+
+    fn fault_in(&self, len: usize) -> vfs::KResult<()> {
+        if len > self.remaining() { return Err(vfs::VfsError::Einval); }
+        let mut skip = self.consumed;
+        let mut left = len;
+        for &(base, seg_len) in self.iter() {
+            if skip >= seg_len { skip -= seg_len; continue; }
+            let start = skip;
+            skip = 0;
+            let take = core::cmp::min(left, seg_len - start);
+            fault_in_user_readable(base + start as u64, take)?;
+            left -= take;
+            if left == 0 { break; }
+        }
+        Ok(())
+    }
+
     fn advance(&mut self, len: usize) {
         debug_assert!(len <= self.remaining());
         self.consumed += len;
     }
+}
+
+/// Touch one byte on every source page through ordinary faultable uaccess.
+/// Called only after the atomic backend copy released its locks. # C: O(pages)
+pub(crate) fn fault_in_user_readable(base: u64, len: usize) -> vfs::KResult<()> {
+    if len == 0 { return Ok(()); }
+    let end = base.checked_add(len as u64).ok_or(vfs::VfsError::Efault)?;
+    let mut at = base;
+    let mut byte = [0u8; 1];
+    loop {
+        uaccess::copy_from_user(&mut byte, at).map_err(|_| vfs::VfsError::Efault)?;
+        let next = (at | (hal::PAGE_SIZE_BYTES - 1)).saturating_add(1);
+        if next >= end { break; }
+        at = next;
+    }
+    Ok(())
 }
 
 /// `import_iovec()`: validate the iovec array itself, then every segment, in
