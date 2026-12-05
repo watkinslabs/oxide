@@ -345,7 +345,7 @@ fn allocate_luid(call: NtCall) -> u64 {
 
 /// The caller's own token, built from its live credentials. Opening one and
 /// naming one answer the same token, so both reach it here.
-fn own_token(cur: &sched::Task, table: &sched::nt_object::NtHandleTable) -> alloc::sync::Arc<sched::nt_object::NtObject> {
+pub(crate) fn own_token(cur: &sched::Task, table: &sched::nt_object::NtHandleTable) -> alloc::sync::Arc<sched::nt_object::NtObject> {
     let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
     let gid = cur.security.creds.egid.load(core::sync::atomic::Ordering::Acquire);
     // The shared identity names the groups and privileges, so the registry
