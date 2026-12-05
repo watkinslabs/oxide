@@ -75,6 +75,20 @@ pub unsafe fn deliver(regs: *mut UserRegs) -> bool {
 #[inline(never)]
 unsafe fn build_dispatch_frame(task: &sched::Task, regs: *mut UserRegs) -> Result<bool, i32> {
     let Some(pending) = task.nt_exception.begin_delivery() else { return Ok(false); };
+    // A debugger sees the exception first; continued, the thread resumes
+    // where it stopped (a raised exception at its context) undispatched.
+    if let Some(arc) = sched::registry::lookup(task.tid) {
+        if let Some(status) = crate::nt_debug_object::exception(&arc, &pending.record, pending.first_chance) {
+            if crate::nt_debug_record::continues(status) {
+                if let Some(context) = pending.context.as_ref() {
+                    // SAFETY: caller's contract — `regs` is this pass's live entry frame.
+                    unsafe { resume_at(context, regs) };
+                }
+                let _ = task.nt_exception.complete_delivery();
+                return Ok(false);
+            }
+        }
+    }
     // SAFETY: caller's contract — `regs` is this pass's live entry frame and no other consumer owns it.
     let mut context = match pending.context { Some(context) => context, None => unsafe { capture(&task, regs) } };
     let refuse = || decide(&pending.record, false, None).map(|_| false);
@@ -111,6 +125,24 @@ unsafe fn build_dispatch_frame(task: &sched::Task, regs: *mut UserRegs) -> Resul
     regs.rflags = x64_dispatch_rflags(regs.rflags);
     let _ = task.nt_exception.complete_delivery();
     Ok(true)
+}
+
+/// Resume the live frame at a raised exception's integer and control
+/// context, when it is a valid user return. # C: O(1)
+/// # SAFETY: `regs` is the live return-to-user frame owned by this pass.
+unsafe fn resume_at(context: &[u8; CONTEXT_BYTES], regs: *mut UserRegs) {
+    use crate::nt_context_image::RestoreImage as R;
+    let Ok(image) = crate::nt_context_image::decode(context) else { return; };
+    if image.validate_user_return(hal_x86_64::USER_CS_SELECTOR, hal_x86_64::USER_SS_SELECTOR).is_err() { return; }
+    // SAFETY: the caller's contract — this pass owns the live frame.
+    let regs = unsafe { &mut *regs };
+    let r = &image.registers;
+    if image.has_integer() {
+        (regs.rax, regs.rcx, regs.rdx, regs.rbx, regs.rbp, regs.rsi, regs.rdi) = (r[R::RAX], r[R::RCX], r[R::RDX], r[R::RBX], r[R::RBP], r[R::RSI], r[R::RDI]);
+        (regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15) = (r[R::R8], r[R::R9], r[R::R10], r[R::R11], r[R::R12], r[R::R13], r[R::R14], r[R::R15]);
+    }
+    regs.rip = r[R::RIP];
+    regs.rsp = r[R::RSP];
 }
 
 /// Return the dispatcher or the termination status for an undeliverable frame.

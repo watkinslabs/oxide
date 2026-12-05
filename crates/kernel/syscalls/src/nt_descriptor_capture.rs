@@ -8,6 +8,7 @@ use ntsec::{acl::{Acl, ACL_HEADER_BYTES}, descriptor::{self, Descriptor, RELATIV
 
 pub(crate) const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 pub(crate) const STATUS_INVALID_SECURITY_DESCR: u64 = 0xc000_0079;
+pub(crate) const STATUS_UNKNOWN_REVISION: u64 = 0xc000_0058;
 /// Bytes of an absolute 64-bit descriptor: revision, control, four pointers.
 const ABSOLUTE_BYTES: usize = 40;
 /// Largest descriptor a caller may pass.
@@ -18,7 +19,7 @@ const MAX_DESCRIPTOR: usize = 1 << 16;
 pub(crate) fn capture(address: u64) -> Result<Vec<u8>, u64> {
     let mut header = [0u8; RELATIVE_HEADER_BYTES];
     uaccess::copy_from_user(&mut header, address).map_err(|_| STATUS_ACCESS_VIOLATION)?;
-    if header[0] != descriptor::REVISION { return Err(STATUS_INVALID_SECURITY_DESCR); }
+    if header[0] != descriptor::REVISION { return Err(STATUS_UNKNOWN_REVISION); }
     let control = u16::from_le_bytes([header[2], header[3]]);
     let parsed = if control & SE_SELF_RELATIVE != 0 {
         let length = descriptor::relative_length(&header, |at, len| read(address, at as u64, len)).ok_or(STATUS_ACCESS_VIOLATION)?;

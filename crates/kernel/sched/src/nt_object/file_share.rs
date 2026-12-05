@@ -19,6 +19,9 @@ impl NtFileShare {
             .map(|inner| Arc::new(Self { _inner: inner }))
     }
 
+    /// Whether an image section maps the file. # C: O(N_claims)
+    pub fn is_image_mapped(file: &vfs::File) -> bool { file.inode().windows_share_context().has_image_mapping() }
+
     /// Whether the file is user-mapped: a section object holds a mapping
     /// claim, or a view still maps it after its section closed (the view's
     /// file reverse-map edge). A shrink or open-truncate is refused while

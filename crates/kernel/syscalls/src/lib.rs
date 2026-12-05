@@ -136,8 +136,16 @@ mod nt_critical;
 mod nt_printf;
 #[path = "nt_security.rs"]
 mod nt_security;
-mod nt_default_descriptor;
+mod nt_object_security_policy;
+#[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
+mod nt_debug_record;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_debug_object;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_object_security;
 mod nt_section_share;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_section_file;
 #[path = "nt_time.rs"]
 mod nt_time;
 mod nt_time_common;
@@ -157,6 +165,8 @@ mod nt_thread_enum;
 mod nt_thread_create_args;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_thread_create;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_thread_remote;
 #[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
 mod nt_thread_start;
 mod nt_token_args;

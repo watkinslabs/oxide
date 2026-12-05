@@ -12,8 +12,9 @@ fn registers() -> *mut Registers {
 }
 
 /// Run the registered native factory for one creation request and answer
-/// with the status it returns (`31fd` `Routine` entry). # Sleeps: yes
-pub(super) fn factory(task: &Task, entry: u64, return_leg: u64, request: abi::FactoryRequest) -> u64 {
+/// with the status it returns (`31fd` `Routine` entry); the caller retires
+/// the request. # Sleeps: yes
+pub(super) fn factory(entry: u64, return_leg: u64, request: abi::FactoryRequest) -> u64 {
     use crate::nt_user_callback::sync::{self, Entry, PAYLOAD};
     let mut payload = [0u8; 16];
     payload[..8].copy_from_slice(&request.creator.to_le_bytes());
@@ -21,7 +22,6 @@ pub(super) fn factory(task: &Task, entry: u64, return_leg: u64, request: abi::Fa
     let status = sync::call(Entry::Routine { entry, args: [PAYLOAD, 0, 0, 0], return_leg }, &payload)
         .ok().and_then(|reply| sync::read_reply(&reply, 8)).and_then(|bytes| bytes.try_into().ok())
         .map_or(abi::INVALID, u64::from_le_bytes);
-    task.nt_native_thread.lock().request = None;
     status
 }
 

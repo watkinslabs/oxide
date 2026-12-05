@@ -144,8 +144,6 @@ const STATUS_SUSPEND_COUNT_EXCEEDED: u64 = 0xc000_004a;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_NOT_SAME_OBJECT: u64 = 0xc000_01ac;
 pub(crate) const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
-const GENERIC_READ: u32 = 0x8000_0000;
-const STATUS_SHARING_VIOLATION: u64 = 0xc000_0043;
 #[cfg(target_os = "oxide-kernel")]
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 #[cfg(target_os = "oxide-kernel")]
@@ -224,8 +222,6 @@ const THREAD_SET_CONTEXT: u32 = 0x0010;
 const WAIT_MULTIPLE_LIMIT: u32 = 64;
 const SECTION_MAX_BYTES: u64 = 1 << 30;
 const SECTION_QUERY: u32 = 0x0001;
-const FILE_READ_DATA: u32 = 0x0001;
-const FILE_GENERIC_READ: u32 = 0x0012_0089;
 const THREAD_TERMINATE: u32 = 0x0001;
 const THREAD_SUSPEND_RESUME: u32 = 0x0002;
 const THREAD_QUERY_INFORMATION: u32 = 0x0040;
@@ -351,6 +347,7 @@ fn dispatch_service(call: NtCall) -> u64 {
     if call.service == syscall::nt::NtService::WineUnixCall { return crate::nt_wine_unix::dispatch(call); }
     // Registry operations use the native userspace owner before the legacy
     // fail-closed guards below. This keeps the kernel free of registry state.
+    if let Some(result) = crate::nt_object_security::dispatch(call) { return result; }
     if let Some(result) = crate::nt_registry::dispatch(call) { return result; }
     if let Some(result) = crate::nt_job::dispatch(call) { return result; }
     if let Some(result) = crate::nt_device_io::dispatch(call) { return result; }
@@ -710,7 +707,8 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_fls::dispatch(call) { return result; }
     if let Some(result) = crate::nt_format::dispatch(call) { return result; }
     if let Some(result) = crate::nt_oem::dispatch(call) { return result; }
-    if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile | nt::NtService::SetInformationDebugObject) {
+    if let Some(result) = crate::nt_debug_object::dispatch(call) { return result; }
+    if matches!(call.service, nt::NtService::DeviceIoControlFile | nt::NtService::FsControlFile) {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
         return 0xc000_0002;
@@ -872,10 +870,9 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::CreateEvent { handle, desired_access, attributes, event_type, initial_state } => {
                 if event_type > 1 || initial_state > 1 { return STATUS_INVALID_PARAMETER; }
-                let Some(granted_access) = crate::nt_access::EVENT.grant(desired_access) else { return STATUS_INVALID_PARAMETER; };
                 // Native EVENT_TYPE 0 is NotificationEvent (manual reset),
                 // while 1 is SynchronizationEvent (auto reset).
-                crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_event(event_type == 0, initial_state != 0), granted_access)
+                crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_event(event_type == 0, initial_state != 0), desired_access)
             }
             NtObjectCall::Close { handle } => {
                 close_native_handle(&table, handle)
@@ -1018,37 +1015,26 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::CreateSection { handle, desired_access, size, protect, attributes, allocation_attributes, file }
             | NtObjectCall::CreateSectionNative { handle, desired_access, size, protect, attributes, allocation_attributes, file } => {
-                // The handle carries the mapped rights, never the generic ones
-                // the caller wrote: every later check names a specific right.
-                let Some(desired_access) = crate::nt_access::SECTION.grant(desired_access)
-                    .filter(|_| crate::nt_section_image::attributes_admitted(allocation_attributes)) else { return STATUS_INVALID_PARAMETER; };
+                // The file rights the protection needs are decided first, as the
+                // reference runtime does before it reaches the object server.
+                let file_access = match crate::nt_section_share::file_access(protect, allocation_attributes) { Ok(access) => access, Err(status) => return status };
+                if !crate::nt_section_image::attributes_admitted(allocation_attributes) { return STATUS_INVALID_PARAMETER; }
                 if crate::nt_section_image::image_needs_file(allocation_attributes, file) { return crate::nt_section_image::STATUS_INVALID_FILE_FOR_SECTION; }
-                if size > SECTION_MAX_BYTES || (size == 0 && allocation_attributes & SEC_IMAGE == 0) { return STATUS_INVALID_PARAMETER; }
+                if size > SECTION_MAX_BYTES || (size == 0 && file == 0) { return STATUS_INVALID_PARAMETER; }
                 let page = hal::PAGE_SIZE_BYTES as u64;
-                let Some(size) = size.checked_add(page - 1).map(|v| v & !(page - 1)) else { return STATUS_INVALID_PARAMETER; };
                 let Ok(protection) = elf_load::nt_memory::windows_protection(protect) else { return STATUS_INVALID_PARAMETER; };
                 let object = if allocation_attributes & SEC_IMAGE != 0 {
-                    match crate::nt_image_section::create(&table, file, size, allocation_attributes, cur.thread_group.nt_unixlib_search().as_deref()) {
+                    match crate::nt_image_section::create(&table, file, file_access, size, allocation_attributes, cur.thread_group.nt_unixlib_search().as_deref()) {
                         Ok(object) => object,
                         Err(status) => return status,
                     }
                 } else if file == 0 {
+                    let Some(size) = size.checked_add(page - 1).map(|v| v & !(page - 1)) else { return STATUS_INVALID_PARAMETER; };
                     let Some(memory) = crate::nt_section_memory::alloc(size as usize) else { return STATUS_NO_MEMORY; };
                     let Some(object) = table.new_section_with_protection(size as usize, 0, protection, memory) else { return STATUS_NO_MEMORY; };
                     object
                 } else {
-                    let native = sched::nt_object::NtHandle::from_raw(file);
-                    let file_object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::File), 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
-                    let granted = table.access(native).unwrap_or(0);
-                    if granted & (FILE_READ_DATA | GENERIC_READ | FILE_GENERIC_READ) == 0 { return STATUS_ACCESS_DENIED; }
-                    let Some(file) = file_object.file() else { return STATUS_INVALID_HANDLE; };
-                    let stat = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
-                    let file_size = (stat.size as u64).checked_add(hal::PAGE_SIZE_BYTES - 1)
-                        .map(|value| value & !(hal::PAGE_SIZE_BYTES - 1)).unwrap_or(0);
-                    if file_size == 0 || size < file_size { return STATUS_INVALID_PARAMETER; }
-                    let mapping_access = crate::nt_section_share::mapping_claim(0, granted);
-                    let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, mapping_access) else { return STATUS_SHARING_VIOLATION; };
-                    table.new_file_section_with_share_and_protection(file, size as usize, 0, protection, share)
+                    match crate::nt_section_file::data_section(&table, file, file_access, 0, size, protection) { Ok(object) => object, Err(status) => return status }
                 };
                 crate::nt_named_object::create(&table, attributes, handle.as_u64(), object, desired_access)
             }
@@ -1075,7 +1061,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 // whole image extent and cannot start part-way into it.
                 if let Some(image) = section.image() {
                     if offset != 0 { return STATUS_INVALID_PARAMETER; }
-                    let (mapped, len, status) = match crate::nt_image_section::map_view(&mm, &image, requested) {
+                    let (mapped, len, status) = match crate::nt_image_section::map_view(&mm, &image, requested, section.view_file()) {
                         Ok(view) => view,
                         Err(status) => return status,
                     };
@@ -1084,6 +1070,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                         let _ = pmm::user_as::munmap_in(&mm, mapped, len);
                         return STATUS_INVALID_PARAMETER;
                     }
+                    if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::image_mapped(&task, &mm, mapped.as_u64(), section.file()); }
                     return status;
                 }
                 if requested.map(|address| address.as_u64() & 0xffff != 0).unwrap_or(false) { return STATUS_MAPPED_ALIGNMENT; }
@@ -1110,8 +1097,9 @@ fn dispatch_service(call: NtCall) -> u64 {
                     }, vmm::VmaFlags::PRIVATE),
                     crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
                 };
-                let mapped = match mm.mmap_with_may_at(placement, requested_size as usize, protection, protection,
-                    sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
+                // A view retains the section's mapping share claim (its file).
+                let mapped = match mm.mmap_with_may_at_file(placement, requested_size as usize, protection, protection,
+                    sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing, section.view_file()) {
                     Ok(mapped) => mapped,
                     Err(vmm::MmapError::Exists) => return STATUS_CONFLICTING_ADDRESSES,
                     Err(vmm::MmapError::Vmm(_)) => return STATUS_NO_MEMORY,
@@ -1136,10 +1124,12 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
                 if !vma.flags.contains(vmm::VmaFlags::NT_SECTION_VIEW) || vma.mapping_origin.is_none() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 let Ok((start, len)) = mm.mapping_origin_extent(vma.mapping_origin.unwrap()) else { return STATUS_MEMORY_NOT_ALLOCATED; };
+                let image = vma.flags.contains(vmm::VmaFlags::NT_IMAGE_VIEW);
                 if elf_load::nt_unmap::unmap_range(&mm, start, len).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 // The extent no longer holds PE text; a record left behind
                 // would keep answering for whatever maps here next.
                 elf_load::pe_modules::unregister(mm.root_pa(), start.as_u64());
+                if image { if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
                 STATUS_SUCCESS
             }
             NtObjectCall::UnmapViewOfSectionEx { process, base, flags } => {
@@ -1150,10 +1140,12 @@ fn dispatch_service(call: NtCall) -> u64 {
                 let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
                 if !vma.flags.contains(vmm::VmaFlags::NT_SECTION_VIEW) || vma.mapping_origin.is_none() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 let Ok((start, len)) = mm.mapping_origin_extent(vma.mapping_origin.unwrap()) else { return STATUS_MEMORY_NOT_ALLOCATED; };
+                let image = vma.flags.contains(vmm::VmaFlags::NT_IMAGE_VIEW);
                 if elf_load::nt_unmap::unmap_range(&mm, start, len).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 // The extent no longer holds PE text; a record left behind
                 // would keep answering for whatever maps here next.
                 elf_load::pe_modules::unregister(mm.root_pa(), start.as_u64());
+                if image { if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
                 STATUS_SUCCESS
             }
             NtObjectCall::QuerySection { section, class, info, length, return_length } => {

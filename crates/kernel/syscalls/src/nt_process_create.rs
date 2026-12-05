@@ -17,6 +17,8 @@ pub(crate) mod build;
 pub(crate) mod desktop_launch;
 
 const SUCCESS: u64 = 0;
+/// `DEBUG_PROCESS_ASSIGN`.
+const DEBUG_PROCESS_ASSIGN: u32 = 0x0002;
 const INVALID_PARAMETER: u64 = 0xc000_000d;
 const NO_MEMORY: u64 = 0xc000_0017;
 const ACCESS_DENIED: u64 = 0xc000_0022;
@@ -100,6 +102,19 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         },
         None => sched::nt_object::process_token(parent_task),
     };
+    // Descriptors the process and thread attributes name are stored on the
+    // new objects: the process's defaulted from the creator's token, the
+    // thread's from the new process's.
+    let descriptor = |attributes: Option<syscall::UserPtr<u8>>| crate::nt_named_object::read_attributes(attributes.map_or(0, |ptr| ptr.as_u64()))
+        .and_then(crate::nt_named_object::creation_descriptor);
+    let process_sd = match descriptor(c.process_attributes) { Ok(sd) => sd, Err(status) => return status };
+    let thread_sd = match descriptor(c.thread_attributes) { Ok(sd) => sd, Err(status) => return status };
+    // An explicit debug object must allow process assignment.
+    let debug = match attrs.debug {
+        Some(raw) => match crate::nt_job::resolve(cur.thread_group.nt_handles(), raw, sched::nt_object::NtObjectType::DebugObject, DEBUG_PROCESS_ASSIGN)
+            .and_then(|object| object.debug().ok_or(INVALID_HANDLE)) { Ok(debug) => Some(debug), Err(status) => return status },
+        None => None,
+    };
     let Some((image, image_path)) = image_paths(attrs.image_name) else { return INVALID_PARAMETER; };
     let Some((command, environment, current_directory, current_directory_handle, console_handle, standard_handles)) =
         process_parameters(c.process_parameters) else { return INVALID_PARAMETER; };
@@ -109,6 +124,12 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let request = build::OwnedRequest { parent: parent.clone(), image, image_path, command, environment, current_directory,
         current_directory_handle, handles };
     let (child, continuation) = match build::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
+    if let Some(sd) = process_sd.as_ref() {
+        child.thread_group.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
+    }
+    if let Some(sd) = thread_sd.as_ref() {
+        child.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(&child).subject()));
+    }
     let table = cur.thread_group.nt_handles();
     // The returned handles record mapped rights (MAXIMUM_ALLOWED is every
     // right) and the inheritance their object attributes ask for.
@@ -145,10 +166,19 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         return crate::nt_job_abi::job_error_status(error);
     }
     sched::nt_object::inherit_process_token(&child.thread_group, &token);
+    // The child is debugged by the explicit object (its children too unless
+    // refused), else by its creator's when the creator debugs its children.
+    sched::nt_object::debug_place_new_process(&child.thread_group, &parent_task.thread_group, debug, policy::refuses_debug_inherit(c.process_flags as u32));
     let _ = continuation.take();
     sched::live::publish_new_task(&child);
+    // A debugged child says so and reports its startup state, suspended
+    // until the debugger continues each report.
+    if sched::nt_object::debug_object(&child.thread_group).is_some() {
+        crate::nt_debug_object::set_being_debugged(&child.thread_group, true);
+        crate::nt_debug_object::startup_events(&child.thread_group);
+    }
     if policy::initial_thread_suspended(c.process_flags as u32, c.thread_flags as u32) { let _ = child.nt_suspend(); }
-    else { sched::live::wake_new_task(&child); }
+    else if !child.nt_suspend_requested() { sched::live::wake_new_task(&child); }
     SUCCESS
 }
 

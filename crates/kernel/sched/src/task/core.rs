@@ -26,6 +26,8 @@ pub struct TaskCore {
     pub nt_desktop: Spinlock<crate::nt_object::ThreadDesktop, TaskListClass>,
     /// Impersonation token; owned by `nt_object::token::owner`.
     pub(crate) nt_impersonation: Spinlock<Option<Arc<crate::nt_object::NtToken>>, TaskListClass>,
+    /// Stored security descriptor of this thread's object.
+    pub nt_security: crate::nt_object::SecurityCell,
     /// Canonical PID identity, retained by pidfds after `release_task`.
     pub pid: Arc<crate::pid::PidIdentity>,
     /// Stable process thread-group owner.

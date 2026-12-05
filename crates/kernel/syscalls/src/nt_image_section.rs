@@ -7,36 +7,32 @@
 use alloc::{sync::Arc, vec::Vec};
 use crate::nt_section_image as decide;
 
-const FILE_READ_DATA: u32 = 0x0001;
-const GENERIC_READ: u32 = 0x8000_0000;
-const FILE_GENERIC_READ: u32 = 0x0012_0089;
 const READ_CHUNK_BYTES: usize = 0x1_0000;
 
-/// Build an image-attributed section object over one file handle. The bytes
+/// Build an image-attributed section object over one file handle, which
+/// must carry `file_access` (`nt_section_file::section_file`). The bytes
 /// laid out are the file's or, per `nt_builtin_image`, the runtime module of
-/// the same name from the directory `unixlib` derives. # C: O(file size)
-pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, requested: u64, flags: u32,
+/// the same name from the directory `unixlib` derives. The section claims
+/// image mapping on the file, refusing later writers while it or a view of
+/// it lives. # C: O(file size)
+pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, file_access: u32, requested: u64, flags: u32,
     unixlib: Option<&elf::UnixlibSearch>) -> Result<Arc<sched::nt_object::NtObject>, u64> {
-    let native = sched::nt_object::NtHandle::from_raw(file);
-    let Some(object) = table.get(native, 0) else { return Err(crate::nt_dispatch::STATUS_INVALID_PARAMETER); };
-    if object.kind() != sched::nt_object::NtObjectType::File { return Err(crate::nt_dispatch::STATUS_INVALID_PARAMETER); }
-    let granted = table.access(native).unwrap_or(0);
-    if granted & (FILE_READ_DATA | GENERIC_READ | FILE_GENERIC_READ) == 0 { return Err(decide::STATUS_INVALID_PARAMETER); }
-    let Some(file) = object.file() else { return Err(crate::nt_dispatch::STATUS_INVALID_PARAMETER); };
+    let file = crate::nt_section_file::section_file(table, file, file_access)?;
     let size = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).size as u64;
     if size == 0 { return Err(decide::STATUS_INVALID_FILE_FOR_SECTION); }
     let blob = read_file(&file, size).ok_or(decide::STATUS_INVALID_FILE_FOR_SECTION)?;
     let blob = select_image_bytes(blob, &file.dentry().absolute_path(), unixlib)?;
     let image = pe::image_section(&blob, size).map_err(|_| decide::STATUS_INVALID_IMAGE_FORMAT)?;
     decide::image_section_size(requested, image.size() as u64)?;
-    Ok(table.new_image_section(Arc::new(image), file, flags, None))
+    let claim = crate::nt_section_file::claim(&file, flags, file_access)?;
+    Ok(table.new_image_section(Arc::new(image), file, flags, Some(claim)))
 }
 
 /// Map one image section's view into the current address space, placing every
 /// span at its own relative address under its own protection. Returns the
 /// status the view carries: a view away from the preferred base is reported,
 /// not refused. # C: O(SizeOfImage)
-pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, requested: Option<hal::UserVirtAddr>)
+pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, requested: Option<hal::UserVirtAddr>, view_file: Option<vmm::VmaFileRef>)
     -> Result<(hal::UserVirtAddr, usize, u64), u64> {
     let len = image.size();
     let placement = match requested {
@@ -46,9 +42,9 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
         },
     };
     let widest = elf_load::nt_image_section::span_protection(image.max_prot()) | vmm::VmaProt::WRITE;
-    let mapped = match mm.mmap_with_may_at(placement, len, vmm::VmaProt::READ, widest,
+    let mapped = match mm.mmap_with_may_at_file(placement, len, vmm::VmaProt::READ, widest,
         vmm::VmaFlags::PRIVATE | vmm::VmaFlags::NT_SECTION_VIEW | vmm::VmaFlags::NT_IMAGE_VIEW,
-        vmm::VmaBacking::KernelBytes { data: Arc::clone(&image.bytes), off: 0 }) {
+        vmm::VmaBacking::KernelBytes { data: Arc::clone(&image.bytes), off: 0 }, view_file) {
         Ok(mapped) => mapped,
         Err(vmm::MmapError::Exists) => return Err(crate::nt_dispatch::STATUS_CONFLICTING_ADDRESSES),
         Err(vmm::MmapError::Vmm(_)) => return Err(crate::nt_dispatch::STATUS_NO_MEMORY),

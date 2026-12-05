@@ -125,6 +125,18 @@ pub const THREAD_GENERIC_MAPPING: [u32; 4] = [
     THREAD_ALL_ACCESS,
 ];
 
+/// The request a target process runs to create a thread for another
+/// process's caller: the same start, parameter, flags and stack, made in the
+/// target itself with every thread right, its handle handed back to the
+/// kernel rather than written, no attributes, no attribute list.
+/// # C: O(1)
+pub const fn on_behalf(a: &Args) -> Args {
+    Args { handle: 0, desired_access: THREAD_ALL_ACCESS, attributes: 0, process: CURRENT_PROCESS, attribute_list: 0, ..*a }
+}
+
+/// The pseudo handle of the calling process.
+pub const CURRENT_PROCESS: u64 = u64::MAX;
+
 /// Access the new thread's handle is granted: none asked for means every
 /// right; generic rights become the thread rights they mean; a full query or
 /// set right carries its limited form.

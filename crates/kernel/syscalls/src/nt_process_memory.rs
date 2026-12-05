@@ -88,6 +88,29 @@ pub(crate) fn write_remote(target: &vmm::AddressSpace, va: u64, bytes: &[u8]) ->
     written
 }
 
+/// Read `out.len()` bytes at `va` of another process's address space, page
+/// by page, stopping at the first page it does not map readable. Returns the
+/// bytes read. # C: O(len / page)
+pub(crate) fn read_remote(target: &vmm::AddressSpace, va: u64, out: &mut [u8]) -> usize {
+    const PAGE: u64 = hal::PAGE_SIZE_BYTES as u64;
+    let mut read = 0;
+    while read < out.len() {
+        let Some(src) = va.checked_add(read as u64) else { break; };
+        let count = (out.len() - read).min((PAGE - (src & (PAGE - 1))) as usize);
+        let Some(page) = hal::UserVirtAddr::new(src & !(PAGE - 1)) else { break; };
+        let Some(vma) = target.find_vma(page) else { break; };
+        let access = if vma.prot.contains(vmm::VmaProt::READ) { vmm::FaultAccess::Read }
+            else if vma.prot.contains(vmm::VmaProt::EXEC) { vmm::FaultAccess::Exec } else { break };
+        if pmm::user_as::prefault_user_range_with_access(target, src & !(PAGE - 1), count as u64, access).is_err() { break; }
+        // SAFETY: the source range was just faulted readable; the destination
+        // is a kernel buffer distinct from the target's user pages.
+        let n = unsafe { pmm::user_as::read_foreign_user(target, src, &mut out[read..read + count]) };
+        read += n;
+        if n != count { break; }
+    }
+    read
+}
+
 fn copy_remote_process(read: bool, target: &vmm::AddressSpace, source: u64,
                        destination: u64, size: usize) -> usize {
     const PAGE: usize = hal::PAGE_SIZE_BYTES as usize;
@@ -97,17 +120,8 @@ fn copy_remote_process(read: bool, target: &vmm::AddressSpace, source: u64,
         let Some(src) = source.checked_add(copied as u64) else { break; };
         let Some(dst) = destination.checked_add(copied as u64) else { break; };
         let count = (size - copied).min(PAGE);
-        let remote = if read { src } else { dst };
-        let Some(page) = hal::UserVirtAddr::new(remote & !(PAGE as u64 - 1)) else { break; };
-        let Some(vma) = target.find_vma(page) else { break; };
-        let allowed = if read { vma.prot.contains(vmm::VmaProt::READ) || vma.prot.contains(vmm::VmaProt::EXEC) }
-            else { vma.prot.contains(vmm::VmaProt::WRITE) };
-        if !allowed { break; }
-        let access = if read && !vma.prot.contains(vmm::VmaProt::READ) { vmm::FaultAccess::Exec }
-            else if read { vmm::FaultAccess::Read } else { vmm::FaultAccess::Write };
-        if pmm::user_as::prefault_user_range_with_access(target, remote & !(PAGE as u64 - 1), count as u64, access).is_err() { break; }
         let n = if read {
-            let n = unsafe { pmm::user_as::read_foreign_user(&target, src, &mut scratch[..count]) };
+            let n = read_remote(target, src, &mut scratch[..count]);
             if n != 0 && uaccess::copy_to_user(dst, &scratch[..n]).is_err() { break; }
             n
         } else {

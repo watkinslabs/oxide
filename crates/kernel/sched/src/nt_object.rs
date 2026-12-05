@@ -9,16 +9,19 @@
 //! - condrv: console device server, console and screen-buffer objects.
 //! - driver: driver-host device manager, devices, device files and IRPs.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
+//! - debug: debug objects, their event queues and the debugged-process links.
 //! - io_cancel: cancellation scope of a pending I/O operation (pipes, IRPs).
 //! - wait_block: multi-object wait registrations woken by an object's signal.
 //! - dispatcher: signal-removal lock and atomic wait-all acquisition.
 //! - registry_endpoint: one process's registry connection and its exchange gate.
+//! - security: the stored security descriptor of each object identity.
 //! - system_process: system-process marking and the shared shutdown event.
 //! - tests: object identity, signaling, and handle lifetime coverage.
 
 mod activation;
 mod completion;
 pub mod condrv;
+mod debug;
 mod desktop;
 mod dispatcher;
 pub mod driver;
@@ -36,6 +39,7 @@ mod object;
 mod pipe;
 mod registry_key;
 mod registry_endpoint;
+mod security;
 mod system_process;
 mod timer;
 mod token;
@@ -43,6 +47,10 @@ mod token;
 mod wait_block;
 
 pub use activation::NtActivationContext;
+pub use debug::{attach as debug_attach, close as debug_close, debug_object, debugs_children, detach as debug_detach, generate as debug_generate,
+    place_new_process as debug_place_new_process, set_debug_children, DebugData, DebugError, DebugLink, Effects as DebugEffects, NtDebugEvent,
+    NtDebugObject, Taken as DebugTaken, WaitResult as DebugWait, DBG_CONTINUE, DBG_EXCEPTION_HANDLED, DBG_EXCEPTION_NOT_HANDLED, DBG_IDLE,
+    DBG_REPLY_LATER, DBG_REPLY_PENDING, DEBUG_KILL_ON_CLOSE};
 pub use completion::{NtCompletionPacket, NtCompletionPort, PortWait};
 pub use dispatcher::try_wait_all;
 pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
@@ -57,6 +65,7 @@ pub use job::{assign as assign_job, breakaway_admitted, place_new_process, proce
     JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_MSG_EXIT_PROCESS, JOB_OBJECT_MSG_NEW_PROCESS};
 pub use keyed_event::{key_is_aligned, match_index, KeyedOutcome, KeyedWaiter, NtKeyedEvent};
 pub use mutant::{abandon_owned_mutants, server_count as mutant_server_count, NtMutant};
+pub use security::SecurityCell;
 pub use registry_endpoint::{NtRegistryEndpoint, RegistryExchange};
 pub use registry_key::{NtRegistryKey, NtRegistryTransport, RegistryWatch, RegistryWatchEnd};
 pub use system_process::{is_system, make_system, shutdown_event, Marking};

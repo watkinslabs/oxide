@@ -10,7 +10,7 @@ const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const STATUS_MUTANT_NOT_OWNED: u64 = 0xc000_0046;
-use crate::nt_access::{MUTANT, MUTANT_QUERY_STATE};
+use crate::nt_access::MUTANT_QUERY_STATE;
 
 /// Dispatch named/unnamed mutant creation and release; wait ownership remains in the
 /// canonical scheduler-backed object and is shared with wait-any/wait-all.
@@ -27,7 +27,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         NtObjectCall::CreateMutant { handle, desired_access, attributes, .. } => {
             // Initial ownership is a one-byte BOOLEAN: any nonzero value is
             // true, and no value of it is a caller error.
-            let Some(desired_access) = MUTANT.grant(desired_access) else { return Some(STATUS_INVALID_PARAMETER); };
             let owner = if crate::nt_obj_sig::boolean(call.args.a3) { Some(cur.tid as u64) } else { None };
             crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_mutant(owner), desired_access)
         }

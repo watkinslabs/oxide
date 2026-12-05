@@ -6,10 +6,13 @@
 //! either place. Root is the machine's service account: it holds
 //! Administrators and LocalSystem. A member of the administrators group
 //! (`wheel`, the group the system's authorization policy treats as
-//! administrators) is an administrator account: it holds Administrators.
-//! Both hold the privileges that override object security, enabled, as an
-//! administrator token without elevation filtering does. Every other account
-//! is a standard interactive user.
+//! administrators) is an administrator account: it holds Administrators and
+//! the administrator privilege set, of which notify-change, driver load,
+//! impersonation and global creation are enabled. Root holds the privileges
+//! that override object security enabled too. Every other account is a
+//! standard interactive user with notify-change alone: the machine is shared
+//! by Unix users, so an account the system does not treat as an
+//! administrator gets no administrator token.
 
 use alloc::vec::Vec;
 use crate::{acl::{Ace, Acl}, sid::{self, Sid}};
@@ -23,11 +26,42 @@ pub const SE_GROUP_USE_FOR_DENY_ONLY: u32 = 0x10;
 const DEFAULT_GROUP: u32 = SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED;
 
 /// Privilege LUIDs (`SE_*_PRIVILEGE`).
+pub const SE_INCREASE_QUOTA_PRIVILEGE: u64 = 5;
+pub const SE_TCB_PRIVILEGE: u64 = 7;
 pub const SE_SECURITY_PRIVILEGE: u64 = 8;
 pub const SE_TAKE_OWNERSHIP_PRIVILEGE: u64 = 9;
+pub const SE_LOAD_DRIVER_PRIVILEGE: u64 = 10;
+pub const SE_SYSTEM_PROFILE_PRIVILEGE: u64 = 11;
+pub const SE_SYSTEMTIME_PRIVILEGE: u64 = 12;
+pub const SE_PROF_SINGLE_PROCESS_PRIVILEGE: u64 = 13;
+pub const SE_INC_BASE_PRIORITY_PRIVILEGE: u64 = 14;
+pub const SE_CREATE_PAGEFILE_PRIVILEGE: u64 = 15;
 pub const SE_BACKUP_PRIVILEGE: u64 = 17;
 pub const SE_RESTORE_PRIVILEGE: u64 = 18;
+pub const SE_SHUTDOWN_PRIVILEGE: u64 = 19;
+pub const SE_DEBUG_PRIVILEGE: u64 = 20;
+pub const SE_SYSTEM_ENVIRONMENT_PRIVILEGE: u64 = 22;
 pub const SE_CHANGE_NOTIFY_PRIVILEGE: u64 = 23;
+pub const SE_REMOTE_SHUTDOWN_PRIVILEGE: u64 = 24;
+pub const SE_UNDOCK_PRIVILEGE: u64 = 25;
+pub const SE_MANAGE_VOLUME_PRIVILEGE: u64 = 28;
+pub const SE_IMPERSONATE_PRIVILEGE: u64 = 29;
+pub const SE_CREATE_GLOBAL_PRIVILEGE: u64 = 30;
+
+/// An administrator account's privileges, in order, with the four held
+/// enabled: notify-change, driver load, impersonation, global creation.
+pub const ADMINISTRATOR_PRIVILEGES: [(u64, u32); 21] = [
+    (SE_CHANGE_NOTIFY_PRIVILEGE, SE_PRIVILEGE_ENABLED), (SE_TCB_PRIVILEGE, 0), (SE_SECURITY_PRIVILEGE, 0),
+    (SE_BACKUP_PRIVILEGE, 0), (SE_RESTORE_PRIVILEGE, 0), (SE_SYSTEMTIME_PRIVILEGE, 0), (SE_SHUTDOWN_PRIVILEGE, 0),
+    (SE_REMOTE_SHUTDOWN_PRIVILEGE, 0), (SE_TAKE_OWNERSHIP_PRIVILEGE, 0), (SE_DEBUG_PRIVILEGE, 0),
+    (SE_SYSTEM_ENVIRONMENT_PRIVILEGE, 0), (SE_SYSTEM_PROFILE_PRIVILEGE, 0), (SE_PROF_SINGLE_PROCESS_PRIVILEGE, 0),
+    (SE_INC_BASE_PRIORITY_PRIVILEGE, 0), (SE_LOAD_DRIVER_PRIVILEGE, SE_PRIVILEGE_ENABLED), (SE_CREATE_PAGEFILE_PRIVILEGE, 0),
+    (SE_INCREASE_QUOTA_PRIVILEGE, 0), (SE_UNDOCK_PRIVILEGE, 0), (SE_MANAGE_VOLUME_PRIVILEGE, 0),
+    (SE_IMPERSONATE_PRIVILEGE, SE_PRIVILEGE_ENABLED), (SE_CREATE_GLOBAL_PRIVILEGE, SE_PRIVILEGE_ENABLED),
+];
+/// Privileges the service account holds enabled on top: it overrides
+/// object security without asking.
+const SERVICE_ENABLED: [u64; 4] = [SE_SECURITY_PRIVILEGE, SE_TAKE_OWNERSHIP_PRIVILEGE, SE_BACKUP_PRIVILEGE, SE_RESTORE_PRIVILEGE];
 /// `SE_PRIVILEGE_ENABLED_BY_DEFAULT | SE_PRIVILEGE_ENABLED`.
 pub const SE_PRIVILEGE_ENABLED_BY_DEFAULT: u32 = 0x1;
 pub const SE_PRIVILEGE_ENABLED: u32 = 0x2;
@@ -67,12 +101,12 @@ impl Subject {
         let mut groups = alloc::vec![Group { sid: primary_group.clone(), attributes: DEFAULT_GROUP }];
         for id in extra { let sid = sid::unix_id(*id); if !groups.iter().any(|group| group.sid == sid) { groups.push(Group { sid, attributes: DEFAULT_GROUP }); } }
         groups.push(Group { sid: sid::everyone(), attributes: DEFAULT_GROUP });
-        let mut privileges = alloc::vec![(SE_CHANGE_NOTIFY_PRIVILEGE, DEFAULT_PRIVILEGE)];
         let service = uid == ADMINISTRATOR_UID;
         let administrator = service || gid == ADMINISTRATORS_GID || extra.contains(&ADMINISTRATORS_GID);
-        if administrator {
-            groups.push(Group { sid: sid::administrators(), attributes: DEFAULT_GROUP | SE_GROUP_OWNER });
-            for luid in [SE_SECURITY_PRIVILEGE, SE_TAKE_OWNERSHIP_PRIVILEGE, SE_BACKUP_PRIVILEGE, SE_RESTORE_PRIVILEGE] { privileges.push((luid, DEFAULT_PRIVILEGE)); }
+        let mut privileges = if administrator { ADMINISTRATOR_PRIVILEGES.to_vec() } else { alloc::vec![(SE_CHANGE_NOTIFY_PRIVILEGE, DEFAULT_PRIVILEGE)] };
+        if administrator { groups.push(Group { sid: sid::administrators(), attributes: DEFAULT_GROUP | SE_GROUP_OWNER }); }
+        if service {
+            for (luid, attributes) in privileges.iter_mut() { if SERVICE_ENABLED.contains(luid) { *attributes = DEFAULT_PRIVILEGE; } }
         }
         if service {
             groups.push(Group { sid: sid::local_system(), attributes: DEFAULT_GROUP });

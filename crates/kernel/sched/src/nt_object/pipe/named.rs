@@ -17,6 +17,8 @@ struct Shared { instances: u32, listeners: VecDeque<Weak<NtPipeInstance>> }
 
 pub struct NtPipe {
     config: NtPipeConfig,
+    /// The pipe's descriptor, which every instance and end answers.
+    security: crate::nt_object::SecurityCell,
     shared: Spinlock<Shared, TaskListClass>,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] pub(super) waiters: WaitList,
 }
@@ -27,11 +29,13 @@ pub enum NtPipeWait { Ready, Interrupted, TimedOut }
 
 impl NtPipe {
     pub fn new(config: NtPipeConfig) -> Self {
-        Self { config, shared: Spinlock::new(Shared { instances: 0, listeners: VecDeque::new() }),
+        Self { config, security: crate::nt_object::SecurityCell::new(), shared: Spinlock::new(Shared { instances: 0, listeners: VecDeque::new() }),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] waiters: WaitList::new() }
     }
 
     pub fn config(&self) -> NtPipeConfig { self.config }
+    /// The pipe's descriptor cell. # C: O(1)
+    pub fn security(&self) -> &crate::nt_object::SecurityCell { &self.security }
     pub fn instances(&self) -> u32 { self.shared.lock().instances }
 
     /// Admit one more server instance, under the pipe's own limit when

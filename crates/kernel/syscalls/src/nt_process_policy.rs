@@ -32,12 +32,13 @@ pub fn thread_belongs_to_process(process_id: u64, task_process_id: u32) -> bool 
     process_id != 0 && process_id <= u32::MAX as u64 && process_id as u32 == task_process_id
 }
 
-/// Map a process or thread open's request as any open of an object without
-/// a security descriptor (`nt_access::open_access`: nothing asked is
-/// `STATUS_ACCESS_DENIED`, the maximum allowed is every right, other bits
-/// are kept), then add the implicit wait right. # C: O(1)
-pub fn process_granted_access(desired: u32, access: &crate::nt_access::ObjectAccess, synchronize: u32) -> Result<u32, u64> {
-    crate::nt_access::open_access(access, desired).map(|granted| granted | synchronize)
+/// Map a process or thread open's request as any open
+/// (`nt_access::checked_access`: nothing asked is `STATUS_ACCESS_DENIED`,
+/// the maximum allowed is every right the object's descriptor allows, other
+/// bits are kept), then add the implicit wait right. # C: O(aces * groups)
+pub fn process_granted_access(desired: u32, access: &crate::nt_access::ObjectAccess, synchronize: u32,
+                              sd: Option<&ntsec::Descriptor>, subject: &dyn Fn() -> ntsec::Subject) -> Result<u32, u64> {
+    crate::nt_access::checked_access(access, desired, sd, subject).map(|granted| granted | synchronize)
 }
 
 /// Resolve the identity an `NtOpenThread` CLIENT_ID names: the thread id
@@ -68,6 +69,7 @@ pub fn threads_to_kill(members: &[u32], caller: u32) -> impl Iterator<Item = u32
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn nobody() -> ntsec::Subject { ntsec::Subject::from_unix(1000, 1000, &[]) }
 
     #[test]
     fn process_client_id_requires_process_only_identity() {
@@ -80,14 +82,14 @@ mod tests {
     #[test]
     fn process_access_is_an_open_access_plus_synchronize() {
         use crate::nt_access::{PROCESS, THREAD, THREAD_ALL_ACCESS, PROCESS_ALL_ACCESS, MAXIMUM_ALLOWED, SYNCHRONIZE};
-        assert_eq!(process_granted_access(0x400, &PROCESS, SYNCHRONIZE), Ok(0x400 | SYNCHRONIZE));
-        assert_eq!(process_granted_access(0x0400_0000, &PROCESS, SYNCHRONIZE), Err(0xc000_0022), "only a reserved bit asks nothing");
-        assert_eq!(process_granted_access(0, &PROCESS, SYNCHRONIZE), Err(0xc000_0022), "nothing asked is denied");
-        assert_eq!(process_granted_access(0x0100_0000, &PROCESS, SYNCHRONIZE), Ok(0x0100_0000 | SYNCHRONIZE), "a bit the type does not name is kept, not refused");
+        assert_eq!(process_granted_access(0x400, &PROCESS, SYNCHRONIZE, None, &nobody), Ok(0x400 | SYNCHRONIZE));
+        assert_eq!(process_granted_access(0x0400_0000, &PROCESS, SYNCHRONIZE, None, &nobody), Err(0xc000_0022), "only a reserved bit asks nothing");
+        assert_eq!(process_granted_access(0, &PROCESS, SYNCHRONIZE, None, &nobody), Err(0xc000_0022), "nothing asked is denied");
+        assert_eq!(process_granted_access(0x0100_0000, &PROCESS, SYNCHRONIZE, None, &nobody), Ok(0x0100_0000 | SYNCHRONIZE), "a bit the type does not name is kept, not refused");
         // The driver host's KeGetCurrentThread opens the client thread with
         // the maximum allowed: every thread right, never a refusal.
-        assert_eq!(process_granted_access(MAXIMUM_ALLOWED, &THREAD, SYNCHRONIZE), Ok(THREAD_ALL_ACCESS));
-        assert_eq!(process_granted_access(MAXIMUM_ALLOWED, &PROCESS, SYNCHRONIZE), Ok(PROCESS_ALL_ACCESS));
+        assert_eq!(process_granted_access(MAXIMUM_ALLOWED, &THREAD, SYNCHRONIZE, None, &nobody), Ok(THREAD_ALL_ACCESS));
+        assert_eq!(process_granted_access(MAXIMUM_ALLOWED, &PROCESS, SYNCHRONIZE, None, &nobody), Ok(PROCESS_ALL_ACCESS));
     }
 
     /// `OpenThread` passes no process id; the thread id alone names the thread.

@@ -11,6 +11,7 @@
 //! - `subject`: token identity derived from Unix credentials.
 //! - `access`: generic mapping and the access check.
 //! - `inherit`: descriptor assignment for a new child object.
+//! - `mode`: a file's descriptor from its Unix mode, and the mode a DACL sets.
 
 extern crate alloc;
 #[cfg(test)]
@@ -22,8 +23,9 @@ pub mod descriptor;
 pub mod subject;
 pub mod access;
 pub mod inherit;
+pub mod mode;
 
-pub use access::{access_check, Mapping, Denied};
+pub use access::{access_check, object_access, token_access_check, Checked, Mapping, Denied, Refusal};
 pub use acl::{Ace, Acl};
 pub use descriptor::Descriptor;
 pub use inherit::assign;

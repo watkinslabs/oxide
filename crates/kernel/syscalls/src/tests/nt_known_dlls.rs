@@ -19,5 +19,5 @@ fn a_module_the_directory_does_not_hold_is_absent_rather_than_refused() {
 fn the_directory_open_the_loader_performs_is_granted_in_full() {
     // Refusing this open leaves the loader unable to consult the directory
     // at all, and it then never asks for a module by name.
-    assert_eq!(DIRECTORY.grant(DIRECTORY_ALL_ACCESS), Some(DIRECTORY_ALL_ACCESS));
+    assert_eq!(crate::nt_access::open_access(&DIRECTORY, DIRECTORY_ALL_ACCESS), Ok(DIRECTORY_ALL_ACCESS));
 }

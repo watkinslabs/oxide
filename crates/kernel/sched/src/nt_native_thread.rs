@@ -52,6 +52,10 @@ pub struct Request {
     pub access: u32,
     /// System thread: `start` is a native routine, never a PE entry (`31n§2`).
     pub system: bool,
+    /// The handle published for a creation whose `output` is zero: one the
+    /// kernel hands on (a thread created for another process) rather than
+    /// writes to the creator's memory.
+    pub published: Option<u32>,
 }
 
 #[derive(Clone, Copy)]

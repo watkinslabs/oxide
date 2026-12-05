@@ -58,43 +58,100 @@ impl Mapping {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Denied { AccessDenied, PrivilegeNotHeld, InvalidDescriptor }
 
-/// Grant `desired` (generic rights mapped through `mapping`) on an object
-/// carrying `sd`, or refuse. `MAXIMUM_ALLOWED` grants every right the
-/// descriptor allows and refuses only when none is. Order of decisions:
-/// system-security privilege; take-ownership privilege; NULL DACL grants
-/// all; the owner holds READ_CONTROL and WRITE_DAC; ACEs then apply in
-/// order, a deny ACE removing rights not yet granted and an allow ACE adding
-/// rights not yet denied; inherit-only ACEs are skipped. # C: O(aces * groups)
-pub fn access_check(sd: &Descriptor, subject: &Subject, desired: u32, mapping: &Mapping) -> Result<u32, Denied> {
+/// A check refused as a call, before any right was weighed.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    /// The desired access still carries a generic right.
+    GenericNotMapped,
+    /// The descriptor names no owner or no group.
+    InvalidDescriptor,
+}
+
+/// Outcome of a check the call admitted: the rights granted (zero when
+/// refused), the access status, and the privilege the check used.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct Checked { pub granted: u32, pub status: Result<(), Denied>, pub privilege: Option<(u64, u32)> }
+
+/// `SE_PRIVILEGE_USED_FOR_ACCESS`.
+pub const SE_PRIVILEGE_USED_FOR_ACCESS: u32 = 0x8000_0000;
+
+/// The access check of a token against `sd` for already-mapped `desired`
+/// rights. Ladder: a generic right refuses the call; a descriptor without
+/// owner or group refuses it; a missing or NULL DACL grants `desired`
+/// (`MAXIMUM_ALLOWED`: the mapping's every right); `ACCESS_SYSTEM_SECURITY`
+/// needs the security privilege (refused with `PrivilegeNotHeld`) and is
+/// granted alone when it is all that was asked; the owner holds the standard
+/// rights and `SYNCHRONIZE`; then the DACL in order, inherit-only entries
+/// skipped. Without `MAXIMUM_ALLOWED` an applicable deny entry naming any
+/// asked right ends the walk, and a right is granted only when every asked
+/// right is; with it, every applicable allow adds and every deny removes.
+/// # C: O(aces * groups)
+pub fn token_access_check(sd: &Descriptor, subject: &Subject, desired: u32, mapping: &Mapping) -> Result<Checked, Refusal> {
+    if desired & (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL) != 0 { return Err(Refusal::GenericNotMapped); }
+    let (Some(owner), Some(_)) = (&sd.owner, &sd.group) else { return Err(Refusal::InvalidDescriptor) };
     let maximum = desired & MAXIMUM_ALLOWED != 0;
-    let wanted = mapping.map(desired & !MAXIMUM_ALLOWED);
-    let (Some(owner), Some(_)) = (&sd.owner, &sd.group) else { return Err(Denied::InvalidDescriptor) };
-    let mut granted = 0;
-    if wanted & ACCESS_SYSTEM_SECURITY != 0 {
-        if !subject.has_privilege(subject::SE_SECURITY_PRIVILEGE) { return Err(Denied::PrivilegeNotHeld); }
-        granted |= ACCESS_SYSTEM_SECURITY;
+    let granted = |granted: u32| Ok(Checked { granted, status: Ok(()), privilege: None });
+    let dacl = match &sd.dacl { Some(dacl) if sd.dacl_present() => dacl, _ => return granted(if maximum { mapping.all } else { desired }) };
+    let mut current = 0;
+    let mut privilege = None;
+    if desired & ACCESS_SYSTEM_SECURITY != 0 {
+        if !subject.has_privilege(subject::SE_SECURITY_PRIVILEGE) {
+            return Ok(Checked { granted: 0, status: Err(Denied::PrivilegeNotHeld), privilege: None });
+        }
+        privilege = Some((subject::SE_SECURITY_PRIVILEGE, subject::SE_PRIVILEGE_ENABLED | SE_PRIVILEGE_USED_FOR_ACCESS));
+        current |= ACCESS_SYSTEM_SECURITY;
+        if desired == current { return Ok(Checked { granted: current, status: Ok(()), privilege }); }
     }
-    if subject.has_privilege(subject::SE_TAKE_OWNERSHIP_PRIVILEGE) && (maximum || wanted & WRITE_OWNER != 0) { granted |= WRITE_OWNER; }
-    let dacl = match &sd.dacl { Some(dacl) if sd.dacl_present() => dacl, _ => return Ok(if maximum { mapping.all | granted | wanted } else { wanted }) };
-    if subject.holds(owner, false) { granted |= READ_CONTROL | WRITE_DAC; }
+    if subject.holds(owner, false) {
+        current |= STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE;
+        if desired == current { return Ok(Checked { granted: current, status: Ok(()), privilege }); }
+    }
     let mut denied = 0;
     for ace in dacl.aces.iter().filter(|ace| ace.flags & INHERIT_ONLY_ACE == 0) {
         let mask = mapping.map(ace.mask);
         match ace.kind {
-            ACCESS_DENIED_ACE_TYPE if subject.holds(&ace.sid, true) => denied |= mask & !granted,
-            ACCESS_ALLOWED_ACE_TYPE if subject.holds(&ace.sid, false) => granted |= mask & !denied,
+            ACCESS_DENIED_ACE_TYPE if subject.holds(&ace.sid, true) => {
+                if maximum { denied |= mask; } else {
+                    denied |= mask & !current;
+                    if desired & mask != 0 { break; }
+                }
+            }
+            ACCESS_ALLOWED_ACE_TYPE if subject.holds(&ace.sid, false) => current |= if maximum { mask } else { mask & !denied },
             _ => {}
         }
-        if !maximum && granted & wanted == wanted { break; }
     }
-    if granted & wanted != wanted { return Err(Denied::AccessDenied); }
-    if maximum { if granted == 0 { Err(Denied::AccessDenied) } else { Ok(granted) } } else { Ok(wanted) }
+    let rights = if maximum { current & !denied } else if current & desired == desired { current & desired } else { 0 };
+    Ok(Checked { granted: rights, status: if rights != 0 { Ok(()) } else { Err(Denied::AccessDenied) }, privilege })
+}
+
+/// Grant `desired` on an object carrying `sd` when a handle is opened:
+/// generic rights are mapped through `mapping` first, then the token access
+/// check decides. `MAXIMUM_ALLOWED` grants every right the descriptor
+/// allows. # C: O(aces * groups)
+pub fn access_check(sd: &Descriptor, subject: &Subject, desired: u32, mapping: &Mapping) -> Result<u32, Denied> {
+    match token_access_check(sd, subject, mapping.map(desired), mapping) {
+        Ok(Checked { granted, status: Ok(()), .. }) => Ok(granted),
+        Ok(Checked { status: Err(denied), .. }) => Err(denied),
+        Err(Refusal::InvalidDescriptor) => Err(Denied::InvalidDescriptor),
+        Err(Refusal::GenericNotMapped) => Err(Denied::AccessDenied),
+    }
+}
+
+/// Rights an open records on an object that may carry no descriptor: none
+/// grants what is asked (`MAXIMUM_ALLOWED`: the mapping's every right); one
+/// is checked (`access_check`). # C: O(aces * groups)
+pub fn object_access(sd: Option<&Descriptor>, subject: &Subject, desired: u32, mapping: &Mapping) -> Result<u32, Denied> {
+    match sd {
+        None if desired & MAXIMUM_ALLOWED != 0 => Ok(mapping.all),
+        None => Ok(mapping.map(desired)),
+        Some(sd) => access_check(sd, subject, desired, mapping),
+    }
 }
 
 /// Handle rights reading the descriptor parts `info` names needs
-/// (`NtQuerySecurityObject`): the SACL needs `ACCESS_SYSTEM_SECURITY`, every
-/// other part `READ_CONTROL`. # C: O(1)
-pub const fn query_rights(info: u32) -> u32 { part_rights(info, READ_CONTROL, READ_CONTROL) }
+/// (`NtQuerySecurityObject`): always `READ_CONTROL`, and the SACL
+/// `ACCESS_SYSTEM_SECURITY` too. # C: O(1)
+pub const fn query_rights(info: u32) -> u32 { READ_CONTROL | part_rights(info, 0, 0) }
 
 /// Handle rights replacing the parts `info` names needs
 /// (`NtSetSecurityObject`): owner, group and label need `WRITE_OWNER`, the

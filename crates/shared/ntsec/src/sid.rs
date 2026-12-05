@@ -33,6 +33,8 @@ pub const ALIAS_ADMINS_RID: u32 = 544;
 pub const ALIAS_USERS_RID: u32 = 545;
 /// `SECURITY_NT_NON_UNIQUE`: the domain prefix a Unix id is published under.
 pub const NON_UNIQUE_RID: u32 = 21;
+/// `DOMAIN_GROUP_RID_USERS`.
+pub const DOMAIN_USERS_RID: u32 = 513;
 
 /// One SID: 48-bit identifier authority and up to fifteen sub-authorities.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -96,3 +98,5 @@ pub fn administrators() -> Sid { Sid::new(NT_AUTHORITY, &[BUILTIN_DOMAIN_RID, AL
 pub fn users() -> Sid { Sid::new(NT_AUTHORITY, &[BUILTIN_DOMAIN_RID, ALIAS_USERS_RID]) }
 /// `S-1-5-21-<id>`: the SID a Unix uid or gid is published as. # C: O(1)
 pub fn unix_id(id: u32) -> Sid { Sid::new(NT_AUTHORITY, &[NON_UNIQUE_RID, id]) }
+/// `S-1-5-21-0-0-0-513`, the local domain's users group. # C: O(1)
+pub fn domain_users() -> Sid { Sid::new(NT_AUTHORITY, &[NON_UNIQUE_RID, 0, 0, 0, DOMAIN_USERS_RID]) }

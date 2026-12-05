@@ -68,6 +68,34 @@ pub fn token_kind(kind: sched::nt_object::TokenKind) -> Result<(), u64> {
     }
 }
 
+/// `STATUS_GENERIC_NOT_MAPPED` and `STATUS_INVALID_SECURITY_DESCR`.
+pub const STATUS_GENERIC_NOT_MAPPED: u64 = 0xc000_00e6;
+pub const STATUS_INVALID_SECURITY_DESCR: u64 = 0xc000_0079;
+/// `PRIVILEGE_SET`: count and control, then 12-byte entries; never reported
+/// shorter than one entry's set.
+pub const PRIVILEGE_SET_HEADER_BYTES: u64 = 8;
+pub const PRIVILEGE_ENTRY_BYTES: usize = 12;
+const PRIVILEGE_SET_MIN_BYTES: u32 = 20;
+
+/// The status a refused call answers. # C: O(1)
+pub const fn refusal_status(refusal: ntsec::Refusal) -> u64 {
+    match refusal { ntsec::Refusal::GenericNotMapped => STATUS_GENERIC_NOT_MAPPED, ntsec::Refusal::InvalidDescriptor => STATUS_INVALID_SECURITY_DESCR }
+}
+
+/// The `LUID_AND_ATTRIBUTES` entries the check used. # C: O(1)
+pub fn privilege_record(privilege: Option<(u64, u32)>) -> alloc::vec::Vec<u8> {
+    let mut out = alloc::vec::Vec::new();
+    if let Some((luid, attributes)) = privilege { out.extend_from_slice(&luid.to_le_bytes()); out.extend_from_slice(&attributes.to_le_bytes()); }
+    out
+}
+
+/// The privilege-set length reported for `entries` bytes of entries: the
+/// header and entries, never less than a one-entry set. # C: O(1)
+pub const fn privilege_set_length(entries: usize) -> u32 {
+    let length = PRIVILEGE_SET_HEADER_BYTES as u32 + entries as u32;
+    if length < PRIVILEGE_SET_MIN_BYTES { PRIVILEGE_SET_MIN_BYTES } else { length }
+}
+
 #[cfg(test)]
 #[path = "tests/nt_access_check_policy.rs"]
 mod tests;

@@ -197,6 +197,8 @@ fn user_client_pfn_services_round_trip_through_the_nt_namespace() {
     assert_eq!(decode(612, input).unwrap().service, NtService::NtCreateDirectoryObject);
     assert_eq!(decode(607, input).unwrap().service, NtService::NtOpenProcessTokenEx);
     assert_eq!(decode(611, input).unwrap().service, NtService::NtGetNextProcess);
+    assert_eq!(decode(623, input).unwrap().service, NtService::NtCreateDebugObject);
+    assert_eq!(decode(627, input).unwrap().service, NtService::NtDebugContinue);
     assert_eq!(decode(281, input).unwrap().service, NtService::NtMapViewOfSectionEx);
     assert_eq!(decode(282, input).unwrap().service, NtService::NtNotifyChangeDirectoryFile);
     assert_eq!(decode(283, input).unwrap().service, NtService::NtNotifyChangeKey);

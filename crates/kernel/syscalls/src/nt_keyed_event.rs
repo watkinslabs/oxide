@@ -21,10 +21,6 @@ pub const STATUS_INVALID_PARAMETER_1: u64 = 0xc000_00ef;
 pub use crate::nt_access::{KEYEDEVENT_ALL_ACCESS, KEYEDEVENT_WAIT, KEYEDEVENT_WAKE,
     STANDARD_RIGHTS_EXECUTE, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE};
 
-/// The mask an admitted request records, or nothing when the request names a
-/// right a keyed event does not answer for. # C: O(1)
-pub fn admitted_access(desired: u32) -> Option<u32> { crate::nt_access::KEYED_EVENT.grant(desired) }
-
 /// The right one keyed-event operation needs. # C: O(1)
 pub const fn required_access(release: bool) -> u32 { crate::nt_access::keyed_event_access(release) }
 
@@ -67,8 +63,7 @@ fn create(handle: u64, desired_access: u32, attributes: u64, flags: u64) -> u64 
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
-    let Some(access) = admitted_access(desired_access) else { return STATUS_INVALID_PARAMETER; };
-    crate::nt_named_object::create(&table, attributes, handle, table.new_keyed_event(), access)
+    crate::nt_named_object::create(&table, attributes, handle, table.new_keyed_event(), desired_access)
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -76,7 +71,6 @@ fn open(handle: u64, desired_access: u32, attributes: u64) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
-    if admitted_access(desired_access).is_none() { return STATUS_INVALID_PARAMETER; }
     crate::nt_named_object::open(&table, attributes, handle, sched::nt_object::NtObjectType::KeyedEvent, desired_access)
 }
 

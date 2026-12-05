@@ -144,3 +144,15 @@ fn skip_flags_set_their_environment_block_loader_bits_and_nothing_else_does() {
         | THREAD_CREATE_FLAGS_LOADER_WORKER | THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE), 0);
     assert_eq!(TEB_SAME_FLAGS_OFFSET, 0x17ee);
 }
+
+/// A thread created for another process is made by that process with every
+/// thread right and handed back; nothing of the caller's memory travels.
+#[test]
+fn a_remote_creation_runs_the_same_start_with_every_right_and_no_caller_memory() {
+    let caller = args([0x10, 0x0004_0000, 0x20, 0x44, 0x7000, 0x8000], [1, 0, 0x2000, 0x10_0000, 0x30]);
+    let run = on_behalf(&caller);
+    assert_eq!((run.start, run.parameter, run.flags, run.stack_commit, run.stack_reserve), (caller.start, caller.parameter, caller.flags, caller.stack_commit, caller.stack_reserve));
+    assert_eq!((run.handle, run.attributes, run.attribute_list), (0, 0, 0));
+    assert_eq!(run.desired_access, THREAD_ALL_ACCESS);
+    assert_eq!(run.process, CURRENT_PROCESS);
+}

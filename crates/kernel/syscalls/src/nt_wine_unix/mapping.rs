@@ -2,12 +2,13 @@ use super::*;
 
 #[cfg(target_os = "oxide-kernel")]
 pub(super) fn server_create_mapping(args: u64, request_size: u32, table: &sched::nt_object::NtHandleTable) -> u64 {
-    let (Some(access_address), Some(flags_address), Some(size_address), Some(file_address)) = (wine_arg(args, 12), wine_arg(args, 16), wine_arg(args, 24), wine_arg(args, 32)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
+    let (Some(access_address), Some(flags_address), Some(file_access_address), Some(size_address), Some(file_address)) =
+        (wine_arg(args, 12), wine_arg(args, 16), wine_arg(args, 20), wine_arg(args, 24), wine_arg(args, 32)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(access) = uaccess::get_user_u32(access_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(flags) = uaccess::get_user_u32(flags_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
+    let Ok(file_access) = uaccess::get_user_u32(file_access_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(requested_size) = uaccess::get_user_u64(size_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(file_raw) = uaccess::get_user_u32(file_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    if access == 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
     let object = if file_raw == 0 {
         if requested_size == 0 || requested_size > SERVER_MAPPING_MAX_BYTES { return server_reply(args, STATUS_INVALID_PARAMETER); }
         let size = round_mapping_size(requested_size);
@@ -15,18 +16,11 @@ pub(super) fn server_create_mapping(args: u64, request_size: u32, table: &sched:
         let Some(object) = table.new_section_with_flags(size, flags, memory) else { return server_reply(args, STATUS_NO_MEMORY); };
         object
     } else {
-        let file_handle = sched::nt_object::NtHandle::from_raw(file_raw);
-        let Some(file_object) = table.get(file_handle, 0) else { return server_reply(args, STATUS_INVALID_HANDLE); };
-        if file_object.kind() != sched::nt_object::NtObjectType::File { return server_reply(args, STATUS_INVALID_HANDLE); }
-        let Some(file) = file_object.file() else { return server_reply(args, STATUS_INVALID_HANDLE); };
-        let file_size = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).size;
-        let size = if requested_size == 0 { file_size } else { requested_size };
-        if size == 0 || size < file_size || size > SERVER_MAPPING_MAX_BYTES { return server_reply(args, STATUS_INVALID_PARAMETER); }
-        // The claim is the section kind and the file handle's write right,
-        // never the section's access mask.
-        let claim = crate::nt_section_share::mapping_claim(flags, table.access(file_handle).unwrap_or(0));
-        let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, claim) else { return server_reply(args, STATUS_SHARING_VIOLATION); };
-        table.new_file_section_with_share(file, round_mapping_size(size), flags, share)
+        // The file rights, extent and share claim are the native path's.
+        let every = vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC;
+        match crate::nt_section_file::data_section(table, file_raw, file_access, flags, requested_size, every) {
+            Ok(object) => object, Err(status) => return server_reply(args, status),
+        }
     };
     server_create_named(args, request_size, table, object, access, SERVER_REPLY_HANDLE)
 }
@@ -51,10 +45,12 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
     if start % hal::PAGE_SIZE_BYTES != 0 || base % hal::PAGE_SIZE_BYTES != 0 { return STATUS_INVALID_PARAMETER; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
-    let required = if access & SERVER_MAPPING_ACCESS_WRITE != 0 { 0x0002 } else { 0x0004 };
+    // The handle must carry every map right the request names; an image
+    // section is mapped only through its image view.
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), access) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(section) = object.section() else { return STATUS_INVALID_HANDLE; };
+    if section.flags() & SERVER_SEC_IMAGE != 0 { return STATUS_INVALID_PARAMETER; }
     let Some(size) = mapping_size(size, section.size() as u64, start) else { return STATUS_INVALID_PARAMETER; };
     let mapped_size = round_mapping_size(size);
     if mapped_size == 0 || mapped_size as u64 > section.size() as u64 - start { return STATUS_INVALID_PARAMETER; }
@@ -65,7 +61,7 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
         crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
     };
     let placement = match base { 0 => vmm::MmapPlacement::Advisory(None), value => { let Some(address) = hal::UserVirtAddr::new(value) else { return STATUS_INVALID_PARAMETER; }; vmm::MmapPlacement::FixedNoReplace(address) } };
-    let mapped = match mm.mmap_with_may_at(placement, mapped_size, protection, protection, sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
+    let mapped = match mm.mmap_with_may_at_file(placement, mapped_size, protection, protection, sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing, section.view_file()) {
         Ok(mapped) => mapped,
         Err(vmm::MmapError::Exists) => return STATUS_CONFLICTING_ADDRESSES,
         Err(vmm::MmapError::Vmm(_)) => return STATUS_NO_MEMORY,
@@ -87,7 +83,7 @@ pub(super) fn server_get_image_map_address(args: u64, table: &sched::nt_object::
     let Some(handle_address) = wine_arg(args, 12) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), 0) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), SERVER_SECTION_MAP_READ) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
     let Some(section) = object.section() else { return server_reply(args, STATUS_INVALID_HANDLE); };
     if section.flags() & SERVER_SEC_IMAGE == 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -106,7 +102,7 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
         (uaccess::get_user_u32(mapping_address), uaccess::get_user_u64(base_address), uaccess::get_user_u64(size_address), uaccess::get_user_u64(offset_address), uaccess::get_user_u32(machine_address)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     if machine & 0xffff != 0x8664 || size == 0 || offset % hal::PAGE_SIZE_BYTES != 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), 0) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), SERVER_SECTION_MAP_READ) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
     let Some(section) = object.section() else { return server_reply(args, STATUS_INVALID_HANDLE); };
     if section.flags() & SERVER_SEC_IMAGE == 0 || offset >= section.size() as u64 || size > section.size() as u64 - offset || size > SERVER_MAPPING_MAX_BYTES { return server_reply(args, STATUS_INVALID_PARAMETER); }
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -118,7 +114,7 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
         crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
     };
     let mapped_size = round_mapping_size(size);
-    let mapped = match mm.mmap_with_may_at(vmm::MmapPlacement::FixedNoReplace(base), mapped_size, vmm::VmaProt::READ | vmm::VmaProt::EXEC, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
+    let mapped = match mm.mmap_with_may_at_file(vmm::MmapPlacement::FixedNoReplace(base), mapped_size, vmm::VmaProt::READ | vmm::VmaProt::EXEC, vmm::VmaProt::READ | vmm::VmaProt::WRITE | vmm::VmaProt::EXEC, sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing, section.view_file()) {
         Ok(mapped) => mapped,
         Err(vmm::MmapError::Exists) => return server_reply(args, STATUS_CONFLICTING_ADDRESSES),
         Err(vmm::MmapError::Vmm(_)) => return server_reply(args, STATUS_NO_MEMORY),
@@ -133,6 +129,7 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
     elf_load::pe_modules::append(&mm, elf_load::pe_modules::PeRuntimeModule {
         base: mapped.as_u64(), size: mapped_size as u32,
         exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new() });
+    if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::image_mapped(&task, &mm, mapped.as_u64(), section.file()); }
     server_reply(args, STATUS_SUCCESS)
 }
 
@@ -167,10 +164,12 @@ pub(super) fn server_unmap_view(args: u64) -> u64 {
     let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
     if vma.start != base || !vma.flags.contains(vmm::VmaFlags::NT_SECTION_VIEW) || vma.mapping_origin.is_none() { return STATUS_MEMORY_NOT_ALLOCATED; }
     let Ok((start, len)) = mm.mapping_origin_extent(vma.mapping_origin.unwrap()) else { return STATUS_MEMORY_NOT_ALLOCATED; };
+    let image = elf_load::pe_modules::find(mm.root_pa(), start.as_u64()).is_some_and(|module| module.base == start.as_u64());
     if elf_load::nt_unmap::unmap_range(&mm, start, len).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
     // The extent no longer holds PE text; a record left behind would keep
     // answering for whatever maps here next.
     elf_load::pe_modules::unregister(mm.root_pa(), start.as_u64());
+    if image { if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
     STATUS_SUCCESS
 }
 
@@ -200,11 +199,11 @@ pub(super) fn server_open_mapping(args: u64, request_size: u32, table: &sched::n
     let Ok(access) = uaccess::get_user_u32(access_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(attributes) = uaccess::get_user_u32(attributes_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let path = match wine_object_path(args, request_size, table) {
-        Ok(Some((path, _))) => path,
-        Ok(None) => return server_reply(args, crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD),
+        Ok(crate::nt_directory::WineObject { path: Some(path), .. }) => path,
+        Ok(_) => return server_reply(args, crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD),
         Err(status) => return server_reply(args, status),
     };
-    let handle = match crate::nt_named_create::open_in(table, &path, attributes, sched::nt_object::NtObjectType::Section, access) {
+    let handle = match crate::nt_named_create::open_in(table, &path, attributes, sched::nt_object::NtObjectType::Section, access, &crate::nt_named_object::OPEN) {
         Ok(handle) => handle, Err(status) => return server_reply(args, status),
     };
     let Some(reply_address) = wine_arg(args, SERVER_REPLY_HANDLE) else { let _ = table.close(handle); return server_reply(args, STATUS_INVALID_PARAMETER); };

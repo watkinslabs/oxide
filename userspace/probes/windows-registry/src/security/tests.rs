@@ -107,7 +107,7 @@ fn query_and_set_security_drive_later_access_checks() {
         dacl: Some(Acl::new(vec![Ace::deny(0, KEY_QUERY_VALUE, sid::everyone()), Ace::allow(0, KEY_ALL_ACCESS, account.user.clone())])) };
     assert_eq!(store.execute_as(Request::SetSecurity { key, info: DACL_SECURITY_INFORMATION, descriptor: deny.encode().unwrap() }, &account), Response::Success);
     assert_eq!(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: KEY_QUERY_VALUE }, &account), Response::Failure(Error::AccessDenied));
-    assert_eq!(handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: MAXIMUM_ALLOWED }, &account)).1, KEY_ALL_ACCESS & !KEY_QUERY_VALUE);
+    assert_eq!(handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: MAXIMUM_ALLOWED }, &account)).1, (KEY_ALL_ACCESS | SYNCHRONIZE) & !KEY_QUERY_VALUE);
     let give_away = Descriptor { control: 0, owner: Some(sid::administrators()), group: None, sacl: None, dacl: None };
     let (owner_handle, _) = handle(store.execute_as(Request::Open { root: Root::CurrentUser, subkey: r"Software\Locked".into(), access: WRITE_OWNER }, &account));
     // Only a subject that may restore (root running the suite) may assign another owner.
@@ -179,4 +179,16 @@ fn format_two_database_is_upgraded_and_format_three_is_current() {
     assert!(!rewrite);
     assert_eq!(registry.keys.len(), 1);
     let _ = fs::remove_dir_all(base);
+}
+
+/// An open asking no right is refused, as every object open is; asking
+/// the maximum allowed opens with what the descriptor grants (the
+/// enumeration's per-subkey facts read relies on it).
+#[test]
+fn an_open_asking_nothing_is_refused_and_the_maximum_is_granted() {
+    let (mut store, base) = machine("nothing");
+    let _ = handle(store.execute_as(create(Root::LocalMachine, r"Software\Quiet", KEY_ALL_ACCESS, None), &admin()));
+    assert_eq!(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Quiet".into(), access: 0 }, &user()), Response::Failure(Error::AccessDenied));
+    assert_eq!(handle(store.execute_as(Request::Open { root: Root::LocalMachine, subkey: r"Software\Quiet".into(), access: MAXIMUM_ALLOWED }, &user())).1, KEY_READ);
+    drop(store); let _ = fs::remove_dir_all(base);
 }

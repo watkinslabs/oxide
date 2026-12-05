@@ -74,14 +74,19 @@ impl Descriptor {
         Some(out)
     }
 
-    /// The parts `info` names, as a query answers them. # C: O(bytes)
+    /// The parts `info` names, as a query answers them: the whole control
+    /// word, the owner and group when named, the SACL when named and present
+    /// (only its mandatory labels when just the label is named), the DACL
+    /// when named and present. # C: O(bytes)
     pub fn select(&self, info: u32) -> Self {
-        let mut control = 0;
-        let owner = if info & OWNER_SECURITY_INFORMATION != 0 { control |= self.control & SE_OWNER_DEFAULTED; self.owner.clone() } else { None };
-        let group = if info & GROUP_SECURITY_INFORMATION != 0 { control |= self.control & SE_GROUP_DEFAULTED; self.group.clone() } else { None };
-        let dacl = if info & DACL_SECURITY_INFORMATION != 0 { control |= self.control & DACL_CONTROL; self.dacl.clone() } else { None };
-        let sacl = if info & (SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION) != 0 { control |= self.control & SACL_CONTROL; self.sacl.clone() } else { None };
-        Self { control, owner, group, sacl, dacl }
+        let owner = if info & OWNER_SECURITY_INFORMATION != 0 { self.owner.clone() } else { None };
+        let group = if info & GROUP_SECURITY_INFORMATION != 0 { self.group.clone() } else { None };
+        let present = self.control & SE_SACL_PRESENT != 0;
+        let sacl = if info & SACL_SECURITY_INFORMATION != 0 && present { self.sacl.clone() }
+            else if info & LABEL_SECURITY_INFORMATION != 0 && present { self.sacl.as_ref().map(labels) }
+            else { None };
+        let dacl = if info & DACL_SECURITY_INFORMATION != 0 && self.dacl_present() { self.dacl.clone() } else { None };
+        Self { control: self.control, owner, group, sacl, dacl }
     }
 
     /// Replace the parts `info` names with `incoming`'s. A part `incoming`
@@ -99,6 +104,53 @@ impl Descriptor {
             self.sacl = incoming.sacl.clone();
         }
     }
+}
+
+impl Descriptor {
+    /// The descriptor an object holds after `incoming` is stored on it with
+    /// the parts `info` names, over its current descriptor `old`: each part
+    /// `info` names and `incoming` carries replaces the old one; a part that
+    /// stays unnamed keeps the old one, else the `subject`'s default (owner,
+    /// primary group, default DACL; no SACL). A label set replaces only the
+    /// old SACL's mandatory-label entries. The control word is `incoming`'s,
+    /// with the presence bits of the parts the result carries. # C: O(bytes)
+    pub fn stored(old: Option<&Self>, incoming: &Self, info: u32, subject: Option<&crate::Subject>) -> Self {
+        let mut control = incoming.control;
+        let owner = if info & OWNER_SECURITY_INFORMATION != 0 && incoming.owner.is_some() { incoming.owner.clone() }
+            else if let Some(owner) = old.and_then(|sd| sd.owner.clone()) { Some(owner) }
+            else { subject.map(|subject| subject.owner.clone()) };
+        let group = if info & GROUP_SECURITY_INFORMATION != 0 && incoming.group.is_some() { incoming.group.clone() }
+            else if let Some(group) = old.and_then(|sd| sd.group.clone()) { Some(group) }
+            else { subject.map(|subject| subject.primary_group.clone()) };
+        let incoming_sacl = incoming.control & SE_SACL_PRESENT != 0;
+        let old_sacl = old.filter(|sd| sd.control & SE_SACL_PRESENT != 0);
+        let sacl = if info & SACL_SECURITY_INFORMATION != 0 && incoming_sacl { control |= SE_SACL_PRESENT; incoming.sacl.clone() }
+            else if info & LABEL_SECURITY_INFORMATION != 0 && incoming_sacl {
+                control |= SE_SACL_PRESENT;
+                Some(replace_labels(old_sacl.and_then(|sd| sd.sacl.as_ref()), incoming.sacl.as_ref()))
+            } else if let Some(old) = old_sacl { control |= SE_SACL_PRESENT; old.sacl.clone() }
+            else { None };
+        let old_dacl = old.filter(|sd| sd.dacl_present());
+        let dacl = if info & DACL_SECURITY_INFORMATION != 0 && incoming.dacl_present() { control |= SE_DACL_PRESENT; incoming.dacl.clone() }
+            else if let Some(old) = old_dacl { control |= SE_DACL_PRESENT; old.dacl.clone() }
+            else if let Some(subject) = subject { control |= SE_DACL_PRESENT; Some(subject.default_dacl.clone()) }
+            else { None };
+        Self { control, owner, group, sacl, dacl }
+    }
+}
+
+/// `old`'s entries other than mandatory labels, then `new`'s labels. # C: O(aces)
+fn replace_labels(old: Option<&Acl>, new: Option<&Acl>) -> Acl {
+    use crate::acl::{ACL_REVISION, SYSTEM_MANDATORY_LABEL_ACE_TYPE};
+    let revision = [old, new].iter().flatten().map(|acl| acl.revision).fold(ACL_REVISION, u8::max);
+    let kept = old.into_iter().flat_map(|acl| acl.aces.iter()).filter(|ace| ace.kind != SYSTEM_MANDATORY_LABEL_ACE_TYPE);
+    let labels = new.into_iter().flat_map(|acl| acl.aces.iter()).filter(|ace| ace.kind == SYSTEM_MANDATORY_LABEL_ACE_TYPE);
+    Acl { revision, aces: kept.chain(labels).cloned().collect() }
+}
+
+/// The mandatory-label entries of `sacl`, the part a label query reads. # C: O(aces)
+pub fn labels(sacl: &Acl) -> Acl {
+    Acl { revision: sacl.revision, aces: sacl.aces.iter().filter(|ace| ace.kind == crate::acl::SYSTEM_MANDATORY_LABEL_ACE_TYPE).cloned().collect() }
 }
 
 /// Length of a self-relative descriptor from its header and the components

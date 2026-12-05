@@ -105,6 +105,12 @@ decl_lock_class! {
     // waiting caller, or nested directly inside `NtDeviceManager`. Never
     // nested with another IRP's lock.
     NtDeviceIo   = 87,
+    // NT debug objects (`sched::nt_object::debug`): serializes every debug
+    // object's event queue and every debugged process's link to its object.
+    // Taken before an event's or a queue's own state and a thread group's
+    // debug link (`TaskList`, 100); never nested with the job forest. Event
+    // signals and process suspension run after it is released.
+    NtDebugTree  = 88,
     SignalQueue  = 90,
     // Per-tid registry of open task-scoped perf events (`fs::perf::inherit`),
     // Linux's per-task `perf_event_context::event_list`. Snapshotted (Arcs
