@@ -4,7 +4,7 @@ use core::ops::Deref;
 use vfs;
 
 use super::UnixPair;
-use super::coalesce::{coalesce_run, report_window, Segment, StopCause};
+use super::coalesce::{coalesce_run, report_window, Run, Segment, StopCause};
 use super::super::{GcRights, MsgCred, UnixEnd};
 
 /// Received descriptors plus a stream-control stop marker. `is_empty()` is
@@ -14,7 +14,9 @@ pub struct StreamFiles {
     files: Vec<vfs::FileRef>,
     cred_stop: bool,
     oob_stop: bool,
-    sender: Option<MsgCred>,
+    /// Writer of the glued bytes: `None` when the run glued none,
+    /// `Some(None)` for credential-less bytes.
+    sender: Option<Option<MsgCred>>,
 }
 
 impl StreamFiles {
@@ -23,7 +25,7 @@ impl StreamFiles {
     }
 
     fn with_sender(files: Vec<vfs::FileRef>, cred_stop: bool, oob_stop: bool,
-        sender: Option<MsgCred>) -> Self
+        sender: Option<Option<MsgCred>>) -> Self
     { Self { files, cred_stop, oob_stop, sender } }
 
     /// Whether receive may continue across this control result. An out-of-band
@@ -35,7 +37,11 @@ impl StreamFiles {
 
     /// The writer this run glued bytes from, for a MSG_WAITALL receive to latch
     /// and carry across a sleep so a later writer cannot be glued on. # C: O(1)
-    pub fn committed_sender(&self) -> Option<&MsgCred> { self.sender.as_ref() }
+    pub fn committed_sender(&self) -> Option<&MsgCred> { self.sender.as_ref().and_then(Option::as_ref) }
+
+    /// [`Self::committed_sender`] keeping a credential-less writer distinct from
+    /// a run that glued nothing; the form a MSG_WAITALL latch carries. # C: O(1)
+    pub fn committed_writer(&self) -> Option<Option<&MsgCred>> { self.sender.as_ref().map(Option::as_ref) }
 }
 
 /// Whether a stream receive that just glued a run must go back for more bytes.
@@ -97,7 +103,7 @@ impl UnixPair {
     /// out-of-band byte is delivered here as ordinary data instead of being
     /// stepped over.
     pub fn read_stream_with_offset<R, E>(&self, end: UnixEnd, max: usize, peek: bool, offset: usize, passcred: bool,
-        committed: Option<&MsgCred>, inline: bool,
+        committed: Option<Option<&MsgCred>>, inline: bool,
         copy: impl FnOnce(&[u8], usize, Option<(u32, u32, u32)>) -> Result<(R, usize), E>)
         -> Result<Option<(R, StreamFiles, Option<(u32, u32, u32)>)>, E>
     {
@@ -115,8 +121,10 @@ impl UnixPair {
         let head = g.consumed.saturating_add(offset as u64);
         let window = g.oob_window(head, peek, inline);
         let ring_off = window.head.saturating_sub(g.consumed) as usize;
-        let run = coalesce_run(segments(&g.ancillary), window.head, g.produced, passcred, committed);
-        let stop = core::cmp::min(run.stop, window.stop);
+        let Run { stop: run_stop, cause: run_cause, identity } =
+            coalesce_run(segments(&g.ancillary), window.head, g.produced, passcred, committed);
+        let identity = identity.cloned();
+        let stop = core::cmp::min(run_stop, window.stop);
         let cap = core::cmp::min(ring_off.saturating_add(max),
             stop.saturating_sub(g.consumed) as usize);
         let data_end = core::cmp::min(cap, g.queued_len());
@@ -133,11 +141,11 @@ impl UnixPair {
         // Rendered for the READER's pid namespace.
         let head = if report_count == 0 { None } else { g.ancillary.get(report_start) };
         let cred_out = head.and_then(|(_, _, cred)| cred.as_ref().map(MsgCred::ids_for_reader));
-        let sender = head.and_then(|(_, _, cred)| cred.clone());
+        let sender = if take != 0 { Some(identity) } else { None };
         // A run the committed writer ended at the cursor carries no bytes and no
         // ancillary data, yet is NOT an empty queue: report it so a MSG_WAITALL
         // caller ends its receive instead of sleeping on data it may not glue.
-        let ended_at_cursor = run.cause == StopCause::Sender && run.stop <= window.head;
+        let ended_at_cursor = run_cause == StopCause::Sender && run_stop <= window.head;
         if ring_off >= data_end && report_count == 0 && !ended_at_cursor { return Ok(None); }
         // The receive gate excludes every consumer and teardown while the ring
         // lock is dropped. Writers may move the Vec header in the deque but do
@@ -164,10 +172,10 @@ impl UnixPair {
         let (copied, commit) = result?;
         let commit = core::cmp::min(commit, take);
         let reached_stop = commit == take && ring_off.saturating_add(take) == cap;
-        let cred_stop = run.cause == StopCause::Sender && reached_stop;
+        let cred_stop = run_cause == StopCause::Sender && reached_stop;
         // The window's boundary only ends the receive when it is the one the
         // copy actually reached; the in-band rule may have stopped it sooner.
-        let oob_stop = window.oob_stop && window.stop <= run.stop && reached_stop;
+        let oob_stop = window.oob_stop && window.stop <= run_stop && reached_stop;
         let mut g = match end {
             UnixEnd::A => self.b_to_a.lock(),
             UnixEnd::B => self.a_to_b.lock(),

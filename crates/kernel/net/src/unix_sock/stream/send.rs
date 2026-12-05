@@ -143,7 +143,14 @@ impl UnixPair {
                 klog::write_raw(b"]\n");
             }
         }
-        if !rights.is_empty() || sender_cred.is_some() {
+        // Every write is its own record boundary. A plain write appended to a
+        // plain tail glues identically whether or not it starts a record, so
+        // only a tail carrying descriptors or a credential needs a new one:
+        // descriptors end a receive after their own write's bytes, and a
+        // credential-less writer is distinct from a stamped one.
+        let tail_marked = g.ancillary.back()
+            .is_some_and(|(_, tail_rights, tail_cred)| !tail_rights.is_empty() || tail_cred.is_some());
+        if !rights.is_empty() || sender_cred.is_some() || tail_marked {
             let off = g.produced;
             g.ancillary.push_back((off, rights, sender_cred));
         }
