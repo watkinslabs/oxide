@@ -122,7 +122,7 @@ impl NtHandleTable {
         Arc::new(NtObject { kind: NtObjectType::Job, id, event: Some(job.sync()), semaphore: None, mutant: None,
             timer: None, completion: None, activation: None, token: None, job: Some(job), pipe: None, pipe_endpoint: None, file: None, file_info: None,
             section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None })
+            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
     }
 
     /// Wrap one pipe end in a handle object. # C: O(1)
@@ -133,7 +133,7 @@ impl NtHandleTable {
             mutant: None, timer: None, completion: None, activation: None, token: None, job: None,
             pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), file: None, file_info: None, section: None,
             symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None })
+            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
     }
 
     /// Allocate a waitable NT timer with a stable identity. # C: O(1)
@@ -146,7 +146,7 @@ impl NtHandleTable {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         Arc::new(NtObject { kind: NtObjectType::CompletionPort, id, event: None, semaphore: None,
             mutant: None, timer: None, completion: Some(Arc::new(NtCompletionPort::new(concurrency))), activation: None, token: None, job: None,
-            file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None })
+            file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
     }
 
     /// Token object for effective `uid`/`gid` and supplementary `extra`. # C: O(extra)
@@ -513,6 +513,7 @@ fn release(object: &Arc<NtObject>) -> bool {
         if let Some(job) = object.job() { job.last_handle_closed(); }
         if let Some(port) = object.completion() { port.last_handle_closed(); }
         if let Some(endpoint) = object.pipe_endpoint() { endpoint.close_end(); }
+        if let Some(key) = object.registry_key() { key.last_handle_closed(super::STATUS_HANDLES_CLOSED); }
         object.close_dir_watches();
         if object.device_file().is_some() {
             super::driver::NtDeviceManager::file_closed(object, crate::current().and_then(super::driver::NtDeviceManager::requester));

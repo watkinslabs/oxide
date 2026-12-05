@@ -431,7 +431,7 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
         || (device && crate::nt_driver_io::cancel(cur, &object, ex, io));
     let directory_watch = crate::nt_directory_notify::cancel(cur, &object, ex, io);
     let registry_watch = object.kind() == sched::nt_object::NtObjectType::Key
-        && crate::nt_registry::cancel(object.id(), cur.tid, io);
+        && crate::nt_registry::cancel(&object, cur.thread_group.leader_pid().tid, cur.tid, io);
     let status = if io.is_some() && !cancelled && !directory_watch && !registry_watch { STATUS_NOT_FOUND } else { STATUS_SUCCESS };
     if uaccess::put_user_u64(io_status, status).is_err() || put_io_status_information(io_status, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
     status

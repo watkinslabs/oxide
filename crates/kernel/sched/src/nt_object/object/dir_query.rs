@@ -93,7 +93,7 @@ impl NtObject {
     /// # C: O(N)
     pub(crate) fn close_dir_watches(&self) {
         let taken = core::mem::take(&mut self.dir_query.lock().watches);
-        for watch in taken { watch.finish(DirWatchEnd::Status(crate::nt_object::pipe_uapi::STATUS_HANDLES_CLOSED)); }
+        for watch in taken { watch.finish(DirWatchEnd::Status(crate::nt_object::STATUS_HANDLES_CLOSED)); }
     }
 }
 

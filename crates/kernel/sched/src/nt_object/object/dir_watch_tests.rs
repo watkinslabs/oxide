@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use super::{DirWatch, DirWatchEnd};
 use crate::nt_object::{IoCancel, IoOwner, NtHandleTable, NtObjectType};
-use crate::nt_object::pipe_uapi::STATUS_HANDLES_CLOSED;
+use crate::nt_object::STATUS_HANDLES_CLOSED;
 
 type Log = Arc<Mutex<Vec<(u32, String)>>>;
 

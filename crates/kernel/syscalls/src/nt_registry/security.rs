@@ -32,8 +32,8 @@ pub(super) fn object_security(call: NtCall) -> Option<u64> {
     if table.get(native, 0)?.kind() != sched::nt_object::NtObjectType::Key { return None; }
     Some(match decoded {
         syscall::nt::NtObjectCall::QuerySecurity { security_information, descriptor, length, return_length, .. } => {
-            let remote = match remote_key_checked(&current, handle, ntsec::access::query_rights(security_information)) { Ok(remote) => remote, Err(status) => return Some(status) };
-            let bytes = match transact(&frame_query_security(remote, security_information)) { Some(Reply::Bytes(bytes)) => bytes, Some(reply) => return Some(reply_status(reply)), None => return Some(STATUS_UNSUCCESSFUL) };
+            let key = match remote_key_checked(&current, handle, ntsec::access::query_rights(security_information)) { Ok(key) => key, Err(status) => return Some(status) };
+            let bytes = match transact_key(&key, &frame_query_security(key.remote(), security_information)) { Some(Reply::Bytes(bytes)) => bytes, Some(reply) => return Some(reply_status(reply)), None => return Some(STATUS_UNSUCCESSFUL) };
             let required = bytes.len() as u32;
             if let Some(out) = return_length { if uaccess::put_user_u32(out.as_u64(), required).is_err() { return Some(STATUS_ACCESS_VIOLATION); } }
             if length < required { return Some(STATUS_BUFFER_TOO_SMALL); }
@@ -41,9 +41,9 @@ pub(super) fn object_security(call: NtCall) -> Option<u64> {
             STATUS_SUCCESS
         }
         syscall::nt::NtObjectCall::SetSecurity { security_information, descriptor, .. } => {
-            let remote = match remote_key_checked(&current, handle, ntsec::access::set_rights(security_information)) { Ok(remote) => remote, Err(status) => return Some(status) };
+            let key = match remote_key_checked(&current, handle, ntsec::access::set_rights(security_information)) { Ok(key) => key, Err(status) => return Some(status) };
             let bytes = match capture(descriptor.as_u64()) { Ok(bytes) => bytes, Err(status) => return Some(status) };
-            match transact(&frame_set_security(remote, security_information, &bytes)) { Some(Reply::Success) => STATUS_SUCCESS, Some(reply) => reply_status(reply), None => STATUS_UNSUCCESSFUL }
+            match transact_key(&key, &frame_set_security(key.remote(), security_information, &bytes)) { Some(Reply::Success) => STATUS_SUCCESS, Some(reply) => reply_status(reply), None => STATUS_UNSUCCESSFUL }
         }
         _ => return None,
     })

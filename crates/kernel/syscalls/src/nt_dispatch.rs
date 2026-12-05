@@ -206,15 +206,11 @@ pub(crate) fn close_native_handle(table: &sched::nt_object::NtHandleTable, raw: 
     if !crate::nt_handle_close_policy::admits_cleanup(live, protected) {
         return if live { STATUS_HANDLE_NOT_CLOSABLE } else { STATUS_INVALID_HANDLE };
     }
-    let key = table.get(native, 0).filter(|object| object.kind() == sched::nt_object::NtObjectType::Key).map(|object| object.id());
     // Closing any handle to a console connection detaches the closing
     // process from its console.
     let detaches = table.get(native, 0).is_some_and(|object| matches!(object.condrv(), Some(sched::nt_object::condrv::ConDrvObject::Connection)));
     let status = match table.close_with_last(native) {
-        Some(true) => {
-            if let Some(key) = key { crate::nt_registry::close_watches(key); crate::nt_registry::close_remote(key); }
-            STATUS_SUCCESS
-        }
+        Some(true) => STATUS_SUCCESS,
         Some(false) => STATUS_SUCCESS,
         None => STATUS_INVALID_HANDLE,
     };
