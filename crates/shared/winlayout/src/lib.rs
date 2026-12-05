@@ -55,7 +55,8 @@ pub const SETUP_INF: &str = concat!(data_root!(), "/wine.inf");
 /// Module load orders the image's installed compatibility layers declare,
 /// one `module=order` line each; machine setup writes them as the account
 /// `DllOverrides` values (`31p§3`).
-pub const DLL_OVERRIDES: &str = concat!(data_root!(), "/dll-overrides");
+/// Image-owned, beside (not inside) the runtime package's data directory.
+pub const DLL_OVERRIDES: &str = "/usr/local/share/oxide/windows-dll-overrides";
 /// Locale catalog.
 pub const NLS_FILE: &str = concat!(data_root!(), "/nls/locale.nls");
 

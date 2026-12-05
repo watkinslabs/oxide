@@ -44,7 +44,7 @@ One definition: `crates/shared/winlayout`. Kernel, image staging, registry servi
 | `PE_MODULE_DIR` / `UNIXLIB_DIR` | `<runtime>/x86_64-windows` / `<runtime>/x86_64-unix` | Wine PE modules / Unix-side libraries |
 | `NT_HOST` | `/usr/local/lib/oxide/nt-host` | native side (§6) |
 | `DATA_DIR` | `/usr/local/share/oxide/windows` | `nls/`, `wine.inf` |
-| `DLL_OVERRIDES` | `/usr/local/share/oxide/windows/dll-overrides` | `module=order` per line: load orders of the layers installed into the system folder |
+| `DLL_OVERRIDES` | `/usr/local/share/oxide/windows-dll-overrides` | `module=order` per line: load orders of the layers installed into the system folder |
 | `MACHINE_CONFIG_DIR` | `/var/lib/oxide/windows` | machine hive, Default user hive, installer record |
 | `SETUP_SOCKET` | `/run/oxide/windows/setup/registry.sock` | HKCU endpoint of uid 0 |
 | account endpoint | `/run/user/<uid>/oxide/registry.sock` | HKCU endpoint of every other account (`31ac§3`) |

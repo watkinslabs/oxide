@@ -266,7 +266,7 @@ pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<S
     Ok(staged)
 }
 
-fn is_regular(image: &Path, path: &str) -> bool {
+pub(super) fn is_regular(image: &Path, path: &str) -> bool {
     Command::new("debugfs").arg("-R").arg(format!("stat \"{path}\"")).arg(image).output()
         .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("Type: regular"))
 }

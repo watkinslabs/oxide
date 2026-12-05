@@ -106,6 +106,8 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     if !installed.overrides.is_empty() {
         let list = write_smoke("dll-overrides", &installed.overrides.iter().map(|line| format!("{line}\n")).collect::<String>())?;
         stage_file(root_img, &list, winlayout::DLL_OVERRIDES, "DLL load order list", "0100644")?;
+        // debugfs reports success for a write it could not resolve (a link on the path).
+        if !apps::is_regular(root_img, winlayout::DLL_OVERRIDES) { eprintln!("xtask rootfs: {} missing after staging", winlayout::DLL_OVERRIDES); return Err(2); }
     }
     // Every entry is in place: rebuild the database the desktop reads them through.
     desktop_db::refresh(root_img, DESKTOP_DIR, PE_MIME_TYPE, PE_HANDLER_FILE)?;
