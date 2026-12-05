@@ -24,6 +24,8 @@ pub(crate) struct Delivery {
     mm: Arc<vmm::AddressSpace>,
     event: Option<Arc<sched::nt_object::NtEvent>>,
     port: Option<(Arc<sched::nt_object::NtCompletionPort>, u64)>,
+    /// The object skips the port for an operation that never returned pending.
+    skip_immediate: bool,
     thread: sched::nt_apc::ApcThread,
     report: IoReport,
 }
@@ -37,8 +39,13 @@ impl Delivery {
             cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(report.event as u32), EVENT_MODIFY_STATE)
                 .and_then(|object| object.event())
         };
+        let port = object.file_completion();
+        // An operation on a port-bound object reports through the port; one
+        // that also names an APC is refused (STATUS_INVALID_PARAMETER).
+        if port.is_some() && report.apc != 0 { return None; }
         let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
-        Some(Self { mm, event, port: object.file_completion(), thread, report })
+        let skip_immediate = object.completion_modes() & sched::nt_object::FILE_SKIP_COMPLETION_PORT_ON_SUCCESS != 0;
+        Some(Self { mm, event, port, skip_immediate, thread, report })
     }
 
     /// Capture a report whose event the service resolved itself (a private
@@ -48,11 +55,18 @@ impl Delivery {
         // SAFETY: the issuing task is current; its mm slot is stable while it runs this service.
         let mm = unsafe { cur.mm_ref() }?.clone();
         let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
-        Some(Self { mm, event: Some(event), port: None, thread, report })
+        Some(Self { mm, event: Some(event), port: None, skip_immediate: false, thread, report })
     }
 
     /// The caller's event is reset when the operation is created. # C: O(1)
     pub(crate) fn arm(&self) { if let Some(event) = &self.event { event.reset(); } }
+
+    /// Deliver an operation that completed before the service returned:
+    /// no packet when the object skips the port on success. # C: O(data)
+    pub(crate) fn deliver_immediate(mut self, status: u32, information: u64, data: &[u8]) {
+        if self.skip_immediate { self.port = None; }
+        self.deliver(status, information, data);
+    }
 
     /// Write `data`, the status block, then APC or port, then event. # C: O(data)
     pub(crate) fn deliver(self, status: u32, information: u64, data: &[u8]) {

@@ -886,6 +886,7 @@ fn set_information(cur: &sched::Task, addr: u64) -> u64 {
 
 fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
+    if let Some(status) = crate::nt_file_completion::set(&cur.thread_group.nt_handles(), handle, class, information, length, io_status) { return status; }
     if class == FILE_DISPOSITION_INFORMATION {
         if !crate::nt_file_policy::disposition_information_valid(length) { return STATUS_INVALID_PARAMETER; }
     } else if length < 8 { return STATUS_INVALID_PARAMETER; }

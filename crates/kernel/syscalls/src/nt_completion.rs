@@ -143,7 +143,7 @@ fn set_io_callback(call: NtCall) -> u64 {
         let Some(port) = table.new_completion_port(0).completion() else { return STATUS_INVALID_PARAMETER; };
         *cur.thread_group.nt_io_completion.lock() = Some(port.clone()); port
     };
-    if !file.set_file_completion(port, call.args.a1) { return STATUS_INVALID_HANDLE; }
+    if file.bind_file_completion(port, call.args.a1).is_err() { return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
 }
 

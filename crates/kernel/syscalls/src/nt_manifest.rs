@@ -43,6 +43,11 @@ mod nt_file_gather_policy;
 mod nt_file_volume_abi;
 mod nt_loader_dir_policy;
 pub(crate) mod nt_file_lock_policy;
+// Completion-port binding and notification modes of a file or pipe end:
+// the ungated status ladder and the gated set-information arm.
+pub(crate) mod nt_file_completion_policy;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_file_completion;
 pub(crate) mod nt_registry_policy;
 pub(crate) mod nt_registry_endpoint;
 pub(crate) mod nt_registry_exchange;

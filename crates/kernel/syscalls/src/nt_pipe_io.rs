@@ -48,7 +48,7 @@ pub(crate) fn issue(cur: &sched::Task, object: &sched::nt_object::NtObject, endp
     }));
     // The completion owns the delivery record only once the operation is
     // known to be held; an immediate result is delivered here instead.
-    let report_now = |delivery: Delivery, result: PipeResult| { let status = result.status; delivery.deliver(result.status, result.information as u64, &result.data); u64::from(status) };
+    let report_now = |delivery: Delivery, result: PipeResult| { let status = result.status; delivery.deliver_immediate(result.status, result.information as u64, &result.data); u64::from(status) };
     *pending.lock() = Some(delivery);
     match start(op) {
         Issued::Failed(status) => { pending.lock().take(); u64::from(status) }

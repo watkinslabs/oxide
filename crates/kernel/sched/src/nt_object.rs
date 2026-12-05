@@ -62,7 +62,7 @@ pub use namespace::{create_event, create_keyed_event, create_semaphore, director
     create_pipe_instance, lookup_directory, lookup_named, lookup_object, make_permanent, make_temporary, object_name, publish,
     release_pipe_instance, release_temporary, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,
     MAX_SYMBOLIC_LINK_DEPTH};
-pub use object::{DirWatch, DirWatchEnd, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory};
+pub use object::{CompletionRefusal, DirWatch, DirWatchEnd, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE, FILE_SKIP_SET_USER_EVENT_ON_FAST_IO, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory};
 pub use pipe::{uapi as pipe_uapi, Issued as NtPipeIssued, NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeInstance,
     NtPipeLocalInfo, NtPipePeek, NtPipeSide, NtPipeWait, PipeCompletion, PipeOp, PipeResult};
 pub use io_cancel::{IoCancel, IoOwner};
