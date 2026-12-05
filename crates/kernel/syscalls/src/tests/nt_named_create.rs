@@ -9,7 +9,10 @@ fn a_held_name_opens_only_a_same_typed_object_under_openif() {
     assert_eq!(named_create(NamedObjectState::Existing, 0), (STATUS_OBJECT_NAME_COLLISION, false));
     assert_eq!(named_create(NamedObjectState::TypeMismatch, OBJ_OPENIF), (STATUS_OBJECT_TYPE_MISMATCH, false));
     assert_eq!(named_create(NamedObjectState::TypeMismatch, 0), (STATUS_OBJECT_NAME_COLLISION, false));
-    assert_eq!(named_create(NamedObjectState::ParentMissing, OBJ_OPENIF), (STATUS_OBJECT_NAME_NOT_FOUND, false));
+    // A directory missing before the last element is an absent path; a
+    // non-directory there cannot hold a name.
+    assert_eq!(named_create(NamedObjectState::ParentMissing, OBJ_OPENIF), (STATUS_OBJECT_PATH_NOT_FOUND, false));
+    assert_eq!(named_create(NamedObjectState::ParentNotDirectory, OBJ_OPENIF), (STATUS_OBJECT_TYPE_MISMATCH, false));
 }
 
 #[test]
@@ -54,5 +57,5 @@ fn symbolic_links_created_permanent_keep_their_name() {
     assert_eq!(symbolic_link_create(NamedObjectState::Existing, device_link), (STATUS_SUCCESS, true, false));
     assert_eq!(symbolic_link_create(NamedObjectState::Existing, OBJ_PERMANENT), (STATUS_OBJECT_NAME_COLLISION, false, false));
     assert_eq!(symbolic_link_create(NamedObjectState::TypeMismatch, device_link), (STATUS_OBJECT_TYPE_MISMATCH, false, false));
-    assert_eq!(symbolic_link_create(NamedObjectState::ParentMissing, device_link), (STATUS_OBJECT_NAME_NOT_FOUND, false, false));
+    assert_eq!(symbolic_link_create(NamedObjectState::ParentMissing, device_link), (STATUS_OBJECT_PATH_NOT_FOUND, false, false));
 }

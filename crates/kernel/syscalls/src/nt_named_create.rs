@@ -13,6 +13,7 @@ pub(crate) const STATUS_OBJECT_NAME_EXISTS: u64 = 0x4000_0000;
 pub(crate) const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 pub(crate) const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 pub(crate) const STATUS_OBJECT_NAME_COLLISION: u64 = 0xc000_0035;
+pub(crate) const STATUS_OBJECT_PATH_NOT_FOUND: u64 = 0xc000_003a;
 pub(crate) const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub(crate) const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 pub(crate) const STATUS_DATATYPE_MISALIGNMENT: u64 = 0x8000_0002;
@@ -29,7 +30,8 @@ pub(crate) const fn named_create(state: NamedObjectState, attributes: u32) -> (u
         NamedObjectState::Existing if openif => (STATUS_OBJECT_NAME_EXISTS, true),
         NamedObjectState::TypeMismatch if openif => (STATUS_OBJECT_TYPE_MISMATCH, false),
         NamedObjectState::Existing | NamedObjectState::TypeMismatch => (STATUS_OBJECT_NAME_COLLISION, false),
-        NamedObjectState::ParentMissing => (STATUS_OBJECT_NAME_NOT_FOUND, false),
+        NamedObjectState::ParentMissing => (STATUS_OBJECT_PATH_NOT_FOUND, false),
+        NamedObjectState::ParentNotDirectory => (STATUS_OBJECT_TYPE_MISMATCH, false),
     }
 }
 

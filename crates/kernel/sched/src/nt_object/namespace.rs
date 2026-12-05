@@ -17,6 +17,16 @@ pub use lifetime::release_temporary;
 mod named_pipe;
 pub use named_pipe::{create_pipe_instance, pipe_name, release_pipe_instance};
 
+#[path = "namespace/walk.rs"]
+mod walk;
+pub use walk::{NameLookupError, OBJ_CASE_INSENSITIVE};
+use walk::{find, place, same_name, Place};
+
+#[path = "namespace/seed.rs"]
+mod seed;
+pub use seed::{session_base_named_objects, BASE_NAMED_OBJECTS, DEFAULT_SESSION, SESSIONS, SESSION_BNO_LINKS, SYSTEM_SESSION};
+use seed::seed;
+
 struct NamedObject {
     path: String,
     object: Arc<NtObject>,
@@ -28,25 +38,37 @@ struct Namespace {
     next_id: AtomicU64,
 }
 
+/// Outcome of placing a new object under a name.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum NamedObjectState { Created, Existing, TypeMismatch, ParentMissing }
+pub enum NamedObjectState {
+    Created,
+    /// The name holds an object of the same type.
+    Existing,
+    /// The name holds an object of another type.
+    TypeMismatch,
+    /// A directory element before the last is absent.
+    ParentMissing,
+    /// An element before the last names an object that is not a directory.
+    ParentNotDirectory,
+}
 
 /// Maximum number of native object symbolic-link substitutions in one walk.
 pub const MAX_SYMBOLIC_LINK_DEPTH: usize = 32;
 
 /// Failure classes for native object-directory symbolic-link traversal.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum SymbolicLinkResolutionError { InvalidPath, Loop, Depth }
+pub enum SymbolicLinkResolutionError {
+    /// Not absolute, or an empty element.
+    InvalidPath,
+    /// More than `MAX_SYMBOLIC_LINK_DEPTH` substitutions, a cycle included.
+    Depth,
+}
 
 static OBJECT_NAMESPACE: Spinlock<Namespace, TaskListClass> = Spinlock::new(Namespace {
     objects: Vec::new(), next_id: AtomicU64::new(1),
 });
 
-fn fold(byte: u8) -> u8 { if byte.is_ascii_lowercase() { byte - b'a' + b'A' } else { byte } }
-
-fn equal(left: &str, right: &str) -> bool {
-    left.len() == right.len() && left.bytes().zip(right.bytes()).all(|(a, b)| fold(a) == fold(b))
-}
+fn equal(left: &str, right: &str) -> bool { same_name(left, right, true) }
 
 fn parent(path: &str) -> Option<&str> {
     let end = path.rfind('\\')?;
@@ -56,31 +78,14 @@ fn parent(path: &str) -> Option<&str> {
 fn leaf(path: &str) -> &str { path.rsplit('\\').next().unwrap_or(path) }
 
 fn path_components(path: &str) -> Result<Vec<&str>, SymbolicLinkResolutionError> {
-    if path.is_empty() || !path.starts_with('\\') || path.contains('/') || path.contains('\0') {
-        return Err(SymbolicLinkResolutionError::InvalidPath);
-    }
+    if !path.starts_with('\\') { return Err(SymbolicLinkResolutionError::InvalidPath); }
     if path == "\\" { return Ok(Vec::new()); }
-    let mut components = Vec::new();
-    for component in path.split('\\').skip(1) {
-        if component.is_empty() || component == "." || component == ".." {
-            return Err(SymbolicLinkResolutionError::InvalidPath);
-        }
-        components.push(component);
-    }
-    Ok(components)
+    relative_components(&path[1..])
 }
 
 fn relative_components(path: &str) -> Result<Vec<&str>, SymbolicLinkResolutionError> {
-    if path.is_empty() || path.contains('/') || path.contains('\0') {
-        return Err(SymbolicLinkResolutionError::InvalidPath);
-    }
-    let mut components = Vec::new();
-    for component in path.split('\\') {
-        if component.is_empty() || component == "." || component == ".." {
-            return Err(SymbolicLinkResolutionError::InvalidPath);
-        }
-        components.push(component);
-    }
+    let components: Vec<&str> = path.split('\\').collect();
+    if components.iter().any(|component| component.is_empty()) { return Err(SymbolicLinkResolutionError::InvalidPath); }
     Ok(components)
 }
 
@@ -93,12 +98,17 @@ fn make_path(components: &[String]) -> String {
     path
 }
 
-/// Follow native object-directory links while retaining one namespace owner.
+/// Follow native object-directory links, comparing names case-insensitively.
 /// # C: O(depth × N_namespace)
 pub fn resolve_symbolic_links(path: &str) -> Result<String, SymbolicLinkResolutionError> {
+    resolve_symbolic_links_as(path, true)
+}
+
+/// Follow native object-directory links in every element under the caller's
+/// case rule. A cycle ends at the substitution bound. # C: O(depth × N_namespace)
+pub fn resolve_symbolic_links_as(path: &str, insensitive: bool) -> Result<String, SymbolicLinkResolutionError> {
     let initial = path_components(path)?;
     let mut components: Vec<String> = initial.into_iter().map(String::from).collect();
-    let mut seen = Vec::new();
     let mut depth = 0;
     loop {
         let mut namespace = OBJECT_NAMESPACE.lock();
@@ -108,28 +118,18 @@ pub fn resolve_symbolic_links(path: &str) -> Result<String, SymbolicLinkResoluti
         for index in 0..components.len() {
             if prefix.len() != 1 { prefix.push('\\'); }
             prefix.push_str(&components[index]);
-            let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, &prefix)) else { continue; };
+            let Some(entry) = find(&namespace.objects, &prefix, insensitive).map(|i| &namespace.objects[i]) else { continue; };
             if entry.object.kind() != NtObjectType::SymbolicLink { continue; }
-            if seen.iter().any(|id| *id == entry.object.id()) {
-                return Err(SymbolicLinkResolutionError::Loop);
-            }
-            if depth >= MAX_SYMBOLIC_LINK_DEPTH {
-                return Err(SymbolicLinkResolutionError::Depth);
-            }
-            let Some(link) = entry.object.symbolic_link() else {
-                return Err(SymbolicLinkResolutionError::InvalidPath);
-            };
+            if depth >= MAX_SYMBOLIC_LINK_DEPTH { return Err(SymbolicLinkResolutionError::Depth); }
+            let Some(link) = entry.object.symbolic_link() else { return Err(SymbolicLinkResolutionError::InvalidPath); };
             let target = link.target();
             let target_components = if target.is_empty() { Vec::new() }
                 else if target.starts_with('\\') { path_components(target)? }
                 else { relative_components(target)? };
             let target_components = target_components.into_iter().map(String::from).collect::<Vec<_>>();
-            let mut next = if target.starts_with('\\') { Vec::new() } else {
-                components[..index].to_vec()
-            };
+            let mut next = if target.starts_with('\\') { Vec::new() } else { components[..index].to_vec() };
             next.extend(target_components);
             next.extend_from_slice(&components[index + 1..]);
-            seen.push(entry.object.id());
             components = next;
             depth += 1;
             replacement = Some(());
@@ -137,38 +137,6 @@ pub fn resolve_symbolic_links(path: &str) -> Result<String, SymbolicLinkResoluti
         }
         drop(namespace);
         if replacement.is_none() { return Ok(make_path(&components)); }
-    }
-}
-
-fn seed(namespace: &mut Namespace) {
-    if !namespace.objects.is_empty() { return; }
-    for path in ["\\", "\\KnownDlls", "\\BaseNamedObjects", "\\KernelObjects", "\\Device", "\\Device\\NamedPipe", "\\??", "\\Sessions", "\\Windows", "\\Windows\\WindowStations"] {
-        let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-        namespace.objects.push(NamedObject { path: path.into(), object: NtObject::new(NtObjectType::Directory, id), permanent: true });
-    }
-    // `\DosDevices` is the root's link to the DOS device directory, so both
-    // spellings reach one directory and one set of drive links.
-    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    namespace.objects.push(NamedObject { path: DOS_DEVICES_LINK.into(),
-        object: NtObject::new_symbolic_link(id, DOS_DEVICES.into()), permanent: true });
-    // `\??\PIPE` reaches the named-pipe device that owns every pipe name.
-    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    namespace.objects.push(NamedObject { path: super::pipe::uapi::NAMED_PIPE_LINK.into(),
-        object: NtObject::new_symbolic_link(id, super::pipe::uapi::NAMED_PIPE_DEVICE.into()), permanent: true });
-    // The mount point manager device and its DOS name.
-    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    namespace.objects.push(NamedObject { path: MOUNT_MANAGER_DEVICE.into(),
-        object: NtObject::new(NtObjectType::Device, id), permanent: true });
-    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    namespace.objects.push(NamedObject { path: MOUNT_MANAGER_LINK.into(),
-        object: NtObject::new_symbolic_link(id, MOUNT_MANAGER_DEVICE.into()), permanent: true });
-    // The console device and the DOS names of the caller's console.
-    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    namespace.objects.push(NamedObject { path: super::condrv::CONDRV_DEVICE.into(),
-        object: NtObject::new(NtObjectType::Device, id), permanent: true });
-    for (link, target) in CONSOLE_LINKS {
-        let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-        namespace.objects.push(NamedObject { path: link.into(), object: NtObject::new_symbolic_link(id, target.into()), permanent: true });
     }
 }
 
@@ -186,14 +154,20 @@ pub const DOS_DEVICES_LINK: &str = "\\DosDevices";
 /// DOS device directory holding drive and device links.
 pub const DOS_DEVICES: &str = "\\??";
 
-/// Follow links in every component but the last: an open that names a link
-/// itself still reaches it through linked parent directories.
+/// Follow links in every element but the last, case-insensitively.
 /// # C: O(depth × N_namespace)
 pub fn resolve_parent_symbolic_links(path: &str) -> Result<String, SymbolicLinkResolutionError> {
+    resolve_parent_symbolic_links_as(path, true)
+}
+
+/// Follow links in every element but the last (`OBJ_OPENLINK`): an open that
+/// names a link itself still reaches it through linked parent directories.
+/// # C: O(depth × N_namespace)
+pub fn resolve_parent_symbolic_links_as(path: &str, insensitive: bool) -> Result<String, SymbolicLinkResolutionError> {
     path_components(path)?;
-    let Some(parent_path) = parent(path) else { return Err(SymbolicLinkResolutionError::InvalidPath); };
     if path == "\\" { return Ok(path.into()); }
-    let mut resolved = resolve_symbolic_links(parent_path)?;
+    let Some(parent_path) = parent(path) else { return Err(SymbolicLinkResolutionError::InvalidPath); };
+    let mut resolved = resolve_symbolic_links_as(parent_path, insensitive)?;
     if resolved.len() != 1 { resolved.push('\\'); }
     resolved.push_str(leaf(path));
     Ok(resolved)
@@ -201,116 +175,75 @@ pub fn resolve_parent_symbolic_links(path: &str) -> Result<String, SymbolicLinkR
 
 /// Resolve a case-insensitive absolute object-directory path. # C: O(N_namespace)
 pub fn lookup_directory(path: &str) -> Option<Arc<NtObject>> {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    namespace.objects.iter().find(|entry| equal(&entry.path, path)
-        && entry.object.kind() == NtObjectType::Directory).map(|entry| Arc::clone(&entry.object))
+    lookup_object(path, NtObjectType::Directory)
 }
 
 /// Resolve a named object of the requested type without creating state. # C: O(N_namespace)
 pub fn lookup_object(path: &str, kind: NtObjectType) -> Option<Arc<NtObject>> {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    namespace.objects.iter().find(|entry| equal(&entry.path, path)
-        && entry.object.kind() == kind).map(|entry| Arc::clone(&entry.object))
+    lookup_named(path).filter(|object| object.kind() == kind)
 }
 
 /// Resolve a named object of any type without creating state. # C: O(N_namespace)
-pub fn lookup_named(path: &str) -> Option<Arc<NtObject>> {
+pub fn lookup_named(path: &str) -> Option<Arc<NtObject>> { lookup_as(path, true).ok() }
+
+/// Resolve a link-resolved absolute path under the caller's case rule,
+/// telling an absent last element from an absent directory before it.
+/// # C: O(depth × N_namespace)
+pub fn lookup_as(path: &str, insensitive: bool) -> Result<Arc<NtObject>, NameLookupError> {
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
-    namespace.objects.iter().find(|entry| equal(&entry.path, path)).map(|entry| Arc::clone(&entry.object))
+    match place(&namespace.objects, path, insensitive) {
+        Place::Found(index) => Ok(Arc::clone(&namespace.objects[index].object)),
+        Place::Free(_) => Err(NameLookupError::NameNotFound),
+        Place::Missing(state) => Err(walk::open_error(state)),
+    }
 }
 
-/// Create or reopen one named event while retaining one canonical object. # C: O(N_namespace)
 /// A fresh object identity from the namespace's counter, for an unnamed
 /// kernel-owned object. # C: O(1)
 pub(super) fn next_object_id() -> u64 { OBJECT_NAMESPACE.lock().next_id.fetch_add(1, Ordering::Relaxed) }
 
+/// Create or reopen one named event. # C: O(N_namespace)
 pub fn create_event(path: &str, manual_reset: bool, initial_state: bool) -> (Arc<NtObject>, NamedObjectState) {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == NtObjectType::Event {
-            NamedObjectState::Existing
-        } else { NamedObjectState::TypeMismatch });
-    }
-    let Some(parent_path) = parent(path) else {
-        return (NtObject::new_event(0, manual_reset, initial_state), NamedObjectState::ParentMissing);
-    };
-    if !namespace.objects.iter().any(|entry| equal(&entry.path, parent_path)
-        && entry.object.kind() == NtObjectType::Directory) {
-        return (NtObject::new_event(0, manual_reset, initial_state), NamedObjectState::ParentMissing);
-    }
-    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    let object = NtObject::new_event(id, manual_reset, initial_state);
-    namespace.objects.push(NamedObject { path: path.into(), object: Arc::clone(&object), permanent: false });
-    (object, NamedObjectState::Created)
+    publish(path, NtObject::new_event(next_object_id(), manual_reset, initial_state))
 }
 
-/// Create or reopen one named semaphore while retaining one canonical object. # C: O(N_namespace)
+/// Create or reopen one named semaphore. # C: O(N_namespace)
 pub fn create_semaphore(path: &str, initial: i64, maximum: i64) -> (Arc<NtObject>, NamedObjectState) {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == NtObjectType::Semaphore {
-            NamedObjectState::Existing
-        } else { NamedObjectState::TypeMismatch });
-    }
-    let Some(parent_path) = parent(path) else {
-        return (NtObject::new_semaphore(0, initial, maximum), NamedObjectState::ParentMissing);
-    };
-    if !namespace.objects.iter().any(|entry| equal(&entry.path, parent_path)
-        && entry.object.kind() == NtObjectType::Directory) {
-        return (NtObject::new_semaphore(0, initial, maximum), NamedObjectState::ParentMissing);
-    }
-    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    let object = NtObject::new_semaphore(id, initial, maximum);
-    namespace.objects.push(NamedObject { path: path.into(), object: Arc::clone(&object), permanent: false });
-    (object, NamedObjectState::Created)
+    publish(path, NtObject::new_semaphore(next_object_id(), initial, maximum))
 }
 
-/// Publish one keyed event in the canonical namespace or return the existing
-/// identity under that name. # C: O(N_namespace)
+/// Create or reopen one named keyed event. # C: O(N_namespace)
 pub fn create_keyed_event(path: &str) -> (Arc<NtObject>, NamedObjectState) {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == NtObjectType::KeyedEvent {
-            NamedObjectState::Existing
-        } else { NamedObjectState::TypeMismatch });
-    }
-    let Some(parent_path) = parent(path) else {
-        return (NtObject::new_keyed_event(0), NamedObjectState::ParentMissing);
-    };
-    if !namespace.objects.iter().any(|entry| equal(&entry.path, parent_path)
-        && entry.object.kind() == NtObjectType::Directory) {
-        return (NtObject::new_keyed_event(0), NamedObjectState::ParentMissing);
-    }
-    let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    let object = NtObject::new_keyed_event(id);
-    namespace.objects.push(NamedObject { path: path.into(), object: Arc::clone(&object), permanent: false });
-    (object, NamedObjectState::Created)
+    publish(path, NtObject::new_keyed_event(next_object_id()))
 }
 
-/// Publish `object` under `path`, or return the identity already named there:
-/// `Existing` when it has the same type, `TypeMismatch` otherwise.
+/// Publish `object` under `path`, comparing names case-insensitively.
 /// # C: O(N_namespace)
 pub fn publish(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObjectState) {
+    publish_as(path, object, true)
+}
+
+/// Publish `object` under the link-resolved `path`, or return the identity
+/// already named there: `Existing` when it has the same type, `TypeMismatch`
+/// otherwise. The stored name keeps its parent directory's own spelling, so
+/// an exact-case lookup through that directory finds it.
+/// # C: O(depth × N_namespace)
+pub fn publish_as(path: &str, object: Arc<NtObject>, insensitive: bool) -> (Arc<NtObject>, NamedObjectState) {
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
-    if let Some(entry) = namespace.objects.iter().find(|entry| equal(&entry.path, path)) {
-        return (Arc::clone(&entry.object), if entry.object.kind() == object.kind() {
-            NamedObjectState::Existing
-        } else { NamedObjectState::TypeMismatch });
+    match place(&namespace.objects, path, insensitive) {
+        Place::Found(index) => {
+            let existing = Arc::clone(&namespace.objects[index].object);
+            let state = if existing.kind() == object.kind() { NamedObjectState::Existing } else { NamedObjectState::TypeMismatch };
+            (existing, state)
+        }
+        Place::Free(canonical) => {
+            namespace.objects.push(NamedObject { path: canonical, object: Arc::clone(&object), permanent: false });
+            (object, NamedObjectState::Created)
+        }
+        Place::Missing(state) => (object, state),
     }
-    let Some(parent_path) = parent(path) else { return (object, NamedObjectState::ParentMissing); };
-    if !namespace.objects.iter().any(|entry| equal(&entry.path, parent_path)
-        && entry.object.kind() == NtObjectType::Directory) {
-        return (object, NamedObjectState::ParentMissing);
-    }
-    namespace.objects.push(NamedObject { path: path.into(), object: Arc::clone(&object), permanent: false });
-    (object, NamedObjectState::Created)
 }
 
 /// Remove the permanence reference from a named object. # C: O(N_namespace)
@@ -363,7 +296,7 @@ pub fn directory_entries(object: &NtObject) -> Vec<(String, String)> {
     let Some(path) = directory_path(object) else { return Vec::new(); };
     let namespace = OBJECT_NAMESPACE.lock();
     namespace.objects.iter().filter_map(|entry| {
-        if parent(&entry.path).map(|value| equal(value, &path)) != Some(true) { return None; }
+        if entry.path == "\\" || parent(&entry.path).map(|value| equal(value, &path)) != Some(true) { return None; }
         let kind = match entry.object.kind() {
             NtObjectType::Directory => "Directory",
             NtObjectType::Event => "Event",
