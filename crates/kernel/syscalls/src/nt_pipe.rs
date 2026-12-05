@@ -59,10 +59,17 @@ pub(crate) fn create(call: NtCall) -> u64 {
         completion_mode: request.completion_mode, max_instances: request.max_instances, inbound_quota: request.inbound_quota,
         outbound_quota: request.outbound_quota, timeout_100ns, sharing: request.sharing };
     if let Err(status) = config.admit(request.access) { return u64::from(status); }
+    let sd = match crate::nt_named_object::read_attributes(request.attributes).and_then(crate::nt_named_object::creation_descriptor) {
+        Ok(sd) => sd, Err(status) => return status,
+    };
     let Some(PipeTarget::Pipe(path)) = target(cur, request.attributes) else { return u64::from(STATUS_OBJECT_NAME_INVALID); };
     let (pipe, created) = match sched::nt_object::create_pipe_instance(&path, config, request.disposition) {
         Ok(admitted) => admitted, Err(status) => return u64::from(status),
     };
+    // A new pipe stores its creator's descriptor; a further instance leaves it.
+    if let (true, Some(sd)) = (created, sd.as_ref()) {
+        pipe.security().store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
+    }
     let endpoint = NtPipeEndpoint::server(pipe.start_instance(), request.options);
     let object = cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint);
     // `CreatePipe` with an inheritable security attribute marks the server

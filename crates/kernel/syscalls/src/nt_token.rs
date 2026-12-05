@@ -155,6 +155,16 @@ fn duplicate(cur: &sched::Task, token: u32, access: u32, attributes: u64, token_
     let (source, granted) = match token_handle(cur, u64::from(token), TOKEN_DUPLICATE) { Ok(found) => found, Err(status) => return status };
     let primary = token_type == crate::nt_token_args::TOKEN_PRIMARY;
     let Ok(copy) = source.duplicate(primary, level, &[], &[]) else { return STATUS_BAD_IMPERSONATION_LEVEL; };
+    // A descriptor the attributes name is stored on the copy (defaults from
+    // the caller's process token); the copy keeps its source's label.
+    match crate::nt_named_object::read_attributes(attributes).and_then(crate::nt_named_object::creation_descriptor) {
+        Ok(Some(sd)) => {
+            copy.security().store(&sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
+            if let Some(label) = source.security().get() { copy.security().store(&label, ntsec::descriptor::LABEL_SECURITY_INFORMATION, None); }
+        }
+        Ok(None) => {}
+        Err(status) => return status,
+    }
     let access = if access == 0 { granted } else { crate::nt_access::handle_access(&crate::nt_access::TOKEN, access) };
     put_token(cur, Arc::new(copy), access, crate::nt_named_create::handle_flags(flags), out)
 }
