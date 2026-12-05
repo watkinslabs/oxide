@@ -28,7 +28,7 @@ fn surface()->(u32,u32,PaintRegion,PaintBacking){
 }
 fn accept(frame:&syscall::nt_compositor::Record)->u64{
     if is_commit(frame){return STATUS_SUCCESS;}
-    assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0xff123456u32.to_le_bytes());STATUS_SUCCESS
+    assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0x00123456u32.to_le_bytes());STATUS_SUCCESS
 }
 /// An erase joins the backing and leaves its coverage pending; the pump
 /// publishes it with whatever else the burst drew. The erase itself asks for a

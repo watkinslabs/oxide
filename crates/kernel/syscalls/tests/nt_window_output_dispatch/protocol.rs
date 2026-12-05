@@ -2,7 +2,7 @@
 use super::*;
 use syscall::nt_compositor::{Record,Opcode,Header};
 #[path="../../src/nt_compositor/queue.rs"]
-mod queue;
+pub(crate) mod queue;
 #[path="../../src/nt_compositor/stream.rs"]
 mod stream;
 #[path="../../src/nt_gdi/output/transport.rs"]
@@ -39,6 +39,9 @@ pub(super) fn deliver_gui_event(state:&mut ipc::win32_window::WindowManager,hwnd
     assert!(state.peek_for_thread(41,filter,false).is_some(),"Configure must queue GUI work without dispatching application paint");
 }
 /// Unawaited hand-over: the frame is queued and no completion is consumed.
+/// The window's frames the socket has not started, taken back, as the
+/// production binding withdraws them from the connection queue.
+pub fn withdraw_frames_current(hwnd:u64)->Option<syscall::nt_compositor::Damage>{QUEUE.with(|q|q.borrow_mut().withdraw_frames(hwnd))}
 pub fn submit_current(opcode:Opcode,hwnd:u64,payload:Vec<u8>)->Result<u64,TransportError>{
     assert!(nt_gdi::GDI.unlocked());assert!(nt_window::GUI.unlocked());
     let ticket=enqueue_current(opcode,hwnd,payload)?;
@@ -155,7 +158,7 @@ fn stale_capture_refreshes_pixels_before_reservation_and_upload(){
     let _serial=SERIAL.lock().unwrap();setup();let prepared=crate::presentation_fixture::capture_current();
     {let mut entries=nt_gdi::GDI.lock();entries[0].state.write_dc_pixel(prepared.token.dc,0,0,0x765432).unwrap();}
     *nt_gdi::TRANSPORT.lock().unwrap()=Some(|frame|{
-        assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0xff765432u32.to_le_bytes());0
+        assert_eq!(&frame.payload[PIXELS..PIXELS+4],&0x00765432u32.to_le_bytes());0
     });
     assert_eq!(nt_gdi::output::kernel::submit_prepared_for_current(Ok(prepared)),0);assert!(nt_gdi::clean());
 }

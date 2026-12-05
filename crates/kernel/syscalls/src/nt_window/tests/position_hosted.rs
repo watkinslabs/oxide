@@ -20,6 +20,8 @@ pub(crate) mod bridge {
     pub fn publish_visibility_current(_:u64)->Result<(),()>{crate::environment::publish()}
     pub fn publish_position_current(_:u64,_:Option<u64>,_:bool)->Result<(),()>{crate::environment::publish()}
 }
+/// No client surface is bound at this boundary, so following one places none.
+pub(crate) mod client_surface {pub fn follow_for_current(_:u64){}}
 pub(crate) fn window_rect_for_current(hwnd:u32)->Option<(ipc::win32_window::WindowRect,bool)>{
     let entries=GUI.lock();let state=&entries[0].state;let id=ipc::win32_window::WindowId::from_raw(hwnd)?;Some((state.rect(id)?,state.get(id)?.is_visible()))
 }

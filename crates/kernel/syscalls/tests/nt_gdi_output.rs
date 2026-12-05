@@ -8,3 +8,8 @@ mod nt_gdi_frame;
 mod nt_gdi_frame_trace;
 #[path="../src/nt_gdi/output.rs"]
 mod output;
+// The transport queue whose withdrawal the output owner's supersede tests
+// drive; the queue depends on nothing but the wire crate.
+#[path="../src/nt_compositor/queue.rs"]
+mod compositor_queue;
+mod nt_compositor { pub use super::compositor_queue::Queue; }
