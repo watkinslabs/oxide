@@ -45,6 +45,7 @@ Done means, on current main with 4 vCPUs and Venus on the host GPU:
 | TODO | — | KI-1647 (unreachable library routines and kernel LdrLoadDll), KI-1648..1651 (exec details, debugger probe). |
 | TODO (Linux) | — | KI-1652 autofs automount on mount roots. A Linux VFS defect, no longer on the `.exe` path. Core change, so ask first. |
 | TODO | — | Absorb Wine into oxide (Rust), piece by piece. |
+| TODO | — | KI-1668 shared image pages (approved mm change, 2026-12-05): views backed by file pages, COW for relocated pages; own lane after F1680 |
 
 ## 5 Done so far
 
