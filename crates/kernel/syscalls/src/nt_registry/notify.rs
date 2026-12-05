@@ -1,9 +1,7 @@
 //! Registry change notification owned by the native key object (`31ac§1`).
 
-use alloc::{boxed::Box, sync::{Arc, Weak}, vec::Vec};
+use alloc::boxed::Box;
 use super::*;
-
-static WATCHED: sync::Spinlock<Vec<Weak<sched::nt_object::NtObject>>, sync::TaskList> = sync::Spinlock::new(Vec::new());
 
 /// `NtNotifyChangeKey(key, event, apc, context, io, filter, subtree,
 /// buffer, length, async)`. # C: one registry exchange, plus the wait
@@ -51,6 +49,9 @@ fn notify(request: crate::nt_obj_sig::NotifyChangeKey) -> u64 {
             event
         }
     };
+    // The notification stream is attached before the subscription exists,
+    // so no firing can precede it (`channel`).
+    let Some(channel) = key.transport().endpoint().and_then(|endpoint| super::channel::of(&endpoint)) else { return STATUS_UNSUCCESSFUL; };
     let Some(Reply::Subscription(subscription)) = transact_key(&key, &frame_subscribe(key.remote(), request.filter as u64, request.subtree)) else { return STATUS_UNSUCCESSFUL; };
     let report = crate::nt_io_report::IoReport { event: 0, apc: 0, apc_context: 0, io_status: request.io, buffer: 0 };
     let Some(delivery) = crate::nt_io_report::Delivery::with_event(&current, event.clone(), report) else {
@@ -63,12 +64,7 @@ fn notify(request: crate::nt_obj_sig::NotifyChangeKey) -> u64 {
         sched::nt_object::RegistryWatchEnd::Notification => delivery.deliver(STATUS_SUCCESS as u32, 0, &[]),
         sched::nt_object::RegistryWatchEnd::Status(status) => { delivery.deliver(status, 0, &[]); let _ = transport.transact(&unsubscribe); }
     })));
-    {
-        // The index guard is a spinlock: it must be gone before a synchronous
-        // request sleeps on its private event below.
-        let mut watched = WATCHED.lock(); watched.retain(|entry| entry.strong_count() != 0);
-        if !watched.iter().any(|entry| core::ptr::eq(entry.as_ptr(), Arc::as_ptr(&object))) { watched.push(Arc::downgrade(&object)); }
-    }
+    channel.watch(&object, subscription);
     if mode == crate::nt_registry_policy::NotifyEvent::Caller { return STATUS_PENDING; }
     // A Linux signal cancels the request and restarts the call.
     let status = crate::nt_wait::wait(&current, alloc::vec![private], sched::nt_object::SelectOp::Any, false, None);
@@ -85,22 +81,4 @@ pub fn cancel(object: &sched::nt_object::NtObject, owner_pid: u32, owner_tid: u3
         Some(io_status) => sched::nt_object::IoCancel::Process { pid: owner_pid, io_status: Some(io_status) },
         None => sched::nt_object::IoCancel::Thread { pid: owner_pid, tid: owner_tid },
     }, STATUS_CANCELLED as u32))
-}
-
-/// After any registry mutation: complete every pending notification the
-/// registry owner now reports, whichever process and handle registered it.
-/// # C: one exchange per watched subscription
-pub(super) fn notify_registry_key() {
-    let objects: Vec<Arc<sched::nt_object::NtObject>> = {
-        let mut watched = WATCHED.lock(); watched.retain(|entry| entry.strong_count() != 0);
-        watched.iter().filter_map(Weak::upgrade).collect()
-    };
-    for object in objects {
-        let Some(key) = object.registry_key() else { continue };
-        for subscription in key.subscriptions() {
-            if matches!(transact_key(&key, &frame_key(registry_wire::POLL_SUBSCRIPTION, subscription)), Some(Reply::Notification)) {
-                let _ = key.notify(subscription);
-            }
-        }
-    }
 }

@@ -4,17 +4,20 @@
 //! admission `socket(2)` plus `connect(2)` apply to the launcher.
 
 use alloc::sync::Arc;
+#[cfg(target_arch = "x86_64")]
 use sched::nt_object::NtRegistryEndpoint;
 
 /// Connect a new endpoint to `parent`'s service for a child process.
 /// # C: O(path) plus connect admission
 /// # Sleeps: yes, while the service listener's backlog is full
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn for_child(parent: &Arc<NtRegistryEndpoint>) -> Result<Arc<NtRegistryEndpoint>, u64> {
-    crate::nt_registry_endpoint::child_endpoint(parent, connect)
+    crate::nt_registry_endpoint::child_endpoint(parent, connect_service)
 }
 
-/// Open one AF_UNIX stream file connected to `service`, as the calling task.
-fn connect(service: &[u8]) -> Result<vfs::FileRef, u64> {
+/// Open one AF_UNIX stream file connected to `service`, as the calling task:
+/// a child's request connection, or a notification stream (`nt_registry/channel.rs`).
+pub(crate) fn connect_service(service: &[u8]) -> Result<vfs::FileRef, u64> {
     let refused = crate::nt_registry_endpoint::child_connection_status();
     let cur = sched::live::current().ok_or(refused)?;
     let namespace = cur.network_namespace_snapshot().ok_or(refused)?;

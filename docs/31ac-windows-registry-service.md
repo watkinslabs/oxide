@@ -20,7 +20,13 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   complete the event and IOSB before removing the watch.
   An asynchronous request completes the caller's event; a synchronous one
   waits on a private event and returns the IOSB status, the caller's event
-  unused.
+  unused. A subscription fires once, on any matching change by any writer,
+  NT or not: the service pushes its id on the connection's notification
+  stream, a second connection paired by a `NOTIFY_TOKEN` token through
+  `NOTIFY_ATTACH` and attached before the first subscription; the kernel
+  drains it from a work item the stream's readiness wake schedules. An
+  account service relays its machine subscriptions from the system
+  service's stream, tagged.
 - Hive transactions use a bounded, versioned export/import envelope owned by
   the same service. Export records are subtree-scoped; import validates and
   stages the decoded snapshot before committing it to the target key.

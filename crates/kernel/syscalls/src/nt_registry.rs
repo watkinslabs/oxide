@@ -28,13 +28,13 @@ const FILE_READ_DATA: u32 = 0x0001;
 
 use crate::nt_registry_frames::*;
 
+mod channel;
 mod hive;
 mod lookup;
 mod notify;
 pub(crate) mod security;
 mod services;
 pub use notify::cancel;
-use notify::notify_registry_key;
 use lookup::key_name;
 
 /// Create the native key handle for the userspace-owned current-user root.
@@ -153,8 +153,6 @@ fn create_key(call: NtCall) -> u64 {
     let (start, name) = (target.remote().unwrap_or(u64::from(target.root)), target.name.clone());
     let (reply, target) = match target.resolve(|target| frame_create(target.root, target.remote(), &target.name, options, desired, &security, &class)) { Ok(found) => found, Err(status) => { crate::wintrace::registry(b"create", start, u64::from(options), status, &name.to_string_lossy()); return status } };
     let Reply::Created { handle: remote, created, granted } = reply else { let status = reply_status(reply); crate::wintrace::registry(b"create", start, u64::from(options), status, &name.to_string_lossy()); return status; };
-    // A new key is a name change of its parent.
-    if created { notify_registry_key(); }
     let handles = current.thread_group.nt_handles();
     let Some(native) = handles.insert(registry_key_object(remote, target.transport, true), granted) else { return STATUS_NO_MEMORY; };
     let attributes = uaccess::get_user_u32(call.args.a2 + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
@@ -202,7 +200,7 @@ fn transact_key(key: &sched::nt_object::NtRegistryKey, frame: &[u8]) -> Option<R
 }
 
 /// Kernel-side transport of the connected registry stream.
-struct KernelStream(Arc<net::sock::InetSocket>);
+pub(super) struct KernelStream(pub(super) Arc<net::sock::InetSocket>);
 
 struct KernelRegistryTransport(Arc<sched::nt_object::NtRegistryEndpoint>);
 
@@ -220,6 +218,7 @@ impl sched::nt_object::NtRegistryTransport for KernelRegistryTransport {
         let socket = KernelStream(crate::net_common::inode_as_inet_socket(held.stream().inode())?);
         crate::nt_registry_exchange::exchange(&held, &socket, frame)
     }
+    fn endpoint(&self) -> Option<Arc<sched::nt_object::NtRegistryEndpoint>> { Some(Arc::clone(&self.0)) }
 }
 
 fn current_transport() -> Option<Arc<dyn sched::nt_object::NtRegistryTransport>> {
@@ -362,7 +361,7 @@ fn delete_value_native(call: NtCall) -> u64 {
     let key = match remote_key_checked(&current, call.args.a0 as u32, KEY_SET_VALUE) { Ok(key) => key, Err(status) => return status };
     let name = Name::from_utf16(&units);
     match transact_key(&key, &frame_delete_value(key.remote(), &name)) {
-        Some(Reply::Success) => { notify_registry_key(); STATUS_SUCCESS }
+        Some(Reply::Success) => STATUS_SUCCESS,
         Some(reply) => reply_status(reply),
         None => STATUS_UNSUCCESSFUL,
     }
@@ -372,7 +371,7 @@ fn delete_key_native(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let key = match remote_key_checked(&current, call.args.a0 as u32, DELETE_ACCESS) { Ok(key) => key, Err(status) => return status };
-    match transact_key(&key, &frame_key(registry_wire::DELETE_KEY, key.remote())) { Some(Reply::Success) => { notify_registry_key(); STATUS_SUCCESS } Some(reply) => reply_status(reply), None => STATUS_UNSUCCESSFUL }
+    match transact_key(&key, &frame_key(registry_wire::DELETE_KEY, key.remote())) { Some(Reply::Success) => STATUS_SUCCESS, Some(reply) => reply_status(reply), None => STATUS_UNSUCCESSFUL }
 }
 
 fn set_value_parts(key: u32, name_ptr: u64, title: u64, kind: u64, data: u64, size: u64) -> u64 {
@@ -388,7 +387,7 @@ fn set_value_parts(key: u32, name_ptr: u64, title: u64, kind: u64, data: u64, si
     let name = Name::from_utf16(&units);
     let mut bytes = Vec::new(); if bytes.try_reserve_exact(size as usize).is_err() { return STATUS_NO_MEMORY; } bytes.resize(size as usize, 0);
     if size != 0 && uaccess::copy_from_user(&mut bytes, data).is_err() { return STATUS_ACCESS_VIOLATION; }
-    match transact_key(&key, &frame_set(key.remote(), &name, kind as u32, &bytes)) { Some(Reply::Success) => { notify_registry_key(); STATUS_SUCCESS }, Some(reply) => reply_status(reply), None => STATUS_UNSUCCESSFUL }
+    match transact_key(&key, &frame_set(key.remote(), &name, kind as u32, &bytes)) { Some(Reply::Success) => STATUS_SUCCESS, Some(reply) => reply_status(reply), None => STATUS_UNSUCCESSFUL }
 }
 
 fn reply_status(reply: Reply) -> u64 {

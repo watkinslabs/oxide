@@ -108,10 +108,12 @@ impl From<io::Error> for Error { fn from(error: io::Error) -> Self { Self::Io(er
 pub struct Registry { pub(crate) hive: Option<Hive>, pub(crate) keys: BTreeMap<Name, Key>, pub(crate) handles: BTreeMap<KeyHandle, Opened>, pub(crate) next_handle: u64, pub(crate) next_key: u64 }
 
 /// One runtime/user registry session backed by one Linux file.
-pub struct RegistryStore { pub(crate) registry: Registry, pub(crate) path: PathBuf, pub(crate) _lock: File, pub(crate) dirty: bool, pub(crate) subscriptions: BTreeMap<u64, Subscription>, pub(crate) next_subscription: u64 }
+/// `fired` holds the subscriptions a change ended since the service last
+/// took them, for delivery on their connections' notification streams.
+pub struct RegistryStore { pub(crate) registry: Registry, pub(crate) path: PathBuf, pub(crate) _lock: File, pub(crate) dirty: bool, pub(crate) subscriptions: BTreeMap<u64, Subscription>, pub(crate) next_subscription: u64, pub(crate) fired: Vec<u64> }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Subscription { pub(crate) key: KeyHandle, pub(crate) filter: u64, pub(crate) subtree: bool, pub(crate) pending: bool }
+pub(crate) struct Subscription { pub(crate) key: KeyHandle, pub(crate) filter: u64, pub(crate) subtree: bool }
 
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -139,7 +141,12 @@ pub enum Request {
     LoadHiveRelative { key: KeyHandle, subkey: Name, bytes: Vec<u8> },
     QueryPath { key: KeyHandle },
     Subscribe { key: KeyHandle, filter: u64, subtree: bool },
-    PollSubscription { subscription: u64 },
+    /// A token pairing a notification stream with this connection; the
+    /// service, not the store, answers it.
+    NotifyToken,
+    /// Make this connection the notification stream `token` names; answered
+    /// by the service with the token echoed on the stream, no reply frame.
+    NotifyAttach { token: u64 },
     Unsubscribe { subscription: u64 },
     /// Self-relative descriptor parts `info` names.
     QuerySecurity { key: KeyHandle, info: u32 },
@@ -159,4 +166,4 @@ pub enum Request {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Response { Handle { handle: KeyHandle, granted: u32 },
     /// The name crossed a link key: look up `target` then `rest` instead.
-    Reparse { target: Name, rest: Name }, Created { handle: KeyHandle, created: bool, granted: u32 }, Value(Value), Keys(Vec<Name>), Values(Vec<(Name, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(Name), Subscription(u64), Notification, Success, Failure(Error) }
+    Reparse { target: Name, rest: Name }, Created { handle: KeyHandle, created: bool, granted: u32 }, Value(Value), Keys(Vec<Name>), Values(Vec<(Name, Value)>), KeyInfo(KeyInfo), Bytes(Vec<u8>), Text(Name), Subscription(u64), Token(u64), Success, Failure(Error) }

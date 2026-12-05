@@ -14,7 +14,7 @@ fn require_privilege(current: &sched::Task, luid: u64) -> Result<(), u64> {
 
 fn finish(reply: Option<Reply>) -> u64 {
     match reply {
-        Some(Reply::Success) => { notify_registry_key(); STATUS_SUCCESS }
+        Some(Reply::Success) => STATUS_SUCCESS,
         Some(reply) => reply_status(reply),
         None => STATUS_UNSUCCESSFUL,
     }

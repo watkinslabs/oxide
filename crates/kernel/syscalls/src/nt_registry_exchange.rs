@@ -37,12 +37,12 @@ fn exchange_frames<S: Stream>(stream: &S, frame: &[u8]) -> Option<Vec<u8>> {
     Some(reply)
 }
 
-fn send_all<S: Stream>(stream: &S, mut bytes: &[u8]) -> Option<()> {
+pub(crate) fn send_all<S: Stream>(stream: &S, mut bytes: &[u8]) -> Option<()> {
     while !bytes.is_empty() { let count = stream.send(bytes)?; if count == 0 { return None; } bytes = &bytes[count..]; }
     Some(())
 }
 
-fn receive_exact<S: Stream>(stream: &S, mut bytes: &mut [u8]) -> Option<()> {
+pub(crate) fn receive_exact<S: Stream>(stream: &S, mut bytes: &mut [u8]) -> Option<()> {
     while !bytes.is_empty() { let count = stream.receive(bytes)?; if count == 0 { return None; } bytes = &mut bytes[count..]; }
     Some(())
 }

@@ -57,7 +57,7 @@ fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
     match classify(Request::Close { key: KeyHandle(0x1234) }) { Target::Account(Request::Close { key }) => assert_eq!(key, KeyHandle(0x1234)), other => panic!("{other:?}") }
     for raw in [HKEY_LOCAL_MACHINE, HKEY_CLASSES_ROOT] { assert!(machine(classify(Request::EnumKeys { key: KeyHandle(raw) }))); }
     assert!(!machine(classify(Request::EnumKeys { key: KeyHandle(crate::HKEY_CURRENT_USER) })));
-    match classify(Request::PollSubscription { subscription: 7 | MACHINE_TAG }) { Target::Machine(Request::PollSubscription { subscription }) => assert_eq!(subscription, 7), other => panic!("{other:?}") }
+    match classify(Request::Unsubscribe { subscription: 7 | MACHINE_TAG }) { Target::Machine(Request::Unsubscribe { subscription }) => assert_eq!(subscription, 7), other => panic!("{other:?}") }
     assert!(!machine(classify(Request::Unsubscribe { subscription: 7 })));
     assert_eq!(tag(Response::Handle { handle: KeyHandle(0x1000), granted: 1 }), Response::Handle { handle: KeyHandle(0x1000 | MACHINE_TAG), granted: 1 });
     assert_eq!(tag(Response::Subscription(3)), Response::Subscription(3 | MACHINE_TAG));
@@ -70,11 +70,17 @@ fn machine_requests_round_trip_through_the_account_service() {
     let mut client = services.client();
     let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }).unwrap());
     assert_ne!(key.raw() & MACHINE_TAG, 0, "machine handle carries the hive tag");
+    let mut stream = crate::notifier::open_stream(&mut client, &services.account).unwrap();
     let watch = match client.execute(Request::Subscribe { key, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: false }).unwrap() { Response::Subscription(id) => id, other => panic!("{other:?}") };
     assert_ne!(watch & MACHINE_TAG, 0);
-    assert_eq!(client.execute(Request::PollSubscription { subscription: watch }).unwrap(), Response::Success);
-    assert_eq!(client.execute(Request::Set { key, name: "Build".into(), value: dword(7) }).unwrap(), Response::Success);
-    assert_eq!(client.execute(Request::PollSubscription { subscription: watch }).unwrap(), Response::Notification);
+    // A writer that is no NT process, straight to the system service.
+    let mut writer = services.machine_client();
+    let direct = handle(writer.execute(Request::Open { root: Root::LocalMachine, subkey: r"Software\Oxide".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }).unwrap());
+    assert_eq!(writer.execute(Request::Set { key: direct, name: "Build".into(), value: dword(7) }).unwrap(), Response::Success);
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut fired = [0u8; 8];
+    std::io::Read::read_exact(&mut stream, &mut fired).expect("the relayed notification arrives without another request");
+    assert_eq!(u64::from_le_bytes(fired), watch);
     assert_eq!(client.execute(Request::Query { key, name: "build".into() }).unwrap(), Response::Value(dword(7)));
     let child = handle(client.execute(Request::CreateRelative { key, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }).unwrap());
     assert_eq!(client.execute(Request::EnumKeys { key }).unwrap(), Response::Keys(vec!["Child".into()]));

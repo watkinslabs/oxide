@@ -24,7 +24,7 @@ pub(super) fn rename_key(call: NtCall) -> u64 {
     let key = match remote_key_checked(&current, call.args.a0 as u32, KEY_WRITE) { Ok(key) => key, Err(status) => return status };
     let name = Name::from_utf16(&units);
     match transact_key(&key, &frame_rename(key.remote(), &name)) {
-        Some(Reply::Success) => { notify_registry_key(); STATUS_SUCCESS }
+        Some(Reply::Success) => STATUS_SUCCESS,
         Some(reply) => reply_status(reply),
         None => STATUS_UNSUCCESSFUL,
     }

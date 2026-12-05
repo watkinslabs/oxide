@@ -164,7 +164,8 @@ fn encode_request(request: &Request) -> Result<Vec<u8>, Error> {
         Request::LoadHiveRelative { key, subkey, bytes } => { out.push(registry_wire::LOAD_HIVE_RELATIVE); put_u64(&mut out, key.raw()); put_text(&mut out, subkey)?; put_bytes(&mut out, bytes)?; }
         Request::QueryPath { key } => { out.push(registry_wire::QUERY_PATH); put_u64(&mut out, key.raw()); }
         Request::Subscribe { key, filter, subtree } => { out.push(registry_wire::SUBSCRIBE); put_u64(&mut out, key.raw()); put_u64(&mut out, *filter); out.push(*subtree as u8); }
-        Request::PollSubscription { subscription } => { out.push(registry_wire::POLL_SUBSCRIPTION); put_u64(&mut out, *subscription); }
+        Request::NotifyToken => out.push(registry_wire::NOTIFY_TOKEN),
+        Request::NotifyAttach { token } => { out.push(registry_wire::NOTIFY_ATTACH); put_u64(&mut out, *token); }
         Request::Unsubscribe { subscription } => { out.push(registry_wire::UNSUBSCRIBE); put_u64(&mut out, *subscription); }
         Request::QuerySecurity { key, info } => { out.push(registry_wire::QUERY_SECURITY); put_u64(&mut out, key.raw()); put_u32(&mut out, *info); }
         Request::SetSecurity { key, info, descriptor } => { out.push(registry_wire::SET_SECURITY); put_u64(&mut out, key.raw()); put_u32(&mut out, *info); put_bytes(&mut out, descriptor)?; }
@@ -191,7 +192,7 @@ fn decode_response(frame: &[u8]) -> Result<Response, Error> {
         registry_wire::RESPONSE_TEXT => { let mut at = 1; let text = take_text(frame, &mut at)?; if at != frame.len() { return Err(Error::InvalidFile); } Response::Text(text) },
         registry_wire::RESPONSE_REPARSE => { let mut at = 1; let target = take_text(frame, &mut at)?; let rest = take_text(frame, &mut at)?; if at != frame.len() { return Err(Error::InvalidFile); } Response::Reparse { target, rest } },
         registry_wire::RESPONSE_SUBSCRIPTION if frame.len() == 9 => Response::Subscription(u64::from_le_bytes(frame[1..9].try_into().unwrap())),
-        registry_wire::RESPONSE_NOTIFICATION if frame.len() == 1 => Response::Notification,
+        registry_wire::RESPONSE_TOKEN if frame.len() == 9 => Response::Token(u64::from_le_bytes(frame[1..9].try_into().unwrap())),
         _ => return Err(Error::InvalidFile),
     };
     Ok(response)

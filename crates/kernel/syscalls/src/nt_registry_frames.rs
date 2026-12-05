@@ -11,7 +11,7 @@ pub(crate) const MAX_REGISTRY_VALUE: usize = 1 << 24;
 
 /// One decoded service reply.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Reply { Success, Reparse { target: Name, rest: Name }, Handle { handle: u64, granted: u32 }, Created { handle: u64, created: bool, granted: u32 }, Value { kind: u32, data: Vec<u8> }, Keys(Vec<Name>), Values(Vec<(Name, u32, Vec<u8>)>), KeyInfo { name: Name, subkeys: u32, max_subkey: u32, values: u32, max_value_name: u32, max_value_data: u32, class: Name, max_class: u32, modified: u64 }, Bytes(Vec<u8>), Text(Name), Subscription(u64), Notification, Failure(u8) }
+pub(crate) enum Reply { Success, Reparse { target: Name, rest: Name }, Handle { handle: u64, granted: u32 }, Created { handle: u64, created: bool, granted: u32 }, Value { kind: u32, data: Vec<u8> }, Keys(Vec<Name>), Values(Vec<(Name, u32, Vec<u8>)>), KeyInfo { name: Name, subkeys: u32, max_subkey: u32, values: u32, max_value_name: u32, max_value_data: u32, class: Name, max_class: u32, modified: u64 }, Bytes(Vec<u8>), Text(Name), Subscription(u64), Token(u64), Failure(u8) }
 
 /// Open `name` below predefined `root`, or below service handle `parent`,
 /// asking for `access`; `options` may carry `REG_OPTION_OPEN_LINK`.
@@ -50,6 +50,9 @@ pub(crate) fn frame_load_hive(root: u8, parent: Option<u64>, name: &NameStr, byt
     let mut frame = named(registry_wire::LOAD_HIVE_ROOT, registry_wire::LOAD_HIVE_RELATIVE, root, parent, name); put_bytes(&mut frame, bytes); frame
 }
 /// # C: O(1)
+/// A token pairing a notification stream with this connection. # C: O(1)
+pub(crate) fn frame_notify_token() -> Vec<u8> { alloc::vec![registry_wire::NOTIFY_TOKEN] }
+
 pub(crate) fn frame_subscribe(key: u64, filter: u64, subtree: bool) -> Vec<u8> {
     let mut frame = frame_key(registry_wire::SUBSCRIBE, key); frame.extend_from_slice(&filter.to_le_bytes()); frame.push(subtree as u8); frame
 }
@@ -92,7 +95,7 @@ pub(crate) fn decode_reply(frame: &[u8]) -> Option<Reply> {
         registry_wire::RESPONSE_TEXT => { let length = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_TEXT || frame.len() != 5 + length { return None; } Some(Reply::Text(name_of(&frame[5..])?)) },
         registry_wire::RESPONSE_REPARSE => { let mut at = 1; let target = take_text(frame, &mut at)?; let rest = take_text(frame, &mut at)?; if at != frame.len() { return None; } Some(Reply::Reparse { target, rest }) },
         registry_wire::RESPONSE_SUBSCRIPTION if frame.len() == 9 => Some(Reply::Subscription(u64::from_le_bytes(frame[1..9].try_into().ok()?))),
-        registry_wire::RESPONSE_NOTIFICATION if frame.len() == 1 => Some(Reply::Notification),
+        registry_wire::RESPONSE_TOKEN if frame.len() == 9 => Some(Reply::Token(u64::from_le_bytes(frame[1..9].try_into().ok()?))),
         registry_wire::RESPONSE_FAILURE if frame.len() == 2 => Some(Reply::Failure(frame[1])),
         _ => None,
     }

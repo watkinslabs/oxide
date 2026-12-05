@@ -57,7 +57,7 @@ impl RegistryStore {
             }
             Err(error) => return Err(error.into()),
         };
-        Ok(Self { registry, path: path.to_path_buf(), _lock: lock, dirty, subscriptions: BTreeMap::new(), next_subscription: 1 })
+        Ok(Self { registry, path: path.to_path_buf(), _lock: lock, dirty, subscriptions: BTreeMap::new(), next_subscription: 1, fired: Vec::new() })
     }
 
     /// Borrow the live canonical registry session. # C: O(1)
@@ -147,13 +147,10 @@ impl RegistryStore {
                 registry.live_handle_path(key)?;
                 registry.require(key, subject, rights::KEY_NOTIFY)?;
                 let id = self.next_subscription; self.next_subscription = self.next_subscription.saturating_add(1);
-                self.subscriptions.insert(id, Subscription { key, filter, subtree, pending: false }); Response::Subscription(id)
+                self.subscriptions.insert(id, Subscription { key, filter, subtree }); Response::Subscription(id)
             }
-            Request::PollSubscription { subscription } => match self.subscriptions.get(&subscription).map(|state| state.pending) {
-                Some(true) => { self.subscriptions.remove(&subscription); Response::Notification }
-                Some(false) => Response::Success,
-                None => return Err(Error::MissingKey),
-            },
+            // Connection requests: the service answers them, never the store.
+            Request::NotifyToken | Request::NotifyAttach { .. } => return Err(Error::InvalidFile),
             Request::Unsubscribe { subscription } => if self.subscriptions.remove(&subscription).is_some() { Response::Success } else { return Err(Error::MissingKey) },
             Request::QuerySecurity { key, info } => Response::Bytes(registry.query_security(key, info, subject)?),
             Request::SetSecurity { key, info, descriptor } => { registry.set_security(key, info, &descriptor, subject)?; self.dirty = true; Response::Success }
@@ -182,15 +179,21 @@ impl RegistryStore {
 
     /// A change of kind `change` to the key at identity `changed`: every
     /// subscription on that key whose filter holds the change, and every one
-    /// on a key above it that watches its subtree, is now pending, whoever
-    /// subscribed and through whichever handle. # C: O(N_subscriptions)
+    /// on a key above it that watches its subtree, fires, whoever subscribed
+    /// and through whichever handle. A fired subscription is gone (one
+    /// notification per request) and waits in `fired` for delivery.
+    /// # C: O(N_subscriptions)
     fn mark_changed(&mut self, changed: &NameStr, change: u64) {
-        for state in self.subscriptions.values_mut() {
-            if state.filter & change == 0 { continue; }
-            let Ok(watched) = self.registry.live_handle_path(state.key) else { continue };
-            if *watched == *changed || state.subtree && below(changed, &watched) { state.pending = true; }
-        }
+        let registry = &self.registry;
+        let hit = |state: &Subscription| state.filter & change != 0 && registry.live_handle_path(state.key)
+            .is_ok_and(|watched| *watched == *changed || state.subtree && below(changed, &watched));
+        let fired: Vec<u64> = self.subscriptions.iter().filter(|(_, state)| hit(state)).map(|(id, _)| *id).collect();
+        for id in &fired { self.subscriptions.remove(id); }
+        self.fired.extend(fired);
     }
+
+    /// The subscriptions fired since the last call, oldest first. # C: O(N)
+    pub fn take_fired(&mut self) -> Vec<u64> { core::mem::take(&mut self.fired) }
 
     /// A key a create made is a new name in its parent and dirties the
     /// session. # C: O(N_subscriptions)
