@@ -11,7 +11,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use sync::{Spinlock, TaskList as BufLockClass};
-use vfs::{default_inode_ops, mk_mode, File, FileOps, FileType, Inode, InodeBuilder, InodeHold, KResult, VfsError};
+use vfs::{mk_mode, File, FileOps, FileType, Inode, InodeBuilder, InodeHold, InodeOps, KResult, VfsError};
 
 use crate::asound_text as text;
 use crate::ids::{proc_ino, GLOBAL_CARD};
@@ -164,13 +164,21 @@ impl FileOps for AsoundOps {
     }
 }
 
+/// `i_op` of every `/proc/asound` file: a truncate (the `O_TRUNC` of a
+/// shell redirection) succeeds and changes nothing, as for any proc entry;
+/// the default would refuse the open with EROFS.
+struct AsoundInodeOps;
+impl InodeOps for AsoundInodeOps {
+    fn truncate(&self, _inode: &Inode, _len: u64) -> KResult<()> { Ok(()) }
+}
+
 /// Largest text a write may accumulate before it is applied.
 const WRITE_LIMIT: usize = 16 * 1024;
 
 fn make(e: Entry) -> InodeHold {
     let mode = match e.kind { Kind::XrunDebug => MODE_RW, Kind::XrunInjection => MODE_WO, _ => MODE_RO };
     let ino = proc_ino(e.card, e.device, e.capture, e.kind as u32);
-    InodeHold::adopt(InodeBuilder::new(ino, mk_mode(FileType::Regular, mode), default_inode_ops(), Arc::new(AsoundOps))
+    InodeHold::adopt(InodeBuilder::new(ino, mk_mode(FileType::Regular, mode), Arc::new(AsoundInodeOps), Arc::new(AsoundOps))
         .fsid(procfs::PROCFS_FSID)
         .private(Arc::new(e))
         .build())

@@ -66,6 +66,10 @@ fn a_published_card_has_its_proc_tree_and_substream_files_follow_the_stream() {
     let st = read(owner_id, card, Kind::Status);
     assert!(st.starts_with("state: XRUN\n") && st.ends_with("xrun_counter: 1\n"), "{st}");
 
+    // A shell redirection opens with O_TRUNC; the truncate must succeed.
+    let knob = procfs::proc_reg().lookup_path(&alloc::format!("{dir}/pcm0p/xrun_debug")).unwrap();
+    assert_eq!(knob.truncate(0), Ok(()));
+    assert_eq!(knob.i_mode() & 0o777, 0o644);
     substream::set_xrun_debug(owner_id, 0, false, 5);
     assert_eq!(read(owner_id, card, Kind::XrunDebug), "5\n");
 
