@@ -11,6 +11,8 @@ const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub(crate) struct ProcessRuntime {
     pub catalog: Arc<pe::catalog::ModuleCatalog>,
     pub runtime_file: Option<vfs::FileRef>,
+    /// The file the runtime module's bytes are, whose pages its view maps.
+    pub runtime_pages: Option<vfs::FileRef>,
     pub bootstrap: Arc<sched::nt_bootstrap::NtBootstrap>,
     pub unixlib: Arc<elf::UnixlibSearch>,
     pub registry: Option<Arc<sched::nt_object::NtRegistryEndpoint>>,
@@ -28,6 +30,7 @@ impl ProcessRuntime {
         Ok(Self {
             catalog: group.nt_module_catalog().ok_or(STATUS_INVALID_PARAMETER)?,
             runtime_file: group.nt_runtime_file.lock().clone(),
+            runtime_pages: group.nt_runtime_pages.lock().clone(),
             bootstrap: group.nt_bootstrap().ok_or(STATUS_INVALID_PARAMETER)?,
             unixlib: group.nt_unixlib_search().ok_or(STATUS_INVALID_PARAMETER)?,
             registry,
@@ -42,10 +45,10 @@ impl ProcessRuntime {
     pub(crate) fn from_layout(cur: &sched::Task, unix_environ: Vec<u8>) -> Result<Self, i64> {
         let enoexec = || -(syscall::errno::Errno::Enoexec.as_i32() as i64);
         let mut catalog = pe::catalog::ModuleCatalog::new();
-        let mut runtime_file = None;
+        let (mut runtime_file, mut runtime_pages) = (None, None);
         for name in [winlayout::RUNTIME_MODULE, winlayout::SCHEMA_MODULE] {
-            let (bytes, file) = system_module(name).ok_or_else(|| refused(name))?;
-            if name == winlayout::RUNTIME_MODULE { runtime_file = Some(file); }
+            let (bytes, file, pages) = system_module(name).ok_or_else(|| refused(name))?;
+            if name == winlayout::RUNTIME_MODULE { runtime_file = Some(file); runtime_pages = Some(pages); }
             catalog.add(name.as_bytes(), &bytes).map_err(|_| refused(name))?;
         }
         let host = vfs::read_abs(winlayout::NT_HOST).map_err(|_| refused(winlayout::NT_HOST))?;
@@ -54,7 +57,7 @@ impl ProcessRuntime {
             .map(str::as_bytes).collect();
         let unixlib = elf::UnixlibSearch::new(winlayout::UNIXLIB_DIR.as_bytes(), &library_dirs).map_err(|_| enoexec())?;
         Ok(Self {
-            catalog: Arc::new(catalog), runtime_file,
+            catalog: Arc::new(catalog), runtime_file, runtime_pages,
             bootstrap: Arc::new(sched::nt_bootstrap::NtBootstrap { image: host.into_boxed_slice(), unix_environ: unix_environ.into_boxed_slice() }),
             unixlib: Arc::new(unixlib), registry: account_registry(cur),
         })
@@ -63,6 +66,7 @@ impl ProcessRuntime {
     /// Publish this record on the process it was built for. # C: O(1)
     pub(crate) fn install(self, group: &sched::thread_group::ThreadGroup) {
         *group.nt_runtime_file.lock() = self.runtime_file;
+        *group.nt_runtime_pages.lock() = self.runtime_pages;
         group.set_nt_module_catalog(self.catalog);
         group.set_nt_unixlib_search(Some(self.unixlib));
         group.set_nt_bootstrap(Some(self.bootstrap));
@@ -71,8 +75,9 @@ impl ProcessRuntime {
 }
 
 /// One system-folder module's image bytes, as an image section over the file
-/// lays them out (`nt_section_image`'s builtin rule), and its open file.
-fn system_module(name: &str) -> Option<(Vec<u8>, vfs::FileRef)> {
+/// lays them out (`nt_section_image`'s builtin rule), its open file, and the
+/// file the bytes are.
+fn system_module(name: &str) -> Option<(Vec<u8>, vfs::FileRef, vfs::FileRef)> {
     let mut path = String::from(winlayout::SYSTEM32);
     path.push('/');
     path.push_str(name);
@@ -80,8 +85,8 @@ fn system_module(name: &str) -> Option<(Vec<u8>, vfs::FileRef)> {
     let file = crate::execve_common::image_file(&vp).ok()?;
     let bytes = crate::pathresolve::read_exec_inode(vp.inode())?;
     let unixlib = elf::UnixlibSearch::new(winlayout::UNIXLIB_DIR.as_bytes(), &[]).ok()?;
-    let bytes = crate::nt_image_section::select_image_bytes(bytes, path.as_bytes(), Some(&unixlib)).ok()?;
-    Some((bytes, file))
+    let (bytes, pages) = crate::nt_image_section::select_image_bytes(bytes, &file, path.as_bytes(), Some(&unixlib)).ok()?;
+    Some((bytes, file, pages))
 }
 
 /// Connect the registry endpoint of the caller's account (`winlayout`). A

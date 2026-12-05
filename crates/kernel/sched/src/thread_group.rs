@@ -113,6 +113,8 @@ pub struct ThreadGroup {
     /// named one: the runtime image of this process and of every child it
     /// creates, named by the debug events for that image.
     pub nt_runtime_file: Spinlock<Option<vfs::FileRef>, TaskListClass>,
+    /// The file the runtime module's bytes are; its pages back every start view of it.
+    pub nt_runtime_pages: Spinlock<Option<vfs::FileRef>, TaskListClass>,
     /// Search order for Wine builtin ELF modules, recorded at the NT launch
     /// and inherited by NT children; libraries are read on demand at load.
     pub nt_unixlib_search: Spinlock<Option<Arc<elf::UnixlibSearch>>, TaskListClass>,
@@ -347,6 +349,7 @@ impl ThreadGroup {
             nt_module_refs: Spinlock::new(Vec::new()),
             nt_module_catalog: Spinlock::new(None),
             nt_runtime_file: Spinlock::new(None),
+            nt_runtime_pages: Spinlock::new(None),
             nt_unixlib_search: Spinlock::new(None),
             nt_bootstrap: Spinlock::new(None), nt_thread_start: Spinlock::new(None),
             nt_registry_endpoint: Spinlock::new(None),

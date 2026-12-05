@@ -259,7 +259,7 @@ fn each_image_record_names_the_file_it_was_read_from() {
         VmaBacking::Anonymous, false).expect("thread stack must map");
     syscall::nt::ordinals::clear();
     crate::pe_modules::clear(as_.root_pa());
-    let files = ImageFiles { image: Some(image_file.clone()), runtime: Some(runtime_file.clone()) };
+    let files = ImageFiles { image: Some(image_file.clone()), runtime: Some(runtime_file.clone()), ..ImageFiles::default() };
     let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS, files)
         .expect("the runtime handover must load");
     let named = |base: u64| crate::pe_modules::with_modules(as_.root_pa(),

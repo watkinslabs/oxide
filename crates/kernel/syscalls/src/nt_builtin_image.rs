@@ -15,9 +15,10 @@ const PE_MODULE_SUBDIR: &[u8] = b"/x86_64-windows";
 
 use crate::nt_load_order::LoadOrder;
 
-/// Outcome for one image section.
+/// Outcome for one image section: the file itself, or a runtime module's
+/// bytes with the handle `read` returned them through.
 #[derive(Debug, Eq, PartialEq)]
-pub enum Selected { File, Runtime(Vec<u8>) }
+pub enum Selected<T = ()> { File, Runtime(Vec<u8>, T) }
 
 /// A DOS path names a file directly inside the system directory. # C: O(path)
 pub fn in_system_directory(windows_path: &[u8]) -> bool {
@@ -50,8 +51,8 @@ pub const fn unconfigured(mark: Mark, system_directory: bool) -> LoadOrder {
 /// order yielding to one that prefers native) and fall back to the file
 /// unless builtin-only. Only a runtime-marked, parseable candidate is a
 /// runtime module. # C: O(candidate bytes)
-pub fn select<F: FnMut(&[u8]) -> Option<Vec<u8>>>(file: &[u8], windows_path: Option<&[u8]>, unix_path: &[u8],
-    dll_dir: Option<&[u8]>, configured: Option<LoadOrder>, mut read: F) -> Result<Selected, u64> {
+pub fn select<T, F: FnMut(&[u8]) -> Option<(Vec<u8>, T)>>(file: &[u8], windows_path: Option<&[u8]>, unix_path: &[u8],
+    dll_dir: Option<&[u8]>, configured: Option<LoadOrder>, mut read: F) -> Result<Selected<T>, u64> {
     let mark = pe::builtin::mark(file);
     let mut order = configured.unwrap_or(unconfigured(mark, windows_path.is_some_and(in_system_directory)));
     if order == LoadOrder::Disabled { return Err(STATUS_DLL_NOT_FOUND); }
@@ -68,19 +69,19 @@ pub fn select<F: FnMut(&[u8]) -> Option<Vec<u8>>>(file: &[u8], windows_path: Opt
         let name = pe::builtin::lookup_name(file, unix_path)?;
         for candidate in builtin_candidates(dll_dir?, &name) {
             if candidate.as_slice() == unix_path { return None; }
-            let Some(blob) = read(&candidate) else { continue };
+            let Some((blob, handle)) = read(&candidate) else { continue };
             if pe::builtin::mark(&blob) != Mark::Builtin { continue; }
             let characteristics = match pe::parse(&blob).and_then(|image| pe::image_information(&image, blob.len() as u64)) {
                 Ok(info) => info.dll_characteristics,
                 Err(_) => { status = STATUS_NOT_SUPPORTED; continue }
             };
-            return Some((blob, characteristics));
+            return Some((blob, handle, characteristics));
         }
         None
     })();
     match (order, found) {
-        (LoadOrder::Default, Some((_, characteristics))) if characteristics & DLLCHARACTERISTICS_PREFER_NATIVE != 0 => Ok(Selected::File),
-        (_, Some((blob, _))) => Ok(Selected::Runtime(blob)),
+        (LoadOrder::Default, Some((_, _, characteristics))) if characteristics & DLLCHARACTERISTICS_PREFER_NATIVE != 0 => Ok(Selected::File),
+        (_, Some((blob, handle, _))) => Ok(Selected::Runtime(blob, handle)),
         (LoadOrder::Builtin, None) => Err(status),
         (_, None) => Ok(Selected::File),
     }

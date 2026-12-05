@@ -20,8 +20,8 @@ fn pages_of(source: ViewSource) -> (Arc<[u64]>, usize, vmm::VmaFlags) {
 fn every_view_of_a_pagefile_section_maps_the_sections_own_pages_shared() {
     let table = NtHandleTable::new();
     let section = table.new_section(3 * PAGE, alloc(3 * PAGE).unwrap()).unwrap().section().unwrap();
-    let (first, first_off, first_sharing) = pages_of(view_source(&section, 0));
-    let (second, second_off, second_sharing) = pages_of(view_source(&section, PAGE as u64));
+    let (first, first_off, first_sharing) = pages_of(view_source(&section, 0).unwrap());
+    let (second, second_off, second_sharing) = pages_of(view_source(&section, PAGE as u64).unwrap());
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!((first_off, second_off), (0, PAGE));
     assert_eq!((first_sharing, second_sharing), (vmm::VmaFlags::SHARED, vmm::VmaFlags::SHARED));
@@ -43,7 +43,7 @@ fn every_view_of_a_pagefile_section_maps_the_sections_own_pages_shared() {
 fn pages_without_a_section_run_owner_give_no_dib_run() {
     let foreign = NtSection::new(PAGE, SectionMemory::new(Arc::from(alloc::vec![0x10_0000u64]), Arc::new(()))).unwrap();
     assert!(run(&foreign).is_none());
-    let (pages, _, sharing) = pages_of(view_source(&foreign, 0));
+    let (pages, _, sharing) = pages_of(view_source(&foreign, 0).unwrap());
     assert_eq!((&pages[..], sharing), (&[0x10_0000u64][..], vmm::VmaFlags::SHARED));
 }
 

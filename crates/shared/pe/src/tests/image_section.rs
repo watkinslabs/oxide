@@ -225,3 +225,74 @@ fn a_shared_writable_section_is_recognised() {
     assert_eq!(shared_writable_sections(&parse(&plain).unwrap()), 0);
 }
 
+
+mod pages {
+    use super::super::super::*;
+    use crate::fixture::{paged_image, PAGED_BOUNDARY_RVA, PAGED_DATA_RVA, PAGED_POINTER_RVA};
+
+    fn runs(blob: &[u8]) -> alloc::vec::Vec<ViewRun> { image_section(blob, blob.len() as u64).unwrap().runs }
+    fn source_at(runs: &[ViewRun], rva: u32) -> PageSource {
+        let run = runs.iter().find(|run| rva >= run.rva && rva < run.rva + run.len).unwrap();
+        match run.source { PageSource::File(off) => PageSource::File(off + (rva - run.rva) as u64), private => private }
+    }
+
+    /// A page-aligned image maps every page whose bytes are the file's own
+    /// from the file; the rest of the view is private.
+    #[test]
+    fn an_aligned_image_maps_its_whole_file_pages_from_the_file() {
+        let runs = runs(&paged_image(0x1000_0000, true));
+        assert_eq!(source_at(&runs, 0), PageSource::File(0), "headers whose page tail is zero in the file");
+        assert_eq!(source_at(&runs, 0x1000), PageSource::File(0x1000));
+        assert_eq!(source_at(&runs, 0x2000), PageSource::File(0x2000));
+        assert_eq!(source_at(&runs, PAGED_DATA_RVA), PageSource::File(0x3000), "a whole writable file page");
+        assert_eq!(source_at(&runs, PAGED_BOUNDARY_RVA), PageSource::Private, "foreign file bytes after .data's raw end");
+        assert_eq!(source_at(&runs, 0x5000), PageSource::Private, "zero tail past the file bytes");
+        assert_eq!(source_at(&runs, 0x6000), PageSource::File(0x5000), ".reloc at its own file page");
+        assert_eq!(runs.iter().map(|run| run.len).sum::<u32>(), 0x7000, "runs tile the view");
+        let text = runs.iter().find(|run| run.rva == 0x1000).unwrap();
+        assert_eq!((text.len, text.prot), (0x2000, SpanProt { read: true, write: false, exec: true }), "one run per source and protection");
+    }
+
+    /// FileAlignment below the page: no section's raw offset is congruent with
+    /// its address, so those spans are private copies.
+    #[test]
+    fn a_misaligned_image_keeps_its_unalignable_spans_private() {
+        let runs = runs(&paged_image(0x1000_0000, false));
+        for rva in [0x1000, 0x2000, PAGED_DATA_RVA, 0x6000] {
+            assert_eq!(source_at(&runs, rva), PageSource::Private, "{rva:#x}");
+        }
+    }
+
+    /// A page a fixup changed is private; its neighbours stay the file's.
+    #[test]
+    fn a_relocated_page_is_private_and_only_that_page() {
+        let blob = paged_image(0x1000_0000, true);
+        let parsed = parse(&blob).unwrap();
+        let mut view = materialize_view(&parsed).unwrap();
+        let spans = view_layout(&parsed).unwrap();
+        apply_relocations(&mut view, &parsed, 0x2000_0000).unwrap();
+        assert_eq!(u64::from_le_bytes(view[PAGED_POINTER_RVA as usize..][..8].try_into().unwrap()), 0x2000_0000 + PAGED_DATA_RVA as u64);
+        let runs = view_runs(&view, &spans, &blob).unwrap();
+        assert_eq!(source_at(&runs, 0x1000), PageSource::Private);
+        assert_eq!(source_at(&runs, 0x2000), PageSource::File(0x2000));
+        // Positive control: the unrelocated view leaves that page the file's.
+        let plain = materialize_view(&parsed).unwrap();
+        assert_eq!(source_at(&view_runs(&plain, &spans, &blob).unwrap(), 0x1000), PageSource::File(0x1000));
+    }
+
+    /// Any window of the view reads back exactly as the whole view lays it out.
+    #[test]
+    fn fill_view_reads_any_window_as_the_view_lays_it_out() {
+        for aligned in [true, false] {
+            let blob = paged_image(0x1000_0000, aligned);
+            let parsed = parse(&blob).unwrap();
+            let view = materialize_view(&parsed).unwrap();
+            let spans = view_layout(&parsed).unwrap();
+            for (rva, len) in [(0u32, 0x7000usize), (0x3000, 0x1000), (0x2000, 0x3000)] {
+                let mut dst = alloc::vec![0xeeu8; len];
+                fill_view(&spans, rva, &mut dst, |off, buf| { buf.copy_from_slice(&blob[off as usize..off as usize + buf.len()]); Ok(()) }).unwrap();
+                assert_eq!(dst, view[rva as usize..rva as usize + len], "aligned={aligned} {rva:#x}");
+            }
+        }
+    }
+}

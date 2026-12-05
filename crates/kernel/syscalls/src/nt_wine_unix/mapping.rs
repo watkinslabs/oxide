@@ -55,7 +55,8 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
     let mapped_size = round_mapping_size(size);
     if mapped_size == 0 || mapped_size as u64 > section.size() as u64 - start { return STATUS_INVALID_PARAMETER; }
     let protection = if access & SERVER_MAPPING_ACCESS_WRITE != 0 { vmm::VmaProt::READ | vmm::VmaProt::WRITE } else { vmm::VmaProt::READ };
-    let (backing, sharing) = match crate::nt_section_memory::view_source(&section, start) {
+    let Some(source) = crate::nt_section_memory::view_source(&section, start) else { return STATUS_INVALID_PARAMETER; };
+    let (backing, sharing) = match source {
         crate::nt_section_memory::ViewSource::File(file) =>
             (vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: start }, vmm::VmaFlags::PRIVATE),
         crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
@@ -108,7 +109,8 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Some(base) = hal::UserVirtAddr::new(base_raw) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
-    let (backing, sharing) = match crate::nt_section_memory::view_source(&section, offset) {
+    let Some(source) = crate::nt_section_memory::view_source(&section, offset) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
+    let (backing, sharing) = match source {
         crate::nt_section_memory::ViewSource::File(file) =>
             (vmm::VmaBacking::File { backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset }, vmm::VmaFlags::PRIVATE),
         crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),

@@ -10,29 +10,36 @@ use crate::nt_section_image as decide;
 const READ_CHUNK_BYTES: usize = 0x1_0000;
 
 /// Build an image-attributed section object over one file handle, which
-/// must carry `file_access` (`nt_section_file::section_file`). The bytes
-/// laid out are the file's or, per `nt_builtin_image`, the runtime module of
-/// the same name from the directory `unixlib` derives. The section claims
-/// image mapping on the file, refusing later writers while it or a view of
-/// it lives. # C: O(file size)
+/// must carry `file_access` (`nt_section_file::section_file`). The image laid
+/// out is the file's or, per `nt_builtin_image`, the runtime module of the
+/// same name from the directory `unixlib` derives; the section keeps that
+/// file, whose pages every view maps, and the image's layout, never its bytes.
+/// The section claims image mapping on the file, refusing later writers while
+/// it or a view of it lives. # C: O(file size)
 pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, file_access: u32, requested: u64, flags: u32,
     unixlib: Option<&elf::UnixlibSearch>) -> Result<Arc<sched::nt_object::NtObject>, u64> {
     let file = crate::nt_section_file::section_file(table, file, file_access)?;
     let size = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).size as u64;
     if size == 0 { return Err(decide::STATUS_INVALID_FILE_FOR_SECTION); }
-    let blob = read_file(&file, size).ok_or(decide::STATUS_INVALID_FILE_FOR_SECTION)?;
-    let blob = select_image_bytes(blob, &file.dentry().absolute_path(), unixlib)?;
+    let blob = read_file(&image_pages(&file), size).ok_or(decide::STATUS_INVALID_FILE_FOR_SECTION)?;
+    let (blob, source) = select_image_bytes(blob, &file, &file.dentry().absolute_path(), unixlib)?;
     let image = pe::image_section(&blob, size).map_err(|_| decide::STATUS_INVALID_IMAGE_FORMAT)?;
     decide::image_section_size(requested, image.size() as u64)?;
     let claim = crate::nt_section_file::claim(&file, flags, file_access)?;
-    Ok(table.new_image_section(Arc::new(image), file, flags, Some(claim)))
+    Ok(table.new_image_section(Arc::new(image), file, image_pages(&source), flags, Some(claim)))
+}
+
+/// The backing an image view maps `file`'s pages through. # C: O(1)
+pub(crate) fn image_pages(file: &vfs::FileRef) -> Arc<dyn vmm::FileBacking> {
+    crate::mmap_file::InodeFileBacking::new(file.clone(), file.dentry().absolute_path())
 }
 
 /// Map one image section's view into the current address space, placing every
 /// span at its own relative address under its own protection. Returns the
 /// status the view carries: a view away from the preferred base is reported,
 /// not refused. # C: O(SizeOfImage)
-pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, requested: Option<hal::UserVirtAddr>, view_file: Option<vmm::VmaFileRef>, file: Option<vfs::FileRef>)
+pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, pages: Option<Arc<dyn vmm::FileBacking>>,
+    requested: Option<hal::UserVirtAddr>, view_file: Option<vmm::VmaFileRef>, file: Option<vfs::FileRef>)
     -> Result<(hal::UserVirtAddr, usize, u64), u64> {
     let len = image.size();
     let placement = match requested {
@@ -42,7 +49,7 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
         },
     };
     // The one image-view path (`31e§3`); a process's own loader relocates.
-    let mapped = match elf_load::nt_image_section::map_view(mm, image, placement, view_file, None) {
+    let mapped = match elf_load::nt_image_section::map_view(mm, image, placement, pages.as_ref(), view_file, None) {
         Ok(mapped) => mapped,
         Err(elf_load::nt_image_section::ViewError::Exists) => return Err(crate::nt_dispatch::STATUS_CONFLICTING_ADDRESSES),
         Err(elf_load::nt_image_section::ViewError::NoMemory) => return Err(crate::nt_dispatch::STATUS_NO_MEMORY),
@@ -60,26 +67,45 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
 }
 
 /// Apply the builtin substitution to one image file's bytes, by the calling
-/// process's configured load order for the module. # C: O(runtime module bytes)
-pub(crate) fn select_image_bytes(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>) -> Result<Vec<u8>, u64> {
+/// process's configured load order for the module: the bytes laid out and,
+/// for a runtime module, the file they are. # C: O(runtime module bytes)
+pub(crate) fn select_image(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>)
+    -> Result<(Vec<u8>, Option<vfs::FileRef>), u64> {
     let windows = core::str::from_utf8(unix_path).ok().and_then(crate::nt_path::render_windows_path);
     let dll_dir = unixlib.map(|search| crate::nt_builtin_image::runtime_dll_dir(search.module_dir()));
     let configured = if dll_dir.is_some() { crate::nt_registry::load_order::configured(unix_path) } else { None };
+    // A runtime module is opened first and read through that open file, so
+    // the bytes laid out are the bytes of the file the views map.
     let selected = crate::nt_builtin_image::select(&blob, windows.as_deref().map(str::as_bytes), unix_path, dll_dir.as_deref(), configured,
-        |path| core::str::from_utf8(path).ok().and_then(|path| vfs::read_abs(path).ok()))?;
-    Ok(match selected { crate::nt_builtin_image::Selected::File => blob, crate::nt_builtin_image::Selected::Runtime(module) => module })
+        |path| {
+            let path = core::str::from_utf8(path).ok()?;
+            let vp = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, path, vfs::LookupFlags::default()).ok()?;
+            let opened = crate::execve_common::image_file(&vp).ok()?;
+            Some((crate::pathresolve::read_exec_inode(vp.inode())?, opened))
+        })?;
+    Ok(match selected {
+        crate::nt_builtin_image::Selected::File => (blob, None),
+        crate::nt_builtin_image::Selected::Runtime(module, opened) => (module, Some(opened)),
+    })
 }
 
-fn read_file(file: &vfs::FileRef, size: u64) -> Option<Vec<u8>> {
+/// `select_image` over the open `file` the bytes were read from: the bytes
+/// laid out and the file they are. # C: O(runtime module bytes)
+pub(crate) fn select_image_bytes(blob: Vec<u8>, file: &vfs::FileRef, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>)
+    -> Result<(Vec<u8>, vfs::FileRef), u64> {
+    let (blob, opened) = select_image(blob, unix_path, unixlib)?;
+    Ok((blob, opened.unwrap_or_else(|| file.clone())))
+}
+
+fn read_file(backing: &Arc<dyn vmm::FileBacking>, size: u64) -> Option<Vec<u8>> {
     let len = usize::try_from(size).ok()?;
     let mut blob = Vec::new();
     blob.try_reserve_exact(len).ok()?;
     blob.resize(len, 0);
-    let backing = crate::mmap_file::InodeFileBacking::new(file.clone(), alloc::vec::Vec::new());
     let mut at = 0usize;
     while at < len {
         let end = (at + READ_CHUNK_BYTES).min(len);
-        let read = vmm::FileBacking::read_at(&*backing, at as u64, &mut blob[at..end]).ok()?;
+        let read = backing.read_at(at as u64, &mut blob[at..end]).ok()?;
         if read == 0 { return None; }
         at += read;
     }
