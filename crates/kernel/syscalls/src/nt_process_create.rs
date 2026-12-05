@@ -90,12 +90,16 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         current_directory_handle, handles };
     let (child, continuation) = match build::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
     let table = cur.thread_group.nt_handles();
+    // The returned handles record mapped rights (MAXIMUM_ALLOWED is every
+    // right) and the inheritance their object attributes ask for.
     let process = table.insert(table.new_process(Arc::clone(&child)),
-        c.process_access | crate::nt_process_handles::SYNCHRONIZE);
+        crate::nt_access::handle_access(&crate::nt_access::PROCESS, c.process_access) | crate::nt_process_handles::SYNCHRONIZE);
     let Some(process) = process else { return NO_MEMORY; };
     let thread = table.insert(table.new_thread(Arc::clone(&child)),
-        c.thread_access | crate::nt_process_handles::SYNCHRONIZE);
+        crate::nt_access::handle_access(&crate::nt_access::THREAD, c.thread_access) | crate::nt_process_handles::SYNCHRONIZE);
     let Some(thread) = thread else { let _ = table.close(process); return NO_MEMORY; };
+    let _ = table.set_flags(process, crate::nt_named_create::handle_flags(crate::nt_process_handles::attribute_word(c.process_attributes)));
+    let _ = table.set_flags(thread, crate::nt_named_create::handle_flags(crate::nt_process_handles::attribute_word(c.thread_attributes)));
     if uaccess::put_user_u64(c.process_handle.as_u64(), u64::from(process.raw())).is_err()
         || uaccess::put_user_u64(c.thread_handle.as_u64(), u64::from(thread.raw())).is_err() {
         let _ = table.close(thread); let _ = table.close(process); return INVALID_PARAMETER;
