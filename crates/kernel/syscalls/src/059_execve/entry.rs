@@ -18,7 +18,7 @@ pub fn sys_execve(args: &SyscallArgs) -> i64 {
     };
     #[cfg(feature = "debug-swap")]
     trace_swap_exec(&path_owned);
-    execve_inner(args, path_owned, crate::execve_common::ExecOrigin::default())
+    execve_inner(args, path_owned, crate::execve_common::ExecOrigin::default(), None)
 }
 
 /// Retained, feature-gated trace for the userspace half of swap activation.

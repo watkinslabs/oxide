@@ -145,7 +145,7 @@ fn load_image(mm: &Arc<vmm::AddressSpace>, program: &[u8], info: &SubprocessInfo
     let argv_slices: Vec<&[u8]> = argv.iter().map(|v| v.as_slice()).collect();
     let envp_slices: Vec<&[u8]> = envp.iter().map(|v| v.as_slice()).collect();
     let stack_plan = match elf_load::stack::plan_initial_stack(
-        stack_top, HELPER_STACK_BYTES, &argv_slices, &envp_slices, &rnd, false,
+        stack_top, HELPER_STACK_BYTES, &argv_slices, &envp_slices, info.path_bytes(), &rnd, false,
     ) {
         Some(p) => p,
         None => { release_borrow(); return Err(-(Errno::Enomem.as_i32())); }

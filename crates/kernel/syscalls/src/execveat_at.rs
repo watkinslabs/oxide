@@ -48,18 +48,6 @@ pub fn needs_dirfd_base(dirfd: i32, raw: &str) -> bool {
     dirfd != AT_FDCWD && !raw.starts_with('/')
 }
 
-/// Splice a dirfd's rendered directory path with the caller's relative path.
-/// `dir` is an absolute path (possibly bare `/`); the result never doubles the
-/// separator and never loses a leading `/`.
-/// # C: O(dir + rel)
-pub fn join_dirfd_path(dir: &str, rel: &str) -> String {
-    let mut out = String::from(dir.trim_end_matches('/'));
-    if out.is_empty() { out.push('/'); }
-    if !out.ends_with('/') { out.push('/'); }
-    out.push_str(rel.trim_start_matches('/'));
-    out
-}
-
 /// The exec target's file-type verdict from `may_open(..., MAY_EXEC, ...)`
 ///: a symlink reached with `LOOKUP_NO_FOLLOW` is `ELOOP`,
 /// a directory or any non-regular file is `EACCES`, a regular file proceeds to
@@ -73,19 +61,25 @@ pub fn may_exec_file_type(ft: vfs::FileType) -> Result<(), Errno> {
     }
 }
 
-/// The pathname `alloc_bprm` records for an `AT_EMPTY_PATH` exec
-/// (Linux's `alloc_bprm`: `kasprintf(..., "/dev/fd/%d", fd)`). oxide's
-/// `pathresolve::lookup::dup_fd_target` recognises exactly this spelling as a
-/// pure string fast-path — `proc_fd_file` hands back the OPEN FILE
-/// DESCRIPTION's inode with no `/proc` mount involved — so exec'ing the fd
-/// directly needs no `/proc` and works for a sealed memfd whose synthetic
-/// d_path could never re-resolve.
-/// # C: O(1)
-pub fn fd_exec_path(fd: i32) -> String {
+/// The name an exec records (`bprm->filename`, `AT_EXECFN`, a `#!` or
+/// binfmt_misc interpreter's path argument): the caller's pathname when it
+/// is absolute or relative to the cwd; `/dev/fd/N` for an empty path through
+/// descriptor `N`; `/dev/fd/N/<pathname>` for a pathname relative to `N`.
+/// # C: O(path)
+pub fn exec_filename(dirfd: i32, raw: &str) -> String {
     use core::fmt::Write as _;
-    let mut s = String::from("/dev/fd/");
-    let _ = write!(s, "{}", fd);
-    s
+    if dirfd == AT_FDCWD || raw.starts_with('/') { return String::from(raw); }
+    let mut name = String::from("/dev/fd/");
+    let _ = write!(name, "{}", dirfd);
+    if !raw.is_empty() { name.push('/'); name.push_str(raw); }
+    name
+}
+
+/// Whether the recorded name dies with the exec: it was made from a
+/// close-on-exec descriptor, so an interpreter handed the name could not
+/// open it. # C: O(1)
+pub fn exec_path_inaccessible(dirfd: i32, raw: &str, dirfd_cloexec: bool) -> bool {
+    dirfd != AT_FDCWD && !raw.starts_with('/') && dirfd_cloexec
 }
 
 #[cfg(test)]
@@ -128,15 +122,6 @@ mod tests {
     }
 
     #[test]
-    fn joining_never_doubles_or_drops_a_separator() {
-        assert_eq!(join_dirfd_path("/a/b", "c/d"), "/a/b/c/d");
-        assert_eq!(join_dirfd_path("/a/b/", "c/d"), "/a/b/c/d");
-        assert_eq!(join_dirfd_path("/", "c"), "/c");
-        assert_eq!(join_dirfd_path("/a", "./c"), "/a/./c");
-        assert_eq!(join_dirfd_path("", "c"), "/c");
-    }
-
-    #[test]
     fn the_file_type_ladder_matches_may_open() {
         assert_eq!(may_exec_file_type(vfs::FileType::Regular), Ok(()));
         assert_eq!(may_exec_file_type(vfs::FileType::Symlink), Err(Errno::Eloop));
@@ -148,9 +133,21 @@ mod tests {
     }
 
     #[test]
-    fn the_fd_exec_path_is_the_dev_fd_spelling_linux_records() {
-        assert_eq!(fd_exec_path(3), "/dev/fd/3");
-        assert_eq!(fd_exec_path(0), "/dev/fd/0");
-        assert_eq!(fd_exec_path(1023), "/dev/fd/1023");
+    fn the_recorded_name_is_the_dev_fd_spelling_for_a_descriptor_relative_exec() {
+        assert_eq!(exec_filename(AT_FDCWD, "bin/x"), "bin/x");
+        assert_eq!(exec_filename(3, "/usr/bin/x"), "/usr/bin/x");
+        assert_eq!(exec_filename(3, ""), "/dev/fd/3");
+        assert_eq!(exec_filename(1023, ""), "/dev/fd/1023");
+        assert_eq!(exec_filename(5, "sub/prog"), "/dev/fd/5/sub/prog");
+        assert_eq!(exec_filename(0, "./prog"), "/dev/fd/0/./prog");
+    }
+
+    #[test]
+    fn only_a_descriptor_relative_name_through_a_cloexec_fd_is_inaccessible() {
+        assert!(exec_path_inaccessible(5, "prog", true));
+        assert!(exec_path_inaccessible(5, "", true));
+        assert!(!exec_path_inaccessible(5, "prog", false));
+        assert!(!exec_path_inaccessible(5, "/abs", true));
+        assert!(!exec_path_inaccessible(AT_FDCWD, "prog", true));
     }
 }
