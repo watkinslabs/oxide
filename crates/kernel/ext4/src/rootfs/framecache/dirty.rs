@@ -117,10 +117,14 @@ impl Ext4FrameStore {
             *bits |= mask;
             first
         };
-        if first { vfs::memory_accounting::account_file_cache_dirty(1); }
-        if let Some(sb) = self.st.i_sb() {
-            sb.mark_inode_dirty(crate::rootfs::ext4_wrap_ino(self.ino),
-                vfs::inode::I_DIRTY_PAGES);
+        if first {
+            vfs::memory_accounting::account_file_cache_dirty(1);
+            #[cfg(test)]
+            self.dirty_inode_publications.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if let Some(sb) = self.st.i_sb() {
+                sb.mark_inode_dirty(crate::rootfs::ext4_wrap_ino(self.ino),
+                    vfs::inode::I_DIRTY_PAGES);
+            }
         }
     }
 
