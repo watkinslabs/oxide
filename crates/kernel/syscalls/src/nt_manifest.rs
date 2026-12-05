@@ -46,6 +46,8 @@ pub(crate) mod nt_file_lock_policy;
 // Completion-port binding and notification modes of a file or pipe end:
 // the ungated status ladder and the gated set-information arm.
 pub(crate) mod nt_file_completion_policy;
+// NtQueryIoCompletion class and length admission.
+mod nt_completion_query;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_completion;
 pub(crate) mod nt_registry_policy;

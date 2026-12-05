@@ -49,6 +49,9 @@ impl NtCompletionPort {
 
     pub fn is_signaled(&self) -> bool { !self.packets.lock().is_empty() }
 
+    /// Packets queued and not yet removed. # C: O(1)
+    pub fn depth(&self) -> usize { self.packets.lock().len() }
+
     pub fn concurrency(&self) -> u32 { self.concurrency }
 
     /// Epoch a remover captures before it first looks for a packet. # C: O(1)

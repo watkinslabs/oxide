@@ -1,12 +1,12 @@
 //! Native open services for named objects (event, mutant, section,
-//! semaphore, timer) and the symbolic-link create/open/query services. Each
+//! semaphore, timer, completion port) and the symbolic-link create/open/query services. Each
 //! is a thin shim over `nt_named_object`.
 
 #![cfg(target_os = "oxide-kernel")]
 
 use syscall::nt::{NtCall, NtService};
 use sched::nt_object::{NamedObjectState, NtHandle, NtObjectType};
-use crate::nt_access::{ObjectAccess, EVENT, MUTANT, SECTION, SEMAPHORE, SYMBOLIC_LINK, SYMBOLIC_LINK_QUERY, TIMER};
+use crate::nt_access::{ObjectAccess, EVENT, IO_COMPLETION, MUTANT, SECTION, SEMAPHORE, SYMBOLIC_LINK, SYMBOLIC_LINK_QUERY, TIMER};
 use crate::nt_named_create::{symbolic_link_create, OBJ_OPENLINK};
 
 const STATUS_SUCCESS: u64 = 0;
@@ -25,6 +25,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         NtService::NtOpenSection => Some((NtObjectType::Section, &SECTION)),
         NtService::NtOpenSemaphore => Some((NtObjectType::Semaphore, &SEMAPHORE)),
         NtService::NtOpenTimer => Some((NtObjectType::Timer, &TIMER)),
+        NtService::NtOpenIoCompletion => Some((NtObjectType::CompletionPort, &IO_COMPLETION)),
         NtService::NtCreateSymbolicLinkObject | NtService::NtOpenSymbolicLinkObject | NtService::NtQuerySymbolicLinkObject => None,
         _ => return None,
     };

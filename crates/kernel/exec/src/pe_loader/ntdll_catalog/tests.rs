@@ -21,3 +21,11 @@ fn an_export_name_selects_the_service_its_index_selects() {
         assert_eq!(service_for_export(name), service_for_index(index), "{}", core::str::from_utf8(name).unwrap());
     }
 }
+
+/// The completion-port open and query services are published, so the
+/// runtime's stubs for them reach the kernel instead of being refused.
+#[test]
+fn the_completion_port_open_and_query_services_are_published() {
+    assert_eq!(service_for_export(b"NtOpenIoCompletion"), Some(syscall::nt::NtService::NtOpenIoCompletion));
+    assert_eq!(service_for_export(b"NtQueryIoCompletion"), Some(syscall::nt::NtService::NtQueryIoCompletion));
+}

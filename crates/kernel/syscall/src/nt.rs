@@ -449,6 +449,10 @@ pub enum NtService {
     /// Bind (`a2` = 1) or release (`a2` = 0) display window `a1` as a client
     /// surface of window `a0` (`31gb§2`).
     BindClientSurface = 604,
+    /// Open a named completion port `(handle_out, access, attributes)`.
+    NtOpenIoCompletion = 605,
+    /// Query a completion port `(handle, class, buffer, length, return_length)`.
+    NtQueryIoCompletion = 606,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -1152,6 +1156,8 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 602 { return Some(NtCall { service: NtService::NtSetDefaultUILanguage, args }); }
     if service == 603 { return Some(NtCall { service: NtService::DwmExtendFrame, args }); }
     if service == 604 { return Some(NtCall { service: NtService::BindClientSurface, args }); }
+    if service == 605 { return Some(NtCall { service: NtService::NtOpenIoCompletion, args }); }
+    if service == 606 { return Some(NtCall { service: NtService::NtQueryIoCompletion, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
         1 => NtService::FreeVirtualMemory,
@@ -1345,7 +1351,7 @@ pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
         NtService::RtlAddAccessDeniedObjectAce => Err(Errno::Enosys),
         NtService::RtlAddAuditAccessObjectAce => Err(Errno::Enosys),
         NtService::RtlAddMandatoryAce => Err(Errno::Enosys),
-        NtService::RtlAcquireSRWLockExclusive | NtService::RtlAcquireSRWLockShared | NtService::RtlReleaseSRWLockExclusive | NtService::RtlReleaseSRWLockShared | NtService::RtlTryAcquireSRWLockExclusive | NtService::RtlWakeConditionVariable | NtService::RtlAddFunctionTable | NtService::RtlDeleteFunctionTable | NtService::RtlInstallFunctionTableCallback | NtService::RtlCompareString | NtService::RtlCopyUnicodeString | NtService::RtlEqualUnicodeString | NtService::RtlComputeCrc32 | NtService::RtlImageRvaToSection | NtService::RtlIsCurrentProcess | NtService::Wcslwr | NtService::NtAlertThreadByThreadId | NtService::NtAlertMultipleThreadByThreadId | NtService::NtWaitForAlertByThreadId | NtService::NtCreateKeyedEvent | NtService::NtOpenKeyedEvent | NtService::NtWaitForKeyedEvent | NtService::NtReleaseKeyedEvent | NtService::NtGetCurrentProcessorNumber | NtService::NtAreMappedFilesTheSame | NtService::NtContinueEx | NtService::NtGetNextThread | NtService::NtInitializeNlsFiles | NtService::NtSetDefaultLocale | NtService::NtSetDefaultUILanguage => Err(Errno::Enosys),
+        NtService::RtlAcquireSRWLockExclusive | NtService::RtlAcquireSRWLockShared | NtService::RtlReleaseSRWLockExclusive | NtService::RtlReleaseSRWLockShared | NtService::RtlTryAcquireSRWLockExclusive | NtService::RtlWakeConditionVariable | NtService::RtlAddFunctionTable | NtService::RtlDeleteFunctionTable | NtService::RtlInstallFunctionTableCallback | NtService::RtlCompareString | NtService::RtlCopyUnicodeString | NtService::RtlEqualUnicodeString | NtService::RtlComputeCrc32 | NtService::RtlImageRvaToSection | NtService::RtlIsCurrentProcess | NtService::Wcslwr | NtService::NtAlertThreadByThreadId | NtService::NtAlertMultipleThreadByThreadId | NtService::NtWaitForAlertByThreadId | NtService::NtCreateKeyedEvent | NtService::NtOpenKeyedEvent | NtService::NtWaitForKeyedEvent | NtService::NtReleaseKeyedEvent | NtService::NtGetCurrentProcessorNumber | NtService::NtAreMappedFilesTheSame | NtService::NtContinueEx | NtService::NtGetNextThread | NtService::NtInitializeNlsFiles | NtService::NtSetDefaultLocale | NtService::NtSetDefaultUILanguage => Err(Errno::Enosys), NtService::NtOpenIoCompletion | NtService::NtQueryIoCompletion => Err(Errno::Enosys),
         NtService::RtlAddRefActivationContext => Err(Errno::Enosys),
         NtService::RtlAllocateAndInitializeSid => Err(Errno::Enosys),
         NtService::RtlAreAllAccessesGranted => Err(Errno::Enosys),

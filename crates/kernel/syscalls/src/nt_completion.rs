@@ -11,7 +11,7 @@ const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_TIMEOUT: u64 = 0x0000_0102;
 /// A remover whose port lost its last handle while it waited.
 const STATUS_ABANDONED_WAIT_0: u64 = 0x0000_0080;
-use crate::nt_access::{IO_COMPLETION, IO_COMPLETION_MODIFY_STATE};
+use crate::nt_access::{IO_COMPLETION, IO_COMPLETION_MODIFY_STATE, IO_COMPLETION_QUERY_STATE};
 
 pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == NtService::NtRemoveIoCompletionEx { return Some(remove_io_completion_ex(call)); }
@@ -19,6 +19,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == NtService::CreateIoCompletion { return Some(create_io_completion(call)); }
     if call.service == NtService::SetIoCompletion { return Some(set_io_completion(call)); }
     if call.service == NtService::RemoveIoCompletion { return Some(remove_io_completion(call)); }
+    if call.service == NtService::NtQueryIoCompletion { return Some(query_io_completion(call)); }
     None
 }
 
@@ -143,6 +144,26 @@ fn remove_packets(cur: &sched::Task, request: &crate::nt_obj_sig::RemoveIoComple
             || put_user_u64_at(base, 24, packet.information).is_err() { return STATUS_INVALID_PARAMETER; }
     }
     *removed = packets.len() as u32;
+    STATUS_SUCCESS
+}
+
+/// `NtQueryIoCompletion(handle, class, buffer, length, return_length)`: the
+/// basic class reports the queued packet count in one `ULONG`. The size is
+/// reported before the length is judged; the handle is judged only for an
+/// exact length. # C: O(1)
+fn query_io_completion(call: NtCall) -> u64 {
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    let (buffer, length, return_length) = (call.args.a2, crate::nt_obj_sig::ulong(call.args.a3), call.args.a4);
+    let class = match crate::nt_completion_query::admit(crate::nt_obj_sig::ulong(call.args.a1), buffer, length) { Ok(class) => class, Err(status) => return status };
+    if return_length != 0 && uaccess::put_user_u32(return_length, crate::nt_completion_query::BASIC_INFORMATION_SIZE).is_err() { return crate::nt_completion_query::STATUS_ACCESS_VIOLATION; }
+    if let Some(status) = crate::nt_completion_query::length_status(class, length) { return status; }
+    let table = cur.thread_group.nt_handles();
+    let native = sched::nt_object::NtHandle::from_raw(crate::nt_obj_sig::ulong(call.args.a0));
+    let Some(object) = table.get(native, 0) else { return STATUS_INVALID_HANDLE; };
+    let Some(port) = object.completion() else { return crate::nt_completion_query::STATUS_OBJECT_TYPE_MISMATCH; };
+    if table.get(native, IO_COMPLETION_QUERY_STATE).is_none() { return STATUS_ACCESS_DENIED; }
+    if uaccess::put_user_u32(buffer, port.depth().min(u32::MAX as usize) as u32).is_err() { return crate::nt_completion_query::STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
 }
 
