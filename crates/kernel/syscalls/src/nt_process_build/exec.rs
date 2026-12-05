@@ -71,23 +71,23 @@ pub(crate) fn exec_image(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<crat
     let Some(command_line) = crate::nt_process_start::command_line::build(&argv) else { return -(syscall::errno::Errno::E2big.as_i32() as i64); };
     // The main image is an image section like any other: a placeholder or
     // runtime-marked file lays out the runtime module (`31p§3`).
-    let blob = match crate::nt_image_section::select_image_bytes(bprm.file.blob.clone(), unix_path.as_bytes(), Some(&runtime.unixlib)) {
-        Ok(blob) => blob, Err(_) => return enoexec,
+    let (blob, pages) = match crate::nt_image_section::select_image_bytes(bprm.file.blob.clone(), &file, unix_path.as_bytes(), Some(&runtime.unixlib)) {
+        Ok(selected) => selected, Err(_) => return enoexec,
     };
-    let start = Start { image_path: &image_path, unix_path: &unix_path, blob: &blob, file, vp, command_line: &command_line, environment: &environment };
+    let start = Start { image_path: &image_path, unix_path: &unix_path, blob: &blob, pages, file, vp, command_line: &command_line, environment: &environment };
     match commit(cur, start, runtime) { Ok(()) => 0, Err(rc) => rc }
 }
 
 /// One exec start's inputs, owned by the caller.
 struct Start<'a> {
-    image_path: &'a str, unix_path: &'a str, blob: &'a [u8], file: vfs::FileRef, vp: &'a vfs::VfsPath,
+    image_path: &'a str, unix_path: &'a str, blob: &'a [u8], pages: vfs::FileRef, file: vfs::FileRef, vp: &'a vfs::VfsPath,
     command_line: &'a str, environment: &'a [(String, String)],
 }
 
 /// Commit one start in place: the task becomes the NT process.
 /// # C: O(image + N_vmas)
 fn commit(cur: &sched::Task, start: Start<'_>, runtime: ProcessRuntime) -> Result<(), i64> {
-    let Start { image_path: path, unix_path, blob, file, vp, command_line, environment } = start;
+    let Start { image_path: path, unix_path, blob, pages, file, vp, command_line, environment } = start;
     let exec_vp = Some(vp);
     let environment: Vec<(&str, &str)> = environment.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
     let table = cur.thread_group.nt_handles();
@@ -99,7 +99,7 @@ fn commit(cur: &sched::Task, start: Start<'_>, runtime: ProcessRuntime) -> Resul
     let params = elf_load::process_env::NtProcessParameters { current_directory: &directory,
         console_handle: crate::nt_condrv_policy::INITIAL_CONSOLE_HANDLE,
         standard_handles: stdio.as_ref().map_or(defaults.standard_handles, |stdio| stdio.raw), ..defaults };
-    let request = ImageRequest { path, blob, file: Some(file), command_line, environment: &environment, params: &params, initial: true };
+    let request = ImageRequest { path, blob, file: Some(file), pages: Some(pages), command_line, environment: &environment, params: &params, initial: true };
     let prepared = match super::prepare::prepare(cur, request, &runtime,
         cur.tgid.load(core::sync::atomic::Ordering::Acquire), cur.tid, true) {
         Ok(prepared) => prepared,

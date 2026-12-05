@@ -70,6 +70,9 @@ pub(crate) struct ImageRequest<'a> {
     pub blob: &'a [u8],
     /// The file `blob` was read from, for the debug events that name it.
     pub file: Option<vfs::FileRef>,
+    /// The file `blob` is (a runtime-marked file lays out another file's
+    /// bytes), whose pages the image view maps.
+    pub pages: Option<vfs::FileRef>,
     pub command_line: &'a str,
     pub environment: &'a [(&'a str, &'a str)],
     pub params: &'a elf_load::process_env::NtProcessParameters<'a>,
@@ -81,10 +84,12 @@ pub(crate) struct ImageRequest<'a> {
 /// `replace_current = true`; a child uses `false` and receives a fresh
 /// address space. # C: O(image + N_vmas)
 pub(crate) fn prepare(cur: &sched::Task, request: ImageRequest<'_>, runtime: &super::runtime::ProcessRuntime, process_id: u32, thread_id: u32, replace_current: bool) -> Result<alloc::boxed::Box<PreparedPeProcess>, i64> {
-    let ImageRequest { path, blob, file, command_line, environment, params, initial } = request;
+    let ImageRequest { path, blob, file, pages, command_line, environment, params, initial } = request;
     let catalog = &*runtime.catalog;
     let bootstrap = &*runtime.bootstrap;
-    let files = elf_load::pe_runtime_loader::ImageFiles { image: file, runtime: runtime.runtime_file.clone() };
+    let files = elf_load::pe_runtime_loader::ImageFiles { image: file, runtime: runtime.runtime_file.clone(),
+        image_pages: pages.as_ref().map(crate::nt_image_section::image_pages),
+        runtime_pages: runtime.runtime_pages.as_ref().map(crate::nt_image_section::image_pages) };
     const STACK_BYTES: usize = 8 * 1024 * 1024;
     // The runtime's thread-start path scrubs a fixed extent below the startup
     // context before it resumes; the initial stack has to carry it.

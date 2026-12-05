@@ -81,31 +81,32 @@ pub fn materialize_view(image: &Image<'_>) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     out.try_reserve_exact(image.size_of_image as usize).map_err(|_| Error::Einval)?;
     out.resize(image.size_of_image as usize, 0);
-    for span in view_layout(image)? {
-        if span.file_bytes == 0 { continue; }
-        let at = span.rva as usize;
-        let to = at.checked_add(span.file_bytes as usize).ok_or(Error::Einval)?;
-        let from = span.file_offset as usize;
-        let from_end = from.checked_add(span.file_bytes as usize).ok_or(Error::Einval)?;
-        out.get_mut(at..to).ok_or(Error::Einval)?
-            .copy_from_slice(image.raw.get(from..from_end).ok_or(Error::Einval)?);
-    }
+    crate::image_pages::fill_view(&view_layout(image)?, 0, &mut out, |off, dst| {
+        let from = usize::try_from(off).map_err(|_| Error::Einval)?;
+        let to = from.checked_add(dst.len()).ok_or(Error::Einval)?;
+        dst.copy_from_slice(image.raw.get(from..to).ok_or(Error::Einval)?);
+        Ok(())
+    })?;
     Ok(out)
 }
 
 fn align_up(value: u32, align: u32) -> Option<u32> { value.checked_add(align - 1).map(|v| v & !(align - 1)) }
 
-/// Everything an image-attributed section object retains about its image: the
-/// byte image one view maps, where each span of it goes, the record a section
-/// query answers with, and the base the image asked for.
+/// Everything an image-attributed section object retains about its image:
+/// where each span of a view goes, which view pages are the file's own pages
+/// (`image_pages`), the record a section query answers with, and the base the
+/// image asked for. No bytes: a view maps the file and reads its private pages
+/// from it.
 pub struct ImageSection {
-    pub bytes: alloc::sync::Arc<[u8]>, pub spans: Vec<ViewSpan>,
+    pub size: usize, pub spans: Vec<ViewSpan>, pub runs: Vec<crate::image_pages::ViewRun>,
     pub information: crate::image_info::ImageInformation, pub preferred_base: u64, pub entry_rva: u32,
+    /// The record a mapping-information server reply carries.
+    pub server: crate::server_image::ServerImage,
 }
 
 impl ImageSection {
     /// The section extent, which for an image is SizeOfImage. # C: O(1)
-    pub fn size(&self) -> usize { self.bytes.len() }
+    pub fn size(&self) -> usize { self.size }
     /// Whether a view based here sits at the image's preferred base. # C: O(1)
     pub fn at_preferred_base(&self, base: u64) -> bool { base == self.preferred_base }
     /// The image information a query of a view based here reports. # C: O(1)
@@ -122,9 +123,19 @@ impl ImageSection {
 
 /// Build the image section one file's bytes describe. # C: O(SizeOfImage)
 pub fn image_section(blob: &[u8], file_size: u64) -> Result<ImageSection, Error> {
+    let mut section = image_layout(blob, file_size)?;
+    let view = materialize_view(&crate::parser::parse(blob)?)?;
+    section.runs = crate::image_pages::view_runs(&view, &section.spans, blob)?;
+    Ok(section)
+}
+
+/// The image section without its page plan (`runs` empty), for a view that
+/// plans its own pages after fixups (a process start). # C: O(N_sections)
+pub fn image_layout(blob: &[u8], file_size: u64) -> Result<ImageSection, Error> {
     let parsed = crate::parser::parse(blob)?;
     let information = crate::image_info::image_information(&parsed, file_size)?;
     let spans = view_layout(&parsed)?;
-    let bytes: alloc::sync::Arc<[u8]> = materialize_view(&parsed)?.into();
-    Ok(ImageSection { bytes, spans, information, preferred_base: parsed.image_base, entry_rva: parsed.entry_rva })
+    let server = crate::server_image::server_image(&parsed, file_size)?;
+    Ok(ImageSection { size: parsed.size_of_image as usize, spans, runs: Vec::new(), information,
+        preferred_base: parsed.image_base, entry_rva: parsed.entry_rva, server })
 }

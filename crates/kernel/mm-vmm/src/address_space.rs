@@ -41,6 +41,8 @@ pub use lifecycle::UnpublishedRoot;
 mod mdwe;
 mod mempolicy;
 mod mmap_ops;
+mod mmap_view;
+pub use mmap_view::ViewPiece;
 mod huge_split;
 mod layout;
 mod limits;

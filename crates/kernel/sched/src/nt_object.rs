@@ -5,6 +5,7 @@
 //! - namespace: named-object namespace and publication.
 //! - handle: process-local handle allocation; values are (slot + 1) << 2.
 //! - file_share/file_delete: Windows file sharing and delete disposition.
+//! - image_map: an image file's shared map address, held by its sections and views.
 //! - file_open: one NT open of an inode: open count, byte-range lock identity, release per process.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - condrv: console device server, console and screen-buffer objects.
@@ -33,6 +34,7 @@ mod file_open;
 #[allow(dead_code)]
 mod file_share;
 mod handle;
+pub mod image_map;
 mod identity;
 mod io_cancel;
 mod job;

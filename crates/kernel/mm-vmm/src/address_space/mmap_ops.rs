@@ -12,7 +12,12 @@ use super::layout::{end_of, is_aligned, validate_aligned, validate_len};
 use super::limits::MMAP_TOP;
 use super::AddressSpace;
 
-enum MdweMode {
+/// The NT allocation a new VMA belongs to: none, its own (it is the origin),
+/// or one placed earlier at the given base.
+#[derive(Clone, Copy)]
+pub(super) enum Origin { None, Own, At(UserVirtAddr) }
+
+pub(super) enum MdweMode {
     Check,
     Admitted(MdweAdmission),
     Preserve,
@@ -130,7 +135,7 @@ impl AddressSpace {
     /// # C: as [`Self::mmap_with_may_at`]
     pub fn mmap_nt_region(&self, placement: MmapPlacement, len: usize, prot: VmaProt, may_prot: VmaProt,
         flags: VmaFlags, backing: VmaBacking) -> Result<UserVirtAddr, MmapError> {
-        self.mmap_with_may_at_inner(placement, len, prot, may_prot, flags, backing, None, MdweMode::Check, true)
+        self.mmap_with_may_at_inner(placement, len, prot, may_prot, flags, backing, None, MdweMode::Check, Origin::Own)
     }
 
     /// Place one VMA and retain the open description that established it.
@@ -148,7 +153,7 @@ impl AddressSpace {
         vm_file: Option<VmaFileRef>,
     ) -> Result<UserVirtAddr, MmapError> {
         self.mmap_with_may_at_inner(
-            placement, len, prot, may_prot, flags, backing, vm_file, MdweMode::Check, false,
+            placement, len, prot, may_prot, flags, backing, vm_file, MdweMode::Check, Origin::None,
         )
     }
 
@@ -185,7 +190,7 @@ impl AddressSpace {
     ) -> Result<UserVirtAddr, MmapError> {
         self.mmap_with_may_at_inner(
             placement, len, prot, may_prot, flags, backing, vm_file,
-            MdweMode::Admitted(admission), false,
+            MdweMode::Admitted(admission), Origin::None,
         )
     }
 
@@ -211,7 +216,7 @@ impl AddressSpace {
         };
         self.mmap_with_may_at_inner_locked(
             tree, retired, placement, len, prot, may_prot, flags, backing, None,
-            MdweMode::Preserve, Some(source), false,
+            MdweMode::Preserve, Some(source), Origin::None,
         ).map_err(|error| match error {
             MmapError::Vmm(error) => error,
             MmapError::Exists => Error::Inval,
@@ -229,21 +234,21 @@ impl AddressSpace {
         backing: VmaBacking,
         vm_file: Option<VmaFileRef>,
         mdwe: MdweMode,
-        region: bool,
+        origin: Origin,
     ) -> Result<UserVirtAddr, MmapError> {
         // Both the incoming backing (including rejection) and displaced mappings
         // outlive the write guard. Their final file release can enter filesystem I/O.
         let mut retired = Vec::new();
         let mut tree = self.vmas.write();
         self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, placement, len, prot, may_prot,
-            flags, &backing, vm_file.as_ref(), mdwe, None, region)
+            flags, &backing, vm_file.as_ref(), mdwe, None, origin)
     }
 
     /// The same insertion transaction with the VMA write guard supplied by a
     /// compound operation such as `mremap`. No nested lock acquisition is
     /// permitted while that operation owns the mm transaction.
     #[allow(clippy::too_many_arguments)]
-    fn mmap_with_may_at_inner_locked(
+    pub(super) fn mmap_with_may_at_inner_locked(
         &self,
         tree: &mut VmaTree,
         retired: &mut Vec<Vma>,
@@ -256,7 +261,7 @@ impl AddressSpace {
         vm_file: Option<&VmaFileRef>,
         mdwe: MdweMode,
         source: Option<(&Vma, UserVirtAddr)>,
-        region: bool,
+        origin: Origin,
     ) -> Result<UserVirtAddr, MmapError> {
         validate_len(len)?;
         // Linux `mmap_region`: `vm_flags |= mm->def_flags`, so an
@@ -285,38 +290,7 @@ impl AddressSpace {
             MmapPlacement::AdvisoryAligned { align, .. } => align.max(1),
             _ => 1,
         });
-        let aligned_for_backing = |h: UserVirtAddr| h.as_u64() & (align - 1) == 0;
-
-        let (start_va, replace_end) = match placement {
-            MmapPlacement::Fixed(h) => {
-                validate_aligned(h)?;
-                if !aligned_for_backing(h) { return Err(Error::Inval.into()); }
-                let end = end_of(h, len_u64)?;
-                (h, Some(end))
-            }
-            MmapPlacement::FixedNoReplace(h) => {
-                validate_aligned(h)?;
-                if !aligned_for_backing(h) { return Err(Error::Inval.into()); }
-                let end = end_of(h, len_u64)?;
-                if !hole_clear(&tree, h, end) { return Err(MmapError::Exists); }
-                (h, None)
-            }
-            MmapPlacement::Advisory(hint) | MmapPlacement::AdvisoryAligned { hint, .. } => {
-                let from_hint = match hint {
-                    Some(h) if is_aligned(h) && aligned_for_backing(h) => {
-                        end_of(h, len_u64).ok().and_then(|end| {
-                            if hole_clear(&tree, h, end) { Some(h) } else { None }
-                        })
-                    }
-                    _ => None,
-                };
-                let start = match from_hint {
-                    Some(h) => h,
-                    None => self.unmapped_area_aligned(&tree, len_u64, align).ok_or(Error::NoMem)?,
-                };
-                (start, None)
-            }
-        };
+        let (start_va, replace_end) = self.place(tree, placement, len_u64, align)?;
 
         let end_va = end_of(start_va, len_u64)?;
         if !crate::mmap_hook::admit_mmap_addr(start_va.as_u64()) {
@@ -378,9 +352,9 @@ impl AddressSpace {
         } else {
             let mut vma = Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing.clone());
             vma.vm_file = vm_file.map(alloc::sync::Arc::clone);
-            // An NT allocation is its own origin from birth, so the insertion
-            // cannot merge it into a neighbour it does not belong to.
-            if region { vma.mapping_origin = Some(start_va); }
+            // An NT allocation's members carry its origin from birth, so the
+            // insertion cannot merge one into a neighbour it does not belong to.
+            vma.mapping_origin = match origin { Origin::None => None, Origin::Own => Some(start_va), Origin::At(base) => Some(base) };
             vma
         };
         tree.insert(added.clone()).map_err(|_| Error::Inval)?;
@@ -397,5 +371,43 @@ impl AddressSpace {
             name, dev, ino,
         );
         Ok(start_va)
+    }
+    /// The start one placement selects for `len` bytes on an `align` granule,
+    /// and the end of the range a replacing placement clears. # C: O(log N) hint; O(N) hole search
+    pub(super) fn place(&self, tree: &VmaTree, placement: MmapPlacement, len_u64: u64, align: u64)
+        -> Result<(UserVirtAddr, Option<UserVirtAddr>), MmapError> {
+        let aligned_for_backing = |h: UserVirtAddr| h.as_u64() & (align - 1) == 0;
+
+        let (start_va, replace_end) = match placement {
+            MmapPlacement::Fixed(h) => {
+                validate_aligned(h)?;
+                if !aligned_for_backing(h) { return Err(Error::Inval.into()); }
+                let end = end_of(h, len_u64)?;
+                (h, Some(end))
+            }
+            MmapPlacement::FixedNoReplace(h) => {
+                validate_aligned(h)?;
+                if !aligned_for_backing(h) { return Err(Error::Inval.into()); }
+                let end = end_of(h, len_u64)?;
+                if !hole_clear(tree, h, end) { return Err(MmapError::Exists); }
+                (h, None)
+            }
+            MmapPlacement::Advisory(hint) | MmapPlacement::AdvisoryAligned { hint, .. } => {
+                let from_hint = match hint {
+                    Some(h) if is_aligned(h) && aligned_for_backing(h) => {
+                        end_of(h, len_u64).ok().and_then(|end| {
+                            if hole_clear(tree, h, end) { Some(h) } else { None }
+                        })
+                    }
+                    _ => None,
+                };
+                let start = match from_hint {
+                    Some(h) => h,
+                    None => self.unmapped_area_aligned(tree, len_u64, align).ok_or(Error::NoMem)?,
+                };
+                (start, None)
+            }
+        };
+        Ok((start_va, replace_end))
     }
 }
