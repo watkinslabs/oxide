@@ -99,7 +99,14 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     // DXVK's modules replace the runtime's copies there; each listed
     // program's entry is staged only once its install is verified.
     let installed = apps::stage(root_img)?;
-    for (desktop, name) in &installed { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "application desktop entry", "0100644")?; }
+    for (desktop, name) in &installed.desktops { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "application desktop entry", "0100644")?; }
+    // The installed layers' load orders, which machine setup records as the
+    // account DllOverrides (`31p§3`); none installed leaves no list.
+    let _ = dbg(root_img, &format!("rm {}", winlayout::DLL_OVERRIDES));
+    if !installed.overrides.is_empty() {
+        let list = write_smoke("dll-overrides", &installed.overrides.iter().map(|line| format!("{line}\n")).collect::<String>())?;
+        stage_file(root_img, &list, winlayout::DLL_OVERRIDES, "DLL load order list", "0100644")?;
+    }
     // Every entry is in place: rebuild the database the desktop reads them through.
     desktop_db::refresh(root_img, DESKTOP_DIR, PE_MIME_TYPE, PE_HANDLER_FILE)?;
     let _ = dbg(root_img, &format!("rm {DOS_DRIVE_Z}"));

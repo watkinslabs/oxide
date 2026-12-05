@@ -25,6 +25,10 @@ app|puzzles|Simon Tatham's Portable Puzzle Collection|20261129.8291b01|MIT|https
 # renderer of the supported host offers: 3.x also requires
 # VK_KHR_load_store_op_none and VK_KHR_maintenance6.
 root|dxvk|dxvk-2.7.1/x64
+# override|app id|load order of every module the app installs into the system
+# folder. DXVK's installer records its modules as native in DllOverrides;
+# without it the system folder's builtin Direct3D modules load instead.
+override|dxvk|native
 # LibreQuake is the free game data vkQuake runs: its id1 directory installs as
 # the id1 game directory beside the engine, where the engine looks for it.
 root|librequake|lite/id1

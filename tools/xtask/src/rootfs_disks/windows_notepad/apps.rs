@@ -7,6 +7,10 @@
 //! not place, so the result is the installed layout, not the portable one.
 //! A `root` row names the archive directory whose contents are the installed
 //! tree, for archives that carry one build per architecture.
+//! An `override` row gives the load order of every module the application
+//! installs into the system folder, as a compatibility layer's own installer
+//! records it in the account `DllOverrides` (`31p§3`); staging lists them in
+//! the image for machine setup.
 //! An `entry` row may end with the program's arguments, as an installer's
 //! shortcut carries them (a game engine naming the game data it runs).
 use std::fs;
@@ -28,13 +32,27 @@ const ENTRY_FIELDS: usize = 5;
 const ENTRY_ARGS_FIELDS: usize = 6;
 const OMIT_FIELDS: usize = 3;
 const ROOT_FIELDS: usize = 3;
+const OVERRIDE_FIELDS: usize = 3;
+/// Module file suffix an `override` row applies to.
+const MODULE_SUFFIX: &str = ".dll";
 /// Archive suffixes a gzip-compressed tar carries; 7z unpacks only the outer gzip layer.
 const TAR_GZ_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Entry { pub name: String, pub program: String, pub categories: String, pub args: Vec<String> }
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct App { pub id: String, pub name: String, pub version: String, pub license: String, pub url: String, pub archive: String, pub sha256: String, pub install: String, pub entries: Vec<Entry>, pub omit: Vec<String>, pub root: Option<String> }
+pub(super) struct App { pub id: String, pub name: String, pub version: String, pub license: String, pub url: String, pub archive: String, pub sha256: String, pub install: String, pub entries: Vec<Entry>, pub omit: Vec<String>, pub root: Option<String>, pub load_order: Option<String> }
+
+/// What staging installed: desktop entries `(host file, entry name)` and
+/// `module=order` load-order lines.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Staged { pub desktops: Vec<(PathBuf, String)>, pub overrides: Vec<String> }
+
+/// A load order value: one or two `n…`/`b…` tokens separated by `,`. # C: O(value)
+fn load_order(text: &str) -> bool {
+    let tokens: Vec<&str> = text.split(',').collect();
+    tokens.len() <= 2 && tokens.iter().all(|token| token.chars().all(|c| c.is_ascii_alphabetic()) && matches!(token.as_bytes().first(), Some(b'n' | b'b')))
+}
 
 /// Characters a desktop-entry quoted argument or a debugfs quoted path cannot carry verbatim.
 fn unquotable(text: &str) -> bool { text.chars().any(|c| matches!(c, '"' | '`' | '$' | '\n' | '\r' | '|')) }
@@ -69,7 +87,7 @@ pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
                 if !url.starts_with("https://") { return Err(at("official url must be https")); }
                 if archive.contains('/') || archive.is_empty() { return Err(at("archive is a bare file name")); }
                 if drive_path(install).is_none() || unquotable(install) { return Err(at("install dir is not a quotable drive path")); }
-                apps.push(App { id: id.into(), name: name.into(), version: version.into(), license: license.into(), url: url.into(), archive: archive.into(), sha256: sha256.into(), install: install.into(), entries: Vec::new(), omit: Vec::new(), root: None });
+                apps.push(App { id: id.into(), name: name.into(), version: version.into(), license: license.into(), url: url.into(), archive: archive.into(), sha256: sha256.into(), install: install.into(), entries: Vec::new(), omit: Vec::new(), root: None, load_order: None });
             }
             "entry" if fields.len() == ENTRY_FIELDS || fields.len() == ENTRY_ARGS_FIELDS => {
                 let (id, name, program, categories) = (fields[1], fields[2], fields[3], fields[4]);
@@ -93,10 +111,26 @@ pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
                 if app.root.is_some() { return Err(at("duplicate root")); }
                 app.root = Some(path.into());
             }
-            _ => return Err(at("row is neither a complete app, entry, omit nor root")),
+            "override" if fields.len() == OVERRIDE_FIELDS => {
+                let [_, id, order] = fields[..] else { unreachable!() };
+                if !load_order(order) { return Err(at("override is a load order of n/b tokens")); }
+                let Some(app) = apps.iter_mut().find(|app| app.id == id) else { return Err(at("override names no earlier app")) };
+                if !format!("{}\\", app.install).eq_ignore_ascii_case(winlayout::SYSTEM32_DOS_PREFIX) { return Err(at("override names an app outside the system folder")); }
+                if app.load_order.is_some() { return Err(at("duplicate override")); }
+                app.load_order = Some(order.into());
+            }
+            _ => return Err(at("row is neither a complete app, entry, omit, root nor override")),
         }
     }
     Ok(apps)
+}
+
+/// `module=order` lines for an app's installed top-level modules, sorted. # C: O(files)
+pub(super) fn override_lines(order: &str, files: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = files.iter().filter(|file| !file.contains('/') && file.len() > MODULE_SUFFIX.len() && file[file.len() - MODULE_SUFFIX.len()..].eq_ignore_ascii_case(MODULE_SUFFIX))
+        .map(|file| format!("{}={order}", file[..file.len() - MODULE_SUFFIX.len()].to_ascii_lowercase())).collect();
+    lines.sort();
+    lines
 }
 
 /// Image path of a Windows drive path: the drive letter directory under the
@@ -189,14 +223,14 @@ fn sha256(path: &Path) -> Option<String> {
 
 /// Install every cached application and return its desktop entries.
 /// # C: O(archive bytes + debugfs writes)
-pub(super) fn stage(image: &Path) -> Result<Vec<(PathBuf, String)>, u8> {
+pub(super) fn stage(image: &Path) -> Result<Staged, u8> {
     let cache = std::env::var_os(CACHE_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CACHE));
     stage_from(image, MANIFEST, &cache)
 }
 
-pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<Vec<(PathBuf, String)>, u8> {
+pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<Staged, u8> {
     let apps = parse(manifest).map_err(|error| { eprintln!("xtask rootfs: Windows apps {error}"); 2u8 })?;
-    let mut desktops = Vec::new();
+    let mut staged = Staged::default();
     for app in &apps {
         let archive = cache.join(format!("{}-{}", app.id, app.version)).join(&app.archive);
         if !archive.is_file() { eprintln!("xtask rootfs: Windows app {} {} skipped: {} absent (fetch {})", app.name, app.version, archive.display(), app.url); continue; }
@@ -224,11 +258,12 @@ pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<V
             let (name, text) = desktop_entry(app, entry);
             let path = PathBuf::from("target/smoke").join(&name);
             fs::write(&path, text).map_err(|_| 1u8)?;
-            desktops.push((path, name));
+            staged.desktops.push((path, name));
         }
+        if let Some(order) = &app.load_order { staged.overrides.extend(override_lines(order, &files)); }
         eprintln!("xtask rootfs: installed Windows app {} {} ({}) files={} at {}", app.name, app.version, app.license, files.len(), app.install);
     }
-    Ok(desktops)
+    Ok(staged)
 }
 
 fn is_regular(image: &Path, path: &str) -> bool {

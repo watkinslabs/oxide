@@ -44,11 +44,12 @@ One definition: `crates/shared/winlayout`. Kernel, image staging, registry servi
 | `PE_MODULE_DIR` / `UNIXLIB_DIR` | `<runtime>/x86_64-windows` / `<runtime>/x86_64-unix` | Wine PE modules / Unix-side libraries |
 | `NT_HOST` | `/usr/local/lib/oxide/nt-host` | native side (§6) |
 | `DATA_DIR` | `/usr/local/share/oxide/windows` | `nls/`, `wine.inf` |
+| `DLL_OVERRIDES` | `/usr/local/share/oxide/windows/dll-overrides` | `module=order` per line: load orders of the layers installed into the system folder |
 | `MACHINE_CONFIG_DIR` | `/var/lib/oxide/windows` | machine hive, Default user hive, installer record |
 | `SETUP_SOCKET` | `/run/oxide/windows/setup/registry.sock` | HKCU endpoint of uid 0 |
 | account endpoint | `/run/user/<uid>/oxide/registry.sock` | HKCU endpoint of every other account (`31ac§3`) |
 
-DXVK's x64 modules are installed into the system folder; the module's load order (`31p§3`) decides whether a process maps them or the builtin.
+DXVK's x64 modules are installed into the system folder; the module's load order (`31p§3`) decides whether a process maps them or the builtin. Its installer's record, each module `native` in `HKCU\Software\Wine\DllOverrides`, is the image's `DLL_OVERRIDES` list: machine setup writes it into the setup account's HKCU before the installer runs, and the Default user hive carries it to every account (`31ac§3`).
 
 ## 5
 

@@ -14,6 +14,9 @@ fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
     }
     let dxvk = apps.iter().find(|app| app.id == "dxvk").unwrap();
     assert_eq!(dxvk.root.as_deref(), Some("dxvk-2.7.1/x64"));
+    // DXVK's modules load instead of the builtin Direct3D modules, as its installer records.
+    assert_eq!(dxvk.load_order.as_deref(), Some("native"));
+    assert!(apps.iter().all(|app| app.id == "dxvk" || app.load_order.is_none()));
     // The game data installs as the engine's id1 game directory.
     let data = apps.iter().find(|app| app.id == "librequake").unwrap();
     assert_eq!((data.root.as_deref(), data.install.as_str()), (Some("lite/id1"), r"C:\Program Files\vkQuake\id1"));
@@ -36,6 +39,13 @@ fn malformed_rows_are_refused() {
     assert!(parse(good).is_ok());
     assert_eq!(parse(&format!("{good}omit|x|sub/a.xml\n")).unwrap()[0].omit, ["sub/a.xml"]);
     assert_eq!(parse(&format!("{good}root|x|pkg-1/x64\n")).unwrap()[0].root.as_deref(), Some("pkg-1/x64"));
+    let system = good.replace("C:\\Program Files\\X", "C:\\windows\\system32");
+    assert_eq!(parse(&format!("{system}override|x|native\n")).unwrap()[0].load_order.as_deref(), Some("native"));
+    assert_eq!(parse(&format!("{system}override|x|n,b\n")).unwrap()[0].load_order.as_deref(), Some("n,b"));
+    for bad in [format!("{good}override|x|native\n"), format!("{system}override|y|native\n"), format!("{system}override|x|\n"), format!("{system}override|x|disabled\n"),
+        format!("{system}override|x|n,b,n\n"), format!("{system}override|x|n b\n"), format!("{system}override|x|native\noverride|x|builtin\n"), format!("{system}override|x|n|b\n")] {
+        assert!(parse(&bad).is_err(), "accepted {bad}");
+    }
     assert_eq!(parse(&format!("{good}entry|x|X|x.exe|Game;|-iwad d/f.wad +set=1\n")).unwrap()[0].entries[0].args, ["-iwad", "d/f.wad", "+set=1"]);
     for bad in [good.replace("|MIT|", "|"), good.replace("https://", "http://"), good.replace("|x.zip|0", "|d/x.zip|0"), good.replace("|0000", "|ABCD"),
         good.replace("C:\\Program Files\\X", "Program Files\\X"), good.replace("Files\\X", "Files\\..\\X"), format!("{good}{good}"),
@@ -49,6 +59,12 @@ fn malformed_rows_are_refused() {
         format!("{good}entry|x|X|x.exe|Game;|a;b\n"), format!("{good}entry|x|X|x.exe|Game;|a|b\n")] {
         assert!(parse(&bad).is_err(), "accepted {bad}");
     }
+}
+
+#[test]
+fn override_lines_name_each_top_level_module() {
+    let files: Vec<String> = ["dxgi.dll", "D3D11.DLL", "readme.txt", "sub/x.dll", ".dll"].iter().map(|f| f.to_string()).collect();
+    assert_eq!(override_lines("native", &files), ["d3d11=native", "dxgi=native"]);
 }
 
 #[test]
@@ -117,7 +133,7 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
     let digest = sha256(&archive).unwrap();
     let manifest = format!("app|fixture|Fixture|1.0|MIT|https://example.invalid/fixture.zip|fixture.zip|{digest}|C:\\Program Files\\Fixture App\nentry|fixture|Fixture|app.exe|Game;\nomit|fixture|portable.xml\napp|absent|Absent|2|MIT|https://example.invalid/a.zip|a.zip|{digest}|C:\\Program Files\\Absent\nentry|absent|Absent|a.exe|Game;\n");
     let image = mkfs(&dir);
-    let desktops = stage_from(&image, &manifest, &cache).unwrap();
+    let desktops = stage_from(&image, &manifest, &cache).unwrap().desktops;
     assert_eq!(desktops.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["oxide-fixture-app.desktop"]);
     for (path, kind) in [("/windows/c/Program Files/Fixture App", "directory"), ("/windows/c/Program Files/Fixture App/plug ins/deep", "directory"), ("/windows/c/Program Files/Fixture App/plug ins/deep/x y.dll", "regular")] {
         let text = stat(&image, path);
@@ -138,7 +154,7 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
     let stale = manifest.replace("omit|fixture|portable.xml", "omit|fixture|gone.xml");
     assert_eq!(stage_from(&image, &stale, &cache), Err(2), "an omit row naming no archive file is stale");
     // Restaging over an existing install replaces it in place.
-    assert_eq!(stage_from(&image, &manifest, &cache).unwrap().len(), 1);
+    assert_eq!(stage_from(&image, &manifest, &cache).unwrap().desktops.len(), 1);
     let wrong = manifest.replacen(&digest, &"0".repeat(64), 1);
     assert_eq!(stage_from(&image, &wrong, &cache), Err(2));
     fs::remove_dir_all(&dir).unwrap();
@@ -172,7 +188,7 @@ fn root_row_installs_one_archive_directory_from_a_gzip_tar() {
     let digest = sha256(&archive).unwrap();
     let manifest = format!("app|pkg|Pkg|1|Zlib|https://example.invalid/pkg-1.tar.gz|pkg-1.tar.gz|{digest}|C:\\Program Files\\Pkg\nroot|pkg|pkg-1/x64\n");
     let image = mkfs(&dir);
-    assert!(stage_from(&image, &manifest, &cache).unwrap().is_empty());
+    assert_eq!(stage_from(&image, &manifest, &cache).unwrap(), Staged::default());
     let out = dir.join("dumped.dll");
     assert!(Command::new("debugfs").arg("-R").arg(format!("dump \"/windows/c/Program Files/Pkg/d3d11.dll\" {}", out.display())).arg(&image).output().unwrap().status.success());
     assert_eq!(fs::read(&out).unwrap(), b"MZ x64 d3d11");
@@ -181,5 +197,11 @@ fn root_row_installs_one_archive_directory_from_a_gzip_tar() {
         assert!(!stat(&image, absent).contains("Type:"), "{absent} must not be installed");
     }
     assert_eq!(stage_from(&image, &manifest.replace("pkg-1/x64", "pkg-1/arm64"), &cache), Err(2), "a root the archive lacks is stale");
+    // Installed into the system folder with an override row, each installed module takes the order.
+    let layer = manifest.replace("C:\\Program Files\\Pkg", "C:\\windows\\system32") + "override|pkg|native\n";
+    let staged = stage_from(&image, &layer, &cache).unwrap();
+    assert_eq!(staged.overrides, ["d3d11=native", "dxgi=native"]);
+    assert!(staged.desktops.is_empty());
+    assert!(stat(&image, "/windows/c/windows/system32/d3d11.dll").contains("Type: regular"));
     fs::remove_dir_all(&dir).unwrap();
 }

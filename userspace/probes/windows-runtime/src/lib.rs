@@ -5,7 +5,7 @@
 //! rendering), `desktop_bridge` (the compositor bridge a parentless start
 //! binds), `initial_environment` (the registry layer of a parentless
 //! start's environment, built at init). Machine scope: `machine_setup`, `profile`, `profile_list`,
-//! `default_profile`, `display_driver`, `audio_endpoints`, `service_ready`.
+//! `default_profile`, `display_driver`, `audio_endpoints`, `dll_overrides`, `service_ready`.
 
 pub mod native_loader;
 pub mod native_thread;
@@ -18,6 +18,7 @@ pub mod profile;
 pub mod profile_list;
 pub mod display_driver;
 pub mod audio_endpoints;
+pub mod dll_overrides;
 pub mod default_profile;
 pub mod machine_setup;
 pub mod service_ready;
