@@ -3,7 +3,8 @@
 //! libraries, Unix-call tables, the kernel-entered loader helper),
 //! `native_thread` (libc thread to NT identity), `native_gdi` (fonts and
 //! rendering), `desktop_bridge` (the compositor bridge a parentless start
-//! binds). Machine scope: `machine_setup`, `profile`, `profile_list`,
+//! binds), `initial_environment` (the registry layer of a parentless
+//! start's environment, built at init). Machine scope: `machine_setup`, `profile`, `profile_list`,
 //! `default_profile`, `display_driver`, `audio_endpoints`, `service_ready`.
 
 pub mod native_loader;
@@ -11,6 +12,7 @@ pub mod native_thread;
 pub mod native_gdi;
 pub use native_loader::{attach_native_thread, NativeLoaderError};
 pub mod desktop_bridge;
+pub mod initial_environment;
 
 pub mod profile;
 pub mod profile_list;

@@ -32,6 +32,11 @@ fn run() -> Result<std::convert::Infallible, String> {
     // No Unix-side object is loaded here: a module's Unix library is opened on
     // demand by the kernel entering the loader helper just registered (`31y§2`).
     let initial = env::var_os(INITIAL_PROCESS).is_some_and(|value| value == "1");
+    // A parentless start layers the registry environment over the block the
+    // exec published, in-process, as the Unix-side loader does at init; a
+    // child's block is its creator's (`31e§5`).
+    #[cfg(target_arch = "x86_64")]
+    if initial { windows_runtime::initial_environment::publish(peb).map_err(|error| format!("initial environment: {error:?}"))?; }
     if windows_runtime::desktop_bridge::binds_desktop(initial, env::var_os("DISPLAY").as_deref()) {
         let session = windows_runtime::desktop_bridge::start().map_err(|error| format!("desktop bridge: {error}"))?;
         // The binding lives as long as this process.

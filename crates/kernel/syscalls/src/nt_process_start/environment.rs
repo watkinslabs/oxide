@@ -2,14 +2,13 @@
 //! environment is the exec's `envp` with the launch variables applied; the
 //! PEB's Windows block is a translation of it layered as the Unix-side loader
 //! builds it: host variables (special names renamed `WINE_HOST_*`, ignored
-//! names dropped), loader-owned dynamic variables, then the registry
-//! environment. A later layer replaces an earlier entry; names compare
-//! case-insensitively and the old entry is removed before the new one is
-//! appended.
+//! names dropped), then loader-owned dynamic variables. The registry layer
+//! follows in the new process, at init (`windows-runtime`
+//! `initial_environment`). A later layer replaces an earlier entry; names
+//! compare case-insensitively and the old entry is removed before the new one
+//! is appended.
 
 use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
-use syscall::registry_path::{ROOT_CURRENT_USER, ROOT_MACHINE};
-use syscall::registry_wire::{REG_EXPAND_SZ, REG_SZ};
 
 /// Host names renamed `WINE_HOST_<name>` because Windows owns them.
 const SPECIAL: &[&str] = &["PATH=", "PWD=", "HOME=", "TEMP=", "TMP=", "TMPDIR=", "XDG_"];
@@ -24,10 +23,6 @@ const SYSTEM_ROOT: &str = "C:\\windows";
 /// Runtime module directory list: one entry, then the terminating name.
 const DLL_DIR_FIRST: &str = "WINEDLLDIR0";
 const DLL_DIR_END: &str = "WINEDLLDIR1";
-const MACHINE_ENV: &str = "System\\CurrentControlSet\\Control\\Session Manager\\Environment";
-const PROFILE_LIST: &str = "Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
-const CURRENT_VERSION: &str = "Software\\Microsoft\\Windows\\CurrentVersion";
-const ACTIVE_COMPUTER_NAME: &str = "System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName";
 
 /// Unix variables every parentless start sets for its native side: the
 /// configuration directory, the architecture, and the Unix library directory
@@ -37,15 +32,6 @@ pub const LAUNCH_VARIABLES: [(&str, &str); 3] = [
     ("WINEARCH", "win64"),
     ("LD_LIBRARY_PATH", winlayout::UNIXLIB_DIR),
 ];
-
-/// One registry value as the registry service enumerates it.
-pub struct RegistryValue { pub name: String, pub kind: u32, pub data: Vec<u8> }
-
-/// Read-only registry view the registry layer consumes.
-pub trait RegistrySource {
-    /// Every value of one key in enumeration order; `None` when absent.
-    fn values(&mut self, root: u8, key: &str) -> Option<Vec<RegistryValue>>;
-}
 
 /// The native side's Unix environment: `envp` entries in order (malformed
 /// entries skipped), then each launch variable replacing any entry of its
@@ -113,6 +99,7 @@ impl Environment {
     }
 
     /// # C: O(entries)
+    #[cfg(test)]
     pub fn get(&self, name: &str) -> Option<&str> {
         self.entries.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
     }
@@ -130,64 +117,6 @@ impl Environment {
         self.set("SystemRoot", Some(SYSTEM_ROOT));
     }
 
-    /// Registry layer: machine, user and volatile environment keys, then the
-    /// profile, program-files and computer-name variables. # C: O(values × entries)
-    pub fn add_registry(&mut self, registry: &mut dyn RegistrySource) {
-        for (root, key) in [(ROOT_MACHINE, MACHINE_ENV), (ROOT_CURRENT_USER, "Environment"), (ROOT_CURRENT_USER, "Volatile Environment")] {
-            for value in registry.values(root, key).unwrap_or_default() { self.add_registry_variable(&value); }
-        }
-        if let Some(profiles) = registry.values(ROOT_MACHINE, PROFILE_LIST) {
-            if let Some(data) = self.lookup(&profiles, "ProgramData") { self.set("ALLUSERSPROFILE", Some(&data)); self.set("ProgramData", Some(&data)); }
-            if let Some(data) = self.lookup(&profiles, "PUBLIC") { self.set("PUBLIC", Some(&data)); }
-        }
-        if let Some(version) = registry.values(ROOT_MACHINE, CURRENT_VERSION) {
-            for (dir, x86, native, plain, w6432) in [
-                ("ProgramFilesDir", "ProgramFilesDir (x86)", "ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"),
-                ("CommonFilesDir", "CommonFilesDir (x86)", "CommonProgramFiles(x86)", "CommonProgramFiles", "CommonProgramW6432"),
-            ] {
-                if let Some(value) = self.lookup(&version, x86) {
-                    self.set(native, Some(&value));
-                    if let Some(value) = self.lookup(&version, dir) { self.set(w6432, Some(&value)); }
-                } else if let Some(value) = self.lookup(&version, dir) { self.set(plain, Some(&value)); }
-            }
-        }
-        if let Some(computer) = registry.values(ROOT_MACHINE, ACTIVE_COMPUTER_NAME) {
-            if let Some(name) = self.lookup(&computer, "ComputerName") { self.set("COMPUTERNAME", Some(&name)); }
-        }
-    }
-
-    /// Empty data is skipped, expandable strings expand against the
-    /// environment built so far, `PATH` appends to an existing `PATH`.
-    fn add_registry_variable(&mut self, value: &RegistryValue) {
-        let Some(mut data) = text(value) else { return; };
-        if data.is_empty() { return; }
-        if value.kind == REG_EXPAND_SZ { data = self.expand(&data); }
-        if value.name.eq_ignore_ascii_case("PATH") { if let Some(path) = self.get("PATH") { data = format!("{path};{data}"); } }
-        self.set(&value.name, Some(&data));
-    }
-
-    fn lookup(&self, values: &[RegistryValue], name: &str) -> Option<String> {
-        let value = values.iter().find(|value| value.name.eq_ignore_ascii_case(name))?;
-        let data = text(value)?;
-        Some(if value.kind == REG_EXPAND_SZ { self.expand(&data) } else { data })
-    }
-
-    /// `%NAME%` references resolve against current entries; unknown names and
-    /// an unterminated reference stay literal. # C: O(source × entries)
-    pub fn expand(&self, source: &str) -> String {
-        let mut out = String::new();
-        let mut rest = source;
-        while let Some(start) = rest.find('%') {
-            out.push_str(&rest[..start]);
-            let tail = &rest[start + 1..];
-            let Some(end) = tail.find('%') else { out.push_str(&rest[start..]); return out; };
-            match self.get(&tail[..end]) { Some(value) => out.push_str(value), None => { out.push('%'); out.push_str(&tail[..end]); out.push('%'); } }
-            rest = &tail[end + 1..];
-        }
-        out.push_str(rest);
-        out
-    }
-
     /// # C: O(1)
     pub fn entries(&self) -> &[(String, String)] { &self.entries }
 }
@@ -199,10 +128,3 @@ fn host_twin_exists(pairs: &[String], text: &str) -> bool {
     pairs.iter().any(|pair| pair.strip_prefix(HOST_PREFIX).is_some_and(|rest| rest.starts_with(&text[..=end])))
 }
 
-/// String payload of a registry value; non-string kinds carry no variable.
-fn text(value: &RegistryValue) -> Option<String> {
-    if !matches!(value.kind, REG_SZ | REG_EXPAND_SZ) || value.data.len() % 2 != 0 { return None; }
-    let units: Vec<u16> = value.data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-    let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
-    String::from_utf16(&units[..end]).ok()
-}

@@ -64,7 +64,7 @@ pub(crate) fn exec_image(cur: &sched::Task, bprm: &elf_load::binprm::Binprm<crat
     let unix = crate::nt_process_start::environment::unix_environment(envp);
     let Some(block) = syscall::nt_unix_environ::encode(unix.iter().map(|(name, value)| (name.as_slice(), value.as_slice()))) else { return enoexec; };
     let runtime = match ProcessRuntime::from_layout(cur, block) { Ok(runtime) => runtime, Err(rc) => return rc };
-    let environment = super::start::windows_environment(&unix, &roots, runtime.registry.as_ref());
+    let environment = super::start::windows_environment(&unix, &roots);
     let argv = crate::nt_process_start::command_line::image_argv(&image_path, &bprm.argv);
     let Some(command_line) = crate::nt_process_start::command_line::build(&argv) else { return -(syscall::errno::Errno::E2big.as_i32() as i64); };
     // The main image is an image section like any other: a placeholder or

@@ -1,8 +1,8 @@
 //! Inputs a parentless start takes from the kernel's NT side (`31e§5`): the
-//! boot generation it waits for, its Windows environment, and the
+//! boot generation it waits for, its Windows environment's exec layers, and the
 //! interactive station and desktop it joins.
 
-use alloc::{string::String, sync::Arc, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use crate::nt_process_start::environment::{account_name, Environment, LoaderNames};
 
 /// Boot event of the object-server generation (`31ab§3`).
@@ -26,12 +26,12 @@ pub(super) fn await_boot(cur: &sched::Task) -> Result<(), i64> {
     }
 }
 
-/// The PEB environment of a parentless start: the Unix environment's
-/// translation, the loader directories as drive names, the account name,
-/// then the registry layer read on the process's own connection.
-/// # C: O(envp + registry values); # Sleeps: yes
-pub(super) fn windows_environment(unix: &[(Vec<u8>, Vec<u8>)], roots: &[crate::nt_dos_drive::DriveRoot],
-    registry: Option<&Arc<sched::nt_object::NtRegistryEndpoint>>) -> Vec<(String, String)> {
+/// The PEB environment the exec publishes for a parentless start: the Unix
+/// environment's translation, the loader directories as drive names and the
+/// account name. The registry layer follows in-process, at init, from the
+/// native side (`31e§5`); the exec does no registry I/O.
+/// # C: O(envp)
+pub(super) fn windows_environment(unix: &[(Vec<u8>, Vec<u8>)], roots: &[crate::nt_dos_drive::DriveRoot]) -> Vec<(String, String)> {
     let name = |path: &str| -> Option<String> {
         let name = crate::nt_file_name::object_name(path, roots);
         (!name.starts_with(crate::nt_file_name::UNIX_PREFIX)).then_some(name)
@@ -42,7 +42,6 @@ pub(super) fn windows_environment(unix: &[(Vec<u8>, Vec<u8>)], roots: &[crate::n
         config_dir: name(winlayout::MACHINE_CONFIG_DIR), dll_dir: name(winlayout::RUNTIME_ROOT) };
     let mut env = Environment::from_host(unix);
     env.add_dynamic(&account_name(unix), &names);
-    if let Some(endpoint) = registry { env.add_registry(&mut crate::nt_registry::environment::EndpointSource::new(endpoint)); }
     env.entries().to_vec()
 }
 
