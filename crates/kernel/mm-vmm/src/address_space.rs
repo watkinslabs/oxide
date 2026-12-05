@@ -149,7 +149,8 @@ pub struct AddressSpace {
     vdso_rt_sigreturn: core::sync::atomic::AtomicU64,
     /// A4-rmap: this AS's own `Weak<Self>`, captured at construction via
     /// `Arc::new_cyclic`. Linux's `vma->vm_mm` back-pointer analogue:
-    /// `mmap` uses it to attach the owning VMA's anon_vma chain edge so
+    /// the first anonymous fault uses it to attach the owning VMA's
+    /// anon_vma chain edge so
     /// `rmap_walk_anon` can enumerate the originating mapping (GAP A4-1
     /// — previously only fork children attached edges, leaving a
     /// never-forked anon page invisible to the rmap walk). `munmap` /

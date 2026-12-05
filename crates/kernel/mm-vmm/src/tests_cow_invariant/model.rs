@@ -42,7 +42,7 @@ thread_local! {
     pub(super) static EXCL: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
     /// A4 rmap model: pa -> the real `Arc<AnonVma>` bound at the fault
     /// (`set_anon_rmap_for_pa`). `check_invariant` walks THIS family's
-    /// real chain edges — the self-edge `AddressSpace::mmap` attaches plus
+    /// real chain edges — the self-edge the first anonymous fault attaches plus
     /// the child edges `fork_cow_pages` attaches — and PTE-checks each
     /// target against `ROOTS`, an rmap-derived mapper count INDEPENDENT of
     /// the mapcount model. Three-way equality (rmap == mapcount == Σ live
@@ -305,14 +305,14 @@ pub(super) fn check_invariant(label: &str) {
     });
     // (5) A4 STRONG rmap invariant: rmap-walk count == mapcount == Σ live
     // PTEs, three INDEPENDENTLY-derived numbers. For each anon frame, walk
-    // its REAL `AnonVma` chain (the self-edge `mmap` attaches + the child
+    // its REAL `AnonVma` chain (the first-fault self-edge + the child
     // edges `fork_cow_pages` attaches) and PTE-check each candidate
     // against `ROOTS`. This is the tier the old harness lacked: the prior
     // checks compared the mapcount MODEL against ROOTS, but both moved in
     // lock-step so a path that under-edged the rmap was invisible. Walking
     // the actual chain surfaces a missing self-edge (GAP A4-1): a
     // never-forked page is mapped (live_pte=1, mapcount=1) yet the chain
-    // yields 0 → FAIL until `mmap` attaches the owning edge.
+    // yields 0 → FAIL until the first fault attaches the owning edge.
     check_rss(label);
     RMAP.with(|rm| {
         for (pa, av) in rm.borrow().iter() {

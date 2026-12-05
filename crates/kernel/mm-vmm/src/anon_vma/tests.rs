@@ -26,6 +26,11 @@ fn family_page_follows_split_remap_and_fork() {
     mm.mmap(Some(uva(high)), 0x3000, VmaProt::READ, VmaFlags::PRIVATE,
         VmaBacking::Anonymous, true).unwrap();
     let index = high / hal::PAGE_SIZE_BYTES + 1;
+    {
+        let mut tree = mm.vmas.write();
+        let live = tree.find_containing_mut(uva(high)).unwrap();
+        mm.ensure_anon_owner(live);
+    }
     let family = mm.vmas.read().find_containing(uva(high)).unwrap().anon_vma.clone().unwrap();
     mm.mprotect(uva(high + 0x1000), 0x1000, VmaProt::WRITE).unwrap();
     let destination = uva(0x5000);

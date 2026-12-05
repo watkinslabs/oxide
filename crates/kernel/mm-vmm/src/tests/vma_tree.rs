@@ -21,6 +21,12 @@ fn insert_find_basic() {
 }
 
 #[test]
+fn untouched_anonymous_mapping_has_no_rmap_owner() {
+    let vma = anon(0x1000, 0x2000, VmaProt::READ | VmaProt::WRITE);
+    assert!(vma.anon_vma.is_none());
+}
+
+#[test]
 fn insert_rejects_degenerate_range() {
     let mut t = VmaTree::new();
     let bad = Vma::new(uva(0x2000), uva(0x2000), VmaProt::READ,

@@ -141,6 +141,12 @@ fn mk_anon_as(start: u64, end: u64) -> Arc<AddressSpace> {
     as_
 }
 
+fn prepare_anon_owner(as_: &Arc<AddressSpace>, va: u64) {
+    let mut tree = as_.vmas.write();
+    let live = tree.find_containing_mut(hal::UserVirtAddr::new(va).unwrap()).unwrap();
+    as_.ensure_anon_owner(live);
+}
+
 fn install_anon_page(as_: &Arc<AddressSpace>, va: u64) {
     let pa = fresh_pa();
     // Demand-fault style: write the leaf directly. We don't bump the
@@ -255,6 +261,7 @@ fn cow_in_place_flip_repeats_no_panic() {
 fn fork_attaches_child_to_anon_vma_chain() {
     reset_pt();
     let parent = mk_anon_as(0x20_0000, 0x20_2000);
+    prepare_anon_owner(&parent, 0x20_0000);
     // Fork using the COW path with a no-op M::translate (no leaves
     // installed — we just want to verify chain attach happens).
     let child = parent
@@ -278,6 +285,7 @@ fn fork_attaches_child_to_anon_vma_chain() {
 fn dropped_child_removed_from_chain_walks() {
     reset_pt();
     let parent = mk_anon_as(0x30_0000, 0x30_2000);
+    prepare_anon_owner(&parent, 0x30_0000);
     let av = {
         let child = parent
             .fork_cow_pages::<HostMmu, _>(0, 0, |_pa| {})
@@ -287,7 +295,7 @@ fn dropped_child_removed_from_chain_walks() {
         Arc::clone(cv.anon_vma.as_ref().unwrap())
     };
     // child Arc dropped here; its weak entry on the chain dangles. A4-1:
-    // the parent's OWN self-edge (attached by `mmap`) survives, so exactly
+    // the parent's OWN self-edge (attached on first touch) survives, so exactly
     // one live target remains. Pre-A4 the parent edge was never attached
     // and this read 0 — that was the rmap-invisibility bug A4 closes.
     assert_eq!(av.live_target_count(), 1,
@@ -298,13 +306,14 @@ fn dropped_child_removed_from_chain_walks() {
 fn repeat_fork_cow_chain_grows_then_settles() {
     reset_pt();
     let parent = mk_anon_as(0x40_0000, 0x40_2000);
+    prepare_anon_owner(&parent, 0x40_0000);
     let mut children: Vec<Arc<AddressSpace>> = Vec::new();
     for _ in 0..5 {
         let c = parent.fork_cow_pages::<HostMmu, _>(0, 0, |_pa| {}).unwrap();
         children.push(c);
     }
     // Pick one child's anon_vma and verify the chain has 6 live targets:
-    // the parent self-edge (A4-1, attached by `mmap`) + one per fork. All
+    // the parent self-edge (A4-1, attached on first touch) + one per fork. All
     // 5 children share the same anon_vma family.
     let av = {
         let tree = children[0].vmas_for_test();
