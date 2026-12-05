@@ -40,6 +40,7 @@ mod tx;
     fn ctx(device_key: DeviceKey) -> Ctx {
         Ctx {
             device_key,
+            longname: alloc::string::String::new(),
             controlq: None,
             hhdm: 0,
             cfg_va: 0,

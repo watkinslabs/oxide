@@ -2,6 +2,8 @@ use super::*;
 
 pub(super) struct Ctx {
     pub device_key: DeviceKey,
+    /// Card long name: the short name and where the device sits.
+    pub longname: alloc::string::String,
     pub controlq: Option<virtio::VirtioSplitQueue>,
     pub hhdm: u64,
     pub cfg_va: u64,
@@ -66,6 +68,12 @@ pub static LAST_EVENT: AtomicU64 = AtomicU64::new(0);
 pub struct SndInstall {
     pub device_key: DeviceKey,
     pub resources: virtio::VirtioResources,
+    /// The virtio device's transport parent: its bus (`Some("pci")`) and
+    /// address (`"0000:00:04.0"`), and the virtio device's own name
+    /// (`"virtio2"`), as the card long name reports them.
+    pub parent_bus: Option<&'static str>,
+    pub parent_addr: alloc::string::String,
+    pub name: alloc::string::String,
 }
 
 #[derive(Clone, Copy)]

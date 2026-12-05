@@ -13,14 +13,17 @@ pub struct CardIdentity {
     pub longname: [u8; LONG_WIDTH],
     pub mixername: [u8; LONG_WIDTH],
     pub components: [u8; COMPONENTS_WIDTH],
-    /// `snd_pcm_info.name` stem; the stream direction is appended by the core.
+    /// `snd_pcm_info.name`, reported unchanged for both stream directions.
     pub pcm_name: [u8; NAME_WIDTH],
+    /// `snd_pcm_info.id`; the PCM name unless the driver names it apart.
+    pub pcm_id: [u8; PCM_ID_WIDTH],
 }
 
 pub const ID_WIDTH: usize = 16;
 pub const NAME_WIDTH: usize = 32;
 pub const LONG_WIDTH: usize = 80;
 pub const COMPONENTS_WIDTH: usize = 128;
+pub const PCM_ID_WIDTH: usize = 64;
 
 fn pad<const N: usize>(src: &[u8]) -> [u8; N] {
     let mut out = [0u8; N];
@@ -36,8 +39,38 @@ impl CardIdentity {
         Self {
             id: pad(id), driver: pad(driver), name: pad(name), longname: pad(longname),
             mixername: pad(mixername), components: pad(components), pcm_name: pad(pcm_name),
+            pcm_id: pad(pcm_name),
         }
     }
+
+    /// Give the PCM device an id distinct from its name. # C: O(PCM_ID_WIDTH)
+    pub fn with_pcm_id(mut self, pcm_id: &[u8]) -> Self { self.pcm_id = pad(pcm_id); self }
+}
+
+/// The card id ALSA derives when a driver names none: the last word of the
+/// short name, keeping only ASCII letters and digits (a leading digit is
+/// replaced by the name's first letter, or `D`), at most 15 bytes.
+/// # C: O(name)
+pub fn id_from_name(name: &[u8]) -> [u8; ID_WIDTH] {
+    let safe = |c: u8| c.is_ascii_alphanumeric();
+    let name = trim(name);
+    let mut word = 0;
+    for i in 0..name.len() {
+        if name[i].is_ascii_whitespace() && name.get(i + 1).copied().is_some_and(safe) { word = i + 1; }
+    }
+    let src = &name[word..];
+    let mut out = [0u8; ID_WIDTH];
+    let mut n = 0;
+    let first = src.iter().position(|&c| safe(c)).unwrap_or(src.len());
+    if src.get(first).is_some_and(u8::is_ascii_digit) {
+        out[0] = if name.first().is_some_and(u8::is_ascii_alphabetic) { name[0] } else { b'D' };
+        n = 1;
+    }
+    for &c in &src[first..] {
+        if n == ID_WIDTH - 1 { break; }
+        if safe(c) { out[n] = c; n += 1; }
+    }
+    out
 }
 
 /// Copy the identity into a `snd_ctl_card_info` at `card`. # C: O(struct size)
@@ -57,20 +90,6 @@ pub(crate) fn trim(field: &[u8]) -> &[u8] {
     let mut end = field.len();
     while end > 0 && field[end - 1] == 0 { end -= 1; }
     &field[..end]
-}
-
-/// `"<pcm_name> <direction>"` for `snd_pcm_info.name`. # C: O(NAME_WIDTH)
-pub(crate) fn pcm_stream_name(ident: &CardIdentity, capture: bool) -> [u8; LONG_WIDTH] {
-    let stem = trim(&ident.pcm_name);
-    let suffix: &[u8] = if capture { b" Capture" } else { b" Playback" };
-    let mut out = [0u8; LONG_WIDTH];
-    let mut n = 0;
-    for &byte in stem.iter().chain(suffix.iter()) {
-        if n == LONG_WIDTH { break; }
-        out[n] = byte;
-        n += 1;
-    }
-    out
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ pub const PCM_START:     u64 = 0x42;
 pub const PCM_DROP:      u64 = 0x43;
 pub const PCM_DRAIN:     u64 = 0x44;
 pub const PCM_PAUSE:     u64 = 0x45;
+pub const PCM_XRUN:      u64 = 0x48;
 pub const PCM_WRITEI:    u64 = 0x50;
 pub const PCM_READI:     u64 = 0x51;
 
@@ -46,6 +47,11 @@ pub const CTL_ELEM_READ:      u64 = 0x12;
 pub const CTL_ELEM_WRITE:     u64 = 0x13;
 pub const CTL_SUBSCRIBE:      u64 = 0x16;
 pub const CTL_TLV_READ:       u64 = 0x1a;
+pub const CTL_ELEM_LOCK:      u64 = 0x14;
+pub const CTL_ELEM_UNLOCK:    u64 = 0x15;
+pub const CTL_ELEM_ADD:       u64 = 0x17;
+pub const CTL_ELEM_REPLACE:   u64 = 0x18;
+pub const CTL_ELEM_REMOVE:    u64 = 0x19;
 pub const CTL_TLV_WRITE:      u64 = 0x1b;
 pub const CTL_TLV_COMMAND:    u64 = 0x1c;
 pub const CTL_PCM_NEXT_DEVICE: u64 = 0x30;
@@ -59,10 +65,21 @@ pub const CTL_ELEM_IFACE_PCM: u32 = 3;
 pub const CTL_ELEM_TYPE_BOOLEAN: u32 = 1;
 pub const CTL_ELEM_TYPE_INTEGER: u32 = 2;
 pub const CTL_ELEM_TYPE_ENUMERATED: u32 = 3;
+pub const CTL_ELEM_TYPE_BYTES: u32 = 4;
+pub const CTL_ELEM_TYPE_IEC958: u32 = 5;
+pub const CTL_ELEM_TYPE_INTEGER64: u32 = 6;
+/// `sizeof(struct snd_aes_iec958)`.
+pub const CTL_IEC958_SIZE: usize = 176;
 pub const CTL_ELEM_ACCESS_READ: u32 = 1 << 0;
 pub const CTL_ELEM_ACCESS_WRITE: u32 = 1 << 1;
 pub const CTL_ELEM_ACCESS_VOLATILE: u32 = 1 << 2;
 pub const CTL_ELEM_ACCESS_TLV_READ: u32 = 1 << 4;
+pub const CTL_ELEM_ACCESS_TLV_WRITE: u32 = 1 << 5;
+pub const CTL_ELEM_ACCESS_INACTIVE: u32 = 1 << 8;
+pub const CTL_ELEM_ACCESS_LOCK: u32 = 1 << 9;
+pub const CTL_ELEM_ACCESS_OWNER: u32 = 1 << 10;
+pub const CTL_ELEM_ACCESS_TLV_CALLBACK: u32 = 1 << 28;
+pub const CTL_ELEM_ACCESS_USER: u32 = 1 << 29;
 pub const CTL_ELEM_ACCESS_READWRITE: u32 = CTL_ELEM_ACCESS_READ | CTL_ELEM_ACCESS_WRITE;
 
 // snd_ctl_elem_info enumerated arm (offsets inside the value union at 80).
@@ -87,6 +104,9 @@ pub const CTL_EVENT_MASK: usize = 4;
 pub const CTL_EVENT_ID: usize = 8;
 pub const CTL_EVENT_MASK_VALUE: u32 = 1 << 0;
 pub const CTL_EVENT_MASK_INFO: u32 = 1 << 1;
+pub const CTL_EVENT_MASK_ADD: u32 = 1 << 2;
+pub const CTL_EVENT_MASK_TLV: u32 = 1 << 3;
+pub const CTL_EVENT_MASK_REMOVE: u32 = !0;
 
 pub const CTL_ELEM_ID_SIZE: usize = 64;
 pub const CEI_NUMID: usize = 0;
@@ -113,6 +133,8 @@ pub const CEINFO_VALUE: usize = 80;
 pub const CEINFO_INTEGER_MIN: usize = 80;
 pub const CEINFO_INTEGER_MAX: usize = 88;
 pub const CEINFO_INTEGER_STEP: usize = 96;
+pub const CEINFO_ENUM_NAMES_PTR: usize = 152;
+pub const CEINFO_ENUM_NAMES_LENGTH: usize = 160;
 
 pub const CTL_ELEM_VALUE_SIZE: usize = 1224;
 pub const CEV_VALUE: usize = 72;
@@ -204,6 +226,9 @@ pub const TSTAMP_TYPE_MONOTONIC_RAW: u32 = 2;
 // sw_params offsets (LP64): avail_min@16, start_threshold@32, boundary@64.
 pub const SWP_AVAIL_MIN: usize = 16;
 pub const SWP_START_THRESHOLD: usize = 32;
+pub const SWP_STOP_THRESHOLD: usize = 40;
+pub const SWP_SILENCE_THRESHOLD: usize = 48;
+pub const SWP_SILENCE_SIZE: usize = 56;
 pub const SWP_BOUNDARY: usize = 64;
 pub const SWP_TSTAMP_MODE: usize = 0;
 pub const SWP_PROTO: usize = 72;

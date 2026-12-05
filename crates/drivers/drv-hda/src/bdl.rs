@@ -26,8 +26,8 @@ impl Geometry {
     pub fn buffer_bytes(&self) -> u32 { self.period_bytes * self.periods }
 }
 
-/// The ring the application negotiated: `buffer_bytes` split into whole
-/// periods of `period_bytes`, both whole 128-byte blocks, inside the
+/// The ring the application negotiated: `buffer_bytes` split into 2 to 32
+/// whole periods of `period_bytes`, both whole 128-byte blocks, inside the
 /// `max_buffer_bytes` DMA area. The hardware ring must be exactly the
 /// application's ring, or the stream position and the mmapped buffer
 /// disagree; anything else is refused. # C: O(1)
@@ -35,7 +35,7 @@ pub fn negotiated(period_bytes: u32, buffer_bytes: u32, max_buffer_bytes: u32) -
     if period_bytes == 0 || period_bytes % PERIOD_ALIGN_BYTES != 0 { return None; }
     if buffer_bytes > max_buffer_bytes || buffer_bytes % period_bytes != 0 { return None; }
     let periods = buffer_bytes / period_bytes;
-    (periods >= MIN_PERIODS).then_some(Geometry { period_bytes, periods })
+    (MIN_PERIODS..=MAX_PERIODS).contains(&periods).then_some(Geometry { period_bytes, periods })
 }
 
 /// Split a contiguous DMA buffer into one BDL entry per period, each raising
@@ -67,16 +67,6 @@ pub fn build(buffer_pa: u64, geometry: &Geometry) -> Option<Vec<Bdle>> {
 pub fn encode(entry: &Bdle) -> [u32; 4] {
     [entry.addr as u32, (entry.addr >> 32) as u32, entry.len,
      if entry.ioc { BDL_IOC } else { 0 }]
-}
-
-/// Free bytes between the hardware's read position and the driver's write
-/// position in a `size`-byte ring, leaving the ring never completely full so
-/// full and empty stay distinguishable.
-/// # C: O(1)
-pub fn writable(size: u32, write: u32, hw_read: u32) -> u32 {
-    if size == 0 { return 0; }
-    let used = write.wrapping_sub(hw_read) % size;
-    size - used - 1
 }
 
 /// Advance a ring offset. # C: O(1)

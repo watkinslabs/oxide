@@ -61,6 +61,13 @@ impl FileOps for SndFileOps {
         Ok(pa.map(|pa| vfs::SharedFrame { pa, map_ref_held: false }))
     }
 
+    /// A control descriptor's last close releases its element locks. # C: O(locks)
+    fn on_release_file(&self, file: &File) {
+        if let Some(data) = file.inode().private::<SndData>() {
+            if data.minor == MINOR_CONTROL { crate::control::release(data.owner, file); }
+        }
+    }
+
     /// Linux `file_can_poll` — this description has a `->poll`. # C: O(1)
     fn can_poll(&self, _file: &vfs::File) -> bool { true }
     fn read(&self, inode: &Inode, _o: u64, b: &mut [u8]) -> KResult<usize> {
@@ -98,14 +105,17 @@ impl FileOps for SndFileOps {
             None => vfs::POLL_IN | vfs::POLL_OUT,
         }
     }
+    fn write_file(&self, file: &File, off: u64, b: &[u8]) -> KResult<usize> {
+        let nonblock = file.flags().contains(vfs::OpenFlags::O_NONBLOCK);
+        pcm_write(file.inode(), b, nonblock).unwrap_or_else(|| self.write(file.inode(), off, b))
+    }
+    fn write_nonblock_file(&self, file: &File, off: u64, b: &[u8]) -> KResult<usize> {
+        pcm_write(file.inode(), b, true).unwrap_or_else(|| self.write(file.inode(), off, b))
+    }
     fn write(&self, inode: &Inode, _o: u64, b: &[u8]) -> KResult<usize> {
         let data = match inode.private::<SndData>() { Some(d) => d, None => return Err(VfsError::Einval) };
         match data.minor {
-            _ if pcm_kind(data.minor).is_some_and(|(_, capture)| !capture) => {
-                if b.is_empty() { return Ok(0); }
-                let n = crate::pcm::write_bytes(data.owner, data.device, b);
-                if n == 0 { Err(VfsError::Eio) } else { Ok(n) }
-            }
+            _ if pcm_kind(data.minor).is_some_and(|(_, capture)| !capture) => pcm_write(inode, b, false).unwrap_or(Err(VfsError::Eio)),
             MINOR_DSP | MINOR_AUDIO => {
                 if b.is_empty() { return Ok(0); }
                 let n = crate::oss::write(data.owner, b);
@@ -115,6 +125,17 @@ impl FileOps for SndFileOps {
             _ => Err(VfsError::Eio),
         }
     }
+}
+
+/// write(2) on a playback PCM node; `None` for any other node.
+/// # C: O(bytes) plus period waits
+fn pcm_write(inode: &Inode, b: &[u8], nonblock: bool) -> Option<KResult<usize>> {
+    let data = inode.private::<SndData>()?;
+    if !pcm_kind(data.minor).is_some_and(|(_, capture)| !capture) { return None; }
+    if b.is_empty() { return Some(Ok(0)); }
+    Some(crate::pcm::write_bytes(data.owner, data.device, b, nonblock).map_err(|rv| {
+        if rv == syscall::restart::restart_sys() { VfsError::Erestartsys } else { VfsError::from_posix_errno(-rv as i32) }
+    }))
 }
 
 /// Linux `snd_ctl_read`: an unsubscribed description is EBADFD, a short
@@ -379,7 +400,8 @@ pub fn handle_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
     let group = (req >> 8) & 0xFF;
     let nr = req & 0xFF;
     Some(match data.minor {
-        _ if pcm_kind(data.minor).is_some_and(|(_, capture)| !capture) && group == PCM_MAGIC => crate::pcm::handle(data.owner, data.card, data.device, nr, arg),
+        _ if pcm_kind(data.minor).is_some_and(|(_, capture)| !capture) && group == PCM_MAGIC =>
+            crate::pcm::ioctl(data.owner, data.card, data.device, nr, arg, file.flags().contains(vfs::OpenFlags::O_NONBLOCK)),
         _ if pcm_kind(data.minor).is_some_and(|(_, capture)| capture) && group == PCM_MAGIC => crate::capture::handle(data.owner, data.card, data.device, nr, arg),
         MINOR_CONTROL if group == CTL_MAGIC => crate::control::handle_open(data.owner, data.card, Some(file), nr, arg),
         MINOR_DSP | MINOR_AUDIO => crate::oss::handle(data.owner, false, req, arg),

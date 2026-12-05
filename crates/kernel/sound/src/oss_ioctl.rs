@@ -6,6 +6,9 @@ use crate::uapi::UserBuf;
 
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
+/// The PCM device /dev/dsp plays through.
+const OSS_DEVICE: crate::ops::PcmDevice = 0;
+
 /// # C: O(1)
 pub(crate) fn set_subdivision(owner: crate::SoundOwnerKey, subdivision: u32) -> i64 {
     if subdivision == 0 {
@@ -56,7 +59,7 @@ pub(crate) fn reset(owner: crate::SoundOwnerKey) -> bool {
         (o.running, o.cap_running)
     };
     if running {
-        if !crate::ops::pcm_trigger(owner, false) || !crate::ops::pcm_hw_free(owner) { return false; }
+        if !crate::pcm::kernel_drop(owner, OSS_DEVICE) { return false; }
         if let Some(o) = OSS.lock().iter_mut().find(|o| o.owner == owner) {
             o.running = false;
         }
@@ -91,8 +94,10 @@ pub fn read(owner: crate::SoundOwnerKey, buf: &mut [u8]) -> usize {
     crate::ops::pcm_recv(owner, buf)
 }
 
-/// /dev/dsp write(2): lazily arm playback then submit.
-/// # C: O(bytes/period × TXQ round-trip)
+/// /dev/dsp write(2): lazily configure and prepare the card's first
+/// playback substream, then write through the PCM core (which starts it and
+/// sleeps for room like any ALSA writer).
+/// # C: O(bytes) plus period waits
 pub fn write(owner: crate::SoundOwnerKey, buf: &[u8]) -> usize {
     if buf.is_empty() { return 0; }
     let (rate, fmt, ch, running) = {
@@ -102,14 +107,13 @@ pub fn write(owner: crate::SoundOwnerKey, buf: &[u8]) -> usize {
     };
     if !running {
         let Some((period, buffer)) = oss_period_buffer(owner) else { return 0; };
-        if !crate::ops::pcm_hw_params(owner, fmt, rate_enum_to_hz(rate), ch, period, buffer) { return 0; }
-        if !crate::ops::pcm_prepare(owner) { return 0; }
-        if !crate::ops::pcm_trigger(owner, true) { return 0; }
+        if !crate::pcm::kernel_hw_params(owner, OSS_DEVICE, fmt, rate_enum_to_hz(rate), ch, period, buffer) { return 0; }
+        if !crate::pcm::kernel_prepare(owner, OSS_DEVICE) { return 0; }
         let mut guard = OSS.lock();
         let Some(o) = guard.iter_mut().find(|o| o.owner == owner) else { return 0; };
         o.running = true;
     }
-    crate::ops::pcm_submit(owner, buf)
+    crate::pcm::kernel_write(owner, OSS_DEVICE, buf)
 }
 
 /// Handle a SNDCTL_DSP_* (`/dev/dsp`, minor=DSP/AUDIO) or SOUND_MIXER_* ioctl.

@@ -16,9 +16,7 @@ fn geometry_is_whole_periods_inside_the_area() {
 #[test]
 fn prefill_before_start_is_kept_and_sent_in_whole_periods() {
     let mut r = Ring::new(1024, 4096, 4096, 128).unwrap();
-    let (off, take) = r.write_span(3000);
-    assert_eq!((off, take), (0, 3000));
-    r.wrote(take);
+    r.set_appl(3000);
     let mut slots = alloc::vec::Vec::new();
     while let Some(slot) = r.next_message() { slots.push(slot); r.sent(); }
     assert_eq!(slots, [0, 1], "the partial third period waits for more data");
@@ -26,15 +24,15 @@ fn prefill_before_start_is_kept_and_sent_in_whole_periods() {
 }
 
 #[test]
-fn a_full_ring_refuses_more_until_the_device_completes() {
+fn a_full_ring_sends_nothing_more_until_the_device_completes() {
     let mut r = Ring::new(1024, 4096, 4096, 128).unwrap();
-    r.wrote(4096);
-    assert_eq!(r.write_span(10).1, 0);
+    r.set_appl(4096);
     while r.next_message().is_some() { r.sent(); }
+    r.set_appl(5120);
+    assert_eq!(r.appl, 4096, "the application cannot run a ring ahead of the hardware");
     assert!(r.completed());
     assert_eq!(r.hw, 1024);
-    assert_eq!(r.write_span(2000), (0, 1024), "the freed first period, after the wrap");
-    r.wrote(1024);
+    r.set_appl(5120);
     assert_eq!(r.next_message(), Some(0), "slot 0 reused after its completion");
 }
 
@@ -42,7 +40,7 @@ fn a_full_ring_refuses_more_until_the_device_completes() {
 fn completions_never_pass_what_was_sent() {
     let mut r = Ring::new(512, 2048, 4096, 128).unwrap();
     assert!(!r.completed());
-    r.wrote(512);
+    r.set_appl(512);
     r.sent();
     assert!(r.completed());
     assert!(!r.completed());

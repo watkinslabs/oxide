@@ -269,8 +269,9 @@ fn sound_data_paths_route_ops_by_explicit_owner() {
     }
     ROUTED.lock().clear();
 
+    pcm::test_setup(owner1, 0);
     assert_eq!(pcm::handle(owner1, 1, 0, uapi::PCM_PREPARE, 0), 0);
-    assert_eq!(pcm::write_bytes(owner1, 0, &[1, 2, 3, 4]), 4);
+    assert_eq!(pcm::write_bytes(owner1, 0, &[1, 2, 3, 4], false), Ok(4));
     assert_eq!(capture::handle(owner1, 1, 0, uapi::PCM_PREPARE, 0), 0);
     let mut input = [0u8; 4];
     assert_eq!(capture::read_bytes(owner1, 0, &mut input), 4);

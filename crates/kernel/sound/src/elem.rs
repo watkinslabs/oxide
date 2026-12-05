@@ -90,6 +90,16 @@ struct Entry {
 }
 
 static ELEMS: Spinlock<Vec<Entry>, ElemLockClass> = Spinlock::new(Vec::new());
+/// Per card, the last numid handed out: numids are never reused.
+static LAST_NUMID: Spinlock<Vec<(crate::SoundOwnerKey, u32)>, ElemLockClass> = Spinlock::new(Vec::new());
+
+fn next_numid(owner: crate::SoundOwnerKey) -> u32 {
+    let mut g = LAST_NUMID.lock();
+    match g.iter_mut().find(|(o, _)| *o == owner) {
+        Some((_, last)) => { *last += 1; *last }
+        None => { g.push((owner, 1)); 1 }
+    }
+}
 
 /// Register one control element for `owner`, returning its numid. A repeat
 /// registration of the same id replaces the description in place, so a
@@ -101,14 +111,42 @@ pub fn register(owner: crate::SoundOwnerKey, desc: ElemDesc) -> u32 {
         entry.desc = desc;
         return entry.numid;
     }
-    let numid = guard.iter().filter(|entry| entry.owner == owner).count() as u32 + 1;
+    let numid = next_numid(owner);
     guard.push(Entry { owner, numid, desc });
     numid
+}
+
+/// Register an element whose id the caller has checked is free; its numid
+/// follows the card's last one. # C: O(1)
+pub(crate) fn register_new(owner: crate::SoundOwnerKey, desc: ElemDesc) -> u32 {
+    let mut guard = ELEMS.lock();
+    let numid = next_numid(owner);
+    guard.push(Entry { owner, numid, desc });
+    numid
+}
+
+/// Set the driver-private discriminator of one element. # C: O(elements)
+pub(crate) fn set_private(owner: crate::SoundOwnerKey, numid: u32, private: u32) {
+    if let Some(e) = ELEMS.lock().iter_mut().find(|e| e.owner == owner && e.numid == numid) { e.desc.private = private; }
+}
+
+/// Add access bits to one element. # C: O(elements)
+pub(crate) fn add_access(owner: crate::SoundOwnerKey, numid: u32, bits: u32) {
+    if let Some(e) = ELEMS.lock().iter_mut().find(|e| e.owner == owner && e.numid == numid) { e.desc.access |= bits; }
+}
+
+/// Remove one element, returning its id. # C: O(elements)
+pub(crate) fn remove(owner: crate::SoundOwnerKey, numid: u32) -> Option<ElemId> {
+    let mut guard = ELEMS.lock();
+    let at = guard.iter().position(|e| e.owner == owner && e.numid == numid)?;
+    Some(guard.remove(at).desc.id)
 }
 
 /// Drop every element belonging to `owner`. # C: O(elements)
 pub fn unregister_card(owner: crate::SoundOwnerKey) {
     ELEMS.lock().retain(|entry| entry.owner != owner);
+    LAST_NUMID.lock().retain(|(o, _)| *o != owner);
+    crate::control_user::unregister_card(owner);
 }
 
 /// Number of elements registered for `owner`. # C: O(elements)

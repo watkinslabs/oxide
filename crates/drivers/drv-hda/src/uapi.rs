@@ -134,6 +134,8 @@ pub const BDL_IOC: u32 = 1 << 0;
 pub const PERIOD_ALIGN_BYTES: u32 = 128;
 /// A ring needs one period in flight and one being refilled.
 pub const MIN_PERIODS: u32 = 2;
+/// Most periods one stream buffer may hold (the controller fragment limit).
+pub const MAX_PERIODS: u32 = 32;
 
 // ---- Stream format (SDxFMT and AC_VERB_SET_STREAM_FORMAT) ----
 pub const FMT_CHAN_MASK: u16 = 0x000f;

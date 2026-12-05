@@ -180,8 +180,7 @@ fn pcm_info(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevic
     }
     let b = match UserBuf::new(arg, PCM_INFO_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
     let Some(ident) = crate::ops::identity(owner) else { return err(Errno::Enodev); };
-    crate::pcm_info::write(&b, card, device, STREAM_CAPTURE, &ident.id,
-                           &crate::identity::pcm_stream_name(&ident, true));
+    crate::pcm_info::write(&b, card, device, STREAM_CAPTURE, &ident);
     0
 }
 
@@ -286,7 +285,7 @@ fn sync_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64
     if flags & SYNC_PTR_APPL == 0 { c.rt.set_appl_ptr(b.r64(SP_CONTROL_APPL_PTR)); }
     if flags & SYNC_PTR_AVAIL_MIN == 0 { c.rt.set_avail_min(b.r64(SP_CONTROL_AVAIL_MIN)); }
     if c.access == ACCESS_MMAP_INTERLEAVED {
-        let committed = crate::ops::pcm_mmap_commit_for(owner, device, true, c.rt.appl_ptr(), c.rt.hw_ptr(),
+        let committed = crate::ops::pcm_ack_for(owner, device, true, c.rt.appl_ptr(), c.rt.hw_ptr(),
                                                         c.frame_bytes, c.buffer_frames);
         if update_locked(c, false).is_none() {
             if let Some(hw) = committed { c.rt.set_hw_ptr(hw); }

@@ -12,7 +12,7 @@ fn pointer(_owner: crate::SoundOwnerKey) -> Option<u64> { Some(POINTER.load(Orde
 static OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: pointer, cap_pointer: pointer,
     config: cfg, pcm_caps: caps, cap_caps: caps, period_bytes: period,
-    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: trigger, cap_hw_free: yes, pcm_recv: recv,
 };
 
@@ -57,6 +57,7 @@ fn playback_status_page_tracks_state_and_hw_ptr_and_control_page_owns_appl_ptr()
     let control = pcm::mmap_frame(owner, 0, uapi::PCM_MMAP_OFFSET_CONTROL).expect("control page");
     assert_eq!(r32(status, uapi::MS_STATE), uapi::STATE_OPEN);
 
+    pcm::test_setup(owner, 0);
     assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_PREPARE, 0), 0);
     assert_eq!(r32(status, uapi::MS_STATE), uapi::STATE_PREPARED, "PREPARE reaches the status page");
 
@@ -112,6 +113,7 @@ fn sync_ptr_takes_the_callers_appl_ptr_unless_asked_to_report_it() {
     let owner = key(0x53);
     install(owner);
     POINTER.store(64, Ordering::Release);
+    pcm::test_setup(owner, 0);
     assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_PREPARE, 0), 0);
     assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_START, 0), 0, "HWSYNC reads the position of a running stream");
     let mut sync = [0u8; uapi::SYNC_PTR_SIZE];

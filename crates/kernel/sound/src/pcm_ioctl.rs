@@ -1,8 +1,8 @@
 use syscall::errno::Errno;
 
 use crate::pcm::pcm_refine::{limits_for, refine_params, Hw};
-use crate::pcm::pcm_state::{is_registered, PCM};
-use crate::pcm_hwptr::Geometry;
+use crate::pcm::pcm_state::{is_registered, with, PCM};
+use crate::pcm::pcm_xfer::{self, update_hw_ptr, update_locked, stop_if};
 use crate::runtime::BOUNDARY;
 use crate::uapi::*;
 
@@ -19,17 +19,11 @@ fn refine(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, b: &UserBu
         if !crate::ops::pcm_hw_params_for(owner, device, r.format, r.rate, r.channels as u8, r.period_bytes, r.buffer_bytes) {
             return err(Errno::Eio);
         }
-        let mut guard = PCM.lock();
-        let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-        p.access = r.access;
-        p.format = r.format;
-        p.rate = r.rate;
-        p.channels = r.channels;
-        p.frame_bytes = r.frame_bytes;
-        p.period_frames = r.period_frames;
-        p.buffer_frames = r.buffer_frames;
-        p.rt.reset_ptrs();
-        p.rt.set_state(STATE_SETUP);
+        let set = with(owner, device, |p| {
+            p.access = r.access;
+            p.configure(r.format, r.rate, r.channels, r.frame_bytes, r.period_frames, r.buffer_frames);
+        });
+        if set.is_none() { return err(Errno::Enodev); }
     }
     0
 }
@@ -45,9 +39,16 @@ pub(crate) fn mmap_frame(owner: crate::SoundOwnerKey, device: crate::ops::PcmDev
     crate::ops::pcm_mmap_frame_for(owner, device, false, offset)
 }
 
-/// Handle one `SNDRV_PCM_IOCTL_*` on the playback substream.
-/// # C: O(1) excluding the blocking transfer in WRITEI
-pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevice, nr: u64, arg: u64) -> i64 {
+/// [`ioctl`] on a blocking descriptor. # C: as [`ioctl`]
+#[cfg(test)]
+pub(crate) fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevice, nr: u64, arg: u64) -> i64 {
+    ioctl(owner, card, device, nr, arg, false)
+}
+
+/// Handle one `SNDRV_PCM_IOCTL_*` on the playback substream; `nonblock` is
+/// the descriptor's O_NONBLOCK.
+/// # C: O(1) excluding the blocking transfer in WRITEI and DRAIN
+pub(crate) fn ioctl(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevice, nr: u64, arg: u64, nonblock: bool) -> i64 {
     match nr {
         PCM_PVERSION => write_int(arg, SNDRV_PCM_VERSION),
         PCM_INFO => pcm_info(owner, card, device, arg),
@@ -60,10 +61,11 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
         PCM_PREPARE => prepare(owner, device),
         PCM_START => start(owner, device),
         PCM_DROP => drop_stream(owner, device),
-        PCM_DRAIN => drain(owner, device),
+        PCM_DRAIN => match pcm_xfer::drain(owner, device, nonblock) { Ok(()) => 0, Err(e) => e.rv() },
+        PCM_XRUN => match pcm_xfer::xrun(owner, device) { Ok(()) => 0, Err(e) => err(e) },
         PCM_PAUSE => pause(owner, device, arg),
         PCM_RESET => reset(owner, device),
-        PCM_HWSYNC => { let _ = update_hw_ptr(owner, device, false); 0 }
+        PCM_HWSYNC => match pcm_xfer::hwsync(owner, device) { Ok(()) => 0, Err(e) => err(e) },
         PCM_DELAY => delay(owner, device, arg),
         PCM_STATUS => pcm_status(owner, device, arg),
         PCM_STATUS_EXT => crate::pcm_channel::status_ext(arg, |arg| pcm_status(owner, device, arg)),
@@ -74,62 +76,23 @@ pub fn handle(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDev
             crate::pcm_channel::channel_area(p.rt.state(), p.channels, p.frame_bytes, mmap, channel)
         }),
         PCM_SYNC_PTR => sync_ptr(owner, device, arg),
-        PCM_WRITEI => writei(owner, device, arg),
+        PCM_WRITEI => writei(owner, device, arg, nonblock),
         PCM_READI => err(Errno::Ebadf),
         _ => err(Errno::Enotty),
     }
 }
 
-/// Raw `write(2)` on the pcm fd.
-/// # C: O(bytes/period × TXQ round-trip)
-pub fn write_bytes(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, buf: &[u8]) -> usize {
-    let (fb, state) = {
-        let guard = PCM.lock();
-        let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return 0; };
-        (p.frame_bytes as u64, p.rt.state())
-    };
-    if state == STATE_OPEN || state == STATE_SETUP { return 0; }
-    if state == STATE_PREPARED {
-        if !crate::ops::pcm_trigger_for(owner, device, true) { return 0; }
-        let mut guard = PCM.lock();
-        let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return 0; };
-        p.rt.time.stamp_trigger();
-        p.rt.set_state(STATE_RUNNING);
+/// Raw `write(2)` on the pcm fd: whole frames only, returning bytes.
+/// # C: O(bytes) plus period waits
+/// # Sleeps: yes, unless `nonblock`
+pub fn write_bytes(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, buf: &[u8], nonblock: bool) -> Result<usize, i64> {
+    let Some((state, fb)) = with(owner, device, |p| (p.rt.state(), u64::from(p.frame_bytes))) else { return Err(err(Errno::Enodev)); };
+    if state == STATE_OPEN { return Err(err(Errno::Ebadfd)); }
+    if fb == 0 || buf.len() as u64 % fb != 0 { return Err(err(Errno::Einval)); }
+    match pcm_xfer::write(owner, device, buf, buf.len() as u64 / fb, nonblock) {
+        Ok(frames) => Ok((frames * fb) as usize),
+        Err(e) => Err(e.rv()),
     }
-    let n = crate::ops::pcm_submit_for(owner, device, buf);
-    if n > 0 { transferred(owner, device, n as u64 / fb.max(1)); }
-    n
-}
-
-/// Account `frames` the application just handed the card. A card that
-/// reports no ring position consumed them synchronously, so `hw_ptr` follows
-/// `appl_ptr`; otherwise the position is re-read. # C: O(1)
-fn transferred(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, frames: u64) {
-    let mut guard = PCM.lock();
-    let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return; };
-    p.rt.advance_appl(frames);
-    if update_locked(owner, p, false).is_none() {
-        let appl = p.rt.appl_ptr();
-        p.rt.set_hw_ptr(appl);
-    }
-}
-
-/// Fold the card's ring position into `hw_ptr` while the stream runs. `None`
-/// when the card reports no position. # C: O(1)
-fn update_locked(owner: crate::SoundOwnerKey, p: &mut crate::pcm::pcm_state::Pcm, elapsed: bool) -> Option<bool> {
-    let pos = crate::ops::pcm_pointer_for(owner, p.device)?;
-    let state = p.rt.state();
-    if state != STATE_RUNNING && state != STATE_DRAINING { return Some(false); }
-    let g = Geometry { buffer: p.buffer_frames.into(), period: p.period_frames.into(), rate: p.rate };
-    Some(p.rt.update_hw_ptr(pos, g, elapsed))
-}
-
-/// Refresh `hw_ptr` from the card's ring position (HWSYNC, STATUS, DELAY,
-/// period elapsed). True when it moved. # C: O(1)
-pub(crate) fn update_hw_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, elapsed: bool) -> bool {
-    let mut guard = PCM.lock();
-    let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return false; };
-    update_locked(owner, p, elapsed).unwrap_or(false)
 }
 
 /// Readiness of a playback descriptor: writable once `avail_min` frames are
@@ -144,7 +107,7 @@ pub(crate) fn poll_mask(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevi
 
 /// SNDRV_PCM_IOCTL_DELAY: frames queued ahead of the hardware.
 fn delay(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
-    let _ = update_hw_ptr(owner, device, false);
+    if let Err(e) = pcm_xfer::hwsync(owner, device) { return err(e); }
     let guard = PCM.lock();
     let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
     write_long(arg, p.rt.delay(p.buffer_frames, false))
@@ -168,18 +131,6 @@ fn pause(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -
     0
 }
 
-/// SNDRV_PCM_IOCTL_DRAIN: play out what is queued, then stop.
-fn drain(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
-    let state = {
-        let guard = PCM.lock();
-        let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-        p.rt.state()
-    };
-    if state == STATE_OPEN { return err(Errno::Ebadfd); }
-    if state == STATE_RUNNING && !crate::ops::pcm_drain_for(owner, device) { return err(Errno::Eio); }
-    drop_stream(owner, device)
-}
-
 /// SNDRV_PCM_IOCTL_RESET: zero the pointers without leaving PREPARED.
 fn reset(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
     let mut guard = PCM.lock();
@@ -196,7 +147,17 @@ fn hw_free(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
     0
 }
 
+/// PREPARE: a paused stream is released and stopped first; a running (or
+/// draining) stream is EBUSY; an XRUN recovers here. # C: O(driver prepare)
 fn prepare(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice) -> i64 {
+    let Some(state) = with(owner, device, |p| p.rt.state()) else { return err(Errno::Enodev); };
+    if state == STATE_PAUSED {
+        let _ = crate::ops::pcm_pause_for(owner, device, false);
+        let _ = crate::ops::pcm_trigger_for(owner, device, false);
+        with(owner, device, |p| p.rt.set_state(STATE_SETUP));
+    }
+    let Some(state) = with(owner, device, |p| p.rt.state()) else { return err(Errno::Enodev); };
+    if let Err(e) = crate::pcm_wait::prepare(state, false) { return err(e); }
     if !crate::ops::pcm_prepare_for(owner, device) { return err(Errno::Eio); }
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
@@ -251,21 +212,42 @@ fn pcm_info(owner: crate::SoundOwnerKey, card: u32, device: crate::ops::PcmDevic
     if caps(owner, device).is_none() || !is_registered(owner) { return err(Errno::Enodev); }
     let b = match UserBuf::new(arg, PCM_INFO_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
     let Some(ident) = crate::ops::identity(owner) else { return err(Errno::Enodev); };
-    crate::pcm_info::write(&b, card, device, STREAM_PLAYBACK, &ident.id,
-                           &crate::identity::pcm_stream_name(&ident, false));
+    crate::pcm_info::write(&b, card, device, STREAM_PLAYBACK, &ident);
     0
 }
 
+/// SW_PARAMS: an unconfigured stream is EBADFD; a zero `avail_min` or an
+/// inconsistent silence pair is EINVAL; a running stream re-checks its
+/// thresholds at once (an `avail` already past the new `stop_threshold` is
+/// XRUN and EPIPE). The boundary is written back either way.
+/// # C: O(1) plus a driver stop
 fn sw_params(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let b = match UserBuf::new(arg, SW_PARAMS_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
-    let st = b.r64(SWP_START_THRESHOLD);
-    let mut guard = PCM.lock();
-    let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-    if let Err(e) = p.rt.time.apply_sw(&b) { return err(e); }
-    p.rt.set_avail_min(b.r64(SWP_AVAIL_MIN));
-    p.start_threshold = if st == 0 { 1 } else { st };
-    b.w64(SWP_BOUNDARY, BOUNDARY);
-    0
+    let r = with(owner, device, |p| {
+        if p.rt.state() == STATE_OPEN { return Err(Errno::Ebadfd); }
+        let (silence_threshold, silence_size) = (b.r64(SWP_SILENCE_THRESHOLD), b.r64(SWP_SILENCE_SIZE));
+        let mut time = p.rt.time;
+        time.apply_sw(&b)?;
+        if b.r64(SWP_AVAIL_MIN) == 0 { return Err(Errno::Einval); }
+        if silence_size >= BOUNDARY { if silence_threshold != 0 { return Err(Errno::Einval); } }
+        else if silence_size > silence_threshold || silence_threshold > u64::from(p.buffer_frames) { return Err(Errno::Einval); }
+        p.rt.time = time;
+        p.rt.set_avail_min(b.r64(SWP_AVAIL_MIN));
+        p.start_threshold = b.r64(SWP_START_THRESHOLD);
+        p.stop_threshold = b.r64(SWP_STOP_THRESHOLD);
+        b.w64(SWP_BOUNDARY, BOUNDARY);
+        let running = matches!(p.rt.state(), STATE_RUNNING | STATE_DRAINING | STATE_PAUSED);
+        let ended = running && crate::ops::pcm_pointer_for(owner, device).is_some() && pcm_xfer::settle(p);
+        Ok(ended)
+    });
+    match r {
+        None => err(Errno::Enodev),
+        Some(Err(e)) => err(e),
+        Some(Ok(stop)) => {
+            stop_if(owner, device, Some(pcm_xfer::Update { moved: false, stop }));
+            if stop { err(Errno::Epipe) } else { 0 }
+        }
+    }
 }
 
 fn pcm_status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
@@ -287,69 +269,48 @@ fn pcm_status(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u
 fn sync_ptr(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
     let b = match UserBuf::new(arg, SYNC_PTR_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
     let flags = b.r32(SP_FLAGS);
-    if flags & SYNC_PTR_HWSYNC != 0 { let _ = update_hw_ptr(owner, device, false); }
+    if flags & SYNC_PTR_HWSYNC != 0 {
+        if let Err(e) = pcm_xfer::hwsync(owner, device) { return err(e); }
+    }
+    let mut stop = false;
     let mut guard = PCM.lock();
     let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
     if flags & SYNC_PTR_APPL == 0 { p.rt.set_appl_ptr(b.r64(SP_CONTROL_APPL_PTR)); }
     if flags & SYNC_PTR_AVAIL_MIN == 0 { p.rt.set_avail_min(b.r64(SP_CONTROL_AVAIL_MIN)); }
     if p.access == ACCESS_MMAP_INTERLEAVED {
-        let committed = crate::ops::pcm_mmap_commit_for(owner, device, false, p.rt.appl_ptr(), p.rt.hw_ptr(),
-                                                        p.frame_bytes, p.buffer_frames);
-        if update_locked(owner, p, false).is_none() {
+        let committed = crate::ops::pcm_ack_for(owner, device, false, p.rt.appl_ptr(), p.rt.hw_ptr(),
+                                                p.frame_bytes, p.buffer_frames);
+        let u = update_locked(owner, p, false);
+        if u.is_none() {
             if let Some(hw) = committed { p.rt.set_hw_ptr(hw); }
         }
+        stop = u.is_some_and(|u| u.stop);
     }
     b.w32(SP_STATUS_STATE, p.rt.state());
     b.w64(SP_STATUS_HW_PTR, p.rt.hw_ptr());
     b.w64(SP_CONTROL_APPL_PTR, p.rt.appl_ptr());
     b.w64(SP_CONTROL_AVAIL_MIN, p.rt.avail_min());
     p.rt.time.write_sync(&b, p.rt.state());
+    drop(guard);
+    stop_if(owner, device, Some(pcm_xfer::Update { moved: false, stop }));
     0
 }
 
-fn writei(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64) -> i64 {
-    let xf = match UserBuf::new(arg, XFERI_SIZE) { Some(b) => b, None => return err(Errno::Efault) };
-    let ubuf = xf.r64(XFERI_BUF);
+/// WRITEI: the result word is zeroed first and carries the frames written;
+/// the ioctl itself returns 0, or the error when nothing was written.
+/// # C: O(frames) plus period waits
+/// # Sleeps: yes, unless `nonblock`
+fn writei(owner: crate::SoundOwnerKey, device: crate::ops::PcmDevice, arg: u64, nonblock: bool) -> i64 {
+    let Some(state) = with(owner, device, |p| p.rt.state()) else { return err(Errno::Enodev); };
+    if state == STATE_OPEN { return err(Errno::Ebadfd); }
+    let Some(xf) = UserBuf::new(arg, XFERI_SIZE) else { return err(Errno::Efault) };
+    xf.w64(XFERI_RESULT, 0);
     let frames = xf.r64(XFERI_FRAMES);
-    let (fb, mut state, start_thr) = {
-        let guard = PCM.lock();
-        let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-        (p.frame_bytes as u64, p.rt.state(), p.start_threshold)
-    };
-    if fb == 0 || frames == 0 { return 0; }
-    let bytes = frames * fb;
-    let src = match UserBuf::new(ubuf, bytes as usize) { Some(b) => b, None => return err(Errno::Efault) };
-    if state == STATE_OPEN || state == STATE_SETUP { return err(Errno::Ebadf); }
-
-    if state == STATE_PREPARED {
-        let appl = {
-            let guard = PCM.lock();
-            let Some(p) = guard.iter().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-            p.rt.appl_ptr()
-        };
-        if appl + frames >= start_thr {
-            if !crate::ops::pcm_trigger_for(owner, device, true) { return err(Errno::Eio); }
-            let mut guard = PCM.lock();
-            let Some(p) = guard.iter_mut().find(|p| p.owner == owner && p.device == device) else { return err(Errno::Enodev); };
-            p.rt.time.stamp_trigger();
-            p.rt.set_state(STATE_RUNNING);
-            state = STATE_RUNNING;
-        }
+    let fb = with(owner, device, |p| u64::from(p.frame_bytes)).unwrap_or(0);
+    let src: Option<UserBuf> = usize::try_from(frames.saturating_mul(fb)).ok().and_then(|n| UserBuf::new(xf.r64(XFERI_BUF), n));
+    let result = pcm_xfer::write(owner, device, &src, frames, nonblock);
+    match result {
+        Ok(n) => { xf.w64(XFERI_RESULT, n); 0 }
+        Err(e) => { xf.w64(XFERI_RESULT, e.rv() as u64); e.rv() }
     }
-    if state != STATE_RUNNING {}
-
-    let mut staged = [0u8; hal::PAGE_SIZE_BYTES as usize];
-    let mut done: u64 = 0;
-    while done < bytes {
-        let chunk = ((bytes - done) as usize).min(staged.len());
-        for i in 0..chunk { staged[i] = src.r8(done as usize + i); }
-        let n = crate::ops::pcm_submit_for(owner, device, &staged[..chunk]);
-        if n == 0 { break; }
-        done += n as u64;
-        if n < chunk { break; }
-    }
-    let wrote_frames = done / fb;
-    transferred(owner, device, wrote_frames);
-    xf.w64(XFERI_RESULT, wrote_frames);
-    if wrote_frames == 0 { err(Errno::Eio) } else { wrote_frames as i64 }
 }

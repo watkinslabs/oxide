@@ -7,8 +7,10 @@ use crate::uapi::*;
 /// Subdevices this core publishes per PCM device.
 const SUBDEVICES: u32 = 1;
 
-/// Fill `snd_pcm_info` for device 0, subdevice 0 of `card`. # C: O(struct size)
-pub(crate) fn write(b: &UserBuf, card: u32, device: u32, stream: i32, id: &[u8], name: &[u8]) {
+/// Fill `snd_pcm_info` for `device`, subdevice 0 of `card`: the PCM id and
+/// name are the device's, identical for both directions. # C: O(struct size)
+pub(crate) fn write(b: &UserBuf, card: u32, device: u32, stream: i32, ident: &crate::CardIdentity) {
+    let (id, name) = (&ident.pcm_id[..], &ident.pcm_name[..]);
     b.zero(0, PCM_INFO_SIZE);
     b.w32(PI_DEVICE, device);
     b.w32(PI_SUBDEVICE, 0);
