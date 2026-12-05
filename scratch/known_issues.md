@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 749** — 735 `OPEN`, 14 `IN-PROGRESS`.
+**Live issue count: 748** — 735 `OPEN`, 13 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1190,6 +1190,5 @@ representation, including every subauthority.
 | KI-1658 | OPEN | INFRA | med | Current main VFS file_f_mode_derivation test expects READ without the constructor's OPENED state and fails even in isolation | On clean detached origin/main 18fd19c99346, cargo test -p vfs tests::file_fd::metadata::file_f_mode_derivation --lib -- --exact fails at metadata.rs:41: left Fmode(READ \| OPENED), right Fmode(READ). B3930 changes only writeback dirtying and ext4 framecache code; the identical isolated failure reproduces before those changes. | vfs |
 | KI-1660 | OPEN | PERF | med | Single-iovec writev pays heap-backed descriptor import overhead on every call | B3930 unchanged survey writev_null median 215.3 ns, 2.74x Linux. The one-entry case imports the descriptor through general owned iovec storage before the null-device write; add bounded inline descriptor storage and retain the general path for larger vectors. | unowned |
 | KI-1661 | OPEN | PERF | high | AF_UNIX sendmsg and recvmsg materialize owned payload storage across the socket hot path | B3930 unchanged survey sendmsg_recvmsg_256 median 1427.6 ns, 3.23x Linux. Call-path audit finds user import into owned payload state followed by receive-side user export; establish direct bounded copy/queue ownership without cloning or re-materializing payloads, preserving blocking and ancillary-data rules. | unowned |
-| KI-1662 | IN-PROGRESS B3932-madvise-range-mutation-fastpath | PERF | high | [CLAIMED B3932-madvise-range-mutation-fastpath 2026-12-05] MADV_DONTNEED range mutation clones mapping state and builds temporary vectors before applying the advice | B3930 unchanged survey madvise_dontneed median 477.9 ns, 4.06x Linux. Audit finds cloned range records and temporary Vec collection in the mutation path; walk and mutate the affected interval once while preserving split/merge and invalidation ordering. | unowned |
 | KI-1663 | OPEN | PERF | med | The openat plus close path remains dominated by repeated pathname and ownership work | B3930 unchanged survey openat_close median 1196.1 ns, 2.74x Linux. Audit the component walk, dentry/inode ownership transitions, fd install and close teardown against the matched Linux operation, then remove redundant lookups and refcount churn with positive controls. | unowned |
 | KI-1664 | OPEN | PERF | high | A one-page mmap plus munmap still performs substantially more range and ownership work than Linux | B3930 unchanged survey mmap_munmap_4k median 2094.5 ns, 2.37x Linux. Audit VMA construction, range-index mutation, cloned metadata, page-table teardown and deferred ownership for the single-page anonymous case; remove repeated full-range work without weakening overlap or TLB ordering. | unowned |
