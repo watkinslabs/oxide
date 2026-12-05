@@ -130,7 +130,7 @@ pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, r
     let status = match code {
         FSCTL_PIPE_LISTEN => return Some(issue(cur, object, &endpoint, IoReport { buffer: 0, ..report }, |op| endpoint.listen(op))),
         FSCTL_PIPE_DISCONNECT => endpoint.disconnect(),
-        FSCTL_PIPE_IMPERSONATE => STATUS_SUCCESS,
+        FSCTL_PIPE_IMPERSONATE => impersonate(cur, endpoint.side()),
         FSCTL_PIPE_PEEK => peek(&endpoint, output, output_length, report.io_status),
         FSCTL_PIPE_TRANSCEIVE => {
             if input_length > MAX_PIPE_IO || output_length > MAX_PIPE_IO { return Some(u64::from(STATUS_INVALID_PARAMETER)); }
@@ -143,6 +143,18 @@ pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, r
         crate::nt_file::write_io_status(report.io_status, 0, 0);
     }
     Some(u64::from(status))
+}
+
+/// `FSCTL_PIPE_IMPERSONATE`: the server thread impersonates at the
+/// impersonation level. The client identity is not carried across the pipe,
+/// so the token is the server process's own (KI-1405). A client end cannot.
+/// # C: O(groups)
+fn impersonate(cur: &sched::Task, side: sched::nt_object::NtPipeSide) -> u32 {
+    if side != sched::nt_object::NtPipeSide::Server { return STATUS_ILLEGAL_FUNCTION; }
+    match sched::nt_object::process_token(cur).duplicate(false, sched::nt_object::SECURITY_IMPERSONATION, &[], &[]) {
+        Ok(token) => { sched::nt_object::set_thread_token(cur, Some(Arc::new(token))); STATUS_SUCCESS }
+        Err(_) => STATUS_ILLEGAL_FUNCTION,
+    }
 }
 
 fn peek(endpoint: &NtPipeEndpoint, output: u64, output_length: usize, io_status: u64) -> u32 {

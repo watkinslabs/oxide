@@ -18,6 +18,8 @@ pub(crate) const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 pub(crate) const STATUS_INVALID_BUFFER_SIZE: u64 = 0xc000_0206;
 pub(crate) const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 
+const CURRENT_EFFECTIVE_TOKEN: u32 = 0xffff_fffa;
+const CURRENT_THREAD_TOKEN: u32 = 0xffff_fffb;
 const CURRENT_PROCESS_TOKEN: u32 = 0xffff_fffc;
 const CURRENT_THREAD: u32 = 0xffff_fffe;
 const CURRENT_PROCESS: u32 = 0xffff_ffff;
@@ -26,12 +28,16 @@ const CURRENT_PROCESS_ALT: u32 = 0x7fff_ffff;
 /// The 32-bit server handle a handle word names. # C: O(1)
 pub(crate) const fn server_handle(raw: u64) -> u32 { raw as u32 }
 
-/// Whether a server handle names an object without a table entry. The two
-/// thread-token values name an object only while the thread impersonates;
-/// threads here never hold an impersonation token, so they are table
-/// lookups (and fail as invalid handles). # C: O(1)
-pub(crate) const fn is_magic(handle: u32) -> bool {
-    matches!(handle, CURRENT_PROCESS_TOKEN | CURRENT_THREAD | CURRENT_PROCESS | CURRENT_PROCESS_ALT)
+/// Whether a server handle names an object without a table entry. The
+/// effective-token value always names one (the thread's or the process's
+/// token); the thread-token value names one only while the thread
+/// impersonates, and is otherwise a table lookup. # C: O(1)
+pub(crate) const fn is_magic(handle: u32, impersonating: bool) -> bool {
+    match handle {
+        CURRENT_PROCESS_TOKEN | CURRENT_EFFECTIVE_TOKEN | CURRENT_THREAD | CURRENT_PROCESS | CURRENT_PROCESS_ALT => true,
+        CURRENT_THREAD_TOKEN => impersonating,
+        _ => false,
+    }
 }
 
 /// Class and length admission, checked before the handle and the record are

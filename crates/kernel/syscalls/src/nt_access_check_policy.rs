@@ -55,6 +55,19 @@ pub fn args(registers: [u64; 6], frame: [u64; 2]) -> Args {
     }
 }
 
+pub const STATUS_NO_IMPERSONATION_TOKEN: u64 = 0xc000_005c;
+pub const STATUS_BAD_IMPERSONATION_LEVEL: u64 = 0xc000_00a5;
+
+/// Only an impersonation token above the anonymous level is used to check
+/// access: a primary token is refused, then an anonymous one. # C: O(1)
+pub fn token_kind(kind: sched::nt_object::TokenKind) -> Result<(), u64> {
+    match kind {
+        sched::nt_object::TokenKind::Primary => Err(STATUS_NO_IMPERSONATION_TOKEN),
+        kind if kind.is_anonymous() => Err(STATUS_BAD_IMPERSONATION_LEVEL),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/nt_access_check_policy.rs"]
 mod tests;

@@ -54,7 +54,7 @@ fn produce(record: Record, cur: &Task, target: &Task) -> (Vec<u8>, Option<u64>) 
         Record::Basic => {
             let exit = group.nt_exit_code.get().unwrap_or(records::STILL_ACTIVE);
             records::process_basic(exit, target.nt_peb(), affinity, config.base_priority as i32,
-                target.tgid.load(Ordering::Acquire) as u64, target.parent_tid.load(Ordering::Acquire) as u64).to_vec()
+                target.tgid.load(Ordering::Acquire) as u64, super::exec_common::parent_id(&target) as u64).to_vec()
         }
         Record::QuotaLimits => records::quota_limits().to_vec(),
         Record::IoCounters => {

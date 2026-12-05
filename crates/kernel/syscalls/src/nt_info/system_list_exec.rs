@@ -181,7 +181,7 @@ fn processes() -> Vec<list::Process> {
         out.push(list::Process {
             create: nt_time_of_boottime(task.start_boottime_ns), user: records::ticks_100ns(user),
             kernel: records::ticks_100ns(system), base_priority: config.base_priority as u32, pid: tgid as u64,
-            parent: task.parent_tid.load(Ordering::Acquire) as u64,
+            parent: super::exec_common::parent_id(&task) as u64,
             handles: task.thread_group.nt_handles().live_handle_count(), session: records::SESSION_ID,
             vm, io: records::io_counters(io), name: list::file_part(&name).to_vec(), threads,
         });

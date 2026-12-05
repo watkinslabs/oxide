@@ -26,9 +26,10 @@ fn own_object(cur: &sched::Task, kind: Source) -> Result<Option<Arc<NtObject>>, 
         Source::Table => None,
         Source::CurrentProcess => Some(table.new_process(cur.thread_group.leader_task().ok_or(STATUS_INVALID_HANDLE)?)),
         Source::CurrentThread => Some(table.new_thread(sched::registry::lookup(cur.tid).ok_or(STATUS_INVALID_HANDLE)?)),
-        Source::ProcessToken | Source::EffectiveToken => Some(crate::nt_token::own_token(cur, table)),
-        // No thread impersonates a token, so the value names no object.
-        Source::ThreadToken => return Err(STATUS_INVALID_HANDLE),
+        Source::ProcessToken => Some(crate::nt_token::own_token_object(cur, crate::nt_token_pseudo::Own::Process)?),
+        Source::EffectiveToken => Some(crate::nt_token::own_token_object(cur, crate::nt_token_pseudo::Own::Effective)?),
+        // Names an object only while the thread impersonates.
+        Source::ThreadToken => Some(crate::nt_token::own_token_object(cur, crate::nt_token_pseudo::Own::Thread)?),
     })
 }
 

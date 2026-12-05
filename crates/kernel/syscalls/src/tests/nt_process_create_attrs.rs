@@ -134,3 +134,19 @@ fn only_a_real_console_handle_is_duplicated_into_the_child() {
     assert!(!console_is_handle((-3i64) as u64), "shell console");
     assert!(!console_is_handle(1 << 40), "not a handle value");
 }
+
+/// A process made under a parent attribute reports that parent, not the
+/// task that issued the creation; one no NT creation made keeps its
+/// creating task's id.
+#[test]
+fn the_reported_parent_is_the_creation_parent() {
+    assert_eq!(reported_parent(40, 77), 40);
+    assert_eq!(reported_parent(0, 77), 77);
+}
+
+/// The parent attribute is selected from the list for the creation to act on.
+#[test]
+fn the_parent_attribute_is_selected() {
+    let record = PsAttribute { attribute: PS_ATTRIBUTE_PARENT_PROCESS, size: 8, value: 0x44, return_length: 0 };
+    assert_eq!(select(&[record], false).parent, Some(0x44));
+}

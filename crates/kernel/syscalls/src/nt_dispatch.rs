@@ -146,8 +146,6 @@ const STATUS_NOT_SAME_OBJECT: u64 = 0xc000_01ac;
 pub(crate) const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const GENERIC_READ: u32 = 0x8000_0000;
 const STATUS_SHARING_VIOLATION: u64 = 0xc000_0043;
-const FILE_MAPPING_ACCESS: u32 = 0x2000_0000;
-const FILE_MAPPING_WRITE: u32 = 0x4000_0000;
 #[cfg(target_os = "oxide-kernel")]
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 #[cfg(target_os = "oxide-kernel")]
@@ -444,6 +442,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             Ok(target) => target, Err(status) => return status,
         };
         if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
+        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
         // The saved PtRegs is the canonical owner for the current task. A
         // remote task needs a scheduler-safe suspended-register snapshot,
         // which does not exist yet; do not report another task's state.
@@ -502,6 +501,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             Ok(target) => target, Err(status) => return status,
         };
         if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
+        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
         // A remote task needs its scheduler-owned stopped-register snapshot;
         // mutating a live task's frame from another CPU would race return.
         if target.tid != cur.tid { return STATUS_NOT_IMPLEMENTED; }
@@ -577,6 +577,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             Ok(target) => target, Err(status) => return status,
         };
         if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
+        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
         let apc = sched::nt_apc::Apc { routine, argument1, argument2, argument3, flags };
         if target.nt_apc_queue.push(apc).is_err() { return STATUS_NO_MEMORY; }
         // Queueing an APC is also a scheduler wakeup event for an alertable
@@ -840,9 +841,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let target = match resolve_thread_target(&cur, thread, &table, THREAD_TERMINATE) {
             Ok(target) => target, Err(error) => return error,
         };
-        if target.tgid.load(core::sync::atomic::Ordering::Acquire) != cur.tgid.load(core::sync::atomic::Ordering::Acquire) {
-            return STATUS_INVALID_HANDLE;
-        }
+        // Any thread the handle grants THREAD_TERMINATE on, in any process.
         sched::nt_exit::terminate_thread(&target, status as u32);
         if thread == CURRENT_THREAD {
             if crate::nt_native_thread::request_termination(&target, status as u32) { return STATUS_SUCCESS; }
@@ -859,6 +858,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let target = match resolve_thread_target(&cur, thread, &table, THREAD_SUSPEND_RESUME) {
             Ok(target) => target, Err(error) => return error,
         };
+        if let Err(status) = crate::nt_thread_lifecycle::suspendable(target.nt_termination.is_complete()) { return status; }
         let previous = match target.nt_suspend() {
             Ok(previous) => previous,
             Err(()) => return STATUS_SUSPEND_COUNT_EXCEEDED,
@@ -1101,7 +1101,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     let file_size = (stat.size as u64).checked_add(hal::PAGE_SIZE_BYTES - 1)
                         .map(|value| value & !(hal::PAGE_SIZE_BYTES - 1)).unwrap_or(0);
                     if file_size == 0 || size < file_size { return STATUS_INVALID_PARAMETER; }
-                    let mapping_access = FILE_MAPPING_ACCESS | if protection.contains(vmm::VmaProt::WRITE) { FILE_MAPPING_WRITE } else { 0 };
+                    let mapping_access = crate::nt_section_share::mapping_claim(0, granted);
                     let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, mapping_access) else { return STATUS_SHARING_VIOLATION; };
                     table.new_file_section_with_share_and_protection(file, size as usize, 0, protection, share)
                 };

@@ -69,7 +69,9 @@ pub use pipe::{uapi as pipe_uapi, Issued as NtPipeIssued, NtPipe, NtPipeConfig, 
     NtPipeLocalInfo, NtPipePeek, NtPipeSide, NtPipeWait, PipeCompletion, PipeOp, PipeResult};
 pub use io_cancel::{IoCancel, IoOwner, STATUS_HANDLES_CLOSED};
 pub use timer::{merge_wait_deadline, timer_expiry_may_have_woken, NtTimer};
-pub use token::{sid_for_id, NtToken, NtTokenGroup, NtTokenPrivilege};
+pub use token::{allocate_luid, effective_token, inherit_process_token, process_token, set_process_token, set_thread_token, sid_for_id, thread_token,
+    BadImpersonationLevel, NtToken, NtTokenGroup, NtTokenPrivilege, TokenKind, SECURITY_ANONYMOUS, SECURITY_DELEGATION, SECURITY_IDENTIFICATION,
+    SECURITY_IMPERSONATION, TOKEN_ELEVATION_TYPE_DEFAULT, TOKEN_ELEVATION_TYPE_FULL, TOKEN_ELEVATION_TYPE_LIMITED};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub use wait_block::{watch_object, watch_process, WaitBlock, WaitBlocks};
 

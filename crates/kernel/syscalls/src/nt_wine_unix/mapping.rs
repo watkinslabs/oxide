@@ -22,7 +22,10 @@ pub(super) fn server_create_mapping(args: u64, request_size: u32, table: &sched:
         let file_size = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).size;
         let size = if requested_size == 0 { file_size } else { requested_size };
         if size == 0 || size < file_size || size > SERVER_MAPPING_MAX_BYTES { return server_reply(args, STATUS_INVALID_PARAMETER); }
-        let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, access) else { return server_reply(args, STATUS_SHARING_VIOLATION); };
+        // The claim is the section kind and the file handle's write right,
+        // never the section's access mask.
+        let claim = crate::nt_section_share::mapping_claim(flags, table.access(file_handle).unwrap_or(0));
+        let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, claim) else { return server_reply(args, STATUS_SHARING_VIOLATION); };
         table.new_file_section_with_share(file, round_mapping_size(size), flags, share)
     };
     server_create_named(args, request_size, table, object, access, SERVER_REPLY_HANDLE)

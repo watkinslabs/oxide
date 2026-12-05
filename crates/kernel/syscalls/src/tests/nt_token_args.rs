@@ -34,3 +34,26 @@ fn a_token_type_is_admitted_by_its_low_half_alone() {
     assert!(!duplicate_type_admitted(0));
     assert!(!duplicate_type_admitted(3));
 }
+
+/// The adjust-privileges length is the previous-state buffer's: it bounds
+/// how many previous entries fit, never the new state.
+#[test]
+fn adjust_length_bounds_only_the_previous_state() {
+    assert_eq!(previous_capacity(false, 1000), 0);
+    assert_eq!(previous_capacity(true, 0), 0);
+    assert_eq!(previous_capacity(true, 3), 0);
+    assert_eq!(previous_capacity(true, 4), 0);
+    assert_eq!(previous_capacity(true, 16), 1);
+    assert_eq!(previous_capacity(true, 4 + 12 * 3 + 11), 3);
+}
+
+/// An empty default DACL clears it; a malformed one is refused.
+#[test]
+fn default_dacl_admission() {
+    assert!(default_dacl_valid(&[]));
+    let mut acl = alloc::vec::Vec::new();
+    ntsec::Acl::new(alloc::vec![]).encode_into(&mut acl).unwrap();
+    assert!(default_dacl_valid(&acl));
+    assert!(!default_dacl_valid(&[9, 0, 8, 0, 0, 0, 0, 0]), "bad revision");
+    assert!(!default_dacl_valid(&[2, 0, 64, 0, 1, 0, 0, 0]), "size beyond the bytes");
+}
