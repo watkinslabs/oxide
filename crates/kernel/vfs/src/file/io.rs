@@ -1,13 +1,11 @@
 extern crate alloc;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
-
 use core::sync::atomic::Ordering;
 
 use crate::file_ops::HoleOrData;
 use crate::types::{FileType, KResult, OpenFlags, VfsError};
 
-use super::{fire_read_hook, fire_write_hook, File, Fmode, SeekFrom, PAGE_SIZE};
+use super::{fire_read_hook, File, Fmode, SeekFrom, PAGE_SIZE};
 
 impl File {
     /// Finish the common VFS half of a queued direct write after the backend
@@ -413,71 +411,6 @@ impl File {
         Ok(total as usize)
     }
 
-    /// `writev(2)` core (Linux `vfs_writev` -> `do_iter_write`): aggregate the
-    /// source buffers into ONE cursor-advancing write, holding `f_pos_lock` for
-    /// the whole walk and advancing `f_pos` ONCE by the total (Linux
-    /// `__fdget_pos`). `O_APPEND` forces the base to i_size ONCE (Linux
-    /// `IOCB_APPEND` for the whole iocb); inter-writer append atomicity is the
-    /// inode lock's job. A short write ends the walk per `iov_iter`; an inode
-    /// error propagates only with no prior progress, else the partial count.
-    /// Empty buffers skipped; O_NONBLOCK → `write_nonblock`. # C: O(sum of buf lens)
-    pub fn write_iter(&self, bufs: &[&[u8]]) -> KResult<usize> {
-        if !self.f_mode.contains(Fmode::WRITE) {
-            return Err(VfsError::Ebadf);
-        }
-        if self.mnt_readonly() {
-            #[cfg(feature = "debug-mnt")]
-            self.trace_write_erofs(b"write_iter");
-            return Err(VfsError::Erofs);
-        }
-        // D27: sb-freeze in-flight writer admission (Linux `file_start_write`);
-        // frozen sb sleeps until thaw. Guard releases on every return path.
-        let _sbw = self.file_start_write()?;
-        let f = self.flags();
-        let nonblock = f.contains(OpenFlags::O_NONBLOCK);
-        let pos_guard = if self.atomic_pos() { Some(self.f_pos_lock.lock()) } else { None };
-        // D37: O_APPEND cross-writer atomicity — hold `i_rwsem` EXCLUSIVE across
-        // the size-read base pick -> the whole vectored write -> pos so two
-        // DIFFERENT open descriptions appending stay mutually atomic (Linux
-        // `IOCB_APPEND` under the append path's inode lock). Acquired after
-        // `f_pos_lock` (35 -> 40, ascending); gated on `atomic_pos` so the
-        // spin-rwsem is never held across a parking non-seekable write.
-        let is_append = f.contains(OpenFlags::O_APPEND);
-        let append_guard = if is_append && self.atomic_pos() { Some(self.inode.inode_lock()) } else { None };
-        // O_APPEND forces the base to i_size ONCE for the whole vectored write.
-        let base = if is_append { self.inode.size() } else { self.pos.load(Ordering::Acquire) };
-        let mut imported = 0u64;
-        let mut capped_bufs: Vec<&[u8]> = Vec::with_capacity(bufs.len());
-        for buf in bufs.iter() {
-            if buf.is_empty() { continue; }
-            let off = base + imported;
-            let capped = match self.write_limit(off, buf.len()) {
-                Ok(n)                 => n,
-                Err(e) if imported == 0 => return Err(e),
-                Err(_)                => break,
-            };
-            if capped == 0 { continue; }
-            let hit_limit = capped < buf.len();
-            capped_bufs.push(&buf[..capped]);
-            imported += capped as u64;
-            if hit_limit { break; }
-        }
-        // D2: dispatch once through the cached `file->f_op` snapshotted at open.
-        // Socket backends thereby preserve one-message semantics for one iovec.
-        let total = if capped_bufs.is_empty() { 0 } else {
-            self.f_op.write_iter_file(self, base, &capped_bufs, nonblock)? as u64
-        };
-        // Same cursor ownership as the scalar path (`FileOps::write_advances_pos`).
-        if self.f_op.write_advances_pos() { self.pos.store(base + total, Ordering::Release); }
-        drop(append_guard); // release i_rwsem (rank 40) before f_pos_lock (rank 35)
-        drop(pos_guard); // release before the (possibly lock-taking) inotify hook
-        if total > 0 {
-            self.file_update_time();
-            fire_write_hook(&self.inode, &self.dentry);
-            self.generic_write_sync(base + total, total as usize, crate::file::SyncMode::default())?;
-        }
-        Ok(total as usize)
-    }
 }
 
 /// RAII pairing for [`SuperBlock::sb_start_write`]/[`SuperBlock::sb_end_write`]

@@ -1,15 +1,12 @@
 // 020 writev — one syscall, one file (docs/53 §0). Moved verbatim from fs.rs.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 #[cfg(test)]
 use crate::socket;
 
-use crate::userbuf::validate_user_buf;
-use crate::userbuf::validate_user_buf_readable;
-use crate::user_mem as um;
+use crate::iov::{import_iovec, IovDir};
+use crate::rwf::UIO_MAXIOV;
 
 #[cfg(target_os = "oxide-kernel")]
 fn current_task() -> Option<&'static sched::Task> { sched::live::current() }
@@ -119,7 +116,6 @@ fn trace_stderr_writev(fd: i32, bytes: &[u8]) {
 /// so the open-file cursor advances atomically across the whole request.
 /// # C: O(iovcnt + sum(iov[i].len))
 pub fn sys_writev(args: &SyscallArgs) -> i64 {
-    const IOV_MAX: u64 = 1024;
     let fd     = args.a0 as i32;
     let iov    = args.a1;
     let iovcnt = args.a2;
@@ -151,7 +147,7 @@ pub fn sys_writev(args: &SyscallArgs) -> i64 {
         cur.account_write_result(ret);
         return ret;
     }
-    if iovcnt > IOV_MAX {
+    if iovcnt > UIO_MAXIOV {
         let ret = -(Errno::Einval.as_i32() as i64);
         cur.account_write_result(ret);
         return ret;
@@ -161,64 +157,33 @@ pub fn sys_writev(args: &SyscallArgs) -> i64 {
         cur.account_write_result(ret);
         return ret;
     }
-    let array_bytes = match iovcnt.checked_mul(16) {
-        Some(v) => v,
-        None    => {
-            let ret = -(Errno::Efault.as_i32() as i64);
-            cur.account_write_result(ret);
-            return ret;
-        }
+    let mut source = match import_iovec(iov, iovcnt, IovDir::Source) {
+        Ok(source) => source,
+        Err(ret) => { cur.account_write_result(ret); return ret; }
     };
-    if iovcnt != 0 {
-        if let Err(rv) = validate_user_buf(iov, array_bytes, 8) {
-            cur.account_write_result(rv);
-            return rv;
-        }
-    }
-    let mut ranges: Vec<(u64, usize)> = Vec::new();
-    let mut imported_total = 0usize;
-    for i in 0..iovcnt {
-        let iov_i = iov + i * 16;
-        let (base, len) = match (um::get_u64(iov_i), um::get_u64(iov_i + 8)) {
-            (Ok(b), Ok(l)) => (b, l),
-            _ => { cur.account_write_result(um::EFAULT); return um::EFAULT; }
-        };
-        if len == 0 { continue; }
-        if let Err(rv) = validate_user_buf_readable(base, len, 1) {
-            cur.account_write_result(rv);
-            return rv;
-        }
-        let remaining = crate::userbuf::MAX_RW_COUNT.saturating_sub(imported_total);
-        if remaining == 0 { break; }
-        let capped = core::cmp::min(len as usize, remaining);
-        imported_total = imported_total.saturating_add(capped);
-        if capped != 0 {
-            ranges.push((base, capped));
-        }
-    }
-    let mut bounce: Vec<Vec<u8>> = Vec::new();
-    for &(base, len) in &ranges {
-        let mut bytes = vec![0u8; len];
-        if uaccess::copy_from_user(&mut bytes, base).is_err() {
-            cur.account_write_result(um::EFAULT);
-            return um::EFAULT;
-        }
-        bounce.push(bytes);
-    }
-    let bufs: Vec<&[u8]> = bounce.iter().map(Vec::as_slice).collect();
     #[cfg(feature = "debug-atexit")]
-    for bytes in &bufs {
-        trace_stderr_writev(fd, bytes);
+    {
+        let trace_bufs = match vfs::WriteSource::copy_prefix(&source,
+            vfs::WriteSource::remaining(&source)) {
+            Ok(bufs) => bufs,
+            Err(e) => { let ret = -(e as i64); cur.account_write_result(ret); return ret; }
+        };
+        for bytes in &trace_bufs { trace_stderr_writev(fd, bytes); }
     }
     #[cfg(all(feature = "debug-stderr", not(feature = "debug-atexit")))]
-    for bytes in &bufs {
-        trace_stderr_echo(fd, bytes);
+    {
+        let trace_bufs = match vfs::WriteSource::copy_prefix(&source,
+            vfs::WriteSource::remaining(&source)) {
+            Ok(bufs) => bufs,
+            Err(e) => { let ret = -(e as i64); cur.account_write_result(ret); return ret; }
+        };
+        for bytes in &trace_bufs { trace_stderr_echo(fd, bytes); }
     }
     // One VFS iterator call owns the complete imported iovec. Record-oriented
     // socket file-ops preserve one-message semantics; streams and regular files
     // use the shared partial-progress iterator.
     let context = socket::SendContext::new(cur);
-    let wr = socket::writev(&context, file.clone(), &bufs);
+    let wr = socket::writev_source(&context, file.clone(), &mut source);
     #[cfg(feature = "debug-udevdb")]
     {
         let rv = match &wr { Ok(n) => *n as i64, Err(e) => -(*e as i64) };

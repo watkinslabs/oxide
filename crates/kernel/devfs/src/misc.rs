@@ -75,6 +75,11 @@ struct NullFileOps;
 impl FileOps for NullFileOps {
     fn read(&self, _i: &Inode, _o: u64, _b: &mut [u8]) -> KResult<usize> { Ok(0) }
     fn write(&self, _i: &Inode, _o: u64, b: &[u8]) -> KResult<usize> { Ok(b.len()) }
+    fn write_source_file(&self, _file: &vfs::File, _off: u64,
+        source: &mut dyn vfs::WriteSource, len: usize, _nonblock: bool) -> KResult<usize> {
+        source.advance(len);
+        Ok(len)
+    }
 }
 /// `/dev/null` inode (1:3 mem/null, `0o666`). # C: O(1)
 pub fn make_null_inode() -> InodeRef { public_char_inode(crate::uapi::INO_NULL, crate::uapi::DEV_MEM_NULL, Arc::new(NullFileOps)) }

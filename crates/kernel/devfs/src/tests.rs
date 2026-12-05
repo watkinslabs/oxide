@@ -7,6 +7,7 @@
 
 mod fileattr;
 mod hotplug;
+mod null_write_source;
 
 /// The devfs tree, the driver registry, and the devtmpfs hooks are kernel-wide
 /// singletons no test can own; every test that mutates them takes this first.

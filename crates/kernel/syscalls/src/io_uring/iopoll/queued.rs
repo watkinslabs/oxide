@@ -119,7 +119,7 @@ fn sink_of(req: &Arc<IoReq>) -> Result<(Sink, usize), Errno> {
             let segs = crate::iov::import_iovec(sqe.addr, sqe.len as u64, dir)
                 .map_err(|_| Errno::Efault)?;
             let total = segs.iter().map(|s| s.1).sum();
-            Ok((Sink::User(segs), total))
+            Ok((Sink::User(segs.into_vec()), total))
         }
         IORING_OP_READ_FIXED | IORING_OP_WRITE_FIXED => {
             let buf = {
