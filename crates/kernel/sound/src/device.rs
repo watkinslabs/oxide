@@ -61,6 +61,13 @@ impl FileOps for SndFileOps {
         Ok(pa.map(|pa| vfs::SharedFrame { pa, map_ref_held: false }))
     }
 
+    /// A control descriptor's last close releases its element locks. # C: O(locks)
+    fn on_release_file(&self, file: &File) {
+        if let Some(data) = file.inode().private::<SndData>() {
+            if data.minor == MINOR_CONTROL { crate::control::release(data.owner, file); }
+        }
+    }
+
     /// Linux `file_can_poll` — this description has a `->poll`. # C: O(1)
     fn can_poll(&self, _file: &vfs::File) -> bool { true }
     fn read(&self, inode: &Inode, _o: u64, b: &mut [u8]) -> KResult<usize> {

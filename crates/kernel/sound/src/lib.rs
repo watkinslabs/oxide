@@ -8,6 +8,7 @@ extern crate alloc;
 // - `windows`: bounded Windows endpoint geometry shared by compatibility adapters.
 // - `identity`: driver-supplied card identity strings in ALSA field widths.
 // - `elem`: driver-registered control (mixer/jack) element registry.
+// - `control_user`: userspace control elements and element locks.
 // - `pcm_info`: the one writer for `struct snd_pcm_info`.
 // - `pcm_time`: PCM timestamp selection and ABI publication.
 // - `mmap`: PCM status/control pages and shared DMA-frame mapping.
@@ -38,6 +39,7 @@ pub mod windows;
 pub mod beep;
 pub mod identity;
 pub mod elem;
+mod control_user;
 pub mod ops;
 mod pcm;
 mod pcm_channel;

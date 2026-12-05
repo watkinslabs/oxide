@@ -47,6 +47,11 @@ pub const CTL_ELEM_READ:      u64 = 0x12;
 pub const CTL_ELEM_WRITE:     u64 = 0x13;
 pub const CTL_SUBSCRIBE:      u64 = 0x16;
 pub const CTL_TLV_READ:       u64 = 0x1a;
+pub const CTL_ELEM_LOCK:      u64 = 0x14;
+pub const CTL_ELEM_UNLOCK:    u64 = 0x15;
+pub const CTL_ELEM_ADD:       u64 = 0x17;
+pub const CTL_ELEM_REPLACE:   u64 = 0x18;
+pub const CTL_ELEM_REMOVE:    u64 = 0x19;
 pub const CTL_TLV_WRITE:      u64 = 0x1b;
 pub const CTL_TLV_COMMAND:    u64 = 0x1c;
 pub const CTL_PCM_NEXT_DEVICE: u64 = 0x30;
@@ -60,10 +65,21 @@ pub const CTL_ELEM_IFACE_PCM: u32 = 3;
 pub const CTL_ELEM_TYPE_BOOLEAN: u32 = 1;
 pub const CTL_ELEM_TYPE_INTEGER: u32 = 2;
 pub const CTL_ELEM_TYPE_ENUMERATED: u32 = 3;
+pub const CTL_ELEM_TYPE_BYTES: u32 = 4;
+pub const CTL_ELEM_TYPE_IEC958: u32 = 5;
+pub const CTL_ELEM_TYPE_INTEGER64: u32 = 6;
+/// `sizeof(struct snd_aes_iec958)`.
+pub const CTL_IEC958_SIZE: usize = 176;
 pub const CTL_ELEM_ACCESS_READ: u32 = 1 << 0;
 pub const CTL_ELEM_ACCESS_WRITE: u32 = 1 << 1;
 pub const CTL_ELEM_ACCESS_VOLATILE: u32 = 1 << 2;
 pub const CTL_ELEM_ACCESS_TLV_READ: u32 = 1 << 4;
+pub const CTL_ELEM_ACCESS_TLV_WRITE: u32 = 1 << 5;
+pub const CTL_ELEM_ACCESS_INACTIVE: u32 = 1 << 8;
+pub const CTL_ELEM_ACCESS_LOCK: u32 = 1 << 9;
+pub const CTL_ELEM_ACCESS_OWNER: u32 = 1 << 10;
+pub const CTL_ELEM_ACCESS_TLV_CALLBACK: u32 = 1 << 28;
+pub const CTL_ELEM_ACCESS_USER: u32 = 1 << 29;
 pub const CTL_ELEM_ACCESS_READWRITE: u32 = CTL_ELEM_ACCESS_READ | CTL_ELEM_ACCESS_WRITE;
 
 // snd_ctl_elem_info enumerated arm (offsets inside the value union at 80).
@@ -88,6 +104,9 @@ pub const CTL_EVENT_MASK: usize = 4;
 pub const CTL_EVENT_ID: usize = 8;
 pub const CTL_EVENT_MASK_VALUE: u32 = 1 << 0;
 pub const CTL_EVENT_MASK_INFO: u32 = 1 << 1;
+pub const CTL_EVENT_MASK_ADD: u32 = 1 << 2;
+pub const CTL_EVENT_MASK_TLV: u32 = 1 << 3;
+pub const CTL_EVENT_MASK_REMOVE: u32 = !0;
 
 pub const CTL_ELEM_ID_SIZE: usize = 64;
 pub const CEI_NUMID: usize = 0;
@@ -114,6 +133,8 @@ pub const CEINFO_VALUE: usize = 80;
 pub const CEINFO_INTEGER_MIN: usize = 80;
 pub const CEINFO_INTEGER_MAX: usize = 88;
 pub const CEINFO_INTEGER_STEP: usize = 96;
+pub const CEINFO_ENUM_NAMES_PTR: usize = 152;
+pub const CEINFO_ENUM_NAMES_LENGTH: usize = 160;
 
 pub const CTL_ELEM_VALUE_SIZE: usize = 1224;
 pub const CEV_VALUE: usize = 72;

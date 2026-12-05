@@ -224,6 +224,9 @@ fn tlv_read_returns_the_db_scale_and_refuses_a_short_buffer() {
 
     put_u32(&mut tlv, CTL_TLV_LENGTH, 4);
     assert_eq!(handle(owner, 0, CTL_TLV_READ, tlv.as_mut_ptr() as u64),
+               -(Errno::Einval.as_i32() as i64), "no room for the type and length words");
+    put_u32(&mut tlv, CTL_TLV_LENGTH, 12);
+    assert_eq!(handle(owner, 0, CTL_TLV_READ, tlv.as_mut_ptr() as u64),
                -(Errno::Enomem.as_i32() as i64));
     disarm(owner);
 }

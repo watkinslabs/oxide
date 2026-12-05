@@ -4,7 +4,7 @@
 // core invents neither.
 //
 // Module manifest:
-// - `control_elem`: ELEM_LIST/INFO/READ/WRITE and TLV_READ marshalling.
+// - `control_elem`: ELEM_LIST/INFO/READ/WRITE, TLV and user-element ioctl marshalling.
 // - `control_event`: the per-card event queue behind SUBSCRIBE_EVENTS.
 
 use syscall::errno::Errno;
@@ -13,7 +13,7 @@ use crate::elem::{ElemId, MAX_ELEM_CHANNELS};
 use crate::identity::write_card_info;
 use crate::uapi::*;
 
-#[path = "control_elem.rs"] mod control_elem;
+#[path = "control_elem.rs"] pub(crate) mod control_elem;
 #[path = "control_event.rs"] pub mod events;
 
 /// Element name the OSS `/dev/mixer` bridge maps its master channel onto.
@@ -119,12 +119,30 @@ pub(crate) fn handle_open(
             Some(file) => subscribe(owner, file, arg),
             None => err(Errno::Ebadfd),
         },
-        CTL_ELEM_INFO => control_elem::info(owner, arg),
+        CTL_ELEM_INFO => control_elem::info(owner, arg, token(file)),
         CTL_ELEM_READ => control_elem::read(owner, arg),
-        CTL_ELEM_WRITE => control_elem::write(owner, arg),
-        CTL_TLV_READ => control_elem::tlv_read(owner, arg),
+        CTL_ELEM_WRITE => control_elem::write(owner, arg, token(file)),
+        CTL_TLV_READ => control_elem::tlv(owner, arg, token(file), false),
+        CTL_TLV_WRITE => control_elem::tlv(owner, arg, token(file), true),
+        CTL_ELEM_ADD | CTL_ELEM_REPLACE => match token(file) {
+            Some(f) => control_elem::add(owner, arg, f, nr == CTL_ELEM_REPLACE),
+            None => err(Errno::Ebadfd),
+        },
+        CTL_ELEM_REMOVE | CTL_ELEM_LOCK | CTL_ELEM_UNLOCK => match token(file) {
+            Some(f) => control_elem::id_op(owner, arg, f, nr),
+            None => err(Errno::Ebadfd),
+        },
         _ => err(Errno::Enotty),
     }
+}
+
+/// The identity of an open control description, for element locks. # C: O(1)
+fn token(file: Option<&vfs::File>) -> Option<usize> { file.map(|f| f as *const vfs::File as usize) }
+
+/// The control description `file` closed: release its element locks.
+/// # C: O(locks)
+pub(crate) fn release(owner: crate::SoundOwnerKey, file: &vfs::File) {
+    if let Some(f) = token(Some(file)) { crate::control_user::release(owner, f); }
 }
 
 /// alsa-lib names its preferred PCM subdevice before every open and fails
