@@ -50,8 +50,10 @@ pub struct SoundOps {
     pub pcm_pause: fn(crate::SoundOwnerKey, bool) -> bool,
     /// Play out what is already queued, then stop.
     pub pcm_drain: fn(crate::SoundOwnerKey) -> bool,
-    /// Frames the hardware has consumed since prepare, when the card can
-    /// report a real position; `None` leaves the core tracking `appl_ptr`.
+    /// Frame position of the hardware inside the ring (`0..buffer`), when
+    /// the card can report one; the core counts laps. `None` leaves the core
+    /// tracking `appl_ptr`. Called with the core's substream lock held, so it
+    /// must not sleep.
     pub pcm_pointer: fn(crate::SoundOwnerKey) -> Option<u64>,
     pub pcm_hw_free: fn(crate::SoundOwnerKey) -> bool,
     pub pcm_submit: fn(crate::SoundOwnerKey, &[u8]) -> usize,
@@ -242,8 +244,11 @@ pub struct PcmDeviceOps {
     /// Status/control pages remain sound-core-owned; this callback is only
     /// for the driver-owned data region.
     pub pcm_mmap_frame: fn(crate::SoundOwnerKey, PcmDevice, bool, u64) -> Option<u64>,
-    /// Commit userspace's mmap pointer movement to a message/DMA transport.
-    /// Native DMA drivers return the existing hardware pointer unchanged.
+    /// Commit userspace's mmap pointer movement to a message/DMA transport
+    /// (`appl`, `hw_ptr`, frame bytes, buffer frames). A transport that
+    /// reports no ring position returns the `hw_ptr` its synchronous transfer
+    /// reached; a card with a position is re-read instead. Called with the
+    /// core's substream lock held.
     pub pcm_mmap_commit: fn(crate::SoundOwnerKey, PcmDevice, bool, u64, u64, u32, u32) -> Option<u64>,
 }
 

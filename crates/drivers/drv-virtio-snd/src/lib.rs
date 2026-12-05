@@ -92,7 +92,8 @@ pub const fn wanted_features() -> u64 {
 }
 
 pub const fn transport_profile() -> virtio::VirtioTransportProfile {
-    virtio::VirtioTransportProfile::snd(wanted_features(), None, Some(raise_event)).with_ring_event_idx()
+    virtio::VirtioTransportProfile::snd(wanted_features(), None, Some(raise_event), Some(tx_interrupt))
+        .with_ring_event_idx()
 }
 
 mod state;
@@ -122,6 +123,9 @@ use lifecycle::{remove_ctx_and_release_event_handler, stop_reset_free};
 use state::{clear_freed_frames_for_tests, freed_frames_for_tests, remove_ctx, test_frame_pa};
 
 mod fmt;
+
+mod tx_irq;
+pub use tx_irq::tx_interrupt;
 
 /// Identity reported through SNDRV_CTL_IOCTL_CARD_INFO. # C: O(1)
 fn identity(_owner: sound::SoundOwnerKey) -> sound::CardIdentity {

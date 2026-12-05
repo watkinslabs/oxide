@@ -15,6 +15,7 @@
 // - `bdl`: buffer descriptor list construction and ring arithmetic.
 // - `ring`: CORB/RIRB pointer arithmetic.
 // - `position`: DMA-position-buffer slot and LPIB fallback decisions.
+// - `period`: stream-completion handoff from the IRQ to period-elapsed work.
 // - `regs`,`transport`,`controller`,`stream`,`card`,`probe`: the kernel-only
 //   MMIO, DMA, interrupt, ALSA-card and PCI-probe layers.
 
@@ -40,6 +41,7 @@ pub mod stream_fmt;
 pub mod bdl;
 pub mod ring;
 pub mod position;
+pub mod period;
 pub mod elemkey;
 mod ownership;
 

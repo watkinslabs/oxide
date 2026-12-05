@@ -134,12 +134,40 @@ pub fn owner_of(key: pci::Bdf) -> Option<sound::SoundOwnerKey> {
     lock_devices().iter().find(|device| device.key == key).map(|device| device.owner)
 }
 
-/// Service one IRQ without acquiring process state. # C: O(devices + responses)
+fn online_device(owner: sound::SoundOwnerKey) -> Option<DeviceHandle> {
+    let device = lock_devices().iter().find(|device| device.owner == owner).cloned()?;
+    device.online.load(Ordering::Acquire).then_some(device)
+}
+
+/// Service one IRQ without acquiring process state: stream completions are
+/// handed to the period work, and the return says whether codec responses
+/// arrived. # C: O(devices + streams + responses)
+/// # Ctx: hard IRQ
 pub fn handle_interrupt(owner: sound::SoundOwnerKey) -> bool {
-    let Some(device) = lock_devices().iter().find(|device| device.owner == owner).cloned()
-        else { return false; };
-    if !device.online.load(Ordering::Acquire) { return false; }
-    device.irq.handle(&device.locks.reg)
+    let Some(device) = online_device(owner) else { return false; };
+    let work = device.irq.handle(&device.locks.reg);
+    if work.periods && !sched::live::queue_work(period_work, owner.raw() as usize) {
+        device.irq.elapsed.unqueue();
+    }
+    work.responses
+}
+
+/// Report every stream completion the interrupt recorded as an elapsed
+/// period; the sound core re-reads the position and wakes pollers.
+/// # C: O(streams) plus the sound core's update per stream
+/// # Ctx: process (workqueue); no lock held
+fn period_work(arg: usize) {
+    let Some(owner) = sound::SoundOwnerKey::from_raw(arg as u32) else { return; };
+    let Some(device) = online_device(owner) else { return; };
+    let (playback, capture) = device.irq.take_elapsed();
+    for number in playback { sound::period_elapsed(owner, number, false); }
+    for number in capture { sound::period_elapsed(owner, number, true); }
+}
+
+/// Frame position inside one PCM device's ring, read without the
+/// controller's process lock. # C: O(devices)
+pub fn pointer(owner: sound::SoundOwnerKey, device: u32, capture: bool) -> Option<u64> {
+    online_device(owner)?.irq.pointer(device, capture)
 }
 
 /// Drain any queued jack events and publish a control notification for each

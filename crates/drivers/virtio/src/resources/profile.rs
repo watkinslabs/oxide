@@ -266,6 +266,7 @@ impl VirtioTransportProfile {
         drv_features: u64,
         q0_handler: Option<fn()>,
         event_handler: Option<fn()>,
+        tx_handler: Option<fn()>,
     ) -> Self {
         Self::new(
             drv_features,
@@ -273,7 +274,7 @@ impl VirtioTransportProfile {
             [
                 None,
                 Some(VirtioQueuePlan::new(1, event_handler, true)),
-                Some(VirtioQueuePlan::new(2, None, true)),
+                Some(VirtioQueuePlan::new(2, tx_handler, true)),
                 Some(VirtioQueuePlan::new(3, None, true)),
                 None,
                 None,

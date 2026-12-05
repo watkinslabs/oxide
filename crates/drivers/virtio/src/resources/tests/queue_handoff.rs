@@ -202,7 +202,7 @@ fn transport_profiles_describe_child_queue_policy() {
     assert!(net.child_requirements.needs_net_boot_payloads);
     assert!(net.child_requirements.needs_device_cfg);
 
-    let snd = VirtioTransportProfile::snd(0xaa, None, None);
+    let snd = VirtioTransportProfile::snd(0xaa, None, None, None);
     assert_eq!(snd.drv_features, 0xaa);
     assert_eq!(snd.with_ring_event_idx().drv_features, 0xaa | crate::VIRTIO_F_RING_EVENT_IDX);
     assert_eq!(snd.queue_plans[1].map(|q| q.index), Some(1));
@@ -225,7 +225,7 @@ fn queue_plans_default_to_named_no_vector_sentinel() {
     let net = VirtioTransportProfile::net(0x55, None);
     assert_eq!(net.queue_plans[1].map(|q| q.msix_vec), Some(VIRTIO_MSI_NO_VECTOR));
 
-    let snd = VirtioTransportProfile::snd(0xaa, None, None);
+    let snd = VirtioTransportProfile::snd(0xaa, None, None, None);
     assert_eq!(snd.queue_plans[1].map(|q| q.msix_vec), Some(VIRTIO_MSI_NO_VECTOR));
     assert_eq!(snd.queue_plans[2].map(|q| q.msix_vec), Some(VIRTIO_MSI_NO_VECTOR));
     assert_eq!(snd.queue_plans[3].map(|q| q.msix_vec), Some(VIRTIO_MSI_NO_VECTOR));
@@ -233,6 +233,7 @@ fn queue_plans_default_to_named_no_vector_sentinel() {
 
 fn fake_config_irq() {}
 fn fake_event_irq() {}
+fn fake_tx_irq() {}
 
 fn same_fn(left: Option<VirtioQueueIrq>, right: fn()) -> bool {
     matches!(left, Some(VirtioQueueIrq::Bare(f)) if core::ptr::fn_addr_eq(f, right))
@@ -250,11 +251,11 @@ fn transport_profiles_keep_config_and_queue_handlers_distinct() {
     assert!(input.config_handler.is_none());
     assert!(input.queue_plans.iter().all(|plan| plan.is_none()));
 
-    let snd = VirtioTransportProfile::snd(0x77, None, Some(fake_event_irq));
+    let snd = VirtioTransportProfile::snd(0x77, None, Some(fake_event_irq), Some(fake_tx_irq));
     assert!(snd.q0_handler.is_none());
     assert!(snd.config_handler.is_none());
     assert!(same_fn(snd.queue_plans[1].and_then(|q| q.msix_handler), fake_event_irq));
-    assert!(snd.queue_plans[2].and_then(|q| q.msix_handler).is_none());
+    assert!(same_fn(snd.queue_plans[2].and_then(|q| q.msix_handler), fake_tx_irq), "TX completions interrupt");
     assert!(snd.queue_plans[3].and_then(|q| q.msix_handler).is_none());
 
     let rng = VirtioTransportProfile::q0(0x88, None);
@@ -316,7 +317,7 @@ fn snd_eventq_plan_carries_child_irq_and_notify_mapping() {
     const RX_DRIVER_PA: u64 = 0xb000;
     const RX_DEVICE_PA: u64 = 0xc000;
 
-    let profile = VirtioTransportProfile::snd(TEST_FEATURES, None, Some(fake_event_irq));
+    let profile = VirtioTransportProfile::snd(TEST_FEATURES, None, Some(fake_event_irq), None);
     assert!(same_fn(profile.queue_plans[EVENTQ as usize].and_then(|q| q.msix_handler), fake_event_irq));
     assert!(profile.queue_plans[TXQ as usize].and_then(|q| q.msix_handler).is_none());
     assert!(profile.queue_plans[RXQ as usize].and_then(|q| q.msix_handler).is_none());

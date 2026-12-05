@@ -79,10 +79,3 @@ fn ring_offsets_advance_and_split_at_the_wrap() {
     assert_eq!(split_at_wrap(1024, 0, 100), (100, 0));
 }
 
-#[test]
-fn total_frames_accumulates_completed_laps() {
-    // Two full laps of a 4096-byte buffer plus 1024 bytes, 4 bytes a frame.
-    assert_eq!(total_frames(2, 4096, 1024, 4), (2 * 4096 + 1024) / 4);
-    assert_eq!(total_frames(0, 4096, 0, 4), 0);
-    assert_eq!(total_frames(1, 4096, 0, 0), 0);
-}

@@ -21,6 +21,11 @@ pub const fn select(posbuf: u32, lpib: u32, buffer: u32) -> u32 {
     if pos < buffer { pos } else { 0 }
 }
 
+/// Frame index of byte position `pos` inside the ring. # C: O(1)
+pub const fn frames(pos: u32, frame_bytes: u32) -> u64 {
+    if frame_bytes == 0 { 0 } else { (pos / frame_bytes) as u64 }
+}
+
 #[cfg(test)]
 #[path = "tests/position.rs"]
 mod tests;
