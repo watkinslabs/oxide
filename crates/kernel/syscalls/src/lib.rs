@@ -140,6 +140,8 @@ mod nt_object_security_policy;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_object_security;
 mod nt_section_share;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_section_file;
 #[path = "nt_time.rs"]
 mod nt_time;
 mod nt_time_common;

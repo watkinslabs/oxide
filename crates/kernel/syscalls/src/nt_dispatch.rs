@@ -144,8 +144,6 @@ const STATUS_SUSPEND_COUNT_EXCEEDED: u64 = 0xc000_004a;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_NOT_SAME_OBJECT: u64 = 0xc000_01ac;
 pub(crate) const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
-const GENERIC_READ: u32 = 0x8000_0000;
-const STATUS_SHARING_VIOLATION: u64 = 0xc000_0043;
 #[cfg(target_os = "oxide-kernel")]
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 #[cfg(target_os = "oxide-kernel")]
@@ -224,8 +222,6 @@ const THREAD_SET_CONTEXT: u32 = 0x0010;
 const WAIT_MULTIPLE_LIMIT: u32 = 64;
 const SECTION_MAX_BYTES: u64 = 1 << 30;
 const SECTION_QUERY: u32 = 0x0001;
-const FILE_READ_DATA: u32 = 0x0001;
-const FILE_GENERIC_READ: u32 = 0x0012_0089;
 const THREAD_TERMINATE: u32 = 0x0001;
 const THREAD_SUSPEND_RESUME: u32 = 0x0002;
 const THREAD_QUERY_INFORMATION: u32 = 0x0040;
@@ -1018,34 +1014,26 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::CreateSection { handle, desired_access, size, protect, attributes, allocation_attributes, file }
             | NtObjectCall::CreateSectionNative { handle, desired_access, size, protect, attributes, allocation_attributes, file } => {
+                // The file rights the protection needs are decided first, as the
+                // reference runtime does before it reaches the object server.
+                let file_access = match crate::nt_section_share::file_access(protect, allocation_attributes) { Ok(access) => access, Err(status) => return status };
                 if !crate::nt_section_image::attributes_admitted(allocation_attributes) { return STATUS_INVALID_PARAMETER; }
                 if crate::nt_section_image::image_needs_file(allocation_attributes, file) { return crate::nt_section_image::STATUS_INVALID_FILE_FOR_SECTION; }
-                if size > SECTION_MAX_BYTES || (size == 0 && allocation_attributes & SEC_IMAGE == 0) { return STATUS_INVALID_PARAMETER; }
+                if size > SECTION_MAX_BYTES || (size == 0 && file == 0) { return STATUS_INVALID_PARAMETER; }
                 let page = hal::PAGE_SIZE_BYTES as u64;
-                let Some(size) = size.checked_add(page - 1).map(|v| v & !(page - 1)) else { return STATUS_INVALID_PARAMETER; };
                 let Ok(protection) = elf_load::nt_memory::windows_protection(protect) else { return STATUS_INVALID_PARAMETER; };
                 let object = if allocation_attributes & SEC_IMAGE != 0 {
-                    match crate::nt_image_section::create(&table, file, size, allocation_attributes, cur.thread_group.nt_unixlib_search().as_deref()) {
+                    match crate::nt_image_section::create(&table, file, file_access, size, allocation_attributes, cur.thread_group.nt_unixlib_search().as_deref()) {
                         Ok(object) => object,
                         Err(status) => return status,
                     }
                 } else if file == 0 {
+                    let Some(size) = size.checked_add(page - 1).map(|v| v & !(page - 1)) else { return STATUS_INVALID_PARAMETER; };
                     let Some(memory) = crate::nt_section_memory::alloc(size as usize) else { return STATUS_NO_MEMORY; };
                     let Some(object) = table.new_section_with_protection(size as usize, 0, protection, memory) else { return STATUS_NO_MEMORY; };
                     object
                 } else {
-                    let native = sched::nt_object::NtHandle::from_raw(file);
-                    let file_object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::File), 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
-                    let granted = table.access(native).unwrap_or(0);
-                    if granted & (FILE_READ_DATA | GENERIC_READ | FILE_GENERIC_READ) == 0 { return STATUS_ACCESS_DENIED; }
-                    let Some(file) = file_object.file() else { return STATUS_INVALID_HANDLE; };
-                    let stat = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY);
-                    let file_size = (stat.size as u64).checked_add(hal::PAGE_SIZE_BYTES - 1)
-                        .map(|value| value & !(hal::PAGE_SIZE_BYTES - 1)).unwrap_or(0);
-                    if file_size == 0 || size < file_size { return STATUS_INVALID_PARAMETER; }
-                    let mapping_access = crate::nt_section_share::mapping_claim(0, granted);
-                    let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, mapping_access) else { return STATUS_SHARING_VIOLATION; };
-                    table.new_file_section_with_share_and_protection(file, size as usize, 0, protection, share)
+                    match crate::nt_section_file::data_section(&table, file, file_access, 0, size, protection) { Ok(object) => object, Err(status) => return status }
                 };
                 crate::nt_named_object::create(&table, attributes, handle.as_u64(), object, desired_access)
             }
@@ -1072,7 +1060,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 // whole image extent and cannot start part-way into it.
                 if let Some(image) = section.image() {
                     if offset != 0 { return STATUS_INVALID_PARAMETER; }
-                    let (mapped, len, status) = match crate::nt_image_section::map_view(&mm, &image, requested) {
+                    let (mapped, len, status) = match crate::nt_image_section::map_view(&mm, &image, requested, section.view_file()) {
                         Ok(view) => view,
                         Err(status) => return status,
                     };
@@ -1107,8 +1095,9 @@ fn dispatch_service(call: NtCall) -> u64 {
                     }, vmm::VmaFlags::PRIVATE),
                     crate::nt_section_memory::ViewSource::Mapped(backing, sharing) => (backing, sharing),
                 };
-                let mapped = match mm.mmap_with_may_at(placement, requested_size as usize, protection, protection,
-                    sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing) {
+                // A view retains the section's mapping share claim (its file).
+                let mapped = match mm.mmap_with_may_at_file(placement, requested_size as usize, protection, protection,
+                    sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing, section.view_file()) {
                     Ok(mapped) => mapped,
                     Err(vmm::MmapError::Exists) => return STATUS_CONFLICTING_ADDRESSES,
                     Err(vmm::MmapError::Vmm(_)) => return STATUS_NO_MEMORY,

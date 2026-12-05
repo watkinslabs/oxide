@@ -16,6 +16,7 @@ const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_OBJECT_NAME_COLLISION: u64 = 0xc000_0035;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+const STATUS_CANNOT_DELETE: u64 = 0xc000_0121;
 const STATUS_SHARING_VIOLATION: u64 = 0xc000_0043;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
@@ -673,6 +674,8 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     let Some(share) = sched::nt_object::NtFileShare::claim(&file, desired, sharing) else {
         return STATUS_SHARING_VIOLATION;
     };
+    // A mapped image cannot be opened to be deleted on close.
+    if delete && sched::nt_object::NtFileShare::is_image_mapped(file.as_ref()) { return STATUS_CANNOT_DELETE; }
     if !created && disposition.truncates_existing() {
         if let Some(status) = crate::nt_file_mapped::open_truncate_status(sched::nt_object::NtFileShare::is_user_mapped(file.as_ref())) { return status; }
         if file.inode().truncate(0).is_err() { return STATUS_ACCESS_DENIED; }

@@ -80,6 +80,10 @@ impl WindowsShareContext {
     /// Whether a section (file mapping) claim is live on this inode. # C: O(N_claims)
     pub fn has_mapping_claim(&self) -> bool { self.state.lock().claims.iter().any(|claim| claim.mapping & MAPPING_ACCESS != 0) }
 
+    /// Whether an image section claim is live on this inode: a
+    /// delete-on-close open of it is refused. # C: O(N_claims)
+    pub fn has_image_mapping(&self) -> bool { self.state.lock().claims.iter().any(|claim| claim.mapping & MAPPING_IMAGE != 0) }
+
     fn release(&self, token: u64) {
         let mut state = self.state.lock();
         if let Some(index) = state.claims.iter().position(|claim| claim.token == token) {
@@ -112,7 +116,9 @@ fn conflicts(access: u32, sharing: u32, mapping: u32, old: Claim) -> bool {
     if requested & WRITE_ACCESS != 0 && existing_sharing & SHARE_WRITE == 0 { return true; }
     if requested & DELETE != 0 && existing_sharing & SHARE_DELETE == 0 { return true; }
     if old.mapping & MAPPING_WRITE != 0 && sharing & SHARE_WRITE == 0 { return true; }
-    if old.mapping & MAPPING_IMAGE != 0 && requested & (WRITE_ACCESS | DELETE) != 0 { return true; }
+    // A mapped image refuses writers of its data; deletion is refused only
+    // to a delete-on-close open (`has_image_mapping`).
+    if old.mapping & MAPPING_IMAGE != 0 && requested & FILE_WRITE_DATA != 0 { return true; }
     if requested == 0 && mapping == 0 { return false; }
     if existing & READ_ACCESS != 0 && sharing & SHARE_READ == 0 { return true; }
     if existing & WRITE_ACCESS != 0 && sharing & SHARE_WRITE == 0 { return true; }
@@ -180,7 +186,12 @@ mod tests {
         drop(open);
         let image = c.claim_mapping(i.clone(), MAPPING_ACCESS | MAPPING_IMAGE).unwrap();
         assert!(c.claim(i.clone(), FILE_WRITE_DATA, VALID_SHARING).is_none());
+        // Appending and deleting are not writes of the image's data.
+        let append = c.claim(i.clone(), FILE_APPEND_DATA | DELETE, VALID_SHARING).unwrap();
+        assert!(c.has_image_mapping());
+        drop(append);
         drop(image);
+        assert!(!c.has_image_mapping());
     }
 
     /// A section claim marks the inode user-mapped until it is released;
