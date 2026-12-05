@@ -199,6 +199,7 @@ mod nt_completion;
 mod nt_signal_wait;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_token;
+mod nt_token_query;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_registry;
 #[cfg(target_os = "oxide-kernel")]

@@ -1,45 +1,56 @@
-//! Native NT token handles over an immutable credential snapshot.
+//! Native NT token services over the process and thread token owners
+//! (`sched::nt_object::token`): each process has one primary token and each
+//! thread at most one impersonation token; handles name those tokens.
 
 #![cfg(target_os = "oxide-kernel")]
 
-use alloc::{vec, vec::Vec};
-use core::sync::atomic::{AtomicU64, Ordering};
+use alloc::{sync::Arc, vec::Vec};
+use sched::nt_object::{NtObjectType, NtToken};
 use syscall::nt::{NtCall, NtObjectCall};
+use crate::nt_token_query as query;
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_NOT_ALL_ASSIGNED: u64 = 0x0000_0106;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
-const TOKEN_QUERY: u32 = 0x0008;
-const TOKEN_ADJUST_GROUPS: u32 = 0x0040;
-const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
-const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
-const TOKEN_ALL_ACCESS: u32 = 0x000f_01ff;
-const CURRENT_PROCESS: u64 = u64::MAX;
-const CURRENT_THREAD: u64 = u64::MAX;
-const TOKEN_BASIC_INFORMATION: u32 = 0;
-const TOKEN_TYPE_INFORMATION: u32 = 8;
-const TOKEN_USER: u32 = 1;
-const TOKEN_GROUPS: u32 = 2;
-const TOKEN_PRIVILEGES: u32 = 3;
-const TOKEN_DEFAULT_DACL: u32 = 6;
-const TOKEN_INTEGRITY_LEVEL: u32 = 25;
-const SE_PRIVILEGE_VALID_ATTRIBUTES: u32 = 0x8000_0007;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
-const TOKEN_DUPLICATE: u32 = 0x0002;
 const STATUS_LUIDS_EXHAUSTED: u64 = 0xc000_0075;
-static NEXT_NT_LUID: AtomicU64 = AtomicU64::new(1000);
+const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
+const STATUS_INVALID_ACL: u64 = 0xc000_0077;
+const STATUS_NO_TOKEN: u64 = 0xc000_007c;
+const STATUS_BAD_IMPERSONATION_LEVEL: u64 = 0xc000_00a5;
+const STATUS_CANT_OPEN_ANONYMOUS: u64 = 0xc000_00a6;
+use crate::nt_access::{TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_GROUPS, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_QUERY};
+const CURRENT_PROCESS: u32 = 0xffff_ffff;
+const CURRENT_PROCESS_ALT: u32 = 0x7fff_ffff;
+const CURRENT_THREAD: u32 = 0xffff_fffe;
+const TOKEN_SESSION_ID: u32 = 12;
+const TOKEN_DEFAULT_DACL_BYTES: u32 = 8;
+const ACL_SIZE_OFFSET: u64 = 2;
 
 pub fn dispatch(call: NtCall) -> Option<u64> {
-    if call.service == syscall::nt::NtService::NtFilterToken { return Some(filter_token(call)); }
-    if call.service == syscall::nt::NtService::NtSetInformationToken { return Some(set_information(call)); }
-    if call.service == syscall::nt::NtService::NtPrivilegeCheck { return Some(privilege_check(call)); }
-    if call.service == syscall::nt::NtService::NtAdjustGroupsToken { return Some(adjust_groups(call)); }
-    if call.service == syscall::nt::NtService::NtAdjustPrivilegesToken { return Some(adjust_privileges(call)); }
-    if call.service == syscall::nt::NtService::NtAllocateLocallyUniqueId { return Some(allocate_luid(call)); }
+    use syscall::nt::NtService as S;
+    match call.service {
+        S::NtFilterToken => return Some(filter_token(call)),
+        S::NtSetInformationToken => return Some(set_information(call)),
+        S::NtPrivilegeCheck => return Some(privilege_check(call)),
+        S::NtAdjustGroupsToken => return Some(adjust_groups(call)),
+        S::NtAdjustPrivilegesToken => return Some(adjust_privileges(call)),
+        S::NtAllocateLocallyUniqueId => return Some(allocate_luid(call)),
+        S::NtOpenProcessTokenEx | S::NtOpenThreadTokenEx => {
+            let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
+            if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
+            let access = crate::nt_token_args::ulong(call.args.a1);
+            return Some(if call.service == S::NtOpenProcessTokenEx {
+                open_process_token(&cur, call.args.a0, access, crate::nt_token_args::ulong(call.args.a2), call.args.a3)
+            } else {
+                open_thread_token(&cur, call.args.a0, access, crate::nt_token_args::ulong(call.args.a3), call.args.a4)
+            });
+        }
+        _ => {}
+    }
     // Only the token services are claimed here; any other object call is
     // left to its own owner, whatever the caller's personality.
     let object_call = match syscall::nt::decode_object(call) {
@@ -49,231 +60,220 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     };
     let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
-    let table = cur.thread_group.nt_handles();
-    match object_call {
-        NtObjectCall::DuplicateToken { token, access, attributes, effective_only, token_type, handle } => {
-            // The attributes argument carries the quality of service naming
-            // the impersonation level a duplicate is made at; a caller that
-            // asks for one is not making an error. The effective-only word is
-            // a BOOLEAN, so only its low byte is the caller's value.
-            let _ = effective_only;
-            if !crate::nt_token_args::duplicate_type_admitted(u64::from(token_type))
-                || !crate::nt_access::TOKEN.admitted(access) { return Some(STATUS_INVALID_PARAMETER); }
-            let native = sched::nt_object::NtHandle::from_raw(token);
-            let Some(object) = table.get(native, TOKEN_DUPLICATE) else {
-                return Some(if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE });
-            };
-            let Some(token) = object.token() else { return Some(STATUS_INVALID_HANDLE); };
-            // No rights asked copies the source handle's; others map through
-            // the token type, MAXIMUM_ALLOWED meaning every right.
-            let access = if access == 0 { table.access(native).unwrap_or(0) } else { crate::nt_access::handle_access(&crate::nt_access::TOKEN, access) };
-            let Some(new_handle) = table.insert(table.duplicate_token(token), access) else { return Some(STATUS_INVALID_PARAMETER); };
-            let flags = if attributes == 0 { 0 } else { uaccess::get_user_u32(attributes + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0) };
-            let _ = table.set_flags(new_handle, crate::nt_named_create::handle_flags(flags));
-            if uaccess::put_user_u64(handle.as_u64(), u64::from(new_handle.raw())).is_err() {
-                let _ = table.close(new_handle);
-                return Some(STATUS_ACCESS_VIOLATION);
-            }
-            Some(STATUS_SUCCESS)
-        }
-        NtObjectCall::OpenProcessToken { process, desired_access, handle } => {
-            if process != CURRENT_PROCESS || !crate::nt_access::TOKEN.admitted(desired_access) { return Some(STATUS_INVALID_PARAMETER); }
-            insert_token(&cur, desired_access, handle, &table)
-        }
-        NtObjectCall::OpenThreadToken { thread, desired_access, open_as_self, handle } => {
-            if thread != CURRENT_THREAD || open_as_self > 1 || !crate::nt_access::TOKEN.admitted(desired_access) { return Some(STATUS_INVALID_PARAMETER); }
-            insert_token(&cur, desired_access, handle, &table)
-        }
-        NtObjectCall::QueryToken { token, class, info, length, return_length } => {
-            // A caller reads its own user through a handle that names its own
-            // token rather than one it opened, and never opens one at all.
-            let token = if crate::nt_token_pseudo::names_own_token(call.args.a0) {
-                let object = own_token(&cur, &table);
-                let Some(token) = object.token() else { return Some(STATUS_INVALID_HANDLE); };
-                token
-            } else {
-                let native = sched::nt_object::NtHandle::from_raw(token);
-                let Some(object) = table.get(native, TOKEN_QUERY) else { return Some(if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
-                let Some(token) = object.token() else { return Some(STATUS_INVALID_HANDLE); };
-                token
-            };
-            let (bytes, required) = match class {
-                TOKEN_BASIC_INFORMATION => { let mut bytes = [0u8; 8]; bytes[..4].copy_from_slice(&token.uid().to_ne_bytes()); bytes[4..].copy_from_slice(&token.gid().to_ne_bytes()); (bytes.to_vec(), 8) }
-                TOKEN_TYPE_INFORMATION => (1u32.to_ne_bytes().to_vec(), 4),
-                TOKEN_USER | TOKEN_GROUPS | TOKEN_PRIVILEGES => {
-                    let base = info.map(|ptr| ptr.as_u64()).unwrap_or(0);
-                    let Some(bytes) = token.query_bytes(class, base) else { return Some(STATUS_INVALID_PARAMETER); };
-                    let required = bytes.len() as u32;
-                    (bytes, required)
-                }
-                TOKEN_DEFAULT_DACL => {
-                    let acl = token.default_dacl();
-                    let required = 8usize.checked_add(acl.as_ref().map_or(0, Vec::len)).unwrap_or(usize::MAX);
-                    let Some(base) = info.map(|ptr| ptr.as_u64()) else { return Some(STATUS_ACCESS_VIOLATION); };
-                    let mut bytes = vec![0u8; required];
-                    if let Some(acl) = acl {
-                        bytes[..8].copy_from_slice(&base.checked_add(8).ok_or(STATUS_INVALID_PARAMETER).ok()?.to_ne_bytes());
-                        bytes[8..].copy_from_slice(&acl);
-                    }
-                    (bytes, required as u32)
-                }
-                TOKEN_INTEGRITY_LEVEL => {
-                    let Some(base) = info.map(|ptr| ptr.as_u64()) else { return Some(STATUS_ACCESS_VIOLATION); };
-                    let Some(bytes) = integrity_level_bytes(base) else { return Some(STATUS_INVALID_PARAMETER); };
-                    (bytes, 28)
-                }
-                _ => return Some(STATUS_INVALID_PARAMETER),
-            };
-            if let Some(return_length) = return_length { if uaccess::put_user_u32(return_length.as_u64(), required).is_err() { return Some(STATUS_INVALID_PARAMETER); } }
-            if length < required { return Some(STATUS_BUFFER_TOO_SMALL); }
-            let Some(info) = info else { return Some(STATUS_ACCESS_VIOLATION); };
-            if uaccess::copy_to_user(info.as_u64(), &bytes).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
-            Some(STATUS_SUCCESS)
-        }
-        _ => None,
-    }
+    Some(match object_call {
+        NtObjectCall::DuplicateToken { token, access, attributes, token_type, handle, .. } => duplicate(&cur, token, access, attributes, token_type, handle.as_u64()),
+        NtObjectCall::OpenProcessToken { process, desired_access, handle } => open_process_token(&cur, process, desired_access, 0, handle.as_u64()),
+        NtObjectCall::OpenThreadToken { thread, desired_access, handle, .. } => open_thread_token(&cur, thread, desired_access, 0, handle.as_u64()),
+        NtObjectCall::QueryToken { token, class, info, length, return_length } =>
+            query_token(&cur, u64::from(token), class, info.map(|ptr| ptr.as_u64()), length, return_length.map(|ptr| ptr.as_u64())),
+        _ => STATUS_INVALID_PARAMETER,
+    })
 }
 
-fn filter_token(call: NtCall) -> u64 {
-    // The flags word and the restricting-SID list ask for filtering this
-    // personality does not perform; a caller that passes either still gets
-    // the filtered token it asked for rather than a refusal.
-    if call.args.a0 > u32::MAX as u64 || call.args.a5 == 0 { return STATUS_NOT_IMPLEMENTED; }
-    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let table = cur.thread_group.nt_handles();
-    let source = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-    let Some(object) = table.get(source, TOKEN_DUPLICATE) else {
-        return if table.contains(source) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
-    let Some(token) = object.token() else { return STATUS_INVALID_HANDLE; };
-    let disabled_sids = if call.args.a2 == 0 { Vec::new() } else {
-        let Some(groups) = read_groups(call.args.a2, u64::MAX) else { return STATUS_INVALID_PARAMETER; };
-        groups.into_iter().map(|group| group.sid).collect()
-    };
-    let disabled_privileges = if call.args.a3 == 0 { Vec::new() } else {
-        let Some(privileges) = read_privileges(call.args.a3, u64::MAX) else { return STATUS_INVALID_PARAMETER; };
-        privileges
-    };
-    let filtered = token.filtered(&disabled_sids, &disabled_privileges);
-    let Some(new_handle) = table.insert(table.duplicate_token(alloc::sync::Arc::new(filtered)), TOKEN_ALL_ACCESS) else {
-        return STATUS_INVALID_PARAMETER;
-    };
-    if uaccess::put_user_u64(call.args.a5, u64::from(new_handle.raw())).is_err() {
-        let _ = table.close(new_handle);
-        return STATUS_ACCESS_VIOLATION;
+/// Resolve a token handle with `access`: the three own-token values name
+/// the caller's tokens with every right; a table handle must be a token
+/// (`STATUS_OBJECT_TYPE_MISMATCH`) before its rights are checked. Returns the
+/// token and the rights the handle carries. # C: O(1)
+pub(crate) fn token_handle(cur: &sched::Task, raw: u64, access: u32) -> Result<(Arc<NtToken>, u32), u64> {
+    use crate::nt_token_pseudo::Own;
+    match crate::nt_token_pseudo::own(raw) {
+        Some(Own::Process) => return Ok((sched::nt_object::process_token(cur), TOKEN_ALL_ACCESS)),
+        Some(Own::Effective) => return Ok((sched::nt_object::effective_token(cur), TOKEN_ALL_ACCESS)),
+        Some(Own::Thread) => if let Some(token) = sched::nt_object::thread_token(cur) { return Ok((token, TOKEN_ALL_ACCESS)); },
+        None => {}
     }
+    let table = cur.thread_group.nt_handles();
+    let raw = raw & u64::from(u32::MAX);
+    let object = crate::nt_job::resolve(table, raw, NtObjectType::Token, access)?;
+    let granted = table.access(sched::nt_object::NtHandle::from_raw(raw as u32)).unwrap_or(0);
+    Ok((object.token().ok_or(STATUS_INVALID_HANDLE)?, granted))
+}
+
+/// The task a process handle names (no right needed to open its token). # C: O(1)
+fn process_task(cur: &sched::Task, raw: u64) -> Result<Arc<sched::Task>, u64> {
+    if matches!(raw as u32, CURRENT_PROCESS | CURRENT_PROCESS_ALT) { return cur.thread_group.leader_task().ok_or(STATUS_INVALID_HANDLE); }
+    crate::nt_job::resolve(cur.thread_group.nt_handles(), raw, NtObjectType::Process, 0)?.task().ok_or(STATUS_INVALID_HANDLE)
+}
+
+/// The task a thread handle names. # C: O(1)
+pub(crate) fn thread_task(cur: &sched::Task, raw: u64) -> Result<Arc<sched::Task>, u64> {
+    if raw as u32 == CURRENT_THREAD { return sched::registry::lookup(cur.tid).ok_or(STATUS_INVALID_HANDLE); }
+    crate::nt_job::resolve(cur.thread_group.nt_handles(), raw, NtObjectType::Thread, 0)?.task().ok_or(STATUS_INVALID_HANDLE)
+}
+
+/// Insert a handle to `token` and store it at `out`. # C: O(1)
+fn put_token(cur: &sched::Task, token: Arc<NtToken>, access: u32, flags: u32, out: u64) -> u64 {
+    let table = cur.thread_group.nt_handles();
+    let Some(handle) = table.insert(table.duplicate_token(token), access) else { return STATUS_INVALID_PARAMETER; };
+    let _ = table.set_flags(handle, flags);
+    if uaccess::put_user_u64(out, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
 }
 
-fn set_information(call: NtCall) -> u64 {
-    const TOKEN_SESSION_ID: u32 = 12;
-    if call.args.a0 > u32::MAX as u64 { return STATUS_INVALID_PARAMETER; }
-    let class = call.args.a1 as u32;
-    let required = match class { TOKEN_DEFAULT_DACL => 8, TOKEN_SESSION_ID => 4, TOKEN_INTEGRITY_LEVEL => 0, _ => return STATUS_INVALID_PARAMETER };
-    if (crate::nt_token_args::ulong(call.args.a3) as u64) < required { return STATUS_BUFFER_TOO_SMALL; }
-    if required != 0 && call.args.a2 == 0 { return STATUS_ACCESS_VIOLATION; }
-    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let table = cur.thread_group.nt_handles();
-    let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-    let Some(object) = table.get(handle, if class == TOKEN_SESSION_ID { TOKEN_ADJUST_DEFAULT } else { 0 }) else {
-        return if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
-    let Some(token) = object.token() else { return STATUS_INVALID_HANDLE; };
-    match class {
-        TOKEN_SESSION_ID => {
-            let value = match uaccess::get_user_u32(call.args.a2) { Ok(value) => value, Err(_) => return STATUS_ACCESS_VIOLATION };
-            token.set_session_id(value);
-            STATUS_SUCCESS
-        }
-        TOKEN_INTEGRITY_LEVEL => STATUS_SUCCESS,
-        TOKEN_DEFAULT_DACL => {
-            let acl = match uaccess::get_user_u64(call.args.a2) {
-                Ok(0) => None,
-                Ok(address) => {
-                    let mut header = [0u8; 8];
-                    if uaccess::copy_from_user(&mut header, address).is_err() { return STATUS_ACCESS_VIOLATION; }
-                    let size = u16::from_ne_bytes([header[2], header[3]]) as usize;
-                    if size < 8 || size > 65_535 { return STATUS_INVALID_PARAMETER; }
-                    let mut bytes = vec![0u8; size];
-                    if uaccess::copy_from_user(&mut bytes, address).is_err() { return STATUS_ACCESS_VIOLATION; }
-                    Some(bytes)
-                }
-                Err(_) => return STATUS_ACCESS_VIOLATION,
-            };
-            token.set_default_dacl(acl);
-            STATUS_SUCCESS
-        }
-        _ => STATUS_INVALID_PARAMETER,
+/// Open an existing token: rights admitted as any open, mapped generics;
+/// `attributes` may ask for an inheritable handle. # C: O(1)
+fn open_token(cur: &sched::Task, token: Arc<NtToken>, desired: u32, attributes: u32, out: u64) -> u64 {
+    match crate::nt_access::open_access(&crate::nt_access::TOKEN, desired) {
+        Ok(access) => put_token(cur, token, access, crate::nt_named_create::handle_flags(attributes), out),
+        Err(status) => status,
     }
 }
 
-fn integrity_level_bytes(base: u64) -> Option<Vec<u8>> {
-    let mut bytes = vec![0u8; 28];
-    bytes[..8].copy_from_slice(&base.checked_add(16)?.to_ne_bytes());
-    bytes[8..12].copy_from_slice(&0x60u32.to_ne_bytes());
-    bytes[16] = 1;
-    bytes[17] = 1;
-    bytes[18..24].copy_from_slice(&[0, 0, 0, 0, 0, 16]);
-    bytes[24..28].copy_from_slice(&0x3000u32.to_le_bytes());
-    Some(bytes)
+/// `NtOpenProcessToken`: any process handle reaches that process's one token.
+fn open_process_token(cur: &sched::Task, process: u64, desired: u32, attributes: u32, out: u64) -> u64 {
+    if uaccess::put_user_u64(out, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
+    match process_task(cur, process) {
+        Ok(task) => open_token(cur, sched::nt_object::process_token(&task), desired, attributes, out),
+        Err(status) => status,
+    }
 }
 
-fn privilege_check(call: NtCall) -> u64 {
-    use crate::nt_privilege_check as pc;
-    const SE_PRIVILEGE_ENABLED: u32 = 2;
-    if call.args.a0 > u32::MAX as u64 || call.args.a1 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
+/// `NtOpenThreadToken`: the thread's impersonation token; a thread that
+/// impersonates none has no token, and an anonymous one cannot be opened.
+fn open_thread_token(cur: &sched::Task, thread: u64, desired: u32, attributes: u32, out: u64) -> u64 {
+    if uaccess::put_user_u64(out, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
+    let task = match thread_task(cur, thread) { Ok(task) => task, Err(status) => return status };
+    let Some(token) = sched::nt_object::thread_token(&task) else { return STATUS_NO_TOKEN; };
+    if token.kind().is_anonymous() { return STATUS_CANT_OPEN_ANONYMOUS; }
+    open_token(cur, token, desired, attributes, out)
+}
+
+/// `NtDuplicateToken`: a deep copy of the requested type, at the level the
+/// attributes' quality of service names (anonymous when none); no rights
+/// asked copies the source handle's.
+fn duplicate(cur: &sched::Task, token: u32, access: u32, attributes: u64, token_type: u32, out: u64) -> u64 {
+    if !crate::nt_token_args::duplicate_type_admitted(u64::from(token_type)) { return STATUS_INVALID_PARAMETER; }
+    if uaccess::put_user_u64(out, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
+    let (flags, level) = if attributes == 0 { (0, sched::nt_object::SECURITY_ANONYMOUS) } else {
+        let flags = uaccess::get_user_u32(attributes + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
+        let qos = uaccess::get_user_u64(attributes + crate::nt_token_args::ATTRIBUTES_SECURITY_QOS).unwrap_or(0);
+        let level = if qos == 0 { sched::nt_object::SECURITY_ANONYMOUS } else { uaccess::get_user_u32(qos + crate::nt_token_args::QOS_IMPERSONATION_LEVEL).unwrap_or(0) };
+        (flags, level)
+    };
+    let (source, granted) = match token_handle(cur, u64::from(token), TOKEN_DUPLICATE) { Ok(found) => found, Err(status) => return status };
+    let primary = token_type == crate::nt_token_args::TOKEN_PRIMARY;
+    let Ok(copy) = source.duplicate(primary, level, &[], &[]) else { return STATUS_BAD_IMPERSONATION_LEVEL; };
+    let access = if access == 0 { granted } else { crate::nt_access::handle_access(&crate::nt_access::TOKEN, access) };
+    put_token(cur, Arc::new(copy), access, crate::nt_named_create::handle_flags(flags), out)
+}
+
+/// `NtQueryInformationToken`: see `nt_token_query` for the ladder.
+fn query_token(cur: &sched::Task, raw: u64, class: u32, info: Option<u64>, length: u32, return_length: Option<u64>) -> u64 {
+    let fixed = query::fixed_length(class);
+    if let Some(rl) = return_length { if uaccess::put_user_u32(rl, fixed).is_err() { return STATUS_ACCESS_VIOLATION; } }
+    if length < fixed { return STATUS_BUFFER_TOO_SMALL; }
+    if !query::known(class) { return STATUS_NOT_IMPLEMENTED; }
+    let token = if query::reads_token(class) {
+        match token_handle(cur, raw, TOKEN_QUERY) { Ok((token, _)) => Some(token), Err(status) => return status }
+    } else { None };
+    let answer = query::answer(token.as_deref(), class, info.unwrap_or(0), length);
+    if let Some(rl) = return_length { if uaccess::put_user_u32(rl, answer.required).is_err() { return STATUS_ACCESS_VIOLATION; } }
+    if answer.status != STATUS_SUCCESS { return answer.status; }
+    let Some(info) = info else { return STATUS_ACCESS_VIOLATION; };
+    if uaccess::copy_to_user(info, &answer.bytes).is_err() { return STATUS_ACCESS_VIOLATION; }
+    STATUS_SUCCESS
+}
+
+/// `NtFilterToken`: a copy of the same type and level whose listed groups
+/// match only deny entries and whose listed privileges are gone; the new
+/// handle carries the source handle's rights. Flags and restricting SIDs
+/// are accepted and not applied.
+fn filter_token(call: NtCall) -> u64 {
+    if call.args.a5 == 0 { return STATUS_ACCESS_VIOLATION; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let table = cur.thread_group.nt_handles();
-    let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-    let Some(object) = table.get(handle, TOKEN_QUERY) else { return if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-    let Some(token) = object.token() else { return STATUS_INVALID_HANDLE; };
+    let deny_only: Vec<[u8; 16]> = if call.args.a2 == 0 { Vec::new() } else {
+        let Some(groups) = read_groups(call.args.a2, u64::MAX) else { return STATUS_INVALID_PARAMETER; };
+        groups.into_iter().map(|group| group.sid).collect()
+    };
+    let removed: Vec<u64> = if call.args.a3 == 0 { Vec::new() } else {
+        let Some(privileges) = read_privileges(call.args.a3) else { return STATUS_INVALID_PARAMETER; };
+        privileges.into_iter().map(|privilege| privilege.luid).collect()
+    };
+    let (source, granted) = match token_handle(&cur, call.args.a0, TOKEN_DUPLICATE) { Ok(found) => found, Err(status) => return status };
+    let kind = source.kind();
+    let Ok(filtered) = source.duplicate(kind == sched::nt_object::TokenKind::Primary, kind.level().max(0) as u32, &removed, &deny_only) else {
+        return STATUS_BAD_IMPERSONATION_LEVEL;
+    };
+    put_token(&cur, Arc::new(filtered), granted, 0, call.args.a5)
+}
+
+/// `NtSetInformationToken`: the default DACL (validated, needs
+/// `TOKEN_ADJUST_DEFAULT`), the session id, and the integrity level, which
+/// is accepted without effect; other classes are not implemented.
+fn set_information(call: NtCall) -> u64 {
+    let class = crate::nt_token_args::ulong(call.args.a1);
+    let length = crate::nt_token_args::ulong(call.args.a3);
+    let required = match class { query::TOKEN_DEFAULT_DACL => TOKEN_DEFAULT_DACL_BYTES, TOKEN_SESSION_ID => 4, query::TOKEN_INTEGRITY_LEVEL => return STATUS_SUCCESS, _ => return STATUS_NOT_IMPLEMENTED };
+    if length < required { return STATUS_INFO_LENGTH_MISMATCH; }
+    if call.args.a2 == 0 { return STATUS_ACCESS_VIOLATION; }
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    if class == TOKEN_SESSION_ID {
+        let value = match uaccess::get_user_u32(call.args.a2) { Ok(value) => value, Err(_) => return STATUS_ACCESS_VIOLATION };
+        return match token_handle(&cur, call.args.a0, crate::nt_access::TOKEN_ADJUST_SESSIONID) { Ok((token, _)) => { token.set_session_id(value); STATUS_SUCCESS } Err(status) => status };
+    }
+    let acl = match uaccess::get_user_u64(call.args.a2) {
+        Ok(0) => Vec::new(),
+        Ok(address) => {
+            let size = match uaccess::get_user_u32(address + ACL_SIZE_OFFSET) { Ok(word) => word as u16 as usize, Err(_) => return STATUS_ACCESS_VIOLATION };
+            let mut bytes = alloc::vec![0u8; size];
+            if uaccess::copy_from_user(&mut bytes, address).is_err() { return STATUS_ACCESS_VIOLATION; }
+            bytes
+        }
+        Err(_) => return STATUS_ACCESS_VIOLATION,
+    };
+    if !crate::nt_token_args::default_dacl_valid(&acl) { return STATUS_INVALID_ACL; }
+    let (token, _) = match token_handle(&cur, call.args.a0, TOKEN_ADJUST_DEFAULT) { Ok(found) => found, Err(status) => return status };
+    token.set_default_dacl(if acl.is_empty() { None } else { Some(acl) });
+    STATUS_SUCCESS
+}
+
+/// `NtPrivilegeCheck`: each listed privilege the token holds enabled is
+/// marked used; the BOOLEAN result is one byte.
+fn privilege_check(call: NtCall) -> u64 {
+    use crate::nt_privilege_check as pc;
+    if call.args.a1 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    let (token, _) = match token_handle(&cur, call.args.a0, TOKEN_QUERY) { Ok(found) => found, Err(status) => return status };
+    if token.kind().is_anonymous() { return STATUS_BAD_IMPERSONATION_LEVEL; }
     let count = match uaccess::get_user_u32(call.args.a1) { Ok(value) if value <= 64 => value, _ => return STATUS_INVALID_PARAMETER };
-    let control_address = match call.args.a1.checked_add(4) { Some(value) => value, None => return STATUS_INVALID_PARAMETER };
-    let control = match uaccess::get_user_u32(control_address) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
+    let control = match uaccess::get_user_u32(call.args.a1 + 4) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
     let mut entries = Vec::with_capacity(count as usize);
-    for index in 0..count as u64 {
+    for index in 0..u64::from(count) {
         let Some(entry) = pc::entry_address(call.args.a1, index) else { return STATUS_INVALID_PARAMETER };
         let luid = match uaccess::get_user_u64(entry) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-        let Some(attributes_address) = entry.checked_add(pc::ATTRIBUTES_OFFSET) else { return STATUS_INVALID_PARAMETER };
-        let attributes = match uaccess::get_user_u32(attributes_address) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
+        let attributes = match uaccess::get_user_u32(entry + pc::ATTRIBUTES_OFFSET) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
         entries.push((luid, attributes));
     }
     let privileges = token.privileges();
-    let has = pc::check(&mut entries, control, |luid| privileges.iter().any(|privilege| privilege.luid == luid && privilege.attributes & SE_PRIVILEGE_ENABLED != 0));
+    let has = pc::check(&mut entries, control, |luid| privileges.iter().any(|privilege| privilege.luid == luid && privilege.attributes & ntsec::subject::SE_PRIVILEGE_ENABLED != 0));
     for (index, (_, attributes)) in entries.iter().enumerate() {
-        let Some(address) = pc::entry_address(call.args.a1, index as u64).and_then(|entry| entry.checked_add(pc::ATTRIBUTES_OFFSET)) else { return STATUS_INVALID_PARAMETER };
-        if uaccess::put_user_u32(address, *attributes).is_err() { return STATUS_INVALID_PARAMETER; }
+        let Some(address) = pc::entry_address(call.args.a1, index as u64) else { return STATUS_INVALID_PARAMETER };
+        if uaccess::put_user_u32(address + pc::ATTRIBUTES_OFFSET, *attributes).is_err() { return STATUS_INVALID_PARAMETER; }
     }
     if uaccess::copy_to_user(call.args.a2, &pc::result_record(has)).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
 }
 
 fn adjust_groups(call: NtCall) -> u64 {
     let reset = crate::nt_token_args::boolean(call.args.a1);
-    let length = crate::nt_token_args::ulong(call.args.a3) as u64;
-    if call.args.a0 > u32::MAX as u64 { return STATUS_INVALID_PARAMETER; }
+    let length = u64::from(crate::nt_token_args::ulong(call.args.a3));
     if call.args.a4 != 0 && call.args.a5 == 0 { return STATUS_INVALID_PARAMETER; }
     if !reset && (call.args.a2 == 0 || length < 8) { return STATUS_INVALID_PARAMETER; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let table = cur.thread_group.nt_handles();
-    let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-    let Some(object) = table.get(handle, TOKEN_ADJUST_GROUPS) else { return if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-    let Some(token) = object.token() else { return STATUS_INVALID_HANDLE; };
-    if call.args.a4 != 0 && table.get(handle, TOKEN_QUERY).is_none() { return STATUS_ACCESS_DENIED; }
+    let access = TOKEN_ADJUST_GROUPS | if call.args.a4 != 0 { TOKEN_QUERY } else { 0 };
+    let (token, _) = match token_handle(&cur, call.args.a0, access) { Ok(found) => found, Err(status) => return status };
     let groups = if reset { Vec::new() } else {
         let Some(groups) = read_groups(call.args.a2, length) else { return STATUS_INVALID_PARAMETER; };
         groups
     };
-    let previous = token.groups();
-    let required = 8u64.checked_add(previous.len().checked_mul(16).unwrap_or(usize::MAX) as u64).unwrap_or(u64::MAX);
-    if call.args.a4 != 0 && length < required { return STATUS_BUFFER_TOO_SMALL; }
     if call.args.a4 != 0 {
-        let Some(bytes) = sched::nt_object::NtToken::groups_bytes(&previous, call.args.a4) else { return STATUS_INVALID_PARAMETER; };
+        let bytes = query::groups_record(&token.groups(), call.args.a4, 0);
+        if length < bytes.len() as u64 { return STATUS_BUFFER_TOO_SMALL; }
         if uaccess::copy_to_user(call.args.a4, &bytes).is_err() { return STATUS_ACCESS_VIOLATION; }
-        if uaccess::put_user_u32(call.args.a5, required as u32).is_err() { return STATUS_ACCESS_VIOLATION; }
+        if uaccess::put_user_u32(call.args.a5, bytes.len() as u32).is_err() { return STATUS_ACCESS_VIOLATION; }
     }
     token.adjust_groups(reset, groups);
     STATUS_SUCCESS
@@ -281,9 +281,9 @@ fn adjust_groups(call: NtCall) -> u64 {
 
 fn read_groups(address: u64, length: u64) -> Option<Vec<sched::nt_object::NtTokenGroup>> {
     let count = uaccess::get_user_u32(address).ok()?;
-    if count > 64 || 8u64.checked_add((count as u64).checked_mul(16)?)? > length { return None; }
+    if count > 64 || 8u64.checked_add(u64::from(count).checked_mul(16)?)? > length { return None; }
     let mut groups = Vec::new();
-    for index in 0..count as u64 {
+    for index in 0..u64::from(count) {
         let entry = address.checked_add(8)?.checked_add(index.checked_mul(16)?)?;
         let sid_address = uaccess::get_user_u64(entry).ok()?;
         let attributes = uaccess::get_user_u32(entry.checked_add(8)?).ok()?;
@@ -294,75 +294,58 @@ fn read_groups(address: u64, length: u64) -> Option<Vec<sched::nt_object::NtToke
     Some(groups)
 }
 
+/// `NtAdjustPrivilegesToken`: the length bounds only the previous-state
+/// buffer, which receives the prior state of the changed privileges
+/// (none for disable-all). `TOKEN_QUERY` is needed when it is asked for.
 fn adjust_privileges(call: NtCall) -> u64 {
-    if call.args.a0 > u32::MAX as u64 { return STATUS_INVALID_PARAMETER; }
     let disable_all = crate::nt_token_args::boolean(call.args.a1);
-    let length = crate::nt_token_args::ulong(call.args.a3) as u64;
-    if !disable_all && (call.args.a2 == 0 || length < 4) { return STATUS_INVALID_PARAMETER; }
+    let length = crate::nt_token_args::ulong(call.args.a3);
+    let previous_out = call.args.a4;
+    if !disable_all && call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let table = cur.thread_group.nt_handles();
-    let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-    let Some(object) = table.get(handle, TOKEN_ADJUST_PRIVILEGES) else { return if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-    let Some(token) = object.token() else { return STATUS_INVALID_HANDLE; };
-    let requested = if disable_all { Vec::new() } else { let Some(privileges) = read_privileges(call.args.a2, length) else { return STATUS_INVALID_PARAMETER; }; privileges };
-    let previous = token.privileges();
-    let required = 4u64.checked_add(previous.len().checked_mul(12).unwrap_or(usize::MAX) as u64).unwrap_or(u64::MAX);
-    if call.args.a4 != 0 && length < required { return STATUS_BUFFER_TOO_SMALL; }
-    if call.args.a4 != 0 {
-        if write_privileges(call.args.a4, &previous).is_err() { return STATUS_INVALID_PARAMETER; }
-        if call.args.a5 != 0 && uaccess::put_user_u32(call.args.a5, required as u32).is_err() { return STATUS_INVALID_PARAMETER; }
+    let access = TOKEN_ADJUST_PRIVILEGES | if previous_out != 0 { TOKEN_QUERY } else { 0 };
+    let (token, _) = match token_handle(&cur, call.args.a0, access) { Ok(found) => found, Err(status) => return status };
+    let (previous, all_assigned) = if disable_all { token.disable_privileges(); (Vec::new(), true) } else {
+        let Some(requested) = read_privileges(call.args.a2) else { return STATUS_INVALID_PARAMETER; };
+        token.adjust_privileges(&requested, crate::nt_token_args::previous_capacity(previous_out != 0, length))
+    };
+    if previous_out != 0 {
+        let bytes = query::privileges_record(&previous);
+        if call.args.a5 != 0 && uaccess::put_user_u32(call.args.a5, bytes.len() as u32).is_err() { return STATUS_ACCESS_VIOLATION; }
+        if uaccess::copy_to_user(previous_out, &bytes).is_err() { return STATUS_ACCESS_VIOLATION; }
     }
-    let (_, all_assigned) = token.adjust_privileges(disable_all, &requested);
     if all_assigned { STATUS_SUCCESS } else { STATUS_NOT_ALL_ASSIGNED }
 }
 
-fn read_privileges(address: u64, length: u64) -> Option<Vec<sched::nt_object::NtTokenPrivilege>> {
+/// A `TOKEN_PRIVILEGES` record, read by its own count. # C: O(count)
+fn read_privileges(address: u64) -> Option<Vec<sched::nt_object::NtTokenPrivilege>> {
     let count = uaccess::get_user_u32(address).ok()?;
-    if count > 64 || 4u64.checked_add((count as u64).checked_mul(12)?)? > length { return None; }
+    if count > 64 { return None; }
     let mut privileges = Vec::new();
-    for index in 0..count as u64 {
+    for index in 0..u64::from(count) {
         let entry = address.checked_add(4)?.checked_add(index.checked_mul(12)?)?;
         let luid = uaccess::get_user_u64(entry).ok()?;
         let attributes = uaccess::get_user_u32(entry.checked_add(8)?).ok()?;
-        if attributes & !SE_PRIVILEGE_VALID_ATTRIBUTES != 0 { return None; }
         privileges.push(sched::nt_object::NtTokenPrivilege { luid, attributes });
     }
     Some(privileges)
 }
 
-fn write_privileges(address: u64, privileges: &[sched::nt_object::NtTokenPrivilege]) -> Result<(), ()> {
-    uaccess::put_user_u32(address, privileges.len() as u32).map_err(|_| ())?;
-    for (index, privilege) in privileges.iter().enumerate() {
-        let entry = address.checked_add(4).and_then(|base| base.checked_add((index as u64).checked_mul(12)?)).ok_or(())?;
-        uaccess::put_user_u64(entry, privilege.luid).map_err(|_| ())?;
-        uaccess::put_user_u32(entry + 8, privilege.attributes).map_err(|_| ())?;
-    }
-    Ok(())
-}
-
 fn allocate_luid(call: NtCall) -> u64 {
     if call.args.a0 == 0 { return STATUS_ACCESS_VIOLATION; }
-    let luid = NEXT_NT_LUID.fetch_add(1, Ordering::Relaxed);
-    if luid == u64::MAX { return STATUS_LUIDS_EXHAUSTED; }
+    let Some(luid) = sched::nt_object::allocate_luid() else { return STATUS_LUIDS_EXHAUSTED; };
     if uaccess::put_user_u64(call.args.a0, luid).is_err() { STATUS_ACCESS_VIOLATION } else { STATUS_SUCCESS }
 }
 
-/// The caller's own token, built from its live credentials. Opening one and
-/// naming one answer the same token, so both reach it here.
-pub(crate) fn own_token(cur: &sched::Task, table: &sched::nt_object::NtHandleTable) -> alloc::sync::Arc<sched::nt_object::NtObject> {
-    let uid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
-    let gid = cur.security.creds.egid.load(core::sync::atomic::Ordering::Acquire);
-    // The shared identity names the groups and privileges, so the registry
-    // service, which sees the same credentials, decides as this token would.
-    let extra = cur.security.creds.group_list();
-    table.new_token(uid, gid, extra.as_deref().unwrap_or(&[]))
-}
-
-fn insert_token(cur: &sched::Task, access: u32, output: syscall::UserPtr<u32>, table: &sched::nt_object::NtHandleTable) -> Option<u64> {
-    let access = match crate::nt_access::open_access(&crate::nt_access::TOKEN, access) { Ok(access) => access, Err(status) => return Some(status) };
-    let object = own_token(cur, table);
-    let Some(handle) = table.insert(object, access) else { return Some(STATUS_INVALID_PARAMETER); };
-    if uaccess::put_user_u64(output.as_u64(), u64::from(handle.raw())).is_err() { let _ = table.close(handle); return Some(STATUS_INVALID_PARAMETER); }
-    Some(STATUS_SUCCESS)
+/// A handle-table object naming the caller's own token `which`, for the
+/// services that duplicate a pseudo handle. # C: O(1)
+pub(crate) fn own_token_object(cur: &sched::Task, which: crate::nt_token_pseudo::Own) -> Result<Arc<sched::nt_object::NtObject>, u64> {
+    use crate::nt_token_pseudo::Own;
+    let token = match which {
+        Own::Process => sched::nt_object::process_token(cur),
+        Own::Effective => sched::nt_object::effective_token(cur),
+        Own::Thread => sched::nt_object::thread_token(cur).ok_or(STATUS_INVALID_HANDLE)?,
+    };
+    Ok(cur.thread_group.nt_handles().duplicate_token(token))
 }

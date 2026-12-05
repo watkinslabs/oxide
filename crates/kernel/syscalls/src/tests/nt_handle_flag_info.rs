@@ -40,6 +40,7 @@ fn query_record_round_trips_table_flags() {
 /// the magic values; table handles and thread-token values do not.
 #[test]
 fn magic_handles_are_the_callers_process_thread_and_process_token() {
-    for raw in [u64::MAX, u64::MAX - 1, !3u64, 0x7fff_ffff] { assert!(is_magic(server_handle(raw)), "{raw:#x}"); }
-    for raw in [0, 4, 0x10004, !4u64, !5u64] { assert!(!is_magic(server_handle(raw)), "{raw:#x}"); }
+    for raw in [u64::MAX, u64::MAX - 1, !3u64, !5u64, 0x7fff_ffff] { assert!(is_magic(server_handle(raw), false), "{raw:#x}"); }
+    for raw in [0, 4, 0x10004, !4u64] { assert!(!is_magic(server_handle(raw), false), "{raw:#x}"); }
+    assert!(is_magic(server_handle(!4u64), true), "the thread token is named while impersonating");
 }

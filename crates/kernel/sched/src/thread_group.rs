@@ -72,6 +72,8 @@ pub struct ThreadGroup {
     pub nt_handles: crate::nt_object::NtHandleTable,
     /// Job this NT process belongs to; written only by the job forest owner.
     pub(crate) nt_job: Spinlock<Option<Arc<crate::nt_object::NtJob>>, TaskListClass>,
+    /// Primary NT token; owned by `nt_object::token::owner`.
+    pub(crate) nt_token: Spinlock<Option<Arc<crate::nt_object::NtToken>>, TaskListClass>,
     pub nt_window_station: Spinlock<Option<Arc<crate::nt_object::NtObject>>, TaskListClass>,
     /// Console this NT process is attached to (`nt_console`).
     nt_console: Spinlock<Option<Arc<crate::nt_object::condrv::ConDrvConsole>>, TaskListClass>,
@@ -304,6 +306,7 @@ impl ThreadGroup {
             rlimits: Spinlock::new(crate::rlimit::DEFAULT_RLIMITS),
             nt_handles: crate::nt_object::NtHandleTable::new(),
             nt_job: Spinlock::new(None),
+            nt_token: Spinlock::new(None),
             nt_window_station: Spinlock::new(None),
             nt_console: Spinlock::new(None),
             nt_default_desktop: Spinlock::new(crate::nt_object::ProcessDesktop::new()),

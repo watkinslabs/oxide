@@ -1294,8 +1294,15 @@ fn init_barrier(barrier: u64, thread_count: u32, spin_count: u32) -> u64 {
     if uaccess::copy_to_user(barrier, &bytes).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
 }
 
+/// `RtlImpersonateSelf`: the thread impersonates a copy of its process
+/// token at `level`; a level beyond delegation is a bad level. # C: O(groups)
 fn impersonate_self(level: u32) -> u64 {
-    if level > 3 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+    const STATUS_BAD_IMPERSONATION_LEVEL: u64 = 0xc000_00a5;
+    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
+    match sched::nt_object::process_token(&cur).duplicate(false, level, &[], &[]) {
+        Ok(token) => { sched::nt_object::set_thread_token(&cur, Some(alloc::sync::Arc::new(token))); STATUS_SUCCESS }
+        Err(_) => STATUS_BAD_IMPERSONATION_LEVEL,
+    }
 }
 
 fn get_preferred_ui_languages(flags: u32, count: u64, buffer: u64, size: u64) -> u64 {

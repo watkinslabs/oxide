@@ -80,6 +80,14 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
             crate::nt_job_abi::job_list_count(list.size)) { Ok(jobs) => jobs, Err(status) => return status },
         None => Vec::new(),
     };
+    // An explicit token must allow query and primary assignment; the child
+    // runs a primary copy of it, or of its creator's process token.
+    let token = match attrs.token {
+        Some(raw) => match crate::nt_token::token_handle(cur, raw, crate::nt_access::TOKEN_QUERY | crate::nt_access::TOKEN_ASSIGN_PRIMARY) {
+            Ok((token, _)) => token, Err(status) => return status,
+        },
+        None => sched::nt_object::process_token(cur),
+    };
     let Some((image, image_path)) = image_paths(attrs.image_name) else { return INVALID_PARAMETER; };
     let Some((command, environment, current_directory, current_directory_handle, console_handle, standard_handles)) =
         process_parameters(c.process_parameters) else { return INVALID_PARAMETER; };
@@ -124,6 +132,7 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         let _ = table.close(process);
         return crate::nt_job_abi::job_error_status(error);
     }
+    sched::nt_object::inherit_process_token(&child.thread_group, &token);
     let _ = continuation.take();
     sched::live::publish_new_task(&child);
     if policy::initial_thread_suspended(c.process_flags as u32, c.thread_flags as u32) { let _ = child.nt_suspend(); }

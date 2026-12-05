@@ -47,8 +47,27 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32) -> u64 {
         Record::PriorityBoost => sched::NtProcessSchedRequest::PriorityBoost { disabled: word(0) != 0 },
         Record::StackAllocation => return INVALID_PARAMETER,
         Record::MakeSystem => return make_system(cur, &target, info),
+        Record::AccessToken => return set_access_token(cur, &target, quad(0)),
+        Record::GrantAdminToken => { grant_admin_token(&target); return SUCCESS; }
     };
     sched_status(sched::apply_nt_process(&target.thread_group, request))
+}
+
+/// `ProcessAccessToken`: the process runs under the token the handle names
+/// (needs `TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY`). # C: O(1)
+fn set_access_token(cur: &Task, target: &Task, token: u64) -> u64 {
+    match crate::nt_token::token_handle(cur, token, crate::nt_access::TOKEN_QUERY | crate::nt_access::TOKEN_ASSIGN_PRIMARY) {
+        Ok((token, _)) => { sched::nt_object::set_process_token(&target.thread_group, token); SUCCESS }
+        Err(status) => status,
+    }
+}
+
+/// `ProcessWineGrantAdminToken`: a new primary token for the process's
+/// identity holding Administrators. # C: O(groups)
+fn grant_admin_token(target: &Task) {
+    let token = sched::nt_object::process_token(target);
+    let admin = sched::nt_object::NtToken::with_groups(token.uid(), token.gid(), &[ntsec::subject::ADMINISTRATORS_GID]);
+    sched::nt_object::set_process_token(&target.thread_group, alloc::sync::Arc::new(admin));
 }
 
 /// `ProcessWineMakeProcessSystem` (`31fl§6`): the caller receives a

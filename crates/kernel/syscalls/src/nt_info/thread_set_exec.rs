@@ -53,6 +53,7 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32) -> u64 {
     if record == Record::IdealProcessor { return SUCCESS; }
     let Target::Handle(access) = contract.target else { return INVALID_PARAMETER; };
     let target = match thread(cur, handle, access) { Ok(target) => target, Err(status) => return status };
+    if record == Record::ImpersonationToken { return impersonate(cur, &target, quad(0)); }
     let permit = cur.has_cap(sched::cap::SYS_NICE);
     let request = match record {
         Record::AffinityMask | Record::GroupInformation => {
@@ -74,7 +75,7 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32) -> u64 {
             Err(_) => return INVALID_PARAMETER,
         },
         Record::PriorityBoost => sched::NtThreadSchedRequest::PriorityBoost { disabled: word(0) != 0 },
-        Record::ZeroTlsCell | Record::AlignmentFaultFixup | Record::PowerThrottling | Record::IdealProcessor => return SUCCESS,
+        Record::ZeroTlsCell | Record::AlignmentFaultFixup | Record::PowerThrottling | Record::IdealProcessor | Record::ImpersonationToken => return SUCCESS,
     };
     sched_status(sched::apply_nt_thread(&target, request))
 }
@@ -82,6 +83,16 @@ pub fn run(handle: u64, class: u32, info: u64, length: u32) -> u64 {
 /// Replace a thread's description; the reference's own form also updates
 /// the native diagnostic name, the native-only form updates just that.
 /// # C: O(text)
+/// `ThreadImpersonationToken`: the thread impersonates the token the handle
+/// names (needs `TOKEN_IMPERSONATE`); a zero handle reverts it. # C: O(1)
+fn impersonate(cur: &Task, target: &Task, token: u64) -> u64 {
+    if token == 0 { sched::nt_object::set_thread_token(target, None); return SUCCESS; }
+    match crate::nt_token::token_handle(cur, token, crate::nt_access::TOKEN_IMPERSONATE) {
+        Ok((token, _)) => { sched::nt_object::set_thread_token(target, Some(token)); SUCCESS }
+        Err(status) => status,
+    }
+}
+
 fn set_name(task: &Task, bytes: u16, buffer: u64, description: bool) -> u64 {
     let mut text = alloc::vec![0u8; bytes as usize & !1];
     if !text.is_empty() && uaccess::copy_from_user(&mut text, buffer).is_err() { return ACCESS_VIOLATION; }

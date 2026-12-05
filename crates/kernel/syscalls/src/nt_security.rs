@@ -443,10 +443,9 @@ fn access_check(call: NtCall) -> u64 {
     if let Some(status) = crate::nt_access_check_policy::refusal(arguments, readable) { return status; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let table = cur.thread_group.nt_handles();
-    let token_handle = sched::nt_object::NtHandle::from_raw(crate::nt_obj_sig::handle(call.args.a1));
-    let Some(token_object) = table.get(token_handle, TOKEN_QUERY) else { return if table.contains(token_handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-    let Some(token) = token_object.token() else { return STATUS_INVALID_HANDLE; };
+    let token = match crate::nt_token::token_handle(&cur, u64::from(crate::nt_obj_sig::handle(call.args.a1)), TOKEN_QUERY) { Ok((token, _)) => token, Err(status) => return status };
+    // Only an impersonation token above the anonymous level checks access.
+    if let Err(status) = crate::nt_access_check_policy::token_kind(token.kind()) { return status; }
     let capacity = uaccess::get_user_u32(call.args.a5).unwrap_or(0);
     if uaccess::put_user_u32(call.args.a5, PRIVILEGE_SET_BYTES).is_err() { return STATUS_ACCESS_VIOLATION; }
     if capacity < PRIVILEGE_SET_BYTES { return 0xc000_0023; }

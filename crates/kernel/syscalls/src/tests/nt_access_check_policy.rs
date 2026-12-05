@@ -72,3 +72,13 @@ fn the_access_mask_is_the_low_half_of_its_slot() {
     let record = args([0, 0, 0x7fff_0000_0002_0000, 0, 0, 0], [0, 0]);
     assert_eq!(record.desired_access, 0x0002_0000);
 }
+
+/// A primary token cannot check access; an anonymous impersonation token
+/// cannot either; identification and above can.
+#[test]
+fn access_check_needs_a_non_anonymous_impersonation_token() {
+    use sched::nt_object::TokenKind;
+    assert_eq!(token_kind(TokenKind::Primary), Err(STATUS_NO_IMPERSONATION_TOKEN));
+    assert_eq!(token_kind(TokenKind::Impersonation(0)), Err(STATUS_BAD_IMPERSONATION_LEVEL));
+    for level in 1..=3 { assert_eq!(token_kind(TokenKind::Impersonation(level)), Ok(())); }
+}

@@ -29,3 +29,13 @@ fn the_completion_port_open_and_query_services_are_published() {
     assert_eq!(service_for_export(b"NtOpenIoCompletion"), Some(syscall::nt::NtService::NtOpenIoCompletion));
     assert_eq!(service_for_export(b"NtQueryIoCompletion"), Some(syscall::nt::NtService::NtQueryIoCompletion));
 }
+
+/// The token-open-with-attributes services are published, so their
+/// runtime stubs reach the kernel.
+#[test]
+fn the_token_ex_services_are_published() {
+    use syscall::nt::NtService as S;
+    for (name, service) in [(&b"NtOpenProcessTokenEx"[..], S::NtOpenProcessTokenEx), (b"NtOpenThreadTokenEx", S::NtOpenThreadTokenEx)] {
+        assert_eq!(service_for_export(name), Some(service));
+    }
+}
