@@ -178,34 +178,36 @@ pub(crate) fn deliver(user: &RecvUser, files: Vec<vfs::FileRef>, scm: ScmReceive
     let mut off = control.copy_to_recv(user);
     flags |= control.flags;
     let hdr = user.layout.cmsghdr_size();
-    let remaining = cap.saturating_sub(off);
-    let rights_cap = remaining.saturating_sub(hdr) / 4;
-    if rights_cap < files.len() { flags |= MSG_CTRUNC as u32; }
-    let cur = sched::live::current();
-    // SAFETY: current task owns its fd-table reference throughout this syscall.
-    let fdt = cur.as_ref().and_then(|task| unsafe { task.fd_table_ref() }).cloned();
-    let nofile = cur.as_ref().map(|task| task.nofile_soft()).unwrap_or(0);
-    let cloexec = recv_flags & MSG_CMSG_CLOEXEC != 0;
-    let Some(fdt) = fdt else {
-        if !files.is_empty() { flags |= MSG_CTRUNC as u32; }
-        return Ok(DeliveredControl { len: off, flags });
-    };
-    let result = socket::install_received_fds(&fdt, nofile, cloexec, files, rights_cap, |index, fd| {
+    if !files.is_empty() {
+        let remaining = cap.saturating_sub(off);
+        let rights_cap = remaining.saturating_sub(hdr) / 4;
+        if rights_cap < files.len() { flags |= MSG_CTRUNC as u32; }
+        let cur = sched::live::current();
+        // SAFETY: current task owns its fd-table reference throughout this syscall.
+        let fdt = cur.as_ref().and_then(|task| unsafe { task.fd_table_ref() }).cloned();
+        let nofile = cur.as_ref().map(|task| task.nofile_soft()).unwrap_or(0);
+        let cloexec = recv_flags & MSG_CMSG_CLOEXEC != 0;
+        let Some(fdt) = fdt else {
+            flags |= MSG_CTRUNC as u32;
+            return Ok(DeliveredControl { len: off, flags });
+        };
+        let result = socket::install_received_fds(&fdt, nofile, cloexec, files, rights_cap, |index, fd| {
             let dst = user.control.checked_add((off + hdr + index * 4) as u64);
             let dst = dst.ok_or(vfs::VfsError::Efault)?;
             // SAFETY: fd bytes are kernel-owned; raw usercopy reports a fault without losing prefix state.
             let left = unsafe { uaccess::raw_copy_to_user(dst, fd.to_ne_bytes().as_ptr(), 4) };
             if left == 0 { Ok(()) } else { Err(vfs::VfsError::Efault) }
         });
-    if result.truncated { flags |= MSG_CTRUNC as u32; }
-    let installed = result.installed;
-    if installed != 0 {
-        let rights_len = hdr + installed * 4;
-        let rights_space = core::cmp::min(user.layout.cmsg_aligned(rights_len), cap - off);
-        let header = cmsg::header_bytes(user.layout, rights_len, SOL_SOCKET, SCM_RIGHTS);
-        let header_ok = user.control.checked_add(off as u64)
-            .is_some_and(|base| uaccess::copy_to_user(base, &header).is_ok());
-        if header_ok { off += rights_space; }
+        if result.truncated { flags |= MSG_CTRUNC as u32; }
+        let installed = result.installed;
+        if installed != 0 {
+            let rights_len = hdr + installed * 4;
+            let rights_space = core::cmp::min(user.layout.cmsg_aligned(rights_len), cap - off);
+            let header = cmsg::header_bytes(user.layout, rights_len, SOL_SOCKET, SCM_RIGHTS);
+            let header_ok = user.control.checked_add(off as u64)
+                .is_some_and(|base| uaccess::copy_to_user(base, &header).is_ok());
+            if header_ok { off += rights_space; }
+        }
     }
     if scm.want_pidfd {
         if cap.saturating_sub(off) < hdr + core::mem::size_of::<i32>() {

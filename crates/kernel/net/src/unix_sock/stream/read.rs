@@ -49,7 +49,7 @@ impl UnixPair {
             let window = g.oob_window(head, false, inline);
             let stop = super::coalesce::coalesce_stop(
                 g.ancillary.iter().map(|(off, rights, cred)| super::coalesce::Segment {
-                    off: *off, has_rights: !rights.is_empty(), cred,
+                    off: *off, has_rights: !rights.is_empty(), cred: cred.as_ref(),
                 }), g.consumed, g.produced, passcred);
             let allowed = core::cmp::min(stop, window.stop).saturating_sub(g.consumed) as usize;
             let take = core::cmp::min(core::cmp::min(max, allowed), g.queued_len());
@@ -84,7 +84,8 @@ impl UnixPair {
         super::super::collect_scm_rights();
         #[cfg(target_os = "oxide-kernel")]
         if !out.is_empty() {
-            self.writer_waiters(end.other()).wake_all();
+            let waiters = self.writer_waiters(end.other());
+            if waiters.has_waiters() { waiters.wake_all(); }
             super::super::wake_peer_subs(self, end, vfs::POLL_OUT);
         }
         out

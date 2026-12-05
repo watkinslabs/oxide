@@ -34,6 +34,7 @@ pub(crate) mod test_support;
 // Ungated: the wakes must be reachable from the hosted suite, or no test can
 // ever prove they fire (their internal broadcast is the only kernel-only bit).
 pub(crate) use events::{wake_msgpair_peer_subs, wake_peer_subs};
+pub use events::implicit_cred_needed;
 
 pub use types::{EndCred, PeerCred, UnixEnd};
 

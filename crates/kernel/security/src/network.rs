@@ -4,7 +4,7 @@
 //! operation metadata; syscall shims must not duplicate policy decisions.
 
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use sync::{Namespace, Spinlock};
 
 /// Reading a socket option and writing one are two distinct decisions: a module
@@ -205,15 +205,27 @@ pub type MessageSecurityHook = for<'a> fn(MessageContext<'a>) -> Option<Vec<u8>>
 
 static MESSAGE_SECURITY: Spinlock<Option<MessageSecurityHook>, Namespace> =
     Spinlock::new(None);
+static MESSAGE_SECURITY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Install the one LSM-like source for `SCM_SECURITY` labels. # C: O(1)
 pub fn install_message_security(hook: MessageSecurityHook) -> Option<MessageSecurityHook> {
-    MESSAGE_SECURITY.lock().replace(hook)
+    set_message_security(Some(hook))
 }
 
 /// Remove the message-label source. # C: O(1)
 pub fn remove_message_security() -> Option<MessageSecurityHook> {
-    MESSAGE_SECURITY.lock().take()
+    set_message_security(None)
+}
+
+fn set_message_security(hook: Option<MessageSecurityHook>) -> Option<MessageSecurityHook> {
+    let old = core::mem::replace(&mut *MESSAGE_SECURITY.lock(), hook);
+    MESSAGE_SECURITY_ACTIVE.store(hook.is_some(), Ordering::Release);
+    old
+}
+
+/// Whether a queued message must retain a sender security context. # C: O(1)
+pub fn message_security_active() -> bool {
+    MESSAGE_SECURITY_ACTIVE.load(Ordering::Acquire)
 }
 
 /// Capture a sender label before a transport queues its record. # C: O(1)
