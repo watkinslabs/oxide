@@ -53,7 +53,7 @@ pub(super) fn server_map_view(args: u64, table: &sched::nt_object::NtHandleTable
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
     let required = if access & SERVER_MAPPING_ACCESS_WRITE != 0 { 0x0002 } else { 0x0004 };
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let Some(object) = table.get(handle, required) else { return if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(section) = object.section() else { return STATUS_INVALID_HANDLE; };
     let Some(size) = mapping_size(size, section.size() as u64, start) else { return STATUS_INVALID_PARAMETER; };
     let mapped_size = round_mapping_size(size);
@@ -87,7 +87,7 @@ pub(super) fn server_get_image_map_address(args: u64, table: &sched::nt_object::
     let Some(handle_address) = wine_arg(args, 12) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let Some(object) = table.get(handle, 0) else { return if table.contains(handle) { server_reply(args, STATUS_ACCESS_DENIED) } else { server_reply(args, STATUS_INVALID_HANDLE) }; };
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), 0) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
     let Some(section) = object.section() else { return server_reply(args, STATUS_INVALID_HANDLE); };
     if section.flags() & SERVER_SEC_IMAGE == 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -106,7 +106,7 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
         (uaccess::get_user_u32(mapping_address), uaccess::get_user_u64(base_address), uaccess::get_user_u64(size_address), uaccess::get_user_u64(offset_address), uaccess::get_user_u32(machine_address)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
     if machine & 0xffff != 0x8664 || size == 0 || offset % hal::PAGE_SIZE_BYTES != 0 { return server_reply(args, STATUS_INVALID_PARAMETER); }
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let Some(object) = table.get(handle, 0) else { return if table.contains(handle) { server_reply(args, STATUS_ACCESS_DENIED) } else { server_reply(args, STATUS_INVALID_HANDLE) }; };
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), 0) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
     let Some(section) = object.section() else { return server_reply(args, STATUS_INVALID_HANDLE); };
     if section.flags() & SERVER_SEC_IMAGE == 0 || offset >= section.size() as u64 || size > section.size() as u64 - offset || size > SERVER_MAPPING_MAX_BYTES { return server_reply(args, STATUS_INVALID_PARAMETER); }
     let Some(cur) = sched::live::current() else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -179,7 +179,7 @@ pub(super) fn server_get_mapping_info(args: u64, table: &sched::nt_object::NtHan
     let (Some(handle_address), Some(access_address)) = (wine_arg(args, 12), wine_arg(args, 16)) else { return STATUS_INVALID_PARAMETER; };
     let (Ok(raw), Ok(access)) = (uaccess::get_user_u32(handle_address), uaccess::get_user_u32(access_address)) else { return STATUS_INVALID_PARAMETER; };
     let handle = sched::nt_object::NtHandle::from_raw(raw);
-    let Some(object) = table.get(handle, access) else { return if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
+    let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Section), access) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(section) = object.section() else { return STATUS_INVALID_HANDLE; };
     let fields = [
         (8, section.size() as u64), (16, section.flags() as u64), (20, 0),

@@ -1,4 +1,9 @@
 //! Canonical named NT object-directory namespace.
+//!
+//! Module manifest: `tree` directory objects and the parent-pinning name;
+//! `walk` name comparison and path placement; `seed` the boot namespace;
+//! `lifetime` handle counts; `named_pipe` pipe names below the pipe device;
+//! `desktop` station and desktop publication.
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +16,6 @@ pub use desktop::{create_desktop, create_window_station, publish_desktop, publis
 #[path = "namespace/lifetime.rs"]
 mod lifetime;
 pub(super) use lifetime::{retain_handle, release_handle};
-pub use lifetime::release_temporary;
 
 #[path = "namespace/named_pipe.rs"]
 mod named_pipe;
@@ -22,19 +26,20 @@ mod walk;
 pub use walk::{NameLookupError, OBJ_CASE_INSENSITIVE};
 use walk::{find, place, same_name, Place};
 
+#[path = "namespace/tree.rs"]
+mod tree;
+pub(super) use tree::NsCell;
+
 #[path = "namespace/seed.rs"]
 mod seed;
-pub use seed::{session_base_named_objects, BASE_NAMED_OBJECTS, DEFAULT_SESSION, SESSIONS, SESSION_BNO_LINKS, SYSTEM_SESSION};
+pub use seed::{session_base_named_objects, AFD_DEVICE, MAILSLOT_DEVICE, NULL_DEVICE, OBJECT_TYPES, BASE_NAMED_OBJECTS, DEFAULT_SESSION, SESSIONS, SESSION_BNO_LINKS, SYSTEM_SESSION};
 use seed::seed;
 
-struct NamedObject {
-    path: String,
-    object: Arc<NtObject>,
-    permanent: bool,
-}
-
 struct Namespace {
-    objects: Vec<NamedObject>,
+    /// Root directory; `None` until the first use seeds the namespace.
+    root: Option<Arc<NtObject>>,
+    /// Named-pipe device directory: below it the rest of a path is one name.
+    pipe_dir: Option<Arc<NtObject>>,
     next_id: AtomicU64,
 }
 
@@ -65,10 +70,14 @@ pub enum SymbolicLinkResolutionError {
 }
 
 static OBJECT_NAMESPACE: Spinlock<Namespace, TaskListClass> = Spinlock::new(Namespace {
-    objects: Vec::new(), next_id: AtomicU64::new(1),
+    root: None, pipe_dir: None, next_id: AtomicU64::new(1),
 });
 
 fn equal(left: &str, right: &str) -> bool { same_name(left, right, true) }
+
+/// References taken under the namespace lock, dropped after it is released
+/// so no object's final release runs while the lock is held.
+type Trail = Vec<Arc<NtObject>>;
 
 fn parent(path: &str) -> Option<&str> {
     let end = path.rfind('\\')?;
@@ -111,6 +120,7 @@ pub fn resolve_symbolic_links_as(path: &str, insensitive: bool) -> Result<String
     let mut components: Vec<String> = initial.into_iter().map(String::from).collect();
     let mut depth = 0;
     loop {
+        let mut trail = Trail::new();
         let mut namespace = OBJECT_NAMESPACE.lock();
         seed(&mut namespace);
         let mut replacement = None;
@@ -118,10 +128,11 @@ pub fn resolve_symbolic_links_as(path: &str, insensitive: bool) -> Result<String
         for index in 0..components.len() {
             if prefix.len() != 1 { prefix.push('\\'); }
             prefix.push_str(&components[index]);
-            let Some(entry) = find(&namespace.objects, &prefix, insensitive).map(|i| &namespace.objects[i]) else { continue; };
-            if entry.object.kind() != NtObjectType::SymbolicLink { continue; }
-            if depth >= MAX_SYMBOLIC_LINK_DEPTH { return Err(SymbolicLinkResolutionError::Depth); }
-            let Some(link) = entry.object.symbolic_link() else { return Err(SymbolicLinkResolutionError::InvalidPath); };
+            let Some(object) = find(&mut namespace, &prefix, insensitive, &mut trail) else { continue; };
+            trail.push(Arc::clone(&object));
+            if object.kind() != NtObjectType::SymbolicLink { continue; }
+            if depth >= MAX_SYMBOLIC_LINK_DEPTH { drop(namespace); return Err(SymbolicLinkResolutionError::Depth); }
+            let Some(link) = object.symbolic_link() else { drop(namespace); return Err(SymbolicLinkResolutionError::InvalidPath); };
             let target = link.target();
             let target_components = if target.is_empty() { Vec::new() }
                 else if target.starts_with('\\') { path_components(target)? }
@@ -136,6 +147,7 @@ pub fn resolve_symbolic_links_as(path: &str, insensitive: bool) -> Result<String
             break;
         }
         drop(namespace);
+        drop(trail);
         if replacement.is_none() { return Ok(make_path(&components)); }
     }
 }
@@ -188,13 +200,14 @@ pub fn lookup_named(path: &str) -> Option<Arc<NtObject>> { lookup_as(path, true)
 
 /// Resolve a link-resolved absolute path under the caller's case rule,
 /// telling an absent last element from an absent directory before it.
-/// # C: O(depth × N_namespace)
+/// # C: O(depth × children)
 pub fn lookup_as(path: &str, insensitive: bool) -> Result<Arc<NtObject>, NameLookupError> {
+    let mut trail = Trail::new();
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
-    match place(&namespace.objects, path, insensitive) {
-        Place::Found(index) => Ok(Arc::clone(&namespace.objects[index].object)),
-        Place::Free(_) => Err(NameLookupError::NameNotFound),
+    match place(&mut namespace, path, insensitive, &mut trail) {
+        Place::Found(object) => Ok(object),
+        Place::Free(parent, _) => { trail.push(parent); Err(NameLookupError::NameNotFound) }
         Place::Missing(state) => Err(walk::open_error(state)),
     }
 }
@@ -203,117 +216,88 @@ pub fn lookup_as(path: &str, insensitive: bool) -> Result<Arc<NtObject>, NameLoo
 /// kernel-owned object. # C: O(1)
 pub(super) fn next_object_id() -> u64 { OBJECT_NAMESPACE.lock().next_id.fetch_add(1, Ordering::Relaxed) }
 
-/// Create or reopen one named event. # C: O(N_namespace)
+/// Create or reopen one named event. # C: O(depth × children)
 pub fn create_event(path: &str, manual_reset: bool, initial_state: bool) -> (Arc<NtObject>, NamedObjectState) {
     publish(path, NtObject::new_event(next_object_id(), manual_reset, initial_state))
 }
 
-/// Create or reopen one named semaphore. # C: O(N_namespace)
+/// Create or reopen one named semaphore. # C: O(depth × children)
 pub fn create_semaphore(path: &str, initial: i64, maximum: i64) -> (Arc<NtObject>, NamedObjectState) {
     publish(path, NtObject::new_semaphore(next_object_id(), initial, maximum))
 }
 
-/// Create or reopen one named keyed event. # C: O(N_namespace)
+/// Create or reopen one named keyed event. # C: O(depth × children)
 pub fn create_keyed_event(path: &str) -> (Arc<NtObject>, NamedObjectState) {
     publish(path, NtObject::new_keyed_event(next_object_id()))
 }
 
 /// Publish `object` under `path`, comparing names case-insensitively.
-/// # C: O(N_namespace)
+/// # C: O(depth × children)
 pub fn publish(path: &str, object: Arc<NtObject>) -> (Arc<NtObject>, NamedObjectState) {
     publish_as(path, object, true)
 }
 
 /// Publish `object` under the link-resolved `path`, or return the identity
 /// already named there: `Existing` when it has the same type, `TypeMismatch`
-/// otherwise. The stored name keeps its parent directory's own spelling, so
-/// an exact-case lookup through that directory finds it.
-/// # C: O(depth × N_namespace)
+/// otherwise. The name lives while the object does and pins its directory.
+/// # C: O(depth × children)
 pub fn publish_as(path: &str, object: Arc<NtObject>, insensitive: bool) -> (Arc<NtObject>, NamedObjectState) {
+    let mut trail = Trail::new();
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
-    match place(&namespace.objects, path, insensitive) {
-        Place::Found(index) => {
-            let existing = Arc::clone(&namespace.objects[index].object);
+    match place(&mut namespace, path, insensitive, &mut trail) {
+        Place::Found(existing) => {
             let state = if existing.kind() == object.kind() { NamedObjectState::Existing } else { NamedObjectState::TypeMismatch };
+            trail.push(object);
             (existing, state)
         }
-        Place::Free(canonical) => {
-            namespace.objects.push(NamedObject { path: canonical, object: Arc::clone(&object), permanent: false });
+        Place::Free(parent, leaf) => {
+            tree::link(&mut namespace, &parent, leaf, &object, false);
+            trail.push(parent);
             (object, NamedObjectState::Created)
         }
         Place::Missing(state) => (object, state),
     }
 }
 
-/// Remove the permanence reference from a named object. # C: O(N_namespace)
-pub fn make_temporary(object: &NtObject) {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    let Some(index) = namespace.objects.iter().position(|entry|
-        core::ptr::eq(entry.object.as_ref(), object)) else { return; };
-    namespace.objects[index].permanent = false;
+/// Remove the permanence reference from a named object; with no other
+/// reference left the object, and so its name, goes. # C: O(siblings)
+pub fn make_temporary(object: &Arc<NtObject>) {
+    let released = { let mut namespace = OBJECT_NAMESPACE.lock(); tree::set_permanent(&mut namespace, object, false) };
+    drop(released);
 }
 
-/// Retain a named object's namespace reference after its handles close. # C: O(N_namespace)
-pub fn make_permanent(object: &NtObject) {
+/// Retain a named object while no handle or reference holds it. # C: O(siblings)
+pub fn make_permanent(object: &Arc<NtObject>) {
     let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    let Some(index) = namespace.objects.iter().position(|entry|
-        core::ptr::eq(entry.object.as_ref(), object)) else { return; };
-    namespace.objects[index].permanent = true;
+    let _ = tree::set_permanent(&mut namespace, object, true);
 }
 
-/// Remove `object`'s name now, whatever its permanence or handle count.
-/// # C: O(N_namespace)
+/// Remove `object`'s name now, whatever its permanence or references.
+/// # C: O(siblings)
 pub fn unlink(object: &NtObject) {
-    let removed = {
-        let mut namespace = OBJECT_NAMESPACE.lock();
-        let index = namespace.objects.iter().position(|entry| core::ptr::eq(entry.object.as_ref(), object));
-        index.map(|index| namespace.objects.remove(index))
-    };
-    drop(removed);
+    let released = { let mut namespace = OBJECT_NAMESPACE.lock(); tree::unlink(&mut namespace, object) };
+    drop(released);
 }
 
-/// Return the canonical path of a directory object. # C: O(N_namespace)
+/// Return the canonical path of a directory object. # C: O(depth)
 pub fn directory_path(object: &NtObject) -> Option<String> {
-    let mut namespace = OBJECT_NAMESPACE.lock();
-    seed(&mut namespace);
-    namespace.objects.iter().find(|entry| core::ptr::eq(entry.object.as_ref(), object)
-        && entry.object.kind() == NtObjectType::Directory).map(|entry| entry.path.clone())
+    if object.kind() != NtObjectType::Directory { return None; }
+    object_name(object)
 }
 
-/// Return the canonical name for one published object, if it has one. # C: O(N_namespace)
+/// Return the canonical name of one linked object, if it has one. # C: O(depth)
 pub fn object_name(object: &NtObject) -> Option<String> {
     let mut namespace = OBJECT_NAMESPACE.lock();
     seed(&mut namespace);
-    namespace.objects.iter().find(|entry| core::ptr::eq(entry.object.as_ref(), object))
-        .map(|entry| entry.path.clone())
+    tree::path_of(&mut namespace, object)
 }
 
-/// Snapshot immediate object-directory children for a directory handle. # C: O(N_namespace)
+/// Snapshot immediate children of a directory object: leaf and type name. # C: O(children)
 pub fn directory_entries(object: &NtObject) -> Vec<(String, String)> {
-    let Some(path) = directory_path(object) else { return Vec::new(); };
-    let namespace = OBJECT_NAMESPACE.lock();
-    namespace.objects.iter().filter_map(|entry| {
-        if entry.path == "\\" || parent(&entry.path).map(|value| equal(value, &path)) != Some(true) { return None; }
-        let kind = match entry.object.kind() {
-            NtObjectType::Directory => "Directory",
-            NtObjectType::Event => "Event",
-            NtObjectType::Semaphore => "Semaphore",
-            NtObjectType::Section => "Section",
-            NtObjectType::Mutant => "Mutant",
-            NtObjectType::Timer => "Timer",
-            NtObjectType::SymbolicLink => "SymbolicLink",
-            NtObjectType::NamedPipe => "NamedPipe",
-            NtObjectType::ActivationContext => "ActivationContext",
-            NtObjectType::WindowStation => "WindowStation",
-            NtObjectType::Desktop => "Desktop",
-            NtObjectType::Device => "Device",
-            _ => "Object",
-        };
-        Some((leaf(&entry.path).into(), kind.into()))
-    }).collect()
+    if object.kind() != NtObjectType::Directory { return Vec::new(); }
+    let children = { let mut namespace = OBJECT_NAMESPACE.lock(); seed(&mut namespace); tree::children(&mut namespace, object) };
+    children.iter().map(|(leaf, child)| (leaf.clone(), String::from(child.kind().type_name()))).collect()
 }
 
 #[cfg(test)]

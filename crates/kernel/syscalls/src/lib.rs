@@ -30,6 +30,7 @@ pub mod msg_layout;
 // Where one menu item's glyphs start and what record the run carries.
 mod nt_menu_text;
 pub mod nt_dispatch;
+mod nt_handle_obj;
 // Handle-array slots and admitted kinds shared by the multi-object waits.
 mod nt_wait_handles;
 // Which personality owns a raw syscall word. An NT process runs PE service

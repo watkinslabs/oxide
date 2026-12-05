@@ -112,10 +112,10 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let table = cur.thread_group.nt_handles();
     // The returned handles record mapped rights (MAXIMUM_ALLOWED is every
     // right) and the inheritance their object attributes ask for.
-    let process = table.insert(table.new_process(Arc::clone(&child)),
+    let process = table.insert(sched::nt_object::process_object(&child),
         crate::nt_access::handle_access(&crate::nt_access::PROCESS, c.process_access) | crate::nt_process_handles::SYNCHRONIZE);
     let Some(process) = process else { return NO_MEMORY; };
-    let thread = table.insert(table.new_thread(Arc::clone(&child)),
+    let thread = table.insert(sched::nt_object::thread_object(&child),
         crate::nt_access::handle_access(&crate::nt_access::THREAD, c.thread_access) | crate::nt_process_handles::SYNCHRONIZE);
     let Some(thread) = thread else { let _ = table.close(process); return NO_MEMORY; };
     let _ = table.set_flags(process, crate::nt_named_create::handle_flags(crate::nt_process_handles::attribute_word(c.process_attributes)));

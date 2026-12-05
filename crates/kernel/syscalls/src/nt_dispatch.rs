@@ -158,14 +158,8 @@ const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) fn wait_object(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, raw: u32)
     -> Result<alloc::sync::Arc<sched::nt_object::NtObject>, u64> {
-    use crate::nt_duplicate_policy::{source, Source};
-    match source(raw) {
-        Source::CurrentProcess => return cur.thread_group.leader_task().map(|task| table.new_process(task)).ok_or(STATUS_INVALID_HANDLE),
-        Source::CurrentThread => return sched::registry::lookup(cur.tid).map(|task| table.new_thread(task)).ok_or(STATUS_INVALID_HANDLE),
-        _ => {}
-    }
-    let native = sched::nt_object::NtHandle::from_raw(raw);
-    table.get(native, SYNCHRONIZE_ACCESS).ok_or(if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE })
+    let _ = table;
+    crate::nt_handle_obj::object(cur, raw, None, SYNCHRONIZE_ACCESS)
 }
 
 /// Resolve a user array of handles into synchronizable objects, as a wait does.
@@ -198,24 +192,19 @@ const STATUS_USER_APC: u64 = 0x0000_00c0;
 #[cfg(target_os = "oxide-kernel")]
 /// Close one native handle and run every handle-owned cleanup hook. # C: O(N_handles)
 pub(crate) fn close_native_handle(table: &sched::nt_object::NtHandleTable, raw: u32) -> u64 {
-    let native = sched::nt_object::NtHandle::from_raw(raw);
-    let live = table.get(native, 0).is_some();
-    let protected = table.is_protected_from_close(native);
-    if !crate::nt_handle_close_policy::admits_cleanup(live, protected) {
-        return if live { STATUS_HANDLE_NOT_CLOSABLE } else { STATUS_INVALID_HANDLE };
-    }
+    // One table decision finds, refuses or removes the entry, so the hooks
+    // below always act on the object this close actually removed.
+    let object = match table.close_checked(sched::nt_object::NtHandle::from_raw(raw)) {
+        Ok((object, _last)) => object,
+        Err(sched::nt_object::HandleError::AccessDenied) => return STATUS_HANDLE_NOT_CLOSABLE,
+        Err(_) => return STATUS_INVALID_HANDLE,
+    };
     // Closing any handle to a console connection detaches the closing
     // process from its console.
-    let detaches = table.get(native, 0).is_some_and(|object| matches!(object.condrv(), Some(sched::nt_object::condrv::ConDrvObject::Connection)));
-    let status = match table.close_with_last(native) {
-        Some(true) => STATUS_SUCCESS,
-        Some(false) => STATUS_SUCCESS,
-        None => STATUS_INVALID_HANDLE,
-    };
-    if detaches && status == STATUS_SUCCESS {
+    if matches!(object.condrv(), Some(sched::nt_object::condrv::ConDrvObject::Connection)) {
         if let Some(cur) = sched::live::current() { drop(cur.thread_group.detach_nt_console()); }
     }
-    status
+    STATUS_SUCCESS
 }
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_NOT_MAPPED_DATA: u64 = 0xc000_001d;
@@ -274,47 +263,17 @@ fn resolve_thread_target(cur: &sched::Task, raw: u64,
     }
     if raw > u32::MAX as u64 { return Err(STATUS_INVALID_HANDLE); }
     let handle = sched::nt_object::NtHandle::from_raw(raw as u32);
-    let Some(object) = table.get(handle, access) else {
-        return Err(if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE });
-    };
-    if object.kind() != sched::nt_object::NtObjectType::Thread { return Err(STATUS_INVALID_HANDLE); }
+    let object = table.get_checked(handle, Some(sched::nt_object::NtObjectType::Thread), access).map_err(|error| u64::from(error.status()))?;
     object.task().ok_or(STATUS_INVALID_HANDLE)
 }
 #[cfg(target_os = "oxide-kernel")]
 fn compare_objects(cur: &sched::Task, first: u64, second: u64) -> u64 {
-    let pseudo_kind = |raw| {
-        if raw == CURRENT_PROCESS { Some(sched::nt_object::NtObjectType::Process) }
-        else if raw == CURRENT_THREAD { Some(sched::nt_object::NtObjectType::Thread) }
-        else { None }
-    };
-    if let (Some(first_kind), Some(second_kind)) = (pseudo_kind(first), pseudo_kind(second)) {
-        return if first_kind == second_kind { STATUS_SUCCESS } else { STATUS_NOT_SAME_OBJECT };
-    }
-    let table = cur.thread_group.nt_handles();
-    let resolve = |raw| {
-        if let Some(kind) = pseudo_kind(raw) { return Ok((kind, None)); }
-        if raw > u32::MAX as u64 { return Err(STATUS_INVALID_HANDLE); }
-        let handle = sched::nt_object::NtHandle::from_raw(raw as u32);
-        table.get(handle, 0).map(|object| (object.kind(), Some(object)))
-            .ok_or(STATUS_INVALID_HANDLE)
-    };
-    let (first_kind, first_object) = match resolve(first) { Ok(value) => value, Err(status) => return status };
-    let (second_kind, second_object) = match resolve(second) { Ok(value) => value, Err(status) => return status };
-    let first_is_pseudo = first_object.is_none();
-    match (first_object, second_object) {
-        (Some(first), Some(second)) => if alloc::sync::Arc::ptr_eq(&first, &second) { STATUS_SUCCESS } else { STATUS_NOT_SAME_OBJECT },
-        (None, Some(object)) | (Some(object), None) => {
-            let pseudo = if first_is_pseudo { first_kind } else { second_kind };
-            let Some(task) = object.task() else { return STATUS_NOT_SAME_OBJECT; };
-            let same = match pseudo {
-                sched::nt_object::NtObjectType::Process => object.kind() == pseudo && task.tgid.load(core::sync::atomic::Ordering::Acquire) == cur.tgid.load(core::sync::atomic::Ordering::Acquire),
-                sched::nt_object::NtObjectType::Thread => object.kind() == pseudo && task.tid == cur.tid,
-                _ => false,
-            };
-            if same { STATUS_SUCCESS } else { STATUS_NOT_SAME_OBJECT }
-        }
-        (None, None) => STATUS_NOT_SAME_OBJECT,
-    }
+    // Pseudo-handles name the caller's canonical process and thread objects,
+    // so every pairing compares identities.
+    let resolve = |raw: u64| crate::nt_handle_obj::object(cur, crate::nt_handle_flag_info::server_handle(raw), None, 0);
+    let first = match resolve(first) { Ok(object) => object, Err(status) => return status };
+    let second = match resolve(second) { Ok(object) => object, Err(status) => return status };
+    if alloc::sync::Arc::ptr_eq(&first, &second) { STATUS_SUCCESS } else { STATUS_NOT_SAME_OBJECT }
 }
 /// Enter the native NT memory adapter from the tagged personality path.
 /// Pointer values are copied only after the ABI shape has been validated;
@@ -666,14 +625,6 @@ fn dispatch_service(call: NtCall) -> u64 {
         }
         return crate::nt_system_time::set_status(old, requested);
     }
-    if call.service == syscall::nt::NtService::NtUnloadKey {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 { return STATUS_INVALID_PARAMETER; }
-        // Unloading a registry hive requires the same canonical registry
-        // namespace and persistence owner as NtLoadKey; it must not become a
-        // synonym for Linux filesystem unmount.
-        return STATUS_NOT_IMPLEMENTED;
-    }
     if call.service == syscall::nt::NtService::NtResetWriteWatch {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() || call.args.a0 != CURRENT_PROCESS || call.args.a1 == 0 || call.args.a2 == 0 {
@@ -721,9 +672,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         if !cur.is_nt_personality() || call.args.a0 > u32::MAX as u64 { return STATUS_INVALID_PARAMETER; }
         let table = cur.thread_group.nt_handles();
         let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-        let Some(object) = table.get(handle, DELETE_ACCESS) else {
-            return if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-        };
+        let object = match table.get_checked(handle, None, DELETE_ACCESS) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
         sched::nt_object::make_temporary(&object);
         return STATUS_SUCCESS;
     }
@@ -933,8 +882,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::SetEvent { handle, previous } => {
                 let native = sched::nt_object::NtHandle::from_raw(handle);
-                let Some(object) = table.get(native, EVENT_MODIFY_STATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-                if object.kind() != sched::nt_object::NtObjectType::Event { return STATUS_INVALID_HANDLE; }
+                let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Event), EVENT_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                 let Some(event) = object.event() else { return STATUS_INVALID_HANDLE; };
                 let old = event.is_signaled();
                 event.set();
@@ -943,8 +891,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::ResetEvent { handle, previous } => {
                 let native = sched::nt_object::NtHandle::from_raw(handle);
-                let Some(object) = table.get(native, EVENT_MODIFY_STATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-                if object.kind() != sched::nt_object::NtObjectType::Event { return STATUS_INVALID_HANDLE; }
+                let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Event), EVENT_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                 let Some(event) = object.event() else { return STATUS_INVALID_HANDLE; };
                 let old = event.is_signaled();
                 event.reset();
@@ -953,8 +900,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::PulseEvent { handle, previous } => {
                 let native = sched::nt_object::NtHandle::from_raw(handle);
-                let Some(object) = table.get(native, EVENT_MODIFY_STATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-                if object.kind() != sched::nt_object::NtObjectType::Event { return STATUS_INVALID_HANDLE; }
+                let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Event), EVENT_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                 let Some(event) = object.event() else { return STATUS_INVALID_HANDLE; };
                 let old = event.pulse();
                 if let Some(previous) = previous { if uaccess::put_user_u32(previous.as_u64(), old as u32).is_err() { return STATUS_INVALID_PARAMETER; } }
@@ -1092,8 +1038,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     object
                 } else {
                     let native = sched::nt_object::NtHandle::from_raw(file);
-                    let Some(file_object) = table.get(native, 0) else { return STATUS_INVALID_HANDLE; };
-                    if file_object.kind() != sched::nt_object::NtObjectType::File { return STATUS_INVALID_HANDLE; }
+                    let file_object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::File), 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                     let granted = table.access(native).unwrap_or(0);
                     if granted & (FILE_READ_DATA | GENERIC_READ | FILE_GENERIC_READ) == 0 { return STATUS_ACCESS_DENIED; }
                     let Some(file) = file_object.file() else { return STATUS_INVALID_HANDLE; };
@@ -1121,8 +1066,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 };
                 let Ok(protection) = elf_load::nt_memory::windows_protection(protect) else { return STATUS_INVALID_PARAMETER; };
                 let native = sched::nt_object::NtHandle::from_raw(section);
-                let Some(object) = table.get(native, required_access) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-                if object.kind() != sched::nt_object::NtObjectType::Section { return STATUS_INVALID_HANDLE; }
+                let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Section), required_access) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                 let Some(section) = object.section() else { return STATUS_INVALID_HANDLE; };
                 if elf_load::nt_memory::section_view_protection(section.protection(), protection).is_err() { return STATUS_INVALID_PARAMETER; }
                 if offset >= section.size() as u64 { return STATUS_INVALID_PARAMETER; }
@@ -1222,10 +1166,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 };
                 if info.as_u64() == 0 { return STATUS_ACCESS_VIOLATION; }
                 let native = sched::nt_object::NtHandle::from_raw(section);
-                let Some(object) = table.get(native, SECTION_QUERY) else {
-                    return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-                };
-                if object.kind() != sched::nt_object::NtObjectType::Section { return STATUS_INVALID_HANDLE; }
+                let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Section), SECTION_QUERY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                 let Some(section) = object.section() else { return STATUS_INVALID_HANDLE; };
                 let image = section.image();
                 if class == crate::nt_section_image::SECTION_IMAGE_INFORMATION && image.is_none() {

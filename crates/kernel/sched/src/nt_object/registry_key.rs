@@ -22,17 +22,21 @@ pub enum RegistryWatchEnd {
     Status(u32),
 }
 
-/// One pending notification owned by its key object.
+/// One pending notification owned by its key object, registered through
+/// handle `handle` of handle table `table`.
 pub struct RegistryWatch {
     subscription: u64,
     owner: IoOwner,
+    table: u64,
+    handle: u32,
     complete: Box<dyn FnOnce(RegistryWatchEnd) + Send>,
 }
 
 impl RegistryWatch {
-    /// Bind a service subscription to its issuer and completion. # C: O(1)
-    pub fn new(subscription: u64, owner: IoOwner, complete: Box<dyn FnOnce(RegistryWatchEnd) + Send>) -> Self {
-        Self { subscription, owner, complete }
+    /// Bind a service subscription to its issuer, the handle it was
+    /// registered through, and its completion. # C: O(1)
+    pub fn new(subscription: u64, owner: IoOwner, table: u64, handle: u32, complete: Box<dyn FnOnce(RegistryWatchEnd) + Send>) -> Self {
+        Self { subscription, owner, table, handle, complete }
     }
     fn finish(self, end: RegistryWatchEnd) { (self.complete)(end); }
 }
@@ -90,6 +94,16 @@ impl NtRegistryKey {
         let any = !taken.is_empty();
         for watch in taken { watch.finish(RegistryWatchEnd::Status(status)); }
         any
+    }
+    /// Handle `handle` of table `table` closed: the notification registered
+    /// through it ends, whatever other handle keeps the key. # C: O(N)
+    pub fn handle_closed(&self, table: u64, handle: u32) {
+        let taken: Vec<RegistryWatch> = {
+            let mut state = self.state.lock();
+            let (taken, kept) = core::mem::take(&mut state.watches).into_iter().partition(|watch| watch.table == table && watch.handle == handle);
+            state.watches = kept; taken
+        };
+        for watch in taken { watch.finish(RegistryWatchEnd::Status(super::STATUS_HANDLES_CLOSED)); }
     }
     /// Drain notifications then close the service handle exactly once. # C: O(N) plus transport
     pub fn last_handle_closed(&self, status: u32) {

@@ -2,18 +2,20 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList as TaskListClass};
 
-use crate::Task;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use crate::live::WaitList;
 use super::{namespace, lookup_directory, NtCompletionPort, NtDeleteOnClose, NtFileInfo, NtFileShare,
     NtJob, NtObject, NtObjectType, NtPipeEndpoint, NtSection, NtToken};
 
-const HANDLE_INDEX_BITS: u32 = 16;
-const HANDLE_INDEX_MASK: u32 = (1 << HANDLE_INDEX_BITS) - 1;
-const FIRST_INDEX: usize = 1;
+/// Largest number of entries one table holds.
+const MAX_HANDLE_ENTRIES: usize = 0x00ff_ffff;
+/// Low handle bits that carry caller tags and never select an entry.
+const HANDLE_TAG_SHIFT: u32 = 2;
 const INVALID_HANDLE: u32 = u32::MAX;
 
-/// Opaque process-local NT handle.
+/// Opaque process-local NT handle. A value is `(slot + 1) << 2`: handles are
+/// multiples of four, the two low tag bits are ignored, and the lowest free
+/// slot is reused, as the object server numbers them.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(transparent)]
 pub struct NtHandle(u32);
@@ -28,26 +30,23 @@ impl NtHandle {
     /// Construct a handle from its native ABI representation. # C: O(1)
     pub const fn from_raw(raw: u32) -> Self { Self(raw) }
 
-    fn new(index: usize, generation: u16) -> Option<Self> {
-        if index > HANDLE_INDEX_MASK as usize || index == 0 || generation == 0 { return None; }
-        Some(Self(((generation as u32) << HANDLE_INDEX_BITS) | index as u32))
-    }
+    pub(super) const fn from_slot(slot: usize) -> Self { Self(((slot as u32) + 1) << HANDLE_TAG_SHIFT) }
 
-    fn parts(self) -> Option<(usize, u16)> {
-        if self.0 == INVALID_HANDLE { return None; }
-        let index = (self.0 & HANDLE_INDEX_MASK) as usize;
-        let generation = (self.0 >> HANDLE_INDEX_BITS) as u16;
-        if index == 0 || generation == 0 { None } else { Some((index, generation)) }
+    /// Table slot this value names, tag bits ignored. # C: O(1)
+    pub(super) const fn slot(self) -> Option<usize> {
+        let index = self.0 >> HANDLE_TAG_SHIFT;
+        if index == 0 || index as usize > MAX_HANDLE_ENTRIES { None } else { Some(index as usize - 1) }
     }
 }
+
+/// One live handle as a table snapshot lists it.
+pub struct HandleEntry { pub handle: NtHandle, pub object: Arc<NtObject>, pub access: u32, pub flags: u32 }
 
 #[derive(Default)]
 struct Entry {
     object: Option<Arc<NtObject>>,
     access: u32,
     flags: u32,
-    generation: u16,
-    retired: bool,
 }
 
 /// Process-local native handle table.
@@ -57,6 +56,9 @@ pub struct NtHandleTable {
     /// none. Written and read under `entries`.
     terminated: AtomicBool,
     next_object_id: AtomicU64,
+    /// Identity of this table among every process's, naming the process a
+    /// per-handle close hook belongs to.
+    id: u64,
     /// The single per-process wait list: every synchronizable object this
     /// table holds and every window queue of the same process signal here, so
     /// one wait covers both (`31i§1` fanout).
@@ -67,7 +69,9 @@ pub struct NtHandleTable {
 impl NtHandleTable {
     /// Create an empty process handle table. # C: O(1)
     pub fn new() -> Self {
+        static NEXT_TABLE: AtomicU64 = AtomicU64::new(1);
         Self { entries: Spinlock::new(Vec::new()), terminated: AtomicBool::new(false), next_object_id: AtomicU64::new(1),
+            id: NEXT_TABLE.fetch_add(1, Ordering::Relaxed),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             waiters: Arc::new(WaitList::new()) }
     }
@@ -119,21 +123,14 @@ impl NtHandleTable {
     pub fn new_job(&self) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         let job = NtJob::new();
-        Arc::new(NtObject { kind: NtObjectType::Job, id, event: Some(job.sync()), semaphore: None, mutant: None,
-            timer: None, completion: None, activation: None, token: None, job: Some(job), pipe: None, pipe_endpoint: None, file: None, file_info: None,
-            section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(NtObject { event: Some(job.sync()), job: Some(job), ..NtObject::bare(NtObjectType::Job, id) })
     }
 
     /// Wrap one pipe end in a handle object. # C: O(1)
     pub fn new_named_pipe_endpoint(&self, endpoint: NtPipeEndpoint) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         let pipe = Arc::clone(endpoint.pipe());
-        Arc::new(NtObject { kind: NtObjectType::NamedPipe, id, event: None, semaphore: None,
-            mutant: None, timer: None, completion: None, activation: None, token: None, job: None,
-            pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), file: None, file_info: None, section: None,
-            symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(NtObject { pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), ..NtObject::bare(NtObjectType::NamedPipe, id) })
     }
 
     /// Allocate a waitable NT timer with a stable identity. # C: O(1)
@@ -144,9 +141,7 @@ impl NtHandleTable {
 
     pub fn new_completion_port(&self, concurrency: u32) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        Arc::new(NtObject { kind: NtObjectType::CompletionPort, id, event: None, semaphore: None,
-            mutant: None, timer: None, completion: Some(Arc::new(NtCompletionPort::new(concurrency))), activation: None, token: None, job: None,
-            file: None, file_info: None, section: None, symbolic_link: None, task: None, pipe: None, pipe_endpoint: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::object::DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(NtObject { completion: Some(Arc::new(NtCompletionPort::new(concurrency))), ..NtObject::bare(NtObjectType::CompletionPort, id) })
     }
 
     /// Allocate an activation-context identity with one caller reference. # C: O(1)
@@ -239,18 +234,6 @@ impl NtHandleTable {
         NtObject::new_symbolic_link(id, target)
     }
 
-    /// Wrap an unpublished scheduler task in a thread object. # C: O(1)
-    pub fn new_thread(&self, task: Arc<Task>) -> Arc<NtObject> {
-        let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        NtObject::new_thread(id, task)
-    }
-
-    /// Wrap an unpublished scheduler task in a process object. # C: O(1)
-    pub fn new_process(&self, task: Arc<Task>) -> Arc<NtObject> {
-        let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        NtObject::new_process(id, task)
-    }
-
     /// Insert an object with its granted access mask and return its handle. # C: O(N)
     pub fn insert(&self, object: Arc<NtObject>, access: u32) -> Option<NtHandle> {
         if !namespace::retain_handle(&object) { return None; }
@@ -261,27 +244,34 @@ impl NtHandleTable {
 
     fn insert_locked(&self, entries: &mut Vec<Entry>, object: Arc<NtObject>, access: u32) -> Option<NtHandle> {
         if self.terminated.load(Ordering::Acquire) { return None; }
-        let index = entries.iter().position(|entry| entry.object.is_none() && !entry.retired).unwrap_or(entries.len());
-        if index >= HANDLE_INDEX_MASK as usize { return None; }
+        let index = entries.iter().position(|entry| entry.object.is_none()).unwrap_or(entries.len());
+        if index >= MAX_HANDLE_ENTRIES { return None; }
         if index == entries.len() {
             entries.try_reserve(1).ok()?;
-            entries.push(Entry { object: None, access: 0, flags: 0, generation: 1, retired: false });
+            entries.push(Entry::default());
         }
         let entry = &mut entries[index];
-        if entry.generation == 0 { entry.generation = 1; }
         entry.object = Some(object);
         entry.access = access;
         entry.flags = 0;
-        NtHandle::new(index + FIRST_INDEX, entry.generation)
+        Some(NtHandle::from_slot(index))
     }
 
-    /// Resolve a handle only when its generation and access mask still match. # C: O(1)
+    /// Resolve a live handle whose granted rights include `required_access`. # C: O(1)
     pub fn get(&self, handle: NtHandle, required_access: u32) -> Option<Arc<NtObject>> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
-        if entry.generation != generation || entry.access & required_access != required_access { return None; }
+        let entry = entries.get(index)?;
+        if entry.access & required_access != required_access { return None; }
         entry.object.clone()
+    }
+
+    /// Object and granted rights of one live entry, from one snapshot. # C: O(1)
+    pub(super) fn entry(&self, handle: NtHandle) -> Option<(Arc<NtObject>, u32)> {
+        let index = handle.slot()?;
+        let entries = self.entries.lock();
+        let entry = entries.get(index)?;
+        Some((entry.object.clone()?, entry.access))
     }
 
     pub fn contains(&self, handle: NtHandle) -> bool {
@@ -293,8 +283,14 @@ impl NtHandleTable {
     pub fn live_handles(&self) -> Vec<NtHandle> {
         self.entries.lock().iter().enumerate()
             .filter(|(_, entry)| entry.object.is_some())
-            .filter_map(|(index, entry)| NtHandle::new(index + FIRST_INDEX, entry.generation))
+            .map(|(index, _)| NtHandle::from_slot(index))
             .collect()
+    }
+
+    /// Every live entry, in table order, from one snapshot. # C: O(N)
+    pub fn snapshot(&self) -> Vec<HandleEntry> {
+        self.entries.lock().iter().enumerate().filter_map(|(slot, entry)| entry.object.as_ref().map(|object|
+            HandleEntry { handle: NtHandle::from_slot(slot), object: Arc::clone(object), access: entry.access, flags: entry.flags })).collect()
     }
 
     /// Return the number of live handles in this process table from one
@@ -318,10 +314,10 @@ impl NtHandleTable {
     /// Return the rights granted to a live handle without resolving its object.
     /// # C: O(1)
     pub fn access(&self, handle: NtHandle) -> Option<u32> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
-        if entry.generation != generation || entry.object.is_none() { return None; }
+        let entry = entries.get(index)?;
+        if entry.object.is_none() { return None; }
         Some(entry.access)
     }
 
@@ -329,40 +325,38 @@ impl NtHandleTable {
     /// holding the table lock, so object queries cannot observe a torn count.
     /// # C: O(N)
     pub fn handle_count(&self, handle: NtHandle) -> Option<u32> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
+        let entry = entries.get(index)?;
         let object = entry.object.as_ref()?;
-        if entry.generation != generation { return None; }
         Some(object.handle_refs.load(Ordering::Acquire) as u32)
     }
 
     /// Return the granted rights and live object-handle count from one table
     /// snapshot for `NtQueryObject`. # C: O(N)
     pub fn access_and_handle_count(&self, handle: NtHandle) -> Option<(u32, u32)> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
+        let entry = entries.get(index)?;
         let object = entry.object.as_ref()?;
-        if entry.generation != generation { return None; }
         let count = object.handle_refs.load(Ordering::Acquire) as u32;
         Some((entry.access, count))
     }
 
     /// Return the user-visible handle flags. # C: O(1)
     pub fn flags(&self, handle: NtHandle) -> Option<u32> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let entries = self.entries.lock();
-        let entry = entries.get(index - FIRST_INDEX)?;
-        (entry.generation == generation && entry.object.is_some()).then_some(entry.flags)
+        let entry = entries.get(index)?;
+        (entry.object.is_some()).then_some(entry.flags)
     }
 
     /// Update the user-visible inherit/protect-from-close flags. # C: O(1)
     pub fn set_flags(&self, handle: NtHandle, flags: u32) -> Option<()> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let mut entries = self.entries.lock();
-        let entry = entries.get_mut(index - FIRST_INDEX)?;
-        if entry.generation != generation || entry.object.is_none() { return None; }
+        let entry = entries.get_mut(index)?;
+        if entry.object.is_none() { return None; }
         entry.flags = flags;
         Some(())
     }
@@ -371,10 +365,10 @@ impl NtHandleTable {
     /// same-process duplicate that closes its source keeps the source's value.
     /// # C: O(1)
     pub fn reassign(&self, handle: NtHandle, access: u32, flags: u32) -> Option<()> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let mut entries = self.entries.lock();
-        let entry = entries.get_mut(index - FIRST_INDEX)?;
-        if entry.generation != generation || entry.object.is_none() || entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return None; }
+        let entry = entries.get_mut(index)?;
+        if entry.object.is_none() || entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return None; }
         entry.access = access;
         entry.flags = flags;
         Some(())
@@ -405,29 +399,50 @@ impl NtHandleTable {
     }
 
     fn close_with_last_inner(&self, handle: NtHandle, duplicate_source: bool) -> Option<bool> {
-        let Some((index, generation)) = handle.parts() else { return None; };
+        let object = self.take_entry(handle, duplicate_source).ok()?;
+        self.handle_closed(&object, handle);
+        Some(release(&object))
+    }
+
+    /// Identity of this table among every process's. # C: O(1)
+    pub fn id(&self) -> u64 { self.id }
+
+    /// Per-handle close hook, run for every handle this table drops: a key
+    /// retires the notification registered through this very handle.
+    /// # C: O(N_watches)
+    fn handle_closed(&self, object: &Arc<NtObject>, handle: NtHandle) {
+        if let Some(key) = object.registry_key() { key.handle_closed(self.id, handle.raw()); }
+    }
+
+    /// Close one handle with a single table decision: an absent entry is
+    /// `Invalid`, a protected one `AccessDenied` (not closable) and stays.
+    /// Returns the closed object and whether this was its last handle.
+    /// # C: O(1)
+    pub fn close_checked(&self, handle: NtHandle) -> Result<(Arc<NtObject>, bool), HandleError> {
+        let object = self.take_entry(handle, false)?;
+        self.handle_closed(&object, handle);
+        let last = release(&object);
+        Ok((object, last))
+    }
+
+    fn take_entry(&self, handle: NtHandle, duplicate_source: bool) -> Result<Arc<NtObject>, HandleError> {
+        let index = handle.slot().ok_or(HandleError::Invalid)?;
         let mut entries = self.entries.lock();
-        let object = {
-            let Some(entry) = entries.get_mut(index - FIRST_INDEX) else { return None; };
-            if entry.generation != generation || entry.object.is_none() { return None; }
-            if !duplicate_source && entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return None; }
-            let object = entry.object.take();
-            entry.access = 0;
-            entry.flags = 0;
-            entry.generation = entry.generation.wrapping_add(1);
-            if entry.generation == 0 { entry.retired = true; }
-            object
-        };
-        drop(entries);
-        object.map(|object| release(&object))
+        let entry = entries.get_mut(index).ok_or(HandleError::Invalid)?;
+        if entry.object.is_none() { return Err(HandleError::Invalid); }
+        if !duplicate_source && entry.flags & HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 { return Err(HandleError::AccessDenied); }
+        let object = entry.object.take().ok_or(HandleError::Invalid)?;
+        entry.access = 0;
+        entry.flags = 0;
+        Ok(object)
     }
     /// Duplicate a handle with a subset of its granted rights. # C: O(1)
     pub fn duplicate(&self, handle: NtHandle, desired_access: u32) -> Option<NtHandle> {
-        let (index, generation) = handle.parts()?;
+        let index = handle.slot()?;
         let object = {
             let entries = self.entries.lock();
-            let entry = entries.get(index - FIRST_INDEX)?;
-            if entry.generation != generation || entry.access & desired_access != desired_access {
+            let entry = entries.get(index)?;
+            if entry.access & desired_access != desired_access {
                 return None;
             }
             entry.object.clone()?
@@ -435,8 +450,8 @@ impl NtHandleTable {
         if !namespace::retain_handle(&object) { return None; }
         let result = {
             let mut entries = self.entries.lock();
-            let valid = entries.get(index - FIRST_INDEX).is_some_and(|entry|
-                entry.generation == generation && entry.access & desired_access == desired_access
+            let valid = entries.get(index).is_some_and(|entry|
+                entry.access & desired_access == desired_access
                 && entry.object.as_ref().is_some_and(|candidate| Arc::ptr_eq(candidate, &object)));
             if valid { self.insert_locked(&mut entries, object.clone(), desired_access) } else { None }
         };
@@ -470,17 +485,26 @@ impl NtHandleTable {
             self.terminated.store(true, Ordering::Release);
             core::mem::take(&mut *entries)
         };
-        for entry in entries { if let Some(object) = entry.object { release(&object); } }
+        self.release_all(entries);
+    }
+
+    fn release_all(&self, entries: Vec<Entry>) {
+        for (slot, entry) in entries.into_iter().enumerate() {
+            if let Some(object) = entry.object { self.handle_closed(&object, NtHandle::from_slot(slot)); release(&object); }
+        }
     }
 }
 
 impl Drop for NtHandleTable {
     fn drop(&mut self) {
         let entries = core::mem::take(&mut *self.entries.lock());
-        for entry in entries { if let Some(object) = entry.object { release(&object); } }
+        self.release_all(entries);
     }
 }
 
+#[path = "handle/checked.rs"]
+mod checked;
+pub use checked::HandleError;
 #[path = "handle/inherit.rs"]
 mod inherit;
 pub use inherit::HANDLE_FLAG_INHERIT;

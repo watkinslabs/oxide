@@ -1,4 +1,4 @@
-//! Name comparison and the walk that places a path in the flat namespace.
+//! Name comparison and the walk that places a path in the directory tree.
 //!
 //! A path is a sequence of `\`-separated elements; `/`, `.` and `..` are
 //! ordinary name characters. Elements compare exactly unless the caller asks
@@ -17,15 +17,10 @@ pub enum NameLookupError {
     PathNotFound,
 }
 
-/// Where a path lands: an existing entry, a free name in an existing
-/// directory (its canonical spelling), or a failure of the walk.
-pub(super) enum Place { Found(usize), Free(String), Missing(NamedObjectState) }
-
 fn fold_char(c: char) -> char {
     let mut lower = c.to_lowercase();
     match (lower.next(), lower.next()) { (Some(only), None) => only, _ => c }
 }
-
 /// Whether two names are the same name under the case rule. # C: O(len)
 pub(super) fn same_name(left: &str, right: &str, insensitive: bool) -> bool {
     if !insensitive { return left == right; }
@@ -39,37 +34,45 @@ pub(super) fn same_name(left: &str, right: &str, insensitive: bool) -> bool {
     }
 }
 
-/// Index of the entry named `path`. # C: O(N_namespace)
-pub(super) fn find(objects: &[NamedObject], path: &str, insensitive: bool) -> Option<usize> {
-    objects.iter().position(|entry| same_name(&entry.path, path, insensitive))
+/// Where a path lands: an existing object, a free name in an existing
+/// directory (the directory and the caller's leaf), or a failure of the walk.
+pub(super) enum Place { Found(Arc<NtObject>), Free(Arc<NtObject>, String), Missing(NamedObjectState) }
+
+/// Place `path` (absolute, already link-resolved) by walking the directory
+/// tree from the root: an absent directory element before the last is
+/// `ParentMissing`, a non-directory element `ParentNotDirectory`. Every
+/// reference taken on the way is left in `trail` so the caller drops it after
+/// releasing the namespace lock. Below the named-pipe device the rest of the
+/// path is one pipe name. # C: O(depth × children)
+pub(super) fn place(ns: &mut Namespace, path: &str, insensitive: bool, trail: &mut Vec<Arc<NtObject>>) -> Place {
+    let Some(root) = ns.root.clone() else { return Place::Missing(NamedObjectState::ParentMissing); };
+    trail.push(Arc::clone(&root));
+    if !path.starts_with('\\') { return Place::Missing(NamedObjectState::ParentMissing); }
+    if path == "\\" { return Place::Found(root); }
+    let mut rest = &path[1..];
+    let mut current = root;
+    loop {
+        let pipe_device = ns.pipe_dir.as_ref().is_some_and(|dir| Arc::ptr_eq(dir, &current));
+        let (leaf, tail) = match rest.find('\\') { Some(at) if !pipe_device => (&rest[..at], Some(&rest[at + 1..])), _ => (rest, None) };
+        if leaf.is_empty() { return Place::Missing(NamedObjectState::ParentMissing); }
+        let found = tree::child(ns, &current, leaf, insensitive);
+        let Some(tail) = tail else {
+            return match found {
+                Some(object) => Place::Found(object),
+                None if current.kind() == NtObjectType::Directory => Place::Free(current, leaf.into()),
+                None => Place::Missing(NamedObjectState::ParentNotDirectory),
+            };
+        };
+        let Some(next) = found else { return Place::Missing(NamedObjectState::ParentMissing); };
+        trail.push(Arc::clone(&next));
+        if !tree::is_container(next.kind()) { return Place::Missing(NamedObjectState::ParentNotDirectory); }
+        current = next; rest = tail;
+    }
 }
 
-/// Place `path` (absolute, already link-resolved): found, free below an
-/// existing directory, or missing — an absent directory element before the
-/// last is `ParentMissing`, a non-directory element `ParentNotDirectory`.
-/// # C: O(depth × N_namespace)
-pub(super) fn place(objects: &[NamedObject], path: &str, insensitive: bool) -> Place {
-    if let Some(index) = find(objects, path, insensitive) { return Place::Found(index); }
-    let Some(end) = path.rfind('\\') else { return Place::Missing(NamedObjectState::ParentMissing); };
-    let (parent_path, leaf) = (if end == 0 { "\\" } else { &path[..end] }, &path[end + 1..]);
-    if leaf.is_empty() { return Place::Missing(NamedObjectState::ParentMissing); }
-    let mut prefix = parent_path;
-    let mut depth = 0;
-    loop {
-        if let Some(index) = find(objects, prefix, insensitive) {
-            let entry = &objects[index];
-            if entry.object.kind() != NtObjectType::Directory { return Place::Missing(NamedObjectState::ParentNotDirectory); }
-            if depth != 0 { return Place::Missing(NamedObjectState::ParentMissing); }
-            let mut canonical = String::new();
-            if entry.path != "\\" { canonical.push_str(&entry.path); }
-            canonical.push('\\');
-            canonical.push_str(leaf);
-            return Place::Free(canonical);
-        }
-        let Some(end) = prefix.rfind('\\') else { return Place::Missing(NamedObjectState::ParentMissing); };
-        prefix = if end == 0 { "\\" } else { &prefix[..end] };
-        depth += 1;
-    }
+/// Object named exactly `path`, links not followed. # C: O(depth × children)
+pub(super) fn find(ns: &mut Namespace, path: &str, insensitive: bool, trail: &mut Vec<Arc<NtObject>>) -> Option<Arc<NtObject>> {
+    match place(ns, path, insensitive, trail) { Place::Found(object) => Some(object), _ => None }
 }
 
 /// Open-side reading of a placement: a free name or an element below a

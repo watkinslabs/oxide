@@ -2,6 +2,10 @@
 
 use crate::UserPtr;
 
+/// Session every NT process runs in: the interactive session the object
+/// server places processes in (session 0 holds only system objects).
+pub const INTERACTIVE_SESSION: u32 = 1;
+
 /// Maximum number of runtime-supplied DLL records accepted by the native
 /// execution handoff. Shared by the builder and kernel validator.
 pub const MAX_EXEC_MODULES: usize = 64;

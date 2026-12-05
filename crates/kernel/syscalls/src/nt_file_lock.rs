@@ -50,9 +50,7 @@ fn lock(call: NtCall) -> u64 {
     let required = if request.exclusive { FILE_WRITE_DATA } else { FILE_READ_DATA };
     let native = sched::nt_object::NtHandle::from_raw(request.file);
     let table = cur.thread_group.nt_handles();
-    let Some(object) = table.get(native, required) else {
-        return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
+    let object = match table.get_checked(native, None, required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let lock_type = if request.exclusive { F_WRLCK } else { F_RDLCK };
     if !fs::posix_lock::fmode_ok_for_setlk(&file, lock_type) { return STATUS_ACCESS_DENIED; }
@@ -76,9 +74,7 @@ fn unlock(call: NtCall) -> u64 {
     let Some((start, end)) = crate::nt_file_lock_policy::range(offset, count) else { return STATUS_INVALID_PARAMETER; };
     let native = sched::nt_object::NtHandle::from_raw(request.file);
     let table = cur.thread_group.nt_handles();
-    let Some(object) = table.get(native, 0) else {
-        return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
+    let object = match table.get_checked(native, None, 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     let record = vfs::RecordLock { l_type: F_UNLCK, start, end,
         owner: fs::posix_lock::owner_for(true, &file, 0),

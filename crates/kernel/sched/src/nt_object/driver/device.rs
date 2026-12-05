@@ -4,7 +4,6 @@
 
 use alloc::sync::{Arc, Weak};
 use core::sync::atomic::{AtomicBool, Ordering};
-use sync::Spinlock;
 use super::super::{NtEvent, NtObject, NtObjectType};
 use super::{NtDeviceManager, NtIrp};
 
@@ -45,7 +44,7 @@ pub enum DriverObject {
 
 impl NtObject {
     fn new_driver(kind: NtObjectType, id: u64, payload: DriverObject, event: Option<Arc<NtEvent>>) -> Arc<Self> {
-        Arc::new(Self { kind, id, event, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(super::super::object::FileCompletion::NONE), dir_query: Spinlock::new(super::super::object::DirState::NEW), condrv: None, driver: Some(payload), registry_key: None })
+        Arc::new(Self { event, driver: Some(payload), ..Self::bare(kind, id) })
     }
     /// A device-manager handle object; waits observe its queue. # C: O(1)
     pub fn new_device_manager(id: u64, manager: Arc<NtDeviceManager>) -> Arc<Self> {

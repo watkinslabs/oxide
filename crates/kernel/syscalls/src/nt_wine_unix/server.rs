@@ -87,10 +87,9 @@ pub(super) fn unix_handle_to_fd(args: u64) -> u64 {
     let Ok(output_fd) = uaccess::get_user_u64(output_fd_address) else { return STATUS_INVALID_PARAMETER; };
     let Ok(output_options) = uaccess::get_user_u64(output_options_address) else { return STATUS_INVALID_PARAMETER; };
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    let Some(object) = cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(raw_handle), access) else {
-        return if cur.thread_group.nt_handles().contains(sched::nt_object::NtHandle::from_raw(raw_handle)) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE };
-    };
-    let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
+    let object = match cur.thread_group.nt_handles().get_checked(sched::nt_object::NtHandle::from_raw(raw_handle), None, access) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+    // An object with no file descriptor behind it is the wrong type here.
+    let Some(file) = object.file() else { return STATUS_OBJECT_TYPE_MISMATCH; };
     let Some(fdt) = cur.clone_fd_table() else { return STATUS_INVALID_PARAMETER; };
     let Ok(fd) = fdt.alloc(file) else { return STATUS_NO_MEMORY; };
     let options = object.file_info().map(|info| info.options).unwrap_or(0);
@@ -231,8 +230,8 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(op) = uaccess::get_user_u32(op_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let handle = sched::nt_object::NtHandle::from_raw(raw);
-            let Some(object) = table.get(handle, EVENT_MODIFY_STATE) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
-            if object.kind() != sched::nt_object::NtObjectType::Event { STATUS_INVALID_HANDLE } else if let Some(event) = object.event() {
+            let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Event), EVENT_MODIFY_STATE) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
+            if let Some(event) = object.event() {
                 let old = event.is_signaled();
                 match op { 0 => { event.pulse(); }, 1 => { event.set(); }, 2 => { event.reset(); }, _ => return server_reply(args, STATUS_INVALID_PARAMETER) }
                 let Some(reply_address) = wine_arg(args, SERVER_REPLY_STATE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -243,7 +242,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Some(handle_address) = wine_arg(args, SERVER_HANDLE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let handle = sched::nt_object::NtHandle::from_raw(raw);
-            let Some(object) = table.get(handle, EVENT_QUERY_STATE) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
+            let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Event), EVENT_QUERY_STATE) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
             let Some(event) = object.event() else { return server_reply(args, STATUS_INVALID_HANDLE); };
             let (Some(manual_address), Some(state_address)) = (wine_arg(args, SERVER_REPLY_MANUAL_RESET), wine_arg(args, SERVER_REPLY_EVENT_STATE)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             if uaccess::put_user_u32(manual_address, event.is_manual_reset() as u32).is_err() || uaccess::put_user_u32(state_address, event.is_signaled() as u32).is_err() { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
@@ -260,7 +259,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Some(handle_address) = wine_arg(args, SERVER_HANDLE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let handle = sched::nt_object::NtHandle::from_raw(raw);
-            let Some(object) = table.get(handle, 0) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
+            let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Mutant), 0) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
             let Some(mutant) = object.mutant() else { return server_reply(args, STATUS_INVALID_HANDLE); };
             // The reply carries the recursion count; the client reports `1 - count`.
             let (status, previous) = match mutant.release(cur.tid as u64) { Ok(previous) => (STATUS_SUCCESS, previous), Err(()) => (STATUS_MUTANT_NOT_OWNED, mutant.current_count()) };
@@ -271,7 +270,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Some(handle_address) = wine_arg(args, SERVER_HANDLE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let handle = sched::nt_object::NtHandle::from_raw(raw);
-            let Some(object) = table.get(handle, MUTANT_QUERY_STATE) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
+            let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Mutant), MUTANT_QUERY_STATE) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
             let Some(mutant) = object.mutant() else { return server_reply(args, STATUS_INVALID_HANDLE); };
             let (count, owned, abandoned) = mutant.basic_info(cur.tid as u64);
             let (Some(count_address), Some(owned_address), Some(abandoned_address)) = (wine_arg(args, SERVER_REPLY_VALUE), wine_arg(args, SERVER_REPLY_VALUE_TWO), wine_arg(args, SERVER_REPLY_VALUE_THREE)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -291,7 +290,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(count) = uaccess::get_user_u32(count_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let handle = sched::nt_object::NtHandle::from_raw(raw);
-            let Some(object) = table.get(handle, SEMAPHORE_MODIFY_STATE) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
+            let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Semaphore), SEMAPHORE_MODIFY_STATE) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
             let Some(semaphore) = object.semaphore() else { return server_reply(args, STATUS_INVALID_HANDLE); };
             let Some(previous) = semaphore.release(count) else { return server_reply(args, STATUS_SEMAPHORE_LIMIT_EXCEEDED); };
             let Some(reply_address) = wine_arg(args, SERVER_REPLY_VALUE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
@@ -301,7 +300,7 @@ pub(super) fn server_call(args: u64) -> u64 {
             let Some(handle_address) = wine_arg(args, SERVER_HANDLE) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let Ok(raw) = uaccess::get_user_u32(handle_address) else { return server_reply(args, STATUS_INVALID_PARAMETER); };
             let handle = sched::nt_object::NtHandle::from_raw(raw);
-            let Some(object) = table.get(handle, SEMAPHORE_QUERY_STATE) else { return server_reply(args, if table.contains(handle) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
+            let object = match table.get_checked(handle, Some(sched::nt_object::NtObjectType::Semaphore), SEMAPHORE_QUERY_STATE) { Ok(object) => object, Err(error) => return server_reply(args, u64::from(error.status())) };
             let Some(semaphore) = object.semaphore() else { return server_reply(args, STATUS_INVALID_HANDLE); };
             let (current, maximum) = semaphore.counts();
             let (Some(current_address), Some(maximum_address)) = (wine_arg(args, SERVER_REPLY_VALUE), wine_arg(args, SERVER_REPLY_VALUE_TWO)) else { return server_reply(args, STATUS_INVALID_PARAMETER); };

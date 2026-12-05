@@ -36,8 +36,6 @@ const REPLY_CLIENT_TID: u64 = 44;
 const REPLY_CLIENT_THREAD: u64 = 48;
 const REPLY_IN_SIZE: u64 = 56;
 /// Handle values naming the calling process and thread.
-const CURRENT_PROCESS: u32 = 0xffff_ffff;
-const CURRENT_THREAD: u32 = 0xffff_fffe;
 
 /// Object name of `create_device`: UTF-16LE `units` under the directory
 /// `root` names, or absolute. `None` for an unnamed device. # C: O(name)
@@ -66,11 +64,8 @@ mod kernel {
 
     /// Object behind handle `raw`, the calling process and thread included.
     fn object(cur: &sched::Task, table: &NtHandleTable, raw: u32) -> Result<Arc<NtObject>, u64> {
-        match raw {
-            CURRENT_PROCESS => cur.thread_group.leader_task().map(|task| table.new_process(task)).ok_or(STATUS_INVALID_HANDLE),
-            CURRENT_THREAD => sched::registry::lookup(cur.tid).map(|task| table.new_thread(task)).ok_or(STATUS_INVALID_HANDLE),
-            _ => table.get(NtHandle::from_raw(raw), 0).ok_or(STATUS_INVALID_HANDLE),
-        }
+        let _ = table;
+        crate::nt_handle_obj::object(cur, raw, None, 0)
     }
 
     fn manager(cur: &sched::Task, table: &NtHandleTable, raw: u32) -> Result<Arc<NtDeviceManager>, u64> {
@@ -147,9 +142,13 @@ mod kernel {
                 let manager = manager(cur, &table, raw)?;
                 let object = match manager.kernel_target(user_ptr).map_err(u64::from)? {
                     KernelRef::Object(object) => object,
-                    KernelRef::Thread(task) => table.new_thread(task),
-                    KernelRef::Process(group) => table.new_process(group.leader_task().ok_or(STATUS_INVALID_HANDLE)?),
+                    KernelRef::Thread(task) => sched::nt_object::thread_object(&task),
+                    KernelRef::Process(group) => sched::nt_object::group_process_object(&group).ok_or(STATUS_INVALID_HANDLE)?,
                 };
+                // A handle made without an access check records the type's
+                // mapping of the request: generic rights and MAXIMUM_ALLOWED
+                // become the type's specific rights.
+                let access = crate::nt_access::handle_access(crate::nt_access::for_type(object.kind()), access);
                 Ok(put_handle(&table, args, object, access, 0))
             })(),
             _ => Err(STATUS_NOT_IMPLEMENTED),

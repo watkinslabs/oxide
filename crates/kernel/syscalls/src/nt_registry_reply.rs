@@ -24,6 +24,7 @@ const STATUS_INVALID_OWNER: u64 = 0xc000_005a;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
 const STATUS_CHILD_MUST_BE_VOLATILE: u64 = 0xc000_0181;
+const STATUS_CANNOT_DELETE: u64 = 0xc000_0121;
 /// `REG_CREATED_NEW_KEY`.
 const REG_CREATED_NEW_KEY: u32 = 1;
 /// `REG_OPENED_EXISTING_KEY`.
@@ -77,9 +78,6 @@ impl KeyClass {
     pub fn header_bytes(self) -> usize {
         match self { Self::Basic => KEY_BASIC_HEADER, Self::Node => KEY_NODE_HEADER, Self::Full => KEY_FULL_HEADER, Self::Name => KEY_NAME_HEADER, Self::Cached => KEY_CACHED_HEADER }
     }
-    /// Whether the record carries the key name after its header.
-    /// # C: O(1)
-    pub fn carries_name(self) -> bool { matches!(self, Self::Basic | Self::Node | Self::Name) }
 }
 
 /// One complete reply record: the header the caller always gets first, and
@@ -161,36 +159,44 @@ pub fn value_enum_record(class: ValueClass, name: &[u16], kind: u32, data: &[u8]
     Some(value_query_record(class, name, kind, data))
 }
 
-/// Counts a key query answers with; absent ones are reported as zero.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct KeyFacts { pub subkeys: u32, pub max_subkey: u32, pub values: u32, pub max_value_name: u32, pub max_value_data: u32 }
+/// What a key query answers with besides the name: counts (absent ones
+/// zero), the key's class text, the longest subkey class, and its
+/// last-write time.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct KeyFacts { pub subkeys: u32, pub max_subkey: u32, pub values: u32, pub max_value_name: u32, pub max_value_data: u32,
+    pub class: Vec<u16>, pub max_class: u32, pub modified: u64 }
 
-/// Build the reply to a key query or a subkey enumeration. Only the three
-/// name-carrying classes return the name; the counting classes report the name
-/// length alone, and no class of ours carries key class text.
-/// # C: O(name.len())
-pub fn key_record(class: KeyClass, name: &[u16], facts: KeyFacts) -> Record {
+/// Build the reply to a key query or a subkey enumeration. The basic, node
+/// and name classes return the name; the node and full classes return the
+/// class text after it (offset `-1` when there is none); the counting
+/// classes report the name length alone.
+/// # C: O(name.len() + class.len())
+pub fn key_record(class: KeyClass, name: &[u16], facts: &KeyFacts) -> Record {
     let name_bytes = (name.len() * 2) as u32;
+    let class_bytes = (facts.class.len() * 2) as u32;
     let mut bytes = Vec::new();
     match class {
         KeyClass::Basic => {
-            bytes.extend_from_slice(&[0; 8]); put_u32(&mut bytes, 0); put_u32(&mut bytes, name_bytes);
+            bytes.extend_from_slice(&facts.modified.to_le_bytes()); put_u32(&mut bytes, 0); put_u32(&mut bytes, name_bytes);
             put_utf16(&mut bytes, name);
         }
         KeyClass::Node => {
-            bytes.extend_from_slice(&[0; 8]); put_u32(&mut bytes, 0);
-            put_u32(&mut bytes, NO_CLASS_OFFSET); put_u32(&mut bytes, 0); put_u32(&mut bytes, name_bytes);
-            put_utf16(&mut bytes, name);
+            bytes.extend_from_slice(&facts.modified.to_le_bytes()); put_u32(&mut bytes, 0);
+            let offset = if class_bytes == 0 { NO_CLASS_OFFSET } else { KEY_NODE_HEADER as u32 + name_bytes };
+            put_u32(&mut bytes, offset); put_u32(&mut bytes, class_bytes); put_u32(&mut bytes, name_bytes);
+            put_utf16(&mut bytes, name); put_utf16(&mut bytes, &facts.class);
         }
         KeyClass::Full => {
-            bytes.extend_from_slice(&[0; 8]); put_u32(&mut bytes, 0);
-            put_u32(&mut bytes, NO_CLASS_OFFSET); put_u32(&mut bytes, 0);
-            put_u32(&mut bytes, facts.subkeys); put_u32(&mut bytes, facts.max_subkey); put_u32(&mut bytes, 0);
+            bytes.extend_from_slice(&facts.modified.to_le_bytes()); put_u32(&mut bytes, 0);
+            let offset = if class_bytes == 0 { NO_CLASS_OFFSET } else { KEY_FULL_HEADER as u32 };
+            put_u32(&mut bytes, offset); put_u32(&mut bytes, class_bytes);
+            put_u32(&mut bytes, facts.subkeys); put_u32(&mut bytes, facts.max_subkey); put_u32(&mut bytes, facts.max_class);
             put_u32(&mut bytes, facts.values); put_u32(&mut bytes, facts.max_value_name); put_u32(&mut bytes, facts.max_value_data);
+            put_utf16(&mut bytes, &facts.class);
         }
         KeyClass::Name => { put_u32(&mut bytes, name_bytes); put_utf16(&mut bytes, name); }
         KeyClass::Cached => {
-            bytes.extend_from_slice(&[0; 8]); put_u32(&mut bytes, 0);
+            bytes.extend_from_slice(&facts.modified.to_le_bytes()); put_u32(&mut bytes, 0);
             put_u32(&mut bytes, facts.subkeys); put_u32(&mut bytes, facts.max_subkey);
             put_u32(&mut bytes, facts.values); put_u32(&mut bytes, facts.max_value_name);
             put_u32(&mut bytes, facts.max_value_data); put_u32(&mut bytes, name_bytes);
@@ -214,6 +220,7 @@ pub fn failure_status(code: u8) -> u64 {
         wire::ERROR_PRIVILEGE_NOT_HELD => STATUS_PRIVILEGE_NOT_HELD,
         wire::ERROR_INVALID_SECURITY => STATUS_INVALID_SECURITY_DESCR,
         wire::ERROR_INVALID_OWNER => STATUS_INVALID_OWNER,
+        wire::ERROR_CANNOT_DELETE => STATUS_CANNOT_DELETE,
         _ => STATUS_UNSUCCESSFUL,
     }
 }

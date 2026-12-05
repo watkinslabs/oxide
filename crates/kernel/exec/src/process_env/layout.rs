@@ -10,6 +10,8 @@ pub(super) const THREAD_SYSCALL_FRAME_OFF: usize = 0x3000;
 pub(super) const PROCESS_SYSCALL_FRAME_OFF: usize = TEB_OFF + THREAD_SYSCALL_FRAME_OFF;
 pub const NT_DEBUG_INFO_OFFSET: u64 = 0x2800;
 pub(super) const PEB_OFF: usize = 0x000;
+/// x64 `PEB.SessionId`.
+pub(super) const PEB_SESSION_ID: usize = 0x2c0;
 // The PEB owns four pages, as the runtime expects: its debug-channel table
 // sits two pages above the PEB, so the first TEB starts after that block.
 pub(super) const PEB_BLOCK_BYTES: usize = 0x4000;

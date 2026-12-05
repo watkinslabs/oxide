@@ -40,15 +40,6 @@ pub(crate) const ASSOCIATE_COMPLETION_PORT_BYTES: usize = 16;
 pub(crate) const BASIC_LIMIT_VALID_FLAGS: u32 = 0x0000_00ff;
 pub(crate) const EXTENDED_LIMIT_VALID_FLAGS: u32 = 0x0000_7fff;
 
-/// Status of one handle resolution, in admission order: a missing handle,
-/// then an object of another type, then rights the handle lacks. # C: O(1)
-pub(crate) const fn handle_status(present: bool, kind_ok: bool, access_ok: bool) -> Result<(), u64> {
-    if !present { return Err(STATUS_INVALID_HANDLE); }
-    if !kind_ok { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
-    if !access_ok { return Err(STATUS_ACCESS_DENIED); }
-    Ok(())
-}
-
 /// What one `NtSetInformationJobObject` call asks for.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SetRequest { Limits { extended: bool }, CompletionPort, UiRestrictions }

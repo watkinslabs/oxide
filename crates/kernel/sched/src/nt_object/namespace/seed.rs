@@ -11,7 +11,7 @@ use super::*;
 /// Session processes run in; its `BaseNamedObjects` is the root one.
 pub const SYSTEM_SESSION: u32 = 0;
 /// Interactive session seeded beside the system session.
-pub const DEFAULT_SESSION: u32 = 1;
+pub const DEFAULT_SESSION: u32 = syscall::nt_exec::INTERACTIVE_SESSION;
 
 /// Root directory holding every session-global Win32 name.
 pub const BASE_NAMED_OBJECTS: &str = "\\BaseNamedObjects";
@@ -21,7 +21,7 @@ pub const SESSIONS: &str = "\\Sessions";
 pub const SESSION_BNO_LINKS: &str = "\\Sessions\\BNOLINKS";
 
 /// Root-level directories.
-const DIRECTORIES: [&str; 13] = ["\\", "\\KnownDlls", BASE_NAMED_OBJECTS, "\\KernelObjects", "\\Device", "\\Device\\NamedPipe",
+const DIRECTORIES: [&str; 14] = ["\\", "\\KnownDlls", BASE_NAMED_OBJECTS, "\\KernelObjects", "\\Device", "\\Device\\NamedPipe", OBJECT_TYPES,
     "\\??", SESSIONS, SESSION_BNO_LINKS, "\\Windows", "\\Windows\\WindowStations", "\\Driver", "\\NLS"];
 
 /// Kernel memory-condition events: low ones start reset, high ones set.
@@ -32,12 +32,33 @@ const KERNEL_EVENTS: [(&str, bool); 6] = [
 /// Keyed event critical sections fall back to when out of memory.
 const CRIT_SEC_KEYED_EVENT: &str = "\\KernelObjects\\CritSecOutOfMemoryEvent";
 
+/// Directory holding one type object per object type.
+pub const OBJECT_TYPES: &str = "\\ObjectTypes";
+/// Device whose file open is the Unix null device.
+pub const NULL_DEVICE: &str = "\\Device\\Null";
+const NULL_DEVICE_PATH: &str = "/dev/null";
+/// Mailslot device; every mailslot is named below it.
+pub const MAILSLOT_DEVICE: &str = "\\Device\\MailSlot";
+/// Socket device a Winsock provider opens.
+pub const AFD_DEVICE: &str = "\\Device\\Afd";
+/// DOS names of the null and mailslot devices.
+const DOS_DEVICE_LINKS: [(&str, &str); 2] = [("\\??\\NUL", NULL_DEVICE), ("\\??\\MAILSLOT", MAILSLOT_DEVICE)];
+
 /// `\??` links: `GLOBALROOT` to the root, `Global` to `\??` itself.
 const DOS_ROOT_LINKS: [(&str, &str); 2] = [("\\??\\GLOBALROOT", "\\"), ("\\??\\Global", DOS_DEVICES)];
 
+/// Link a permanent seeded object at `path`, whose directory exists.
 fn push(namespace: &mut Namespace, path: String, make: impl FnOnce(u64) -> Arc<NtObject>) {
     let id = namespace.next_id.fetch_add(1, Ordering::Relaxed);
-    namespace.objects.push(NamedObject { path, object: make(id), permanent: true });
+    let object = make(id);
+    if path == "\\" { namespace.root = Some(object); return; }
+    let mut trail = Vec::new();
+    let Place::Free(parent, leaf) = place(namespace, &path, false, &mut trail) else {
+        hal::kassert!(false, "seeded object namespace path is not free below a directory");
+        return;
+    };
+    if path == super::super::pipe::uapi::NAMED_PIPE_DEVICE { namespace.pipe_dir = Some(Arc::clone(&object)); }
+    tree::link(namespace, &parent, leaf, &object, true);
 }
 
 fn directory(namespace: &mut Namespace, path: String) { push(namespace, path, |id| NtObject::new(NtObjectType::Directory, id)); }
@@ -71,7 +92,7 @@ fn session(namespace: &mut Namespace, id: u32) {
 
 /// Populate the namespace once. # C: O(seeded names)
 pub(super) fn seed(namespace: &mut Namespace) {
-    if !namespace.objects.is_empty() { return; }
+    if namespace.root.is_some() { return; }
     for path in DIRECTORIES { directory(namespace, path.into()); }
     session(namespace, SYSTEM_SESSION);
     session(namespace, DEFAULT_SESSION);
@@ -87,6 +108,13 @@ pub(super) fn seed(namespace: &mut Namespace) {
     // The console device and the DOS names of the caller's console.
     push(namespace, super::super::condrv::CONDRV_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
     for (path, target) in CONSOLE_LINKS { link(namespace, path.into(), target.into()); }
+    push(namespace, NULL_DEVICE.into(), |id| NtObject::new_unix_device(id, NULL_DEVICE_PATH));
+    push(namespace, MAILSLOT_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
+    push(namespace, AFD_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
+    for (path, target) in DOS_DEVICE_LINKS { link(namespace, path.into(), target.into()); }
+    for name in super::super::TYPE_NAMES {
+        push(namespace, alloc::format!("{OBJECT_TYPES}\\{name}"), |id| NtObject::new(NtObjectType::Type, id));
+    }
     for (path, signaled) in KERNEL_EVENTS { push(namespace, path.into(), |id| NtObject::new_event(id, true, signaled)); }
     push(namespace, CRIT_SEC_KEYED_EVENT.into(), NtObject::new_keyed_event);
 }

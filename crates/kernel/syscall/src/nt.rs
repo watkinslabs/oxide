@@ -463,6 +463,28 @@ pub enum NtService {
     NtResumeProcess = 610,
     /// Open the next process `(last, access, attributes, flags, handle_out)`.
     NtGetNextProcess = 611,
+    /// Create a directory object `(handle_out, access, attributes)`.
+    NtCreateDirectoryObject = 612,
+    /// Watch a key, as NtNotifyChangeKey, with further keys `(key, count, attributes, event, apc, context, io, filter, subtree, buffer, length, async)`.
+    NtNotifyChangeMultipleKeys = 613,
+    /// Load a hive `(key_attributes, file_attributes, flags)`.
+    NtLoadKey2 = 614,
+    /// Load a hive `(key_attributes, file_attributes, flags, trust, event, access, root_out, io)`.
+    NtLoadKeyEx = 615,
+    /// Query several values `(key, entries, count, buffer, length_in_out, required)`.
+    NtQueryMultipleValueKey = 616,
+    /// Set key information `(key, class, info, length)`.
+    NtSetInformationKey = 617,
+    /// Replace a hive file `(new_attributes, key, old_attributes)`.
+    NtReplaceKey = 618,
+    /// Replace a key's contents from a hive file `(key, file, flags)`.
+    NtRestoreKey = 619,
+    /// Create a key in a transaction `(handle_out, access, attributes, index, class, options, transaction, disposition)`.
+    NtCreateKeyTransacted = 620,
+    /// Open a key in a transaction `(handle_out, access, attributes, transaction)`.
+    NtOpenKeyTransacted = 621,
+    /// Open a key in a transaction `(handle_out, access, attributes, options, transaction)`.
+    NtOpenKeyTransactedEx = 622,
 }
 impl NtService {
     /// Return the tagged entry selector emitted by an NTDLL syscall stub.
@@ -1173,6 +1195,17 @@ pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 609 { return Some(NtCall { service: NtService::NtSuspendProcess, args }); }
     if service == 610 { return Some(NtCall { service: NtService::NtResumeProcess, args }); }
     if service == 611 { return Some(NtCall { service: NtService::NtGetNextProcess, args }); }
+    if service == 612 { return Some(NtCall { service: NtService::NtCreateDirectoryObject, args }); }
+    if service == 613 { return Some(NtCall { service: NtService::NtNotifyChangeMultipleKeys, args }); }
+    if service == 614 { return Some(NtCall { service: NtService::NtLoadKey2, args }); }
+    if service == 615 { return Some(NtCall { service: NtService::NtLoadKeyEx, args }); }
+    if service == 616 { return Some(NtCall { service: NtService::NtQueryMultipleValueKey, args }); }
+    if service == 617 { return Some(NtCall { service: NtService::NtSetInformationKey, args }); }
+    if service == 618 { return Some(NtCall { service: NtService::NtReplaceKey, args }); }
+    if service == 619 { return Some(NtCall { service: NtService::NtRestoreKey, args }); }
+    if service == 620 { return Some(NtCall { service: NtService::NtCreateKeyTransacted, args }); }
+    if service == 621 { return Some(NtCall { service: NtService::NtOpenKeyTransacted, args }); }
+    if service == 622 { return Some(NtCall { service: NtService::NtOpenKeyTransactedEx, args }); }
     let service = match service {
         0 => NtService::AllocateVirtualMemory,
         1 => NtService::FreeVirtualMemory,
@@ -1366,7 +1399,7 @@ pub fn decode_memory(call: NtCall) -> Result<NtMemoryCall, Errno> {
         NtService::RtlAddAccessDeniedObjectAce => Err(Errno::Enosys),
         NtService::RtlAddAuditAccessObjectAce => Err(Errno::Enosys),
         NtService::RtlAddMandatoryAce => Err(Errno::Enosys),
-        NtService::RtlAcquireSRWLockExclusive | NtService::RtlAcquireSRWLockShared | NtService::RtlReleaseSRWLockExclusive | NtService::RtlReleaseSRWLockShared | NtService::RtlTryAcquireSRWLockExclusive | NtService::RtlWakeConditionVariable | NtService::RtlAddFunctionTable | NtService::RtlDeleteFunctionTable | NtService::RtlInstallFunctionTableCallback | NtService::RtlCompareString | NtService::RtlCopyUnicodeString | NtService::RtlEqualUnicodeString | NtService::RtlComputeCrc32 | NtService::RtlImageRvaToSection | NtService::RtlIsCurrentProcess | NtService::Wcslwr | NtService::NtAlertThreadByThreadId | NtService::NtAlertMultipleThreadByThreadId | NtService::NtWaitForAlertByThreadId | NtService::NtCreateKeyedEvent | NtService::NtOpenKeyedEvent | NtService::NtWaitForKeyedEvent | NtService::NtReleaseKeyedEvent | NtService::NtGetCurrentProcessorNumber | NtService::NtAreMappedFilesTheSame | NtService::NtContinueEx | NtService::NtGetNextThread | NtService::NtInitializeNlsFiles | NtService::NtSetDefaultLocale | NtService::NtSetDefaultUILanguage => Err(Errno::Enosys), NtService::NtOpenIoCompletion | NtService::NtQueryIoCompletion => Err(Errno::Enosys), NtService::NtOpenProcessTokenEx | NtService::NtOpenThreadTokenEx | NtService::NtSuspendProcess | NtService::NtResumeProcess | NtService::NtGetNextProcess => Err(Errno::Enosys),
+        NtService::RtlAcquireSRWLockExclusive | NtService::RtlAcquireSRWLockShared | NtService::RtlReleaseSRWLockExclusive | NtService::RtlReleaseSRWLockShared | NtService::RtlTryAcquireSRWLockExclusive | NtService::RtlWakeConditionVariable | NtService::RtlAddFunctionTable | NtService::RtlDeleteFunctionTable | NtService::RtlInstallFunctionTableCallback | NtService::RtlCompareString | NtService::RtlCopyUnicodeString | NtService::RtlEqualUnicodeString | NtService::RtlComputeCrc32 | NtService::RtlImageRvaToSection | NtService::RtlIsCurrentProcess | NtService::Wcslwr | NtService::NtAlertThreadByThreadId | NtService::NtAlertMultipleThreadByThreadId | NtService::NtWaitForAlertByThreadId | NtService::NtCreateKeyedEvent | NtService::NtOpenKeyedEvent | NtService::NtWaitForKeyedEvent | NtService::NtReleaseKeyedEvent | NtService::NtGetCurrentProcessorNumber | NtService::NtAreMappedFilesTheSame | NtService::NtContinueEx | NtService::NtGetNextThread | NtService::NtInitializeNlsFiles | NtService::NtSetDefaultLocale | NtService::NtSetDefaultUILanguage => Err(Errno::Enosys), NtService::NtOpenIoCompletion | NtService::NtQueryIoCompletion => Err(Errno::Enosys), NtService::NtOpenProcessTokenEx | NtService::NtOpenThreadTokenEx | NtService::NtSuspendProcess | NtService::NtResumeProcess | NtService::NtGetNextProcess | NtService::NtCreateDirectoryObject | NtService::NtNotifyChangeMultipleKeys | NtService::NtLoadKey2 | NtService::NtLoadKeyEx | NtService::NtQueryMultipleValueKey | NtService::NtSetInformationKey | NtService::NtReplaceKey | NtService::NtRestoreKey | NtService::NtCreateKeyTransacted | NtService::NtOpenKeyTransacted | NtService::NtOpenKeyTransactedEx => Err(Errno::Enosys),
         NtService::RtlAddRefActivationContext => Err(Errno::Enosys),
         NtService::RtlAllocateAndInitializeSid => Err(Errno::Enosys),
         NtService::RtlAreAllAccessesGranted => Err(Errno::Enosys),

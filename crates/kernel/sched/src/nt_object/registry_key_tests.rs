@@ -13,11 +13,30 @@ fn key(log: &Arc<Mutex<Vec<(u64, u32)>>>) -> Arc<NtRegistryKey> {
 }
 
 fn watch(key: &NtRegistryKey, log: &Arc<Mutex<Vec<(u64, u32)>>>, subscription: u64, owner: IoOwner) {
+    watch_through(key, log, subscription, owner, 0, 0);
+}
+
+fn watch_through(key: &NtRegistryKey, log: &Arc<Mutex<Vec<(u64, u32)>>>, subscription: u64, owner: IoOwner, table: u64, handle: u32) {
     let completed = Arc::clone(log);
-    key.add_watch(RegistryWatch::new(subscription, owner, Box::new(move |end| {
+    key.add_watch(RegistryWatch::new(subscription, owner, table, handle, Box::new(move |end| {
         let status = match end { RegistryWatchEnd::Notification => 0, RegistryWatchEnd::Status(status) => status };
         completed.lock().unwrap().push((subscription, status));
     })));
+}
+
+/// Closing the handle a notification was registered through ends that
+/// notification, while another handle keeps the key and its other watch.
+#[test]
+fn closing_the_registering_handle_ends_its_notification() {
+    let log = Arc::new(Mutex::new(Vec::new())); let key = key(&log);
+    let table = NtHandleTable::new(); let object = NtObject::new_registry_key(41, Arc::clone(&key));
+    let first = table.insert(Arc::clone(&object), 0).unwrap(); let second = table.duplicate(first, 0).unwrap();
+    watch_through(&key, &log, 5, IoOwner { pid: 1, tid: 2, io_status: 3 }, table.id(), first.raw());
+    watch_through(&key, &log, 6, IoOwner { pid: 1, tid: 2, io_status: 4 }, table.id(), second.raw());
+    assert_eq!(table.close_with_last(first), Some(false));
+    assert_eq!(*log.lock().unwrap(), [(5, super::super::STATUS_HANDLES_CLOSED)]);
+    assert_eq!(key.subscriptions(), [6]);
+    drop(key); drop(object); assert!(table.close(second));
 }
 
 #[test]

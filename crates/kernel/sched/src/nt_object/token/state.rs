@@ -98,7 +98,7 @@ impl NtToken {
         Self { uid, gid, token_id: next_luid(), modified_id: AtomicU64::new(next_luid()), kind: TokenKind::Primary,
             elevation: TOKEN_ELEVATION_TYPE_DEFAULT, owner: subject.owner.to_vec(), primary_group: subject.primary_group.to_vec(),
             groups: Spinlock::new(token_groups(&subject)), privileges: Spinlock::new(privileges),
-            default_dacl: Spinlock::new(default_dacl), session_id: AtomicU32::new(0) }
+            default_dacl: Spinlock::new(default_dacl), session_id: AtomicU32::new(syscall::nt_exec::INTERACTIVE_SESSION) }
     }
 
     /// Deep copy as a primary token or an impersonation token at `level`;

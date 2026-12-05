@@ -35,6 +35,8 @@ pub enum NtObjectType {
     DeviceManager,
     /// IRP handed to a driver host (`31gi§2`).
     IoRequest,
+    /// One object type, named below `\ObjectTypes`.
+    Type,
 }
 /// Stable identity and type of one native object.
 pub struct NtObject {
@@ -71,6 +73,12 @@ pub struct NtObject {
     pub(super) driver: Option<super::driver::DriverObject>,
     /// Registry service handle, connection and notification owner.
     pub(super) registry_key: Option<Arc<NtRegistryKey>>,
+    /// Name in its parent directory and, for a directory, its children.
+    pub(super) ns: super::namespace::NsCell,
+    /// Membership in the type's live object and handle counts.
+    pub(super) type_count: type_info::TypeCount,
+    /// Unix path a file open of this device opens (`\Device\Null`).
+    pub(super) unix_device: Option<&'static str>,
 }
 /// Windows file-descriptor metadata retained by the canonical NT file object.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -91,6 +99,9 @@ pub use section::{NtSection, SectionMemory};
 #[path = "object/event.rs"]
 mod event;
 pub use event::NtEvent;
+#[path = "object/type_info.rs"]
+mod type_info;
+pub use type_info::{type_stats, TypeStats, TYPE_NAMES};
 #[path = "object/semaphore.rs"]
 mod semaphore;
 pub use semaphore::NtSemaphore;
@@ -108,8 +119,8 @@ impl NtSymbolicLink {
 }
 
 impl NtObject {
-    fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None }
+    pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
@@ -121,29 +132,23 @@ impl NtObject {
     }
     /// Create an event-backed native object. # C: O(1)
     pub fn new_event(id: u64, manual_reset: bool, initial_state: bool) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Event, id,
-            event: Some(Arc::new(NtEvent::new(manual_reset, initial_state))), semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { event: Some(Arc::new(NtEvent::new(manual_reset, initial_state))), ..Self::bare(NtObjectType::Event, id) })
     }
     /// Create a counting semaphore object. # C: O(1)
     pub fn new_semaphore(id: u64, initial: i64, maximum: i64) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Semaphore, id, event: None,
-            semaphore: Some(Arc::new(NtSemaphore::new(initial as u32, maximum as u32))), mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { semaphore: Some(Arc::new(NtSemaphore::new(initial as u32, maximum as u32))), ..Self::bare(NtObjectType::Semaphore, id) })
     }
     /// Create a keyed-event rendezvous object. # C: O(1)
     pub fn new_keyed_event(id: u64) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::KeyedEvent, id, event: None,
-            semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: Some(Arc::new(super::NtKeyedEvent::new())), handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { keyed_event: Some(Arc::new(super::NtKeyedEvent::new())), ..Self::bare(NtObjectType::KeyedEvent, id) })
     }
     /// Create a thread-owned NT mutant. # C: O(1)
     pub fn new_mutant(id: u64, owner: Option<u64>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Mutant, id, event: None, semaphore: None,
-            mutant: Some(NtMutant::new_shared(owner)), timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { mutant: Some(NtMutant::new_shared(owner)), ..Self::bare(NtObjectType::Mutant, id) })
     }
     /// Create a waitable NT timer object. # C: O(1)
     pub fn new_timer(id: u64, manual_reset: bool) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Timer, id, event: None, semaphore: None,
-            mutant: None, timer: Some(Arc::new(NtTimer::new(manual_reset))), completion: None, activation: None, token: None, file: None,
-            section: None, symbolic_link: None, task: None, job: None, pipe: None, pipe_endpoint: None, file_info: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { timer: Some(Arc::new(NtTimer::new(manual_reset))), ..Self::bare(NtObjectType::Timer, id) })
     }
     /// Create a file object retaining the canonical VFS open description. # C: O(1)
     pub fn new_file(id: u64, file: vfs::FileRef) -> Arc<Self> {
@@ -159,26 +164,30 @@ impl NtObject {
     /// Create a file object while retaining its complete Windows descriptor metadata. # C: O(1)
     pub fn new_file_with_share_and_info(id: u64, file: vfs::FileRef, info: NtFileInfo,
                                         file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::File, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: Some(file), file_info: Some(info), section: None, symbolic_link: None, task: None, file_share, delete_on_close, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { file: Some(file), file_info: Some(info), file_share, delete_on_close, ..Self::bare(NtObjectType::File, id) })
     }
     /// Create an anonymous section object. # C: O(1)
     pub fn new_section(id: u64, section: Arc<NtSection>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Section, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: Some(section), symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { section: Some(section), ..Self::bare(NtObjectType::Section, id) })
     }
     /// Create one symbolic-link object identity. # C: O(1)
     pub fn new_symbolic_link(id: u64, target: String) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::SymbolicLink, id, event: None, semaphore: None, mutant: None, timer: None,
-            completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: Some(NtSymbolicLink::new(target)),
-            task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { symbolic_link: Some(NtSymbolicLink::new(target)), ..Self::bare(NtObjectType::SymbolicLink, id) })
     }
     /// Create a process object backed by the canonical scheduler task. # C: O(1)
     pub fn new_process(id: u64, task: Arc<Task>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Process, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: Some(task), file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { task: Some(task), ..Self::bare(NtObjectType::Process, id) })
     }
     /// Create a thread object backed by the canonical scheduler task. # C: O(1)
     pub fn new_thread(id: u64, task: Arc<Task>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Thread, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: Some(task), file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { task: Some(task), ..Self::bare(NtObjectType::Thread, id) })
     }
+    /// Create a device whose file open opens Unix path `path`. # C: O(1)
+    pub fn new_unix_device(id: u64, path: &'static str) -> Arc<Self> { Arc::new(Self { unix_device: Some(path), ..Self::bare(NtObjectType::Device, id) }) }
+    /// Unix path a file open of this device opens. # C: O(1)
+    pub fn unix_device(&self) -> Option<&'static str> { self.unix_device }
+    /// Handles to this object across every process table. # C: O(1)
+    pub fn handle_count(&self) -> u32 { self.handle_refs.load(core::sync::atomic::Ordering::Acquire) }
     /// Return the object's NT type. # C: O(1)
     pub fn kind(&self) -> NtObjectType { self.kind }
     /// Return the subsystem-owned stable identity. # C: O(1)
@@ -236,7 +245,7 @@ impl NtObject {
     pub fn job(&self) -> Option<Arc<NtJob>> { self.job.clone() }
     /// The namespace object naming one pipe. # C: O(1)
     pub(super) fn new_named_pipe(id: u64, pipe: Arc<NtPipe>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::NamedPipe, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: Some(pipe), pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { pipe: Some(pipe), ..Self::bare(NtObjectType::NamedPipe, id) })
     }
     pub fn pipe(&self) -> Option<Arc<NtPipe>> { self.pipe.clone() }
     pub fn pipe_endpoint(&self) -> Option<Arc<NtPipeEndpoint>> { self.pipe_endpoint.clone() }
@@ -244,18 +253,12 @@ impl NtObject {
     pub fn completion(&self) -> Option<Arc<NtCompletionPort>> { self.completion.clone() }
     /// Create an activation-context identity with one caller reference. # C: O(1)
     pub fn new_activation_context(id: u64) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::ActivationContext, id, event: None, semaphore: None,
-            mutant: None, timer: None, completion: None, activation: Some(NtActivationContext::new()),
-            token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None,
-            symbolic_link: None, task: None, file_share: None, delete_on_close: None,
-            desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { activation: Some(NtActivationContext::new()), ..Self::bare(NtObjectType::ActivationContext, id) })
     }
     pub fn activation_context(&self) -> Option<Arc<NtActivationContext>> { self.activation.clone() }
     pub fn token(&self) -> Option<Arc<NtToken>> { self.token.clone() }
     pub fn duplicate_token(id: u64, token: Arc<NtToken>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Token, id, event: None, semaphore: None, mutant: None,
-            timer: None, completion: None, activation: None, token: Some(token), job: None, pipe: None, pipe_endpoint: None, file: None, section: None, symbolic_link: None,
-            task: None, file_info: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None })
+        Arc::new(Self { token: Some(token), ..Self::bare(NtObjectType::Token, id) })
     }
 
     /// Return the next armed timer deadline, or `None` for non-timers/disarmed timers. # C: O(1)
@@ -321,7 +324,7 @@ impl NtObject {
 
     /// Create a console-device object; waits observe `sync`. # C: O(1)
     pub fn new_condrv(id: u64, object: super::condrv::ConDrvObject, sync: Option<Arc<NtEvent>>) -> Arc<Self> {
-        Arc::new(Self { kind: NtObjectType::Device, id, event: sync, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: Some(object), driver: None, registry_key: None })
+        Arc::new(Self { event: sync, condrv: Some(object), ..Self::bare(NtObjectType::Device, id) })
     }
     /// Return the console-device payload. # C: O(1)
     pub fn condrv(&self) -> Option<&super::condrv::ConDrvObject> { self.condrv.as_ref() }

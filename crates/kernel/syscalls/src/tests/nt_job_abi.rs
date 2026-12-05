@@ -4,14 +4,6 @@
 use super::*;
 
 #[test]
-fn handle_resolution_reports_missing_then_type_then_rights() {
-    assert_eq!(handle_status(false, false, false), Err(STATUS_INVALID_HANDLE));
-    assert_eq!(handle_status(true, false, false), Err(STATUS_OBJECT_TYPE_MISMATCH));
-    assert_eq!(handle_status(true, true, false), Err(STATUS_ACCESS_DENIED));
-    assert_eq!(handle_status(true, true, true), Ok(()));
-}
-
-#[test]
 fn the_job_access_mapping_grants_every_job_right_to_all_access() {
     use crate::nt_access::*;
     assert_eq!(JOB_OBJECT_ALL_ACCESS, 0x001f_003f);

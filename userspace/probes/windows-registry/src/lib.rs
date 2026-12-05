@@ -1,6 +1,6 @@
 //! Module manifest: model records; registry database; key security (root descriptors, hive owner, creator); access-checked operations; database persistence and hive transfer; store session; wire framing; service listener; account routing to the machine hive; Default user hive export; system service locations; socket activation; client/advapi adapters.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::io::AsRawFd;
@@ -31,7 +31,7 @@ pub use security::{machine_root, account_root};
 pub use ntsec;
 pub use route::MACHINE_TAG;
 pub use default_user::{export_default_user, EXCLUDED as DEFAULT_USER_EXCLUDED};
-pub use limits::REG_NOTIFY_CHANGE_LAST_SET;
+pub use limits::{REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME};
 use registry::*;
 use security::Creator;
 use limits::*;

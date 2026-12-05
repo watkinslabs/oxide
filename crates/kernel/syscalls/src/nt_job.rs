@@ -39,11 +39,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
 /// Resolve `raw` to an object of `kind` holding `access`. # C: O(1)
 pub(crate) fn resolve(table: &NtHandleTable, raw: u64, kind: NtObjectType, access: u32) -> Result<Arc<NtObject>, u64> {
     if raw > u32::MAX as u64 { return Err(STATUS_INVALID_HANDLE); }
-    let handle = NtHandle::from_raw(raw as u32);
-    let object = table.get(handle, 0);
-    let kind_ok = object.as_ref().is_some_and(|object| object.kind() == kind);
-    handle_status(object.is_some(), kind_ok, table.get(handle, access).is_some())?;
-    object.ok_or(STATUS_INVALID_HANDLE)
+    table.get_checked(NtHandle::from_raw(raw as u32), Some(kind), access).map_err(|error| u64::from(error.status()))
 }
 
 /// Resolve a job handle with `access`. # C: O(1)

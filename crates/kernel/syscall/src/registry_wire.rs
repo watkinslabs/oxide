@@ -27,12 +27,20 @@ pub const LOAD_HIVE_RELATIVE: u8 = 21;
 pub const QUERY_SECURITY: u8 = 22;
 /// `key u64, info u32, descriptor bytes` -> `RESPONSE_SUCCESS`.
 pub const SET_SECURITY: u8 = 23;
+/// `root u8, name` -> `RESPONSE_SUCCESS`: unload the hive loaded there.
+pub const UNLOAD_ROOT: u8 = 24;
+/// `key u64, name` -> `RESPONSE_SUCCESS`.
+pub const UNLOAD_RELATIVE: u8 = 25;
+/// `key u64, time u64` -> `RESPONSE_SUCCESS`: set the last-write time.
+pub const SET_WRITE_TIME: u8 = 26;
+/// `key u64, hive bytes` -> `RESPONSE_SUCCESS`: replace the key's contents.
+pub const RESTORE: u8 = 27;
 
 // Frame layouts that carry access (`31ac§3`): OPEN `root u8, name, access
 // u32`; OPEN_RELATIVE `key u64, name, access u32`; CREATE `root u8, name,
 // options u32, access u32, descriptor bytes`; CREATE_RELATIVE `key u64,
-// name, options u32, access u32, descriptor bytes`. An empty descriptor is
-// none. RESPONSE_HANDLE is `handle u64, granted u32`; RESPONSE_CREATED
+// name, options u32, access u32, descriptor bytes, class`. An empty descriptor is
+// none, an empty class no class text. RESPONSE_HANDLE is `handle u64, granted u32`; RESPONSE_CREATED
 // `handle u64, created u8, granted u32`.
 
 pub const RESPONSE_SUCCESS: u8 = 0;
@@ -66,6 +74,8 @@ pub const ERROR_PRIVILEGE_NOT_HELD: u8 = 9;
 pub const ERROR_INVALID_SECURITY: u8 = 10;
 /// An owner the caller may not assign.
 pub const ERROR_INVALID_OWNER: u8 = 11;
+/// A rename onto an existing sibling, or an unload of a key still open.
+pub const ERROR_CANNOT_DELETE: u8 = 12;
 
 /// `REG_OPTION_VOLATILE`: the key is never written to the hive file.
 pub const REG_OPTION_VOLATILE: u32 = 0x1;

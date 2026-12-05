@@ -149,7 +149,7 @@ mod tests {
         });
         ready_rx.recv().unwrap();
         let mut client = Client::connect(&socket).expect("registry client");
-        let key = match client.execute(Request::Create { root: Root::CurrentUser, subkey: String::from("Software\\Oxide\\Notepad"), options: 0, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap() {
+        let key = match client.execute(Request::Create { root: Root::CurrentUser, subkey: String::from("Software\\Oxide\\Notepad"), options: 0, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap() {
             Response::Created { handle: key, .. } => key,
             response => panic!("unexpected registry response: {response:?}"),
         };

@@ -11,7 +11,7 @@ pub(crate) const MAX_REGISTRY_VALUE: usize = 1 << 24;
 
 /// One decoded service reply.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Reply { Success, Handle { handle: u64, granted: u32 }, Created { handle: u64, created: bool, granted: u32 }, Value { kind: u32, data: Vec<u8> }, Keys(Vec<String>), Values(Vec<(String, u32, Vec<u8>)>), KeyInfo { name: String, subkeys: u32, max_subkey: u32, values: u32, max_value_name: u32, max_value_data: u32 }, Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Failure(u8) }
+pub(crate) enum Reply { Success, Handle { handle: u64, granted: u32 }, Created { handle: u64, created: bool, granted: u32 }, Value { kind: u32, data: Vec<u8> }, Keys(Vec<String>), Values(Vec<(String, u32, Vec<u8>)>), KeyInfo { name: String, subkeys: u32, max_subkey: u32, values: u32, max_value_name: u32, max_value_data: u32, class: String, max_class: u32, modified: u64 }, Bytes(Vec<u8>), Text(String), Subscription(u64), Notification, Failure(u8) }
 
 /// Open `name` below predefined `root`, or below service handle `parent`,
 /// asking for `access`. # C: O(name)
@@ -22,9 +22,10 @@ pub(crate) fn frame_open(root: u8, parent: Option<u64>, name: &str, access: u32)
 
 /// Create `name` with `options` and `access`; `security` is the creator's
 /// self-relative descriptor, empty for none. # C: O(name + descriptor)
-pub(crate) fn frame_create(root: u8, parent: Option<u64>, name: &str, options: u32, access: u32, security: &[u8]) -> Vec<u8> {
+pub(crate) fn frame_create(root: u8, parent: Option<u64>, name: &str, options: u32, access: u32, security: &[u8], class: &str) -> Vec<u8> {
     let mut frame = named(registry_wire::CREATE, registry_wire::CREATE_RELATIVE, root, parent, name);
-    frame.extend_from_slice(&options.to_le_bytes()); frame.extend_from_slice(&access.to_le_bytes()); put_bytes(&mut frame, security); frame
+    frame.extend_from_slice(&options.to_le_bytes()); frame.extend_from_slice(&access.to_le_bytes()); put_bytes(&mut frame, security);
+    put_text(&mut frame, class); frame
 }
 
 fn named(by_root: u8, by_handle: u8, root: u8, parent: Option<u64>, name: &str) -> Vec<u8> {
@@ -51,6 +52,14 @@ pub(crate) fn frame_load_hive(root: u8, parent: Option<u64>, name: &str, bytes: 
 pub(crate) fn frame_subscribe(key: u64, filter: u64, subtree: bool) -> Vec<u8> {
     let mut frame = frame_key(registry_wire::SUBSCRIBE, key); frame.extend_from_slice(&filter.to_le_bytes()); frame.push(subtree as u8); frame
 }
+/// Rename the key `key` to the one element `name`. # C: O(name)
+pub(crate) fn frame_rename(key: u64, name: &str) -> Vec<u8> { let mut frame = frame_key(registry_wire::RENAME, key); put_text(&mut frame, name); frame }
+/// Unload the hive at `name` below a root or a key. # C: O(name)
+pub(crate) fn frame_unload(root: u8, parent: Option<u64>, name: &str) -> Vec<u8> { named(registry_wire::UNLOAD_ROOT, registry_wire::UNLOAD_RELATIVE, root, parent, name) }
+/// Set a key's last-write time. # C: O(1)
+pub(crate) fn frame_set_write_time(key: u64, time: u64) -> Vec<u8> { let mut frame = frame_key(registry_wire::SET_WRITE_TIME, key); frame.extend_from_slice(&time.to_le_bytes()); frame }
+/// Replace a key's contents with a hive's. # C: O(bytes)
+pub(crate) fn frame_restore(key: u64, bytes: &[u8]) -> Vec<u8> { let mut frame = frame_key(registry_wire::RESTORE, key); put_bytes(&mut frame, bytes); frame }
 /// Query the descriptor parts `info` names. # C: O(1)
 pub(crate) fn frame_query_security(key: u64, info: u32) -> Vec<u8> { let mut frame = frame_key(registry_wire::QUERY_SECURITY, key); frame.extend_from_slice(&info.to_le_bytes()); frame }
 /// Replace the descriptor parts `info` names with `descriptor`'s. # C: O(descriptor)
@@ -71,7 +80,7 @@ pub(crate) fn decode_reply(frame: &[u8]) -> Option<Reply> {
         registry_wire::RESPONSE_VALUE => { let kind = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?); let length = u32::from_le_bytes(frame.get(5..9)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_VALUE || frame.len() != 9 + length { return None; } Some(Reply::Value { kind, data: frame[9..].to_vec() }) },
         registry_wire::RESPONSE_KEYS => { let mut at = 5; let count = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if count > 1 << 20 { return None; } let mut keys = Vec::new(); keys.try_reserve_exact(count).ok()?; for _ in 0..count { let length = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if length > MAX_REGISTRY_TEXT { return None; } let end = at.checked_add(length)?; keys.push(String::from_utf8(frame.get(at..end)?.to_vec()).ok()?); at = end; } if at != frame.len() { return None; } Some(Reply::Keys(keys)) },
         registry_wire::RESPONSE_VALUES => { let mut at = 5; let count = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if count > 1 << 20 { return None; } let mut values = Vec::new(); values.try_reserve_exact(count).ok()?; for _ in 0..count { let name_len = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if name_len > MAX_REGISTRY_TEXT { return None; } let name_end = at.checked_add(name_len)?; let name = String::from_utf8(frame.get(at..name_end)?.to_vec()).ok()?; at = name_end; let kind = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let data_len = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if data_len > MAX_REGISTRY_VALUE { return None; } let data_end = at.checked_add(data_len)?; values.push((name, kind, frame.get(at..data_end)?.to_vec())); at = data_end; } if at != frame.len() { return None; } Some(Reply::Values(values)) },
-        registry_wire::RESPONSE_KEY_INFO => { let mut at = 1; let length = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if length > MAX_REGISTRY_TEXT { return None; } let end = at.checked_add(length)?; let name = String::from_utf8(frame.get(at..end)?.to_vec()).ok()?; at = end; let subkeys = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_subkey = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let values = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_value_name = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_value_data = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; if at != frame.len() { return None; } Some(Reply::KeyInfo { name, subkeys, max_subkey, values, max_value_name, max_value_data }) },
+        registry_wire::RESPONSE_KEY_INFO => { let mut at = 1; let length = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if length > MAX_REGISTRY_TEXT { return None; } let end = at.checked_add(length)?; let name = String::from_utf8(frame.get(at..end)?.to_vec()).ok()?; at = end; let subkeys = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_subkey = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let values = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_value_name = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let max_value_data = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let length = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?) as usize; at += 4; if length > MAX_REGISTRY_TEXT { return None; } let end = at.checked_add(length)?; let class = String::from_utf8(frame.get(at..end)?.to_vec()).ok()?; at = end; let max_class = u32::from_le_bytes(frame.get(at..at + 4)?.try_into().ok()?); at += 4; let modified = u64::from_le_bytes(frame.get(at..at + 8)?.try_into().ok()?); at += 8; if at != frame.len() { return None; } Some(Reply::KeyInfo { name, subkeys, max_subkey, values, max_value_name, max_value_data, class, max_class, modified }) },
         registry_wire::RESPONSE_BYTES => { let length = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_VALUE || frame.len() != 5 + length { return None; } Some(Reply::Bytes(frame[5..].to_vec())) },
         registry_wire::RESPONSE_TEXT => { let length = u32::from_le_bytes(frame.get(1..5)?.try_into().ok()?) as usize; if length > MAX_REGISTRY_TEXT || frame.len() != 5 + length { return None; } Some(Reply::Text(String::from_utf8(frame[5..].to_vec()).ok()?)) },
         registry_wire::RESPONSE_SUBSCRIPTION if frame.len() == 9 => Some(Reply::Subscription(u64::from_le_bytes(frame[1..9].try_into().ok()?))),

@@ -77,7 +77,7 @@ impl Advapi {
         if reserved != 0 || data.is_some() && (*count as usize) > data.as_ref().map_or(0, |buf| buf.len()) { return ERROR_INVALID_PARAMETER; }
         let name = name.unwrap_or(&[]);
         let value = match self.client.query_utf16(KeyHandle(key), name) { Ok(Response::Value(value)) => value, Ok(Response::Failure(error)) => return status_handle(error), Ok(_) => return ERROR_GEN_FAILURE, Err(_) => return ERROR_GEN_FAILURE };
-        *value_type = Some(value.kind as u32);
+        *value_type = Some(value.kind.raw());
         let needed = value.data.len();
         if needed > u32::MAX as usize { return ERROR_MORE_DATA; }
         if let Some(buffer) = data {
@@ -129,7 +129,7 @@ impl Advapi {
         let type_mask = value_type_mask(kind);
         let mut status = if restriction & type_mask == 0 { ERROR_UNSUPPORTED_TYPE } else { ERROR_SUCCESS };
         if status == ERROR_SUCCESS && kind == ValueType::Binary && (restriction == RRF_RT_DWORD && bytes.len() != 4 || restriction == RRF_RT_QWORD && bytes.len() != 8) { status = ERROR_DATATYPE_MISMATCH; }
-        if let Some(output) = value_type { *output = kind as u32; }
+        if let Some(output) = value_type { *output = kind.raw(); }
         let needed = bytes.len();
         if let Some(output) = count { *output = needed as u32; }
         if status == ERROR_SUCCESS {
@@ -144,7 +144,7 @@ impl Advapi {
     /// Implement `RegSetValueExW` for bounded safe buffers. # C: O(value bytes)
     pub fn reg_set_value_ex_w(&mut self, key: u64, name: Option<&[u16]>, reserved: u32, value_type: u32, data: Option<&[u8]>, count: u32) -> u32 {
         if reserved != 0 { return ERROR_INVALID_PARAMETER; }
-        let Some(kind) = ValueType::decode_for_adapter(value_type) else { return ERROR_INVALID_PARAMETER; };
+        let kind = ValueType(value_type);
         let data = match data { Some(data) => data, None => { if count != 0 { return ERROR_INVALID_PARAMETER; } &[] } };
         if count as usize > data.len() { return ERROR_INVALID_PARAMETER; }
         let name = name.unwrap_or(&[]);
@@ -216,7 +216,7 @@ impl Advapi {
         let values = match self.client.enum_values(KeyHandle(key)) { Ok(Response::Values(values)) => values, Ok(Response::Failure(error)) => return status_handle(error), Ok(_) | Err(_) => return ERROR_GEN_FAILURE };
         let Some((value_name, value)) = values.get(index as usize) else { return ERROR_NO_MORE_ITEMS; };
         let name_status = copy_name(value_name, name, name_len); if name_status != ERROR_SUCCESS { return name_status; }
-        *value_type = Some(value.kind as u32); let needed = value.data.len();
+        *value_type = Some(value.kind.raw()); let needed = value.data.len();
         if needed > u32::MAX as usize { return ERROR_MORE_DATA; }
         if let Some(buffer) = data { if (*count as usize) < needed { *count = needed as u32; return ERROR_MORE_DATA; } buffer[..needed].copy_from_slice(&value.data); }
         *count = needed as u32; ERROR_SUCCESS
@@ -234,7 +234,7 @@ impl Advapi {
 }
 
 fn root(raw: u64) -> Option<Root> { match raw { HKEY_LOCAL_MACHINE => Some(Root::LocalMachine), HKEY_CURRENT_USER => Some(Root::CurrentUser), HKEY_CLASSES_ROOT => Some(Root::Classes), _ => None } }
-fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::MissingValue => ERROR_FILE_NOT_FOUND, Error::Deleted => ERROR_KEY_DELETED, Error::InvalidPath => ERROR_INVALID_PARAMETER, Error::Io(_) | Error::InvalidFile => ERROR_GEN_FAILURE,
+fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::MissingValue => ERROR_FILE_NOT_FOUND, Error::Deleted => ERROR_KEY_DELETED, Error::CannotDelete => ERROR_ACCESS_DENIED, Error::InvalidPath => ERROR_INVALID_PARAMETER, Error::Io(_) | Error::InvalidFile => ERROR_GEN_FAILURE,
     // Startup-only: reaching a client at all means the lock was taken.
     Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied | Error::InvalidOwner => ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => ERROR_CHILD_MUST_BE_VOLATILE,
     Error::PrivilegeNotHeld => ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => ERROR_INVALID_SECURITY_DESCR } }
@@ -251,7 +251,8 @@ fn terminated_utf16(value: &[u16]) -> Result<&[u16], u32> {
 }
 
 fn is_string(kind: ValueType) -> bool { matches!(kind, ValueType::String | ValueType::ExpandString | ValueType::MultiString) }
-fn value_type_mask(kind: ValueType) -> u32 { match kind { ValueType::None => RRF_RT_REG_NONE, ValueType::String => RRF_RT_REG_SZ, ValueType::ExpandString => RRF_RT_REG_EXPAND_SZ, ValueType::Binary => RRF_RT_REG_BINARY, ValueType::Dword => RRF_RT_REG_DWORD, ValueType::MultiString => RRF_RT_REG_MULTI_SZ, ValueType::Qword => RRF_RT_REG_QWORD } }
+/// Restriction bit of a type; any other type is outside every restriction. # C: O(1)
+fn value_type_mask(kind: ValueType) -> u32 { match kind { ValueType::None => RRF_RT_REG_NONE, ValueType::String => RRF_RT_REG_SZ, ValueType::ExpandString => RRF_RT_REG_EXPAND_SZ, ValueType::Binary => RRF_RT_REG_BINARY, ValueType::Dword => RRF_RT_REG_DWORD, ValueType::MultiString => RRF_RT_REG_MULTI_SZ, ValueType::Qword => RRF_RT_REG_QWORD, _ => 0 } }
 fn get_failure(status: u32, flags: u32, data: Option<&mut [u8]>, count: Option<&mut u32>) -> u32 {
     if flags & RRF_ZEROONFAILURE != 0 { if let Some(buffer) = data { buffer.fill(0); } }
     let _ = count;
@@ -271,8 +272,6 @@ fn expand_environment(text: &str) -> String {
     output
 }
 
-trait AdapterValueType { fn decode_for_adapter(raw: u32) -> Option<ValueType>; }
-impl AdapterValueType for ValueType { fn decode_for_adapter(raw: u32) -> Option<ValueType> { match raw { 0 => Some(ValueType::None), 1 => Some(ValueType::String), 2 => Some(ValueType::ExpandString), 3 => Some(ValueType::Binary), 4 => Some(ValueType::Dword), 7 => Some(ValueType::MultiString), 11 => Some(ValueType::Qword), _ => None } } }
 
 #[cfg(test)]
 mod tests {
@@ -286,9 +285,9 @@ mod tests {
     }
 
     #[test]
-    fn adapter_type_decoder_accepts_only_supported_value_types() {
-        assert_eq!(ValueType::decode_for_adapter(4), Some(ValueType::Dword));
-        assert_eq!(ValueType::decode_for_adapter(6), None);
+    fn adapter_stores_every_value_type() {
+        assert_eq!(ValueType(4), ValueType::Dword);
+        assert_eq!(ValueType::decode(6), Some(ValueType::Link), "every type tag is stored");
     }
 
     #[test]
@@ -307,7 +306,11 @@ mod tests {
         let (status, reopened) = api.reg_open_key_w(HKEY_LOCAL_MACHINE, Some(&name));
         assert_eq!(status, ERROR_SUCCESS); assert!(reopened.is_some());
         assert_eq!(api.reg_create_key_w(0xdead, Some(&name)), (ERROR_INVALID_HANDLE, None));
-        let bad_name: Vec<u16> = "bad\\".encode_utf16().chain([0]).collect();
+        // A trailing separator names the key before it; a leading one names nothing.
+        let trailing: Vec<u16> = "trail\\".encode_utf16().chain([0]).collect();
+        let (status, created) = api.reg_create_key_w(HKEY_CLASSES_ROOT, Some(&trailing));
+        assert_eq!(status, ERROR_SUCCESS); assert_eq!(api.reg_close_key(created.unwrap()), ERROR_SUCCESS);
+        let bad_name: Vec<u16> = "\\bad".encode_utf16().chain([0]).collect();
         assert_eq!(api.reg_create_key_w(HKEY_CLASSES_ROOT, Some(&bad_name)), (ERROR_INVALID_PARAMETER, None));
         assert_eq!(api.reg_close_key(key), ERROR_SUCCESS); drop(api); server.join().unwrap();
         let _ = std::fs::remove_file(socket); let _ = std::fs::remove_file(database);
@@ -324,7 +327,7 @@ mod tests {
         let server = thread::spawn(move || { let (mut stream, _) = listener.accept().unwrap(); let mut store = crate::RegistryStore::open(&server_database, crate::Hive::Account).unwrap(); crate::serve_connection(&mut stream, &mut store).unwrap(); });
         let mut api = Advapi::connect(&socket).unwrap();
         let (_, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&"Software\\Oxide".encode_utf16().chain([0]).collect::<Vec<_>>()), 0, 0, ntsec::access::KEY_ALL_ACCESS); let key = key.unwrap();
-        assert_eq!(api.reg_set_value_ex_w(key, None, 0, ValueType::String as u32, Some(b"default"), 7), ERROR_SUCCESS);
+        assert_eq!(api.reg_set_value_ex_w(key, None, 0, ValueType::String.raw(), Some(b"default"), 7), ERROR_SUCCESS);
         assert_eq!(api.reg_delete_value_w(key, None), ERROR_SUCCESS);
         let mut kind = None; let mut count = 0; assert_eq!(api.reg_query_value_ex_w(key, None, 0, &mut kind, None, &mut count), ERROR_FILE_NOT_FOUND);
         assert_eq!(api.reg_delete_value_w(key, None), ERROR_FILE_NOT_FOUND);
@@ -347,16 +350,16 @@ mod tests {
         let key_name: Vec<u16> = "Software\\Game\\Settings".encode_utf16().chain([0]).collect();
         let (_, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&key_name), 0, 0, ntsec::access::KEY_ALL_ACCESS); let key = key.unwrap();
         let binary_name: Vec<u16> = "Blob".encode_utf16().chain([0]).collect();
-        assert_eq!(api.reg_set_value_ex_w(key, Some(&binary_name), 0, ValueType::Binary as u32, Some(&[1, 2, 3]), 3), ERROR_SUCCESS);
+        assert_eq!(api.reg_set_value_ex_w(key, Some(&binary_name), 0, ValueType::Binary.raw(), Some(&[1, 2, 3]), 3), ERROR_SUCCESS);
         let subkey: Vec<u16> = "Software\\Game\\Settings".encode_utf16().chain([0]).collect();
         let mut kind = 0; let mut small = [0xaa; 2]; let mut size = small.len() as u32;
         assert_eq!(api.reg_get_value_w(HKEY_CURRENT_USER, Some(&subkey), Some(&binary_name), RRF_RT_DWORD | RRF_ZEROONFAILURE, Some(&mut kind), Some(&mut small), Some(&mut size)), ERROR_DATATYPE_MISMATCH);
         assert_eq!(small, [0; 2]);
         let string_name: Vec<u16> = "Title".encode_utf16().chain([0]).collect();
-        assert_eq!(api.reg_set_value_ex_w(key, Some(&string_name), 0, ValueType::String as u32, Some(b"Oxide"), 5), ERROR_SUCCESS);
+        assert_eq!(api.reg_set_value_ex_w(key, Some(&string_name), 0, ValueType::String.raw(), Some(b"Oxide"), 5), ERROR_SUCCESS);
         let mut output = [0u8; 7]; let mut output_size = 0;
         assert_eq!(api.reg_get_value_w(HKEY_CURRENT_USER, Some(&subkey), Some(&string_name), RRF_RT_REG_SZ, Some(&mut kind), None, Some(&mut output_size)), ERROR_SUCCESS);
-        assert_eq!((kind, output_size), (ValueType::String as u32, 7));
+        assert_eq!((kind, output_size), (ValueType::String.raw(), 7));
         output_size = output.len() as u32;
         assert_eq!(api.reg_get_value_w(HKEY_CURRENT_USER, Some(&subkey), Some(&string_name), RRF_RT_REG_SZ, Some(&mut kind), Some(&mut output), Some(&mut output_size)), ERROR_SUCCESS);
         assert_eq!((&output[..5], &output[5..]), (b"Oxide".as_slice(), &[0, 0][..]));
@@ -376,8 +379,8 @@ mod tests {
         let mut api = Advapi::connect(&socket).unwrap(); let key_name: Vec<u16> = "Software\\Oxide".encode_utf16().chain([0]).collect();
         let (created, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&key_name), 0, 0, ntsec::access::KEY_ALL_ACCESS); let key = key.unwrap(); assert_eq!(created, ERROR_SUCCESS);
         let (opened, opened_key) = api.reg_open_key_w(HKEY_CURRENT_USER, Some(&key_name)); assert_eq!(opened, ERROR_SUCCESS); assert!(opened_key.is_some());
-        let data = b"oxide"; assert_eq!(api.reg_set_value_ex_w(key, None, 0, ValueType::String as u32, Some(data), data.len() as u32), ERROR_SUCCESS);
-        let mut kind = None; let mut count = 0; assert_eq!(api.reg_query_value_ex_w(key, None, 0, &mut kind, None, &mut count), ERROR_SUCCESS); assert_eq!((kind, count), (Some(ValueType::String as u32), 5));
+        let data = b"oxide"; assert_eq!(api.reg_set_value_ex_w(key, None, 0, ValueType::String.raw(), Some(data), data.len() as u32), ERROR_SUCCESS);
+        let mut kind = None; let mut count = 0; assert_eq!(api.reg_query_value_ex_w(key, None, 0, &mut kind, None, &mut count), ERROR_SUCCESS); assert_eq!((kind, count), (Some(ValueType::String.raw()), 5));
         let mut short = [0u8; 2]; assert_eq!(api.reg_query_value_ex_w(key, None, 0, &mut kind, Some(&mut short), &mut 2), ERROR_MORE_DATA);
         let mut full = [0u8; 5]; let mut full_count = 5; assert_eq!(api.reg_query_value_ex_w(key, None, 0, &mut kind, Some(&mut full), &mut full_count), ERROR_SUCCESS); assert_eq!(&full, data);
         assert_eq!(api.reg_flush_key(key), ERROR_SUCCESS);
@@ -400,7 +403,7 @@ mod tests {
         let child = "LongChild".encode_utf16().chain([0]).collect::<Vec<_>>();
         let (status, key) = api.reg_create_key_ex_w(HKEY_CURRENT_USER, Some(&parent), 0, 0, ntsec::access::KEY_ALL_ACCESS); assert_eq!(status, ERROR_SUCCESS);
         let key = key.unwrap(); let (_, child_key) = api.reg_create_key_ex_w(key, Some(&child), 0, 0, ntsec::access::KEY_ALL_ACCESS); assert!(child_key.is_some());
-        assert_eq!(api.reg_set_value_ex_w(key, Some(&"ValueName".encode_utf16().chain([0]).collect::<Vec<_>>()), 0, ValueType::Binary as u32, Some(&[1, 2, 3, 4]), 4), ERROR_SUCCESS);
+        assert_eq!(api.reg_set_value_ex_w(key, Some(&"ValueName".encode_utf16().chain([0]).collect::<Vec<_>>()), 0, ValueType::Binary.raw(), Some(&[1, 2, 3, 4]), 4), ERROR_SUCCESS);
         assert_eq!(api.reg_query_info_key_w(key, Some(&mut [0x55; 1]), None, 0, None, None, None, None, None, None, None, None), ERROR_INVALID_PARAMETER);
         let mut count = 0; let mut max_key = 0; let mut value_count = 0; let mut max_name = 0; let mut max_data = 0;
         assert_eq!(api.reg_query_info_key_w(key, None, None, 0, Some(&mut count), Some(&mut max_key), None, Some(&mut value_count), Some(&mut max_name), Some(&mut max_data), None, None), ERROR_SUCCESS);

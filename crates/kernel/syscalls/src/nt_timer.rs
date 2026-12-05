@@ -12,7 +12,6 @@ const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 const STATUS_TIMER_RESUME_IGNORED: u64 = 0x4000_0025;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 use crate::nt_access::{TIMER, TIMER_MODIFY_STATE};
 const NT_EPOCH_OFFSET_NS: u64 = 11_644_473_600_000_000_000;
 
@@ -36,8 +35,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         }
         NtObjectCall::CancelTimer { handle, previous } => {
             let native = sched::nt_object::NtHandle::from_raw(handle);
-            let Some(object) = table.get(native, TIMER_MODIFY_STATE) else { return Some(if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }); };
-            if object.kind() != sched::nt_object::NtObjectType::Timer { return Some(STATUS_INVALID_HANDLE); }
+            let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Timer), TIMER_MODIFY_STATE) { Ok(object) => object, Err(error) => return Some(u64::from(error.status())) };
             let Some(timer) = object.timer() else { return Some(STATUS_INVALID_HANDLE); };
             let was_signaled = timer.cancel();
             // The previous state is one `BOOLEAN` byte; a four-byte store
@@ -81,8 +79,7 @@ fn set_timer(call: NtCall) -> u64 {
     let Ok(due_time) = uaccess::get_user_u64(request.when) else { return STATUS_ACCESS_VIOLATION; };
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(request.handle);
-    let Some(object) = table.get(native, TIMER_MODIFY_STATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
-    if object.kind() != sched::nt_object::NtObjectType::Timer { return STATUS_INVALID_HANDLE; }
+    let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Timer), TIMER_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(timer) = object.timer() else { return STATUS_INVALID_HANDLE; };
     let Some(due) = timer_deadline(due_time as i64) else { return STATUS_INVALID_PARAMETER; };
     let Some(period_ns) = (request.period as u64).checked_mul(1_000_000) else { return STATUS_INVALID_PARAMETER; };

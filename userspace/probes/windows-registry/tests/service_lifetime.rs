@@ -70,10 +70,11 @@ fn request_handle(stream: &mut UnixStream, operation: u8, name: &str) -> u64 {
     stream.set_read_timeout(Some(DEADLINE)).unwrap(); stream.set_write_timeout(Some(DEADLINE)).unwrap();
     let mut request = vec![operation, CURRENT_USER];
     request.extend_from_slice(&(name.len() as u32).to_le_bytes()); request.extend_from_slice(name.as_bytes());
-    // Options precede a create's access; a create also names no descriptor.
+    // Options precede a create's access; a create also names no descriptor
+    // and no class text.
     if operation == registry_wire::CREATE { request.extend_from_slice(&0u32.to_le_bytes()); }
     request.extend_from_slice(&windows_registry::ntsec::access::KEY_ALL_ACCESS.to_le_bytes());
-    if operation == registry_wire::CREATE { request.extend_from_slice(&0u32.to_le_bytes()); }
+    if operation == registry_wire::CREATE { request.extend_from_slice(&0u32.to_le_bytes()); request.extend_from_slice(&0u32.to_le_bytes()); }
     stream.write_all(&(request.len() as u32).to_le_bytes()).unwrap(); stream.write_all(&request).unwrap();
     let mut length = [0; 4]; stream.read_exact(&mut length).unwrap();
     let expected = if operation == registry_wire::CREATE { 14 } else { 13 };
@@ -99,13 +100,13 @@ fn value_request(operation: u8, key: u64, name: &str) -> Vec<u8> {
 }
 fn set_dword(stream: &mut UnixStream, key: u64, name: &str, value: u32) {
     let mut frame = value_request(registry_wire::SET, key, name);
-    frame.extend_from_slice(&(windows_registry::ValueType::Dword as u32).to_le_bytes());
+    frame.extend_from_slice(&(windows_registry::ValueType::Dword.raw()).to_le_bytes());
     frame.extend_from_slice(&4u32.to_le_bytes()); frame.extend_from_slice(&value.to_le_bytes());
     send_frame(stream, &frame); assert_eq!(read_frame(stream), [registry_wire::RESPONSE_SUCCESS]);
 }
 fn expect_dword(stream: &mut UnixStream, value: u32) {
     let mut expected = vec![registry_wire::RESPONSE_VALUE];
-    expected.extend_from_slice(&(windows_registry::ValueType::Dword as u32).to_le_bytes());
+    expected.extend_from_slice(&(windows_registry::ValueType::Dword.raw()).to_le_bytes());
     expected.extend_from_slice(&4u32.to_le_bytes()); expected.extend_from_slice(&value.to_le_bytes());
     assert_eq!(read_frame(stream), expected);
 }

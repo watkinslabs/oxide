@@ -92,12 +92,15 @@ impl NtDeviceManager {
     }
 
     /// Create device `name` (absolute, links resolved; `None` = unnamed) for
-    /// the host's object at `user_ptr`, owned by this manager. # C: O(N_namespace)
+    /// the host's object at `user_ptr`, owned by this manager. The name is
+    /// matched with case, as a request naming no attributes is. A device whose
+    /// pointer cannot be mapped is still created, named and owned, and the
+    /// request reports `STATUS_NO_MEMORY`. # C: O(N_namespace)
     pub fn create_device(self: &Arc<Self>, name: Option<&str>, user_ptr: u64) -> Result<(), u32> {
         let device = NtObject::new_driver_device(namespace::next_object_id(), Arc::downgrade(self));
         if let Some(name) = name {
-            let path: String = namespace::resolve_parent_symbolic_links(name).map_err(|_| STATUS_OBJECT_NAME_INVALID)?;
-            match namespace::publish(&path, Arc::clone(&device)).1 {
+            let path: String = namespace::resolve_parent_symbolic_links_as(name, false).map_err(|_| STATUS_OBJECT_NAME_INVALID)?;
+            match namespace::publish_as(&path, Arc::clone(&device), false).1 {
                 NamedObjectState::Created => namespace::make_permanent(&device),
                 NamedObjectState::Existing | NamedObjectState::TypeMismatch => return Err(STATUS_OBJECT_NAME_COLLISION),
                 NamedObjectState::ParentMissing => return Err(STATUS_OBJECT_PATH_NOT_FOUND),
@@ -105,11 +108,11 @@ impl NtDeviceManager {
             }
         }
         let mut st = self.state.lock();
-        let mapped = st.live && st.objects.set(KernelTarget::Object(Arc::downgrade(&device)), user_ptr) && st.objects.grab(user_ptr);
-        if mapped { st.devices.push(Arc::clone(&device)); }
+        if !st.live { drop(st); namespace::unlink(&device); return Err(STATUS_NO_MEMORY); }
+        st.devices.push(Arc::clone(&device));
+        let mapped = st.objects.set(KernelTarget::Object(Arc::downgrade(&device)), user_ptr) && st.objects.grab(user_ptr);
         drop(st);
-        if !mapped { namespace::unlink(&device); return Err(STATUS_NO_MEMORY); }
-        Ok(())
+        if mapped { Ok(()) } else { Err(STATUS_NO_MEMORY) }
     }
 
     /// Delete the device mapped at `user_ptr`: unlink its name, fail its
@@ -162,6 +165,8 @@ impl NtDeviceManager {
     /// Open `device`: a new device file and its queued CREATE (`31gi§5`,
     /// not awaited). A device with no live manager opens with no IRP.
     /// # C: O(1)
+    /// `access` is the caller's desired access as it asked, which the CREATE
+    /// carries to the driver unmapped. # C: O(1)
     pub fn open(device: &Arc<NtObject>, access: u32, sharing: u32, options: u32, requester: Option<Requester>) -> Arc<NtObject> {
         let file = NtObject::new_device_file(namespace::next_object_id(), Arc::clone(device), options);
         if let Some(manager) = device.driver_device().and_then(|driver| driver.manager()) {
@@ -201,13 +206,14 @@ impl NtDeviceManager {
 
     /// Cancel the unfinished IRPs on `file` that `scope` names; true when
     /// any matched. # C: O(N_inflight)
-    pub fn cancel(file: &Arc<NtObject>, scope: IoCancel) -> bool {
-        let Some(manager) = file.device_file().and_then(|open| open.manager()) else { return false; };
+    pub fn cancel(file: &Arc<NtObject>, scope: IoCancel) -> Vec<Arc<NtIrp>> {
+        let Some(manager) = file.device_file().and_then(|open| open.manager()) else { return Vec::new(); };
         let mut st = manager.state.lock();
         let matched: Vec<Arc<NtIrp>> = st.inflight.iter().filter(|irp| irp.file().is_some_and(|owner| Arc::ptr_eq(&owner, file))
             && irp.owner().is_some_and(|owner| scope.matches(owner))).cloned().collect();
         for irp in &matched { if irp.mark_canceled() { manager.cancel_known(&mut st, irp); } }
-        !matched.is_empty()
+        drop(st);
+        matched
     }
 
     /// Cancel one IRP whose caller stopped waiting. # C: O(1)

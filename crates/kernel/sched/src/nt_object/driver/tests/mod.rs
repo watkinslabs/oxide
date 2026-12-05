@@ -113,6 +113,9 @@ fn a_pending_answer_then_late_result_completes_once_with_output_cut_to_size() {
     NtDeviceManager::set_irp_result(&host_irp, STATUS_CANCELLED, &[], 0);
     assert_eq!(*log.lock().unwrap(), vec![IrpResult { status: STATUS_SUCCESS, information: 4, data: vec![9, 8] }]);
     assert_eq!(irp.result().unwrap().status, STATUS_SUCCESS);
+    // Marked pending, the overlapped request returns pending although it has
+    // finished; a synchronous one returns its final status.
+    assert!(irp.reports_pending(false) && !irp.reports_pending(true));
 }
 
 #[test]
@@ -159,8 +162,8 @@ fn cancel_before_dispatch_queues_cancel_after_the_answer_and_matches_scope() {
     let device = rig.device("\\Device\\F1668Cancel");
     let file = rig.opened(&device, 0);
     let _irp = submit(&rig, &file, IrpCall::Read { key: 0, pos: 0 }, Vec::new(), 8, 3, 0x10);
-    assert!(!NtDeviceManager::cancel(&file, IoCancel::Thread { pid: 1, tid: 4 }), "other thread");
-    assert!(NtDeviceManager::cancel(&file, IoCancel::Thread { pid: 1, tid: 3 }));
+    assert!(NtDeviceManager::cancel(&file, IoCancel::Thread { pid: 1, tid: 4 }).is_empty(), "other thread");
+    assert!(!NtDeviceManager::cancel(&file, IoCancel::Thread { pid: 1, tid: 3 }).is_empty());
     request(rig.pump(idle()));
     let (params, next, ..) = request(rig.pump(HostAnswer { pending: true, status: STATUS_PENDING, user_ptr: 0x5150, ..idle() }));
     assert_eq!((u32_at(&params, 0), u64_at(&params, 8), next), (IRP_CALL_CANCEL, 0x5150, 0));
@@ -174,7 +177,7 @@ fn cancel_after_the_answer_queues_cancel_at_once() {
     let _irp = submit(&rig, &file, IrpCall::Read { key: 0, pos: 0 }, Vec::new(), 8, 3, 0x10);
     request(rig.pump(idle()));
     assert_eq!(rig.pump(HostAnswer { pending: true, status: STATUS_PENDING, user_ptr: 0x6160, ..idle() }), NextRequest::Pending);
-    assert!(NtDeviceManager::cancel(&file, IoCancel::Process { pid: 1, io_status: Some(0x10) }));
+    assert!(!NtDeviceManager::cancel(&file, IoCancel::Process { pid: 1, io_status: Some(0x10) }).is_empty());
     assert!(rig.manager.sync().is_signaled());
     let (params, ..) = request(rig.pump(idle()));
     assert_eq!((u32_at(&params, 0), u64_at(&params, 8)), (IRP_CALL_CANCEL, 0x6160));
@@ -279,8 +282,12 @@ fn device_names_collide_with_the_kernel_mount_manager_and_need_a_parent() {
     assert_eq!(rig.manager.create_device(Some(MOUNT_MANAGER_DEVICE), 0x60), Err(STATUS_OBJECT_NAME_COLLISION));
     assert_eq!(rig.manager.create_device(Some("\\F1668Missing\\Dev"), 0x60), Err(STATUS_OBJECT_PATH_NOT_FOUND));
     assert_eq!(rig.manager.create_device(None, 0x60), Ok(()), "unnamed device");
+    // A pointer already mapped refuses the mapping, not the device: it stays
+    // created and named, as the object server leaves it.
     assert_eq!(rig.manager.create_device(Some("\\Device\\F1668Dup"), 0x60), Err(STATUS_NO_MEMORY), "pointer taken");
-    assert!(lookup_object("\\Device\\F1668Dup", NtObjectType::Device).is_none(), "refused device is not left named");
+    assert!(lookup_object("\\Device\\F1668Dup", NtObjectType::Device).is_some(), "the device keeps its name");
+    // Names are matched with case: another spelling is another device.
+    assert_eq!(rig.manager.create_device(Some("\\Device\\f1668dup"), 0x70), Ok(()));
 }
 
 /// `IoGetDeviceProperty(DevicePropertyPhysicalDeviceObjectName)` reads the

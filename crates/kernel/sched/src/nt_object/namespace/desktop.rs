@@ -33,27 +33,30 @@ fn publish(path: &str, object: Arc<NtObject>, kind: NtObjectType) -> Result<(Arc
     let station = if kind == NtObjectType::Desktop {
         Some(object.desktop().ok_or(DesktopPublishError::WrongType)?.station())
     } else { None };
-    let mut owned = String::new();owned.try_reserve_exact(path.len()).map_err(|_| DesktopPublishError::NoMemory)?;owned.push_str(path);
-    let mut namespace = OBJECT_NAMESPACE.lock();seed(&mut namespace);
-    let parent = namespace.objects.iter().find(|entry| equal(&entry.path,parent_path)).ok_or(DesktopPublishError::ParentMissing)?;
-    if let Some(station) = station {
-        if !Arc::ptr_eq(&station,&parent.object) { return Err(DesktopPublishError::WrongStation); }
-    } else if parent.object.kind() != NtObjectType::Directory { return Err(DesktopPublishError::ParentMissing); }
-    if let Some(existing) = namespace.objects.iter().find(|entry| equal(&entry.path,path)) {
-        return Ok((existing.object.clone(),if existing.object.kind()==kind {NamedObjectState::Existing}else{NamedObjectState::TypeMismatch}));
+    let mut owned = String::new(); owned.try_reserve_exact(path.len()).map_err(|_| DesktopPublishError::NoMemory)?; owned.push_str(leaf(path));
+    let mut trail: Trail = Vec::new();
+    trail.push(Arc::clone(&object));
+    let mut namespace = OBJECT_NAMESPACE.lock(); seed(&mut namespace);
+    let parent = find(&mut namespace, parent_path, true, &mut trail).ok_or(DesktopPublishError::ParentMissing)?;
+    trail.push(Arc::clone(&parent));
+    if let Some(station) = station.as_ref() {
+        if !Arc::ptr_eq(station, &parent) { return Err(DesktopPublishError::WrongStation); }
+    } else if parent.kind() != NtObjectType::Directory { return Err(DesktopPublishError::ParentMissing); }
+    trail.push(station.unwrap_or_else(|| Arc::clone(&parent)));
+    if let Some(existing) = tree::child(&mut namespace, &parent, &owned, true) {
+        let state = if existing.kind() == kind { NamedObjectState::Existing } else { NamedObjectState::TypeMismatch };
+        return Ok((existing, state));
     }
-    namespace.objects.try_reserve(1).map_err(|_| DesktopPublishError::NoMemory)?;
-    namespace.objects.push(NamedObject {path:owned,object:object.clone(),permanent:false});
-    Ok((object,NamedObjectState::Created))
+    tree::link(&mut namespace, &parent, owned, &object, false);
+    Ok((object, NamedObjectState::Created))
 }
 
 /// Remove a closing desktop's name so no process can open it again; holders
-/// of the object keep it. False when it had no name. # C: O(namespace)
+/// of the object keep it. False when it had no name. # C: O(siblings)
 pub fn unlink_desktop(object: &NtObject) -> bool {
     if object.kind() != NtObjectType::Desktop { return false; }
-    let mut namespace = OBJECT_NAMESPACE.lock(); seed(&mut namespace);
-    let Some(index) = namespace.objects.iter().position(|entry| core::ptr::eq(entry.object.as_ref(), object)) else { return false; };
-    let _ = namespace.objects.remove(index); true
+    let released = { let mut namespace = OBJECT_NAMESPACE.lock(); tree::unlink(&mut namespace, object) };
+    released.0.is_some()
 }
 
 #[cfg(test)]

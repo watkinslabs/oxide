@@ -147,6 +147,9 @@ pub struct Task {
     /// Task-owned terminal completion shared by NT process and thread handles.
     pub nt_termination: crate::nt_termination::NtTermination,
 
+    /// This thread's one NT thread object, held weakly.
+    pub nt_object: crate::nt_object::CanonicalObject,
+
     /// Top of kernel stack (one-past-end). AtomicPtr; read-only on hot.
     pub kernel_stack: AtomicPtr<u8>,
 

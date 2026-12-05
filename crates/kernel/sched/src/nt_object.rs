@@ -3,7 +3,7 @@
 //! Module manifest:
 //! - object: native object identity, payloads, events, and semaphores.
 //! - namespace: named-object namespace and publication.
-//! - handle: process-local handle allocation and generation checks.
+//! - handle: process-local handle allocation; values are (slot + 1) << 2.
 //! - file_share/file_delete: Windows file sharing and delete disposition.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - condrv: console device server, console and screen-buffer objects.
@@ -26,6 +26,7 @@ mod file_delete;
 #[allow(dead_code)]
 mod file_share;
 mod handle;
+mod identity;
 mod io_cancel;
 mod job;
 mod keyed_event;
@@ -48,7 +49,8 @@ pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBoo
 pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
 pub use file_delete::NtDeleteOnClose;
 pub use file_share::NtFileShare;
-pub use handle::{NtHandle, NtHandleTable, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE};
+pub use identity::{group_process_object, process_object, process_object_of, thread_object, CanonicalObject};
+pub use handle::{HandleEntry, HandleError, NtHandle, NtHandleTable, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE};
 pub use job::{assign as assign_job, breakaway_admitted, place_new_process, process_job,
     release_process as release_job_process, JobError, NtJob, NtJobLimits,
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
@@ -62,9 +64,9 @@ pub use namespace::{create_event, create_keyed_event, create_semaphore, director
     lookup_as, publish_as, resolve_symbolic_links_as, resolve_parent_symbolic_links_as, session_base_named_objects, NameLookupError,
     OBJ_CASE_INSENSITIVE, BASE_NAMED_OBJECTS, SESSIONS, SESSION_BNO_LINKS, SYSTEM_SESSION, DEFAULT_SESSION,
     create_pipe_instance, published_pipe_name, lookup_directory, lookup_named, lookup_object, make_permanent, make_temporary, object_name, publish,
-    release_pipe_instance, release_temporary, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,
+    release_pipe_instance, resolve_symbolic_links, resolve_parent_symbolic_links, DOS_DEVICES, MOUNT_MANAGER_DEVICE, MOUNT_MANAGER_LINK, NamedObjectState, SymbolicLinkResolutionError,
     MAX_SYMBOLIC_LINK_DEPTH};
-pub use object::{CompletionRefusal, DirWatch, DirWatchEnd, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE, FILE_SKIP_SET_USER_EVENT_ON_FAST_IO, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory};
+pub use object::{CompletionRefusal, DirWatch, DirWatchEnd, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE, FILE_SKIP_SET_USER_EVENT_ON_FAST_IO, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory, type_stats, TypeStats, TYPE_NAMES};
 pub use pipe::{uapi as pipe_uapi, Issued as NtPipeIssued, NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeInstance,
     NtPipeLocalInfo, NtPipePeek, NtPipeSide, NtPipeWait, PipeCompletion, PipeOp, PipeResult};
 pub use io_cancel::{IoCancel, IoOwner, STATUS_HANDLES_CLOSED};

@@ -39,7 +39,7 @@ impl Registry {
     /// Create (or open) `path`, whose first `skip` components exist, for
     /// `subject`. Returns the handle, whether the key is new, and the grant.
     /// # C: O(depth log N + ACEs)
-    pub(crate) fn create_as(&mut self, path: &str, skip: usize, options: u32, access: u32, explicit: Option<&[u8]>, subject: &Subject) -> Result<(KeyHandle, bool, u32), Error> {
+    pub(crate) fn create_as(&mut self, path: &str, skip: usize, options: u32, access: u32, explicit: Option<&[u8]>, class: &str, subject: &Subject) -> Result<(KeyHandle, bool, u32), Error> {
         let explicit = explicit.map(|bytes| Descriptor::decode(bytes).ok_or(Error::InvalidSecurity)).transpose()?;
         let identity = canonical(path);
         if self.keys.contains_key(&identity) {
@@ -48,6 +48,8 @@ impl Registry {
         }
         let creator = Creator { subject, explicit: explicit.as_ref(), checked: true };
         let (identity, created) = self.create_components(path, skip, options & registry_wire::REG_OPTION_VOLATILE != 0, &creator)?;
+        // The class text is the created key's; an existing key keeps its own.
+        if created { if let Some(key) = self.keys.get_mut(&identity) { key.class = class.to_string(); } }
         let desired = access & !VIEW_FLAGS;
         let granted = if desired & rights::MAXIMUM_ALLOWED != 0 { rights::KEY_ALL_ACCESS } else { KEY.map(desired) };
         Ok((self.allocate_handle(identity, granted)?, created, granted))

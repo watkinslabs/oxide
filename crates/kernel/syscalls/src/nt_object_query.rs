@@ -15,7 +15,10 @@ const OBJECT_BASIC_INFORMATION: u32 = 0;
 const OBJECT_BASIC_INFORMATION_BYTES: usize = 56;
 const OBJECT_NAME_INFORMATION: u32 = 1;
 const OBJECT_TYPE_INFORMATION: u32 = 2;
+const OBJECT_TYPES_INFORMATION: u32 = 3;
 const OBJECT_NAME_HEADER_BYTES: usize = 16;
+/// Access bits a handle table keeps for its own inherit and protect flags.
+const RESERVED_HANDLE_BITS: u32 = 0x0c00_0000;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 
 /// Return the handle's granted access in the x64 object-basic layout.
@@ -39,31 +42,40 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if return_length != 0 && uaccess::put_user_u32(return_length, hfi::RECORD_BYTES as u32).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
         return Some(STATUS_SUCCESS);
     }
-    // The caller's own process and thread have a type without a table
-    // entry; a driver host maps its own thread from this query (`31gi§6`).
-    if let Some(pseudo) = crate::nt_obj_sig::pseudo_handle(call.args.a0) {
-        if crate::nt_obj_sig::ulong(call.args.a1) != OBJECT_TYPE_INFORMATION { return Some(STATUS_INVALID_HANDLE); }
-        let kind = match pseudo {
-            crate::nt_obj_sig::PseudoHandle::CurrentProcess => sched::nt_object::NtObjectType::Process,
-            crate::nt_obj_sig::PseudoHandle::CurrentThread => sched::nt_object::NtObjectType::Thread,
-        };
-        return query_type(kind, call.args.a2, crate::nt_obj_sig::ulong(call.args.a3) as usize, return_length);
-    }
-    let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-    let Some(object) = table.get(handle, 0) else { return Some(STATUS_INVALID_HANDLE); };
     // The information class and the buffer length are `ULONG`s; the length
     // arrives in a register and the return-length pointer in a frame word.
     let length = crate::nt_obj_sig::ulong(call.args.a3) as usize;
-    match crate::nt_obj_sig::ulong(call.args.a1) {
+    // The types list names no object; the handle is not consulted.
+    if class == OBJECT_TYPES_INFORMATION {
+        let Some((bytes, total)) = crate::nt_object_type_info::encode_all(call.args.a2, length) else { return Some(STATUS_INVALID_PARAMETER); };
+        if !bytes.is_empty() && uaccess::copy_to_user(call.args.a2, &bytes[..bytes.len().min(length)]).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        if return_length != 0 && uaccess::put_user_u32(return_length, total as u32).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        return Some(if total > length { STATUS_INFO_LENGTH_MISMATCH } else { STATUS_SUCCESS });
+    }
+    // The basic record's size is judged before the handle.
+    if class == OBJECT_BASIC_INFORMATION && length < OBJECT_BASIC_INFORMATION_BYTES { return Some(STATUS_INFO_LENGTH_MISMATCH); }
+    // A pseudo-handle names the caller's own process, thread or token, with
+    // every right; any other value is a table entry.
+    let raw = hfi::server_handle(call.args.a0);
+    let object = match crate::nt_handle_obj::object(&cur, raw, None, 0) { Ok(object) => object, Err(status) => return Some(status) };
+    let pseudo = crate::nt_duplicate_policy::source(raw) != crate::nt_duplicate_policy::Source::Table;
+    match class {
         OBJECT_BASIC_INFORMATION => {
-            let Some((access, handle_count)) = table.access_and_handle_count(handle) else { return Some(STATUS_INVALID_HANDLE); };
-            if return_length != 0 && uaccess::put_user_u32(return_length, OBJECT_BASIC_INFORMATION_BYTES as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-            if length < OBJECT_BASIC_INFORMATION_BYTES { return Some(STATUS_INFO_LENGTH_MISMATCH); }
-            if call.args.a2 == 0 { return Some(STATUS_INVALID_PARAMETER); }
+            let access = if pseudo { !RESERVED_HANDLE_BITS } else {
+                let Some(access) = table.access(sched::nt_object::NtHandle::from_raw(raw)) else { return Some(STATUS_INVALID_HANDLE); };
+                access
+            };
+            // Every handle in every process to the object, and every
+            // reference to it, this query's own included.
+            let handle_count = object.handle_count();
+            let pointer_count = alloc::sync::Arc::strong_count(&object) as u32;
+            if call.args.a2 == 0 { return Some(STATUS_ACCESS_VIOLATION); }
             let mut output = [0u8; OBJECT_BASIC_INFORMATION_BYTES];
             output[4..8].copy_from_slice(&access.to_le_bytes());
             output[8..12].copy_from_slice(&handle_count.to_le_bytes());
-            if uaccess::copy_to_user(call.args.a2, &output).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+            output[12..16].copy_from_slice(&pointer_count.to_le_bytes());
+            if uaccess::copy_to_user(call.args.a2, &output).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+            if return_length != 0 && uaccess::put_user_u32(return_length, OBJECT_BASIC_INFORMATION_BYTES as u32).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
             Some(STATUS_SUCCESS)
         }
         OBJECT_NAME_INFORMATION => query_name(&object, call.args.a2, length, return_length),
@@ -92,6 +104,11 @@ pub fn set_information(args: syscall::SyscallArgs) -> u64 {
 fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, return_length: u64) -> Option<u64> {
     let file = (object.kind() == sched::nt_object::NtObjectType::File).then(|| object.file()).flatten();
     if let Some(name) = file.as_ref().and_then(|file| crate::nt_file_name_vfs::object_name(file)) {
+        return query_file_name(&name, output, length, return_length);
+    }
+    // A file opened on a device is named by its device, with the overflow
+    // ladder a file name answers with.
+    if let Some(name) = object.device_file().and_then(|open| sched::nt_object::object_name(open.device())) {
         return query_file_name(&name, output, length, return_length);
     }
     let name = sched::nt_object::object_name(object).unwrap_or_default();
@@ -141,22 +158,7 @@ fn query_file_name(name: &str, output: u64, length: usize, return_length: u64) -
 }
 
 fn query_type(kind: sched::nt_object::NtObjectType, output: u64, length: usize, return_length: u64) -> Option<u64> {
-    let name = match kind {
-        sched::nt_object::NtObjectType::Process => "Process", sched::nt_object::NtObjectType::Thread => "Thread",
-        sched::nt_object::NtObjectType::File => "File", sched::nt_object::NtObjectType::Directory => "Directory",
-        sched::nt_object::NtObjectType::Section => "Section", sched::nt_object::NtObjectType::SymbolicLink => "SymbolicLink",
-        sched::nt_object::NtObjectType::Event => "Event", sched::nt_object::NtObjectType::Semaphore => "Semaphore",
-        sched::nt_object::NtObjectType::Mutant => "Mutant", sched::nt_object::NtObjectType::Timer => "Timer",
-        sched::nt_object::NtObjectType::CompletionPort => "IoCompletion", sched::nt_object::NtObjectType::Token => "Token",
-        sched::nt_object::NtObjectType::Key => "Key", sched::nt_object::NtObjectType::Job => "Job",
-        sched::nt_object::NtObjectType::NamedPipe => "NamedPipe", sched::nt_object::NtObjectType::ActivationContext => "ActivationContext",
-        sched::nt_object::NtObjectType::WindowStation => "WindowStation", sched::nt_object::NtObjectType::Desktop => "Desktop", sched::nt_object::NtObjectType::KeyedEvent => "KeyedEvent",
-        // A device handle comes only from a file open of the device's name.
-        sched::nt_object::NtObjectType::Device => "File",
-        // Driver-host managers and IRP handles have no named type (`31gi§2`).
-        sched::nt_object::NtObjectType::DeviceManager | sched::nt_object::NtObjectType::IoRequest => "",
-    };
-    let record = crate::nt_object_type_info::encode(name, output)?;
+    let record = crate::nt_object_type_info::encode(&crate::nt_object_type_info::for_handle(kind), output)?;
     if return_length != 0 && uaccess::put_user_u32(return_length, record.len() as u32).is_err() { return Some(STATUS_INVALID_PARAMETER); }
     if length < record.len() { return Some(STATUS_INFO_LENGTH_MISMATCH); }
     if output == 0 { return Some(STATUS_INVALID_PARAMETER); }

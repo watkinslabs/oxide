@@ -55,6 +55,11 @@ pub fn variable(record: Record, info: u64, length: u32, ret_len: u64) -> u64 {
         // The plain service names no query input, which the extended class requires.
         Record::CpuSet => INVALID_PARAMETER,
         Record::ProcessId => process_id(info, length, ret_len),
+        Record::HandleList | Record::ExtendedHandleList => {
+            let (bytes, len, status) = super::system_handles::encode(&handles(), record == Record::ExtendedHandleList, info, length);
+            if !write(info, &bytes) { return ACCESS_VIOLATION; }
+            report(ret_len, Some(len), status)
+        }
         Record::WineVersion => {
             let payload = rec::wine_version_payload();
             let fits = (length as usize).min(payload.len());
@@ -144,6 +149,22 @@ fn firmware_table(info: u64, length: u32, ret_len: u64) -> u64 {
         if !write(info.wrapping_add(u64::from(ft::HEADER_BYTES)), &table) { return ACCESS_VIOLATION; }
     }
     report(ret_len, Some(answer.reported), answer.status)
+}
+
+/// Every handle of every NT process, in process then table order. # C: O(tasks + handles)
+fn handles() -> Vec<super::system_handles::Handle> {
+    let mut out = Vec::new();
+    for task in sched::registry::snapshot() {
+        let tgid = task.tgid.load(Ordering::Acquire);
+        if task.tid != tgid || !task.is_nt_personality() { continue; }
+        for entry in task.thread_group.nt_handles().snapshot() {
+            out.push(super::system_handles::Handle { owner: tgid, handle: entry.handle.raw(), access: entry.access,
+                type_index: entry.object.kind().handle_type_index().unwrap_or(0) as u16,
+                inherit: entry.flags & sched::nt_object::HANDLE_FLAG_INHERIT != 0,
+                protect: entry.flags & sched::nt_object::HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 });
+        }
+    }
+    out
 }
 
 /// Every NT process the registry holds, leaders only. # C: O(tasks)

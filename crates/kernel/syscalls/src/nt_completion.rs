@@ -7,7 +7,6 @@ use syscall::nt::{NtCall, NtService};
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_TIMEOUT: u64 = 0x0000_0102;
 /// A remover whose port lost its last handle while it waited.
 const STATUS_ABANDONED_WAIT_0: u64 = 0x0000_0080;
@@ -47,7 +46,7 @@ fn set_io_completion(call: NtCall) -> u64 {
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(request.handle);
-    let Some(object) = table.get(native, IO_COMPLETION_MODIFY_STATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
+    let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::CompletionPort), IO_COMPLETION_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(port) = object.completion() else { return STATUS_INVALID_HANDLE; };
     port.post(sched::nt_object::NtCompletionPacket { key: request.key, overlapped: request.value,
         status: request.status, information: request.information });
@@ -65,7 +64,7 @@ fn remove_io_completion(call: NtCall) -> u64 {
     if !cur.is_nt_personality() || request.key == 0 || request.value == 0 || request.io == 0 { return STATUS_INVALID_PARAMETER; }
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(request.handle);
-    let Some(object) = table.get(native, IO_COMPLETION_MODIFY_STATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
+    let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::CompletionPort), IO_COMPLETION_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(port) = object.completion() else { return STATUS_INVALID_HANDLE; };
     let deadline = if request.timeout == 0 { 0 } else {
         let Ok(timeout) = syscall::UserPtr::<i64>::new(request.timeout) else { return STATUS_INVALID_PARAMETER; };
@@ -110,7 +109,7 @@ fn remove_packets(cur: &sched::Task, request: &crate::nt_obj_sig::RemoveIoComple
     const STATUS_USER_APC: u64 = 0x0000_00c0;
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(request.handle);
-    let Some(object) = table.get(native, IO_COMPLETION_MODIFY_STATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
+    let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::CompletionPort), IO_COMPLETION_MODIFY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(port) = object.completion() else { return STATUS_INVALID_HANDLE; };
     let deadline = if request.timeout == 0 { 0 } else {
         let Ok(timeout) = syscall::UserPtr::<i64>::new(request.timeout) else { return STATUS_INVALID_PARAMETER; };
@@ -160,9 +159,8 @@ fn query_io_completion(call: NtCall) -> u64 {
     if let Some(status) = crate::nt_completion_query::length_status(class, length) { return status; }
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(crate::nt_obj_sig::ulong(call.args.a0));
-    let Some(object) = table.get(native, 0) else { return STATUS_INVALID_HANDLE; };
+    let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::CompletionPort), IO_COMPLETION_QUERY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(port) = object.completion() else { return crate::nt_completion_query::STATUS_OBJECT_TYPE_MISMATCH; };
-    if table.get(native, IO_COMPLETION_QUERY_STATE).is_none() { return STATUS_ACCESS_DENIED; }
     if uaccess::put_user_u32(buffer, port.depth().min(u32::MAX as usize) as u32).is_err() { return crate::nt_completion_query::STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
 }

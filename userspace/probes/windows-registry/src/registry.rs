@@ -9,14 +9,15 @@ impl Registry {
     pub(crate) fn snapshot() -> Self { Self::with_scope(None) }
 
     pub(crate) fn with_scope(hive: Option<Hive>) -> Self {
-        let mut registry = Self { hive, keys: BTreeMap::new(), handles: BTreeMap::new(), deleted: BTreeSet::new(), next_handle: FIRST_HANDLE };
+        let mut registry = Self { hive, keys: BTreeMap::new(), handles: BTreeMap::new(), next_handle: FIRST_HANDLE, next_key: 1 };
         for root in [Root::LocalMachine, Root::CurrentUser, Root::Classes] {
             if !registry.serves(root) { continue; }
             let path = root.path().to_string();
             let _ = registry.create_path(&path);
             // A predefined handle holds no open-time grant: each use is
             // checked against the root key's own descriptor.
-            registry.handles.insert(KeyHandle(root_handle(root)), Opened { path: canonical(&path), granted: 0 });
+            let key = registry.keys.get(&canonical(&path)).map_or(0, |key| key.id);
+            registry.handles.insert(KeyHandle(root_handle(root)), Opened { path: canonical(&path), granted: 0, key });
         }
         registry
     }
@@ -127,7 +128,10 @@ impl Registry {
             if creator.checked && !created { creator.may_create_below(parent_security)?; }
             let explicit = if index + 1 == rest.len() { creator.explicit } else { None };
             let security = ntsec::assign(Some(parent_security), explicit, creator.subject, true, &ntsec::access::KEY).map_err(|_| Error::InvalidOwner)?;
-            self.keys.insert(identity, Key { path: current.clone(), values: BTreeMap::new(), volatile, security });
+            let key = self.new_key(current.clone(), volatile, security);
+            self.keys.insert(identity, key);
+            // A new subkey changes its parent's last-write time.
+            if let Some(parent) = self.keys.get_mut(&parent) { parent.modified = key_time(); }
             parent_volatile = volatile;
             created = true;
         }
@@ -136,13 +140,15 @@ impl Registry {
 
     /// Rename one key and every descendant while preserving open-handle identity. # C: O(N_subtree log N)
     pub fn rename_key_handle(&mut self, key: KeyHandle, name: &str) -> Result<(), Error> {
-        if name.is_empty() || name.contains('\\') || name.contains('\0') { return Err(Error::InvalidPath); }
+        // The new name is one element; a hive root, which has no parent to
+        // rename it in, and a name a sibling holds cannot take it.
+        if name.is_empty() || name.contains('\\') || name.encode_utf16().count() > MAX_KEY_NAME_UNITS { return Err(Error::InvalidPath); }
         let old = self.live_handle_path(key)?;
-        if is_predefined(&old) { return Err(Error::InvalidPath); }
+        if is_predefined(&old) { return Err(Error::CannotDelete); }
         let (parent, _) = old.rsplit_once('\\').ok_or(Error::InvalidPath)?;
         let new_path = format!("{}\\{}", parent, name); let new_identity = canonical(&new_path);
         let prefix = format!("{}\\", old);
-        if self.keys.keys().any(|path| (*path == new_identity || path.starts_with(&format!("{}\\", new_identity))) && *path != old && !path.starts_with(&prefix)) { return Err(Error::InvalidPath); }
+        if self.keys.keys().any(|path| (*path == new_identity || path.starts_with(&format!("{}\\", new_identity))) && *path != old && !path.starts_with(&prefix)) { return Err(Error::CannotDelete); }
         let affected = self.keys.keys().filter(|path| **path == old || path.starts_with(&prefix)).cloned().collect::<Vec<_>>();
         for path in &affected {
             let mut key_record = self.keys.remove(path).ok_or(Error::MissingKey)?;
@@ -152,6 +158,21 @@ impl Registry {
         for opened in self.handles.values_mut() {
             if opened.path == old || opened.path.starts_with(&prefix) { let suffix = &opened.path[old.len()..]; opened.path = canonical(&format!("{}{}", new_path, suffix)); }
         }
+        Ok(())
+    }
+
+    /// Unload the hive at identity `path`: refused while any handle names
+    /// the key itself, and for a hive root; otherwise the key and its whole
+    /// subtree go. # C: O(N_keys + N_handles)
+    pub(crate) fn unload(&mut self, path: &str) -> Result<(), Error> {
+        let id = self.keys.get(path).ok_or(Error::MissingKey)?.id;
+        // The predefined root entries are names for the roots, not handles.
+        let open = self.handles.iter().any(|(handle, opened)| opened.key == id && !matches!(handle.0, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER | HKEY_CLASSES_ROOT));
+        if open { return Err(Error::CannotDelete); }
+        if is_predefined(path) { return Err(Error::AccessDenied); }
+        let prefix = format!("{}\\", path);
+        self.keys.retain(|identity, _| identity != path && !identity.starts_with(&prefix));
+        if let Some((parent, _)) = path.rsplit_once('\\') { if let Some(parent) = self.keys.get_mut(parent) { parent.modified = key_time(); } }
         Ok(())
     }
 
@@ -168,13 +189,15 @@ impl Registry {
         let path = self.live_handle_path(key)?; self.delete_value(&path, name)
     }
 
-    /// Delete one leaf key through an opaque handle. # C: O(N_subkeys)
+    /// Delete one leaf key through an opaque handle. Every handle to it then
+    /// reports it deleted, and deleting it again succeeds. A key with
+    /// subkeys, and a predefined root, which has no parent to delete it
+    /// from, refuse with access denied. # C: O(N_subkeys)
     pub fn delete_key_handle(&mut self, key: KeyHandle) -> Result<(), Error> {
-        if self.deleted.contains(&key) { return Ok(()); }
-        let path = self.handles.get(&key).map(|opened| opened.path.clone()).ok_or(Error::MissingKey)?;
-        if is_predefined(&path) || !self.subkeys(&path)?.is_empty() { return Err(Error::InvalidPath); }
+        let path = match self.live_handle_path(key) { Ok(path) => path, Err(Error::Deleted) => return Ok(()), Err(error) => return Err(error) };
+        if is_predefined(&path) || !self.subkeys(&path)?.is_empty() { return Err(Error::AccessDenied); }
         self.keys.remove(&path).ok_or(Error::MissingKey)?;
-        self.deleted.insert(key);
+        if let Some((parent, _)) = path.rsplit_once('\\') { if let Some(parent) = self.keys.get_mut(parent) { parent.modified = key_time(); } }
         Ok(())
     }
 
@@ -190,8 +213,8 @@ impl Registry {
 
     /// Enumerate values through an opaque key handle in stable display order. # C: O(N_values)
     pub fn values_handle(&self, key: KeyHandle) -> Result<Vec<(String, Value)>, Error> {
-        let path = &self.handles.get(&key).ok_or(Error::MissingKey)?.path;
-        let values = &self.keys.get(path).ok_or(Error::MissingKey)?.values;
+        let path = self.live_handle_path(key)?;
+        let values = &self.keys.get(&path).ok_or(Error::MissingKey)?.values;
         let mut out = values.values().map(|(name, value)| (name.clone(), value.clone())).collect::<Vec<_>>();
         out.sort_by_key(|(name, _)| canonical(name)); Ok(out)
     }
@@ -203,7 +226,12 @@ impl Registry {
         let max_subkey = subkeys.iter().map(|name| name.encode_utf16().count() * 2).max().unwrap_or(0);
         let max_value_name = values.iter().map(|(name, _)| name.encode_utf16().count() * 2).max().unwrap_or(0);
         let max_value_data = values.iter().map(|(_, value)| value.data.len()).max().unwrap_or(0);
-        Ok(KeyInfo { name: path.clone(), subkeys: subkeys.len() as u32, max_subkey: max_subkey as u32, values: values.len() as u32, max_value_name: max_value_name as u32, max_value_data: max_value_data as u32 })
+        let record = self.keys.get(&path).ok_or(Error::Deleted)?;
+        let prefix = format!("{}\\", path);
+        let max_class = self.keys.iter().filter(|(identity, _)| identity.starts_with(&prefix) && !identity[prefix.len()..].contains('\\'))
+            .map(|(_, child)| child.class.encode_utf16().count() * 2).max().unwrap_or(0);
+        Ok(KeyInfo { name: record.path.clone(), subkeys: subkeys.len() as u32, max_subkey: max_subkey as u32, values: values.len() as u32, max_value_name: max_value_name as u32, max_value_data: max_value_data as u32,
+            class: record.class.clone(), max_class: max_class as u32, modified: record.modified })
     }
 
     /// Return the canonical display path retained by the registry owner. # C: O(log N)
@@ -215,13 +243,20 @@ impl Registry {
     /// Close one allocated handle; predefined roots remain valid. # C: O(log N)
     pub fn close_handle(&mut self, key: KeyHandle) -> Result<(), Error> {
         if matches!(key.0, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER | HKEY_CLASSES_ROOT) { return Err(Error::InvalidPath); }
-        if self.deleted.remove(&key) { self.handles.remove(&key); return Ok(()); }
         if self.handles.remove(&key).is_some() { Ok(()) } else { Err(Error::MissingKey) }
     }
 
+    /// Path of the key `key` names; `Deleted` once that key object is gone,
+    /// whatever key now holds its path. # C: O(log N)
     pub(crate) fn live_handle_path(&self, key: KeyHandle) -> Result<String, Error> {
-        if self.deleted.contains(&key) { return Err(Error::Deleted); }
-        self.handles.get(&key).map(|opened| opened.path.clone()).ok_or(Error::MissingKey)
+        let opened = self.handles.get(&key).ok_or(Error::MissingKey)?;
+        match self.keys.get(&opened.path) { Some(found) if found.id == opened.key => Ok(opened.path.clone()), _ => Err(Error::Deleted) }
+    }
+
+    /// A new key record with a fresh identity, written now. # C: O(1)
+    pub(crate) fn new_key(&mut self, path: String, volatile: bool, security: ntsec::Descriptor) -> Key {
+        let id = self.next_key; self.next_key += 1;
+        Key { path, values: BTreeMap::new(), volatile, security, id, class: String::new(), modified: key_time() }
     }
 
     /// Allocate a handle to `path` holding `granted` rights. # C: O(log N)
@@ -229,8 +264,9 @@ impl Registry {
         // Allocated handles stay below the routing tag so an account service
         // can tell its own handles from the system service's (`31ac§3`).
         if self.next_handle >= crate::route::MACHINE_TAG { return Err(Error::InvalidFile); }
+        let key = self.keys.get(&path).ok_or(Error::MissingKey)?.id;
         let handle = KeyHandle(self.next_handle); self.next_handle += 1;
-        self.handles.insert(handle, Opened { path, granted }); Ok(handle)
+        self.handles.insert(handle, Opened { path, granted, key }); Ok(handle)
     }
 
     /// Create every missing component of `path` as the hive's owner; a
@@ -239,17 +275,19 @@ impl Registry {
         let root = path.split('\\').next().unwrap_or(path).to_string();
         if !self.keys.contains_key(&canonical(&root)) {
             let security = security::root_descriptor(self.hive);
-            self.keys.insert(canonical(&root), Key { path: root, values: BTreeMap::new(), volatile: false, security });
+            let key = self.new_key(root.clone(), false, security);
+            self.keys.insert(canonical(&root), key);
         }
         let subject = self.owner_subject();
         Ok(self.create_components(path, 1, false, &Creator::owner(&subject))?.0)
     }
 
-    /// Set or replace one typed value. # C: O(log N)
+    /// Set or replace one typed value. A value name is any counted string:
+    /// separators and NULs are ordinary characters in it. # C: O(log N)
     pub fn set_value(&mut self, key: &str, name: &str, value: Value) -> Result<(), Error> {
-        if name.contains('\\') || name.contains('\0') { return Err(Error::InvalidPath); }
         let entry = self.keys.get_mut(&canonical(key)).ok_or(Error::MissingKey)?;
         entry.values.insert(canonical(name), (name.to_string(), value));
+        entry.modified = key_time();
         Ok(())
     }
 
@@ -260,9 +298,10 @@ impl Registry {
 
     /// Delete one value by its case-insensitive canonical name. # C: O(log N)
     pub fn delete_value(&mut self, key: &str, name: &str) -> Result<(), Error> {
-        if name.contains('\\') || name.contains('\0') { return Err(Error::InvalidPath); }
         let entry = self.keys.get_mut(&canonical(key)).ok_or(Error::MissingKey)?;
-        if entry.values.remove(&canonical(name)).is_some() { Ok(()) } else { Err(Error::MissingValue) }
+        if entry.values.remove(&canonical(name)).is_none() { return Err(Error::MissingValue); }
+        entry.modified = key_time();
+        Ok(())
     }
 
     /// Enumerate child keys in stable display order. # C: O(N_keys)
@@ -284,19 +323,44 @@ pub(super) fn relative_for_target(target: &str, relative: &str) -> String {
     if target.is_empty() { relative.to_string() } else if relative.is_empty() { target.to_string() } else { format!("{}\\{}", target, relative) }
 }
 
-pub(super) fn canonical(text: &str) -> String { text.to_ascii_uppercase() }
-pub(super) fn is_root(path: &str) -> bool { matches!(path, "HKLM" | "HKCU" | "HKCR") }
+/// Case-folded identity of a key or value name: every character lowered by
+/// its simple (one-character) lower-case mapping, so names compare and sort
+/// as the object server's lower-case comparison orders them. # C: O(len)
+pub(super) fn canonical(text: &str) -> String { text.chars().map(fold).collect() }
+fn fold(c: char) -> char { c.to_lowercase().next().unwrap_or(c) }
+/// Seconds between the FILETIME epoch (1601) and the Unix epoch.
+const FILETIME_UNIX_OFFSET: u64 = 11_644_473_600;
+/// FILETIME units (100 ns) per second.
+const FILETIME_PER_SECOND: u64 = 10_000_000;
+/// Now, in FILETIME units, for a key's last-write time. # C: O(1)
+pub(crate) fn key_time() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (since.as_secs() + FILETIME_UNIX_OFFSET) * FILETIME_PER_SECOND + u64::from(since.subsec_nanos()) / 100
+}
+pub(super) fn is_root(path: &str) -> bool { ROOT_NAMES.iter().any(|(name, _)| path.eq_ignore_ascii_case(name)) }
+/// Spellings of the hive roots a persisted path starts with.
+const ROOT_NAMES: [(&str, Root); 3] = [("HKLM", Root::LocalMachine), ("HKCU", Root::CurrentUser), ("HKCR", Root::Classes)];
 /// A key a predefined handle names; it is never renamed or deleted.
-pub(super) fn is_predefined(identity: &str) -> bool { is_root(identity) || identity == canonical(Root::Classes.path()) }
+pub(super) fn is_predefined(identity: &str) -> bool {
+    [Root::LocalMachine, Root::CurrentUser, Root::Classes].iter().any(|root| identity == canonical(root.path()))
+}
 pub(super) fn persisted_root(path: &str) -> Option<Root> {
     let (root, suffix) = path.split_once('\\').map_or((path, ""), |(root, suffix)| (root, suffix));
     if suffix.is_empty() && !is_root(root) { return None; }
-    match root { "HKLM" => Some(Root::LocalMachine), "HKCU" => Some(Root::CurrentUser), "HKCR" => Some(Root::Classes), _ => None }
+    ROOT_NAMES.iter().find(|(name, _)| root.eq_ignore_ascii_case(name)).map(|(_, root)| *root)
 }
 pub(super) fn root_handle(root: Root) -> u64 { match root { Root::LocalMachine => HKEY_LOCAL_MACHINE, Root::CurrentUser => HKEY_CURRENT_USER, Root::Classes => HKEY_CLASSES_ROOT } }
+/// `subkey` joined below `root`, element by element: a run of separators
+/// ends an element, a leading one names nothing (refused), and an element
+/// longer than a key name may be is refused. # C: O(subkey.len())
 pub(super) fn join_path(root: &str, subkey: &str) -> Result<String, Error> {
-    if subkey.contains('\0') || subkey.split('\\').any(str::is_empty) { return if subkey.is_empty() { Ok(root.to_string()) } else { Err(Error::InvalidPath) }; }
-    if subkey.is_empty() { Ok(root.to_string()) } else { Ok(format!("{}\\{}", root, subkey)) }
+    if subkey.contains('\0') || subkey.starts_with('\\') { return Err(Error::InvalidPath); }
+    let mut path = root.to_string();
+    for element in subkey.split('\\').filter(|element| !element.is_empty()) {
+        if element.encode_utf16().count() > MAX_KEY_NAME_UNITS { return Err(Error::InvalidPath); }
+        path.push('\\'); path.push_str(element);
+    }
+    Ok(path)
 }
 pub(super) fn text(bytes: &[u8]) -> Result<String, Error> { String::from_utf8(bytes.to_vec()).map_err(|_| Error::InvalidFile) }
 pub(super) fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }

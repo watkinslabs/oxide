@@ -99,20 +99,35 @@ impl RegistryStore {
                 let (handle, granted) = registry.open_as(child, access, subject)?;
                 Response::Handle { handle, granted }
             }
-            Request::Create { root, subkey, options, access, security } => {
+            Request::Create { root, subkey, options, access, security, class } => {
                 let path = registry.root_target(root, &subkey)?;
-                let (handle, created, granted) = registry.create_as(&path, root.path().split('\\').count(), options, access, security.as_deref(), subject)?;
-                self.dirty |= created; Response::Created { handle, created, granted }
+                let (handle, created, granted) = registry.create_as(&path, root.path().split('\\').count(), options, access, security.as_deref(), &class, subject)?;
+                self.dirty |= created; self.created(handle, created); Response::Created { handle, created, granted }
             }
-            Request::CreateRelative { key, subkey, options, access, security } => {
+            Request::CreateRelative { key, subkey, options, access, security, class } => {
                 let (path, skip) = registry.relative_target(key, &subkey)?;
-                let (handle, created, granted) = registry.create_as(&path, skip, options, access, security.as_deref(), subject)?;
-                self.dirty |= created; Response::Created { handle, created, granted }
+                let (handle, created, granted) = registry.create_as(&path, skip, options, access, security.as_deref(), &class, subject)?;
+                self.dirty |= created; self.created(handle, created); Response::Created { handle, created, granted }
             }
-            Request::Rename { key, name } => { registry.require(key, subject, rights::KEY_WRITE)?; registry.rename_key_handle(key, &name)?; self.dirty = true; Response::Success }
-            Request::Set { key, name, value } => { registry.require(key, subject, rights::KEY_SET_VALUE)?; registry.set_value_handle(key, &name, value)?; self.dirty = true; self.mark_changed(key); Response::Success }
-            Request::DeleteValue { key, name } => { registry.require(key, subject, rights::KEY_SET_VALUE)?; registry.delete_value_handle(key, &name)?; self.dirty = true; self.mark_changed(key); Response::Success }
-            Request::DeleteKey { key } => { registry.require(key, subject, rights::DELETE)?; registry.delete_key_handle(key)?; self.dirty = true; Response::Success }
+            Request::Rename { key, name } => {
+                registry.require(key, subject, rights::KEY_WRITE)?; registry.rename_key_handle(key, &name)?; self.dirty = true;
+                let path = self.registry.live_handle_path(key)?; self.mark_changed(&path, REG_NOTIFY_CHANGE_NAME); Response::Success
+            }
+            Request::Set { key, name, value } => {
+                registry.require(key, subject, rights::KEY_SET_VALUE)?; registry.set_value_handle(key, &name, value)?; self.dirty = true;
+                let path = self.registry.live_handle_path(key)?; self.mark_changed(&path, REG_NOTIFY_CHANGE_LAST_SET); Response::Success
+            }
+            Request::DeleteValue { key, name } => {
+                registry.require(key, subject, rights::KEY_SET_VALUE)?; registry.delete_value_handle(key, &name)?; self.dirty = true;
+                let path = self.registry.live_handle_path(key)?; self.mark_changed(&path, REG_NOTIFY_CHANGE_LAST_SET); Response::Success
+            }
+            Request::DeleteKey { key } => {
+                registry.require(key, subject, rights::DELETE)?;
+                let path = registry.live_handle_path(key).ok();
+                registry.delete_key_handle(key)?; self.dirty = true;
+                if let Some((parent, _)) = path.as_deref().and_then(|path| path.rsplit_once('\\')) { self.mark_changed(parent, REG_NOTIFY_CHANGE_NAME); }
+                Response::Success
+            }
             Request::Query { key, name } => { registry.require(key, subject, rights::KEY_QUERY_VALUE)?; Response::Value(registry.query_value_handle(key, &name)?) }
             Request::EnumKeys { key } => { registry.require(key, subject, rights::KEY_ENUMERATE_SUB_KEYS)?; Response::Keys(registry.subkeys_handle(key)?) }
             Request::EnumValues { key } => { registry.require(key, subject, rights::KEY_QUERY_VALUE)?; Response::Values(registry.values_handle(key)?) }
@@ -127,7 +142,9 @@ impl RegistryStore {
             Request::LoadHiveRelative { key, subkey, bytes } => { registry.live_handle_path(key)?; privileged(SE_RESTORE_PRIVILEGE)?; self.load_hive_relative(key, &subkey, &bytes)?; Response::Success }
             Request::QueryPath { key } => Response::Text(registry.path_for_handle(key)?),
             Request::Subscribe { key, filter, subtree } => {
-                if filter != crate::REG_NOTIFY_CHANGE_LAST_SET || registry.path_for_handle(key).is_err() { return Err(Error::InvalidPath); }
+                // Any filter is admitted; a change outside it simply never
+                // completes this subscription.
+                registry.live_handle_path(key)?;
                 registry.require(key, subject, rights::KEY_NOTIFY)?;
                 let id = self.next_subscription; self.next_subscription = self.next_subscription.saturating_add(1);
                 self.subscriptions.insert(id, Subscription { key, filter, subtree, pending: false }); Response::Subscription(id)
@@ -140,6 +157,19 @@ impl RegistryStore {
             Request::Unsubscribe { subscription } => if self.subscriptions.remove(&subscription).is_some() { Response::Success } else { return Err(Error::MissingKey) },
             Request::QuerySecurity { key, info } => Response::Bytes(registry.query_security(key, info, subject)?),
             Request::SetSecurity { key, info, descriptor } => { registry.set_security(key, info, &descriptor, subject)?; self.dirty = true; Response::Success }
+            Request::Unload { root, subkey } => { privileged(SE_RESTORE_PRIVILEGE)?; let path = registry.open_key(root, &subkey)?; registry.unload(&path)?; self.dirty = true; Response::Success }
+            Request::UnloadRelative { key, subkey } => {
+                let parent = registry.live_handle_path(key)?; privileged(SE_RESTORE_PRIVILEGE)?;
+                let path = canonical(&join_path(&parent, &subkey)?); registry.unload(&path)?; self.dirty = true; Response::Success
+            }
+            Request::SetWriteTime { key, time } => {
+                registry.require(key, subject, rights::KEY_SET_VALUE)?; let path = registry.live_handle_path(key)?;
+                registry.keys.get_mut(&path).ok_or(Error::Deleted)?.modified = time; self.dirty = true; Response::Success
+            }
+            Request::Restore { key, bytes } => {
+                let path = registry.live_handle_path(key)?; privileged(SE_RESTORE_PRIVILEGE)?;
+                self.restore(&path, &bytes)?; Response::Success
+            }
         })
     }
 
@@ -150,13 +180,36 @@ impl RegistryStore {
         for subscription in subscriptions { self.subscriptions.remove(&subscription); }
     }
 
-    fn mark_changed(&mut self, key: KeyHandle) {
-        let Some(changed) = self.registry.path_for_handle(key).ok().map(|path| canonical(&path)) else { return };
+    /// A change of kind `change` to the key at identity `changed`: every
+    /// subscription on that key whose filter holds the change, and every one
+    /// on a key above it that watches its subtree, is now pending, whoever
+    /// subscribed and through whichever handle. # C: O(N_subscriptions)
+    fn mark_changed(&mut self, changed: &str, change: u64) {
         for state in self.subscriptions.values_mut() {
-            let Some(watched) = self.registry.path_for_handle(state.key).ok().map(|path| canonical(&path)) else { continue };
-            let matches = state.key == key || state.subtree && changed.starts_with(&format!("{}\\", watched));
-            if matches && state.filter & REG_NOTIFY_CHANGE_LAST_SET != 0 { state.pending = true; }
+            if state.filter & change == 0 { continue; }
+            let Ok(watched) = self.registry.live_handle_path(state.key) else { continue };
+            if watched == changed || state.subtree && changed.starts_with(&format!("{}\\", watched)) { state.pending = true; }
         }
+    }
+
+    /// A key a create made is a new name in its parent. # C: O(N_subscriptions)
+    fn created(&mut self, handle: KeyHandle, created: bool) {
+        if !created { return; }
+        let Ok(path) = self.registry.live_handle_path(handle) else { return };
+        if let Some((parent, _)) = path.rsplit_once('\\') { let parent = parent.to_string(); self.mark_changed(&parent, REG_NOTIFY_CHANGE_NAME); }
+    }
+
+    /// Replace the key at `path`'s values and subkeys with an exported
+    /// hive's, atomically. # C: O(N_subtree + bytes)
+    fn restore(&mut self, path: &str, bytes: &[u8]) -> Result<(), Error> {
+        let mut candidate = self.registry.clone();
+        let prefix = format!("{}\\", path);
+        candidate.keys.retain(|identity, _| !identity.starts_with(&prefix));
+        let display = { let key = candidate.keys.get_mut(path).ok_or(Error::Deleted)?; key.values.clear(); key.path.clone() };
+        candidate.import_path(&display, bytes)?;
+        self.registry = candidate; self.dirty = true;
+        self.mark_changed(path, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET);
+        Ok(())
     }
 
     fn load_hive(&mut self, root: Root, subkey: &str, bytes: &[u8]) -> Result<(), Error> {
@@ -166,6 +219,8 @@ impl RegistryStore {
 
     fn load_hive_relative(&mut self, key: KeyHandle, subkey: &str, bytes: &[u8]) -> Result<(), Error> {
         let parent = self.registry.live_handle_path(key)?;
+        // The loaded keys take the parent's own spelling, not its identity.
+        let parent = self.registry.keys.get(&parent).ok_or(Error::Deleted)?.path.clone();
         let target = join_path(&parent, subkey)?;
         self.commit_hive(target, bytes)
     }

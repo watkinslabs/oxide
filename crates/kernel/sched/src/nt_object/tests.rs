@@ -54,21 +54,20 @@ fn duplicate_keeps_source_lifetime_transactional() {
     assert_eq!(table.handle_count(duplicate), Some(1));
 }
 
+/// Handle values are `(slot + 1) << 2`: multiples of four from 4, the two
+/// low tag bits select nothing, and a closed slot's value is the next one
+/// handed out, as the object server numbers handles.
 #[test]
-fn handle_generation_wrap_retires_slot_and_keeps_stale_handle_invalid() {
+fn handle_values_are_multiples_of_four_and_ignore_tag_bits() {
     let table = NtHandleTable::new();
-    let stale = table.insert(table.new_object(NtObjectType::Event), READ).unwrap();
-    assert!(table.close(stale));
-
-    for _ in 0..u16::MAX - 1 {
-        let handle = table.insert(table.new_object(NtObjectType::Event), READ).unwrap();
-        assert!(table.close(handle));
-    }
-
-    let current = table.insert(table.new_object(NtObjectType::Event), READ).unwrap();
-    assert_ne!(current, stale, "generation wrap must not resurrect a stale handle");
-    assert!(table.get(stale, READ).is_none(), "stale handle must remain invalid after wrap");
-    assert!(table.get(current, READ).is_some(), "the replacement handle remains usable");
+    let first = table.insert(table.new_object(NtObjectType::Event), READ).unwrap();
+    let second = table.insert(table.new_object(NtObjectType::Event), READ).unwrap();
+    assert_eq!((first.raw(), second.raw()), (4, 8));
+    for tag in 1..4 { assert!(table.get(NtHandle::from_raw(second.raw() | tag), READ).is_some(), "tag bits are ignored"); }
+    assert!(table.get(NtHandle::from_raw(0), READ).is_none() && table.get(NtHandle::from_raw(3), READ).is_none());
+    assert!(table.get(NtHandle::invalid(), READ).is_none());
+    assert!(table.close(first));
+    assert_eq!(table.insert(table.new_object(NtObjectType::Event), READ).unwrap(), first, "lowest free slot reused");
 }
 
 #[test]
@@ -296,12 +295,12 @@ fn process_and_thread_objects_signal_without_consumption_once_their_owner_termin
 }
 
 #[test]
-fn close_invalidates_old_generation_before_reuse() {
+fn close_empties_the_slot_before_reuse() {
     let table = NtHandleTable::new();
     let first = table.insert(table.new_object(NtObjectType::File), READ).unwrap();
     assert!(table.close(first)); assert!(table.get(first, READ).is_none()); assert!(!table.contains(first));
     let second = table.insert(table.new_object(NtObjectType::File), READ).unwrap();
-    assert_ne!(first, second); assert!(table.get(second, READ).is_some());
+    assert!(table.get(second, READ).is_some());
 }
 
 #[test]
@@ -380,4 +379,42 @@ fn signal_and_wait_signal_sources_use_their_native_object_rules() {
 
     let file = NtObject::new(NtObjectType::File, 53);
     assert_eq!(file.signal_for_wait(41), Err(NtSignalError::Unsupported));
+}
+
+/// Every open of one process or thread references the same object: handles
+/// in two tables share one handle count and compare equal, as the object
+/// server keeps one process and one thread structure each.
+#[test]
+fn every_open_of_a_process_or_thread_is_one_object() {
+    let task = alloc::sync::Arc::new(Task::new(44, "nt-identity", SchedClass::Normal { weight: 1024 }));
+    let first = super::process_object(&task); let second = super::process_object(&task);
+    assert!(alloc::sync::Arc::ptr_eq(&first, &second));
+    let thread = super::thread_object(&task);
+    assert!(alloc::sync::Arc::ptr_eq(&thread, &super::thread_object(&task)));
+    assert!(!alloc::sync::Arc::ptr_eq(&thread, &first), "a thread and its process are two objects");
+    let (a, b) = (super::NtHandleTable::new(), super::NtHandleTable::new());
+    let ha = a.insert(first, 1).unwrap(); let hb = b.insert(second, 1).unwrap();
+    assert_eq!(a.handle_count(ha), Some(2)); assert_eq!(b.handle_count(hb), Some(2));
+}
+
+/// A handle is judged as the object server judges it: no entry is an invalid
+/// handle, then the wrong type a type mismatch, then a missing right an
+/// access denial; a protected handle refuses a close and stays.
+#[test]
+fn handle_resolution_reports_invalid_then_type_then_access() {
+    let table = NtHandleTable::new();
+    let event = table.insert(table.new_event(true, false), READ).unwrap();
+    let missing = NtHandle::from_raw(0x400);
+    assert_eq!(table.get_checked(missing, Some(NtObjectType::Mutant), 0).err(), Some(super::HandleError::Invalid));
+    assert_eq!(table.get_checked(event, Some(NtObjectType::Mutant), 0x8000).err(), Some(super::HandleError::TypeMismatch));
+    assert_eq!(table.get_checked(event, Some(NtObjectType::Event), 0x8000).err(), Some(super::HandleError::AccessDenied));
+    assert!(table.get_checked(event, Some(NtObjectType::Event), READ).is_ok());
+    assert_eq!(super::HandleError::TypeMismatch.status(), 0xc000_0024);
+    table.set_flags(event, super::HANDLE_FLAG_PROTECT_FROM_CLOSE).unwrap();
+    assert_eq!(table.close_checked(event).err(), Some(super::HandleError::AccessDenied));
+    assert!(table.contains(event));
+    table.set_flags(event, 0).unwrap();
+    let (object, last) = table.close_checked(event).unwrap();
+    assert!(last && object.kind() == NtObjectType::Event && !table.contains(event));
+    assert_eq!(table.close_checked(event).err(), Some(super::HandleError::Invalid));
 }

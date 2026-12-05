@@ -11,7 +11,7 @@ pub const NATIVE_EXECUTE_FLAGS: u32 = EXECUTE_OPTION_DISABLE | EXECUTE_OPTION_DI
 /// A process created without a debug object inherits debugging to its children.
 pub const DEBUG_INHERIT: u32 = 1;
 /// Session every token this kernel builds carries.
-pub const SESSION_ID: u32 = 0;
+pub const SESSION_ID: u32 = syscall::nt_exec::INTERACTIVE_SESSION;
 /// Process quota defaults: pools and pagefile unlimited, a 50-page minimum
 /// and a 345-page maximum working set, and no time limit.
 pub const QUOTA_UNLIMITED: u64 = u64::MAX;

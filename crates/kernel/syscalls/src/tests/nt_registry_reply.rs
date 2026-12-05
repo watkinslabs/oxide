@@ -94,8 +94,8 @@ fn value_enumeration_never_refuses_a_buffer_below_the_header() {
 
 #[test]
 fn the_counting_key_classes_report_the_name_length_without_the_name() {
-    let facts = KeyFacts { subkeys: 2, max_subkey: 10, values: 3, max_value_name: 12, max_value_data: 40 };
-    let full = key_record(KeyClass::Full, &NAME, facts);
+    let facts = KeyFacts { subkeys: 2, max_subkey: 10, values: 3, max_value_name: 12, max_value_data: 40, ..KeyFacts::default() };
+    let full = key_record(KeyClass::Full, &NAME, &facts);
     assert_eq!(full.result_len(), 44);
     assert_eq!(&full.bytes()[12..16], &u32::MAX.to_le_bytes());
     assert_eq!(&full.bytes()[16..20], &0u32.to_le_bytes());
@@ -104,7 +104,7 @@ fn the_counting_key_classes_report_the_name_length_without_the_name() {
     assert_eq!(&full.bytes()[32..36], &3u32.to_le_bytes());
     assert_eq!(&full.bytes()[36..40], &12u32.to_le_bytes());
     assert_eq!(&full.bytes()[40..44], &40u32.to_le_bytes());
-    let cached = key_record(KeyClass::Cached, &NAME, facts);
+    let cached = key_record(KeyClass::Cached, &NAME, &facts);
     assert_eq!(cached.result_len(), 40);
     assert_eq!(&cached.bytes()[32..36], &4u32.to_le_bytes());
 }
@@ -112,18 +112,15 @@ fn the_counting_key_classes_report_the_name_length_without_the_name() {
 #[test]
 fn the_name_carrying_key_classes_append_the_name_after_their_header() {
     for class in [KeyClass::Basic, KeyClass::Node, KeyClass::Name] {
-        let record = key_record(class, &NAME, KeyFacts::default());
-        assert!(class.carries_name());
+        let record = key_record(class, &NAME, &KeyFacts::default());
         assert_eq!(record.result_len(), class.header_bytes() + 4);
         assert_eq!(&record.bytes()[class.header_bytes()..], &[0x41, 0, 0x42, 0]);
     }
-    assert!(!KeyClass::Full.carries_name());
-    assert!(!KeyClass::Cached.carries_name());
 }
 
 #[test]
 fn a_key_without_class_text_reports_an_absent_class_offset() {
-    let node = key_record(KeyClass::Node, &NAME, KeyFacts::default());
+    let node = key_record(KeyClass::Node, &NAME, &KeyFacts::default());
     assert_eq!(&node.bytes()[12..16], &u32::MAX.to_le_bytes());
     assert_eq!(&node.bytes()[16..20], &0u32.to_le_bytes());
     assert_eq!(&node.bytes()[20..24], &4u32.to_le_bytes());
@@ -174,4 +171,22 @@ fn create_reports_new_or_existing_and_refuses_persistent_children_of_volatile_ke
     assert_eq!(create_disposition(true), 1);
     assert_eq!(create_disposition(false), 2);
     assert_eq!(failure_status(syscall::registry_wire::ERROR_CHILD_MUST_BE_VOLATILE), 0xc000_0181);
+}
+
+/// A key's class text follows the name (node) or the header (full), with its
+/// offset and length, and every dated class leads with the write time.
+#[test]
+fn class_text_and_write_time_are_reported() {
+    let class: Vec<u16> = "Cls".encode_utf16().collect();
+    let facts = KeyFacts { modified: 0x01d9_0000_1234_5678, class: class.clone(), max_class: 8, ..KeyFacts::default() };
+    let node = key_record(KeyClass::Node, &NAME, &facts);
+    assert_eq!(&node.bytes()[0..8], &0x01d9_0000_1234_5678u64.to_le_bytes());
+    assert_eq!(&node.bytes()[12..16], &(24u32 + 4).to_le_bytes(), "class after the name");
+    assert_eq!(&node.bytes()[16..20], &6u32.to_le_bytes());
+    assert_eq!(&node.bytes()[28..34], &[b'C', 0, b'l', 0, b's', 0]);
+    let full = key_record(KeyClass::Full, &NAME, &facts);
+    assert_eq!(&full.bytes()[12..16], &44u32.to_le_bytes());
+    assert_eq!(&full.bytes()[28..32], &8u32.to_le_bytes(), "longest subkey class");
+    assert_eq!(full.result_len(), 44 + 6);
+    assert_eq!(&key_record(KeyClass::Basic, &NAME, &facts).bytes()[0..8], &0x01d9_0000_1234_5678u64.to_le_bytes());
 }
