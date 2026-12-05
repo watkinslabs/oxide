@@ -60,7 +60,7 @@ pub(crate) fn destroy_inode_marks(inode: &InodeRef) {
                 freed.push(watches[i].wd);
                 let mut dead = watches.remove(i);
                 pins.extend(dead.take_pin());
-                MARK_COUNT.fetch_sub(1, Ordering::AcqRel);
+                crate::inotify::types::mark_count_remove(1);
             }
         }
         arc.release_marks(freed.len());
@@ -105,7 +105,7 @@ pub(crate) fn evict_inode_marks(inode: &InodeRef) {
                 perm_delta(wi.mask, 0);
                 watches.remove(i);
                 removed += 1;
-                MARK_COUNT.fetch_sub(1, Ordering::AcqRel);
+                crate::inotify::types::mark_count_remove(1);
             }
         }
         arc.release_marks(removed);
@@ -147,7 +147,7 @@ pub(crate) fn unmount_fs_marks(fsid: u64) {
                 freed.push(watches[i].wd);
                 let mut dead = watches.remove(i);
                 pins.extend(dead.take_pin());
-                MARK_COUNT.fetch_sub(1, Ordering::AcqRel);
+                crate::inotify::types::mark_count_remove(1);
             }
         }
         arc.release_marks(freed.len());

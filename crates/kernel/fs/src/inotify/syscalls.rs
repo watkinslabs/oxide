@@ -10,7 +10,7 @@ use crate::inotify::path::resolve_watch_path;
 use crate::inotify::types::{
     inode_key, perm_delta, InotifyData, MarkScope, Watch, FAN_ALL_EVENT_BITS, FAN_EVENT_ON_CHILD,
     IN_ALL_EVENTS, IN_IGNORED, INOTIFY_MARK_FLAGS,
-    MARK_COUNT, MNTNS_MARK_COUNT, PERM_BITS, PERM_MARK_COUNT,
+    MNTNS_MARK_COUNT, PERM_BITS, PERM_MARK_COUNT,
 };
 use crate::inotify::validate::*;
 
@@ -247,7 +247,7 @@ pub(crate) fn add_or_update_watch(
     // a resident inode.
     g.push(Watch::new(wd, key, fsid, 0, MarkScope::Inode, event_mask, mark_flags,
                       0, false, false, pin, pin));
-    MARK_COUNT.fetch_add(1, Ordering::AcqRel);
+    crate::inotify::types::mark_count_add(1);
     Ok(wd)
 }
 
@@ -263,7 +263,7 @@ pub(crate) fn remove_watch(inotify: &Arc<InotifyData>, wd: i32) -> Result<(), Er
     drop(g);
     crate::inotify::types::release_pins(pin.into_iter().collect());
     inotify.release_marks(1);
-    MARK_COUNT.fetch_sub(1, Ordering::AcqRel);
+    crate::inotify::types::mark_count_remove(1);
     inotify.enqueue_event(crate::inotify::types::Event { wd, mask: IN_IGNORED, cookie: 0, name: alloc::vec::Vec::new(), obj: None, pid: 0, ..Default::default() });
     Ok(())
 }
@@ -348,7 +348,7 @@ pub(crate) fn apply_mark_ns(inotify: &Arc<InotifyData>, scope: MarkScope, key: u
         if g[i].mask == 0 && g[i].ignored == 0 {
             let mut dead = g.remove(i);
             released.extend(dead.take_pin());
-            MARK_COUNT.fetch_sub(1, Ordering::AcqRel);
+            crate::inotify::types::mark_count_remove(1);
             if scope == MarkScope::MountNamespace { MNTNS_MARK_COUNT.fetch_sub(1, Ordering::AcqRel); }
             drop(g);
             crate::inotify::types::release_pins(released);
@@ -367,7 +367,7 @@ pub(crate) fn apply_mark_ns(inotify: &Arc<InotifyData>, scope: MarkScope, key: u
     let wd = inotify.next_wd.fetch_add(1, Ordering::Relaxed);
     g.push(Watch::new(wd, key, fsid, ns_id, scope, mask, 0, ign,
                       ignored && ignore_has_flags, ignored && survives, pin, target));
-    MARK_COUNT.fetch_add(1, Ordering::AcqRel);
+    crate::inotify::types::mark_count_add(1);
     if scope == MarkScope::MountNamespace { MNTNS_MARK_COUNT.fetch_add(1, Ordering::AcqRel); }
     perm_delta(0, mask);
     0
@@ -412,7 +412,7 @@ pub fn sys_fanotify_mark(args: &syscall::SyscallArgs) -> i64 {
         }
         drop(g);
         crate::inotify::types::release_pins(pins);
-        if removed > 0 { MARK_COUNT.fetch_sub(removed, Ordering::AcqRel); }
+        crate::inotify::types::mark_count_remove(removed);
         if perms > 0 { PERM_MARK_COUNT.fetch_sub(perms, Ordering::AcqRel); }
         if removed > 0 && scope == MarkScope::MountNamespace {
             MNTNS_MARK_COUNT.fetch_sub(removed, Ordering::AcqRel);

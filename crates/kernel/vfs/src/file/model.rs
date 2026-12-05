@@ -238,7 +238,7 @@ impl File {
         // device writes are driver operations and remain valid on a read-only
         // filesystem mount; their f_op owns device-specific admission.
         if !matches!(self.inode.file_type(), crate::FileType::Regular) { return false; }
-        match self.vfsmount() {
+        match self.mnt.as_ref().map(crate::mount::MountPin::mount) {
             Some(m) => (m.flags() & crate::mount::MNT_RDONLY) != 0 || m.sb().is_readonly(),
             None    => false,
         }

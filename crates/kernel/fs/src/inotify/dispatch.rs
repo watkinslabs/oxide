@@ -154,7 +154,7 @@ fn dispatch(inode: &InodeRef, f: &Fire<'_>) {
                 // before it is dropped, since releasing the last one evicts
                 // the inode and re-enters these same tables.
                 oneshot_pins.extend(dead.take_pin());
-                MARK_COUNT.fetch_sub(1, Ordering::AcqRel);
+                crate::inotify::types::mark_count_remove(1);
                 arc.release_marks(1);
                 arc.enqueue_event(Event { wd, mask: IN_IGNORED, cookie: 0, name: Vec::new(), obj: None, pid, ..Default::default() });
                 continue;
@@ -319,7 +319,6 @@ fn d_unlinked(d: &Arc<vfs::Dentry>) -> bool { d.is_unhashed() && d.parent().is_s
 
 fn vfs_write_notify(inode: &InodeRef, d: &Arc<vfs::Dentry>) {
     fire_with_parent(inode, IN_MODIFY, d);
-    vfs::fire_dirent_observers_for(d, vfs::DIRENT_MODIFY);
 }
 fn vfs_open_notify(inode: &InodeRef, d: &Arc<vfs::Dentry>)  { fire_with_parent(inode, IN_OPEN, d); }
 fn vfs_read_notify(inode: &InodeRef, d: &Arc<vfs::Dentry>)  { fire_with_parent(inode, IN_ACCESS, d); }
