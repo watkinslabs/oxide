@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 748** — 734 `OPEN`, 14 `IN-PROGRESS`.
+**Live issue count: 749** — 735 `OPEN`, 14 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1192,3 +1192,4 @@ representation, including every subauthority.
 | KI-1661 | IN-PROGRESS B3933-unix-payload-copy | PERF | high | [CLAIMED B3933-unix-payload-copy 2026-12-05] AF_UNIX sendmsg and recvmsg materialize owned payload storage across the socket hot path | B3930 unchanged survey sendmsg_recvmsg_256 median 1427.6 ns, 3.23x Linux. Call-path audit finds user import into owned payload state followed by receive-side user export; establish direct bounded copy/queue ownership without cloning or re-materializing payloads, preserving blocking and ancillary-data rules. | unowned |
 | KI-1663 | OPEN | PERF | med | The openat plus close path remains dominated by repeated pathname and ownership work | B3930 unchanged survey openat_close median 1196.1 ns, 2.74x Linux. Audit the component walk, dentry/inode ownership transitions, fd install and close teardown against the matched Linux operation, then remove redundant lookups and refcount churn with positive controls. | unowned |
 | KI-1664 | OPEN | PERF | high | A one-page mmap plus munmap still performs substantially more range and ownership work than Linux | B3930 unchanged survey mmap_munmap_4k median 2094.5 ns, 2.37x Linux. Audit VMA construction, range-index mutation, cloned metadata, page-table teardown and deferred ownership for the single-page anonymous case; remove repeated full-range work without weakening overlap or TLB ordering. | unowned |
+| KI-1665 | OPEN | INFRA | med | AF_UNIX final-release SCM GC hosted cases fail on clean main | On clean origin/main 9f1ee1528, cargo test -p net unix_sock::tests::scm_gc::datagram_queue_final_release_collects_cycle_unrooted_by_discard -- --exact fails at scm_gc.rs:495. The serialized scm_gc group fails the same final-release assertion for datagram queue, datagram pair, seqpacket, stream, and unaccepted abort while 14 other GC cases pass. B3933 changes only stream owned-payload representation and reproduces the datagram-only failure before those changes. | net |
