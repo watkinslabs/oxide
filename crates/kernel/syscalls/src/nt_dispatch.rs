@@ -146,8 +146,6 @@ const STATUS_NOT_SAME_OBJECT: u64 = 0xc000_01ac;
 pub(crate) const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const GENERIC_READ: u32 = 0x8000_0000;
 const STATUS_SHARING_VIOLATION: u64 = 0xc000_0043;
-const FILE_MAPPING_ACCESS: u32 = 0x2000_0000;
-const FILE_MAPPING_WRITE: u32 = 0x4000_0000;
 #[cfg(target_os = "oxide-kernel")]
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 #[cfg(target_os = "oxide-kernel")]
@@ -1103,7 +1101,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                     let file_size = (stat.size as u64).checked_add(hal::PAGE_SIZE_BYTES - 1)
                         .map(|value| value & !(hal::PAGE_SIZE_BYTES - 1)).unwrap_or(0);
                     if file_size == 0 || size < file_size { return STATUS_INVALID_PARAMETER; }
-                    let mapping_access = FILE_MAPPING_ACCESS | if protection.contains(vmm::VmaProt::WRITE) { FILE_MAPPING_WRITE } else { 0 };
+                    let mapping_access = crate::nt_section_share::mapping_claim(0, granted);
                     let Some(share) = sched::nt_object::NtFileShare::claim_mapping(&file, mapping_access) else { return STATUS_SHARING_VIOLATION; };
                     table.new_file_section_with_share_and_protection(file, size as usize, 0, protection, share)
                 };
