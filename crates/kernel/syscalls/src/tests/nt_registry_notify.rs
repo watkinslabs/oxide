@@ -9,8 +9,8 @@ use std::os::unix::net::UnixStream;
 
 struct Socket(UnixStream);
 impl Stream for Socket {
-    fn send(&self, bytes: &[u8]) -> Option<usize> { (&self.0).write(bytes).ok() }
-    fn receive(&self, bytes: &mut [u8]) -> Option<usize> { (&self.0).read(bytes).ok() }
+    fn send(&self, bytes: &[u8]) -> Result<usize, crate::nt_registry_exchange::Fault> { (&self.0).write(bytes).map_err(|_| crate::nt_registry_exchange::Fault::Broken) }
+    fn receive(&self, bytes: &mut [u8]) -> Result<usize, crate::nt_registry_exchange::Fault> { (&self.0).read(bytes).map_err(|_| crate::nt_registry_exchange::Fault::Broken) }
 }
 
 /// The attach frame is `len u32, NOTIFY_ATTACH, token u64`, and the attach

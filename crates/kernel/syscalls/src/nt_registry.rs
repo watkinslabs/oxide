@@ -3,6 +3,8 @@
 use alloc::{sync::Arc, vec::Vec};
 use syscall::nt::{NtCall, NtService};
 use syscall::{registry_name::{Name, NameStr}, registry_wire};
+use crate::nt_registry_exchange::Fault;
+use vfs::VfsError;
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
@@ -232,14 +234,18 @@ fn current_transport() -> Option<Arc<dyn sched::nt_object::NtRegistryTransport>>
 }
 
 impl crate::nt_registry_exchange::Stream for KernelStream {
-    fn send(&self, bytes: &[u8]) -> Option<usize> { self.0.write_kernel(bytes).ok() }
-    fn receive(&self, bytes: &mut [u8]) -> Option<usize> { self.0.read_kernel(bytes).ok() }
+    fn send(&self, bytes: &[u8]) -> Result<usize, Fault> { self.0.write_kernel(bytes).map_err(fault) }
+    fn receive(&self, bytes: &mut [u8]) -> Result<usize, Fault> { self.0.read_kernel(bytes).map_err(fault) }
+}
+
+/// A wait a signal broke off leaves the stream intact; anything else is a
+/// stream error. # C: O(1)
+fn fault(error: VfsError) -> Fault {
+    if matches!(error, VfsError::Erestartsys | VfsError::Eintr) { Fault::Interrupted } else { Fault::Broken }
 }
 
 /// One request exchange's stream, keeping the first byte-level failure so a
-/// tear names its cause: an exchange that loses its framing tears the
-/// process's registry for good, and every later call answers only
-/// `STATUS_UNSUCCESSFUL` (F1680 boot 1).
+/// refused exchange names its cause in the boot log.
 struct TracedStream { inner: KernelStream, failed: core::cell::Cell<Option<(&'static [u8], i64)>> }
 
 impl TracedStream {
@@ -247,14 +253,14 @@ impl TracedStream {
 }
 
 impl crate::nt_registry_exchange::Stream for TracedStream {
-    fn send(&self, bytes: &[u8]) -> Option<usize> {
-        match self.inner.0.write_kernel(bytes) { Ok(count) => Some(count), Err(error) => { self.note(b"send", error as i64); None } }
+    fn send(&self, bytes: &[u8]) -> Result<usize, Fault> {
+        self.inner.0.write_kernel(bytes).map_err(|error| { self.note(b"send", error as i64); fault(error) })
     }
-    fn receive(&self, bytes: &mut [u8]) -> Option<usize> {
+    fn receive(&self, bytes: &mut [u8]) -> Result<usize, Fault> {
         match self.inner.0.read_kernel(bytes) {
-            Ok(0) => { self.note(b"eof", 0); Some(0) }
-            Ok(count) => Some(count),
-            Err(error) => { self.note(b"receive", error as i64); None }
+            Ok(0) => { self.note(b"eof", 0); Ok(0) }
+            Ok(count) => Ok(count),
+            Err(error) => { self.note(b"receive", error as i64); Err(fault(error)) }
         }
     }
 }
