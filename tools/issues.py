@@ -77,12 +77,58 @@ def find(rows, rid):
     sys.exit(f"issues: no row {rid}")
 
 
-def next_id():
+CLAIM_ATTEMPTS = 25
+
+
+def ledger_max():
     seen = [0]
     for p in (ledger_path(), archive_path()):
         if os.path.exists(p):
             seen += [int(m.group(1)) for m in re.finditer(r"\| KI-(\d+) \|", open(p).read())]
-    return f"KI-{max(seen) + 1:04d}"
+    return max(seen)
+
+
+def origin_max():
+    """Highest id on origin/main's ledgers, which covers rows minted before claims existed."""
+    top, best = root(), 0
+    for p in (ledger_path(), archive_path()):
+        rel = os.path.relpath(os.path.realpath(p), os.path.realpath(top))
+        r = subprocess.run(["git", "show", f"origin/main:{rel}"], capture_output=True, text=True)
+        if r.returncode == 0:
+            best = max([best] + [int(m.group(1)) for m in re.finditer(r"\| KI-(\d+) \|", r.stdout)])
+    return best
+
+
+def claims_ids():
+    """Ids are claimed on origin (tools/claim-ref.sh) when the ledger is this
+    repository's own; isolated ledgers (tests) only number locally."""
+    if os.environ.get("ISSUES_CLAIM") == "0":
+        return False
+    top = root()
+    return os.path.realpath(ledger_path()).startswith(os.path.realpath(top) + os.sep)
+
+
+def next_id():
+    """Next free id. Claimed atomically on origin, so two branches never mint
+    the same id even when both start from the same ledger."""
+    if not claims_ids():
+        return f"KI-{ledger_max() + 1:04d}"
+    tool = os.path.join(root(), "tools/claim-ref.sh")
+    run = lambda *a: subprocess.run([tool, *a], capture_output=True, text=True)
+    run("--fetch")
+    subprocess.run(["git", "fetch", "-q", "origin", "main"], capture_output=True)
+    floor = max(ledger_max(), origin_max())
+    for _ in range(CLAIM_ATTEMPTS):
+        claimed = run("--max", "KI-").stdout.strip()
+        n = max(floor, int(claimed) if claimed else 0) + 1
+        rid = f"KI-{n:04d}"
+        r = run(rid)
+        if r.returncode == 0:
+            return rid
+        if r.returncode != 1:
+            sys.exit(f"issues: could not claim {rid}: {r.stderr.strip()}")
+        run("--fetch")
+    sys.exit(f"issues: failed to claim an id in {CLAIM_ATTEMPTS} attempts")
 
 
 def brief(c, width=110):

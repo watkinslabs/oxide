@@ -7,7 +7,8 @@
 #   tools/issues.sh --query [status=..] [class=..] [sev=..] [owner=..] [grep=RE]
 #                                   brief matching live rows (id + first line)
 #   tools/issues.sh --show KI-NNNN  full row
-#   tools/issues.sh --add CLASS SEV OWNER ISSUE EVIDENCE   append row, prints id
+#   tools/issues.sh --add CLASS SEV OWNER ISSUE EVIDENCE   append row, prints id;
+#                                   the id is claimed on origin (tools/claim-ref.sh), never reused
 #   tools/issues.sh --claim KI-NNNN BRANCH                 OPEN -> IN-PROGRESS
 #   tools/issues.sh --transfer-claim KI-NNNN EXPECTED_OLD_BRANCH NEW_BRANCH
 #                                   guarded IN-PROGRESS claim handoff; same owner is a no-op
