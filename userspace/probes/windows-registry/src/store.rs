@@ -166,6 +166,8 @@ impl RegistryStore {
 
     fn load_hive_relative(&mut self, key: KeyHandle, subkey: &str, bytes: &[u8]) -> Result<(), Error> {
         let parent = self.registry.live_handle_path(key)?;
+        // The loaded keys take the parent's own spelling, not its identity.
+        let parent = self.registry.keys.get(&parent).ok_or(Error::Deleted)?.path.clone();
         let target = join_path(&parent, subkey)?;
         self.commit_hive(target, bytes)
     }

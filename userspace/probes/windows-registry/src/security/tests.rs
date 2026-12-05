@@ -150,7 +150,7 @@ fn default_hive_copy_is_resecured_for_the_new_account() {
     let base = scratch("default");
     let setup = Subject::from_unix(0, 0, &[]);
     let mut template = Registry::new(Hive::Account);
-    template.keys.get_mut("HKCU").unwrap().security = account_root(&setup);
+    template.keys.get_mut(&canonical("HKCU")).unwrap().security = account_root(&setup);
     template.create_key(Root::CurrentUser, r"Control Panel\Desktop").unwrap();
     template.reassign_account(&setup).unwrap();
     assert_eq!(template.security(r"HKCU\Control Panel\Desktop").unwrap().owner, Some(sid::administrators()));

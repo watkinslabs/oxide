@@ -165,7 +165,7 @@ fn account_database_is_created_from_the_default_user_hive_once() {
     assert_eq!(store.registry().query_value(&path, "wallpaper"), Ok(dword(9)));
     drop(store);
     let (copied, _) = Registry::load(&base.join("account.db"), Hive::Account).unwrap();
-    assert!(copied.keys.keys().all(|key| key.starts_with("HKCU")), "no machine key copied: {:?}", copied.keys.keys().collect::<Vec<_>>());
+    assert!(copied.keys.keys().all(|key| key.starts_with(&crate::registry::canonical("HKCU"))), "no machine key copied: {:?}", copied.keys.keys().collect::<Vec<_>>());
     // An existing account database is never re-copied.
     let mut store = RegistryStore::open_account_exclusive(&base.join("account.db"), &base.join("default-user.hive")).unwrap();
     let key = store.registry_mut().open_handle(Root::CurrentUser, r"Control Panel\Desktop").unwrap();

@@ -23,7 +23,7 @@ fn first_run_database_holds_only_the_predefined_roots() {
     let _ = fs::remove_file(&path); let _ = fs::remove_file(path.with_extension("oxide-registry.lock"));
     let store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let registry = store.registry();
-    assert!(registry.subkeys("HKCU").unwrap().is_empty());
+    assert!(registry.subkeys(&canonical("HKCU")).unwrap().is_empty());
     assert!(registry.values_handle(Registry::root_handle(Root::CurrentUser)).unwrap().is_empty());
     assert!(registry.open_key(Root::CurrentUser, "Volatile Environment").is_err());
     assert_eq!(registry.keys.len(), 1, "an account database holds HKCU only");
@@ -32,7 +32,7 @@ fn first_run_database_holds_only_the_predefined_roots() {
     // The machine hive's predefined roots: HKLM and the classes root beneath it.
     let store = RegistryStore::open(&path, crate::Hive::Machine).unwrap();
     let registry = store.registry();
-    assert_eq!(registry.subkeys("HKLM").unwrap(), vec!["Software"]);
+    assert_eq!(registry.subkeys(&canonical("HKLM")).unwrap(), vec!["Software"]);
     assert_eq!(registry.subkeys(&canonical(r"HKLM\Software")).unwrap(), vec!["Classes"]);
     for root in [Root::LocalMachine, Root::Classes] { assert!(registry.values_handle(Registry::root_handle(root)).unwrap().is_empty()); }
     assert!(registry.subkeys(&canonical(Root::Classes.path())).unwrap().is_empty());
@@ -73,7 +73,7 @@ fn rename_rebases_subtree_and_existing_handles() {
     let child = registry.create_relative_handle(parent, "Child").unwrap();
     registry.set_value_handle(child, "Value", Value { kind: ValueType::Dword, data: vec![9, 0, 0, 0] }).unwrap();
     registry.rename_key_handle(parent, "New").unwrap();
-    assert_eq!(registry.handles.get(&child).map(|opened| opened.path.as_str()), Some("HKCU\\SOFTWARE\\NEW\\CHILD"));
+    assert_eq!(registry.handles.get(&child).map(|opened| opened.path.as_str()), Some(canonical("HKCU\\Software\\New\\Child").as_str()));
     assert_eq!(registry.query_value_handle(child, "value").unwrap().data, vec![9, 0, 0, 0]);
     assert_eq!(registry.open_relative_handle(parent, "Child"), Ok(KeyHandle(child.raw() + 1)));
     assert_eq!(registry.rename_key_handle(parent, "bad\\name"), Err(Error::InvalidPath));
@@ -510,4 +510,17 @@ fn created_key_keeps_its_class_and_write_time() {
     let Response::KeyInfo(again) = restored.execute(Request::QueryKey { key: handle }) else { panic!("query") };
     assert_eq!((again.class.as_str(), again.modified), ("Shell", info.modified));
     let _ = std::fs::remove_file(&path); let _ = std::fs::remove_file(path.with_extension("oxide-registry.lock"));
+}
+
+/// Names compare and sort by their lower-case form, non-ASCII letters
+/// included: `Foo_Bar` sorts before `FooBar`, and `Ä` and `ä` are one key.
+#[test]
+fn names_fold_and_sort_by_lower_case() {
+    let mut registry = Registry::new(crate::Hive::Account);
+    let parent = registry.create_handle(Root::CurrentUser, "Software\\Order").unwrap();
+    registry.create_relative_handle(parent, "FooBar").unwrap();
+    registry.create_relative_handle(parent, "Foo_Bar").unwrap();
+    registry.create_relative_handle(parent, "\u{c4}").unwrap();
+    registry.create_relative_handle(parent, "\u{e4}").unwrap();
+    assert_eq!(registry.subkeys_handle(parent).unwrap(), vec!["Foo_Bar", "FooBar", "\u{c4}"]);
 }

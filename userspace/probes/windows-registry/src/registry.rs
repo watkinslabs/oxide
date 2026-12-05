@@ -306,7 +306,11 @@ pub(super) fn relative_for_target(target: &str, relative: &str) -> String {
     if target.is_empty() { relative.to_string() } else if relative.is_empty() { target.to_string() } else { format!("{}\\{}", target, relative) }
 }
 
-pub(super) fn canonical(text: &str) -> String { text.to_ascii_uppercase() }
+/// Case-folded identity of a key or value name: every character lowered by
+/// its simple (one-character) lower-case mapping, so names compare and sort
+/// as the object server's lower-case comparison orders them. # C: O(len)
+pub(super) fn canonical(text: &str) -> String { text.chars().map(fold).collect() }
+fn fold(c: char) -> char { c.to_lowercase().next().unwrap_or(c) }
 /// Seconds between the FILETIME epoch (1601) and the Unix epoch.
 const FILETIME_UNIX_OFFSET: u64 = 11_644_473_600;
 /// FILETIME units (100 ns) per second.
@@ -316,13 +320,17 @@ pub(crate) fn key_time() -> u64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     (since.as_secs() + FILETIME_UNIX_OFFSET) * FILETIME_PER_SECOND + u64::from(since.subsec_nanos()) / 100
 }
-pub(super) fn is_root(path: &str) -> bool { matches!(path, "HKLM" | "HKCU" | "HKCR") }
+pub(super) fn is_root(path: &str) -> bool { ROOT_NAMES.iter().any(|(name, _)| path.eq_ignore_ascii_case(name)) }
+/// Spellings of the hive roots a persisted path starts with.
+const ROOT_NAMES: [(&str, Root); 3] = [("HKLM", Root::LocalMachine), ("HKCU", Root::CurrentUser), ("HKCR", Root::Classes)];
 /// A key a predefined handle names; it is never renamed or deleted.
-pub(super) fn is_predefined(identity: &str) -> bool { is_root(identity) || identity == canonical(Root::Classes.path()) }
+pub(super) fn is_predefined(identity: &str) -> bool {
+    [Root::LocalMachine, Root::CurrentUser, Root::Classes].iter().any(|root| identity == canonical(root.path()))
+}
 pub(super) fn persisted_root(path: &str) -> Option<Root> {
     let (root, suffix) = path.split_once('\\').map_or((path, ""), |(root, suffix)| (root, suffix));
     if suffix.is_empty() && !is_root(root) { return None; }
-    match root { "HKLM" => Some(Root::LocalMachine), "HKCU" => Some(Root::CurrentUser), "HKCR" => Some(Root::Classes), _ => None }
+    ROOT_NAMES.iter().find(|(name, _)| root.eq_ignore_ascii_case(name)).map(|(_, root)| *root)
 }
 pub(super) fn root_handle(root: Root) -> u64 { match root { Root::LocalMachine => HKEY_LOCAL_MACHINE, Root::CurrentUser => HKEY_CURRENT_USER, Root::Classes => HKEY_CLASSES_ROOT } }
 /// `subkey` joined below `root`, element by element: a run of separators
