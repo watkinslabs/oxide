@@ -4,20 +4,26 @@ use super::*;
 fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
     let apps = parse(MANIFEST).unwrap();
     let ids: Vec<&str> = apps.iter().map(|app| app.id.as_str()).collect();
-    assert_eq!(ids, ["notepad-plus-plus", "7-zip", "putty", "sumatrapdf", "irfanview", "dxvk", "vkquake", "librequake", "puzzles"]);
+    assert_eq!(ids, ["notepad-plus-plus", "7-zip", "putty", "sumatrapdf", "irfanview", "dxvk", "vkquake", "librequake", "doomretro", "freedoom", "puzzles"]);
     for app in &apps {
         assert!(!app.license.is_empty() && !app.version.is_empty(), "{app:?}");
         let system = app.id == "dxvk";
         assert!(if system { app.install == r"C:\windows\system32" } else { app.install.starts_with(r"C:\Program Files\") }, "{app:?}");
-        // DXVK is a DLL set installed into the system folder; LibreQuake is game data.
-        assert_eq!(app.entries.is_empty(), ["dxvk", "librequake"].contains(&app.id.as_str()), "{} program entries", app.id);
+        // DXVK is a DLL set installed into the system folder; LibreQuake and Freedoom are game data.
+        assert_eq!(app.entries.is_empty(), ["dxvk", "librequake", "freedoom"].contains(&app.id.as_str()), "{} program entries", app.id);
     }
     let dxvk = apps.iter().find(|app| app.id == "dxvk").unwrap();
     assert_eq!(dxvk.root.as_deref(), Some("dxvk-2.7.1/x64"));
     // The game data installs as the engine's id1 game directory.
     let data = apps.iter().find(|app| app.id == "librequake").unwrap();
     assert_eq!((data.root.as_deref(), data.install.as_str()), (Some("lite/id1"), r"C:\Program Files\vkQuake\id1"));
-    assert!(apps.iter().all(|app| ["dxvk", "librequake"].contains(&app.id.as_str()) || app.root.is_none()));
+    assert!(apps.iter().all(|app| ["dxvk", "librequake", "freedoom"].contains(&app.id.as_str()) || app.root.is_none()));
+    // Freedoom's IWADs install beside DOOM Retro, whose entry names one from its start folder.
+    let freedoom = apps.iter().find(|app| app.id == "freedoom").unwrap();
+    let doom = apps.iter().find(|app| app.id == "doomretro").unwrap();
+    assert_eq!((freedoom.root.as_deref(), freedoom.install.as_str()), (Some("freedoom-0.13.0"), doom.install.as_str()));
+    assert_eq!(doom.entries[0].args, ["-iwad", "freedoom2.wad"]);
+    assert!(apps.iter().filter(|app| app.id != "doomretro").all(|app| app.entries.iter().all(|entry| entry.args.is_empty())));
     // Notepad++ is staged as installed: settings in the account's %APPDATA%.
     let npp = &apps[0];
     assert_eq!(npp.omit, ["doLocalConf.xml"]);
@@ -30,13 +36,17 @@ fn malformed_rows_are_refused() {
     assert!(parse(good).is_ok());
     assert_eq!(parse(&format!("{good}omit|x|sub/a.xml\n")).unwrap()[0].omit, ["sub/a.xml"]);
     assert_eq!(parse(&format!("{good}root|x|pkg-1/x64\n")).unwrap()[0].root.as_deref(), Some("pkg-1/x64"));
+    assert_eq!(parse(&format!("{good}entry|x|X|x.exe|Game;|-iwad d/f.wad +set=1\n")).unwrap()[0].entries[0].args, ["-iwad", "d/f.wad", "+set=1"]);
     for bad in [good.replace("|MIT|", "|"), good.replace("https://", "http://"), good.replace("|x.zip|0", "|d/x.zip|0"), good.replace("|0000", "|ABCD"),
         good.replace("C:\\Program Files\\X", "Program Files\\X"), good.replace("Files\\X", "Files\\..\\X"), format!("{good}{good}"),
         format!("{good}entry|y|Y|y.exe|Game;\n"), format!("{good}entry|x|X|sub\\x.exe|Game;\n"), format!("{good}entry|x|X|x.exe|Game\n"),
         format!("{good}omit|y|a.xml\n"), format!("{good}omit|x|\n"), format!("{good}omit|x|../a.xml\n"), format!("{good}omit|x|d\\a.xml\n"),
         format!("{good}omit|x|/a.xml\n"), format!("{good}omit|x|a.xml\nomit|x|a.xml\n"), format!("{good}omit|x|a.xml|b\n"),
         format!("{good}root|y|x64\n"), format!("{good}root|x|\n"), format!("{good}root|x|../x64\n"), format!("{good}root|x|a\\x64\n"),
-        format!("{good}root|x|x64\nroot|x|x32\n"), format!("{good}root|x|x64|b\n")] {
+        format!("{good}root|x|x64\nroot|x|x32\n"), format!("{good}root|x|x64|b\n"),
+        format!("{good}entry|x|X|x.exe|Game;|\n"), format!("{good}entry|x|X|x.exe|Game;|a  b\n"), format!("{good}entry|x|X|x.exe|Game;| a\n"),
+        format!("{good}entry|x|X|x.exe|Game;|%f\n"), format!("{good}entry|x|X|x.exe|Game;|a\\b\n"), format!("{good}entry|x|X|x.exe|Game;|\"a b\"\n"),
+        format!("{good}entry|x|X|x.exe|Game;|a;b\n"), format!("{good}entry|x|X|x.exe|Game;|a|b\n")] {
         assert!(parse(&bad).is_err(), "accepted {bad}");
     }
 }
@@ -55,9 +65,10 @@ fn desktop_entries_exec_the_installed_program_file() {
         for entry in &app.entries {
             let (file, text) = desktop_entry(&app, entry);
             let exec = text.lines().find_map(|line| line.strip_prefix("Exec=")).unwrap();
-            // The program's own file, quoted (install paths hold spaces).
-            let program = exec.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap();
+            // The program's own file, quoted (install paths hold spaces), then the row's arguments.
+            let (program, args) = exec.strip_prefix('"').and_then(|rest| rest.split_once('"')).unwrap();
             assert_eq!(program, format!("{}/{}", drive_path(&app.install).unwrap(), entry.program));
+            assert_eq!(args, entry.args.iter().map(|arg| format!(" {arg}")).collect::<String>(), "{exec}");
             assert!(!exec.contains("windows-notepad-smoke") && !exec.contains('\\'), "{exec}");
             assert!(text.contains(&format!("\nName={}\n", entry.name)) && text.contains("\nTerminal=false\n"), "{text}");
             assert!(text.contains(&format!("\nPath={}\n", drive_path(&app.install).unwrap())), "{text}");
@@ -67,6 +78,10 @@ fn desktop_entries_exec_the_installed_program_file() {
     let count = files.len(); files.sort(); files.dedup();
     assert_eq!(files.len(), count, "desktop entry file names collide");
     assert!(files.contains(&"oxide-notepad-plus-plus-notepad--.desktop".to_string()), "{files:?}");
+    let doom = parse(MANIFEST).unwrap().into_iter().find(|app| app.id == "doomretro").unwrap();
+    let (file, text) = desktop_entry(&doom, &doom.entries[0]);
+    assert_eq!(file, "oxide-doomretro-doomretro.desktop");
+    assert!(text.contains("\nExec=\"/windows/c/Program Files/DOOM Retro/doomretro.exe\" -iwad freedoom2.wad\n"), "{text}");
 }
 
 fn mkfs(dir: &Path) -> PathBuf {

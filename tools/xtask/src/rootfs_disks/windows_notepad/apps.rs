@@ -7,6 +7,8 @@
 //! not place, so the result is the installed layout, not the portable one.
 //! A `root` row names the archive directory whose contents are the installed
 //! tree, for archives that carry one build per architecture.
+//! An `entry` row may end with the program's arguments, as an installer's
+//! shortcut carries them (a game engine naming the game data it runs).
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,18 +24,28 @@ const FILE_MODE: &str = "0100644";
 const EXE_MODE: &str = "0100755";
 const APP_FIELDS: usize = 9;
 const ENTRY_FIELDS: usize = 5;
+/// An `entry` row with the trailing arguments field.
+const ENTRY_ARGS_FIELDS: usize = 6;
 const OMIT_FIELDS: usize = 3;
 const ROOT_FIELDS: usize = 3;
 /// Archive suffixes a gzip-compressed tar carries; 7z unpacks only the outer gzip layer.
 const TAR_GZ_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Entry { pub name: String, pub program: String, pub categories: String }
+pub(super) struct Entry { pub name: String, pub program: String, pub categories: String, pub args: Vec<String> }
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct App { pub id: String, pub name: String, pub version: String, pub license: String, pub url: String, pub archive: String, pub sha256: String, pub install: String, pub entries: Vec<Entry>, pub omit: Vec<String>, pub root: Option<String> }
 
 /// Characters a desktop-entry quoted argument or a debugfs quoted path cannot carry verbatim.
 fn unquotable(text: &str) -> bool { text.chars().any(|c| matches!(c, '"' | '`' | '$' | '\n' | '\r' | '|')) }
+
+/// Arguments of an `entry` row: single-space separated tokens of characters a
+/// desktop-entry `Exec` key carries unquoted (no reserved character, no field code).
+fn exec_args(text: &str) -> Option<Vec<String>> {
+    let plain = |token: &str| !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '=' | ':' | ',' | '/' | '-'));
+    let args: Vec<String> = text.split(' ').map(str::to_string).collect();
+    args.iter().all(|token| plain(token)).then_some(args)
+}
 
 /// A non-empty relative archive path without `.`/`..` components or separators a row cannot carry.
 fn relative_path(path: &str) -> bool {
@@ -59,12 +71,13 @@ pub(super) fn parse(text: &str) -> Result<Vec<App>, String> {
                 if drive_path(install).is_none() || unquotable(install) { return Err(at("install dir is not a quotable drive path")); }
                 apps.push(App { id: id.into(), name: name.into(), version: version.into(), license: license.into(), url: url.into(), archive: archive.into(), sha256: sha256.into(), install: install.into(), entries: Vec::new(), omit: Vec::new(), root: None });
             }
-            "entry" if fields.len() == ENTRY_FIELDS => {
-                let [_, id, name, program, categories] = fields[..] else { unreachable!() };
+            "entry" if fields.len() == ENTRY_FIELDS || fields.len() == ENTRY_ARGS_FIELDS => {
+                let (id, name, program, categories) = (fields[1], fields[2], fields[3], fields[4]);
+                let Some(args) = fields.get(5).map_or(Some(Vec::new()), |text| exec_args(text)) else { return Err(at("arguments are single-space separated plain tokens")); };
                 if program.contains(['\\', '/']) || program.is_empty() || unquotable(program) || unquotable(name) { return Err(at("program is a bare quotable file name")); }
                 if !categories.ends_with(';') { return Err(at("categories end with ';'")); }
                 let Some(app) = apps.iter_mut().find(|app| app.id == id) else { return Err(at("entry names no earlier app")) };
-                app.entries.push(Entry { name: name.into(), program: program.into(), categories: categories.into() });
+                app.entries.push(Entry { name: name.into(), program: program.into(), categories: categories.into(), args });
             }
             "omit" if fields.len() == OMIT_FIELDS => {
                 let [_, id, path] = fields[..] else { unreachable!() };
@@ -98,6 +111,7 @@ pub(super) fn drive_path(windows: &str) -> Option<String> {
 
 /// `(file name, text)` of one program's desktop entry. A quoted Exec argument
 /// carries each literal backslash as four (string escape, then quoting).
+/// Row arguments follow the program unquoted (`exec_args` admits no reserved character).
 /// `Path` starts the program in its install directory, the working directory
 /// an installer's shortcut names; the NT process begins there on its drive.
 /// # C: O(path)
@@ -106,7 +120,8 @@ pub(super) fn desktop_entry(app: &App, entry: &Entry) -> (String, String) {
     let file = format!("oxide-{}-{}.desktop", app.id, stem.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
     let directory = drive_path(&app.install).unwrap_or_default();
     // The entry runs the program's own file: a PE is a native executable.
-    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} on the Oxide NT kernel\nExec=\"{directory}/{}\"\nPath={directory}\nTerminal=false\nCategories={}\n",
+    let args: String = entry.args.iter().map(|arg| format!(" {arg}")).collect();
+    let text = format!("[Desktop Entry]\nType=Application\nName={}\nComment=Run {} {} on the Oxide NT kernel\nExec=\"{directory}/{}\"{args}\nPath={directory}\nTerminal=false\nCategories={}\n",
         entry.name, app.name, app.version, entry.program, entry.categories);
     (file, text)
 }
