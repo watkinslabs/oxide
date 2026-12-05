@@ -41,6 +41,7 @@ fn cap_caps_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -> s
 
 fn hw_limits(_owner: sound::SoundOwnerKey) -> sound::ops::HwLimits {
     sound::ops::HwLimits::new(stream::MAX_PERIOD_BYTES, stream::BUFFER_BYTES, crate::uapi::PERIOD_ALIGN_BYTES)
+        .with_max_periods(crate::uapi::MAX_PERIODS)
 }
 
 fn hw_limits_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> sound::ops::HwLimits { hw_limits(_owner) }
@@ -50,7 +51,8 @@ fn hw_limits_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -
 fn info_flags(_owner: sound::SoundOwnerKey) -> u32 { sound::uapi::PCM_INFO_PAUSE }
 fn info_flags_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> u32 { info_flags(_owner) }
 
-fn period_bytes(_owner: sound::SoundOwnerKey) -> usize { stream::MAX_PERIOD_BYTES as usize }
+/// The fragment OSS starts from. # C: O(1)
+fn period_bytes(_owner: sound::SoundOwnerKey) -> usize { stream::DEFAULT_PERIOD_BYTES as usize }
 fn period_bytes_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> usize { period_bytes(_owner) }
 
 fn config(_owner: sound::SoundOwnerKey) -> Option<(u32, u32, u32, u32)> { None }

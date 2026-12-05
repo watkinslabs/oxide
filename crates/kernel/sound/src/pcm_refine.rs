@@ -81,6 +81,7 @@ pub(crate) struct Hw {
     period_bytes_max: u32,
     buffer_bytes_max: u32,
     byte_step: u32,
+    periods_max: u32,
     info: u32,
 }
 
@@ -100,7 +101,7 @@ impl Hw {
         Hw { access: Mask::of(access), formats: Mask::of(negotiable), rates, channels: (ch_min as u32, ch_max as u32),
             period_bytes_max: limits.max_period_bytes.max(PERIOD_BYTES_MIN),
             buffer_bytes_max: limits.max_buffer_bytes.max(PERIOD_BYTES_MIN * PERIODS_MIN),
-            byte_step: limits.byte_step.max(1), info }
+            byte_step: limits.byte_step.max(1), periods_max: limits.max_periods.max(PERIODS_MIN), info }
     }
     fn rate_list(&self) -> impl Iterator<Item = u32> + '_ {
         format::RATE_HZ.iter().enumerate().filter(|(i, _)| self.rates >> i & 1 != 0).map(|(_, hz)| *hz)
@@ -114,7 +115,7 @@ impl Hw {
             P_CHANNELS => Interval::range(self.channels.0, self.channels.1, true),
             P_RATE => Interval::range(rate.0, rate.1, false),
             P_PERIOD_BYTES => Interval::range(PERIOD_BYTES_MIN, self.period_bytes_max, false),
-            P_PERIODS => Interval::range(PERIODS_MIN, self.buffer_bytes_max / PERIOD_BYTES_MIN, true),
+            P_PERIODS => Interval::range(PERIODS_MIN, (self.buffer_bytes_max / PERIOD_BYTES_MIN).min(self.periods_max), true),
             P_BUFFER_BYTES => Interval::range(PERIOD_BYTES_MIN, self.buffer_bytes_max, true),
             P_BUFFER_SIZE | P_SAMPLE_BITS | P_FRAME_BITS => Interval { integer: true, ..Interval::any() },
             _ => Interval::any(),

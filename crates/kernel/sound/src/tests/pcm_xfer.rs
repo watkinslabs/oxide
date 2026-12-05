@@ -239,3 +239,83 @@ fn transfers_outside_a_configured_stream_are_ebadfd() {
     assert_eq!(handle(owner, 0, 0, PCM_HWSYNC, 0), ebadfd);
     remove(owner);
 }
+
+/// PipeWire's timer-driven mmap pattern against a deferred period
+/// interrupt: every 5 ms it re-reads the pointer (HWSYNC) and moves
+/// `appl_ptr` (SYNC_PTR) to keep 3/4 of the ring queued, while the card's
+/// period completions reach the core through a work item that runs late,
+/// coalesces, and can be re-queued by a completion landing between its
+/// claim and its pointer read. `stall` freezes the device position for a
+/// window while time runs on (a host that stopped feeding the device).
+/// Returns (final state, hw_ptr, frames the device really played).
+fn replay(owner: crate::SoundOwnerKey, stall: Option<(u64, u64)>) -> (u32, u64, u64) {
+    const MS: u64 = 1_000_000;
+    let rate = 44_100u64;
+    setup(owner);
+    assert_eq!(handle(owner, 0, 0, PCM_PREPARE, 0), 0);
+    let mut sync = [0u8; SYNC_PTR_SIZE];
+    let sync_appl = |sync: &mut [u8; SYNC_PTR_SIZE], appl: u64| {
+        sync.iter_mut().for_each(|b| *b = 0);
+        put32(sync, SP_FLAGS, SYNC_PTR_AVAIL_MIN);
+        sync[SP_CONTROL_APPL_PTR..SP_CONTROL_APPL_PTR + 8].copy_from_slice(&appl.to_le_bytes());
+        assert_eq!(handle(owner, 0, 0, PCM_SYNC_PTR, sync.as_mut_ptr() as u64), 0);
+    };
+    sync_appl(&mut sync, 768);
+    assert_eq!(handle(owner, 0, 0, PCM_START, 0), 0);
+    let (mut played, mut last_t, mut irqs_seen) = (0u64, 0u64, 0u64);
+    let mut work_at: Option<u64> = None;
+    let latencies = [0u64, 3, 9, 14, 2, 6];
+    let mut li = 0;
+    for t in (0..2000 * MS).step_by(MS as usize) {
+        let frozen = stall.is_some_and(|(a, b)| t >= a && t < b);
+        if !frozen { played += (t - last_t) * rate / 1_000_000_000; }
+        last_t = t;
+        crate::pcm_time::set_test_clock(TSTAMP_TYPE_MONOTONIC, t);
+        POS.store(played % BUFFER, Ordering::Release);
+        let boundaries = played / PERIOD;
+        if boundaries > irqs_seen {
+            irqs_seen = boundaries;
+            if work_at.is_none() { work_at = Some(t + latencies[li % latencies.len()] * MS); li += 1; }
+        }
+        if work_at.is_some_and(|w| t >= w) {
+            work_at = None;
+            crate::period_elapsed(owner, 0, false);
+        }
+        if t % (5 * MS) == 0 {
+            if handle(owner, 0, 0, PCM_HWSYNC, 0) != 0 { break; }
+            let hw = with(owner, 0, |p| p.rt.hw_ptr()).unwrap();
+            sync_appl(&mut sync, hw + 768);
+        }
+        if state(owner) == STATE_XRUN { break; }
+    }
+    (state(owner), with(owner, 0, |p| p.rt.hw_ptr()).unwrap(), played)
+}
+
+fn put32(buf: &mut [u8], off: usize, v: u32) { buf[off..off + 4].copy_from_slice(&v.to_le_bytes()); }
+
+#[test]
+fn a_timer_driven_mmap_writer_never_overruns_with_late_period_work() {
+    let _guard = crate::tests::test_guard();
+    let owner = install(0x610a);
+    let (state, hw, played) = replay(owner, None);
+    assert_eq!(state, STATE_RUNNING);
+    assert!(hw <= played && played - hw < PERIOD, "hw_ptr {hw} tracks the device ({played})");
+    remove(owner);
+}
+
+#[test]
+fn avail_and_commit_stay_right_across_the_boundary_wrap() {
+    let _guard = crate::tests::test_guard();
+    let owner = install(0x610b);
+    let b = crate::runtime::BOUNDARY;
+    fill_and_start(owner);
+    with(owner, 0, |p| { p.rt.set_hw_ptr(b - 100); p.rt.set_appl_ptr(b - 100 + 600); });
+    assert_eq!(with(owner, 0, |p| (p.rt.appl_ptr(), p.avail())).unwrap(), (500, BUFFER - 600), "appl wrapped, avail unchanged");
+    let mut sync = [0u8; SYNC_PTR_SIZE];
+    put32(&mut sync, SP_FLAGS, SYNC_PTR_AVAIL_MIN);
+    sync[SP_CONTROL_APPL_PTR..SP_CONTROL_APPL_PTR + 8].copy_from_slice(&(500u64 + 200).to_le_bytes());
+    assert_eq!(handle(owner, 0, 0, PCM_SYNC_PTR, sync.as_mut_ptr() as u64), 0);
+    assert_eq!(with(owner, 0, |p| p.avail()).unwrap(), BUFFER - 800);
+    assert_eq!(state(owner), STATE_RUNNING);
+    remove(owner);
+}

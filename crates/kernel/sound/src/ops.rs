@@ -20,15 +20,19 @@ pub type Caps = Option<(u64, u64, u8, u8)>;
 pub type PcmDevice = u32;
 
 /// Transfer geometry a card accepts: the largest period and buffer in bytes,
-/// and the byte step both must be multiples of (1 when the card has none).
+/// the byte step both must be multiples of (1 when the card has none), and
+/// the most periods one buffer may hold (`u32::MAX` when unbounded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HwLimits { pub max_period_bytes: u32, pub max_buffer_bytes: u32, pub byte_step: u32 }
+pub struct HwLimits { pub max_period_bytes: u32, pub max_buffer_bytes: u32, pub byte_step: u32, pub max_periods: u32 }
 
 impl HwLimits {
     /// # C: O(1)
     pub const fn new(max_period_bytes: u32, max_buffer_bytes: u32, byte_step: u32) -> Self {
-        Self { max_period_bytes, max_buffer_bytes, byte_step }
+        Self { max_period_bytes, max_buffer_bytes, byte_step, max_periods: u32::MAX }
     }
+
+    /// Bound the periods per buffer. # C: O(1)
+    pub const fn with_max_periods(mut self, max_periods: u32) -> Self { self.max_periods = max_periods; self }
     fn usable(&self) -> bool { self.max_period_bytes != 0 && self.max_buffer_bytes != 0 }
 }
 

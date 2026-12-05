@@ -70,3 +70,15 @@ fn ring_offsets_advance_and_split_at_the_wrap() {
     assert_eq!(split_at_wrap(1024, 0, 100), (100, 0));
 }
 
+
+// Provenance: HD-audio controllers take 2..32 periods per buffer; the ring
+// may be large (hundreds of KiB) and its BDL must still fit one list page.
+#[test]
+fn the_largest_ring_at_the_most_periods_fits_one_bdl_page() {
+    let buffer = 512 * 1024;
+    assert!(negotiated(buffer / 33 / 128 * 128, buffer / 33 / 128 * 128 * 33, buffer).is_none(), "33 periods");
+    let g = negotiated(buffer / 32, buffer, buffer).expect("32 periods of the largest ring");
+    assert!(build(0x1000_0000, &g).is_some_and(|e| e.len() <= BDL_MAX_ENTRIES));
+    let odd = negotiated(128 * 33, 128 * 33 * 31, buffer).expect("periods straddling pages");
+    assert!(build(0x1000_0040, &odd).is_some_and(|e| e.len() <= BDL_MAX_ENTRIES));
+}

@@ -12,13 +12,16 @@ use crate::platform::{now_ns, udelay};
 use crate::regs::Regs;
 use crate::uapi::*;
 
-/// Periods per stream buffer.
-pub const PERIODS: u32 = 4;
-/// Buffer order: `PERIODS` periods of at most a page each.
-pub const BUFFER_ORDER: u32 = 2;
+/// Buffer order: 512 KiB of contiguous DMA per stream, the largest ring
+/// whose BDL (one entry per period plus one per 4 KiB crossing) still fits
+/// the one-page list at `MAX_PERIODS` periods.
+pub const BUFFER_ORDER: u32 = 7;
 pub const BUFFER_BYTES: u32 = (hal::PAGE_SIZE_BYTES as u32) << BUFFER_ORDER;
-/// Largest period the buffer can hold while keeping `PERIODS` of them.
-pub const MAX_PERIOD_BYTES: u32 = BUFFER_BYTES / PERIODS;
+/// Largest period: half the buffer, so at least two fit.
+pub const MAX_PERIOD_BYTES: u32 = BUFFER_BYTES / 2;
+/// Geometry before the first HW_PARAMS.
+const DEFAULT_PERIODS: u32 = 4;
+pub const DEFAULT_PERIOD_BYTES: u32 = hal::PAGE_SIZE_BYTES as u32;
 
 /// Stream reset assert/deassert poll bound.
 const RESET_POLL_US: u64 = 3;
@@ -88,7 +91,7 @@ impl Stream {
                buffer_va: u64, posbuf_va: u64) -> Self {
         Self {
             index, tag, bdl_pa, bdl_va, buffer_pa, buffer_va, posbuf_va,
-            geometry: Geometry { period_bytes: MAX_PERIOD_BYTES, periods: PERIODS },
+            geometry: Geometry { period_bytes: DEFAULT_PERIOD_BYTES, periods: DEFAULT_PERIODS },
             frame_bytes: 4, format: None, write_off: 0, running: false,
             pointer: Arc::new(Pointer::new(index, posbuf_va)),
         }
