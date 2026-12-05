@@ -75,22 +75,31 @@ pub unsafe fn deliver(regs: *mut UserRegs) -> bool {
 #[inline(never)]
 unsafe fn build_dispatch_frame(task: &sched::Task, regs: *mut UserRegs) -> Result<bool, i32> {
     let Some(pending) = task.nt_exception.begin_delivery() else { return Ok(false); };
-    // A debugger sees the exception first; continued, the thread resumes
-    // where it stopped (a raised exception at its context) undispatched.
-    if let Some(arc) = sched::registry::lookup(task.tid) {
-        if let Some(status) = crate::nt_debug_object::exception(&arc, &pending.record, pending.first_chance) {
-            if crate::nt_debug_record::continues(status) {
-                if let Some(context) = pending.context.as_ref() {
-                    // SAFETY: caller's contract — `regs` is this pass's live entry frame.
-                    unsafe { resume_at(context, regs) };
-                }
-                let _ = task.nt_exception.complete_delivery();
-                return Ok(false);
-            }
+    // A debugger sees the exception first. While it holds the event the
+    // entry frame IS the thread's context: a raised exception's context is
+    // staged into it, and a debugger's `NtSetContextThread` writes it
+    // (`nt_thread_context`). Continued, the thread resumes with that frame;
+    // not handled, it is dispatched with what the debugger left.
+    let mut edited = false;
+    if let Some(arc) = sched::registry::lookup(task.tid).filter(|arc| crate::nt_debug_object::is_debugged(arc)) {
+        if let Some(context) = pending.context.as_ref() {
+            // SAFETY: caller's contract — `regs` is this pass's live entry frame.
+            unsafe { resume_at(context, regs) };
         }
+        // SAFETY: caller's contract — this pass owns the live entry frame.
+        let before = unsafe { *regs };
+        task.nt_debug_stopped.store(true, core::sync::atomic::Ordering::Release);
+        let status = crate::nt_debug_object::exception(&arc, &pending.record, pending.first_chance);
+        task.nt_debug_stopped.store(false, core::sync::atomic::Ordering::Release);
+        if status.is_some_and(crate::nt_debug_record::continues) {
+            let _ = task.nt_exception.complete_delivery();
+            return Ok(false);
+        }
+        // SAFETY: as above; the debugger's writes completed before it continued.
+        edited = !same_registers(&before, unsafe { &*regs });
     }
     // SAFETY: caller's contract — `regs` is this pass's live entry frame and no other consumer owns it.
-    let mut context = match pending.context { Some(context) => context, None => unsafe { capture(&task, regs) } };
+    let mut context = match pending.context.filter(|_| !edited) { Some(context) => context, None => unsafe { capture(&task, regs) } };
     let refuse = || decide(&pending.record, false, None).map(|_| false);
     if !sched::nt_exception::prepare_dispatch_context(&pending.record, &mut context) { return refuse(); }
     let Ok(image) = crate::nt_context_image::decode(&context) else { return refuse(); };
@@ -143,6 +152,12 @@ unsafe fn resume_at(context: &[u8; CONTEXT_BYTES], regs: *mut UserRegs) {
     }
     regs.rip = r[R::RIP];
     regs.rsp = r[R::RSP];
+}
+
+/// Whether two frames hold the same user register set. # C: O(1)
+fn same_registers(a: &UserRegs, b: &UserRegs) -> bool {
+    [a.rax, a.rcx, a.rdx, a.rbx, a.rsp, a.rbp, a.rsi, a.rdi, a.r8, a.r9, a.r10, a.r11, a.r12, a.r13, a.r14, a.r15, a.rip, a.rflags]
+        == [b.rax, b.rcx, b.rdx, b.rbx, b.rsp, b.rbp, b.rsi, b.rdi, b.r8, b.r9, b.r10, b.r11, b.r12, b.r13, b.r14, b.r15, b.rip, b.rflags]
 }
 
 /// Return the dispatcher or the termination status for an undeliverable frame.

@@ -141,6 +141,9 @@ pub(crate) fn image_mapped(task: &Arc<Task>, mm: &vmm::AddressSpace, base: u64, 
     report(task, DebugData::LoadDll { base, debug_offset, debug_size, name, file });
 }
 
+/// Whether `task`'s process is being debugged. # C: O(1)
+pub(crate) fn is_debugged(task: &Arc<Task>) -> bool { obj::debug_object(&task.thread_group).is_some() }
+
 /// Report a first- or second-chance exception and wait until a debugger
 /// continues it; the continuation status, or `None` when not debugged.
 /// # C: O(1) plus the wait; # Sleeps: yes

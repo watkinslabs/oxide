@@ -298,6 +298,7 @@ fn module_containing(cur: &sched::Task, address: u64) -> Option<(u64, u32)> {
 /// continuations and dispatchers live in a region of the kernel's own, not at
 /// an offset from any module, so every consumer looks them up by this key.
 /// # C: O(1)
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn support_root(cur: &sched::Task) -> Option<u64> {
     // SAFETY: cur is the running Task in a syscall path; its address space
     // cannot be torn down while this borrow of mm_ref is live.

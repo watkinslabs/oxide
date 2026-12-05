@@ -118,8 +118,6 @@ const MEM_TOP_DOWN: u32 = 0x100000;
 #[cfg(target_os = "oxide-kernel")]
 const MEM_WRITE_WATCH: u32 = 0x00200000;
 #[cfg(target_os = "oxide-kernel")]
-const WRITE_WATCH_FLAG_RESET: u64 = 1;
-#[cfg(target_os = "oxide-kernel")]
 const MEMORY_BASIC_INFORMATION_CLASS: u32 = 0;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_SUCCESS: u64 = 0;
@@ -138,8 +136,6 @@ const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 #[cfg(target_os = "oxide-kernel")]
 const DELETE_ACCESS: u32 = 0x0001_0000;
 const STATUS_HANDLE_NOT_CLOSABLE: u64 = 0xc000_0235;
-#[cfg(target_os = "oxide-kernel")]
-const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_SUSPEND_COUNT_EXCEEDED: u64 = 0xc000_004a;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_NOT_SAME_OBJECT: u64 = 0xc000_01ac;
@@ -170,21 +166,12 @@ const STATUS_NOT_MAPPED_DATA: u64 = 0xc000_001d;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_NOT_IMPLEMENTED: u64 = 0xc000_0002;
 #[cfg(target_os = "oxide-kernel")]
-const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
-#[cfg(target_os = "oxide-kernel")]
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
-#[cfg(target_os = "oxide-kernel")]
-const NT_CONTEXT_AMD64: u32 = 0x0010_0000;
-#[cfg(target_os = "oxide-kernel")]
-const NT_CONTEXT_CONTROL: u32 = 0x0000_0001;
-#[cfg(target_os = "oxide-kernel")]
-const NT_CONTEXT_INTEGER: u32 = 0x0000_0002;
 const THREAD_SET_CONTEXT: u32 = 0x0010;
 const SECTION_MAX_BYTES: u64 = 1 << 30;
 const SECTION_QUERY: u32 = 0x0001;
 const THREAD_TERMINATE: u32 = 0x0001;
 const THREAD_SUSPEND_RESUME: u32 = 0x0002;
-const THREAD_QUERY_INFORMATION: u32 = 0x0040;
 #[cfg(target_os = "oxide-kernel")]
 const NT_EPOCH_OFFSET_NS: u64 = 11_644_473_600_000_000_000;
 #[cfg(target_os = "oxide-kernel")]
@@ -212,7 +199,7 @@ pub(crate) fn wait_deadline(timeout: Option<syscall::UserPtr<i64>>) -> Result<u6
 }
 
 #[cfg(target_os = "oxide-kernel")]
-fn resolve_thread_target(cur: &sched::Task, raw: u64,
+pub(crate) fn resolve_thread_target(cur: &sched::Task, raw: u64,
     table: &sched::nt_object::NtHandleTable, access: u32) -> Result<alloc::sync::Arc<sched::Task>, u64> {
     if raw == CURRENT_THREAD {
         return sched::registry::lookup(cur.tid).ok_or(STATUS_INVALID_HANDLE);
@@ -348,179 +335,19 @@ fn dispatch_service(call: NtCall) -> u64 {
         return STATUS_SUCCESS;
     }
     if call.service == syscall::nt::NtService::NtGetContextThread {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        let Ok(nt::NtThreadCall::GetContext { thread, context }) = nt::decode_thread(call) else {
-            return STATUS_INVALID_PARAMETER;
-        };
-        let table = cur.thread_group.nt_handles();
-        let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-            Ok(target) => target, Err(status) => return status,
-        };
-        if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
-        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
-        // The saved PtRegs is the canonical owner for the current task. A
-        // remote task needs a scheduler-safe suspended-register snapshot,
-        // which does not exist yet; do not report another task's state.
-        if target.tid != cur.tid { return STATUS_NOT_IMPLEMENTED; }
-        let flags_addr = match context.as_u64().checked_add(48) {
-            Some(address) => address,
-            None => return STATUS_INVALID_PARAMETER,
-        };
-        let flags = match uaccess::get_user_u32(flags_addr) {
-            Ok(flags) => flags,
-            Err(_) => return STATUS_INVALID_PARAMETER,
-        };
-        let supported = NT_CONTEXT_AMD64 | NT_CONTEXT_CONTROL | NT_CONTEXT_INTEGER;
-        if flags & !(supported) != 0 { return STATUS_NOT_IMPLEMENTED; }
         #[cfg(target_arch = "x86_64")]
-        {
-            let frame = hal_x86_64::current_pt_regs();
-            if frame.is_null() { return STATUS_ACCESS_DENIED; }
-            let f = unsafe { &*frame };
-            let put = |offset: u64, value: u64| {
-                uaccess::put_user_u64(context.as_u64().checked_add(offset).ok_or(() )?, value).map_err(|_| ())
-            };
-            if flags & NT_CONTEXT_INTEGER != 0 {
-                for (offset, value) in [(160, f.rax), (168, f.rcx), (176, f.rdx), (184, f.rbx),
-                    (200, f.rbp), (208, f.rsi), (216, f.rdi), (224, f.r8), (232, f.r9),
-                    (240, f.r10), (248, f.r11), (256, f.r12), (264, f.r13), (272, f.r14),
-                    (280, f.r15)] {
-                    if put(offset, value).is_err() { return STATUS_INVALID_PARAMETER; }
-                }
-            }
-            if flags & NT_CONTEXT_CONTROL != 0 {
-                for (offset, value) in [(192, f.rsp), (288, f.rip), (104, f.rflags),
-                    (56, f.cs), (96, f.ss)] {
-                    if put(offset, value).is_err() { return STATUS_INVALID_PARAMETER; }
-                }
-            }
-        }
+        { return crate::nt_thread_context::get(call); }
         #[cfg(not(target_arch = "x86_64"))]
         { return STATUS_NOT_IMPLEMENTED; }
-        #[cfg(target_arch = "x86_64")]
-        {
-            if uaccess::put_user_u32(flags_addr, flags).is_err() {
-                return STATUS_INVALID_PARAMETER;
-            }
-            return STATUS_SUCCESS;
-        }
     }
     if call.service == syscall::nt::NtService::NtSetContextThread {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        let Ok(nt::NtThreadCall::SetContext { thread, context }) = nt::decode_thread(call) else {
-            return STATUS_INVALID_PARAMETER;
-        };
-        let table = cur.thread_group.nt_handles();
-        let target = match resolve_thread_target(&cur, thread, &table, THREAD_QUERY_INFORMATION) {
-            Ok(target) => target, Err(status) => return status,
-        };
-        if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
-        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
-        // A remote task needs its scheduler-owned stopped-register snapshot;
-        // mutating a live task's frame from another CPU would race return.
-        if target.tid != cur.tid { return STATUS_NOT_IMPLEMENTED; }
-        let flags_addr = match context.as_u64().checked_add(48) {
-            Some(address) => address,
-            None => return STATUS_INVALID_PARAMETER,
-        };
-        let flags = match uaccess::get_user_u32(flags_addr) {
-            Ok(flags) => flags,
-            Err(_) => return STATUS_INVALID_PARAMETER,
-        };
-        let supported = NT_CONTEXT_AMD64 | NT_CONTEXT_CONTROL | NT_CONTEXT_INTEGER;
-        if flags & !supported != 0 { return STATUS_NOT_IMPLEMENTED; }
         #[cfg(target_arch = "x86_64")]
-        {
-            let frame = hal_x86_64::current_pt_regs();
-            if frame.is_null() { return STATUS_ACCESS_DENIED; }
-            // SAFETY: this is the active task's live syscall frame; the NT
-            // entry cannot schedule before these field updates complete.
-            let f = unsafe { &mut *frame };
-            let get = |offset: u64| -> Result<u64, ()> {
-                uaccess::get_user_u64(context.as_u64().checked_add(offset).ok_or(())?).map_err(|_| ())
-            };
-            if flags & NT_CONTEXT_INTEGER != 0 {
-                for (offset, slot) in [(160, &mut f.rax), (168, &mut f.rcx), (176, &mut f.rdx), (184, &mut f.rbx),
-                    (200, &mut f.rbp), (208, &mut f.rsi), (216, &mut f.rdi), (224, &mut f.r8), (232, &mut f.r9),
-                    (240, &mut f.r10), (248, &mut f.r11), (256, &mut f.r12), (264, &mut f.r13), (272, &mut f.r14),
-                    (280, &mut f.r15)] {
-                    *slot = match get(offset) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-                }
-            }
-            if flags & NT_CONTEXT_CONTROL != 0 {
-                let rip = match get(288) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-                let rsp = match get(192) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-                let rflags = match get(104) { Ok(value) => value, Err(_) => return STATUS_INVALID_PARAMETER };
-                if hal::UserVirtAddr::new(rip).is_none() || hal::UserVirtAddr::new(rsp).is_none()
-                    || rflags & 0x2 == 0 || rflags & 0x3000 != 0 { return STATUS_INVALID_PARAMETER; }
-                f.rip = rip; f.rsp = rsp; f.rflags = rflags;
-            }
-            return STATUS_SUCCESS;
-        }
+        { return crate::nt_thread_context::set(call); }
         #[cfg(not(target_arch = "x86_64"))]
         { return STATUS_NOT_IMPLEMENTED; }
     }
-    if matches!(call.service, syscall::nt::NtService::NtQueueApcThread
-        | syscall::nt::NtService::NtQueueApcThreadEx2) {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        let table = cur.thread_group.nt_handles();
-        let (thread, routine, argument1, argument2, argument3, flags) =
-            if call.service == syscall::nt::NtService::NtQueueApcThread {
-                (call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, 0)
-            } else {
-                // NtQueueApcThreadEx2(ThreadHandle, ReserveHandle, ApcFlags,
-                // ApcRoutine, ApcArgument1, ApcArgument2, ApcArgument3).
-                // The seventh word is read only after the tagged entry has
-                // selected the NT path and the first six words are present.
-                let Some(argument3) = stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
-                // No native reserve-object owner exists yet. An arbitrary
-                // live handle must not be accepted as an APC reserve object.
-                if call.args.a1 != 0 { return STATUS_NOT_SUPPORTED; }
-                (call.args.a0, call.args.a3, call.args.a4, call.args.a5, argument3, call.args.a2 as u32)
-            };
-        if call.service == syscall::nt::NtService::NtQueueApcThreadEx2 {
-            match sched::nt_apc::validate_queue_flags(flags) {
-                Ok(()) => {}
-                Err(sched::nt_apc::QueueFlagsError::Unknown) => return STATUS_INVALID_PARAMETER,
-                Err(sched::nt_apc::QueueFlagsError::CallbackDataContext) => return STATUS_NOT_SUPPORTED,
-            }
-        }
-        if routine == 0 { return STATUS_INVALID_PARAMETER; }
-        let target = match resolve_thread_target(&cur, thread, &table, THREAD_SET_CONTEXT) {
-            Ok(target) => target, Err(status) => return status,
-        };
-        if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
-        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
-        let apc = sched::nt_apc::Apc { routine, argument1, argument2, argument3, flags };
-        if target.nt_apc_queue.push(apc).is_err() { return STATUS_NO_MEMORY; }
-        // Queueing an APC is also a scheduler wakeup event for an alertable
-        // target. Delivery itself belongs to the architecture-specific
-        // user-return path and consumes the retained record there.
-        sched::live::wake_if_sleeping(&target);
-        return STATUS_SUCCESS;
-    }
-    if call.service == syscall::nt::NtService::NtGetWriteWatch {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 != CURRENT_PROCESS { return STATUS_INVALID_PARAMETER; }
-        if call.args.a1 & !WRITE_WATCH_FLAG_RESET != 0 || call.args.a3 == 0 || call.args.a4 == 0 || call.args.a5 == 0 { return STATUS_INVALID_PARAMETER; }
-        let Some(granularity) = stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
-        let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
-        let (base, size) = match elf_load::nt_memory::normalize_protection_range(call.args.a2, call.args.a3) {
-            Ok(range) => range, Err(_) => return STATUS_INVALID_PARAMETER,
-        };
-        let cap = match uaccess::get_user_u64(call.args.a5) { Ok(n) if n != 0 && n <= usize::MAX as u64 => n as usize, _ => return STATUS_INVALID_PARAMETER };
-        let pages = match mm.query_write_watch(base.as_u64(), size, cap, call.args.a1 & WRITE_WATCH_FLAG_RESET != 0) {
-            Ok(pages) => pages, Err(vmm::Error::Inval) => return STATUS_INVALID_PARAMETER, Err(_) => return STATUS_NO_MEMORY,
-        };
-        if crate::userbuf::validate_user_buf_writable(granularity, 4, 4).is_err() || uaccess::put_user_u32(granularity, hal::PAGE_SIZE_BYTES as u32).is_err() { return STATUS_ACCESS_VIOLATION; }
-        if crate::userbuf::validate_user_buf_writable(call.args.a4, (pages.len() * 8) as u64, 8).is_err() { return STATUS_ACCESS_VIOLATION; }
-        for (i, page) in pages.iter().enumerate() { if uaccess::put_user_u64(call.args.a4 + (i as u64) * 8, *page).is_err() { return STATUS_ACCESS_VIOLATION; } }
-        if uaccess::put_user_u64(call.args.a5, pages.len() as u64).is_err() { return STATUS_ACCESS_VIOLATION; }
-        return STATUS_SUCCESS;
-    }
+    if let Some(status) = crate::nt_apc_queue::dispatch(call) { return status; }
+    if let Some(status) = crate::nt_write_watch::dispatch(call) { return status; }
     if call.service == syscall::nt::NtService::NtYieldExecution {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
@@ -534,31 +361,6 @@ fn dispatch_service(call: NtCall) -> u64 {
             cur.nivcsw.load(core::sync::atomic::Ordering::Acquire),
         );
         return crate::nt_yield::status(before, after);
-    }
-    if call.service == syscall::nt::NtService::NtSetInformationVirtualMemory {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        // Six declared arguments: process, class, range count, range array,
-        // information buffer, information length. The last is a ULONG in a
-        // frame word; the count beside it is pointer-sized.
-        let length = stack_argument(crate::nt_memory_args::SET_INFORMATION_MEMORY_LENGTH_ARG).unwrap_or(0);
-        if let Some(status) = crate::nt_memory_args::set_information_refusal(call.args.a1, call.args.a2, call.args.a4, length) {
-            return status;
-        }
-        if call.args.a3 == 0 { return STATUS_ACCESS_VIOLATION; }
-        // A prefetch names memory to make resident. Every range is validated
-        // before any of them is acted on, and a hint that this kernel's
-        // fault path satisfies on demand leaves the ranges as they were.
-        let mut index = 0u64;
-        while index < call.args.a2 {
-            let Some(address) = crate::nt_memory_args::range_entry_bytes_address(call.args.a3, index) else {
-                return STATUS_ACCESS_VIOLATION;
-            };
-            let Ok(bytes) = uaccess::get_user_u64(address) else { return STATUS_ACCESS_VIOLATION; };
-            if let Some(status) = crate::nt_memory_args::range_entry_refusal(bytes) { return status; }
-            index += 1;
-        }
-        return STATUS_SUCCESS;
     }
     if call.service == syscall::nt::NtService::NtSetSystemTime {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
@@ -581,22 +383,6 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
         }
         return crate::nt_system_time::set_status(old, requested);
-    }
-    if call.service == syscall::nt::NtService::NtResetWriteWatch {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 != CURRENT_PROCESS || call.args.a1 == 0 || call.args.a2 == 0 {
-            return STATUS_INVALID_PARAMETER;
-        }
-        let Some(end) = call.args.a1.checked_add(call.args.a2) else { return STATUS_INVALID_PARAMETER; };
-        // SAFETY: this syscall runs on the current task; cloning its mm pins
-        // the VMA tree for the duration of the read-only validation.
-        let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
-        let Some(base) = hal::UserVirtAddr::new(call.args.a1) else { return STATUS_INVALID_PARAMETER; };
-        let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
-        if end > vma.end.as_u64() { return STATUS_INVALID_PARAMETER; }
-        // The VMM has not yet acquired a per-page write-watch owner. Do not
-        // report success for an operation that would leave dirty state intact.
-        return STATUS_NOT_IMPLEMENTED;
     }
     if call.service == syscall::nt::NtService::NtImpersonateAnonymousToken {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
@@ -1196,53 +982,5 @@ fn dispatch_service(call: NtCall) -> u64 {
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_an_error_status_inside_the_report_budget_is_traced() {
-        // The four statuses the load sequence can answer with.
-        assert!(status_reportable(0xc000_000d, 0), "an invalid-parameter refusal is reported");
-        assert!(status_reportable(0xc000_0034, 0), "a name-not-found refusal is reported");
-        assert!(!status_reportable(0, 0), "success is not a refusal");
-        assert!(!status_reportable(0x4000_0003, 0), "a view away from the preferred base is not a refusal");
-        assert!(!status_reportable(0x8000_0005, 0), "a warning left a usable result behind");
-        assert!(status_reportable(0xc000_000d, MAX_REPORTED_STATUSES - 1));
-        assert!(!status_reportable(0xc000_000d, MAX_REPORTED_STATUSES), "the budget bounds the burst");
-    }
-
-    #[test]
-    fn untagged_linux_entry_is_not_an_nt_call() {
-        let args = SyscallArgs { a0: 1, a1: 2, a2: 3, a3: 4, a4: 5, a5: 6 };
-        assert_eq!(decode_entry(0, args), None);
-        assert_eq!(decode_entry(9, args), None);
-    }
-    #[test]
-    fn tagged_entry_preserves_the_abi_register_block() {
-        let args = SyscallArgs { a0: 1, a1: 2, a2: 3, a3: 4, a4: 5, a5: 6 };
-        let call = decode_entry(nt::NT_SERVICE_NAMESPACE | 0, args).unwrap();
-        assert_eq!(call.service, nt::NtService::AllocateVirtualMemory);
-        assert_eq!(call.args, args);
-    }
-    #[test]
-    fn map_view_ex_allows_ignored_parameters_when_count_is_zero() {
-        assert!(map_view_ex_parameters_admitted(0, 0));
-        assert!(map_view_ex_parameters_admitted(0x1000, 0));
-        assert!(!map_view_ex_parameters_admitted(0, 1));
-    }
-    #[test]
-    fn the_extended_parameter_count_is_the_low_half_of_its_frame_word() {
-        // The ninth argument is a ULONG stored into a frame word with a
-        // 32-bit store; a caller passing no extended parameters leaves the
-        // word's upper half holding whatever the frame held before it.
-        assert!(map_view_ex_parameters_admitted(0, 0x7fff_1234_0000_0000),
-            "a zero count under a stale upper half is still no extended parameters");
-        assert!(!map_view_ex_parameters_admitted(0x2000, 0x7fff_1234_0000_0001),
-            "one real entry is still refused");
-    }
-    #[test]
-    fn create_section_ex_ignores_parameter_pointer_and_count() {
-        assert!(create_section_ex_parameters_admitted(0, 0));
-        assert!(create_section_ex_parameters_admitted(0, 1));
-        assert!(create_section_ex_parameters_admitted(0x1000, 1));
-    }
-}
+#[path = "nt_dispatch/tests.rs"]
+mod tests;
