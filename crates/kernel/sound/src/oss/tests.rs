@@ -23,7 +23,7 @@ fn info_flags(_owner: crate::SoundOwnerKey) -> u32 { crate::uapi::PCM_INFO_PAUSE
 fn pause(_owner: crate::SoundOwnerKey, _pause: bool) -> bool { true }
 fn no_pointer(_owner: crate::SoundOwnerKey) -> Option<u64> { None }
 fn start_only(_owner: crate::SoundOwnerKey, start: bool) -> bool { start }
-fn submit(_owner: crate::SoundOwnerKey, b: &[u8]) -> usize { b.len() }
+fn copy(_owner: crate::SoundOwnerKey, _off: u64, _b: &[u8]) -> bool { true }
 fn recv(_owner: crate::SoundOwnerKey, b: &mut [u8]) -> usize { b.len() }
 
 static LAST_PERIOD: AtomicU32 = AtomicU32::new(0);
@@ -32,14 +32,14 @@ static LAST_BUFFER: AtomicU32 = AtomicU32::new(0);
 static STOP_FAIL_OPS: crate::ops::SoundOps = crate::ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags: info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: no_pointer, cap_pointer: no_pointer,
     config: cfg, pcm_caps: caps, cap_caps: caps, period_bytes: period,
-    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: start_only, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: start_only, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: start_only, cap_hw_free: yes, pcm_recv: recv,
 };
 
 static GEOM_OPS: crate::ops::SoundOps = crate::ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags: info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: no_pointer, cap_pointer: no_pointer,
     config: cfg, pcm_caps: caps, cap_caps: caps, period_bytes: period,
-    pcm_hw_params: hw_params_record, pcm_prepare: yes, pcm_trigger: start_only, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_hw_params: hw_params_record, pcm_prepare: yes, pcm_trigger: start_only, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params_record, cap_prepare: yes, cap_trigger: start_only, cap_hw_free: yes, pcm_recv: recv,
 };
 
@@ -51,12 +51,14 @@ fn parameter_change_does_not_clear_running_state_when_reset_fails() {
     let _guard = crate::tests::test_guard();
     let owner = key(0x7100);
     unregister_card(owner);
+    crate::pcm::unregister_card(owner);
     let _ = crate::ops::clear(owner);
     let _ = crate::cancel_card_reservation(owner);
 
     assert!(crate::reserve_card(owner));
     assert!(crate::ops::register(owner, &STOP_FAIL_OPS));
     register_card(owner);
+    crate::pcm::register_card(owner);
 
     let getfmts_req = (2u64 << 30) | (4u64 << 16) | ((b'P' as u64) << 8) | 11;
     let mut fmts = 0u32;
@@ -93,6 +95,7 @@ fn parameter_change_does_not_clear_running_state_when_reset_fails() {
     }
 
     unregister_card(owner);
+    crate::pcm::unregister_card(owner);
     let _ = crate::ops::clear(owner);
     let _ = crate::cancel_card_reservation(owner);
 }
@@ -102,6 +105,7 @@ fn fragment_ioctl_sets_backend_period_and_space_geometry() {
     let _guard = crate::tests::test_guard();
     let owner = key(0x7101);
     unregister_card(owner);
+    crate::pcm::unregister_card(owner);
     let _ = crate::ops::clear(owner);
     let _ = crate::cancel_card_reservation(owner);
     LAST_PERIOD.store(0, Ordering::SeqCst);
@@ -110,6 +114,7 @@ fn fragment_ioctl_sets_backend_period_and_space_geometry() {
     assert!(crate::reserve_card(owner));
     assert!(crate::ops::register(owner, &GEOM_OPS));
     register_card(owner);
+    crate::pcm::register_card(owner);
 
     let setfragment_req = (1u64 << 30) | (4u64 << 16) | ((b'P' as u64) << 8) | 14;
     let getblksize_req = (2u64 << 30) | (4u64 << 16) | ((b'P' as u64) << 8) | 4;
@@ -136,6 +141,7 @@ fn fragment_ioctl_sets_backend_period_and_space_geometry() {
     assert_eq!(handle(owner, false, subdivide_req, (&mut subdivide as *mut u32) as u64), test_err(Errno::Einval));
 
     unregister_card(owner);
+    crate::pcm::unregister_card(owner);
     let _ = crate::ops::clear(owner);
     let _ = crate::cancel_card_reservation(owner);
 }
@@ -145,6 +151,7 @@ fn subdivide_ioctl_updates_fragment_size_once() {
     let _guard = crate::tests::test_guard();
     let owner = key(0x7102);
     unregister_card(owner);
+    crate::pcm::unregister_card(owner);
     let _ = crate::ops::clear(owner);
     let _ = crate::cancel_card_reservation(owner);
     LAST_PERIOD.store(0, Ordering::SeqCst);
@@ -153,6 +160,7 @@ fn subdivide_ioctl_updates_fragment_size_once() {
     assert!(crate::reserve_card(owner));
     assert!(crate::ops::register(owner, &GEOM_OPS));
     register_card(owner);
+    crate::pcm::register_card(owner);
 
     let subdivide_req = (3u64 << 30) | (4u64 << 16) | ((b'P' as u64) << 8) | 10;
     let getblksize_req = (2u64 << 30) | (4u64 << 16) | ((b'P' as u64) << 8) | 4;
@@ -178,6 +186,7 @@ fn subdivide_ioctl_updates_fragment_size_once() {
     assert_eq!(handle(owner, false, subdivide_req, (&mut subdivide as *mut u32) as u64), test_err(Errno::Einval));
 
     unregister_card(owner);
+    crate::pcm::unregister_card(owner);
     let _ = crate::ops::clear(owner);
     let _ = crate::cancel_card_reservation(owner);
 }
@@ -187,11 +196,13 @@ fn missing_ops_do_not_report_fake_fragment_size() {
     let _guard = crate::tests::test_guard();
     let owner = key(0x7103);
     unregister_card(owner);
+    crate::pcm::unregister_card(owner);
     let _ = crate::ops::clear(owner);
     let _ = crate::cancel_card_reservation(owner);
 
     assert!(crate::reserve_card(owner));
     register_card(owner);
+    crate::pcm::register_card(owner);
 
     let getblksize_req = (2u64 << 30) | (4u64 << 16) | ((b'P' as u64) << 8) | 4;
     let getospace_req = (2u64 << 30) | (16u64 << 16) | ((b'P' as u64) << 8) | 12;
@@ -202,5 +213,6 @@ fn missing_ops_do_not_report_fake_fragment_size() {
     assert_eq!(handle(owner, false, getospace_req, space.as_mut_ptr() as u64), test_err(Errno::Enodev));
 
     unregister_card(owner);
+    crate::pcm::unregister_card(owner);
     let _ = crate::cancel_card_reservation(owner);
 }

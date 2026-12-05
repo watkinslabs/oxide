@@ -13,7 +13,7 @@ fn pointer(_owner: crate::SoundOwnerKey) -> Option<u64> { Some(POS.load(Ordering
 static OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, hw_limits: limits, info_flags, pcm_pause: pause, pcm_drain: yes, pcm_pointer: pointer, cap_pointer: pointer,
     config: cfg, pcm_caps: caps, cap_caps: caps, period_bytes: period,
-    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: trigger, cap_hw_free: yes, pcm_recv: recv,
 };
 
@@ -54,7 +54,16 @@ fn start(owner: crate::SoundOwnerKey, capture_side: bool) {
     POS.store(0, Ordering::Release);
     at(0);
     let h = if capture_side { capture::handle } else { pcm::handle };
+    if !capture_side { pcm::test_setup(owner, 0); }
     assert_eq!(h(owner, 0, 0, uapi::PCM_PREPARE, 0), 0);
+    if !capture_side {
+        // These cases watch the pointer on an unfed ring, which would
+        // otherwise overrun into XRUN at the first full ring of free space.
+        let mut sw = [0u8; uapi::SW_PARAMS_SIZE];
+        put_u64(&mut sw, uapi::SWP_AVAIL_MIN, 1);
+        put_u64(&mut sw, uapi::SWP_STOP_THRESHOLD, crate::runtime::BOUNDARY);
+        assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_SW_PARAMS, sw.as_mut_ptr() as u64), 0);
+    }
     assert_eq!(h(owner, 0, 0, uapi::PCM_START, 0), 0);
 }
 
@@ -106,6 +115,7 @@ fn period_elapsed_wakes_pollers_and_poll_follows_avail_min() {
     start(owner, false);
     let mut sw = [0u8; uapi::SW_PARAMS_SIZE];
     put_u64(&mut sw, uapi::SWP_AVAIL_MIN, PERIOD);
+    put_u64(&mut sw, uapi::SWP_STOP_THRESHOLD, crate::runtime::BOUNDARY);
     assert_eq!(pcm::handle(owner, 0, 0, uapi::PCM_SW_PARAMS, sw.as_mut_ptr() as u64), 0);
     let mut sync = [0u8; uapi::SYNC_PTR_SIZE];
     put_u64(&mut sync, uapi::SP_CONTROL_APPL_PTR, BUFFER);

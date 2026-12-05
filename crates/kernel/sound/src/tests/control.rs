@@ -23,13 +23,13 @@ fn yes(_owner: crate::SoundOwnerKey) -> bool { true }
 fn pause(_owner: crate::SoundOwnerKey, _pause: bool) -> bool { true }
 fn no_pointer(_owner: crate::SoundOwnerKey) -> Option<u64> { None }
 fn trigger(_owner: crate::SoundOwnerKey, _start: bool) -> bool { true }
-fn submit(_owner: crate::SoundOwnerKey, b: &[u8]) -> usize { b.len() }
+fn copy(_owner: crate::SoundOwnerKey, _off: u64, _b: &[u8]) -> bool { true }
 fn recv(_owner: crate::SoundOwnerKey, b: &mut [u8]) -> usize { b.len() }
 
 static TEST_OPS: ops::SoundOps = ops::SoundOps {
     identity: ident, config: cfg, pcm_caps: caps, cap_caps: caps, hw_limits: limits, info_flags: info_flags, period_bytes: period,
     pcm_hw_params: hw_params, pcm_prepare: yes, pcm_trigger: trigger, pcm_pause: pause, pcm_drain: yes,
-    pcm_pointer: no_pointer, pcm_hw_free: yes, pcm_submit: submit,
+    pcm_pointer: no_pointer, pcm_hw_free: yes, pcm_copy: copy,
     cap_hw_params: hw_params, cap_prepare: yes, cap_trigger: trigger, cap_pointer: no_pointer,
     cap_hw_free: yes, pcm_recv: recv,
 };
@@ -114,12 +114,13 @@ fn control_pcm_info_reports_playback_and_capture_streams() {
     assert_eq!(handle(owner, 3, CTL_PCM_INFO, info.as_mut_ptr() as u64), 0);
     assert_eq!(u32_at(&info, PI_STREAM), STREAM_PLAYBACK as u32);
     assert_eq!(u32_at(&info, PI_CARD), 3);
-    assert_eq!(crate::identity::trim(&info[PI_NAME..PI_NAME + 80]), b"HDA Analog Playback");
+    assert_eq!(crate::identity::trim(&info[PI_NAME..PI_NAME + 80]), b"HDA Analog", "the PCM device's own name");
+    assert_eq!(crate::identity::trim(&info[PI_ID..PI_ID + 64]), b"HDA Analog", "the id defaults to the name");
 
     info.fill(0);
     put_u32(&mut info, PI_STREAM, STREAM_CAPTURE as u32);
     assert_eq!(handle(owner, 3, CTL_PCM_INFO, info.as_mut_ptr() as u64), 0);
-    assert_eq!(crate::identity::trim(&info[PI_NAME..PI_NAME + 80]), b"HDA Analog Capture");
+    assert_eq!(crate::identity::trim(&info[PI_NAME..PI_NAME + 80]), b"HDA Analog", "both directions share it");
 
     info.fill(0);
     put_u32(&mut info, PI_STREAM, 99);
@@ -222,6 +223,9 @@ fn tlv_read_returns_the_db_scale_and_refuses_a_short_buffer() {
     assert_eq!(u32_at(&tlv, CTL_TLV_DATA + 12), 75 | CTL_TLV_DB_SCALE_MUTE);
 
     put_u32(&mut tlv, CTL_TLV_LENGTH, 4);
+    assert_eq!(handle(owner, 0, CTL_TLV_READ, tlv.as_mut_ptr() as u64),
+               -(Errno::Einval.as_i32() as i64), "no room for the type and length words");
+    put_u32(&mut tlv, CTL_TLV_LENGTH, 12);
     assert_eq!(handle(owner, 0, CTL_TLV_READ, tlv.as_mut_ptr() as u64),
                -(Errno::Enomem.as_i32() as i64));
     disarm(owner);

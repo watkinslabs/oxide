@@ -197,3 +197,24 @@ fn a_stepped_card_commits_a_buffer_of_whole_periods() {
     let r = refine_params(&b, &unstepped, true).ok().flatten().expect("the unstepped card commits");
     assert_ne!(r.buffer_bytes % r.period_bytes, 0, "the failure the step exists to prevent");
 }
+
+/// A card that takes at most 32 periods: a request for more is refused, and
+/// a large buffer chosen freely keeps whole periods within the limit.
+#[test]
+fn the_card_period_limit_bounds_periods() {
+    let capped = Hw::new(1 << FMT_S16_LE, RATES_44_48, 2, 2,
+        &Limits::new(256 * 1024, 512 * 1024, 128).with_max_periods(32), PCM_INFO_MMAP | PCM_INFO_MMAP_VALID);
+    let mut raw = [0u8; HW_PARAMS_SIZE];
+    let b = record(&mut raw);
+    let mut p = Params::any();
+    p.set_iv(P_PERIODS, Interval::range(33, 33, true));
+    p.store(&b);
+    assert!(refine_params(&b, &capped, false).is_err());
+    let mut p = Params::any();
+    p.set_iv(P_RATE, Interval::range(48_000, 48_000, true));
+    p.set_iv(P_BUFFER_SIZE, Interval::range(65_536, 65_536, true));
+    p.store(&b);
+    let r = refine_params(&b, &capped, true).unwrap().unwrap();
+    assert_eq!(r.buffer_frames, 65_536);
+    assert!(r.buffer_frames / r.period_frames <= 32);
+}

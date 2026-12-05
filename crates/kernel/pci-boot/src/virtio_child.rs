@@ -356,7 +356,7 @@ impl virtio::VirtioChildDriverOps<VirtioChildSession> for VirtioSndOps {
     }
 
     fn probe_child(
-        _parent: &alloc::sync::Arc<drv::Device>,
+        parent: &alloc::sync::Arc<drv::Device>,
         session: &mut VirtioChildSession,
     ) -> drv::KResult<()> {
         let device_key = session.device_key();
@@ -366,6 +366,9 @@ impl virtio::VirtioChildDriverOps<VirtioChildSession> for VirtioSndOps {
         let sp = match drv_virtio_snd::install(drv_virtio_snd::SndInstall {
             device_key,
             resources,
+            parent_bus: parent.parent_bus,
+            parent_addr: parent.parent_addr.clone().unwrap_or_default(),
+            name: alloc::string::String::from(session.device_addr()),
         }) {
             Some(sp) => sp,
             None => return Err(drv::Error::ProbeFailed),

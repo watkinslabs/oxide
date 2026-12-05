@@ -103,8 +103,10 @@ pub fn install(p: SndInstall) -> Option<SndProbe> {
         drop(g);
         return None;
     }
+    let longname = crate::identity::longname(p.parent_bus, &p.parent_addr, &p.name);
     g.push(Ctx {
         device_key: p.device_key,
+        longname,
         controlq: Some(controlq),
         hhdm: p.resources.hhdm,
         cfg_va: p.resources.cfg_va,

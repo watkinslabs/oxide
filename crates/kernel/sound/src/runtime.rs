@@ -2,9 +2,13 @@
 //! and `avail_min`. Every change goes through here, so the mmapped status
 //! page always shows the current state and hardware pointer, and once the
 //! control page is mapped it is the application pointer's only home (userspace
-//! advances it there without a system call).
+//! advances it there without a system call). Every state change and every
+//! hardware-pointer advance wakes the substream's sleepers.
+
+use alloc::sync::Arc;
 
 use crate::mmap::{Pages, Status};
+use crate::pcm_sleep::Sleep;
 use crate::pcm_hwptr::{Geometry, Tracker};
 use crate::pcm_time::PcmTime;
 use crate::uapi::{STATE_OPEN, STATE_RUNNING};
@@ -20,12 +24,13 @@ pub(crate) struct Runtime {
     hw: Tracker,
     pub time: PcmTime,
     pages: Pages,
+    sleep: Arc<Sleep>,
 }
 
 impl Runtime {
     /// # C: O(1)
     pub(crate) fn new() -> Self {
-        Self { state: STATE_OPEN, hw_ptr: 0, appl_ptr: 0, avail_min: 1, hw: Tracker::default(), time: PcmTime::new(), pages: Pages::default() }
+        Self { state: STATE_OPEN, hw_ptr: 0, appl_ptr: 0, avail_min: 1, hw: Tracker::default(), time: PcmTime::new(), pages: Pages::default(), sleep: Arc::new(Sleep::new()) }
     }
 
     /// # C: O(1)
@@ -34,6 +39,8 @@ impl Runtime {
     pub(crate) fn hw_ptr(&self) -> u64 { self.hw_ptr }
     /// # C: O(1)
     pub(crate) fn appl_ptr(&self) -> u64 { self.pages.appl_ptr().unwrap_or(self.appl_ptr) % BOUNDARY }
+    /// The substream's sleep, held by a transfer across its wait. # C: O(1)
+    pub(crate) fn sleep(&self) -> Arc<Sleep> { self.sleep.clone() }
     /// # C: O(1)
     pub(crate) fn avail_min(&self) -> u64 { self.pages.avail_min().unwrap_or(self.avail_min) }
 
@@ -43,6 +50,7 @@ impl Runtime {
         if state == STATE_RUNNING && self.state != STATE_RUNNING { self.start_clock(); }
         self.state = state;
         self.publish();
+        self.sleep.wake();
     }
 
     /// # C: O(1)
@@ -75,7 +83,7 @@ impl Runtime {
     pub(crate) fn update_hw_ptr(&mut self, pos: u64, g: Geometry, elapsed: bool) -> bool {
         let now = crate::pcm_time::monotonic_ns();
         match self.hw.advance(self.hw_ptr, pos, g, elapsed, now) {
-            Some(hw) => { self.set_hw_ptr(hw); true }
+            Some(hw) => { self.set_hw_ptr(hw); self.sleep.wake(); true }
             None => false,
         }
     }

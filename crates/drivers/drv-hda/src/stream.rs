@@ -12,18 +12,21 @@ use crate::platform::{now_ns, udelay};
 use crate::regs::Regs;
 use crate::uapi::*;
 
-/// Periods per stream buffer.
-pub const PERIODS: u32 = 4;
-/// Buffer order: `PERIODS` periods of at most a page each.
-pub const BUFFER_ORDER: u32 = 2;
+/// Buffer order: 512 KiB of contiguous DMA per stream, the largest ring
+/// whose BDL (one entry per period plus one per 4 KiB crossing) still fits
+/// the one-page list at `MAX_PERIODS` periods.
+pub const BUFFER_ORDER: u32 = 7;
 pub const BUFFER_BYTES: u32 = (hal::PAGE_SIZE_BYTES as u32) << BUFFER_ORDER;
-/// Largest period the buffer can hold while keeping `PERIODS` of them.
-pub const MAX_PERIOD_BYTES: u32 = BUFFER_BYTES / PERIODS;
+/// Largest period: half the buffer, so at least two fit.
+pub const MAX_PERIOD_BYTES: u32 = BUFFER_BYTES / 2;
+/// Geometry before the first HW_PARAMS.
+const DEFAULT_PERIODS: u32 = 4;
+pub const DEFAULT_PERIOD_BYTES: u32 = hal::PAGE_SIZE_BYTES as u32;
 
 /// Stream reset assert/deassert poll bound.
 const RESET_POLL_US: u64 = 3;
 const RESET_TIMEOUT_NS: u64 = 300_000;
-/// How long a transfer waits for the hardware to free ring space.
+/// How long a capture read waits for the hardware to fill ring space.
 const XFER_TIMEOUT_NS: u64 = 500_000_000;
 
 /// The hardware read position of one stream descriptor, readable without
@@ -75,7 +78,8 @@ pub struct Stream {
     /// Stream format word programmed at the last setup, which PREPARE
     /// reprograms after resetting the descriptor.
     pub format: Option<u16>,
-    /// Byte offset the driver has filled to.
+    /// Capture: byte offset the reader has consumed to. Playback positions
+    /// belong to the sound core.
     pub write_off: u32,
     pub running: bool,
     pub pointer: Arc<Pointer>,
@@ -87,7 +91,7 @@ impl Stream {
                buffer_va: u64, posbuf_va: u64) -> Self {
         Self {
             index, tag, bdl_pa, bdl_va, buffer_pa, buffer_va, posbuf_va,
-            geometry: Geometry { period_bytes: MAX_PERIOD_BYTES, periods: PERIODS },
+            geometry: Geometry { period_bytes: DEFAULT_PERIOD_BYTES, periods: DEFAULT_PERIODS },
             frame_bytes: 4, format: None, write_off: 0, running: false,
             pointer: Arc::new(Pointer::new(index, posbuf_va)),
         }
@@ -188,32 +192,14 @@ impl Stream {
         true
     }
 
-    /// Copy `bytes` into the ring, waiting for the hardware to make room.
-    /// Returns the count accepted, which is short only on timeout.
-    /// # C: O(bytes) plus the wait for ring space
-    pub fn write(&mut self, regs: &Regs, bytes: &[u8]) -> usize {
+    /// Copy application bytes into the ring at byte offset `off`; the sound
+    /// core chose the span from its pointers, so nothing here waits. False
+    /// when the span leaves the ring. # C: O(bytes)
+    pub fn copy(&self, off: u32, bytes: &[u8]) -> bool {
         let size = self.geometry.buffer_bytes();
-        if size == 0 { return 0; }
-        let mut done = 0usize;
-        let deadline = now_ns() + XFER_TIMEOUT_NS;
-        while done < bytes.len() {
-            let free = if self.running { bdl::writable(size, self.write_off, self.position(regs)) }
-                       else { size - 1 };
-            if free == 0 {
-                if now_ns() >= deadline { break; }
-                udelay(RESET_POLL_US);
-                continue;
-            }
-            let take = usize::min(bytes.len() - done, free as usize);
-            let (head, tail) = bdl::split_at_wrap(size, self.write_off, take as u32);
-            self.copy_in(&bytes[done..done + head as usize], self.write_off);
-            if tail != 0 {
-                self.copy_in(&bytes[done + head as usize..done + take], 0);
-            }
-            self.write_off = bdl::advance(size, self.write_off, take as u32);
-            done += take;
-        }
-        done
+        if u64::from(off) + bytes.len() as u64 > u64::from(size) { return false; }
+        self.copy_in(bytes, off);
+        true
     }
 
     fn copy_in(&self, src: &[u8], offset: u32) {

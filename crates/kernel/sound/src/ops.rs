@@ -20,15 +20,19 @@ pub type Caps = Option<(u64, u64, u8, u8)>;
 pub type PcmDevice = u32;
 
 /// Transfer geometry a card accepts: the largest period and buffer in bytes,
-/// and the byte step both must be multiples of (1 when the card has none).
+/// the byte step both must be multiples of (1 when the card has none), and
+/// the most periods one buffer may hold (`u32::MAX` when unbounded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HwLimits { pub max_period_bytes: u32, pub max_buffer_bytes: u32, pub byte_step: u32 }
+pub struct HwLimits { pub max_period_bytes: u32, pub max_buffer_bytes: u32, pub byte_step: u32, pub max_periods: u32 }
 
 impl HwLimits {
     /// # C: O(1)
     pub const fn new(max_period_bytes: u32, max_buffer_bytes: u32, byte_step: u32) -> Self {
-        Self { max_period_bytes, max_buffer_bytes, byte_step }
+        Self { max_period_bytes, max_buffer_bytes, byte_step, max_periods: u32::MAX }
     }
+
+    /// Bound the periods per buffer. # C: O(1)
+    pub const fn with_max_periods(mut self, max_periods: u32) -> Self { self.max_periods = max_periods; self }
     fn usable(&self) -> bool { self.max_period_bytes != 0 && self.max_buffer_bytes != 0 }
 }
 
@@ -48,7 +52,9 @@ pub struct SoundOps {
     /// Suspend/resume the DMA engine without discarding the ring position.
     /// `None` from the core's perspective is expressed by returning `false`.
     pub pcm_pause: fn(crate::SoundOwnerKey, bool) -> bool,
-    /// Play out what is already queued, then stop.
+    /// DRAIN began: hand the device whatever the ring holds that it would
+    /// not otherwise play (a trailing partial period). Never waits; the core
+    /// sleeps until the pointer shows the ring drained.
     pub pcm_drain: fn(crate::SoundOwnerKey) -> bool,
     /// Frame position of the hardware inside the ring (`0..buffer`), when
     /// the card can report one; the core counts laps. `None` leaves the core
@@ -56,7 +62,10 @@ pub struct SoundOps {
     /// must not sleep.
     pub pcm_pointer: fn(crate::SoundOwnerKey) -> Option<u64>,
     pub pcm_hw_free: fn(crate::SoundOwnerKey) -> bool,
-    pub pcm_submit: fn(crate::SoundOwnerKey, &[u8]) -> usize,
+    /// Copy application bytes into the playback ring at byte offset `off`
+    /// (never across the wrap). The core chose the offset and the length
+    /// from `appl_ptr` and `avail`, so the copy never waits.
+    pub pcm_copy: fn(crate::SoundOwnerKey, u64, &[u8]) -> bool,
     pub cap_hw_params: fn(crate::SoundOwnerKey, u32, u32, u8, u32, u32) -> bool,
     pub cap_prepare: fn(crate::SoundOwnerKey) -> bool,
     pub cap_trigger: fn(crate::SoundOwnerKey, bool) -> bool,
@@ -181,8 +190,8 @@ pub fn pcm_hw_free(owner: crate::SoundOwnerKey) -> bool {
 }
 
 /// # C: O(cards)
-pub fn pcm_submit(owner: crate::SoundOwnerKey, bytes: &[u8]) -> usize {
-    ops_for(owner).map(|ops| (ops.pcm_submit)(owner, bytes)).unwrap_or(0)
+pub fn pcm_copy(owner: crate::SoundOwnerKey, off: u64, bytes: &[u8]) -> bool {
+    ops_for(owner).map(|ops| (ops.pcm_copy)(owner, off, bytes)).unwrap_or(false)
 }
 
 /// # C: O(cards)
@@ -233,7 +242,8 @@ pub struct PcmDeviceOps {
     pub pcm_drain: fn(crate::SoundOwnerKey, PcmDevice) -> bool,
     pub pcm_pointer: fn(crate::SoundOwnerKey, PcmDevice) -> Option<u64>,
     pub pcm_hw_free: fn(crate::SoundOwnerKey, PcmDevice) -> bool,
-    pub pcm_submit: fn(crate::SoundOwnerKey, PcmDevice, &[u8]) -> usize,
+    /// See [`SoundOps::pcm_copy`].
+    pub pcm_copy: fn(crate::SoundOwnerKey, PcmDevice, u64, &[u8]) -> bool,
     pub cap_hw_params: fn(crate::SoundOwnerKey, PcmDevice, u32, u32, u8, u32, u32) -> bool,
     pub cap_prepare: fn(crate::SoundOwnerKey, PcmDevice) -> bool,
     pub cap_trigger: fn(crate::SoundOwnerKey, PcmDevice, bool) -> bool,
@@ -244,12 +254,12 @@ pub struct PcmDeviceOps {
     /// Status/control pages remain sound-core-owned; this callback is only
     /// for the driver-owned data region.
     pub pcm_mmap_frame: fn(crate::SoundOwnerKey, PcmDevice, bool, u64) -> Option<u64>,
-    /// Commit userspace's mmap pointer movement to a message/DMA transport
-    /// (`appl`, `hw_ptr`, frame bytes, buffer frames). A transport that
-    /// reports no ring position returns the `hw_ptr` its synchronous transfer
-    /// reached; a card with a position is re-read instead. Called with the
-    /// core's substream lock held.
-    pub pcm_mmap_commit: fn(crate::SoundOwnerKey, PcmDevice, bool, u64, u64, u32, u32) -> Option<u64>,
+    /// The application pointer moved (a copy, or an mmap SYNC_PTR): tell a
+    /// message/DMA transport (`appl`, `hw_ptr`, frame bytes, buffer frames).
+    /// A transport that reports no ring position returns the `hw_ptr` its
+    /// synchronous transfer reached; a card with a position is re-read
+    /// instead. Called with the core's substream lock held; never waits.
+    pub pcm_ack: fn(crate::SoundOwnerKey, PcmDevice, bool, u64, u64, u32, u32) -> Option<u64>,
 }
 
 #[derive(Copy, Clone)]
@@ -331,8 +341,8 @@ pub fn pcm_hw_free_for(owner: crate::SoundOwnerKey, device: PcmDevice) -> bool {
     device_ops(owner).map(|ops| (ops.pcm_hw_free)(owner, device)).unwrap_or_else(|| device == 0 && pcm_hw_free(owner))
 }
 
-pub fn pcm_submit_for(owner: crate::SoundOwnerKey, device: PcmDevice, bytes: &[u8]) -> usize {
-    device_ops(owner).map(|ops| (ops.pcm_submit)(owner, device, bytes)).unwrap_or_else(|| if device == 0 { pcm_submit(owner, bytes) } else { 0 })
+pub fn pcm_copy_for(owner: crate::SoundOwnerKey, device: PcmDevice, off: u64, bytes: &[u8]) -> bool {
+    device_ops(owner).map(|ops| (ops.pcm_copy)(owner, device, off, bytes)).unwrap_or_else(|| device == 0 && pcm_copy(owner, off, bytes))
 }
 
 pub fn cap_hw_params_for(owner: crate::SoundOwnerKey, device: PcmDevice, format: u32, rate_hz: u32, channels: u8, period_bytes: u32, buffer_bytes: u32) -> bool {
@@ -371,7 +381,7 @@ pub fn pcm_mmap_frame_for(owner: crate::SoundOwnerKey, device: PcmDevice, captur
 }
 
 /// # C: O(transport)
-pub fn pcm_mmap_commit_for(owner: crate::SoundOwnerKey, device: PcmDevice, capture: bool,
+pub fn pcm_ack_for(owner: crate::SoundOwnerKey, device: PcmDevice, capture: bool,
                            appl: u64, hw: u64, frame_bytes: u32, buffer_frames: u32) -> Option<u64> {
-    device_ops(owner).and_then(|ops| (ops.pcm_mmap_commit)(owner, device, capture, appl, hw, frame_bytes, buffer_frames))
+    device_ops(owner).and_then(|ops| (ops.pcm_ack)(owner, device, capture, appl, hw, frame_bytes, buffer_frames))
 }

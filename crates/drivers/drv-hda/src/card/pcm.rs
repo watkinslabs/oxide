@@ -41,6 +41,7 @@ fn cap_caps_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -> s
 
 fn hw_limits(_owner: sound::SoundOwnerKey) -> sound::ops::HwLimits {
     sound::ops::HwLimits::new(stream::MAX_PERIOD_BYTES, stream::BUFFER_BYTES, crate::uapi::PERIOD_ALIGN_BYTES)
+        .with_max_periods(crate::uapi::MAX_PERIODS)
 }
 
 fn hw_limits_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> sound::ops::HwLimits { hw_limits(_owner) }
@@ -50,7 +51,8 @@ fn hw_limits_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -
 fn info_flags(_owner: sound::SoundOwnerKey) -> u32 { sound::uapi::PCM_INFO_PAUSE }
 fn info_flags_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> u32 { info_flags(_owner) }
 
-fn period_bytes(_owner: sound::SoundOwnerKey) -> usize { stream::MAX_PERIOD_BYTES as usize }
+/// The fragment OSS starts from. # C: O(1)
+fn period_bytes(_owner: sound::SoundOwnerKey) -> usize { stream::DEFAULT_PERIOD_BYTES as usize }
 fn period_bytes_for(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice) -> usize { period_bytes(_owner) }
 
 fn config(_owner: sound::SoundOwnerKey) -> Option<(u32, u32, u32, u32)> { None }
@@ -142,24 +144,15 @@ fn pcm_pause_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice, pau
     }).unwrap_or(false)
 }
 
-/// Wait for the hardware to consume what the ring already holds. # C: O(buffer)
+/// DRAIN began: the DMA engine keeps reading the ring on its own, so there
+/// is nothing to hand over; the stream interrupts drive the core's drain.
+/// # C: O(1)
 fn pcm_drain(owner: sound::SoundOwnerKey) -> bool {
     pcm_drain_for(owner, 0)
 }
 
 fn pcm_drain_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -> bool {
-    with_device(owner, |device_state| {
-        let Some(stream) = device_state.hda.playback.get_mut(device as usize) else { return false; };
-        let regs = device_state.hda.regs;
-        let size = stream.geometry.buffer_bytes();
-        if size == 0 || !stream.running { return true; }
-        let deadline = crate::platform::now_ns() + 1_000_000_000;
-        while stream.position(&regs) != stream.write_off {
-            if crate::platform::now_ns() >= deadline { break; }
-            crate::platform::udelay(100);
-        }
-        true
-    }).unwrap_or(false)
+    with_device(owner, |device_state| device_state.hda.playback.get(device as usize).is_some()).unwrap_or(false)
 }
 
 fn pcm_pointer(owner: sound::SoundOwnerKey) -> Option<u64> {
@@ -207,19 +200,19 @@ fn cap_hw_free_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice) -
     }).unwrap_or(false)
 }
 
-fn pcm_submit(owner: sound::SoundOwnerKey, bytes: &[u8]) -> usize {
-    pcm_submit_for(owner, 0, bytes)
+fn pcm_copy(owner: sound::SoundOwnerKey, off: u64, bytes: &[u8]) -> bool {
+    pcm_copy_for(owner, 0, off, bytes)
 }
 
-fn pcm_submit_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice, bytes: &[u8]) -> usize {
+/// Copy into the ring where the sound core placed it. # C: O(bytes)
+fn pcm_copy_for(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice, off: u64, bytes: &[u8]) -> bool {
     // A stream in flight is the one path guaranteed to run often, so it is
     // where a jack change is noticed while audio is playing.
     service_jacks(owner);
+    let Ok(off) = u32::try_from(off) else { return false };
     with_device(owner, |device_state| {
-        let Some(stream) = device_state.hda.playback.get_mut(device as usize) else { return 0; };
-        let regs = device_state.hda.regs;
-        stream.write(&regs, bytes)
-    }).unwrap_or(0)
+        device_state.hda.playback.get(device as usize).is_some_and(|stream| stream.copy(off, bytes))
+    }).unwrap_or(false)
 }
 
 fn pcm_recv(owner: sound::SoundOwnerKey, out: &mut [u8]) -> usize {
@@ -244,9 +237,9 @@ fn pcm_mmap_frame(owner: sound::SoundOwnerKey, device: sound::ops::PcmDevice, ca
     })?
 }
 
-/// The DMA engine reads the ring directly: nothing to commit, and the
+/// The DMA engine reads the ring directly: nothing to acknowledge, and the
 /// position is the pointer's to report. # C: O(1)
-fn pcm_mmap_commit(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice, _capture: bool,
+fn pcm_ack(_owner: sound::SoundOwnerKey, _device: sound::ops::PcmDevice, _capture: bool,
                    _appl: u64, hw: u64, _frame_bytes: u32, _buffer_frames: u32) -> Option<u64> { Some(hw) }
 
 /// The sound core's view of this card. # C: O(1)
@@ -265,7 +258,7 @@ pub static SOUND_OPS: sound::ops::SoundOps = sound::ops::SoundOps {
     pcm_drain,
     pcm_pointer,
     pcm_hw_free,
-    pcm_submit,
+    pcm_copy,
     cap_hw_params,
     cap_prepare,
     cap_trigger,
@@ -291,7 +284,7 @@ pub static PCM_DEVICE_OPS: sound::ops::PcmDeviceOps = sound::ops::PcmDeviceOps {
     pcm_drain: pcm_drain_for,
     pcm_pointer: pcm_pointer_for,
     pcm_hw_free: pcm_hw_free_for,
-    pcm_submit: pcm_submit_for,
+    pcm_copy: pcm_copy_for,
     cap_hw_params: cap_hw_params_for,
     cap_prepare: cap_prepare_for,
     cap_trigger: cap_trigger_for,
@@ -299,7 +292,7 @@ pub static PCM_DEVICE_OPS: sound::ops::PcmDeviceOps = sound::ops::PcmDeviceOps {
     cap_hw_free: cap_hw_free_for,
     pcm_recv: pcm_recv_for,
     pcm_mmap_frame,
-    pcm_mmap_commit,
+    pcm_ack,
 };
 
 

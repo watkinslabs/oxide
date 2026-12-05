@@ -1,5 +1,5 @@
-//! Period-message accounting over one stream's DMA ring. The application
-//! fills the ring (copy or mmap); while the stream runs every whole period
+//! Period-message accounting over one stream's DMA ring. The sound core
+//! fills the ring (copy or mmap) and reports the application pointer; while the stream runs every whole period
 //! between the last message sent and the application pointer becomes one
 //! device message, and every completed message advances the hardware
 //! position by one period. Positions are byte counts since PREPARE.
@@ -36,20 +36,6 @@ impl Ring {
     /// Back to the empty ring PREPARE leaves. # C: O(1)
     pub(crate) fn reset(&mut self) { self.appl = 0; self.queued = 0; self.hw = 0; }
 
-    /// Room the application may still fill. # C: O(1)
-    pub(crate) fn free(&self) -> u64 { self.bytes().saturating_sub(self.appl.saturating_sub(self.hw)) }
-
-    /// Where the next `len` application bytes land: ring offset and how many
-    /// fit before the wrap and inside the free room. # C: O(1)
-    pub(crate) fn write_span(&self, len: usize) -> (u64, usize) {
-        let off = self.appl % self.bytes();
-        let to_wrap = self.bytes() - off;
-        (off, (len as u64).min(to_wrap).min(self.free()) as usize)
-    }
-
-    /// The application filled `n` more bytes. # C: O(1)
-    pub(crate) fn wrote(&mut self, n: usize) { self.appl += n as u64; }
-
     /// The application pointer, as the core reports it for an mmap ring,
     /// never ahead of one full ring past the hardware. # C: O(1)
     pub(crate) fn set_appl(&mut self, appl: u64) { self.appl = appl.min(self.hw + self.bytes()).max(self.queued); }
@@ -76,6 +62,7 @@ impl Ring {
     pub(crate) fn hw_offset(&self) -> u64 { self.hw % self.bytes() }
 
     /// # C: O(1)
+    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> u64 { (self.queued - self.hw) / u64::from(self.period) }
 }
 

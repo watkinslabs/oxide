@@ -25,17 +25,20 @@ fn short_identity_fields_are_nul_padded_not_garbage() {
 }
 
 #[test]
-fn pcm_stream_name_appends_the_direction() {
-    let ident = CardIdentity::new(b"HDA", b"HDA Intel", b"HDA", b"HDA", b"HDA", b"", b"ALC888 Analog");
-    assert_eq!(trim(&pcm_stream_name(&ident, false)), b"ALC888 Analog Playback");
-    assert_eq!(trim(&pcm_stream_name(&ident, true)), b"ALC888 Analog Capture");
+fn a_card_id_is_the_last_word_of_the_short_name() {
+    assert_eq!(trim(&id_from_name(b"VirtIO SoundCard")), b"SoundCard");
+    assert_eq!(trim(&id_from_name(b"HD-Audio Generic")), b"Generic");
+    assert_eq!(trim(&id_from_name(b"HDA Intel PCH")), b"PCH");
+    assert_eq!(trim(&id_from_name(b"Sound Blaster 16")), b"S16", "a leading digit takes the name's first letter");
+    assert_eq!(trim(&id_from_name(b"USB-Audio")), b"USBAudio", "only letters and digits survive");
+    assert_eq!(trim(&id_from_name(b"An Extremely-Long-Card-Name-Word")), b"ExtremelyLongCa", "at most 15 bytes");
 }
 
 #[test]
-fn pcm_stream_name_truncates_rather_than_overflowing() {
-    let stem = [b'z'; NAME_WIDTH];
-    let ident = CardIdentity::new(b"", b"", b"", b"", b"", b"", &stem);
-    let name = pcm_stream_name(&ident, false);
-    assert_eq!(name.len(), LONG_WIDTH);
-    assert_eq!(trim(&name).len(), NAME_WIDTH + b" Playback".len());
+fn the_pcm_id_defaults_to_the_pcm_name() {
+    let ident = CardIdentity::new(b"Generic", b"HDA-Intel", b"HD-Audio Generic", b"HDA", b"", b"", b"Generic Analog");
+    assert_eq!(trim(&ident.pcm_id), b"Generic Analog");
+    let ident = ident.with_pcm_id(b"virtio-snd");
+    assert_eq!(trim(&ident.pcm_id), b"virtio-snd");
+    assert_eq!(trim(&ident.pcm_name), b"Generic Analog");
 }

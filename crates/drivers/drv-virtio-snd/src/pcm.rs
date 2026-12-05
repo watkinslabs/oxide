@@ -36,7 +36,7 @@ mod ring;
 pub(crate) use ring::Ring;
 
 mod playback;
-pub use playback::{beep, beep_diag, pcm_drain, pcm_hw_free, pcm_hw_params, pcm_prepare, pcm_submit, pcm_trigger};
+pub use playback::{beep, beep_diag, pcm_drain, pcm_hw_free, pcm_hw_params, pcm_prepare, pcm_copy, pcm_trigger};
 pub(crate) use playback::mmap_commit as mmap_playback_commit;
 pub(crate) use playback::pointer as playback_pointer;
 pub(crate) use playback::tx_complete;
