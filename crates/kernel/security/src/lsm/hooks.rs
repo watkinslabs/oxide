@@ -42,9 +42,10 @@ pub type FileIoctlHook = fn(&InodeRef, u32) -> KResult<()>;
 pub type TaskSetNiceHook = fn(&sched::Task, &sched::Task, i32) -> Result<(), i64>;
 pub type TaskSetSchedulerHook = fn(&sched::Task, &sched::Task) -> Result<(), i64>;
 
-static OPEN_HOOKS: Spinlock<Vec<(u16, OpenHook)>, LockClass> = Spinlock::new(Vec::new());
 // Dispatch can nest into registration. Publish a new ordered list only when
 // registration changes it; in-flight readers keep the preceding list.
+type OpenHooks = Arc<Vec<(u16, OpenHook)>>;
+static OPEN_HOOKS: Spinlock<Option<OpenHooks>, LockClass> = Spinlock::new(None);
 type InodePermissionHooks = Arc<Vec<(u16, InodePermissionHook)>>;
 static INODE_PERMISSION_HOOKS: Spinlock<Option<InodePermissionHooks>, LockClass> =
     Spinlock::new(None);
@@ -60,6 +61,14 @@ static DEVICE_PERMISSION_HOOKS: Spinlock<Vec<(u16, DevicePermissionHook)>, LockC
 static FILE_IOCTL_HOOKS: Spinlock<Vec<(u16, FileIoctlHook)>, LockClass> = Spinlock::new(Vec::new());
 static TASK_HOOKS: Spinlock<task_dispatch::TaskHooks, LockClass> =
     Spinlock::new(task_dispatch::TaskHooks::new());
+
+fn install_open_hook(slot: &mut Option<OpenHooks>, at: u16, hook: OpenHook) {
+    let published = slot.get_or_insert_with(|| Arc::new(Vec::new()));
+    if published.iter().any(|(_, installed)| *installed as usize == hook as usize) { return; }
+    let hooks = Arc::make_mut(published);
+    hooks.push((at, hook));
+    hooks.sort_by_key(|(at, _)| *at);
+}
 
 fn position(module: u64) -> Option<u16> {
     lsm_framework::registry::position(module)
@@ -78,10 +87,7 @@ pub fn register_open(hook: OpenHook) {
 
 pub fn register_open_for(module: u64, hook: OpenHook) {
     let Some(at) = position(module) else { return };
-    let mut hooks = OPEN_HOOKS.lock();
-    if hooks.iter().any(|(_, installed)| *installed as usize == hook as usize) { return; }
-    hooks.push((at, hook));
-    hooks.sort_by_key(|(at, _)| *at);
+    install_open_hook(&mut OPEN_HOOKS.lock(), at, hook);
 }
 
 /// Register one inode-permission provider. # C: O(providers)
@@ -188,10 +194,39 @@ pub fn open(path: &VfsPath, inode: &InodeRef, access: u64, flags: u64,
 {
     let hooks = OPEN_HOOKS.lock().clone();
     let mut access = access;
-    for (_, hook) in hooks {
-        access = hook(&OpenContext { path, inode, access, flags, is_device })?;
+    if let Some(hooks) = hooks {
+        for &(_, hook) in hooks.iter() {
+            access = hook(&OpenContext { path, inode, access, flags, is_device })?;
+        }
     }
     Ok(access)
+}
+
+#[cfg(test)]
+mod open_hook_tests {
+    use alloc::{sync::Arc, vec::Vec};
+
+    use super::{install_open_hook, OpenContext, OpenHook, OpenHooks};
+
+    fn first(ctx: &OpenContext<'_>) -> Result<u64, i64> { Ok(ctx.access | 1) }
+    fn second(ctx: &OpenContext<'_>) -> Result<u64, i64> { Ok(ctx.access | 2) }
+
+    #[test]
+    fn published_snapshot_keeps_framework_order_without_dispatch_allocation() {
+        let mut slot: Option<OpenHooks> = None;
+        install_open_hook(&mut slot, 20, second);
+        install_open_hook(&mut slot, 10, first);
+        install_open_hook(&mut slot, 10, first);
+        let hooks: Arc<Vec<(u16, OpenHook)>> = slot.unwrap();
+        let snapshot = Arc::clone(&hooks);
+        assert!(Arc::ptr_eq(&hooks, &snapshot));
+        let installed: Vec<_> = snapshot.iter()
+            .map(|(at, hook)| (*at, *hook as usize)).collect();
+        assert_eq!(installed, alloc::vec![
+            (10, first as *const () as usize),
+            (20, second as *const () as usize),
+        ]);
+    }
 }
 
 /// VFS adapter for the common inode-permission hook. # C: O(providers)

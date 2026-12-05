@@ -26,15 +26,19 @@ pub fn install_open_at(
     fop_override: Option<alloc::sync::Arc<dyn crate::file_ops::FileOps>>,
 ) -> Result<i32, VfsError> {
     let path = crate::VfsPath::new(mnt_id, dentry, inode, None)?;
-    install_open_path(fdt, &path, flags, cred, limit, fop_override)
+    install_open_path(fdt, &path, flags, cred, limit, fop_override, |_| {})
 }
 
-/// Install an opened description using its retained path. # C: O(fd allocation + backend open)
-pub fn install_open_path(fdt: &crate::FdTable, path: &crate::VfsPath, flags: OpenFlags,
-    cred: FileCred, limit: usize, fop_override: Option<Arc<dyn crate::FileOps>>) -> crate::KResult<i32> {
+/// Install an opened description using its retained path. `configure` runs on
+/// the private description before fd publication. # C: O(fd allocation + backend open)
+pub fn install_open_path<F>(fdt: &crate::FdTable, path: &crate::VfsPath, flags: OpenFlags,
+    cred: FileCred, limit: usize, fop_override: Option<Arc<dyn crate::FileOps>>,
+    configure: F) -> crate::KResult<i32>
+where F: FnOnce(&File) {
     let fd = fdt.get_unused_fd_flags(flags, limit).map_err(|_| VfsError::Emfile)?;
     let result = (|| {
         let file = open_file_path(path, flags, cred, fop_override)?;
+        configure(&file);
         fdt.fd_install(fd, file);
         Ok(fd)
     })();
