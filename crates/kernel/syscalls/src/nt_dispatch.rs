@@ -444,6 +444,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             Ok(target) => target, Err(status) => return status,
         };
         if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
+        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
         // The saved PtRegs is the canonical owner for the current task. A
         // remote task needs a scheduler-safe suspended-register snapshot,
         // which does not exist yet; do not report another task's state.
@@ -502,6 +503,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             Ok(target) => target, Err(status) => return status,
         };
         if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
+        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
         // A remote task needs its scheduler-owned stopped-register snapshot;
         // mutating a live task's frame from another CPU would race return.
         if target.tid != cur.tid { return STATUS_NOT_IMPLEMENTED; }
@@ -577,6 +579,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             Ok(target) => target, Err(status) => return status,
         };
         if target.nt_native_thread.lock().system_thread() { return STATUS_ACCESS_DENIED; } // `31n§2`
+        if let Err(status) = crate::nt_thread_lifecycle::apc_target(target.nt_termination.is_complete()) { return status; }
         let apc = sched::nt_apc::Apc { routine, argument1, argument2, argument3, flags };
         if target.nt_apc_queue.push(apc).is_err() { return STATUS_NO_MEMORY; }
         // Queueing an APC is also a scheduler wakeup event for an alertable
@@ -840,9 +843,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let target = match resolve_thread_target(&cur, thread, &table, THREAD_TERMINATE) {
             Ok(target) => target, Err(error) => return error,
         };
-        if target.tgid.load(core::sync::atomic::Ordering::Acquire) != cur.tgid.load(core::sync::atomic::Ordering::Acquire) {
-            return STATUS_INVALID_HANDLE;
-        }
+        // Any thread the handle grants THREAD_TERMINATE on, in any process.
         sched::nt_exit::terminate_thread(&target, status as u32);
         if thread == CURRENT_THREAD {
             if crate::nt_native_thread::request_termination(&target, status as u32) { return STATUS_SUCCESS; }
@@ -859,6 +860,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         let target = match resolve_thread_target(&cur, thread, &table, THREAD_SUSPEND_RESUME) {
             Ok(target) => target, Err(error) => return error,
         };
+        if let Err(status) = crate::nt_thread_lifecycle::suspendable(target.nt_termination.is_complete()) { return status; }
         let previous = match target.nt_suspend() {
             Ok(previous) => previous,
             Err(()) => return STATUS_SUSPEND_COUNT_EXCEEDED,
