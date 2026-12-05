@@ -898,7 +898,9 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     };
     if class == FILE_PIPE_INFORMATION {
         if length < 8 { return STATUS_INVALID_PARAMETER; }
-        let Some(endpoint) = object.pipe_endpoint() else { return STATUS_INVALID_HANDLE; };
+        let Some(endpoint) = object.pipe_endpoint() else { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; };
+        let server = endpoint.side() == sched::nt_object::NtPipeSide::Server;
+        if table.get(native, crate::nt_file_policy::pipe_information_access(server)).is_none() { return STATUS_ACCESS_DENIED; }
         let Ok(read_mode) = read_u32(information) else { return STATUS_INVALID_PARAMETER; };
         let Ok(completion_mode) = read_u32_at(information, 4) else { return STATUS_INVALID_PARAMETER; };
         let status = u64::from(endpoint.set_modes(read_mode, completion_mode));
