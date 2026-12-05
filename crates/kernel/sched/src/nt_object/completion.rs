@@ -30,7 +30,7 @@ pub struct NtCompletionPort {
 
 /// Why a remover's wait ended.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum PortWait { Ready, Abandoned, TimedOut, Interrupted }
+pub enum PortWait { Ready, Abandoned, TimedOut, Interrupted, UserApc }
 
 impl NtCompletionPort {
     pub fn new(concurrency: u32) -> Self {
@@ -76,6 +76,27 @@ impl NtCompletionPort {
         if self.is_signaled() { return PortWait::Ready; }
         if self.abandoned_since(epoch) { return PortWait::Abandoned; }
         match outcome { crate::WaitOutcome::TimedOut => PortWait::TimedOut, crate::WaitOutcome::Interrupted => PortWait::Interrupted, _ => PortWait::Ready }
+    }
+}
+
+impl NtCompletionPort {
+    /// Alertable remover's sleep: as `wait`, and also ended by a user APC
+    /// queued to the waiting thread (`apc`), which outranks only an empty
+    /// port. # Sleeps: yes
+    /// # SAFETY: caller is process context holding no lock a poster takes.
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub unsafe fn wait_alertable(&self, epoch: u64, deadline_ns: u64, now: impl Fn() -> u64, apc: impl FnMut() -> bool) -> PortWait {
+        // SAFETY: forwarded to the scheduler alertable wait contract.
+        let outcome = unsafe { crate::live::wait_event_interruptible_until_user_apc(&self.waiters, deadline_ns, now, apc,
+            || self.is_signaled() || self.abandoned_since(epoch)) };
+        if self.is_signaled() { return PortWait::Ready; }
+        if self.abandoned_since(epoch) { return PortWait::Abandoned; }
+        match outcome {
+            crate::NtWaitOutcome::UserApc => PortWait::UserApc,
+            crate::NtWaitOutcome::TimedOut => PortWait::TimedOut,
+            crate::NtWaitOutcome::Ready => PortWait::Ready,
+            crate::NtWaitOutcome::Interrupted => PortWait::Interrupted,
+        }
     }
 }
 

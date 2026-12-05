@@ -74,6 +74,10 @@ pub const fn remove_io_completion_ex(a: [u64; 6]) -> RemoveIoCompletionEx {
         timeout: a[4], alertable: boolean(a[5]) }
 }
 
+/// Entry count `NtRemoveIoCompletionEx` reports for `removed` packets: never
+/// zero, so a timed-out, alerted or failed remove reports one. # C: O(1)
+pub const fn removed_entries(removed: u32) -> u32 { if removed == 0 { 1 } else { removed } }
+
 /// `NtDuplicateObject(source_process, source, target_process, target, access,
 /// attributes, options)`. The three handles keep their full words so a
 /// pseudo-handle reaches the handle owner.

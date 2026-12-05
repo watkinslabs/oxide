@@ -88,7 +88,6 @@ fn remove_io_completion(call: NtCall) -> u64 {
 }
 
 fn remove_io_completion_ex(call: NtCall) -> u64 {
-    const STATUS_USER_APC: u64 = 0x0000_00c0;
     // The count is a `ULONG` frame word and the alertable flag one byte of
     // another; the count is the caller's array capacity, so no cap of this
     // adapter's own may refuse it.
@@ -96,6 +95,18 @@ fn remove_io_completion_ex(call: NtCall) -> u64 {
         call.args.a3, call.args.a4, call.args.a5]);
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() || request.info == 0 || request.written == 0 || request.count == 0 { return STATUS_INVALID_PARAMETER; }
+    let mut removed = 0;
+    let status = remove_packets(&cur, &request, &mut removed);
+    // The entry count is written on every outcome past the count check, and
+    // is never zero: a failed or timed-out remove reports one entry.
+    if uaccess::put_user_u32(request.written, crate::nt_obj_sig::removed_entries(removed)).is_err() { return STATUS_INVALID_PARAMETER; }
+    status
+}
+
+/// Remove up to `request.count` packets into the caller's entry array;
+/// `removed` counts the entries written. # Sleeps: yes
+fn remove_packets(cur: &sched::Task, request: &crate::nt_obj_sig::RemoveIoCompletionEx, removed: &mut u32) -> u64 {
+    const STATUS_USER_APC: u64 = 0x0000_00c0;
     let table = cur.thread_group.nt_handles();
     let native = sched::nt_object::NtHandle::from_raw(request.handle);
     let Some(object) = table.get(native, IO_COMPLETION_MODIFY_STATE) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
@@ -109,12 +120,16 @@ fn remove_io_completion_ex(call: NtCall) -> u64 {
     while packets.len() < request.count as usize {
         if let Some(packet) = port.try_remove() { packets.push(packet); continue; }
         if !packets.is_empty() { break; }
-        if request.alertable && cur.nt_apc_queue.request_delivery() { return STATUS_USER_APC; }
-        // SAFETY: the completion port remains alive through the wait and owns the scheduler wait list used by this predicate.
-        let outcome = unsafe { port.wait(epoch, deadline, timekeeper::monotonic_ns) };
+        // An alertable remover also wakes for a user APC queued while it sleeps.
+        let outcome = if request.alertable {
+            // SAFETY: the completion port remains alive through the wait and owns the scheduler wait list used by this predicate.
+            unsafe { port.wait_alertable(epoch, deadline, timekeeper::monotonic_ns, || cur.nt_apc_queue.has_pending()) }
+        } else {
+            // SAFETY: the completion port remains alive through the wait and owns the scheduler wait list used by this predicate.
+            unsafe { port.wait(epoch, deadline, timekeeper::monotonic_ns) }
+        };
+        if outcome == sched::nt_object::PortWait::UserApc && cur.nt_apc_queue.request_delivery() { return STATUS_USER_APC; }
         if outcome == sched::nt_object::PortWait::TimedOut { return STATUS_TIMEOUT; }
-        if outcome == sched::nt_object::PortWait::Interrupted && request.alertable
-            && cur.nt_apc_queue.request_delivery() { return STATUS_USER_APC; }
         let Some(packet) = port.try_remove() else {
             return if port.abandoned_since(epoch) { STATUS_ABANDONED_WAIT_0 } else { STATUS_TIMEOUT };
         };
@@ -127,7 +142,7 @@ fn remove_io_completion_ex(call: NtCall) -> u64 {
             || put_user_u64_at(base, 16, packet.status as u64).is_err()
             || put_user_u64_at(base, 24, packet.information).is_err() { return STATUS_INVALID_PARAMETER; }
     }
-    if uaccess::put_user_u32(request.written, packets.len() as u32).is_err() { return STATUS_INVALID_PARAMETER; }
+    *removed = packets.len() as u32;
     STATUS_SUCCESS
 }
 
