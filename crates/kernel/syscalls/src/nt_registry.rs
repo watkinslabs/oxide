@@ -46,14 +46,11 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     // One list names the registry-owned services, so the endpoint guard below
     // can never claim a service this ladder would not have answered.
     let handler: fn(NtCall) -> u64 = match call.service {
-        NtService::RtlOpenCurrentUser => open_current_user,
         NtService::OpenKey | NtService::NtOpenKeyEx => open_key,
         NtService::CreateKey => create_key,
-        NtService::QueryValueKey => query_value,
         NtService::NtQueryValueKey => query_value_native,
         NtService::NtEnumerateValueKey => enumerate_value_native,
         NtService::NtEnumerateKey => enumerate_key_native,
-        NtService::SetValueKey => set_value,
         NtService::NtSetValueKey => set_value_native,
         NtService::NtDeleteValueKey => delete_value_native,
         NtService::NtDeleteKey => delete_key_native,
@@ -100,22 +97,6 @@ fn registry_key_object(remote: u64, transport: Arc<dyn sched::nt_object::NtRegis
     sched::nt_object::NtObject::new_registry_key(remote, key)
 }
 
-fn open_current_user(call: NtCall) -> u64 {
-    let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !current.is_nt_personality() || call.args.a1 == 0 { return STATUS_INVALID_PARAMETER; }
-    let access = match crate::nt_access::open_access(&crate::nt_access::KEY, crate::nt_ulong::ulong(call.args.a0) as u32) { Ok(access) => access, Err(status) => return status };
-    let Some(transport) = current_transport() else { return STATUS_UNSUCCESSFUL; };
-    let handles = current.thread_group.nt_handles();
-    let object = registry_key_object(0x8000_0001, transport, false);
-    let Some(handle) = handles.insert(object, access) else {
-        return STATUS_NO_MEMORY;
-    };
-    if uaccess::put_user_u64(call.args.a1, u64::from(handle.raw())).is_err() {
-        let _ = handles.close(handle);
-        return STATUS_INVALID_PARAMETER;
-    }
-    STATUS_SUCCESS
-}
 
 fn open_key(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
@@ -171,25 +152,6 @@ fn create_key(call: NtCall) -> u64 {
 mod system_colors;
 pub(crate) use system_colors::stored_system_colors;
 
-/// Query one Image File Execution Options value through the canonical registry owner.
-pub(crate) fn query_ifeo_option(image: &str, value: &str) -> Result<Option<(u32, Vec<u8>)>, u64> {
-    let mut path = Name::from("Software\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\");
-    path.push_str(image);
-    let reply = lookup::open_internal(syscall::registry_path::ROOT_MACHINE, &path, KEY_QUERY_VALUE)?;
-    let handle = match reply {
-        Reply::Handle { handle, .. } => handle,
-        Reply::Failure(2 | 3) => return Ok(None),
-        other => return Err(reply_status(other)),
-    };
-    let result = match transact(&frame_query(handle, NameStr::new(value))) {
-        Some(Reply::Value { kind, data }) => Ok(Some((kind, data))),
-        Some(Reply::Failure(2 | 3)) => Ok(None),
-        Some(other) => Err(reply_status(other)),
-        None => Err(STATUS_UNSUCCESSFUL),
-    };
-    close_remote(handle);
-    result
-}
 
 /// Exchange one framed request over this process's own registry connection.
 /// The endpoint gate orders this process's threads; no other process writes
@@ -356,7 +318,6 @@ fn child_facts(parent: &sched::nt_object::NtRegistryKey, name: &NameStr) -> Resu
 }
 
 
-fn query_value(call: NtCall) -> u64 { query_value_native(call) }
 
 fn query_value_native(call: NtCall) -> u64 {
     query_value_parts(call.args.a0 as u32, call.args.a1, crate::nt_ulong::ulong(call.args.a2) as u64,
@@ -379,7 +340,6 @@ fn query_value_parts(key: u32, name_ptr: u64, class: u64, info: u64, length: u64
     write_reply(&record, info, length, result, crate::nt_registry_reply::Ladder::HeaderIsMandatory)
 }
 
-fn set_value(call: NtCall) -> u64 { set_value_native(call) }
 
 fn set_value_native(call: NtCall) -> u64 {
     set_value_parts(call.args.a0 as u32, call.args.a1, crate::nt_ulong::ulong(call.args.a2) as u64,

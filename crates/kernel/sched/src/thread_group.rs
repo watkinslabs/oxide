@@ -99,13 +99,6 @@ pub struct ThreadGroup {
     nt_peb_lock: Arc<crate::nt_object::NtObject>,
     /// Objects this process issued NT I/O on (`thread_group/nt_io`).
     nt_io: Spinlock<Vec<alloc::sync::Weak<crate::nt_object::NtObject>>, TaskListClass>,
-    /// Process-local Windows DLL-directory override, encoded as UTF-16 bytes.
-    pub nt_dll_directory: Spinlock<Vec<u8>, TaskListClass>,
-    /// Process-local `LdrAddDllDirectory` entries as `(cookie, UTF-16 path)`.
-    pub nt_dll_directories: Spinlock<Vec<(u64, Vec<u8>)>, TaskListClass>,
-    pub nt_dll_directory_next: AtomicU64,
-    /// Module base and loader reference count; `-1` is the pinned state.
-    pub nt_module_refs: Spinlock<Vec<(u64, i32)>, TaskListClass>,
     /// Canonical mutable PE module catalog shared by the process's NT threads.
     /// The lock permits loader publication without a shadow module registry.
     pub nt_module_catalog: Spinlock<Option<Arc<Spinlock<pe::catalog::ModuleCatalog, TaskListClass>>>, TaskListClass>,
@@ -127,36 +120,17 @@ pub struct ThreadGroup {
     /// child gets a new connection to the same service, made in its creator's
     /// context, so no stream is ever shared between processes.
     pub nt_registry_endpoint: Spinlock<Option<Arc<crate::nt_object::NtRegistryEndpoint>>, TaskListClass>,
-    /// Modules whose `DLL_THREAD_ATTACH`/`DETACH` callbacks are disabled.
-    pub nt_module_no_thread_calls: Spinlock<Vec<u64>, TaskListClass>,
-    /// Process-owned Wine client procedure tables initialized by user32.
-    /// The six values are `(A, A_bytes, W, W_bytes, workers, workers_bytes)`.
-    pub nt_user_pfn: Spinlock<Option<[u64; 6]>, TaskListClass>,
     /// Process-owned win32u client-publication module handle.
     pub nt_user_module: Spinlock<Option<u64>, TaskListClass>,
-    pub nt_atoms: Spinlock<Vec<Vec<u8>>, TaskListClass>, pub nt_atom_table: Spinlock<bool, TaskListClass>,
-    /// Owner and recursion depth of the process heap lock: `(tid, depth)`.
-    pub nt_heap_lock: Spinlock<Option<(u64, u32)>, TaskListClass>,
-    /// The process heap: reserved regions carved into blocks. Created on the
-    /// first heap call, torn down with the address space.
-    pub nt_heap: Spinlock<Option<ntheap::Heap>, TaskListClass>,
+    pub nt_atoms: Spinlock<Vec<Vec<u8>>, TaskListClass>,
     /// Process-owned native callback registrations and their typed schedules.
     pub nt_callbacks: Spinlock<Vec<crate::nt_callback::Registration>, TaskListClass>,
-    /// Unwind function tables registered for dynamically generated code.
-    pub nt_function_tables: Spinlock<Vec<crate::nt_function_table::Entry>, TaskListClass>,
-    pub nt_wait_next: AtomicU64,
-    pub nt_search_path_mode: AtomicU32,
     /// `SEM_*` hard-error mode of this NT process; zero reports every error.
     pub nt_hard_error_mode: AtomicU32,
-    /// Process-wide default DLL search flags selected by the NT loader.
-    pub nt_default_dll_search_flags: AtomicU32,
-    pub nt_unhandled_filter: AtomicU64,
     /// Process-local native Windows diagnostic event bits.
     /// Stored with the NT process state so concurrent personalities cannot
     /// reset or consume another process's acceptance trace.
     pub nt_windows_milestone: AtomicU8,
-    /// Process-preferred Windows UI language multi-string and input mode.
-    pub nt_process_ui_languages: Spinlock<(u32, Vec<u16>), TaskListClass>,
     /// Windows system locale, user locale, and user interface language of this
     /// process. Zero means the process has not replaced that value and reads
     /// back the one beneath it.
@@ -344,28 +318,17 @@ impl ThreadGroup {
             nt_default_desktop: Spinlock::new(crate::nt_object::ProcessDesktop::new()),
             nt_peb_lock: crate::nt_object::NtObject::new_mutant(0, None),
             nt_io: Spinlock::new(Vec::new()),
-            nt_dll_directory: Spinlock::new(Vec::new()),
-            nt_dll_directories: Spinlock::new(Vec::new()), nt_dll_directory_next: AtomicU64::new(1),
-            nt_module_refs: Spinlock::new(Vec::new()),
             nt_module_catalog: Spinlock::new(None),
             nt_runtime_file: Spinlock::new(None),
             nt_runtime_pages: Spinlock::new(None),
             nt_unixlib_search: Spinlock::new(None),
             nt_bootstrap: Spinlock::new(None), nt_thread_start: Spinlock::new(None),
             nt_registry_endpoint: Spinlock::new(None),
-            nt_module_no_thread_calls: Spinlock::new(Vec::new()),
-            nt_user_pfn: Spinlock::new(None),
             nt_user_module: Spinlock::new(None),
-            nt_atoms: Spinlock::new(Vec::new()), nt_atom_table: Spinlock::new(false),
-            nt_heap_lock: Spinlock::new(None),
-            nt_heap: Spinlock::new(None),
-            nt_callbacks: Spinlock::new(Vec::new()), nt_function_tables: Spinlock::new(Vec::new()), nt_wait_next: AtomicU64::new(1),
-            nt_search_path_mode: AtomicU32::new(0),
+            nt_atoms: Spinlock::new(Vec::new()),
+            nt_callbacks: Spinlock::new(Vec::new()),
             nt_hard_error_mode: AtomicU32::new(0),
-            nt_default_dll_search_flags: AtomicU32::new(0),
-            nt_unhandled_filter: AtomicU64::new(0),
             nt_windows_milestone: AtomicU8::new(NT_WINDOWS_MILESTONE_INITIAL),
-            nt_process_ui_languages: Spinlock::new((0x8, alloc::vec![b'e' as u16, b'n' as u16, b'-' as u16, b'U' as u16, b'S' as u16, 0, 0])),
             nt_system_lcid: AtomicU32::new(0), nt_user_lcid: AtomicU32::new(0), nt_user_ui_language: AtomicU32::new(0),
             timer_create_restore_ids: AtomicBool::new(false),
             session_leader: AtomicBool::new(false),
@@ -410,10 +373,6 @@ impl ThreadGroup {
     /// # C: O(1)
     pub fn nt_module_catalog(&self) -> Option<Arc<pe::catalog::ModuleCatalog>> {
         self.nt_module_catalog.lock().as_ref().map(|store| Arc::new(store.lock().clone()))
-    }
-    /// Return the process-owned mutable PE catalog for loader publication. # C: O(1)
-    pub fn nt_module_store(&self) -> Option<Arc<Spinlock<pe::catalog::ModuleCatalog, TaskListClass>>> {
-        self.nt_module_catalog.lock().clone()
     }
     /// Install the runtime-owned PE catalog used by later child images. # C: O(1)
     pub fn set_nt_module_catalog(&self, catalog: Arc<pe::catalog::ModuleCatalog>) {

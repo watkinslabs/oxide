@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use elf_load::pe_loader::{ImportResolver, PeExportRef, PeGraphResolver};
+use resolver::{ImportResolver, PeExportRef, PeGraphResolver};
 
 #[path = "../src/nt_wine_window/font_query_raw.rs"] mod nt_wine_font_query_contract;
 // Only the ordinal table is needed here; the typed decode carries an alloc dependency.
@@ -33,6 +33,7 @@ mod nt_wine_gdi_shape { pub(crate) use super::gdi_shape_ordinals as ordinals; }
 #[path = "windows_call_surface/closure.rs"] mod closure;
 #[path = "windows_call_surface/ntdll_services.rs"] mod ntdll_services;
 #[path = "windows_call_surface/report.rs"] mod report;
+#[path = "windows_call_surface/resolver.rs"] mod resolver;
 #[path = "windows_call_surface/user_mode_ntdll.rs"] mod user_mode_ntdll;
 #[path = "windows_call_surface/win32u.rs"] mod win32u;
 

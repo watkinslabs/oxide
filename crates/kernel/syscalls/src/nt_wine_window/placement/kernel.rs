@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 use ipc::win32_window::{WindowPlacement, WindowRect};
-use syscall::{nt::{NtCall, NtService}, nt_compositor::Monitor, SyscallArgs};
+use syscall::nt_compositor::Monitor;
 use super::{codec::Context, policy::{self, Owner}};
 
 const ERROR_INVALID_PARAMETER: u64 = 87;
@@ -21,8 +21,7 @@ impl Owner for Current {
     fn iconic(&mut self, hwnd: u64) -> bool { self.context(hwnd).is_some_and(|c| c.style & super::codec::WS_MINIMIZE != 0) }
     fn set_restore_max(&mut self, hwnd: u64) { crate::nt_window::show_window::set_restore_max_for_current(hwnd); }
     fn invalid_parameter(&mut self) {
-        let _ = crate::nt_rtl::dispatch(NtCall { service: NtService::RtlSetLastWin32Error,
-            args: SyscallArgs { a0: ERROR_INVALID_PARAMETER, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 } });
+        let _ = crate::nt_rtl::set_last_win32_error(ERROR_INVALID_PARAMETER);
     }
 }
 

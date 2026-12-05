@@ -146,12 +146,6 @@ pub fn render_windows_path(path: &str) -> Option<String> {
 /// # C: O(path length)
 // Sole production caller (dynamic.rs::FilesystemCatalog::probe) is
 // x86-64-only; kept hosted-testable on every host arch.
-#[cfg(any(test, target_arch = "x86_64"))]
-pub fn normalize_narrow_path(raw: &[u8]) -> Option<alloc::vec::Vec<u8>> {
-    let mut text = String::with_capacity(raw.len());
-    for byte in raw { text.push(*byte as char); }
-    Some(normalize_absolute_path(&text)?.into_bytes())
-}
 
 /// Join a normalized relative NT name to a VFS directory path. Absolute names
 /// remain rooted and therefore do not inherit the supplied directory. # C: O(path)
@@ -348,22 +342,7 @@ mod tests {
         assert_eq!(render_windows_path("/Device/Null"), Some(String::from(r"\Device\Null")));
     }
 
-    #[test]
-    fn narrow_loader_paths_use_the_one_drive_mapping() {
-        assert_eq!(super::normalize_narrow_path(b"C:\\windows\\system32\\imm32.dll").as_deref(),
-            Some(&b"/windows/c/windows/system32/imm32.dll"[..]));
-        assert_eq!(super::normalize_narrow_path(b"Z:\\usr\\lib\\foo.dll").as_deref(),
-            Some(&b"/windows/z/usr/lib/foo.dll"[..]));
-        assert_eq!(super::normalize_narrow_path(b"\\??\\C:\\imm32.dll").as_deref(),
-            Some(&b"/windows/c/imm32.dll"[..]));
-    }
 
-    #[test]
-    fn narrow_loader_paths_reject_names_with_no_absolute_root() {
-        assert_eq!(super::normalize_narrow_path(b"imm32.dll"), None);
-        assert_eq!(super::normalize_narrow_path(b"C:imm32.dll"), None);
-        assert_eq!(super::normalize_narrow_path(b"1:\\imm32.dll"), None);
-    }
 
     #[test]
     fn utf16_boundaries_accept_pairs_and_reject_unpaired_surrogates() {

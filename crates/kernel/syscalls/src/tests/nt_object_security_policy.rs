@@ -47,12 +47,6 @@ fn set_needs_named_owner_and_group_and_marks_named_acls_present() {
     assert_eq!(set_incoming(bare, LABEL_SECURITY_INFORMATION).unwrap().control, SE_SACL_PRESENT);
 }
 
-#[test]
-fn new_object_record_names_the_caller_and_grants_everyone() {
-    let sd = Descriptor::decode(&new_object_record(1000, 100)).unwrap();
-    assert_eq!((sd.owner, sd.group), (Some(sid::unix_id(1000)), Some(sid::unix_id(100))));
-    assert_eq!(sd.dacl.unwrap().aces, alloc::vec![Ace::allow(0, 0x001f_01ff, sid::everyone())]);
-}
 
 #[test]
 fn server_record_descriptor_reads_each_part_by_its_length() {

@@ -1,5 +1,4 @@
 use core::sync::atomic::Ordering;
-use sync::{Spinlock, TaskList as TaskListClass};
 
 use crate::Task;
 
@@ -34,6 +33,4 @@ impl Task {
     /// Read the task-owned Win32 entry address. # C: O(1)
     pub fn nt_start_address(&self) -> u64 { self.core.nt_start_address.load(Ordering::Acquire) }
 
-    /// Access thread-local Windows preferred UI-language state. # C: O(1)
-    pub fn nt_thread_ui_languages(&self) -> &Spinlock<(u32, alloc::vec::Vec<u16>), TaskListClass> { &self.core.nt_thread_ui_languages }
 }

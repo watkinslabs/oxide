@@ -79,7 +79,6 @@ impl Task {
                 nt_creation_pending: AtomicBool::new(false),
                 nt_native_thread: crate::nt_native_thread::Attachment::new(),
                 nt_start_address: AtomicU64::new(0),
-                nt_thread_ui_languages: Spinlock::new((0, alloc::vec::Vec::new())),
                 nt_desktop: Spinlock::new(crate::nt_object::ThreadDesktop::default()),
                 nt_impersonation: Spinlock::new(None),
                 nt_security: crate::nt_object::SecurityCell::new(),

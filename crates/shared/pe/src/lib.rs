@@ -18,7 +18,6 @@ pub mod catalog;
 pub mod apiset;
 pub mod loader_list;
 pub mod loader_name;
-pub mod relay;
 pub mod ntdll;
 #[cfg(any(test, feature = "hosted"))] pub mod fixture;
 #[cfg(test)] mod tests;

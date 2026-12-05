@@ -7,8 +7,6 @@ pub const X64_BREAKPOINT_STUB_BYTES: usize = 2;
 /// it as a single `ret`, so the routine touches no page and preserves every
 /// register the compiler-emitted probe sequence relies on.
 pub const X64_RET_STUB_BYTES: usize = 1;
-pub const X64_RELAY_STUB_BYTES: usize = 233;
-const STATUS_PROCEDURE_NOT_FOUND: u32 = 0xc000_007a;
 
 /// Wine's x86-64 `exc_stack_layout` contract passed to
 /// `KiUserExceptionDispatcher`.  These offsets are part of the user ABI, not
@@ -196,128 +194,6 @@ pub fn encode_x64_wine_dispatcher_stub(selector: u64) -> Vec<u8> {
     code
 }
 
-/// Encode the native relay resolver used as Wine's per-module `relay_call`.
-/// The Wine thunk has already saved the original Windows register arguments in
-/// its home area before entering this function. Translate the Windows relay
-/// call `(descriptor, index, stack)` into Oxide's syscall ABI
-/// `(rdi, rsi, rdx)`. The NT service returns the original target; this stub
-/// restores the Windows arguments, calls it, and returns with the caller's
-/// stack unchanged.
-pub fn encode_x64_relay_stub(selector: u64) -> [u8; X64_RELAY_STUB_BYTES] {
-    let mut code = [0u8; X64_RELAY_STUB_BYTES];
-    let mut at = 0;
-    code[at] = 0x53; at += 1; // save Windows nonvolatile rbx
-    code[at] = 0x55; at += 1; // save Windows nonvolatile rbp
-    code[at..at + 2].copy_from_slice(&[0x41, 0x54]); at += 2; // save Windows nonvolatile r12
-    code[at..at + 2].copy_from_slice(&[0x41, 0x55]); at += 2; // save Windows nonvolatile r13
-    code[at..at + 2].copy_from_slice(&[0x41, 0x56]); at += 2; // save Windows nonvolatile r14
-    code[at..at + 2].copy_from_slice(&[0x41, 0x57]); at += 2; // save Windows nonvolatile r15
-    code[at] = 0x56; at += 1; // save Windows nonvolatile rsi
-    code[at] = 0x57; at += 1; // save Windows nonvolatile rdi
-    code[at..at + 4].copy_from_slice(&[0x4c, 0x8d, 0x64, 0x24]); at += 4;
-    code[at] = 72; at += 1; // r12 = first thunk argument: return address + eight saved registers
-    code[at..at + 3].copy_from_slice(&[0x48, 0x89, 0xcf]); at += 3; // rdi = descriptor (rcx)
-    code[at..at + 3].copy_from_slice(&[0x48, 0x89, 0xd6]); at += 3; // rsi = relay index (rdx)
-    code[at..at + 5].copy_from_slice(&[0x49, 0x8d, 0x54, 0x24, 0]); at += 5; // rdx = Wine's contiguous argument array
-    code[at..at + 2].copy_from_slice(&[0x48, 0xb8]); at += 2;
-    code[at..at + 8].copy_from_slice(&selector.to_le_bytes()); at += 8;
-    code[at..at + 2].copy_from_slice(&[0x0f, 0x05]); at += 2;
-    code[at..at + 3].copy_from_slice(&[0x48, 0x85, 0xc0]); at += 3; // unresolved target is the only non-call result
-    code[at..at + 2].copy_from_slice(&[0x0f, 0x84]); at += 2;
-    let unresolved_branch = at; at += 4;
-    code[at..at + 5].copy_from_slice(&[0x4c, 0x8d, 0x64, 0x24, 72]); at += 5; // re-derive args after syscall restores registers
-    code[at..at + 4].copy_from_slice(&[0x48, 0x83, 0xec, 0x60]); at += 4; // target home + eight stack arguments, 16-byte aligned
-    code[at..at + 5].copy_from_slice(&[0x4d, 0x8b, 0x54, 0x24, 0]); at += 5;
-    code[at..at + 4].copy_from_slice(&[0x4c, 0x89, 0x14, 0x24]); at += 4;
-    code[at..at + 5].copy_from_slice(&[0x4d, 0x8b, 0x54, 0x24, 8]); at += 5;
-    code[at..at + 5].copy_from_slice(&[0x4c, 0x89, 0x54, 0x24, 8]); at += 5;
-    code[at..at + 5].copy_from_slice(&[0x4d, 0x8b, 0x54, 0x24, 16]); at += 5;
-    code[at..at + 5].copy_from_slice(&[0x4c, 0x89, 0x54, 0x24, 16]); at += 5;
-    code[at..at + 5].copy_from_slice(&[0x4d, 0x8b, 0x54, 0x24, 24]); at += 5;
-    code[at..at + 5].copy_from_slice(&[0x4c, 0x89, 0x54, 0x24, 24]); at += 5;
-    for (source, target) in [(32, 32), (40, 40), (48, 48), (56, 56), (64, 64), (72, 72), (80, 80), (88, 88)] {
-        code[at..at + 5].copy_from_slice(&[0x4d, 0x8b, 0x54, 0x24, source]); at += 5;
-        code[at..at + 5].copy_from_slice(&[0x4c, 0x89, 0x54, 0x24, target]); at += 5;
-    }
-    code[at..at + 4].copy_from_slice(&[0x48, 0x8b, 0x0c, 0x24]); at += 4;
-    code[at..at + 5].copy_from_slice(&[0x48, 0x8b, 0x54, 0x24, 8]); at += 5;
-    code[at..at + 5].copy_from_slice(&[0x4c, 0x8b, 0x44, 0x24, 16]); at += 5;
-    code[at..at + 5].copy_from_slice(&[0x4c, 0x8b, 0x4c, 0x24, 24]); at += 5;
-    code[at..at + 2].copy_from_slice(&[0xff, 0xd0]); at += 2;
-    code[at..at + 4].copy_from_slice(&[0x48, 0x83, 0xc4, 0x60]); at += 4;
-    code[at] = 0x5f; at += 1; // restore rdi
-    code[at] = 0x5e; at += 1; // restore rsi
-    code[at..at + 2].copy_from_slice(&[0x41, 0x5f]); at += 2; // restore r15
-    code[at..at + 2].copy_from_slice(&[0x41, 0x5e]); at += 2; // restore r14
-    code[at..at + 2].copy_from_slice(&[0x41, 0x5d]); at += 2; // restore r13
-    code[at..at + 2].copy_from_slice(&[0x41, 0x5c]); at += 2; // restore r12
-    code[at] = 0x5d; at += 1; // restore rbp
-    code[at] = 0x5b; at += 1; // restore rbx
-    code[at] = 0xc3; at += 1;
-    let unresolved = at;
-    code[at] = 0xb8; at += 1;
-    code[at..at + 4].copy_from_slice(&STATUS_PROCEDURE_NOT_FOUND.to_le_bytes()); at += 4;
-    code[at] = 0x5f; at += 1;
-    code[at] = 0x5e; at += 1;
-    code[at..at + 2].copy_from_slice(&[0x41, 0x5f]); at += 2;
-    code[at..at + 2].copy_from_slice(&[0x41, 0x5e]); at += 2;
-    code[at..at + 2].copy_from_slice(&[0x41, 0x5d]); at += 2;
-    code[at..at + 2].copy_from_slice(&[0x41, 0x5c]); at += 2;
-    code[at] = 0x5d; at += 1;
-    code[at] = 0x5b; at += 1;
-    code[at] = 0xc3; at += 1;
-    let displacement = (unresolved as i64 - (unresolved_branch as i64 + 4)) as i32;
-    code[unresolved_branch..unresolved_branch + 4].copy_from_slice(&displacement.to_le_bytes());
-    debug_assert_eq!(at, X64_RELAY_STUB_BYTES);
-    code
-}
-
-/// Encode the user continuation used by `RtlRunOnceExecuteOnce`. It receives
-/// the initializer's BOOL in EAX, calls the native completion selector, and
-/// jumps to the post-syscall ntdll epilogue saved in R14/R15.
-pub fn encode_x64_run_once_continuation(selector: u64) -> Vec<u8> {
-    let mut code = Vec::new();
-    code.extend_from_slice(&[0x85, 0xc0, 0x0f, 0x85, 0, 0, 0, 0]);
-    code.extend_from_slice(&[0x4c, 0x89, 0xe7, 0xbe, 0x04, 0, 0, 0, 0, 0x31, 0xd2, 0x48, 0xb8]);
-    code.extend_from_slice(&selector.to_le_bytes());
-    code.extend_from_slice(&[0x0f, 0x05, 0xb8, 0x01, 0x00, 0x00, 0xc0, 0x4c, 0x89, 0xfc, 0x41, 0xff, 0xe6]);
-    let success = code.len();
-    let displacement = (success as i64 - 8) as i32;
-    code[4..8].copy_from_slice(&displacement.to_le_bytes());
-    code.extend_from_slice(&[0x4c, 0x89, 0xe7, 0x31, 0xf6, 0x4d, 0x85, 0xed, 0x74, 0]);
-    code.extend_from_slice(&[0x49, 0x8b, 0x55, 0x00]);
-    let no_context = code.len();
-    let short = (no_context as i64 - (success as i64 + 10)) as i8;
-    code[success + 9] = short as u8;
-    code.extend_from_slice(&[0x48, 0xb8]);
-    code.extend_from_slice(&selector.to_le_bytes());
-    code.extend_from_slice(&[0x0f, 0x05, 0x4c, 0x89, 0xfc, 0x41, 0xff, 0xe6]);
-    code
-}
-
-/// Return leg for a synchronous x86-64 Windows window-procedure callback.
-/// The WndProc's LRESULT is written into the callback home area and returned
-/// through the native `NtCallbackReturn` service.
-pub fn encode_x64_wndproc_continuation(selector: u64) -> Vec<u8> {
-    let mut code = Vec::new();
-    code.extend_from_slice(&[0x48, 0x89, 0x04, 0x24]); // [rsp] = WndProc RAX
-    code.extend_from_slice(&[0x48, 0x89, 0xe1]); // RCX = result pointer
-    code.extend_from_slice(&[0xba, 0x08, 0x00, 0x00, 0x00]); // EDX = sizeof(LRESULT)
-    code.extend_from_slice(&[0x45, 0x31, 0xc0]); // R8D = STATUS_SUCCESS
-    // The continuation is executing a raw `syscall`, whose architectural
-    // entry presents Linux's six-argument order (RDI, RSI, RDX, R10, R8,
-    // R9).  The raw NT decoder converts that snapshot back to Windows order;
-    // marshal this three-argument call before loading RAX so NtCallbackReturn
-    // receives the result pointer, size, and status rather than stale frame
-    // registers.
-    code.extend_from_slice(&[0x48, 0x89, 0xcf]); // RDI = RCX
-    code.extend_from_slice(&[0x48, 0x89, 0xd6]); // RSI = RDX
-    code.extend_from_slice(&[0x4c, 0x89, 0xc2]); // RDX = R8
-    code.extend_from_slice(&[0x48, 0xb8]);
-    code.extend_from_slice(&selector.to_le_bytes());
-    code.extend_from_slice(&[0x0f, 0x05, 0xcc]);
-    code
-}
 
 /// Return leg for a native x86-64 user APC.  The APC routine returns through
 /// this code with `rsp` pointing immediately after its return address; the

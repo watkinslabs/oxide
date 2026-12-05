@@ -26,32 +26,7 @@ impl core::fmt::Debug for ImageFile {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str("ImageFile") }
 }
 
-/// Runtime metadata prepared before a loader transaction publishes process state.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PeRuntimeRegistration {
-    pub module: PeRuntimeModule,
-    pub export_rvas: Option<Vec<u32>>,
-}
 
-/// Parse every mapped catalog image before PEB publication or module refs change.
-/// # C: O(N_modules * (PE metadata + export table))
-pub fn prepare_registrations<'a>(loaded: &[super::pe_loader::PeLoadedModule<'a>], owned: &[pe::OwnedModule]) -> Result<Vec<PeRuntimeRegistration>, pe::Error> {
-    if loaded.len() != owned.len() || loaded.is_empty() { return Err(pe::Error::Einval); }
-    loaded.iter().zip(owned).map(|(loaded, owned)| {
-        let parsed = pe::parse(&owned.blob)?;
-        Ok(PeRuntimeRegistration {
-            module: PeRuntimeModule {
-                base: loaded.image.base,
-                size: loaded.image.size,
-                exception_rva: loaded.image.exception_directory.0,
-                exception_size: loaded.image.exception_directory.1,
-                exception_functions: parsed.exception_functions()?,
-                file: None,
-            },
-            export_rvas: parsed.export_rvas()?,
-        })
-    }).collect()
-}
 
 /// Validate one PE32+ runtime-function record against its mapped image. # C: O(1)
 pub fn runtime_function_valid(begin: u32, end: u32, unwind_data: u32, image_size: u32) -> bool {
@@ -66,7 +41,6 @@ pub fn runtime_function_valid(begin: u32, end: u32, unwind_data: u32, image_size
 }
 
 static MODULES: Spinlock<BTreeMap<u64, Vec<PeRuntimeModule>>, Modules> = Spinlock::new(BTreeMap::new());
-static EXPORTS: Spinlock<BTreeMap<u64, BTreeMap<u64, Vec<u32>>>, Modules> = Spinlock::new(BTreeMap::new());
 
 pub fn register(as_: &AddressSpace, modules: &[PeRuntimeModule]) {
     MODULES.lock().insert(as_.root_pa(), modules.to_vec());
@@ -97,7 +71,6 @@ pub fn unregister(root: u64, base: u64) {
         list.retain(|module| module.base != base);
         if list.is_empty() { modules.remove(&root); }
     }
-    if let Some(exports) = EXPORTS.lock().get_mut(&root) { exports.remove(&base); }
 }
 
 pub fn find(root: u64, pc: u64) -> Option<PeRuntimeModule> {
@@ -117,16 +90,9 @@ pub fn find_exception(root: u64, pc: u64) -> Option<u64> {
     module.base.checked_add(module.exception_rva as u64)?.checked_add((index as u64).checked_mul(12)?)
 }
 
-pub fn register_exports(as_: &AddressSpace, base: u64, rvas: Vec<u32>) {
-    EXPORTS.lock().entry(as_.root_pa()).or_default().insert(base, rvas);
-}
 
-pub fn original_export(root: u64, base: u64, index: u32) -> Option<u64> {
-    let rva = EXPORTS.lock().get(&root)?.get(&base)?.get(index as usize).copied()?;
-    (rva != 0).then(|| base.checked_add(rva as u64)).flatten()
-}
 
-pub fn clear(root: u64) { MODULES.lock().remove(&root); EXPORTS.lock().remove(&root); }
+pub fn clear(root: u64) { MODULES.lock().remove(&root); }
 
 #[cfg(test)]
 mod tests {
@@ -166,11 +132,9 @@ mod tests {
             PeRuntimeModule { base: 0x1_4000_0000, size: 0x2000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new(), file: None },
             PeRuntimeModule { base: 0x7_bc00_0000, size: 0x8000, exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new(), file: None },
         ]);
-        register_exports(&as_, 0x1_4000_0000, alloc::vec![0x100]);
         unregister(as_.root_pa(), 0x1_4000_0000);
         assert!(find(as_.root_pa(), 0x1_4000_0100).is_none());
         assert!(find(as_.root_pa(), 0x7_bc00_0100).is_some());
-        assert_eq!(original_export(as_.root_pa(), 0x1_4000_0000, 0), None);
         unregister(as_.root_pa(), 0x7_bc00_0000);
         assert_eq!(with_modules(as_.root_pa(), |m| m.len()), 0);
         clear(as_.root_pa());
@@ -204,16 +168,6 @@ mod tests {
             exception_functions: alloc::vec![RuntimeFunction { begin_rva: 0x100, end_rva: 0x180, unwind_rva: 0x400 }], file: None,
         }]);
         assert_eq!(find_exception(as_.root_pa(), 0x1700_0120), None);
-        clear(as_.root_pa());
-    }
-
-    #[test]
-    fn export_snapshot_returns_original_eat_rva_by_ordinal_index() {
-        let as_ = AddressSpace::new(0x9_0000).unwrap();
-        register_exports(&as_, 0x1800_0000, alloc::vec![0x19c90, 0x6fcc]);
-        assert_eq!(original_export(as_.root_pa(), 0x1800_0000, 0), Some(0x1801_9c90));
-        assert_eq!(original_export(as_.root_pa(), 0x1800_0000, 1), Some(0x1800_6fcc));
-        assert_eq!(original_export(as_.root_pa(), 0x1800_0000, 2), None);
         clear(as_.root_pa());
     }
 

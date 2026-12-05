@@ -41,7 +41,6 @@ mod nt_file_async_policy;
 mod nt_file_scatter_policy;
 mod nt_file_gather_policy;
 mod nt_file_volume_abi;
-mod nt_loader_dir_policy;
 // Completion-port binding and notification modes of a file or pipe end:
 // the ungated status ladder and the gated set-information arm.
 pub(crate) mod nt_file_completion_policy;
@@ -117,16 +116,8 @@ mod nt_driver_io;
 mod nt_file_name;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_name_vfs;
-mod nt_path_type;
 // PE resource-directory walk (type/name/language) shared by the loader's
 // resource services; ungated so `cargo test` exercises it.
-pub(crate) mod nt_resource;
-mod nt_image;
-mod nt_dos83;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_heap_lock;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_oem;
 // Registry service connections: a child's request connection (x86-64, as
 // nt_process_create) and every connection's notification stream.
 #[cfg(target_os = "oxide-kernel")]
@@ -265,11 +256,4 @@ mod nt_message_params;
 #[path = "nt_wine_window/object_raw.rs"]
 mod nt_wine_object_contract;
 mod nt_milestone;
-mod nt_ip_string;
-mod nt_md4;
-mod nt_crc32;
-mod nt_srw;
-mod nt_counted_string;
-#[cfg(target_os = "oxide-kernel")]
-mod nt_function_table;
 pub(crate) mod nt_status_dos;

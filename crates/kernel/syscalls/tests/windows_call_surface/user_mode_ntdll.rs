@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::{catalog, closure, report, FIRST_MODULE_BASE, MODULE_BASE_STRIDE};
-use elf_load::pe_loader::{ImportResolver, PeExportRef, PeGraphResolver};
+use super::resolver::{ImportResolver, PeExportRef, PeGraphResolver};
 
 /// Resolves nothing: with a real ntdll image in the closure there is no name
 /// left for a kernel-published page to answer, and a resolver that answered
