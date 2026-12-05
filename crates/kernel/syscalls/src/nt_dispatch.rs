@@ -153,6 +153,23 @@ const EVENT_MODIFY_STATE: u32 = 0x0002;
 #[cfg(target_os = "oxide-kernel")]
 const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
 
+/// The object one waited handle names with `SYNCHRONIZE`: a table entry, or
+/// the caller's own process or thread through its pseudo-handle (neither is
+/// signalled while the caller runs, so such a wait times out).
+/// # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) fn wait_object(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, raw: u32)
+    -> Result<alloc::sync::Arc<sched::nt_object::NtObject>, u64> {
+    use crate::nt_duplicate_policy::{source, Source};
+    match source(raw) {
+        Source::CurrentProcess => return cur.thread_group.leader_task().map(|task| table.new_process(task)).ok_or(STATUS_INVALID_HANDLE),
+        Source::CurrentThread => return sched::registry::lookup(cur.tid).map(|task| table.new_thread(task)).ok_or(STATUS_INVALID_HANDLE),
+        _ => {}
+    }
+    let native = sched::nt_object::NtHandle::from_raw(raw);
+    table.get(native, SYNCHRONIZE_ACCESS).ok_or(if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE })
+}
+
 /// Resolve a user array of handles into synchronizable objects, as a wait does.
 /// A handle that is absent, unsynchronizable or of the wrong kind fails the whole
 /// array. # C: O(count)
@@ -167,8 +184,7 @@ pub(crate) fn resolve_wait_objects(handles: u64, count: u32)
     for index in 0..count as usize {
         let address = crate::nt_wait_handles::slot_address(handles, index as u32).ok_or(())?;
         let raw = uaccess::get_user_u64(address).map_err(|_| ())? as u32;
-        let native = sched::nt_object::NtHandle::from_raw(raw);
-        let object = table.get(native, SYNCHRONIZE_ACCESS).ok_or(())?;
+        let object = wait_object(&cur, table, raw).map_err(|_| ())?;
         if !crate::nt_wait_handles::object_waitable(&object) { return Err(()); }
         objects.push(object);
     }
@@ -950,8 +966,7 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::WaitEvent { handle, alertable, timeout } => {
                 if alertable > 1 { return STATUS_INVALID_PARAMETER; }
-                let native = sched::nt_object::NtHandle::from_raw(handle);
-                let Some(object) = table.get(native, SYNCHRONIZE_ACCESS) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
+                let object = match wait_object(&cur, table, handle) { Ok(object) => object, Err(status) => return status };
                 let deadline = match wait_deadline(timeout) { Ok(deadline) => deadline, Err(status) => return status };
                 let outcome = if let Some(event) = object.event() {
                     // SAFETY: NT dispatch is process context; the object Arc keeps the predicate alive while the scheduler may sleep.
@@ -994,8 +1009,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 for index in 0..count as usize {
                     let Some(address) = crate::nt_wait_handles::slot_address(handles.as_u64(), index as u32) else { return STATUS_INVALID_PARAMETER; };
                     let raw = match uaccess::get_user_u64(address) { Ok(raw) => raw as u32, Err(_) => return STATUS_INVALID_PARAMETER };
-                    let native = sched::nt_object::NtHandle::from_raw(raw);
-                    let Some(object) = table.get(native, SYNCHRONIZE_ACCESS) else { return if table.contains(native) { STATUS_ACCESS_DENIED } else { STATUS_INVALID_HANDLE }; };
+                    let object = match wait_object(&cur, table, raw) { Ok(object) => object, Err(status) => return status };
                     if !crate::nt_wait_handles::object_waitable(&object) { return STATUS_INVALID_HANDLE; }
                     pulse_epochs.push(object.event().map(|event| event.pulse_epoch()));
                     waitables.push(object);
