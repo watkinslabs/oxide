@@ -32,6 +32,22 @@ fn stream_callback_error_rolls_back_payload_and_rights() {
 }
 
 #[test]
+fn owned_stream_receive_copies_from_the_queued_allocation() {
+    let _serial = test_guard();
+    let pair = UnixPair::new();
+    let payload = alloc::vec![1u8, 2, 3, 4];
+    let queued = payload.as_ptr();
+    pair.write_owned(UnixEnd::A, payload, 64).unwrap();
+
+    let got = pair.read_stream_with(UnixEnd::B, 4, |data, rights, _| {
+        assert_eq!(data.as_ptr(), queued);
+        assert_eq!(rights, 0);
+        Ok::<_, ()>((data.to_vec(), data.len()))
+    }).unwrap().unwrap();
+    assert_eq!(got.0, [1, 2, 3, 4]);
+}
+
+#[test]
 fn stream_peek_clones_rights_without_consuming_queue() {
     let _serial = test_guard();
     let pair = UnixPair::new();
