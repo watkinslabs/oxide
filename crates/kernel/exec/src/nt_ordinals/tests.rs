@@ -118,31 +118,3 @@ fn report_the_staged_numbering() {
     std::println!("max ordinal={:?}", decoded.iter().map(|s| s.ordinal).max());
     std::println!("unpublished: {:?}", un);
 }
-
-#[test]
-fn the_process_loader_installs_the_staged_module_numbering_when_the_catalog_carries_it() {
-    let _guard = crate::nt_ordinals::TABLE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-        .join("target/artifacts/wine/x86_64/x86_64-windows");
-    if !root.join("ntdll.dll").is_file() { return; }
-    let ntdll = std::fs::read(root.join("ntdll.dll")).expect("the staged runtime module must be readable");
-    let notepad = std::fs::read(root.join("notepad.exe")).expect("the staged root module must be readable");
-    let mut catalog = pe::catalog::ModuleCatalog::new();
-    catalog.add(b"ntdll.dll", &ntdll).expect("the staged runtime module must satisfy the catalog contract");
-
-    syscall::nt::ordinals::clear();
-    assert!(!syscall::nt::ordinals::installed(), "control: nothing is installed before the loader runs");
-
-    let as_ = vmm::AddressSpace::new(0x100_000).expect("address space must initialize");
-    let runtime = crate::pe_loader::map_nt_runtime(&as_).expect("the synthetic runtime page must map");
-    // The graph load itself is not what this proves: the numbering is a fact
-    // about the module and is installed whether or not the graph maps.
-    let _ = crate::pe_loader::load_pe_process_with_catalog(&notepad, &as_, &crate::process_env::EnvironmentInput { debug: None,
-        image_base: 0, image_size: 0, image_path: "C:\\notepad.exe", command_line: "notepad.exe",
-        environment: &[], process_id: 42, thread_id: 43, api_set: None,
-    }, 0x7000_0000, &runtime, &catalog);
-
-    assert!(syscall::nt::ordinals::installed(), "the loader must install the shipped numbering");
-    assert!(syscall::nt::ordinals::filled() > 150, "filled {}", syscall::nt::ordinals::filled());
-    syscall::nt::ordinals::clear();
-}

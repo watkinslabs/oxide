@@ -111,15 +111,11 @@ pub struct NtRuntimeSupport {
     /// The standalone handle datum immediately preceding the table.
     pub unixlib_handle_datum: u64,
     pub table_address: u64,
-    /// Base of the module whose export table the kernel itself synthesises.
-    /// The handover maps a real runtime module and leaves this `None`; the
-    /// module then owns its own export and data slots.
-    pub synthetic_module: Option<u64>,
 }
 
 /// Derive every published address from a mapped region base.
 /// # C: O(1)
-pub fn describe(base: u64, synthetic_module: Option<u64>) -> Option<NtRuntimeSupport> {
+pub fn describe(base: u64) -> Option<NtRuntimeSupport> {
     let at = support_offsets();
     let address = |offset: usize| base.checked_add(offset as u64);
     Some(NtRuntimeSupport {
@@ -135,7 +131,6 @@ pub fn describe(base: u64, synthetic_module: Option<u64>) -> Option<NtRuntimeSup
         unixlib_handle_slot: address(at.unixlib_handle_slot)?,
         unixlib_handle_datum: address(at.unixlib_handle_datum)?,
         table_address: address(at.table)?,
-        synthetic_module,
     })
 }
 
@@ -143,11 +138,9 @@ pub fn describe(base: u64, synthetic_module: Option<u64>) -> Option<NtRuntimeSup
 /// The Unix-call service refuses the bootstrap handle until the table exists,
 /// so both registrations happen together or neither does.
 /// # C: O(table entries)
-pub fn publish(as_: &AddressSpace, base: u64, region_end: u64, synthetic_module: Option<u64>)
-    -> Result<NtRuntimeSupport, pe::Error>
-{
+fn publish(as_: &AddressSpace, base: u64, region_end: u64) -> Result<NtRuntimeSupport, pe::Error> {
     let at = support_offsets();
-    let support = describe(base, synthetic_module).ok_or(pe::Error::Einval)?;
+    let support = describe(base).ok_or(pe::Error::Einval)?;
     let entries = [support.wine_unix_dispatcher; syscall::nt_wine_unix::WINE_UNIX_FUNCTION_COUNT];
     let table_end = base.checked_add(at.table_end as u64).ok_or(pe::Error::Einval)?;
     let image = crate::unixlib::MappedUnixlib { base, end: region_end };
@@ -157,8 +150,8 @@ pub fn publish(as_: &AddressSpace, base: u64, region_end: u64, synthetic_module:
     Ok(support)
 }
 
-/// Map the support region into an address space that has no synthetic runtime
-/// page of its own, then publish it. Used by the runtime-module handover.
+/// Map the support region into a process address space and publish it. Used
+/// by the runtime-module handover.
 /// # C: O(region bytes)
 pub fn map_and_publish(as_: &AddressSpace) -> Result<NtRuntimeSupport, pe::Error> {
     let page = hal::PAGE_SIZE_BYTES as usize;
@@ -173,7 +166,7 @@ pub fn map_and_publish(as_: &AddressSpace) -> Result<NtRuntimeSupport, pe::Error
         VmaProt::READ | VmaProt::EXEC, VmaProt::READ | VmaProt::EXEC, VmaFlags::PRIVATE,
         VmaBacking::KernelBytes { data, off: 0 }).map_err(|_| pe::Error::Einval)?;
     let end = base.as_u64().checked_add(mapped_bytes as u64).ok_or(pe::Error::Einval)?;
-    match publish(as_, base.as_u64(), end, None) {
+    match publish(as_, base.as_u64(), end) {
         Ok(support) => Ok(support),
         Err(error) => { let _ = crate::nt_unmap::unmap_range(as_, base, mapped_bytes); Err(error) }
     }
@@ -195,14 +188,6 @@ pub fn wndproc_continuation(root: u64) -> Option<u64> {
 /// # C: O(log N_address_spaces)
 pub fn apc_continuation(root: u64) -> Option<u64> {
     crate::elf_modules::nt_support(root).map(|support| support.apc_continuation)
-}
-
-/// Whether `module` is the kernel-synthesised runtime page in this address
-/// space. Only that module's exports may be answered by page arithmetic; a
-/// real shipped module owns its own export table.
-/// # C: O(log N_address_spaces)
-pub fn is_synthetic_module(root: u64, module: u64) -> bool {
-    crate::elf_modules::nt_support(root).and_then(|support| support.synthetic_module) == Some(module)
 }
 
 #[cfg(test)]

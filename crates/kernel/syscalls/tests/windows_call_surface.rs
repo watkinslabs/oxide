@@ -10,11 +10,9 @@
 //! can never reach a router.
 #![allow(dead_code)]
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use elf_load::pe_loader::{map_nt_runtime, ImportResolver, NtRuntime, PeExportRef, PeGraphResolver};
-use vmm::AddressSpace;
+use elf_load::pe_loader::{ImportResolver, PeExportRef, PeGraphResolver};
 
 #[path = "../src/nt_wine_window/font_query_raw.rs"] mod nt_wine_font_query_contract;
 // Only the ordinal table is needed here; the typed decode carries an alloc dependency.
@@ -42,18 +40,12 @@ const WIN32U: &str = "win32u.dll";
 const MODULE_BASE_STRIDE: u64 = 0x1000_0000;
 const FIRST_MODULE_BASE: u64 = 0x1_0000_0000;
 
-/// Records every name the graph resolver hands to the synthetic NT runtime,
-/// which is where forwarder chains that land in ntdll arrive.
-struct TracingRuntime<'a> { runtime: &'a NtRuntime, seen: RefCell<BTreeMap<Vec<u8>, bool>> }
-impl ImportResolver for TracingRuntime<'_> {
-    fn resolve(&self, dll: &[u8], import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> {
-        let result = self.runtime.resolve(dll, import);
-        if let pe::ImportThunk::Name { name, .. } = import {
-            let entry = self.seen.borrow().get(*name).copied().unwrap_or(false);
-            self.seen.borrow_mut().insert(name.to_vec(), entry || result.is_ok());
-        }
-        result
-    }
+/// Resolves nothing: the closure carries the runtime module's own image, so
+/// every name, ntdll's included, binds against a loaded export table or not
+/// at all. No kernel-published page stands behind the graph.
+struct NoFallback;
+impl ImportResolver for NoFallback {
+    fn resolve(&self, _dll: &[u8], _import: &pe::ImportThunk<'_>) -> Result<u64, pe::Error> { Err(pe::Error::Unsupported) }
 }
 
 fn symbol_text(thunk: &pe::ImportThunk<'_>) -> String {
@@ -65,7 +57,7 @@ fn symbol_text(thunk: &pe::ImportThunk<'_>) -> String {
 
 fn audit() -> Option<report::Findings> {
     let root = catalog::root()?;
-    let discovered = closure::discover(&root);
+    let discovered = closure::discover_with_runtime_image(&root);
     let modules: Vec<(String, pe::Image<'_>)> = discovered.modules.iter()
         .filter_map(|(name, blob)| pe::parse(blob).ok().map(|image| (name.clone(), image))).collect();
 
@@ -73,10 +65,7 @@ fn audit() -> Option<report::Findings> {
     let exports: Vec<PeExportRef<'_, '_>> = modules.iter().enumerate()
         .map(|(index, (name, image))| PeExportRef { name: name.as_bytes(), image,
             base: FIRST_MODULE_BASE + index as u64 * MODULE_BASE_STRIDE }).collect();
-    let space = AddressSpace::new(0x100_000).expect("audit address space must initialize");
-    let runtime = map_nt_runtime(&space).expect("synthetic NT runtime must map");
-    let tracing = TracingRuntime { runtime: &runtime, seen: RefCell::new(BTreeMap::new()) };
-    let resolver = PeGraphResolver { modules: &exports, fallback: &tracing, api_set: catalog::api_set() };
+    let resolver = PeGraphResolver { modules: &exports, fallback: &NoFallback, api_set: catalog::api_set() };
     let mut unbound = Vec::new();
     for (name, image) in &modules {
         for import in image.imports().unwrap_or_default() {
@@ -87,9 +76,15 @@ fn audit() -> Option<report::Findings> {
             }
         }
     }
-    let ntdll = tracing.seen.borrow().iter()
-        .map(|(name, present)| report::NtdllCall { name: name.clone(), present: *present,
-            user_mode: !pe::ntdll::syscalls::is_kernel_syscall(name) }).collect();
+    // Every ntdll name the closure imports: whether the runtime image exports
+    // it, whether the ABI runs it in user mode, and whether the kernel serves
+    // it as a system service. A user-mode name the kernel serves is a trap the
+    // ABI never asks for.
+    let ntdll = closure::imports_of(&modules, catalog::RUNTIME_MODULE).into_keys().map(|name| {
+        let present = resolver.resolve(catalog::RUNTIME_MODULE.as_bytes(), &pe::ImportThunk::Name { hint: 0, name: &name }).is_ok();
+        let served = elf_load::nt_ordinals::service_for_stub_name(&name).is_some();
+        report::NtdllCall { user_mode: !pe::ntdll::syscalls::is_kernel_syscall(&name), present, served, name }
+    }).collect();
     Some(report::Findings {
         root: root.display().to_string(),
         modules: modules.iter().map(|(name, _)| name.clone()).collect(),
@@ -155,14 +150,24 @@ fn the_baseline_names_no_gap_the_tree_has_already_closed() {
 }
 
 /// The Windows ABI runs every ntdll export but the system services in user
-/// mode. Each user-mode routine the kernel publishes as a trap costs a
-/// privilege transition the ABI never asks for, so the set only shrinks:
-/// a routine added to the kernel runtime instead of a loaded image fails here.
+/// mode, and the kernel serves none of them: the runtime module is the shipped
+/// image and the kernel answers only its service stubs. A user-mode routine
+/// added to the kernel's service table fails here.
 #[test]
-fn no_new_user_mode_ntdll_routine_is_served_as_a_kernel_trap() {
+fn no_user_mode_ntdll_routine_is_served_as_a_kernel_trap() {
     let Some(findings) = findings_or_skip() else { return };
     assert!(!findings.ntdll.is_empty(), "the Notepad closure must reach the NT runtime");
-    assert_no_new("user-mode ntdll routines served as kernel traps", findings.user_mode_trap_keys());
+    let traps = findings.user_mode_traps();
+    assert!(traps.is_empty(), "user-mode ntdll routines served as kernel traps ({}):\n{}", traps.len(), traps.join("\n"));
+}
+
+/// Every system service the closure reaches is one the kernel serves.
+#[test]
+fn every_service_the_closure_reaches_is_served() {
+    let Some(findings) = findings_or_skip() else { return };
+    let unserved: Vec<String> = findings.ntdll.iter().filter(|call| !call.user_mode && !call.served)
+        .map(|call| report::text(&call.name)).collect();
+    assert_no_new("ntdll system services the kernel does not serve", unserved.iter().map(|name| format!("unserved ntdll {name}")).collect());
 }
 
 /// The boundary the audit classifies against must be the runtime's own, not a

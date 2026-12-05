@@ -108,7 +108,7 @@ fn a_catalog_without_the_runtime_module_cannot_hand_over() {
 fn the_runtime_module_exports_every_slot_the_kernel_must_fill() {
     let Some(blob) = staged("ntdll.dll") else { return };
     let parsed = pe::parse(&blob).expect("the staged runtime module must parse");
-    let support = crate::pe_loader::nt_support::describe(0x7000_0000, None).unwrap();
+    let support = crate::pe_loader::nt_support::describe(0x7000_0000).unwrap();
     let slots = runtime_slots(&parsed, &support).expect("the module must export all three slots");
     assert_eq!(slots.len(), RUNTIME_SLOT_NAMES.len());
     // Distinct, non-zero RVAs inside the image; the handle slot follows the
@@ -158,9 +158,6 @@ fn the_handover_fills_the_runtime_modules_dispatcher_slots_in_the_mapped_image()
     assert_eq!(table.table_address, support.table_address);
     assert!(table.entries.iter().all(|entry| *entry == support.wine_unix_dispatcher));
 
-    // The support region is not the runtime module: nothing may resolve an
-    // item by adding a block size to the module base.
-    assert!(!crate::pe_loader::nt_support::is_synthetic_module(root, handover.runtime.base));
     crate::elf_modules::clear(root);
     syscall::nt::ordinals::clear();
 }

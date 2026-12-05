@@ -505,7 +505,7 @@ fn spawn_user_callback_thread(cur: &sched::Task, callback: u64, arg1: u64, arg2:
     };
     let user_sp = match stack_top.checked_sub(8) { Some(value) => value, None => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, STACK_SIZE as usize); return STATUS_NO_MEMORY; } };
     let ntdll = crate::nt_loader_proc::module_base_by_name(cur, b"ntdll.dll").unwrap_or(0);
-    let Some(exit_entry) = elf_load::pe_loader::resolve_nt_runtime_export(ntdll, b"RtlExitUserThread") else {
+    let Some(exit_entry) = crate::nt_loader_proc::resolve_exported_routine_by_name(cur, ntdll, b"RtlExitUserThread") else {
         let _ = elf_load::nt_unmap::unmap_range(&mm, stack, STACK_SIZE as usize); return STATUS_NOT_IMPLEMENTED;
     };
     if uaccess::put_user_u64(user_sp, exit_entry).is_err() {

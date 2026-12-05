@@ -176,7 +176,7 @@ fn resolve_import_veneer(address: u64, module: u64, module_size: u32) -> Option<
 pub fn find_exported_routine(module: u64, name_address: u64) -> u64 {
     let Some(cur) = sched::live::current() else { return 0; };
     if !cur.is_nt_personality() || module == 0 || name_address == 0 { return 0; }
-    let Some((module_size, is_ntdll)) = module_info(&cur, module) else {
+    let Some((module_size, _)) = module_info(&cur, module) else {
         pe_trace! { klog::write_raw(b"[WINDOWS-PE-EXPORT] module-info-miss module="); klog::write_hex_u64(module); klog::write_raw(b"\n"); }
         return 0;
     };
@@ -184,46 +184,22 @@ pub fn find_exported_routine(module: u64, name_address: u64) -> u64 {
         pe_trace! { klog::write_raw(b"[WINDOWS-PE-EXPORT] name-read-miss module="); klog::write_hex_u64(module); klog::write_raw(b"\n"); }
         return 0;
     };
-    let synthetic = is_ntdll && support_root(&cur)
-        .is_some_and(|root| elf_load::pe_loader::nt_support::is_synthetic_module(root, module));
-    let data = synthetic.then(|| elf_load::pe_loader::resolve_nt_runtime_data_export(module, &name)).flatten();
     pe_trace! {
         klog::write_raw(b"[WINDOWS-PE-EXPORT] module=");
         klog::write_hex_u64(module);
-        klog::write_raw(b" ntdll=");
-        klog::write_hex_u64(is_ntdll as u64);
         klog::write_raw(b" name=");
         klog::write_raw(&name);
-        klog::write_raw(b" data=");
-        klog::write_hex_u64(data.unwrap_or(0));
         klog::write_raw(b"\n");
     }
-    // These Wine symbols are exported data, not executable routines.  Wine
-    // deliberately asks for their address and dereferences the slot to obtain
-    // the dispatcher/function-table pointer.  Do not pass them through the
-    // executable-VMA check used for ordinary PE procedure exports: the runtime
-    // data area is readable but non-executable by design.
-    if let Some(address) = data {
-        klog::write_raw(b"[WINDOWS-PE-DATA] name=");
-        klog::write_raw(&name);
-        klog::write_raw(b" slot=");
-        klog::write_hex_u64(address);
-        klog::write_raw(b"\n");
-        return address;
-    }
-    let result = resolve_export(&cur, module, module_size, Some(&name), 0, 0)
-        .or_else(|| synthetic.then(|| elf_load::pe_loader::resolve_nt_runtime_export(module, &name)).flatten());
+    let result = resolve_export(&cur, module, module_size, Some(&name), 0, 0);
     result.and_then(|address| callable_win32_export(&cur, address)).unwrap_or(0)
 }
 
 /// Resolve one export by its already validated byte name for kernel-owned
 /// return-to-user dispatchers. # C: O(export table)
 pub(crate) fn resolve_exported_routine_by_name(cur: &sched::Task, module: u64, name: &[u8]) -> Option<u64> {
-    let (module_size, is_ntdll) = module_info(cur, module)?;
-    let synthetic = is_ntdll && support_root(cur)
-        .is_some_and(|root| elf_load::pe_loader::nt_support::is_synthetic_module(root, module));
+    let (module_size, _) = module_info(cur, module)?;
     resolve_export(cur, module, module_size, Some(name), 0, 0)
-        .or_else(|| synthetic.then(|| elf_load::pe_loader::resolve_nt_runtime_export(module, name)).flatten())
         .and_then(|address| callable_win32_export(cur, address))
 }
 
@@ -274,9 +250,8 @@ fn get_procedure(call: NtCall) -> u64 {
 /// both `LdrGetProcedureAddress` and delay-load thunk binding.
 /// # C: O(exports of the module and its forward targets)
 pub(crate) fn procedure_address(cur: &sched::Task, module: u64, name: Option<&[u8]>, ordinal: u16) -> Option<u64> {
-    let (module_size, is_ntdll) = module_info(cur, module)?;
-    let address = resolve_export(cur, module, module_size, name, ordinal, 0)
-        .or_else(|| is_ntdll.then(|| name.and_then(|value| elf_load::pe_loader::resolve_nt_runtime_export(module, value))).flatten())?;
+    let (module_size, _) = module_info(cur, module)?;
+    let address = resolve_export(cur, module, module_size, name, ordinal, 0)?;
     callable_win32_export(cur, address)
 }
 
@@ -402,15 +377,14 @@ fn resolve_mapped_export(cur: &sched::Task, module: u64, module_size: u32, name:
         let mut dll = forwarder[..dot].to_vec();
         if dll.len() < 4 || !dll[dll.len() - 4..].eq_ignore_ascii_case(b".dll") { dll.extend_from_slice(b".dll"); }
         let target = module_base_by_name(cur, &dll)?;
-        let (target_size, target_is_ntdll) = module_info(cur, target)?;
+        let (target_size, _) = module_info(cur, target)?;
         let symbol = &forwarder[dot + 1..];
         let (target_name, target_ordinal) = if let Some(number) = symbol.strip_prefix(b"#") {
             let mut value = 0u16;
             for byte in number { value = value.checked_mul(10)?.checked_add(byte.checked_sub(b'0')? as u16)?; }
             (None, value)
         } else { (Some(symbol), 0) };
-        return resolve_export(cur, target, target_size, target_name, target_ordinal, depth + 1)
-            .or_else(|| target_is_ntdll.then(|| target_name.and_then(|value| elf_load::pe_loader::resolve_nt_runtime_export(target, value))).flatten());
+        return resolve_export(cur, target, target_size, target_name, target_ordinal, depth + 1);
     }
     // Wine's x64 loader patches each callable EAT slot to its relay entry.
     // Dynamic lookup must therefore return the same patched slot that static

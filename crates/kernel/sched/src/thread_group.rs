@@ -139,7 +139,6 @@ pub struct ThreadGroup {
     /// Unwind function tables registered for dynamically generated code.
     pub nt_function_tables: Spinlock<Vec<crate::nt_function_table::Entry>, TaskListClass>,
     pub nt_wait_next: AtomicU64,
-    pub nt_io_completion: Spinlock<Option<Arc<crate::nt_object::NtCompletionPort>>, TaskListClass>,
     pub nt_search_path_mode: AtomicU32,
     /// `SEM_*` hard-error mode of this NT process; zero reports every error.
     pub nt_hard_error_mode: AtomicU32,
@@ -353,7 +352,6 @@ impl ThreadGroup {
             nt_heap_lock: Spinlock::new(None),
             nt_heap: Spinlock::new(None),
             nt_callbacks: Spinlock::new(Vec::new()), nt_function_tables: Spinlock::new(Vec::new()), nt_wait_next: AtomicU64::new(1),
-            nt_io_completion: Spinlock::new(None),
             nt_search_path_mode: AtomicU32::new(0),
             nt_hard_error_mode: AtomicU32::new(0),
             nt_default_dll_search_flags: AtomicU32::new(0),

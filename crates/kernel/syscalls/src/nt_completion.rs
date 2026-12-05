@@ -14,7 +14,6 @@ use crate::nt_access::{IO_COMPLETION_MODIFY_STATE, IO_COMPLETION_QUERY_STATE};
 
 pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == NtService::NtRemoveIoCompletionEx { return Some(remove_io_completion_ex(call)); }
-    if call.service == NtService::RtlSetIoCompletionCallback { return Some(set_io_callback(call)); }
     if call.service == NtService::CreateIoCompletion { return Some(create_io_completion(call)); }
     if call.service == NtService::SetIoCompletion { return Some(set_io_completion(call)); }
     if call.service == NtService::RemoveIoCompletion { return Some(remove_io_completion(call)); }
@@ -137,22 +136,6 @@ fn query_io_completion(call: NtCall) -> u64 {
     let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::CompletionPort), IO_COMPLETION_QUERY_STATE) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     let Some(port) = object.completion() else { return crate::nt_completion_query::STATUS_OBJECT_TYPE_MISMATCH; };
     if uaccess::put_user_u32(buffer, port.depth().min(u32::MAX as usize) as u32).is_err() { return crate::nt_completion_query::STATUS_ACCESS_VIOLATION; }
-    STATUS_SUCCESS
-}
-
-fn set_io_callback(call: NtCall) -> u64 {
-    if call.args.a0 > u32::MAX as u64 || call.args.a1 == 0 || call.args.a2 != 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-    let table = cur.thread_group.nt_handles();
-    let Some(file) = table.get(handle, 0) else { return STATUS_INVALID_HANDLE; };
-    if file.file().is_none() && file.pipe_endpoint().is_none() { return STATUS_INVALID_HANDLE; }
-    let port = if let Some(port) = cur.thread_group.nt_io_completion.lock().clone() { port } else {
-        let Some(port) = table.new_completion_port(0).completion() else { return STATUS_INVALID_PARAMETER; };
-        *cur.thread_group.nt_io_completion.lock() = Some(port.clone()); port
-    };
-    if file.bind_file_completion(port, call.args.a1).is_err() { return STATUS_INVALID_PARAMETER; }
     STATUS_SUCCESS
 }
 

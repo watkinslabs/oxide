@@ -37,7 +37,7 @@ fn region_slots_point_at_the_regions_own_trampolines() {
 #[test]
 fn no_published_item_is_null_or_outside_the_region() {
     const BASE: u64 = 0x6000_0000;
-    let support = describe(BASE, None).unwrap();
+    let support = describe(BASE).unwrap();
     let end = BASE + support.bytes;
     for address in [support.run_once_continuation, support.wndproc_continuation, support.apc_continuation,
         support.relay_call, support.wine_dispatcher, support.wine_unix_dispatcher,
@@ -61,9 +61,6 @@ fn continuations_resolve_from_the_address_space_not_from_a_module_base() {
     assert_eq!(run_once_continuation(root), Some(support.run_once_continuation));
     assert_eq!(wndproc_continuation(root), Some(support.wndproc_continuation));
     assert_eq!(apc_continuation(root), Some(support.apc_continuation));
-    // The handover maps a real runtime module, so no module may be answered
-    // by page arithmetic.
-    assert!(!is_synthetic_module(root, support.base));
     crate::elf_modules::clear(root);
 }
 
@@ -76,16 +73,5 @@ fn publication_registers_the_unix_call_table_the_bootstrap_handle_names() {
     let descriptor = crate::elf_modules::unixlib_descriptor(root).unwrap();
     assert_eq!(descriptor.table_address, support.table_address);
     assert_eq!(descriptor.entries, alloc::vec![support.wine_unix_dispatcher; syscall::nt_wine_unix::WINE_UNIX_FUNCTION_COUNT]);
-    crate::elf_modules::clear(root);
-}
-
-#[test]
-fn a_synthetic_page_claims_only_its_own_module() {
-    let as_ = AddressSpace::new(0x7_3300).unwrap();
-    let root = as_.root_pa();
-    let support = publish(&as_, 0x9000_0000, 0x9001_0000, Some(0x8000_0000)).unwrap();
-    assert!(is_synthetic_module(root, 0x8000_0000));
-    assert!(!is_synthetic_module(root, 0x8001_0000));
-    assert_eq!(support.synthetic_module, Some(0x8000_0000));
     crate::elf_modules::clear(root);
 }
