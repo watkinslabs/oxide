@@ -99,14 +99,14 @@ impl RegistryStore {
                 let (handle, granted) = registry.open_as(child, access, subject)?;
                 Response::Handle { handle, granted }
             }
-            Request::Create { root, subkey, options, access, security } => {
+            Request::Create { root, subkey, options, access, security, class } => {
                 let path = registry.root_target(root, &subkey)?;
-                let (handle, created, granted) = registry.create_as(&path, root.path().split('\\').count(), options, access, security.as_deref(), subject)?;
+                let (handle, created, granted) = registry.create_as(&path, root.path().split('\\').count(), options, access, security.as_deref(), &class, subject)?;
                 self.dirty |= created; Response::Created { handle, created, granted }
             }
-            Request::CreateRelative { key, subkey, options, access, security } => {
+            Request::CreateRelative { key, subkey, options, access, security, class } => {
                 let (path, skip) = registry.relative_target(key, &subkey)?;
-                let (handle, created, granted) = registry.create_as(&path, skip, options, access, security.as_deref(), subject)?;
+                let (handle, created, granted) = registry.create_as(&path, skip, options, access, security.as_deref(), &class, subject)?;
                 self.dirty |= created; Response::Created { handle, created, granted }
             }
             Request::Rename { key, name } => { registry.require(key, subject, rights::KEY_WRITE)?; registry.rename_key_handle(key, &name)?; self.dirty = true; Response::Success }

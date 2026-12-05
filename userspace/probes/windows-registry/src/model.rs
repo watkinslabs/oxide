@@ -28,21 +28,38 @@ impl Hive {
 }
 
 
+/// A value's type tag. The registry stores any tag a caller sets, named or
+/// private; the named ones are associated constants.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-#[repr(u32)]
-pub enum ValueType { None = 0, String = 1, ExpandString = 2, Binary = 3, Dword = 4, MultiString = 7, Qword = 11 }
+pub struct ValueType(pub u32);
 
+#[allow(non_upper_case_globals)]
 impl ValueType {
-    pub(crate) fn decode(raw: u32) -> Option<Self> {
-        Some(match raw { 0 => Self::None, 1 => Self::String, 2 => Self::ExpandString, 3 => Self::Binary, 4 => Self::Dword, 7 => Self::MultiString, 11 => Self::Qword, _ => return None })
-    }
+    pub const None: Self = Self(0);
+    pub const String: Self = Self(1);
+    pub const ExpandString: Self = Self(2);
+    pub const Binary: Self = Self(3);
+    pub const Dword: Self = Self(4);
+    pub const DwordBigEndian: Self = Self(5);
+    pub const Link: Self = Self(6);
+    pub const MultiString: Self = Self(7);
+    pub const ResourceList: Self = Self(8);
+    pub const FullResourceDescriptor: Self = Self(9);
+    pub const ResourceRequirementsList: Self = Self(10);
+    pub const Qword: Self = Self(11);
+    /// Every tag is a type the registry keeps. # C: O(1)
+    pub(crate) fn decode(raw: u32) -> Option<Self> { Some(Self(raw)) }
+    /// The tag as stored. # C: O(1)
+    pub const fn raw(self) -> u32 { self.0 }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Value { pub kind: ValueType, pub data: Vec<u8> }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct KeyInfo { pub name: String, pub subkeys: u32, pub max_subkey: u32, pub values: u32, pub max_value_name: u32, pub max_value_data: u32 }
+pub struct KeyInfo { pub name: String, pub subkeys: u32, pub max_subkey: u32, pub values: u32, pub max_value_name: u32, pub max_value_data: u32,
+    /// Class text the key was created with, its longest among the subkeys, and the last-write time (FILETIME units).
+    pub class: String, pub max_class: u32, pub modified: u64 }
 
 #[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct KeyHandle(pub(crate) u64);
@@ -51,14 +68,17 @@ impl KeyHandle {
     pub const fn raw(self) -> u64 { self.0 }
 }
 
-/// One key: display path, values, volatility and its security descriptor.
+/// One key: display path, values, volatility, security descriptor, class
+/// text and last-write time. `id` is the key object's identity: a key
+/// deleted and created again under the same path is another key.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)>, pub(crate) volatile: bool, pub(crate) security: ntsec::Descriptor }
+pub struct Key { pub path: String, pub(crate) values: BTreeMap<String, (String, Value)>, pub(crate) volatile: bool, pub(crate) security: ntsec::Descriptor,
+    pub(crate) id: u64, pub(crate) class: String, pub(crate) modified: u64 }
 
 /// One open handle: the canonical key it names and the rights granted when
 /// it was opened, which every later operation through it is checked against.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Opened { pub(crate) path: String, pub(crate) granted: u32 }
+pub(crate) struct Opened { pub(crate) path: String, pub(crate) granted: u32, pub(crate) key: u64 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Error { InvalidPath, MissingKey, MissingValue, InvalidFile, Io(String), Deleted, AlreadyServing, AccessDenied, ChildMustBeVolatile, PrivilegeNotHeld, InvalidSecurity, InvalidOwner }
@@ -68,7 +88,7 @@ impl From<io::Error> for Error { fn from(error: io::Error) -> Self { Self::Io(er
 /// Canonical userspace registry database. Key identity is case-insensitive;
 /// display spelling is retained for enumeration and persistence.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Registry { pub(crate) hive: Option<Hive>, pub(crate) keys: BTreeMap<String, Key>, pub(crate) handles: BTreeMap<KeyHandle, Opened>, pub(crate) deleted: BTreeSet<KeyHandle>, pub(crate) next_handle: u64 }
+pub struct Registry { pub(crate) hive: Option<Hive>, pub(crate) keys: BTreeMap<String, Key>, pub(crate) handles: BTreeMap<KeyHandle, Opened>, pub(crate) next_handle: u64, pub(crate) next_key: u64 }
 
 /// One runtime/user registry session backed by one Linux file.
 pub struct RegistryStore { pub(crate) registry: Registry, pub(crate) path: PathBuf, pub(crate) _lock: File, pub(crate) dirty: bool, pub(crate) subscriptions: BTreeMap<u64, Subscription>, pub(crate) next_subscription: u64 }
@@ -81,9 +101,10 @@ pub enum Request {
     /// `access` is the caller's desired access; `security` an optional
     /// self-relative descriptor for a key the create makes.
     Open { root: Root, subkey: String, access: u32 },
-    Create { root: Root, subkey: String, options: u32, access: u32, security: Option<Vec<u8>> },
+    /// `class` is the class text a key the create makes is given.
+    Create { root: Root, subkey: String, options: u32, access: u32, security: Option<Vec<u8>>, class: String },
     OpenRelative { key: KeyHandle, subkey: String, access: u32 },
-    CreateRelative { key: KeyHandle, subkey: String, options: u32, access: u32, security: Option<Vec<u8>> },
+    CreateRelative { key: KeyHandle, subkey: String, options: u32, access: u32, security: Option<Vec<u8>>, class: String },
     Rename { key: KeyHandle, name: String },
     Set { key: KeyHandle, name: String, value: Value },
     DeleteValue { key: KeyHandle, name: String },

@@ -1,6 +1,9 @@
 use syscall::registry_wire;
-/// Database format 2: every key carries its security descriptor.
-pub(crate) const MAGIC: &[u8; 8] = b"OXREG\0\x02\0";
+/// Database format 3: every key carries its security descriptor, class text
+/// and last-write time.
+pub(crate) const MAGIC: &[u8; 8] = b"OXREG\0\x03\0";
+/// Database format 2 (descriptors, no class or time), read only to upgrade it.
+pub(crate) const MAGIC_V2: &[u8; 8] = b"OXREG\0\x02\0";
 /// Database format 1, read only to upgrade it (`persist`).
 pub(crate) const MAGIC_V1: &[u8; 8] = b"OXREG\0\x01\0";
 pub(crate) const SUBTREE_MAGIC: &[u8; 8] = b"OXHIVE\0\x01";
@@ -18,3 +21,6 @@ pub(crate) const LAZY_FLUSH_INTERVAL: std::time::Duration = std::time::Duration:
 
 /// First allocated key handle; predefined root handles sit below it.
 pub(crate) const FIRST_HANDLE: u64 = 0x1000;
+
+/// Longest key name element, in UTF-16 units.
+pub(crate) const MAX_KEY_NAME_UNITS: usize = 256;

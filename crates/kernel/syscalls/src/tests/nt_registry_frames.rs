@@ -56,7 +56,7 @@ fn registry_frames_encode_lengths_handles_and_access_little_endian() {
         [registry_wire::SET, 9, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, b'N', b'a', b'm', b'e', 4, 0, 0, 0, 2, 0, 0, 0, 1, 2]);
     assert_eq!(frame_open(1, None, "K", 0x2_0019), [registry_wire::OPEN, 1, 1, 0, 0, 0, b'K', 0x19, 0, 2, 0]);
     assert_eq!(frame_open(1, Some(5), "", 3), [registry_wire::OPEN_RELATIVE, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0]);
-    assert_eq!(frame_create(0, None, "K", 1, 6, &[9]), [registry_wire::CREATE, 0, 1, 0, 0, 0, b'K', 1, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 9]);
+    assert_eq!(frame_create(0, None, "K", 1, 6, &[9], "C"), [registry_wire::CREATE, 0, 1, 0, 0, 0, b'K', 1, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 9, 1, 0, 0, 0, b'C']);
     assert_eq!(frame_set_security(2, 4, &[7]), [registry_wire::SET_SECURITY, 2, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 7]);
     assert_eq!(frame_load_hive(0, Some(3), "", &[]), [registry_wire::LOAD_HIVE_RELATIVE, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 }

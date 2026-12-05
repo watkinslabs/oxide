@@ -44,7 +44,7 @@ fn dword(value: u32) -> Value { Value { kind: ValueType::Dword, data: value.to_l
 fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
     let machine = |target| matches!(target, Target::Machine(_));
     for root in [Root::LocalMachine, Root::Classes] { assert!(machine(classify(Request::Open { root, subkey: "x".into(), access: ntsec::access::MAXIMUM_ALLOWED }))); }
-    assert!(!machine(classify(Request::Create { root: Root::CurrentUser, subkey: "x".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None })));
+    assert!(!machine(classify(Request::Create { root: Root::CurrentUser, subkey: "x".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() })));
     let tagged = KeyHandle(0x1234 | MACHINE_TAG);
     match classify(Request::Set { key: tagged, name: "v".into(), value: dword(1) }) { Target::Machine(Request::Set { key, .. }) => assert_eq!(key, KeyHandle(0x1234)), other => panic!("{other:?}") }
     match classify(Request::Close { key: KeyHandle(0x1234) }) { Target::Account(Request::Close { key }) => assert_eq!(key, KeyHandle(0x1234)), other => panic!("{other:?}") }
@@ -61,7 +61,7 @@ fn requests_route_by_root_handle_and_watch_and_tags_round_trip() {
 fn machine_requests_round_trip_through_the_account_service() {
     let services = Services::start("trip", true);
     let mut client = services.client();
-    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_ne!(key.raw() & MACHINE_TAG, 0, "machine handle carries the hive tag");
     let watch = match client.execute(Request::Subscribe { key, filter: REG_NOTIFY_CHANGE_LAST_SET, subtree: false }).unwrap() { Response::Subscription(id) => id, other => panic!("{other:?}") };
     assert_ne!(watch & MACHINE_TAG, 0);
@@ -69,7 +69,7 @@ fn machine_requests_round_trip_through_the_account_service() {
     assert_eq!(client.execute(Request::Set { key, name: "Build".into(), value: dword(7) }).unwrap(), Response::Success);
     assert_eq!(client.execute(Request::PollSubscription { subscription: watch }).unwrap(), Response::Notification);
     assert_eq!(client.execute(Request::Query { key, name: "build".into() }).unwrap(), Response::Value(dword(7)));
-    let child = handle(client.execute(Request::CreateRelative { key, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let child = handle(client.execute(Request::CreateRelative { key, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::EnumKeys { key }).unwrap(), Response::Keys(vec!["Child".into()]));
     assert_eq!(client.execute(Request::EnumValues { key }).unwrap(), Response::Values(vec![("Build".into(), dword(7))]));
     assert_eq!(client.execute(Request::QueryPath { key: child }).unwrap(), Response::Text(r"HKLM\Software\Oxide\Child".into()));
@@ -78,7 +78,7 @@ fn machine_requests_round_trip_through_the_account_service() {
     assert_eq!(client.execute(Request::DeleteValue { key, name: "Build".into() }).unwrap(), Response::Success);
     assert_eq!(client.execute(Request::Flush { key }).unwrap(), Response::Success);
     // HKCU stays in the account service, untagged.
-    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(user.raw() & MACHINE_TAG, 0);
     assert_eq!(client.execute(Request::Set { key: user, name: "Theme".into(), value: dword(1) }).unwrap(), Response::Success);
     assert_eq!(client.execute(Request::Set { key, name: "Machine".into(), value: dword(2) }).unwrap(), Response::Success);
@@ -98,27 +98,27 @@ fn machine_requests_round_trip_through_the_account_service() {
 fn non_administrator_reads_the_machine_hive_and_is_denied_writes() {
     let services = Services::start("deny", false);
     let mut client = services.client();
-    assert_eq!(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Missing".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap(), Response::Failure(Error::AccessDenied));
+    assert_eq!(client.execute(Request::Create { root: Root::LocalMachine, subkey: r"Software\Missing".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap(), Response::Failure(Error::AccessDenied));
     // A create of an existing key opens it.
-    let classes = handle(client.execute(Request::Create { root: Root::Classes, subkey: String::new(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let classes = handle(client.execute(Request::Create { root: Root::Classes, subkey: String::new(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::QueryPath { key: classes }).unwrap(), Response::Text(r"HKLM\Software\Classes".into()));
     let software = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: "Software".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap());
     assert_eq!(client.execute(Request::EnumKeys { key: software }).unwrap(), Response::Keys(vec!["Classes".into()]));
-    let reopened = handle(client.execute(Request::CreateRelative { key: software, subkey: "classes".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let reopened = handle(client.execute(Request::CreateRelative { key: software, subkey: "classes".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::QueryPath { key: reopened }).unwrap(), Response::Text(r"HKLM\Software\Classes".into()));
     for request in [
         Request::Set { key: software, name: "v".into(), value: dword(1) },
         Request::DeleteValue { key: software, name: "v".into() },
         Request::DeleteKey { key: classes },
         Request::Rename { key: classes, name: "Other".into() },
-        Request::CreateRelative { key: software, subkey: "New".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None },
+        Request::CreateRelative { key: software, subkey: "New".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() },
     ] { assert_eq!(client.execute(request).unwrap(), Response::Failure(Error::AccessDenied)); }
     // Loading a hive needs the restore privilege, not a key right.
     assert_eq!(client.execute(Request::LoadHive { root: Root::LocalMachine, subkey: "Loaded".into(), bytes: Vec::new() }).unwrap(), Response::Failure(Error::PrivilegeNotHeld));
     // Handle validation precedes the authority check.
     assert_eq!(client.execute(Request::Set { key: KeyHandle(0x7777 | MACHINE_TAG), name: "v".into(), value: dword(1) }).unwrap(), Response::Failure(Error::MissingKey));
     // The reader's own hive stays writable.
-    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::Set { key: user, name: "v".into(), value: dword(1) }).unwrap(), Response::Success);
 }
 
@@ -142,12 +142,12 @@ fn peer_identity_is_the_connecting_credentials() {
 fn classes_root_is_the_machine_software_classes_key() {
     let services = Services::start("classes", true);
     let mut client = services.client();
-    let progid = handle(client.execute(Request::Create { root: Root::Classes, subkey: ".oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let progid = handle(client.execute(Request::Create { root: Root::Classes, subkey: ".oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::Set { key: progid, name: String::new(), value: dword(3) }).unwrap(), Response::Success);
     let machine = handle(client.execute(Request::Open { root: Root::LocalMachine, subkey: r"software\classes\.OXIDE".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap());
     assert_eq!(client.execute(Request::Query { key: machine, name: String::new() }).unwrap(), Response::Value(dword(3)));
     // HKCU classes are the user's own key, not merged into the classes root.
-    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Classes\.useronly".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let user = handle(client.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Classes\.useronly".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     assert_eq!(client.execute(Request::Close { key: user }).unwrap(), Response::Success);
     assert_eq!(client.execute(Request::Open { root: Root::Classes, subkey: ".useronly".into(), access: ntsec::access::MAXIMUM_ALLOWED }).unwrap(), Response::Failure(Error::MissingKey));
     assert_eq!(client.execute(Request::EnumKeys { key: KeyHandle(HKEY_CLASSES_ROOT) }).unwrap(), Response::Keys(vec![".oxide".into()]));
@@ -207,7 +207,7 @@ fn account_database_sheds_machine_copies_written_when_one_file_held_every_root()
 fn a_departed_connection_releases_its_machine_handles() {
     let services = Services::start("release", true);
     let mut client = services.client();
-    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None }).unwrap());
+    let key = handle(client.execute(Request::Create { root: Root::LocalMachine, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap());
     drop(client);
     // The account worker drops its machine session; the machine service then
     // closes the handle that session held.

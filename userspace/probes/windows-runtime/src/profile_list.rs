@@ -32,7 +32,7 @@ pub fn entry(uid: u32, name: &str) -> (String, [(&'static str, Value); 2]) {
 /// Write the account's record through a machine registry session. # C: O(1) requests
 pub fn record(machine: &mut Client, uid: u32, name: &str) -> Result<(), String> {
     let (subkey, values) = entry(uid, name);
-    let key = match machine.execute(Request::Create { root: Root::LocalMachine, subkey, options: 0, access: windows_registry::ntsec::access::KEY_READ | windows_registry::ntsec::access::KEY_WRITE, security: None }) {
+    let key = match machine.execute(Request::Create { root: Root::LocalMachine, subkey, options: 0, access: windows_registry::ntsec::access::KEY_READ | windows_registry::ntsec::access::KEY_WRITE, security: None, class: String::new() }) {
         Ok(Response::Created { handle: key, .. }) => key,
         other => return Err(format!("create profile record: {other:?}")),
     };

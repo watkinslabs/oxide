@@ -131,7 +131,12 @@ fn create_key(call: NtCall) -> u64 {
     if !crate::nt_access::KEY.admitted(desired) { return STATUS_ACCESS_DENIED; }
     let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => return status };
     let security = match security::object_attributes_descriptor(call.args.a2) { Ok(security) => security, Err(status) => return status };
-    let Some(reply) = target.transact(&frame_create(target.root, target.relative.as_ref().map(|key| key.remote()), &target.name, options, desired, &security)) else { return STATUS_UNSUCCESSFUL; };
+    // The class text the created key is given; absent is empty.
+    let class = if call.args.a4 == 0 { String::new() } else {
+        let Some(Ok(class)) = read_unicode_units(call.args.a4).map(|units| String::from_utf16(&units)) else { return STATUS_INVALID_PARAMETER; };
+        class
+    };
+    let Some(reply) = target.transact(&frame_create(target.root, target.relative.as_ref().map(|key| key.remote()), &target.name, options, desired, &security, &class)) else { return STATUS_UNSUCCESSFUL; };
     let Reply::Created { handle: remote, created, granted } = reply else { return reply_status(reply); };
     let handles = current.thread_group.nt_handles();
     let Some(native) = handles.insert(registry_key_object(remote, target.transport, true), granted) else { return STATUS_NO_MEMORY; };
@@ -247,11 +252,26 @@ fn query_key_native(call: NtCall) -> u64 {
     if !current.is_nt_personality() || info == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(class) = crate::nt_registry_reply::KeyClass::from_raw(class) else { return STATUS_INVALID_PARAMETER; };
     let key = match remote_key_checked(&current, key, 0) { Ok(key) => key, Err(status) => return status };
-    let Some(Reply::KeyInfo { name, subkeys, max_subkey, values, max_value_name, max_value_data }) = transact_key(&key, &frame_key(registry_wire::QUERY_KEY, key.remote())) else { return STATUS_UNSUCCESSFUL; };
+    let (display, facts) = match key_facts(&key, key.remote()) { Ok(found) => found, Err(status) => return status };
+    // The name classes report the key's own name: its leaf, or under the
+    // name class its whole object name.
+    let uid = sched::nt_object::process_token(&current).uid();
+    let name = if class == crate::nt_registry_reply::KeyClass::Name { crate::nt_registry_path::nt_key_path(&display, uid) }
+        else { crate::nt_registry_path::key_leaf(&display, uid) };
     let units: Vec<u16> = name.encode_utf16().collect();
-    let facts = crate::nt_registry_reply::KeyFacts { subkeys, max_subkey, values, max_value_name, max_value_data };
-    let record = crate::nt_registry_reply::key_record(class, &units, facts);
+    let record = crate::nt_registry_reply::key_record(class, &units, &facts);
     write_reply(&record, info, length, result, crate::nt_registry_reply::Ladder::HeaderIsMandatory)
+}
+
+/// Service-side path and query facts of key handle `remote`. # C: one registry exchange
+fn key_facts(key: &sched::nt_object::NtRegistryKey, remote: u64) -> Result<(String, crate::nt_registry_reply::KeyFacts), u64> {
+    match transact_key(key, &frame_key(registry_wire::QUERY_KEY, remote)) {
+        Some(Reply::KeyInfo { name, subkeys, max_subkey, values, max_value_name, max_value_data, class, max_class, modified }) =>
+            Ok((name, crate::nt_registry_reply::KeyFacts { subkeys, max_subkey, values, max_value_name, max_value_data,
+                class: class.encode_utf16().collect(), max_class, modified })),
+        Some(reply) => Err(reply_status(reply)),
+        None => Err(STATUS_UNSUCCESSFUL),
+    }
 }
 
 fn enumerate_value_native(call: NtCall) -> u64 {
@@ -284,30 +304,28 @@ fn enumerate_key_native(call: NtCall) -> u64 {
     let mut frame = Vec::new(); frame.push(registry_wire::ENUM_KEYS); frame.extend_from_slice(&key.remote().to_le_bytes());
     let Some(Reply::Keys(keys)) = transact_key(&key, &frame) else { return STATUS_UNSUCCESSFUL; };
     let child_name = match crate::nt_registry_reply::enumeration_entry(&keys, index) { Ok(name) => name, Err(status) => return status };
-    let units: Vec<u16> = child_name.encode_utf16().collect();
-    // Only the counting classes need the subkey's own contents; the classes
-    // that just name it are answered from the enumeration reply alone.
-    let facts = if class.carries_name() { crate::nt_registry_reply::KeyFacts::default() } else {
-        match child_facts(&key, child_name) { Ok(facts) => facts, Err(status) => return status }
-    };
-    let record = crate::nt_registry_reply::key_record(class, &units, facts);
+    // Every class reports the subkey's own write time and class text, so
+    // the subkey is opened for the reply; the name class names it whole.
+    let (display, facts) = match child_facts(&key, child_name) { Ok(found) => found, Err(status) => return status };
+    let name = if class == crate::nt_registry_reply::KeyClass::Name {
+        crate::nt_registry_path::nt_key_path(&display, sched::nt_object::process_token(&current).uid())
+    } else { child_name.clone() };
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let record = crate::nt_registry_reply::key_record(class, &units, &facts);
     write_reply(&record, info, length, result, crate::nt_registry_reply::Ladder::HeaderIsMandatory)
 }
 
-/// Counts of one subkey, opened for the duration of the enumeration reply.
-fn child_facts(parent: &sched::nt_object::NtRegistryKey, name: &str) -> Result<crate::nt_registry_reply::KeyFacts, u64> {
-    // Counting a subkey's contents needs no right on it.
+/// Facts of one subkey, opened for the duration of the enumeration reply.
+fn child_facts(parent: &sched::nt_object::NtRegistryKey, name: &str) -> Result<(String, crate::nt_registry_reply::KeyFacts), u64> {
+    // Reading a subkey's facts needs no right on it.
     let child = match transact_key(parent, &frame_open(crate::nt_registry_path::ROOT_MACHINE, Some(parent.remote()), name, 0)) {
         Some(Reply::Handle { handle: child, .. }) => child,
         Some(reply) => return Err(reply_status(reply)),
         None => return Err(STATUS_UNSUCCESSFUL),
     };
-    let reply = transact_key(parent, &frame_key(registry_wire::QUERY_KEY, child));
+    let facts = key_facts(parent, child);
     let _ = transact_key(parent, &frame_key(registry_wire::CLOSE, child));
-    let Some(Reply::KeyInfo { subkeys, max_subkey, values, max_value_name, max_value_data, .. }) = reply else {
-        return Err(STATUS_UNSUCCESSFUL);
-    };
-    Ok(crate::nt_registry_reply::KeyFacts { subkeys, max_subkey, values, max_value_name, max_value_data })
+    facts
 }
 
 

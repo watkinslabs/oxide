@@ -22,7 +22,7 @@ pub fn classify(request: Request) -> Target {
         R::Open { root, .. } | R::Create { root, .. } | R::LoadHive { root, .. } if root != Root::CurrentUser => Target::Machine(request),
         R::Open { .. } | R::Create { .. } | R::LoadHive { .. } => Target::Account(request),
         R::OpenRelative { key, subkey, access } => by_key(key, |key| R::OpenRelative { key, subkey, access }),
-        R::CreateRelative { key, subkey, options, access, security } => by_key(key, |key| R::CreateRelative { key, subkey, options, access, security }),
+        R::CreateRelative { key, subkey, options, access, security, class } => by_key(key, |key| R::CreateRelative { key, subkey, options, access, security, class }),
         R::Rename { key, name } => by_key(key, |key| R::Rename { key, name }),
         R::Set { key, name, value } => by_key(key, |key| R::Set { key, name, value }),
         R::DeleteValue { key, name } => by_key(key, |key| R::DeleteValue { key, name }),

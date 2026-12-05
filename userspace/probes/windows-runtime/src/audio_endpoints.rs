@@ -29,7 +29,7 @@ pub fn descriptor() -> Descriptor {
 /// descriptor, through an administrator's registry session. # C: O(1) requests
 pub fn record(machine: &mut Client) -> Result<(), String> {
     let bytes = descriptor().encode().ok_or("audio endpoint descriptor exceeds its size fields")?;
-    let request = Request::Create { root: Root::LocalMachine, subkey: AUDIO_KEY.to_owned(), options: 0, access: KEY_ALL_ACCESS, security: Some(bytes.clone()) };
+    let request = Request::Create { root: Root::LocalMachine, subkey: AUDIO_KEY.to_owned(), options: 0, access: KEY_ALL_ACCESS, security: Some(bytes.clone()), class: String::new() };
     let (key, created) = match machine.execute(request) {
         Ok(Response::Created { handle, created, .. }) => (handle, created),
         other => return Err(format!("create {AUDIO_KEY}: {other:?}")),

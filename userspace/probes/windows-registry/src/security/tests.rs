@@ -13,7 +13,7 @@ fn scratch(label: &str) -> PathBuf {
 fn admin() -> Subject { Subject::from_unix(0, 0, &[]) }
 fn user() -> Subject { Subject::from_unix(4242, 4242, &[]) }
 fn dword(value: u32) -> Value { Value { kind: ValueType::Dword, data: value.to_le_bytes().to_vec() } }
-fn create(root: Root, subkey: &str, access: u32, security: Option<Vec<u8>>) -> Request { Request::Create { root, subkey: subkey.into(), options: 0, access, security } }
+fn create(root: Root, subkey: &str, access: u32, security: Option<Vec<u8>>) -> Request { Request::Create { root, subkey: subkey.into(), options: 0, access, security, class: String::new() } }
 fn handle(response: Response) -> (KeyHandle, u32) {
     match response { Response::Handle { handle, granted } | Response::Created { handle, granted, .. } => (handle, granted), other => panic!("expected handle: {other:?}") }
 }
@@ -124,7 +124,7 @@ fn descriptors_persist_and_format_one_is_upgraded_at_open() {
     let path = base.join("machine.db");
     let mut v1 = MAGIC_V1.to_vec();
     put_u32(&mut v1, 1); put_bytes(&mut v1, br"HKLM\Software\Old").unwrap(); put_u32(&mut v1, 1);
-    put_bytes(&mut v1, b"v").unwrap(); put_u32(&mut v1, ValueType::Dword as u32); put_bytes(&mut v1, &5u32.to_le_bytes()).unwrap();
+    put_bytes(&mut v1, b"v").unwrap(); put_u32(&mut v1, ValueType::Dword.raw()); put_bytes(&mut v1, &5u32.to_le_bytes()).unwrap();
     fs::write(&path, &v1).unwrap();
     let mut store = RegistryStore::open(&path, Hive::Machine).unwrap();
     assert!(!store.is_dirty());
@@ -164,12 +164,17 @@ fn default_hive_copy_is_resecured_for_the_new_account() {
     drop(store); let _ = fs::remove_dir_all(base);
 }
 
-/// The empty seed images stage is already format 2: it loads without a rewrite.
+/// A format-2 database (no class text or write time) loads and is upgraded;
+/// a format-3 one loads without a rewrite.
 #[test]
-fn empty_format_two_database_needs_no_upgrade() {
+fn format_two_database_is_upgraded_and_format_three_is_current() {
     let base = scratch("seed");
     let path = base.join("seed.db");
     fs::write(&path, b"OXREG\0\x02\0\0\0\0\0").unwrap();
+    let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
+    assert!(rewrite);
+    assert_eq!(registry.keys.len(), 1);
+    fs::write(&path, b"OXREG\0\x03\0\0\0\0\0").unwrap();
     let (registry, rewrite) = Registry::load(&path, Hive::Account).unwrap();
     assert!(!rewrite);
     assert_eq!(registry.keys.len(), 1);

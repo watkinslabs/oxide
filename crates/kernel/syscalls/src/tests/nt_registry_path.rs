@@ -59,10 +59,18 @@ fn a_relative_path_must_not_restate_the_root_it_is_already_inside() {
     assert_eq!(classify_relative(""), Ok(String::new()));
 }
 
+/// A run of separators after a key element ends it, as the key lookup
+/// skips them; only straight after the registry root does an empty element
+/// name a missing key. An element over 256 units is invalid.
 #[test]
-fn a_doubled_separator_names_nothing_at_all() {
-    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\\\Oxide"), Err(STATUS_OBJECT_NAME_INVALID));
-    assert_eq!(classify_relative("Software\\\\Oxide"), Err(STATUS_OBJECT_NAME_INVALID));
+fn a_doubled_separator_inside_a_key_path_is_one_separator() {
+    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\\\Oxide"), Ok((ROOT_MACHINE, "Software\\Oxide".into())));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\\\Software"), Ok((ROOT_MACHINE, "Software".into())));
+    assert_eq!(classify_relative("Software\\\\Vendor\\App"), Ok("Software\\Vendor\\App".into()));
+    assert_eq!(classify_absolute("\\Registry\\\\Machine"), Err(STATUS_OBJECT_NAME_NOT_FOUND));
+    let long = "k".repeat(257);
+    assert_eq!(classify_relative(&long), Err(0xc000_000d));
+    assert_eq!(classify_relative(&"k".repeat(256)), Ok("k".repeat(256)));
 }
 
 #[test]
@@ -76,4 +84,17 @@ fn trailing_separators_name_the_key_before_them() {
     assert_eq!(classify_absolute("\\Registry\\Machine\\\\"), Ok((ROOT_MACHINE, String::new())));
     // Only separators after the namespace root name nothing at all.
     assert_eq!(classify_absolute("\\\\\\"), Err(STATUS_OBJECT_NAME_INVALID));
+}
+
+/// A key's object name is the registry root, the hive (the machine, or the
+/// user by SID), then the key's own components; its leaf is the last of them.
+#[test]
+fn key_object_names_and_leaves() {
+    assert_eq!(nt_key_path("HKLM\\Software\\Vendor", 1000), "\\REGISTRY\\Machine\\Software\\Vendor");
+    assert_eq!(nt_key_path("HKLM", 1000), "\\REGISTRY\\Machine");
+    assert_eq!(nt_key_path("HKCU\\Software", 1000), "\\REGISTRY\\User\\S-1-5-21-1000\\Software");
+    assert_eq!(nt_key_path("HKLM\\Software\\Classes\\.txt", 7), "\\REGISTRY\\Machine\\Software\\Classes\\.txt");
+    assert_eq!(key_leaf("HKLM\\Software\\Vendor", 1000), "Vendor");
+    assert_eq!(key_leaf("HKCU", 1000), "S-1-5-21-1000");
+    assert_eq!(key_leaf("HKLM", 1000), "Machine");
 }
