@@ -55,8 +55,9 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
 
 ## 3 Machine hive
 
-- One machine hive (HKLM, HKCR = `HKLM\Software\Classes`) shared by every
-  account, owned by the system registry service (root) at
+- One machine hive (HKLM, HKCR = `HKLM\Software\Classes`, and the user hive
+  list HKU = `\Registry\User` holding `.Default`, kept present at every
+  open) shared by every account, owned by the system registry service (root) at
   `/var/lib/oxide/windows/machine.db`, endpoint
   `/run/oxide/windows/registry.sock`. Per-account databases hold HKCU only.
 - Every key carries a self-relative security descriptor (owner, group,
@@ -131,6 +132,13 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   serves HKCU and routes HKLM/HKCR roots, their handles and watches to the
   system service over a connection opened with the account's credentials.
   Routed handles carry a hive tag; no machine key is cached or copied.
+- `\Registry\User\<SID>` selects the caller's own hive when `<SID>` is its
+  account SID, `\Registry\User\.Default` the default user hive in HKU, and
+  any other selector nothing (`STATUS_OBJECT_NAME_NOT_FOUND`), as the object
+  server serves only its own user. `windows-profile` registers each account
+  as `HKU\<SID>`, a link to `\Registry\User\<SID>`, so HKU enumerates
+  `.Default` and the registered accounts and a lookup through the
+  registration reaches the caller's own hive.
 - Machine setup (`31x§2`) is the only writer of first-run machine values; the
   system service seeds only the control-set link.
 - The Default user hive (`/var/lib/oxide/windows/default-user.hive`) is the

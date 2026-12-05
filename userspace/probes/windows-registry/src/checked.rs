@@ -19,7 +19,7 @@ impl Registry {
     /// key's descriptor allows. # C: O(log N + ACEs)
     pub(crate) fn granted(&self, handle: KeyHandle, subject: &Subject) -> Result<u32, Error> {
         let opened = self.handles.get(&handle).ok_or(Error::MissingKey)?;
-        if !matches!(handle.0, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER | HKEY_CLASSES_ROOT) { return Ok(opened.granted); }
+        if !is_root_handle(handle.0) { return Ok(opened.granted); }
         let key = self.keys.get(&opened.path).ok_or(Error::MissingKey)?;
         Ok(ntsec::access_check(&key.security, subject, rights::MAXIMUM_ALLOWED, &KEY).unwrap_or(0))
     }

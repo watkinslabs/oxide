@@ -61,6 +61,15 @@ pub(crate) const CURRENT_CONTROL_SET: &str = r"System\CurrentControlSet";
 pub(crate) const CONTROL_SET_TARGET: &str = r"\Registry\Machine\System\ControlSet001";
 
 impl Registry {
+    /// The machine hive's user hive list always holds the default user hive,
+    /// as the object server loads it at every start; true when it was added.
+    /// # C: O(log N)
+    pub(crate) fn ensure_default_user(&mut self) -> Result<bool, Error> {
+        if !self.serves(Root::Users) || self.open_key(Root::Users, syscall::registry_path::DEFAULT_USER).is_ok() { return Ok(false); }
+        self.create_key(Root::Users, syscall::registry_path::DEFAULT_USER)?;
+        Ok(true)
+    }
+
     /// A new machine hive's `System\CurrentControlSet`: a link to
     /// `ControlSet001`, which the object server makes with a new machine
     /// hive. # C: O(1)

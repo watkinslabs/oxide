@@ -246,9 +246,9 @@ fn query_key_native(call: NtCall) -> u64 {
     let (display, facts) = match key_facts(&key, key.remote()) { Ok(found) => found, Err(status) => return status };
     // The name classes report the key's own name: its leaf, or under the
     // name class its whole object name.
-    let uid = sched::nt_object::process_token(&current).uid();
-    let name = if class == crate::nt_registry_reply::KeyClass::Name { syscall::registry_path::nt_key_path(&display, uid) }
-        else { syscall::registry_path::key_leaf(&display, uid) };
+    let own = lookup::own_sid(&current);
+    let name = if class == crate::nt_registry_reply::KeyClass::Name { syscall::registry_path::nt_key_path(&display, &own) }
+        else { syscall::registry_path::key_leaf(&display, &own) };
     let units: Vec<u16> = name.encode_utf16().collect();
     let record = crate::nt_registry_reply::key_record(class, &units, &facts);
     write_reply(&record, info, length, result, crate::nt_registry_reply::Ladder::HeaderIsMandatory)
@@ -299,7 +299,7 @@ fn enumerate_key_native(call: NtCall) -> u64 {
     // the subkey is opened for the reply; the name class names it whole.
     let (display, facts) = match child_facts(&key, child_name) { Ok(found) => found, Err(status) => return status };
     let name = if class == crate::nt_registry_reply::KeyClass::Name {
-        syscall::registry_path::nt_key_path(&display, sched::nt_object::process_token(&current).uid())
+        syscall::registry_path::nt_key_path(&display, &lookup::own_sid(&current))
     } else { child_name.clone() };
     let units: Vec<u16> = name.encode_utf16().collect();
     let record = crate::nt_registry_reply::key_record(class, &units, &facts);

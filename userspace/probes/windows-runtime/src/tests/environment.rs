@@ -16,7 +16,7 @@ struct Fake { keys: BTreeMap<(u8, String), Vec<(String, Value)>> }
 
 impl Fake {
     fn with(mut self, root: Root, key: &str, values: &[(&str, ValueType, &str)]) -> Self {
-        let tag = match root { Root::LocalMachine => 0, Root::CurrentUser => 1, Root::Classes => 2 };
+        let tag = match root { Root::LocalMachine => 0, Root::CurrentUser => 1, Root::Classes => 2, Root::Users => 3 };
         self.keys.insert((tag, key.to_owned()), values.iter().map(|(name, kind, text)| ((*name).to_owned(), string(*kind, text))).collect());
         self
     }
@@ -24,7 +24,7 @@ impl Fake {
 
 impl RegistrySource for Fake {
     fn values(&mut self, root: Root, key: &str) -> Option<Vec<(String, Value)>> {
-        let tag = match root { Root::LocalMachine => 0, Root::CurrentUser => 1, Root::Classes => 2 };
+        let tag = match root { Root::LocalMachine => 0, Root::CurrentUser => 1, Root::Classes => 2, Root::Users => 3 };
         self.keys.get(&(tag, key.to_owned())).cloned()
     }
 }

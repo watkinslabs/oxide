@@ -1,6 +1,8 @@
 //! The account's machine profile record (`31x§2`):
 //! `HKLM\...\ProfileList\<SID>` with `ProfileImagePath` and `Flags`, which
-//! the Windows profile service writes at first logon. Written by
+//! the Windows profile service writes at first logon, and the account's
+//! entry in the user hive list, `HKU\<SID>`, a link to the account's own
+//! hive (`31ac§3`), as a logon loads the hive there. Written by
 //! `windows-profile` (root) beside the profile directory it creates; the
 //! account's own setup never writes it.
 
@@ -10,15 +12,12 @@ use windows_registry::{Client, Request, Response, Root, Value, ValueType};
 pub const PROFILE_LIST: &str = r"Software\Microsoft\Windows NT\CurrentVersion\ProfileList";
 /// NT name of `C:\users` (`31x§1`).
 const USERS_NT: &str = r"C:\users";
-/// NT authority and the account-domain subauthority of a Unix identity's SID.
-const NT_AUTHORITY: u32 = 5;
-const ACCOUNT_DOMAIN_RID: u32 = 21;
 /// `Flags` of an ordinary local profile.
 const LOCAL_PROFILE_FLAGS: u32 = 0;
 
-/// Account SID in string form: the user SID every token of `uid` carries,
-/// `S-1-5-21-<uid>`. # C: O(1)
-pub fn account_sid(uid: u32) -> String { format!("S-1-{NT_AUTHORITY}-{ACCOUNT_DOMAIN_RID}-{uid}") }
+/// Account SID in string form: the user SID every token of `uid` carries.
+/// # C: O(1)
+pub fn account_sid(uid: u32) -> String { windows_registry::ntsec::sid::unix_id(uid).to_string() }
 
 /// Machine subkey and values recorded for one account. # C: O(name)
 pub fn entry(uid: u32, name: &str) -> (String, [(&'static str, Value); 2]) {
@@ -43,6 +42,31 @@ pub fn record(machine: &mut Client, uid: u32, name: &str) -> Result<(), String> 
             other => { result = Err(format!("set {name}: {other:?}")); break; }
         }
     }
+    let _ = machine.execute(Request::Close { key });
+    result.and_then(|()| register_hive(machine, uid))
+}
+
+/// `HKU\<SID>`: a link to `\Registry\User\<SID>`, the account's own hive,
+/// which its callers reach and every other caller does not. An existing
+/// registration is rewritten. # C: O(1) requests
+pub fn register_hive(machine: &mut Client, uid: u32) -> Result<(), String> {
+    use windows_registry::ntsec::access::{KEY_READ, KEY_WRITE};
+    use windows_registry::registry_wire::{REG_LINK, REG_OPTION_CREATE_LINK, REG_OPTION_OPEN_LINK, SYMBOLIC_LINK_VALUE};
+    let sid = account_sid(uid);
+    let create = Request::Create { root: Root::Users, subkey: sid.clone(), options: REG_OPTION_CREATE_LINK, access: KEY_READ | KEY_WRITE, security: None, class: String::new() };
+    let key = match machine.execute(create) {
+        Ok(Response::Created { handle, .. }) => handle,
+        Ok(Response::Failure(windows_registry::Error::NameCollision)) => match machine.execute(Request::Open { root: Root::Users, subkey: sid.clone(), access: KEY_READ | KEY_WRITE, options: REG_OPTION_OPEN_LINK }) {
+            Ok(Response::Handle { handle, .. }) => handle,
+            other => return Err(format!("open hive registration: {other:?}")),
+        },
+        other => return Err(format!("create hive registration: {other:?}")),
+    };
+    let target = format!(r"\Registry\User\{sid}").encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let result = match machine.execute(Request::Set { key, name: SYMBOLIC_LINK_VALUE.to_owned(), value: Value { kind: ValueType(REG_LINK), data: target } }) {
+        Ok(Response::Success) => Ok(()),
+        other => Err(format!("set hive registration: {other:?}")),
+    };
     let _ = machine.execute(Request::Close { key });
     result
 }

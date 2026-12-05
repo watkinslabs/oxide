@@ -28,9 +28,17 @@ impl KeyTarget {
     /// Exchange `frame(self)`, and for each reparse the same request for
     /// the name it names (`resolve_reparse`). # C: O(links) exchanges
     pub(super) fn resolve(self, frame: impl Fn(&KeyTarget) -> Vec<u8>) -> Result<(Reply, KeyTarget), u64> {
-        resolve_reparse(self, |target| target.transact(&frame(target)), |previous, root, name| Some(KeyTarget {
+        let own = sched::live::current().map(|current| own_sid(&current)).unwrap_or_default();
+        resolve_reparse(self, &own, |target| target.transact(&frame(target)), |previous, root, name| Some(KeyTarget {
             root, relative: None, name, transport: current_transport()?, open_link: previous.open_link }))
     }
+}
+
+/// Text SID of the caller's account, which names its own hive below
+/// `\Registry\User`. # C: O(1)
+pub(super) fn own_sid(current: &sched::Task) -> String {
+    use alloc::string::ToString;
+    ntsec::Sid::decode(&sched::nt_object::process_token(current).user_sid()).map(|(sid, _)| sid.to_string()).unwrap_or_default()
 }
 
 /// Target of an `OBJECT_ATTRIBUTES` at `attributes`. # C: O(name)
@@ -45,7 +53,7 @@ pub(super) fn key_name(attributes: u64, current: &sched::Task) -> Result<KeyTarg
     let open_link = if flags & OBJ_OPENLINK != 0 { registry_wire::REG_OPTION_OPEN_LINK } else { 0 };
     let Some(name) = read_unicode_units(object_name).and_then(|units| String::from_utf16(&units).ok()) else { return Err(STATUS_INVALID_PARAMETER); };
     if root == 0 {
-        let (hive, within) = syscall::registry_path::classify_absolute(&name)?;
+        let (hive, within) = syscall::registry_path::classify_absolute(&name, &own_sid(current))?;
         let transport = current_transport().ok_or(STATUS_UNSUCCESSFUL)?;
         return Ok(KeyTarget { root: hive, relative: None, name: within, transport, open_link });
     }

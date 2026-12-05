@@ -1,27 +1,35 @@
 //! Typed registry records; mutable fields remain crate-owned.
 use super::*;
 #[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Root { LocalMachine, CurrentUser, Classes }
+pub enum Root { LocalMachine, CurrentUser, Classes, Users }
 
 pub const HKEY_LOCAL_MACHINE: u64 = 0x8000_0000;
 pub const HKEY_CURRENT_USER: u64 = 0x8000_0001;
 pub const HKEY_CLASSES_ROOT: u64 = 0x8000_0002;
+pub const HKEY_USERS: u64 = 0x8000_0003;
+
+/// Whether `raw` is a predefined root handle. # C: O(1)
+pub(crate) fn is_root_handle(raw: u64) -> bool { matches!(raw, HKEY_LOCAL_MACHINE | HKEY_CURRENT_USER | HKEY_CLASSES_ROOT | HKEY_USERS) }
 
 impl Root {
     /// Root a wire or path-classification selector names. # C: O(1)
     pub fn from_code(code: u8) -> Option<Self> {
-        match code { syscall::registry_path::ROOT_MACHINE => Some(Self::LocalMachine), syscall::registry_path::ROOT_CURRENT_USER => Some(Self::CurrentUser), syscall::registry_path::ROOT_CLASSES => Some(Self::Classes), _ => None }
+        match code { syscall::registry_path::ROOT_MACHINE => Some(Self::LocalMachine), syscall::registry_path::ROOT_CURRENT_USER => Some(Self::CurrentUser), syscall::registry_path::ROOT_CLASSES => Some(Self::Classes), syscall::registry_path::ROOT_USERS => Some(Self::Users), _ => None }
     }
+
+    /// Every predefined root. # C: O(1)
+    pub const ALL: [Self; 4] = [Self::LocalMachine, Self::CurrentUser, Self::Classes, Self::Users];
 
     /// Key a predefined root names. The classes root is the machine hive's
     /// `Software\Classes`, not a merge with the user's classes (`31ac§3`).
     pub(crate) fn path(self) -> &'static str {
-        match self { Self::LocalMachine => "HKLM", Self::CurrentUser => "HKCU", Self::Classes => r"HKLM\Software\Classes" }
+        match self { Self::LocalMachine => "HKLM", Self::CurrentUser => "HKCU", Self::Classes => r"HKLM\Software\Classes", Self::Users => "HKU" }
     }
 }
 
 /// Which roots one database serves (`31ac§3`): the system service holds the
-/// machine hive (HKLM, HKCR); each account service holds only its HKCU.
+/// machine hive (HKLM, HKCR) and the user hive list (HKU, with `.Default`);
+/// each account service holds only its HKCU.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Hive { Machine, Account }
 

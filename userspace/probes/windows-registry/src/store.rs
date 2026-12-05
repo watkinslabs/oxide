@@ -37,8 +37,8 @@ impl RegistryStore {
             // A format-1 file or out-of-hive records are rewritten before the
             // store serves, so no older format outlives the open.
             Ok(_) => {
-                let (registry, rewrite) = Registry::load(path, hive)?;
-                if rewrite { registry.save(path)?; }
+                let (mut registry, rewrite) = Registry::load(path, hive)?;
+                if registry.ensure_default_user()? || rewrite { registry.save(path)?; }
                 (registry, false)
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -51,6 +51,7 @@ impl RegistryStore {
                     Some(Err(error)) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
                     _ => { let mut fresh = Registry::new(hive); if hive == Hive::Machine { fresh.seed_control_set_link()?; } fresh }
                 };
+                let mut registry = registry; registry.ensure_default_user()?;
                 registry.save(path)?;
                 (registry, false)
             }

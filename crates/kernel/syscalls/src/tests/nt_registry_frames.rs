@@ -72,7 +72,7 @@ fn a_reparse_reply_decodes_and_restarts_at_the_target_then_the_rest() {
     let frame = reparse(r"\Registry\Machine\System\ControlSet001", "Control");
     assert_eq!(decode_reply(&frame), Some(Reply::Reparse { target: r"\Registry\Machine\System\ControlSet001".into(), rest: "Control".into() }));
     let mut asked = alloc::vec::Vec::new();
-    let (reply, last) = resolve_reparse((syscall::registry_path::ROOT_CURRENT_USER, String::from(r"Software\Link\Below")), |request| {
+    let (reply, last) = resolve_reparse((syscall::registry_path::ROOT_CURRENT_USER, String::from(r"Software\Link\Below")), "S-1-5-21-1000", |request| {
         asked.push(request.clone());
         Some(if request.1 == r"Software\Link\Below" { decode_reply(&frame).unwrap() } else { Reply::Handle { handle: 7, granted: 1 } })
     }, |_, root, name| Some((root, name))).unwrap();
@@ -85,11 +85,11 @@ fn a_reparse_reply_decodes_and_restarts_at_the_target_then_the_rest() {
 fn a_reparse_loop_is_refused_after_the_bound_and_a_bad_target_is_not_found() {
     let looping = reparse(r"\Registry\Machine\Loop", "");
     let mut exchanges = 0;
-    let refused = resolve_reparse((syscall::registry_path::ROOT_CURRENT_USER, String::from("Loop")), |_| { exchanges += 1; decode_reply(&looping) }, |_, root, name| Some((root, name)));
+    let refused = resolve_reparse((syscall::registry_path::ROOT_CURRENT_USER, String::from("Loop")), "S-1-5-21-1000", |_| { exchanges += 1; decode_reply(&looping) }, |_, root, name| Some((root, name)));
     assert_eq!(refused.err(), Some(0xc000_000d));
     assert_eq!(exchanges, registry_wire::MAX_REPARSE + 1);
     let outside = reparse(r"\Nothing", "");
-    assert_eq!(resolve_reparse((syscall::registry_path::ROOT_CURRENT_USER, String::new()), |_| decode_reply(&outside), |_, root, name| Some((root, name))).err(), Some(0xc000_0034));
+    assert_eq!(resolve_reparse((syscall::registry_path::ROOT_CURRENT_USER, String::new()), "S-1-5-21-1000", |_| decode_reply(&outside), |_, root, name| Some((root, name))).err(), Some(0xc000_0034));
 }
 
 #[test]

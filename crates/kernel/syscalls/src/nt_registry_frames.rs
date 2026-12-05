@@ -100,10 +100,11 @@ pub(crate) fn decode_reply(frame: &[u8]) -> Option<Reply> {
 
 /// Run `exchange` for `first`, and for each link reparse a reply answers,
 /// for the name it names (the link's target, then the elements after the
-/// link), classified as an absolute key path; `reroute` builds that next
+/// link), classified as an absolute key path for a caller whose user SID is
+/// `own_sid`; `reroute` builds that next
 /// request. More than `MAX_REPARSE` reparses refuse the name. Returns the
 /// last reply and the request that earned it. # C: O(links) exchanges
-pub(crate) fn resolve_reparse<T>(first: T, mut exchange: impl FnMut(&T) -> Option<Reply>,
+pub(crate) fn resolve_reparse<T>(first: T, own_sid: &str, mut exchange: impl FnMut(&T) -> Option<Reply>,
     mut reroute: impl FnMut(&T, u8, String) -> Option<T>) -> Result<(Reply, T), u64> {
     const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
     const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
@@ -112,7 +113,7 @@ pub(crate) fn resolve_reparse<T>(first: T, mut exchange: impl FnMut(&T) -> Optio
         let reply = exchange(&request).ok_or(STATUS_UNSUCCESSFUL)?;
         let Reply::Reparse { target, rest } = reply else { return Ok((reply, request)); };
         let name = if rest.is_empty() { target } else { alloc::format!("{target}\\{rest}") };
-        let (root, within) = syscall::registry_path::classify_absolute(&name)?;
+        let (root, within) = syscall::registry_path::classify_absolute(&name, own_sid)?;
         request = reroute(&request, root, within).ok_or(STATUS_UNSUCCESSFUL)?;
     }
     Err(STATUS_INVALID_PARAMETER)

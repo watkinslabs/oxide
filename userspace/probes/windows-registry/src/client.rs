@@ -86,7 +86,10 @@ impl Client {
             let response = self.execute(request.clone())?;
             let Response::Reparse { target, rest } = response else { return Ok(response) };
             let name = if rest.is_empty() { target } else { format!("{target}\\{rest}") };
-            let (root, subkey) = match syscall::registry_path::classify_absolute(&name) { Ok(found) => found, Err(_) => return Ok(Response::Failure(Error::MissingKey)) };
+            // The caller's own hive is the one its credentials name.
+            // SAFETY: geteuid/getegid read the calling process's credentials and cannot fail.
+            let own = unsafe { ntsec::Subject::from_unix(libc::geteuid(), libc::getegid(), &[]) }.user.to_string();
+            let (root, subkey) = match syscall::registry_path::classify_absolute(&name, &own) { Ok(found) => found, Err(_) => return Ok(Response::Failure(Error::MissingKey)) };
             let Some(root) = Root::from_code(root) else { return Ok(Response::Failure(Error::MissingKey)) };
             request = match request {
                 Request::Open { access, options, .. } | Request::OpenRelative { access, options, .. } => Request::Open { root, subkey, access, options },
@@ -194,7 +197,7 @@ fn decode_response(frame: &[u8]) -> Result<Response, Error> {
 
 const MAX_REPARSE: usize = registry_wire::MAX_REPARSE;
 
-fn root_code(root: Root) -> u8 { match root { Root::LocalMachine => 0, Root::CurrentUser => 1, Root::Classes => 2 } }
+fn root_code(root: Root) -> u8 { match root { Root::LocalMachine => syscall::registry_path::ROOT_MACHINE, Root::CurrentUser => syscall::registry_path::ROOT_CURRENT_USER, Root::Classes => syscall::registry_path::ROOT_CLASSES, Root::Users => syscall::registry_path::ROOT_USERS } }
 fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
 fn put_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Error> { if bytes.len() > u32::MAX as usize { return Err(Error::InvalidFile); } put_u32(out, bytes.len() as u32); out.extend_from_slice(bytes); Ok(()) }

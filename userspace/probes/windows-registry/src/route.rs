@@ -5,7 +5,7 @@
 //! credentials. Machine handles and watch ids carry `MACHINE_TAG` on the
 //! account side; the system service never sees the tag.
 use std::{io, path::Path};
-use crate::{Client, Error, KeyHandle, Request, Response, Root, HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE};
+use crate::{Client, Error, KeyHandle, Request, Response, Root, HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
 /// Bit marking a handle or watch id the system service allocated. Both
 /// services allocate below it.
@@ -55,7 +55,7 @@ pub fn classify(request: Request) -> Target {
 fn by_key(key: KeyHandle, rebuild: impl FnOnce(KeyHandle) -> Request) -> Target {
     let raw = key.raw();
     // The machine predefined handles name system-service roots untagged.
-    if raw == HKEY_LOCAL_MACHINE || raw == HKEY_CLASSES_ROOT { return Target::Machine(rebuild(key)); }
+    if raw == HKEY_LOCAL_MACHINE || raw == HKEY_CLASSES_ROOT || raw == HKEY_USERS { return Target::Machine(rebuild(key)); }
     if raw & MACHINE_TAG != 0 { Target::Machine(rebuild(KeyHandle(raw & !MACHINE_TAG))) } else { Target::Account(rebuild(key)) }
 }
 

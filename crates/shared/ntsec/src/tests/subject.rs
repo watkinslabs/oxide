@@ -66,3 +66,11 @@ fn a_connection_asserts_its_own_reduced_token_and_a_trusted_one_any() {
     let system = Subject::from_unix(0, 0, &[]);
     assert!(system.may_assert(&Subject::from_unix(2000, 2000, &[])), "the trusted computing base asserts any token");
 }
+
+#[test]
+fn a_sid_prints_as_its_text_form() {
+    use alloc::string::ToString;
+    assert_eq!(sid::local_system().to_string(), "S-1-5-18");
+    assert_eq!(sid::administrators().to_string(), "S-1-5-32-544");
+    assert_eq!(sid::unix_id(1000).to_string(), "S-1-5-21-1000");
+}

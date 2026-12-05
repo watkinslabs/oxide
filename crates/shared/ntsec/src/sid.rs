@@ -78,6 +78,15 @@ impl Sid {
     pub fn to_vec(&self) -> Vec<u8> { let mut out = Vec::with_capacity(self.len()); self.encode_into(&mut out); out }
 }
 
+/// Text form `S-1-<authority>-<sub>...`, as `ConvertSidToStringSid` writes it.
+impl core::fmt::Display for Sid {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(out, "S-1-{}", self.authority)?;
+        for sub in &self.subs { write!(out, "-{sub}")?; }
+        Ok(())
+    }
+}
+
 /// `S-1-1-0`. # C: O(1)
 pub fn everyone() -> Sid { Sid::new(WORLD_AUTHORITY, &[WORLD_RID]) }
 /// `S-1-3-0`, replaced by the new object's owner on inheritance. # C: O(1)

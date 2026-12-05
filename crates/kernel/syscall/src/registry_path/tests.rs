@@ -6,50 +6,52 @@ const STATUS_OBJECT_NAME_NOT_FOUND: u64 = 0xc000_0034;
 const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 const STATUS_OBJECT_PATH_NOT_FOUND: u64 = 0xc000_003a;
 const STATUS_OBJECT_PATH_SYNTAX_BAD: u64 = 0xc000_003b;
+const OWN: &str = "S-1-5-21-1000";
 
 #[test]
 fn the_machine_hive_keeps_the_path_beneath_it_spelled_as_asked() {
-    assert_eq!(classify_absolute("\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Session Manager"),
+    assert_eq!(classify_absolute("\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Session Manager", OWN),
         Ok((ROOT_MACHINE, "System\\CurrentControlSet\\Control\\Session Manager".into())));
-    assert_eq!(classify_absolute("\\REGISTRY\\MACHINE\\Software\\Oxide"), Ok((ROOT_MACHINE, "Software\\Oxide".into())));
-    assert_eq!(classify_absolute("\\Registry\\Machine"), Ok((ROOT_MACHINE, String::new())));
+    assert_eq!(classify_absolute("\\REGISTRY\\MACHINE\\Software\\Oxide", OWN), Ok((ROOT_MACHINE, "Software\\Oxide".into())));
+    assert_eq!(classify_absolute("\\Registry\\Machine", OWN), Ok((ROOT_MACHINE, String::new())));
 }
 
 #[test]
 fn the_class_registrations_are_one_hive_under_either_spelling() {
-    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\Classes"), Ok((ROOT_CLASSES, String::new())));
-    assert_eq!(classify_absolute("\\Registry\\Machine\\SOFTWARE\\CLASSES\\.txt"), Ok((ROOT_CLASSES, ".txt".into())));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\Classes", OWN), Ok((ROOT_CLASSES, String::new())));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\SOFTWARE\\CLASSES\\.txt", OWN), Ok((ROOT_CLASSES, ".txt".into())));
     // A key whose name merely begins with the same letters is not that hive.
-    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\ClassesOfIts Own"),
+    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\ClassesOfIts Own", OWN),
         Ok((ROOT_MACHINE, "Software\\ClassesOfIts Own".into())));
 }
 
 #[test]
-fn the_component_after_the_user_hive_selects_the_user_and_is_not_part_of_the_path() {
+fn the_component_after_the_user_hive_selects_the_callers_hive_or_the_default_user() {
     // The runtime opens the current user's hive by its security identifier;
-    // treating that identifier as a subkey name would put every per-user
-    // setting one level too deep, where nothing would ever read it back.
-    assert_eq!(classify_absolute("\\Registry\\User\\S-1-5-21-1004336348-1177238915-682003330-512\\Control Panel\\Desktop"),
-        Ok((ROOT_CURRENT_USER, "Control Panel\\Desktop".into())));
-    assert_eq!(classify_absolute("\\Registry\\User\\.Default\\Environment"), Ok((ROOT_CURRENT_USER, "Environment".into())));
-    assert_eq!(classify_absolute("\\Registry\\User\\Current"), Ok((ROOT_CURRENT_USER, String::new())));
-    assert_eq!(classify_absolute("\\Registry\\User\\S-1-5-18"), Ok((ROOT_CURRENT_USER, String::new())));
-    assert_eq!(classify_absolute("\\Registry\\User"), Ok((ROOT_CURRENT_USER, String::new())));
+    // that identifier selects the hive and is not a subkey name.
+    assert_eq!(classify_absolute("\\Registry\\User\\S-1-5-21-1000\\Control Panel\\Desktop", OWN), Ok((ROOT_CURRENT_USER, "Control Panel\\Desktop".into())));
+    assert_eq!(classify_absolute("\\Registry\\User\\s-1-5-21-1000", OWN), Ok((ROOT_CURRENT_USER, String::new())));
+    assert_eq!(classify_absolute("\\Registry\\User\\.Default\\Environment", OWN), Ok((ROOT_USERS, ".Default\\Environment".into())));
+    assert_eq!(classify_absolute("\\Registry\\User\\.DEFAULT", OWN), Ok((ROOT_USERS, ".DEFAULT".into())));
+    assert_eq!(classify_absolute("\\Registry\\User", OWN), Ok((ROOT_USERS, String::new())));
+    // No other account's hive is served.
+    assert_eq!(classify_absolute("\\Registry\\User\\S-1-5-18", OWN), Err(STATUS_OBJECT_NAME_NOT_FOUND));
+    assert_eq!(classify_absolute("\\Registry\\User\\S-1-5-21-2000\\Software", OWN), Err(STATUS_OBJECT_PATH_NOT_FOUND));
 }
 
 #[test]
 fn an_unknown_component_is_a_missing_path_only_while_more_path_follows_it() {
-    assert_eq!(classify_absolute("\\Registry\\Nowhere\\Deeper"), Err(STATUS_OBJECT_PATH_NOT_FOUND));
-    assert_eq!(classify_absolute("\\Registry\\Nowhere"), Err(STATUS_OBJECT_NAME_NOT_FOUND));
-    assert_eq!(classify_absolute("\\Elsewhere\\Deeper"), Err(STATUS_OBJECT_PATH_NOT_FOUND));
-    assert_eq!(classify_absolute("\\Elsewhere"), Err(STATUS_OBJECT_NAME_NOT_FOUND));
-    assert_eq!(classify_absolute("\\Registry"), Err(STATUS_OBJECT_NAME_NOT_FOUND));
+    assert_eq!(classify_absolute("\\Registry\\Nowhere\\Deeper", OWN), Err(STATUS_OBJECT_PATH_NOT_FOUND));
+    assert_eq!(classify_absolute("\\Registry\\Nowhere", OWN), Err(STATUS_OBJECT_NAME_NOT_FOUND));
+    assert_eq!(classify_absolute("\\Elsewhere\\Deeper", OWN), Err(STATUS_OBJECT_PATH_NOT_FOUND));
+    assert_eq!(classify_absolute("\\Elsewhere", OWN), Err(STATUS_OBJECT_NAME_NOT_FOUND));
+    assert_eq!(classify_absolute("\\Registry", OWN), Err(STATUS_OBJECT_NAME_NOT_FOUND));
 }
 
 #[test]
 fn an_absolute_path_must_begin_at_the_namespace_root() {
-    assert_eq!(classify_absolute("Registry\\Machine"), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
-    assert_eq!(classify_absolute(""), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    assert_eq!(classify_absolute("Registry\\Machine", OWN), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
+    assert_eq!(classify_absolute("", OWN), Err(STATUS_OBJECT_PATH_SYNTAX_BAD));
 }
 
 #[test]
@@ -64,10 +66,10 @@ fn a_relative_path_must_not_restate_the_root_it_is_already_inside() {
 /// name a missing key. An element over 256 units is invalid.
 #[test]
 fn a_doubled_separator_inside_a_key_path_is_one_separator() {
-    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\\\Oxide"), Ok((ROOT_MACHINE, "Software\\Oxide".into())));
-    assert_eq!(classify_absolute("\\Registry\\Machine\\\\Software"), Ok((ROOT_MACHINE, "Software".into())));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\\\Oxide", OWN), Ok((ROOT_MACHINE, "Software\\Oxide".into())));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\\\Software", OWN), Ok((ROOT_MACHINE, "Software".into())));
     assert_eq!(classify_relative("Software\\\\Vendor\\App"), Ok("Software\\Vendor\\App".into()));
-    assert_eq!(classify_absolute("\\Registry\\\\Machine"), Err(STATUS_OBJECT_NAME_NOT_FOUND));
+    assert_eq!(classify_absolute("\\Registry\\\\Machine", OWN), Err(STATUS_OBJECT_NAME_NOT_FOUND));
     let long = "k".repeat(257);
     assert_eq!(classify_relative(&long), Err(0xc000_000d));
     assert_eq!(classify_relative(&"k".repeat(256)), Ok("k".repeat(256)));
@@ -80,21 +82,23 @@ fn trailing_separators_name_the_key_before_them() {
     // "Subkey\\" makes "Subkey". The owner never sees the empty tail.
     assert_eq!(classify_relative("System\\CurrentControlSet\\Enum\\"), Ok("System\\CurrentControlSet\\Enum".into()));
     assert_eq!(classify_relative("Subkey4\\\\"), Ok("Subkey4".into()));
-    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\"), Ok((ROOT_MACHINE, "Software".into())));
-    assert_eq!(classify_absolute("\\Registry\\Machine\\\\"), Ok((ROOT_MACHINE, String::new())));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\Software\\", OWN), Ok((ROOT_MACHINE, "Software".into())));
+    assert_eq!(classify_absolute("\\Registry\\Machine\\\\", OWN), Ok((ROOT_MACHINE, String::new())));
     // Only separators after the namespace root name nothing at all.
-    assert_eq!(classify_absolute("\\\\\\"), Err(STATUS_OBJECT_NAME_INVALID));
+    assert_eq!(classify_absolute("\\\\\\", OWN), Err(STATUS_OBJECT_NAME_INVALID));
 }
 
 /// A key's object name is the registry root, the hive (the machine, or the
 /// user by SID), then the key's own components; its leaf is the last of them.
 #[test]
 fn key_object_names_and_leaves() {
-    assert_eq!(nt_key_path("HKLM\\Software\\Vendor", 1000), "\\REGISTRY\\Machine\\Software\\Vendor");
-    assert_eq!(nt_key_path("HKLM", 1000), "\\REGISTRY\\Machine");
-    assert_eq!(nt_key_path("HKCU\\Software", 1000), "\\REGISTRY\\User\\S-1-5-21-1000\\Software");
-    assert_eq!(nt_key_path("HKLM\\Software\\Classes\\.txt", 7), "\\REGISTRY\\Machine\\Software\\Classes\\.txt");
-    assert_eq!(key_leaf("HKLM\\Software\\Vendor", 1000), "Vendor");
-    assert_eq!(key_leaf("HKCU", 1000), "S-1-5-21-1000");
-    assert_eq!(key_leaf("HKLM", 1000), "Machine");
+    assert_eq!(nt_key_path("HKLM\\Software\\Vendor", OWN), "\\REGISTRY\\Machine\\Software\\Vendor");
+    assert_eq!(nt_key_path("HKLM", OWN), "\\REGISTRY\\Machine");
+    assert_eq!(nt_key_path("HKCU\\Software", OWN), "\\REGISTRY\\User\\S-1-5-21-1000\\Software");
+    assert_eq!(nt_key_path("HKU\\.Default\\Software", OWN), "\\REGISTRY\\User\\.Default\\Software");
+    assert_eq!(key_leaf("HKU", OWN), "User");
+    assert_eq!(nt_key_path("HKLM\\Software\\Classes\\.txt", OWN), "\\REGISTRY\\Machine\\Software\\Classes\\.txt");
+    assert_eq!(key_leaf("HKLM\\Software\\Vendor", OWN), "Vendor");
+    assert_eq!(key_leaf("HKCU", OWN), "S-1-5-21-1000");
+    assert_eq!(key_leaf("HKLM", OWN), "Machine");
 }
