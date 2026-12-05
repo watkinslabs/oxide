@@ -67,8 +67,8 @@ mod kernel {
     /// Object behind handle `raw`, the calling process and thread included.
     fn object(cur: &sched::Task, table: &NtHandleTable, raw: u32) -> Result<Arc<NtObject>, u64> {
         match raw {
-            CURRENT_PROCESS => cur.thread_group.leader_task().map(|task| table.new_process(task)).ok_or(STATUS_INVALID_HANDLE),
-            CURRENT_THREAD => sched::registry::lookup(cur.tid).map(|task| table.new_thread(task)).ok_or(STATUS_INVALID_HANDLE),
+            CURRENT_PROCESS => cur.thread_group.leader_task().map(|task| sched::nt_object::process_object(&task)).ok_or(STATUS_INVALID_HANDLE),
+            CURRENT_THREAD => sched::registry::lookup(cur.tid).map(|task| sched::nt_object::thread_object(&task)).ok_or(STATUS_INVALID_HANDLE),
             _ => table.get(NtHandle::from_raw(raw), 0).ok_or(STATUS_INVALID_HANDLE),
         }
     }
@@ -147,8 +147,8 @@ mod kernel {
                 let manager = manager(cur, &table, raw)?;
                 let object = match manager.kernel_target(user_ptr).map_err(u64::from)? {
                     KernelRef::Object(object) => object,
-                    KernelRef::Thread(task) => table.new_thread(task),
-                    KernelRef::Process(group) => table.new_process(group.leader_task().ok_or(STATUS_INVALID_HANDLE)?),
+                    KernelRef::Thread(task) => sched::nt_object::thread_object(&task),
+                    KernelRef::Process(group) => sched::nt_object::process_object(&group.leader_task().ok_or(STATUS_INVALID_HANDLE)?),
                 };
                 Ok(put_handle(&table, args, object, access, 0))
             })(),

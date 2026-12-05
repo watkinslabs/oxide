@@ -160,8 +160,8 @@ pub(crate) fn wait_object(cur: &sched::Task, table: &sched::nt_object::NtHandleT
     -> Result<alloc::sync::Arc<sched::nt_object::NtObject>, u64> {
     use crate::nt_duplicate_policy::{source, Source};
     match source(raw) {
-        Source::CurrentProcess => return cur.thread_group.leader_task().map(|task| table.new_process(task)).ok_or(STATUS_INVALID_HANDLE),
-        Source::CurrentThread => return sched::registry::lookup(cur.tid).map(|task| table.new_thread(task)).ok_or(STATUS_INVALID_HANDLE),
+        Source::CurrentProcess => return cur.thread_group.leader_task().map(|task| sched::nt_object::process_object(&task)).ok_or(STATUS_INVALID_HANDLE),
+        Source::CurrentThread => return sched::registry::lookup(cur.tid).map(|task| sched::nt_object::thread_object(&task)).ok_or(STATUS_INVALID_HANDLE),
         _ => {}
     }
     let native = sched::nt_object::NtHandle::from_raw(raw);

@@ -381,3 +381,19 @@ fn signal_and_wait_signal_sources_use_their_native_object_rules() {
     let file = NtObject::new(NtObjectType::File, 53);
     assert_eq!(file.signal_for_wait(41), Err(NtSignalError::Unsupported));
 }
+
+/// Every open of one process or thread references the same object: handles
+/// in two tables share one handle count and compare equal, as the object
+/// server keeps one process and one thread structure each.
+#[test]
+fn every_open_of_a_process_or_thread_is_one_object() {
+    let task = alloc::sync::Arc::new(Task::new(44, "nt-identity", SchedClass::Normal { weight: 1024 }));
+    let first = super::process_object(&task); let second = super::process_object(&task);
+    assert!(alloc::sync::Arc::ptr_eq(&first, &second));
+    let thread = super::thread_object(&task);
+    assert!(alloc::sync::Arc::ptr_eq(&thread, &super::thread_object(&task)));
+    assert!(!alloc::sync::Arc::ptr_eq(&thread, &first), "a thread and its process are two objects");
+    let (a, b) = (super::NtHandleTable::new(), super::NtHandleTable::new());
+    let ha = a.insert(first, 1).unwrap(); let hb = b.insert(second, 1).unwrap();
+    assert_eq!(a.handle_count(ha), Some(2)); assert_eq!(b.handle_count(hb), Some(2));
+}

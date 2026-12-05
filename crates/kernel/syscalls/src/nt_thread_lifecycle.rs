@@ -40,7 +40,7 @@ pub(crate) fn publish(
     child.nt_creation_pending.store(true, Ordering::Release);
     // The exclusively-owned new child has no existing suspend requests.
     child.nt_suspend_count.store(u32::from(suspended), Ordering::Release);
-    let Some(handle) = table.insert(table.new_thread(child.clone()), access) else {
+    let Some(handle) = table.insert(sched::nt_object::thread_object(&child), access) else {
         rollback();
         return Err(PublishError::NoMemory);
     };

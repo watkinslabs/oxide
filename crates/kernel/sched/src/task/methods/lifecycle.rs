@@ -246,6 +246,7 @@ impl Task {
             nt_exception: crate::nt_exception::State::new(),
             nt_alert: crate::nt_alert::NtAlert::new(),
             nt_termination: crate::nt_termination::NtTermination::new(),
+            nt_object: crate::nt_object::CanonicalObject::new(),
             kernel_stack: AtomicPtr::new(core::ptr::null_mut()),
             kernel_stack_memcg: AtomicU64::new(cgroup::NO_MEMCG),
             kernel_stack_charge_bytes: AtomicU64::new(0),

@@ -2,7 +2,6 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList as TaskListClass};
 
-use crate::Task;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use crate::live::WaitList;
 use super::{namespace, lookup_directory, NtCompletionPort, NtDeleteOnClose, NtFileInfo, NtFileShare,
@@ -228,18 +227,6 @@ impl NtHandleTable {
     pub fn new_symbolic_link(&self, target: String) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
         NtObject::new_symbolic_link(id, target)
-    }
-
-    /// Wrap an unpublished scheduler task in a thread object. # C: O(1)
-    pub fn new_thread(&self, task: Arc<Task>) -> Arc<NtObject> {
-        let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        NtObject::new_thread(id, task)
-    }
-
-    /// Wrap an unpublished scheduler task in a process object. # C: O(1)
-    pub fn new_process(&self, task: Arc<Task>) -> Arc<NtObject> {
-        let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        NtObject::new_process(id, task)
     }
 
     /// Insert an object with its granted access mask and return its handle. # C: O(N)

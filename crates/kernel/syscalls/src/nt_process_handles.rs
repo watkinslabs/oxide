@@ -99,7 +99,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         return Some(STATUS_INVALID_CID);
     }
     if !task.is_nt_personality() { return Some(STATUS_INVALID_CID); }
-    let object = if thread { table.new_thread(task) } else { table.new_process(task) };
+    let object = if thread { sched::nt_object::thread_object(&task) } else { sched::nt_object::process_object(&task) };
     let Some(native) = table.insert(object, access) else { return Some(STATUS_NO_MEMORY); };
     let _ = table.set_flags(native, crate::nt_named_create::handle_flags(attribute_word(attributes)));
     if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {

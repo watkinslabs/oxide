@@ -21,11 +21,10 @@ fn process(cur: &sched::Task, raw: u64) -> Result<Arc<sched::Task>, u64> {
 
 /// The caller's own object a pseudo-handle source names. # C: O(1)
 fn own_object(cur: &sched::Task, kind: Source) -> Result<Option<Arc<NtObject>>, u64> {
-    let table = cur.thread_group.nt_handles();
     Ok(match kind {
         Source::Table => None,
-        Source::CurrentProcess => Some(table.new_process(cur.thread_group.leader_task().ok_or(STATUS_INVALID_HANDLE)?)),
-        Source::CurrentThread => Some(table.new_thread(sched::registry::lookup(cur.tid).ok_or(STATUS_INVALID_HANDLE)?)),
+        Source::CurrentProcess => Some(sched::nt_object::process_object(&cur.thread_group.leader_task().ok_or(STATUS_INVALID_HANDLE)?)),
+        Source::CurrentThread => Some(sched::nt_object::thread_object(&sched::registry::lookup(cur.tid).ok_or(STATUS_INVALID_HANDLE)?)),
         Source::ProcessToken => Some(crate::nt_token::own_token_object(cur, crate::nt_token_pseudo::Own::Process)?),
         Source::EffectiveToken => Some(crate::nt_token::own_token_object(cur, crate::nt_token_pseudo::Own::Effective)?),
         // Names an object only while the thread impersonates.

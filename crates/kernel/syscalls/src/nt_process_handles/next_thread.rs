@@ -65,7 +65,7 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
     let backwards = nt_thread_enum::walks_backwards(flags);
     let Some(tid) = nt_thread_enum::next_of(&order, last, backwards) else { return STATUS_NO_MORE_ENTRIES; };
     let Some(task) = sched::registry::lookup(tid) else { return STATUS_NO_MORE_ENTRIES; };
-    let object = table.new_thread(task);
+    let object = sched::nt_object::thread_object(&task);
     let Some(native) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
     let flags = nt_thread_enum::handle_flags_from_attributes(attributes);
     if flags != 0 { let _ = table.set_flags(native, flags); }
