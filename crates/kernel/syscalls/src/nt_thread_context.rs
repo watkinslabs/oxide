@@ -88,7 +88,7 @@ unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_
     let regs = regs_of(&frame);
     match op {
         Op::Get => {
-            // SAFETY: forwarded caller contract.
+            // SAFETY: perform's own contract — `task` is current or quiescent.
             let floating = unsafe { read_fpu(task, running) };
             x64_get_context(record, &regs, Some(&floating), hal_x86_64::USER_SS_SELECTOR as u16);
         }
@@ -102,7 +102,7 @@ unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_
             if let Some(image) = applied.floating.as_ref() {
                 let mxcsr = u32::from_le_bytes(image[FXSAVE_MXCSR..FXSAVE_MXCSR + 4].try_into().unwrap());
                 if mxcsr & !hal_x86_64::mxcsr_feature_mask() != 0 { return Err(STATUS_INVALID_PARAMETER); }
-                // SAFETY: forwarded caller contract.
+                // SAFETY: perform's own contract — `task` is current or quiescent.
                 unsafe { write_fpu(task, running, image) };
             }
             store(&mut frame, &applied.regs);
