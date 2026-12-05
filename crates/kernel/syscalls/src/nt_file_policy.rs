@@ -35,23 +35,17 @@ const FILE_READ_EA: u32 = 0x0008;
 const FILE_WRITE_EA: u32 = 0x0010;
 const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
-#[cfg(test)]
 const FILE_GENERIC_READ: u32 = 0x0012_0089;
-#[cfg(test)]
 const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
-#[cfg(test)]
 const FILE_GENERIC_EXECUTE: u32 = 0x0012_00a0;
-#[cfg(test)]
 const FILE_ALL_ACCESS: u32 = 0x001f_01ff;
 const SYNCHRONIZE: u32 = 0x0010_0000;
-#[cfg(test)]
 const GENERIC_READ: u32 = 0x8000_0000;
-#[cfg(test)]
 const GENERIC_WRITE: u32 = 0x4000_0000;
-#[cfg(test)]
 const GENERIC_EXECUTE: u32 = 0x2000_0000;
-#[cfg(test)]
 const GENERIC_ALL: u32 = 0x1000_0000;
+/// Ask for every right the object grants, resolved at handle creation.
+const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
 const FILE_DIRECTORY_FILE: u32 = 0x0001;
 #[cfg(test)]
 const UNSUPPORTED_FILE_ACCESS: u32 = 0x0008;
@@ -156,7 +150,12 @@ const NT_READ_ACCESS: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_READ_EA
 /// open makes is chosen from the explicit rights alone, so a maximum-allowed
 /// open reads through a read-only descriptor. # C: O(1)
 pub(crate) const fn map_generic_access(desired: u32) -> u32 {
-    crate::nt_access::FILE.map(desired & !crate::nt_access::MAXIMUM_ALLOWED)
+    let mut specific = desired & !(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL | MAXIMUM_ALLOWED);
+    if desired & GENERIC_READ != 0 { specific |= FILE_GENERIC_READ; }
+    if desired & GENERIC_WRITE != 0 { specific |= FILE_GENERIC_WRITE; }
+    if desired & GENERIC_EXECUTE != 0 { specific |= FILE_GENERIC_EXECUTE; }
+    if desired & GENERIC_ALL != 0 { specific |= FILE_ALL_ACCESS; }
+    specific
 }
 
 /// Rights a new file or pipe-end handle is granted: the file generic mapping
@@ -164,8 +163,11 @@ pub(crate) const fn map_generic_access(desired: u32) -> u32 {
 /// would refuse every data access the caller asked for; a file carries no
 /// security descriptor, so `MAXIMUM_ALLOWED` grants every file right. # C: O(1)
 pub(crate) const fn granted_access(desired: u32) -> u32 {
-    crate::nt_access::handle_access(&crate::nt_access::FILE, desired) | SYNCHRONIZE
+    let desired = if desired & MAXIMUM_ALLOWED != 0 { GENERIC_ALL } else { desired };
+    map_generic_access(desired) & !RESERVED_HANDLE_BITS | SYNCHRONIZE
 }
+/// Bits of an access word the handle table keeps for its own flags.
+const RESERVED_HANDLE_BITS: u32 = 0x0c00_0000;
 
 /// The mode one NT open resolves to.
 ///
@@ -403,9 +405,9 @@ mod tests {
     fn a_maximum_allowed_open_is_granted_every_file_right() {
         // NtCreateFile(MAXIMUM_ALLOWED): the object has no descriptor, so the
         // handle records the type's full mask and admits read, write, query.
-        let maximum = crate::nt_access::MAXIMUM_ALLOWED;
+        let maximum = MAXIMUM_ALLOWED;
         assert_eq!(granted_access(maximum), FILE_ALL_ACCESS | SYNCHRONIZE);
-        assert_eq!(granted_access(maximum | FILE_READ_DATA) & crate::nt_access::MAXIMUM_ALLOWED, 0);
+        assert_eq!(granted_access(maximum | FILE_READ_DATA) & MAXIMUM_ALLOWED, 0);
         // The descriptor is still chosen from the explicit rights alone.
         assert_eq!(open_mode(maximum, 0, false), NtOpenMode::ReadOnly);
         assert_eq!(open_mode(maximum | FILE_GENERIC_WRITE, 0, false), NtOpenMode::WriteOnly);
