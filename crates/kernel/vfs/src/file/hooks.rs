@@ -112,8 +112,8 @@ impl sync::LockClass for HookReg { fn rank() -> u16 { 33 } fn name() -> &'static
 
 static HOOKS: Spinlock<InodeHooks, HookReg> = Spinlock::new(InodeHooks::new());
 
-/// Linux's fsnotify static-key equivalent. The callback table is installed at
-/// boot, but a normal system has no live notification mark; do not take the
+/// Lockless fsnotify activity gate. The callback table is installed at boot,
+/// but a normal system has no live notification mark; do not take the
 /// global registry lock merely to reach the callback's own zero-mark check.
 static ACCESS_HOOKS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
