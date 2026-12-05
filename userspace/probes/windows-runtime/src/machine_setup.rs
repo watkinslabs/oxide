@@ -1,63 +1,73 @@
 //! Machine setup (`31x§2`): root runs the shipped installer at every boot
 //! against the machine configuration directory and machine hive, with the
 //! setup account's own HKCU served beside it, then exports that HKCU as the
-//! Default user hive (`31ac§3`). Whether the `wine.inf` install runs is the
-//! installer's decision from `.update-timestamp`; no record is kept here.
-
+//! Default user hive (`31ac§3`). The installer is started by `execve(2)` of
+//! the system folder's `wineboot.exe` (`31e§2`); whether the `wine.inf`
+//! install runs is the installer's decision from `.update-timestamp`.
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::process::Command;
 
-/// Image configuration naming the runtime inputs every launch uses.
-pub const CONFIG_FILE: &str = "/etc/oxide/windows-runtime.conf";
 /// Setup account's HKCU database, beside the machine hive.
-pub const SETUP_DATABASE: &str = "/var/lib/oxide/windows/setup-user.db";
-/// Setup account's registry endpoint, private to root.
-pub const SETUP_SOCKET: &str = "/run/oxide/windows/setup/registry.sock";
+pub const SETUP_DATABASE: &str = winlayout::SETUP_DATABASE;
+/// Setup account's registry endpoint: root's account endpoint (`winlayout`).
+pub const SETUP_SOCKET: &str = winlayout::SETUP_SOCKET;
 pub const SETUP_SOCKET_DIR_MODE: u32 = 0o700;
-/// Launcher that runs the setup process.
-pub const LAUNCHER: &str = "/usr/local/bin/windows-runtime";
-/// Launch architecture of the setup process.
-const ARCH: &str = "x86_64";
+/// The installer image and its arguments.
+pub const WINEBOOT_IMAGE: &str = "wineboot.exe";
+pub const WINEBOOT_ARGUMENTS: [&str; 1] = ["--init"];
+/// Variable telling the installer it runs as the prefix bootstrap.
+pub const BOOTSTRAP_MODE: &str = "WINEBOOTSTRAPMODE";
+/// Account name when neither `USER` nor the password database names one.
+const DEFAULT_USER: &str = "wine";
 
-/// Runtime inputs from the image configuration.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeConfig { pub config_dir: PathBuf, pub runtime: PathBuf, pub dll_catalog: PathBuf, pub unixlib: PathBuf, pub nls: PathBuf }
+/// The installer's file in the system folder. # C: O(path)
+pub fn installer_path() -> PathBuf { PathBuf::from(winlayout::SYSTEM32).join(WINEBOOT_IMAGE) }
 
+/// The installer start: the image itself, `--init`, bootstrap mode, and the
+/// account name the process publishes (and the Default profile is copied
+/// from). # C: O(1)
+pub fn installer_command(account: &str) -> Command {
+    let mut command = Command::new(installer_path());
+    command.args(WINEBOOT_ARGUMENTS).env(BOOTSTRAP_MODE, "1").env("USER", account);
+    command
+}
+
+/// How the installer ended.
 #[derive(Debug, Eq, PartialEq)]
-pub enum ConfigError { Missing(&'static str), Relative(&'static str), Malformed(usize) }
+pub enum SetupOutcome { Exited(Option<i32>), SpawnFailed(std::io::ErrorKind) }
 
-impl RuntimeConfig {
-    /// Parse `NAME=value` lines; blank and `#` lines are skipped, the last
-    /// assignment of a name wins, as the shell that also reads the file does.
-    /// Every input must be present and absolute. # C: O(text)
-    pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let mut values: Vec<(&str, &str)> = Vec::new();
-        for (index, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') { continue; }
-            let Some((name, value)) = line.split_once('=') else { return Err(ConfigError::Malformed(index + 1)) };
-            values.push((name, value));
-        }
-        let get = |name: &'static str| -> Result<PathBuf, ConfigError> {
-            let value = values.iter().rev().find(|(key, _)| *key == name).map(|(_, value)| *value).ok_or(ConfigError::Missing(name))?;
-            let path = PathBuf::from(value);
-            if path.is_absolute() { Ok(path) } else { Err(ConfigError::Relative(name)) }
-        };
-        Ok(Self {
-            config_dir: get("OXIDE_WINDOWS_CONFIG_DIR")?, runtime: get("OXIDE_WINDOWS_RUNTIME")?,
-            dll_catalog: get("OXIDE_WINDOWS_DLL_CATALOG")?, unixlib: get("OXIDE_WINDOWS_UNIXLIB")?, nls: get("OXIDE_WINDOWS_NLS")?,
-        })
-    }
+/// Only an installer that exited with success completed: machine setup
+/// exports nothing from a failed or interrupted one. # C: O(1)
+pub const fn setup_completed(outcome: &SetupOutcome) -> bool { matches!(outcome, SetupOutcome::Exited(Some(0))) }
 
-    /// The setup launch for the setup account's registry endpoint: the same
-    /// launch a session's setup makes, with the machine configuration
-    /// directory. # C: O(args)
-    pub fn setup_command(&self, socket: &Path, database: &Path) -> Vec<OsString> {
-        let session: Vec<OsString> = [Path::new(ARCH), &self.config_dir, &self.runtime, &self.dll_catalog, &self.unixlib, &self.nls, socket, database]
-            .into_iter().map(|path| path.as_os_str().to_owned()).collect();
-        crate::bootstrap::setup_command(&session).unwrap_or_default()
+/// Run the installer to completion. # C: O(installer runtime)
+pub fn run_installer(mut command: Command) -> SetupOutcome {
+    match command.status() {
+        Ok(status) => SetupOutcome::Exited(status.code()),
+        Err(error) => SetupOutcome::SpawnFailed(error.kind()),
     }
 }
+
+/// Account name: `USER`, else the password database, else `wine`; any path
+/// components stripped. # C: O(name)
+pub fn account_name(user_env: Option<&str>) -> String {
+    let name = user_env.map(str::to_owned).filter(|name| !name.is_empty()).or_else(password_name).unwrap_or_else(|| DEFAULT_USER.to_owned());
+    let name = name.rsplit('/').next().unwrap_or(&name).to_owned();
+    name.rsplit('\\').next().unwrap_or(&name).to_owned()
+}
+
+fn password_name() -> Option<String> {
+    // SAFETY: getpwuid returns a pointer into libc's static passwd record or NULL; it is read once here.
+    let entry = unsafe { libc::getpwuid(libc::getuid()) };
+    if entry.is_null() { return None; }
+    // SAFETY: a non-NULL passwd record carries a NUL-terminated pw_name valid until the next getpw* call.
+    let name = unsafe { std::ffi::CStr::from_ptr((*entry).pw_name) };
+    Some(name.to_string_lossy().into_owned())
+}
+
+/// The installer's arguments as the command carries them. # C: O(args)
+pub fn installer_arguments(command: &Command) -> Vec<OsString> { command.get_args().map(OsString::from).collect() }
 
 #[cfg(test)]
 #[path = "tests/machine_setup.rs"]

@@ -52,7 +52,6 @@ fn syscall_entry_work(task: Option<&sched::Task>, orig_nr: u64, args: &SyscallAr
 /// Run one decoded NT call through the personality's own dispatch. # C: O(1)
 #[inline]
 fn dispatch_nt_call(call: syscall::nt::NtCall) -> i64 {
-    if let Some(rv) = crate::nt_exec::dispatch(call) { return rv as i64; }
     crate::nt_dispatch::dispatch(call) as i64
 }
 

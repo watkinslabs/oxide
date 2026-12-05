@@ -95,8 +95,10 @@ pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
     let support = crate::pe_loader::nt_support::map_and_publish(as_)?;
     let slots = runtime_slots(&runtime_parsed, &support)?;
 
-    let image = crate::pe_loader::load_pe_image_unbound(blob, as_)?;
-    let runtime = crate::pe_loader::load_pe_image_unbound_with_slots(runtime_blob, as_, &slots)?;
+    // Both start images map through the one image-section view path
+    // `NtMapViewOfSection` uses (`31e§3`).
+    let image = crate::nt_image_section::map_start_image(blob, as_, &[], None)?;
+    let runtime = crate::nt_image_section::map_start_image(runtime_blob, as_, &slots, None)?;
     let thread_start = runtime_thread_start(&runtime_parsed, runtime.base)?;
     let init = UserVirtAddr::new(thread_start.init_thunk).ok_or(pe::Error::Einval)?;
     // Publish both mapped images in the address space's PE registry. It is the

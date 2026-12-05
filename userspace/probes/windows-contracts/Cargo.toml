@@ -18,5 +18,4 @@ syscall = { path = "../../../crates/kernel/syscall" }
 vmm = { path = "../../../crates/kernel/mm-vmm", features = ["hosted"] }
 windows-path = { path = "../windows-path" }
 windows-registry = { path = "../windows-registry" }
-windows-runtime = { path = "../windows-runtime" }
 windows-user32 = { path = "../windows-user32" }

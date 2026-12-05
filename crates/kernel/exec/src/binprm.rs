@@ -2,9 +2,10 @@
 //! script, a binfmt_misc-registered format) is replaced by that program, the
 //! argument vector rewritten, until a native image is reached.
 //!
-//! Handlers are tried in registration order: the miscellaneous-format
-//! handlers first, then the script format; a file neither claims is the
-//! native loader's to accept or refuse. A handler answers "not mine" and the
+//! A built-in format other than ELF (an x86-64 PE, `31e§1`) is claimed first
+//! and ends the loop: no registration can route it. Then handlers are tried in
+//! registration order: the miscellaneous-format handlers, then the script
+//! format; a file neither claims is the native loader's to accept or refuse. A handler answers "not mine" and the
 //! next is tried; any other refusal ends the exec with that error. At most
 //! five rewrites succeed; the sixth is `ELOOP`.
 //!
@@ -45,6 +46,9 @@ pub trait BinprmEnv {
     type Error: From<Errno>;
     /// The file's first `BINPRM_BUF_SIZE` bytes, zero-padded.
     fn head(&self, file: &Self::File) -> [u8; BINPRM_BUF_SIZE];
+    /// The file is a built-in format the native loader claims before any
+    /// handler (`format::BinaryFormat::Pe` where the kernel runs PE).
+    fn built_in(&self, file: &Self::File) -> bool;
     /// Open `path` for execution (`do_open_execat`).
     fn open_exec(&mut self, path: &[u8]) -> Result<Self::File, Self::Error>;
     /// Open a pinned interpreter again (`file_clone_open`).
@@ -130,6 +134,7 @@ fn load_script<E: BinprmEnv>(bprm: &mut Binprm<E::File>, env: &mut E, head: &[u8
 pub fn exec_binprm<E: BinprmEnv>(bprm: &mut Binprm<E::File>, env: &mut E) -> Result<(), E::Error> {
     for depth in 0.. {
         if depth > MAX_REWRITES { return Err(Errno::Eloop.into()); }
+        if env.built_in(&bprm.file) { return Ok(()); }
         let head = env.head(&bprm.file);
         let next = match load_misc(bprm, env, &head)? {
             Outcome::Rewrite(file) => file,

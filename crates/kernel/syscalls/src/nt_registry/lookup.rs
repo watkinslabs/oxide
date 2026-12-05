@@ -28,7 +28,8 @@ impl KeyTarget {
         let own = sched::live::current().map(|current| own_sid(&current)).unwrap_or_default();
         resolve_reparse(self, &own, |target| target.transact(&frame(target)), |previous, root, name| {
             crate::wintrace::registry(b"reparse", u64::from(root), u64::from(previous.open_link), 0, &name.to_string_lossy());
-            Some(KeyTarget { root, relative: None, name, transport: current_transport()?, open_link: previous.open_link })
+            // A reparse continues on the connection the lookup started on.
+            Some(KeyTarget { root, relative: None, name, transport: Arc::clone(&previous.transport), open_link: previous.open_link })
         })
     }
 }
@@ -63,7 +64,11 @@ pub(super) fn key_name(attributes: u64, current: &sched::Task) -> Result<KeyTarg
 /// Kernel-internal open of `path` below predefined `root` in the calling
 /// process's registry, following links. # C: O(links) exchanges
 pub(super) fn open_internal(root: u8, path: &NameStr, access: u32) -> Result<Reply, u64> {
-    let transport = current_transport().ok_or(STATUS_UNSUCCESSFUL)?;
+    open_internal_on(current_transport().ok_or(STATUS_UNSUCCESSFUL)?, root, path, access)
+}
+
+/// `open_internal` on an explicit connection. # C: O(links) exchanges
+pub(super) fn open_internal_on(transport: Arc<dyn sched::nt_object::NtRegistryTransport>, root: u8, path: &NameStr, access: u32) -> Result<Reply, u64> {
     let target = KeyTarget { root, relative: None, name: Name::from(path), transport, open_link: 0 };
     Ok(target.resolve(|target| frame_open(target.root, target.remote(), &target.name, access, 0))?.0)
 }

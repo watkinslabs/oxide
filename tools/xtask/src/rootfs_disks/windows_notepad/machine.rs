@@ -9,7 +9,7 @@ use super::dbg;
 
 /// Machine configuration directory: machine hive, Default user hive, the
 /// installer's record. Root-owned and listable, never account-writable.
-pub(super) const CONFIG_DIR: &str = "/var/lib/oxide/windows";
+pub(super) const CONFIG_DIR: &str = winlayout::MACHINE_CONFIG_DIR;
 const CONFIG_DIR_MODE: &str = "040755";
 pub(super) const SETUP_BIN: &str = "/usr/local/bin/windows-setup";
 const UNIT_DIR: &str = "/etc/systemd/system";

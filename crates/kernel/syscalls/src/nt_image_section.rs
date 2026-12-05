@@ -41,19 +41,13 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
             hint: hal::UserVirtAddr::new(image.preferred_base), align: elf_load::nt_memory::ALLOCATION_GRANULARITY,
         },
     };
-    let widest = elf_load::nt_image_section::span_protection(image.max_prot()) | vmm::VmaProt::WRITE;
-    let mapped = match mm.mmap_with_may_at_file(placement, len, vmm::VmaProt::READ, widest,
-        vmm::VmaFlags::PRIVATE | vmm::VmaFlags::NT_SECTION_VIEW | vmm::VmaFlags::NT_IMAGE_VIEW,
-        vmm::VmaBacking::KernelBytes { data: Arc::clone(&image.bytes), off: 0 }, view_file) {
+    // The one image-view path (`31e§3`); a process's own loader relocates.
+    let mapped = match elf_load::nt_image_section::map_view(mm, image, placement, view_file, None) {
         Ok(mapped) => mapped,
-        Err(vmm::MmapError::Exists) => return Err(crate::nt_dispatch::STATUS_CONFLICTING_ADDRESSES),
-        Err(vmm::MmapError::Vmm(_)) => return Err(crate::nt_dispatch::STATUS_NO_MEMORY),
+        Err(elf_load::nt_image_section::ViewError::Exists) => return Err(crate::nt_dispatch::STATUS_CONFLICTING_ADDRESSES),
+        Err(elf_load::nt_image_section::ViewError::NoMemory) => return Err(crate::nt_dispatch::STATUS_NO_MEMORY),
+        Err(elf_load::nt_image_section::ViewError::Layout) => return Err(decide::STATUS_INVALID_IMAGE_FORMAT),
     };
-    if !mm.set_mapping_origin(mapped) { let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, len); return Err(crate::nt_dispatch::STATUS_NO_MEMORY); }
-    if elf_load::nt_image_section::protect_view(mm, mapped, &image.spans).is_err() {
-        let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, len);
-        return Err(decide::STATUS_INVALID_IMAGE_FORMAT);
-    }
     // The view is mapped PE text. Publish its extent in the address space's PE
     // registry: the syscall router reads it to tell this module's service
     // stubs from the native code sharing the address space, and the image-view
@@ -65,11 +59,13 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
     Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()))))
 }
 
-/// Apply the builtin substitution to one image file's bytes. # C: O(runtime module bytes)
+/// Apply the builtin substitution to one image file's bytes, by the calling
+/// process's configured load order for the module. # C: O(runtime module bytes)
 pub(crate) fn select_image_bytes(blob: Vec<u8>, unix_path: &[u8], unixlib: Option<&elf::UnixlibSearch>) -> Result<Vec<u8>, u64> {
     let windows = core::str::from_utf8(unix_path).ok().and_then(crate::nt_path::render_windows_path);
     let dll_dir = unixlib.map(|search| crate::nt_builtin_image::runtime_dll_dir(search.module_dir()));
-    let selected = crate::nt_builtin_image::select(&blob, windows.as_deref().map(str::as_bytes), unix_path, dll_dir.as_deref(),
+    let configured = if dll_dir.is_some() { crate::nt_registry::load_order::configured(unix_path) } else { None };
+    let selected = crate::nt_builtin_image::select(&blob, windows.as_deref().map(str::as_bytes), unix_path, dll_dir.as_deref(), configured,
         |path| core::str::from_utf8(path).ok().and_then(|path| vfs::read_abs(path).ok()))?;
     Ok(match selected { crate::nt_builtin_image::Selected::File => blob, crate::nt_builtin_image::Selected::Runtime(module) => module })
 }

@@ -1,4 +1,4 @@
-"""Offline failure-path checks against the acceptance runner and emitted wrapper."""
+"""Offline failure-path checks against the acceptance runner."""
 import importlib.util
 import io
 import os
@@ -141,38 +141,6 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(len(run.call_args_list), 1)
         self.assertIn("--profile-only", run.call_args.args[0])
         self.assertIn(str(cached), run.call_args.args[0])
-
-    def test_emitted_wrapper_refuses_mismatched_runtime_profile(self):
-        source = (TOOLS / "xtask/src/rootfs_disks/windows_notepad.rs").read_text()
-        guard = source.split('case "${OXIDE_WINE_PROFILE:-}" in', 1)[1].split('# The configuration', 1)[0]
-        guard = 'case "${OXIDE_WINE_PROFILE:-}" in' + guard
-        root = Path(self.tmp.name)
-        (root / "wine-profile").write_text("debug\n")
-        for selected, status in (("debug", 0), ("release", 11), ("deubg", 11)):
-            env = dict(os.environ, OXIDE_WINE_PROFILE=selected, OXIDE_WINDOWS_RUNTIME=str(root))
-            run = subprocess.run(["sh", "-ec", guard], env=env, text=True, capture_output=True)
-            self.assertEqual(run.returncode, status, run.stdout + run.stderr)
-            if status == 0:
-                self.assertIn("wine-profile=debug", run.stdout)
-
-    def test_emitted_wrapper_reports_success_and_failure_under_errexit(self):
-        source = (TOOLS / "xtask/src/rootfs_disks/windows_notepad.rs").read_text()
-        script = source.split('br#"#!/bin/sh\n', 1)[1].split('"#', 1)[0]
-        lines = script.splitlines()
-        start = next(i for i, line in enumerate(lines)
-                     if line.startswith("/usr/local/bin/windows-runtime --launch"))
-        # Run the actual emitted invocation/status/exit tail. Only the executable
-        # is replaced; no image, registry service or guest is started.
-        tail = "\n".join(lines[start - 1:]).replace(
-            "/usr/local/bin/windows-runtime --launch", "mock_runtime --launch")
-        for status in (0, 7, 127):
-            with self.subTest(status=status):
-                result = subprocess.run(
-                    ["sh", "-c", f"set -e\noxide_log=/dev/null\nfollower=\nmock_runtime() {{ return {status}; }}\n" + tail],
-                    capture_output=True, text=True, timeout=2)
-                self.assertEqual(result.returncode, status)
-                self.assertEqual(result.stdout,
-                                 f"[WINDOWS-NOTEPAD] runtime-exit status={status}\n")
 
 
 if __name__ == "__main__":

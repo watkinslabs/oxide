@@ -26,8 +26,9 @@ fn image(mark: &[u8], tag: u8) -> Vec<u8> {
 struct Disk(BTreeMap<Vec<u8>, Vec<u8>>);
 impl Disk {
     fn with(entries: &[(&[u8], Vec<u8>)]) -> Self { Self(entries.iter().map(|(path, blob)| (path.to_vec(), blob.clone())).collect()) }
-    fn select(&self, file: &[u8], windows: &[u8], unix: &[u8]) -> Result<Selected, u64> {
-        select(file, Some(windows), unix, Some(&runtime_dll_dir(RUNTIME_UNIX)), |path| self.0.get(path).cloned())
+    fn select(&self, file: &[u8], windows: &[u8], unix: &[u8]) -> Result<Selected, u64> { self.select_as(file, windows, unix, None) }
+    fn select_as(&self, file: &[u8], windows: &[u8], unix: &[u8], order: Option<LoadOrder>) -> Result<Selected, u64> {
+        select(file, Some(windows), unix, Some(&runtime_dll_dir(RUNTIME_UNIX)), order, |path| self.0.get(path).cloned())
     }
 }
 
@@ -53,12 +54,42 @@ fn only_a_file_directly_in_the_system_directory_is_in_it() {
 }
 
 #[test]
-fn the_mark_and_the_location_select_the_load_order() {
+fn an_unconfigured_module_takes_the_default_in_the_system_directory_or_when_marked() {
     use pe::builtin::Mark;
-    assert_eq!(load_order(Mark::Placeholder, false), LoadOrder::Builtin);
-    assert_eq!(load_order(Mark::Builtin, false), LoadOrder::BuiltinThenFile);
-    assert_eq!(load_order(Mark::Native, true), LoadOrder::Default);
-    assert_eq!(load_order(Mark::Native, false), LoadOrder::File);
+    assert_eq!(unconfigured(Mark::Placeholder, false), LoadOrder::Default);
+    assert_eq!(unconfigured(Mark::Builtin, false), LoadOrder::Default);
+    assert_eq!(unconfigured(Mark::Native, true), LoadOrder::Default);
+    assert_eq!(unconfigured(Mark::Native, false), LoadOrder::NativeBuiltin);
+}
+
+const SYS_D3D11: &[u8] = br"C:\windows\system32\d3d11.dll";
+const SYS_D3D11_UNIX: &[u8] = b"/windows/c/windows/system32/d3d11.dll";
+const RUNTIME_D3D11: &[u8] = b"/usr/local/lib/oxide/windows/x86_64-windows/d3d11.dll";
+
+/// DXVK's d3d11.dll in the system folder is what a process maps when its
+/// overrides say native; without them Wine's builtin is.
+#[test]
+fn a_native_override_maps_the_system_folder_file_and_the_default_maps_the_builtin() {
+    let disk = Disk::with(&[(RUNTIME_D3D11, runtime(0xb1))]);
+    let dxvk = image(b"", 0xd1);
+    assert_eq!(disk.select(&dxvk, SYS_D3D11, SYS_D3D11_UNIX), Ok(Selected::Runtime(runtime(0xb1))));
+    for native in [LoadOrder::Native, LoadOrder::NativeBuiltin] {
+        assert_eq!(disk.select_as(&dxvk, SYS_D3D11, SYS_D3D11_UNIX, Some(native)), Ok(Selected::File));
+    }
+    assert_eq!(disk.select_as(&dxvk, SYS_D3D11, SYS_D3D11_UNIX, Some(LoadOrder::BuiltinNative)), Ok(Selected::Runtime(runtime(0xb1))));
+    assert_eq!(disk.select_as(&dxvk, SYS_D3D11, SYS_D3D11_UNIX, Some(LoadOrder::Disabled)), Err(STATUS_DLL_NOT_FOUND));
+}
+
+/// A runtime-marked or placeholder file asked for native has no native
+/// image: the module is not found.
+#[test]
+fn a_marked_file_asked_for_native_is_not_found() {
+    let disk = Disk::with(&[(RUNTIME_KERNEL32, runtime(0xa9))]);
+    for marked in [runtime(0x01), image(PLACEHOLDER_MARK, 0)] {
+        assert_eq!(disk.select_as(&marked, SYS_KERNEL32, SYS_KERNEL32_UNIX, Some(LoadOrder::Native)), Err(STATUS_DLL_NOT_FOUND));
+        assert_eq!(disk.select_as(&marked, SYS_KERNEL32, SYS_KERNEL32_UNIX, Some(LoadOrder::NativeBuiltin)), Ok(Selected::Runtime(runtime(0xa9))));
+    }
+    assert_eq!(disk.select_as(&image(PLACEHOLDER_MARK, 0), SYS_KERNEL32, SYS_KERNEL32_UNIX, Some(LoadOrder::NativeBuiltin)), Ok(Selected::Runtime(runtime(0xa9))));
 }
 
 #[test]
@@ -81,7 +112,7 @@ fn a_placeholder_without_a_runtime_module_fails_and_a_runtime_copy_falls_back_to
     assert_eq!(disk.select(&image(PLACEHOLDER_MARK, 0), SYS_KERNEL32, SYS_KERNEL32_UNIX), Err(STATUS_DLL_NOT_FOUND));
     assert_eq!(disk.select(&runtime(0x01), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::File));
     // No runtime launch, no runtime directory.
-    assert_eq!(select(&image(PLACEHOLDER_MARK, 0), Some(SYS_KERNEL32), SYS_KERNEL32_UNIX, None, |_| None), Err(STATUS_DLL_NOT_FOUND));
+    assert_eq!(select(&image(PLACEHOLDER_MARK, 0), Some(SYS_KERNEL32), SYS_KERNEL32_UNIX, None, None, |_| None), Err(STATUS_DLL_NOT_FOUND));
 }
 
 #[test]
@@ -111,11 +142,11 @@ fn a_real_module_shadowing_a_runtime_name_follows_the_default_order() {
     let disk = Disk::with(&[(RUNTIME_KERNEL32, prefers)]);
     assert_eq!(disk.select(&image(b"", 0x55), SYS_KERNEL32, SYS_KERNEL32_UNIX), Ok(Selected::File));
     // Outside the system directory the file is laid out without a lookup.
-    assert_eq!(select(&image(b"", 0x55), Some(br"C:\app\kernel32.dll"), b"/windows/c/app/kernel32.dll", Some(RUNTIME), |_| panic!("no lookup")), Ok(Selected::File));
+    assert_eq!(select(&image(b"", 0x55), Some(br"C:\app\kernel32.dll"), b"/windows/c/app/kernel32.dll", Some(RUNTIME), None, |_| panic!("no lookup")), Ok(Selected::File));
 }
 
 #[test]
 fn the_runtime_module_itself_is_laid_out_without_a_second_read() {
     let own = runtime(0xa9);
-    assert_eq!(select(&own, Some(br"Z:\usr\local\lib\oxide\windows\x86_64-windows\kernel32.dll"), RUNTIME_KERNEL32, Some(RUNTIME), |_| panic!("no reread")), Ok(Selected::File));
+    assert_eq!(select(&own, Some(br"Z:\usr\local\lib\oxide\windows\x86_64-windows\kernel32.dll"), RUNTIME_KERNEL32, Some(RUNTIME), None, |_| panic!("no reread")), Ok(Selected::File));
 }

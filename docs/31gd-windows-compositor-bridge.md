@@ -16,7 +16,7 @@ uses the session DISPLAY and authorization, never a private desktop or direct
 scanout overlay. Linux socket and graphics facilities provide transport and
 presentation; the kernel's existing USER32/GDI owners retain Windows semantics.
 
-The launcher supplies a connected AF_UNIX stream endpoint capability to the
+The native side of a parentless start (`31e§6`) supplies a connected AF_UNIX stream endpoint capability to the
 native process. Binding validates the endpoint and associates it with the
 canonical ThreadGroup. No global writable rendezvous or guessed process IDs
 authenticate clients. Endpoints and workers terminate with process teardown.
@@ -128,13 +128,13 @@ fixed rectangle. A snapshot is scoped to its bound desktop connection.
 ## Launcher and image
 
 The ordinary make qemu-x86 image includes the bridge, its dynamic dependencies,
-Notepad and the existing Windows runtime/catalog. The normal desktop launcher
-starts the bridge in the user's active graphical session and hands the endpoint to the
-runtime before executing the PE. Failure identifies the missing bridge/session
+Notepad and the existing Windows runtime/catalog. The session's display owner
+(`31e§6`) starts the bridge with the user's graphical session and binds it to the
+session desktop, which every Windows process of the session joins. Failure identifies the missing bridge/session
 dependency instead of claiming a successful window. No separate manual image
 assembly is required to test Notepad.
 
-Image assembly finishes with a read-only payload gate: required launcher/bridge,
+Image assembly finishes with a read-only payload gate: required display owner/bridge,
 PE32+ AMD64 Notepad, native ELF64 AMD64 pair, defined native thread-attach export,
 catalog links and desktop/MIME launch targets. Native pair bytes must match the
 selected staging inputs; file presence or timestamps do not establish provenance.

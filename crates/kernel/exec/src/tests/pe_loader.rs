@@ -13,7 +13,7 @@
     #[test]
     fn a_loaded_image_answers_one_allocation_base_from_every_fragment() {
         let as_ = AddressSpace::new(0x7_4100).unwrap();
-        let image = load_pe_image_unbound(&tiny_pe(), &as_).unwrap();
+        let image = crate::nt_image_section::map_start_image(&tiny_pe(), &as_, &[], None).unwrap();
         let base = UserVirtAddr::new(image.base).unwrap();
         // Per-section protections split the reservation; the header page and
         // the text page are separate fragments with different protections.

@@ -1,4 +1,4 @@
-//! Unix environment of a Windows process's native side (`NtExecRequest::unix_environment`).
+//! Unix environment of a Windows process's native side (`31e§5`).
 //!
 //! Two environments per Windows process, as the Unix-side loader keeps them:
 //! the native libraries' libc `environ` is the launching process's own Unix

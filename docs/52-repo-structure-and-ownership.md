@@ -88,7 +88,7 @@ oxide2/
 │   ├── drivers/               # driver crates
 │   ├── arch/                  # arch + boot + kernel-bin crates
 │   └── shared/                # shared no_std libraries
-├── userspace/                 # kernel probes + separately-targeted Windows launcher
+├── userspace/                 # kernel probes + the Windows native side and machine programs
 ├── tools/                     # xtask, lint, build helpers
 ├── docs/                      # specs
 ├── tests/                     # integration/hosted test harnesses
@@ -378,6 +378,7 @@ must use grouped paths from day one.
    volume-sector adapter over a block device and its read-modify-write rule, and
    `crates/shared/dostime` owns the 1980-epoch date/time word pair that FAT and
    exFAT both store. Registration is `syscalls::fsmount_common::registry` only.
+10b. `crates/shared/winlayout` is the one definition of the Windows system layout (`31e§4`): system folder, Wine runtime and Unix-library folders, native side, machine and account registry endpoints. Kernel, xtask staging, the registry service and setup read it; none keeps a copy. `syscalls::nt_process_build` is the one owner that builds a Windows process (`31e§2`).
 11. `crates/kernel/sound` owns the user-visible ALSA and OSS surface for every
     sound card: card numbering and node publication, the PCM substream state
     machine and its ioctl ABI, the control-element registry and its event

@@ -14,8 +14,6 @@ extern crate alloc;
 extern crate std;
 
 mod membarrier;
-mod pe_exec;
-mod pe_transfer;
 mod affinity_abi;
 mod getdents_abi;
 mod net_errno;
@@ -50,6 +48,7 @@ pub mod nt_section_image;
 // Whether an image section lays out its file or the runtime module of that
 // name; ungated so the load-order decision is hosted-tested.
 pub mod nt_builtin_image;
+pub mod nt_load_order;
 mod nt_image_section;
 // Pagefile-backed section pages: allocation, the DIB run, the view backing.
 mod nt_section_memory;
@@ -187,8 +186,6 @@ mod nt_job_abi;
 mod nt_named_create;
 mod nt_named_object;
 mod nt_named_services;
-// Object services a launcher calls before its image handoff (`31ab§3`).
-mod nt_prelaunch;
 pub mod arch_prctl_abi;
 // `modify_ldt(2)` decision core: descriptor packing, `user_desc` decode, the
 // sub-function table and the write ladder. Ungated because the slot file is

@@ -1,6 +1,6 @@
 #![cfg(target_os = "oxide-kernel")]
 
-pub(super) fn unshare_fd_table_and_close_on_exec(cur: &sched::Task) {
+pub(crate) fn unshare_fd_table_and_close_on_exec(cur: &sched::Task) {
     // SAFETY: `cur` is the task performing this execve, and execve is the sole
     // fd-table mutator for a task, so every borrow in this fn is single-mutator.
     #[cfg(feature = "debug-fdlife")]

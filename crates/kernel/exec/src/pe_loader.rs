@@ -69,7 +69,7 @@ impl Drop for PeImageTransaction<'_> {
     }
 }
 
-fn executable_entry(as_: &AddressSpace, entry: UserVirtAddr) -> bool {
+pub(crate) fn executable_entry(as_: &AddressSpace, entry: UserVirtAddr) -> bool {
     as_.find_vma(entry).is_some_and(|vma| vma.prot.contains(VmaProt::EXEC))
 }
 
@@ -195,23 +195,6 @@ pub fn load_pe_image_with_resolver<R: ImportResolver>(blob: &[u8], as_: &Address
 pub fn load_pe_image_with_resolver_at<R: ImportResolver>(blob: &[u8], as_: &AddressSpace, resolver: &R, exact_base: Option<UserVirtAddr>, relay_call: u64) -> Result<PeLoadedImage, pe::Error> {
     load_pe_image_with_resolver_at_mode(blob, as_, resolver, exact_base, relay_call, true, true, &[])
 }
-/// Map an image and leave its import table exactly as the file carries it.
-/// The user-mode loader binds its own graph; binding here would give the same
-/// slots a second writer.
-/// # C: O(image bytes)
-pub fn load_pe_image_unbound(blob: &[u8], as_: &AddressSpace) -> Result<PeLoadedImage, pe::Error> {
-    load_pe_image_with_resolver_at_mode(blob, as_, &RejectImports, None, 0, false, false, &[])
-}
-
-/// Map an unbound image after writing kernel-owned values into image RVAs.
-/// The runtime module exports data slots the kernel must fill before the
-/// module's own initialisation reads them; each `(rva, value)` is written
-/// after relocations, so a relocated slot keeps the kernel's value.
-/// # C: O(image bytes + N_slots)
-pub fn load_pe_image_unbound_with_slots(blob: &[u8], as_: &AddressSpace, slots: &[(u32, u64)]) -> Result<PeLoadedImage, pe::Error> {
-    load_pe_image_with_resolver_at_mode(blob, as_, &RejectImports, None, 0, false, false, slots)
-}
-
 fn load_pe_image_with_resolver_at_mode<R: ImportResolver>(blob: &[u8], as_: &AddressSpace, resolver: &R, exact_base: Option<UserVirtAddr>, relay_call: u64, validate_imports: bool, bind: bool, slots: &[(u32, u64)]) -> Result<PeLoadedImage, pe::Error> {
     let parsed = pe::parse(blob)?;
     // Validate every image-owned TLS address before binding or reserving
@@ -316,7 +299,7 @@ fn load_pe_image_with_resolver_at_mode<R: ImportResolver>(blob: &[u8], as_: &Add
 /// Callback-array contents are checked separately by `tls_callback_rvas`.
 /// `AddressOfIndex` is a loader write target, so admitting it outside the
 /// image would make a later process-attach mutation target unrelated memory.
-fn validate_tls_directory(image: &pe::Image<'_>) -> Result<(), pe::Error> {
+pub(crate) fn validate_tls_directory(image: &pe::Image<'_>) -> Result<(), pe::Error> {
     let Some(tls) = image.tls()? else { return Ok(()); };
     let image_base = image.image_base;
     let image_size = image.size_of_image as u64;

@@ -89,14 +89,20 @@ pub(super) fn retire(binding: &Arc<Binding>) {
 /// Pre-PE binding pins the open file description; CLOEXEC cannot remove the pin.
 /// Does not close the numeric fd (a concurrent reuse must never close another file).
 /// The bounded wait is a liveness backstop, not a service-startup race: the
-/// launcher waits for its own bridge child to report readiness before binding,
-/// so the monitor snapshot is already queued on the socket when this runs.
+/// session's display owner waits for its bridge child to report readiness
+/// before binding, so the monitor snapshot is already queued when this runs.
 /// # C: O(bindings) + bounded handshake wait
 /// # Ctx: current process, no GUI/GDI lock; # Sleeps: yes
-fn bind_current(fd: u64) -> Result<(), TransportError> {
-    if fd > i32::MAX as u64 { return Err(TransportError::Invalid); }
+fn bind_current(fd: u64, address: u64, length: u64) -> Result<(), TransportError> {
+    if fd > i32::MAX as u64 || length > syscall::nt_compositor::MAX_DISPLAY_ADDRESS as u64 { return Err(TransportError::Invalid); }
+    let mut block = alloc::vec![0u8; length as usize];
+    if length != 0 && uaccess::copy_from_user(&mut block, address).is_err() { return Err(TransportError::Invalid); }
+    let display = crate::nt_session_desktop::parse_address(&block).ok_or(TransportError::Invalid)?;
     let cur = sched::live::current().ok_or(TransportError::Invalid)?;
     let file = crate::net_common::fd_file(fd).ok_or(TransportError::Unknown)?;
+    // The binder is the session's display owner: it joins the session desktop
+    // first, so its connection serves every process that desktop holds.
+    if !crate::nt_session_desktop::join(&cur) { return Err(TransportError::Invalid); }
     let capability = super::capability::Capability::pin(&cur.thread_group, file)?;
     let binding = Arc::new(Binding { capability, state: Spinlock::new(State { queue: Queue::try_new()?, monitors: Vec::new(), incoming: 0, layouts: None }),
         wait: sched::live::WaitList::new() });
@@ -113,12 +119,16 @@ fn bind_current(fd: u64) -> Result<(), TransportError> {
         if state.queue.is_dead() { Err(TransportError::Disconnected) }
         else if state.monitors.is_empty() { Err(TransportError::Timeout) } else { Ok(()) }
     };
-    if result.is_err() { retire(&binding); } result
+    if result.is_err() { retire(&binding); return result; }
+    // The bound display's address becomes the session desktop's (`31e§6`).
+    if let Some(desktop) = super::membership::desktop_of(&cur.thread_group).and_then(|object| object.desktop()) { desktop.publish_display(display); }
+    result
 }
 
-/// Selector 552, a0 is a Linux fd; callable before NT personality activation. # C: O(bind)
-pub fn bind_service(fd: u64) -> u64 {
-    match bind_current(fd) { Ok(()) => STATUS_SUCCESS,
+/// Selector 552: a0 a Linux fd, a1/a2 the display address block
+/// (`syscall::nt_compositor::DISPLAY_VARIABLES`); callable by a Linux process. # C: O(bind)
+pub fn bind_service(fd: u64, address: u64, length: u64) -> u64 {
+    match bind_current(fd, address, length) { Ok(()) => STATUS_SUCCESS,
         Err(TransportError::Unknown) => STATUS_INVALID_HANDLE,
         Err(TransportError::NoMemory | TransportError::Full) => STATUS_INSUFFICIENT_RESOURCES,
         Err(TransportError::Timeout) => STATUS_IO_TIMEOUT,

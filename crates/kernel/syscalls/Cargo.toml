@@ -35,6 +35,7 @@ cpu       = { path = "../cpu" }
 devfs     = { path = "../devfs" }
 elf-load  = { path = "../exec" }
 pe = { path = "../../shared/pe" }
+winlayout = { path = "../../shared/winlayout" }
 arch-irq  = { path = "../arch-irq" }
 ipc       = { path = "../ipc" }
 input     = { path = "../input" }

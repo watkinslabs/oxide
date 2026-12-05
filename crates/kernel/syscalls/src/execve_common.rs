@@ -201,6 +201,10 @@ impl elf_load::binprm::BinprmEnv for KernelBinprm {
         buf[..n].copy_from_slice(&file.blob[..n]);
         buf
     }
+    /// The NT personality is x86-64 only (`31e§1`): no PE is built in elsewhere.
+    fn built_in(&self, file: &ExecImage) -> bool {
+        cfg!(target_arch = "x86_64") && elf_load::format::pe_x86_64(&file.blob)
+    }
     fn open_exec(&mut self, path: &[u8]) -> Result<ExecImage, ExecErr> {
         open_exec_image(path).map(|(blob, vp)| ExecImage { blob, vp }).map_err(ExecErr)
     }

@@ -949,7 +949,7 @@ smoke-windows-notepad-x86:
 	SMOKE_MARKER='[WINDOWS-PE-START] entry=' SMOKE_ALIVE_MARKER='[WINDOWS-PE-START] entry=' \
 	SMOKE_REQUIRED_MARKERS='[WINDOWS-USER32] create-window|[WINDOWS-USER32] get-message|[WINDOWS-GDI] begin-paint|[WINDOWS-GDI] present' \
 	SMOKE_ALIVE_READY_MARKER='sh-5.2#' SMOKE_KEEP_LOG_DIR=target/windows-smoke-logs \
-	SMOKE_ALIVE_CMD=/usr/local/bin/windows-notepad-smoke \
+	SMOKE_ALIVE_CMD=/windows/c/windows/system32/notepad.exe \
 	SMOKE_RX_MARKER= ./tools/boot-smoke.sh x86 $(WINDOWS_NOTEPAD_SMOKE_TIMEOUT)
 
 # One-shot visible acceptance for the real 64-bit Wine Notepad. Unlike the

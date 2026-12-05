@@ -81,7 +81,7 @@ FAULT = re.compile(r"\[FAULT\]|\[BADSTACK\]|\[BUG\]|\[PANIC\] halted|Kernel pani
 DESKTOP_LAUNCH = (b'set -- $(pgrep -x gnome-shell); if [ "$#" -eq 1 ]; then '
                   b'uid=$(stat -c %u /proc/"$1"); gid=$(stat -c %g /proc/"$1"); '
                   b'nsenter --target "$1" --env --setuid "$uid" --setgid "$gid" '
-                  b'/usr/local/bin/windows-notepad-smoke & '
+                  b'sh -c \'/windows/c/windows/system32/notepad.exe; echo "[WINDOWS-NOTEPAD] runtime-exit status=$?"\' & '
                   b'else echo "[WINDOWS-NOTEPAD] runtime-exit status=11 desktop-session-ambiguous"; fi\n')
 qemu = None
 WIN32U_ORDINALS = {}
@@ -298,8 +298,8 @@ def desktop_launch_command(readback=False, gdi_trace=False, wine_debug=""):
         settings.append(b'WINEDEBUG=' + wine_debug.encode())
     if not settings:
         return DESKTOP_LAUNCH
-    return DESKTOP_LAUNCH.replace(b'/usr/local/bin/windows-notepad-smoke',
-                                 b'env ' + b' '.join(settings) + b' /usr/local/bin/windows-notepad-smoke')
+    return DESKTOP_LAUNCH.replace(b'/windows/c/windows/system32/notepad.exe',
+                                 b'env ' + b' '.join(settings) + b' /windows/c/windows/system32/notepad.exe')
 
 
 def launch_on_desktop(uart, reader, qmp_sock, deadline, guest=None):
@@ -585,7 +585,7 @@ def run_desktop_checks(uart, reader, qmp_sock, deadline, guest=None):
     wait_marker(reader, "[WINDOWS-NOTEPAD] runtime-exit status=", deadline, guest)
     if "[WINDOWS-NOTEPAD] runtime-exit status=0" not in reader.text():
         die("Notepad runtime exited without status 0")
-    print("windows-notepad-acceptance: A4/A5 PASS (close, exit, wrapper cleanup)")
+    print("windows-notepad-acceptance: A4/A5 PASS (close, exit)")
     # `quit` kills the VM where it stands, leaving the root image holding
     # whatever was in flight; the guest that ran this acceptance owns the same
     # image the next run boots. Raise the power button instead and let systemd
