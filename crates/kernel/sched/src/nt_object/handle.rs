@@ -59,6 +59,9 @@ pub struct NtHandleTable {
     /// Identity of this table among every process's, naming the process a
     /// per-handle close hook belongs to.
     id: u64,
+    /// Process id of the owning process (0: none), the scope a close's
+    /// cancellation names.
+    pid: u32,
     /// The single per-process wait list: every synchronizable object this
     /// table holds and every window queue of the same process signal here, so
     /// one wait covers both (`31i§1` fanout).
@@ -67,11 +70,14 @@ pub struct NtHandleTable {
 }
 
 impl NtHandleTable {
-    /// Create an empty process handle table. # C: O(1)
-    pub fn new() -> Self {
+    /// Create an empty handle table owned by no process. # C: O(1)
+    pub fn new() -> Self { Self::for_process(0) }
+
+    /// Create the empty handle table of process `pid`. # C: O(1)
+    pub fn for_process(pid: u32) -> Self {
         static NEXT_TABLE: AtomicU64 = AtomicU64::new(1);
         Self { entries: Spinlock::new(Vec::new()), terminated: AtomicBool::new(false), next_object_id: AtomicU64::new(1),
-            id: NEXT_TABLE.fetch_add(1, Ordering::Relaxed),
+            id: NEXT_TABLE.fetch_add(1, Ordering::Relaxed), pid,
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             waiters: Arc::new(WaitList::new()) }
     }
@@ -406,6 +412,7 @@ impl NtHandleTable {
     fn close_with_last_inner(&self, handle: NtHandle, duplicate_source: bool) -> Option<bool> {
         let object = self.take_entry(handle, duplicate_source).ok()?;
         self.handle_closed(&object, handle);
+        self.process_handle_closed(&object);
         Some(release(&object))
     }
 
@@ -419,6 +426,15 @@ impl NtHandleTable {
         if let Some(key) = object.registry_key() { key.handle_closed(self.id, handle.raw()); }
     }
 
+    /// Close hook of one handle a user close removed: the process's last
+    /// handle to an object other processes keep cancels its operations
+    /// that report only through a completion port. # C: O(N_handles)
+    fn process_handle_closed(&self, object: &Arc<NtObject>) {
+        if object.handle_count() <= 1 { return; }
+        let held = self.entries.lock().iter().any(|entry| entry.object.as_ref().is_some_and(|held| Arc::ptr_eq(held, object)));
+        if !held { object.cancel_io(super::IoCancel::PortClose { pid: self.pid }); }
+    }
+
     /// Close one handle with a single table decision: an absent entry is
     /// `Invalid`, a protected one `AccessDenied` (not closable) and stays.
     /// Returns the closed object and whether this was its last handle.
@@ -426,6 +442,7 @@ impl NtHandleTable {
     pub fn close_checked(&self, handle: NtHandle) -> Result<(Arc<NtObject>, bool), HandleError> {
         let object = self.take_entry(handle, false)?;
         self.handle_closed(&object, handle);
+        self.process_handle_closed(&object);
         let last = release(&object);
         Ok((object, last))
     }

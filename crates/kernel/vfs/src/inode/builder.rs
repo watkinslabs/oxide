@@ -159,6 +159,7 @@ impl InodeBuilder {
             i_flctx: super::file_lock::FileLockContext::new(),
             i_windows_share: super::windows_share::WindowsShareContext::new(),
             i_windows_locks: super::windows_locks::WindowsLockContext::new(),
+            i_windows_close: super::windows_close::WindowsCloseContext::new(),
             i_windows_attributes: AtomicU32::new(
                 super::windows_attributes::WindowsFileAttributes::initial(
                     self.mode as u16 & crate::types::S_IFMT == crate::types::S_IFDIR,

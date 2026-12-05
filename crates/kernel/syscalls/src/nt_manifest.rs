@@ -149,6 +149,8 @@ mod nt_file_gather;
 mod nt_file_volume;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_lock;
+// Disposition, rename and hard-link classes of NtSetInformationFile.
+mod nt_file_disposition;
 mod nt_duplicate_policy;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_duplicate;

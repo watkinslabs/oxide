@@ -58,7 +58,7 @@ fn notify(request: crate::nt_obj_sig::NotifyChangeKey) -> u64 {
     };
     delivery.arm();
     let transport = key.transport(); let unsubscribe = frame_key(registry_wire::UNSUBSCRIBE, subscription);
-    let owner = sched::nt_object::IoOwner { pid: current.thread_group.leader_pid().tid, tid: current.tid, io_status: request.io };
+    let owner = sched::nt_object::IoOwner::issued(&current, &object, request.io, 0, u64::from(request.event));
     key.add_watch(sched::nt_object::RegistryWatch::new(subscription, owner, table.id(), request.key, Box::new(move |end| match end {
         sched::nt_object::RegistryWatchEnd::Notification => delivery.deliver(STATUS_SUCCESS as u32, 0, &[]),
         sched::nt_object::RegistryWatchEnd::Status(status) => { delivery.deliver(status, 0, &[]); let _ = transport.transact(&unsubscribe); }

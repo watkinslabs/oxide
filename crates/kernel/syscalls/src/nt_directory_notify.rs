@@ -61,7 +61,7 @@ pub fn dispatch(call: NtCall) -> u64 {
     let Some(delivery) = Delivery::new(&cur, &file_object, report) else { return STATUS_INVALID_PARAMETER; };
     delivery.arm();
     let length = crate::nt_directory_notify_policy::record_capacity(request.buffer, request.length);
-    let owner = IoOwner { pid: cur.thread_group.leader_pid().tid, tid: cur.tid, io_status: request.io_status };
+    let owner = IoOwner::issued(&cur, &file_object, request.io_status, request.apc_context, u64::from(request.event));
     file_object.add_dir_watch(DirWatch::new(filter, subtree, owner, Box::new(move |end| match end {
         DirWatchEnd::Change { leaf, action } => {
             let (status, data) = record(leaf, action, length);

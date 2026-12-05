@@ -111,7 +111,7 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, opt
 }
 
 /// `NtReadFile`/`NtWriteFile` on a pipe end. # Sleeps: yes (synchronous handles)
-pub(crate) fn io(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint, report: IoReport, length: usize, write: bool) -> u64 {
+pub(crate) fn io(cur: &sched::Task, object: &Arc<NtObject>, endpoint: &NtPipeEndpoint, report: IoReport, length: usize, write: bool) -> u64 {
     if length > MAX_PIPE_IO { return u64::from(STATUS_INVALID_PARAMETER); }
     if write {
         let Some(data) = user_bytes(report.buffer, length) else { return u64::from(STATUS_ACCESS_VIOLATION); };
@@ -121,7 +121,7 @@ pub(crate) fn io(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint
 }
 
 /// `NtFlushBuffersFile` on a pipe end. # Sleeps: yes (synchronous handles)
-pub(crate) fn flush(cur: &sched::Task, object: &NtObject, endpoint: &NtPipeEndpoint, io_status: u64) -> u64 {
+pub(crate) fn flush(cur: &sched::Task, object: &Arc<NtObject>, endpoint: &NtPipeEndpoint, io_status: u64) -> u64 {
     issue(cur, object, endpoint, IoReport { event: 0, apc: 0, apc_context: 0, io_status, buffer: 0 }, |op| endpoint.flush(op))
 }
 

@@ -1,6 +1,8 @@
-//! Ownership of NT byte-range locks (`vfs::WindowsLockContext`): each NT
-//! file object is one open whose locks go with its last reference, and each
-//! process's locks go when it ends, whichever process still holds the open.
+//! One NT open of an inode: each NT file object is one open, counted on the
+//! inode (`vfs::WindowsCloseContext`, whose last close runs deferred
+//! deletions) and owning NT byte-range locks (`vfs::WindowsLockContext`)
+//! that go with its last reference; each process's locks go when it ends,
+//! whichever process still holds the open.
 
 extern crate alloc;
 use alloc::{collections::BTreeMap, sync::{Arc, Weak}, vec::Vec};
@@ -11,13 +13,16 @@ static NEXT_OPEN: AtomicU64 = AtomicU64::new(1);
 /// Inodes each process holds or waits for NT locks on.
 static PROCESSES: Spinlock<BTreeMap<u32, Vec<Weak<vfs::Inode>>>, TaskListClass> = Spinlock::new(BTreeMap::new());
 
-/// One NT file object's lock identity on its inode; dropping it removes
-/// every lock the open holds.
-pub struct NtFileLocks { inode: vfs::InodeRef, open: u64 }
+/// One NT file object's open of its inode; dropping it removes every lock
+/// the open holds, then ends the open.
+pub struct NtFileOpen { inode: vfs::InodeRef, open: u64 }
 
-impl NtFileLocks {
-    /// A fresh open identity on `inode`. # C: O(1)
-    pub fn new(inode: vfs::InodeRef) -> Self { Self { inode, open: NEXT_OPEN.fetch_add(1, Ordering::Relaxed) } }
+impl NtFileOpen {
+    /// A fresh open of `inode`. # C: O(1)
+    pub fn new(inode: vfs::InodeRef) -> Self {
+        inode.windows_close_context().open();
+        Self { inode, open: NEXT_OPEN.fetch_add(1, Ordering::Relaxed) }
+    }
 
     /// The open identity locks of this object carry. # C: O(1)
     pub fn open(&self) -> u64 { self.open }
@@ -34,8 +39,11 @@ impl NtFileLocks {
     }
 }
 
-impl Drop for NtFileLocks {
-    fn drop(&mut self) { self.inode.windows_lock_context().remove_fd(self.open); }
+impl Drop for NtFileOpen {
+    fn drop(&mut self) {
+        self.inode.windows_lock_context().remove_fd(self.open);
+        self.inode.windows_close_context().close();
+    }
 }
 
 /// Process `pid` ended: remove every NT lock and queued lock request it

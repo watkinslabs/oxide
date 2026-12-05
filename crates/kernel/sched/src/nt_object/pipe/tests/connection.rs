@@ -19,7 +19,7 @@ pub(super) fn config(message: bool, max_instances: u32) -> NtPipeConfig {
 
 pub(super) fn op(log: &Log, tid: u32, io_status: u64) -> PipeOp {
     let log = Arc::clone(log);
-    PipeOp::new(IoOwner { pid: 7, tid, io_status }, Box::new(move |result| log.lock().unwrap().push(result)))
+    PipeOp::new(IoOwner { pid: 7, tid, io_status, port_bound: false }, Box::new(move |result| log.lock().unwrap().push(result)))
 }
 
 pub(super) fn log() -> Log { Arc::new(Mutex::new(Vec::new())) }

@@ -67,7 +67,7 @@ pub struct NtObject {
     #[allow(dead_code)]
     pub(super) delete_on_close: Option<Arc<NtDeleteOnClose>>,
     /// This open's NT byte-range lock identity; `None` for non-files.
-    pub(super) file_locks: Option<super::NtFileLocks>,
+    pub(super) file_open: Option<super::NtFileOpen>,
     pub(super) file_completion: Spinlock<FileCompletion, TaskListClass>,
     /// Directory search filter; `None` until the first directory query.
     pub(super) dir_query: Spinlock<DirState, TaskListClass>,
@@ -129,7 +129,7 @@ impl NtSymbolicLink {
 
 impl NtObject {
     pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_locks: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None, security: super::SecurityCell::new() }
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), unix_device: None, security: super::SecurityCell::new() }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
@@ -173,8 +173,8 @@ impl NtObject {
     /// Create a file object while retaining its complete Windows descriptor metadata. # C: O(1)
     pub fn new_file_with_share_and_info(id: u64, file: vfs::FileRef, info: NtFileInfo,
                                         file_share: Option<Arc<NtFileShare>>, delete_on_close: Option<Arc<NtDeleteOnClose>>) -> Arc<Self> {
-        let file_locks = Some(super::NtFileLocks::new(file.inode().clone()));
-        Arc::new(Self { file: Some(file), file_info: Some(info), file_share, delete_on_close, file_locks, event: Some(fd_sync()), ..Self::bare(NtObjectType::File, id) })
+        let file_open = Some(super::NtFileOpen::new(file.inode().clone()));
+        Arc::new(Self { file: Some(file), file_info: Some(info), file_share, delete_on_close, file_open, event: Some(fd_sync()), ..Self::bare(NtObjectType::File, id) })
     }
     /// Create an anonymous section object. # C: O(1)
     pub fn new_section(id: u64, section: Arc<NtSection>) -> Arc<Self> {
@@ -329,7 +329,7 @@ impl NtObject {
     pub fn file_info(&self) -> Option<NtFileInfo> { self.file_info }
 
     /// This file object's NT byte-range lock identity. # C: O(1)
-    pub fn file_locks(&self) -> Option<&super::NtFileLocks> { self.file_locks.as_ref() }
+    pub fn file_open(&self) -> Option<&super::NtFileOpen> { self.file_open.as_ref() }
 
     /// Return shared pending-delete state for a file object. # C: O(1)
     pub fn delete_on_close(&self) -> Option<Arc<NtDeleteOnClose>> { self.delete_on_close.clone() }

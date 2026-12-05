@@ -13,7 +13,7 @@ type Log = Arc<Mutex<Vec<(u32, String)>>>;
 
 fn watch(log: &Log, filter: u32, tid: u32) -> DirWatch {
     let log = Arc::clone(log);
-    DirWatch::new(filter, false, IoOwner { pid: 1, tid, io_status: 0x100 }, Box::new(move |end| {
+    DirWatch::new(filter, false, IoOwner { pid: 1, tid, io_status: 0x100, port_bound: false }, Box::new(move |end| {
         let entry = match end { DirWatchEnd::Change { leaf, action } => (action, String::from(leaf)), DirWatchEnd::Status(status) => (status, String::new()) };
         log.lock().unwrap().push(entry);
     }))
@@ -74,7 +74,7 @@ fn a_nested_change_reaches_only_subtree_waits() {
     let directory = table.new_object(NtObjectType::File);
     let log: Log = Arc::new(Mutex::new(Vec::new()));
     let flat = watch(&log, 1, 7);
-    let deep = { let log = Arc::clone(&log); DirWatch::new(1, true, IoOwner { pid: 1, tid: 8, io_status: 0x200 }, Box::new(move |end| {
+    let deep = { let log = Arc::clone(&log); DirWatch::new(1, true, IoOwner { pid: 1, tid: 8, io_status: 0x200, port_bound: false }, Box::new(move |end| {
         if let DirWatchEnd::Change { leaf, action } = end { log.lock().unwrap().push((action, String::from(leaf))); }
     })) };
     directory.add_dir_watch(flat);

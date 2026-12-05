@@ -211,10 +211,11 @@ pub fn do_exit(status: i32) -> i64 {
             // mutex to the next waiter with FUTEX_OWNER_DIED. Same mm-still-
             // mapped requirement as the robust walk above.
             ipc::live::futex::exit_pi_state_list(task);
-            // NT mutants this thread still owns are abandoned: the next
+            // NT mutants this thread still owns are abandoned (the next
             // acquirer takes them with an abandoned-wait status instead of
-            // blocking forever on a dead owner.
-            sched::nt_object::abandon_owned_mutants(task.tid as u64);
+            // blocking forever on a dead owner) and its pending NT I/O is
+            // cancelled.
+            sched::nt_object::nt_thread_exited(&task);
             // SysV SEM_UNDO recovery (Linux do_exit -> exit_sem): this task
             // drops its reference on the adjustment list, and the adjustments
             // are applied only when the LAST holder does. Unconditional, and

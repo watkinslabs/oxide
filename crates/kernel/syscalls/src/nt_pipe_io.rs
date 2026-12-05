@@ -18,10 +18,10 @@ const STATUS_USER_APC: u32 = 0x0000_00c0;
 
 /// Issue one operation through `endpoint` and report it. Returns the status
 /// the service returns. # Sleeps: yes (synchronous handles)
-pub(crate) fn issue(cur: &sched::Task, object: &sched::nt_object::NtObject, endpoint: &NtPipeEndpoint,
+pub(crate) fn issue(cur: &sched::Task, object: &Arc<sched::nt_object::NtObject>, endpoint: &NtPipeEndpoint,
                     report: IoReport, start: impl FnOnce(PipeOp) -> Issued) -> u64 {
     let Some(delivery) = Delivery::new(cur, object, report) else { return u64::from(sched::nt_object::pipe_uapi::STATUS_INVALID_PARAMETER); };
-    let owner = IoOwner { pid: cur.thread_group.leader_pid().tid, tid: cur.tid, io_status: report.io_status };
+    let owner = IoOwner::issued(cur, object, report.io_status, report.apc_context, report.event);
     delivery.arm();
     let pending: Arc<Spinlock<Option<Delivery>, PipeSlotLock>> = Arc::new(Spinlock::new(None));
     let retired: Arc<Spinlock<Option<u32>, PipeSlotLock>> = Arc::new(Spinlock::new(None));

@@ -1,6 +1,6 @@
 //! `NtLockFile` / `NtUnlockFile` over the inode-owned NT lock state
 //! (`vfs::WindowsLockContext`), owned per open by the NT file object
-//! (`sched::nt_object::NtFileLocks`).
+//! (`sched::nt_object::NtFileOpen`).
 //!
 //! Order: the range pointers, the handle (no access right is required),
 //! a file object, the range. A request that does not wait is refused with
@@ -48,7 +48,7 @@ fn frame_tail<const N: usize>(first: usize) -> Option<[u64; N]> {
 /// Handle, then the NT file object behind it. # C: O(1)
 fn file_object(cur: &sched::Task, raw: u32) -> Result<Arc<sched::nt_object::NtObject>, u64> {
     let object = cur.thread_group.nt_handles().get_checked(sched::nt_object::NtHandle::from_raw(raw), None, 0).map_err(|error| u64::from(error.status()))?;
-    if object.file_locks().is_none() { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
+    if object.file_open().is_none() { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
     Ok(object)
 }
 
@@ -65,7 +65,7 @@ fn lock(call: NtCall) -> u64 {
     let Some(request) = crate::nt_file_sig::file_lock(args, tail) else { return STATUS_ACCESS_VIOLATION; };
     let object = match file_object(&cur, request.file) { Ok(object) => object, Err(status) => return status };
     let (start, end) = match range(request.offset_ptr, request.count_ptr) { Ok(range) => range, Err(status) => return status };
-    let Some(locks) = object.file_locks() else { return STATUS_OBJECT_TYPE_MISMATCH; };
+    let Some(locks) = object.file_open() else { return STATUS_OBJECT_TYPE_MISMATCH; };
     let pid = cur.thread_group.leader_pid().tid;
     let wanted = WindowsLockRange { fd: locks.open(), pid, shared: !request.exclusive, start, end };
     locks.note_process(pid);
@@ -94,7 +94,7 @@ fn lock(call: NtCall) -> u64 {
 
 /// A synchronous waiter sleeps until its queued request is granted; a Linux
 /// signal withdraws it and restarts the call. # Sleeps: yes
-fn wait_granted(cur: &sched::Task, locks: &sched::nt_object::NtFileLocks, wanted: WindowsLockRange, report: crate::nt_io_report::IoReport) -> u64 {
+fn wait_granted(cur: &sched::Task, locks: &sched::nt_object::NtFileOpen, wanted: WindowsLockRange, report: crate::nt_io_report::IoReport) -> u64 {
     let list = Arc::new(sched::live::WaitList::new());
     let slot: Arc<Spinlock<Option<u32>, LockSlotClass>> = Arc::new(Spinlock::new(None));
     let (filled, woken) = (Arc::clone(&slot), Arc::clone(&list));
@@ -130,7 +130,7 @@ fn unlock(call: NtCall) -> u64 {
     let Some(request) = crate::nt_file_sig::file_unlock(args) else { return STATUS_ACCESS_VIOLATION; };
     let object = match file_object(&cur, request.file) { Ok(object) => object, Err(status) => return status };
     let (start, end) = match range(request.offset_ptr, request.count_ptr) { Ok(range) => range, Err(status) => return status };
-    let Some(locks) = object.file_locks() else { return STATUS_OBJECT_TYPE_MISMATCH; };
+    let Some(locks) = object.file_open() else { return STATUS_OBJECT_TYPE_MISMATCH; };
     let status = match locks.context().unlock(locks.open(), start, end) { Ok(()) => STATUS_SUCCESS, Err(status) => u64::from(status) };
     if request.io_status != 0 { crate::nt_file::write_io_status(request.io_status, status, 0); }
     status

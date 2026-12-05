@@ -5,13 +5,14 @@
 //! - namespace: named-object namespace and publication.
 //! - handle: process-local handle allocation; values are (slot + 1) << 2.
 //! - file_share/file_delete: Windows file sharing and delete disposition.
-//! - file_locks: NT byte-range lock identity per open and release per process.
+//! - file_open: one NT open of an inode: open count, byte-range lock identity, release per process.
 //! - keyed_event: keyed-event rendezvous pairing and its blocking half.
 //! - condrv: console device server, console and screen-buffer objects.
 //! - driver: driver-host device manager, devices, device files and IRPs.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
 //! - debug: debug objects, their event queues and the debugged-process links.
-//! - io_cancel: cancellation scope of a pending I/O operation (pipes, IRPs).
+//! - io_cancel: cancellation scope of a pending I/O operation and the
+//!   object server's own cancellations (thread end, last process handle).
 //! - wait_block: multi-object wait registrations woken by an object's signal.
 //! - dispatcher: the signal-removal lock every select step holds.
 //! - select: the one wait owner: test-and-satisfy, park, outcome order.
@@ -28,7 +29,7 @@ mod desktop;
 mod dispatcher;
 pub mod driver;
 mod file_delete;
-mod file_locks;
+mod file_open;
 #[allow(dead_code)]
 mod file_share;
 mod handle;
@@ -58,8 +59,8 @@ pub use debug::{attach as debug_attach, close as debug_close, debug_object, debu
 pub use completion::{NtCompletionPacket, NtCompletionPort, PortWait, Remover as CompletionRemover};
 pub use desktop::{bootstrap_desktop, close_after_detach, RootRequest, DesktopBootstrap, DesktopBootstrapError, DesktopError, DesktopRoot, NtDesktop, ProcessDesktop, ThreadDesktop};
 pub use namespace::{publish_desktop, publish_window_station, unlink_desktop, DesktopPublishError};
-pub use file_delete::NtDeleteOnClose;
-pub use file_locks::{release_process_locks, NtFileLocks};
+pub use file_delete::{NtDeleteOnClose, FILE_DISPOSITION_DELETE, FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_ON_CLOSE, FILE_DISPOSITION_POSIX_SEMANTICS};
+pub use file_open::{release_process_locks, NtFileOpen};
 pub use file_share::NtFileShare;
 pub use identity::{group_process_object, process_object, process_object_of, thread_object, CanonicalObject};
 pub use handle::{HandleEntry, HandleError, NtHandle, NtHandleTable, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE};
@@ -82,7 +83,7 @@ pub use namespace::{create_event, create_keyed_event, create_semaphore, director
 pub use object::{fd_sync, CompletionRefusal, DirWatch, DirWatchEnd, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, FILE_SKIP_SET_EVENT_ON_HANDLE, FILE_SKIP_SET_USER_EVENT_ON_FAST_IO, NtEvent, NtFileInfo, NtObject, NtObjectType, NtSection, NtSemaphore, NtSignalError, NtSymbolicLink, SectionMemory, type_stats, TypeStats, TYPE_NAMES};
 pub use pipe::{uapi as pipe_uapi, Issued as NtPipeIssued, NtPipe, NtPipeConfig, NtPipeEndpoint, NtPipeInstance, NtPipeRetirement,
     NtPipeLocalInfo, NtPipePeek, NtPipeSide, NtPipeWait, PipeCompletion, PipeOp, PipeResult};
-pub use io_cancel::{IoCancel, IoOwner, STATUS_HANDLES_CLOSED};
+pub use io_cancel::{cancel_all as cancel_all_io, thread_exited as nt_thread_exited, IoCancel, IoOwner, STATUS_CANCELLED, STATUS_HANDLES_CLOSED};
 pub use timer::{NtTimer, TimerApc, TimerClock, TIMEOUT_INFINITE};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub use select::acquire as acquire_mutant;
