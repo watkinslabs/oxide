@@ -6,7 +6,7 @@ fn registry_store_persists_case_insensitive_keys_and_values() {
     let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     crate::tests::parents(&mut store, Root::CurrentUser, "Software\\Oxide");
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle: key, .. } => key, other => panic!("unexpected response: {other:?}") };
     assert_eq!(store.execute(Request::Set { key, name: "InstallPath".into(), value: Value { kind: ValueType::String, data: b"C:\\Oxide".to_vec() } }), Response::Success);
     assert_eq!(store.execute(Request::Flush { key }), Response::Success);
     drop(store);
@@ -24,7 +24,7 @@ fn first_run_database_holds_only_the_predefined_roots() {
     let _ = fs::remove_file(&path); let _ = fs::remove_file(path.with_extension("oxide-registry.lock"));
     let store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let registry = store.registry();
-    assert!(registry.subkeys(&canonical("HKCU")).unwrap().is_empty());
+    assert!(registry.subkeys(&canonical(NameStr::new("HKCU"))).unwrap().is_empty());
     assert!(registry.values_handle(Registry::root_handle(Root::CurrentUser)).unwrap().is_empty());
     assert!(registry.open_key(Root::CurrentUser, "Volatile Environment").is_err());
     assert_eq!(registry.keys.len(), 1, "an account database holds HKCU only");
@@ -33,10 +33,10 @@ fn first_run_database_holds_only_the_predefined_roots() {
     // The machine hive's predefined roots: HKLM and the classes root beneath it.
     let store = RegistryStore::open(&path, crate::Hive::Machine).unwrap();
     let registry = store.registry();
-    assert_eq!(registry.subkeys(&canonical("HKLM")).unwrap(), vec!["Software", "System"]);
-    assert_eq!(registry.subkeys(&canonical(r"HKLM\System")).unwrap(), vec!["CurrentControlSet"], "the control-set link the object server makes");
-    assert_eq!(registry.walk(&canonical("HKLM"), r"System\CurrentControlSet\Control", false), Ok(Walk::Reparse { target: r"\Registry\Machine\System\ControlSet001".into(), rest: "Control".into() }));
-    assert_eq!(registry.subkeys(&canonical(r"HKLM\Software")).unwrap(), vec!["Classes"]);
+    assert_eq!(registry.subkeys(&canonical(NameStr::new("HKLM"))).unwrap(), vec!["Software", "System"]);
+    assert_eq!(registry.subkeys(&canonical(NameStr::new(r"HKLM\System"))).unwrap(), vec!["CurrentControlSet"], "the control-set link the object server makes");
+    assert_eq!(registry.walk(&canonical(NameStr::new("HKLM")), NameStr::new(r"System\CurrentControlSet\Control"), false), Ok(Walk::Reparse { target: r"\Registry\Machine\System\ControlSet001".into(), rest: "Control".into() }));
+    assert_eq!(registry.subkeys(&canonical(NameStr::new(r"HKLM\Software"))).unwrap(), vec!["Classes"]);
     for root in [Root::LocalMachine, Root::Classes] { assert!(registry.values_handle(Registry::root_handle(root)).unwrap().is_empty()); }
     assert!(registry.subkeys(&canonical(Root::Classes.path())).unwrap().is_empty());
     assert!(registry.open_key(Root::LocalMachine, r"System\CurrentControlSet\Control\Session Manager\Environment").is_err());
@@ -66,7 +66,7 @@ fn keys_and_values_are_case_insensitive_but_preserve_display_names() {
     registry.set_value(&key, "InstallPath", Value { kind: ValueType::String, data: b"C:\\Oxide".to_vec() }).unwrap();
     assert_eq!(registry.open_key(Root::CurrentUser, "software\\oxide"), Ok(key.clone()));
     assert_eq!(registry.query_value(&key, "installpath").unwrap().data, b"C:\\Oxide");
-    assert_eq!(registry.subkeys(&canonical("HKCU")).unwrap(), vec!["Software"]);
+    assert_eq!(registry.subkeys(&canonical(NameStr::new("HKCU"))).unwrap(), vec!["Software"]);
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn rename_rebases_subtree_and_existing_handles() {
     let child = registry.create_relative_handle(parent, "Child").unwrap();
     registry.set_value_handle(child, "Value", Value { kind: ValueType::Dword, data: vec![9, 0, 0, 0] }).unwrap();
     registry.rename_key_handle(parent, "New").unwrap();
-    assert_eq!(registry.handles.get(&child).map(|opened| opened.path.as_str()), Some(canonical("HKCU\\Software\\New\\Child").as_str()));
+    assert_eq!(registry.handles.get(&child).map(|opened| opened.path.as_str()), Some(canonical(NameStr::new("HKCU\\Software\\New\\Child")).as_str()));
     assert_eq!(registry.query_value_handle(child, "value").unwrap().data, vec![9, 0, 0, 0]);
     assert_eq!(registry.open_relative_handle(parent, "Child"), Ok(KeyHandle(child.raw() + 1)));
     assert_eq!(registry.rename_key_handle(parent, "bad\\name"), Err(Error::InvalidPath));
@@ -215,11 +215,11 @@ fn typed_service_operations_share_one_handle_owner_and_dirty_lifecycle() {
     let path = std::env::temp_dir().join(format!("oxide-registry-service-{}", std::process::id())); let _ = std::fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     crate::tests::parents(&mut store, Root::CurrentUser, "Software\\Oxide");
-    let handle = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
+    let handle = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
     assert!(store.is_dirty());
     assert_eq!(store.execute(Request::Set { key: handle, name: "Mode".into(), value: Value { kind: ValueType::String, data: b"test".to_vec() } }), Response::Success);
     assert_eq!(store.execute(Request::Query { key: handle, name: "mode".into() }), Response::Value(Value { kind: ValueType::String, data: b"test".to_vec() }));
-    let child = match store.execute(Request::CreateRelative { key: handle, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle: child, .. } => child, response => panic!("unexpected response: {response:?}") };
+    let child = match store.execute(Request::CreateRelative { key: handle, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle: child, .. } => child, response => panic!("unexpected response: {response:?}") };
     assert_eq!(store.execute(Request::EnumKeys { key: handle }), Response::Keys(vec!["Child".into()]));
     // A key with subkeys refuses deletion as access denied.
     assert_eq!(store.execute(Request::DeleteKey { key: handle }), Response::Failure(Error::AccessDenied));
@@ -239,11 +239,11 @@ fn typed_service_operations_share_one_handle_owner_and_dirty_lifecycle() {
 fn typed_service_enumerates_keys_and_values_in_stable_display_order() {
     let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-enum-{}", std::process::id())), crate::Hive::Account).unwrap();
     crate::tests::parents(&mut store, Root::CurrentUser, r"Software\Oxide");
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
     crate::tests::parents(&mut store, Root::CurrentUser, r"Software\Oxide\z-child");
-    let _ = store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide\z-child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() });
+    let _ = store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide\z-child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() });
     crate::tests::parents(&mut store, Root::CurrentUser, r"Software\Oxide\A-child");
-    let _ = store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide\A-child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() });
+    let _ = store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Oxide\A-child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() });
     let _ = store.execute(Request::Set { key, name: "z-value".into(), value: Value { kind: ValueType::Binary, data: vec![9] } });
     let _ = store.execute(Request::Set { key, name: "A-value".into(), value: Value { kind: ValueType::Dword, data: vec![1, 0, 0, 0] } });
     assert_eq!(store.execute(Request::EnumKeys { key }), Response::Keys(vec!["A-child".into(), "z-child".into()]));
@@ -251,7 +251,7 @@ fn typed_service_enumerates_keys_and_values_in_stable_display_order() {
     let Response::KeyInfo(info) = store.execute(Request::QueryKey { key }) else { panic!("key info") };
     // The key's own spelling, not its case-folded identity.
     assert_eq!(info, KeyInfo { name: "HKCU\\Software\\Oxide".into(), subkeys: 2, max_subkey: 14,
-        values: 2, max_value_name: 14, max_value_data: 4, class: String::new(), max_class: 0, modified: info.modified });
+        values: 2, max_value_name: 14, max_value_data: 4, class: Name::new(), max_class: 0, modified: info.modified });
     assert!(info.modified != 0, "a written key has a last-write time");
 }
 
@@ -298,16 +298,16 @@ fn hive_export_import_is_subtree_scoped_and_atomic() {
     let admin = ntsec::Subject::from_unix(0, 0, &[]);
     let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-hive-{}", std::process::id())), crate::Hive::Account).unwrap();
     crate::tests::parents(&mut store, Root::CurrentUser, "Software\\Source");
-    let source = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Source".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
-    let child = match store.execute(Request::CreateRelative { key: source, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let source = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Source".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    let child = match store.execute(Request::CreateRelative { key: source, subkey: "Child".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
     assert_eq!(store.execute(Request::Set { key: child, name: "Value".into(), value: Value { kind: ValueType::Binary, data: vec![1, 2, 3] } }), Response::Success);
     let bytes = match store.execute_as(Request::SaveHive { key: source }, &admin) { Response::Bytes(bytes) => bytes, response => panic!("unexpected response: {response:?}") };
     crate::tests::parents(&mut store, Root::CurrentUser, "Software\\Target");
-    let target = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Target".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
-    assert_eq!(store.execute_as(Request::LoadHiveRelative { key: target, subkey: String::new(), bytes: bytes.clone() }, &admin), Response::Success);
+    let target = match store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software\\Target".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
+    assert_eq!(store.execute_as(Request::LoadHiveRelative { key: target, subkey: Name::new(), bytes: bytes.clone() }, &admin), Response::Success);
     let imported = match store.execute(Request::OpenRelative { key: target, subkey: "Child".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }) { Response::Handle { handle: key, .. } => key, response => panic!("unexpected response: {response:?}") };
     assert_eq!(store.execute(Request::Query { key: imported, name: "value".into() }), Response::Value(Value { kind: ValueType::Binary, data: vec![1, 2, 3] }));
-    assert_eq!(store.execute_as(Request::LoadHiveRelative { key: target, subkey: String::new(), bytes: b"invalid".to_vec() }, &admin), Response::Failure(Error::InvalidFile));
+    assert_eq!(store.execute_as(Request::LoadHiveRelative { key: target, subkey: Name::new(), bytes: b"invalid".to_vec() }, &admin), Response::Failure(Error::InvalidFile));
     assert_eq!(store.execute(Request::Query { key: imported, name: "value".into() }), Response::Value(Value { kind: ValueType::Binary, data: vec![1, 2, 3] }));
 }
 
@@ -317,17 +317,17 @@ fn volatile_keys_report_creation_refuse_persistent_children_and_are_never_saved(
     let _ = fs::remove_file(&path);
     let mut store = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let volatile = registry_wire::REG_OPTION_VOLATILE;
-    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }), Response::Created { .. }));
+    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: "Software".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }), Response::Created { .. }));
     crate::tests::parents(&mut store, Root::CurrentUser, r"Software\ServiceCurrent");
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\ServiceCurrent".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) {
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\ServiceCurrent".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) {
         Response::Created { handle, created: true, .. } => handle, other => panic!("unexpected response: {other:?}") };
     crate::tests::parents(&mut store, Root::CurrentUser, r"software\servicecurrent");
-    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: r"software\servicecurrent".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }),
+    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: r"software\servicecurrent".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }),
         Response::Created { created: false, .. }));
-    assert_eq!(store.execute(Request::CreateRelative { key, subkey: "Persistent".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }), Response::Failure(Error::ChildMustBeVolatile));
-    assert!(matches!(store.execute(Request::CreateRelative { key, subkey: "Inner".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }), Response::Created { created: true, .. }));
+    assert_eq!(store.execute(Request::CreateRelative { key, subkey: "Persistent".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }), Response::Failure(Error::ChildMustBeVolatile));
+    assert!(matches!(store.execute(Request::CreateRelative { key, subkey: "Inner".into(), options: volatile, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }), Response::Created { created: true, .. }));
     crate::tests::parents(&mut store, Root::CurrentUser, r"Software\Kept");
-    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Kept".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }), Response::Created { created: true, .. }));
+    assert!(matches!(store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Kept".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }), Response::Created { created: true, .. }));
     assert_eq!(store.execute(Request::Set { key, name: "x".into(), value: Value { kind: ValueType::Dword, data: 1u32.to_le_bytes().to_vec() } }), Response::Success);
     assert_eq!(store.execute(Request::Flush { key }), Response::Success);
     drop(store);
@@ -344,7 +344,7 @@ fn volatile_keys_report_creation_refuse_persistent_children_and_are_never_saved(
 fn deleted_key_identity_is_per_key_not_per_handle_or_path() {
     let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-identity-{}", std::process::id())), crate::Hive::Account).unwrap();
     crate::tests::parents(&mut store, Root::CurrentUser, r"Software\Gone");
-    let create = |store: &mut RegistryStore| match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Gone".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
+    let create = |store: &mut RegistryStore| match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Gone".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
     let first = create(&mut store); let second = create(&mut store);
     assert_eq!(store.execute(Request::DeleteKey { key: first }), Response::Success);
     assert_eq!(store.execute(Request::Query { key: second, name: "x".into() }), Response::Failure(Error::Deleted), "the other handle sees the deletion");
@@ -360,7 +360,7 @@ fn deleted_key_identity_is_per_key_not_per_handle_or_path() {
 fn value_names_take_any_character_and_values_any_type() {
     let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-names-{}", std::process::id())), crate::Hive::Account).unwrap();
     crate::tests::parents(&mut store, Root::CurrentUser, r"Software\SharedDLLs");
-    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\SharedDLLs".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\SharedDLLs".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
     let name = "C:\\Program Files\\App\\lib.dll\0tail";
     let value = Value { kind: ValueType(0x4000_0001), data: vec![7] };
     assert_eq!(store.execute(Request::Set { key, name: name.into(), value: value.clone() }), Response::Success);
@@ -384,7 +384,7 @@ fn created_key_keeps_its_class_and_write_time() {
     let mut restored = RegistryStore::open(&path, crate::Hive::Account).unwrap();
     let Response::Handle { handle, .. } = restored.execute(Request::Open { root: Root::CurrentUser, subkey: r"Software\Classy".into(), access: ntsec::access::MAXIMUM_ALLOWED, options: 0 }) else { panic!("open") };
     let Response::KeyInfo(again) = restored.execute(Request::QueryKey { key: handle }) else { panic!("query") };
-    assert_eq!((again.class.as_str(), again.modified), ("Shell", info.modified));
+    assert_eq!((again.class.as_str(), again.modified), (Some("Shell"), info.modified));
     let _ = std::fs::remove_file(&path); let _ = std::fs::remove_file(path.with_extension("oxide-registry.lock"));
 }
 
@@ -407,7 +407,7 @@ fn names_fold_and_sort_by_lower_case() {
 #[test]
 fn unload_and_rename_refuse_as_the_object_server_does() {
     let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-unload-{}", std::process::id())), crate::Hive::Account).unwrap();
-    let create = |store: &mut RegistryStore, subkey: &str| { crate::tests::parents(store, Root::CurrentUser, subkey); match store.execute(Request::Create { root: Root::CurrentUser, subkey: subkey.into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") } };
+    let create = |store: &mut RegistryStore, subkey: &str| { crate::tests::parents(store, Root::CurrentUser, subkey); match store.execute(Request::Create { root: Root::CurrentUser, subkey: subkey.into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") } };
     let held = create(&mut store, r"Software\Hive\Inner");
     let sibling = create(&mut store, r"Software\Other");
     assert_eq!(store.execute(Request::Rename { key: sibling, name: "Hive".into() }), Response::Failure(Error::CannotDelete));
@@ -418,7 +418,7 @@ fn unload_and_rename_refuse_as_the_object_server_does() {
     assert_eq!(store.execute(Request::Close { key: held }), Response::Success);
     assert_eq!(store.execute_as(Request::Unload { root: Root::CurrentUser, subkey: r"Software\Hive".into() }, &restorer), Response::Success);
     assert!(store.registry().open_key(Root::CurrentUser, r"Software\Hive\Inner").is_err());
-    assert_eq!(store.execute_as(Request::Unload { root: Root::CurrentUser, subkey: String::new() }, &restorer), Response::Failure(Error::AccessDenied));
+    assert_eq!(store.execute_as(Request::Unload { root: Root::CurrentUser, subkey: Name::new() }, &restorer), Response::Failure(Error::AccessDenied));
 }
 
 /// Create every element of `subkey` but the last as the hive owner, as
@@ -432,3 +432,7 @@ pub(crate) fn parents(store: &mut RegistryStore, root: Root, subkey: &str) {
 mod notify;
 #[path = "tests/session.rs"]
 mod session;
+#[path = "tests/names.rs"]
+mod names;
+#[path = "tests/sids.rs"]
+mod sids;

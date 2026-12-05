@@ -59,9 +59,9 @@ impl Registry {
     /// inheritance assigns, as a profile's hive is re-secured for the account
     /// it is copied to. # C: O(N_keys)
     pub(crate) fn reassign_account(&mut self, account: &Subject) -> Result<(), Error> {
-        let identities: Vec<String> = self.keys.keys().cloned().collect();
+        let identities: Vec<Name> = self.keys.keys().cloned().collect();
         for identity in identities {
-            let security = match identity.rsplit_once('\\') {
+            let security = match identity.rsplit_once_separator() {
                 None => account_root(account),
                 Some((parent, _)) => ntsec::assign(Some(self.security(parent)?), None, account, true, &KEY).map_err(|_| Error::InvalidOwner)?,
             };

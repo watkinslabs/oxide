@@ -53,7 +53,9 @@ impl DebugData {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum State { Queued, Sent, Continued }
+enum State { Queued, Sent, Continued,
+    /// Held by `DBG_REPLY_LATER` until its suspended sender is resumed.
+    Delayed }
 
 /// One queued state change.
 pub struct NtDebugEvent {
@@ -215,16 +217,28 @@ impl NtDebugObject {
     }
 
     /// Continue the event `thread` of `group` has outstanding with `status`,
-    /// resuming the process; `DBG_REPLY_LATER` puts it back for a later
-    /// wait (a thread's own suspension is not told apart from its process's
-    /// here, so the event is never held for the thread's resume).
-    /// # C: O(queue)
+    /// resuming the process. `DBG_REPLY_LATER` holds every event of a thread
+    /// suspended by its own depth until that thread is resumed (one process
+    /// level resumed per event held), and otherwise puts the sent one back
+    /// for a later wait. # C: O(queue)
     pub fn continue_event(&self, group: &Arc<ThreadGroup>, thread: &Task, status: u32, effects: &mut Effects) -> Result<(), DebugError> {
         if !matches!(status, DBG_EXCEPTION_HANDLED | DBG_CONTINUE | DBG_REPLY_LATER | DBG_EXCEPTION_NOT_HANDLED) { return Err(DebugError::InvalidParameter); }
         let _tree = DEBUG.lock();
         let ours = group.nt_debug.lock().object.as_ref().is_some_and(|object| core::ptr::eq(Arc::as_ptr(object), self));
         if !ours || !Arc::ptr_eq(&thread.thread_group, group) { return Err(DebugError::AccessDenied); }
         let mut queue = self.queue.lock();
+        if status == DBG_REPLY_LATER && thread.nt_own_suspend_count() != 0 {
+            for event in queue.iter().filter(|event| core::ptr::eq(Arc::as_ptr(&event.sender), thread)) {
+                event.state.lock().0 = State::Delayed;
+                effects.resets.push(Arc::clone(&event.sync));
+                let mut link = group.nt_debug.lock();
+                if link.outstanding.as_ref().is_some_and(|outstanding| core::ptr::eq(outstanding.as_ptr(), Arc::as_ptr(event))) { link.outstanding = None; }
+                drop(link);
+                effects.resume.push(Arc::clone(group));
+            }
+            if queue.iter().any(|event| event.state.lock().0 == State::Queued) { effects.signals.push(Arc::clone(&self.sync)); }
+            return Ok(());
+        }
         let Some(index) = queue.iter().position(|event| core::ptr::eq(Arc::as_ptr(&event.sender), thread) && event.state.lock().0 == State::Sent) else {
             return if status == DBG_REPLY_LATER { Ok(()) } else { Err(DebugError::AccessDenied) };
         };
@@ -253,6 +267,26 @@ impl NtDebugObject {
             let _ = detach(group, self, effects);
         }
     }
+}
+
+/// `thread`'s own suspension ended: each of its events `DBG_REPLY_LATER`
+/// held is queued again, suspending its process one level per event.
+/// # C: O(queue + N_tasks)
+pub fn resume_delayed_debug_events(thread: &Arc<Task>) {
+    let Some(object) = debug_object(&thread.thread_group) else { return };
+    let mut effects = Effects::default();
+    {
+        let _tree = DEBUG.lock();
+        for event in object.queue.lock().iter().filter(|event| Arc::ptr_eq(&event.sender, thread)) {
+            let mut state = event.state.lock();
+            if state.0 != State::Delayed { continue; }
+            state.0 = State::Queued;
+            effects.resets.push(Arc::clone(&event.sync));
+            effects.suspend.push(Arc::clone(&thread.thread_group));
+        }
+        if !effects.suspend.is_empty() && !outstanding(&thread.thread_group) { effects.signals.push(Arc::clone(&object.sync)); }
+    }
+    effects.apply();
 }
 
 /// The debug object `group` is debugged by. # C: O(1)

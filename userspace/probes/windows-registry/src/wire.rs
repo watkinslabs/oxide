@@ -5,7 +5,7 @@ use super::*;
 /// unflushed mutations reach the database when the peer disconnects, which is
 /// the last point a single-connection owner can still commit them.
 pub fn serve_connection<S: Read + Write>(stream: &mut S, store: &mut RegistryStore) -> io::Result<()> {
-    let served = serve_requests(stream, |request| execute_request(store, request));
+    let served = serve_requests(stream, |request| execute_request(store, request).map(Some));
     let committed = commit(store);
     served?; committed
 }
@@ -25,9 +25,10 @@ pub(crate) fn commit(store: &mut RegistryStore) -> io::Result<()> {
     store.flush().map_err(|error| io::Error::other(format!("registry commit failed: {error:?}")))
 }
 
-/// Socket I/O surrounds the transaction callback; no store borrow spans peer waits.
+/// Socket I/O surrounds the transaction callback; no store borrow spans peer
+/// waits. A request the callback answers with `None` gets no reply frame.
 pub(crate) fn serve_requests<S: Read + Write>(stream: &mut S,
-    mut transact: impl FnMut(Result<Request, Error>) -> io::Result<Response>) -> io::Result<()> {
+    mut transact: impl FnMut(Result<Request, Error>) -> io::Result<Option<Response>>) -> io::Result<()> {
     loop {
         let mut length = [0u8; 4];
         loop {
@@ -42,7 +43,7 @@ pub(crate) fn serve_requests<S: Read + Write>(stream: &mut S,
         let length = u32::from_le_bytes(length) as usize;
         if length == 0 || length > MAX_FRAME { return Err(io::Error::new(io::ErrorKind::InvalidData, "registry frame exceeds bound")); }
         let mut frame = vec![0u8; length]; stream.read_exact(&mut frame)?;
-        let response = transact(decode_request(&frame))?;
+        let Some(response) = transact(decode_request(&frame))? else { continue };
         let encoded = encode_response(&response).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "registry response exceeds bound"))?;
         if encoded.len() > MAX_FRAME { return Err(io::Error::new(io::ErrorKind::InvalidData, "registry response too large")); }
         stream.write_all(&(encoded.len() as u32).to_le_bytes())?; stream.write_all(&encoded)?; stream.flush()?;
@@ -75,7 +76,8 @@ pub(super) fn decode_request(frame: &[u8]) -> Result<Request, Error> {
         registry_wire::LOAD_HIVE_RELATIVE => Request::LoadHiveRelative { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), subkey: take_text(frame, &mut at)?, bytes: take_bytes(frame, &mut at)?.to_vec() },
         registry_wire::QUERY_PATH => Request::QueryPath { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?) },
         registry_wire::SUBSCRIBE => Request::Subscribe { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), filter: take_u64(frame, &mut at).ok_or(Error::InvalidFile)?, subtree: take_u8(frame, &mut at).ok_or(Error::InvalidFile)? != 0 },
-        registry_wire::POLL_SUBSCRIPTION => Request::PollSubscription { subscription: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
+        registry_wire::NOTIFY_TOKEN => Request::NotifyToken,
+        registry_wire::NOTIFY_ATTACH => Request::NotifyAttach { token: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
         registry_wire::UNSUBSCRIBE => Request::Unsubscribe { subscription: take_u64(frame, &mut at).ok_or(Error::InvalidFile)? },
         registry_wire::QUERY_SECURITY => Request::QuerySecurity { key: KeyHandle(take_u64(frame, &mut at).ok_or(Error::InvalidFile)?), info: take_u32(frame, &mut at).ok_or(Error::InvalidFile)? },
         registry_wire::UNLOAD_ROOT => Request::Unload { root: take_root(frame, &mut at)?, subkey: take_text(frame, &mut at)? },
@@ -109,7 +111,7 @@ pub(super) fn encode_response(response: &Response) -> Result<Vec<u8>, Error> {
         Response::Bytes(bytes) => { out.push(registry_wire::RESPONSE_BYTES); put_bytes(&mut out, bytes)?; },
         Response::Text(text) => { out.push(registry_wire::RESPONSE_TEXT); put_text(&mut out, text)?; },
         Response::Subscription(id) => { out.push(registry_wire::RESPONSE_SUBSCRIPTION); put_u64(&mut out, *id); },
-        Response::Notification => out.push(registry_wire::RESPONSE_NOTIFICATION),
+        Response::Token(token) => { out.push(registry_wire::RESPONSE_TOKEN); put_u64(&mut out, *token); },
         Response::Failure(error) => { out.push(registry_wire::RESPONSE_FAILURE); out.push(error_code(error)); },
     }
     Ok(out)
@@ -126,7 +128,8 @@ pub(super) fn take_value(bytes: &[u8], at: &mut usize) -> Result<Value, Error> {
 pub(super) fn take_security(bytes: &[u8], at: &mut usize) -> Result<Option<Vec<u8>>, Error> {
     let descriptor = take_bytes(bytes, at)?; Ok((!descriptor.is_empty()).then(|| descriptor.to_vec()))
 }
-pub(super) fn take_text(bytes: &[u8], at: &mut usize) -> Result<String, Error> { String::from_utf8(take_bytes(bytes, at)?.to_vec()).map_err(|_| Error::InvalidFile) }
+/// A framed name: well-formed WTF-8, which carries any UTF-16 unit sequence. # C: O(bytes)
+pub(super) fn take_text(bytes: &[u8], at: &mut usize) -> Result<Name, Error> { text(take_bytes(bytes, at)?) }
 pub(super) fn take_bytes<'a>(bytes: &'a [u8], at: &mut usize) -> Result<&'a [u8], Error> { let length = take_u32(bytes, at).ok_or(Error::InvalidFile)? as usize; if length > MAX_BYTES as usize { return Err(Error::InvalidFile); } let end = at.checked_add(length).ok_or(Error::InvalidFile)?; let value = bytes.get(*at..end).ok_or(Error::InvalidFile)?; *at = end; Ok(value) }
 pub(super) fn take_u8(bytes: &[u8], at: &mut usize) -> Option<u8> { let value = *bytes.get(*at)?; *at += 1; Some(value) }
 pub(super) fn take_u32(bytes: &[u8], at: &mut usize) -> Option<u32> { let end = at.checked_add(4)?; let value = u32::from_le_bytes(bytes.get(*at..end)?.try_into().ok()?); *at = end; Some(value) }

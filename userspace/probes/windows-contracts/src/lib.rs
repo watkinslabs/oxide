@@ -149,12 +149,12 @@ mod tests {
         });
         ready_rx.recv().unwrap();
         let mut client = Client::connect(&socket).expect("registry client");
-        let key = match client.create_path(Request::Create { root: Root::CurrentUser, subkey: String::from("Software\\Oxide\\Notepad"), options: 0, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, security: None, class: String::new() }).unwrap() {
+        let key = match client.create_path(Request::Create { root: Root::CurrentUser, subkey: "Software\\Oxide\\Notepad".into(), options: 0, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, security: None, class: windows_registry::Name::new() }).unwrap() {
             Response::Created { handle: key, .. } => key,
             response => panic!("unexpected registry response: {response:?}"),
         };
-        assert_eq!(client.execute(Request::Set { key, name: String::from("WindowTitle"), value: Value { kind: ValueType::String, data: "Untitled - Notepad\0".encode_utf16().flat_map(u16::to_le_bytes).collect() } }).unwrap(), Response::Success);
-        assert!(matches!(client.execute(Request::Query { key, name: String::from("windowtitle") }).unwrap(), Response::Value(_)));
+        assert_eq!(client.execute(Request::Set { key, name: "WindowTitle".into(), value: Value { kind: ValueType::String, data: "Untitled - Notepad\0".encode_utf16().flat_map(u16::to_le_bytes).collect() } }).unwrap(), Response::Success);
+        assert!(matches!(client.execute(Request::Query { key, name: "windowtitle".into() }).unwrap(), Response::Value(_)));
         drop(client);
         server.join().unwrap();
         let _ = std::fs::remove_file(socket);

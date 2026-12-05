@@ -82,3 +82,41 @@ fn new_processes_inherit_their_creators_debugger() {
     place_new_process(&orphan.thread_group, &other.thread_group, None, false);
     assert!(debug_object(&orphan.thread_group).is_none());
 }
+
+/// `DBG_REPLY_LATER` for a thread its own suspension holds keeps the event
+/// back (the process resumed once for it) until that thread is resumed,
+/// which queues it again and suspends the process; a thread only its
+/// process suspends replays the event at once.
+#[test]
+fn reply_later_holds_a_suspended_threads_event_until_its_resume() {
+    let object = NtDebugObject::new(0);
+    let a = task(0x7d09);
+    attach(&a.thread_group, &object).unwrap();
+    let event = generate(&a, DebugData::CreateThread { start: 0x2000 }, &mut Effects::default()).unwrap();
+    take(&object);
+    assert_eq!(a.nt_suspend(), Ok(0));
+    let mut effects = Effects::default();
+    object.continue_event(&a.thread_group, &a, DBG_REPLY_LATER, &mut effects).unwrap();
+    assert_eq!(effects.resume.len(), 1, "the process is resumed for the held event");
+    effects.signal();
+    assert!(!event.sync().is_signaled());
+    assert!(matches!(object.wait(&mut Effects::default()), WaitResult::ReplyPending), "a held event is not handed out");
+    assert_eq!(a.nt_resume(), 1);
+    resume_delayed_debug_events(&a);
+    assert!(object.sync().is_signaled(), "the resumed thread's event is takeable again");
+    assert!(Arc::ptr_eq(&take(&object), &event));
+}
+
+/// A thread is suspended by its own depth or its process's; a system
+/// thread only by its own.
+#[test]
+fn a_thread_is_suspended_by_its_own_or_its_processs_depth() {
+    let a = task(0x7d0a);
+    assert!(!a.nt_suspend_requested());
+    a.thread_group.nt_process_suspend.store(1, core::sync::atomic::Ordering::Release);
+    assert!(a.nt_suspend_requested());
+    assert_eq!(a.nt_own_suspend_count(), 0, "the process depth is not the thread's own");
+    a.thread_group.nt_process_suspend.store(0, core::sync::atomic::Ordering::Release);
+    assert_eq!(a.nt_suspend(), Ok(0));
+    assert!(a.nt_suspend_requested());
+}

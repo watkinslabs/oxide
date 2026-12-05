@@ -22,11 +22,11 @@ pub fn graphics_value() -> Value {
 
 /// Write the selection through an account registry session. # C: O(1) requests
 pub fn record(account: &mut Client) -> Result<(), String> {
-    let key = match account.create_path(Request::Create { root: Root::CurrentUser, subkey: DRIVERS_KEY.to_owned(), options: 0, access: windows_registry::ntsec::access::KEY_READ | windows_registry::ntsec::access::KEY_WRITE, security: None, class: String::new() }) {
+    let key = match account.create_path(Request::Create { root: Root::CurrentUser, subkey: DRIVERS_KEY.to_owned().into(), options: 0, access: windows_registry::ntsec::access::KEY_READ | windows_registry::ntsec::access::KEY_WRITE, security: None, class: windows_registry::Name::new() }) {
         Ok(Response::Created { handle: key, .. }) => key,
         other => return Err(format!("create {DRIVERS_KEY}: {other:?}")),
     };
-    let result = match account.execute(Request::Set { key, name: GRAPHICS_VALUE.to_owned(), value: graphics_value() }) {
+    let result = match account.execute(Request::Set { key, name: GRAPHICS_VALUE.to_owned().into(), value: graphics_value() }) {
         Ok(Response::Success) => Ok(()),
         other => Err(format!("set {GRAPHICS_VALUE}: {other:?}")),
     };

@@ -2,7 +2,7 @@
 use std::{collections::BTreeSet, io, num::NonZeroUsize, os::unix::{io::AsRawFd, net::{UnixListener, UnixStream}}, path::PathBuf,
     sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}}, thread};
 use ntsec::Subject;
-use crate::{KeyHandle, RegistryStore, Request, Response, limits::LAZY_FLUSH_INTERVAL, route, wire};
+use crate::{KeyHandle, Notifier, RegistryStore, Request, Response, Sink, limits::LAZY_FLUSH_INTERVAL, route, wire};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ServerLimits { pub max_clients: NonZeroUsize }
@@ -62,6 +62,7 @@ impl Drop for Permit { fn drop(&mut self) { self.active.fetch_sub(1, Ordering::A
 /// Socket admission errors propagate; excess clients are closed without registry success.
 pub fn serve_listener(listener: UnixListener, store: RegistryStore, limits: ServerLimits, role: Role) -> io::Result<()> {
     let store = Arc::new(Mutex::new(store));
+    let notifier = Arc::new(Notifier::default());
     let active = Arc::new(AtomicUsize::new(0));
     spawn_lazy_writer(Arc::clone(&store))?;
     loop {
@@ -74,11 +75,11 @@ pub fn serve_listener(listener: UnixListener, store: RegistryStore, limits: Serv
             eprintln!("registry client rejected: active client limit reached");
             drop(stream); continue;
         };
-        let owner = Arc::clone(&store); let role = role.clone();
+        let owner = Arc::clone(&store); let role = role.clone(); let notifier = Arc::clone(&notifier);
         // Failed spawn drops the closure, releasing both accepted stream and admission permit.
         match thread::Builder::new().name("registry-client".into()).spawn(move || {
             let _permit = permit;
-            if let Err(error) = serve_client(stream, &owner, &role) { eprintln!("registry client failed: {error}"); }
+            if let Err(error) = serve_client(stream, &owner, &notifier, &role) { eprintln!("registry client failed: {error}"); }
         }) {
             Ok(worker) => drop(worker),
             Err(error) => eprintln!("registry client rejected: cannot create worker: {error}"),
@@ -87,26 +88,39 @@ pub fn serve_listener(listener: UnixListener, store: RegistryStore, limits: Serv
 }
 
 /// Serve one connection for `role`; its remaining handles and watches close
-/// when it departs. Machine requests are forwarded outside the store mutex.
-pub fn serve_client(mut stream: UnixStream, owner: &Mutex<RegistryStore>, role: &Role) -> io::Result<()> {
+/// when it departs. Machine requests are forwarded outside the store mutex,
+/// and fired subscriptions are delivered after it is released.
+pub fn serve_client(mut stream: UnixStream, owner: &Mutex<RegistryStore>, notifier: &Notifier, role: &Role) -> io::Result<()> {
+    let sink = Arc::new(Sink::default());
     let (subject, machine) = match role {
         Role::Machine { peers: Peers::Credentials } => (peer_subject(&stream)?, None),
         Role::Machine { peers: Peers::As(subject) } => (subject.clone(), None),
-        Role::Account { machine } => (peer_subject(&stream)?, Some(route::Upstream::new(machine))),
+        Role::Account { machine } => (peer_subject(&stream)?, Some(route::Upstream::new(machine, Arc::clone(&sink)))),
     };
-    let mut machine = machine; let mut held = Held::default();
+    let reply = stream.try_clone()?;
+    let mut machine = machine; let mut held = Held::default(); let mut attached = false;
     let served = wire::serve_requests(&mut stream, |request| {
-        let request = match request { Ok(request) => request, Err(error) => return Ok(Response::Failure(error)) };
+        // A notification stream carries pushes only; its peer sends nothing more.
+        if attached { return Err(io::Error::new(io::ErrorKind::InvalidData, "request on a notification stream")); }
+        let request = match request { Ok(request) => request, Err(error) => return Ok(Some(Response::Failure(error))) };
+        match request {
+            Request::NotifyToken => return Ok(Some(notifier.issue(&sink).map_or(Response::Failure(crate::Error::Io("no token".into())), Response::Token))),
+            Request::NotifyAttach { token } => { notifier.attach(token, reply.try_clone()?)?; attached = true; return Ok(None); }
+            _ => {}
+        }
         let local = match (&mut machine, route::classify(request)) {
-            (Some(upstream), route::Target::Machine(request)) => return Ok(upstream.forward(request)),
+            (Some(upstream), route::Target::Machine(request)) => return Ok(Some(upstream.forward(request))),
             (_, route::Target::Account(request) | route::Target::Machine(request)) => request,
         };
-        held.forget(&local);
-        let response = locked(owner)?.execute_as(local, &subject);
-        held.record(&response); Ok(response)
+        held.forget(&local, notifier);
+        let (response, fired) = { let mut store = locked(owner)?; let response = store.execute_as(local, &subject); (response, store.take_fired()) };
+        held.record(&response, &sink, notifier);
+        notifier.deliver(&fired);
+        Ok(Some(response))
     });
     // A departed client cannot ask for a flush, so its last mutations commit
     // here rather than waiting out the lazy interval.
+    for watch in &held.watches { notifier.forget(*watch); }
     let committed = locked(owner).and_then(|mut store| { store.release(held.handles, held.watches); wire::commit(&mut store) });
     served?; committed
 }
@@ -115,18 +129,18 @@ pub fn serve_client(mut stream: UnixStream, owner: &Mutex<RegistryStore>, role: 
 #[derive(Default)]
 struct Held { handles: BTreeSet<KeyHandle>, watches: BTreeSet<u64> }
 impl Held {
-    fn forget(&mut self, request: &Request) {
+    fn forget(&mut self, request: &Request, notifier: &Notifier) {
         match request {
-            Request::As { request, .. } => self.forget(request),
+            Request::As { request, .. } => self.forget(request, notifier),
             Request::Close { key } => { self.handles.remove(key); }
-            Request::Unsubscribe { subscription } => { self.watches.remove(subscription); }
+            Request::Unsubscribe { subscription } => { self.watches.remove(subscription); notifier.forget(*subscription); }
             _ => {}
         }
     }
-    fn record(&mut self, response: &Response) {
+    fn record(&mut self, response: &Response, sink: &Arc<Sink>, notifier: &Notifier) {
         match response {
             Response::Handle { handle, .. } | Response::Created { handle, .. } => { self.handles.insert(*handle); }
-            Response::Subscription(id) => { self.watches.insert(*id); }
+            Response::Subscription(id) => { self.watches.insert(*id); notifier.watch(*id, sink); }
             _ => {}
         }
     }

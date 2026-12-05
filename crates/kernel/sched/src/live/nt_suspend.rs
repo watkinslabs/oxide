@@ -4,10 +4,11 @@ use alloc::sync::Arc;
 
 use crate::{Task, TaskState, WaitState};
 
-/// Release the final NT suspend depth through the scheduler wake owner. # C: O(N_cpus + log N)
+/// Wake a thread neither its own nor its process's depth still suspends,
+/// through the scheduler wake owner. # C: O(N_cpus + log N)
 pub fn resume_task(task: &Arc<Task>) {
     if task.nt_creation_pending.load(core::sync::atomic::Ordering::Acquire) { return; }
-    if task.nt_suspend_count.load(core::sync::atomic::Ordering::Acquire) != 0 { return; }
+    if task.nt_suspend_requested() { return; }
     if task.nt_suspend_ack.load(core::sync::atomic::Ordering::Acquire)
         || task.nt_wake_pending.load(core::sync::atomic::Ordering::Acquire) {
         // SAFETY: the task Arc pins the target; this owns the state-to-rq transition.
@@ -29,14 +30,30 @@ pub fn process_members(tgid: u32) -> alloc::vec::Vec<Arc<Task>> {
         .collect()
 }
 
-/// Suspend (`true`) or resume (`false`) process `tgid` by one level: each
-/// member thread's own suspension; a thread at its limit keeps its count.
-/// # C: O(N_tasks)
+/// Suspend (`true`) or resume (`false`) process `tgid` by one level of its
+/// process-wide depth, apart from each thread's own: the first level stops
+/// every member, the last wakes each one no longer suspended. A resume of a
+/// process not suspended is nothing. # C: O(N_tasks)
 pub fn suspend_process(tgid: u32, suspend: bool) {
-    for task in process_members(tgid) {
-        if suspend { let _ = task.nt_suspend(); }
-        else if task.nt_resume() == 1 { resume_task(&task); }
+    let members = process_members(tgid);
+    let Some(group) = members.first().map(|task| Arc::clone(&task.thread_group)) else { return };
+    let depth = &group.nt_process_suspend;
+    if suspend {
+        if depth.fetch_add(1, core::sync::atomic::Ordering::AcqRel) == 0 { for task in &members { task.nt_request_stop(); } }
+    } else if depth.fetch_update(core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Acquire, |depth| depth.checked_sub(1)) == Ok(1) {
+        for task in &members { resume_task(task); }
     }
+}
+
+/// `NtResumeThread`: one level of the thread's own depth, returning the own
+/// depth before it. Its last own level replays the debug events held for
+/// its resume (`DBG_REPLY_LATER`), then wakes it unless its process is
+/// still suspended. # C: O(queue + N_cpus)
+pub fn resume_thread(task: &Arc<Task>) -> u32 {
+    let previous = task.nt_resume();
+    if previous == 1 { crate::nt_object::resume_delayed_debug_events(task); }
+    resume_task(task);
+    previous
 }
 
 /// Queue task work `payload` on `task` as system work: delivered even while

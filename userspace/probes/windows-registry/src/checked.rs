@@ -30,7 +30,7 @@ impl Registry {
     }
 
     /// Open existing `path` for `subject` with `access`. # C: O(log N + ACEs)
-    pub(crate) fn open_as(&mut self, path: String, access: u32, subject: &Subject) -> Result<(KeyHandle, u32), Error> {
+    pub(crate) fn open_as(&mut self, path: Name, access: u32, subject: &Subject) -> Result<(KeyHandle, u32), Error> {
         let key = self.keys.get(&path).ok_or(Error::MissingKey)?;
         let granted = ntsec::access_check(&key.security, subject, access & !VIEW_FLAGS, &KEY).map_err(denial)?;
         Ok((self.allocate_handle(path, granted)?, granted))
@@ -41,7 +41,7 @@ impl Registry {
     /// collides); only the last element may be missing, and it is created
     /// below its parent, a link key when the options say so. A link on the
     /// way reparses. # C: O(depth log N + ACEs)
-    pub(crate) fn create_below(&mut self, start: &str, subkey: &str, options: u32, access: u32, explicit: Option<&[u8]>, class: &str, subject: &Subject) -> Result<Response, Error> {
+    pub(crate) fn create_below(&mut self, start: &NameStr, subkey: &NameStr, options: u32, access: u32, explicit: Option<&[u8]>, class: &NameStr, subject: &Subject) -> Result<Response, Error> {
         let explicit = explicit.map(|bytes| Descriptor::decode(bytes).ok_or(Error::InvalidSecurity)).transpose()?;
         let link = options & registry_wire::REG_OPTION_CREATE_LINK != 0;
         let (parent, element) = match self.walk(start, subkey, link || options & registry_wire::REG_OPTION_OPEN_LINK != 0)? {
@@ -51,11 +51,11 @@ impl Registry {
             Walk::Missing { parent, mut rest } if rest.len() == 1 => (parent, rest.remove(0)),
             Walk::Missing { .. } => return Err(Error::MissingKey),
         };
-        let display = format!("{}\\{}", self.keys.get(&parent).ok_or(Error::Deleted)?.path, element);
-        let skip = display.split('\\').count() - 1;
+        let display = joined(&self.keys.get(&parent).ok_or(Error::Deleted)?.path, &element);
+        let skip = display.split_separator().count() - 1;
         let creator = Creator { subject, explicit: explicit.as_ref(), checked: true };
         let (identity, _) = self.create_components(&display, skip, options & registry_wire::REG_OPTION_VOLATILE != 0, &creator)?;
-        if let Some(key) = self.keys.get_mut(&identity) { key.class = class.to_string(); key.link = link; }
+        if let Some(key) = self.keys.get_mut(&identity) { key.class = class.to_owned(); key.link = link; }
         let desired = access & !VIEW_FLAGS;
         let granted = if desired & rights::MAXIMUM_ALLOWED != 0 { rights::KEY_ALL_ACCESS } else { KEY.map(desired) };
         Ok(Response::Created { handle: self.allocate_handle(identity, granted)?, created: true, granted })
@@ -63,7 +63,7 @@ impl Registry {
 
     /// `NtOpenKey` of `subkey` below the existing key `start` for `subject`.
     /// # C: O(depth log N + ACEs)
-    pub(crate) fn open_below(&mut self, start: &str, subkey: &str, access: u32, options: u32, subject: &Subject) -> Result<Response, Error> {
+    pub(crate) fn open_below(&mut self, start: &NameStr, subkey: &NameStr, access: u32, options: u32, subject: &Subject) -> Result<Response, Error> {
         match self.walk(start, subkey, options & registry_wire::REG_OPTION_OPEN_LINK != 0)? {
             Walk::Found(identity) => { let (handle, granted) = self.open_as(identity, access, subject)?; Ok(Response::Handle { handle, granted }) }
             Walk::Missing { .. } => Err(Error::MissingKey),

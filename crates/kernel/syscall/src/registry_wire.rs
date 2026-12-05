@@ -20,7 +20,12 @@ pub const SAVE_HIVE: u8 = 15;
 pub const LOAD_HIVE_ROOT: u8 = 16;
 pub const QUERY_PATH: u8 = 17;
 pub const SUBSCRIBE: u8 = 18;
-pub const POLL_SUBSCRIPTION: u8 = 19;
+/// `token u64` -> nothing: this new connection becomes the push-only
+/// notification stream of the connection that was issued `token`
+/// (`NOTIFY_TOKEN`). The service writes `token` back first, then the 8-byte
+/// little-endian id of each of that connection's subscriptions as it fires;
+/// a fired subscription is gone. The peer sends nothing more.
+pub const NOTIFY_ATTACH: u8 = 30;
 pub const UNSUBSCRIBE: u8 = 20;
 pub const LOAD_HIVE_RELATIVE: u8 = 21;
 /// `key u64, info u32` -> `RESPONSE_BYTES` self-relative descriptor.
@@ -40,6 +45,9 @@ pub const RESTORE: u8 = 27;
 /// connection's own identity must be able to assert; otherwise
 /// `ERROR_ACCESS_DENIED`.
 pub const AS_SUBJECT: u8 = 28;
+/// -> `RESPONSE_TOKEN`: a fresh token that pairs one notification stream
+/// (`NOTIFY_ATTACH`) with this connection.
+pub const NOTIFY_TOKEN: u8 = 29;
 
 // Frame layouts that carry access (`31ac§3`): OPEN `root u8, name, access
 // u32, options u32`; OPEN_RELATIVE `key u64, name, access u32, options u32`;
@@ -60,7 +68,8 @@ pub const RESPONSE_KEY_INFO: u8 = 6;
 pub const RESPONSE_BYTES: u8 = 7;
 pub const RESPONSE_TEXT: u8 = 8;
 pub const RESPONSE_SUBSCRIPTION: u8 = 9;
-pub const RESPONSE_NOTIFICATION: u8 = 10;
+/// `token u64` answering `NOTIFY_TOKEN`.
+pub const RESPONSE_TOKEN: u8 = 10;
 /// A create reply: the handle, whether the key was created (1) or opened
 /// (0), and the rights granted.
 pub const RESPONSE_CREATED: u8 = 11;

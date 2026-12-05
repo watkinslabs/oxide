@@ -67,8 +67,8 @@ pub fn child_endpoint<S>(parent: &alloc::sync::Arc<sched::nt_object::NtRegistryE
 
 /// Status of an NT process creation whose new registry connection failed:
 /// the service refused or vanished, and a child without its own connection
-/// would have no registry at all.
-#[cfg(any(test, target_arch = "x86_64"))]
+/// would have no registry at all; a notification stream that cannot connect
+/// is refused the same way.
 pub const fn child_connection_status() -> u64 { STATUS_ACCESS_DENIED }
 
 #[cfg(test)]

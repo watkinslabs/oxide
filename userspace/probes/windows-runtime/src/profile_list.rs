@@ -31,13 +31,13 @@ pub fn entry(uid: u32, name: &str) -> (String, [(&'static str, Value); 2]) {
 /// Write the account's record through a machine registry session. # C: O(1) requests
 pub fn record(machine: &mut Client, uid: u32, name: &str) -> Result<(), String> {
     let (subkey, values) = entry(uid, name);
-    let key = match machine.create_path(Request::Create { root: Root::LocalMachine, subkey, options: 0, access: windows_registry::ntsec::access::KEY_READ | windows_registry::ntsec::access::KEY_WRITE, security: None, class: String::new() }) {
+    let key = match machine.create_path(Request::Create { root: Root::LocalMachine, subkey: subkey.into(), options: 0, access: windows_registry::ntsec::access::KEY_READ | windows_registry::ntsec::access::KEY_WRITE, security: None, class: windows_registry::Name::new() }) {
         Ok(Response::Created { handle: key, .. }) => key,
         other => return Err(format!("create profile record: {other:?}")),
     };
     let mut result = Ok(());
     for (name, value) in values {
-        match machine.execute(Request::Set { key, name: name.to_owned(), value }) {
+        match machine.execute(Request::Set { key, name: name.to_owned().into(), value }) {
             Ok(Response::Success) => {}
             other => { result = Err(format!("set {name}: {other:?}")); break; }
         }
@@ -53,17 +53,17 @@ pub fn register_hive(machine: &mut Client, uid: u32) -> Result<(), String> {
     use windows_registry::ntsec::access::{KEY_READ, KEY_WRITE};
     use windows_registry::registry_wire::{REG_LINK, REG_OPTION_CREATE_LINK, REG_OPTION_OPEN_LINK, SYMBOLIC_LINK_VALUE};
     let sid = account_sid(uid);
-    let create = Request::Create { root: Root::Users, subkey: sid.clone(), options: REG_OPTION_CREATE_LINK, access: KEY_READ | KEY_WRITE, security: None, class: String::new() };
+    let create = Request::Create { root: Root::Users, subkey: sid.clone().into(), options: REG_OPTION_CREATE_LINK, access: KEY_READ | KEY_WRITE, security: None, class: windows_registry::Name::new() };
     let key = match machine.execute(create) {
         Ok(Response::Created { handle, .. }) => handle,
-        Ok(Response::Failure(windows_registry::Error::NameCollision)) => match machine.execute(Request::Open { root: Root::Users, subkey: sid.clone(), access: KEY_READ | KEY_WRITE, options: REG_OPTION_OPEN_LINK }) {
+        Ok(Response::Failure(windows_registry::Error::NameCollision)) => match machine.execute(Request::Open { root: Root::Users, subkey: sid.clone().into(), access: KEY_READ | KEY_WRITE, options: REG_OPTION_OPEN_LINK }) {
             Ok(Response::Handle { handle, .. }) => handle,
             other => return Err(format!("open hive registration: {other:?}")),
         },
         other => return Err(format!("create hive registration: {other:?}")),
     };
     let target = format!(r"\Registry\User\{sid}").encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let result = match machine.execute(Request::Set { key, name: SYMBOLIC_LINK_VALUE.to_owned(), value: Value { kind: ValueType(REG_LINK), data: target } }) {
+    let result = match machine.execute(Request::Set { key, name: SYMBOLIC_LINK_VALUE.to_owned().into(), value: Value { kind: ValueType(REG_LINK), data: target } }) {
         Ok(Response::Success) => Ok(()),
         other => Err(format!("set hive registration: {other:?}")),
     };

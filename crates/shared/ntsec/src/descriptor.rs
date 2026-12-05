@@ -104,6 +104,16 @@ impl Descriptor {
             self.sacl = incoming.sacl.clone();
         }
     }
+
+    /// Replace every SID the descriptor names (owner, group, each ACE's)
+    /// for which `map` answers one; true when any changed. # C: O(ACEs)
+    pub fn map_sids(&mut self, map: impl Fn(&Sid) -> Option<Sid>) -> bool {
+        let mut changed = false;
+        let mut swap = |sid: &mut Sid| if let Some(new) = map(sid) { *sid = new; changed = true; };
+        for sid in [self.owner.as_mut(), self.group.as_mut()].into_iter().flatten() { swap(sid); }
+        for acl in [self.dacl.as_mut(), self.sacl.as_mut()].into_iter().flatten() { for ace in &mut acl.aces { swap(&mut ace.sid); } }
+        changed
+    }
 }
 
 impl Descriptor {

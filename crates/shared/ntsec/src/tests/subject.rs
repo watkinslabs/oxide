@@ -72,5 +72,31 @@ fn a_sid_prints_as_its_text_form() {
     use alloc::string::ToString;
     assert_eq!(sid::local_system().to_string(), "S-1-5-18");
     assert_eq!(sid::administrators().to_string(), "S-1-5-32-544");
-    assert_eq!(sid::unix_id(1000).to_string(), "S-1-5-21-1000");
+    assert_eq!(sid::unix_id(1000).to_string(), "S-1-5-21-0-0-0-1000");
+}
+
+/// A Unix id is a relative id of the local non-unique domain: five
+/// sub-authorities, the last the id, as the object server's user SID.
+#[test]
+fn a_unix_id_is_a_domain_relative_id() {
+    let user = sid::unix_id(1000);
+    assert_eq!((user.authority(), user.subs()), (sid::NT_AUTHORITY, &[21, 0, 0, 0, 1000][..]));
+    assert_eq!(user.to_vec().len(), 28);
+    assert_eq!(sid::upgrade_legacy_unix_id(&sid::Sid::new(sid::NT_AUTHORITY, &[21, 1000])), Some(user.clone()));
+    assert_eq!(sid::upgrade_legacy_unix_id(&user), None);
+    assert_eq!(sid::upgrade_legacy_unix_id(&sid::administrators()), None);
+    assert_eq!(sid::upgrade_legacy_unix_text("S-1-5-21-1000"), Some(user));
+    for other in ["S-1-5-21-0-0-0-1000", "S-1-5-21-", "S-1-5-21-x", "S-1-5-32-544", "S-1-5-21-99999999999"] { assert_eq!(sid::upgrade_legacy_unix_text(other), None, "{other}"); }
+}
+
+#[test]
+fn legacy_unix_sids_are_rewritten_in_a_descriptor() {
+    use crate::{Ace, Acl, Descriptor};
+    let legacy = sid::Sid::new(sid::NT_AUTHORITY, &[21, 1000]);
+    let mut sd = Descriptor { control: 0, owner: Some(legacy.clone()), group: Some(sid::local_system()), sacl: None,
+        dacl: Some(Acl::new(alloc::vec![Ace::allow(0, 1, legacy), Ace::allow(0, 1, sid::users())])) };
+    assert!(sd.map_sids(sid::upgrade_legacy_unix_id));
+    assert_eq!(sd.owner, Some(sid::unix_id(1000)));
+    assert_eq!(sd.dacl.as_ref().unwrap().aces.iter().map(|ace| ace.sid.clone()).collect::<alloc::vec::Vec<_>>(), [sid::unix_id(1000), sid::users()]);
+    assert!(!sd.map_sids(sid::upgrade_legacy_unix_id));
 }

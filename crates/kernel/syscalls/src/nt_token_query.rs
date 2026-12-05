@@ -111,24 +111,17 @@ fn pointed_sid(base: u64, head: usize, sid: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Actual encoded length of a fixed SID slot. # C: O(1)
-fn sid_bytes(slot: &[u8]) -> &[u8] {
-    let len = ntsec::sid::HEADER_BYTES + 4 * slot.get(1).copied().unwrap_or(0) as usize;
-    &slot[..len.min(slot.len())]
-}
-
 /// `TOKEN_GROUPS` with SIDs packed after the array, at `base`. # C: O(groups)
 pub(crate) fn groups_record(groups: &[sched::nt_object::NtTokenGroup], base: u64, mask: u32) -> Vec<u8> {
-    let groups: Vec<_> = groups.iter().copied().filter(|group| mask == 0 || group.attributes & mask != 0).collect();
+    let groups: Vec<_> = groups.iter().filter(|group| mask == 0 || group.attributes & mask != 0).map(|group| (group.sid.to_vec(), group.attributes)).collect();
     let mut sid_at = POINTER_BYTES + groups.len() * SID_AND_ATTRIBUTES_BYTES;
-    let total = sid_at + groups.iter().map(|group| sid_bytes(&group.sid).len()).sum::<usize>();
+    let total = sid_at + groups.iter().map(|(sid, _)| sid.len()).sum::<usize>();
     let mut bytes = vec![0u8; total];
     bytes[..4].copy_from_slice(&(groups.len() as u32).to_ne_bytes());
-    for (index, group) in groups.iter().enumerate() {
+    for (index, (sid, attributes)) in groups.iter().enumerate() {
         let entry = POINTER_BYTES + index * SID_AND_ATTRIBUTES_BYTES;
-        let sid = sid_bytes(&group.sid);
         bytes[entry..entry + 8].copy_from_slice(&base.wrapping_add(sid_at as u64).to_ne_bytes());
-        bytes[entry + 8..entry + 12].copy_from_slice(&group.attributes.to_ne_bytes());
+        bytes[entry + 8..entry + 12].copy_from_slice(&attributes.to_ne_bytes());
         bytes[sid_at..sid_at + sid.len()].copy_from_slice(sid);
         sid_at += sid.len();
     }
@@ -190,7 +183,7 @@ pub(crate) fn answer(token: Option<&NtToken>, class: u32, base: u64, length: u32
     };
     match class {
         TOKEN_USER => {
-            let mut bytes = pointed_sid(base, SID_AND_ATTRIBUTES_BYTES, sid_bytes(&token.user_sid()));
+            let mut bytes = pointed_sid(base, SID_AND_ATTRIBUTES_BYTES, &token.user_sid().to_vec());
             bytes[8..12].copy_from_slice(&0u32.to_ne_bytes());
             Answer::sized(bytes, length)
         }

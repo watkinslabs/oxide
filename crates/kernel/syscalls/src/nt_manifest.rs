@@ -52,6 +52,9 @@ mod nt_file_completion;
 pub(crate) mod nt_registry_policy;
 pub(crate) mod nt_registry_endpoint;
 pub(crate) mod nt_registry_exchange;
+// The registry notification stream: attach handshake, record reassembly,
+// ids fired before their watch registered.
+pub(crate) mod nt_registry_notify;
 pub(crate) mod nt_registry_reply;
 pub(crate) mod nt_registry_frames;
 pub(crate) mod nt_locale;
@@ -123,8 +126,9 @@ mod nt_heap_lock;
 mod nt_oem;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_exec;
-// Child registry connection; same caller and gating as nt_process_create.
-#[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
+// Registry service connections: a child's request connection (x86-64, as
+// nt_process_create) and every connection's notification stream.
+#[cfg(target_os = "oxide-kernel")]
 mod nt_registry_connect;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file;

@@ -13,7 +13,7 @@ fn store() -> (RegistryStore, std::path::PathBuf) {
     let _ = fs::remove_file(&path);
     (RegistryStore::open(&path, Hive::Machine).unwrap(), path)
 }
-fn create(subkey: &str, options: u32) -> Request { Request::Create { root: Root::LocalMachine, subkey: subkey.into(), options, access: MAX, security: None, class: String::new() } }
+fn create(subkey: &str, options: u32) -> Request { Request::Create { root: Root::LocalMachine, subkey: subkey.into(), options, access: MAX, security: None, class: Name::new() } }
 fn open(subkey: &str, options: u32) -> Request { Request::Open { root: Root::LocalMachine, subkey: subkey.into(), access: MAX, options } }
 fn handle(response: Response) -> KeyHandle {
     match response { Response::Handle { handle, .. } | Response::Created { handle, .. } => handle, other => panic!("expected a handle: {other:?}") }
@@ -42,7 +42,7 @@ fn a_name_through_a_link_reparses_to_the_target_and_the_rest() {
     let (mut store, path) = store();
     let link = make_link(&mut store);
     assert_eq!(store.execute(open(r"System\CurrentControlSet\Control", 0)), Response::Reparse { target: TARGET.into(), rest: "Control".into() });
-    assert_eq!(store.execute(open(r"System\CurrentControlSet", 0)), Response::Reparse { target: TARGET.into(), rest: String::new() }, "a last-element link is followed");
+    assert_eq!(store.execute(open(r"System\CurrentControlSet", 0)), Response::Reparse { target: TARGET.into(), rest: Name::new() }, "a last-element link is followed");
     assert_eq!(store.execute(create(r"System\CurrentControlSet\New", 0)), Response::Reparse { target: TARGET.into(), rest: "New".into() });
     assert!(matches!(store.execute(open(r"System\CurrentControlSet", registry_wire::REG_OPTION_OPEN_LINK)), Response::Handle { .. }), "the link itself");
     assert_eq!(store.execute(Request::OpenRelative { key: link, subkey: "Control".into(), access: MAX, options: 0 }),
@@ -81,11 +81,11 @@ fn a_link_survives_the_database_and_a_hive_transfer() {
     store.flush().unwrap();
     drop(store);
     let mut reopened = RegistryStore::open(&path, Hive::Machine).unwrap();
-    assert_eq!(reopened.execute(open(r"System\CurrentControlSet", 0)), Response::Reparse { target: TARGET.into(), rest: String::new() });
+    assert_eq!(reopened.execute(open(r"System\CurrentControlSet", 0)), Response::Reparse { target: TARGET.into(), rest: Name::new() });
     let system = handle(reopened.execute(open("System", 0)));
     let Response::Bytes(hive) = reopened.execute(Request::SaveHive { key: system }) else { panic!("save") };
     let mut copy = Registry::new(Hive::Machine);
-    copy.import_path(r"HKLM\Copy", &hive).unwrap();
-    assert!(copy.keys.get(&canonical(r"HKLM\Copy\CurrentControlSet")).unwrap().link);
+    copy.import_path(NameStr::new(r"HKLM\Copy"), &hive).unwrap();
+    assert!(copy.keys.get(&canonical(NameStr::new(r"HKLM\Copy\CurrentControlSet"))).unwrap().link);
     let _ = fs::remove_file(path);
 }

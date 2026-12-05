@@ -12,6 +12,9 @@ use super::{IoCancel, IoOwner};
 pub trait NtRegistryTransport: Send + Sync {
     /// Exchange one complete framed request. # C: transport; # Sleeps: yes
     fn transact(&self, frame: &[u8]) -> Option<Vec<u8>>;
+    /// The process connection the transport speaks on, whose notification
+    /// stream delivers this key's fired subscriptions. # C: O(1)
+    fn endpoint(&self) -> Option<Arc<super::NtRegistryEndpoint>> { None }
 }
 
 /// Terminal result of one pending registry notification.

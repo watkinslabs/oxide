@@ -13,10 +13,10 @@ impl Registry {
     /// This account hive without the `EXCLUDED` subtrees; no handle carries
     /// over. # C: O(N_keys × EXCLUDED)
     pub fn default_user(&self) -> Registry {
-        let excluded: Vec<String> = EXCLUDED.iter().map(|path| canonical(path)).collect();
+        let excluded: Vec<Name> = EXCLUDED.iter().map(|path| canonical(NameStr::new(path))).collect();
         let mut out = Registry::new(Hive::Account);
         for (identity, key) in &self.keys {
-            if excluded.iter().any(|root| identity == root || identity.starts_with(&format!("{root}\\"))) { continue; }
+            if excluded.iter().any(|root| identity == root || below(identity, root)) { continue; }
             out.keys.insert(identity.clone(), key.clone());
         }
         out

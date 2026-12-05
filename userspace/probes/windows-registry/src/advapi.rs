@@ -1,6 +1,6 @@
 //! Win32 registry operations backed by the canonical native service.
 
-use crate::{Client, Error, KeyHandle, Request, Response, Root, Value, ValueType, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
+use crate::{Client, Error, KeyHandle, Name, NameStr, Request, Response, Root, Value, ValueType, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
 pub const ERROR_SUCCESS: u32 = 0;
 pub const ERROR_FILE_NOT_FOUND: u32 = 2;
@@ -232,8 +232,8 @@ impl Advapi {
     fn create(&mut self, parent: u64, name: &[u16], access: u32) -> Result<KeyHandle, u32> {
         let subkey = crate::client::utf16_text(name).map_err(|_| ERROR_INVALID_PARAMETER)?;
         let request = match root(parent) {
-            Some(root) => Request::Create { root, subkey, options: 0, access, security: None, class: String::new() },
-            None => Request::CreateRelative { key: KeyHandle(parent), subkey, options: 0, access, security: None, class: String::new() },
+            Some(root) => Request::Create { root, subkey, options: 0, access, security: None, class: Name::new() },
+            None => Request::CreateRelative { key: KeyHandle(parent), subkey, options: 0, access, security: None, class: Name::new() },
         };
         match self.client.create_path(request) { Ok(Response::Handle { handle, .. } | Response::Created { handle, .. }) => Ok(handle), Ok(Response::Failure(error)) => Err(status_handle(error)), Ok(_) | Err(_) => Err(ERROR_GEN_FAILURE) }
     }
@@ -245,8 +245,8 @@ fn status(error: Error) -> u32 { match error { Error::MissingKey | Error::Missin
     Error::AlreadyServing => ERROR_GEN_FAILURE, Error::AccessDenied | Error::InvalidOwner => ERROR_ACCESS_DENIED, Error::ChildMustBeVolatile => ERROR_CHILD_MUST_BE_VOLATILE,
     Error::PrivilegeNotHeld => ERROR_PRIVILEGE_NOT_HELD, Error::InvalidSecurity => ERROR_INVALID_SECURITY_DESCR, Error::NameCollision => ERROR_ALREADY_EXISTS } }
 fn status_handle(error: Error) -> u32 { match error { Error::MissingKey => ERROR_INVALID_HANDLE, other => status(other) } }
-fn copy_name(value: &str, buffer: &mut [u16], length: &mut u32) -> u32 {
-    let encoded: Vec<u16> = value.encode_utf16().collect();
+fn copy_name(value: &NameStr, buffer: &mut [u16], length: &mut u32) -> u32 {
+    let encoded: Vec<u16> = value.to_utf16();
     if *length as usize <= encoded.len() { return ERROR_MORE_DATA; }
     if encoded.len() + 1 > buffer.len() { return ERROR_INVALID_PARAMETER; }
     buffer[..encoded.len()].copy_from_slice(&encoded); buffer[encoded.len()] = 0; *length = encoded.len() as u32; ERROR_SUCCESS

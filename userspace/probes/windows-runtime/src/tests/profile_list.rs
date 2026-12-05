@@ -22,10 +22,10 @@ fn machine(tag: &str, administrator: bool) -> (std::path::PathBuf, std::path::Pa
 
 #[test]
 fn the_sid_is_the_one_the_accounts_tokens_carry() {
-    assert_eq!(account_sid(1000), "S-1-5-21-1000");
-    assert_eq!(account_sid(0), "S-1-5-21-0");
+    assert_eq!(account_sid(1000), "S-1-5-21-0-0-0-1000");
+    assert_eq!(account_sid(0), "S-1-5-21-0-0-0-0");
     let (key, values) = entry(1000, "oxide");
-    assert_eq!(key, r"Software\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-21-1000");
+    assert_eq!(key, r"Software\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-21-0-0-0-1000");
     assert_eq!(values[0].0, "ProfileImagePath");
     assert_eq!(values[0].1.data, r"C:\users\oxide".encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
     assert_eq!((values[1].0, values[1].1.kind, values[1].1.data.as_slice()), ("Flags", ValueType::Dword, &[0u8, 0, 0, 0][..]));
@@ -37,7 +37,7 @@ fn root_records_the_profile_and_an_account_cannot() {
     let mut client = Client::connect(&socket).unwrap();
     record(&mut client, 1000, "oxide").unwrap();
     let (subkey, values) = entry(1000, "oxide");
-    let Ok(Response::Handle { handle: key, .. }) = client.execute(Request::Open { root: Root::LocalMachine, subkey, access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, options: 0 }) else { panic!("record missing") };
+    let Ok(Response::Handle { handle: key, .. }) = client.execute(Request::Open { root: Root::LocalMachine, subkey: subkey.into(), access: windows_registry::ntsec::access::MAXIMUM_ALLOWED, options: 0 }) else { panic!("record missing") };
     for (name, value) in values { assert_eq!(client.execute(Request::Query { key, name: name.into() }).unwrap(), Response::Value(value)); }
     std::fs::remove_dir_all(base).unwrap();
     // Not the administrator: the machine hive refuses the record.
@@ -53,9 +53,9 @@ fn the_account_is_registered_in_the_user_hive_list_as_a_link_to_its_hive() {
     let mut client = Client::connect(&socket).unwrap();
     record(&mut client, 1000, "oxide").unwrap();
     record(&mut client, 1000, "oxide").unwrap();
-    let open = |options| Request::Open { root: Root::Users, subkey: account_sid(1000), access: windows_registry::ntsec::access::KEY_READ, options };
+    let open = |options| Request::Open { root: Root::Users, subkey: account_sid(1000).into(), access: windows_registry::ntsec::access::KEY_READ, options };
     assert!(matches!(client.execute(open(REG_OPTION_OPEN_LINK)), Ok(Response::Handle { .. })), "the registration itself");
-    assert_eq!(client.execute(open(0)).unwrap(), Response::Reparse { target: format!(r"\Registry\User\{}", account_sid(1000)), rest: String::new() });
+    assert_eq!(client.execute(open(0)).unwrap(), Response::Reparse { target: format!(r"\Registry\User\{}", account_sid(1000)).into(), rest: windows_registry::Name::new() });
     let Ok(Response::Keys(keys)) = client.execute(Request::EnumKeys { key: windows_registry::Registry::root_handle(Root::Users) }) else { panic!("enumerate") };
     assert_eq!(keys, vec![".Default".to_string(), account_sid(1000)]);
     let _ = std::fs::remove_dir_all(base);

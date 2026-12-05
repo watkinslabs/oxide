@@ -52,7 +52,7 @@ mod token;
 mod wait_block;
 
 pub use activation::NtActivationContext;
-pub use debug::{attach as debug_attach, close as debug_close, debug_object, debugs_children, detach as debug_detach, generate as debug_generate,
+pub use debug::{resume_delayed_debug_events, attach as debug_attach, close as debug_close, debug_object, debugs_children, detach as debug_detach, generate as debug_generate,
     place_new_process as debug_place_new_process, set_debug_children, DebugData, DebugError, DebugLink, Effects as DebugEffects, NtDebugEvent,
     NtDebugObject, Taken as DebugTaken, WaitResult as DebugWait, DBG_CONTINUE, DBG_EXCEPTION_HANDLED, DBG_EXCEPTION_NOT_HANDLED, DBG_IDLE,
     DBG_REPLY_LATER, DBG_REPLY_PENDING, DEBUG_KILL_ON_CLOSE};
@@ -88,7 +88,7 @@ pub use timer::{NtTimer, TimerApc, TimerClock, TIMEOUT_INFINITE};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub use select::acquire as acquire_mutant;
 pub use select::{earliest as earliest_deadline, waitable, Satisfied, Select, SelectOp, SelectOutcome, WaitSlot};
-pub use token::{allocate_luid, effective_token, inherit_process_token, process_token, set_process_token, set_thread_token, sid_for_id, thread_token,
+pub use token::{allocate_luid, effective_token, inherit_process_token, process_token, set_process_token, set_thread_token, thread_token,
     BadImpersonationLevel, NtToken, NtTokenGroup, NtTokenPrivilege, TokenKind, SECURITY_ANONYMOUS, SECURITY_DELEGATION, SECURITY_IDENTIFICATION,
     SECURITY_IMPERSONATION, TOKEN_ELEVATION_TYPE_DEFAULT, TOKEN_ELEVATION_TYPE_FULL, TOKEN_ELEVATION_TYPE_LIMITED};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
