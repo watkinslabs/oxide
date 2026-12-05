@@ -102,15 +102,18 @@ pub(crate) fn startup_events(group: &sched::thread_group::ThreadGroup) {
     let Some(mm) = leader.clone_mm() else { return; };
     let members = sched::live::nt_suspend::process_members(leader.tgid.load(Ordering::Acquire));
     let Some(first) = members.first().cloned() else { return; };
-    let modules: Vec<(u64, u32)> = elf_load::pe_modules::with_modules(mm.root_pa(), |list| list.iter().map(|module| (module.base, module.size)).collect());
+    // Each image's event carries the file it was read from, which the
+    // debugger receives as a new read handle.
+    let modules: Vec<(u64, Option<vfs::FileRef>)> = elf_load::pe_modules::with_modules(mm.root_pa(),
+        |list| list.iter().map(|module| (module.base, module.file.as_ref().map(|file| file.0.clone()))).collect());
     let mut effects = DebugEffects::default();
-    if let Some(&(base, _)) = modules.first() {
+    if let Some((base, file)) = modules.first().cloned() {
         let (debug_offset, debug_size, entry) = image_header(&mm, base);
-        obj::debug_generate(&first, DebugData::CreateProcess { base, start: base.wrapping_add(u64::from(entry)), debug_offset, debug_size, file: None }, &mut effects);
+        obj::debug_generate(&first, DebugData::CreateProcess { base, start: base.wrapping_add(u64::from(entry)), debug_offset, debug_size, file }, &mut effects);
     }
-    for &(base, _) in modules.iter().skip(1) {
+    for (base, file) in modules.iter().skip(1).cloned() {
         let (debug_offset, debug_size, _) = image_header(&mm, base);
-        obj::debug_generate(&first, DebugData::LoadDll { base, debug_offset, debug_size, name: 0, file: None }, &mut effects);
+        obj::debug_generate(&first, DebugData::LoadDll { base, debug_offset, debug_size, name: 0, file }, &mut effects);
     }
     for thread in members.iter().skip(1) { obj::debug_generate(thread, DebugData::CreateThread { start: thread.nt_start_address() }, &mut effects); }
     effects.apply();
@@ -142,6 +145,7 @@ pub(crate) fn image_mapped(task: &Arc<Task>, mm: &vmm::AddressSpace, base: u64, 
 }
 
 /// Whether `task`'s process is being debugged. # C: O(1)
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn is_debugged(task: &Arc<Task>) -> bool { obj::debug_object(&task.thread_group).is_some() }
 
 /// Report a first- or second-chance exception and wait until a debugger

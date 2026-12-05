@@ -267,10 +267,7 @@ pub(crate) fn at_flags(bprm: &elf_load::binprm::Binprm<ExecImage>) -> u64 {
 pub(crate) fn open_execfd(bprm: &elf_load::binprm::Binprm<ExecImage>) -> Result<Option<vfs::FileRef>, i64> {
     if !bprm.have_execfd { return Ok(None); }
     let vp = bprm.executable.as_ref().and_then(|e| e.vp.as_ref()).ok_or(-(Errno::Enoexec.as_i32() as i64))?;
-    let cred = sched::live::current().and_then(|task| crate::pathresolve::file_cred_for(&task))
-        .ok_or(-(Errno::Eacces.as_i32() as i64))?;
-    vfs::file::open_file_path(vp, vfs::OpenFlags::O_RDONLY, cred, None)
-        .map(Some).map_err(crate::namei_common::errno_from_vfs)
+    image_file(vp).map(Some)
 }
 
 /// Install the binary's descriptor after close-on-exec ran, without
@@ -290,11 +287,17 @@ pub(crate) fn install_execfd(cur: &sched::Task, file: Option<vfs::FileRef>) -> R
 /// rather than private memory with nothing behind them.
 /// # C: O(1)
 pub(crate) fn image_backing(vp: &vfs::VfsPath) -> Result<alloc::sync::Arc<dyn vmm::FileBacking>, i64> {
-    let cred = sched::live::current().and_then(|task| crate::pathresolve::file_cred_for(task))
-        .ok_or(-(Errno::Eacces.as_i32() as i64))?;
-    let file = vfs::file::open_file_path(&vp, vfs::OpenFlags::O_RDONLY, cred, None).map_err(crate::namei_common::errno_from_vfs)?;
+    let file = image_file(vp)?;
     let path = file.dentry().dentry_path(None);
     Ok(crate::mmap_file::InodeFileBacking::new(file, path.into_bytes()))
+}
+
+/// A read-only open of an image file under the caller's credentials.
+/// # C: O(1)
+pub(crate) fn image_file(vp: &vfs::VfsPath) -> Result<vfs::FileRef, i64> {
+    let cred = sched::live::current().and_then(|task| crate::pathresolve::file_cred_for(task))
+        .ok_or(-(Errno::Eacces.as_i32() as i64))?;
+    vfs::file::open_file_path(vp, vfs::OpenFlags::O_RDONLY, cred, None).map_err(crate::namei_common::errno_from_vfs)
 }
 
 /// Open the pathname a PT_INTERP names through the same `do_open_execat` gate

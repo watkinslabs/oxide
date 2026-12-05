@@ -84,20 +84,32 @@ fn stage_runtime(available: &HashMap<Vec<u8>, PathBuf>, component_paths: &[PathB
     Ok(modules)
 }
 
+/// Read a file through one open, close-on-exec descriptor and keep it: the
+/// handoff names that descriptor as the file the bytes came from.
+/// # C: O(file bytes)
+pub(crate) fn read_file(path: &Path) -> std::io::Result<(Vec<u8>, fs::File)> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut blob = Vec::new();
+    file.read_to_end(&mut blob)?;
+    Ok((blob, file))
+}
+
 /// Read and parse one admitted module; an admitted component's snapshot wins
 /// over a reread of its path. # C: O(module bytes)
 fn read_module(path: &Path, component_paths: &[PathBuf], component_images: &[Box<[u8]>]) -> Result<ModuleBuffer, BuildError> {
-    let blob = if let Some((_, image)) = component_paths.iter().zip(component_images).find(|(admitted, _)| admitted.as_path() == path) {
-        image.to_vec()
+    let (blob, file) = if let Some((_, image)) = component_paths.iter().zip(component_images).find(|(admitted, _)| admitted.as_path() == path) {
+        (image.to_vec(), None)
     } else {
-        fs::read(path).map_err(|error| {
+        let (blob, file) = read_file(path).map_err(|error| {
             eprintln!("windows-runtime: read {}: {error}", path.display()); BuildError::Io(error)
-        })?
+        })?;
+        (blob, Some(file))
     };
     validate_size(blob.len() as u64)?;
     pe::parse(&blob).map_err(|error| BuildError::InvalidModule { path: path.to_path_buf(), error })?;
     let name = path.file_name().ok_or(BuildError::InvalidUtf8Path)?.as_bytes();
-    Ok(ModuleBuffer { name: name.to_vec().into_boxed_slice(), image: blob.into_boxed_slice() })
+    Ok(ModuleBuffer { name: name.to_vec().into_boxed_slice(), image: blob.into_boxed_slice(), file })
 }
 
 /// Walk the root's static and delayed dependencies through `available`.

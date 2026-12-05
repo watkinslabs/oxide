@@ -42,7 +42,7 @@ fn the_handover_maps_two_images_and_enters_the_runtimes_initialization_thunk() {
     let stack_top = stack_base + stack_bytes as u64;
 
     syscall::nt::ordinals::clear();
-    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack_base, stack_top, TEST_SELECTORS)
+    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack_base, stack_top, TEST_SELECTORS, ImageFiles::default())
         .expect("the runtime handover must load");
 
     // Exactly two images: the executable and the runtime module. The graph the
@@ -100,7 +100,7 @@ fn the_handover_maps_two_images_and_enters_the_runtimes_initialization_thunk() {
 fn a_catalog_without_the_runtime_module_cannot_hand_over() {
     let Some(exe) = staged("notepad.exe") else { return };
     let as_ = vmm::AddressSpace::new(0x100_000).expect("address space must initialize");
-    assert!(load(&exe, b"not a PE image", &as_, &input(), &process_env::NtProcessParameters::default_for(), 0, 0, TEST_SELECTORS).is_err());
+    assert!(load(&exe, b"not a PE image", &as_, &input(), &process_env::NtProcessParameters::default_for(), 0, 0, TEST_SELECTORS, ImageFiles::default()).is_err());
 }
 
 
@@ -132,7 +132,7 @@ fn the_handover_fills_the_runtime_modules_dispatcher_slots_in_the_mapped_image()
     let stack = as_.mmap(None, stack_bytes, VmaProt::READ | VmaProt::WRITE, VmaFlags::PRIVATE,
         VmaBacking::Anonymous, false).expect("thread stack must map");
     syscall::nt::ordinals::clear();
-    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS)
+    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS, ImageFiles::default())
         .expect("the runtime handover must load");
     let root = as_.root_pa();
     let support = crate::elf_modules::nt_support(root).expect("the handover must publish a support region");
@@ -171,7 +171,7 @@ fn the_runtime_finds_its_own_module_handle_by_querying_its_text() {
     let stack = as_.mmap(None, stack_bytes, VmaProt::READ | VmaProt::WRITE, VmaFlags::PRIVATE,
         VmaBacking::Anonymous, false).expect("thread stack must map");
     syscall::nt::ordinals::clear();
-    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS)
+    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS, ImageFiles::default())
         .expect("the runtime handover must load");
 
     // The module's own initialisation derives its module handle by querying
@@ -218,7 +218,7 @@ fn the_handover_publishes_both_images_in_the_pe_registry() {
         VmaBacking::Anonymous, false).expect("thread stack must map");
     syscall::nt::ordinals::clear();
     crate::pe_modules::clear(as_.root_pa());
-    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS)
+    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS, ImageFiles::default())
         .expect("the runtime handover must load");
 
     let bases = crate::pe_modules::with_modules(as_.root_pa(),
@@ -239,6 +239,38 @@ fn the_handover_publishes_both_images_in_the_pe_registry() {
     syscall::nt::ordinals::clear();
 }
 
+/// Each image's record names the file it was read from, which the debug
+/// events for that image hand the debugger; the reference opens a new handle
+/// on the file a view was mapped from.
+#[test]
+fn each_image_record_names_the_file_it_was_read_from() {
+    let _guard = crate::nt_ordinals::TABLE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (Some(exe), Some(runtime_blob)) = (staged("notepad.exe"), staged("ntdll.dll")) else { return };
+    let file = |ino: u64| {
+        let inode = vfs::InodeBuilder::new(ino, vfs::mk_mode(vfs::FileType::Regular, 0o644),
+            vfs::default_inode_ops(), vfs::default_file_ops()).build();
+        let dentry = vfs::dentry::Dentry::new_root(inode.clone());
+        vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDONLY)
+    };
+    let (image_file, runtime_file) = (file(71), file(72));
+    let as_ = vmm::AddressSpace::new(0x100_500).expect("address space must initialize");
+    let stack_bytes = 0x20_000usize;
+    let stack = as_.mmap(None, stack_bytes, VmaProt::READ | VmaProt::WRITE, VmaFlags::PRIVATE,
+        VmaBacking::Anonymous, false).expect("thread stack must map");
+    syscall::nt::ordinals::clear();
+    crate::pe_modules::clear(as_.root_pa());
+    let files = ImageFiles { image: Some(image_file.clone()), runtime: Some(runtime_file.clone()) };
+    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS, files)
+        .expect("the runtime handover must load");
+    let named = |base: u64| crate::pe_modules::with_modules(as_.root_pa(),
+        |modules| modules.iter().find(|module| module.base == base).and_then(|module| module.file.clone()));
+    assert!(named(handover.image.base).is_some_and(|f| alloc::sync::Arc::ptr_eq(&f.0, &image_file)));
+    assert!(named(handover.runtime.base).is_some_and(|f| alloc::sync::Arc::ptr_eq(&f.0, &runtime_file)));
+    crate::pe_modules::clear(as_.root_pa());
+    crate::elf_modules::clear(as_.root_pa());
+    syscall::nt::ordinals::clear();
+}
+
 #[test]
 fn the_published_startup_record_carries_the_selectors_the_caller_named() {
     // The record is a return frame, and the resume path checks its selectors
@@ -253,7 +285,7 @@ fn the_published_startup_record_carries_the_selectors_the_caller_named() {
     let stack = as_.mmap(None, stack_bytes, VmaProt::READ | VmaProt::WRITE, VmaFlags::PRIVATE,
         VmaBacking::Anonymous, false).expect("thread stack must map");
     syscall::nt::ordinals::clear();
-    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS)
+    let handover = load(&exe, &runtime_blob, &as_, &input(), &process_env::NtProcessParameters::default_for(), stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS, ImageFiles::default())
         .expect("the runtime handover must load");
     let at16 = |off: usize| u16::from_le_bytes(handover.context_image[off..off + 2].try_into().unwrap());
     assert_eq!(at16(nt_context::CTX_SEG_CS), TEST_SELECTORS.cs);
@@ -273,7 +305,7 @@ fn the_handover_publishes_the_callers_console_and_standard_handles() {
     let params = process_env::NtProcessParameters { console_handle: u64::MAX, standard_handles: [0x14, 0x18, 0x1c],
         ..process_env::NtProcessParameters::default_for() };
     syscall::nt::ordinals::clear();
-    let handover = load(&exe, &runtime_blob, &as_, &input(), &params, stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS)
+    let handover = load(&exe, &runtime_blob, &as_, &input(), &params, stack.as_u64(), stack.as_u64() + stack_bytes as u64, TEST_SELECTORS, ImageFiles::default())
         .expect("the runtime handover must load");
     assert_eq!(process_env::process_console_handles(&as_, &handover.environment), Some((u64::MAX, [0x14, 0x18, 0x1c])));
 }

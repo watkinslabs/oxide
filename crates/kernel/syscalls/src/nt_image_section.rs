@@ -32,7 +32,7 @@ pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, file_ac
 /// span at its own relative address under its own protection. Returns the
 /// status the view carries: a view away from the preferred base is reported,
 /// not refused. # C: O(SizeOfImage)
-pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, requested: Option<hal::UserVirtAddr>, view_file: Option<vmm::VmaFileRef>)
+pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, requested: Option<hal::UserVirtAddr>, view_file: Option<vmm::VmaFileRef>, file: Option<vfs::FileRef>)
     -> Result<(hal::UserVirtAddr, usize, u64), u64> {
     let len = image.size();
     let placement = match requested {
@@ -60,7 +60,8 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, request
     // queries answer from the same records.
     elf_load::pe_modules::append(mm, elf_load::pe_modules::PeRuntimeModule {
         base: mapped.as_u64(), size: len as u32,
-        exception_rva: 0, exception_size: 0, exception_functions: Vec::new() });
+        exception_rva: 0, exception_size: 0, exception_functions: Vec::new(),
+        file: file.map(elf_load::pe_modules::ImageFile) });
     Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()))))
 }
 

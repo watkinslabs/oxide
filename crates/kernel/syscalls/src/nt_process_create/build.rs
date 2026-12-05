@@ -43,8 +43,14 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     // A child is loaded by the runtime module its parent's launch staged; a
     // process with no catalog has no loader to give it.
     let Some(module_catalog) = catalog.as_deref() else { return Err(INVALID_PARAMETER); };
+    // The child's image is the file just opened; its runtime module is the
+    // file the parent's launch read it from.
+    let files = elf_load::pe_runtime_loader::ImageFiles {
+        image: vp.as_ref().and_then(|vp| crate::execve_common::image_file(vp).ok()),
+        runtime: cur.thread_group.nt_runtime_file.lock().clone(),
+    };
     let Ok(prepared) = crate::pe_exec::prepare_pe_process(cur, image_path.as_bytes(), &blob,
-        Some(command.as_str()), &environment_refs, Some(&params), vp.as_ref(), module_catalog, tid, tid, false, bootstrap.as_deref()) else { return Err(INVALID_PARAMETER); };
+        Some(command.as_str()), &environment_refs, Some(&params), vp.as_ref(), module_catalog, tid, tid, false, bootstrap.as_deref(), files) else { return Err(INVALID_PARAMETER); };
     let Ok(continuation) = crate::pe_exec::PeLaunchContinuation::new(prepared) else { return Err(INVALID_PARAMETER); };
     // A resolved VfsPath is the proof that this request's image name is also a
     // real host pathname; without one the bytes came from the rootfs blob and
@@ -102,6 +108,7 @@ fn assemble_child(cur: &sched::Task, tid: u32, continuation: crate::pe_exec::PeL
     child.thread_group.set_nt_thread_start(prepared.process.thread_start);
     super::identity::publish(&child, crate::nt_process_naming::comm_of(identity.image_path), identity.host_path, identity.command);
     if let Some(catalog) = catalog { child.thread_group.set_nt_module_catalog(catalog); }
+    *child.thread_group.nt_runtime_file.lock() = cur.thread_group.nt_runtime_file.lock().clone();
     child.thread_group.set_nt_bootstrap(bootstrap);
     child.thread_group.set_nt_unixlib_search(unixlib_search);
     child.thread_group.set_nt_registry_endpoint(registry);

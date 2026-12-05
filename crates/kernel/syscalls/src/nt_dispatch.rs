@@ -706,7 +706,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 // whole image extent and cannot start part-way into it.
                 if let Some(image) = section.image() {
                     if offset != 0 { return STATUS_INVALID_PARAMETER; }
-                    let (mapped, len, status) = match crate::nt_image_section::map_view(&mm, &image, requested, section.view_file()) {
+                    let (mapped, len, status) = match crate::nt_image_section::map_view(&mm, &image, requested, section.view_file(), section.file()) {
                         Ok(view) => view,
                         Err(status) => return status,
                     };

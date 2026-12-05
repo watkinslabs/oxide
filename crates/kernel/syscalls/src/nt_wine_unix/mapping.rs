@@ -128,7 +128,8 @@ pub(super) fn server_map_image_view(args: u64, table: &sched::nt_object::NtHandl
     // shares the address space.
     elf_load::pe_modules::append(&mm, elf_load::pe_modules::PeRuntimeModule {
         base: mapped.as_u64(), size: mapped_size as u32,
-        exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new() });
+        exception_rva: 0, exception_size: 0, exception_functions: alloc::vec::Vec::new(),
+        file: section.file().map(elf_load::pe_modules::ImageFile) });
     if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::image_mapped(&task, &mm, mapped.as_u64(), section.file()); }
     server_reply(args, STATUS_SUCCESS)
 }
