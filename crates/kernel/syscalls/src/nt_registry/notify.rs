@@ -46,8 +46,12 @@ pub(super) fn notify_change_key(call: NtCall) -> u64 {
         sched::nt_object::RegistryWatchEnd::Notification => delivery.deliver(STATUS_SUCCESS as u32, 0, &[]),
         sched::nt_object::RegistryWatchEnd::Status(status) => { delivery.deliver(status, 0, &[]); let _ = transport.transact(&unsubscribe); }
     })));
-    let mut watched = WATCHED.lock(); watched.retain(|entry| entry.strong_count() != 0);
-    if !watched.iter().any(|entry| core::ptr::eq(entry.as_ptr(), Arc::as_ptr(&object))) { watched.push(Arc::downgrade(&object)); }
+    {
+        // The index guard is a spinlock: it must be gone before a synchronous
+        // request sleeps on its private event below.
+        let mut watched = WATCHED.lock(); watched.retain(|entry| entry.strong_count() != 0);
+        if !watched.iter().any(|entry| core::ptr::eq(entry.as_ptr(), Arc::as_ptr(&object))) { watched.push(Arc::downgrade(&object)); }
+    }
     if mode == crate::nt_registry_policy::NotifyEvent::Caller { return STATUS_PENDING; }
     // SAFETY: NT dispatch is process context holding no spinlock; the Arc
     // keeps this private event alive for the complete wait.
