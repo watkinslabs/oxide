@@ -8,10 +8,11 @@ impl Owner for Current {
         let cur=sched::live::current().filter(|c|c.is_nt_personality()&&c.tid as u64==p.tid)?;
         let id=WindowId::from_raw(p.hwnd)?;
         let mut entries=GUI.lock();let entry=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-        if entry.state.get(id)?.owner_tid!=p.tid{return None;}
-        entry.state.validate_paint_session(id,p.dc).ok()?;
-        entry.state.finish_paint_erase(id,p.dc,erase).ok()?;
-        entry.state.paint_rect(id).ok()
+        if entry.windows.lock().get(id)?.owner_tid!=p.tid{return None;}
+        entry.windows.lock().validate_paint_session(id,p.dc).ok()?;
+        entry.windows.lock().finish_paint_erase(id,p.dc,erase).ok()?;
+        let value = entry.windows.lock().paint_rect(id).ok();
+        value
     }
     fn copy(&mut self,destination:u64,bytes:&[u8])->bool{uaccess::copy_to_user(destination,bytes).is_ok()}
     fn retain(&mut self,p:Prepared)->bool{
@@ -22,7 +23,7 @@ impl Owner for Current {
     fn abort(&mut self,p:Prepared){
         let Some(cur)=sched::live::current()else{return;};let Some(id)=WindowId::from_raw(p.hwnd)else{return;};
         let mut entries=GUI.lock();let Some(entry)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return;};
-        if entry.state.get(id).is_some_and(|record|record.owner_tid==p.tid){let _=entry.state.end_paint_session(id,p.dc);}
+        let mut state=entry.windows.lock();if state.get(id).is_some_and(|record|record.owner_tid==p.tid){let _=state.end_paint_session(id,p.dc);}
     }
     fn delete(&mut self,handle:u32){let _=crate::nt_gdi::delete_paint_dc_current(handle);}
 }
@@ -46,13 +47,13 @@ pub(crate) fn begin_with(hwnd:u32,dc:u32,destination:u64,kernel:bool,nc_region:u
         if !prepared.valid(){return None;}
         let cur=sched::live::current().filter(|c|c.is_nt_personality())?;let id=WindowId::from_raw(hwnd)?;
         let entries=GUI.lock();let entry=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-        if entry.state.get(id)?.owner_tid!=tid{return None;}
-        let session=entry.state.validate_paint_session(id,dc).ok()?;
-        let region=entry.state.paint_region(id).ok()?;
+        if entry.windows.lock().get(id)?.owner_tid!=tid{return None;}
+        let session=entry.windows.lock().validate_paint_session(id,dc).ok()?;
+        let region=entry.windows.lock().paint_region(id).ok()?;
         // Nonclient damage requires the owner's real region (or validated whole-window sentinel).
         if session.nonclient&&!session.region.is_empty()&&nc_region==0{return None;}
         if session.nonclient&&nc_region==1{
-            let bounds=entry.state.rect(id)?;let client=entry.state.get(id)?.client_rect.unwrap_or(bounds);
+            let (bounds,client)={let state=entry.windows.lock();let bounds=state.rect(id)?;let client=state.get(id)?.client_rect.unwrap_or(bounds);(bounds,client)};
             let frame=WindowRect{left:bounds.left.checked_sub(client.left)?,top:bounds.top.checked_sub(client.top)?,
                 right:bounds.right.checked_sub(client.left)?,bottom:bounds.bottom.checked_sub(client.top)?};
             if !whole_window_covered(&session.region,frame){return None;}

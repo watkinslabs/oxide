@@ -36,10 +36,20 @@ pub(crate) fn hook_by_handle(handle: u32) -> Option<Hook> { HOOKS.lock().registr
 /// Count of hooks one thread would run in a chain. # C: O(N_threads + N_hooks)
 pub(crate) fn hook_chain_count(id: i32, caller: HookThread) -> usize { HOOKS.lock().registry.chain_count(id, caller) }
 
-/// The hook that follows the one being called, in the same chain, and
-/// whether the one being called is Unicode. # C: O(N_threads + N_hooks)
-pub(crate) fn hook_next(current: u32, caller: HookThread) -> Option<(Hook, bool)> {
+/// Hook `handle`'s procedure starts on `thread`; `false` when it cannot be
+/// recorded. # C: O(1) amortised
+pub(crate) fn hook_enter(thread: u64, handle: u32) -> bool { HOOKS.lock().enter(thread, handle) }
+
+/// The innermost hook procedure running on `thread` returned. # C: O(N_running)
+pub(crate) fn hook_leave(thread: u64) { HOOKS.lock().leave(thread); }
+
+/// The hook that follows the one `caller` is running now, in the same
+/// chain, and whether the running one is Unicode. CallNextHookEx names a
+/// hook handle, but the walk continues from the running hook whatever it
+/// names (NULL included). # C: O(N_running + N_threads + N_hooks)
+pub(crate) fn hook_next(caller: HookThread) -> Option<(Hook, bool)> {
     let state = HOOKS.lock();
+    let current = state.running(caller.thread)?;
     let registry = &state.registry;
     let hook = registry.get(current)?;
     let (id, event, unicode) = (hook.id, hook.event_min, hook.unicode);

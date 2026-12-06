@@ -14,5 +14,8 @@ klog    = { path = "../../shared/klog" }
 selinux = { path = "../selinux" }
 sync    = { path = "../../shared/sync" }
 
+[dev-dependencies]
+selinux = { path = "../selinux", features = ["test-policy"] }
+
 [lints]
 workspace = true

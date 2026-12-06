@@ -19,7 +19,7 @@ impl WindowManager {
     /// Record that a thread read its own message queue. # C: O(N_threads)
     pub fn note_queue_access(&mut self, tid: u64, now_ns: u64) {
         if let Some((_, queue)) = self.queues.iter_mut().find(|(owner, _)| *owner == tid) { queue.note_access(now_ns); }
-        else { let mut queue = MessageQueue::default(); queue.note_access(now_ns); self.queues.push((tid, queue)); }
+        else { let mut queue = self.new_queue(); queue.note_access(now_ns); self.queues.push((tid, queue)); }
     }
 
     /// A thread with no queue has nothing waiting and is not hung. # C: O(N_threads)

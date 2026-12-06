@@ -14,7 +14,7 @@ struct Lock<T>(Mutex<T>);
 impl<T> Lock<T>{fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}}
 mod nt_window{
     use super::*;
-    pub struct Entry{pub group:Weak<()>,pub state:WindowManager}
+    pub struct Entry{pub group:Weak<()>,pub windows:ipc::win32_window::WindowView}
     pub static GUI:Lock<Vec<Entry>>=Lock(Mutex::new(Vec::new()));
     pub mod paint_callbacks{
         use super::*;
@@ -45,7 +45,7 @@ mod nt_gdi{
     use super::*;
     pub fn get_dc_ex_for_current(hwnd:u32,region:u32,flags:u32)->u64{
         if *FAIL_CREATE.lock().unwrap(){return 0;}
-        let c={let entries=nt_window::GUI.lock();entries[0].state.dc_lease_context(WindowId::from_raw(hwnd).unwrap(),flags).unwrap()};
+        let c={let entries=nt_window::GUI.lock();let c=entries[0].windows.lock().dc_lease_context(WindowId::from_raw(hwnd).unwrap(),flags).unwrap();c};
         let mut gdi=GDI.lock().unwrap();let backing=gdi.acquire_window_dc(c.backing_hwnd,c.backing_width,c.backing_height).unwrap();
         gdi.acquire_dc_lease(win32_gdi::DcLeaseRequest{hwnd,backing_hwnd:c.backing_hwnd,backing,origin:c.origin,
             screen_origin:c.screen_origin,width:c.logical_width,height:c.logical_height,visible:c.visible,
@@ -79,7 +79,7 @@ fn setup()->(u32,u32){
     let region=PaintRegion::from_rects(&[WindowRect{left:0,top:0,right:1,bottom:1},WindowRect{left:3,top:3,right:4,bottom:4}]).unwrap();
     state.redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE|RDW_FRAME,false).unwrap();
     let group=live::current().unwrap().thread_group.clone();
-    *nt_window::GUI.lock()=vec![nt_window::Entry{group:Arc::downgrade(&group),state}];
+    *nt_window::GUI.lock()=vec![nt_window::Entry{group:Arc::downgrade(&group),windows:ipc::win32_window::WindowView::private(state)}];
     let mut g=GDI.lock().unwrap();let backing=g.acquire_window_dc(id.raw(),8,8).unwrap();g.fill_rect(backing,Rect{left:0,top:0,right:8,bottom:8},0x123456).unwrap();
     (id.raw(),backing)
 }
@@ -99,14 +99,14 @@ fn erase_live_retains_only_exact_pixels_keeps_damage_and_releases_resources(){
     }}
     assert!(g.validate_dc(p.dc).is_err());for h in [p.nc_region,p.client_region]{assert!(!g.contains_object(h));}drop(g);
     let id=WindowId::from_raw(hwnd).unwrap();let entries=nt_window::GUI.lock();
-    assert!(entries[0].state.paint_session(id).is_err());assert!(entries[0].state.erase_damage(id).unwrap().delayed_erase);
-    assert!(entries[0].state.pending_paint_message(7).is_some());
+    assert!(entries[0].windows.lock().paint_session(id).is_err());assert!(entries[0].windows.lock().erase_damage(id).unwrap().delayed_erase);
+    assert!(entries[0].windows.lock().pending_paint_message(7).is_some());
 }
 #[test]
 fn erase_live_failed_preparation_preserves_flags_and_cancel_releases_owned_handles(){
     let _serial=SERIAL.lock().unwrap();let(hwnd,_)=setup();*FAIL_CREATE.lock().unwrap()=true;
     assert_eq!(redraw::erase::begin_for_current(hwnd),0);
-    assert!(nt_window::GUI.lock()[0].state.erase_damage(WindowId::from_raw(hwnd).unwrap()).unwrap().erase);
+    assert!(nt_window::GUI.lock()[0].windows.lock().erase_damage(WindowId::from_raw(hwnd).unwrap()).unwrap().erase);
     *FAIL_CREATE.lock().unwrap()=false;assert_eq!(redraw::erase::begin_for_current(hwnd),PARKED);
     let(_,p)=PENDING.lock().unwrap().take().unwrap();assert_eq!(redraw::erase::finish_for_current(p,Err(())),0);
     let g=GDI.lock().unwrap();assert!(g.validate_dc(p.dc).is_err());for h in [p.nc_region,p.client_region]{assert!(!g.contains_object(h));}

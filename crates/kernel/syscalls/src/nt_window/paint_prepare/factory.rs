@@ -30,14 +30,14 @@ fn prepare_with(hwnd:u32,dc:u32,destination:u64,kernel:bool,run:fn(paint_callbac
         if !prepared.valid(){return None;}
         let cur=sched::live::current().filter(|c|c.is_nt_personality())?;let id=WindowId::from_raw(hwnd)?;
         let entries=GUI.lock();let entry=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-        let record=entry.state.get(id)?;if record.owner_tid!=tid{return None;}
-        let session=entry.state.validate_paint_session(id,dc).ok()?;
+        let record=entry.windows.lock().get(id)?;if record.owner_tid!=tid{return None;}
+        let session=entry.windows.lock().validate_paint_session(id,dc).ok()?;
         if !session.nonclient||session.region.is_empty(){return Some(Nonclient::None);}
-        let bounds=entry.state.rect(id)?;let client=record.client_rect.unwrap_or(bounds);
+        let bounds=entry.windows.lock().rect(id)?;let client=record.client_rect.unwrap_or(bounds);
         let frame=WindowRect{left:bounds.left.checked_sub(client.left)?,top:bounds.top.checked_sub(client.top)?,
             right:bounds.right.checked_sub(client.left)?,bottom:bounds.bottom.checked_sub(client.top)?};
         if whole_window_covered(&session.region,frame){return Some(Nonclient::Whole);}
-        let (x,y)=client_screen_origin(&entry.state,id)?;
+        let (x,y)=client_screen_origin(&entry.windows.lock(),id)?;
         Some(Nonclient::Region(session.region.translated(x,y).ok()?))
     })();
     prepared.nc_region=match snapshot{

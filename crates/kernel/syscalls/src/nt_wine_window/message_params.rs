@@ -4,7 +4,6 @@
 pub(crate) const BYTES: usize = 72;
 const HWND_OFFSET: usize = 8;
 const HWND_END: usize = 16;
-pub(crate) const SEND_MESSAGE: u64 = 0x02b1;
 pub(crate) const GET_DISPATCH_PARAMS: u64 = 0x3001;
 
 /// Publish one encoded header; `false` leaves hwnd zero. # C: O(1)

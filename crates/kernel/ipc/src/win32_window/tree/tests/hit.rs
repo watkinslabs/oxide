@@ -83,8 +83,8 @@ fn a_hidden_window_and_a_layered_transparent_one_are_invisible_to_the_search() {
     scene.windows.set_style_bits(above, 0, WS_VISIBLE).unwrap();
     assert_eq!(scene.windows.window_from_point(None, 10, 10).0, Some(below));
     scene.windows.set_style_bits(above, WS_VISIBLE, 0).unwrap();
+    scene.windows.set_ex_style_bits(above, WS_EX_LAYERED | WS_EX_TRANSPARENT, 0).unwrap();
     scene.windows.set_layered_attributes(above, LayeredAttributes::default()).unwrap();
-    scene.windows.set_ex_style_bits(above, WS_EX_TRANSPARENT, 0).unwrap();
     assert_eq!(scene.windows.window_from_point(None, 10, 10).0, Some(below));
 }
 

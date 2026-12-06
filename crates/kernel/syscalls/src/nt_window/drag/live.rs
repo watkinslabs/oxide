@@ -1,5 +1,5 @@
 //! Live routing for the drag-detect, drag-transfer and input-idle ordinals
-//! against the canonical per-process window owner.
+//! against the canonical desktop window owner.
 use super::super::*;
 use crate::nt_wine_window::drag_raw::{self, DragStep, IdleWake};
 use crate::nt_wine_window::queue_raw::wait;
@@ -101,7 +101,8 @@ fn wait_for_input_idle(process: u64, timeout_ms: u32) -> u64 {
 /// wait list — the latch directly, the process's end through a wait block on
 /// its process object — so a process that dies before going idle ends the
 /// wait at once. The desktop-process launch waits on the process it started
-/// through this same owner (`31fl§6`).
+/// through this same owner (`31fl§6`). Sends to the waiting thread run
+/// during the wait.
 /// # C: O(N_nt_processes); # Sleeps: yes
 pub(crate) fn wait_group_input_idle(target: Arc<sched::thread_group::ThreadGroup>, timeout_ms: u32) -> IdleWake {
     let Some(waiter) = with_entry_wait() else { return IdleWake::Failed; };
@@ -113,6 +114,10 @@ pub(crate) fn wait_group_input_idle(target: Arc<sched::thread_group::ThreadGroup
     loop {
         if ended(&target) { return IdleWake::ProcessEnded; }
         if process_is_idle(&target) { return IdleWake::Idle; }
+        // Sends to this thread run while it waits, as the reference's wait
+        // on QS_SENDMESSAGE does: a child sending to its launcher would
+        // otherwise never go idle.
+        if super::super::send::pump_current() { continue; }
         let now = timekeeper::monotonic_ns();
         let elapsed = now.saturating_sub(start).saturating_div(1_000_000);
         if drag_raw::idle_expired(timeout_ms, elapsed) || deadline.is_some_and(|limit| now >= limit) {
@@ -123,7 +128,7 @@ pub(crate) fn wait_group_input_idle(target: Arc<sched::thread_group::ThreadGroup
         // block and the thread-group references for the whole park and
         // rechecks the idle latch and the process's end after every wake.
         let outcome = unsafe { sched::live::wait_event_interruptible_until(&waiter, deadline.unwrap_or(0), timekeeper::monotonic_ns,
-            || ended(&group) || process_is_idle(&group)) };
+            || ended(&group) || process_is_idle(&group) || super::super::send::has_current()) };
         if outcome != sched::task::WaitOutcome::Ready && outcome != sched::task::WaitOutcome::TimedOut {
             return IdleWake::Failed;
         }

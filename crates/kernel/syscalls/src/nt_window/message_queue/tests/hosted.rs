@@ -9,7 +9,7 @@ mod nt_wine_window {pub(crate) mod queue_raw {pub(crate) use crate::wait_policy 
 struct Group;
 struct Task {tid:u64,thread_group:Arc<Group>}
 impl Task {fn is_nt_personality(&self)->bool{true}}
-struct GuiEntry {group:Weak<Group>,state:WindowManager,sent:sent::Queue,wait:Arc<live::WaitList>}
+struct GuiEntry {group:Weak<Group>,windows:ipc::win32_window::WindowView,sent:sent::Queue,wait:Arc<live::WaitList>}
 struct Lock<T>(Mutex<T>);
 impl<T> Lock<T>{fn lock(&self)->std::sync::MutexGuard<'_,T>{self.0.lock().unwrap()}}
 static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
@@ -79,7 +79,7 @@ fn enqueue(queue:&mut sent::Queue,tid:u64,hwnd:u64)->u64{
 }
 fn setup(){
     let group=Arc::new(Group);*CURRENT.lock().unwrap()=Some(Arc::new(Task{tid:2,thread_group:group.clone()}));
-    *GUI.lock()=vec![GuiEntry{group:Arc::downgrade(&group),state:WindowManager::new(),sent:sent::Queue::new(),wait:Arc::new(live::WaitList)}];
+    *GUI.lock()=vec![GuiEntry{group:Arc::downgrade(&group),windows:ipc::win32_window::WindowView::private(WindowManager::new()),sent:sent::Queue::new(),wait:Arc::new(live::WaitList)}];
     // The monotonic clock never reads 0, the select's no-deadline value.
     NOW.store(1_000,Ordering::SeqCst);PARKS.store(0,Ordering::SeqCst);INJECT.store(false,Ordering::SeqCst);
     EXPECT_WAKE.store(false,Ordering::SeqCst);OBJECT_READY.store(false,Ordering::SeqCst);ERROR.store(0,Ordering::SeqCst);
@@ -88,7 +88,7 @@ fn setup(){
 #[test]
 fn public_status_merges_posted_and_sent_and_clears_only_changed(){
     let _serial=SERIAL.lock().unwrap();setup();
-    {let mut entries=GUI.lock();entries[0].state.post_quit(2,0);entries[0].state.post_to_thread(2,ipc::win32_window::WinMessage{hwnd:None,message:0x400,wparam:0,lparam:0}).unwrap();enqueue(&mut entries[0].sent,2,7);}
+    {let mut entries=GUI.lock();entries[0].windows.lock().post_quit(2,0);entries[0].windows.lock().post_to_thread(2,ipc::win32_window::WinMessage{hwnd:None,message:0x400,wparam:0,lparam:0}).unwrap();enqueue(&mut entries[0].sent,2,7);}
     let mask=QS_POSTMESSAGE|QS_SENDMESSAGE;
     assert_eq!(boundary::status::queue_status_for_current(mask),Some(0x00480048));
     assert_eq!(boundary::status::queue_status_for_current(mask),Some(0x00480000));
@@ -127,10 +127,10 @@ fn send_arriving_during_park_wakes_requested_class(){
 
 #[test]
 fn public_status_reports_quit_arrival_and_reposting_after_acknowledgement(){
-    let _serial=SERIAL.lock().unwrap();setup();GUI.lock()[0].state.post_quit(2,1);
+    let _serial=SERIAL.lock().unwrap();setup();GUI.lock()[0].windows.lock().post_quit(2,1);
     assert_eq!(boundary::status::queue_status_for_current(QS_POSTED),Some(0x01080108));
     assert_eq!(boundary::status::queue_status_for_current(QS_POSTED),Some(0x01080000));
-    GUI.lock()[0].state.post_quit(2,2);
+    GUI.lock()[0].windows.lock().post_quit(2,2);
     assert_eq!(boundary::status::queue_status_for_current(QS_POSTED),Some(0x01080108));
 }
 #[test]

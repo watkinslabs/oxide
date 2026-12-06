@@ -59,10 +59,10 @@ pub(crate) fn associate_input_context_for_current(hwnd: u64, ctx: u64, flags: u3
         let facts = AssociateFacts {
             flags, ctx, default_ctx, current_tid: tid,
             ctx_thread: ctx.and_then(|id| entry.contexts.get(id)).map(|context| context.thread_id),
-            window: window.and_then(|id| entry.state.imc_window_facts(id)),
+            window: window.and_then(|id| entry.windows.lock().imc_window_facts(id)),
         };
         let outcome = associate(facts);
-        if let (Some(assign), Some(id)) = (outcome.assign, window) { let _ = entry.state.set_window_imc(id, assign); }
+        if let (Some(assign), Some(id)) = (outcome.assign, window) { let _ = entry.windows.lock().set_window_imc(id, assign); }
         outcome.result
     }).unwrap_or(ipc::win32_imc::AICR_FAILED)
 }
@@ -77,17 +77,20 @@ pub(crate) fn query_window_facts(hwnd: u64, cls: u64, now_ns: u64) -> Option<que
     }
     let id = ipc::win32_window::WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
     let entries = GUI.lock();
-    let owner = entries.iter().find(|entry| entry.state.get(id).is_some())?;
-    let record = owner.state.get(id)?;
-    let pid = owner.group.upgrade().map_or(0, |group| u64::from(group.leader_pid().tid));
+    // The foreground process's active window first: the owner's state lock
+    // below is the same lock when both are on one desktop.
     let foreground_tid = entries.iter().find(|entry| entry.foreground)
-        .and_then(|entry| entry.state.active_window().and_then(|window| entry.state.get(window)))
+        .and_then(|entry| { let other = entry.windows.lock(); other.active_window().and_then(|window| other.get(window)) })
         .map(|top| top.owner_tid);
+    let owner = &entries[crate::nt_window::owner::window_owner_index(&entries, id)?];
+    let state = owner.windows.lock();
+    let record = state.get(id)?;
+    let pid = owner.group.upgrade().map_or(0, |group| u64::from(group.leader_pid().tid));
     Some(query_window::Facts {
         pid, thread_id: record.owner_tid,
-        active: owner.state.active_window().map_or(0, |window| u64::from(window.raw())),
-        focus: owner.state.focused().map_or(0, |window| u64::from(window.raw())),
-        hung: owner.state.window_hung(id, now_ns),
+        active: state.active_window().map_or(0, |window| u64::from(window.raw())),
+        focus: state.focused().map_or(0, |window| u64::from(window.raw())),
+        hung: state.window_hung(id, now_ns),
         foreground_thread: foreground_tid == Some(record.owner_tid),
         // No thread owns a default IME window until window registration creates
         // one; the class then reports that window.

@@ -30,7 +30,8 @@ fn window_rect_for_current(hwnd: u64) -> Option<WindowRect> {
     let cur = sched::live::current()?;
     let window = WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
     let entries = GUI.lock();
-    entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?.state.rect(window)
+    let value = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?.windows.lock().rect(window);
+    value
 }
 
 /// Send the creation-time calculation and adopt its reply as the client
@@ -50,7 +51,7 @@ pub(super) fn run(hwnd: u64, wndproc: u64) {
     let Some(id) = u32::try_from(hwnd).ok().and_then(WindowId::from_raw) else { return; };
     let mut entries = GUI.lock();
     let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return; };
-    let _ = entry.state.set_client_rect(id, client);
+    let _ = entry.windows.lock().set_client_rect(id, client);
 }
 
 /// The creation-time z-order: a child goes below its siblings, so its
@@ -61,5 +62,5 @@ fn link(hwnd: u64) {
     let Some(id) = u32::try_from(hwnd).ok().and_then(WindowId::from_raw) else { return; };
     let mut entries = GUI.lock();
     let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return; };
-    let _ = entry.state.link_created(id);
+    let _ = entry.windows.lock().link_created(id);
 }

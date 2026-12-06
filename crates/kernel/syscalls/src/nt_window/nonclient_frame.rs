@@ -50,12 +50,12 @@ pub(crate) fn default_nc_paint(hwnd: u64) {
 fn frame_of(hwnd: u64) -> Option<(u32, u32, MenuRect, bool)> {
     let window = WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
     with_entry(|entry| {
-        let record = entry.state.get(window)?;
+        let record = entry.windows.lock().get(window)?;
         let (style, ex_style) = (record.style, record.ex_style);
-        let rect = entry.state.rect(window)?;
+        let rect = entry.windows.lock().rect(window)?;
         let decorated = syscall::nt_compositor::managed::at_creation(style, ex_style);
         let (style, ex_style) = own_styles(style, ex_style, decorated);
-        let active = entry.state.active_window() == Some(window);
+        let active = entry.windows.lock().active_window() == Some(window);
         Some((style, ex_style, MenuRect { left: 0, top: 0, right: rect.right - rect.left, bottom: rect.bottom - rect.top }, active))
     }).flatten()
 }

@@ -99,6 +99,19 @@ pub(crate) const fn classify(msg: u32, wparam: u64, lparam: u64) -> Internal {
     }
 }
 
+/// Largest offset magnitude a forwarded SetWindowLong carries: wParam holds
+/// it in a signed 16-bit half.
+pub(crate) const FORWARDED_LONG_OFFSET_MAX: i32 = 32767;
+
+/// wParam of the `WM_WINE_SETWINDOWLONG` that forwards SetWindowLong on
+/// another process's window to that window's thread: the offset in the low
+/// half, the width in the high half. `None` is an offset that does not fit,
+/// refused as an invalid index. # C: O(1)
+pub(crate) const fn set_window_long_wparam(offset: i32, width: usize) -> Option<u64> {
+    if offset > FORWARDED_LONG_OFFSET_MAX || offset < -FORWARDED_LONG_OFFSET_MAX { return None; }
+    Some((offset as u16 as u64) | ((width as u64 & 0xffff) << 16))
+}
+
 /// The work the desktop window refuses: it is never shown, moved, reparented
 /// or restyled through an internal message. # C: O(1)
 pub(crate) const fn desktop_refuses(kind: Internal) -> bool {

@@ -38,6 +38,10 @@ pub struct GpuPlan {
     pub machine_suffix: String,
 }
 
+/// Visible Venus window: GL is required for the blob scanout, and the window
+/// is never scaled, so the absolute tablet maps 1:1 onto guest pixels.
+const VENUS_WINDOW: &str = "gtk,gl=on,zoom-to-fit=off";
+
 /// # C: O(1)
 pub fn gpu_plan(kind: GpuKind, xres: u32, yres: u32, headless: bool, memory: &str, hostmem: &str) -> GpuPlan {
     match kind {
@@ -50,7 +54,7 @@ pub fn gpu_plan(kind: GpuKind, xres: u32, yres: u32, headless: bool, memory: &st
         GpuKind::Venus => GpuPlan {
             device: format!("virtio-gpu-gl-pci,id=gpu0,bus=pcie.0,xres={xres},yres={yres},\
                 blob=true,venus=true,hostmem={hostmem}"),
-            display: if headless { "egl-headless" } else { "gtk,gl=on" },
+            display: if headless { "egl-headless" } else { VENUS_WINDOW },
             mem_object: Some(format!("memory-backend-memfd,id={MEM_BACKEND_ID},size={memory},share=on")),
             machine_suffix: format!(",memory-backend={MEM_BACKEND_ID}"),
         },
@@ -106,7 +110,7 @@ mod tests {
         assert_eq!(plan.display, "egl-headless");
         assert_eq!(plan.mem_object.as_deref(), Some("memory-backend-memfd,id=oxmem0,size=4G,share=on"));
         assert_eq!(plan.machine_suffix, ",memory-backend=oxmem0");
-        assert_eq!(gpu_plan(GpuKind::Venus, 1, 1, false, "4G", "1G").display, "gtk,gl=on");
+        assert_eq!(gpu_plan(GpuKind::Venus, 1, 1, false, "4G", "1G").display, "gtk,gl=on,zoom-to-fit=off");
     }
 
     #[test]

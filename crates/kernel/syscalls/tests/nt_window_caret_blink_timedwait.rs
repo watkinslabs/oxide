@@ -37,7 +37,7 @@ mod nt_window {
         pub const fn new(value: T) -> Self { Self(Mutex::new(value)) }
         pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
     }
-    pub struct GuiEntry { pub group: Weak<sched::thread_group::ThreadGroup>, pub state: ipc::win32_window::WindowManager }
+    pub struct GuiEntry { pub group: Weak<sched::thread_group::ThreadGroup>, pub windows: ipc::win32_window::WindowView }
     pub static GUI: HostedLock<Vec<GuiEntry>> = HostedLock::new(Vec::new());
     pub static USER_SETTINGS: HostedLock<ipc::win32_window::UserSettings> = HostedLock::new(ipc::win32_window::UserSettings::new());
     // double_click_time_for_current/mouse_hover_time_for_current have real
@@ -120,7 +120,7 @@ fn setup() -> (u64, WindowId, &'static sched::Task) {
     let window = manager.create(task.tid as u64, None, 0).unwrap();
     let mut entries = nt_window::GUI.lock();
     entries.clear();
-    entries.push(nt_window::GuiEntry { group: Arc::downgrade(&group), state: manager });
+    entries.push(nt_window::GuiEntry { group: Arc::downgrade(&group), windows: ipc::win32_window::WindowView::private(manager) });
     *nt_window::USER_SETTINGS.lock() = ipc::win32_window::UserSettings::new();
     nt_window::caret::clear_published();
     (task.tid as u64, window, task)
@@ -200,14 +200,14 @@ fn production_retrieval_deadline_joins_existing_timer_and_missing_is_unbounded()
     {
         let mut entries = nt_window::GUI.lock();
         let entry = entries.first_mut().unwrap();
-        entry.state.set_timer(41, Some(window), ipc::win32_window::WM_TIMER, 9, TIMER_PERIOD_MS, 0, timekeeper::monotonic_ns()).unwrap();
+        entry.windows.lock().set_timer(41, Some(window), ipc::win32_window::WM_TIMER, 9, TIMER_PERIOD_MS, 0, timekeeper::monotonic_ns()).unwrap();
     }
     assert_eq!(blink_impl::retrieval_deadline_for_current(), Some(caret_deadline.min(timekeeper::monotonic_ns() + u64::from(TIMER_PERIOD_MS) * 1_000_000)));
     let filter = MessageFilter { hwnd: Some(window), first: WM_TIMER, last: WM_TIMER };
     {
         let mut entries = nt_window::GUI.lock();
         let entry = entries.first_mut().unwrap();
-        entry.state.expire_timers(u64::MAX);
-        assert!(entry.state.peek_for_thread(41, filter, true).is_some());
+        entry.windows.lock().expire_timers(u64::MAX);
+        assert!(entry.windows.lock().peek_for_thread(41, filter, true).is_some());
     }
 }

@@ -14,7 +14,7 @@ pub(crate) fn delete_paint_dc_current(handle:u32)->Result<(),u64>{
 }
 pub(crate) fn retain_erase_for_current(hwnd:u32,dc:u32,region:&PaintRegion,layout:PaintBacking)->Result<(),u64>{
     assert!(GUI.0.try_lock().is_ok());
-    let entries=GUI.lock();assert!(entries[0].state.paint_session(WindowId::from_raw(hwnd).unwrap()).is_ok());drop(entries);
+    let entries=GUI.lock();assert!(entries[0].windows.lock().paint_session(WindowId::from_raw(hwnd).unwrap()).is_ok());drop(entries);
     GDI.lock().unwrap().as_mut().unwrap().retain_paint_region(hwnd,dc,region,layout).map_err(|_|STATUS_INVALID_HANDLE)?;
     ENV.with(|e|e.borrow_mut().events.push(Event::Retain));Ok(())
 }

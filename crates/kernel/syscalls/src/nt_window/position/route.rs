@@ -16,7 +16,7 @@ pub(crate) fn route_for_current(args:&[u64;7])->Option<u64> {
     let Some(id)=u32::try_from(args[0]).ok().and_then(WindowId::from_raw)else{return Some(0);};
     let owner={
         let entries=GUI.lock();let Some(e)=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Some(0);};
-        let Some(record)=e.state.get(id)else{return Some(0);};record.owner_tid
+        let Some(record)=e.windows.lock().get(id)else{return Some(0);};record.owner_tid
     };
     if owner==cur.tid as u64{return None;}
     let record=windowpos_bytes(args);

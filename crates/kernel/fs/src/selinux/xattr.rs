@@ -4,6 +4,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use selinux::Engine;
 use syscall::errno::Errno;
 
 use selinux_runtime::check::{has_perm, EACCES};

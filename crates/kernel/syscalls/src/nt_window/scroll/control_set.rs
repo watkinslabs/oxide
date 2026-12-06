@@ -10,7 +10,8 @@ fn with_control<R>(hwnd: u64, f: impl FnOnce(&mut ipc::win32_window::WindowManag
     let window = u32::try_from(hwnd).ok().and_then(WindowId::from_raw)?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    Some(f(&mut entry.state, window))
+    let value = Some(f(&mut entry.windows.lock(), window));
+    value
 }
 
 /// SBM_SETRANGE/SBM_SETRANGEREDRAW: store the endpoints as given.

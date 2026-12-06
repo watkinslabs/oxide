@@ -22,8 +22,8 @@ fn copy_rect(destination:syscall::UserPtr<nt::NtWindowRect>,rect:WindowRect)->u6
     assert!(nt_gdi::GDI.unlocked());COPY.lock().unwrap().push((destination.as_u64(),rect));
     if COPY_INVALIDATE.with(|c|*c.borrow()){
         let mut entries=GUI.lock();let id=WindowId::from_raw(1).unwrap();
-        assert_eq!(entries[0].state.paint_session(id).unwrap().damage,Some(DAMAGE));
-        entries[0].state.invalidate(id,Some(NEW_DAMAGE)).unwrap();
+        assert_eq!(entries[0].windows.lock().paint_session(id).unwrap().damage,Some(DAMAGE));
+        entries[0].windows.lock().invalidate(id,Some(NEW_DAMAGE)).unwrap();
     }
     if destination.as_u64()==COPY_DESTINATION{STATUS_SUCCESS}else{
         if ORPHAN_ROLLBACK_CONTROL{sched::CURRENT.with(|c|*c.borrow_mut()=Some(Arc::new(sched::Task{
@@ -34,53 +34,53 @@ fn copy_rect(destination:syscall::UserPtr<nt::NtWindowRect>,rect:WindowRect)->u6
 fn init(dirty:bool)->WindowId{
     setup();COPY.lock().unwrap().clear();COPY_INVALIDATE.with(|c|*c.borrow_mut()=false);
     let id=WindowId::from_raw(1).unwrap();
-    if dirty{GUI.lock()[0].state.invalidate(id,Some(DAMAGE)).unwrap();}id
+    if dirty{GUI.lock()[0].windows.lock().invalidate(id,Some(DAMAGE)).unwrap();}id
 }
 #[test]
 fn actual_reserve_creates_unbound_session_without_copy_and_exposes_exact_damage(){
     let _serial=SERIAL.lock().unwrap();let id=init(true);
     assert_eq!(production::reserve_for_current(id.raw() as u64),Ok(DAMAGE));assert!(COPY.lock().unwrap().is_empty());
-    let session=GUI.lock()[0].state.paint_session(id).unwrap();assert_eq!(session.dc,0);assert_eq!(session.damage,Some(DAMAGE));
+    let session=GUI.lock()[0].windows.lock().paint_session(id).unwrap();assert_eq!(session.dc,0);assert_eq!(session.damage,Some(DAMAGE));
     assert_eq!(session.region,PaintRegion::from_rect(DAMAGE).unwrap());
     assert_eq!(production::current_region(id.raw() as u64),Some(session.region));
     assert_eq!(production::current_rect(id.raw() as u64),Some(DAMAGE));
     assert!(production::presentation_for_current(id.raw()).is_some());assert!(production::backing_for_current(id.raw()).is_some());
     assert_eq!(production::reserve_for_current(id.raw() as u64),Err(STATUS_INVALID_HANDLE));
-    assert_eq!(GUI.lock()[0].state.paint_session(id).unwrap().dc,0);
+    assert_eq!(GUI.lock()[0].windows.lock().paint_session(id).unwrap().dc,0);
 }
 #[test]
 fn actual_invalid_hwnd_leaves_existing_session_and_pending_damage_unchanged(){
     let _serial=SERIAL.lock().unwrap();let id=init(true);
-    let before=GUI.lock()[0].state.erase_damage(id).unwrap();
+    let before=GUI.lock()[0].windows.lock().erase_damage(id).unwrap();
     for hwnd in [0,2,u64::MAX,0x1_0000_0001]{
         assert_eq!(production::reserve_for_current(hwnd),Err(STATUS_INVALID_HANDLE));
         assert_eq!(production::begin(hwnd,syscall::UserPtr::new(COPY_DESTINATION).unwrap()),STATUS_INVALID_HANDLE);
     }
-    assert_eq!(GUI.lock()[0].state.erase_damage(id).unwrap(),before);
-    assert_eq!(GUI.lock()[0].state.paint_session(id),Err(PaintSessionError::NotActive));assert!(COPY.lock().unwrap().is_empty());
+    assert_eq!(GUI.lock()[0].windows.lock().erase_damage(id).unwrap(),before);
+    assert_eq!(GUI.lock()[0].windows.lock().paint_session(id),Err(PaintSessionError::NotActive));assert!(COPY.lock().unwrap().is_empty());
 }
 #[test]
 fn actual_native_begin_copies_reserved_rect_once_and_keeps_session(){
     let _serial=SERIAL.lock().unwrap();let id=init(true);
     assert_eq!(production::begin(id.raw() as u64,syscall::UserPtr::new(COPY_DESTINATION).unwrap()),STATUS_SUCCESS);
     assert_eq!(*COPY.lock().unwrap(),[(COPY_DESTINATION,DAMAGE)]);
-    assert_eq!(GUI.lock()[0].state.paint_session(id).unwrap().damage,Some(DAMAGE));
+    assert_eq!(GUI.lock()[0].windows.lock().paint_session(id).unwrap().damage,Some(DAMAGE));
 }
 #[test]
 fn actual_native_bad_copy_ends_reservation_but_preserves_new_invalidation(){
     let _serial=SERIAL.lock().unwrap();let id=init(true);COPY_INVALIDATE.with(|c|*c.borrow_mut()=true);
     assert_eq!(production::begin(id.raw() as u64,syscall::UserPtr::new(BAD_DESTINATION).unwrap()),STATUS_ACCESS_VIOLATION);
     assert_eq!(*COPY.lock().unwrap(),[(BAD_DESTINATION,DAMAGE)]);
-    assert_eq!(GUI.lock()[0].state.paint_session(id),Err(PaintSessionError::NotActive));
+    assert_eq!(GUI.lock()[0].windows.lock().paint_session(id),Err(PaintSessionError::NotActive));
     assert_eq!(production::reserve_for_current(id.raw() as u64),Ok(NEW_DAMAGE));
 }
 #[test]
 fn actual_native_bad_copy_does_not_restore_consumed_damage_and_empty_reserve_is_valid(){
     let _serial=SERIAL.lock().unwrap();let id=init(true);
     assert_eq!(production::begin(id.raw() as u64,syscall::UserPtr::new(BAD_DESTINATION).unwrap()),STATUS_ACCESS_VIOLATION);
-    assert_eq!(GUI.lock()[0].state.paint_session(id),Err(PaintSessionError::NotActive));
+    assert_eq!(GUI.lock()[0].windows.lock().paint_session(id),Err(PaintSessionError::NotActive));
     assert_eq!(production::reserve_for_current(id.raw() as u64),Ok(WindowRect{left:0,top:0,right:0,bottom:0}));
-    assert!(GUI.lock()[0].state.paint_session(id).unwrap().region.is_empty());
+    assert!(GUI.lock()[0].windows.lock().paint_session(id).unwrap().region.is_empty());
 }
 #[test]
 fn actual_missing_or_foreign_process_cannot_reserve_existing_hwnd(){

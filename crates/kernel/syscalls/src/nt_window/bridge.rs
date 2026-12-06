@@ -246,7 +246,8 @@ mod live {
         let value = {
             let mut entries = super::super::GUI.lock();
             let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&group))).ok_or(TransportError::Unknown)?;
-            create_snapshot(&mut entry.state, hwnd, style, ex_style).ok_or(TransportError::Unknown)?
+            let value = create_snapshot(&mut entry.windows.lock(), hwnd, style, ex_style).ok_or(TransportError::Unknown)?;
+            value
         };
         Ok((group, value))
     }
@@ -269,7 +270,8 @@ mod live {
     fn set_ready(group: &Arc<ThreadGroup>, hwnd: u64, ready: bool) -> Result<(), TransportError> {
         let mut entries = super::super::GUI.lock();
         let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(group))).ok_or(TransportError::Unknown)?;
-        entry.state.set_presentation_ready(window(hwnd).ok_or(TransportError::Invalid)?, ready).map_err(|_| TransportError::Unknown)
+        let value = entry.windows.lock().set_presentation_ready(window(hwnd).ok_or(TransportError::Invalid)?, ready).map_err(|_| TransportError::Unknown);
+        value
     }
 
     fn current_update(hwnd: u64) -> Result<Option<(Arc<ThreadGroup>, Snapshot)>, TransportError> {
@@ -279,7 +281,8 @@ mod live {
         let value = {
             let entries = super::super::GUI.lock();
             let entry = entries.iter().find(|e| e.group.ptr_eq(&Arc::downgrade(&group))).ok_or(TransportError::Unknown)?;
-            update_snapshot(&entry.state, hwnd).map_err(|_| TransportError::Unknown)?
+            let value = update_snapshot(&entry.windows.lock(), hwnd).map_err(|_| TransportError::Unknown)?;
+            value
         };
         Ok(value.map(|value| (group, value)))
     }
@@ -317,8 +320,9 @@ mod live {
         let payload={
             let entries=super::super::GUI.lock();
             let entry=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&group))).ok_or(TransportError::Unknown)?;
-            if !entry.state.presentation_ready(window(hwnd).ok_or(TransportError::Invalid)?).ok_or(TransportError::Unknown)?{return Ok(());}
-            reparent_payload(&entry.state,hwnd).ok_or(TransportError::Invalid)?
+            if !entry.windows.lock().presentation_ready(window(hwnd).ok_or(TransportError::Invalid)?).ok_or(TransportError::Unknown)?{return Ok(());}
+            let value = reparent_payload(&entry.windows.lock(),hwnd).ok_or(TransportError::Invalid)?;
+            value
         };
         publish(&group,Opcode::Reparent,hwnd,payload)
     }
@@ -416,7 +420,7 @@ mod live {
     pub(crate) fn handle_event(source: &crate::nt_compositor::Source<'_>, record: &Record) -> bool {
         let holder = window(record.header.hwnd).and_then(|id| {
             let entries = super::super::GUI.lock();
-            entries.iter().find(|e| e.state.get(id).is_some()).and_then(|e| e.group.upgrade())
+            crate::nt_window::owner::window_owner_index(&entries, id).and_then(|index| entries[index].group.upgrade())
         });
         let Some(group) = crate::nt_compositor::membership::event_target(source.owner(), holder,
             |holder| source.serves(holder)) else { return false; };
@@ -429,9 +433,9 @@ mod live {
             let entry = &mut entries[index];
             // A held key that repeats is a repeat only while the session wants
             // repeats; the first press and every release are never dropped.
-            if is_key_repeat(&entry.state, record, layouts.as_ref()) && !super::super::keyboard_auto_repeat() { return false; }
+            if is_key_repeat(&entry.windows.lock(), record, layouts.as_ref()) && !super::super::keyboard_auto_repeat() { return false; }
             let mut raw = None;
-            let accepted = apply_event(&mut entry.state, &mut entry.sys_key, &mut entry.sent, record, layouts.as_ref(), |state, id, report| {
+            let accepted = apply_event(&mut entry.windows.lock(), &mut entry.sys_key, &mut entry.sent, record, layouts.as_ref(), |state, id, report| {
                 report.apply(state, id).map(|record| raw = record).is_ok()
             });
             let mut wait = alloc::vec![Arc::clone(&entry.wait)];

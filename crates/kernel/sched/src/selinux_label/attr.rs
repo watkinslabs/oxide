@@ -10,6 +10,7 @@
 use alloc::vec::Vec;
 
 use selinux::sidtab::Sid;
+use selinux::Engine;
 use syscall::errno::Errno;
 
 use super::policy::{PERM_SETEXEC, PERM_SETFSCREATE, PERM_SETKEYCREATE, PERM_SETSOCKCREATE};

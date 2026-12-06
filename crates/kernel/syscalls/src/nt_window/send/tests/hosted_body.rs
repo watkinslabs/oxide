@@ -16,9 +16,18 @@ fn procedure(body:impl FnMut(u32)->u64+'static){PROC.with(|p|*p.borrow_mut()=Som
 fn on_event(body:impl FnMut()+'static){EVENT_BODY.with(|p|*p.borrow_mut()=Some(Box::new(body)));}
 pub mod live {
     use super::*;
-    pub struct WaitList;
-    impl WaitList {pub fn wake_all(&self){GUI_DEPTH.with(|depth|assert_eq!(depth.get(),0));WAKES.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}}
+    /// One wait list; `woken` counts its own wake-ups.
+    #[derive(Default)]pub struct WaitList{pub woken:std::sync::atomic::AtomicUsize}
+    impl WaitList {pub fn wake_all(&self){GUI_DEPTH.with(|depth|assert_eq!(depth.get(),0));WAKES.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+        self.woken.fetch_add(1,std::sync::atomic::Ordering::SeqCst);}}
     pub fn current()->Option<&'static Task>{CURRENT.with(Cell::get)}
+    pub unsafe fn wait_event_uninterruptible_until(list:&WaitList,deadline_ns:u64,now:fn()->u64,ready:impl Fn()->bool){
+        // The hosted wait returns at its deadline as the kernel's does.
+        assert!(std::time::Instant::now()<DEADLINE.with(|d|d.get().unwrap()),"hosted GUI wait made no progress");
+        let end=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        while !ready(){if deadline_ns!=0&&now()>=deadline_ns{return;}assert!(std::time::Instant::now()<end,"hosted sender failed to wake");std::thread::yield_now();}
+        let _=list;
+    }
     pub unsafe fn wait_event_uninterruptible(_: &WaitList,ready:impl Fn()->bool){
         assert!(std::time::Instant::now()<DEADLINE.with(|d|d.get().unwrap()),"hosted GUI wait made no progress");
         let end=std::time::Instant::now()+std::time::Duration::from_secs(5);
@@ -29,9 +38,21 @@ pub mod win32_window {
     pub use crate::actual_ipc::win32_window::queue_status;
     #[derive(Clone,Copy,PartialEq,Eq)]pub struct WindowId(u32);
     impl WindowId {pub fn from_raw(raw:u32)->Option<Self>{(raw!=0).then_some(Self(raw))}}
-    #[derive(Clone,Copy)]pub struct Record {pub owner_tid:u64,pub wndproc:u64}
+    #[derive(Clone,Copy)]pub struct Record {pub owner_tid:u64,pub wndproc:u64,pub process:u64}
     pub struct Manager(pub Vec<(WindowId,Record)>,pub Vec<u64>);
-    impl Manager {pub fn has_thread_queue(&self,tid:u64)->bool{self.1.contains(&tid)} pub fn get(&self,id:WindowId)->Option<Record>{self.0.iter().find(|r|r.0==id).map(|r|r.1)}}
+    impl Manager {pub fn has_thread_queue(&self,tid:u64)->bool{self.1.contains(&tid)} pub fn get(&self,id:WindowId)->Option<Record>{self.0.iter().find(|r|r.0==id).map(|r|r.1)}
+        pub fn queue_process(&self,tid:u64)->Option<u64>{self.has_thread_queue(tid).then_some(VIEW_PROCESS)}
+        /// Threads listed in `HUNG` count as hung.
+        pub fn thread_hung(&self,tid:u64,_now:u64)->bool{crate::HUNG.lock().unwrap().contains(&tid)}}
+    /// The process a view made by `View::new` runs as, alone on its desktop.
+    pub const VIEW_PROCESS:u64=1;
+    /// The desktop window state one process reaches, locked per request.
+    pub struct View{state:std::sync::Arc<std::sync::Mutex<Manager>>,process:u64}
+    impl View {pub fn new(manager:Manager)->Self{Self{state:std::sync::Arc::new(std::sync::Mutex::new(manager)),process:VIEW_PROCESS}}
+        /// Another process, `process`, on `self`'s desktop.
+        pub fn join(&self,process:u64)->Self{Self{state:std::sync::Arc::clone(&self.state),process}}
+        pub fn lock(&self)->std::sync::MutexGuard<'_,Manager>{self.state.try_lock().expect("desktop window state locked twice")}
+        pub fn desktop(&self)->&Self{self} pub fn process(&self)->u64{self.process}}
     // In-send-message thread-state class (1884d8a50); mirrors ipc::win32_window::in_send.
     pub const ISMEX_NOSEND:u32=0x0000_0000;
     pub const ISMEX_SEND:u32=0x0000_0001;
@@ -64,6 +85,9 @@ mod nt_user_callback {
     }
 }}
 fn hook_deliver_queued(hook:&win32_hook::Hook,event:HookNotification)->u64{hook_event::call(hook,event)}
+/// The hosted monotonic clock, in nanoseconds since the harness started.
+pub fn monotonic_ns()->u64{static START:std::sync::OnceLock<std::time::Instant>=std::sync::OnceLock::new();START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64+1}
+static HUNG:Mutex<Vec<u64>>=Mutex::new(Vec::new());
 static WAKES:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
 static EVENT_CALLS:Mutex<Vec<(u64,Vec<u8>)>>=Mutex::new(Vec::new());
 static CALLS:Mutex<Vec<(u64,u64,u64,u64,u64)>>=Mutex::new(Vec::new());
@@ -72,23 +96,7 @@ static KINDS:Mutex<Vec<winproc::CallKind>>=Mutex::new(Vec::new());
 static RECORDS:Mutex<Vec<Vec<u8>>>=Mutex::new(Vec::new());
 /// The lParam a procedure handed a kernel record sees.
 const KERNEL_RECORD:u64=0xffff_c000_0000_0000;
-mod winproc {
-    #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum MessageType{Unicode}
-    #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum CharMapping{SendMessage,RecvMessage}
-    pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}
-    #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub struct CallKind{pub message:MessageType,pub same_thread:bool,pub mapping:CharMapping,pub ansi_dst:bool}
-    /// The window procedure runs on the calling thread with no GUI lock held.
-    pub fn call_window_proc(hwnd:u64,msg:u32,wparam:u64,lparam:LParam<'_>,how:CallKind)->u64{
-        crate::GUI_DEPTH.with(|depth|assert_eq!(depth.get(),0));
-        let lparam=match lparam{LParam::Value(lparam)=>lparam,LParam::Kernel(record)=>{crate::RECORDS.lock().unwrap().push(record.to_vec());crate::KERNEL_RECORD}};
-        let tid=crate::live::current().unwrap().tid;
-        crate::CALLS.lock().unwrap().push((tid,hwnd,msg as u64,wparam,lparam));crate::KINDS.lock().unwrap().push(how);
-        let body=crate::PROC.with(|p|p.borrow_mut().take());
-        let Some(mut body)=body else{return 0;};
-        let result=body(msg);
-        crate::PROC.with(|p|{let mut p=p.borrow_mut();if p.is_none(){*p=Some(body);}});result
-    }
-}
+#[path="winproc_hosted.rs"]mod winproc;
 struct Lock<T>(Mutex<T>);
 struct Guard<'a,T>(MutexGuard<'a,T>);
 impl<T> std::ops::Deref for Guard<'_,T>{type Target=T;fn deref(&self)->&T{&self.0}}
@@ -97,7 +105,7 @@ impl<T> Drop for Guard<'_,T>{fn drop(&mut self){GUI_DEPTH.with(|d|d.set(d.get()-
 impl<T> Lock<T>{fn lock(&self)->Guard<'_,T>{let guard=self.0.lock().unwrap();GUI_DEPTH.with(|d|d.set(d.get()+1));Guard(guard)}}
 mod nt_window {
     use super::*;
-    pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub state:win32_window::Manager,pub sent:send::Queue,pub wait:Arc<live::WaitList>}
+    pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub windows:win32_window::View,pub sent:send::Queue,pub wait:Arc<live::WaitList>}
     pub static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
 }
 use nt_window::GUI;
@@ -108,14 +116,15 @@ mod paint_callbacks {
 static SERIAL:Mutex<()>=Mutex::new(());
 fn setup()->Arc<thread_group::ThreadGroup>{
     let group=Arc::new(thread_group::ThreadGroup);
-    *GUI.lock()=vec![nt_window::GuiEntry{group:Arc::downgrade(&group),sent:send::Queue::new(),wait:Arc::new(live::WaitList),
-        state:win32_window::Manager(vec![(win32_window::WindowId::from_raw(7).unwrap(),win32_window::Record{owner_tid:2,wndproc:0x1234}),
-            (win32_window::WindowId::from_raw(8).unwrap(),win32_window::Record{owner_tid:1,wndproc:0x1234})],vec![1,2])}];
-    CALLS.lock().unwrap().clear();KINDS.lock().unwrap().clear();RECORDS.lock().unwrap().clear();EVENT_CALLS.lock().unwrap().clear();WAKES.store(0,std::sync::atomic::Ordering::SeqCst);group
+    *GUI.lock()=vec![nt_window::GuiEntry{group:Arc::downgrade(&group),sent:send::Queue::new(),wait:Arc::new(live::WaitList::default()),
+        windows:win32_window::View::new(win32_window::Manager(vec![(win32_window::WindowId::from_raw(7).unwrap(),win32_window::Record{owner_tid:2,wndproc:0x1234,process:win32_window::VIEW_PROCESS}),
+            (win32_window::WindowId::from_raw(8).unwrap(),win32_window::Record{owner_tid:1,wndproc:0x1234,process:win32_window::VIEW_PROCESS})],vec![1,2]))}];
+    CALLS.lock().unwrap().clear();KINDS.lock().unwrap().clear();winproc::PACKED.lock().unwrap().clear();HUNG.lock().unwrap().clear();RECORDS.lock().unwrap().clear();EVENT_CALLS.lock().unwrap().clear();WAKES.store(0,std::sync::atomic::Ordering::SeqCst);group
 }
 fn current(group:&Arc<thread_group::ThreadGroup>,tid:u64){
     CURRENT.with(|c|c.set(Some(Box::leak(Box::new(Task{tid,thread_group:group.clone()})))));
     PROC.with(|p|*p.borrow_mut()=None);EVENT_BODY.with(|p|*p.borrow_mut()=None);
+    winproc::REGIONS.with(|r|r.borrow_mut().clear());winproc::PACKED_REPLY.with(|r|r.borrow_mut().clear());
     INSTALL_FAIL.with(|f|f.set(false));
     DEADLINE.with(|d|d.set(Some(std::time::Instant::now()+std::time::Duration::from_secs(5))));
 }
@@ -146,7 +155,7 @@ fn actual_same_thread_send_calls_the_procedure_directly(){
 fn actual_revocation_wakes_sender_without_calling_the_procedure(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let sender_group=group.clone();let sender=std::thread::spawn(move||{current(&sender_group,1);send::send_for_current(7,0x30,0,0)});
-    until(send::has_current);GUI.lock()[0].state.0.clear();send::cancel_thread(&group,2);
+    until(send::has_current);GUI.lock()[0].windows.lock().0.clear();send::cancel_thread(&group,2);
     assert_eq!(sender.join().unwrap(),0);assert!(CALLS.lock().unwrap().is_empty());assert!(!send::has_current());
 }
 #[test]
@@ -154,7 +163,7 @@ fn actual_destroy_during_procedure_keeps_reply_until_the_procedure_returns(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let receiver_group=group.clone();
     procedure(move|_|{
-        GUI.lock()[0].state.0.clear();send::cancel_window(&receiver_group,7);
+        GUI.lock()[0].windows.lock().0.clear();send::cancel_window(&receiver_group,7);
         assert_eq!(GUI.lock()[0].sent.received_send(2),Some(win32_window::ReceivedSend{inter_thread:true,replied:false}),"tombstone survives destroy");99
     });
     let sender_group=group.clone();let sender=std::thread::spawn(move||{current(&sender_group,1);send::send_current(7,0x30,0,0)});
@@ -193,5 +202,6 @@ fn a_cross_thread_internal_message_is_queued_without_waiting_and_runs_on_the_own
     assert!(!send::notify_current(0,WM_WINE_SHOWWINDOW,5,0));
 }
 #[path="outcome_hosted.rs"]mod outcome_hosted;
+#[path="foreign_hosted.rs"]mod foreign_hosted;
 
 #[path="events_hosted.rs"]mod events_hosted;

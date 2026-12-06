@@ -13,7 +13,7 @@ fn run(hwnd:u64,hit:u16,message:u32)->Option<u64> {
             a3:u64::from(hit)|(u64::from(message)<<16),a4:0,a5:0}})
 }
 pub(super) fn windows(child_style:bool)->(u64,u64){
-    setup();let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;
+    setup();let entries=nt_window::GUI.lock();let mut state=entries[0].windows.lock();
     *state=WindowManager::new_in_block(ipc::win32_window::handle_space::FIRST_OWNER_BLOCK);
     let root=state.create(41,None,0x1234).unwrap();
     let child=state.create(41,Some(root),0x5678).unwrap();
@@ -62,7 +62,7 @@ fn parent_answer_decides_with_the_caption_fallback_one_send_per_request(){
 #[test]
 fn combined_child_popup_style_uses_owner_as_the_parent_query_result(){
     let _serial=SERIAL.lock().unwrap();let(parent,child)=windows(true);
-    let owner={let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;
+    let owner={let mut entries=nt_window::GUI.lock();let state=&mut entries[0].windows.lock();
         let id=WindowId::from_raw(child as u32).unwrap();
         state.set_style_bits(id,ipc::win32_window::styles::WS_POPUP,0).unwrap();
         let owner=state.create(41,None,0x9876).unwrap();state.set_popup_owner(id,Some(owner)).unwrap();owner.raw() as u64};

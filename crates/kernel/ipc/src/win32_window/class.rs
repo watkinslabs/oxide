@@ -97,8 +97,7 @@ impl WindowManager {
     }
     /// Class background brush of a window; None for an unclassed HWND. # C: O(N_windows + N_classes)
     pub fn class_background(&self, id: WindowId) -> Option<u64> {
-        let atom = self.get(id)?.class_atom?;
-        self.classes.iter().find(|class| class.atom == atom).map(|class| class.background)
+        self.window_class(id).map(|class| class.background)
     }
     /// Client menu-name handle of one registered atom. # C: O(N_classes)
     pub fn class_menu_name_by_atom(&self, atom: u16) -> Option<u64> {
@@ -157,8 +156,7 @@ impl WindowManager {
     }
     /// Return the registered class name associated with one window. # C: O(N_windows + N_classes)
     pub fn class_name(&self, window: WindowId) -> Option<&[u16]> {
-        let atom = self.get(window)?.class_atom?;
-        self.class_name_by_atom(atom)
+        self.window_class(window).map(|class| class.name.as_slice())
     }
     /// Remove a class only after all windows carrying its atom are gone. # C: O(N_classes + N_windows)
     pub fn unregister_class(&mut self, name: &[u16]) -> Result<u16, WindowError> { self.unregister_class_from(name, 0) }

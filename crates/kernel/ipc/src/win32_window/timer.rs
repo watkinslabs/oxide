@@ -30,11 +30,23 @@ impl MessageQueue {
         id
     }
     pub(super) fn peek_timer_id(&self) -> u64 { if self.next_timer_id == 0 { TIMER_ID_FIRST } else { self.next_timer_id } }
+    /// Whether this timer's message is queued and not yet retrieved. # C: O(N_queued)
+    fn timer_pending(&self, hwnd: Option<WindowId>, message: u32, id: u64) -> bool {
+        self.messages.iter().any(|entry| entry.bits & QS_TIMER != 0 && entry.message.hwnd == hwnd && entry.message.message == message && entry.message.wparam == id)
+    }
+    /// Withdraw this timer's unretrieved message. # C: O(N_queued)
+    fn withdraw_timer(&mut self, hwnd: Option<WindowId>, message: u32, id: u64) {
+        self.messages.retain(|entry| !(entry.bits & QS_TIMER != 0 && entry.message.hwnd == hwnd && entry.message.message == message && entry.message.wparam == id));
+    }
 }
 
 impl WindowManager {
-    fn timer_index(&self, hwnd: Option<WindowId>, message: u32, id: u64) -> Option<usize> {
-        self.timers.iter().position(|timer| timer.hwnd == hwnd && timer.message == message && timer.id == id)
+    /// The timer with this identity in thread `tid`'s queue: a window timer
+    /// lives in its window's thread queue, a windowless one in the calling
+    /// thread's, so another thread's windowless timer with the same id is
+    /// never found. # C: O(N_timers)
+    fn timer_index(&self, tid: u64, hwnd: Option<WindowId>, message: u32, id: u64) -> Option<usize> {
+        self.timers.iter().position(|timer| timer.owner_tid == tid && timer.hwnd == hwnd && timer.message == message && timer.id == id)
     }
 
     /// Arm or replace one timer. A windowless request whose id names no live
@@ -42,12 +54,22 @@ impl WindowManager {
     /// # C: O(N_timers)
     pub fn set_timer(&mut self, owner_tid: u64, hwnd: Option<WindowId>, message: u32, id: u64,
         timeout_ms: u32, proc: u64, now_ns: u64) -> Result<u64, WindowError> {
-        if let Some(window) = hwnd { if self.get(window).is_none() { return Err(WindowError::NoSuchWindow); } }
+        if let Some(window) = hwnd {
+            let record = self.get(window).ok_or(WindowError::NoSuchWindow)?;
+            // A window timer belongs to the window's own process: another
+            // process's window on the desktop is refused.
+            if record.process != self.process_key { return Err(WindowError::WrongThread); }
+        }
         let period_ns = (clamp_timeout(timeout_ms) as u64).saturating_mul(1_000_000);
         let owner = hwnd.and_then(|window| self.get(window)).map_or(owner_tid, |record| record.owner_tid);
         self.ensure_queue(owner);
-        let id = match self.timer_index(hwnd, message, id) {
-            Some(index) => { self.timers.remove(index); id }
+        let id = match self.timer_index(owner, hwnd, message, id) {
+            Some(index) => {
+                // Re-arming frees the old timer, its unretrieved tick with it.
+                self.timers.remove(index);
+                if let Some((_, queue)) = self.queues.iter_mut().find(|(tid, _)| *tid == owner) { queue.withdraw_timer(hwnd, message, id); }
+                id
+            }
             None if hwnd.is_some() => id,
             None => self.allocate_timer_id(owner, message)?,
         };
@@ -57,7 +79,7 @@ impl WindowManager {
     }
 
     fn ensure_queue(&mut self, tid: u64) {
-        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, MessageQueue::default())); }
+        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, self.new_queue())); }
     }
 
     /// Walk the queue allocator until a windowless id in this message space is
@@ -69,15 +91,27 @@ impl WindowManager {
             let Some(queue) = self.queues.iter_mut().find(|(owner, _)| *owner == tid).map(|(_, queue)| queue) else { return Err(WindowError::NoSuchWindow); };
             let id = queue.step_timer_id();
             let next = queue.peek_timer_id();
-            if self.timer_index(None, message, id).is_none() { return Ok(id); }
+            if self.timer_index(tid, None, message, id).is_none() { return Ok(id); }
             if next == end { return Err(WindowError::QueueFull); }
         }
     }
 
-    /// Disarm one timer by its (window, message, id) identity. # C: O(N_timers)
-    pub fn kill_timer(&mut self, hwnd: Option<WindowId>, message: u32, id: u64) -> bool {
-        let Some(index) = self.timer_index(hwnd, message, id) else { return false; };
+    /// Disarm one timer by its (window, message, id) identity: a window
+    /// timer in its window's thread queue, a windowless one in the calling
+    /// thread `tid`'s queue. # C: O(N_timers)
+    pub fn kill_timer(&mut self, tid: u64, hwnd: Option<WindowId>, message: u32, id: u64) -> bool {
+        let owner = match hwnd {
+            Some(window) => match self.get(window) {
+                Some(record) if record.process == self.process_key => record.owner_tid,
+                _ => return false,
+            },
+            None => tid,
+        };
+        let Some(index) = self.timer_index(owner, hwnd, message, id) else { return false; };
         self.timers.remove(index);
+        // An expired, unretrieved tick goes with its timer: a killed timer
+        // delivers nothing more.
+        if let Some((_, queue)) = self.queues.iter_mut().find(|(tid, _)| *tid == owner) { queue.withdraw_timer(hwnd, message, id); }
         true
     }
 
@@ -91,7 +125,10 @@ impl WindowManager {
             if now_ns < timer.due_ns { continue; }
             let owner = timer.hwnd.and_then(|window| self.get(window)).map_or(timer.owner_tid, |record| record.owner_tid);
             let Some(queue) = self.queues.iter_mut().find(|(tid, _)| *tid == owner).map(|(_, queue)| queue) else { continue; };
-            if queue.post_with_bits(WinMessage { hwnd: timer.hwnd, message: timer.message, wparam: timer.id, lparam: timer.proc as i64 }, QS_TIMER, pos).is_ok() { fired += 1; }
+            // A timer is either expired or pending: one unretrieved tick per
+            // timer at most, however many periods pass before retrieval.
+            if !queue.timer_pending(timer.hwnd, timer.message, timer.id)
+                && queue.post_with_bits(WinMessage { hwnd: timer.hwnd, message: timer.message, wparam: timer.id, lparam: timer.proc as i64 }, QS_TIMER, pos).is_ok() { fired += 1; }
             self.timers[index].due_ns = now_ns.saturating_add(timer.period_ns);
         }
         fired

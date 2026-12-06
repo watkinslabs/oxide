@@ -14,7 +14,7 @@ pub(super) fn notify_for_current(window: WindowId, event: Lifetime) {
     let notify = {
         let entries = GUI.lock();
         entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-            .and_then(|entry| entry.state.parent_notify(window, event))
+            .and_then(|entry| entry.windows.lock().parent_notify(window, event))
     };
     if let Some(notify) = notify {
         let _ = send::send_for_current(u64::from(notify.parent.raw()), WM_PARENTNOTIFY, notify.wparam, notify.lparam);

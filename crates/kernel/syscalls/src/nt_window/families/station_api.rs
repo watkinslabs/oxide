@@ -97,15 +97,21 @@ pub(crate) fn thread_desktop_handle(thread: u32) -> u64 {
     open_handle(desktop, crate::nt_desktop_names::DESKTOP_ACCESS)
 }
 
-/// Attach the calling thread to another desktop of its own station.
-/// # C: O(N_handles)
+/// Attach the calling thread to another desktop of its own station. A thread
+/// that owns windows is busy on its desktop and cannot leave it.
+/// # C: O(N_handles + N_windows)
 pub(crate) fn set_thread_desktop(handle: NtHandle) -> bool {
     let (Some(task), Some(station)) = (sched::live::current().filter(|task| task.is_nt_personality()),
         process_station()) else { return false; };
     let Some(desktop) = object_by_handle(handle) else { return false; };
-    let selected = task.nt_desktop.lock().select(&station, desktop, false).is_ok();
-    selected
+    let busy = access::with_state(|state| state.thread_owns_windows(task.tid as u64)).unwrap_or(false);
+    let selected = task.nt_desktop.lock().select(&station, desktop, busy);
+    if selected == Err(sched::nt_object::DesktopError::Busy) { report_last_error(ERROR_BUSY); }
+    selected.is_ok()
 }
+
+/// Win32 error a refused desktop switch of a thread with windows reports.
+const ERROR_BUSY: u32 = 170;
 
 /// Make one desktop the one input reaches. # C: O(N_handles)
 pub(crate) fn switch_desktop(handle: NtHandle) -> bool {

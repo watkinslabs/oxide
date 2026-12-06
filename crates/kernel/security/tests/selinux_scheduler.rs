@@ -20,8 +20,12 @@ fn task(tid: u32) -> Task {
 
 fn load(allow_setsched: bool) {
     let image = selinux::test_policy::scheduler(allow_setsched);
-    selinux_runtime::with(|server| server.load_policy(&image))
-        .expect("the live SELinux server is installed")
+    static WRITER: std::sync::OnceLock<std::sync::Mutex<selinux_runtime::PolicyWriter>> =
+        std::sync::OnceLock::new();
+    let writer = WRITER.get_or_init(|| std::sync::Mutex::new(
+        selinux_runtime::PolicyWriter::claim().expect("the one writer")));
+    let staged = selinux::StagedPolicy::parse(&image).expect("the scheduler policy image parses");
+    writer.lock().unwrap_or_else(|e| e.into_inner()).load(staged)
         .expect("the scheduler policy image loads");
 }
 

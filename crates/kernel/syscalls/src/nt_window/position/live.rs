@@ -50,8 +50,9 @@ pub(crate) fn position_context_for_current(hwnd:u64)->Option<Context> {
     let cur=sched::live::current()?;if !cur.is_nt_personality(){return None;}
     let id=WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
     let entries=GUI.lock();let entry=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    let record=entry.state.get(id)?;
-    Some(Context {rect:entry.state.rect(id)?,parent:record.parent.map(|id|id.raw() as u64),style:record.style,visible:record.is_visible()})
+    let record=entry.windows.lock().get(id)?;
+    let value = Some(Context {rect:entry.windows.lock().rect(id)?,parent:record.parent.map(|id|id.raw() as u64),style:record.style,visible:record.is_visible()});
+    value
 }
 
 /// SetWindowPos on a window of the calling thread; answers the BOOL.
@@ -93,7 +94,8 @@ fn compositor_origin(token:u64)->bool {
 
 fn alive(hwnd:u64)->bool {
     let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return false;};
-    with_entry(|e|e.state.get(id).is_some()).unwrap_or(false)
+    let value = with_entry(|e|e.windows.lock().get(id).is_some()).unwrap_or(false);
+    value
 }
 
 fn run(request:Request,compositor:bool)->u64 {
@@ -101,9 +103,9 @@ fn run(request:Request,compositor:bool)->u64 {
     let Some(id)=u32::try_from(request.hwnd).ok().and_then(WindowId::from_raw) else{return 0;};
     let token=NEXT_TOKEN.fetch_add(1,Ordering::Relaxed);
     let snapshot=with_entry(|entry|{
-        let record=entry.state.get(id)?;
+        let record=entry.windows.lock().get(id)?;
         if record.owner_tid!=cur.tid as u64{return None;}
-        let old=entry.state.rect(id)?;
+        let old=entry.windows.lock().rect(id)?;
         if entry.positions.len()>=MAX_IN_FLIGHT||entry.positions.try_reserve(1).is_err(){return None;}
         // A position of a window whose display-originated transaction is
         // still running makes that transaction's geometry the application's.
@@ -138,7 +140,7 @@ fn client_area(t:&mut Transaction)->bool {
     super::trace::position(b"after-changing",&t.request,t.token,&t.old_client,0);
     if t.request.flags&NOSIZE==0||t.request.flags&FRAMECHANGED!=0 {
         let Some(id)=u32::try_from(t.request.hwnd).ok().and_then(WindowId::from_raw)else{return false;};
-        let Some(Some(class_style))=with_entry(|e|e.state.position_class_style(id))else{return false;};
+        let Some(Some(class_style))=with_entry(|e|e.windows.lock().position_class_style(id))else{return false;};
         t.class_style=class_style;
         if t.wndproc!=0 {return calculate_client(t);}
         t.client=Some(t.request.rect);
@@ -187,12 +189,13 @@ fn commit(t:&mut Transaction)->bool {
         !=(t.old_client.right as i64-t.old_client.left as i64,t.old_client.bottom as i64-t.old_client.top as i64){t.request.flags&=!NOCLIENTSIZE;}
     let Some(Some((wait,stack)))=with_entry(|entry|{
         let change=WindowPosition {window:id,rect:t.request.rect,client:t.client,order,visible:t.request.visible,flags:t.request.flags};
-        entry.state.apply_position_preserving(cur.tid as u64,change,t.valid).ok()?;
+        entry.windows.lock().apply_position_preserving(cur.tid as u64,change,t.valid).ok()?;
         let mut stack=alloc::vec::Vec::new();
         if t.request.order.is_some(){
             let mut previous=None;
-            for sibling in entry.state.sibling_set_of(id).into_iter().rev(){
-                let Some(r)=entry.state.get(sibling)else{continue;};
+            let state=entry.windows.lock();
+            for sibling in state.sibling_set_of(id).into_iter().rev(){
+                let Some(r)=state.get(sibling)else{continue;};
                 if !r.presentation_ready{continue;}
                 let insertion=previous.unwrap_or(if r.ex_style&WS_EX_TOPMOST!=0 {u64::MAX}else{0});
                 stack.push((sibling.raw() as u64,insertion));previous=Some(sibling.raw() as u64);
@@ -220,7 +223,7 @@ fn commit(t:&mut Transaction)->bool {
 fn activate(t:&Transaction) {
     use super::super::activation::rules::{position_activation,PositionActivation,WM_CHILDACTIVATE};
     let Some(id)=u32::try_from(t.request.hwnd).ok().and_then(WindowId::from_raw) else{return;};
-    let Some(Some(style))=with_entry(|e|e.state.get(id).map(|r|r.style)) else{return;};
+    let Some(Some(style))=with_entry(|e|e.windows.lock().get(id).map(|r|r.style)) else{return;};
     match position_activation(t.request.flags,style) {
         PositionActivation::Nothing=>{}
         PositionActivation::ChildActivate=>{let _=super::super::send::send_for_current(t.request.hwnd,WM_CHILDACTIVATE,0,0);}

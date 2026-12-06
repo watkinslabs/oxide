@@ -1,6 +1,6 @@
 //! Production live adapter with real IPC/GDI owners and instrumented scheduler, usercopy and recipient procedure.
 use std::{sync::{Arc,Weak,Mutex,MutexGuard},cell::RefCell};
-use ipc::{win32_window::{WindowManager,PaintRegion},win32_gdi::GdiManager};
+use ipc::{win32_window::{WindowManager,WindowView,PaintRegion},win32_gdi::GdiManager};
 #[path="hosted_adapter.rs"]mod paint_prepare;
 #[path="hosted_callbacks.rs"]mod paint_callbacks;
 mod default_paint{pub(crate) fn finish_for_current(_:super::paint_prepare::Prepared,_:Result<bool,()>)->u64{unreachable!("default paint is a kernel-only path")}}
@@ -14,7 +14,7 @@ pub mod live{pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow()
     messages:Vec<(u64,u32,u64)>,fail_send:bool,milestones:usize,immediate:Option<u64>,deletions:Vec<u32>}
 thread_local!{static ENV:RefCell<Env>=RefCell::new(Env::default());}
 struct Lock<T>(Mutex<T>);impl<T> Lock<T>{fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}}
-struct Entry{group:Weak<thread_group::ThreadGroup>,state:WindowManager,paint_callbacks:paint_callbacks::Queue,sent:send::Queue}
+struct Entry{group:Weak<thread_group::ThreadGroup>,windows:WindowView,paint_callbacks:paint_callbacks::Queue,sent:send::Queue}
 static GUI:Lock<Vec<Entry>>=Lock(Mutex::new(Vec::new()));
 static GDI:Mutex<Option<GdiManager>>=Mutex::new(None);
 static SERIAL:Mutex<()>=Mutex::new(());
@@ -55,12 +55,13 @@ pub(crate) mod paint{
         let id=WindowId::from_raw(hwnd)?;
         let entries=GUI.lock();
         let entry=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-        let bounds=entry.state.rect(id)?;
-        let client=entry.state.get(id)?.client_rect.unwrap_or(bounds);
+        let bounds=entry.windows.lock().rect(id)?;
+        let client=entry.windows.lock().get(id)?.client_rect.unwrap_or(bounds);
         let backing=PaintBacking{width:bounds.right.checked_sub(bounds.left)?,height:bounds.bottom.checked_sub(bounds.top)?,
             client:Rect{left:client.left.checked_sub(bounds.left)?,top:client.top.checked_sub(bounds.top)?,
                 right:client.right.checked_sub(bounds.left)?,bottom:client.bottom.checked_sub(bounds.top)?}};
-        Some((backing,entry.state.paint_region(id).ok()?))
+        let region=entry.windows.lock().paint_region(id).ok()?;
+        Some((backing,region))
     }
 }
 #[path="live_tests.rs"]mod tests;

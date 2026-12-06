@@ -8,7 +8,8 @@ fn snapshot(hwnd:u64)->Option<ScrollState>{
     let window=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)?;
     let entries=GUI.lock();
     let entry=entries.iter().find(|entry|entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    entry.state.scroll_control_state(window).ok()
+    let value = entry.windows.lock().scroll_control_state(window).ok();
+    value
 }
 
 /// Preserve signed position in the full LRESULT. # C: O(processes + windows)

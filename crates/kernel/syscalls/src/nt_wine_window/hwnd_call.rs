@@ -26,7 +26,7 @@ const WS_POPUP: u32 = 0x8000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_DISABLED: u32 = 0x0800_0000;
 
-/// Canonical facts about one HWND of the calling process.
+/// Canonical facts about one HWND on the calling thread's desktop.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Snapshot {
     pub hwnd: u32,
@@ -37,6 +37,10 @@ pub(crate) struct Snapshot {
     /// Every ancestor up to the top-level window carries WS_VISIBLE.
     pub ancestors_visible: bool,
     pub current_thread: bool,
+    /// Created by a thread of the calling process: another process's
+    /// window on the desktop is not the caller's, and clients send it no
+    /// messages they expect answered in-process.
+    pub current_process: bool,
     pub text_length: u32,
     /// DPI of the monitor the window is on.
     pub monitor_dpi: u32,
@@ -77,7 +81,7 @@ pub(crate) fn answer(code: u32, hwnd: u64, window: Option<Snapshot>) -> Answer {
         GET_DPI_FOR_WINDOW => u64::from(dpi_context::window_dpi(w.dpi_context, w.monitor_dpi)),
         GET_WINDOW_DPI_AWARENESS_CONTEXT => u64::from(w.dpi_context),
         GET_FULL_WINDOW_HANDLE => u64::from(w.hwnd),
-        IS_CURRENT_PROCESS_WINDOW => u64::from(w.hwnd),
+        IS_CURRENT_PROCESS_WINDOW => if w.current_process { u64::from(w.hwnd) } else { 0 },
         IS_CURRENT_THREAD_WINDOW => if w.current_thread { u64::from(w.hwnd) } else { 0 },
         GET_LAST_ACTIVE_POPUP => u64::from(w.hwnd),
         GET_DIALOG_INFO => w.dlg_info,

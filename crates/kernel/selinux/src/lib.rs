@@ -21,7 +21,7 @@
 //   avc       — access-vector cache in front of the decision engine
 //   services  — decision computation, transitions, context parse and render
 //   status    — enforcing state and the reload sequence number
-//   server    — the one owner of policy, SID table, cache and enforcement
+//   server    — the decision surface over policy, SID table, cache and enforcement
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -55,4 +55,4 @@ pub use policydb::Policydb;
 pub use avc::{Avc, AvDecision, AVD_FLAGS_NEVERAUDIT, AVD_FLAGS_PERMISSIVE};
 pub use sidtab::{Sidtab, Sid};
 pub use status::{BootConfig, Enforcing, SecurityState};
-pub use server::{SecurityServer, StagedPolicy, Verdict};
+pub use server::{Engine, PolicyTables, SecurityServer, StagedPolicy, Verdict};

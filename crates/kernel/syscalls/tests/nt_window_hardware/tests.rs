@@ -6,7 +6,7 @@ fn nonremoving_hardware_peek_preserves_the_raw_screen_point() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window(Some(parent), (30, 40, 130, 68), HTCLIENT);
-    nt_window::GUI.lock()[0].state.post_compositor_pointer(button, 20, 10, 1, 0, 0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_compositor_pointer(button, 20, 10, 1, 0, 0).unwrap();
     let original = queued_button();
     let nt_window::hardware::Selected { message, .. } = selected(peek_mouse(false));
     assert_eq!(ipc::win32_window::hardware::split_point(message.lparam), (20, 10));
@@ -24,7 +24,7 @@ fn transparent_control_hit_tests_the_next_candidate_instead_of_delivering_to_it(
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window(Some(parent), (30, 40, 130, 68), HTCLIENT);
     let label = window(Some(parent), (30, 40, 130, 68), HTTRANSPARENT);
-    nt_window::GUI.lock()[0].state.post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
     let _ = peek_mouse(false);
     let hits: Vec<_> = CALLS.lock().unwrap().iter().filter(|call| call.message == WM_NCHITTEST).map(|call| call.hwnd).collect();
     assert_eq!(hits, [label.raw(), button.raw()]);
@@ -36,7 +36,7 @@ fn transparent_walk_stays_parked_across_each_call_and_reaches_the_next_candidate
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window(Some(parent), (30, 40, 130, 68), HTCLIENT);
     let label = window(Some(parent), (30, 40, 130, 68), HTTRANSPARENT);
-    nt_window::GUI.lock()[0].state.post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
     let original = queued_button();
     *DURING.lock().unwrap() = Some(parked_during_calls);
     let nt_window::hardware::Selected { message, .. } = selected(peek_mouse(false));
@@ -53,8 +53,8 @@ fn retrieval_uses_capture_changed_after_the_event_was_queued() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window(Some(parent), (30, 40, 130, 68), HTCLIENT);
-    nt_window::GUI.lock()[0].state.post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
-    nt_window::GUI.lock()[0].state.set_capture_window(41, Some(button), 0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().set_capture_window(41, Some(button), 0).unwrap();
     let nt_window::hardware::Selected { message, .. } = selected(peek_mouse(false));
     assert_eq!(message.hwnd, Some(button));
     assert_eq!(ipc::win32_window::hardware::split_point(message.lparam), (20, 10));
@@ -65,11 +65,11 @@ fn retrieval_uses_capture_changed_after_the_event_was_queued() {
 fn retired_selection_never_removes_an_identical_successor() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
-    nt_window::GUI.lock()[0].state.post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_compositor_pointer(parent, 50, 50, 1, 0, 0).unwrap();
     let original = queued_button();
     let nt_window::hardware::Selected { id, .. } = selected(peek_mouse(false));
     let mut entries = nt_window::GUI.lock();
-    let state = &mut entries[0].state;
+    let state = &mut entries[0].windows.lock();
     assert_eq!(state.read_selected_for_thread(41, id, true), Some(original));
     state.post_to_window(parent, original).unwrap();
     assert_eq!(state.read_selected_for_thread(41, id, true), None);
@@ -81,7 +81,7 @@ fn posted_mouse_number_does_not_enter_hardware_processing() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let message = WinMessage { hwnd: Some(parent), message: ipc::win32_window::WM_LBUTTONDOWN, wparam: 1, lparam: 0 };
-    nt_window::GUI.lock()[0].state.post_to_window(parent, message).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_to_window(parent, message).unwrap();
     assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Ready);
     assert_eq!(queued_button(), message);
     assert!(CALLS.lock().unwrap().is_empty());
@@ -108,7 +108,7 @@ fn repeated_nonclient_peeks_do_not_renumber_the_raw_event() {
 fn disabled_scope_sets_error_cursor_without_calling_hit_test() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
-    nt_window::GUI.lock()[0].state.set_style_bits(parent,
+    nt_window::GUI.lock()[0].windows.lock().set_style_bits(parent,
         ipc::win32_window::styles::WS_VISIBLE | ipc::win32_window::styles::WS_DISABLED, 0).unwrap();
     raw_button(parent, 330, 250);
     assert_eq!(peek_range(false, 0, 0), nt_window::hardware::Stage::Again);
@@ -124,7 +124,7 @@ fn exhausted_transparent_scope_drops_the_event() {
     let parent = window(None, (280, 200, 740, 540), HTTRANSPARENT);
     raw_button(parent, 330, 250);
     assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Again);
-    assert!(nt_window::GUI.lock()[0].state.peek_for_thread(41,
+    assert!(nt_window::GUI.lock()[0].windows.lock().peek_for_thread(41,
         MessageFilter { hwnd: None, first: ipc::win32_window::WM_LBUTTONDOWN, last: ipc::win32_window::WM_LBUTTONDOWN }, false).is_none());
     assert_eq!(CALLS.lock().unwrap().len(), 1);
 }
@@ -153,7 +153,7 @@ fn target_destroyed_by_its_hit_test_is_not_delivered() {
     *TARGET.lock().unwrap() = Some(button);
     *DURING.lock().unwrap() = Some(destroy_target);
     assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Again);
-    assert!(nt_window::GUI.lock()[0].state.peek_for_thread(41,
+    assert!(nt_window::GUI.lock()[0].windows.lock().peek_for_thread(41,
         MessageFilter { hwnd: None, first: ipc::win32_window::WM_LBUTTONDOWN, last: ipc::win32_window::WM_LBUTTONDOWN }, false).is_none());
 }
 
@@ -222,13 +222,13 @@ fn exhausted_filtered_scan_waits_until_new_input_arrives() {
     let nt_window::hardware::Stage::Drained(mark) = peek_mouse(false) else { panic!("scan did not finish"); };
     let filter = MessageFilter { hwnd: None, first: ipc::win32_window::WM_LBUTTONDOWN, last: ipc::win32_window::WM_LBUTTONDOWN };
     {
-        let mut entries = nt_window::GUI.lock(); let state = &mut entries[0].state;
+        let mut entries = nt_window::GUI.lock(); let state = &mut entries[0].windows.lock();
         assert!(state.peek_posted_for_thread(41, filter, false).is_none());
         assert!(!state.has_message_since(41, filter, Some(mark)));
         assert!(state.peek_for_thread(41, filter, false).is_some());
     }
     raw_button(frame, 340, 260);
-    assert!(nt_window::GUI.lock()[0].state.has_message_since(41, filter, Some(mark)));
+    assert!(nt_window::GUI.lock()[0].windows.lock().has_message_since(41, filter, Some(mark)));
 }
 
 #[test]
@@ -264,7 +264,7 @@ fn transparent_native_child_surface_does_not_confine_the_hit_walk() {
     let parent = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window(Some(parent), (30, 40, 130, 68), HTCLIENT);
     let label = window(Some(parent), (30, 40, 130, 68), HTTRANSPARENT);
-    nt_window::GUI.lock()[0].state.post_compositor_pointer(label, 20, 10, 1, 0, 0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_compositor_pointer(label, 20, 10, 1, 0, 0).unwrap();
     let original = queued_button();
     let view = selected(peek_mouse(false));
     assert_eq!(view.message.hwnd, Some(button));
@@ -280,7 +280,7 @@ fn transparent_popup_can_yield_to_its_immediately_following_owner() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let owner = window(None, (280, 200, 740, 540), HTCLIENT);
     let popup = window(None, (280, 200, 740, 540), HTTRANSPARENT);
-    nt_window::GUI.lock()[0].state.set_popup_owner(popup, Some(owner)).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().set_popup_owner(popup, Some(owner)).unwrap();
     raw_button(popup, 330, 250);
     assert_eq!(selected(peek_mouse(false)).message.hwnd, Some(owner));
     let hits: Vec<_> = CALLS.lock().unwrap().iter().map(|call| call.hwnd).collect();
@@ -292,7 +292,7 @@ fn transparent_popup_walk_stays_parked_and_reaches_its_owner() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let owner = window(None, (280, 200, 740, 540), HTCLIENT);
     let popup = window(None, (280, 200, 740, 540), HTTRANSPARENT);
-    nt_window::GUI.lock()[0].state.set_popup_owner(popup, Some(owner)).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().set_popup_owner(popup, Some(owner)).unwrap();
     raw_button(popup, 330, 250);
     *DURING.lock().unwrap() = Some(parked_during_calls);
     assert_eq!(selected(peek_mouse(false)).message.hwnd, Some(owner));
@@ -304,7 +304,7 @@ fn transparent_popup_does_not_jump_over_an_unrelated_sibling_to_its_owner() {
     let owner = window(None, (280, 200, 740, 540), HTCLIENT);
     let _middle = window(None, (280, 200, 740, 540), HTCLIENT);
     let popup = window(None, (280, 200, 740, 540), HTTRANSPARENT);
-    nt_window::GUI.lock()[0].state.set_popup_owner(popup, Some(owner)).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().set_popup_owner(popup, Some(owner)).unwrap();
     raw_button(popup, 330, 250);
     assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Again);
     assert_eq!(CALLS.lock().unwrap().len(), 1);
@@ -315,7 +315,7 @@ fn transparent_popup_does_not_call_an_owner_on_another_thread() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let owner = window_for_thread(42, None, (280, 200, 740, 540), HTCLIENT);
     let popup = window(None, (280, 200, 740, 540), HTTRANSPARENT);
-    nt_window::GUI.lock()[0].state.set_popup_owner(popup, Some(owner)).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().set_popup_owner(popup, Some(owner)).unwrap();
     raw_button(popup, 330, 250);
     assert_eq!(peek_mouse(false), nt_window::hardware::Stage::Again);
     assert_eq!(CALLS.lock().unwrap().len(), 1);
@@ -326,7 +326,7 @@ fn root_surface_click_reaches_the_child_threads_hardware_driver() {
     let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner()); setup();
     let root = window(None, (280, 200, 740, 540), HTCLIENT);
     let button = window_for_thread(42, Some(root), (30, 40, 130, 68), HTCLIENT);
-    nt_window::GUI.lock()[0].state.post_compositor_pointer(root, 50, 50, 1, 0, 0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_compositor_pointer(root, 50, 50, 1, 0, 0).unwrap();
     let group = live::current().unwrap().thread_group.clone();
     CURRENT.with(|current| *current.borrow_mut() = Some(Arc::new(Task { tid: 42, thread_group: group })));
     let view = selected(peek_mouse(false));

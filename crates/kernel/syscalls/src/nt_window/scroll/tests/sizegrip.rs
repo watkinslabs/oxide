@@ -5,7 +5,7 @@ use win32_window::{WindowId,WM_SETCURSOR};
 
 fn sizegrip(rtl:bool)->(Arc<thread_group::ThreadGroup>,u64){
     let(group,parent)=setup();
-    let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;
+    let mut entries=nt_window::GUI.lock();let state=&mut entries[0].windows.lock();
     let parent=WindowId::from_raw(parent as u32).unwrap();
     let child=state.create(7,Some(parent),0).unwrap();
     state.set_window_styles(child,win32_window::styles::WS_CHILD|16,if rtl{win32_window::styles::WS_EX_LAYOUTRTL}else{0}).unwrap();
@@ -28,7 +28,7 @@ fn sizegrip_click_sends_parent_size_command_and_discards_its_result(){
     let _serial=TEST_LOCK.lock().unwrap();
     for rtl in [false,true] {
         let(_group,hwnd)=sizegrip(rtl);let point=0xffff_ffff_aa55_cc33;
-        let parent=nt_window::GUI.lock()[0].state.relative_parent(WindowId::from_raw(hwnd as u32).unwrap()).unwrap().raw() as u64;
+        let parent=nt_window::GUI.lock()[0].windows.lock().relative_parent(WindowId::from_raw(hwnd as u32).unwrap()).unwrap().raw() as u64;
         for message in [win32_window::WM_LBUTTONDOWN,win32_window::hardware::WM_LBUTTONDBLCLK] {
             assert_eq!(control_proc::for_current(hwnd,message,0,point),Some(0));
             SEND_CALLS.with(|calls|assert_eq!(calls.borrow().last(),Some(&(parent,win32_window::nonclient_menu::WM_SYSCOMMAND,if rtl{0xf007}else{0xf008},point))));

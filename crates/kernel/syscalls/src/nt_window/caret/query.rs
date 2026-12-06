@@ -12,6 +12,6 @@ pub(crate) fn position_for_current() -> Option<CaretPos> {
     let group = Arc::clone(&current.thread_group);
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, &group)))?;
-    let (x, y) = entry.state.current_caret_position(current.tid as u64)?;
+    let (x, y) = entry.windows.lock().current_caret_position(current.tid as u64)?;
     Some(CaretPos { x, y })
 }

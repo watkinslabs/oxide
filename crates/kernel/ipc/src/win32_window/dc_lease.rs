@@ -58,7 +58,7 @@ impl WindowManager {
         let parent = record.parent;
         let parent_style = parent.and_then(|id| self.get(id)).map_or(0, |r| r.style);
         let top_level = parent.is_none();
-        let class_style = record.class_atom.and_then(|atom| self.classes.iter().find(|class| class.atom == atom)).map_or(0, |class| class.style);
+        let class_style = self.window_class(hwnd).map_or(0, |class| class.style);
         let flags = dc_lease_flags(requested_flags, record.style, class_style, parent_style, top_level);
         let logical_window = flags & DCX_WINDOW != 0;
         let logical_width = extent(if logical_window { outer } else { client }, true)?;

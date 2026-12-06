@@ -8,8 +8,9 @@ use crate::nt_window::winproc::CharMapping;
 pub(crate) fn prepare_current(hwnd: u64, message: u32, wparam: u64, lparam: u64,
     pointer: u64, ansi: bool, selector: u64) -> Option<u64> {
     let dispatch = selector == params::GET_DISPATCH_PARAMS;
-    if selector != params::SEND_MESSAGE && !dispatch { return None; }
-    let Some((_, same_thread)) = crate::nt_window::window_call_context_current(hwnd) else { return Some(0); };
+    if selector != crate::nt_window::send::policy::SEND_MESSAGE && !dispatch { return None; }
+    // An unknown window or a broadcast is the send owner's to answer.
+    let Some((_, same_thread)) = crate::nt_window::window_call_context_current(hwnd) else { return if dispatch { Some(0) } else { None }; };
     if !same_thread || pointer == 0 { return if dispatch { Some(0) } else { None }; }
     let mapping = if dispatch { CharMapping::DispatchMessage } else { CharMapping::SendMessage };
     let Some(header) = crate::nt_window::winproc::window_call_header(hwnd, message, wparam, lparam, ansi, mapping) else { return Some(0); };

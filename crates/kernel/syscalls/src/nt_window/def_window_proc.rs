@@ -43,9 +43,9 @@ fn native(service: NtService, a0: u64, a1: u64, a2: u64) -> u64 {
 pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64, ansi: bool) -> u64 {
     let Some(window) = valid_window(hwnd) else { return 0; };
     // An enabled window's system command is offered to the CBT hook first.
-    if message == WM_SYSCOMMAND && with_entry(|entry| entry.state.is_enabled(window)).unwrap_or(false)
+    if message == WM_SYSCOMMAND && with_entry(|entry| entry.windows.lock().is_enabled(window)).unwrap_or(false)
         && winproc::call_cbt(HCBT_SYSCOMMAND, wparam, CbtParam::Value(lparam as u64)) { return 0; }
-    let Some(Some(action)) = with_entry(|entry| entry.state.default_action(window, message, wparam, lparam)) else { return 0; };
+    let Some(Some(action)) = with_entry(|entry| entry.windows.lock().default_action(window, message, wparam, lparam)) else { return 0; };
     match action {
         DefaultAction::Return(value) => value as u64,
         // DestroyWindow runs the full destruction sequence, WM_DESTROY included.
@@ -57,13 +57,13 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64, ans
         DefaultAction::MouseActivate => mouse_activate::for_current(hwnd, wparam, lparam),
         // Only a visible window paints its nonclient area.
         DefaultAction::NonclientPaint => {
-            let visible = with_entry(|entry| entry.state.get(window).map(|record| record.style & ipc::win32_window::styles::WS_VISIBLE != 0)).flatten();
+            let visible = with_entry(|entry| entry.windows.lock().get(window).map(|record| record.style & ipc::win32_window::styles::WS_VISIBLE != 0)).flatten();
             if visible == Some(true) { nonclient_frame::default_nc_paint(hwnd); }
             0
         }
         DefaultAction::NonclientCalcSize => { let _ = nonclient_frame::nc_calc_size_for_current(hwnd, wparam, lparam as u64); 0 }
         DefaultAction::NonclientHitTest { fallback } => fallback as u64,
-        DefaultAction::NonclientActivate { active } => { let _ = with_entry(|entry| entry.state.set_nc_active(window, active)); 1 }
+        DefaultAction::NonclientActivate { active } => { let _ = with_entry(|entry| entry.windows.lock().set_nc_active(window, active)); 1 }
         DefaultAction::Menu => menu_raw::bar::default_proc_for_current(hwnd, message, wparam, lparam).unwrap_or(0),
         DefaultAction::NcRightPress { hit } => { effects::nc_right_press(hwnd, window, hit); 0 }
         DefaultAction::TrackScroll { bar } => { scroll::track_live::track_nonclient(hwnd, bar, lparam as u64); 0 }
@@ -113,7 +113,7 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: i64, ans
 /// # C: O(N_windows) plus the sends; # Sleeps: yes
 pub(crate) fn window_pos_changed_for_current(hwnd: u64, flags: u32) {
     let Some(window) = valid_window(hwnd) else { return; };
-    let Some(Some(sizes)) = with_entry(|entry| entry.state.size_messages(window)) else { return; };
+    let Some(Some(sizes)) = with_entry(|entry| entry.windows.lock().size_messages(window)) else { return; };
     send_geometry(hwnd, sizes, flags);
 }
 
@@ -129,7 +129,7 @@ fn send_geometry(hwnd: u64, sizes: ipc::win32_window::SizeMessages, flags: u32) 
 /// # C: O(N_windows)
 fn cancel_mode(window: WindowId) {
     let _ = menu_raw::cancel_mode_for_current(window.raw() as u64);
-    let captured = with_entry(|entry| entry.state.captured() == Some(window)).unwrap_or(false);
+    let captured = with_entry(|entry| entry.windows.lock().captured() == Some(window)).unwrap_or(false);
     if captured { let _ = user_input::release_capture_for_current(); }
 }
 
@@ -139,7 +139,7 @@ fn cancel_mode(window: WindowId) {
 fn set_redraw(window: WindowId, hwnd: u64, on: bool) {
     use ipc::win32_window::styles::WS_VISIBLE;
     if !on { let _ = redraw::for_current(hwnd, 0, 0, RDW_ALLCHILDREN | RDW_VALIDATE); }
-    let _ = with_entry(|entry| entry.state.set_style_bits(window, if on { WS_VISIBLE } else { 0 }, if on { 0 } else { WS_VISIBLE }));
+    let _ = with_entry(|entry| entry.windows.lock().set_style_bits(window, if on { WS_VISIBLE } else { 0 }, if on { 0 } else { WS_VISIBLE }));
 }
 
 /// SC_MINIMIZE hides owned popups after the show; SC_MAXIMIZE and SC_RESTORE

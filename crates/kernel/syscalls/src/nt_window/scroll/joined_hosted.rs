@@ -100,7 +100,7 @@ pub mod nt_window {
 
     pub(crate) struct GuiEntry {
         pub(crate) group: Weak<thread_group::ThreadGroup>,
-        pub(crate) state: win32_window::WindowManager,
+        pub(crate) windows: win32_window::WindowView,
         pub(crate) paint_callbacks:paint_callbacks::Queue,
         pub(crate) wait:Wait,
     }
@@ -113,7 +113,7 @@ pub mod nt_window {
         pub(crate) use super::show_window_commit as commit;
         pub fn show_for_current(hwnd:u64,cmd:u32)->u64 {
             let Some(id)=super::win32_window::WindowId::from_raw(hwnd as u32) else{return 0;};
-            let mut entries=super::GUI.lock();let state=&mut entries[0].state;
+            let mut entries=super::GUI.lock();let state=&mut entries[0].windows.lock();
             let (Some(record),Some(rect))=(state.get(id),state.rect(id)) else{return 0;};
             let visible=cmd!=0;let flags=0x0017|if visible{0x0040}else{0x0080};
             let change=super::win32_window::WindowPosition{window:id,rect,client:None,order:None,visible:Some(visible),flags};
@@ -122,7 +122,7 @@ pub mod nt_window {
     }
     pub fn enable_window_for_current(hwnd:u64,enabled:bool)->Option<win32_window::EnableOutcome> {
         let id=win32_window::WindowId::from_raw(hwnd as u32)?;
-        GUI.lock()[0].state.enable_window(id,enabled).ok()
+        GUI.lock()[0].windows.lock().enable_window(id,enabled).ok()
     }
     pub fn nonclient_scroll_context_for_current(_:u64)->Option<crate::nt_gdi::nonclient_scroll::Context> {
         panic!("accessibility geometry is outside this fixture")
@@ -164,8 +164,10 @@ pub mod nt_window {
             let entries = super::GUI.lock();
             let entry = entries.iter().find(|e| e.group.upgrade().is_some_and(|g| Arc::ptr_eq(&g, &task.thread_group)))?;
             let id = win32_window::WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
-            let record = entry.state.get(id)?;
-            Some(Context { rect: entry.state.rect(id)?, parent: record.parent.map(|p| p.raw() as u64), style: record.style, visible: record.is_visible() })
+            let state = entry.windows.lock();
+            let record = state.get(id)?;
+            let context = Context { rect: state.rect(id)?, parent: record.parent.map(|p| p.raw() as u64), style: record.style, visible: record.is_visible() };
+            Some(context)
         }
 
         /// The synchronous transaction: its window-procedure calls (the fixture
@@ -284,7 +286,7 @@ fn setup_with_style(vertical_style: bool) -> (Arc<thread_group::ThreadGroup>, u6
     if vertical_style { state.set_window_styles(hwnd, 0x0020_0000, 0).unwrap(); }
     state.set_rect(hwnd, win32_window::WindowRect { left: 0, top: 0, right: 640, bottom: 480 }).unwrap();
     *nt_window::GUI.0.lock().unwrap() = vec![nt_window::GuiEntry {
-        group: Arc::downgrade(&group), state,
+        group: Arc::downgrade(&group), windows: win32_window::WindowView::private(state),
         paint_callbacks:nt_window::paint_callbacks::Queue::new(),wait:nt_window::Wait,
     }];
     current(&group, 7);
@@ -327,7 +329,7 @@ fn joined_hidden_and_no_redraw_complete_without_raster() {
     {
         let entries = nt_window::GUI.lock();
         let id = win32_window::WindowId::from_raw(hwnd as u32).unwrap();
-        assert!(entries[0].state.owned_scroll_state(id, win32_window::SB_VERT).unwrap().visible);
+        assert!(entries[0].windows.lock().owned_scroll_state(id, win32_window::SB_VERT).unwrap().visible);
     }
     let hidden = user_info(win32_window::ScrollInfo { cb_size: 28, mask: win32_window::SIF_RANGE | win32_window::SIF_PAGE, min: 0, max: 0, page: 1, pos: 0, track_pos: 0 });
     assert_eq!(set([hwnd, win32_window::SB_VERT as u64, hidden, 1]), 0);
@@ -371,7 +373,7 @@ fn joined_foreign_thread_is_allowed_and_deleted_root_never_answers_saved_result(
     let (_group, hwnd) = setup();
     POSITION_BODY.with(|b| *b.borrow_mut() = Some(Box::new(|hwnd| {
         let id = win32_window::WindowId::from_raw(hwnd as u32).unwrap();
-        nt_window::GUI.lock()[0].state.destroy(id).unwrap();
+        nt_window::GUI.lock()[0].windows.lock().destroy(id).unwrap();
     })));
     let info = user_info(win32_window::ScrollInfo { cb_size: 28, mask: win32_window::SIF_RANGE | win32_window::SIF_PAGE | win32_window::SIF_POS, min: 0, max: 100, page: 10, pos: 30, track_pos: 0 });
     assert_eq!(set([hwnd, win32_window::SB_VERT as u64, info, 1]), 0);
@@ -386,13 +388,13 @@ fn unchanged_redraw_and_arrow_only_refresh_reach_the_real_action_sink() {
     let id = win32_window::WindowId::from_raw(hwnd as u32).unwrap();
     let initial = win32_window::ScrollInfo { cb_size: 28, mask: win32_window::SIF_ALL,
         min: 0, max: 100, page: 10, pos: 50, track_pos: 0 };
-    nt_window::GUI.lock()[0].state.set_owned_scroll_info(id, win32_window::SB_VERT, initial, false).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().set_owned_scroll_info(id, win32_window::SB_VERT, initial, false).unwrap();
     let info = user_info(initial);
     assert_eq!(set([hwnd, win32_window::SB_VERT as u64, info, 1]), 50);
     assert_eq!(RASTER.with(|r| r.borrow().len()), 1);
     assert!(RASTER.with(|r| r.borrow()[0].3));
     RASTER.with(|r| r.borrow_mut().clear());
-    nt_window::GUI.lock()[0].state.set_scroll_flags(id, win32_window::SB_VERT, win32_window::ESB_DISABLE_BOTH).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().set_scroll_flags(id, win32_window::SB_VERT, win32_window::ESB_DISABLE_BOTH).unwrap();
     let info = user_info(win32_window::ScrollInfo { mask: win32_window::SIF_RANGE | win32_window::SIF_POS, pos: 70, ..initial });
     assert_eq!(set([hwnd, win32_window::SB_VERT as u64, info, 0]), 70);
     RASTER.with(|r| { let calls = r.borrow(); assert_eq!(calls.len(), 1);

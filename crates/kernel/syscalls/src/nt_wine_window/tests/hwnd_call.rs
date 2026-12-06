@@ -1,7 +1,7 @@
 use super::*;
 
-const TOP: Snapshot = Snapshot { hwnd: 1, parent: 0, owner: 0, style: WS_VISIBLE, unicode: true, ancestors_visible: true, current_thread: true, dlg_info: 0, mdi_client_info: 0, text_length: 7, monitor_dpi: 144, dpi_context: 0x6010 };
-const CHILD: Snapshot = Snapshot { hwnd: 2, parent: 1, owner: 0, style: WS_CHILD | WS_VISIBLE, unicode: false, ancestors_visible: true, current_thread: false, dlg_info: 0, mdi_client_info: 0, text_length: 0, monitor_dpi: 144, dpi_context: 0x6010 };
+const TOP: Snapshot = Snapshot { hwnd: 1, parent: 0, owner: 0, style: WS_VISIBLE, unicode: true, ancestors_visible: true, current_thread: true, current_process: true, dlg_info: 0, mdi_client_info: 0, text_length: 7, monitor_dpi: 144, dpi_context: 0x6010 };
+const CHILD: Snapshot = Snapshot { hwnd: 2, parent: 1, owner: 0, style: WS_CHILD | WS_VISIBLE, unicode: false, ancestors_visible: true, current_thread: false, current_process: true, dlg_info: 0, mdi_client_info: 0, text_length: 0, monitor_dpi: 144, dpi_context: 0x6010 };
 
 #[test]
 fn a_null_handle_is_not_a_window_even_when_a_record_is_offered() {
@@ -32,6 +32,8 @@ fn ownership_queries_return_the_handle_or_zero() {
     assert_eq!(answer(IS_CURRENT_THREAD_WINDOW, 1, Some(TOP)), Answer::Value(1));
     assert_eq!(answer(IS_CURRENT_THREAD_WINDOW, 2, Some(CHILD)), Answer::Value(0));
     assert_eq!(answer(IS_CURRENT_PROCESS_WINDOW, 2, Some(CHILD)), Answer::Value(2));
+    // Another process's window on the same desktop is not the caller's.
+    assert_eq!(answer(IS_CURRENT_PROCESS_WINDOW, 2, Some(Snapshot { current_process: false, ..CHILD })), Answer::Value(0));
     assert_eq!(answer(GET_FULL_WINDOW_HANDLE, 2, Some(CHILD)), Answer::Value(2));
     assert_eq!(answer(GET_WINDOW_TEXT_LENGTH, 1, Some(TOP)), Answer::Value(7));
     assert_eq!(answer(GET_DPI_FOR_WINDOW, 1, Some(TOP)), Answer::Value(96));

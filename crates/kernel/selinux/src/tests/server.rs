@@ -41,7 +41,7 @@ fn a_fresh_server_has_no_policy_and_consults_none() {
 
 #[test]
 fn before_a_policy_is_loaded_every_check_is_allowed() {
-    let mut s = server();
+    let s = server();
     let v = s.has_perm(1, 2, class_by_name("file").unwrap(), u32::MAX);
     assert!(v.allowed, "the bootstrap window must not deny the process that loads the policy");
     assert_eq!(v.denied, 0);
@@ -50,7 +50,7 @@ fn before_a_policy_is_loaded_every_check_is_allowed() {
 
 #[test]
 fn a_disabled_server_never_consults_policy() {
-    let mut s = SecurityServer::new(BootConfig { enabled: false, enforcing: None });
+    let s = SecurityServer::new(BootConfig { enabled: false, enforcing: None });
     assert!(!s.enabled());
     assert!(s.has_perm(1, 2, 7, u32::MAX).allowed);
 }
@@ -121,7 +121,7 @@ fn every_initial_sid_the_policy_names_renders_to_a_context() {
 
 #[test]
 fn a_rendered_context_resolves_back_to_the_same_sid() {
-    let Some(mut s) = loaded() else { return };
+    let Some(s) = loaded() else { return };
     let sid = crate::uapi::initsid::InitSid::Kernel.sid();
     let text = s.sid_to_context(sid).expect("render");
     let again = s.context_to_sid(&text).expect("resolve");
@@ -131,7 +131,7 @@ fn a_rendered_context_resolves_back_to_the_same_sid() {
 
 #[test]
 fn an_unresolvable_context_is_refused_rather_than_silently_labelled() {
-    let Some(mut s) = loaded() else { return };
+    let Some(s) = loaded() else { return };
     for bad in ["", "nonsense", "a:b:c", "system_u:object_r:no_such_type_t:s0", "::::"] {
         assert!(s.context_to_sid(bad).is_err(), "{bad:?} must not resolve");
     }
@@ -187,7 +187,7 @@ fn boolean_operations_without_a_policy_are_refused_rather_than_ignored() {
 
 #[test]
 fn kernel_decisions_answer_during_the_bootstrap_window() {
-    let mut s = server();
+    let s = server();
     let process = crate::uapi::classmap::class_by_name("process").expect("process");
     let file = crate::uapi::classmap::class_by_name("file").expect("file");
     assert_eq!(s.transition_sid(1, 2, process, None), Ok(1));
@@ -227,7 +227,7 @@ fn an_initial_sid_renders_to_its_own_name_before_a_policy_is_loaded() {
 #[test]
 fn an_mls_range_copy_is_the_identity_before_a_policy_is_loaded() {
     use crate::uapi::initsid::InitSid;
-    let mut s = server();
+    let s = server();
     assert_eq!(s.sid_mls_copy(InitSid::Kernel.sid(), InitSid::Init.sid()),
         Ok(InitSid::Kernel.sid()));
     assert_eq!(s.sid_mls_copy(InitSid::Unlabeled.sid(), InitSid::Kernel.sid()),
@@ -236,7 +236,7 @@ fn an_mls_range_copy_is_the_identity_before_a_policy_is_loaded() {
 
 #[test]
 fn a_repeated_check_is_answered_from_the_cache() {
-    let Some(mut s) = loaded() else { return };
+    let Some(s) = loaded() else { return };
     let class = class_by_name("file").unwrap();
     let bit = perm_bit(class, "read").unwrap();
     let (ssid, tsid) = (crate::uapi::initsid::InitSid::Kernel.sid(),
@@ -264,7 +264,7 @@ fn a_policy_load_invalidates_the_cache() {
 
 #[test]
 fn a_denial_in_permissive_mode_is_allowed_through_and_still_reported() {
-    let Some(mut s) = loaded() else { return };
+    let Some(s) = loaded() else { return };
     let class = class_by_name("file").unwrap();
     // A permission the kernel initial SID plainly does not hold over the
     // security server's own object class.
@@ -364,7 +364,7 @@ fn before_a_policy_load_a_written_query_is_answered_rather_than_refused() {
     // and there is no policy to answer from. Refusing makes every query fail
     // for the whole of early boot, which the caller reads as a broken kernel
     // rather than as an unconfigured one.
-    let mut s = server();
+    let s = server();
     assert!(!s.initialized());
     let kernel = crate::uapi::initsid::InitSid::Kernel.sid();
     let file = crate::uapi::initsid::InitSid::File.sid();

@@ -22,7 +22,7 @@ pub mod live{pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow()
 #[derive(Default)]struct Env{task:Option<Task>,sent:Vec<u32>,events:Vec<Event>,copies:Vec<(u64,Vec<u8>)>,milestones:usize}
 thread_local!{static ENV:RefCell<Env>=RefCell::new(Env::default());}
 struct Lock<T>(Mutex<T>);impl<T> Lock<T>{fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}}
-struct Entry{group:Weak<thread_group::ThreadGroup>,state:WindowManager,paint_callbacks:paint_callbacks::Queue,sent:send::Queue}
+struct Entry{group:Weak<thread_group::ThreadGroup>,windows:ipc::win32_window::WindowView,paint_callbacks:paint_callbacks::Queue,sent:send::Queue}
 static GUI:Lock<Vec<Entry>>=Lock(Mutex::new(Vec::new()));
 static GDI:Mutex<Option<GdiManager>>=Mutex::new(None);
 static SERIAL:Mutex<()>=Mutex::new(());

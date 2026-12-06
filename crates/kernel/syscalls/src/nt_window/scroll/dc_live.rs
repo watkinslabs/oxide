@@ -56,7 +56,7 @@ fn client_rect(hwnd: u64) -> Option<WindowRect> {
     let cur = sched::live::current().filter(|cur| cur.is_nt_personality())?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    let client = entry.state.client_rect(window)?;
+    let client = entry.windows.lock().client_rect(window)?;
     Some(WindowRect { left: 0, top: 0, right: client.right - client.left, bottom: client.bottom - client.top })
 }
 
@@ -109,7 +109,7 @@ fn invalidate(hwnd: u64, region: &PaintRegion, flags: u32) {
     {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return; };
-        if entry.state.redraw_tree(window, Some(&copy), flags, |_, _, region| region.try_copy()).is_err() { return; }
+        if entry.windows.lock().redraw_tree(window, Some(&copy), flags, |_, _, region| region.try_copy()).is_err() { return; }
     }
     let _ = redraw::for_current(hwnd, 0, 0, flags & !ipc::win32_window::RDW_INVALIDATE);
 }
@@ -121,9 +121,9 @@ fn move_children(hwnd: u64, dx: i32, dy: i32) {
     let children = {
         let entries = GUI.lock();
         match entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) {
-            Some(entry) => entry.state.window_handles().into_iter()
-                .filter(|id| entry.state.get(*id).is_some_and(|record| record.parent == Some(parent)))
-                .filter_map(|id| entry.state.rect(id).map(|rect| (id, rect))).collect::<alloc::vec::Vec<_>>(),
+            Some(entry) => { let state = entry.windows.lock(); let found = state.window_handles().into_iter()
+                .filter(|id| state.get(*id).is_some_and(|record| record.parent == Some(parent)))
+                .filter_map(|id| state.rect(id).map(|rect| (id, rect))).collect::<alloc::vec::Vec<_>>(); found }
             None => alloc::vec::Vec::new(),
         }
     };

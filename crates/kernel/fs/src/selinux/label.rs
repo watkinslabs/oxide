@@ -5,6 +5,7 @@ extern crate alloc;
 use alloc::string::{String, ToString};
 
 use selinux::uapi::classmap::{class_by_name, perm_bit};
+use selinux::Engine;
 use selinux_runtime::inode::{existing_inode_sid, new_inode_sid, MountOptions, SuperblockSecurity};
 use selinux_runtime::label::{inode_class, XATTR_NAME_SELINUX};
 
@@ -33,7 +34,7 @@ fn written_label(inode: &InodeRef) -> Option<String> {
 /// beside the mount: the superblock has no slot for it yet, and a table here
 /// keyed by superblock identity would be a second owner of mount state that
 /// could outlive the mount and disagree with it.
-pub fn superblock_security(srv: &mut selinux::SecurityServer, fstype: &str)
+pub fn superblock_security(srv: &impl selinux::Engine, fstype: &str)
     -> SuperblockSecurity
 {
     selinux_runtime::inode::superblock_security(srv, fstype, &MountOptions::default())
@@ -103,12 +104,14 @@ fn label_at(inode: &InodeRef, dentry: Option<&Dentry>, seq: u32, fstype: &str,
     let written = written_label(inode);
     let task = selinux_runtime::task::current_sid();
     let path = dentry.map(|d| d.dentry_path(superblock.s_root().as_ref()));
+    // Inode and superblock references are taken and dropped outside the
+    // read-side section: a final put there could sleep.
+    let mounted = superblock.security_as::<SuperblockSecurity>();
+    let is_root = superblock.s_root_inode().is_some_and(|root| alloc::sync::Arc::ptr_eq(&root, inode));
     let sid = selinux_runtime::with(|s| {
-        let sb = superblock.security_as::<SuperblockSecurity>()
+        let sb = mounted.clone()
             .unwrap_or_else(|| alloc::sync::Arc::new(superblock_security(s, fstype)));
-        if superblock.s_root_inode().is_some_and(|root| alloc::sync::Arc::ptr_eq(&root, inode)) {
-            if let Some(root_sid) = sb.root_sid { return root_sid; }
-        }
+        if is_root { if let Some(root_sid) = sb.root_sid { return root_sid; } }
         existing_inode_sid(s, &sb, task, class, written.as_deref(), path.as_deref())
     })?;
     inode.set_security_sid_class_at(sid, class, seq);
@@ -129,8 +132,9 @@ pub fn label_new_inode(dir: &InodeRef, inode: &InodeRef, name: &str) -> Option<u
     let dir_sid = inode_sid(dir)?;
     let task = selinux_runtime::task::current_sid();
     let staged = selinux_runtime::task::fscreate_sid();
+    let mounted = inode.i_sb().and_then(|sb| sb.security_as::<SuperblockSecurity>());
     let sid = selinux_runtime::with(|s| {
-        let sb = inode.i_sb().and_then(|sb| sb.security_as::<SuperblockSecurity>())
+        let sb = mounted.clone()
             .unwrap_or_else(|| alloc::sync::Arc::new(superblock_security(s, &fstype)));
         new_inode_sid(s, &sb, staged, task, dir_sid, class, Some(name))
     })?;

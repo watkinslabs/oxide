@@ -24,5 +24,6 @@ pub(crate) fn query_current(hwnd: u32, kind: RectKind, requested_dpi: u32)
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade()
         .is_some_and(|candidate| alloc::sync::Arc::ptr_eq(&candidate, &group)))?;
-    query_state(&entries[index].state, window, kind, requested_dpi, source_dpi)
+    let value = query_state(&entries[index].windows.lock(), window, kind, requested_dpi, source_dpi);
+    value
 }

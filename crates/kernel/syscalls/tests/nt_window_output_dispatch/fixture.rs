@@ -120,12 +120,12 @@ mod nt_window{
     const STATUS_QUOTA_EXCEEDED:u64=0xc0000044;pub const STATUS_ALERTED:u64=0x101;
     struct Cleanup;
     impl Cleanup{fn cancel_window<T>(&mut self,_:T){}fn holds_dc(&self,_:u32)->bool{false}fn has_for_tid(&self,_:u64)->bool{false}fn release_property_atom<T>(&mut self,_:T){}}
-    pub(super) struct Entry{pub(super) group:Weak<sched::thread_group::ThreadGroup>,pub(super) state:WindowManager,wait:Arc<Wait>,foreground:bool,
+    pub(super) struct Entry{pub(super) group:Weak<sched::thread_group::ThreadGroup>,pub(super) windows:ipc::win32_window::WindowView,wait:Arc<Wait>,foreground:bool,
         redraw:Cleanup,paint_callbacks:Cleanup,sent:Cleanup,native:bool,menus:ipc::win32_menu::MenuManager,
         key_menu:ipc::win32_window::nonclient_menu::KeyMenuLatch}
     pub(super) static GUI:Lock<Vec<Entry>>=Lock::new(Vec::new());
     static USER_ATOMS:Lock<Cleanup>=Lock::new(Cleanup);
-    fn new_entry(group:&Arc<sched::thread_group::ThreadGroup>)->Entry{Entry{group:Arc::downgrade(group),state:WindowManager::new(),
+    fn new_entry(group:&Arc<sched::thread_group::ThreadGroup>)->Entry{Entry{group:Arc::downgrade(group),windows:ipc::win32_window::WindowView::private(WindowManager::new()),
         wait:Arc::new(Wait),foreground:false,redraw:Cleanup,paint_callbacks:Cleanup,sent:Cleanup,native:false,
         menus:ipc::win32_menu::MenuManager::new(),key_menu:Default::default()}}
     mod owner{use super::*;
@@ -143,7 +143,7 @@ mod nt_window{
             let cur=sched::live::current().filter(|task|task.is_nt_personality())?;
             let entries=GUI.lock();
             let entry=entries.iter().find(|entry|entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-            Some(f(&entry.state))}}
+            let value=f(&entry.windows.lock());Some(value)}}
     // These windows have no parent and no desktop parent, so no notice is owed.
     mod parent_notify{use super::*;
         pub(super) fn notify_for_current(_:WindowId,_:ipc::win32_window::Lifetime){}
@@ -264,16 +264,16 @@ mod nt_window{
     mod client_surface{pub fn bind_for_current(_:u64,_:u64,_:u64)->u64{panic!("client surfaces not covered by this fixture")}}
     fn creation_dpi_context_for_current()->u32{panic!("window creation not covered by this fixture")}
     pub(super) fn setup()->u32{let task=sched::live::current().unwrap();let mut entry=new_entry(&task.thread_group);
-        let hwnd=entry.state.create(task.tid as u64,None,0).unwrap();
-        entry.state.set_rect(hwnd,ipc::win32_window::WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
-        entry.state.set_visible(hwnd,true).unwrap();
+        let hwnd=entry.windows.lock().create(task.tid as u64,None,0).unwrap();
+        entry.windows.lock().set_rect(hwnd,ipc::win32_window::WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
+        entry.windows.lock().set_visible(hwnd,true).unwrap();
         let mut entries=GUI.lock();entries.clear();entries.push(entry);hwnd.raw()}
     pub fn window_rect_for_current(hwnd:u32)->Option<(ipc::win32_window::WindowRect,bool)>{
         let task=sched::live::current()?;let entries=GUI.lock();let entry=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&task.thread_group)))?;
-        let hwnd=WindowId::from_raw(hwnd)?;Some((entry.state.rect(hwnd)?,entry.state.get(hwnd)?.is_visible()))}
+        let hwnd=WindowId::from_raw(hwnd)?;let state=entry.windows.lock();let found=(state.rect(hwnd)?,state.get(hwnd)?.is_visible());Some(found)}
     pub(super) fn deliver_test_event(hwnd:u32){
         let mut entries=GUI.lock();
-        crate::protocol_fixture::deliver_gui_event(&mut entries[0].state,hwnd);
+        crate::protocol_fixture::deliver_gui_event(&mut entries[0].windows.lock(),hwnd);
     }
 }
 fn setup(){

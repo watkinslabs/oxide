@@ -35,9 +35,9 @@ pub(crate) fn for_current(hwnd: u64, rect: u64, region: u64, flags: u32) -> u64 
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return 0; };
         // Stored parent/client coordinates already share canonical units. Raw DPI
         // conversion belongs at ingress, not in a second per-HWND scale registry.
-        let applied = entry.state.redraw_tree(root, input.as_ref(), flags, |_, _, region| region.try_copy());
+        let applied = entry.windows.lock().redraw_tree(root, input.as_ref(), flags, |_, _, region| region.try_copy());
         trace_redraw(hwnd, flags, input.as_ref().map_or(0, |region| region.rects().len()),
-            applied.is_ok() && entry.state.dirty_windows().contains(&root));
+            applied.is_ok() && entry.windows.lock().dirty_windows().contains(&root));
         if applied.is_err() { return 0; }
         if flags & (ipc::win32_window::RDW_UPDATENOW | ipc::win32_window::RDW_ERASENOW) == 0 { return 1; }
         let Some(token) = entry.redraw.admit(cur.tid as u64, root, mode) else { return 0; };
@@ -57,8 +57,8 @@ fn walk(token: u64) -> u64 {
             let mut entries = GUI.lock();
             let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return 0; };
             let Some(scan) = entry.redraw.scan(cur.tid as u64, token) else { return 0; };
-            let next = if scan.erase { entry.state.next_pending_erase(scan.root, scan.after, scan.mode) }
-                else { entry.state.next_pending_paint(scan.root, scan.after, scan.mode) };
+            let next = if scan.erase { entry.windows.lock().next_pending_erase(scan.root, scan.after, scan.mode) }
+                else { entry.windows.lock().next_pending_paint(scan.root, scan.after, scan.mode) };
             match next {
                 Ok(Some(window)) => {
                     if !entry.redraw.advance(cur.tid as u64, token, window) { return 0; }

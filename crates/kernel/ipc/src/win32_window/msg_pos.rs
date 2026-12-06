@@ -71,7 +71,7 @@ impl WindowManager {
     /// thread with no queue yet gets one, so the value it sets survives until
     /// its first retrieval. # C: O(N_queues)
     pub fn set_message_extra(&mut self, tid: u64, extra: i64) -> i64 {
-        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, MessageQueue::default())); }
+        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, self.new_queue())); }
         let Some((_, queue)) = self.queues.iter_mut().find(|(owner, _)| *owner == tid) else { return 0; };
         let previous = queue.last_message_extra();
         queue.note_message_extra(extra);

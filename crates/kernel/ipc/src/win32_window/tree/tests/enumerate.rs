@@ -115,3 +115,27 @@ fn a_window_cannot_become_a_descendant_of_itself_and_only_its_own_thread_moves_i
     assert_eq!(scene.windows.set_parent(2, child, None), Err(WindowError::WrongThread));
     assert_eq!(scene.windows.set_parent(1, child, None), Ok(Some(top)));
 }
+
+/// The desktop window's children are its top-level windows, with their
+/// descendants after each when asked for recursively.
+#[test]
+fn the_top_level_set_is_the_desktop_windows_children() {
+    let mut scene = Scene::new();
+    let first = scene.add(1, None, 0);
+    let child = scene.add(1, Some(first), WS_CHILD);
+    let second = scene.add(2, None, 0);
+    assert_eq!(scene.windows.top_level_list(false, 0), alloc::vec![second, first]);
+    assert_eq!(scene.windows.top_level_list(true, 0), alloc::vec![second, first, child]);
+    assert_eq!(scene.windows.top_level_list(true, 1), alloc::vec![first, child]);
+}
+
+/// FindWindowEx compares titles without regard to case.
+#[test]
+fn a_title_search_ignores_case() {
+    let mut scene = Scene::new();
+    let window = scene.add(1, None, 0);
+    let title: alloc::vec::Vec<u16> = "Untitled - Notepad".encode_utf16().collect();
+    scene.windows.set_text(window, &title).unwrap();
+    let search: alloc::vec::Vec<u16> = "untitled - notepad".encode_utf16().collect();
+    assert_eq!(scene.windows.find_child(None, None, 0, Some(&search)), Some(window));
+}

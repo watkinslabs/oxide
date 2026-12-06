@@ -23,13 +23,13 @@ fn metrics() -> ipc::win32_gdi::MenuMetrics { ipc::win32_gdi::menu_bar_metrics()
 fn bar_of(hwnd: u64) -> Option<(MenuId, MenuRect)> {
     let window = WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
     with_entry(|entry| {
-        let record = entry.state.get(window)?;
+        let record = entry.windows.lock().get(window)?;
         let style = record.style;
         let ex_style = record.ex_style;
-        let menu = entry.state.menu(window);
+        let menu = entry.windows.lock().menu(window);
         if !ipc::win32_window::nonclient_menu::window_has_menu_bar(style, ex_style, menu) { return None; }
         let menu = MenuId::from_raw(menu?)?;
-        let rect = entry.state.rect(window)?;
+        let rect = entry.windows.lock().rect(window)?;
         Some((menu, MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }))
     }).flatten()
 }
@@ -164,7 +164,7 @@ fn post_open(hwnd: u64) {
 fn menu_owner(hwnd: u64) -> Option<u64> {
     let mut window = WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
     for _ in 0..MENU_OWNER_DEPTH {
-        let Some(record) = with_entry(|entry| entry.state.get(window)).flatten() else { return None; };
+        let Some(record) = with_entry(|entry| entry.windows.lock().get(window)).flatten() else { return None; };
         if !ipc::win32_window::nonclient_menu::menu_disallowed(record.style) { return Some(u64::from(window.raw())); }
         window = record.parent?;
     }
@@ -177,7 +177,8 @@ const MENU_OWNER_DEPTH: usize = 64;
 
 fn system_menu_of(hwnd: u64) -> Option<u32> {
     let window = WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
-    with_entry(|entry| entry.state.get(window).and_then(|record| record.sys_menu)).flatten()
+    let value = with_entry(|entry| entry.windows.lock().get(window).and_then(|record| record.sys_menu)).flatten();
+    value
 }
 
 /// Which menu an Alt-key request opens: the window menu when the character is
@@ -251,7 +252,7 @@ fn root_of(hwnd: u64) -> u64 {
 fn class_refuses_close(hwnd: u64) -> bool {
     const CLASS_LONG_WIDTH: usize = 8;
     let Some(window) = WindowId::from_raw(hwnd as u32) else { return false; };
-    with_entry(|entry| entry.state.class_long(window, ipc::win32_window::GCL_STYLE, CLASS_LONG_WIDTH)
+    with_entry(|entry| entry.windows.lock().class_long(window, ipc::win32_window::GCL_STYLE, CLASS_LONG_WIDTH)
         .is_ok_and(|style| style as u32 & ipc::win32_window::styles::CS_NOCLOSE != 0)).unwrap_or(false)
 }
 

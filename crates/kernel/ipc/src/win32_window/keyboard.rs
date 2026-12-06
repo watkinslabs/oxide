@@ -129,7 +129,7 @@ impl WindowManager {
     }
     /// Thread-local override never changes accepted physical input state. # C: O(queues + 256)
     pub fn set_keyboard_state(&mut self, tid: u64, state: &[u8; KEY_COUNT]) {
-        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, MessageQueue::default())); }
+        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, self.new_queue())); }
         if let Some((_, queue)) = self.queues.iter_mut().find(|(owner, _)| *owner == tid) { queue.keyboard.bytes = *state; }
     }
 }
