@@ -11,6 +11,13 @@ impl Intervals {
         self.0.range(..=block).next_back().is_some_and(|(_, &end)| block < end)
     }
 
+    /// Whether one canonical interval owns the complete half-open range. # C: O(log N)
+    pub(crate) fn covers(&self, range: Range<u64>) -> bool {
+        if range.is_empty() { return true; }
+        self.0.range(..=range.start).next_back()
+            .is_some_and(|(_, &end)| end >= range.end)
+    }
+
     /// Borrow overlapping intervals without allocating. # C: O(log N + K) iteration
     pub(crate) fn iter_overlaps(&self, range: Range<u64>) -> impl Iterator<Item = Range<u64>> + '_ {
         let first = if range.is_empty() { range.end } else {
@@ -61,5 +68,33 @@ impl Intervals {
             removed.push(r.start.max(range.start)..r.end.min(range.end));
         }
         removed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Intervals;
+
+    #[test]
+    fn canonical_interval_covers_only_its_complete_range() {
+        let mut intervals = Intervals::default();
+        intervals.insert(10..20);
+        intervals.insert(20..30);
+
+        assert!(intervals.covers(10..30));
+        assert!(intervals.covers(12..29));
+        assert!(intervals.covers(30..30));
+        assert!(!intervals.covers(9..10));
+        assert!(!intervals.covers(29..31));
+    }
+
+    #[test]
+    fn coverage_does_not_cross_a_gap() {
+        let mut intervals = Intervals::default();
+        intervals.insert(10..20);
+        intervals.insert(21..30);
+
+        assert!(!intervals.covers(10..30));
+        assert!(!intervals.covers(19..22));
     }
 }

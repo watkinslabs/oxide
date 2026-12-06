@@ -25,17 +25,9 @@ impl DelayedBlocks {
 
     pub(crate) fn contains(&self, block: u64) -> bool { self.ranges.lock().contains(block) }
 
-    /// Whether one canonical delayed extent already owns every block. # C: O(log N + overlaps)
+    /// Whether one canonical delayed extent already owns every block. # C: O(log N)
     pub(crate) fn covers(&self, range: Range<u64>) -> bool {
-        if range.start >= range.end { return true; }
-        let ranges = self.ranges.lock();
-        let mut cursor = range.start;
-        for overlap in ranges.overlaps(range.clone()) {
-            if overlap.start > cursor { return false; }
-            cursor = cursor.max(overlap.end);
-            if cursor >= range.end { return true; }
-        }
-        false
+        self.ranges.lock().covers(range)
     }
 
     /// Record the current transaction quota delta. # C: O(1)
