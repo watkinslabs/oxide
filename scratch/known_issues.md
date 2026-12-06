@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 813** — 799 `OPEN`, 14 `IN-PROGRESS`.
+**Live issue count: 814** — 800 `OPEN`, 14 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1257,3 +1257,4 @@ representation, including every subauthority.
 | KI-1786 | OPEN | MISSING | low | set_winstation_monitors has no counterpart: no per-station monitor list or serial, so clients polling the display serial never refresh monitor caches. | lane-scratch/wineserver-audit/part-10-window-winstation.md row S10: server winstation.c set_winstation_monitors; no handler in crates/kernel. | nt-window |
 | KI-1787 | OPEN | DEFECT | low | Window-station and desktop open/create failures set no last error (OpenDesktop of a missing name leaves a stale GetLastError instead of ERROR_FILE_NOT_FOUND). | lane-scratch/wineserver-audit/part-10-window-winstation.md row S11: win32u winstation.c wine_server_call_err on every request; ours nt_wine_window/station_raw/kernel.rs return 0 without report_last_error. | nt-window |
 | KI-1788 | OPEN | DEFECT | med | Running a console Windows program (winlist.exe) while DOOM Retro is fullscreen turns the display black for the rest of the DOOM run: the new process creates and destroys one window during start-up, which the compositor maps, configures and destroys, and DOOM receives Damage/Configure and never shows again. | Same behaviour before and after the tree-per-desktop change: F1682 b4 shot 10-doom black after winlist (lane-scratch/F1682/boot/b4); B3964 b1 shots 20/21/22 black after winlist, b2 shot 23-after-winlist black while 20-22 taken before winlist show DOOM firing/turning. Serial: [WINDOWS-USER32] create-window then BRIDGE-EVENT op=0x102 for the new hwnd, then op=0x109 x3 + 0x102 for DOOM hwnd (lane-scratch/B3964/boot/b1/uart.log 202.18-202.38). Related to KI-1725. | nt-window |
+| KI-1790 | OPEN | DEFECT | med | Killing an NT process (DOOM Retro, vkQuake) logs a raw Linux errno 0xfffffffffffffdff (-ERESTARTSYS, -513) as an NT status: a restart code escapes an NT syscall return path instead of being converted (STATUS_USER_APC/STATUS_ALERTED or a restart) or consumed by signal delivery | B3964 b1..b4, B3962, F1684 boots: identical WINDOWS-NT-STATUS line with status=fffffffffffffdff at game kill; seen on main and branch alike. | nt |
