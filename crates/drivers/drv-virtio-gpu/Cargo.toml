@@ -36,6 +36,7 @@ hal-aarch64 = { path = "../../arch/hal-aarch64" }
 [features]
 default = []
 debug-boot = []
+debug-present-lat = ["klog/present-lat"]  # [PL] PQ/FLD/S3Q/S3D: present admission, flush answer, 3D submit admission and fence answer
 
 [lints]
 workspace = true

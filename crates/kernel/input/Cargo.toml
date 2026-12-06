@@ -12,6 +12,10 @@ sync = { path = "../../shared/sync" }
 timer = { path = "../timer" }
 timekeeper = { path = "../timekeeper" }
 virtio = { path = "../../drivers/virtio" }
+klog = { path = "../../shared/klog", optional = true }
+
+[features]
+debug-present-lat = ["dep:klog", "klog/present-lat"]  # [PL] key events open the present-latency trace window
 
 [lints]
 workspace = true

@@ -22,6 +22,7 @@ dma-buf = { path = "../../kernel/dma-buf" }
 
 [features]
 debug-boot = []  # [DRMPROP] KMS plane/property ioctl trace (mutter primary-plane hunt)
+debug-present-lat = ["klog/present-lat"]  # [PL] KMS commit / flip event queue / flip event read trace
 debug-desktop = []  # [DRMPROP] KMS plane/property ioctl trace (mutter primary-plane hunt) — per-ioctl, split off debug-boot per B1474
 
 [lints]

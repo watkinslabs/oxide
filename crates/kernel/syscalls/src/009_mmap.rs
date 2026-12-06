@@ -237,6 +237,14 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
             if (flags & MAP_SHARED) == 0 || args.a1 > window.size {
                 return -(Errno::Einval.as_i32() as i64);
             }
+            #[cfg(feature = "debug-present-lat")]
+            {
+                let comm = sched::live::current().map(|t| t.comm_bytes()).unwrap_or([0; 16]);
+                let kind = match window.cache { drm::VramCache::Cached => 0, drm::VramCache::Uncached => 1, drm::VramCache::WriteCombine => 2 };
+                let mut line = [0u8; klog::latwin::LINE_BYTES];
+                let n = klog::latwin::format(&mut line, b"VRAM", klog::monotonic_ns().unwrap_or(0), &comm, kind, window.size);
+                klog::write_raw(&line[..n]);
+            }
             let cache = match window.cache {
                 drm::VramCache::Cached => vmm::PhysCacheMode::WriteBack,
                 drm::VramCache::Uncached => vmm::PhysCacheMode::Device,

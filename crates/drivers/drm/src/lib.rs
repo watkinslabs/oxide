@@ -52,6 +52,8 @@ pub mod atomic;
 pub mod edid;
 pub mod dumb;
 pub mod kms_ext;
+#[cfg(feature = "debug-present-lat")]
+pub mod present_lat;
 pub mod modeset;
 pub mod std_modes;
 pub mod node;

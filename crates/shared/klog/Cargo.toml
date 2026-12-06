@@ -12,6 +12,9 @@ default = []
 # Pulls in `std` for hosted tests/benches; see crates/sync/Cargo.toml for
 # the same pattern. Kernel builds never enable this.
 hosted = []
+# `[PL]` present-latency trace window (`latwin`); enabled only by the
+# `debug-present-lat` features of the crates that call it.
+present-lat = []
 
 [lints]
 workspace = true

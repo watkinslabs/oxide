@@ -108,6 +108,26 @@ impl UnixPair {
         copy: impl FnOnce(&[u8], usize, Option<(u32, u32, u32)>) -> Result<(R, usize), E>)
         -> Result<Option<(R, StreamFiles, Option<(u32, u32, u32)>)>, E>
     {
+        self.read_stream_parts(end, max, peek, offset, passcred, committed, inline, |parts, rights, cred| {
+            if let [one] = parts { return copy(one, rights, cred); }
+            let mut flat = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
+            for part in parts { flat.extend_from_slice(part); }
+            copy(&flat, rights, cred)
+        })
+    }
+
+    /// [`Self::read_stream_with_offset`] handing `copy` the run as the queued
+    /// records' own payload slices, in stream order, the way the reference
+    /// copies each queued buffer straight to the receiver: no intermediate
+    /// snapshot of bytes that already sit in a stable record allocation. Only
+    /// bytes in the compatibility buffer, which a writer may reallocate, are
+    /// snapshotted under the ring lock. # C: O(offset + max + rights)
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_stream_parts<R, E>(&self, end: UnixEnd, max: usize, peek: bool, offset: usize, passcred: bool,
+        committed: Option<Option<&MsgCred>>, inline: bool,
+        copy: impl FnOnce(&[&[u8]], usize, Option<(u32, u32, u32)>) -> Result<(R, usize), E>)
+        -> Result<Option<(R, StreamFiles, Option<(u32, u32, u32)>)>, E>
+    {
         // Usercopy may fault and sleep. Serialize readers with a sleepable
         // gate, and keep the ring Spinlock only around the snapshot/commit.
         // SAFETY: this receive runs in process context and holds no spinlock.
@@ -165,26 +185,21 @@ impl UnixPair {
         // The receive gate excludes every consumer and teardown while the ring
         // lock is dropped. Writers may move the Vec header in the deque but do
         // not move or mutate its allocation, so the payload pointer stays live.
-        let owned = if ring_off == 0 {
-            g.records.front().and_then(|record| record.owned.as_ref())
-                .filter(|chunk| take != 0 && take <= chunk.len())
-                .map(|chunk| (chunk.as_ptr(), take))
-        } else { None };
-        // Reserve the fallback snapshot while only the sleepable receive gate
-        // is held. Kernel allocation may reclaim and enter the scheduler.
-        let mut out = if owned.is_none() { Vec::with_capacity(take) } else { Vec::new() };
-        if owned.is_none() { g.copy_range(ring_off, take, &mut out); }
+        // The receive gate excludes every consumer and teardown while the ring
+        // lock is dropped. Writers may move a Vec header in the deque but do
+        // not move or mutate its allocation, so owned payload pointers stay
+        // live. The compatibility buffer has no such guarantee: its share of
+        // the run is snapshotted here.
+        let (spans, tail) = g.payload_spans(ring_off, take);
         // Do not invoke the usercopy while the receive-ring Spinlock is held:
         // a demand fault can enter inode_wait and schedule here.
         drop(g);
-        let result = match owned {
-            Some((ptr, len)) => {
-                // SAFETY: recv_gate excludes queue consumers and teardown; writers only append.
-                let chunk = unsafe { core::slice::from_raw_parts(ptr, len) };
-                copy(chunk, rights_len, cred_out)
-            }
-            None => copy(&out, rights_len, cred_out),
-        };
+        let mut parts: Vec<&[u8]> = Vec::with_capacity(spans.len() + 1);
+        // SAFETY: each span names bytes of an owned record allocation; the
+        // recv_gate held above excludes consumers and teardown, and writers only append.
+        for &(ptr, len) in &spans { parts.push(unsafe { core::slice::from_raw_parts(ptr, len) }); }
+        if !tail.is_empty() { parts.push(&tail); }
+        let result = copy(&parts, rights_len, cred_out);
         let (copied, commit) = result?;
         let commit = core::cmp::min(commit, take);
         let reached_stop = commit == take && ring_off.saturating_add(take) == cap;

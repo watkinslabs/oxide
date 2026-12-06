@@ -11,7 +11,7 @@ mod cstr;
 mod range;
 mod scalar;
 
-pub use copy::{copy_from_user, copy_from_user_atomic, copy_to_user, copy_to_user_atomic,
+pub use copy::{copy_from_user, copy_from_user_atomic, copy_from_user_vec, copy_to_user, copy_to_user_atomic,
     raw_copy_from_user, raw_copy_to_user};
 pub use atomic::{cmpxchg_user_u32, cmpxchg_user_u64};
 pub use cstr::{scan_cstr, strncpy_from_user, strncpy_from_user_into, strndup_user, strndup_user_buffered, strndup_verdict};

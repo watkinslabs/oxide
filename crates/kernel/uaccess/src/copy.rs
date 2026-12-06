@@ -42,6 +42,22 @@ pub fn copy_from_user(dst: &mut [u8], src: u64) -> Result<(), Errno> {
     Err(Errno::Efault)
 }
 
+/// Copy `len` user bytes into a new kernel buffer that is never zero-filled
+/// first: the copy writes every byte the buffer exposes (the reference's
+/// `copy_from_user` into a fresh allocation). EFAULT on any uncopied byte,
+/// ENOMEM when the buffer cannot be reserved. # C: O(len + page faults)
+pub fn copy_from_user_vec(src: u64, len: usize) -> Result<alloc::vec::Vec<u8>, Errno> {
+    let mut out = alloc::vec::Vec::new();
+    out.try_reserve_exact(len).map_err(|_| Errno::Enomem)?;
+    // SAFETY: `out` owns `len` bytes of reserved capacity; the raw copy writes
+    // at most that many and reports how many it could not.
+    let left = unsafe { raw_copy_from_user(out.as_mut_ptr(), src, len) };
+    if left != 0 { return Err(Errno::Efault); }
+    // SAFETY: the copy above initialised all `len` reserved bytes.
+    unsafe { out.set_len(len); }
+    Ok(out)
+}
+
 /// Copy to user, returning EFAULT for any uncopied suffix. # C: O(len + page faults)
 pub fn copy_to_user(dst: u64, src: &[u8]) -> Result<(), Errno> {
     // SAFETY: src is live and readable for its full length.
@@ -79,4 +95,21 @@ pub fn copy_to_user_atomic(dst: u64, src: &[u8]) -> usize {
     // SAFETY: src is live and readable; the guard sends a user fault through
     // the raw copy's exception-table fixup instead of the VM resolver.
     src.len() - unsafe { raw_copy_to_user(dst, src.as_ptr(), src.len()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vec_copy_holds_exactly_the_source_bytes() {
+        let src: alloc::vec::Vec<u8> = (0..40_000u32).map(|i| (i * 7) as u8).collect();
+        assert_eq!(copy_from_user_vec(src.as_ptr() as u64, src.len()).unwrap(), src);
+        assert_eq!(copy_from_user_vec(src.as_ptr() as u64, 0).unwrap(), alloc::vec::Vec::<u8>::new());
+    }
+
+    #[test]
+    fn vec_copy_of_a_kernel_address_is_efault() {
+        assert_eq!(copy_from_user_vec(0xffff_8000_0000_0000, 16), Err(Errno::Efault));
+    }
 }

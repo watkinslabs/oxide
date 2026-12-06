@@ -134,7 +134,39 @@ fn send_unix_prepared(ctx: &SendContext<'_>, target: &SendFile,
     socket: &Arc<net::sock::InetSocket>, message: Message, flags: u32,
     scm: Box<crate::control::UnixScm>) -> KResult<usize>
 {
-    send_unix_blocking(ctx, target, socket, message, flags, *scm)
+    #[cfg(feature = "debug-present-lat")]
+    let big = present_lat_begin(message.payload.len());
+    let r = send_unix_blocking(ctx, target, socket, message, flags, *scm);
+    #[cfg(feature = "debug-present-lat")]
+    present_lat_end(big, &r);
+    r
+}
+
+/// Sends this large are whole frames (an X PutImage of a window).
+#[cfg(feature = "debug-present-lat")]
+const PRESENT_LAT_MIN_BYTES: usize = 1 << 20;
+
+#[cfg(feature = "debug-present-lat")]
+fn present_lat_begin(len: usize) -> Option<usize> {
+    if len < PRESENT_LAT_MIN_BYTES { return None; }
+    let comm = sched::live::current().map(|t| t.comm_bytes()).unwrap_or([0; 16]);
+    klog::latwin::emit(b"XS0", &comm, len as u64, 0);
+    Some(len)
+}
+
+#[cfg(feature = "debug-present-lat")]
+fn present_lat_end(big: Option<usize>, r: &KResult<usize>) {
+    let Some(len) = big else { return };
+    let comm = sched::live::current().map(|t| t.comm_bytes()).unwrap_or([0; 16]);
+    klog::latwin::emit(b"XS1", &comm, len as u64, *r.as_ref().unwrap_or(&0) as u64);
+    use klog::latwin::{acc_take, emit, ACC_TX_COPY, ACC_TX_WRITE, ACC_TX_WAIT, ACC_TX_RECORDS, ACC_TX_WAITS,
+        ACC_RX_CALL, ACC_RX_USERCOPY, ACC_RX_READS, ACC_RX_BYTES};
+    let us = |slot| acc_take(slot) / 1000;
+    emit(b"XSA", &comm, us(ACC_TX_COPY), acc_take(ACC_TX_RECORDS));
+    emit(b"XSB", &comm, us(ACC_TX_WRITE), us(ACC_TX_WAIT));
+    emit(b"XSC", &comm, acc_take(ACC_TX_WAITS), 0);
+    emit(b"XRA", &comm, us(ACC_RX_CALL), us(ACC_RX_USERCOPY));
+    emit(b"XRB", &comm, acc_take(ACC_RX_READS), acc_take(ACC_RX_BYTES));
 }
 
 /// Stream `writev`: one security decision for the call, then one admitted
@@ -143,6 +175,19 @@ fn send_unix_prepared(ctx: &SendContext<'_>, target: &SendFile,
 #[cfg(target_os = "oxide-kernel")]
 #[inline(never)]
 pub(super) fn send_unix_stream_source(ctx: &SendContext<'_>, target: &SendFile,
+    socket: &Arc<net::sock::InetSocket>, scm: &crate::control::UnixScm,
+    source: &mut dyn vfs::WriteSource) -> KResult<usize>
+{
+    #[cfg(feature = "debug-present-lat")]
+    let big = present_lat_begin(source.remaining());
+    let r = send_unix_stream_source_inner(ctx, target, socket, scm, source);
+    #[cfg(feature = "debug-present-lat")]
+    present_lat_end(big, &r);
+    r
+}
+
+#[cfg(target_os = "oxide-kernel")]
+fn send_unix_stream_source_inner(ctx: &SendContext<'_>, target: &SendFile,
     socket: &Arc<net::sock::InetSocket>, scm: &crate::control::UnixScm,
     source: &mut dyn vfs::WriteSource) -> KResult<usize>
 {

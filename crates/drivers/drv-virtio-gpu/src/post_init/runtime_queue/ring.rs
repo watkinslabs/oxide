@@ -36,7 +36,7 @@ impl CommandRing {
         count != 0 && count <= COMMAND_CAPACITY.saturating_sub(self.admitted)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "debug-present-lat"))]
     pub(super) fn len(&self) -> usize { self.admitted }
 
     pub(super) fn is_empty(&self) -> bool { self.pending.is_empty() }

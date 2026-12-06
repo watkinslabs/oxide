@@ -130,6 +130,7 @@ debug-boot = ["sched/debug-boot", "ipc/debug-boot", "fs/debug-boot", "ext4/debug
 # result. Each of these is now opt-in for the lane that needs it.
 debug-sigdeliv = ["syscalls/debug-sigdeliv"]  # [SIGDELIV] per-delivery signal trace (every return to user mode is a delivery point since B1471)
 debug-ustack = ["syscalls/debug-ustack"]  # [USTACK] user return-address walk on a stack-address FUTEX_WAIT
+debug-present-lat = ["input/debug-present-lat", "syscalls/debug-present-lat", "drm/debug-present-lat", "drv-virtio-gpu/debug-present-lat"]  # [PL] key -> X frame send -> KMS commit -> flush answer trace, opened for 4 s by each key event
 debug-desktop = ["syscalls/debug-desktop", "sched/debug-desktop", "fs/debug-desktop", "drm/debug-desktop"]  # [MUTTERSYS]/[MUTTERPPOLL]/[MUTTEREPOLL]/[MUTTERWAIT]/[DRMPROP]/[LGD]/[DRMDISC] gnome-shell + logind + KMS + frame-clock ledger
 debug-execload = ["syscalls/debug-execload", "elf-load/debug-execload"]  # [EXECLOAD]/[execve ENOENT] per-exec image + ELF interp trace
 debug-journal = ["syscalls/debug-journal", "net/debug-journal"]  # [B288] journald records + exec LISTEN_* dump. Per-datagram, so its own feature, never debug-boot (B1474)

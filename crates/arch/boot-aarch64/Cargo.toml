@@ -73,6 +73,7 @@ debug-wakelat = ["kmain/debug-wakelat"]
 debug-dbus-verbose = ["kmain/debug-dbus-verbose"]
 debug-syscost-trace = ["kmain/debug-syscost-trace"]
 debug-epoll = ["kmain/debug-epoll"]
+debug-present-lat = ["kmain/debug-present-lat"]
 debug-desktop = ["kmain/debug-desktop"]
 debug-udevdb = ["kmain/debug-udevdb"]  # [UDEVDB] sysfs uevent-store + udev-db trace
 debug-fsync-latency = ["kmain/debug-fsync-latency"]  # [EXT4-FSYNC] durability-boundary trace

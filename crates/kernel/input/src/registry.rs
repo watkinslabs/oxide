@@ -280,6 +280,8 @@ pub(crate) fn report(handle: &DeviceHandle, ev_type: u16, code: u16, value: i32)
     let mut state = handle.state();
     let dev = &mut **state;
     if !dev.connected { return false; }
+    #[cfg(feature = "debug-present-lat")]
+    if ev_type == crate::EV_KEY { klog::latwin::open(); klog::latwin::emit(b"KEY", b"", code as u64, value as u64); }
     let controller_event = dev.controller_event(ev_type, code);
     let Some(accepted) = dev.accept_event(ev_type, code, value) else {
         return false;

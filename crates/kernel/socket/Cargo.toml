@@ -16,6 +16,10 @@ network-namespace = { path = "../network-namespace" }
 sched   = { path = "../sched" }
 security = { path = "../security" }
 vfs     = { path = "../vfs" }
+klog    = { path = "../../shared/klog", optional = true }
+
+[features]
+debug-present-lat = ["dep:klog", "klog/present-lat"]  # [PL] XS0/XS1: AF_UNIX stream sends of at least one MiB (X PutImage frames)
 
 [target.'cfg(not(target_os = "oxide-kernel"))'.dependencies]
 net = { path = "../net", features = ["hosted"] }

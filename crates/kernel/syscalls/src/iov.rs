@@ -14,7 +14,6 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::vec::Vec;
-use alloc::vec;
 use core::ops::Deref;
 use syscall::errno::Errno;
 
@@ -97,9 +96,9 @@ impl vfs::WriteSource for ImportedIov {
             skip = 0;
             let take = core::cmp::min(left, seg_len - start);
             if take != 0 {
-                let mut bytes = vec![0u8; take];
-                uaccess::copy_from_user(&mut bytes, base + start as u64)
-                    .map_err(|_| vfs::VfsError::Efault)?;
+                // The copy fills the record; it is never zeroed first.
+                let bytes = uaccess::copy_from_user_vec(base + start as u64, take).map_err(|e|
+                    if e == syscall::errno::Errno::Enomem { vfs::VfsError::Enomem } else { vfs::VfsError::Efault })?;
                 out.push(bytes);
                 left -= take;
             }
