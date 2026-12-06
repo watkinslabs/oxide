@@ -59,3 +59,12 @@ SHA-256: `7ae0d469673e2b8c06ea34f5b5df350397e26678d4eda640f6c623362d07fcfa`.
 - Full ext4 hosted suite passes 716/716.
 - The unchanged production survey completes 80/80 with `STAT_COST_DONE` and
   zero syscall errors.
+- x86_64 optimized target build and frame gate pass: 21,119 functions scanned,
+  zero frames at or above 8192 bytes, largest frame 6888 bytes.
+- The aarch64 target build reaches the existing KI-1656 warnings-as-errors
+  failure in untouched `nt_debug_object::exception`; this branch changes only
+  ext4 interval lookup and scratch evidence.
+- Final dual-architecture smoke passes on attempt one: ARM reaches responsive
+  userspace in 23 seconds and x86 reaches `basic.target` in 11 seconds; both
+  answer the typed serial RX probe. Both ignore the power button and are killed
+  by the harness, so no clean-shutdown or retained-media claim follows.
