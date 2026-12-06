@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{dbg, dbg_ignore, probe_cargo, probe_cargo_bin};
+mod app_config;
 mod apps;
 mod catalog;
 mod desktop_db;
@@ -100,6 +101,7 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     // DXVK's and vkd3d-proton's modules replace the runtime's copies there;
     // each listed program's entry is staged only once its install is verified.
     let installed = apps::stage(root_img)?;
+    app_config::stage(root_img)?;
     let tests = programs::stage(root_img)?;
     for (desktop, name) in installed.desktops.iter().chain(&tests.desktops) { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "application desktop entry", "0100644")?; }
     // The installed layers' load orders, which machine setup records as the
