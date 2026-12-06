@@ -173,29 +173,11 @@ const SECTION_QUERY: u32 = 0x0001;
 const THREAD_TERMINATE: u32 = 0x0001;
 const THREAD_SUSPEND_RESUME: u32 = 0x0002;
 #[cfg(target_os = "oxide-kernel")]
-const NT_EPOCH_OFFSET_NS: u64 = 11_644_473_600_000_000_000;
-#[cfg(target_os = "oxide-kernel")]
 pub(crate) fn wait_deadline(timeout: Option<syscall::UserPtr<i64>>) -> Result<u64, u64> {
     let Some(timeout) = timeout else { return Ok(0); };
     let raw = uaccess::get_user_u64(timeout.as_u64()).map_err(|_| STATUS_INVALID_PARAMETER)? as i64;
-    let monotonic = timekeeper::monotonic_ns();
-    match nt::decode_timeout(raw).map_err(|_| STATUS_INVALID_PARAMETER)? {
-      nt::NtTimeout::Relative100ns(ticks) => {
-        let duration = ticks.checked_mul(100).ok_or(STATUS_INVALID_PARAMETER)?;
-        return Ok(monotonic.saturating_add(duration));
-      }
-      nt::NtTimeout::Absolute100ns(ticks) => {
-    let nt_ns = ticks.checked_mul(100).ok_or(STATUS_INVALID_PARAMETER)?;
-    let realtime_target = match nt_ns.checked_sub(NT_EPOCH_OFFSET_NS) {
-        Some(target) => target,
-        None => return Ok(monotonic),
-    };
-    let realtime = timekeeper::realtime_ns();
-    Ok(if realtime_target <= realtime { monotonic } else {
-        monotonic.saturating_add(realtime_target - realtime)
-    })
-      }
-    }
+    crate::nt_time_common::wait_deadline_ns(raw, timekeeper::monotonic_ns(), timekeeper::realtime_ns())
+        .ok_or(STATUS_INVALID_PARAMETER)
 }
 
 #[cfg(target_os = "oxide-kernel")]
