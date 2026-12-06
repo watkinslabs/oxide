@@ -37,7 +37,7 @@ fn retaining_gdi(service: NtService, args: SyscallArgs) -> u64 {
     assert_eq!(pixels[0], OLD);
     assert_eq!(pixels[2 * 4 + 1], NEW);
     // Only the damaged backing pixel travels; unchanged pixels remain in the backing above.
-    assert_eq!(carried(&frame,Damage{left:1,top:2,right:2,bottom:3}),vec![NEW|0xff000000]);
+    assert_eq!(carried(&frame,Damage{left:1,top:2,right:2,bottom:3}),vec![NEW]);
     state.presents += 1;
     STATUS_SUCCESS
 }
@@ -99,7 +99,7 @@ fn production_seed_preserves_transparent_and_app_clipped_pixels_inside_damage() 
         let region = state.windows.paint_region(state.window).unwrap();
         let frame = paint_frame::capture_region(&mut state.gdi, args.a0 as u32, args.a1 as u32, &region, LAYOUT).unwrap();
         assert_eq!(carried(&frame,Damage{left:1,top:1,right:3,bottom:4}),
-            vec![NEW|0xff000000,OLD|0xff000000,OLD|0xff000000,OLD|0xff000000,OLD|0xff000000,OLD|0xff000000]);
+            vec![NEW,OLD,OLD,OLD,OLD,OLD]);
         state.presents += 1; STATUS_SUCCESS
     };
     let mut args = [0; 17]; args[0] = HWND; args[1] = PS;
@@ -141,7 +141,7 @@ fn production_paint_clip_preserves_holes_and_end_keeps_later_backing_drawing() {
         let pixels=carried(&frame,Damage{left:0,top:0,right:4,bottom:4});
         assert_eq!(pixels.len(),16);
         for (index,pixel) in pixels.into_iter().enumerate() {
-            assert_eq!(pixel, (if index % 4 == 0 || index % 4 == 3 { NEW } else { 0xff00ff }) | 0xff000000);
+            assert_eq!(pixel, if index % 4 == 0 || index % 4 == 3 { NEW } else { 0xff00ff });
         }
         state.presents += 1; STATUS_SUCCESS
     };

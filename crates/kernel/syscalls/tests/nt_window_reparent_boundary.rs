@@ -12,7 +12,9 @@ mod access{
 // The desktop object's two roots and the HWND_MESSAGE pseudo-handle the
 // production parent query answers with.
 const DESKTOP_ROOT:u32=0x20;const MESSAGE_ROOT:u32=0x22;
-mod nt_window{pub(crate) mod desktop{
+mod nt_window{
+pub(crate) fn user_atom_find(_: &[u16])->Option<u16>{None}
+pub(crate) mod desktop{
     pub(crate) fn resolve_for_current()->Option<u32>{Some(super::super::DESKTOP_ROOT)}
     pub(crate) fn resolve_message_for_current()->Option<u32>{Some(super::super::MESSAGE_ROOT)}
     pub(crate) fn is_desktop_window_for_current(hwnd:u32)->bool{hwnd==super::super::DESKTOP_ROOT}

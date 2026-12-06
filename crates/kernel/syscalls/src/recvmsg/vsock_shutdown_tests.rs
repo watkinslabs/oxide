@@ -187,7 +187,7 @@ fn vsock_epipe_uses_the_shared_sigpipe_completion_owner() {
     assert!(sendto.contains("socket::send_io("));
     assert!(sendmsg.contains("socket::send_io("));
     assert!(write.contains("socket::write("));
-    assert!(writev.contains("socket::writev("));
+    assert!(writev.contains("socket::writev_source("));
 }
 
 #[test]

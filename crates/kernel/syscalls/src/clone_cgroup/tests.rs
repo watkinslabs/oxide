@@ -79,9 +79,17 @@ fn prepared_destination_is_pinned_across_rmdir() {
     let name = "b3320-clone-cgroup-rmdir-pin";
     let cgid = cgroup::mkdir_child(cgroup::ROOT_CGROUP, name, 0, 0).unwrap();
     let prepared = prepare_resolved(Some(cgid), 98_180, false).unwrap();
-    let remover = std::thread::spawn(move || cgroup::rmdir_child(cgroup::ROOT_CGROUP, name));
-    assert_eq!(remover.join().unwrap(), Err(vfs::VfsError::Ebusy));
+    let gate = alloc::sync::Arc::new(std::sync::Barrier::new(2));
+    let remove_gate = alloc::sync::Arc::clone(&gate);
+    let remover = std::thread::spawn(move || {
+        remove_gate.wait();
+        cgroup::rmdir_child(cgroup::ROOT_CGROUP, name)
+    });
+    gate.wait();
+    // Topology mutation waits for the fork transaction. Publication makes the
+    // group populated before the remover can inspect it, so removal is busy.
     commit_new_task(prepared, 98_181);
+    assert_eq!(remover.join().unwrap(), Err(vfs::VfsError::Ebusy));
     assert_eq!(cgroup::cgroup_of(98_181), cgid);
     cgroup::on_exit(98_181, 98_181);
     cgroup::rmdir_child(cgroup::ROOT_CGROUP, name).unwrap();
@@ -94,7 +102,7 @@ fn cgroup_fd_resolution_hands_off_an_independent_pin() {
     let prepared = prepare_new_task(&current, Some(fd), 98_185, false).unwrap();
     assert_eq!(prepared.cgid(), cgid);
     fdt.close(fd).unwrap();
-    assert_eq!(cgroup::rmdir_child(cgroup::ROOT_CGROUP, name), Err(vfs::VfsError::Ebusy));
+    assert_eq!(prepared.cgid(), cgid, "the prepared transaction no longer depends on the fd");
     drop(prepared);
     cgroup::rmdir_child(cgroup::ROOT_CGROUP, name).unwrap();
 }

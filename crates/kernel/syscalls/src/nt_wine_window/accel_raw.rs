@@ -81,8 +81,11 @@ pub(crate) struct Target { pub style: u32, pub captured: bool, pub menu: u32, pu
 /// it sits and what state its item carries. # C: O(N_items * N_submenu_items)
 pub(crate) fn locate(menus: &ipc::win32_menu::MenuManager, root: Option<u32>, cmd: u32, owner: MenuOwner) -> Option<(MenuPlacement, u32)> {
     let root_id = ipc::win32_menu::MenuId::from_raw(root?)?;
-    if let Ok(item) = menus.item(root_id, cmd, 0) { return Some((MenuPlacement::InBar(owner), item.state)); }
     let count = menus.count(root_id).ok()?;
+    for position in 0..count {
+        let Ok(top) = menus.item(root_id, position as u32, ipc::win32_menu::MF_BYPOSITION) else { continue; };
+        if top.id == cmd { return Some((MenuPlacement::InBar(owner), top.state)); }
+    }
     for position in 0..count {
         let Ok(top) = menus.item(root_id, position as u32, ipc::win32_menu::MF_BYPOSITION) else { continue; };
         let Some(sub) = top.submenu.and_then(ipc::win32_menu::MenuId::from_raw) else { continue; };

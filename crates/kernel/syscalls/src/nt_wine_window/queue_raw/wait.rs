@@ -49,6 +49,7 @@ pub(crate) const fn wait_message_result(status: u32) -> u64 { (status != WAIT_FA
 pub(crate) const WAIT_ABANDONED_0: u32 = 0x0000_0080;
 /// Key a message wait's restart record carries: its timeout is a value, not
 /// a pointer, and no pointer-timed wait records the null pointer.
+#[allow(dead_code)] // Standalone boundary tests include this owner without nt_wait's restart path.
 pub(crate) const RESTART_TIMEOUT_KEY: u64 = 0;
 
 /// The value a message wait over `count` objects reports for a select

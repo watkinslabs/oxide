@@ -133,7 +133,7 @@ fn install_block_target(target_sb: &Arc<vfs::SuperBlock>, special_sb: &Arc<vfs::
     let ino = vfs::InodeBuilder::new(0x5E02, vfs::mk_mode(vfs::FileType::BlockDev, 0o660),
         vfs::default_inode_ops(), vfs::default_file_ops())
         .sb(Arc::downgrade(special_sb))
-        .rdev(target_sb.s_dev as u32)
+        .rdev(vfs::new_encode_dev(target_sb.s_dev as u32))
         .build();
     let d = vfs::Dentry::new(None, "quota-xfs-onoff-unsupported-block".into(), Arc::clone(&ino));
     *SPECIAL_PATH.lock().unwrap() = Some(vfs::VfsPath::new(0, d, ino, None).unwrap());

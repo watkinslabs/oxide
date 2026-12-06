@@ -52,7 +52,7 @@ fn disconnect_and_backend_failure_never_report_presented() {
 
 #[test]
 fn fragmented_input_and_output_preserve_every_byte() {
-    let record = Record::new(Opcode::Title, 1, 4, b"Hello".to_vec()).unwrap();
+    let record = Record::new(Opcode::Focus, 1, 4, 1u32.to_le_bytes().to_vec()).unwrap();
     let bytes = record.encode().unwrap(); let mut offset = 0;
     let decoded = stream::read_record(|out| {
         let n = out.len().min(2).min(bytes.len()-offset);
@@ -66,7 +66,7 @@ fn fragmented_input_and_output_preserve_every_byte() {
 
 #[test]
 fn eof_at_every_truncation_is_failure() {
-    let bytes = Record::new(Opcode::Title, 1, 4, b"hello".to_vec()).unwrap().encode().unwrap();
+    let bytes = Record::new(Opcode::Focus, 1, 4, 1u32.to_le_bytes().to_vec()).unwrap().encode().unwrap();
     for cut in 0..bytes.len() {
         let mut offset = 0;
         assert_eq!(stream::read_record(|out| { let n = out.len().min(cut-offset); out[..n].copy_from_slice(&bytes[offset..offset+n]); offset += n; Ok(n) }), Err(TransportError::Disconnected));

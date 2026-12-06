@@ -144,11 +144,11 @@ fn active_sync_sb(id: &str, s_dev: u64, ops: Arc<DqOps>) -> Arc<vfs::SuperBlock>
     sb
 }
 
-fn resolved_inode_path(inode_sb: &Arc<vfs::SuperBlock>, ft: vfs::FileType, rdev: u32) -> vfs::VfsPath {
+fn resolved_inode_path(inode_sb: &Arc<vfs::SuperBlock>, ft: vfs::FileType, kdev: u32) -> vfs::VfsPath {
     let ino = vfs::InodeBuilder::new(0x179, vfs::mk_mode(ft, 0o660),
         vfs::default_inode_ops(), vfs::default_file_ops())
         .sb(Arc::downgrade(inode_sb))
-        .rdev(rdev)
+        .rdev(vfs::new_encode_dev(kdev))
         .build();
     let d = vfs::Dentry::new(None, "quota-block-hosted".into(), Arc::clone(&ino));
     vfs::VfsPath::new(0, d, ino, None).unwrap()

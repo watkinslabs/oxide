@@ -187,14 +187,14 @@ mod tests {
     #[test]
     fn a_window_pins_its_socket_until_the_last_mapping_drops() {
         let sock = Arc::new(net::sock::InetSocket::new_tcp());
-        let weak = Arc::downgrade(&sock);
         let file = socket_file(sock.clone());
+        let weak = Arc::downgrade(&file);
         let w = TcpZcWindow::new(file.clone(), 4096);
         let forked = w.clone();
         drop(file); drop(sock); drop(w);
-        assert!(weak.upgrade().is_some(), "a live window retains the open socket");
+        assert!(weak.upgrade().is_some(), "a live window retains the open socket file");
         drop(forked);
-        assert!(weak.upgrade().is_none(), "the final window drop releases it");
+        assert!(weak.upgrade().is_none(), "the final window drop releases the socket file");
     }
 
     #[test]
