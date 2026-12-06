@@ -19,7 +19,7 @@ fn environment_requires_double_nul_terminator() {
 
 #[test]
 fn environment_rejects_missing_name() {
-    assert_eq!(parse_environment(&units("=bad\0\0")), None);
+    assert_eq!(parse_environment(&units("=\0\0")), None);
     assert_eq!(parse_environment(&units("BROKEN\0\0")), None);
 }
 
@@ -28,3 +28,10 @@ fn environment_accepts_empty_block() {
     assert_eq!(parse_environment(&[0, 0]), Some(Vec::new()));
 }
 
+
+#[test]
+fn environment_names_may_begin_with_equals() {
+    assert_eq!(parse_environment(&units("=C:=C:\\FOO\\BAR\0PATH=x\0\0")),
+        Some(vec![("=C:".into(), "C:\\FOO\\BAR".into()), ("PATH".into(), "x".into())]));
+    assert_eq!(parse_environment(&units("=bad\0\0")), None);
+}

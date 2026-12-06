@@ -17,8 +17,10 @@ pub fn parse_environment(units: &[u16]) -> Option<Vec<(String, String)>> {
     for item in units[..end].split(|unit| *unit == 0) {
         if item.is_empty() { continue; }
         let text = decode_utf16(item)?;
-        let equal = text.find('=')?;
-        if equal == 0 { return None; }
+        // A name may itself begin with '=' (the per-drive current
+        // directories, `=C:=C:\dir`): the separator is the first '=' after
+        // the name's first character.
+        let equal = text.char_indices().skip(1).find(|(_, c)| *c == '=').map(|(i, _)| i)?;
         result.push((text[..equal].into(), text[equal + 1..].into()));
     }
     Some(result)

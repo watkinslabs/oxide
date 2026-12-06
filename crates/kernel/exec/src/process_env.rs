@@ -8,6 +8,7 @@
 //! the timer-tick publication into it;
 //! debug_options builds the WINEDEBUG channel table published above the PEB;
 //! publish updates catalog-owned regions; runtime provides bounded environment views;
+//! startup publishes creator-supplied STARTUPINFO fields and strings;
 //! api_set maps the catalog's API-set namespace as the process `PEB.ApiSetMap`.
 mod layout;
 mod api_set;
@@ -16,10 +17,13 @@ mod user_shared_data;
 mod user_shared_time;
 mod user_shared_frame;
 mod builder;
+mod startup;
 mod debug_options;
 mod publish;
 pub mod runtime;
 pub use builder::*;
+pub use startup::NtStartupInfo;
+pub use layout::PARAM_WINDOW_FIELDS;
 pub use user_shared_data::{USER_SHARED_DATA_BASE, USER_SHARED_DATA_BYTES, SYSTEM_CALL_OFF as USER_SHARED_DATA_SYSTEM_CALL_OFF,
     SYSTEM_CALL_ADDRESS as USER_SHARED_DATA_SYSTEM_CALL_ADDRESS};
 pub use layout::{X64_SHADOW_SPACE, X64_RETURN_SLOT, THREAD_TEB_BYTES, NT_DEBUG_INFO_OFFSET};

@@ -26,7 +26,7 @@ pub(crate) fn start_for_current() -> Option<Arc<sched::thread_group::ThreadGroup
     let (image, image_path) = crate::nt_process_create_attrs::image_paths(&units)?;
     let request = crate::nt_process_build::child::OwnedRequest { parent: None, image, image_path, command: String::from(policy::COMMAND_LINE), environment,
         current_directory: String::from(policy::SYSTEM_DIRECTORY), current_directory_handle: 0,
-        handles: super::handles::plan(cur.thread_group.nt_handles(), false, None, 0, [0, 0, std_error]) };
+        handles: super::handles::plan(cur.thread_group.nt_handles(), false, None, 0, [0, 0, std_error]), startup: None };
     let (child, continuation) = crate::nt_process_build::child::build_child(&cur, request).ok()?;
     sched::nt_object::place_new_process(&cur.thread_group, &child.thread_group,
         child.tgid.load(Ordering::Acquire), false, &[]).ok()?;

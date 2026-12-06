@@ -67,7 +67,7 @@ pub fn peb_process_heap(as_: &AddressSpace, env: &NtProcessEnvironment) -> Optio
 impl NtProcessParameters<'_> {
     /// The parameters a process gets when no parent supplied any. # C: O(1)
     pub fn default_for() -> Self {
-        Self { current_directory: CURRENT_DIR, current_directory_handle: 0, console_handle: 0, standard_handles: [0; 3] }
+        Self { current_directory: CURRENT_DIR, current_directory_handle: 0, console_handle: 0, standard_handles: [0; 3], startup: None }
     }
 }
 
@@ -77,17 +77,11 @@ pub struct NtProcessParameters<'a> {
     pub current_directory: &'a str,
     pub current_directory_handle: u64,
     pub console_handle: u64,
+    /// Published verbatim: any slot may be zero (no handle) independently.
     pub standard_handles: [u64; 3],
-}
-
-/// Validate the inherited standard-handle tuple before it is published in
-/// the x64 process-parameter block. A console process receives either no
-/// standard handles or the complete input/output/error triplet; a partial
-/// tuple would make `GetStdHandle` expose stale, non-inherited state.
-/// # C: O(1)
-pub fn standard_handle_slots(handles: [u64; 3]) -> Option<[u64; 3]> {
-    let present = handles.map(|handle| handle != 0);
-    if present.iter().all(|value| !value) || present.iter().all(|value| *value) { Some(handles) } else { None }
+    /// The creator's startup fields; `None` publishes the defaults a process
+    /// started without a creator gets (normal show, image path as title).
+    pub startup: Option<super::startup::NtStartupInfo<'a>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -204,7 +198,7 @@ pub fn build_with_modules(input: &EnvironmentInput<'_>, modules: &[NtModuleInput
 pub fn build_with_modules_and_stack(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<'_>], stack_base: u64, stack_top: u64, as_: &AddressSpace) -> Result<NtProcessEnvironment, Error> {
     build_with_modules_and_params_and_stack(input, modules, &NtProcessParameters {
         current_directory: CURRENT_DIR, current_directory_handle: 0,
-        console_handle: 0, standard_handles: [0; 3],
+        console_handle: 0, standard_handles: [0; 3], startup: None,
     }, stack_base, stack_top, as_)
 }
 
@@ -254,7 +248,8 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
         }
     } else { (stack_base, stack_top) };
     if (stack_base == 0) != (stack_top == 0) || stack_base > stack_top { return Err(Error::Einval); }
-    let standard_handles = standard_handle_slots(params.standard_handles).ok_or(Error::Einval)?;
+    let standard_handles = params.standard_handles;
+    let block_bytes = BLOCK_BYTES + super::startup::extent(params.startup.as_ref())?;
     let current_directory = normalized_current_directory(params.current_directory);
     let image_path = utf16(input.image_path)?;
     let command_line = utf16(input.command_line)?;
@@ -296,12 +291,12 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     let _ = encode_x64_process_parameter_string(input.command_line, 2, command_capacity)?;
     let _ = encode_x64_process_parameter_string(&current_directory, 2, CURRENT_DIR_STORAGE)?;
     let api_set_map = super::api_set::map(as_, input.api_set.as_ref())?;
-    let Ok(reservation) = as_.mmap(None, BLOCK_BYTES, VmaProt::READ | VmaProt::WRITE,
+    let Ok(reservation) = as_.mmap(None, block_bytes, VmaProt::READ | VmaProt::WRITE,
         VmaFlags::PRIVATE, VmaBacking::Anonymous, false) else {
         super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); return Err(Error::Einval);
     };
     let base = reservation.as_u64();
-    let mut block = vec![0u8; BLOCK_BYTES];
+    let mut block = vec![0u8; block_bytes];
     put_u64(&mut block, PEB_OFF + PEB_IMAGE_BASE_OFF, input.image_base);
     put_u64(&mut block, PEB_OFF + 0x18, base + LDR_OFF as u64);
     put_u64(&mut block, PEB_OFF + 0x20, base + PARAM_OFF as u64);
@@ -378,6 +373,7 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_empty_string(&mut block, PARAM_OFF + PARAM_DESKTOP_OFF, base);
     put_empty_string(&mut block, PARAM_OFF + PARAM_SHELL_INFO_OFF, base);
     put_u64(&mut block, PARAM_OFF + 0x80, base + env_off as u64);
+    if let Some(startup) = params.startup.as_ref() { super::startup::write(&mut block, base, startup); }
     put_u32(&mut block, LDR_OFF, 0x58);
     block[LDR_OFF + 4] = 1;
     let mut loader_list = pe::loader_list::LoaderList::new(MAX_MODULES);
@@ -424,16 +420,16 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_u64(&mut block, PARAM_OFF + PARAM_ENVIRONMENT_SIZE_OFF, (env.len() * 2) as u64);
     // The published current-frame pointer addresses the final page of the
     // thread arena, disjoint from inline TEB, module TLS and debug storage.
-    let fail = || { let _ = crate::nt_unmap::unmap_range(as_, reservation, BLOCK_BYTES); super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); Error::Einval };
-    if crate::nt_unmap::unmap_range(as_, reservation, BLOCK_BYTES).is_err() { return Err(fail()); }
+    let fail = || { let _ = crate::nt_unmap::unmap_range(as_, reservation, block_bytes); super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); Error::Einval };
+    if crate::nt_unmap::unmap_range(as_, reservation, block_bytes).is_err() { return Err(fail()); }
     let data = as_.stash_bytes(block.into_boxed_slice());
-    if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), BLOCK_BYTES,
+    if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), block_bytes,
         VmaProt::READ | VmaProt::WRITE, VmaProt::READ | VmaProt::WRITE,
         VmaFlags::PRIVATE, VmaBacking::KernelBytes { data, off: 0 }).is_err() {
         return Err(fail());
     }
     if map_user_shared_data(as_).is_err() { return Err(fail()); }
-    Ok(NtProcessEnvironment { base: reservation, peb: addr(base, PEB_OFF)?, teb: addr(base, TEB_OFF)?, process_parameters: addr(base, PARAM_OFF)?, loader_data: addr(base, LDR_OFF)?, environment: addr(base, ENV_OFF)?, tls: addr(base, TLS_OFF)?, api_set_map, bytes: BLOCK_BYTES })
+    Ok(NtProcessEnvironment { base: reservation, peb: addr(base, PEB_OFF)?, teb: addr(base, TEB_OFF)?, process_parameters: addr(base, PARAM_OFF)?, loader_data: addr(base, LDR_OFF)?, environment: addr(base, ENV_OFF)?, tls: addr(base, TLS_OFF)?, api_set_map, bytes: block_bytes })
 }
 
 #[cfg(target_os = "oxide-kernel")]

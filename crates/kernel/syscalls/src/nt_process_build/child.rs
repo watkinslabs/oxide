@@ -22,6 +22,26 @@ pub(crate) struct OwnedRequest {
     pub current_directory: String, pub current_directory_handle: u64,
     /// The child's starting handles and the values its parameters carry.
     pub handles: crate::nt_process_create::handles::ChildHandles,
+    /// The creator's startup fields; `None` publishes the defaults.
+    pub startup: Option<OwnedStartup>,
+}
+
+/// Creator startup fields copied out of its process parameters.
+#[derive(Default)]
+pub(crate) struct OwnedStartup {
+    pub debug_flags: u32, pub console_flags: u32,
+    pub window: [u32; elf_load::process_env::PARAM_WINDOW_FIELDS],
+    pub dll_path: Vec<u16>, pub title: Vec<u16>, pub desktop: Vec<u16>, pub shell_info: Vec<u16>,
+    pub runtime_info: Vec<u8>,
+}
+
+impl OwnedStartup {
+    /// Borrowed view the parameter builder publishes. # C: O(1)
+    pub(crate) fn view(&self) -> elf_load::process_env::NtStartupInfo<'_> {
+        elf_load::process_env::NtStartupInfo { debug_flags: self.debug_flags, console_flags: self.console_flags,
+            window: self.window, dll_path: &self.dll_path, title: &self.title, desktop: &self.desktop,
+            shell_info: &self.shell_info, runtime_info: &self.runtime_info }
+    }
 }
 
 /// Build the unpublished child of `cur` for `request`, member of `cur`'s
@@ -30,13 +50,13 @@ pub(crate) struct OwnedRequest {
 pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     -> Result<(Arc<sched::Task>, PeLaunchContinuation), u64> {
     let OwnedRequest { parent, image, image_path, command, environment, current_directory,
-        current_directory_handle, handles } = request;
+        current_directory_handle, handles, startup } = request;
     let crate::nt_process_create::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
     let environment_refs: Vec<(&str, &str)> = environment.iter().map(|(name, value)|
         (name.as_str(), value.as_str())).collect();
     let params = elf_load::process_env::NtProcessParameters {
         current_directory: current_directory.as_str(), current_directory_handle,
-        console_handle, standard_handles,
+        console_handle, standard_handles, startup: startup.as_ref().map(OwnedStartup::view),
     };
     let (blob, vp) = crate::nt_process_image::open_for_read(cur, &image)?;
     // The main image is an image section like any other: a placeholder or
