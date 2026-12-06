@@ -72,11 +72,13 @@ mod tests {
     fn credential_owner_tracks_real_uid_and_is_shared_by_fork_snapshot() {
         let creds = crate::Creds::root();
         creds.ruid.store(81_004, core::sync::atomic::Ordering::Release);
-        let owner = creds.user_account();
+        // SAFETY: this test is the credential's only accessor.
+        let owner = unsafe { creds.user_account() };
         assert_eq!(owner.uid(), 81_004);
         // SAFETY: this test is the credential's only mutator and the snapshot
         // is not published to a running task.
         let child = unsafe { creds.snapshot() };
-        assert!(Arc::ptr_eq(&owner, &child.user_account()));
+        // SAFETY: the unpublished child has no other accessor.
+        assert!(Arc::ptr_eq(&owner, &unsafe { child.user_account() }));
     }
 }

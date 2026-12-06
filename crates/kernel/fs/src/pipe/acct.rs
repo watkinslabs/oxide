@@ -19,7 +19,8 @@ pub(super) fn current_account() -> (Arc<sched::UserAccount>, PipeCaps) {
         Some(t) => {
             let sys_resource = t.has_cap(sched::cap::SYS_RESOURCE);
             let unprivileged = !sys_resource && !t.has_cap(sched::cap::SYS_ADMIN);
-            (t.security.creds.user_account(), PipeCaps { sys_resource, unprivileged })
+            // SAFETY: `t` is the running task returned by `sched::current`.
+            (unsafe { t.security.creds.user_account() }, PipeCaps { sys_resource, unprivileged })
         }
         None => (sched::user_account(0), PipeCaps { sys_resource: false, unprivileged: true }),
     }

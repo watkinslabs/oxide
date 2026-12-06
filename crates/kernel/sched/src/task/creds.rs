@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use namespace_identity::{NamespaceKind, NamespaceRef};
 use sync::{Namespace as NamespaceLock, Spinlock, TaskList as TaskListClass};
@@ -9,6 +10,33 @@ use super::Task;
 /// gid list (`groups_alloc`/`groups_sort`). `None` is the
 /// empty list (Linux `init_groups`, `ngroups == 0`) and costs no allocation.
 pub type GroupList = Option<Arc<[u32]>>;
+
+/// Retained `cred->user` owner.
+///
+/// A task is the sole writer of its credentials, and the only readers of this
+/// field are that task's pipe creation, credential commit and fork snapshot
+/// paths. Keeping the retained pointer directly in the credential makes the
+/// steady-state operation the same refcount clone as `get_uid`; UID changes
+/// still resolve the canonical owner before replacing it.
+struct UserOwner(UnsafeCell<Arc<crate::UserAccount>>);
+
+impl UserOwner {
+    fn new(owner: Arc<crate::UserAccount>) -> Self { Self(UnsafeCell::new(owner)) }
+
+    /// Clone or refresh the current task's retained owner. # C: O(1) steady state
+    fn get(&self, uid: u32) -> Arc<crate::UserAccount> {
+        // SAFETY: credential mutation and fork snapshot run on the credential's
+        // owning task; no second CPU may mutate this per-task slot concurrently.
+        let owner = unsafe { &mut *self.0.get() };
+        if owner.uid() != uid { *owner = crate::user_account(uid); }
+        owner.clone()
+    }
+}
+
+// SAFETY: `UserOwner::get` is reachable only through the per-task credential
+// paths described above. The contained `Arc` is itself Send + Sync.
+unsafe impl Send for UserOwner {}
+unsafe impl Sync for UserOwner {}
 
 /// Linux securebits (`SECBIT_*`) and their `_LOCKED` companions.
 ///
@@ -79,7 +107,7 @@ pub struct Creds {
     /// Capability/keyring namespace retained until final credential release.
     user_ns: Spinlock<NamespaceRef, NamespaceLock>,
     /// Canonical resource owner for `ruid` (Linux `cred->user`).
-    user: Spinlock<Arc<crate::UserAccount>, TaskListClass>,
+    user: UserOwner,
     pub ruid:  AtomicU32,
     pub euid:  AtomicU32,
     pub suid:  AtomicU32,
@@ -118,7 +146,7 @@ impl Creds {
     pub fn root() -> Self {
         Self {
             user_ns: Spinlock::new(namespace_identity::initial(NamespaceKind::User)),
-            user: Spinlock::new(crate::user_account(0)),
+            user: UserOwner::new(crate::user_account(0)),
             ruid: AtomicU32::new(0), euid: AtomicU32::new(0),
             suid: AtomicU32::new(0), fsuid: AtomicU32::new(0),
             rgid: AtomicU32::new(0), egid: AtomicU32::new(0),
@@ -150,7 +178,9 @@ impl Creds {
         use core::sync::atomic::Ordering::Relaxed;
         let out = Self {
             user_ns: Spinlock::new(self.user_namespace()),
-            user: Spinlock::new(self.user_account()),
+            // SAFETY: the running parent is the sole credential owner while
+            // constructing its unpublished child snapshot.
+            user: UserOwner::new(unsafe { self.user_account() }),
             ruid:  AtomicU32::new(self.ruid.load(Relaxed)),
             euid:  AtomicU32::new(self.euid.load(Relaxed)),
             suid:  AtomicU32::new(self.suid.load(Relaxed)),
@@ -176,31 +206,20 @@ impl Creds {
     /// Retain the canonical resource owner for the current real uid.
     /// Direct test/setup writes to `ruid` are healed lazily; production
     /// credential commits refresh the owner eagerly. # C: O(1) steady state
-    pub fn user_account(&self) -> Arc<crate::UserAccount> {
+    /// # Safety
+    /// The caller must be the task that owns these credentials, or must hold
+    /// an equivalent exclusion that prevents that task from changing its real
+    /// uid until the clone completes.
+    pub unsafe fn user_account(&self) -> Arc<crate::UserAccount> {
         let uid = self.ruid.load(Ordering::Acquire);
-        {
-            let account = self.user.lock();
-            if account.uid() == uid { return account.clone(); }
-        }
-        let replacement = crate::user_account(uid);
-        let (old, retained) = {
-            let mut account = self.user.lock();
-            let old = if account.uid() != uid {
-                Some(core::mem::replace(&mut *account, replacement))
-            } else {
-                None
-            };
-            (old, account.clone())
-        };
-        // The last reference removes itself from the global user registry,
-        // whose lock has the same class as the credential slot. Drop only
-        // after releasing that slot so the two gates never nest.
-        drop(old);
-        retained
+        self.user.get(uid)
     }
 
     /// Rebind `cred->user` after a real-uid transition. # C: O(log N_users)
-    pub(crate) fn refresh_user_account(&self) { drop(self.user_account()); }
+    pub(crate) fn refresh_user_account(&self) {
+        // SAFETY: credential commit executes on the credential's owning task.
+        drop(unsafe { self.user_account() });
+    }
 
     /// Install the namespace of a newly committed credential transition. # C: O(1)
     pub(crate) fn replace_user_namespace(&self, namespace: NamespaceRef) -> NamespaceRef {
