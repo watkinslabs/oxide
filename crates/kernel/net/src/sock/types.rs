@@ -131,6 +131,10 @@ pub struct InetSocket {
     pub poll_subs: Arc<vfs::PollSubscribers>,
     /// Immutable creation identity shared with every asynchronous transport owner.
     pub owner: Arc<crate::SocketOwner>,
+    /// Security class fixed when the socket is created. Protocol state may move
+    /// through unbound/listening/connected kinds, but its LSM object class does
+    /// not; retaining it avoids rediscovering immutable identity under `kind`.
+    pub(crate) security_class: security::network::SocketClass,
     /// Linux `sk_stamp`: timestamp of the most recently delivered receive
     /// record. `SOCKET_TIMESTAMP_UNSET` is the in-kernel representation of Linux's unset
     /// `SK_DEFAULT_STAMP` and is never exposed to userspace.
@@ -199,6 +203,16 @@ impl InetSocket {
     /// Record a receive handoff using the kernel's canonical realtime clock.
     /// # C: O(1)
     pub fn note_receive_now(&self) {
+        // Linux only takes a fresh receive timestamp while timestamping is
+        // active. Before that, the first receive changes SK_DEFAULT_STAMP to
+        // the zero marker used by SIOCGSTAMP; later receives need not read the
+        // clock merely to lose the same compare-exchange again.
+        if !self.receive_timestamp_enabled.load(core::sync::atomic::Ordering::Acquire)
+            && self.receive_timestamp_ns.load(core::sync::atomic::Ordering::Acquire)
+                != SOCKET_TIMESTAMP_UNSET
+        {
+            return;
+        }
         self.note_receive_timestamp(vfs::inode_times::realtime_now_ns());
     }
 
