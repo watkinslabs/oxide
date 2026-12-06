@@ -37,14 +37,13 @@ use core::panic::Location;
 
 /// The scheduler's preempt-count pair, as this crate's locks use it.
 /// `disable` must raise the count by exactly one and `enable` must lower it by
-/// exactly one WITHOUT taking a reschedule — a spin lock release is not a
-/// schedule point in this kernel, and the pending request is taken at the next
-/// natural one (return-to-user, `local_bh_enable`, `preempt_enable`).
+/// exactly one. `enable` is Linux `preempt_enable()`: the release that returns
+/// the count to zero with interrupts enabled and a pending request preempts.
 #[derive(Clone, Copy)]
 pub struct PreemptOps {
     /// Linux `preempt_disable`.
     pub disable: fn(),
-    /// Linux `preempt_enable_no_resched`.
+    /// Linux `preempt_enable`.
     pub enable: fn(),
 }
 

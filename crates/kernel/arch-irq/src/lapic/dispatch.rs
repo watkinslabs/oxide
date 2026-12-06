@@ -257,9 +257,10 @@ unsafe extern "C" fn oxide_irq_dispatch(regs: *mut hal_x86_64::PtRegs) {
 /// interrupted `PtRegs`.
 ///
 /// `user_mode(regs)` picks the arm: a user-mode return runs the return-to-user
-/// work loop; a kernel-mode return leaves a pending tick for the next
-/// voluntary preemption point. Both arms preserve the masked-IRQ return
-/// contract expected by the assembly epilogue.
+/// work loop; a kernel-mode return preempts the interrupted kernel context
+/// when `sched::preempt::irqentry_exit_preempts` admits it (Linux
+/// `irqentry_exit_to_kernel_mode_preempt`). Both arms preserve the masked-IRQ
+/// return contract expected by the assembly epilogue.
 ///
 /// # SAFETY: invoked only from the IRQ-exit asm with IRQs masked, the hardirq
 /// accounting already dropped, and `regs` the interrupted frame on this task's
@@ -280,12 +281,15 @@ unsafe extern "C" fn oxide_irq_exit_to_user(regs: *mut hal_x86_64::PtRegs) {
         // SAFETY: same checked, live interrupted frame; RIP is the kernel PC
         // the IRQ-return path is about to resume.
         sched::diag::note_interrupted_kernel_pc(unsafe { (*regs).rip }, unsafe { (*regs).rbp });
-        // This build uses VOLUNTARY preemption. Linux's
-        // irqentry_exit_to_kernel_mode_preempt() only calls
-        // irqentry_exit_cond_resched() when full kernel preemption is enabled;
-        // keep a pending tick for the next explicit preempt_enable/cond_resched
-        // point instead of nesting the scheduler on the task's IRQ-return
-        // stack.
+        // SAFETY: same checked, live interrupted frame; its vector and saved
+        // RFLAGS name the entry class and the interrupted IF state.
+        let (kind, irqs_off) = unsafe {
+            (if (*regs).from_external_irq() { sched::preempt::EntryKind::Irq }
+             else { sched::preempt::EntryKind::Exception }, !(*regs).irqs_enabled())
+        };
+        // SAFETY: outer IRQ return on the interrupted task's stack, IRQs
+        // masked, hardirq/softirq accounting already dropped by the dispatcher.
+        unsafe { sched::live::irqentry_exit_cond_resched::<hal_x86_64::X86IrqGate>(kind, irqs_off); }
         return;
     }
     // Linux routes NMI through `irqentry_nmi_enter`/`irqentry_nmi_exit`, which

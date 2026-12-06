@@ -18,11 +18,15 @@ use super::super::namespaces::TaskNamespaces;
 use crate::signum::Signum;
 
 impl Task {
-    /// Only ordinary preemption returns a task to its class tree. A wake owner
-    /// activates a Waking task, including a listed task whose originating wait
-    /// was canceled while it was still executing. # C: O(1)
+    /// Does a voluntary round return this task to its class tree? A wake
+    /// owner activates a Waking task, including a listed task whose
+    /// originating wait was canceled while it was still executing. The
+    /// policy is `prev_disposition`'s; this is its test-side reading. # C: O(1)
+    #[cfg(test)]
     pub(crate) fn switch_requeues(&self) -> bool {
-        self.state() == TaskState::Runnable && !self.on_wake_list.load(Ordering::Acquire)
+        use crate::live::schedule::{prev_disposition, PrevDisposition, SchedMode};
+        prev_disposition(SchedMode::Voluntary, self.state(),
+            self.on_wake_list.load(Ordering::Acquire), false) == PrevDisposition::Requeue
     }
 
     /// # C: O(1)

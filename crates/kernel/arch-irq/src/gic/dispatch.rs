@@ -256,9 +256,9 @@ unsafe extern "C" fn oxide_arm_softirq_drain() {
 /// dispatcher returns, with the whole 288 B entry frame.
 ///
 /// `user_mode(regs)` picks the arm: an EL0 return runs the return-to-user work
-/// loop; an EL1 return leaves a pending tick for the next voluntary
-/// preemption point. Both arms preserve the masked-IRQ return contract
-/// expected by the exception epilogue.
+/// loop; an EL1 return preempts the interrupted kernel context when
+/// `sched::preempt::irqentry_exit_preempts` admits it. Both arms preserve the
+/// masked-IRQ return contract expected by the exception epilogue.
 ///
 /// # SAFETY: invoked only from the exception-exit asm with IRQs masked, the
 /// hardirq accounting already dropped, and SP back on the interrupted task's
@@ -269,6 +269,28 @@ unsafe extern "C" fn oxide_arm_softirq_drain() {
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
 #[no_mangle]
 unsafe extern "C" fn oxide_irq_exit_to_user(regs: *mut hal_aarch64::SvcFrame) {
+    // SAFETY: forwarded exception-exit contract.
+    unsafe { irqentry_exit(regs, sched::preempt::EntryKind::Exception); }
+}
+
+/// The IRQ vector's [`oxide_irq_exit_to_user`]: identical, except that an EL1
+/// return ends an interrupt and may therefore preempt.
+/// # SAFETY: invoked only from the IRQ vector's exit asm; contract as above.
+/// # C: O(1) plus the work serviced
+/// # Ctx: exception-exit
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+#[no_mangle]
+unsafe extern "C" fn oxide_irq_exit_from_irq(regs: *mut hal_aarch64::SvcFrame) {
+    // SAFETY: forwarded IRQ-exit contract.
+    unsafe { irqentry_exit(regs, sched::preempt::EntryKind::Irq); }
+}
+
+/// Linux `irqentry_exit`, aarch64 half, for both exit symbols.
+/// # SAFETY: `regs` is the live entry frame on the interrupted task's stack,
+/// IRQs masked, hardirq accounting already dropped.
+/// # C: O(1) plus the work serviced
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+unsafe fn irqentry_exit(regs: *mut hal_aarch64::SvcFrame, kind: sched::preempt::EntryKind) {
     if regs.is_null() { return; }
     // SAFETY: the exception-exit asm passes SP, the live 288 B entry frame.
     let spsr = unsafe { (*regs).spsr_el1 };
@@ -277,15 +299,11 @@ unsafe extern "C" fn oxide_irq_exit_to_user(regs: *mut hal_aarch64::SvcFrame) {
         // SAFETY: same checked, live interrupted frame; ELR_EL1 is the
         // kernel PC the exception-return path is about to resume.
         sched::diag::note_interrupted_kernel_pc(unsafe { (*regs).elr_el1 }, unsafe { (*regs).x18_x29[1] });
-        // This build uses VOLUNTARY preemption. Linux's
-        // irqentry_exit_to_kernel_mode_preempt() only calls
-        // irqentry_exit_cond_resched() when full kernel preemption is enabled;
-        // a pending tick is therefore consumed at the next explicit
-        // preempt_enable/cond_resched point, not by entering schedule() from
-        // the task's exception-return stack. Doing the latter here lets a
-        // timer interrupt nest another IRQ-return scheduler frame every time
-        // an IRQ-save guard briefly reopens DAIF, which can exhaust a 16 KiB
-        // task stack before any voluntary point is reached.
+        // Linux `arm64_exit_to_kernel_mode` -> `irqentry_exit_to_kernel_mode_preempt`.
+        let irqs_off = spsr & hal::uregs::aarch64::PSR_I_BIT != 0;
+        // SAFETY: outer exception return on the interrupted task's stack,
+        // IRQs masked, hardirq/softirq accounting already dropped.
+        unsafe { sched::live::irqentry_exit_cond_resched::<hal_aarch64::ArmIrqGate>(kind, irqs_off); }
         return;
     }
     // Snapshot BEFORE the loop: the loop consumes `need_resched` when it
