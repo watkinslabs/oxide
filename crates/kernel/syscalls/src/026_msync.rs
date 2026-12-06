@@ -19,16 +19,30 @@ fn page_align_len(len: u64) -> Option<u64> {
     len.checked_add(PAGE_MASK).map(|v| v & !PAGE_MASK)
 }
 
+#[derive(Copy, Clone)]
+struct MsyncPlan {
+    start: u64,
+    end: u64,
+    flags: u64,
+}
+
+/// Linux validates the scalar ABI before taking `mmap_read_lock`. Keep that
+/// admission ladder in one owner so rejected calls never snapshot the VMA
+/// tree and the walking helper cannot drift from the syscall entry.
+fn msync_plan(start: u64, len: u64, flags: u64) -> Result<Option<MsyncPlan>, Errno> {
+    if (flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC)) != 0 { return Err(Errno::Einval); }
+    if (start & PAGE_MASK) != 0 { return Err(Errno::Einval); }
+    if (flags & MS_ASYNC) != 0 && (flags & MS_SYNC) != 0 { return Err(Errno::Einval); }
+    let len = page_align_len(len).ok_or(Errno::Enomem)?;
+    let end = start.checked_add(len).ok_or(Errno::Enomem)?;
+    if end == start { return Ok(None); }
+    Ok(Some(MsyncPlan { start, end, flags }))
+}
+
 /// Linux `msync(2)` over a stable VMA snapshot. Returns the syscall result.
 /// # C: O(N_vmas + N_dirty_range)
-pub(crate) fn msync_vmas(start: u64, len: u64, flags: u64, vmas: &[vmm::Vma]) -> i64 {
-    if (flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC)) != 0 { return err(Errno::Einval); }
-    if (start & PAGE_MASK) != 0 { return err(Errno::Einval); }
-    if (flags & MS_ASYNC) != 0 && (flags & MS_SYNC) != 0 { return err(Errno::Einval); }
-    let Some(len) = page_align_len(len) else { return err(Errno::Enomem); };
-    let Some(end) = start.checked_add(len) else { return err(Errno::Enomem); };
-    if end == start { return 0; }
-
+fn msync_vmas_planned(plan: MsyncPlan, vmas: &[vmm::Vma]) -> i64 {
+    let MsyncPlan { start, end, flags } = plan;
     let mut pos = start;
     let mut unmapped = false;
     for vma in vmas {
@@ -67,6 +81,17 @@ pub(crate) fn msync_vmas(start: u64, len: u64, flags: u64, vmas: &[vmm::Vma]) ->
     err(Errno::Enomem)
 }
 
+/// Linux `msync(2)` over a stable VMA snapshot. Returns the syscall result.
+/// # C: O(N_vmas + N_dirty_range)
+#[cfg(test)]
+pub(crate) fn msync_vmas(start: u64, len: u64, flags: u64, vmas: &[vmm::Vma]) -> i64 {
+    match msync_plan(start, len, flags) {
+        Ok(Some(plan)) => msync_vmas_planned(plan, vmas),
+        Ok(None) => 0,
+        Err(e) => err(e),
+    }
+}
+
 #[cfg(target_os = "oxide-kernel")]
 fn current_vmas() -> Result<alloc::vec::Vec<vmm::Vma>, Errno> {
     let cur = sched::live::current().ok_or(Errno::Einval)?;
@@ -84,9 +109,31 @@ fn current_vmas() -> Result<std::vec::Vec<vmm::Vma>, Errno> {
 /// ABI shim per `docs/53§4`. Work fn: `msync_vmas`.
 /// # C: O(N_vmas + N_dirty_range)
 pub fn sys_msync(args: &SyscallArgs) -> i64 {
+    let plan = match msync_plan(args.a0, args.a1, args.a2) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => return 0,
+        Err(e) => return err(e),
+    };
     let vmas = match current_vmas() {
         Ok(v) => v,
         Err(e) => return err(e),
     };
-    msync_vmas(args.a0, args.a1, args.a2, &vmas)
+    msync_vmas_planned(plan, &vmas)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_rejects_before_vma_work() {
+        assert_eq!(msync_vmas(1, PAGE, 0, &[]), err(Errno::Einval));
+        assert_eq!(msync_vmas(0, PAGE, MS_ASYNC | MS_SYNC, &[]), err(Errno::Einval));
+        assert_eq!(msync_vmas(0, PAGE, 1 << 63, &[]), err(Errno::Einval));
+    }
+
+    #[test]
+    fn zero_length_needs_no_vma() {
+        assert_eq!(msync_vmas(0, 0, MS_SYNC, &[]), 0);
+    }
 }

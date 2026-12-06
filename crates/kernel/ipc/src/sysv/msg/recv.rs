@@ -14,14 +14,17 @@ use crate::sysv::user;
 /// `msgsnd`/`msgrcv` have no timeout: they sleep until a peer makes progress.
 const NO_DEADLINE: u64 = 0;
 
+fn validate_args(msqid: i32, bufsz: u64) -> Result<(), Errno> {
+    if msqid < 0 || (bufsz as i64) < 0 { Err(Errno::Einval) } else { Ok(()) }
+}
+
 /// Linux `do_msgrcv`. `uptr` addresses `struct { long mtype; char mtext[]; }`;
 /// the return is the number of `mtext` bytes stored, excluding the type word.
 /// # C: O(N_msgs + bufsz) plus the sleep on an empty queue
 /// # Lk: MsgQueue.state -> WaitList.waiters -> runqueue.inner
 /// # Ctx: process
 /// # Sleeps: yes, unless `IPC_NOWAIT`
-pub fn msgrcv(ns: NamespaceId, msqid: i32, uptr: u64, bufsz: u64, msgtyp: i64, msgflg: i32, cred: &IpcCred) -> Result<i64, Errno> {
-    if msqid < 0 || (bufsz as i64) < 0 { return Err(Errno::Einval); }
+fn msgrcv_validated(ns: NamespaceId, msqid: i32, uptr: u64, bufsz: u64, msgtyp: i64, msgflg: i32, cred: &IpcCred) -> Result<i64, Errno> {
     let copying = (msgflg & MSG_COPY) != 0;
     if copying {
         if (msgflg & MSG_EXCEPT) != 0 || (msgflg & IPC_NOWAIT) == 0 { return Err(Errno::Einval); }
@@ -97,6 +100,11 @@ pub fn msgrcv(ns: NamespaceId, msqid: i32, uptr: u64, bufsz: u64, msgtyp: i64, m
     fill(uptr, &msg, bufsz)
 }
 
+pub fn msgrcv(ns: NamespaceId, msqid: i32, uptr: u64, bufsz: u64, msgtyp: i64, msgflg: i32, cred: &IpcCred) -> Result<i64, Errno> {
+    validate_args(msqid, bufsz)?;
+    msgrcv_validated(ns, msqid, uptr, bufsz, msgtyp, msgflg, cred)
+}
+
 /// Linux `do_msg_fill`: the type word then `min(bufsz, m_ts)` payload bytes.
 /// A fault here loses an already-dequeued message, exactly as Linux's
 /// `free_msg` after a failed `store_msg` does. # C: O(bufsz)
@@ -111,9 +119,11 @@ fn fill(uptr: u64, msg: &Msg, bufsz: u64) -> Result<i64, Errno> {
 /// `msgrcv(msqid, msgp, msgsz, msgtyp, msgflg)` — slot `NR_MSGRCV`.
 /// # C: O(N_msgs + msgsz) plus the sleep on an empty queue
 pub fn sys_msgrcv(args: &syscall::SyscallArgs) -> i64 {
+    let msqid = args.a0 as i32;
+    if let Err(e) = validate_args(msqid, args.a2) { return user::errno(e); }
     let ns = match model::current_ns() { Ok(n) => n, Err(e) => return user::errno(e) };
     let cred = current_ipc_cred();
-    match msgrcv(ns, args.a0 as i32, args.a1, args.a2, args.a3 as i64, args.a4 as i32, &cred) {
+    match msgrcv_validated(ns, msqid, args.a1, args.a2, args.a3 as i64, args.a4 as i32, &cred) {
         Ok(v) => v,
         Err(e) => user::errno(e),
     }

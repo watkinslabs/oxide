@@ -22,7 +22,7 @@ pub fn current_cred() -> vfs::Cred {
 /// The caller's IPC namespace — Linux `current->nsproxy->ipc_ns`, which is
 /// what makes a queue name private to that namespace. # C: O(1)
 pub fn ipc_ns() -> Result<NamespaceId, Errno> {
-    crate::ipc_namespace::current().map(|o| o.key()).map_err(|_| Errno::Einval)
+    crate::ipc_namespace::current_key().map_err(|_| Errno::Einval)
 }
 
 /// Linux `task_tgid(current)` — mq notifications are per-PROCESS. # C: O(1)

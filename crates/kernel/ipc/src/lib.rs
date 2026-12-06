@@ -13,6 +13,12 @@ extern crate alloc;
 extern crate std;
 
 mod ipc_namespace;
+
+/// Install SysV/POSIX IPC cleanup before publishing a newly allocated IPC
+/// namespace. Namespace creation is the sole registration site.
+pub fn prepare_ipc_namespace(namespace: &namespace_identity::NamespaceRef) {
+    ipc_namespace::prepare(namespace);
+}
 // futex(2) FUTEX_WAIT restart rule. Kept out of the kernel-only `live` tree so
 // the `-ERESTARTSYS` vs `-ERESTART_RESTARTBLOCK` split is hosted-tested.
 pub mod futex_restart;

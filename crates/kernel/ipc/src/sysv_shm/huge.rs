@@ -40,7 +40,7 @@ pub fn set_hugetlb_shm_group(v: i64) { SHM_GROUP.store(v as i32, Ordering::Relea
 /// a gid is unsigned, so there is no group whose id could match it.
 /// # C: O(log N_groups)
 pub fn can_do_hugetlb_shm(cred: &IpcCred) -> bool {
-    if cred.cap_ipc_lock { return true; }
+    if cred.has_ipc_lock() { return true; }
     let g = hugetlb_shm_group();
     g >= 0 && in_group(cred, g as u32)
 }
@@ -112,6 +112,7 @@ mod tests {
             groups: vfs::GroupList::from_slice(groups),
             cap_ipc_owner: false, cap_ipc_lock,
             cap_sys_admin: false, cap_sys_resource: false,
+            source: None,
         }
     }
 

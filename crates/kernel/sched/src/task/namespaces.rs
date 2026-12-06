@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
 
-use namespace_identity::{NamespaceKind, NamespaceRef};
+use namespace_identity::{NamespaceId, NamespaceKind, NamespaceRef};
 use vfs::mntns::MntNamespaceRef;
 
 use super::Task;
@@ -262,26 +262,33 @@ impl Task {
     /// Current namespace identity for `kind`.
     /// # C: O(1)
     pub fn namespace_id(&self, kind: NamespaceKind) -> Option<u64> {
+        self.namespace_identity_id(kind).map(NamespaceId::as_u64)
+    }
+
+    /// Current namespace identity for `kind`, without cloning its owner.
+    /// The task's namespace set retains the identity for the entire syscall.
+    /// # C: O(1)
+    pub fn namespace_identity_id(&self, kind: NamespaceKind) -> Option<NamespaceId> {
         if kind == NamespaceKind::User {
-            return Some(self.security.creds.user_namespace().id().as_u64());
+            return Some(self.security.creds.user_namespace().id());
         }
         if kind == NamespaceKind::Mnt {
             return self.mount_namespace_snapshot()
-                .map(|owner| owner.namespace_identity().id().as_u64());
+                .map(|owner| owner.namespace_identity().id());
         }
         if kind == NamespaceKind::Net {
             return self.network_namespace_snapshot()
-                .map(|owner| owner.namespace_identity().id().as_u64());
+                .map(|owner| owner.namespace_identity().id());
         }
         let set = self.namespaces.lock();
         let set = set.as_ref()?;
         Some(match kind {
-            NamespaceKind::Cgroup => set.cgroup.id().as_u64(),
-            NamespaceKind::Ipc => set.ipc.id().as_u64(),
-            NamespaceKind::Pid => set.pid.id().as_u64(),
-            NamespaceKind::Time => set.time.id().as_u64(),
+            NamespaceKind::Cgroup => set.cgroup.id(),
+            NamespaceKind::Ipc => set.ipc.id(),
+            NamespaceKind::Pid => set.pid.id(),
+            NamespaceKind::Time => set.time.id(),
             NamespaceKind::User => unreachable!(),
-            NamespaceKind::Uts => set.uts.id().as_u64(),
+            NamespaceKind::Uts => set.uts.id(),
             NamespaceKind::Mnt | NamespaceKind::Net => unreachable!(),
         })
     }

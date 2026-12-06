@@ -224,6 +224,7 @@ pub(crate) fn apply_new_namespaces(task: &sched::Task,
     }
     if has_bit(bits, IPC_BIT) {
         snapshot.ipc = allocate_identity(NamespaceKind::Ipc, &owner_user, None)?;
+        ipc::prepare_ipc_namespace(&snapshot.ipc);
     }
     if has_bit(bits, CGROUP_BIT) {
         let cgid = match change {

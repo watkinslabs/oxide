@@ -37,6 +37,7 @@ fn namespace_snapshot_is_one_retained_set() {
     source.release_namespaces();
     assert!(source.namespace_snapshot().is_none());
     assert_eq!(destination.namespace_id(NamespaceKind::Uts), Some(uts_id.as_u64()));
+    assert_eq!(destination.namespace_identity_id(NamespaceKind::Uts), Some(uts_id));
     assert!(lookup(NamespaceKind::Uts, uts_id).is_some(), "destination pins exact owner");
 }
 
