@@ -7,7 +7,6 @@
 use selinux::sidtab::Sid;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use selinux::uapi::policycap::POLICYDB_CAP_NNP_NOSUID_TRANSITION;
-use selinux::Engine;
 use syscall::errno::Errno;
 
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
