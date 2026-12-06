@@ -345,7 +345,7 @@ impl AddressSpace {
         validate_len(len)?;
         validate_aligned(addr)?;
         let end = end_of_raw(addr, len as u64)?;
-        let mut retired = Vec::new();
+        let mut retired = crate::tree::RetiredVmas::new();
         let mut tree = self.vmas.write();
         self.munmap_locked(&mut tree, addr, end, &mut retired)
     }
@@ -353,7 +353,7 @@ impl AddressSpace {
     /// VMA-only unmap with the caller's write transaction still held.
     /// Page-table teardown remains the PMM owner's responsibility.
     pub(crate) fn munmap_locked(
-        &self, tree: &mut VmaTree, addr: UserVirtAddr, end: u64, retired: &mut Vec<Vma>,
+        &self, tree: &mut VmaTree, addr: UserVirtAddr, end: u64, retired: &mut crate::tree::RetiredVmas,
     ) -> KResult<()> {
         // mseal(2): a sealed VMA anywhere in the range refuses the whole
         // unmap, before any split.
@@ -385,10 +385,10 @@ impl AddressSpace {
     /// Remove and account mappings while locked; the caller releases their files after unlocking.
     /// # C: O(K + log N)
     pub(super) fn detach_vma_range(&self, tree: &mut VmaTree, addr: UserVirtAddr, end: u64,
-        retired: &mut Vec<Vma>) {
+        retired: &mut crate::tree::RetiredVmas) {
         let first = retired.len();
         tree.remove_range_into(addr, end, retired);
-        for vma in &retired[first..] { self.accounting.remove_vma(vma); }
+        retired.for_each_from(first, |vma| self.accounting.remove_vma(vma));
     }
 
 }

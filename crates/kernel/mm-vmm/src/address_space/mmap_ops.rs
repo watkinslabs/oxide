@@ -1,6 +1,5 @@
 // Address-space-owned mmap placement and insertion.
 
-use alloc::vec::Vec;
 use hal::UserVirtAddr;
 
 use crate::hole::hole_clear;
@@ -199,7 +198,7 @@ impl AddressSpace {
     pub(crate) fn mmap_preserving_prot_locked(
         &self,
         tree: &mut VmaTree,
-        retired: &mut Vec<Vma>,
+        retired: &mut crate::tree::RetiredVmas,
         hint: Option<UserVirtAddr>,
         len: usize,
         prot: VmaProt,
@@ -238,7 +237,7 @@ impl AddressSpace {
     ) -> Result<UserVirtAddr, MmapError> {
         // Both the incoming backing (including rejection) and displaced mappings
         // outlive the write guard. Their final file release can enter filesystem I/O.
-        let mut retired = Vec::new();
+        let mut retired = crate::tree::RetiredVmas::new();
         let mut tree = self.vmas.write();
         self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, placement, len, prot, may_prot,
             flags, &backing, vm_file.as_ref(), mdwe, None, origin)
@@ -251,7 +250,7 @@ impl AddressSpace {
     pub(super) fn mmap_with_may_at_inner_locked(
         &self,
         tree: &mut VmaTree,
-        retired: &mut Vec<Vma>,
+        retired: &mut crate::tree::RetiredVmas,
         placement: MmapPlacement,
         len: usize,
         prot: VmaProt,

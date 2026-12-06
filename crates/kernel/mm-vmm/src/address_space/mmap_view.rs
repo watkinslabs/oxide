@@ -2,7 +2,6 @@
 // come from different backings (the file's pages at their own offsets, and the
 // view's private pages) under per-span protections.
 
-use alloc::vec::Vec;
 use hal::UserVirtAddr;
 
 use crate::vma::{VmaBacking, VmaFileRef, VmaFlags, VmaProt};
@@ -33,7 +32,7 @@ impl AddressSpace {
         let align = match placement { MmapPlacement::AdvisoryAligned { align, .. } => align.max(1), _ => 1 };
         // Displaced or unwound members outlive the write guard: their final
         // file release can enter filesystem I/O.
-        let mut retired = Vec::new();
+        let mut retired = crate::tree::RetiredVmas::new();
         let mut tree = self.vmas.write();
         let (base, replace_end) = self.place(&tree, placement, len as u64, align)?;
         if replace_end.is_some() { return Err(Error::Inval.into()); }
