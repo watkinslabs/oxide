@@ -18,7 +18,9 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     let arg = |index: usize| args.get(index).copied().unwrap_or(0);
     match ordinal {
         queue_raw::POST_QUIT_MESSAGE => Some(post_quit(arg(0) as i32)),
-        queue_raw::POST_THREAD_MESSAGE => Some(post_thread(arg(0) as u32, arg(1) as u32, arg(2), arg(3))),
+        // The target is an NT client id; queues are keyed by kernel tid (`31f§4`).
+        queue_raw::POST_THREAD_MESSAGE => Some(post_thread(
+            crate::nt_window::client_ids::kernel_tid(u64::from(arg(0) as u32)) as u32, arg(1) as u32, arg(2), arg(3))),
         queue_raw::REPLY_MESSAGE => Some(reply(arg(0))),
         queue_raw::MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX =>
             Some(msg_wait(arg(0) as u32, arg(1), arg(2) as u32, arg(3) as u32)),

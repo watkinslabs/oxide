@@ -21,7 +21,10 @@ struct Rig { manager: Arc<NtDeviceManager>, table: NtHandleTable, clients: NtHan
 fn task(tid: u32) -> Arc<Task> { Arc::new(Task::new(tid, "nt-driver-test", crate::SchedClass::Normal { weight: 1024 })) }
 
 fn rig() -> Rig {
-    Rig { manager: NtDeviceManager::new(), table: NtHandleTable::new(), clients: NtHandleTable::new(), host: task(10), client: Requester::new(task(20)) }
+    // A published host thread has its NT client id (`registry::insert`).
+    let host = task(10);
+    crate::nt_cid::assign_thread(&host);
+    Rig { manager: NtDeviceManager::new(), table: NtHandleTable::new(), clients: NtHandleTable::new(), host, client: Requester::new(task(20)) }
 }
 
 fn idle<'a>() -> HostAnswer<'a> { HostAnswer { prev: None, status: 0, user_ptr: 0, pending: false, iosb_status: 0, result: 0, data: &[] } }
@@ -77,7 +80,8 @@ fn sync_object_tracks_the_queue_and_create_carries_host_file_handle_and_device_p
     let handle = NtHandle::from_raw(u32_at(&params, 24));
     assert!(Arc::ptr_eq(&rig.table.get(handle, 0).unwrap(), &file), "host handle names the new device file");
     assert!(rig.table.get(NtHandle::from_raw(next), 0).unwrap().irp().is_some(), "next is an IRP handle");
-    assert_eq!((tid, input.len()), (20, 0));
+    assert_eq!((tid, input.len()), (crate::nt_cid::thread_id(rig.client.thread()), 0), "the requester's NT client id");
+    assert_ne!(tid, 20, "not the Linux tid");
     // The answer retires the create and closes the host's file handle.
     assert_eq!(rig.pump(idle()), NextRequest::Pending);
     assert!(rig.table.get(handle, 0).is_none());
@@ -235,7 +239,7 @@ fn last_handle_close_of_a_device_file_queues_one_close() {
     assert_eq!(rig.pump(idle()), NextRequest::Pending, "not the last handle");
     assert!(rig.clients.close(second));
     let (params, _, tid, ..) = request(rig.pump(idle()));
-    assert_eq!((u32_at(&params, 0), u64_at(&params, 8), tid), (IRP_CALL_CLOSE, FILE_PTR, 10));
+    assert_eq!((u32_at(&params, 0), u64_at(&params, 8), tid), (IRP_CALL_CLOSE, FILE_PTR, crate::nt_cid::thread_id(&rig.host)));
     let again = rig.clients.insert(Arc::clone(&file), 0).unwrap();
     assert!(rig.clients.close(again));
     assert_eq!(rig.pump(idle()), NextRequest::Pending, "close is queued once");

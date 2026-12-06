@@ -152,20 +152,22 @@ fn attached_processes(console: &Arc<ConDrvConsole>) -> Vec<u32> {
     let mut pids: Vec<u32> = sched::registry::snapshot().into_iter()
         .filter(|task| task.tid == task.tgid.load(Ordering::Acquire) && task.is_nt_personality())
         .filter(|task| task.thread_group.nt_console().is_some_and(|attached| Arc::ptr_eq(&attached, console)))
-        .map(|task| task.tid).collect();
+        .map(|task| sched::nt_cid::process_id(&task.thread_group)).collect();
     pids.sort_unstable();
     pids
 }
 
+/// NT client id (`31f§4`) of the caller's parent process; 0 if none.
 fn parent_process(cur: &sched::Task) -> u32 {
     let leader = sched::registry::lookup(cur.tgid.load(Ordering::Acquire));
     let parent = leader.map_or(0, |leader| leader.parent_tid.load(Ordering::Acquire));
-    sched::registry::lookup(parent).map_or(0, |task| task.tgid.load(Ordering::Acquire))
+    sched::registry::lookup(parent).map_or(0, |task| sched::nt_cid::process_id(&task.thread_group))
 }
 
 fn bind_pid(cur: &sched::Task, input: &[u8]) -> u32 {
     let pid = match cd::bind_pid_target(input, cur.thread_group.nt_console().is_some(), parent_process(cur)) { Ok(pid) => pid, Err(status) => return status };
-    let Some(task) = sched::registry::lookup(pid).filter(|task| task.is_nt_personality()) else { return cd::STATUS_INVALID_PARAMETER; };
+    let Some(task) = sched::nt_cid::lookup_process(pid).and_then(|group| group.leader_task())
+        .filter(|task| task.is_nt_personality()) else { return cd::STATUS_INVALID_PARAMETER; };
     let Some(console) = task.thread_group.nt_console() else { return cd::STATUS_ACCESS_DENIED; };
     if cur.thread_group.attach_nt_console(console) { cd::STATUS_SUCCESS } else { cd::STATUS_INVALID_HANDLE }
 }

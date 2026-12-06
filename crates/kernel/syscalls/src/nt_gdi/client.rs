@@ -5,7 +5,6 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-use core::sync::atomic::Ordering;
 
 use syscall::nt_gdi_client as abi;
 
@@ -208,5 +207,5 @@ impl ClientBinding {
 /// Process identity used by the shared client entry owner field.
 pub fn current_process_id() -> Result<u16, ClientError> {
     let current = sched::live::current().ok_or(ClientError::NoCurrentProcess)?;
-    Ok(syscall::nt_gdi_client::owner_process_id(current.tgid.load(Ordering::Acquire)))
+    Ok(syscall::nt_gdi_client::owner_process_id(sched::nt_cid::process_id(&current.thread_group)))
 }

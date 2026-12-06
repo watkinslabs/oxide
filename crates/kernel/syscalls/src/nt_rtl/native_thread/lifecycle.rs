@@ -19,7 +19,7 @@ pub(super) fn prepare(task: &Task, creator: u64, generation: u64, output: u64) -
     let stack = match mm.mmap(None, request.stack_size as usize, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
         vmm::VmaFlags::PRIVATE, vmm::VmaBacking::Anonymous, false) { Ok(stack) => stack, Err(_) => return abi::NO_MEMORY };
     let teb = match elf_load::process_env::build_thread_teb_with_stack(
-        parent.tgid.load(Ordering::Acquire), task.tid, parent.nt_peb(), stack.as_u64(),
+        sched::nt_cid::process_id(&parent.thread_group), sched::nt_cid::thread_id(task), parent.nt_peb(), stack.as_u64(),
         stack.as_u64() + request.stack_size, &mm) {
         Ok(teb) => teb,
         Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); return abi::NO_MEMORY; }

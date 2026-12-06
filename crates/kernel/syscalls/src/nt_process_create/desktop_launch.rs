@@ -6,7 +6,6 @@
 //! requester's station and desktop, running at once. Inputs are fixed by
 //! `nt_desktop_process`; the transaction is NtCreateUserProcess's own.
 use alloc::{string::String, sync::Arc, vec::Vec};
-use core::sync::atomic::Ordering;
 use crate::nt_desktop_process as policy;
 
 /// Process-parameter offsets the launch reads from the requester.
@@ -29,7 +28,7 @@ pub(crate) fn start_for_current() -> Option<Arc<sched::thread_group::ThreadGroup
         handles: super::handles::plan(cur.thread_group.nt_handles(), false, None, 0, [0, 0, std_error]), startup: None };
     let (child, continuation) = crate::nt_process_build::child::build_child(&cur, request).ok()?;
     sched::nt_object::place_new_process(&cur.thread_group, &child.thread_group,
-        child.tgid.load(Ordering::Acquire), false, &[]).ok()?;
+        sched::nt_cid::process_id(&child.thread_group), false, &[]).ok()?;
     let _ = continuation.take();
     sched::live::publish_new_task(&child);
     sched::live::wake_new_task(&child);

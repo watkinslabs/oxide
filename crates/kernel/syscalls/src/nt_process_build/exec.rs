@@ -100,8 +100,10 @@ fn commit(cur: &sched::Task, start: Start<'_>, runtime: ProcessRuntime) -> Resul
         console_handle: crate::nt_condrv_policy::INITIAL_CONSOLE_HANDLE,
         standard_handles: stdio.as_ref().map_or(defaults.standard_handles, |stdio| stdio.raw), ..defaults };
     let request = ImageRequest { path, blob, file: Some(file), pages: Some(pages), command_line, environment: &environment, params: &params, initial: true };
+    // The exec'ing task keeps its process and thread objects, so their NT
+    // client ids (`31f§4`) are the ones its PEB/TEB carry.
     let prepared = match super::prepare::prepare(cur, request, &runtime,
-        cur.tgid.load(core::sync::atomic::Ordering::Acquire), cur.tid, true) {
+        sched::nt_cid::process_id(&cur.thread_group), sched::nt_cid::thread_id(cur), true) {
         Ok(prepared) => prepared,
         Err(error) => { close_stdio(&mut stdio, &table); return Err(error); },
     };

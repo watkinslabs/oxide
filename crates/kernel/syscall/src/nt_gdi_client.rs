@@ -40,7 +40,7 @@ pub mod dc {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error { Length, Handle, Pointer, ObjectPointer, Disabled, Color, Alignment, BackgroundMode, Dimensions, UnsupportedTransform }
 
-/// Owner field of a client entry for process `tgid`. The field is the
+/// Owner field of a client entry for NT process id `tgid`. The field is the
 /// 16-bit `ProcessId` beside the lock and count bits, so it carries the low
 /// 16 bits of the id; a larger id is not a reason to refuse the client table.
 /// # C: O(1)

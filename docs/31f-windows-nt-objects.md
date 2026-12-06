@@ -58,3 +58,16 @@ FROZEN 2026-08-31. Dep:`01`,`02`,`06`,`13`,`31d`,`52`,`53`. Provides: process-lo
   same case-insensitive namespace, retains suffix components, and rejects
   cycles or more than 32 substitutions; explicit symbolic-link opens retain
   the link object instead of following it.
+
+## 4 Client ids
+
+| Rule | Contract |
+|---|---|
+| Owner | `sched::nt_cid`: one table, one id space for processes (`ThreadGroup::nt_cid`) and threads (`Task::nt_cid`). Linux pid/tid stay Linux-only. |
+| Shape | id = slot × 4; first id 32; low two bits always clear; a process and its main thread never share an id. |
+| Lookup | low two bits ignored; typed — a thread id names no process and a process id names no thread (`STATUS_INVALID_CID`). |
+| Lifetime | bound weakly to its object; freed at that object's final release, so it resolves while any handle, IRP or zombie references the object and never names a later one. |
+| Reuse | freed slots queue FIFO; reused only when the table is full and ≥256 are free; else the table grows ×1.5 from 512. |
+| Assignment | reserved before a TEB/PEB is built and bound to the task built after it; else assigned at NT-task publication or first use. |
+| Boundary | every user-visible thread/process id (TEB, PEB, CLIENT_ID in/out, queries, enumeration, debug events, jobs, console, IRPs, GUI messages/hooks) passes through the owner; GUI state keys stay kernel tids, translated at the boundary. |
+| View | `/proc/<pid>/nt` reports personality and the task's NT ids (`19`). |

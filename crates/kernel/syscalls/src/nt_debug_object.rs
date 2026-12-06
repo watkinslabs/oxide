@@ -217,9 +217,9 @@ fn continue_event(cur: &Task, debug: u64, client: u64, status: u32) -> u64 {
     if !matches!(status, obj::DBG_EXCEPTION_HANDLED | obj::DBG_CONTINUE | obj::DBG_REPLY_LATER | obj::DBG_EXCEPTION_NOT_HANDLED) { return STATUS_INVALID_PARAMETER; }
     let object = match debug_handle(cur, debug, DEBUG_READ_EVENT) { Ok(object) => object, Err(status) => return status };
     let (Ok(pid), Ok(tid)) = (uaccess::get_user_u64(client), uaccess::get_user_u64(client + 8)) else { return STATUS_ACCESS_VIOLATION; };
-    let (Some(process), Some(thread)) = (sched::registry::lookup_client_id(pid as u32), sched::registry::lookup_client_id(tid as u32)) else { return STATUS_ACCESS_DENIED; };
+    let (Some(process), Some(thread)) = (sched::nt_cid::lookup_process(pid as u32), sched::nt_cid::lookup_thread(tid as u32)) else { return STATUS_ACCESS_DENIED; };
     let mut effects = DebugEffects::default();
-    let result = object.continue_event(&process.thread_group, &thread, status, &mut effects);
+    let result = object.continue_event(&process, &thread, status, &mut effects);
     effects.apply();
     match result { Ok(()) => STATUS_SUCCESS, Err(obj::DebugError::InvalidParameter) => STATUS_INVALID_PARAMETER, Err(_) => STATUS_ACCESS_DENIED }
 }

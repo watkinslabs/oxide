@@ -7,7 +7,6 @@
 #![cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
-use core::sync::atomic::Ordering;
 use syscall::nt::NtCall;
 
 mod policy;
@@ -163,7 +162,7 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     // The child joins its creator's job chain and the listed jobs last, so no
     // later failure can leave an unstarted process counted in a job.
     if let Err(error) = sched::nt_object::place_new_process(&parent_task.thread_group, &child.thread_group,
-        child.tgid.load(Ordering::Acquire), breakaway, &jobs) {
+        sched::nt_cid::process_id(&child.thread_group), breakaway, &jobs) {
         let _ = table.close(thread);
         let _ = table.close(process);
         return crate::nt_job_abi::job_error_status(error);
@@ -284,8 +283,8 @@ fn write_output_attributes(cur: &sched::Task, child: &sched::Task, attrs: &attrs
     };
     if let Some(record) = attrs.client_id {
         let mut id = [0u8; attrs::CLIENT_ID_BYTES as usize];
-        id[..8].copy_from_slice(&(child.tgid.load(Ordering::Acquire) as u64).to_le_bytes());
-        id[8..].copy_from_slice(&(child.tid as u64).to_le_bytes());
+        id[..8].copy_from_slice(&u64::from(sched::nt_cid::process_id(&child.thread_group)).to_le_bytes());
+        id[8..].copy_from_slice(&u64::from(sched::nt_cid::thread_id(child)).to_le_bytes());
         if !put(record, &id) { return false; }
     }
     if let Some(record) = attrs.image_info {

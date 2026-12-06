@@ -78,23 +78,21 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     } else if !crate::nt_process_policy::valid_process_client_id(process_id, thread_id) {
         return Some(STATUS_INVALID_CID);
     }
-    // A client id resolves while its thread object is referenced, past reap.
-    let task = if thread {
-        sched::registry::lookup_client_id(thread_id as u32)
-    } else {
-        let Some(candidate) = sched::registry::lookup_client_id(process_id as u32) else {
+    // A client id resolves while its object is referenced, past reap; a
+    // thread id never names a process nor the reverse (`31f§4`).
+    let object = if thread {
+        let Some(task) = sched::nt_cid::lookup_thread(thread_id as u32) else { return Some(STATUS_INVALID_CID); };
+        if !crate::nt_process_policy::thread_open_matches(process_id, sched::nt_cid::process_id(&task.thread_group)) {
             return Some(STATUS_INVALID_CID);
-        };
-        let leader_id = candidate.tgid.load(core::sync::atomic::Ordering::Acquire);
-        sched::registry::lookup_client_id(leader_id).or(Some(candidate))
+        }
+        if !task.is_nt_personality() { return Some(STATUS_INVALID_CID); }
+        sched::nt_object::thread_object(&task)
+    } else {
+        let Some(group) = sched::nt_cid::lookup_process(process_id as u32) else { return Some(STATUS_INVALID_CID); };
+        let Some(object) = sched::nt_object::group_process_object(&group) else { return Some(STATUS_INVALID_CID); };
+        if !object.task().is_some_and(|leader| leader.is_nt_personality()) { return Some(STATUS_INVALID_CID); }
+        object
     };
-    let Some(task) = task else { return Some(STATUS_INVALID_CID); };
-    if thread && !crate::nt_process_policy::thread_open_matches(
-        process_id, task.tgid.load(core::sync::atomic::Ordering::Acquire)) {
-        return Some(STATUS_INVALID_CID);
-    }
-    if !task.is_nt_personality() { return Some(STATUS_INVALID_CID); }
-    let object = if thread { sched::nt_object::thread_object(&task) } else { sched::nt_object::process_object(&task) };
     let sd = object.security().and_then(|cell| cell.get());
     let effective = || crate::nt_named_object::caller_subject(crate::nt_named_create::Acting::Effective);
     let access = match crate::nt_process_policy::process_granted_access(desired_access, type_access, sd.as_deref(), &effective) { Ok(access) => access, Err(status) => return Some(status) };
