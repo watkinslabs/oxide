@@ -463,6 +463,8 @@ fn dispatch_service(call: NtCall) -> u64 {
     if let Some(result) = crate::nt_keyed_event::dispatch(call) { return result; }
     if let Some(result) = crate::nt_processor::dispatch(call) { return result; }
     if let Some(result) = crate::nt_mapped_files::dispatch(call) { return result; }
+    if let Some(result) = crate::nt_timer_resolution::dispatch(call) { return result; }
+    if let Some(result) = crate::nt_alpc::dispatch(call) { return result; }
     if let Some(result) = crate::nt_mutant::dispatch(call) { return result; }
     if let Some(result) = crate::nt_semaphore::dispatch(call) { return result; }
     if let Ok(file_call) = nt::decode_file(call) {

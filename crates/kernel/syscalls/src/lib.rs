@@ -127,6 +127,8 @@ mod nt_thread_start;
 mod nt_token_args;
 mod nt_access_check_policy;
 mod nt_mapped_files;
+mod nt_timer_resolution;
+mod nt_alpc;
 mod nt_processor;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_mutant;

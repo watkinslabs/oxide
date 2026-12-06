@@ -9,7 +9,7 @@
 use syscall::nt::NtService as S;
 
 /// `(export name, service)` for every system service the kernel serves.
-pub const SERVICES: [(&[u8], S); 198] = [
+pub const SERVICES: [(&[u8], S); 202] = [
     (b"NtAccessCheck", S::NtAccessCheck),
     (b"NtAddAtom", S::AddAtom),
     (b"NtAdjustGroupsToken", S::NtAdjustGroupsToken),
@@ -19,6 +19,7 @@ pub const SERVICES: [(&[u8], S); 198] = [
     (b"NtAllocateLocallyUniqueId", S::NtAllocateLocallyUniqueId),
     (b"NtAllocateVirtualMemory", S::AllocateVirtualMemory),
     (b"NtAllocateVirtualMemoryEx", S::NtAllocateVirtualMemoryEx),
+    (b"NtAlpcCreatePort", S::NtAlpcCreatePort),
     (b"NtAreMappedFilesTheSame", S::NtAreMappedFilesTheSame),
     (b"NtAssignProcessToJobObject", S::AssignProcessToJobObject),
     (b"NtCallbackReturn", S::CallbackReturn),
@@ -144,6 +145,7 @@ pub const SERVICES: [(&[u8], S); 198] = [
     (b"NtQuerySystemInformationEx", S::NtQuerySystemInformationEx),
     (b"NtQuerySystemTime", S::QuerySystemTime),
     (b"NtQueryTimer", S::NtQueryTimer),
+    (b"NtQueryTimerResolution", S::NtQueryTimerResolution),
     (b"NtQueryValueKey", S::NtQueryValueKey),
     (b"NtQueryVirtualMemory", S::QueryVirtualMemory),
     (b"NtQueryVolumeInformationFile", S::NtQueryVolumeInformationFile),
@@ -171,6 +173,7 @@ pub const SERVICES: [(&[u8], S); 198] = [
     (b"NtSetDefaultLocale", S::NtSetDefaultLocale),
     (b"NtSetDefaultUILanguage", S::NtSetDefaultUILanguage),
     (b"NtSetEvent", S::SetEvent),
+    (b"NtSetEventBoostPriority", S::NtSetEventBoostPriority),
     (b"NtSetInformationDebugObject", S::SetInformationDebugObject),
     (b"NtSetInformationFile", S::SetInformationFile),
     (b"NtSetInformationJobObject", S::SetInformationJobObject),
@@ -186,6 +189,7 @@ pub const SERVICES: [(&[u8], S); 198] = [
     (b"NtSetSystemTime", S::NtSetSystemTime),
     (b"NtSetThreadExecutionState", S::SetThreadExecutionState),
     (b"NtSetTimer", S::SetTimer),
+    (b"NtSetTimerResolution", S::NtSetTimerResolution),
     (b"NtSetValueKey", S::NtSetValueKey),
     (b"NtSignalAndWaitForSingleObject", S::SignalAndWait),
     (b"NtSuspendProcess", S::NtSuspendProcess),
