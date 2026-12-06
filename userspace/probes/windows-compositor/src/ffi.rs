@@ -165,3 +165,14 @@ extern "C" {
     pub fn xcb_input_xi_query_device(c: *mut Connection, deviceid: u16) -> Cookie;
     pub fn xcb_input_xi_query_device_reply(c: *mut Connection, cookie: Cookie, error: *mut *mut GenericError) -> *mut u8;
 }
+
+/// Per-client keyboard flags of the keyboard extension (`x11::keyboard`): a
+/// held key repeats as further presses, not as release and press pairs.
+#[repr(C)] pub struct PerClientFlagsReply { pub response_type: u8, pub device_id: u8, pub sequence: u16, pub length: u32, pub supported: u32, pub value: u32, pub auto_ctrls: u32, pub auto_ctrls_values: u32, pub pad0: [u8; 8] }
+pub const XKB_USE_CORE_KBD: u16 = 0x100; pub const XKB_PER_CLIENT_DETECTABLE_AUTO_REPEAT: u32 = 1;
+
+#[link(name = ":libxcb-xkb.so.1")]
+extern "C" {
+    pub fn xcb_xkb_per_client_flags(c: *mut Connection, device_spec: u16, change: u32, value: u32, ctrls_to_change: u32, auto_ctrls: u32, auto_ctrls_values: u32) -> Cookie;
+    pub fn xcb_xkb_per_client_flags_reply(c: *mut Connection, cookie: Cookie, error: *mut *mut GenericError) -> *mut PerClientFlagsReply;
+}
