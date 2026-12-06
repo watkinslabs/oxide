@@ -85,6 +85,9 @@ pub unsafe fn suspend_current_if_requested() -> bool {
     if !cur.nt_suspend_requested() { return false; }
     // A fatal signal ends the thread instead: the return path delivers it.
     if cur.nt_fatal_signal_pending() { return false; }
+    // `/proc/<pid>/wchan` names this checkpoint, not the last wait the
+    // thread left before it suspended (the stop path records itself alike).
+    cur.park_site.set(core::panic::Location::caller());
     // Killable, as Linux parks a stopped task: only a fatal signal wakes it.
     cur.set_sleep_state(WaitState::Killable);
     cur.nt_suspend_ack.store(true, core::sync::atomic::Ordering::Release);

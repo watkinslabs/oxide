@@ -38,9 +38,15 @@ impl Task {
 
     /// Whether this task owes an NT suspension checkpoint: its own depth,
     /// or its process's for any thread but a system thread. # C: O(1)
+    /// A dying thread owes none: once its process is exiting (the group-exit
+    /// latch a fatal signal or a process termination sets) or the thread has
+    /// entered its exit path, a suspension no longer holds it, as Linux never
+    /// stops or freezes a dying task. Its exit path may sleep, and the
+    /// fatal signal that woke it from the checkpoint is already consumed.
     pub fn nt_suspend_requested(&self) -> bool {
-        self.nt_suspend_count.load(Ordering::Acquire) != 0
-            || self.thread_group.nt_process_suspend.load(Ordering::Acquire) != 0 && !self.nt_native_thread.lock().system_thread()
+        let requested = self.nt_suspend_count.load(Ordering::Acquire) != 0
+            || self.thread_group.nt_process_suspend.load(Ordering::Acquire) != 0 && !self.nt_native_thread.lock().system_thread();
+        requested && !self.exiting.load(Ordering::Acquire) && self.thread_group.group_exit_status().is_none()
     }
 
     /// Claim the single activation of an off-runqueue NT child. # C: O(1)
@@ -150,6 +156,28 @@ mod tests {
         assert!(unstarted.claim_nt_system_start());
         assert_eq!(unstarted.state(), TaskState::Waking);
         assert!(!unstarted.claim_nt_system_start(), "one activation");
+    }
+
+    /// A suspended thread killed out of its checkpoint sleeps again on its
+    /// way out (an exit-path wait), with the SIGKILL already consumed: the
+    /// group exit, or its own exit, ends the suspension so that wait's
+    /// ordinary wake reaches it. A thread of a live process stays suspended.
+    #[test]
+    fn a_dying_thread_is_no_longer_suspended() {
+        let new = |tid| alloc::sync::Arc::new(Task::new(tid, "nt-dying", SchedClass::Normal { weight: 1024 }));
+        let group_exit = new(98_433);
+        assert_eq!(group_exit.nt_suspend(), Ok(0));
+        group_exit.set_sleep_state(WaitState::Uninterruptible);
+        assert!(!group_exit.claim_wake(), "a live suspended thread is not woken");
+        let _ = group_exit.thread_group.group_exit(0);
+        assert!(!group_exit.nt_suspend_requested());
+        assert!(group_exit.claim_wake(), "the exit-path wait of a dying process is woken");
+        let exiting = new(98_434);
+        assert_eq!(exiting.nt_suspend(), Ok(0));
+        exiting.set_sleep_state(WaitState::Uninterruptible);
+        exiting.exiting.store(true, Ordering::Release);
+        assert!(!exiting.nt_suspend_requested());
+        assert!(exiting.claim_wake(), "a thread in its exit path is woken");
     }
 
     #[test]
