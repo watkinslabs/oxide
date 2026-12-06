@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::any::Any;
-use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
 use sync::{RwLock, Spinlock, Superblock as SbClass};
 
 use crate::dentry::Dentry;
@@ -147,6 +147,9 @@ pub struct SuperBlock {
     /// this struct's other mount-time-mutable fields and allow a remount/fill to
     /// publish it without rebuilding the SB. # consumers: inode setattr rounding.
     s_time_gran: AtomicU32,
+    /// Filesystem timestamps use the multigrain ctime/mtime query contract.
+    /// Ext4 enables this at fill-super; other filesystems retain coarse stamps.
+    s_mgtime: AtomicBool,
     /// `s_time_min` — earliest seconds-since-epoch this fs can store (Linux
     /// `sb->s_time_min`). A backend whose on-disk timestamp field is narrower
     /// than `time64_t` (ext4 = -0x80000000 ≈ year 1901) publishes it at

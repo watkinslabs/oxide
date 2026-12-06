@@ -84,7 +84,8 @@ pub(crate) fn realtime_ns() -> u64 { timekeeper::realtime_ns() }
 #[inline]
 pub(crate) fn ns_for_clock(clk_id: u64) -> u64 {
     match clk_id {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE | CLOCK_REALTIME_ALARM => realtime_ns(),
+        CLOCK_REALTIME | CLOCK_REALTIME_ALARM => realtime_ns(),
+        CLOCK_REALTIME_COARSE => timekeeper::coarse_realtime_ns(),
         CLOCK_BOOTTIME | CLOCK_BOOTTIME_ALARM => timekeeper::boottime_ns(),
         CLOCK_TAI => timekeeper::tai_ns(),
         _ => monotonic_ns(),

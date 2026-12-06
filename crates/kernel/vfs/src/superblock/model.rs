@@ -3,7 +3,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use core::any::Any;
-use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
 use sync::{RwLock, Spinlock};
 use crate::dentry::Dentry;
 use crate::inode::InodeRef;
@@ -33,6 +33,7 @@ impl SuperBlock {
             s_maxbytes: AtomicU64::new(MAX_LFS_FILESIZE),
             s_max_links: AtomicU32::new(0),
             s_next_generation: AtomicU32::new(1),
+            s_mgtime: AtomicBool::new(false),
             s_time_gran: AtomicU32::new(1),
             s_time_min: AtomicI64::new(TIME64_MIN),
             s_time_max: AtomicI64::new(TIME64_MAX),

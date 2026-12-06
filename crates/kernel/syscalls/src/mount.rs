@@ -185,6 +185,7 @@ pub fn install_vfs_hooks() {
     // write-stamped mtime would
     // be frozen at the epoch.
     vfs::inode_times::set_realtime_provider(timekeeper::realtime_ns);
+    vfs::inode_times::set_coarse_realtime_provider(timekeeper::coarse_realtime_ns);
     // Raw monotonic, deliberately: poll deadlines derived from this value are
     // compared against the epoll wait loop's own HAL counter, and the
     // suspend-adjusted clock is a different base.

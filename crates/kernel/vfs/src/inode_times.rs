@@ -13,6 +13,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 /// IRQ can interrupt the installing/reading task and must never spin on that
 /// task's clock-provider lock. Zero is the pre-install sentinel.
 static REALTIME_PROVIDER: AtomicUsize = AtomicUsize::new(0);
+static COARSE_REALTIME_PROVIDER: AtomicUsize = AtomicUsize::new(0);
 static TIMEZONE_PROVIDER: AtomicUsize = AtomicUsize::new(0);
 static MONOTONIC_PROVIDER: AtomicUsize = AtomicUsize::new(0);
 
@@ -20,6 +21,11 @@ static MONOTONIC_PROVIDER: AtomicUsize = AtomicUsize::new(0);
 /// # C: O(1)
 pub fn set_realtime_provider(f: fn() -> u64) {
     REALTIME_PROVIDER.store(f as usize, Ordering::Release);
+}
+
+/// Install the tick-maintained CLOCK_REALTIME_COARSE provider. # C: O(1)
+pub fn set_coarse_realtime_provider(f: fn() -> u64) {
+    COARSE_REALTIME_PROVIDER.store(f as usize, Ordering::Release);
 }
 
 /// Current `CLOCK_REALTIME` in ns since the Unix epoch via the installed
@@ -50,6 +56,14 @@ pub fn realtime_now_ns() -> u64 {
     // SAFETY: every non-zero value in this private atomic is published by
     // `set_realtime_provider` from this exact function-pointer type; both
     // supported kernel architectures represent it in one usize.
+    let f = unsafe { core::mem::transmute::<usize, fn() -> u64>(raw) };
+    f()
+}
+
+pub fn coarse_realtime_now_ns() -> u64 {
+    let raw = COARSE_REALTIME_PROVIDER.load(Ordering::Acquire);
+    if raw == 0 { return realtime_now_ns(); }
+    // SAFETY: every non-zero value is installed from this exact function type.
     let f = unsafe { core::mem::transmute::<usize, fn() -> u64>(raw) };
     f()
 }
@@ -174,9 +188,35 @@ pub fn file_update_time(inode: &crate::InodeRef) {
 
 pub fn file_update_time_on(inode: &crate::InodeRef, sb: Option<&crate::superblock::SuperBlock>) {
     if inode.file_type() != crate::FileType::Regular { return; }
-    let raw = realtime_now_ns();
-    if raw == 0 { return; }
-    let now = current_time_on(sb, raw);
+    let coarse = coarse_realtime_now_ns();
+    if coarse == 0 { return; }
+    let mut now = current_time_on(sb, coarse);
+    let mut stamp_ns = coarse;
+    if sb.is_some_and(|sb| sb.is_mgtime()) {
+        let ctime = inode.ctime().unwrap_or_default();
+        if now <= ctime {
+            if inode.cmtime_queried() {
+                let fine = realtime_now_ns();
+                if fine != 0 {
+                    stamp_ns = fine;
+                    now = current_time_on(sb, fine);
+                    if now <= ctime {
+                        now = if ctime.nsec + 1 < crate::timespec::NSEC_PER_SEC {
+                            Timespec64::new(ctime.sec, ctime.nsec + 1)
+                        } else {
+                            Timespec64::new(ctime.sec.saturating_add(1), 0)
+                        };
+                    }
+                }
+            } else {
+                now = ctime;
+            }
+        }
+    }
+    if inode.mtime() == Some(now) && inode.ctime() == Some(now)
+        && !sb.is_some_and(|sb| sb.is_i_version()
+            && crate::inode::inode_iversion_need_inc(inode.as_ref()))
+    { return; }
     let _ = crate::writeback::inode_update_time_on(
-        sb, inode, now, crate::S_MTIME | crate::S_CTIME | crate::S_VERSION, raw);
+        sb, inode, now, crate::S_MTIME | crate::S_CTIME | crate::S_VERSION, stamp_ns);
 }

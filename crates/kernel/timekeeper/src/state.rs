@@ -14,6 +14,7 @@
 // `SeqLock::write`'s `IrqGate` parameter) so an ISR reader can never spin on a
 // half-finished update it interrupted.
 
+use core::sync::atomic::{AtomicU64, Ordering};
 use sync::{SeqLock, Timer as TimerLock};
 
 pub use crate::model::{ClockSnapshot, TimeError, MAX_TAI_OFFSET};
@@ -21,6 +22,7 @@ use crate::model::ClockState;
 use crate::platform::Irq;
 
 static CLOCK: SeqLock<ClockState, TimerLock> = SeqLock::new(ClockState::ZERO);
+static COARSE_REALTIME_NS: AtomicU64 = AtomicU64::new(0);
 
 /// Snapshot canonical timekeeper adjustment state. # C: O(1)
 pub fn snapshot() -> ClockSnapshot { CLOCK.read().snapshot() }
@@ -49,6 +51,24 @@ pub fn realtime_ns() -> u64 {
     c.realtime(source_ns().saturating_sub(c.suspend_ns))
 }
 
+/// Last tick's CLOCK_REALTIME snapshot. Linux's coarse clocks and inode
+/// timestamp fast path share this tick-maintained value instead of sampling
+/// the architecture counter for every reader. # C: O(1)
+pub fn coarse_realtime_ns() -> u64 {
+    let ns = COARSE_REALTIME_NS.load(Ordering::Acquire);
+    if ns == 0 { realtime_ns() } else { ns }
+}
+
+/// Refresh the coarse realtime snapshot after tick-time clock adjustment.
+/// Returns the value so the vvar publisher uses the identical snapshot.
+/// # C: O(1)
+/// # Ctx: any, including the timer IRQ
+pub fn refresh_coarse_realtime() -> u64 {
+    let ns = realtime_ns();
+    COARSE_REALTIME_NS.store(ns, Ordering::Release);
+    ns
+}
+
 /// Current CLOCK_BOOTTIME including recorded suspend duration. # C: O(1)
 pub fn boottime_ns() -> u64 {
     let c = CLOCK.read();
@@ -68,6 +88,7 @@ pub fn set_realtime(target_ns: u64) -> u64 {
     // masked and the writer section stays as short as Linux keeps it.
     let mono = crate::monotonic_ns();
     CLOCK.write::<Irq>(|c| c.set_realtime(mono, target_ns));
+    COARSE_REALTIME_NS.store(target_ns, Ordering::Release);
     mono
 }
 
@@ -79,6 +100,7 @@ pub fn seed_realtime(target_ns: u64) { let _ = set_realtime(target_ns); }
 pub fn inject_offset(delta_ns: i128) -> Result<u64, TimeError> {
     let mono = crate::monotonic_ns();
     CLOCK.write_with::<Irq, _>(|c| c.inject_offset(mono, delta_ns))?;
+    COARSE_REALTIME_NS.store(realtime_ns(), Ordering::Release);
     Ok(mono)
 }
 
@@ -99,6 +121,7 @@ pub fn set_tai_offset(seconds: i32) -> Result<(), TimeError> {
 /// # Ctx: IRQ-off, single-CPU
 pub fn account_suspend(elapsed_ns: u64) {
     CLOCK.write::<Irq>(|c| c.account_suspend(elapsed_ns));
+    COARSE_REALTIME_NS.store(realtime_ns(), Ordering::Release);
 }
 
 /// Current TAI-UTC offset in seconds. # C: O(1)
