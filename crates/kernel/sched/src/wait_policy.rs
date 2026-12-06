@@ -43,7 +43,8 @@ mod tests {
     use core::sync::atomic::Ordering;
 
     fn sleeper(tid: u32, sig: Signum) -> Task {
-        let t = Task::new(tid, "sleeper", SchedClass::Normal { weight: 1024 });
+        let t = Task::new_user(tid, "sleeper", SchedClass::Normal { weight: 1024 },
+            vmm::AddressSpace::new(0).unwrap());
         t.sigpending.fetch_or(sig.bit(), Ordering::Release);
         t
     }

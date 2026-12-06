@@ -25,7 +25,8 @@ const SIGRTMIN: u32 = signum::RT_SIGNAL_MIN;
 /// as its account uid, which is what Linux gives a test its own account: a
 /// distinct user, not a lock.
 fn task(tid: u32) -> Arc<Task> {
-    let t = Task::new(tid, "sig", SchedClass::Normal { weight: 1024 });
+    let t = Task::new_user(tid, "sig", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap());
     t.ucounts_uid.store(tid, Ordering::Release);
     Arc::new(t)
 }
@@ -35,9 +36,14 @@ fn task(tid: u32) -> Arc<Task> {
 fn thread_group() -> (Arc<Task>, Arc<Task>) {
     let leader = task(1);
     leader.pid.attach(&leader);
-    let mut worker = Task::new(2, "sig-worker", SchedClass::Normal { weight: 1024 });
+    let mut worker = Task::new_user(2, "sig-worker", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap());
     worker.ucounts_uid.store(leader.ucounts_uid.load(Ordering::Acquire), Ordering::Release);
     worker.join_thread_group(Arc::clone(&leader.thread_group));
+    // SAFETY: the worker is unpublished and exclusively owned here. Linux
+    // requires CLONE_THREAD to carry CLONE_SIGHAND, so group siblings share
+    // one disposition table.
+    unsafe { worker.replace_sigactions(leader.sigactions_arc()); }
     let worker = Arc::new(worker);
     worker.pid.attach(&worker);
     (leader, worker)
