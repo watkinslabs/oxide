@@ -52,8 +52,10 @@ fn built_program_installs_executable_and_a_failed_build_fails() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The D3D12 test builds with the mingw-w64 toolchain into a 64-bit PE that
-/// imports Direct3D 12 and DXGI from the system folder.
+/// The D3D12 test builds with the mingw-w64 toolchain into a 64-bit GUI PE
+/// that imports Direct3D 12 and DXGI from the system folder. A console image
+/// started from the desktop gets a console window of its own, which would
+/// take the lines its start redirects.
 #[test]
 fn d3d12_test_builds_into_an_x86_64_pe_importing_d3d12_and_dxgi() {
     if Command::new(COMPILER).arg("--version").output().is_err() { eprintln!("{COMPILER} absent: skipping"); return; }
@@ -68,6 +70,8 @@ fn d3d12_test_builds_into_an_x86_64_pe_importing_d3d12_and_dxgi() {
     // COFF machine x86-64, optional header magic PE32+.
     assert_eq!(u16::from_le_bytes([image[pe + 4], image[pe + 5]]), 0x8664);
     assert_eq!(u16::from_le_bytes([image[pe + 24], image[pe + 25]]), 0x20b);
+    // Optional header Subsystem (offset 68): IMAGE_SUBSYSTEM_WINDOWS_GUI.
+    assert_eq!(u16::from_le_bytes([image[pe + 24 + 68], image[pe + 24 + 69]]), 2);
     let text = String::from_utf8_lossy(&image).to_ascii_lowercase();
     assert!(text.contains("d3d12.dll") && text.contains("dxgi.dll"), "imports");
 }

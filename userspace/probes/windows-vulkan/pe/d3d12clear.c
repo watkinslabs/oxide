@@ -130,6 +130,7 @@ int main(void)
     DWORD len = GetTempPathA( MAX_PATH - 16, log_path );
 
     if (len && len < MAX_PATH - 16) { strcpy( log_path + len, "d3d12clear.log" ); log_file = fopen( log_path, "w" ); }
+    out( TAG " log %s %s\n", len ? log_path : "-", log_file ? "open" : "unavailable" );
 
     if (FAILED(hr = CreateDXGIFactory2( 0, &IID_IDXGIFactory4, (void **)&factory ))) return fail( "CreateDXGIFactory2", hr );
     if (FAILED(hr = IDXGIFactory4_EnumAdapters1( factory, 0, &adapter ))) return fail( "EnumAdapters1", hr );
