@@ -180,6 +180,32 @@ impl VmaTree {
         self.map.values()
     }
 
+    /// Clear every mutable `VM_LOCKED_MASK` in one live-tree writer pass and
+    /// return the ranges whose resident pages need LRU transition. # C: O(N + K log N)
+    pub(crate) fn clear_mlock_all(&mut self) -> (alloc::vec::Vec<(UserVirtAddr, usize)>, u64) {
+        let mut spans = alloc::vec::Vec::new();
+        let mut changed = alloc::vec::Vec::new();
+        let mut cleared = 0u64;
+        for (&key, vma) in self.map.iter() {
+            if !vma.flags.intersects(crate::vma::VmaFlags::LOCKED_MASK) { continue; }
+            let len = (vma.end.as_u64() - vma.start.as_u64()) as usize;
+            spans.push((vma.start, len));
+            if !vma.flags.contains(crate::vma::VmaFlags::SECRETMEM) {
+                changed.push(key);
+                cleared = cleared.saturating_add(len as u64);
+            }
+        }
+        for key in changed.iter() {
+            self.map.get_mut(key).expect("live locked VMA").flags.remove(crate::vma::VmaFlags::LOCKED_MASK);
+        }
+        for key in changed {
+            let Some(survivor) = self.map.range(..=key).next_back().map(|(k, _)| *k) else { continue };
+            self.merge_neighbors(survivor);
+        }
+        self.publish();
+        (spans, cleared)
+    }
+
     /// Insert `vma`. Returns `Err(Inval)` if the range is degenerate or
     /// overlaps an existing VMA — caller (`mmap MAP_FIXED`) must call
     /// `remove_range` first to clear the destination per `11§6`.

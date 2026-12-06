@@ -32,10 +32,12 @@ pub fn getcwd_path() -> Result<String, i64> {
     let Some(cur) = sched::current() else {
         return Err(-(Errno::Einval.as_i32() as i64));
     };
-    let (root, pwd) = cur.fs_context().ok_or(-(Errno::Enoent.as_i32() as i64))?.path_pair();
-    // No pwd path installed yet (pre-`chdir` init context) — the pwd is the
-    // filesystem root, which is what the context was constructed with.
-    let Some(pwd) = pwd else { return Ok(String::from("/")) };
+    let fs = cur.fs_context().ok_or(-(Errno::Enoent.as_i32() as i64))?;
+    // The ancestry walk's first comparison is pwd against root. Resolve that
+    // identity while the fs-context lock already protects both pointers, so
+    // the overwhelmingly common root cwd neither clones paths nor enters the
+    // mount topology renderer.
+    let Some((root, pwd)) = fs.distinct_path_pair() else { return Ok(String::from("/")) };
     if pwd.dentry().is_unlinked() { return Err(-(Errno::Enoent.as_i32() as i64)); }
     let (suffix, reached) = vfs::mount::render_path_from_root(&pwd, root.as_ref());
     let rendered = if reached { suffix } else {
