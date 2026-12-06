@@ -6,7 +6,9 @@
  *           and every WM_INPUT record (GetRawInputData);
  *   async   GetAsyncKeyState/GetKeyState of the movement keys, the
  *           foreground, focus and active window, on every change;
- *   xinput  XInputGetState of each user index, on every packet change;
+ *   xinput  XInputGetState of each user index, on every packet change, the
+ *           capabilities of a connected pad, and the time XInputSetState
+ *           takes to start and stop rumble when the right trigger goes down;
  *   sum     message and raw-motion totals at the end.
  * The log is written beside the executable (inputprobe.log), flushed per line. */
 #include <windows.h>
@@ -97,6 +99,20 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* Start and stop rumble on pad `i`, logging how long each call takes: a
+ * game calls this on every shot. */
+static void rumble(DWORD i)
+{
+    XINPUT_VIBRATION on = { 40000, 40000 }, off = { 0, 0 };
+    DWORD t0 = GetTickCount();
+    say("rumble %lu start\n", i);
+    DWORD r = XInputSetState(i, &on);
+    say("rumble %lu on r=%lu took=%lums\n", i, r, GetTickCount() - t0);
+    t0 = GetTickCount();
+    r = XInputSetState(i, &off);
+    say("rumble %lu off r=%lu took=%lums\n", i, r, GetTickCount() - t0);
+}
+
 struct snapshot { int keys[6]; int up_state; int fg, focus, active; POINT cursor; };
 
 static void poll_state(struct snapshot *last, XINPUT_STATE *pads, BOOL *connected)
@@ -119,12 +135,19 @@ static void poll_state(struct snapshot *last, XINPUT_STATE *pads, BOOL *connecte
         XINPUT_STATE st;
         DWORD r = XInputGetState(i, &st);
         BOOL on = r == ERROR_SUCCESS;
-        if (on != connected[i]) say("xinput %lu connected=%d r=%lu\n", i, on, r);
+        if (on != connected[i]) {
+            say("xinput %lu connected=%d r=%lu\n", i, on, r);
+            XINPUT_CAPABILITIES caps;
+            if (on && XInputGetCapabilities(i, 0, &caps) == ERROR_SUCCESS)
+                say("xinput %lu caps type=%u subtype=%u flags=%#x vibration=%u,%u\n", i, caps.Type, caps.SubType, caps.Flags,
+                    caps.Vibration.wLeftMotorSpeed, caps.Vibration.wRightMotorSpeed);
+        }
         connected[i] = on;
         if (on && st.dwPacketNumber != pads[i].dwPacketNumber) {
             XINPUT_GAMEPAD *g = &st.Gamepad;
             say("xinput %lu packet=%lu buttons=%#x lx=%d ly=%d rx=%d ry=%d lt=%u rt=%u\n", i, st.dwPacketNumber, g->wButtons,
                 g->sThumbLX, g->sThumbLY, g->sThumbRX, g->sThumbRY, g->bLeftTrigger, g->bRightTrigger);
+            if (g->bRightTrigger > 200 && pads[i].Gamepad.bRightTrigger <= 200) rumble(i);
             pads[i] = st;
         }
     }
