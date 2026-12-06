@@ -14,7 +14,7 @@
 // `core::Registry` for why that hint can never become a second source of
 // truth.
 //
-// - core: `Registry` storage (by_tid + vpid_hint), `REG` lock, shared
+// - core: `Registry` storage (by_tid + namespace-qualified by_pid + vpid_hint), `REG` lock, shared
 //   mechanics (`hint_upsert`, `prune_dead_locked`, `clear_locked`).
 // - tid: insert, tid point lookup, NT client-id lookup (reaped NT threads
 //   stay resolvable while referenced), SIGCONT stop/cont flip, test reset.

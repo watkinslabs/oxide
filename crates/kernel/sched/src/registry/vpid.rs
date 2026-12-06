@@ -16,9 +16,10 @@ use crate::Task;
 /// caller's vpid arg is interpreted within their NS instead of as a
 /// real tid. Init-NS callers (`ns == 0`) match by real tid (the
 /// init-NS shortcut).
-/// # C: O(log N_tasks) init-NS shortcut; O(N_tasks) otherwise
+/// # C: O(log N_tasks)
 pub fn lookup_in_namespace(ns: &NamespaceRef, vpid: u32) -> Option<Arc<Task>> {
     use core::sync::atomic::Ordering;
+    let mut g = REG.lock_irqsave::<RegIrq>();
     if ns.is_initial() {
         // Init NS: kernel-side callers pass an internal tid; userspace passes
         // the pid it actually sees — a vpid/vtid (getpid/gettid/fork return
@@ -30,14 +31,20 @@ pub fn lookup_in_namespace(ns: &NamespaceRef, vpid: u32) -> Option<Arc<Task>> {
         // kill(getpid()) must hit self. Previously only `lookup(vpid)`
         // (internal tid) ran, so raise/abort/pthread_kill silently ESRCH'd and
         // the signal was never posted (verified: the handler never ran).
-        if let Some(t) = lookup(vpid) {
-            return if t.reaped.load(Ordering::Acquire) { None } else { Some(t) };
+        let hit = g.by_tid.get(&vpid).and_then(|w| w.upgrade());
+        if let Some(t) = hit {
+            if !t.reaped.load(Ordering::Acquire) { return Some(t); }
+        } else if g.by_tid.contains_key(&vpid) {
+            g.by_tid.remove(&vpid);
         }
     }
-    super::snapshot::snapshot_tasks_for_pid_lookup().into_iter().find(|t| {
-        !t.reaped.load(Ordering::Acquire)
-            && t.pid.visible_tid(ns) == Some(vpid)
-    })
+    let key = (ns.id().as_u64(), vpid);
+    let hit = g.by_pid.get(&key).and_then(|w| w.upgrade());
+    match hit {
+        Some(t) if !t.reaped.load(Ordering::Acquire)
+            && t.pid.visible_tid(ns) == Some(vpid) => Some(t),
+        _ => { g.by_pid.remove(&key); None }
+    }
 }
 
 /// Linux `task_pid_vnr(p)`: the thread number `t` carries inside `ns`, or
@@ -149,7 +156,7 @@ fn tgid_nr_in_locked(g: &super::core::Registry, t: &Task, ns: &NamespaceRef) -> 
 /// internal tid and so silently fails on a userspace vpid (the
 /// pid_identity minefield). `pid == 0` is the caller's responsibility (means
 /// "self"/"caller's pgrp" depending on the syscall).
-/// # C: O(log N_tasks) init-NS shortcut; O(N_tasks) otherwise
+/// # C: O(log N_tasks)
 pub fn resolve_user_pid(pid: u32) -> Option<Arc<Task>> {
     #[cfg(target_os = "oxide-kernel")]
     let ns = {
