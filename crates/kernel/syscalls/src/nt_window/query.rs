@@ -2,7 +2,7 @@
 use super::*;
 use crate::nt_wine_window::hwnd_call::Snapshot;
 
-/// None for a handle the calling process does not own. # C: O(processes + windows * depth)
+/// None for a handle no window on the caller's desktop has. # C: O(processes + windows * depth)
 /// The extra-area slot an MDI client's info occupies, one pointer in.
 const MDI_CLIENT_INFO_OFFSET: i32 = 8;
 
@@ -32,6 +32,7 @@ pub(crate) fn hwnd_snapshot_for_current(hwnd: u64) -> Option<Snapshot> {
         unicode: record.unicode,
         ancestors_visible,
         current_thread: record.owner_tid == cur.tid as u64,
+        current_process: record.process == entry.windows.process(),
         text_length: state.text(id).map(|t| t.len() as u32).unwrap_or(0),
         monitor_dpi: drm::primary_system_dpi(),
         dpi_context: record.dpi_context,

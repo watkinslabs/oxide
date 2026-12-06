@@ -77,9 +77,13 @@ impl core::ops::DerefMut for OwnedWindow {
 }
 
 impl WindowManager {
-    /// Commit the replacement procedure and its encoding in one owner mutation. # C: O(N_windows)
+    /// Commit the replacement procedure and its encoding in one owner mutation.
+    /// Another process's window is changed only by its own threads (the
+    /// reference sends the change there), so it is refused here.
+    /// # C: O(N_windows)
     pub fn set_window_long_with_encoding(&mut self, window: WindowId, offset: i32, width: usize,
         value: u64, unicode: bool) -> Result<u64, LongPtrError> {
+        if self.get(window).is_some_and(|record| record.process != self.process_key) { return Err(LongPtrError::AccessDenied); }
         if offset == GWLP_WNDPROC { return self.set_window_proc(window, width, value, unicode); }
         self.set_window_long(window, offset, width, value)
     }

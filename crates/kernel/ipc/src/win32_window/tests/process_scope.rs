@@ -85,3 +85,14 @@ fn a_window_timer_is_refused_to_another_process() {
     drop(state);
     assert!(owner.lock().kill_timer(Some(window), WM_TIMER, 5));
 }
+
+/// SetWindowLong on another process's window is refused, not applied with
+/// the caller's procedure handles.
+#[test]
+fn another_process_window_long_is_refused() {
+    let desktop = Arc::new(DesktopWindows::new(handle_space::FIRST_OWNER_BLOCK));
+    let (owner, other) = (WindowView::new(Arc::clone(&desktop)), WindowView::new(Arc::clone(&desktop)));
+    let window = owner.lock().create(7, None, 0).unwrap();
+    assert_eq!(other.lock().set_window_long_with_encoding(window, GWLP_WNDPROC, 8, 0x1234, true), Err(LongPtrError::AccessDenied));
+    assert!(owner.lock().set_window_long_with_encoding(window, GWLP_WNDPROC, 8, 0x1234, true).is_ok());
+}
