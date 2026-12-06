@@ -159,6 +159,36 @@ impl UnixRing {
         }
     }
 
+    /// Locate a logical queue range: the `(ptr, len)` spans of it that lie in
+    /// owned record allocations, in order, plus a copy of the part held in the
+    /// compatibility buffer (which always follows the owned records). The spans
+    /// stay valid while the caller excludes consumers and teardown; the copy is
+    /// taken now because a writer may reallocate the buffer. # C: O(chunks + tail)
+    pub fn payload_spans(&self, mut offset: usize, len: usize) -> (Vec<(*const u8, usize)>, Vec<u8>) {
+        let mut spans = Vec::new();
+        let mut left = len;
+        for chunk in self.records.iter().filter_map(|record| record.owned.as_ref()) {
+            if left == 0 { break; }
+            if offset >= chunk.len() { offset -= chunk.len(); continue; }
+            let take = core::cmp::min(left, chunk.len() - offset);
+            spans.push((chunk[offset..].as_ptr(), take));
+            left -= take;
+            offset = 0;
+        }
+        let mut tail = Vec::new();
+        left = core::cmp::min(left, self.buf.len().saturating_sub(offset));
+        if left != 0 {
+            tail.reserve_exact(left);
+            let (head, rest) = self.buf.as_slices();
+            let start = core::cmp::min(offset, head.len());
+            let from_head = core::cmp::min(left, head.len() - start);
+            tail.extend_from_slice(&head[start..start + from_head]);
+            let rest_start = offset - start;
+            tail.extend_from_slice(&rest[rest_start..rest_start + (left - from_head)]);
+        }
+        (spans, tail)
+    }
+
     /// Remove the logical prefix of the queue. # C: O(number of chunks + len)
     pub fn consume(&mut self, mut count: usize) {
         for record in &mut self.records {

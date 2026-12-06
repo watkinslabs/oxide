@@ -272,6 +272,19 @@ impl RecvUser {
         Ok(copied)
     }
 
+    /// Copy a receive run held as several payload slices, in order, starting
+    /// at payload `offset`; stops when the buffer is full. A destination fault
+    /// fails the run as a single-slice copy does. # C: O(parts + iov + bytes)
+    pub fn copy_payload_parts(&self, offset: usize, parts: &[&[u8]]) -> Result<usize, i64> {
+        let mut copied = 0usize;
+        for part in parts {
+            let n = self.copy_payload_fragment(offset + copied, part)?;
+            copied += n;
+            if n != part.len() { break; }
+        }
+        Ok(copied)
+    }
+
     /// Bytes placed, and whether the destination faulted. A short copy with no
     /// fault means the caller's buffer ran out. # C: O(iov + bytes)
     fn scatter(&self, offset: usize, payload: &[u8]) -> (usize, bool) {

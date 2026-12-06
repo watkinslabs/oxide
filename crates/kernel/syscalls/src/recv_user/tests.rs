@@ -262,3 +262,22 @@ fn a_stream_fragment_is_all_or_nothing_only_when_the_destination_faults() {
     // the reason a half-placed fragment was reported as delivered.
     assert_eq!(faulting.copy_payload_at(0, b"abcdefgh"), Ok(4));
 }
+
+/// A run handed over as several record slices lands in order across iovec
+/// boundaries, at the caller's offset, and stops when the buffer is full.
+#[test]
+fn payload_parts_land_in_order_and_stop_at_capacity() {
+    let mut a = [0u8; 4];
+    let mut b = [0u8; 3];
+    let mut raw = [0u8; NATIVE_IOVEC * 2];
+    raw[0..8].copy_from_slice(&(a.as_mut_ptr() as u64).to_ne_bytes());
+    raw[8..16].copy_from_slice(&(a.len() as u64).to_ne_bytes());
+    raw[16..24].copy_from_slice(&(b.as_mut_ptr() as u64).to_ne_bytes());
+    raw[24..32].copy_from_slice(&(b.len() as u64).to_ne_bytes());
+    let h = hdr(raw.as_ptr() as u64, 2);
+    let user = import(h.as_ptr() as u64, MsgLayout::Native).unwrap();
+    // Offset 1: the first byte was placed by an earlier step of the receive.
+    assert_eq!(user.copy_payload_parts(1, &[b"xy", b"zw", b"vut"]), Ok(6));
+    assert_eq!(&a, b"\0xyz");
+    assert_eq!(&b, b"wvu");
+}

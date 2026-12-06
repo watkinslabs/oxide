@@ -9,6 +9,10 @@ use crate::net_sockaddr::encoded_sockaddr_un;
 use crate::recv_control;
 use crate::recv_user::RecvUser;
 
+/// Stream reads this large are drains of a frame-sized send.
+#[cfg(feature = "debug-present-lat")]
+const PRESENT_LAT_READ_BYTES: usize = 16 * 1024;
+
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
 /// `recv(MSG_OOB)` on a connected AF_UNIX stream: the one byte awaiting
@@ -177,10 +181,28 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
             let mut committed: Option<Option<net::unix_sock::MsgCred>> = None;
             loop {
                 let offset = if peek { total } else { 0 };
-                match pair.read_stream_with_offset(end, user.capacity - total, peek, offset, passcred, committed.as_ref().map(Option::as_ref), inline, |data, _, _| {
-                    let copied = user.copy_payload_fragment(total, data)?;
+                #[cfg(feature = "debug-present-lat")]
+                let lat_t0 = klog::monotonic_ns().unwrap_or(0);
+                #[cfg(feature = "debug-present-lat")]
+                let mut lat_copy = 0u64;
+                // Each queued record's payload goes straight to the user buffer.
+                let read = pair.read_stream_parts(end, user.capacity - total, peek, offset, passcred, committed.as_ref().map(Option::as_ref), inline, |parts, _, _| {
+                    #[cfg(feature = "debug-present-lat")]
+                    let t = klog::monotonic_ns().unwrap_or(0);
+                    let copied = user.copy_payload_parts(total, parts)?;
+                    #[cfg(feature = "debug-present-lat")]
+                    { lat_copy = klog::monotonic_ns().unwrap_or(0) - t; }
                     Ok::<_, i64>((copied, copied))
-                }) {
+                });
+                #[cfg(feature = "debug-present-lat")]
+                if let Ok(Some((copied, _, _))) = &read {
+                    if *copied >= PRESENT_LAT_READ_BYTES && klog::latwin::active().is_some() {
+                        use klog::latwin::{acc_add, ACC_RX_CALL, ACC_RX_USERCOPY, ACC_RX_READS, ACC_RX_BYTES};
+                        acc_add(ACC_RX_CALL, klog::monotonic_ns().unwrap_or(0) - lat_t0);
+                        acc_add(ACC_RX_USERCOPY, lat_copy); acc_add(ACC_RX_READS, 1); acc_add(ACC_RX_BYTES, *copied as u64);
+                    }
+                }
+                match read {
                     Err(e) => {
                         if crate::recv_txn::stream_result(total, e).is_err() { return e; }
                         if let Err(e) = finish_inq(sock, user, all_files, last_cred.clone(), inq(sock), flags, 0, sa.as_bytes()) { return e; }
