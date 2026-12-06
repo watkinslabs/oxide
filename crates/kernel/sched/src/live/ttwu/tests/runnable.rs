@@ -104,3 +104,35 @@ fn queued_rt_wakee_preempts_a_fair_current() {
     assert!(crate::preempt::need_resched_on(OWNER as usize),
         "a queued RT wakee must ask the fair current to reschedule");
 }
+
+/// Load balancing between the claim and the owner's drain: the wake-list
+/// entry names the owner, so the queued wakee must stay there until the drain
+/// completes it (the balancer pulled it, and the drain met a task owned by
+/// another runqueue).
+#[test]
+fn balancer_leaves_a_preempted_sleeper_with_a_pending_wake_on_its_owner() {
+    const OWNER: u32 = 105;
+    const PULLER: u32 = 106;
+    let cpus = Cpus::new(&[OWNER, PULLER]);
+    {
+        let busy = fair_task(2108, SCHED_NORMAL, 0);
+        make_current(cpus.get(OWNER).expect("owner"), &busy, OWNER);
+    }
+    let t = preempted_sleeper(&cpus, 2107, OWNER);
+    assert!(t.claim_wake());
+    place_runnable_with(&|c| cpus.get(c), PULLER, Arc::clone(&t), false);
+    assert!(t.on_wake_list.load(Ordering::Acquire), "remote wake must defer to the owner");
+
+    assert!(!crate::live::balance::can_migrate_task(&t, PULLER));
+    let moved = crate::live::migration::move_queued_with(&|c| cpus.get(c), &t, Some(PULLER),
+        &|_| true, &mut |_, _, _| {});
+    assert!(matches!(moved, crate::live::migration::MoveResult::NotQueued),
+        "a task whose wake its owner still has to drain was moved");
+    assert_eq!(t.cpu.load(Ordering::Acquire), OWNER as u16);
+
+    let rq = cpus.get(OWNER).expect("owner");
+    let _ = sched_ttwu_pending(OWNER, rq.current.load(Ordering::Acquire), rq);
+    assert_eq!(t.state(), TaskState::Runnable);
+    assert_eq!(cpus.trees_holding(2107), 1);
+    assert!(crate::live::balance::can_migrate_task(&t, PULLER), "drained wakee is movable again");
+}

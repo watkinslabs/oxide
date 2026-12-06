@@ -131,6 +131,8 @@ where F: FnMut(MigrationPoint, &Task), A: Fn(u32) -> bool,
 /// # C: O(1)
 pub fn can_migrate_task(task: &Task, dst_cpu: u32) -> bool {
     if task.on_cpu.load(Ordering::Acquire) { return false; }
+    // Activation owned by the source CPU's wake list (`move_queued_pi_locked_with`).
+    if task.on_wake_list.load(Ordering::Acquire) { return false; }
     if !task.cpus_allowed.load(Ordering::Acquire).contains(dst_cpu as usize) {
         return false;
     }
