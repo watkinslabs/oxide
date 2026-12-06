@@ -41,6 +41,14 @@ pub struct GpuPlan {
 /// Visible Venus window: GL is required for the blob scanout, and the window
 /// is never scaled, so the absolute tablet maps 1:1 onto guest pixels.
 const VENUS_WINDOW: &str = "gtk,gl=on,zoom-to-fit=off";
+/// The same window opened full-screen (`OXIDE_QEMU_FULLSCREEN=1`); the scanout
+/// is sized to the host monitor, so it still maps 1:1. Ctrl+Alt+F leaves it.
+const VENUS_FULLSCREEN: &str = "gtk,gl=on,zoom-to-fit=off,full-screen=on";
+
+/// Venus display for a launch. # C: O(1)
+pub fn venus_display(headless: bool, fullscreen: bool) -> &'static str {
+    if headless { "egl-headless" } else if fullscreen { VENUS_FULLSCREEN } else { VENUS_WINDOW }
+}
 
 /// # C: O(1)
 pub fn gpu_plan(kind: GpuKind, xres: u32, yres: u32, headless: bool, memory: &str, hostmem: &str) -> GpuPlan {
@@ -54,7 +62,7 @@ pub fn gpu_plan(kind: GpuKind, xres: u32, yres: u32, headless: bool, memory: &st
         GpuKind::Venus => GpuPlan {
             device: format!("virtio-gpu-gl-pci,id=gpu0,bus=pcie.0,xres={xres},yres={yres},\
                 blob=true,venus=true,hostmem={hostmem}"),
-            display: if headless { "egl-headless" } else { VENUS_WINDOW },
+            display: venus_display(headless, false),
             mem_object: Some(format!("memory-backend-memfd,id={MEM_BACKEND_ID},size={memory},share=on")),
             machine_suffix: format!(",memory-backend={MEM_BACKEND_ID}"),
         },
@@ -68,8 +76,12 @@ pub fn gpu_plan_from_env(headless: bool, memory: &str) -> Result<GpuPlan, u8> {
         .map_err(|e| { eprintln!("xtask qemu: {e}"); 2u8 })?;
     let hostmem = std::env::var("OXIDE_QEMU_GPU_HOSTMEM").ok().filter(|v| !v.is_empty())
         .unwrap_or_else(|| DEFAULT_GPU_HOSTMEM.to_string());
-    Ok(gpu_plan(kind, env_dim("OXIDE_GPU_XRES", DEFAULT_GPU_XRES), env_dim("OXIDE_GPU_YRES", DEFAULT_GPU_YRES),
-        headless, memory, &hostmem))
+    let mut plan = gpu_plan(kind, env_dim("OXIDE_GPU_XRES", DEFAULT_GPU_XRES),
+        env_dim("OXIDE_GPU_YRES", DEFAULT_GPU_YRES), headless, memory, &hostmem);
+    if kind == GpuKind::Venus {
+        plan.display = venus_display(headless, std::env::var("OXIDE_QEMU_FULLSCREEN").as_deref() == Ok("1"));
+    }
+    Ok(plan)
 }
 
 /// `-vnc` arguments for `OXIDE_QEMU_VNC=<unix socket path>`: a display
@@ -111,6 +123,8 @@ mod tests {
         assert_eq!(plan.mem_object.as_deref(), Some("memory-backend-memfd,id=oxmem0,size=4G,share=on"));
         assert_eq!(plan.machine_suffix, ",memory-backend=oxmem0");
         assert_eq!(gpu_plan(GpuKind::Venus, 1, 1, false, "4G", "1G").display, "gtk,gl=on,zoom-to-fit=off");
+        assert_eq!(venus_display(false, true), "gtk,gl=on,zoom-to-fit=off,full-screen=on");
+        assert_eq!(venus_display(true, true), "egl-headless");
     }
 
     #[test]
