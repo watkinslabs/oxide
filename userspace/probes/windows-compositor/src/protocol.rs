@@ -40,6 +40,8 @@ pub enum BridgeCommand {
     SetTitle { hwnd: u32, title: Vec<u16> },
     /// The window's icon images; none removes its icon.
     SetIcon { hwnd: u32, images: Vec<wire::icon::Image> },
+    /// A managed top level's window-manager state.
+    SetWmState { hwnd: u32, state: wire::wm_state::WmState },
     /// The window's constant opacity (`wire::OPAQUE` removes it).
     SetOpacity { hwnd: u32, opacity: u32 },
     Configure { hwnd: u32, rect: Rect },
@@ -179,6 +181,7 @@ fn decode_command(opcode: Opcode, hwnd: u64, p: &[u8]) -> Result<BridgeCommand, 
         Opcode::ClipCursor => BridgeCommand::ClipCursor { hwnd: id, rect: wire::ClipCursor::decode(p).map_err(|_| TransportError::Unsupported)?.rect.map(|(left, top, right, bottom)| Rect { left, top, right, bottom }) },
         Opcode::Reparent => BridgeCommand::Reparent { hwnd:id, parent:u32::try_from(wire::u64_at(p,0).map_err(|_| TransportError::Unsupported)?).map_err(|_| TransportError::Unsupported)?, rect:window_rect_from_wire(&p[8..])? },
         Opcode::ExtendedFrame => BridgeCommand::ExtendedFrame { hwnd: id, band: wire::extended_frame::ExtendedFrame::decode(p).map_err(|_| TransportError::InvalidFrame)? },
+        Opcode::WmState => BridgeCommand::SetWmState { hwnd: id, state: wire::wm_state::WmState::decode(p).map_err(|_| TransportError::Unsupported)? },
         Opcode::Opacity => BridgeCommand::SetOpacity { hwnd: id, opacity: wire::u32_at(p, 0).map_err(|_| TransportError::Unsupported)? },
         Opcode::Icon => BridgeCommand::SetIcon { hwnd: id, images: wire::icon::decode(p).map_err(|_| TransportError::InvalidFrame)? },
         Opcode::Caret => BridgeCommand::Caret { hwnd: id, snapshot: wire::caret::Snapshot::decode(p).map_err(|_| TransportError::InvalidFrame)? },

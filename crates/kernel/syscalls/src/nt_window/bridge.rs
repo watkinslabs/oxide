@@ -24,7 +24,10 @@ pub(super) struct Snapshot { rect: wire::Rect, parent: u64, title: Vec<u8>, visi
     /// A top level's extended-frame band, absent when it stored no margins.
     extended: Option<wire::extended_frame::ExtendedFrame>,
     /// Constant opacity (`wire::OPAQUE` unless layered with an alpha).
-    opacity: u32 }
+    opacity: u32,
+    /// Styles and whether the desktop is the parent: a top level's
+    /// window-manager state is decided from them (`wire::wm_state`).
+    style: u32, ex_style: u32, top_level: bool }
 
 fn window(hwnd: u64) -> Option<WindowId> { WindowId::from_raw(u32::try_from(hwnd).ok()?) }
 
@@ -87,7 +90,8 @@ pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
         // desktop's own window: the host desktop presents (`31fl§6`).
         displayed: !record.message_only && !record.desktop_root,
         extended: if record.parent.is_none() { state.window_extended_frame(window) } else { None },
-        opacity: state.window_opacity(window) })
+        opacity: state.window_opacity(window),
+        style: record.style, ex_style: record.ex_style, top_level: record.parent.is_none() })
 }
 
 fn update_snapshot(state: &WindowManager, hwnd: u64) -> Result<Option<Snapshot>, ()> {
@@ -110,6 +114,12 @@ fn reparent_payload(state:&WindowManager,hwnd:u64)->Option<Vec<u8>>{
 }
 
 impl Snapshot {
+    /// A top level's window-manager state on `monitors`; none for a child.
+    /// # C: O(N_monitors)
+    #[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
+    fn wm_state(&self, monitors: &[wire::Monitor]) -> Option<wire::wm_state::WmState> {
+        self.top_level.then(|| wire::wm_state::decide(self.style, self.ex_style, self.rect, monitors))
+    }
     fn create_payload(&self, style: u32, exstyle: u32) -> Option<Vec<u8>> {
         let mut payload = self.rect.encode_window().ok()?.to_vec();
         payload.extend_from_slice(&self.parent.to_le_bytes());
@@ -289,6 +299,7 @@ mod live {
             .and_then(|()| publish_extended(&group, hwnd, value.extended))
             // A layered window's alpha reaches the display before it is shown.
             .and_then(|()| if value.opacity == wire::OPAQUE { Ok(()) } else { publish(&group, Opcode::Opacity, hwnd, value.opacity.to_le_bytes().to_vec()) })
+            .and_then(|()| publish_wm_state(&group, hwnd, &value))
             .and_then(|()| publish(&group, Opcode::Visibility, hwnd, (value.visible as u32).to_le_bytes().to_vec()));
         if result.is_err() {
             let _ = set_ready(&group, hwnd, false);
@@ -335,6 +346,12 @@ mod live {
         let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
         publish_extended(&group, hwnd, value.extended)
     }
+    /// A top level's window-manager state from its styles and extent on the
+    /// desktop's monitors. # C: O(N_monitors) + ACK; # Sleeps: yes
+    fn publish_wm_state(group: &Arc<ThreadGroup>, hwnd: u64, value: &Snapshot) -> Result<(), TransportError> {
+        let monitors = crate::nt_compositor::monitors_current().unwrap_or_default();
+        value.wm_state(&monitors).map_or(Ok(()), |state| publish(group, Opcode::WmState, hwnd, state.encode().to_vec()))
+    }
     /// Invoke after the layered appearance or WS_EX_LAYERED changed and GUI
     /// unlock. # C: O(windows) + ACK; # Sleeps: yes
     pub(crate) fn publish_opacity_current(hwnd: u64) -> Result<(), TransportError> {
@@ -356,6 +373,8 @@ mod live {
     pub(crate) fn publish_geometry_current(hwnd: u64) -> Result<(), TransportError> {
         let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
         publish(&group, Opcode::Geometry, hwnd, value.rect.encode_window().map_err(|_| TransportError::Invalid)?.to_vec())?;
+        // A top level that now covers its monitor, or no longer does, tells the manager.
+        publish_wm_state(&group, hwnd, &value)?;
         // The band's edges include the nonclient insets the new extent may change.
         publish_extended(&group, hwnd, value.extended)
     }

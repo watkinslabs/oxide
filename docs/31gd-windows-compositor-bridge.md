@@ -216,6 +216,17 @@ property back on a second connection.
 | Display | `_NET_WM_WINDOW_OPACITY` CARDINAL on the window; opaque removes it |
 | Colour key | Not composed (KI-1730) |
 
+## Window-manager state
+
+| Item | Contract |
+|---|---|
+| Fullscreen | A top level whose rectangle covers the monitor it overlaps most (else the primary): `_NET_WM_STATE_FULLSCREEN`; maximized instead with a caption and `WS_MAXIMIZE`; none while minimized |
+| Maximized | `WS_MAXIMIZE` off a covering rectangle: `_NET_WM_STATE_MAXIMIZED_VERT`/`_HORZ` |
+| Decorations | `_MOTIF_WM_HINTS` decorations: none for `WS_EX_TOOLWINDOW`/`WS_EX_LAYERED` or without a full caption; else title, border, plus menu/minimize/maximize per `WS_SYSMENU`/`WS_MINIMIZEBOX`/`WS_MAXIMIZEBOX` |
+| Wire | WmState opcode16, 8 bytes: u32 state (1 fullscreen, 2 maximized), u32 decorations; unknown bits refused |
+| Publication | Top levels at creation before visibility and after every committed application position |
+| Display | Managed windows only. Unmapped: `_NET_WM_STATE` property replaced; mapped: one `_NET_WM_STATE` client message per changed member; hints always replaced |
+
 ## Verification
 
 Position opcode 7 carries 16 bytes: insertion HWND u64, flags u32, reserved
