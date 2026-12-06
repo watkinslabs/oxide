@@ -14,6 +14,7 @@ use crate::quota::InodeDquots;
 use crate::superblock::SuperBlock;
 use crate::timespec::Timespec64;
 use crate::types::{Ino, S_IFDIR};
+use crate::OperationRef;
 
 use super::model::{Inode, OwnerPersist, SealCarrier};
 
@@ -22,8 +23,8 @@ use super::model::{Inode, OwnerPersist, SealCarrier};
 pub struct InodeBuilder {
     ino:          Ino,
     mode:         u32,
-    i_op:         Arc<dyn InodeOps>,
-    i_fop:        Arc<dyn FileOps>,
+    i_op:         OperationRef<dyn InodeOps>,
+    i_fop:        OperationRef<dyn FileOps>,
     sb:           Weak<SuperBlock>,
     size:         u64,
     blocks:       u64,
@@ -54,12 +55,26 @@ pub struct InodeBuilder {
 impl InodeBuilder {
     /// Start a build with the inode number, full `umode_t`, and the two vtables. # C: O(1)
     pub fn new(ino: Ino, mode: u32, i_op: Arc<dyn InodeOps>, i_fop: Arc<dyn FileOps>) -> Self {
+        Self::new_ref(ino, mode, OperationRef::owned(i_op), OperationRef::owned(i_fop))
+    }
+
+    /// Build with operation tables that already carry their static or dynamic
+    /// ownership. # C: O(1)
+    pub fn new_ref(ino: Ino, mode: u32, i_op: OperationRef<dyn InodeOps>,
+                   i_fop: OperationRef<dyn FileOps>) -> Self {
         InodeBuilder {
             ino, mode, i_op, i_fop, sb: Weak::new(), size: 0, blocks: 0, nlink: None, uid: 0, gid: 0,
             projid: 0, flags: 0, rdev: 0, generation: None, fsid: 0, atime: Timespec64::ZERO, mtime: Timespec64::ZERO, ctime: Timespec64::ZERO, btime: None,
             version: 0, mapping: None, file_rmap: None, private: None, poll_subs: None, seal_carrier: None,
             owner_persist: None, link: None, xattrs: None, xattr_account: None,
         }
+    }
+
+    /// Build from immortal operation tables without allocation or refcounting.
+    /// # C: O(1)
+    pub fn new_static(ino: Ino, mode: u32, i_op: &'static dyn InodeOps,
+                      i_fop: &'static dyn FileOps) -> Self {
+        Self::new_ref(ino, mode, OperationRef::static_ref(i_op), OperationRef::static_ref(i_fop))
     }
     pub fn sb(mut self, sb: Weak<SuperBlock>) -> Self { self.sb = sb; self }
     pub fn size(mut self, n: u64) -> Self { self.size = n; self }
@@ -204,5 +219,20 @@ mod tests {
         let stored = builder.private.as_ref().expect("private payload");
         assert_eq!(stored.downcast_ref::<u64>(), Some(&37));
         assert_eq!(Arc::strong_count(&payload), 2);
+    }
+
+    #[test]
+    fn static_operation_tables_stay_non_refcounted() {
+        static IOPS: crate::DefaultInodeOps = crate::DefaultInodeOps;
+        static FOPS: crate::DefaultFileOps = crate::DefaultFileOps;
+        let inode = InodeBuilder::new_static(
+            3,
+            mk_mode(FileType::Fifo, 0),
+            &IOPS,
+            &FOPS,
+        )
+        .build();
+        assert!(matches!(inode.i_op_ref(), crate::OperationRef::Static(_)));
+        assert!(matches!(inode.i_fop_ref(), crate::OperationRef::Static(_)));
     }
 }

@@ -195,8 +195,7 @@ pub fn get_name(parent: &InodeRef, child_ino: Ino) -> Option<String> {
     // A backend error aborts the scan; whatever was matched before it stands,
     // since a match is positive evidence and the remaining entries cannot
     // retract it.
-    let fop = parent.i_fop().clone();
-    let _ = fop.iterate(parent, &mut ctx);
+    let _ = parent.i_fop().iterate(parent, &mut ctx);
     actor.found
 }
 

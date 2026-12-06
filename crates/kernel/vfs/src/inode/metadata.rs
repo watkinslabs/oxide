@@ -352,9 +352,13 @@ impl Inode {
     /// Idempotent. # C: O(1)
     pub fn declare_xattr_store(&self) { self.i_xattrs.declare(); }
     /// The `i_op` vtable. # C: O(1)
-    pub fn i_op(&self) -> &Arc<dyn InodeOps> { &self.i_op }
+    pub fn i_op(&self) -> &dyn InodeOps { &*self.i_op }
+    /// Retain the operation-table ownership for an inode clone. # C: O(1)
+    pub fn i_op_ref(&self) -> crate::OperationRef<dyn InodeOps> { self.i_op.clone() }
     /// The `i_fop` vtable. # C: O(1)
-    pub fn i_fop(&self) -> &Arc<dyn FileOps> { &self.i_fop }
+    pub fn i_fop(&self) -> &dyn FileOps { &*self.i_fop }
+    /// Snapshot `i_fop` into an open description. # C: O(1)
+    pub fn i_fop_ref(&self) -> crate::OperationRef<dyn FileOps> { self.i_fop.clone() }
 
     /// Set `i_size`. # C: O(1)
     pub fn set_size(&self, size: u64) { self.i_size.store(size, Ordering::Relaxed); }

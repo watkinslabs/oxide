@@ -453,7 +453,18 @@ pub trait InodeOps: Send + Sync {
 pub struct DefaultInodeOps;
 impl InodeOps for DefaultInodeOps {}
 
-/// Shared `Arc<dyn InodeOps>` for the default vtable. # C: O(1)
+static DEFAULT_INODE_OPS: DefaultInodeOps = DefaultInodeOps;
+
+/// Immortal default table for static operation references. # C: O(1)
+pub fn default_inode_ops_ref() -> crate::OperationRef<dyn InodeOps> {
+    crate::OperationRef::static_ref(&DEFAULT_INODE_OPS)
+}
+
+/// Immortal default table as a direct reference. # C: O(1)
+pub fn default_inode_ops_static() -> &'static dyn InodeOps { &DEFAULT_INODE_OPS }
+
+/// Dynamically owned default vtable for compatibility with dynamic-table APIs.
+/// Prefer [`default_inode_ops_ref`] on inode construction paths. # C: O(1)
 pub fn default_inode_ops() -> Arc<dyn InodeOps> { Arc::new(DefaultInodeOps) }
 
 /// Convenience: a `umode_t` from a [`crate::types::FileType`] + perm bits, the

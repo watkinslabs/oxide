@@ -112,8 +112,7 @@ pub fn generic_get_parent(sb: &SuperBlock, dir: &InodeRef) -> Option<crate::Inod
     if !dir.i_fop().iterate_emits_dots() { return None; }
     let mut actor = DotDot { parent: None };
     let mut ctx = DirContext::new(0, &mut actor);
-    let fop = dir.i_fop().clone();
-    let _ = fop.iterate(dir, &mut ctx);
+    let _ = dir.i_fop().iterate(dir, &mut ctx);
     sb.s_op.fh_to_dentry(sb, actor.parent?, super::GENERATION_ANY)
 }
 

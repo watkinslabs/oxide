@@ -5,13 +5,13 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use sync::{Spinlock, Tty as TtyClass};
 use vfs::{FileType, Ino, Inode, InodeRef, KResult, VfsError};
-use vfs::{InodeBuilder, PollSubscribers, default_inode_ops, mk_mode};
+use vfs::{InodeBuilder, PollSubscribers, default_inode_ops_static, mk_mode};
 
 use vfs::pipe_limits;
 use super::limits::{round_pipe_size, PIPE_BUF};
 #[cfg(test)]
 use super::limits::PIPE_GROW_STEP;
-use super::{PipeFileOps, WaitList};
+use super::WaitList;
 
 #[cfg(test)]
 mod tests;
@@ -368,7 +368,8 @@ static NEXT_PIPE_INO: vfs::pseudo_ino::RegionAllocator
 /// # C: O(1) expected
 pub fn make_pipe_inode() -> KResult<InodeRef> {
     let ino = NEXT_PIPE_INO.alloc();
-    Ok(InodeBuilder::new(ino, mk_mode(FileType::Fifo, 0), default_inode_ops(), Arc::new(PipeFileOps))
+    Ok(InodeBuilder::new_static(ino, mk_mode(FileType::Fifo, 0), default_inode_ops_static(),
+        &super::PIPE_FILE_OPS)
         .poll_subs(PollSubscribers::new())
         .private(Arc::new(PipeData::try_new(ino)?))
         .build())
