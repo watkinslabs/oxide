@@ -232,7 +232,7 @@ mod tests {
             &FOPS,
         )
         .build();
-        assert!(matches!(inode.i_op_ref(), crate::OperationRef::Static(_)));
-        assert!(matches!(inode.i_fop_ref(), crate::OperationRef::Static(_)));
+        assert!(inode.i_op_ref().is_static());
+        assert!(inode.i_fop_ref().is_static());
     }
 }

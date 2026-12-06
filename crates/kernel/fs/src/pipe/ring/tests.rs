@@ -136,8 +136,8 @@ fn the_backing_store_is_allocated_on_demand_not_up_front() {
 #[test]
 fn anonymous_pipe_operation_tables_are_static() {
     let inode = make_pipe_inode().expect("pipe inode");
-    assert!(matches!(inode.i_op_ref(), vfs::OperationRef::Static(_)));
-    assert!(matches!(inode.i_fop_ref(), vfs::OperationRef::Static(_)));
+    assert!(inode.i_op_ref().is_static());
+    assert!(inode.i_fop_ref().is_static());
 }
 
 #[test]
