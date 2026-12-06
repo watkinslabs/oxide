@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 778** — 763 `OPEN`, 15 `IN-PROGRESS`.
+**Live issue count: 779** — 763 `OPEN`, 16 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1222,3 +1222,4 @@ representation, including every subauthority.
 | KI-1741 | OPEN | DEFECT | high | process_vm_readv from a root python reader of a DXVK/Venus game (doomretro.exe) took a kernel #PF on a non-present direct-map address (cr2=ffff80c0419ed000, NP-R-K) and hit the task stack guard: the remote page walk turns a non-RAM PFN (device/PFNMAP-style user mapping beside a thread stack) into a direct-map read instead of failing the range with EFAULT. Kernel dies. | lane-scratch/B3958/boot/b2/uart.log line ~1652 [FAULT] block at 256.0 s; reader lane-scratch/B3958/boot/ustack.py (readmem over 24 KiB from each thread sp). Host run of the same reader is clean. | unowned |
 | KI-1742 | OPEN | MISSING | med | /proc/<pid>/mem is absent: open(/proc/PID/mem) answers ENOENT for a live NT process although pid_file_policy lists mem; debuggers and stack readers have no memory file. | lane-scratch/B3958/boot/b1/uart.log USTACKOUT block: FileNotFoundError /proc/1240/mem. | unowned |
 | KI-1743 | OPEN | DEFECT | med | strace -p on a Windows (NT personality) main thread: attach reports SIGSTOP then ptrace(PTRACE_LISTEN) fails with EIO and strace detaches; seize/listen ladder diverges. | lane-scratch/B3958/boot/b2/uart.log STRACE block (tid 1221 doomretro.exe). | unowned |
+| KI-1745 | IN-PROGRESS B3961-pwrite-backend-attribution | PERF | high | [CLAIMED B3961-pwrite-backend-attribution 2026-12-05] Hot ext4 pwrite backend remains 2.79x Linux after page-granular ownership | B3960 pinned survey: pwrite_4k 506.765 ns versus Linux 181.343 ns, with gettid 57.212 ns. Remaining shared backend includes swap-mutation RMWs, delayed-range lookup, dirty-tree update, size publication, timestamps, and hooks; phase ownership is not yet measured. | B3961-pwrite-backend-attribution |
