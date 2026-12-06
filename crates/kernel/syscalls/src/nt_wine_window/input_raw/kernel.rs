@@ -233,7 +233,7 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
             owner::register_hotkey_for_current(args[0], args[1] as i32, args[2] as u32, args[3] as u32)),
         UNREGISTER_HOTKEY if args.len() >= 2 => owner::unregister_hotkey_for_current(args[0], args[1] as i32).is_ok() as u64,
         ATTACH_THREAD_INPUT if args.len() >= 3 => owner::attach_thread_input_for_current(
-            args[0] as u32 as u64, args[1] as u32 as u64, args[2] != 0).is_ok() as u64,
+            crate::nt_window::client_ids::kernel_tid(args[0]), crate::nt_window::client_ids::kernel_tid(args[1]), args[2] != 0).is_ok() as u64,
         SEND_INPUT if args.len() >= 3 => send_input(args),
         // The pointer-input device stack is not present, which is the state
         // these three report when no pointer device is enabled.

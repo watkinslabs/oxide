@@ -68,7 +68,8 @@ fn install(request: HookRequest<'_>, instance: u64) -> u64 {
 
 fn set_windows_hook(args: &[u64]) -> u64 {
     let (instance, id, proc_address) = (args[0], args[3] as u32 as i32, args[4]);
-    let thread = (args[2] as u32 != 0).then_some(args[2] as u32 as u64);
+    // Hooks are keyed by kernel tid; the caller names NT client ids (`31f§4`).
+    let thread = (args[2] as u32 != 0).then(|| crate::nt_window::client_ids::kernel_tid(u64::from(args[2] as u32)));
     let carried = module(args[1]);
     let stored = match admit_window_hook(id, thread, instance, proc_address, &carried) {
         Ok(stored) => stored.to_vec(),
@@ -87,7 +88,7 @@ fn set_win_event_hook(args: &[u64]) -> u64 {
     let Some(pid) = crate::nt_dispatch::stack_argument(6) else { last_error(ERROR_INVALID_PARAMETER); return 0; };
     let Some(tid) = crate::nt_dispatch::stack_argument(7) else { last_error(ERROR_INVALID_PARAMETER); return 0; };
     let Some(flags) = crate::nt_dispatch::stack_argument(8) else { last_error(ERROR_INVALID_PARAMETER); return 0; };
-    let thread = (tid as u32 != 0).then_some(tid as u32 as u64);
+    let thread = (tid as u32 != 0).then(|| crate::nt_window::client_ids::kernel_tid(u64::from(tid as u32)));
     let carried = module(args[3]);
     let stored = match admit_win_event_hook(event_min, event_max, instance, thread, flags as u32, &carried) {
         Ok(stored) => stored.to_vec(),
@@ -96,7 +97,7 @@ fn set_win_event_hook(args: &[u64]) -> u64 {
     let Some(relative) = relative_proc(args[4], if stored.is_empty() { 0 } else { instance }) else {
         last_error(ERROR_INVALID_PARAMETER); return 0;
     };
-    install(HookRequest { id: win_event_id(), process: (pid as u32 != 0).then_some(pid as u32 as u64),
+    install(HookRequest { id: win_event_id(), process: (pid as u32 != 0).then(|| crate::nt_window::client_ids::kernel_tgid(u64::from(pid as u32))),
         thread, owner: caller().map_or(0, |caller| caller.thread), event_min, event_max,
         flags: flags as u32, proc_address: relative, unicode: true, module: &stored }, instance)
 }

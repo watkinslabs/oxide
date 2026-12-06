@@ -73,6 +73,8 @@ pub mod random_uuid;
 #[cfg(any(target_os = "oxide-kernel", test))] mod proc_clock;
 #[cfg(any(target_os = "oxide-kernel", test))] mod coredump_filter;
 #[cfg(any(target_os = "oxide-kernel", test))] mod audit_identity;
+// `/proc/<pid>/nt`: personality, NT client ids, kernel build identity.
+#[cfg(any(target_os = "oxide-kernel", test))] mod nt_identity;
 #[cfg(any(target_os = "oxide-kernel", test))] mod timens_offsets;
 #[cfg(any(target_os = "oxide-kernel", test))] mod userns_idmap;
 pub mod hooks;

@@ -71,20 +71,26 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
         None => (blob, None),
     };
     let tid = sched::live::next_tid();
+    // The PEB/TEB carry NT client ids reserved before the child exists and
+    // bound to it once built (`31f§4`).
+    let ids = ChildIds { process: sched::nt_cid::reserve().ok_or(NO_MEMORY)?, thread: sched::nt_cid::reserve().ok_or(NO_MEMORY)? };
     // A child runs its creator's runtime, with a registry connection of its own.
     let runtime = ProcessRuntime::inherit(cur)?;
     let request = ImageRequest { path: &image_path, blob: &blob, file: opened, pages,
         command_line: &command, environment: &environment_refs, params: &params, initial: false };
-    let prepared = super::prepare::prepare(cur, request, &runtime, tid, tid, false).map_err(|_| INVALID_PARAMETER)?;
+    let prepared = super::prepare::prepare(cur, request, &runtime, ids.process.id(), ids.thread.id(), false).map_err(|_| INVALID_PARAMETER)?;
     let continuation = PeLaunchContinuation::new(prepared).map_err(|_| INVALID_PARAMETER)?;
     let vp = Some(vp);
     // A resolved VfsPath is the proof that this request's image name is also a
     // real host pathname; without one the bytes came from the rootfs blob and
     // name no file a reader could open.
     let host_path = vp.as_ref().map(|_| image.as_str());
-    assemble_child(cur, tid, continuation, ChildIdentity { image_path: &image_path, host_path, command: &command },
+    assemble_child(cur, tid, ids, continuation, ChildIdentity { image_path: &image_path, host_path, command: &command },
         runtime, handles, parent.as_deref())
 }
+
+/// NT client ids reserved for the child's process and initial thread.
+struct ChildIds { process: sched::nt_cid::Reservation, thread: sched::nt_cid::Reservation }
 
 /// Names the assembled child publishes as its identity.
 struct ChildIdentity<'a> { image_path: &'a str, host_path: Option<&'a str>, command: &'a str }
@@ -95,7 +101,7 @@ struct ChildIdentity<'a> { image_path: &'a str, host_path: Option<&'a str>, comm
 /// image open, loader and inode build (KI-1391).
 /// # C: O(descriptors); # Sleeps: yes
 #[inline(never)]
-fn assemble_child(cur: &sched::Task, tid: u32, continuation: PeLaunchContinuation, identity: ChildIdentity<'_>,
+fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLaunchContinuation, identity: ChildIdentity<'_>,
     runtime: ProcessRuntime, handles: sched::nt_object::NtHandleTable, parent: Option<&sched::Task>)
     -> Result<(Arc<sched::Task>, PeLaunchContinuation), u64> {
     let prepared = continuation.prepared();
@@ -110,6 +116,8 @@ fn assemble_child(cur: &sched::Task, tid: u32, continuation: PeLaunchContinuatio
         Err(_) => return Err(NO_MEMORY),
     };
     if child.alloc_pid_mappings(&[], true).is_err() { return Err(NO_MEMORY); }
+    ids.process.bind_process(&child.thread_group);
+    ids.thread.bind_thread(&child);
     child.parent_tid.store(cur.tid, Ordering::Release);
     child.exit_signal.store(sched::signum::Signum::Sigchld as u8, Ordering::Release);
     child.inherit_fs_context_from(cur, false);
@@ -131,7 +139,7 @@ fn assemble_child(cur: &sched::Task, tid: u32, continuation: PeLaunchContinuatio
     // the desktop root, and inheriting the objects rather than their names is
     // what keeps one canonical hierarchy instead of a per-process lookup.
     let parent = parent.unwrap_or(cur);
-    child.thread_group.nt_parent_pid.store(parent.tgid.load(core::sync::atomic::Ordering::Acquire), core::sync::atomic::Ordering::Release);
+    child.thread_group.nt_parent_pid.store(sched::nt_cid::process_id(&parent.thread_group), core::sync::atomic::Ordering::Release);
     if let Err(error) = crate::nt_process_create::inherit_desktop_membership(parent, &child) {
         let _ = error;
         return Err(INVALID_PARAMETER);

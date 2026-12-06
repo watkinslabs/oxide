@@ -52,9 +52,7 @@ pub fn mark_reaped(task: &Task) {
     task.pid.detach(task);
     let pid_keys = task.pid.mapping_keys();
     let mut g = REG.lock_irqsave::<RegIrq>();
-    let entry = g.by_tid.remove(&task.tid);
-    // An NT client id outlives reap while its thread object is referenced.
-    if let Some(weak) = entry.filter(|_| task.is_nt_personality()) { g.nt_retained.insert(task.tid, weak); }
+    g.by_tid.remove(&task.tid);
     for key in pid_keys {
         let same = g.by_pid.get(&key).and_then(|w| w.upgrade())
             .is_some_and(|indexed| indexed.tid == task.tid);

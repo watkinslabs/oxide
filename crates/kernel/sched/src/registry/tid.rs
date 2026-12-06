@@ -26,9 +26,10 @@ pub fn insert(task: &Arc<Task>) {
     // The secondary buckets are ready before the authoritative tid entry is
     // visible, so a published task cannot be omitted from an mm-sharer walk.
     super::track_task_before_publish(task);
+    // A published NT thread has its client id before anything can name it.
+    if task.is_nt_personality() { crate::nt_cid::assign_thread(task); }
     let mut g = REG.lock_irqsave::<RegIrq>();
     crate::syscall_work::reconcile_new_task(task);
-    g.nt_retained.remove(&tid);
     for key in pid_keys { g.by_pid.insert(key, weak.clone()); }
     g.by_tid.insert(tid, weak.clone());
     hint_upsert(&mut g.vpid_hint, task, weak);
@@ -49,18 +50,6 @@ pub fn lookup(tid: u32) -> Option<Arc<Task>> {
     if hit.is_none() && g.by_tid.contains_key(&tid) {
         g.by_tid.remove(&tid); // deterministic prune: confirmed-dead Weak
     }
-    hit
-}
-
-/// Resolve NT client id `tid`: a published task, or a reaped NT thread whose
-/// object is still referenced. An id stops resolving when its last task
-/// reference drops, so it cannot name a later thread. # C: O(log N_tasks)
-/// # Lk: REG
-pub fn lookup_client_id(tid: u32) -> Option<Arc<Task>> {
-    if let Some(task) = lookup(tid) { return Some(task); }
-    let mut g = REG.lock_irqsave::<RegIrq>();
-    let hit = g.nt_retained.get(&tid).and_then(|w| w.upgrade());
-    if hit.is_none() { g.nt_retained.remove(&tid); }
     hit
 }
 

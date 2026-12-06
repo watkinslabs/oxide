@@ -65,6 +65,7 @@ impl ActivationHost for Live {
         raw(GUI.lock().iter().find_map(|entry| { let state = entry.windows.desktop().lock(); state.get(window).and_then(|_| state.ancestor(window, GA_ROOT)) }))
     }
     fn thread(&mut self, hwnd: u64) -> u64 { record(hwnd).map_or(0, |record| record.owner_tid) }
+    fn client_thread(&mut self, thread: u64) -> u64 { crate::nt_window::client_ids::client_tid(thread) }
     fn top_levels(&mut self) -> Vec<u64> {
         with_current(|state| state.siblings_top_first(None).into_iter()
             .filter(|window| state.get(*window).is_some_and(|record| !record.message_only))

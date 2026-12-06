@@ -212,8 +212,9 @@ impl NtDebugObject {
         effects.resets.push(Arc::clone(&event.sync));
         event.sender.thread_group.nt_debug.lock().outstanding = Some(Arc::downgrade(&event));
         if self.find_to_send().is_none() { effects.resets.push(Arc::clone(&self.sync)); }
-        let pid = event.sender.tgid.load(core::sync::atomic::Ordering::Acquire);
-        WaitResult::Event(Taken { tid: event.sender.tid, pid, event })
+        // AppClientId is the sender's NT client id (`31f§4`).
+        let pid = crate::nt_cid::process_id(&event.sender.thread_group);
+        WaitResult::Event(Taken { tid: crate::nt_cid::assign_thread(&event.sender), pid, event })
     }
 
     /// Continue the event `thread` of `group` has outstanding with `status`,

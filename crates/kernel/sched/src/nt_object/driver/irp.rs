@@ -23,13 +23,13 @@ pub type IrpCompletion = Box<dyn FnOnce(IrpResult) + Send>;
 
 /// Thread that issued an IRP. The IRP holds a reference to it until the
 /// IRP is freed, so the host can open it by id while dispatching even after
-/// it exited and was reaped (`registry::lookup_client_id`).
+/// it exited and was reaped (`nt_cid::lookup_thread`).
 #[derive(Clone)]
 pub struct Requester(Arc<Task>);
 
 impl Requester {
     /// Requester `task`. # C: O(1)
-    pub fn new(task: Arc<Task>) -> Self { Self(task) }
+    pub fn new(task: Arc<Task>) -> Self { crate::nt_cid::assign_thread(&task); Self(task) }
     /// The requesting thread. # C: O(1)
     pub fn thread(&self) -> &Arc<Task> { &self.0 }
 }

@@ -16,8 +16,8 @@
 //
 // - core: `Registry` storage (by_tid + namespace-qualified by_pid + vpid_hint), `REG` lock, shared
 //   mechanics (`hint_upsert`, `prune_dead_locked`, `clear_locked`).
-// - tid: insert, tid point lookup, NT client-id lookup (reaped NT threads
-//   stay resolvable while referenced), SIGCONT stop/cont flip, test reset.
+// - tid: insert (assigns an NT thread's client id, `nt_cid`), tid point
+//   lookup, SIGCONT stop/cont flip, test reset.
 // - vpid: vpid(vtgid)-keyed resolution + the vpid/vtid/parent-vpid display
 //   helpers procfs renders.
 // - wait: wait4/waitid candidate matching + stop/cont event scan.
@@ -47,7 +47,7 @@ pub(crate) use mm::{track_mm_before_replace, track_task_before_publish, untrack_
 pub(crate) use snapshot::set_syscall_tracepoint_work_all;
 #[cfg(any(test, feature = "hosted"))]
 pub use tid::clear_for_tests;
-pub use tid::{insert, lookup, lookup_client_id, try_wake_stopped, LOOKUPS};
+pub use tid::{insert, lookup, try_wake_stopped, LOOKUPS};
 #[cfg(target_os = "oxide-kernel")]
 pub use vpid::caller_pid_ns;
 pub use vpid::{

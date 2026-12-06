@@ -244,6 +244,10 @@ decl_lock_class! {
     // mac80211 per-station state: the station table and one station's
     // aggregation, key and power-save records. Taken with a `Wiphy` lock held.
     Sta80211     = 143,
+    // NT client-id table (`sched::nt_cid`): one process/thread id space.
+    // A leaf apart from allocation (table growth takes `KMalloc`); a final
+    // `Task`/`ThreadGroup` put frees its id here under any caller lock below.
+    NtClientIds  = 198,
     // Heap allocator leaf — independent of PMM/Slab, any subsystem may
     // call `KAlloc` with its own lock held; kalloc never calls back into
     // the kernel, so it's the final acquire in any chain.

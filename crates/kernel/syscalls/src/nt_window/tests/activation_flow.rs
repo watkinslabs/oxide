@@ -22,6 +22,10 @@ enum Ev { Send(u64, u32, u64, u64), Notify(u64, u32, u64, u64), Event(u32, u64, 
     Broadcast(u32, u64), Post(u32, u64, u64), Display(u64) }
 use Ev::*;
 
+/// The NT client id a message carries for kernel thread key `thread`: never
+/// the key itself (`31f§4`).
+fn client(thread: u64) -> u64 { if thread == 0 { 0 } else { 0x1000 + thread * 4 } }
+
 struct Win { hwnd: u64, thread: u64, style: u32, parent: u64, process: u8 }
 
 struct Host { wins: Vec<Win>, active: u64, focus: u64, other_active: u64, fg: Option<u8>, thread: u64, log: Vec<Ev>,
@@ -68,6 +72,7 @@ impl ActivationHost for Host {
     fn message_only(&mut self, hwnd: u64) -> bool { self.message_only.contains(&hwnd) }
     fn root(&mut self, hwnd: u64) -> u64 { let mut h = hwnd; while self.parent(h) != 0 { h = self.parent(h); } h }
     fn thread(&mut self, hwnd: u64) -> u64 { self.win(hwnd).map_or(0, |w| w.thread) }
+    fn client_thread(&mut self, thread: u64) -> u64 { client(thread) }
     fn top_levels(&mut self) -> Vec<u64> { self.wins.iter().filter(|w| w.parent == 0 && w.process == ME).map(|w| w.hwnd).collect() }
     fn default_ime(&mut self, _: u64) -> u64 { self.ime }
     fn send(&mut self, hwnd: u64, message: u32, wparam: u64, lparam: u64) -> u64 {
@@ -125,13 +130,13 @@ fn activateapp_goes_to_each_top_level_of_both_threads_with_the_other_threads_id(
     h.active = A;
     set_active_window(&mut h, C, false, false, 0);
     let apps: Vec<&Ev> = h.log.iter().filter(|e| matches!(e, Send(_, WM_ACTIVATEAPP, _, _))).collect();
-    assert_eq!(apps, [&Send(A, WM_ACTIVATEAPP, 0, 2), &Send(B, WM_ACTIVATEAPP, 0, 2), &Send(C, WM_ACTIVATEAPP, 1, 1), &Send(D, WM_ACTIVATEAPP, 1, 1)]);
+    assert_eq!(apps, [&Send(A, WM_ACTIVATEAPP, 0, client(2)), &Send(B, WM_ACTIVATEAPP, 0, client(2)), &Send(C, WM_ACTIVATEAPP, 1, client(1)), &Send(D, WM_ACTIVATEAPP, 1, client(1))]);
     let at = |ev: &Ev| h.log.iter().position(|e| e == ev).unwrap();
-    assert!(at(&Send(A, WM_ACTIVATE, WA_INACTIVE, C)) < at(&Send(A, WM_ACTIVATEAPP, 0, 2)));
-    assert!(at(&Send(D, WM_ACTIVATEAPP, 1, 1)) < at(&Send(C, WM_NCACTIVATE, 1, A)));
+    assert!(at(&Send(A, WM_ACTIVATE, WA_INACTIVE, C)) < at(&Send(A, WM_ACTIVATEAPP, 0, client(2))));
+    assert!(at(&Send(D, WM_ACTIVATEAPP, 1, client(1))) < at(&Send(C, WM_NCACTIVATE, 1, A)));
     h.log.clear();
     set_active_window(&mut h, 0, false, false, 9);
-    assert!(h.log.contains(&Send(C, WM_ACTIVATEAPP, 0, 9)), "the named thread takes activation: {:?}", h.log);
+    assert!(h.log.contains(&Send(C, WM_ACTIVATEAPP, 0, client(9))), "the named thread takes activation: {:?}", h.log);
 }
 
 #[test]
@@ -229,7 +234,7 @@ fn another_inputs_window_is_activated_by_its_own_thread() {
     h.active = A;
     assert!(set_foreground_window(&mut h, FOREIGN, false, false));
     assert_eq!(h.log.first(), Some(&Cbt(HCBT_ACTIVATE, 0, A)), "the caller deactivates itself");
-    assert!(h.log.contains(&Send(A, WM_ACTIVATEAPP, 0, 9)));
+    assert!(h.log.contains(&Send(A, WM_ACTIVATEAPP, 0, client(9))));
     assert_eq!(h.log.last(), Some(&Notify(FOREIGN, WM_WINE_SETACTIVEWINDOW, FOREIGN, 0)));
     assert_eq!((h.active, h.fg), (0, Some(OTHER)));
     h.log.clear(); h.other_active = FOREIGN;

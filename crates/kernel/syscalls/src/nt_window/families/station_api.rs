@@ -90,7 +90,7 @@ pub(crate) fn thread_desktop_handle(thread: u32) -> u64 {
     let desktop = if thread == 0 {
         sched::live::current().filter(|task| task.is_nt_personality()).and_then(|task| task.nt_desktop.lock().object())
     } else {
-        sched::registry::lookup(thread).filter(|task| task.is_nt_personality())
+        sched::nt_cid::lookup_thread(thread).filter(|task| task.is_nt_personality())
             .and_then(|task| task.nt_desktop.lock().object())
     };
     let Some(desktop) = desktop else { return 0; };

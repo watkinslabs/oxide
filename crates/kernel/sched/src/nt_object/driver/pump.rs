@@ -114,7 +114,7 @@ impl NtDeviceManager {
         let input = irp.take_input();
         st.queue.pop_front();
         if file.is_some() { st.current = Some((Arc::clone(&irp), create_handle)); }
-        NextRequest::Request { params, next: next.map_or(0, NtHandle::raw), client_tid: thread.tid, client_thread, in_size: irp.in_size(), input }
+        NextRequest::Request { params, next: next.map_or(0, NtHandle::raw), client_tid: crate::nt_cid::thread_id(thread), client_thread, in_size: irp.in_size(), input }
     }
 
     /// `set_irp_result` on IRP `irp`: finish it with the host's late

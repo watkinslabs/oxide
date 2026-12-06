@@ -175,6 +175,16 @@ B3989 re-run 2026-12-06 (advapi32, ole32, oleaut32, rpcrt4, shell32, comctl32, c
 
 ## 7
 
+F1688 NT client-id table (KI-1880 fixed; KI-1867 view) 2026-12-06. Two boots, baseline reused. run1 (ntdll, kernel32, kernelbase; 4 parallel) halted on KI-1888 at 75 s after 4 units; run2 (ntdll only, 1 at a time, fresh rootfs) completed 27/27. Raw logs: /home/nd/oxide/lane-scratch/F1688/run/{boot1,out-boot1,oxide,boot}. kernel32/kernelbase not re-measured (KI-1888).
+
+| Unit | before (§2) | after (run2) | note |
+|---|---|---|---|
+| ntdll:info | crash at info.c:632/667 "Unexpected PID/TID low bits" | 0 low-bit failures; crash later at info.c:831 (SystemModuleInformation 0xc0000003 -> AV) | process/thread enumeration ids pass; remaining crash KI-1170 (KI-1896) |
+| ntdll:rtl | crash at rtl.c:237 RtlQueryProcessDebugInformation(tid) returned 0 | rtl.c:237/240 pass; runs to rtl.c:3111, then breakpoint exit 0x80000003 | residual KI-1895 |
+| other ntdll units | §2 | alpc exit 5, atom 7, change 4, directory 144, env 1, error/exception/generated/large_int/port/string/rtlbitmap/rtlstr/unwind pass, file 5, om 255, path 36, pipe 5, reg 125, sync/thread timeout, threadpool 5, time 52, virtual 5, wow64 141 | exit codes; not compared unit-by-unit to §2 |
+
+## 8
+
 B3990 re-run 2026-12-06 (same eight modules as §6; one boot; baseline reused from B3989 run1). First complete run of these modules: 106/106 units reached, no kernel fault (KI-1888 fixed). Raw logs: /home/nd/oxide/lane-scratch/B3990/run1.
 
 | Module | Units | oxide pass | fail | crash | timeout | not-run | oxide failed checks | base pass | fail | crash | timeout | base failed checks | oxide pass % | base pass % |
