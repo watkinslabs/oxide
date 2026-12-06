@@ -285,6 +285,16 @@ pub const fn trap_notify(jobctl: u64) -> (u64, bool) {
     (jobctl | TRAP_NOTIFY, jobctl & LISTENING != 0)
 }
 
+/// Linux `PTRACE_INTERRUPT`: latch `TRAP_STOP` and say whether the tracee must
+/// be woken out of its current trap (`ptrace_signal_wake_up(child,
+/// LISTENING)`). No signal is queued and no stop is reported here: the
+/// tracee reports `PTRACE_EVENT_STOP` itself when it services the latch on
+/// its way back to user mode, or re-traps from a `LISTEN`ing stop.
+/// # C: O(1)
+pub const fn interrupt(jobctl: u64) -> (u64, bool) {
+    (jobctl | TRAP_STOP, jobctl & LISTENING != 0)
+}
+
 /// Whether a task leaving a trap owes another one immediately.
 ///
 /// The condition is the TRAP LATCH, not `LISTENING`: a tracee woken with
