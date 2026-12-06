@@ -3,7 +3,7 @@
 
 use vfs::pseudo_ino::{PROCFS_DYNAMIC, PROCFS_NET, PROCFS_PID, PROCFS_STATIC};
 
-use super::{next_ino, pid_ino, PID_INO_TAG_PERSONALITY, PID_INO_TAG_PROJID_MAP};
+use super::{next_ino, pid_ino, PID_INO_TAG_MEM, PID_INO_TAG_PERSONALITY, PID_INO_TAG_PROJID_MAP};
 use crate::ids;
 
 /// Every fixed `/proc` identity, so the coverage check below cannot silently
@@ -61,7 +61,7 @@ fn the_dynamic_counter_stays_inside_its_region_when_it_wraps() {
 /// lands inside the per-pid range.
 #[test]
 fn per_pid_numbers_sit_inside_the_per_pid_region() {
-    for tag in [0x01u64, 0x07, 0x08, 0x09, 0x0C, 0x16, 0x1B, 0x20, 0x24, 0x28, 0x2a, 0x2d] {
+    for tag in [0x01u64, 0x07, 0x08, 0x09, 0x0C, 0x16, 0x1B, 0x20, 0x24, 0x28, 0x2a, 0x2d, PID_INO_TAG_MEM] {
         for id in [0u32, 1, 4096, u32::MAX] {
             let ino = pid_ino(tag, id);
             assert!(PROCFS_PID.contains(ino), "tag {tag:#x} id {id} → {ino:#x} outside procfs-pid");

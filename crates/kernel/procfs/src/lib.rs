@@ -135,6 +135,7 @@ pub mod net_icmp;
 pub mod maps_name;
 pub mod fs_info;
 pub mod pid_file_policy;
+pub mod pid_mem_rw;
 pub mod wchan_render;
 pub mod syscall_render;
 #[cfg(target_os = "oxide-kernel")] pub mod smaps;

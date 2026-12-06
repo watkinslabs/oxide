@@ -22,6 +22,8 @@ pub const MODE_RUGO: u16 = 0o444;
 /// `S_IRUSR` — owner-only. Linux uses it for every per-pid file whose content
 /// leaks the task's address space or execution state.
 pub const MODE_RUSR: u16 = 0o400;
+/// `S_IRUSR|S_IWUSR` — `mem`: owner read/write of the address space.
+pub const MODE_RWUSR: u16 = 0o600;
 /// `S_IRUGO|S_IWUSR` — readable by all, writable by the owner.
 pub const MODE_RUGO_WUSR: u16 = 0o644;
 /// `S_IRUGO|S_IWUGO` — `timerslack_ns` alone.
@@ -51,6 +53,7 @@ pub fn pid_file_mode(name: &str) -> u16 {
         "sched" | "autogroup" | "timens_offsets" | "comm" | "oom_adj"
         | "oom_score_adj" | "loginuid" | "coredump_filter" | "make-it-fail"
         | "uid_map" | "gid_map" | "projid_map" | "setgroups" => MODE_RUGO_WUSR,
+        "mem" => MODE_RWUSR,
         "timerslack_ns" => MODE_RUGO_WUGO,
         // S_IWUSR only.
         "clear_refs" => 0o200,

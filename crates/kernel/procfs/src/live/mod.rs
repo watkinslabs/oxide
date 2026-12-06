@@ -12,6 +12,7 @@ mod pid_attr;
 mod pid_dir;
 mod pid_access;
 mod pid_files;
+mod pid_mem_file;
 mod pid_reval;
 mod root;
 mod self_files;
@@ -22,6 +23,7 @@ pub use crate::oom::{make_pid_oom_score, make_pid_oom_score_adj};
 pub use ns_dir::make_proc_pid_ns_dir;
 pub use pid_attr::make_proc_pid_attr_dir;
 pub use pid_access::make_pid_gated_file;
+pub use pid_mem_file::make_pid_mem;
 pub use pid_dir::{make_proc_pid_dir, make_proc_pid_task_dir};
 pub use pid_files::{
     make_pid_auxv, make_pid_cmdline, make_pid_comm, make_pid_environ, make_pid_io, make_pid_limits, make_pid_maps,
