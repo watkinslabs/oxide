@@ -3,6 +3,7 @@ use alloc::{vec::Vec};
 use vfs;
 
 use super::{UnixPair, UnixStreamError, UnixStreamSendError};
+use super::types::StreamRecord;
 use super::super::{GcRights, UnixEnd};
 #[cfg(feature = "debug-dbus")]
 use super::trace::trace_dbus_stream;
@@ -143,17 +144,11 @@ impl UnixPair {
                 klog::write_raw(b"]\n");
             }
         }
-        // Every write is its own record boundary. A plain write appended to a
-        // plain tail glues identically whether or not it starts a record, so
-        // only a tail carrying descriptors or a credential needs a new one:
-        // descriptors end a receive after their own write's bytes, and a
-        // credential-less writer is distinct from a stamped one.
-        let tail_marked = g.ancillary.back()
-            .is_some_and(|(_, tail_rights, tail_cred)| !tail_rights.is_empty() || tail_cred.is_some());
-        if !rights.is_empty() || sender_cred.is_some() || tail_marked {
-            let off = g.produced;
-            g.ancillary.push_back((off, rights, sender_cred));
-        }
+        // One record per non-empty write. Identity and descriptors belong to
+        // this record; receive coalescing compares records directly and never
+        // derives a missing boundary from the record that came before it.
+        let off = g.produced;
+        g.records.push_back(StreamRecord { off, rights, cred: sender_cred, owned: None });
         if oob { g.oob = Some(g.produced); }
         if let Some(payload) = owned {
             debug_assert_eq!(take, data_len);

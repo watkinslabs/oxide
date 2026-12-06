@@ -48,8 +48,9 @@ impl UnixPair {
             let head = g.consumed;
             let window = g.oob_window(head, false, inline);
             let stop = super::coalesce::coalesce_stop(
-                g.ancillary.iter().map(|(off, rights, cred)| super::coalesce::Segment {
-                    off: *off, has_rights: !rights.is_empty(), cred: cred.as_ref(),
+                g.records.iter().map(|record| super::coalesce::Segment {
+                    off: record.off, has_rights: !record.rights.is_empty(),
+                    cred: record.cred.as_ref(),
                 }), g.consumed, g.produced, passcred);
             let allowed = core::cmp::min(stop, window.stop).saturating_sub(g.consumed) as usize;
             let take = core::cmp::min(core::cmp::min(max, allowed), g.queued_len());
@@ -62,17 +63,18 @@ impl UnixPair {
             // last byte is gone. A partly-drained segment stays so the bytes
             // still queued keep naming their sender.
             loop {
-                let Some((off, _, _)) = g.ancillary.front() else { break };
-                if *off >= g.consumed { break; }
-                let segment_end = g.ancillary.get(1).map(|(next, _, _)| *next).unwrap_or(g.produced);
+                let Some(record) = g.records.front() else { break };
+                if record.off >= g.consumed { break; }
+                let segment_end = g.records.get(1).map(|next| next.off).unwrap_or(g.produced);
                 if segment_end <= g.consumed {
-                    let (_, f, _) = g.ancillary.pop_front().unwrap();
-                    rights_later.push(f);
+                    let record = g.records.pop_front().unwrap();
+                    if !record.rights.is_empty() { rights_later.push(record.rights); }
                     continue;
                 }
-                let Some((_, rights, _)) = g.ancillary.front_mut() else { break };
-                if !rights.is_empty() {
-                    rights_later.push(core::mem::replace(rights, GcRights::from_files(Vec::new())));
+                let Some(record) = g.records.front_mut() else { break };
+                if !record.rights.is_empty() {
+                    rights_later.push(core::mem::replace(&mut record.rights,
+                        GcRights::from_files(Vec::new())));
                 }
                 break;
             }

@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 use super::UnixPair;
-use super::super::{GcRights, UnixEnd};
+use super::types::StreamRecord;
+use super::super::UnixEnd;
 use vfs;
 
 const ECONNRESET: i32 = syscall::errno::Errno::Econnreset as i32;
@@ -43,12 +44,12 @@ impl UnixPair {
         };
         let g = read_ring.lock();
         let logical = g.consumed.saturating_add(offset as u64);
-        let ancillary_ready = if offset == 0 {
-            g.ancillary.front().map(|(off, _, _)| *off <= g.consumed).unwrap_or(false)
+        let record_ready = if offset == 0 {
+            g.records.front().map(|record| record.off <= g.consumed).unwrap_or(false)
         } else {
-            g.ancillary.iter().any(|(off, _, _)| *off <= logical && *off > g.consumed)
+            g.records.iter().any(|record| record.off <= logical && record.off > g.consumed)
         };
-        if g.queued_len() > offset || ancillary_ready { return ArmStreamRead::Retry; }
+        if g.queued_len() > offset || record_ready { return ArmStreamRead::Retry; }
         if self.reset_pending(end) { return ArmStreamRead::Reset; }
         if g.closed_writer || g.reader_shutdown { return ArmStreamRead::Eof; }
         // SAFETY: caller is a running syscall task; registration occurs under
@@ -130,13 +131,13 @@ impl UnixPair {
         // SAFETY: final release runs in process context and serializes queue teardown with receive.
         let _recv_gate = unsafe { self.recv_gate.lock() };
         let incoming = match end { UnixEnd::A => &self.b_to_a, UnixEnd::B => &self.a_to_b };
-        let (unread, fds): (bool, Vec<(u64, GcRights, Option<crate::unix_sock::MsgCred>)>) = {
+        let (unread, records): (bool, Vec<StreamRecord>) = {
             let mut g = incoming.lock();
-            let unread = g.queued_len() != 0 || !g.ancillary.is_empty();
+            let unread = g.queued_len() != 0 || !g.records.is_empty();
             g.clear_data();
             g.consumed = g.produced;
             g.reader_shutdown = true;
-            (unread, g.ancillary.drain(..).collect())
+            (unread, g.records.drain(..).collect())
         };
         let (peer_gone, reset) = match end {
             UnixEnd::A => (&self.peer_gone_b, &self.reset_pending_b),
@@ -149,7 +150,7 @@ impl UnixPair {
         }
         let outgoing = match end { UnixEnd::A => &self.a_to_b, UnixEnd::B => &self.b_to_a };
         outgoing.lock().closed_writer = true;
-        drop(fds);
+        drop(records);
         super::super::collect_scm_rights();
         #[cfg(target_os = "oxide-kernel")]
         {
@@ -223,12 +224,12 @@ impl UnixPair {
             self.reset_pending_b.store(true, Release);
             incoming.closed_writer = true;
         }
-        let fds = {
+        let records = {
             let mut outgoing = self.b_to_a.lock();
             outgoing.clear_data();
-            core::mem::take(&mut outgoing.ancillary)
+            core::mem::take(&mut outgoing.records)
         };
-        drop(fds);
+        drop(records);
         super::super::collect_scm_rights();
         #[cfg(target_os = "oxide-kernel")]
         {

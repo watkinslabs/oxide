@@ -25,18 +25,20 @@ fn owned_payload_round_trip_preserves_fifo_and_releases_chunk() {
     assert_eq!(p.read(UnixEnd::B, 64), b"moved-payload");
     let g = p.a_to_b.lock();
     assert_eq!(g.owned_len, 0);
-    assert!(g.owned.is_empty());
+    assert!(g.records.is_empty());
 }
 
 #[test]
-fn control_free_owned_payload_queues_no_ancillary_record() {
+fn control_free_owned_payload_queues_one_plain_record() {
     let _serial = test_guard();
     let p = UnixPair::new();
     p.write_owned(UnixEnd::A, b"plain".to_vec(), 64, false).unwrap();
     {
         let g = p.a_to_b.lock();
-        assert!(g.ancillary.is_empty(),
-            "a stream write nobody requested credentials for has no control record");
+        assert_eq!(g.records.len(), 1);
+        assert_eq!(g.records[0].owned.as_deref(), Some(b"plain".as_slice()));
+        assert!(g.records[0].rights.is_empty());
+        assert!(g.records[0].cred.is_none());
     }
     assert_eq!(p.read(UnixEnd::B, 64), b"plain");
 }
