@@ -72,7 +72,7 @@ pub struct ReqInner {
     /// The armed poll reports every readiness change, not just the first.
     pub poll_multi: bool,
     /// The description an armed poll is subscribed to.
-    pub poll_subs: Option<Arc<vfs::PollSubscribers>>,
+    pub poll_subs: Option<vfs::PollSourceRef>,
     /// The request is a punted operation being retried after its poll fired.
     pub poll_retry: bool,
     /// The description an armed poll reads its readiness from.

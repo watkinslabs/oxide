@@ -24,7 +24,7 @@ use crate::inode::{Inode, InodeBuilder, InodeRef};
 use crate::inode_ops::InodeOps;
 use crate::file::File;
 use crate::file_ops::{FileOps, default_file_ops, stream_write_iter_with};
-use crate::poll_subs::PollSubscribers;
+use crate::poll_subs::{PollSourceRef, PollSubscribers};
 use crate::superblock::SuperBlock;
 use crate::types::{FileType, Ino, KResult, VfsError};
 

@@ -5,8 +5,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use vfs::{File, FileOps, FileType, Inode, InodeBuilder, InodeRef, KResult, PollSubscribers,
-    VfsError, default_inode_ops, mk_mode};
+use vfs::{File, FileOps, FileType, Inode, InodeBuilder, InodeRef, KResult, VfsError,
+    default_inode_ops, mk_mode};
 
 use super::siginfo;
 use super::uapi::SIGINFO_SIZE;
@@ -81,8 +81,8 @@ impl FileOps for SignalfdFileOps {
         if deliver != 0 { vfs::POLL_IN } else { 0 }
     }
 
-    fn poll_subscribers(&self, _file: &File) -> Option<Arc<PollSubscribers>> {
-        sched::current().map(|c| c.sigpending.poll_subscribers())
+    fn poll_subscribers(&self, _file: &File) -> Option<vfs::PollSourceRef> {
+        sched::current().map(|c| c.sigpending.poll_subscribers().into())
     }
 
     /// `show_fdinfo`: `sigmask:\t` plus the ACCEPTED set as 16 hex nibbles,

@@ -344,14 +344,14 @@ fn canonical_device_routes_published_and_mknod_nodes() {
     assert!(dev::is_fuse_dev(&cloned), "mknod-shaped node opens through the same device");
     assert_eq!(published.read(&mut [0u8; FUSE_IN_HEADER_SIZE]), Err(vfs::VfsError::Eagain));
     assert_eq!(cloned.read(&mut [0u8; FUSE_IN_HEADER_SIZE]), Err(vfs::VfsError::Eagain));
-    assert!(Arc::ptr_eq(
-        &published.poll_subscribers().expect("published channel poll source"),
-        &dev::conn_for(&published).poll_subscribers(),
-    ));
-    assert!(Arc::ptr_eq(
-        &cloned.poll_subscribers().expect("cloned channel poll source"),
-        &dev::conn_for(&cloned).poll_subscribers(),
-    ));
+    assert_eq!(
+        published.poll_subscribers().expect("published channel poll source").identity(),
+        Arc::as_ptr(&dev::conn_for(&published).poll_subscribers()).cast(),
+    );
+    assert_eq!(
+        cloned.poll_subscribers().expect("cloned channel poll source").identity(),
+        Arc::as_ptr(&dev::conn_for(&cloned).poll_subscribers()).cast(),
+    );
     assert!(!Arc::ptr_eq(&dev::conn_for(&published), &dev::conn_for(&cloned)),
             "each open file description owns an independent channel");
     let ty = vfs::fs::FsType::with_context_parameters(

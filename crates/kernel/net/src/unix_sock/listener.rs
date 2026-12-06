@@ -361,7 +361,7 @@ impl UnixListener {
     /// # C: O(N_waiters)
     fn notify_subs_mask(&self, mask: u32) {
         if let Some(file) = self.gc_node().owner_file() {
-            if let Some(subs) = file.inode().poll_subscribers_arc() {
+            if let Some(subs) = vfs::Inode::poll_source(file.inode()) {
                 subs.notify_mask(mask);
             }
         }

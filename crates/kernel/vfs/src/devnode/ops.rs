@@ -62,7 +62,7 @@ pub trait CharDevOps: Send + Sync {
     /// `cdev->poll` with per-open state. # C: driver-dependent
     fn poll_file(&self, devt: Devt, file: &File) -> KResult<u32> { let _ = file; self.poll(devt) }
     /// Wait source for this open device description. # C: O(1)
-    fn poll_subscribers_file(&self, devt: Devt, file: &File) -> Option<Arc<PollSubscribers>> { let _ = devt; file.inode().poll_subscribers_arc() }
+    fn poll_subscribers_file(&self, devt: Devt, file: &File) -> Option<PollSourceRef> { let _ = devt; crate::Inode::poll_source(file.inode()) }
     /// Does this driver supply `cdev->poll`? `epoll_ctl(2)` rejects a target
     /// without one with EPERM; `poll(2)`/`select(2)` keep the default mask.
     /// # C: O(1)

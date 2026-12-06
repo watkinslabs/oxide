@@ -2,7 +2,7 @@ use alloc::sync::Arc;
 
 use vfs::{
     default_inode_ops, mk_mode, File, FileOps, FileType, Ino, Inode, InodeBuilder, InodeRef, KResult,
-    PollSubscribers, VfsError, POLL_ERR, POLL_HUP, POLL_IN, POLL_OUT,
+    VfsError, POLL_ERR, POLL_HUP, POLL_IN, POLL_OUT,
 };
 
 use crate::consts::{
@@ -133,8 +133,8 @@ impl FileOps for EvdevFileOps {
         POLL_OUT | if pending { POLL_IN } else { 0 }
     }
 
-    fn poll_subscribers(&self, file: &File) -> Option<Arc<PollSubscribers>> {
-        Some(evdev_open(file)?.queue().poll_subscribers())
+    fn poll_subscribers(&self, file: &File) -> Option<vfs::PollSourceRef> {
+        Some(evdev_open(file)?.queue().poll_subscribers().into())
     }
 
     fn on_open_file(&self, file: &File) -> KResult<()> {

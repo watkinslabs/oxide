@@ -218,7 +218,7 @@ impl UnixDgramQueue {
         {
             self.writers.wake_all();
             if let Some(subs) = self.gc_node().owner_file()
-                .and_then(|file| file.inode().poll_subscribers_arc())
+                .and_then(|file| vfs::Inode::poll_source(file.inode()))
             {
                 subs.notify_mask(vfs::POLL_OUT | vfs::POLL_WRNORM);
             }
@@ -320,7 +320,7 @@ impl UnixDgramQueue {
         // hosted suite can never prove fires, and journald's ingestion
         // sockets are exactly this path.
         if let Some(subs) = self.gc_node().owner_file()
-            .and_then(|file| file.inode().poll_subscribers_arc())
+            .and_then(|file| vfs::Inode::poll_source(file.inode()))
         {
             subs.notify_mask(vfs::POLL_IN);
         }
@@ -474,7 +474,7 @@ impl UnixDgramQueue {
     fn wake_writers(&self) {
         self.writers.wake_all();
         if let Some(subs) = self.gc_node().owner_file()
-            .and_then(|file| file.inode().poll_subscribers_arc())
+            .and_then(|file| vfs::Inode::poll_source(file.inode()))
         {
             subs.notify_mask(vfs::POLL_OUT);
         }

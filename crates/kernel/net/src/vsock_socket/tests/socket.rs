@@ -42,8 +42,8 @@ fn inode_is_a_nonseekable_socket() {
     let sock = Arc::new(VsockSocket::new());
     let file = file(sock.clone());
     assert_eq!(file.inode().file_type(), vfs::FileType::Socket);
-    assert!(Arc::ptr_eq(&file.poll_subscribers().expect("VSOCK poll source"),
-        &sock.poll_subs));
+    assert_eq!(file.poll_subscribers().expect("VSOCK poll source").identity(),
+        Arc::as_ptr(&sock.poll_subs).cast());
     assert!(!file.f_mode().contains(vfs::Fmode::LSEEK));
     assert!(!file.f_mode().contains(vfs::Fmode::PREAD));
     assert!(!file.f_mode().contains(vfs::Fmode::PWRITE));

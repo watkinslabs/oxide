@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use sync::{Spinlock, Tty as TtyClass};
 use vfs::{FileType, Ino, Inode, InodeRef, KResult, VfsError};
-use vfs::{InodeBuilder, PollSubscribers, default_inode_ops_static, mk_mode};
+use vfs::{InodeBuilder, PollSource, PollSubscribers, default_inode_ops_static, mk_mode};
 
 use vfs::pipe_limits;
 use super::limits::{round_pipe_size, PIPE_BUF};
@@ -55,6 +55,8 @@ pub struct PipeData {
     /// Tasks parked on a write that found the buffer full. Woken
     /// when a read drains bytes or when the last reader closes.
     pub(super) write_waiters: WaitList,
+    /// Poll/fasync wait source embedded like Linux `pipe_inode_info`.
+    pub(super) poll_subs: PollSubscribers,
     /// Account this ring's pages are charged to, and how many are charged.
     /// Both halves live here so the release on teardown cannot be booked
     /// against a different user than the charge was.
@@ -79,6 +81,7 @@ impl PipeData {
             readers: AtomicUsize::new(0),
             read_waiters:  WaitList::new(),
             write_waiters: WaitList::new(),
+            poll_subs: PollSubscribers::new(),
             owner,
             accounted: AtomicUsize::new(pages as usize),
         })
@@ -358,6 +361,10 @@ impl PipeData {
     }
 }
 
+impl PollSource for PipeData {
+    fn subscribers(&self) -> &PollSubscribers { &self.poll_subs }
+}
+
 /// Pipe inode numbers come out of the one range `vfs::pseudo_ino` reserves for
 /// them, and wrap inside it rather than counting on into the next owner's.
 static NEXT_PIPE_INO: vfs::pseudo_ino::RegionAllocator
@@ -368,10 +375,10 @@ static NEXT_PIPE_INO: vfs::pseudo_ino::RegionAllocator
 /// # C: O(1) expected
 pub fn make_pipe_inode() -> KResult<InodeRef> {
     let ino = NEXT_PIPE_INO.alloc();
+    let state = Arc::new(PipeData::try_new(ino)?);
     Ok(InodeBuilder::new_static(ino, mk_mode(FileType::Fifo, 0), default_inode_ops_static(),
         &super::PIPE_FILE_OPS)
-        .poll_subs(PollSubscribers::new())
-        .private(Arc::new(PipeData::try_new(ino)?))
+        .private_poll_source(state)
         .build())
 }
 

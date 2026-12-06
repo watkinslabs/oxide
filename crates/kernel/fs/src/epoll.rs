@@ -100,7 +100,7 @@ pub struct EpItem {
     /// interest to the file description, not to a later fd-number lookup in the
     /// caller's table; fd reuse after ADD must not retarget the interest.
     pub file: vfs::WeakFile,
-    pub poll_source: Option<Arc<vfs::PollSubscribers>>,
+    pub poll_source: Option<vfs::PollSourceRef>,
     /// Uid whose `max_user_watches` budget this interest is charged against;
     /// released exactly once, by `detach`.
     charged_uid: u32,
@@ -153,7 +153,7 @@ impl vfs::FileEpollLink for EpItemNotify {
 
 impl EpItem {
     /// Allocate one interest object and its source-specific callback. # C: O(1)
-    pub(super) fn new(ep: &Arc<EpollData>, fd: i32, sub_id: u32, events: u32, data: u64, file: vfs::FileRef, poll_source: Option<Arc<vfs::PollSubscribers>>) -> Arc<Self> {
+    pub(super) fn new(ep: &Arc<EpollData>, fd: i32, sub_id: u32, events: u32, data: u64, file: vfs::FileRef, poll_source: Option<vfs::PollSourceRef>) -> Arc<Self> {
         let weak_ep = Arc::downgrade(ep);
         #[cfg(all(target_os = "oxide-kernel", feature = "debug-displaystack"))]
         let display_owner = sched::live::current()

@@ -149,8 +149,8 @@ impl CharDevOps for FuseDevOps {
         Ok(mask)
     }
 
-    fn poll_subscribers_file(&self, _devt: Devt, file: &File) -> Option<Arc<PollSubscribers>> {
-        Some(conn_for(file).poll_subscribers())
+    fn poll_subscribers_file(&self, _devt: Devt, file: &File) -> Option<vfs::PollSourceRef> {
+        Some(conn_for(file).poll_subscribers().into())
     }
 
     /// Last-close of a `/dev/fuse` channel (Linux `fuse_dev_release`): abort the

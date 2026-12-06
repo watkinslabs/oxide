@@ -41,10 +41,10 @@ impl vfs::FileOps for VsockFileOps {
     fn poll(&self, inode: &vfs::Inode) -> u32 {
         inode.private::<VsockSocket>().map(VsockSocket::poll).unwrap_or(vfs::POLL_OUT)
     }
-    fn poll_subscribers(&self, file: &vfs::File) -> Option<Arc<vfs::PollSubscribers>> {
+    fn poll_subscribers(&self, file: &vfs::File) -> Option<vfs::PollSourceRef> {
         let socket = file.inode().private::<VsockSocket>()?;
         socket.attach_poll_source();
-        Some(socket.poll_subs.clone())
+        Some(socket.poll_subs.clone().into())
     }
     fn ioctl_int(&self, file: &vfs::File, cmd: vfs::IoctlIntCmd) -> vfs::KResult<u32> {
         let socket = file.inode().private::<VsockSocket>().ok_or(vfs::VfsError::Einval)?;

@@ -111,8 +111,8 @@ impl FileOps for SerialFileOps {
     /// `read_wait` — the list `receive_from_driver` notifies on every UART RX
     /// byte. Resolved per call because the tty is installed after the inode is
     /// built. # C: O(1)
-    fn poll_subscribers(&self, _file: &vfs::File) -> Option<alloc::sync::Arc<vfs::PollSubscribers>> {
-        crate::static_console::poll_subscribers()
+    fn poll_subscribers(&self, _file: &vfs::File) -> Option<vfs::PollSourceRef> {
+        crate::static_console::poll_subscribers().map(Into::into)
     }
 
     fn write_file(&self, file: &File, _off: u64, buf: &[u8]) -> KResult<usize> {

@@ -141,6 +141,14 @@ fn anonymous_pipe_operation_tables_are_static() {
 }
 
 #[test]
+fn anonymous_pipe_poll_source_is_the_pipe_state_allocation() {
+    let inode = make_pipe_inode().expect("pipe inode");
+    let state = pipe_data(&inode).expect("pipe state");
+    let source = vfs::Inode::poll_source(&inode).expect("pipe poll source");
+    assert_eq!(source.identity(), (&state.poll_subs as *const PollSubscribers).cast());
+}
+
+#[test]
 fn growth_across_a_wrapped_ring_preserves_byte_order() {
     let pd = PipeData::try_new(1).expect("charge");
     // Fill the first unit, drain most of it so head moves off zero, then
