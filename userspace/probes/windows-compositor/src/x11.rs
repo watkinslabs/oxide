@@ -80,7 +80,7 @@ pub struct Backend { readback: readback::State, conn: *mut ffi::Connection, keym
     /// in force (`clip`).
     raw: Option<clip::RawInput>, clip: Option<clip::Clip> }
 
-#[derive(Clone, Copy)] struct Atoms { wm_protocols: ffi::Atom, wm_delete: ffi::Atom, wm_transient_for: ffi::Atom, net_wm_name: ffi::Atom, utf8_string: ffi::Atom, net_workarea: ffi::Atom, net_current_desktop: ffi::Atom, net_active_window: ffi::Atom, net_wm_state: ffi::Atom, net_wm_state_above: ffi::Atom, net_wm_user_time: ffi::Atom, net_wm_icon: ffi::Atom }
+#[derive(Clone, Copy)] struct Atoms { wm_protocols: ffi::Atom, wm_delete: ffi::Atom, wm_transient_for: ffi::Atom, net_wm_name: ffi::Atom, utf8_string: ffi::Atom, net_workarea: ffi::Atom, net_current_desktop: ffi::Atom, net_active_window: ffi::Atom, net_wm_state: ffi::Atom, net_wm_state_above: ffi::Atom, net_wm_user_time: ffi::Atom, net_wm_icon: ffi::Atom, net_wm_window_opacity: ffi::Atom }
 
 impl Drop for Backend { fn drop(&mut self) { if !self.state.is_null() { unsafe { ffi::xkb_state_unref(self.state); } } if !self.keymap.is_null() { unsafe { ffi::xkb_keymap_unref(self.keymap); } } if !self.context.is_null() { unsafe { ffi::xkb_context_unref(self.context); } } if !self.conn.is_null() { unsafe { ffi::xcb_disconnect(self.conn); } } } }
 
@@ -144,6 +144,7 @@ impl Backend {
             net_wm_name: intern(conn, "_NET_WM_NAME")?, utf8_string: intern(conn, "UTF8_STRING")?,
             net_workarea: intern(conn, "_NET_WORKAREA")?, net_current_desktop: intern(conn, "_NET_CURRENT_DESKTOP")?,
             net_active_window: intern(conn, "_NET_ACTIVE_WINDOW")?, net_wm_state: intern(conn, "_NET_WM_STATE")?, net_wm_state_above: intern(conn, "_NET_WM_STATE_ABOVE")?, net_wm_user_time: intern(conn, "_NET_WM_USER_TIME")?, net_wm_icon: intern(conn, "_NET_WM_ICON")?,
+            net_wm_window_opacity: intern(conn, "_NET_WM_WINDOW_OPACITY")?,
         };
         Self::stage(started, "atoms-interned");
         let root = screen.root;
@@ -199,6 +200,7 @@ impl Backend {
             BridgeCommand::Hide { hwnd } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; window.requested_visible = false; trace::request(hwnd, window.xid, "unmap", format_args!("")); unsafe { ffi::xcb_unmap_window(self.conn, window.xid); ffi::xcb_flush(self.conn); } Ok(Vec::new()) }
             BridgeCommand::SetTitle { hwnd, title } => { validate_title(&title).map_err(BackendError::Transport)?; let xid = self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?.xid; self.publish_title(xid, &title); Ok(Vec::new()) }
             BridgeCommand::SetIcon { hwnd, images } => { let xid = self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?.xid; self.publish_icon(xid, &images); Ok(Vec::new()) }
+            BridgeCommand::SetOpacity { hwnd, opacity } => { let xid = self.windows.get(&hwnd).ok_or(BackendError::InvalidCommand)?.xid; self.publish_opacity(xid, opacity); Ok(Vec::new()) }
             BridgeCommand::Configure { hwnd, rect } => { let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?; let width = u32::try_from(rect.right - rect.left).map_err(|_| BackendError::InvalidCommand)?; let height = u32::try_from(rect.bottom - rect.top).map_err(|_| BackendError::InvalidCommand)?; retention::set_extent(window, width, height); let (x_width, x_height) = crate::extent::backing((width, height)); let values = [rect.left as u32, rect.top as u32, x_width, x_height]; trace::request(hwnd, window.xid, "configure", format_args!("rect={rect:?} visible={}", window.requested_visible)); unsafe { window.configure_sequence = Some(ffi::xcb_configure_window(self.conn, window.xid, ffi::CONFIGURE_X | ffi::CONFIGURE_Y | ffi::CONFIGURE_WIDTH | ffi::CONFIGURE_HEIGHT, values.as_ptr()).sequence); if width == 0 || height == 0 || !window.requested_visible { ffi::xcb_unmap_window(self.conn, window.xid); } ffi::xcb_flush(self.conn); } window.rect = rect; let map = window.requested_visible && self.mappable(hwnd); if map { self.map_now(hwnd)?; } Ok(Vec::new()) }
             BridgeCommand::Frame { hwnd, frame } => { self.present(hwnd, &frame)?; Ok(Vec::new()) }
             BridgeCommand::Position { hwnd, insertion, activate } => { self.position(hwnd, insertion, activate)?; Ok(Vec::new()) }

@@ -18,3 +18,17 @@ fn a_top_level_snapshot_carries_its_band_and_a_child_none() {
     state.set_dwm_margins(child, DwmMargins { left: -1, right: -1, top: -1, bottom: -1 }).unwrap();
     assert_eq!(snapshot(&state, child.raw() as u64).unwrap().extended, None);
 }
+
+/// A layered window's alpha travels with its snapshot as the display opacity,
+/// a record the wire accepts; alpha 0 is fully transparent.
+#[test]
+fn a_layered_snapshot_carries_its_opacity() {
+    let (mut state, id) = super::tests::state();
+    state.set_presentation_ready(id, true).unwrap();
+    assert_eq!(update_snapshot(&state, id.raw() as u64).unwrap().unwrap().opacity, wire::OPAQUE);
+    state.set_layered_attributes(id, gui::LayeredAttributes { color_key: 0, alpha: 0, flags: gui::LWA_ALPHA }).unwrap();
+    let value = update_snapshot(&state, id.raw() as u64).unwrap().unwrap();
+    assert_eq!(value.opacity, 0);
+    assert!(Record::new(Opcode::Opacity, 1, id.raw() as u64, value.opacity.to_le_bytes().to_vec()).is_ok());
+    assert!(Record::new(Opcode::Opacity, 1, id.raw() as u64, alloc::vec![0; 3]).is_err());
+}

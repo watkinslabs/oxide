@@ -1,6 +1,7 @@
 //! The icon a window manager reads for a top level, read back from the server
 //! on a second connection: the bridge's Icon record becomes `_NET_WM_ICON`
-//! exactly, and an empty record removes it.
+//! exactly, and an empty record removes it; an Opacity record becomes
+//! `_NET_WM_WINDOW_OPACITY` the same way.
 
 use std::ffi::CString;
 use std::os::unix::net::UnixStream;
@@ -12,8 +13,11 @@ use crate::xvfb_harness::{ack, connect, rect, send, xvfb};
 use crate::{Backend, StreamTransport};
 
 /// Every cardinal of one window's `_NET_WM_ICON`, or none when it is absent.
-unsafe fn icon_property(conn: *mut ffi::Connection, window: ffi::Window) -> Option<Vec<u32>> {
-    let name = CString::new("_NET_WM_ICON").unwrap();
+unsafe fn icon_property(conn: *mut ffi::Connection, window: ffi::Window) -> Option<Vec<u32>> { cardinal_property(conn, window, "_NET_WM_ICON") }
+
+/// Every cardinal of one window property, or none when it is absent.
+unsafe fn cardinal_property(conn: *mut ffi::Connection, window: ffi::Window, property: &str) -> Option<Vec<u32>> {
+    let name = CString::new(property).unwrap();
     let mut error = ptr::null_mut();
     let atom_reply = ffi::xcb_intern_atom_reply(conn, ffi::xcb_intern_atom(conn, 0, name.as_bytes().len() as u16, name.as_ptr()), &mut error);
     assert!(!atom_reply.is_null());
@@ -53,5 +57,30 @@ fn an_icon_record_becomes_the_top_levels_net_wm_icon_and_an_empty_one_removes_it
 
     send(&mut peer, Opcode::Icon, 3, top, Vec::new()); ack(&mut peer, &mut backend, &mut transport, 3);
     assert_eq!(unsafe { icon_property(conn, xid) }, None);
+    unsafe { ffi::xcb_disconnect(conn); }
+}
+
+/// A layered window's opacity record becomes `_NET_WM_WINDOW_OPACITY`; an
+/// opaque one removes it, so the window manager shows it opaque again.
+#[test]
+fn an_opacity_record_becomes_the_net_wm_window_opacity_and_opaque_removes_it() {
+    let server = xvfb();
+    let mut backend = Backend::connect(Some(&server.display)).unwrap();
+    backend.seed_test_ewmh();
+    let (mut peer, bridge) = UnixStream::pair().unwrap();
+    let mut transport = StreamTransport::from_stream(bridge).unwrap();
+    let top = 0xb2u64;
+    let mut create = rect(0, 0, 64, 64);
+    create.extend_from_slice(&0u64.to_le_bytes()); create.extend_from_slice(&0u32.to_le_bytes()); create.extend_from_slice(&0u32.to_le_bytes());
+    send(&mut peer, Opcode::Create, 1, top, create); ack(&mut peer, &mut backend, &mut transport, 1);
+    let xid = backend.xid_for(top as u32).unwrap();
+    let (conn, _) = unsafe { connect(&server.display) };
+    assert_eq!(unsafe { cardinal_property(conn, xid, "_NET_WM_WINDOW_OPACITY") }, None);
+    send(&mut peer, Opcode::Opacity, 2, top, 0u32.to_le_bytes().to_vec()); ack(&mut peer, &mut backend, &mut transport, 2);
+    assert_eq!(unsafe { cardinal_property(conn, xid, "_NET_WM_WINDOW_OPACITY") }, Some(vec![0]));
+    send(&mut peer, Opcode::Opacity, 3, top, 0x8080_8080u32.to_le_bytes().to_vec()); ack(&mut peer, &mut backend, &mut transport, 3);
+    assert_eq!(unsafe { cardinal_property(conn, xid, "_NET_WM_WINDOW_OPACITY") }, Some(vec![0x8080_8080]));
+    send(&mut peer, Opcode::Opacity, 4, top, syscall::nt_compositor::OPAQUE.to_le_bytes().to_vec()); ack(&mut peer, &mut backend, &mut transport, 4);
+    assert_eq!(unsafe { cardinal_property(conn, xid, "_NET_WM_WINDOW_OPACITY") }, None);
     unsafe { ffi::xcb_disconnect(conn); }
 }

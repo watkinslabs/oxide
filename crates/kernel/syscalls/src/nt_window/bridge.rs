@@ -22,7 +22,9 @@ const POINTER_FLAGS: u32 = 0x007f;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Snapshot { rect: wire::Rect, parent: u64, title: Vec<u8>, visible: bool, ready: bool, displayed: bool,
     /// A top level's extended-frame band, absent when it stored no margins.
-    extended: Option<wire::extended_frame::ExtendedFrame> }
+    extended: Option<wire::extended_frame::ExtendedFrame>,
+    /// Constant opacity (`wire::OPAQUE` unless layered with an alpha).
+    opacity: u32 }
 
 fn window(hwnd: u64) -> Option<WindowId> { WindowId::from_raw(u32::try_from(hwnd).ok()?) }
 
@@ -84,7 +86,8 @@ pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
         // A message-only window has no place on the display, nor has the
         // desktop's own window: the host desktop presents (`31fl§6`).
         displayed: !record.message_only && !record.desktop_root,
-        extended: if record.parent.is_none() { state.window_extended_frame(window) } else { None } })
+        extended: if record.parent.is_none() { state.window_extended_frame(window) } else { None },
+        opacity: state.window_opacity(window) })
 }
 
 fn update_snapshot(state: &WindowManager, hwnd: u64) -> Result<Option<Snapshot>, ()> {
@@ -284,6 +287,8 @@ mod live {
         let result = set_ready(&group, hwnd, true)
             .and_then(|()| publish(&group, Opcode::Title, hwnd, value.title))
             .and_then(|()| publish_extended(&group, hwnd, value.extended))
+            // A layered window's alpha reaches the display before it is shown.
+            .and_then(|()| if value.opacity == wire::OPAQUE { Ok(()) } else { publish(&group, Opcode::Opacity, hwnd, value.opacity.to_le_bytes().to_vec()) })
             .and_then(|()| publish(&group, Opcode::Visibility, hwnd, (value.visible as u32).to_le_bytes().to_vec()));
         if result.is_err() {
             let _ = set_ready(&group, hwnd, false);
@@ -329,6 +334,12 @@ mod live {
     pub(crate) fn publish_extended_frame_current(hwnd: u64) -> Result<(), TransportError> {
         let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
         publish_extended(&group, hwnd, value.extended)
+    }
+    /// Invoke after the layered appearance or WS_EX_LAYERED changed and GUI
+    /// unlock. # C: O(windows) + ACK; # Sleeps: yes
+    pub(crate) fn publish_opacity_current(hwnd: u64) -> Result<(), TransportError> {
+        let Some((group, value)) = current_update(hwnd)? else { return Ok(()); };
+        publish(&group, Opcode::Opacity, hwnd, value.opacity.to_le_bytes().to_vec())
     }
     /// One client surface's placement or detachment (`31gb§2`); a window
     /// the display does not hold publishes nothing. # C: O(windows) + ACK; # Sleeps: yes
@@ -426,7 +437,7 @@ mod live {
 
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use live::{handle_event, publish_clip_cursor_current, publish_client_surface_current, publish_create_current, publish_destroy_current,
-    publish_extended_frame_current, publish_geometry_current, publish_icon_current, publish_reparent_current, publish_position_current, publish_title_current, publish_visibility_current};
+    publish_extended_frame_current, publish_geometry_current, publish_opacity_current, publish_icon_current, publish_reparent_current, publish_position_current, publish_title_current, publish_visibility_current};
 
 #[cfg(test)]
 #[path = "bridge/tests/events.rs"]

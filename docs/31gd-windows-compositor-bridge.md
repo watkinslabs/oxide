@@ -205,6 +205,17 @@ property back on a second connection.
 | Pixels | Frame payloads carry the surface's own alpha byte; GDI drawing leaves it zero |
 | Composition | Inside the band: premultiplied source-over onto the desktop header-bar colour (focused `#ffffff`, unfocused `#fafafb`); outside: opaque. The band is in top-level coordinates and covers child windows' pixels too. Band or focus change re-puts every held surface of the tree |
 
+## Layered opacity
+
+| Item | Contract |
+|---|---|
+| Source | `SetLayeredWindowAttributes` stores colour key, alpha and flags in the window's attributes and sets `WS_EX_LAYERED` |
+| Value | `LWA_ALPHA` on a `WS_EX_LAYERED` window: `0x01010101 × alpha` (0 fully transparent); otherwise opaque `0xffffffff` |
+| Wire | Opacity opcode15, 4 bytes: u32 opacity |
+| Publication | At creation before visibility when not opaque; after each `SetLayeredWindowAttributes`; when `WS_EX_LAYERED` changes |
+| Display | `_NET_WM_WINDOW_OPACITY` CARDINAL on the window; opaque removes it |
+| Colour key | Not composed (KI-1730) |
+
 ## Verification
 
 Position opcode 7 carries 16 bytes: insertion HWND u64, flags u32, reserved
