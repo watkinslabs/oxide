@@ -124,6 +124,15 @@ pub fn add_device_node(class: &str, name: &str, dev_t: Option<(u32, u32)>, facto
     register_owned(path, inode);
 }
 
+/// Reconcile one live device-model node without replacing an inode that is
+/// already published.  A devtmpfs remount replays the registry through this
+/// join; existing open descriptions must keep the same inode identity.
+/// # C: O(path depth)
+fn reconcile_device_node(class: &str, name: &str, dev_t: Option<(u32, u32)>, factory: Option<NodeFactory>) {
+    let path = if name.starts_with('/') { String::from(name) } else { alloc::format!("/dev/{name}") };
+    if lookup(&path).is_none() { add_device_node(class, name, dev_t, factory); }
+}
+
 /// Remove a `device_add`-minted `/dev` node (`device_del` symmetry / hot-unplug).
 /// `name` matches the `add_device_node` form. # C: O(depth)
 pub fn del_device_node(name: &str) {
@@ -201,6 +210,7 @@ impl vfs::fs::FileSystem for DevfsFs {
         // A remounted devtmpfs must rehydrate kernel-owned pseudo-devices;
         // device-model records can survive a namespace-local tree teardown.
         let _ = crate::boot::try_populate_defaults();
+        let _ = drv::replay_devtmpfs_nodes(reconcile_device_node);
         lookup("/dev")
     }
 }
@@ -308,6 +318,35 @@ mod fs_tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn remount_replays_missing_registered_device_without_replacing_live_inode() {
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        const NAME: &str = "b3968-remount-tty";
+        const PATH: &str = "/dev/b3968-remount-tty";
+        const DEV_T: (u32, u32) = (4, 196);
+        drv::set_devtmpfs_hook(add_device_node);
+        drv::set_devtmpfs_del_hook(del_device_node);
+        let dev = drv::try_device_add(Arc::new(
+            drv::Device::new("tty", String::from(NAME), 0, 0, 0)
+                .with_devnode("tty", String::from(NAME), Some(DEV_T)),
+        )).expect("register remount fixture");
+        assert!(lookup(PATH).is_some(), "device_add publishes the initial node");
+
+        assert_eq!(tree::unregister_subtree(0, PATH), 1);
+        assert!(lookup(PATH).is_none(), "test detached only the devtmpfs view");
+        let _ = <DevfsFs as vfs::fs::FileSystem>::root(&DevfsFs)
+            .expect("remounted devtmpfs root");
+        let restored = lookup(PATH).expect("remount replays the registered tty node");
+        assert_eq!(restored.rdev(), vfs::Devt::new(DEV_T.0, DEV_T.1).raw());
+
+        let _ = <DevfsFs as vfs::fs::FileSystem>::root(&DevfsFs)
+            .expect("second devtmpfs remount");
+        let unchanged = lookup(PATH).expect("live node survives another remount");
+        assert!(Arc::ptr_eq(restored.inode(), unchanged.inode()),
+            "reconciliation must not replace an already-live inode");
+        drv::device_del(&dev);
     }
 
     #[test]
