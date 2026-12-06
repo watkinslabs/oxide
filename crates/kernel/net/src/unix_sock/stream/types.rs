@@ -59,17 +59,19 @@ pub struct UnixPair {
     pub(super) gc_b: GcNode,
 }
 
-/// One directional byte queue plus its in-band SCM_RIGHTS bursts.
-///
-/// S8 fix: SCM_RIGHTS fds on a SOCK_STREAM are NOT held in a FIFO
-/// decoupled from byte position (the old `a_to_b_fds`/`b_to_a_fds`
-/// queues), because that let a recvmsg pop the front burst regardless
-/// of which bytes it read and desync a D-Bus reply's fd onto an earlier
-/// fd-less message (logind Inhibit/CreateSession fd dropped). Instead
-/// each burst is tagged with the absolute stream offset of the FIRST
-/// byte it rides with (`produced` at the carrying write), matching
-/// Linux `unix_stream_read_generic` where an skb's `fp` fds ride that
-/// skb's first byte. `produced`/`consumed` are monotonic byte counters.
+/// One stream write record. Every non-empty write publishes exactly one,
+/// including a write with neither credentials nor descriptors, so later
+/// receive coalescing never has to reconstruct a boundary from its neighbour.
+pub struct StreamRecord {
+    pub off: u64,
+    pub rights: GcRights,
+    pub cred: Option<crate::unix_sock::MsgCred>,
+}
+
+/// One directional byte queue plus one inline metadata record per write.
+/// Payload storage stays transferable independently: an imported Vec moves into
+/// `owned`, while a borrowed kernel slice is copied into `buf`. `records` is the
+/// canonical owner of write boundaries, sender identity and SCM_RIGHTS.
 pub struct UnixRing {
     /// Owned payload chunks are the Rust equivalent of Linux receive-queue
     /// skbs. They precede the legacy byte buffer and avoid a second payload
@@ -83,9 +85,8 @@ pub struct UnixRing {
     pub produced: u64,
     /// Total bytes ever drained from `buf` (monotonic).
     pub consumed: u64,
-    /// Per-write SCM_RIGHTS and sender credentials tagged with the absolute
-    /// stream offset of their first byte. FIFO / ascending by offset.
-    pub ancillary: VecDeque<(u64, GcRights, Option<crate::unix_sock::MsgCred>)>,
+    /// Every non-empty write, FIFO / ascending by absolute byte offset.
+    pub records: VecDeque<StreamRecord>,
     /// Absolute stream offset of the one out-of-band byte still awaiting a
     /// `recv(MSG_OOB)`. A second out-of-band send while this one is unread
     /// replaces it, demoting the earlier byte to ordinary in-band data.
@@ -107,7 +108,7 @@ impl UnixRing {
             reader_shutdown: false,
             produced: 0,
             consumed: 0,
-            ancillary: VecDeque::new(),
+            records: VecDeque::new(),
             oob: None,
             oob_marks: VecDeque::new(),
         }

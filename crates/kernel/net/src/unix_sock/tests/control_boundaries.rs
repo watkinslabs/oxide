@@ -96,11 +96,14 @@ fn a_credential_less_write_after_a_stamped_one_is_a_distinct_writer() {
 }
 
 #[test]
-fn credential_free_plain_writes_need_no_record() {
+fn every_credential_free_plain_write_keeps_its_record() {
     let _serial = test_guard();
     let pair = UnixPair::new();
     send_plain(&pair, b"one");
     send_plain(&pair, b"two");
-    assert!(pair.a_to_b.lock().ancillary.is_empty(), "plain traffic onto a plain tail adds no record");
+    let g = pair.a_to_b.lock();
+    assert_eq!(g.records.len(), 2, "one record per write even without ancillary data");
+    assert!(g.records.iter().all(|record| record.rights.is_empty() && record.cred.is_none()));
+    drop(g);
     assert_eq!(pair.read_stream(UnixEnd::B, 64).0, b"onetwo");
 }
