@@ -188,15 +188,6 @@ fn should_resched_only_when_requested_and_safe() {
     crate::preempt::_test_reset();
 }
 
-#[test]
-fn should_resched_to_user_is_voluntary() {
-    crate::preempt::_test_reset();
-    crate::preempt::set_need_resched();
-    assert!(crate::preempt::should_resched_to_user(true), "user + pending => resched");
-    assert!(!crate::preempt::should_resched_to_user(false), "kernel => never (VOLUNTARY)");
-    crate::preempt::_test_reset();
-    assert!(!crate::preempt::should_resched_to_user(true), "no request => false even from user");
-}
 
 #[test]
 fn switch_handoff_balances_preempt_count() {

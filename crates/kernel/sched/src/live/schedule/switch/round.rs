@@ -1,4 +1,5 @@
 use super::*;
+use super::disposition::{prev_disposition, PrevDisposition, SchedMode};
 use super::handoff::{now_ns, oxide_finish_task_switch, update_curr};
 
 /// The ONE task-switch primitive `schedule()` per `13§8`.
@@ -13,12 +14,31 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     // task can block again. Recover that invariant before adding this call's
     // own preempt-disable debt: otherwise the rq lock forgotten by the prior
     // switch is still held and the acquisition below self-spins forever.
-    if global().is_some_and(|rq| !rq.switched_from.load(Ordering::Acquire).is_null()) {
+    if switch_pending() {
         // SAFETY: a non-null per-CPU handoff token is the preceding switch's
         // exact finish_task_switch debt; the helper consumes it once.
         unsafe { oxide_finish_task_switch(); }
     }
     crate::preempt::preempt_disable();
+    // SAFETY: forwarded safe-point contract; the scheduler credit is held.
+    unsafe { schedule_round(keep_irqs_disabled, SchedMode::Voluntary); }
+}
+
+/// True while this CPU still owes the preceding switch's `finish_task_switch`.
+/// A preemption entry sees this only inside that tail, which holds the
+/// scheduler credit, so preemption never reaches it with a zero count.
+/// # C: O(1)
+pub(crate) fn switch_pending() -> bool {
+    global().is_some_and(|rq| !rq.switched_from.load(Ordering::Acquire).is_null())
+}
+
+/// Linux `__schedule(sched_mode)`: one round, entered holding exactly the
+/// scheduler's `preempt_disable` credit. The incoming task's
+/// `finish_task_switch` (or the no-switch exit) pays it back.
+/// # SAFETY: caller holds the scheduler credit at a safe schedule point.
+/// # C: O(log N) CFS pick + O(1) ctx switch
+#[track_caller]
+pub(crate) unsafe fn schedule_round(keep_irqs_disabled: bool, mode: SchedMode) {
     if !crate::live::schedule::atomic::recover() {
         crate::preempt::preempt_enable_no_check();
         return;
@@ -34,18 +54,22 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     let me_cpu = sched_current_cpu() as u32;
 
     let mut inner = rq.inner.lock();
+    let disposition;
     {
         // SAFETY: rq.current is non-null after install_global.
         let prev_ref = unsafe { rq.current_ref() };
         prev_ref.debug_check_canary("schedule_prev_update");
         update_curr(prev_ref, &mut inner, now);
-        // A dying deadline task can accrue runtime until this final switch.
-        // Only after the last charge may zero-lag release be calculated.
-        crate::live::rq_locate::finish_terminal_deadline(prev_ref);
-        rq.account_blocked(prev_ref);
-        if !matches!(prev_ref.sched_class(), SchedClass::Idle)
-            && prev_ref.switch_requeues()
-        {
+        disposition = prev_disposition(mode, prev_ref.state(),
+            prev_ref.on_wake_list.load(Ordering::Acquire),
+            matches!(prev_ref.sched_class(), SchedClass::Idle));
+        if disposition != PrevDisposition::Requeue {
+            // A dying deadline task can accrue runtime until this final switch.
+            // Only after the last charge may zero-lag release be calculated.
+            crate::live::rq_locate::finish_terminal_deadline(prev_ref);
+            rq.account_blocked(prev_ref);
+        }
+        if disposition == PrevDisposition::Requeue {
             if prev_ref.yield_pending.swap(false, Ordering::AcqRel) {
                 inner.yield_current_task(prev_ref);
             }
@@ -61,7 +85,10 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
             // it for placement by the incoming task's finish_task_switch,
             // which runs with no rq lock held and after prev's `on_cpu`
             // clears; only if parking is refused does it go back on this rq.
-            let evict = {
+            // Affinity eviction re-places through wake placement, which only
+            // admits a running state; a preempted sleeper stays here until its
+            // own block, after which its wake selects an allowed CPU.
+            let evict = matches!(prev_ref.state(), TaskState::Runnable) && {
                 // ACTIVE selection remains protected until PARKED owns the
                 // retained Arc. CPU-down waits this grace before checking that
                 // holding state and cannot mistake the in-flight handoff for
@@ -73,7 +100,7 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
             };
             if evict { prev_ref.on_rq.begin_migration(); }
             else { inner.put_prev_task(cloned); }
-        } else if !matches!(prev_ref.sched_class(), SchedClass::Idle) {
+        } else if disposition == PrevDisposition::Block {
             // A running task remains canonically queued while runnable. This
             // is the block/exit publication that makes it truly off-rq.
             prev_ref.on_rq.store(false, Ordering::Release);
@@ -273,7 +300,8 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     rq.switched_from.store(prev_raw, Ordering::Release);
     let mut prev_arc_opt = Some(prev_arc);
     prev_arc_opt.as_ref().expect("just set").debug_check_canary("schedule_prev_arc");
-    if matches!(prev_arc_opt.as_ref().expect("just set").state(), TaskState::Zombie) {
+    if disposition == PrevDisposition::Block
+        && matches!(prev_arc_opt.as_ref().expect("just set").state(), TaskState::Zombie) {
         let dying = prev_arc_opt.take().expect("just set");
         rq.reap_pending.store(Arc::into_raw(dying) as *mut Task, Ordering::Release);
     }
@@ -282,7 +310,8 @@ pub unsafe fn schedule_once(keep_irqs_disabled: bool) {
     // runnable. `PERF_COUNT_SW_CONTEXT_SWITCHES` reports their sum, and
     // `/proc/<pid>/status` reports them separately.
     if let Some(p) = prev_arc_opt.as_ref() {
-        let preempted = matches!(p.state(), TaskState::Runnable);
+        // Linux charges `nivcsw` unless a voluntary round blocked the task.
+        let preempted = disposition != PrevDisposition::Block;
         crate::rusage_charge::ctxsw(p, !preempted);
         // `perf_event_task_sched_out(prev, next)` runs while `current` is still
         // `prev`, so the switch counter is charged to the OUTGOING task. The

@@ -6,7 +6,7 @@ use sync::IrqGate;
 use crate::{SchedClass, Task};
 
 use super::hooks::RunStats;
-use super::switch::{schedule, schedule_once};
+use super::switch::{schedule_round, switch_pending, SchedMode};
 use crate::live::runqueue::{global, install_global, uninstall_global, Runqueue};
 
 impl AsRef<hal::fault_reentry::FaultState> for Task {
@@ -117,23 +117,73 @@ fn smp_spin_warn(rank: u16, lock: usize, owner: u64, iters: u64) {
     klog::write_raw(b"\n");
 }
 
-/// Trampoline matching the `unsafe fn()` shape `crate::preempt`
-/// expects. Forwards to `schedule()` proper.
+/// Trampoline matching the `unsafe fn()` shape `crate::preempt` expects:
+/// `preempt_enable` / `local_bh_enable` reaching zero with a pending request
+/// is Linux `__preempt_schedule` -> `preempt_schedule`.
 ///
 /// # SAFETY: caller (`preempt_enable`) asserts a safe schedule
-/// point per `13§9`: process / kthread context, no spinlocks held.
+/// point per `13§9`: zero count, interrupts enabled, task stack.
 /// # C: O(log N) CFS pick + O(1) ctx switch
 unsafe fn schedule_hook_trampoline() {
-    // SAFETY: per fn contract; schedule() preconditions match preempt_enable's "safe schedule point" guarantee.
-    unsafe { schedule(); }
+    // SAFETY: per fn contract; the preemptible test was made by the caller.
+    unsafe { preempt_schedule(); }
 }
 
-/// Linux `preempt_schedule_irq`: take a pending reschedule from an IRQ return
-/// after hardirq/softirq accounting has dropped, while preserving the IRQ-off
-/// return contract.  `schedule()` itself expects to enter with interrupts
-/// enabled so its switch tail restores an enabled task context; this wrapper
-/// masks them again before it rechecks the current task's reschedule flag and
-/// before control returns to the architecture's IRQ epilogue.
+/// Linux `preempt_schedule` -> `preempt_schedule_common`: preempt the
+/// current task at a `preempt_enable` that returned the count to zero.
+/// The idle task is excluded because Linux runs it with its own
+/// `PREEMPT_DISABLED` count; its loop consumes the request in `schedule()`.
+///
+/// # SAFETY: caller observed `preemptible()` on the current task's stack.
+/// # C: O(log N) per actual switch
+pub unsafe fn preempt_schedule() {
+    if !runqueue_active() || current_is_idle() { return; }
+    loop {
+        if switch_pending() { return; }
+        super::provenance::schedule_entry();
+        crate::preempt::preempt_disable();
+        // SAFETY: the scheduler credit is held; interrupts are enabled and
+        // the round restores the state it saves.
+        unsafe { schedule_round(false, SchedMode::Preempt); }
+        if !crate::preempt::should_resched() { break; }
+    }
+}
+
+/// True when this CPU runs its idle task (Linux: the task whose count never
+/// drops below `PREEMPT_DISABLED`).
+/// # C: O(1)
+fn current_is_idle() -> bool {
+    global().is_some_and(|rq| {
+        let cur = rq.current.load(Ordering::Acquire);
+        // SAFETY: a non-null current is owned by this CPU's runqueue and
+        // cannot be released while the caller still runs on it.
+        !cur.is_null() && matches!(unsafe { &*cur }.sched_class(), SchedClass::Idle)
+    })
+}
+
+/// Linux `irqentry_exit_to_kernel_mode_preempt` for an architecture's
+/// kernel-mode return arm: decide through
+/// [`crate::preempt::irqentry_exit_preempts`], then preempt.
+/// # SAFETY: same contract as [`preempt_schedule_irq`].
+/// # C: O(1) plus the switch
+pub unsafe fn irqentry_exit_cond_resched<G: IrqGate>(kind: crate::preempt::EntryKind,
+    regs_irqs_off: bool) {
+    if !runqueue_active() { return; }
+    if !crate::preempt::irqentry_exit_preempts(kind, regs_irqs_off,
+        crate::preempt::preempt_count(), current_is_idle(), crate::preempt::need_resched()) {
+        return;
+    }
+    // SAFETY: forwarded IRQ-return contract.
+    unsafe { preempt_schedule_irq::<G>(); }
+}
+
+/// Linux `preempt_schedule_irq`: take a pending reschedule from a kernel-mode
+/// IRQ return after hardirq/softirq accounting has dropped. Exactly Linux's
+/// loop: `preempt_disable(); local_irq_enable(); __schedule(SM_PREEMPT);
+/// local_irq_disable();`. The credit is raised BEFORE interrupts open, so a
+/// nested interrupt's own return sees a non-zero count and cannot stack a
+/// second scheduler frame on this task's stack; the incoming task's
+/// `finish_task_switch` pays the credit back.
 ///
 /// # SAFETY: caller is the outer IRQ-return path on the interrupted task's
 /// stack, with IRQs masked, no hardirq/softirq nesting, and no rq lock held.
@@ -149,14 +199,15 @@ pub unsafe fn preempt_schedule_irq<G: IrqGate>() {
     debug_assert!(crate::preempt::irqs_disabled(),
         "IRQ-return schedule entered with IRQs enabled");
     loop {
-        // SAFETY: the caller supplies the IRQ-off entry state and schedule()
-        // has no locks held across its return; this round keeps its internal
-        // IRQ-save disabled so the outer restore below closes the return path.
+        if switch_pending() { return; }
+        super::provenance::schedule_entry();
+        crate::preempt::preempt_disable();
+        // SAFETY: the scheduler credit is held across the enabled window;
+        // the round keeps its internal IRQ-save disabled so the outer restore
+        // below closes the return path.
         let flags = unsafe { G::save_enable() };
-        // SAFETY: this is the IRQ-return safe point documented above. The
-        // IRQ-return loop owns the recheck with IRQs remasked, so it invokes
-        // one internal round rather than the public process-context loop.
-        unsafe { schedule_once(true); }
+        // SAFETY: IRQ-return safe point with the scheduler credit held.
+        unsafe { schedule_round(true, SchedMode::Preempt); }
         // SAFETY: `flags` came from this iteration's matching save_enable.
         unsafe { G::restore(flags); }
         if !crate::preempt::should_resched() { break; }

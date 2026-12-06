@@ -104,7 +104,16 @@ pub fn sched_ttwu_pending(cpu: u32, current: *mut Task, rq: &Runqueue) -> bool {
             continue;
         }
         match task.pending_wake(current) {
-            PendingWake::Drop  => { task.complete_wake(); }
+            PendingWake::Drop  => {
+                // Linux `ttwu_runnable`: a wakee still queued here (preempted
+                // before its own block) only becomes running again, and is
+                // tested against `curr` like any other wakee.
+                task.complete_wake();
+                if !task.on_cpu.load(Ordering::Acquire)
+                    && task.on_class_rq.load(Ordering::Acquire) {
+                    preempt |= wake_preempts(rq, &inner, &task);
+                }
+            }
             PendingWake::Defer => {
                 // Drop rq before re-entering TaskPi order. The producer's CPU
                 // selection remains authoritative; this is a delayed publish,
@@ -303,9 +312,13 @@ where F: Fn(u32) -> Option<&'a Runqueue>, A: Fn(u32) -> bool,
     // `try_to_wake_up`), pairing with `finish_task`'s
     // `smp_store_release(&prev->on_cpu, 0)`.
     let on_cpu = task.on_cpu.load(Ordering::Acquire);
+    // Linux `try_to_wake_up`'s `if (READ_ONCE(p->on_rq) && ttwu_runnable())`:
+    // a task preempted before its own block is still queued on its owner and
+    // is woken there, never placed a second time.
+    let queued = task.on_rq.load(Ordering::Acquire);
     let owner_online = owner < cpu::MAX_CPUS as u32 && active(owner)
         && get_rq(owner).is_some();
-    let target = if on_cpu && owner_online {
+    let target = if (on_cpu || queued) && owner_online {
         owner
     } else {
         select_task_rq_with(&|cpu| {
@@ -349,6 +362,14 @@ where F: Fn(u32) -> Option<&'a Runqueue>, A: Fn(u32) -> bool,
         {
             let mut inner = rq.inner.lock_irqsave::<RqIrq>();
             probe(PlacementPoint::DestinationLocked, target);
+            if task.on_rq.load(Ordering::Acquire) {
+                // Linux `ttwu_runnable`, local: already queued on this rq.
+                task.complete_wake();
+                let preempt = wake_preempts(rq, &inner, &task);
+                drop(inner);
+                if preempt { resched_curr(target); }
+                return;
+            }
             // TaskPi + destination rq publish ownership before class-tree
             // visibility, matching deferred publication and migration.
             task.cpu.store(target as u16, Ordering::Release);

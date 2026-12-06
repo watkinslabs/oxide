@@ -1,8 +1,12 @@
 // `schedule()` - the ONE task-switch primitive per `13§8`.
 // the timer/IPI IRQ path only sets `need_resched`; the actual switch
-// happens through `schedule()` at the return-to-user slow path
-// (`oxide_irq_exit_to_user` -> the return-to-user work loop), at `preempt_enable`
-// drop-to-zero, and at voluntary yields (`tick_yield`, kthread exit).
+// happens through one scheduling round at the return-to-user slow path,
+// at kernel-mode IRQ return and `preempt_enable` drop-to-zero (preemption,
+// `disposition::SchedMode::Preempt`), and at voluntary blocks and yields.
+//
+// Module manifest: `disposition` owns the outgoing-task requeue/block
+// decision; `round` owns one scheduling round; `handoff` owns
+// `finish_task_switch`; `yield_api` owns the voluntary entry points.
 //
 // Preempt/IRQ handoff (Linux `context_switch`/`finish_task_switch`):
 //   - `schedule()` entry: `preempt_disable` (+1) then `irq_disable`,
@@ -42,13 +46,17 @@ type ActiveMmu = hal_x86_64::mmu_ops::X86Mmu;
 #[cfg(target_arch = "aarch64")]
 type ActiveMmu = hal_aarch64::mmu_ops::ArmMmu;
 
+mod disposition;
 mod handoff;
 mod round;
 mod yield_api;
 #[cfg(test)]
 mod tests;
 
-pub(super) use round::schedule_once;
+pub(crate) use disposition::SchedMode;
+#[cfg(test)]
+pub(crate) use disposition::{prev_disposition, PrevDisposition};
+pub(super) use round::{schedule_round, switch_pending};
 pub use handoff::oxide_finish_task_switch;
 pub use yield_api::{park_yield, sched_yield, schedule, tick_yield};
 

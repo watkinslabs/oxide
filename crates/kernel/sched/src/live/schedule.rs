@@ -29,9 +29,12 @@ pub(crate) use active_mm::sched_current_cpu;
 pub use hooks::{install_sched_switch_hook, RunStats, SchedSwitchFn};
 pub use lifecycle::{
     current, current_chroot_root, current_mount_ns, install_default_runqueue,
-    mark_done, preempt_schedule_irq, runqueue_active, uninstall_global_with_stats,
+    irqentry_exit_cond_resched, mark_done, preempt_schedule, preempt_schedule_irq, runqueue_active,
+    uninstall_global_with_stats,
 };
 pub use migrate::{pin_current_to_cpu, unpin_current_cpu};
 pub use switch::{oxide_finish_task_switch, park_yield, sched_yield, schedule, tick_yield};
 pub(crate) use switch::{change_clock_now, restart_running_after_change,
     settle_running_for_change};
+#[cfg(test)]
+pub(crate) use switch::{prev_disposition, PrevDisposition, SchedMode};
