@@ -73,13 +73,47 @@ impl ClipboardManager {
         Ok(seqno)
     }
 
-    /// Read one format. Only the opening thread may read. A delay-rendered
-    /// entry answers its own record with no bytes so the caller can ask the
-    /// owner to render it. # C: O(N_formats)
+    /// Inspect one stored format as the opening thread. # C: O(N_formats)
+    #[cfg(test)]
     pub fn data(&self, thread: u64, id: u32) -> Result<&ClipFormat, ClipboardError> {
         if self.open_thread != Some(thread) { return Err(ClipboardError::NotOpen); }
         let index = self.find(id).ok_or(ClipboardError::NotFound)?;
         Ok(&self.formats[index])
+    }
+
+    /// One get-data request, as the server answers it. Only the opening
+    /// thread may read. A render request for an entry with no bytes answers
+    /// the record alone and, when the entry can be rendered (synthesized or
+    /// owned), counts one render in progress so the owner's write does not
+    /// advance the sequence; the follow-up non-render request retires it. A
+    /// cached request whose sequence still matches answers no bytes. Bytes
+    /// that do not fit `capacity` answer `BufferOverflow` with the record.
+    /// # C: O(N_formats + N_bytes)
+    pub fn get_request(&mut self, thread: u64, id: u32, render: bool, cached: Option<u32>, capacity: u64,
+        out: &mut Vec<u8>) -> (Result<(), ClipboardError>, GetReply) {
+        let mut reply = GetReply::default();
+        if self.open_thread != Some(thread) { return (Err(ClipboardError::NotOpen), reply); }
+        let Some(index) = self.find(id) else {
+            if !render { self.rendering = self.rendering.wrapping_sub(1); }
+            return (Err(ClipboardError::NotFound), reply);
+        };
+        let format = &self.formats[index];
+        reply = GetReply { from: format.from, total: format.data.as_ref().map_or(0, |data| data.len() as u64),
+            seqno: format.seqno, owner: self.owner };
+        if format.data.is_none() && render {
+            if format.from != 0 || self.owner.is_some() { self.rendering = self.rendering.wrapping_add(1); }
+            return (Ok(()), reply);
+        }
+        let fresh = cached.is_some_and(|seqno| seqno == format.seqno);
+        if !fresh {
+            if let Some(bytes) = format.data.as_deref() {
+                if bytes.len() as u64 > capacity { return (Err(ClipboardError::BufferOverflow), reply); }
+                if out.try_reserve_exact(bytes.len()).is_err() { return (Err(ClipboardError::NoMemory), reply); }
+                out.extend_from_slice(bytes);
+            }
+        }
+        if !render { self.rendering = self.rendering.wrapping_sub(1); }
+        (Ok(()), reply)
     }
 
     /// Locale stamped by the last text format written. # C: O(1)

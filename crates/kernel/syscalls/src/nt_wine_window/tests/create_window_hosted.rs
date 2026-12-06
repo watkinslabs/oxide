@@ -93,6 +93,7 @@ mod nt_dispatch {
 fn read_unicode_string(pointer: u64) -> Option<Vec<u16>> {
     (pointer == 0x7ffe4ba0a3d0).then_some(vec![78])
 }
+fn read_counted_length(_pointer: u64) -> Option<usize> { None }
 fn read_optional_unicode_string(pointer: u64) -> Option<Vec<u16>> {
     (pointer == 0x7ffe4ba0a3f0 || pointer == 0).then_some(vec![78])
 }
@@ -125,7 +126,7 @@ mod nt_window {
         })
     }
     /// The whole registration the entry hands to the canonical class owner.
-    pub fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Option<u64> {
+    pub fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Result<u64, ipc::win32_window::WindowError> {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             s.registered = Some((desc.name.to_vec(), desc.wndproc, desc.cb_wnd_extra));
@@ -138,7 +139,7 @@ mod nt_window {
             s.registered_module = Some(desc.module);
             s.registered_builtin = Some(desc.builtin);
         });
-        Some(21)
+        Ok(21)
     }
     pub fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32, owner: u64, instance: u64, ansi: bool) -> Result<(), ()> {
         STATE.with(|s| s.borrow_mut().instance = Some(instance));

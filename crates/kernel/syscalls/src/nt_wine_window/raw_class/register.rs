@@ -19,6 +19,7 @@ pub(crate) fn register_class(args: SyscallArgs) -> u64 {
         return 0;
     }
     let Some(fields) = class_info_abi::decode(&raw) else {
+        nt_window::report_last_error(create_error::ERROR_INVALID_PARAMETER);
         wine_window_diag! { klog::write_raw(b"[WINDOWS-PE-WINE-CLASS] reject-cbsize ptr="); klog::write_hex_u64(args.a0); klog::write_raw(b"\n"); }
         return 0;
     };
@@ -32,11 +33,19 @@ pub(crate) fn register_class(args: SyscallArgs) -> u64 {
     // addresses nothing. It is kept verbatim and never dereferenced, and
     // window creation reads it back to load the class's menu.
     let menu_name = args.a3;
+    // An activation-context class arrives as "version!name" beside the
+    // version's own counted string; its length is where the name starts.
+    let name_offset = if args.a2 == 0 { 0 } else { read_counted_length(args.a2).unwrap_or(0) / 2 };
     let result = nt_window::register_class_desc_for_current(ipc::win32_window::ClassRegistration {
+        name_offset,
         cb_cls_extra: fields.cb_cls_extra, cb_wnd_extra: fields.cb_wnd_extra, unicode: args.a5 as u32 == 0,
         style: fields.style, background: fields.background, cursor: fields.cursor, icon: fields.icon,
         icon_sm: fields.icon_sm, module: fields.instance, menu_name, builtin: args.a4 != 0,
-        ..ipc::win32_window::ClassRegistration::new(&name, fields.wndproc) }).unwrap_or(0);
+        ..ipc::win32_window::ClassRegistration::new(&name, fields.wndproc) });
+    let result = match result {
+        Ok(atom) => atom,
+        Err(error) => { nt_window::report_last_error(create_error::class_error(error)); 0 }
+    };
     #[cfg(feature = "debug-wintrace")] { klog::write_raw(b"[WINDOWS-PE-WINE-CLASS] result="); klog::write_hex_u64(result); klog::write_raw(b" wndproc="); klog::write_hex_u64(fields.wndproc);
         klog::write_raw(b" instance="); klog::write_hex_u64(fields.instance);
         klog::write_raw(b" menu-name="); klog::write_hex_u64(menu_name); klog::write_raw(b"\n"); }

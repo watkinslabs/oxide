@@ -34,7 +34,7 @@ fn desktop_view(group: &Arc<sched::thread_group::ThreadGroup>) -> ipc::win32_win
 fn new_entry(group: &Arc<sched::thread_group::ThreadGroup>) -> GuiEntry {
     GuiEntry { group: Arc::downgrade(group), windows: desktop_view(group),
         menus: ipc::win32_menu::MenuManager::new(), accelerators: ipc::win32_accel::AcceleratorTables::new(), dpi_context: 0, wait: group.nt_handles().waiter_list(),
-        foreground: false, native: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_registered: false, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: false, key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0 }
+        foreground: false, native: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_registered: false, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: false, key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0, clip_cache: ipc::win32_window::ClientCache::new() }
 
 }
 

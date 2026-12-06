@@ -106,6 +106,8 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     for id in order(window, false) {
         // An active window hands activation on before it hears WM_DESTROY.
         if is_active(id) { activation::activate_other_window_for_current(u64::from(id.raw())); }
+        // The clipboard owner renders what it still owes before it goes.
+        clipboard_release_owner(id);
         send_destroy_message(id, WM_DESTROY);
     }
     finish(window);

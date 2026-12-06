@@ -1,7 +1,7 @@
 //! Class-long get/set over the canonical class record: the negative WNDCLASSEX
 //! offsets name one field each, non-negative offsets index the class extra
 //! bytes. Ordering and the values a caller may not change mirror Win32.
-use super::{LongPtrError, WindowId, WindowManager};
+use super::{LongPtrError, WindowId, WindowManager, MAX_CLASS_EXTRA};
 
 pub const GCLP_MENUNAME: i32 = -8;
 pub const GCL_MENUNAME: i32 = GCLP_MENUNAME;
@@ -38,7 +38,7 @@ impl WindowManager {
         if !valid_width(width) { return Err(LongPtrError::InvalidSize); }
         let class = self.window_class(window).ok_or(LongPtrError::InvalidWindow)?;
         let value = match offset {
-            GCW_ATOM => class.atom as u64,
+            GCW_ATOM => class.info_atom as u64,
             GCL_STYLE => class.style as u64,
             GCL_CBWNDEXTRA => class.cb_wnd_extra as u64,
             GCL_CBCLSEXTRA => class.extra.len() as u64,
@@ -62,6 +62,7 @@ impl WindowManager {
     /// answers the previous procedure in that flavour. # C: O(N_windows + N_classes + N_winprocs)
     pub fn set_class_long_as(&mut self, window: WindowId, offset: i32, value: u64, width: usize, ansi: bool) -> Result<u64, LongPtrError> {
         if !valid_width(width) { return Err(LongPtrError::InvalidSize); }
+        self.class_writable(window)?;
         if offset == GCLP_WNDPROC {
             if self.window_class(window).is_none() { return Err(LongPtrError::InvalidWindow); }
             let handle = self.alloc_winproc(value, ansi);
@@ -78,6 +79,7 @@ impl WindowManager {
             GCLP_HICONSM => core::mem::replace(&mut class.icon_sm, value),
             GCLP_HMODULE => core::mem::replace(&mut class.module, value),
             GCL_STYLE => core::mem::replace(&mut class.style, value as u32) as u64,
+            GCL_CBWNDEXTRA if value > MAX_CLASS_EXTRA as u64 => return Err(LongPtrError::InvalidParameter),
             GCL_CBWNDEXTRA => core::mem::replace(&mut class.cb_wnd_extra, value as u32) as u64,
             // The class extra size is fixed at registration; Win32 rejects the
             // change rather than reallocating storage other windows share.
@@ -94,8 +96,16 @@ impl WindowManager {
     /// hand back the one it replaces, which the caller then frees.
     /// # C: O(N_windows + N_classes)
     pub fn exchange_class_menu_name(&mut self, window: WindowId, menu_name: u64) -> Result<u64, LongPtrError> {
+        self.class_writable(window)?;
         let class = self.window_class_mut(window).ok_or(LongPtrError::InvalidWindow)?;
         Ok(core::mem::replace(&mut class.menu_name, menu_name))
+    }
+    /// A class is written only by its own process: another process's window
+    /// names a class this caller may read but not change. # C: O(N_windows)
+    fn class_writable(&self, window: WindowId) -> Result<(), LongPtrError> {
+        let record = self.get(window).ok_or(LongPtrError::InvalidWindow)?;
+        if record.process != 0 && record.process != self.process_key() { return Err(LongPtrError::AccessDenied); }
+        Ok(())
     }
     /// Class cursor of the class a window carries; zero when none. # C: O(N_windows + N_classes)
     pub fn class_cursor(&self, window: WindowId) -> Option<u64> {
