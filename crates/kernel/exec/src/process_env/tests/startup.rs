@@ -1,5 +1,6 @@
 use super::super::builder::*;
 use super::super::layout::*;
+use super::super::thread_teb::build_thread_teb;
 use super::NtStartupInfo;
 use alloc::vec::Vec;
 use hal::UserVirtAddr;
@@ -86,4 +87,21 @@ fn an_oversized_creator_string_is_refused_before_mapping() {
         &[NtModuleInput { base: 0x140000000, entry: 0, size: 0x1000, full_name: "C:\\a.exe", base_name: "a.exe" }], &params, &as_);
     assert_eq!(r, Err(pe::Error::Einval));
     assert_eq!(as_.vma_count(), 0);
+}
+
+#[test]
+fn every_new_teb_carries_its_real_client_id() {
+    let as_ = AddressSpace::new(0x80000).unwrap();
+    let env = build_with_modules_and_params(&EnvironmentInput { debug: None, image_base: 0x140000000, image_size: 0x1000,
+        image_path: "C:\\a.exe", command_line: "a.exe", environment: &[], process_id: 0x2b3c, thread_id: 0x2b3d, api_set: None },
+        &[NtModuleInput { base: 0x140000000, entry: 0, size: 0x1000, full_name: "C:\\a.exe", base_name: "a.exe" }],
+        &NtProcessParameters::default_for(), &as_).unwrap();
+    let b = data(&as_, env.base);
+    let teb = (env.teb.as_u64() - env.base.as_u64()) as usize;
+    for at in [TEB_CLIENT_ID_OFF, TEB_REAL_CLIENT_ID_OFF] {
+        assert_eq!((u64_at(&b, teb + at), u64_at(&b, teb + at + 8)), (0x2b3c, 0x2b3d));
+    }
+    let thread = build_thread_teb(0x2b3c, 0x2b40, env.peb.as_u64(), &as_).unwrap();
+    let t = data(&as_, thread);
+    assert_eq!((u64_at(&t, TEB_REAL_CLIENT_ID_OFF), u64_at(&t, TEB_REAL_CLIENT_ID_OFF + 8)), (0x2b3c, 0x2b40));
 }

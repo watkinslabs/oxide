@@ -20,6 +20,9 @@ pub(super) const PEB_DEBUG_OPTIONS_OFF: usize = 0x2000;
 pub(super) const PEB_DEBUG_OPTIONS_BYTES: usize = 0x1000;
 pub(super) const TEB_OFF: usize = PEB_BLOCK_BYTES;
 pub(super) const TEB_STACK_BASE_OFF: usize = 0x08;
+/// x64 `TEB.ClientId` and `TEB.RealClientId`: process then thread id, each a pointer-sized word.
+pub(super) const TEB_CLIENT_ID_OFF: usize = 0x40;
+pub(super) const TEB_REAL_CLIENT_ID_OFF: usize = 0x7d8;
 pub(super) const TEB_STACK_LIMIT_OFF: usize = 0x10;
 pub(super) const TEB_DEALLOCATION_STACK_OFF: usize = 0x1478;
 pub(super) const THREAD_TLS_OFF: usize = 0x2000;
