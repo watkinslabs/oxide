@@ -49,3 +49,5 @@ fn eviction_shadow_history_is_bounded_when_resident_cache_is_empty() {
     assert!(shadows.contains_key(&(SHADOW_FLOOR as u64 + 4)));
     assert_eq!(shadow_budget(3), SHADOW_FLOOR + 6);
 }
+
+mod readahead;

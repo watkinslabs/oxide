@@ -302,11 +302,14 @@ impl Ext4FrameStore {
     }
 
     /// Synchronous worker body for readahead. The public entry queues this
-    /// after the foreground read, matching Linux's page-cache workers.
-    pub(super) fn readahead_sync(&self, start: u64, nr_pages: u64) {
+    /// after the foreground read. `_mapping` is the job's pin of this store's
+    /// canonical address-space owner, so publication always finds it live;
+    /// fill admission makes final eviction wait for, or refuse, the fill.
+    pub(super) fn readahead_sync(&self, _mapping: &Arc<vmm::FileRmap>, start: u64, nr_pages: u64) {
+        if nr_pages == 0 { return; }
         // SAFETY: the executing worker owns no page lock while acquiring the mapping semaphore.
         let _invalidate = unsafe { self.invalidate_lock.read() };
-        if nr_pages == 0 { return; }
+        let Some(_active_fill) = self.begin_fill() else { return };
         let total = self.size.load(Ordering::Acquire);
         let last_page = (total + PG as u64 - 1) / PG as u64;
         let end = (start + nr_pages).min(last_page);
