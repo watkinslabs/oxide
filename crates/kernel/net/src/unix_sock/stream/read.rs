@@ -68,7 +68,7 @@ impl UnixPair {
                 let segment_end = g.records.get(1).map(|next| next.off).unwrap_or(g.produced);
                 if segment_end <= g.consumed {
                     let record = g.records.pop_front().unwrap();
-                    rights_later.push(record.rights);
+                    if !record.rights.is_empty() { rights_later.push(record.rights); }
                     continue;
                 }
                 let Some(record) = g.records.front_mut() else { break };

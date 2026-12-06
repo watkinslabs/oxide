@@ -122,8 +122,18 @@ impl UnixPair {
         let head = g.consumed.saturating_add(offset as u64);
         let window = g.oob_window(head, peek, inline);
         let ring_off = window.head.saturating_sub(g.consumed) as usize;
-        let Run { stop: run_stop, cause: run_cause, identity } =
-            coalesce_run(segments(&g.records), window.head, g.produced, passcred, committed);
+        // The ordinary send/receive pair has exactly one skb-shaped record.
+        // Read it directly: the generic iterator is only needed to discover a
+        // boundary among multiple writes or across a WAITALL continuation.
+        let one = offset == 0 && committed.is_none() && g.records.len() == 1
+            && window.head == g.consumed && window.stop == g.produced;
+        let run = if one {
+            let record = g.records.front().unwrap();
+            Run { stop: g.produced, cause: StopCause::Drained, identity: record.cred.as_ref() }
+        } else {
+            coalesce_run(segments(&g.records), window.head, g.produced, passcred, committed)
+        };
+        let Run { stop: run_stop, cause: run_cause, identity } = run;
         let identity = identity.cloned();
         let stop = core::cmp::min(run_stop, window.stop);
         let cap = core::cmp::min(ring_off.saturating_add(max),
@@ -134,11 +144,15 @@ impl UnixPair {
         // continuation must not report what its earlier step already did.
         let reached = g.consumed.saturating_add((ring_off + take) as u64);
         let reported_through = if peek && ring_off != 0 { Some(g.consumed) } else { None };
-        let (report_start, report_count) = report_window(segments(&g.records), reached, reported_through);
-        let mut rights_len = 0usize;
-        for record in g.records.iter().skip(report_start).take(report_count) {
-            rights_len += record.rights.len();
-        }
+        let (report_start, report_count) = if one {
+            (0, usize::from(take != 0))
+        } else { report_window(segments(&g.records), reached, reported_through) };
+        let rights_len = if one {
+            g.records.front().map_or(0, |record| record.rights.len())
+        } else {
+            g.records.iter().skip(report_start).take(report_count)
+                .map(|record| record.rights.len()).sum()
+        };
         // Rendered for the READER's pid namespace.
         let head = if report_count == 0 { None } else { g.records.get(report_start) };
         let cred_out = head.and_then(|record| record.cred.as_ref().map(MsgCred::ids_for_reader));
@@ -195,13 +209,17 @@ impl UnixPair {
         // partly drained keeps its record so the bytes still queued name their
         // sender, but gives up its descriptors with its first delivered byte.
         let mut rights_out: Vec<GcRights> = Vec::new();
+        if one && g.consumed == g.produced {
+            let record = g.records.pop_front().unwrap();
+            if !record.rights.is_empty() { rights_out.push(record.rights); }
+        }
         loop {
             let Some(record) = g.records.front() else { break };
             if record.off >= g.consumed { break; }
             let segment_end = g.records.get(1).map(|next| next.off).unwrap_or(g.produced);
             if segment_end <= g.consumed {
                 let record = g.records.pop_front().unwrap();
-                rights_out.push(record.rights);
+                if !record.rights.is_empty() { rights_out.push(record.rights); }
                 continue;
             }
             let Some(record) = g.records.front_mut() else { break };
