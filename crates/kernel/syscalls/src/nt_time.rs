@@ -14,9 +14,9 @@ const QPC_FREQUENCY: u64 = 10_000_000;
 pub fn dispatch(call: NtCall) -> Option<u64> {
     if call.service == NtService::NtQueryPerformanceCounter {
         let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
-        if !cur.is_nt_personality() || call.args.a0 == 0 { return Some(STATUS_INVALID_PARAMETER); }
-        if uaccess::put_user_u64(call.args.a0, timekeeper::monotonic_ns() / 100).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-        if call.args.a1 != 0 && uaccess::put_user_u64(call.args.a1, QPC_FREQUENCY).is_err() { return Some(STATUS_INVALID_PARAMETER); }
+        if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
+        if uaccess::put_user_u64(call.args.a0, timekeeper::monotonic_ns() / 100).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
+        if call.args.a1 != 0 && uaccess::put_user_u64(call.args.a1, QPC_FREQUENCY).is_err() { return Some(STATUS_ACCESS_VIOLATION); }
         return Some(STATUS_SUCCESS);
     }
     if call.service == NtService::NtDelayExecution {
