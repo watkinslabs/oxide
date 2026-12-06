@@ -53,6 +53,7 @@ fn pc_sessionid(t: u32, _s: bool) -> InodeRef { crate::audit_identity::make_sess
 fn pc_io(t: u32, _s: bool) -> InodeRef { make_pid_io(t) }
 fn pc_limits(t: u32, _s: bool) -> InodeRef { make_pid_limits(t) }
 fn pc_personality(t: u32, _s: bool) -> InodeRef { make_pid_personality(t) }
+fn pc_nt(t: u32, _s: bool) -> InodeRef { super::pid_files::make_pid_nt(t) }
 fn pc_sched(t: u32, _s: bool) -> InodeRef { make_pid_sched(t) }
 fn pc_schedstat(_t: u32, _s: bool) -> InodeRef { StaticFileInode::new(b"0 0 0\n") }
 fn pc_autogroup(_t: u32, _s: bool) -> InodeRef { StaticFileInode::new(b"/autogroup-1 nice 0\n") }
@@ -104,6 +105,7 @@ const PID_ENTRIES: &[(&str, FileType, PidCtor)] = &[
     ("io", FileType::Regular, PidCtor::Fixed(pc_io)),
     ("limits", FileType::Regular, PidCtor::Fixed(pc_limits)),
     ("personality", FileType::Regular, PidCtor::Fixed(pc_personality)),
+    ("nt", FileType::Regular, PidCtor::Fixed(pc_nt)),
     ("sched", FileType::Regular, PidCtor::Fixed(pc_sched)),
     ("schedstat", FileType::Regular, PidCtor::Fixed(pc_schedstat)),
     ("autogroup", FileType::Regular, PidCtor::Fixed(pc_autogroup)),

@@ -189,6 +189,11 @@ pid_gated_ctor!(make_pid_io, pid_io_body, 0x29, "io");
 pid_inode_ctor!(make_pid_limits, pid_limits_body, 0x28);
 use crate::pid_sched::pid_sched_body;
 pid_inode_ctor!(make_pid_sched, pid_sched_body, 0x27);
+pid_inode_ctor!(make_pid_nt, pid_nt_body, crate::ino::PID_INO_TAG_NT);
+
+fn pid_nt_body(tid: u32) -> Vec<u8> {
+    sched::live::registry::lookup(tid).map_or_else(Vec::new, |task| crate::nt_identity::render(crate::nt_identity::of_task(&task)))
+}
 pid_gated_ctor!(make_pid_personality, pid_personality_body, crate::ino::PID_INO_TAG_PERSONALITY, "personality");
 pid_gated_ctor!(make_pid_auxv, pid_auxv_body, 0x2f, "auxv");
 pid_inode_ctor!(make_pid_wchan, pid_wchan_body, crate::ino::PID_INO_TAG_WCHAN);
