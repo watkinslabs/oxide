@@ -354,6 +354,20 @@ fn deleted_key_identity_is_per_key_not_per_handle_or_path() {
     assert_eq!(store.execute(Request::Query { key: first, name: "v".into() }), Response::Failure(Error::Deleted), "an old handle never reaches the new key");
 }
 
+/// Every operation through a deleted key's handle reports the deletion,
+/// flush and the enumerations included.
+#[test]
+fn deleted_key_handle_refuses_flush_and_enumeration() {
+    let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-deleted-ops-{}", std::process::id())), crate::Hive::Account).unwrap();
+    crate::tests::parents(&mut store, Root::CurrentUser, r"Software\Doomed");
+    let key = match store.execute(Request::Create { root: Root::CurrentUser, subkey: r"Software\Doomed".into(), options: 0, access: ntsec::access::MAXIMUM_ALLOWED, security: None, class: Name::new() }) { Response::Created { handle, .. } => handle, response => panic!("unexpected response: {response:?}") };
+    assert_eq!(store.execute(Request::Flush { key }), Response::Success);
+    assert_eq!(store.execute(Request::DeleteKey { key }), Response::Success);
+    assert_eq!(store.execute(Request::Flush { key }), Response::Failure(Error::Deleted));
+    assert_eq!(store.execute(Request::EnumKeys { key }), Response::Failure(Error::Deleted));
+    assert_eq!(store.execute(Request::EnumValues { key }), Response::Failure(Error::Deleted));
+}
+
 /// Value names are counted strings: separators and NULs are ordinary
 /// characters, and any type tag is stored and read back.
 #[test]

@@ -8,8 +8,6 @@ const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
-const SECURITY_DESCRIPTOR_REVISION: u8 = 1;
-const SELF_RELATIVE: u16 = 0x8000;
 const TOKEN_QUERY: u32 = 0x0008;
 const STATUS_INVALID_SECURITY_DESCR: u64 = 0xc000_0079;
 const STATUS_PRIVILEGE_NOT_HELD: u64 = 0xc000_0061;
@@ -48,12 +46,10 @@ fn access_check(call: NtCall) -> u64 {
     // An absent descriptor is refused for the descriptor, not for the handle:
     // a descriptor shorter than one cannot be read as one whether the caller
     // passed none or passed an address that does not hold one.
-    let mut descriptor = [0u8; 20];
-    let readable = call.args.a0 != 0
-        && uaccess::copy_from_user(&mut descriptor, call.args.a0).is_ok()
-        && descriptor[0] == SECURITY_DESCRIPTOR_REVISION
-        && u16::from_le_bytes([descriptor[2], descriptor[3]]) & SELF_RELATIVE != 0;
-    if let Some(status) = crate::nt_access_check_policy::refusal(arguments, readable) { return status; }
+    // The descriptor may be in either form; its first four bytes name both.
+    let mut header = [0u8; 4];
+    let header = (call.args.a0 != 0 && uaccess::copy_from_user(&mut header, call.args.a0).is_ok()).then_some(header);
+    if let Some(status) = crate::nt_access_check_policy::refusal(arguments, header) { return status; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let token = match crate::nt_token::token_handle(&cur, u64::from(crate::nt_obj_sig::handle(call.args.a1)), TOKEN_QUERY) { Ok((token, _)) => token, Err(status) => return status };
@@ -87,21 +83,4 @@ fn read_mapping(address: u64) -> Option<[u32; 4]> {
     let mut bytes = [0u8; 16];
     uaccess::copy_from_user(&mut bytes, address).ok()?;
     Some(core::array::from_fn(|index| u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())))
-}
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn absolute_descriptor_uses_x64_pointer_layout_and_clears_relative_flag() {
-        let relative = [1, 0, 0x04, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        let absolute = absolute_descriptor(relative, SELF_RELATIVE | DACL_PRESENT, 0x1111, 0x2222, 0x3333, 0x4444);
-        assert_eq!(&absolute[..4], &[1, 0, DACL_PRESENT as u8, 0]);
-        assert_eq!(u64::from_le_bytes(absolute[8..16].try_into().unwrap()), 0x1111);
-        assert_eq!(u64::from_le_bytes(absolute[16..24].try_into().unwrap()), 0x2222);
-        assert_eq!(u64::from_le_bytes(absolute[24..32].try_into().unwrap()), 0x3333);
-        assert_eq!(u64::from_le_bytes(absolute[32..40].try_into().unwrap()), 0x4444);
-    }
 }

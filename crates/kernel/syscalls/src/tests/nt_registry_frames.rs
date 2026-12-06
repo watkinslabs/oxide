@@ -104,3 +104,18 @@ fn a_request_carries_the_callers_token_around_its_frame() {
     assert_eq!(&enclosed[5 + subject.len()..9 + subject.len()], &(inner.len() as u32).to_le_bytes());
     assert_eq!(&enclosed[9 + subject.len()..], inner.as_slice());
 }
+
+/// An enumeration through a deleted key reports the deletion, not a generic
+/// failure; a lost exchange is the generic failure.
+#[test]
+fn enumeration_refusal_keeps_the_service_status() {
+    const STATUS_KEY_DELETED: u64 = 0xc000_017c;
+    const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+    const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
+    assert_eq!(keys_reply(Some(Reply::Failure(registry_wire::ERROR_DELETED))), Err(STATUS_KEY_DELETED));
+    assert_eq!(values_reply(Some(Reply::Failure(registry_wire::ERROR_DELETED))), Err(STATUS_KEY_DELETED));
+    assert_eq!(values_reply(Some(Reply::Failure(registry_wire::ERROR_ACCESS_DENIED))), Err(STATUS_ACCESS_DENIED));
+    assert_eq!(keys_reply(None), Err(STATUS_UNSUCCESSFUL));
+    assert_eq!(keys_reply(Some(Reply::Success)), Err(STATUS_UNSUCCESSFUL));
+    assert_eq!(keys_reply(Some(Reply::Keys(vec![Name::from("a")]))), Ok(vec![Name::from("a")]));
+}

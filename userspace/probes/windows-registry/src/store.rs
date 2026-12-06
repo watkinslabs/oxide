@@ -134,7 +134,8 @@ impl RegistryStore {
             Request::QueryKey { key } => Response::KeyInfo(registry.query_key_handle(key)?),
             Request::Close { key } => { registry.close_handle(key)?; self.subscriptions.retain(|_, state| state.key != key); Response::Success }
             Request::Flush { key } => {
-                if !registry.handles.contains_key(&key) { return Err(Error::MissingKey); }
+                // A flush through a deleted key's handle reports the deletion.
+                registry.live_handle_path(key)?;
                 self.flush()?; Response::Success
             }
             Request::SaveHive { key } => { registry.live_handle_path(key)?; privileged(SE_BACKUP_PRIVILEGE)?; Response::Bytes(registry.export_handle(key)?) }

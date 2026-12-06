@@ -25,27 +25,46 @@ const GENERIC_MASK: u32 = GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENER
 
 /// One object type's access contract: the rights it answers for, and the
 /// specific rights each of the four generic rights expands to.
-pub struct ObjectAccess { pub valid: u32, pub read: u32, pub write: u32, pub exec: u32, pub all: u32 }
+pub struct ObjectAccess {
+    pub valid: u32, pub read: u32, pub write: u32, pub exec: u32, pub all: u32,
+    /// Rights a grant carries implicitly once it holds every right of the
+    /// first mask: `(held, implied)`, applied after the generic expansion.
+    pub implied: &'static [(u32, u32)],
+}
 
 impl ObjectAccess {
     /// Expand the generic rights of a request into the specific rights this
     /// type maps them to. A request for the maximum allowed resolves to every
     /// right the type grants. No generic bit survives. # C: O(1)
     pub const fn map(&self, desired: u32) -> u32 {
+        let access = if desired & MAXIMUM_ALLOWED != 0 { (desired & !MAXIMUM_ALLOWED) | GENERIC_ALL } else { desired };
+        self.map_generic(access)
+    }
+
+    /// The type's own mapping of a request: each generic right becomes its
+    /// specific rights, then the rights the grant implies are added;
+    /// `MAXIMUM_ALLOWED` is left for the access check. # C: O(1)
+    pub const fn map_generic(&self, desired: u32) -> u32 {
         let mut access = desired;
-        if access & MAXIMUM_ALLOWED != 0 { access = (access & !MAXIMUM_ALLOWED) | GENERIC_ALL; }
         if access & GENERIC_READ != 0 { access |= self.read; }
         if access & GENERIC_WRITE != 0 { access |= self.write; }
         if access & GENERIC_EXECUTE != 0 { access |= self.exec; }
         if access & GENERIC_ALL != 0 { access |= self.all; }
-        access & !GENERIC_MASK
+        access &= !GENERIC_MASK;
+        let mut at = 0;
+        while at < self.implied.len() {
+            let (held, implied) = self.implied[at];
+            if access & held == held { access |= implied; }
+            at += 1;
+        }
+        access
     }
 }
 
 pub const EVENT_QUERY_STATE: u32 = 0x0001;
 pub const EVENT_MODIFY_STATE: u32 = 0x0002;
 pub const EVENT_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | EVENT_QUERY_STATE | EVENT_MODIFY_STATE;
-pub static EVENT: ObjectAccess = ObjectAccess {
+pub static EVENT: ObjectAccess = ObjectAccess { implied: &[],
     valid: EVENT_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | EVENT_QUERY_STATE,
     write: STANDARD_RIGHTS_WRITE | EVENT_MODIFY_STATE,
@@ -55,7 +74,7 @@ pub static EVENT: ObjectAccess = ObjectAccess {
 
 pub const MUTANT_QUERY_STATE: u32 = 0x0001;
 pub const MUTANT_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | MUTANT_QUERY_STATE;
-pub static MUTANT: ObjectAccess = ObjectAccess {
+pub static MUTANT: ObjectAccess = ObjectAccess { implied: &[],
     valid: MUTANT_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | MUTANT_QUERY_STATE,
     write: STANDARD_RIGHTS_WRITE,
@@ -66,7 +85,7 @@ pub static MUTANT: ObjectAccess = ObjectAccess {
 pub const SEMAPHORE_QUERY_STATE: u32 = 0x0001;
 pub const SEMAPHORE_MODIFY_STATE: u32 = 0x0002;
 pub const SEMAPHORE_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | SEMAPHORE_QUERY_STATE | SEMAPHORE_MODIFY_STATE;
-pub static SEMAPHORE: ObjectAccess = ObjectAccess {
+pub static SEMAPHORE: ObjectAccess = ObjectAccess { implied: &[],
     valid: SEMAPHORE_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | SEMAPHORE_QUERY_STATE,
     write: STANDARD_RIGHTS_WRITE | SEMAPHORE_MODIFY_STATE,
@@ -77,7 +96,7 @@ pub static SEMAPHORE: ObjectAccess = ObjectAccess {
 pub const TIMER_QUERY_STATE: u32 = 0x0001;
 pub const TIMER_MODIFY_STATE: u32 = 0x0002;
 pub const TIMER_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | TIMER_QUERY_STATE | TIMER_MODIFY_STATE;
-pub static TIMER: ObjectAccess = ObjectAccess {
+pub static TIMER: ObjectAccess = ObjectAccess { implied: &[],
     valid: TIMER_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | TIMER_QUERY_STATE,
     write: STANDARD_RIGHTS_WRITE | TIMER_MODIFY_STATE,
@@ -88,7 +107,7 @@ pub static TIMER: ObjectAccess = ObjectAccess {
 pub const IO_COMPLETION_QUERY_STATE: u32 = 0x0001;
 pub const IO_COMPLETION_MODIFY_STATE: u32 = 0x0002;
 pub const IO_COMPLETION_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | IO_COMPLETION_QUERY_STATE | IO_COMPLETION_MODIFY_STATE;
-pub static IO_COMPLETION: ObjectAccess = ObjectAccess {
+pub static IO_COMPLETION: ObjectAccess = ObjectAccess { implied: &[],
     valid: IO_COMPLETION_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | IO_COMPLETION_QUERY_STATE,
     write: STANDARD_RIGHTS_WRITE | IO_COMPLETION_MODIFY_STATE,
@@ -105,7 +124,7 @@ pub const JOB_OBJECT_IMPERSONATE: u32 = 0x0020;
 pub const JOB_OBJECT_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | JOB_OBJECT_ASSIGN_PROCESS
     | JOB_OBJECT_SET_ATTRIBUTES | JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE | JOB_OBJECT_SET_SECURITY_ATTRIBUTES
     | JOB_OBJECT_IMPERSONATE;
-pub static JOB: ObjectAccess = ObjectAccess {
+pub static JOB: ObjectAccess = ObjectAccess { implied: &[],
     valid: JOB_OBJECT_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | JOB_OBJECT_QUERY,
     write: STANDARD_RIGHTS_WRITE | JOB_OBJECT_TERMINATE | JOB_OBJECT_SET_ATTRIBUTES | JOB_OBJECT_ASSIGN_PROCESS,
@@ -119,7 +138,7 @@ pub const KEYEDEVENT_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | KEYEDEVENT_WAI
 /// A keyed event grants no wait-object right through any generic right, yet
 /// answers for one asked by name, so a handle to it is waitable only when the
 /// caller named the right itself.
-pub static KEYED_EVENT: ObjectAccess = ObjectAccess {
+pub static KEYED_EVENT: ObjectAccess = ObjectAccess { implied: &[],
     valid: KEYEDEVENT_ALL_ACCESS | SYNCHRONIZE,
     read: STANDARD_RIGHTS_READ | KEYEDEVENT_WAIT,
     write: STANDARD_RIGHTS_WRITE | KEYEDEVENT_WAKE,
@@ -133,7 +152,7 @@ pub const DIRECTORY_CREATE_OBJECT: u32 = 0x0004;
 pub const DIRECTORY_CREATE_SUBDIRECTORY: u32 = 0x0008;
 pub const DIRECTORY_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED
     | DIRECTORY_QUERY | DIRECTORY_TRAVERSE | DIRECTORY_CREATE_OBJECT | DIRECTORY_CREATE_SUBDIRECTORY;
-pub static DIRECTORY: ObjectAccess = ObjectAccess {
+pub static DIRECTORY: ObjectAccess = ObjectAccess { implied: &[],
     valid: DIRECTORY_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | DIRECTORY_TRAVERSE | DIRECTORY_QUERY,
     write: STANDARD_RIGHTS_WRITE | DIRECTORY_CREATE_SUBDIRECTORY | DIRECTORY_CREATE_OBJECT,
@@ -147,7 +166,7 @@ pub use ntsec::access::KEY_ALL_ACCESS;
 /// Selects which view of the registry a request means rather than granting a
 /// right, so a request carrying it is admitted and it reaches the handle.
 pub const KEY_WOW64_RES: u32 = ntsec::access::KEY_WOW64_64KEY | ntsec::access::KEY_WOW64_32KEY;
-pub static KEY: ObjectAccess = ObjectAccess {
+pub static KEY: ObjectAccess = ObjectAccess { implied: &[],
     valid: KEY_ALL_ACCESS | SYNCHRONIZE | KEY_WOW64_RES,
     read: ntsec::access::KEY.read, write: ntsec::access::KEY.write, exec: ntsec::access::KEY.execute, all: ntsec::access::KEY.all,
 };
@@ -171,7 +190,13 @@ pub const PROCESS_SET_INFORMATION: u32 = 0x0200;
 pub const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
 pub const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
 pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+pub const PROCESS_SET_LIMITED_INFORMATION: u32 = 0x2000;
+/// A full query or set right carries its limited form, and the pair of
+/// memory-write rights carries limited query.
 pub static PROCESS: ObjectAccess = ObjectAccess {
+    implied: &[(PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION),
+        (PROCESS_SET_INFORMATION, PROCESS_SET_LIMITED_INFORMATION),
+        (PROCESS_VM_OPERATION | PROCESS_VM_WRITE, PROCESS_QUERY_LIMITED_INFORMATION)],
     valid: PROCESS_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | PROCESS_VM_READ | PROCESS_QUERY_INFORMATION,
     write: STANDARD_RIGHTS_WRITE | PROCESS_SUSPEND_RESUME | PROCESS_SET_INFORMATION | PROCESS_SET_QUOTA
@@ -191,7 +216,10 @@ pub const THREAD_QUERY_INFORMATION: u32 = 0x0040;
 pub const THREAD_SET_LIMITED_INFORMATION: u32 = 0x0400;
 pub const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
 pub const THREAD_RESUME: u32 = 0x1000;
+/// A full query or set right carries its limited form.
 pub static THREAD: ObjectAccess = ObjectAccess {
+    implied: &[(THREAD_QUERY_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION),
+        (THREAD_SET_INFORMATION, THREAD_SET_LIMITED_INFORMATION)],
     valid: THREAD_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT,
     write: STANDARD_RIGHTS_WRITE | THREAD_SET_LIMITED_INFORMATION | THREAD_SET_INFORMATION | THREAD_SET_CONTEXT
@@ -202,7 +230,7 @@ pub static THREAD: ObjectAccess = ObjectAccess {
 
 pub const SYMBOLIC_LINK_QUERY: u32 = 0x0001;
 pub const SYMBOLIC_LINK_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYMBOLIC_LINK_QUERY;
-pub static SYMBOLIC_LINK: ObjectAccess = ObjectAccess {
+pub static SYMBOLIC_LINK: ObjectAccess = ObjectAccess { implied: &[],
     valid: SYMBOLIC_LINK_ALL_ACCESS | SYNCHRONIZE,
     read: STANDARD_RIGHTS_READ | SYMBOLIC_LINK_QUERY,
     write: STANDARD_RIGHTS_WRITE,
@@ -212,7 +240,7 @@ pub static SYMBOLIC_LINK: ObjectAccess = ObjectAccess {
 
 use crate::nt_section_image::{SECTION_ALL_ACCESS, SECTION_MAP_EXECUTE, SECTION_MAP_READ, SECTION_MAP_WRITE,
     SECTION_QUERY, SECTION_VALID_ACCESS};
-pub static SECTION: ObjectAccess = ObjectAccess {
+pub static SECTION: ObjectAccess = ObjectAccess { implied: &[],
     valid: SECTION_VALID_ACCESS,
     read: STANDARD_RIGHTS_READ | SECTION_QUERY | SECTION_MAP_READ,
     write: STANDARD_RIGHTS_WRITE | SECTION_MAP_WRITE,
@@ -230,7 +258,7 @@ pub const TOKEN_ADJUST_GROUPS: u32 = 0x0040;
 pub const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
 pub const TOKEN_ADJUST_SESSIONID: u32 = 0x0100;
 pub const TOKEN_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | 0x01ff;
-pub static TOKEN: ObjectAccess = ObjectAccess {
+pub static TOKEN: ObjectAccess = ObjectAccess { implied: &[],
     valid: TOKEN_ALL_ACCESS | SYNCHRONIZE,
     read: STANDARD_RIGHTS_READ | TOKEN_QUERY_SOURCE | TOKEN_QUERY | TOKEN_DUPLICATE,
     write: STANDARD_RIGHTS_WRITE | TOKEN_ADJUST_SESSIONID | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_GROUPS | TOKEN_ADJUST_PRIVILEGES,
@@ -243,7 +271,7 @@ pub const FILE_GENERIC_READ: u32 = 0x0012_0089;
 pub const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
 pub const FILE_GENERIC_EXECUTE: u32 = 0x0012_00a0;
 pub const FILE_ALL_ACCESS: u32 = 0x001f_01ff;
-pub static FILE: ObjectAccess = ObjectAccess {
+pub static FILE: ObjectAccess = ObjectAccess { implied: &[],
     valid: FILE_ALL_ACCESS, read: FILE_GENERIC_READ, write: FILE_GENERIC_WRITE, exec: FILE_GENERIC_EXECUTE, all: FILE_ALL_ACCESS,
 };
 
@@ -257,7 +285,7 @@ const WINSTA_EXITWINDOWS: u32 = 0x0040;
 const WINSTA_ENUMERATE: u32 = 0x0100;
 const WINSTA_READSCREEN: u32 = 0x0200;
 pub const WINSTA_ALL_ACCESS: u32 = 0x037f;
-pub static WINDOW_STATION: ObjectAccess = ObjectAccess {
+pub static WINDOW_STATION: ObjectAccess = ObjectAccess { implied: &[],
     valid: STANDARD_RIGHTS_REQUIRED | WINSTA_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | WINSTA_READSCREEN | WINSTA_ENUMERATE | WINSTA_READATTRIBUTES | WINSTA_ENUMDESKTOPS,
     write: STANDARD_RIGHTS_WRITE | WINSTA_WRITEATTRIBUTES | WINSTA_CREATEDESKTOP | WINSTA_ACCESSCLIPBOARD,
@@ -275,7 +303,7 @@ const DESKTOP_ENUMERATE: u32 = 0x0040;
 const DESKTOP_WRITEOBJECTS: u32 = 0x0080;
 const DESKTOP_SWITCHDESKTOP: u32 = 0x0100;
 pub const DESKTOP_ALL_ACCESS: u32 = 0x01ff;
-pub static DESKTOP: ObjectAccess = ObjectAccess {
+pub static DESKTOP: ObjectAccess = ObjectAccess { implied: &[],
     valid: STANDARD_RIGHTS_REQUIRED | DESKTOP_ALL_ACCESS,
     read: STANDARD_RIGHTS_READ | DESKTOP_ENUMERATE | DESKTOP_READOBJECTS,
     write: STANDARD_RIGHTS_WRITE | DESKTOP_WRITEOBJECTS | DESKTOP_JOURNALPLAYBACK | DESKTOP_JOURNALRECORD
@@ -286,25 +314,25 @@ pub static DESKTOP: ObjectAccess = ObjectAccess {
 
 const DELETE: u32 = 0x0001_0000;
 /// Type objects (`\ObjectTypes\*`).
-pub static OBJECT_TYPE: ObjectAccess = ObjectAccess {
+pub static OBJECT_TYPE: ObjectAccess = ObjectAccess { implied: &[],
     valid: STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x1, read: STANDARD_RIGHTS_READ, write: STANDARD_RIGHTS_WRITE,
     exec: STANDARD_RIGHTS_EXECUTE, all: STANDARD_RIGHTS_REQUIRED | 0x1,
 };
 const DEBUG_READ_EVENT: u32 = 0x0001;
 const DEBUG_PROCESS_ASSIGN: u32 = 0x0002;
 pub const DEBUG_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x0f;
-pub static DEBUG_OBJECT: ObjectAccess = ObjectAccess {
+pub static DEBUG_OBJECT: ObjectAccess = ObjectAccess { implied: &[],
     valid: DEBUG_ALL_ACCESS | SYNCHRONIZE, read: STANDARD_RIGHTS_READ | DEBUG_READ_EVENT,
     write: STANDARD_RIGHTS_WRITE | DEBUG_PROCESS_ASSIGN, exec: STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE, all: DEBUG_ALL_ACCESS,
 };
 /// The two reserve-object types share one contract.
-pub static RESERVE: ObjectAccess = ObjectAccess {
+pub static RESERVE: ObjectAccess = ObjectAccess { implied: &[],
     valid: STANDARD_RIGHTS_REQUIRED | 0x3, read: STANDARD_RIGHTS_READ | 0x1, write: STANDARD_RIGHTS_WRITE | 0x2,
     exec: STANDARD_RIGHTS_EXECUTE, all: STANDARD_RIGHTS_REQUIRED | 0x3,
 };
 const ALPC_PORT_QUERY_STATE: u32 = 0x0001;
 const ALPC_PORT_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | ALPC_PORT_QUERY_STATE;
-pub static ALPC_PORT: ObjectAccess = ObjectAccess {
+pub static ALPC_PORT: ObjectAccess = ObjectAccess { implied: &[],
     valid: ALPC_PORT_ALL_ACCESS, read: STANDARD_RIGHTS_READ | ALPC_PORT_QUERY_STATE,
     write: DELETE | ALPC_PORT_QUERY_STATE, exec: 0, all: ALPC_PORT_ALL_ACCESS,
 };
@@ -319,7 +347,7 @@ pub fn for_type_index(index: usize) -> Option<&'static ObjectAccess> {
 }
 
 /// A type with no generic mapping of its own: generic rights grant nothing.
-pub static UNMAPPED: ObjectAccess = ObjectAccess { valid: !0, read: 0, write: 0, exec: 0, all: 0 };
+pub static UNMAPPED: ObjectAccess = ObjectAccess { implied: &[], valid: !0, read: 0, write: 0, exec: 0, all: 0 };
 
 /// The access contract of an object type: the one place a handle operation
 /// that does not know the type in advance (duplication, an open by pointer)
@@ -350,7 +378,8 @@ pub const fn open_access(access: &ObjectAccess, desired: u32) -> Result<u32, u64
 
 /// The type's generic mapping as the access check reads it. # C: O(1)
 pub const fn mapping(access: &ObjectAccess) -> ntsec::Mapping {
-    ntsec::Mapping { read: access.read, write: access.write, execute: access.exec, all: access.all }
+    ntsec::Mapping { read: access.map_generic(GENERIC_READ), write: access.map_generic(GENERIC_WRITE),
+        execute: access.map_generic(GENERIC_EXECUTE), all: access.map_generic(GENERIC_ALL) }
 }
 
 /// Rights an open of an object carrying `sd` records: the request mapped
@@ -360,7 +389,7 @@ pub const fn mapping(access: &ObjectAccess) -> ntsec::Mapping {
 pub fn checked_access(access: &ObjectAccess, desired: u32, sd: Option<&ntsec::Descriptor>, subject: &dyn Fn() -> ntsec::Subject) -> Result<u32, u64> {
     let Some(sd) = sd else { return open_access(access, desired); };
     let rules = mapping(access);
-    let mapped = rules.map(desired) & !RESERVED_HANDLE_BITS;
+    let mapped = access.map_generic(desired) & !RESERVED_HANDLE_BITS;
     if mapped == 0 { return Err(STATUS_ACCESS_DENIED); }
     ntsec::access_check(sd, &subject(), mapped, &rules).map_err(|_| STATUS_ACCESS_DENIED)
 }
