@@ -173,7 +173,7 @@ impl AddressSpace {
         }
         let old_end = old.as_u64().checked_add(old_size as u64).ok_or(Error::Inval)?;
         let move_or_expand = fixed || dontunmap || new_size > old_size;
-        let mut retired = alloc::vec::Vec::new();
+        let mut retired = crate::tree::RetiredVmas::new();
         if dontunmap {
             // DONTUNMAP requires MAYMOVE, forbids resize, and is
             // disallowed for VM_DONTEXPAND/VM_PFNMAP mappings. Oxide

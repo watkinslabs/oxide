@@ -28,6 +28,10 @@ pub(crate) use links::Span;
 mod policy;
 #[path = "tree_ranges.rs"]
 mod ranges;
+pub(crate) use ranges::RetiredVmas;
+#[cfg(test)]
+#[path = "tree_ranges_tests.rs"]
+mod ranges_tests;
 pub use policy::HomeNodeErr;
 
 fn raw_end_key(end: u64) -> Option<UserVirtAddr> {
