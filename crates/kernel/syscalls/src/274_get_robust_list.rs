@@ -22,7 +22,7 @@ fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 ///
 /// The user pointers are written only after the lookup and the permission
 /// check, so a bad pid is `ESRCH` and a denied peer is `EPERM` — never `EFAULT`.
-/// # C: O(1) | O(N_tasks) when pid != 0 (registry walk)
+/// # C: O(1) for self or a negative pid; O(log N_tasks) otherwise
 pub fn sys_get_robust_list(args: &SyscallArgs) -> i64 {
     let pid      = args.a0 as i32;
     let head_out = args.a1;
@@ -31,7 +31,7 @@ pub fn sys_get_robust_list(args: &SyscallArgs) -> i64 {
     let head = if pid == 0 {
         cur.security.robust_list_head.load(Ordering::Acquire)
     } else {
-        let task = match sched::live::registry::resolve_user_pid(pid as u32) {
+        let task = match sched::live::registry::resolve_user_pid_signed(pid) {
             Some(t) => t, None => return err(Errno::Esrch),
         };
         if crate::s101_ptrace_perm::may_access(cur, &task).is_err() { return err(Errno::Eperm); }

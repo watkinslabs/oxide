@@ -203,7 +203,10 @@ fn pid_syscall_body(tid: u32) -> Vec<u8> {
     let inactive = || !task.on_cpu.load(Ordering::Acquire)
         && !matches!(task.state(), sched::TaskState::Runnable | sched::TaskState::Waking);
     let blocked = !remote || inactive();
-    let snapshot = task.syscall_snapshot();
+    // SAFETY: the local task owns its live entry frame; a remote task passed
+    // the inactive check above, remains retained by `task`, and is rechecked
+    // after the read before the snapshot is exposed.
+    let snapshot = unsafe { task.syscall_snapshot() };
     let running = remote && (!blocked || !inactive() || task.nvcsw.load(Ordering::Acquire) != switches);
     crate::syscall_render::body(snapshot, running)
 }

@@ -1,11 +1,10 @@
-//! Last architectural syscall entry retained for remote procfs readers.
+//! Architectural syscall entry read from the task-owned kernel-stack frame.
 
-use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 use super::Task;
 
-/// The last syscall entry saved for `/proc/<pid>/syscall`. The snapshot is
-/// replaced at entry and remains readable after the task blocks or is
-/// descheduled, matching Linux's `task_current_syscall` source. # C: O(1)
+/// The syscall entry projected from the task's saved register frame for
+/// `/proc/<pid>/syscall`. # C: O(1)
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SyscallSnapshot {
     pub nr: u32,
@@ -14,53 +13,63 @@ pub struct SyscallSnapshot {
     pub ip: u64,
 }
 
-pub(crate) struct EntrySnapshot {
-    sequence: AtomicU64,
-    nr: AtomicU32,
-    args: [AtomicU64; 6],
-    sp: AtomicU64,
-    ip: AtomicU64,
-}
-
-impl EntrySnapshot {
-    pub(crate) const fn new() -> Self {
-        Self { sequence: AtomicU64::new(0), nr: AtomicU32::new(0),
-            args: [const { AtomicU64::new(0) }; 6], sp: AtomicU64::new(0), ip: AtomicU64::new(0) }
-    }
-}
-
 impl Task {
-    /// Publish before enabling IRQs on the current task's syscall entry.
-    /// Its own syscall entry is the only writer to this task's record. # C: O(1)
-    pub fn record_syscall_snapshot(&self, entry: SyscallSnapshot) {
-        let slot = &self.syscall_snapshot;
-        let seq = slot.sequence.load(Ordering::Relaxed);
-        slot.sequence.store(seq.wrapping_add(1), Ordering::Relaxed);
-        // A reader of any new field must see the odd publication on validation.
-        fence(Ordering::Release);
-        slot.nr.store(entry.nr, Ordering::Relaxed);
-        for (dst, value) in slot.args.iter().zip(entry.args) { dst.store(value, Ordering::Relaxed); }
-        slot.sp.store(entry.sp, Ordering::Relaxed);
-        slot.ip.store(entry.ip, Ordering::Relaxed);
-        slot.sequence.store(seq.wrapping_add(2), Ordering::Release);
+    /// Read the syscall entry retained at the top of this task's entry stack.
+    ///
+    /// # Safety
+    /// The caller must be this task or must have proved the task inactive and
+    /// must retain the task while reading, so its entry stack cannot be freed
+    /// or concurrently rewritten.
+    /// # C: O(1)
+    pub unsafe fn syscall_snapshot(&self) -> SyscallSnapshot {
+        let top = self.entry_top.load(Ordering::Acquire);
+        arch_snapshot(top).unwrap_or_default()
     }
+}
 
-    /// Read one coherent syscall entry without borrowing a remote stack.
-    /// # C: O(1) per attempt
-    pub fn syscall_snapshot(&self) -> SyscallSnapshot {
-        let slot = &self.syscall_snapshot;
-        loop {
-            let seq = slot.sequence.load(Ordering::Acquire);
-            if seq & 1 != 0 { core::hint::spin_loop(); continue; }
-            let entry = SyscallSnapshot { nr: slot.nr.load(Ordering::Relaxed),
-                args: core::array::from_fn(|i| slot.args[i].load(Ordering::Relaxed)),
-                sp: slot.sp.load(Ordering::Relaxed), ip: slot.ip.load(Ordering::Relaxed) };
-            fence(Ordering::Acquire);
-            if slot.sequence.load(Ordering::Relaxed) == seq { return entry; }
-        }
-    }
+#[cfg(target_arch = "x86_64")]
+fn arch_snapshot(top: *mut u8) -> Option<SyscallSnapshot> {
+    if top.is_null() { return None; }
+    let p = top.wrapping_sub(core::mem::size_of::<hal_x86_64::PtRegs>()).cast::<hal_x86_64::PtRegs>();
+    // SAFETY: caller's inactivity contract keeps the task-owned entry frame stable and live.
+    let r = unsafe { core::ptr::read_volatile(p) };
+    Some(SyscallSnapshot { nr: r.rax as u32, args: [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9], sp: r.rsp, ip: r.rip })
+}
+
+#[cfg(target_arch = "aarch64")]
+fn arch_snapshot(top: *mut u8) -> Option<SyscallSnapshot> {
+    let p = hal_aarch64::SvcFrame::at_stack_top(top)?;
+    // SAFETY: caller's inactivity contract keeps the task-owned entry frame stable and live.
+    let r = unsafe { core::ptr::read_volatile(p) };
+    Some(SyscallSnapshot { nr: r.gp[8] as u32, args: [r.gp[0], r.gp[1], r.gp[2], r.gp[3], r.gp[4], r.gp[5]], sp: r.sp_el0, ip: r.elr_el1 })
 }
 
 #[cfg(test)]
-#[path = "syscall_snapshot/tests/publication.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_entry_stack_has_no_saved_call() {
+        assert_eq!(arch_snapshot(core::ptr::null_mut()), None);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn x86_entry_frame_is_the_procfs_snapshot() {
+        let mut r = hal_x86_64::PtRegs::default();
+        r.rax = 257; r.rdi = 1; r.rsi = 2; r.rdx = 3; r.r10 = 4; r.r8 = 5; r.r9 = 6;
+        r.rsp = 0x7000; r.rip = 0x4000;
+        let top = (&mut r as *mut hal_x86_64::PtRegs).wrapping_add(1).cast::<u8>();
+        assert_eq!(arch_snapshot(top), Some(SyscallSnapshot { nr: 257, args: [1, 2, 3, 4, 5, 6], sp: 0x7000, ip: 0x4000 }));
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn arm_entry_frame_is_the_procfs_snapshot() {
+        let mut r = hal_aarch64::SvcFrame::default();
+        r.gp[..6].copy_from_slice(&[1, 2, 3, 4, 5, 6]); r.gp[8] = 56;
+        r.sp_el0 = 0x7000; r.elr_el1 = 0x4000;
+        let top = (&mut r as *mut hal_aarch64::SvcFrame).wrapping_add(1).cast::<u8>();
+        assert_eq!(arch_snapshot(top), Some(SyscallSnapshot { nr: 56, args: [1, 2, 3, 4, 5, 6], sp: 0x7000, ip: 0x4000 }));
+    }
+}

@@ -11,7 +11,7 @@ use vmm::AddressSpace;
 
 use crate::ARCH_CTX_SIZE;
 
-use super::super::{ArchCtxBuf, ArchFpuBuf, Creds, PendingWake, SigActions, SignalPending, SchedClass, SyscallSnapshot, Task, TaskCore, TaskSecurity, TaskState, WaitState};
+use super::super::{ArchCtxBuf, ArchFpuBuf, Creds, PendingWake, SigActions, SignalPending, SchedClass, Task, TaskCore, TaskSecurity, TaskState, WaitState};
 #[cfg(feature = "debug-watchdog")]
 use super::super::WakeDiagPhase;
 use super::super::namespaces::TaskNamespaces;
@@ -122,7 +122,6 @@ impl Task {
                 prev_cputime: crate::cpustat::PreviousCpuTime::new(),
                 last_syscall_nr: AtomicU32::new(u32::MAX),
                 nsyscalls: AtomicU64::new(0),
-                syscall_snapshot: crate::task::syscall_snapshot::EntrySnapshot::new(),
                 min_flt: AtomicU64::new(0),
                 maj_flt: AtomicU64::new(0),
                 nvcsw:   AtomicU64::new(0),

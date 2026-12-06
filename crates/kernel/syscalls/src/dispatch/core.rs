@@ -206,14 +206,9 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // dispatch. Local IRQs remain masked until the complete snapshot is visible.
     let frame = unsafe { entry_frame.as_ref() };
     #[cfg(target_arch = "x86_64")]
-    let (a5, sp, ip) = frame.map_or((0, 0, 0), |f| (f.r9, f.rsp, f.rip));
+    let a5 = frame.map_or(0, |f| f.r9);
     #[cfg(target_arch = "aarch64")]
-    let (a5, sp, ip) = frame.map_or((0, 0, 0), |f| (f.gp[5], f.sp_el0, f.elr_el1));
-    if let Some(task) = dispatch_task {
-        task.record_syscall_snapshot(sched::SyscallSnapshot {
-            nr: nr as u32, args: [a0, a1, a2, a3, a4, a5], sp, ip,
-        });
-    }
+    let a5 = frame.map_or(0, |f| f.gp[5]);
     let process_irqs = super::process_irq::ProcessIrqs::enable();
     let orig_nr = nr;
     #[cfg(target_arch = "aarch64")]

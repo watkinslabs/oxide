@@ -10,7 +10,8 @@ pub use crate::registry::{
     leader_tgid_nr_in, live_counts, live_tids, live_vpids, lookup, lookup_by_vpid,
     lookup_in_namespace, mark_reaped, nr_chain_in, parent_vpid, reader_pid_ns, tgid_nr_in,
     tgid_nr_seen_by,
-    child_stop_event, pidfd_exit_ready, resolve_user_pid, task_rusage_both, task_rusage_self, task_rusage_thread,
+    child_stop_event, pidfd_exit_ready, resolve_user_pid, resolve_user_pid_signed, task_rusage_both,
+    task_rusage_self, task_rusage_thread,
     tasks_in_pgrp, tasks_in_pgrp_identity, tasks_in_pgrp_nr,
     thread_entries, try_wake_stopped, vnr_in, PidfdAcquireError, PidfdKind,
 };
