@@ -45,6 +45,9 @@ all raw serial logs are in `/home/nd/ai/perf/B3971-inline-retirement`.
 - Production x86_64 build passes. Production AArch64 build passes with the
   pre-existing KI-1656 unused `nt_debug_object::exception` warning; the
   warning-as-error wrapper rejects that untouched main-wide warning.
+- After merging current main, the final concurrent smoke passed both arches
+  on attempt 1: AArch64 reached responsive userspace in 25 seconds and x86_64
+  reached `basic.target` in 11 seconds; both passed serial RX.
 
 ## Remaining cost
 
