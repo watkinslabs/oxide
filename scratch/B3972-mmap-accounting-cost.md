@@ -52,8 +52,11 @@ Artifacts, hashes, ISOs and raw serial logs are in
 - Production x86_64 build passes. The direct production AArch64 build passes
   with the pre-existing KI-1656 unused `nt_debug_object::exception` warning;
   the warning-as-error wrapper rejects that untouched main-wide warning.
-- The final both-arch smoke is the remaining phase-exit gate; record its result
-  here before merge.
+- The final concurrent smoke passed both arches on attempt 1: AArch64 reached
+  responsive userspace in 26 seconds and x86_64 reached `basic.target` in 13
+  seconds; both passed serial RX. A separate long-running GNOME guest was
+  active, so this is functional stress evidence rather than uncontended timing
+  evidence; syscall timing came from the earlier exclusive pinned campaign.
 
 ## Remaining cost
 
