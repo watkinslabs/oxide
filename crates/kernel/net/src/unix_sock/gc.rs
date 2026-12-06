@@ -21,8 +21,16 @@ struct GcState {
 
 struct GcNodeInner {
     id: u64,
-    file: Spinlock<Option<vfs::WeakFile>, GcLockClass>,
+    owner: Spinlock<GcOwner, GcLockClass>,
     pins: AtomicUsize,
+}
+
+/// Socket/file association published together when an endpoint acquires its
+/// open description. The typed socket link keeps message and wake paths out of
+/// repeated VFS type recovery while the file remains SCM-GC's ownership root.
+struct GcOwner {
+    file: Option<vfs::WeakFile>,
+    socket: Weak<crate::sock::InetSocket>,
 }
 
 /// Stable identity of one AF_UNIX receive queue.
@@ -57,7 +65,11 @@ impl GcNode {
         let mut gc = GC.lock();
         let id = gc.next;
         gc.next = gc.next.wrapping_add(1).max(1);
-        let node = Arc::new(GcNodeInner { id, file: Spinlock::new(None), pins: AtomicUsize::new(0) });
+        let node = Arc::new(GcNodeInner {
+            id,
+            owner: Spinlock::new(GcOwner { file: None, socket: Weak::new() }),
+            pins: AtomicUsize::new(0),
+        });
         gc.nodes.push(Arc::downgrade(&node));
         Self(node)
     }
@@ -76,12 +88,18 @@ impl GcNode {
     /// userspace holds no descriptor for, which is exactly the case Linux's
     /// `sk_send_sigurg` skips. # C: O(1)
     pub fn owner_file(&self) -> Option<vfs::FileRef> {
-        self.0.file.lock().as_ref().and_then(Weak::upgrade)
+        self.0.owner.lock().file.as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Typed socket owning this receive queue. File and socket are resolved at
+    /// the same bind transition and expire independently through weak links. # C: O(1)
+    pub(crate) fn owner_socket(&self) -> Option<Arc<crate::sock::InetSocket>> {
+        self.0.owner.lock().socket.upgrade()
     }
 
     #[cfg(test)]
     pub(crate) fn is_bound_to(&self, file: &vfs::FileRef) -> bool {
-        self.0.file.lock().as_ref().and_then(Weak::upgrade)
+        self.0.owner.lock().file.as_ref().and_then(Weak::upgrade)
             .is_some_and(|bound| Arc::ptr_eq(&bound, file))
     }
 
@@ -165,7 +183,9 @@ impl Drop for GcBatch {
 
 /// Bind a socket open-file description to its receive queue and install GC. # C: O(1)
 pub fn register_file(file: &vfs::FileRef, receiver: &GcNode) {
-    *receiver.0.file.lock() = Some(Arc::downgrade(file));
+    let socket = file.inode().i_private().clone().downcast::<crate::sock::InetSocket>()
+        .map(|socket| Arc::downgrade(&socket)).unwrap_or_else(|_| Weak::new());
+    *receiver.0.owner.lock() = GcOwner { file: Some(Arc::downgrade(file)), socket };
     if HOOK_SET.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         vfs::set_file_ref_drop_hook(collect);
     }
@@ -194,7 +214,7 @@ pub fn classify_files(files: Vec<vfs::FileRef>) -> GcRights {
     let bindings: Vec<(usize, GcNode)> = {
         let gc = GC.lock();
         gc.nodes.iter().filter_map(Weak::upgrade).filter_map(|node| {
-            let ptr = node.file.lock().as_ref().map(|file| file.as_ptr() as usize)?;
+            let ptr = node.owner.lock().file.as_ref().map(|file| file.as_ptr() as usize)?;
             Some((ptr, GcNode(node)))
         }).collect()
     };
@@ -308,15 +328,15 @@ fn collect_once() {
         }
 
         let bindings: Vec<(u64, usize)> = nodes.iter().filter_map(|node| {
-            let file = node.file.lock();
-            let file = file.as_ref()?;
+            let owner = node.owner.lock();
+            let file = owner.file.as_ref()?;
             (file.strong_count() != 0).then_some((node.id, file.as_ptr() as usize))
         }).collect();
         let mut marked: BTreeMap<u64, ()> = BTreeMap::new();
         for node in &nodes {
             if node.pins.load(Ordering::Acquire) != 0 { marked.insert(node.id, ()); continue; }
-            let file = node.file.lock();
-            let Some(file) = file.as_ref() else { continue; };
+            let owner = node.owner.lock();
+            let Some(file) = owner.file.as_ref() else { continue; };
             let ptr = file.as_ptr() as usize;
             let queued = multiplicity.get(&ptr).copied().unwrap_or(0);
             if file.strong_count() > queued {

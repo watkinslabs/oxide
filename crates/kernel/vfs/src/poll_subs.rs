@@ -103,9 +103,10 @@ pub struct PollSubscribers {
     /// `Weak<File>` so a closed description drops out on its own.
     fasync: PollIrqLock<Vec<crate::WeakFile>>,
     fasync_active: AtomicBool,
-    /// Monotonic notification counter for diagnostics and source-level tests.
-    /// Epoll edge delivery does not consult this counter: the registered
-    /// per-epitem callback itself is the edge identity.
+    /// Monotonic observed-notification counter for diagnostics and source-level
+    /// tests. Production skips its RMW when no poll or fasync observer exists;
+    /// epoll edge delivery never consults it, because the registered per-epitem
+    /// callback itself is the edge identity.
     gen: AtomicU64,
 }
 
@@ -115,6 +116,15 @@ impl PollSubscribers {
         Self { subs: PollIrqLock::new(Vec::new()), subs_active: AtomicBool::new(false),
                fasync: PollIrqLock::new(Vec::new()), fasync_active: AtomicBool::new(false),
                gen: AtomicU64::new(0) }
+    }
+
+    /// Linux `waitqueue_active()` plus the fasync-list test. A source with no
+    /// observer has nothing to publish; subscribers that race from false to
+    /// true re-check readiness after linking. # C: O(1)
+    #[inline]
+    fn inactive(&self) -> bool {
+        !self.subs_active.load(Ordering::Acquire)
+            && !self.fasync_active.load(Ordering::Acquire)
     }
 
     /// Link an `O_ASYNC` description onto this source's fasync list (Linux
@@ -249,6 +259,11 @@ impl PollSubscribers {
     /// transition (or want the legacy broadcast) call this.
     /// # C: O(N)
     pub fn notify(&self) {
+        if self.inactive() {
+            #[cfg(test)]
+            self.gen.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         self.gen.fetch_add(1, Ordering::AcqRel);
         if self.subs_active.load(Ordering::Acquire) {
             let mut g = self.subs.lock();
@@ -280,6 +295,11 @@ impl PollSubscribers {
     /// [`subscribe_exclusive`]: Self::subscribe_exclusive
     /// # C: O(N)
     pub fn notify_mask(&self, events: u32) {
+        if self.inactive() {
+            #[cfg(test)]
+            self.gen.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         self.gen.fetch_add(1, Ordering::AcqRel);
         if !self.subs_active.load(Ordering::Acquire) {
             self.fasync_notify(events);

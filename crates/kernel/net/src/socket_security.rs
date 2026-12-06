@@ -43,11 +43,11 @@ pub fn inet(sock: &crate::sock::InetSocket) -> MsgSock {
     let family = sock.family.load(core::sync::atomic::Ordering::Acquire);
     let socket_type = sock.opts.so_type.load(core::sync::atomic::Ordering::Acquire);
     let (proto, target_class) = if family == crate::sock::AF_UNIX {
-        // One kind snapshot supplies both values for the shared AF_UNIX
-        // object. Keeping this together avoids the old `sock_proto()` lock
-        // followed by a second kind lock for target-class selection.
-        match &*sock.kind.lock() {
-            crate::sock::SockKind::UnixDgram(_) =>
+        // The class belongs to the socket object, not to its current protocol
+        // state. Linux reads `sk->sk_classid`/socket type without taking the
+        // protocol-state lock on every message.
+        match sock.security_class {
+            security::network::SocketClass::UnixDgram =>
                 (Proto::Other, "unix_dgram_socket"),
             _ => (Proto::Other, "unix_stream_socket"),
         }
