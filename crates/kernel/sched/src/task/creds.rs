@@ -78,6 +78,8 @@ pub mod securebits {
 pub struct Creds {
     /// Capability/keyring namespace retained until final credential release.
     user_ns: Spinlock<NamespaceRef, NamespaceLock>,
+    /// Canonical resource owner for `ruid` (Linux `cred->user`).
+    user: Spinlock<Arc<crate::UserAccount>, TaskListClass>,
     pub ruid:  AtomicU32,
     pub euid:  AtomicU32,
     pub suid:  AtomicU32,
@@ -116,6 +118,7 @@ impl Creds {
     pub fn root() -> Self {
         Self {
             user_ns: Spinlock::new(namespace_identity::initial(NamespaceKind::User)),
+            user: Spinlock::new(crate::user_account(0)),
             ruid: AtomicU32::new(0), euid: AtomicU32::new(0),
             suid: AtomicU32::new(0), fsuid: AtomicU32::new(0),
             rgid: AtomicU32::new(0), egid: AtomicU32::new(0),
@@ -147,6 +150,7 @@ impl Creds {
         use core::sync::atomic::Ordering::Relaxed;
         let out = Self {
             user_ns: Spinlock::new(self.user_namespace()),
+            user: Spinlock::new(self.user_account()),
             ruid:  AtomicU32::new(self.ruid.load(Relaxed)),
             euid:  AtomicU32::new(self.euid.load(Relaxed)),
             suid:  AtomicU32::new(self.suid.load(Relaxed)),
@@ -168,6 +172,35 @@ impl Creds {
 
     /// Retain the credential namespace capabilities are interpreted in. # C: O(1)
     pub fn user_namespace(&self) -> NamespaceRef { self.user_ns.lock().clone() }
+
+    /// Retain the canonical resource owner for the current real uid.
+    /// Direct test/setup writes to `ruid` are healed lazily; production
+    /// credential commits refresh the owner eagerly. # C: O(1) steady state
+    pub fn user_account(&self) -> Arc<crate::UserAccount> {
+        let uid = self.ruid.load(Ordering::Acquire);
+        {
+            let account = self.user.lock();
+            if account.uid() == uid { return account.clone(); }
+        }
+        let replacement = crate::user_account(uid);
+        let (old, retained) = {
+            let mut account = self.user.lock();
+            let old = if account.uid() != uid {
+                Some(core::mem::replace(&mut *account, replacement))
+            } else {
+                None
+            };
+            (old, account.clone())
+        };
+        // The last reference removes itself from the global user registry,
+        // whose lock has the same class as the credential slot. Drop only
+        // after releasing that slot so the two gates never nest.
+        drop(old);
+        retained
+    }
+
+    /// Rebind `cred->user` after a real-uid transition. # C: O(log N_users)
+    pub(crate) fn refresh_user_account(&self) { drop(self.user_account()); }
 
     /// Install the namespace of a newly committed credential transition. # C: O(1)
     pub(crate) fn replace_user_namespace(&self, namespace: NamespaceRef) -> NamespaceRef {

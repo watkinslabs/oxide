@@ -25,7 +25,10 @@ pub fn sys_pipe2(args: &SyscallArgs) -> i64 {
     let notification = flags & O_NOTIFICATION_PIPE != 0;
     let cur = match current_task() { Some(c) => c, None => return -(Errno::Ebadf.as_i32() as i64) };
     // SAFETY: running task on this CPU; preempt-off.
-    let fdt = match unsafe { cur.fd_table_ref() } { Some(t) => t.clone(), None => return -(Errno::Ebadf.as_i32() as i64) };
+    let fdt = match unsafe { cur.fd_table_ref() } {
+        Some(t) => t.as_ref(),
+        None => return -(Errno::Ebadf.as_i32() as i64),
+    };
     let inode = match ::fs::pipe::make_pipe_inode() {
         Ok(i) => i,
         Err(e) => return -(e as i64),

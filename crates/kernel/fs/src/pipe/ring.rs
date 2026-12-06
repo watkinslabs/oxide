@@ -58,7 +58,7 @@ pub struct PipeData {
     /// Account this ring's pages are charged to, and how many are charged.
     /// Both halves live here so the release on teardown cannot be booked
     /// against a different user than the charge was.
-    pub(super) owner_uid: u32,
+    pub(super) owner: Arc<sched::UserAccount>,
     pub(super) accounted: AtomicUsize,
 }
 
@@ -68,12 +68,10 @@ impl PipeData {
     /// The size is whatever the per-user ladder allows: the default, the
     /// minimum once the owner is past the soft limit, and no pipe at all once
     /// it is past the hard limit — which is `ENOMEM`, the same refusal the
-    /// reference's failed ring allocation produces. # C: O(N_users)
+    /// reference's failed ring allocation produces. # C: O(1) expected
     pub(super) fn try_new(ino: Ino) -> Result<Self, VfsError> {
-        let (uid, caps) = super::acct::current_account();
-        let pages = pipe_limits::alloc_pages(pipe_limits::charged(uid), caps)
-            .ok_or(VfsError::Enomem)?;
-        pipe_limits::account(uid, 0, pages);
+        let (owner, caps) = super::acct::current_account();
+        let pages = pipe_limits::charge_new(owner.pipe_pages(), caps).ok_or(VfsError::Enomem)?;
         Ok(Self {
             buf: Spinlock::new(PipeBuf::new(pages as usize * pipe_limits::PIPE_PAGE_BYTES as usize)),
             ino,
@@ -81,7 +79,7 @@ impl PipeData {
             readers: AtomicUsize::new(0),
             read_waiters:  WaitList::new(),
             write_waiters: WaitList::new(),
-            owner_uid: uid,
+            owner,
             accounted: AtomicUsize::new(pages as usize),
         })
     }
@@ -367,7 +365,7 @@ static NEXT_PIPE_INO: vfs::pseudo_ino::RegionAllocator
 
 /// `make_pipe_inode()` — a Fifo pseudo-inode backing both ends of an anonymous
 /// pipe. `ENOMEM` once the owner's pipe pages are past the hard limit.
-/// # C: O(N_users)
+/// # C: O(1) expected
 pub fn make_pipe_inode() -> KResult<InodeRef> {
     let ino = NEXT_PIPE_INO.alloc();
     Ok(InodeBuilder::new(ino, mk_mode(FileType::Fifo, 0), default_inode_ops(), Arc::new(PipeFileOps))
@@ -395,13 +393,12 @@ pub fn set_pipe_size(inode: &Inode, requested: usize) -> Result<usize, VfsError>
     let new_pages = (new_cap / pipe_limits::PIPE_PAGE_BYTES as usize) as i64;
     let old_pages = p.accounted.load(Ordering::Acquire) as i64;
     let (_, caps) = super::acct::current_account();
-    pipe_limits::resize_ok(old_pages, new_pages, pipe_limits::charged(p.owner_uid), caps)?;
     let mut g = p.buf.lock();
     if new_cap < g.len { return Err(VfsError::Ebusy); }
+    pipe_limits::resize_charge(p.owner.pipe_pages(), old_pages, new_pages, caps)?;
     g.cap = new_cap;
-    drop(g);
-    pipe_limits::account(p.owner_uid, old_pages, new_pages);
     p.accounted.store(new_pages as usize, Ordering::Release);
+    drop(g);
     Ok(new_cap)
 }
 
@@ -409,13 +406,13 @@ pub fn set_pipe_size(inode: &Inode, requested: usize) -> Result<usize, VfsError>
 /// reserves memory against the pipe without changing the byte ring — the
 /// notification queue's depth. Refused with `EPERM` on the same rungs a
 /// `F_SETPIPE_SZ` growth is, and a refusal leaves the account untouched.
-/// # C: O(N_users)
+/// # C: O(1) expected
 pub fn charge_pipe_pages(inode: &Inode, new_pages: i64) -> Result<(), VfsError> {
     let p = pipe_data(inode).ok_or(VfsError::Einval)?;
+    let _ring = p.buf.lock();
     let old_pages = p.accounted.load(Ordering::Acquire) as i64;
     let (_, caps) = super::acct::current_account();
-    pipe_limits::resize_ok(old_pages, new_pages, pipe_limits::charged(p.owner_uid), caps)?;
-    pipe_limits::account(p.owner_uid, old_pages, new_pages);
+    pipe_limits::resize_charge(p.owner.pipe_pages(), old_pages, new_pages, caps)?;
     p.accounted.store(new_pages as usize, Ordering::Release);
     Ok(())
 }
@@ -423,7 +420,7 @@ pub fn charge_pipe_pages(inode: &Inode, new_pages: i64) -> Result<(), VfsError> 
 /// Release the ring's page charge with the ring itself (`free_pipe_info`).
 impl Drop for PipeData {
     fn drop(&mut self) {
-        pipe_limits::account(self.owner_uid, self.accounted.load(Ordering::Acquire) as i64, 0);
+        pipe_limits::account(self.owner.pipe_pages(), self.accounted.load(Ordering::Acquire) as i64, 0);
     }
 }
 

@@ -42,7 +42,7 @@ pub struct InodeBuilder {
     version:      u64,
     mapping:      Option<Arc<dyn AddressSpaceOps>>,
     file_rmap:    Option<Arc<vmm::FileRmap>>,
-    private:      Arc<dyn Any + Send + Sync>,
+    private:      Option<Arc<dyn Any + Send + Sync>>,
     poll_subs:    Option<Arc<PollSubscribers>>,
     seal_carrier: Option<Arc<dyn SealCarrier>>,
     owner_persist:Option<Arc<dyn OwnerPersist>>,
@@ -57,7 +57,7 @@ impl InodeBuilder {
         InodeBuilder {
             ino, mode, i_op, i_fop, sb: Weak::new(), size: 0, blocks: 0, nlink: None, uid: 0, gid: 0,
             projid: 0, flags: 0, rdev: 0, generation: None, fsid: 0, atime: Timespec64::ZERO, mtime: Timespec64::ZERO, ctime: Timespec64::ZERO, btime: None,
-            version: 0, mapping: None, file_rmap: None, private: Arc::new(()), poll_subs: None, seal_carrier: None,
+            version: 0, mapping: None, file_rmap: None, private: None, poll_subs: None, seal_carrier: None,
             owner_persist: None, link: None, xattrs: None, xattr_account: None,
         }
     }
@@ -79,7 +79,7 @@ impl InodeBuilder {
     pub fn version(mut self, v: u64) -> Self { self.version = v; self }
     pub fn mapping(mut self, m: Arc<dyn AddressSpaceOps>) -> Self { self.mapping = Some(m); self }
     pub fn file_rmap(mut self, rmap: Arc<vmm::FileRmap>) -> Self { self.file_rmap = Some(rmap); self }
-    pub fn private(mut self, p: Arc<dyn Any + Send + Sync>) -> Self { self.private = p; self }
+    pub fn private(mut self, p: Arc<dyn Any + Send + Sync>) -> Self { self.private = Some(p); self }
     pub fn poll_subs(mut self, p: PollSubscribers) -> Self { self.poll_subs = Some(Arc::new(p)); self }
     pub fn poll_subs_arc(mut self, p: Arc<PollSubscribers>) -> Self { self.poll_subs = Some(p); self }
     pub fn seal_carrier(mut self, c: Arc<dyn SealCarrier>) -> Self { self.seal_carrier = Some(c); self }
@@ -142,7 +142,7 @@ impl InodeBuilder {
             i_fsnotify_mask_counts: [const { AtomicU32::new(0) }; 32],
             i_op: self.i_op,
             i_fop: self.i_fop,
-            i_private: self.private,
+            i_private: self.private.unwrap_or_else(|| Arc::new(())),
             i_crypt_info: Spinlock::new(None),
             poll_subs: self.poll_subs,
             seal_carrier: self.seal_carrier,
@@ -173,4 +173,36 @@ impl InodeBuilder {
 
 fn default_nlink(mode: u32) -> u32 {
     if (mode as u16 & crate::types::S_IFMT) == S_IFDIR { 2 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{default_file_ops, default_inode_ops, mk_mode, FileType};
+
+    #[test]
+    fn private_placeholder_is_deferred_until_build() {
+        let builder = InodeBuilder::new(
+            1,
+            mk_mode(FileType::Fifo, 0),
+            default_inode_ops(),
+            default_file_ops(),
+        );
+        assert!(builder.private.is_none());
+    }
+
+    #[test]
+    fn supplied_private_payload_replaces_no_allocation() {
+        let payload = Arc::new(37_u64);
+        let builder = InodeBuilder::new(
+            2,
+            mk_mode(FileType::Fifo, 0),
+            default_inode_ops(),
+            default_file_ops(),
+        )
+        .private(payload.clone());
+        let stored = builder.private.as_ref().expect("private payload");
+        assert_eq!(stored.downcast_ref::<u64>(), Some(&37));
+        assert_eq!(Arc::strong_count(&payload), 2);
+    }
 }
