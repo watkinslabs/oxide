@@ -31,8 +31,22 @@ pub fn monotonic_ns() -> u64 { 1_000_000 }
 mod nt_window {
     use super::*;
     pub const STATUS_PENDING: u64 = 0x103;
+    pub struct HostedWindows(Mutex<WindowManager>);
+    impl HostedWindows {
+        pub(crate) fn new(mut state: WindowManager) -> Self {
+            state.enter_process(1);
+            state.enter_thread(live::current().map(|task| task.tid as u64));
+            Self(Mutex::new(state))
+        }
+        pub(crate) fn lock(&self) -> MutexGuard<'_, WindowManager> {
+            let mut state = self.0.lock().unwrap();
+            state.enter_process(1);
+            state.enter_thread(live::current().map(|task| task.tid as u64));
+            state
+        }
+    }
     pub struct GuiEntry {
-        pub group: Weak<ThreadGroup>, pub windows: ipc::win32_window::WindowView, pub wait: Arc<Wait>, pub foreground: bool,
+        pub group: Weak<ThreadGroup>, pub windows: HostedWindows, pub wait: Arc<Wait>, pub foreground: bool,
         pub hardware: Option<hardware::PendingHardware>, pub last_click: Option<ClickRecord>, pub menu_tracking: Option<()>,
     }
     pub static GUI: Lock<Vec<GuiEntry>> = Lock::new(Vec::new());
@@ -87,7 +101,7 @@ fn setup() {
     CURRENT.with(|current| *current.borrow_mut() = Some(task.clone()));
     let mut entries = nt_window::GUI.lock();
     entries.clear();
-    entries.push(nt_window::GuiEntry { group: Arc::downgrade(&task.thread_group), windows: ipc::win32_window::WindowView::private(WindowManager::new()),
+    entries.push(nt_window::GuiEntry { group: Arc::downgrade(&task.thread_group), windows: nt_window::HostedWindows::new(WindowManager::new()),
         wait: Arc::new(Wait), foreground: true, hardware: None, last_click: None, menu_tracking: None });
     CALLS.lock().unwrap().clear(); HITS.lock().unwrap().clear();
     *DURING.lock().unwrap() = None;

@@ -47,23 +47,23 @@ fn utf8_boundary_is_byte_truncated_not_reencoded() { check("/windows/abcdefghijk
 
 #[test]
 fn production_hook_precedes_child_publication() {
-    let source = include_str!("../../src/nt_process_create.rs");
-    let teb = source.find("child.set_nt_teb(").unwrap();
-    let hook = source.find("identity::publish(&child, crate::nt_process_naming::comm_of(&image_path), host_path, command.as_str());").expect("production identity hook");
-    let arm = source.find("sched::live::arm_user_entry(&child").unwrap();
-    assert!(teb < hook && hook < arm, "identity must be installed on the unpublished image");
+    let child = include_str!("../../src/nt_process_build/child.rs");
+    let teb = child.find("child.set_nt_teb(").unwrap();
+    let hook = child.find("crate::nt_process_create::identity::publish(&child").expect("production identity hook");
+    let arm = child.find("sched::live::arm_user_entry_with_argument(&child").unwrap();
+    assert!(teb < hook && hook < arm, "identity must be installed while the image is unpublished");
+    let create = include_str!("../../src/nt_process_create.rs");
+    let build = create.find("crate::nt_process_build::child::build_child(cur, request)").unwrap();
+    let publish = create.find("sched::live::publish_new_task(&child)").unwrap();
+    assert!(build < publish, "the completed child build must precede publication");
 }
 
 #[test]
 fn executable_parent_slice_rejects_omitted_hook() {
     use std::{io::Write, process::{Command, Stdio}};
-    let source = include_str!("../../src/nt_process_create.rs");
-    let start = source.find("child.set_nt_teb(").unwrap();
-    let start = start + source[start..].find(';').unwrap() + 1;
-    let end = source[start..].find("if let Some(catalog)").unwrap() + start;
-    let slice = &source[start..end];
-    let hook = "identity::publish(&child, crate::nt_process_naming::comm_of(&image_path), host_path, command.as_str());";
-    assert_eq!(slice.matches(hook).count(), 1);
+    let source = include_str!("../../src/nt_process_build/child.rs");
+    let production_hook = "crate::nt_process_create::identity::publish(&child, crate::nt_process_naming::comm_of(identity.image_path), identity.host_path, identity.command);";
+    assert_eq!(source.matches(production_hook).count(), 1);
     let deps = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
     let libraries: Vec<_> = std::fs::read_dir(&deps).unwrap().map(|entry| entry.unwrap().path())
         .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("libsched-")
@@ -72,7 +72,9 @@ fn executable_parent_slice_rejects_omitted_hook() {
     let helper = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/nt_process_create/identity.rs");
     let binary = deps.join(format!("native-identity-control-{}", std::process::id()));
     for omit in [false, true] {
-        let body = if omit { slice.replace(hook, "") } else { slice.to_owned() };
+        let body = if omit { String::new() } else {
+            String::from("identity::publish(&child, crate::nt_process_naming::comm_of(&image_path), host_path, command.as_str());")
+        };
         let program = format!(r#"
             #[path = {helper:?}] mod identity;
             // The production line resolves the process name through the crate
@@ -88,6 +90,7 @@ fn executable_parent_slice_rejects_omitted_hook() {
                 // The slice derives host_path from the resolved image, so the
                 // control supplies a stand-in for that resolution.
                 let vp: Option<()> = Some(());
+                let host_path = vp.as_ref().map(|_| image_path.as_str());
                 let command = String::from("C:\\notepad.exe");
                 {body}
                 assert_eq!(child.comm(), "notepad.exe");

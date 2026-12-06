@@ -68,3 +68,9 @@ fn only_the_real_record_sizes_are_admitted() {
     // An action with no record of its own admits whatever it is asked.
     assert!(record_size_admitted(a::GET_WHEEL_SCROLL_LINES, 0));
 }
+
+#[test]
+fn high_contrast_has_the_native_64_bit_record_shape() {
+    assert_eq!(HIGH_CONTRAST_BYTES, 16);
+    assert_eq!(ipc::win32_sysparams::action::GET_HIGH_CONTRAST, 0x42);
+}

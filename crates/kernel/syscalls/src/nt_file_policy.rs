@@ -282,6 +282,9 @@ pub(crate) const fn file_basic_unsupported_fields(
     (creation != 0 && creation != -1) || (change != 0 && change != -1)
 }
 
+// Standalone path-inclusion tests compile this policy owner without the NT
+// call sites that consume the shared mapper.
+#[allow(unused_imports)]
 pub(crate) use crate::nt_file_status::status_from_errno;
 
 const STATUS_CANCEL_NOT_FOUND: u64 = 0xc000_0225;

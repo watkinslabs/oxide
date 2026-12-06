@@ -3,7 +3,8 @@
 //! acts on belongs to the owner or to the decoder beside it.
 use alloc::vec::Vec;
 use ipc::win32_sysparams::{parameters, Request, StructWrite, LOGFONTW_BYTES};
-use super::{carrier, decode, record_size_admitted, Call, Carrier, MAX_PATH_UNITS, SYSTEM_PARAMETERS_INFO};
+use super::{carrier, decode, record_size_admitted, Call, Carrier, HIGH_CONTRAST_BYTES,
+            MAX_PATH_UNITS, SYSTEM_PARAMETERS_INFO};
 
 /// Dots per inch every unscaled system-parameter answer is quoted at.
 const DEFAULT_DPI: u32 = 96;
@@ -44,11 +45,26 @@ fn perform_at(call: Call, dpi: u32) -> u64 {
             |pointer| uaccess::get_user_u32(pointer).ok(),
             |pointer, size| crate::nt_native_gdi::begin_nonclient_at(pointer, size, dpi)).unwrap_or(FALSE);
     }
+    if call.action == ipc::win32_sysparams::action::GET_HIGH_CONTRAST {
+        return high_contrast(call);
+    }
     if let Some(result) = window_owned(call) { return result; }
     let pointer = call.ptr != 0;
     let request = parameters().lock().read(call.action, dpi, pointer);
     if request != Request::Refused { return answer(call, dpi, request); }
     apply(call, dpi)
+}
+
+/// Wine's native `SPI_GETHIGHCONTRAST`: accept the caller-sized x64 record,
+/// report that high-contrast mode is off, and return no default scheme.
+/// # C: O(1), twelve-byte usercopy
+fn high_contrast(call: Call) -> u64 {
+    if call.ptr == 0 || uaccess::get_user_u32(call.ptr).ok() != Some(HIGH_CONTRAST_BYTES) {
+        return FALSE;
+    }
+    let Some(tail) = call.ptr.checked_add(4) else { return FALSE; };
+    if uaccess::copy_to_user(tail, &[0; 12]).is_err() { return FALSE; }
+    TRUE
 }
 
 /// The settings the window owner already holds. Duplicating them here would

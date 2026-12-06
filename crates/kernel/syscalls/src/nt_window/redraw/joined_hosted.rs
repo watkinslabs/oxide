@@ -1,5 +1,5 @@
 //! Joined canonical paint, redraw and Send execution; only the scheduler and the window procedure are hosted.
-#![allow(dead_code, unused_imports, unexpected_cfgs)]
+#![allow(dead_code, unused_imports, unused_mut, unexpected_cfgs)]
 extern crate alloc;
 extern crate self as sched;
 pub use ipc::{win32_sysparams,win32_gdi,win32_imc,win32_window};
@@ -68,12 +68,16 @@ thread_local!{static DEADLINE:Cell<Option<std::time::Instant>>=const{Cell::new(N
 pub mod live {
     use super::*;
     pub struct WaitList;
-    impl WaitList {pub fn wake_all(&self){}}
-    pub fn current()->Option<&'static Task>{CURRENT.with(Cell::get)}
+    impl WaitList {pub(crate) fn wake_all(&self){}}
+    pub(crate) fn current()->Option<&'static Task>{CURRENT.with(Cell::get)}
     pub unsafe fn wait_event_uninterruptible(_: &WaitList,ready:impl Fn()->bool){
         assert!(std::time::Instant::now()<DEADLINE.with(|d|d.get().unwrap()),"hosted GUI wait made no progress");
         let end=std::time::Instant::now()+std::time::Duration::from_secs(5);
         while !ready(){assert!(std::time::Instant::now()<end,"hosted sender failed to wake");std::thread::yield_now();}
+    }
+    pub unsafe fn wait_event_uninterruptible_until(list:&WaitList,deadline_ns:u64,now:fn()->u64,ready:impl Fn()->bool){
+        if deadline_ns!=0&&now()>=deadline_ns{return;}
+        unsafe{wait_event_uninterruptible(list,ready)}
     }
 }
 static CALLS:Mutex<Vec<(u64,u64,u64,u64,u64)>>=Mutex::new(Vec::new());
@@ -89,7 +93,18 @@ mod nt_user_callback {
 }}
 fn hook_deliver_queued(_: &ipc::win32_hook::Hook,_:HookNotification)->u64{panic!("queued hooks belong to the send boundary fixture")}
 mod winproc {
-    #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum MessageType{Unicode}
+    pub struct UserMemory;
+    pub mod cross{
+        #[derive(Clone,Debug,Default,Eq,PartialEq)]
+        pub struct Marshalled{pub bytes:alloc::vec::Vec<u8>,pub reply:usize,pub extra:Option<alloc::vec::Vec<u8>>,pub ansi:bool}
+        #[derive(Clone,Debug,Eq,PartialEq)]pub enum Marshal{Plain,Packed(Marshalled)}
+        pub(crate) fn marshal(_: &mut super::UserMemory,_:u32,_:u64,_:u64,_:bool,_:impl FnOnce(u32)->u64)->Result<Marshal,()>{Ok(Marshal::Plain)}
+        pub(crate) fn unmarshal(_: &mut super::UserMemory,_:&Marshalled,_:&mut[u8],_:u64,_:u32,_:u64,_:u64)->bool{true}
+    }
+    pub(crate) fn call_packed(_:u64,_:u32,_:u64,_:&[u8],_:usize,_:Option<&[u8]>,_:bool)->(u64,alloc::vec::Vec<u8>){
+        unreachable!("the joined redraw fixture has one process")
+    }
+    #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum MessageType{Unicode,OtherProcess}
     #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum CharMapping{SendMessage,RecvMessage}
     pub enum LParam<'a>{Value(u64),Kernel(&'a mut [u8])}
     #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub struct CallKind{pub message:MessageType,pub same_thread:bool,pub mapping:CharMapping,pub ansi_dst:bool}
@@ -163,18 +178,21 @@ static SERIAL:Mutex<()>=Mutex::new(());
 fn setup()->Arc<thread_group::ThreadGroup>{
     *GDI.lock().unwrap()=win32_gdi::GdiManager::new();
     let group=Arc::new(thread_group::ThreadGroup);
-    let mut state=win32_window::WindowManager::new();
-    let root=state.create(2,None,0x1234).unwrap();
-    let child=state.create(2,Some(root),0x2345).unwrap();
-    assert_eq!((root.raw(),child.raw()),(1,2));
-    for id in [root,child] {
-        state.set_visible(id,true).unwrap();
-        state.set_window_styles(id,0x10000000,0).unwrap();
-        state.set_rect(id,win32_window::WindowRect{left:0,top:0,right:10,bottom:10}).unwrap();
-        state.invalidate(id,None).unwrap();
+    let windows=win32_window::WindowView::private(win32_window::WindowManager::new());
+    {
+        let mut state=windows.lock();
+        let root=state.create(2,None,0x1234).unwrap();
+        let child=state.create(2,Some(root),0x2345).unwrap();
+        assert_eq!((root.raw(),child.raw()),(1,2));
+        for id in [root,child] {
+            state.set_visible(id,true).unwrap();
+            state.set_window_styles(id,0x10000000,0).unwrap();
+            state.set_rect(id,win32_window::WindowRect{left:0,top:0,right:10,bottom:10}).unwrap();
+            state.invalidate(id,None).unwrap();
+        }
     }
     *GUI.lock()=vec![nt_window::GuiEntry{group:Arc::downgrade(&group),sent:send::Queue::new(),
-        wait:Arc::new(live::WaitList),redraw:redraw::Queue::new(),paint_callbacks:paint_callbacks::Queue::new(),windows:win32_window::WindowView::private(state)}];
+        wait:Arc::new(live::WaitList),redraw:redraw::Queue::new(),paint_callbacks:paint_callbacks::Queue::new(),windows}];
     CALLS.lock().unwrap().clear();group
 }
 

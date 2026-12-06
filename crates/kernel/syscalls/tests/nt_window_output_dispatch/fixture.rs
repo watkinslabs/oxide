@@ -21,6 +21,8 @@ mod sched{
     pub mod task{#[derive(Eq,PartialEq)]pub enum WaitOutcome{Ready,TimedOut,Interrupted}}
     pub mod live{
         use super::*;
+        #[derive(Default)]pub struct WaitList;
+        impl WaitList{pub(crate) fn wake_all(&self){}}
         pub fn current()->Option<Arc<Task>>{CURRENT.with(|c|c.borrow().clone())}
         pub unsafe fn wait_event_interruptible_until(_: &Arc<Wait>,_:u64,_:impl Fn()->u64,mut ready:impl FnMut()->bool)->task::WaitOutcome{
             assert!(crate::nt_window::GUI.unlocked(),"GetMessage waited with GUI locked");
@@ -152,7 +154,11 @@ mod nt_window{
     mod drag{pub fn mark_idle_for_current(){}}
     mod icon_display{pub fn installed_current(_:u64){panic!("icons not covered by this fixture")}}
     mod families{pub fn help_context_for_current(_:u64)->u32{panic!("help not covered by this fixture")}}
-    mod message_queue{pub mod modal_live{pub fn next_message(_:ipc::win32_window::MessageFilter,_:Option<i32>)->Option<ipc::win32_window::WinMessage>{panic!("modal retrieval not covered by this fixture")}}}
+    mod message_queue{
+        pub(crate) enum PostError{SyncOnly,NoWindow,QueueFull}
+        pub(crate) fn post_message_current(_:u64,_:u32,_:u64,_:u64)->Result<(),PostError>{panic!("posted messages not covered by this fixture")}
+        pub mod modal_live{pub fn next_message(_:ipc::win32_window::MessageFilter,_:Option<i32>)->Option<ipc::win32_window::WinMessage>{panic!("modal retrieval not covered by this fixture")}}
+    }
     mod scroll{pub mod track_live{
         pub fn track_nonclient(_:u64,_:i32,_:u64){panic!("scroll tracking not covered by this fixture")}
         pub fn nonclient_hover(_:u64,_:i32,_:bool,_:u64){panic!("scroll tracking not covered by this fixture")}}}
@@ -177,6 +183,7 @@ mod nt_window{
     mod release{include!(concat!(env!("CARGO_MANIFEST_DIR"),"/src/nt_window/release.rs"));}
     mod paint_callbacks{pub fn cancel_window_current(_:u64){}}
     fn clipboard_forget_window(_:WindowId){}
+    fn clipboard_release_owner(_:WindowId){}
     mod control_color{pub fn for_current(_:u64,_:u32,_:u64)->Option<u64>{None}}
     mod erase_background{pub mod kernel{pub fn for_current(_:u32,_:u64,_:u64)->Option<u64>{None}}}
     mod desktop{pub fn resolve_for_current()->Option<u32>{Some(crate::set_cursor_fixture::desktop())}

@@ -151,6 +151,7 @@ pub(crate) fn is_debugged(task: &Arc<Task>) -> bool { obj::debug_object(&task.th
 /// Report a first- or second-chance exception and wait until a debugger
 /// continues it; the continuation status, or `None` when not debugged.
 /// # C: O(1) plus the wait; # Sleeps: yes
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn exception(task: &Arc<Task>, record: &[u8], first: bool) -> Option<u32> {
     if obj::debug_object(&task.thread_group).is_none() { return None; }
     let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap_or([0; 4]));

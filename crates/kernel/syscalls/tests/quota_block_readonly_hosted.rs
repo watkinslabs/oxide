@@ -63,11 +63,11 @@ fn sb_with_dev(id: &str, s_dev: u64) -> Arc<vfs::SuperBlock> {
     vfs::SuperBlock::new(Arc::new(BlockType), Arc::new(BlockOps), 0x5155_2A10, s_dev, 4096, id.into(), Arc::new(()))
 }
 
-fn resolved_block_path(inode_sb: &Arc<vfs::SuperBlock>, rdev: u32) -> vfs::VfsPath {
+fn resolved_block_path(inode_sb: &Arc<vfs::SuperBlock>, kdev: u32) -> vfs::VfsPath {
     let ino = vfs::InodeBuilder::new(0x2A1, vfs::mk_mode(vfs::FileType::BlockDev, 0o660),
         vfs::default_inode_ops(), vfs::default_file_ops())
         .sb(Arc::downgrade(inode_sb))
-        .rdev(rdev)
+        .rdev(vfs::new_encode_dev(kdev))
         .build();
     let d = vfs::Dentry::new(None, "quota-block-readonly-hosted".into(), Arc::clone(&ino));
     vfs::VfsPath::new(0, d, ino, None).unwrap()
