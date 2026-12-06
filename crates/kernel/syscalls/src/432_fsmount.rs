@@ -17,8 +17,12 @@ use crate::fsmount_common::*;
 /// fd holding it.
 /// # C: O(1)
 pub fn sys_fsmount(args: &SyscallArgs) -> i64 {
+    let flags = match fsmount_abi::admit_flags(args.a1) {
+        Ok(flags) => flags,
+        Err(e) => return -(e.as_i32() as i64),
+    };
     let caps = sample_caps();
-    let admitted = match fsmount_abi::admit(args.a1, args.a2, caps) {
+    let admitted = match fsmount_abi::admit_after_flags(flags, args.a2, caps) {
         Ok(a)  => a,
         Err(e) => return -(e.as_i32() as i64),
     };

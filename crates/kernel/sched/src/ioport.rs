@@ -16,9 +16,12 @@ pub mod arch;
 pub mod bitmap;
 pub mod ladder;
 
-pub use apply::{inherit, ioperm, iopl, recompute_flag};
+pub use apply::{inherit, ioperm, ioperm_admitted, iopl, iopl_admitted, recompute_flag};
 pub use bitmap::{IoBitmap, IO_BITMAP_BITS, IO_BITMAP_BYTES, IO_BITMAP_LONGS};
-pub use ladder::{ioperm_check, iopl_check, IoplAction, IOPL_MAX};
+pub use ladder::{
+    ioperm_check, ioperm_privilege, ioperm_range, iopl_check, iopl_level,
+    iopl_transition, IoplAction, IOPL_MAX,
+};
 
 #[cfg(test)]
 mod tests;

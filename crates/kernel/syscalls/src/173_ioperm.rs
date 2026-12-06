@@ -19,8 +19,14 @@ use syscall::errno::Errno;
 /// # C: O(num)
 /// # Ctx: process
 pub fn sys_ioperm(args: &SyscallArgs) -> i64 {
+    if let Err(e) = sched::ioport::ioperm_range(args.a0, args.a1) {
+        return -(e.as_i32() as i64);
+    }
     let Some(cur) = sched::live::current() else { return -(Errno::Einval.as_i32() as i64) };
     let turn_on = (args.a2 as i32) != 0;
-    let capable = crate::perm_common::capable(&cur, sched::cap::SYS_RAWIO);
-    sched::ioport::ioperm(&cur, args.a0, args.a1, turn_on, capable)
+    let capable = !turn_on || crate::perm_common::capable(&cur, sched::cap::SYS_RAWIO);
+    if let Err(e) = sched::ioport::ioperm_privilege(turn_on, capable) {
+        return -(e.as_i32() as i64);
+    }
+    sched::ioport::ioperm_admitted(&cur, args.a0, args.a1, turn_on)
 }

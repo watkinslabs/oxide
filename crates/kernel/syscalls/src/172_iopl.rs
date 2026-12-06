@@ -9,6 +9,7 @@
 
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
+use core::sync::atomic::Ordering;
 
 /// `SYSCALL_DEFINE1(iopl, unsigned int, level)` — grant or drop access to the
 /// whole 65536-port space for this thread.
@@ -20,8 +21,16 @@ use syscall::errno::Errno;
 /// # C: O(1)
 /// # Ctx: process
 pub fn sys_iopl(args: &SyscallArgs) -> i64 {
+    let level = match sched::ioport::iopl_level(args.a0 as u32) {
+        Ok(level) => level,
+        Err(e) => return -(e.as_i32() as i64),
+    };
     let Some(cur) = sched::live::current() else { return -(Errno::Einval.as_i32() as i64) };
-    let level = args.a0 as u32;
-    let capable = crate::perm_common::capable(&cur, sched::cap::SYS_RAWIO);
-    sched::ioport::iopl(&cur, level, capable)
+    let old = cur.security.iopl_emul.load(Ordering::Relaxed);
+    let capable = level <= old || crate::perm_common::capable(&cur, sched::cap::SYS_RAWIO);
+    let action = match sched::ioport::iopl_transition(level, old, capable) {
+        Ok(action) => action,
+        Err(e) => return -(e.as_i32() as i64),
+    };
+    sched::ioport::iopl_admitted(&cur, action)
 }

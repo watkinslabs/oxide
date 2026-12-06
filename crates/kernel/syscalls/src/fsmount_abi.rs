@@ -79,6 +79,36 @@ pub struct Admitted {
     pub attrs:     u64,
 }
 
+/// The flag-word decision made before privilege is sampled.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct AdmittedFlags {
+    cloexec: bool,
+    namespace: bool,
+}
+
+/// First `do_fsmount` rung: reject unknown request flags before capability
+/// walks or filesystem-context lookup. # C: O(1)
+pub fn admit_flags(flags: u64) -> Result<AdmittedFlags, Errno> {
+    if flags & !FSMOUNT_FLAGS_VALID != 0 { return Err(Errno::Einval); }
+    Ok(AdmittedFlags {
+        cloexec: flags & FSMOUNT_CLOEXEC != 0,
+        namespace: flags & FSMOUNT_NAMESPACE != 0,
+    })
+}
+
+/// Remaining `do_fsmount` rungs after [`admit_flags`] succeeds.
+pub fn admit_after_flags(flags: AdmittedFlags, attr_flags: u64, caps: FsmountCaps)
+    -> Result<Admitted, Errno>
+{
+    if !caps.holds(privilege_for(flags.namespace)) { return Err(Errno::Eperm); }
+    if attr_flags & !FSMOUNT_ATTRS_VALID != 0 { return Err(Errno::Einval); }
+    match attr_flags & MOUNT_ATTR__ATIME {
+        MOUNT_ATTR_RELATIME | MOUNT_ATTR_NOATIME | MOUNT_ATTR_STRICTATIME => {}
+        _ => return Err(Errno::Einval),
+    }
+    Ok(Admitted { cloexec: flags.cloexec, namespace: flags.namespace, attrs: attr_flags })
+}
+
 /// `do_fsmount`'s prologue, in the reference's ORDER.
 ///
 /// The flag word is validated BEFORE any privilege test, so a malformed call
@@ -89,15 +119,7 @@ pub struct Admitted {
 /// unknown-bit mask alone would accept `NOATIME|STRICTATIME`.
 /// # C: O(1)
 pub fn admit(flags: u64, attr_flags: u64, caps: FsmountCaps) -> Result<Admitted, Errno> {
-    if flags & !FSMOUNT_FLAGS_VALID != 0 { return Err(Errno::Einval); }
-    let namespace = flags & FSMOUNT_NAMESPACE != 0;
-    if !caps.holds(privilege_for(namespace)) { return Err(Errno::Eperm); }
-    if attr_flags & !FSMOUNT_ATTRS_VALID != 0 { return Err(Errno::Einval); }
-    match attr_flags & MOUNT_ATTR__ATIME {
-        MOUNT_ATTR_RELATIME | MOUNT_ATTR_NOATIME | MOUNT_ATTR_STRICTATIME => {}
-        _ => return Err(Errno::Einval),
-    }
-    Ok(Admitted { cloexec: flags & FSMOUNT_CLOEXEC != 0, namespace, attrs: attr_flags })
+    admit_after_flags(admit_flags(flags)?, attr_flags, caps)
 }
 
 /// Which privilege `flags` selects. # C: O(1)
