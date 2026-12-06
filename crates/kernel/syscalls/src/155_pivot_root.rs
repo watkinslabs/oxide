@@ -111,7 +111,6 @@ fn current_root() -> Option<vfs::mount::PivotRoot> {
 /// arguments are interpreted against cwd.
 /// # C: O(N_mounts)
 pub fn sys_pivot_root(args: &SyscallArgs) -> i64 {
-    if sched::live::current().is_none() { return -(Errno::Esrch.as_i32() as i64); }
     let mut ops = KernelPivotOps {
         new_raw: args.a0, old_raw: args.a1,
         new_path: None, old_path: None, new_mountpoint: None,
