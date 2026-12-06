@@ -1,0 +1,134 @@
+# Wine conformance matrix
+
+Status: PARTIAL 2026-12-06. Suite: Wine conformance tests (Wine 11.16), x86_64 PE, per-unit timeout 120s, 4 modules in parallel. oxide = one headless gnome boot (SMP 4, 6G), native PE start, image gnome-x86_64 with oxide-wine 11.16 release; baseline = the same Wine 11.16 build on host Linux 6.19 (Xvfb). Harness: `make winetest-x86`. Raw logs: /home/nd/oxide/lane-scratch/F1687/run/{oxide,baseline,measured,boot}.
+
+## 0
+
+Coverage of this run. The boot was cut early by operator decision; 93 of 233 units have full oxide output.
+
+| Module | Units | oxide data | baseline pass |
+|---|---|---|---|
+| ntdll, kernel32, kernelbase, advapi32 | 78 | full output, every unit | see §1 |
+| user32 | 4 of 24 | full output for 4 units; rest not measured | 19/24 |
+| gdi32 | 4 of 14 | full output for 4 units; rest not measured | 14/14 |
+| ole32 | 7 of 14 | full output for 7 units; rest not measured | 14/14 |
+| oleaut32, shell32, comctl32, comdlg32, rpcrt4, shlwapi | 0 | NOT MEASURED: ran under `cmd.exe /c` redirection, which exits 6 on oxide before starting the unit (KI-1877) | 10/10, 13/19, 29/29, 5/5, 6/6, 10/11 |
+| msvcrt, ucrtbase, version | 0 | NOT MEASURED: first `wtrun.exe` build passed `hStdInput=INVALID_HANDLE_VALUE`; oxide CreateProcess refuses it (error 87, KI-1877) | 13/13, 8/8, 2/2 |
+
+Why output capture needed a runner: a PE started directly from a Unix shell has no standard handles bound to the shell's descriptors (KI-1419), so a Unix redirect captures nothing. `tools/winetest/wtrun.c` starts each unit with a log file as its standard output/error (parent-supplied handles) and enforces the deadline; that path works on oxide. Exit-code-only data from the first pass is not usable (cmd exit 6 / runner exit 125 for every unit) and is excluded.
+
+## 1
+
+Per module, measured units only (baseline restricted to the same units). Outcome per unit: pass = exit 0 + summary; fail = failed checks; crash = no parent summary or abnormal exit; timeout = per-unit deadline; not-run = never reached.
+
+| Module | Units | oxide pass | fail | crash | timeout | not-run | oxide failed checks | base pass | fail | crash | timeout | base failed checks | oxide pass % | base pass % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ntdll | 27 | 8 | 9 | 7 | 3 | 0 | 1411 | 22 | 4 | 1 | 0 | 60 | 30% | 81% |
+| kernel32 | 33 | 7 | 13 | 8 | 5 | 0 | 3031 | 26 | 7 | 0 | 0 | 130 | 21% | 79% |
+| kernelbase | 6 | 4 | 2 | 0 | 0 | 0 | 70 | 6 | 0 | 0 | 0 | 0 | 67% | 100% |
+| advapi32 | 12 | 8 | 1 | 3 | 0 | 0 | 123 | 11 | 1 | 0 | 0 | 18 | 67% | 92% |
+| user32 | 4 | 1 | 2 | 1 | 0 | 0 | 183 | 4 | 0 | 0 | 0 | 0 | 25% | 100% |
+| gdi32 | 4 | 0 | 3 | 0 | 1 | 0 | 1711 | 4 | 0 | 0 | 0 | 0 | 0% | 100% |
+| ole32 | 7 | 3 | 2 | 2 | 0 | 0 | 64 | 7 | 0 | 0 | 0 | 0 | 43% | 100% |
+| **total** | 93 | 31 | 32 | 21 | 9 | 0 | 6593 | 80 | 12 | 1 | 0 | 208 | 33% | 86% |
+
+Checks executed: oxide 8846109 / baseline 12407814.
+
+## 2
+
+Oxide-only failures, ranked (61 units; lost units first, then by excess failed checks; top 60).
+
+| # | Unit | oxide | base | +failed checks | files (+fails) | first oxide failure |
+|---|---|---|---|---|---|---|
+| 1 | advapi32:crypt | crash | pass | 0 |  |  |
+| 2 | advapi32:registry | crash | fail | 0 |  | registry.c:1500: Test failed: Could not create key, got 5 |
+| 3 | advapi32:service | crash | pass | 0 |  |  |
+| 4 | gdi32:bitmap | timeout | pass | 0 | bitmap.c:19443 | bitmap.c:561: Test failed: GetDIBits didn't fill in the BITMAPCOREHEADER structure properly |
+| 5 | kernel32:change | crash | pass | 0 | change.c:7 | change.c:81: Test failed: Missed notification |
+| 6 | kernel32:debugger | timeout | pass | 0 | debugger.c:21 | debugger.c:1461: Test failed: dwDebugEventCode = -1 |
+| 7 | kernel32:fiber | crash | pass | 0 |  |  |
+| 8 | kernel32:file | timeout | fail | 0 | file.c:4052 | file.c:346: Test failed: couldn't change attributes on file |
+| 9 | kernel32:heap | crash | pass | 0 |  |  |
+| 10 | kernel32:loader | timeout | fail | 0 |  | loader.c:1503: Test failed: loading failed err 193 |
+| 11 | kernel32:module | crash | fail | 0 | module.c:64 | module.c:425: Test failed: Expected ERROR_FILE_INVALID, got 6 |
+| 12 | kernel32:pipe | crash | pass | 0 |  |  |
+| 13 | kernel32:process | timeout | pass | 0 | process.c:663 | process.c:694: Test failed: StartupInfoA:dwFlags expected 1, but got 0 |
+| 14 | kernel32:resource | crash | pass | 0 | resource.c:64 | resource.c:442: Test failed: MajorVersion wrong |
+| 15 | kernel32:sync | crash | fail | 0 |  | sync.c:3042: Test failed: got 0xc000000d |
+| 16 | kernel32:thread | timeout | fail | 0 | thread.c:2 | thread.c:2377: Test succeeded inside todo block: for info 16 expected STATUS_ACCESS_DENIED, got c0000022 (ret_len 0) |
+| 17 | kernel32:virtual | crash | pass | 0 | virtual.c:3810 | virtual.c:4567: Test failed: *p = deadbeef, expected 0 |
+| 18 | ntdll:alpc | crash | pass | 0 | alpc.c:12 | alpc.c:389: Test failed: Got unexpected status 0xc000001c. |
+| 19 | ntdll:file | crash | fail | 0 | file.c:248 | file.c:5051: Test failed: expected STATUS_OBJECT_TYPE_MISMATCH, got 0xc000000d |
+| 20 | ntdll:info | crash | pass | 0 | info.c:694 | info.c:667: Test failed: extended 1: i 0 (L"services.exe"): Unexpected TID low bits: 0000000000001139 |
+| 21 | ntdll:pipe | crash | pass | 0 | pipe.c:1 | pipe.c:291: Test failed: NtQueryInformationFile returned 0 |
+| 22 | ntdll:rtl | crash | pass | 0 | rtl.c:1 | rtl.c:237: Test failed: RtlQueryProcessDebugInformation returned 0 |
+| 23 | ntdll:sync | timeout | pass | 0 | sync.c:3 | sync.c:161: Test failed: NtSetEventBoostPriority failed: c000001c |
+| 24 | ntdll:thread | timeout | pass | 0 | thread.c:1 | thread.c:122: Test failed: Got unexpected dbg_hidden 0. |
+| 25 | ntdll:threadpool | timeout | fail | 0 | threadpool.c:174 | threadpool.c:243: Test failed: WaitForSingleObject returned 258 |
+| 26 | ntdll:virtual | crash | pass | 0 | virtual.c:27 | virtual.c:154: Test failed: NtAllocateVirtualMemory returned address: 00007F901CCD0000 |
+| 27 | ole32:compobj | crash | pass | 0 | compobj.c:12 | compobj.c:1527: Test failed: RegCreateKeyEx returned 5 |
+| 28 | ole32:marshal | crash | pass | 0 | marshal.c:1 | marshal.c:160: Test failed: CoCreateInstance failed with error 0x8000ffff |
+| 29 | user32:class | crash | pass | 0 | class.c:158 | class.c:1162: Test failed: expected 0, got 80 |
+| 30 | kernel32:locale | fail | pass | 2826 | locale.c:2826 | locale.c:2298: Test failed: 12: got CSTR_LESS_THAN, expected CSTR_GREATER_THAN |
+| 31 | gdi32:dc | fail | pass | 1102 | dc.c:1102 | dc.c:48: Test failed: wrong color 00345678 |
+| 32 | ntdll:om | fail | pass | 897 | om.c:897 | om.c:124: Test failed: NtOpenMutant should have failed with STATUS_OBJECT_TYPE_MISMATCH got(00000000) |
+| 33 | gdi32:brush | fail | pass | 591 | brush.c:591 | brush.c:64: Test failed: GetObject on solid white brush failed, error=203 |
+| 34 | user32:clipboard | fail | pass | 174 | clipboard.c:160 | clipboard.c:441: Test failed: wrong format name "" |
+| 35 | ntdll:directory | fail | pass | 144 | directory.c:144 | directory.c:324: Test failed: wrong result 22 L"wbem" L"atl.dll" |
+| 36 | ntdll:wow64 | fail | fail | 137 | wow64.c:137 | wow64.c:318: Test failed: current: wrong win32 entry 0000000000000000 / 00000001401EE430 |
+| 37 | ntdll:reg | fail | pass | 129 | reg.c:129 | reg.c:390: Test failed: Expected STATUS_ACCESS_VIOLATION, got: 0xc000000d |
+| 38 | advapi32:security | fail | pass | 123 | security.c:119 | security.c:5761: Test failed: 1: expected 0x120089, got 0x20003 |
+| 39 | kernel32:mailslot | fail | pass | 82 | mailslot.c:82 | mailslot.c:59: Test failed: error should be ERROR_INVALID_NAME |
+| 40 | kernelbase:process | fail | pass | 67 | process.c:67 | process.c:82: Test failed: CreateFile failed (32) |
+| 41 | ole32:dragdrop | fail | pass | 56 | dragdrop.c:56 | dragdrop.c:414: Test failed: unexpected call DS_GiveFeedback instead of DT_DragEnter |
+| 42 | ntdll:time | fail | fail | 51 | time.c:51 | time.c:127: Test failed: expected STATUS_ACCESS_VIOLATION, got c000000d |
+| 43 | ntdll:path | fail | pass | 36 | path.c:36 | path.c:736: Test failed: 3: got 0 / c0000033 for (null) + L"\\??\\C:\\\\\\windows\\system32\\kernel32.dll" |
+| 44 | kernel32:actctx | fail | pass | 34 | actctx.c:34 | actctx.c:4354: Test failed: tests[0] (0000000000000001 0x0000): expected error 0, got 14001 |
+| 45 | kernel32:time | fail | pass | 32 | time.c:32 | time.c:262: Test failed: GetTimeZoneInformation failed |
+| 46 | kernel32:volume | fail | pass | 22 | volume.c:22 | volume.c:186: Test succeeded inside todo block: got error 3 |
+| 47 | gdi32:clipping | fail | pass | 18 | clipping.c:18 | clipping.c:36: Test failed: CreateWindow failed |
+| 48 | kernel32:directory | fail | pass | 10 | directory.c:10 | directory.c:234: Test failed: CreateDirectoryA(C:\users\root\AppData\Local\Temp\Please Remove Me?): ret=1 err=183 |
+| 49 | kernel32:path | fail | fail | 9 | path.c:9 | path.c:233: Test failed: GetShortPathNAmeA did not return an 8.3 path |
+| 50 | user32:combo | fail | pass | 9 | combo.c:9 | combo.c:798: Test failed: Test 2, expected list height to be 0, got 16 |
+| 51 | ole32:clipboard | fail | pass | 8 | clipboard.c:8 | clipboard.c:912: Test failed: IDataObject_GetData failed with error 0x80040064 |
+| 52 | ntdll:atom | fail | pass | 7 | atom.c:7 | atom.c:474: Test failed: ok strings |
+| 53 | kernel32:profile | fail | pass | 4 | profile.c:4 | profile.c:559: Test failed: Expected FALSE, got 1 |
+| 54 | ntdll:change | fail | pass | 4 | change.c:4 | change.c:118: Test failed: information wrong |
+| 55 | kernel32:console | fail | pass | 3 | console.c:3 | console.c:6230: Test failed: Opening ConIn |
+| 56 | kernelbase:sync | fail | pass | 3 | sync.c:3 | sync.c:198: Test failed: NtQueryTimerResolution() failed (c000001c) |
+| 57 | kernel32:atom | fail | pass | 2 | atom.c:2 | atom.c:198: Test failed: wrong error conditions 6 for 0 |
+| 58 | kernel32:drive | fail | pass | 2 | drive.c:2 | drive.c:166: Test failed: GetDiskFreeSpaceA error 2 |
+| 59 | kernel32:environ | fail | pass | 2 | environ.c:2 | environ.c:78: Test failed: Failed to retrieve environment variable USERPROFILE, error 203 |
+| 60 | kernel32:power | fail | pass | 1 | power.c:1 | power.c:34: Test failed: expected TRUE |
+
+## 3
+
+Oxide-only units per module.
+
+| Module | lost (crash/timeout/not-run) | failing | units |
+|---|---|---|---|
+| kernel32 | 13 | 13 | change(crash) debugger(timeout) fiber(crash) file(timeout) heap(crash) loader(timeout) module(crash) pipe(crash) process(timeout) resource(crash) sync(crash) thread(timeout) virtual(crash) locale(fail) mailslot(fail) actctx(fail) time(fail) volume(fail) directory(fail) path(fail) profile(fail) console(fail) atom(fail) drive(fail) environ(fail) power(fail) |
+| ntdll | 9 | 9 | alpc(crash) file(crash) info(crash) pipe(crash) rtl(crash) sync(timeout) thread(timeout) threadpool(timeout) virtual(crash) om(fail) directory(fail) wow64(fail) reg(fail) time(fail) path(fail) atom(fail) change(fail) env(fail) |
+| advapi32 | 3 | 1 | crypt(crash) registry(crash) service(crash) security(fail) |
+| gdi32 | 1 | 3 | bitmap(timeout) dc(fail) brush(fail) clipping(fail) |
+| ole32 | 2 | 2 | compobj(crash) marshal(crash) dragdrop(fail) clipboard(fail) |
+| user32 | 1 | 2 | class(crash) clipboard(fail) combo(fail) |
+| kernelbase | 0 | 2 | process(fail) sync(fail) |
+
+## 4
+
+Oxide-only failure groups (ledger), ranked by lost units then excess failed checks.
+
+| Rank | KI | Group | Lost units | Main evidence |
+|---|---|---|---|---|
+| 1 | KI-1871 | process/thread/debug | 7 | kernel32 process/debugger/thread, ntdll thread/threadpool timeouts; ntdll info/rtl crash |
+| 2 | KI-1870 | virtual memory/heap/fiber | 4 | ntdll+kernel32 virtual, heap, fiber crash |
+| 3 | KI-1873 | registry/security/COM activation | 5 | advapi32 registry/service/crypt, ole32 compobj/marshal crash; key create error 5 |
+| 4 | KI-1872 | pipes/mailslots/change notification | 3 | ntdll+kernel32 pipe, kernel32 change crash |
+| 5 | KI-1868 | NT status ladder | 1 | om +897, reg +129, directory +144, time +51 |
+| 6 | KI-1869 | unimplemented NT services | 2 | NtSetEventBoostPriority, NtQueryTimerResolution, ALPC (c000001c) |
+| 7 | KI-1874 | loader/module/resource/actctx | 3 | loader timeout err 193, module/resource crash |
+| 8 | KI-1876 | GDI/USER | 2 | gdi32 dc +1102, brush +591, bitmap timeout; user32 class crash |
+| 9 | KI-1875 | locale/time/env/volume | 0 | locale +2826, GetTimeZoneInformation fails, USERPROFILE unset |
+| 10 | KI-1877 | process start std handles, cmd /c | harness | CreateProcess stdin=INVALID_HANDLE_VALUE -> 87; cmd /c exit 6 |
+| — | KI-1878 | coverage | 140 units | modules not measured this boot (§0) |

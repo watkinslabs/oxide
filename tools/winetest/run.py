@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""`make winetest-x86`: Wine conformance-test matrix, oxide vs stock Wine.
+
+1. Build the Wine tree (64-bit, tests on) once into $WINETEST_BUILD; reused
+   while its outputs exist. The same tree is the baseline runtime.
+2. Inventory units (`xtask winetest-units`).
+3. Baseline: every unit under the stock build on this host, headless (Xvfb),
+   one prefix per module, $WINETEST_PARALLEL modules at a time.
+4. Oxide: ONE headless boot of the gnome image with the Windows layout
+   staged; the executables, manifest and guest scripts reach the guest over a
+   9p host share and results are written back to it. The executables start
+   as native PE processes from the debug shell (no loader, no binfmt rule).
+5. Report (`xtask winetest-report`).
+
+Each phase can be skipped when its result directory already holds a complete
+run (WINETEST_REUSE_BASELINE=1, WINETEST_REUSE_OXIDE=1).
+"""
+import concurrent.futures as cf
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+OXIDE = ROOT.parent
+ENV = os.environ
+SRC = Path(ENV.get("WINETEST_SRC", OXIDE / "windows_reference/wine-source"))
+BUILD = Path(ENV.get("WINETEST_BUILD", OXIDE / "lane-scratch/winetest/wine-build"))
+OUT = Path(ENV.get("WINETEST_OUT", OXIDE / "lane-scratch/winetest/run"))
+MODULES = ENV.get("WINETEST_MODULES", "ntdll,kernel32,kernelbase,advapi32,user32,gdi32,ole32,oleaut32,shell32,comctl32,comdlg32,rpcrt4,shlwapi,msvcrt,ucrtbase,version")
+UNIT_TIMEOUT = int(ENV.get("WINETEST_UNIT_TIMEOUT", "120"))
+PARALLEL = int(ENV.get("WINETEST_PARALLEL", "4"))
+JOBS = ENV.get("WINETEST_JOBS", str(os.cpu_count() or 8))
+REPORT = Path(ENV.get("WINETEST_REPORT", ROOT / "scratch/winetest-matrix.md"))
+BUILD_ID = ENV.get("WINETEST_BUILD_ID", "winetest")
+SMP = ENV.get("WINETEST_SMP", "4")
+MEM = ENV.get("WINETEST_MEM", "6G")
+SESSION_WAIT = int(ENV.get("WINETEST_SESSION_WAIT", "300"))
+BOOT_TIMEOUT = int(ENV.get("WINETEST_BOOT_TIMEOUT", "900"))
+SHUTDOWN_TIMEOUT = 60
+MINGW_CC = ENV.get("WINETEST_MINGW_CC", "x86_64-w64-mingw32-gcc")
+TAG = "winetest"
+PROMPT = b"sh-5.2#"
+FAULT = (b"[PANIC] halted", b"[FAULT]", b"[BADSTACK]", b"[BUG]")
+
+
+def log(msg):
+    print(f"winetest: {msg}", flush=True)
+
+
+def die(msg):
+    log(f"FAIL — {msg}")
+    sys.exit(1)
+
+
+def xtask(*args, env=None):
+    r = subprocess.run(["cargo", "run", "--quiet", "-p", "xtask", "--", *args], cwd=ROOT, env=env)
+    if r.returncode:
+        die(f"xtask {args[0]} exited {r.returncode}")
+
+
+def modules():
+    return [m for m in MODULES.split(",") if m]
+
+
+def build_wine():
+    BUILD.mkdir(parents=True, exist_ok=True)
+    if not (BUILD / "Makefile").is_file():
+        log(f"configure {BUILD}")
+        with open(BUILD / "configure.log", "wb") as f:
+            if subprocess.run([str(SRC / "configure"), "--enable-win64", "--with-mingw=clang", "--disable-win16"],
+                              cwd=BUILD, stdout=f, stderr=subprocess.STDOUT).returncode:
+                die(f"configure failed; see {BUILD}/configure.log")
+    # The whole tree: the baseline runs these binaries, and the incremental
+    # build is a no-op once done.
+    log(f"build {BUILD} (-j{JOBS})")
+    with open(BUILD / "build.log", "ab") as f:
+        if subprocess.run(["make", f"-j{JOBS}"], cwd=BUILD, stdout=f, stderr=subprocess.STDOUT).returncode:
+            die(f"Wine build failed; see {BUILD}/build.log")
+
+
+def results_complete(d):
+    units = (d / "units.tsv").read_text().splitlines() if (d / "units.tsv").is_file() else []
+    rows = (d / "results.tsv").read_text().splitlines() if (d / "results.tsv").is_file() else []
+    return bool(units) and len(rows) >= len(units)
+
+
+def baseline(units_tsv):
+    out = OUT / "baseline"
+    if ENV.get("WINETEST_REUSE_BASELINE") == "1" and results_complete(out):
+        log(f"baseline reused from {out}")
+        return
+    shutil.rmtree(out, ignore_errors=True)
+    (out / "logs").mkdir(parents=True)
+    shutil.copy(units_tsv, out / "units.tsv")
+    rows = [l.split("\t") for l in units_tsv.read_text().splitlines()]
+    disp = f":{90 + os.getpid() % 100}"
+    xvfb = subprocess.Popen(["Xvfb", disp, "-screen", "0", "1280x1024x24", "-nolisten", "tcp"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wine = str(BUILD / "wine")
+
+    def run_module(m):
+        prefix = out / "prefixes" / m
+        prefix.mkdir(parents=True, exist_ok=True)
+        env = dict(ENV, WINEPREFIX=str(prefix), DISPLAY=disp, WINEDEBUG="-all", WINETEST_INTERACTIVE="0",
+                   WINEDLLOVERRIDES="mscoree,mshtml=")
+        subprocess.run([wine, "wineboot", "-i"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+        subprocess.run([str(BUILD / "server/wineserver"), "-w"], env=env, timeout=300)
+        (out / "logs" / m).mkdir(parents=True, exist_ok=True)
+        res = []
+        for mod, exe, unit in (r for r in rows if r[0] == m):
+            t0 = time.monotonic()
+            with open(out / "logs" / m / f"{unit}.log", "wb") as f:
+                rc = subprocess.run(["timeout", "-k", "5", str(UNIT_TIMEOUT), wine, str(BUILD / f"dlls/{m}/tests/x86_64-windows/{exe}"), unit],
+                                    env=env, cwd=prefix, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+            res.append(f"{m}\t{unit}\t{rc}\t{int(time.monotonic() - t0)}\n")
+        subprocess.run([str(BUILD / "server/wineserver"), "-k"], env=env)
+        log(f"baseline {m}: {len(res)} units")
+        return m, "".join(res)
+
+    try:
+        with cf.ThreadPoolExecutor(PARALLEL) as pool:
+            done = dict(pool.map(run_module, modules()))
+    finally:
+        xvfb.terminate()
+    (out / "results.tsv").write_text("".join(done[m] for m in modules()))
+
+
+def qmp(path, cmd):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(10)
+    s.connect(str(path))
+    s.recv(65536)
+    for c in ({"execute": "qmp_capabilities"}, {"execute": cmd}):
+        s.sendall(json.dumps(c).encode() + b"\n")
+        s.recv(65536)
+    s.close()
+
+
+def oxide(units_tsv):
+    out_dir = OUT / "oxide"
+    if ENV.get("WINETEST_REUSE_OXIDE") == "1" and results_complete(out_dir):
+        log(f"oxide reused from {out_dir}")
+        return
+    share = OUT / "share"
+    shutil.rmtree(share, ignore_errors=True)
+    (share / "bin").mkdir(parents=True)
+    (share / "out").mkdir()
+    for m in modules():
+        shutil.copy(BUILD / f"dlls/{m}/tests/x86_64-windows/{m}_test.exe", share / "bin")
+    # The unit runner: hands each unit its log as standard output/error (a
+    # shell-started PE has no standard handles bound to Unix descriptors).
+    if subprocess.run([MINGW_CC, "-O2", "-o", str(share / "bin/wtrun.exe"), str(ROOT / "tools/winetest/wtrun.c")]).returncode:
+        die("cannot build wtrun.exe")
+    shutil.copy(units_tsv, share / "units.tsv")
+    for s in ("guest-run.sh", "guest-module.sh"):
+        shutil.copy(ROOT / "tools/winetest" / s, share / s)
+    (share / "guest-config.sh").write_text(f"T={UNIT_TIMEOUT}\nP={PARALLEL}\nSESSION_WAIT={SESSION_WAIT}\n")
+    os.chmod(share, 0o777)
+    os.chmod(share / "out", 0o777)
+
+    env = dict(ENV, OXIDE_WINDOWS_NOTEPAD_SMOKE="1", OXIDE_QUICKBOOT_PROFILE="gnome", OXIDE_SERIAL_SHELL="1",
+               OXIDE_WINE_PROFILE=ENV.get("OXIDE_WINE_PROFILE", "release"))
+    if (ROOT / "target/builds" / BUILD_ID / "root-x86_64.img").is_file() and ENV.get("WINETEST_REBUILD_ROOTFS") != "1":
+        env["OXIDE_SKIP_ROOTFS"] = "1"
+    log("prepare image")
+    xtask("image", "--arch", "x86_64", "--id", BUILD_ID, env=env)
+
+    run = OUT / "boot"
+    run.mkdir(parents=True, exist_ok=True)
+    uart_p, qmp_p, uart_log = run / "uart.sock", run / "qmp.sock", run / "uart.log"
+    for p in (uart_p, qmp_p):
+        p.unlink(missing_ok=True)
+    qenv = dict(env, OXIDE_QEMU_HEADLESS="1", OXIDE_QEMU_UART_SOCK=str(uart_p), OXIDE_QEMU_QMP_SOCK=str(qmp_p),
+                OXIDE_QEMU_9P_SHARE=str(share), OXIDE_QEMU_9P_TAG=TAG, OXIDE_QEMU_MEMORY=MEM)
+    qlog = open(run / "qemu.log", "wb")
+    qemu = subprocess.Popen(["cargo", "run", "--quiet", "-p", "xtask", "--", "grub", "--arch", "x86_64", "--smp", SMP,
+                             "--id", BUILD_ID, "--run-existing"], cwd=ROOT, env=qenv, stdin=subprocess.DEVNULL,
+                            stdout=qlog, stderr=subprocess.STDOUT, start_new_session=True)
+    log(f"boot launcher pid={qemu.pid} (process group); uart log {uart_log}")
+    try:
+        drive(qemu, uart_p, uart_log, share)
+    finally:
+        try:
+            if qemu.poll() is None:
+                qmp(qmp_p, "system_powerdown")
+                qemu.wait(timeout=SHUTDOWN_TIMEOUT)
+                log("shutdown=powered-off")
+        except Exception as e:  # noqa: BLE001 — any failure ends in the kill below
+            log(f"powerdown failed: {e}")
+        if qemu.poll() is None:
+            os.killpg(qemu.pid, 9)
+            log("shutdown=killed")
+    shutil.rmtree(out_dir, ignore_errors=True)
+    shutil.copytree(share / "out", out_dir)
+    shutil.copy(units_tsv, out_dir / "units.tsv")
+    (out_dir / "results.tsv").write_text("".join((out_dir / f"results-{m}.tsv").read_text()
+                                                 for m in modules() if (out_dir / f"results-{m}.tsv").is_file()))
+
+
+def drive(qemu, uart_p, uart_log, share):
+    deadline = time.monotonic() + BOOT_TIMEOUT
+    while not uart_p.exists():
+        if qemu.poll() is not None or time.monotonic() > deadline:
+            die("QEMU never opened its UART socket")
+        time.sleep(0.5)
+    uart = socket.socket(socket.AF_UNIX)
+    for _ in range(40):
+        try:
+            uart.connect(str(uart_p))
+            break
+        except OSError:
+            time.sleep(0.5)
+    uart.settimeout(0.5)
+    buf = bytearray()
+    lf = open(uart_log, "wb", buffering=0)
+
+    def pump():
+        try:
+            d = uart.recv(65536)
+            if d:
+                buf.extend(d)
+                lf.write(d)
+        except socket.timeout:
+            pass
+        if any(f in buf for f in FAULT):
+            die(f"kernel fault on the serial log; see {uart_log}")
+
+    def send(line):
+        for i in range(0, len(line), 16):
+            uart.sendall(line[i:i + 16])
+            time.sleep(0.05)
+        uart.sendall(b"\n")
+
+    while PROMPT not in buf:
+        if qemu.poll() is not None or time.monotonic() > deadline:
+            die(f"no debug-shell prompt; see {uart_log}")
+        pump()
+    log("debug shell up")
+    time.sleep(2)
+    send(b"mkdir -p /mnt/wt && mount -t 9p -o trans=virtio,version=9P2000.L,msize=131096 " + TAG.encode() +
+         b" /mnt/wt && { setsid sh /mnt/wt/guest-run.sh > /mnt/wt/out/guest-run.log 2>&1 < /dev/null & } && echo WT-STAR''TED")
+    t_mount = time.monotonic() + 60
+    while b"WT-STARTED" not in buf:
+        if time.monotonic() > t_mount:
+            die(f"guest runner did not start; see {uart_log}")
+        pump()
+    units = len((share / "units.tsv").read_text().splitlines())
+    n_mod = len(modules())
+    # Worst case every unit times out, modules run $PARALLEL at a time.
+    budget = SESSION_WAIT + 120 + (units * (UNIT_TIMEOUT + 10)) // max(1, min(PARALLEL, n_mod))
+    end = time.monotonic() + budget
+    log(f"runner started: {units} units, budget {budget}s")
+    last = -1
+    while not (share / "out/DONE").exists():
+        if qemu.poll() is not None:
+            log("guest exited before the runner finished")
+            return
+        if time.monotonic() > end:
+            log("run budget exhausted; collecting partial results")
+            return
+        pump()
+        n = sum(len(p.read_text().splitlines()) for p in (share / "out").glob("results-*.tsv"))
+        if n != last and n % 10 == 0:
+            log(f"progress {n}/{units}")
+        last = n
+    log("runner done")
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    build_wine()
+    units_tsv = OUT / "units.tsv"
+    xtask("winetest-units", "--build", str(BUILD), "--modules", MODULES, "--out", str(units_tsv))
+    with cf.ThreadPoolExecutor(2) as pool:
+        b = pool.submit(baseline, units_tsv)
+        o = pool.submit(oxide, units_tsv)
+        o.result()
+        b.result()
+    ver = (SRC / "VERSION").read_text().strip() if (SRC / "VERSION").is_file() else "Wine"
+    status = (f"MEASURED {time.strftime('%Y-%m-%d')}. Suite: Wine conformance tests ({ver}), x86_64 PE, per-unit timeout {UNIT_TIMEOUT}s, "
+              f"{PARALLEL} modules in parallel. oxide = one headless gnome boot, native PE start; baseline = same build on host Linux (Xvfb). "
+              f"Raw logs: {OUT}.")
+    REPORT.parent.mkdir(parents=True, exist_ok=True)
+    xtask("winetest-report", "--oxide", str(OUT / "oxide"), "--baseline", str(OUT / "baseline"), "--out", str(REPORT), "--status", status)
+
+
+if __name__ == "__main__":
+    main()

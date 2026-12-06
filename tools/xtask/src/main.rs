@@ -11,6 +11,7 @@ mod stats;
 mod rootfs;
 mod rootfs_glibc;
 mod rootfs_disks;
+mod winetest;
 use crate::cmds::{cmd_doc_check, cmd_kernel, cmd_spec_lint, cmd_test, parse_arg, run};
 use crate::rootfs::cmd_rootfs;
 
@@ -34,6 +35,8 @@ fn main() -> ExitCode {
         "gc"        => gc::cmd_gc(rest),
         "path"      => path::cmd_path(rest),
         "artifacts" => artifacts::cmd_artifacts(rest),
+        "winetest-units"  => winetest::cmd_winetest_units(rest),
+        "winetest-report" => winetest::cmd_winetest_report(rest),
         "-h" | "--help" => return usage(),
         _ => { eprintln!("xtask: unknown subcommand `{cmd}`"); return usage(); }
     };
@@ -44,6 +47,6 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: xtask <kernel|image|grub|rootfs|artifacts|test|conformance|gc|path|spec-lint|doc-check|stats> [args]");
+    eprintln!("usage: xtask <kernel|image|grub|rootfs|artifacts|test|conformance|winetest-units|winetest-report|gc|path|spec-lint|doc-check|stats> [args]");
     ExitCode::from(2)
 }
