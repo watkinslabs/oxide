@@ -4,23 +4,28 @@ use super::*;
 fn manifest_lists_each_app_once_with_provenance_and_an_entry() {
     let apps = parse(MANIFEST).unwrap();
     let ids: Vec<&str> = apps.iter().map(|app| app.id.as_str()).collect();
-    assert_eq!(ids, ["notepad-plus-plus", "7-zip", "putty", "sumatrapdf", "irfanview", "dxvk", "vkquake", "librequake", "doomretro", "freedoom", "puzzles"]);
+    assert_eq!(ids, ["notepad-plus-plus", "7-zip", "putty", "sumatrapdf", "irfanview", "dxvk", "vkd3d-proton", "vkquake", "librequake", "doomretro", "freedoom", "puzzles"]);
+    let layers = ["dxvk", "vkd3d-proton"];
     for app in &apps {
         assert!(!app.license.is_empty() && !app.version.is_empty(), "{app:?}");
-        let system = app.id == "dxvk";
+        let system = layers.contains(&app.id.as_str());
         assert!(if system { app.install == r"C:\windows\system32" } else { app.install.starts_with(r"C:\Program Files\") }, "{app:?}");
-        // DXVK is a DLL set installed into the system folder; LibreQuake and Freedoom are game data.
-        assert_eq!(app.entries.is_empty(), ["dxvk", "librequake", "freedoom"].contains(&app.id.as_str()), "{} program entries", app.id);
+        // DXVK and vkd3d-proton are DLL sets installed into the system folder; LibreQuake and Freedoom are game data.
+        assert_eq!(app.entries.is_empty(), ["dxvk", "vkd3d-proton", "librequake", "freedoom"].contains(&app.id.as_str()), "{} program entries", app.id);
     }
     let dxvk = apps.iter().find(|app| app.id == "dxvk").unwrap();
     assert_eq!(dxvk.root.as_deref(), Some("dxvk-2.7.1/x64"));
     // DXVK's modules load instead of the builtin Direct3D modules, as its installer records.
     assert_eq!(dxvk.load_order.as_deref(), Some("native"));
-    assert!(apps.iter().all(|app| app.id == "dxvk" || app.load_order.is_none()));
+    // vkd3d-proton's 64-bit Direct3D 12 modules, recorded native as its installer does.
+    let vkd3d = apps.iter().find(|app| app.id == "vkd3d-proton").unwrap();
+    assert_eq!((vkd3d.root.as_deref(), vkd3d.load_order.as_deref()), (Some("vkd3d-proton-3.0.1/x64"), Some("native")));
+    assert!(vkd3d.archive.ends_with(".tar.zst") && vkd3d.url.ends_with(&format!("/v{}/{}", vkd3d.version, vkd3d.archive)), "{vkd3d:?}");
+    assert!(apps.iter().all(|app| layers.contains(&app.id.as_str()) || app.load_order.is_none()));
     // The game data installs as the engine's id1 game directory.
     let data = apps.iter().find(|app| app.id == "librequake").unwrap();
     assert_eq!((data.root.as_deref(), data.install.as_str()), (Some("lite/id1"), r"C:\Program Files\vkQuake\id1"));
-    assert!(apps.iter().all(|app| ["dxvk", "librequake", "freedoom"].contains(&app.id.as_str()) || app.root.is_none()));
+    assert!(apps.iter().all(|app| ["dxvk", "vkd3d-proton", "librequake", "freedoom"].contains(&app.id.as_str()) || app.root.is_none()));
     // Freedoom's IWADs install beside DOOM Retro, whose entry names one from its start folder.
     let freedoom = apps.iter().find(|app| app.id == "freedoom").unwrap();
     let doom = apps.iter().find(|app| app.id == "doomretro").unwrap();
@@ -161,13 +166,65 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
 }
 
 #[test]
-fn gzip_tar_archives_extract_with_tar_and_others_with_7z() {
-    for (name, program) in [("dxvk-3.2.tar.gz", "tar"), ("x.TGZ", "tar"), ("x.zip", "7z"), ("x-x64.exe", "7z"), ("x.gz", "7z")] {
+fn compressed_tar_archives_extract_with_tar_and_others_with_7z() {
+    for (name, program) in [("dxvk-3.2.tar.gz", "tar"), ("x.TGZ", "tar"), ("vkd3d-proton-3.0.1.tar.zst", "tar"), ("x.zip", "7z"), ("x-x64.exe", "7z"), ("x.gz", "7z"), ("x.zst", "7z")] {
         let command = extract_command(Path::new(name), Path::new("out"));
         assert_eq!(command.get_program(), program, "{name}");
     }
     let tar = extract_command(Path::new("/cache/a.tar.gz"), Path::new("/o"));
     assert_eq!(tar.get_args().collect::<Vec<_>>(), ["-xzf", "/cache/a.tar.gz", "-C", "/o"]);
+    let zst = extract_command(Path::new("/cache/a.tar.zst"), Path::new("/o"));
+    assert_eq!(zst.get_args().collect::<Vec<_>>(), ["--zstd", "-xf", "/cache/a.tar.zst", "-C", "/o"]);
+}
+
+/// A zstd tar laid out as a vkd3d-proton release installs only its x64
+/// Direct3D 12 modules into the system folder, each with the native order.
+#[test]
+fn zstd_tar_layer_installs_its_x64_modules_into_the_system_folder() {
+    let dir = std::env::temp_dir().join(format!("oxide-apps-zst-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let tree = dir.join("tree");
+    for (path, bytes) in [("layer-1/x64/d3d12.dll", &b"MZ x64 d3d12"[..]), ("layer-1/x64/d3d12core.dll", b"MZ x64 core"), ("layer-1/x86/d3d12.dll", b"MZ x86 d3d12"), ("layer-1/setup.sh", b"#!/bin/sh\n")] {
+        fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
+        fs::write(tree.join(path), bytes).unwrap();
+    }
+    let cache = dir.join("cache");
+    fs::create_dir_all(cache.join("layer-1")).unwrap();
+    let archive = cache.join("layer-1/layer-1.tar.zst");
+    assert!(Command::new("tar").arg("--zstd").arg("-cf").arg(&archive).arg("-C").arg(&tree).arg("layer-1").status().unwrap().success());
+    let digest = sha256(&archive).unwrap();
+    let manifest = format!("app|layer|Layer|1|LGPL-2.1-or-later|https://example.invalid/layer-1.tar.zst|layer-1.tar.zst|{digest}|C:\\windows\\system32\nroot|layer|layer-1/x64\noverride|layer|native\n");
+    let image = mkfs(&dir);
+    let staged = stage_from(&image, &manifest, &cache).unwrap();
+    assert_eq!(staged.overrides, ["d3d12=native", "d3d12core=native"]);
+    let out = dir.join("dumped.dll");
+    assert!(Command::new("debugfs").arg("-R").arg(format!("dump /windows/c/windows/system32/d3d12.dll {}", out.display())).arg(&image).output().unwrap().status.success());
+    assert_eq!(fs::read(&out).unwrap(), b"MZ x64 d3d12");
+    assert!(stat(&image, "/windows/c/windows/system32/d3d12core.dll").contains("Type: regular"));
+    assert!(!stat(&image, "/windows/c/windows/system32/setup.sh").contains("Type:"), "only the x64 directory installs");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The pinned vkd3d-proton release, when the host cache holds it, passes its
+/// digest and installs the manifest's x64 modules with their native order.
+#[test]
+fn cached_vkd3d_proton_release_installs_from_the_manifest_rows() {
+    let cache = std::env::var_os(CACHE_ENV).map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(DEFAULT_CACHE));
+    let vkd3d = parse(MANIFEST).unwrap().into_iter().find(|app| app.id == "vkd3d-proton").unwrap();
+    if !cache.join(format!("{}-{}", vkd3d.id, vkd3d.version)).join(&vkd3d.archive).is_file() { eprintln!("vkd3d-proton archive not cached: skipping"); return; }
+    let rows: String = MANIFEST.lines().filter(|line| line.split('|').nth(1) == Some("vkd3d-proton")).map(|line| format!("{line}\n")).collect();
+    assert_eq!(rows.lines().count(), 3, "app, root and override rows");
+    let dir = std::env::temp_dir().join(format!("oxide-apps-vkd3d-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let image = mkfs(&dir);
+    let staged = stage_from(&image, &rows, &cache).unwrap();
+    assert_eq!(staged.overrides, ["d3d12=native", "d3d12core=native"]);
+    for module in ["d3d12.dll", "d3d12core.dll"] {
+        let text = stat(&image, &format!("/windows/c/windows/system32/{module}"));
+        assert!(text.contains("Type: regular") && text.contains("Mode:  0644"), "{module}: {text}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A gzip tar whose `root` row names one architecture directory installs only

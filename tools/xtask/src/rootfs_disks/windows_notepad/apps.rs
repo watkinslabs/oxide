@@ -37,6 +37,8 @@ const OVERRIDE_FIELDS: usize = 3;
 const MODULE_SUFFIX: &str = ".dll";
 /// Archive suffixes a gzip-compressed tar carries; 7z unpacks only the outer gzip layer.
 const TAR_GZ_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
+/// Archive suffix a zstd-compressed tar carries (vkd3d-proton releases).
+const TAR_ZST_SUFFIX: &str = ".tar.zst";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Entry { pub name: String, pub program: String, pub categories: String, pub args: Vec<String> }
@@ -202,13 +204,14 @@ fn walk(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
     Ok((dirs, files))
 }
 
-/// Command extracting `archive` into `out`: tar for a gzip-compressed tar, 7z otherwise.
+/// Command extracting `archive` into `out`: tar for a gzip- or zstd-compressed tar, 7z otherwise.
 /// # C: O(1)
 pub(super) fn extract_command(archive: &Path, out: &Path) -> Command {
     let name = archive.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if TAR_GZ_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)) {
+    let tar: Option<&[&str]> = if TAR_GZ_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)) { Some(&["-xzf"]) } else if name.ends_with(TAR_ZST_SUFFIX) { Some(&["--zstd", "-xf"]) } else { None };
+    if let Some(mode) = tar {
         let mut command = Command::new("tar");
-        command.arg("-xzf").arg(archive).arg("-C").arg(out);
+        command.args(mode).arg(archive).arg("-C").arg(out);
         return command;
     }
     let mut command = Command::new("7z");

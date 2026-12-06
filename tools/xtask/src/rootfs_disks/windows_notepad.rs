@@ -13,6 +13,7 @@ mod desktop_db;
 mod machine;
 mod payload;
 mod profile;
+mod programs;
 mod system32;
 pub(crate) use payload::verify_cached_windows;
 
@@ -66,7 +67,7 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     verify_elf_dependencies(root_img, &[&host, &compositor, &registryd, &profile_creator, &machine_setup, &session_desktop])?;
     let desktops = write_desktop_entries()?;
     let selected_root=format!("{IMAGE_ROOT}-{}",wine.profile);
-    for dir in ["/usr/share/applications", "/usr/local/lib/oxide", DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", USER_UNIT_DIR, USER_SOCKETS_WANTS, USER_SESSION_WANTS, format!("{selected_root}/vkd3d-proton").as_str(), format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
+    for dir in ["/usr/share/applications", "/usr/local/lib/oxide", DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", USER_UNIT_DIR, USER_SOCKETS_WANTS, USER_SESSION_WANTS, format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
     for retired in RETIRED { let _ = dbg(root_img, &format!("rm {retired}")); }
     profile::stage(root_img, &profile_creator)?;
     machine::stage(root_img, &machine_setup)?;
@@ -96,10 +97,11 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     // the shared runtime modules (31x§2, 31p§3).
     let system32_modules = system32::stage(root_img)?;
     // Third-party programs install on the C drive after the system folder, so
-    // DXVK's modules replace the runtime's copies there; each listed
-    // program's entry is staged only once its install is verified.
+    // DXVK's and vkd3d-proton's modules replace the runtime's copies there;
+    // each listed program's entry is staged only once its install is verified.
     let installed = apps::stage(root_img)?;
-    for (desktop, name) in &installed.desktops { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "application desktop entry", "0100644")?; }
+    let tests = programs::stage(root_img)?;
+    for (desktop, name) in installed.desktops.iter().chain(&tests.desktops) { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "application desktop entry", "0100644")?; }
     // The installed layers' load orders, which machine setup records as the
     // account DllOverrides (`31p§3`); none installed leaves no list.
     let _ = dbg(root_img, &format!("rm {}", winlayout::DLL_OVERRIDES));
