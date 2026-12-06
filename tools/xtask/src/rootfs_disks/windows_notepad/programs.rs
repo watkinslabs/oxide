@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::apps::{desktop_entry, drive_path, install_script, is_regular, App, Entry, Staged};
+use super::apps::{desktop_entry, drive_path, install_script, is_regular, App, Entry, Staged, DESKTOP_SUFFIX};
+use super::icons::Theme;
 
 /// Compiler the build scripts invoke.
 const COMPILER: &str = "x86_64-w64-mingw32-gcc";
@@ -27,16 +28,17 @@ pub(super) fn app(id: &str, name: &str, program: &str, install: &str, categories
 
 /// Build and install every program; return their desktop entries.
 /// # C: O(compiles + debugfs writes)
-pub(super) fn stage(image: &Path) -> Result<Staged, u8> {
+pub(super) fn stage(image: &Path, theme: &mut Theme) -> Result<Staged, u8> {
     if Command::new(COMPILER).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
         eprintln!("xtask rootfs: Windows test programs skipped: {COMPILER} absent");
         return Ok(Staged::default());
     }
-    stage_from(image, PROGRAMS, Path::new("."))
+    stage_from(image, PROGRAMS, Path::new("."), theme)
 }
 
-/// Build each program with its script (relative to `repo`) and install it.
-pub(super) fn stage_from(image: &Path, programs: &[(&str, &str, &str, &str, &str, &str)], repo: &Path) -> Result<Staged, u8> {
+/// Build each program with its script (relative to `repo`) and install it;
+/// its entry names its icon, written into `theme`, when the program carries one.
+pub(super) fn stage_from(image: &Path, programs: &[(&str, &str, &str, &str, &str, &str)], repo: &Path, theme: &mut Theme) -> Result<Staged, u8> {
     let mut staged = Staged::default();
     for &(id, name, script, program, install, categories) in programs {
         let tree = PathBuf::from(format!("target/smoke/windows-programs/{id}"));
@@ -53,6 +55,8 @@ pub(super) fn stage_from(image: &Path, programs: &[(&str, &str, &str, &str, &str
         let file = format!("{directory}/{program}");
         if !matches!(status, Ok(status) if status.success()) || !is_regular(image, &file) { eprintln!("xtask rootfs: Windows test program {file} missing after install"); return Err(2); }
         let (entry, text) = desktop_entry(&app, &app.entries[0]);
+        let pe = fs::read(tree.join(program)).map_err(|_| 1u8)?;
+        let text = theme.entry_icon(&text, entry.trim_end_matches(DESKTOP_SUFFIX), &pe)?;
         let path = PathBuf::from("target/smoke").join(&entry);
         fs::write(&path, text).map_err(|_| 1u8)?;
         staged.desktops.push((path, entry));

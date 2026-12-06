@@ -127,7 +127,7 @@ fn read_image_file(image: &Path, path: &str) -> Option<String> {
     read_image_bytes(image, path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn read_image_bytes(image: &Path, path: &str) -> Option<Vec<u8>> {
+pub(super) fn read_image_bytes(image: &Path, path: &str) -> Option<Vec<u8>> {
     let scratch = PathBuf::from("target/smoke");
     std::fs::create_dir_all(&scratch).ok()?;
     let out = scratch.join(format!("image-read-{}", std::process::id()));
