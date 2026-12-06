@@ -116,6 +116,17 @@ impl FsContext {
         (state.root_vfs.clone(), state.cwd_vfs.clone())
     }
 
+    /// Pin a distinct root/pwd pair for path rendering. `None` means pwd is
+    /// absent or already names the exact root mount+dentry. # C: O(1)
+    pub fn distinct_path_pair(&self) -> Option<(Option<VfsPath>, VfsPath)> {
+        let state = self.state.lock();
+        let pwd = state.cwd_vfs.as_ref()?;
+        if state.root_vfs.as_ref().is_some_and(|root| {
+            root.mnt_id() == pwd.mnt_id() && Arc::ptr_eq(root.dentry(), pwd.dentry())
+        }) { return None; }
+        Some((state.root_vfs.clone(), pwd.clone()))
+    }
+
     /// Read the live `fs_struct.pwd` path without cloning the diagnostic cwd
     /// and root strings that a full snapshot carries for proc/getcwd users.
     /// # C: O(1)

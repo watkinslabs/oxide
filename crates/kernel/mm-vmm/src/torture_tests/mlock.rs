@@ -200,13 +200,15 @@ fn future_onfault_policy_lands_on_later_mappings() {
 #[test]
 fn munlockall_clears_current_state_and_future_policy() {
     let a = AddressSpace::new(0).unwrap();
-    anon(&a, BASE, 1);
+    anon(&a, BASE, 4);
     anon(&a, BASE + 4 * PAGE as u64, 1);
-    a.apply_vma_lock_flags(uva(BASE), PAGE, VmaFlags::LOCKED_MASK);
+    a.apply_vma_lock_flags(uva(BASE + PAGE as u64), 2 * PAGE, VmaFlags::LOCKED_MASK);
+    assert_eq!(a.snapshot_vmas().len(), 3, "the locked subrange split its VMA");
     a.apply_mlockall_flags(true, false, true);
     let cleared = a.munlock_all();
     assert_eq!(cleared.len(), 1, "only the locked VMA needed clearing");
     assert!(!locked(&a, BASE) && !onfault(&a, BASE));
+    assert_eq!(a.snapshot_vmas().len(), 1, "clearing the only flag difference merges the VMA");
     assert_eq!(a.mlock_future_policy(), (false, false));
     a.audit().unwrap();
 }

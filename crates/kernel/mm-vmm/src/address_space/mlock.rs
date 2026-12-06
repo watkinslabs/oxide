@@ -123,18 +123,13 @@ impl AddressSpace {
     }
 
     /// munlockall(2) = `apply_mlockall_flags(0)`: drop the future policy and
-    /// clear `VM_LOCKED_MASK` from every VMA. # C: O(N log N)
+    /// clear `VM_LOCKED_MASK` from every VMA. # C: O(N + K log N)
     pub fn munlock_all(&self) -> Vec<LockedSpan> {
         self.set_mlock_future(false, false);
-        let mut cleared = Vec::new();
-        for vma in self.snapshot_vmas() {
-            let len = (vma.end.as_u64() - vma.start.as_u64()) as usize;
-            if vma.flags.intersects(VmaFlags::LOCKED_MASK) {
-                self.update_flags_range(vma.start, len, VmaFlags::empty(), VmaFlags::LOCKED_MASK);
-                cleared.push(LockedSpan { start: vma.start, len, onfault: false });
-            }
-        }
-        cleared
+        let mut tree = self.vmas.write();
+        let (spans, cleared) = tree.clear_mlock_all();
+        self.accounting.replace_locked_range(&mut tree, cleared, 0);
+        spans.into_iter().map(|(start, len)| LockedSpan { start, len, onfault: false }).collect()
     }
 
     /// Total mapped bytes (Linux `mm->total_vm` in bytes), the quantity
