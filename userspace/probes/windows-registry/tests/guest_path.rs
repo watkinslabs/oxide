@@ -371,3 +371,32 @@ fn exec_environment_read_leaves_the_connection_usable() {
     assert_eq!(session, Err(OBJECT_NAME_NOT_FOUND), "the installer's first open is answered by the service");
     assert!(user.is_ok(), "RtlOpenCurrentUser's create is answered by the service");
 }
+
+/// `RegSaveKey` of a key below HKCU then `RegLoadKey` of that hive at
+/// HKLM\Test, as an administrator account with backup and restore enabled
+/// (the machine service sees the account's own credentials).
+#[test]
+fn saved_account_key_loads_under_the_machine_root() {
+    use windows_registry::ntsec::subject::{ADMINISTRATORS_GID, SE_BACKUP_PRIVILEGE, SE_PRIVILEGE_ENABLED, SE_RESTORE_PRIVILEGE};
+    let admin = || Subject::from_unix(1000, 1000, &[ADMINISTRATORS_GID]);
+    let guest = Guest::start(None, admin());
+    let mut token = admin();
+    for (luid, attributes) in token.privileges.iter_mut() { if [SE_BACKUP_PRIVILEGE, SE_RESTORE_PRIVILEGE].contains(luid) { *attributes |= SE_PRIVILEGE_ENABLED; } }
+    let mut kernel = Kernel::new(&guest, token);
+    let mut key = 0;
+    for name in ["Software", r"Software\Wine", r"Software\Wine\Test"] {
+        key = kernel.resolve(Target { root: registry_path::ROOT_CURRENT_USER, relative: None, name: Name::from(name) },
+            |t| frame_create(t.root, t.relative, &t.name, 0, MAX, &[], NameStr::new(""))).map(|reply| match reply { Reply::Created { handle, .. } => handle, other => panic!("create {name}: {other:?}") }).unwrap();
+    }
+    let saved = match kernel.transact(&frame_key(registry_wire::SAVE_HIVE, key)) { Some(Reply::Bytes(bytes)) => bytes, other => panic!("save: {other:?}\n{}", kernel.trace.join("\n")) };
+    let loaded = kernel.transact(&frames::frame_load_hive(registry_path::ROOT_MACHINE, None, NameStr::new("Test"), &saved));
+    assert_eq!(loaded, Some(Reply::Success), "load at HKLM\\Test");
+    let unloaded = kernel.transact(&frames::frame_unload(registry_path::ROOT_MACHINE, None, NameStr::new("Test")));
+    assert_eq!(unloaded, Some(Reply::Success), "unload of HKLM\\Test");
+    // kernelbase names the target below its HKLM handle.
+    let hklm = kernel.open(None, r"\Registry\Machine").expect("HKLM");
+    let loaded = kernel.transact(&frames::frame_load_hive(registry_path::ROOT_MACHINE, Some(hklm), NameStr::new("Test"), &saved));
+    assert_eq!(loaded, Some(Reply::Success), "load below the HKLM handle");
+    let unloaded = kernel.transact(&frames::frame_unload(registry_path::ROOT_MACHINE, None, NameStr::new("Test")));
+    assert_eq!(unloaded, Some(Reply::Success), "unload of HKLM\\Test");
+}

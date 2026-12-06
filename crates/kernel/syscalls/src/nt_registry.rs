@@ -185,6 +185,9 @@ impl sched::nt_object::NtRegistryTransport for KernelRegistryTransport {
         let socket = TracedStream { inner: KernelStream(crate::net_common::inode_as_inet_socket(held.stream().inode())?), failed: core::cell::Cell::new(None) };
         let reply = crate::nt_registry_exchange::exchange(&held, &socket, frame);
         if reply.is_none() { let (stage, errno) = socket.failed.get().unwrap_or((b"reply-length", 0)); crate::wintrace::registry_exchange(stage, errno); }
+        drop(held);
+        // Fired watches complete before the mutating call returns.
+        if reply.is_some() { channel::settle(); }
         reply
     }
     fn endpoint(&self) -> Option<Arc<sched::nt_object::NtRegistryEndpoint>> { Some(Arc::clone(&self.0)) }

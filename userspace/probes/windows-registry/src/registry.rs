@@ -198,7 +198,7 @@ impl Registry {
         // The predefined root entries are names for the roots, not handles.
         let open = self.handles.iter().any(|(handle, opened)| opened.key == id && !is_root_handle(handle.0));
         if open { return Err(Error::CannotDelete); }
-        if is_predefined(path) { return Err(Error::AccessDenied); }
+        if is_predefined(path) || is_default_user(path) { return Err(Error::AccessDenied); }
         self.keys.retain(|identity, _| identity.as_name() != path && !below(identity, path));
         if let Some((parent, _)) = path.rsplit_once_separator() { if let Some(parent) = self.keys.get_mut(parent) { parent.modified = key_time(); } }
         Ok(())
@@ -376,6 +376,12 @@ const ROOT_NAMES: [(&str, Root); 4] = [("HKLM", Root::LocalMachine), ("HKCU", Ro
 /// A key a predefined handle names; it is never renamed or deleted.
 pub(super) fn is_predefined(identity: &NameStr) -> bool {
     Root::ALL.iter().any(|root| *identity == *canonical(root.path()))
+}
+/// Whether `identity` is the default user hive below the user hive list,
+/// which, like a hive root, is loaded for the service's lifetime and never
+/// unloaded. # C: O(len)
+pub(super) fn is_default_user(identity: &NameStr) -> bool {
+    *identity == *canonical(&joined(Root::Users.path(), NameStr::new(syscall::registry_path::DEFAULT_USER)))
 }
 pub(super) fn persisted_root(path: &NameStr) -> Option<Root> {
     let (root, suffix) = path.split_once_separator().map_or((path, NameStr::new("")), |(root, suffix)| (root, suffix));

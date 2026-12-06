@@ -435,6 +435,18 @@ fn unload_and_rename_refuse_as_the_object_server_does() {
     assert_eq!(store.execute_as(Request::Unload { root: Root::CurrentUser, subkey: Name::new() }, &restorer), Response::Failure(Error::AccessDenied));
 }
 
+/// The default user hive below the user hive list is loaded for the
+/// service's lifetime: an unload of it is refused as an unload of a hive
+/// root is, even holding the restore privilege.
+#[test]
+fn default_user_hive_is_never_unloaded() {
+    let mut store = RegistryStore::open(&std::env::temp_dir().join(format!("oxide-registry-default-unload-{}", std::process::id())), crate::Hive::Machine).unwrap();
+    let restorer = ntsec::Subject::from_unix(0, 0, &[]);
+    assert!(store.registry().open_key(Root::Users, syscall::registry_path::DEFAULT_USER).is_ok());
+    assert_eq!(store.execute_as(Request::Unload { root: Root::Users, subkey: syscall::registry_path::DEFAULT_USER.into() }, &restorer), Response::Failure(Error::AccessDenied));
+    assert!(store.registry().open_key(Root::Users, syscall::registry_path::DEFAULT_USER).is_ok());
+}
+
 /// Create every element of `subkey` but the last as the hive owner, as
 /// machine setup and the Default profile provide a hive's upper keys: a
 /// create makes only a name's last element.
