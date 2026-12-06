@@ -295,7 +295,7 @@ mod live {
         let payload = value.create_payload(style, exstyle).ok_or(TransportError::Invalid)?;
         if shown(send(&group, Opcode::Create, hwnd, payload))? == Shown::NullDriver { return Ok(()); }
         let result = set_ready(&group, hwnd, true)
-            .and_then(|()| publish(&group, Opcode::Title, hwnd, value.title))
+            .and_then(|()| publish(&group, Opcode::Title, hwnd, value.title.clone()))
             .and_then(|()| publish_extended(&group, hwnd, value.extended))
             // A layered window's alpha reaches the display before it is shown.
             .and_then(|()| if value.opacity == wire::OPAQUE { Ok(()) } else { publish(&group, Opcode::Opacity, hwnd, value.opacity.to_le_bytes().to_vec()) })
