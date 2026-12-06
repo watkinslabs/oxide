@@ -191,3 +191,7 @@ mod xvfb_clip;
 #[cfg(test)]
 #[path = "tests/xvfb_key_repeat.rs"]
 mod xvfb_key_repeat;
+
+#[cfg(test)]
+#[path = "tests/xvfb_managed_switch.rs"]
+mod xvfb_managed_switch;

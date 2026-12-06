@@ -47,6 +47,8 @@ mod keyboard;
 mod client_surface;
 #[path = "x11/clip.rs"]
 mod clip;
+#[path = "x11/managed_switch.rs"]
+mod managed_switch;
 pub use decode::decode_event;
 
 #[derive(Debug)]
