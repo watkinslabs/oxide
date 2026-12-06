@@ -141,6 +141,8 @@ fn begin() -> MutexGuard<'static, ()> {
 
 fn install_task(mask: u64) -> &'static Task {
     let task = Box::leak(Box::new(Task::new(0x7710, "ppoll", SchedClass::Normal { weight: 1024 })));
+    task.allow_signal(10).expect("hosted kernel task accepts SIGUSR1");
+    task.allow_signal(12).expect("hosted kernel task accepts SIGUSR2");
     task.set_current_blocked(mask);
     CURRENT.store(task as *const Task as *mut Task, Ordering::Release);
     task

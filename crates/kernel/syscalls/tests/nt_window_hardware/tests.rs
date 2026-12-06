@@ -58,7 +58,7 @@ fn retrieval_uses_capture_changed_after_the_event_was_queued() {
     let nt_window::hardware::Selected { message, .. } = selected(peek_mouse(false));
     assert_eq!(message.hwnd, Some(button));
     assert_eq!(ipc::win32_window::hardware::split_point(message.lparam), (20, 10));
-    assert!(CALLS.lock().unwrap().is_empty());
+    assert!(CALLS.lock().unwrap().is_empty(), "capture retrieval calls: {:?}", *CALLS.lock().unwrap());
 }
 
 #[test]

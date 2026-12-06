@@ -1,5 +1,5 @@
 //! Production position transaction and canonical IPC owner; hosted scheduler, procedure-call and publication boundaries.
-#![allow(dead_code,unused_imports)]
+#![allow(dead_code,unused_imports,unused_mut)]
 extern crate alloc;
 extern crate self as sched;
 extern crate self as uaccess;

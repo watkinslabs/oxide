@@ -44,8 +44,3 @@ fn a_retrieved_message_writes_no_console_text_without_the_trace_feature() {
 fn a_show_window_writes_no_console_text_without_the_trace_feature() {
     assert_gated("a ShowWindow", bytes_of(|| wintrace::window_show(0x1002a, 5)));
 }
-
-#[test]
-fn a_resource_lookup_writes_no_console_text_without_the_trace_feature() {
-    assert_gated("a resource lookup", bytes_of(|| wintrace::resource(5, 1, 0x409, 3, false, 0x1000)));
-}

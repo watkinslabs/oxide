@@ -37,7 +37,17 @@ mod nt_window {
         pub const fn new(value: T) -> Self { Self(Mutex::new(value)) }
         pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
     }
-    pub struct GuiEntry { pub group: Weak<sched::thread_group::ThreadGroup>, pub windows: ipc::win32_window::WindowView }
+    pub struct HostedWindows(Mutex<ipc::win32_window::WindowManager>);
+    impl HostedWindows {
+        pub(crate) fn new(manager: ipc::win32_window::WindowManager) -> Self { Self(Mutex::new(manager)) }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, ipc::win32_window::WindowManager> {
+            let mut state = self.0.lock().unwrap();
+            state.enter_process(1);
+            state.enter_thread(Some(41));
+            state
+        }
+    }
+    pub struct GuiEntry { pub group: Weak<sched::thread_group::ThreadGroup>, pub windows: HostedWindows }
     pub static GUI: HostedLock<Vec<GuiEntry>> = HostedLock::new(Vec::new());
     pub static USER_SETTINGS: HostedLock<ipc::win32_window::UserSettings> = HostedLock::new(ipc::win32_window::UserSettings::new());
     // double_click_time_for_current/mouse_hover_time_for_current have real
@@ -117,10 +127,12 @@ fn setup() -> (u64, WindowId, &'static sched::Task) {
     let task = Box::leak(Box::new(sched::Task { thread_group: Arc::clone(&group), tid: 41, nt: true }));
     sched::install(task);
     let mut manager = WindowManager::new();
+    manager.enter_process(1);
+    manager.enter_thread(Some(task.tid as u64));
     let window = manager.create(task.tid as u64, None, 0).unwrap();
     let mut entries = nt_window::GUI.lock();
     entries.clear();
-    entries.push(nt_window::GuiEntry { group: Arc::downgrade(&group), windows: ipc::win32_window::WindowView::private(manager) });
+    entries.push(nt_window::GuiEntry { group: Arc::downgrade(&group), windows: nt_window::HostedWindows::new(manager) });
     *nt_window::USER_SETTINGS.lock() = ipc::win32_window::UserSettings::new();
     nt_window::caret::clear_published();
     (task.tid as u64, window, task)

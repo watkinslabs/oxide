@@ -127,13 +127,19 @@ fn every_system_parameter_the_shipped_modules_ask_for_is_answered() {
             // A writing action that carries a record refuses a bare call; the
             // decoder beside the store is what fetches the record, and it
             // names one for every action it must.
-            let carried = carrier_named(action) || window_owned(action);
+            let carried = carrier_named(action) || ingress_owned(action) || window_owned(action);
             if read == Request::Refused && written == Request::Refused && !carried { refused.push((*name, action)); }
         }
     }
     assert!(!seen.is_empty(), "no call site found in the staged catalog at {}", root.display());
     assert!(seen.len() >= 8, "only {} actions found, which is fewer than the modules are known to ask for: {seen:?}", seen.len());
     assert!(refused.is_empty(), "the shipped modules ask for actions this kernel refuses: {refused:x?}");
+}
+
+/// Record-shaped answers produced directly by the syscall ingress rather than
+/// stored as scalar settings.
+fn ingress_owned(action: u32) -> bool {
+    action == ipc::win32_sysparams::action::GET_HIGH_CONTRAST
 }
 
 /// Settings the window owner holds rather than this store: the ingress answers

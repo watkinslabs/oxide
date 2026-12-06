@@ -1,5 +1,5 @@
 //! Production hardware retrieval with hosted task and user-procedure boundaries.
-#![allow(dead_code)]
+#![allow(dead_code, unused_mut)]
 extern crate alloc;
 extern crate self as sched;
 extern crate self as timekeeper;

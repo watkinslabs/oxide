@@ -3,7 +3,7 @@
 //! Production raw adapter, live state path, action consumer and concrete sink.
 //! Scheduler, usercopy, the synchronous position transaction and raster
 //! observation are fixture seams.
-#![allow(dead_code, unused_imports, unexpected_cfgs)]
+#![allow(dead_code, unused_imports, unused_mut, unexpected_cfgs)]
 
 extern crate alloc;
 extern crate ipc as ipc_types;

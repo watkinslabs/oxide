@@ -73,6 +73,7 @@ fn last_vma_keeps_the_open_file_and_detached_mount_alive() {
     }
     mm.munmap(second, 4096).unwrap();
     assert!(original.upgrade().is_none());
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(mount.writers(), 0);
     assert_eq!(mount.mnt_count(), 0);
     assert_eq!(mount.sb().s_active(), 0);
@@ -89,5 +90,6 @@ fn anonymous_mapping_transfers_the_creator_reference_to_the_file() {
     let backing = mmap_file::InodeFileBacking::new(file, Vec::new());
     assert_eq!(inode.i_count(), 2);
     drop(backing);
+    vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(inode.i_count(), 0);
 }

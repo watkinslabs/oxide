@@ -203,6 +203,7 @@ mod tests {
         assert!(!matches!(*socket.kind.lock(), net::vsock_socket::VsockKind::Released));
 
         drop(socket_file);
+        vfs::file::drain_delayed_files();
         assert!(matches!(*socket.kind.lock(), net::vsock_socket::VsockKind::Released));
     }
 
@@ -239,9 +240,11 @@ mod tests {
         assert!(!old.released.load(core::sync::atomic::Ordering::Acquire));
         assert!(!replacement.released.load(core::sync::atomic::Ordering::Acquire));
         drop(target);
+        vfs::file::drain_delayed_files();
         assert!(old.released.load(core::sync::atomic::Ordering::Acquire));
         assert!(!replacement.released.load(core::sync::atomic::Ordering::Acquire));
         fdt.close(fd).unwrap();
+        vfs::file::drain_delayed_files();
         assert!(replacement.released.load(core::sync::atomic::Ordering::Acquire));
     }
 
@@ -293,7 +296,7 @@ mod tests {
 
         let writev = include_str!("020_writev.rs");
         assert!(writev.contains("let file = match fdt.get(fd)"));
-        assert!(writev.contains("socket::writev(&context, file.clone(), &bufs)"));
+        assert!(writev.contains("socket::writev_source(&context, file.clone(), &mut source)"));
         assert!(!writev.contains("netlink_fd::"));
         assert!(!writev.contains("SockKind::"));
         assert!(!writev.contains("socket_from_fd(args.a0)"));

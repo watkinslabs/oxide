@@ -27,13 +27,17 @@ fn non_display_metrics_do_not_require_a_desktop_or_native_callback() {
 
 #[test]
 fn font_metric_route_preserves_native_continuation_result_without_display_access() {
-    for index in [4,15,28,31,51,53,55,58] {
+    for index in [4,15,28,51,53,55,58] {
         let continuation = 0xface_1234_0000_0000 | index;
         assert_eq!(metrics::route(index, owner::system_metric_default, |actual| {
             assert_eq!(actual as u64, index); continuation
         }, || panic!("font metric queried display"), no_minimized), continuation);
         assert_eq!(metrics::route(index, owner::system_metric_default, |_| 0, || None, no_minimized), 0);
     }
+    assert_eq!(metrics::route(31, owner::system_metric_default,
+        |_| panic!("canonical caption height entered native callback"),
+        || panic!("caption height queried display"), no_minimized),
+        owner::system_metric_default(31).unwrap() as u64);
     for index in [0,1,76,77,78,79,80,u64::MAX] {
         assert_eq!(metrics::route(index, owner::system_metric_default,
             |_| panic!("display or unknown index entered font callback"), || None, no_minimized), 0);

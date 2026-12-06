@@ -186,6 +186,8 @@ pub mod a {
     pub const SET_ICON_METRICS: u32 = 46;
     pub const GET_SHOW_SOUNDS: u32 = 56;
     pub const SET_SHOW_SOUNDS: u32 = 57;
+    pub const GET_HIGH_CONTRAST: u32 = 66;
+    pub const SET_HIGH_CONTRAST: u32 = 67;
     pub const GET_KEYBOARD_PREF: u32 = 68;
     pub const SET_KEYBOARD_PREF: u32 = 69;
     pub const GET_SCREEN_READER: u32 = 70;

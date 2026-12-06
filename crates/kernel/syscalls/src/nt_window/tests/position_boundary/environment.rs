@@ -4,7 +4,11 @@ use std::rc::Rc;
 pub mod thread_group {pub struct ThreadGroup;}
 #[derive(Clone)]pub struct Task{pub tid:usize,pub thread_group:Arc<thread_group::ThreadGroup>}
 impl Task {pub fn is_nt_personality(&self)->bool{true}}
-pub mod live {pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}}
+pub mod live {
+    #[derive(Default)]pub struct WaitList;
+    impl WaitList{pub fn wake_all(&self){}}
+    pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}
+}
 /// One window-procedure call: the message and the kernel record as handed.
 #[derive(Clone,Debug)]pub struct Call{pub hwnd:u64,pub message:u32,pub wparam:u64,pub bytes:Vec<u8>}
 /// The application's procedure: call index, the call, the record it may rewrite; answers the LRESULT.
