@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::icons::Theme;
 use super::DOS_ROOT;
 
 pub(super) const MANIFEST: &str = include_str!("apps.manifest");
@@ -39,6 +40,8 @@ const MODULE_SUFFIX: &str = ".dll";
 const TAR_GZ_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
 /// Archive suffix a zstd-compressed tar carries (vkd3d-proton releases).
 const TAR_ZST_SUFFIX: &str = ".tar.zst";
+/// Desktop entry file suffix; the rest of the file name is the entry's icon name.
+pub(super) const DESKTOP_SUFFIX: &str = ".desktop";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Entry { pub name: String, pub program: String, pub categories: String, pub args: Vec<String> }
@@ -153,7 +156,7 @@ pub(super) fn drive_path(windows: &str) -> Option<String> {
 /// # C: O(path)
 pub(super) fn desktop_entry(app: &App, entry: &Entry) -> (String, String) {
     let stem = entry.program.rsplit_once('.').map_or(entry.program.as_str(), |(stem, _)| stem).to_ascii_lowercase();
-    let file = format!("oxide-{}-{}.desktop", app.id, stem.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    let file = format!("oxide-{}-{}{DESKTOP_SUFFIX}", app.id, stem.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
     let directory = drive_path(&app.install).unwrap_or_default();
     // The entry runs the program's own file: a PE is a native executable.
     let args: String = entry.args.iter().map(|arg| format!(" {arg}")).collect();
@@ -226,12 +229,13 @@ fn sha256(path: &Path) -> Option<String> {
 
 /// Install every cached application and return its desktop entries.
 /// # C: O(archive bytes + debugfs writes)
-pub(super) fn stage(image: &Path) -> Result<Staged, u8> {
+pub(super) fn stage(image: &Path, theme: &mut Theme) -> Result<Staged, u8> {
     let cache = std::env::var_os(CACHE_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CACHE));
-    stage_from(image, MANIFEST, &cache)
+    stage_from(image, MANIFEST, &cache, theme)
 }
 
-pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<Staged, u8> {
+/// Each entry names its program's icon, written into `theme`, when the program carries one.
+pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path, theme: &mut Theme) -> Result<Staged, u8> {
     let apps = parse(manifest).map_err(|error| { eprintln!("xtask rootfs: Windows apps {error}"); 2u8 })?;
     let mut staged = Staged::default();
     for app in &apps {
@@ -259,6 +263,8 @@ pub(super) fn stage_from(image: &Path, manifest: &str, cache: &Path) -> Result<S
             let program = format!("{install}/{}", entry.program);
             if !is_regular(image, &program) { eprintln!("xtask rootfs: Windows app {} program {program} missing after install", app.name); return Err(2); }
             let (name, text) = desktop_entry(app, entry);
+            let pe = fs::read(tree.join(&entry.program)).map_err(|_| 1u8)?;
+            let text = theme.entry_icon(&text, name.trim_end_matches(DESKTOP_SUFFIX), &pe)?;
             let path = PathBuf::from("target/smoke").join(&name);
             fs::write(&path, text).map_err(|_| 1u8)?;
             staged.desktops.push((path, name));

@@ -11,6 +11,9 @@ mod app_config;
 mod apps;
 mod catalog;
 mod desktop_db;
+mod icon_image;
+mod icon_resources;
+mod icons;
 mod machine;
 mod payload;
 mod profile;
@@ -66,7 +69,9 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     let machine_setup = probe_cargo_bin("x86_64", "windows-runtime", "windows-setup")?;
     let session_desktop = probe_cargo_bin("x86_64", "windows-runtime", "windows-desktop")?;
     verify_elf_dependencies(root_img, &[&host, &compositor, &registryd, &profile_creator, &machine_setup, &session_desktop])?;
-    let desktops = write_desktop_entries()?;
+    // Each program's own icon goes into the image's icon theme as its entry is written.
+    let mut theme = icons::Theme::load(root_img)?;
+    let desktops = write_desktop_entries(root_img, &mut theme)?;
     let selected_root=format!("{IMAGE_ROOT}-{}",wine.profile);
     for dir in ["/usr/share/applications", "/usr/local/lib/oxide", DOS_ROOT, DOS_DRIVE_C, DOS_C_WINDOWS, "/usr/lib/wine", "/usr/lib64/wine", USER_UNIT_DIR, USER_SOCKETS_WANTS, USER_SESSION_WANTS, format!("{selected_root}/faudio").as_str()] { mkdir(root_img, dir)?; }
     for retired in RETIRED { let _ = dbg(root_img, &format!("rm {retired}")); }
@@ -100,9 +105,10 @@ pub(super) fn inject(root_img: &Path, arch: &str) -> Result<(), u8> {
     // Third-party programs install on the C drive after the system folder, so
     // DXVK's and vkd3d-proton's modules replace the runtime's copies there;
     // each listed program's entry is staged only once its install is verified.
-    let installed = apps::stage(root_img)?;
+    let installed = apps::stage(root_img, &mut theme)?;
     app_config::stage(root_img)?;
-    let tests = programs::stage(root_img)?;
+    let tests = programs::stage(root_img, &mut theme)?;
+    theme.commit(root_img)?;
     for (desktop, name) in installed.desktops.iter().chain(&tests.desktops) { stage_file(root_img, desktop, &format!("{DESKTOP_DIR}/{name}"), "application desktop entry", "0100644")?; }
     // The installed layers' load orders, which machine setup records as the
     // account DllOverrides (`31p§3`); none installed leaves no list.
@@ -178,10 +184,17 @@ fn pe_handler_entry() -> String {
     format!("[Desktop Entry]\nType=Application\nName=Windows Program\nComment=Run a Windows program\nExec=env %f\nMimeType={PE_MIME_TYPE};\nNoDisplay=true\nTerminal=false\n")
 }
 
-fn write_desktop_entries() -> Result<Vec<(PathBuf, &'static str)>, u8> {
+/// Entries for the shipped programs, each naming the icon the program's
+/// catalog module carries, and the PE handler. # C: O(entries * module bytes)
+fn write_desktop_entries(image: &Path, theme: &mut icons::Theme) -> Result<Vec<(PathBuf, &'static str)>, u8> {
     fs::create_dir_all("target/smoke").map_err(|_| 1u8)?;
-    let programs = DESKTOP_ENTRIES.iter().map(|(file, name, comment, program, categories)| (*file, desktop_entry(name, comment, program, categories)));
-    programs.chain([(PE_HANDLER_FILE, pe_handler_entry())]).map(|(file, text)| {
+    let mut entries = Vec::new();
+    for (file, name, comment, program, categories) in DESKTOP_ENTRIES {
+        let text = desktop_entry(name, comment, program, categories);
+        let Some(pe) = catalog::read_image_bytes(image, &format!("{WINDOWS_DIR}/{program}")) else { eprintln!("xtask rootfs: {WINDOWS_DIR}/{program} absent: {file} names no icon"); entries.push((*file, text)); continue };
+        entries.push((*file, theme.entry_icon(&text, file.trim_end_matches(apps::DESKTOP_SUFFIX), &pe)?));
+    }
+    entries.into_iter().chain([(PE_HANDLER_FILE, pe_handler_entry())]).map(|(file, text)| {
         let path = PathBuf::from("target/smoke").join(file);
         fs::write(&path, text).map_err(|_| 1u8)?;
         Ok((path, file))
@@ -292,3 +305,7 @@ mod tests {
         assert!(!source.contains("var_os(\"OXIDE_WINE"), "no Wine path may enter through the environment");
     }
 }
+
+#[cfg(test)]
+#[path = "windows_notepad/tests/icon_fixture.rs"]
+mod icon_fixture;

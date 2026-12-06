@@ -105,6 +105,9 @@ fn desktop_entries_exec_the_installed_program_file() {
     assert!(text.contains("\nExec=\"/windows/c/Program Files/DOOM Retro/doomretro.exe\" -iwad freedoom2.wad -config oxide.cfg\n"), "{text}");
 }
 
+/// A host icon theme beside the fixture with one application size.
+fn theme(dir: &Path) -> Theme { Theme::at(dir.join("theme"), vec![48]) }
+
 fn mkfs(dir: &Path) -> PathBuf {
     let image = dir.join("root.img");
     fs::File::create(&image).unwrap().set_len(16 * 1024 * 1024).unwrap();
@@ -125,7 +128,10 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
     let _ = fs::remove_dir_all(&dir);
     let tree = dir.join("tree");
     fs::create_dir_all(tree.join("plug ins/deep")).unwrap();
-    fs::write(tree.join("app.exe"), b"MZ fixture app").unwrap();
+    // The program carries a 48-px icon; staging writes it into the theme and its entry names it.
+    let icon = super::super::icon_fixture::dib(48, 32, &[], |_, _| 0xff00_00ff, |_, _| false);
+    let program = super::super::icon_fixture::pe(&[(3, vec![(1, icon)]), (14, vec![(1, super::super::icon_fixture::group(&[(48, 32, 1)]))])]);
+    fs::write(tree.join("app.exe"), &program).unwrap();
     fs::write(tree.join("portable.xml"), b"<portable/>").unwrap();
     fs::write(tree.join("plug ins/deep/x y.dll"), b"MZ fixture dll").unwrap();
     // A private archive mode must not reach the image: staging owns the mode.
@@ -138,8 +144,12 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
     let digest = sha256(&archive).unwrap();
     let manifest = format!("app|fixture|Fixture|1.0|MIT|https://example.invalid/fixture.zip|fixture.zip|{digest}|C:\\Program Files\\Fixture App\nentry|fixture|Fixture|app.exe|Game;\nomit|fixture|portable.xml\napp|absent|Absent|2|MIT|https://example.invalid/a.zip|a.zip|{digest}|C:\\Program Files\\Absent\nentry|absent|Absent|a.exe|Game;\n");
     let image = mkfs(&dir);
-    let desktops = stage_from(&image, &manifest, &cache).unwrap().desktops;
+    let mut icons = theme(&dir);
+    let desktops = stage_from(&image, &manifest, &cache, &mut icons).unwrap().desktops;
     assert_eq!(desktops.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["oxide-fixture-app.desktop"]);
+    assert!(fs::read_to_string(&desktops[0].0).unwrap().ends_with("\nIcon=oxide-fixture-app\n"), "entry names the program's icon");
+    assert_eq!(icons.added(), ["48x48/apps/oxide-fixture-app.png"]);
+    assert!(dir.join("theme/48x48/apps/oxide-fixture-app.png").is_file());
     for (path, kind) in [("/windows/c/Program Files/Fixture App", "directory"), ("/windows/c/Program Files/Fixture App/plug ins/deep", "directory"), ("/windows/c/Program Files/Fixture App/plug ins/deep/x y.dll", "regular")] {
         let text = stat(&image, path);
         let mode = if kind == "regular" { "Mode:  0644" } else { "Mode:  0755" };
@@ -152,16 +162,16 @@ fn cached_archive_installs_root_owned_and_digest_mismatch_fails() {
     assert!(!stat(&image, "/windows/c/Program Files/Fixture App/portable.xml").contains("Type:"), "omitted file must not be installed");
     // Restaging the portable layout, then the installed one, removes the file again.
     let portable = manifest.replace("omit|fixture|portable.xml\n", "");
-    stage_from(&image, &portable, &cache).unwrap();
+    stage_from(&image, &portable, &cache, &mut theme(&dir)).unwrap();
     assert!(stat(&image, "/windows/c/Program Files/Fixture App/portable.xml").contains("Type: regular"));
-    stage_from(&image, &manifest, &cache).unwrap();
+    stage_from(&image, &manifest, &cache, &mut theme(&dir)).unwrap();
     assert!(!stat(&image, "/windows/c/Program Files/Fixture App/portable.xml").contains("Type:"), "restaging must remove an omitted file");
     let stale = manifest.replace("omit|fixture|portable.xml", "omit|fixture|gone.xml");
-    assert_eq!(stage_from(&image, &stale, &cache), Err(2), "an omit row naming no archive file is stale");
+    assert_eq!(stage_from(&image, &stale, &cache, &mut theme(&dir)), Err(2), "an omit row naming no archive file is stale");
     // Restaging over an existing install replaces it in place.
-    assert_eq!(stage_from(&image, &manifest, &cache).unwrap().desktops.len(), 1);
+    assert_eq!(stage_from(&image, &manifest, &cache, &mut theme(&dir)).unwrap().desktops.len(), 1);
     let wrong = manifest.replacen(&digest, &"0".repeat(64), 1);
-    assert_eq!(stage_from(&image, &wrong, &cache), Err(2));
+    assert_eq!(stage_from(&image, &wrong, &cache, &mut theme(&dir)), Err(2));
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -195,7 +205,7 @@ fn zstd_tar_layer_installs_its_x64_modules_into_the_system_folder() {
     let digest = sha256(&archive).unwrap();
     let manifest = format!("app|layer|Layer|1|LGPL-2.1-or-later|https://example.invalid/layer-1.tar.zst|layer-1.tar.zst|{digest}|C:\\windows\\system32\nroot|layer|layer-1/x64\noverride|layer|native\n");
     let image = mkfs(&dir);
-    let staged = stage_from(&image, &manifest, &cache).unwrap();
+    let staged = stage_from(&image, &manifest, &cache, &mut theme(&dir)).unwrap();
     assert_eq!(staged.overrides, ["d3d12=native", "d3d12core=native"]);
     let out = dir.join("dumped.dll");
     assert!(Command::new("debugfs").arg("-R").arg(format!("dump /windows/c/windows/system32/d3d12.dll {}", out.display())).arg(&image).output().unwrap().status.success());
@@ -218,7 +228,7 @@ fn cached_vkd3d_proton_release_installs_from_the_manifest_rows() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let image = mkfs(&dir);
-    let staged = stage_from(&image, &rows, &cache).unwrap();
+    let staged = stage_from(&image, &rows, &cache, &mut theme(&dir)).unwrap();
     assert_eq!(staged.overrides, ["d3d12=native", "d3d12core=native"]);
     for module in ["d3d12.dll", "d3d12core.dll"] {
         let text = stat(&image, &format!("/windows/c/windows/system32/{module}"));
@@ -245,7 +255,7 @@ fn root_row_installs_one_archive_directory_from_a_gzip_tar() {
     let digest = sha256(&archive).unwrap();
     let manifest = format!("app|pkg|Pkg|1|Zlib|https://example.invalid/pkg-1.tar.gz|pkg-1.tar.gz|{digest}|C:\\Program Files\\Pkg\nroot|pkg|pkg-1/x64\n");
     let image = mkfs(&dir);
-    assert_eq!(stage_from(&image, &manifest, &cache).unwrap(), Staged::default());
+    assert_eq!(stage_from(&image, &manifest, &cache, &mut theme(&dir)).unwrap(), Staged::default());
     let out = dir.join("dumped.dll");
     assert!(Command::new("debugfs").arg("-R").arg(format!("dump \"/windows/c/Program Files/Pkg/d3d11.dll\" {}", out.display())).arg(&image).output().unwrap().status.success());
     assert_eq!(fs::read(&out).unwrap(), b"MZ x64 d3d11");
@@ -253,10 +263,10 @@ fn root_row_installs_one_archive_directory_from_a_gzip_tar() {
     for absent in ["/windows/c/Program Files/Pkg/x64", "/windows/c/Program Files/Pkg/x32", "/windows/c/Program Files/Pkg/pkg-1"] {
         assert!(!stat(&image, absent).contains("Type:"), "{absent} must not be installed");
     }
-    assert_eq!(stage_from(&image, &manifest.replace("pkg-1/x64", "pkg-1/arm64"), &cache), Err(2), "a root the archive lacks is stale");
+    assert_eq!(stage_from(&image, &manifest.replace("pkg-1/x64", "pkg-1/arm64"), &cache, &mut theme(&dir)), Err(2), "a root the archive lacks is stale");
     // Installed into the system folder with an override row, each installed module takes the order.
     let layer = manifest.replace("C:\\Program Files\\Pkg", "C:\\windows\\system32") + "override|pkg|native\n";
-    let staged = stage_from(&image, &layer, &cache).unwrap();
+    let staged = stage_from(&image, &layer, &cache, &mut theme(&dir)).unwrap();
     assert_eq!(staged.overrides, ["d3d11=native", "dxgi=native"]);
     assert!(staged.desktops.is_empty());
     assert!(stat(&image, "/windows/c/windows/system32/d3d11.dll").contains("Type: regular"));

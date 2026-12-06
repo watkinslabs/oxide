@@ -108,6 +108,29 @@ fn fault_publication_and_zap_distinguish_slots_in_the_target_root() {
 }
 
 #[test]
+fn range_take_skips_absent_subtrees_and_removes_present_leaves() {
+    let mut tree = Tree::new();
+    let root = tree.with_writable_page();
+    let page = 1u64 << L3_SHIFT;
+    let l2_span = 1u64 << L2_SHIFT;
+    // Stay within the populated L1 table but select an absent L2 descriptor.
+    let hole = (TEST_VA & !(l2_span - 1)) + l2_span;
+    let end = hole + 4 * l2_span;
+    // SAFETY: this test exclusively owns the live root and every child table.
+    let skipped = unsafe { take_leaf_step_if::<RootWalker>(root, hole, end, 0, |e, _| RootWalker::is_valid(e)) };
+    assert!(skipped.removed.is_none());
+    assert_eq!(skipped.next_va, hole + l2_span, "an absent L2 must skip its complete 2 MiB extent");
+
+    let leaf = tree.leaf();
+    // SAFETY: same owned tree; the mapped bottom-level leaf is retireable.
+    let taken = unsafe { take_leaf_step_if::<RootWalker>(root, TEST_VA, TEST_VA + page, 0,
+        |e, _| RootWalker::is_valid(e)) };
+    assert_eq!(taken.next_va, TEST_VA + page);
+    assert_eq!(taken.removed, Some((leaf, 3)));
+    assert_eq!(tree.leaf(), 0, "taking the leaf must clear its slot");
+}
+
+#[test]
 fn failed_explicit_install_leaves_only_owned_intermediate_tables_for_teardown() {
     for available in 0..3 {
         let mut root = alloc::boxed::Box::new(Table([0; ENTRIES_PER_TABLE]));
