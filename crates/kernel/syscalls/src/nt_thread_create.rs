@@ -62,10 +62,14 @@ pub(crate) fn spawn(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, 
     if hal::UserVirtAddr::new(a.start).is_none() { return Err(STATUS_INVALID_PARAMETER); }
     let sd = crate::nt_named_object::read_attributes(a.attributes).and_then(crate::nt_named_object::creation_descriptor)?;
     let published = spawn_thread(cur, table, a)?;
-    if let Some(sd) = sd.as_ref() {
+    let hidden = abi::hidden_from_debugger(a.flags);
+    if sd.is_some() || hidden {
         let raw = match published { Some(raw) => raw, None => uaccess::get_user_u64(a.handle).map_err(|_| abi::STATUS_ACCESS_VIOLATION)? as u32 };
         if let Some(child) = table.get(sched::nt_object::NtHandle::from_raw(raw), 0).and_then(|object| object.task()) {
-            child.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
+            if let Some(sd) = sd.as_ref() {
+                child.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
+            }
+            if hidden { child.nt_thread_info.hide_from_debugger(); }
         }
     }
     Ok(published)

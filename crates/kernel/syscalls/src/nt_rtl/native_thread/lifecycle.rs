@@ -100,6 +100,9 @@ pub(crate) fn request_termination(task: &Arc<Task>, status: u32) -> bool {
     if !state.request_termination(status) { return false; }
     drop(state);
     task.nt_suspend_count.store(0, Ordering::Release);
+    // A target asleep in a wait must leave it: the kick ends the wait as the
+    // terminated thread's waits end, and its return to user runs the request.
+    let _ = sched::nt_native_thread::kick_termination(task);
     sched::preempt::resched::set_tsk_need_resched(task);
     // SAFETY: canonical Task Arc pins the native target during scheduler-owned wake.
     unsafe { let _ = sched::live::ttwu::try_to_wake_up(task.clone()); }

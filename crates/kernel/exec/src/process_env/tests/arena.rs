@@ -250,7 +250,7 @@ fn absent_parameter_strings_stay_absent_rather_than_empty() {
 fn a_caller_supplied_current_directory_is_published_with_its_separator() {
     let as_ = AddressSpace::new(0x80000).unwrap();
     let params = NtProcessParameters { current_directory: "C:\\users\\me", current_directory_handle: 0,
-        console_handle: 0, standard_handles: [0; 3] };
+        console_handle: 0, standard_handles: [0; 3], startup: None };
     let env = build_with_modules_and_params(&EnvironmentInput { debug: None, image_base: 0x140000000, image_size: 0x1000,
         image_path: "a.exe", command_line: "a.exe", environment: &[], process_id: 7, thread_id: 8, api_set: None },
         &[module(0)], &params, &as_).unwrap();

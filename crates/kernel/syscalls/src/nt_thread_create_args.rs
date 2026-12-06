@@ -66,12 +66,16 @@ pub fn args(registers: [u64; 6], frame: [u64; 5]) -> Args {
 /// # C: O(1)
 pub const fn zero_bits_refused(zero_bits: u64) -> bool { zero_bits > 21 && zero_bits < 32 }
 
-/// Flags that change what this personality does with the new thread. The rest
-/// describe loader and debugger behaviour a caller may ask for and this
-/// kernel need not act on; they are never a refusal.
+/// Whether the new thread starts suspended. No creation flag is a refusal.
 /// # C: O(1)
 pub const fn starts_suspended(flags: u32) -> bool {
     flags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED != 0
+}
+
+/// Whether the new thread starts hidden from debuggers, as a later
+/// `ThreadHideFromDebugger` set would leave it. # C: O(1)
+pub const fn hidden_from_debugger(flags: u32) -> bool {
+    flags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER != 0
 }
 
 pub const STATUS_SUCCESS: u64 = 0;

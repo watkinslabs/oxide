@@ -4,6 +4,9 @@ use pe::Error;
 use vmm::{AddressSpace, MmapPlacement, VmaBacking, VmaFlags, VmaProt};
 
 use super::layout::*;
+use super::thread_teb::{init_activation_list, init_thread_scratch, put_client_ids};
+#[cfg(test)]
+use super::thread_teb::{build_thread_teb, build_thread_teb_with_stack, unmap_thread_teb};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct NtProcessEnvironment {
@@ -67,7 +70,7 @@ pub fn peb_process_heap(as_: &AddressSpace, env: &NtProcessEnvironment) -> Optio
 impl NtProcessParameters<'_> {
     /// The parameters a process gets when no parent supplied any. # C: O(1)
     pub fn default_for() -> Self {
-        Self { current_directory: CURRENT_DIR, current_directory_handle: 0, console_handle: 0, standard_handles: [0; 3] }
+        Self { current_directory: CURRENT_DIR, current_directory_handle: 0, console_handle: 0, standard_handles: [0; 3], startup: None }
     }
 }
 
@@ -77,17 +80,11 @@ pub struct NtProcessParameters<'a> {
     pub current_directory: &'a str,
     pub current_directory_handle: u64,
     pub console_handle: u64,
+    /// Published verbatim: any slot may be zero (no handle) independently.
     pub standard_handles: [u64; 3],
-}
-
-/// Validate the inherited standard-handle tuple before it is published in
-/// the x64 process-parameter block. A console process receives either no
-/// standard handles or the complete input/output/error triplet; a partial
-/// tuple would make `GetStdHandle` expose stale, non-inherited state.
-/// # C: O(1)
-pub fn standard_handle_slots(handles: [u64; 3]) -> Option<[u64; 3]> {
-    let present = handles.map(|handle| handle != 0);
-    if present.iter().all(|value| !value) || present.iter().all(|value| *value) { Some(handles) } else { None }
+    /// The creator's startup fields; `None` publishes the defaults a process
+    /// started without a creator gets (normal show, image path as title).
+    pub startup: Option<super::startup::NtStartupInfo<'a>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,65 +128,6 @@ pub fn build(input: &EnvironmentInput<'_>, as_: &AddressSpace) -> Result<NtProce
     build_with_modules(input, core::slice::from_ref(&module), as_)
 }
 
-/// Allocate the thread-local NT arena for a thread created after process
-/// exec. The PEB remains process-owned; this arena is
-/// thread-owned and carries the TEB self pointer, IDs, PEB pointer, and TLS.
-/// # C: O(1)
-pub fn build_thread_teb(process_id: u32, thread_id: u32, peb: u64, as_: &AddressSpace) -> Result<UserVirtAddr, Error> {
-    build_thread_teb_with_stack(process_id, thread_id, peb, 0, 0, as_)
-}
-
-/// Allocate one thread-owned TEB and publish its NT_TIB stack bounds.
-/// `stack_limit` is the low address and `stack_base` is the exclusive high
-/// address. Zero bounds are accepted only for environment fixtures that have
-/// no stack mapping; a live NT thread must supply both bounds.
-/// # C: O(1)
-pub fn build_thread_teb_with_stack(process_id: u32, thread_id: u32, peb: u64,
-    stack_limit: u64, stack_base: u64, as_: &AddressSpace) -> Result<UserVirtAddr, Error> {
-    if (stack_limit == 0) != (stack_base == 0)
-        || (stack_limit != 0 && stack_limit >= stack_base) { return Err(Error::Einval); }
-    let reservation = as_.mmap(None, THREAD_TEB_BYTES, VmaProt::READ | VmaProt::WRITE,
-        VmaFlags::PRIVATE, VmaBacking::Anonymous, false).map_err(|_| Error::Einval)?;
-    let base = reservation.as_u64();
-    let mut teb = vec![0u8; THREAD_TEB_BYTES];
-    put_u64(&mut teb, 0x30, base);
-    put_u64(&mut teb, 0x60, peb);
-    put_u32(&mut teb, 0x40, process_id);
-    put_u32(&mut teb, 0x48, thread_id);
-    put_u64(&mut teb, 0x58, base + THREAD_TLS_OFF as u64);
-    put_u64(&mut teb, TEB_STACK_BASE_OFF, stack_base);
-    put_u64(&mut teb, TEB_STACK_LIMIT_OFF, stack_limit);
-    put_u64(&mut teb, TEB_DEALLOCATION_STACK_OFF, stack_limit);
-    put_u64(&mut teb, TEB_ACTIVATION_CONTEXT_STACK_OFFSET,
-        base + TEB_ACTIVATION_CONTEXT_STACK_INLINE as u64);
-    init_activation_list(&mut teb, 0, base);
-    init_thread_scratch(&mut teb, 0, base);
-    put_u32(&mut teb, TEB_CURRENT_LOCALE_OFF, 0x409);
-    // TlsSlots and TlsExpansionSlots are deliberately zero-initialized.  A
-    // later TlsAlloc/TlsSetValue call owns their contents and must not inherit
-    // values from the process that created this thread.
-    put_u64(&mut teb, TEB_SYSCALL_FRAME_OFFSET, base + THREAD_SYSCALL_FRAME_OFF as u64);
-    crate::nt_unmap::unmap_range(as_, reservation, THREAD_TEB_BYTES).map_err(|_| Error::Einval)?;
-    let data = as_.stash_bytes(teb.into_boxed_slice());
-    if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), THREAD_TEB_BYTES,
-        VmaProt::READ | VmaProt::WRITE, VmaProt::READ | VmaProt::WRITE,
-        VmaFlags::PRIVATE, VmaBacking::KernelBytes { data, off: 0 }).is_err() {
-        let _ = crate::nt_unmap::unmap_range(as_, reservation, THREAD_TEB_BYTES);
-        return Err(Error::Einval);
-    }
-    Ok(reservation)
-}
-
-/// Remove exactly one TEB mapping produced by this module.
-/// # C: O(1)
-pub fn unmap_thread_teb(teb: UserVirtAddr, as_: &AddressSpace) -> bool {
-    let Some(vma) = as_.find_vma(teb) else { return false; };
-    if vma.start != teb || vma.end.as_u64().checked_sub(teb.as_u64()) != Some(THREAD_TEB_BYTES as u64) {
-        return false;
-    }
-    crate::nt_unmap::unmap_range(as_, teb, THREAD_TEB_BYTES).is_ok()
-}
-
 /// Build the initial process environment and publish the supplied loader list.
 /// # C: O(image_path + command_line + environment + N_modules)
 pub fn build_with_modules(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<'_>], as_: &AddressSpace) -> Result<NtProcessEnvironment, Error> {
@@ -204,7 +142,7 @@ pub fn build_with_modules(input: &EnvironmentInput<'_>, modules: &[NtModuleInput
 pub fn build_with_modules_and_stack(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<'_>], stack_base: u64, stack_top: u64, as_: &AddressSpace) -> Result<NtProcessEnvironment, Error> {
     build_with_modules_and_params_and_stack(input, modules, &NtProcessParameters {
         current_directory: CURRENT_DIR, current_directory_handle: 0,
-        console_handle: 0, standard_handles: [0; 3],
+        console_handle: 0, standard_handles: [0; 3], startup: None,
     }, stack_base, stack_top, as_)
 }
 
@@ -254,7 +192,8 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
         }
     } else { (stack_base, stack_top) };
     if (stack_base == 0) != (stack_top == 0) || stack_base > stack_top { return Err(Error::Einval); }
-    let standard_handles = standard_handle_slots(params.standard_handles).ok_or(Error::Einval)?;
+    let standard_handles = params.standard_handles;
+    let block_bytes = BLOCK_BYTES + super::startup::extent(params.startup.as_ref())?;
     let current_directory = normalized_current_directory(params.current_directory);
     let image_path = utf16(input.image_path)?;
     let command_line = utf16(input.command_line)?;
@@ -296,12 +235,12 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     let _ = encode_x64_process_parameter_string(input.command_line, 2, command_capacity)?;
     let _ = encode_x64_process_parameter_string(&current_directory, 2, CURRENT_DIR_STORAGE)?;
     let api_set_map = super::api_set::map(as_, input.api_set.as_ref())?;
-    let Ok(reservation) = as_.mmap(None, BLOCK_BYTES, VmaProt::READ | VmaProt::WRITE,
+    let Ok(reservation) = as_.mmap(None, block_bytes, VmaProt::READ | VmaProt::WRITE,
         VmaFlags::PRIVATE, VmaBacking::Anonymous, false) else {
         super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); return Err(Error::Einval);
     };
     let base = reservation.as_u64();
-    let mut block = vec![0u8; BLOCK_BYTES];
+    let mut block = vec![0u8; block_bytes];
     put_u64(&mut block, PEB_OFF + PEB_IMAGE_BASE_OFF, input.image_base);
     put_u64(&mut block, PEB_OFF + 0x18, base + LDR_OFF as u64);
     put_u64(&mut block, PEB_OFF + 0x20, base + PARAM_OFF as u64);
@@ -340,8 +279,7 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_u64(&mut block, TEB_OFF + TEB_STACK_BASE_OFF, stack_top);
     put_u64(&mut block, TEB_OFF + TEB_STACK_LIMIT_OFF, stack_base);
     put_u64(&mut block, TEB_OFF + 0x60, base + PEB_OFF as u64);
-    put_u32(&mut block, TEB_OFF + 0x40, input.process_id);
-    put_u32(&mut block, TEB_OFF + 0x48, input.thread_id);
+    put_client_ids(&mut block, TEB_OFF, input.process_id, input.thread_id);
     put_u64(&mut block, TEB_OFF + 0x58, base + TLS_OFF as u64);
     put_u64(&mut block, TEB_OFF + TEB_ACTIVATION_CONTEXT_STACK_OFFSET,
         base + TEB_OFF as u64 + TEB_ACTIVATION_CONTEXT_STACK_INLINE as u64);
@@ -378,6 +316,7 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_empty_string(&mut block, PARAM_OFF + PARAM_DESKTOP_OFF, base);
     put_empty_string(&mut block, PARAM_OFF + PARAM_SHELL_INFO_OFF, base);
     put_u64(&mut block, PARAM_OFF + 0x80, base + env_off as u64);
+    if let Some(startup) = params.startup.as_ref() { super::startup::write(&mut block, base, startup); }
     put_u32(&mut block, LDR_OFF, 0x58);
     block[LDR_OFF + 4] = 1;
     let mut loader_list = pe::loader_list::LoaderList::new(MAX_MODULES);
@@ -424,16 +363,16 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_u64(&mut block, PARAM_OFF + PARAM_ENVIRONMENT_SIZE_OFF, (env.len() * 2) as u64);
     // The published current-frame pointer addresses the final page of the
     // thread arena, disjoint from inline TEB, module TLS and debug storage.
-    let fail = || { let _ = crate::nt_unmap::unmap_range(as_, reservation, BLOCK_BYTES); super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); Error::Einval };
-    if crate::nt_unmap::unmap_range(as_, reservation, BLOCK_BYTES).is_err() { return Err(fail()); }
+    let fail = || { let _ = crate::nt_unmap::unmap_range(as_, reservation, block_bytes); super::api_set::unmap(as_, input.api_set.as_ref(), api_set_map); Error::Einval };
+    if crate::nt_unmap::unmap_range(as_, reservation, block_bytes).is_err() { return Err(fail()); }
     let data = as_.stash_bytes(block.into_boxed_slice());
-    if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), BLOCK_BYTES,
+    if as_.mmap_with_may_at(MmapPlacement::FixedNoReplace(reservation), block_bytes,
         VmaProt::READ | VmaProt::WRITE, VmaProt::READ | VmaProt::WRITE,
         VmaFlags::PRIVATE, VmaBacking::KernelBytes { data, off: 0 }).is_err() {
         return Err(fail());
     }
     if map_user_shared_data(as_).is_err() { return Err(fail()); }
-    Ok(NtProcessEnvironment { base: reservation, peb: addr(base, PEB_OFF)?, teb: addr(base, TEB_OFF)?, process_parameters: addr(base, PARAM_OFF)?, loader_data: addr(base, LDR_OFF)?, environment: addr(base, ENV_OFF)?, tls: addr(base, TLS_OFF)?, api_set_map, bytes: BLOCK_BYTES })
+    Ok(NtProcessEnvironment { base: reservation, peb: addr(base, PEB_OFF)?, teb: addr(base, TEB_OFF)?, process_parameters: addr(base, PARAM_OFF)?, loader_data: addr(base, LDR_OFF)?, environment: addr(base, ENV_OFF)?, tls: addr(base, TLS_OFF)?, api_set_map, bytes: block_bytes })
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -457,9 +396,9 @@ fn utf16(s: &str) -> Result<Vec<u16>, Error> {
     let mut v: Vec<u16> = s.encode_utf16().collect(); v.push(0); Ok(v)
 }
 fn addr(base: u64, off: usize) -> Result<UserVirtAddr, Error> { UserVirtAddr::new(base.checked_add(off as u64).ok_or(Error::Einval)?).ok_or(Error::Einval) }
-fn put_u32(b: &mut [u8], o: usize, v: u32) { b[o..o + 4].copy_from_slice(&v.to_le_bytes()); }
-fn put_u16(b: &mut [u8], o: usize, v: u16) { b[o..o + 2].copy_from_slice(&v.to_le_bytes()); }
-fn put_u64(b: &mut [u8], o: usize, v: u64) { b[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
+pub(super) fn put_u32(b: &mut [u8], o: usize, v: u32) { b[o..o + 4].copy_from_slice(&v.to_le_bytes()); }
+pub(super) fn put_u16(b: &mut [u8], o: usize, v: u16) { b[o..o + 2].copy_from_slice(&v.to_le_bytes()); }
+pub(super) fn put_u64(b: &mut [u8], o: usize, v: u64) { b[o..o + 8].copy_from_slice(&v.to_le_bytes()); }
 fn put_unicode(b: &mut [u8], o: usize, v: &[u16], ptr: u64) { let len = (v.len() - 1).saturating_mul(2) as u16; let max = v.len().saturating_mul(2) as u16; put_u16(b, o, len); put_u16(b, o + 2, max); put_u64(b, o + 8, ptr); }
 fn put_x64_unicode(b: &mut [u8], o: usize, desc: X64ProcessParameterString) {
     put_u16(b, o, desc.length); put_u16(b, o + 2, desc.maximum_length); put_u64(b, o + 8, desc.buffer);
@@ -475,18 +414,6 @@ pub fn normalized_current_directory(value: &str) -> String {
     out
 }
 
-/// Publish the thread-owned scratch fields a freshly created NT thread is
-/// entitled to find already filled in: the fixed fiber-data marker and the
-/// scratch string descriptor addressing its own inline buffer.
-/// # C: O(1)
-fn init_thread_scratch(block: &mut [u8], teb_off: usize, teb_address: u64) {
-    put_u64(block, teb_off + TEB_FIBER_DATA_OFF, TEB_FIBER_DATA);
-    put_u16(block, teb_off + TEB_STATIC_UNICODE_STRING_OFF, 0);
-    put_u16(block, teb_off + TEB_STATIC_UNICODE_STRING_OFF + 2, TEB_STATIC_UNICODE_BUFFER_BYTES as u16);
-    put_u64(block, teb_off + TEB_STATIC_UNICODE_STRING_OFF + 8,
-        teb_address + TEB_STATIC_UNICODE_BUFFER_OFF as u64);
-}
-
 /// Publish one zero-length process-parameter descriptor that still addresses a
 /// readable empty string. # C: O(1)
 fn put_empty_string(block: &mut [u8], off: usize, base: u64) {
@@ -494,14 +421,6 @@ fn put_empty_string(block: &mut [u8], off: usize, base: u64) {
     put_u16(block, off + 2, PARAM_EMPTY_STRING_BYTES);
     put_u64(block, off + 8, base + (PARAM_OFF + PARAM_EMPTY_STRING_OFF) as u64);
 }
-
-fn init_activation_list(block: &mut [u8], teb_off: usize, teb_address: u64) {
-    let offset = TEB_ACTIVATION_CONTEXT_STACK_INLINE + ACTIVATION_LIST_OFF;
-    let address = teb_address + offset as u64;
-    put_u64(block, teb_off + offset, address);
-    put_u64(block, teb_off + offset + POINTER_BYTES, address);
-}
-
 
 #[cfg(test)]
 #[path = "tests/existing.rs"]

@@ -539,20 +539,6 @@ pub enum NtFileCall {
     CancelSynchronous { handle: u64, io: Option<UserPtr<u8>>, io_status: UserPtr<u8> },
     Flush { handle: u32, io_status: UserPtr<u8> },
 }
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum NtTimeout {
-    Relative100ns(u64),
-    Absolute100ns(u64),
-}
-/// Decode signed NT timeout encoding without consulting a clock; negative values are relative and positive values absolute. # C: O(1)
-pub fn decode_timeout(raw: i64) -> Result<NtTimeout, Errno> {
-    if raw <= 0 {
-        let ticks = raw.checked_neg().ok_or(Errno::Einval)? as u64;
-        Ok(NtTimeout::Relative100ns(ticks))
-    } else {
-        Ok(NtTimeout::Absolute100ns(raw as u64))
-    }
-}
 /// Decode an oxide NT service selector and preserve its six arguments. # C: O(1)
 pub fn decode(service: u32, args: SyscallArgs) -> Option<NtCall> {
     if service == 218 { return Some(NtCall { service: NtService::CallbackReturn, args }); }

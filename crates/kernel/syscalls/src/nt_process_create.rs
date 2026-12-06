@@ -1,7 +1,8 @@
 //! x86-64 native process creation: validate the user ABI, prepare a PE image,
 //! then publish one fully initialized task and its process/thread objects.
 //! Children: policy validates creation flags; identity publishes canonical executable metadata;
-//! handles plans the child's inherited and duplicated handles. The build itself is
+//! handles plans the child's inherited and duplicated handles; startup copies the creator's
+//! STARTUPINFO fields and strings. The build itself is
 //! `nt_process_build`'s.
 #![cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 
@@ -14,6 +15,7 @@ pub(crate) mod identity;
 use crate::nt_process_create_attrs as attrs;
 mod desktop;
 pub(crate) mod handles;
+mod startup;
 pub(crate) mod desktop_launch;
 
 const SUCCESS: u64 = 0;
@@ -118,11 +120,12 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let Some((image, image_path)) = image_paths(attrs.image_name) else { return INVALID_PARAMETER; };
     let Some((command, environment, current_directory, current_directory_handle, console_handle, standard_handles)) =
         process_parameters(c.process_parameters) else { return INVALID_PARAMETER; };
+    let Some(startup) = startup::read(c.process_parameters.as_u64()) else { return INVALID_PARAMETER; };
     let list = match attrs.handle_list { Some(record) => match handles::read_list(record) { Ok(list) => Some(list), Err(status) => return status }, None => None };
     let handles = handles::plan(parent_task.thread_group.nt_handles(), policy::inherits_process_handles(c.process_flags as u32),
         list, console_handle, standard_handles);
     let request = crate::nt_process_build::child::OwnedRequest { parent: parent.clone(), image, image_path, command, environment, current_directory,
-        current_directory_handle, handles };
+        current_directory_handle, handles, startup: Some(startup) };
     let (child, continuation) = match crate::nt_process_build::child::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
     if let Some(sd) = process_sd.as_ref() {
         child.thread_group.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));

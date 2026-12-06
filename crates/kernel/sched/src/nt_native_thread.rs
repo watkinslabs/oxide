@@ -126,6 +126,25 @@ impl Guard<'_> {
     }
 }
 
+/// The task-work entry that carries a termination request to its target:
+/// queuing it sets the notify-signal work bit, so an interruptible wait the
+/// target sleeps in ends and the return-to-user path, which runs the pending
+/// termination first, unwinds the thread. A terminated thread's waits end as
+/// the thread does. The callback itself has nothing left to do.
+struct TerminationKick;
+
+impl crate::task_work::Callback for TerminationKick {
+    fn run(self: alloc::sync::Arc<Self>, _task: &crate::Task, _token: crate::task_work::TaskWork) {}
+}
+
+/// Interrupt `task`'s current wait so its pending termination runs. False
+/// when no entry could be reserved or the task's work queue is closed (it is
+/// already exiting). # Ctx: process; # C: O(1) allocation plus wake
+pub fn kick_termination(task: &alloc::sync::Arc<crate::Task>) -> bool {
+    let Some(token) = crate::task_work::TaskWork::try_new() else { return false; };
+    crate::task_work::add(task, token, alloc::sync::Arc::new(TerminationKick)).is_ok()
+}
+
 #[cfg(test)]
 #[path = "nt_native_thread/tests.rs"]
 mod tests;

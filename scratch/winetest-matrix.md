@@ -12,8 +12,8 @@ Coverage of this run. The boot was cut early by operator decision; 93 of 233 uni
 | user32 | 4 of 24 | full output for 4 units; rest not measured | 19/24 |
 | gdi32 | 4 of 14 | full output for 4 units; rest not measured | 14/14 |
 | ole32 | 7 of 14 | full output for 7 units; rest not measured | 14/14 |
-| oleaut32, shell32, comctl32, comdlg32, rpcrt4, shlwapi | 0 | NOT MEASURED: ran under `cmd.exe /c` redirection, which exits 6 on oxide before starting the unit (KI-1877) | 10/10, 13/19, 29/29, 5/5, 6/6, 10/11 |
-| msvcrt, ucrtbase, version | 0 | NOT MEASURED: first `wtrun.exe` build passed `hStdInput=INVALID_HANDLE_VALUE`; oxide CreateProcess refuses it (error 87, KI-1877) | 13/13, 8/8, 2/2 |
+| oleaut32, shell32, comctl32, comdlg32, rpcrt4, shlwapi | 0 | NOT MEASURED: ran under `cmd.exe /c` redirection, which exited 6 on oxide (partial std-handle triplet refused, KI-1877, fixed B3988); not re-run | 10/10, 13/19, 29/29, 5/5, 6/6, 10/11 |
+| msvcrt, ucrtbase, version | 23 | MEASURED in §5 (B3988 run; KI-1877 fixed) | 13/13, 8/8, 2/2 |
 
 Why output capture needed a runner: a PE started directly from a Unix shell has no standard handles bound to the shell's descriptors (KI-1419), so a Unix redirect captures nothing. `tools/winetest/wtrun.c` starts each unit with a log file as its standard output/error (parent-supplied handles) and enforces the deadline; that path works on oxide. Exit-code-only data from the first pass is not usable (cmd exit 6 / runner exit 125 for every unit) and is excluded.
 
@@ -132,3 +132,28 @@ Oxide-only failure groups (ledger), ranked by lost units then excess failed chec
 | 9 | KI-1875 | locale/time/env/volume | 0 | locale +2826, GetTimeZoneInformation fails, USERPROFILE unset |
 | 10 | KI-1877 | process start std handles, cmd /c | harness | CreateProcess stdin=INVALID_HANDLE_VALUE -> 87; cmd /c exit 6 |
 | — | KI-1878 | coverage | 140 units | modules not measured this boot (§0) |
+
+## 5
+
+B3988 re-run 2026-12-06 (ntdll, kernel32, msvcrt, ucrtbase, version; one boot; baseline reused). Raw logs: /home/nd/oxide/lane-scratch/B3988/run.
+
+| Module | Units | oxide pass | fail | crash | timeout | oxide failed checks | base pass |
+|---|---|---|---|---|---|---|---|
+| ntdll | 27 | 8 | 10 | 7 | 2 | 1438 | 22 |
+| kernel32 | 33 | 7 | 14 | 8 | 4 | 3040 | 26 |
+| msvcrt | 13 | 10 | 3 | 0 | 0 | 39 | 13 |
+| ucrtbase | 8 | 7 | 1 | 0 | 0 | 1 | 8 |
+| version | 2 | 1 | 1 | 0 | 0 | 3 | 2 |
+
+Affected units, before (§1 run) → after:
+
+| Unit | before | after | note |
+|---|---|---|---|
+| kernel32:process | timeout, 663 failed | timeout, 124 failed | STARTUPINFO propagation and partial std-handle triplet fixed; left: std-handle forwarding rule (KI-1881), toolhelp, console, suspended-child hang (KI-1884) |
+| kernel32:thread | timeout (TerminateThread) | completes (exit 9), 8 failed | left: new thread's x87 control word 0x37f, expected 0x27f |
+| ntdll:threadpool | timeout, 175 failed | completes, 28 failed | MAXLONGLONG wait timeout fixed |
+| ntdll:thread | timeout, 1 failed | timeout, 0 failed | dbg_hidden fixed; timeout cause open (KI-1885) |
+| kernel32:debugger | timeout, 21 failed | timeout, 2 failed | KI-1883 |
+| ntdll:info | crash | crash | client-id identity (KI-1880) |
+| ntdll:rtl | crash | crash | client-id identity (KI-1880) |
+| msvcrt / ucrtbase / version | not measured | 10/13, 7/8, 1/2 pass | measurable after KI-1877 |

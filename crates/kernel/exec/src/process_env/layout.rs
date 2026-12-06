@@ -20,6 +20,9 @@ pub(super) const PEB_DEBUG_OPTIONS_OFF: usize = 0x2000;
 pub(super) const PEB_DEBUG_OPTIONS_BYTES: usize = 0x1000;
 pub(super) const TEB_OFF: usize = PEB_BLOCK_BYTES;
 pub(super) const TEB_STACK_BASE_OFF: usize = 0x08;
+/// x64 `TEB.ClientId` and `TEB.RealClientId`: process then thread id, each a pointer-sized word.
+pub(super) const TEB_CLIENT_ID_OFF: usize = 0x40;
+pub(super) const TEB_REAL_CLIENT_ID_OFF: usize = 0x7d8;
 pub(super) const TEB_STACK_LIMIT_OFF: usize = 0x10;
 pub(super) const TEB_DEALLOCATION_STACK_OFF: usize = 0x1478;
 pub(super) const THREAD_TLS_OFF: usize = 0x2000;
@@ -52,6 +55,20 @@ pub(super) const PARAM_CURRENT_DIRECTORY_HANDLE_OFF: usize = 0x48;
 pub(super) const PARAM_SIZE: u32 = (PROCESS_STR_OFF - PARAM_OFF) as u32;
 pub(super) const PARAM_FLAGS_NORMALIZED: u32 = 1;
 pub(super) const PARAM_SHOW_WINDOW_OFF: usize = 0xa8;
+pub(super) const PARAM_DEBUG_FLAGS_OFF: usize = 0x0c;
+pub(super) const PARAM_CONSOLE_FLAGS_OFF: usize = 0x18;
+pub(super) const PARAM_DLL_PATH_OFF: usize = 0x50;
+/// `dwX` .. `wShowWindow`: nine ULONGs.
+pub(super) const PARAM_WINDOW_OFF: usize = 0x88;
+pub const PARAM_WINDOW_FIELDS: usize = 9;
+pub(super) const PARAM_RUNTIME_INFO_OFF: usize = 0xe0;
+/// A UNICODE_STRING value whose terminated maximum still fits its u16.
+pub(super) const MAX_PARAM_STRING_BYTES: usize = 0xfffc;
+/// Runtime information is sized by a 16-bit count.
+pub(super) const MAX_RUNTIME_INFO_BYTES: usize = 0xffff;
+/// Creator startup strings follow the fixed block, in whole pages.
+pub(super) const STARTUP_STR_OFF: usize = BLOCK_BYTES;
+pub(super) const STARTUP_PAGE: usize = 0x1000;
 pub(super) const PARAM_DESKTOP_OFF: usize = 0xc0;
 pub(super) const PARAM_SHELL_INFO_OFF: usize = 0xd0;
 // One always-NUL WCHAR inside the parameter extent. The empty descriptors
@@ -98,5 +115,6 @@ const _: () = assert!(MOD_OFF + MAX_MODULES * MOD_STRIDE <= STR_OFF);
 const _: () = assert!(ENV_OFF + ENV_BYTES <= BLOCK_BYTES);
 const _: () = assert!(PEB_DEBUG_OPTIONS_OFF + PEB_DEBUG_OPTIONS_BYTES <= TEB_OFF);
 const _: () = assert!(TEB_OFF + THREAD_TEB_BYTES <= PARAM_OFF);
+const _: () = assert!(PARAM_WINDOW_OFF + PARAM_WINDOW_FIELDS * 4 == PARAM_SHOW_WINDOW_OFF + 4);
 // The shared page carries its own layout in `user_shared_data`, which builds
 // the bytes ungated so the syscall-entry flag can be tested off-target.
