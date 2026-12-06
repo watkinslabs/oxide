@@ -116,6 +116,21 @@ fn create_or_reject(args: SyscallArgs, read_arg: impl Fn(usize) -> Option<u64>) 
     })?;
     #[cfg(feature = "debug-wintrace")] {
         klog::write_raw(b"[WINDOWS-PE-WINE-CREATE] class-result="); klog::write_hex_u64(hwnd); klog::write_raw(b"\n");
+        // Who made which window: creating process, styles, parent/owner, class and placement.
+        klog::write_raw(b"[WINDOWS-CREATE-WHO] hwnd="); klog::write_hex_u64(hwnd);
+        klog::write_raw(b" pid="); klog::write_hex_u64(sched::live::current().map_or(0, |task| u64::from(task.tgid.load(core::sync::atomic::Ordering::Acquire))));
+        klog::write_raw(b" style="); klog::write_hex_u64(style); klog::write_raw(b" ex="); klog::write_hex_u64(args.a0);
+        klog::write_raw(b" parent="); klog::write_hex_u64(parent); klog::write_raw(b" owner="); klog::write_hex_u64(owner);
+        klog::write_raw(b" rect="); for value in [x, y, width, height] { klog::write_hex_u64(value as u32 as u64); klog::write_raw(b","); }
+        klog::write_raw(b" class=");
+        if args.a1 <= u16::MAX as u64 { klog::write_raw(b"#"); klog::write_hex_u64(args.a1); }
+        else if let Some(name) = read_unicode_string(args.a1) {
+            let mut ascii = [0u8; 48];
+            let len = name.len().min(ascii.len());
+            for (slot, unit) in ascii.iter_mut().zip(&name[..len]) { *slot = if (0x20..0x7f).contains(unit) { *unit as u8 } else { b'?' }; }
+            klog::write_raw(&ascii[..len]);
+        }
+        klog::write_raw(b"\n");
     }
     let ansi = read_arg(16).unwrap_or(0) as u32 != 0;
     if crate::nt_window::set_creation_metadata_current(hwnd, style as u32, args.a0 as u32, owner, if instance != 0 { instance } else { class_instance }, ansi).is_err()

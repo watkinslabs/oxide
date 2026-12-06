@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use windows_registry::paths::{DEFAULT_USER_HIVE, MACHINE_CONFIG_DIR, MACHINE_SOCKET};
 use windows_registry::{export_default_user, serve_listener, Client, Hive, Registry, RegistryStore, Request, Response, Role, Root, ServerLimits};
-use windows_runtime::{audio_endpoints, default_profile, display_driver, service_ready};
+use windows_runtime::{audio_endpoints, default_profile, display_driver, dll_overrides, service_ready};
 use windows_runtime::profile::USERS_DIR;
 use windows_runtime::machine_setup::{account_name, installer_command, run_installer, setup_completed, SETUP_DATABASE, SETUP_SOCKET, SETUP_SOCKET_DIR_MODE};
 
@@ -56,6 +56,15 @@ fn setup() -> Result<(), String> {
     // session's mmdevapi writes endpoints into it.
     audio_endpoints::record(&mut Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?)
         .map_err(|error| format!("audio endpoint store: {error}"))?;
+    // Load orders of the compatibility layers installed into the system
+    // folder; an image without one lists none.
+    let overrides = match fs::read_to_string(winlayout::DLL_OVERRIDES) {
+        Ok(text) => dll_overrides::parse(&text).map_err(|error| format!("{}: {error}", winlayout::DLL_OVERRIDES))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(format!("{}: {error}", winlayout::DLL_OVERRIDES)),
+    };
+    dll_overrides::record(&mut Client::connect(&socket).map_err(|error| format!("{SETUP_SOCKET}: {error}"))?, &overrides)
+        .map_err(|error| format!("module load orders: {error}"))?;
     // The account name the installer publishes is the one its profile is
     // built under, and so the Default profile's source below.
     let account = account_name(std::env::var("USER").ok().as_deref());

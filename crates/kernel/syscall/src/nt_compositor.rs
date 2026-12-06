@@ -8,6 +8,7 @@ pub mod icon;
 pub mod keymap;
 pub mod managed;
 pub mod title;
+pub mod wm_state;
 
 pub const MAGIC: u32 = 0x4342584f;
 pub const VERSION: u16 = 1;
@@ -68,6 +69,12 @@ pub enum Opcode {
     /// exclusive. While confined the display holds the pointer inside the
     /// rectangle and reports device motion as `Motion`.
     ClipCursor = 14,
+    /// u32 opacity: the window's constant alpha in `_NET_WM_WINDOW_OPACITY`
+    /// units (`OPAQUE` fully opaque, 0 fully transparent).
+    Opacity = 15,
+    /// A managed top level's window-manager state (`wm_state`): u32 state
+    /// (fullscreen, maximized), u32 `_MOTIF_WM_HINTS` decorations.
+    WmState = 16,
     /// u32 count; count records of Rect monitor, Rect workarea (each i32 x,y; u32 width,height).
     Monitors = 0x101,
     /// i32 x,y; u32 width,height.
@@ -101,6 +108,9 @@ pub enum Opcode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Header, Version, Opcode, Length, Payload, Overflow, Allocation }
+
+/// `Opacity` of a window shown without constant alpha.
+pub const OPAQUE: u32 = u32::MAX;
 
 pub const POSITION_ORDER: u32 = 1;
 pub const POSITION_ACTIVATE: u32 = 2;
@@ -158,7 +168,7 @@ impl Opcode {
     /// # C: O(1)
     pub fn decode(value: u16) -> Result<Self, Error> {
         Ok(match value { 1 => Self::Create, 2 => Self::Destroy, 3 => Self::Visibility,
-            4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 11 => Self::Icon, 12 => Self::ExtendedFrame, 13 => Self::ClientSurface, 14 => Self::ClipCursor, 0x101 => Self::Monitors,
+            4 => Self::Title, 5 => Self::Geometry, 6 => Self::Frame, 7 => Self::Position, 8 => Self::Caret, 9 => Self::Reparent, 10 => Self::Commit, 11 => Self::Icon, 12 => Self::ExtendedFrame, 13 => Self::ClientSurface, 14 => Self::ClipCursor, 15 => Self::Opacity, 16 => Self::WmState, 0x101 => Self::Monitors,
             0x102 => Self::Configure, 0x103 => Self::Key,
             0x105 => Self::Pointer, 0x106 => Self::Close, 0x107 => Self::Ack, 0x108 => Self::Focus, 0x109 => Self::Damage, 0x10a => Self::Keymap, 0x10b => Self::Motion, _ => return Err(Error::Opcode) })
     }
@@ -188,7 +198,7 @@ impl Header {
             Opcode::Create => n == 32,
             Opcode::Reparent => n == 24,
             Opcode::Destroy | Opcode::Close | Opcode::Commit => n == 0,
-            Opcode::Visibility | Opcode::Ack | Opcode::Focus => n == 4,
+            Opcode::Visibility | Opcode::Ack | Opcode::Focus | Opcode::Opacity => n == 4,
             Opcode::Geometry | Opcode::Configure | Opcode::Key | Opcode::Position | Opcode::Damage => n == 16,
             // Position, buttons, and both wheel axes: a tilt wheel is a
             // separate axis, not a second reading of the vertical one.
@@ -200,6 +210,7 @@ impl Header {
             Opcode::Icon => n <= icon::MAX_BYTES,
             Opcode::ExtendedFrame => n == extended_frame::PAYLOAD_BYTES,
             Opcode::ClientSurface => n == client_surface::PAYLOAD_BYTES,
+            Opcode::WmState => n == wm_state::PAYLOAD_BYTES,
             Opcode::Monitors => n >= 4 && n <= 4 + MAX_MONITORS * 32 && (n - 4) % 32 == 0,
             Opcode::Keymap => n <= keymap::MAX_BYTES,
         };
@@ -339,6 +350,7 @@ impl Record {
             Opcode::ExtendedFrame => { extended_frame::ExtendedFrame::decode(p)?; }
             Opcode::ClientSurface => { client_surface::ClientSurface::decode(p)?; }
             Opcode::ClipCursor => { ClipCursor::decode(p)?; }
+            Opcode::WmState => { wm_state::WmState::decode(p)?; }
             _ => {}
         } Ok(())
     }
@@ -391,6 +403,10 @@ mod client_surface_tests;
 #[cfg(test)]
 #[path="nt_compositor/tests/commit.rs"]
 mod commit_tests;
+
+#[cfg(test)]
+#[path="nt_compositor/tests/wm_state.rs"]
+mod wm_state_tests;
 
 #[cfg(test)]
 #[path="nt_compositor/tests/key_only.rs"]

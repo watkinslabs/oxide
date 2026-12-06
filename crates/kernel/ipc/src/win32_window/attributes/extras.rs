@@ -46,6 +46,18 @@ impl WindowManager {
         Ok(())
     }
 
+    /// The constant opacity a display shows the window with, in
+    /// `_NET_WM_WINDOW_OPACITY` units: a layered window's alpha when its
+    /// attributes carry `LWA_ALPHA` (0 fully transparent), else opaque.
+    /// # C: O(N_windows)
+    pub fn window_opacity(&self, id: WindowId) -> u32 {
+        let layered = self.get(id).is_some_and(|record| record.ex_style & WS_EX_LAYERED != 0);
+        match self.layered_attributes(id) {
+            Some(attributes) if layered && attributes.flags & LWA_ALPHA != 0 => (u32::MAX / 0xff) * u32::from(attributes.alpha),
+            _ => u32::MAX,
+        }
+    }
+
     /// A per-pixel layered update is refused for a window that is not layered,
     /// that carries an unknown flag, or that already has colour-key or alpha
     /// attributes set; a resize is refused outright when the caller forbade

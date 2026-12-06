@@ -34,7 +34,7 @@ impl Host for Live {
         let _ = call_window_proc(self.hwnd, msg, wparam, LParam::Kernel(record), CallKind::SENT);
     }
     fn commit(&mut self, ex: bool, value: u32) -> Option<u32> { with_state(|state| state.commit_style_long(self.window, ex, value).ok()).flatten() }
-    fn republish(&mut self) { let _ = bridge::publish_visibility_current(self.hwnd); }
+    fn republish(&mut self) { let _ = bridge::publish_opacity_current(self.hwnd); let _ = bridge::publish_visibility_current(self.hwnd); }
 }
 
 fn owner_error(error: WindowError) -> LongPtrError {

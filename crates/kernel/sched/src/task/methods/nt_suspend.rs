@@ -85,6 +85,12 @@ impl Task {
     }
 
     /// Claim a sleeping task for the final NT resume. # C: O(1)
+    /// A fatal signal is pending: SIGKILL, which a fatal default action
+    /// becomes. It ends an NT suspension as it ends a stopped task. # C: O(N_sig)
+    pub fn nt_fatal_signal_pending(&self) -> bool {
+        crate::task::signal_pending_state(self, crate::WaitState::Killable)
+    }
+
     pub(crate) fn claim_nt_wake(&self) -> bool {
         if self.nt_suspend_requested() { return false; }
         let mut seen = self.state.load(Ordering::Acquire);

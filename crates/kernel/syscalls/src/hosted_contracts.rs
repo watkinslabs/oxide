@@ -54,6 +54,11 @@ pub(crate) mod nt_window_devmode_contract;
 use nt_window_devmode_contract as devmode;
 #[path = "nt_window/display/devices.rs"]
 pub(crate) mod nt_window_display_devices_contract;
+// `display/config.rs` names its siblings as `super::raw` and `super::devices`.
+use nt_window_display_contract as raw;
+use nt_window_display_devices_contract as devices;
+#[path = "nt_window/display/config.rs"]
+pub(crate) mod nt_window_display_config_contract;
 #[path = "nt_window/send/work.rs"]
 pub(crate) mod nt_window_send_contract;
 #[path = "nt_window/winproc.rs"]

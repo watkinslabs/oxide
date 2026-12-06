@@ -14,7 +14,9 @@ impl Task {
         let mut seen = self.state.load(Ordering::Acquire);
         loop {
             if TaskState::from_u8(seen) != Some(TaskState::Sleeping) { return false; }
-            if self.nt_suspend_requested() {
+            // An NT-suspended sleeper stays asleep, except for a fatal
+            // signal: Linux wakes a stopped task to be killed.
+            if self.nt_suspend_requested() && !self.nt_fatal_signal_pending() {
                 self.nt_wake_pending.store(true, core::sync::atomic::Ordering::Release);
                 return false;
             }

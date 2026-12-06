@@ -13,8 +13,7 @@ pub(super) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         SET_WINDOW_CONTEXT_HELP_ID => win_bool(owner::set_help_context_for_current(args[0], args[1] as u32)),
         GET_WINDOW_DISPLAY_AFFINITY => display_affinity(args[0], args[1]),
         GET_LAYERED_ATTRIBUTES => layered(args[0], args[1], args[2], args[3]),
-        SET_LAYERED_ATTRIBUTES => win_bool(owner::set_layered_attributes_for_current(args[0],
-            LayeredAttributes { color_key: args[1] as u32, alpha: args[2] as u8, flags: args[3] as u32 })),
+        SET_LAYERED_ATTRIBUTES => set_layered(args[0], LayeredAttributes { color_key: args[1] as u32, alpha: args[2] as u8, flags: args[3] as u32 }),
         UPDATE_LAYERED_WINDOW => update_layered(args),
         GET_WINDOW_RGN_EX => window_region(args[0]),
         SET_WINDOW_RGN => set_window_region(args[0], args[1]),
@@ -57,6 +56,14 @@ fn layered(hwnd: u64, key: u64, alpha: u64, flags: u64) -> u64 {
     if key != 0 && uaccess::put_user_u32(key, attributes.color_key).is_err() { return win_bool(false); }
     if alpha != 0 && !crate::nt_wine_window::user_write::put_user_u8(alpha, attributes.alpha) { return win_bool(false); }
     if flags != 0 && uaccess::put_user_u32(flags, attributes.flags).is_err() { return win_bool(false); }
+    win_bool(true)
+}
+
+/// Store the layered appearance, then hand the display the opacity it implies.
+/// # C: O(N_windows) + ACK; # Sleeps: yes
+fn set_layered(hwnd: u64, attributes: LayeredAttributes) -> u64 {
+    if !owner::set_layered_attributes_for_current(hwnd, attributes) { return win_bool(false); }
+    let _ = crate::nt_window::bridge::publish_opacity_current(hwnd);
     win_bool(true)
 }
 

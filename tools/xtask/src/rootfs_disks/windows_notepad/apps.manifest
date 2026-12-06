@@ -15,6 +15,8 @@ app|irfanview|IrfanView|4.76|Freeware, non-commercial use|https://www.irfanview.
 app|dxvk|DXVK|2.7.1|Zlib|https://github.com/doitsujin/dxvk/releases/download/v2.7.1/dxvk-2.7.1.tar.gz|dxvk-2.7.1.tar.gz|d85ce7c79f57ecd765aaa1b9e7007cb875e6fde9f6d331df799bce73d513ce87|C:\windows\system32
 app|vkquake|vkQuake|1.37.0|GPL-2.0-or-later|https://github.com/Novum/vkQuake/releases/download/1.37.0/vkQuake-1.37.0_windows_x64.zip|vkQuake-1.37.0_windows_x64.zip|c2f9a6c591c119681ada626aed029719871790bd8208bbae08b58185b62a7d83|C:\Program Files\vkQuake
 app|librequake|LibreQuake|0.09-beta|BSD-3-Clause (assets) and GPL-2.0-only (game code)|https://github.com/lavenderdotpet/LibreQuake/releases/download/v0.09-beta/lite.zip|lite.zip|428e736b2f01d953e09a08c60bee975bdc4a0ac2219e97fa095c8af41754da83|C:\Program Files\vkQuake\id1
+app|doomretro|DOOM Retro|6.3|GPL-3.0-or-later|https://github.com/bradharding/doomretro/releases/download/v6.3/doomretro-6.3-win64.zip|doomretro-6.3-win64.zip|62df82f3c378ec7c85915e9aea34c0bc7b5efd2522217ae1778af64a2eb7fd92|C:\Program Files\DOOM Retro
+app|freedoom|Freedoom|0.13.0|BSD-3-Clause|https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip|freedoom-0.13.0.zip|3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59|C:\Program Files\DOOM Retro
 app|puzzles|Simon Tatham's Portable Puzzle Collection|20261129.8291b01|MIT|https://www.chiark.greenend.org.uk/~sgtatham/puzzles/puzzles.zip|puzzles.zip|8230c73f8c1b57ea59d954d423f29e174cccc9ecc010e36ba3222ae198fb12ca|C:\Program Files\Puzzles
 # root|app id|archive directory installed as the tree. DXVK ships one DLL set
 # per architecture; the 64-bit set is installed into the system folder, where a
@@ -23,20 +25,30 @@ app|puzzles|Simon Tatham's Portable Puzzle Collection|20261129.8291b01|MIT|https
 # renderer of the supported host offers: 3.x also requires
 # VK_KHR_load_store_op_none and VK_KHR_maintenance6.
 root|dxvk|dxvk-2.7.1/x64
+# override|app id|load order of every module the app installs into the system
+# folder. DXVK's installer records its modules as native in DllOverrides;
+# without it the system folder's builtin Direct3D modules load instead.
+override|dxvk|native
 # LibreQuake is the free game data vkQuake runs: its id1 directory installs as
 # the id1 game directory beside the engine, where the engine looks for it.
 root|librequake|lite/id1
+# Freedoom is the free game data DOOM Retro runs: its IWADs install beside the
+# engine, the folder its entry starts in and names the IWAD from.
+root|freedoom|freedoom-0.13.0
 # omit|app id|archive path an installed copy lacks. Notepad++'s installer writes
 # doLocalConf.xml only when asked to keep settings beside the program; without
 # it settings live in %APPDATA%\Notepad++, which an account can write.
 omit|notepad-plus-plus|doLocalConf.xml
-# entry|app id|desktop name|program (relative to install dir)|categories
+# entry|app id|desktop name|program (relative to install dir)|categories[|arguments]
 entry|notepad-plus-plus|Notepad++|notepad++.exe|Utility;TextEditor;
 entry|7-zip|7-Zip File Manager|7zFM.exe|Utility;Archiving;
 entry|putty|PuTTY|PUTTY.EXE|Network;RemoteAccess;
 entry|sumatrapdf|SumatraPDF|SumatraPDF-3.6.1-64.exe|Office;Viewer;
 entry|irfanview|IrfanView|i_view64.exe|Graphics;Viewer;
 entry|vkquake|vkQuake|vkQuake.exe|Game;ActionGame;
+# The 64-bit DOOM Retro renders through Direct3D 11 by default (vid_scaleapi
+# "direct3d"); without -iwad it opens a file dialog asking for the game data.
+entry|doomretro|DOOM Retro|doomretro.exe|Game;ActionGame;|-iwad freedoom2.wad
 entry|puzzles|Mines|mines.exe|Game;LogicGame;
 entry|puzzles|Net|netgame.exe|Game;LogicGame;
 entry|puzzles|Solo|solo.exe|Game;LogicGame;

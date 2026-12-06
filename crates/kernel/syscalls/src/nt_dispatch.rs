@@ -265,6 +265,37 @@ fn report_status(call: NtCall, status: u64) {
     klog::write_raw(b" a1=");
     klog::write_hex_u64(call.args.a1);
     klog::write_raw(b"\n");
+    #[cfg(feature = "debug-ntvm")]
+    report_memory_refusal(call);
+}
+
+/// The whole of a refused virtual-memory allocation: every argument, the
+/// base and size the pointers name, and the return addresses on the caller's
+/// stack, so the refusing call names its caller module.
+#[cfg(all(target_os = "oxide-kernel", feature = "debug-ntvm"))]
+fn report_memory_refusal(call: NtCall) {
+    if !matches!(call.service, nt::NtService::AllocateVirtualMemory | nt::NtService::NtAllocateVirtualMemoryEx) { return; }
+    let a = call.args;
+    klog::write_raw(b"[WINDOWS-NT-VM-REFUSED] ex=");
+    klog::write_hex_u64(u64::from(call.service == nt::NtService::NtAllocateVirtualMemoryEx));
+    for (name, value) in [(&b" a2="[..], a.a2), (b" a3=", a.a3), (b" a4=", a.a4), (b" a5=", a.a5)] { klog::write_raw(name); klog::write_hex_u64(value); }
+    klog::write_raw(b" base=");
+    klog::write_hex_u64(uaccess::get_user_u64(a.a1).unwrap_or(u64::MAX));
+    let size_ptr = if call.service == nt::NtService::NtAllocateVirtualMemoryEx { a.a2 } else { a.a3 };
+    klog::write_raw(b" size=");
+    klog::write_hex_u64(uaccess::get_user_u64(size_ptr).unwrap_or(u64::MAX));
+    for index in 4..9 { klog::write_raw(b" s"); klog::write_hex_u64(index as u64); klog::write_raw(b"="); klog::write_hex_u64(stack_argument(index).unwrap_or(u64::MAX)); }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let frame = hal_x86_64::current_pt_regs();
+        if !frame.is_null() {
+            // SAFETY: the active task's syscall frame; rsp names its readable user stack.
+            let rsp = unsafe { (*frame).rsp };
+            klog::write_raw(b" stack=");
+            for word in 0..24u64 { klog::write_hex_u64(uaccess::get_user_u64(rsp + word * 8).unwrap_or(0)); klog::write_raw(b","); }
+        }
+    }
+    klog::write_raw(b"\n");
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -836,9 +867,7 @@ fn dispatch_service(call: NtCall) -> u64 {
                 elf_load::nt_memory::allocate_with_write_watch(&mm, requested_base, size, protection, allocation_flags == (MEM_RESERVE | MEM_COMMIT), write_watch)
             } {
                 Ok(allocation) => allocation,
-                Err(elf_load::nt_memory::NtStatus::NoMemory) => return STATUS_NO_MEMORY,
-                Err(elf_load::nt_memory::NtStatus::ConflictingAddresses) => return STATUS_CONFLICTING_ADDRESSES,
-                Err(_) => return STATUS_INVALID_PARAMETER,
+                Err(refusal) => return crate::nt_memory_args::allocation_refusal_status(refusal),
             };
             if uaccess::put_user_u64(base.as_u64(), allocation.base.as_u64()).is_err()
                 || uaccess::put_user_u64(size_ptr, allocation.size as u64).is_err() {
