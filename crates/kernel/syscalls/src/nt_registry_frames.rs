@@ -131,23 +131,6 @@ fn take_text(frame: &[u8], at: &mut usize) -> Option<Name> {
     let end = at.checked_add(length)?; let text = name_of(frame.get(*at..end)?)?; *at = end; Some(text)
 }
 
-/// Subkey names of an enumeration reply. A refusal answers its own status,
-/// a deleted key `STATUS_KEY_DELETED`; a lost exchange or another reply is
-/// `STATUS_UNSUCCESSFUL`. # C: O(1)
-pub(crate) fn keys_reply(reply: Option<Reply>) -> Result<Vec<Name>, u64> {
-    match reply { Some(Reply::Keys(keys)) => Ok(keys), other => Err(listing_status(other)) }
-}
-
-/// Values of an enumeration reply, refused as `keys_reply` is. # C: O(1)
-pub(crate) fn values_reply(reply: Option<Reply>) -> Result<Vec<(Name, u32, Vec<u8>)>, u64> {
-    match reply { Some(Reply::Values(values)) => Ok(values), other => Err(listing_status(other)) }
-}
-
-fn listing_status(reply: Option<Reply>) -> u64 {
-    const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
-    match reply { Some(Reply::Failure(code)) => crate::nt_registry_reply::failure_status(code), _ => STATUS_UNSUCCESSFUL }
-}
-
 #[cfg(test)]
 #[path = "tests/nt_registry_frames.rs"]
 mod tests;

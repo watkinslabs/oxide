@@ -13,7 +13,7 @@ fn root_is_administrator_and_service_account() {
 #[test]
 fn account_is_a_standard_interactive_user() {
     let user = Subject::from_unix(1000, 1000, &[39, 1000]);
-    for held in [sid::unix_id(1000), sid::unix_id(39), sid::everyone(), sid::users(), sid::interactive(), sid::authenticated_users()] { assert!(user.holds(&held, false)); }
+    for held in [sid::unix_id(1000), sid::unix_id(39), sid::everyone(), sid::local(), sid::users(), sid::interactive(), sid::authenticated_users()] { assert!(user.holds(&held, false)); }
     assert!(!user.holds(&sid::administrators(), false));
     assert_eq!(user.groups.iter().filter(|group| group.sid == sid::unix_id(1000)).count(), 1);
     assert_eq!(user.owner, sid::unix_id(1000));
@@ -99,4 +99,14 @@ fn legacy_unix_sids_are_rewritten_in_a_descriptor() {
     assert_eq!(sd.owner, Some(sid::unix_id(1000)));
     assert_eq!(sd.dacl.as_ref().unwrap().aces.iter().map(|ace| ace.sid.clone()).collect::<alloc::vec::Vec<_>>(), [sid::unix_id(1000), sid::users()]);
     assert!(!sd.map_sids(sid::upgrade_legacy_unix_id));
+}
+
+/// Every token holds the Local group (`S-1-2-0`) enabled, as an
+/// interactive logon's token does, so a DACL granting Local applies.
+#[test]
+fn every_token_holds_the_local_group() {
+    assert_eq!(alloc::string::ToString::to_string(&sid::local()), "S-1-2-0");
+    for subject in [Subject::from_unix(0, 0, &[]), Subject::from_unix(1000, 1000, &[]), Subject::from_unix(1000, 1000, &[ADMINISTRATORS_GID])] {
+        assert!(subject.holds(&sid::local(), false));
+    }
 }
