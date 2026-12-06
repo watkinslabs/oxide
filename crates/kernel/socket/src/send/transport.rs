@@ -137,6 +137,34 @@ fn send_unix_prepared(ctx: &SendContext<'_>, target: &SendFile,
     send_unix_blocking(ctx, target, socket, message, flags, *scm)
 }
 
+/// Stream `writev`: one security decision for the call, then one admitted
+/// record copied per iteration. SIGPIPE only when nothing was sent.
+/// # C: O(accepted bytes)
+#[cfg(target_os = "oxide-kernel")]
+#[inline(never)]
+pub(super) fn send_unix_stream_source(ctx: &SendContext<'_>, target: &SendFile,
+    socket: &Arc<net::sock::InetSocket>, scm: &crate::control::UnixScm,
+    source: &mut dyn vfs::WriteSource) -> KResult<usize>
+{
+    let crate::control::UnixScm::Stream { target: crate::control::StreamTarget::Stream(pair, end), .. }
+        = scm else { return Err(Error::Einval) };
+    let nonblock = target.nonblock();
+    let timeout = socket.opts.base.sndtimeo_ns.load(Ordering::Acquire);
+    let deadline = if timeout > 0 { monotonic_ns().saturating_add(timeout as u64) } else { 0 };
+    let cap = socket.opts.base.sndbuf.load(Ordering::Acquire).max(net::sock::TCP_SNDBUF_DEFAULT) as usize;
+    let implicit_cred = net::unix_sock::implicit_cred_needed(pair, *end, socket);
+    let result = crate::stream_source::send_stream_source(pair, *end, cap, implicit_cred, source,
+        |left| {
+            if nonblock { return Err(Error::Eagain); }
+            if sched::live::interruptible_work_pending_self() {
+                return Err(Error::from(net::sock_intr::sock_intr_net(deadline)));
+            }
+            if deadline != 0 && monotonic_ns() >= deadline { return Err(Error::Eagain); }
+            crate::control::wait_unix_send(socket, scm, left, cap, deadline)
+        });
+    if result == Err(Error::Epipe) { complete(ctx, 0, result) } else { result }
+}
+
 #[cfg(target_os = "oxide-kernel")]
 fn send_unix_blocking(ctx: &SendContext<'_>, target: &SendFile,
     socket: &Arc<net::sock::InetSocket>, mut message: Message, flags: u32,

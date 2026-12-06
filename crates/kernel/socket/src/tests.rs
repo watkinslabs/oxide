@@ -7,6 +7,7 @@
 // - `family_ancillary`: WHICH ancillary rule each family runs, and its
 //   destination and out-of-band answers.
 // - `unix_dgram_pair`: a datagram socketpair end and a supplied destination.
+// - `stream_source`: AF_UNIX stream writev copies one admitted record at a time.
 
 mod common;
 mod batch;
@@ -16,3 +17,4 @@ mod unix_scm;
 mod family_ancillary;
 mod unix_dgram_pair;
 mod sndflow;
+mod stream_source;
