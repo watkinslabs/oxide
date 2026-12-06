@@ -18,6 +18,7 @@ pub static LOOKUPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU6
 /// # C: O(log N_tasks)
 pub fn insert(task: &Arc<Task>) {
     task.configure_initial_pid_mapping();
+    let pid_keys = task.pid.mapping_keys();
     task.pid.attach(task);
     task.thread_group.register_nt_sched_member(task);
     let tid = task.tid;
@@ -28,6 +29,7 @@ pub fn insert(task: &Arc<Task>) {
     let mut g = REG.lock_irqsave::<RegIrq>();
     crate::syscall_work::reconcile_new_task(task);
     g.nt_retained.remove(&tid);
+    for key in pid_keys { g.by_pid.insert(key, weak.clone()); }
     g.by_tid.insert(tid, weak.clone());
     hint_upsert(&mut g.vpid_hint, task, weak);
 }

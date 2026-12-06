@@ -38,13 +38,14 @@ pub(crate) type RegIrq = sync::NoopIrq;
 /// Linux-side lookups never read it; `lookup_client_id` does.
 pub(super) struct Registry {
     pub(super) by_tid:      BTreeMap<u32, Weak<Task>>,
+    pub(super) by_pid:      BTreeMap<(u64, u32), Weak<Task>>,
     pub(super) vpid_hint:   BTreeMap<u32, Weak<Task>>,
     pub(super) nt_retained: BTreeMap<u32, Weak<Task>>,
 }
 
 impl Registry {
     const fn new() -> Self {
-        Self { by_tid: BTreeMap::new(), vpid_hint: BTreeMap::new(), nt_retained: BTreeMap::new() }
+        Self { by_tid: BTreeMap::new(), by_pid: BTreeMap::new(), vpid_hint: BTreeMap::new(), nt_retained: BTreeMap::new() }
     }
 }
 
@@ -93,6 +94,7 @@ pub(super) fn hint_upsert(map: &mut BTreeMap<u32, Weak<Task>>, task: &Task, weak
 /// # C: O(N_tasks)
 pub(super) fn prune_dead_locked(g: &mut Registry) {
     g.by_tid.retain(|_, w| w.strong_count() > 0);
+    g.by_pid.retain(|_, w| w.strong_count() > 0);
     g.vpid_hint.retain(|_, w| w.strong_count() > 0);
     g.nt_retained.retain(|_, w| w.strong_count() > 0);
 }
@@ -100,6 +102,7 @@ pub(super) fn prune_dead_locked(g: &mut Registry) {
 #[cfg(any(test, feature = "hosted"))]
 pub(super) fn clear_locked(g: &mut Registry) {
     g.by_tid.clear();
+    g.by_pid.clear();
     g.vpid_hint.clear();
     g.nt_retained.clear();
     super::mm::clear_for_tests();

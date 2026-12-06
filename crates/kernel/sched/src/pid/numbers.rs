@@ -173,6 +173,16 @@ impl PidIdentity {
         owners
     }
 
+    /// Namespace-qualified numbers this exact thread owns. Registry
+    /// publication uses these as the PID-namespace point-lookup keys.
+    /// # C: O(depth)
+    pub(crate) fn mapping_keys(&self) -> Vec<(u64, u32)> {
+        let guard = self.mappings.lock();
+        let Some(mappings) = guard.as_ref() else { return Vec::new() };
+        mappings.iter().map(|mapping|
+            (mapping.namespace.id().as_u64(), mapping.nr)).collect()
+    }
+
     /// Depth of the namespace chain this identity is numbered in; 0 before any
     /// numbering is published. # C: O(1)
     pub fn depth(&self) -> usize {
