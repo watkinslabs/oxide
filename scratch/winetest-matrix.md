@@ -172,3 +172,46 @@ B3989 re-run 2026-12-06 (advapi32, ole32, oleaut32, rpcrt4, shell32, comctl32, c
 | ole32:marshal | crash (CoCreateInstance 0x8000ffff) | exit 2 | pass, 0 failed | |
 | oleaut32 / rpcrt4 / shell32 | not measured | 7/10, 4/6, 8/19 pass | partial | first measurement |
 | comctl32 / comdlg32 / shlwapi | not measured | 2/29 reached | not reached | KI-1888 |
+
+## 7
+
+B3990 re-run 2026-12-06 (same eight modules as §6; one boot; baseline reused from B3989 run1). First complete run of these modules: 106/106 units reached, no kernel fault (KI-1888 fixed). Raw logs: /home/nd/oxide/lane-scratch/B3990/run1.
+
+| Module | Units | oxide pass | fail | crash | timeout | not-run | oxide failed checks | base pass | fail | crash | timeout | base failed checks | oxide pass % | base pass % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| advapi32 | 12 | 8 | 2 | 2 | 0 | 0 | 48 | 11 | 1 | 0 | 0 | 18 | 67% | 92% |
+| ole32 | 14 | 10 | 2 | 2 | 0 | 0 | 19 | 14 | 0 | 0 | 0 | 0 | 71% | 100% |
+| oleaut32 | 10 | 7 | 1 | 2 | 0 | 0 | 14 | 10 | 0 | 0 | 0 | 0 | 70% | 100% |
+| rpcrt4 | 6 | 3 | 2 | 1 | 0 | 0 | 4 | 6 | 0 | 0 | 0 | 0 | 50% | 100% |
+| shell32 | 19 | 10 | 8 | 0 | 1 | 0 | 84 | 13 | 6 | 0 | 0 | 68 | 53% | 68% |
+| comctl32 | 29 | 8 | 16 | 3 | 2 | 0 | 2852 | 29 | 0 | 0 | 0 | 0 | 28% | 100% |
+| comdlg32 | 5 | 2 | 2 | 0 | 1 | 0 | 15 | 5 | 0 | 0 | 0 | 0 | 40% | 100% |
+| shlwapi | 11 | 9 | 2 | 0 | 0 | 0 | 2162 | 10 | 1 | 0 | 0 | 1 | 82% | 91% |
+| **total** | 106 | 57 | 35 | 10 | 4 | 0 | 5198 | 98 | 8 | 0 | 0 | 87 | 54% | 92% |
+
+Checks executed: oxide 3940402 / baseline 4262434.
+
+Oxide-only failures, ranked (lost units first, then excess failed checks; top 20):
+
+| # | Unit | oxide | base | +failed checks | files (+fails) | first oxide failure |
+|---|---|---|---|---|---|---|
+| 1 | advapi32:crypt | crash | pass | 0 |  |  |
+| 2 | advapi32:service | crash | pass | 0 |  |  |
+| 3 | comctl32:edit | timeout | pass | 0 | edit.c:5 | edit.c:81: Test failed: no win event hook support |
+| 4 | comctl32:listbox | crash | pass | 0 | listbox.c:16 | listbox.c:73: Test failed: no win event hook support |
+| 5 | comctl32:misc | crash | pass | 0 | misc.c:50 | misc.c:453: Test failed: System class SysAnimate32 has hInstance 00007FD089990000 |
+| 6 | comctl32:static | timeout | pass | 0 | static.c:14056 | static.c:130: Test failed: expected 2, got 0 |
+| 7 | comctl32:tab | crash | pass | 0 | tab.c:10 | tab.c:126: Test failed: no win event hook support |
+| 8 | comdlg32:filedlg | timeout | pass | 0 | filedlg.c:2 | filedlg.c:769: Test failed: Wrong height of dialog 287, expected more than 287 |
+| 9 | ole32:compobj | crash | pass | 0 | compobj.c:3 | compobj.c:3225: Test failed: expected RPC_S_CALLPENDING, got 0x00000000 |
+| 10 | ole32:usrmarshal | crash | pass | 0 |  |  |
+| 11 | oleaut32:olepicture | crash | pass | 0 | olepicture.c:7 | olepicture.c:741: Test failed: 3: got 0 |
+| 12 | oleaut32:typelib | crash | pass | 0 | typelib.c:2 | typelib.c:6884: Test failed: got 80028ca2 |
+| 13 | rpcrt4:server | crash | pass | 0 | server.c:1 | server.c:2308: Test failed: RpcServerUseProtseqEp(ncacn_ip_tcp) failed with status 1720 |
+| 14 | shell32:shlexec | timeout | fail | 0 |  |  |
+| 15 | comctl32:listview | fail | pass | 2258 | listview.c:2258 | listview.c:135: Test failed: no win event hook support |
+| 16 | shlwapi:istream | fail | pass | 2160 | istream.c:2160 | istream.c:54: Test failed: expected S_OK, got 0x00000001 |
+| 17 | comctl32:monthcal | fail | pass | 226 | monthcal.c:226 | monthcal.c:630: Test failed: failed to create parent wnd |
+| 18 | comctl32:updown | fail | pass | 203 | updown.c:203 | updown.c:1130: Test failed: Failed to create parent window! |
+| 19 | comctl32:propsheet | fail | pass | 69 | propsheet.c:69 | propsheet.c:1242: Test failed: bad window handle 0xffffffffffffffff |
+| 20 | advapi32:security | fail | pass | 42 | security.c:42 | security.c:5761: Test failed: 1: expected 0x120089, got 0x20003 |
