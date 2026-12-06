@@ -279,7 +279,12 @@ impl Ext4FrameStore {
             if copied != 0 {
                 let copied_end = off.checked_add(copied as u64).ok_or(VfsError::Einval)?;
                 self.mark_dirty(idx, self.dirty_mask(off, copied_end));
-                super::super::inode::publish_size_max(inode, copied_end);
+                // Ordinary overwrites already lie beneath the authoritative
+                // VFS i_size. Enter the three-owner growth publication only
+                // when this write extends that boundary.
+                if copied_end > inode.size() {
+                    super::super::inode::publish_size_max(inode, copied_end);
+                }
             }
             Ok(copied)
         })();
@@ -304,7 +309,11 @@ impl Ext4FrameStore {
             // SAFETY: the page lock pins this frame, and the caller split the
             // source at the page boundary. The source and frame do not alias.
             unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), base.add(offset), src.len()); }
-            super::super::inode::publish_size_max(inode, end);
+            // Keep the hot overwrite on the page-cache path; only extenders
+            // must synchronize store, private-data and VFS inode sizes.
+            if end > inode.size() {
+                super::super::inode::publish_size_max(inode, end);
+            }
             Ok(())
         })();
         self.unlock_cache_page(pa);
