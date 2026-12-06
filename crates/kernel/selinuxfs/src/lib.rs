@@ -13,6 +13,7 @@
 // Module manifest:
 //   ops         — the policy operations the node handlers act through
 //   server      — those operations over the live security server
+//   writer      — the sleeping lock the one policy writer lives under
 //   subject     — the SID a write to this filesystem is checked against
 //   format      — every read/write byte format, as pure functions
 //   nodes       — one module per node group: handlers plus their inodes
@@ -21,7 +22,7 @@
 //   fs_impl     — the mountable filesystem
 
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 extern crate alloc;
 #[cfg(test)]
@@ -29,6 +30,7 @@ extern crate std;
 
 pub mod ops;
 pub mod server;
+mod writer;
 pub mod subject;
 pub mod format;
 pub mod nodes;

@@ -6,26 +6,16 @@
 //! registrations, cursor objects, scrollbar tracking — is swapped in for the
 //! process a request runs as (`enter_process`), so every lookup that names a
 //! class by atom or name answers the caller's own registration. Focus, active
-//! and capture windows travel with the process here as well (KI-1760: the
-//! reference keeps them per thread input).
+//! and capture windows belong to thread inputs instead (`input_scope`); the
+//! process keeps only which of its inputs last took activation.
 use super::*;
 
 /// The fields one process keeps on its desktop's window state.
 #[derive(Default)]
 pub(super) struct ProcessScope { classes: Vec<WindowClass>, winprocs: Option<winproc::WinProcs>,
-    focus: Option<WindowId>, active: Option<WindowId>, capture: Option<WindowId>,
-    menu_owner: Option<WindowId>, move_size: Option<WindowId>, scroll_track: scroll::track::ScrollTracker,
+    active_input: u64, scroll_track: scroll::track::ScrollTracker,
     cursors: cursor_object::CursorIcons, current_cursor: u64, cursor_count: i32,
     raw_input: rawinput::RawRegistrations, pointer_frame: u32 }
-
-impl ProcessScope {
-    /// Drop every reference to a window that no longer exists. # C: O(1)
-    fn forget_window(&mut self, id: WindowId) {
-        for slot in [&mut self.focus, &mut self.active, &mut self.capture, &mut self.menu_owner, &mut self.move_size] {
-            if *slot == Some(id) { *slot = None; }
-        }
-    }
-}
 
 impl WindowManager {
     /// Process the current request runs as; zero before any process entered.
@@ -70,10 +60,15 @@ impl WindowManager {
         self.queues.iter().find(|(owner, _)| *owner == tid).map(|(_, queue)| queue.process)
     }
 
-    /// Clear a removed window from every parked process slice. # C: O(N_processes)
-    pub(super) fn forget_parked_window(&mut self, id: WindowId) {
-        for (_, scope) in &mut self.parked { scope.forget_window(id); }
-    }
+    /// Clear a removed window from every parked input slice. # C: O(N_inputs)
+    pub(super) fn forget_parked_window(&mut self, id: WindowId) { self.forget_parked_input_window(id); }
+
+    /// The running process's input that last took activation; zero for none.
+    /// # C: O(1)
+    pub(super) fn active_input(&self) -> u64 { self.active_input }
+
+    /// Record that the running input took activation for its process. # C: O(1)
+    pub(super) fn note_active_input(&mut self) { self.active_input = self.input_key; }
 
     /// Registered classes of process `key`, current or parked. # C: O(N_processes)
     fn classes_of(&self, key: u64) -> &[WindowClass] {
@@ -101,8 +96,7 @@ impl WindowManager {
 
     fn take_scope(&mut self) -> ProcessScope {
         ProcessScope { classes: core::mem::take(&mut self.classes), winprocs: Some(core::mem::replace(&mut self.winprocs, winproc::WinProcs::new())),
-            focus: self.focus.take(), active: self.active.take(), capture: self.capture.take(),
-            menu_owner: self.menu_owner.take(), move_size: self.move_size.take(), scroll_track: core::mem::take(&mut self.scroll_track),
+            active_input: core::mem::take(&mut self.active_input), scroll_track: core::mem::take(&mut self.scroll_track),
             cursors: core::mem::take(&mut self.cursors), current_cursor: core::mem::take(&mut self.current_cursor),
             cursor_count: core::mem::take(&mut self.cursor_count), raw_input: core::mem::take(&mut self.raw_input),
             pointer_frame: core::mem::take(&mut self.pointer_frame) }
@@ -110,8 +104,7 @@ impl WindowManager {
 
     fn put_scope(&mut self, scope: ProcessScope) {
         self.classes = scope.classes; self.winprocs = scope.winprocs.unwrap_or_else(winproc::WinProcs::new);
-        self.focus = scope.focus; self.active = scope.active; self.capture = scope.capture;
-        self.menu_owner = scope.menu_owner; self.move_size = scope.move_size; self.scroll_track = scope.scroll_track;
+        self.active_input = scope.active_input; self.scroll_track = scope.scroll_track;
         self.cursors = scope.cursors; self.current_cursor = scope.current_cursor; self.cursor_count = scope.cursor_count;
         self.raw_input = scope.raw_input; self.pointer_frame = scope.pointer_frame;
     }

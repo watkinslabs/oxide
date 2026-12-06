@@ -12,8 +12,15 @@ const DISPLAY:u64=0;
 #[derive(Clone,Copy)]
 pub(super) struct Message {pub hwnd:u64,pub message:u32,pub wparam:u64,pub lparam:u64,pub record:Option<[u8;RECORD_BYTES]>}
 pub(super) struct Event {pub hook:ipc::win32_hook::Hook,pub thread:u32,pub time:u32,pub cancel_on_destroy:bool}
+/// `packed`, when present, is a send from another process: the lParam is the
+/// record it carries and the reply goes back through `reply`'s record.
 #[derive(Clone)]
-pub(super) struct Work {pub token:u64,pub sender:u64,pub target:u64,pub message:Message,pub event:Option<Arc<Event>>,pub reply:Arc<Reply>,active:bool,cancelled:bool}
+pub(super) struct Work {pub token:u64,pub sender:u64,pub target:u64,pub message:Message,pub event:Option<Arc<Event>>,pub reply:Arc<Reply>,
+    pub packed:Option<Arc<Packed>>,active:bool,cancelled:bool}
+/// The record a send from another process carries: the packed lParam the
+/// receiving callback takes (`winproc::cross`), its reply bound, a large
+/// payload placed apart, and the sender's encoding.
+pub(crate) struct Packed {pub bytes:Vec<u8>,pub reply:usize,pub extra:Option<Vec<u8>>,pub ansi:bool}
 // Per-recipient status shares the existing sent-owner thread lifetime records.
 struct Thread {tid:u64,changed:bool,exiting:bool}
 pub(crate) struct Queue {next:u64,work:Vec<Work>,threads:Vec<Thread>}
@@ -50,13 +57,24 @@ impl Queue {
     }
     /// Queue one send for `target`; refused for a retiring target or a full inbox. # C: O(N_threads)
     pub(super) fn admit(&mut self,sender:u64,target:u64,message:Message)->Option<(u64,Arc<Reply>)>{
+        self.admit_with(sender,target,message,Reply::new(),None)
+    }
+    /// Queue one send another process's thread `sender` waits on: its reply
+    /// wakes `waker`, the sender's own list, and carries `packed`'s reply
+    /// record back. # C: O(N_threads)
+    pub(super) fn admit_foreign(&mut self,sender:u64,target:u64,message:Message,packed:Option<Packed>,
+        waker:Arc<sched::live::WaitList>)->Option<(u64,Arc<Reply>)>{
+        let packed=match packed{Some(packed)=>Some(Arc::new(packed)),None=>None};
+        self.admit_with(sender,target,message,Reply::with_waker(waker),packed)
+    }
+    fn admit_with(&mut self,sender:u64,target:u64,message:Message,reply:Reply,packed:Option<Arc<Packed>>)->Option<(u64,Arc<Reply>)>{
         let thread=self.threads.iter().position(|thread|thread.tid==target);
         if thread.is_some_and(|index|self.threads[index].exiting){return None;}
         let next=self.next.checked_add(1)?;
         if thread.is_none()&&self.threads.try_reserve(1).is_err(){return None;}
         if self.work.len()>=LIMIT||self.work.try_reserve(1).is_err(){return None;}
-        let reply=Arc::new(Reply::new());let token=self.next;self.next=next;
-        self.work.push(Work{token,sender,target,message,event:None,reply:reply.clone(),active:false,cancelled:false});
+        let reply=Arc::new(reply);let token=self.next;self.next=next;
+        self.work.push(Work{token,sender,target,message,event:None,reply:reply.clone(),packed,active:false,cancelled:false});
         if let Some(index)=thread{self.threads[index].changed=true;}
         else{self.threads.push(Thread{tid:target,changed:true,exiting:false});}Some((token,reply))
     }
@@ -104,19 +122,32 @@ impl Queue {
         w.active=true;let work=w.clone();self.clear_drained();Some(work)
     }
     /// Retire running work; a cancelled tombstone or a `None` result cancels the reply. # C: O(sends)
-    pub(super) fn finish(&mut self,tid:u64,token:u64,result:Option<u64>)->Option<Arc<Reply>>{
+    #[cfg(test)]
+    pub(super) fn finish(&mut self,tid:u64,token:u64,result:Option<u64>)->Option<Arc<Reply>>{self.finish_with(tid,token,result,Vec::new())}
+    /// `finish` with the reply record of a send from another process. # C: O(sends)
+    pub(super) fn finish_with(&mut self,tid:u64,token:u64,result:Option<u64>,data:Vec<u8>)->Option<Arc<Reply>>{
         let i=self.work.iter().position(|w|w.target==tid&&w.token==token&&w.active)?;
-        let w=self.work.remove(i);if let Some(result)=result.filter(|_|!w.cancelled){w.reply.complete(result);}else{w.reply.cancel();}Some(w.reply)
+        let w=self.work.remove(i);if let Some(result)=result.filter(|_|!w.cancelled){w.reply.complete_with(result,data);}else{w.reply.cancel();}Some(w.reply)
     }
-    pub(super) fn cancel_thread(&mut self,tid:u64){
+    /// Cancel `w`'s reply, keeping the waker of a sender in another process,
+    /// which this queue's own list does not reach. # C: O(1)
+    fn cancel_reply(w:&Work,wakers:&mut Vec<Arc<sched::live::WaitList>>){
+        w.reply.cancel();
+        if let Some(waker)=w.reply.waker(){if wakers.try_reserve(1).is_ok(){wakers.push(waker);}}
+    }
+    /// Answers the wakers of other processes' senders whose replies it cancelled.
+    pub(super) fn cancel_thread(&mut self,tid:u64)->Vec<Arc<sched::live::WaitList>>{
+        let mut wakers=Vec::new();
         self.threads.retain(|thread|thread.tid!=tid);
         self.work.retain_mut(|w|{
-            if w.target==tid{w.reply.cancel();return false;}
+            if w.target==tid{Self::cancel_reply(w,&mut wakers);return false;}
             if w.sender==tid&&w.event.is_none(){if w.active{w.cancelled=true;return true;}w.reply.cancel();return false;}true
-        });self.clear_drained();
+        });self.clear_drained();wakers
     }
-    pub(super) fn cancel_window(&mut self,hwnd:u64){
-        self.work.retain_mut(|w|{if w.message.hwnd!=hwnd||w.event.as_ref().is_some_and(|event|!event.cancel_on_destroy){return true;}if w.active{w.cancelled=true;true}else{w.reply.cancel();false}});self.clear_drained();
+    /// Answers the wakers of other processes' senders whose replies it cancelled.
+    pub(super) fn cancel_window(&mut self,hwnd:u64)->Vec<Arc<sched::live::WaitList>>{
+        let mut wakers=Vec::new();
+        self.work.retain_mut(|w|{if w.message.hwnd!=hwnd||w.event.as_ref().is_some_and(|event|!event.cancel_on_destroy){return true;}if w.active{w.cancelled=true;true}else{Self::cancel_reply(w,&mut wakers);false}});self.clear_drained();wakers
     }
 }
 #[cfg(test)]

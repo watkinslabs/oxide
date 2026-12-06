@@ -7,6 +7,7 @@
 //! - `result.rs`   — reply copy-back.
 //! - `hook.rs`     — hook record layout.
 //! - `cbt.rs`      — CBT records, copy-back and veto.
+//! - `cross.rs`    — cross-process marshalling and reply copy-back.
 #[path = "tests/support.rs"]
 mod support;
 #[path = "tests/coverage.rs"]
@@ -23,3 +24,5 @@ mod result;
 mod hook;
 #[path = "tests/cbt.rs"]
 mod cbt;
+#[path = "tests/cross.rs"]
+mod cross;

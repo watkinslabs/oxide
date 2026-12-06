@@ -393,7 +393,13 @@ pub struct WindowManager { next: u32, next_end: u32, classes: Vec<WindowClass>, 
     scroll_track: scroll::track::ScrollTracker,
     /// Process the per-process fields above belong to, and every other
     /// attached process's parked slice (`process_scope`).
-    process_key: u64, parked: Vec<(u64, process_scope::ProcessScope)> }
+    process_key: u64, parked: Vec<(u64, process_scope::ProcessScope)>,
+    /// Thread input the focus, active, capture, menu-owner and move/size
+    /// fields above belong to, and every other input's parked slice
+    /// (`input_scope`).
+    input_key: u64, parked_inputs: Vec<(u64, input_scope::InputSlots)>,
+    /// The running process's input that last took activation (`process_scope`).
+    active_input: u64 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct WindowTimer { owner_tid: u64, hwnd: Option<WindowId>, message: u32, id: u64, period_ns: u64, due_ns: u64, proc: u64 }
@@ -429,6 +435,8 @@ pub mod handle_space;
 mod state;
 #[path = "win32_window/process_scope.rs"]
 mod process_scope;
+#[path = "win32_window/input_scope.rs"]
+mod input_scope;
 #[path = "win32_window/desktop_windows.rs"]
 mod desktop_windows;
 pub use desktop_windows::{DesktopWindows, WindowView};

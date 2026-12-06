@@ -78,8 +78,9 @@ impl core::ops::DerefMut for OwnedWindow {
 
 impl WindowManager {
     /// Commit the replacement procedure and its encoding in one owner mutation.
-    /// Another process's window is changed only by its own threads (the
-    /// reference sends the change there), so it is refused here.
+    /// Another process's window is changed only by its own threads: the
+    /// syscall entry forwards such a change to the window's thread, so one
+    /// reaching here from another process is refused.
     /// # C: O(N_windows)
     pub fn set_window_long_with_encoding(&mut self, window: WindowId, offset: i32, width: usize,
         value: u64, unicode: bool) -> Result<u64, LongPtrError> {

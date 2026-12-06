@@ -6,7 +6,8 @@
 //! see every other process's windows on the same desktop. A process reaches
 //! it through its own `WindowView`, which runs each request as that process
 //! (`process_scope`) and retires the process's slice when dropped.
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
+use sched::thread_group::ThreadGroup;
 use core::sync::atomic::{AtomicU64, Ordering};
 use sync::{Guard, Spinlock, TaskList as WindowLockClass};
 use super::WindowManager;
@@ -35,24 +36,30 @@ impl DesktopWindows {
 /// Process keys handed out so far; zero names no process.
 static NEXT_PROCESS: AtomicU64 = AtomicU64::new(1);
 
-/// One process's access to its desktop's window state.
-pub struct WindowView { desktop: Arc<DesktopWindows>, process: u64 }
+/// One process's access to its desktop's window state. `group` names the
+/// process's threads: a request one of them makes runs as its thread input.
+pub struct WindowView { desktop: Arc<DesktopWindows>, process: u64, group: Option<Weak<ThreadGroup>> }
 
 impl WindowView {
     /// A new process attached to `desktop`, with a key no other process has
     /// held. # C: O(1)
     pub fn new(desktop: Arc<DesktopWindows>) -> Self {
-        Self { desktop, process: NEXT_PROCESS.fetch_add(1, Ordering::Relaxed) }
+        Self { desktop, process: NEXT_PROCESS.fetch_add(1, Ordering::Relaxed), group: None }
     }
+
+    /// The view of the process whose threads are `group`'s. # C: O(1)
+    pub fn for_group(mut self, group: Weak<ThreadGroup>) -> Self { self.group = Some(group); self }
 
     /// A process alone on a desktop of its own, built from `state`. # C: O(1)
     pub fn private(state: WindowManager) -> Self { Self::new(Arc::new(DesktopWindows::from_state(state))) }
 
-    /// Lock the desktop's window state and run as this process.
-    /// # C: O(N_processes) # Lk: desktop windows
+    /// Lock the desktop's window state and run as this process, and as the
+    /// calling thread's input when the caller is one of its threads.
+    /// # C: O(N_processes + N_inputs) # Lk: desktop windows
     pub fn lock(&self) -> Guard<'_, WindowManager, WindowLockClass> {
         let mut state = self.desktop.lock();
         state.enter_process(self.process);
+        state.enter_thread(self.group.as_ref().and_then(current::member_tid));
         state
     }
 
@@ -65,6 +72,14 @@ impl WindowView {
     /// Whether `other` reaches the same desktop. # C: O(1)
     pub fn same_desktop(&self, other: &WindowView) -> bool { Arc::ptr_eq(&self.desktop, &other.desktop) }
 }
+
+// The calling thread, when it is one of a process's threads.
+#[cfg(target_os = "oxide-kernel")]
+#[path = "desktop_windows/kernel.rs"]
+mod current;
+#[cfg(not(target_os = "oxide-kernel"))]
+#[path = "desktop_windows/hosted.rs"]
+mod current;
 
 impl Drop for WindowView {
     /// The process left: its classes and other per-process fields go.

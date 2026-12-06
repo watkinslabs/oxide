@@ -85,3 +85,16 @@ fn the_quit_message_carries_the_time_of_its_retrieval() {
     assert_eq!(found.map(|message| message.message), Some(WM_QUIT));
     assert!(manager.message_time(TID) >= before);
 }
+
+#[test]
+fn a_pending_quit_ignores_window_and_range_filters() {
+    // KI-0917: WM_QUIT is answered whenever posted messages are selected,
+    // whatever window or message range the retrieval names.
+    let mut manager = WindowManager::new();
+    let window = manager.create(9, None, 0).unwrap();
+    manager.post_quit(9, 5);
+    let keys = MessageFilter { hwnd: Some(window), first: 0x0100, last: 0x0109 };
+    assert_eq!(manager.peek_for_thread(9, keys, false).map(|message| (message.message, message.wparam)), Some((WM_QUIT, 5)));
+    assert_eq!(manager.peek_for_thread(9, keys, true).map(|message| message.message), Some(WM_QUIT));
+    assert_eq!(manager.peek_for_thread(9, keys, false), None, "removed once");
+}

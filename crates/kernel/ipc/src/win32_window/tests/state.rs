@@ -82,8 +82,8 @@ use alloc::vec;
         assert_eq!(manager.expire_timers(20_000_200), 1);
         let filter = MessageFilter { hwnd: Some(window), first: WM_TIMER, last: WM_TIMER };
         assert_eq!(manager.peek_for_thread(7, filter, true).map(|message| (message.wparam, message.lparam)), Some((3, 0xbeef)));
-        assert!(manager.kill_timer(Some(window), WM_TIMER, 3));
-        assert!(!manager.kill_timer(Some(window), WM_TIMER, 3));
+        assert!(manager.kill_timer(7, Some(window), WM_TIMER, 3));
+        assert!(!manager.kill_timer(7, Some(window), WM_TIMER, 3));
     }
 
     #[test]
@@ -151,15 +151,13 @@ use alloc::vec;
     }
 
     #[test]
-    fn hwnd_filtered_get_does_not_consume_thread_quit_until_unfiltered() {
+    fn hwnd_filtered_get_takes_the_thread_quit() {
+        // KI-0917: the pending quit is answered whatever window the retrieval names.
         let mut manager = WindowManager::new();
         let window = manager.create(9, None, 0).unwrap();
         manager.post_quit(9, 23);
         let filtered = MessageFilter { hwnd: Some(window), first: 0, last: u32::MAX };
-        assert_eq!(manager.take_for_thread(9, filtered), QueueResult::Empty);
-        assert!(manager.quit_pending(9));
-        let unfiltered = MessageFilter { hwnd: None, first: 0, last: u32::MAX };
-        assert_eq!(manager.take_for_thread(9, unfiltered), QueueResult::Quit(23));
+        assert_eq!(manager.take_for_thread(9, filtered), QueueResult::Quit(23));
         assert!(!manager.quit_pending(9));
     }
 

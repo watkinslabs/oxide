@@ -21,6 +21,15 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if let NtWindowCall::ExtendFrame { hwnd, left, right, top, bottom } = operation { return Some(dwm_frame::extend_for_current(hwnd, left, right, top, bottom)); }
     // The display places the surface with no GUI lock held (`client_surface.rs`).
     if let NtWindowCall::ClientSurface { hwnd, xid, bind } = operation { return Some(client_surface::bind_for_current(hwnd, xid, bind)); }
+    // Every post has one owner, which wakes the receiving process.
+    if let NtWindowCall::Post { hwnd, message, wparam, lparam } = operation {
+        return Some(match message_queue::post_message_current(hwnd, message, wparam, lparam as u64) {
+            Ok(()) => STATUS_SUCCESS,
+            Err(message_queue::PostError::QueueFull) => STATUS_QUOTA_EXCEEDED,
+            Err(message_queue::PostError::SyncOnly) => STATUS_INVALID_PARAMETER,
+            Err(message_queue::PostError::NoWindow) => STATUS_INVALID_HANDLE,
+        });
+    }
     // Destruction sends its messages with no GUI lock held (`destroy.rs`).
     if let NtWindowCall::Destroy { hwnd } = operation { return Some(destroy::destroy_for_current(hwnd)); }
     // Every show has one owner, which sends its messages with no GUI lock held.
@@ -89,12 +98,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 }
                 // Answered before the lock by the one destruction owner.
                 NtWindowCall::Destroy { .. } => return Some(STATUS_INVALID_PARAMETER),
-                NtWindowCall::Post { hwnd, message, wparam, lparam } => {
-                    if hwnd > u32::MAX as u64 { return Some(STATUS_INVALID_HANDLE); }
-                    let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };
-                    let result = match state.post_to_window(window, ipc::win32_window::WinMessage { hwnd: Some(window), message, wparam, lparam }) { Ok(()) => STATUS_SUCCESS, Err(ipc::win32_window::WindowError::QueueFull) => STATUS_QUOTA_EXCEEDED, Err(_) => STATUS_INVALID_HANDLE };
-                    (Some(result), Some(wait), None)
-                }
+                // Answered before the lock by the one post owner.
+                NtWindowCall::Post { .. } => return Some(STATUS_INVALID_PARAMETER),
                 NtWindowCall::Peek { message, hwnd, first, last, remove } => {
                     let Some(filter) = message_filter(state, hwnd, first, last) else { return Some(STATUS_INVALID_HANDLE); };
                     state.note_queue_access(cur.tid as u64, timekeeper::monotonic_ns());
@@ -160,7 +165,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 NtWindowCall::KillTimer { hwnd, id } => {
                     if hwnd > u32::MAX as u64 || id == 0 { return Some(STATUS_INVALID_PARAMETER); }
                     let window = if hwnd == 0 { None } else { Some(match ipc::win32_window::WindowId::from_raw(hwnd as u32) { Some(window) => window, None => return Some(STATUS_INVALID_HANDLE) }) };
-                    (Some(state.kill_timer(window, ipc::win32_window::WM_TIMER, id) as u64), None, None)
+                    (Some(state.kill_timer(cur.tid as u64, window, ipc::win32_window::WM_TIMER, id) as u64), None, None)
                 }
                 NtWindowCall::GetRect { hwnd, rect } => {
                     let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };

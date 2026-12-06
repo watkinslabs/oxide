@@ -9,7 +9,7 @@
 #[path = "message_queue/live.rs"]
 mod live;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use live::route;
+pub(crate) use live::{post_message_current, route, PostError};
 #[cfg(target_os = "oxide-kernel")]
 #[path = "message_queue/wait_live.rs"]
 mod wait_live;

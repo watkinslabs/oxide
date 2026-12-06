@@ -31,6 +31,13 @@ impl UserAtomTable {
         USER_ATOM_BASE.checked_add(index as u16 + 1)
     }
 
+    /// The atom a name already holds, without adding one: a class name
+    /// another process registered resolves here (FindWindow). # C: O(N_atoms * N_name)
+    pub fn find(&self, name: &[u16]) -> Option<u16> {
+        let index = self.names.iter().position(|entry| entry.as_ref().is_some_and(|entry| same_name(&entry.name, name)))?;
+        USER_ATOM_BASE.checked_add(index as u16 + 1)
+    }
+
     /// Name of one string atom, absent when nothing holds that slot.
     /// # C: O(1)
     pub fn name(&self, atom: u16) -> Option<&[u16]> {
