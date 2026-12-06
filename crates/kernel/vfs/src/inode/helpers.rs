@@ -32,6 +32,10 @@ pub fn inode_peek_iversion_raw(inode: &Inode) -> u64 {
     match inode.i_version_raw() { Some(v) => v.load(Ordering::Relaxed), None => 0 }
 }
 
+pub fn inode_iversion_need_inc(inode: &Inode) -> bool {
+    inode_peek_iversion_raw(inode) & I_VERSION_QUERIED != 0
+}
+
 pub fn inode_set_iversion_raw(inode: &Inode, val: u64) {
     if let Some(v) = inode.i_version_raw() { v.store(val, Ordering::Relaxed); }
 }

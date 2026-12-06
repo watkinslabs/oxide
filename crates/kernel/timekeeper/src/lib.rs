@@ -16,6 +16,7 @@ pub mod suspend;
 
 pub use state::monotonic_ns;
 pub use state::{account_suspend, boottime_ns, boot_unix_seconds, inject_offset,
-    realtime_generation, realtime_ns, realtime_offset_ns, seed_realtime, set_realtime,
+    coarse_realtime_ns, realtime_generation, realtime_ns, realtime_offset_ns,
+    refresh_coarse_realtime, seed_realtime, set_realtime,
     set_tai_offset, slew_realtime, snapshot, tai_ns, tai_offset, ClockSnapshot, TimeError,
     MAX_TAI_OFFSET};

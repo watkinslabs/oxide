@@ -65,6 +65,7 @@ pub const FS_XFLAGS_MASK:     u32 = FS_XFLAG_COMMON | FS_XFLAG_RDONLY_MASK | FS_
 pub const I_VERSION_QUERIED_SHIFT: u32 = 1;
 pub const I_VERSION_QUERIED:       u64 = 1 << (I_VERSION_QUERIED_SHIFT - 1);
 pub const I_VERSION_INCREMENT:     u64 = 1 << I_VERSION_QUERIED_SHIFT;
+pub const I_CTIME_QUERIED:         u32 = 1 << 31;
 
 pub const S_ATIME:   u32 = 1 << 0;
 pub const S_MTIME:   u32 = 1 << 1;

@@ -183,6 +183,7 @@ impl RootfsState {
                 crate::timestamp::time_range_for_inode_size(self.mount.sb.inode_size as usize);
             live.set_time_gran(gran);
             live.set_time_range(min, max);
+            live.set_mgtime();
             if self.mount.live_feature_incompat() & crate::superblock::INCOMPAT_CASEFOLD != 0 {
                 let strict = self.mount.live_encoding_flags() & 1 != 0;
                 vfs::dentry::casefold::sb_enable_casefold(&live, "utf8", strict)

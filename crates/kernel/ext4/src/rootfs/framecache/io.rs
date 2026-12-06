@@ -5,6 +5,24 @@ pub(crate) enum SourceWrite {
     Fault,
 }
 
+/// Bound one buffered-write transaction. Once delayed allocation covers the
+/// complete range, the page is the ownership unit: Linux locks one folio in
+/// `ext4_da_write_begin` and prepares all of its filesystem blocks beneath
+/// that lock. Allocation and immediate-write paths retain block granularity so
+/// an allocation failure can still return the prefix completed before it.
+/// # C: O(1)
+#[inline]
+fn buffered_write_chunk_len(off: u64, remaining: usize, block_size: usize,
+    block_granular: bool) -> usize
+{
+    let page_left = PG - (off % PG as u64) as usize;
+    let mut len = remaining.min(page_left);
+    if block_granular {
+        len = len.min(block_size - (off % block_size as u64) as usize);
+    }
+    len
+}
+
 impl Ext4FrameStore {
     /// Pin and lock a published cache page for buffered I/O. The resident hit
     /// lookup acquires the transient object pin under the same index lock;
@@ -193,14 +211,13 @@ impl Ext4FrameStore {
         let mut done = 0usize;
         while done < src.len() {
             let cur = off.checked_add(done as u64).ok_or(VfsError::Einval)?;
-            let offset = (cur % PG as u64) as usize;
-            let mut chunk = (PG - offset).min(src.len() - done);
-            {
-                // Each allocated block can carry a successful prefix even if
-                // the following block would cross the filesystem reserve.
-                let bs = self.st.mount.sb.block_size as usize;
-                chunk = chunk.min(bs - (cur % bs as u64) as usize);
-            }
+            // Each newly allocated block can carry a successful prefix even
+            // if the following block would cross the filesystem reserve.
+            // A fully reserved delayed-write range has no such boundary and
+            // owns its cache page once, like Linux's folio transaction.
+            let chunk = buffered_write_chunk_len(cur, src.len() - done,
+                self.st.mount.sb.block_size as usize,
+                immediate.is_some() || disk.is_some());
             match self.write_buffered_chunk(inode, cur, &src[done..done + chunk], immediate, disk.as_ref()) {
                 Ok(()) => done += chunk,
                 Err(_) if done != 0 => break,
@@ -227,10 +244,9 @@ impl Ext4FrameStore {
         let mut done = 0usize;
         while done < len {
             let cur = off.checked_add(done as u64).ok_or(VfsError::Einval)?;
-            let offset = (cur % PG as u64) as usize;
-            let mut chunk = (PG - offset).min(len - done);
-            let block_size = self.st.mount.sb.block_size as usize;
-            chunk = chunk.min(block_size - (cur % block_size as u64) as usize);
+            let chunk = buffered_write_chunk_len(cur, len - done,
+                self.st.mount.sb.block_size as usize,
+                immediate.is_some() || disk.is_some());
             let copied = self.write_buffered_source_chunk(inode, cur, source, chunk,
                 immediate, disk.as_ref())?;
             if copied == 0 {
@@ -263,7 +279,12 @@ impl Ext4FrameStore {
             if copied != 0 {
                 let copied_end = off.checked_add(copied as u64).ok_or(VfsError::Einval)?;
                 self.mark_dirty(idx, self.dirty_mask(off, copied_end));
-                super::super::inode::publish_size_max(inode, copied_end);
+                // Ordinary overwrites already lie beneath the authoritative
+                // VFS i_size. Enter the three-owner growth publication only
+                // when this write extends that boundary.
+                if copied_end > inode.size() {
+                    super::super::inode::publish_size_max(inode, copied_end);
+                }
             }
             Ok(copied)
         })();
@@ -288,11 +309,32 @@ impl Ext4FrameStore {
             // SAFETY: the page lock pins this frame, and the caller split the
             // source at the page boundary. The source and frame do not alias.
             unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), base.add(offset), src.len()); }
-            super::super::inode::publish_size_max(inode, end);
+            // Keep the hot overwrite on the page-cache path; only extenders
+            // must synchronize store, private-data and VFS inode sizes.
+            if end > inode.size() {
+                super::super::inode::publish_size_max(inode, end);
+            }
             Ok(())
         })();
         self.unlock_cache_page(pa);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{buffered_write_chunk_len, PG};
+
+    #[test]
+    fn reserved_write_owns_each_page_once_on_small_block_filesystem() {
+        assert_eq!(buffered_write_chunk_len(0, PG, 1024, false), PG);
+        assert_eq!(buffered_write_chunk_len(512, PG, 1024, false), PG - 512);
+    }
+
+    #[test]
+    fn allocation_write_preserves_block_prefix_boundary() {
+        assert_eq!(buffered_write_chunk_len(0, PG, 1024, true), 1024);
+        assert_eq!(buffered_write_chunk_len(512, PG, 1024, true), 512);
     }
 }
 

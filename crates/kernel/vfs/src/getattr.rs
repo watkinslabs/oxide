@@ -463,6 +463,11 @@ pub fn vfs_getattr_mask(dentry: &crate::Dentry, inode: &crate::InodeRef, idmap: 
     }
     let sb = inode.i_sb();
     let mut st = inode.i_op().getattr(inode, idmap, sb.as_deref(), request_mask, query_flags);
+    if sb.as_deref().is_some_and(|sb| sb.is_mgtime())
+        && request_mask & (STATX_MTIME | STATX_CTIME) != 0
+    {
+        (st.mtime, st.ctime) = inode.query_cmtime();
+    }
     vfs_getattr_post(inode, sb.as_deref(), &mut st);
     if request_mask & STATX_CHANGE_COOKIE != 0 && inode.i_version_raw().is_some() {
         st.change_cookie = crate::inode::inode_query_iversion(inode.as_ref());

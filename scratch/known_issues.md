@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 778** — 760 `OPEN`, 18 `IN-PROGRESS`.
+**Live issue count: 782** — 764 `OPEN`, 18 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1222,3 +1222,4 @@ representation, including every subauthority.
 | KI-1741 | IN-PROGRESS B3959-vm-readv-crash-proc-mem-ptrace | DEFECT | high | [CLAIMED B3959-vm-readv-crash-proc-mem-ptrace 2026-12-05] process_vm_readv from a root python reader of a DXVK/Venus game (doomretro.exe) took a kernel #PF on a non-present direct-map address (cr2=ffff80c0419ed000, NP-R-K) and hit the task stack guard: the remote page walk turns a non-RAM PFN (device/PFNMAP-style user mapping beside a thread stack) into a direct-map read instead of failing the range with EFAULT. Kernel dies. | lane-scratch/B3958/boot/b2/uart.log line ~1652 [FAULT] block at 256.0 s; reader lane-scratch/B3958/boot/ustack.py (readmem over 24 KiB from each thread sp). Host run of the same reader is clean. | unowned |
 | KI-1742 | IN-PROGRESS B3959-vm-readv-crash-proc-mem-ptrace | MISSING | med | [CLAIMED B3959-vm-readv-crash-proc-mem-ptrace 2026-12-05] /proc/<pid>/mem is absent: open(/proc/PID/mem) answers ENOENT for a live NT process although pid_file_policy lists mem; debuggers and stack readers have no memory file. | lane-scratch/B3958/boot/b1/uart.log USTACKOUT block: FileNotFoundError /proc/1240/mem. | unowned |
 | KI-1743 | IN-PROGRESS B3959-vm-readv-crash-proc-mem-ptrace | DEFECT | med | [CLAIMED B3959-vm-readv-crash-proc-mem-ptrace 2026-12-05] strace -p on a Windows (NT personality) main thread: attach reports SIGSTOP then ptrace(PTRACE_LISTEN) fails with EIO and strace detaches; seize/listen ladder diverges. | lane-scratch/B3958/boot/b2/uart.log STRACE block (tid 1221 doomretro.exe). | unowned |
+| KI-1748 | OPEN | PERF | high | Hot ext4 pwrite remains about 2.24x Linux after adopting multigrain timestamp suppression | B3963 two production survey boots: pooled median pwrite_4k 427.330 -> 406.529 ns (-4.87%), versus Linux 181.343 ns; gettid 58.060 -> 57.274 ns. Surviving attributed owners include atomic 4 KiB copy (~66 ns), VFS write admission (~32 ns), swap-mutation release (~25 ns), page lookup/lock (~24 ns), dirty publication (~22 ns), invalidate admission (~21 ns), and delayed coverage (~22 ns), each including an approximately 7 ns probe floor. Re-attribute the now smaller backend before selecting the next shared owner. | unowned |

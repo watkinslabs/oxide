@@ -12,7 +12,7 @@ use crate::superblock::SuperBlock;
 use crate::timespec::Timespec64;
 use crate::types::{FileType, KResult, Umode, S_IFMT};
 
-use super::flags::{I_FREEING, I_WILL_FREE};
+use super::flags::{I_CTIME_QUERIED, I_FREEING, I_WILL_FREE};
 use super::model::{Inode, SealCarrier};
 
 /// `i_security` value meaning no label has been resolved yet. No SID is zero,
@@ -23,13 +23,24 @@ pub const SECURITY_SID_UNSET: u32 = 0;
 /// read unlocked, so the pair is not observed atomically there either; Relaxed
 /// matches that contract exactly. # C: O(1)
 fn load_ts(sec: &AtomicI64, nsec: &AtomicU32) -> Timespec64 {
-    Timespec64 { sec: sec.load(Ordering::Relaxed), nsec: nsec.load(Ordering::Relaxed) }
+    Timespec64 { sec: sec.load(Ordering::Relaxed), nsec: nsec.load(Ordering::Relaxed) & !I_CTIME_QUERIED }
 }
 
 /// Write a `(sec, nsec)` inode-time field pair. See [`load_ts`]. # C: O(1)
 fn store_ts(sec: &AtomicI64, nsec: &AtomicU32, t: Timespec64) {
     sec.store(t.sec, Ordering::Relaxed);
     nsec.store(t.nsec, Ordering::Relaxed);
+}
+
+fn store_ctime(sec: &AtomicI64, nsec: &AtomicU32, t: Timespec64) {
+    let mut old = nsec.load(Ordering::Acquire);
+    loop {
+        match nsec.compare_exchange_weak(old, t.nsec, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => { sec.store(t.sec, Ordering::Relaxed); return; }
+            Err(actual) if actual == (old | I_CTIME_QUERIED) => old = actual,
+            Err(_) => return,
+        }
+    }
 }
 
 /// oxide-internal `i_flags` bit: a shared-across-namespaces public device node
@@ -113,6 +124,18 @@ impl Inode {
     pub fn mtime(&self) -> Option<Timespec64> { Some(load_ts(&self.i_mtime_sec, &self.i_mtime_nsec)) }
     /// `inode_get_ctime`. # C: O(1)
     pub fn ctime(&self) -> Option<Timespec64> { Some(load_ts(&self.i_ctime_sec, &self.i_ctime_nsec)) }
+    /// True after userspace queried this multigrain inode's mtime or ctime.
+    /// # C: O(1)
+    pub fn cmtime_queried(&self) -> bool {
+        self.i_ctime_nsec.load(Ordering::Acquire) & I_CTIME_QUERIED != 0
+    }
+    /// Snapshot mtime/ctime and latch the multigrain query bit. # C: O(1)
+    pub fn query_cmtime(&self) -> (Timespec64, Timespec64) {
+        let mtime = self.mtime().unwrap_or_default();
+        let nsec = self.i_ctime_nsec.fetch_or(I_CTIME_QUERIED, Ordering::AcqRel);
+        let ctime = Timespec64 { sec: self.i_ctime_sec.load(Ordering::Relaxed), nsec: nsec & !I_CTIME_QUERIED };
+        (mtime, ctime)
+    }
     /// Creation time, or `None` on a backend that stores none. # C: O(1)
     pub fn btime(&self) -> Option<Timespec64> { self.i_btime }
     /// `i_flags` (`S_*`). # C: O(1)
@@ -423,7 +446,7 @@ impl Inode {
     pub fn set_times(&self, atime: Option<Timespec64>, mtime: Option<Timespec64>, ctime: Timespec64) -> KResult<()> {
         if let Some(a) = atime { store_ts(&self.i_atime_sec, &self.i_atime_nsec, a); }
         if let Some(m) = mtime { store_ts(&self.i_mtime_sec, &self.i_mtime_nsec, m); }
-        store_ts(&self.i_ctime_sec, &self.i_ctime_nsec, ctime);
+        store_ctime(&self.i_ctime_sec, &self.i_ctime_nsec, ctime);
         Ok(())
     }
 
