@@ -310,13 +310,16 @@ qemu-x86:
 # (DOOM Retro, vkQuake, the D3D12 test). Own build namespace, host audio via
 # PipeWire, unscaled GL window so the pointer lines up. Override guest RAM and
 # CPUs with GAMES_MEM/GAMES_SMP; GAMES_PAD=/dev/input/eventN passes a host pad.
+# GAMES_RES=WxH sets the scanout (default 1920x1080; Venus renders on the host GPU).
 GAMES_MEM ?= 12G
 GAMES_SMP ?= 8
 GAMES_PAD ?=
+GAMES_RES ?= 1920x1080
 qemu-x86-games:
 	$(TRIM_ROOTFS_CACHE)
 	OXIDE_WINDOWS_NOTEPAD_SMOKE=1 OXIDE_WINE_PROFILE=release OXIDE_QUICKBOOT_PROFILE=gnome \
 	OXIDE_QEMU_GPU=venus OXIDE_QEMU_MEMORY=$(GAMES_MEM) OXIDE_QEMU_AUDIO=pipewire \
+	OXIDE_GPU_XRES=$(word 1,$(subst x, ,$(GAMES_RES))) OXIDE_GPU_YRES=$(word 2,$(subst x, ,$(GAMES_RES))) \
 	$(if $(GAMES_PAD),OXIDE_QEMU_INPUT_HOST=$(GAMES_PAD),) \
 	$(XTASK) grub --arch x86_64 --smp $(GAMES_SMP) --id games $(if $(QEMU_FEATURES_X86),--features "$(QEMU_FEATURES_X86)",)
 
