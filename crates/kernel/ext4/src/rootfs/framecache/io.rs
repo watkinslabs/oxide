@@ -21,13 +21,21 @@ impl Ext4FrameStore {
                 })
             };
             let Some(pa) = resident else { self.ensure_page(idx)?; continue; };
-            if !pmm::setup::lock_page(pa) {
-                // SAFETY: page validation failed before taking a lock. Release
-                // exactly the transient reference acquired under pages above.
-                unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
-                return Err(VfsError::Eio);
+            // The transient pin prevents PFN reuse. Every store removal clears
+            // the publication bit before retiring its index entry. PMM locks
+            // and tests that bit through one resolved metadata pointer, so a
+            // true result is the exact entry observed above without a second
+            // resident-index or PageMeta traversal.
+            match pmm::setup::lock_file_cache_page(pa) {
+                Some(true) => return Ok(pa),
+                Some(false) => {}
+                None => {
+                    // SAFETY: validation failed before taking a lock. Release
+                    // exactly the transient reference acquired above.
+                    unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }
+                    return Err(VfsError::Eio);
+                }
             }
-            if self.pages.lock().get(&idx).map(|page| page.pa) == Some(pa) { return Ok(pa); }
             let _ = pmm::setup::unlock_page(pa);
             // SAFETY: release the transient non-PTE pin acquired above.
             unsafe { pmm::setup::dec_object_ref_and_maybe_free_frame(pa); }

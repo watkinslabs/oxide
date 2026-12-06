@@ -10,7 +10,7 @@
 
 use alloc::vec::Vec;
 
-use super::{Ext4FrameStore, FileCachePage, PG};
+use super::{remove_cache_page, Ext4FrameStore, FileCachePage, PG};
 #[path = "invalidate/resident_tail.rs"]
 mod resident_tail;
 
@@ -99,7 +99,7 @@ impl Ext4FrameStore {
             let page = {
                 let mut pages = self.pages.lock();
                 let index = pages.range(lo..hi).next().map(|(&index, _)| index);
-                index.and_then(|index| pages.remove(&index))
+                index.and_then(|index| remove_cache_page(&mut pages, index))
             };
             let Some(page) = page else { break; };
             // SAFETY: cache removal transferred this exact file-mapping edge.
@@ -167,7 +167,9 @@ impl Ext4FrameStore {
                 let mut g = self.pages.lock();
                 // Re-check under the pages lock: the frame may have been
                 // replaced between the snapshot above and this removal.
-                if g.get(&idx).map(|page| page.pa) == Some(pa) { taken = g.remove(&idx); }
+                if g.get(&idx).map(|page| page.pa) == Some(pa) {
+                    taken = remove_cache_page(&mut g, idx);
+                }
             }
             if taken.is_some() {
                 // SAFETY: page lock excludes a concurrent fault/reclaim owner

@@ -74,6 +74,12 @@ bitflags::bitflags! {
         /// A blocking page-lock waiter has published on the corresponding
         /// bounded wait bucket. Unlock tests this before entering that bucket.
         const WAITERS        = 1 << 17;
+        /// The pinned frame is still published in its file cache's canonical
+        /// resident index. The cache sets this immediately before insertion
+        /// and clears it before removal. A reader that pinned the frame under
+        /// that index lock can revalidate membership after taking the page
+        /// lock without reopening the index; its pin prevents PFN reuse.
+        const FILE_CACHE_PUBLISHED = 1 << 18;
     }
 }
 
@@ -183,6 +189,13 @@ impl PageMeta {
 
     /// Retire this page's stale lock-waiter marker. # C: O(1)
     pub(crate) fn clear_waiters(&self) { self.flags.fetch_and(!PageFlags::WAITERS.bits(), Ordering::Release); }
+
+    /// Whether this pinned frame remains in its file cache's resident index.
+    /// The cache's publication transition supplies the release/acquire edge.
+    /// # C: O(1)
+    pub(crate) fn file_cache_published(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & PageFlags::FILE_CACHE_PUBLISHED.bits() != 0
+    }
 
     /// Record the debug-only lock owner. # C: O(1)
     #[cfg(feature = "debug-watchdog")]

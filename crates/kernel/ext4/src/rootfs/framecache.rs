@@ -90,6 +90,15 @@ fn allocating_memcg() -> u64 {
 #[derive(Clone, Copy)]
 struct FileCachePage { pa: u64, cgid: u64 }
 
+/// Remove the canonical resident entry and retire its inline publication
+/// proof before another lookup can observe the index as absent. # C: O(log N)
+fn remove_cache_page(pages: &mut BTreeMap<u64, FileCachePage>, idx: u64) -> Option<FileCachePage> {
+    let page = pages.remove(&idx)?;
+    pmm::kassert!(pmm::setup::unpublish_file_cache_page(page.pa),
+        "file cache publication retirement invariant");
+    Some(page)
+}
+
 /// Per-inode frame store. One per regular-file inode, held in `Ext4FileData`
 /// and shared (via `Arc`) with that inode's `Ext4FileMapping` (`i_mapping`),
 /// so every mapper/reader/writer of the inode hits THESE frames.
@@ -431,6 +440,8 @@ impl Ext4FrameStore {
         unsafe { pmm::setup::set_file_rmap_for_pa(pa, &rmap, idx); }
         pmm::setup::classify_file_page(pa, cgid);
         pmm::kassert!(pmm::setup::admit_file_lru(pa).is_ok(), "file lru admission invariant");
+        pmm::kassert!(pmm::setup::publish_file_cache_page(pa),
+            "file cache publication invariant");
         g.insert(idx, FileCachePage { pa, cgid });
         // Refault: the page is back, so its eviction shadow is consumed.
         self.shadows.lock().remove(&idx);
