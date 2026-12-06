@@ -15,8 +15,11 @@ use crate::namei_common::errno_from_vfs;
 use crate::pivot_root_policy::{Arg, PivotOps};
 
 struct KernelPivotOps {
-    new_raw: u64,
     old_raw: u64,
+    /// The first `user_path_at()` rung has already copied this pathname in the
+    /// small syscall-entry frame. Keep the later lookup/admission state out of
+    /// the EFAULT path, as Linux does.
+    new_name: Option<String>,
     /// `struct path new` — resolved with LOOKUP_FOLLOW, so it has crossed into
     /// whatever is mounted at `new_root`.
     new_path: Option<vfs::VfsPath>,
@@ -33,8 +36,7 @@ struct KernelPivotOps {
 /// `user_path_at(..., LOOKUP_FOLLOW | LOOKUP_DIRECTORY)`. The walk itself
 /// reports ENOENT / ENOTDIR / ELOOP / EACCES, and it runs before
 /// `may_mount()`, so those beat EPERM.
-fn resolve_directory(raw: u64) -> Result<(vfs::VfsPath, String), i64> {
-    let name = read_user_path_required(raw)?;
+fn resolve_directory_name(name: String) -> Result<(vfs::VfsPath, String), i64> {
     let path = crate::pathresolve::resolve_path_raw(&name, false).map_err(errno_from_vfs)?;
     if path.inode().file_type() != vfs::FileType::Directory {
         return Err(-(Errno::Enotdir.as_i32() as i64));
@@ -42,10 +44,19 @@ fn resolve_directory(raw: u64) -> Result<(vfs::VfsPath, String), i64> {
     Ok((path, name))
 }
 
+fn resolve_directory(raw: u64) -> Result<(vfs::VfsPath, String), i64> {
+    resolve_directory_name(read_user_path_required(raw)?)
+}
+
 impl PivotOps for KernelPivotOps {
     fn lookup_directory(&mut self, arg: Arg) -> Result<(), i64> {
-        let raw = match arg { Arg::NewRoot => self.new_raw, Arg::PutOld => self.old_raw };
-        let (path, name) = resolve_directory(raw)?;
+        let (path, name) = match arg {
+            Arg::NewRoot => {
+                let name = self.new_name.take().ok_or(-(Errno::Einval.as_i32() as i64))?;
+                resolve_directory_name(name)?
+            }
+            Arg::PutOld => resolve_directory(self.old_raw)?,
+        };
         match arg {
             Arg::NewRoot => {
                 // Second walk, non-crossing, purely to recover the mountpoint
@@ -110,13 +121,22 @@ fn current_root() -> Option<vfs::mount::PivotRoot> {
 /// the mount namespace. Paths resolve like normal Linux pathnames, so relative
 /// arguments are interpreted against cwd.
 /// # C: O(N_mounts)
-pub fn sys_pivot_root(args: &SyscallArgs) -> i64 {
+#[inline(never)]
+fn pivot_root_after_new_name(args: &SyscallArgs, new_name: String) -> i64 {
     let mut ops = KernelPivotOps {
-        new_raw: args.a0, old_raw: args.a1,
+        old_raw: args.a1, new_name: Some(new_name),
         new_path: None, old_path: None, new_mountpoint: None,
     };
     match crate::pivot_root_policy::pivot_root(&mut ops) {
         Ok(()) => 0,
         Err(rv) => rv,
     }
+}
+
+pub fn sys_pivot_root(args: &SyscallArgs) -> i64 {
+    let new_name = match read_user_path_required(args.a0) {
+        Ok(name) => name,
+        Err(rv) => return rv,
+    };
+    pivot_root_after_new_name(args, new_name)
 }
