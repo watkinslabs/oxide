@@ -3,9 +3,9 @@
 | Status | Branch | Item |
 |---|---|---|
 | DONE | F1688-nt-client-id-table | owner `sched::nt_cid` (table + owner), lock class `NtClientIds`=198 |
-| IN-PROGRESS | F1688-nt-client-id-table | migrate every NT-visible producer/consumer (below) |
-| TODO | F1688-nt-client-id-table | `/proc/<pid>/nt` identity view (KI-1867) |
-| TODO | F1688-nt-client-id-table | winetest ntdll+kernel32 before/after |
+| DONE | F1688-nt-client-id-table | migrate every NT-visible producer/consumer (below) |
+| DONE | F1688-nt-client-id-table | `/proc/<pid>/nt` identity view (KI-1867) |
+| DONE | F1688-nt-client-id-table | winetest ntdll+kernel32 before/after |
 
 ## Owner
 - One table, one space: process ids on `ThreadGroup::nt_cid`, thread ids on `Task::nt_cid`.
