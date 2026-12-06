@@ -24,6 +24,7 @@ use std::sync::Once;
 
 use fs::xattr::{vfs_getxattr, XattrCred};
 use selinux::status::{BootConfig, Enforcing};
+use selinux::Engine;
 use syscall::errno::Errno;
 use vfs::{default_file_ops, default_inode_ops, d_add, d_make_root, mk_mode, FileType,
           InodeBuilder, InodeRef, SuperBlock};
@@ -74,15 +75,33 @@ fn policy_loaded() -> bool {
         // the fixture tests an empty dispatcher instead of the real stack.
         unsafe { security::init().expect("initialize the hosted LSM framework") };
     });
-    let image = match std::fs::read(DISTRO_POLICY) {
-        Ok(b) => b,
-        Err(_) => { std::println!("skipping: {DISTRO_POLICY} is not present"); return false }
-    };
-    selinux_runtime::install(BootConfig { enabled: true, enforcing: Some(Enforcing::Permissive) });
-    let loaded = selinux_runtime::with(|s| s.load_policy(&image).is_ok()).unwrap_or(false);
-    assert!(loaded, "the distribution policy must load");
-    assert!(selinux_runtime::active(), "a loaded policy means the module consults it");
-    true
+    // Loaded once: a load per test would change the generation under every
+    // other test reading it.
+    static LOADED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOADED.get_or_init(|| {
+        let image = match std::fs::read(DISTRO_POLICY) {
+            Ok(b) => b,
+            Err(_) => { std::println!("skipping: {DISTRO_POLICY} is not present"); return false }
+        };
+        selinux_runtime::install(BootConfig { enabled: true, enforcing: Some(Enforcing::Permissive) });
+        let loaded = load_policy(&image).is_ok();
+        assert!(loaded, "the distribution policy must load");
+        assert!(selinux_runtime::active(), "a loaded policy means the module consults it");
+        true
+    })
+}
+
+/// Held shared by every test reading the policy generation, exclusively by a reload.
+static GENERATION: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Load `image` as this process's one policy writer. # C: O(image)
+fn load_policy(image: &[u8]) -> selinux::Result<()> {
+    static WRITER: std::sync::OnceLock<std::sync::Mutex<selinux_runtime::PolicyWriter>> =
+        std::sync::OnceLock::new();
+    let writer = WRITER.get_or_init(|| std::sync::Mutex::new(
+        selinux_runtime::PolicyWriter::claim().expect("the one writer")));
+    let staged = selinux::StagedPolicy::parse(image)?;
+    writer.lock().unwrap_or_else(|e| e.into_inner()).load(staged)
 }
 
 /// An inode of `ft` on a filesystem called `fstype`, with or without an
@@ -106,6 +125,7 @@ fn read_label(ino: &InodeRef) -> Result<alloc::vec::Vec<u8>, i64> {
 #[test]
 fn a_storeless_filesystem_still_reports_its_label() {
     if !policy_loaded() { return }
+    let _generation = GENERATION.read().unwrap_or_else(|e| e.into_inner());
     let (_sb, tty) = inode_on("devtmpfs", FileType::CharDev, false);
 
     let v = read_label(&tty).expect("a labelled device node reports its label");
@@ -121,6 +141,7 @@ fn a_storeless_filesystem_still_reports_its_label() {
 #[test]
 fn a_stored_attribute_does_not_outrank_the_live_label() {
     if !policy_loaded() { return }
+    let _generation = GENERATION.read().unwrap_or_else(|e| e.into_inner());
     let (_sb, f) = inode_on("ext4", FileType::Regular, true);
     // Plant a label in the store that is NOT the one the mount computes, and
     // is not even a context the policy can read. It is planted in the SAME
@@ -143,11 +164,13 @@ fn a_stored_attribute_does_not_outrank_the_live_label() {
 #[test]
 fn a_policy_generation_rejects_an_older_inode_sid() {
     if !policy_loaded() { return }
+    // Reloading changes the generation every other test reads; exclusive.
+    let _generation = GENERATION.write().unwrap_or_else(|e| e.into_inner());
     let (_sb, inode) = inode_on("ext4", FileType::Regular, true);
     let old_seq = selinux_runtime::policy_seq();
     inode.set_security_sid_at(0xdead_beef, old_seq);
     let image = std::fs::read(DISTRO_POLICY).expect("policy image remains available");
-    selinux_runtime::with(|s| s.load_policy(&image).expect("policy reload"));
+    load_policy(&image).expect("policy reload");
     let sid = fs::selinux::inode_sid(&inode).expect("the current policy resolves the inode");
     assert_ne!(sid, 0xdead_beef, "a prior policy generation must not survive");
 }
@@ -155,6 +178,7 @@ fn a_policy_generation_rejects_an_older_inode_sid() {
 #[test]
 fn a_genfs_inode_is_labelled_from_its_instantiated_dentry_path() {
     if !policy_loaded() { return }
+    let _generation = GENERATION.read().unwrap_or_else(|e| e.into_inner());
     let Some(nested) = selinux_runtime::with(|s| {
         let db = s.policy()?;
         let entry = db.genfs.iter().find(|g| g.fstype == "proc")?;
@@ -198,6 +222,7 @@ fn a_genfs_inode_is_labelled_from_its_instantiated_dentry_path() {
 #[test]
 fn a_secure_anonymous_inode_gets_anonymous_class_and_sid() {
     if !policy_loaded() { return }
+    let _generation = GENERATION.read().unwrap_or_else(|e| e.into_inner());
     fs::selinux::install();
     let (_sb, inode) = inode_on("anon_inodefs", FileType::Regular, false);
     vfs::inode_init_security_anon(&inode, "[eventfd]", None)
@@ -213,6 +238,7 @@ fn a_secure_anonymous_inode_gets_anonymous_class_and_sid() {
 #[test]
 fn an_attribute_no_module_claims_still_comes_from_the_store() {
     if !policy_loaded() { return }
+    let _generation = GENERATION.read().unwrap_or_else(|e| e.into_inner());
     let (_sb, f) = inode_on("ext4", FileType::Regular, true);
     f.setxattr("security.ima", b"digest".to_vec(), false, false).expect("stored");
 

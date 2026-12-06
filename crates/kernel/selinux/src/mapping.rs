@@ -30,6 +30,7 @@ pub const MAX_PERM_VALUE: u32 = u32::BITS;
 pub const UNKNOWN_PERM_BITS: u32 = 0;
 
 /// One kernel class translated into the loaded policy's numbering.
+#[derive(Clone)]
 pub struct MappedClass {
     /// Policy class value.
     pub policy_value: u32,
@@ -38,6 +39,7 @@ pub struct MappedClass {
 }
 
 /// Kernel-to-policy numbering for every class the kernel knows.
+#[derive(Clone)]
 pub struct Mapping {
     /// Translation per kernel class, indexed by kernel class value minus one.
     classes: Vec<Option<MappedClass>>,

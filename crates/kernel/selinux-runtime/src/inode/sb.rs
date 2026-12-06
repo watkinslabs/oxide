@@ -10,7 +10,7 @@ use alloc::string::{String, ToString};
 use selinux::policydb::{FsUse, Policydb};
 use selinux::services::render::valid_context_to_string;
 use selinux::sidtab::Sid;
-use selinux::SecurityServer;
+use selinux::Engine;
 
 use crate::label::unlabeled_sid;
 
@@ -120,7 +120,7 @@ fn genfs_root(db: &Policydb, fstype: &str) -> (FsUse, Option<String>) {
 /// A context the policy cannot interpret leaves the mount unlabeled rather
 /// than unmountable: refusing here would make one dropped type unmount the
 /// system.
-pub fn superblock_security(srv: &mut SecurityServer, fstype: &str, opts: &MountOptions)
+pub fn superblock_security(srv: &impl Engine, fstype: &str, opts: &MountOptions)
     -> SuperblockSecurity
 {
     let Some(db) = srv.policy() else {
@@ -144,6 +144,6 @@ pub fn superblock_security(srv: &mut SecurityServer, fstype: &str, opts: &MountO
 
 /// SID of a written context, unlabeled when there is none or it does not
 /// resolve. # C: O(categories)
-pub fn context_sid(srv: &mut SecurityServer, written: Option<&str>) -> Sid {
+pub fn context_sid(srv: &impl Engine, written: Option<&str>) -> Sid {
     written.and_then(|w| srv.context_to_sid(w).ok()).unwrap_or_else(unlabeled_sid)
 }

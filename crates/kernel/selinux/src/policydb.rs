@@ -28,6 +28,7 @@ pub use sections::{FsUse, Genfs, GenfsPath, Ocontexts, PortCon, RangeTrans, Role
 pub use symbols::{Symbols, OBJECT_R_VAL, SYM_NUM};
 
 /// A fully-read policy, ready to answer decisions.
+#[derive(Clone)]
 pub struct Policydb {
     /// Version of the image this policy was read from.
     pub version: u32,
