@@ -24,14 +24,19 @@ mod watch;
 /// `/sbin/request-key` uses to answer a key the kernel asked it to build.
 /// # C: depends on op
 pub fn sys_keyctl(args: &SyscallArgs) -> i64 {
-    let c = cur_ctx();
+    // Linux dispatches the command before command-specific helpers sample
+    // `current_cred()`. Building our `Ctx` clones supplementary groups and
+    // namespace state, so keep the same shape: unsupported and context-free
+    // commands never construct it.
+    let context = core::cell::OnceCell::new();
+    let ctx = || context.get_or_init(cur_ctx);
     match args.a0 {
-        KEYCTL_GET_KEYRING_ID => ops::get_keyring_id(&c, args.a1 as i32, args.a2 != 0),
+        KEYCTL_GET_KEYRING_ID => ops::get_keyring_id(ctx(), args.a1 as i32, args.a2 != 0),
         KEYCTL_JOIN_SESSION_KEYRING => {
             let name = if args.a1 == 0 { None }
                        else { match read_user_key_desc(args.a1) { Ok(s) => Some(s), Err(rv) => return rv } };
             if let Err(e) = ops::vet_session_name(name.as_deref()) { return err(e); }
-            ops::join_session(&c, name.as_deref())
+            ops::join_session(ctx(), name.as_deref())
         }
         KEYCTL_UPDATE => {
             // `keyctl_update_key` bounds the update payload at ONE PAGE, an
@@ -39,39 +44,39 @@ pub fn sys_keyctl(args: &SyscallArgs) -> i64 {
             // longer one before any copy.
             if args.a3 > KEYCTL_UPDATE_MAX_PAYLOAD { return err(Errno::Einval); }
             let payload = match read_user_bytes(args.a2, args.a3) { Ok(v) => v, Err(rv) => return rv };
-            ops::update_core(&c, args.a1 as i32, payload, args.a2 != 0)
+            ops::update_core(ctx(), args.a1 as i32, payload, args.a2 != 0)
         }
-        KEYCTL_REVOKE => ops::revoke_core(&c, args.a1 as i32),
-        KEYCTL_CHOWN => ops::chown_core(&c, args.a1 as i32, args.a2 as u32, args.a3 as u32),
-        KEYCTL_SETPERM => ops::setperm_core(&c, args.a1 as i32, args.a2 as u32),
+        KEYCTL_REVOKE => ops::revoke_core(ctx(), args.a1 as i32),
+        KEYCTL_CHOWN => ops::chown_core(ctx(), args.a1 as i32, args.a2 as u32, args.a3 as u32),
+        KEYCTL_SETPERM => ops::setperm_core(ctx(), args.a1 as i32, args.a2 as u32),
         KEYCTL_DESCRIBE => {
-            let s = match ops::describe_core(&c, args.a1 as i32) { Ok(s) => s, Err(rv) => return rv };
+            let s = match ops::describe_core(ctx(), args.a1 as i32) { Ok(s) => s, Err(rv) => return rv };
             write_user_exact(args.a2, args.a3, s.as_bytes())
         }
-        KEYCTL_CLEAR => ops::clear_core(&c, args.a1 as i32),
-        KEYCTL_LINK => ops::link_core(&c, args.a1 as i32, args.a2 as i32),
-        KEYCTL_UNLINK => ops::unlink_core(&c, args.a1 as i32, args.a2 as i32),
+        KEYCTL_CLEAR => ops::clear_core(ctx(), args.a1 as i32),
+        KEYCTL_LINK => ops::link_core(ctx(), args.a1 as i32, args.a2 as i32),
+        KEYCTL_UNLINK => ops::unlink_core(ctx(), args.a1 as i32, args.a2 as i32),
         KEYCTL_SEARCH => {
             let key_type = match read_user_key_type(args.a2) { Ok(s) => s, Err(rv) => return rv };
             let description = match read_user_key_desc(args.a3) { Ok(s) => s, Err(rv) => return rv };
-            ops::search_core(&c, args.a1 as i32, &key_type, &description, args.a4 as i32)
+            ops::search_core(ctx(), args.a1 as i32, &key_type, &description, args.a4 as i32)
         }
         KEYCTL_READ => {
             // A NULL buffer is a length query, and the read method is then
             // asked for the length with a zero buffer length — which is what
             // the keyring type's 4-byte-alignment rule is applied to.
             let buflen = if args.a2 == 0 { 0 } else { args.a3 };
-            let bytes = match ops::read_core(&c, args.a1 as i32, buflen) { Ok(b) => b, Err(rv) => return rv };
+            let bytes = match ops::read_core(ctx(), args.a1 as i32, buflen) { Ok(b) => b, Err(rv) => return rv };
             write_user_capped(args.a2, args.a3, &bytes)
         }
-        KEYCTL_SET_REQKEY_KEYRING => ops::set_reqkey_keyring(&c, args.a1 as i32),
-        KEYCTL_SET_TIMEOUT => ops::set_timeout_core(&c, args.a1 as i32, args.a2 as u32 as u64),
-        KEYCTL_ASSUME_AUTHORITY => ops::assume_authority_core(&c, args.a1 as i32),
+        KEYCTL_SET_REQKEY_KEYRING => ops::set_reqkey_keyring(ctx(), args.a1 as i32),
+        KEYCTL_SET_TIMEOUT => ops::set_timeout_core(ctx(), args.a1 as i32, args.a2 as u32 as u64),
+        KEYCTL_ASSUME_AUTHORITY => ops::assume_authority_core(ctx(), args.a1 as i32),
         KEYCTL_GET_SECURITY => {
-            let s = match ops::get_security_core(&c, args.a1 as i32) { Ok(s) => s, Err(rv) => return rv };
+            let s = match ops::get_security_core(ctx(), args.a1 as i32) { Ok(s) => s, Err(rv) => return rv };
             write_user_capped(args.a2, args.a3, s.as_bytes())
         }
-        KEYCTL_SESSION_TO_PARENT => ops::session_to_parent(&c, super::parent_info()),
+        KEYCTL_SESSION_TO_PARENT => ops::session_to_parent(ctx(), super::parent_info()),
         KEYCTL_INSTANTIATE => {
             // A NULL pointer or a zero length instantiates with an EMPTY
             // payload rather than faulting: `keyctl_instantiate_key` drops the
@@ -79,20 +84,20 @@ pub fn sys_keyctl(args: &SyscallArgs) -> i64 {
             // is instantiated.
             if args.a3 > KEY_MAX_PAYLOAD { return err(Errno::Einval); }
             let payload = match read_user_bytes(args.a2, args.a3) { Ok(v) => v, Err(rv) => return rv };
-            ops::instantiate_core(&c, args.a1 as i32, payload, args.a4 as i32)
+            ops::instantiate_core(ctx(), args.a1 as i32, payload, args.a4 as i32)
         }
         KEYCTL_INSTANTIATE_IOV => {
             let n = match ops::vet_iov_count(args.a2 != 0, args.a3) { Ok(n) => n, Err(rv) => return rv };
             let payload = match super::read_user_iov(args.a2, n) { Ok(v) => v, Err(rv) => return rv };
-            ops::instantiate_core(&c, args.a1 as i32, payload, args.a4 as i32)
+            ops::instantiate_core(ctx(), args.a1 as i32, payload, args.a4 as i32)
         }
         // NEGATE is REJECT with ENOKEY — the plain "I could not build this".
-        KEYCTL_NEGATE => ops::reject_core(&c, args.a1 as i32, args.a2 as u32 as u64,
+        KEYCTL_NEGATE => ops::reject_core(ctx(), args.a1 as i32, args.a2 as u32 as u64,
             Errno::Enokey.as_i32() as u32, args.a3 as i32),
-        KEYCTL_REJECT => ops::reject_core(&c, args.a1 as i32, args.a2 as u32 as u64,
+        KEYCTL_REJECT => ops::reject_core(ctx(), args.a1 as i32, args.a2 as u32 as u64,
             args.a3 as u32, args.a4 as i32),
-        KEYCTL_INVALIDATE => ops::invalidate_core(&c, args.a1 as i32),
-        KEYCTL_GET_PERSISTENT => ops::get_persistent(&c, args.a1 as i32, args.a2 as i32),
+        KEYCTL_INVALIDATE => ops::invalidate_core(ctx(), args.a1 as i32),
+        KEYCTL_GET_PERSISTENT => ops::get_persistent(ctx(), args.a1 as i32, args.a2 as i32),
         KEYCTL_RESTRICT_KEYRING => {
             if let Err(rv) = ops::vet_restrict_args(args.a2 != 0, args.a3 != 0) { return rv; }
             let ty = if args.a2 == 0 { None }
@@ -101,17 +106,17 @@ pub fn sys_keyctl(args: &SyscallArgs) -> i64 {
                               else { match read_user_key_cstr(args.a3, PKEY_INFO_MAX) {
                                   Ok(s) => Some(super::key_string_from_bytes(&s)), Err(rv) => return rv,
                               } };
-            ops::restrict_core(&c, args.a1 as i32, ty.as_deref(), restriction.as_deref())
+            ops::restrict_core(ctx(), args.a1 as i32, ty.as_deref(), restriction.as_deref())
         }
-        KEYCTL_MOVE => ops::move_core(&c, args.a1 as i32, args.a2 as i32, args.a3 as i32, args.a4 as u32),
+        KEYCTL_MOVE => ops::move_core(ctx(), args.a1 as i32, args.a2 as i32, args.a3 as i32, args.a4 as u32),
         KEYCTL_CAPABILITIES => capabilities(args.a1, args.a2),
-        KEYCTL_DH_COMPUTE => dh::dh_compute(&c, args),
-        KEYCTL_PKEY_QUERY => pkey::query(&c, args),
-        KEYCTL_PKEY_ENCRYPT => pkey::eds(&c, Operation::Encrypt, args),
-        KEYCTL_PKEY_DECRYPT => pkey::eds(&c, Operation::Decrypt, args),
-        KEYCTL_PKEY_SIGN => pkey::eds(&c, Operation::Sign, args),
-        KEYCTL_PKEY_VERIFY => pkey::verify(&c, args),
-        KEYCTL_WATCH_KEY => watch::watch_key(&c, args),
+        KEYCTL_DH_COMPUTE => dh::dh_compute(ctx(), args),
+        KEYCTL_PKEY_QUERY => pkey::query(ctx(), args),
+        KEYCTL_PKEY_ENCRYPT => pkey::eds(ctx(), Operation::Encrypt, args),
+        KEYCTL_PKEY_DECRYPT => pkey::eds(ctx(), Operation::Decrypt, args),
+        KEYCTL_PKEY_SIGN => pkey::eds(ctx(), Operation::Sign, args),
+        KEYCTL_PKEY_VERIFY => pkey::verify(ctx(), args),
+        KEYCTL_WATCH_KEY => watch::watch_key(ctx(), args),
         _ => err(Errno::Eopnotsupp),
     }
 }

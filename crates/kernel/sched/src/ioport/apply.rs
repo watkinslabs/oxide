@@ -33,7 +33,11 @@ pub fn recompute_flag(task: &Task, has_map: bool) {
 /// # Ctx: process
 pub fn ioperm(task: &Task, from: u64, num: u64, turn_on: bool, capable: bool) -> i64 {
     if let Err(e) = ladder::ioperm_check(from, num, turn_on, capable) { return -(e.as_i32() as i64); }
+    ioperm_admitted(task, from, num, turn_on)
+}
 
+/// Apply an `ioperm` request after the ladder has admitted it. # C: O(IO_BITMAP_LONGS + num)
+pub fn ioperm_admitted(task: &Task, from: u64, num: u64, turn_on: bool) -> i64 {
     // Built outside the lock: 8 KiB of zeroing has no business inside a
     // spinlock, and the branch that needs it is the cold first-call one.
     let fresh = if turn_on { Some(IoBitmap::denied_all()) } else { None };
@@ -77,8 +81,15 @@ pub fn ioperm(task: &Task, from: u64, num: u64, turn_on: bool, capable: bool) ->
 pub fn iopl(task: &Task, level: u32, capable: bool) -> i64 {
     match ladder::iopl_check(level, task.security.iopl_emul.load(Ordering::Relaxed), capable) {
         Err(e) => -(e.as_i32() as i64),
-        Ok(IoplAction::Unchanged) => 0,
-        Ok(IoplAction::Set(l)) => {
+        Ok(action) => iopl_admitted(task, action),
+    }
+}
+
+/// Apply the action returned by the `iopl` ladder. # C: O(1)
+pub fn iopl_admitted(task: &Task, action: IoplAction) -> i64 {
+    match action {
+        IoplAction::Unchanged => 0,
+        IoplAction::Set(l) => {
             crate::preempt::preempt_disable();
             task.security.iopl_emul.store(l, Ordering::Relaxed);
             let has_map = task.security.io_bitmap.lock().is_some();

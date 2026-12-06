@@ -6,7 +6,7 @@ use syscall::errno::Errno;
 use vfs::{File, OpenFlags};
 use net::sock::InetSocket;
 use net::socket_args::{
-    is_ping_protocol, AF_INET, AF_INET6, AF_NETLINK, AF_PACKET, AF_UNIX,
+    create_identity, is_ping_protocol, AF_INET, AF_INET6, AF_NETLINK, AF_PACKET, AF_UNIX,
     AF_VSOCK, SOCK_DGRAM, SOCK_RAW, SOCK_SEQPACKET, SOCK_STREAM,
 };
 
@@ -43,6 +43,10 @@ pub fn sys_socket(args: &SyscallArgs) -> i64 {
     let domain = args.a0 as u32;
     let raw    = args.a1 as u32;
     let proto  = args.a2 as u32;
+    let identity = match create_identity(domain, raw) {
+        Ok(identity) => identity,
+        Err(e) => return -(e.as_i32() as i64),
+    };
     let cur = match sched::live::current() {
         Some(c) => c, None => return -(Errno::Ebadf.as_i32() as i64),
     };
@@ -67,7 +71,7 @@ pub fn sys_socket(args: &SyscallArgs) -> i64 {
         let supplementary: &[u32] = groups.as_ref().map_or(&[], |list| &list[..]);
         net::ping::admits(&net_namespace, net::ping::CallerGroups { egid, supplementary })
     };
-    let spec = match net::socket_create::plan(domain, raw, proto, env, admitted) {
+    let spec = match net::socket_create::plan_identity(identity, proto, env, admitted) {
         Ok(s) => s,
         Err(e) => return -(e.as_i32() as i64),
     };

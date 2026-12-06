@@ -41,6 +41,15 @@ pub fn plan<P: FnOnce() -> bool>(family: u32, raw_type: u32, protocol: u32,
     env: CreateEnv, ping_admitted: P) -> Result<SocketArgs, Errno>
 {
     let identity = create_identity(family, raw_type)?;
+    plan_identity(identity, protocol, env, ping_admitted)
+}
+
+/// Continue socket creation after the scalar family/type/flag admission.
+/// The syscall entry uses this form so malformed requests never snapshot task
+/// namespaces or capabilities; hosted callers can keep using [`plan`].
+pub fn plan_identity<P: FnOnce() -> bool>(identity: crate::socket_args::CreateIdentity,
+    protocol: u32, env: CreateEnv, ping_admitted: P) -> Result<SocketArgs, Errno>
+{
     // The decision is taken on the family/type pair alone, BEFORE the family's
     // create operation screens the protocol or the raw-socket capability — so
     // a denial is reported even for a request that would have failed those
