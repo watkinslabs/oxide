@@ -58,7 +58,9 @@ entry|irfanview|IrfanView|i_view64.exe|Graphics;Viewer;
 entry|vkquake|vkQuake|vkQuake.exe|Game;ActionGame;
 # The 64-bit DOOM Retro renders through Direct3D 11 by default (vid_scaleapi
 # "direct3d"); without -iwad it opens a file dialog asking for the game data.
-entry|doomretro|DOOM Retro|doomretro.exe|Game;ActionGame;|-iwad freedoom2.wad
+# -config loads the staged partial settings file (app_config.rs): the frame
+# rate counter on, every other setting and binding at its default.
+entry|doomretro|DOOM Retro|doomretro.exe|Game;ActionGame;|-iwad freedoom2.wad -config oxide.cfg
 entry|puzzles|Mines|mines.exe|Game;LogicGame;
 entry|puzzles|Net|netgame.exe|Game;LogicGame;
 entry|puzzles|Solo|solo.exe|Game;LogicGame;

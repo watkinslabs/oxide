@@ -1,6 +1,6 @@
 use core::ptr;
 
-use super::{PtWalker, SwapEntry, L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT, TABLE_IDX_MASK};
+use super::{level_span_bytes, PtWalker, SwapEntry, L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT, TABLE_IDX_MASK};
 
 mod tree;
 pub use tree::{free_user_tree, free_user_tree_leafmap, retire_user_tree, walk_user_swap_entries_at_root};
@@ -96,6 +96,55 @@ pub unsafe fn take_leaf_if<W: PtWalker>(
         }
     }
     None
+}
+
+/// Result of one range-aware teardown step. `next_va` skips the complete
+/// extent covered by the first absent page-table descriptor, matching Linux's
+/// `zap_pud_range`/`zap_pmd_range` descent instead of retrying every 4 KiB VA.
+pub struct TakeLeafStep {
+    pub next_va: u64,
+    pub removed: Option<(u64, u8)>,
+}
+
+#[inline]
+fn range_step_end(va: u64, end: u64, level: u8) -> u64 {
+    if end - va <= 1 << L3_SHIFT { return end; }
+    let span = level_span_bytes(level);
+    end.min((va & !(span - 1)).saturating_add(span))
+}
+
+/// Take the leaf at `va`, or skip to the end of the first absent subtree.
+/// `end` bounds the returned cursor and must be greater than `va`.
+/// # Safety
+/// The target page-table lock stabilizes the live root, and HHDM covers every
+/// table reached by the walk. The predicate accepts only retireable leaves.
+/// # C: O(page-table depth); one call may skip up to an absent L0 extent
+pub unsafe fn take_leaf_step_if<W: PtWalker>(
+    root: u64, va: u64, end: u64, hhdm_offset: u64, accept: impl Fn(u64, u8) -> bool,
+) -> TakeLeafStep {
+    debug_assert!(va < end);
+    let mut table_pa = root;
+    for (level, shift) in [L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT].into_iter().enumerate() {
+        let index = ((va >> shift) & TABLE_IDX_MASK) as usize;
+        // SAFETY: the caller holds the target tree stable for the entire walk.
+        unsafe {
+            let slot = (hhdm_offset.wrapping_add(table_pa) as *mut u64).add(index);
+            let entry = ptr::read_volatile(slot);
+            if level == 3 || (level != 0 && W::is_valid(entry) && W::is_huge_or_block(entry)) {
+                let next_va = range_step_end(va, end, level as u8);
+                if entry == 0 || !accept(entry, level as u8) {
+                    return TakeLeafStep { next_va, removed: None };
+                }
+                ptr::write_volatile(slot, 0);
+                return TakeLeafStep { next_va, removed: Some((entry, level as u8)) };
+            }
+            if !W::is_valid(entry) || W::is_huge_or_block(entry) {
+                return TakeLeafStep { next_va: range_step_end(va, end, level as u8), removed: None };
+            }
+            table_pa = entry & W::PHYS_MASK;
+        }
+    }
+    unreachable!()
 }
 
 /// Tear down a 4 KiB leaf at `va` in the tree rooted at the

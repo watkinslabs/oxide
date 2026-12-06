@@ -39,7 +39,7 @@ fn built_program_installs_executable_and_a_failed_build_fails() {
     fs::write(dir.join("bad.sh"), "exit 1\n").unwrap();
     let image = mkfs(&dir);
     let rows = [("fixture", "Fixture Test", "good.sh", "fixture.exe", r"C:\Program Files\Fixture Test", "Game;")];
-    let staged = stage_from(&image, &rows, &dir).unwrap();
+    let staged = stage_from(&image, &rows, &dir, &mut Theme::at(dir.join("theme"), vec![48])).unwrap();
     assert_eq!(staged.desktops.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["oxide-fixture-fixture.desktop"]);
     let text = stat(&image, "/windows/c/Program Files/Fixture Test/fixture.exe");
     assert!(text.contains("Type: regular") && text.contains("Mode:  0755") && text.contains("User:     0   Group:     0"), "{text}");
@@ -47,7 +47,7 @@ fn built_program_installs_executable_and_a_failed_build_fails() {
     assert!(Command::new("debugfs").arg("-R").arg(format!("dump \"/windows/c/Program Files/Fixture Test/fixture.exe\" {}", out.display())).arg(&image).output().unwrap().status.success());
     assert_eq!(fs::read(&out).unwrap(), b"MZ fixture program");
     let broken = [("broken", "Broken", "bad.sh", "broken.exe", r"C:\Program Files\Broken", "Game;")];
-    assert_eq!(stage_from(&image, &broken, &dir), Err(2));
+    assert_eq!(stage_from(&image, &broken, &dir, &mut Theme::at(dir.join("theme"), vec![48])), Err(2));
     assert!(!stat(&image, "/windows/c/Program Files/Broken").contains("Type:"), "a failed build installs nothing");
     fs::remove_dir_all(&dir).unwrap();
 }
