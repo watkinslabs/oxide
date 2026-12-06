@@ -51,5 +51,9 @@ locking is not a demonstrated dominant owner for this workload. Artifact:
   unused-function warning.
 - x86_64 optimized frame gate passes: 21,119 functions scanned, zero at or
   above 8192 bytes.
+- Final dual-architecture smoke passes on attempt one: ARM reached responsive
+  userspace in 23 seconds and x86 reached `basic.target` in 11 seconds; both
+  answered the typed serial RX probe. Both ignored the power button and were
+  killed by the harness, so no clean-shutdown or retained-media claim follows.
 - PMM full-suite pageout failures reproduce unchanged on clean main and are
   tracked by KI-1734; focused changed metadata tests passed before rejection.
