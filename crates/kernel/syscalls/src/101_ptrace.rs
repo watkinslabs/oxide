@@ -43,7 +43,7 @@ use crate::s101_ptrace_perm as perm;
 #[path = "101_ptrace/sig.rs"]    pub mod sig;
 
 /// `sys_ptrace(request, pid, addr, data)` — slot 101.
-/// # C: O(N_tasks) for the pid lookup; O(1) or O(regset bytes) thereafter.
+/// # C: O(1) for a negative pid; O(log N_tasks) or O(regset bytes) otherwise.
 pub fn sys_ptrace(args: &SyscallArgs) -> i64 {
     match dispatch(args) {
         Ok(v)  => v,
@@ -53,14 +53,14 @@ pub fn sys_ptrace(args: &SyscallArgs) -> i64 {
 
 fn dispatch(args: &SyscallArgs) -> Result<i64, Errno> {
     let request = args.a0;
-    let pid     = args.a1 as u32;
+    let pid     = args.a1 as i32;
     let addr    = args.a2;
     let data    = args.a3;
 
     let cur = sched::live::current().ok_or(Errno::Esrch)?;
     if request == uapi::TRACEME { return traceme(&cur).map(|_| 0); }
 
-    let target = sched::live::registry::resolve_user_pid(pid).ok_or(Errno::Esrch)?;
+    let target = sched::live::registry::resolve_user_pid_signed(pid).ok_or(Errno::Esrch)?;
     if request == uapi::ATTACH || request == uapi::SEIZE {
         return attach(&cur, &target, request, addr, data).map(|_| 0);
     }

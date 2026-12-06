@@ -167,6 +167,14 @@ pub fn resolve_user_pid(pid: u32) -> Option<Arc<Task>> {
     lookup_in_namespace(&ns, pid)
 }
 
+/// Resolve a Linux `pid_t` supplied by userspace. Negative values cannot name
+/// a task and stop before namespace or registry acquisition. # C: O(1) for a
+/// negative pid; O(log N_tasks) otherwise
+pub fn resolve_user_pid_signed(pid: i32) -> Option<Arc<Task>> {
+    if pid < 0 { return None; }
+    resolve_user_pid(pid as u32)
+}
+
 /// Resolve a userspace PID (vtgid) to a Task. Different from
 /// `lookup` which keys on the kernel-internal TID. Used by procfs's
 /// `/proc/<PID>` lookup so `cat /proc/1/status` sees init.

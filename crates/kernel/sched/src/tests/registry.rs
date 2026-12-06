@@ -396,3 +396,13 @@ fn a_migration_naming_an_unknown_pid_is_still_esrch() {
     assert!(crate::cgroup::migrate_hook(65123, 0, false).is_err(),
         "an unresolvable pid is ESRCH, as the reference reports it");
 }
+
+#[test]
+fn signed_pid_lookup_rejects_negative_values_before_registry_resolution() {
+    let _g = registry_test_lock();
+    crate::registry::clear_for_tests();
+    assert!(crate::registry::resolve_user_pid_signed(-1).is_none());
+    let t = leader(7123, 7123);
+    crate::registry::insert(&t);
+    assert_eq!(crate::registry::resolve_user_pid_signed(7123).map(|t| t.tid), Some(7123));
+}

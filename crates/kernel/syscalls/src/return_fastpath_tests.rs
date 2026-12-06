@@ -43,9 +43,8 @@ fn syscost_profiler_does_not_enable_serial_workload_traces() {
 #[test]
 fn syscall_process_irqs_close_before_return_work() {
     let dispatch = include_str!("dispatch/core.rs");
-    let snapshot = dispatch.find("task.record_syscall_snapshot(").expect("procfs entry snapshot");
+    assert!(!dispatch.contains("record_syscall_snapshot"), "entry frame is the one syscall-state owner");
     let enable = dispatch.find("super::process_irq::ProcessIrqs::enable").expect("process IRQ guard");
-    assert!(snapshot < enable);
     assert_eq!(dispatch.matches("ProcessIrqs::enable").count(), 1, "one IRQ enable on both architectures");
     let route = dispatch.find("dispatch_routed_syscall(entry, nr, &args)").expect("syscall routes");
     let close = dispatch.rfind("drop(process_irqs);").expect("IRQ guard close");
@@ -59,6 +58,23 @@ fn syscall_process_irqs_close_before_return_work() {
     assert!(close < exit, "IRQs masked before return-work flag checks");
     assert!(dispatch.contains("drop(process_irqs);\n        return rv;"),
         "early user-dispatch return closes the IRQ guard");
+}
+
+#[test]
+fn eventfd_reserves_its_descriptor_before_building_objects() {
+    let source = include_str!("290_eventfd2.rs");
+    let reserve = source.find("fdt.get_unused_fd_flags").expect("eventfd fd reservation");
+    let inode = source.find("make_eventfd_inode").expect("eventfd inode construction");
+    let publish = source.find("fdt.fd_install(fd, file)").expect("eventfd publication");
+    assert!(reserve < inode && inode < publish, "reserve, construct, publish ordering");
+}
+
+#[test]
+fn signed_pid_syscalls_share_the_signed_registry_owner() {
+    for source in [include_str!("101_ptrace.rs"), include_str!("274_get_robust_list.rs"),
+                   include_str!("312_kcmp.rs")] {
+        assert!(source.contains("resolve_user_pid_signed"));
+    }
 }
 
 #[test]

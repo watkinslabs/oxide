@@ -31,15 +31,15 @@ mod epoll_tfd;
 /// `r = kcmp(...); if (r >= 0) return !r;`.
 /// # C: O(1); O(N_epoll_entries) for KCMP_EPOLL_TFD
 pub fn sys_kcmp(args: &SyscallArgs) -> i64 {
-    let pid1 = args.a0 as u32;
-    let pid2 = args.a1 as u32;
+    let pid1 = args.a0 as i32;
+    let pid2 = args.a1 as i32;
     let ty   = args.a2 as u32;
     let idx1 = args.a3 as u64;
     let idx2 = args.a4 as u64;
-    let t1 = match sched::live::registry::resolve_user_pid(pid1) {
+    let t1 = match sched::live::registry::resolve_user_pid_signed(pid1) {
         Some(t) => t, None => return errno(Errno::Esrch),
     };
-    let t2 = match sched::live::registry::resolve_user_pid(pid2) {
+    let t2 = match sched::live::registry::resolve_user_pid_signed(pid2) {
         Some(t) => t, None => return errno(Errno::Esrch),
     };
     // Linux gates on the caller being able to inspect BOTH tasks. Without it
