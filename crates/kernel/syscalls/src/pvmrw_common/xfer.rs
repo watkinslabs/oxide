@@ -65,8 +65,10 @@ fn read_chunk(mm: &vmm::AddressSpace, c: &Chunk) -> usize {
     let len = writable_prefix(c.local, c.len);
     if len == 0 { return 0; }
     let mut tmp = alloc::vec![0u8; len];
-    // SAFETY: `run` holds the target's AddressSpace Arc across this call, so `root` names live page tables; `read_foreign_user` only reads HHDM-mapped frames and stops at the first unmapped leaf.
-    let got = unsafe { pmm::user_as::read_foreign_user(mm, c.remote, &mut tmp[..]) };
+    // `run` holds the target Arc; the remote accessor faults missing pages in
+    // and stops at the first page it cannot follow (a raw-PFN device mapping,
+    // an unreadable VMA, an unmapped hole) — Linux's partial-transfer arm.
+    let got = pmm::user_as::access_remote_read(mm, c.remote, &mut tmp[..], false);
     if got == 0 { return 0; }
     // SAFETY: `raw_copy_to_user` is the extable-protected copy; `tmp` is a kernel-owned Vec live for `got` bytes and `c.local` was access_ok'd at import and prot-checked by `writable_prefix`.
     let left = unsafe { uaccess::raw_copy_to_user(c.local, tmp.as_ptr(), got) };
@@ -83,8 +85,8 @@ fn write_chunk(mm: &vmm::AddressSpace, c: &Chunk) -> usize {
     let left = unsafe { uaccess::raw_copy_from_user(tmp.as_mut_ptr(), c.local, len) };
     let got = len - left;
     if got == 0 { return 0; }
-    // SAFETY: `run` holds the target's AddressSpace Arc across this call, so `root` names live page tables; `write_foreign_user` refuses non-writable leaves and stops at the first unmapped one.
-    unsafe { pmm::user_as::write_foreign_user(mm, c.remote, &tmp[..got]) }
+    // `run` holds the target Arc; non-forced write: VMA must be writable.
+    pmm::user_as::access_remote_write(mm, c.remote, &tmp[..got], false)
 }
 
 /// Longest prefix of `[base, base+len)` the kernel may write through.

@@ -235,7 +235,7 @@ pub fn build_user_stack_in(
     // SAFETY: vector contains initialized native-endian u64 words without padding.
     let bytes = unsafe { core::slice::from_raw_parts(vector.as_ptr().cast::<u8>(), len) };
     // SAFETY: the target mm owns the prefaulted stack and bytes belongs to the kernel.
-    if unsafe { pmm::user_as::write_foreign_user(as_, sp, bytes) } != len { return None; }
+    if unsafe { pmm::user_as::write_foreign_user(as_, sp, bytes, true) } != len { return None; }
 
     // argv/env string-block bounds (Linux `mm->arg_start`..`env_end`).
     // Forward layout: argv[0] is the LOWEST arg VA (arg_start), argv[last]
@@ -264,7 +264,7 @@ fn push_bytes(as_: &vmm::AddressSpace, cursor: &mut u64, bytes: &[u8]) -> Option
     let n = bytes.len() as u64;
     let dst = cursor.checked_sub(n)?;
     // SAFETY: the target owns the planned writable stack; bytes is a distinct kernel slice.
-    if unsafe { pmm::user_as::write_foreign_user(as_, dst, bytes) } != bytes.len() { return None; }
+    if unsafe { pmm::user_as::write_foreign_user(as_, dst, bytes, true) } != bytes.len() { return None; }
     *cursor = dst;
     Some(dst)
 }

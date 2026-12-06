@@ -209,7 +209,7 @@ fn scatter(sink: &Sink, mm: Option<&vmm::AddressSpace>, src: &[u8]) -> usize {
         Sink::User(segs) => crate::io_uring_abi::iopoll::scatter_segments(segs, src.len(), |va, at, n| {
             // SAFETY: the request holds the submitter's AddressSpace Arc for its whole life, so `root_pa` names live page tables; write_foreign_user refuses non-writable leaves and stops at the first unmapped one.
             let Some(mm) = mm else { return 0; };
-            unsafe { pmm::user_as::write_foreign_user(mm, va, &src[at..at + n]) }
+            unsafe { pmm::user_as::write_foreign_user(mm, va, &src[at..at + n], false) }
         }),
         Sink::Fixed { buf, off } => {
             let mut at = 0usize;

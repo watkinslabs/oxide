@@ -334,6 +334,15 @@ impl PageMetaArr {
         Some(PageFlags::from_bits_retain(self.get(pfn)?.flags.load(Ordering::Acquire)))
     }
 
+    /// Whether `pfn` is RAM the page allocator owns, i.e. has a usable page
+    /// descriptor. Device BARs, MMIO, firmware holes and PFNs past the memory
+    /// map answer false; a remote page walker copies only frames that answer
+    /// true, so a raw-PFN leaf never becomes a direct-map access.
+    /// # C: O(1)
+    pub fn is_normal_page(&self, pfn: Pfn) -> bool {
+        self.get(pfn).is_some_and(|p| p.flags.load(Ordering::Acquire) & PageFlags::MANAGED.bits() != 0)
+    }
+
     /// Try to acquire the per-page migration/I/O lock. Exactly one caller can
     /// transition an unlocked page to `LOCKED`; the winner owns all state
     /// protected by that bit until [`Self::unlock_page`] releases it.

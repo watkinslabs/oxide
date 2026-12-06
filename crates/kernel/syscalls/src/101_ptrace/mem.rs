@@ -28,8 +28,8 @@ const WORD: usize = 8;
 pub fn peek(target: &Task, addr: u64, data: u64) -> Result<(), Errno> {
     let mm = target.clone_mm().ok_or(Errno::Esrch)?;
     let mut buf = [0u8; WORD];
-    // SAFETY: the mm Arc pins the tracee's page tables against a concurrent exit/execve replacement; HHDM is initialised before any user task runs; read_foreign_user walks that root and reports the byte count it actually copied.
-    let n = unsafe { pmm::user_as::read_foreign_user(&mm, addr, &mut buf[..]) };
+    // Forced remote read (`ptrace_access_vm`): faults the page in, refuses raw-PFN device mappings.
+    let n = pmm::user_as::access_remote_read(&mm, addr, &mut buf[..], true);
     if n != WORD { return Err(Errno::Eio); }
     put_word(data, u64::from_le_bytes(buf))
 }
@@ -39,8 +39,8 @@ pub fn peek(target: &Task, addr: u64, data: u64) -> Result<(), Errno> {
 pub fn poke(target: &Task, addr: u64, data: u64) -> Result<(), Errno> {
     let mm = target.clone_mm().ok_or(Errno::Esrch)?;
     let buf = data.to_le_bytes();
-    // SAFETY: the mm Arc pins the tracee's page tables; write_foreign_user verifies leaf writability per chunk before storing and reports the byte count written.
-    let n = unsafe { pmm::user_as::write_foreign_user(&mm, addr, &buf[..]) };
+    // Forced remote write: the leaf must end up writable; device mappings are refused.
+    let n = pmm::user_as::access_remote_write(&mm, addr, &buf[..], true);
     if n != WORD { return Err(Errno::Eio); }
     Ok(())
 }

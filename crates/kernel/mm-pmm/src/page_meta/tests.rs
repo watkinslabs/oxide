@@ -127,3 +127,15 @@ fn follow_reference_outlives_a_removed_pte_without_counting_as_a_mapping() {
     assert_eq!(meta.mapcount(pfn), Some(0));
     assert_eq!(meta.dec_ref(pfn), Some(0));
 }
+
+/// Only allocator-seeded RAM is a normal page: an unseeded hole inside the
+/// table and a PFN past it (a GPU BAR) both answer false.
+#[test]
+fn normal_page_requires_managed_slot() {
+    let a = leak_arr(16, 8);
+    a.set_flags(Pfn(18), PageFlags::MANAGED);
+    assert!(a.is_normal_page(Pfn(18)));
+    assert!(!a.is_normal_page(Pfn(19)), "unseeded hole admitted");
+    assert!(!a.is_normal_page(Pfn(0xc0_419e_d)), "PFN past the memory map admitted");
+    assert!(!a.is_normal_page(Pfn(15)));
+}

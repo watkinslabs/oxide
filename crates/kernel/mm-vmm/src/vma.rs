@@ -14,12 +14,15 @@ use hal::UserVirtAddr;
 use crate::{file_rmap::FileRmap, PhysCacheMode};
 
 // Module manifest: clone = fork/split VMA copy; backing = the mapped-object
-// surface (`FileBacking`) and its `vm_operations_struct` hooks.
+// surface (`FileBacking`) and its `vm_operations_struct` hooks; gup = remote
+// page-walk admission (`RemoteAccess`).
 mod clone;
 mod backing;
 mod mmap_setup;
+mod gup;
 pub use backing::{FileBacking, FileBackingError, SharedFrame};
 pub use mmap_setup::FileMmapSetup;
+pub use gup::RemoteAccess;
 
 bitflags::bitflags! {
     /// VMA protection bits per `11§4`. R/W/X only at the VMA layer;
