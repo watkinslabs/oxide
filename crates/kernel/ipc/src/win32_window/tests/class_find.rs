@@ -152,3 +152,16 @@ fn an_exiting_process_returns_its_class_atoms() {
     for class in classes { atoms.release_class_atom(class.atom); }
     assert_eq!(atoms.name(atom), None);
 }
+
+/// Another process's class is found by name through the shared table
+/// without taking a reference (FindWindow from another process).
+#[test]
+fn a_class_name_is_found_in_the_user_atom_table_without_adding_it() {
+    let mut atoms = UserAtomTable::new();
+    assert_eq!(atoms.find(&NAME), None);
+    let atom = atoms.add_class_atom(&NAME).unwrap();
+    let lower: Vec<u16> = NAME.iter().map(|unit| if (b'A' as u16..=b'Z' as u16).contains(unit) { unit + 32 } else { *unit }).collect();
+    assert_eq!(atoms.find(&lower), Some(atom), "names compare without case");
+    atoms.release_class_atom(atom);
+    assert_eq!(atoms.find(&NAME), None, "find took no reference");
+}

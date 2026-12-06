@@ -79,7 +79,8 @@ pub(crate) fn set_system_timer_for_current(hwnd: u64, id: u64, timeout_ms: u32) 
 /// # C: O(N_timers)
 pub(crate) fn kill_system_timer_for_current(hwnd: u64, id: u64) -> bool {
     let Some(window) = super::super::valid_window(hwnd) else { return false; };
-    with_state_mut(|state| state.kill_timer(Some(window), ipc::win32_window::WM_SYSTIMER, id)).unwrap_or(false)
+    let Some(tid) = current_tid() else { return false; };
+    with_state_mut(|state| state.kill_timer(tid, Some(window), ipc::win32_window::WM_SYSTIMER, id)).unwrap_or(false)
 }
 
 /// Inject one pointer transition through the canonical hardware path.

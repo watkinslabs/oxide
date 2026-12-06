@@ -17,6 +17,7 @@ impl WindowManager {
     /// # C: O(N_windows); # Sleeps: no
     pub fn set_active(&mut self, window: Option<WindowId>) -> Result<Option<WindowId>, WindowError> {
         if let Some(id) = window { self.get(id).ok_or(WindowError::NoSuchWindow)?; }
+        if window.is_some() { self.note_active_input(); }
         Ok(core::mem::replace(&mut self.active, window))
     }
 }

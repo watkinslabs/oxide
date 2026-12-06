@@ -40,6 +40,6 @@ fn kill_for_current(hwnd: u64, message: u32, id: u64) -> u64 {
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return 0; };
-    let value = entries[index].windows.lock().kill_timer(target, message, id) as u64;
+    let value = entries[index].windows.lock().kill_timer(cur.tid as u64, target, message, id) as u64;
     value
 }

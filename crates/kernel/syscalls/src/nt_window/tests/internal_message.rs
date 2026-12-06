@@ -84,3 +84,14 @@ fn the_display_configure_is_the_first_driver_message_and_a_windowpos_round_trips
     assert_eq!(windowpos_args(&windowpos_bytes(&args)), args);
     assert_eq!(&windowpos_bytes(&args)[16..20], &(-5i32).to_le_bytes());
 }
+
+#[test]
+fn a_forwarded_set_window_long_round_trips_through_its_receiver_decode() {
+    // The receiving thread decodes exactly what the forwarding thread encoded.
+    for (offset, width) in [(-16, 4), (-21, 8), (0, 8), (24, 2), (32767, 4), (-32767, 8)] {
+        let wparam = set_window_long_wparam(offset, width).unwrap();
+        assert_eq!(classify(WM_WINE_SETWINDOWLONG, wparam, 0), Internal::SetWindowLong { offset, width });
+    }
+    assert_eq!(set_window_long_wparam(32768, 4), None);
+    assert_eq!(set_window_long_wparam(-32768, 4), None);
+}

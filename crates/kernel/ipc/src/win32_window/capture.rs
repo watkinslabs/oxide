@@ -20,7 +20,7 @@ impl WindowManager {
 
     /// Install or clear the capture window and answer the previous one.
     ///
-    /// A window the calling thread does not own is refused; clearing is always
+    /// A window of a thread off the caller's input is refused; clearing is always
     /// admitted. While a menu owns the capture, only a request that also claims
     /// the menu role may change it. The previous capture window is told with
     /// WM_CAPTURECHANGED naming the new one.
@@ -28,7 +28,7 @@ impl WindowManager {
     pub fn set_capture_window(&mut self, tid: u64, hwnd: Option<WindowId>, flags: u32) -> Result<Option<WindowId>, WindowError> {
         if let Some(id) = hwnd {
             let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
-            if record.owner_tid != tid { return Err(WindowError::WrongThread); }
+            if !self.shares_input(record.owner_tid, tid) { return Err(WindowError::WrongThread); }
         }
         if self.menu_owner.is_some() && flags & CAPTURE_MENU == 0 { return Err(WindowError::WrongThread); }
         let previous = self.capture;

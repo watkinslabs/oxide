@@ -1,5 +1,6 @@
 //! Thread input attachment: which threads share one input record, and so one
-//! set of message-time key state.
+//! set of message-time key state and one focus, active and capture window
+//! (`input_scope`).
 //!
 //! Every thread is its own input by default. Attaching moves a thread onto
 //! another thread's input; detaching gives it a fresh one again.
@@ -64,11 +65,19 @@ impl WindowManager {
     /// # C: O(N_links)
     pub fn thread_input(&self, tid: u64) -> u64 { self.inputs.input_of(tid) }
 
-    /// Attach or detach one thread's input. # C: O(N_queues + N_links)
+    /// Attach or detach one thread's input. An attach leaves `from`'s old
+    /// input behind for `to`'s, whose focus, activation and capture it now
+    /// shares; a detach gives `from` a fresh, empty input.
+    /// # C: O(N_queues + N_links + N_inputs)
     pub fn attach_thread_input(&mut self, from: u64, to: u64, attach: bool) -> Result<(), AttachError> {
+        let previous = self.inputs.input_of(from);
         let queues = &self.queues;
         let has_queue = |tid: u64| queues.iter().any(|(owner, _)| *owner == tid);
-        self.inputs.set(from, to, attach, has_queue)
+        self.inputs.set(from, to, attach, has_queue)?;
+        let current = self.inputs.input_of(from);
+        if attach && previous != current { self.drop_input(previous); }
+        if !attach { self.drop_input(current); }
+        Ok(())
     }
 }
 

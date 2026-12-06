@@ -114,3 +114,20 @@ fn mixed_chain_posts_on_each_side_of_synchronous_callback() {
     let posts=POSTED.lock().unwrap();assert_eq!(posts.len(),2);
     assert_eq!((posts[0].0.handle,posts[1].0.handle),(newer,older));
 }
+#[test]
+fn call_next_continues_past_the_running_hook_whatever_handle_it_names() {
+    // CallNextHookEx(NULL, ...) is the common form: the walk continues from
+    // the hook whose procedure is running on the caller's thread.
+    let _guard = reset();
+    let older = add(HookScope::Global, 1, 0xffff, 10);
+    let newer = add(HookScope::Global, 1, 0xffff, 20);
+    assert!(hook_next(caller()).is_none(), "no hook running: nothing to continue");
+    assert!(hook_enter(caller().thread, newer));
+    assert_eq!(hook_next(caller()).map(|(hook, _)| hook.handle), Some(older));
+    assert!(hook_enter(caller().thread, older));
+    assert!(hook_next(caller()).is_none(), "the innermost running hook is the last");
+    hook_leave(caller().thread);
+    assert_eq!(hook_next(caller()).map(|(hook, _)| hook.handle), Some(older), "back in the outer hook");
+    hook_leave(caller().thread);
+    assert!(hook_next(HookThread { thread: 2, process: 1 }).is_none(), "another thread runs no hook");
+}

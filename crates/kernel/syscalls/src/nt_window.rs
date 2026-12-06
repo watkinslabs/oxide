@@ -308,6 +308,10 @@ fn read_rect(source: syscall::UserPtr<syscall::nt::NtWindowRect>) -> Option<ipc:
     Some(ipc::win32_window::WindowRect { left: field(0), top: field(1), right: field(2), bottom: field(3) })
 }
 
+/// The system-wide user atom `name` holds, if any. # C: O(N_user_atoms)
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) fn user_atom_find(name: &[u16]) -> Option<u16> { USER_ATOMS.lock().find(name) }
+
 /// Name of one system-wide user atom, copied into `out`. # C: O(N_user_atoms)
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) fn user_atom_name(atom: u16, out: &mut Vec<u16>) -> Option<()> {
