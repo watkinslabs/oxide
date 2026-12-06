@@ -99,6 +99,25 @@ pub const STATUS_UNABLE_TO_FREE_VM: u64 = 0xc000_001a;
 pub const STATUS_FREE_VM_NOT_AT_BASE: u64 = 0xc000_009f;
 pub const STATUS_MEMORY_NOT_ALLOCATED: u64 = 0xc000_00a0;
 
+/// Commit of a range no allocation covers, and of a mapped file view.
+pub const STATUS_NOT_MAPPED_VIEW: u64 = 0xc000_0019;
+pub const STATUS_ALREADY_COMMITTED: u64 = 0xc000_0021;
+pub const STATUS_NO_MEMORY: u64 = 0xc000_0017;
+
+/// The status a refused virtual-memory allocation or commit answers with.
+/// # C: O(1)
+pub const fn allocation_refusal_status(refusal: elf_load::nt_memory::NtStatus) -> u64 {
+    use elf_load::nt_memory::NtStatus as S;
+    match refusal {
+        S::Success => STATUS_SUCCESS,
+        S::InvalidParameter => STATUS_INVALID_PARAMETER,
+        S::NoMemory => STATUS_NO_MEMORY,
+        S::ConflictingAddresses => STATUS_CONFLICTING_ADDRESSES,
+        S::NotMapped => STATUS_NOT_MAPPED_VIEW,
+        S::AlreadyCommitted => STATUS_ALREADY_COMMITTED,
+    }
+}
+
 /// The status a refused virtual-memory free answers with. # C: O(1)
 pub const fn free_refusal_status(refusal: elf_load::nt_memory::FreeRefusal) -> u64 {
     use elf_load::nt_memory::FreeRefusal as R;

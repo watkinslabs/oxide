@@ -95,3 +95,15 @@ fn free_refusals_answer_with_distinct_statuses() {
     assert_eq!(free_refusal_status(R::UnableToFreeVm), 0xc000_001a);
     assert_eq!(free_refusal_status(R::ConflictingAddresses), 0xc000_0018);
 }
+
+/// A commit names its allocation's absence and a mapped file view by the
+/// statuses the reference answers; the rest keep theirs.
+#[test]
+fn allocation_refusals_answer_the_reference_statuses() {
+    use elf_load::nt_memory::NtStatus as S;
+    assert_eq!(allocation_refusal_status(S::NotMapped), 0xc000_0019);
+    assert_eq!(allocation_refusal_status(S::AlreadyCommitted), 0xc000_0021);
+    assert_eq!(allocation_refusal_status(S::ConflictingAddresses), 0xc000_0018);
+    assert_eq!(allocation_refusal_status(S::NoMemory), 0xc000_0017);
+    assert_eq!(allocation_refusal_status(S::InvalidParameter), 0xc000_000d);
+}
