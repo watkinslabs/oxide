@@ -6,7 +6,7 @@ use win32_window::{WindowId,SB_CTL,ESB_DISABLE_BOTH,ESB_ENABLE_BOTH};
 
 fn control(visible:bool)->u64{
     let(_,hwnd)=setup();let id=WindowId::from_raw(hwnd as u32).unwrap();let mut entries=nt_window::GUI.lock();
-    entries[0].state.initialize_scroll_control(id).unwrap();entries[0].state.show(7,id,visible).unwrap();hwnd
+    entries[0].windows.lock().initialize_scroll_control(id).unwrap();entries[0].windows.lock().show(7,id,visible).unwrap();hwnd
 }
 fn word(bytes:&[u8],offset:usize)->u32{u32::from_le_bytes(bytes[offset..offset+4].try_into().unwrap())}
 fn dc(bytes:&[u8])->u32{u64::from_le_bytes(bytes[8..16].try_into().unwrap())as u32}
@@ -60,21 +60,21 @@ fn hidden_control_and_hidden_or_minimized_parent_do_not_invoke_drawing(){
     let _serial=TEST_LOCK.lock().unwrap();let hwnd=control(false);
     assert_eq!(refresh::for_current(hwnd,true,true,44),44);STATE.with(|s|{let s=s.borrow();assert!(s.calls.is_empty());assert_eq!(s.released.len(),1);});
     let hwnd=control(true);let parent=WindowId::from_raw(hwnd as u32).unwrap();
-    let child={let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;let child=state.create(7,Some(parent),0).unwrap();
+    let child={let mut entries=nt_window::GUI.lock();let state=&mut entries[0].windows.lock();let child=state.create(7,Some(parent),0).unwrap();
         state.initialize_scroll_control(child).unwrap();state.set_rect(child,win32_window::WindowRect{left:0,top:0,right:100,bottom:20}).unwrap();state.show(7,child,true).unwrap();state.show(7,parent,false).unwrap();child};
     assert_eq!(refresh::for_current(child.raw()as u64,true,true,45),45);
-    {let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;state.show(7,parent,true).unwrap();state.set_style_bits(parent,0x20000000,0).unwrap();}
+    {let mut entries=nt_window::GUI.lock();let state=&mut entries[0].windows.lock();state.show(7,parent,true).unwrap();state.set_style_bits(parent,0x20000000,0).unwrap();}
     assert_eq!(refresh::for_current(child.raw()as u64,true,true,46),46);STATE.with(|s|assert!(s.borrow().calls.is_empty()));
     let hwnd=control(true);let id=WindowId::from_raw(hwnd as u32).unwrap();
-    nt_window::GUI.lock()[0].state.set_style_bits(id,0x20000000,0).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().set_style_bits(id,0x20000000,0).unwrap();
     assert_eq!(refresh::for_current(hwnd,true,true,47),47);STATE.with(|s|assert_eq!(s.borrow().calls.len(),1));
 }
 
 #[test]
 fn wm_enable_changes_arrows_and_waits_for_refresh_without_mutating_visibility(){
     let _serial=TEST_LOCK.lock().unwrap();let hwnd=control(true);let id=WindowId::from_raw(hwnd as u32).unwrap();
-    on_draw(move|_|{let entries=nt_window::GUI.lock();assert!(entries[0].state.is_enabled(id));assert!(entries[0].state.get(id).unwrap().is_visible());
-        assert_eq!(entries[0].state.scroll_control_state(id).unwrap().flags,ESB_DISABLE_BOTH);});
+    on_draw(move|_|{let entries=nt_window::GUI.lock();assert!(entries[0].windows.lock().is_enabled(id));assert!(entries[0].windows.lock().get(id).unwrap().is_visible());
+        assert_eq!(entries[0].windows.lock().scroll_control_state(id).unwrap().flags,ESB_DISABLE_BOTH);});
     assert_eq!(control_proc::for_current(hwnd,0xa,0,0),Some(0));
     STATE.with(|s|assert_eq!(s.borrow().calls.len(),1));
     on_draw(|bytes|assert_eq!(word(bytes,80),ESB_ENABLE_BOTH));

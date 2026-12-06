@@ -88,11 +88,11 @@ impl WindowManager {
     /// window's, and answer the previous procedure as that caller sees it.
     /// # C: O(N_windows + N_classes + N_winprocs)
     fn set_window_proc(&mut self, window: WindowId, width: usize, value: u64, unicode: bool) -> Result<u64, LongPtrError> {
-        let record = self.get(window).ok_or(LongPtrError::InvalidWindow)?;
+        self.get(window).ok_or(LongPtrError::InvalidWindow)?;
         let mask = width_mask(width)?;
         if width == 2 { return Err(LongPtrError::InvalidIndex); }
         let value = if width == 4 { value as u32 as i32 as i64 as u64 } else { value & mask };
-        let class_proc = record.class_atom.and_then(|atom| self.classes.iter().find(|class| class.atom == atom)).map_or(0, |class| class.wndproc);
+        let class_proc = self.window_class(window).map_or(0, |class| class.wndproc);
         let handle = match self.alloc_winproc(value, !unicode) { 0 => class_proc, handle => handle };
         let entry = &mut self.windows.iter_mut().find(|(id, _)| *id == window).ok_or(LongPtrError::InvalidWindow)?.1;
         let (previous, previous_unicode) = (entry.record.wndproc, entry.record.unicode);

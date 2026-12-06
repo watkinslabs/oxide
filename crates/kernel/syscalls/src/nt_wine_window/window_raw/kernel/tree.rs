@@ -6,8 +6,12 @@ use crate::nt_window as owner;
 
 const UNICODE_STRING_LENGTH: u64 = 0;
 const UNICODE_STRING_BUFFER: u64 = 8;
-/// Longest class or title string a search carries.
-const MAX_SEARCH_UNITS: usize = 260;
+/// Win32 errors a refused SetParent reports.
+const SET_PARENT_INVALID_WINDOW: u32 = 1400;
+const SET_PARENT_INVALID_PARAMETER: u32 = 87;
+/// Longest class or title string a search carries: a counted string's whole
+/// length, so a long title is never compared by a prefix.
+const MAX_SEARCH_UNITS: usize = u16::MAX as usize / 2;
 
 /// Read one counted UTF-16 string. A record with no buffer is absent, which is
 /// how the search calls express "any class" and "any title". # C: O(N_units)
@@ -31,7 +35,15 @@ pub(super) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         REAL_CHILD_WINDOW_FROM_POINT => owner::child_from_point_for_current(args[0], args[1] as u32 as i32, args[2] as u32 as i32, real_child_flags()),
         WINDOW_FROM_POINT => owner::window_from_point_for_current(args[0] as u32 as i32, args[1] as u32 as i32).0,
         WINDOW_FROM_DC => owner::window_from_dc_for_current(args[0]),
-        SET_PARENT => owner::set_parent_for_current(args[0], args[1]).unwrap_or(0),
+        SET_PARENT => owner::set_parent_for_current(args[0], args[1]).unwrap_or_else(|error| {
+            // An unknown window is an invalid handle; a refused move (the
+            // desktop window, a cycle) an invalid parameter.
+            owner::report_last_error(match error {
+                ipc::win32_window::WindowError::NoSuchWindow | ipc::win32_window::WindowError::InvalidParent => SET_PARENT_INVALID_WINDOW,
+                _ => SET_PARENT_INVALID_PARAMETER,
+            });
+            0
+        }),
         FIND_WINDOW_EX => {
             // An empty class string is not the same as no class at all: it
             // names a class no window can have, so nothing matches.
@@ -98,6 +110,10 @@ fn build_hwnd_list(args: &[u64]) -> u64 {
         window: window.and_then(|hwnd| u32::try_from(hwnd).ok()).and_then(ipc::win32_window::WindowId::from_raw),
         children: args[2] != 0, thread };
     if args[1] != 0 && filter.window.is_none() { return STATUS_INVALID_PARAMETER; }
+    // A named window or thread that does not exist is an invalid handle.
+    let window_live = filter.window.is_none_or(|window| owner::window_is_live(u64::from(window.raw())));
+    let thread_live = thread == 0 || sched::registry::lookup(thread as u32).is_some();
+    if let Some(status) = owner::hwnd_list_refusal(window_live, thread_live) { return status; }
     let found = owner::hwnd_list_for_current(filter);
     let needed = found.len() + 1;
     if uaccess::put_user_u32(size_out, needed as u32).is_err() { return STATUS_INVALID_PARAMETER; }

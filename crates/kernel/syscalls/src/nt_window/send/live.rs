@@ -19,7 +19,7 @@ pub(crate) fn context_current(hwnd:u64)->Option<Context>{
     let cur=sched::live::current()?;if !cur.is_nt_personality(){return None;}
     let id=WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
     let entries=GUI.lock();let e=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    let r=e.state.get(id)?;Some(Context{tid:r.owner_tid,wndproc:r.wndproc})
+    let r=e.windows.lock().get(id)?;Some(Context{tid:r.owner_tid,wndproc:r.wndproc})
 }
 /// The procedure's LRESULT; 0 when the send is refused or cancelled.
 /// # C: O(sends + windows) plus the procedure; # Sleeps: yes
@@ -42,7 +42,10 @@ fn send(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_BYTE
     let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return Err(());};
     let queued={
         let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Err(());};
-        let Some(r)=e.state.get(id)else{return Err(());};let target=r.owner_tid;
+        let Some(r)=e.windows.lock().get(id)else{return Err(());};let target=r.owner_tid;
+        // A waited send reaches only this process's threads: the reply queue
+        // is this process's (KI-1762).
+        if r.process!=e.windows.process(){return Err(());}
         if target==cur.tid as u64{None}else{
             let Some((_,reply))=e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam,record})else{return Err(());};
             Some((reply,Arc::clone(&e.wait)))
@@ -62,7 +65,9 @@ fn notify(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_BY
     let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return false;};
     let wait={
         let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return false;};
-        let Some(r)=e.state.get(id)else{return false;};let target=r.owner_tid;
+        let Some(r)=e.windows.lock().get(id)else{return false;};let target=r.owner_tid;
+        // Another process's window takes its notification through `notify_any`.
+        if r.process!=e.windows.process(){return false;}
         if e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam,record}).is_none(){return false;}
         Arc::clone(&e.wait)
     };
@@ -77,9 +82,12 @@ pub(crate) fn notify_any(hwnd:u64,message:u32,wparam:u64,lparam:u64)->bool{
     let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return false;};
     let wait={
         let mut entries=GUI.lock();
-        let Some(e)=entries.iter_mut().find(|e|e.state.get(id).is_some())else{return false;};
+        // The process that created the window, on whichever desktop holds it.
+        let Some(process)=entries.iter().find_map(|e|e.windows.desktop().lock().get(id).map(|r|r.process))else{return false;};
+        let Some(index)=entries.iter().position(|e|e.windows.process()==process)else{return false;};
+        let e=&mut entries[index];
         if e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)){None}else{
-            let Some(target)=e.state.get(id).map(|r|r.owner_tid)else{return false;};
+            let Some(target)=e.windows.lock().get(id).map(|r|r.owner_tid)else{return false;};
             if !e.sent.admit_unwaited(target,hwnd,message,wparam,lparam){return false;}
             Some(Arc::clone(&e.wait))
         }
@@ -94,8 +102,10 @@ pub(crate) fn post_event(hook:ipc::win32_hook::Hook,event:super::super::HookNoti
     let wait={
         let mut entries=GUI.lock();
         let window=u32::try_from(event.hwnd).ok().and_then(WindowId::from_raw);
-        let window_thread=window.and_then(|id|entries.iter().find_map(|entry|entry.state.get(id).map(|record|record.owner_tid)));
-        let Some(entry)=entries.iter_mut().find(|entry|entry.group.upgrade().is_some()&&entry.state.has_thread_queue(target))else{return false;};
+        let window_thread=window.and_then(|id|entries.iter().find_map(|entry|entry.windows.desktop().lock().get(id).map(|record|record.owner_tid)));
+        // The queue's own process: every process on a desktop sees its queue.
+        let Some(entry)=entries.iter_mut().find(|entry|entry.group.upgrade().is_some()
+            &&entry.windows.desktop().lock().queue_process(target)==Some(entry.windows.process()))else{return false;};
         let message=Message{hwnd:event.hwnd,message:event.event,wparam:event.object_id as u32 as u64,lparam:event.child_id as u32 as u64,record:None};
         let payload=super::work::Event{hook,thread:event.thread,time:event.time,cancel_on_destroy:window_thread==Some(target)};
         if entry.sent.admit_event(target,message,payload).is_none(){return false;}
@@ -116,7 +126,7 @@ pub(crate) fn pump_current()->bool{
         let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return false;};
         let Some(work)=e.sent.start(cur.tid as u64,None)else{return false;};
         let owned=u32::try_from(work.message.hwnd).ok().and_then(WindowId::from_raw)
-            .and_then(|id|e.state.get(id)).is_some_and(|r|r.owner_tid==cur.tid as u64);
+            .and_then(|id|e.windows.lock().get(id)).is_some_and(|r|r.owner_tid==cur.tid as u64);
         (work,owned)
     };
     let result=if work.reply.result().is_some(){None}else if work.event.is_some(){deliver_event(&work);None}

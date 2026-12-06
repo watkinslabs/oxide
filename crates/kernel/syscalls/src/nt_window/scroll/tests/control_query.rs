@@ -4,7 +4,7 @@ use win32_window::{ScrollInfo,SIF_ALL,SIF_POS,WindowId};
 
 fn initialized()->u64{
     let(_,hwnd)=setup();let id=WindowId::from_raw(hwnd as u32).unwrap();
-    let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;
+    let mut entries=nt_window::GUI.lock();let state=&mut entries[0].windows.lock();
     state.initialize_scroll_control(id).unwrap();
     state.set_scroll_control_info(id,ScrollInfo{cb_size:28,mask:SIF_ALL,min:-30,max:200,page:10,pos:-7,track_pos:90},false).unwrap();
     hwnd

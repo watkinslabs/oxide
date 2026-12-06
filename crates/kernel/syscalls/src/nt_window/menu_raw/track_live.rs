@@ -59,7 +59,7 @@ fn record(result: Result<u64, ()>) {
 fn set_capture(hwnd: Option<u64>) {
     let Some(tid) = current_tid() else { return; };
     let window = hwnd.and_then(|hwnd| u32::try_from(hwnd).ok()).and_then(WindowId::from_raw);
-    with_entry(|entry| { let _ = entry.state.set_capture_window(tid, window, CAPTURE_MENU); });
+    with_entry(|entry| { let _ = entry.windows.lock().set_capture_window(tid, window, CAPTURE_MENU); });
 }
 
 /// Whether the session was told to stop. # C: O(N_process_gui_states)
@@ -87,7 +87,7 @@ fn chain_of(session: &MenuSession, top: u32) -> (Vec<OpenMenu>, Option<BarChain>
 fn bar_chain(owner: u64, top: u32) -> Option<BarChain> {
     MenuId::from_raw(top)?;
     let window = u32::try_from(owner).ok().and_then(WindowId::from_raw)?;
-    let rect = with_entry(|entry| entry.state.rect(window)).flatten()?;
+    let rect = with_entry(|entry| entry.windows.lock().rect(window)).flatten()?;
     Some(BarChain { menu: top, bounds: MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
         metrics: bar_metrics() })
 }

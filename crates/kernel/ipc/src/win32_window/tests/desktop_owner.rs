@@ -1,7 +1,7 @@
 //! The desktop process's window (`31fl§6`): integral class atoms, the
 //! adopted desktop record, owner-block routing and the desktop notifications.
 use super::*;
-use crate::win32_window::{handle_space::{block_first, desktop_handle, owner_block}, integral_atom, Lifetime, MIN_STRING_ATOM};
+use crate::win32_window::{handle_space::owner_block, integral_atom, Lifetime, MIN_STRING_ATOM};
 use crate::win32_window::styles::{WS_CHILD, WS_POPUP, WS_EX_NOPARENTNOTIFY};
 
 fn units(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
@@ -23,17 +23,6 @@ fn integral_class_names_are_their_own_atom() {
     assert_eq!(edit, MIN_STRING_ATOM);
     assert!(manager.create_class_atom(7, None, 32769).is_ok());
     assert_eq!(manager.class_wndproc_by_atom(edit).is_some(), true);
-}
-
-#[test]
-fn owner_block_identifies_the_window_owner() {
-    let first = WindowManager::new_in_block(owner_block(0));
-    let second = WindowManager::new_in_block(owner_block(1));
-    let hwnd = block_first(owner_block(1)).unwrap();
-    assert!(second.owns_handle(hwnd));
-    assert!(!first.owns_handle(hwnd));
-    assert!(!first.owns_handle(desktop_handle(0)));
-    assert!(!first.owns_handle(0));
 }
 
 #[test]

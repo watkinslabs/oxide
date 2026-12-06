@@ -8,6 +8,17 @@ fn id(hwnd: u64) -> Option<WindowId> { valid_window(hwnd) }
 
 fn raw(window: Option<WindowId>) -> u64 { window.map_or(0, |window| window.raw() as u64) }
 
+/// Whether `hwnd` is the calling thread's desktop window, the root whose
+/// children are the desktop's top-level windows. # C: O(1)
+fn is_desktop(hwnd: u64) -> bool { crate::nt_window::desktop::is_desktop_window_for_current(u32::try_from(hwnd).unwrap_or(0)) }
+
+/// The tree parent one handle operand names: the desktop window is the root,
+/// which the window state spells as no parent. # C: O(1)
+pub(crate) fn tree_parent(hwnd: u64) -> Option<Option<WindowId>> {
+    if hwnd == 0 || is_desktop(hwnd) { return Some(None); }
+    id(hwnd).map(Some)
+}
+
 /// GetAncestor for the calling process. # C: O(N_processes + N_windows²)
 pub(crate) fn ancestor_for_current(hwnd: u64, kind: u32) -> u64 {
     let Some(window) = id(hwnd) else { return 0; };
@@ -39,20 +50,44 @@ pub(crate) fn window_from_point_for_current(x: i32, y: i32) -> (u64, i32) {
 pub(crate) fn find_window_for_current(parent: u64, after: u64, class: Option<&[u16]>, title: Option<&[u16]>) -> u64 {
     let message = parent == crate::nt_wine_window::HWND_MESSAGE
         || parent != 0 && crate::nt_window::desktop::resolve_message_for_current().map(u64::from) == Some(parent);
-    let parent = (parent != 0).then(|| id(parent)).flatten();
+    // No parent searches the desktop's top-level windows, then its
+    // message-only windows; the desktop window names its top-level set.
+    let both = parent == 0;
+    let Some(parent) = tree_parent(parent) else { return 0; };
     let after = (after != 0).then(|| id(after)).flatten();
     raw(access::with_state(|state| {
         let atom = match class {
             None => 0,
             Some(name) => match state.class_info(name) { Some((atom, _, _)) => atom, None => return None },
         };
-        if message { state.find_message_window(after, atom, title) } else { state.find_child(parent, after, atom, title) }
+        if message { return state.find_message_window(after, atom, title); }
+        if !both { return state.find_child(parent, after, atom, title); }
+        let after_message = after.is_some_and(|after| state.get(after).is_some_and(|record| record.message_only));
+        if after_message { return state.find_message_window(after, atom, title); }
+        state.find_child(None, after, atom, title).or_else(|| state.find_message_window(None, atom, title))
     }).flatten())
+}
+
+/// The status a handle-list request is refused with: a named window or
+/// thread that does not exist is an invalid handle, the window checked
+/// first. # C: O(1)
+pub(crate) fn hwnd_list_refusal(window_live: bool, thread_live: bool) -> Option<u64> {
+    (!window_live || !thread_live).then_some(syscall::nt_native_loader::STATUS_INVALID_HANDLE)
 }
 
 /// Build one handle list. # C: O(N_processes + N_windows²)
 pub(crate) fn hwnd_list_for_current(filter: HwndListFilter) -> Vec<u32> {
-    access::with_state(|state| state.hwnd_list(filter).iter().map(|id| id.raw()).collect()).unwrap_or_default()
+    let desktop = filter.window.filter(|window| is_desktop(u64::from(window.raw())));
+    if let Some(desktop) = desktop.filter(|_| !filter.children) {
+        // The desktop window's siblings: itself, then the message-only root.
+        let mut list = alloc::vec![desktop.raw()];
+        if let Some(message) = crate::nt_window::desktop::resolve_message_for_current() { list.push(message); }
+        return list;
+    }
+    access::with_state(|state| {
+        let found = if desktop.is_some() { state.top_level_list(true, filter.thread) } else { state.hwnd_list(filter) };
+        found.iter().map(|id| id.raw()).collect()
+    }).unwrap_or_default()
 }
 
 /// One window's text, without entering its window procedure. # C: O(N_processes + N_windows + N_text)
@@ -68,13 +103,16 @@ pub(crate) fn internal_window_text_for_current(hwnd: u64, out: &mut Vec<u16>) ->
 
 /// SetParent, answering the parent the window left. # C: O(N_processes + N_windows²)
 pub(crate) fn set_parent_for_current(hwnd: u64, parent: u64) -> Result<u64, WindowError> {
+    // The desktop window itself has no parent to change.
+    if is_desktop(hwnd) { return Err(WindowError::InvalidParameter); }
     let window = id(hwnd).ok_or(WindowError::NoSuchWindow)?;
-    let parent = if parent == 0 { None } else { Some(id(parent).ok_or(WindowError::InvalidParent)?) };
+    let parent = tree_parent(parent).ok_or(WindowError::InvalidParent)?;
     let tid = sched::live::current().map_or(0, |task| task.tid as u64);
     let old=access::with_state_mut(|state| state.set_parent(tid, window, parent))
         .unwrap_or(Err(WindowError::NoSuchWindow))?;
     if old!=parent{bridge::publish_reparent_current(hwnd).map_err(|_|WindowError::InvalidParameter)?;}
-    Ok(raw(old))
+    // A top-level window's parent was the desktop window.
+    Ok(match old { Some(old) => raw(Some(old)), None => crate::nt_window::desktop::existing_root_for_current() })
 }
 
 /// Window one device context draws into. # C: O(N_processes + N_dcs)

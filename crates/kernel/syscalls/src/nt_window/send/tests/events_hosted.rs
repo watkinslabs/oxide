@@ -27,7 +27,7 @@ fn event_posts_without_entering_caller_and_runs_in_owner_pump(){
 fn event_survives_announcer_exit_and_foreign_window_destruction(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,1);
     assert!(send::post_event(hook(2),event(8)));send::cancel_thread(&group,1);send::cancel_window(&group,8);
-    GUI.lock()[0].state.0.retain(|(_,record)|record.owner_tid!=1);
+    GUI.lock()[0].windows.lock().0.retain(|(_,record)|record.owner_tid!=1);
     current(&group,2);assert!(send::pump_current());assert_eq!(EVENT_CALLS.lock().unwrap().len(),1);
 }
 #[test]
@@ -45,14 +45,14 @@ fn event_admission_requires_owner_queue_and_rejects_retiring_owner(){
 #[test]
 fn same_thread_event_waits_for_retrieval_and_needs_no_window(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,1);
-    GUI.lock()[0].state.0.clear();
+    GUI.lock()[0].windows.lock().0.clear();
     assert!(send::post_event(hook(1),event(0xdead)));assert!(EVENT_CALLS.lock().unwrap().is_empty());
     assert!(send::pump_current());assert_eq!(EVENT_CALLS.lock().unwrap()[0].0,1);
 }
 #[test]
 fn cross_process_event_uses_the_owners_queue(){
     let _serial=SERIAL.lock().unwrap();let group=setup();let other=Arc::new(thread_group::ThreadGroup);
-    GUI.lock().push(nt_window::GuiEntry{group:Arc::downgrade(&other),sent:send::Queue::new(),wait:Arc::new(live::WaitList),state:win32_window::Manager(vec![],vec![3])});
+    GUI.lock().push(nt_window::GuiEntry{group:Arc::downgrade(&other),sent:send::Queue::new(),wait:Arc::new(live::WaitList),windows:win32_window::View(std::sync::Mutex::new(win32_window::Manager(vec![],vec![3])))});
     current(&group,1);assert!(send::post_event(hook(3),event(8)));assert!(!send::has_current());
     current(&other,3);assert!(send::pump_current());
     assert_eq!(EVENT_CALLS.lock().unwrap()[0].0,3);

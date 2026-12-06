@@ -156,8 +156,8 @@ fn the_desktop_dispatch_hands_a_record_to_the_foreground_and_to_background_sinks
     register(&mut foreground, 0, Some(fg_target));
     register(&mut background, RIDEV_INPUTSINK, Some(bg_target));
     register(&mut deaf, 0, Some(deaf_target));
-    let processes = [(&mut background, false), (&mut foreground, true), (&mut deaf, false)];
-    assert_eq!(dispatch_mouse(processes.into_iter(), 0, moved(2, 2)), alloc::vec![0, 1]);
+    let mut processes = [&mut background, &mut foreground, &mut deaf];
+    assert_eq!(dispatch_mouse(&[false, true, false], 0, |index, foreground| processes[index].deliver_raw_mouse(moved(2, 2), foreground)), alloc::vec![0, 1]);
     assert_eq!(retrieve(&mut foreground, SINK)[0].wparam, RIM_INPUT);
     assert_eq!(retrieve(&mut background, SINK)[0].wparam, RIM_INPUTSINK);
     assert!(retrieve(&mut deaf, SINK).is_empty());
@@ -169,6 +169,6 @@ fn with_no_foreground_flagged_the_holder_of_the_input_stands_in() {
     let (mut holder, _, holder_target) = manager();
     register(&mut first, 0, Some(first_target));
     register(&mut holder, 0, Some(holder_target));
-    let processes = [(&mut first, false), (&mut holder, false)];
-    assert_eq!(dispatch_mouse(processes.into_iter(), 1, moved(1, 1)), alloc::vec![1]);
+    let mut processes = [&mut first, &mut holder];
+    assert_eq!(dispatch_mouse(&[false, false], 1, |index, foreground| processes[index].deliver_raw_mouse(moved(1, 1), foreground)), alloc::vec![1]);
 }

@@ -39,9 +39,9 @@ pub(crate) fn work_area() -> MenuRect {
 pub(crate) fn create_popup_window(owner: u64, menu: u32, rect: WindowRect) -> Option<u64> {
     let tid = current_tid()?;
     let hwnd = with_entry(|entry| {
-        let window = entry.state.create_class(tid, None, &POPUP_MENU_CLASS).ok()?;
-        let _ = entry.state.set_window_long_ptr(window, POPUP_MENU_EXTRA_OFFSET, menu as u64);
-        let _ = entry.state.set_rect(window, rect);
+        let window = entry.windows.lock().create_class(tid, None, &POPUP_MENU_CLASS).ok()?;
+        let _ = entry.windows.lock().set_window_long_ptr(window, POPUP_MENU_EXTRA_OFFSET, menu as u64);
+        let _ = entry.windows.lock().set_rect(window, rect);
         Some(window.raw() as u64)
     }).flatten();
     let Some(hwnd) = hwnd else { reject(b"class", 0); return None; };
@@ -51,7 +51,7 @@ pub(crate) fn create_popup_window(owner: u64, menu: u32, rect: WindowRect) -> Op
     // compositor never heard of is a menu nobody can see.
     if crate::nt_window::bridge::publish_create_current(hwnd, WS_POPUP, 0).is_err() {
         reject(b"publish", hwnd);
-        if let Some(window) = WindowId::from_raw(u32::try_from(hwnd).ok()?) { with_entry(|entry| { let _ = entry.state.destroy(window); }); }
+        if let Some(window) = WindowId::from_raw(u32::try_from(hwnd).ok()?) { with_entry(|entry| { let _ = entry.windows.lock().destroy(window); }); }
         return None;
     }
     Some(hwnd)
@@ -89,7 +89,7 @@ pub(crate) fn show_popup(session: &mut MenuSession, menu: u32, flags: u32, x: i3
     // transaction, which publishes geometry, stack and visibility.
     let _ = crate::nt_wine_window::position::set(&[hwnd, HWND_TOPMOST, x as u32 as u64, y as u32 as u64,
         layout.width as u32 as u64, layout.height as u32 as u64, (SWP_SHOWWINDOW | SWP_NOACTIVATE) as u64]);
-    let _ = with_entry(|entry| entry.state.invalidate(window, None));
+    let _ = with_entry(|entry| entry.windows.lock().invalidate(window, None));
     Some(hwnd)
 }
 
@@ -105,7 +105,7 @@ pub(crate) fn layout_of(menu: u32) -> Option<PopupLayout> {
 #[inline(never)]
 pub(crate) fn window_rect(hwnd: u64) -> Option<MenuRect> {
     let window = WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
-    let rect = with_entry(|entry| entry.state.rect(window)).flatten()?;
+    let rect = with_entry(|entry| entry.windows.lock().rect(window)).flatten()?;
     Some(MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })
 }
 
@@ -116,7 +116,7 @@ pub(crate) fn window_rect(hwnd: u64) -> Option<MenuRect> {
 pub(crate) fn close_popup(session: &mut MenuSession, menu: u32) {
     let Some(hwnd) = session.closed(menu) else { return; };
     let Some(window) = u32::try_from(hwnd).ok().and_then(WindowId::from_raw) else { return; };
-    let presented = with_entry(|entry| { let presented = entry.state.presented(); let _ = entry.state.destroy(window); presented }).unwrap_or_default();
+    let presented = with_entry(|entry| { let mut state = entry.windows.lock(); let presented = state.presented(); let _ = state.destroy(window); presented }).unwrap_or_default();
     // The desktop drops the window it was told about, and the device context
     // the class painted into goes with it.
     if !ipc::win32_window::display_retirements(&[window], &presented).is_empty() { let _ = crate::nt_window::bridge::publish_destroy_current(hwnd); }
@@ -151,7 +151,7 @@ fn parent_item(session: &MenuSession, menu: u32, position: u32) -> Option<(chain
     let window = u32::try_from(session.owner).ok().and_then(WindowId::from_raw)?;
     with_entry(|entry| {
         if entry.menus.is_popup(id).unwrap_or(true) { return None; }
-        let rect = entry.state.rect(window)?;
+        let rect = entry.windows.lock().rect(window)?;
         let bounds = MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
         let item = entry.menus.bar_item_rect(id, position as usize, bounds, &metrics()).ok()?;
         Some((chain::ParentMenu::Bar, item))
@@ -194,7 +194,7 @@ pub(crate) fn select_first_item(session: &mut MenuSession, menu: u32) {
     let Some(position) = position else { return; };
     with_entry(|entry| { let _ = entry.menus.set_focused_item(id, position as u32); });
     if let Some(window) = session.window_of(menu).and_then(|hwnd| u32::try_from(hwnd).ok()).and_then(ipc::win32_window::WindowId::from_raw) {
-        with_entry(|entry| { let _ = entry.state.invalidate(window, None); });
+        with_entry(|entry| { let _ = entry.windows.lock().invalidate(window, None); });
     }
 }
 

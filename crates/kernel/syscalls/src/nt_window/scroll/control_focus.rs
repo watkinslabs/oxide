@@ -28,5 +28,5 @@ fn invalidate(hwnd:u64,rect:WindowRect){
     let Some(window)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return;};
     let mut entries=GUI.lock();
     let Some(entry)=entries.iter_mut().find(|entry|entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return;};
-    if entry.state.invalidate(window,Some(rect)).is_ok(){entry.wait.wake_all();}
+    if entry.windows.lock().invalidate(window,Some(rect)).is_ok(){entry.wait.wake_all();}
 }

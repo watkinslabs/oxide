@@ -37,8 +37,8 @@ fn hold(prepared: paint_prepare::Prepared) -> Option<u64> {
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
     let window = WindowId::from_raw(prepared.hwnd)?;
-    if entry.state.get(window)?.owner_tid != prepared.tid { return None; }
-    entry.state.validate_paint_session(window, prepared.dc).ok()?;
+    if entry.windows.lock().get(window)?.owner_tid != prepared.tid { return None; }
+    entry.windows.lock().validate_paint_session(window, prepared.dc).ok()?;
     let resources = paint_callbacks::Resources { hwnd: prepared.hwnd as u64, dc: prepared.dc as u64,
         nc_region: 0, erase: false, delayed: false, empty_clip: false };
     entry.paint_callbacks.hold(prepared.tid, resources, paint_callbacks::Completion::ControlPaint(prepared))

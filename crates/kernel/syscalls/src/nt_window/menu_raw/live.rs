@@ -66,7 +66,7 @@ fn build_system_menu(window: WindowId, popup: Option<MenuId>) -> Option<MenuId> 
         };
         entry.menus.insert(bar, 0, ipc::win32_menu::MenuItem { id: popup.raw(), state: MF_SYSMENU | MF_POPUP,
             text: alloc::vec::Vec::new(), submenu: Some(popup.raw()) }).ok()?;
-        let _ = entry.state.set_sys_menu(window, Some(bar.raw()));
+        let _ = entry.windows.lock().set_sys_menu(window, Some(bar.raw()));
         Some(popup)
     }).flatten()
 }
@@ -76,13 +76,13 @@ fn build_system_menu(window: WindowId, popup: Option<MenuId>) -> Option<MenuId> 
 pub(crate) fn get_system_menu(hwnd: u64, revert: bool) -> u64 {
     let Some(window) = window_of(hwnd) else { return 0; };
     let existing = with_entry(|entry| {
-        let record = entry.state.get(window)?;
+        let record = entry.windows.lock().get(window)?;
         Some((record.style, record.sys_menu))
     }).flatten();
     let Some((style, stored)) = existing else { return 0; };
     if revert {
         if let Some(bar) = stored.and_then(MenuId::from_raw) {
-            let _ = with_entry(|entry| { let _ = entry.menus.destroy(bar); let _ = entry.state.set_sys_menu(window, None); });
+            let _ = with_entry(|entry| { let _ = entry.menus.destroy(bar); let _ = entry.windows.lock().set_sys_menu(window, None); });
         }
         return system_menu_result(true, 0);
     }
@@ -102,7 +102,7 @@ pub(crate) fn get_system_menu(hwnd: u64, revert: bool) -> u64 {
 fn set_system_menu(hwnd: u64, raw: u64) -> u64 {
     let Some(window) = window_of(hwnd) else { return 0; };
     let Some(popup) = menu_of(raw) else { return 0; };
-    let stored = with_entry(|entry| entry.state.sys_menu(window)).flatten();
+    let stored = with_entry(|entry| entry.windows.lock().sys_menu(window)).flatten();
     if let Some(bar) = stored.and_then(MenuId::from_raw) { let _ = with_entry(|entry| entry.menus.destroy(bar)); }
     build_system_menu(window, Some(popup)).is_some() as u64
 }
@@ -130,7 +130,7 @@ pub(crate) fn menu_item_from_point(hwnd: u64, raw: u64, x: i32, y: i32) -> u64 {
     let Some(menu) = menu_of(raw) else { return NO_ITEM; };
     let Some(window) = window_of(hwnd) else { return NO_ITEM; };
     let found = with_entry(|entry| {
-        let rect = entry.state.rect(window)?;
+        let rect = entry.windows.lock().rect(window)?;
         let origin = MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
         entry.menus.item_from_point(menu, (x, y), origin, &ipc::win32_gdi::menu_bar_metrics()).ok()?
     }).flatten();

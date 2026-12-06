@@ -36,8 +36,7 @@ impl WindowManager {
     /// that flavour of the class procedure. # C: O(N_windows + N_classes)
     pub fn class_long_as(&self, window: WindowId, offset: i32, width: usize, ansi: bool) -> Result<u64, LongPtrError> {
         if !valid_width(width) { return Err(LongPtrError::InvalidSize); }
-        let atom = self.get(window).ok_or(LongPtrError::InvalidWindow)?.class_atom.ok_or(LongPtrError::InvalidWindow)?;
-        let class = self.classes.iter().find(|class| class.atom == atom).ok_or(LongPtrError::InvalidWindow)?;
+        let class = self.window_class(window).ok_or(LongPtrError::InvalidWindow)?;
         let value = match offset {
             GCW_ATOM => class.atom as u64,
             GCL_STYLE => class.style as u64,
@@ -63,16 +62,15 @@ impl WindowManager {
     /// answers the previous procedure in that flavour. # C: O(N_windows + N_classes + N_winprocs)
     pub fn set_class_long_as(&mut self, window: WindowId, offset: i32, value: u64, width: usize, ansi: bool) -> Result<u64, LongPtrError> {
         if !valid_width(width) { return Err(LongPtrError::InvalidSize); }
-        let atom = self.get(window).ok_or(LongPtrError::InvalidWindow)?.class_atom.ok_or(LongPtrError::InvalidWindow)?;
         if offset == GCLP_WNDPROC {
-            if !self.classes.iter().any(|class| class.atom == atom) { return Err(LongPtrError::InvalidWindow); }
+            if self.window_class(window).is_none() { return Err(LongPtrError::InvalidWindow); }
             let handle = self.alloc_winproc(value, ansi);
-            let class = self.classes.iter_mut().find(|class| class.atom == atom).ok_or(LongPtrError::InvalidWindow)?;
+            let class = self.window_class_mut(window).ok_or(LongPtrError::InvalidWindow)?;
             let previous = core::mem::replace(&mut class.wndproc, handle);
             class.unicode = !ansi;
             return Ok(truncate(self.get_winproc(previous, ansi), width));
         }
-        let class = self.classes.iter_mut().find(|class| class.atom == atom).ok_or(LongPtrError::InvalidWindow)?;
+        let class = self.window_class_mut(window).ok_or(LongPtrError::InvalidWindow)?;
         let previous = match offset {
             GCLP_HBRBACKGROUND => core::mem::replace(&mut class.background, value),
             GCLP_HCURSOR => core::mem::replace(&mut class.cursor, value),
@@ -96,14 +94,12 @@ impl WindowManager {
     /// hand back the one it replaces, which the caller then frees.
     /// # C: O(N_windows + N_classes)
     pub fn exchange_class_menu_name(&mut self, window: WindowId, menu_name: u64) -> Result<u64, LongPtrError> {
-        let atom = self.get(window).ok_or(LongPtrError::InvalidWindow)?.class_atom.ok_or(LongPtrError::InvalidWindow)?;
-        let class = self.classes.iter_mut().find(|class| class.atom == atom).ok_or(LongPtrError::InvalidWindow)?;
+        let class = self.window_class_mut(window).ok_or(LongPtrError::InvalidWindow)?;
         Ok(core::mem::replace(&mut class.menu_name, menu_name))
     }
     /// Class cursor of the class a window carries; zero when none. # C: O(N_windows + N_classes)
     pub fn class_cursor(&self, window: WindowId) -> Option<u64> {
-        let atom = self.get(window)?.class_atom?;
-        self.classes.iter().find(|class| class.atom == atom).map(|class| class.cursor)
+        self.window_class(window).map(|class| class.cursor)
     }
 }
 

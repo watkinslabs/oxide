@@ -43,11 +43,11 @@ pub(super) fn destroy_subtree_for_current(window: WindowId) {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&group))) else { return; };
         // Windows whose parent is the desktop post it their release (`31fl§6`).
-        let tops = entry.state.position_siblings(None);
-        let windows = entry.state.destruction_order(window).unwrap_or_default();
-        let presented = entry.state.presented();
-        let mut paint_dcs = windows.iter().filter_map(|id| entry.state.paint_session(*id).ok().map(|session| session.dc).filter(|dc| *dc != 0)).collect::<Vec<_>>();
-        let Ok((_, atoms)) = entry.state.destroy_with_property_atoms(window) else { return; };
+        let tops = entry.windows.lock().position_siblings(None);
+        let windows = entry.windows.lock().destruction_order(window).unwrap_or_default();
+        let presented = entry.windows.lock().presented();
+        let mut paint_dcs = windows.iter().filter_map(|id| entry.windows.lock().paint_session(*id).ok().map(|session| session.dc).filter(|dc| *dc != 0)).collect::<Vec<_>>();
+        let Ok((_, atoms)) = entry.windows.lock().destroy_with_property_atoms(window) else { return; };
         cancel_queued(entry, &windows, &mut paint_dcs);
         (windows.into_iter().rev().collect::<Vec<_>>(), presented, atoms, paint_dcs, tops)
     };

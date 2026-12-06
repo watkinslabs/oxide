@@ -41,6 +41,8 @@ pub(crate) const MAX_OBJECT_NAME: usize = 260;
 
 /// Win32 errors this family reports.
 pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
+/// Win32 error a close of a handle that is not a desktop or station reports.
+pub(crate) const ERROR_INVALID_HANDLE: u32 = 6;
 pub(crate) const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 pub(crate) const ERROR_BUFFER_OVERFLOW: u32 = 111;
 pub(crate) const ERROR_FILENAME_EXCED_RANGE: u32 = 206;

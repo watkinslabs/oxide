@@ -23,7 +23,7 @@ pub(crate) fn set_caret_blink_time(value: u32) -> bool {
     let group = Arc::clone(&current.thread_group);
     let mut entries = GUI.lock();
     if let Some(entry) = entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, &group))) {
-        let _ = entry.state.set_current_caret_blink_interval(current.tid as u64, value);
+        let _ = entry.windows.lock().set_current_caret_blink_interval(current.tid as u64, value);
     }
     true
 }

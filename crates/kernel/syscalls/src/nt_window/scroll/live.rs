@@ -59,8 +59,8 @@ pub(crate) fn get_scroll_info_for_current(hwnd: u64, bar: i32, info_address: u64
         let entries = GUI.lock();
         let Some(entry_index) = entry_index(&entries, &group) else { return 0; };
         let entry = &entries[entry_index];
-        if entry.state.get(window).is_none() { return 0; }
-        if entry.state.get_owned_scroll_info(window, bar, &mut requested).ok() != Some(true) { return 0; }
+        if entry.windows.lock().get(window).is_none() { return 0; }
+        if entry.windows.lock().get_owned_scroll_info(window, bar, &mut requested).ok() != Some(true) { return 0; }
         true
     };
     if !filled { return 0; }
@@ -87,10 +87,11 @@ pub(crate) fn set_scroll_info_for_current(
         let mut entries = GUI.lock();
         let Some(entry_index) = entry_index(&entries, &group) else { return 0; };
         let entry = &mut entries[entry_index];
-        match entry.state.set_owned_scroll_info(window, bar, info, redraw) {
+        let value = match entry.windows.lock().set_owned_scroll_info(window, bar, info, redraw) {
             Ok(outcome) => Some(outcome),
             Err(_) => return 0,
-        }
+        };
+        value
     };
 
     if bar == win32_window::SB_CTL {
@@ -112,5 +113,6 @@ pub(crate) fn set_scroll_info_for_current(
 /// Whether the window's style still shows this standard bar. # C: O(processes + windows)
 fn styled(group: &Arc<sched::thread_group::ThreadGroup>, window: WindowId, bar: i32) -> bool {
     let entries = GUI.lock();
-    entry_index(&entries, group).is_some_and(|index| entries[index].state.owned_scroll_state(window, bar).is_ok_and(|state| state.visible))
+    let value = entry_index(&entries, group).is_some_and(|index| entries[index].windows.lock().owned_scroll_state(window, bar).is_ok_and(|state| state.visible));
+    value
 }

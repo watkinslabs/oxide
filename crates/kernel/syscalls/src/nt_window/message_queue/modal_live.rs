@@ -155,7 +155,7 @@ fn park(filter: MessageFilter, scanned: Option<u64>) -> bool {
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return false; };
     let group = Arc::clone(&cur.thread_group);
     let tid = cur.tid as u64;
-    let Some((wait, deadline)) = super::live::with_entry(|entry, tid| (Arc::clone(&entry.wait), entry.state.next_retrieval_deadline(tid))) else { return false; };
+    let Some((wait, deadline)) = super::live::with_entry(|entry, tid| (Arc::clone(&entry.wait), entry.windows.lock().next_retrieval_deadline(tid))) else { return false; };
     // SAFETY: park holds owned wait-list and thread-group references, takes
     // the GUI lock only inside the predicate and rechecks filtered readiness
     // after every wake before next_message retrieves.
@@ -163,7 +163,7 @@ fn park(filter: MessageFilter, scanned: Option<u64>) -> bool {
         let mut entries = GUI.lock();
         entries.retain(|entry| entry.group.upgrade().is_some());
         entries.iter().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
-            .is_some_and(|entry| entry.sent.has_for_tid(tid) || entry.state.has_message_since(tid, filter, scanned))
+            .is_some_and(|entry| entry.sent.has_for_tid(tid) || entry.windows.lock().has_message_since(tid, filter, scanned))
     }) };
     outcome == sched::task::WaitOutcome::Ready || outcome == sched::task::WaitOutcome::TimedOut
 }

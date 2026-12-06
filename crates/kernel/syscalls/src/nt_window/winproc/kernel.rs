@@ -184,11 +184,13 @@ fn proc_kind(func: u64) -> Option<Proc> {
     let current = sched::live::current().filter(|task| task.is_nt_personality())?;
     let entries = super::super::GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
-    Some(match entry.state.winproc_slot(func) {
+    let state = entry.windows.lock();
+    let found = match state.winproc_slot(func) {
         WinProcSlot::NotAHandle => Proc::Address,
         WinProcSlot::Proc16 => Proc::Proc16,
-        WinProcSlot::Index(_) => Proc::Entry { ansi: entry.state.dialog_proc(func, true), unicode: entry.state.dialog_proc(func, false) },
-    })
+        WinProcSlot::Index(_) => Proc::Entry { ansi: state.dialog_proc(func, true), unicode: state.dialog_proc(func, false) },
+    };
+    Some(found)
 }
 
 /// DispatchMessage of one retrieved message: the procedure entered with the
@@ -218,7 +220,8 @@ fn window_params(hwnd: u64, msg: u32, wparam: u64, lparam: u64, ansi: bool, mapp
     let record = {
         let entries = super::super::GUI.lock();
         let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
-        entry.state.get(window)?
+        let value = entry.windows.lock().get(window)?;
+        value
     };
     let proc = proc_kind(record.wndproc)?;
     if record.owner_tid != current.tid as u64 { return None; }
@@ -238,7 +241,7 @@ fn window_dpi_context(hwnd: u64) -> u32 {
     let Some(window) = super::super::valid_window(hwnd) else { return 0; };
     let entries = super::super::GUI.lock();
     entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))
-        .and_then(|entry| entry.state.window_dpi_context(window)).unwrap_or(0)
+        .and_then(|entry| entry.windows.lock().window_dpi_context(window)).unwrap_or(0)
 }
 
 /// `NtUserGetDispatchParams` and a same-thread `NtUserSendMessage`: the header

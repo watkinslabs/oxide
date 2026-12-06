@@ -20,5 +20,6 @@ pub(crate) fn dc_lease_context_for_current(hwnd: u32, flags: u32) -> Option<ipc:
     let window = ipc::win32_window::WindowId::from_raw(hwnd)?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
-    entry.state.dc_lease_context(window, flags).ok()
+    let value = entry.windows.lock().dc_lease_context(window, flags).ok();
+    value
 }

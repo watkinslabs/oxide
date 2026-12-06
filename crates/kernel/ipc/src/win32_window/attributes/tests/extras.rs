@@ -18,15 +18,22 @@ fn a_window_that_never_set_a_help_context_answers_zero() {
     assert_eq!(windows.set_help_context(id, 1), Err(WindowError::NoSuchWindow));
 }
 
+/// Layered attributes are refused unless WS_EX_LAYERED is already set, and
+/// never set that style themselves; a later setting without LWA_ALPHA keeps
+/// the alpha.
 #[test]
-fn setting_layered_attributes_marks_the_window_layered() {
+fn layered_attributes_need_a_layered_window_and_keep_the_alpha() {
     let (mut windows, id) = one();
     assert_eq!(windows.layered_attributes(id), None);
-    assert_eq!(windows.get(id).unwrap().ex_style & WS_EX_LAYERED, 0);
     let attributes = LayeredAttributes { color_key: 0x00ff_00ff, alpha: 0x80, flags: LWA_ALPHA | LWA_COLORKEY };
+    assert_eq!(windows.set_layered_attributes(id, attributes), Err(WindowError::NoSuchWindow));
+    assert_eq!(windows.get(id).unwrap().ex_style & WS_EX_LAYERED, 0);
+    assert_eq!(windows.layered_attributes(id), None);
+    windows.set_ex_style_bits(id, WS_EX_LAYERED, 0).unwrap();
     windows.set_layered_attributes(id, attributes).unwrap();
     assert_eq!(windows.layered_attributes(id), Some(attributes));
-    assert_ne!(windows.get(id).unwrap().ex_style & WS_EX_LAYERED, 0);
+    windows.set_layered_attributes(id, LayeredAttributes { color_key: 1, alpha: 0x10, flags: LWA_COLORKEY }).unwrap();
+    assert_eq!(windows.layered_attributes(id), Some(LayeredAttributes { color_key: 1, alpha: 0x80, flags: LWA_COLORKEY }));
 }
 
 #[test]
@@ -86,6 +93,7 @@ fn destroying_a_window_can_discard_its_attributes() {
 fn opacity_follows_the_layered_alpha() {
     let (mut windows, id) = one();
     assert_eq!(windows.window_opacity(id), u32::MAX);
+    windows.set_ex_style_bits(id, WS_EX_LAYERED, 0).unwrap();
     windows.set_layered_attributes(id, LayeredAttributes { color_key: 0, alpha: 0, flags: LWA_ALPHA }).unwrap();
     assert_eq!(windows.window_opacity(id), 0);
     windows.set_layered_attributes(id, LayeredAttributes { color_key: 0, alpha: 0x80, flags: LWA_ALPHA }).unwrap();

@@ -46,7 +46,8 @@ pub(crate) fn claim_init_builtin_classes_callback_for_current() -> bool {
 pub(crate) fn publish_builtin_winprocs_for_current(procs_a: u64, procs_w: u64) -> bool {
     let Some(ansi) = read_proc_table(procs_a) else { return false; };
     let Some(unicode) = read_proc_table(procs_w) else { return false; };
-    with_entry(|entry| { entry.state.publish_builtin_winprocs(&ansi, &unicode); true }).unwrap_or(false)
+    let value = with_entry(|entry| { entry.windows.lock().publish_builtin_winprocs(&ansi, &unicode); true }).unwrap_or(false);
+    value
 }
 
 /// # C: O(NB_BUILTIN_PROCS)
@@ -63,11 +64,13 @@ fn read_proc_table(base: u64) -> Option<[u64; ipc::win32_window::NB_BUILTIN_PROC
 /// no slot is taken, so a caller never stores a null procedure.
 /// # C: O(processes + N_winprocs)
 pub(crate) fn alloc_winproc_for_current(func: u64, ansi: bool) -> u64 {
-    with_entry(|entry| entry.state.alloc_winproc(func, ansi)).unwrap_or(func)
+    let value = with_entry(|entry| entry.windows.lock().alloc_winproc(func, ansi)).unwrap_or(func);
+    value
 }
 
 /// `NtUserCallTwoParam_GetDialogProc`. A word that is not a handle this
 /// process issued is answered unchanged. # C: O(processes)
 pub(crate) fn dialog_proc_for_current(proc: u64, ansi: bool) -> u64 {
-    with_entry(|entry| entry.state.dialog_proc(proc, ansi)).unwrap_or(proc)
+    let value = with_entry(|entry| entry.windows.lock().dialog_proc(proc, ansi)).unwrap_or(proc);
+    value
 }

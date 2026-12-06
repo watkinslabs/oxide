@@ -8,7 +8,7 @@ pub(crate) fn window_call_context_current(hwnd: u64) -> Option<(ipc::win32_windo
     let window = valid_window(hwnd)?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
-    let record = entry.state.get(window)?;
+    let record = entry.windows.lock().get(window)?;
     Some((record, record.owner_tid == current.tid as u64))
 }
 
@@ -23,11 +23,11 @@ pub(crate) fn set_creation_metadata_current(hwnd: u64, style: u32, ex_style: u32
     let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(())?) };
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(())?;
-    entry.state.set_window_styles(window, style, ex_style).map_err(|_| ())?;
-    entry.state.set_creation_dpi_context(window, dpi_context).map_err(|_| ())?;
-    entry.state.set_creation_encoding(window, ansi).map_err(|_| ())?;
-    entry.state.set_window_long(window, ipc::win32_window::GWLP_HINSTANCE, 8, instance).map_err(|_| ())?;
-    if owner.is_some() { entry.state.set_popup_owner(window, owner).map_err(|_| ())?; }
+    entry.windows.lock().set_window_styles(window, style, ex_style).map_err(|_| ())?;
+    entry.windows.lock().set_creation_dpi_context(window, dpi_context).map_err(|_| ())?;
+    entry.windows.lock().set_creation_encoding(window, ansi).map_err(|_| ())?;
+    entry.windows.lock().set_window_long(window, ipc::win32_window::GWLP_HINSTANCE, 8, instance).map_err(|_| ())?;
+    if owner.is_some() { entry.windows.lock().set_popup_owner(window, owner).map_err(|_| ())?; }
     Ok(())
 }
 
@@ -38,5 +38,6 @@ pub(crate) fn set_message_only_current(hwnd: u64) -> Result<(), ()> {
     let window = valid_window(hwnd).ok_or(())?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(())?;
-    entry.state.set_message_only(window).map_err(|_| ())
+    let value = entry.windows.lock().set_message_only(window).map_err(|_| ());
+    value
 }

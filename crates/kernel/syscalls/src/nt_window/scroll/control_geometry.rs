@@ -13,9 +13,9 @@ pub(super) fn for_current(hwnd:u64)->Option<Geometry>{
     let window=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)?;
     let(rect,style,state,drawable,tracker)={let entries=GUI.lock();
         let entry=entries.iter().find(|entry|entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-        let rect=entry.state.client_rect(window)?;
-        (Rect{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom},entry.state.get(window)?.style,
-            entry.state.scroll_control_state(window).ok()?,entry.state.drawable(window),entry.state.scroll_tracker())};
+        let state=entry.windows.lock();let rect=state.client_rect(window)?;
+        let found=(Rect{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom},state.get(window)?.style,
+            state.scroll_control_state(window).ok()?,state.drawable(window),state.scroll_tracker());found};
     let length=if style&SBS_VERT!=0{rect.bottom.checked_sub(rect.top)?}else{rect.right.checked_sub(rect.left)?};
     let layout=ipc::win32_gdi::scrollbar_layout(length,state,ScrollMetrics{arrow_size:ipc::win32_gdi::system_metric_default(SM_CXVSCROLL)?,dpi:96}).ok()?;
     Some(Geometry{window,rect,layout,style,flags:state.flags,drawable,tracker})

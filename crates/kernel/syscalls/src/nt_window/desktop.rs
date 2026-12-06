@@ -84,6 +84,12 @@ pub(crate) fn existing_root_of(task: &sched::Task) -> Option<ipc::win32_window::
     membership.resolve_root(&station).ok().and_then(ipc::win32_window::WindowId::from_raw)
 }
 
+/// The calling thread's desktop window as its desktop has it now, zero for
+/// none; never starts the desktop process. # C: O(1)
+pub(crate) fn existing_root_for_current() -> u64 {
+    sched::live::current().and_then(|task| existing_root_of(&task)).map_or(0, |root| u64::from(root.raw()))
+}
+
 /// Whether `hwnd` is the calling thread's desktop window as its desktop has
 /// it now; never starts the desktop process. # C: O(1)
 pub(crate) fn is_desktop_window_for_current(hwnd: u32) -> bool {

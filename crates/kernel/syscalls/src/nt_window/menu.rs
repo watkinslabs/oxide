@@ -22,7 +22,7 @@ pub(crate) fn destroy_menu_for_current(raw: u64) -> u64 {
     entries.retain(|entry| entry.group.upgrade().is_some());
     let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return STATUS_INVALID_PARAMETER; };
     if entries[index].menus.destroy(menu).is_err() { return STATUS_INVALID_PARAMETER; }
-    entries[index].state.clear_menu(menu.raw());
+    entries[index].windows.lock().clear_menu(menu.raw());
     STATUS_SUCCESS
 }
 
@@ -83,7 +83,8 @@ pub(crate) fn set_window_menu_for_current(hwnd: u64, menu: Option<u32>) -> Resul
     entries.retain(|entry| entry.group.upgrade().is_some());
     let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return Err(()); };
     if let Some(raw) = menu { let Some(menu) = ipc::win32_menu::MenuId::from_raw(raw) else { return Err(()); }; if !entries[index].menus.contains(menu) { return Err(()); } }
-    entries[index].state.set_menu(ipc::win32_window::WindowId::from_raw(hwnd as u32).ok_or(())?, menu).map_err(|_| ())
+    let value = entries[index].windows.lock().set_menu(ipc::win32_window::WindowId::from_raw(hwnd as u32).ok_or(())?, menu).map_err(|_| ());
+    value
 }
 
 /// Return the item count from the canonical HMENU owner. # C: O(N_process_gui_states + N_items)
@@ -110,8 +111,8 @@ pub(crate) fn menu_item_rect_for_current(hwnd: u64, raw: u64, position: u64) -> 
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    if entries[index].state.menu(hwnd) != Some(menu.raw()) { return None; }
-    let rect = entries[index].state.rect(hwnd)?;
+    if entries[index].windows.lock().menu(hwnd) != Some(menu.raw()) { return None; }
+    let rect = entries[index].windows.lock().rect(hwnd)?;
     let origin = ipc::win32_menu::MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
     entries[index].menus.bar_item_rect(menu, usize::try_from(position).ok()?, origin, &ipc::win32_gdi::menu_bar_metrics()).ok()
 }
@@ -125,7 +126,8 @@ pub(crate) fn window_menu_for_current(hwnd: u64) -> Option<u64> {
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    entries[index].state.menu(hwnd).map(|menu| menu as u64)
+    let value = entries[index].windows.lock().menu(hwnd).map(|menu| menu as u64);
+    value
 }
 
 #[cfg(target_os = "oxide-kernel")]
@@ -137,9 +139,9 @@ pub(crate) fn menu_bar_rect_for_current(hwnd: u64) -> Option<ipc::win32_menu::Me
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    let menu = entries[index].state.menu(hwnd_id)?;
+    let menu = entries[index].windows.lock().menu(hwnd_id)?;
     let menu = ipc::win32_menu::MenuId::from_raw(menu)?;
-    let rect = entries[index].state.rect(hwnd_id)?;
+    let rect = entries[index].windows.lock().rect(hwnd_id)?;
     let origin = ipc::win32_menu::MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
     entries[index].menus.bar_rect(menu, origin, &ipc::win32_gdi::menu_bar_metrics()).ok()
 }
@@ -158,7 +160,7 @@ pub(crate) fn menu_bar_rect_for_current_menu(hwnd: u64, raw_menu: u64) -> Option
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
     if !entries[index].menus.contains(menu) { return None; }
-    let rect = entries[index].state.rect(hwnd)?;
+    let rect = entries[index].windows.lock().rect(hwnd)?;
     let origin = ipc::win32_menu::MenuRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
     entries[index].menus.bar_rect(menu, origin, &ipc::win32_gdi::menu_bar_metrics()).ok()
 }
@@ -175,7 +177,7 @@ pub(crate) fn draw_menu_bar_for_current(hwnd: u64) -> u64 {
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return STATUS_INVALID_HANDLE; };
-    if entries[index].state.menu(hwnd).is_none() { return STATUS_SUCCESS; }
-    if entries[index].state.redraw_tree(hwnd, None, ipc::win32_window::FRAME_REDRAW, |_, _, region| region.try_copy()).is_err() { return STATUS_INVALID_HANDLE; }
+    if entries[index].windows.lock().menu(hwnd).is_none() { return STATUS_SUCCESS; }
+    if entries[index].windows.lock().redraw_tree(hwnd, None, ipc::win32_window::FRAME_REDRAW, |_, _, region| region.try_copy()).is_err() { return STATUS_INVALID_HANDLE; }
     STATUS_SUCCESS
 }

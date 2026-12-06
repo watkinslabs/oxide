@@ -6,12 +6,12 @@ use win32_window::{SB_CTL,ESB_DISABLE_BOTH,ESB_ENABLE_BOTH,ESB_DISABLE_LTUP,Wind
 fn control(visible:bool)->(Arc<thread_group::ThreadGroup>,u64){
     let(group,hwnd)=setup();let id=WindowId::from_raw(hwnd as u32).unwrap();
     let mut entries=nt_window::GUI.lock();
-    entries[0].state.initialize_scroll_control_style(id,0).unwrap();
-    entries[0].state.show(7,id,visible).unwrap();(group,hwnd)
+    entries[0].windows.lock().initialize_scroll_control_style(id,0).unwrap();
+    entries[0].windows.lock().show(7,id,visible).unwrap();(group,hwnd)
 }
 fn enable(hwnd:u64,flags:u32)->Option<u64>{bar_live::route(bar_raw::ENABLE_SCROLL_BAR,[hwnd,SB_CTL as u64,flags as u64,0])}
 fn state(hwnd:u64)->(bool,bool,u32){
-    let entries=nt_window::GUI.lock();let state=&entries[0].state;let id=WindowId::from_raw(hwnd as u32).unwrap();
+    let entries=nt_window::GUI.lock();let state=&entries[0].windows.lock();let id=WindowId::from_raw(hwnd as u32).unwrap();
     (state.get(id).unwrap().is_visible(),state.is_enabled(id),state.owned_scroll_state(id,SB_CTL).unwrap().flags)
 }
 #[test]
@@ -50,7 +50,7 @@ fn control_flags_are_separate_from_standard_bars_and_repeated_requests_succeed()
     let id=WindowId::from_raw(hwnd as u32).unwrap();
     assert_eq!(enable(hwnd,ESB_DISABLE_BOTH),Some(1));
     assert_eq!(enable(hwnd,ESB_DISABLE_BOTH),Some(1));
-    let entries=nt_window::GUI.lock();let state=&entries[0].state;
+    let entries=nt_window::GUI.lock();let state=&entries[0].windows.lock();
     assert_eq!(state.owned_scroll_state(id,win32_window::SB_HORZ).unwrap().flags,ESB_ENABLE_BOTH);
     assert_eq!(state.owned_scroll_state(id,win32_window::SB_VERT).unwrap().flags,ESB_ENABLE_BOTH);
 }

@@ -47,7 +47,7 @@ fn repaint(track: &PendingTrack, menu: u32) {
         let _ = crate::nt_window::draw_menu_bar_for_current(track.session.owner);
         return;
     };
-    with_entry(|entry| { let _ = entry.state.invalidate(window, None); });
+    with_entry(|entry| { let _ = entry.windows.lock().invalidate(window, None); });
 }
 
 /// Post one command to the menu's owner. # C: O(N_windows)

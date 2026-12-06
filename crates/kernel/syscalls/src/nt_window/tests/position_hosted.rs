@@ -5,7 +5,7 @@ impl<T> Lock<T>{pub fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}}
 pub(crate) struct Wait;
 impl Wait {pub fn wake_all(&self){}}
 pub(crate) struct Entry {
-    pub group:Weak<crate::thread_group::ThreadGroup>,pub state:WindowManager,
+    pub group:Weak<crate::thread_group::ThreadGroup>,pub windows:ipc::win32_window::WindowView,
     pub positions:Vec<position::InFlight>,pub sent:send::Queue,
     pub foreground:bool,pub wait:Arc<Wait>,
 }
@@ -23,7 +23,7 @@ pub(crate) mod bridge {
 /// No client surface is bound at this boundary, so following one places none.
 pub(crate) mod client_surface {pub fn follow_for_current(_:u64){}}
 pub(crate) fn window_rect_for_current(hwnd:u32)->Option<(ipc::win32_window::WindowRect,bool)>{
-    let entries=GUI.lock();let state=&entries[0].state;let id=ipc::win32_window::WindowId::from_raw(hwnd)?;Some((state.rect(id)?,state.get(id)?.is_visible()))
+    let entries=GUI.lock();let state=&entries[0].windows.lock();let id=ipc::win32_window::WindowId::from_raw(hwnd)?;Some((state.rect(id)?,state.get(id)?.is_visible()))
 }
 #[path="../internal_message.rs"] pub(crate) mod internal_message;
 #[path="../activation/rules.rs"] pub(crate) mod activation_rules;

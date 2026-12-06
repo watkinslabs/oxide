@@ -12,7 +12,7 @@ fn failure_and_zero_lresult_have_distinct_channels(){
 fn same_thread_destroy_inside_the_procedure_still_returns_its_lresult(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let receiver_group=group.clone();
-    procedure(move|_|{GUI.lock()[0].state.0.retain(|(id,_)|*id!=win32_window::WindowId::from_raw(7).unwrap());send::cancel_window(&receiver_group,7);u64::MAX});
+    procedure(move|_|{GUI.lock()[0].windows.lock().0.retain(|(id,_)|*id!=win32_window::WindowId::from_raw(7).unwrap());send::cancel_window(&receiver_group,7);u64::MAX});
     assert_eq!(send::send_current(7,0x30,0,0),Ok(u64::MAX));
     assert_eq!(send::send_current(7,0x30,0,0),Err(()),"a destroyed window takes no further sends");
 }
@@ -30,7 +30,7 @@ fn cross_thread_result_returns_every_bit_pattern(){
 fn destination_exit_ends_the_wait_with_failure(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let sender_group=group.clone();let sender=std::thread::spawn(move||{current(&sender_group,1);send::send_current(7,0x30,0,0)});
-    until(send::has_current);GUI.lock()[0].state.0.clear();send::cancel_thread(&group,2);
+    until(send::has_current);GUI.lock()[0].windows.lock().0.clear();send::cancel_thread(&group,2);
     assert_eq!(sender.join().unwrap(),Err(()));
 }
 #[test]
@@ -51,7 +51,7 @@ fn a_record_send_hands_the_receiver_its_own_copy_and_answers_every_result_bit(){
 fn a_record_notify_waits_for_nothing_and_destination_exit_drops_it(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,1);
     assert!(send::notify_record_current(7,0x8000_0001,0,[1;send::RECORD_BYTES]));
-    current(&group,2);GUI.lock()[0].state.0.clear();send::cancel_thread(&group,2);
+    current(&group,2);GUI.lock()[0].windows.lock().0.clear();send::cancel_thread(&group,2);
     assert!(!send::pump_current());assert!(CALLS.lock().unwrap().is_empty());
 }
 #[test]
@@ -65,7 +65,7 @@ fn active_destroy_cannot_publish_reply_to_waiting_sender_before_receiver_returns
     let kept=seen.clone();let receiver_group=group.clone();
     procedure(move|_|{
         let reply=GUI.lock()[0].sent.active_reply(2).expect("the running send owns its reply");
-        GUI.lock()[0].state.0.clear();send::cancel_window(&receiver_group,7);
+        GUI.lock()[0].windows.lock().0.clear();send::cancel_window(&receiver_group,7);
         assert_eq!(reply.outcome(),None,"active recipient still owns the message's HDC lease");
         *kept.lock().unwrap()=Some(reply);u64::MAX
     });

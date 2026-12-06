@@ -14,8 +14,8 @@ impl sched::nt_object::WaitSlot for QueueSlot {
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &self.group))) else { return false };
         // An elapsed caret blink is pending system-timer work; only future
         // deadlines park (`ipc::win32_window` message_wait_timers).
-        entry.state.expire_timers(now);
-        let (timer_pending, park) = entry.state.message_wait_timers(self.tid, self.mask, now);
+        entry.windows.lock().expire_timers(now);
+        let (timer_pending, park) = entry.windows.lock().message_wait_timers(self.tid, self.mask, now);
         self.next = park;
         super::ready::queue(entry, self.tid, self.mask) || timer_pending
     }

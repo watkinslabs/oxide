@@ -46,7 +46,7 @@ fn owned_wndproc(hwnd: u64) -> Result<u64, &'static [u8]> {
     let window = valid_window(hwnd).ok_or(&b"bad-window-id"[..])?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))).ok_or(&b"no-gui-entry"[..])?;
-    let record = entry.state.get(window).ok_or(&b"no-window-record"[..])?;
+    let record = entry.windows.lock().get(window).ok_or(&b"no-window-record"[..])?;
     if record.owner_tid != cur.tid as u64 { return Err(b"foreign-owner"); }
     Ok(record.wndproc)
 }
@@ -56,7 +56,8 @@ fn with_state<T>(f: impl FnOnce(&mut ipc::win32_window::WindowManager) -> T) -> 
     let cur = sched::live::current()?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    Some(f(&mut entry.state))
+    let value = Some(f(&mut entry.windows.lock()));
+    value
 }
 
 /// Whether `hwnd` is still a window; a procedure may destroy it. # C: O(processes + windows)

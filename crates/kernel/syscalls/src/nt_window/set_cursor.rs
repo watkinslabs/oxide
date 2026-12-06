@@ -10,8 +10,8 @@ pub(super) fn for_current(hwnd:u64,wparam:u64,lparam:i64)->u64 {
     let parent={
         let entries=GUI.lock();
         let Some(entry)=entries.iter().find(|entry|entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return 0;};
-        let Some(record)=entry.state.get(window)else{return 0;};
-        if record.style & ipc::win32_window::styles::WS_CHILD != 0 {entry.state.relative_parent(window)}else{None}
+        let Some(record)=entry.windows.lock().get(window)else{return 0;};
+        if record.style & ipc::win32_window::styles::WS_CHILD != 0 {entry.windows.lock().relative_parent(window)}else{None}
     };
     let step=set_cursor_step(wparam,lparam as u64);
     let Some(parent)=parent else{return finish(step,Ok(0));};

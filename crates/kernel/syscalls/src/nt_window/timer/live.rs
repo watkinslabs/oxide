@@ -1,4 +1,4 @@
-//! Live window-timer arming against the canonical per-process window owner.
+//! Live window-timer arming against the canonical desktop window owner.
 use super::super::*;
 use super::raw::{arm_result, decode, Request};
 use alloc::sync::Arc;
@@ -25,7 +25,8 @@ fn set_for_current(hwnd: u64, message: u32, id: u64, timeout_ms: u32, proc: u64)
     let mut entries = GUI.lock();
     let index = crate::nt_window::owner::entry_index(&mut entries, &group);
     let now = timekeeper::monotonic_ns();
-    match entries[index].state.set_timer(cur.tid as u64, target, message, id, timeout_ms, proc, now) {
+    let set = entries[index].windows.lock().set_timer(cur.tid as u64, target, message, id, timeout_ms, proc, now);
+    match set {
         Ok(assigned) => arm_result(assigned),
         Err(_) => 0,
     }
@@ -39,5 +40,6 @@ fn kill_for_current(hwnd: u64, message: u32, id: u64) -> u64 {
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return 0; };
-    entries[index].state.kill_timer(target, message, id) as u64
+    let value = entries[index].windows.lock().kill_timer(target, message, id) as u64;
+    value
 }

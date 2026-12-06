@@ -299,7 +299,9 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
     /// Pointers this thread has seen, in the order they were first reported.
     pointers: Vec<pointer::Pointer>,
     /// Handle and record of the `WM_INPUT` last retrieved, and the last handle issued (`rawinput::queue`).
-    raw_current: Option<(u64, rawinput::RawRecord)>, raw_handle: u32 }
+    raw_current: Option<(u64, rawinput::RawRecord)>, raw_handle: u32,
+    /// Process key of the thread that owns this queue (`process_scope`).
+    process: u64 }
 
 mod message_queue;
 
@@ -328,7 +330,7 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// never visible, never shown by the display, and a sibling only of other
     /// message-only windows.
     pub message_only: bool,
-    /// This process's window is its desktop's own window (`31fl§6`): never
+    /// This window is its desktop's own window (`31fl§6`): never
     /// shown by the host display and never a top-level sibling.
     pub desktop_root: bool,
     /// Caption drawn active: set and cleared by the default WM_NCACTIVATE.
@@ -342,7 +344,10 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     pub needs_show_owned_popup: bool,
     /// DPI awareness context fixed at creation: a top-level window takes the
     /// creating thread's, a child its parent's. Zero only before creation set it.
-    pub dpi_context: u32 }
+    pub dpi_context: u32,
+    /// Process key of the creating thread (`process_scope`): its class
+    /// registrations are the ones this window's class names.
+    pub process: u64 }
 
 impl WindowRecord {
     /// Visibility is the WS_VISIBLE style bit and nothing else. # C: O(1)
@@ -419,7 +424,10 @@ pub struct WindowManager { next: u32, next_end: u32, classes: Vec<WindowClass>, 
     /// Window-procedure handles this process has issued.
     winprocs: winproc::WinProcs,
     /// The one scrollbar pointer-tracking record of this process.
-    scroll_track: scroll::track::ScrollTracker }
+    scroll_track: scroll::track::ScrollTracker,
+    /// Process the per-process fields above belong to, and every other
+    /// attached process's parked slice (`process_scope`).
+    process_key: u64, parked: Vec<(u64, process_scope::ProcessScope)> }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct WindowTimer { owner_tid: u64, hwnd: Option<WindowId>, message: u32, id: u64, period_ns: u64, due_ns: u64, proc: u64 }
@@ -453,6 +461,11 @@ pub use class_types::{ClassDescription, ClassRegistration, WindowClass};
 pub mod handle_space;
 #[path = "win32_window/state.rs"]
 mod state;
+#[path = "win32_window/process_scope.rs"]
+mod process_scope;
+#[path = "win32_window/desktop_windows.rs"]
+mod desktop_windows;
+pub use desktop_windows::{DesktopWindows, WindowView};
 #[path = "win32_window/timer.rs"]
 mod timer;
 pub use timer::{clamp_timeout, TIMER_ID_FIRST, TIMER_ID_LAST, USER_TIMER_MAXIMUM, USER_TIMER_MINIMUM};

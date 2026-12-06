@@ -9,7 +9,7 @@ fn actual_default_dispatch_keeps_a_click_inside_a_displaced_dialog_button() {
     setup();
     let (button, queued) = {
         let mut entries = nt_window::GUI.lock();
-        let state = &mut entries[0].state;
+        let state = &mut entries[0].windows.lock();
         let dialog = state.siblings_top_first(None)[0];
         state.set_rect(dialog, WindowRect { left: 284, top: 224, right: 740, bottom: 534 }).unwrap();
         let button = state.create(41, Some(dialog), 0).unwrap();

@@ -29,9 +29,16 @@ pub mod win32_window {
     pub use crate::actual_ipc::win32_window::queue_status;
     #[derive(Clone,Copy,PartialEq,Eq)]pub struct WindowId(u32);
     impl WindowId {pub fn from_raw(raw:u32)->Option<Self>{(raw!=0).then_some(Self(raw))}}
-    #[derive(Clone,Copy)]pub struct Record {pub owner_tid:u64,pub wndproc:u64}
+    #[derive(Clone,Copy)]pub struct Record {pub owner_tid:u64,pub wndproc:u64,pub process:u64}
     pub struct Manager(pub Vec<(WindowId,Record)>,pub Vec<u64>);
-    impl Manager {pub fn has_thread_queue(&self,tid:u64)->bool{self.1.contains(&tid)} pub fn get(&self,id:WindowId)->Option<Record>{self.0.iter().find(|r|r.0==id).map(|r|r.1)}}
+    impl Manager {pub fn has_thread_queue(&self,tid:u64)->bool{self.1.contains(&tid)} pub fn get(&self,id:WindowId)->Option<Record>{self.0.iter().find(|r|r.0==id).map(|r|r.1)}
+        pub fn queue_process(&self,tid:u64)->Option<u64>{self.has_thread_queue(tid).then_some(VIEW_PROCESS)}}
+    /// The one process this harness runs, alone on its desktop.
+    pub const VIEW_PROCESS:u64=1;
+    /// The desktop window state one process reaches, locked per request.
+    pub struct View(pub std::sync::Mutex<Manager>);
+    impl View {pub fn lock(&self)->std::sync::MutexGuard<'_,Manager>{self.0.try_lock().expect("desktop window state locked twice")}
+        pub fn desktop(&self)->&Self{self} pub fn process(&self)->u64{VIEW_PROCESS}}
     // In-send-message thread-state class (1884d8a50); mirrors ipc::win32_window::in_send.
     pub const ISMEX_NOSEND:u32=0x0000_0000;
     pub const ISMEX_SEND:u32=0x0000_0001;
@@ -97,7 +104,7 @@ impl<T> Drop for Guard<'_,T>{fn drop(&mut self){GUI_DEPTH.with(|d|d.set(d.get()-
 impl<T> Lock<T>{fn lock(&self)->Guard<'_,T>{let guard=self.0.lock().unwrap();GUI_DEPTH.with(|d|d.set(d.get()+1));Guard(guard)}}
 mod nt_window {
     use super::*;
-    pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub state:win32_window::Manager,pub sent:send::Queue,pub wait:Arc<live::WaitList>}
+    pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub windows:win32_window::View,pub sent:send::Queue,pub wait:Arc<live::WaitList>}
     pub static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
 }
 use nt_window::GUI;
@@ -109,8 +116,8 @@ static SERIAL:Mutex<()>=Mutex::new(());
 fn setup()->Arc<thread_group::ThreadGroup>{
     let group=Arc::new(thread_group::ThreadGroup);
     *GUI.lock()=vec![nt_window::GuiEntry{group:Arc::downgrade(&group),sent:send::Queue::new(),wait:Arc::new(live::WaitList),
-        state:win32_window::Manager(vec![(win32_window::WindowId::from_raw(7).unwrap(),win32_window::Record{owner_tid:2,wndproc:0x1234}),
-            (win32_window::WindowId::from_raw(8).unwrap(),win32_window::Record{owner_tid:1,wndproc:0x1234})],vec![1,2])}];
+        windows:win32_window::View(Mutex::new(win32_window::Manager(vec![(win32_window::WindowId::from_raw(7).unwrap(),win32_window::Record{owner_tid:2,wndproc:0x1234,process:win32_window::VIEW_PROCESS}),
+            (win32_window::WindowId::from_raw(8).unwrap(),win32_window::Record{owner_tid:1,wndproc:0x1234,process:win32_window::VIEW_PROCESS})],vec![1,2])))}];
     CALLS.lock().unwrap().clear();KINDS.lock().unwrap().clear();RECORDS.lock().unwrap().clear();EVENT_CALLS.lock().unwrap().clear();WAKES.store(0,std::sync::atomic::Ordering::SeqCst);group
 }
 fn current(group:&Arc<thread_group::ThreadGroup>,tid:u64){
@@ -146,7 +153,7 @@ fn actual_same_thread_send_calls_the_procedure_directly(){
 fn actual_revocation_wakes_sender_without_calling_the_procedure(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let sender_group=group.clone();let sender=std::thread::spawn(move||{current(&sender_group,1);send::send_for_current(7,0x30,0,0)});
-    until(send::has_current);GUI.lock()[0].state.0.clear();send::cancel_thread(&group,2);
+    until(send::has_current);GUI.lock()[0].windows.lock().0.clear();send::cancel_thread(&group,2);
     assert_eq!(sender.join().unwrap(),0);assert!(CALLS.lock().unwrap().is_empty());assert!(!send::has_current());
 }
 #[test]
@@ -154,7 +161,7 @@ fn actual_destroy_during_procedure_keeps_reply_until_the_procedure_returns(){
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let receiver_group=group.clone();
     procedure(move|_|{
-        GUI.lock()[0].state.0.clear();send::cancel_window(&receiver_group,7);
+        GUI.lock()[0].windows.lock().0.clear();send::cancel_window(&receiver_group,7);
         assert_eq!(GUI.lock()[0].sent.received_send(2),Some(win32_window::ReceivedSend{inter_thread:true,replied:false}),"tombstone survives destroy");99
     });
     let sender_group=group.clone();let sender=std::thread::spawn(move||{current(&sender_group,1);send::send_current(7,0x30,0,0)});

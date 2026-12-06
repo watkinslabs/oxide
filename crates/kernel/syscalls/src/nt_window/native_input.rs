@@ -22,7 +22,8 @@ fn foreground(entries: &[GuiEntry]) -> Option<usize> {
 /// otherwise the Linux keyboard and controlling terminal receive them (`31fn`§1).
 /// # C: O(processes)
 pub(super) fn key_owner(entries: &[GuiEntry]) -> Option<usize> {
-    foreground(entries).filter(|&index| entries[index].state.focused().is_some())
+    let value = foreground(entries).filter(|&index| entries[index].windows.lock().focused().is_some());
+    value
 }
 
 /// Publish the key routing decision for the IRQ-time keyboard handlers. The GUI
@@ -38,8 +39,8 @@ fn deliver(event: Event) {
         let Some(index) = foreground(&entries) else { return; };
         let entry = &mut entries[index];
         let result = match event {
-            Event::Key { code, pressed, repeat } => entry.state.post_focused_key(code, pressed, repeat).map(|()| None),
-            Event::Mouse { ty, code, value } => entry.state.post_hardware_mouse(ty, code, value),
+            Event::Key { code, pressed, repeat } => entry.windows.lock().post_focused_key(code, pressed, repeat).map(|()| None),
+            Event::Mouse { ty, code, value } => entry.windows.lock().post_hardware_mouse(ty, code, value),
         };
         let wait = alloc::sync::Arc::clone(&entry.wait);
         match result {

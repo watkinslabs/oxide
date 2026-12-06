@@ -25,7 +25,8 @@ fn validate_window(hwnd: u64) -> Result<WindowId, u64> {
     let group = Arc::clone(&cur.thread_group);
     let entries = GUI.lock();
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))).ok_or(STATUS_INVALID_HANDLE)?;
-    entries[index].state.get(window).ok_or(STATUS_INVALID_HANDLE).map(|_| window)
+    let value = entries[index].windows.lock().get(window).ok_or(STATUS_INVALID_HANDLE).map(|_| window);
+    value
 }
 
 fn resolve_name(name: PropertyName, set: bool) -> Option<(u16, PropertyOrigin)> {
@@ -44,14 +45,18 @@ fn with_window<R>(hwnd: u64, action: impl FnOnce(&mut ipc::win32_window::WindowM
     let window = validate_window(hwnd)?;
     let cur = sched::live::current().ok_or(STATUS_INVALID_HANDLE)?;
     let group = Arc::clone(&cur.thread_group);
-    let mut entries = GUI.lock();
+    let entries = GUI.lock();
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))).ok_or(STATUS_INVALID_HANDLE)?;
-    action(&mut entries[index].state, window)
+    let value = action(&mut entries[index].windows.lock(), window);
+    value
 }
+
+/// Win32 error a property call on a handle that names no window reports.
+const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
 
 pub(crate) fn get_prop_for_current(hwnd: u64, name: u64) -> u64 {
     let Ok(name) = read_name(name) else { return 0; };
-    let Ok(_) = validate_window(hwnd) else { return 0; };
+    let Ok(_) = validate_window(hwnd) else { super::report_last_error(ERROR_INVALID_WINDOW_HANDLE); return 0; };
     let Some((atom, _)) = resolve_name(name, false) else { return 0; };
     with_window(hwnd, |state, window| {
         Ok(state.get_property(window, atom).map_err(|_| STATUS_INVALID_HANDLE)?.unwrap_or(0))
@@ -60,7 +65,7 @@ pub(crate) fn get_prop_for_current(hwnd: u64, name: u64) -> u64 {
 
 pub(crate) fn set_prop_for_current(hwnd: u64, name: u64, value: u64) -> u64 {
     let Ok(name) = read_name(name) else { return 0; };
-    let Ok(_) = validate_window(hwnd) else { return 0; };
+    let Ok(_) = validate_window(hwnd) else { super::report_last_error(ERROR_INVALID_WINDOW_HANDLE); return 0; };
     let Some((atom, origin)) = resolve_name(name, true) else { return 0; };
     let result = with_window(hwnd, |state, window| state.set_property(window, atom, origin, value).map_err(|_| STATUS_INVALID_PARAMETER));
     let Ok(previous) = result else {
@@ -73,7 +78,7 @@ pub(crate) fn set_prop_for_current(hwnd: u64, name: u64, value: u64) -> u64 {
 
 pub(crate) fn remove_prop_for_current(hwnd: u64, name: u64) -> u64 {
     let Ok(name) = read_name(name) else { return 0; };
-    let Ok(_) = validate_window(hwnd) else { return 0; };
+    let Ok(_) = validate_window(hwnd) else { super::report_last_error(ERROR_INVALID_WINDOW_HANDLE); return 0; };
     let Some((atom, _)) = resolve_name(name, false) else { return 0; };
     with_window(hwnd, |state, window| Ok(state.remove_property(window, atom).map_err(|_| STATUS_INVALID_HANDLE)?))
         .map(|entry: Option<WindowProperty>| {

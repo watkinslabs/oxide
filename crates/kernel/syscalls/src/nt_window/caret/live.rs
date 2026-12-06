@@ -75,21 +75,21 @@ fn create_with<S:CaretRenderSink+?Sized>(hwnd:u64,width:i32,height:i32,sink:&mut
     let Some(window) = window_id(hwnd) else { return 0; };
     let Some((group, tid)) = current() else { return 0; };
     let interval_ms = super::super::settings::snapshot_caret_blink_time();
-    let commit = { let mut entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = create(&mut entries[index].state, tid, window).ok(); if let Some(commit) = commit { sync_blink(&mut entries[index].state, tid, commit, BlinkSync::Clear, interval_ms); Some(commit) } else { None } };
+    let commit = { let entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = create(&mut entries[index].windows.lock(), tid, window).ok(); if let Some(commit) = commit { sync_blink(&mut entries[index].windows.lock(), tid, commit, BlinkSync::Clear, interval_ms); Some(commit) } else { None } };
     commit.map_or(0, |commit| publish_commit(sink, tid, commit))
 }
 
 pub(crate) fn destroy_caret_for_current<S: CaretRenderSink + ?Sized>(sink: &mut S) -> u64 {
     let Some((group, tid)) = current() else { return 0; };
     let interval_ms = super::super::settings::snapshot_caret_blink_time();
-    let commit = { let mut entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].state.destroy_caret(tid).ok(); if let Some(commit) = commit { sync_blink(&mut entries[index].state, tid, commit, BlinkSync::Clear, interval_ms); Some(commit) } else { None } };
+    let commit = { let entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].windows.lock().destroy_caret(tid).ok(); if let Some(commit) = commit { sync_blink(&mut entries[index].windows.lock(), tid, commit, BlinkSync::Clear, interval_ms); Some(commit) } else { None } };
     commit.map_or(0, |commit| publish_commit(sink, tid, commit))
 }
 
 pub(crate) fn set_caret_pos_for_current<S: CaretRenderSink + ?Sized>(x: i32, y: i32, sink: &mut S) -> u64 {
     let Some((group, tid)) = current() else { return 0; };
     let interval_ms = super::super::settings::snapshot_caret_blink_time();
-    let commit = { let mut entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].state.set_caret_pos(tid, x, y).ok(); if let Some(commit) = commit { let moved = commit.transition.old_rect != commit.transition.new_rect; let action = if !commit.transition.new_visible { BlinkSync::Clear } else if moved { BlinkSync::Arm } else { BlinkSync::Preserve }; sync_blink(&mut entries[index].state, tid, commit, action, interval_ms); Some(commit) } else { None } };
+    let commit = { let entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].windows.lock().set_caret_pos(tid, x, y).ok(); if let Some(commit) = commit { let moved = commit.transition.old_rect != commit.transition.new_rect; let action = if !commit.transition.new_visible { BlinkSync::Clear } else if moved { BlinkSync::Arm } else { BlinkSync::Preserve }; sync_blink(&mut entries[index].windows.lock(), tid, commit, action, interval_ms); Some(commit) } else { None } };
     commit.map_or(0, |commit| publish_commit(sink, tid, commit))
 }
 
@@ -97,7 +97,7 @@ pub(crate) fn show_caret_for_current<S: CaretRenderSink + ?Sized>(hwnd: u64, sin
     let window = if hwnd == 0 { None } else { let Some(window) = window_id(hwnd) else { return 0; }; Some(window) };
     let Some((group, tid)) = current() else { return 0; };
     let interval_ms = super::super::settings::snapshot_caret_blink_time();
-    let commit = { let mut entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].state.show_caret(tid, window).ok(); if let Some(commit) = commit { let action = if !commit.transition.old_visible && commit.transition.new_visible { BlinkSync::Arm } else if !commit.transition.new_visible { BlinkSync::Clear } else { BlinkSync::Preserve }; sync_blink(&mut entries[index].state, tid, commit, action, interval_ms); Some(commit) } else { None } };
+    let commit = { let entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].windows.lock().show_caret(tid, window).ok(); if let Some(commit) = commit { let action = if !commit.transition.old_visible && commit.transition.new_visible { BlinkSync::Arm } else if !commit.transition.new_visible { BlinkSync::Clear } else { BlinkSync::Preserve }; sync_blink(&mut entries[index].windows.lock(), tid, commit, action, interval_ms); Some(commit) } else { None } };
     commit.map_or(0, |commit| publish_commit(sink, tid, commit))
 }
 
@@ -105,6 +105,6 @@ pub(crate) fn hide_caret_for_current<S: CaretRenderSink + ?Sized>(hwnd: u64, sin
     let window = if hwnd == 0 { None } else { let Some(window) = window_id(hwnd) else { return 0; }; Some(window) };
     let Some((group, tid)) = current() else { return 0; };
     let interval_ms = super::super::settings::snapshot_caret_blink_time();
-    let commit = { let mut entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].state.hide_caret(tid, window).ok(); if let Some(commit) = commit { sync_blink(&mut entries[index].state, tid, commit, BlinkSync::Clear, interval_ms); Some(commit) } else { None } };
+    let commit = { let entries = GUI.lock(); let Some(index) = entry_index(&entries, &group) else { return 0; }; let commit = entries[index].windows.lock().hide_caret(tid, window).ok(); if let Some(commit) = commit { sync_blink(&mut entries[index].windows.lock(), tid, commit, BlinkSync::Clear, interval_ms); Some(commit) } else { None } };
     commit.map_or(0, |commit| publish_commit(sink, tid, commit))
 }

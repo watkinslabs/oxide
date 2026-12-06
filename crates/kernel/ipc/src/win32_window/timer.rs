@@ -42,7 +42,12 @@ impl WindowManager {
     /// # C: O(N_timers)
     pub fn set_timer(&mut self, owner_tid: u64, hwnd: Option<WindowId>, message: u32, id: u64,
         timeout_ms: u32, proc: u64, now_ns: u64) -> Result<u64, WindowError> {
-        if let Some(window) = hwnd { if self.get(window).is_none() { return Err(WindowError::NoSuchWindow); } }
+        if let Some(window) = hwnd {
+            let record = self.get(window).ok_or(WindowError::NoSuchWindow)?;
+            // A window timer belongs to the window's own process: another
+            // process's window on the desktop is refused.
+            if record.process != self.process_key { return Err(WindowError::WrongThread); }
+        }
         let period_ns = (clamp_timeout(timeout_ms) as u64).saturating_mul(1_000_000);
         let owner = hwnd.and_then(|window| self.get(window)).map_or(owner_tid, |record| record.owner_tid);
         self.ensure_queue(owner);
@@ -57,7 +62,7 @@ impl WindowManager {
     }
 
     fn ensure_queue(&mut self, tid: u64) {
-        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, MessageQueue::default())); }
+        if self.queues.iter().all(|(owner, _)| *owner != tid) { self.queues.push((tid, self.new_queue())); }
     }
 
     /// Walk the queue allocator until a windowless id in this message space is
@@ -76,6 +81,7 @@ impl WindowManager {
 
     /// Disarm one timer by its (window, message, id) identity. # C: O(N_timers)
     pub fn kill_timer(&mut self, hwnd: Option<WindowId>, message: u32, id: u64) -> bool {
+        if hwnd.and_then(|window| self.get(window)).is_some_and(|record| record.process != self.process_key) { return false; }
         let Some(index) = self.timer_index(hwnd, message, id) else { return false; };
         self.timers.remove(index);
         true

@@ -35,7 +35,7 @@ fn broadcast(desktop: u64) {
         let mut entries = GUI.lock();
         entries.retain(|entry| entry.group.upgrade().is_some());
         match entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) {
-            Some(entry) => entry.state.window_handles(),
+            Some(entry) => entry.windows.lock().window_handles(),
             None => alloc::vec::Vec::new(),
         }
     };

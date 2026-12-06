@@ -17,7 +17,8 @@ fn with_state<T>(f: impl FnOnce(&mut WindowManager) -> T) -> Option<T> {
     let cur = sched::live::current().filter(|task| task.is_nt_personality())?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    Some(f(&mut entry.state))
+    let value = Some(f(&mut entry.windows.lock()));
+    value
 }
 
 fn snapshot(window: WindowId) -> Option<Snapshot> {

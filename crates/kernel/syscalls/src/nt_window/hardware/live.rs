@@ -130,15 +130,15 @@ fn begin(scope: Scope, after: u64) -> Option<Stage> {
     // same class, and no path may hold one while taking the other.
     let double_click_ms = super::super::USER_SETTINGS.lock().double_click_ms();
     let (stage, parked) = with_entry(|entry| {
-        let filter = super::super::message_filter(&entry.state, hwnd, first, last)?;
-        let (id, queued, hardware_origin) = match entry.state.inspect_retrieval_with_flags(tid, filter, after, flags) {
+        let filter = super::super::message_filter(&entry.windows.lock(), hwnd, first, last)?;
+        let (id, queued, hardware_origin) = match entry.windows.lock().inspect_retrieval_with_flags(tid, filter, after, flags) {
             Ok(selected) => selected,
             Err(mark) => return Some((Stage::Drained(mark), None)),
         };
         if !hardware_origin { return None; }
         let window = queued.hwnd?;
         let menu_mode = entry.menu_tracking.is_some();
-        let modal = menu_mode || entry.state.move_size_window().is_some();
+        let modal = menu_mode || entry.windows.lock().move_size_window().is_some();
         // A declined entry is selected again by every later scan, stranding
         // all hardware input queued behind it (`hardware::route`).
         match hardware::route(queued.message)? {
@@ -156,7 +156,7 @@ fn begin(scope: Scope, after: u64) -> Option<Stage> {
 /// over unchanged apart from its generic virtual key. # C: O(N_windows)
 fn keyboard(entry: &mut super::super::GuiEntry, tid: u64, id: u64, window: WindowId, queued: WinMessage, modal: bool,
     remove: bool, filter: MessageFilter) -> (Stage, Option<PendingHardware>) {
-    let ctx = context::key_context(&entry.state, window, modal, remove, filter);
+    let ctx = context::key_context(&entry.windows.lock(), window, modal, remove, filter);
     let prepared = hardware::prepare_key(queued, &ctx);
     if prepared.outcome == hardware::KeyOutcome::Filtered {
         super::trace::filtered(id, prepared.message, filter);
@@ -178,8 +178,8 @@ fn keyboard(entry: &mut super::super::GuiEntry, tid: u64, id: u64, window: Windo
 fn pointer(entry: &mut super::super::GuiEntry, tid: u64, id: u64, window: WindowId, queued: WinMessage, modal: bool,
     menu_mode: bool, remove: bool, filter: MessageFilter, time_ms: u32, double_click_ms: u32) -> (Stage, Option<PendingHardware>) {
     let (x, y) = hardware::split_point(queued.lparam);
-    let captured = entry.state.capture_window();
-    let candidates = if captured.is_some() { alloc::vec::Vec::new() } else { entry.state.windows_in_scope(window, x, y) };
+    let captured = entry.windows.lock().capture_window();
+    let candidates = if captured.is_some() { alloc::vec::Vec::new() } else { entry.windows.lock().windows_in_scope(window, x, y) };
     let mut probe = HitProbe { id, queued, window, remove, filter, modal, menu_mode, time_ms, double_click_ms,
         owner_tried: false, candidates: candidates.into_iter(), answer: None };
     if let Some(capture) = captured {
@@ -198,16 +198,18 @@ fn next_candidate(entry: &mut super::super::GuiEntry, tid: u64, mut probe: HitPr
             None if !probe.owner_tried => {
                 probe.owner_tried = true;
                 let Some(scope) = probe.queued.hwnd else { break; };
-                let Some(owner) = entry.state.window_relative(scope, ipc::win32_window::styles::GW_OWNER) else { break; };
-                if entry.state.window_relative(scope, ipc::win32_window::styles::GW_HWNDNEXT) != Some(owner)
-                    || entry.state.get(owner).is_none_or(|record| record.owner_tid != tid) { break; }
+                let state = entry.windows.lock();
+                let Some(owner) = state.window_relative(scope, ipc::win32_window::styles::GW_OWNER) else { break; };
+                if state.window_relative(scope, ipc::win32_window::styles::GW_HWNDNEXT) != Some(owner)
+                    || state.get(owner).is_none_or(|record| record.owner_tid != tid) { break; }
                 let (x, y) = hardware::split_point(probe.queued.lparam);
-                probe.candidates = entry.state.windows_in_scope(owner, x, y).into_iter();
+                probe.candidates = state.windows_in_scope(owner, x, y).into_iter();
+                drop(state);
                 continue;
             }
             None => break,
         };
-        let Some(record) = entry.state.get(window) else { continue; };
+        let Some(record) = entry.windows.lock().get(window) else { continue; };
         probe.window = window;
         probe.answer = None;
         if record.owner_tid != tid { break; }
@@ -216,7 +218,7 @@ fn next_candidate(entry: &mut super::super::GuiEntry, tid: u64, mut probe: HitPr
         }
         return (PARKED, Some(PendingHardware::HitTest { tid, probe }));
     }
-    let _ = entry.state.read_selected_for_thread(tid, probe.id, true);
+    let _ = entry.windows.lock().read_selected_for_thread(tid, probe.id, true);
     (Stage::Again, None)
 }
 
@@ -224,19 +226,20 @@ fn next_candidate(entry: &mut super::super::GuiEntry, tid: u64, mut probe: HitPr
 /// # C: O(N_windows + N_classes)
 fn decide(entry: &mut super::super::GuiEntry, tid: u64, probe: HitProbe, hit_test: i32) -> (Stage, Option<PendingHardware>) {
     let HitProbe { id, queued, window, remove, filter, modal, menu_mode, time_ms, double_click_ms, .. } = probe;
-    if entry.state.get(window).is_none_or(|record| record.owner_tid != tid) {
-        let _ = entry.state.read_selected_for_thread(tid, id, true);
+    let foreign = entry.windows.lock().get(window).is_none_or(|record| record.owner_tid != tid);
+    if foreign {
+        let _ = entry.windows.lock().read_selected_for_thread(tid, id, true);
         return (Stage::Again, None);
     }
     super::trace::hit(id, queued, window, hit_test, remove);
     // The hover timer reads the last pointer message's window and hit test.
-    entry.state.note_mouse_window(tid, window, hit_test, hardware::split_point(queued.lparam));
+    entry.windows.lock().note_mouse_window(tid, window, hit_test, hardware::split_point(queued.lparam));
     let target = WinMessage { hwnd: Some(window), ..queued };
-    if !entry.state.matches_message(MessageFilter { first: 0, last: 0, ..filter }, target) {
+    if !entry.windows.lock().matches_message(MessageFilter { first: 0, last: 0, ..filter }, target) {
         super::trace::filtered(id, target, filter);
         return (Stage::Next(id), None);
     }
-    let ctx = context::mouse_context(&entry.state, window, hit_test, menu_mode, modal, time_ms, double_click_ms, remove, filter);
+    let ctx = context::mouse_context(&entry.windows.lock(), window, hit_test, menu_mode, modal, time_ms, double_click_ms, remove, filter);
     let prepared = hardware::prepare_mouse(WinMessage { hwnd: Some(window), ..queued }, entry.last_click, &ctx);
     match prepared.click {
         ClickUpdate::Keep => {}
@@ -248,12 +251,12 @@ fn decide(entry: &mut super::super::GuiEntry, tid: u64, probe: HitProbe, hit_tes
         MouseOutcome::ErrorCursor => {
             let call = ProcCall { hwnd: window.raw(), message: ipc::win32_window::WM_SETCURSOR, wparam: window.raw() as u64,
                 lparam: hardware::make_hit_param(prepared.hit_test, prepared.origin) };
-            let _ = entry.state.read_selected_for_thread(tid, id, true);
+            let _ = entry.windows.lock().read_selected_for_thread(tid, id, true);
             (PARKED, Some(sent_extra(tid, id, prepared.message, call, true)))
         }
         MouseOutcome::Deliver => (prepared_view(entry, tid, id, prepared.message), None),
         MouseOutcome::Ladder => {
-            let Some(ladder) = context::ladder_context(&entry.state, &prepared.message, prepared.origin,
+            let Some(ladder) = context::ladder_context(&entry.windows.lock(), &prepared.message, prepared.origin,
                 prepared.hit_test, queued.lparam) else { return (Stage::Ready, None); };
             (PARKED, Some(PendingHardware::Ladder { tid,
                 state: PendingLadder { id, ladder: Ladder::new(ladder), prepared: prepared.message, dropped: false } }))
@@ -273,7 +276,7 @@ fn sent_extra(tid: u64, id: u64, prepared: WinMessage, call: ProcCall, dropped: 
 /// Return a translated view without overwriting the selected raw message.
 /// # C: O(N_queued)
 fn prepared_view(entry: &mut super::super::GuiEntry, tid: u64, id: u64, message: WinMessage) -> Stage {
-    if entry.state.read_selected_for_thread(tid, id, false).is_none() { return Stage::Again; }
+    if entry.windows.lock().read_selected_for_thread(tid, id, false).is_none() { return Stage::Again; }
     super::trace::prepared(id, message);
     Stage::Prepared(Box::new(Selected { id, message }))
 }
@@ -281,7 +284,7 @@ fn prepared_view(entry: &mut super::super::GuiEntry, tid: u64, id: u64, message:
 /// # C: O(N_queued)
 fn post(entry: &mut super::super::GuiEntry, call: ProcCall) {
     let Some(window) = WindowId::from_raw(call.hwnd) else { return; };
-    let _ = entry.state.post_to_window(window, WinMessage { hwnd: Some(window), message: call.message,
+    let _ = entry.windows.lock().post_to_window(window, WinMessage { hwnd: Some(window), message: call.message,
         wparam: call.wparam, lparam: call.lparam });
 }
 
@@ -349,7 +352,7 @@ fn finish(parked: PendingLadder, eat: bool) -> Stage {
     let _ = with_entry(|entry| entry.hardware = None);
     if dropped { return Stage::Again; }
     let stage = with_entry(|entry| {
-        if eat { let _ = entry.state.read_selected_for_thread(tid, id, true); return Stage::Again; }
+        if eat { let _ = entry.windows.lock().read_selected_for_thread(tid, id, true); return Stage::Again; }
         prepared_view(entry, tid, id, prepared)
     });
     stage.unwrap_or(Stage::Ready)

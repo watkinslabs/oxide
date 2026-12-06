@@ -10,8 +10,8 @@ pub(crate) fn nonclient_scroll_context_for_current(hwnd: u64) -> Option<Nonclien
     let (bounds, client, style, ex_style) = {
         let entries = GUI.lock();
         let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))?;
-        let record = entry.state.get(window)?;
-        let bounds = entry.state.rect(window)?;
+        let record = entry.windows.lock().get(window)?;
+        let bounds = entry.windows.lock().rect(window)?;
         (bounds, record.client_rect.unwrap_or(bounds), record.style, record.ex_style)
     };
     let metrics = ScrollMetrics { arrow_size: ipc::win32_gdi::system_metric_default(20)?, dpi: 96 };
