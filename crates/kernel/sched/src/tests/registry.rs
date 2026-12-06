@@ -121,6 +121,32 @@ fn lookup_by_vpid_present_absent_and_dead_weak() {
 }
 
 #[test]
+fn namespace_pid_index_tracks_every_mapping_and_reap() {
+    use namespace_identity::{allocate, initial, NamespaceKind};
+    let _g = registry_test_lock();
+    crate::registry::clear_for_tests();
+    let root = initial(NamespaceKind::Pid);
+    let inner = allocate(NamespaceKind::Pid, initial(NamespaceKind::User), Some(root.clone())).unwrap();
+    let sibling = allocate(NamespaceKind::Pid, initial(NamespaceKind::User), Some(root.clone())).unwrap();
+    let task = Arc::new(Task::new_user(0x1841, "pid-index",
+        SchedClass::Normal { weight: 1024 }, vmm::AddressSpace::new(0).unwrap()));
+    assert!(task.replace_namespace(inner.clone()).is_ok());
+    task.alloc_pid_mappings(&[], true).unwrap();
+    let inner_nr = task.pid.visible_tid(&inner).unwrap();
+    let root_nr = task.pid.visible_tid(&root).unwrap();
+    crate::registry::insert(&task);
+
+    assert!(Arc::ptr_eq(&task, &crate::registry::lookup_in_namespace(&inner, inner_nr).unwrap()));
+    assert!(Arc::ptr_eq(&task, &crate::registry::lookup_in_namespace(&root, root_nr).unwrap()));
+    assert!(crate::registry::lookup_in_namespace(&sibling, inner_nr).is_none(),
+        "a sibling namespace must not resolve another namespace's same numeric pid");
+
+    crate::registry::mark_reaped(&task);
+    assert!(crate::registry::lookup_in_namespace(&inner, inner_nr).is_none());
+    assert!(crate::registry::lookup_in_namespace(&root, root_nr).is_none());
+}
+
+#[test]
 fn insert_and_removal_keep_tid_and_vpid_resolution_consistent() {
     let _g = registry_test_lock();
     crate::registry::clear_for_tests();
@@ -178,7 +204,8 @@ fn scale_thousands_of_entries_resolve_correctly() {
     let mut kept: AVec<Arc<Task>> = AVec::with_capacity(N as usize);
     for i in 0..N {
         let tid = 100_000 + i;
-        let t = leader(tid, tid); // vpid == tid keeps this test's math simple
+        let vpid = 1_000 + i;
+        let t = leader(tid, vpid);
         crate::registry::insert(&t);
         kept.push(t);
     }
@@ -190,13 +217,26 @@ fn scale_thousands_of_entries_resolve_correctly() {
     // the map.
     for &i in &[0u32, 1, N / 2, N - 2, N - 1] {
         let tid = 100_000 + i;
+        let vpid = 1_000 + i;
         let got = crate::registry::lookup(tid).expect("tid must resolve");
         assert_eq!(got.tid, tid);
-        let got_v = crate::registry::lookup_by_vpid(tid).expect("vpid must resolve");
+        let got_v = crate::registry::lookup_by_vpid(vpid).expect("vpid must resolve");
         assert_eq!(got_v.tid, tid);
+        let ns = namespace_identity::initial(namespace_identity::NamespaceKind::Pid);
+        let exact = crate::registry::lookup_in_namespace(&ns, vpid).expect("namespace pid must resolve");
+        assert_eq!(exact.tid, tid);
     }
     assert!(crate::registry::lookup(100_000 + N).is_none(), "one past the inserted range must miss");
-    assert!(crate::registry::lookup_by_vpid(100_000 + N).is_none());
+    assert!(crate::registry::lookup_by_vpid(1_000 + N).is_none());
+
+    let ns = namespace_identity::initial(namespace_identity::NamespaceKind::Pid);
+    let miss_start = std::time::Instant::now();
+    for i in 0..N {
+        assert!(crate::registry::lookup_in_namespace(&ns, 20_000 + i).is_none());
+    }
+    assert!(miss_start.elapsed().as_millis() < 250,
+        "{} namespace PID misses against {} tasks took {:?} — lookup must use the namespace index",
+        N, N, miss_start.elapsed());
 
     // Coarse cost-shape guard: an O(N) linear scan pays for the full 5,000
     // entries on every one of these 5,000 lookups (25M comparisons); a

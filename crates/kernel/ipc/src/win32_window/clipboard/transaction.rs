@@ -19,15 +19,16 @@ impl ClipboardManager {
     /// the viewer to notify. # C: O(N_formats)
     pub fn close(&mut self, thread: u64) -> Result<ClipboardNotify, ClipboardError> {
         if self.open_thread != Some(thread) { return Err(ClipboardError::NotOpen); }
-        Ok(ClipboardNotify { viewer: self.close_transaction(), owner: self.owner })
+        Ok(self.close_transaction())
     }
 
-    pub(super) fn close_transaction(&mut self) -> Option<WindowId> {
+    /// End the open transaction. An unchanged one owes nobody anything.
+    pub(super) fn close_transaction(&mut self) -> ClipboardNotify {
         self.open_window = None;
         self.open_thread = None;
-        if self.seqno == self.open_seqno { return None; }
+        if self.seqno == self.open_seqno { return ClipboardNotify { viewer: None, owner: self.owner, updates: 0 }; }
         if self.synthesize() > 0 { self.seqno = self.seqno.wrapping_add(1); }
-        self.viewer
+        ClipboardNotify { viewer: self.viewer, owner: self.owner, updates: 1 }
     }
 
     /// Add the formats derivable from what the owner offered. Answers how many
@@ -93,9 +94,9 @@ impl ClipboardManager {
             self.remove_at(index);
             changed = true;
         }
-        if !changed { return Ok(ClipboardNotify { viewer: None, owner: None }); }
+        if !changed { return Ok(ClipboardNotify::default()); }
         self.seqno = self.seqno.wrapping_add(1);
-        Ok(ClipboardNotify { viewer: self.viewer, owner: self.owner })
+        Ok(ClipboardNotify { viewer: self.viewer, owner: self.owner, updates: 1 })
     }
 
     /// Whether this state has an active open transaction. # C: O(1)

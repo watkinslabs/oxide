@@ -62,7 +62,7 @@ mod create_context;
 
 #[cfg(target_os = "oxide-kernel")]
 mod create_abi;
-mod create_error;
+pub(crate) mod create_error;
 mod raw_class;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) mod raw_callback;
@@ -204,6 +204,10 @@ fn read_unicode_string(pointer: u64) -> Option<alloc::vec::Vec<u16>> {
     Some(value)
 }
 
+/// Byte length of one counted string. # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+fn read_counted_length(pointer: u64) -> Option<usize> { read_user_u16(pointer).map(usize::from) }
+
 #[cfg(target_os = "oxide-kernel")]
 fn read_optional_unicode_string(pointer: u64) -> Option<alloc::vec::Vec<u16>> {
     if pointer == 0 { return Some(alloc::vec::Vec::new()); }
@@ -310,7 +314,7 @@ fn get_class_info_ex(args: &[u64; 17]) -> u64 {
     // frees; the slot is a single variable of the caller's, so writing more
     // than one word into it overruns whatever sits beside it.
     if args[3] != 0 && uaccess::put_user_u64(args[3], class.menu_name).is_err() { return 0; }
-    atom as u64
+    class.atom as u64
 }
 
 

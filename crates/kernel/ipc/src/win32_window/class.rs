@@ -51,21 +51,25 @@ impl WindowManager {
     /// already registered by a module this registration would answer, with the
     /// same locality, is a duplicate. # C: O(N_classes + name + cbClsExtra)
     pub fn register_class_desc(&mut self, desc: ClassRegistration<'_>) -> Result<u16, WindowError> {
-        if !extra_size_admitted(desc.cb_wnd_extra) || !extra_size_admitted(desc.cb_cls_extra) { return Err(WindowError::InvalidParent); }
+        // Negative extra sizes are refused before the duplicate check, sizes
+        // above the bound after it, as the reference orders them.
+        if desc.cb_wnd_extra < 0 || desc.cb_cls_extra < 0 || desc.name.is_empty() { return Err(WindowError::InvalidParameter); }
+        let local = registration_is_local(desc.style, desc.builtin);
+        if self.find_class(desc.name, desc.module).is_some_and(|class| class.local == local) { return Err(WindowError::ClassExists); }
+        if !extra_size_admitted(desc.cb_wnd_extra) || !extra_size_admitted(desc.cb_cls_extra) { return Err(WindowError::InvalidParameter); }
         let cb_wnd_extra = desc.cb_wnd_extra as u32;
         let class_extra = WindowExtra::new(desc.cb_cls_extra, desc.module).map_err(|error| match error {
             LongPtrError::NoMemory => WindowError::NoMemory,
-            _ => WindowError::InvalidParent,
+            _ => WindowError::InvalidParameter,
         })?;
-        let local = registration_is_local(desc.style, desc.builtin);
-        if desc.name.is_empty() { return Err(WindowError::InvalidParent); }
-        if self.find_class(desc.name, desc.module).is_some_and(|class| class.local == local) { return Err(WindowError::InvalidParent); }
         // An integral name ("#32769") is its own atom; every other name is
         // the string atom the user atom table issued for it, so a class atom
         // names the class's own name wherever an atom is read back.
         let integral = integral_atom(desc.name);
-        if integral.is_some_and(|atom| self.classes.iter().any(|class| class.atom == atom && class.local == local)) { return Err(WindowError::InvalidParent); }
-        let atom = match integral { Some(atom) => atom, None if desc.atom >= MIN_STRING_ATOM => desc.atom, None => return Err(WindowError::InvalidParent) };
+        if integral.is_some_and(|atom| self.classes.iter().any(|class| class.atom == atom && class.local == local)) { return Err(WindowError::ClassExists); }
+        let atom = match integral { Some(atom) => atom, None if desc.atom >= MIN_STRING_ATOM => desc.atom, None => return Err(WindowError::InvalidParameter) };
+        let name_offset = if desc.name_offset < desc.name.len() && desc.info_atom != 0 { desc.name_offset } else { 0 };
+        let info_atom = if name_offset != 0 { desc.info_atom } else { atom };
         let mut owned_name = Vec::new();
         owned_name.try_reserve_exact(desc.name.len()).map_err(|_| WindowError::NoMemory)?;
         owned_name.extend_from_slice(desc.name);
@@ -73,13 +77,13 @@ impl WindowManager {
         // The class keeps the procedure's handle, never the raw address: both
         // flavours of the procedure are answered from the table.
         let wndproc = self.alloc_winproc(desc.wndproc, !desc.unicode);
-        let class = WindowClass { name: owned_name, wndproc, atom, cb_wnd_extra, unicode: desc.unicode,
+        let class = WindowClass { name: owned_name, wndproc, atom, name_offset, info_atom, cb_wnd_extra, unicode: desc.unicode,
             style: desc.style, background: desc.background, cursor: desc.cursor, icon: desc.icon, icon_sm: desc.icon_sm,
             module: desc.module, menu_name: desc.menu_name, extra: class_extra, local };
         // A local class precedes every global one of the same name, so a
         // lookup from its own module reaches it first.
         if local { self.classes.insert(0, class); } else { self.classes.push(class); }
-        Ok(atom)
+        Ok(info_atom)
     }
     /// The class procedure in the class's own flavour. # C: O(N_classes)
     pub fn class_wndproc(&self, name: &[u16]) -> Option<u64> { self.class_wndproc_from(name, 0) }
@@ -107,7 +111,7 @@ impl WindowManager {
     /// class-information query. # C: O(N_classes)
     pub fn class_description_by_atom(&self, atom: u16) -> Option<ClassDescription> {
         let class = self.classes.iter().find(|class| class.atom == atom)?;
-        Some(ClassDescription { style: class.style, cb_wnd_extra: class.cb_wnd_extra, cb_cls_extra: class.extra.len(),
+        Some(ClassDescription { atom: class.info_atom, style: class.style, cb_wnd_extra: class.cb_wnd_extra, cb_cls_extra: class.extra.len(),
             background: class.background, cursor: class.cursor, icon: class.icon, icon_sm: class.icon_sm,
             module: class.module, menu_name: class.menu_name })
     }
@@ -155,22 +159,25 @@ impl WindowManager {
         Ok(window)
     }
     /// Return the registered class name associated with one window. # C: O(N_windows + N_classes)
+    /// A versioned class answers its name without the version prefix.
     pub fn class_name(&self, window: WindowId) -> Option<&[u16]> {
-        self.window_class(window).map(|class| class.name.as_slice())
+        self.window_class(window).map(|class| &class.name[class.name_offset..])
     }
     /// Remove a class only after all windows carrying its atom are gone. # C: O(N_classes + N_windows)
-    pub fn unregister_class(&mut self, name: &[u16]) -> Result<u16, WindowError> { self.unregister_class_from(name, 0) }
+    pub fn unregister_class(&mut self, name: &[u16]) -> Result<WindowClass, WindowError> { self.unregister_class_from(name, 0) }
     /// Remove a class the unregistering module is entitled to remove, and only
-    /// once every window carrying its atom is gone. A class another module
-    /// registered is not found at all. # C: O(N_classes + N_windows)
-    /// Answers the removed class's atom, whose user-atom-table reference the
-    /// caller releases.
-    pub fn unregister_class_from(&mut self, name: &[u16], instance: u64) -> Result<u16, WindowError> {
-        let index = self.find_class_index(name, instance).ok_or(WindowError::NoSuchWindow)?;
+    /// once no window of this process carries it; another process's windows
+    /// of a same-named class are theirs. A class another module registered
+    /// is not found at all. Answers the removed record, whose user-atom-table
+    /// references the caller releases. # C: O(N_classes + N_windows)
+    pub fn unregister_class_from(&mut self, name: &[u16], instance: u64) -> Result<WindowClass, WindowError> {
+        let index = self.find_class_index(name, instance).ok_or(WindowError::NoSuchClass)?;
         let atom = self.classes[index].atom;
-        if self.windows.iter().any(|(_, window)| window.class_atom == Some(atom)) { return Err(WindowError::ClassInUse); }
-        self.classes.remove(index);
-        Ok(atom)
+        let process = self.process_key();
+        if self.windows.iter().any(|(_, window)| window.class_atom == Some(atom) && (window.process == process || window.process == 0)) {
+            return Err(WindowError::ClassInUse);
+        }
+        Ok(self.classes.remove(index))
     }
     /// Every class of an exiting process leaves with it, windows or not; the
     /// caller releases each string class atom's user-atom-table reference.
@@ -205,3 +212,7 @@ impl UserAtomTable {
     }
 }
 
+
+#[cfg(test)]
+#[path = "tests/class_scope.rs"]
+mod scope_tests;

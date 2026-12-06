@@ -7,7 +7,6 @@
 use selinux::sidtab::Sid;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use selinux::uapi::policycap::POLICYDB_CAP_NNP_NOSUID_TRANSITION;
-use selinux::Engine;
 use syscall::errno::Errno;
 
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
@@ -116,7 +115,8 @@ pub fn exec_plan(task: &crate::Task, file_sid: Sid, nosuid: bool) -> Result<Exec
 
     let class_process = selinux::uapi::classmap::class_by_name(CLASS_PROCESS);
     let policy_sid = match (staged, class_process) {
-        (None, Some(c)) => selinux_runtime::with(|s| s.transition_sid(old, file_sid, c, None))
+        (None, Some(c)) => selinux_runtime::with(|s|
+            selinux::Engine::transition_sid(s, old, file_sid, c, None))
             .and_then(|r| r.ok()),
         _ => None,
     };

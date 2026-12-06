@@ -218,8 +218,9 @@ fn relative_realtime_timers_are_immune_to_a_wall_clock_step() {
 /// A task owning a real `ThreadGroup` timer table, which is what
 /// `posixtimer_rearm` resolves `si_tid` against.
 fn owner_task() -> alloc::sync::Arc<crate::Task> {
-    let t = alloc::sync::Arc::new(crate::Task::new(4001, "tmr",
-        crate::task::SchedClass::Normal { weight: 1024 }));
+    let t = alloc::sync::Arc::new(crate::Task::new_user(4001, "tmr",
+        crate::task::SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap()));
     t.pid.attach(&t);
     t
 }

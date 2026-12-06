@@ -1,7 +1,7 @@
 use super::*;
 
 fn described() -> ClassDescription {
-    ClassDescription { style: 0x0003, cb_wnd_extra: 8, cb_cls_extra: 4, background: 6, cursor: 0x1111, icon: 0x2222,
+    ClassDescription { atom: 0xc001, style: 0x0003, cb_wnd_extra: 8, cb_cls_extra: 4, background: 6, cursor: 0x1111, icon: 0x2222,
         icon_sm: 0x3333, module: 0x1400_0000, menu_name: 0x67 }
 }
 

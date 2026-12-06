@@ -23,7 +23,7 @@ fn two_modules_registering_one_name_get_two_classes() {
     assert_eq!(manager.class_wndproc_from(&NAME, MOD_A), Some(0x1000));
     assert_eq!(manager.class_wndproc_from(&NAME, MOD_B), Some(0x2000));
     // Positive control: the same module twice is still a duplicate.
-    assert_eq!(manager.register_class_desc(local(MOD_A, 0x3000)), Err(WindowError::InvalidParent));
+    assert_eq!(manager.register_class_desc(local(MOD_A, 0x3000)), Err(WindowError::ClassExists));
 }
 
 #[test]
@@ -67,9 +67,9 @@ fn a_module_sharing_the_high_bits_reaches_a_local_class() {
 fn unregistering_from_the_wrong_module_is_refused() {
     let mut manager = WindowManager::new();
     manager.register_class_desc(local(MOD_A, 0x1000)).unwrap();
-    assert_eq!(manager.unregister_class_from(&NAME, MOD_B), Err(WindowError::NoSuchWindow));
+    assert_eq!(manager.unregister_class_from(&NAME, MOD_B).map(|class| class.atom), Err(WindowError::NoSuchClass));
     // Positive control: the registering module removes it.
-    assert_eq!(manager.unregister_class_from(&NAME, MOD_A), Ok(NAME_ATOM));
+    assert_eq!(manager.unregister_class_from(&NAME, MOD_A).map(|class| class.atom), Ok(NAME_ATOM));
     assert_eq!(manager.class_wndproc_from(&NAME, MOD_A), None);
 }
 
@@ -78,9 +78,9 @@ fn a_live_window_blocks_unregistration() {
     let mut manager = WindowManager::new();
     manager.register_class_desc(local(MOD_A, 0x1000)).unwrap();
     let window = manager.create_class_from(7, None, &NAME, MOD_A).unwrap();
-    assert_eq!(manager.unregister_class_from(&NAME, MOD_A), Err(WindowError::ClassInUse));
+    assert_eq!(manager.unregister_class_from(&NAME, MOD_A).map(|class| class.atom), Err(WindowError::ClassInUse));
     manager.destroy(window).unwrap();
-    assert_eq!(manager.unregister_class_from(&NAME, MOD_A), Ok(NAME_ATOM));
+    assert_eq!(manager.unregister_class_from(&NAME, MOD_A).map(|class| class.atom), Ok(NAME_ATOM));
 }
 
 #[test]
@@ -89,8 +89,8 @@ fn an_extra_request_outside_the_admitted_range_is_refused() {
     assert!(extra_size_admitted(MAX_CLASS_EXTRA));
     assert!(!extra_size_admitted(MAX_CLASS_EXTRA + 1));
     assert!(!extra_size_admitted(-1));
-    assert_eq!(manager.register_class_desc(ClassRegistration { cb_cls_extra: MAX_CLASS_EXTRA + 1, ..local(MOD_A, 1) }), Err(WindowError::InvalidParent));
-    assert_eq!(manager.register_class_desc(ClassRegistration { cb_cls_extra: -1, ..local(MOD_A, 1) }), Err(WindowError::InvalidParent));
+    assert_eq!(manager.register_class_desc(ClassRegistration { cb_cls_extra: MAX_CLASS_EXTRA + 1, ..local(MOD_A, 1) }), Err(WindowError::InvalidParameter));
+    assert_eq!(manager.register_class_desc(ClassRegistration { cb_cls_extra: -1, ..local(MOD_A, 1) }), Err(WindowError::InvalidParameter));
     assert!(manager.register_class_desc(ClassRegistration { cb_cls_extra: MAX_CLASS_EXTRA, ..local(MOD_A, 1) }).is_ok());
 }
 
@@ -115,7 +115,7 @@ fn creation_reports_a_dead_parent_before_an_unknown_class() {
 #[test]
 fn a_string_class_needs_its_user_table_atom() {
     let mut manager = WindowManager::new();
-    assert_eq!(manager.register_class_desc(ClassRegistration::new(&NAME, 1)), Err(WindowError::InvalidParent));
+    assert_eq!(manager.register_class_desc(ClassRegistration::new(&NAME, 1)), Err(WindowError::InvalidParameter));
     let integral = [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'7' as u16, b'0' as u16];
     assert_eq!(manager.register_class_desc(ClassRegistration::new(&integral, 1)), Ok(32770));
 }

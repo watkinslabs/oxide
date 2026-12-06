@@ -38,19 +38,22 @@ impl ClipboardManager {
     /// Windows a content change must post WM_CLIPBOARDUPDATE to. # C: O(N_listeners)
     pub fn listeners(&self) -> &[WindowId] { &self.listeners }
 
-    /// Retire every reference to a window being destroyed, answering the
-    /// viewer a still-open transaction would have to notify. # C: O(N_formats² + N_listeners)
+    /// Retire every reference to a window being destroyed. An owner release
+    /// that dropped formats owes the listeners an update but no viewer
+    /// redraw; a still-open transaction it held is closed and owes both.
+    /// # C: O(N_formats² + N_listeners)
     pub fn cleanup_window(&mut self, window: WindowId) -> ClipboardNotify {
         let _ = self.remove_listener(window);
         if self.viewer == Some(window) { self.viewer = None; }
-        if self.owner == Some(window) { let _ = self.release_owner(window); }
-        if self.open_window != Some(window) { return ClipboardNotify::default(); }
-        ClipboardNotify { viewer: self.close_transaction(), owner: self.owner }
+        let released = if self.owner == Some(window) { self.release_owner(window).map_or(0, |notify| notify.updates) } else { 0 };
+        if self.open_window != Some(window) { return ClipboardNotify { viewer: None, owner: self.owner, updates: released }; }
+        let closed = self.close_transaction();
+        ClipboardNotify { updates: closed.updates + released, ..closed }
     }
 
     /// Retire an exiting thread's open transaction. # C: O(N_formats)
     pub fn cleanup_thread(&mut self, thread: u64) -> ClipboardNotify {
         if self.open_thread != Some(thread) { return ClipboardNotify::default(); }
-        ClipboardNotify { viewer: self.close_transaction(), owner: self.owner }
+        self.close_transaction()
     }
 }

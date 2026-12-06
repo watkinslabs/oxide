@@ -19,13 +19,17 @@ const ATOM: u64 = 21;
 
 #[derive(Default)]
 struct State { wndclass: u64, fields: Vec<(usize, u64)>, size: u32,
-    registered: Option<Registration>, faults: bool }
+    registered: Option<Registration>, faults: bool, refuse: Option<ipc::win32_window::WindowError>,
+    last_error: Option<u32>, version_bytes: Option<usize> }
+
+/// The version counted string this harness answers.
+const VERSION_POINTER: u64 = 0x7ffe_4ba0_c000;
 
 /// Everything the entry handed the canonical owner.
 #[derive(Default)]
 struct Registration { name: Vec<u16>, wndproc: u64, style: u32, cb_cls_extra: i32, cb_wnd_extra: i32,
     unicode: bool, background: u64, cursor: u64, icon: u64, icon_sm: u64, module: u64, builtin: bool,
-    menu_name: u64 }
+    menu_name: u64, name_offset: usize }
 
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
 
@@ -55,16 +59,23 @@ mod uaccess {
 }
 
 fn read_unicode_string(pointer: u64) -> Option<Vec<u16>> { (pointer == NAME_POINTER).then_some(vec![NAME]) }
+fn read_counted_length(pointer: u64) -> Option<usize> {
+    STATE.with(|s| s.borrow().version_bytes.filter(|_| pointer == VERSION_POINTER))
+}
+#[allow(dead_code)]
+#[path = "../create_error.rs"] mod create_error;
 
 mod nt_window {
     use super::{ATOM, Registration, STATE};
-    pub fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Option<u64> {
+    pub fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Result<u64, ipc::win32_window::WindowError> {
+        if let Some(error) = STATE.with(|s| s.borrow().refuse) { return Err(error); }
         STATE.with(|s| s.borrow_mut().registered = Some(Registration { name: desc.name.to_vec(), wndproc: desc.wndproc,
             style: desc.style, cb_cls_extra: desc.cb_cls_extra, cb_wnd_extra: desc.cb_wnd_extra, unicode: desc.unicode,
             background: desc.background, cursor: desc.cursor, icon: desc.icon, icon_sm: desc.icon_sm,
-            module: desc.module, builtin: desc.builtin, menu_name: desc.menu_name }));
-        Some(ATOM)
+            module: desc.module, builtin: desc.builtin, menu_name: desc.menu_name, name_offset: desc.name_offset }));
+        Ok(ATOM)
     }
+    pub fn report_last_error(error: u32) { STATE.with(|s| s.borrow_mut().last_error = Some(error)); }
 }
 #[path = "../raw_class/register.rs"] mod register;
 
@@ -181,4 +192,35 @@ fn an_unreadable_structure_or_name_registers_nothing() {
     let mut args = armed(&[]); args.a0 = 0;
     assert_eq!(register::register_class(args), 0);
     STATE.with(|s| assert!(s.borrow().registered.is_none()));
+}
+
+#[test]
+fn a_refused_registration_names_its_reason_in_last_error() {
+    use ipc::win32_window::WindowError;
+    for (refusal, error) in [(WindowError::ClassExists, 1410), (WindowError::InvalidParameter, 87)] {
+        let args = armed(&[]);
+        STATE.with(|s| s.borrow_mut().refuse = Some(refusal));
+        assert_eq!(register::register_class(args), 0);
+        assert_eq!(STATE.with(|s| s.borrow().last_error), Some(error));
+    }
+    // A structure of the wrong size is a parameter error too.
+    let args = armed(&[]);
+    STATE.with(|s| s.borrow_mut().size = abi::BYTES as u32 - 8);
+    assert_eq!(register::register_class(args), 0);
+    assert_eq!(STATE.with(|s| s.borrow().last_error), Some(87));
+    // Positive control: an admitted registration leaves LastError alone.
+    let args = armed(&[]);
+    assert_eq!(register::register_class(args), ATOM);
+    assert_eq!(STATE.with(|s| s.borrow().last_error), None);
+}
+
+#[test]
+fn the_version_string_length_is_where_the_class_name_starts() {
+    let mut args = armed(&[]); args.a2 = VERSION_POINTER;
+    STATE.with(|s| s.borrow_mut().version_bytes = Some(8));
+    assert_eq!(register::register_class(args), ATOM);
+    assert_eq!(registered(|class| class.name_offset), 4);
+    let args = armed(&[]);
+    assert_eq!(register::register_class(args), ATOM);
+    assert_eq!(registered(|class| class.name_offset), 0);
 }

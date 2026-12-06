@@ -59,7 +59,7 @@ use super::tests::message;
         assert_eq!(manager.class_info(&[b'n' as u16, b'O' as u16, b'T' as u16]).map(|value| (value.0, value.1)), Some((atom, make_winproc(NB_BUILTIN_PROCS))), "the class keeps the handle");
         assert_eq!(manager.class_info_by_atom(atom).map(|value| value.2), Some(&[b'N' as u16, b'o' as u16, b't' as u16][..]));
         assert_eq!(manager.class_wndproc_by_atom(atom + 1), None);
-        assert_eq!(manager.register_class(&[b'n' as u16, b'o' as u16, b't' as u16], 0x1500), Err(WindowError::InvalidParent));
+        assert_eq!(manager.register_class(&[b'n' as u16, b'o' as u16, b't' as u16], 0x1500), Err(WindowError::ClassExists));
     }
 
     #[test]
@@ -68,9 +68,9 @@ use super::tests::message;
         let name = [b'E' as u16, b'd' as u16, b'i' as u16, b't' as u16];
         let atom = manager.register_class(&name, 0x1400).unwrap();
         let window = manager.create_class_atom(9, None, atom).unwrap();
-        assert_eq!(manager.unregister_class(&name), Err(WindowError::ClassInUse));
+        assert_eq!(manager.unregister_class(&name).map(|class| class.atom), Err(WindowError::ClassInUse));
         manager.destroy(window).unwrap();
-        assert_eq!(manager.unregister_class(&name), Ok(atom));
+        assert_eq!(manager.unregister_class(&name).map(|class| class.atom), Ok(atom));
         assert_eq!(manager.class_wndproc_by_atom(atom), None);
     }
 
