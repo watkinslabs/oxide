@@ -52,7 +52,7 @@ fn same_thread_event_waits_for_retrieval_and_needs_no_window(){
 #[test]
 fn cross_process_event_uses_the_owners_queue(){
     let _serial=SERIAL.lock().unwrap();let group=setup();let other=Arc::new(thread_group::ThreadGroup);
-    GUI.lock().push(nt_window::GuiEntry{group:Arc::downgrade(&other),sent:send::Queue::new(),wait:Arc::new(live::WaitList),windows:win32_window::View(std::sync::Mutex::new(win32_window::Manager(vec![],vec![3])))});
+    GUI.lock().push(nt_window::GuiEntry{group:Arc::downgrade(&other),sent:send::Queue::new(),wait:Arc::new(live::WaitList::default()),windows:win32_window::View::new(win32_window::Manager(vec![],vec![3]))});
     current(&group,1);assert!(send::post_event(hook(3),event(8)));assert!(!send::has_current());
     current(&other,3);assert!(send::pump_current());
     assert_eq!(EVENT_CALLS.lock().unwrap()[0].0,3);

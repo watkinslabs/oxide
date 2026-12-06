@@ -48,17 +48,18 @@ fn a_departing_process_takes_its_classes_not_the_tree() {
     assert!(state.find_class(&name("Gone"), 0).is_none());
 }
 
-/// Focus set by one process is not another process's focus, and a window's
-/// destruction clears it from the parked process that held it.
+/// Focus set by one process's thread is not another process's thread's
+/// focus, and a window's destruction clears it from the parked input that
+/// held it.
 #[test]
-fn per_process_focus_survives_switching_and_destruction_clears_parked_focus() {
+fn per_thread_input_focus_survives_switching_and_destruction_clears_parked_focus() {
     let desktop = Arc::new(DesktopWindows::new(handle_space::FIRST_OWNER_BLOCK));
     let (first, second) = (WindowView::new(Arc::clone(&desktop)), WindowView::new(Arc::clone(&desktop)));
-    let window = { let mut state = first.lock(); let window = state.create(7, None, 0).unwrap(); state.set_focus(7, Some(window)).unwrap(); window };
-    assert_eq!(second.lock().focused(), None);
-    assert_eq!(first.lock().focused(), Some(window));
-    { let mut state = second.lock(); state.destroy(window).unwrap(); }
-    assert_eq!(first.lock().focused(), None);
+    let window = { let mut state = first.lock(); state.enter_thread(Some(7)); let window = state.create(7, None, 0).unwrap(); state.set_focus(7, Some(window)).unwrap(); window };
+    { let mut state = second.lock(); state.enter_thread(Some(9)); assert_eq!(state.focused(), None); }
+    { let mut state = first.lock(); state.enter_thread(Some(7)); assert_eq!(state.focused(), Some(window)); }
+    { let mut state = second.lock(); state.enter_thread(Some(9)); state.destroy(window).unwrap(); }
+    let mut state = first.lock(); state.enter_thread(Some(7)); assert_eq!(state.focused(), None);
 }
 
 /// A thread owning a window is busy on its desktop; another thread is not.
@@ -81,9 +82,9 @@ fn a_window_timer_is_refused_to_another_process() {
     let window = { let mut state = owner.lock(); let window = state.create(7, None, 0).unwrap(); state.set_timer(7, Some(window), WM_TIMER, 5, 100, 0, 0).unwrap(); window };
     let mut state = other.lock();
     assert_eq!(state.set_timer(9, Some(window), WM_TIMER, 6, 100, 0, 0), Err(WindowError::WrongThread));
-    assert!(!state.kill_timer(Some(window), WM_TIMER, 5));
+    assert!(!state.kill_timer(9, Some(window), WM_TIMER, 5));
     drop(state);
-    assert!(owner.lock().kill_timer(Some(window), WM_TIMER, 5));
+    assert!(owner.lock().kill_timer(7, Some(window), WM_TIMER, 5));
 }
 
 /// SetWindowLong on another process's window is refused, not applied with

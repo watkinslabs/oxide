@@ -9,6 +9,12 @@ use ipc::win32_window::LongPtrError;
 /// # Lk: GUI; # Ctx: task; # Sleeps: for a style or parent-slot offset
 pub(crate) fn set_window_long_with_encoding_for_current(hwnd: u64, offset: i32, width: usize,
     value: u64, unicode: bool) -> Result<u64, LongPtrError> {
+    // Another process's window is changed by its own thread: the change is
+    // sent there, and the answer is what that thread's change answered.
+    if window_call_context_current(hwnd).is_some_and(|(record, _)| !owned_by_current_process(&record)) {
+        let wparam = super::internal_message::set_window_long_wparam(offset, width).ok_or(LongPtrError::InvalidIndex)?;
+        return Ok(super::send::send_for_current(hwnd, super::internal_message::WM_WINE_SETWINDOWLONG, wparam, value));
+    }
     if super::style_long::claims(offset) { return super::style_long::set_for_current(hwnd, offset, width, value); }
     let current = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(LongPtrError::InvalidWindow)?;
     let window = valid_window(hwnd).ok_or(LongPtrError::InvalidWindow)?;
@@ -16,6 +22,13 @@ pub(crate) fn set_window_long_with_encoding_for_current(hwnd: u64, offset: i32, 
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(LongPtrError::InvalidWindow)?;
     let value = entry.windows.lock().set_window_long_with_encoding(window, offset, width, value, unicode);
     value
+}
+
+/// Whether `record` is a window of the calling process. # C: O(processes)
+fn owned_by_current_process(record: &ipc::win32_window::WindowRecord) -> bool {
+    let Some(current) = sched::live::current().filter(|task| task.is_nt_personality()) else { return false; };
+    GUI.lock().iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))
+        .is_some_and(|entry| entry.windows.process() == record.process)
 }
 
 /// Query a WORD/DWORD/pointer field through its canonical owner, as a caller

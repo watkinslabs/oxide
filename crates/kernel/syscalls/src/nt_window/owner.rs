@@ -18,11 +18,12 @@ fn take_block() -> u32 { handle_space::owner_block(BLOCKS_TAKEN.fetch_add(1, Ord
 fn desktop_view(group: &Arc<sched::thread_group::ThreadGroup>) -> ipc::win32_window::WindowView {
     use ipc::win32_window::{DesktopWindows, WindowView};
     let desktop = group.nt_default_desktop.lock().object().and_then(|object| object.desktop());
-    let Some(desktop) = desktop else { return WindowView::private(ipc::win32_window::WindowManager::new_in_block(take_block())); };
+    let members = Arc::downgrade(group);
+    let Some(desktop) = desktop else { return WindowView::private(ipc::win32_window::WindowManager::new_in_block(take_block())).for_group(members); };
     let shared = desktop.windows_or_init(|| Arc::new(DesktopWindows::new(take_block())));
     match shared.downcast::<DesktopWindows>() {
-        Ok(windows) => WindowView::new(windows),
-        Err(_) => WindowView::private(ipc::win32_window::WindowManager::new_in_block(take_block())),
+        Ok(windows) => WindowView::new(windows).for_group(members),
+        Err(_) => WindowView::private(ipc::win32_window::WindowManager::new_in_block(take_block())).for_group(members),
     }
 }
 

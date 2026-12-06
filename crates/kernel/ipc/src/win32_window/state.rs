@@ -9,7 +9,7 @@ impl WindowManager {
     /// A window owner drawing handles from one block of the system-wide
     /// handle space. A block beyond the space names nothing and is refused
     /// by falling back to no capacity at all. # C: O(1)
-    pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, cursor_count: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), held_accents: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new(), scroll_track: scroll::track::ScrollTracker::default(), process_key: 0, parked: Vec::new() } }
+    pub fn new_in_block(block: u32) -> Self { Self { next: handle_space::block_first(block).unwrap_or(0), next_end: handle_space::block_end(block).unwrap_or(0), classes: Vec::new(), windows: Vec::new(), rects: Vec::new(), texts: Vec::new(), dirty: Vec::new(), painting: Vec::new(), queues: Vec::new(), timers: Vec::new(), focus: None, capture: None, cursor: (0, 0), buttons: 0, destroying: Vec::new(), keyboard: KeyboardState::default(), active: None, cursors: cursor_object::CursorIcons::new(), current_cursor: 0, cursor_count: 0, cursor_clip: None, cursor_change: 0, cursor_history: [cursor_pos::CursorPos { x: 0, y: 0, time: 0, info: 0 }; cursor_pos::CURSOR_HISTORY], cursor_latest: 0, menu_owner: None, move_size: None, hotkeys: hotkey::Hotkeys::new(), inputs: thread_input::ThreadInputs::new(), tracks: mouse_track::MouseTracks::new(), raw_input: rawinput::RawRegistrations::new(), layouts: Vec::new(), held_accents: Vec::new(), icons: window_icon::WindowIconTable::new(), attributes: Vec::new(), pointer_frame: 0, winprocs: winproc::WinProcs::new(), scroll_track: scroll::track::ScrollTracker::default(), process_key: 0, parked: Vec::new(), input_key: 0, parked_inputs: Vec::new(), active_input: 0 } }
     pub fn create(&mut self, owner_tid: u64, parent: Option<WindowId>, wndproc: u64) -> Result<WindowId, WindowError> {
         if parent.is_some_and(|parent| self.get(parent).is_none()) { return Err(WindowError::InvalidParent); }
         // A child shares its parent's DPI awareness from the start; a top-level
@@ -86,7 +86,7 @@ impl WindowManager {
     pub fn set_focus(&mut self, tid: u64, id: Option<WindowId>) -> Result<Option<WindowId>, WindowError> {
         if let Some(id) = id {
             let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
-            if record.owner_tid != tid { return Err(WindowError::WrongThread); }
+            if !self.shares_input(record.owner_tid, tid) { return Err(WindowError::WrongThread); }
         }
         Ok(core::mem::replace(&mut self.focus, id))
     }
@@ -344,7 +344,7 @@ impl WindowManager {
         let windows = &self.windows;
         let matches = |message| message_matches_in_windows(windows, filter, message);
         let queue = &mut self.queues[queue_index].1;
-        if let Some(message) = queue.peek_matching(matches, remove, hardware, classes&!queue_status::QS_TIMER).or_else(|| if classes&queue_status::QS_POSTMESSAGE!=0{queue.quit_message(filter, remove, now)}else{None}) {
+        if let Some(message) = queue.peek_matching(matches, remove, hardware, classes&!queue_status::QS_TIMER).or_else(|| if classes&queue_status::QS_POSTMESSAGE!=0{queue.quit_message(remove, now)}else{None}) {
             self.note_retrieved_message(tid, message, timekeeper::monotonic_ns());
             return Some(message);
         }

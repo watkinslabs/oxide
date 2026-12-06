@@ -62,11 +62,12 @@ impl MessageQueue {
     /// # C: O(1)
     pub fn post_quit(&mut self, code: i32) { self.quit = Some(code); self.changed |= queue_status::QS_POSTED; }
     pub(super) fn quit_pending(&self) -> bool { self.quit.is_some() }
-    pub(super) fn quit_message(&mut self, filter: MessageFilter, remove: bool, pos: (i32, i32)) -> Option<WinMessage> {
+    /// The pending quit, whenever posted messages are selected: no window
+    /// or message-range filter applies to it (KI-0917).
+    pub(super) fn quit_message(&mut self, remove: bool, pos: (i32, i32)) -> Option<WinMessage> {
         let code = self.quit?;
         let message = WinMessage { hwnd: None, message: WM_QUIT, wparam: code as u64, lparam: 0 };
-        if !filter.matches(message) { return None; }
-        if remove { self.take_quit_matching(|message|filter.matches(message),pos)?; return Some(message); }
+        if remove { self.take_quit_matching(|_| true, pos)?; return Some(message); }
         self.note_message_time(msg_time::tick_ms());
         self.note_message_pos(pos);
         self.note_message_extra(0);
