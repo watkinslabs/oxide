@@ -1,6 +1,6 @@
 use alloc::sync::Arc;
 
-use super::Ext4FrameStore;
+use super::{remove_cache_page, Ext4FrameStore};
 
 pub(super) fn register_reclaim_store(_s: &Arc<Ext4FrameStore>) {
     let _ = pmm::shrinker::register_shrinker(pmm::shrinker::Shrinker {
@@ -60,7 +60,7 @@ impl vmm::FileCacheOwner for Ext4FrameStore {
             || self.dirty.lock().contains_key(&idx)
             || self.writeback.lock().contains_key(&idx)
         { return false; }
-        pages.remove(&idx);
+        remove_cache_page(&mut pages, idx);
         let resident_pages = pages.len();
         self.release_resident_cache_if_empty_locked(resident_pages == 0);
         drop(pages);
