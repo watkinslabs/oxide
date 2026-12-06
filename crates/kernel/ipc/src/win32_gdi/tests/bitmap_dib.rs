@@ -229,3 +229,29 @@ fn a_large_header_alpha_image_keeps_its_alpha_in_a_section() {
     let stored = gdi.bitmap(section).unwrap();
     assert_eq!((stored.pixel(0, 0), stored.pixel(1, 0)), (Some(0x8030_2010), Some(0x0060_5040)));
 }
+
+#[test]
+fn a_v4_header_toolbar_image_keeps_its_alpha_in_a_device_bitmap() {
+    // Toolbar strips ship as 32-bit bitfield images behind a 108-byte header;
+    // the mapped-bitmap path draws them into a screen-compatible 32-bit
+    // device bitmap, then the image list reads the alpha byte back. Masks at
+    // the 108-byte position would be the pixel words themselves.
+    let rows = [0x00, 0x00, 0x00, 0x01, 0x36, 0x34, 0x2e, 0xff];
+    let mut info = v5_bitfields_info(2, 1, crate::win32_gdi::default_masks(32), &rows);
+    info.drain(108..124);
+    info[0..4].copy_from_slice(&108u32.to_le_bytes());
+    let header = DibHeader::parse(&info[..40]).unwrap();
+    let layout = header.info_layout(108, DIB_RGB_COLORS);
+    let at = |offset: usize| u32::from_le_bytes([info[offset], info[offset + 1], info[offset + 2], info[offset + 3]]);
+    let masks = [at(layout.masks), at(layout.masks + 4), at(layout.masks + 8)];
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(2, 1).unwrap();
+    let ddb = gdi.create_bitmap(2, 1, 1, 32, None).unwrap();
+    gdi.select_bitmap(dc, ddb).unwrap();
+    let whole = crate::win32_gdi::BltCoords { x: 0, y: 0, width: 2, height: 1 };
+    let colors = crate::win32_gdi::SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 };
+    assert_eq!(gdi.draw_dib(dc, whole, whole, &header, &[], masks, &info[layout.bits..], 0, 1,
+        crate::win32_gdi::SRCCOPY, colors, crate::win32_gdi::COLORONCOLOR), Ok(1));
+    let stored = gdi.bitmap(ddb).unwrap();
+    assert_eq!((stored.pixel(0, 0), stored.pixel(1, 0)), (Some(0x0100_0000), Some(0xff2e_3436)));
+}
