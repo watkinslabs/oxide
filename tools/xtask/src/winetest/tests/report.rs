@@ -61,3 +61,10 @@ fn render_escapes_pipes_and_totals() {
     assert!(md.contains("wrong \\| value"));
     assert!(md.contains("| ntdll | 2 | 1 |"));
 }
+
+#[test]
+fn rows_outside_the_manifest_are_not_compared() {
+    let side = build_side("ntdll\tntdll_test.exe\tatom\n", "ntdll\tatom\t0\t1\nuser32\tclass\t0\t1\n", |_, u| logs(u, 0));
+    assert_eq!(side.order.len(), 1);
+    assert_eq!(module_tallies(&side).len(), 1);
+}

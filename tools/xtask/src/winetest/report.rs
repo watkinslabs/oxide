@@ -12,16 +12,16 @@ const RANK_ROWS: usize = 60;
 pub(crate) struct Side { pub order: Vec<(String, String)>, pub units: BTreeMap<(String, String), UnitResult> }
 
 /// Build a side from its manifest, runner rows and a log lookup.
-/// Units the runner never reached are `NotRun`.
+/// Units the runner never reached are `NotRun`; rows outside the manifest are ignored.
 /// # C: O(units + total log bytes)
 pub(crate) fn build_side(manifest: &str, results: &str, log: impl Fn(&str, &str) -> String) -> Side {
     let mut side = Side { order: manifest_units(manifest), units: BTreeMap::new() };
     for k in &side.order { side.units.insert(k.clone(), UnitResult::not_run()); }
     for row in run_rows(results) {
-        let r = classify(&row.unit, row.rc, &log(&row.module, &row.unit));
-        let key = (row.module, row.unit);
-        if !side.units.contains_key(&key) { side.order.push(key.clone()); }
-        side.units.insert(key, r);
+        // Rows outside the manifest (e.g. a baseline run over a wider set) are not compared.
+        let key = (row.module.clone(), row.unit.clone());
+        if !side.units.contains_key(&key) { continue; }
+        side.units.insert(key, classify(&row.unit, row.rc, &log(&row.module, &row.unit)));
     }
     side
 }
