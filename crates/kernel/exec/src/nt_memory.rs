@@ -2,6 +2,7 @@ use hal::UserVirtAddr;
 use vmm::{AddressSpace, MmapPlacement, VmaBacking, VmaFlags, VmaProt};
 
 mod release;
+mod commit;
 pub use release::{free_virtual, FreeRefusal, MEM_COALESCE_PLACEHOLDERS, MEM_DECOMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE};
 
 const PAGE: usize = hal::PAGE_SIZE_BYTES as usize;
@@ -14,7 +15,7 @@ const PAGE: usize = hal::PAGE_SIZE_BYTES as usize;
 pub const ALLOCATION_GRANULARITY: u64 = 0x1_0000;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum NtStatus { Success, InvalidParameter, NoMemory, ConflictingAddresses, NotMapped }
+pub enum NtStatus { Success, InvalidParameter, NoMemory, ConflictingAddresses, NotMapped, AlreadyCommitted }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct NtAllocation { pub base: UserVirtAddr, pub size: usize, pub protection: VmaProt, pub reserved: bool }
@@ -212,9 +213,7 @@ pub fn allocate_with_write_watch(as_: &AddressSpace, base: Option<UserVirtAddr>,
 pub fn allocate_or_commit(as_: &AddressSpace, base: Option<UserVirtAddr>, size: usize,
     protection: VmaProt) -> Result<NtAllocation, NtStatus> {
     let Some(base) = base else { return allocate(as_, None, size, protection, true); };
-    as_.commit_reserved(base, size, protection).map_err(|error| match error {
-        vmm::Error::Fault => NtStatus::NotMapped, _ => NtStatus::InvalidParameter,
-    })?;
+    commit::commit(as_, base, size, protection)?;
     Ok(NtAllocation { base, size, protection, reserved: false })
 }
 

@@ -79,3 +79,24 @@ fn destroying_a_window_can_discard_its_attributes() {
     windows.forget_attributes(id);
     assert_eq!(windows.help_context(id), 0);
 }
+
+/// A layered window shows its constant alpha only with LWA_ALPHA; alpha 0 is
+/// fully transparent, 255 opaque; anything not layered is opaque.
+#[test]
+fn opacity_follows_the_layered_alpha() {
+    let (mut windows, id) = one();
+    assert_eq!(windows.window_opacity(id), u32::MAX);
+    windows.set_layered_attributes(id, LayeredAttributes { color_key: 0, alpha: 0, flags: LWA_ALPHA }).unwrap();
+    assert_eq!(windows.window_opacity(id), 0);
+    windows.set_layered_attributes(id, LayeredAttributes { color_key: 0, alpha: 0x80, flags: LWA_ALPHA }).unwrap();
+    assert_eq!(windows.window_opacity(id), 0x8080_8080);
+    windows.set_layered_attributes(id, LayeredAttributes { color_key: 0, alpha: 0xff, flags: LWA_ALPHA }).unwrap();
+    assert_eq!(windows.window_opacity(id), u32::MAX);
+    // A colour key alone sets no constant alpha.
+    windows.set_layered_attributes(id, LayeredAttributes { color_key: 0x00ff00, alpha: 0, flags: LWA_COLORKEY }).unwrap();
+    assert_eq!(windows.window_opacity(id), u32::MAX);
+    // Without WS_EX_LAYERED the stored attributes do not apply.
+    windows.set_layered_attributes(id, LayeredAttributes { color_key: 0, alpha: 0, flags: LWA_ALPHA }).unwrap();
+    windows.set_ex_style_bits(id, 0, WS_EX_LAYERED).unwrap();
+    assert_eq!(windows.window_opacity(id), u32::MAX);
+}

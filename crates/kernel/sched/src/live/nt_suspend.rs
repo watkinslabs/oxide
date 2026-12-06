@@ -83,7 +83,10 @@ pub fn add_system_work<T: crate::task_work::Callback + 'static>(task: &Arc<Task>
 pub unsafe fn suspend_current_if_requested() -> bool {
     let Some(cur) = super::current() else { return false };
     if !cur.nt_suspend_requested() { return false; }
-    cur.set_sleep_state(WaitState::Uninterruptible);
+    // A fatal signal ends the thread instead: the return path delivers it.
+    if cur.nt_fatal_signal_pending() { return false; }
+    // Killable, as Linux parks a stopped task: only a fatal signal wakes it.
+    cur.set_sleep_state(WaitState::Killable);
     cur.nt_suspend_ack.store(true, core::sync::atomic::Ordering::Release);
     if !cur.nt_suspend_requested() {
         cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
@@ -93,13 +96,13 @@ pub unsafe fn suspend_current_if_requested() -> bool {
     loop {
         // SAFETY: the task published its off-rq state at this safe checkpoint.
         unsafe { super::schedule(); }
-        if !cur.nt_suspend_requested() { break; }
+        if !cur.nt_suspend_requested() || cur.nt_fatal_signal_pending() { let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable); break; }
         // Woken for system work while still suspended: run it, then suspend
         // again at this checkpoint.
         if crate::task_work::pending(cur) { crate::task_work::run(cur); }
-        cur.set_sleep_state(WaitState::Uninterruptible);
+        cur.set_sleep_state(WaitState::Killable);
         cur.nt_suspend_ack.store(true, core::sync::atomic::Ordering::Release);
-        if !cur.nt_suspend_requested() { let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable); break; }
+        if !cur.nt_suspend_requested() || cur.nt_fatal_signal_pending() { let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable); break; }
     }
     cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
     true

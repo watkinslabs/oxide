@@ -2,6 +2,7 @@
 //! DPI awareness context.
 use super::devmode::*;
 use super::devices;
+use super::config;
 use super::raw::*;
 use crate::nt_window::{rect_query, GUI};
 use alloc::sync::Arc;
@@ -28,9 +29,9 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         ENUM_DISPLAY_SETTINGS => Some(enum_settings(arg(1) as u32, arg(2))),
         ENUM_DISPLAY_MONITORS => Some(enum_monitors(arg(0), arg(1), arg(2), arg(3))),
         CHANGE_DISPLAY_SETTINGS => Some(change_settings(arg(1), arg(3) as u32)),
-        GET_DISPLAY_CONFIG_BUFFER_SIZES => Some(config_buffer_sizes(arg(1), arg(2))),
-        QUERY_DISPLAY_CONFIG => Some(query_config(arg(1), arg(3))),
-        DISPLAY_CONFIG_GET_DEVICE_INFO => Some(config_device_info()),
+        GET_DISPLAY_CONFIG_BUFFER_SIZES => Some(config_buffer_sizes(arg(0) as u32, arg(1), arg(2))),
+        QUERY_DISPLAY_CONFIG => Some(query_config(arg(0) as u32, [arg(1), arg(2), arg(3), arg(4), arg(5)])),
+        DISPLAY_CONFIG_GET_DEVICE_INFO => Some(config_device_info(arg(0))),
         SYSTEM_PARAMETERS_INFO_FOR_DPI => Some(parameters_for_dpi(arg(0) as u32, arg(1) as u32, arg(2), arg(4) as u32)),
         _ => None,
     }
@@ -200,25 +201,50 @@ fn change_settings(devmode: u64, flags: u32) -> u64 {
     DISP_CHANGE_SUCCESSFUL
 }
 
-/// One active path over one source and one target, each with its own mode.
-const CONFIG_PATH_COUNT: u32 = 1;
-const CONFIG_MODE_COUNT: u32 = 2;
-
-fn config_buffer_sizes(paths: u64, modes: u64) -> u64 {
-    if paths == 0 || modes == 0 { return ERROR_INVALID_PARAMETER as u64; }
-    if uaccess::put_user_u32(paths, CONFIG_PATH_COUNT).is_err() { return ERROR_INVALID_PARAMETER as u64; }
-    if uaccess::put_user_u32(modes, CONFIG_MODE_COUNT).is_err() { return ERROR_INVALID_PARAMETER as u64; }
-    ERROR_SUCCESS as u64
+/// The active display the configuration describes: the current mode on the
+/// adapter the D3DKMT queries name. None while no mode is set. # C: O(1)
+fn active_display() -> Option<config::Active> {
+    let mode = primary_mode();
+    (mode.width != 0 && mode.height != 0).then(|| config::Active { mode, luid: drm::primary_adapter_luid() })
 }
 
-/// The path and mode records are not composed here; the query reports that the
-/// caller's buffers are too small so it asks for the sizes again. # C: O(1)
-fn query_config(paths: u64, modes: u64) -> u64 {
-    if paths == 0 || modes == 0 { return ERROR_INVALID_PARAMETER as u64; }
-    ERROR_NOT_SUPPORTED as u64
+/// `NtUserGetDisplayConfigBufferSizes(flags, paths, modes)`. # C: O(1); # Sleeps: usercopy only
+fn config_buffer_sizes(flags: u32, paths: u64, modes: u64) -> u64 {
+    if paths == 0 || modes == 0 { return config::ERROR_INVALID_PARAMETER as u64; }
+    if uaccess::put_user_u32(paths, 0).is_err() { return config::ERROR_INVALID_PARAMETER as u64; }
+    let (path_count, mode_count) = match config::buffer_sizes(flags, active_display().is_some()) { Ok(counts) => counts, Err(code) => return code as u64 };
+    if uaccess::put_user_u32(paths, path_count).is_err() || uaccess::put_user_u32(modes, mode_count).is_err() { return config::ERROR_INVALID_PARAMETER as u64; }
+    config::ERROR_SUCCESS as u64
 }
 
-fn config_device_info() -> u64 { ERROR_NOT_SUPPORTED as u64 }
+/// `NtUserQueryDisplayConfig(flags, paths_count, paths, modes_count, modes,
+/// topology)`. Counts and records are written only on success.
+/// # C: O(1); # Sleeps: usercopy only
+fn query_config(flags: u32, [paths_count, paths, modes_count, modes, topology]: [u64; 5]) -> u64 {
+    if paths_count == 0 || modes_count == 0 { return config::ERROR_INVALID_PARAMETER as u64; }
+    let (Ok(path_cap), Ok(mode_cap)) = (uaccess::get_user_u32(paths_count), uaccess::get_user_u32(modes_count)) else { return config::ERROR_INVALID_PARAMETER as u64; };
+    let answer = config::query(flags, path_cap, mode_cap, topology != 0, active_display());
+    if let Some(value) = answer.topology { if uaccess::put_user_u32(topology, value).is_err() { return config::ERROR_INVALID_PARAMETER as u64; } }
+    if answer.status != config::ERROR_SUCCESS { return answer.status as u64; }
+    if uaccess::copy_to_user(paths, &answer.paths).is_err() || uaccess::copy_to_user(modes, &answer.modes).is_err() { return config::ERROR_INVALID_PARAMETER as u64; }
+    let written = ((answer.paths.len() / config::PATH_BYTES) as u32, (answer.modes.len() / config::MODE_BYTES) as u32);
+    if uaccess::put_user_u32(paths_count, written.0).is_err() || uaccess::put_user_u32(modes_count, written.1).is_err() { return config::ERROR_INVALID_PARAMETER as u64; }
+    config::ERROR_SUCCESS as u64
+}
+
+/// `NtUserDisplayConfigGetDeviceInfo(packet)`: an NTSTATUS. The packet is
+/// read up to the size its header names (bounded by the largest answered
+/// type) and the answered bytes are copied back. # C: O(1); # Sleeps: usercopy only
+fn config_device_info(packet: u64) -> u64 {
+    if packet == 0 { return config::STATUS_UNSUCCESSFUL as u64; }
+    let Ok(size) = uaccess::get_user_u32(packet + 4) else { return config::STATUS_UNSUCCESSFUL as u64; };
+    let length = (size as usize).clamp(config::HEADER_BYTES, config::MAX_PACKET_BYTES);
+    let mut bytes = [0u8; config::MAX_PACKET_BYTES];
+    if uaccess::copy_from_user(&mut bytes[..length], packet).is_err() { return config::STATUS_UNSUCCESSFUL as u64; }
+    let (status, written) = config::device_info(&mut bytes[..length], size, active_display());
+    if written != 0 && uaccess::copy_to_user(packet, &bytes[..written]).is_err() { return config::STATUS_UNSUCCESSFUL as u64; }
+    status as u64
+}
 
 /// The DPI-scaled system parameters share the unscaled owner; only the
 /// nonclient metrics record is scaled, by the ratio the caller names.

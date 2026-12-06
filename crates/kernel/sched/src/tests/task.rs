@@ -474,3 +474,22 @@ fn releasing_twice_is_a_no_op() {
     t.release_kernel_stack();
     assert!(t.stack.lock().is_none());
 }
+
+/// An NT-suspended sleeper stays asleep for an ordinary wake and an ordinary
+/// signal, and wakes for SIGKILL, as Linux wakes a stopped task to kill it.
+#[test]
+fn a_fatal_signal_wakes_an_nt_suspended_sleeper() {
+    use crate::signum::Signum;
+    let t = Task::new_user(0x7431, "nt-suspended", SchedClass::Normal { weight: 1024 }, vmm::AddressSpace::new(0).unwrap());
+    t.nt_suspend().unwrap();
+    assert!(t.nt_suspend_requested());
+    t.set_sleep_state(WaitState::Killable);
+    assert!(!t.claim_wake(), "a suspended thread is not woken by an ordinary wake");
+    t.sigpending.fetch_or(Signum::Sigterm.bit(), Ordering::Release);
+    assert!(!t.nt_fatal_signal_pending());
+    assert!(!t.claim_wake(), "a non-fatal signal leaves it suspended");
+    t.sigpending.fetch_or(Signum::Sigkill.bit(), Ordering::Release);
+    assert!(t.nt_fatal_signal_pending());
+    assert!(t.claim_wake(), "SIGKILL wakes it to be killed");
+    assert_eq!(t.state(), TaskState::Waking);
+}
