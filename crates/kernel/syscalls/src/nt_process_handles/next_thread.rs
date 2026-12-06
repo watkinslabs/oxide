@@ -7,7 +7,7 @@
 //! is a status of its own rather than a failure.
 
 use super::{PROCESS_QUERY_INFORMATION_ACCESS, STATUS_INVALID_HANDLE,
-    STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS, SYNCHRONIZE};
+    STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS};
 use crate::nt_thread_enum;
 
 /// The walk has passed the last thread of the process.
@@ -62,7 +62,7 @@ pub fn dispatch(call: syscall::nt::NtCall) -> u64 {
     // right the thread's descriptor allows.
     let sd = object.security().and_then(|cell| cell.get());
     let effective = || crate::nt_named_object::caller_subject(crate::nt_named_create::Acting::Effective);
-    let access = match crate::nt_process_policy::process_granted_access(access, &crate::nt_access::THREAD, SYNCHRONIZE, sd.as_deref(), &effective) { Ok(access) => access, Err(status) => return status };
+    let access = match crate::nt_process_policy::process_granted_access(access, &crate::nt_access::THREAD, sd.as_deref(), &effective) { Ok(access) => access, Err(status) => return status };
     let Some(native) = table.insert(object, access) else { return STATUS_NO_MEMORY; };
     let flags = nt_thread_enum::handle_flags_from_attributes(attributes);
     if flags != 0 { let _ = table.set_flags(native, flags); }

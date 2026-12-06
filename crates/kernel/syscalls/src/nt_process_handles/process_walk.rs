@@ -8,7 +8,7 @@
 
 use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::Ordering;
-use super::{STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS, SYNCHRONIZE};
+use super::{STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS};
 use crate::nt_thread_enum;
 
 const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
@@ -63,7 +63,7 @@ pub(super) fn next(call: syscall::nt::NtCall) -> u64 {
         let object = sched::nt_object::process_object(&task);
         let sd = object.security().and_then(|cell| cell.get());
         let effective = || crate::nt_named_object::caller_subject(crate::nt_named_create::Acting::Effective);
-        let Ok(granted) = crate::nt_process_policy::process_granted_access(access, &crate::nt_access::PROCESS, SYNCHRONIZE, sd.as_deref(), &effective) else { continue; };
+        let Ok(granted) = crate::nt_process_policy::process_granted_access(access, &crate::nt_access::PROCESS, sd.as_deref(), &effective) else { continue; };
         let Some(handle) = table.insert(object, granted) else { return STATUS_NO_MEMORY; };
         let _ = table.set_flags(handle, nt_thread_enum::handle_flags_from_attributes(attributes));
         if uaccess::put_user_u64(out, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }

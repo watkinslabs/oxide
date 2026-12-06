@@ -233,6 +233,23 @@ pub fn enumeration_entry<T>(entries: &[T], index: u64) -> Result<&T, u64> {
     usize::try_from(index).ok().and_then(|at| entries.get(at)).ok_or(STATUS_NO_MORE_ENTRIES)
 }
 
+/// Subkey names of an enumeration reply. A refusal answers its own status,
+/// a deleted key `STATUS_KEY_DELETED`; a lost exchange or another reply is
+/// `STATUS_UNSUCCESSFUL`. # C: O(1)
+pub(crate) fn keys_reply(reply: Option<crate::nt_registry_frames::Reply>) -> Result<alloc::vec::Vec<syscall::registry_name::Name>, u64> {
+    match reply { Some(crate::nt_registry_frames::Reply::Keys(keys)) => Ok(keys), other => Err(listing_status(other)) }
+}
+
+/// Values of an enumeration reply, refused as `keys_reply` is. # C: O(1)
+pub(crate) fn values_reply(reply: Option<crate::nt_registry_frames::Reply>) -> Result<alloc::vec::Vec<(syscall::registry_name::Name, u32, alloc::vec::Vec<u8>)>, u64> {
+    match reply { Some(crate::nt_registry_frames::Reply::Values(values)) => Ok(values), other => Err(listing_status(other)) }
+}
+
+fn listing_status(reply: Option<crate::nt_registry_frames::Reply>) -> u64 {
+    const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
+    match reply { Some(crate::nt_registry_frames::Reply::Failure(code)) => failure_status(code), _ => STATUS_UNSUCCESSFUL }
+}
+
 #[cfg(test)]
 #[path = "tests/nt_registry_reply.rs"]
 mod tests;

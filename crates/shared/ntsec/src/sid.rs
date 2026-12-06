@@ -12,12 +12,16 @@ const SUB_AUTHORITY_BYTES: usize = 4;
 
 /// `SECURITY_WORLD_SID_AUTHORITY`.
 pub const WORLD_AUTHORITY: u64 = 1;
+/// `SECURITY_LOCAL_SID_AUTHORITY`.
+pub const LOCAL_AUTHORITY: u64 = 2;
 /// `SECURITY_CREATOR_SID_AUTHORITY`.
 pub const CREATOR_AUTHORITY: u64 = 3;
 /// `SECURITY_NT_AUTHORITY`.
 pub const NT_AUTHORITY: u64 = 5;
 /// `SECURITY_WORLD_RID`.
 pub const WORLD_RID: u32 = 0;
+/// `SECURITY_LOCAL_RID`.
+pub const LOCAL_RID: u32 = 0;
 /// `SECURITY_CREATOR_OWNER_RID` / `SECURITY_CREATOR_GROUP_RID`.
 pub const CREATOR_OWNER_RID: u32 = 0;
 pub const CREATOR_GROUP_RID: u32 = 1;
@@ -89,6 +93,8 @@ impl core::fmt::Display for Sid {
 
 /// `S-1-1-0`. # C: O(1)
 pub fn everyone() -> Sid { Sid::new(WORLD_AUTHORITY, &[WORLD_RID]) }
+/// `S-1-2-0`, every user logged on locally. # C: O(1)
+pub fn local() -> Sid { Sid::new(LOCAL_AUTHORITY, &[LOCAL_RID]) }
 /// `S-1-3-0`, replaced by the new object's owner on inheritance. # C: O(1)
 pub fn creator_owner() -> Sid { Sid::new(CREATOR_AUTHORITY, &[CREATOR_OWNER_RID]) }
 /// `S-1-3-1`, replaced by the new object's group on inheritance. # C: O(1)

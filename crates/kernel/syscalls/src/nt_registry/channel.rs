@@ -3,7 +3,11 @@
 //! service pushes every fired subscription. Its readiness wake schedules one
 //! work item that drains every stream and completes the watches, as an
 //! eventfd wake drives an in-kernel consumer; no mutation, NT or not, needs
-//! another request to reach a waiter.
+//! another request to reach a waiter. Every exchange also drains the streams
+//! before its service returns: the service writes a mutation's fired ids
+//! before its reply, so a watch the mutation fired is complete when the
+//! mutating call returns, as the object server completes it within the
+//! request. One reader at a time per stream keeps its records framed.
 
 use alloc::{sync::{Arc, Weak}, vec::Vec};
 use crate::nt_registry_notify::{Records, Unclaimed, RECORD_BYTES};
@@ -24,6 +28,8 @@ pub(super) struct Channel {
     endpoint: Weak<sched::nt_object::NtRegistryEndpoint>,
     stream: vfs::FileRef,
     socket: Arc<net::sock::InetSocket>,
+    /// Held across each read-and-feed pass, by the work item or an exchange.
+    reader: sched::live::Mutex<()>,
     _wake: Arc<Wake>,
     state: sync::Spinlock<State, sync::TaskList>,
 }
@@ -50,7 +56,7 @@ pub(super) fn of(endpoint: &Arc<sched::nt_object::NtRegistryEndpoint>) -> Option
     crate::nt_registry_notify::attach(&KernelStream(Arc::clone(&socket)), token)?;
     let wake = Arc::new(Wake);
     let subscribers = stream.poll_subscribers()?;
-    let channel = Arc::new(Channel { endpoint: Arc::downgrade(endpoint), stream, socket, _wake: Arc::clone(&wake), state: sync::Spinlock::new(State::default()) });
+    let channel = Arc::new(Channel { endpoint: Arc::downgrade(endpoint), stream, socket, reader: sched::live::Mutex::new(()), _wake: Arc::clone(&wake), state: sync::Spinlock::new(State::default()) });
     CHANNELS.lock().push(Arc::clone(&channel));
     let weak: Weak<dyn vfs::EpollNotify> = Arc::downgrade(&wake) as Weak<dyn vfs::EpollNotify>;
     subscribers.subscribe_mask(STREAM_SUBSCRIBER, weak, vfs::POLL_IN | vfs::POLL_HUP);
@@ -81,6 +87,9 @@ impl Channel {
     /// Read what the stream holds and complete each fired watch; false once
     /// the stream ended. # C: O(bytes + ids × watched)
     fn drain(&self) -> bool {
+        // SAFETY: drains run in process context (the work item's worker or a
+        // registry service) holding no spinlock.
+        let _reader = unsafe { self.reader.lock() };
         let mut bytes = [0u8; READ_BYTES];
         loop {
             if self.stream.poll() & vfs::POLL_IN == 0 { return true; }
@@ -107,6 +116,10 @@ impl Channel {
         }
     }
 }
+
+/// Complete every watch whose firing a finished exchange already queued.
+/// # C: O(channels × drain); # Ctx: process, no spinlock; # Sleeps: yes
+pub(super) fn settle() { drain(0); }
 
 /// The work item: drain every stream; a stream whose connection or service
 /// is gone is dropped. # C: O(channels × drain); # Ctx: process (kworker)

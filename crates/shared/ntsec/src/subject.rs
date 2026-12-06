@@ -103,6 +103,7 @@ impl Subject {
         let mut groups = alloc::vec![Group { sid: primary_group.clone(), attributes: DEFAULT_GROUP }];
         for id in extra { let sid = sid::unix_id(*id); if !groups.iter().any(|group| group.sid == sid) { groups.push(Group { sid, attributes: DEFAULT_GROUP }); } }
         groups.push(Group { sid: sid::everyone(), attributes: DEFAULT_GROUP });
+        groups.push(Group { sid: sid::local(), attributes: DEFAULT_GROUP });
         let service = uid == ADMINISTRATOR_UID;
         let administrator = service || gid == ADMINISTRATORS_GID || extra.contains(&ADMINISTRATORS_GID);
         let mut privileges = if administrator { ADMINISTRATOR_PRIVILEGES.to_vec() } else { alloc::vec![(SE_CHANGE_NOTIFY_PRIVILEGE, DEFAULT_PRIVILEGE)] };

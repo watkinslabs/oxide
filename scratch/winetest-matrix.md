@@ -157,3 +157,18 @@ Affected units, before (§1 run) → after:
 | ntdll:info | crash | crash | client-id identity (KI-1880) |
 | ntdll:rtl | crash | crash | client-id identity (KI-1880) |
 | msvcrt / ucrtbase / version | not measured | 10/13, 7/8, 1/2 pass | measurable after KI-1877 |
+
+## 6
+
+B3989 re-run 2026-12-06 (advapi32, ole32, oleaut32, rpcrt4, shell32, comctl32, comdlg32, shlwapi; two boots, baseline reused). Both boots halted early on an ext4 file-cache panic (KI-1888): run1 reached 56/106 units, run2 (final tree minus the thread-exit watch fix) 35/106. Units now run with the desktop session's supplementary groups (wheel = Administrators), as the session's own processes do; before, nsenter dropped them and every unit ran as a standard user. Raw logs: /home/nd/oxide/lane-scratch/B3989/run1, /home/nd/oxide/lane-scratch/B3989/run2.
+
+| Unit | before (§1 run) | run1 | run2 | note |
+|---|---|---|---|---|
+| advapi32:registry | crash (create got 5) | 13 failed, completes | 8 failed, completes | key create/open/delete with view bits, deleted-key status, .Default unload, subtree notify fixed; left KI-1891 (RegLoadKey 31), KI-1892 (Perflib), thread-exit watch (fixed after run2, unverified) |
+| advapi32:security | 112 failed | 50 failed | not reached | NtAccessCheck absolute SD, implied process rights, no added SYNCHRONIZE fixed; Local SID + widened-dup check after run1 (unverified); left KI-1890, KI-1893 |
+| advapi32:crypt | crash | crash | crash | KI-1889 |
+| advapi32:service | crash | crash | not reached | KI-1889 |
+| ole32:compobj | crash (RegCreateKeyEx 5) | crash, 3 failed | crash, 3 failed | registry failures gone; left KI-1894 |
+| ole32:marshal | crash (CoCreateInstance 0x8000ffff) | exit 2 | pass, 0 failed | |
+| oleaut32 / rpcrt4 / shell32 | not measured | 7/10, 4/6, 8/19 pass | partial | first measurement |
+| comctl32 / comdlg32 / shlwapi | not measured | 2/29 reached | not reached | KI-1888 |

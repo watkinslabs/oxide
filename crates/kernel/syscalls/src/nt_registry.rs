@@ -185,6 +185,9 @@ impl sched::nt_object::NtRegistryTransport for KernelRegistryTransport {
         let socket = TracedStream { inner: KernelStream(crate::net_common::inode_as_inet_socket(held.stream().inode())?), failed: core::cell::Cell::new(None) };
         let reply = crate::nt_registry_exchange::exchange(&held, &socket, frame);
         if reply.is_none() { let (stage, errno) = socket.failed.get().unwrap_or((b"reply-length", 0)); crate::wintrace::registry_exchange(stage, errno); }
+        drop(held);
+        // Fired watches complete before the mutating call returns.
+        if reply.is_some() { channel::settle(); }
         reply
     }
     fn endpoint(&self) -> Option<Arc<sched::nt_object::NtRegistryEndpoint>> { Some(Arc::clone(&self.0)) }
@@ -272,7 +275,7 @@ fn enumerate_value_native(call: NtCall) -> u64 {
     let Some(class) = crate::nt_registry_reply::ValueClass::from_raw(class) else { return STATUS_INVALID_PARAMETER; };
     let key = match remote_key_checked(&current, key, KEY_QUERY_VALUE) { Ok(key) => key, Err(status) => return status };
     let mut frame = Vec::new(); frame.push(registry_wire::ENUM_VALUES); frame.extend_from_slice(&key.remote().to_le_bytes());
-    let Some(Reply::Values(values)) = transact_key(&key, &frame) else { return STATUS_UNSUCCESSFUL; };
+    let values = match crate::nt_registry_reply::values_reply(transact_key(&key, &frame)) { Ok(values) => values, Err(status) => return status };
     let (name, kind, data) = match crate::nt_registry_reply::enumeration_entry(&values, index) { Ok(entry) => entry, Err(status) => return status };
     let Some(record) = crate::nt_registry_reply::value_enum_record(class, &name.to_utf16(), *kind, data) else { return STATUS_INVALID_PARAMETER; };
     write_reply(&record, info, length, result, crate::nt_registry_reply::Ladder::OverflowOnly)
@@ -290,7 +293,7 @@ fn enumerate_key_native(call: NtCall) -> u64 {
     let Some(class) = crate::nt_registry_reply::KeyClass::from_raw(class) else { return STATUS_INVALID_PARAMETER; };
     let key = match remote_key_checked(&current, key, KEY_ENUMERATE_SUB_KEYS) { Ok(key) => key, Err(status) => return status };
     let mut frame = Vec::new(); frame.push(registry_wire::ENUM_KEYS); frame.extend_from_slice(&key.remote().to_le_bytes());
-    let Some(Reply::Keys(keys)) = transact_key(&key, &frame) else { return STATUS_UNSUCCESSFUL; };
+    let keys = match crate::nt_registry_reply::keys_reply(transact_key(&key, &frame)) { Ok(keys) => keys, Err(status) => return status };
     let child_name = match crate::nt_registry_reply::enumeration_entry(&keys, index) { Ok(name) => name, Err(status) => return status };
     // Every class reports the subkey's own write time and class text, so
     // the subkey is opened for the reply; the name class names it whole.

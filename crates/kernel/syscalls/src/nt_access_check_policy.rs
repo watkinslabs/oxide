@@ -16,6 +16,10 @@
 pub const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 /// The token argument names no object.
 pub const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
+/// The descriptor carries a revision other than the one defined.
+pub const STATUS_UNKNOWN_REVISION: u64 = 0xc000_0058;
+/// `SECURITY_DESCRIPTOR_REVISION`.
+pub const SECURITY_DESCRIPTOR_REVISION: u8 = 1;
 
 /// The eight argument words, in their declared positions.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -31,14 +35,20 @@ pub struct Args {
 }
 
 /// The status the argument ladder answers with, or `None` when every argument
-/// is one the service can act on. `descriptor_readable` reports whether a
-/// descriptor of the minimum size could be read at the descriptor argument;
-/// a caller that passed none never has one.
+/// is one the service can act on. `header` is the descriptor's first four
+/// bytes (revision, padding, control) when they could be read at the
+/// descriptor argument; a caller that passed none never has them. Either
+/// form is admitted, self-relative or absolute: only the revision is judged
+/// here, the rest when the descriptor is captured.
 /// # C: O(1)
-pub fn refusal(args: Args, descriptor_readable: bool) -> Option<u64> {
+pub fn refusal(args: Args, header: Option<[u8; 4]>) -> Option<u64> {
     if args.privileges == 0 || args.return_length == 0 { return Some(STATUS_ACCESS_VIOLATION); }
     if args.mapping == 0 { return Some(STATUS_ACCESS_VIOLATION); }
-    if !descriptor_readable { return Some(STATUS_ACCESS_VIOLATION); }
+    match header {
+        None => return Some(STATUS_ACCESS_VIOLATION),
+        Some(header) if header[0] != SECURITY_DESCRIPTOR_REVISION => return Some(STATUS_UNKNOWN_REVISION),
+        Some(_) => {}
+    }
     if args.token == 0 { return Some(STATUS_INVALID_HANDLE); }
     if args.granted == 0 || args.access_status == 0 { return Some(STATUS_ACCESS_VIOLATION); }
     None

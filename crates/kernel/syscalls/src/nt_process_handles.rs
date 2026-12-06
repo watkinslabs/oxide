@@ -9,7 +9,6 @@ const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_NO_MEMORY: u64 = 0xc000_0017;
 const STATUS_INVALID_CID: u64 = 0xc000_000b;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-pub(crate) use crate::nt_access::SYNCHRONIZE;
 const PROCESS_TERMINATE: u32 = 0x0000_0001;
 pub(crate) const PROCESS_CREATE_THREAD: u32 = 0x0000_0002;
 pub(crate) const PROCESS_VM_OPERATION: u32 = 0x0000_0008;
@@ -98,7 +97,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let object = if thread { sched::nt_object::thread_object(&task) } else { sched::nt_object::process_object(&task) };
     let sd = object.security().and_then(|cell| cell.get());
     let effective = || crate::nt_named_object::caller_subject(crate::nt_named_create::Acting::Effective);
-    let access = match crate::nt_process_policy::process_granted_access(desired_access, type_access, SYNCHRONIZE, sd.as_deref(), &effective) { Ok(access) => access, Err(status) => return Some(status) };
+    let access = match crate::nt_process_policy::process_granted_access(desired_access, type_access, sd.as_deref(), &effective) { Ok(access) => access, Err(status) => return Some(status) };
     let Some(native) = table.insert(object, access) else { return Some(STATUS_NO_MEMORY); };
     let _ = table.set_flags(native, crate::nt_named_create::handle_flags(attribute_word(attributes)));
     if uaccess::put_user_u64(handle.as_u64(), u64::from(native.raw())).is_err() {

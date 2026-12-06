@@ -218,15 +218,36 @@ fn process_and_thread_all_access_carry_every_specific_bit() {
     const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
     const THREAD_RESUME: u32 = 0x1000;
     for right in [THREAD_SET_LIMITED_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, THREAD_RESUME, THREAD_ALL_ACCESS] {
-        assert_eq!(crate::nt_process_policy::process_granted_access(right, &THREAD, SYNCHRONIZE, None, &nobody), Ok(right | SYNCHRONIZE));
+        assert_eq!(crate::nt_process_policy::process_granted_access(right, &THREAD, None, &nobody), Ok(right));
     }
     // Process rights above the low twelve bits: set-limited-information.
     const PROCESS_SET_LIMITED_INFORMATION: u32 = 0x2000;
-    assert!(crate::nt_process_policy::process_granted_access(PROCESS_SET_LIMITED_INFORMATION, &PROCESS, SYNCHRONIZE, None, &nobody).is_ok());
+    assert!(crate::nt_process_policy::process_granted_access(PROCESS_SET_LIMITED_INFORMATION, &PROCESS, None, &nobody).is_ok());
     // A generic right maps through the type's mapping.
-    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_ALL, &THREAD, SYNCHRONIZE, None, &nobody), Ok(THREAD_ALL_ACCESS));
-    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_READ, &THREAD, SYNCHRONIZE, None, &nobody),
-        Ok(STANDARD_RIGHTS_READ | THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT | SYNCHRONIZE));
+    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_ALL, &THREAD, None, &nobody), Ok(THREAD_ALL_ACCESS));
+    assert_eq!(crate::nt_process_policy::process_granted_access(GENERIC_READ, &THREAD, None, &nobody),
+        Ok(STANDARD_RIGHTS_READ | THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION | THREAD_GET_CONTEXT));
+}
+
+/// A process or thread grant carries the limited form of a full query or
+/// set right, and a process grant of both memory-write rights carries
+/// limited query; the implication applies to a mapped generic right, to a
+/// duplicate's request, and to an access-checked open alike.
+#[test]
+fn process_and_thread_grants_carry_their_implied_limited_rights() {
+    assert_eq!(PROCESS.map(PROCESS_VM_OPERATION | PROCESS_VM_WRITE), PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_QUERY_LIMITED_INFORMATION);
+    assert_eq!(PROCESS.map(PROCESS_VM_OPERATION), PROCESS_VM_OPERATION);
+    assert_eq!(PROCESS.map(PROCESS_VM_WRITE), PROCESS_VM_WRITE);
+    assert_eq!(PROCESS.map(PROCESS_QUERY_INFORMATION), PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION);
+    assert_eq!(PROCESS.map(PROCESS_SET_INFORMATION), PROCESS_SET_INFORMATION | PROCESS_SET_LIMITED_INFORMATION);
+    assert_eq!(THREAD.map(THREAD_SET_INFORMATION), THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION);
+    assert_eq!(crate::nt_duplicate_policy::requested_access(&PROCESS, PROCESS_VM_OPERATION | PROCESS_VM_WRITE),
+        PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_QUERY_LIMITED_INFORMATION);
+    // Under a descriptor the check maps the same way and keeps the maximum
+    // request for the check itself.
+    let sd = ntsec::Descriptor { control: 0, owner: Some(nobody().user), group: Some(nobody().user), sacl: None, dacl: None };
+    assert_eq!(checked_access(&PROCESS, PROCESS_QUERY_INFORMATION, Some(&sd), &nobody), Ok(PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION));
+    assert_eq!(mapping(&PROCESS).read & PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION);
 }
 
 /// A handle created without an access check records every right of the type

@@ -190,3 +190,18 @@ fn class_text_and_write_time_are_reported() {
     assert_eq!(full.result_len(), 44 + 6);
     assert_eq!(&key_record(KeyClass::Basic, &NAME, &facts).bytes()[0..8], &0x01d9_0000_1234_5678u64.to_le_bytes());
 }
+
+/// An enumeration through a deleted key reports the deletion, not a generic
+/// failure; a lost exchange is the generic failure.
+#[test]
+fn enumeration_refusal_keeps_the_service_status() {
+    const STATUS_KEY_DELETED: u64 = 0xc000_017c;
+    const STATUS_ACCESS_DENIED: u64 = 0xc000_0022;
+    const STATUS_UNSUCCESSFUL: u64 = 0xc000_0001;
+    assert_eq!(keys_reply(Some(crate::nt_registry_frames::Reply::Failure(syscall::registry_wire::ERROR_DELETED))), Err(STATUS_KEY_DELETED));
+    assert_eq!(values_reply(Some(crate::nt_registry_frames::Reply::Failure(syscall::registry_wire::ERROR_DELETED))), Err(STATUS_KEY_DELETED));
+    assert_eq!(values_reply(Some(crate::nt_registry_frames::Reply::Failure(syscall::registry_wire::ERROR_ACCESS_DENIED))), Err(STATUS_ACCESS_DENIED));
+    assert_eq!(keys_reply(None), Err(STATUS_UNSUCCESSFUL));
+    assert_eq!(keys_reply(Some(crate::nt_registry_frames::Reply::Success)), Err(STATUS_UNSUCCESSFUL));
+    assert_eq!(keys_reply(Some(crate::nt_registry_frames::Reply::Keys(alloc::vec![syscall::registry_name::Name::from("a")]))), Ok(alloc::vec![syscall::registry_name::Name::from("a")]));
+}

@@ -83,3 +83,15 @@ fn cancellation_and_notification_remove_only_the_selected_watch() {
     assert!(key.notify(10)); assert!(!key.notify(10));
     assert_eq!(*log.lock().unwrap(), [(9, 0xc000_0120), (10, 0)]);
 }
+
+/// A notification outlives the thread that asked for it: the issuer's exit
+/// cancels nothing; an explicit cancel by the same thread still does.
+#[test]
+fn a_watch_outlives_its_issuing_thread() {
+    let log = Arc::new(Mutex::new(Vec::new())); let key = key(&log);
+    watch(&key, &log, 11, IoOwner { pid: 1, tid: 2, io_status: 4, port_bound: false });
+    assert!(!key.cancel(IoCancel::ThreadExit { pid: 1, tid: 2 }, 0xc000_0120));
+    assert!(log.lock().unwrap().is_empty());
+    assert!(key.notify(11));
+    assert_eq!(*log.lock().unwrap(), [(11, 0)]);
+}

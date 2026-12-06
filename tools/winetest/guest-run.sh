@@ -17,9 +17,15 @@ while [ "$i" -lt "$SESSION_WAIT" ]; do
 done
 if [ "$#" -eq 1 ]; then
     uid=$(stat -c %u /proc/"$1"); gid=$(stat -c %g /proc/"$1")
-    RUNAS="nsenter --target $1 --env --setuid $uid --setgid $gid"
+    # The session's full credentials, supplementary groups included: the NT
+    # token is derived from them (a wheel member holds Administrators), so
+    # dropping them would run every unit as a standard user the session is
+    # not. nsenter --setgid clears the supplementary groups; setpriv sets them.
+    groups=$(awk '/^Groups:/ { $1 = ""; sub(/^ /, ""); gsub(/ /, ","); print }' /proc/"$1"/status)
+    if [ -n "$groups" ]; then grp="--groups $groups"; else grp="--clear-groups"; fi
+    RUNAS="nsenter --target $1 --env setpriv --reuid $uid --regid $gid $grp --"
     chown -R "$uid:$gid" "$W"
-    echo "session gnome-shell pid=$1 uid=$uid" > "$O/session.txt"
+    echo "session gnome-shell pid=$1 uid=$uid gid=$gid groups=$groups" > "$O/session.txt"
 else
     RUNAS=""
     echo "session none (root, no display)" > "$O/session.txt"
