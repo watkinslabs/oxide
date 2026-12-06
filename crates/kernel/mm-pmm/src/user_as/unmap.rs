@@ -26,21 +26,24 @@ struct Zap<'a> {
     vma: &'a vmm::Vma,
     hhdm: u64,
     step: u64,
+    end: u64,
     first: u64,
     last: u64,
 }
 
 impl GatherOps<Retired> for Zap<'_> {
     fn tear_leaf(&mut self, va: u64) -> Option<Retired> {
-        use hal::pt_walker::take_leaf_if;
+        use hal::pt_walker::take_leaf_step_if;
         let _pt = self.mm.lock_page_table();
         #[cfg(feature = "debug-syscost")]
         let started = crate::unmapcost::now_ns();
         // SAFETY: zap_range holds the mmap writer, this guard excludes PTE
         // writers and the target root stays live through the entire batch.
-        let taken = unsafe { take_leaf_if::<Walker>(self.mm.root_pa(), va, self.hhdm, |raw, _|
+        let step = unsafe { take_leaf_step_if::<Walker>(self.mm.root_pa(), va, self.end, self.hhdm, |raw, _|
             Walker::is_valid(raw) || Walker::unpack_swap_entry(raw).is_some() ||
             Walker::unpack_migration_entry(raw).is_some() || Walker::unpack_pte_marker(raw).is_some()) };
+        self.step = step.next_va - va;
+        let taken = step.removed;
         #[cfg(feature = "debug-syscost")]
         crate::unmapcost::walk(started, taken.is_some());
         let (raw, level) = taken?;
@@ -111,9 +114,9 @@ impl GatherOps<Retired> for Zap<'_> {
 }
 
 /// Clear leaves in a validated span while the caller holds the target mmap writer.
-/// # C: O(mapped pages + invalidations)
+/// # C: O(page-table nodes + mapped leaves + invalidations)
 pub fn zap_vma_leaves(mm: &AddressSpace, vma: &vmm::Vma, span: core::ops::Range<u64>) {
-    let mut ops = Zap { mm, vma, hhdm: hhdm_offset(), step: 0, first: u64::MAX, last: 0 };
+    let mut ops = Zap { mm, vma, hhdm: hhdm_offset(), step: 0, end: span.end, first: u64::MAX, last: 0 };
     let mut gather = TlbGather::new(mm.cpumask_full());
     let mut va = span.start;
     while va < span.end {
