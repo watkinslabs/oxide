@@ -152,7 +152,8 @@ impl UnixPair {
         // lock is dropped. Writers may move the Vec header in the deque but do
         // not move or mutate its allocation, so the payload pointer stays live.
         let owned = if ring_off == 0 {
-            g.owned.front().filter(|chunk| take != 0 && take <= chunk.len())
+            g.records.front().and_then(|record| record.owned.as_ref())
+                .filter(|chunk| take != 0 && take <= chunk.len())
                 .map(|chunk| (chunk.as_ptr(), take))
         } else { None };
         // Reserve the fallback snapshot while only the sleepable receive gate

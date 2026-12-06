@@ -148,7 +148,7 @@ impl UnixPair {
         // this record; receive coalescing compares records directly and never
         // derives a missing boundary from the record that came before it.
         let off = g.produced;
-        g.records.push_back(StreamRecord { off, rights, cred: sender_cred });
+        g.records.push_back(StreamRecord { off, rights, cred: sender_cred, owned: None });
         if oob { g.oob = Some(g.produced); }
         if let Some(payload) = owned {
             debug_assert_eq!(take, data_len);

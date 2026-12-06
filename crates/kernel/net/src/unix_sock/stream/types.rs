@@ -66,6 +66,9 @@ pub struct StreamRecord {
     pub off: u64,
     pub rights: GcRights,
     pub cred: Option<crate::unix_sock::MsgCred>,
+    /// Transferred send payload. `None` only for a borrowed/partial write or
+    /// after receive consumed these bytes but still needs the record metadata.
+    pub owned: Option<Vec<u8>>,
 }
 
 /// One directional byte queue plus one inline metadata record per write.
@@ -73,10 +76,8 @@ pub struct StreamRecord {
 /// `owned`, while a borrowed kernel slice is copied into `buf`. `records` is the
 /// canonical owner of write boundaries, sender identity and SCM_RIGHTS.
 pub struct UnixRing {
-    /// Owned payload chunks are the Rust equivalent of Linux receive-queue
-    /// skbs. They precede the legacy byte buffer and avoid a second payload
-    /// copy when the imported allocation can be transferred wholesale.
-    pub owned: VecDeque<Vec<u8>>,
+    /// Bytes held by `records[].owned`. Owned records precede the compatibility
+    /// buffer because an owned write falls back while `buf` is non-empty.
     pub owned_len: usize,
     pub buf: VecDeque<u8>,
     pub closed_writer: bool,
@@ -101,7 +102,6 @@ impl UnixRing {
     /// # C: O(1)
     pub(super) fn new() -> Self {
         Self {
-            owned: VecDeque::new(),
             owned_len: 0,
             buf: VecDeque::new(),
             closed_writer: false,
@@ -129,7 +129,9 @@ impl UnixRing {
     pub fn append_owned(&mut self, data: Vec<u8>) {
         debug_assert!(self.buf.is_empty());
         self.owned_len += data.len();
-        self.owned.push_back(data);
+        let record = self.records.back_mut().expect("owned payload requires its write record");
+        debug_assert!(record.owned.is_none());
+        record.owned = Some(data);
     }
 
     /// # C: O(data.len())
@@ -138,7 +140,7 @@ impl UnixRing {
     /// Copy a logical queue range into `out`. # C: O(offset + len)
     pub fn copy_range(&self, mut offset: usize, len: usize, out: &mut Vec<u8>) {
         let mut left = len;
-        for chunk in &self.owned {
+        for chunk in self.records.iter().filter_map(|record| record.owned.as_ref()) {
             if left == 0 { return; }
             if offset >= chunk.len() { offset -= chunk.len(); continue; }
             let take = core::cmp::min(left, chunk.len() - offset);
@@ -159,11 +161,12 @@ impl UnixRing {
 
     /// Remove the logical prefix of the queue. # C: O(number of chunks + len)
     pub fn consume(&mut self, mut count: usize) {
-        while count != 0 {
-            let Some(front) = self.owned.front_mut() else { break };
-            let take = core::cmp::min(count, front.len());
-            if take == front.len() { self.owned.pop_front(); }
-            else { front.drain(..take); }
+        for record in &mut self.records {
+            if count == 0 { break; }
+            let Some(chunk) = record.owned.as_mut() else { continue };
+            let take = core::cmp::min(count, chunk.len());
+            if take == chunk.len() { record.owned = None; }
+            else { chunk.drain(..take); }
             self.owned_len -= take;
             count -= take;
         }
@@ -172,11 +175,15 @@ impl UnixRing {
     }
 
     /// # C: O(number of chunks)
-    pub fn clear_data(&mut self) { self.owned.clear(); self.owned_len = 0; self.buf.clear(); }
+    pub fn clear_data(&mut self) {
+        for record in &mut self.records { record.owned = None; }
+        self.owned_len = 0;
+        self.buf.clear();
+    }
 
     /// # C: O(number of chunks)
     pub fn byte_at(&self, mut index: usize) -> Option<u8> {
-        for chunk in &self.owned {
+        for chunk in self.records.iter().filter_map(|record| record.owned.as_ref()) {
             if index < chunk.len() { return Some(chunk[index]); }
             index -= chunk.len();
         }
