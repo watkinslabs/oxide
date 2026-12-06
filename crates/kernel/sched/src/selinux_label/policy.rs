@@ -9,6 +9,7 @@
 use selinux::sidtab::Sid;
 use selinux::uapi::classmap::{class_by_name, perm_bit};
 use selinux_runtime::check::has_perm_noaudit;
+use selinux::Engine;
 use syscall::errno::Errno;
 
 /// Class of a process acting as a subject.

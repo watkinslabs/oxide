@@ -9,6 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use selinux::sidtab::Sid;
+use selinux::Engine;
 use selinux::uapi::classmap::{class_def, perm_names};
 use selinux::Verdict;
 

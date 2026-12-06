@@ -7,7 +7,7 @@ use selinux::context::ValidContext;
 use selinux::policydb::{FsUse, Genfs, Policydb};
 use selinux::services::render::valid_context_to_string;
 use selinux::sidtab::Sid;
-use selinux::SecurityServer;
+use selinux::Engine;
 
 use crate::label::unlabeled_sid;
 
@@ -109,7 +109,7 @@ fn policy_class_value(db: &Policydb, kernel_class: u16) -> Option<u32> {
 /// `path` is the object's path within its own mount, which is what the
 /// path-prefix table is written against; a path including the mount point
 /// matches nothing.
-pub fn existing_inode_sid(srv: &mut SecurityServer, sb: &SuperblockSecurity, task_sid: Sid,
+pub fn existing_inode_sid(srv: &impl Engine, sb: &SuperblockSecurity, task_sid: Sid,
                           class: u16, xattr: Option<&str>, path: Option<&str>) -> Sid
 {
     let genfs = match sb.behavior {
@@ -147,7 +147,7 @@ pub fn new_inode_plan(behavior: FsUse, staged: Option<Sid>) -> NewInodePlan {
 /// "a file called `shadow` created here is `shadow_t`" — and dropping the name
 /// silently answers with the directory's ordinary transition instead, which
 /// looks right and labels every such file wrong.
-pub fn new_inode_sid(srv: &mut SecurityServer, sb: &SuperblockSecurity, staged: Option<Sid>,
+pub fn new_inode_sid(srv: &impl Engine, sb: &SuperblockSecurity, staged: Option<Sid>,
                      task_sid: Sid, dir_sid: Sid, class: u16, name: Option<&str>) -> Sid
 {
     match new_inode_plan(sb.behavior, staged) {

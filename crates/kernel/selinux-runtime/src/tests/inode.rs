@@ -10,7 +10,7 @@ use selinux::policydb::sections::{Genfs, GenfsPath};
 use selinux::policydb::FsUse;
 use selinux::sidtab::Sid;
 use selinux::uapi::classmap::class_by_name;
-use selinux::{BootConfig, SecurityServer};
+use selinux::{BootConfig, Engine, SecurityServer};
 
 #[cfg(test)]
 extern crate std;

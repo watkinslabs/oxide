@@ -6,6 +6,7 @@
 // that are gone.
 
 use selinux::sidtab::Sid;
+use selinux::Engine;
 use selinux::uapi::classmap::class_by_name;
 use selinux::uapi::initsid::InitSid;
 

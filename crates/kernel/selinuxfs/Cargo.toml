@@ -15,6 +15,7 @@ netlink         = { path = "../netlink" }
 pmm             = { path = "../mm-pmm" }
 selinux         = { path = "../selinux" }
 selinux-runtime = { path = "../selinux-runtime" }
+sched           = { path = "../sched" }
 sync            = { path = "../../shared/sync" }
 vfs             = { path = "../vfs" }
 

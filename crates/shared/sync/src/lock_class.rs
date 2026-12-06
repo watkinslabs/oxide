@@ -274,8 +274,9 @@ decl_lock_class! {
     // lock, so the only nested tracked acquisition is the ascending CSPRNG
     // leaf.
     FscryptDummy = 146,
-    // Loaded mandatory-access-control policy, SID table, decision cache and
-    // enforcement state (`selinux::SecurityServer`). Ranked above every
+    // Mandatory-access-control SID table, decision cache and enforcement
+    // state (`selinux-runtime::live`; the policy itself is RCU-published and
+    // takes no lock to read). Never nested within one another. Ranked above every
     // subsystem lock a check can be taken under — inode, dentry, mount, fd
     // table, task list, socket — because a permission check happens deep
     // inside those paths with their locks already held. Ranked below the

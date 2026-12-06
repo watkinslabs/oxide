@@ -2555,6 +2555,7 @@ dependencies = [
  "kernfs",
  "netlink",
  "pmm",
+ "sched",
  "selinux",
  "selinux-runtime",
  "sync",

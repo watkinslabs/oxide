@@ -1,9 +1,9 @@
 // The node handlers' operations over the live security server.
 //
 // The one server lives in `selinux-runtime`; this is a view of it, not a
-// second copy. Each operation takes and releases the server lock on its own
-// rather than holding it across a handler, because the permission check that
-// gates a write takes the same lock.
+// second copy. Reads run in the runtime's RCU read-side sections and never
+// wait on a writer; loads and boolean writes go through the one policy writer
+// under the sleeping writer lock (`writer`).
 //
 // The policy IMAGE is the one thing kept here: the engine consumes an image
 // and retains only what it parsed, while the `policy` node must hand back the
@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 
 use selinux::avc::{AvDecision, CacheStats};
 use selinux::sidtab::HashStats;
+use selinux::Engine;
 use sync::{SecurityPolicy as LockClass, Spinlock};
 use vfs::{KResult, VfsError};
 
@@ -52,13 +53,13 @@ impl PolicyOps for KernelOps {
 
     /// # C: O(1)
     fn enforcing(&self) -> bool {
-        selinux_runtime::with(|s| s.enforcing().refuses()).unwrap_or(false)
+        selinux_runtime::security_state().is_some_and(|s| s.enforcing.refuses())
     }
 
     /// # C: O(1)
     fn set_enforcing(&mut self, on: bool) -> KResult<()> {
         let mode = if on { selinux::Enforcing::Enforcing } else { selinux::Enforcing::Permissive };
-        match selinux_runtime::with(|s| s.set_enforcing(mode)) {
+        match selinux_runtime::set_enforcing(mode) {
             Some(Ok(())) => {
                 crate::nodes::stats::refresh_status_page();
                 Ok(())
@@ -73,16 +74,12 @@ impl PolicyOps for KernelOps {
 
     /// # C: O(image)
     fn load_policy(&mut self, image: &[u8]) -> KResult<()> {
-        // Parse BEFORE taking the server lock. A distribution policy is
-        // megabytes and expands into hundreds of thousands of rules; doing
-        // that with the lock held disables preemption for the whole parse, and
-        // an allocation that large can reach the block layer. The result is a
-        // sleep under a spinlock on every policy load, which the scheduler
-        // reports as a violation and which no hosted test can see.
+        // Parse before taking the writer lock: a distribution policy is
+        // megabytes and the parse touches nothing live.
         let staged = selinux::StagedPolicy::parse(image).map_err(engine_error)?;
-        // Same reason: copy the image before taking ITS lock, not under it.
+        // Copy the image before taking ITS spinlock, not under it.
         let retained = image.to_vec();
-        match selinux_runtime::with(|s| s.install_policy(staged)) {
+        match crate::writer::with_writer(|w| w.load(staged)) {
             Some(Ok(())) => {}
             Some(Err(e)) => return Err(engine_error(e)),
             None => return Err(VfsError::Einval),
@@ -111,24 +108,24 @@ impl PolicyOps for KernelOps {
 
     /// # C: O(booleans)
     fn bool_value(&self, name: &str) -> Option<(bool, bool)> {
-        selinux_runtime::with(|s| {
-            let index = s.bool_index(name)?;
-            s.get_bool(index)
+        crate::writer::with_writer(|w| {
+            let index = w.bool_index(name)?;
+            w.bool_value(index)
         }).flatten()
     }
 
     /// # C: O(booleans)
     fn set_bool_pending(&mut self, name: &str, value: bool) -> KResult<()> {
-        let done = selinux_runtime::with(|s| {
-            let Some(index) = s.bool_index(name) else { return Err(VfsError::Einval) };
-            s.set_bool_pending(index, value).map_err(engine_error)
+        let done = crate::writer::with_writer(|w| {
+            let Some(index) = w.bool_index(name) else { return Err(VfsError::Einval) };
+            w.set_bool_pending(index, value).map_err(engine_error)
         });
         done.unwrap_or(Err(VfsError::Einval))
     }
 
     /// # C: O(conditional rules)
     fn commit_bools(&mut self) -> KResult<()> {
-        let result = selinux_runtime::with(|s| s.commit_bools().map_err(engine_error))
+        let result = crate::writer::with_writer(|w| w.commit_bools().map_err(engine_error))
             .unwrap_or(Err(VfsError::Einval));
         if result.is_ok() { crate::nodes::stats::refresh_status_page(); }
         result
@@ -185,36 +182,35 @@ impl PolicyOps for KernelOps {
 
     /// # C: O(1)
     fn cache_threshold(&self) -> u32 {
-        selinux_runtime::with(|s| s.avc().threshold()).unwrap_or(0)
+        selinux_runtime::with(|s| s.avc_threshold()).unwrap_or(0)
     }
 
     /// # C: O(1)
     fn set_cache_threshold(&mut self, n: u32) {
-        selinux_runtime::with(|s| s.avc_mut().set_threshold(n));
+        selinux_runtime::with(|s| s.set_avc_threshold(n));
     }
 
     /// # C: O(slots)
     fn avc_hash_stats(&self) -> HashStats {
-        selinux_runtime::with(|s| s.avc().hash_stats()).unwrap_or(HashStats {
+        selinux_runtime::with(|s| s.avc_hash_stats()).unwrap_or(HashStats {
             entries: 0, buckets: 0, used_buckets: 0, longest_chain: 0 })
     }
 
     /// # C: O(1)
     fn avc_cache_stats(&self) -> CacheStats {
-        selinux_runtime::with(|s| s.avc().stats()).unwrap_or_default()
+        selinux_runtime::with(|s| s.avc_stats()).unwrap_or_default()
     }
 
     /// # C: O(buckets)
     fn sidtab_hash_stats(&self) -> HashStats {
         let empty = HashStats { entries: 0, buckets: 0, used_buckets: 0, longest_chain: 0 };
-        selinux_runtime::with(|s| s.sidtab().map(|t| t.hash_stats()).unwrap_or(empty))
-            .unwrap_or(empty)
+        selinux_runtime::with(|s| s.sidtab_hash_stats()).flatten().unwrap_or(empty)
     }
 
     /// # C: O(1)
     fn facts(&self) -> PolicyFacts {
         selinux_runtime::with(|s| {
-            let state = *s.state();
+            let state = s.state();
             let (mls, reject_unknown, deny_unknown) = match s.policy() {
                 Some(db) => (db.mls, db.reject_unknown, !db.allow_unknown),
                 None => (false, false, false),
