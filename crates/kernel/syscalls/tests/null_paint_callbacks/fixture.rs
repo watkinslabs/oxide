@@ -19,8 +19,8 @@ pub mod thread_group{pub struct ThreadGroup;}
 impl Task{pub fn is_nt_personality(&self)->bool{true}}
 pub mod live{
     #[derive(Default)]pub struct WaitList;
-    impl WaitList{pub fn wake_all(&self){}}
-    pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}
+    impl WaitList{pub(crate) fn wake_all(&self){}}
+    pub(crate) fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]enum Event{Nc,Erase,Retain,Copy,DeleteDc,DeleteRegion}
 #[derive(Default)]struct Env{task:Option<Task>,sent:Vec<u32>,events:Vec<Event>,copies:Vec<(u64,Vec<u8>)>,milestones:usize}

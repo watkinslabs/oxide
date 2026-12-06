@@ -22,7 +22,7 @@ mod sched{
     pub mod live{
         use super::*;
         #[derive(Default)]pub struct WaitList;
-        impl WaitList{pub fn wake_all(&self){}}
+        impl WaitList{pub(crate) fn wake_all(&self){}}
         pub fn current()->Option<Arc<Task>>{CURRENT.with(|c|c.borrow().clone())}
         pub unsafe fn wait_event_interruptible_until(_: &Arc<Wait>,_:u64,_:impl Fn()->u64,mut ready:impl FnMut()->bool)->task::WaitOutcome{
             assert!(crate::nt_window::GUI.unlocked(),"GetMessage waited with GUI locked");

@@ -33,12 +33,12 @@ mod nt_window {
     pub const STATUS_PENDING: u64 = 0x103;
     pub struct HostedWindows(Mutex<WindowManager>);
     impl HostedWindows {
-        pub fn new(mut state: WindowManager) -> Self {
+        pub(crate) fn new(mut state: WindowManager) -> Self {
             state.enter_process(1);
             state.enter_thread(live::current().map(|task| task.tid as u64));
             Self(Mutex::new(state))
         }
-        pub fn lock(&self) -> MutexGuard<'_, WindowManager> {
+        pub(crate) fn lock(&self) -> MutexGuard<'_, WindowManager> {
             let mut state = self.0.lock().unwrap();
             state.enter_process(1);
             state.enter_thread(live::current().map(|task| task.tid as u64));

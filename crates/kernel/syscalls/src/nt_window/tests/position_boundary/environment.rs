@@ -6,8 +6,8 @@ pub mod thread_group {pub struct ThreadGroup;}
 impl Task {pub fn is_nt_personality(&self)->bool{true}}
 pub mod live {
     #[derive(Default)]pub struct WaitList;
-    impl WaitList{pub fn wake_all(&self){}}
-    pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}
+    impl WaitList{pub(crate) fn wake_all(&self){}}
+    pub(crate) fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}
 }
 /// One window-procedure call: the message and the kernel record as handed.
 #[derive(Clone,Debug)]pub struct Call{pub hwnd:u64,pub message:u32,pub wparam:u64,pub bytes:Vec<u8>}

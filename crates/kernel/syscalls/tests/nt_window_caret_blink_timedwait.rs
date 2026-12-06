@@ -40,7 +40,7 @@ mod nt_window {
     pub struct HostedWindows(Mutex<ipc::win32_window::WindowManager>);
     impl HostedWindows {
         pub(crate) fn new(manager: ipc::win32_window::WindowManager) -> Self { Self(Mutex::new(manager)) }
-        pub fn lock(&self) -> std::sync::MutexGuard<'_, ipc::win32_window::WindowManager> {
+        pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, ipc::win32_window::WindowManager> {
             let mut state = self.0.lock().unwrap();
             state.enter_process(1);
             state.enter_thread(Some(41));

@@ -11,8 +11,8 @@ pub mod thread_group{pub struct ThreadGroup;}
 impl Task{pub fn is_nt_personality(&self)->bool{true}}
 pub mod live{
     #[derive(Default)]pub struct WaitList;
-    impl WaitList{pub fn wake_all(&self){}}
-    pub fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}
+    impl WaitList{pub(crate) fn wake_all(&self){}}
+    pub(crate) fn current()->Option<super::Task>{super::ENV.with(|e|e.borrow().task.clone())}
 }
 #[derive(Default)]struct Env{task:Option<Task>,pending:Option<(paint_callbacks::Resources,paint_prepare::Prepared)>,bytes:Vec<u8>,copy_fault:bool,
     messages:Vec<(u64,u32,u64)>,fail_send:bool,milestones:usize,immediate:Option<u64>,deletions:Vec<u32>}

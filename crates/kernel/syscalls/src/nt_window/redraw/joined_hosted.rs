@@ -68,8 +68,8 @@ thread_local!{static DEADLINE:Cell<Option<std::time::Instant>>=const{Cell::new(N
 pub mod live {
     use super::*;
     pub struct WaitList;
-    impl WaitList {pub fn wake_all(&self){}}
-    pub fn current()->Option<&'static Task>{CURRENT.with(Cell::get)}
+    impl WaitList {pub(crate) fn wake_all(&self){}}
+    pub(crate) fn current()->Option<&'static Task>{CURRENT.with(Cell::get)}
     pub unsafe fn wait_event_uninterruptible(_: &WaitList,ready:impl Fn()->bool){
         assert!(std::time::Instant::now()<DEADLINE.with(|d|d.get().unwrap()),"hosted GUI wait made no progress");
         let end=std::time::Instant::now()+std::time::Duration::from_secs(5);
@@ -98,10 +98,10 @@ mod winproc {
         #[derive(Clone,Debug,Default,Eq,PartialEq)]
         pub struct Marshalled{pub bytes:alloc::vec::Vec<u8>,pub reply:usize,pub extra:Option<alloc::vec::Vec<u8>>,pub ansi:bool}
         #[derive(Clone,Debug,Eq,PartialEq)]pub enum Marshal{Plain,Packed(Marshalled)}
-        pub fn marshal(_: &mut super::UserMemory,_:u32,_:u64,_:u64,_:bool,_:impl FnOnce(u32)->u64)->Result<Marshal,()>{Ok(Marshal::Plain)}
-        pub fn unmarshal(_: &mut super::UserMemory,_:&Marshalled,_:&mut[u8],_:u64,_:u32,_:u64,_:u64)->bool{true}
+        pub(crate) fn marshal(_: &mut super::UserMemory,_:u32,_:u64,_:u64,_:bool,_:impl FnOnce(u32)->u64)->Result<Marshal,()>{Ok(Marshal::Plain)}
+        pub(crate) fn unmarshal(_: &mut super::UserMemory,_:&Marshalled,_:&mut[u8],_:u64,_:u32,_:u64,_:u64)->bool{true}
     }
-    pub fn call_packed(_:u64,_:u32,_:u64,_:&[u8],_:usize,_:Option<&[u8]>,_:bool)->(u64,alloc::vec::Vec<u8>){
+    pub(crate) fn call_packed(_:u64,_:u32,_:u64,_:&[u8],_:usize,_:Option<&[u8]>,_:bool)->(u64,alloc::vec::Vec<u8>){
         unreachable!("the joined redraw fixture has one process")
     }
     #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum MessageType{Unicode,OtherProcess}
