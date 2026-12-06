@@ -32,8 +32,20 @@ pub enum IoplAction {
 ///    dropped privilege can still give them back.
 /// # C: O(1)
 pub fn ioperm_check(from: u64, num: u64, turn_on: bool, capable: bool) -> Result<(), Errno> {
+    ioperm_range(from, num)?;
+    ioperm_privilege(turn_on, capable)
+}
+
+/// Scalar range rung, separated so syscall entry can reject before resolving
+/// the current task or running an LSM-aware capability check. # C: O(1)
+pub fn ioperm_range(from: u64, num: u64) -> Result<(), Errno> {
     let end = from.wrapping_add(num);
     if end <= from || end > IO_BITMAP_BITS { return Err(Errno::Einval); }
+    Ok(())
+}
+
+/// Privilege rung after [`ioperm_range`] succeeds. # C: O(1)
+pub fn ioperm_privilege(turn_on: bool, capable: bool) -> Result<(), Errno> {
     if turn_on && !capable { return Err(Errno::Eperm); }
     Ok(())
 }
@@ -48,8 +60,17 @@ pub fn ioperm_check(from: u64, num: u64, turn_on: bool, capable: bool) -> Result
 ///    LOWERING it never does.
 /// # C: O(1)
 pub fn iopl_check(level: u32, old: u8, capable: bool) -> Result<IoplAction, Errno> {
-    if level > IOPL_MAX { return Err(Errno::Einval); }
-    if level == old as u32 { return Ok(IoplAction::Unchanged); }
-    if level > old as u32 && !capable { return Err(Errno::Eperm); }
-    Ok(IoplAction::Set(level as u8))
+    iopl_transition(iopl_level(level)?, old, capable)
+}
+
+/// Scalar level rung, separated from task state and privilege. # C: O(1)
+pub fn iopl_level(level: u32) -> Result<u8, Errno> {
+    if level > IOPL_MAX { Err(Errno::Einval) } else { Ok(level as u8) }
+}
+
+/// State/privilege rungs after [`iopl_level`] succeeds. # C: O(1)
+pub fn iopl_transition(level: u8, old: u8, capable: bool) -> Result<IoplAction, Errno> {
+    if level == old { return Ok(IoplAction::Unchanged); }
+    if level > old && !capable { return Err(Errno::Eperm); }
+    Ok(IoplAction::Set(level))
 }

@@ -22,11 +22,12 @@ use crate::pkey;
 /// # C: O(1)
 /// # Lk: mm pkey map acquired
 pub fn sys_pkey_alloc(args: &SyscallArgs) -> i64 {
+    if let Err(e) = pkey::pkey_alloc_args(&pkey::ARCH, args.a0, args.a1) { return errno(e); }
     let cur = match sched::live::current() { Some(c) => c, None => return errno(Errno::Einval) };
     // SAFETY: mm slot single-mutator per `13§5`; the Arc clone keeps this mm alive across the pkey-map update below.
     let mm = match unsafe { cur.mm_ref() } { Some(m) => m.clone(), None => return errno(Errno::Einval) };
     let abi = pkey::with_mm(pkey::ARCH, mm.pkeys().arch());
-    let r = mm.update_pkey_allocation(|st| pkey::pkey_alloc(&abi, st, args.a0, args.a1));
+    let r = mm.update_pkey_allocation(|st| pkey::pkey_alloc_after_args(&abi, st));
     let key = match r { Ok(key) => key, Err(e) => return errno(e) };
     let rights = pkey_access_rights(key as u16, args.a1);
     sched::pkey_rights::write_live(rights);

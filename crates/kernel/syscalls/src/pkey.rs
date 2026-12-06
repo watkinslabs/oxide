@@ -96,9 +96,15 @@ pub const fn with_mm(a: PkeyAbi, mm: PkeyArch) -> PkeyAbi { PkeyAbi { mm, ..a } 
 /// Validation order is Linux's: flags, then `init_val`, then the allocation
 /// attempt, then the arch install.
 /// # C: O(1)
-pub fn pkey_alloc(a: &PkeyAbi, st: &mut PkeyState, flags: u64, init_val: u64) -> Result<i32, Errno> {
+pub fn pkey_alloc_args(a: &PkeyAbi, flags: u64, init_val: u64) -> Result<(), Errno> {
     if flags != 0 { return Err(Errno::Einval); }
     if init_val & !a.access_mask != 0 { return Err(Errno::Einval); }
+    Ok(())
+}
+
+/// Remaining `pkey_alloc` work after [`pkey_alloc_args`] succeeds.
+/// # C: O(1)
+pub fn pkey_alloc_after_args(a: &PkeyAbi, st: &mut PkeyState) -> Result<i32, Errno> {
     let pkey = pkeys::mm_pkey_alloc(&a.mm, st);
     if pkey == pkeys::PKEY_ALLOC_FAILED { return Err(Errno::Enospc); }
     // A usable rights register makes the allocation visible. The syscall shim
@@ -109,6 +115,11 @@ pub fn pkey_alloc(a: &PkeyAbi, st: &mut PkeyState, flags: u64, init_val: u64) ->
     // return. Linux discards the rollback's own result and reports that error.
     let _ = pkeys::mm_pkey_free(&a.mm, st, pkey);
     Err(a.set_access_err)
+}
+
+pub fn pkey_alloc(a: &PkeyAbi, st: &mut PkeyState, flags: u64, init_val: u64) -> Result<i32, Errno> {
+    pkey_alloc_args(a, flags, init_val)?;
+    pkey_alloc_after_args(a, st)
 }
 
 /// `SYSCALL_DEFINE1(pkey_free)` — `mm_pkey_free` verbatim.

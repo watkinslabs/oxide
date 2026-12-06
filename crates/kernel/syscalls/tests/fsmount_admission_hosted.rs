@@ -8,7 +8,7 @@
 
 use syscall::errno::Errno;
 use syscalls::fsmount_abi::{
-    admit, admit_created_sb, privilege_for, warns_mandlock, FsmountCaps, Privilege,
+    admit, admit_created_sb, admit_flags, privilege_for, warns_mandlock, FsmountCaps, Privilege,
     FSMOUNT_ATTRS_VALID, FSMOUNT_CLOEXEC, FSMOUNT_NAMESPACE, MOUNT_ATTR_NOATIME,
     MOUNT_ATTR_NODIRATIME, MOUNT_ATTR_NOSYMFOLLOW, MOUNT_ATTR_RDONLY, MOUNT_ATTR_RELATIME,
     MOUNT_ATTR_STRICTATIME, MOUNT_ATTR__ATIME,
@@ -25,6 +25,7 @@ const IN_USERNS: FsmountCaps =
 fn an_unknown_flag_bit_is_einval() {
     assert_eq!(admit(0x4, 0, ALL).unwrap_err(), Errno::Einval);
     assert_eq!(admit(u64::MAX, 0, ALL).unwrap_err(), Errno::Einval);
+    assert_eq!(admit_flags(u64::MAX).unwrap_err(), Errno::Einval);
     assert!(admit(0, 0, ALL).is_ok());
     assert!(admit(FSMOUNT_CLOEXEC, 0, ALL).is_ok());
     assert!(admit(FSMOUNT_NAMESPACE, 0, ALL).is_ok());
