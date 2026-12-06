@@ -47,9 +47,11 @@ fn an_id_resolves_while_referenced_and_dies_with_the_object() {
     let pid = nt_cid::process_id(&group);
     drop(held);
     assert!(nt_cid::lookup_thread(tid).is_none(), "final release frees the thread id");
+    assert!(!nt_cid::allocated(tid), "the slot is released, not leaked");
     assert!(nt_cid::lookup_process(pid).is_some(), "the process outlives its thread while referenced");
     drop(group);
     assert!(nt_cid::lookup_process(pid).is_none(), "final release frees the process id");
+    assert!(!nt_cid::allocated(pid));
 }
 
 #[test]
@@ -66,7 +68,13 @@ fn a_reservation_binds_to_the_object_built_after_it() {
     assert_eq!(nt_cid::process_id(&child.thread_group), p);
     assert!(Arc::ptr_eq(&nt_cid::lookup_thread(t).unwrap(), &child));
     let late = nt_cid::reserve().unwrap();
+    let late_id = late.id();
     assert!(!late.bind_thread(&child), "a task keeps its first id");
+    assert!(!nt_cid::allocated(late_id), "a refused reservation is freed");
+    let unused = nt_cid::reserve().unwrap();
+    let unused_id = unused.id();
+    drop(unused);
+    assert!(!nt_cid::allocated(unused_id), "an unbound reservation is freed");
 }
 
 #[test]

@@ -93,6 +93,12 @@ impl<T> CidTable<T> {
         match self.slots.get(index)? { Slot::Live(owner) => owner.as_ref(), Slot::Free { .. } => None }
     }
 
+    /// Whether `id` is allocated (reserved or bound). # C: O(1)
+    pub fn allocated(&self, id: u32) -> bool {
+        let Some(index) = (id / CID_GRANULE).checked_sub(FIRST_INDEX) else { return false; };
+        matches!(self.slots.get(index as usize), Some(Slot::Live(_)))
+    }
+
     /// Live (allocated, reserved or bound) ids. # C: O(1)
     pub fn live(&self) -> u32 { self.slots.len() as u32 - self.num_free }
 

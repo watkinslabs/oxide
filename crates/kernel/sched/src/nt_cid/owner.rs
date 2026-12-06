@@ -105,6 +105,9 @@ pub fn lookup_process(id: u32) -> Option<Arc<ThreadGroup>> {
     match CIDS.lock_irqsave::<RegIrq>().get(id)? { CidOwner::Process(group) => group.upgrade(), CidOwner::Thread(_) => None }
 }
 
+/// Whether `id` is allocated (bound or reserved). # C: O(1); # Lk: NtClientIds
+pub fn allocated(id: u32) -> bool { CIDS.lock_irqsave::<RegIrq>().allocated(id) }
+
 /// Ids currently allocated (bound or reserved). # C: O(1); # Lk: NtClientIds
 pub fn live_ids() -> u32 { CIDS.lock_irqsave::<RegIrq>().live() }
 
