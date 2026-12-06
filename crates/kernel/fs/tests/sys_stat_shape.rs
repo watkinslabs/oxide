@@ -31,6 +31,8 @@ fn kstat() -> Kstat {
         dev: vfs::Devt::from_kdev(0),
         change_cookie: 0,
         dio_mem_align: 0, dio_offset_align: 0,
+        atomic_write_unit_min: 0, atomic_write_unit_max: 0,
+        atomic_write_segments_max: 0, atomic_write_unit_max_opt: 0,
         result_mask: 0,
         attributes: 0,
         attributes_mask: 0,
