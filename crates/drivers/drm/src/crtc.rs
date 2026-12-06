@@ -213,6 +213,8 @@ pub fn queue_flip_event(card_id: u32, token: u64, crtc_id: u32, user_data: u64) 
     crate::node::card_poll_subs(card_id).notify_mask(vfs::POLL_IN);
     #[cfg(target_os = "oxide-kernel")]
     event_waiters(card_id).wake_all();
+    #[cfg(feature = "debug-present-lat")]
+    crate::present_lat::mark(b"EVQ", crtc_id as u64, user_data);
 }
 
 /// Per-card sleepers in `drm_read` — Linux `file_priv->event_wait`.
@@ -290,6 +292,8 @@ pub fn drain_events_blocking(card_id: u32, token: u64, buf: &mut [u8], nonblock:
 /// Copy whole records out of `events[idx]`, removing the queue when drained.
 /// # C: O(events)
 fn drain_locked(events: &mut Vec<EventQueue>, idx: usize, buf: &mut [u8]) -> usize {
+    #[cfg(feature = "debug-present-lat")]
+    crate::present_lat::mark(b"EVR", events[idx].queue.len() as u64, 0);
     let rec = core::mem::size_of::<crate::DrmEventVblank>();
     let mut off = 0usize;
     let q = &mut events[idx];

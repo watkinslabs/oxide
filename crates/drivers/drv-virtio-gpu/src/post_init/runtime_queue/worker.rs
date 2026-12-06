@@ -92,7 +92,11 @@ impl RuntimeQueue {
         if n == 0 { return true; }
         let kick = self.enqueue_locked(&mut state, QueueKind::Ctrl, &cmds[..n]);
         if kick.is_ok() { if let Some(bound) = bound { state.bound = Some(bound); } }
+        #[cfg(feature = "debug-present-lat")]
+        let depth = state.len();
         drop(state);
+        #[cfg(feature = "debug-present-lat")]
+        klog::latwin::emit(b"PQ", b"", res_id as u64, depth as u64);
         self.admitted(kick) == Admission::Queued
     }
 

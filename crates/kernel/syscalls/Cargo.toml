@@ -128,6 +128,7 @@ debug-faultdiag = []  # [exec-vma]/[mprotect-vma] ELF data-VMA lifetime trace
 # per-fault there changes the guest's timing instead of measuring it.
 debug-sigdeliv = []  # [SIGDELIV] per-delivery signal trace — B1471 made EVERY return to user mode a delivery point
 debug-ustack = []  # [USTACK] user return-address walk on a stack-address FUTEX_WAIT (up to 80 words per call)
+debug-present-lat = ["socket/debug-present-lat", "klog/present-lat"]  # [PL] XS0/XS1 large AF_UNIX stream sends + sender/receiver cost split
 debug-desktop = ["drm/debug-desktop", "fs/debug-desktop", "sched/debug-desktop"]  # [MUTTERSYS]/[MUTTERPPOLL]/[MUTTEREPOLL]/[DRMPROP]/[LGD]/[DRMDISC] gnome-shell + logind + KMS ledger
 debug-execload = ["elf-load/debug-execload"]  # [EXECLOAD]/[execve ENOENT] per-exec image trace
 debug-journal = ["net/debug-journal"]  # [B288 env] exec LISTEN_* env + FULL journald records ([B288 dgram] keeps its MESSAGE= line on debug-boot)

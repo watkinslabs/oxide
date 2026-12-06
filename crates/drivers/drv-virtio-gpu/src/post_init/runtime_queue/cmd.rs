@@ -123,6 +123,13 @@ impl RuntimeCmd {
     /// reported and retired like any other: a refused command fails only its
     /// own object, never the device. # C: O(1)
     pub(super) fn retire(&self, response: &[u8]) {
+        #[cfg(feature = "debug-present-lat")]
+        match self {
+            Self::Flush { res_id, .. } => klog::latwin::emit(b"FLD", b"", *res_id as u64, 0),
+            Self::Submit3d { context_id, fence: Some(f), .. } =>
+                klog::latwin::emit(b"S3D", b"", *context_id as u64, f.0.fence.seqno()),
+            _ => {}
+        }
         // The answer to a fenced command is the fence's completion.
         if let Some(f) = self.fence() { f.0.fence.signal(); }
         if let Self::MapBlob { reply, .. } = self {

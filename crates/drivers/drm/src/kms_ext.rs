@@ -168,6 +168,8 @@ pub fn atomic_primary(card_id: u32, card: &Arc<dyn DrmDriver>, crtc_id: u32, fb_
         klog::write_raw(if presented { b" present=ok\n" } else { b" present=fail\n" });
     }
     if !presented { return einval(); }
+    #[cfg(feature = "debug-present-lat")]
+    crate::present_lat::mark(b"KMS", fb_id as u64, res_id as u64);
     crate::diag::record(crate::diag::Present::Flip, fb_id, res_id);
     crate::crtc::set_current_fb(card_id, fb_id);
     crate::crtc::set_owner(card_id, token);

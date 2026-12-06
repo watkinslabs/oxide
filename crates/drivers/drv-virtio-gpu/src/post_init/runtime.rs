@@ -84,6 +84,11 @@ pub fn release_resource_for_key(key: virtio::VirtioChildDeviceKey, resource_id: 
 pub fn submit_3d_for_key(key: virtio::VirtioChildDeviceKey, context_id: u32,
     ring_idx: u32, command: &[u8], fence: Option<drm::VirtgpuFence>) -> bool {
     if context_id == 0 || command.len() > super::runtime_submit::MAX_PAYLOAD_BYTES { return false; }
+    #[cfg(feature = "debug-present-lat")]
+    if klog::latwin::active().is_some() {
+        let comm = sched::live::current().map(|t| t.comm_bytes()).unwrap_or([0; 16]);
+        klog::latwin::emit(b"S3Q", &comm, context_id as u64, fence.is_some() as u64);
+    }
     runtime_queue::enqueue_ctrl_wait(key, &[RuntimeCmd::Submit3d {
         context_id, ring_idx, payload: alloc::sync::Arc::new(command.to_vec()),
         fence: fence.map(runtime_queue::SubmitFence),

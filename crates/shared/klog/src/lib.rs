@@ -49,6 +49,9 @@ pub mod oops;
 
 pub mod warn;
 
+#[cfg(any(test, feature = "present-lat"))]
+pub mod latwin;
+
 /// Maximum base-10 digits in a `u64` (`18446744073709551615`).
 const U64_DECIMAL_BYTES: usize = 20;
 

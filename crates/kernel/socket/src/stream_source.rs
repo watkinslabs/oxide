@@ -46,9 +46,25 @@ where W: FnMut(usize) -> KResult<()>
     let len = source.remaining();
     let mut total = 0usize;
     let stop = |total: usize, error: Error| if total != 0 { Ok(total) } else { Err(error) };
+    #[cfg(feature = "debug-present-lat")]
+    let lat = klog::latwin::active().is_some() && len >= (1 << 20);
+    #[cfg(feature = "debug-present-lat")]
+    let clock = || klog::monotonic_ns().unwrap_or(0);
+    #[cfg(feature = "debug-present-lat")]
+    let mut wait = |left: usize| {
+        let t = clock();
+        let r = wait(left);
+        if lat { klog::latwin::acc_add(klog::latwin::ACC_TX_WAIT, clock() - t); klog::latwin::acc_add(klog::latwin::ACC_TX_WAITS, 1); }
+        r
+    };
     while total < len {
         let size = stream_record_len(len - total, cap);
-        let record = match copy_record(source, size) {
+        #[cfg(feature = "debug-present-lat")]
+        let t = clock();
+        let record = copy_record(source, size);
+        #[cfg(feature = "debug-present-lat")]
+        let t = if lat { let n = clock(); klog::latwin::acc_add(klog::latwin::ACC_TX_COPY, n - t); klog::latwin::acc_add(klog::latwin::ACC_TX_RECORDS, 1); n } else { t };
+        let record = match record {
             Ok(record) => record,
             Err(error) => return stop(total, error),
         };
@@ -59,6 +75,8 @@ where W: FnMut(usize) -> KResult<()>
                     implicit_cred, cap),
             Err((error, _)) => Err(error),
         };
+        #[cfg(feature = "debug-present-lat")]
+        if lat { klog::latwin::acc_add(klog::latwin::ACC_TX_WRITE, clock() - t); }
         match queued {
             Ok(n) => { source.advance(n); total += n; }
             Err(net::unix_sock::UnixStreamSendError::PeerClosed) => return stop(total, Error::Epipe),
