@@ -155,7 +155,8 @@ fn early_leader_waitability_and_readiness_wait_for_final_thread() {
         _ => panic!("final thread must release the deferred leader"),
     };
     assert!(Arc::ptr_eq(&waitable, &leader));
-    assert!(process.exit_ready());
+    // Readiness follows zombie publication (`pidfd_waitable`), not retirement.
+    assert!(!process.exit_ready());
     assert!(exact_thread.reaped());
 }
 
@@ -189,7 +190,7 @@ fn concurrent_leader_and_final_thread_retirement_cannot_lose_leader() {
         _ => None,
     });
     assert!(Arc::ptr_eq(&waitable.expect("one retirement must release leader"), &leader));
-    assert!(leader.pid.exit_ready());
+    assert!(!leader.pid.exit_ready());
 }
 
 #[test]
