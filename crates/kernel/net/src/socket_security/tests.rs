@@ -132,3 +132,16 @@ fn a_receive_asks_the_module_registry_and_nothing_else() {
     assert_eq!(recvmsg(udp(NS_UNCONFINED), 0), Ok(()));
     assert_eq!(network::remove_namespace(NS_RECV), 1);
 }
+
+#[test]
+fn unix_message_identity_uses_the_immutable_socket_class() {
+    let stream = crate::sock::InetSocket::new_unix();
+    let datagram = crate::sock::InetSocket::new_unix_dgram();
+    assert_eq!(inet(&stream).target_class, "unix_stream_socket");
+    assert_eq!(inet(&datagram).target_class, "unix_dgram_socket");
+
+    // State transitions do not define the LSM object class. Prove the identity
+    // does not inspect `kind` by replacing it with the opposite shape.
+    *stream.kind.lock() = crate::sock::SockKind::UnixDgram(crate::UnixDgramQueue::new());
+    assert_eq!(inet(&stream).target_class, "unix_stream_socket");
+}
