@@ -9,7 +9,7 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::live::send;
 use crate::sigsend::{ForceMode, SigSource, SigTarget, SIG_IGN};
@@ -23,6 +23,20 @@ const SIGCONT: u32 = Signum::Sigcont as u32;
 const SIGTSTP: u32 = Signum::Sigtstp as u32;
 const SIGRTMIN: u32 = signum::RT_SIGNAL_MIN;
 const HANDLER: u64 = 0x4000;
+
+struct PollWatch(AtomicUsize);
+
+impl vfs::EpollNotify for PollWatch {
+    fn notify(&self) { self.0.fetch_add(1, Ordering::AcqRel); }
+}
+
+fn watch_signalfd(t: &Task) -> Arc<PollWatch> {
+    let watch = Arc::new(PollWatch(AtomicUsize::new(0)));
+    let subscriber: Arc<dyn vfs::EpollNotify> = watch.clone();
+    t.sigpending.poll_subscribers().subscribe_mask(0x3979,
+        Arc::downgrade(&subscriber), vfs::POLL_IN);
+    watch
+}
 
 fn task(tid: u32) -> Arc<Task> {
     let t = Arc::new(Task::new_user(tid, "send", SchedClass::Normal { weight: 1024 },
@@ -300,8 +314,12 @@ fn a_sigchld_record_selects_the_four_byte_si_status_arm() {
 /// with CLONE_THREAD builds them.
 fn threaded(leader_tid: u32) -> (Arc<Task>, Arc<Task>) {
     let leader = task(leader_tid);
-    let mut worker = Task::new(leader_tid + 1, "send-worker", SchedClass::Normal { weight: 1024 });
+    let mut worker = Task::new_user(leader_tid + 1, "send-worker", SchedClass::Normal { weight: 1024 },
+        vmm::AddressSpace::new(0).unwrap());
     worker.join_thread_group(Arc::clone(&leader.thread_group));
+    // SAFETY: the worker is unpublished and exclusively owned here; a Linux
+    // thread-group member necessarily shares the leader's sighand.
+    unsafe { worker.replace_sigactions(leader.sigactions_arc()); }
     let worker = Arc::new(worker);
     worker.pid.attach(&worker);
     (leader, worker)
@@ -427,13 +445,15 @@ fn a_process_directed_send_raises_the_signalfd_readiness_edge() {
     // ready, but nothing ever told epoll to look.
     let (leader, worker) = threaded(730);
     install(&leader, SIGCHLD, HANDLER);
-    let before = (leader.sigpending.poll_subscribers().generation(),
-                  worker.sigpending.poll_subscribers().generation());
+    let leader_poll = leader.sigpending.poll_subscribers();
+    let worker_poll = worker.sigpending.poll_subscribers();
+    assert!(Arc::ptr_eq(&leader_poll, &worker_poll),
+        "every thread in a process must expose one signalfd waitqueue");
+    let watch = watch_signalfd(&leader);
     assert_eq!(send::send_signal(&leader, SIGCHLD, SigSource::Info(child_exit(1, 9, 0)),
         SigTarget::Process), Ok(()));
-    assert!(leader.sigpending.poll_subscribers().generation() > before.0);
-    assert!(worker.sigpending.poll_subscribers().generation() > before.1,
-        "a sibling's signalfd is watching the same shared set");
+    assert_eq!(watch.0.load(Ordering::Acquire), 1,
+        "a process-directed publish must wake the shared signalfd waitqueue");
 }
 
 #[test]
@@ -441,8 +461,8 @@ fn an_irq_expiry_raises_the_readiness_edge_on_the_task_it_publishes_from() {
     let t = task(734);
     install(&t, SIGRTMIN, HANDLER);
     t.thread_group.reserve_shared(SIGRTMIN);
-    let before = t.sigpending.poll_subscribers().generation();
+    let watch = watch_signalfd(&t);
     let rec = crate::timers::signal::timer_record(SIGRTMIN, 0, 0);
     assert!(send::send_signal_irq(&t, rec, SigTarget::Process));
-    assert!(t.sigpending.poll_subscribers().generation() > before);
+    assert_eq!(watch.0.load(Ordering::Acquire), 1);
 }
