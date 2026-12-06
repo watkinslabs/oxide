@@ -12,7 +12,7 @@ impl AddressSpace {
         let start = addr.as_u64();
         let end = end_of_raw(addr, len as u64)?;
         if end > hal::USER_VA_END { return Err(Error::Inval); }
-        let mut retired = Vec::new();
+        let mut retired = crate::tree::RetiredVmas::new();
         let mut tree = self.vmas.write();
         let watchers = self.zap_locked(&tree, addr, end, detach, &mut zap)?;
         if detach { self.detach_vma_range(&mut tree, addr, end, &mut retired); }

@@ -16,12 +16,18 @@ fn growsdown_extends_within_guard_gap() {
     a.mmap(Some(stack_start), 4 * PAGE, r_w(),
         VmaFlags::PRIVATE | VmaFlags::ANONYMOUS | VmaFlags::GROWSDOWN,
         VmaBacking::Anonymous, true).unwrap();
+    let before = a.accounting_snapshot();
     // Fault at one page below stack_start — within guard gap.
     let fault_va = uva(0x4000_1000);
     assert!(a.try_grow_stack(fault_va, NO_CAP, NO_CAP), "extend within guard");
     let v = a.find_vma(fault_va).expect("VMA now covers fault");
     assert_eq!(v.start.as_u64(), 0x4000_1000);
     assert_eq!(v.end.as_u64(), stack_top);
+    let after = a.accounting_snapshot();
+    assert_eq!(after.virtual_bytes, before.virtual_bytes + PAGE as u64);
+    assert_eq!(after.committed_virtual_bytes,
+        before.committed_virtual_bytes + PAGE as u64);
+    assert_eq!(after.peak_virtual_bytes, after.virtual_bytes);
 }
 
 #[test]

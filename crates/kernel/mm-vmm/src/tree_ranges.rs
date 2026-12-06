@@ -4,6 +4,55 @@ use crate::vma::Vma;
 use crate::Error;
 use super::{raw_end_key, VmaTree};
 
+/// VMAs detached by one mmap transaction. Linux keeps detached VMAs in the
+/// existing maple-tree nodes until the mmap lock is released; our BTreeMap
+/// removes values by ownership, so retain the common single VMA inline and
+/// allocate only when a range actually spans multiple VMAs.
+pub(crate) struct RetiredVmas {
+    first: Option<Vma>,
+    overflow: Vec<Vma>,
+}
+
+impl RetiredVmas {
+    /// # C: O(1), allocation-free
+    pub(crate) const fn new() -> Self {
+        Self { first: None, overflow: Vec::new() }
+    }
+
+    /// # C: O(1) amortised; allocation-free for the first retired VMA
+    fn push(&mut self, vma: Vma) {
+        if self.first.is_none() { self.first = Some(vma); } else { self.overflow.push(vma); }
+    }
+
+    /// # C: O(1)
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.first.is_some()) + self.overflow.len()
+    }
+
+    /// Visit entries added at or after `first`, in address order. # C: O(K)
+    pub(crate) fn for_each_from(&self, first: usize, mut visit: impl FnMut(&Vma)) {
+        if first == 0 {
+            if let Some(vma) = &self.first { visit(vma); }
+        }
+        for vma in self.overflow.iter().skip(first.saturating_sub(1)) { visit(vma); }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spilled(&self) -> bool { !self.overflow.is_empty() }
+}
+
+trait RetirementSink {
+    fn retire(&mut self, vma: Vma);
+}
+
+impl RetirementSink for Vec<Vma> {
+    fn retire(&mut self, vma: Vma) { self.push(vma); }
+}
+
+impl RetirementSink for RetiredVmas {
+    fn retire(&mut self, vma: Vma) { self.push(vma); }
+}
+
 impl VmaTree {
     /// Remove every VMA intersecting `[start, end)`. Partial-overlap
     /// VMAs are split at the boundaries; the kept fragments are
@@ -24,12 +73,12 @@ impl VmaTree {
     /// # C: O(K + log N), K = #intersecting VMAs
     pub fn remove_range_raw_end(&mut self, start: UserVirtAddr, end: u64) -> Vec<Vma> {
         let mut removed = Vec::new();
-        self.remove_range_into(start, end, &mut removed);
+        self.remove_range_into_sink(start, end, &mut removed);
         removed
     }
 
     /// Append detached intervals to their outer mutation's retirement list. # C: O(K + log N)
-    pub(crate) fn remove_range_into(&mut self, start: UserVirtAddr, end: u64, removed: &mut Vec<Vma>) {
+    fn remove_range_into_sink(&mut self, start: UserVirtAddr, end: u64, removed: &mut impl RetirementSink) {
         if start.as_u64() >= end { return; }
         let Some(end_key) = raw_end_key(end) else { return };
 
@@ -39,7 +88,7 @@ impl VmaTree {
         if self.map.get(&start).is_some_and(|vma| vma.end.as_u64() == end) {
             let vma = self.map_take(&start).expect("validated whole VMA");
             crate::vm_ops::vma_closed(&vma);
-            removed.push(vma);
+            removed.retire(vma);
             self.publish();
             return;
         }
@@ -68,7 +117,7 @@ impl VmaTree {
             // the original's close below is the one that accounts for it.
             let ms = UserVirtAddr::new(s).expect("UVA in valid range");
             let me = UserVirtAddr::new(e).expect("UVA in valid range");
-            removed.push(v.clone_subrange(ms, me));
+            removed.retire(v.clone_subrange(ms, me));
             // Right-kept fragment.
             if e < v_end {
                 let rstart = UserVirtAddr::new(e).expect("UVA in valid range");
@@ -78,6 +127,12 @@ impl VmaTree {
             crate::vm_ops::vma_closed(&v);
         }
         self.publish();
+    }
+
+    /// Append detached intervals to an mmap transaction's retirement list.
+    /// # C: O(K + log N)
+    pub(crate) fn remove_range_into(&mut self, start: UserVirtAddr, end: u64, removed: &mut RetiredVmas) {
+        self.remove_range_into_sink(start, end, removed);
     }
 
     /// Apply `new_prot` over `[start, end)`, splitting VMAs at the
