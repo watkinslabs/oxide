@@ -58,7 +58,7 @@ pub fn dispatch(_call: NtCall) -> Option<u64> { None }
 #[cfg(target_os = "oxide-kernel")]
 fn alert_target(raw: u64) -> Option<alloc::sync::Arc<sched::Task>> {
     if !plausible_thread_id(raw) { return None; }
-    let task = sched::registry::lookup(raw as u32)?;
+    let task = sched::nt_cid::lookup_thread(raw as u32)?;
     if !task.is_nt_personality() { return None; }
     Some(task)
 }

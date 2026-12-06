@@ -248,6 +248,7 @@ impl Task {
             nt_wait_restart: crate::nt_wait_restart::WaitRestart::new(),
             nt_termination: crate::nt_termination::NtTermination::new(),
             nt_object: crate::nt_object::CanonicalObject::new(),
+            nt_cid: crate::nt_cid::ClientId::new(),
             kernel_stack: AtomicPtr::new(core::ptr::null_mut()),
             kernel_stack_memcg: AtomicU64::new(cgroup::NO_MEMCG),
             kernel_stack_charge_bytes: AtomicU64::new(0),

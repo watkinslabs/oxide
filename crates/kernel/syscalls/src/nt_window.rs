@@ -12,6 +12,9 @@ use sync::{Spinlock, TaskList as GuiLockClass};
 use syscall::nt::{self, NtCall, NtWindowCall, NtWindowMessage};
 #[path = "nt_window/owner.rs"]
 pub(crate) mod owner;
+// NT client id <-> kernel tid/tgid translation at the user boundary.
+#[path = "nt_window/client_ids.rs"]
+pub(crate) mod client_ids;
 #[path = "nt_window/class_background.rs"]
 mod class_background;
 pub(crate) use class_background::{register_class_desc_for_current, release_process_classes, release_class_atoms, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, set_thread_dpi_context_for_current, creation_dpi_context_for_current};

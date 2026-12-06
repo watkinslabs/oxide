@@ -108,8 +108,11 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
         Err(status) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, stack_size as usize); return Err(status); }
     };
     let tid = sched::live::next_tid();
+    // The TEB carries the thread's NT client id, reserved before the task
+    // exists and bound to it below (`31f§4`).
+    let Some(client) = sched::nt_cid::reserve() else { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, stack_size as usize); return Err(STATUS_NO_MEMORY); };
     let teb = match elf_load::process_env::build_thread_teb_with_stack(
-        cur.tgid.load(core::sync::atomic::Ordering::Acquire), tid,
+        sched::nt_cid::process_id(&cur.thread_group), client.id(),
         cur.nt_peb(), stack.as_u64(), stack_top, &mm) {
         Ok(teb) => teb.as_u64(),
         Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, stack_size as usize); return Err(STATUS_NO_MEMORY); }
@@ -134,6 +137,7 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
         Ok(child) => child,
         Err(_) => { undo(); return Err(STATUS_NO_MEMORY); }
     };
+    client.bind_thread(&child);
     let published = core::cell::Cell::new(None);
     let result = crate::nt_thread_lifecycle::publish(
         &child, table, abi::granted_access(a.desired_access), suspended,
@@ -170,7 +174,7 @@ fn answer_attributes(table: &sched::nt_object::NtHandleTable, a: &Args) -> u64 {
         let record = abi::Attribute { attribute: words[0], size: words[1], value: words[2], return_length: words[3] };
         let bytes = match abi::attribute_action(record) {
             AttributeAction::ClientId { bytes } => {
-                let id = abi::client_id_bytes(thread.tgid.load(core::sync::atomic::Ordering::Acquire) as u64, thread.tid as u64);
+                let id = abi::client_id_bytes(u64::from(sched::nt_cid::process_id(&thread.thread_group)), u64::from(sched::nt_cid::thread_id(&thread)));
                 if uaccess::copy_to_user(record.value, &id[..bytes as usize]).is_err() { return abi::STATUS_ACCESS_VIOLATION; }
                 bytes
             }

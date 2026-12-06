@@ -105,9 +105,12 @@ pub fn threads_of(leader: &Task) -> alloc::vec::Vec<Arc<Task>> {
     sched::registry::thread_group(leader.tgid.load(core::sync::atomic::Ordering::Acquire))
 }
 
-/// The parent process id a process reports: the process an NT creation
-/// named as its parent, else its creating task's. # C: O(1)
+/// The parent process id a process reports: the NT client id of the process
+/// an NT creation named as its parent, else of its creating task's process
+/// when that is an NT process, else 0 (`31f§4`). # C: O(log N_tasks)
 pub(crate) fn parent_id(task: &Task) -> u32 {
-    crate::nt_process_parent::reported_parent(task.thread_group.nt_parent_pid.load(core::sync::atomic::Ordering::Acquire),
-        task.parent_tid.load(core::sync::atomic::Ordering::Acquire))
+    let native = sched::registry::lookup(task.parent_tid.load(core::sync::atomic::Ordering::Acquire))
+        .filter(|parent| parent.is_nt_personality())
+        .map_or(0, |parent| sched::nt_cid::process_id(&parent.thread_group));
+    crate::nt_process_parent::reported_parent(task.thread_group.nt_parent_pid.load(core::sync::atomic::Ordering::Acquire), native)
 }

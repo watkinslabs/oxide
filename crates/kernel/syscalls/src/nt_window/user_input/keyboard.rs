@@ -16,7 +16,7 @@ fn display_default(display: Option<&Layouts>) -> u64 { display.map_or(locale_lay
 /// # C: O(N_nt_processes + N_layouts)
 pub(crate) fn keyboard_layout_for_current(thread_id: u32) -> u64 {
     let Some(tid) = current_tid() else { return 0; };
-    let tid = if thread_id == 0 { tid } else { thread_id as u64 };
+    let tid = if thread_id == 0 { tid } else { crate::nt_window::client_ids::kernel_tid(u64::from(thread_id)) };
     let default = display_default(display().as_ref());
     with_state(|state| state.keyboard_layout_or(tid, default)).unwrap_or(0)
 }

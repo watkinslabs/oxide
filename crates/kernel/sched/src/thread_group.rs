@@ -87,8 +87,8 @@ pub struct ThreadGroup {
     pub(crate) nt_process_suspend: AtomicU32,
     /// Debug object this process is debugged by (`nt_object::debug`).
     pub(crate) nt_debug: Spinlock<crate::nt_object::DebugLink, TaskListClass>,
-    /// Process id an NT creation named as this process's parent; zero when
-    /// no NT creator made it.
+    /// NT client id (`nt_cid`) of the process an NT creation named as this
+    /// process's parent; zero when no NT creator made it.
     pub nt_parent_pid: AtomicU32,
     pub nt_window_station: Spinlock<Option<Arc<crate::nt_object::NtObject>>, TaskListClass>,
     /// Console this NT process is attached to (`nt_console`).
@@ -206,6 +206,8 @@ pub struct ThreadGroup {
     pub nt_process_done: crate::nt_termination::NtCompletion,
     /// This process's one NT process object, held weakly.
     pub nt_process_object: crate::nt_object::CanonicalObject,
+    /// NT client process id (`nt_cid`), freed by this group's final release.
+    pub nt_cid: crate::nt_cid::ClientId,
     /// Linux `signal_struct::group_stop_count` — how many threads of this
     /// process still owe the group stop in progress a stop. Seeded when the
     /// stop is initiated and decremented by each thread as it parks; the one
@@ -342,6 +344,7 @@ impl ThreadGroup {
             nt_exit_code: crate::nt_exit::ProcessExitCode::new(),
             nt_process_done: crate::nt_termination::NtCompletion::new(),
             nt_process_object: crate::nt_object::CanonicalObject::new(),
+            nt_cid: crate::nt_cid::ClientId::new(),
             group_stop_count: AtomicU32::new(0),
             stop_stopped: AtomicBool::new(false),
             shared_pending: AtomicU64::new(0),

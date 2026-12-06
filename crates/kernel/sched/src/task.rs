@@ -151,6 +151,8 @@ pub struct Task {
 
     /// This thread's one NT thread object, held weakly.
     pub nt_object: crate::nt_object::CanonicalObject,
+    /// NT client thread id (`nt_cid`), freed by this task's final release.
+    pub nt_cid: crate::nt_cid::ClientId,
 
     /// Top of kernel stack (one-past-end). AtomicPtr; read-only on hot.
     pub kernel_stack: AtomicPtr<u8>,

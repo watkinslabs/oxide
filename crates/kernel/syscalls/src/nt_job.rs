@@ -70,7 +70,7 @@ fn assign(cur: &sched::Task, job: u64, process: u64) -> u64 {
     let job = match resolve_job(cur.thread_group.nt_handles(), job, JOB_OBJECT_ASSIGN_PROCESS) { Ok(job) => job, Err(status) => return status };
     let task = match resolve_process(cur, process, PROCESS_SET_QUOTA | PROCESS_TERMINATE) { Ok(task) => task, Err(status) => return status };
     if terminating(task.as_ref()) { return STATUS_PROCESS_IS_TERMINATING; }
-    let pid = task.tgid.load(core::sync::atomic::Ordering::Acquire);
+    let pid = sched::nt_cid::process_id(&task.thread_group);
     match sched::nt_object::assign_job(&job, &task.thread_group, pid) { Ok(()) => STATUS_SUCCESS, Err(error) => job_error_status(error) }
 }
 

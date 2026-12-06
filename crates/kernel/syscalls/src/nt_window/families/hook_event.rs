@@ -35,7 +35,9 @@ pub(super) fn call(hook: &Hook, event: Notification) -> u64 {
     bytes[OBJECT..OBJECT + 4].copy_from_slice(&event.object_id.to_le_bytes());
     bytes[CHILD..CHILD + 4].copy_from_slice(&event.child_id.to_le_bytes());
     bytes[HANDLE..HANDLE + 8].copy_from_slice(&(hook.handle as u64).to_le_bytes());
-    bytes[THREAD..THREAD + 4].copy_from_slice(&event.thread.to_le_bytes());
+    // `event.thread` is the announcer's kernel tid; the procedure sees its NT client id.
+    let thread = crate::nt_window::client_ids::client_tid(u64::from(event.thread)) as u32;
+    bytes[THREAD..THREAD + 4].copy_from_slice(&thread.to_le_bytes());
     bytes[TIME..TIME + 4].copy_from_slice(&event.time.to_le_bytes());
     bytes[PROC..PROC + 8].copy_from_slice(&hook.proc_address.to_le_bytes());
     for (index, unit) in hook.module[..length].iter().enumerate() {

@@ -63,8 +63,10 @@ pub(crate) trait ActivationHost {
     fn message_only(&mut self, hwnd: u64) -> bool;
     /// GA_ROOT.
     fn root(&mut self, hwnd: u64) -> u64;
-    /// The window's thread, zero for none.
+    /// The window's thread (kernel tid key), zero for none.
     fn thread(&mut self, hwnd: u64) -> u64;
+    /// NT client id (`31f§4`) of kernel tid key `thread`, as a message carries it.
+    fn client_thread(&mut self, thread: u64) -> u64;
     /// The desktop's top-level windows, top first.
     fn top_levels(&mut self) -> Vec<u64>;
     /// The default IME window serving `hwnd`, zero for none.
@@ -139,10 +141,12 @@ pub(crate) fn set_active_window(h: &mut impl ActivationHost, hwnd: u64, mouse: b
         let list = h.top_levels();
         if old_thread != 0 {
             let taking = if new_active_thread == 0 { new_thread } else { new_active_thread };
+            let taking = h.client_thread(taking);
             for &window in &list { if h.thread(window) == old_thread { h.send(window, WM_ACTIVATEAPP, 0, taking); } }
         }
         if new_thread != 0 {
-            for &window in &list { if h.thread(window) == new_thread { h.send(window, WM_ACTIVATEAPP, 1, old_thread); } }
+            let losing = h.client_thread(old_thread);
+            for &window in &list { if h.thread(window) == new_thread { h.send(window, WM_ACTIVATEAPP, 1, losing); } }
         }
     }
     if h.is_window(hwnd) {

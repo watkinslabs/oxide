@@ -103,7 +103,9 @@ fn trace_text(hwnd: u64, count: i32, units: i64) {
 fn build_hwnd_list(args: &[u64]) -> u64 {
     let (Some(buffer), Some(size_out)) = (crate::nt_dispatch::stack_argument(6),
         crate::nt_dispatch::stack_argument(7)) else { return STATUS_INVALID_PARAMETER; };
-    let thread = args[4] as u32 as u64;
+    // The caller names a thread by NT client id; windows are keyed by its
+    // kernel tid (`31f§4`). An unknown id names no live thread.
+    let thread = crate::nt_window::client_ids::kernel_tid(u64::from(args[4] as u32));
     let capacity = args[5] as u32 as usize;
     let window = (args[1] != 0).then_some(args[1]);
     let filter = HwndListFilter {
@@ -112,7 +114,7 @@ fn build_hwnd_list(args: &[u64]) -> u64 {
     if args[1] != 0 && filter.window.is_none() { return STATUS_INVALID_PARAMETER; }
     // A named window or thread that does not exist is an invalid handle.
     let window_live = filter.window.is_none_or(|window| owner::window_is_live(u64::from(window.raw())));
-    let thread_live = thread == 0 || sched::registry::lookup(thread as u32).is_some();
+    let thread_live = thread == 0 || (thread != crate::nt_window::client_ids::NO_THREAD && sched::registry::lookup(thread as u32).is_some());
     if let Some(status) = owner::hwnd_list_refusal(window_live, thread_live) { return status; }
     let found = owner::hwnd_list_for_current(filter);
     let needed = found.len() + 1;

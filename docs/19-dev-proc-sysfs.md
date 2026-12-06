@@ -59,6 +59,7 @@ Per-process (`/proc/<pid>/`,`/proc/self`,`/proc/thread-self`):
 | `cgroup` | task->cgroup path | `0::/path` |
 | `ns/<kind>` | task->ns handle | symlink with inode-only target |
 | `oom_score`,`oom_score_adj` | OOM score | integer |
+| `nt` | personality (`linux`\|`nt`), NT client ids (`31f§4`; 0 for a Linux task), kernel release/version; mode as `status` | key:val lines |
 | `task/<tid>/...` | per-thread mirror | as above |
 
 Global (`/proc/`):

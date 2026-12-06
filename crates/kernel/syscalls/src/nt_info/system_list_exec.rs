@@ -157,8 +157,9 @@ fn handles() -> Vec<super::system_handles::Handle> {
     for task in sched::registry::snapshot() {
         let tgid = task.tgid.load(Ordering::Acquire);
         if task.tid != tgid || !task.is_nt_personality() { continue; }
+        let owner = sched::nt_cid::process_id(&task.thread_group);
         for entry in task.thread_group.nt_handles().snapshot() {
-            out.push(super::system_handles::Handle { owner: tgid, handle: entry.handle.raw(), access: entry.access,
+            out.push(super::system_handles::Handle { owner, handle: entry.handle.raw(), access: entry.access,
                 type_index: entry.object.kind().handle_type_index().unwrap_or(0) as u16,
                 inherit: entry.flags & sched::nt_object::HANDLE_FLAG_INHERIT != 0,
                 protect: entry.flags & sched::nt_object::HANDLE_FLAG_PROTECT_FROM_CLOSE != 0 });
@@ -194,14 +195,14 @@ fn processes() -> Vec<list::Process> {
             Some(list::Thread {
                 kernel: records::ticks_100ns(member.stime_ns.load(Ordering::Relaxed)),
                 user: records::ticks_100ns(member.utime_ns.load(Ordering::Relaxed)),
-                create: nt_time_of_boottime(member.start_boottime_ns), tid: member.tid as u64,
+                create: nt_time_of_boottime(member.start_boottime_ns), tid: u64::from(sched::nt_cid::thread_id(member)),
                 priority: member.nt_current_priority() as u32, base_priority: nt.base_priority as u32, state,
                 start: member.nt_start_address(), teb: member.nt_teb(),
             })
         }).collect();
         out.push(list::Process {
             create: nt_time_of_boottime(task.start_boottime_ns), user: records::ticks_100ns(user),
-            kernel: records::ticks_100ns(system), base_priority: config.base_priority as u32, pid: tgid as u64,
+            kernel: records::ticks_100ns(system), base_priority: config.base_priority as u32, pid: u64::from(sched::nt_cid::process_id(&task.thread_group)),
             parent: super::exec_common::parent_id(&task) as u64,
             handles: task.thread_group.nt_handles().live_handle_count(), session: records::SESSION_ID,
             vm, io: records::io_counters(io), name: list::file_part(&name).to_vec(), threads,
@@ -219,7 +220,8 @@ fn process_id(info: u64, length: u32, ret_len: u64) -> u64 {
         match (read(0), read(8), read(16)) { (Some(a), Some(b), Some(c)) => (a, b, c), _ => return ACCESS_VIOLATION }
     } else { (0, 0, 0) };
     if let Err(status) = list::process_id_request(length, header as u16, pid) { return status; }
-    let Some(task) = sched::registry::lookup(pid as u32).filter(|task| task.is_nt_personality()) else { return INVALID_CID; };
+    let Some(task) = sched::nt_cid::lookup_process(pid as u32).and_then(|group| group.leader_task())
+        .filter(|task| task.is_nt_personality()) else { return INVALID_CID; };
     let path = task.exe_path().and_then(|raw| crate::nt_path::render_windows_path(&raw)).unwrap_or_default();
     let mut text = alloc::string::String::from("\\??\\");
     text.push_str(&path);

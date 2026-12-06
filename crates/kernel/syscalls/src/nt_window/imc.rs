@@ -85,9 +85,10 @@ pub(crate) fn query_window_facts(hwnd: u64, cls: u64, now_ns: u64) -> Option<que
     let owner = &entries[crate::nt_window::owner::window_owner_index(&entries, id)?];
     let state = owner.windows.lock();
     let record = state.get(id)?;
-    let pid = owner.group.upgrade().map_or(0, |group| u64::from(group.leader_pid().tid));
+    // Owner tid/tgid are kernel keys; the caller sees NT client ids (`31f§4`).
+    let pid = owner.group.upgrade().map_or(0, |group| u64::from(sched::nt_cid::process_id(&group)));
     Some(query_window::Facts {
-        pid, thread_id: record.owner_tid,
+        pid, thread_id: u64::from(sched::nt_cid::thread_id_of_tid(record.owner_tid as u32)),
         active: state.active_window().map_or(0, |window| u64::from(window.raw())),
         focus: state.focused().map_or(0, |window| u64::from(window.raw())),
         hung: state.window_hung(id, now_ns),
