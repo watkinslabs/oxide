@@ -23,6 +23,10 @@ pub(crate) const STATUS_OBJECT_PATH_NOT_FOUND: u64 = 0xc000_003a;
 pub(crate) const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub(crate) const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 pub(crate) const STATUS_DATATYPE_MISALIGNMENT: u64 = 0x8000_0002;
+/// A fault on a caller pointer inside a service: the service returns the
+/// fault's exception code instead of running on.
+pub(crate) const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
+pub(crate) const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 /// x64 `OBJECT_ATTRIBUTES` size, the only `Length` admitted.
 pub(crate) const OBJECT_ATTRIBUTES_BYTES: u32 = 48;
 
@@ -63,6 +67,15 @@ pub(crate) const fn symbolic_link_create(state: NamedObjectState, attributes: u3
     let status = if handle { STATUS_SUCCESS } else { status };
     let permanent = matches!(state, NamedObjectState::Created) && attributes & OBJ_PERMANENT != 0;
     (status, handle, permanent)
+}
+
+/// Admit a `NtCreateSymbolicLinkObject` target before its attributes: a zero
+/// `MaximumLength` is `STATUS_INVALID_PARAMETER`, a null buffer and a null
+/// attributes record `STATUS_ACCESS_VIOLATION`. # C: O(1)
+pub(crate) const fn symbolic_link_target_admission(maximum: u16, buffer: u64, attributes: u64) -> Result<(), u64> {
+    if maximum == 0 { return Err(STATUS_INVALID_PARAMETER); }
+    if buffer == 0 || attributes == 0 { return Err(STATUS_ACCESS_VIOLATION); }
+    Ok(())
 }
 
 /// Flags of a created handle: `OBJ_INHERIT` in the attributes word makes it
@@ -154,6 +167,12 @@ pub(crate) fn open_in(table: &NtHandleTable, path: &sched::nt_object::NsName, at
         sched::nt_object::NameLookupError::NameNotFound => STATUS_OBJECT_NAME_NOT_FOUND,
         sched::nt_object::NameLookupError::PathNotFound => STATUS_OBJECT_PATH_NOT_FOUND,
     })?;
+    open_object(table, object, attributes, kind, desired, security)
+}
+
+/// Open a found `object`: a type other than `kind`, then the rights its
+/// descriptor grants (`Security::open`), then the handle. # C: O(N_handles + aces)
+pub(crate) fn open_object(table: &NtHandleTable, object: Arc<NtObject>, attributes: u32, kind: NtObjectType, desired: u32, security: &Security<'_>) -> Result<NtHandle, u64> {
     if object.kind() != kind { return Err(STATUS_OBJECT_TYPE_MISMATCH); }
     let access = security.open(&object, desired)?;
     let handle = table.insert(object, access).ok_or(STATUS_NO_MEMORY)?;
@@ -177,6 +196,52 @@ pub(crate) fn admit_attributes(attributes: Option<Attributes>, open: bool) -> Re
         Some((_, length)) if length & 1 != 0 => Err(STATUS_OBJECT_NAME_INVALID),
         None if a.root != 0 => Err(STATUS_OBJECT_NAME_INVALID),
         _ => Ok(()),
+    }
+}
+
+/// Caller memory as the attribute reader sees it; a fault is `Err(())`.
+pub(crate) trait UserWords {
+    fn u32_at(&self, address: u64) -> Result<u32, ()>;
+    fn u64_at(&self, address: u64) -> Result<u64, ()>;
+}
+
+/// Read a caller `OBJECT_ATTRIBUTES` (a null pointer is no record). The
+/// fixed record is read first; its `UNICODE_STRING` only when the record
+/// has the admitted length, so a wrong length is refused before a bad name
+/// pointer is touched. A fault is `STATUS_ACCESS_VIOLATION`. # C: O(1)
+pub(crate) fn read_attributes_from(mem: &impl UserWords, pointer: u64) -> Result<Option<Attributes>, u64> {
+    use crate::nt_object_name::*;
+    if pointer == 0 { return Ok(None); }
+    let fault = |_| STATUS_ACCESS_VIOLATION;
+    let length = mem.u32_at(pointer).map_err(fault)?;
+    let root = mem.u64_at(pointer + ATTRIBUTES_ROOT_DIRECTORY).map_err(fault)?;
+    let name = mem.u64_at(pointer + ATTRIBUTES_OBJECT_NAME).map_err(fault)?;
+    let attributes = mem.u32_at(pointer + ATTRIBUTES_ATTRIBUTES).map_err(fault)?;
+    let sd = mem.u64_at(pointer + ATTRIBUTES_SECURITY_DESCRIPTOR).map_err(fault)?;
+    let name = if name == 0 || length != OBJECT_ATTRIBUTES_BYTES { None } else {
+        let length = mem.u32_at(name + NAME_LENGTH).map_err(fault)? as u16;
+        Some((mem.u64_at(name + NAME_BUFFER).map_err(fault)?, length))
+    };
+    Ok(Some(Attributes { length, root, attributes, name, sd }))
+}
+
+/// What a root directory handle does for a name. `Below`: the name is
+/// looked up below it; `Itself`: an open of an empty name names the root.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum RootUse { Below, Itself }
+
+/// Admit a root object of `kind` for a named-object create or open. A
+/// non-empty name is looked up below the root, which only a directory holds
+/// (a symbolic link root is not followed); an open of an empty name opens
+/// the root itself, which a type with a name lookup admits (directory,
+/// link, device, file, pipe, window station). Else
+/// `STATUS_OBJECT_TYPE_MISMATCH`. # C: O(1)
+pub(crate) fn root_use(kind: NtObjectType, name_empty: bool) -> Result<RootUse, u64> {
+    use NtObjectType as T;
+    match (name_empty, kind) {
+        (false, T::Directory) => Ok(RootUse::Below),
+        (true, T::Directory | T::SymbolicLink | T::Device | T::File | T::NamedPipe | T::WindowStation) => Ok(RootUse::Itself),
+        _ => Err(STATUS_OBJECT_TYPE_MISMATCH),
     }
 }
 

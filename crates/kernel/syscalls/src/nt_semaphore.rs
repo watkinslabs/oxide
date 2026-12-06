@@ -25,6 +25,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             // The two counts are signed 32-bit values and the maximum is a
             // frame word, so the upper half of each is not part of the value;
             // reading whole words refused every semaphore a caller created.
+            if let Err(status) = crate::nt_named_object::clear_handle(handle.as_u64()) { return Some(status); }
             let counts = crate::nt_obj_sig::create_semaphore([call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4]);
             let (initial, maximum) = (counts.initial as i64, counts.maximum as i64);
             if initial < 0 || maximum <= 0 || initial > maximum { return Some(STATUS_INVALID_PARAMETER); }

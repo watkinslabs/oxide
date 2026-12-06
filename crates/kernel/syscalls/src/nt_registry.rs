@@ -100,7 +100,11 @@ fn registry_key_object(remote: u64, transport: Arc<dyn sched::nt_object::NtRegis
 
 fn open_key(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !current.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
+    if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    // The key out-parameter is cleared, then the record is read: a fault on
+    // either is an access violation.
+    if let Err(status) = crate::nt_named_object::clear_handle(call.args.a0) { return status; }
+    if call.args.a2 == 0 { return STATUS_ACCESS_VIOLATION; }
     // Of the open options only `REG_OPTION_OPEN_LINK` has an effect; the
     // service ignores the rest, as the reference does.
     let ex_options = if call.service == NtService::NtOpenKeyEx { crate::nt_ulong::ulong(call.args.a3) as u32 } else { 0 };
@@ -117,13 +121,17 @@ fn open_key(call: NtCall) -> u64 {
     let Some(native) = handles.insert(registry_key_object(remote, target.transport, true), granted) else { return STATUS_NO_MEMORY; };
     let attributes = uaccess::get_user_u32(call.args.a2 + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
     let _ = handles.set_flags(native, crate::nt_named_create::handle_flags(attributes));
-    if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() { let _ = handles.close(native); return STATUS_INVALID_PARAMETER; }
+    if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() { let _ = handles.close(native); return STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
 }
 
 fn create_key(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !current.is_nt_personality() || call.args.a0 == 0 || call.args.a2 == 0 { return STATUS_INVALID_PARAMETER; }
+    if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+    // The key out-parameter is cleared, then the record is read: a fault on
+    // either is an access violation.
+    if let Err(status) = crate::nt_named_object::clear_handle(call.args.a0) { return status; }
+    if call.args.a2 == 0 { return STATUS_ACCESS_VIOLATION; }
     let options = crate::nt_ulong::ulong(call.args.a5) as u32;
     let desired = crate::nt_ulong::ulong(call.args.a1) as u32;
     let target = match key_name(call.args.a2, &current) { Ok(target) => target, Err(status) => { crate::wintrace::registry(b"create-name", call.args.a2, u64::from(options), status, ""); return status } };
@@ -141,7 +149,7 @@ fn create_key(call: NtCall) -> u64 {
     let Some(native) = handles.insert(registry_key_object(remote, target.transport, true), granted) else { return STATUS_NO_MEMORY; };
     let attributes = uaccess::get_user_u32(call.args.a2 + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).unwrap_or(0);
     let _ = handles.set_flags(native, crate::nt_named_create::handle_flags(attributes));
-    if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() { let _ = handles.close(native); return STATUS_INVALID_PARAMETER; }
+    if uaccess::put_user_u64(call.args.a0, u64::from(native.raw())).is_err() { let _ = handles.close(native); return STATUS_ACCESS_VIOLATION; }
     if let Some(disposition) = crate::nt_dispatch::stack_argument(6).filter(|address| *address != 0) {
         let _ = uaccess::put_user_u32(disposition, crate::nt_registry_reply::create_disposition(created));
     }

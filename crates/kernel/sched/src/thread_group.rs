@@ -127,6 +127,9 @@ pub struct ThreadGroup {
     pub nt_callbacks: Spinlock<Vec<crate::nt_callback::Registration>, TaskListClass>,
     /// `SEM_*` hard-error mode of this NT process; zero reports every error.
     pub nt_hard_error_mode: AtomicU32,
+    /// Whether this NT process holds a timer-resolution request
+    /// (`NtSetTimerResolution` with `set`).
+    pub nt_timer_resolution_request: AtomicBool,
     /// Process-local native Windows diagnostic event bits.
     /// Stored with the NT process state so concurrent personalities cannot
     /// reset or consume another process's acceptance trace.
@@ -330,6 +333,7 @@ impl ThreadGroup {
             nt_atoms: Spinlock::new(Vec::new()),
             nt_callbacks: Spinlock::new(Vec::new()),
             nt_hard_error_mode: AtomicU32::new(0),
+            nt_timer_resolution_request: AtomicBool::new(false),
             nt_windows_milestone: AtomicU8::new(NT_WINDOWS_MILESTONE_INITIAL),
             nt_system_lcid: AtomicU32::new(0), nt_user_lcid: AtomicU32::new(0), nt_user_ui_language: AtomicU32::new(0),
             timer_create_restore_ids: AtomicBool::new(false),

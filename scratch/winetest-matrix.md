@@ -225,3 +225,22 @@ Oxide-only failures, ranked (lost units first, then excess failed checks; top 20
 | 18 | comctl32:updown | fail | pass | 203 | updown.c:203 | updown.c:1130: Test failed: Failed to create parent window! |
 | 19 | comctl32:propsheet | fail | pass | 69 | propsheet.c:69 | propsheet.c:1242: Test failed: bad window handle 0xffffffffffffffff |
 | 20 | advapi32:security | fail | pass | 42 | security.c:42 | security.c:5761: Test failed: 1: expected 0x120089, got 0x20003 |
+
+## 9
+
+B3991 (KI-1868/1869) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32,kernelbase, one boot, 2026-12-06; before = F1687 measured run. Logs `/home/nd/oxide/lane-scratch/B3991/run/share/out/logs`.
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:om | 897 / 0xff | 209 / 0xd1 | KI-1868; rest KI-1899, KI-1900 |
+| ntdll:reg | 129 / 0x81 | 115 / 0x73 | KI-1904 |
+| ntdll:time | 52 / 0x34 | 6 / 0x06 (tz indirect names) | KI-1869 |
+| ntdll:alpc | 12 / crash | 0 / pass | KI-1869 |
+| kernelbase:sync | 3 / 0x03 | 0 / pass | KI-1869 |
+| ntdll:sync | 3 / timeout | 0 / timeout | KI-1902 |
+| ntdll:path | 36 | 36 | KI-1901 |
+| ntdll:directory | 144 | 144 | KI-1903 |
+| ntdll:file | 300 / crash | 300 / crash (mailslot) | KI-1900 |
+| ntdll:pipe, kernel32:pipe | crash | crash | KI-1872 |
+| ntdll:change, kernel32:change | 4 / 7 | 4 / 6 | KI-1872 |
+| kernel32:mailslot | 82 | 82 | KI-1900 |

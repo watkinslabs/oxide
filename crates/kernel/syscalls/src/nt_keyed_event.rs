@@ -58,6 +58,7 @@ fn create(handle: u64, desired_access: u32, attributes: u64, flags: u64) -> u64 
     // The published flags argument carries no defined bit; a set bit names a
     // behaviour this service does not implement, so it is refused rather than
     // silently ignored.
+    if let Err(status) = crate::nt_named_object::clear_handle(handle) { return status; }
     if flags != 0 { return STATUS_INVALID_PARAMETER; }
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }

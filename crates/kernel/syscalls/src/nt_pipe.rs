@@ -63,6 +63,14 @@ pub(crate) fn create(call: NtCall) -> u64 {
     }
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
     let Some(request) = crate::nt_file_sig::named_pipe_create(args, tail) else { return u64::from(STATUS_INVALID_PARAMETER); };
+    // The handle is cleared and the attributes admitted (a record is
+    // required) before the pipe parameters are read.
+    if let Err(status) = crate::nt_named_object::clear_handle(request.handle_out) { return status; }
+    if request.attributes == 0 { return u64::from(STATUS_INVALID_PARAMETER); }
+    match crate::nt_named_object::read_attributes(request.attributes) {
+        Ok(attrs) => if let Err(status) = crate::nt_named_create::admit_attributes(attrs, false) { return status; },
+        Err(status) => return status,
+    }
     let timeout_100ns = if request.timeout == 0 { 0 } else {
         match uaccess::get_user_u64(request.timeout) { Ok(value) => value as i64, Err(_) => return u64::from(STATUS_ACCESS_VIOLATION) }
     };

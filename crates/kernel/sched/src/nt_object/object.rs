@@ -39,6 +39,8 @@ pub enum NtObjectType {
     Type,
     /// A debug object a debugger reads state changes from.
     DebugObject,
+    /// An ALPC connection port.
+    AlpcPort,
 }
 /// Stable identity and type of one native object.
 pub struct NtObject {
