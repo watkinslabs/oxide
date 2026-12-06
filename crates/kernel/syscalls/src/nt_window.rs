@@ -1,4 +1,5 @@
-//! NT GUI adapter: process-scoped windows and thread message queues.
+//! NT GUI adapter: per-process GUI records over each desktop's one window
+//! tree and its thread message queues.
 
 // Window callback completion is currently an x86-64 Windows-personality path;
 // AArch64 is compile-only and retains the shared module without treating its
@@ -137,7 +138,9 @@ const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
 const STATUS_QUOTA_EXCEEDED: u64 = 0xc000_0044;
 const STATUS_ALERTED: u64 = 0x0000_0101;
 
-struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>, state: ipc::win32_window::WindowManager, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
+struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>,
+    /// This process's access to its desktop's one window tree (`owner`).
+    windows: ipc::win32_window::WindowView, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
     /// Last window call found no compositor binding: native input path.
     native: bool,
     /// Position transactions running on this process's threads that a nested
@@ -235,32 +238,9 @@ pub fn register_window_message_for_current(name: &[u16]) -> Option<u16> {
     USER_ATOMS.lock().register(name)
 }
 
-/// Resolve a visible window rectangle from the current NT process's canonical HWND state. # C: O(N_process_gui_states + N_windows)
-pub fn window_rect_for_current(hwnd: u32) -> Option<(ipc::win32_window::WindowRect, bool)> {
-    let cur = sched::live::current()?;
-    if !cur.is_nt_personality() { return None; }
-    let group = Arc::clone(&cur.thread_group);
-    let window = ipc::win32_window::WindowId::from_raw(hwnd)?;
-    let mut entries = GUI.lock();
-    entries.retain(|entry| entry.group.upgrade().is_some());
-    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    let state = &entries[index].state;
-    let record = state.get(window)?;
-    Some((state.rect(window)?, record.is_visible()))
-}
-
-/// Placement reads only the canonical record and rectangle. # C: O(processes + windows)
-pub(crate) fn placement_context_for_current(hwnd: u64) -> Option<crate::nt_wine_window::placement::Context> {
-    let cur = sched::live::current()?;
-    if !cur.is_nt_personality() { return None; }
-    let id = ipc::win32_window::WindowId::from_raw(u32::try_from(hwnd).ok()?)?;
-    let entries = GUI.lock();
-    let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    let record = entry.state.get(id)?;
-    Some(crate::nt_wine_window::placement::Context {
-        rect: entry.state.rect(id)?, style: record.style, ex_style: record.ex_style,
-    })
-}
+#[path = "nt_window/window_query.rs"] mod window_query;
+pub use window_query::window_rect_for_current;
+pub(crate) use window_query::placement_context_for_current;
 
 #[path = "nt_window/native_input.rs"] mod native_input;
 #[path = "nt_window/raw_dispatch.rs"] mod raw_dispatch;
@@ -350,7 +330,7 @@ pub(crate) fn unregister_class_for_current(name: &[u16], instance: u64) -> bool 
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return false; };
-    let Ok(atom) = entries[index].state.unregister_class_from(name, instance) else { return false; };
+    let Ok(atom) = entries[index].windows.lock().unregister_class_from(name, instance) else { return false; };
     drop(entries);
     USER_ATOMS.lock().release_class_atom(atom);
     true
@@ -407,13 +387,15 @@ pub(crate) mod draw_icon;
 pub(crate) fn create_class_window_for_current(name: &[u16], parent: u64, owner: u64) -> Result<u64, ipc::win32_window::WindowError> {
     use ipc::win32_window::WindowError;
     let cur = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(WindowError::InvalidParameter)?;
-    let parent = if parent == 0 { None } else { Some(valid_window(parent).ok_or(WindowError::InvalidParent)?) };
-    let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(WindowError::InvalidParent)?) };
+    // The desktop window names the root: a top-level window with no owner.
+    let parent = tree_parent(parent).ok_or(WindowError::InvalidParent)?;
+    let owner = tree_parent(owner).ok_or(WindowError::InvalidParent)?;
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
     let index = crate::nt_window::owner::entry_index(&mut entries, &group);
-    if owner.is_some_and(|owner| entries[index].state.get(owner).is_none()) { return Err(WindowError::InvalidParent); }
-    entries[index].state.create_class(cur.tid as u64, parent, name).map(|window| window.raw() as u64)
+    if owner.is_some_and(|owner| entries[index].windows.lock().get(owner).is_none()) { return Err(WindowError::InvalidParent); }
+    let value = entries[index].windows.lock().create_class(cur.tid as u64, parent, name).map(|window| window.raw() as u64);
+    value
 }
 
 /// Create a Wine window after resolving an integer-resource class atom in the
@@ -422,13 +404,15 @@ pub(crate) fn create_class_window_for_current(name: &[u16], parent: u64, owner: 
 pub(crate) fn create_class_window_by_atom_for_current(atom: u16, parent: u64, owner: u64) -> Result<u64, ipc::win32_window::WindowError> {
     use ipc::win32_window::WindowError;
     let cur = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(WindowError::InvalidParameter)?;
-    let parent = if parent == 0 { None } else { Some(valid_window(parent).ok_or(WindowError::InvalidParent)?) };
-    let owner = if owner == 0 { None } else { Some(valid_window(owner).ok_or(WindowError::InvalidParent)?) };
+    // The desktop window names the root: a top-level window with no owner.
+    let parent = tree_parent(parent).ok_or(WindowError::InvalidParent)?;
+    let owner = tree_parent(owner).ok_or(WindowError::InvalidParent)?;
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
     let index = crate::nt_window::owner::entry_index(&mut entries, &group);
-    if owner.is_some_and(|owner| entries[index].state.get(owner).is_none()) { return Err(WindowError::InvalidParent); }
-    entries[index].state.create_class_atom(cur.tid as u64, parent, atom).map(|window| window.raw() as u64)
+    if owner.is_some_and(|owner| entries[index].windows.lock().get(owner).is_none()) { return Err(WindowError::InvalidParent); }
+    let value = entries[index].windows.lock().create_class_atom(cur.tid as u64, parent, atom).map(|window| window.raw() as u64);
+    value
 }
 
 /// Read the registered class name associated with one canonical HWND.
@@ -442,7 +426,8 @@ pub(crate) fn window_class_name_for_current(hwnd: u64) -> Option<Vec<u16>> {
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    entries[index].state.class_name(window).map(|name| name.to_vec())
+    let value = entries[index].windows.lock().class_name(window).map(|name| name.to_vec());
+    value
 }
 
 /// Resolve canonical class metadata for Wine's class-information query, the
@@ -456,8 +441,9 @@ pub(crate) fn class_info_for_current(name: &[u16], instance: u64, ansi: bool) ->
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    let (atom, wndproc, class_name) = entries[index].state.class_info_from(name, instance)?;
-    Some((atom, entries[index].state.get_winproc(wndproc, ansi), class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
+    let state = entries[index].windows.lock();
+    let (atom, wndproc, class_name) = state.class_info_from(name, instance)?;
+    Some((atom, state.get_winproc(wndproc, ansi), class_name.to_vec(), state.class_extra_by_atom(atom)?))
 }
 
 /// Resolve canonical class metadata for an integer-resource class atom.
@@ -470,8 +456,9 @@ pub(crate) fn class_info_by_atom_for_current(atom: u16, ansi: bool) -> Option<(u
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    let (atom, wndproc, class_name) = entries[index].state.class_info_by_atom(atom)?;
-    Some((atom, entries[index].state.get_winproc(wndproc, ansi), class_name.to_vec(), entries[index].state.class_extra_by_atom(atom)?))
+    let state = entries[index].windows.lock();
+    let (atom, wndproc, class_name) = state.class_info_by_atom(atom)?;
+    Some((atom, state.get_winproc(wndproc, ansi), class_name.to_vec(), state.class_extra_by_atom(atom)?))
 }
 
 /// Replace text while keeping the mutation inside the canonical window owner.
@@ -485,6 +472,7 @@ pub(crate) fn set_window_text_for_current(hwnd: u64, text: &[u16]) -> Result<(),
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))).ok_or(())?;
-    entries[index].state.set_text(window, text).map_err(|_| ())
+    let value = entries[index].windows.lock().set_text(window, text).map_err(|_| ());
+    value
 }
 

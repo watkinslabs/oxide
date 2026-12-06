@@ -9,14 +9,14 @@ static GDI:std::sync::LazyLock<Mutex<win32_gdi::GdiManager>>=std::sync::LazyLock
 mod nt_gdi {
     use crate::{GDI,win32_window::PaintRegion,win32_gdi::{PaintBacking,Rect}};
     pub fn get_dc_ex_for_current(hwnd:u32,region:u32,flags:u32)->u64{
-        let c={let entries=crate::GUI.lock();entries[0].state.dc_lease_context(crate::win32_window::WindowId::from_raw(hwnd).unwrap(),flags).unwrap()};
+        let c={let entries=crate::GUI.lock();let c=entries[0].windows.lock().dc_lease_context(crate::win32_window::WindowId::from_raw(hwnd).unwrap(),flags).unwrap();c};
         let mut gdi=GDI.lock().unwrap();let backing=gdi.acquire_window_dc(c.backing_hwnd,c.backing_width,c.backing_height).unwrap();
         gdi.acquire_dc_lease(crate::win32_gdi::DcLeaseRequest{hwnd,backing_hwnd:c.backing_hwnd,backing,origin:c.origin,
             screen_origin:c.screen_origin,width:c.logical_width,height:c.logical_height,visible:c.visible,
             flags:c.flags,owner:c.owner,clip_handle:region}).map(u64::from).unwrap_or(0)
     }
     fn layout(hwnd:u32)->Result<PaintBacking,()> {
-        let entries=crate::GUI.lock();let state=&entries[0].state;
+        let entries=crate::GUI.lock();let state=&entries[0].windows.lock();
         let id=crate::win32_window::WindowId::from_raw(hwnd).ok_or(())?;
         let b=state.rect(id).ok_or(())?;let c=state.get(id).ok_or(())?.client_rect.unwrap_or(b);
         Ok(PaintBacking{width:b.right-b.left,height:b.bottom-b.top,client:Rect{left:c.left-b.left,top:c.top-b.top,right:c.right-b.left,bottom:c.bottom-b.top}})
@@ -60,7 +60,7 @@ fn procedure(body:impl FnMut(u64,u32,u64)->u64+'static){PROC.with(|p|*p.borrow_m
 const WM_PAINT:u32=15;
 /// What a WM_PAINT handler's BeginPaint/EndPaint does to its window.
 fn validate(hwnd:u64){
-    let mut entries=GUI.lock();let state=&mut entries[0].state;
+    let mut entries=GUI.lock();let state=&mut entries[0].windows.lock();
     let id=win32_window::WindowId::from_raw(hwnd as u32).unwrap();
     state.begin_paint(id).unwrap();state.end_paint(id).unwrap();
 }
@@ -118,7 +118,7 @@ impl<T> Lock<T>{fn lock(&self)->Guard<'_,T>{
 mod nt_window {
     use super::*;
     pub(crate) use crate::{paint_callbacks,paint_prepare};
-    pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub state:win32_window::WindowManager,pub redraw:redraw::Queue,pub sent:send::Queue,pub wait:Arc<live::WaitList>,pub paint_callbacks:paint_callbacks::Queue}
+    pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub windows:win32_window::WindowView,pub redraw:redraw::Queue,pub sent:send::Queue,pub wait:Arc<live::WaitList>,pub paint_callbacks:paint_callbacks::Queue}
     pub static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
 }
 use nt_window::GUI;
@@ -174,7 +174,7 @@ fn setup()->Arc<thread_group::ThreadGroup>{
         state.invalidate(id,None).unwrap();
     }
     *GUI.lock()=vec![nt_window::GuiEntry{group:Arc::downgrade(&group),sent:send::Queue::new(),
-        wait:Arc::new(live::WaitList),redraw:redraw::Queue::new(),paint_callbacks:paint_callbacks::Queue::new(),state}];
+        wait:Arc::new(live::WaitList),redraw:redraw::Queue::new(),paint_callbacks:paint_callbacks::Queue::new(),windows:win32_window::WindowView::private(state)}];
     CALLS.lock().unwrap().clear();group
 }
 
@@ -257,7 +257,7 @@ fn joined_raw_redraw_mutates_exact_region_before_synchronous_send() {
     assert!(CALLS.lock().unwrap().is_empty());
     procedure(|hwnd,_,_|{
         let id=win32_window::WindowId::from_raw(hwnd as u32).unwrap();
-        let mut entries=GUI.lock();let state=&mut entries[0].state;
+        let mut entries=GUI.lock();let state=&mut entries[0].windows.lock();
         assert_eq!(state.begin_paint(id).unwrap(),Some(win32_window::WindowRect{left:3,top:3,right:7,bottom:7}));
         assert!(state.paint_session(id).unwrap().erase);state.end_paint(id).unwrap();0
     });
@@ -279,7 +279,7 @@ fn joined_raw_hrgn_preserves_holes_and_never_reads_ignored_rect() {
     let region=win32_window::PaintRegion::from_rects(&[r(0,0,2,2),r(8,8,10,10)]).unwrap();
     let handle=GDI.lock().unwrap().create_region(region).unwrap();
     procedure(move|hwnd,_,_|{
-        let mut entries=GUI.lock();let state=&mut entries[0].state;let id=win32_window::WindowId::from_raw(hwnd as u32).unwrap();
+        let mut entries=GUI.lock();let state=&mut entries[0].windows.lock();let id=win32_window::WindowId::from_raw(hwnd as u32).unwrap();
         state.begin_paint(id).unwrap();let exact=state.paint_region(id).unwrap();
         assert_eq!(exact.rects().len(),2);assert_eq!(exact.bounds(),Some(r(0,0,10,10)));state.end_paint(id).unwrap();0
     });
@@ -294,11 +294,11 @@ fn joined_raw_hrgn_preserves_holes_and_never_reads_ignored_rect() {
 fn joined_nonclient_paint_unmarks_each_styled_standard_bar_before_the_send() {
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     let id=win32_window::WindowId::from_raw(1).unwrap();
-    {let mut entries=GUI.lock();let state=&mut entries[0].state;
+    {let mut entries=GUI.lock();let state=&mut entries[0].windows.lock();
         let (_,ex)=state.window_styles(id).unwrap();state.set_window_styles(id,0x0020_0000,ex).unwrap();
         for bar in [win32_window::SB_HORZ,win32_window::SB_VERT]{state.set_standard_scroll_painted(id,bar,true);}}
     procedure(move|_,msg,_|{
-        if msg==0x85 {let entries=GUI.lock();let state=&entries[0].state;
+        if msg==0x85 {let entries=GUI.lock();let state=&entries[0].windows.lock();
             assert!(!state.owned_scroll_state(id,win32_window::SB_VERT).unwrap().painted,"the styled bar is unpainted when WM_NCPAINT runs");
             assert!(state.owned_scroll_state(id,win32_window::SB_HORZ).unwrap().painted,"an unstyled bar keeps its record");}
         0

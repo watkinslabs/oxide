@@ -68,7 +68,8 @@ pub(super) fn nc_right_press(hwnd: u64, window: WindowId, press_hit: i64) {
 /// The default nonclient hit test at a screen point, as the default
 /// WM_NCHITTEST answers. # C: O(N_windows)
 fn default_hit_test(window: WindowId, lparam: i64) -> i64 {
-    with_entry(|entry| entry.state.client_hit(window, lparam)).unwrap_or(0)
+    let value = with_entry(|entry| entry.windows.lock().client_hit(window, lparam)).unwrap_or(0);
+    value
 }
 
 /// WM_SETICON: install the icon, hand a top level's icons to the display,
@@ -101,7 +102,7 @@ pub(super) fn help(window: WindowId, hwnd: u64) {
             ctrl_id: menu_raw::menu_item_from_point(hwnd, popup, mouse.0, mouse.1) as i32,
             context_id: u64::from(menu_raw::context_help_id(popup)) },
         None => HelpInfo { context_type: HELPINFO_WINDOW, item: hwnd, mouse,
-            ctrl_id: with_entry(|entry| entry.state.get_window_long_ptr(window, GWLP_ID).unwrap_or(0)).unwrap_or(0) as i32,
+            ctrl_id: with_entry(|entry| entry.windows.lock().get_window_long_ptr(window, GWLP_ID).unwrap_or(0)).unwrap_or(0) as i32,
             context_id: u64::from(families::help_context_for_current(hwnd)) },
     };
     let mut bytes = info.encode();
@@ -118,13 +119,15 @@ pub(super) fn print(window: WindowId, hwnd: u64, dc: u64, flags: i64) -> u64 {
     let _ = send::send_for_current(hwnd, WM_PRINTCLIENT, dc, flags as u64);
     if flags & PRF_CHILDREN == 0 { return 1; }
     let children: alloc::vec::Vec<(u64, (i32, i32))> = with_entry(|entry| {
-        entry.state.siblings_top_first(Some(window)).into_iter()
-            .filter(|child| entry.state.get(*child).is_some_and(|record| record.is_visible()))
+        let state = entry.windows.lock();
+        let children = state.siblings_top_first(Some(window)).into_iter()
+            .filter(|child| state.get(*child).is_some_and(|record| record.is_visible()))
             .filter_map(|child| {
                 let mut origin = [(0, 0)];
-                entry.state.map_points(Some(child), Some(window), &mut origin)?;
+                state.map_points(Some(child), Some(window), &mut origin)?;
                 Some((child.raw() as u64, origin[0]))
-            }).collect()
+            }).collect();
+        children
     }).unwrap_or_default();
     let child_flags = (PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND | PRF_CHILDREN) as u64;
     for (child, offset) in children {
@@ -152,8 +155,8 @@ pub(super) fn layered_style_changed(hwnd: u64, lparam: i64) {
 pub(super) fn input_lang_change(window: WindowId, wparam: u64, lparam: i64) {
     let Some(tid) = owner::current_tid() else { return; };
     let children = with_entry(|entry| {
-        entry.state.record_keyboard_layout(tid, lparam as u64);
-        entry.state.siblings_top_first(Some(window))
+        entry.windows.lock().record_keyboard_layout(tid, lparam as u64);
+        entry.windows.lock().siblings_top_first(Some(window))
     }).unwrap_or_default();
     for child in children { let _ = send::send_for_current(child.raw() as u64, WM_INPUTLANGCHANGE, wparam, lparam as u64); }
 }

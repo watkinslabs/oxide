@@ -34,6 +34,15 @@ pub(crate) fn window_info_for_current(hwnd: u64) -> Option<(u32, u32, bool, u16)
 /// GetWindow, answering the related window's handle or zero.
 /// # C: O(N_processes + N_windows²)
 pub(crate) fn window_relative_for_current(hwnd: u64, relationship: u32) -> u64 {
+    // The desktop window's first child is the top of its top-level windows,
+    // its last the bottom; it has no siblings and no owner.
+    if crate::nt_window::desktop::is_desktop_window_for_current(u32::try_from(hwnd).unwrap_or(0)) {
+        let top = access::with_state(|state| state.top_level_list(false, 0)).unwrap_or_default();
+        return match relationship {
+            ipc::win32_window::styles::GW_CHILD => top.first(),
+            _ => None,
+        }.map_or(0, |found| u64::from(found.raw()));
+    }
     let found = id(hwnd).and_then(|window| access::with_state(|state| state.window_relative(window, relationship)).flatten())
         .map_or(0, |found| found.raw() as u64);
     super::super::position::dropdown_trace::walk(b"walk-relative", hwnd, relationship as u64, 0, found);

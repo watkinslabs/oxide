@@ -40,14 +40,16 @@ impl ScrollSink {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return false; };
         let _ = tid;
-        entry.state.set_scrollbar_style(window, bar, visible).is_ok()
+        let value = entry.windows.lock().set_scrollbar_style(window, bar, visible).is_ok();
+        value
     }
 
     fn state(&self, hwnd: u64, bar: i32) -> Option<ScrollState> {
         let Some((group, _, window)) = Self::current_entry(hwnd) else { return None; };
         let entries = GUI.lock();
         let entry = entries.iter().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-        entry.state.owned_scroll_state(window, bar).ok()
+        let value = entry.windows.lock().owned_scroll_state(window, bar).ok();
+        value
     }
 
     /// The frame change runs to completion: the position transaction and its

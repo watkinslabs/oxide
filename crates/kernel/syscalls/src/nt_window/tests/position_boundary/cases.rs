@@ -17,7 +17,7 @@ fn setup(wndproc:u64)->Request {
     ENV.with(|e|*e.borrow_mut()=env::Env{task:Some(env::Task{tid:1,thread_group:group.clone()}),..Default::default()});
     let mut state=WindowManager::new();let id=state.create(1,None,wndproc).unwrap();
     env::nt_gdi::reset(&group);
-    *GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,positions:Vec::new(),sent:send::Queue::new(),foreground:false,wait:Arc::new(Wait)}];
+    *GUI.lock()=vec![Entry{group:Arc::downgrade(&group),windows:ipc::win32_window::WindowView::private(state),positions:Vec::new(),sent:send::Queue::new(),foreground:false,wait:Arc::new(Wait)}];
     Request{hwnd:id.raw() as u64,rect:WindowRect{left:0,top:0,right:100,bottom:50},order:None,visible:None,flags:FRAME_FLAGS}
 }
 /// Install the application's procedure for the rest of the test.
@@ -41,7 +41,7 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
     let _serial=SERIAL.lock().unwrap();let request=setup(5);let id=WindowId::from_raw(request.hwnd as u32).unwrap();
     respond(move|index,call,_|{
         if index==1 {
-            assert_eq!(GUI.lock()[0].state.rect(id),Some(request.rect),"WM_WINDOWPOSCHANGED follows the commit");
+            assert_eq!(GUI.lock()[0].windows.lock().rect(id),Some(request.rect),"WM_WINDOWPOSCHANGED follows the commit");
             assert_eq!(ENV.with(|e|e.borrow().publications),1,"and the publication");
         }
         if call.message==0x83 {
@@ -57,7 +57,7 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
 #[test]fn a_window_destroyed_by_its_procedure_ends_the_transaction(){
     let _serial=SERIAL.lock().unwrap();let mut request=setup(5);request.flags=SCROLL_FRAME_FLAGS;
     let id=WindowId::from_raw(request.hwnd as u32).unwrap();
-    respond(move|_,_,_|{GUI.lock()[0].state.destroy(id).unwrap();0});
+    respond(move|_,_,_|{GUI.lock()[0].windows.lock().destroy(id).unwrap();0});
     assert_eq!(apply(request),0);assert_eq!(messages(),[0x46]);assert!(idle());
 }
 #[test]fn another_threads_window_takes_its_position_as_wm_wine_setwindowpos_through_the_send_owner(){
@@ -86,7 +86,7 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
     respond(move|index,_,_|{if index==0 {assert_eq!(apply(nested),1);}0});
     assert_eq!(apply(request),1);
     assert_eq!(messages(),[0x46,0x46,0x83,0x47,0x83,0x47]);
-    assert_eq!(GUI.lock()[0].state.rect(WindowId::from_raw(request.hwnd as u32).unwrap()),Some(request.rect),"the outer position commits last");
+    assert_eq!(GUI.lock()[0].windows.lock().rect(WindowId::from_raw(request.hwnd as u32).unwrap()),Some(request.rect),"the outer position commits last");
     assert!(idle());
 }
 #[test]fn scroll_frame_flags_run_changing_nccalc_changed_and_adopt_the_answered_client(){
@@ -94,11 +94,11 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
     for result in [0,0x103,u64::MAX] {
         let mut request=setup(5);request.flags=SCROLL_FRAME_FLAGS;
         let id=WindowId::from_raw(request.hwnd as u32).unwrap();
-        GUI.lock()[0].state.apply_position(1,ipc::win32_window::WindowPosition{window:id,rect:request.rect,client:None,order:None,visible:None,flags:0x10}).unwrap();
+        GUI.lock()[0].windows.lock().apply_position(1,ipc::win32_window::WindowPosition{window:id,rect:request.rect,client:None,order:None,visible:None,flags:0x10}).unwrap();
         respond(move|_,call,record|{if call.message==0x83 {put_rect(record,0,WindowRect{left:2,top:3,right:90,bottom:40});0}else{result}});
         assert_eq!(apply(request),1);
         assert_eq!(messages(),[0x46,0x83,0x47]);
-        assert_eq!(GUI.lock()[0].state.get(id).unwrap().client_rect,Some(WindowRect{left:2,top:3,right:90,bottom:40}));
+        assert_eq!(GUI.lock()[0].windows.lock().get(id).unwrap().client_rect,Some(WindowRect{left:2,top:3,right:90,bottom:40}));
     }
 }
 #[test]fn an_activating_position_takes_the_foreground_after_the_commit_and_a_child_is_sent_childactivate(){
@@ -111,7 +111,7 @@ fn idle()->bool{GUI.lock()[0].positions.is_empty()}
     assert_eq!(crate::nt_window::activation::FOREGROUND.with(|f|f.borrow().clone()),[(request.hwnd,1)],
         "set_foreground_window runs after WM_NCCALCSIZE and the commit, before WM_WINDOWPOSCHANGED");
     let parent=WindowId::from_raw(request.hwnd as u32).unwrap();
-    let child={let mut g=GUI.lock();let child=g[0].state.create(1,Some(parent),5).unwrap();g[0].state.set_window_styles(child,WS_CHILD,0).unwrap();child};
+    let child={let mut g=GUI.lock();let child=g[0].windows.lock().create(1,Some(parent),5).unwrap();g[0].windows.lock().set_window_styles(child,WS_CHILD,0).unwrap();child};
     ENV.with(|e|e.borrow_mut().calls.clear());
     let mut request=request;request.hwnd=child.raw() as u64;request.flags=FRAME_FLAGS&!NOACTIVATE;
     assert_eq!(apply(request),1);

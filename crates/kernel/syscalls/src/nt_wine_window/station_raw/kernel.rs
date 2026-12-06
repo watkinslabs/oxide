@@ -63,7 +63,7 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
         CREATE_DESKTOP_EX => create_desktop(args),
         OPEN_DESKTOP => open_desktop(args[0], args[2] as u32),
         OPEN_INPUT_DESKTOP => open_input_desktop(args[2] as u32, args[1] != 0),
-        CLOSE_DESKTOP | CLOSE_WINDOW_STATION => close(args[0]),
+        CLOSE_DESKTOP | CLOSE_WINDOW_STATION => close(ordinal, args[0]),
         GET_PROCESS_WINDOW_STATION => owner::process_station_handle(),
         SET_PROCESS_WINDOW_STATION => win_bool(owner::set_process_station(NtHandle::from_raw(args[0] as u32))),
         GET_THREAD_DESKTOP => owner::thread_desktop_handle(args[0] as u32),
@@ -119,7 +119,17 @@ fn open_input_desktop(access: u32, inherit: bool) -> u64 {
     owner::open_handle(object, desktop_access(access))
 }
 
-fn close(handle: u64) -> u64 { win_bool(owner::close_handle(NtHandle::from_raw(handle as u32))) }
+/// Close a desktop or station handle: a handle of any other type is not
+/// closed and the call fails as an invalid handle. # C: O(handles)
+fn close(ordinal: u64, handle: u64) -> u64 {
+    let handle = NtHandle::from_raw(handle as u32);
+    let kind = if ordinal == CLOSE_DESKTOP { NtObjectType::Desktop } else { NtObjectType::WindowStation };
+    if owner::object_by_handle(handle).is_none_or(|object| object.kind() != kind) {
+        owner::report_last_error(ERROR_INVALID_HANDLE);
+        return win_bool(false);
+    }
+    win_bool(owner::close_handle(handle))
+}
 
 /// Write one UTF-16 name or type into a caller's buffer, reporting the size it
 /// needs either way. # C: O(N_units)

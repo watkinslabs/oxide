@@ -11,7 +11,8 @@ fn window_of(hwnd: u64) -> Option<WindowId> { u32::try_from(hwnd).ok().and_then(
 /// The menu one popup-menu window shows. # C: O(N_windows)
 fn menu_of_window(hwnd: u64) -> u64 {
     let Some(window) = window_of(hwnd) else { return 0; };
-    with_entry(|entry| entry.state.get_window_long_ptr(window, POPUP_MENU_EXTRA_OFFSET).unwrap_or(0)).unwrap_or(0)
+    let value = with_entry(|entry| entry.windows.lock().get_window_long_ptr(window, POPUP_MENU_EXTRA_OFFSET).unwrap_or(0)).unwrap_or(0);
+    value
 }
 
 /// The creation parameter a `CREATESTRUCTW` carries, which the popup-menu
@@ -29,7 +30,7 @@ pub(crate) fn popup_menu_window_proc(hwnd: u64, message: u32, wparam: u64, lpara
         PopupProcAction::StoreMenu => {
             let menu = create_params(lparam);
             if let Some(window) = window_of(hwnd).filter(|_| menu != 0) {
-                with_entry(|entry| { let _ = entry.state.set_window_long_ptr(window, POPUP_MENU_EXTRA_OFFSET, menu); });
+                with_entry(|entry| { let _ = entry.windows.lock().set_window_long_ptr(window, POPUP_MENU_EXTRA_OFFSET, menu); });
             }
             0
         }
@@ -40,7 +41,7 @@ pub(crate) fn popup_menu_window_proc(hwnd: u64, message: u32, wparam: u64, lpara
         PopupProcAction::Paint | PopupProcAction::PrintClient => crate::nt_window::default_paint::for_current(hwnd),
         PopupProcAction::Destroyed => 0,
         PopupProcAction::Shown(shown) => {
-            if !shown { if let Some(window) = window_of(hwnd) { with_entry(|entry| { let _ = entry.state.set_window_long_ptr(window, POPUP_MENU_EXTRA_OFFSET, 0); }); } }
+            if !shown { if let Some(window) = window_of(hwnd) { with_entry(|entry| { let _ = entry.windows.lock().set_window_long_ptr(window, POPUP_MENU_EXTRA_OFFSET, 0); }); } }
             0
         }
         PopupProcAction::ReportMenu => menu_of_window(hwnd),

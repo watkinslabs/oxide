@@ -299,7 +299,9 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
     /// Pointers this thread has seen, in the order they were first reported.
     pointers: Vec<pointer::Pointer>,
     /// Handle and record of the `WM_INPUT` last retrieved, and the last handle issued (`rawinput::queue`).
-    raw_current: Option<(u64, rawinput::RawRecord)>, raw_handle: u32 }
+    raw_current: Option<(u64, rawinput::RawRecord)>, raw_handle: u32,
+    /// Process key of the thread that owns this queue (`process_scope`).
+    process: u64 }
 
 mod message_queue;
 
@@ -328,7 +330,7 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// never visible, never shown by the display, and a sibling only of other
     /// message-only windows.
     pub message_only: bool,
-    /// This process's window is its desktop's own window (`31fl§6`): never
+    /// This window is its desktop's own window (`31fl§6`): never
     /// shown by the host display and never a top-level sibling.
     pub desktop_root: bool,
     /// Caption drawn active: set and cleared by the default WM_NCACTIVATE.
@@ -342,7 +344,10 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     pub needs_show_owned_popup: bool,
     /// DPI awareness context fixed at creation: a top-level window takes the
     /// creating thread's, a child its parent's. Zero only before creation set it.
-    pub dpi_context: u32 }
+    pub dpi_context: u32,
+    /// Process key of the creating thread (`process_scope`): its class
+    /// registrations are the ones this window's class names.
+    pub process: u64 }
 
 impl WindowRecord {
     /// Visibility is the WS_VISIBLE style bit and nothing else. # C: O(1)
@@ -350,46 +355,12 @@ impl WindowRecord {
 }
 
 
-const USER_ATOM_BASE: u16 = 0xc000;
-const USER_ATOM_CAPACITY: usize = 0x4000;
-const USER_ATOM_MAX_LENGTH: usize = 255;
-
-/// System-wide string atoms: window message names, property names and window
-/// class names all draw from this one table, as `NtUserGetAtomName` reads it.
-struct AtomName { name: Vec<u16>, permanent: bool, property_refs: usize, class_refs: usize }
-
-pub struct UserAtomTable { names: Vec<Option<AtomName>> }
-
-impl UserAtomTable {
-    /// Create an empty system-wide user atom table. # C: O(1)
-    pub const fn new() -> Self { Self { names: Vec::new() } }
-
-    /// Add one message name or return its existing atom. # C: O(N_atoms * N_name)
-    pub fn register(&mut self, name: &[u16]) -> Option<u16> {
-        if name.is_empty() || name.len() > USER_ATOM_MAX_LENGTH { return None; }
-        if let Some(index) = self.names.iter().position(|entry| entry.as_ref().is_some_and(|entry| same_name(&entry.name, name))) {
-            self.names[index].as_mut().unwrap().permanent = true;
-            return USER_ATOM_BASE.checked_add(index as u16 + 1);
-        }
-        let index = self.names.iter().position(Option::is_none).unwrap_or(self.names.len());
-        if index >= USER_ATOM_CAPACITY - 1 { return None; }
-        let entry = Some(AtomName { name: name.to_vec(), permanent: true, property_refs: 0, class_refs: 0 });
-        if index == self.names.len() { self.names.push(entry); } else { self.names[index] = entry; }
-        USER_ATOM_BASE.checked_add(index as u16 + 1)
-    }
-
-    /// Name of one string atom, absent when nothing holds that slot.
-    /// # C: O(1)
-    pub fn name(&self, atom: u16) -> Option<&[u16]> {
-        let index = atom.checked_sub(USER_ATOM_BASE)?.checked_sub(1)? as usize;
-        self.names.get(index)?.as_ref().map(|entry| entry.name.as_slice())
-    }
-
-    /// Whether one value can name a string atom at all. # C: O(1)
-    pub const fn is_string_atom(atom: u16) -> bool { atom > USER_ATOM_BASE }
-}
-
-impl Default for UserAtomTable { fn default() -> Self { Self::new() } }
+#[path = "win32_window/user_atoms.rs"]
+mod user_atoms;
+pub use user_atoms::UserAtomTable;
+use user_atoms::AtomName;
+#[cfg(test)]
+use user_atoms::{USER_ATOM_BASE, USER_ATOM_CAPACITY, USER_ATOM_MAX_LENGTH};
 
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -419,7 +390,10 @@ pub struct WindowManager { next: u32, next_end: u32, classes: Vec<WindowClass>, 
     /// Window-procedure handles this process has issued.
     winprocs: winproc::WinProcs,
     /// The one scrollbar pointer-tracking record of this process.
-    scroll_track: scroll::track::ScrollTracker }
+    scroll_track: scroll::track::ScrollTracker,
+    /// Process the per-process fields above belong to, and every other
+    /// attached process's parked slice (`process_scope`).
+    process_key: u64, parked: Vec<(u64, process_scope::ProcessScope)> }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 struct WindowTimer { owner_tid: u64, hwnd: Option<WindowId>, message: u32, id: u64, period_ns: u64, due_ns: u64, proc: u64 }
@@ -453,6 +427,11 @@ pub use class_types::{ClassDescription, ClassRegistration, WindowClass};
 pub mod handle_space;
 #[path = "win32_window/state.rs"]
 mod state;
+#[path = "win32_window/process_scope.rs"]
+mod process_scope;
+#[path = "win32_window/desktop_windows.rs"]
+mod desktop_windows;
+pub use desktop_windows::{DesktopWindows, WindowView};
 #[path = "win32_window/timer.rs"]
 mod timer;
 pub use timer::{clamp_timeout, TIMER_ID_FIRST, TIMER_ID_LAST, USER_TIMER_MAXIMUM, USER_TIMER_MINIMUM};

@@ -34,7 +34,7 @@ fn hold(hwnd:u32,dc:u32,result:u64)->Option<u64>{
     let window=WindowId::from_raw(hwnd)?;
     let mut entries=GUI.lock();
     let entry=entries.iter_mut().find(|entry|entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    entry.state.get(window)?;
+    entry.windows.lock().get(window)?;
     let resources=paint_callbacks::Resources{hwnd:hwnd as u64,dc:dc as u64,nc_region:0,erase:false,delayed:false,empty_clip:false};
     entry.paint_callbacks.hold(cur.tid as u64,resources,paint_callbacks::Completion::ControlRefresh{dc,result})
 }

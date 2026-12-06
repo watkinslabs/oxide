@@ -1,5 +1,5 @@
 //! Live routing for the drag-detect, drag-transfer and input-idle ordinals
-//! against the canonical per-process window owner.
+//! against the canonical desktop window owner.
 use super::super::*;
 use crate::nt_wine_window::drag_raw::{self, DragStep, IdleWake};
 use crate::nt_wine_window::queue_raw::wait;

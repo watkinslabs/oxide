@@ -39,10 +39,16 @@ impl WindowManager {
         self.attributes(id).and_then(|entry| entry.layered)
     }
 
-    /// Set the layered appearance and mark the window layered. # C: O(N_windows)
+    /// Set the layered appearance of a window already styled layered; any
+    /// other window is refused as not a valid window. Without `LWA_ALPHA` the
+    /// alpha a layered window already had stays, and a first setting starts
+    /// from zero. # C: O(N_windows)
     pub fn set_layered_attributes(&mut self, id: WindowId, attributes: LayeredAttributes) -> Result<(), WindowError> {
-        self.attributes_mut(id)?.layered = Some(attributes);
-        self.set_ex_style_bits(id, WS_EX_LAYERED, 0)?;
+        let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
+        if record.ex_style & WS_EX_LAYERED == 0 { return Err(WindowError::NoSuchWindow); }
+        let entry = self.attributes_mut(id)?;
+        let alpha = if attributes.flags & LWA_ALPHA != 0 { attributes.alpha } else { entry.layered.map_or(0, |old| old.alpha) };
+        entry.layered = Some(LayeredAttributes { alpha, ..attributes });
         Ok(())
     }
 

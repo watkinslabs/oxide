@@ -11,7 +11,7 @@ pub struct Task { tid: u32, thread_group: Arc<()> }
 impl Task { fn is_nt_personality(&self) -> bool { true } }
 thread_local! { static TASK: Arc<Task> = Arc::new(Task { tid: 7, thread_group: Arc::new(()) }); }
 pub mod live { pub fn current() -> Option<Arc<super::Task>> { Some(super::TASK.with(Clone::clone)) } use std::sync::Arc; }
-struct Entry { group: Weak<()>, state: win32_window::WindowManager, redraw: redraw::Queue }
+struct Entry { group: Weak<()>, windows: win32_window::WindowView, redraw: redraw::Queue }
 struct Gui(Mutex<Vec<Entry>>);
 impl Gui { fn lock(&self) -> MutexGuard<'_, Vec<Entry>> { self.0.lock().unwrap() } }
 static GUI: Gui = Gui(Mutex::new(Vec::new()));
@@ -49,7 +49,7 @@ mod send {
         if let Some(body) = BODY.with(|b| b.borrow_mut().take()) { body(); }
         let result = RESULTS.with(|v| { let mut v = v.borrow_mut(); if v.is_empty() { Ok(0) } else { v.remove(0) } });
         if result.is_ok() {
-            with_entry(|e| { let id = win32_window::WindowId::from_raw(hwnd as u32).unwrap(); if e.state.begin_paint(id).is_ok() { e.state.end_paint(id).unwrap(); } });
+            with_entry(|e| { let id = win32_window::WindowId::from_raw(hwnd as u32).unwrap(); if e.windows.lock().begin_paint(id).is_ok() { e.windows.lock().end_paint(id).unwrap(); } });
         }
         result
     }
@@ -69,7 +69,7 @@ fn prepare() -> (u64, u64) {
         state.set_rect(window, win32_window::WindowRect { left: 0, top: 0, right: 10, bottom: 10 }).unwrap();
         state.invalidate(window, None).unwrap();
     }
-    GUI.lock().push(Entry { group: Arc::downgrade(&task.thread_group), state, redraw: redraw::Queue::new() });
+    GUI.lock().push(Entry { group: Arc::downgrade(&task.thread_group), windows: win32_window::WindowView::private(state), redraw: redraw::Queue::new() });
     (root.raw() as u64, child.raw() as u64)
 }
 

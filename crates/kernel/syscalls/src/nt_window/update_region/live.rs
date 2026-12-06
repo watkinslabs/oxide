@@ -34,7 +34,8 @@ fn update_region_for_current(hwnd: u64) -> Option<PaintRegion> {
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
     let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))?;
-    entries[index].state.update_region(window).ok()
+    let value = entries[index].windows.lock().update_region(window).ok();
+    value
 }
 
 /// Report the update box in client coordinates, and whether coverage remains.

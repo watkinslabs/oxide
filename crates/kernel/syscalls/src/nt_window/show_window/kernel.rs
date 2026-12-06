@@ -43,7 +43,8 @@ fn with_entry<T>(f: impl FnOnce(&mut GuiEntry) -> T) -> Option<T> {
 
 fn with_window<T>(hwnd: u64, f: impl FnOnce(&mut ipc::win32_window::WindowManager, WindowId) -> Option<T>) -> Option<T> {
     let window = id(hwnd)?;
-    with_entry(|entry| f(&mut entry.state, window)).flatten()
+    let value = with_entry(|entry| f(&mut entry.windows.lock(), window)).flatten();
+    value
 }
 
 fn wrect(r: syscall::nt_compositor::Rect) -> WindowRect {
@@ -115,7 +116,7 @@ impl ShowHost for Live {
     }
     fn minimized_size(&mut self) -> (i32, i32) { (metric(SM_CXMINIMIZED), metric(SM_CYMINIMIZED)) }
     fn min_max_info(&mut self, hwnd: u64) -> MinMaxInfo { min_max_info_for_current(hwnd).unwrap_or_default() }
-    fn focus(&mut self) -> Option<u64> { with_entry(|e| e.state.focused()).flatten().map(|w| w.raw() as u64) }
+    fn focus(&mut self) -> Option<u64> { with_entry(|e| e.windows.lock().focused()).flatten().map(|w| w.raw() as u64) }
     fn set_focus(&mut self, hwnd: u64) { let _ = super::super::activation::set_focus_for_current(hwnd); }
     fn parent(&mut self, hwnd: u64) -> Option<u64> { with_window(hwnd, |s, w| s.get(w)?.parent).map(|p| p.raw() as u64) }
     fn window_visible(&mut self, hwnd: u64) -> bool {
@@ -135,7 +136,7 @@ impl ShowHost for Live {
             r.right.wrapping_sub(r.left) as u32 as u64, r.bottom.wrapping_sub(r.top) as u32 as u64, swp as u64]);
     }
     fn win_event(&mut self, event: u32, hwnd: u64) { crate::nt_wine_window::hook_raw::kernel::notify_window_event(event, hwnd); }
-    fn active(&mut self) -> Option<u64> { with_entry(|e| e.state.active_window()).flatten().map(|w| w.raw() as u64) }
+    fn active(&mut self) -> Option<u64> { with_entry(|e| e.windows.lock().active_window()).flatten().map(|w| w.raw() as u64) }
     fn activate_other(&mut self, hwnd: u64) { super::super::activation::activate_other_window_for_current(hwnd); }
     fn take_need_size(&mut self, hwnd: u64) -> bool { with_window(hwnd, |s, w| Some(s.take_need_size(w))).unwrap_or(false) }
     fn send_size(&mut self, hwnd: u64) { super::super::create::send_size_messages(hwnd); }
@@ -271,8 +272,10 @@ pub(crate) fn window_pos_changing_for_current(hwnd: u64, lparam: u64, minimized:
 pub(crate) fn show_owned_popups_for_current(owner: u64, show: bool) {
     let Some(owner) = id(owner) else { return; };
     let popups: Vec<(u64, bool, bool)> = with_entry(|e| {
-        e.state.siblings_top_first(None).into_iter().rev().filter(|c| e.state.window_relative(*c, GW_OWNER) == Some(owner))
-            .filter_map(|c| e.state.get(c).map(|r| (c.raw() as u64, r.needs_show_owned_popup, r.style & WS_VISIBLE != 0))).collect()
+        let state = e.windows.lock();
+        let popups = state.siblings_top_first(None).into_iter().rev().filter(|c| state.window_relative(*c, GW_OWNER) == Some(owner))
+            .filter_map(|c| state.get(c).map(|r| (c.raw() as u64, r.needs_show_owned_popup, r.style & WS_VISIBLE != 0))).collect();
+        popups
     }).unwrap_or_default();
     for (popup, needs_show, visible) in popups {
         if show { if needs_show { send::send_for_current(popup, policy::WM_SHOWWINDOW, policy::SW_SHOWNORMAL as u64, SW_PARENTOPENING); } }

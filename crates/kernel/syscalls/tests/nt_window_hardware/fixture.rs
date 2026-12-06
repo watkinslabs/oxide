@@ -32,7 +32,7 @@ mod nt_window {
     use super::*;
     pub const STATUS_PENDING: u64 = 0x103;
     pub struct GuiEntry {
-        pub group: Weak<ThreadGroup>, pub state: WindowManager, pub wait: Arc<Wait>, pub foreground: bool,
+        pub group: Weak<ThreadGroup>, pub windows: ipc::win32_window::WindowView, pub wait: Arc<Wait>, pub foreground: bool,
         pub hardware: Option<hardware::PendingHardware>, pub last_click: Option<ClickRecord>, pub menu_tracking: Option<()>,
     }
     pub static GUI: Lock<Vec<GuiEntry>> = Lock::new(Vec::new());
@@ -66,7 +66,7 @@ mod nt_window {
         use super::*;
         pub fn activate_for_current(root: WindowId, _mouse: bool) -> bool {
             let mut entries = GUI.lock();
-            if entries[0].state.set_active(Some(root)).is_err() { return false; }
+            if entries[0].windows.lock().set_active(Some(root)).is_err() { return false; }
             super::activation_rules::set_foreground(entries.iter_mut().map(|entry| &mut entry.foreground), Some(0));
             true
         }
@@ -87,7 +87,7 @@ fn setup() {
     CURRENT.with(|current| *current.borrow_mut() = Some(task.clone()));
     let mut entries = nt_window::GUI.lock();
     entries.clear();
-    entries.push(nt_window::GuiEntry { group: Arc::downgrade(&task.thread_group), state: WindowManager::new(),
+    entries.push(nt_window::GuiEntry { group: Arc::downgrade(&task.thread_group), windows: ipc::win32_window::WindowView::private(WindowManager::new()),
         wait: Arc::new(Wait), foreground: true, hardware: None, last_click: None, menu_tracking: None });
     CALLS.lock().unwrap().clear(); HITS.lock().unwrap().clear();
     *DURING.lock().unwrap() = None;
@@ -99,7 +99,7 @@ fn window(parent: Option<WindowId>, rect: (i32, i32, i32, i32), hit: i32) -> Win
 fn window_for_thread(tid: u64, parent: Option<WindowId>, rect: (i32, i32, i32, i32), hit: i32) -> WindowId {
     use ipc::win32_window::{WindowRect, styles::{WS_CHILD, WS_VISIBLE}};
     let mut entries = nt_window::GUI.lock();
-    let state = &mut entries[0].state;
+    let state = &mut entries[0].windows.lock();
     let id = state.create(tid, parent, 1).unwrap();
     state.set_style_bits(id, WS_VISIBLE | if parent.is_some() { WS_CHILD } else { 0 }, 0).unwrap();
     state.set_rect(id, WindowRect { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 }).unwrap();
@@ -121,7 +121,7 @@ fn peek_filtered(remove: bool, hwnd: u64, first: u32, last: u32) -> nt_window::h
     nt_window::hardware::process_for_current(operation)
 }
 fn queued_button() -> WinMessage {
-    nt_window::GUI.lock()[0].state.peek_for_thread(41,
+    nt_window::GUI.lock()[0].windows.lock().peek_for_thread(41,
         MessageFilter { hwnd: None, first: ipc::win32_window::WM_LBUTTONDOWN,
             last: ipc::win32_window::WM_LBUTTONDOWN }, false).unwrap()
 }
@@ -132,13 +132,13 @@ fn parked_during_calls(_: &ProcCall) { assert!(nt_window::GUI.lock()[0].hardware
 /// The first procedure call destroys `TARGET`.
 fn destroy_target(_: &ProcCall) {
     let target = TARGET.lock().unwrap().take();
-    if let Some(target) = target { nt_window::GUI.lock()[0].state.destroy(target).unwrap(); }
+    if let Some(target) = target { nt_window::GUI.lock()[0].windows.lock().destroy(target).unwrap(); }
 }
 
 fn raw_button(window: WindowId, x: i32, y: i32) {
     let message = WinMessage { hwnd: Some(window), message: ipc::win32_window::WM_LBUTTONDOWN,
         wparam: 1, lparam: ipc::win32_window::hardware::make_point(x, y) };
-    nt_window::GUI.lock()[0].state.post_input_to_window(window, message).unwrap();
+    nt_window::GUI.lock()[0].windows.lock().post_input_to_window(window, message).unwrap();
 }
 
 fn selected(stage: nt_window::hardware::Stage) -> nt_window::hardware::Selected {

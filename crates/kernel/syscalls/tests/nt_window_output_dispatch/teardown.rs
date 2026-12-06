@@ -6,7 +6,7 @@ pub(super) fn publish(hwnd: u64) -> Result<(), ()> {
     assert!(nt_window::GUI.unlocked());
     let mut trace = PUBLISHED.lock().unwrap();
     if let Some(trace) = trace.as_mut() {
-        assert!(nt_window::GUI.lock()[0].state.get(WindowId::from_raw(hwnd as u32).unwrap()).is_none());
+        assert!(nt_window::GUI.lock()[0].windows.lock().get(WindowId::from_raw(hwnd as u32).unwrap()).is_none());
         trace.push(hwnd);
     }
     Ok(())
@@ -33,7 +33,7 @@ fn check(service: nt::NtService, message: u64) {
     let _serial = SERIAL.lock().unwrap(); setup();
     let (root, child, grandchild, sibling) = {
         let mut entries = nt_window::GUI.lock();
-        let state = &mut entries[0].state;
+        let state = &mut entries[0].windows.lock();
         let root = WindowId::from_raw(nt_gdi::GDI.lock()[0].state.pending_outputs().unwrap()[0].hwnd).unwrap();
         let child = state.create(41, Some(root), 0).unwrap();
         let grandchild = state.create(41, Some(child), 0).unwrap();
@@ -42,7 +42,7 @@ fn check(service: nt::NtService, message: u64) {
         (root, child, grandchild, sibling)
     };
     // Only a window whose display creation was acknowledged has a display counterpart to destroy.
-    for id in [root, child, grandchild, sibling] { nt_window::GUI.lock()[0].state.set_presentation_ready(id, true).unwrap(); }
+    for id in [root, child, grandchild, sibling] { nt_window::GUI.lock()[0].windows.lock().set_presentation_ready(id, true).unwrap(); }
     *PUBLISHED.lock().unwrap() = Some(Vec::new());
     let result = nt_window::production::dispatch(NtCall { service,
         args: syscall::SyscallArgs { a0: root.raw() as u64, a1: message, a2: 0, a3: 0, a4: 0, a5: 0 } });
@@ -53,5 +53,5 @@ fn check(service: nt::NtService, message: u64) {
     assert!(at(grandchild) < at(child), "display parent destruction already removes its children");
     assert!(at(child) < at(root));
     assert!(at(sibling) < at(root));
-    for id in [root, child, grandchild, sibling] { assert!(nt_window::GUI.lock()[0].state.get(id).is_none()); }
+    for id in [root, child, grandchild, sibling] { assert!(nt_window::GUI.lock()[0].windows.lock().get(id).is_none()); }
 }

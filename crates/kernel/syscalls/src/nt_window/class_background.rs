@@ -9,7 +9,7 @@ use super::*;
 /// registration gives the reference back. # C: O(processes + classes + N_atoms)
 pub(crate) fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Option<u64> {
     let atom = if ipc::win32_window::integral_atom(desc.name).is_some() { 0 } else { USER_ATOMS.lock().add_class_atom(desc.name)? };
-    let result = with_entry(|entry| entry.state.register_class_desc(ipc::win32_window::ClassRegistration { atom, ..desc }).ok()).flatten();
+    let result = with_entry(|entry| entry.windows.lock().register_class_desc(ipc::win32_window::ClassRegistration { atom, ..desc }).ok()).flatten();
     if result.is_none() && atom != 0 { USER_ATOMS.lock().release_class_atom(atom); }
     result.map(u64::from)
 }
@@ -22,7 +22,8 @@ pub(crate) fn release_process_classes(group: &Arc<sched::thread_group::ThreadGro
     let classes = {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(group))) else { return; };
-        entry.state.take_classes()
+        let value = entry.windows.lock().take_classes();
+        value
     };
     let mut atoms = USER_ATOMS.lock();
     for class in classes { atoms.release_class_atom(class.atom); }
@@ -35,13 +36,16 @@ pub(crate) fn class_background_for_current(hwnd: u64) -> Option<(u64, u32, Optio
     let id = valid_window(hwnd)?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    Some((entry.state.class_background(id)?, entry.state.position_class_style(id).unwrap_or(0), entry.state.client_rect(id)))
+    let state = entry.windows.lock();
+    let found = (state.class_background(id)?, state.position_class_style(id).unwrap_or(0), state.client_rect(id));
+    Some(found)
 }
 
 /// WNDCLASSEXW-shaped description of one registered class atom, for the
 /// class-information query. # C: O(processes + classes)
 pub(crate) fn class_description_by_atom_for_current(atom: u16) -> Option<ipc::win32_window::ClassDescription> {
-    with_entry(|entry| entry.state.class_description_by_atom(atom)).flatten()
+    let value = with_entry(|entry| entry.windows.lock().class_description_by_atom(atom)).flatten();
+    value
 }
 
 fn with_entry<T>(f: impl FnOnce(&mut GuiEntry) -> T) -> Option<T> {

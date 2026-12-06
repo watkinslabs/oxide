@@ -9,7 +9,8 @@ use super::GuiEntry;
 /// window took the input. Answers the waits to wake once the GUI lock is
 /// released. # C: O(N_processes * (N_windows + N_queues)) # Lk: GUI held
 pub(super) fn mouse(entries: &mut [GuiEntry], holder: usize, mouse: RawMouse) -> Vec<Arc<sched::live::WaitList>> {
-    let delivered = dispatch_mouse(entries.iter_mut().map(|entry| (&mut entry.state, entry.foreground)), holder, mouse);
+    let flags: Vec<bool> = entries.iter().map(|entry| entry.foreground).collect();
+    let delivered = dispatch_mouse(&flags, holder, |index, foreground| entries[index].windows.lock().deliver_raw_mouse(mouse, foreground));
     delivered.into_iter().map(|index| Arc::clone(&entries[index].wait)).collect()
 }
 
@@ -21,7 +22,7 @@ pub(super) fn inject_mouse_for_current(ev_type: u16, code: u16, value: i32) -> b
     let (accepted, waits) = {
         let mut entries = super::GUI.lock();
         let index = super::owner::entry_index(&mut entries, &group);
-        let result = entries[index].state.post_hardware_mouse(ev_type, code, value);
+        let result = entries[index].windows.lock().post_hardware_mouse(ev_type, code, value);
         let mut waits = alloc::vec![Arc::clone(&entries[index].wait)];
         if let Ok(Some(raw)) = result { waits.extend(mouse(&mut entries, index, raw)); }
         (result.is_ok(), waits)

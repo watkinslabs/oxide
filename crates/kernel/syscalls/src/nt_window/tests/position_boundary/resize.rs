@@ -3,12 +3,12 @@ use ipc::win32_window::{WindowPosition,RDW_INVALIDATE,PaintRegion};
 const SWP_NOREDRAW:u32=0x0008;
 fn r(x:i32,y:i32,w:i32,h:i32)->WindowRect{WindowRect{left:x,top:y,right:x+w,bottom:y+h}}
 fn window(class:u32,w:i32,h:i32)->Request{
-    let mut request=setup(5);let mut entries=GUI.lock();let state=&mut entries[0].state;
+    let mut request=setup(5);let mut entries=GUI.lock();let state=&mut entries[0].windows.lock();
     let atom=state.register_class_with_style(&[65],5,0,true,class).unwrap();let id=state.create_class_atom(1,None,atom).unwrap();
     state.apply_position(1,WindowPosition{window:id,rect:r(0,0,100,50),client:Some(r(0,0,100,50)),order:None,visible:Some(true),flags:0x18}).unwrap();
     request.hwnd=id.raw() as u64;request.rect=r(0,0,w,h);request.flags=0x0416;request
 }
-fn region(request:Request)->PaintRegion{GUI.lock()[0].state.erase_damage(WindowId::from_raw(request.hwnd as u32).unwrap()).unwrap().region}
+fn region(request:Request)->PaintRegion{GUI.lock()[0].windows.lock().erase_damage(WindowId::from_raw(request.hwnd as u32).unwrap()).unwrap().region}
 #[test]fn actual_class_resize_and_callback_redraw_flags_reach_canonical_damage(){
     let _serial=SERIAL.lock().unwrap();
     for(class,result,w,h,expected)in [(0,0,110,50,r(100,0,10,50)),(2,0,110,50,r(0,0,110,50)),
@@ -24,7 +24,7 @@ fn region(request:Request)->PaintRegion{GUI.lock()[0].state.erase_damage(WindowI
 /// of it inside the valid destination is not made valid by the copy.
 #[test]fn validrects_keep_pending_invalid_pixels_invalid_instead_of_validating_them(){
     let _serial=SERIAL.lock().unwrap();let request=window(0,120,60);let id=WindowId::from_raw(request.hwnd as u32).unwrap();
-    GUI.lock()[0].state.redraw_damage(id,Some(&PaintRegion::from_rect(r(25,25,2,2)).unwrap()),RDW_INVALIDATE,false).unwrap();
+    GUI.lock()[0].windows.lock().redraw_damage(id,Some(&PaintRegion::from_rect(r(25,25,2,2)).unwrap()),RDW_INVALIDATE,false).unwrap();
     respond(|_,call,record|if call.message==0x83{put_rect(record,16,r(20,20,40,20));put_rect(record,32,r(10,10,40,20));0x400}else{0});
     assert_eq!(apply(request),1);
     let mut expected=PaintRegion::from_rect(request.rect).unwrap();expected.subtract(&PaintRegion::from_rect(r(20,20,40,20)).unwrap()).unwrap();
@@ -37,7 +37,7 @@ fn region(request:Request)->PaintRegion{GUI.lock()[0].state.erase_damage(WindowI
 #[test]fn noredraw_keeps_existing_damage_and_does_not_invent_preservation(){
     let _serial=SERIAL.lock().unwrap();let mut request=window(3,120,60);request.flags|=8;
     let id=WindowId::from_raw(request.hwnd as u32).unwrap();let dirty=PaintRegion::from_rect(r(2,3,4,5)).unwrap();
-    GUI.lock()[0].state.redraw_damage(id,Some(&dirty),RDW_INVALIDATE,false).unwrap();
+    GUI.lock()[0].windows.lock().redraw_damage(id,Some(&dirty),RDW_INVALIDATE,false).unwrap();
     assert_eq!(apply(request),1);assert_eq!(region(request),dirty);
     ENV.with(|e|assert_eq!(e.borrow().preservation[0].3,None));
 }
@@ -46,7 +46,7 @@ fn region(request:Request)->PaintRegion{GUI.lock()[0].state.erase_damage(WindowI
     respond(|_,call,record|if call.message==0x83{put_rect(record,0,r(0,0,100,50));0x300}else{0});
     assert_eq!(apply(request),1);
     assert!(region(request).clipped(r(0,0,100,50)).unwrap().is_empty());
-    assert!(GUI.lock()[0].state.erase_damage(WindowId::from_raw(request.hwnd as u32).unwrap()).unwrap().nonclient);
+    assert!(GUI.lock()[0].windows.lock().erase_damage(WindowId::from_raw(request.hwnd as u32).unwrap()).unwrap().nonclient);
     ENV.with(|e|assert_eq!(e.borrow().preservation[0].3,Some([r(0,0,100,50);2])));
 }
 #[test]fn actual_position_to_gdi_copy_preserves_pixels_before_changed_callback(){

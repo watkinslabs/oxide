@@ -8,7 +8,7 @@ fn setup()->(u64,u64){
     ENV.with(|e|*e.borrow_mut()=Env{task:Some(Task{tid:1,thread_group:group.clone(),nt:true}),..Default::default()});
     let mut state=WindowManager::new();let first=state.create(1,None,0).unwrap();let second=state.create(1,None,0).unwrap();
     state.apply_position(1,WindowPosition{window:first,rect:WindowRect{left:100,top:200,right:400,bottom:500},client:Some(WindowRect{left:105,top:220,right:395,bottom:495}),order:None,visible:None,flags:0x10}).unwrap();
-    *GUI.lock()=vec![GuiEntry{group:Arc::downgrade(&group),state}];(first.raw() as u64,second.raw() as u64)
+    *GUI.lock()=vec![GuiEntry{group:Arc::downgrade(&group),windows:ipc::win32_window::WindowView::private(state)}];(first.raw() as u64,second.raw() as u64)
 }
 #[test]fn client_origin_and_old_hwnd_transition_reach_owned_wire_pixels(){
     let _serial=SERIAL.lock().unwrap();let (first,second)=setup();let mut sink=Current;
@@ -93,7 +93,7 @@ fn setup()->(u64,u64){
         assert_eq!(show_caret_for_current(hwnd,&mut Current),1);
         ENV.with(|e|{let e=e.borrow();let s=&e.snapshots.last().unwrap().1;
             assert_eq!((s.rect.x,s.rect.y,s.rect.width,s.rect.height),(5,20,extent.0,extent.1));assert_eq!(s.mask,pixels);});
-        let rect=GUI.lock()[0].state.caret_placement().unwrap().1;
+        let rect=GUI.lock()[0].windows.lock().caret_placement().unwrap().1;
         assert_eq!((rect.right-rect.left,rect.bottom-rect.top),(width,height));
     }
 }
@@ -107,7 +107,7 @@ fn mono_bitmap()->u64{ENV.with(|e|e.borrow_mut().gdi.create_bitmap(4,2,1,1,Some(
     // Caller extents are ignored for a bitmap caret.
     assert_eq!(crate::caret_raw::dispatch(caret::CREATE_CARET_ORDINAL,[hwnd,bitmap,99,99]),Some(1));
     ENV.with(|e|e.borrow_mut().gdi.delete_bitmap(bitmap as u32).unwrap());
-    let rect=GUI.lock()[0].state.caret_placement().unwrap().1;
+    let rect=GUI.lock()[0].windows.lock().caret_placement().unwrap().1;
     assert_eq!((rect.right-rect.left,rect.bottom-rect.top),(4,2));
     assert_eq!(show_caret_for_current(hwnd,&mut Current),1);
     assert_eq!(set_caret_pos_for_current(3,4,&mut Current),1);
@@ -142,7 +142,7 @@ fn mono_bitmap()->u64{ENV.with(|e|e.borrow_mut().gdi.create_bitmap(4,2,1,1,Some(
     for args in [[hwnd,huge,1,1],[hwnd,deleted,1,1],[0,bitmap,1,1],[hwnd,bitmap|1<<32,1,1]]{
         assert_eq!(crate::caret_raw::dispatch(caret::CREATE_CARET_ORDINAL,args),Some(0));
     }
-    let rect=GUI.lock()[0].state.caret_placement().unwrap().1;
+    let rect=GUI.lock()[0].windows.lock().caret_placement().unwrap().1;
     assert_eq!((rect.right-rect.left,rect.bottom-rect.top),(2,3));
     assert_eq!(show_caret_for_current(hwnd,&mut Current),1);
     ENV.with(|e|assert_eq!(e.borrow().snapshots.last().unwrap().1.mask,vec![W;6]));

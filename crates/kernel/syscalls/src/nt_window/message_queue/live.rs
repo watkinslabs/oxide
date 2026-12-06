@@ -1,5 +1,5 @@
 //! Live routing for the message-queue ordinals against the canonical
-//! per-process window owner.
+//! desktop window owner.
 use super::super::*;
 use crate::nt_wine_window::queue_raw::{self, pointer, startup, wait};
 use ipc::win32_window::queue_status;
@@ -51,7 +51,7 @@ fn wake_queue_waiters(wait_list: &Arc<sched::live::WaitList>) { wait_list.wake_a
 /// The quit request reports success, including for a thread owning no window.
 /// # C: O(N_queues)
 fn post_quit(code: i32) -> u64 {
-    let Some(wait_list) = with_entry(|entry, tid| { entry.state.post_quit(tid, code); Arc::clone(&entry.wait) }) else { return 0; };
+    let Some(wait_list) = with_entry(|entry, tid| { entry.windows.lock().post_quit(tid, code); Arc::clone(&entry.wait) }) else { return 0; };
     wake_queue_waiters(&wait_list);
     1
 }
@@ -64,7 +64,7 @@ fn post_thread(thread: u32, message: u32, wparam: u64, lparam: u64) -> u64 {
         return 0;
     }
     let posted = with_entry(|entry, _| {
-        let queued = entry.state.post_to_thread(thread as u64,
+        let queued = entry.windows.lock().post_to_thread(thread as u64,
             ipc::win32_window::WinMessage { hwnd: None, message, wparam, lparam: lparam as i64 }).is_ok();
         (queued, Arc::clone(&entry.wait))
     });
@@ -88,7 +88,7 @@ fn reply(result: u64) -> u64 {
 /// # C: O(N_windows)
 fn schedule_dispatch_notification(hwnd: u64) -> u64 {
     let Some(window) = u32::try_from(hwnd).ok().and_then(ipc::win32_window::WindowId::from_raw) else { return 0; };
-    let live = with_entry(|entry, _| entry.state.get(window).is_some()).unwrap_or(false);
+    let live = with_entry(|entry, _| entry.windows.lock().get(window).is_some()).unwrap_or(false);
     if live { DISPATCH_NOTIFICATION_SCHEDULED } else { 0 }
 }
 

@@ -8,10 +8,10 @@
 //! give two different windows the same handle, and every cross-process
 //! resolution then answers whichever process was recorded first.
 //!
-//! The space is therefore partitioned once: each window owner draws its
-//! handles from a block of its own, so a value identifies both the owner and
-//! the window within it. Block zero belongs to the window server itself and
-//! holds the desktop windows, which no application owns.
+//! The space is therefore partitioned once: each desktop's window state
+//! draws its handles from a block of its own, so a value names one window on
+//! one desktop for every attached process. Block zero belongs to the window
+//! server itself and holds the thread-less desktop and message roots.
 
 /// Handles one owner's block can carry, as a power of two.
 pub const BLOCK_BITS: u32 = 20;

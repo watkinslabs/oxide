@@ -15,8 +15,8 @@ fn raw_erasenow_first_use_retains_pixels_without_beginpaint() {
     assert!(GDI.lock().unwrap().pixels(backing).unwrap().iter().all(|p|*p==0xabcdef));
     assert_eq!(nt_gdi::release_window_dc_for_current(1,backing),0);
     let entries=GUI.lock();let id=WindowId::from_raw(1).unwrap();
-    assert!(entries[0].state.paint_session(id).is_err());
-    let pending=entries[0].state.erase_damage(id).unwrap();
+    assert!(entries[0].windows.lock().paint_session(id).is_err());
+    let pending=entries[0].windows.lock().erase_damage(id).unwrap();
     assert!(!pending.region.is_empty());assert!(!pending.erase);assert!(!pending.delayed_erase);
 }
 
@@ -32,7 +32,7 @@ fn raw_erasenow_cross_thread_runs_recipient_then_returns_sender_bool() {
     let calls=CALLS.lock().unwrap().clone();assert_eq!(calls.len(),1);
     assert_eq!((calls[0].0,calls[0].1,calls[0].2),(2,1,0x14));
     assert!(GDI.lock().unwrap().validate_dc(calls[0].3 as u32).is_err());
-    assert!(GUI.lock()[0].state.erase_damage(WindowId::from_raw(1).unwrap()).unwrap().delayed_erase);
+    assert!(GUI.lock()[0].windows.lock().erase_damage(WindowId::from_raw(1).unwrap()).unwrap().delayed_erase);
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn raw_erasenow_allchildren_completes_both_without_consuming_parent_damage() {
     // Inherited FRAME requests a real WM_NCPAINT for the child before erase.
     let calls=CALLS.lock().unwrap().iter().map(|call|(call.1,call.2)).collect::<Vec<_>>();
     assert_eq!(calls,vec![(1,0x14),(2,0x85),(2,0x14)]);
-    for hwnd in [1,2]{assert!(!GUI.lock()[0].state.erase_damage(WindowId::from_raw(hwnd).unwrap()).unwrap().region.is_empty());}
+    for hwnd in [1,2]{assert!(!GUI.lock()[0].windows.lock().erase_damage(WindowId::from_raw(hwnd).unwrap()).unwrap().region.is_empty());}
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn raw_erase_cancel_keeps_live_dc_until_callback_returns_then_fails() {
 fn raw_erase_geometry_change_rejects_old_surface_and_cleans_resources() {
     let _serial=SERIAL.lock().unwrap();let group=setup();current(&group,2);
     procedure(|hwnd,_,_|{
-        GUI.lock()[0].state.set_rect(WindowId::from_raw(hwnd as u32).unwrap(),win32_window::WindowRect{left:0,top:0,right:20,bottom:20}).unwrap();1
+        GUI.lock()[0].windows.lock().set_rect(WindowId::from_raw(hwnd as u32).unwrap(),win32_window::WindowRect{left:0,top:0,right:20,bottom:20}).unwrap();1
     });
     assert_eq!(redraw::for_current(1,0,0,RDW_INVALIDATE|RDW_ERASE|RDW_ERASENOW|RDW_NOCHILDREN),0);
     let dc=CALLS.lock().unwrap()[0].3 as u32;

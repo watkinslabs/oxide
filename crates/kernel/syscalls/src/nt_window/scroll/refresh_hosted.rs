@@ -14,7 +14,7 @@ pub(crate) fn get_dc_ex_for_current(hwnd:u32,region:u32,flags:u32)->u64{
     STATE.with(|s|s.borrow_mut().acquired.push((hwnd,region,flags)));
     if STATE.with(|s|s.borrow().fail_dc){return 0;}
     let context={let entries=nt_window::GUI.lock();let Some(window)=win32_window::WindowId::from_raw(hwnd)else{return 0;};
-        let Ok(context)=entries[0].state.dc_lease_context(window,flags)else{return 0;};context};
+        let Ok(context)=entries[0].windows.lock().dc_lease_context(window,flags)else{return 0;};context};
     STATE.with(|s|{let mut s=s.borrow_mut();let g=&mut s.gdi;
         let backing=g.acquire_window_dc(context.backing_hwnd,context.backing_width,context.backing_height).unwrap();
         g.acquire_dc_lease(DcLeaseRequest{hwnd,backing_hwnd:context.backing_hwnd,backing,origin:context.origin,

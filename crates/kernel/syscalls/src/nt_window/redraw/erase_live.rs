@@ -12,16 +12,16 @@ pub(crate) fn begin_for_current(hwnd: u32) -> u64 {
         let cur = sched::live::current().filter(|c| c.is_nt_personality())?;
         let id = WindowId::from_raw(hwnd)?;
         let entries = GUI.lock(); let entry = entries.iter().find(|e| e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-        let record = entry.state.get(id)?;
+        let record = entry.windows.lock().get(id)?;
         // Shared-process resources are prepared by the sender; Send executes on the HWND owner.
-        let bounds = entry.state.rect(id)?; let client = record.client_rect.unwrap_or(bounds);
+        let bounds = entry.windows.lock().rect(id)?; let client = record.client_rect.unwrap_or(bounds);
         let layout = PaintBacking { width: bounds.right.checked_sub(bounds.left)?, height: bounds.bottom.checked_sub(bounds.top)?,
             client: Rect { left: client.left.checked_sub(bounds.left)?, top: client.top.checked_sub(bounds.top)?,
                 right: client.right.checked_sub(bounds.left)?, bottom: client.bottom.checked_sub(bounds.top)? } };
-        let damage = entry.state.erase_damage(id).ok()?;
-        let local = entry.state.client_rect(id)?;
+        let damage = entry.windows.lock().erase_damage(id).ok()?;
+        let local = entry.windows.lock().client_rect(id)?;
         let clipped = damage.region.clipped(local).ok()?;
-        let nc = if damage.nonclient { entry.state.paint_region_to_screen(id, &damage.region).ok()? } else { PaintRegion::default() };
+        let nc = if damage.nonclient { entry.windows.lock().paint_region_to_screen(id, &damage.region).ok()? } else { PaintRegion::default() };
         Some((cur.tid as u64, bounds, client, layout, damage, clipped, nc))
     })();
     let Some((tid, bounds, client, layout, damage, clipped, nc)) = snapshot else { return 0; };
@@ -35,8 +35,9 @@ pub(crate) fn begin_for_current(hwnd: u32) -> u64 {
         }
         let cur = sched::live::current()?; let id = WindowId::from_raw(hwnd)?;
         let mut entries = GUI.lock(); let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-        if entry.state.rect(id)? != bounds || entry.state.get(id)?.client_rect.unwrap_or(bounds) != client { return None; }
-        entry.state.take_erase_damage_if(id, &damage).ok()?;
+        let mut state = entry.windows.lock();
+        if state.rect(id)? != bounds || state.get(id)?.client_rect.unwrap_or(bounds) != client { return None; }
+        state.take_erase_damage_if(id, &damage).ok()?;
         Some(())
     })();
     if result.is_none() { discard_for_current(prepared); return 0; }
@@ -56,7 +57,7 @@ pub(crate) fn finish_for_current(prepared: ErasePrepared, result: Result<bool, (
         }
         let id = WindowId::from_raw(prepared.hwnd).ok_or(())?;
         let mut entries = GUI.lock(); let entry = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(&cur.thread_group))).ok_or(())?;
-        entry.state.get(id).ok_or(())?; entry.state.finish_erase_damage(id, needed); Ok(0)
+        let mut state = entry.windows.lock(); state.get(id).ok_or(())?; state.finish_erase_damage(id, needed); Ok(0)
     });
     discard_for_current(prepared);
     result.map_or(0, |_| 1)

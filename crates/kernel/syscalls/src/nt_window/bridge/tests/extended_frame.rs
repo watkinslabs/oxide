@@ -26,6 +26,7 @@ fn a_layered_snapshot_carries_its_opacity() {
     let (mut state, id) = super::tests::state();
     state.set_presentation_ready(id, true).unwrap();
     assert_eq!(update_snapshot(&state, id.raw() as u64).unwrap().unwrap().opacity, wire::OPAQUE);
+    state.set_ex_style_bits(id, ipc::win32_window::styles::WS_EX_LAYERED, 0).unwrap();
     state.set_layered_attributes(id, gui::LayeredAttributes { color_key: 0, alpha: 0, flags: gui::LWA_ALPHA }).unwrap();
     let value = update_snapshot(&state, id.raw() as u64).unwrap().unwrap();
     assert_eq!(value.opacity, 0);

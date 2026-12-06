@@ -68,7 +68,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             let index = owner::entry_index(&mut entries, &group);
             entries[index].native = native;
             let wait = Arc::clone(&entries[index].wait);
-            let state = &mut entries[index].state;
+            let state = &mut entries[index].windows.lock();
             state.expire_timers(timekeeper::monotonic_ns());
             match operation {
                 // Answered before the lock by the one default window procedure.
@@ -265,8 +265,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
             entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group)))
                 .is_some_and(|entry| {
                     entry.sent.has_for_tid(cur.tid as u64)
-                        || entry.state.has_message_since(cur.tid as u64, filter, Some(scanned))
-                        || entry.state.quit_pending(cur.tid as u64)
+                        || entry.windows.lock().has_message_since(cur.tid as u64, filter, Some(scanned))
+                        || entry.windows.lock().quit_pending(cur.tid as u64)
                 })
         }) };
         if outcome == sched::task::WaitOutcome::TimedOut { continue; }

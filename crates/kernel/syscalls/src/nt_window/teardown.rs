@@ -12,9 +12,9 @@ pub(crate) fn cleanup_thread_at_exit(task: &sched::Task) {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|e| e.group.ptr_eq(&Arc::downgrade(group))) else { return; };
         // Windows whose parent is the desktop post it their release (`31fl§6`).
-        let tops = entry.state.position_siblings(None);
-        let presented = entry.state.presented();
-        let (removed, atoms, mut paint_dcs) = entry.state.exit_thread_with_resources(task.tid as u64);
+        let tops = entry.windows.lock().position_siblings(None);
+        let presented = entry.windows.lock().presented();
+        let (removed, atoms, mut paint_dcs) = entry.windows.lock().exit_thread_with_resources(task.tid as u64);
         entry.redraw.cancel_thread(task.tid as u64);
         cancel_queued(entry, &removed, &mut paint_dcs);
         hardware::cancel_thread(entry, task.tid as u64);

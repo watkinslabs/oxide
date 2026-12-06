@@ -5,7 +5,7 @@ use super::super::owner::{current_tid,with_entry};
 pub(crate) fn queue_status_for_current(flags:u32)->Option<u32>{
     let tid=current_tid()?;
     with_entry(|entry|{
-        let posted=entry.state.queue_status(tid,flags)?;
+        let posted=entry.windows.lock().queue_status(tid,flags)?;
         Some(posted|entry.sent.queue_status(tid,flags))
     })?
 }

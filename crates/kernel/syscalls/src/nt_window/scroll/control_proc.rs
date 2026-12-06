@@ -17,8 +17,9 @@ pub(crate) fn for_current(hwnd: u64, message: u32, wparam: u64, lparam: u64) -> 
     let (style, ex_style, parent) = {
         let entries = GUI.lock();
         let Some(entry) = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return Some(0); };
-        let Some(record) = entry.state.get(window) else { return Some(0); };
-        (record.style, record.ex_style, entry.state.relative_parent(window))
+        let Some(record) = entry.windows.lock().get(window) else { return Some(0); };
+        let value = (record.style, record.ex_style, entry.windows.lock().relative_parent(window));
+        value
     };
     match message {
         WM_CREATE => Some(create(hwnd, lparam)),
@@ -60,7 +61,7 @@ fn create(hwnd: u64, pointer: u64) -> u64 {
     {
         let mut entries = GUI.lock();
         let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return STATUS_INVALID_PARAMETER; };
-        if entry.state.initialize_scroll_control_style(window, style).is_err() { return STATUS_INVALID_PARAMETER; }
+        if entry.windows.lock().initialize_scroll_control_style(window, style).is_err() { return STATUS_INVALID_PARAMETER; }
     }
     let Some(cx) = ipc::win32_gdi::system_metric_default(SM_CXVSCROLL).and_then(|value| value.checked_add(1)) else { return STATUS_INVALID_PARAMETER; };
     let Some(cy) = ipc::win32_gdi::system_metric_default(SM_CYHSCROLL).and_then(|value| value.checked_add(1)) else { return STATUS_INVALID_PARAMETER; };

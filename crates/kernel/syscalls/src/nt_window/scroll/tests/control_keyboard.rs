@@ -2,7 +2,7 @@ use super::*;
 use nt_window::scroll::control_proc;
 use win32_window::{WindowId,WM_KEYDOWN,WM_KEYUP};
 fn control(vertical:bool)->(u64,u64){
-    let(_,parent)=setup();let id=WindowId::from_raw(parent as u32).unwrap();let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;
+    let(_,parent)=setup();let id=WindowId::from_raw(parent as u32).unwrap();let mut entries=nt_window::GUI.lock();let state=&mut entries[0].windows.lock();
     let child=state.create(7,Some(id),0).unwrap();state.set_window_styles(child,win32_window::styles::WS_CHILD|vertical as u32,0).unwrap();
     state.set_rect(child,win32_window::WindowRect{left:0,top:0,right:40,bottom:80}).unwrap();
     state.initialize_scroll_control(child).unwrap();state.create_caret(7,child,2,2).unwrap();state.show_caret(7,Some(child)).unwrap();
@@ -28,7 +28,7 @@ fn all_navigation_keys_map_for_both_orientations_and_key_repeat_hides_caret_only
             SEND_CALLS.with(|calls|assert_eq!(*calls.borrow(),vec![expected,expected]));
             assert_eq!(control_proc::for_current(hwnd,WM_KEYUP,key,0xc0000001),Some(0));
             CARET_CALLS.with(|calls|assert_eq!(*calls.borrow(),vec![(hwnd,false),(hwnd,true)]));
-            assert!(nt_window::GUI.lock()[0].state.set_caret_pos(7,4,5).unwrap().transition.new_visible);
+            assert!(nt_window::GUI.lock()[0].windows.lock().set_caret_pos(7,4,5).unwrap().transition.new_visible);
         }
     }
 }

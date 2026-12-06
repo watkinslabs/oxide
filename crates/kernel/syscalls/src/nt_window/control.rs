@@ -14,7 +14,8 @@ pub(crate) fn set_window_long_with_encoding_for_current(hwnd: u64, offset: i32, 
     let window = valid_window(hwnd).ok_or(LongPtrError::InvalidWindow)?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(LongPtrError::InvalidWindow)?;
-    entry.state.set_window_long_with_encoding(window, offset, width, value, unicode)
+    let value = entry.windows.lock().set_window_long_with_encoding(window, offset, width, value, unicode);
+    value
 }
 
 /// Query a WORD/DWORD/pointer field through its canonical owner, as a caller
@@ -24,7 +25,8 @@ pub(crate) fn get_window_long_for_current(hwnd: u64, offset: i32, width: usize, 
     let window = valid_window(hwnd).ok_or(LongPtrError::InvalidWindow)?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(LongPtrError::InvalidWindow)?;
-    entry.state.get_window_long_as(window, offset, width, ansi)
+    let value = entry.windows.lock().get_window_long_as(window, offset, width, ansi);
+    value
 }
 
 /// Store a full-width child ID; do not resolve it through the HMENU owner.
@@ -35,5 +37,6 @@ pub(crate) fn set_control_id_for_current(hwnd: u64, value: u64) -> Result<u64, (
     let window = valid_window(hwnd).ok_or(())?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))).ok_or(())?;
-    entry.state.set_control_id(window, value).map_err(|_| ())
+    let value = entry.windows.lock().set_control_id(window, value).map_err(|_| ());
+    value
 }

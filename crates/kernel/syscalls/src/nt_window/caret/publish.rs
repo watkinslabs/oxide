@@ -13,12 +13,14 @@ impl Current {
         let (offset, image) = {
             let entries = GUI.lock();
             let Some(entry) = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group))) else { return false; };
-            let Some(record) = entry.state.get(window).filter(|record| record.owner_tid == tid) else { return false; };
-            let Some(bounds) = entry.state.rect(window) else { return false; };
+            let state = entry.windows.lock();
+            let Some(record) = state.get(window).filter(|record| record.owner_tid == tid) else { return false; };
+            let Some(bounds) = state.rect(window) else { return false; };
             let client = record.client_rect.unwrap_or(bounds);
             // A bitmap caret paints from the queue's copy; a replaced copy refuses the stale paint.
-            let image = match pattern { CaretPattern::Bitmap { serial } if visible => { let Some(image) = entry.state.caret_image(tid, serial) else { return false; }; Some(image.clone()) } _ => None };
-            ((client.left.checked_sub(bounds.left), client.top.checked_sub(bounds.top)), image)
+            let image = match pattern { CaretPattern::Bitmap { serial } if visible => { let Some(image) = state.caret_image(tid, serial) else { return false; }; Some(image.clone()) } _ => None };
+            let found = ((client.left.checked_sub(bounds.left), client.top.checked_sub(bounds.top)), image);
+            found
         };
         let (Some(dx), Some(dy)) = offset else { return false; };
         let (Some(x), Some(y), Some(width), Some(height)) = (rect.0.checked_add(dx), rect.1.checked_add(dy), rect.2.checked_sub(rect.0), rect.3.checked_sub(rect.1)) else { return false; };

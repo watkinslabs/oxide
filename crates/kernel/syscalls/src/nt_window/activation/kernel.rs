@@ -18,13 +18,14 @@ fn current_index(entries: &mut Vec<GuiEntry>) -> Option<usize> {
 fn with_current<T>(f: impl FnOnce(&mut WindowManager) -> T) -> Option<T> {
     let mut entries = GUI.lock();
     let index = current_index(&mut entries)?;
-    Some(f(&mut entries[index].state))
+    let value = Some(f(&mut entries[index].windows.lock()));
+    value
 }
 
 /// One window's record, from whichever process holds it. # C: O(processes + windows)
 fn record(hwnd: u64) -> Option<WindowRecord> {
     let window = valid_window(hwnd)?;
-    GUI.lock().iter().find_map(|entry| entry.state.get(window))
+    GUI.lock().iter().find_map(|entry| entry.windows.desktop().lock().get(window))
 }
 
 fn raw(window: Option<WindowId>) -> u64 { window.map_or(0, |window| u64::from(window.raw())) }
@@ -49,9 +50,9 @@ impl ActivationHost for Live {
         let window = if desktop { None } else { Some(valid_window(hwnd)?) };
         let mut entries = GUI.lock();
         let caller = current_index(&mut entries)?;
-        let target = match window { Some(window) => Some(entries.iter().position(|entry| entry.state.get(window).is_some())?), None => None };
+        let target = match window { Some(window) => Some(crate::nt_window::owner::window_owner_index(&entries, window)?), None => None };
         let old = entries.iter().position(|entry| entry.foreground);
-        let previous = old.map_or(0, |index| raw(entries[index].state.active_window()));
+        let previous = old.map_or(0, |index| raw(entries[index].windows.lock().active_window()));
         set_foreground(entries.iter_mut().map(|entry| &mut entry.foreground), target);
         Some(Foreground { previous, send_old: previous != 0 && old != Some(caller), send_new: target != Some(caller) })
     }
@@ -61,7 +62,7 @@ impl ActivationHost for Live {
     fn message_only(&mut self, hwnd: u64) -> bool { record(hwnd).is_some_and(|record| record.parent.is_none() && record.message_only) }
     fn root(&mut self, hwnd: u64) -> u64 {
         let Some(window) = valid_window(hwnd) else { return 0; };
-        raw(GUI.lock().iter().find(|entry| entry.state.get(window).is_some()).and_then(|entry| entry.state.ancestor(window, GA_ROOT)))
+        raw(GUI.lock().iter().find_map(|entry| { let state = entry.windows.desktop().lock(); state.get(window).and_then(|_| state.ancestor(window, GA_ROOT)) }))
     }
     fn thread(&mut self, hwnd: u64) -> u64 { record(hwnd).map_or(0, |record| record.owner_tid) }
     fn top_levels(&mut self) -> Vec<u64> {

@@ -11,7 +11,7 @@ fn current() -> Option<(Arc<sched::thread_group::ThreadGroup>, u64)> {
 
 fn expire_with_sink<S: CaretRenderSink + ?Sized>(now_ns: u64, sink: &mut S) -> u64 {
     let Some((group, tid)) = current() else { return 0; };
-    let commit = { let mut entries = GUI.lock(); let Some(entry) = entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, &group))) else { return 0; }; entry.state.expire_current_caret_blink(tid, now_ns).ok().flatten() };
+    let commit = { let mut entries = GUI.lock(); let Some(entry) = entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, &group))) else { return 0; }; let expired = entry.windows.lock().expire_current_caret_blink(tid, now_ns).ok().flatten(); expired };
     commit.map_or(0, |commit| publish_transition(sink, tid, commit.transition, commit.generation) as u64)
 }
 
@@ -29,7 +29,8 @@ pub(crate) fn deadline_for_current() -> Option<u64> {
     let Some((group, tid)) = current() else { return None; };
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, &group)))?;
-    entry.state.current_caret_blink_deadline(tid).ok().flatten()
+    let value = entry.windows.lock().current_caret_blink_deadline(tid).ok().flatten();
+    value
 }
 
 /// Return the one live deadline used by GetMessage timed waiting.
@@ -41,5 +42,6 @@ pub(crate) fn retrieval_deadline_for_current() -> Option<u64> {
     let Some((group, tid)) = current() else { return None; };
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, &group)))?;
-    entry.state.next_retrieval_deadline(tid)
+    let value = entry.windows.lock().next_retrieval_deadline(tid);
+    value
 }

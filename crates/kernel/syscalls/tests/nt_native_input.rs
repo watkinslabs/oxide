@@ -14,7 +14,10 @@ impl Gui {
 }
 static GUI: Gui = Gui(Mutex::new(Vec::new()));
 
-struct Entry { foreground: bool, native: bool, group: Weak<()>, state: State, wait: Arc<Wait> }
+struct Entry { foreground: bool, native: bool, group: Weak<()>, windows: Windows, wait: Arc<Wait> }
+/// The desktop window state the entry reaches, locked per request.
+struct Windows(Mutex<State>);
+impl Windows { fn lock(&self) -> MutexGuard<'_, State> { self.0.try_lock().expect("desktop window state locked twice") } }
 type GuiEntry = Entry;
 struct Wait;
 impl Wait { fn wake_all(&self) { assert!(GUI.0.try_lock().is_ok()); } }
@@ -50,7 +53,7 @@ fn drain() {
 #[test]
 fn native_irq_producer_orders_input_and_preserves_release_under_pressure() {
     let group = Arc::new(());
-    let entry = Entry { foreground: true, native: true, group: Arc::downgrade(&group), state: State(Vec::new(), Some(1)), wait: Arc::new(Wait) };
+    let entry = Entry { foreground: true, native: true, group: Arc::downgrade(&group), windows: Windows(Mutex::new(State(Vec::new(), Some(1)))), wait: Arc::new(Wait) };
     GUI.lock().push(entry);
     native_input::install();
     native_input::publish(&GUI.lock());
@@ -62,15 +65,15 @@ fn native_irq_producer_orders_input_and_preserves_release_under_pressure() {
         assert!(input::dispatch_native_mouse_event(input::EV_REL, input::REL_X, 2));
         assert!(input::dispatch_native_key_event(code, true, true));
         assert!(input::dispatch_native_key_event(code, false, false));
-        assert!(gui[0].state.0.is_empty());
+        assert!(gui[0].windows.lock().0.is_empty());
     }
     drain();
-    assert_eq!(GUI.lock()[0].state.0, [
+    assert_eq!(GUI.lock()[0].windows.lock().0, [
         Delivered::Key(code, true, false), Delivered::Mouse(input::EV_REL, input::REL_X, 2),
         Delivered::Key(code, true, true), Delivered::Key(code, false, false),
     ]);
     assert_eq!(*raw_dispatch::RAW.lock().unwrap(), [(0, 2)], "the pointer record reaches the desktop raw dispatch from the foreground process");
-    GUI.lock()[0].state.0.clear();
+    GUI.lock()[0].windows.lock().0.clear();
     assert!(input::dispatch_native_key_event(code, true, false));
     let mut accepted = 0;
     while input::dispatch_native_key_event(code, true, true) { accepted += 1; }
@@ -78,26 +81,28 @@ fn native_irq_producer_orders_input_and_preserves_release_under_pressure() {
     assert!(input::dispatch_native_key_event(code, false, false), "an admitted down reserves its up");
     drain();
     let gui = GUI.lock();
-    let events = &gui[0].state.0;
+    let windows = gui[0].windows.lock();
+    let events = &windows.0;
     assert_eq!(events.len(), accepted + 2);
     assert_eq!(events.first(), Some(&Delivered::Key(code, true, false)));
     assert!(events[1..events.len() - 1].iter().all(|ev| *ev == Delivered::Key(code, true, true)));
     assert_eq!(events.last(), Some(&Delivered::Key(code, false, false)));
+    drop(windows);
     drop(gui);
     // Focus leaves the native process: presses belong to the Linux keyboard
     // again, while a release still follows the press NT already took.
-    GUI.lock()[0].state.1 = None;
+    GUI.lock()[0].windows.lock().1 = None;
     native_input::publish(&GUI.lock());
     assert!(!input::native_key_focus());
     assert!(!input::dispatch_native_key_event(code, true, false), "no focused owner: press not consumed");
     assert!(input::dispatch_native_key_event(code, false, false));
-    GUI.lock()[0].state.1 = Some(1);
+    GUI.lock()[0].windows.lock().1 = Some(1);
     native_input::publish(&GUI.lock());
     assert!(input::native_key_focus());
 }
 
 fn entry(foreground: bool, native: bool, group: &Arc<()>, focus: Option<u32>) -> Entry {
-    Entry { foreground, native, group: Arc::downgrade(group), state: State(Vec::new(), focus), wait: Arc::new(Wait) }
+    Entry { foreground, native, group: Arc::downgrade(group), windows: Windows(Mutex::new(State(Vec::new(), focus))), wait: Arc::new(Wait) }
 }
 
 #[test]

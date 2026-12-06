@@ -31,6 +31,17 @@ impl WindowManager {
         found
     }
 
+    /// The desktop window's children: its top-level windows, with their
+    /// descendants after each when `recursive`. # C: O(N_windows²)
+    pub fn top_level_list(&self, recursive: bool, thread: u64) -> Vec<WindowId> {
+        let mut found = Vec::new();
+        for id in self.siblings_top_first(None) {
+            self.append_hwnd(&mut found, id, thread);
+            if recursive { self.append_descendants(&mut found, id, thread); }
+        }
+        found
+    }
+
     fn append_hwnd(&self, found: &mut Vec<WindowId>, id: WindowId, thread: u64) {
         if thread != 0 && !self.get(id).is_some_and(|record| record.owner_tid == thread) { return; }
         if found.try_reserve(1).is_err() { return; }
@@ -45,9 +56,9 @@ impl WindowManager {
     }
 
     /// FindWindowEx: the first sibling after `after` whose class atom and
-    /// title both match. A class atom of zero matches any class; a title of
-    /// none matches any title, and an empty title matches only a window whose
-    /// text is empty. # C: O(N_windows² + N_title)
+    /// title both match, the title without regard to case. A class atom of zero
+    /// matches any class; a title of none matches any title, and an empty
+    /// title matches only a window whose text is empty. # C: O(N_windows² + N_title)
     pub fn find_child(&self, parent: Option<WindowId>, after: Option<WindowId>, class_atom: u16,
         title: Option<&[u16]>) -> Option<WindowId> {
         self.find_in(self.siblings_top_first(parent), after, class_atom, title)
@@ -72,7 +83,8 @@ impl WindowManager {
             if class_atom != 0 && record.class_atom != Some(class_atom) { return false; }
             match title {
                 None => true,
-                Some(title) => self.text(*id).unwrap_or(&[]) == title,
+                // Titles compare without regard to case.
+                Some(title) => super::super::same_name(self.text(*id).unwrap_or(&[]), title),
             }
         })
     }

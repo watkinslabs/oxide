@@ -18,7 +18,8 @@ fn reserve(window: WindowId) -> Result<bool, WindowError> {
     let cur = sched::live::current().ok_or(WindowError::NoSuchWindow)?;
     let mut entries = GUI.lock();
     let entry = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))).ok_or(WindowError::NoSuchWindow)?;
-    entry.state.begin_destroy(cur.tid as u64, window)
+    let value = entry.windows.lock().begin_destroy(cur.tid as u64, window);
+    value
 }
 
 /// Whether `window` belongs to the calling thread; `None` when it is no window.
@@ -26,7 +27,7 @@ fn reserve(window: WindowId) -> Result<bool, WindowError> {
 fn owned_by_caller(window: WindowId) -> Option<bool> {
     let cur = sched::live::current()?;
     let entries = GUI.lock();
-    let record = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?.state.get(window)?;
+    let record = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?.windows.lock().get(window)?;
     Some(record.owner_tid == cur.tid as u64)
 }
 
@@ -34,7 +35,7 @@ fn owned_by_caller(window: WindowId) -> Option<bool> {
 fn is_active(window: WindowId) -> bool {
     let Some(cur) = sched::live::current() else { return false; };
     GUI.lock().iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-        .is_some_and(|entry| entry.state.active_window() == Some(window))
+        .is_some_and(|entry| entry.windows.lock().active_window() == Some(window))
 }
 
 /// Release a window whose creation the CBT hook refused: no message at all.
@@ -48,7 +49,9 @@ fn order(window: WindowId, post: bool) -> Vec<WindowId> {
     let Some(cur) = sched::live::current() else { return Vec::new(); };
     let entries = GUI.lock();
     let Some(entry) = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return Vec::new(); };
-    if post { entry.state.destruction_post_order(window) } else { entry.state.destruction_order(window) }.unwrap_or_default()
+    let state = entry.windows.lock();
+    let order = if post { state.destruction_post_order(window) } else { state.destruction_order(window) }.unwrap_or_default();
+    order
 }
 
 /// Send one destruction message to a window still alive. A window with no
@@ -59,7 +62,7 @@ fn send_destroy_message(window: WindowId, message: u32) {
     let wndproc = {
         let entries = GUI.lock();
         entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))
-            .and_then(|entry| entry.state.get(window)).map(|record| record.wndproc)
+            .and_then(|entry| entry.windows.lock().get(window)).map(|record| record.wndproc)
     };
     if wndproc.is_some_and(|wndproc| wndproc != 0) {
         let _ = call_window_proc(window.raw() as u64, message, 0, LParam::Value(0), CallKind::SENT);

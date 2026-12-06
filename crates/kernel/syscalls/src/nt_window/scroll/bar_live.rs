@@ -33,7 +33,8 @@ fn styled(hwnd: u64, bar: i32) -> Option<bool> {
     let cur = sched::live::current().filter(|cur| cur.is_nt_personality())?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    entry.state.owned_scroll_state(window, bar).ok().map(|state| state.visible)
+    let value = entry.windows.lock().owned_scroll_state(window, bar).ok().map(|state| state.visible);
+    value
 }
 
 /// Move the named standard bars into or out of the window frame; a scrollbar
@@ -60,7 +61,8 @@ fn stored_flags(hwnd: u64, bar: i32) -> Option<u32> {
     let cur = sched::live::current().filter(|cur| cur.is_nt_personality())?;
     let entries = GUI.lock();
     let entry = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))?;
-    entry.state.owned_scroll_state(window, bar).ok().map(|state| state.flags)
+    let value = entry.windows.lock().owned_scroll_state(window, bar).ok().map(|state| state.flags);
+    value
 }
 
 /// # C: O(processes + windows)
@@ -69,7 +71,8 @@ pub(super) fn store_flags(hwnd: u64, bar: i32, flags: u32) -> bool {
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return false; };
     let mut entries = GUI.lock();
     let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return false; };
-    entry.state.set_scroll_flags(window, bar, flags).is_ok()
+    let value = entry.windows.lock().set_scroll_flags(window, bar, flags).is_ok();
+    value
 }
 
 /// The nonclient raster drew this standard bar inside the clip.
@@ -79,7 +82,7 @@ pub(crate) fn note_painted(hwnd: u64, bar: i32) {
     let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return; };
     let mut entries = GUI.lock();
     let Some(entry) = entries.iter_mut().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return; };
-    entry.state.set_standard_scroll_painted(window, bar, true);
+    entry.windows.lock().set_standard_scroll_painted(window, bar, true);
 }
 
 /// Store the arrow-disable flags; a request that changes nothing reports so.
@@ -127,7 +130,8 @@ pub(crate) fn fill_info(hwnd: u64, bar: i32, output: u64) -> u64 {
         let Some(cur) = sched::live::current().filter(|cur| cur.is_nt_personality()) else { return 0; };
         let entries = GUI.lock();
         let Some(entry) = entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&cur.thread_group))) else { return 0; };
-        entry.state.scroll_bar_info(window, bar, cx, cy, super::proc_abi::DPI)
+        let value = entry.windows.lock().scroll_bar_info(window, bar, cx, cy, super::proc_abi::DPI);
+        value
     };
     let Ok(filled) = filled else { return 0; };
     if uaccess::copy_to_user(output, &encode_info(filled)).is_err() { return 0; }

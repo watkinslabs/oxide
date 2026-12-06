@@ -135,16 +135,13 @@ pub const fn raw_data_size(record: &RawRecord, header_only: bool) -> usize {
 /// Hand one raw mouse record to every process of the desktop its
 /// registrations admit. The foreground process is the one flagged so; with
 /// none flagged, the process that holds the window the input arrived on
-/// stands in for it. Answers the positions of the processes that took one.
-/// # C: O(N_processes * (N_windows + N_queues))
-pub fn dispatch_mouse<'a>(processes: impl Iterator<Item = (&'a mut WindowManager, bool)>, holder: usize, mouse: super::record::RawMouse) -> Vec<usize> {
-    let processes: Vec<(&'a mut WindowManager, bool)> = processes.collect();
-    let foreground = processes.iter().position(|(_, flagged)| *flagged).unwrap_or(holder);
-    let mut delivered = Vec::new();
-    for (index, (state, _)) in processes.into_iter().enumerate() {
-        if state.deliver_raw_mouse(mouse, index == foreground) { delivered.push(index); }
-    }
-    delivered
+/// stands in for it. `foreground` carries each process's flag; `deliver`
+/// runs one process's delivery, so the processes of one desktop, which share
+/// its window state, are entered one at a time. Answers the positions of the
+/// processes that took one. # C: O(N_processes * (N_windows + N_queues))
+pub fn dispatch_mouse(foreground: &[bool], holder: usize, mut deliver: impl FnMut(usize, bool) -> bool) -> Vec<usize> {
+    let chosen = foreground.iter().position(|flagged| *flagged).unwrap_or(holder);
+    (0..foreground.len()).filter(|index| deliver(*index, *index == chosen)).collect()
 }
 
 #[cfg(test)]

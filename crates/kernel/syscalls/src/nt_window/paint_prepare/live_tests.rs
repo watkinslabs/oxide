@@ -9,7 +9,7 @@ fn setup(flags:u32)->(u32,u32){
     state.apply_position(7,WindowPosition{window:id,rect:WindowRect{left:0,top:0,right:10,bottom:10},client:None,order:None,visible:Some(true),flags:0x18}).unwrap();
     if flags!=0{let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();state.redraw_damage(id,Some(&region),flags,false).unwrap();}
     state.begin_paint(id).unwrap();let mut gdi=GdiManager::new();let dc=gdi.create_dc(10,10).unwrap();state.bind_paint_dc(id,dc).unwrap();
-    *GDI.lock().unwrap()=Some(gdi);*GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,paint_callbacks:paint_callbacks::Queue::new(),sent:send::Queue::new()}];(id.raw(),dc)
+    *GDI.lock().unwrap()=Some(gdi);*GUI.lock()=vec![Entry{group:Arc::downgrade(&group),windows:ipc::win32_window::WindowView::private(state),paint_callbacks:paint_callbacks::Queue::new(),sent:send::Queue::new()}];(id.raw(),dc)
 }
 #[test]fn actual_begin_installs_exact_clip_then_only_final_callback_writes_paintstruct(){
     let _serial=SERIAL.lock().unwrap();let (hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE);
@@ -18,15 +18,15 @@ fn setup(flags:u32)->(u32,u32){
     assert!(resources.erase);assert!(!resources.delayed);assert!(!resources.empty_clip);assert_eq!(resources.dc,dc as u64);
     assert_eq!(paint_prepare::finish_for_current(p,Ok(false)),dc as u64);
     ENV.with(|e|assert_eq!(u32::from_le_bytes(e.borrow().bytes[8..12].try_into().unwrap()),0));
-    assert!(GUI.lock()[0].state.validate_paint_session(WindowId::from_raw(hwnd).unwrap(),dc).is_ok());
+    assert!(GUI.lock()[0].windows.lock().validate_paint_session(WindowId::from_raw(hwnd).unwrap(),dc).is_ok());
 }
 #[test]fn actual_empty_clip_keeps_delayed_separate_and_retiring_cleanup_releases_dc(){
     let _serial=SERIAL.lock().unwrap();let (hwnd,dc)=setup(0);
-    GUI.lock()[0].state.finish_paint_erase(WindowId::from_raw(hwnd).unwrap(),dc,true).unwrap();
+    GUI.lock()[0].windows.lock().finish_paint_erase(WindowId::from_raw(hwnd).unwrap(),dc,true).unwrap();
     assert_eq!(paint_prepare::begin_for_current(hwnd,dc,4096,0,run),0x103);
     let (r,p)=ENV.with(|e|e.borrow().pending.unwrap());assert!(!r.erase);assert!(r.delayed);assert!(r.empty_clip);
     paint_prepare::discard_for_current(p);assert!(delete_paint_dc_current(dc).is_err());
-    assert!(GUI.lock()[0].state.paint_session(WindowId::from_raw(hwnd).unwrap()).is_err());
+    assert!(GUI.lock()[0].windows.lock().paint_session(WindowId::from_raw(hwnd).unwrap()).is_err());
 }
 #[test]fn actual_partial_nonclient_cannot_use_whole_window_sentinel(){
     let _serial=SERIAL.lock().unwrap();let (hwnd,dc)=setup(RDW_INVALIDATE|RDW_FRAME);
@@ -51,7 +51,7 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
     let _serial=SERIAL.lock().unwrap();let(hwnd,dc)=setup(RDW_INVALIDATE|RDW_ERASE|RDW_FRAME);
     send::procedure(move|_,_|{
         tid(8);
-        {let mut entries=GUI.lock();entries[0].state.destroy(WindowId::from_raw(hwnd).unwrap()).unwrap();entries[0].paint_callbacks.cancel_window(hwnd as u64);}
+        {let mut entries=GUI.lock();entries[0].windows.lock().destroy(WindowId::from_raw(hwnd).unwrap()).unwrap();entries[0].paint_callbacks.cancel_window(hwnd as u64);}
         paint_callbacks::cancel_window_current(hwnd as u64);send::cancel_window(hwnd as u64);
         assert!(GUI.lock()[0].paint_callbacks.holds_dc(dc));
         assert!(GUI.lock()[0].paint_callbacks.take_window(hwnd as u64).is_none());
@@ -65,10 +65,10 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
     for recipient_exit in [false,true]{
         let(hwnd,_)=setup(0);let id=WindowId::from_raw(hwnd).unwrap();
         let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
-        GUI.lock()[0].state.redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE|RDW_FRAME,false).unwrap();
+        GUI.lock()[0].windows.lock().redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE|RDW_FRAME,false).unwrap();
         tid(8);
         send::procedure(move|_,nc|{
-            {let mut entries=GUI.lock();entries[0].state.destroy(id).unwrap();entries[0].paint_callbacks.cancel_window(hwnd as u64);}
+            {let mut entries=GUI.lock();entries[0].windows.lock().destroy(id).unwrap();entries[0].paint_callbacks.cancel_window(hwnd as u64);}
             paint_callbacks::cancel_window_current(hwnd as u64);send::cancel_window(hwnd as u64);
             assert!(send::reply_pending());assert!(GDI.lock().unwrap().as_ref().unwrap().contains_object(nc as u32));
             if recipient_exit{send::cancel_sender(7);assert!(!send::reply_pending());}
@@ -101,14 +101,14 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
 }
 #[test]fn nested_child_nc_region_uses_canonical_screen_client_origin(){
     let _serial=SERIAL.lock().unwrap();let(parent,_)=setup(0);
-    let child={let mut entries=GUI.lock();let state=&mut entries[0].state;
+    let child={let mut entries=GUI.lock();let state=&mut entries[0].windows.lock();
         state.apply_position(7,WindowPosition{window:WindowId::from_raw(parent).unwrap(),rect:WindowRect{left:100,top:200,right:140,bottom:240},client:Some(WindowRect{left:105,top:210,right:135,bottom:235}),order:None,visible:None,flags:0x10}).unwrap();
         let child=state.create(7,WindowId::from_raw(parent),0).unwrap();
         state.apply_position(7,WindowPosition{window:child,rect:WindowRect{left:5,top:6,right:15,bottom:16},client:Some(WindowRect{left:7,top:9,right:14,bottom:15}),order:None,visible:Some(true),flags:0x18}).unwrap();
         let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
         state.redraw_damage(child,Some(&region),RDW_INVALIDATE|RDW_FRAME,false).unwrap();state.begin_paint(child).unwrap();child
     };
-    let dc=GDI.lock().unwrap().as_mut().unwrap().create_dc(10,10).unwrap();GUI.lock()[0].state.bind_paint_dc(child,dc).unwrap();
+    let dc=GDI.lock().unwrap().as_mut().unwrap().create_dc(10,10).unwrap();GUI.lock()[0].windows.lock().bind_paint_dc(child,dc).unwrap();
     send::procedure(|message,region|{
         if message==0x85{assert_eq!(GDI.lock().unwrap().as_ref().unwrap().region_snapshot(region as u32).unwrap().bounds(),Some(WindowRect{left:112,top:219,right:114,bottom:221}));}
         1
@@ -119,11 +119,11 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
 #[test]fn erase_payload_terminal_disposal_and_cross_thread_admission_use_erase_owner(){
     let _serial=SERIAL.lock().unwrap();let(hwnd,_)=setup(0);
     let id=WindowId::from_raw(hwnd).unwrap();let region=PaintRegion::from_rect(WindowRect{left:0,top:0,right:2,bottom:2}).unwrap();
-    GUI.lock()[0].state.redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE,false).unwrap();
+    GUI.lock()[0].windows.lock().redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE,false).unwrap();
     tid(8);
     send::procedure(|_,_|0);
     assert_eq!(redraw::erase::begin_for_current(hwnd),1);
-    GUI.lock()[0].state.redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE,false).unwrap();
+    GUI.lock()[0].windows.lock().redraw_damage(id,Some(&region),RDW_INVALIDATE|RDW_ERASE,false).unwrap();
     send::procedure(|_,dc|{
         paint_callbacks::cancel_current_thread();send::cancel_sender(8);
         assert!(send::reply_pending(),"a retiring sender does not end the recipient's call");
@@ -154,7 +154,7 @@ fn tid(tid:usize){ENV.with(|e|e.borrow_mut().task.as_mut().unwrap().tid=tid);}
     state.show(7,id,true).unwrap();
     state.begin_paint(id).unwrap();
     let mut gdi=GdiManager::new();let dc=gdi.create_dc(729,546).unwrap();state.bind_paint_dc(id,dc).unwrap();
-    *GDI.lock().unwrap()=Some(gdi);*GUI.lock()=vec![Entry{group:Arc::downgrade(&group),state,paint_callbacks:paint_callbacks::Queue::new(),sent:send::Queue::new()}];
+    *GDI.lock().unwrap()=Some(gdi);*GUI.lock()=vec![Entry{group:Arc::downgrade(&group),windows:ipc::win32_window::WindowView::private(state),paint_callbacks:paint_callbacks::Queue::new(),sent:send::Queue::new()}];
     send::procedure(|message,_|if message==0x85{u64::MAX}else{LRESULT_0X103});
     assert_eq!(paint_prepare::prepare_for_current(id.raw(),dc,4096),dc as u64);
     ENV.with(|e|{let e=e.borrow();assert_eq!(e.messages[0].1,0x85,"the first message of the paint is WM_NCPAINT");

@@ -52,7 +52,7 @@ fn display_affinity(hwnd: u64, out: u64) -> u64 {
 /// The layered query fills only the outputs the caller asked for, and a window
 /// with no layered appearance reports nothing at all. # C: O(N_windows)
 fn layered(hwnd: u64, key: u64, alpha: u64, flags: u64) -> u64 {
-    let Some(attributes) = owner::layered_attributes_for_current(hwnd) else { return win_bool(false); };
+    let Some(attributes) = owner::layered_attributes_for_current(hwnd) else { owner::report_last_error(ERROR_INVALID_WINDOW_HANDLE); return win_bool(false); };
     if key != 0 && uaccess::put_user_u32(key, attributes.color_key).is_err() { return win_bool(false); }
     if alpha != 0 && !crate::nt_wine_window::user_write::put_user_u8(alpha, attributes.alpha) { return win_bool(false); }
     if flags != 0 && uaccess::put_user_u32(flags, attributes.flags).is_err() { return win_bool(false); }
@@ -62,7 +62,8 @@ fn layered(hwnd: u64, key: u64, alpha: u64, flags: u64) -> u64 {
 /// Store the layered appearance, then hand the display the opacity it implies.
 /// # C: O(N_windows) + ACK; # Sleeps: yes
 fn set_layered(hwnd: u64, attributes: LayeredAttributes) -> u64 {
-    if !owner::set_layered_attributes_for_current(hwnd, attributes) { return win_bool(false); }
+    // Refused unless the window is already styled layered (`set_layered_attributes`).
+    if !owner::set_layered_attributes_for_current(hwnd, attributes) { owner::report_last_error(ERROR_INVALID_WINDOW_HANDLE); return win_bool(false); }
     let _ = crate::nt_window::bridge::publish_opacity_current(hwnd);
     win_bool(true)
 }

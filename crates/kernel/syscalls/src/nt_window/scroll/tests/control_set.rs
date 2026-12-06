@@ -7,11 +7,11 @@ use win32_window::{ScrollInfo,WindowId,ESB_DISABLE_BOTH,SIF_ALL,SIF_DISABLENOSCR
 
 fn control()->u64{
     let(_,hwnd)=setup();let id=WindowId::from_raw(hwnd as u32).unwrap();let mut entries=nt_window::GUI.lock();
-    entries[0].state.initialize_scroll_control(id).unwrap();entries[0].state.show(7,id,true).unwrap();
-    entries[0].state.set_scroll_control_info(id,ScrollInfo{cb_size:28,mask:SIF_ALL,min:0,max:100,page:10,pos:20,track_pos:0},false).unwrap();hwnd
+    entries[0].windows.lock().initialize_scroll_control(id).unwrap();entries[0].windows.lock().show(7,id,true).unwrap();
+    entries[0].windows.lock().set_scroll_control_info(id,ScrollInfo{cb_size:28,mask:SIF_ALL,min:0,max:100,page:10,pos:20,track_pos:0},false).unwrap();hwnd
 }
 fn call(hwnd:u64,message:u32,wparam:u64,lparam:u64)->Option<u64>{control_proc::for_current(hwnd,message,wparam,lparam)}
-fn state(hwnd:u64)->win32_window::ScrollState{nt_window::GUI.lock()[0].state.scroll_control_state(WindowId::from_raw(hwnd as u32).unwrap()).unwrap()}
+fn state(hwnd:u64)->win32_window::ScrollState{nt_window::GUI.lock()[0].windows.lock().scroll_control_state(WindowId::from_raw(hwnd as u32).unwrap()).unwrap()}
 fn draws()->Vec<(u32,u32)>{STATE.with(|s|s.borrow().calls.iter().map(|b|(u32::from_le_bytes(b[56..60].try_into().unwrap()),u32::from_le_bytes(b[60..64].try_into().unwrap()))).collect())}
 fn events()->Vec<(u32,u64,i32)>{EVENTS.with(|e|e.borrow().clone())}
 
@@ -73,10 +73,10 @@ fn a_redrawn_range_with_nothing_to_scroll_disables_the_control_window(){
     let mut bytes=encode_scroll_info(ScrollInfo{cb_size:28,mask:SIF_RANGE|SIF_DISABLENOSCROLL,min:0,max:0,page:0,pos:0,track_pos:0});
     assert_eq!(call(hwnd,0xe9,0,bytes.as_mut_ptr() as u64),Some(0));
     assert_eq!(state(hwnd).flags,ESB_DISABLE_BOTH);assert_eq!(draws(),vec![(1,0)]);
-    assert!(nt_window::GUI.lock()[0].state.is_enabled(id));
+    assert!(nt_window::GUI.lock()[0].windows.lock().is_enabled(id));
     let hwnd=control();let id=WindowId::from_raw(hwnd as u32).unwrap();
     assert_eq!(call(hwnd,0xe9,1,bytes.as_mut_ptr() as u64),Some(0));
-    assert!(!nt_window::GUI.lock()[0].state.is_enabled(id));
+    assert!(!nt_window::GUI.lock()[0].windows.lock().is_enabled(id));
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn enable_arrows_is_enable_scroll_bar_on_the_control(){
     let _serial=TEST_LOCK.lock().unwrap();let hwnd=control();let id=WindowId::from_raw(hwnd as u32).unwrap();
     assert_eq!(call(hwnd,0xe4,ESB_DISABLE_BOTH as u64|0x10,0),Some(1));
     assert_eq!(state(hwnd).flags,ESB_DISABLE_BOTH);
-    assert!(!nt_window::GUI.lock()[0].state.is_enabled(id));
+    assert!(!nt_window::GUI.lock()[0].windows.lock().is_enabled(id));
 }
 
 #[test]

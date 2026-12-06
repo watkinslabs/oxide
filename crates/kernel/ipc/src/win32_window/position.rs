@@ -29,7 +29,7 @@ pub struct WindowPosition {
 impl WindowManager {
     /// Read class flags from the canonical class identity; unclassified HWNDs have zero flags. # C: O(windows + classes)
     pub fn position_class_style(&self,id:WindowId)->Option<u32>{
-        let record=self.get(id)?;Some(record.class_atom.and_then(|atom|self.classes.iter().find(|c|c.atom==atom)).map_or(0,|c|c.style))
+        self.get(id)?;Some(self.window_class(id).map_or(0,|c|c.style))
     }
     /// Creation-time ownership of a top-level window. A child named as owner
     /// stands for its top-level ancestor: the walk climbs parents while the

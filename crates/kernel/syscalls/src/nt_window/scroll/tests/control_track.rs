@@ -4,7 +4,7 @@ use super::*;
 use nt_window::scroll::control_proc;
 use win32_window::{WindowId,WM_LBUTTONDOWN};
 fn control(style:u32)->u64{
-    let(_,parent)=setup();let id=WindowId::from_raw(parent as u32).unwrap();let mut entries=nt_window::GUI.lock();let state=&mut entries[0].state;
+    let(_,parent)=setup();let id=WindowId::from_raw(parent as u32).unwrap();let mut entries=nt_window::GUI.lock();let state=&mut entries[0].windows.lock();
     let child=state.create(7,Some(id),0).unwrap();state.set_window_styles(child,win32_window::styles::WS_CHILD|style,0).unwrap();
     state.set_rect(child,win32_window::WindowRect{left:0,top:0,right:17,bottom:200}).unwrap();
     state.initialize_scroll_control(child).unwrap();child.raw()as u64
