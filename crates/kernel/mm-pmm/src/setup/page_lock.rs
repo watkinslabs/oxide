@@ -27,28 +27,40 @@ fn wait_bucket(pfn: hal::Pfn) -> &'static WaitList {
     &PAGE_WAIT_TABLE[index as usize & PAGE_WAIT_TABLE_MASK]
 }
 
-fn wait_for_lock(wait: &WaitList, meta: &crate::PageMetaArr, page: hal::Pfn,
-                 mut try_lock: impl FnMut() -> bool) -> bool {
-    if try_lock() { return true; }
+fn try_lock(page: &crate::PageMeta) -> bool {
+    let locked = page.try_lock();
+    #[cfg(feature = "debug-watchdog")]
+    if locked { page.note_lock_owner(sched::live::current().map(|task| task.tid).unwrap_or(0)); }
+    locked
+}
+
+fn wait_for_lock_with(wait: &WaitList, page: &crate::PageMeta,
+                      mut acquire: impl FnMut() -> bool) -> bool {
+    if acquire() { return true; }
     // SAFETY: every caller is process context and has dropped all locks that
     // can be needed by the page-lock holder before entering this slow path.
     unsafe { wait_event_uninterruptible_prepare(wait,
-        || { let _ = meta.set_page_waiters(page); },
-        || try_lock()); }
+        || page.set_waiters(),
+        || acquire()); }
     true
+}
+
+fn wait_for_lock(wait: &WaitList, page: &crate::PageMeta) -> bool {
+    wait_for_lock_with(wait, page, || try_lock(page))
+}
+
+fn lock_page_with<'a>(meta: &'a crate::PageMetaArr, pfn: hal::Pfn,
+                      mut resolve: impl FnMut(&'a crate::PageMetaArr, hal::Pfn) -> Option<&'a crate::PageMeta>) -> bool {
+    let Some(page) = resolve(meta, pfn) else { return false; };
+    wait_for_lock(wait_bucket(pfn), page)
 }
 
 /// Try to acquire a PMM-managed page's migration/I/O lock. A missing metadata
 /// slot is not a managed page and therefore cannot participate in migration.
 /// # C: O(1)
 pub fn try_lock_page(pa: u64) -> bool {
-    let pfn = pfn(pa); let Some(meta) = page_meta() else { return false; };
-    let locked = meta.try_lock_page(pfn).unwrap_or(false);
-    #[cfg(feature = "debug-watchdog")]
-    if locked {
-        meta.note_page_lock_owner(pfn, sched::live::current().map(|task| task.tid).unwrap_or(0));
-    }
-    locked
+    let pfn = pfn(pa); let Some(page) = page_meta().and_then(|meta| meta.get(pfn)) else { return false; };
+    try_lock(page)
 }
 
 /// Acquire a PMM page lock, sleeping rather than spinning if it is contended.
@@ -58,21 +70,24 @@ pub fn try_lock_page(pa: u64) -> bool {
 /// # Sleeps: yes
 /// # C: O(1) uncontended; O(N wakeups) contended
 pub fn lock_page(pa: u64) -> bool {
-    let page = pfn(pa);
+    let pfn = pfn(pa);
     let Some(meta) = page_meta() else { return false; };
-    if meta.get(page).is_none() { return false; }
-    wait_for_lock(wait_bucket(page), meta, page, || try_lock_page(pa))
+    lock_page_with(meta, pfn, crate::PageMetaArr::get)
 }
 
-fn unlock(meta: &crate::PageMetaArr, page: hal::Pfn) -> bool {
+#[cold]
+#[inline(never)]
+fn wake_waiters(page: &crate::PageMeta, pfn: hal::Pfn) {
+    let wait = wait_bucket(pfn);
+    wait.wake_all();
+    if !wait.has_waiters() { page.clear_waiters(); }
+}
+
+fn unlock(page: &crate::PageMeta, pfn: hal::Pfn) -> bool {
     #[cfg(feature = "debug-watchdog")]
-    meta.clear_page_lock_owner(page);
-    let unlocked = meta.unlock_page(page).unwrap_or(false);
-    if unlocked && meta.page_has_waiters(page).unwrap_or(false) {
-        let wait = wait_bucket(page);
-        wait.wake_all();
-        if !wait.has_waiters() { let _ = meta.clear_page_waiters(page); }
-    }
+    page.clear_lock_owner();
+    let unlocked = page.unlock();
+    if unlocked && page.has_waiters() { wake_waiters(page, pfn); }
     unlocked
 }
 
@@ -80,24 +95,24 @@ fn unlock(meta: &crate::PageMetaArr, page: hal::Pfn) -> bool {
 /// # Ctx: process
 /// # C: O(N bucket waiters)
 pub fn unlock_page(pa: u64) -> bool {
-    let page = pfn(pa); let Some(meta) = page_meta() else { return false; };
-    unlock(meta, page)
+    let pfn = pfn(pa); let Some(page) = page_meta().and_then(|meta| meta.get(pfn)) else { return false; };
+    unlock(page, pfn)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::cell::Cell;
     use core::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
     fn contended_acquire_uses_the_shared_wait_loop() {
         let wait = WaitList::new();
         let page = alloc::boxed::Box::leak(alloc::boxed::Box::new(crate::PageMeta::new()));
-        let meta = crate::PageMetaArr::new(0, core::slice::from_ref(page));
         let tries = AtomicU32::new(0);
-        assert!(wait_for_lock(&wait, &meta, hal::Pfn(0), || tries.fetch_add(1, Ordering::Relaxed) != 0));
+        assert!(wait_for_lock_with(&wait, page, || tries.fetch_add(1, Ordering::Relaxed) != 0));
         assert_eq!(tries.load(Ordering::Relaxed), 2);
-        assert!(meta.page_has_waiters(hal::Pfn(0)).unwrap());
+        assert!(page.has_waiters());
     }
 
     #[test]
@@ -109,13 +124,23 @@ mod tests {
     }
 
     #[test]
+    fn uncontended_blocking_lock_resolves_metadata_once() {
+        let page = alloc::boxed::Box::leak(alloc::boxed::Box::new(crate::PageMeta::new()));
+        let meta = crate::PageMetaArr::new(7, core::slice::from_ref(page));
+        let lookups = Cell::new(0);
+        assert!(lock_page_with(&meta, hal::Pfn(7), |meta, pfn| {
+            lookups.set(lookups.get() + 1); meta.get(pfn)
+        }));
+        assert_eq!(lookups.get(), 1);
+        assert!(page.unlock());
+    }
+
+    #[test]
     fn unlock_clears_the_page_lock_bit_before_waking() {
         let page = alloc::boxed::Box::leak(alloc::boxed::Box::new(crate::PageMeta::new()));
-        let arr = crate::PageMetaArr::new(0, core::slice::from_ref(page));
-        assert_eq!(arr.try_lock_page(hal::Pfn(0)), Some(true));
-        arr.set_page_waiters(hal::Pfn(0)).unwrap();
-        assert!(unlock(&arr, hal::Pfn(0)));
-        assert_eq!(arr.try_lock_page(hal::Pfn(0)), Some(true));
-        assert!(!arr.page_has_waiters(hal::Pfn(0)).unwrap());
+        assert!(page.try_lock()); page.set_waiters();
+        assert!(unlock(page, hal::Pfn(0)));
+        assert!(page.try_lock());
+        assert!(!page.has_waiters());
     }
 }
