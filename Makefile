@@ -52,7 +52,7 @@ TRIM_ROOTFS_CACHE  = $(XTASK) gc --keep 1000000 --cache-keep $(ROOTFS_CACHE_KEEP
         build-debug x86-debug arm-debug \
         test windows-compat-test windows-surface-gate windows-surface-gate-update lint lint-ratchet lint-ratchet-update audit-counts profile-policy warnings-control stats ci \
         nano nano-arm micro micro-arm gnome gnome-arm lite live live-x86 live-arm dist \
-        qemu-x86 qemu-arm qemu-x86-virtio-gpu qemu-x86-image qemu-arm-image qemu-x86-existing qemu-arm-existing qemu-x86-debug qemu-arm-debug qemu-mcp verify-native-q35 smoke-native-pci-x86 smoke-native-pci-e1000-x86 \
+        qemu-x86 qemu-x86-games qemu-arm qemu-x86-virtio-gpu qemu-x86-image qemu-arm-image qemu-x86-existing qemu-arm-existing qemu-x86-debug qemu-arm-debug qemu-mcp verify-native-q35 smoke-native-pci-x86 smoke-native-pci-e1000-x86 \
         hardware-audit-image-x86 \
         boot-debug-x86 boot-debug-arm smoke-debug smoke-debug-x86 smoke-debug-arm smoke-taskdump-arm \
         qemu-x86-grub qemu-x86-uefi smoke-uefi-x86 \
@@ -305,6 +305,20 @@ SMP ?= 1
 qemu-x86:
 	$(TRIM_ROOTFS_CACHE)
 	$(WINDOWS_NOTEPAD_ENV) $(XTASK) grub --arch x86_64  --smp $(SMP) $(if $(QEMU_FEATURES_X86),--features "$(QEMU_FEATURES_X86)",)
+
+# Visible GNOME desktop with the Venus GPU so Vulkan/DXVK/vkd3d games run
+# (DOOM Retro, vkQuake, the D3D12 test). Own build namespace, host audio via
+# PipeWire, unscaled GL window so the pointer lines up. Override guest RAM and
+# CPUs with GAMES_MEM/GAMES_SMP; GAMES_PAD=/dev/input/eventN passes a host pad.
+GAMES_MEM ?= 12G
+GAMES_SMP ?= 8
+GAMES_PAD ?=
+qemu-x86-games:
+	$(TRIM_ROOTFS_CACHE)
+	OXIDE_WINDOWS_NOTEPAD_SMOKE=1 OXIDE_WINE_PROFILE=release OXIDE_QUICKBOOT_PROFILE=gnome \
+	OXIDE_QEMU_GPU=venus OXIDE_QEMU_MEMORY=$(GAMES_MEM) OXIDE_QEMU_AUDIO=pipewire \
+	$(if $(GAMES_PAD),OXIDE_QEMU_INPUT_HOST=$(GAMES_PAD),) \
+	$(XTASK) grub --arch x86_64 --smp $(GAMES_SMP) --id games $(if $(QEMU_FEATURES_X86),--features "$(QEMU_FEATURES_X86)",)
 
 # One image, one command. Each profile gets its OWN build namespace, so booting
 # a desktop does not overwrite the root image the next `make qemu-x86` boots —
