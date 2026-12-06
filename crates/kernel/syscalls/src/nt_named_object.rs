@@ -10,30 +10,49 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use sched::nt_object::{NsName, NtHandle, NtHandleTable, NtObject, NtObjectType, NamedObjectState};
 use crate::nt_named_create::*;
 
-const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
+/// The calling task's user memory, as the attribute reader reads it.
+struct CallerMemory;
 
-/// Read a user `OBJECT_ATTRIBUTES`; a null pointer is no record. # C: O(1)
-pub(crate) fn read_attributes(pointer: u64) -> Result<Option<Attributes>, u64> {
-    if pointer == 0 { return Ok(None); }
-    let fault = |_| STATUS_INVALID_PARAMETER;
-    let length = uaccess::get_user_u32(pointer).map_err(fault)?;
-    let root = uaccess::get_user_u64(pointer + crate::nt_object_name::ATTRIBUTES_ROOT_DIRECTORY).map_err(fault)?;
-    let name = uaccess::get_user_u64(pointer + crate::nt_object_name::ATTRIBUTES_OBJECT_NAME).map_err(fault)?;
-    let attributes = uaccess::get_user_u32(pointer + crate::nt_object_name::ATTRIBUTES_ATTRIBUTES).map_err(fault)?;
-    let sd = uaccess::get_user_u64(pointer + crate::nt_object_name::ATTRIBUTES_SECURITY_DESCRIPTOR).map_err(fault)?;
-    let name = if name == 0 { None } else {
-        let length = uaccess::get_user_u32(name).map_err(fault)? as u16;
-        Some((uaccess::get_user_u64(name + crate::nt_object_name::NAME_BUFFER).map_err(fault)?, length))
-    };
-    Ok(Some(Attributes { length, root, attributes, name, sd }))
+impl UserWords for CallerMemory {
+    fn u32_at(&self, address: u64) -> Result<u32, ()> { uaccess::get_user_u32(address).map_err(|_| ()) }
+    fn u64_at(&self, address: u64) -> Result<u64, ()> { uaccess::get_user_u64(address).map_err(|_| ()) }
+}
+
+/// Read a user `OBJECT_ATTRIBUTES`; a null pointer is no record
+/// (`read_attributes_from`). # C: O(1)
+pub(crate) fn read_attributes(pointer: u64) -> Result<Option<Attributes>, u64> { read_attributes_from(&CallerMemory, pointer) }
+
+/// Clear a service's handle out-parameter before any argument is checked,
+/// so a refused call leaves no stale handle; a fault is
+/// `STATUS_ACCESS_VIOLATION`. # C: O(1)
+pub(crate) fn clear_handle(out: u64) -> Result<(), u64> {
+    uaccess::put_user_u64(out, 0).map_err(|_| STATUS_ACCESS_VIOLATION)
 }
 
 fn read_units(buffer: u64, length: u16) -> Result<String, u64> {
     let bytes = crate::nt_object_name::name_bytes(length).ok_or(STATUS_OBJECT_NAME_INVALID)?;
     let mut raw = alloc::vec![0u8; bytes];
-    uaccess::copy_from_user(&mut raw, buffer).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    uaccess::copy_from_user(&mut raw, buffer).map_err(|_| STATUS_ACCESS_VIOLATION)?;
     let units: Vec<u16> = raw.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
     crate::nt_process_parameters::decode_utf16(&units).ok_or(STATUS_OBJECT_NAME_INVALID)
+}
+
+/// Resolve a named-object record whose name is not empty: joined below its
+/// root directory, or absolute. The root handle is checked first; an open
+/// then needs a directory root before the name's syntax is read, a create
+/// reads the syntax first (`root_use`). # C: O(depth × N_namespace)
+fn resolve_object(table: &NtHandleTable, attrs: &Attributes, open: bool) -> Result<NsName, u64> {
+    let (buffer, length) = attrs.name.ok_or(STATUS_OBJECT_NAME_INVALID)?;
+    let name = read_units(buffer, length)?;
+    let root = if attrs.root == 0 { None } else {
+        if attrs.root > u32::MAX as u64 { return Err(STATUS_INVALID_HANDLE); }
+        let object = table.get(NtHandle::from_raw(attrs.root as u32), 0).ok_or(STATUS_INVALID_HANDLE)?;
+        if open { root_use(object.kind(), false)?; }
+        if name.starts_with('\\') { return Err(crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD); }
+        root_use(object.kind(), false)?;
+        Some(match sched::nt_object::object_name(&object) { Some(path) => NsName::Absolute(path), None => NsName::Below(object, String::new()) })
+    };
+    resolve_joined(root, &name, attrs.attributes)
 }
 
 /// Where names below the root directory handle start: a named object at
@@ -80,7 +99,7 @@ pub(crate) fn creation_descriptor(attrs: Option<Attributes>) -> Result<Option<nt
 }
 
 fn publish_out(table: &NtHandleTable, handle: NtHandle, out: u64, status: u64) -> u64 {
-    if uaccess::put_user_u64(out, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
+    if uaccess::put_user_u64(out, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_ACCESS_VIOLATION; }
     status
 }
 
@@ -97,13 +116,13 @@ pub(crate) fn create(table: &NtHandleTable, attr: u64, out: u64, object: Arc<NtO
 /// # C: O(depth × N_namespace + N_handles)
 pub(crate) fn create_with(table: &NtHandleTable, attr: u64, out: u64, object: Arc<NtObject>, access: u32, forced: u32,
                           outcome: fn(NamedObjectState, u32) -> (u64, bool)) -> u64 {
-    if uaccess::put_user_u64(out, 0).is_err() { return STATUS_INVALID_PARAMETER; }
+    if let Err(status) = clear_handle(out) { return status; }
     let attrs = match read_attributes(attr) { Ok(attrs) => attrs.map(|a| Attributes { attributes: a.attributes | forced, ..a }), Err(status) => return status };
     let sd = match creation_descriptor(attrs) { Ok(sd) => sd, Err(status) => return status };
     if let Err(status) = admit_attributes(attrs, false) { return status; }
     let flags = attrs.map_or(0, |a| a.attributes);
     let path = match attrs.filter(|_| names_object(attrs)) {
-        Some(attrs) => match resolve(table, &attrs) { Ok(path) => Some(path), Err(status) => return status },
+        Some(attrs) => match resolve_object(table, &attrs, false) { Ok(path) => Some(path), Err(status) => return status },
         None => None,
     };
     match create_in(table, path.as_ref(), flags, object, access, outcome, &Security { sd: sd.as_ref(), subject: &caller_subject }) {
@@ -112,24 +131,37 @@ pub(crate) fn create_with(table: &NtHandleTable, attr: u64, out: u64, object: Ar
     }
 }
 
+/// What an open's record names: a resolved path, or the root object itself.
+pub(crate) enum OpenTarget { Path(NsName), Root(Arc<NtObject>) }
+
 /// Open service: name lookup, then the rights an open records
 /// (`Security::open`), then the handle. # C: O(depth × N_namespace + N_handles)
 pub(crate) fn open(table: &NtHandleTable, attr: u64, out: u64, kind: NtObjectType, desired: u32) -> u64 {
-    if uaccess::put_user_u64(out, 0).is_err() { return STATUS_INVALID_PARAMETER; }
+    if let Err(status) = clear_handle(out) { return status; }
     let attrs = match read_attributes(attr) { Ok(attrs) => attrs, Err(status) => return status };
-    let path = match named_path(table, attrs) { Ok(path) => path, Err(status) => return status };
+    let target = match named_path(table, attrs) { Ok(target) => target, Err(status) => return status };
     let flags = attrs.map_or(0, |a| a.attributes);
-    match open_in(table, &path, flags, kind, desired, &OPEN) { Ok(handle) => publish_out(table, handle, out, STATUS_SUCCESS), Err(status) => status }
+    match open_target(table, target, flags, kind, desired) { Ok(handle) => publish_out(table, handle, out, STATUS_SUCCESS), Err(status) => status }
 }
 
-/// The resolved path an open's record names: admitted, named (an unrooted
-/// empty name is a syntax error, a rooted one names the root, which is no
-/// object of the opened type). # C: O(depth × N_namespace)
-pub(crate) fn named_path(table: &NtHandleTable, attrs: Option<Attributes>) -> Result<NsName, u64> {
+/// Open `target` as an object of `kind` (`open_in`, `open_object`). # C: O(depth × N_namespace + N_handles)
+pub(crate) fn open_target(table: &NtHandleTable, target: OpenTarget, flags: u32, kind: NtObjectType, desired: u32) -> Result<NtHandle, u64> {
+    match target {
+        OpenTarget::Path(path) => open_in(table, &path, flags, kind, desired, &OPEN),
+        OpenTarget::Root(object) => open_object(table, object, flags, kind, desired, &OPEN),
+    }
+}
+
+/// What an open's record names: admitted; an unrooted empty name is a
+/// syntax error, a rooted one names the root object itself (`root_use`).
+/// # C: O(depth × N_namespace)
+pub(crate) fn named_path(table: &NtHandleTable, attrs: Option<Attributes>) -> Result<OpenTarget, u64> {
     admit_attributes(attrs, true)?;
     let attrs = attrs.ok_or(STATUS_INVALID_PARAMETER)?;
-    if !names_object(Some(attrs)) {
-        return Err(if attrs.root == 0 { crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD } else { STATUS_OBJECT_TYPE_MISMATCH });
-    }
-    resolve(table, &attrs)
+    if names_object(Some(attrs)) { return resolve_object(table, &attrs, true).map(OpenTarget::Path); }
+    if attrs.root == 0 { return Err(crate::nt_directory_abi::STATUS_OBJECT_PATH_SYNTAX_BAD); }
+    if attrs.root > u32::MAX as u64 { return Err(STATUS_INVALID_HANDLE); }
+    let object = table.get(NtHandle::from_raw(attrs.root as u32), 0).ok_or(STATUS_INVALID_HANDLE)?;
+    root_use(object.kind(), true)?;
+    Ok(OpenTarget::Root(object))
 }

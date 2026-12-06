@@ -33,20 +33,10 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let a = call.args;
     let desired = a.a1 as u32;
     Some(match (call.service, typed) {
-        (_, Some(kind)) => {
-            if a.a0 == 0 { return Some(STATUS_INVALID_PARAMETER); }
-            crate::nt_named_object::open(&table, a.a2, a.a0, kind, desired)
-        }
-        (NtService::NtCreateSymbolicLinkObject, _) => {
-            if a.a0 == 0 || a.a3 == 0 { return Some(STATUS_INVALID_PARAMETER); }
-            let Some(target) = crate::nt_directory::read_name(a.a3) else { return Some(STATUS_INVALID_PARAMETER); };
-            crate::nt_named_object::create_with(&table, a.a2, a.a0, table.new_symbolic_link(target), desired, OBJ_OPENLINK, link_outcome)
-        }
+        (_, Some(kind)) => crate::nt_named_object::open(&table, a.a2, a.a0, kind, desired),
+        (NtService::NtCreateSymbolicLinkObject, _) => create_link(&table, a.a0, desired, a.a2, a.a3),
         (NtService::NtOpenSymbolicLinkObject, _) => open_link(&table, a.a0, desired, a.a2),
-        (NtService::NtCreateDirectoryObject, _) => {
-            if a.a0 == 0 { return Some(STATUS_INVALID_PARAMETER); }
-            crate::nt_named_object::create(&table, a.a2, a.a0, table.new_object(NtObjectType::Directory), desired)
-        }
+        (NtService::NtCreateDirectoryObject, _) => crate::nt_named_object::create(&table, a.a2, a.a0, table.new_object(NtObjectType::Directory), desired),
         _ => query_link(&table, a.a0, a.a1, a.a2),
     })
 }
@@ -56,24 +46,45 @@ fn link_outcome(state: NamedObjectState, attributes: u32) -> (u64, bool) {
     (status, handle)
 }
 
+/// `NtCreateSymbolicLinkObject`: the handle cleared, then the target string
+/// (`symbolic_link_target_admission`), then the attributes, then an empty
+/// target; the link is created with `OBJ_OPENLINK`. # C: O(depth × N_namespace + target)
+fn create_link(table: &sched::nt_object::NtHandleTable, out: u64, desired: u32, attr: u64, target: u64) -> u64 {
+    use crate::nt_named_create::{symbolic_link_target_admission, STATUS_ACCESS_VIOLATION};
+    if let Err(status) = crate::nt_named_object::clear_handle(out) { return status; }
+    let (Ok(header), Ok(buffer)) = (uaccess::get_user_u32(target), uaccess::get_user_u64(target + 8)) else { return STATUS_ACCESS_VIOLATION; };
+    let length = header as u16;
+    if let Err(status) = symbolic_link_target_admission((header >> 16) as u16, buffer, attr) { return status; }
+    match crate::nt_named_object::read_attributes(attr) {
+        Ok(attrs) => if let Err(status) = crate::nt_named_create::admit_attributes(attrs, false) { return status; },
+        Err(status) => return status,
+    }
+    let units = length as usize / 2;
+    if units == 0 { return STATUS_INVALID_PARAMETER; }
+    let mut raw = alloc::vec![0u8; units * 2];
+    if uaccess::copy_from_user(&mut raw, buffer).is_err() { return STATUS_ACCESS_VIOLATION; }
+    let words: alloc::vec::Vec<u16> = raw.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let Some(target) = crate::nt_process_parameters::decode_utf16(&words) else { return crate::nt_named_create::STATUS_OBJECT_NAME_INVALID; };
+    crate::nt_named_object::create_with(table, attr, out, table.new_symbolic_link(target), desired, OBJ_OPENLINK, link_outcome)
+}
+
 /// `NtOpenSymbolicLinkObject`: the last element is never followed. The
 /// mount manager's drive and volume links are reconciled with the drive
 /// registry first, as before a `\??` listing. # C: O(depth × N_namespace)
 fn open_link(table: &sched::nt_object::NtHandleTable, out: u64, desired: u32, attr: u64) -> u64 {
-    if out == 0 { return STATUS_INVALID_PARAMETER; }
-    if uaccess::put_user_u64(out, 0).is_err() { return STATUS_INVALID_PARAMETER; }
+    if let Err(status) = crate::nt_named_object::clear_handle(out) { return status; }
     let attrs = match crate::nt_named_object::read_attributes(attr) {
         Ok(attrs) => attrs.map(|a| crate::nt_named_create::Attributes { attributes: a.attributes | OBJ_OPENLINK, ..a }),
         Err(status) => return status,
     };
-    let path = match crate::nt_named_object::named_path(table, attrs) { Ok(path) => path, Err(status) => return status };
+    let target = match crate::nt_named_object::named_path(table, attrs) { Ok(target) => target, Err(status) => return status };
     let flags = attrs.map_or(0, |a| a.attributes);
     crate::nt_dos_links::reconcile();
-    let handle = match crate::nt_named_create::open_in(table, &path, flags, NtObjectType::SymbolicLink, desired, &crate::nt_named_object::OPEN) {
+    let handle = match crate::nt_named_object::open_target(table, target, flags, NtObjectType::SymbolicLink, desired) {
         Err(status) => return status,
         Ok(handle) => handle,
     };
-    if uaccess::put_user_u64(out, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return STATUS_INVALID_PARAMETER; }
+    if uaccess::put_user_u64(out, u64::from(handle.raw())).is_err() { let _ = table.close(handle); return crate::nt_named_create::STATUS_ACCESS_VIOLATION; }
     STATUS_SUCCESS
 }
 

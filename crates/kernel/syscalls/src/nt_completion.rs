@@ -27,7 +27,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
 /// # C: O(1)
 fn create_io_completion(call: NtCall) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !cur.is_nt_personality() || call.args.a0 == 0 { return STATUS_INVALID_PARAMETER; }
+    if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let desired_access = crate::nt_obj_sig::ulong(call.args.a1);
     let table = cur.thread_group.nt_handles();
     let object = table.new_completion_port(crate::nt_obj_sig::ulong(call.args.a3));

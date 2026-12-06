@@ -26,6 +26,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let table = cur.thread_group.nt_handles();
     Some(match object {
         NtObjectCall::CreateTimer { handle, desired_access, attributes, timer_type } => {
+            if let Err(status) = crate::nt_named_object::clear_handle(handle.as_u64()) { return Some(status); }
             if timer_type > 1 { return Some(STATUS_INVALID_PARAMETER); }
             crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_timer(timer_type == 0), desired_access)
         }

@@ -561,7 +561,10 @@ fn dispatch_service(call: NtCall) -> u64 {
                 STATUS_SUCCESS
             }
             NtObjectCall::CreateEvent { handle, desired_access, attributes, event_type, initial_state } => {
-                if event_type > 1 || initial_state > 1 { return STATUS_INVALID_PARAMETER; }
+                // The handle is cleared before the type is checked; the
+                // decoder reads the initial state as its one BOOLEAN byte.
+                if let Err(status) = crate::nt_named_object::clear_handle(handle.as_u64()) { return status; }
+                if event_type > 1 { return STATUS_INVALID_PARAMETER; }
                 // Native EVENT_TYPE 0 is NotificationEvent (manual reset),
                 // while 1 is SynchronizationEvent (auto reset).
                 crate::nt_named_object::create(&table, attributes, handle.as_u64(), table.new_event(event_type == 0, initial_state != 0), desired_access)
@@ -606,8 +609,9 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::CreateSection { handle, desired_access, size, protect, attributes, allocation_attributes, file }
             | NtObjectCall::CreateSectionNative { handle, desired_access, size, protect, attributes, allocation_attributes, file } => {
-                // The file rights the protection needs are decided first, as the
-                // reference runtime does before it reaches the object server.
+                // The handle is cleared, then the file rights the protection
+                // needs are decided, before the object server is reached.
+                if let Err(status) = crate::nt_named_object::clear_handle(handle.as_u64()) { return status; }
                 let file_access = match crate::nt_section_share::file_access(protect, allocation_attributes) { Ok(access) => access, Err(status) => return status };
                 if !crate::nt_section_image::attributes_admitted(allocation_attributes) { return STATUS_INVALID_PARAMETER; }
                 if crate::nt_section_image::image_needs_file(allocation_attributes, file) { return crate::nt_section_image::STATUS_INVALID_FILE_FOR_SECTION; }

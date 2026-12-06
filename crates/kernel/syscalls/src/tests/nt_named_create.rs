@@ -223,3 +223,50 @@ fn an_unnamed_directory_roots_the_names_below_it() {
     create_in(&table, Some(&below("b3925_link", 0).unwrap()), 0, link, 0x000f_0001, named_create, &SEC).unwrap();
     assert_eq!(below("b3925_link\\x", 0).unwrap().absolute(), Some("\\BaseNamedObjects\\x"), "an absolute target leaves the directory");
 }
+
+/// Caller memory for the attribute reader: listed words, the rest faults.
+struct Words(&'static [(u64, u64)]);
+impl UserWords for Words {
+    fn u32_at(&self, address: u64) -> Result<u32, ()> { self.u64_at(address).map(|word| word as u32) }
+    fn u64_at(&self, address: u64) -> Result<u64, ()> { self.0.iter().find(|(at, _)| *at == address).map(|(_, word)| *word).ok_or(()) }
+}
+
+/// A record the caller cannot read, or whose name it cannot read, is an
+/// access violation; a wrong length is refused before the name pointer is
+/// touched, so a bad name under a bad length is still an invalid parameter.
+#[test]
+fn attribute_faults_are_access_violations_after_the_length_check() {
+    const RECORD: [(u64, u64); 5] = [(0x1000, 48), (0x1008, 0), (0x1010, 0xdead_beef), (0x1018, 0x40), (0x1020, 0)];
+    assert_eq!(read_attributes_from(&Words(&RECORD), 0), Ok(None));
+    assert_eq!(read_attributes_from(&Words(&RECORD), 0x2000), Err(STATUS_ACCESS_VIOLATION));
+    assert_eq!(read_attributes_from(&Words(&RECORD), 0x1000), Err(STATUS_ACCESS_VIOLATION));
+    const SHORT: [(u64, u64); 5] = [(0x1000, 47), (0x1008, 0), (0x1010, 0xdead_beef), (0x1018, 0), (0x1020, 0)];
+    let attrs = read_attributes_from(&Words(&SHORT), 0x1000).unwrap();
+    assert_eq!(admit_attributes(attrs, false), Err(STATUS_INVALID_PARAMETER));
+    const NAMED: [(u64, u64); 7] = [(0x1000, 48), (0x1008, 4), (0x1010, 0x3000), (0x1018, 0x40), (0x1020, 0), (0x3000, 0x000a_0008), (0x3008, 0x4000)];
+    assert_eq!(read_attributes_from(&Words(&NAMED), 0x1000),
+        Ok(Some(Attributes { length: 48, root: 4, attributes: 0x40, name: Some((0x4000, 8)), sd: 0 })));
+}
+
+/// A non-empty name needs a directory root (a link root is not followed);
+/// an empty name opens the root itself when its type looks names up.
+#[test]
+fn a_root_admits_a_name_only_by_its_type() {
+    assert_eq!(root_use(NtObjectType::Directory, false), Ok(RootUse::Below));
+    assert_eq!(root_use(NtObjectType::SymbolicLink, false), Err(STATUS_OBJECT_TYPE_MISMATCH));
+    assert_eq!(root_use(NtObjectType::Mutant, false), Err(STATUS_OBJECT_TYPE_MISMATCH));
+    assert_eq!(root_use(NtObjectType::Directory, true), Ok(RootUse::Itself));
+    assert_eq!(root_use(NtObjectType::SymbolicLink, true), Ok(RootUse::Itself));
+    assert_eq!(root_use(NtObjectType::Section, true), Err(STATUS_OBJECT_TYPE_MISMATCH));
+    assert_eq!(root_use(NtObjectType::Mutant, true), Err(STATUS_OBJECT_TYPE_MISMATCH));
+}
+
+/// A link target with no capacity is refused before its buffer; a null
+/// buffer or a null attributes record is an access violation.
+#[test]
+fn a_link_target_is_checked_before_the_attributes() {
+    assert_eq!(symbolic_link_target_admission(0, 0, 0), Err(STATUS_INVALID_PARAMETER));
+    assert_eq!(symbolic_link_target_admission(24, 0, 0x1000), Err(STATUS_ACCESS_VIOLATION));
+    assert_eq!(symbolic_link_target_admission(24, 0x2000, 0), Err(STATUS_ACCESS_VIOLATION));
+    assert_eq!(symbolic_link_target_admission(24, 0x2000, 0x1000), Ok(()));
+}
