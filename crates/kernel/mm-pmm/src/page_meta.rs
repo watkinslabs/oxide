@@ -160,6 +160,37 @@ impl PageMeta {
             lru_next:   AtomicU64::new(u64::MAX),
         }
     }
+
+    /// Try to acquire this page's migration/I/O lock. # C: O(1)
+    pub(crate) fn try_lock(&self) -> bool {
+        let previous = self.flags.fetch_or(PageFlags::LOCKED.bits(), Ordering::AcqRel);
+        previous & PageFlags::LOCKED.bits() == 0
+    }
+
+    /// Release this page's migration/I/O lock. # C: O(1)
+    pub(crate) fn unlock(&self) -> bool {
+        let previous = self.flags.fetch_and(!PageFlags::LOCKED.bits(), Ordering::Release);
+        previous & PageFlags::LOCKED.bits() != 0
+    }
+
+    /// Publish that this page may have a blocking lock waiter. # C: O(1)
+    pub(crate) fn set_waiters(&self) { self.flags.fetch_or(PageFlags::WAITERS.bits(), Ordering::Release); }
+
+    /// Whether this page may have a blocking lock waiter. # C: O(1)
+    pub(crate) fn has_waiters(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & PageFlags::WAITERS.bits() != 0
+    }
+
+    /// Retire this page's stale lock-waiter marker. # C: O(1)
+    pub(crate) fn clear_waiters(&self) { self.flags.fetch_and(!PageFlags::WAITERS.bits(), Ordering::Release); }
+
+    /// Record the debug-only lock owner. # C: O(1)
+    #[cfg(feature = "debug-watchdog")]
+    pub(crate) fn note_lock_owner(&self, tid: u32) { self.lock_owner.store(tid, Ordering::Release); }
+
+    /// Clear the debug-only lock owner before unlock publication. # C: O(1)
+    #[cfg(feature = "debug-watchdog")]
+    pub(crate) fn clear_lock_owner(&self) { self.lock_owner.store(0, Ordering::Release); }
 }
 
 impl Default for PageMeta {
@@ -296,9 +327,7 @@ impl PageMetaArr {
     /// Returns `None` for an out-of-range PFN.
     /// # C: O(1)
     pub fn try_lock_page(&self, pfn: Pfn) -> Option<bool> {
-        let flags = &self.get(pfn)?.flags;
-        let previous = flags.fetch_or(PageFlags::LOCKED.bits(), Ordering::AcqRel);
-        Some(previous & PageFlags::LOCKED.bits() == 0)
+        Some(self.get(pfn)?.try_lock())
     }
 
     /// Release the per-page migration/I/O lock acquired by
@@ -306,28 +335,25 @@ impl PageMetaArr {
     /// which is a caller bug; no state other than the lock bit is changed.
     /// # C: O(1)
     pub fn unlock_page(&self, pfn: Pfn) -> Option<bool> {
-        let previous = self.get(pfn)?.flags.fetch_and(!PageFlags::LOCKED.bits(), Ordering::Release);
-        Some(previous & PageFlags::LOCKED.bits() != 0)
+        Some(self.get(pfn)?.unlock())
     }
 
     /// Publish that a blocking page-lock waiter may need a wakeup.
     /// # C: O(1)
     pub fn set_page_waiters(&self, pfn: Pfn) -> Option<()> {
-        self.get(pfn)?.flags.fetch_or(PageFlags::WAITERS.bits(), Ordering::Release);
-        Some(())
+        Some(self.get(pfn)?.set_waiters())
     }
 
     /// Whether the page's bounded wait bucket may contain a blocking waiter.
     /// # C: O(1)
     pub fn page_has_waiters(&self, pfn: Pfn) -> Option<bool> {
-        Some(self.get(pfn)?.flags.load(Ordering::Acquire) & PageFlags::WAITERS.bits() != 0)
+        Some(self.get(pfn)?.has_waiters())
     }
 
     /// Retire a stale page-lock waiter marker after its bucket is empty.
     /// # C: O(1)
     pub fn clear_page_waiters(&self, pfn: Pfn) -> Option<()> {
-        self.get(pfn)?.flags.fetch_and(!PageFlags::WAITERS.bits(), Ordering::Release);
-        Some(())
+        Some(self.get(pfn)?.clear_waiters())
     }
 
     /// Record the task that acquired a page lock for the debug-watchdog
@@ -335,7 +361,7 @@ impl PageMetaArr {
     /// # C: O(1)
     #[cfg(feature = "debug-watchdog")]
     pub fn note_page_lock_owner(&self, pfn: Pfn, tid: u32) {
-        if let Some(page) = self.get(pfn) { page.lock_owner.store(tid, Ordering::Release); }
+        if let Some(page) = self.get(pfn) { page.note_lock_owner(tid); }
     }
 
     /// Clear the debug-only page-lock ownership record before publishing the
@@ -343,7 +369,7 @@ impl PageMetaArr {
     /// # C: O(1)
     #[cfg(feature = "debug-watchdog")]
     pub fn clear_page_lock_owner(&self, pfn: Pfn) {
-        if let Some(page) = self.get(pfn) { page.lock_owner.store(0, Ordering::Release); }
+        if let Some(page) = self.get(pfn) { page.clear_lock_owner(); }
     }
 
     /// Read the debug-only page-lock owner, if this PFN has metadata.
