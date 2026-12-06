@@ -172,3 +172,21 @@ fn with_no_foreground_flagged_the_holder_of_the_input_stands_in() {
     let mut processes = [&mut first, &mut holder];
     assert_eq!(dispatch_mouse(&[false, false], 1, |index, foreground| processes[index].deliver_raw_mouse(moved(1, 1), foreground)), alloc::vec![1]);
 }
+
+/// One desktop window state shared by two processes, each entered in turn as
+/// the live dispatch does: the foreground process's registration takes the
+/// record on its own thread, and the other process's registration on the same
+/// desktop neither takes it nor sees the foreground one's.
+#[test]
+fn processes_sharing_a_desktop_each_answer_their_own_registration() {
+    use alloc::sync::Arc;
+    let desktop = Arc::new(crate::win32_window::DesktopWindows::new(crate::win32_window::handle_space::FIRST_OWNER_BLOCK));
+    let (game, other) = (crate::win32_window::WindowView::new(Arc::clone(&desktop)), crate::win32_window::WindowView::new(Arc::clone(&desktop)));
+    let game_target = { let mut state = game.lock(); let target = state.create(TID, None, 0).unwrap(); register(&mut state, 0, Some(target)); target };
+    let other_target = { let mut state = other.lock(); let target = state.create(SINK, None, 0).unwrap(); register(&mut state, 0, Some(target)); target };
+    let views = [&other, &game];
+    assert_eq!(dispatch_mouse(&[false, true], 0, |index, foreground| views[index].lock().deliver_raw_mouse(moved(3, 3), foreground)), alloc::vec![1]);
+    let got = retrieve(&mut game.lock(), TID);
+    assert_eq!((got.len(), got[0].hwnd, got[0].wparam), (1, Some(game_target), RIM_INPUT));
+    assert!(retrieve(&mut other.lock(), SINK).is_empty(), "{other_target:?} took another process's record");
+}
