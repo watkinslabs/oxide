@@ -87,8 +87,12 @@ impl NtRegistryKey {
         };
         watch.finish(RegistryWatchEnd::Notification); true
     }
-    /// Cancel matching operations after dropping the key-state lock. # C: O(N)
+    /// Cancel matching operations after dropping the key-state lock. A
+    /// notification belongs to the process, not the thread that asked for
+    /// it: its issuer's exit leaves it pending, as the object server keeps
+    /// it until the handle closes. # C: O(N)
     pub fn cancel(&self, cancel: IoCancel, status: u32) -> bool {
+        if matches!(cancel, IoCancel::ThreadExit { .. }) { return false; }
         let taken: Vec<RegistryWatch> = {
             let mut state = self.state.lock();
             let (taken, kept) = core::mem::take(&mut state.watches).into_iter().partition(|watch| cancel.matches(watch.owner));
