@@ -33,6 +33,11 @@ BUILD = Path(ENV.get("WINETEST_BUILD", OXIDE / "lane-scratch/winetest/wine-build
 OUT = Path(ENV.get("WINETEST_OUT", OXIDE / "lane-scratch/winetest/run"))
 MODULES = ENV.get("WINETEST_MODULES", "ntdll,kernel32,kernelbase,advapi32,user32,gdi32,ole32,oleaut32,shell32,comctl32,comdlg32,rpcrt4,shlwapi,msvcrt,ucrtbase,version")
 UNIT_TIMEOUT = int(ENV.get("WINETEST_UNIT_TIMEOUT", "120"))
+# Per-unit deadline = clamp(DEADLINE_SCALE * stock-Wine seconds + DEADLINE_SLACK,
+# DEADLINE_FLOOR, UNIT_TIMEOUT): a hung unit costs ~30 s, not the full ceiling.
+DEADLINE_FLOOR = int(ENV.get("WINETEST_DEADLINE_FLOOR", "30"))
+DEADLINE_SCALE, DEADLINE_SLACK = 3, 20
+BASELINE_TIMES = ROOT / "tools/winetest/baseline-times.tsv"
 PARALLEL = int(ENV.get("WINETEST_PARALLEL", "4"))
 JOBS = ENV.get("WINETEST_JOBS", str(os.cpu_count() or 8))
 REPORT = Path(ENV.get("WINETEST_REPORT", ROOT / "scratch/winetest-matrix.md"))
@@ -81,6 +86,28 @@ def build_wine():
     with open(BUILD / "build.log", "ab") as f:
         if subprocess.run(["make", f"-j{JOBS}"], cwd=BUILD, stdout=f, stderr=subprocess.STDOUT).returncode:
             die(f"Wine build failed; see {BUILD}/build.log")
+
+
+def unit_deadlines(times_text, floor=None, ceiling=None):
+    """`module\tunit\tseconds` rows -> {(module, unit): deadline seconds}."""
+    floor = DEADLINE_FLOOR if floor is None else floor
+    ceiling = UNIT_TIMEOUT if ceiling is None else ceiling
+    out = {}
+    for line in times_text.splitlines():
+        f = line.split("\t")
+        if len(f) < 3 or not f[2].strip().isdigit(): continue
+        out[(f[0], f[1])] = max(floor, min(ceiling, DEADLINE_SCALE * int(f[2]) + DEADLINE_SLACK))
+    return out
+
+
+def deadlines_text():
+    """Deadlines from the freshest complete baseline timing (this run's, else the checked-in table)."""
+    b = OUT / "baseline"
+    if results_complete(b):
+        times = "".join(f"{r[0]}\t{r[1]}\t{r[3]}\n" for r in (l.split("\t") for l in (b / "results.tsv").read_text().splitlines()) if len(r) >= 4)
+    else:
+        times = BASELINE_TIMES.read_text() if BASELINE_TIMES.is_file() else ""
+    return "".join(f"{m}\t{u}\t{d}\n" for (m, u), d in sorted(unit_deadlines(times).items()))
 
 
 def results_complete(d):
@@ -160,6 +187,7 @@ def oxide(units_tsv):
     for s in ("guest-run.sh", "guest-module.sh"):
         shutil.copy(ROOT / "tools/winetest" / s, share / s)
     (share / "guest-config.sh").write_text(f"T={UNIT_TIMEOUT}\nP={PARALLEL}\nSESSION_WAIT={SESSION_WAIT}\n")
+    (share / "deadlines.tsv").write_text(deadlines_text())
     os.chmod(share, 0o777)
     os.chmod(share / "out", 0o777)
 
