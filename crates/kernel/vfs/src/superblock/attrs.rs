@@ -289,6 +289,13 @@ impl SuperBlock {
     /// `s_time_gran` — timestamp granularity (ns). # C: O(1)
     pub fn s_time_gran(&self) -> u32 { self.s_time_gran.load(Ordering::Acquire) }
 
+    /// Whether this filesystem uses query-sensitive multigrain timestamps.
+    /// # C: O(1)
+    pub fn is_mgtime(&self) -> bool { self.s_mgtime.load(Ordering::Acquire) }
+
+    /// Enable multigrain timestamps during fill-super. # C: O(1)
+    pub fn set_mgtime(&self) { self.s_mgtime.store(true, Ordering::Release); }
+
     /// Publish the fs timestamp granularity (Linux `fill_super` writing
     /// `sb->s_time_gran`). A backend that persists coarser-than-ns times calls
     /// this once after fill-super so [`Self::timestamp_truncate`]
