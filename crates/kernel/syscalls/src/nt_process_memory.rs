@@ -81,7 +81,7 @@ pub(crate) fn write_remote(target: &vmm::AddressSpace, va: u64, bytes: &[u8]) ->
         if pmm::user_as::prefault_user_range_with_access(target, dst & !(PAGE - 1), count as u64, vmm::FaultAccess::Write).is_err() { break; }
         // SAFETY: the target range was just faulted writable; the source is
         // a kernel buffer distinct from the target's user pages.
-        let n = unsafe { pmm::user_as::write_foreign_user(target, dst, &bytes[written..written + count]) };
+        let n = unsafe { pmm::user_as::write_foreign_user(target, dst, &bytes[written..written + count], false) };
         written += n;
         if n != count { break; }
     }
@@ -104,7 +104,7 @@ pub(crate) fn read_remote(target: &vmm::AddressSpace, va: u64, out: &mut [u8]) -
         if pmm::user_as::prefault_user_range_with_access(target, src & !(PAGE - 1), count as u64, access).is_err() { break; }
         // SAFETY: the source range was just faulted readable; the destination
         // is a kernel buffer distinct from the target's user pages.
-        let n = unsafe { pmm::user_as::read_foreign_user(target, src, &mut out[read..read + count]) };
+        let n = unsafe { pmm::user_as::read_foreign_user(target, src, &mut out[read..read + count], true) };
         read += n;
         if n != count { break; }
     }

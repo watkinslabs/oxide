@@ -50,7 +50,7 @@ fn foreign_region_bytes(tid: u32, arg: bool) -> Option<Vec<u8>> {
     let len = ((end - start) as usize).min(128 * 1024);
     let mut buf = alloc::vec![0u8; len];
     // SAFETY: root is this live mm's PT root (Arc held); read-only foreign walk over the [start,end) user region.
-    let n = unsafe { pmm::user_as::read_foreign_user(&mm, start, &mut buf) };
+    let n = unsafe { pmm::user_as::read_foreign_user(&mm, start, &mut buf, false) };
     buf.truncate(n);
     Some(buf)
 }

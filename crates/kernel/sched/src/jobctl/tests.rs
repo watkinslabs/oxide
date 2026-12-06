@@ -308,3 +308,18 @@ fn only_a_real_sigcont_produces_a_continue_report() {
         assert_eq!(resume_notify(kind, wake), None);
     }
 }
+
+/// PTRACE_INTERRUPT only latches TRAP_STOP; it wakes the tracee out of its
+/// current trap only when the tracer is LISTENing, and a woken LISTENer
+/// re-traps on the latch instead of running on.
+#[test]
+fn interrupt_latches_trap_stop_and_wakes_only_a_listener() {
+    let (jc, wake) = interrupt(0);
+    assert_eq!(jc, TRAP_STOP);
+    assert!(!wake);
+    let (jc, wake) = interrupt(listen(TRACED));
+    assert_ne!(jc & TRAP_STOP, 0);
+    assert!(wake);
+    assert!(wake_retraps(jc, WakeKind::Cont), "listener re-traps to report the interrupt");
+    assert_eq!(jc & STOP_SIGMASK, 0, "no stop signal is involved");
+}

@@ -102,22 +102,21 @@ pub fn setsigmask(target: &Task, addr: u64, data: u64) -> Result<(), Errno> {
 
 /// PTRACE_INTERRUPT — SEIZE-only (Linux tests `PT_SEIZED` and falls out with
 /// the switch's initial `ret = -EIO` otherwise).
+///
+/// Latches `JOBCTL_TRAP_STOP` and wakes the tracee — out of an interruptible
+/// wait, or out of its current trap when the tracer is LISTENing. Nothing is
+/// queued and nothing is reported here: the tracee reports its own
+/// `PTRACE_EVENT_STOP` (with the matching siginfo) when it services the latch
+/// on the way back to user mode. Queuing a group SIGSTOP instead stopped every
+/// thread of the process and showed the tracer a signal-delivery stop it never
+/// asked for, after which PTRACE_LISTEN failed EIO.
 /// # C: O(1)
 pub fn interrupt(target: &Arc<Task>) -> Result<(), Errno> {
     if !target.security.ptrace_seized.load(Ordering::Acquire) { return Err(Errno::Eio); }
-    // A SEIZE-mode interrupt is a PTRACE_EVENT_STOP: the wait status a tracer
-    // reads must carry the event byte, not a bare SIGSTOP.
-    target.security.stop_code.store(uapi::event_stop_code(uapi::EVENT_STOP) as u32, Ordering::Release);
-    target.security.stop_pending.store(true, Ordering::Release);
-    // Same synthesised-event record `ptrace_do_notify` builds, and it names the
-    // TRACEE — the tracer's own pid in that field would be read as the
-    // `si_addr` of any record whose si_code selects the `_sigfault` arm.
-    let vtid = target.security.vtid.load(Ordering::Acquire);
-    *target.ptrace_siginfo.lock() = Some(crate::s101_ptrace_event::notify_record(
-        if vtid != 0 { vtid } else { target.tid },
-        target.security.creds.ruid.load(Ordering::Acquire),
-        uapi::event_stop_code(uapi::EVENT_STOP)));
-    sched::live::send_sig_priv_group(target, sched::Signum::Sigstop as u32);
+    let old = target.security.jobctl.fetch_or(sched::jobctl::TRAP_STOP, Ordering::AcqRel);
+    let (_, resume) = sched::jobctl::interrupt(old);
+    if resume { sched::live::registry::wake_if_stopped(target, sched::jobctl::WakeKind::Cont); }
+    else { sched::live::sigpend::signal_wake_up(target); }
     Ok(())
 }
 

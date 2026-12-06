@@ -34,6 +34,18 @@ impl SleepWake {
 }
 
 impl Task {
+    /// Work that sets Linux `TIF_SIGPENDING` without a queued signal: task
+    /// work, a freezer request, or a pending `JOBCTL_TRAP_STOP` (PTRACE_INTERRUPT,
+    /// a seized child's first trap). Each breaks an interruptible wait so the
+    /// return-to-user tail can service it; none is fatal, so a killable wait
+    /// sleeps on. # C: O(1)
+    fn fake_signal_pending(&self) -> bool {
+        use core::sync::atomic::Ordering;
+        self.notified()
+            || self.freeze_reasons.load(Ordering::Acquire) != 0
+            || self.security.jobctl.load(Ordering::Acquire) & crate::jobctl::TRAP_STOP != 0
+    }
+
     /// Linux's interruptible-sleep wake test, `signal_pending(current)`. The
     /// decision set is [`Task::deliverable_signals`] — the `sig_ignored`-
     /// filtered pending set — so an ignored signal never wakes the sleeper.
@@ -56,11 +68,7 @@ impl Task {
     /// # C: O(N_sig)
     pub fn sleep_wake(&self) -> SleepWake {
         use core::sync::atomic::Ordering;
-        if self.notified()
-            || self.freeze_reasons.load(Ordering::Acquire) != 0
-        {
-            return SleepWake::Notify;
-        }
+        if self.fake_signal_pending() { return SleepWake::Notify; }
         let deliverable = self.deliverable_signals();
         let unmasked = self.pending_signals() & !self.sigmask.load(Ordering::Acquire);
         let mut ignored = unmasked & !deliverable;
@@ -151,11 +159,7 @@ impl WaitOutcome {
 /// # C: O(N_sig)
 pub fn signal_pending_state(task: &Task, state: WaitState) -> bool {
     if matches!(state, WaitState::Uninterruptible) { return false; }
-    if task.notified()
-        || task.freeze_reasons.load(core::sync::atomic::Ordering::Acquire) != 0
-    {
-        return matches!(state, WaitState::Interruptible);
-    }
+    if task.fake_signal_pending() { return matches!(state, WaitState::Interruptible); }
     let deliverable = task.deliverable_signals();
     if deliverable == 0 { return false; }
     match state {
@@ -225,6 +229,20 @@ mod tests {
         assert_eq!(t.deliverable_signals(), 0);
         assert!(interruptible_work_pending(&t),
             "a signal-less freezer wake must break an interruptible syscall wait");
+    }
+
+    /// PTRACE_INTERRUPT on a seized tracee parked in an interruptible wait:
+    /// the trap latch alone must end the wait (no signal is queued), but a
+    /// killable or uninterruptible wait is untouched.
+    #[test]
+    fn pending_trap_stop_breaks_interruptible_waits_only() {
+        let t = task();
+        t.security.jobctl.fetch_or(crate::jobctl::TRAP_STOP, Ordering::Release);
+        assert_eq!(t.sleep_wake(), SleepWake::Notify);
+        assert!(signal_pending_state(&t, WaitState::Interruptible));
+        assert!(!signal_pending_state(&t, WaitState::Killable));
+        assert!(!signal_pending_state(&t, WaitState::Uninterruptible));
+        assert_eq!(t.deliverable_signals(), 0, "no SIGSTOP is queued by an interrupt");
     }
 
     #[test]

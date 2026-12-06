@@ -2,6 +2,7 @@
 //
 // `state` owns global AS/HHDM state and CPU/mm cpumask helpers.
 // `foreign` owns foreign-root copy helpers, PTE permission rewrites, rmap walks.
+// `remote_vm` owns faulting remote access (process_vm_*, ptrace, /proc/PID/mem).
 // `teardown` owns AS page-table teardown and fault classification helpers.
 // `debug` owns cfg-gated fault diagnostics and debug watch hooks.
 // `fault` owns arch fault dispatch and demand-page resolution.
@@ -28,6 +29,7 @@ mod swapoff;
 pub(crate) mod pageout;
 mod state;
 mod foreign;
+mod remote_vm;
 mod dump_page;
 mod mprotect;
 mod tlb;
@@ -56,6 +58,7 @@ use state::current_cpu_idx;
 use state::HHDM_OFFSET;
 pub use state::{clone_global_arc, hhdm_offset, init, with};
 pub use dump_page::{get_dump_page, DumpPage};
+pub use remote_vm::{access_remote_read, access_remote_write};
 pub use foreign::{ pin_writable_user_page, read_foreign_user, rmap_walk_anon_pa, unmap_truncated_file_range, write_foreign_user};
 #[cfg(feature = "debug-cow")]
 use foreign::read_foreign_leaf;

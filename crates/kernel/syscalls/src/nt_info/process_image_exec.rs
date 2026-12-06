@@ -141,7 +141,7 @@ impl Reader {
         // SAFETY: `read_foreign_user` copies from the pinned foreign
         // address space into this distinct kernel buffer; the caller holds
         // the query right over the target process.
-        unsafe { pmm::user_as::read_foreign_user(mm, address, out) == out.len() }
+        unsafe { pmm::user_as::read_foreign_user(mm, address, out, true) == out.len() }
     }
 
     fn u16(&self, address: u64) -> Option<u16> { let mut b = [0u8; 2]; self.bytes(address, &mut b).then(|| u16::from_le_bytes(b)) }

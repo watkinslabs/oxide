@@ -21,24 +21,31 @@ fn leaf_writable(leaf: u64) -> bool {
 }
 
 
-/// Copy bounded pieces through a leaf while its VMA and frame are stable.
+/// The one remote page walker: copy bounded pieces through each leaf while
+/// its VMA and frame are stable. A page is followed only when the mapping
+/// admits `acc` (`Vma::remote_access_permits`: raw-PFN/I/O mappings never)
+/// and the leaf names an allocator-owned RAM frame (`is_normal_page`); a
+/// device frame is never turned into a direct-map access. The first refused
+/// or absent page ends the walk; the caller reports the bytes done.
 fn with_foreign_pages(
-    target: &AddressSpace, va: u64, total: usize, write: bool,
+    target: &AddressSpace, va: u64, total: usize, acc: vmm::RemoteAccess,
     mut copy: impl FnMut(*mut u8, usize, usize),
 ) -> usize {
     let hhdm = hhdm_offset();
+    let Some(meta) = crate::setup::page_meta() else { return 0; };
     let mut done = 0;
     while done < total {
         let Some(cur) = va.checked_add(done as u64).and_then(hal::UserVirtAddr::new) else { break; };
         let offset = cur.as_u64() & PAGE_MASK;
         let count = (PAGE_BYTES_USIZE - offset as usize).min(total - done);
         let copied = target.with_mapping_pte(cur, |vma| {
-            if write && !vma.prot.contains(VmaProt::WRITE) { return false; }
+            if !vma.remote_access_permits(acc) { return false; }
             // SAFETY: the mapping read guard and target page-table lock cover lookup and copy.
             let Some((pa, raw)) = (unsafe { read_foreign_leaf(target.root_pa(), cur.as_u64() & PAGE_ALIGN_MASK, hhdm) }) else {
                 return false;
             };
-            if write && !leaf_writable(raw) { return false; }
+            if !meta.is_normal_page(hal::Pfn(pa / PAGE_BYTES)) { return false; }
+            if acc.write && !leaf_writable(raw) { return false; }
             copy((hhdm + pa + offset) as *mut u8, done, count);
             true
         });
@@ -48,21 +55,27 @@ fn with_foreign_pages(
     done
 }
 
+/// `force` is the debugger read right (ptrace, /proc/PID/mem): a mapping
+/// without PROT_READ is still readable while it may be made readable.
 /// # Safety
 /// The caller may inspect the target and supplies a distinct kernel destination.
 /// # C: O(pages)
-pub unsafe fn read_foreign_user(target: &AddressSpace, va: u64, dst: &mut [u8]) -> usize {
-    with_foreign_pages(target, va, dst.len(), false, |ptr, at, n| {
+pub unsafe fn read_foreign_user(target: &AddressSpace, va: u64, dst: &mut [u8], force: bool) -> usize {
+    let acc = if force { vmm::RemoteAccess::FORCE_READ } else { vmm::RemoteAccess::READ };
+    with_foreign_pages(target, va, dst.len(), acc, |ptr, at, n| {
         // SAFETY: this chunk is within dst and the foreign frame remains mapped throughout.
         unsafe { core::ptr::copy_nonoverlapping(ptr, dst.as_mut_ptr().add(at), n); }
     })
 }
 
+/// `force` admits a private copy-on-write mapping without PROT_WRITE; the
+/// leaf itself must still be writable.
 /// # Safety
 /// The caller may modify the target and supplies a distinct kernel source.
 /// # C: O(pages)
-pub unsafe fn write_foreign_user(target: &AddressSpace, va: u64, src: &[u8]) -> usize {
-    with_foreign_pages(target, va, src.len(), true, |ptr, at, n| {
+pub unsafe fn write_foreign_user(target: &AddressSpace, va: u64, src: &[u8], force: bool) -> usize {
+    let acc = if force { vmm::RemoteAccess::FORCE_WRITE } else { vmm::RemoteAccess::WRITE };
+    with_foreign_pages(target, va, src.len(), acc, |ptr, at, n| {
         // SAFETY: this chunk is within src and the leaf remains writable and pinned throughout.
         unsafe { core::ptr::copy_nonoverlapping(src.as_ptr().add(at), ptr, n); }
     })

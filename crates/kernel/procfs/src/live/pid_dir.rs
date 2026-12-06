@@ -42,6 +42,7 @@ fn pc_maps(t: u32, _s: bool) -> InodeRef { make_pid_maps(t) }
 fn pc_smaps(t: u32, _s: bool) -> InodeRef { crate::smaps::make_proc_pid_smaps(t) }
 fn pc_comm(t: u32, _s: bool) -> InodeRef { make_pid_comm(t) }
 fn pc_environ(t: u32, _s: bool) -> InodeRef { make_pid_environ(t) }
+fn pc_mem(t: u32, _s: bool) -> InodeRef { super::make_pid_mem(t) }
 fn pc_statm(t: u32, _s: bool) -> InodeRef { make_pid_statm(t) }
 fn pc_wchan(t: u32, _s: bool) -> InodeRef { super::pid_files::make_pid_wchan(t) }
 fn pc_stack(t: u32, _s: bool) -> InodeRef { super::pid_files::make_pid_stack(t) }
@@ -93,6 +94,7 @@ const PID_ENTRIES: &[(&str, FileType, PidCtor)] = &[
     ("numa_maps", FileType::Regular, PidCtor::Fixed(pc_maps)),
     ("comm", FileType::Regular, PidCtor::Fixed(pc_comm)),
     ("environ", FileType::Regular, PidCtor::Fixed(pc_environ)),
+    ("mem", FileType::Regular, PidCtor::Fixed(pc_mem)),
     ("statm", FileType::Regular, PidCtor::Fixed(pc_statm)),
     ("wchan", FileType::Regular, PidCtor::Fixed(pc_wchan)),
     ("oom_score", FileType::Regular, PidCtor::Fixed(pc_oom_score)),

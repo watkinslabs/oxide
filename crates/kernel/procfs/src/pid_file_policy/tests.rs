@@ -140,3 +140,9 @@ fn only_a_dead_tasks_dentries_are_killed_on_the_final_put() {
     assert!(delete_pid_dentry(false), "a dead task's dentry never reaches the LRU");
     assert!(!delete_pid_dentry(true), "a live task's dentry stays cached");
 }
+
+#[test]
+fn mem_is_owner_read_write() {
+    assert_eq!(pid_file_mode("mem"), MODE_RWUSR);
+    assert!(needs_ptrace_gate("mem"));
+}

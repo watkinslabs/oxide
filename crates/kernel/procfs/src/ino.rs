@@ -23,6 +23,7 @@ pub(crate) const PID_INO_TAG_THREAD_STAT: u64 = 0x32;
 pub(crate) const PID_INO_TAG_PERSONALITY: u64 = 0x2e;
 pub(crate) const PID_INO_TAG_PROJID_MAP: u64 = 0x30;
 pub(crate) const PID_INO_TAG_WCHAN: u64 = 0x31;
+pub(crate) const PID_INO_TAG_MEM: u64 = 0x33;
 
 /// Next inode number for a procfs entry built at runtime — sysctl files and
 /// directories, per-task attr files. # C: O(1)
