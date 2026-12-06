@@ -28,11 +28,48 @@ pub unsafe fn init(info: &BootInfo) {
     // each returns before the next is entered.
     let root = unsafe { mount_root() };
     mount_boot_filesystems(root);
+    verify_serial_console_ready();
     log_dev_null_owner();
     debug_boot_rootfs();
     step("load_keymap", load_keymap);
     console::boot_progress::publish(console::boot_progress::Phase::Userspace);
     step("handoff_to_userspace", || handoff_to_userspace(info));
+}
+
+/// Prove the configured serial console through the same pathname and backend
+/// open sequence PID 1 will use.  Linux completes console/device registration
+/// and devtmpfs population before `kernel_init` execs userspace; preserving
+/// only the phase order without this join allowed `/dev/null` to exist while
+/// an immediate `open("/dev/ttyS0")` intermittently failed.
+/// # C: O(path components) + O(1) tty open/close
+#[cfg(target_os = "oxide-kernel")]
+fn verify_serial_console_ready() {
+    if !crate::boot_cmdline::console_classes().0 { return; }
+    let path = alloc::format!("/dev/{}", cmdline::serial_line_name());
+    let inode = match vfs::resolve_abs(&path) {
+        Ok(inode) => inode,
+        Err(_) => {
+            hal::kassert!(false, "configured serial console node missing before PID 1");
+            return;
+        }
+    };
+    let dentry = match vfs::resolve_path_dentry(&path) {
+        Some(dentry) => dentry,
+        None => {
+            hal::kassert!(false, "configured serial console dentry missing before PID 1");
+            return;
+        }
+    };
+    let opened = vfs::file::open_file_at(
+        inode,
+        dentry,
+        vfs::OpenFlags::O_RDWR,
+        0,
+        vfs::FileCred::root(),
+        None,
+    );
+    hal::kassert!(opened.is_ok(), "configured serial console is not openable before PID 1");
+    drop(opened);
 }
 
 /// Root ext4 mount plus the one-shot hook installs that must precede it.
