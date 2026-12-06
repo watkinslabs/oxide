@@ -13,6 +13,8 @@
 use alloc::string::String;
 use alloc::vec;
 
+use selinux::Engine;
+
 use vfs::{Dentry, File, OpenFlags};
 
 use crate::nodes::transaction::{make_transaction, TxKind};
@@ -87,12 +89,11 @@ fn live_policy() -> bool {
         return false;
     };
     selinux_runtime::install(selinux::BootConfig::default());
-    let ok = selinux_runtime::with(|s| {
-        if s.policy().is_none() { s.load_policy(&image).expect("the policy loads"); }
-        s.set_enforcing(selinux::Enforcing::Permissive).expect("permissive");
-        true
-    });
-    ok.unwrap_or(false)
+    if selinux_runtime::with(|s| s.policy().is_none()) == Some(true) {
+        let staged = selinux::StagedPolicy::parse(&image).expect("the policy parses");
+        crate::writer::with_writer(|w| w.load(staged)).expect("writer").expect("the policy loads");
+    }
+    selinux_runtime::set_enforcing(selinux::Enforcing::Permissive).is_some_and(|r| r.is_ok())
 }
 
 /// Class value the `class/` tree publishes for a name — what userspace writes

@@ -9,6 +9,7 @@
 use alloc::vec::Vec;
 
 use selinux::sidtab::Sid;
+use selinux::Engine;
 use sync::{Spinlock, TaskList as TaskListClass};
 
 use crate::label::unlabeled_sid;
