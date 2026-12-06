@@ -11,6 +11,7 @@
 // - `sockcm`: the generic SOL_SOCKET rule every non-SCM family runs.
 // - `vsock_addr`: AF_VSOCK send-destination admission.
 // - `oob`: AF_UNIX out-of-band send division.
+// - `stream_source`: AF_UNIX stream send that copies one admitted record at a time.
 // - `packet`: AF_PACKET message transmission.
 // - `batch`: lazy sendmmsg import/publication policy.
 // - `receive`: SCM_RIGHTS receive descriptor publication.
@@ -48,6 +49,7 @@ mod receive;
 mod security;
 mod send;
 mod sockcm;
+mod stream_source;
 mod target;
 mod vsock_addr;
 

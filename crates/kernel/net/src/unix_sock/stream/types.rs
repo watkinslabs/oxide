@@ -132,7 +132,7 @@ impl UnixRing {
     }
 
     /// # C: O(data.len())
-    pub fn append_borrowed(&mut self, data: &[u8]) { self.buf.extend(data.iter().copied()); }
+    pub fn append_borrowed(&mut self, data: &[u8]) { self.buf.extend(data); }
 
     /// Copy a logical queue range into `out`. # C: O(offset + len)
     pub fn copy_range(&self, mut offset: usize, len: usize, out: &mut Vec<u8>) {
@@ -145,7 +145,15 @@ impl UnixRing {
             left -= take;
             offset = 0;
         }
-        if left != 0 { out.extend(self.buf.iter().skip(offset).take(left).copied()); }
+        left = core::cmp::min(left, self.buf.len().saturating_sub(offset));
+        if left != 0 {
+            let (head, tail) = self.buf.as_slices();
+            let start = core::cmp::min(offset, head.len());
+            let from_head = core::cmp::min(left, head.len() - start);
+            out.extend_from_slice(&head[start..start + from_head]);
+            let tail_start = offset - start;
+            out.extend_from_slice(&tail[tail_start..tail_start + (left - from_head)]);
+        }
     }
 
     /// Remove the logical prefix of the queue. # C: O(number of chunks + len)
@@ -158,10 +166,8 @@ impl UnixRing {
             self.owned_len -= take;
             count -= take;
         }
-        while count != 0 && !self.buf.is_empty() {
-            self.buf.pop_front();
-            count -= 1;
-        }
+        let tail = core::cmp::min(count, self.buf.len());
+        self.buf.drain(..tail);
     }
 
     /// # C: O(number of chunks)

@@ -7,7 +7,8 @@ use super::*;
 // oob owns the out-of-band byte contract; sigurg owns urgent-arrival owner notification;
 // shutdown owns close/reset semantics; filter owns datagram/seqpacket filtering;
 // worker_watch owns the systemd-udevd SOCK_DGRAM completion-delivery contract;
-// control_boundaries owns write boundaries for sends without implicit credentials.
+// control_boundaries owns write boundaries for sends without implicit credentials;
+// throughput owns queue copy correctness across wrap plus the 208 KiB bench.
 mod support;
 use support::anon_file;
 use super::test_support::guard as test_guard;
@@ -25,3 +26,4 @@ mod backpressure;
 mod filter;
 mod worker_watch;
 mod control_boundaries;
+mod throughput;

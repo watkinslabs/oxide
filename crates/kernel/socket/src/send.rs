@@ -154,6 +154,16 @@ pub fn writev_source(ctx: &SendContext<'_>, file: vfs::FileRef,
             | net::sock::SockKind::UnixDgram(_)))
     {
         let len = source.remaining();
+        // A byte stream copies one admitted record at a time, as the stream
+        // send loop does; only the message kinds need the whole payload.
+        if let SendKind::Inet(socket) = target.kind() {
+            if matches!(*socket.kind.lock(), net::sock::SockKind::Unix(_, _)) {
+                let message = Message { requested_len: len, ..Message::default() };
+                let PreparedSend::Inet(InetPrepared::Unix(scm)) = prepare(ctx, &target, &message, 0)?
+                    else { return Err(Error::Einval) };
+                return transport::send_unix_stream_source(ctx, &target, socket, &scm, source);
+            }
+        }
         let bufs = source.copy_prefix(len).map_err(Error::from)?;
         let mut payload = Vec::new();
         payload.try_reserve_exact(len).map_err(|_| Error::Enomem)?;
