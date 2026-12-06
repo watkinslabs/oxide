@@ -42,6 +42,7 @@ MEM = ENV.get("WINETEST_MEM", "6G")
 SESSION_WAIT = int(ENV.get("WINETEST_SESSION_WAIT", "300"))
 BOOT_TIMEOUT = int(ENV.get("WINETEST_BOOT_TIMEOUT", "900"))
 SHUTDOWN_TIMEOUT = 60
+MINGW_CC = ENV.get("WINETEST_MINGW_CC", "x86_64-w64-mingw32-gcc")
 TAG = "winetest"
 PROMPT = b"sh-5.2#"
 FAULT = (b"[PANIC] halted", b"[FAULT]", b"[BADSTACK]", b"[BUG]")
@@ -151,6 +152,10 @@ def oxide(units_tsv):
     (share / "out").mkdir()
     for m in modules():
         shutil.copy(BUILD / f"dlls/{m}/tests/x86_64-windows/{m}_test.exe", share / "bin")
+    # The unit runner: hands each unit its log as standard output/error (a
+    # shell-started PE has no standard handles bound to Unix descriptors).
+    if subprocess.run([MINGW_CC, "-O2", "-o", str(share / "bin/wtrun.exe"), str(ROOT / "tools/winetest/wtrun.c")]).returncode:
+        die("cannot build wtrun.exe")
     shutil.copy(units_tsv, share / "units.tsv")
     for s in ("guest-run.sh", "guest-module.sh"):
         shutil.copy(ROOT / "tools/winetest" / s, share / s)
