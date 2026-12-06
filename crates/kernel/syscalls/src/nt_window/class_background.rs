@@ -7,11 +7,44 @@ use super::*;
 /// A string name takes its atom from the user atom table, the one owner
 /// `NtUserGetAtomName` reads, before the class record exists; a refused
 /// registration gives the reference back. # C: O(processes + classes + N_atoms)
-pub(crate) fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Option<u64> {
-    let atom = if ipc::win32_window::integral_atom(desc.name).is_some() { 0 } else { USER_ATOMS.lock().add_class_atom(desc.name)? };
-    let result = with_entry(|entry| entry.windows.lock().register_class_desc(ipc::win32_window::ClassRegistration { atom, ..desc }).ok()).flatten();
-    if result.is_none() && atom != 0 { USER_ATOMS.lock().release_class_atom(atom); }
+pub(crate) fn register_class_desc_for_current(desc: ipc::win32_window::ClassRegistration<'_>) -> Result<u64, ipc::win32_window::WindowError> {
+    use ipc::win32_window::WindowError;
+    // An application class registered with no module belongs to the process
+    // image; builtin classes are global and keep the module they name.
+    let module = if desc.module != 0 || desc.builtin { desc.module } else { process_image_base().unwrap_or(0) };
+    let atom = if ipc::win32_window::integral_atom(desc.name).is_some() { 0 } else { USER_ATOMS.lock().add_class_atom(desc.name).ok_or(WindowError::InvalidParameter)? };
+    // A versioned name also takes a reference on the unprefixed name, which
+    // is the atom the class reports.
+    let versioned = desc.name_offset != 0 && desc.name_offset < desc.name.len() && atom != 0;
+    let info_atom = if !versioned { 0 } else {
+        let added = USER_ATOMS.lock().add_class_atom(&desc.name[desc.name_offset..]);
+        match added { Some(info_atom) => info_atom, None => { USER_ATOMS.lock().release_class_atom(atom); return Err(WindowError::InvalidParameter); } }
+    };
+    let result = with_entry(|entry| entry.windows.lock().register_class_desc(ipc::win32_window::ClassRegistration {
+        atom, module, info_atom, name_offset: if versioned { desc.name_offset } else { 0 }, ..desc })).unwrap_or(Err(WindowError::NoSuchWindow));
+    if result.is_err() {
+        let mut atoms = USER_ATOMS.lock();
+        if atom != 0 { atoms.release_class_atom(atom); }
+        if info_atom != 0 { atoms.release_class_atom(info_atom); }
+    }
     result.map(u64::from)
+}
+
+/// `ImageBaseAddress` of the calling process's PEB. # C: O(1); # Sleeps: usercopy
+fn process_image_base() -> Option<u64> {
+    const PEB_IMAGE_BASE_ADDRESS: u64 = 0x10;
+    let cur = sched::live::current().filter(|task| task.is_nt_personality())?;
+    let peb = cur.nt_peb();
+    if peb == 0 { return None; }
+    uaccess::get_user_u64(peb.checked_add(PEB_IMAGE_BASE_ADDRESS)?).ok()
+}
+
+/// The user-atom-table references one removed class held: its own name's,
+/// and the unprefixed name's when the class is versioned. # C: O(1)
+pub(crate) fn release_class_atoms(class: &ipc::win32_window::WindowClass) {
+    let mut atoms = USER_ATOMS.lock();
+    atoms.release_class_atom(class.atom);
+    if class.info_atom != class.atom { atoms.release_class_atom(class.info_atom); }
 }
 
 /// Release the class atoms of a process at its final exit: its classes go
@@ -25,8 +58,7 @@ pub(crate) fn release_process_classes(group: &Arc<sched::thread_group::ThreadGro
         let value = entry.windows.lock().take_classes();
         value
     };
-    let mut atoms = USER_ATOMS.lock();
-    for class in classes { atoms.release_class_atom(class.atom); }
+    for class in &classes { release_class_atoms(class); }
 }
 
 /// Raw class background, class style and client rectangle of a window the

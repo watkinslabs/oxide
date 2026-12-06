@@ -14,7 +14,7 @@ use syscall::nt::{self, NtCall, NtWindowCall, NtWindowMessage};
 pub(crate) mod owner;
 #[path = "nt_window/class_background.rs"]
 mod class_background;
-pub(crate) use class_background::{register_class_desc_for_current, release_process_classes, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, set_thread_dpi_context_for_current, creation_dpi_context_for_current};
+pub(crate) use class_background::{register_class_desc_for_current, release_process_classes, release_class_atoms, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, set_thread_dpi_context_for_current, creation_dpi_context_for_current};
 #[path = "nt_window/client_procs.rs"]
 mod client_procs;
 pub(crate) use client_procs::{publish_client_procs_for_current, claim_builtin_registration_for_current, claim_init_builtin_classes_callback_for_current, alloc_winproc_for_current, dialog_proc_for_current};
@@ -151,6 +151,8 @@ struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>,
     client_procs_w: u64, builtins_registered: bool, init_callback_issued: bool,
     /// Input-context objects this process owns, one default per thread.
     contexts: ipc::win32_imc::InputContexts,
+    /// Clipboard handles this process answered, by format and sequence.
+    clip_cache: ipc::win32_window::ClientCache,
     /// Open deferred window-position batches of this process.
     defer: ipc::win32_window::DeferBatches,
 
@@ -327,17 +329,17 @@ pub(crate) fn user_atom_name(atom: u16, out: &mut Vec<u16>) -> Option<()> {
 /// Unregister one process-local Wine class through the canonical owner.
 /// # C: O(N_process_gui_states + N_classes + N_windows)
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) fn unregister_class_for_current(name: &[u16], instance: u64) -> bool {
-    let Some(cur) = sched::live::current() else { return false; };
-    if !cur.is_nt_personality() { return false; }
+pub(crate) fn unregister_class_for_current(name: &[u16], instance: u64) -> Result<(), ipc::win32_window::WindowError> {
+    use ipc::win32_window::WindowError;
+    let cur = sched::live::current().filter(|task| task.is_nt_personality()).ok_or(WindowError::NoSuchClass)?;
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
     entries.retain(|entry| entry.group.upgrade().is_some());
-    let Some(index) = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return false; };
-    let Ok(atom) = entries[index].windows.lock().unregister_class_from(name, instance) else { return false; };
+    let index = entries.iter().position(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))).ok_or(WindowError::NoSuchClass)?;
+    let class = entries[index].windows.lock().unregister_class_from(name, instance)?;
     drop(entries);
-    USER_ATOMS.lock().release_class_atom(atom);
-    true
+    release_class_atoms(&class);
+    Ok(())
 }
 
 #[path = "nt_window/menu.rs"]

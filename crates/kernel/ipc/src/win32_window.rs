@@ -103,7 +103,8 @@ pub use attributes::{ClientSurfaceError, MAX_CLIENT_SURFACES, ex_style_long_valu
     TITLE_BAR_ELEMENTS, ULW_ALPHA, ULW_COLORKEY, ULW_EX_NORESIZE, ULW_OPAQUE, WDA_NONE};
 #[path = "win32_window/clipboard.rs"]
 mod clipboard;
-pub use clipboard::{ClipboardError, ClipboardManager, ClipboardNotify, ClipFormat,
+pub use clipboard::{ClipboardError, ClipboardManager, ClipboardNotify, ClipFormat, GetReply,
+    CachedFormat, CacheRelease, ClientCache, release_kind, client as clipboard_client,
     CF_BITMAP, CF_DIB, CF_DIBV5, CF_ENHMETAFILE, CF_LOCALE, CF_MAX, CF_METAFILEPICT,
     CF_OEMTEXT, CF_PALETTE, CF_TEXT, CF_UNICODETEXT};
 #[path = "win32_window/window_dpi.rs"]
@@ -371,7 +372,7 @@ pub struct WindowRect { pub left: i32, pub top: i32, pub right: i32, pub bottom:
 pub struct WindowPresentRecord { pub window: WindowId, pub bounds: WindowRect, pub damage: Option<WindowRect> }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum WindowError { NoSuchWindow, NoSuchClass, NoMemory, InvalidParent, InvalidParameter, ClassInUse, WrongThread, NoFocus, QueueFull, PaintActive, PaintNotActive, NotVisible }
+pub enum WindowError { NoSuchWindow, NoSuchClass, NoMemory, InvalidParent, InvalidParameter, ClassInUse, ClassExists, WrongThread, NoFocus, QueueFull, PaintActive, PaintNotActive, NotVisible }
 
 pub struct WindowManager { next: u32, next_end: u32, classes: Vec<WindowClass>, windows: Vec<(WindowId, OwnedWindow)>, rects: Vec<(WindowId, WindowRect)>, texts: Vec<(WindowId, Vec<u16>)>, dirty: Vec<(WindowId, PaintDamage)>, painting: Vec<(WindowId, PaintSession)>, queues: Vec<(u64, MessageQueue)>, timers: Vec<WindowTimer>, focus: Option<WindowId>, capture: Option<WindowId>, cursor: (i32, i32), buttons: u16, destroying: Vec<WindowId>, keyboard: KeyboardState, active: Option<WindowId>,
     /// Cursor and icon objects, the displayed cursor and its show-count.

@@ -39,7 +39,10 @@ pub(super) fn route(ordinal: u64, a: &Args) -> Option<u64> {
             let handed = class_menu_name(&name, a[1]);
             // A class another module registered is not this caller's to
             // remove, and the module argument is what says so.
-            if !crate::nt_window::unregister_class_for_current(&name, a[1]) { return Some(win_bool(STATUS_INVALID_PARAMETER)); }
+            if let Err(error) = crate::nt_window::unregister_class_for_current(&name, a[1]) {
+                crate::nt_window::report_last_error(crate::nt_wine_window::create_error::class_error(error));
+                return Some(0);
+            }
             if a[2] != 0 && uaccess::put_user_u64(a[2], handed).is_err() { return Some(0); }
             win_bool(STATUS_SUCCESS)
         }

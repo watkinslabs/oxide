@@ -98,7 +98,7 @@ fn extra_actual_owner_edit_state_and_procedure_dispatch_identity() {
 fn extra_class_bounds_zero_defaults_and_per_window_allocation() {
     let mut manager = WindowManager::new();
     for size in [-1, 4097, i32::MAX] {
-        assert_eq!(manager.register_class_with_extra(&[65], 1, size), Err(super::super::WindowError::InvalidParent));
+        assert_eq!(manager.register_class_with_extra(&[65], 1, size), Err(super::super::WindowError::InvalidParameter));
     }
     let atom = manager.register_class_with_extra(&[65], 1, 4096).unwrap();
     assert_eq!(atom, super::super::MIN_STRING_ATOM);

@@ -28,5 +28,7 @@ pub(crate) fn cleanup_thread_at_exit(task: &sched::Task) {
     // the retiring owner between this cancellation and scheduler retirement.
     send::cancel_thread(group, task.tid as u64);
     release_windows(group, &removed, &presented, atoms, paint_dcs);
+    // A transaction the thread left open closes with it.
+    clipboard_forget_thread(task.tid as u64);
     super::parent_notify::post_desktop(task, &super::parent_notify::desktop_destroy_notices(&tops, &removed));
 }
