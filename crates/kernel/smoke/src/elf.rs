@@ -59,15 +59,9 @@ pub unsafe fn run_as_task(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     // userspace. UART RX is owned by the 8250 IRQ4 handler.
     // SAFETY: LAPIC enabled by smoke_device_map_x86; same period as boot.
     unsafe { let _ = arch_irq::lapic::timer_periodic(1_000_000); }
-    // NB: IRQs stay MASKED across the init spawn below. `spawn_user_blob_
-    // with_vpid` enqueues PID 1 Runnable + sets need_resched BEFORE it
-    // installs PID 1's console fd table (stdin/out/err). If a timer tick
-    // fired in that window it could schedule PID 1 into ring 3 with NO fd
-    // table → its first writev(1/2) returns EBADF → systemd/ld-musl exits
-    // 127 → silent login hang. This was the flaky x86 SMP=2 login failure
-    // (2-vCPU QEMU timing hit the window ~25%; B75 diag pinned it via the
-    // recent-syscall ring: writev=-9 before exit_group(127)). `sti` moves
-    // to AFTER the spawn so PID 1 is fully formed before its first schedule.
+    // IRQs stay masked across the init spawn below. PID 1 itself remains
+    // unpublished until its descriptor table is installed, so secondary CPUs
+    // cannot run the half-built task either.
 
     let selected = crate::init_image::from_rootfs();
     hal::kassert!(selected.is_some(), "no init executable in rootfs (51§2 invariant 1)");
@@ -284,11 +278,11 @@ unsafe fn spawn_user_blob_with_vpid(
     #[cfg(feature = "debug-boot")]
     klog::write_raw(b"[INFO]  user-blob: stack build ok\n");
 
-    // SAFETY: runqueue installed; mm matches active CR3; entry/sp in user range; vpid stamped pre-enqueue so musl's __init_main_thread sees PID 1 on its very first syscall.
+    // Build PID 1 off-registry and off-runqueue. Every field its first
+    // instruction can observe must be final before publication and wakeup.
+    // SAFETY: runqueue installed; allocator/HAL live; the returned task remains unpublished and solely owned here until publish_new_task below.
     let task = match unsafe {
-        sched::live::spawn_user_thread_with_vpid(
-            tid, vpid_tgid, vpid_tid, name, img.user_ip(), new_sp, mm,
-        )
+        sched::live::new_user_task_unpublished(tid, vpid_tgid, vpid_tid, name, mm)
     } {
         Ok(t)  => t,
         Err(_) => {
@@ -297,12 +291,16 @@ unsafe fn spawn_user_blob_with_vpid(
             return;
         }
     };
+    // SAFETY: task is unpublished; entry and stack were built in its own mm, so this is the sole arch-context write before publication.
+    unsafe { sched::live::arm_user_entry(&task, img.user_ip(), new_sp); }
     #[cfg(feature = "debug-boot")]
     klog::write_raw(b"[INFO]  user-blob: spawn ok\n");
 
     let fdt = console::init_console_fd_table();
-    // SAFETY: task isn't yet scheduled; we are sole writer.
+    // SAFETY: task is unpublished and has never run; this is the sole descriptor-table writer.
     unsafe { task.replace_fd_table(Some(fdt)); }
+    sched::live::publish_new_task(&task);
+    sched::live::wake_new_task(&task);
     let _task = task;
 
     // F152-2: leave FS_BASE = 0 on first user entry. musl crt1's

@@ -405,19 +405,12 @@ fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
         );
     }
 
-    // SAFETY: runqueue installed; PMM up; mm matches active TTBR0; per-arch HAL initialised; preempt-off; vpid stamped pre-enqueue so init's first syscall sees PID 1.
+    // Build PID 1 off-registry and off-runqueue. Every field its first
+    // instruction can observe must be final before publication and wakeup.
+    // SAFETY: runqueue installed; allocator/HAL live; the returned task remains unpublished and solely owned here until publish_new_task below.
     let task = match unsafe {
-        sched::live::spawn_user_thread_with_vpid(
-            0xC0DE_0002, /* vtgid */ 1, /* vtid */ 1, "init",
-            // Enter at the dynamic loader (PT_INTERP) when init is dynamically
-            // linked (e.g. systemd → ld-musl-aarch64), else the program entry
-            // (statically linked init). `entry` is the program's own e_entry, which for
-            // a dynamic init is unrelocated — jumping there skips ld-musl and
-            // faults before the first syscall (0 syscalls, kernel idle). x86's
-            // PID1 spawn already uses user_ip(); arm must match.
-            img.user_ip(),
-            new_sp,
-            mm,
+        sched::live::new_user_task_unpublished(
+            0xC0DE_0002, /* vtgid */ 1, /* vtid */ 1, "init", mm,
         )
     } {
         Ok(t) => t,
@@ -426,6 +419,10 @@ fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
             return;
         }
     };
+    // Enter at the dynamic loader (PT_INTERP) when init is dynamically linked;
+    // static init enters at the program entry.
+    // SAFETY: task is unpublished; entry and stack were built in its own mm, so this is the sole arch-context write before publication.
+    unsafe { sched::live::arm_user_entry(&task, img.user_ip(), new_sp); }
 
     // Wire fd 0/1/2 to the console so the shell (and any
     // child after fork+exec) has working stdin/stdout/stderr —
@@ -433,8 +430,10 @@ fn spawn_init_from_rootfs_arm(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     // a forked child running real-libc /bin/sh hits EBADF on its
     // first write to stderr and exits without printing anything.
     let fdt = console::init_console_fd_table();
-    // SAFETY: task isn't yet scheduled; we are sole writer to its fd_table slot per the single-mutator-per-active-CPU invariant in `13§5`.
+    // SAFETY: task is unpublished and has never run; this is the sole descriptor-table writer.
     unsafe { task.replace_fd_table(Some(fdt)); }
+    sched::live::publish_new_task(&task);
+    sched::live::wake_new_task(&task);
     let _task = task;
 
     debug_irq! { klog::kinfo!("init-arm: spawned"); }
