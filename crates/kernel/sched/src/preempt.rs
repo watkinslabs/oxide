@@ -11,9 +11,9 @@
 //   - Hits zero only at well-defined release sites: kernel-return-to-user,
 //     idle, end-of-softirq, voluntary yield.
 //   - `need_resched=true` is set by wakeup / tick; checked at every
-//     `preempt_enable` decrement-to-zero and at IRQ-exit.
-//   - `PreemptGuard` is the RAII pair: drop runs `preempt_enable()`, which
-//     schedules iff count returned to zero and need_resched is set.
+//     `preempt_enable` decrement-to-zero (spin unlock included) and at
+//     kernel- and user-mode IRQ exit: full kernel preemption.
+//   - `PreemptGuard` is the RAII pair; its drop is the unchecked release.
 
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::sync::atomic::AtomicU8;
@@ -35,6 +35,9 @@ pub const PREEMPT_DISABLED: u32 = 1;
 
 /// Count-field integrity checks and diagnostic IRQ entry witnesses.
 pub mod debug;
+/// Kernel-mode interrupt-return preemption decision (Linux `irqentry_exit`).
+mod irqentry;
+pub use irqentry::{irqentry_exit_preempts, EntryKind};
 /// Module manifest: spinlock-gate installation owns the scheduler→sync bridge.
 mod gate;
 pub use gate::install_spinlock_gate;
@@ -46,9 +49,8 @@ pub mod resched;
 pub use resched::{need_resched, need_resched_on, set_need_resched, set_need_resched_on,
                   take_need_resched};
 
-/// Hook installed by the kernel side so `preempt_enable` can call
-/// `schedule()` when discipline allows. v1 single fn pointer; SMP
-/// will continue to share one schedule() entry point per `13§8`.
+/// Hook installed by the kernel side so `preempt_enable` can preempt
+/// (Linux `__preempt_schedule`) when discipline allows.
 /// Stored as `AtomicPtr<()>`; the value is round-tripped from a
 /// `unsafe fn()` so the no-`static mut` rule (`07§5`) holds.
 static SCHEDULE_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
@@ -300,17 +302,6 @@ pub fn preempt_count_add(n: u32) { preempt_count_add_local(n); }
 /// # C: O(1)
 pub fn should_resched() -> bool { preempt_count() == 0 && need_resched() }
 
-/// VOLUNTARY-preempt policy for the IRQ/syscall return-to-user epilogue
-/// (`smp-arch.md` Phase A): reschedule on the way back to user iff the
-/// interrupted context was user mode AND `should_resched()`. Kernel-
-/// interrupted ticks do NOT preempt under VOLUNTARY (kthreads yield
-/// cooperatively); flipping this to also cover kernel returns is the
-/// Phase-C PREEMPT_FULL step. Arch-neutral: caller passes the decoded
-/// "interrupted user mode" bit (x86 `CS&3==3`, arm `SPSR.M==EL0t`).
-/// # C: O(1)
-pub fn should_resched_to_user(interrupted_user: bool) -> bool {
-    interrupted_user && should_resched()
-}
 
 /// RCU read-side lock (`06§3.5`): on this kernel `rcu_read_lock` is
 /// `preempt_disable` — a reader cannot be context-switched (the only
@@ -357,7 +348,10 @@ pub fn preempt_disable() {
 #[track_caller] pub unsafe fn preempt_enable() {
     let prev = preempt_count_sub_local(1);
     debug_assert!(prev != 0, "preempt_enable underflow");
-    if preemptible(prev - 1, irqs_disabled()) && take_need_resched() {
+    // Peek, never take: Linux's `__schedule` clears the request on the task
+    // it switches away from, and a declined preemption (the idle task) must
+    // leave it for the scheduler call that follows.
+    if preemptible(prev - 1, irqs_disabled()) && need_resched() {
         let raw = SCHEDULE_HOOK.load(Ordering::Acquire);
         if !raw.is_null() {
             // SAFETY: raw came from a `unsafe fn()` cast in
@@ -380,7 +374,7 @@ pub fn preempt_disable() {
 /// scheduler needs held).
 /// # C: O(1) + O(log N) iff schedule fires
 pub unsafe fn preempt_check_resched() {
-    if preemptible(preempt_count(), irqs_disabled()) && take_need_resched() {
+    if preemptible(preempt_count(), irqs_disabled()) && need_resched() {
         let raw = SCHEDULE_HOOK.load(Ordering::Acquire);
         if !raw.is_null() {
             // SAFETY: raw came from a `unsafe fn()` cast in set_schedule_hook (install-once-at-boot); caller promised a safe schedule point.

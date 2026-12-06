@@ -29,6 +29,7 @@ use alloc::vec::Vec;
 mod current;
 mod accounting;
 mod rttime;
+mod runnable;
 
 /// Two installed runqueues, indexed by CPU id.
 struct Cpus {

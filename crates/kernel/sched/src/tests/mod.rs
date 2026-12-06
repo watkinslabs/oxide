@@ -60,6 +60,7 @@ mod namespaces;
 mod nice_race;
 pub(crate) mod keyring_hooks;
 mod pidfd;
+mod pidfd_waitable;
 mod pidns_report;
 mod prctl;
 mod ptrace_dumpable;

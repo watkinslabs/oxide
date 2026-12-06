@@ -49,6 +49,10 @@ pub const PT_REGS_VECTOR_SYSCALL: u64 = u64::MAX;
 /// kernel critical section.
 pub const PT_REGS_VECTOR_NMI: u64 = 2;
 
+/// First vector not reserved for exceptions (Intel SDM Vol. 3 §6.2: vectors
+/// 0-31 are architecture-defined exceptions; 32-255 are external interrupts).
+pub const PT_REGS_FIRST_EXTERNAL_VECTOR: u64 = 32;
+
 /// Saved user state at any kernel entry. Field order == Linux
 /// `struct pt_regs` (x86_64) with `orig_ax` split into `vector`/`error`.
 #[repr(C)]
@@ -127,6 +131,16 @@ impl PtRegs {
     /// Did the entry come from ring 3? Linux `user_mode(regs)`.
     /// # C: O(1)
     pub fn from_user(&self) -> bool { (self.cs & 3) == 3 }
+
+    /// Did this frame enter through an external (maskable) interrupt vector?
+    /// # C: O(1)
+    pub fn from_external_irq(&self) -> bool {
+        self.vector >= PT_REGS_FIRST_EXTERNAL_VECTOR && !self.from_syscall()
+    }
+
+    /// Was IF set in the interrupted context? Linux `!regs_irqs_disabled(regs)`.
+    /// # C: O(1)
+    pub fn irqs_enabled(&self) -> bool { self.rflags & hal::uregs::x86_64::X86_EFLAGS_IF != 0 }
 
     /// Syscall number the user asked for (Linux `syscall_get_nr` reading
     /// `orig_ax`). Meaningful only when `from_syscall()`; the syscall

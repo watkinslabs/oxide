@@ -138,8 +138,11 @@ core::arch::global_asm!(
     //    Passing only SPSR + &ELR (pre-B1471) is why nothing but `schedule()`
     //    could run here, and why a userspace spin loop took no signals at all.
     //    SP is the frame base again after the IRQ-stack switch-out above.
+    //    The IRQ vector has its own entry so an EL1 return knows it ended an
+    //    interrupt (the only kernel-mode preemption point); exceptions keep
+    //    `oxide_irq_exit_to_user`. Same frame argument, same contract.
     "    mov  x0,  sp",                     // arg0 = *mut SvcFrame
-    "    bl   oxide_irq_exit_to_user",
+    "    bl   oxide_irq_exit_from_irq",
     "    b    oxide_irq_resume_user",
     ".size oxide_irq_vector_handler, . - oxide_irq_vector_handler",
 

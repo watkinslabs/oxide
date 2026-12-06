@@ -102,6 +102,11 @@ where F: Fn(u32) -> Option<&'a Runqueue>, A: Fn(u32) -> bool,
     }
     if !task.on_rq.is_queued(Ordering::Acquire)
         || !task.on_class_rq.load(Ordering::Acquire) { return MoveResult::NotQueued; }
+    // A preempted sleeper stays queued; once claimed, its wake completes on the
+    // owning CPU's wake list. Linux never has such a task on a wake list (it
+    // completes `ttwu_runnable` under this rq lock), so it is not a movable
+    // queued task until that drain. TaskPi excludes a new publication here.
+    if task.on_wake_list.load(Ordering::Acquire) { return MoveResult::NotQueued; }
     let Some(first) = destination_with(get_rq, task, preferred, cpu::CpuMask::empty(), active)
         else { return MoveResult::NotQueued; };
     task.on_rq.begin_migration();

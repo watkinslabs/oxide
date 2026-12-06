@@ -176,6 +176,12 @@ pub fn enqueue_zombie(task: Arc<Task>) {
     // removing it after would race a concurrent reaper, so an autoreaped child
     // is never published.
     if !decision.autoreap { ZOMBIES.lock().push(Arc::clone(&task)); }
+    // Linux `do_notify_parent` -> `do_notify_pidfd`, after `exit_state` is
+    // published: a process pidfd turns readable only once `waitid(P_PIDFD,
+    // WNOHANG)` can see the zombie. Readiness before the push let a parent
+    // woken by its pidfd find nothing, consume its EPOLLONESHOT edge, and
+    // never reap the child.
+    if task.pid.is_group_leader() { task.pid.publish_group_exit(); }
     // A clone(2) `exit_signal` other than SIGCHLD carries the same full
     // `do_notify_parent` siginfo in Linux (si_pid / si_uid / si_status /
     // CLD_*), standard or real-time alike — one record shape for every
