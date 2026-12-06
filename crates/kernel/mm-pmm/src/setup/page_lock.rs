@@ -55,6 +55,15 @@ fn lock_page_with<'a>(meta: &'a crate::PageMetaArr, pfn: hal::Pfn,
     wait_for_lock(wait_bucket(pfn), page)
 }
 
+fn lock_file_cache_page_with<'a>(meta: &'a crate::PageMetaArr, pfn: hal::Pfn,
+    mut resolve: impl FnMut(&'a crate::PageMetaArr, hal::Pfn) -> Option<&'a crate::PageMeta>)
+    -> Option<bool>
+{
+    let page = resolve(meta, pfn)?;
+    wait_for_lock(wait_bucket(pfn), page);
+    Some(page.file_cache_published())
+}
+
 /// Try to acquire a PMM-managed page's migration/I/O lock. A missing metadata
 /// slot is not a managed page and therefore cannot participate in migration.
 /// # C: O(1)
@@ -73,6 +82,17 @@ pub fn lock_page(pa: u64) -> bool {
     let pfn = pfn(pa);
     let Some(meta) = page_meta() else { return false; };
     lock_page_with(meta, pfn, crate::PageMetaArr::get)
+}
+
+/// Lock a pinned file-cache page and report whether its resident-index entry
+/// remained continuously published since the caller's lookup. `None` means
+/// the PA has no managed metadata; `Some(false)` still returns with the page
+/// lock held so the caller can retire its pin and retry after unlocking.
+/// Resolving and validating the PageMeta share one lookup. # C: O(1)
+pub fn lock_file_cache_page(pa: u64) -> Option<bool> {
+    let pfn = pfn(pa);
+    let meta = page_meta()?;
+    lock_file_cache_page_with(meta, pfn, crate::PageMetaArr::get)
 }
 
 #[cold]
@@ -131,6 +151,19 @@ mod tests {
         assert!(lock_page_with(&meta, hal::Pfn(7), |meta, pfn| {
             lookups.set(lookups.get() + 1); meta.get(pfn)
         }));
+        assert_eq!(lookups.get(), 1);
+        assert!(page.unlock());
+    }
+
+    #[test]
+    fn cache_lock_and_publication_check_resolve_metadata_once() {
+        let page = alloc::boxed::Box::leak(alloc::boxed::Box::new(crate::PageMeta::new()));
+        let meta = crate::PageMetaArr::new(7, core::slice::from_ref(page));
+        let lookups = Cell::new(0);
+        page.flags.fetch_or(crate::PageFlags::FILE_CACHE_PUBLISHED.bits(), Ordering::Release);
+        assert_eq!(lock_file_cache_page_with(&meta, hal::Pfn(7), |meta, pfn| {
+            lookups.set(lookups.get() + 1); meta.get(pfn)
+        }), Some(true));
         assert_eq!(lookups.get(), 1);
         assert!(page.unlock());
     }

@@ -324,6 +324,25 @@ pub fn page_index_for_pa(pa: u64) -> u64 {
         .unwrap_or(0)
 }
 
+/// Publish one pinned frame in its owning file cache's resident index.
+/// Returns false when metadata is absent or the frame was already published.
+/// The caller serializes this transition with index insertion. # C: O(1)
+pub fn publish_file_cache_page(pa: u64) -> bool {
+    page_meta()
+        .and_then(|meta| meta.set_flags(hal::Pfn(pa / hal::PAGE_SIZE_BYTES),
+            crate::PageFlags::FILE_CACHE_PUBLISHED))
+        .is_some_and(|old| !old.contains(crate::PageFlags::FILE_CACHE_PUBLISHED))
+}
+
+/// Retire one pinned frame from its owning file cache's resident index.
+/// Returns false when metadata is absent or the frame was not published.
+/// The caller serializes this transition with index removal. # C: O(1)
+pub fn unpublish_file_cache_page(pa: u64) -> bool {
+    page_meta()
+        .and_then(|meta| meta.clear_flags(hal::Pfn(pa / hal::PAGE_SIZE_BYTES),
+            crate::PageFlags::FILE_CACHE_PUBLISHED))
+        .is_some_and(|old| old.contains(crate::PageFlags::FILE_CACHE_PUBLISHED))
+}
 
 /// F156-rmap: release one PTE reference while retaining the rmap edge until
 /// the final mapping disappears. Wraps `dec_and_maybe_free_frame` for COW,

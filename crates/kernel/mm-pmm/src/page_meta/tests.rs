@@ -44,6 +44,23 @@ fn flag_set_clear() {
 }
 
 #[test]
+fn file_cache_publication_is_an_independent_retirement_proof() {
+    let a = leak_arr(0, 1);
+    let page = Pfn(0);
+    a.set_flags(page, PageFlags::FILE | PageFlags::UPTODATE).unwrap();
+    let old = a.set_flags(page, PageFlags::FILE_CACHE_PUBLISHED).unwrap();
+    assert!(!old.contains(PageFlags::FILE_CACHE_PUBLISHED));
+    assert!(a.flags(page).unwrap().contains(PageFlags::FILE_CACHE_PUBLISHED));
+
+    let old = a.clear_flags(page, PageFlags::FILE_CACHE_PUBLISHED).unwrap();
+    assert!(old.contains(PageFlags::FILE_CACHE_PUBLISHED));
+    let remaining = a.flags(page).unwrap();
+    assert!(!remaining.contains(PageFlags::FILE_CACHE_PUBLISHED));
+    assert!(remaining.contains(PageFlags::FILE | PageFlags::UPTODATE),
+        "cache retirement must not detach rmap or page-state flags");
+}
+
+#[test]
 fn page_lock_has_one_winner_and_releases() {
     let a = leak_arr(0, 1); let page = Pfn(0);
     assert_eq!(a.try_lock_page(page), Some(true)); assert_eq!(a.try_lock_page(page), Some(false));
