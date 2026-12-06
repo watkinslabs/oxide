@@ -76,41 +76,76 @@ pub fn add_system_work<T: crate::task_work::Callback + 'static>(task: &Arc<Task>
     Ok(())
 }
 
+/// What the checkpoint does once its sleep is published.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckpointStep {
+    /// The suspension ended, or a fatal signal is pending: return to user.
+    Leave,
+    /// System work is queued (`add_system_work`): run it, then suspend again.
+    RunWork,
+    /// Sleep until a resume, a fatal signal or system work wakes it.
+    Park,
+}
+
+/// The checkpoint's decision, taken after it publishes its sleep: a resume,
+/// a kill or system work that raced the publication found no sleeper to
+/// wake and is seen here instead of being lost. # C: O(1)
+pub const fn checkpoint_step(requested: bool, fatal: bool, work_pending: bool) -> CheckpointStep {
+    if !requested || fatal { CheckpointStep::Leave } else if work_pending { CheckpointStep::RunWork } else { CheckpointStep::Park }
+}
+
 /// Consume a pending NT suspension only at a return-to-user safe point.
 /// System work queued while suspended (`add_system_work`) runs here, then
-/// the task suspends again. # C: O(schedule rounds)
+/// the task suspends again. Answers whether the thread slept here.
+/// # C: O(schedule rounds)
 /// # SAFETY: caller is the running task on its own stack, with no lock held.
 pub unsafe fn suspend_current_if_requested() -> bool {
     let Some(cur) = super::current() else { return false };
     if !cur.nt_suspend_requested() { return false; }
     // A fatal signal ends the thread instead: the return path delivers it.
     if cur.nt_fatal_signal_pending() { return false; }
-    // Killable, as Linux parks a stopped task: only a fatal signal wakes it.
-    cur.set_sleep_state(WaitState::Killable);
-    cur.nt_suspend_ack.store(true, core::sync::atomic::Ordering::Release);
-    if !cur.nt_suspend_requested() {
-        cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
-        let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable);
-        return false;
-    }
+    // `/proc/<pid>/wchan` names this checkpoint, not the last wait the
+    // thread left before it suspended (the stop path records itself alike).
+    cur.park_site.set(core::panic::Location::caller());
+    let mut slept = false;
     loop {
-        // SAFETY: the task published its off-rq state at this safe checkpoint.
-        unsafe { super::schedule(); }
-        if !cur.nt_suspend_requested() || cur.nt_fatal_signal_pending() { let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable); break; }
-        // Woken for system work while still suspended: run it, then suspend
-        // again at this checkpoint.
-        if crate::task_work::pending(cur) { crate::task_work::run(cur); }
+        // Killable, as Linux parks a stopped task: only a fatal signal, the
+        // final resume or system work wakes it.
         cur.set_sleep_state(WaitState::Killable);
         cur.nt_suspend_ack.store(true, core::sync::atomic::Ordering::Release);
-        if !cur.nt_suspend_requested() || cur.nt_fatal_signal_pending() { let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable); break; }
+        match checkpoint_step(cur.nt_suspend_requested(), cur.nt_fatal_signal_pending(), crate::task_work::pending(cur)) {
+            CheckpointStep::Leave => {
+                cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
+                let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable);
+                return slept;
+            }
+            CheckpointStep::RunWork => {
+                cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
+                let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable);
+                crate::task_work::run(cur);
+            }
+            CheckpointStep::Park => {
+                // SAFETY: the task published its off-rq state at this safe checkpoint.
+                unsafe { super::schedule(); }
+                slept = true;
+            }
+        }
     }
-    cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
-    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// System work queued while the thread was on its way to the checkpoint
+    /// runs before it sleeps; an ended suspension or a kill leaves first.
+    #[test]
+    fn checkpoint_runs_work_queued_before_it_slept() {
+        assert_eq!(checkpoint_step(true, false, true), CheckpointStep::RunWork);
+        assert_eq!(checkpoint_step(true, false, false), CheckpointStep::Park);
+        assert_eq!(checkpoint_step(false, false, true), CheckpointStep::Leave);
+        assert_eq!(checkpoint_step(true, true, true), CheckpointStep::Leave);
+    }
 
     #[test]
     fn checkpoint_predicate_is_false_without_a_request() {

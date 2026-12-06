@@ -47,6 +47,8 @@ mod keyboard;
 mod client_surface;
 #[path = "x11/clip.rs"]
 mod clip;
+#[path = "x11/managed_switch.rs"]
+mod managed_switch;
 pub use decode::decode_event;
 
 #[derive(Debug)]
@@ -161,6 +163,7 @@ impl Backend {
         let mut major = 0; let mut minor = 0; let mut base_event = 0; let mut base_error = 0;
         if unsafe { ffi::xkb_x11_setup_xkb_extension(conn, 1, 0, 0, &mut major, &mut minor, &mut base_event, &mut base_error) } == 0 { unsafe { ffi::xkb_context_unref(context); ffi::xcb_disconnect(conn); } return Err(BackendError::X11); }
         Self::stage(started, "xkb-extension");
+        if !keyboard::detectable_auto_repeat(conn) { eprintln!("windows-compositor: display refused detectable auto-repeat"); }
         let device = unsafe { ffi::xkb_x11_get_core_keyboard_device_id(conn) }; if device < 0 { unsafe { ffi::xkb_context_unref(context); ffi::xcb_disconnect(conn); } return Err(BackendError::X11); }
         let keymap = unsafe { ffi::xkb_x11_keymap_new_from_device(context, conn, device, 0) }; if keymap.is_null() { unsafe { ffi::xkb_context_unref(context); ffi::xcb_disconnect(conn); } return Err(BackendError::X11); }
         let state = unsafe { ffi::xkb_x11_state_new_from_device(keymap, conn, device) };

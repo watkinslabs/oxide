@@ -44,6 +44,8 @@ impl Backend {
                 }
             }
         }
+        // An activated top level is managed (`managed_switch`).
+        if activate && top_level && self.make_managed(hwnd)? { self.remap_managed(hwnd, true); }
         if activate && top_level {
             // Activation names a window the manager shows; one it has not
             // mapped yet (first frame pending, or map in flight) is activated

@@ -14,7 +14,16 @@ const NET_WM_STATE_ADD: u32 = 1;
 impl Backend {
     /// Apply `value` to a managed top level; an unmanaged window has no
     /// manager to tell. # C: O(1) requests
+    /// A fullscreen top level is managed (`managed_switch`); one that was
+    /// mapped unmanaged is mapped again once its state property is set.
     pub(super) fn set_wm_state(&mut self, hwnd: u32, value: WmState) -> Result<(), BackendError> {
+        let remap = value.state & FULLSCREEN != 0 && self.make_managed(hwnd)?;
+        self.apply_wm_state(hwnd, value)?;
+        if remap { self.remap_managed(hwnd, false); }
+        Ok(())
+    }
+
+    fn apply_wm_state(&mut self, hwnd: u32, value: WmState) -> Result<(), BackendError> {
         let window = self.windows.get_mut(&hwnd).ok_or(BackendError::InvalidCommand)?;
         if !window.managed || window.wm_state == Some(value) { return Ok(()); }
         let previous = window.wm_state.replace(value).unwrap_or_default();

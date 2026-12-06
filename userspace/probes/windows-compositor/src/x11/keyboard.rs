@@ -24,6 +24,26 @@ fn led(state: *mut ffi::XkbState, name: &CStr) -> bool {
     unsafe { ffi::xkb_state_led_name_is_active(state, name.as_ptr()) > 0 }
 }
 
+/// Ask the display for detectable auto-repeat and answer whether it is in
+/// effect: a held key then repeats as further presses with no release until
+/// the key goes up, which is the key-message stream a Windows keyboard
+/// produces (a repeat is a press with the previous-state bit set). Without
+/// it the display reports every repeat as a release and a press, and a held
+/// key reads as tapped. # C: O(1) round trips: 1
+pub(super) fn detectable_auto_repeat(conn: *mut ffi::Connection) -> bool {
+    let flag = ffi::XKB_PER_CLIENT_DETECTABLE_AUTO_REPEAT;
+    // SAFETY: the request names this live connection's core keyboard; the
+    // reply is xcb's allocation for this caller, read once and freed once.
+    unsafe {
+        let cookie = ffi::xcb_xkb_per_client_flags(conn, ffi::XKB_USE_CORE_KBD, flag, flag, 0, 0, 0);
+        let reply = ffi::xcb_xkb_per_client_flags_reply(conn, cookie, std::ptr::null_mut());
+        if reply.is_null() { return false; }
+        let on = (*reply).value & flag != 0;
+        libc::free(reply as *mut libc::c_void);
+        on
+    }
+}
+
 impl Backend {
     /// The group names X publishes with its rules: `layout[:variant]` each.
     /// # C: O(N_value) + one round trip
