@@ -40,8 +40,17 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     let result = match (&dst_task, crate::nt_handle_obj::own_object(&cur, source(request.source))) {
         (Err(status), _) => Err(*status),
         (_, Err(status)) => Err(status),
-        (Ok(dst_task), Ok(own)) => duplicate(src, dst_task.thread_group.nt_handles(), own,
-            Duplicate { source: request.source, access: request.access, attributes: request.attributes, options: request.options }),
+        (Ok(dst_task), Ok(own)) => {
+            // A widened duplicate is checked for the impersonated thread, if
+            // any, and for the target process — not the caller's process.
+            let impersonated = sched::nt_object::thread_token(&cur);
+            let thread = || impersonated.as_ref().map_or_else(|| ntsec::Subject::from_unix(u32::MAX, u32::MAX, &[]), |token| token.subject());
+            let target = || sched::nt_object::process_token(dst_task).subject();
+            let checkers: [&dyn Fn() -> ntsec::Subject; 2] = [&thread, &target];
+            let checkers = if impersonated.is_some() { &checkers[..] } else { &checkers[1..] };
+            duplicate(src, dst_task.thread_group.nt_handles(), own,
+                Duplicate { source: request.source, access: request.access, attributes: request.attributes, options: request.options }, checkers)
+        }
     };
     let same_table = dst_task.as_ref().is_ok_and(|dst| core::ptr::eq(src, dst.thread_group.nt_handles()));
     if closes_source(request.options, same_table, request.source, result) && source(request.source) == Source::Table {

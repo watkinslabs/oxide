@@ -74,9 +74,13 @@ pub(crate) struct Duplicate { pub source: u32, pub access: u32, pub attributes: 
 /// names) into `dst`. A source with every right is a pseudo-handle; with
 /// `DUPLICATE_SAME_ACCESS` the duplicate copies the source's rights. A
 /// same-table duplicate that closes a closable source and asks no wider
-/// rights keeps the source's value. Closing the source is the caller's, by
-/// `closes_source`. # C: O(N_handles)
-pub(crate) fn duplicate(src: &NtHandleTable, dst: &NtHandleTable, own: Option<Arc<NtObject>>, request: Duplicate) -> Result<NtHandle, u64> {
+/// rights keeps the source's value. A duplicate asking rights the source
+/// lacks is checked against the object's descriptor for each of `checkers`
+/// (the calling thread's impersonation token when it impersonates, then the
+/// target process's token), any refusal `STATUS_ACCESS_DENIED`. Closing the
+/// source is the caller's, by `closes_source`. # C: O(N_handles + aces * groups)
+pub(crate) fn duplicate(src: &NtHandleTable, dst: &NtHandleTable, own: Option<Arc<NtObject>>, request: Duplicate,
+                        checkers: &[&dyn Fn() -> ntsec::Subject]) -> Result<NtHandle, u64> {
     let handle = NtHandle::from_raw(request.source);
     let (object, src_access, src_flags, entry) = match own {
         Some(object) => { let all = for_type(object.kind()).all; (object, all, 0, false) }
@@ -88,6 +92,11 @@ pub(crate) fn duplicate(src: &NtHandleTable, dst: &NtHandleTable, own: Option<Ar
     let access = if request.options & DUPLICATE_SAME_ACCESS != 0 { src_access }
         else { requested_access(for_type(object.kind()), request.access) };
     let widened = access & !src_access != 0;
+    let mut access = access;
+    if widened {
+        let sd = object.security().and_then(|cell| cell.get());
+        for subject in checkers { access = crate::nt_access::checked_access(for_type(object.kind()), access, sd.as_deref(), *subject)?; }
+    }
     let flags = duplicate_flags(request.attributes, request.options, src_flags);
     let same_table = core::ptr::eq(src, dst);
     if entry && same_table && !widened && request.options & DUPLICATE_CLOSE_SOURCE != 0
