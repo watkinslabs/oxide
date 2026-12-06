@@ -53,11 +53,11 @@ struct ShmctlSet {
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
 fn can_admin(seg: &ShmSegment, cred: &IpcCred) -> bool {
-    cred.euid == seg.cuid || cred.euid == seg.uid.load(Ordering::Acquire) || cred.cap_sys_admin
+    cred.euid == seg.cuid || cred.euid == seg.uid.load(Ordering::Acquire) || cred.has_sys_admin()
 }
 
 fn can_lock(seg: &ShmSegment, cred: &IpcCred) -> bool {
-    cred.cap_ipc_lock || cred.euid == seg.cuid || cred.euid == seg.uid.load(Ordering::Acquire)
+    cred.has_ipc_lock() || cred.euid == seg.cuid || cred.euid == seg.uid.load(Ordering::Acquire)
 }
 
 fn validate_user_buf(ptr: u64, len: usize, write: bool) -> Result<(), i64> {
@@ -184,8 +184,7 @@ fn max_stat_index(segs: &[alloc::sync::Arc<ShmSegment>]) -> i64 {
 /// end. Only a segment no longer in the table is an error, and that is the
 /// `EINVAL` below.
 fn stat_segment(shmid: i32, cmd: u64, cred: &IpcCred) -> Result<(alloc::sync::Arc<ShmSegment>, i64), i64> {
-    let owner = crate::ipc_namespace::current().map_err(|_| err(Errno::Einval))?;
-    let ns = owner.key();
+    let ns = crate::ipc_namespace::current_key().map_err(|_| err(Errno::Einval))?;
     let seg = if cmd == IPC_STAT {
         lookup_by_id(shmid).ok_or(err(Errno::Einval))?
     } else {
@@ -199,10 +198,9 @@ fn stat_segment(shmid: i32, cmd: u64, cred: &IpcCred) -> Result<(alloc::sync::Ar
 }
 
 fn set_segment(shmid: i32, cred: &IpcCred, set: ShmctlSet) -> i64 {
-    let owner = match crate::ipc_namespace::current() {
-        Ok(owner) => owner, Err(_) => return err(Errno::Einval),
+    let ns = match crate::ipc_namespace::current_key() {
+        Ok(ns) => ns, Err(_) => return err(Errno::Einval),
     };
-    let ns = owner.key();
     let g = REG.segs.lock();
     let Some(s) = g.iter().find(|s| s.id == shmid && s.ns == ns) else { return err(Errno::Einval); };
     if !can_admin(s, cred) { return err(Errno::Eperm); }
@@ -214,10 +212,9 @@ fn set_segment(shmid: i32, cred: &IpcCred, set: ShmctlSet) -> i64 {
 }
 
 fn rmid_segment(shmid: i32, cred: &IpcCred) -> i64 {
-    let owner = match crate::ipc_namespace::current() {
-        Ok(owner) => owner, Err(_) => return err(Errno::Einval),
+    let ns = match crate::ipc_namespace::current_key() {
+        Ok(ns) => ns, Err(_) => return err(Errno::Einval),
     };
-    let ns = owner.key();
     let mut g = REG.segs.lock();
     let Some(pos) = g.iter().position(|s| s.id == shmid && s.ns == ns) else { return err(Errno::Einval); };
     if !can_admin(&g[pos], cred) { return err(Errno::Eperm); }
@@ -240,10 +237,9 @@ fn rmid_segment(shmid: i32, cred: &IpcCred) -> i64 {
 }
 
 fn lock_segment(shmid: i32, cmd: u64, cred: &IpcCred) -> i64 {
-    let owner = match crate::ipc_namespace::current() {
-        Ok(owner) => owner, Err(_) => return err(Errno::Einval),
+    let ns = match crate::ipc_namespace::current_key() {
+        Ok(ns) => ns, Err(_) => return err(Errno::Einval),
     };
-    let ns = owner.key();
     let g = REG.segs.lock();
     let Some(s) = g.iter().find(|s| s.id == shmid && s.ns == ns) else { return err(Errno::Einval); };
     if !can_lock(s, cred) { return err(Errno::Eperm); }
@@ -269,20 +265,18 @@ pub fn sys_shmctl(args: &syscall::SyscallArgs) -> i64 {
     match cmd {
         IPC_INFO => {
             if selinux_runtime::check::system_permission("ipc_info").is_err() { return err(Errno::Eacces); }
-            let owner = match crate::ipc_namespace::current() {
-                Ok(owner) => owner, Err(_) => return err(Errno::Einval),
+            let ns = match crate::ipc_namespace::current_key() {
+                Ok(ns) => ns, Err(_) => return err(Errno::Einval),
             };
-            let ns = owner.key();
             let segs = ns_segments(ns);
             if let Err(e) = write_user_bytes(buf, &encode_shminfo64()) { return e; }
             max_stat_index(&segs)
         }
         SHM_INFO => {
             if selinux_runtime::check::system_permission("ipc_info").is_err() { return err(Errno::Eacces); }
-            let owner = match crate::ipc_namespace::current() {
-                Ok(owner) => owner, Err(_) => return err(Errno::Einval),
+            let ns = match crate::ipc_namespace::current_key() {
+                Ok(ns) => ns, Err(_) => return err(Errno::Einval),
             };
-            let ns = owner.key();
             let segs = ns_segments(ns);
             if let Err(e) = write_user_bytes(buf, &encode_shm_info(&segs, ns)) { return e; }
             max_stat_index(&segs)

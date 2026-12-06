@@ -152,10 +152,9 @@ fn shmget_with_backing_cred<F>(
 ) -> i64
 where F: FnOnce(SegBacking) -> Result<Arc<dyn vmm::FileBacking>, syscall::errno::Errno> {
     use syscall::errno::Errno;
-    let owner = match crate::ipc_namespace::current() {
-        Ok(owner) => owner, Err(_) => return -(Errno::Einval.as_i32() as i64),
+    let ns = match crate::ipc_namespace::current_key() {
+        Ok(ns) => ns, Err(_) => return -(Errno::Einval.as_i32() as i64),
     };
-    let ns = owner.key();
     if key != IPC_PRIVATE {
         let g = REG.segs.lock();
         for s in g.iter() {
@@ -230,8 +229,7 @@ where F: FnOnce(SegBacking) -> Result<Arc<dyn vmm::FileBacking>, syscall::errno:
 }
 
 pub(super) fn lookup_by_id(id: i32) -> Option<Arc<ShmSegment>> {
-    let owner = crate::ipc_namespace::current().ok()?;
-    let ns = owner.key();
+    let ns = crate::ipc_namespace::current_key().ok()?;
     let g = REG.segs.lock();
     g.iter().find(|s| s.id == id && s.ns == ns).cloned()
 }

@@ -33,7 +33,7 @@ pub fn ipc_set(ns: NamespaceId, msqid: i32, buf: u64, cred: &IpcCred) -> Result<
     let q = model::lookup_checked(ns, msqid)?;
     if !q.perm.admin_allowed(cred) { return Err(Errno::Eperm); }
     if !q.perm.security_permissions("msgq", &["setattr"]) { return Err(Errno::Eacces); }
-    if qbytes as i64 > MSGMNB as i64 && !cred.cap_sys_resource { return Err(Errno::Eperm); }
+    if qbytes as i64 > MSGMNB as i64 && !cred.has_sys_resource() { return Err(Errno::Eperm); }
 
     let mut st = q.state.lock();
     if q.is_removed() { return Err(Errno::Eidrm); }

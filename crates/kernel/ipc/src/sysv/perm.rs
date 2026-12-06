@@ -21,9 +21,33 @@ pub struct IpcCred {
     pub cap_ipc_lock: bool,
     pub cap_sys_admin: bool,
     pub cap_sys_resource: bool,
+    /// Live syscall credentials. Hosted tests leave this empty and supply the
+    /// explicit fields above; real syscalls defer group and capability work
+    /// until a permission branch actually asks for it.
+    pub(crate) source: Option<&'static sched::Task>,
 }
 
-/// Snapshot the running task's effective ids + IPC-relevant capabilities.
+impl IpcCred {
+    pub fn has_ipc_owner(&self) -> bool {
+        self.source.map_or(self.cap_ipc_owner, |task| task.has_cap(sched::cap::IPC_OWNER))
+    }
+
+    pub fn has_ipc_lock(&self) -> bool {
+        self.source.map_or(self.cap_ipc_lock, |task| task.has_cap(sched::cap::IPC_LOCK))
+    }
+
+    pub fn has_sys_admin(&self) -> bool {
+        self.source.map_or(self.cap_sys_admin, |task| task.has_cap(sched::cap::SYS_ADMIN))
+    }
+
+    pub fn has_sys_resource(&self) -> bool {
+        self.source.map_or(self.cap_sys_resource, |task| task.has_cap(sched::cap::SYS_RESOURCE))
+    }
+}
+
+/// Capture the running task's effective ids and retain its credential source.
+/// Supplementary groups and LSM-aware capability checks stay lazy, matching
+/// Linux's `current_cred()` pointer plus on-demand `capable()` fallbacks.
 /// With no task installed (early boot, hosted unit test) the snapshot is the
 /// all-capable root identity, matching how every other pre-init kernel path
 /// here treats "no current".
@@ -37,22 +61,26 @@ pub fn current_ipc_cred() -> IpcCred {
         cap_ipc_lock: true,
         cap_sys_admin: true,
         cap_sys_resource: true,
+        source: None,
     };
     if let Some(t) = sched::current() {
         out.euid = t.security.creds.euid.load(Ordering::Acquire);
         out.egid = t.security.creds.egid.load(Ordering::Acquire);
-        out.cap_ipc_owner = t.has_cap(sched::cap::IPC_OWNER);
-        out.cap_ipc_lock = t.has_cap(sched::cap::IPC_LOCK);
-        out.cap_sys_admin = t.has_cap(sched::cap::SYS_ADMIN);
-        out.cap_sys_resource = t.has_cap(sched::cap::SYS_RESOURCE);
-        out.groups = t.security.creds.vfs_group_list();
+        out.cap_ipc_owner = false;
+        out.cap_ipc_lock = false;
+        out.cap_sys_admin = false;
+        out.cap_sys_resource = false;
+        out.source = Some(t);
     }
     out
 }
 
 /// Linux `in_group_p` — effective gid or any supplementary group. # C: O(log n)
 pub fn in_group(cred: &IpcCred, gid: u32) -> bool {
-    cred.egid == gid || cred.groups.contains(gid)
+    cred.egid == gid || match cred.source {
+        Some(task) => task.security.creds.in_supplementary_group(gid),
+        None => cred.groups.contains(gid),
+    }
 }
 
 /// Linux `ipcperms()` over loose fields, so callers whose object stores the
@@ -67,7 +95,7 @@ pub fn ipc_permitted_fields(
     let mut granted = mode;
     if cred.euid == cuid || cred.euid == uid { granted >>= 6; }
     else if in_group(cred, cgid) || in_group(cred, gid) { granted >>= 3; }
-    (requested & !granted & IPC_PERM_BITS) == 0 || cred.cap_ipc_owner
+    (requested & !granted & IPC_PERM_BITS) == 0 || cred.has_ipc_owner()
 }
 
 /// Linux `struct kern_ipc_perm`. `uid`/`gid`/`mode` are mutable through
@@ -123,7 +151,8 @@ impl IpcPerm {
     /// effective uid must equal the owner or creator uid, or the caller needs
     /// `CAP_SYS_ADMIN`. # C: O(1)
     pub fn admin_allowed(&self, cred: &IpcCred) -> bool {
-        cred.euid == self.cuid || cred.euid == self.uid.load(Ordering::Acquire) || cred.cap_sys_admin
+        cred.euid == self.cuid || cred.euid == self.uid.load(Ordering::Acquire)
+            || cred.has_sys_admin()
     }
 
     /// Linux `ipc_update_perm` — `IPC_SET` installs uid/gid wholesale and

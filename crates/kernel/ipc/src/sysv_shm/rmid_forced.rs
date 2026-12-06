@@ -29,8 +29,8 @@ pub(super) fn reap_namespace(ns: NamespaceId) { FORCED.lock().retain(|n| *n != n
 /// `kernel.shm_rmid_forced` read side, for the caller's IPC namespace.
 /// # C: O(N_forced_namespaces)
 pub fn shm_rmid_forced() -> i64 {
-    match crate::ipc_namespace::current() {
-        Ok(owner) => is_forced(owner.key()) as i64,
+    match crate::ipc_namespace::current_key() {
+        Ok(ns) => is_forced(ns) as i64,
         Err(_) => 0,
     }
 }
@@ -41,8 +41,7 @@ pub fn shm_rmid_forced() -> i64 {
 /// fact rather than only for segments created later.
 /// # C: O(N_forced_namespaces + N_segments)
 pub fn set_shm_rmid_forced(v: i64) {
-    let Ok(owner) = crate::ipc_namespace::current() else { return };
-    let ns = owner.key();
+    let Ok(ns) = crate::ipc_namespace::current_key() else { return };
     {
         let mut g = FORCED.lock();
         let present = g.iter().any(|n| *n == ns);

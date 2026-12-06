@@ -37,6 +37,7 @@ pub fn cred(euid: u32, egid: u32) -> IpcCred {
         cap_ipc_lock: false,
         cap_sys_admin: false,
         cap_sys_resource: false,
+        source: None,
     }
 }
 
@@ -50,6 +51,7 @@ pub fn root() -> IpcCred {
         cap_ipc_lock: true,
         cap_sys_admin: true,
         cap_sys_resource: true,
+        source: None,
     }
 }
 

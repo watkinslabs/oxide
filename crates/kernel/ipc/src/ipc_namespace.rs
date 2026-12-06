@@ -1,16 +1,21 @@
-//! Canonical IPC namespace ownership boundary. Callers retain the exact
-//! namespace while deriving its numeric registry key; final drop reaps every
-//! namespace-keyed IPC registry.
+//! Canonical IPC namespace boundary. Namespace creation installs one finalizer;
+//! syscall entry reads the current task's retained identity without cloning it.
 
 use namespace_identity::{NamespaceId, NamespaceKind, NamespaceRef};
 
+#[cfg(test)]
 pub(crate) struct IpcOwner {
     namespace: NamespaceRef,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum OwnerError { Kind, Missing }
+pub(crate) enum OwnerError {
+    #[cfg(test)]
+    Kind,
+    Missing,
+}
 
+#[cfg(test)]
 impl IpcOwner {
     fn try_from(namespace: NamespaceRef) -> Result<Self, OwnerError> {
         if namespace.kind() != NamespaceKind::Ipc { return Err(OwnerError::Kind); }
@@ -22,7 +27,24 @@ impl IpcOwner {
     pub(crate) fn key(&self) -> NamespaceId { self.namespace.id() }
 }
 
-/// Snapshot and retain the exact current IPC namespace owner. # C: O(1)
+/// Register cleanup once, before a new IPC namespace is published.
+pub(crate) fn prepare(namespace: &NamespaceRef) {
+    assert_eq!(namespace.kind(), NamespaceKind::Ipc);
+    namespace.register_finalizer(finalize);
+}
+
+/// Read the current task's IPC registry key. The task already retains the
+/// namespace throughout syscall execution, so taking another `Arc` here only
+/// adds reference traffic and finalizer-lock traffic. # C: O(1)
+pub(crate) fn current_key() -> Result<NamespaceId, OwnerError> {
+    match sched::current() {
+        Some(task) => task.namespace_identity_id(NamespaceKind::Ipc).ok_or(OwnerError::Missing),
+        None => Ok(namespace_identity::initial(NamespaceKind::Ipc).id()),
+    }
+}
+
+/// Test-only retained owner used to prove final-drop cleanup semantics.
+#[cfg(test)]
 pub(crate) fn current() -> Result<IpcOwner, OwnerError> {
     let namespace = match sched::current() {
         Some(task) => task.namespace_owner(NamespaceKind::Ipc).ok_or(OwnerError::Missing)?,

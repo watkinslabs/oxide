@@ -133,10 +133,7 @@ pub fn new_queue(ns: NamespaceId, key: i32, id: i32, seq: u16, msgflg: i32, cred
 
 /// The calling task's IPC namespace registry key. # C: O(1)
 pub fn current_ns() -> Result<NamespaceId, Errno> {
-    match crate::ipc_namespace::current() {
-        Ok(owner) => Ok(owner.key()),
-        Err(_) => Err(Errno::Einval),
-    }
+    crate::ipc_namespace::current_key().map_err(|_| Errno::Einval)
 }
 
 /// Linux `msq_obtain_object_check` — index by id, then reject a stale

@@ -223,7 +223,7 @@ pub fn clamp_semval(v: i32) -> i32 {
 
 /// Resolve the calling task's IPC namespace. # C: O(1)
 pub fn current_ns() -> Result<NamespaceId, Errno> {
-    crate::ipc_namespace::current().map(|o| o.key()).map_err(|_| Errno::Einval)
+    crate::ipc_namespace::current_key().map_err(|_| Errno::Einval)
 }
 
 #[cfg(test)]
