@@ -281,7 +281,10 @@ impl AddressSpace {
         // the address-space limit.
         if cur_end.as_u64().saturating_sub(new_start.as_u64()) > max_size { return false; }
         if cur_start.as_u64().saturating_sub(new_start.as_u64()) > max_grow { return false; }
-        tree.extend_growsdown_start(cur_start, new_start).is_ok()
+        let grow = cur_start.as_u64() - new_start.as_u64();
+        if tree.extend_growsdown_start(cur_start, new_start).is_err() { return false; }
+        self.accounting.grow_vma(&mut tree, new_start, grow);
+        true
     }
 
     /// Snapshot every VMA into a Vec for callers that need a stable
@@ -296,10 +299,11 @@ impl AddressSpace {
         let locked_bytes = |tree: &VmaTree| tree.iter().filter(|v| {
             v.flags.contains(VmaFlags::LOCKED) && v.end.as_u64() > start.as_u64() && v.start.as_u64() < end.as_u64()
         }).map(|v| v.end.as_u64().min(end.as_u64()) - v.start.as_u64().max(start.as_u64())).sum::<u64>();
-        let old_locked = locked_bytes(&self.vmas.read());
-        self.vmas.write().update_flags_range(start, end, set, clear);
-        let new_locked = locked_bytes(&self.vmas.read());
-        self.accounting.replace_locked_range(old_locked, new_locked);
+        let mut tree = self.vmas.write();
+        let old_locked = locked_bytes(&tree);
+        tree.update_flags_range(start, end, set, clear);
+        let new_locked = locked_bytes(&tree);
+        self.accounting.replace_locked_range(&mut tree, old_locked, new_locked);
     }
 
     /// How much of `[start, start+len)` is ALREADY `VM_LOCKED`, in BYTES.
@@ -377,7 +381,7 @@ impl AddressSpace {
             if huge != 0 && end.as_u64() % huge != 0 { return Err(Error::Inval); }
         }
         let suffix = vma.clone_subrange(vma.end, end);
-        self.accounting.add_vma(&suffix);
+        self.accounting.add_vma(tree, &suffix);
         tree.expand_end(vma.start, end);
         Ok(true)
     }
@@ -388,7 +392,7 @@ impl AddressSpace {
         retired: &mut crate::tree::RetiredVmas) {
         let first = retired.len();
         tree.remove_range_into(addr, end, retired);
-        retired.for_each_from(first, |vma| self.accounting.remove_vma(vma));
+        retired.for_each_from(first, |vma| self.accounting.remove_vma(tree, vma));
     }
 
 }
