@@ -103,6 +103,27 @@ fn dec_by(c: &AtomicU64, n: u64) {
     let _ = prev;
 }
 
+/// Geometry writers are serialized by their mm's mmap write lock. Keep the
+/// fields atomic so lockless observers remain data-race-free, but match
+/// Linux's READ_ONCE/WRITE_ONCE update shape instead of issuing a locked RMW.
+/// # C: O(1)
+fn serialized_add(c: &AtomicU64, n: u64) -> u64 {
+    let old = c.load(Ordering::Relaxed);
+    #[cfg(test)]
+    assert!(old.checked_add(n).is_some(), "VMA accounting overflow");
+    let next = old + n;
+    c.store(next, Ordering::Relaxed);
+    next
+}
+
+/// Mmap-lock-serialized subtraction. # C: O(1)
+fn serialized_sub(c: &AtomicU64, n: u64) {
+    let old = c.load(Ordering::Relaxed);
+    #[cfg(test)]
+    assert!(old >= n, "VMA accounting under-run: removal exceeded mapped bytes");
+    c.store(old - n, Ordering::Relaxed);
+}
+
 impl VmAccounting {
     pub(super) fn new(root_pa: u64) -> Self {
         Self {
@@ -121,7 +142,19 @@ impl VmAccounting {
 
     pub(super) fn from_vmas(root_pa: u64, tree: &VmaTree) -> Self {
         let a = Self::new(root_pa);
-        for vma in tree.iter() { a.add_vma(vma); }
+        let mut total = 0u64;
+        let mut committed = 0u64;
+        let mut locked = 0u64;
+        for vma in tree.iter() {
+            let n = Self::bytes(vma);
+            total = total.saturating_add(n);
+            if Self::committed(vma) { committed = committed.saturating_add(n); }
+            if vma.flags.contains(VmaFlags::LOCKED) { locked = locked.saturating_add(n); }
+        }
+        a.virtual_bytes.store(total, Ordering::Relaxed);
+        a.peak_virtual_bytes.store(total, Ordering::Relaxed);
+        a.committed_virtual_bytes.store(committed, Ordering::Relaxed);
+        a.locked_virtual_bytes.store(locked, Ordering::Relaxed);
         a
     }
 
@@ -159,23 +192,44 @@ impl VmAccounting {
             || (!vma.flags.contains(VmaFlags::SHARED)
                 && matches!(vma.backing, VmaBacking::File { .. } | VmaBacking::KernelBytes { .. }))
     }
-    pub(super) fn add_vma(&self, vma: &Vma) {
-        let n = Self::bytes(vma);
-        let current = self.virtual_bytes.fetch_add(n, Ordering::AcqRel).saturating_add(n);
-        self.peak_virtual_bytes.fetch_max(current, Ordering::AcqRel);
-        if Self::committed(vma) { self.committed_virtual_bytes.fetch_add(n, Ordering::AcqRel); }
-        if vma.flags.contains(VmaFlags::LOCKED) { self.locked_virtual_bytes.fetch_add(n, Ordering::AcqRel); }
+    fn add_vma_bytes(&self, n: u64, committed: bool, locked: bool) {
+        let current = serialized_add(&self.virtual_bytes, n);
+        if current > self.peak_virtual_bytes.load(Ordering::Relaxed) {
+            self.peak_virtual_bytes.store(current, Ordering::Relaxed);
+        }
+        if committed { serialized_add(&self.committed_virtual_bytes, n); }
+        if locked { serialized_add(&self.locked_virtual_bytes, n); }
     }
-    pub(super) fn remove_vma(&self, vma: &Vma) {
+
+    /// Add one VMA while `tree` is exclusively borrowed by its mmap writer.
+    pub(super) fn add_vma(&self, _tree: &mut VmaTree, vma: &Vma) {
         let n = Self::bytes(vma);
-        self.virtual_bytes.fetch_sub(n, Ordering::AcqRel);
-        if Self::committed(vma) { self.committed_virtual_bytes.fetch_sub(n, Ordering::AcqRel); }
-        if vma.flags.contains(VmaFlags::LOCKED) { self.locked_virtual_bytes.fetch_sub(n, Ordering::AcqRel); }
+        self.add_vma_bytes(n, Self::committed(vma), vma.flags.contains(VmaFlags::LOCKED));
     }
-    pub(super) fn replace_locked_range(&self, old: u64, new: u64) {
+
+    /// Charge a grow-down extension after the tree has published its new
+    /// start, under the same mmap writer. The live VMA supplies its backing
+    /// and lock class; no synthetic descriptor or second classification path.
+    pub(super) fn grow_vma(&self, tree: &mut VmaTree, start: hal::UserVirtAddr, n: u64) {
+        let (committed, locked) = {
+            let vma = tree.find_containing(start).expect("grown VMA covers its new start");
+            (Self::committed(vma), vma.flags.contains(VmaFlags::LOCKED))
+        };
+        self.add_vma_bytes(n, committed, locked);
+    }
+
+    /// Remove one VMA while `tree` is exclusively borrowed by its mmap writer.
+    pub(super) fn remove_vma(&self, _tree: &mut VmaTree, vma: &Vma) {
+        let n = Self::bytes(vma);
+        serialized_sub(&self.virtual_bytes, n);
+        if Self::committed(vma) { serialized_sub(&self.committed_virtual_bytes, n); }
+        if vma.flags.contains(VmaFlags::LOCKED) { serialized_sub(&self.locked_virtual_bytes, n); }
+    }
+
+    pub(super) fn replace_locked_range(&self, _tree: &mut VmaTree, old: u64, new: u64) {
         if old == new { return; }
-        if new > old { self.locked_virtual_bytes.fetch_add(new - old, Ordering::AcqRel); }
-        else { self.locked_virtual_bytes.fetch_sub(old - new, Ordering::AcqRel); }
+        if new > old { serialized_add(&self.locked_virtual_bytes, new - old); }
+        else { serialized_sub(&self.locked_virtual_bytes, old - new); }
         self.mlock_transitions.fetch_add(1, Ordering::AcqRel);
     }
     pub(super) fn fault(&self) { self.faults.fetch_add(1, Ordering::AcqRel); }
