@@ -357,7 +357,7 @@ impl AddressSpace {
             vma
         };
         tree.insert(added.clone()).map_err(|_| Error::Inval)?;
-        self.accounting.add_vma(&added);
+        self.accounting.add_vma(tree, &added);
         let (name, dev, ino, pgoff) = match &added.backing {
             VmaBacking::File { backing, off } => (
                 backing.map_path().unwrap_or(&[]), backing.dev(), backing.ino(),
