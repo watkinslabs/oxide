@@ -156,3 +156,11 @@ fn a_remote_creation_runs_the_same_start_with_every_right_and_no_caller_memory()
     assert_eq!(run.desired_access, THREAD_ALL_ACCESS);
     assert_eq!(run.process, CURRENT_PROCESS);
 }
+
+#[test]
+fn the_hide_flag_alone_starts_a_thread_hidden_from_debuggers() {
+    assert!(hidden_from_debugger(THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER));
+    assert!(hidden_from_debugger(THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER | THREAD_CREATE_FLAGS_CREATE_SUSPENDED));
+    assert!(!hidden_from_debugger(THREAD_CREATE_FLAGS_CREATE_SUSPENDED | THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH
+        | THREAD_CREATE_FLAGS_SKIP_LOADER_INIT | THREAD_CREATE_FLAGS_LOADER_WORKER | THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE));
+}

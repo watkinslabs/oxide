@@ -91,3 +91,12 @@ fn system_thread_mark_follows_the_attachment() {
     assert!(state.take_exiting_child().is_some());
     assert!(!state.system_thread());
 }
+
+#[test]
+fn a_termination_kick_breaks_the_targets_interruptible_wait() {
+    let task = alloc::sync::Arc::new(Task::new(703, "native-sleeper", SchedClass::Normal { weight: 1024 }));
+    assert!(!task.sleep_wake().interrupted());
+    assert!(kick_termination(&task));
+    assert!(task.sleep_wake().interrupted(), "a pending termination must end the sleep");
+    assert_eq!(task.deliverable_signals(), 0, "no user-visible signal is queued");
+}
