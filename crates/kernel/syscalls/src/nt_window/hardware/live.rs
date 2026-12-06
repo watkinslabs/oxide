@@ -10,7 +10,7 @@ use super::super::send;
 use alloc::sync::Arc;
 use alloc::boxed::Box;
 use alloc::vec::IntoIter;
-use ipc::win32_window::hardware::{self, ClickUpdate, Ladder, LadderStep, MouseOutcome, ProcCall};
+use ipc::win32_window::hardware::{self, ClickUpdate, Ladder, LadderStep, MouseOutcome, ProcCall, Route};
 use ipc::win32_window::{MessageFilter, WinMessage, WindowId};
 use syscall::nt::NtWindowCall;
 
@@ -137,13 +137,15 @@ fn begin(scope: Scope, after: u64) -> Option<Stage> {
         };
         if !hardware_origin { return None; }
         let window = queued.hwnd?;
-        if !hardware::is_hardware_message(queued.message) { return None; }
         let menu_mode = entry.menu_tracking.is_some();
         let modal = menu_mode || entry.state.move_size_window().is_some();
-        if hardware::is_keyboard_message(queued.message) {
-            return Some(keyboard(entry, tid, id, window, queued, modal, remove, filter));
+        // A declined entry is selected again by every later scan, stranding
+        // all hardware input queued behind it (`hardware::route`).
+        match hardware::route(queued.message)? {
+            Route::Raw => Some((prepared_view(entry, tid, id, queued), None)),
+            Route::Keyboard => Some(keyboard(entry, tid, id, window, queued, modal, remove, filter)),
+            Route::Mouse => Some(pointer(entry, tid, id, window, queued, modal, menu_mode, remove, filter, time_ms, double_click_ms)),
         }
-        Some(pointer(entry, tid, id, window, queued, modal, menu_mode, remove, filter, time_ms, double_click_ms))
     })??;
     let Some(parked) = parked else { return Some(stage); };
     put(parked);
