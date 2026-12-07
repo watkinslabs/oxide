@@ -201,6 +201,14 @@ impl super::Task {
     /// Obtain the shared Linux-style filesystem owner. # C: O(1)
     pub fn fs_context(&self) -> Option<Arc<FsContext>> { self.fs_context.lock().clone() }
 
+    /// Snapshot whether root and pwd are identical without cloning the
+    /// fs-context owner. Outer `None` means no live owner; inner `None` means
+    /// both paths identify the same mount+dentry. # C: O(1)
+    pub fn fs_distinct_path_pair(&self) -> Option<Option<(Option<VfsPath>, VfsPath)>> {
+        let owner = self.fs_context.lock();
+        Some(owner.as_ref()?.distinct_path_pair())
+    }
+
     /// Detach this task's fs_struct. The final sharer puts root and pwd
     /// after releasing the task slot lock. # C: O(1) + final path release
     pub fn exit_fs(&self) {

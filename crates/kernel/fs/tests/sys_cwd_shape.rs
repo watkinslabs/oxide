@@ -9,6 +9,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::sync::Arc;
 use core::ptr;
@@ -85,11 +86,14 @@ fn getcwd_reports_the_installed_directory_path() {
     let t = tree();
     install_current("cwd-basic");
     // Before any chdir the context is the filesystem root.
-    assert_eq!(getcwd_path().expect("initial cwd"), "/");
+    let root = getcwd_path().expect("initial cwd");
+    assert!(matches!(root, Cow::Borrowed("/")), "root cwd must not allocate");
 
     let (a, a_dentry, a_inode) = child_path(&t, &t.root_dentry, &t.root_inode, "a", DIR_MODE);
     assert_eq!(set_fs_pwd(a, &Cred::root()), 0);
-    assert_eq!(getcwd_path().expect("cwd after chdir"), "/a");
+    let a_path = getcwd_path().expect("cwd after chdir");
+    assert_eq!(a_path, "/a");
+    assert!(matches!(a_path, Cow::Owned(_)), "rendered ancestry owns its bytes");
 
     let (b, _b_dentry, _b_inode) = child_path(&t, &a_dentry, &a_inode, "b", DIR_MODE);
     assert_eq!(set_fs_pwd(b, &Cred::root()), 0);
