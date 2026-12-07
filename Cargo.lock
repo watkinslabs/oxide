@@ -459,6 +459,7 @@ dependencies = [
  "sched",
  "sync",
  "syscall",
+ "timekeeper",
  "uaccess",
  "vfs",
 ]

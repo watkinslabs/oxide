@@ -120,3 +120,13 @@ fn words_validate_and_install_their_leaf_rights() {
     }
     for bad in [0u32, 0x03, 0x11, 0x104, 0x1_0004] { assert_eq!(PageProtection::from_word(bad), Err(NtStatus::InvalidPageProtection)); }
 }
+
+/// The process-memory writer reprotects with the operation modifiers set;
+/// they carry nothing into the protection.
+#[test]
+fn operation_modifier_bits_are_accepted_and_carry_nothing() {
+    let rwx = VmaProt::READ | VmaProt::WRITE | VmaProt::EXEC;
+    assert_eq!(PageProtection::from_word(0x6000_0040), Ok(PageProtection { word: PAGE_EXECUTE_READWRITE, prot: rwx }));
+    assert_eq!(PageProtection::from_word(0x4000_0002), Ok(PageProtection { word: PAGE_READONLY, prot: VmaProt::READ }));
+    assert_eq!(PageProtection::from_word(0x6000_0000), Err(NtStatus::InvalidPageProtection));
+}

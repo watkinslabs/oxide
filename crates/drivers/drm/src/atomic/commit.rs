@@ -2,14 +2,27 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
+use dma_buf::{DmaFence, FenceWait};
 use syscall::errno::Errno;
 
 use super::{mode_blob, props};
-use crate::{DrmDriver, DRM_MODE_ATOMIC_ALLOW_MODESET, DRM_MODE_ATOMIC_TEST_ONLY,
+use crate::{DrmDriver, DRM_MODE_ATOMIC_ALLOW_MODESET, DRM_MODE_ATOMIC_NONBLOCK, DRM_MODE_ATOMIC_TEST_ONLY,
             DRM_MODE_PAGE_FLIP_EVENT, DRM_MODE_PROP_IMMUTABLE};
 
 fn einval() -> i64 { -(Errno::Einval.as_i32() as i64) }
+fn neg(e: Errno) -> i64 { -(e.as_i32() as i64) }
+
+/// A plane's `IN_FENCE_FD` write: -1 attaches nothing; any other value must
+/// name a sync_file the caller holds, and a plane takes at most one in-fence
+/// per commit — both `EINVAL` otherwise. # C: O(planes)
+pub fn in_fence(plane: u32, value: u64, have: &[(u32, Arc<DmaFence>)]) -> Result<Option<Arc<DmaFence>>, Errno> {
+    if value as i64 == -1 { return Ok(None); }
+    if have.iter().any(|(p, _)| *p == plane) { return Err(Errno::Einval); }
+    let fd = i32::try_from(value as i64).map_err(|_| Errno::Einval)?;
+    let (fdt, _) = crate::fdenv::current()?;
+    dma_buf::sync_file::fence_from_fd(&fdt, fd).map(Some).ok_or(Errno::Einval)
+}
 
 /// Validate an atomic property set then apply its effective primary-plane
 /// state.
@@ -29,6 +42,7 @@ pub fn commit(card_id: u32, card: &Arc<dyn DrmDriver>, token: u64, flags: u32, u
     let mut mode_id = None;
     let mut mode_change = false;
     let mut connector_crtc = None;
+    let mut fences: Vec<(u32, Arc<DmaFence>)> = Vec::new();
     for &(obj, prop, value) in tuples {
         if !props::valid_tuple(card, obj, prop) { return einval(); }
         // Immutable properties enumerate but never accept a write.
@@ -51,6 +65,11 @@ pub fn commit(card_id: u32, card: &Arc<dyn DrmDriver>, token: u64, flags: u32, u
             // (disabled) is accepted, as a driver without VRR support behaves.
             (id, props::PROP_CRTC_VRR_ENABLED) if id == crtc => { if value != 0 { return einval(); } }
             (id, props::PROP_CONN_CRTC_ID) if id == connector => { connector_crtc = Some(value as u32); mode_change = true; }
+            (id, props::PROP_PLANE_IN_FENCE_FD) => match in_fence(id, value, &fences) {
+                Ok(Some(f)) => fences.push((id, f)),
+                Ok(None) => {}
+                Err(e) => return neg(e),
+            },
             _ => {}
         }
     }
@@ -59,6 +78,21 @@ pub fn commit(card_id: u32, card: &Arc<dyn DrmDriver>, token: u64, flags: u32, u
     if let Some(id) = connector_crtc { if id != 0 && id != crtc { return einval(); } }
     let target_fb = if active == Some(false) { 0 } else { fb.unwrap_or_else(|| crate::crtc::current_fb(card_id)) };
     if flags & DRM_MODE_ATOMIC_TEST_ONLY != 0 { return 0; }
+    let event = flags & DRM_MODE_PAGE_FLIP_EVENT != 0;
+    if event { if let Err(e) = crate::vblank::reserve_event(card_id, token) { return neg(e); } }
+    let nonblock = flags & DRM_MODE_ATOMIC_NONBLOCK != 0;
+    let pipe = crate::vblank::PRIMARY_PIPE;
+    if let Err(e) = crate::vblank::begin_commit(card_id, pipe, nonblock) { return neg(e); }
+    // No plane is reprogrammed before its in-fence signals. A blocking commit
+    // waits interruptibly; a nonblocking one waits without signals, the wait
+    // its deferred commit work does.
+    for (_, f) in &fences {
+        match f.wait(!nonblock, 0) {
+            FenceWait::Signaled => {}
+            FenceWait::Interrupted => return syscall::restart::restart_sys(),
+            FenceWait::TimedOut => return neg(Errno::Etimedout),
+        }
+    }
     let rv = crate::kms_ext::atomic_primary(card_id, card, crtc, target_fb, token);
     if rv != 0 { return rv; }
     // A disabling commit clears the mode with the framebuffer (see
@@ -66,9 +100,8 @@ pub fn commit(card_id: u32, card: &Arc<dyn DrmDriver>, token: u64, flags: u32, u
     if target_fb != 0 {
         if let Some(blob) = mode_id { crate::crtc::set_current_mode_blob(card_id, blob); }
     }
-    if flags & DRM_MODE_PAGE_FLIP_EVENT != 0 {
-        crate::crtc::queue_flip_event(card_id, token, crtc, user_data);
-    }
+    let kind = event.then_some(crate::vblank::state::Kind::Flip { crtc_id: crtc, user_data });
+    crate::vblank::finish_commit(card_id, pipe, token, kind, nonblock);
     0
 }
 
@@ -122,6 +155,28 @@ mod tests {
         let blob = super::super::blobs::insert_mode_for_tests(mode);
         commit(0, &card, 1, DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_TEST_ONLY, 0,
             &[(crtc_id_for(0), props::PROP_CRTC_MODE_ID, blob as u64)])
+    }
+
+    /// KI-1846: IN_FENCE_FD is a real fence reference, not a dropped value.
+    #[test]
+    fn in_fence_fd_resolves_a_sync_file_and_rejects_anything_else() {
+        let _g = crate::TEST_LOCK.lock();
+        let fdt = Arc::new(vfs::FdTable::new());
+        crate::set_current_for_tests(Some((Arc::clone(&fdt), 1024)));
+        let fence = dma_buf::DmaFence::stub();
+        let fd = dma_buf::sync_file::export_fd(&fdt, Arc::clone(&fence), 1024).unwrap();
+        let plane = plane_id_for(0);
+        assert!(in_fence(plane, u64::MAX, &[]).unwrap().is_none(), "-1 attaches no fence");
+        let got = in_fence(plane, fd as u64, &[]).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&got, &fence));
+        assert_eq!(in_fence(plane, fd as u64, &[(plane, got)]).err(), Some(Errno::Einval), "one in-fence per plane");
+        assert_eq!(in_fence(plane, 77, &[]).err(), Some(Errno::Einval), "not an open sync_file");
+        let card: Arc<dyn DrmDriver> = Arc::new(FixedScanout);
+        let tuples = [(plane, props::PROP_PLANE_IN_FENCE_FD, 77u64)];
+        assert_eq!(commit(0, &card, 1, DRM_MODE_ATOMIC_TEST_ONLY, 0, &tuples), einval());
+        let tuples = [(plane, props::PROP_PLANE_IN_FENCE_FD, fd as u64)];
+        assert_eq!(commit(0, &card, 1, DRM_MODE_ATOMIC_TEST_ONLY, 0, &tuples), 0);
+        crate::set_current_for_tests(None);
     }
 
     #[test]

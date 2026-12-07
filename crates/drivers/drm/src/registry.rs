@@ -116,9 +116,9 @@ pub fn format_depth(fourcc: u32) -> u32 {
 pub fn default_cap(cap: u64) -> u64 {
     match cap {
         DRM_CAP_DUMB_BUFFER => 1,
-        // We do not implement DRM_IOCTL_WAIT_VBLANK or generate vblank
-        // events, so advertising either vblank extension would be false.
-        DRM_CAP_VBLANK_HIGH_CRTC => 0,
+        // The vblank core answers both for every modeset device: WAIT_VBLANK
+        // accepts the high-crtc pipe bits, and vblank/flip events carry crtc_id.
+        DRM_CAP_VBLANK_HIGH_CRTC => 1,
         // The preferred depth is the DRIVER's, and a driver that names none
         // reports zero — it is a depth (24 for XRGB8888), never a bit count.
         DRM_CAP_DUMB_PREFERRED_DEPTH => 0,
@@ -137,7 +137,7 @@ pub fn default_cap(cap: u64) -> u64 {
         DRM_CAP_CURSOR_HEIGHT => 64,
         DRM_CAP_ADDFB2_MODIFIERS => 0,
         DRM_CAP_PAGE_FLIP_TARGET => 0,
-        DRM_CAP_CRTC_IN_VBLANK_EVENT => 0,
+        DRM_CAP_CRTC_IN_VBLANK_EVENT => 1,
         DRM_CAP_SYNCOBJ => 0,
         DRM_CAP_SYNCOBJ_TIMELINE => 0,
         _ => 0,
@@ -147,11 +147,10 @@ pub fn default_cap(cap: u64) -> u64 {
 pub fn advertised_cap(cap: u64, val: u64) -> u64 {
     match cap {
         DRM_CAP_PRIME => DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT,
-        DRM_CAP_VBLANK_HIGH_CRTC
-        | DRM_CAP_ASYNC_PAGE_FLIP
+        DRM_CAP_VBLANK_HIGH_CRTC | DRM_CAP_CRTC_IN_VBLANK_EVENT => 1,
+        DRM_CAP_ASYNC_PAGE_FLIP
         | DRM_CAP_ADDFB2_MODIFIERS
-        | DRM_CAP_PAGE_FLIP_TARGET
-        | DRM_CAP_CRTC_IN_VBLANK_EVENT => 0,
+        | DRM_CAP_PAGE_FLIP_TARGET => 0,
         _ => val,
     }
 }
