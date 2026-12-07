@@ -84,6 +84,15 @@ pub(crate) enum Call {
     ExtCreatePen { style: u32, width: u32, brush_style: u32, color: u32, client_hatch: u64, style_count: u32, style_bits: u64 },
 }
 
+/// An enhanced-metafile DC is a device context like any other: it is built
+/// through the DC constructor path, so its handle entry carries the shared
+/// attribute block the client records the metafile through. It owns no
+/// surface; the dimensions are ignored. # C: O(1)
+pub(crate) const OPEN_METAFILE_DC: ipc::win32_gdi::DcConstructor = open_metafile_dc;
+fn open_metafile_dc(state: &mut ipc::win32_gdi::GdiManager, _: i32, _: i32) -> Result<u32, ipc::win32_gdi::GdiError> {
+    state.create_metafile_dc()
+}
+
 /// Every call in this family reports zero when its device context cannot be
 /// resolved, except the layout query, which reports the GDI error sentinel.
 const FALSE: u64 = 0;

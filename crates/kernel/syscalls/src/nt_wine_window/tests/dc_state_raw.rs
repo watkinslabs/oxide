@@ -81,3 +81,19 @@ fn the_extended_pen_reads_its_style_array_from_the_seventh_and_eighth_arguments(
 fn the_pixel_format_is_a_signed_integer() {
     assert_eq!(call(SET_PIXEL_FORMAT, &[7, 0xffff_ffff]), Some(Call::SetPixelFormat { dc: 7, format: -1 }));
 }
+
+/// The client reaches an enhanced-metafile DC's recording state through the
+/// DC attribute block, so the metafile constructor must yield a DC whose
+/// state the attribute projection can publish (KI-1945).
+#[test]
+fn a_metafile_dc_is_a_dc_the_attribute_block_can_publish() {
+    use syscall::nt_gdi_client::{encode_dc_attr, DcText};
+    let mut gdi = ipc::win32_gdi::GdiManager::new();
+    let dc = OPEN_METAFILE_DC(&mut gdi, 640, 480).unwrap();
+    assert_eq!(ipc::win32_gdi::DcKind::of_handle(dc), Some(ipc::win32_gdi::DcKind::EnhMetafile));
+    let state = gdi.text_state(dc).unwrap();
+    assert_eq!((state.width, state.height), (0, 0), "a metafile DC owns no surface");
+    let attrs = state.attributes;
+    assert!(encode_dc_attr(dc, state.width, state.height, DcText { foreground: attrs.foreground, background: attrs.background,
+        alignment: attrs.alignment, background_mode: attrs.background_mode, current_position: attrs.current_position }).is_ok());
+}
