@@ -13,6 +13,7 @@ const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
+const STATUS_OBJECT_TYPE_MISMATCH: u64 = 0xc000_0024;
 
 /// Answer filesystem-information queries for the file behind `handle`.
 /// # C: O(1), O(depth × lookup + drives × lookup) for volume and attribute
@@ -22,6 +23,13 @@ pub fn query(cur: &sched::Task, handle: u32, io_status: u64, information: u64, l
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let object = match table.get_checked(native, None, crate::nt_file_volume_abi::VOLUME_QUERY_ACCESS) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.device_file().is_some() { return crate::nt_driver_io::volume(cur, &object, io_status, information, length, class); }
+    if object.pipe_endpoint().is_some() {
+        let record = match crate::nt_pipe_info::volume_information(class, length) { Ok(record) => record, Err(status) => return u64::from(status) };
+        if uaccess::copy_to_user(information, &record).is_err() { return STATUS_ACCESS_VIOLATION; }
+        return finish(io_status, STATUS_SUCCESS, record.len() as u64);
+    }
+    // A mailslot end or a device opened itself has no volume to describe.
+    if object.mailslot_end().is_some() || object.fs_device().is_some() { return STATUS_OBJECT_TYPE_MISMATCH; }
     if let Some(console) = object.condrv() {
         let (status, payload) = crate::nt_condrv::volume_information(console, class, length as usize);
         if status != 0 { return finish(io_status, u64::from(status), 0); }

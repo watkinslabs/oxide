@@ -106,6 +106,14 @@ fn query_name(object: &sched::nt_object::NtObject, output: u64, length: usize, r
     if let Some(name) = file.as_ref().and_then(|file| crate::nt_file_name_vfs::object_name(file)) {
         return query_file_name(&name, output, length, return_length);
     }
+    // Pipe and mailslot ends and the devices opened themselves are named
+    // as their objects, with the file overflow ladder; an unpublished pipe
+    // has no path.
+    match crate::nt_pipe::file_object_name(object) {
+        Some(Ok(name)) => return query_file_name(&name, output, length, return_length),
+        Some(Err(status)) => return Some(u64::from(status)),
+        None => {}
+    }
     // A file opened on a device is named by its device, with the overflow
     // ladder a file name answers with.
     if let Some(name) = object.device_file().and_then(|open| sched::nt_object::object_name(open.device())) {

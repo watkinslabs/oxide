@@ -41,13 +41,23 @@ impl MessageQueue {
             head.read_pos += count;
             if head.remaining() != 0 { status = STATUS_BUFFER_OVERFLOW; } else { self.pop_head(retired); }
         } else {
-            while data.len() < capacity {
+            // The read takes what is available up to its size; it visits the
+            // head message at least once, so an empty message at the head is
+            // consumed even by a zero-byte read, and stops as soon as its
+            // size is reached, leaving an empty message behind it queued.
+            let mut available = 0usize;
+            for message in &self.messages {
+                available += message.remaining();
+                if available >= capacity { break; }
+            }
+            let size = capacity.min(available);
+            loop {
                 let Some(head) = self.messages.front_mut() else { break; };
-                let count = (capacity - data.len()).min(head.remaining());
+                let count = (size - data.len()).min(head.remaining());
                 data.extend_from_slice(&head.data[head.read_pos..head.read_pos + count]);
                 head.read_pos += count;
-                if head.remaining() != 0 { break; }
-                self.pop_head(retired);
+                if head.remaining() == 0 { self.pop_head(retired); }
+                if data.len() >= size { break; }
             }
         }
         let information = data.len();

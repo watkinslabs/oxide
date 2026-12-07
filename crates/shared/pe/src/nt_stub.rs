@@ -203,36 +203,29 @@ pub fn encode_x64_wine_dispatcher_stub(selector: u64) -> Vec<u8> {
 /// registers are restored before jumping to the interrupted instruction.
 pub fn encode_x64_apc_continuation() -> Vec<u8> {
     let mut code = Vec::new();
-    // Saved image offsets after RET: rax..rbp at 0x20..0x98, rip 0x98,
-    // rsp 0xa0.  Each load is a 64-bit RIP-independent stack-relative move.
-    for (reg, offset) in [
-        (0, 0x20u8), // rax
-        (3, 0x28),    // rbx
-        (1, 0x30),    // rcx
-        (2, 0x38),    // rdx
-        (6, 0x40),    // rsi
-        (7, 0x48),    // rdi
-        (8, 0x50),    // r8
-        (9, 0x58),    // r9
-        (10, 0x60),   // r10
-        (12, 0x78),   // r12
-        (13, 0x80),   // r13
-        (14, 0x88),   // r14
-        (15, 0x90),   // r15
-        (5, 0x98),    // rbp
-    ] {
-        if reg < 8 {
-            code.extend_from_slice(&[0x48, 0x8b, 0x44 + (reg << 3), 0x24, offset]);
-        } else {
-            code.extend_from_slice(&[0x4c, 0x8b, 0x44 + ((reg - 8) << 3), 0x24, offset]);
-        }
+    // Saved image offsets after RET: rax..rbp at 0x20..0x98, rip 0xa0,
+    // rsp 0xa8. Offsets reach past 0x7f, so every load carries a 32-bit
+    // displacement: an 8-bit one is sign-extended and would read below RSP.
+    for (reg, offset) in X64_APC_RESTORE.iter().copied().chain([(11, X64_APC_RIP), (4, X64_APC_RSP)]) {
+        let rex = if reg < 8 { 0x48 } else { 0x4c };
+        code.extend_from_slice(&[rex, 0x8b, 0x84 | ((reg & 7) << 3), 0x24]);
+        code.extend_from_slice(&offset.to_le_bytes());
     }
-    // mov r11, [rsp+0xa0] (original RIP), then mov rsp, [rsp+0xa8].
-    code.extend_from_slice(&[0x4c, 0x8b, 0x5c, 0x24, 0xa0]);
-    code.extend_from_slice(&[0x48, 0x8b, 0x64, 0x24, 0xa8]);
     code.extend_from_slice(&[0x41, 0xff, 0xe3]); // jmp r11
     code
 }
+
+/// Registers the APC continuation restores, by encoding number, with their
+/// offsets from RSP after the routine returns; `rsp` and the jump target are
+/// loaded last.
+pub const X64_APC_RESTORE: [(u8, u32); 14] = [
+    (0, 0x20), (3, 0x28), (1, 0x30), (2, 0x38), (6, 0x40), (7, 0x48), (8, 0x50),
+    (9, 0x58), (10, 0x60), (12, 0x78), (13, 0x80), (14, 0x88), (15, 0x90), (5, 0x98),
+];
+/// Offset of the interrupted RIP, loaded into `r11` and jumped through.
+pub const X64_APC_RIP: u32 = 0xa0;
+/// Offset of the interrupted RSP.
+pub const X64_APC_RSP: u32 = 0xa8;
 
 /// Encode the x86-64 stack-probe entry. The compiler-emitted probe sequence
 /// loads the frame size into RAX and calls this routine, then subtracts RAX

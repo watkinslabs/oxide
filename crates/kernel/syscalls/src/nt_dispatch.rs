@@ -110,14 +110,6 @@ fn native_section_object(call: NtCall) -> Option<NtObjectCall> {
 #[cfg(target_os = "oxide-kernel")]
 use crate::nt_section_image::SEC_IMAGE;
 #[cfg(target_os = "oxide-kernel")]
-const MEM_RESERVE: u32 = 0x2000;
-#[cfg(target_os = "oxide-kernel")]
-const MEM_COMMIT: u32 = 0x1000;
-#[cfg(target_os = "oxide-kernel")]
-const MEM_TOP_DOWN: u32 = 0x100000;
-#[cfg(target_os = "oxide-kernel")]
-const MEM_WRITE_WATCH: u32 = 0x00200000;
-#[cfg(target_os = "oxide-kernel")]
 const MEMORY_BASIC_INFORMATION_CLASS: u32 = 0;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_SUCCESS: u64 = 0;
@@ -808,6 +800,10 @@ fn dispatch_service(call: NtCall) -> u64 {
         let count = stack_argument(crate::nt_memory_args::ALLOCATE_EX_COUNT_ARG).unwrap_or(0);
         if !crate::nt_memory_args::extended_parameters_admitted(call.args.a5, count) { return STATUS_INVALID_PARAMETER; }
     }
+    let extended = call.service == nt::NtService::NtAllocateVirtualMemoryEx;
+    if call.service == nt::NtService::ProtectVirtualMemory {
+        if let Some(status) = crate::nt_memory_args::protect_old_protect_refusal(call.args.a4) { return status; }
+    }
     let call = match nt::decode_memory(call) {
         Ok(call) => call,
         Err(_) => return STATUS_INVALID_PARAMETER,
@@ -829,37 +825,27 @@ fn dispatch_service(call: NtCall) -> u64 {
     // clone_mm pins the address space for the complete adapter operation.
     let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
     match call {
-        NtMemoryCall::Allocate { base, size, allocation_type, protect, .. } => {
-            let write_watch = allocation_type & MEM_WRITE_WATCH != 0;
-            let allocation_flags = allocation_type & !(MEM_TOP_DOWN | MEM_WRITE_WATCH);
-            let creates_region = allocation_flags == MEM_RESERVE | MEM_COMMIT
-                || allocation_flags == MEM_COMMIT
-                || allocation_flags == MEM_RESERVE;
-            if !creates_region { return STATUS_INVALID_PARAMETER; }
-            let size_ptr = size.as_u64();
-            let requested_base = match uaccess::get_user_u64(base.as_u64()) {
-                Ok(0) => None,
-                Ok(raw) => Some(raw),
-                Err(_) => return STATUS_INVALID_PARAMETER,
+        NtMemoryCall::Allocate { base, size, zero_bits, allocation_type, protect, .. } => {
+            let (base_ptr, size_ptr) = (base.as_u64(), size.as_u64());
+            let Ok(requested_base) = uaccess::get_user_u64(base_ptr) else { return STATUS_INVALID_PARAMETER; };
+            let Ok(requested_size) = uaccess::get_user_u64(size_ptr) else { return STATUS_INVALID_PARAMETER; };
+            let request = match elf_load::nt_memory::request::admit(zero_bits, requested_base, requested_size, allocation_type, protect, extended) {
+                Ok(request) => request,
+                Err(refusal) => return crate::nt_memory_args::admission_refusal_status(refusal),
             };
-            let requested_size = match uaccess::get_user_u64(size_ptr) { Ok(size) => size, Err(_) => return STATUS_INVALID_PARAMETER };
-            let reserving = allocation_flags & MEM_RESERVE != 0;
-            let (requested_base, size) = match elf_load::nt_memory::normalize_allocation_range(requested_base, requested_size, reserving) {
-                Ok(range) => range,
-                Err(_) => return STATUS_INVALID_PARAMETER,
+            let resetting = matches!(request.op, elf_load::nt_memory::request::AllocOp::Reset { .. });
+            let protection = if resetting { vmm::VmaProt::empty() } else {
+                match elf_load::nt_memory::windows_protection(protect) { Ok(protection) => protection, Err(_) => return STATUS_INVALID_PARAMETER }
             };
-            let protection = match elf_load::nt_memory::windows_protection(protect) { Ok(protection) => protection, Err(_) => return STATUS_INVALID_PARAMETER };
-            let allocation = match if allocation_flags == MEM_COMMIT {
-                elf_load::nt_memory::allocate_or_commit(&mm, requested_base, size, protection)
-            } else {
-                elf_load::nt_memory::allocate_with_write_watch(&mm, requested_base, size, protection, allocation_flags == (MEM_RESERVE | MEM_COMMIT), write_watch)
-            } {
+            let allocation = match elf_load::nt_memory::allocate_virtual(&mm, request, protection) {
                 Ok(allocation) => allocation,
                 Err(refusal) => return crate::nt_memory_args::allocation_refusal_status(refusal),
             };
-            if uaccess::put_user_u64(base.as_u64(), allocation.base.as_u64()).is_err()
+            if uaccess::put_user_u64(base_ptr, allocation.base.as_u64()).is_err()
                 || uaccess::put_user_u64(size_ptr, allocation.size as u64).is_err() {
-                let _ = elf_load::nt_memory::free(&mm, allocation);
+                // Only a region this call created is undone; a commit or reset
+                // changed pages of a region the caller already owned.
+                if matches!(request.op, elf_load::nt_memory::request::AllocOp::Region { .. }) { let _ = elf_load::nt_memory::free(&mm, allocation); }
                 return STATUS_INVALID_PARAMETER;
             }
             STATUS_SUCCESS
@@ -886,7 +872,14 @@ fn dispatch_service(call: NtCall) -> u64 {
                 Err(_) => return STATUS_INVALID_PARAMETER,
             };
             let protection = match elf_load::nt_memory::windows_protection(protect) { Ok(protection) => protection, Err(_) => return STATUS_INVALID_PARAMETER };
-            let old = match elf_load::nt_memory::protect(&mm, base, size, protection) { Ok(old) => old, Err(_) => return STATUS_INVALID_PARAMETER };
+            let old = match elf_load::nt_memory::protect_virtual(&mm, base, size, protection) {
+                Ok(old) => old,
+                Err(refusal) => {
+                    // A refused change still reports no access as the old protection.
+                    let _ = uaccess::put_user_u32(old_protect.as_u64(), elf_load::nt_memory::windows_protection_word(vmm::VmaProt::empty()));
+                    return crate::nt_memory_args::protect_refusal_status(refusal);
+                }
+            };
             if uaccess::put_user_u64(base_ptr, base.as_u64()).is_err()
                 || uaccess::put_user_u64(size_ptr, size as u64).is_err()
                 || uaccess::put_user_u32(old_protect.as_u64(), elf_load::nt_memory::windows_protection_word(old)).is_err() { return STATUS_INVALID_PARAMETER; }

@@ -53,7 +53,7 @@ type Log = Arc<Mutex<Vec<IrpResult>>>;
 fn submit(rig: &Rig, file: &Arc<NtObject>, call: IrpCall, input: Vec<u8>, out_size: u32, tid: u32, io_status: u64) -> (Arc<NtIrp>, Log) {
     let log: Log = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&log);
-    let irp = NtDeviceManager::submit(file, call, input, out_size, Some(rig.client.clone()), IoOwner { pid: 1, tid, io_status, port_bound: false },
+    let irp = NtDeviceManager::submit(file, call, input, out_size, Some(rig.client.clone()), IoOwner { pid: 1, tid, io_status, port_bound: false, blocking: false },
         Box::new(move |result| sink.lock().unwrap().push(result))).unwrap();
     (irp, log)
 }
@@ -200,7 +200,7 @@ fn delete_unlinks_the_name_fails_pending_irps_and_refuses_new_ones() {
     assert_eq!(irp.result().unwrap().status, STATUS_FILE_DELETED);
     assert_eq!(log.lock().unwrap().len(), 1);
     assert_eq!(rig.manager.delete_device(DEVICE_PTR), Ok(()), "idempotent");
-    let refused = NtDeviceManager::submit(&file, IrpCall::Flush, Vec::new(), 0, None, IoOwner { pid: 1, tid: 1, io_status: 0, port_bound: false }, Box::new(|_| {}));
+    let refused = NtDeviceManager::submit(&file, IrpCall::Flush, Vec::new(), 0, None, IoOwner { pid: 1, tid: 1, io_status: 0, port_bound: false, blocking: false }, Box::new(|_| {}));
     assert_eq!(refused.err(), Some(STATUS_FILE_DELETED));
 }
 
@@ -314,7 +314,7 @@ fn an_ending_thread_cancels_its_driver_irps_but_not_port_only_ones() {
     request(rig.pump(idle()));
     assert_eq!(rig.pump(HostAnswer { pending: true, status: STATUS_PENDING, user_ptr: 0x7170, ..idle() }), NextRequest::Pending);
     let port_only = NtDeviceManager::submit(&file, IrpCall::Read { key: 0, pos: 0 }, Vec::new(), 8, None,
-        IoOwner { pid: 1, tid: 3, io_status: 0x20, port_bound: true }, Box::new(|_| {})).unwrap();
+        IoOwner { pid: 1, tid: 3, io_status: 0x20, port_bound: true, blocking: false }, Box::new(|_| {})).unwrap();
     assert!(file.cancel_io(IoCancel::ThreadExit { pid: 1, tid: 3 }));
     assert!(!port_only.is_canceled(), "a port-only IRP outlives its thread");
     let (params, ..) = request(rig.pump(idle()));
