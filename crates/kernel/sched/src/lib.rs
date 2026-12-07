@@ -54,6 +54,7 @@ pub mod psi;
 pub mod wait_policy;
 pub mod timer_driver_policy;
 pub mod diag;
+pub mod rcu;
 // Interrupt contract for the idle park. Ungated: the loop that uses it is
 // kernel-target only, so a test written beside it would never build.
 pub mod idle;
@@ -340,7 +341,10 @@ pub fn register_timers() {
 /// a no-op if a process-context drainer holds the drain state.
 /// # C: O(ready callbacks)
 #[cfg(target_os = "oxide-kernel")]
-fn rcu_drain_tick(_now_ns: u64) { sync::rcu_process_callbacks(); }
+fn rcu_drain_tick(now_ns: u64) {
+    sync::rcu_process_callbacks();
+    rcu::stall::check(now_ns);
+}
 
 /// Boot anchor / idle loop: `schedule()` (so an IRQ-woken task runs) then
 /// hlt/wfi until the next IRQ. The kernel jumps here at the end of boot.

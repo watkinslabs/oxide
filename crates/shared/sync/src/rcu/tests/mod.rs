@@ -112,3 +112,31 @@ fn grace_period_includes_an_online_cpu_above_the_first_mask_word() {
     assert!(all_quiesced(&snap, online));
 }
 
+
+fn two_cpu_online() -> [u64; CPU_MASK_WORDS] { let mut m = [0u64; CPU_MASK_WORDS]; m[0] = 0b11; m }
+fn cpu_zero() -> usize { 0 }
+
+#[test]
+fn stall_probe_names_the_cpu_that_owes_the_open_period() {
+    let _g = guard();
+    set_cpu_hooks(cpu_zero, two_cpu_online);
+    assert_eq!(gp_probe(), GpState::Idle, "no period open before work arrives");
+    call_rcu(Box::new(|| {}));
+    drain_once();
+    let GpState::Open(probe) = gp_probe() else { panic!("callback opened a period") };
+    assert!(probe.blocks(0) && probe.blocks(1));
+    note_qs();
+    let GpState::Open(probe) = gp_probe() else { panic!("cpu 1 still owes the period") };
+    assert!(!probe.blocks(0) && probe.blocks(1), "only the silent CPU blocks: {probe:?}");
+    for _ in 0..4 { note_qs(); drain_once(); }
+    assert_eq!(pending_callbacks(), 1, "cpu 1 never quiesced, so the callback must wait");
+    CPU_QS[1].0.fetch_add(1, Ordering::Release);
+    drain_once();
+    CPU_QS[1].0.fetch_add(1, Ordering::Release);
+    note_qs();
+    drain_once();
+    assert_eq!(pending_callbacks(), 0);
+    assert_eq!(cpu_qs(1), 2);
+    let _held = STATE.lock();
+    assert_eq!(gp_probe(), GpState::Busy);
+}

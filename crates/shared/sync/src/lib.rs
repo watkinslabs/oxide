@@ -47,7 +47,7 @@ pub use percpu::{
 pub use seqlock::SeqLock;
 pub use task_work::TaskWorkLink;
 pub use rcu::{
-    call_rcu, note_qs, pending_callbacks, rcu_barrier, rcu_process_callbacks, set_cpu_hooks,
+    call_rcu, cpu_qs, gp_probe, note_qs, pending_callbacks, GpProbe, GpState, rcu_barrier, rcu_process_callbacks, set_cpu_hooks,
     rcu_read_lock, set_wait_hooks, synchronize_rcu, wait_epoch, RcuCallback, RcuReadGuard,
 };
 pub use rwlock::{RwLock, RwReadGuard, RwWriteGuard};
