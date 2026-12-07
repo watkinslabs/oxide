@@ -44,6 +44,11 @@ pub(super) fn poll(call: &Call) -> u64 {
             (if inner.st.conn != Conn::Connecting { inner.st.errors[AFD_POLL_BIT_CONNECT_ERR] } else { 0 }, req.mask_for(&socket))
         });
         if connect_error != 0 && mask & AFD_POLL_CONNECT_ERR != 0 { req.signal(&socket, AFD_POLL_CONNECT_ERR, ntstatus(connect_error)); }
+        // The issue scan dispatches even an empty host event: state flags
+        // (connected, reset) answer without any readiness.
+        let oobinline = socket.native().is_some_and(|file| super::native::oobinline(&file));
+        let state_flags = socket.with(|inner| inner.st.poll_flags(0, oobinline));
+        req.signal_state(&socket, state_flags);
     }
     if params.timeout == 0 || req.any_signalled() { poll::complete(&req, STATUS_SUCCESS); }
     else {
