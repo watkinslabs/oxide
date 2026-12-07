@@ -14,6 +14,7 @@ fn task(tid: u32, deadline: u64) -> Arc<Task> {
 
 #[test]
 fn edf_orders_deadlines_across_u64_wrap_within_the_signed_horizon() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let before_wrap = task(740, u64::MAX - 2);
     let after_wrap = task(741, 5);
     let mut rq = DlRunqueue::new();
@@ -25,6 +26,7 @@ fn edf_orders_deadlines_across_u64_wrap_within_the_signed_horizon() {
 
 #[test]
 fn native_integer_order_positive_control_inverts_wrapped_edf() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let before_wrap = u64::MAX - 2;
     let after_wrap = 5;
     assert!(after_wrap < before_wrap,

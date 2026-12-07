@@ -3,6 +3,7 @@ use crate::SchedClass;
 
 #[test]
 fn key_change_physically_reorders_two_task_edf_tree() {
+    let _serial = crate::tests::common::hosted_deadline_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let changed = deadline_task(33, 10_000_000);
     let peer = deadline_task(34, 20_000_000);
@@ -36,6 +37,7 @@ fn key_change_physically_reorders_two_task_edf_tree() {
 
 #[test]
 fn same_policy_update_preserves_partial_cbs_and_edf_position() {
+    let _serial = crate::tests::common::hosted_deadline_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let changed = deadline_task(37, 10_000_000);
     let peer = deadline_task(38, 20_000_000);
@@ -88,6 +90,7 @@ fn same_policy_update_preserves_partial_cbs_and_edf_position() {
 
 #[test]
 fn running_demotion_requests_a_reschedule() {
+    let _serial = crate::tests::common::hosted_deadline_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let current = deadline_task(35, 10_000_000);
     current.cpu.store(REMOTE_CPU as u16, Ordering::Release);
@@ -112,7 +115,7 @@ fn running_demotion_requests_a_reschedule() {
 
 #[test]
 fn terminal_deadline_release_waits_for_final_schedule_out_charge() {
-    let _global = crate::tests::common::hosted_global_test_lock();
+    let _global = crate::tests::common::hosted_deadline_test_lock();
     crate::deadline::inactive::clear_for_tests();
     crate::deadline::bw::init_default();
     crate::deadline::bw::DL_BW.release(crate::deadline::bw::DL_BW.total_bw());
@@ -153,6 +156,7 @@ fn terminal_deadline_release_waits_for_final_schedule_out_charge() {
 
 #[test]
 fn pi_deadline_donation_keeps_the_owners_local_edf_entity() {
+    let _serial = crate::tests::common::hosted_deadline_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let owner = deadline_task(39, 30_000_000);
     let peer = deadline_task(40, 20_000_000);
@@ -183,7 +187,7 @@ fn pi_deadline_donation_keeps_the_owners_local_edf_entity() {
 
 #[test]
 fn queued_deadline_leave_never_takes_task_list_below_rq_lock() {
-    let _global = crate::tests::common::hosted_global_test_lock();
+    let _global = crate::tests::common::hosted_deadline_test_lock();
     crate::deadline::inactive::clear_for_tests();
     crate::deadline::bw::init_default();
     crate::deadline::bw::DL_BW.release(crate::deadline::bw::DL_BW.total_bw());

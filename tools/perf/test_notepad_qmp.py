@@ -197,5 +197,16 @@ class QmpTests(unittest.TestCase):
         for name in ("OXIDE_WINE_NTDLL", "OXIDE_WINE_WIN32U", "OXIDE_WINE_NLS", "OXIDE_WINE_RUNTIME_ROOT"):
             self.assertNotIn(name, env)
 
+    def test_acceptance_never_forces_reuse_of_an_existing_root_image(self):
+        # KI-2021: staging always goes through the content-keyed rootfs cache.
+        spec = importlib.util.spec_from_file_location("acceptance_reuse_test", TOOLS / "windows-notepad-acceptance.py")
+        runner = importlib.util.module_from_spec(spec)
+        with patch("atexit.register"), patch.dict("os.environ", {}, clear=True):
+            spec.loader.exec_module(runner)
+        self.assertNotIn("OXIDE_SKIP_ROOTFS", runner.image_build_env({"OXIDE_SKIP_ROOTFS": "1"}))
+        self.assertNotIn("OXIDE_SKIP_ROOTFS", runner.image_build_env({}))
+        source = (TOOLS / "windows-notepad-acceptance.py").read_text()
+        self.assertNotIn('["OXIDE_SKIP_ROOTFS"] = "1"', source)
+
 if __name__ == "__main__":
     unittest.main()

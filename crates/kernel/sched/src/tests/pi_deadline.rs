@@ -150,6 +150,7 @@ fn reservation_change_rekeys_pi_even_when_absolute_deadline_is_unchanged() {
 
 #[test]
 fn zero_parameter_positive_control_reproduces_the_old_immediate_throttle() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut state = DlSched::default();
     assert_eq!(deadline::cbs::charge(&DlParams::default(), &mut state, 1), Charged::Throttle);
 }

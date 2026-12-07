@@ -15,6 +15,7 @@ use crate::task::{SchedClass, SchedPolicy, Task};
 
 #[test]
 fn sanity_enqueue_puts_task_in_exactly_one_tree() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(7);
     enqueue_on(&cpus, REMOTE_CPU, t.clone());
@@ -28,6 +29,7 @@ fn sanity_enqueue_puts_task_in_exactly_one_tree() {
 /// then pick and run it simultaneously.
 #[test]
 fn set_class_on_remote_queued_task_never_double_enqueues() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(11);
     enqueue_on(&cpus, REMOTE_CPU, t.clone());
@@ -43,6 +45,7 @@ fn set_class_on_remote_queued_task_never_double_enqueues() {
 /// `task_rq(p)`).
 #[test]
 fn set_class_keeps_the_task_on_its_own_runqueue() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(12);
     enqueue_on(&cpus, REMOTE_CPU, t.clone());
@@ -57,6 +60,7 @@ fn set_class_keeps_the_task_on_its_own_runqueue() {
 
 #[test]
 fn set_class_actually_applies_the_new_class() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(13);
     enqueue_on(&cpus, REMOTE_CPU, t.clone());
@@ -72,6 +76,7 @@ fn set_class_actually_applies_the_new_class() {
 /// scheduler finds it where it now belongs.
 #[test]
 fn set_class_requeues_into_the_new_class_tree() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(14);
     enqueue_on(&cpus, REMOTE_CPU, t.clone());
@@ -90,6 +95,7 @@ fn set_class_requeues_into_the_new_class_tree() {
 /// updated — Linux's `ctx->queued` idempotence. It must NOT be enqueued.
 #[test]
 fn set_class_on_unqueued_task_does_not_enqueue_it() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(15);
     t.set_state(crate::TaskState::Sleeping);
@@ -105,6 +111,7 @@ fn set_class_on_unqueued_task_does_not_enqueue_it() {
 /// Changing to Idle removes the task from the runqueues (idle never queues).
 #[test]
 fn set_class_to_idle_leaves_no_tree_holding_it() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(16);
     enqueue_on(&cpus, REMOTE_CPU, t.clone());
@@ -118,6 +125,7 @@ fn set_class_to_idle_leaves_no_tree_holding_it() {
 
 #[test]
 fn priority_increase_joins_equal_rt_peers_at_tail() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let peer = Arc::new(Task::new(20, "peer",
         SchedClass::Rt { prio: 30, policy: SchedPolicy::Fifo }));
@@ -138,6 +146,7 @@ fn priority_increase_joins_equal_rt_peers_at_tail() {
 
 #[test]
 fn fifo_to_rr_change_at_equal_priority_preserves_exact_position() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let changed = Arc::new(Task::new(26, "changed",
         SchedClass::Rt { prio: 30, policy: SchedPolicy::Fifo }));
@@ -169,6 +178,7 @@ fn fifo_to_rr_change_at_equal_priority_preserves_exact_position() {
 
 #[test]
 fn positive_control_fifo_rr_tail_reinsert_loses_saved_position() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let changed = Arc::new(Task::new(27, "changed",
         SchedClass::Rt { prio: 30, policy: SchedPolicy::Fifo }));
@@ -190,6 +200,7 @@ fn positive_control_fifo_rr_tail_reinsert_loses_saved_position() {
 
 #[test]
 fn enqueue_wrapper_reports_rejection_and_clears_transition_state() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let task = normal_task(29);
     task.set_state(crate::TaskState::Sleeping);
@@ -205,6 +216,7 @@ fn enqueue_wrapper_reports_rejection_and_clears_transition_state() {
 
 #[test]
 fn missing_destination_rejection_clears_transition_state() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let task = normal_task(30);
     task.set_state(crate::TaskState::Sleeping);
@@ -218,6 +230,7 @@ fn missing_destination_rejection_clears_transition_state() {
 
 #[test]
 fn queued_promotion_marks_remote_current_for_preemption() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let current = Arc::new(Task::new(22, "current",
         SchedClass::Rt { prio: 10, policy: SchedPolicy::Fifo }));
@@ -238,6 +251,7 @@ fn queued_promotion_marks_remote_current_for_preemption() {
 
 #[test]
 fn running_change_accounts_elapsed_time_before_reweighting() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let current = normal_task(24);
     current.cpu.store(REMOTE_CPU as u16, Ordering::Release);
@@ -266,6 +280,7 @@ fn running_change_accounts_elapsed_time_before_reweighting() {
 
 #[test]
 fn running_deadline_to_fair_restarts_new_class_accounting_clock() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let current = deadline_task(26, 30_000_000);
     current.cpu.store(REMOTE_CPU as u16, Ordering::Release);
@@ -290,6 +305,7 @@ fn running_deadline_to_fair_restarts_new_class_accounting_clock() {
 
 #[test]
 fn off_rq_result_retains_task_pi_until_the_caller_finishes() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let task = normal_task(31);
     task.set_state(crate::TaskState::Sleeping);
@@ -302,6 +318,7 @@ fn off_rq_result_retains_task_pi_until_the_caller_finishes() {
 
 #[test]
 fn owned_task_without_an_installed_rq_fails_loudly() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let task = normal_task(32);
     task.cpu.store(REMOTE_CPU as u16, Ordering::Release);
     task.on_rq.store(true, Ordering::Release);
@@ -313,6 +330,7 @@ fn owned_task_without_an_installed_rq_fails_loudly() {
 
 #[test]
 fn dequeue_from_owning_rq_reports_the_right_cpu() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(17);
     enqueue_on(&cpus, REMOTE_CPU, t.clone());
@@ -329,6 +347,7 @@ fn dequeue_from_owning_rq_reports_the_right_cpu() {
 
 #[test]
 fn dequeue_from_owning_rq_is_none_when_unqueued() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     assert!(dequeue_from_owning_rq_with(&|c| cpus.get(c), 999).is_none());
 }
@@ -339,6 +358,7 @@ fn dequeue_from_owning_rq_is_none_when_unqueued() {
 /// double-enqueue. Without this, a broken probe would make those tests vacuous.
 #[test]
 fn queue_identity_rejects_the_pre_fix_membership_bit_bypass() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let t = normal_task(18);
     enqueue_on(&cpus, REMOTE_CPU, t.clone());
@@ -362,6 +382,7 @@ fn queue_identity_rejects_the_pre_fix_membership_bit_bypass() {
 /// confirm it rejects a second enqueue when membership is left alone.
 #[test]
 fn enqueue_guard_rejects_a_second_enqueue_when_membership_is_respected() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut inner = RunqueueInner::new(0, Arc::new(Task::new(900, "idle", SchedClass::Idle)));
     let t = normal_task(19);
     assert!(inner.enqueue(t.clone()));

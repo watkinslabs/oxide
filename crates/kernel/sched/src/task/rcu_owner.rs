@@ -138,8 +138,8 @@ mod tests {
         assert_eq!(drops.load(Ordering::Acquire), 0, "replacement does not reclaim inline");
         drop(guard);
 
-        sync::synchronize_rcu();
-        sync::rcu_process_callbacks();
+        // A concurrent test's drainer may hold the queue; wait for every callback queued so far.
+        sync::rcu_barrier();
         assert_eq!(drops.load(Ordering::Acquire), 1, "old publication retires after grace");
         let guard = sync::rcu_read_lock();
         assert_eq!(owner.read(&guard).value, 29, "new readers observe the replacement");
