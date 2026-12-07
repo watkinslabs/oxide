@@ -264,8 +264,8 @@ fn each_image_record_names_the_file_it_was_read_from() {
         .expect("the runtime handover must load");
     let named = |base: u64| crate::pe_modules::with_modules(as_.root_pa(),
         |modules| modules.iter().find(|module| module.base == base).and_then(|module| module.file.clone()));
-    assert!(named(handover.image.base).is_some_and(|f| alloc::sync::Arc::ptr_eq(&f.0, &image_file)));
-    assert!(named(handover.runtime.base).is_some_and(|f| alloc::sync::Arc::ptr_eq(&f.0, &runtime_file)));
+    assert!(named(handover.image.base).is_some_and(|f| vfs::FileRef::ptr_eq(&f.0, &image_file)));
+    assert!(named(handover.runtime.base).is_some_and(|f| vfs::FileRef::ptr_eq(&f.0, &runtime_file)));
     crate::pe_modules::clear(as_.root_pa());
     crate::elf_modules::clear(as_.root_pa());
     syscall::nt::ordinals::clear();

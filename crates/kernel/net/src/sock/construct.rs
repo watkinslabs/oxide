@@ -68,7 +68,7 @@ impl InetSocket {
             receive_timestamp_ns: core::sync::atomic::AtomicU64::new(crate::sock::SOCKET_TIMESTAMP_UNSET),
             receive_timestamp_enabled: core::sync::atomic::AtomicBool::new(false),
             unix_bound: Spinlock::new(None),
-            file: Spinlock::new(alloc::sync::Weak::new()),
+            file: Spinlock::new(vfs::WeakFile::new()),
             // Every socket takes its label here, at the one point every
             // constructor funnels through, so no family can be created
             // unlabelled and then record a label its peer cannot read back.

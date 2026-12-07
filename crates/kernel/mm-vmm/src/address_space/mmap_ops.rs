@@ -351,7 +351,7 @@ impl AddressSpace {
             relocated
         } else {
             let mut vma = Vma::new_with_may(start_va, end_va, prot, may_prot, flags, backing.clone());
-            vma.vm_file = vm_file.map(alloc::sync::Arc::clone);
+            vma.vm_file = vm_file.cloned();
             // An NT allocation's members carry its origin from birth, so the
             // insertion cannot merge one into a neighbour it does not belong to.
             vma.mapping_origin = match origin { Origin::None => None, Origin::Own(_) => Some(start_va), Origin::At(base) => Some(base) };

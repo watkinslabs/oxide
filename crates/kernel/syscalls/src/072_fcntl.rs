@@ -60,7 +60,7 @@ pub fn sys_fcntl(args: &SyscallArgs) -> i64 {
         // Identity is the `Arc<File>` here, which is exactly one open file
         // description, so `Arc::ptr_eq` IS Linux's `struct file *` compare.
         let other = match fdt.get(arg as i32) { Ok(f) => f, Err(_) => return ebadf };
-        return alloc::sync::Arc::ptr_eq(&file, &other) as i64;
+        return vfs::FileRef::ptr_eq(&file, &other) as i64;
     }
     match cmd {
         F_GETFD => match fdt.cloexec(fd) {

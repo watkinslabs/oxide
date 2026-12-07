@@ -131,10 +131,10 @@ impl PollSubscribers {
     /// `fasync_insert_entry`). Idempotent; prunes dead entries. # C: O(N)
     pub fn fasync_add(&self, file: &crate::FileRef) {
         let mut l = self.fasync.lock();
-        let p = alloc::sync::Arc::as_ptr(file);
+        let p = crate::FileRef::as_ptr(file);
         l.retain(|w| w.upgrade().is_some());
-        if !l.iter().any(|w| w.upgrade().is_some_and(|f| alloc::sync::Arc::as_ptr(&f) == p)) {
-            l.push(alloc::sync::Arc::downgrade(file));
+        if !l.iter().any(|w| w.upgrade().is_some_and(|f| crate::FileRef::as_ptr(&f) == p)) {
+            l.push(crate::FileRef::downgrade(file));
         }
         self.fasync_active.store(!l.is_empty(), Ordering::Release);
     }

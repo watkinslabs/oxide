@@ -1,6 +1,5 @@
 extern crate alloc;
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::types::{KResult, OpenFlags, VfsError};
@@ -149,7 +148,7 @@ impl FdTable {
     }
     pub fn dup_limit(&self, fd: i32, limit: usize) -> KResult<i32> {
         let f = self.get(fd)?;
-        let n = self.alloc_limit(Arc::clone(&f), limit)?;
+        let n = self.alloc_limit(f.clone(), limit)?;
         crate::file::fire_clone_hook(&f);
         #[cfg(feature = "debug-fdlife")]
         super::debug::record_object(self, super::debug::OP_DUP, fd, n, f.identity() as u64);
@@ -166,7 +165,7 @@ impl FdTable {
     pub fn dup_file_min_limit(&self, file: &crate::FileRef, min: i32, cloexec: bool, limit: usize) -> KResult<i32> {
         let max = if limit < FD_TABLE_MAX { limit } else { FD_TABLE_MAX };
         if min < 0 || min as usize >= max { return Err(VfsError::Einval); }
-        let n = self.inner.lock().alloc_fd_flags_below(Arc::clone(file), min as usize, max, cloexec)?;
+        let n = self.inner.lock().alloc_fd_flags_below(file.clone(), min as usize, max, cloexec)?;
         crate::file::fire_clone_hook(file);
         #[cfg(feature = "debug-fdlife")]
         super::debug::record_object(self, super::debug::OP_DUP, min, n, file.identity() as u64);
@@ -190,7 +189,7 @@ impl FdTable {
             g.ensure_capacity(nf);
             if g.is_reserved(nf) { return Err(VfsError::Ebusy); }
             let old = g.files[nf].take();
-            g.files[nf] = Some(Arc::clone(&f));
+            g.files[nf] = Some(f.clone());
             g.set_open(nf, true);
             g.set_cloexec_bit(nf, false);
             g.set_reserved(nf, false);
@@ -222,7 +221,7 @@ impl FdTable {
             g.ensure_capacity(nf);
             if g.is_reserved(nf) { return Err(VfsError::Ebusy); }
             let old = g.files[nf].take();
-            g.files[nf] = Some(Arc::clone(&f));
+            g.files[nf] = Some(f.clone());
             g.set_open(nf, true);
             g.set_cloexec_bit(nf, cloexec);
             g.set_reserved(nf, false);
@@ -255,7 +254,7 @@ impl FdTable {
             g.ensure_capacity(nf);
             if g.is_reserved(nf) { return Err(VfsError::Ebusy); }
             let old = g.files[nf].take();
-            g.files[nf] = Some(Arc::clone(&file));
+            g.files[nf] = Some(file.clone());
             g.set_open(nf, true);
             g.set_cloexec_bit(nf, cloexec);
             g.set_reserved(nf, false);

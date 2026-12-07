@@ -18,7 +18,7 @@ fn self_cycle() -> (vfs::FileRef, vfs::WeakFile) {
     let pair = UnixPair::new();
     let (file, _) = socket_file(crate::sock::SockKind::Unix(pair.clone(), UnixEnd::A),
         &pair.gc_node(UnixEnd::A));
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     pair.write_with_rights(UnixEnd::B, b"cycle",
         classify_files(alloc::vec![file.clone()])).unwrap();
     (file, weak)

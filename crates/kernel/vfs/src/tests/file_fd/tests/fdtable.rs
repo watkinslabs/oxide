@@ -32,7 +32,7 @@ fn fdtable_dup_yields_new_fd_same_file() {
     let a = t.alloc(mk_file()).unwrap();
     let b = t.dup(a).unwrap();
     assert_ne!(a, b);
-    assert!(Arc::ptr_eq(&t.get(a).unwrap(), &t.get(b).unwrap()));
+    assert!(crate::FileRef::ptr_eq(&t.get(a).unwrap(), &t.get(b).unwrap()));
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn fdtable_dup2_replaces_existing() {
     let a = t.alloc(mk_file()).unwrap();
     let b = t.alloc(mk_file()).unwrap();
     assert_eq!(t.dup2(a, b).unwrap(), b);
-    assert!(Arc::ptr_eq(&t.get(a).unwrap(), &t.get(b).unwrap()));
+    assert!(crate::FileRef::ptr_eq(&t.get(a).unwrap(), &t.get(b).unwrap()));
 }
 
 #[test]

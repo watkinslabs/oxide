@@ -24,7 +24,7 @@ fn queued_cycle() -> (Arc<net::UnixMsgPair>, vfs::FileRef, vfs::WeakFile, Arc<ne
     let cycle = net::UnixPair::new();
     let cycle_file = regular_file(0x8559);
     net::unix_sock::register_file(&cycle_file, &cycle.gc_node(net::UnixEnd::A));
-    let weak = Arc::downgrade(&cycle_file);
+    let weak = vfs::FileRef::downgrade(&cycle_file);
     cycle.write_with_rights(net::UnixEnd::B, b"cycle",
         net::classify_files(alloc::vec![cycle_file.clone()])).unwrap();
 
@@ -89,8 +89,8 @@ fn zero_capacity_discards_complete_batch() {
 
     assert_eq!(result, ReceiveFdResult { installed: 0, truncated: true, failure: None });
     assert_eq!(table.count(), 0);
-    assert_eq!(Arc::strong_count(&first), 1);
-    assert_eq!(Arc::strong_count(&second), 1);
+    assert_eq!(vfs::FileRef::strong_count(&first), 1);
+    assert_eq!(vfs::FileRef::strong_count(&second), 1);
 }
 
 #[test]
@@ -122,9 +122,9 @@ fn emfile_preserves_installed_prefix_and_discards_suffix() {
     assert_eq!(result, ReceiveFdResult { installed: 1, truncated: true,
         failure: Some(vfs::VfsError::Emfile) });
     assert_eq!(copied, [(0, 0)]);
-    assert!(Arc::ptr_eq(&table.get(0).unwrap(), &first));
+    assert!(vfs::FileRef::ptr_eq(&table.get(0).unwrap(), &first));
     assert_eq!(table.cloexec(0), Ok(true));
-    assert_eq!(Arc::strong_count(&second), 1, "uninstallable suffix is discarded");
+    assert_eq!(vfs::FileRef::strong_count(&second), 1, "uninstallable suffix is discarded");
 }
 
 #[test]
@@ -143,9 +143,9 @@ fn copy_fault_rolls_back_current_reservation_only() {
 
     assert_eq!(result, ReceiveFdResult { installed: 1, truncated: true,
         failure: Some(vfs::VfsError::Efault) });
-    assert!(Arc::ptr_eq(&table.get(0).unwrap(), &first));
-    assert_eq!(Arc::strong_count(&current), 1, "faulted file is discarded");
-    assert_eq!(Arc::strong_count(&suffix), 1, "unvisited suffix is discarded");
+    assert!(vfs::FileRef::ptr_eq(&table.get(0).unwrap(), &first));
+    assert_eq!(vfs::FileRef::strong_count(&current), 1, "faulted file is discarded");
+    assert_eq!(vfs::FileRef::strong_count(&suffix), 1, "unvisited suffix is discarded");
     assert_eq!(table.alloc(regular_file(0x8557)).unwrap(), 1,
         "faulted reservation is reusable while prefix remains installed");
 }
@@ -166,8 +166,8 @@ fn peek_installs_duplicates_without_consuming_queued_rights() {
         assert_eq!(result.installed, 1);
         assert!(pair.has_msg(net::UnixEnd::B), "MSG_PEEK retains queued rights");
     }
-    assert!(Arc::ptr_eq(&table.get(0).unwrap(), &file));
-    assert!(Arc::ptr_eq(&table.get(1).unwrap(), &file));
+    assert!(vfs::FileRef::ptr_eq(&table.get(0).unwrap(), &file));
+    assert!(vfs::FileRef::ptr_eq(&table.get(1).unwrap(), &file));
     let message = pair.recv_msg(net::UnixEnd::B, 4).unwrap();
     assert_eq!(message.fds.len(), 1, "normal receive still consumes the queued right");
     assert!(!pair.has_msg(net::UnixEnd::B));

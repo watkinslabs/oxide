@@ -77,7 +77,7 @@ fn exercise_identity_close_reuse(kind: NsKind, identity_kind: NamespaceKind, tid
     let file = proc_ns_file(&source, kind);
     let inode_owner = identity_owner(file.inode().private::<NsInode>().unwrap());
     assert!(NamespaceRef::ptr_eq(inode_owner, &original), "nsfs inode owns exact task namespace");
-    let file_weak = Arc::downgrade(&file);
+    let file_weak = vfs::FileRef::downgrade(&file);
     let fd = fdt.alloc(file).unwrap();
     drop(original);
 
@@ -144,7 +144,7 @@ fn exercise_mount_close_reuse(tid: u32) {
     let ns = file.inode().private::<NsInode>().unwrap();
     assert!(matches!(&ns.owner, NsOwner::Mnt(owner) if Arc::ptr_eq(owner, &original)),
         "nsfs inode owns exact VFS mount namespace");
-    let file_weak = Arc::downgrade(&file);
+    let file_weak = vfs::FileRef::downgrade(&file);
     let fd = fdt.alloc(file).unwrap();
     drop(original);
 
@@ -227,7 +227,7 @@ fn network_setns_pin_survives_close_and_exact_fd_reuse() {
     let replacement_id = replacement_namespace.id();
     let original_owner_weak = Arc::downgrade(&original_namespace);
     let original = inode_file(net_ns_inode(original_namespace));
-    let original_weak = Arc::downgrade(&original);
+    let original_weak = vfs::FileRef::downgrade(&original);
     let fd = fdt.alloc(original).unwrap();
     let replacement = inode_file(net_ns_inode(replacement_namespace));
     let destination = sched::Task::new(83, "destination", sched::SchedClass::Normal { weight: 1024 });
@@ -257,7 +257,7 @@ fn nonnetwork_setns_pin_survives_close_and_exact_fd_reuse() {
     let replacement_owner = uts_owner();
     let original_weak = NamespaceRef::downgrade(&original_owner);
     let original = ns_file(original_owner);
-    let original_file_weak = Arc::downgrade(&original);
+    let original_file_weak = vfs::FileRef::downgrade(&original);
     let fd = fdt.alloc(original).unwrap();
     let replacement = ns_file(replacement_owner);
     let destination = sched::Task::new(86, "destination", sched::SchedClass::Normal { weight: 1024 });
@@ -344,7 +344,7 @@ fn time_nsfs_close_reuse_installs_and_freezes_exact_owner() {
     let source = task(409, "time-source");
     assert!(source.replace_namespace(original.clone()).is_ok());
     let file = proc_ns_file(&source, NsKind::Time);
-    let file_weak = Arc::downgrade(&file);
+    let file_weak = vfs::FileRef::downgrade(&file);
     let fd = fdt.alloc(file).unwrap();
     let replacement = namespace_identity::allocate(NamespaceKind::Time, user, None).unwrap();
     crate::time_ns::clone_from(&replacement,

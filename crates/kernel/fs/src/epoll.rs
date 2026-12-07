@@ -7,7 +7,7 @@
 
 
 use alloc::collections::VecDeque;
-use alloc::sync::{Arc, Weak};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -162,7 +162,7 @@ impl EpItem {
             }).unwrap_or(false)))
             .unwrap_or(false);
         Arc::new_cyclic(|item| Self {
-            fd, sub_id, file: Arc::downgrade(&file), poll_source,
+            fd, sub_id, file: vfs::FileRef::downgrade(&file), poll_source,
             charged_uid: ep.owner_uid,
             state: EpollIrqLock::new(EpItemState { events, data, active: true, armed: true }),
             queued: AtomicBool::new(false),
@@ -185,7 +185,7 @@ impl EpItem {
 
     /// True when `file` is this interest's original open description. # C: O(1)
     pub(super) fn file_is(&self, file: &vfs::FileRef) -> bool {
-        Weak::ptr_eq(&self.file, &Arc::downgrade(file))
+        self.file.ptr_eq(&vfs::FileRef::downgrade(file))
     }
 
     /// Effective Linux readiness, including unrequested ERR/HUP. # C: backend

@@ -18,7 +18,7 @@ impl TcpAsyncState {
     pub(crate) const fn new() -> Self {
         Self { timers: TcpTimers::new(), sleep: crate::sock_wait::SockWaitQueue::new(),
                subscribers: Spinlock::new(None),
-               owner_file: Spinlock::new(alloc::sync::Weak::new()) }
+               owner_file: Spinlock::new(vfs::WeakFile::new()) }
     }
 
     /// Socket sleep queue shared by connect, receive, and transmit. # C: O(1)
@@ -31,7 +31,7 @@ impl TcpAsyncState {
 
     /// Publish the owning description. # C: O(1)
     pub(crate) fn set_owner_file(&self, file: &vfs::FileRef) {
-        *self.owner_file.lock() = alloc::sync::Arc::downgrade(file);
+        *self.owner_file.lock() = vfs::FileRef::downgrade(file);
     }
 }
 

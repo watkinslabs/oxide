@@ -78,7 +78,7 @@ fn targets(inode: &Arc<IoUringInode>) -> Vec<vfs::FileRef> {
         let Some(f) = req.inner.lock().iopoll_file.clone() else { continue };
         // Deduplicated: one backend asked twice in a pass reaps nothing extra
         // and only costs the lock.
-        if out.iter().any(|e| Arc::ptr_eq(e, &f)) { continue; }
+        if out.iter().any(|e| vfs::FileRef::ptr_eq(e, &f)) { continue; }
         if out.try_reserve(1).is_err() { break; }
         out.push(f);
     }

@@ -10,7 +10,6 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use vfs::{File, OpenFlags};
@@ -99,7 +98,7 @@ fn install_stdin(info: &mut umh::SubprocessInfo, ctx: &umh::HelperCtx) -> i32 {
     let setup = unsafe { &*(info.data as *const PipeSetup) };
     let sentinel = sched::rlimit::dump::PIPE_HELPER_LIMIT;
     ctx.task.set_rlimit(sched::rlimit::rlim::CORE, (sentinel, sentinel));
-    if let Err(e) = ctx.fdt.try_fd_install(STDIN_FD, Arc::clone(&setup.read_end)) {
+    if let Err(e) = ctx.fdt.try_fd_install(STDIN_FD, setup.read_end.clone()) {
         return -(e as i32);
     }
     if setup.wants_pidfd {

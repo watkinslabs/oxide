@@ -32,20 +32,20 @@ fn unix_scm_is_pinned_before_atomic_payload_fault_and_cleaned_on_failure() {
     unsafe { task.replace_fd_table(Some(table.clone())); }
     let held = file(vfs::OpenFlags::O_RDWR);
     let fd = table.alloc(held.clone()).unwrap();
-    let baseline = Arc::strong_count(&held);
+    let baseline = vfs::FileRef::strong_count(&held);
     let target = inet_file(Arc::new(net::sock::InetSocket::new_unix_dgram()));
     let ctx = SendContext::new(&task);
     let message = Message { payload_faulted: true, requested_len: 1,
         control: rights_control(&[fd, i32::MAX]), ..Message::default() };
 
     assert_eq!(send(&ctx, target, message, 0), Err(Error::Ebadf));
-    assert_eq!(Arc::strong_count(&held), baseline);
+    assert_eq!(vfs::FileRef::strong_count(&held), baseline);
 
     let target = inet_file(Arc::new(net::sock::InetSocket::new_unix_dgram()));
     let mut io = UnixMalformedPayload { target, fd, payload_called: false };
     assert_eq!(send_io(&ctx, 0, &mut io), Err(Error::Einval));
     assert!(!io.payload_called);
-    assert_eq!(Arc::strong_count(&held), baseline);
+    assert_eq!(vfs::FileRef::strong_count(&held), baseline);
 }
 
 struct ReuseDuringPayload {
@@ -60,10 +60,10 @@ impl MessageIo for ReuseDuringPayload {
             ..Message::default() }))
     }
     fn import_payload(&mut self, message: &mut Message) -> KResult<()> {
-        assert_eq!(Arc::strong_count(&self.held), 4);
+        assert_eq!(vfs::FileRef::strong_count(&self.held), 4);
         self.table.close(self.fd).unwrap();
         assert_eq!(self.table.alloc(file(vfs::OpenFlags::O_RDWR)).unwrap(), self.fd);
-        assert_eq!(Arc::strong_count(&self.held), 3);
+        assert_eq!(vfs::FileRef::strong_count(&self.held), 3);
         message.payload_faulted = true;
         Ok(())
     }
@@ -82,7 +82,7 @@ fn unix_scm_pin_survives_exact_fd_reuse_during_payload_import() {
     *socket.kind.lock() = net::sock::SockKind::UnixMsgPair(net::UnixMsgPair::new(), net::UnixEnd::A);
     let mut io = ReuseDuringPayload { target: inet_file(socket), table, fd, held: held.clone() };
     assert_eq!(send_io(&SendContext::new(&task), 0, &mut io), Err(Error::Efault));
-    assert_eq!(Arc::strong_count(&held), 2);
+    assert_eq!(vfs::FileRef::strong_count(&held), 2);
 }
 
 struct BatchReuseDuringPayload {
@@ -100,10 +100,10 @@ impl BatchIo for BatchReuseDuringPayload {
     }
     fn import_payload(&mut self, index: u32, message: &mut Message) -> KResult<()> {
         assert_eq!(index, 0);
-        assert_eq!(Arc::strong_count(&self.held), 4);
+        assert_eq!(vfs::FileRef::strong_count(&self.held), 4);
         self.table.close(self.fd).unwrap();
         assert_eq!(self.table.alloc(file(vfs::OpenFlags::O_RDWR)).unwrap(), self.fd);
-        assert_eq!(Arc::strong_count(&self.held), 3);
+        assert_eq!(vfs::FileRef::strong_count(&self.held), 3);
         message.payload_faulted = true;
         Ok(())
     }
@@ -129,5 +129,5 @@ fn sendmmsg_scm_pin_survives_exact_fd_reuse_during_payload_import() {
     assert_eq!(send_batch(&SendContext::new(&task), BatchSpec { len: 1, flags: 0 }, &mut io),
         Err(Error::Efault));
     assert!(!io.published);
-    assert_eq!(Arc::strong_count(&held), 2);
+    assert_eq!(vfs::FileRef::strong_count(&held), 2);
 }

@@ -37,7 +37,7 @@ fn dup3_o_cloexec_sets_target_flag() {
     assert_eq!(t.cloexec(new), Ok(true), "O_CLOEXEC flag must mark the new fd");
     assert_eq!(t.cloexec(old), Ok(false), "source fd flag is independent");
     // Both fds resolve to the same shared open file description.
-    assert!(Arc::ptr_eq(&t.get(old).unwrap(), &t.get(new).unwrap()));
+    assert!(vfs::FileRef::ptr_eq(&t.get(old).unwrap(), &t.get(new).unwrap()));
 }
 
 /// `dup3` without `O_CLOEXEC` clears the flag even when the target slot
@@ -116,8 +116,8 @@ fn dup3_replaces_live_target() {
     let old = t.alloc(mk_file()).unwrap();
     let victim = t.alloc(mk_file()).unwrap();
     let victim_file = t.get(victim).unwrap();
-    assert!(!Arc::ptr_eq(&t.get(old).unwrap(), &victim_file));
+    assert!(!vfs::FileRef::ptr_eq(&t.get(old).unwrap(), &victim_file));
     assert_eq!(t.dup3(old, victim, OpenFlags::empty()), Ok(victim));
-    assert!(Arc::ptr_eq(&t.get(old).unwrap(), &t.get(victim).unwrap()),
+    assert!(vfs::FileRef::ptr_eq(&t.get(old).unwrap(), &t.get(victim).unwrap()),
         "target slot now shares the source open file description");
 }

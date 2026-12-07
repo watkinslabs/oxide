@@ -385,7 +385,7 @@ mod tests {
         crate::crtc::clear_card_state(OTHER_CARD);
 
         let owner = open_file(make_card_inode(CARD));
-        let owner_dup = Arc::clone(&owner);
+        let owner_dup = owner.clone();
         let other = open_file(make_card_inode(CARD));
         let other_card = open_file(make_card_inode(OTHER_CARD));
         let mut buf = [0u8; 64];

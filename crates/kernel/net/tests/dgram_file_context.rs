@@ -10,15 +10,15 @@ static ATOMIC_PUTS: AtomicUsize = AtomicUsize::new(0);
 static RELEASES: AtomicUsize = AtomicUsize::new(0);
 
 struct Admission;
-impl vfs::cleanup::TaskWork<File> for Admission {
-    fn queue(self: Box<Self>, file: Arc<File>) -> Result<(), Arc<File>> {
+impl vfs::cleanup::TaskWork<vfs::FileHandle> for Admission {
+    fn queue(self: Box<Self>, file: Arc<vfs::FileHandle>) -> Result<(), Arc<vfs::FileHandle>> {
         PUTS.fetch_add(1, SeqCst);
         if sched::preempt::in_atomic() { ATOMIC_PUTS.fetch_add(1, SeqCst); }
         Err(file)
     }
 }
-fn reserve() -> Option<Box<dyn vfs::cleanup::TaskWork<File>>> { Some(Box::new(Admission)) }
-static HOOKS: vfs::cleanup::Hooks<File> = vfs::cleanup::Hooks::new(reserve, || {});
+fn reserve() -> Option<Box<dyn vfs::cleanup::TaskWork<vfs::FileHandle>>> { Some(Box::new(Admission)) }
+static HOOKS: vfs::cleanup::Hooks<vfs::FileHandle> = vfs::cleanup::Hooks::new(reserve, || {});
 
 struct Backend;
 impl FileOps for Backend {
@@ -36,7 +36,7 @@ fn plain_datagram_receive_discards_rights_outside_socket_bh_guard() {
     let inode = InodeHold::adopt(InodeBuilder::new(71,
         mk_mode(FileType::Regular, 0o600), default_inode_ops(), Arc::new(Backend)).build());
     let file = File::new(inode.inode().clone(), Dentry::new_root(inode.inode().clone()), OpenFlags::O_RDONLY);
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     queue.try_push(net::UnixDgram { payload: b"abc".to_vec(),
         creds: Default::default(), fds: vec![file] }).unwrap();
 

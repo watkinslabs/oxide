@@ -126,7 +126,7 @@ fn the_pinned_description_is_the_callers_own_file() {
     vfs_parse_fs_param(&mut fc, &FsParameter::fd("fd", 3, f.clone())).expect("admitted");
     let got = fc.pinned_params();
     assert_eq!(got.len(), 1);
-    assert!(Arc::ptr_eq(got[0].as_file().expect("a file value"), &f),
+    assert!(vfs::FileRef::ptr_eq(got[0].as_file().expect("a file value"), &f),
         "the description handed to the backend is the one the caller pinned");
     put_fs_context(fc);
 }

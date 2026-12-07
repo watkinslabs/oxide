@@ -158,7 +158,6 @@ impl File {
         let inode_wb_err = inode.wb_err().sample();
         let sb_wb_err = inode.i_sb().map_or(0, |sb| sb.s_wb_err.sample());
         let file = FileHandle::new(Self {
-            retirement: super::cleanup::new_link(),
             inode,
             f_op,
             dentry,
@@ -488,7 +487,7 @@ impl File {
 }
 mod readahead_methods;
 
-impl FileHandle {
+impl FileRef {
     /// `f_count` snapshot (Linux `atomic_long_read(&file->f_count)`): the
     /// number of open-file-description references currently alive — fd-table
     /// slots, dups, and in-flight `get_file` takers all count. The reference
@@ -496,20 +495,20 @@ impl FileHandle {
     /// (its `fput`) runs the backend release hook chain exactly once. `1`
     /// means this is the sole owner. Advisory under concurrent get_file/fput.
     /// # C: O(1)
-    pub fn f_count(self: &Arc<Self>) -> usize { Arc::strong_count(self) }
+    pub fn f_count(&self) -> usize { Self::strong_count(self) }
 
     /// `file_operations->fasync` dispatch for this open file description.
     /// Backends that support async notification adjust `FASYNC` themselves,
     /// matching Linux's `f_op->fasync` ownership of the flag transition.
     /// # C: backend-dependent
-    pub fn fasync(self: &Arc<Self>, fd: i32, on: bool) -> crate::KResult<()> {
+    pub fn fasync(&self, fd: i32, on: bool) -> crate::KResult<()> {
         self.f_op.fasync_file(fd, self, on)
     }
 
     /// Generic `fasync_helper` state transition for async-capable backends.
     /// Unsupported files never reach this; their `f_op->fasync` default returns
     /// `ENOTTY`, so no registry entry is published by accident. # C: O(1)
-    pub fn set_fasync_state(self: &Arc<Self>, fd: i32, on: bool) {
+    pub fn set_fasync_state(&self, fd: i32, on: bool) {
         let mut fl = self.flags();
         let async_flag = OpenFlags::from_bits_retain(O_ASYNC);
         if on {

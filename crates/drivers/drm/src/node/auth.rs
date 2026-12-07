@@ -215,7 +215,7 @@ mod tests {
     fn magic_is_live_open_file_state() {
         reset_test_state();
         let client = open_file();
-        let client_dup = Arc::clone(&client);
+        let client_dup = client.clone();
         let other = open_file();
         let magic = file_magic(&client);
 
