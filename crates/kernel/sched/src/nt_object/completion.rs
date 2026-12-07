@@ -4,12 +4,13 @@
 //! A packet posted while removers wait is handed to the most recent waiting
 //! remover (removers are served last in, first out); only a packet no
 //! remover takes is queued. A woken remover therefore always owns its
-//! packet. The port satisfies an ordinary wait while packets are queued.
+//! packet. The port satisfies an ordinary wait while packets are queued,
+//! and from its last handle's close until a removal empties the queue.
 
 extern crate alloc;
 
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use crate::live::WaitList;
 use sync::{Spinlock, TaskList as TaskListClass};
@@ -45,6 +46,9 @@ pub struct NtCompletionPort {
     /// Bumped when the port's last handle closes; a remover that began in
     /// an earlier epoch and holds no packet is abandoned.
     close_epoch: AtomicU64,
+    /// Set by the last handle's close, cleared by a removal that leaves the
+    /// queue empty: a thread waiting on the port itself is released.
+    closed_signal: AtomicBool,
 }
 
 /// Why a remover's wait ended.
@@ -58,7 +62,7 @@ impl NtCompletionPort {
             removers: WaitList::new(),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             blocks: super::WaitBlocks::new(),
-            concurrency, close_epoch: AtomicU64::new(0) }
+            concurrency, close_epoch: AtomicU64::new(0), closed_signal: AtomicBool::new(false) }
     }
 
     /// Hand `packet` to the most recent waiting remover, or queue it. # C: O(1)
@@ -80,7 +84,7 @@ impl NtCompletionPort {
     pub fn try_remove(&self) -> Option<NtCompletionPacket> {
         let mut state = self.state.lock();
         let packet = state.packets.pop_front()?;
-        self.depth.fetch_sub(1, Ordering::AcqRel);
+        self.removed(&state);
         Some(packet)
     }
 
@@ -88,7 +92,7 @@ impl NtCompletionPort {
     /// next post hands its packet to. # C: O(1)
     pub fn begin_remove(&self) -> Result<NtCompletionPacket, Arc<Remover>> {
         let mut state = self.state.lock();
-        if let Some(packet) = state.packets.pop_front() { self.depth.fetch_sub(1, Ordering::AcqRel); return Ok(packet); }
+        if let Some(packet) = state.packets.pop_front() { self.removed(&state); return Ok(packet); }
         let remover = Arc::new(Remover { packet: Spinlock::new(None) });
         state.removers.push(Arc::clone(&remover));
         Err(remover)
@@ -102,8 +106,15 @@ impl NtCompletionPort {
         remover.packet.lock().take()
     }
 
-    /// Whether a packet is queued. # C: O(1)
-    pub fn is_signaled(&self) -> bool { self.depth() != 0 }
+    /// One queued packet left: a queue it empties ends the close signal.
+    fn removed(&self, state: &PortState) {
+        self.depth.fetch_sub(1, Ordering::AcqRel);
+        if state.packets.is_empty() { self.closed_signal.store(false, Ordering::Release); }
+    }
+
+    /// Whether an ordinary wait on the port is satisfied: a packet is
+    /// queued, or the last handle closed since a removal emptied it. # C: O(1)
+    pub fn is_signaled(&self) -> bool { self.depth() != 0 || self.closed_signal.load(Ordering::Acquire) }
 
     /// Packets queued and not yet removed. # C: O(1)
     pub fn depth(&self) -> usize { self.depth.load(Ordering::Acquire) }
@@ -121,8 +132,10 @@ impl NtCompletionPort {
     pub fn abandoned_since(&self, epoch: u64) -> bool { self.epoch() != epoch }
 
     /// The port's last handle closed: every remover blocked on it is woken
-    /// and, holding no packet, reports an abandoned wait. # C: O(N waiters)
+    /// and, holding no packet, reports an abandoned wait; a wait on the port
+    /// itself is satisfied. # C: O(N waiters)
     pub fn last_handle_closed(&self) {
+        self.closed_signal.store(true, Ordering::Release);
         self.close_epoch.fetch_add(1, Ordering::AcqRel);
         #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
         { self.removers.wake_all(); self.blocks.wake(); }
