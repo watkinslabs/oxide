@@ -315,3 +315,14 @@ B3998 (KI-1899/1901/1903/1818) before/after: `make winetest-x86` WINETEST_MODULE
 | kernel32:directory | 10 | 0 / pass | 1c038a77c |
 | kernel32:path | 6 / 0x0b | 0 / pass | 8.3 aliases + alias lookup (6e6720861); run1 without lookup: 13 |
 | kernel32:change | 1 | 0 / pass | |
+
+## 14
+
+B4001 (KI-1907, KI-1914) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3998 run (§13 second table; kernel32:virtual and ntdll:virtual before = B3995 final, §13 first table), after = 06afa5224 (run1 = 03e16d34f, cross-process resolver only). Logs `/home/nd/oxide/lane-scratch/B4001/run/oxide/logs` (final), `run1` beside it. Two boots. Units not listed: unchanged; kernel32:change 0 -> 2 (change.c:81 missed notification) and ntdll:threadpool 8 -> 12 (timing waits; 14 in the B3995 run) are not attributed to this lane.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| kernel32:sync | 59186-96138 / 0xff | 3 / 0x03 | remote allocate/free in apc_deadlock (03e16d34f); rest KI-1938 |
+| kernel32:virtual | 1569 / crash after 4833 | 1514 / crash after 4833 | virtual.c:100-357 (VirtualAllocEx/FreeEx/ProtectEx/QueryEx, Read/WriteProcessMemory on a child) all pass; 161-238 needed 06afa5224 (moved-byte count, protection operation bits) |
+| ntdll:virtual | 739 / crash after 2831 | 741 / runs to completion (exit 0) | cross-process checks reached; remaining failures are stack commit, zero_bits placement, MemoryRegionInformation |
+| kernel32:process | 112 / timeout | 106 / timeout | |
