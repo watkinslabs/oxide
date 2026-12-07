@@ -26,7 +26,7 @@ fn close_and_reuse_after_pin() {
     let reuse = REUSE.lock().unwrap();
     let ctx = reuse.as_ref().unwrap();
     ctx.fdt.close(ctx.source).unwrap();
-    assert_eq!(ctx.fdt.alloc(Arc::clone(&ctx.replacement)).unwrap(), ctx.source);
+    assert_eq!(ctx.fdt.alloc(ctx.replacement.clone()).unwrap(), ctx.source);
 }
 
 fn duplicate_across_source_reuse(cloexec: bool) {
@@ -36,32 +36,32 @@ fn duplicate_across_source_reuse(cloexec: bool) {
     let fdt = Arc::new(FdTable::new());
     let original = file(0x7201);
     let replacement = file(0x7202);
-    let source = fdt.alloc(Arc::clone(&original)).unwrap();
+    let source = fdt.alloc(original.clone()).unwrap();
 
     *REUSE.lock().unwrap() = Some(ReuseContext {
-        fdt: Arc::clone(&fdt), source, original: Arc::clone(&original),
-        replacement: Arc::clone(&replacement),
+        fdt: Arc::clone(&fdt), source, original: original.clone(),
+        replacement: replacement.clone(),
     });
     crate::fcntl_dup::set_post_pin_hook(Some(close_and_reuse_after_pin));
     let duplicate = crate::fcntl_dup::duplicate_fd(&fdt, source, 0, cloexec, 8).unwrap();
 
     assert_ne!(duplicate, source);
-    assert!(Arc::ptr_eq(&fdt.get(source).unwrap(), &replacement));
-    assert!(Arc::ptr_eq(&fdt.get(duplicate).unwrap(), &original));
+    assert!(vfs::FileRef::ptr_eq(&fdt.get(source).unwrap(), &replacement));
+    assert!(vfs::FileRef::ptr_eq(&fdt.get(duplicate).unwrap(), &original));
     assert_eq!(fdt.cloexec(duplicate).unwrap(), cloexec);
 
     // fork_clone snapshots file slots and descriptor flags under one lock.
     // Immediate exec therefore observes the published File/CLOEXEC pair.
     let exec_table = fdt.fork_clone();
     exec_table.close_on_exec();
-    assert!(Arc::ptr_eq(&exec_table.get(source).unwrap(), &replacement));
+    assert!(vfs::FileRef::ptr_eq(&exec_table.get(source).unwrap(), &replacement));
     if cloexec {
         assert_eq!(exec_table.get(duplicate).unwrap_err(), VfsError::Ebadf);
     } else {
-        assert!(Arc::ptr_eq(&exec_table.get(duplicate).unwrap(), &original));
+        assert!(vfs::FileRef::ptr_eq(&exec_table.get(duplicate).unwrap(), &original));
     }
     let ctx = REUSE.lock().unwrap().take().unwrap();
-    assert!(Arc::ptr_eq(&ctx.original, &original));
+    assert!(vfs::FileRef::ptr_eq(&ctx.original, &original));
 }
 
 #[test]

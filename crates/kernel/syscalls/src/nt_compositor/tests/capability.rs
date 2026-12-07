@@ -28,13 +28,13 @@ fn canonical_group_identity_rejects_reused_pid_and_does_not_pin_process() {
 fn file_pin_survives_cloexec_close_and_fd_reuse() {
     let owner = group(40001); let cap = endpoint(&owner); let files = vfs::FdTable::new();
     let fd = files.install_limit(cap._file.clone(), vfs::OpenFlags::O_CLOEXEC, 10).unwrap();
-    let pin = Arc::downgrade(&cap._file);
+    let pin = vfs::FileRef::downgrade(&cap._file);
     files.close_on_exec(); assert!(files.get(fd).is_err());
     let unrelated = file(Arc::new(net::sock::InetSocket::new_udp()));
     let reused = files.install_limit(unrelated.clone(), vfs::OpenFlags::empty(), 10).unwrap(); assert_eq!(reused, fd);
     assert!(pin.upgrade().is_some()); assert_eq!(cap.write_bounded(b"retained"), Ok(8));
     assert_eq!(cap.pair.read(net::UnixEnd::B, 8), b"retained");
-    drop(cap); assert!(pin.upgrade().is_none()); assert!(Arc::ptr_eq(&files.get(fd).unwrap(), &unrelated));
+    drop(cap); assert!(pin.upgrade().is_none()); assert!(vfs::FileRef::ptr_eq(&files.get(fd).unwrap(), &unrelated));
 }
 
 #[test]
