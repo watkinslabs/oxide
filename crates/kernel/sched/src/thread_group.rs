@@ -2,12 +2,13 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use namespace_identity::NamespaceRef;
 use sync::{Spinlock, TaskList as TaskListClass, ThreadGroupSched};
 pub mod child_acct;
 mod exec;
+mod identity;
 pub mod group_acct;
 pub mod shared_signal;
+mod nt_state;
 mod nt_thread_start;
 mod nt_console;
 mod nt_peb_lock;
@@ -367,118 +368,6 @@ impl ThreadGroup {
             child_acct: child_acct::ChildAcct::new(),
             group_acct: group_acct::GroupAcct::new(),
         }
-    }
-    /// Access this process's native object table. # C: O(1)
-    pub fn nt_handles(&self) -> &crate::nt_object::NtHandleTable { &self.nt_handles }
-    pub(crate) fn with_nt_sched<R>(&self,
-        f: impl FnOnce(&mut crate::nt::NtProcessState) -> R) -> R {
-        f(&mut self.nt_sched.lock())
-    }
-    pub fn nt_sched_config(&self) -> crate::nt::NtProcessSchedConfig {
-        self.nt_sched.lock().config
-    }
-    pub(crate) fn register_nt_sched_member(&self, task: &Arc<Task>) {
-        self.nt_sched.lock().register(task);
-    }
-    /// Return the runtime-owned PE catalog for this NT process, if installed.
-    /// # C: O(1)
-    pub fn nt_module_catalog(&self) -> Option<Arc<pe::catalog::ModuleCatalog>> {
-        self.nt_module_catalog.lock().as_ref().map(|store| Arc::new(store.lock().clone()))
-    }
-    /// Install the runtime-owned PE catalog used by later child images. # C: O(1)
-    pub fn set_nt_module_catalog(&self, catalog: Arc<pe::catalog::ModuleCatalog>) {
-        *self.nt_module_catalog.lock() = Some(Arc::new(Spinlock::new((*catalog).clone())));
-    }
-    /// Return the process's Wine ELF module search order. # C: O(1)
-    pub fn nt_unixlib_search(&self) -> Option<Arc<elf::UnixlibSearch>> { self.nt_unixlib_search.lock().clone() }
-    /// Install or clear the search order used by later native loader calls. # C: O(1)
-    pub fn set_nt_unixlib_search(&self, search: Option<Arc<elf::UnixlibSearch>>) { *self.nt_unixlib_search.lock() = search; }
-    /// Return the immutable bootstrap admitted for this NT process. # C: O(1)
-    pub fn nt_bootstrap(&self) -> Option<Arc<crate::nt_bootstrap::NtBootstrap>> { self.nt_bootstrap.lock().clone() }
-    /// Install or clear the bootstrap used by later NT children. # C: O(1)
-    pub fn set_nt_bootstrap(&self, bootstrap: Option<Arc<crate::nt_bootstrap::NtBootstrap>>) { *self.nt_bootstrap.lock() = bootstrap; }
-    /// Return this process's registry connection. # C: O(1)
-    pub fn nt_registry_endpoint(&self) -> Option<Arc<crate::nt_object::NtRegistryEndpoint>> { self.nt_registry_endpoint.lock().clone() }
-    /// Install or clear the endpoint admitted for this NT process. The pin on
-    /// the open file outlives the launcher's descriptor table. # C: O(1)
-    pub fn set_nt_registry_endpoint(&self, endpoint: Option<Arc<crate::nt_object::NtRegistryEndpoint>>) {
-        *self.nt_registry_endpoint.lock() = endpoint;
-    }
-    /// The process' `signalfd` readiness source, handed to every thread's
-    /// `SignalPending` so both pending sets raise edges on one list. # C: O(1)
-    pub fn signalfd_poll(&self) -> alloc::sync::Arc<vfs::PollSubscribers> {
-        alloc::sync::Arc::clone(&self.signalfd_poll)
-    }
-    /// Accumulated resource use of every child this process reaped. # C: O(1)
-    pub fn child_acct(&self) -> &child_acct::ChildAcct { &self.child_acct }
-    /// This process's own fault / block-I/O / context-switch counters,
-    /// covering live and already-exited threads alike. # C: O(1)
-    pub fn group_acct(&self) -> &group_acct::GroupAcct { &self.group_acct }
-    /// Linux `task_pgrp()`: the canonical PID identity naming this process
-    /// group. The strong reference keeps every namespace number alive after
-    /// the group leader exits. # C: O(1)
-    pub fn pgrp(&self) -> Arc<PidIdentity> { Arc::clone(&self.pgrp.lock()) }
-    /// Linux `change_pid(..., PIDTYPE_PGID, pgrp)`. # C: O(1)
-    pub fn set_pgrp(&self, pgrp: Arc<PidIdentity>) { *self.pgrp.lock() = pgrp; }
-    /// Linux `task_session()`: the canonical PID identity naming this
-    /// session. # C: O(1)
-    pub fn session(&self) -> Arc<PidIdentity> { Arc::clone(&self.session.lock()) }
-    /// Linux `change_pid(..., PIDTYPE_SID, session)`. # C: O(1)
-    pub fn set_session(&self, session: Arc<PidIdentity>) { *self.session.lock() = session; }
-    /// Linux `signal_struct::leader`. # C: O(1)
-    pub fn is_session_leader(&self) -> bool { self.session_leader.load(Ordering::Acquire) }
-    /// Latch session leadership; `false` when it was already latched, which is
-    /// `setsid(2)`'s EPERM. # C: O(1)
-    pub fn claim_session_leader(&self) -> bool {
-        !self.session_leader.swap(true, Ordering::AcqRel)
-    }
-    /// The group leader's `Task`, straight off the group's own PID identity —
-    /// O(1), no registry lock and no scan. # C: O(1)
-    pub fn leader_task(&self) -> Option<Arc<Task>> { self.leader.task() }
-    /// Linux `task_tgid()`: the group's pinned pid identity, which outlives the
-    /// leader `Task` and is what a peer-credential snapshot must retain to name
-    /// the process after its numeric pid is recycled. # C: O(1)
-    pub fn leader_pid(&self) -> Arc<PidIdentity> { self.leader.clone() }
-    /// Linux `task_tgid_nr_ns()`: read the process number from the pinned
-    /// group identity without cloning it or resolving the leader task.
-    /// # C: O(pid-namespace depth)
-    pub fn leader_nr_in_or_tid(&self, namespace: &NamespaceRef) -> u32 {
-        self.leader.nr_in_or_tid(namespace)
-    }
-    /// `prctl(PR_GET_CHILD_SUBREAPER)`. # C: O(1)
-    pub fn is_child_subreaper(&self) -> bool { self.is_child_subreaper.load(Ordering::Acquire) }
-    /// `prctl(PR_SET_CHILD_SUBREAPER, arg2)` — Linux
-    /// `me->signal->is_child_subreaper = !!arg2`. # C: O(1)
-    pub fn set_child_subreaper(&self, on: bool) {
-        self.is_child_subreaper.store(on, Ordering::Release);
-    }
-    /// The process's controlling terminal (Linux `signal_struct::tty`).
-    /// # C: O(1); # Lk: TaskList
-    pub fn ctty(&self) -> Option<vfs::InodeRef> { self.ctty.lock().clone() }
-    /// Inode number of the controlling terminal, without cloning the
-    /// reference — the shape every "do I own THIS tty?" test wants.
-    /// # C: O(1); # Lk: TaskList
-    pub fn ctty_ino(&self) -> Option<u64> { self.ctty.lock().as_ref().map(|i| i.ino()) }
-    /// Install or drop the process's controlling terminal. The displaced
-    /// reference is released AFTER the lock, so an inode teardown never runs
-    /// underneath it. # C: O(1); # Lk: TaskList
-    pub fn set_ctty(&self, tty: Option<vfs::InodeRef>) {
-        let previous = core::mem::replace(&mut *self.ctty.lock(), tty);
-        drop(previous);
-    }
-    /// The foreground group saved when this session's terminal was hung up
-    /// under it (Linux `signal_struct::tty_old_pgrp`), 0 when none.
-    /// # C: O(1)
-    pub fn tty_old_pgrp(&self) -> Option<Arc<PidIdentity>> {
-        self.tty_old_pgrp.lock().as_ref().map(Arc::clone)
-    }
-    /// Record (or, with 0, forget) the saved foreground group. # C: O(1)
-    pub fn set_tty_old_pgrp(&self, pgrp: Option<Arc<PidIdentity>>) {
-        *self.tty_old_pgrp.lock() = pgrp;
-    }
-    /// Commit one fully initialized clone-thread member. # C: O(1)
-    pub fn commit_member(&self) {
-        self.state.lock().live += 1;
     }
     /// Try Linux `signal_struct::exec_update_lock` for writing. Landlock TSYNC
     /// restarts on contention; execve likewise retries before crossing its
