@@ -268,3 +268,24 @@ fn a_fork_of_a_private_kernel_pages_mapping_inherits_the_copies() {
     assert_eq!(&read_tag(cur_pa(va + 0x1000)), b"SEC1", "the child's write is its own");
     assert_eq!(&read_tag(s1), b"SEC1");
 }
+
+/// A shared mapping of kernel pages whose leaf a protection change left
+/// read-only takes a write by making the same frame writable, never a copy.
+#[test]
+fn a_shared_kernel_pages_write_fault_reuses_the_shared_frame() {
+    reset();
+    let (root, va) = (0x8000, 0x50_0000u64);
+    let shared = fresh_pa();
+    rc_set(shared, 2);
+    let as_ = mk_kernel_pages(root, va, &[shared], VmaFlags::SHARED);
+    activate_root(root);
+    // A read-only leaf over the shared page, as a read-only-then-read-write
+    // protection change leaves it.
+    // SAFETY: hosted; MultiMmu active root is this address space.
+    unsafe { MultiMmu::map(Va(va), Pa(shared), PageFlags::USER | PageFlags::READ, PageSize::P4K); }
+    fault(&as_, va, WRITE);
+    let (pa, flags) = MultiMmu::translate(Va(va)).unwrap();
+    assert_eq!(pa.0 & !0xfff, shared, "a shared mapping writes its own store");
+    assert!(flags.contains(PageFlags::WRITE));
+    assert_eq!(rc_get(shared), 2, "no reference moved");
+}
