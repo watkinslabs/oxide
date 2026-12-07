@@ -28,6 +28,9 @@ pub const PAGE_EXECUTE: u8 = 0x10;
 pub const PAGE_EXECUTE_READ: u8 = 0x20;
 pub const PAGE_EXECUTE_READWRITE: u8 = 0x40;
 pub const PAGE_EXECUTE_WRITECOPY: u8 = 0x80;
+/// `PAGE_ENCLAVE_NO_CHANGE` and `PAGE_TARGETS_NO_UPDATE`: how a protection
+/// change is applied, never part of the protection itself.
+pub const PAGE_OPERATION_MODIFIERS: u32 = 0x2000_0000 | 0x4000_0000;
 
 /// One validated base protection word and the leaf rights it installs.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -46,10 +49,12 @@ fn access(word: u8) -> VmaProt {
 }
 
 impl PageProtection {
-    /// Validate a caller's protection word; modifier bits are refused.
-    /// # C: O(1)
+    /// Validate a caller's protection word. The control-flow-target and
+    /// enclave operation bits say how to apply a change, not what the page
+    /// allows, so they are accepted and carry nothing; every other modifier
+    /// bit is refused. # C: O(1)
     pub fn from_word(raw: u32) -> Result<Self, NtStatus> {
-        if raw & !0xff != 0 { return Err(NtStatus::InvalidPageProtection); }
+        if raw & !(0xff | PAGE_OPERATION_MODIFIERS) != 0 { return Err(NtStatus::InvalidPageProtection); }
         let word = raw as u8;
         let prot = match word {
             PAGE_NOACCESS => VmaProt::empty(),

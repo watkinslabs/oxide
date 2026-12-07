@@ -1,4 +1,4 @@
-//! Native current-process virtual-memory copy for the Windows personality.
+//! Native process virtual-memory copy for the Windows personality.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -8,14 +8,12 @@ use crate::nt_process_memory_policy::{completion_status, copy_operands, destinat
 
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
-const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
-const CURRENT_PROCESS: u64 = u64::MAX;
-const PROCESS_VM_OPERATION: u32 = 0x0008;
 const PROCESS_VM_READ: u32 = 0x0010;
 const PROCESS_VM_WRITE: u32 = 0x0020;
 
-/// Copy memory within the current NT address space using the canonical
-/// user-access fault boundary; remote address-space ownership remains explicit.
+/// Copy memory between the caller and the process a handle names: the
+/// caller's own address space through the user-access fault boundary, another
+/// process's through the foreign page walker.
 /// # C: O(size / page)
 pub fn dispatch(call: NtCall) -> Option<u64> {
     let read = match call.service {
@@ -25,45 +23,36 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     };
     let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
-    let desired_access = if read { PROCESS_VM_READ } else { PROCESS_VM_OPERATION | PROCESS_VM_WRITE };
-    let size = match usize::try_from(call.args.a3) { Ok(size) => size, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
-    let target = if call.args.a0 == CURRENT_PROCESS { None } else {
-        if call.args.a0 > u32::MAX as u64 { return Some(STATUS_INVALID_HANDLE); }
-        let handle = sched::nt_object::NtHandle::from_raw(call.args.a0 as u32);
-        let table = cur.thread_group.nt_handles();
-        let object = match table.get_checked(handle, None, desired_access) { Ok(object) => object, Err(error) => return Some(u64::from(error.status())) };
-        let Some(target) = object.task() else { return Some(STATUS_INVALID_HANDLE); };
-        Some(target)
-    };
-    let same_process = target.as_ref().map_or(true, |task| alloc::sync::Arc::ptr_eq(&task.thread_group, &cur.thread_group));
-    let (source, destination) = copy_operands(read, call.args.a1, call.args.a2);
-    let copied = if same_process {
-        if read {
-            let destination_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_writable(destination, call.args.a3, 1).is_ok() };
-            if let Some(status) = destination_fault_status(size, destination_valid) { return Some(status); }
-        } else {
-            let source_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_readable(source, call.args.a3, 1).is_ok() };
-            if let Some(status) = write_source_fault_status(size, source_valid) { return Some(status); }
-            let destination_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_writable(destination, call.args.a3, 1).is_ok() };
-            if let Some(status) = write_destination_fault_status(size, destination_valid) { return Some(status); }
-        }
-        elf_load::nt_memory::copy_current_process(read, source, destination, size).copied
-    } else {
-        let Some(task) = target else { return Some(STATUS_INVALID_HANDLE); };
-        let Some(mm) = task.clone_mm() else { return Some(STATUS_INVALID_HANDLE); };
-        if read {
-            let destination_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_writable(destination, call.args.a3, 1).is_ok() };
-            if let Some(status) = destination_fault_status(size, destination_valid) { return Some(status); }
-        } else {
-            let source_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_readable(source, call.args.a3, 1).is_ok() };
-            if let Some(status) = write_source_fault_status(size, source_valid) { return Some(status); }
-        }
-        copy_remote_process(read, &mm, source, destination, size)
-    };
+    // Every outcome, a refused handle or buffer included, reports the bytes
+    // it moved, zero when it moved none.
+    let (status, copied) = transfer(cur, read, &call.args);
     if call.args.a4 != 0 && uaccess::put_user_u64(call.args.a4, copied as u64).is_err() {
         return Some(STATUS_ACCESS_VIOLATION);
     }
-    Some(completion_status(size, copied))
+    Some(status)
+}
+
+/// One read or write: the status and the bytes moved. A read needs the
+/// VM-read right, a write the VM-write right, on a handle that names a
+/// process; the address space is selected like every other memory
+/// service's (`nt_process_handles::process_memory`). # C: O(size / page)
+fn transfer(cur: &sched::Task, read: bool, args: &syscall::SyscallArgs) -> (u64, usize) {
+    let desired_access = if read { PROCESS_VM_READ } else { PROCESS_VM_WRITE };
+    let Ok(size) = usize::try_from(args.a3) else { return (STATUS_INVALID_PARAMETER, 0) };
+    let space = match crate::nt_process_handles::process_memory(args.a0, cur, desired_access) { Ok(space) => space, Err(status) => return (status, 0) };
+    let (source, destination) = copy_operands(read, args.a1, args.a2);
+    let writable = |at: u64| size == 0 || crate::userbuf::validate_user_buf_writable(at, args.a3, 1).is_ok();
+    let readable = |at: u64| size == 0 || crate::userbuf::validate_user_buf_readable(at, args.a3, 1).is_ok();
+    let refused = if read { destination_fault_status(size, writable(destination)) }
+        else { write_source_fault_status(size, readable(source)) };
+    if let Some(status) = refused { return (status, 0); }
+    let copied = if space.remote.is_none() {
+        if !read { if let Some(status) = write_destination_fault_status(size, writable(destination)) { return (status, 0); } }
+        elf_load::nt_memory::copy_current_process(read, source, destination, size).copied
+    } else {
+        copy_remote_process(read, &space.mm, source, destination, size)
+    };
+    (completion_status(size, copied), copied)
 }
 
 /// Write `bytes` at `va` in another process's address space, page by page,
