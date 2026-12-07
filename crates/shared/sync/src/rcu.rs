@@ -32,7 +32,7 @@ use crate::{CacheLine, KMalloc, Spinlock, MAX_CPUS};
 
 mod drain;
 mod stall;
-pub use stall::{cpu_qs, gp_probe, GpProbe, GpState};
+pub use stall::{cpu_qs, gp_probe, invoke_probe, GpProbe, GpState};
 
 /// Deferred-reclaim callback. `Send` because the drain may run it on a
 /// different CPU than the `call_rcu`; `'static` because it outlives the
@@ -109,7 +109,13 @@ static BARRIER_ACTIVE: core::sync::atomic::AtomicBool =
 /// incoming generation so they cannot pull post-barrier callbacks ahead of a
 /// still-unpublished marker.
 static BARRIER_INSTALL: AtomicUsize = AtomicUsize::new(0);
+/// Callback invoker gate: one drainer pulls and runs callbacks at a time, so a
+/// barrier marker runs after every callback it was entrained behind. Gates
+/// invocation only; grace-period completion never waits on it.
 static DRAIN_ACTIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Bumped at each invoker entry; with `DRAIN_ACTIVE` it names one invocation
+/// for the invocation-stall warning.
+static INVOKE_SEQ: AtomicU64 = AtomicU64::new(0);
 struct DrainRun;
 impl Drop for DrainRun { fn drop(&mut self) { DRAIN_ACTIVE.store(false, Ordering::Release); } }
 
@@ -354,16 +360,22 @@ pub fn rcu_process_callbacks() { drain::drain_callbacks(); }
 /// Block until a full grace period elapses (Linux `synchronize_rcu`).
 /// The caller is quiescent by definition (it is not inside an
 /// `rcu_read_lock` section — `# Sleeps:y`), so it records its own QS to
-/// drive the period on the UP runtime.
+/// drive the period on the UP runtime. Waits on grace-period completion
+/// only: it never invokes callbacks (they would run under the caller's
+/// locks) and never waits behind a callback another drainer is running.
 /// # Sleeps: y
 /// # C: O(grace)
 pub fn synchronize_rcu() {
     let target = GP_SEQ.load(Ordering::Acquire).saturating_add(2);
     GP_REQUESTED.fetch_max(target, Ordering::AcqRel);
-    while GP_SEQ.load(Ordering::Acquire) < target {
+    loop {
+        // Epoch before the completion test: a period completing after the
+        // test bumps it, so the wait cannot miss that wake.
+        let epoch = wait_epoch();
+        if GP_SEQ.load(Ordering::Acquire) >= target { return; }
         note_qs();
-        rcu_process_callbacks();
-        if GP_SEQ.load(Ordering::Acquire) < target { wait_for_progress(wait_epoch()); }
+        drain::advance_gp();
+        if GP_SEQ.load(Ordering::Acquire) < target { wait_for_progress(epoch); }
     }
 }
 
@@ -433,6 +445,7 @@ pub fn _test_reset() {
     BARRIER_ACTIVE.store(false, Ordering::Release);
     BARRIER_INSTALL.store(0, Ordering::Release);
     DRAIN_ACTIVE.store(false, Ordering::Release);
+    INVOKE_SEQ.store(0, Ordering::Release);
     WAIT_EPOCH.store(0, Ordering::Release);
     WAIT_HOOK.store(core::ptr::null_mut(), Ordering::Release);
     WAKE_HOOK.store(core::ptr::null_mut(), Ordering::Release);
