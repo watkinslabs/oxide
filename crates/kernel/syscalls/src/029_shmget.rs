@@ -60,6 +60,12 @@ pub fn sys_shmget(args: &SyscallArgs) -> i64 {
     let cpid = sched::live::current()
         .map(|c| c.security.vtgid.load(core::sync::atomic::Ordering::Acquire))
         .unwrap_or(0);
-    let name = ipc::sysv_shm::segment_file_name(key);
-    ipc::sysv_shm::shmget_with_backing(key, size, flg, cpid, |want| make_backing(want, &name))
+    ipc::sysv_shm::shmget_with_backing(key, size, flg, cpid, |want| {
+        // The file name belongs to a newly-created backing object.  Keep its
+        // allocation in the lazy create callback: lookups and rejected
+        // requests never build a file and must not format a name merely
+        // because an optimizer stopped sinking this work for us.
+        let name = ipc::sysv_shm::segment_file_name(key);
+        make_backing(want, &name)
+    })
 }

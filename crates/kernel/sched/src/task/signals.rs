@@ -323,6 +323,7 @@ impl Task {
     /// Linux set_current_blocked for user-originated masks. # C: O(1)
     pub fn set_current_blocked(&self, mask: u64) {
         self.sigmask.store(sanitize_mask(mask), Ordering::Release);
+        crate::exit_to_user::reconcile_signal(self);
     }
 
     /// Linux `sigsuspend`'s `saved_sigmask = blocked; set_current_blocked(new);

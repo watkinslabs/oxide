@@ -44,19 +44,6 @@ std::thread_local! {
     static HOSTED_ANCHOR: AtomicBool = const { AtomicBool::new(false) };
 }
 
-/// The ONE decision of "whose `TIF_NEED_RESCHED` is this": the running task's
-/// when a task is running, else this CPU's pre-task anchor. Every set / read /
-/// take goes through here, so the two storages can never be consulted
-/// inconsistently.
-/// # C: O(1)
-#[inline]
-fn slot<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
-    match current_task() {
-        Some(t) => f(&t.need_resched),
-        None    => hosted_anchor(f),
-    }
-}
-
 #[cfg(all(not(target_os = "oxide-kernel"), any(test, feature = "hosted")))]
 fn hosted_anchor<R>(f: impl FnOnce(&AtomicBool) -> R) -> R { HOSTED_ANCHOR.with(f) }
 
@@ -67,31 +54,50 @@ fn hosted_anchor<R>(f: impl FnOnce(&AtomicBool) -> R) -> R { f(&ANCHOR[super::th
 
 /// Linux `set_tsk_need_resched(tsk)`. Idempotent.
 /// # C: O(1)
-pub fn set_tsk_need_resched(t: &Task) { t.need_resched.store(true, Ordering::Release); }
+pub fn set_tsk_need_resched(t: &Task) { crate::exit_to_user::set(t, crate::exit_to_user::work::NEED_RESCHED); }
 
 /// Linux `clear_tsk_need_resched(tsk)`, returning the prior value so the
 /// `preempt_enable` consumer can act on it in the same atomic step.
 /// # C: O(1)
-pub fn clear_tsk_need_resched(t: &Task) -> bool { t.need_resched.swap(false, Ordering::AcqRel) }
+pub fn clear_tsk_need_resched(t: &Task) -> bool {
+    crate::exit_to_user::take(t, crate::exit_to_user::work::NEED_RESCHED)
+}
 
 /// Linux `test_tsk_need_resched(tsk)`.
 /// # C: O(1)
-pub fn test_tsk_need_resched(t: &Task) -> bool { t.need_resched.load(Ordering::Acquire) }
+pub fn test_tsk_need_resched(t: &Task) -> bool {
+    crate::exit_to_user::snapshot(t) & crate::exit_to_user::work::NEED_RESCHED != 0
+}
 
 /// Linux `test_tsk_need_resched(current)`.
 /// # C: O(1)
-pub fn need_resched() -> bool { slot(|s| s.load(Ordering::Acquire)) }
+pub fn need_resched() -> bool {
+    match current_task() {
+        Some(t) => test_tsk_need_resched(t),
+        None => hosted_anchor(|s| s.load(Ordering::Acquire)),
+    }
+}
 
 /// Linux `set_tsk_need_resched(rq->curr)` for the LOCAL rq — the tick,
 /// `preempt_enable`-side wakeups and every `resched_curr(this_cpu)` caller.
 /// Idempotent.
 /// # C: O(1)
-pub fn set_need_resched() { slot(|s| s.store(true, Ordering::Release)); }
+pub fn set_need_resched() {
+    match current_task() {
+        Some(t) => set_tsk_need_resched(t),
+        None => hosted_anchor(|s| s.store(true, Ordering::Release)),
+    }
+}
 
 /// Linux `clear_tsk_need_resched(prev)` + the `preempt_enable` consumer:
 /// atomically take and clear, returning the prior value.
 /// # C: O(1)
-pub fn take_need_resched() -> bool { slot(|s| s.swap(false, Ordering::AcqRel)) }
+pub fn take_need_resched() -> bool {
+    match current_task() {
+        Some(t) => clear_tsk_need_resched(t),
+        None => hosted_anchor(|s| s.swap(false, Ordering::AcqRel)),
+    }
+}
 
 /// Linux `__resched_curr(rq, TIF_NEED_RESCHED)` for a REMOTE rq: the flag
 /// belongs to whatever task that CPU is running, so a request aimed at CPU `n`

@@ -5,25 +5,25 @@
 
 use super::*;
 use crate::live::sigpend::Signum;
+use crate::task::SchedClass;
 
 fn bit(s: Signum) -> u64 { 1u64 << (s as u64 - 1) }
+fn task() -> crate::Task { crate::Task::new(1, "exit-work", SchedClass::Normal { weight: 1024 }) }
 
 #[test]
-fn a_standing_rseq_registration_never_keeps_the_loop_spinning() {
-    // Caught by the FIRST boot of B1471: `RSEQ` reports "this thread
-    // registered an rseq area", not an event a pass consumes, so with it in
-    // the `while` condition every single return to user burned the whole pass
-    // bound (`[BUG] exit_to_user_mode_loop: work never cleared`, thousands of
-    // times a second). Linux carves the same bit out —
-    // `EXIT_TO_USER_MODE_WORK_LOOP = EXIT_TO_USER_MODE_WORK & ~_TIF_RSEQ`.
-    let w = work_flags(false, 0, 0, false, false, true, false);
+fn an_rseq_event_enters_once_but_never_keeps_the_loop_spinning() {
+    // Linux raises TIF_RSEQ only for an event (normally a context switch),
+    // excludes it from the body loop, then consumes it once afterward.
+    let t = task();
+    set(&t, work::RSEQ);
+    let w = snapshot(&t);
     assert_eq!(w, work::RSEQ);
-    assert!(!has_work(w), "a standing condition must not earn another pass");
+    assert!(!has_work(w), "an event handled after the loop must not earn a body pass");
     assert!(!should_continue(w, 0));
-    // It still counts as work for the ENTRY test, so a pass another item earns
-    // services it.
     assert!(enters_loop(w));
     assert!(runs_on_return(true, w));
+    assert!(take(&t, work::RSEQ));
+    assert_eq!(snapshot(&t), 0);
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn notify_resume_is_likewise_never_a_reason_to_loop_forever() {
     // this port raises `NOTIFY_RESUME`, so if it ever appears it is a bug —
     // but it is in the loop mask because Linux's `resume_user_mode_work()`
     // does clear `_TIF_NOTIFY_RESUME` itself.
-    let w = work_flags(false, 0, 0, false, true, false, false);
+    let w = work::NOTIFY_RESUME;
     assert_eq!(w, work::NOTIFY_RESUME);
     assert!(has_work(w));
     // The bound is the backstop that turns a mis-wired producer into a
@@ -45,7 +45,7 @@ fn kernel_mode_return_never_runs_the_loop() {
     // Linux `irqentry_exit`: the user_mode(regs) arm is the ONLY one that
     // reaches `exit_to_user_mode_loop`. An IRQ that interrupted kernel code
     // must not deliver a signal or the handler frame lands over kernel state.
-    let w = work_flags(true, bit(Signum::Sigterm), 0, false, true, true, false);
+    let w = work::NEED_RESCHED | work::SIGPENDING | work::NOTIFY_RESUME | work::RSEQ;
     assert!(has_work(w), "work is genuinely pending");
     assert!(!runs_on_return(false, w), "kernel-mode return must skip the loop");
     assert!(runs_on_return(true, w), "user-mode return with work must run it");
@@ -53,7 +53,7 @@ fn kernel_mode_return_never_runs_the_loop() {
 
 #[test]
 fn no_work_means_no_loop_even_from_user() {
-    let w = work_flags(false, 0, 0, false, false, false, false);
+    let w = 0;
     assert_eq!(w, 0);
     assert!(!has_work(w));
     assert!(!runs_on_return(true, w));
@@ -61,7 +61,7 @@ fn no_work_means_no_loop_even_from_user() {
 
 #[test]
 fn a_freezer_request_enters_only_the_user_return_loop() {
-    let w = work_flags(false, 0, 0, false, false, false, true);
+    let w = work::FREEZE;
     assert_eq!(w, work::FREEZE);
     assert!(runs_on_return(true, w));
     assert!(!runs_on_return(false, w),
@@ -69,14 +69,29 @@ fn a_freezer_request_enters_only_the_user_return_loop() {
 }
 
 #[test]
-fn each_work_item_sets_exactly_its_own_bit() {
-    assert_eq!(work_flags(true, 0, 0, false, false, false, false), work::NEED_RESCHED);
-    assert_eq!(work_flags(false, bit(Signum::Sigusr1), 0, false, false, false, false), work::SIGPENDING);
-    assert_eq!(work_flags(false, 0, 0, true, false, false, false), work::NOTIFY_SIGNAL);
-    assert_eq!(work_flags(false, 0, 0, false, true, false, false), work::NOTIFY_RESUME);
-    assert_eq!(work_flags(false, 0, 0, false, false, true, false), work::RSEQ);
-    assert_eq!(work_flags(false, 0, 0, false, false, false, true), work::FREEZE);
-    assert_eq!(work_flags(true, bit(Signum::Sigusr1), 0, true, true, true, true), work::MASK);
+fn canonical_word_updates_do_not_clobber_other_work() {
+    let t = task();
+    assert_eq!(snapshot(&t), 0);
+    for b in [work::NEED_RESCHED, work::SIGPENDING, work::NOTIFY_SIGNAL,
+              work::NOTIFY_RESUME, work::RSEQ, work::FREEZE, work::NT] {
+        set(&t, b);
+    }
+    assert_eq!(snapshot(&t), work::MASK);
+    assert!(take(&t, work::NEED_RESCHED));
+    assert_eq!(snapshot(&t), work::MASK & !work::NEED_RESCHED);
+    clear(&t, work::MASK);
+    assert_eq!(snapshot(&t), 0);
+}
+
+#[test]
+fn nt_personality_owns_its_standing_return_hook_bit() {
+    let t = task();
+    t.set_nt_personality(true);
+    assert_eq!(snapshot(&t), work::NT);
+    assert!(enters_loop(snapshot(&t)));
+    assert!(!has_work(snapshot(&t)), "standing native hook is not a repeat reason");
+    t.set_nt_personality(false);
+    assert_eq!(snapshot(&t), 0);
 }
 
 #[test]
@@ -86,7 +101,6 @@ fn blocked_signal_is_not_work() {
     // every tick.
     let s = bit(Signum::Sigusr1);
     assert!(!signal_pending(s, s));
-    assert_eq!(work_flags(false, s, s, false, false, false, false), 0);
     assert!(signal_pending(s, 0));
 }
 
@@ -97,14 +111,13 @@ fn sigkill_is_work_even_when_blocked() {
     let k = bit(Signum::Sigkill);
     assert!(signal_pending(k, !0), "SIGKILL must be deliverable through a full mask");
     assert!(signal_pending(bit(Signum::Sigstop), !0));
-    assert_eq!(work_flags(false, k, !0, false, false, false, false), work::SIGPENDING);
 }
 
 #[test]
 fn alarm_posted_by_the_tick_is_work_on_the_next_return() {
     // The `alarm(2)` half of W9: the tick posts SIGALRM into `sigpending`
     // while the task is spinning in user mode, and the IRQ return must see it.
-    let w = work_flags(false, bit(Signum::Sigalrm), 0, false, false, false, false);
+    let w = work::SIGPENDING;
     assert!(runs_on_return(true, w));
 }
 
@@ -114,7 +127,7 @@ fn loop_continues_while_work_remains_and_stops_when_it_clears() {
     // disabled; a single check would return to user with the second item
     // still owed.
     let mut w = work::NEED_RESCHED | work::SIGPENDING;
-    assert_eq!(work::MASK_LOOP, work::MASK & !work::RSEQ);
+    assert_eq!(work::MASK_LOOP, work::MASK & !(work::RSEQ | work::NT));
     let mut passes = 0;
     assert!(should_continue(w, passes));
     w &= !work::NEED_RESCHED; passes += 1;
@@ -140,5 +153,5 @@ fn pass_order_matches_linux() {
                 work::NOTIFY_RESUME, work::RSEQ]);
     // Every ordered item is in the mask and the mask holds nothing else.
     let ored = pass_order().iter().fold(0, |a, b| a | b);
-    assert_eq!(ored, work::MASK);
+    assert_eq!(ored, work::MASK & !work::NT);
 }

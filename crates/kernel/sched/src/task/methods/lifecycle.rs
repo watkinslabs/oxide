@@ -90,7 +90,7 @@ impl Task {
                 on_class_rq: AtomicBool::new(false),
                 class_rq_owner: AtomicU64::new(0),
                 on_cpu:   AtomicBool::new(false),
-                need_resched: AtomicBool::new(false),
+                thread_flags: AtomicU32::new(0),
                 frozen:   AtomicBool::new(false),
                 freeze_reasons: core::sync::atomic::AtomicU8::new(0),
                 // Linux kthreads start with PF_NOFREEZE and opt in with

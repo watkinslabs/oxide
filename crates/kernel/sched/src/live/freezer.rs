@@ -33,6 +33,7 @@ pub fn freeze_task_for(task: &alloc::sync::Arc<crate::Task>, reason: u8) {
     }
     if request == 0 { return; }
     task.freeze_reasons.fetch_or(request, Ordering::AcqRel);
+    crate::exit_to_user::set(task, crate::exit_to_user::work::FREEZE);
     // A job-control stop is already a safe boundary and already off-rq.
     if task.state() == crate::TaskState::Stopped {
         task.frozen.store(true, Ordering::Release);
@@ -101,6 +102,8 @@ pub fn unfreeze_task_for(task: &alloc::sync::Arc<crate::Task>, reason: u8) {
     let before = task.freeze_reasons.fetch_and(!reason, Ordering::AcqRel);
     if before & reason == 0 { return; }
     if before & !reason != 0 { return; }
+    crate::exit_to_user::reconcile(task, crate::exit_to_user::work::FREEZE,
+        || task.freeze_reasons.load(Ordering::Acquire) != 0);
     if !task.frozen.swap(false, Ordering::AcqRel) { return; }
     match task.state() {
         crate::TaskState::Sleeping => {

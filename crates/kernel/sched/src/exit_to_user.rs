@@ -22,6 +22,8 @@
 
 pub mod hook;
 
+use core::sync::atomic::Ordering;
+
 /// Linux `_TIF_*` work bits, in `EXIT_TO_USER_MODE_WORK` order. One bit per
 /// work item the loop can service; the numeric values are private to this kernel — nothing crosses
 /// the ABI — but the NAMES track Linux's so the mapping stays checkable.
@@ -48,21 +50,81 @@ pub mod work {
     /// reaches this through fake-signal/jobctl work; the separate private bit
     /// keeps the request distinct from a userspace-visible signal.
     pub const FREEZE: u32 = 1 << 5;
+    /// Private standing bit for the native NT personality. Native callback,
+    /// APC, exception, suspend, and termination state has its own payload
+    /// owners; keeping this bit set preserves their mandatory return hook.
+    pub const NT: u32 = 1 << 6;
 
     /// Linux `EXIT_TO_USER_MODE_WORK` — the set tested to decide whether the
     /// loop is entered at all. `_TIF_UPROBE` and `_TIF_PATCH_PENDING` are
     /// deliberately absent: this kernel has neither uprobes nor livepatching,
     /// so there is no state a bit could describe. `_TIF_NOTIFY_SIGNAL` is the
     /// Landlock TSYNC task-work wakeup implemented by this port.
-    pub const MASK: u32 = NEED_RESCHED | SIGPENDING | NOTIFY_SIGNAL | NOTIFY_RESUME | RSEQ | FREEZE;
+    pub const MASK: u32 = NEED_RESCHED | SIGPENDING | NOTIFY_SIGNAL | NOTIFY_RESUME | RSEQ | FREEZE | NT;
 
     /// Linux `EXIT_TO_USER_MODE_WORK_LOOP` = `EXIT_TO_USER_MODE_WORK &
     /// ~_TIF_RSEQ`.
-    /// `RSEQ` describes a STANDING condition — the thread registered an rseq
-    /// area — not an event a pass consumes, so leaving it in the `while`
-    /// condition makes every return spin to the pass bound. Linux carves it
-    /// out for precisely that reason and services it outside the loop.
-    pub const MASK_LOOP: u32 = MASK & !RSEQ;
+    /// RSEQ is an event raised by a preemption, not registration state; NT is
+    /// a standing personality hook. Neither is a reason to repeat the loop.
+    pub const MASK_LOOP: u32 = MASK & !(RSEQ | NT);
+}
+
+/// Linux `read_thread_flags()`: one acquire snapshot at a return boundary.
+/// # C: O(1)
+#[inline(always)]
+pub fn snapshot(task: &crate::Task) -> u32 { task.thread_flags.load(Ordering::Acquire) }
+
+/// Publish one or more return-work reasons after their payload state. # C: O(1)
+#[inline]
+pub fn set(task: &crate::Task, bits: u32) { task.thread_flags.fetch_or(bits, Ordering::Release); }
+
+/// Clear consumed return-work reasons. # C: O(1)
+#[inline]
+pub fn clear(task: &crate::Task, bits: u32) { task.thread_flags.fetch_and(!bits, Ordering::AcqRel); }
+
+/// Atomically consume return-work reasons and report whether any were set.
+/// # C: O(1)
+#[inline]
+pub fn take(task: &crate::Task, bits: u32) -> bool {
+    task.thread_flags.fetch_and(!bits, Ordering::AcqRel) & bits != 0
+}
+
+/// Set or clear one standing condition at its canonical mutation point.
+/// # C: O(1)
+#[inline]
+pub fn assign(task: &crate::Task, bits: u32, active: bool) {
+    if active { set(task, bits); } else { clear(task, bits); }
+}
+
+/// Reconcile a bit whose payload may be published concurrently. Producers
+/// publish payload then set the bit. Clear-before-recheck closes the opposite
+/// race: a producer either precedes the recheck and is observed, or follows it
+/// and performs the final set itself. # C: O(payload predicate)
+pub fn reconcile(task: &crate::Task, bits: u32, pending: impl Fn() -> bool) {
+    if pending() { set(task, bits); return; }
+    clear(task, bits);
+    if pending() { set(task, bits); }
+}
+
+/// Recalculate Linux `TIF_SIGPENDING` after a mask, queue, disposition, or
+/// job-control mutation. # C: O(N_sig)
+pub fn reconcile_signal(task: &crate::Task) {
+    reconcile(task, work::SIGPENDING, || {
+        task.deliverable_signals() != 0
+            || task.security.jobctl.load(Ordering::Acquire) & crate::jobctl::TRAP_STOP != 0
+    });
+}
+
+/// Refresh payload-backed bits after one slow-path pass, then return the next
+/// canonical work snapshot. NEED_RESCHED is consumed only by the scheduler;
+/// event-only RSEQ/NOTIFY_RESUME bits are consumed by their own handlers.
+/// # C: O(N_sig)
+pub fn refresh(task: &crate::Task) -> u32 {
+    reconcile_signal(task);
+    reconcile(task, work::NOTIFY_SIGNAL, || task.notified());
+    reconcile(task, work::FREEZE, || task.freeze_reasons.load(Ordering::Acquire) != 0);
+    assign(task, work::NT, task.is_nt_personality());
+    snapshot(task)
 }
 
 /// Whether a deliverable signal is pending — Linux `signal_pending()`, whose
@@ -73,23 +135,6 @@ pub mod work {
 /// # C: O(1)
 pub fn signal_pending(pending: u64, blocked: u64) -> bool {
     crate::signum::next_deliverable(pending, blocked).is_some()
-}
-
-/// Linux `read_thread_flags() & EXIT_TO_USER_MODE_WORK` — the work word the
-/// loop tests, assembled from the live per-task/per-CPU state the caller has
-/// already read with interrupts disabled.
-/// # C: O(1)
-pub fn work_flags(need_resched: bool, sigpending: u64, blocked: u64,
-                  notify_signal: bool, notify_resume: bool, rseq: bool,
-                  freeze: bool) -> u32 {
-    let mut w = 0;
-    if need_resched { w |= work::NEED_RESCHED; }
-    if signal_pending(sigpending, blocked) { w |= work::SIGPENDING; }
-    if notify_signal { w |= work::NOTIFY_SIGNAL; }
-    if notify_resume { w |= work::NOTIFY_RESUME; }
-    if rseq { w |= work::RSEQ; }
-    if freeze { w |= work::FREEZE; }
-    w
 }
 
 /// Linux `while (ti_work & EXIT_TO_USER_MODE_WORK_LOOP)`: the loop condition,
