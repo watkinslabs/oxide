@@ -61,3 +61,19 @@ fn x_requests_put_image_present_pixmap_and_big_requests() {
     assert_eq!(hits(&b), [Hit::XReq { major: 72, minor: 2, len: 24 }, Hit::XReq { major: 147, minor: 1, len: 72 },
                           Hit::XReq { major: 72, minor: 2, len: 16 }]);
 }
+
+/// Present notifies are generic events too; only key-shaped ones are traced.
+#[test]
+fn only_key_generic_events_are_emitted() {
+    assert!(keyish_generic(2, 113));
+    assert!(keyish_generic(13, 113));
+    assert!(!keyish_generic(2, 12582914), "PresentIdleNotify carries a serial, not a keycode");
+    assert!(!keyish_generic(1, 5));
+}
+
+#[test]
+fn held_list_keeps_hits_without_allocating_past_capacity() {
+    let mut h = Held::default();
+    for _ in 0..(MAX_HELD_HITS + 3) { h.scan(&wl(20, 6, &[])); }
+    assert_eq!(h.hits().count(), MAX_HELD_HITS);
+}

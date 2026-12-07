@@ -238,7 +238,7 @@ fn send_unix_blocking(ctx: &SendContext<'_>, target: &SendFile,
     let requested = if matches!(plan, crate::oob::OobPlan::Split { .. }) { body + 1 } else { body };
     let mut total = 0usize;
     #[cfg(feature = "debug-present-lat")]
-    if stream { crate::present_scan::trace(&message.payload, true); }
+    if stream { crate::present_scan::trace_send(&message.payload); }
 
     // Linux's ordinary stream send allocates one queue record and copies the
     // user iterator into it. This is the equivalent fast path for an imported
