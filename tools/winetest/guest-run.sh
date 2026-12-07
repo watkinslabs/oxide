@@ -36,6 +36,7 @@ S=$S
 W=$W
 O=$O
 T=$T
+R="${R:-}"
 RUNAS="$RUNAS"
 EOF
 cut -f1 "$S/units.tsv" | uniq | xargs -P "$P" -n 1 sh "$S/guest-module.sh"

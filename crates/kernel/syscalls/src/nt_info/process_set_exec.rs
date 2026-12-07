@@ -106,14 +106,20 @@ fn stack_allocation(info: u64, length: u32) -> u64 {
     let offset = match table::stack_allocation_offset(length) { Ok(offset) => offset as u64, Err(status) => return status };
     let Some(record) = info.checked_add(offset) else { return INVALID_PARAMETER; };
     let Ok(reserve) = uaccess::get_user_u64(record) else { return super::status::ACCESS_VIOLATION; };
+    let Ok(zero_bits) = uaccess::get_user_u64(record + 8) else { return super::status::ACCESS_VIOLATION; };
     let Ok(cur) = caller() else { return INVALID_PARAMETER; };
     let Some(mm) = cur.clone_mm() else { return INVALID_PARAMETER; };
-    let Ok((base, size)) = elf_load::nt_memory::normalize_allocation_range(None, reserve, true) else { return INVALID_PARAMETER; };
+    // The stack is reserved the way the allocation service reserves any
+    // region, under the record's zero-bits limit.
+    use elf_load::nt_memory::request::{admit, MEM_RESERVE};
+    let request = match admit(zero_bits, 0, reserve, MEM_RESERVE, PAGE_READWRITE, false) {
+        Ok(request) => request,
+        Err(refusal) => return crate::nt_memory_args::admission_refusal_status(refusal),
+    };
     let Ok(protection) = elf_load::nt_memory::windows_protection(PAGE_READWRITE) else { return INVALID_PARAMETER; };
-    let allocation = match elf_load::nt_memory::allocate_with_write_watch(&mm, base, size, protection, false, false) {
+    let allocation = match elf_load::nt_memory::allocate_virtual(&mm, request, protection) {
         Ok(allocation) => allocation,
-        Err(elf_load::nt_memory::NtStatus::NoMemory) => return NO_MEMORY,
-        Err(_) => return INVALID_PARAMETER,
+        Err(refusal) => return crate::nt_memory_args::allocation_refusal_status(refusal),
     };
     if uaccess::put_user_u64(record + 16, allocation.base.as_u64()).is_err() {
         let _ = elf_load::nt_memory::free(&mm, allocation);

@@ -3,6 +3,11 @@ use vmm::{AddressSpace, MmapPlacement, VmaBacking, VmaFlags, VmaProt};
 
 mod release;
 mod commit;
+mod allocate;
+mod placement;
+pub mod request;
+pub use allocate::{allocate_virtual, protect_virtual, reset};
+pub use placement::{allocate_below, free_slot};
 pub use release::{free_virtual, FreeRefusal, MEM_COALESCE_PLACEHOLDERS, MEM_DECOMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE};
 
 const PAGE: usize = hal::PAGE_SIZE_BYTES as usize;
@@ -15,7 +20,7 @@ const PAGE: usize = hal::PAGE_SIZE_BYTES as usize;
 pub const ALLOCATION_GRANULARITY: u64 = 0x1_0000;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum NtStatus { Success, InvalidParameter, NoMemory, ConflictingAddresses, NotMapped, AlreadyCommitted }
+pub enum NtStatus { Success, InvalidParameter, NoMemory, ConflictingAddresses, NotMapped, AlreadyCommitted, NotCommitted }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct NtAllocation { pub base: UserVirtAddr, pub size: usize, pub protection: VmaProt, pub reserved: bool }
@@ -27,8 +32,7 @@ pub struct NtMemoryInfo { pub base: UserVirtAddr, pub allocation_base: UserVirtA
 pub const BASIC_MEMORY_INFORMATION_BYTES: usize = 48;
 
 // Region state and region kind, as the encoded record reports them.
-const MEM_COMMIT: u32 = 0x0000_1000;
-const MEM_RESERVE: u32 = 0x0000_2000;
+use request::{MEM_COMMIT, MEM_RESERVE};
 const MEM_FREE: u32 = 0x0001_0000;
 const MEM_PRIVATE: u32 = 0x0002_0000;
 const MEM_MAPPED: u32 = 0x0004_0000;

@@ -107,3 +107,18 @@ fn allocation_refusals_answer_the_reference_statuses() {
     assert_eq!(allocation_refusal_status(S::NoMemory), 0xc000_0017);
     assert_eq!(allocation_refusal_status(S::InvalidParameter), 0xc000_000d);
 }
+
+/// Admission refusals name the zero-bits argument and a large-page request's
+/// missing privilege; a protection change over reserved pages answers not
+/// committed and any other refusal an invalid parameter.
+#[test]
+fn admission_and_protect_refusals_answer_the_reference_statuses() {
+    use elf_load::nt_memory::request::AllocRefusal as R;
+    use elf_load::nt_memory::NtStatus as S;
+    assert_eq!(admission_refusal_status(R::InvalidParameter), 0xc000_000d);
+    assert_eq!(admission_refusal_status(R::InvalidParameter3), 0xc000_00f1);
+    assert_eq!(admission_refusal_status(R::PrivilegeNotHeld), 0xc000_0061);
+    assert_eq!(protect_refusal_status(S::NotCommitted), 0xc000_002d);
+    assert_eq!(protect_refusal_status(S::NotMapped), 0xc000_000d);
+    assert_eq!(protect_refusal_status(S::InvalidParameter), 0xc000_000d);
+}

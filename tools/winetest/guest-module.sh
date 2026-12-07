@@ -19,9 +19,10 @@ grep "^$m	" "$S/units.tsv" | while IFS='	' read -r mod exe unit; do
     # Per-unit deadline from stock-Wine timing (run.py writes deadlines.tsv); $T otherwise.
     tu=$(awk -F'\t' -v m="$m" -v u="$unit" '$1==m && $2==u {print $3}' "$S/deadlines.tsv" 2>/dev/null)
     [ -n "$tu" ] || tu=$T
+    case ",$R," in *",$m:$unit,"*) rs=1 ;; *) rs=0 ;; esac
     log="$W/logs/$m/$unit.log"
     rm -f "$log"
-    $RUNAS sh -c "cd '$W' && WINEDEBUG=-all WINETEST_INTERACTIVE=0 timeout -k 5 $((tu + 20)) ./wtrun.exe 'C:\\winetest\\logs\\$m\\$unit.log' $((tu * 1000)) 'C:\\winetest\\$exe' '$unit'" > "$W/logs/$m/$unit.host" 2>&1 < /dev/null
+    $RUNAS sh -c "cd '$W' && WINEDEBUG=-all WINETEST_INTERACTIVE=0 WINETEST_REPORT_SUCCESS=$rs timeout -k 5 $((tu + 20)) ./wtrun.exe 'C:\\winetest\\logs\\$m\\$unit.log' $((tu * 1000)) 'C:\\winetest\\$exe' '$unit'" > "$W/logs/$m/$unit.host" 2>&1 < /dev/null
     rc=$?
     pkill -KILL -f "$exe" 2>/dev/null
     [ -f "$log" ] || : > "$log"
