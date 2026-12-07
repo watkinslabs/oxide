@@ -10,7 +10,7 @@ use syscall::registry_wire;
 /// Why one stream operation moved no bytes.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Fault {
-    /// A signal interrupted the wait; the stream itself is intact.
+    /// A fatal signal ended the wait ([`REPLY_WAIT`]); the stream is intact.
     Interrupted,
     /// The stream failed; its framing cannot be trusted again.
     Broken,
@@ -23,6 +23,9 @@ pub trait Stream {
     /// Read some bytes; `Ok(0)` at end of stream. # C: O(bytes) or O(wait)
     fn receive(&self, bytes: &mut [u8]) -> Result<usize, Fault>;
 }
+
+/// Signal mask of each reply read: the endpoint's call wait.
+pub const REPLY_WAIT: sched::WaitState = sched::nt_object::REGISTRY_CALL_WAIT;
 
 /// Bytes discarded per read while draining an abandoned reply.
 const DRAIN_CHUNK: usize = 256;

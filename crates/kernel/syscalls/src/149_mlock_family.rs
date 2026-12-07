@@ -1,8 +1,7 @@
 // 149 mlock / 150 munlock / 151 mlockall / 152 munlockall / 325 mlock2
 // (docs/53 §0). ABI shim only: round arguments (`crate::mlock_policy`), run the
-// RLIMIT_MEMLOCK ladder, hand the VMA transition to the VMM
-// (`AddressSpace::apply_vma_lock_flags` / `apply_mlockall_flags`), then
-// prefault and pin what came back.
+// RLIMIT_MEMLOCK ladder, then hand the transition and populate to the one
+// mlock owner (`pmm::user_as::{mlock_fixup, mlockall, munlockall, mm_populate}`).
 #![cfg(target_os = "oxide-kernel")]
 
 use syscall::SyscallArgs;
@@ -28,48 +27,10 @@ fn walk_errno(e: vmm::Error) -> Errno {
     match e { vmm::Error::Inval => Errno::Einval, _ => Errno::Enomem }
 }
 
-/// Apply the PMM-side mlock transition to present LRU pages in a VMA range.
-/// VMA policy remains VMM-owned; PageMeta LRU state remains PMM-owned. Pages
-/// without reclaim ownership (page tables, device mappings, kernel bytes) are
-/// intentionally ignored rather than assigned an invented class. # C: O(len/PAGE)
-fn transition_resident_lru(start: hal::UserVirtAddr, len: usize, locked: bool) {
-    use hal::{MmuOps, Va};
-    let mut va = start.as_u64();
-    let end = va.saturating_add(len as u64);
-    while va < end {
-        // mlock runs for the current task, whose active root is the same
-        // address space `populate_current_range` just resolved.
-        #[cfg(target_arch = "x86_64")]
-        let present = hal_x86_64::mmu_ops::X86Mmu::translate(Va(va));
-        #[cfg(target_arch = "aarch64")]
-        let present = hal_aarch64::mmu_ops::ArmMmu::translate(Va(va));
-        if let Some((pa, _)) = present {
-            let _ = pmm::setup::set_lru_unevictable(pa.0 & !(PAGE - 1), locked);
-        }
-        va = va.saturating_add(PAGE);
-    }
-}
-
-/// Linux `__mm_populate` over the spans an mlock transition actually locked.
-/// `MLOCK_ONFAULT` spans are skipped: their pages are pinned as they fault in,
-/// which is the entire point of the flag. Every populated span then has its
-/// resident pages moved to the unevictable LRU.
-/// # C: O(sum(len)/PAGE)
+/// Linux `__mm_populate` over the spans an mlock transition actually locked
+/// (`pmm::user_as::mm_populate`, the one mlock owner). # C: O(sum(len)/PAGE)
 fn populate_spans(mm: &vmm::AddressSpace, spans: &[LockedSpan]) -> Result<(), Errno> {
-    for span in spans {
-        if span.onfault { continue; }
-        let end = span.start.as_u64().saturating_add(span.len as u64);
-        for vma in mm.snapshot_vmas() {
-            let s = core::cmp::max(span.start.as_u64(), vma.start.as_u64());
-            let e = core::cmp::min(end, vma.end.as_u64());
-            if s >= e { continue; }
-            let uva = hal::UserVirtAddr::new(s).ok_or(Errno::Enomem)?;
-            pmm::user_as::populate_current_range(uva, (e - s) as usize, vma.prot)
-                .map_err(|_| Errno::Enomem)?;
-        }
-        transition_resident_lru(span.start, span.len, true);
-    }
-    Ok(())
+    pmm::user_as::mm_populate(mm, spans).map_err(|_| Errno::Enomem)
 }
 
 /// Linux `can_do_mlock()` + `do_mlock()`'s RLIMIT_MEMLOCK ladder for the
@@ -118,7 +79,7 @@ fn do_mlock(addr: u64, len_arg: u64, onfault: bool) -> i64 {
     let mm = match current_mm() { Ok(m) => m, Err(e) => return err(e) };
     if let Err(e) = memlock_admission(&mm, start, len as usize) { return err(e); }
     let add = if onfault { VmaFlags::LOCKED_MASK } else { VmaFlags::LOCKED };
-    let out = mm.apply_vma_lock_flags(start, len as usize, add);
+    let out = pmm::user_as::mlock_fixup(&mm, start, len as usize, add);
     if let Some(e) = out.error { return err(walk_errno(e)); }
     // Linux populates after dropping the mmap lock and remaps the failure
     // through `__mlock_posix_error_return` (EFAULT->ENOMEM, ENOMEM->EAGAIN).
@@ -154,8 +115,7 @@ pub fn sys_munlock(args: &SyscallArgs) -> i64 {
     };
     let Some(start) = hal::UserVirtAddr::new(start) else { return err(Errno::Enomem) };
     let mm = match current_mm() { Ok(m) => m, Err(e) => return err(e) };
-    transition_resident_lru(start, len as usize, false);
-    let out = mm.apply_vma_lock_flags(start, len as usize, VmaFlags::empty());
+    let out = pmm::user_as::mlock_fixup(&mm, start, len as usize, VmaFlags::empty());
     match out.error { Some(e) => err(walk_errno(e)), None => 0 }
 }
 
@@ -177,7 +137,7 @@ pub fn sys_mlockall(args: &SyscallArgs) -> i64 {
     if let Err(e) = policy::mlockall_admits(current, mm.total_mapped_bytes(), limit, has_ipc_lock) {
         return err(e);
     }
-    let spans = mm.apply_mlockall_flags(future, current, onfault);
+    let spans = pmm::user_as::mlockall(&mm, future, current, onfault);
     let _ = populate_spans(&mm, &spans);
     0
 }
@@ -187,6 +147,6 @@ pub fn sys_mlockall(args: &SyscallArgs) -> i64 {
 /// every VMA, including the `VM_LOCKONFAULT` half. # C: O(number of VMAs)
 pub fn sys_munlockall(_args: &SyscallArgs) -> i64 {
     let mm = match current_mm() { Ok(mm) => mm, Err(e) => return err(e) };
-    for span in mm.munlock_all() { transition_resident_lru(span.start, span.len, false); }
+    pmm::user_as::munlockall(&mm);
     0
 }

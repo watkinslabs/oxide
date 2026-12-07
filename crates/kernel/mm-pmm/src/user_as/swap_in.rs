@@ -63,6 +63,9 @@ pub(super) fn restore_swap_entry(
         crate::setup::set_memcg_for_pa(pa, memcg);
         as_.account_swap_to_present(live);
         kassert!(crate::setup::admit_anon_lru(pa).is_ok(), "swapin anon lru admission invariant");
+        // Linux `mlock_vma_folio` at rmap add: a frame entering a VM_LOCKED
+        // VMA joins the unevictable LRU under the same PTE lock.
+        if live.flags.contains(VmaFlags::LOCKED) { let _ = crate::setup::set_lru_unevictable(pa, true); }
         true
     }).unwrap_or(false);
     if !installed {

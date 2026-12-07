@@ -188,6 +188,12 @@ pub fn interruptible_work_pending_self() -> bool {
     super::schedule::current().is_some_and(crate::interruptible_work_pending)
 }
 
+/// Linux `signal_pending_state(state, current)` for the running task: whether
+/// a wait published in `state` must end for a signal. # C: O(N_sig)
+pub fn signal_pending_state_self(state: crate::WaitState) -> bool {
+    super::schedule::current().is_some_and(|task| crate::signal_pending_state(&task, state))
+}
+
 /// Whether an UNSURVIVABLE kill is pending for `task` — a `SIGKILL` in either
 /// the thread-private or the process-directed set. Distinct from
 /// [`deliverable_signals`]: a signal being deliverable means an ordinary

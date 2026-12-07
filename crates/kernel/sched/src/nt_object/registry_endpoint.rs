@@ -5,6 +5,12 @@ use sync::{Spinlock, TaskList as TaskListClass};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 use crate::live::WaitList;
 
+/// Signal mask of every wait on a registry server call: the endpoint gate and
+/// each reply read. The reference client retries a signal-interrupted read
+/// and never abandons a call, so only a fatal signal (the thread dying) ends
+/// it; an exchange it ends leaves its debt for the next caller to settle.
+pub const REGISTRY_CALL_WAIT: crate::WaitState = crate::WaitState::Killable;
+
 /// One NT process's own connection to the registry service: the connected
 /// stream, the service address it reached, and the gate that orders this
 /// process's threads on it. Each NT process holds its own endpoint; a child
@@ -63,7 +69,8 @@ impl<S> NtRegistryEndpoint<S> {
         Some(RegistryExchange { endpoint: self })
     }
     /// Take the gate, sleeping while a sibling thread's exchange runs.
-    /// `None` when a signal interrupts the wait.
+    /// Killable: an ordinary signal never abandons a server call, so only a
+    /// fatal one ends the wait, with `None`.
     /// # SAFETY: process context holding no spinlock; `self` outlives the wait.
     /// # C: O(N_wakeups)
     /// # Sleeps: yes
@@ -71,7 +78,7 @@ impl<S> NtRegistryEndpoint<S> {
     pub unsafe fn enter(&self, now: impl Fn() -> u64) -> Option<RegistryExchange<'_, S>> {
         let mut held = None;
         // SAFETY: forwarded contract; the predicate touches only this endpoint.
-        let outcome = unsafe { crate::live::wait_event_interruptible_until(&self.waiters, 0, now, || {
+        let outcome = unsafe { crate::live::wait_event(&self.waiters, REGISTRY_CALL_WAIT, 0, now, || {
             held = self.try_enter(); held.is_some()
         }) };
         if outcome == crate::WaitOutcome::Ready { held } else { None }
@@ -106,3 +113,7 @@ impl<S> RegistryExchange<'_, S> {
 impl<S> Drop for RegistryExchange<'_, S> {
     fn drop(&mut self) { self.endpoint.leave(); }
 }
+
+#[cfg(test)]
+#[path = "registry_endpoint_tests.rs"]
+mod tests;

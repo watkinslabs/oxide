@@ -7,7 +7,8 @@ use sync::{lock_order::{self, Mode}, AddressSpace as AddressSpaceClass, Mmap, Sp
 const WRITER: u32 = 1 << 31;
 const READERS: u32 = !WRITER;
 
-type ParkHook = fn(usize, bool);
+/// `(lock key, waiting as writer, owner word at the moment it parked)`.
+type ParkHook = fn(usize, bool, u32);
 type ScheduleHook = fn();
 type WakeHook = fn(usize, bool);
 
@@ -44,6 +45,7 @@ pub struct MmapRwsem<T> {
     state: AtomicU32,
     writers_waiting: AtomicU32,
     wait_lock: Spinlock<(), AddressSpaceClass>,
+    owner: sync::RwsemOwner,
     cell: UnsafeCell<T>,
 }
 
@@ -59,6 +61,7 @@ impl<T> MmapRwsem<T> {
             state: AtomicU32::new(0),
             writers_waiting: AtomicU32::new(0),
             wait_lock: Spinlock::new(()),
+            owner: sync::RwsemOwner::new(),
             cell: UnsafeCell::new(value),
         }
     }
@@ -70,7 +73,7 @@ impl<T> MmapRwsem<T> {
         let schedule = load_hook::<ScheduleHook>(&SCHEDULE_HOOK);
         match (park, schedule) {
             (Some(park), Some(schedule)) => {
-                park(self.key(), writer);
+                park(self.key(), writer, self.owner.word());
                 drop(gate);
                 schedule();
             }
@@ -95,6 +98,7 @@ impl<T> MmapRwsem<T> {
                 && self.writers_waiting.load(Ordering::Relaxed) == 0
             {
                 self.state.store(state + 1, Ordering::Release);
+                self.owner.set_reader();
                 drop(gate);
                 return MmapReadGuard { lock: self };
             }
@@ -120,6 +124,7 @@ impl<T> MmapRwsem<T> {
                 && self.writers_waiting.load(Ordering::Relaxed) == 0
             {
                 self.state.store(state + 1, Ordering::Release);
+                self.owner.set_reader();
                 drop(gate);
                 return Ok(MmapReadGuard { lock: self });
             }
@@ -143,6 +148,7 @@ impl<T> MmapRwsem<T> {
             if self.state.load(Ordering::Relaxed) == 0 {
                 self.writers_waiting.fetch_sub(1, Ordering::Relaxed);
                 self.state.store(WRITER, Ordering::Release);
+                self.owner.set_writer();
                 drop(gate);
                 return MmapWriteGuard { lock: self };
             }
@@ -158,6 +164,7 @@ impl<T> MmapRwsem<T> {
         if state & WRITER != 0 || state & READERS == READERS
             || self.writers_waiting.load(Ordering::Relaxed) != 0 { return None; }
         self.state.store(state + 1, Ordering::Release);
+        self.owner.set_reader();
         drop(gate);
         lock_order::acquire::<Mmap, _>(self, Mode::Read, true);
         Some(MmapReadGuard { lock: self })
@@ -169,6 +176,7 @@ impl<T> MmapRwsem<T> {
         let gate = self.wait_lock.try_lock()?;
         if self.state.load(Ordering::Relaxed) != 0 || self.writers_waiting.load(Ordering::Relaxed) != 0 { return None; }
         self.state.store(WRITER, Ordering::Release);
+        self.owner.set_writer();
         drop(gate);
         lock_order::acquire::<Mmap, _>(self, Mode::Write, true);
         Some(MmapWriteGuard { lock: self })
@@ -192,6 +200,7 @@ impl<T> MmapRwsem<T> {
     fn write_unlock(&self) {
         lock_order::release::<Mmap, _>(self);
         let gate = self.wait_lock.lock();
+        self.owner.clear();
         self.state.store(0, Ordering::Release);
         self.wake();
         drop(gate);
@@ -249,11 +258,11 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    struct WaitState { parked: u32, wake: bool }
+    struct WaitState { parked: u32, wake: bool, owner: u32 }
 
     fn state() -> &'static (Mutex<WaitState>, Condvar) {
         static STATE: OnceLock<(Mutex<WaitState>, Condvar)> = OnceLock::new();
-        STATE.get_or_init(|| (Mutex::new(WaitState { parked: 0, wake: false }), Condvar::new()))
+        STATE.get_or_init(|| (Mutex::new(WaitState { parked: 0, wake: false, owner: 0 }), Condvar::new()))
     }
 
     fn serial() -> &'static Mutex<()> {
@@ -261,10 +270,11 @@ mod tests {
         SERIAL.get_or_init(|| Mutex::new(()))
     }
 
-    fn park_reader(_key: usize, _writer: bool) {
+    fn park_reader(_key: usize, _writer: bool, owner: u32) {
         let (lock, cv) = state();
         let mut state = lock.lock().unwrap();
         state.parked += 1;
+        state.owner = owner;
         cv.notify_all();
     }
 
@@ -284,8 +294,49 @@ mod tests {
 
     fn reset() {
         let (lock, _) = state();
-        *lock.lock().unwrap() = WaitState { parked: 0, wake: false };
+        *lock.lock().unwrap() = WaitState { parked: 0, wake: false, owner: 0 };
         set_mmap_rwsem_wait_hooks(park_reader, schedule, wake);
+    }
+
+    std::thread_local! { static ID: core::cell::Cell<u32> = const { core::cell::Cell::new(0) }; }
+    fn thread_id() -> u32 { ID.with(|id| id.get()) }
+
+    fn parked_owner() -> u32 { state().0.lock().unwrap().owner }
+
+    fn wait_for_parks(count: u32) {
+        let (lock, cv) = state();
+        let state = lock.lock().unwrap();
+        let (_state, timeout) = cv.wait_timeout_while(state, Duration::from_secs(2), |s| s.parked < count).unwrap();
+        assert!(!timeout.timed_out(), "mmap waiter did not park");
+    }
+
+    /// A waiter hands its park hook the owner that blocks it: the writer's id,
+    /// or the last reader's id flagged reader-owned; a writer release clears it.
+    #[test]
+    fn a_parked_waiter_names_the_owner_that_blocks_it() {
+        let _serial = serial().lock().unwrap();
+        reset();
+        sync::rwsem_owner::set_current_id_hook(thread_id);
+        let sem = Arc::new(MmapRwsem::new(()));
+        ID.with(|id| id.set(71));
+        let writer = sem.write();
+        let peer = Arc::clone(&sem);
+        let reader = thread::spawn(move || { ID.with(|id| id.set(72)); let _guard = peer.read(); });
+        wait_for_parks(1);
+        assert_eq!(sync::rwsem_owner::decode(parked_owner()), Some((71, false)));
+        drop(writer);
+        reader.join().unwrap();
+        reset();
+        let held = sem.read();
+        let peer = Arc::clone(&sem);
+        let writer = thread::spawn(move || { ID.with(|id| id.set(73)); let _guard = peer.write(); });
+        wait_for_parks(1);
+        assert_eq!(sync::rwsem_owner::decode(parked_owner()), Some((71, true)));
+        drop(held);
+        writer.join().unwrap();
+        assert_eq!(sync::rwsem_owner::decode(sem.owner.word()), None, "writer release clears the owner");
+        sync::rwsem_owner::clear_current_id_hook();
+        clear_mmap_rwsem_wait_hooks();
     }
 
     #[test]

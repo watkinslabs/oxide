@@ -93,7 +93,7 @@ impl Channel {
         let mut bytes = [0u8; READ_BYTES];
         loop {
             if self.stream.poll() & vfs::POLL_IN == 0 { return true; }
-            let count = match self.socket.read_kernel(&mut bytes) { Ok(0) | Err(_) => return false, Ok(count) => count };
+            let count = match self.socket.read_kernel(&mut bytes, sched::WaitState::Interruptible) { Ok(0) | Err(_) => return false, Ok(count) => count };
             let mut ids = Vec::new();
             let keys: Vec<Arc<sched::nt_object::NtObject>> = {
                 let mut state = self.state.lock();
