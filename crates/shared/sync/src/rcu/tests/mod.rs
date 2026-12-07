@@ -10,6 +10,14 @@ fn guard() -> std::sync::MutexGuard<'static, ()> {
     g
 }
 
+/// One unthrottled RCU core pass, as the softirq handler runs it; returns the
+/// callbacks it invoked.
+fn drain_once() -> usize {
+    let before = invoked_callbacks();
+    let _ = rcu_core(&batch::Unthrottled);
+    (invoked_callbacks() - before) as usize
+}
+
 #[test]
 fn quiescent_state_table_uses_canonical_cpu_bound() {
     assert_eq!(CPU_QS.len(), hal::MAX_CPUS);
@@ -22,10 +30,10 @@ fn callback_runs_only_after_a_grace_period() {
     let ran = StdArc::new(AtomicBool::new(false));
     let r2 = ran.clone();
     call_rcu(Box::new(move || r2.store(true, Ordering::Release)));
-    rcu_process_callbacks();
+    drain_once();
     assert!(!ran.load(Ordering::Acquire), "callback ran before any QS");
     assert_eq!(pending_callbacks(), 1);
-    for _ in 0..6 { note_qs(); rcu_process_callbacks(); }
+    for _ in 0..6 { note_qs(); drain_once(); }
     assert!(ran.load(Ordering::Acquire), "callback must run after a grace period");
     assert_eq!(pending_callbacks(), 0, "no leak: callback dequeued");
 }
@@ -79,7 +87,7 @@ fn callback_backlog_remains_deferred_until_a_grace_period() {
         let r = ran.clone();
         call_rcu(Box::new(move || { r.fetch_add(1, Ordering::AcqRel); }));
     }
-    rcu_process_callbacks();
+    drain_once();
     assert_eq!(ran.load(Ordering::Acquire), 0, "callbacks cannot bypass a grace period");
     assert_eq!(pending_callbacks(), CALLBACKS);
     rcu_barrier();
@@ -143,3 +151,7 @@ fn stall_probe_names_the_cpu_that_owes_the_open_period() {
 
 #[path = "invoke.rs"]
 mod invoke;
+#[path = "batch.rs"]
+mod batch_limit;
+#[path = "work.rs"]
+mod rcu_work;

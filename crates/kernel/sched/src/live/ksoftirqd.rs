@@ -45,15 +45,10 @@ extern "C" fn ksoftirqd(arg: usize) -> ! {
             // or in-flight softirq ownership.
             unsafe { super::kthread::park_if_requested(me); }
         }
-        // RCU callback drain (`06§3.5`) — process-context PRIMARY drainer.
-        // Runs deferred frees (e.g. dentry __d_free) whose grace period has
-        // elapsed. Process context, so callbacks that take sleeping-style
-        // locks (iput → icache) are safe here.
-        sync::rcu_process_callbacks();
         // Final drop of tasks the context-switch tail handed over rather than
-        // tearing down under itself (`zombies::reclaim`). Same reasoning as the
-        // RCU drain above and the same context requirement: a task's teardown
-        // unmounts, writes back and closes files, all of which may block.
+        // tearing down under itself (`zombies::reclaim`). Process context: a
+        // task's teardown unmounts, writes back and closes files, all of which
+        // may block. (RCU callbacks run in the RCU softirq drained below.)
         super::zombies::reclaim::drain_released();
         if softirq::pending() {
             // Linux run_ksoftirqd: drain in process context via the bh-accounted
@@ -87,7 +82,7 @@ fn wake() {
 
 /// Wake this CPU's process-context drainer for non-softirq deferred teardown.
 /// # C: O(1)
-pub(super) fn wake_current() { wake(); }
+pub(crate) fn wake_current() { wake(); }
 
 /// Lock-free publication kick: interrupt this CPU so IRQ tail transfers the
 /// global process-only bit to ksoftirqd through the IRQ-save wait-list path.
