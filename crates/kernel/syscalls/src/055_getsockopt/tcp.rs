@@ -62,7 +62,7 @@ pub(super) fn get(sock: &Arc<InetSocket>, optname: u64, out: &OptOut) -> i64 {
         syncnt: tcp.syncnt.load(Ordering::Acquire),
         syncnt_default: sol::TCP_SYN_RETRIES,
         linger2_s: tcp.linger2_s.load(Ordering::Acquire),
-        fin_timeout_default_s: sol::TCP_FIN_TIMEOUT_S,
+        fin_timeout_default_s: net::sysctl::tcp_fin_timeout_s_in(sock.net_ns()),
         defer_accept: tcp.defer_accept.load(Ordering::Acquire),
         window_clamp: tcp.window_clamp.load(Ordering::Acquire),
         pingpong: tcp.pingpong.load(Ordering::Acquire),

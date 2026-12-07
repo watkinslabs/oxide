@@ -46,6 +46,7 @@ pub(crate) fn tcp_vfs_error(errno: i32) -> vfs::VfsError {
     if errno == syscall::errno::Errno::Econnreset as i32 { vfs::VfsError::Econnreset }
     else if errno == syscall::errno::Errno::Econnrefused as i32 { vfs::VfsError::Econnrefused }
     else if errno == syscall::errno::Errno::Etimedout as i32 { vfs::VfsError::Etimedout }
+    else if errno == syscall::errno::Errno::Epipe as i32 { vfs::VfsError::Epipe }
     else { vfs::VfsError::Eio }
 }
 

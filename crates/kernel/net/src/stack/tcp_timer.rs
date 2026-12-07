@@ -6,7 +6,7 @@ use super::tcp_tx::TcpTxPolicy;
 use alloc::boxed::Box;
 use ::core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-const TIME_WAIT_NS: u64 = 60_000_000_000;
+use crate::tcp_conn::io::TIME_WAIT_NS;
 
 #[derive(Copy, Clone)]
 enum TimerKind { Write, DelAck, KeepAlive, Cleanup }
@@ -232,6 +232,12 @@ fn arm_owned(owner: TimerOwner, kind: TimerKind, deadline: Option<u64>) {
     }
 }
 
+/// `net.ipv4.tcp_fin_timeout` of the connection's namespace, in ns. # C: O(log N)
+pub(crate) fn fin_timeout_ns(net_ns: u64) -> u64 {
+    const NS_PER_S: u64 = 1_000_000_000;
+    (crate::sysctl::tcp_fin_timeout_s_in(net_ns).max(0) as u64).saturating_mul(NS_PER_S)
+}
+
 fn min_deadline(current: Option<u64>, candidate: u64) -> Option<u64> {
     Some(current.map_or(candidate, |deadline| deadline.min(candidate)))
 }
@@ -274,9 +280,11 @@ fn deadlines(entry: &TcpEntry, now_ns: u64)
             if c.tw_start_ns == 0 { c.tw_start_ns = now_ns; }
             Some(c.tw_start_ns.saturating_add(TIME_WAIT_NS))
         }
-        crate::tcp_state::TcpState::FinWait2 => {
+        // Only an orphan's FIN-WAIT-2 is timed; a socket still held open after
+        // shutdown(SHUT_WR) waits for the peer's FIN indefinitely.
+        crate::tcp_state::TcpState::FinWait2 if c.orphan => {
             if c.tw_start_ns == 0 { c.tw_start_ns = now_ns; }
-            Some(c.tw_start_ns.saturating_add(c.linger2_ns))
+            Some(c.tw_start_ns.saturating_add(c.fin_time_ns(fin_timeout_ns(entry.net_ns()))))
         }
         _ => None,
     };
@@ -350,6 +358,7 @@ impl NetStack {
                 let front_is_syn = c.retx_q.front().is_some_and(|segment|
                     (segment.flags & crate::tcp_hdr::flags::SYN) != 0);
                 let ceiling = if front_is_syn { c.syn_retries }
+                    else if c.orphan { crate::tcp_conn::io::ORPHAN_RETRIES }
                     else { crate::tcp_conn::DATA_RETRIES_DEFAULT };
                 let retries = c.retx_q.iter().map(|segment| segment.retries).max().unwrap_or(0);
                 let abort = retries >= ceiling || c.user_timeout_expired(now_ns);
@@ -447,7 +456,8 @@ impl NetStack {
                 crate::tcp_state::TcpState::TimeWait =>
                     now_ns.saturating_sub(c.tw_start_ns) >= TIME_WAIT_NS,
                 crate::tcp_state::TcpState::FinWait2 =>
-                    c.linger2_expired(c.tw_start_ns, now_ns),
+                    c.orphan && c.linger2_expired(c.tw_start_ns, now_ns,
+                        fin_timeout_ns(entry.net_ns())),
                 _ => false,
             };
             if expired { c.state = crate::tcp_state::TcpState::Closed; }

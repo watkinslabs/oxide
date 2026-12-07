@@ -127,6 +127,7 @@ impl TcpConn {
             syn_bytes: None,
             rcv_iif: 0, rcv_ttl: 0, rcv_tos: 0,
             rsk: crate::tcp_conn::reqsk::ReqSock::default(),
+            orphan: false, rcv_shutdown: false, last_oow_ack_ms: 0,
         }
     }
 
@@ -245,21 +246,70 @@ impl TcpConn {
             syn_bytes: None,
             rcv_iif: 0, rcv_ttl: 0, rcv_tos: 0,
             rsk: crate::tcp_conn::reqsk::ReqSock::default(),
+            orphan: false, rcv_shutdown: false, last_oow_ack_ms: 0,
         }
     }
 
-    /// F161: graceful close (RST mid-handshake / FIN Established).
-    /// # C: O(1)
+    /// Last-descriptor close: the connection becomes an orphan and its
+    /// receive side is shut. Unread received data aborts with a reset; an
+    /// established connection queues its FIN; one already in FIN-WAIT-2 starts
+    /// the orphan hold, or resets when `TCP_LINGER2` is negative. Returns the
+    /// segments to transmit. # C: O(send_buf)
     pub fn drop_close(&mut self) -> Vec<Vec<u8>> {
+        self.orphan = true;
+        self.rcv_shutdown = true;
         match self.state {
             TcpState::SynSent | TcpState::SynRecv => {
                 let seg = self.build_segment(flags::RST, &[]);
                 self.state = TcpState::Closed;
                 alloc::vec![seg]
             }
+            TcpState::Closed | TcpState::Listen | TcpState::TimeWait => Vec::new(),
+            _ if !self.recv_buf.is_empty() => self.abort_close(),
             TcpState::Established | TcpState::CloseWait => self.local_close().unwrap_or_default(),
+            TcpState::FinWait2 if self.linger2_ns == 0 => self.abort_close(),
+            TcpState::FinWait2 => {
+                self.tw_start_ns = crate::tcp_conn::ka_now_ns().max(1);
+                Vec::new()
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// Close by reset: the connection drops to CLOSED and one RST|ACK goes
+    /// out at the next sequence the peer can accept. # C: O(1)
+    pub fn abort_close(&mut self) -> Vec<Vec<u8>> {
+        let rst = self.build_active_reset();
+        self.state = TcpState::Closed;
+        self.send_buf.clear();
+        self.retx_q.clear();
+        self.fin_queued = false;
+        alloc::vec![rst]
+    }
+
+    /// RST|ACK at `snd_nxt`, or at the window's right edge when `snd_nxt`
+    /// lies beyond it, acknowledging `rcv_nxt`. # C: O(1)
+    pub fn build_active_reset(&mut self) -> Vec<u8> {
+        let wnd_end = self.snd_una.wrapping_add(self.snd_wnd);
+        let beyond = self.snd_nxt.wrapping_sub(wnd_end);
+        let seq = if beyond == 0 || (beyond & 0x8000_0000) != 0
+            || (self.wscale_ok && beyond < (1u32 << self.rcv_wscale)) { self.snd_nxt } else { wnd_end };
+        self.build_segment_at(seq, flags::RST | flags::ACK, &[], 0)
+    }
+
+    /// `SO_LINGER` with a zero timeout: abort. A reset goes out only from a
+    /// state whose peer holds a synchronized connection, or from CLOSING /
+    /// LAST-ACK with data still unsent. # C: O(1)
+    pub fn linger_abort(&mut self) -> Vec<Vec<u8>> {
+        self.orphan = true;
+        self.rcv_shutdown = true;
+        let need = matches!(self.state, TcpState::Established | TcpState::CloseWait
+            | TcpState::FinWait1 | TcpState::FinWait2 | TcpState::SynRecv)
+            || (matches!(self.state, TcpState::Closing | TcpState::LastAck)
+                && (self.fin_queued || !self.send_buf.is_empty()));
+        if need { return self.abort_close(); }
+        self.state = TcpState::Closed;
+        Vec::new()
     }
 
     /// Local close: transition out of ESTABLISHED and queue the FIN after
@@ -280,22 +330,19 @@ impl TcpConn {
             self.note_fastopen_ofo_fin_blackhole();
             return Ok(self.output(FIN_PUSH_MTU, true, false));
         }
+        // The bare FIN is queued like data, so the retransmit timer re-sends
+        // it until it is acknowledged.
+        let seq = self.snd_nxt;
         let seg = self.build_segment(flags::FIN | flags::ACK, &[]);
         self.snd_nxt = self.snd_nxt.wrapping_add(1);
+        self.retx_q.push_back(crate::tcp_conn::UnackedSegment {
+            seq, flags: flags::FIN | flags::ACK, payload: Vec::new(), last_sent_ns: 0,
+            delivered_at_send: 0, delivered_mstamp_ns: 0, first_sent_ns: 0,
+            delivery_app_limited: false, retries: 0, sacked: false,
+        });
         self.state = new_state;
         self.note_fastopen_ofo_fin_blackhole();
         Ok(alloc::vec![seg])
-    }
-
-    /// LAST-ACK input: the ACK advances the send side; the connection closes
-    /// once everything sent, FIN included, is acknowledged. # C: O(retx_q)
-    pub(crate) fn last_ack_input(&mut self, ack: u32, window: u16) -> Result<Option<Vec<u8>>, TcpConnError> {
-        self.advance_snd_una(ack);
-        self.trim_retx_acked(ack);
-        self.snd_wnd = u32::from(window) << self.rcv_wscale;
-        if self.fin_queued || self.snd_una != self.snd_nxt { return Ok(None); }
-        self.state = crate::tcp_state::transition(self.state, TcpEvent::RecvFinAck).ok_or(TcpConnError::BadState)?;
-        Ok(None)
     }
 
     /// Apply Linux TCP send shutdown: cancel an active open without a FIN,

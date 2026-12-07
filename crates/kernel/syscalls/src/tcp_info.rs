@@ -119,7 +119,7 @@ fn tcp_info_age_ms(now_ns: u64, then_ns: u64) -> u32 {
 }
 
 fn populate_conn_at(c: &net::tcp_conn::TcpConn, now_ns: u64, info: &mut TcpInfo) {
-    info.tcpi_state = state_to_byte(c.state);
+    info.tcpi_state = state_to_byte(net::tcp_state::owner_state(c.state));
     info.tcpi_options = tcp_info_options(c);
     info.tcpi_retransmits = c.retx_q.iter().map(|s| s.retries).max().unwrap_or(0) as u8;
     info.tcpi_snd_wscale_rcv = (c.snd_wscale << 4) | (c.rcv_wscale & 0x0F);

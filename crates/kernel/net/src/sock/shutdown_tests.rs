@@ -125,6 +125,12 @@ fn repeated_write_shutdown_is_idempotent() {
 // releases a blocking `recv` but leaves a thread parked in `poll`/`epoll_wait`
 // asleep, because pollers subscribe through `poll_subs`. A connected TCP
 // socket was the one family that never edged them.
+struct WakeCounter(core::sync::atomic::AtomicUsize);
+
+impl vfs::EpollNotify for WakeCounter {
+    fn notify(&self) { self.0.fetch_add(1, core::sync::atomic::Ordering::AcqRel); }
+}
+
 #[test]
 fn established_tcp_shutdown_wakes_poll_subscribers() {
     use crate::stack::TcpEntry;
@@ -139,9 +145,13 @@ fn established_tcp_shutdown_wakes_poll_subscribers() {
         conn.state = crate::tcp_state::TcpState::Established;
         let entry = alloc::sync::Arc::new(TcpEntry::new(conn));
         *sock.kind.lock() = SockKind::TcpConn(entry);
-        let before = sock.poll_subs.generation();
+        // A source with no subscriber publishes nothing, so the observer is a
+        // real subscriber and the proof is that it was notified.
+        let seen = alloc::sync::Arc::new(WakeCounter(core::sync::atomic::AtomicUsize::new(0)));
+        sock.poll_subs.subscribe(1, alloc::sync::Arc::downgrade(
+            &(seen.clone() as alloc::sync::Arc<dyn vfs::EpollNotify>)));
         assert_eq!(shutdown(&sock, how), Ok(()));
-        assert!(sock.poll_subs.generation() > before,
+        assert!(seen.0.load(core::sync::atomic::Ordering::Acquire) > 0,
             "shutdown({how:?}) on an established TCP socket must edge poll subscribers");
     }
 }

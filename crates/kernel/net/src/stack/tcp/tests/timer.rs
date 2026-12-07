@@ -57,3 +57,52 @@ fn transport_entry_pins_namespace_owner_through_timer_work() {
     super::tcp_listener::remove_tcp_entry_exact(&stack.inet_tables(0), &init_key, &init_entry);
 }
 
+
+fn table_holds(stack: &NetStack, key: &TcpKey) -> bool {
+    stack.inet_tables(0).tcp_conns.lock().contains_key(key)
+}
+
+// FIN-WAIT-2 is timed only for an orphan: a socket still open after
+// shutdown(SHUT_WR) waits for the peer's FIN however long it takes.
+#[test]
+fn only_an_orphan_fin_wait_2_is_reaped() {
+    let stack = NetStack::new();
+    let (key, entry) = time_wait_entry(0, 40_011);
+    { let mut c = entry.conn.lock(); c.state = crate::tcp_state::TcpState::FinWait2; c.tw_start_ns = 1; }
+    stack.inet_tables(0).tcp_conns.lock().insert(key, crate::stack::TcpSlot::Sock(entry.clone()));
+    let hour = 3_600_000_000_000u64;
+    stack.tcp_retx_tick(hour);
+    assert_eq!(entry.conn.lock().state, crate::tcp_state::TcpState::FinWait2);
+    assert!(table_holds(&stack, &key));
+    let hold = { let mut c = entry.conn.lock(); c.orphan = true;
+        c.fin_time_ns(super::tcp_timer::fin_timeout_ns(0)) };
+    stack.tcp_retx_tick(hold);
+    assert!(table_holds(&stack, &key), "the orphan hold has not run out");
+    stack.tcp_retx_tick(1 + hold);
+    assert_eq!(entry.conn.lock().state, crate::tcp_state::TcpState::Closed);
+    assert!(!table_holds(&stack, &key));
+}
+
+// TIME-WAIT holds for its full length from entry.
+#[test]
+fn time_wait_holds_its_full_length_from_entry() {
+    let stack = NetStack::new();
+    let (key, entry) = time_wait_entry(0, 40_012);
+    stack.inet_tables(0).tcp_conns.lock().insert(key, crate::stack::TcpSlot::Sock(entry.clone()));
+    let tw = crate::tcp_conn::io::TIME_WAIT_NS;
+    stack.tcp_retx_tick(123 + tw - 1);
+    assert!(table_holds(&stack, &key));
+    stack.tcp_retx_tick(123 + tw);
+    assert!(!table_holds(&stack, &key));
+}
+
+// The orphan hold follows the connection's namespace `tcp_fin_timeout`.
+#[test]
+fn fin_timeout_is_read_from_the_namespace() {
+    let owner = crate::net_ns::test_support::allocate_namespace();
+    let ns = owner.id().as_u64();
+    assert_eq!(super::tcp_timer::fin_timeout_ns(ns), 60_000_000_000);
+    crate::sysctl::set_value_in(ns, crate::net_ns::NetSysctlKey::TcpFinTimeout, 7).unwrap();
+    assert_eq!(super::tcp_timer::fin_timeout_ns(ns), 7_000_000_000);
+    assert_eq!(crate::sysctl::tcp_fin_timeout_s_in(ns), 7);
+}
