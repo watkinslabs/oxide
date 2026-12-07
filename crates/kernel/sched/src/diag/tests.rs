@@ -158,3 +158,13 @@ fn syscall_name_never_disagrees_with_nrs_self_check() {
         assert_eq!(syscall_name(nr as u32), Some(want));
     }
 }
+
+#[test]
+fn syscall_count_uses_its_single_writer_contract() {
+    let source = include_str!("ring.rs");
+    let method = source.split("pub fn note_syscall").nth(1).expect("note_syscall method");
+    let body = method.split("\n    }\n}").next().expect("note_syscall body");
+    assert!(body.contains("self.nsyscalls.load(Ordering::Relaxed)"));
+    assert!(body.contains("self.nsyscalls.store(count.wrapping_add(1), Ordering::Relaxed)"));
+    assert!(!body.contains("self.nsyscalls.fetch_add"));
+}

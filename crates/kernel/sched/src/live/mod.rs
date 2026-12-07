@@ -83,7 +83,7 @@ pub use ttwu::{try_to_wake_up, ttwu_deferred, select_task_rq, resched_curr, relo
 
 pub use runqueue::{global, Runqueue};
 pub use schedule::{
-    current, current_mount_ns, current_chroot_root, mark_done, schedule,
+    current, current_arc, current_mount_ns, current_chroot_root, mark_done, schedule,
     cond_resched, irqentry_exit_cond_resched, oxide_finish_task_switch, park_yield,
     preempt_schedule, preempt_schedule_irq, sched_yield, tick_yield,
     install_default_runqueue, runqueue_active, RunStats,

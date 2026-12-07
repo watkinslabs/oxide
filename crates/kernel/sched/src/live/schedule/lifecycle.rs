@@ -279,6 +279,25 @@ pub fn current() -> Option<&'static Task> {
     }
 }
 
+/// Clone the scheduler-owned reference to the task running on this CPU.
+/// Task constructors use this to publish ownership links without searching
+/// the global task registry. IRQ exclusion keeps CPU selection and the
+/// runqueue's current pointer in one snapshot.
+/// # C: O(1)
+pub fn current_arc() -> Option<Arc<Task>> {
+    use crate::live::runqueue::RqIrq;
+    // SAFETY: IRQ exclusion prevents a local schedule from replacing the
+    // runqueue-owned current reference until its strong count is incremented.
+    unsafe {
+        let flags = RqIrq::save_disable();
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+        let task = global().map(|rq| rq.current_arc());
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+        RqIrq::restore(flags);
+        task
+    }
+}
+
 /// Current task's mount-namespace id (0 if no current task).
 /// # C: O(1)
 pub fn current_mount_ns() -> u64 {

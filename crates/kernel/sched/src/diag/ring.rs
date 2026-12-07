@@ -125,8 +125,13 @@ pub fn dump_exit_recent(name: &str, code: u64) {
 pub fn dump_exit_recent(_name: &str, _code: u64) {}
 
 impl Task {
+    #[inline]
     pub fn note_syscall(&self, nr: u32) {
         self.last_syscall_nr.store(nr, Ordering::Relaxed);
-        self.nsyscalls.fetch_add(1, Ordering::Relaxed);
+        // Only the current task writes its count; diagnostic paths only take
+        // atomic snapshots.  Keep those snapshots safe without a locked RMW
+        // on every syscall entry.
+        let count = self.nsyscalls.load(Ordering::Relaxed);
+        self.nsyscalls.store(count.wrapping_add(1), Ordering::Relaxed);
     }
 }
