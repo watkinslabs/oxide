@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 897** — 877 `OPEN`, 20 `IN-PROGRESS`.
+**Live issue count: 898** — 878 `OPEN`, 20 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1341,3 +1341,4 @@ representation, including every subauthority.
 | KI-1979 | OPEN | DEFECT | low | TCP challenge ACKs and TIME-WAIT out-of-window answers are rate limited at the default 500 ms, not the namespace net.ipv4.tcp_invalid_ratelimit (TcpConn input has no namespace) | B4015 tcp_conn/io/close.rs admit_oow_ack uses reqsk::INVALID_RATELIMIT_DEFAULT_MS; the request path (stack/tcp_reqsk.rs invalid_ratelimit_ns) already reads the sysctl. Fix: pass the interval in through the input options the stack builds per namespace. | net |
 | KI-1980 | OPEN | DEFECT | low | close() of a SYN-SENT TCP socket sends a RST; Linux moves it to CLOSE and sends nothing (the RST is reserved for synchronized states and SO_LINGER aborts) | Read in B4015: lifecycle.rs drop_close SynSent arm builds RST; the same arm serves SYN-RECV, which listener overflow and request teardown rely on, so the split needs those callers moved to their own abort first. linger_abort (B4015) already sends nothing from SYN-SENT. | net |
 | KI-1981 | OPEN | COVERAGE | low | Hosted net test stack::tcp::urgent_tests::production_delivery_signals_the_owner_on_a_new_urgent_pointer failed once in four full-suite runs and passed 3/3 alone | B4015 full cargo test -p net --skip vsock_socket run 3 (others green); suspect shared global signal/owner state across parallel tests. Not investigated. | net |
+| KI-1982 | OPEN | DEFECT | med | A TCP segment reaching no socket (no connection, request or listener on the port) was dropped silently; Linux answers every such segment but a reset with one (RST at the acknowledged sequence, or RST\|ACK acknowledging the segment). A connect to a closed port hung for the SYN retry budget instead of failing ECONNREFUSED at once | Found in B4015 winetest boot run1: ws2_32:sock ConnectEx to 127.0.0.1:1 never completed (sock.c:8991 wait 258, 8994) and the blocking connect to 127.0.0.1:255 that follows hung the unit to its deadline. deliver_tcp_to_listener returned Ok(()) when select_listener_for_syn found nothing; only nftables REJECT built a reset. | B4015-tcp-close-states |
