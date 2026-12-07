@@ -55,6 +55,18 @@ pub(crate) fn describe(raw: &[u8], root: u32, hwnd_of: impl Fn(u32) -> Option<u3
     Some(format!("windows-compositor: present {detail} hwnd={hwnd:#x} xid={xid:#x}"))
 }
 
+/// One core pointer event as the server sent it: kind, button, server time,
+/// event window, position and the modifier/button state that precedes the
+/// event's own transition; `None` for any other event. With the pointer record
+/// the bridge then sends (`windows-compositor: event`), this separates a
+/// transition the server reported from one the mapping made. # C: O(1)
+pub(crate) fn describe_input(raw: &[u8]) -> Option<String> {
+    if raw.len() < 32 { return None; }
+    let op = match raw[0] & 0x7f { ffi::BUTTON_PRESS => "press", ffi::BUTTON_RELEASE => "release", ffi::MOTION_NOTIFY => "motion", _ => return None };
+    Some(format!("windows-compositor: input op={op} detail={} time={} xid={:#x} at={},{} state={:#06x} synthetic={}",
+        raw[1], word(raw, 4), word(raw, 12), half(raw, 24), half(raw, 26), u16::from_ne_bytes([raw[28], raw[29]]), u8::from(raw[0] & 0x80 != 0)))
+}
+
 impl Backend {
     /// Write the trace line of one server event, if it is a structure
     /// notification. A reparent away from root names the decorating frame's
@@ -62,6 +74,7 @@ impl Backend {
     /// the frame window rather than to the XID this backend paints.
     /// # C: O(1) plus one round trip per reparent
     pub(super) fn trace_server_event(&self, raw: &[u8]) {
+        if crate::trace_events() { if let Some(line) = describe_input(raw) { eprintln!("{line}"); } }
         let Some(line) = describe(raw, self.root, |xid| self.xid_to_hwnd.get(&xid).copied()) else { return; };
         let reparented = raw[0] & 0x7f == ffi::REPARENT_NOTIFY && word(raw, 12) != self.root;
         let frame = if reparented { self.geometry(word(raw, 12)) } else { None };
