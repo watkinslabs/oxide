@@ -427,3 +427,16 @@ Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | kernel32:process | timeout after pseudoconsole_cui[0] | timeout (47 s deadline) at pseudoconsole_cui[0] | timeout at 4157, 169 failed | pass | KI-1987 fixed: 30 pseudoconsole contexts run; now hangs in test_SuspendProcessState (KI-1884: suspended main thread context is not its start record) |
 | kernel32:debugger | timeout at 757 | timeout | timeout, 29 failed | pass | KI-1883 open: winedbg waits in the remote break-in creation; crashing child parked at the suspend checkpoint |
 | kernel32:console | not run | 3 failed | 3 failed | pass | unchanged (6230: no console handle under the runner) |
+
+## B4024 desktop window record + DC_ATTR ownership (KI-1922, KI-1924), 2026-12-07
+
+`make winetest-x86`, before = B3996 after-run. Boot 1 (`run`, 03130f45d, no desktop-process launch): WINETEST_MODULES=user32,gdi32 units clipboard/win/monitor/mapping/dc/clipping — gdi32 module never ran (9p `units.tsv` read EIO in the guest). Boot 2 (`run2`, same kernel): gdi32 mapping/dc/clipping. Both boots ran without the desktop process, which retired the display after wineboot (GetDC(0)/CreateDC DISPLAY NULL); b8926c9bd restores the launch, unbooted (KI-2013). Logs `/home/nd/oxide/lane-scratch/B4024/{run,run2}`.
+
+| Unit | Before failed / exit | After failed / exit | Note |
+|---|---|---|---|
+| user32:clipboard | 132 / 0x84 | 42 / 0x2a | no error-1400 left (KI-1924); rest KI-2005 |
+| user32:win | 47 / assert win.c:2613 | 83 / timeout | runs past the MDI assert (desktop parent accepted); no new failure before 2613; 5056 passes |
+| user32:monitor | 88 lines / 0x6c | 88 lines / 0x6c | unchanged |
+| gdi32:mapping | 70 / 0x46 | 175 / 0xaf | SetMapMode/SetLayout pass (113-128, 278); 394-714 on GetDC(0) NULL without the desktop process (KI-2013) |
+| gdi32:dc | 1097 / 0xff | 161 / 0xa2 | not comparable: CreateDC("DISPLAY") NULL at dc.c:44 (KI-2013) |
+| gdi32:clipping | 6 / 0x08 | 23 / 0x19 | clipping.c:36 CreateWindow(parent desktop) passes; 287+ GetDC(NULL) NULL (KI-2013) |
