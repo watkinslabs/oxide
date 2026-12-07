@@ -116,6 +116,7 @@ pub const fn allocation_refusal_status(refusal: elf_load::nt_memory::NtStatus) -
         S::NotMapped => STATUS_NOT_MAPPED_VIEW,
         S::AlreadyCommitted => STATUS_ALREADY_COMMITTED,
         S::NotCommitted => STATUS_NOT_COMMITTED,
+        S::InvalidPageProtection => crate::nt_section_share::STATUS_INVALID_PAGE_PROTECTION,
     }
 }
 
@@ -145,7 +146,11 @@ pub const fn admission_refusal_status(refusal: elf_load::nt_memory::request::All
 /// region names no view the change can apply to. # C: O(1)
 pub const fn protect_refusal_status(refusal: elf_load::nt_memory::NtStatus) -> u64 {
     use elf_load::nt_memory::NtStatus as S;
-    match refusal { S::NotCommitted => STATUS_NOT_COMMITTED, _ => STATUS_INVALID_PARAMETER }
+    match refusal {
+        S::NotCommitted => STATUS_NOT_COMMITTED,
+        S::InvalidPageProtection => crate::nt_section_share::STATUS_INVALID_PAGE_PROTECTION,
+        _ => STATUS_INVALID_PARAMETER,
+    }
 }
 
 /// The status a refused virtual-memory free answers with. # C: O(1)

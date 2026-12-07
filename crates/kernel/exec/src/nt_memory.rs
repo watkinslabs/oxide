@@ -5,7 +5,10 @@ mod release;
 mod commit;
 mod allocate;
 mod placement;
+pub mod placeholder;
+pub mod protection;
 pub mod request;
+pub use protection::PageProtection;
 pub use allocate::{allocate_virtual, protect_virtual, reset};
 pub use placement::{allocate_below, free_slot};
 pub use release::{free_virtual, FreeRefusal, MEM_COALESCE_PLACEHOLDERS, MEM_DECOMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE};
@@ -20,13 +23,15 @@ const PAGE: usize = hal::PAGE_SIZE_BYTES as usize;
 pub const ALLOCATION_GRANULARITY: u64 = 0x1_0000;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum NtStatus { Success, InvalidParameter, NoMemory, ConflictingAddresses, NotMapped, AlreadyCommitted, NotCommitted }
+pub enum NtStatus { Success, InvalidParameter, NoMemory, ConflictingAddresses, NotMapped, AlreadyCommitted, NotCommitted, InvalidPageProtection }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct NtAllocation { pub base: UserVirtAddr, pub size: usize, pub protection: VmaProt, pub reserved: bool }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct NtMemoryInfo { pub base: UserVirtAddr, pub allocation_base: UserVirtAddr, pub size: usize, pub protection: VmaProt, pub may_protection: VmaProt, pub committed: bool, pub mapped_view: bool, pub image_view: bool }
+pub struct NtMemoryInfo { pub base: UserVirtAddr, pub allocation_base: UserVirtAddr, pub size: usize, pub protection: VmaProt, pub may_protection: VmaProt, pub committed: bool, pub mapped_view: bool, pub image_view: bool,
+    /// The page and allocation protection words the record reports.
+    pub protect_word: u32, pub allocation_word: u32 }
 
 /// Encoded byte length of the basic memory-information record on 64-bit.
 pub const BASIC_MEMORY_INFORMATION_BYTES: usize = 48;
@@ -65,11 +70,11 @@ pub fn encode_basic_information(info: &NtMemoryInfo) -> [u8; BASIC_MEMORY_INFORM
     let free = info.allocation_base.as_u64() == 0;
     out[0..8].copy_from_slice(&info.base.as_u64().to_le_bytes());
     out[8..16].copy_from_slice(&info.allocation_base.as_u64().to_le_bytes());
-    if !free { out[16..20].copy_from_slice(&windows_protection_word(info.may_protection).to_le_bytes()); }
+    if !free { out[16..20].copy_from_slice(&info.allocation_word.to_le_bytes()); }
     out[24..32].copy_from_slice(&(info.size as u64).to_le_bytes());
     let state = if free { MEM_FREE } else if info.committed { MEM_COMMIT } else { MEM_RESERVE };
     out[32..36].copy_from_slice(&state.to_le_bytes());
-    if !free && info.committed { out[36..40].copy_from_slice(&windows_protection_word(info.protection).to_le_bytes()); }
+    if !free && info.committed { out[36..40].copy_from_slice(&info.protect_word.to_le_bytes()); }
     let kind = if free { 0 } else if info.image_view { MEM_IMAGE } else if info.mapped_view { MEM_MAPPED } else { MEM_PRIVATE };
     out[40..44].copy_from_slice(&kind.to_le_bytes());
     out
@@ -151,20 +156,10 @@ pub fn normalize_allocation_range(base: Option<u64>, size: u64, reserving: bool)
     Ok((start, (rounded_end - start.map_or(0, |v| v.as_u64())) as usize))
 }
 
-/// Translate the Windows page-protection word at the NT boundary. Modifier
-/// bits are rejected until their VMA/PTE semantics exist; the eight base
-/// protections map directly to the common three-bit VMA contract.
-/// # C: O(1)
+/// The leaf rights one Windows page-protection word installs
+/// (`protection` table); modifier bits are refused. # C: O(1)
 pub fn windows_protection(raw: u32) -> Result<VmaProt, NtStatus> {
-    if raw & !0xff != 0 { return Err(NtStatus::InvalidParameter); }
-    match raw {
-        0x01 => Ok(VmaProt::empty()),
-        0x02 | 0x04 | 0x08 => Ok(VmaProt::READ | VmaProt::WRITE),
-        0x10 => Ok(VmaProt::EXEC),
-        0x20 => Ok(VmaProt::READ | VmaProt::EXEC),
-        0x40 | 0x80 => Ok(VmaProt::READ | VmaProt::WRITE | VmaProt::EXEC),
-        _ => Err(NtStatus::InvalidParameter),
-    }
+    PageProtection::from_word(raw).map(|p| p.prot).map_err(|_| NtStatus::InvalidParameter)
 }
 
 /// Check that a section view does not request access absent from creation
@@ -184,26 +179,38 @@ pub fn section_offset_admitted(offset: u64) -> bool {
 /// Allocate private anonymous NT memory through the common VMM.
 /// # C: O(log N_vmas)
 pub fn allocate(as_: &AddressSpace, base: Option<UserVirtAddr>, size: usize, protection: VmaProt, committed: bool) -> Result<NtAllocation, NtStatus> {
-    allocate_with_write_watch(as_, base, size, protection, committed, false)
+    allocate_with_write_watch(as_, base, size, PageProtection::from_prot(protection), committed, false)
 }
 
 /// Allocate private anonymous NT memory with optional VMM-owned dirty tracking.
 /// # C: O(number of pages) when write-watch is enabled
-pub fn allocate_with_write_watch(as_: &AddressSpace, base: Option<UserVirtAddr>, size: usize, protection: VmaProt, committed: bool, write_watch: bool) -> Result<NtAllocation, NtStatus> {
-    if size == 0 || size % PAGE != 0 { return Err(NtStatus::InvalidParameter); }
+pub fn allocate_with_write_watch(as_: &AddressSpace, base: Option<UserVirtAddr>, size: usize, protection: PageProtection, committed: bool, write_watch: bool) -> Result<NtAllocation, NtStatus> {
     let placement = match base {
         Some(base) => MmapPlacement::FixedNoReplace(base),
         // A base the kernel chooses is chosen on the allocation granularity.
         None => MmapPlacement::AdvisoryAligned { hint: None, align: ALLOCATION_GRANULARITY },
     };
-    let flags = (if committed { VmaFlags::PRIVATE } else { VmaFlags::PRIVATE | VmaFlags::NT_RESERVED })
-        | if write_watch { VmaFlags::NT_WRITE_WATCH } else { VmaFlags::empty() };
-    let actual = if committed { protection } else { VmaProt::empty() };
-    let base = as_.mmap_nt_region(placement, size, actual, protection, flags, VmaBacking::Anonymous)
+    allocate_region(as_, placement, size, protection, committed, if write_watch { VmaFlags::NT_WRITE_WATCH } else { VmaFlags::empty() })
+}
+
+/// Place one private allocation. Its allocation protection is recorded as a
+/// word beside the leaf rights; the mapping rights stay read-write-execute,
+/// as for any private anonymous mapping, so a later commit or protection
+/// change is admitted by the word rules, never narrowed by the first one.
+/// # C: O(number of pages) when write-watch is enabled
+pub(crate) fn allocate_region(as_: &AddressSpace, placement: MmapPlacement, size: usize, protection: PageProtection,
+    committed: bool, extra: VmaFlags) -> Result<NtAllocation, NtStatus> {
+    if size == 0 || size % PAGE != 0 { return Err(NtStatus::InvalidParameter); }
+    if protection.write_copy() { return Err(NtStatus::InvalidPageProtection); }
+    let flags = (if committed { VmaFlags::PRIVATE } else { VmaFlags::PRIVATE | VmaFlags::NT_RESERVED }) | extra;
+    let actual = if committed { protection.prot } else { VmaProt::empty() };
+    let base = as_.mmap_nt_region(placement, size, actual, VmaProt::READ | VmaProt::WRITE | VmaProt::EXEC, flags,
+        VmaBacking::Anonymous, protection.recorded())
         .map_err(|error| match error {
             vmm::MmapError::Exists => NtStatus::ConflictingAddresses,
             vmm::MmapError::Vmm(_) => NtStatus::NoMemory,
         })?;
+    let write_watch = extra.contains(VmaFlags::NT_WRITE_WATCH);
     if write_watch && as_.register_write_watch(base.as_u64(), size).is_err() {
         let _ = crate::nt_unmap::unmap_range(as_, base, size); return Err(NtStatus::InvalidParameter);
     }
@@ -217,7 +224,7 @@ pub fn allocate_with_write_watch(as_: &AddressSpace, base: Option<UserVirtAddr>,
 pub fn allocate_or_commit(as_: &AddressSpace, base: Option<UserVirtAddr>, size: usize,
     protection: VmaProt) -> Result<NtAllocation, NtStatus> {
     let Some(base) = base else { return allocate(as_, None, size, protection, true); };
-    commit::commit(as_, base, size, protection)?;
+    commit::commit(as_, base, size, PageProtection::from_prot(protection))?;
     Ok(NtAllocation { base, size, protection, reserved: false })
 }
 
@@ -241,9 +248,8 @@ pub fn free(as_: &AddressSpace, allocation: NtAllocation) -> NtStatus {
 /// # C: O(log N_vmas)
 pub fn protect(as_: &AddressSpace, base: UserVirtAddr, size: usize, protection: VmaProt)
     -> Result<VmaProt, NtStatus> {
-    as_.mprotect_region(base, size, protection).map_err(|error| match error {
-        vmm::Error::Fault => NtStatus::NotMapped, _ => NtStatus::InvalidParameter,
-    })
+    as_.mprotect_region(base, size, protection, PageProtection::from_prot(protection).word).map(|(old, _)| old)
+        .map_err(|error| match error { vmm::Error::Fault => NtStatus::NotMapped, _ => NtStatus::InvalidParameter })
 }
 
 /// Query the VMA containing an address.
@@ -251,7 +257,10 @@ pub fn protect(as_: &AddressSpace, base: UserVirtAddr, size: usize, protection: 
 pub fn query(as_: &AddressSpace, address: UserVirtAddr) -> Result<NtMemoryInfo, NtStatus> {
     let base = UserVirtAddr::new(address.as_u64() & !(PAGE as u64 - 1)).ok_or(NtStatus::InvalidParameter)?;
     let vma = as_.find_vma(base).ok_or(NtStatus::NotMapped)?;
-    Ok(NtMemoryInfo { base, allocation_base: vma.mapping_origin.unwrap_or(vma.start), size: (vma.end.as_u64() - base.as_u64()) as usize, protection: vma.prot, may_protection: vma.may_prot, committed: !vma.flags.contains(VmaFlags::NT_RESERVED), mapped_view: vma.flags.contains(VmaFlags::NT_SECTION_VIEW), image_view: vma.flags.contains(VmaFlags::NT_IMAGE_VIEW) })
+    let image = vma.flags.contains(VmaFlags::NT_IMAGE_VIEW);
+    Ok(NtMemoryInfo { base, allocation_base: vma.mapping_origin.unwrap_or(vma.start), size: (vma.end.as_u64() - base.as_u64()) as usize, protection: vma.prot, may_protection: vma.may_prot, committed: !vma.flags.contains(VmaFlags::NT_RESERVED), mapped_view: vma.flags.contains(VmaFlags::NT_SECTION_VIEW), image_view: image,
+        protect_word: protection::page_word(vma.nt_protect, vma.prot, image),
+        allocation_word: protection::allocation_word(vma.nt_protect, vma.may_prot, image) })
 }
 
 /// Describe the free region beginning at an unmapped address.
@@ -262,7 +271,7 @@ pub fn query_free(as_: &AddressSpace, address: UserVirtAddr) -> Result<NtMemoryI
         .filter_map(|vma| (vma.start.as_u64() > base.as_u64()).then_some(vma.start.as_u64()))
         .min().unwrap_or(hal::USER_VA_END);
     if end <= base.as_u64() { return Err(NtStatus::InvalidParameter); }
-    Ok(NtMemoryInfo { base, allocation_base: UserVirtAddr::new(0).unwrap(), size: (end - base.as_u64()) as usize, protection: VmaProt::empty(), may_protection: VmaProt::empty(), committed: false, mapped_view: false, image_view: false })
+    Ok(NtMemoryInfo { base, allocation_base: UserVirtAddr::new(0).unwrap(), size: (end - base.as_u64()) as usize, protection: VmaProt::empty(), may_protection: VmaProt::empty(), committed: false, mapped_view: false, image_view: false, protect_word: 0, allocation_word: 0 })
 }
 
 #[cfg(test)]

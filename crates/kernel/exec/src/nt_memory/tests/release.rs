@@ -107,6 +107,6 @@ fn a_section_view_is_refused() {
     let as_ = AddressSpace::new(0x77_000).unwrap();
     let base = UserVirtAddr::new(BASE).unwrap();
     as_.mmap_nt_region(vmm::MmapPlacement::FixedNoReplace(base), PAGE, RW, RW,
-        VmaFlags::PRIVATE | VmaFlags::NT_SECTION_VIEW, VmaBacking::Anonymous).unwrap();
+        VmaFlags::PRIVATE | VmaFlags::NT_SECTION_VIEW, VmaBacking::Anonymous, vmm::NtProtect::NONE).unwrap();
     assert_eq!(free_virtual(&as_, BASE, 0, MEM_RELEASE), Err(FreeRefusal::InvalidParameter));
 }
