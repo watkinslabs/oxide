@@ -167,7 +167,7 @@ impl Task {
                 // A thread with no address space has never run user code and
                 // carries the kernel's own label; a user task starts in the
                 // policy's init domain until an execve transitions it. `62§5`.
-                selinux_label: Spinlock::new(if starts_in_user {
+                selinux_label: crate::task::rcu_owner::RcuOwner::new(if starts_in_user {
                     crate::selinux_label::TaskLabel::init()
                 } else {
                     crate::selinux_label::TaskLabel::kernel()

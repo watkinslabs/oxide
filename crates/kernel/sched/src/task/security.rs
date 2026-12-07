@@ -10,7 +10,7 @@ pub struct TaskSecurity {
     /// table, not a reference to a policy object — the tables are replaced
     /// under running tasks and the handle stays meaningful. Rules in
     /// `crate::selinux_label`.
-    pub selinux_label: Spinlock<crate::selinux_label::TaskLabel, TaskListClass>,
+    pub(crate) selinux_label: super::rcu_owner::RcuOwner<crate::selinux_label::TaskLabel>,
     /// Transaction generation already enrolled on this task.  It remains
     /// stamped after the work starts so the initiator's repeated thread-group
     /// scans cannot enqueue the same task twice.
@@ -312,6 +312,40 @@ pub struct TaskSecurity {
     pub audit_identity: AtomicU64,
     #[cfg(feature = "debug-smp")]
     pub dbg_canary_tail: AtomicU64,
+}
+
+impl TaskSecurity {
+    /// Borrow the immutable SELinux task label under an existing RCU read side.
+    /// # C: O(1)
+    pub fn selinux_label_rcu<'a>(&'a self, guard: &'a sync::RcuReadGuard)
+        -> &'a crate::selinux_label::TaskLabel
+    {
+        self.selinux_label.read(guard)
+    }
+
+    /// Copy the current task label for a caller that needs it past the read side.
+    /// # C: O(1)
+    pub fn selinux_label_snapshot(&self) -> crate::selinux_label::TaskLabel {
+        let guard = sync::rcu_read_lock();
+        *self.selinux_label_rcu(&guard)
+    }
+
+    /// Publish one rare task-label mutation and retire the old value after grace.
+    /// # C: O(1) plus deferred destruction
+    pub fn update_selinux_label<R>(&self,
+        f: impl FnOnce(&mut crate::selinux_label::TaskLabel) -> R) -> R
+    {
+        self.selinux_label.update(|old| {
+            let mut next = *old;
+            let result = f(&mut next);
+            (next, result)
+        })
+    }
+
+    /// Set fork inheritance while the child is still unpublished. # C: O(1)
+    pub(crate) fn inherit_selinux_label(&mut self, label: crate::selinux_label::TaskLabel) {
+        let _ = self.selinux_label.replace_exclusive(label);
+    }
 }
 
 impl Deref for Task {

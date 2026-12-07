@@ -29,12 +29,12 @@ fn current_user_ns() -> Option<namespace_identity::NamespacePin> {
 /// own label, which is the label those contexts genuinely act under. # C: O(1)
 fn current_selinux_sid() -> selinux::sidtab::Sid {
     sched::live::current().map_or_else(selinux_runtime::label::kernel_sid,
-                                       |c| c.security.selinux_label.lock().sid)
+                                       |c| c.security.selinux_label_snapshot().sid)
 }
 
 /// Label the running thread staged for the next file it creates. # C: O(1)
 fn current_fscreate_sid() -> Option<selinux::sidtab::Sid> {
-    sched::live::current().and_then(|c| c.security.selinux_label.lock().fscreate)
+    sched::live::current().and_then(|c| c.security.selinux_label_snapshot().fscreate)
 }
 
 /// Landlock's filesystem admission provider in the common LSM open chain.

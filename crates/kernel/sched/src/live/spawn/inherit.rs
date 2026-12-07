@@ -138,8 +138,8 @@ pub(crate) fn inherit_from_parent(task: &mut Task) {
     // staged for the next `execve`: that names one operation the parent was
     // about to perform, and a child that inherited it would enter a domain
     // nobody requested. The rule itself lives with the label.
-    let parent_label = *parent.security.selinux_label.lock();
-    *task.security.selinux_label.lock() = crate::selinux_label::TaskLabel::inherit(&parent_label);
+    let parent_label = parent.security.selinux_label_snapshot();
+    task.security.inherit_selinux_label(crate::selinux_label::TaskLabel::inherit(&parent_label));
 }
 
 /// Snapshot the running parent's architectural state, then give the child an

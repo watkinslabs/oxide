@@ -232,9 +232,10 @@ pub(crate) fn inode_for(data: Arc<UfData>) -> InodeRef {
 /// the bypass the sysctl exists to stop.
 /// # C: O(1)
 pub(crate) fn capable_sys_ptrace(cur: &sched::Task) -> bool {
-    cur.has_cap(sched::cap::SYS_PTRACE)
-        && cur.namespace_owner(namespace_identity::NamespaceKind::User)
-              .is_none_or(|ns| ns.is_initial())
+    let guard = sync::rcu_read_lock();
+    let initial = cur.security.creds.user_namespace_rcu(&guard).is_initial();
+    let sid = cur.security.selinux_label_rcu(&guard).sid;
+    initial && cur.has_cap_in_admission(sched::cap::SYS_PTRACE, initial, sid)
 }
 
 /// `userfaultfd(flags)` — slot 323. Returns a fresh fd.

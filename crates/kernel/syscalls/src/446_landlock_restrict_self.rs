@@ -86,10 +86,10 @@ fn tsync_error(error: sched::landlock_tsync::StartError) -> i64 {
 /// policy a later set-user-ID exec still runs under.
 /// # C: O(N_userns_depth)
 fn cap_sys_admin_in_own_user_ns(cur: &sched::Task) -> bool {
-    match cur.namespace_owner(namespace_identity::NamespaceKind::User) {
-        Some(own) => nscg::proc_ns::has_cap_for(cur, &own.pin(), sched::cap::SYS_ADMIN),
-        None => cur.has_cap(sched::cap::SYS_ADMIN),
-    }
+    let guard = sync::rcu_read_lock();
+    let initial = cur.security.creds.user_namespace_rcu(&guard).is_initial();
+    let sid = cur.security.selinux_label_rcu(&guard).sid;
+    cur.has_cap_in_admission(sched::cap::SYS_ADMIN, initial, sid)
 }
 
 /// Who is enforcing this layer, for the record that describes the domain once.
