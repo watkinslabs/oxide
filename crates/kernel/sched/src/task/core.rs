@@ -83,6 +83,11 @@ pub struct TaskCore {
     /// A request against an already sleeping task does not claim that task's
     /// unrelated wait; this distinguishes the NT refrigerator from blocking.
     pub nt_suspend_ack: AtomicBool,
+    /// Depth of system work the thread is running (`live::nt_suspend::
+    /// run_system_work`). While nonzero, the work and the native callbacks
+    /// it makes run to completion: an NT suspension holds the thread again
+    /// once the work is done, as a system APC runs in a suspended thread.
+    pub nt_system_work: AtomicU32,
     /// An ordinary wake arriving while NT-suspended is retained until resume.
     pub nt_wake_pending: AtomicBool,
     /// Stopped in a debug event's exception wait: its saved user frame is the

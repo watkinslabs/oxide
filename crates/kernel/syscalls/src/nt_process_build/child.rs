@@ -135,6 +135,8 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
     child.set_nt_peb(prepared.process.environment.peb.as_u64());
     child.set_nt_teb(prepared.process.environment.teb.as_u64());
     child.thread_group.set_nt_thread_start(prepared.process.thread_start);
+    // The native side runs first and enters the runtime through `START`.
+    child.nt_native_thread.begin_start();
     crate::nt_process_create::identity::publish(&child, crate::nt_process_naming::comm_of(identity.image_path), identity.host_path, identity.command);
     runtime.install(&child.thread_group);
     // The child joins its parent's station and desktop before publication. A

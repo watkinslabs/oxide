@@ -268,6 +268,9 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     // wrong persona.
     child.security.personality.store(cur.security.personality.load(Ordering::Acquire), Ordering::Release);
     child.set_nt_personality(cur.is_nt_personality());
+    // A thread the native side creates is started by it: no NT suspension
+    // holds it until it enters PE (`Attachment::starting`).
+    if cur.is_nt_personality() { child.nt_native_thread.begin_start(); }
     // Linux `rseq_fork`: a CLONE_VM child (a thread) starts unregistered and
     // its libc registers a fresh area; a non-CLONE_VM child (fork) INHERITS
     // the registration, because its copied address space still holds the same

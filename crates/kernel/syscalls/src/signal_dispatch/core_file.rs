@@ -34,7 +34,7 @@ pub(crate) fn open(path: &str, suid_safe: bool) -> Option<(vfs::FileRef, u32)> {
         ::fs::inotify::check_open_perm(&inode).ok()?;
         let user_ns = cur.namespace_owner(namespace_identity::NamespaceKind::User)?;
         let fcred = vfs::FileCred::new(cred.clone(), user_ns, cur.security.creds.cap_effective.load(Ordering::Acquire))
-            .with_security(cur.security.landlock_domain.lock().clone());
+            .with_security(cur.security.landlock_domain());
         let f = vfs::file::open_file_path(&path, flags, fcred, None).ok()?;
         f.set_landlock_access(allowed);
         f.set_created();

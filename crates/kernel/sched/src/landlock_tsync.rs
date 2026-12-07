@@ -147,7 +147,7 @@ pub fn restrict_siblings(cur: &Task, domain: Option<Arc<Domain>>,
 
     discovery?;
     if let Some(domain) = txn.domain.as_ref() {
-        *cur.security.landlock_domain.lock() = Some(Arc::clone(domain));
+        cur.security.replace_landlock_domain(Some(Arc::clone(domain)));
     }
     if txn.set_no_new_privs { cur.security.no_new_privs.store(true, Ordering::Release); }
     Ok(())
@@ -167,7 +167,7 @@ impl crate::task_work::Callback for Transaction {
             }
             if self.phase.load(Ordering::Acquire) == COMMIT {
                 if let Some(domain) = self.domain.as_ref() {
-                    *task.security.landlock_domain.lock() = Some(Arc::clone(domain));
+                    task.security.replace_landlock_domain(Some(Arc::clone(domain)));
                 }
                 if self.set_no_new_privs { task.security.no_new_privs.store(true, Ordering::Release); }
             }

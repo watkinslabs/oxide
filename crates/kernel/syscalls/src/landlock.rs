@@ -80,14 +80,14 @@ pub fn rule_target_fd(f: &vfs::FileRef) -> ::landlock::abi::RuleTargetFd {
 /// The calling thread's enforced domain, or `None` when unconfined.
 /// # C: O(1)
 pub fn current_domain() -> Option<Arc<Domain>> {
-    sched::live::current().and_then(|c| c.security.landlock_domain.lock().clone())
+    sched::live::current().and_then(|c| c.security.landlock_domain())
 }
 
 /// Install a deeper domain on the calling thread.
 /// # C: O(1)
 pub fn set_current_domain(d: Arc<Domain>) -> Result<(), Errno> {
     let cur = sched::live::current().ok_or(Errno::Esrch)?;
-    *cur.security.landlock_domain.lock() = Some(d);
+    cur.security.replace_landlock_domain(Some(d));
     Ok(())
 }
 

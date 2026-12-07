@@ -69,7 +69,7 @@ impl<'a> SendContext<'a> {
     /// domain is snapshotted once so every message of a batch is judged against
     /// the policy the call started under. # C: O(1)
     pub fn new(task: &'a sched::Task) -> Self {
-        Self { task, sandbox: task.security.landlock_domain.lock().clone() }
+        Self { task, sandbox: task.security.landlock_domain() }
     }
 
     /// Build a sender context with an explicit sandbox snapshot. # C: O(1)
