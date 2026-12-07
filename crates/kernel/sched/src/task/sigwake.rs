@@ -153,19 +153,21 @@ impl WaitOutcome {
 /// ```
 ///
 /// `signal_pending(p)` is [`Task::deliverable_signals`], the `sig_ignored`-
-/// filtered set. `__fatal_signal_pending` is SIGKILL ONLY
-/// — not SIGSTOP, which stops rather than kills, so
-/// a killable sleeper must stay asleep across a job-control stop.
+/// filtered set, or fake-signal work. `__fatal_signal_pending` is SIGKILL
+/// ONLY — not SIGSTOP, which stops rather than kills, so a killable sleeper
+/// must stay asleep across a job-control stop — and is tested whatever fake
+/// work is also pending. A native NT thread's pending termination is fatal
+/// for that thread alike: the terminated thread leaves every wait,
+/// synchronous I/O included, to run it on its return to user mode.
 /// # C: O(N_sig)
 pub fn signal_pending_state(task: &Task, state: WaitState) -> bool {
     if matches!(state, WaitState::Uninterruptible) { return false; }
-    if task.fake_signal_pending() { return matches!(state, WaitState::Interruptible); }
     let deliverable = task.deliverable_signals();
-    if deliverable == 0 { return false; }
+    let fatal = deliverable & Signum::Sigkill.bit() != 0 || task.nt_native_thread.pending_termination().is_some();
     match state {
         WaitState::Uninterruptible => false,
-        WaitState::Interruptible => true,
-        WaitState::Killable => deliverable & Signum::Sigkill.bit() != 0,
+        WaitState::Interruptible => fatal || deliverable != 0 || task.fake_signal_pending(),
+        WaitState::Killable => fatal,
     }
 }
 
@@ -200,6 +202,35 @@ mod tests {
     }
 
     fn raise(t: &Task, sig: Signum) { t.sigpending.fetch_or(sig.bit(), Ordering::Release); }
+
+    /// Task work queued beside a SIGKILL (a termination kick) must not hide
+    /// the fatal signal from a killable sleeper.
+    #[test]
+    fn fake_work_does_not_mask_a_fatal_signal() {
+        let t = task();
+        t.set_worker_notify();
+        raise(&t, Signum::Sigkill);
+        assert!(signal_pending_state(&t, WaitState::Killable));
+        assert!(signal_pending_state(&t, WaitState::Interruptible));
+        assert!(!signal_pending_state(&t, WaitState::Uninterruptible));
+    }
+
+    /// A native NT thread's pending termination ends a killable wait (a
+    /// synchronous pipe read), as a fatal signal does.
+    #[test]
+    fn a_pending_nt_termination_is_fatal_for_its_thread() {
+        let t = task();
+        assert!(!signal_pending_state(&t, WaitState::Killable));
+        {
+            let mut state = t.nt_native_thread.lock();
+            state.child = Some(crate::nt_native_thread::Child { creator: 1, generation: 1, phase: crate::nt_native_thread::Phase::Running,
+                stack: 0x10000, size: 0x10000, start: 0x40_0000, parameter: 0, system: false });
+            assert!(state.request_termination(0xc000_0005));
+        }
+        assert!(signal_pending_state(&t, WaitState::Killable));
+        assert!(signal_pending_state(&t, WaitState::Interruptible));
+        assert!(!signal_pending_state(&t, WaitState::Uninterruptible));
+    }
 
     #[test]
     fn empty_pending_set_keeps_sleeping() {
