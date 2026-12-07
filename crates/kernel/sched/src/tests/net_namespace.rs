@@ -11,8 +11,12 @@ static EXIT_TASK: AtomicPtr<Task> = AtomicPtr::new(ptr::null_mut());
 static DROP_STATE: AtomicU8 = AtomicU8::new(u8::MAX);
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-fn test_lock() -> MutexGuard<'static, ()> {
-    TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// `mark_done` takes the scheduler's terminal path, which branches on whether a
+/// runqueue is installed: hold the hosted global lock (taken first) so a
+/// runqueue-installing test cannot appear or vanish mid-call.
+fn test_lock() -> (super::common::HostedGuard, MutexGuard<'static, ()>) {
+    let hosted = super::common::hosted_global_test_lock();
+    (hosted, TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
 fn install_callback() { install_final_drop_callback(observe_final_drop).unwrap(); }

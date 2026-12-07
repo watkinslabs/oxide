@@ -58,7 +58,7 @@ fn killed(task: &Arc<Task>) -> bool {
 
 /// Reset every global this file touches, so one test cannot see another's
 /// registry or managed-page total.
-fn fixture() -> std::sync::MutexGuard<'static, ()> {
+fn fixture() -> crate::tests::common::HostedGuard {
     let guard = registry_test_lock();
     crate::registry::clear_for_tests();
     install_managed_pages(TOTAL_PAGES);

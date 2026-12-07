@@ -11,6 +11,7 @@ fn update(class: SchedClass, policy: u32, deadline: Option<DlParams>) -> SchedUp
 
 #[test]
 fn queue_move_truth_table_matches_scheduler_class_rekey_rules() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let fifo = Task::new(1, "fifo", SchedClass::Rt { prio: 40, policy: SchedPolicy::Fifo });
     assert!(!fifo.sched_update_moves_queue(update(
         SchedClass::Rt { prio: 40, policy: SchedPolicy::Rr }, super::SCHED_RR, None)),

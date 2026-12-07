@@ -7,6 +7,7 @@ use super::*;
 /// elements are still invalid below a directory.
 #[test]
 fn names_below_the_socket_device_resolve_to_the_device() {
+    let _ns = namespace_test_lock();
     let device = lookup_object(AFD_DEVICE, NtObjectType::Device).unwrap();
     for name in ["\\Device\\Afd\\", "\\Device\\Afd\\Endpoint", "\\Device\\Afd\\foobar", "\\device\\afd\\deadbeef", "\\Device\\Afd\\a\\\\b\\"] {
         assert!(resolve_symbolic_links(name).is_ok_and(|path| path.eq_ignore_ascii_case(AFD_DEVICE)), "{name}");

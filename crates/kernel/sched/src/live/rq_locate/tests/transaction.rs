@@ -19,6 +19,7 @@ fn rt_update(prio: u8) -> crate::SchedUpdate {
 
 #[test]
 fn rejected_queued_policy_update_preserves_owner_and_rt_order() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let peer = Arc::new(Task::new(90, "peer", rt(30)));
     let changed = Arc::new(Task::new(91, "changed", rt(30)));
@@ -44,6 +45,7 @@ fn rejected_queued_policy_update_preserves_owner_and_rt_order() {
 
 #[test]
 fn positive_control_entering_sched_change_reorders_the_rt_tail() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let peer = Arc::new(Task::new(92, "peer", rt(30)));
     let changed = Arc::new(Task::new(93, "changed", rt(30)));
@@ -61,6 +63,7 @@ fn positive_control_entering_sched_change_reorders_the_rt_tail() {
 
 #[test]
 fn sched_change_unwind_restores_exact_queued_owner() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let changed = Arc::new(Task::new(94, "changed", rt(30)));
     let peer = Arc::new(Task::new(95, "peer", rt(30)));
@@ -87,6 +90,7 @@ fn sched_change_unwind_restores_exact_queued_owner() {
 
 #[test]
 fn policy_commit_after_migration_rekeys_only_the_destination_rq() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[CALLER_CPU, REMOTE_CPU]);
     let changed = normal_task(100);
     let peer = Arc::new(Task::new(101, "peer", rt(50)));
@@ -126,6 +130,7 @@ fn policy_commit_after_migration_rekeys_only_the_destination_rq() {
 
 #[test]
 fn pi_waiter_promotion_rekeys_real_rq_and_preempts_current() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let current = normal_task(102);
     current.cpu.store(REMOTE_CPU as u16, Ordering::Release);
@@ -164,6 +169,7 @@ fn pi_waiter_promotion_rekeys_real_rq_and_preempts_current() {
 
 #[test]
 fn positive_control_effective_store_without_rekey_is_visible_in_real_rq() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Cpus::new(&[REMOTE_CPU]);
     let peer = Arc::new(Task::new(106, "peer", rt(50)));
     let owner = normal_task(107);

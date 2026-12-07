@@ -408,6 +408,10 @@ def image_build_env(base=None):
     if profile not in ("release", "debug"):
         raise ValueError("OXIDE_WINE_PROFILE must be release or debug")
     build_env["OXIDE_WINE_PROFILE"] = profile
+    # The root disk is always staged through xtask's content-keyed finalized-rootfs
+    # cache (tools/rootfs-cache-key.py); an existing namespace image is never reused
+    # on its own, it may predate the guest userspace the kernel expects (KI-2021).
+    build_env.pop("OXIDE_SKIP_ROOTFS", None)
     return build_env
 
 
@@ -424,9 +428,6 @@ def prepare_image():
     global WIN32U_ORDINALS
     build_env = image_build_env()
     cached_root = ROOT / "target" / "builds" / BUILD_ID / "root-x86_64.img"
-    if cached_root.is_file() and os.environ.get("OXIDE_REBUILD_ROOTFS", "0") != "1":
-        verify_image_wine_profile(cached_root, build_env["OXIDE_WINE_PROFILE"])
-        build_env["OXIDE_SKIP_ROOTFS"] = "1"
     if os.environ.get("OXIDE_REBUILD_SOURCE_IMAGE", "0") == "1":
         with QEMU_LOG.open("wb") as log:
             result = subprocess.run(["make", "gnome-x86_64"], cwd=IMAGES, env=build_env,

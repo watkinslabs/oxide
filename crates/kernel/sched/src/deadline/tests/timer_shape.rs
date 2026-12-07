@@ -48,6 +48,8 @@ fn arming_each_deadline_timer_reprograms_the_local_oneshot() {
 
 #[test]
 fn a_stamp_without_reprogramming_is_the_hardware_positive_control() {
+    // Resets the shared program counter the arming test reads.
+    let _guard = crate::tests::common::hosted_global_test_lock();
     let task = Task::new(712, "stamp-only", SchedClass::Deadline);
     PROGRAM_CALLS.store(0, Ordering::Relaxed);
     task.sched.dl.set_replenish_at(9 * MS);

@@ -280,6 +280,8 @@ pub unsafe fn global_for(cpu: u32) -> Option<&'static Runqueue> {
 pub unsafe fn install_global(mut rq: Runqueue) {
     let cpu = this_cpu();
     assert!(cpu < MAX_CPUS, "crate::install_global cpu out of range");
+    #[cfg(test)]
+    assert!(crate::tests::common::hosted_global_test_lock_held(), "hosted install_global without the global test lock");
     crate::task_group::publish_cpu(|groups, present| {
         rq.inner.get_mut().cfs.reconcile_groups(groups, present);
         // SAFETY: see static-level comment; this CPU is the sole writer for its slot.

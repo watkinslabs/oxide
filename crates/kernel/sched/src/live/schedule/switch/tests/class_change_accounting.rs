@@ -66,6 +66,7 @@ fn dl_left(task: &Task) -> i64 { task.sched.dl.sched().runtime }
 
 #[test]
 fn deadline_to_fair_next_pass_charges_only_the_new_interval_once() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let (task, rq) = running(9_101, SchedClass::Deadline);
     install_dl(&task);
     task.sched.dl.set_exec_start(START);
@@ -86,6 +87,7 @@ fn deadline_to_fair_next_pass_charges_only_the_new_interval_once() {
 
 #[test]
 fn deadline_to_rt_next_pass_charges_only_the_new_interval_once() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let (task, rq) = running(9_102, SchedClass::Deadline);
     install_dl(&task);
     task.sched.dl.set_exec_start(START);
@@ -106,6 +108,7 @@ fn deadline_to_rt_next_pass_charges_only_the_new_interval_once() {
 
 #[test]
 fn fair_to_deadline_next_pass_charges_only_the_new_interval_once() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let (task, rq) = running(9_103, SchedClass::Normal { weight: 1_024 });
     task.sched.se.exec_start.store(START, Ordering::Release);
 
@@ -125,6 +128,7 @@ fn fair_to_deadline_next_pass_charges_only_the_new_interval_once() {
 
 #[test]
 fn rt_to_deadline_next_pass_charges_only_the_new_interval_once() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let (task, rq) = running(9_104,
         SchedClass::Rt { prio: 20, policy: SchedPolicy::Fifo });
     task.sched.se.exec_start.store(START, Ordering::Release);
