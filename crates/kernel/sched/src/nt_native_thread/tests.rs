@@ -113,3 +113,39 @@ fn exit_releases_the_stack_the_teb_names_not_the_created_one() {
     assert_eq!(c.exit_stack(0x20000), ExitStack::Allocation(0x20000), "just past the created stack");
     assert_eq!(c.exit_stack(0), ExitStack::None);
 }
+
+/// `START` resumes only the initial thread still in its native start, at
+/// the runtime's thunk with the startup record one return slot above the
+/// stack pointer: a second start, an attached thread, a process without
+/// runtime entries, or a malformed entry is refused.
+#[test]
+fn start_is_admitted_once_at_the_start_entry_form() {
+    const THUNK: u64 = 0x1_7000_1000;
+    const RECORD: u64 = 0x7fff_0000_0f00;
+    let stack = RECORD - crate::nt_exception::thread_context::START_RETURN_SLOT;
+    assert!(start_admitted(true, false, Some(THUNK), THUNK, stack, RECORD));
+    assert!(!start_admitted(false, false, Some(THUNK), THUNK, stack, RECORD), "the start already ended");
+    assert!(!start_admitted(true, true, Some(THUNK), THUNK, stack, RECORD), "an attached thread enters through ENTER");
+    assert!(!start_admitted(true, false, None, THUNK, stack, RECORD), "no runtime entries recorded");
+    assert!(!start_admitted(true, false, Some(THUNK), THUNK + 4, stack, RECORD), "not the thunk");
+    assert!(!start_admitted(true, false, Some(THUNK), THUNK, stack - 8, RECORD), "stack not one slot below the record");
+    assert!(!start_admitted(true, false, Some(THUNK), THUNK, RECORD, RECORD + 8), "misaligned record");
+}
+
+/// The native start ends once, by PE entry or exit, and wakes the creator
+/// waiting for it; a thread that never began one has nothing to wait for.
+#[test]
+fn the_native_start_ends_once_and_releases_its_creator() {
+    let task = alloc::sync::Arc::new(Task::new(706, "native-start", SchedClass::Normal { weight: 1024 }));
+    assert!(!task.nt_native_thread.starting());
+    // SAFETY: test context with no lock held; the start is already over.
+    assert!(unsafe { task.nt_native_thread.wait_started() }, "nothing to wait for");
+    task.nt_native_thread.begin_start();
+    assert!(task.nt_native_thread.starting());
+    task.nt_native_thread.finish_start();
+    assert!(!task.nt_native_thread.starting());
+    task.nt_native_thread.finish_start();
+    assert!(!task.nt_native_thread.starting());
+    // SAFETY: as above.
+    assert!(unsafe { task.nt_native_thread.wait_started() });
+}

@@ -261,7 +261,7 @@ unsafe fn exit_to_user_mode_loop_slow(
         }
         // Linux `get_signal()` clears TIF_NOTIFY_SIGNAL and runs task_work
         // before it dequeues an ordinary signal.
-        if want_notify { if let Some(task) = current { sched::task_work::run(task); } }
+        if want_notify { if let Some(task) = current { sched::live::nt_suspend::run_system_work(task); } }
         if want_freeze {
             // SAFETY: this is the return-to-user safe point, after the entry
             // path released its locks and enabled interrupts.

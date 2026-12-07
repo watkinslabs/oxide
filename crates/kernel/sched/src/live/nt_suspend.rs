@@ -90,6 +90,30 @@ pub fn add_system_work<T: crate::task_work::Callback + 'static>(task: &Arc<Task>
     Ok(())
 }
 
+/// Run `task`'s queued work as system work: its native callbacks (a thread
+/// creation through the native factory) run to completion while the thread
+/// stays NT-suspended (`Task::nt_suspend_deferred`). # C: O(work)
+pub fn run_system_work(task: &Task) { as_system_work(task, || crate::task_work::run(task)); }
+
+/// Run `work` as `task`'s system work (`run_system_work`). # C: O(work)
+fn as_system_work<R>(task: &Task, work: impl FnOnce() -> R) -> R {
+    task.nt_system_work.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+    let result = work();
+    task.nt_system_work.fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+    result
+}
+
+/// The thread of a process that runs a creation on its behalf (a thread
+/// created by another process): an NT thread (not a system thread, not one
+/// its native side is still starting) that no suspension holds, else the
+/// first NT thread, which runs it as system work while suspended; `live`
+/// in thread order. `None` when the process has no NT thread. # C: O(N)
+pub fn creation_runner(live: &[Arc<Task>]) -> Option<Arc<Task>> {
+    let mut threads = live.iter().filter(|task| !task.nt_native_thread.lock().system_thread() && !task.nt_native_thread.starting());
+    let first = threads.clone().next();
+    threads.find(|task| !task.nt_suspend_requested()).or(first).cloned()
+}
+
 /// What the checkpoint does once its sleep is published.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckpointStep {
@@ -136,7 +160,7 @@ pub unsafe fn suspend_current_if_requested() -> bool {
             CheckpointStep::RunWork => {
                 cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
                 let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable);
-                crate::task_work::run(cur);
+                run_system_work(cur);
             }
             CheckpointStep::Park => {
                 // SAFETY: the task published its off-rq state at this safe checkpoint.
@@ -196,6 +220,56 @@ mod tests {
         assert_eq!(leader.nt_own_suspend_count(), 0);
         while leader.nt_suspend().is_ok() {}
         assert_eq!(suspend_process_threads(leader.tid, true), Err(()), "a member at its limit reports the overflow");
+    }
+
+    fn task(tid: u32, name: &'static str) -> Arc<Task> { Arc::new(Task::new(tid, name, crate::SchedClass::Normal { weight: 1024 })) }
+
+    /// A thread its native side is starting is held by no suspension, own
+    /// or process, and its wakes go through: the native start runs to the
+    /// PE entry, where the suspension then holds it.
+    #[test]
+    fn a_native_start_is_not_held_by_a_suspension() {
+        let thread = task(98_440, "nt-starting");
+        thread.nt_native_thread.begin_start();
+        assert_eq!(thread.nt_suspend(), Ok(0));
+        thread.thread_group.nt_process_suspend.store(1, core::sync::atomic::Ordering::Release);
+        assert!(!thread.nt_suspend_requested());
+        thread.set_sleep_state(crate::WaitState::Interruptible);
+        assert!(thread.claim_wake(), "a native wait in the start is woken");
+        thread.nt_native_thread.finish_start();
+        assert!(thread.nt_suspend_requested(), "held from its PE entry on");
+    }
+
+    /// System work (a creation through the native factory) runs with its
+    /// callbacks unheld by the thread's suspension, which holds it again
+    /// once the work is done.
+    #[test]
+    fn system_work_runs_unheld_and_the_suspension_resumes_after() {
+        let thread = task(98_441, "nt-system-work");
+        assert_eq!(thread.nt_suspend(), Ok(0));
+        assert!(!as_system_work(&thread, || thread.nt_suspend_requested()), "not held while it runs");
+        assert!(!as_system_work(&thread, || as_system_work(&thread, || thread.nt_suspend_requested())), "nested");
+        assert!(thread.nt_suspend_requested());
+    }
+
+    /// A creation for another process runs on an NT thread: an unsuspended
+    /// one first, else the first suspended one, never a system thread or a
+    /// thread its native side is still starting (a native helper).
+    #[test]
+    fn a_creation_runs_on_an_nt_thread() {
+        let main = task(98_442, "nt-main");
+        let helper = task(98_443, "nt-helper");
+        let other = task(98_444, "nt-other");
+        let system = task(98_445, "nt-system");
+        helper.nt_native_thread.begin_start();
+        system.nt_native_thread.lock().child = Some(crate::nt_native_thread::Child { creator: 1, generation: 1,
+            phase: crate::nt_native_thread::Phase::Running, stack: 0, size: 0, start: 0, parameter: 0, system: true });
+        for thread in [&main, &other] { assert_eq!(thread.nt_suspend(), Ok(0)); }
+        let pick = |live: &[&Arc<Task>]| creation_runner(&live.iter().map(|t| Arc::clone(t)).collect::<alloc::vec::Vec<_>>()).map(|t| t.tid);
+        assert_eq!(pick(&[&helper, &system, &main, &other]), Some(main.tid), "all NT threads suspended: the first");
+        let _ = other.nt_resume();
+        assert_eq!(pick(&[&helper, &system, &main, &other]), Some(other.tid), "an unsuspended NT thread first");
+        assert_eq!(pick(&[&helper, &system]), None, "no NT thread");
     }
 
     #[test]

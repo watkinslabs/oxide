@@ -180,7 +180,13 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         crate::nt_debug_object::startup_events(&child.thread_group);
     }
     if policy::initial_thread_suspended(c.process_flags as u32, c.thread_flags as u32) { let _ = child.nt_suspend(); }
-    else if !child.nt_suspend_requested() { sched::live::wake_new_task(&child); }
+    // The child's native side starts it even when suspended: a suspension
+    // holds it at its start entry, the context its startup record. The
+    // creation completes there, as the reference's waits for the child's
+    // process initialisation.
+    sched::live::wake_new_task(&child);
+    // SAFETY: process context of this service, no lock held.
+    let _ = unsafe { child.nt_native_thread.wait_started() };
     SUCCESS
 }
 
