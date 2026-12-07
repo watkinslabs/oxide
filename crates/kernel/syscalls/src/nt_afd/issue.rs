@@ -70,19 +70,22 @@ impl Call<'_> {
         owner.blocking = self.synchronous();
         let op = SockOp::new(owner, deadline_ns, deadline_status, body(reporter));
         self.socket.queue(queue, Arc::clone(&op));
-        super::pump::kick(&self.socket);
-        self.wait(&self.socket, &op, &retired)
+        if sched::nt_object::socket::handoff::attempted_in_request(queue) { super::pump::kick(&self.socket); }
+        else { super::pump::defer(&self.socket); }
+        self.wait(&self.socket, &op, &retired, Some(queue))
     }
 
     /// Hold an already built operation (one queued on several sockets). # Sleeps: yes (synchronous handles)
     pub fn wait_for(&self, on: &Arc<NtSocket>, op: &Arc<SockOp>, retired: &Arc<Spinlock<Option<u32>, SlotLock>>) -> u64 {
         super::pump::kick(on);
-        self.wait(on, op, retired)
+        self.wait(on, op, retired, None)
     }
 
-    fn wait(&self, on: &Arc<NtSocket>, op: &Arc<SockOp>, retired: &Arc<Spinlock<Option<u32>, SlotLock>>) -> u64 {
-        use sched::nt_object::socket::handoff::{handoff, Handoff};
-        if let Handoff::Return(status) = handoff(*retired.lock(), self.synchronous()) { return u64::from(status); }
+    fn wait(&self, on: &Arc<NtSocket>, op: &Arc<SockOp>, retired: &Arc<Spinlock<Option<u32>, SlotLock>>, queue: Option<Queue>) -> u64 {
+        use sched::nt_object::socket::handoff::{handoff, retired_at_handoff, Handoff};
+        let seen = *retired.lock();
+        let seen = match queue { Some(queue) => retired_at_handoff(queue, seen), None => seen };
+        if let Handoff::Return(status) = handoff(seen, self.synchronous()) { return u64::from(status); }
         let alertable = self.options() & FILE_SYNCHRONOUS_IO_ALERT != 0;
         // SAFETY: native NT service in process context; no socket lock is held here.
         match unsafe { on.wait_retired(|| retired.lock().is_some(), alertable.then_some(&self.cur.nt_apc_queue), 0) } {

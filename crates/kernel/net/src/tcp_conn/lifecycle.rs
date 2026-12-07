@@ -259,7 +259,14 @@ impl TcpConn {
         self.orphan = true;
         self.rcv_shutdown = true;
         match self.state {
-            TcpState::SynSent | TcpState::SynRecv => {
+            // Closing an unsynchronized active open sends nothing: the peer
+            // holds no state for it, and a SYN-ACK still in flight draws the
+            // no-socket reset.
+            TcpState::SynSent => {
+                self.state = TcpState::Closed;
+                Vec::new()
+            }
+            TcpState::SynRecv => {
                 let seg = self.build_segment(flags::RST, &[]);
                 self.state = TcpState::Closed;
                 alloc::vec![seg]

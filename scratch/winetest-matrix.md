@@ -404,3 +404,14 @@ Same knobs as B4014 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | kernel32:debugger | timeout, 0 failed | timeout at 757 | timeout, 29 failed | pass | crash_and_winedbg and crash_and_debug: the AeDebug debugger child never releases the crashing child, even without attach (KI-1883 open) |
 | kernel32:sync | ran to end, 3 failed | 3 failed | 3 failed | 2 failed | unchanged |
 | ntdll:exception | 11 failed lines, exit 0 | exit 0 | exit 0 | exit 5 | unchanged; 3204-3207 debug registers (KI-1989) |
+
+## B4019 TCP connect semantics (KI-1984, KI-1985, KI-1980, KI-1964, KI-1986), 2026-12-07
+
+Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused from B4015 run2, WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server); before = B4015 run2. Boot `run1` = 689f8b49e (socket-level connect state, UDP6 connect source, queued AFD connect left to the pump, SYN-SENT close silent); boot `run2` = + 4efd790aa (queued connect hands off pending) faulted in the kernel before any unit ran (#DF in context switch, KI-2000). Logs `/home/nd/oxide/lane-scratch/B4019/run1`, `/home/nd/oxide/lane-scratch/B4019/run2`.
+
+| unit | B4015 run2 | run1 | baseline | note |
+|---|---|---|---|---|
+| ws2_32:sock | timeout at sock.c:9037, 788 failed | timeout at sock.c:13588, 810 failed | pass | 9037 (KI-1984), 8865/8988 (KI-1985) pass; 8892 still sync (race closed by 4efd790aa, not booted); newly reached 10994-13588 (KI-1997); clusters filed KI-1991..1996; one do_test wait at 1169 (KI-1998) |
+| ws2_32:afd | fail, 25 failed | fail, 32 failed | pass | not triaged here (KI-1966) |
+| rpcrt4:server | pass (tcp_basic child Exception 1722) | crash, exit 0x6be after server.c:2591 | pass | tcp_basic child passes 168 checks (KI-1964 fixed); later crash KI-1999 |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |

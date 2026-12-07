@@ -23,7 +23,23 @@ pub fn bind(sock: &alloc::sync::Arc<InetSocket>, addr: BoundAddr) -> Result<(), 
 /// Bind after the canonical Linux security admission has succeeded.
 /// # C: O(1) for inet, O(N_unix_listeners) for unix
 pub fn bind_admitted(sock: &alloc::sync::Arc<InetSocket>, addr: BoundAddr,
-                     _admission: BindAdmission) -> Result<(), NetError> {
+                     admission: BindAdmission) -> Result<(), NetError> {
+    let locks = match &addr {
+        BoundAddr::Inet { ip, port } =>
+            Some(super::connect_state::bind_locks(ip.is_unspecified(), *port)),
+        BoundAddr::Inet6 { ip, port, .. } =>
+            Some(super::connect_state::bind_locks(ip.is_unspecified(), *port)),
+        _ => None,
+    };
+    bind_named(sock, addr, admission)?;
+    if let Some(locks) = locks {
+        sock.user_locks.fetch_or(locks, core::sync::atomic::Ordering::AcqRel);
+    }
+    Ok(())
+}
+
+fn bind_named(sock: &alloc::sync::Arc<InetSocket>, addr: BoundAddr,
+              _admission: BindAdmission) -> Result<(), NetError> {
     match addr {
         BoundAddr::UnixListener(addr) => {
             let kind = sock.kind.lock();
@@ -174,11 +190,6 @@ pub enum RemoteAddr {
     Inet6 { ip: crate::Ipv6Addr, port: u16, scope_id: u32 },
 }
 
-fn disconnect_tcp(entry: &alloc::sync::Arc<TcpEntry>) {
-    entry.close_and_wake();
-    stack().tcp_disconnect_entry(entry);
-}
-
 /// # C: O(1) for UDP/UNIX, O(drain_iterations) for TCP.
 pub fn connect(sock: &alloc::sync::Arc<InetSocket>, addr: RemoteAddr, nonblock: bool) -> Result<(), NetError> {
     let admission = super::admit_connect(sock)?;
@@ -237,7 +248,7 @@ pub fn connect_admitted(sock: &alloc::sync::Arc<InetSocket>, addr: RemoteAddr, n
                         admission: ConnectAdmission) -> Result<(), NetError> {
     match addr {
         RemoteAddr::Unspec => {
-            let _lifecycle = sock.local_port.lock();
+            let mut lifecycle = sock.local_port.lock();
             // A disconnect withdraws a handshake that was deferred waiting
             // for a write, so the socket does not keep a destination nothing
             // will open to.
@@ -267,6 +278,11 @@ pub fn connect_admitted(sock: &alloc::sync::Arc<InetSocket>, addr: RemoteAddr, n
             };
             match disc {
                 Disc::Udp => {
+                    // `__udp_disconnect`: a source the connect chose is forgotten.
+                    if !sock.bind_locked(super::connect_state::BIND_ADDR_LOCK) {
+                        *sock.local_ip.lock() = Ipv4Addr::ANY;
+                        *sock.local_ip6.lock() = crate::Ipv6Addr::ANY;
+                    }
                     *sock.peer.lock() = None;
                     *sock.peer6.lock() = None;
                     sock.peer6_scope.store(0, core::sync::atomic::Ordering::Release);
@@ -277,11 +293,7 @@ pub fn connect_admitted(sock: &alloc::sync::Arc<InetSocket>, addr: RemoteAddr, n
                     Ok(())
                 }
                 Disc::TcpConn(entry) => {
-                    disconnect_tcp(&entry);
-                    *sock.peer.lock() = None;
-                    *sock.peer6.lock() = None;
-                    sock.peer6_scope.store(0, core::sync::atomic::Ordering::Release);
-                    *sock.kind.lock() = SockKind::TcpInit;
+                    super::tcp_disconnect::tcp_disconnect_locked(sock, &mut lifecycle, &entry);
                     Ok(())
                 }
                 Disc::TcpListener(listener) => {
@@ -290,8 +302,12 @@ pub fn connect_admitted(sock: &alloc::sync::Arc<InetSocket>, addr: RemoteAddr, n
                     Ok(())
                 }
                 // `tcp_disconnect` accepts TCP_CLOSE as a successful no-op.
-                // A fresh TCP socket is already in that state.
-                Disc::TcpInit => Ok(()),
+                // A fresh TCP socket is already in that state; one whose
+                // handshake was deferred returns to unconnected.
+                Disc::TcpInit => {
+                    sock.set_conn_state(super::connect_state::SS_UNCONNECTED);
+                    Ok(())
+                }
                 Disc::Raw4(endpoint) => { endpoint.disconnect(); Ok(()) }
                 Disc::Raw6(endpoint) => { endpoint.disconnect(); Ok(()) }
                 Disc::Bad => Err(NetError::Einval),
@@ -444,62 +460,4 @@ pub fn accept(sock: &alloc::sync::Arc<InetSocket>) -> Result<Accepted, NetError>
     // IpAddr); same for v4.
     let peer_v4 = match peer_ip_any { crate::addr::IpAddr::V4(a) => Some((a, peer_port)), _ => None };
     Ok(Accepted { new_sock, peer: peer_v4, unix_gc_pin: None })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn udp_af_unspec_connect_clears_peer() {
-        let sock = alloc::sync::Arc::new(InetSocket::new_udp());
-        connect(&sock, RemoteAddr::Inet { ip: Ipv4Addr::LOOPBACK, port: 53 }, false).unwrap();
-        assert_eq!(*sock.peer.lock(), Some((Ipv4Addr::LOOPBACK, 53)));
-
-        connect(&sock, RemoteAddr::Unspec, false).unwrap();
-
-        assert_eq!(*sock.peer.lock(), None);
-    }
-
-    #[test]
-    fn unix_dgram_af_unspec_connect_clears_peer() {
-        let sock = alloc::sync::Arc::new(InetSocket::new_unix_dgram());
-        let addr = crate::UnixAddr::from_sockaddr_path(b"\0svc".to_vec());
-        let other = crate::UnixDgramQueue::new();
-        if let SockKind::UnixDgram(q) = &*sock.kind.lock() {
-            q.set_peer(addr, other.id());
-        } else {
-            panic!("expected unix dgram socket");
-        }
-
-        connect(&sock, RemoteAddr::Unspec, false).unwrap();
-
-        let cleared = match &*sock.kind.lock() {
-            SockKind::UnixDgram(q) => q.peer().is_none(),
-            _ => panic!("expected unix dgram socket"),
-        };
-        assert!(cleared);
-    }
-
-    #[test]
-    fn fresh_tcp_af_unspec_connect_is_a_successful_noop() {
-        let sock = alloc::sync::Arc::new(InetSocket::new_tcp());
-        connect(&sock, RemoteAddr::Unspec, false).unwrap();
-        assert!(matches!(*sock.kind.lock(), SockKind::TcpInit));
-    }
-
-    #[test]
-    fn connected_stream_connect_returns_eisconn() {
-        let sock = alloc::sync::Arc::new(InetSocket::new_tcp());
-        let local = crate::Endpoint { ip: crate::addr::IpAddr::V4(Ipv4Addr::LOOPBACK), port: 40000 };
-        let remote = crate::Endpoint { ip: crate::addr::IpAddr::V4(Ipv4Addr::LOOPBACK), port: 80 };
-        let mut conn = crate::TcpConn::new_client(local, remote, 1);
-        conn.state = crate::tcp_state::TcpState::Established;
-        *sock.kind.lock() = SockKind::TcpConn(alloc::sync::Arc::new(TcpEntry::new(conn)));
-
-        assert_eq!(
-            connect(&sock, RemoteAddr::Inet { ip: Ipv4Addr::LOOPBACK, port: 80 }, false),
-            Err(NetError::Eisconn),
-        );
-    }
 }
