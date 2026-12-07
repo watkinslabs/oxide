@@ -1,7 +1,7 @@
 //! Canonical Task-owned native creation/attachment state (`31n§2`).
 
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList};
 
 // All 32-bit NTSTATUS values are valid, including zero and u32::MAX.
@@ -10,12 +10,45 @@ const NO_TERMINATION: u64 = 1 << 32;
 pub struct Attachment {
     state: Spinlock<State, TaskList>,
     terminate: AtomicU64,
+    /// The native side is starting this thread and it has not entered PE:
+    /// the process's initial thread before its runtime entry, a natively
+    /// created thread before ENTER. NT suspension waits it out (`starting`).
+    starting: AtomicBool,
+    /// Creators waiting for the start to end (`wait_started`).
+    started: crate::live::WaitList,
 }
 
 impl Attachment {
     /// Create detached native state with no pending terminal request. # C: O(1)
     pub const fn new() -> Self {
-        Self { state: Spinlock::new(State::new()), terminate: AtomicU64::new(NO_TERMINATION) }
+        Self { state: Spinlock::new(State::new()), terminate: AtomicU64::new(NO_TERMINATION),
+            starting: AtomicBool::new(false), started: crate::live::WaitList::new() }
+    }
+
+    /// Mark the thread as started by its native side, before it can run.
+    /// # C: O(1)
+    pub fn begin_start(&self) { self.starting.store(true, Ordering::Release); }
+
+    /// Whether the native side is still starting the thread: it runs the
+    /// work an NT kernel does before a thread's first instruction (process
+    /// start, attachment), so an NT suspension does not hold it until it
+    /// enters PE, where its startup record is its context. # C: O(1)
+    pub fn starting(&self) -> bool { self.starting.load(Ordering::Acquire) }
+
+    /// The start ended: the thread entered PE, or is exiting without having
+    /// done so. Wakes the creators waiting in `wait_started`. # C: O(waiters)
+    pub fn finish_start(&self) {
+        if self.starting.swap(false, Ordering::AcqRel) { self.started.wake_all(); }
+    }
+
+    /// Wait until the thread's native start ended, as creation completes
+    /// once the new thread sits at its start entry. False when a fatal
+    /// signal ended the wait. # Sleeps: yes; # C: O(1) plus the wait
+    /// # SAFETY: process context of a system service, no lock held.
+    pub unsafe fn wait_started(&self) -> bool {
+        // SAFETY: forwarded caller contract; `finish_start` publishes the
+        // cleared flag before waking this list.
+        unsafe { crate::live::wait_event_killable(&self.started, || !self.starting()) == crate::WaitOutcome::Ready }
     }
 
     /// Acquire the attachment lock for state transitions. # C: O(1) uncontended
@@ -151,6 +184,16 @@ impl Guard<'_> {
         self.owner.terminate.store(NO_TERMINATION, Ordering::Release);
         Some((frame, status))
     }
+}
+
+/// Whether `START` resumes a thread at the runtime's start entry: its native
+/// start is under way, it is the process's initial thread (an attached
+/// thread enters through ENTER), the process recorded its runtime entries,
+/// and the resume has the start-entry form, so a context request before the
+/// thread runs reads and writes its startup record (`at_start_entry`). # C: O(1)
+pub fn start_admitted(starting: bool, attached: bool, init_thunk: Option<u64>, entry: u64, stack: u64, record: u64) -> bool {
+    starting && !attached
+        && init_thunk.is_some_and(|thunk| crate::nt_exception::thread_context::at_start_entry(entry, stack, record, thunk))
 }
 
 /// The task-work entry that carries a termination request to its target:

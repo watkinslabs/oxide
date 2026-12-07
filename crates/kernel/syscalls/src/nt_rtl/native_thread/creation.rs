@@ -50,8 +50,20 @@ pub(crate) fn begin(task: &Task, output: u64, start: u64, parameter: u64, stack_
     };
     let request = abi::FactoryRequest { creator: task.tid as u64, generation };
     let status = super::context::factory(entry, return_entry, request);
-    let published = task.nt_native_thread.lock().request.take().and_then(|request| request.published);
-    (status, published)
+    let request = task.nt_native_thread.lock().request.take();
+    // Creation completes with the thread at its start entry, as the
+    // reference's does: its context is then its startup record, and a
+    // suspended one waits there. The child ends its native start at ENTER,
+    // or by exiting.
+    if status == abi::SUCCESS {
+        if let Some(child) = request.and_then(|request| request.child).and_then(sched::registry::lookup) {
+            // SAFETY: process context of the creating service, no lock held.
+            // A fatal signal ends the wait; the creator is dying, the thread
+            // and its handle stand.
+            let _ = unsafe { child.nt_native_thread.wait_started() };
+        }
+    }
+    (status, request.and_then(|request| request.published))
 }
 
 /// `PsCreateSystemThread`: a running NT thread of the calling process whose
