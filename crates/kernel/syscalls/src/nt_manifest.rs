@@ -102,6 +102,11 @@ pub(crate) mod nt_atom_name;
 pub(crate) mod nt_registry_request;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
+// NtQuery(Full)AttributesFile by name.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_file_attributes;
+// NT file-name element syntax checked before every file-name lookup.
+mod nt_file_name_syntax;
 mod nt_dos_drive;
 mod nt_dos_links;
 mod nt_mount_mgr;
