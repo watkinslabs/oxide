@@ -160,11 +160,11 @@ pub struct ThreadGroup {
     /// `Arc<PidIdentity>`, not a cached number: membership, tty ownership and
     /// `/proc` share object identity, while namespace numbers are derived only
     /// at UAPI boundaries (Linux `pid_vnr`).
-    pgrp: Spinlock<Arc<PidIdentity>, TaskListClass>,
+    pgrp: crate::task::rcu_owner::RcuOwner<Arc<PidIdentity>, TaskListClass>,
     /// POSIX session identity (Linux `signal_struct::pids[PIDTYPE_SID]`).
     /// Process-wide for the same reason as `pgrp`, and likewise translated to
     /// a namespace-relative number only at a UAPI boundary.
-    session: Spinlock<Arc<PidIdentity>, TaskListClass>,
+    session: crate::task::rcu_owner::RcuOwner<Arc<PidIdentity>, TaskListClass>,
     /// Linux `signal_struct::leader` — set exactly once by `setsid(2)`. Gates
     /// the `setsid` EPERM re-entry check and the `setpgid` "target is a session
     /// leader" EPERM.
@@ -310,8 +310,8 @@ impl ThreadGroup {
     pub fn new(leader: Arc<PidIdentity>) -> Self {
         let pid = leader.tid;
         Self {
-            pgrp: Spinlock::new(Arc::clone(&leader)),
-            session: Spinlock::new(Arc::clone(&leader)),
+            pgrp: crate::task::rcu_owner::RcuOwner::new(Arc::clone(&leader)),
+            session: crate::task::rcu_owner::RcuOwner::new(Arc::clone(&leader)),
             leader,
             posix_timers: UnsafeCell::new(TimerTable::default()),
             rlimits: Spinlock::new(crate::rlimit::DEFAULT_RLIMITS),

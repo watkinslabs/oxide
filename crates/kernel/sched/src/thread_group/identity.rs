@@ -2,6 +2,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
 use namespace_identity::NamespaceRef;
+use sync::RcuReadGuard;
 
 use super::ThreadGroup;
 use crate::pid::PidIdentity;
@@ -17,13 +18,27 @@ impl ThreadGroup {
     /// This process's own aggregate accounting. # C: O(1)
     pub fn group_acct(&self) -> &super::group_acct::GroupAcct { &self.group_acct }
     /// Retain the canonical process-group identity. # C: O(1)
-    pub fn pgrp(&self) -> Arc<PidIdentity> { Arc::clone(&self.pgrp.lock()) }
+    pub fn pgrp(&self) -> Arc<PidIdentity> {
+        let guard = sync::rcu_read_lock();
+        Arc::clone(self.pgrp.read(&guard))
+    }
     /// Replace the canonical process-group identity. # C: O(1)
-    pub fn set_pgrp(&self, pgrp: Arc<PidIdentity>) { *self.pgrp.lock() = pgrp; }
+    pub fn set_pgrp(&self, pgrp: Arc<PidIdentity>) { self.pgrp.update(|_| (pgrp, ())); }
+    /// Read the process-group number inside an existing RCU section. # C: O(pid-namespace depth)
+    pub(crate) fn pgrp_nr_in_or_tid(&self, namespace: &NamespaceRef, guard: &RcuReadGuard) -> u32 {
+        self.pgrp.read(guard).nr_in_or_tid(namespace)
+    }
     /// Retain the canonical session identity. # C: O(1)
-    pub fn session(&self) -> Arc<PidIdentity> { Arc::clone(&self.session.lock()) }
+    pub fn session(&self) -> Arc<PidIdentity> {
+        let guard = sync::rcu_read_lock();
+        Arc::clone(self.session.read(&guard))
+    }
     /// Replace the canonical session identity. # C: O(1)
-    pub fn set_session(&self, session: Arc<PidIdentity>) { *self.session.lock() = session; }
+    pub fn set_session(&self, session: Arc<PidIdentity>) { self.session.update(|_| (session, ())); }
+    /// Read the session number inside an existing RCU section. # C: O(pid-namespace depth)
+    pub(crate) fn session_nr_in_or_tid(&self, namespace: &NamespaceRef, guard: &RcuReadGuard) -> u32 {
+        self.session.read(guard).nr_in_or_tid(namespace)
+    }
     /// Whether this process leads its session. # C: O(1)
     pub fn is_session_leader(&self) -> bool { self.session_leader.load(Ordering::Acquire) }
     /// Claim session leadership exactly once. # C: O(1)

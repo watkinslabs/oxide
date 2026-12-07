@@ -1,6 +1,7 @@
 use alloc::sync::Arc;
 
 use namespace_identity::{NamespaceId, NamespaceKind, NamespaceRef};
+use sync::RcuReadGuard;
 use vfs::mntns::MntNamespaceRef;
 
 use super::Task;
@@ -291,6 +292,20 @@ impl Task {
             NamespaceKind::Uts => set.uts.id(),
             NamespaceKind::Mnt | NamespaceKind::Net => unreachable!(),
         })
+    }
+
+    /// Borrow the current PID namespace inside one caller-owned RCU section. # C: O(1)
+    pub(crate) fn with_pid_namespace<R>(&self,
+        f: impl FnOnce(&NamespaceRef, &RcuReadGuard) -> R) -> R
+    {
+        let guard = sync::rcu_read_lock();
+        if let Some(set) = self.namespaces.read(&guard).as_ref() {
+            return f(&set.pid, &guard);
+        }
+        drop(guard);
+        let initial = namespace_identity::initial(NamespaceKind::Pid);
+        let guard = sync::rcu_read_lock();
+        f(&initial, &guard)
     }
 
     /// Retain one concrete non-mount namespace owner.

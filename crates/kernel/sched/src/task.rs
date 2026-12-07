@@ -55,7 +55,7 @@ mod exe_path;
 mod parent_arc;
 mod pi;
 mod proc_strings;
-mod rcu_owner;
+pub(crate) mod rcu_owner;
 mod rlimits;
 mod fd_table;
 mod mm_slot;
