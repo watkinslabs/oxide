@@ -355,7 +355,8 @@ impl TcpConn {
                 self.rsk = crate::tcp_conn::reqsk::ReqSock::default();
                 Ok(None)
             }
-            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2 => {
+            // CLOSE-WAIT still takes acknowledgements; data after the peer's FIN is not queued.
+            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2 | TcpState::CloseWait => {
                 if self.ts_enabled {
                     if let Some((tsval, _)) = crate::tcp_hdr::parse_ts_option(seg) {
                         let diff = tsval.wrapping_sub(self.ts_recent);
@@ -368,7 +369,7 @@ impl TcpConn {
                     }
                 }
                 self.snd_wnd = (hdr.window as u32) << self.rcv_wscale;
-                let payload = &seg[hdr.payload_offset()..];
+                let payload = if self.state == TcpState::CloseWait { &[][..] } else { &seg[hdr.payload_offset()..] };
                 // A segment lying entirely before the receive window is an old
                 // duplicate, and RFC 9293 §3.10.7.4 answers it with an
                 // acknowledgement rather than silence: that is how a peer

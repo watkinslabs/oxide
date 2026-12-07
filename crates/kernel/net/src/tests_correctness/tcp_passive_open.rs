@@ -206,3 +206,30 @@ fn ki1965_passive_close_delivers_tail_before_closing() {
     assert_eq!(got, data);
     assert_eq!(server.conn.lock().state, crate::tcp_state::TcpState::Closed, "the FIN's ACK closes LAST-ACK");
 }
+
+/// CLOSE-WAIT still processes acknowledgements: after the peer's FIN the
+/// connection keeps sending (the do_test echo), so its in-flight data must
+/// be acknowledged or the send buffer fills and the sender stalls for good.
+#[test]
+fn ki1965_close_wait_acknowledgements_keep_the_echo_flowing() {
+    let _domain = crate::hosted_fixture::init_net_domain();
+    let (stack, iface, lo_dev, client, server) = ki1965_pair(97);
+    assert_eq!(stack.tcp_shutdown(&client, true), Ok(false));
+    for _ in 0..3 { stack.drain_loopback(iface, &lo_dev); }
+    assert_eq!(server.conn.lock().state, crate::tcp_state::TcpState::CloseWait);
+    const TOTAL: usize = 4 * 65_536;
+    let data: Vec<u8> = (0..TOTAL).map(|i| (i % 251) as u8).collect();
+    let (mut sent, mut got, mut idle) = (0usize, Vec::new(), 0);
+    while got.len() < TOTAL && idle < 64 {
+        let before = (sent, got.len());
+        if sent < TOTAL {
+            if let Ok(n) = stack.tcp_send(&server, &data[sent..(sent + 128).min(TOTAL)], 65_536, true, false) { sent += n; }
+        }
+        stack.drain_loopback(iface, &lo_dev);
+        let _ = stack.tcp_recv_with(&client, 4096, false, |bytes| { got.extend_from_slice(bytes); Ok::<_, ()>(((), bytes.len())) });
+        stack.drain_loopback(iface, &lo_dev);
+        idle = if (sent, got.len()) == before { idle + 1 } else { 0 };
+    }
+    assert_eq!(got.len(), TOTAL, "the CLOSE-WAIT sender stalled with {} of {} sent", sent, TOTAL);
+    assert!(got == data);
+}
