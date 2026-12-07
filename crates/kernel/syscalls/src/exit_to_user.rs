@@ -123,37 +123,24 @@ fn work_flags(cur: &sched::Task) -> u32 {
 
 /// Build the native x86-64 user APC trampoline on the target's user stack.
 /// The callback is dequeued only after every user write and the saved frame
-/// rewrite succeeds, so an invalid stack cannot consume queued work.
+/// rewrite succeeds, so an invalid stack cannot consume queued work. `rax` is
+/// the value the interrupted context resumes with: a syscall's return value,
+/// which the frame's `rax` slot (the service number) does not hold.
 #[cfg(target_arch = "x86_64")]
-unsafe fn deliver_nt_apc(regs: *mut UserRegs) -> bool {
-    const FRAME_BYTES: u64 = 0xc0;
-    const SHADOW_BYTES: u64 = 0x20;
+unsafe fn deliver_nt_apc(regs: *mut UserRegs, rax: u64) -> bool {
     let Some(task) = sched::live::current() else { return false; };
     if !task.is_nt_personality() { return false; }
     let Some(apc) = task.nt_apc_queue.peek_deliverable() else { return false; };
+    // SAFETY: deliver_nt_apc's caller passes the live return-to-user frame this pass owns exclusively.
     let frame = unsafe { &mut *regs };
     if apc.routine == 0 || !uaccess::access_ok(apc.routine, 1) { return false; }
-    let Some(callback_rsp) = frame.rsp.checked_sub(FRAME_BYTES)
-        .map(|value| (value & !0xf) | 8) else { return false; };
-    if !uaccess::access_ok(callback_rsp, FRAME_BYTES as usize) { return false; }
     let Some(continuation) = crate::nt_loader_proc::support_root(&task)
         .and_then(elf_load::pe_loader::nt_support::apc_continuation) else { return false; };
-    let put = |offset: u64, value: u64| -> bool {
-        uaccess::put_user_u64(callback_rsp.checked_add(offset).unwrap_or(0), value).is_ok()
-    };
-    if !put(0, continuation) { return false; }
-    for offset in (8..SHADOW_BYTES).step_by(8) { if !put(offset, 0) { return false; } }
-    // Absolute offsets from callback_rsp; the continuation executes after RET
-    // and therefore addresses these as +0x20..+0xa8 from its RSP.
-    let saved = [
-        (0x28, frame.rax), (0x30, frame.rbx), (0x38, frame.rcx),
-        (0x40, frame.rdx), (0x48, frame.rsi), (0x50, frame.rdi),
-        (0x58, frame.r8), (0x60, frame.r9), (0x68, frame.r10),
-        (0x70, frame.r11), (0x80, frame.r12), (0x88, frame.r13),
-        (0x90, frame.r14), (0x98, frame.r15), (0xa0, frame.rbp),
-        (0xa8, frame.rip), (0xb0, frame.rsp),
-    ];
-    for (offset, value) in saved { if !put(offset, value) { return false; } }
+    let Some(callback_rsp) = crate::nt_apc_frame::callback_rsp(frame.rsp) else { return false; };
+    if !uaccess::access_ok(callback_rsp, crate::nt_apc_frame::FRAME_BYTES as usize) { return false; }
+    let image = crate::nt_apc_frame::image(continuation, [rax, frame.rbx, frame.rcx, frame.rdx, frame.rsi, frame.rdi,
+        frame.r8, frame.r9, frame.r10, frame.r12, frame.r13, frame.r14, frame.r15, frame.rbp], frame.rip, frame.rsp);
+    if uaccess::copy_to_user(callback_rsp, &image).is_err() { return false; }
     frame.rip = apc.routine;
     frame.rsp = callback_rsp;
     frame.rcx = apc.argument1;
@@ -164,7 +151,7 @@ unsafe fn deliver_nt_apc(regs: *mut UserRegs) -> bool {
 }
 
 #[cfg(target_arch = "aarch64")]
-unsafe fn deliver_nt_apc(_regs: *mut UserRegs) -> bool { false }
+unsafe fn deliver_nt_apc(_regs: *mut UserRegs, _rax: u64) -> bool { false }
 
 /// Deliver one pending Windows exception into the user dispatcher. The frame
 /// build lives in its own module; this loop only owns the decision to run it.
@@ -297,7 +284,7 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
         } else if apc_pending {
             // SAFETY: the loop owns the live user frame and runs with the
             // current task's user address space active.
-            let _ = unsafe { deliver_nt_apc(regs) };
+            let _ = unsafe { deliver_nt_apc(regs, rv as u64) };
         }
         if want_signal {
             owe_signal_arm = false;
