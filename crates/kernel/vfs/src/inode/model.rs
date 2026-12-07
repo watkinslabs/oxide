@@ -140,7 +140,10 @@ pub struct Inode {
     /// `i_crypt_info` — the canonical inode's one fscrypt-owned information
     /// slot. The filesystem supplies context I/O but cannot keep another cache.
     pub(super) i_crypt_info:   Spinlock<Option<Arc<dyn Any + Send + Sync>>, InodeClass>,
-    pub(super) poll_subs:      Option<Arc<PollSubscribers>>,
+    /// Canonical wait-queue owner. Pollable pseudo objects publish it on the
+    /// first subscriber instead of allocating an empty queue at creation.
+    pub(super) poll_subs:      crate::lazy_arc::LazyArc<PollSubscribers>,
+    pub(super) pollable:       bool,
     pub(super) seal_carrier:   Option<Arc<dyn SealCarrier>>,
     pub(super) owner_persist:  Option<Arc<dyn OwnerPersist>>,
     pub(super) i_link:         Option<Box<[u8]>>,
@@ -222,7 +225,8 @@ impl Inode {
             i_private: Arc::clone(&self.i_private),
             // A superblock clone is a distinct inode and resolves its own key.
             i_crypt_info: Spinlock::new(None),
-            poll_subs: self.poll_subs.as_ref().map(|_| Arc::new(PollSubscribers::new())),
+            poll_subs: crate::lazy_arc::LazyArc::new(None),
+            pollable: self.pollable,
             seal_carrier: self.seal_carrier.clone(),
             owner_persist: self.owner_persist.clone(),
             i_link: self.i_link.clone(),
