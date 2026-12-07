@@ -88,38 +88,65 @@ if __name__ == '__main__':
     unittest.main()
 
 
-def test_readback_flag_reaches_compositor_in_the_session_user_environment():
-    spec = importlib.util.spec_from_file_location('notepad_readback_acceptance', TOOLS / 'windows-notepad-acceptance.py')
+def load_acceptance(name):
+    spec = importlib.util.spec_from_file_location(name, TOOLS / 'windows-notepad-acceptance.py')
     acceptance = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(acceptance)
-    assert acceptance.desktop_launch_command() == acceptance.DESKTOP_LAUNCH
-    command = acceptance.desktop_launch_command(True)
-    assert b'--setuid "$uid" --setgid "$gid" ' in command
-    assert b'env OXIDE_COMPOSITOR_READBACK=1 /windows/c/windows/system32/notepad.exe' in command
-    assert b'--env' in command
+    return acceptance
 
-    uart = Mock()
+
+def launch_commands(acceptance, environment, console):
+    """Commands the launch typed, with `console` as everything the guest printed."""
+    uart, reader = Mock(), Mock()
+    reader.text.return_value = console
     with patch.object(acceptance, 'wait_marker'), patch.object(acceptance, 'leave_overview'), \
          patch.object(acceptance, 'screenshot'), patch.object(acceptance, 'wait_for_rendered_desktop'), \
-         patch.dict(acceptance.os.environ, {'OXIDE_NOTEPAD_READBACK': '1'}):
-        acceptance.launch_on_desktop(uart, Mock(), Mock(), 200)
-    uart.sendall.assert_called_once_with(command)
+         patch.dict(acceptance.os.environ, environment):
+        acceptance.launch_on_desktop(uart, reader, Mock(), acceptance.time.monotonic() + 5)
+    return [call.args[0] for call in uart.sendall.call_args_list]
 
 
-def test_measure_trace_reaches_actual_desktop_launch_independently_of_readback():
-    spec = importlib.util.spec_from_file_location('notepad_measure_acceptance', TOOLS / 'windows-notepad-acceptance.py')
-    acceptance = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(acceptance)
+def test_compositor_settings_reach_the_desktop_service_not_the_application():
+    import notepad_session_service as service
+    acceptance = load_acceptance('notepad_service_acceptance')
+    commands = launch_commands(acceptance, {'OXIDE_NOTEPAD_READBACK': '1', 'OXIDE_NOTEPAD_COMPOSITOR_TRACE': '1'}, service.READY)
+    assert len(commands) == 2, commands
+    apply, launch = commands
+    assert b'set-environment OXIDE_COMPOSITOR_READBACK=1 OXIDE_COMPOSITOR_TRACE=1 && systemctl --user restart oxide-windows-desktop.service' in apply
+    assert apply.index(b'journalctl -b -f -o cat _SYSTEMD_USER_UNIT=oxide-windows-desktop.service &') < apply.index(b'restart')
+    assert apply.index(b'--setgid "$gid"') < apply.index(b'systemctl')
+    assert b'COMPOSITOR' not in launch and launch == acceptance.DESKTOP_LAUNCH
+
+
+def test_no_compositor_setting_restarts_nothing():
+    acceptance = load_acceptance('notepad_no_service_acceptance')
+    commands = launch_commands(acceptance, {'OXIDE_NOTEPAD_READBACK': '0', 'OXIDE_NOTEPAD_COMPOSITOR_TRACE': '0'}, '')
+    assert commands == [acceptance.DESKTOP_LAUNCH]
+
+
+def test_failed_service_apply_stops_before_the_launch():
+    import notepad_session_service as service
+    acceptance = load_acceptance('notepad_failed_service_acceptance')
+    echoed = service.command(service.settings(trace=True)).decode()
+    try:
+        launch_commands(acceptance, {'OXIDE_NOTEPAD_COMPOSITOR_TRACE': '1'}, echoed + service.MARKER + '5\r\n')
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError('a refused restart must not launch the application')
+    # The echoed command line alone is no status.
+    assert service.status(echoed) is None
+
+
+def test_gdi_trace_reaches_the_application_launch():
+    acceptance = load_acceptance('notepad_measure_acceptance')
     for readback in ('0', '1'):
-        uart = Mock()
-        with patch.object(acceptance, 'wait_marker'), patch.object(acceptance, 'leave_overview'), \
-             patch.object(acceptance, 'screenshot'), patch.object(acceptance, 'wait_for_rendered_desktop'), \
-             patch.dict(acceptance.os.environ, {'OXIDE_NOTEPAD_READBACK': readback, 'OXIDE_NOTEPAD_GDI_TRACE': '1'}):
-            acceptance.launch_on_desktop(uart, Mock(), Mock(), 200)
-        command = uart.sendall.call_args.args[0]
+        import notepad_session_service as service
+        commands = launch_commands(acceptance, {'OXIDE_NOTEPAD_READBACK': readback, 'OXIDE_NOTEPAD_GDI_TRACE': '1'}, service.READY)
+        command = commands[-1]
         assert b'OXIDE_GDI_TRACE=1 /windows/c/windows/system32/notepad.exe' in command
-        assert (b'OXIDE_COMPOSITOR_READBACK=1' in command) == (readback == '1')
         assert command.index(b'--setgid "$gid"') < command.index(b'OXIDE_GDI_TRACE=1')
+        assert len(commands) == (2 if readback == '1' else 1)
 
 
 def test_winedebug_is_forwarded_to_the_guest_launch():

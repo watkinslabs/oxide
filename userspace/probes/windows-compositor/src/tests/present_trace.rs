@@ -1,4 +1,4 @@
-use super::describe;
+use super::{describe, describe_input};
 use crate::ffi;
 
 const ROOT: u32 = 0x100;
@@ -34,4 +34,20 @@ fn configure_notify_reports_position_size_and_synthetic() {
     raw[20..22].copy_from_slice(&558u16.to_ne_bytes()); raw[22..24].copy_from_slice(&130u16.to_ne_bytes());
     let line = describe(&raw, ROOT, |_| Some(0x10_0004)).unwrap();
     assert!(line.contains("at=233,284 size=558x130 override=0 synthetic=1 hwnd=0x100004 xid=0x9"), "{line}");
+}
+
+#[test]
+fn core_pointer_events_name_button_time_state_and_nothing_else_does() {
+    let mut raw = event(ffi::BUTTON_PRESS, 0, 0x60_0003);
+    raw[1] = 1; raw[4..8].copy_from_slice(&5000u32.to_ne_bytes());
+    raw[24..26].copy_from_slice(&40i16.to_ne_bytes()); raw[26..28].copy_from_slice(&(-2i16).to_ne_bytes());
+    raw[28..30].copy_from_slice(&0x0100u16.to_ne_bytes());
+    let line = describe_input(&raw).unwrap();
+    assert_eq!(line, "windows-compositor: input op=press detail=1 time=5000 xid=0x600003 at=40,-2 state=0x0100 synthetic=0");
+    raw[0] = ffi::MOTION_NOTIFY | 0x80;
+    assert!(describe_input(&raw).unwrap().contains("op=motion detail=1 ") && describe_input(&raw).unwrap().ends_with("synthetic=1"));
+    raw[0] = ffi::BUTTON_RELEASE;
+    assert!(describe_input(&raw).unwrap().contains("op=release"));
+    assert!(describe_input(&event(ffi::MAP_NOTIFY, 7, 0)).is_none());
+    assert!(describe_input(&event(ffi::KEY_PRESS, 7, 0)).is_none());
 }
