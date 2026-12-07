@@ -52,13 +52,34 @@ unsafe impl GlobalAlloc for KAlloc {
         // IRQ-atomic across the WHOLE alloc (incl. the unlocked grow window).
         let _irq = self.irq_off();
         // `kmalloc` front end (`sizeclass.rs`): small objects come off an O(1)
-        // per-size LIFO, never the O(N) hole-list walk. A class-routed layout is
+        // per-CPU LIFO, never the shared lock or O(N) hole-list walk. A class-routed layout is
         // ALWAYS served here — `dealloc` re-derives the same class from the same
         // `Layout`, so a routed object must never have come from the hole list.
         if let Some(i) = sizeclass::class_index(carve_layout) {
+            let cpu = self.context_cpu();
+            // SAFETY: `_irq` keeps this execution on `cpu` and excludes
+            // same-CPU allocator re-entry for the complete magazine borrow.
+            if let Some(p) = unsafe { self.magazines.with_local(cpu,
+                |m| m.pop(i, self.slub_debug_poison_enabled())) } {
+                return p.as_ptr();
+            }
+            #[cfg(test)]
+            self.note_class_slow_op();
             {
                 let mut g = self.inner.lock();
-                if let Some(p) = g.classes.pop(i, self.slub_debug_poison_enabled()) { return p.as_ptr(); }
+                for _ in 0..sizeclass::MAG_SIZE {
+                    let Some(p) = g.classes.pop(i, self.slub_debug_poison_enabled()) else { break };
+                    // SAFETY: the global class transferred this free object;
+                    // `_irq` preserves exclusive access to the local slot.
+                    let kept = unsafe { self.magazines.with_local(cpu, |m|
+                        m.push(i, p.as_ptr(), self.slub_debug_poison_enabled())) };
+                    debug_assert!(kept.is_ok());
+                }
+            }
+            // SAFETY: `_irq` still pins this execution to the same CPU slot.
+            if let Some(p) = unsafe { self.magazines.with_local(cpu,
+                |m| m.pop(i, self.slub_debug_poison_enabled())) } {
+                return p.as_ptr();
             }
             // SAFETY: refill carves an allocator-owned slab under the same lock.
             return unsafe { self.refill_class(i, self.slub_debug_poison_enabled()) }.map_or(ptr::null_mut(), |p| p.as_ptr());
@@ -150,10 +171,32 @@ unsafe impl GlobalAlloc for KAlloc {
         // same `Layout` Rust guarantees is passed back, so a class-routed object
         // returns to the class it was carved from and never to the hole list.
         if let Some(i) = sizeclass::class_index(carve_layout) {
+            let cpu = self.context_cpu();
+            // SAFETY: `_irq` keeps this execution on `cpu` and excludes
+            // same-CPU allocator re-entry for the complete magazine borrow.
+            if unsafe { self.magazines.with_local(cpu, |m|
+                m.push(i, ptr, self.slub_debug_poison_enabled())) }.is_ok() {
+                return;
+            }
+            let mut batch = [ptr::null_mut(); sizeclass::MAG_FLUSH];
+            // SAFETY: `_irq` preserves exclusive access to this CPU's slot.
+            unsafe { self.magazines.with_local(cpu, |m| {
+                for slot in &mut batch {
+                    *slot = m.pop(i, self.slub_debug_poison_enabled())
+                        .expect("full kalloc magazine lost an object").as_ptr();
+                }
+                // SAFETY: the caller's object is free and the half-flush made room.
+                m.push(i, ptr, self.slub_debug_poison_enabled())
+                    .expect("half-flushed kalloc magazine stayed full");
+            }) };
+            #[cfg(test)]
+            self.note_class_slow_op();
             let mut g = self.inner.lock();
-            // SAFETY: `ptr` came from `alloc(layout)`, which routed the identical
-            // layout to class `i`, and the caller no longer borrows it.
-            unsafe { g.classes.push(i, ptr, self.slub_debug_poison_enabled()) };
+            for p in batch {
+                // SAFETY: each pointer was removed from this CPU's class-i
+                // magazine and remains allocator-owned during the transfer.
+                unsafe { g.classes.push(i, p, self.slub_debug_poison_enabled()) };
+            }
             return;
         }
         // B1347: tight-mode op-START validate (before the coalesce can panic).

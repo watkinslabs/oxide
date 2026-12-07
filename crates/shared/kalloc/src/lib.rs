@@ -6,11 +6,9 @@
 // other subsystem may hold its own lock and call into kalloc, but kalloc
 // never calls back into them.
 //
-// Boot sets up a single fixed-size BSS heap (`STATIC_HEAP_SIZE`) and
-// hands its byte range to `KAlloc::init`. Future revisions per `12§2`
-// will replace the static heap with PMM-backed slab size-class routing
-// once a kernel binary stage exists; the public `GlobalAlloc` surface
-// stays.
+// Boot seeds the allocator from a fixed-size BSS heap and later installs PMM
+// growth. Small requests use per-CPU size-class magazines per `12§3.2`; only
+// refill, flush, and pressure reclaim enter the shared heap owner.
 //
 // Hosted tests instantiate fresh `KAlloc` instances over their own
 // `Vec<u8>` buffers — no global state.

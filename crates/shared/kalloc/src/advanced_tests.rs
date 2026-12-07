@@ -280,6 +280,30 @@ fn size_class_allocations_are_distinct_aligned_and_reusable() {
 #[cfg(not(any(feature = "debug-heappoison", feature = "debug-dealloc-diag",
               feature = "debug-hw-watchpoint", feature = "debug-efence")))]
 #[test]
+fn warm_size_class_round_trips_do_not_enter_the_shared_slow_path() {
+    let (_buf, ka) = fresh_heap(1024 * 1024);
+    let l = layout(64, 16);
+    // SAFETY: valid layout on an initialized allocator.
+    let warm = unsafe { ka.alloc(l) };
+    assert!(!warm.is_null());
+    // SAFETY: warm was allocated above with exactly l.
+    unsafe { ka.dealloc(warm, l) };
+    ka.class_slow_ops.store(0, Ordering::Relaxed);
+
+    for _ in 0..100 {
+        // SAFETY: valid layout on an initialized allocator.
+        let p = unsafe { ka.alloc(l) };
+        assert!(!p.is_null());
+        // SAFETY: p was allocated above with exactly l.
+        unsafe { ka.dealloc(p, l) };
+    }
+    assert_eq!(ka.class_slow_ops.load(Ordering::Relaxed), 0,
+        "a warm per-CPU magazine must satisfy alloc/free without the shared cache");
+}
+
+#[cfg(not(any(feature = "debug-heappoison", feature = "debug-dealloc-diag",
+              feature = "debug-hw-watchpoint", feature = "debug-efence")))]
+#[test]
 fn idle_class_memory_is_reclaimed_when_a_large_request_needs_it() {
     // A cache that once served small objects must not pin that memory against
     // a later large request (Linux `kmem_cache_shrink` / `discard_slab`).
