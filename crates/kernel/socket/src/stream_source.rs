@@ -68,6 +68,8 @@ where W: FnMut(usize) -> KResult<()>
             Ok(record) => record,
             Err(error) => return stop(total, error),
         };
+        #[cfg(feature = "debug-present-lat")]
+        crate::present_scan::trace_send(&record);
         let queued = match pair.write_owned(end, record, cap, implicit_cred) {
             Ok(n) => Ok(n),
             Err((net::unix_sock::UnixStreamSendError::WouldBlock, record)) =>

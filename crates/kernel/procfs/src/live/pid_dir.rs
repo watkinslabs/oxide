@@ -35,6 +35,8 @@ enum PidCtor {
     Fixed(fn(u32, bool) -> InodeRef),
     Status,
     Stat,
+    /// `io`: whole process on the tgid directory, one thread under `task/`.
+    Io,
 }
 
 fn pc_cmdline(t: u32, _s: bool) -> InodeRef { make_pid_cmdline(t) }
@@ -50,7 +52,6 @@ fn pc_oom_score(t: u32, _s: bool) -> InodeRef { make_pid_oom_score(t) }
 fn pc_oom_score_adj(t: u32, _s: bool) -> InodeRef { make_pid_oom_score_adj(t) }
 fn pc_loginuid(t: u32, _s: bool) -> InodeRef { crate::audit_identity::make_loginuid(t) }
 fn pc_sessionid(t: u32, _s: bool) -> InodeRef { crate::audit_identity::make_sessionid(t) }
-fn pc_io(t: u32, _s: bool) -> InodeRef { make_pid_io(t) }
 fn pc_limits(t: u32, _s: bool) -> InodeRef { make_pid_limits(t) }
 fn pc_personality(t: u32, _s: bool) -> InodeRef { make_pid_personality(t) }
 fn pc_nt(t: u32, _s: bool) -> InodeRef { super::pid_files::make_pid_nt(t) }
@@ -102,7 +103,7 @@ const PID_ENTRIES: &[(&str, FileType, PidCtor)] = &[
     ("oom_score_adj", FileType::Regular, PidCtor::Fixed(pc_oom_score_adj)),
     ("loginuid", FileType::Regular, PidCtor::Fixed(pc_loginuid)),
     ("sessionid", FileType::Regular, PidCtor::Fixed(pc_sessionid)),
-    ("io", FileType::Regular, PidCtor::Fixed(pc_io)),
+    ("io", FileType::Regular, PidCtor::Io),
     ("limits", FileType::Regular, PidCtor::Fixed(pc_limits)),
     ("personality", FileType::Regular, PidCtor::Fixed(pc_personality)),
     ("nt", FileType::Regular, PidCtor::Fixed(pc_nt)),
@@ -153,6 +154,7 @@ fn pid_entry_inode(d: &ProcPidDirInode, tid: u32, name: &str) -> KResult<InodeRe
         return Ok(match ctor {
             PidCtor::Fixed(ctor) => ctor(tid, d.is_self),
             PidCtor::Stat => make_pid_stat(tid, d.allow_task_dir),
+            PidCtor::Io => make_pid_io(tid, d.allow_task_dir),
             PidCtor::Status => make_pid_status(tid, d.user_ns.clone()),
         });
     }

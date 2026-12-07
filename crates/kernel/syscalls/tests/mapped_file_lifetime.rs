@@ -85,11 +85,26 @@ fn anonymous_mapping_transfers_the_creator_reference_to_the_file() {
     let created = fs::tmpfs::tmpfs_anon_file();
     let inode = created.inode().clone();
     assert_eq!(inode.i_count(), 1);
-    let file = mmap_file::anonymous_file(created);
+    let file = mmap_file::anonymous_file(created, mmap_file::SHARED_ANON_NAME);
     assert_eq!(inode.i_count(), 2, "file and dentry each hold one reference");
     let backing = mmap_file::InodeFileBacking::new(file, Vec::new());
     assert_eq!(inode.i_count(), 2);
     drop(backing);
     vfs::cleanup::drain_delayed_cleanup();
     assert_eq!(inode.i_count(), 0);
+}
+
+/// Pseudo files render `/<name> (deleted)` in the map path every maps line and
+/// core-dump file table reads: SysV segments by key, shared-anonymous memory
+/// as `/dev/zero`.
+#[test]
+fn anonymous_backing_map_path_is_the_pseudo_dentry_name() {
+    let sysv = mmap_file::anonymous_backing(fs::tmpfs::tmpfs_anon_file(), &ipc::sysv_shm::segment_file_name(0x2a));
+    assert_eq!(vmm::FileBacking::map_path(&*sysv), Some(&b"/SYSV0000002a (deleted)"[..]));
+    let zero = mmap_file::anonymous_backing(fs::tmpfs::tmpfs_anon_file(), mmap_file::SHARED_ANON_NAME);
+    assert_eq!(vmm::FileBacking::map_path(&*zero), Some(&b"/dev/zero (deleted)"[..]));
+    let huge = mmap_file::anonymous_backing(fs::tmpfs::tmpfs_anon_file(), mmap_file::ANON_HUGEPAGE_NAME);
+    assert_eq!(vmm::FileBacking::map_path(&*huge), Some(&b"/anon_hugepage (deleted)"[..]));
+    drop((sysv, zero, huge));
+    vfs::cleanup::drain_delayed_cleanup();
 }

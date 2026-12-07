@@ -95,19 +95,19 @@ fn dispatch_off_runs_everything() {
 }
 
 #[test]
-fn install_arms_and_clear_disarms_the_live_record() {
+fn install_snapshots_config_and_clears_the_dispatch_latch() {
     let live = SyscallUserDispatch::new();
-    assert_eq!(live.armed(), None);
     let cfg = classify_set(PR_SYS_DISPATCH_EXCLUSIVE_ON, 0x1000, 0x100, SEL).unwrap();
     live.install(&cfg);
-    assert_eq!(live.armed(), Some(cfg));
+    assert_eq!(live.config(), cfg);
     assert!(!live.take_on_dispatch());
     live.set_on_dispatch();
     assert!(live.take_on_dispatch(), "read-and-clear reports the rollback once");
     assert!(!live.take_on_dispatch());
     live.clear();
-    assert_eq!(live.armed(), None, "execve and fork start with dispatch off");
-    // Re-installing OFF also clears a latched rollback.
+    assert!(!live.take_on_dispatch(), "execve clears a latched rollback");
+    // Re-installing OFF also clears a latched rollback; activation is owned
+    // by the task syscall-work word, not duplicated in this record.
     live.install(&cfg);
     live.set_on_dispatch();
     live.install(&classify_set(PR_SYS_DISPATCH_OFF, 0, 0, 0).unwrap());

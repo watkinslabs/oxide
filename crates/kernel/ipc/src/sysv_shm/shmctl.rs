@@ -167,6 +167,32 @@ fn encode_shm_info(segs: &[alloc::sync::Arc<ShmSegment>], ns: namespace_identity
     b
 }
 
+/// `shm_add_rss_swap`: resident and swapped bytes of the segment's object, in
+/// base pages of its granule.
+/// # C: O(1)
+fn rss_swap_bytes(seg: &ShmSegment) -> (u64, u64) {
+    let (resident, swapped) = seg.backing.page_counts();
+    let granule = super::huge::seg_page_size(&seg.backing);
+    (resident.saturating_mul(granule), swapped.saturating_mul(granule))
+}
+
+/// Every segment of `ns`, ascending by id (`/proc/sysvipc/shm`).
+/// # C: O(N_segments log N_segments)
+pub fn proc_rows(ns: namespace_identity::NamespaceId) -> Vec<crate::sysv::proc_show::ShmRow> {
+    ns_segments(ns).iter().map(|seg| {
+        let (rss, swap) = rss_swap_bytes(seg);
+        crate::sysv::proc_show::ShmRow {
+            perm: crate::sysv::proc_show::PermRow {
+                key: seg.key.load(Ordering::Acquire), id: seg.id, mode: seg.mode.load(Ordering::Acquire),
+                uid: seg.uid.load(Ordering::Acquire), gid: seg.gid.load(Ordering::Acquire),
+                cuid: seg.cuid, cgid: seg.cgid,
+            },
+            size: seg.size as u64, cpid: seg.cpid, lpid: 0, nattch: seg.nattch.load(Ordering::Acquire).max(0) as u64,
+            atime: 0, dtime: 0, ctime: 0, rss, swap,
+        }
+    }).collect()
+}
+
 fn ns_segments(ns: namespace_identity::NamespaceId) -> Vec<alloc::sync::Arc<ShmSegment>> {
     let mut v: Vec<_> = REG.segs.lock().iter().filter(|s| s.ns == ns).cloned().collect();
     v.sort_unstable_by_key(|s| s.id);

@@ -166,7 +166,7 @@ pub struct TaskCore {
     pub in_iowait: AtomicBool,
     pub(crate) prev_cputime: crate::cpustat::PreviousCpuTime,
     pub last_syscall_nr: AtomicU32, // diag: last syscall nr entered (u32::MAX=none); stamped in diag::note_syscall
-    pub nsyscalls: AtomicU64,        // diag: monotonic syscall-entry count (sysrq/watchdog dump)
+    pub nsyscalls: AtomicU64,        // diag: current-task writer; atomic sysrq/watchdog snapshots
     /// Linux `task_struct::min_flt` / `maj_flt` — page faults resolved without
     /// and with a backing-store read. Feed `/proc/<pid>/stat` fields 10/12 and
     /// `PERF_COUNT_SW_PAGE_FAULTS{,_MIN,_MAJ}`.
