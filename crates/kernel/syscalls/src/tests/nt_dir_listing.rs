@@ -166,3 +166,15 @@ fn class_admission_checks_length_before_class() {
     assert_eq!(admit_class(60, 4096).err(), Some(STATUS_INVALID_INFO_CLASS));
     assert_eq!(admit_class(0, 4096).err(), Some(STATUS_INVALID_INFO_CLASS));
 }
+
+/// A link to a directory and a mount point are reparse points; a link to a
+/// file, a plain directory and a file are not; a link is never asked
+/// whether it is a mount point.
+#[test]
+fn reparse_tags_mark_directory_links_and_mount_points() {
+    assert_eq!(reparse_tag_of(true, true, || panic!("not asked")), IO_REPARSE_TAG_LX_SYMLINK);
+    assert_eq!(reparse_tag_of(true, false, || panic!("not asked")), 0);
+    assert_eq!(reparse_tag_of(false, true, || true), IO_REPARSE_TAG_MOUNT_POINT);
+    assert_eq!(reparse_tag_of(false, true, || false), 0);
+    assert_eq!(reparse_tag_of(false, false, || panic!("not asked")), 0);
+}

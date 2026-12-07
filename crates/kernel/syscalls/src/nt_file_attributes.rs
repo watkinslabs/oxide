@@ -1,5 +1,6 @@
 //! `NtQueryAttributesFile` / `NtQueryFullAttributesFile`: stat a file by
-//! name without opening it.
+//! name without opening it; a link to a directory and a mount point
+//! report the reparse-point attribute, as directory listings do.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -19,7 +20,15 @@ pub(crate) fn query(cur: &sched::Task, attributes: u64, information: u64, full: 
     let vp = match lookup { Ok(vp) => vp, Err(rv) => return crate::nt_file::lookup_failure_status(&path, rv) };
     let file_type = vp.inode().file_type();
     if file_type != vfs::FileType::Regular && file_type != vfs::FileType::Directory { return STATUS_INVALID_INFO_CLASS; }
-    let stat = crate::nt_file::nt_stat(vp.inode());
+    let mut link_flags = crate::nt_path::windows_lookup_flags();
+    link_flags.no_follow_final = true;
+    let is_link = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path, link_flags)
+        .is_ok_and(|link| link.inode().file_type() == vfs::FileType::Symlink);
+    let mut stat = crate::nt_file::nt_stat(vp.inode());
+    // A link to a directory and a mount point are reparse points by name.
+    if crate::nt_dir_enum::reparse_tag(is_link, &vp, &vfs::generic_fillattr(vp.inode(), &vfs::IDENTITY)) != 0 {
+        stat.attributes |= crate::nt_dir_enum::FILE_ATTRIBUTE_REPARSE_POINT;
+    }
     let mut out = [0u8; crate::nt_file_info::NETWORK_OPEN_SIZE];
     let len = if full { stat.put_network_open(&mut out); out.len() } else { stat.put_basic(&mut out[..crate::nt_file_info::BASIC_SIZE]); crate::nt_file_info::BASIC_SIZE };
     if uaccess::copy_to_user(information, &out[..len]).is_err() { STATUS_ACCESS_VIOLATION } else { STATUS_SUCCESS }

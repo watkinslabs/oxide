@@ -11,10 +11,7 @@ use crate::nt_dir_query::STATUS_NO_SUCH_FILE;
 use crate::nt_file_status::{STATUS_ACCESS_VIOLATION, STATUS_INVALID_PARAMETER};
 
 const FILE_LIST_DIRECTORY: u32 = 0x0001;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-/// Reparse tags of a symbolic link to a directory and of a mount point.
-const IO_REPARSE_TAG_LX_SYMLINK: u32 = 0xa000_001d;
-const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xa000_0003;
+pub(crate) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
 /// Names of `dir`, read from its start without moving the file position.
 /// # C: O(entries)
@@ -42,12 +39,18 @@ fn entry_info(base: &vfs::VfsPath, name: &DirName, dir_dev: vfs::Devt) -> Option
     let is_link = link.inode().file_type() == vfs::FileType::Symlink;
     let entry = if is_link { crate::pathresolve::resolve_entry(base, &name.long, true).ok()? } else { link };
     let stat = vfs::generic_fillattr(entry.inode(), &vfs::IDENTITY);
-    let directory = entry.inode().file_type() == vfs::FileType::Directory;
-    let tag = if is_link { if directory { IO_REPARSE_TAG_LX_SYMLINK } else { 0 } }
-        else if directory && is_mount_point(&entry, &stat) { IO_REPARSE_TAG_MOUNT_POINT } else { 0 };
+    let tag = reparse_tag(is_link, &entry, &stat);
     let mut attributes = entry.inode().windows_attributes().raw();
     if tag != 0 { attributes |= FILE_ATTRIBUTE_REPARSE_POINT; }
     Some(EntryInfo { stat: crate::nt_file_info::NtFileStat::entry(&stat, attributes, dir_dev), reparse_tag: tag })
+}
+
+/// Reparse tag a by-name query reports for `entry` (`stat`), reached
+/// through a symbolic link when `is_link`: a link to a directory, or a
+/// mount point; 0 otherwise. # C: O(lookup)
+pub(crate) fn reparse_tag(is_link: bool, entry: &vfs::VfsPath, stat: &vfs::Kstat) -> u32 {
+    let directory = entry.inode().file_type() == vfs::FileType::Directory;
+    listing::reparse_tag_of(is_link, directory, || is_mount_point(entry, stat))
 }
 
 /// A directory whose parent is on another device, or is itself (a root).

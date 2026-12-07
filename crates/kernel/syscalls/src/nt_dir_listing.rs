@@ -190,6 +190,18 @@ fn put_record(out: &mut Vec<u8>, last: &mut Option<usize>, layout: &DirectoryInf
     if name_len > room { STATUS_BUFFER_OVERFLOW } else { STATUS_SUCCESS }
 }
 
+/// Reparse tags of a symbolic link to a directory and of a mount point.
+pub(crate) const IO_REPARSE_TAG_LX_SYMLINK: u32 = 0xa000_001d;
+pub(crate) const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xa000_0003;
+
+/// Reparse tag of an entry named through a link (`is_link`) or not: a
+/// link to a directory, else a directory `mount_point` reports one; any
+/// other entry none (0). # C: O(mount_point)
+pub(crate) fn reparse_tag_of<F: FnOnce() -> bool>(is_link: bool, directory: bool, mount_point: F) -> u32 {
+    if is_link { return if directory { IO_REPARSE_TAG_LX_SYMLINK } else { 0 }; }
+    if directory && mount_point() { IO_REPARSE_TAG_MOUNT_POINT } else { 0 }
+}
+
 /// Directory-query classes outside the record table that NT sizes but
 /// refuses: object id, quota, reparse point, with their record sizes.
 const FILE_OBJECTID_INFORMATION: (u32, usize) = (29, 72);
