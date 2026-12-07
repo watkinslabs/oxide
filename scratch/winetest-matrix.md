@@ -510,3 +510,16 @@ B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report
 | rpcrt4:rpc | pass | — | pass | pass | |
 | kernel32:pipe | 12 failed (2874 x4, 3131 x6, 3468, 3483) | — | pass (38455 checks) | pass | KI-1915 fixed by 9e7edf3dd |
 | ntdll:pipe | 7 failed (1688-1702, 2810) | — | 6 failed (515, 519, 1824, 1827 + 2) | pass | old lines pass; new lines are KI-2024 (own APC ends sync wait as STATUS_USER_APC), fixed unverified in f0f139970 |
+
+## B4030 NT single step, AeDebug, pre-loader PEB (KI-2007, KI-2008, KI-2006), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:debugger,kernel32:process,ntdll:exception,ntdll:thread, REPORT_SUCCESS on process/debugger/thread, deadline floor and ceiling 180 s, baseline reused from B4026 run1. `run1` = 2c3886dbd. One boot. Logs `/home/nd/oxide/lane-scratch/B4030/run1`.
+
+| unit | B4026 run1 | run1 | note |
+|---|---|---|---|
+| kernel32:debugger | timeout after 1749 | not reported | reached its 180 s deadline, then the guest `pkill` blocked on an mm rwsem with kernel32_test.exe and an NT child (KI-2033, KI-2009 signature); log never copied |
+| kernel32:process | 152 failed | not run | same wedge |
+| ntdll:exception | exit 5, 1-line log | crash, 21 failed | runs further: Dr6 ffff0ff0 (KI-2035), int 0x2d becomes AV (KI-2034) |
+| ntdll:thread | 1 failed (451) | 1 failed (451) | unchanged |
+
+Harness: `progress 0/4` is by design (the counter prints only at multiples of 10). Fixes KI-2006/2007/2008 are hosted-verified only.
