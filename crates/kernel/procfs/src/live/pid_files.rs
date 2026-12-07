@@ -151,7 +151,11 @@ pub fn make_pid_comm(tid: u32) -> InodeRef {
 }
 pid_gated_ctor!(make_pid_environ, pid_environ_body, 0x25, "environ");
 pid_inode_ctor!(make_pid_statm, pid_statm_body, 0x26);
-pid_gated_ctor!(make_pid_io, pid_io_body, 0x29, "io");
+/// `/proc/<pid>/io` (`whole`) or the per-thread `task/<tid>/io`. # C: O(1)
+pub fn make_pid_io(tid: u32, whole: bool) -> InodeRef {
+    let render: fn(u32) -> Vec<u8> = if whole { |tid| pid_io_body(tid, true) } else { |tid| pid_io_body(tid, false) };
+    super::pid_access::make_pid_gated_file(pid_ino(0x29, tid), tid, "io", render)
+}
 pid_inode_ctor!(make_pid_limits, pid_limits_body, 0x28);
 use crate::pid_sched::pid_sched_body;
 pid_inode_ctor!(make_pid_sched, pid_sched_body, 0x27);
@@ -264,9 +268,9 @@ fn pid_personality_body(tid: u32) -> Vec<u8> {
     out
 }
 
-fn pid_io_body(tid: u32) -> Vec<u8> {
+fn pid_io_body(tid: u32, whole: bool) -> Vec<u8> {
     match sched::live::registry::lookup(tid) {
-        Some(t) => io_body_for_task(&t),
+        Some(t) => io_body_for_task(&t, whole),
         None    => Vec::new(),
     }
 }

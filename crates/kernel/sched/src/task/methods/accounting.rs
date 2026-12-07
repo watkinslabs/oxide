@@ -25,6 +25,7 @@ impl Task {
             self.io_rchar.fetch_add(ret as u64, Ordering::Relaxed);
         }
         self.io_syscr.fetch_add(1, Ordering::Relaxed);
+        self.thread_group.group_acct().charge_read_call(ret);
     }
 
     /// Linux `add_wchar(current, ret)` + `inc_syscw(current)` after vfs_write. # C: O(1)
@@ -34,6 +35,18 @@ impl Task {
             self.io_wchar.fetch_add(ret as u64, Ordering::Relaxed);
         }
         self.io_syscw.fetch_add(1, Ordering::Relaxed);
+        self.thread_group.group_acct().charge_write_call(ret);
+    }
+
+    /// This thread's own `/proc/<pid>/task/<tid>/io` counters. # C: O(1)
+    pub fn io_thread(&self) -> crate::thread_group::group_acct::IoAcct {
+        crate::thread_group::group_acct::IoAcct {
+            rchar: self.io_rchar.load(Ordering::Relaxed), wchar: self.io_wchar.load(Ordering::Relaxed),
+            syscr: self.io_syscr.load(Ordering::Relaxed), syscw: self.io_syscw.load(Ordering::Relaxed),
+            read_bytes: self.io_read_bytes.load(Ordering::Relaxed),
+            write_bytes: self.io_write_bytes.load(Ordering::Relaxed),
+            cancelled_write_bytes: self.io_cancelled_write_bytes.load(Ordering::Relaxed),
+        }
     }
 
     /// Lift this task's vruntime to `floor` if it's currently below. Wake
