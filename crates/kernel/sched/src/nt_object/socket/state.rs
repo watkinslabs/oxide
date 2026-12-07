@@ -121,6 +121,16 @@ impl SockState {
         Some(ev)
     }
 
+    /// Host readiness a poll request's issue scan delivers for an entry
+    /// asking `flags`, given the host's current readiness `revents`; `None`
+    /// when the entry is not scanned (never connected). The scan polls the
+    /// entry's own interest, not `interest`: an aborted or reset socket the
+    /// pump no longer watches still answers a new request's write or
+    /// connect interest. # C: O(1)
+    pub fn issue_scan_event(&self, flags: u32, oobinline: bool, revents: u32) -> Option<u32> {
+        self.poll_interest(flags, oobinline).map(|ev| revents & (ev | POLL_ERR | POLL_HUP))
+    }
+
     /// Host readiness the socket watches; `None` when it is not watched, so
     /// not even an error or hangup is reported. `polls` is the union of the
     /// pending poll requests' interest for this socket. # C: O(1)

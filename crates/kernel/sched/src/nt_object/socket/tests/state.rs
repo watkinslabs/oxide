@@ -182,3 +182,23 @@ fn errno_maps() {
     assert_eq!(client_ntstatus(Errno::Edestaddrreq as i32), STATUS_INVALID_CONNECTION);
     assert_eq!(client_ntstatus(Errno::Econnreset as i32), STATUS_CONNECTION_RESET);
 }
+
+#[test]
+fn aborted_connected_udp_still_answers_a_new_write_poll() {
+    // Connected UDP to a closed port: the ICMP port-unreachable report is
+    // ECONNREFUSED, which a connectionless socket keeps (only unreachable
+    // and reset are dropped), so the event aborts it and the pump stops
+    // watching it. A later select() for write must still see it writable.
+    let mut st = SockState::new();
+    st.family = WS_AF_INET; st.ty = WS_SOCK_DGRAM; st.conn = Conn::Connectionless;
+    let mut event = POLL_OUT | POLL_ERR;
+    let mut error = st.absorb_error(Errno::Econnrefused as i32, Some(&mut event));
+    assert_eq!(error, Errno::Econnrefused as i32);
+    let event = st.transition(event, None, &mut error, 0);
+    assert!(st.aborted);
+    assert_eq!(st.interest(Queued::default(), POLL_OUT), None, "the pump no longer watches it");
+    let scan = st.issue_scan_event(AFD_POLL_WRITE, false, POLL_OUT);
+    assert_eq!(scan, Some(POLL_OUT), "the issue scan polls the request's own interest");
+    assert_eq!(st.poll_flags(scan.unwrap(), false) & AFD_POLL_WRITE, AFD_POLL_WRITE);
+    assert_eq!(event & POLL_OUT, POLL_OUT);
+}

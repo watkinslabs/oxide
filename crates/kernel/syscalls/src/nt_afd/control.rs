@@ -66,18 +66,21 @@ pub(super) fn reselect(socket: &Arc<NtSocket>) { super::pump::kick(socket); }
 
 /// Post one message-select notification. # C: O(N_windows)
 pub(super) fn post_message(message: SockMessage) {
-    let _ = crate::nt_window::user_input::post_message_from_kernel(message.window, message.message, message.wparam, message.lparam as i64);
+    if !crate::nt_window::user_input::post_message_from_kernel(message.window, message.message, message.wparam, message.lparam as i64) {
+        klog::write_raw(b"[AFD] message-select post refused: no window owner or queue\n");
+    }
 }
 
 fn event_select(call: &Call) -> u64 {
     // The request is pending from the start: even a refusal is reported.
-    let Some((handle, mask)) = super::abi::event_select(&call.input) else { return call.reply(STATUS_INVALID_PARAMETER, 0, &[], true) };
+    let pending = reports_error_as_completion(call.code);
+    let Some((handle, mask)) = super::abi::event_select(&call.input) else { return call.reply(STATUS_INVALID_PARAMETER, 0, &[], pending) };
     let event = if handle != 0 || mask != 0 {
         let table = call.cur.thread_group.nt_handles();
         let found = u32::try_from(handle).ok()
             .and_then(|raw| table.get(sched::nt_object::NtHandle::from_raw(raw), EVENT_MODIFY_STATE))
             .and_then(|object| object.event());
-        match found { Some(event) => Some(event), None => return call.reply(STATUS_INVALID_PARAMETER, 0, &[], true) }
+        match found { Some(event) => Some(event), None => return call.reply(STATUS_INVALID_PARAMETER, 0, &[], pending) }
     } else { None };
     let signal = call.socket.with(|inner| {
         let st = &mut inner.st;
@@ -89,7 +92,7 @@ fn event_select(call: &Call) -> u64 {
     });
     reselect(&call.socket);
     if signal { if let Some(event) = &event { event.set(); } }
-    call.reply(STATUS_SUCCESS, 0, &[], true)
+    call.reply(STATUS_SUCCESS, 0, &[], pending)
 }
 
 fn get_events(call: &Call) -> u64 {
@@ -110,6 +113,11 @@ fn get_events(call: &Call) -> u64 {
 
 fn message_select(call: &Call) -> u64 {
     let Some((handle, window, message, mask)) = super::abi::message_select(&call.input) else { return u64::from(STATUS_BUFFER_TOO_SMALL) };
+    // Events selected for no window post nothing; reported once per boot.
+    static NO_WINDOW_SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if window == 0 && mask != 0 && !NO_WINDOW_SEEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        klog::write_raw(b"[AFD] message select names events but no window\n");
+    }
     call.socket.with(|inner| {
         let st = &mut inner.st;
         st.event = None;
@@ -141,11 +149,12 @@ fn fionbio(call: &Call) -> u64 {
 }
 
 /// Report a status the caller already decided through the request's
-/// completion path (event, APC, port). # C: O(1)
+/// completion path (status block, APC or port, event), an error included:
+/// an overlapped caller collects it from the completion. # C: O(1)
 fn complete_async(call: &Call) -> u64 {
     if call.input.len() != 4 { return u64::from(STATUS_BUFFER_TOO_SMALL); }
     let status = int_input(call).unwrap_or(STATUS_SUCCESS);
-    call.reply(status, 0, &[], false)
+    call.reply(status, 0, &[], reports_error_as_completion(call.code))
 }
 
 fn get_info(call: &Call) -> u64 {
