@@ -199,9 +199,10 @@ pub struct TaskSecurity {
     pub syscall_dispatch: crate::prctl::sud::SyscallUserDispatch,
 
     /// Linux `thread_info::syscall_work`: one per-task word decides whether
-    /// uncommon syscall entry/exit work runs. Seccomp, tracepoint, ptrace,
-    /// user-dispatch and rseq producers publish their state here, so the
-    /// ordinary entry path pays one word test and enters no slow helper.
+    /// uncommon syscall entry/exit work runs. The tracepoint bit is stamped on
+    /// every live task when either syscall trace event is registered, so the
+    /// disabled path pays this word's existing flag test rather than entering
+    /// an AtomicPtr hook wrapper twice per syscall.
     pub(crate) syscall_work: AtomicU32,
 
     /// `personality(2)` execution domain. 0 = PER_LINUX, the v1 default.

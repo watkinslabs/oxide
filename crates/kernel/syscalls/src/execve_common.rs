@@ -93,7 +93,6 @@ pub(crate) fn reset_per_execve_state(cur: &sched::Task) {
     cur.security.rseq_slice_granted.store(false, Ordering::Release);
     cur.security.rseq_slice_expires_ns.store(0, Ordering::Release);
     cur.security.rseq_slice_yielded.store(false, Ordering::Release);
-    sched::syscall_work::set_rseq_slice(cur, false);
     // parent-death signal cleared — handler would be in the old text.
     cur.security.pdeathsig.store(0, Ordering::Release);
     // Linux `begin_new_exec`: `clear_syscall_work_syscall_user_dispatch(me)`.
@@ -101,7 +100,6 @@ pub(crate) fn reset_per_execve_state(cur: &sched::Task) {
     // image; carrying it across execve would test the new program's PC
     // against the old dispatcher's window and SIGSYS it at random.
     cur.security.syscall_dispatch.clear();
-    sched::syscall_work::set_user_dispatch(cur, false);
     // Linux `exec_task_namespaces`/`begin_new_exec` path resets
     // `signal->timer_create_restore_ids`: the option exists to restore a
     // checkpoint's timer ids, and the new image is not that checkpoint.

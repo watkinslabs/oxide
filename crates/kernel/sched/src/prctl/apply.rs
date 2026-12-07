@@ -48,7 +48,6 @@ pub fn set_syscall_user_dispatch(cur: &Task, cfg: &sud::Config) -> i64 {
         return err(Errno::Efault);
     }
     cur.security.syscall_dispatch.install(cfg);
-    crate::syscall_work::set_user_dispatch(cur, cfg.on);
     0
 }
 
