@@ -307,3 +307,31 @@ fn time_wait_is_closed_to_the_owner() {
     assert_eq!(owner_state(TcpState::TimeWait), TcpState::Closed);
     assert_eq!(owner_state(TcpState::FinWait2), TcpState::FinWait2);
 }
+
+/// A SYN to a port nobody listens on is answered with RST|ACK acknowledging
+/// it, so the connect fails with ECONNREFUSED at once; a reset is never
+/// answered.
+#[test]
+fn no_socket_reply_follows_the_offending_segment() {
+    use crate::stack::no_socket_reply as tcp_reset_reply;
+    let syn = TcpHdr { src_port: 5000, dst_port: 1, seq: 41, ack: 0, data_offset: 5,
+        flags: flags::SYN, window: 0, checksum: 0, urg_ptr: 0 };
+    assert_eq!(tcp_reset_reply(&syn, 0), Some((0, 42, flags::RST | flags::ACK)));
+    let ack = TcpHdr { flags: flags::ACK | flags::PSH, ack: 900, ..syn };
+    assert_eq!(tcp_reset_reply(&ack, 10), Some((900, 0, flags::RST)));
+    let rst = TcpHdr { flags: flags::RST, ..syn };
+    assert_eq!(tcp_reset_reply(&rst, 0), None);
+}
+
+/// Through the stack: connecting to a closed loopback port is refused by
+/// the reset the SYN draws.
+#[test]
+fn stack_connect_to_closed_port_is_refused() {
+    let _domain = crate::hosted_fixture::init_net_domain();
+    let stack = NetStack::new();
+    let (iface, lo_dev) = stack.register_loopback();
+    let client = stack.tcp_connect(lo(), 50_094, lo(), 94).unwrap();
+    for _ in 0..3 { stack.drain_loopback(iface, &lo_dev); }
+    assert_eq!(client.conn.lock().state, TcpState::Closed);
+    assert_eq!(client.error_snapshot(), syscall::errno::Errno::Econnrefused as i32);
+}

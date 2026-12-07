@@ -20,6 +20,18 @@ impl NetStack {
         hop: u8, ipv6: bool) -> NetResult<()>
     {
         let syn = (hdr.flags & tcp_flags::SYN) != 0;
+        // No socket at all on this port (no listener the segment may reach):
+        // everything but a reset is answered with one, which is what fails a
+        // connect to a closed port at once instead of after SYN retries.
+        let listening = {
+            let g = tables.tcp_listens.lock();
+            super::tcp_listener::lookup_listen_bucket(&g, dst_ip, hdr.dst_port).is_some_and(|bucket|
+                bucket.iter().any(|l| l.bound_iface().is_none_or(|id| id == iface)))
+        };
+        if !listening {
+            let payload_len = seg.len().saturating_sub(hdr.payload_offset());
+            return self.send_no_socket_reset(net_ns, src_ip, dst_ip, hdr, payload_len);
+        }
         // An acknowledgement that matches a listener and no connection is how
         // a SYN-cookie handshake completes: this side answered the SYN and
         // deliberately kept nothing, so there is no half-open child for the
