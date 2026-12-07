@@ -290,7 +290,9 @@ impl Inode {
     /// `i_mapping` — the per-inode page cache. # C: O(1)
     pub fn i_mapping(&self) -> Option<&dyn AddressSpaceOps> { self.i_mapping.as_deref() }
     /// Canonical file reverse-map owner (`address_space->i_mmap`). # C: O(1)
-    pub fn file_rmap(&self) -> Arc<vmm::FileRmap> { Arc::clone(&self.i_file_rmap) }
+    pub fn file_rmap(&self) -> Arc<vmm::FileRmap> {
+        self.i_file_rmap.get_or_init(vmm::FileRmap::new)
+    }
     /// `i_private` — backend-private state. # C: O(1)
     pub fn i_private(&self) -> &Arc<dyn Any + Send + Sync> { &self.i_private }
     /// Downcast `i_private` to a concrete backend state type. # C: O(1)

@@ -370,6 +370,7 @@ pub fn make_pipe_inode() -> KResult<InodeRef> {
     let ino = NEXT_PIPE_INO.alloc();
     Ok(InodeBuilder::new_static(ino, mk_mode(FileType::Fifo, 0), default_inode_ops_static(),
         &super::PIPE_FILE_OPS)
+        .lazy_file_rmap()
         .poll_subs(PollSubscribers::new())
         .private(Arc::new(PipeData::try_new(ino)?))
         .build())

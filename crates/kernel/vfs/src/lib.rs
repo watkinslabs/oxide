@@ -32,6 +32,7 @@ pub mod dirent;
 pub mod readdir;
 pub mod readdir_cookie;
 mod irq_lock;
+mod lazy_arc;
 mod rwsem;
 pub mod fdtable;
 pub mod cleanup;
