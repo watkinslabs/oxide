@@ -120,15 +120,15 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
                     Ok(i)  => i,
                     Err(e) => return -(huge_setup_errno(e).as_i32() as i64),
                 };
-                backing = Some(crate::mmap_file::InodeFileBacking::new(
-                    crate::mmap_file::anonymous_file(inode), alloc::vec::Vec::new()));
+                backing = Some(crate::mmap_file::anonymous_backing(
+                    inode, crate::mmap_file::ANON_HUGEPAGE_NAME));
                 offset = 0;
                 eff_flags &= !MAP_ANON;
             }
             Ok(crate::mmap_huge::HugeRequest::None) => {
                 if (flags & MAP_TYPE) == MAP_SHARED {
-                    backing = Some(crate::mmap_file::InodeFileBacking::new(
-                        crate::mmap_file::anonymous_file(::fs::tmpfs::tmpfs_anon_file()), alloc::vec::Vec::new()));
+                    backing = Some(crate::mmap_file::anonymous_backing(
+                        ::fs::tmpfs::tmpfs_anon_file(), crate::mmap_file::SHARED_ANON_NAME));
                     offset = 0;
                 }
             }
