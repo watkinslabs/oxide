@@ -18,6 +18,7 @@ fn deadline(tid: u32, absolute: u64) -> Arc<crate::Task> {
 
 #[test]
 fn rt_head_insert_marks_inserted_entity() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut q = RtRunqueue::new();
     let old_tail = rt(10, 50);
     let new_head = rt(11, 50);
@@ -36,6 +37,7 @@ fn rt_head_insert_marks_inserted_entity() {
 
 #[test]
 fn rt_task_cannot_alias_two_class_queues() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let task = rt(20, 60);
     let mut owner = RtRunqueue::new();
     let mut contender = RtRunqueue::new();
@@ -51,6 +53,7 @@ fn rt_task_cannot_alias_two_class_queues() {
 
 #[test]
 fn rt_drop_detaches_embedded_links() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let first = rt(30, 40);
     let second = rt(31, 40);
     {
@@ -70,6 +73,7 @@ fn rt_drop_detaches_embedded_links() {
 
 #[test]
 fn cfs_task_cannot_alias_two_class_queues() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let task = normal(20, 100, 1024);
     let mut owner = CfsRunqueue::new();
     let mut contender = CfsRunqueue::new();
@@ -85,6 +89,7 @@ fn cfs_task_cannot_alias_two_class_queues() {
 
 #[test]
 fn cfs_drop_detaches_embedded_links() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let first = normal(30, 100, 1024);
     let second = normal(31, 200, 1024);
     {
@@ -103,6 +108,7 @@ fn cfs_drop_detaches_embedded_links() {
 
 #[test]
 fn cfs_order_crosses_vruntime_wrap_in_signed_horizon_order() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut q = CfsRunqueue::new();
     assert!(q.enqueue(normal(40, u64::MAX - 1, 1024)));
     assert!(q.enqueue(normal(41, 0, 1024)));
@@ -114,6 +120,7 @@ fn cfs_order_crosses_vruntime_wrap_in_signed_horizon_order() {
 
 #[test]
 fn cfs_ordered_insert_and_erase_remain_logarithmically_balanced() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut q = CfsRunqueue::new();
     let tasks: alloc::vec::Vec<_> = (1..=255)
         .map(|tid| normal(tid, tid as u64, 1024)).collect();
@@ -130,6 +137,7 @@ fn cfs_ordered_insert_and_erase_remain_logarithmically_balanced() {
 
 #[test]
 fn deadline_task_cannot_alias_or_unlink_from_two_class_queues() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let task = deadline(500, 50);
     let mut owner = DlRunqueue::new();
     let mut contender = DlRunqueue::new();
@@ -144,6 +152,7 @@ fn deadline_task_cannot_alias_or_unlink_from_two_class_queues() {
 
 #[test]
 fn deadline_ordered_insert_and_direct_erase_remain_balanced() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut q = DlRunqueue::new();
     let tasks: alloc::vec::Vec<_> = (1..=255)
         .map(|tid| deadline(600 + tid, tid as u64)).collect();

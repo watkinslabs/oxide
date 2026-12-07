@@ -5,7 +5,7 @@ const MS: u64 = 1_000_000;
 
 struct Global;
 impl Global {
-    fn new() -> (Global, std::sync::MutexGuard<'static, ()>) {
+    fn new() -> (Global, crate::tests::common::HostedGuard) {
         let guard = crate::tests::common::hosted_global_test_lock();
         inactive::clear_for_tests();
         crate::deadline::replenish::clear_for_tests();

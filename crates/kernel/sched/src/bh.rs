@@ -333,6 +333,7 @@ mod tests {
     /// pending and outermost the softirq state is.
     #[test]
     fn no_drain_while_irqs_are_masked() {
+        let _state = own_softirq_state();
         assert!(!bh_enable_may_drain(false, true, true, true));
     }
 
@@ -341,6 +342,7 @@ mod tests {
     /// goes red while this one keeps passing.
     #[test]
     fn drains_when_outermost_pending_and_irqs_on() {
+        let _state = own_softirq_state();
         assert!(bh_enable_may_drain(false, false, true, true));
         assert!(!bh_enable_may_drain(true, false, true, true), "hard-IRQ tail owns the drain");
         assert!(!bh_enable_may_drain(false, false, false, true), "nested disable defers");
@@ -354,15 +356,20 @@ mod tests {
 
     static SOFTIRQ_STATE: Mutex<()> = Mutex::new(());
 
-    fn own_softirq_state() -> MutexGuard<'static, ()> {
+    // The pending mask and handler table are process-wide in the hosted build and
+    // any bh-enable drains them: every test in this module owns them, and holds the
+    // hosted global lock so a locked test elsewhere cannot raise or drain alongside.
+    fn own_softirq_state() -> (crate::tests::common::HostedGuard, MutexGuard<'static, ()>) {
+        let hosted = crate::tests::common::hosted_global_test_lock();
         match SOFTIRQ_STATE.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => { SOFTIRQ_STATE.clear_poison(); poisoned.into_inner() }
+            Ok(guard) => (hosted, guard),
+            Err(poisoned) => { SOFTIRQ_STATE.clear_poison(); (hosted, poisoned.into_inner()) }
         }
     }
 
     #[test]
     fn bh_disable_enable_balances_and_marks_in_interrupt() {
+        let _state = own_softirq_state();
         preempt::_test_reset();
         assert_eq!(preempt::preempt_count(), 0);
         local_bh_disable();
@@ -378,6 +385,7 @@ mod tests {
 
     #[test]
     fn do_softirq_bails_when_in_interrupt() {
+        let _state = own_softirq_state();
         preempt::_test_reset();
         // Simulate "already serving a softirq" on this CPU.
         preempt::preempt_count_add(preempt::SOFTIRQ_OFFSET);
@@ -436,6 +444,7 @@ mod tests {
 
     #[test]
     fn bh_guard_raii_balances() {
+        let _state = own_softirq_state();
         preempt::_test_reset();
         {
             let _bh = BhGuard::new();
@@ -446,6 +455,7 @@ mod tests {
 
     #[test]
     fn spin_lock_bh_owns_both_accounting_credits() {
+        let _state = own_softirq_state();
         preempt::_test_reset();
         preempt::install_spinlock_gate();
         let lock = sync::Spinlock::<(), sync::Buddy>::new(());
@@ -476,6 +486,7 @@ mod tests {
 
     #[test]
     fn test_reset_does_not_erase_another_cpu_bh_nesting() {
+        let _state = own_softirq_state();
         let disabled = Arc::new(Barrier::new(2));
         let reset = Arc::new(Barrier::new(2));
         let owner = {

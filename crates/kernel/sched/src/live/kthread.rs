@@ -213,6 +213,8 @@ mod tests {
 
     #[test]
     fn stop_cancels_a_pending_park() {
+        // park() branches on whether a runqueue is installed (process-wide in hosted builds).
+        let _serial = crate::tests::common::hosted_global_test_lock();
         // A thread asked to stop must not sit parked waiting for an unpark that
         // is never coming — that would hang shutdown.
         let t = kthread(7003);
@@ -225,6 +227,8 @@ mod tests {
 
     #[test]
     fn unpark_clears_both_the_request_and_the_parked_state() {
+        // park() branches on whether a runqueue is installed (process-wide in hosted builds).
+        let _serial = crate::tests::common::hosted_global_test_lock();
         let t = kthread(7004);
         park(&t);
         t.kthread_parked.store(true, Ordering::Release);
@@ -236,6 +240,8 @@ mod tests {
 
     #[test]
     fn parked_completion_requires_real_schedule_out_before_unpark() {
+        // park() branches on whether a runqueue is installed (process-wide in hosted builds).
+        let _serial = crate::tests::common::hosted_global_test_lock();
         use core::sync::atomic::AtomicBool;
         use std::sync::Barrier;
         use std::thread;
