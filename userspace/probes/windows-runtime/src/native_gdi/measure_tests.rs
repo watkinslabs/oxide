@@ -224,3 +224,18 @@ fn fit_bearing_extent_answers_survive_the_copy_out_gate() {
         assert_eq!(measured.output.width, width, "max_extent {max_extent} truncated the reported width");
     }
 }
+
+/// An em height far past screen sizes realizes, and its metrics report the em
+/// back as cell height less internal leading, which the OLE font size
+/// property is computed from (KI-1946).
+#[test]
+fn a_large_em_height_realizes_with_its_em_as_the_leading_free_height() {
+    super::native::prepare_fonts().unwrap();
+    for em in [635, 2117] {
+        let font = super::native::selected_font(-em, 400, 0).unwrap();
+        let metrics = font.text_metrics_w(400, 0).unwrap();
+        let word = |at: usize| i32::from_le_bytes([metrics[at], metrics[at + 1], metrics[at + 2], metrics[at + 3]]);
+        // TEXTMETRICW tmHeight at 0, tmInternalLeading at 12.
+        assert!((word(0) - word(12) - em).abs() <= 1, "em {em}: height {} leading {}", word(0), word(12));
+    }
+}
