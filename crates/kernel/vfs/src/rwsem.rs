@@ -6,7 +6,8 @@ use sync::{LockClass, Spinlock};
 const WRITER: u32 = 1 << 31;
 const READERS: u32 = !WRITER;
 
-type ParkHook = fn(usize, bool);
+/// `(lock key, waiting as writer, owner word at the moment it parked)`.
+type ParkHook = fn(usize, bool, u32);
 type ScheduleHook = fn();
 type WakeHook = fn(usize, bool);
 
@@ -40,6 +41,7 @@ pub struct VfsRwsem<C: LockClass> {
     state: AtomicU32,
     writers_waiting: AtomicU32,
     wait_lock: Spinlock<(), C>,
+    owner: sync::RwsemOwner,
     cell: UnsafeCell<()>,
 }
 
@@ -51,7 +53,7 @@ unsafe impl<C: LockClass> Send for VfsRwsem<C> {}
 impl<C: LockClass> VfsRwsem<C> {
     /// # C: O(1)
     pub const fn new() -> Self {
-        Self { state: AtomicU32::new(0), writers_waiting: AtomicU32::new(0), wait_lock: Spinlock::new(()), cell: UnsafeCell::new(()) }
+        Self { state: AtomicU32::new(0), writers_waiting: AtomicU32::new(0), wait_lock: Spinlock::new(()), owner: sync::RwsemOwner::new(), cell: UnsafeCell::new(()) }
     }
 
     fn key(&self) -> usize { self as *const Self as usize }
@@ -69,7 +71,7 @@ impl<C: LockClass> VfsRwsem<C> {
         let schedule = load_hook::<ScheduleHook>(&SCHEDULE_HOOK);
         match (park, schedule) {
             (Some(park), Some(schedule)) => {
-                park(self.key(), writer);
+                park(self.key(), writer, self.owner.word());
                 drop(gate);
                 schedule();
             }
@@ -100,6 +102,7 @@ impl<C: LockClass> VfsRwsem<C> {
                     Ordering::Acquire,
                     Ordering::Relaxed,
                 ).is_ok() {
+                    self.owner.set_reader();
                     return VfsRwsemReadGuard { lock: self };
                 }
                 continue;
@@ -114,6 +117,7 @@ impl<C: LockClass> VfsRwsem<C> {
                 // increments and releases when claiming from the slow path.
                 if self.claim_reader(state) {
                     drop(gate);
+                    self.owner.set_reader();
                     return VfsRwsemReadGuard { lock: self };
                 }
                 drop(gate);
@@ -134,6 +138,7 @@ impl<C: LockClass> VfsRwsem<C> {
             }
             if self.claim_writer() {
                 self.writers_waiting.fetch_sub(1, Ordering::Relaxed);
+                self.owner.set_writer();
                 drop(gate);
                 return VfsRwsemWriteGuard {
                     lock: self,
@@ -166,6 +171,7 @@ impl<C: LockClass> VfsRwsem<C> {
 
     fn write_unlock(&self) {
         let gate = self.wait_lock.lock();
+        self.owner.clear();
         self.state.store(0, Ordering::Release);
         self.wake();
         drop(gate);
@@ -234,7 +240,7 @@ mod tests {
         SERIAL.get_or_init(|| Mutex::new(()))
     }
 
-    fn park_reader(_key: usize, _writer: bool) {
+    fn park_reader(_key: usize, _writer: bool, _owner: u32) {
         let (lock, cv) = state();
         let mut state = lock.lock().unwrap();
         state.parked += 1;

@@ -435,6 +435,9 @@ pub struct Task {
     /// owed. See [`crate::hung_task`].
     pub hung_last_switch_count: AtomicU64,
     pub hung_last_switch_ns: AtomicU64,
+    /// Sleeping rwsem this task is parked on and its owner then; see
+    /// [`crate::rwsem_blocker`].
+    pub rwsem_blocker: crate::rwsem_blocker::RwsemBlocker,
 
     /// Concrete non-network namespace owners. `None` after task exit, even
     /// while process identity or a pidfd retains this Task allocation.
