@@ -3,7 +3,8 @@
 //! The first desktop-window request that finds none starts the desktop
 //! process image in desktop mode, a child of the requester carrying the
 //! requester's environment and standard-error handle, joined to the
-//! requester's station and desktop, running at once. Inputs are fixed by
+//! requester's station and desktop, running at once, with a duplicate of the
+//! requester's primary token and its credentials. Inputs are fixed by
 //! `nt_desktop_process`; the transaction is NtCreateUserProcess's own.
 use alloc::{string::String, sync::Arc, vec::Vec};
 use crate::nt_desktop_process as policy;
@@ -25,7 +26,8 @@ pub(crate) fn start_for_current() -> Option<Arc<sched::thread_group::ThreadGroup
     let (image, image_path) = crate::nt_process_create_attrs::image_paths(&units)?;
     let request = crate::nt_process_build::child::OwnedRequest { parent: None, image, image_path, command: String::from(policy::COMMAND_LINE), environment,
         current_directory: String::from(policy::SYSTEM_DIRECTORY), current_directory_handle: 0,
-        handles: super::handles::plan(cur.thread_group.nt_handles(), false, None, 0, [0, 0, std_error]), startup: None };
+        handles: super::handles::plan(cur.thread_group.nt_handles(), false, None, 0, [0, 0, std_error]), startup: None,
+        token: sched::nt_object::process_token(&cur) };
     let (child, continuation) = crate::nt_process_build::child::build_child(&cur, request).ok()?;
     sched::nt_object::place_new_process(&cur.thread_group, &child.thread_group,
         sched::nt_cid::process_id(&child.thread_group), false, &[]).ok()?;

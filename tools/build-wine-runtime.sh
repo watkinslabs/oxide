@@ -9,7 +9,8 @@
 #
 # Inputs (fetched by tools/fetch-vendor.sh, never taken from an installed
 # host Wine):
-#   vendor/wine/wine-<version>.tar.xz            upstream release tarball
+#   vendor/wine/wine-<commit>.tar                `git archive` of the pinned
+#                                                commit (tools/wine-source-commit)
 #   vendor/wine/mingw64-headers-<hdr>.noarch.rpm mingw-w64 CRT headers for the PE side
 #   tools/wine-patches/*.patch                   Oxide-owned source changes
 #
@@ -36,7 +37,7 @@ case "$WINE_PROFILE" in
     *) echo "build-wine-runtime: OXIDE_WINE_PROFILE must be release or debug" >&2; exit 1 ;;
 esac
 MINGW_HEADERS_RPM="${OXIDE_MINGW_HEADERS_RPM:-$REPO_ROOT/vendor/wine/mingw64-headers-12.0.0-4.fc42.noarch.rpm}"
-TARBALL="${OXIDE_WINE_TARBALL:-$REPO_ROOT/vendor/wine/wine-$WINE_VERSION.tar.xz}"
+TARBALL="${OXIDE_WINE_TARBALL:-$REPO_ROOT/vendor/wine/wine-$(tr -d "[:space:]" < "$REPO_ROOT/tools/wine-source-commit").tar}"
 PATCH_DIR="${OXIDE_WINE_PATCH_DIR:-$REPO_ROOT/tools/wine-patches}"
 WORK="${OXIDE_WINE_WORK:-$REPO_ROOT/target/wine}"
 OUT="${OXIDE_WINE_OUT:-$REPO_ROOT/target/artifacts/wine/x86_64-$WINE_PROFILE}"
@@ -44,7 +45,7 @@ JOBS="${OXIDE_WINE_JOBS:-$(nproc)}"
 
 die() { echo "build-wine-runtime: $*" >&2; exit 1; }
 
-[ -f "$TARBALL" ] || die "missing $TARBALL — run tools/fetch-vendor.sh"
+[ -f "$TARBALL" ] || die "missing $TARBALL — run tools/fetch-wine-source.sh"
 [ -f "$MINGW_HEADERS_RPM" ] || die "missing $MINGW_HEADERS_RPM — run tools/fetch-vendor.sh"
 command -v clang >/dev/null || die "clang is the PE cross compiler; install it"
 
