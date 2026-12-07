@@ -23,40 +23,36 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     };
     let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
     if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
-    // A read needs the VM-read right, a write the VM-write right, on a handle
-    // that names a process; the address space is selected like every other
-    // memory service's (`nt_process_handles::process_memory`).
-    let desired_access = if read { PROCESS_VM_READ } else { PROCESS_VM_WRITE };
-    let size = match usize::try_from(call.args.a3) { Ok(size) => size, Err(_) => return Some(STATUS_INVALID_PARAMETER) };
-    let space = match crate::nt_process_handles::process_memory(call.args.a0, cur, desired_access) { Ok(space) => space, Err(status) => return Some(status) };
-    let same_process = space.remote.is_none();
-    let (source, destination) = copy_operands(read, call.args.a1, call.args.a2);
-    let copied = if same_process {
-        if read {
-            let destination_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_writable(destination, call.args.a3, 1).is_ok() };
-            if let Some(status) = destination_fault_status(size, destination_valid) { return Some(status); }
-        } else {
-            let source_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_readable(source, call.args.a3, 1).is_ok() };
-            if let Some(status) = write_source_fault_status(size, source_valid) { return Some(status); }
-            let destination_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_writable(destination, call.args.a3, 1).is_ok() };
-            if let Some(status) = write_destination_fault_status(size, destination_valid) { return Some(status); }
-        }
-        elf_load::nt_memory::copy_current_process(read, source, destination, size).copied
-    } else {
-        let mm = space.mm;
-        if read {
-            let destination_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_writable(destination, call.args.a3, 1).is_ok() };
-            if let Some(status) = destination_fault_status(size, destination_valid) { return Some(status); }
-        } else {
-            let source_valid = if size == 0 { true } else { crate::userbuf::validate_user_buf_readable(source, call.args.a3, 1).is_ok() };
-            if let Some(status) = write_source_fault_status(size, source_valid) { return Some(status); }
-        }
-        copy_remote_process(read, &mm, source, destination, size)
-    };
+    // Every outcome, a refused handle or buffer included, reports the bytes
+    // it moved, zero when it moved none.
+    let (status, copied) = transfer(cur, read, &call.args);
     if call.args.a4 != 0 && uaccess::put_user_u64(call.args.a4, copied as u64).is_err() {
         return Some(STATUS_ACCESS_VIOLATION);
     }
-    Some(completion_status(size, copied))
+    Some(status)
+}
+
+/// One read or write: the status and the bytes moved. A read needs the
+/// VM-read right, a write the VM-write right, on a handle that names a
+/// process; the address space is selected like every other memory
+/// service's (`nt_process_handles::process_memory`). # C: O(size / page)
+fn transfer(cur: &sched::Task, read: bool, args: &syscall::SyscallArgs) -> (u64, usize) {
+    let desired_access = if read { PROCESS_VM_READ } else { PROCESS_VM_WRITE };
+    let Ok(size) = usize::try_from(args.a3) else { return (STATUS_INVALID_PARAMETER, 0) };
+    let space = match crate::nt_process_handles::process_memory(args.a0, cur, desired_access) { Ok(space) => space, Err(status) => return (status, 0) };
+    let (source, destination) = copy_operands(read, args.a1, args.a2);
+    let writable = |at: u64| size == 0 || crate::userbuf::validate_user_buf_writable(at, args.a3, 1).is_ok();
+    let readable = |at: u64| size == 0 || crate::userbuf::validate_user_buf_readable(at, args.a3, 1).is_ok();
+    let refused = if read { destination_fault_status(size, writable(destination)) }
+        else { write_source_fault_status(size, readable(source)) };
+    if let Some(status) = refused { return (status, 0); }
+    let copied = if space.remote.is_none() {
+        if !read { if let Some(status) = write_destination_fault_status(size, writable(destination)) { return (status, 0); } }
+        elf_load::nt_memory::copy_current_process(read, source, destination, size).copied
+    } else {
+        copy_remote_process(read, &space.mm, source, destination, size)
+    };
+    (completion_status(size, copied), copied)
 }
 
 /// Write `bytes` at `va` in another process's address space, page by page,
