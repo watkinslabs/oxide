@@ -3,7 +3,7 @@
 use super::*;
 
 pub struct TaskSecurity {
-    pub landlock_domain: Spinlock<Option<alloc::sync::Arc<landlock::Domain>>, TaskListClass>,
+    pub(crate) landlock_domain: super::rcu_owner::RcuOwner<Option<alloc::sync::Arc<landlock::Domain>>>,
     /// Mandatory-access-control label: the domain this task runs in, the
     /// labels staged for its next create/exec operations, and the domain it
     /// came from. Stored by value because a SID is a handle into the policy's
@@ -315,6 +315,16 @@ pub struct TaskSecurity {
 }
 
 impl TaskSecurity {
+    /// Retain the immutable Landlock domain in the current credential state. # C: O(1)
+    pub fn landlock_domain(&self) -> Option<alloc::sync::Arc<landlock::Domain>> {
+        let guard = sync::rcu_read_lock();
+        self.landlock_domain.read(&guard).clone()
+    }
+
+    /// Publish a new immutable Landlock credential domain. # C: O(1) + deferred drop
+    pub fn replace_landlock_domain(&self, domain: Option<alloc::sync::Arc<landlock::Domain>>) {
+        drop(self.landlock_domain.replace(domain));
+    }
     /// Borrow the immutable SELinux task label under an existing RCU read side.
     /// # C: O(1)
     pub fn selinux_label_rcu<'a>(&'a self, guard: &'a sync::RcuReadGuard)
