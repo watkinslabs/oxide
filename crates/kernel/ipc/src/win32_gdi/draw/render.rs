@@ -33,7 +33,7 @@ impl GdiManager {
     /// shifts the rectangle left before mapping so the right border survives
     /// the mirror. An empty rectangle draws nothing. # C: O(DCs)
     fn device_rect(attr: &DcAttr, rect: Rect) -> Option<Rect> {
-        let shift = i32::from(attr.layout & LAYOUT_RTL != 0);
+        let shift = i32::from(attr.page.layout & LAYOUT_RTL != 0);
         let top_left = attr.lp_to_dp(Point { x: rect.left - shift, y: rect.top });
         let bottom_right = attr.lp_to_dp(Point { x: rect.right - shift, y: rect.bottom });
         let ordered = Rect {
@@ -85,7 +85,7 @@ impl GdiManager {
         let ellipse_height = (device.bottom - device.top).min((corner.y - origin.y).saturating_abs());
         if ellipse_width <= 2 || ellipse_height <= 2 { return self.rectangle(dc, rect); }
         let points = round_rect_points(Rect { right: device.right, bottom: device.bottom, ..device },
-            ellipse_width, ellipse_height, attr.arc_direction)?;
+            ellipse_width, ellipse_height, attr.page.arc_direction)?;
         self.draw_run(dc, &points, true, true)
     }
 
@@ -93,7 +93,7 @@ impl GdiManager {
     /// the pen and brush interaction for straight edges. # C: O(area)
     pub fn rectangle(&mut self, dc: u32, rect: Rect) -> Result<(), GdiError> {
         let attr = self.dc_attr(dc)?;
-        if attr.graphics_mode == GM_ADVANCED {
+        if attr.page.graphics_mode == GM_ADVANCED {
             // An advanced-mode rectangle is a four-point polygon, so a rotating
             // world transform rotates it instead of re-ordering its corners.
             let corners = [Point { x: rect.left, y: rect.top }, Point { x: rect.right, y: rect.top },
@@ -126,7 +126,7 @@ impl GdiManager {
             points.try_reserve(1).map_err(|_| GdiError::HandleLimit)?;
             points.push(attr.lp_to_dp(Point { x: position.0, y: position.1 }));
         }
-        let arc = arc_points(attr.arc_direction, device, relative(start_device), relative(end_device))?;
+        let arc = arc_points(attr.page.arc_direction, device, relative(start_device), relative(end_device))?;
         points.try_reserve(arc.len() + 1).map_err(|_| GdiError::HandleLimit)?;
         points.extend_from_slice(&arc);
         if kind == PIE { points.push(centre); }
@@ -158,7 +158,7 @@ impl GdiManager {
         let last = point_at(f64::from(start) + f64::from(sweep));
         let rect = Rect { left: centre.x - radius, top: centre.y - radius,
             right: centre.x + radius, bottom: centre.y + radius };
-        let previous = attr.arc_direction;
+        let previous = attr.page.arc_direction;
         self.set_arc_direction(dc, if sweep >= 0.0 { crate::win32_gdi::AD_COUNTERCLOCKWISE } else { crate::win32_gdi::AD_CLOCKWISE })?;
         let result = self.arc_internal(dc, ARC_TO, rect, first, last);
         self.set_arc_direction(dc, previous)?;
@@ -170,8 +170,8 @@ impl GdiManager {
     /// Set the arc sweep direction. # C: O(DCs)
     pub fn set_arc_direction(&mut self, dc: u32, direction: u32) -> Result<u32, GdiError> {
         let index = self.dcs.iter().position(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
-        let previous = self.dcs[index].1.attr.arc_direction;
-        self.dcs[index].1.attr.arc_direction = direction;
+        let previous = self.dcs[index].1.attr.page.arc_direction;
+        self.dcs[index].1.attr.page.arc_direction = direction;
         Ok(previous)
     }
 

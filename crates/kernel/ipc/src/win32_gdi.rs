@@ -37,7 +37,7 @@ mod xform;
 pub use xform::{Xform, Point, Size, gdi_round, muldiv, XFORM_BYTES};
 #[path = "win32_gdi/dc_attr.rs"]
 mod dc_attr;
-pub use dc_attr::{DcAttr, DeviceGeometry, add_bounds_rect, empty_bounds, rect_is_empty,
+pub use dc_attr::{DcAttr, PageAttr, R2_COPYPEN, R2_LAST, DeviceGeometry, add_bounds_rect, empty_bounds, rect_is_empty,
     MM_TEXT, MM_LOMETRIC, MM_HIMETRIC, MM_LOENGLISH, MM_HIENGLISH, MM_TWIPS, MM_ISOTROPIC, MM_ANISOTROPIC,
     MWT_IDENTITY, MWT_LEFTMULTIPLY, MWT_RIGHTMULTIPLY, MWT_SET,
     XFORM_WORLD_TO_PAGE, XFORM_PAGE_TO_DEVICE, XFORM_WORLD_TO_DEVICE, XFORM_DEVICE_TO_WORLD,

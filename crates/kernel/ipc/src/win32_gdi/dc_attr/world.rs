@@ -39,7 +39,7 @@ impl DcAttr {
             }
             MWT_SET => {
                 let Some(xform) = xform else { return false };
-                let admitted = self.graphics_mode == GM_ADVANCED
+                let admitted = self.page.graphics_mode == GM_ADVANCED
                     && f64::from(xform.m11) * f64::from(xform.m22) != f64::from(xform.m12) * f64::from(xform.m21);
                 if admitted { self.world_to_wnd = xform; }
                 admitted

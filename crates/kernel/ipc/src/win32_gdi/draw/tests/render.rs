@@ -98,7 +98,7 @@ fn an_angle_arc_refuses_a_negative_radius_and_ends_on_the_swept_angle() {
     // Ninety degrees counterclockwise from the positive x axis is straight up,
     // and screen y grows downwards.
     assert_eq!(gdi.text_state(dc).unwrap().attributes.current_position, (32, 12));
-    assert_eq!(gdi.dc_attr(dc).unwrap().arc_direction, AD_COUNTERCLOCKWISE);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.arc_direction, AD_COUNTERCLOCKWISE);
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn an_angle_arc_restores_the_sweep_direction_it_borrowed() {
     let (mut gdi, dc) = context(64, 64);
     gdi.set_arc_direction(dc, AD_CLOCKWISE).unwrap();
     gdi.angle_arc(dc, Point { x: 32, y: 32 }, 10, 0.0, 180.0).unwrap();
-    assert_eq!(gdi.dc_attr(dc).unwrap().arc_direction, AD_CLOCKWISE);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.arc_direction, AD_CLOCKWISE);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn drawing_accumulates_bounds_only_while_tracking_is_enabled() {
 #[test]
 fn an_advanced_mode_rectangle_follows_the_world_transform_as_a_polygon() {
     let (mut gdi, dc) = context(32, 32);
-    gdi.dc_attr_mut_for_test(dc).graphics_mode = GM_ADVANCED;
+    gdi.dc_attr_mut_for_test(dc).page.graphics_mode = GM_ADVANCED;
     // A quarter turn maps the upright rectangle onto a different quadrant.
     gdi.modify_world_transform(dc, Some(Xform { m11: 0.0, m12: 1.0, m21: -1.0, m22: 0.0, dx: 20.0, dy: 2.0 }), MWT_SET).unwrap();
     let brush = gdi.create_solid_brush(0x0000_00ff).unwrap();

@@ -5,7 +5,8 @@
 //! nt_gdi::dispatch, text attributes use the canonical DC wrappers, and
 //! glyph rasterization leaves through the registered native callback.
 
-use super::{Operation, SET_BK_COLOR, SET_BK_MODE, SET_TEXT_ALIGN, SET_TEXT_COLOR};
+use super::Operation;
+use super::dc_dword::{method as dword_method, Method};
 use syscall::{nt::{NtCall, NtService}, nt_native_gdi::{self as text_abi, TextRequest, MeasureRequest}, SyscallArgs};
 
 const STATUS_SUCCESS: u64 = 0;
@@ -13,7 +14,6 @@ const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 const DEFAULT_DC_WIDTH: i32 = 800;
 const DEFAULT_DC_HEIGHT: i32 = 600;
 const TEB_LAST_ERROR_OFFSET: u64 = 0x68;
-const SET_DC_BRUSH_COLOR: u32 = 103;
 
 /// Execute one admitted raw operation against canonical owners.
 /// # C: bounded usercopy plus canonical GDI operation cost
@@ -69,20 +69,31 @@ fn create_font(logfont: u64, size: u32, font_type: u32, flags: u32, data: u64) -
 
 fn set_dc_dword(dc: u64, method: u32, value: u32, previous: u64) -> u64 {
     use crate::nt_gdi_text_policy::{set_dword_result, OldValueEncoding};
-    if method == SET_DC_BRUSH_COLOR {
-        return set_dword_result(previous, crate::nt_gdi::set_dc_brush_color_for_current(dc, value), OldValueEncoding::RawDword,
-            |pointer, old| uaccess::put_user_u32(pointer, old).is_ok());
-    }
+    let store = |pointer, old| uaccess::put_user_u32(pointer, old).is_ok();
+    let Some(method) = dword_method(method) else { return 0; };
     let attribute = match method {
-        SET_BK_COLOR => ipc::win32_gdi::TextAttribute::Background,
-        SET_BK_MODE => ipc::win32_gdi::TextAttribute::BackgroundMode,
-        SET_TEXT_COLOR => ipc::win32_gdi::TextAttribute::Foreground,
-        SET_TEXT_ALIGN => ipc::win32_gdi::TextAttribute::Alignment,
-        _ => return 0,
+        Method::DcBrushColor => return set_dword_result(previous, crate::nt_gdi::set_dc_brush_color_for_current(dc, value), OldValueEncoding::RawDword, store),
+        Method::DcPenColor => return set_dword_result(previous, crate::nt_gdi::set_dc_pen_color_for_current(dc, value), OldValueEncoding::RawDword, store),
+        Method::MapMode => {
+            let device = crate::nt_gdi::dc_state::device_geometry();
+            return set_dword_result(previous, page_field(dc, |state, dc| state.set_map_mode(dc, value, device).map_err(|_| ())), OldValueEncoding::RawDword, store);
+        }
+        Method::GraphicsMode => return set_dword_result(previous, page_field(dc, |state, dc| state.set_graphics_mode(dc, value).map_err(|_| ())), OldValueEncoding::RawDword, store),
+        Method::Rop2 => return set_dword_result(previous, page_field(dc, |state, dc| state.set_rop2(dc, value).map_err(|_| ())), OldValueEncoding::RawDword, store),
+        Method::BkColor => ipc::win32_gdi::TextAttribute::Background,
+        Method::BkMode => ipc::win32_gdi::TextAttribute::BackgroundMode,
+        Method::TextColor => ipc::win32_gdi::TextAttribute::Foreground,
+        Method::TextAlign => ipc::win32_gdi::TextAttribute::Alignment,
     };
-    let encoding = if method == SET_BK_COLOR || method == SET_TEXT_COLOR { OldValueEncoding::Xrgb } else { OldValueEncoding::RawDword };
-    set_dword_result(previous, crate::nt_gdi::set_text_attribute_for_current(dc, attribute, value), encoding,
-        |pointer, old| uaccess::put_user_u32(pointer, old).is_ok())
+    let encoding = if matches!(method, Method::BkColor | Method::TextColor) { OldValueEncoding::Xrgb } else { OldValueEncoding::RawDword };
+    set_dword_result(previous, crate::nt_gdi::set_text_attribute_for_current(dc, attribute, value), encoding, store)
+}
+
+/// Set one client-visible DC field through its record owner, answering the
+/// value it replaced. # C: canonical owner operation plus two record copies
+fn page_field(dc: u64, set: impl FnOnce(&mut ipc::win32_gdi::GdiManager, u32) -> Result<u32, ()>) -> Result<u32, u64> {
+    let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    match crate::nt_gdi::dc_state::with_dc_page(dc, |state| Ok(set(state, dc))) { Ok(Ok(old)) => Ok(old), _ => Err(STATUS_INVALID_PARAMETER) }
 }
 
 fn move_to(dc: u64, x: i32, y: i32, previous: u64) -> u64 {

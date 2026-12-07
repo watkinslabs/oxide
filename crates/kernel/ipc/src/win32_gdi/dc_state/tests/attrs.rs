@@ -13,9 +13,9 @@ fn context() -> (GdiManager, u32) {
 #[test]
 fn the_layout_call_reports_the_previous_value_and_forces_anisotropic_mapping() {
     let (mut gdi, dc) = context();
-    assert_eq!(gdi.dc_attr(dc).unwrap().map_mode, MM_TEXT);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.map_mode, MM_TEXT);
     assert_eq!(gdi.set_layout(dc, LAYOUT_RTL), Ok(0));
-    assert_eq!(gdi.dc_attr(dc).unwrap().map_mode, MM_ANISOTROPIC);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.map_mode, MM_ANISOTROPIC);
     assert_eq!(gdi.set_layout(dc, 0), Ok(LAYOUT_RTL));
     assert_eq!(gdi.set_layout(99, 0), Err(GdiError::NoSuchObject));
 }
@@ -39,10 +39,10 @@ fn an_unknown_transform_space_is_refused() {
 #[test]
 fn scaling_reports_the_previous_extent_on_success_and_on_refusal() {
     let (mut gdi, dc) = context();
-    gdi.dc_attr_mut_for_test(dc).map_mode = MM_ANISOTROPIC;
-    gdi.dc_attr_mut_for_test(dc).vport_ext = Size { cx: 6, cy: 8 };
+    gdi.dc_attr_mut_for_test(dc).page.map_mode = MM_ANISOTROPIC;
+    gdi.dc_attr_mut_for_test(dc).page.vport_ext = Size { cx: 6, cy: 8 };
     assert_eq!(gdi.scale_viewport_ext(dc, [2, 1, 1, 2], DEVICE), Ok(Size { cx: 6, cy: 8 }));
-    assert_eq!(gdi.dc_attr(dc).unwrap().vport_ext, Size { cx: 12, cy: 4 });
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.vport_ext, Size { cx: 12, cy: 4 });
     assert_eq!(gdi.scale_viewport_ext(dc, [1, 0, 1, 1], DEVICE),
         Err((Size { cx: 12, cy: 4 }, GdiError::InvalidDimensions)));
     assert_eq!(gdi.scale_window_ext(99, [1, 1, 1, 1], DEVICE), Err((Size::default(), GdiError::NoSuchObject)));
@@ -60,7 +60,7 @@ fn a_virtual_resolution_needs_all_four_terms_together() {
 #[test]
 fn point_transformation_runs_through_the_context_transform() {
     let (mut gdi, dc) = context();
-    gdi.dc_attr_mut_for_test(dc).vport_ext = Size { cx: 3, cy: 3 };
+    gdi.dc_attr_mut_for_test(dc).page.vport_ext = Size { cx: 3, cy: 3 };
     gdi.compute_xform_coefficients(dc, DEVICE).unwrap();
     let mut points = [Point { x: 2, y: 4 }];
     assert_eq!(gdi.transform_points(dc, LP_TO_DP, &mut points), Ok(()));
