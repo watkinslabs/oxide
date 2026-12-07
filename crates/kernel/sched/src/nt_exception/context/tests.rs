@@ -45,7 +45,8 @@ fn selectors_and_flags_report_the_interrupted_thread() {
     let context = x64_context(&sample(), USER_DS);
     assert_eq!(w(&context, 0x38), USER_CS);
     assert_eq!(w(&context, 0x42), USER_SS);
-    for at in [0x3a, 0x3c, 0x3e, 0x40] { assert_eq!(w(&context, at), USER_DS, "selector {at:#x}"); }
+    for at in [0x3a, 0x3c, 0x40] { assert_eq!(w(&context, at), USER_DS, "selector {at:#x}"); }
+    assert_eq!(w(&context, 0x3e), 0, "FS is null and so differs from SS");
     assert_eq!(d(&context, 0x44), 0x246);
 }
 

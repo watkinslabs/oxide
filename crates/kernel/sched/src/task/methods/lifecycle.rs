@@ -187,6 +187,8 @@ impl Task {
                 // POR_EL0 begins restrictive; a thread opens keys deliberately.
                 #[cfg(target_arch = "aarch64")]
                 pkey_rights:   AtomicU64::new(crate::pkey_rights::init_value()),
+                #[cfg(target_arch = "x86_64")]
+                data_selectors: AtomicU32::new(0),
                 shstk_features: AtomicU64::new(0),
                 shstk_locked:   AtomicU64::new(0),
                 seccomp_filters: Spinlock::new(alloc::vec::Vec::new()),

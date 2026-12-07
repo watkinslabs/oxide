@@ -36,6 +36,9 @@ const X64_CONTEXT_EX_DESCRIBED_BYTES: u32 = 24;
 /// zero, with the length the reference publishes for "nothing here".
 const X64_EMPTY_XSTATE_LENGTH: u32 = 25;
 
+/// The FS selector of a 64-bit thread: null.
+pub const X64_USER_FS: u16 = 0;
+
 /// `RFLAGS` bits cleared before the dispatcher runs: trap, direction and
 /// alignment-check. Entering a handler with the trap flag live single-steps
 /// the dispatcher, and a set direction flag breaks every string operation it
@@ -70,15 +73,16 @@ impl X64Registers {
 /// Encode one interrupted register set as the legacy AMD64 `CONTEXT` the
 /// dispatcher frame opens with.
 ///
-/// The data segment selectors report the flat user data selector, which is
-/// what a 64-bit thread runs with and what the runtime writes into the same
-/// fields; nothing in the frame may claim a selector the thread never held.
+/// `SegDs`, `SegEs` and `SegGs` report the flat user data selector a 64-bit
+/// Windows thread runs with (`user_ds`, also its `SegSs`); `SegFs` reports
+/// the null selector, distinct from `SegSs`, because a 64-bit thread reaches
+/// its TEB through the GS base and never loads FS.
 /// # C: O(1)
 pub fn x64_context(regs: &X64Registers, user_ds: u16) -> [u8; CONTEXT_BYTES] {
     let mut context = [0u8; CONTEXT_BYTES];
     context[CTX_FLAGS..CTX_FLAGS + 4].copy_from_slice(&X64_CONTEXT_FLAGS.to_le_bytes());
     for (offset, value) in [(CTX_SEG_CS, regs.cs), (CTX_SEG_SS, regs.ss), (CTX_SEG_DS, user_ds),
-                            (CTX_SEG_ES, user_ds), (CTX_SEG_FS, user_ds), (CTX_SEG_GS, user_ds)] {
+                            (CTX_SEG_ES, user_ds), (CTX_SEG_FS, X64_USER_FS), (CTX_SEG_GS, user_ds)] {
         context[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
     }
     context[CTX_EFLAGS..CTX_EFLAGS + 4].copy_from_slice(&(regs.rflags as u32).to_le_bytes());

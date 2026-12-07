@@ -5,9 +5,13 @@ use crate::Task;
 impl Task {
     /// Publish the execution personality at the PE task commit point.
     /// # C: O(1)
+    /// A thread entering the Windows personality starts with that ABI's data
+    /// selectors (`data_selectors::initial`).
     pub fn set_nt_personality(&self, enabled: bool) {
         self.security.nt_personality.store(enabled, Ordering::Release);
         crate::exit_to_user::assign(self, crate::exit_to_user::work::NT, enabled);
+        #[cfg(target_arch = "x86_64")]
+        if enabled { crate::data_selectors::start_image(self, true); }
     }
 
     /// Read the execution personality selected for this task.

@@ -92,6 +92,10 @@ pub(crate) fn inherit_from_parent(task: &mut Task) {
     // feature/lock pair: a child of a shadow-stack thread must not be able to
     // re-open a facility its parent locked.
     task.security.nocpuid.store(parent.security.nocpuid.load(Ordering::Acquire), Ordering::Release);
+    // `copy_thread`'s `savesegment(ds/es)`: the child resumes with the
+    // creating thread's live data selectors.
+    #[cfg(target_arch = "x86_64")]
+    crate::data_selectors::inherit(task);
     // `io_bitmap_share` + the inherited `iopl_emul`: a child starts with the
     // parent's port grant, sharing the map by reference until either edits it.
     crate::ioport::inherit(parent, task);
