@@ -52,6 +52,9 @@ pub struct Request {
     pub access: u32,
     /// System thread: `start` is a native routine, never a PE entry (`31n§2`).
     pub system: bool,
+    /// Created to run on while its process is frozen
+    /// (`THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE`).
+    pub bypass_freeze: bool,
     /// The handle published for a creation whose `output` is zero: one the
     /// kernel hands on (a thread created for another process) rather than
     /// writes to the creator's memory.

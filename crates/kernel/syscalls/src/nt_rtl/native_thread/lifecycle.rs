@@ -55,6 +55,8 @@ pub(super) fn publish(parent: &Task) -> u64 {
         return abi::NOT_READY;
     }
     drop(state);
+    // Before publication: the thread may freeze its own process at once.
+    if request.bypass_freeze { child.nt_thread_info.bypass_process_suspend(); }
     let table = parent.thread_group.nt_handles();
     match crate::nt_thread_lifecycle::publish(&child, &table, request.access, request.suspended,
         |handle| if request.output == 0 {
