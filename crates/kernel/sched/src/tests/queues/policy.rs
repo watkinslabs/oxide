@@ -33,6 +33,25 @@ fn rq_sched_yield_rt_requeues_current_at_fifo_tail() {
 }
 
 #[test]
+fn isolated_current_stays_out_of_the_class_tree() {
+    let mut rq = RunqueueInner::new(0, idle(0));
+    let current = normal(1, 0, 1024);
+    assert!(rq.retain_current_without_pick(&current));
+    assert_eq!(rq.nr_running(), 0);
+    rq.enqueue(normal(2, 0, 1024));
+    assert!(!rq.retain_current_without_pick(&current));
+}
+
+#[test]
+fn retained_rt_current_consumes_tail_rotation_debt() {
+    let rq = RunqueueInner::new(0, idle(0));
+    let current = rt(1, 50);
+    current.rt_requeue_tail.store(true, Ordering::Release);
+    assert!(rq.retain_current_without_pick(&current));
+    assert!(!current.rt_requeue_tail.load(Ordering::Acquire));
+}
+
+#[test]
 fn cfs_rotation_is_round_robin_for_equal_weight() {
     let mut q = CfsRunqueue::new();
     let tasks = [normal(1, 0, 1024), normal(2, 0, 1024), normal(3, 0, 1024)];
