@@ -1,4 +1,6 @@
 use super::*;
+/// A per-monitor-aware context value, as the desktop window is created with.
+const DPI_CONTEXT_FIXTURE: u32 = 0x22;
 
 #[test]
 fn readiness_is_owned_by_window_creation_ack_and_lifetime() {
@@ -89,17 +91,18 @@ fn set_visible_is_the_style_bit_and_nothing_else() {
 fn only_windows_the_display_acknowledged_owe_it_a_destroy() {
     let mut state = WindowManager::new();
     let shown = state.create(7, None, 0).unwrap();
-    let root = state.create(7, None, 0).unwrap();
+    let root = state.create_desktop_root(crate::win32_window::WindowRect { left: 0, top: 0, right: 640, bottom: 480 }, DPI_CONTEXT_FIXTURE).unwrap();
     let message = state.create(7, None, 0).unwrap();
     let child = state.create(7, Some(shown), 0).unwrap();
     let other = state.create(8, None, 0).unwrap();
-    state.set_desktop_root(root).unwrap();
     state.set_message_only(message).unwrap();
     for id in [shown, child, other] { state.set_presentation_ready(id, true).unwrap(); }
     let presented = state.presented();
     assert_eq!(presented, [shown, child, other]);
     let removed = state.exit_thread(7);
-    assert_eq!(removed.len(), 4);
+    // The thread-less desktop window is no thread's to remove.
+    assert_eq!(removed.len(), 3);
+    assert!(state.get(root).is_some());
     let mut retired = display_retirements(&removed, &presented);
     // Removal order is kept: a child's counterpart goes before its parent's.
     assert_eq!(retired.iter().position(|id| *id == child) < retired.iter().position(|id| *id == shown), removed.iter().position(|id| *id == child) < removed.iter().position(|id| *id == shown));

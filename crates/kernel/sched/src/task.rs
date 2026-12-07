@@ -439,9 +439,9 @@ pub struct Task {
     /// [`crate::rwsem_blocker`].
     pub rwsem_blocker: crate::rwsem_blocker::RwsemBlocker,
 
-    /// Concrete non-network namespace owners. `None` after task exit, even
-    /// while process identity or a pidfd retains this Task allocation.
-    namespaces: Spinlock<Option<namespaces::TaskNamespaces>, Namespace>,
+    /// Immutable non-network namespace set published through one RCU owner.
+    /// `None` after task exit, even while identity or a pidfd retains Task.
+    namespaces: rcu_owner::RcuOwner<Option<namespaces::TaskNamespaces>>,
 
     /// Tracer tid for `ptrace(2)` — 0 = no tracer attached.
     /// PTRACE_TRACEME / ATTACH / SEIZE / DETACH / CONT / SYSCALL /

@@ -1,6 +1,6 @@
 //! Kernel binding: matrices and point runs cross the boundary here.
 use super::{Call, MAX_ARGUMENTS, MAX_POINTS, argument_count};
-use crate::nt_gdi::dc_state::{device_geometry, with_state};
+use crate::nt_gdi::dc_state::{device_geometry, with_dc_page};
 use ipc::win32_gdi::{Point, Size, Xform, XFORM_BYTES};
 
 /// Two little-endian LONG fields.
@@ -16,25 +16,25 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
 fn execute(call: Call) -> u64 {
     match call {
         Call::GetTransform { dc, which, xform } => {
-            let Ok(value) = with_state(|state| state.dc_transform(dc, which)) else { return 0; };
+            let Ok(value) = with_dc_page(dc, |state| state.dc_transform(dc, which)) else { return 0; };
             u64::from(uaccess::copy_to_user(xform, &value.to_le_bytes()).is_ok())
         }
         Call::ModifyWorldTransform { dc, xform, mode } => {
             let supplied = if xform == 0 { None } else { match read_xform(xform) { Some(value) => Some(value), None => return 0 } };
-            u64::from(with_state(|state| state.modify_world_transform(dc, supplied, mode)).is_ok())
+            u64::from(with_dc_page(dc, |state| state.modify_world_transform(dc, supplied, mode)).is_ok())
         }
         Call::TransformPoints { dc, input, output, count, mode } => {
             let Some(mut points) = read_points(input, count) else { return 0; };
-            if with_state(|state| state.transform_points(dc, mode, &mut points)).is_err() { return 0; }
+            if with_dc_page(dc, |state| state.transform_points(dc, mode, &mut points)).is_err() { return 0; }
             u64::from(write_points(output, &points))
         }
         Call::ComputeXformCoefficients { dc } => {
             let device = device_geometry();
-            u64::from(with_state(|state| state.compute_xform_coefficients(dc, device)).is_ok())
+            u64::from(with_dc_page(dc, |state| state.compute_xform_coefficients(dc, device)).is_ok())
         }
         Call::ScaleExt { dc, viewport, ratio, size } => {
             let device = device_geometry();
-            let outcome = with_state(|state| Ok(if viewport { state.scale_viewport_ext(dc, ratio, device) }
+            let outcome = with_dc_page(dc, |state| Ok(if viewport { state.scale_viewport_ext(dc, ratio, device) }
                 else { state.scale_window_ext(dc, ratio, device) }));
             let Ok(outcome) = outcome else { return 0; };
             // The previous extent is reported whether or not the scale applied.
@@ -42,7 +42,7 @@ fn execute(call: Call) -> u64 {
             if size != 0 && !write_size(size, previous) { return 0; }
             u64::from(admitted)
         }
-        Call::SetVirtualResolution { dc, res, size } => u64::from(with_state(|state|
+        Call::SetVirtualResolution { dc, res, size } => u64::from(with_dc_page(dc, |state|
             state.set_virtual_resolution(dc, Size { cx: res.0, cy: res.1 }, Size { cx: size.0, cy: size.1 })).is_ok()),
     }
 }

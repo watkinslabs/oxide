@@ -80,6 +80,22 @@ impl<T: Send + Sync + 'static> RcuOwner<T> {
         // is needed for this unpublished-owner replacement.
         unsafe { *Box::from_raw(prev) }
     }
+
+    /// Replace the publication and return its exact owner after every reader
+    /// that could still borrow it has left. Terminal teardown uses this when
+    /// resource release must precede the next externally visible state.
+    /// Caller must not hold an RCU read guard. # C: O(grace period)
+    pub(crate) fn replace_after_grace(&self, value: T) -> T {
+        let prev = {
+            let _writer = self.writer.lock();
+            let next = Box::into_raw(Box::new(value));
+            self.current.swap(next, Ordering::AcqRel)
+        };
+        sync::synchronize_rcu();
+        // SAFETY: the writer owns the displaced Box, and the completed grace
+        // period proves no reader can retain a borrow into it.
+        unsafe { *Box::from_raw(prev) }
+    }
 }
 
 impl<T: Send + Sync + 'static> Drop for RcuOwner<T> {

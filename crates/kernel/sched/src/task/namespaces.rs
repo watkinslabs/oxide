@@ -6,7 +6,8 @@ use vfs::mntns::MntNamespaceRef;
 use super::Task;
 use crate::pid::PidMappingError;
 
-/// One retained owner for every non-network namespace kind.
+/// One immutable publication for every non-network namespace kind.
+#[derive(Clone)]
 pub(crate) struct TaskNamespaces {
     cgroup: NamespaceRef,
     ipc: NamespaceRef,
@@ -84,69 +85,71 @@ impl TaskNamespaces {
 impl Task {
     /// Retain the complete non-network namespace set atomically.
     /// # C: O(1)
-    /// # Ctx: caller holds no lock ranked `Namespace` or higher
-    /// # Lk: takes `Namespace` (rank 75)
+    /// # Lk: RCU read side
     /// # Sleeps: no
     pub fn namespace_snapshot(&self) -> Option<TaskNamespaceSnapshot> {
         let user = self.security.creds.user_namespace();
-        self.namespaces.lock().as_ref().map(|set| set.snapshot(user))
+        let guard = sync::rcu_read_lock();
+        self.namespaces.read(&guard).as_ref().map(|set| set.snapshot(user))
     }
 
     /// Replace the complete namespace set with a retained snapshot.
     /// # C: O(1) + final-owner drops
     /// # Ctx: caller holds no lock ranked `Namespace` or higher
-    /// # Lk: takes `Namespace` (rank 75)
+    /// # Lk: takes the namespace publication writer (rank 75)
     /// # Sleeps: no
     pub fn replace_namespace_set(&self, snapshot: TaskNamespaceSnapshot)
         -> Result<(), TaskNamespaceSnapshot>
     {
         let (replacement, user) = TaskNamespaces::from_snapshot(snapshot);
-        let old = {
-            let mut slot = self.namespaces.lock();
-            if slot.is_none() { return Err(replacement.snapshot(user)); }
-            slot.replace(replacement)
-        };
-        self.security.creds.replace_user_namespace(user);
-        drop(old);
+        let credential_user = user.clone();
+        let result = self.namespaces.try_update(|slot| match slot {
+            Some(_) => Ok((Some(replacement), ())),
+            None => Err((replacement, user)),
+        });
+        if let Err((replacement, user)) = result {
+            return Err(replacement.snapshot(user));
+        }
+        drop(self.security.creds.replace_user_namespace(credential_user));
         Ok(())
     }
 
     /// Replace one concrete non-mount namespace owner.
     /// # C: O(1) + final-owner drop
     /// # Ctx: caller holds no lock ranked `Namespace` or higher
-    /// # Lk: takes `Namespace` (rank 75)
+    /// # Lk: takes the namespace publication writer (rank 75)
     /// # Sleeps: no
     pub fn replace_namespace(&self, namespace: NamespaceRef) -> Result<(), NamespaceRef> {
         if namespace.kind() == NamespaceKind::User {
-            if self.namespaces.lock().is_none() { return Err(namespace); }
+            let guard = sync::rcu_read_lock();
+            if self.namespaces.read(&guard).is_none() { return Err(namespace); }
+            drop(guard);
             let old = self.security.creds.replace_user_namespace(namespace);
             drop(old);
             return Ok(());
         }
-        let old = {
-            let mut set = self.namespaces.lock();
-            let Some(set) = set.as_mut() else { return Err(namespace); };
-            set.replace(namespace)?
-        };
-        drop(old);
-        Ok(())
+        self.namespaces.try_update(|slot| {
+            let Some(current) = slot else { return Err(namespace); };
+            let mut next = current.clone();
+            let old = next.replace(namespace)?;
+            Ok((Some(next), old))
+        }).map(drop)
     }
 
     /// Replace the concrete mount namespace owner.
     /// # C: O(1) + final-owner drop
     /// # Ctx: caller holds no lock ranked `Namespace` or higher
-    /// # Lk: takes `Namespace` (rank 75)
+    /// # Lk: takes the namespace publication writer (rank 75)
     /// # Sleeps: no
     pub fn replace_mount_namespace(&self, namespace: MntNamespaceRef)
         -> Result<(), MntNamespaceRef>
     {
-        let old = {
-            let mut set = self.namespaces.lock();
-            let Some(set) = set.as_mut() else { return Err(namespace); };
-            core::mem::replace(&mut set.mount, namespace)
-        };
-        drop(old);
-        Ok(())
+        self.namespaces.try_update(|slot| {
+            let Some(current) = slot else { return Err(namespace); };
+            let mut next = current.clone();
+            let old = core::mem::replace(&mut next.mount, namespace);
+            Ok((Some(next), old))
+        }).map(drop)
     }
 
     /// Set the PID namespace inherited by the next child.
@@ -155,25 +158,26 @@ impl Task {
         -> Result<(), NamespaceRef>
     {
         if namespace.kind() != NamespaceKind::Pid { return Err(namespace); }
-        let old = {
-            let mut set = self.namespaces.lock();
-            let Some(set) = set.as_mut() else { return Err(namespace); };
-            core::mem::replace(&mut set.pid_for_children, namespace)
-        };
-        drop(old);
-        Ok(())
+        self.namespaces.try_update(|slot| {
+            let Some(current) = slot else { return Err(namespace); };
+            let mut next = current.clone();
+            let old = core::mem::replace(&mut next.pid_for_children, namespace);
+            Ok((Some(next), old))
+        }).map(drop)
     }
 
     /// Retain the PID namespace inherited by a new child.
     /// # C: O(1)
     pub fn pid_namespace_for_children(&self) -> Option<NamespaceRef> {
-        self.namespaces.lock().as_ref().map(|set| set.pid_for_children.clone())
+        let guard = sync::rcu_read_lock();
+        self.namespaces.read(&guard).as_ref().map(|set| set.pid_for_children.clone())
     }
 
     /// Retain the TIME namespace inherited by a new child.
     /// # C: O(1)
     pub fn time_namespace_for_children(&self) -> Option<NamespaceRef> {
-        self.namespaces.lock().as_ref().map(|set| set.time_for_children.clone())
+        let guard = sync::rcu_read_lock();
+        self.namespaces.read(&guard).as_ref().map(|set| set.time_for_children.clone())
     }
 
     /// Set the TIME namespace inherited by the next child.
@@ -182,13 +186,12 @@ impl Task {
         -> Result<(), NamespaceRef>
     {
         if namespace.kind() != NamespaceKind::Time { return Err(namespace); }
-        let old = {
-            let mut set = self.namespaces.lock();
-            let Some(set) = set.as_mut() else { return Err(namespace); };
-            core::mem::replace(&mut set.time_for_children, namespace)
-        };
-        drop(old);
-        Ok(())
+        self.namespaces.try_update(|slot| {
+            let Some(current) = slot else { return Err(namespace); };
+            let mut next = current.clone();
+            let old = core::mem::replace(&mut next.time_for_children, namespace);
+            Ok((Some(next), old))
+        }).map(drop)
     }
 
     /// Replace current and for-children TIME namespace owners atomically.
@@ -201,16 +204,13 @@ impl Task {
         {
             return Err((current, for_children));
         }
-        let old = {
-            let mut set = self.namespaces.lock();
-            let Some(set) = set.as_mut() else { return Err((current, for_children)); };
-            let old_current = core::mem::replace(&mut set.time, current);
-            let old_for_children = core::mem::replace(
-                &mut set.time_for_children, for_children);
-            (old_current, old_for_children)
-        };
-        drop(old);
-        Ok(())
+        self.namespaces.try_update(|slot| {
+            let Some(old) = slot else { return Err((current, for_children)); };
+            let mut next = old.clone();
+            let old_current = core::mem::replace(&mut next.time, current);
+            let old_for_children = core::mem::replace(&mut next.time_for_children, for_children);
+            Ok((Some(next), (old_current, old_for_children)))
+        }).map(drop)
     }
 
     /// Freeze exact inner-to-outer PID numbers before registry publication.
@@ -280,8 +280,8 @@ impl Task {
             return self.network_namespace_snapshot()
                 .map(|owner| owner.namespace_identity().id());
         }
-        let set = self.namespaces.lock();
-        let set = set.as_ref()?;
+        let guard = sync::rcu_read_lock();
+        let set = self.namespaces.read(&guard).as_ref()?;
         Some(match kind {
             NamespaceKind::Cgroup => set.cgroup.id(),
             NamespaceKind::Ipc => set.ipc.id(),
@@ -298,8 +298,8 @@ impl Task {
     pub fn namespace_owner(&self, kind: NamespaceKind) -> Option<NamespaceRef> {
         if kind == NamespaceKind::User { return Some(self.security.creds.user_namespace()); }
         if matches!(kind, NamespaceKind::Mnt | NamespaceKind::Net) { return None; }
-        let set = self.namespaces.lock();
-        let set = set.as_ref()?;
+        let guard = sync::rcu_read_lock();
+        let set = self.namespaces.read(&guard).as_ref()?;
         Some(match kind {
             NamespaceKind::Cgroup => &set.cgroup, NamespaceKind::Ipc => &set.ipc,
             NamespaceKind::Pid => &set.pid, NamespaceKind::Time => &set.time,
@@ -311,26 +311,28 @@ impl Task {
     /// Current mount namespace identity.
     /// # C: O(1)
     pub fn mount_namespace_id(&self) -> Option<u64> {
-        self.namespaces.lock().as_ref().map(|set| set.mount.id())
+        let guard = sync::rcu_read_lock();
+        self.namespaces.read(&guard).as_ref().map(|set| set.mount.id())
     }
 
     /// User namespace owning the current mount namespace, without retaining
-    /// either owner beyond the task namespace lock. # C: O(1)
+    /// either owner beyond the RCU read-side lifetime. # C: O(1)
     pub fn mount_namespace_owner_user_id(&self) -> Option<NamespaceId> {
-        self.namespaces.lock().as_ref().map(|set| set.mount.owner_user_namespace_id())
+        let guard = sync::rcu_read_lock();
+        self.namespaces.read(&guard).as_ref().map(|set| set.mount.owner_user_namespace_id())
     }
 
 
     /// Retain the concrete current mount namespace owner.
     /// # C: O(1)
     pub fn mount_namespace_snapshot(&self) -> Option<MntNamespaceRef> {
-        self.namespaces.lock().as_ref().map(|set| Arc::clone(&set.mount))
+        let guard = sync::rcu_read_lock();
+        self.namespaces.read(&guard).as_ref().map(|set| Arc::clone(&set.mount))
     }
 
     /// Release every non-network namespace owner before zombie publication.
-    /// # C: O(1) + final-owner drops
+    /// # C: O(RCU grace period + final-owner drops)
     pub fn release_namespaces(&self) {
-        let old = self.namespaces.lock().take();
-        drop(old);
+        drop(self.namespaces.replace_after_grace(None));
     }
 }

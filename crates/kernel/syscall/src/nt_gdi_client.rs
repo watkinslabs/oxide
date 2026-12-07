@@ -207,12 +207,17 @@ fn decode_text_inner(bytes: &[u8], expected_handle: u32, translated: bool) -> Re
     if get32(bytes, dc::HDC) != expected_handle || expected_handle & SLOT_MASK == 0
         || ((expected_handle >> 16) as u8 & BASE_TYPE_MASK) != 1 { return Err(Error::Handle); }
     if get32(bytes, dc::DISABLED) != 0 { return Err(Error::Disabled); }
-    for (offset, expected) in [(dc::GRAPHICS_MODE, 1), (dc::MAP_MODE, 1), (dc::LAYOUT, 0), (dc::CHAR_EXTRA, 0),
-        (dc::MAPPER_FLAGS, 0), (dc::WND_ORG, 0), (dc::WND_ORG + 4, 0), (dc::VPORT_ORG, 0), (dc::VPORT_ORG + 4, 0),
-        (dc::WND_EXT, 1), (dc::WND_EXT + 4, 1), (dc::VPORT_EXT, 1), (dc::VPORT_EXT + 4, 1)] {
+    // The record's logical coordinates reach the device by translation alone
+    // while window and viewport extents are equal and the layout is
+    // left-to-right, whatever mapping or graphics mode names that; any other
+    // page transform is refused.
+    for (offset, expected) in [(dc::LAYOUT, 0), (dc::CHAR_EXTRA, 0), (dc::MAPPER_FLAGS, 0),
+        (dc::WND_ORG, 0), (dc::WND_ORG + 4, 0), (dc::VPORT_ORG, 0), (dc::VPORT_ORG + 4, 0)] {
         if translated && [dc::WND_ORG, dc::WND_ORG + 4, dc::VPORT_ORG, dc::VPORT_ORG + 4].contains(&offset) { continue; }
         if get32(bytes, offset) != expected { return Err(Error::UnsupportedTransform); }
     }
+    if get32(bytes, dc::WND_EXT) != get32(bytes, dc::VPORT_EXT) || get32(bytes, dc::WND_EXT + 4) != get32(bytes, dc::VPORT_EXT + 4)
+        || get32(bytes, dc::WND_EXT) == 0 || get32(bytes, dc::WND_EXT + 4) == 0 { return Err(Error::UnsupportedTransform); }
     let left = get32(bytes, dc::VIS_RECT) as i32; let top = get32(bytes, dc::VIS_RECT + 4) as i32;
     let right = get32(bytes, dc::VIS_RECT + 8) as i32; let bottom = get32(bytes, dc::VIS_RECT + 12) as i32;
     size::visible_rect(left, top, right, bottom)?;

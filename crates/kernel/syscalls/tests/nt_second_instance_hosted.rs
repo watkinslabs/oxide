@@ -63,7 +63,7 @@ fn both_processes_resolve_one_desktop_window_that_is_neither_of_theirs() {
     // Before anything establishes it, the desktop has no window.
     assert_eq!(first_thread.resolve_root(&station), Err(DesktopError::MissingRoot));
 
-    let established = desktop.desktop().unwrap().publish_root(handle_space::desktop_handle(0)).unwrap();
+    let established = desktop.desktop().unwrap().publish_root(handle_space::server_window_handle(0)).unwrap();
     assert_eq!(first_thread.resolve_root(&station).unwrap(), established);
     assert_eq!(second_thread.resolve_root(&station).unwrap(), established);
 
@@ -83,8 +83,8 @@ fn a_second_process_attaching_later_is_answered_with_the_established_desktop_win
     let payload = desktop.desktop().unwrap();
     // Each process establishes the desktop window on its first request; the
     // second is answered with what the first named, never refused.
-    let first = payload.publish_root(handle_space::desktop_handle(0)).unwrap();
-    let second = payload.publish_root(handle_space::desktop_handle(1)).unwrap();
+    let first = payload.publish_root(handle_space::server_window_handle(0)).unwrap();
+    let second = payload.publish_root(handle_space::server_window_handle(1)).unwrap();
     assert_eq!(first, second);
 }
 
@@ -92,7 +92,7 @@ fn a_second_process_attaching_later_is_answered_with_the_established_desktop_win
 fn every_process_on_the_desktop_gets_a_desktop_device_context() {
     let (station, desktop, first_thread, second_thread) = shared_desktop();
     let screen = WindowRect { left: 0, top: 0, right: 1280, bottom: 1024 };
-    desktop.desktop().unwrap().publish_root(handle_space::desktop_handle(0)).unwrap();
+    desktop.desktop().unwrap().publish_root(handle_space::server_window_handle(0)).unwrap();
 
     for thread in [&first_thread, &second_thread] {
         let hwnd = thread.resolve_root(&station).unwrap();
@@ -111,7 +111,7 @@ fn every_process_on_the_desktop_gets_a_desktop_device_context() {
 #[test]
 fn a_window_parented_to_the_desktop_is_top_level_in_either_process() {
     let (station, desktop, first_thread, second_thread) = shared_desktop();
-    desktop.desktop().unwrap().publish_root(handle_space::desktop_handle(0)).unwrap();
+    desktop.desktop().unwrap().publish_root(handle_space::server_window_handle(0)).unwrap();
     let root = first_thread.resolve_root(&station).unwrap();
     assert_eq!(second_thread.resolve_root(&station).unwrap(), root);
     assert!(handle_space::is_server_handle(root));

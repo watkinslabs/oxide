@@ -11,7 +11,7 @@
 //! The space is therefore partitioned once: each desktop's window state
 //! draws its handles from a block of its own, so a value names one window on
 //! one desktop for every attached process. Block zero belongs to the window
-//! server itself and holds the thread-less desktop and message roots.
+//! server itself and holds the message-only top windows.
 
 /// Handles one owner's block can carry, as a power of two.
 pub const BLOCK_BITS: u32 = 20;
@@ -19,7 +19,7 @@ pub const BLOCK_BITS: u32 = 20;
 pub const BLOCK_SIZE: u32 = 1 << BLOCK_BITS;
 /// Highest block the 32-bit handle space can name.
 pub const MAX_BLOCK: u32 = u32::MAX >> BLOCK_BITS;
-/// The window server's own block: desktop windows, owned by no application.
+/// The window server's own block: message-only top windows, owned by no application.
 pub const SERVER_BLOCK: u32 = 0;
 /// First block an application window owner may be assigned.
 pub const FIRST_OWNER_BLOCK: u32 = SERVER_BLOCK + 1;
@@ -54,10 +54,10 @@ pub const fn owner_block(taken: u32) -> u32 {
     if block > MAX_BLOCK { u32::MAX } else { block }
 }
 
-/// The handle one desktop window is given, from the count of desktop windows
-/// already named. Past the end of the server's own block this names nothing
+/// The handle one server window (a message-only top window) is given, from
+/// the count of server windows already named. Past the end of the server's own block this names nothing
 /// rather than reaching into the first application owner's block. # C: O(1)
-pub const fn desktop_handle(named: u32) -> u32 {
+pub const fn server_window_handle(named: u32) -> u32 {
     let (Some(first), Some(end)) = (block_first(SERVER_BLOCK), block_end(SERVER_BLOCK)) else { return 0; };
     let handle = first.saturating_add(named);
     if handle >= end { 0 } else { handle }
@@ -127,27 +127,27 @@ mod tests {
         assert_eq!(block_first(owner_block(MAX_BLOCK)), None);
     }
 
-    /// The defect this exists for: the desktop window was whichever process
+    /// The defect this exists for: a shared window was whichever process
     /// published a top-level window first, so its handle was that process's
     /// handle — and a second process's own first window carried the same value.
     #[test]
-    fn a_desktop_window_handle_is_never_an_application_window_handle() {
-        assert!(is_server_handle(desktop_handle(0)));
-        assert_ne!(desktop_handle(0), 0);
-        assert_ne!(desktop_handle(0), desktop_handle(1));
+    fn a_server_window_handle_is_never_an_application_window_handle() {
+        assert!(is_server_handle(server_window_handle(0)));
+        assert_ne!(server_window_handle(0), 0);
+        assert_ne!(server_window_handle(0), server_window_handle(1));
         for taken in [0, 1, 7] {
             let owner_first = block_first(owner_block(taken)).unwrap();
             assert!(!is_server_handle(owner_first));
-            assert_ne!(desktop_handle(0), owner_first);
-            assert_ne!(desktop_handle(BLOCK_SIZE - 2), owner_first);
+            assert_ne!(server_window_handle(0), owner_first);
+            assert_ne!(server_window_handle(BLOCK_SIZE - 2), owner_first);
         }
     }
 
     #[test]
-    fn a_desktop_handle_past_the_server_block_names_nothing() {
-        assert_eq!(desktop_handle(BLOCK_SIZE - 1), 0);
-        assert_eq!(desktop_handle(u32::MAX), 0);
-        assert!(is_server_handle(desktop_handle(BLOCK_SIZE - 2)));
+    fn a_server_handle_past_the_server_block_names_nothing() {
+        assert_eq!(server_window_handle(BLOCK_SIZE - 1), 0);
+        assert_eq!(server_window_handle(u32::MAX), 0);
+        assert!(is_server_handle(server_window_handle(BLOCK_SIZE - 2)));
     }
 
     #[test]

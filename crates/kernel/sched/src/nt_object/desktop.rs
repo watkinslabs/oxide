@@ -37,8 +37,8 @@ pub struct NtDesktop {
     /// Processes attached by default membership (`ProcessDesktop`); the
     /// desktop is in use until the last one detaches.
     users: core::sync::atomic::AtomicUsize,
-    /// The desktop's window with its desktop process: launch, root owner and
-    /// pending close, under one lock.
+    /// The desktop's window with its desktop process: root, launch state,
+    /// root owner and pending close, under one lock.
     process: Spinlock<desktop_process::DesktopProcess, TaskListClass>,
     /// Where this desktop's display is reached: the `NAME=value` pairs its
     /// display owner published when it bound (`31e§6`); every process joining

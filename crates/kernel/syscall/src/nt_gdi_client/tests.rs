@@ -61,7 +61,7 @@ fn direct_client_writes_supply_snapshot_not_cached_defaults() {
 fn malformed_text_attributes_fail_before_callback() {
     let initial = encode_dc_attr(TYPE_DC | 64, 640, 480, DcText::default()).unwrap();
     for (offset, value, error) in [(4,1,Error::Disabled),(24,0x01000001,Error::Color),
-        (60,2,Error::UnsupportedTransform),(100,1,Error::UnsupportedTransform),(44,1,Error::UnsupportedTransform),
+        (108,2,Error::UnsupportedTransform),(100,1,Error::UnsupportedTransform),(44,1,Error::UnsupportedTransform),
         (80,u32::MAX,Error::Dimensions)] {
         let mut bytes = initial; put32(&mut bytes, offset, value);
         assert_eq!(decode_text(&bytes, TYPE_DC | 64), Err(error));
@@ -170,11 +170,17 @@ fn translated_text_snapshot_preserves_logical_state_and_rejects_other_invalid_mo
         (dc::VPORT_ORG, 59), (dc::VPORT_ORG+4, 1)] { put32(&mut bytes, offset, value as u32); }
     assert_eq!(decode_text_with_origin(&bytes, handle), Ok((DcText::default(), (56, 3))));
     assert_eq!(decode_text(&bytes, handle), Err(Error::UnsupportedTransform));
-    for (offset, value) in [(dc::MAP_MODE, 2), (dc::GRAPHICS_MODE, 2), (dc::LAYOUT, 1),
-        (dc::CHAR_EXTRA, 1), (dc::WND_EXT, 2), (dc::VPORT_EXT+4, 2)] {
+    for (offset, value) in [(dc::LAYOUT, 1), (dc::CHAR_EXTRA, 1), (dc::WND_EXT, 2), (dc::VPORT_EXT+4, 2)] {
         let mut invalid = bytes; put32(&mut invalid, offset, value);
         assert_eq!(decode_text_with_origin(&invalid, handle), Err(Error::UnsupportedTransform));
     }
+    // A mapping or graphics mode whose extents still match translates only.
+    let mut anisotropic = bytes;
+    put32(&mut anisotropic, dc::MAP_MODE, 8); put32(&mut anisotropic, dc::GRAPHICS_MODE, 2);
+    put32(&mut anisotropic, dc::WND_EXT, 5); put32(&mut anisotropic, dc::VPORT_EXT, 5);
+    assert_eq!(decode_text_with_origin(&anisotropic, handle), Ok((DcText::default(), (56, 3))));
+    put32(&mut anisotropic, dc::VPORT_EXT, 0); put32(&mut anisotropic, dc::WND_EXT, 0);
+    assert_eq!(decode_text_with_origin(&anisotropic, handle), Err(Error::UnsupportedTransform));
     put32(&mut bytes, dc::WND_ORG, i32::MIN as u32);
     put32(&mut bytes, dc::VPORT_ORG, i32::MAX as u32);
     assert_eq!(decode_text_with_origin(&bytes, handle).unwrap().1, (u32::MAX as i64, 3));
@@ -193,8 +199,8 @@ fn fill_snapshot_admits_an_offset_window_origin_and_reports_the_translation() {
     let (text, brush, origin) = decode_fill(&bytes, handle).unwrap();
     assert_eq!((text, brush, origin), (DcText::default(), 0x00f0f0f0, (-428, -12)));
     assert_eq!(decode_text(&bytes, handle), Err(Error::UnsupportedTransform));
-    let mut anisotropic = bytes; put32(&mut anisotropic, dc::MAP_MODE, 8);
-    assert_eq!(decode_fill(&anisotropic, handle), Err(Error::UnsupportedTransform));
+    let mut scaled = bytes; put32(&mut scaled, dc::MAP_MODE, 8); put32(&mut scaled, dc::VPORT_EXT, 3);
+    assert_eq!(decode_fill(&scaled, handle), Err(Error::UnsupportedTransform));
     assert!(decode_fill(&bytes, handle + 1).is_err());
 }
 
@@ -225,7 +231,7 @@ fn raster_snapshot_admits_a_moved_viewport_origin_and_reports_the_translation() 
     let attrs = decode_raster(&bytes, handle).unwrap();
     assert_eq!(attrs, RasterAttrs { text: DcText::default(), brush: 0x00f0f0f0, stretch_mode: 4, origin: (-7, -31) });
     assert_eq!(decode_text(&bytes, handle), Err(Error::UnsupportedTransform));
-    for (offset, value) in [(dc::MAP_MODE, 8), (dc::GRAPHICS_MODE, 2), (dc::LAYOUT, 1), (dc::VPORT_EXT, 2)] {
+    for (offset, value) in [(dc::LAYOUT, 1), (dc::VPORT_EXT, 2), (dc::WND_EXT + 4, 3)] {
         let mut invalid = bytes; put32(&mut invalid, offset, value);
         assert_eq!(decode_raster(&invalid, handle), Err(Error::UnsupportedTransform));
     }

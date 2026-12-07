@@ -7,8 +7,10 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::alloc::System;
 use std::sync::Mutex;
 
 use sched::{SchedClass, Task};
@@ -16,6 +18,30 @@ use syscall::{errno::Errno, SyscallArgs};
 use vfs::{FdTable, OpenFlags, VfsError, POLL_OUT};
 
 const O_ACCMODE: u32 = 0o3;
+
+struct CountingAllocator;
+static WATCH_ALLOC: AtomicBool = AtomicBool::new(false);
+static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every operation delegates unchanged to the process system allocator;
+// counters observe calls without changing allocation contracts.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if WATCH_ALLOC.load(Ordering::SeqCst) {
+            ALLOC_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: caller provides GlobalAlloc's valid layout contract.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: pointer and layout came from the delegated system allocator.
+        unsafe { System.dealloc(ptr, layout); }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 macro_rules! debug_ssh {
     ($($tt:tt)*) => {};
@@ -81,6 +107,14 @@ fn args(pipefd: u64, flags: u64) -> SyscallArgs {
     SyscallArgs { a0: pipefd, a1: flags, a2: 0, a3: 0, a4: 0, a5: 0 }
 }
 
+fn measure_allocations(f: impl FnOnce() -> i64) -> (i64, usize) {
+    ALLOC_CALLS.store(0, Ordering::SeqCst);
+    WATCH_ALLOC.store(true, Ordering::SeqCst);
+    let result = f();
+    WATCH_ALLOC.store(false, Ordering::SeqCst);
+    (result, ALLOC_CALLS.load(Ordering::SeqCst))
+}
+
 fn install_current_with_fdt(fdt: Option<Arc<FdTable>>) -> &'static Task {
     let tid = NEXT_TID.fetch_add(1, Ordering::Relaxed);
     let task = Box::leak(Box::new(Task::new(tid as u32, "pipe2-test", SchedClass::Normal { weight: 1024 })));
@@ -122,6 +156,9 @@ fn pipe_zero_flags_installs_read_and_write_ends_after_copyout() {
     assert_eq!(wf.flags().bits() & O_ACCMODE, OpenFlags::O_WRONLY.bits());
     assert!(!fdt.cloexec(out[0]).unwrap());
     assert!(!fdt.cloexec(out[1]).unwrap());
+    let first_rmap = rf.inode().file_rmap();
+    let second_rmap = rf.inode().file_rmap();
+    assert!(Arc::ptr_eq(&first_rmap, &second_rmap), "lazy rmap has one owner");
     assert_eq!(wf.write(b"x"), Ok(1));
     let mut b = [0u8; 1];
     assert_eq!(rf.read(&mut b), Ok(1));
@@ -261,6 +298,24 @@ fn copyout_fault_rolls_back_both_reserved_fds() {
     assert_eq!(fdt.count(), 0);
     assert!(fdt.live_fds().is_empty());
     assert_eq!(fdt.get_unused_fd_flags(OpenFlags::empty(), vfs::FD_TABLE_MAX), Ok(0));
+    reset();
+}
+
+#[test]
+fn pipe_efault_skips_reverse_map_allocation() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset();
+    let fdt = Arc::new(FdTable::new());
+    install_current_with_fdt(Some(Arc::clone(&fdt)));
+    let mut out = [-1i32; 2];
+    let warm_fd = fdt.get_unused_fd_flags(OpenFlags::empty(), vfs::FD_TABLE_MAX).unwrap();
+    fdt.put_unused_fd(warm_fd);
+    userbuf::FAIL_WRITE.store(true, Ordering::SeqCst);
+
+    let measured = measure_allocations(|| pipe2_syscall::sys_pipe2(
+        &args(out.as_mut_ptr() as u64, 0)));
+    assert_eq!(measured.0, -(Errno::Efault.as_i32() as i64));
+    assert_eq!(measured.1, 7, "pipe metadata allocation count");
     reset();
 }
 

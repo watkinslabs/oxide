@@ -41,12 +41,6 @@ impl WindowManager {
         if record.parent.is_some() { return Err(WindowError::InvalidParent); }
         record.message_only = true; Ok(())
     }
-    /// Mark the parentless window adopted as its desktop's own window. # C: O(N_windows)
-    pub fn set_desktop_root(&mut self, id: WindowId) -> Result<(), WindowError> {
-        let Some((_, record)) = self.windows.iter_mut().find(|(window, _)| *window == id) else { return Err(WindowError::NoSuchWindow); };
-        if record.parent.is_some() || record.message_only { return Err(WindowError::InvalidParent); }
-        record.desktop_root = true; Ok(())
-    }
     /// The window and every ancestor carry WS_VISIBLE. # C: O(depth * N_windows)
     pub fn is_window_visible(&self, id: WindowId) -> bool {
         let mut cursor = Some(id);

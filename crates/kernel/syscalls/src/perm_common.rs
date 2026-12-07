@@ -39,8 +39,8 @@ pub(crate) fn sig_perm_check(cur: &sched::Task, target: &sched::Task, sig: i32) 
     // outside its domain, and this applies to every path below — including a
     // capability holder — so a denial here wins outright.
     {
-        let mine = cur.security.landlock_domain.lock().clone();
-        let theirs = target.security.landlock_domain.lock().clone();
+        let mine = cur.security.landlock_domain();
+        let theirs = target.security.landlock_domain();
         if ::landlock::domain::scope_denied(mine.as_ref(), theirs.as_ref(),
                                             ::landlock::uapi::SCOPE_SIGNAL)
         {
@@ -263,7 +263,7 @@ mod landlock_signal_scope_tests {
         // outranks the capability path rather than being shadowed by it.
         let cur = task(1, 0);
         let target = task(2, 0);
-        *cur.security.landlock_domain.lock() = Some(scoped_domain(None));
+        cur.security.replace_landlock_domain(Some(scoped_domain(None)));
         assert!(!sig_perm_check(&cur, &target, sched::Signum::Sigterm as i32));
     }
 
@@ -272,8 +272,8 @@ mod landlock_signal_scope_tests {
         let cur = task(1, 0);
         let target = task(2, 0);
         let dom = scoped_domain(None);
-        *cur.security.landlock_domain.lock() = Some(dom.clone());
-        *target.security.landlock_domain.lock() = Some(dom);
+        cur.security.replace_landlock_domain(Some(dom.clone()));
+        target.security.replace_landlock_domain(Some(dom));
         assert!(sig_perm_check(&cur, &target, sched::Signum::Sigterm as i32));
     }
 
@@ -283,12 +283,12 @@ mod landlock_signal_scope_tests {
         let target = task(2, 0);
         let outer = scoped_domain(None);
         let inner = scoped_domain(Some(&outer));
-        *cur.security.landlock_domain.lock() = Some(outer);
-        *target.security.landlock_domain.lock() = Some(inner.clone());
+        cur.security.replace_landlock_domain(Some(outer));
+        target.security.replace_landlock_domain(Some(inner.clone()));
         assert!(sig_perm_check(&cur, &target, sched::Signum::Sigterm as i32));
         // And the nested one cannot signal back out.
-        *cur.security.landlock_domain.lock() = Some(inner);
-        *target.security.landlock_domain.lock() = Some(scoped_domain(None));
+        cur.security.replace_landlock_domain(Some(inner));
+        target.security.replace_landlock_domain(Some(scoped_domain(None)));
         assert!(!sig_perm_check(&cur, &target, sched::Signum::Sigterm as i32));
     }
 
@@ -299,16 +299,15 @@ mod landlock_signal_scope_tests {
         let target = task(2, 0);
         let rs = Ruleset::new(&RulesetAttr {
             handled_fs: ACCESS_FS_READ_FILE, ..Default::default() });
-        *cur.security.landlock_domain.lock() = Some(Domain::merge(None, &rs).unwrap());
+        cur.security.replace_landlock_domain(Some(Domain::merge(None, &rs).unwrap()));
         assert!(sig_perm_check(&cur, &target, sched::Signum::Sigterm as i32));
     }
 
     #[test]
     fn a_scoped_thread_can_still_signal_itself() {
-        // The scope test reads both tasks' domains; for a self-signal those are
-        // the same lock, so the check has to be skipped rather than taken twice.
+        // The same-task shortcut remains authoritative before domain comparison.
         let cur = task(1, 0);
-        *cur.security.landlock_domain.lock() = Some(scoped_domain(None));
+        cur.security.replace_landlock_domain(Some(scoped_domain(None)));
         assert!(sig_perm_check(&cur, &cur, sched::Signum::Sigterm as i32));
     }
 
@@ -323,7 +322,7 @@ mod landlock_signal_scope_tests {
         let target = task(2, 0);
         cur.tgid.store(1, Ordering::Release);
         target.tgid.store(1, Ordering::Release);
-        *cur.security.landlock_domain.lock() = Some(scoped_domain(None));
+        cur.security.replace_landlock_domain(Some(scoped_domain(None)));
         assert!(sig_perm_check(&cur, &target, sched::Signum::Sigterm as i32));
         // The reported errata bitmask has to agree with the behaviour above,
         // because a program feature-detects the fix through it.
@@ -338,7 +337,7 @@ mod landlock_signal_scope_tests {
         let target = task(2, 0);
         cur.tgid.store(1, Ordering::Release);
         target.tgid.store(2, Ordering::Release);
-        *cur.security.landlock_domain.lock() = Some(scoped_domain(None));
+        cur.security.replace_landlock_domain(Some(scoped_domain(None)));
         assert!(!sig_perm_check(&cur, &target, sched::Signum::Sigterm as i32));
     }
 }

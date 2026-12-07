@@ -86,6 +86,25 @@ impl ClientBinding {
         memory::write(address, bytes)
     }
 
+    /// Copy one DC's complete client record, checked only for its identity:
+    /// the record is the store of the client-visible fields (`31fk§8`).
+    pub fn read_attr(&self, handle: u32) -> Result<[u8; abi::DC_ATTR_SIZE], ClientError> {
+        self.validate_current()?;
+        let address = self.dc_attr_address(handle)?;
+        let mut bytes = [0u8; abi::DC_ATTR_SIZE];
+        uaccess::copy_from_user(&mut bytes, address).map_err(|_| ClientError::UserCopy)?;
+        if u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) != handle { return Err(ClientError::Codec); }
+        Ok(bytes)
+    }
+
+    /// Store one field of a DC's client record, leaving every other field to
+    /// the client.
+    pub fn write_attr_field(&self, handle: u32, offset: usize, value: &[u8]) -> Result<(), ClientError> {
+        if offset.checked_add(value.len()).is_none_or(|end| end > abi::DC_ATTR_SIZE) { return Err(ClientError::Codec); }
+        let address = self.dc_attr_address(handle)?.checked_add(offset as u64).ok_or(ClientError::InvalidBinding)?;
+        memory::write(address, value)
+    }
+
     /// One shared read supplies text attributes and their device translation.
     pub fn text_snapshot(&self, handle: u32) -> Result<(abi::DcText, (i64, i64)), ClientError> {
         text::snapshot(*self, handle)
@@ -94,12 +113,6 @@ impl ClientBinding {
     /// Update one owned text field without rewriting unrelated PE-owned bytes.
     pub fn set_text_attribute(&self, handle: u32, attribute: u32, value: u32) -> Result<u32, ClientError> {
         text::set_attribute(*self, handle, attribute, value)
-    }
-
-    /// Move the shared viewport origin, reporting the one it replaced. A
-    /// `relative` move adds to the current origin.
-    pub fn move_viewport_org(&self, handle: u32, origin: (i32, i32), relative: bool) -> Result<(i32, i32), ClientError> {
-        text::move_viewport_org(*self, handle, origin, relative)
     }
 
     /// Update current position as one eight-byte shared write.

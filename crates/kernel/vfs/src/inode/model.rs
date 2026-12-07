@@ -128,7 +128,7 @@ pub struct Inode {
     /// Canonical `address_space->i_mmap` reverse-map owner. It is inode
     /// lifetime state, so separately opened file descriptors and forked VMAs
     /// cannot invent competing file-rmap objects for the same shared pages.
-    pub(super) i_file_rmap:    Arc<vmm::FileRmap>,
+    pub(super) i_file_rmap:    crate::lazy_arc::LazyArc<vmm::FileRmap>,
     /// Linux `inode->i_fsnotify_marks` fast-path summary. One counter per
     /// event bit lets the notification owner answer "can this inode match?"
     /// without scanning every inotify/fanotify group in the system. Counts,
@@ -215,7 +215,7 @@ impl Inode {
             i_sb: RwLock::new(Arc::downgrade(sb)),
             i_mapping: self.i_mapping.clone(),
             i_wb_err: crate::errseq::Errseq::new(),
-            i_file_rmap: vmm::FileRmap::new(),
+            i_file_rmap: crate::lazy_arc::LazyArc::new(Some(vmm::FileRmap::new())),
             i_fsnotify_mask_counts: [const { AtomicU32::new(0) }; 32],
             i_op: self.i_op.clone(),
             i_fop: self.i_fop.clone(),

@@ -13,7 +13,7 @@ fn each_save_reports_its_own_one_based_depth() {
     assert_eq!(gdi.save_dc(dc), Ok(1));
     assert_eq!(gdi.save_dc(dc), Ok(2));
     assert_eq!(gdi.save_dc(dc), Ok(3));
-    assert_eq!(gdi.dc_attr(dc).unwrap().save_level, 3);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.save_level, 3);
     assert_eq!(gdi.save_dc(99), Err(GdiError::NoSuchObject));
 }
 
@@ -27,8 +27,8 @@ fn restoring_a_level_discards_every_level_above_it() {
     gdi.save_dc(dc).unwrap();
     assert_eq!(gdi.restore_dc(dc, 2), Ok(()));
     // Level two saw the right-to-left layout; levels above it are gone.
-    assert_eq!(gdi.dc_attr(dc).unwrap().layout, 1);
-    assert_eq!(gdi.dc_attr(dc).unwrap().save_level, 1);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.layout, 1);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.save_level, 1);
     assert_eq!(gdi.restore_dc(dc, 2), Err(GdiError::InvalidDimensions));
 }
 
@@ -43,7 +43,7 @@ fn a_negative_level_counts_back_from_the_current_depth() {
     // -1 is the most recent level, which saw a limit of three.
     assert_eq!(gdi.restore_dc(dc, -1), Ok(()));
     assert_eq!(gdi.miter_limit(dc), Ok(3.0));
-    assert_eq!(gdi.dc_attr(dc).unwrap().save_level, 1);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.save_level, 1);
     assert_eq!(gdi.restore_dc(dc, -1), Ok(()));
     assert_eq!(gdi.miter_limit(dc), Ok(2.0));
 }
@@ -56,7 +56,7 @@ fn level_zero_and_an_out_of_range_level_are_refused_without_unwinding() {
     assert_eq!(gdi.restore_dc(dc, 2), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.restore_dc(dc, -2), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.restore_dc(dc, i32::MIN), Err(GdiError::InvalidDimensions));
-    assert_eq!(gdi.dc_attr(dc).unwrap().save_level, 1);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.save_level, 1);
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn a_saved_level_carries_the_selected_objects_and_the_world_transform() {
     gdi.select_pen(dc, first).unwrap();
     gdi.save_dc(dc).unwrap();
     gdi.select_pen(dc, second).unwrap();
-    gdi.dc_attr_mut_for_test(dc).graphics_mode = GM_ADVANCED;
+    gdi.dc_attr_mut_for_test(dc).page.graphics_mode = GM_ADVANCED;
     gdi.modify_world_transform(dc, Some(Xform { m11: 4.0, m12: 0.0, m21: 0.0, m22: 4.0, dx: 0.0, dy: 0.0 }), MWT_SET).unwrap();
     assert_eq!(gdi.restore_dc(dc, 1), Ok(()));
     assert_eq!(gdi.selected_pen(dc).unwrap().color, 0x00ff00);
@@ -92,7 +92,7 @@ fn resetting_a_context_drops_every_saved_level() {
     gdi.save_dc(dc).unwrap();
     gdi.save_dc(dc).unwrap();
     gdi.reset_dc_state(dc).unwrap();
-    assert_eq!(gdi.dc_attr(dc).unwrap().save_level, 0);
+    assert_eq!(gdi.dc_attr(dc).unwrap().page.save_level, 0);
     assert_eq!(gdi.restore_dc(dc, 1), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.clear_saved_dc(dc), Ok(()));
 }

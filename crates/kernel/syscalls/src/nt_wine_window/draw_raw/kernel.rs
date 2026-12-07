@@ -1,7 +1,7 @@
 //! Kernel binding: point and type runs cross the boundary, then the canonical
 //! rasteriser draws them.
 use super::{Bounds, Call, MAX_ARGUMENTS, MAX_POINTS, argument_count};
-use crate::nt_gdi::dc_state::with_state;
+use crate::nt_gdi::dc_state::with_dc_page;
 use ipc::win32_gdi::{Point, Rect};
 
 /// Two little-endian LONG fields.
@@ -20,17 +20,17 @@ fn rect(bounds: Bounds) -> Rect { Rect { left: bounds.left, top: bounds.top, rig
 
 fn execute(call: Call) -> u64 {
     match call {
-        Call::AngleArc { dc, x, y, radius, start_bits, sweep_bits } => u64::from(with_state(|state|
+        Call::AngleArc { dc, x, y, radius, start_bits, sweep_bits } => u64::from(with_dc_page(dc, |state|
             state.angle_arc(dc, Point { x, y }, radius, f32::from_bits(start_bits), f32::from_bits(sweep_bits))).is_ok()),
-        Call::ArcInternal { dc, kind, bounds, start, end } => u64::from(with_state(|state|
+        Call::ArcInternal { dc, kind, bounds, start, end } => u64::from(with_dc_page(dc, |state|
             state.arc_internal(dc, kind, rect(bounds), Point { x: start.0, y: start.1 }, Point { x: end.0, y: end.1 })).is_ok()),
-        Call::Ellipse { dc, bounds } => u64::from(with_state(|state| state.ellipse(dc, rect(bounds))).is_ok()),
-        Call::RoundRect { dc, bounds, ellipse } => u64::from(with_state(|state|
+        Call::Ellipse { dc, bounds } => u64::from(with_dc_page(dc, |state| state.ellipse(dc, rect(bounds))).is_ok()),
+        Call::RoundRect { dc, bounds, ellipse } => u64::from(with_dc_page(dc, |state|
             state.round_rect(dc, rect(bounds), ellipse.0, ellipse.1)).is_ok()),
         Call::PolyDraw { dc, points, types, count } => {
             let Some(points) = read_points(points, count) else { return 0; };
             let Some(types) = read_types(types, count) else { return 0; };
-            u64::from(with_state(|state| state.poly_draw(dc, &points, &types)).is_ok())
+            u64::from(with_dc_page(dc, |state| state.poly_draw(dc, &points, &types)).is_ok())
         }
         Call::PolyPolyDraw { dc, points, counts, runs, function } => {
             let Some(counts) = read_counts(counts, runs) else { return 0; };
@@ -38,7 +38,7 @@ fn execute(call: Call) -> u64 {
             if total > MAX_POINTS { return 0; }
             let Ok(total) = u32::try_from(total) else { return 0; };
             let Some(points) = read_points(points, total) else { return 0; };
-            u64::from(with_state(|state| state.poly_poly_draw(dc, &points, &counts, function)).is_ok())
+            u64::from(with_dc_page(dc, |state| state.poly_poly_draw(dc, &points, &counts, function)).is_ok())
         }
         Call::PolygonRegion { mode, points, counts, runs } => {
             let Some(counts) = read_counts(counts, runs) else { return 0; };

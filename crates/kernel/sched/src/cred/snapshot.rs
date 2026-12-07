@@ -28,5 +28,5 @@ pub fn vfs_file_cred_for(task: &crate::Task) -> Option<vfs::FileCred> {
     Some(vfs::FileCred::new(task.security.creds.to_vfs_cred(
         task.security.creds.fsuid.load(Ordering::Acquire),
         task.security.creds.fsgid.load(Ordering::Acquire), effective), user_namespace, effective)
-        .with_security(task.security.landlock_domain.lock().clone()))
+        .with_security(task.security.landlock_domain()))
 }

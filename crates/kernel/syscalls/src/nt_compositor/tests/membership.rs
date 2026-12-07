@@ -137,6 +137,7 @@ fn desktop_process_holds_the_display_only_until_the_desktop_closes() {
     let conn = bind(&reg, &app);
     let shell = create_child(&app, 41901);
     let payload = d.1.desktop().unwrap();
+    payload.publish_root(0x0020_0001).unwrap();
     assert!(payload.adopt_root(0x0020_0001, &shell));
     assert!(exit(&reg, &app).is_empty(), "the desktop process is still attached");
     let left = { let mut gone = Vec::new(); let left = reg.detach(&app, |c| gone.push(c)); assert!(gone.is_empty()); left };

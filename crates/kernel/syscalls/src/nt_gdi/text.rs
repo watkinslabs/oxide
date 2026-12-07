@@ -55,18 +55,15 @@ pub(crate) fn set_text_attribute_for_current(dc: u64, attribute: TextAttribute, 
 }
 
 /// Move a device context's viewport origin, by `origin` when `relative`, else
-/// to it, reporting the origin it replaced. A client-bound context keeps its
-/// origin in the shared attribute record its renderers read.
-/// # C: O(processes + DCs)
+/// to it, reporting the origin it replaced; the mapping is recomputed from the
+/// context's client-visible fields. # C: O(processes + DCs)
 pub(crate) fn move_viewport_org_for_current(dc: u64, origin: (i32, i32), relative: bool) -> Result<(i32, i32), u64> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
-    if let (_, Some(binding)) = snapshot_binding(dc)? {
-        return binding.move_viewport_org(dc as u32, origin, relative).map_err(|_| STATUS_INVALID_PARAMETER);
-    }
+    let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
     let device = super::dc_state::device_geometry();
     let point = ipc::win32_gdi::Point { x: origin.0, y: origin.1 };
-    with_dc(dc, |state, dc| if relative { state.offset_viewport_org(dc, origin, device) } else { state.set_viewport_org(dc, point, device) })
+    super::dc_state::with_dc_page(dc, |state| if relative { state.offset_viewport_org(dc, origin, device) } else { state.set_viewport_org(dc, point, device) })
         .map(|previous| (previous.x, previous.y))
+        .map_err(|error| if error == GdiError::NoSuchObject { STATUS_INVALID_HANDLE } else { STATUS_INVALID_PARAMETER })
 }
 
 /// Current-position updates never create another device-context record. # C: O(processes + DCs)
@@ -76,12 +73,6 @@ pub(crate) fn set_text_position_for_current(dc: u64, position: (i32, i32)) -> Re
         return binding.set_text_position(dc as u32, position).map_err(|_| STATUS_INVALID_PARAMETER);
     }
     with_dc(dc, |state, dc| state.set_text_position(dc, position))
-}
-
-/// Justification is device-context state read back by every measurement and
-/// text-output request on that same device context. # C: O(processes + DCs)
-pub(crate) fn set_justification_for_current(dc: u64, split: (i32, i32)) -> Result<(), u64> {
-    with_dc(dc, |state, dc| state.set_justification(dc, split))
 }
 
 /// Validate and copy glyph bytes without the GDI lock, then blend atomically

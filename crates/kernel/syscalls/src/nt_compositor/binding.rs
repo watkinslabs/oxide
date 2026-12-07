@@ -79,9 +79,24 @@ pub(super) fn deliver(binding: &Arc<Binding>, record: &Record) -> bool {
 /// end the connections that detach leaves without an attached process.
 /// Answers the desktop left, which the desktop close consults (`31fl§6`).
 /// # C: O(bindings^2 + queued bytes); # Ctx: process exit, no GUI/transport lock
-pub fn disconnect(group: &Arc<ThreadGroup>) -> Option<Arc<sched::nt_object::NtObject>> { BINDINGS.detach(group, |binding| binding.cancel()) }
+pub fn disconnect(group: &Arc<ThreadGroup>) -> Option<Arc<sched::nt_object::NtObject>> {
+    BINDINGS.detach(group, |binding| { trace(b"retire-detach", Some(group)); binding.cancel() })
+}
+
+/// One display-connection lifetime line: which process bound or left it and
+/// the desktop object it serves (KI-2013). # C: O(1)
+fn trace(event: &'static [u8], group: Option<&Arc<ThreadGroup>>) {
+    klog::write_raw(b"[WINDOWS-DISPLAY] ");
+    klog::write_raw(event);
+    klog::write_raw(b" tgid=");
+    klog::write_hex_u64(group.map_or(0, |group| u64::from(sched::nt_cid::process_id(group))));
+    klog::write_raw(b" desktop=");
+    klog::write_hex_u64(group.and_then(|group| super::membership::desktop_of(group)).map_or(0, |object| Arc::as_ptr(&object) as u64));
+    klog::write_raw(b"\n");
+}
 
 pub(super) fn retire(binding: &Arc<Binding>) {
+    trace(b"retire", binding.group.upgrade().as_ref());
     binding.cancel();
     BINDINGS.remove(binding);
 }
@@ -120,6 +135,7 @@ fn bind_current(fd: u64, address: u64, length: u64) -> Result<(), TransportError
         else if state.monitors.is_empty() { Err(TransportError::Timeout) } else { Ok(()) }
     };
     if result.is_err() { retire(&binding); return result; }
+    trace(b"bind", Some(&cur.thread_group));
     // The bound display's address becomes the session desktop's (`31e§6`).
     if let Some(desktop) = super::membership::desktop_of(&cur.thread_group).and_then(|object| object.desktop()) { desktop.publish_display(display); }
     result

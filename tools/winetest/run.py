@@ -236,6 +236,25 @@ def oxide(units_tsv):
                                                  for m in modules() if (out_dir / f"results-{m}.tsv").is_file()))
 
 
+# After a fault token, the rest of the dump (vector label, rip, registers,
+# stack name) is still being written: keep reading until the serial line has
+# been quiet this long, at most FAULT_DRAIN_CAP seconds in all.
+FAULT_DRAIN_QUIET = 3.0
+FAULT_DRAIN_CAP = 30.0
+
+
+def drain_after_fault(read, now=time.monotonic, quiet=FAULT_DRAIN_QUIET, cap=FAULT_DRAIN_CAP):
+    """Call read() (bytes, b"" when nothing arrived within its own timeout)
+    until `quiet` seconds pass with no data or `cap` seconds in all."""
+    start = last = now()
+    while True:
+        t = now()
+        if t - last >= quiet or t - start >= cap:
+            return
+        if read():
+            last = now()
+
+
 def drive(qemu, uart_p, uart_log, share):
     deadline = time.monotonic() + BOOT_TIMEOUT
     while not uart_p.exists():
@@ -253,15 +272,20 @@ def drive(qemu, uart_p, uart_log, share):
     buf = bytearray()
     lf = open(uart_log, "wb", buffering=0)
 
-    def pump():
+    def read():
         try:
             d = uart.recv(65536)
-            if d:
-                buf.extend(d)
-                lf.write(d)
         except socket.timeout:
-            pass
+            return b""
+        if d:
+            buf.extend(d)
+            lf.write(d)
+        return d
+
+    def pump():
+        read()
         if any(f in buf for f in FAULT):
+            drain_after_fault(read)
             die(f"kernel fault on the serial log; see {uart_log}")
 
     def send(line):

@@ -132,8 +132,8 @@ pub(crate) fn inherit_from_parent(task: &mut Task) {
     *task.io_uring_restrict.lock() = parent_res;
     // Landlock ruleset chain is likewise inherited across fork and kept
     // across execve — a Landlock-confined process's children stay confined.
-    let parent_domain = parent.security.landlock_domain.lock().clone();
-    *task.security.landlock_domain.lock() = parent_domain;
+    let parent_domain = parent.security.landlock_domain();
+    task.security.replace_landlock_domain(parent_domain);
     // The mandatory-access-control label carries across fork EXCEPT the domain
     // staged for the next `execve`: that names one operation the parent was
     // about to perform, and a child that inherited it would enter a domain

@@ -39,7 +39,7 @@ fn setting_the_transform_outright_needs_advanced_mode_and_a_non_singular_matrix(
     let mut attr = DcAttr::new();
     assert!(!attr.modify_world_transform(Some(scale), MWT_SET));
     assert_eq!(attr.world_to_wnd, Xform::IDENTITY);
-    attr.graphics_mode = GM_ADVANCED;
+    attr.page.graphics_mode = GM_ADVANCED;
     assert!(attr.modify_world_transform(Some(scale), MWT_SET));
     assert_eq!(attr.world_to_wnd, scale);
     let singular = Xform { m11: 1.0, m12: 2.0, m21: 2.0, m22: 4.0, dx: 0.0, dy: 0.0 };
@@ -50,8 +50,8 @@ fn setting_the_transform_outright_needs_advanced_mode_and_a_non_singular_matrix(
 #[test]
 fn the_four_coordinate_spaces_report_distinct_transforms() {
     let mut attr = DcAttr::new();
-    attr.graphics_mode = GM_ADVANCED;
-    attr.vport_ext = Size { cx: 2, cy: 2 };
+    attr.page.graphics_mode = GM_ADVANCED;
+    attr.page.vport_ext = Size { cx: 2, cy: 2 };
     attr.modify_world_transform(Some(Xform { m11: 3.0, m12: 0.0, m21: 0.0, m22: 3.0, dx: 0.0, dy: 0.0 }), MWT_SET);
     assert_eq!(attr.get_transform(XFORM_WORLD_TO_PAGE).unwrap().m11, 3.0);
     assert_eq!(attr.get_transform(XFORM_PAGE_TO_DEVICE).unwrap().m11, 2.0);
@@ -63,7 +63,7 @@ fn the_four_coordinate_spaces_report_distinct_transforms() {
 #[test]
 fn point_transformation_round_trips_through_both_directions() {
     let mut attr = DcAttr::new();
-    attr.vport_ext = Size { cx: 4, cy: 4 };
+    attr.page.vport_ext = Size { cx: 4, cy: 4 };
     attr.update_xforms();
     let mut points = [Point { x: 3, y: 5 }, Point { x: -2, y: 0 }];
     assert!(attr.transform_points(LP_TO_DP, &mut points));
