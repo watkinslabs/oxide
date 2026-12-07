@@ -343,3 +343,5 @@ B4004 (KI-1889, KI-1891, KI-1894) before/after: `make winetest-x86` WINETEST_MOD
 | oleaut32:olepicture | timeout (budget) | crash after 741 | KI-1946 |
 | rpcrt4:rpc / server | fail / crash: RpcServerUseProtseqEp(ncacn_ip_tcp) 1720 | unchanged | KI-1943 (no AFD socket server) |
 | ole32:ole2 / clipboard / usrmarshal | fail (EMF) | unchanged | KI-1945 |
+
+Verification boot (B4004 3rd boot, ee5ad3e32 = with dbec281d1): WINETEST_UNITS=ole32:compobj,user32:msg,user32:input,user32:win vs B3996 after-run. compobj 3059 passes (6 failed checks remain, crash after 4306). user32:msg 582 → 575 failed (timeout in both, same last line 12900); user32:win 47 → 47; user32:input 1302 → 1313 (new: 6365-6432 cursor positions (0,0), 4338/4501/4514/5993/6005). Notepad acceptance: A1-A3, R1, R2 PASS; R3 FAIL (About-vacated area not repainted). dbec281d1 reverted (9ffb22fc6); KI-1894. Logs `/home/nd/oxide/lane-scratch/B4004/{verify,notepad}`.
