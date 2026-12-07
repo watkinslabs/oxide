@@ -9,8 +9,9 @@ const SIZE_MINIMIZED:u64=1;
 const SIZE_MAXIMIZED:u64=2;
 
 /// Whether `r` is in the sibling set named by `parent` and `message`; the
-/// desktop's own window parents the top-level set and is never in it. # C: O(1)
-fn in_set(r:&WindowRecord,parent:Option<WindowId>,message:bool)->bool { r.parent==parent&&(parent.is_some()||r.message_only==message&&!r.desktop_root) }
+/// desktop's two roots parent the top-level and message-only sets and are in
+/// neither. # C: O(1)
+fn in_set(r:&WindowRecord,parent:Option<WindowId>,message:bool)->bool { r.parent==parent&&(parent.is_some()||r.message_only==message&&!r.is_root()) }
 
 /// Translate one rectangle, answering nothing on overflow. # C: O(1)
 fn offset_rect(r:WindowRect,delta:(i32,i32))->Option<WindowRect> {
@@ -40,7 +41,7 @@ impl WindowManager {
         let record=self.get(id).ok_or(WindowError::NoSuchWindow)?;
         if record.style&(WS_CHILD|WS_POPUP)==WS_CHILD{return Err(WindowError::InvalidParent);}
         let owner=match owner {
-            Some(owner) if self.get(owner).ok_or(WindowError::NoSuchWindow)?.desktop_root=>None,
+            Some(owner) if self.get(owner).ok_or(WindowError::NoSuchWindow)?.is_root()=>None,
             Some(owner)=>Some(self.top_level_owner(owner)?), None=>None };
         self.set_window_owner(id,owner).map(|_|()).map_err(|error|if error==WindowError::InvalidParameter{WindowError::InvalidParent}else{error})
     }
@@ -49,7 +50,7 @@ impl WindowManager {
         for _ in 0..=self.windows.len(){
             let r=self.get(owner).ok_or(WindowError::NoSuchWindow)?;
             if r.style&(WS_CHILD|WS_POPUP)!=WS_CHILD{return Ok(owner);}
-            match r.parent { Some(parent) if !self.get(parent).is_some_and(|p|p.desktop_root)=>owner=parent, _=>return Ok(owner) }
+            match r.parent { Some(parent) if !self.get(parent).is_some_and(|p|p.is_root())=>owner=parent, _=>return Ok(owner) }
         }
         Err(WindowError::InvalidParent)
     }
@@ -75,7 +76,7 @@ impl WindowManager {
     /// The sibling set `id` belongs to, bottom-to-top, itself included. # C: O(windows)
     pub fn sibling_set_of(&self,id:WindowId)->Vec<WindowId> {
         let Some(record)=self.get(id) else {return Vec::new();};
-        if record.desktop_root {return alloc::vec![id];}
+        if record.is_root() {return alloc::vec![id];}
         let (parent,message)=(record.parent,record.message_only);
         self.windows.iter().filter_map(|(id,r)|in_set(r,parent,message).then_some(*id)).collect()
     }

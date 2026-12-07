@@ -73,7 +73,7 @@ fn create_or_reject(args: SyscallArgs, read_arg: impl Fn(usize) -> Option<u64>) 
         (read_arg(11), read_arg(12), read_arg(14), read_arg(15)) else { return Err(ERROR_NOACCESS); };
     // The parent is settled before the title is read, the coordinates are
     // fixed and any window exists: a child that names no parent creates nothing.
-    let message_root = crate::nt_window::desktop::resolve_message_for_current().map(u64::from);
+    let message_root = crate::nt_window::desktop::message_root_for_current().map(u64::from);
     let placement = super::create_menu::classify_parent(style as u32, parent, message_root);
     let (child_parent, owner) = match placement {
         super::create_menu::CreateParent::Child(parent) => (parent, 0),

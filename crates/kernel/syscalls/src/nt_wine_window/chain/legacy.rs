@@ -145,12 +145,13 @@ fn initialize_client_pfn_arrays(a: &Args) -> u64 {
     if module.is_some() { klog::write_raw(b"[WINDOWS-USER32-INIT] rejected=duplicate\n"); return STATUS_INVALID_PARAMETER; }
     *module = Some(a[3]);
     drop(module);
-    // The reference registers the builtin classes when the thread's desktop
-    // window comes up, not when the procedure arrays are published; retain
-    // the W array here and register from it at that trigger.
+    // The reference registers the desktop and message-only window classes
+    // when the procedure arrays are published and the rest when the thread's
+    // desktop window comes up; retain the W array for that trigger.
     if !crate::nt_window::publish_client_procs_for_current(a[1]) {
         klog::write_raw(b"[WINDOWS-USER32-INIT] rejected=client-procs\n");
         return STATUS_INVALID_PARAMETER;
     }
+    crate::nt_wine_window::builtin_classes::kernel::register_desktop_classes();
     STATUS_SUCCESS
 }

@@ -20,7 +20,7 @@ mod class_background;
 pub(crate) use class_background::{register_class_desc_for_current, release_process_classes, release_class_atoms, class_background_for_current, class_description_by_atom_for_current, dpi_context_for_current, set_dpi_context_for_current, set_thunk_lock_for_current, set_thread_dpi_context_for_current, creation_dpi_context_for_current};
 #[path = "nt_window/client_procs.rs"]
 mod client_procs;
-pub(crate) use client_procs::{publish_client_procs_for_current, claim_builtin_registration_for_current, claim_init_builtin_classes_callback_for_current, alloc_winproc_for_current, dialog_proc_for_current};
+pub(crate) use client_procs::{publish_client_procs_for_current, claim_builtins_for_current, claim_init_builtin_classes_callback_for_current, alloc_winproc_for_current, dialog_proc_for_current};
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use client_procs::publish_builtin_winprocs_for_current;
 #[path = "nt_window/user_input.rs"]
@@ -149,9 +149,9 @@ struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>,
     /// Position transactions running on this process's threads that a nested
     /// position on the same window must see (`position::live`).
     positions: Vec<position::InFlight>, sent: send::Queue, redraw: redraw::Queue, paint_callbacks: paint_callbacks::Queue,
-    /// Client procedure array user32 published, and whether the builtin
-    /// classes it names have already been registered for this process.
-    client_procs_w: u64, builtins_registered: bool, init_callback_issued: bool,
+    /// Client procedure array user32 published, and which builtin classes it
+    /// names this process has claimed to register (bit per `BUILTINS` entry).
+    client_procs_w: u64, builtins_claimed: u32, init_callback_issued: bool,
     /// Input-context objects this process owns, one default per thread.
     contexts: ipc::win32_imc::InputContexts,
     /// Clipboard handles this process answered, by format and sequence.

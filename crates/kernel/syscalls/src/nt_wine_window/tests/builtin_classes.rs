@@ -68,3 +68,24 @@ fn a_class_query_resolves_the_desktop_except_for_the_desktop_and_message_classes
     assert!(!query_resolves_desktop(Some(&units("message"))));
     assert!(query_resolves_desktop(Some(&units("Messages"))));
 }
+
+/// The procedure arrays register the desktop and message-only window classes
+/// at once, so a process's first CreateWindow("Message", HWND_MESSAGE) finds
+/// its class; the desktop window's resolution registers every other class,
+/// none of them twice.
+#[test]
+fn the_desktop_and_message_classes_register_first_and_the_rest_later_once_each() {
+    let first = desktop_builtins();
+    let mut seen = Vec::new();
+    let count = register_reporting(first, &mut |index| Some(0x4000 + index as u64), &mut |_| None,
+        &mut |builtin, _, _| { seen.push(builtin.name); true }, &mut |_| {});
+    seen.sort();
+    assert_eq!((count, seen.as_slice()), (2, ["#32769", "Message"].as_slice()));
+    let rest = ALL_BUILTINS & !first;
+    let mut later = Vec::new();
+    let count = register_reporting(rest, &mut |index| Some(0x4000 + index as u64), &mut |_| None,
+        &mut |builtin, _, _| { later.push(builtin.name); true }, &mut |_| {});
+    assert_eq!(count, BUILTINS.len() - 2);
+    assert!(!later.contains(&"Message") && !later.contains(&"#32769") && later.contains(&"Button"));
+    assert_eq!(ALL_BUILTINS.count_ones() as usize, BUILTINS.len());
+}

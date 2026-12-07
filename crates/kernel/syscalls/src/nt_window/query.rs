@@ -26,7 +26,9 @@ pub(crate) fn hwnd_snapshot_for_current(hwnd: u64) -> Option<Snapshot> {
     }
     Some(Snapshot {
         hwnd: id.raw(),
-        parent: record.parent.map(|p| p.raw()).unwrap_or(0),
+        // A parentless child answers its root: a message-only one the
+        // message-only top window.
+        parent: record.parent.or_else(|| if record.message_only { state.message_root() } else { None }).map(|p| p.raw()).unwrap_or(0),
         owner: record.owner.map(|o| o.raw()).unwrap_or(0),
         style: record.style,
         unicode: record.unicode,

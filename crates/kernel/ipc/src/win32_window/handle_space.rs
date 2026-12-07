@@ -10,8 +10,9 @@
 //!
 //! The space is therefore partitioned once: each desktop's window state
 //! draws its handles from a block of its own, so a value names one window on
-//! one desktop for every attached process. Block zero belongs to the window
-//! server itself and holds the message-only top windows.
+//! one desktop for every attached process, the desktop's two root windows
+//! included. Block zero belongs to the window server itself and is never
+//! handed to a desktop.
 
 /// Handles one owner's block can carry, as a power of two.
 pub const BLOCK_BITS: u32 = 20;
@@ -19,7 +20,7 @@ pub const BLOCK_BITS: u32 = 20;
 pub const BLOCK_SIZE: u32 = 1 << BLOCK_BITS;
 /// Highest block the 32-bit handle space can name.
 pub const MAX_BLOCK: u32 = u32::MAX >> BLOCK_BITS;
-/// The window server's own block: message-only top windows, owned by no application.
+/// The window server's own block, never handed to a desktop.
 pub const SERVER_BLOCK: u32 = 0;
 /// First block an application window owner may be assigned.
 pub const FIRST_OWNER_BLOCK: u32 = SERVER_BLOCK + 1;
@@ -43,6 +44,7 @@ pub const fn block_of(hwnd: u32) -> u32 { hwnd >> BLOCK_BITS }
 
 /// Whether one handle value belongs to the window server rather than to an
 /// application window owner. # C: O(1)
+#[cfg(test)]
 pub const fn is_server_handle(hwnd: u32) -> bool { hwnd != 0 && block_of(hwnd) == SERVER_BLOCK }
 
 /// The block one window owner is assigned, from the count already handed
@@ -54,9 +56,10 @@ pub const fn owner_block(taken: u32) -> u32 {
     if block > MAX_BLOCK { u32::MAX } else { block }
 }
 
-/// The handle one server window (a message-only top window) is given, from
-/// the count of server windows already named. Past the end of the server's own block this names nothing
-/// rather than reaching into the first application owner's block. # C: O(1)
+/// A handle from the server's own block, from the count already named: one
+/// no desktop's window state can hold. Past the end of the block this names
+/// nothing rather than reaching into the first owner's block. # C: O(1)
+#[cfg(test)]
 pub const fn server_window_handle(named: u32) -> u32 {
     let (Some(first), Some(end)) = (block_first(SERVER_BLOCK), block_end(SERVER_BLOCK)) else { return 0; };
     let handle = first.saturating_add(named);

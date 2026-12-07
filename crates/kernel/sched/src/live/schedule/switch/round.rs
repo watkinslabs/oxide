@@ -73,6 +73,18 @@ pub(crate) unsafe fn schedule_round(keep_irqs_disabled: bool, mode: SchedMode) {
             if prev_ref.yield_pending.swap(false, Ordering::AcqRel) {
                 inner.yield_current_task(prev_ref);
             }
+            if inner.retain_current_without_pick(prev_ref)
+                && crate::live::schedule::migrate::may_stay(me_cpu, prev_ref) {
+                rq.publish_nr_running(inner.nr_running());
+                crate::preempt::resched::clear_tsk_need_resched(prev_ref);
+                drop(inner);
+                crate::preempt::preempt_enable_no_check();
+                if restore_saved_irqs(keep_irqs_disabled) {
+                    // SAFETY: restores the IRQ state this fn saved at entry; no switch.
+                    unsafe { crate::live::schedule::irq::restore(flags); }
+                }
+                return;
+            }
             let raw = rq.current.load(Ordering::Acquire);
             // SAFETY: raw came from Arc::into_raw; bumping the strong count is sound.
             unsafe { Arc::increment_strong_count(raw); }

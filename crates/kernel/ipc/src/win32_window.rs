@@ -91,7 +91,7 @@ pub use map_points::{pack_offset, WindowsOffset};
 mod tree;
 #[path = "win32_window/desktop_root.rs"]
 mod desktop_root;
-pub use desktop_root::{DESKTOP_ROOT_STYLE, THREADLESS};
+pub use desktop_root::{DESKTOP_ROOT_STYLE, MESSAGE_ROOT_RECT, MESSAGE_ROOT_STYLE, THREADLESS};
 pub use tree::{point_in_rect, HwndListFilter, CWP_ALL, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE,
     CWP_SKIPTRANSPARENT, GA_PARENT, GA_ROOT, GA_ROOTOWNER, HTCLIENT, HTERROR, HTNOWHERE, HTTRANSPARENT};
 #[path = "win32_window/defer.rs"]
@@ -337,6 +337,9 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
     /// This window is its desktop's own window (`31fl§6`): never
     /// shown by the host display and never a top-level sibling.
     pub desktop_root: bool,
+    /// This window is its desktop's message-only top window, the parent
+    /// HWND_MESSAGE names: thread-less, never visible, in no sibling set.
+    pub message_root: bool,
     /// Caption drawn active: set and cleared by the default WM_NCACTIVATE.
     pub nc_active: bool,
     /// Owed its first `WM_SIZE`/`WM_MOVE`: set at creation for an overlapped
@@ -356,6 +359,8 @@ pub struct WindowRecord { pub owner_tid: u64, pub parent: Option<WindowId>, pub 
 impl WindowRecord {
     /// Visibility is the WS_VISIBLE style bit and nothing else. # C: O(1)
     pub const fn is_visible(&self) -> bool { self.style & WS_VISIBLE != 0 }
+    /// One of the desktop's two parentless roots. # C: O(1)
+    pub const fn is_root(&self) -> bool { self.desktop_root || self.message_root }
 }
 
 

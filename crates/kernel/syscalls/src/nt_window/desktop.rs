@@ -8,8 +8,6 @@
 //! process starts one (`31fl§6`), which keeps the desktop and its display
 //! alive; that process's parentless desktop-class window is the same record,
 //! adopted by its creating thread.
-use core::sync::atomic::{AtomicU32, Ordering};
-use ipc::win32_window::handle_space;
 use sched::nt_object::RootRequest;
 use crate::nt_desktop_process as policy;
 #[cfg(target_arch = "x86_64")]
@@ -28,8 +26,6 @@ mod bind;
 #[allow(unused_imports)] // KI-0705: orphaned desktop-bind surface
 pub(crate) use bind::bind_for_current;
 
-/// Server handles already named: the message-only top windows.
-static SERVER_HANDLES: AtomicU32 = AtomicU32::new(0);
 const NS_PER_MS: u64 = 1_000_000;
 
 /// The desktop window of the calling thread's desktop, built with the
@@ -103,19 +99,17 @@ pub(crate) fn adopt_for_current(hwnd: u64) -> bool {
     payload.adopt_root(hwnd, &current.thread_group)
 }
 
-/// The message-only top window of the calling thread's desktop, established
-/// on first use from the window server's own handle block.
-/// # C: O(1); # Sleeps: no
-pub(crate) fn resolve_message_for_current() -> Option<u32> {
+/// The message-only top window of the calling thread's desktop: the root
+/// record its window state is built with, next to the desktop window. Never
+/// starts the desktop process. # C: O(1) once built; # Sleeps: no
+pub(crate) fn message_root_for_current() -> Option<u32> {
     let current = sched::live::current().filter(|task| task.is_nt_personality())?;
     let station = { let station = current.thread_group.nt_window_station.lock().clone(); station? };
     let membership = { let membership = current.nt_desktop.lock().clone(); membership };
     if let Ok(hwnd) = membership.resolve_message_root(&station) { return Some(hwnd); }
-    let desktop = membership.identity(&station).ok()?;
-    let payload = desktop.desktop()?;
-    let hwnd = handle_space::server_window_handle(SERVER_HANDLES.fetch_add(1, Ordering::Relaxed));
-    if hwnd == 0 { return None; }
-    payload.publish_message_root(hwnd).ok()
+    let payload = membership.identity(&station).ok()?.desktop()?;
+    super::owner::ensure_desktop_windows(&payload);
+    payload.message_root().ok().map(|root| root.hwnd())
 }
 
 /// Desktop HWND for NtUserGetDesktopWindow; zero only when the calling thread

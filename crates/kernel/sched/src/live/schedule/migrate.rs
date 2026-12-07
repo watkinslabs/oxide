@@ -203,6 +203,18 @@ fn transition_target(task: &Task) -> Option<u32> {
     (target != NO_TARGET).then_some(target)
 }
 
+fn may_stay_with<A: Fn(u32) -> bool>(cpu: u32, task: &Task,
+    transition: Option<u32>, active: &A) -> bool {
+    if let Some(target) = transition { return target == cpu; }
+    cpu_permitted(task.cpus_allowed.load(Ordering::Acquire), cpu) && active(cpu)
+}
+
+/// Cheap proof that `task` may remain current on `cpu`; false falls back to
+/// full switch-time placement, including its no-destination safety rule.
+pub(crate) fn may_stay(cpu: u32, task: &Task) -> bool {
+    may_stay_with(cpu, task, transition_target(task), &cpu::smp::is_active)
+}
+
 /// Park `task` for placement on `target` once the switch off `cpu` completes.
 /// Returns false when the slot is already occupied, so the caller re-queues
 /// locally instead — a task is never dropped on the floor for a full slot.

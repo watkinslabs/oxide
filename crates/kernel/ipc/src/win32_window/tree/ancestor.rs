@@ -19,7 +19,7 @@ impl WindowManager {
     pub fn ancestor(&self, id: WindowId, kind: u32) -> Option<WindowId> {
         self.get(id)?;
         match kind {
-            GA_PARENT => self.get(id)?.parent,
+            GA_PARENT => self.parent_or_root(id),
             GA_ROOT => {
                 let mut current = id;
                 while let Some(parent) = self.get(current).and_then(|record| record.parent) { current = parent; }
@@ -32,6 +32,16 @@ impl WindowManager {
             }
             _ => None,
         }
+    }
+
+    /// The tree parent, where a parentless window's is the root it belongs
+    /// to: the message-only top window for a window created under
+    /// HWND_MESSAGE, else the desktop window. The two roots have none, nor
+    /// does any window of a state that holds no such root. # C: O(N_windows)
+    pub fn parent_or_root(&self, id: WindowId) -> Option<WindowId> {
+        let record = self.get(id)?;
+        if record.is_root() { return None; }
+        record.parent.or_else(|| if record.message_only { self.message_root() } else { self.desktop_root() })
     }
 
     /// Whether `child` is a descendant of `parent`. # C: O(N_windows²)
@@ -54,6 +64,11 @@ impl WindowManager {
     /// # C: O(N_windows²)
     pub fn window_relative(&self, id: WindowId, relationship: u32) -> Option<WindowId> {
         let record = self.get(id)?;
+        // The message-only top window's children are the message-only
+        // windows; it has no siblings and no owner.
+        if record.message_root {
+            return if relationship == GW_CHILD { self.message_windows().last().copied() } else { None };
+        }
         match relationship {
             GW_OWNER => record.owner,
             GW_CHILD => self.siblings_top_first(Some(id)).first().copied(),

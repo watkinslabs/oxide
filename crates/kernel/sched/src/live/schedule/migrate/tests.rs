@@ -7,6 +7,16 @@ const SOURCE: u32 = 43;
 const PREFERRED: u32 = 44;
 const REPAIRED: u32 = 45;
 
+#[test]
+fn current_retention_requires_active_affinity_or_matching_transition_pin() {
+    let task = Task::new(8299, "retain", SchedClass::Normal { weight: 1024 });
+    task.cpus_allowed.store(cpu::CpuMask::of(SOURCE as usize), Ordering::Release);
+    assert!(may_stay_with(SOURCE, &task, None, &|cpu| cpu == SOURCE));
+    assert!(!may_stay_with(PREFERRED, &task, None, &|_| true));
+    assert!(may_stay_with(PREFERRED, &task, Some(PREFERRED), &|_| false));
+    assert!(!may_stay_with(SOURCE, &task, Some(PREFERRED), &|_| true));
+}
+
 fn rq(cpu: u32) -> Runqueue {
     Runqueue::new(cpu as u16,
         Arc::new(Task::new(0xCA00 + cpu, "idle", SchedClass::Idle)))
