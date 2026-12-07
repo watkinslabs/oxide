@@ -64,12 +64,16 @@ impl PollReq {
     pub fn signal(&self, socket: &Arc<NtSocket>, flags: u32, status: u32) -> bool {
         let mut inner = self.inner.lock();
         if inner.completion.is_none() { return false; }
+        let pending = inner.pending;
         let mut hit = false;
         for entry in inner.entries.iter_mut().filter(|entry| Arc::ptr_eq(&entry.socket, socket)) {
             if entry.mask & flags == 0 { continue; }
             entry.flags = entry.mask & flags;
             entry.status = status;
             hit = true;
+            // A held request completes on its first signalled entry; later
+            // entries naming the same socket stay unsignalled.
+            if pending { break; }
         }
         hit
     }
