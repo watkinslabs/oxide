@@ -56,6 +56,7 @@ fn a_system_process_keeps_no_desktop_open() {
     let object = desktop(); let payload = object.desktop().unwrap();
     let (services, app, shell) = (process(20), process(21), process(22));
     attach(&services, &object); attach(&app, &object); attach(&shell, &object);
+    payload.publish_root(0x0010_0001).unwrap();
     assert!(payload.adopt_root(0x0010_0001, &shell));
     let _ = super::make_system(&services);
     let _ = app.nt_default_desktop.lock().detach();
@@ -68,6 +69,7 @@ fn marking_consults_the_close_like_a_detach() {
     let object = desktop(); let payload = object.desktop().unwrap();
     let (services, shell) = (process(20), process(22));
     attach(&services, &object); attach(&shell, &object);
+    payload.publish_root(0x0010_0001).unwrap();
     assert!(payload.adopt_root(0x0010_0001, &shell));
     let left = released(super::make_system(&services)).unwrap();
     assert!(super::super::close_after_detach(&payload, &left, &services).is_some());

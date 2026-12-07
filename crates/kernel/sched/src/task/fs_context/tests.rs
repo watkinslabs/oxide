@@ -23,9 +23,20 @@ fn active_super() -> ActiveSuper {
         "path-remap".into(), Arc::new(())))).unwrap()
 }
 
-fn finish_rcu() {
-    sync::synchronize_rcu();
-    sync::rcu_process_callbacks();
+/// Run every retirement queued so far. A grace period alone does not: a
+/// concurrent test's drainer may hold the queue and run the callback later.
+fn finish_rcu() { sync::rcu_barrier(); }
+
+/// Finish `mount`'s deferred teardown. The hosted fallback queue is
+/// process-wide: a concurrent test's drain may already have detached the
+/// batch holding it, so wait until that drainer drops the queue's reference.
+fn drain_mount(mount: &Arc<Mount>) {
+    drain_delayed_mounts();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while Arc::strong_count(mount) > 1 {
+        assert!(std::time::Instant::now() < deadline, "mount teardown never completed");
+        std::thread::yield_now();
+    }
 }
 
 #[test]
@@ -53,11 +64,11 @@ fn fs_context_namespace_remap_transfers_pins_or_keeps_both_old_paths() {
     finish_rcu();
     assert_eq!(owner.root_vfs().unwrap().mnt_id(), second.mnt_id);
     assert_eq!((first.mnt_count(), second.mnt_count()), (0, 2));
-    drain_delayed_mounts();
+    drain_mount(&first);
     assert!(first.mnt_root().is_none());
     drop(owner);
     dissolve_anon(&second);
-    drain_delayed_mounts();
+    drain_mount(&second);
     assert_eq!(second.sb().s_active(), 0);
 }
 
@@ -88,7 +99,7 @@ fn zombie_task_observers_do_not_retain_shared_root_and_pwd() {
     assert_eq!(peer.state(), TaskState::Zombie);
     assert!(peer.fs_context().is_none());
     assert_eq!(mount.mnt_count(), 0);
-    drain_delayed_mounts();
+    drain_mount(&mount);
     assert_eq!(mount.sb().s_active(), 0);
 }
 
