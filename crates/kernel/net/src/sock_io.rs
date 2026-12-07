@@ -114,6 +114,7 @@ pub(crate) fn read_unix_stream_blocking(
     deadline_ns: u64,
     passcred: bool,
     inline: bool,
+    state: sched::WaitState,
 ) -> vfs::KResult<usize> {
     loop {
         // Fast path + interruption checks BEFORE arming the wait, matching
@@ -126,8 +127,8 @@ pub(crate) fn read_unix_stream_blocking(
         }
         if pair.take_reset(end) { return Err(vfs::VfsError::Econnreset); }
         if pair.is_eof(end) { return Ok(0); }
-        // A signal interrupts this blocking socket wait through the shared rule.
-        if crate::sock_intr::signal_pending_self() {
+        // A signal the wait's state admits interrupts it through the shared rule.
+        if crate::sock_intr::signal_pending_state_self(state) {
             return Err(crate::sock_intr::sock_intr_vfs(deadline_ns));
         }
         if deadline_ns != 0 && monotonic_ns_safe() >= deadline_ns {
@@ -141,7 +142,7 @@ pub(crate) fn read_unix_stream_blocking(
         // writer on another CPU would otherwise stall forever.
         {
             use crate::unix_sock::stream::ReadOutcome;
-            match pair.read_or_park(end, buf.len(), deadline_ns, passcred, inline) {
+            match pair.read_or_park(end, buf.len(), deadline_ns, passcred, inline, state) {
                 ReadOutcome::Data(got) => {
                     if !got.is_empty() {
                         let n = got.len();

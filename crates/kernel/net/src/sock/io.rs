@@ -73,7 +73,7 @@ impl InetSocket {
                 let passcred = self.opts.base.passcred.on();
                 let inline = self.opts.base.oobinline.load(core::sync::atomic::Ordering::Acquire) != 0;
                 let result = crate::sock_io::read_unix_stream_blocking(&pair, end, buf, deadline_ns,
-                    passcred, inline);
+                    passcred, inline, sched::WaitState::Interruptible);
                 if matches!(result, Ok(n) if n != 0) { self.note_receive_now(); }
                 result
             }
@@ -282,8 +282,10 @@ impl InetSocket {
 
     /// Read a kernel-owned AF_UNIX stream through its canonical blocking
     /// receive path without pulling unrelated protocol backends into callers.
+    /// `state` is the wait's signal mask: a kernel client that must never
+    /// abandon a peer's reply for an ordinary signal waits `Killable`.
     /// # C: O(buf.len()) or O(wait)
-    pub fn read_kernel(&self, buf: &mut [u8]) -> vfs::KResult<usize> {
+    pub fn read_kernel(&self, buf: &mut [u8], state: sched::WaitState) -> vfs::KResult<usize> {
         let (pair, end) = match &*self.kind.lock() {
             SockKind::Unix(pair, end) => (pair.clone(), *end),
             _ => return Err(vfs::VfsError::Eopnotsupp),
@@ -294,7 +296,7 @@ impl InetSocket {
         let passcred = self.opts.base.passcred.on();
         let inline = self.opts.base.oobinline.load(core::sync::atomic::Ordering::Acquire) != 0;
         let result = crate::sock_io::read_unix_stream_blocking(&pair, end, buf, deadline_ns,
-            passcred, inline);
+            passcred, inline, state);
         if matches!(result, Ok(n) if n != 0) { self.note_receive_now(); }
         result
     }

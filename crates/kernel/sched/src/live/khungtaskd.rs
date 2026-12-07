@@ -66,7 +66,7 @@ fn scan(now_ns: u64, timeout_secs: u64) -> usize {
             }
             Verdict::Hung => {
                 reported += 1;
-                if hung_task::claim_report() { report(t, now_ns); }
+                if hung_task::claim_report() { report(t, now_ns); report_blocker(t, &tasks); }
             }
         }
     }
@@ -98,6 +98,64 @@ fn report(t: &Task, now_ns: u64) {
         // A blocked task with no recorded site is a hole in the park-site
         // coverage, and saying so is the only way that hole is ever found.
         None => klog::write_raw(b" wchan=<unrecorded>"),
+    }
+    // The reference's `sched_show_task`: the saved kernel return addresses.
+    klog::write_raw(b"\n      stack");
+    for ip in crate::stack_trace::saved(t) {
+        klog::write_raw(b" ");
+        klog::write_hex_u64(ip);
+    }
+    klog::write_raw(b"\n");
+}
+
+/// Linux `debug_show_blocker` for the rwsem types: the lock a hung task is
+/// parked on and its owner when it parked (a reader-owned lock names its last
+/// reader, so "likely"), then that owner's state, wait site and saved kernel
+/// stack, which is where a wedge's cause sits. # C: O(N_tasks + MAX_FRAMES)
+fn report_blocker(t: &Task, tasks: &[alloc::sync::Arc<Task>]) {
+    let Some(blocked) = t.rwsem_blocker.get() else { return };
+    klog::write_raw(b"INFO: task ");
+    klog::write_raw(t.comm_irq_safe().as_bytes());
+    klog::write_raw(b":");
+    klog::write_dec_u64(u64::from(t.visible_pid()));
+    klog::write_raw(if blocked.as_writer { b" <writer>" } else { b" <reader>" });
+    klog::write_raw(b" blocked on an rw-semaphore ");
+    klog::write_hex_u64(blocked.key as u64);
+    let Some((owner_tid, by_reader)) = blocked.owner else {
+        klog::write_raw(b", but the owner is not found.\n");
+        return;
+    };
+    let Some(owner) = tasks.iter().find(|o| o.tid == owner_tid) else {
+        klog::write_raw(b" owned by tid ");
+        klog::write_dec_u64(u64::from(owner_tid));
+        klog::write_raw(b", which no longer exists.\n");
+        return;
+    };
+    klog::write_raw(b" likely owned by task ");
+    klog::write_raw(owner.comm_irq_safe().as_bytes());
+    klog::write_raw(b":");
+    klog::write_dec_u64(u64::from(owner.visible_pid()));
+    klog::write_raw(if by_reader { b" <reader>" } else { b" <writer>" });
+    klog::write_raw(b"\n      owner tid=");
+    klog::write_dec_u64(u64::from(owner.tid));
+    klog::write_raw(b" state=");
+    klog::write_dec_u64(owner.state() as u64);
+    klog::write_raw(b" last-syscall-nr=");
+    klog::write_dec_u64(owner.last_syscall_nr.load(Ordering::Relaxed) as u64);
+    if let Some(site) = owner.park_site.get() {
+        klog::write_raw(b" wchan=");
+        klog::write_raw(site.file().as_bytes());
+        klog::write_raw(b":");
+        klog::write_dec_u64(site.line() as u64);
+    }
+    if let Some(next) = owner.rwsem_blocker.get() {
+        klog::write_raw(b" itself-blocked-on=");
+        klog::write_hex_u64(next.key as u64);
+    }
+    klog::write_raw(b"\n      owner stack");
+    for ip in crate::stack_trace::saved(owner) {
+        klog::write_raw(b" ");
+        klog::write_hex_u64(ip);
     }
     klog::write_raw(b"\n");
 }

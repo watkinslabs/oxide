@@ -64,7 +64,7 @@ fn write_all(sock: &net::sock::InetSocket, bytes: &[u8]) -> bool {
 
 fn read_exact(sock: &Arc<net::sock::InetSocket>, mut bytes: &mut [u8]) -> bool {
     while !bytes.is_empty() {
-        let Ok(n) = sock.read_kernel(bytes) else { return false };
+        let Ok(n) = sock.read_kernel(bytes, sched::WaitState::Interruptible) else { return false };
         if n == 0 { return false }
         bytes = &mut bytes[n..];
     }
@@ -73,5 +73,5 @@ fn read_exact(sock: &Arc<net::sock::InetSocket>, mut bytes: &mut [u8]) -> bool {
 
 fn finish(sock: &Arc<net::sock::InetSocket>, wait: bool) {
     let _ = net::sock::shutdown(sock, net::uapi::ShutdownHow::Write);
-    if wait { let _ = sock.read_kernel(&mut [0u8; 1]); }
+    if wait { let _ = sock.read_kernel(&mut [0u8; 1], sched::WaitState::Interruptible); }
 }

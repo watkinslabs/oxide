@@ -251,7 +251,7 @@ pub fn populate_current_range(start: UserVirtAddr, len: usize, prot: VmaProt) ->
     with(|as_| populate_range(as_, start, len, prot)).unwrap_or(Ok(()))
 }
 
-fn populate_range(mm: &AddressSpace, start: UserVirtAddr, len: usize, prot: VmaProt) -> Result<(), vmm::Error> {
+pub(super) fn populate_range(mm: &AddressSpace, start: UserVirtAddr, len: usize, prot: VmaProt) -> Result<(), vmm::Error> {
     use super::fault::do_handle;
     let access = if prot.contains(VmaProt::READ) {
         FaultAccess::Read

@@ -31,6 +31,9 @@ mod rwlock;
 mod irq_spinlock;
 pub use irq_spinlock::IrqSpinlock;
 mod seqlock;
+/// Sleeping-rwsem owner word the hung-task report reads (Linux `sem->owner`).
+pub mod rwsem_owner;
+pub use rwsem_owner::RwsemOwner;
 mod task_work;
 /// Serialisation for the tests that install or read the process-global
 /// preempt gate; see `test_serial::gate`.
