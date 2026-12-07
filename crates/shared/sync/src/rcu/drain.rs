@@ -13,7 +13,7 @@ fn advance_locked(st: &mut DrainState) -> bool {
             advanced = true;
         }
     }
-    if !st.active && (!st.waiting.is_empty()
+    if !st.active && (!st.waiting.is_empty() || incoming_queued()
         || GP_SEQ.load(Ordering::Acquire) < GP_REQUESTED.load(Ordering::Acquire)) {
         for c in 0..MAX_CPUS {
             st.snap[c] = CPU_QS[c].0.load(Ordering::Acquire);
@@ -23,11 +23,31 @@ fn advance_locked(st: &mut DrainState) -> bool {
     advanced
 }
 
-/// Drain ready callbacks: pull the incoming ring, advance the grace
-/// machine, run callbacks whose target generation has elapsed. Runs
-/// callbacks OUTSIDE the lock (they may take other locks / iput). Uses
-/// `try_lock` — concurrent drainers cause an early return, never a
-/// deadlock against a lock-free `call_rcu`.
+/// Callbacks published but not yet pulled into the drain state.
+fn incoming_queued() -> bool {
+    INCOMING.iter().any(|i| !i.head.load(Ordering::Acquire).is_null())
+}
+
+/// One grace-period machine step, independent of callback invocation: a
+/// callback that sleeps, or a drainer preempted while running callbacks, must
+/// not hold every grace period (and every `synchronize_rcu`) behind it. Never
+/// runs a callback. Returns true when a period completed.
+/// # C: O(MAX_CPUS)
+/// # Ctx: any; never blocks
+pub(super) fn advance_gp() -> bool {
+    let advanced = match STATE.try_lock() {
+        Some(mut st) => advance_locked(&mut st),
+        None => false,
+    };
+    if advanced { notify_waiters(); }
+    advanced
+}
+
+/// Drain ready callbacks: advance the grace machine, then (one invoker at a
+/// time) pull the incoming ring and run callbacks whose target generation has
+/// elapsed. Runs callbacks OUTSIDE the lock (they may take other locks /
+/// iput). Uses `try_lock` — concurrent drainers cause an early return, never
+/// a deadlock against a lock-free `call_rcu`.
 /// # C: O(queued)
 /// # Ctx: process / softirq
 pub(super) fn drain_callbacks() {
@@ -35,9 +55,11 @@ pub(super) fn drain_callbacks() {
 }
 
 pub(super) fn drain_once() -> usize {
+    advance_gp();
     if DRAIN_ACTIVE.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return 0;
     }
+    INVOKE_SEQ.fetch_add(1, Ordering::AcqRel);
     let _run = DrainRun;
     let mut ready: Vec<RcuCallback> = Vec::new();
     let advanced = {

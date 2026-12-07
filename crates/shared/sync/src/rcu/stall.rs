@@ -56,3 +56,12 @@ pub fn gp_probe() -> GpState {
 pub fn cpu_qs(cpu: usize) -> u64 {
     if cpu < MAX_CPUS { CPU_QS[cpu].0.load(Ordering::Acquire) } else { 0 }
 }
+
+/// Callback invocation in progress: `Some(invocation sequence)` while a
+/// drainer is running callbacks, `None` otherwise. A sequence that stays the
+/// same across samples is one invocation still running (a sleeping callback).
+/// # C: O(1)
+/// # Ctx: any; never blocks
+pub fn invoke_probe() -> Option<u64> {
+    DRAIN_ACTIVE.load(Ordering::Acquire).then(|| INVOKE_SEQ.load(Ordering::Acquire))
+}
