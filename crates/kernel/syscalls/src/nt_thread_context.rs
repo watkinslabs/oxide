@@ -8,7 +8,10 @@
 //!   so a debugger's set is what it resumes with;
 //! - any other thread: the target reads or writes its own frame as system
 //!   work at its next return to user mode (delivered even while suspended),
-//!   the caller blocked until it has.
+//!   the caller blocked until it has. A thread that has run nothing of its
+//!   own sits at its start entry; its context is the startup record the
+//!   runtime's thunk resumes, as the reference reports a new thread's
+//!   initial context and takes a set of it before the thread starts.
 //!
 //! The group rules are `sched::nt_exception::thread_context`'s.
 
@@ -17,7 +20,8 @@
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 use sched::nt_exception::context::{X64Registers, X64_FLT_SAVE_BYTES};
-use sched::nt_exception::thread_context::{owner, x64_apply_context, x64_get_context, Owner};
+use sched::nt_exception::thread_context::{at_start_entry, owner, start_mxcsr, start_record_at, start_resume_rip, start_resume_rsp,
+    x64_apply_context, x64_get_context, x64_get_start_context, x64_set_start_context, Owner};
 use sched::nt_exception::CONTEXT_BYTES;
 use sched::{task_work, Task};
 use sync::{Spinlock, TaskList as TaskListClass};
@@ -85,6 +89,9 @@ unsafe fn write_fpu(task: &Task, running: bool, image: &Fpu) {
 /// caller's `CONTEXT`. # SAFETY: `task` is current (`running`) or quiescent.
 unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_BYTES]) -> Result<(), u64> {
     let mut frame = crate::ptrace::frame::read(task).ok_or(STATUS_ACCESS_DENIED)?;
+    if running && task.thread_group.nt_thread_start().is_some_and(|start| at_start_entry(frame.rip, frame.rsp, frame.rcx, start.init_thunk)) {
+        return on_start_record(task, &mut frame, op, record);
+    }
     let regs = regs_of(&frame);
     match op {
         Op::Get => {
@@ -110,6 +117,25 @@ unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_
         }
     }
     Ok(())
+}
+
+/// Run `op` against the startup record of `task`, a thread at its start
+/// entry (`at_start_entry`), on its own stack in the current address space.
+/// A set that moves the resume stack moves the record below the new stack
+/// pointer, so the bytes the caller placed at and above it stay its own.
+fn on_start_record(task: &Task, frame: &mut hal_x86_64::PtRegs, op: Op, record: &mut [u8; CONTEXT_BYTES]) -> Result<(), u64> {
+    let mut start: alloc::boxed::Box<[u8; CONTEXT_BYTES]> = alloc::vec![0u8; CONTEXT_BYTES].into_boxed_slice().try_into().map_err(|_| STATUS_NO_MEMORY)?;
+    uaccess::copy_from_user(&mut start[..], frame.rcx).map_err(|_| STATUS_ACCESS_DENIED)?;
+    if matches!(op, Op::Get) { x64_get_start_context(record, &start); return Ok(()); }
+    x64_set_start_context(&mut start, record);
+    if hal::UserVirtAddr::new(start_resume_rip(&start)).is_none() || hal::UserVirtAddr::new(start_resume_rsp(&start)).is_none() {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    if start_mxcsr(&start) & !hal_x86_64::mxcsr_feature_mask() != 0 { return Err(STATUS_INVALID_PARAMETER); }
+    let (at, entry) = start_record_at(start_resume_rsp(&start)).ok_or(STATUS_INVALID_PARAMETER)?;
+    uaccess::copy_to_user(at, &start[..]).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    (frame.rcx, frame.rsp) = (at, entry);
+    crate::ptrace::frame::write(task, frame).ok_or(STATUS_ACCESS_DENIED)
 }
 
 /// One operation a target thread runs on itself for a caller.

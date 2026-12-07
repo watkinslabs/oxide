@@ -37,7 +37,8 @@ impl Task {
     }
 
     /// Whether this task owes an NT suspension checkpoint: its own depth,
-    /// or its process's for any thread but a system thread. # C: O(1)
+    /// or its process's for any thread but a system thread or one created
+    /// to bypass process freezes. # C: O(1)
     /// A dying thread owes none: once its process is exiting (the group-exit
     /// latch a fatal signal or a process termination sets) or the thread has
     /// entered its exit path, a suspension no longer holds it, as Linux never
@@ -45,8 +46,15 @@ impl Task {
     /// fatal signal that woke it from the checkpoint is already consumed.
     pub fn nt_suspend_requested(&self) -> bool {
         let requested = self.nt_suspend_count.load(Ordering::Acquire) != 0
-            || self.thread_group.nt_process_suspend.load(Ordering::Acquire) != 0 && !self.nt_native_thread.lock().system_thread();
+            || self.thread_group.nt_process_suspend.load(Ordering::Acquire) != 0 && self.nt_process_suspendable();
         requested && !self.exiting.load(Ordering::Acquire) && self.thread_group.group_exit_status().is_none()
+    }
+
+    /// Whether process-wide suspension reaches this thread: neither a
+    /// system thread (`31n§2`) nor one created to bypass process freezes.
+    /// # C: O(1)
+    pub fn nt_process_suspendable(&self) -> bool {
+        !self.nt_thread_info.bypasses_process_suspend() && !self.nt_native_thread.lock().system_thread()
     }
 
     /// Claim the single activation of an off-runqueue NT child. # C: O(1)
@@ -86,6 +94,16 @@ impl Task {
     /// # C: O(1)
     pub fn claim_nt_system_start(&self) -> bool {
         if self.nt_creation_pending.load(Ordering::Acquire) || !self.nt_suspend_requested()
+            || self.on_rq.load(Ordering::Acquire) || self.on_cpu.load(Ordering::Acquire) { return false; }
+        self.cas_state(crate::TaskState::Runnable, crate::TaskState::Waking).is_ok()
+    }
+
+    /// Claim the first activation of an NT child that never ran, for a
+    /// fatal signal: a suspended child is off every runqueue, and only
+    /// running lets it take the signal and exit, as a termination ends a
+    /// suspension. # C: O(1)
+    pub fn claim_nt_fatal_start(&self) -> bool {
+        if self.nt_creation_pending.load(Ordering::Acquire) || !self.nt_fatal_signal_pending()
             || self.on_rq.load(Ordering::Acquire) || self.on_cpu.load(Ordering::Acquire) { return false; }
         self.cas_state(crate::TaskState::Runnable, crate::TaskState::Waking).is_ok()
     }
@@ -156,6 +174,22 @@ mod tests {
         assert!(unstarted.claim_nt_system_start());
         assert_eq!(unstarted.state(), TaskState::Waking);
         assert!(!unstarted.claim_nt_system_start(), "one activation");
+    }
+
+    /// A suspended child that never ran starts for a fatal signal, once;
+    /// without one it stays where its creator left it.
+    #[test]
+    fn a_fatal_signal_starts_a_suspended_child_that_never_ran() {
+        let task = alloc::sync::Arc::new(Task::new(98_435, "nt-fatal-start", SchedClass::Normal { weight: 1024 }));
+        assert_eq!(task.nt_suspend(), Ok(0));
+        assert!(!task.claim_nt_fatal_start(), "no fatal signal pending");
+        task.nt_creation_pending.store(true, Ordering::Release);
+        task.sigpending.fetch_or(crate::signum::Signum::Sigkill.bit(), Ordering::Release);
+        assert!(!task.claim_nt_fatal_start(), "the creator has not published it");
+        task.nt_creation_pending.store(false, Ordering::Release);
+        assert!(task.claim_nt_fatal_start());
+        assert_eq!(task.state(), TaskState::Waking);
+        assert!(!task.claim_nt_fatal_start(), "one activation");
     }
 
     /// A suspended thread killed out of its checkpoint sleeps again on its

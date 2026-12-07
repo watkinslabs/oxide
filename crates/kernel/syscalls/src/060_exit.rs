@@ -109,12 +109,14 @@ pub fn do_exit(status: i32) -> i64 {
             task.thread_group.latch_final_exit(status);
             // NT exit codes settle before the thread object completes.
             sched::nt_exit::thread_exiting(task, status::exit_code(status) as u32);
-            // A debugged process reports the exit: the process's when this is
-            // its last thread, the thread's otherwise.
-            if task.is_nt_personality() && !task.nt_native_thread.lock().system_thread() {
+            // A debugged process reports the exit: the process's from the last
+            // member to pass this point (threads killed together each pass it
+            // once), the thread's otherwise. Every exiting task counts.
+            let last = task.thread_group.exit_report_last();
+            if task.is_nt_personality() && (last || !task.nt_native_thread.lock().system_thread()) {
                 if let Some(arc) = sched::registry::lookup(task.tid) {
                     let code = task.nt_termination.exit_code.get().unwrap_or(0);
-                    let data = if task.thread_group.is_single_member() { sched::nt_object::DebugData::ExitProcess { code } }
+                    let data = if last { sched::nt_object::DebugData::ExitProcess { code } }
                         else { sched::nt_object::DebugData::ExitThread { code } };
                     crate::nt_debug_object::report(&arc, data);
                 }

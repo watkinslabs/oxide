@@ -44,7 +44,7 @@ fn native_resume_and_terminal_status_remain_on_the_same_task() {
     assert!(!state.termination_ready(false));
     assert!(state.termination_ready(true));
     state.request = Some(Request { generation: 2, output: 0, start: 0, parameter: 0, published: None,
-        stack_size: 0x10000, suspended: false, child: None, access: 0, system: false });
+        stack_size: 0x10000, suspended: false, child: None, access: 0, system: false, create_flags: 0 });
     assert!(!state.termination_ready(true));
     state.request = None;
     let (frame, status) = state.finish(0).unwrap();
