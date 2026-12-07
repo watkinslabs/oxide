@@ -69,6 +69,31 @@ fn syscall_process_irqs_close_before_return_work() {
 }
 
 #[test]
+fn zero_return_work_never_calls_the_slow_executor() {
+    let source = include_str!("exit_to_user.rs");
+    let front = source.split("pub unsafe fn exit_to_user_mode_loop")
+        .nth(1).expect("inlined return-work front end")
+        .split("/// The out-of-line executor").next().expect("front-end boundary");
+    assert!(source.contains("#[inline(always)]\npub unsafe fn exit_to_user_mode_loop"),
+        "the one-word gate must inline into syscall/IRQ return callers");
+    let snapshot = front.find("sched::exit_to_user::snapshot").expect("one thread-flags read");
+    let zero = front.find("if w & work::MASK == 0 && !restart").expect("zero-work branch");
+    let slow = front.find("exit_to_user_mode_loop_slow").expect("cold executor call");
+    assert!(snapshot < zero && zero < slow, "read once, branch, then call only for work");
+    assert!(source.contains("#[inline(never)]\nunsafe fn exit_to_user_mode_loop_slow"),
+        "large work executor must stay out of ordinary syscall instruction cache");
+}
+
+#[test]
+fn shmget_name_allocation_is_owned_by_the_lazy_create_callback() {
+    let source = include_str!("029_shmget.rs");
+    let callback = source.find("|want| {").expect("lazy backing callback");
+    let name = source.find("segment_file_name(key)").expect("segment name construction");
+    assert!(callback < name,
+        "lookup and error paths must not allocate a name for a backing file they never create");
+}
+
+#[test]
 fn eventfd_reserves_its_descriptor_before_building_objects() {
     let source = include_str!("290_eventfd2.rs");
     let reserve = source.find("fdt.get_unused_fd_flags").expect("eventfd fd reservation");

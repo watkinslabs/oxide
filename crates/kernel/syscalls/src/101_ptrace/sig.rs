@@ -97,6 +97,7 @@ pub fn setsigmask(target: &Task, addr: u64, data: u64) -> Result<(), Errno> {
     let new = u64::from_ne_bytes(buf);
     let undeniable = sched::Signum::Sigkill.bit() | sched::Signum::Sigstop.bit();
     target.sigmask.store(new & !undeniable, Ordering::Release);
+    sched::exit_to_user::reconcile_signal(target);
     Ok(())
 }
 
@@ -114,6 +115,7 @@ pub fn setsigmask(target: &Task, addr: u64, data: u64) -> Result<(), Errno> {
 pub fn interrupt(target: &Arc<Task>) -> Result<(), Errno> {
     if !target.security.ptrace_seized.load(Ordering::Acquire) { return Err(Errno::Eio); }
     let old = target.security.jobctl.fetch_or(sched::jobctl::TRAP_STOP, Ordering::AcqRel);
+    sched::exit_to_user::set(target, sched::exit_to_user::work::SIGPENDING);
     let (_, resume) = sched::jobctl::interrupt(old);
     if resume { sched::live::registry::wake_if_stopped(target, sched::jobctl::WakeKind::Cont); }
     else { sched::live::sigpend::signal_wake_up(target); }
@@ -138,6 +140,7 @@ pub fn listen(target: &Arc<Task>) -> Result<(), Errno> {
     target.security.cont_pending.store(false, Ordering::Release);
     let armed = sched::jobctl::listen(target.security.jobctl.load(Ordering::Acquire));
     target.security.jobctl.store(armed, Ordering::Release);
+    sched::exit_to_user::reconcile_signal(target);
     // The window LISTEN exists to close: an event that landed between the
     // tracee entering this trap and this call already set `TRAP_NOTIFY`, and
     // no further event is coming to wake it. Trigger the re-trap now, or the

@@ -212,6 +212,7 @@ pub fn exit_ptrace(tracer_tid: u32) {
         // A tracee parked in a ptrace stop has no tracer left to resume it.
         t.security.jobctl.store(sched::jobctl::resume_clears(t.security.jobctl.load(Ordering::Acquire)),
                        Ordering::Release);
+        sched::exit_to_user::reconcile_signal(&t);
         sched::live::registry::wake_if_stopped(&t, sched::jobctl::WakeKind::PtraceResume);
     }
 }

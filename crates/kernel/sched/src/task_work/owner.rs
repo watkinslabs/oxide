@@ -83,11 +83,17 @@ impl Drop for Queue {
 impl Task {
     /// Interrupt a dedicated worker's wait for cancellation or shutdown.
     /// # C: O(1)
-    pub fn set_worker_notify(&self) { self.task_work.state.fetch_or(WORKER, Ordering::Release); }
+    pub fn set_worker_notify(&self) {
+        self.task_work.state.fetch_or(WORKER, Ordering::Release);
+        crate::exit_to_user::set(self, crate::exit_to_user::work::NOTIFY_SIGNAL);
+    }
 
     /// Consume the worker wakeup without disturbing queued callbacks.
     /// # C: O(1)
-    pub fn clear_worker_notify(&self) { self.task_work.state.fetch_and(!WORKER, Ordering::Release); }
+    pub fn clear_worker_notify(&self) {
+        self.task_work.state.fetch_and(!WORKER, Ordering::Release);
+        crate::exit_to_user::reconcile(self, crate::exit_to_user::work::NOTIFY_SIGNAL, || self.notified());
+    }
 
     /// Read the callback and worker notification reasons together. # C: O(1)
     pub(crate) fn notified(&self) -> bool {
@@ -154,7 +160,10 @@ fn link<T: Callback + 'static>(target: &Task, token: TaskWork, payload: Arc<T>)
         unsafe { (*raw).next = head; }
         let next = address | (observed & WORKER);
         match state.compare_exchange_weak(observed, next, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return Ok(head == 0),
+            Ok(_) => {
+                crate::exit_to_user::set(target, crate::exit_to_user::work::NOTIFY_SIGNAL);
+                return Ok(head == 0);
+            }
             Err(current) => observed = current,
         }
     }
@@ -201,12 +210,18 @@ fn drain(task: &Task, closing: bool) {
         let mut observed = state.load(Ordering::Acquire);
         let batch = loop {
             let head = observed & !WORKER;
-            if head == CLOSED || (head == 0 && !closing) { return; }
+            if head == CLOSED || (head == 0 && !closing) {
+                crate::exit_to_user::reconcile(task, crate::exit_to_user::work::NOTIFY_SIGNAL, || task.notified());
+                return;
+            }
             // Leave admission open throughout callback execution. Only an
             // observed empty head can transition to CLOSED.
             let next = (observed & WORKER) | if head == 0 { CLOSED } else { 0 };
             match state.compare_exchange_weak(observed, next, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) if head == 0 => return,
+                Ok(_) if head == 0 => {
+                    crate::exit_to_user::reconcile(task, crate::exit_to_user::work::NOTIFY_SIGNAL, || task.notified());
+                    return;
+                }
                 Ok(_) => break Batch(head),
                 Err(current) => observed = current,
             }

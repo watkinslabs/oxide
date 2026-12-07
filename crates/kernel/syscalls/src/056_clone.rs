@@ -267,6 +267,7 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     // at PER_LINUX and `personality(0xffffffff)` in a forked child reported the
     // wrong persona.
     child.security.personality.store(cur.security.personality.load(Ordering::Acquire), Ordering::Release);
+    child.set_nt_personality(cur.is_nt_personality());
     // Linux `rseq_fork`: a CLONE_VM child (a thread) starts unregistered and
     // its libc registers a fresh area; a non-CLONE_VM child (fork) INHERITS
     // the registration, because its copied address space still holds the same
@@ -335,6 +336,11 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     // lifetime, leaving SIGCHLD permanently in the mask for
     // dropbear-aarch64 and breaking the SSH channel-close path.
     child.sigmask.store(cur.sigmask.load(Ordering::Acquire), Ordering::Release);
+    // A CLONE_THREAD child joins an existing shared-pending set. Its inherited
+    // mask can make one of those signals deliverable even though no producer
+    // ran after this task existed, so seed the canonical TIF_SIGPENDING bit
+    // before the child can take its first return-to-user fast path.
+    sched::exit_to_user::reconcile_signal(&child);
     // CLONE_PARENT_SETTID: write child tid in caller's AS.
     if (flags & CLONE_PARENT_SETTID) != 0 {
         // The child's TID as userspace numbers it (the vtid), not the opaque
