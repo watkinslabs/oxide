@@ -64,11 +64,33 @@ impl PollReq {
     pub fn signal(&self, socket: &Arc<NtSocket>, flags: u32, status: u32) -> bool {
         let mut inner = self.inner.lock();
         if inner.completion.is_none() { return false; }
+        let pending = inner.pending;
         let mut hit = false;
         for entry in inner.entries.iter_mut().filter(|entry| Arc::ptr_eq(&entry.socket, socket)) {
             if entry.mask & flags == 0 { continue; }
             entry.flags = entry.mask & flags;
             entry.status = status;
+            hit = true;
+            // A held request completes on its first signalled entry; later
+            // entries naming the same socket stay unsignalled.
+            if pending { break; }
+        }
+        hit
+    }
+
+    /// The scan a request makes once at issue, after host readiness was
+    /// dispatched: an entry naming `socket` still unsignalled reports the
+    /// flags `socket`'s state alone carries (`state_flags`, the readiness
+    /// flags of an empty host event), so a connected socket with nothing to
+    /// read or write still answers `AFD_POLL_CONNECT` at once. # C: O(entries)
+    pub fn signal_state(&self, socket: &Arc<NtSocket>, state_flags: u32) -> bool {
+        let mut inner = self.inner.lock();
+        if inner.completion.is_none() { return false; }
+        let mut hit = false;
+        for entry in inner.entries.iter_mut().filter(|entry| Arc::ptr_eq(&entry.socket, socket) && entry.flags == 0) {
+            if entry.mask & state_flags == 0 { continue; }
+            entry.flags = entry.mask & state_flags;
+            entry.status = 0;
             hit = true;
         }
         hit

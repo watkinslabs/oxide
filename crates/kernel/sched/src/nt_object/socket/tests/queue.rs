@@ -168,3 +168,54 @@ fn dual_stack_bind_claims_the_mapped_ipv4_address() {
     release(&held);
     assert_eq!(check(&v4(40002, [127, 0, 0, 2]), false, false, true), None);
 }
+
+#[test]
+fn issue_scan_reports_state_flags_without_host_readiness() {
+    // A connected socket with a full send buffer and nothing to read: the
+    // poll answers AFD_POLL_CONNECT at once instead of timing out.
+    let a = NtSocket::new(0);
+    let flags = a.with(|inner| { inner.st.conn = super::Conn::Connected; inner.st.poll_flags(0, false) });
+    assert_eq!(flags, AFD_POLL_CONNECT);
+    let out = Arc::new(Spinlock::new(None));
+    let req = poll_req(&a, &[(&a, !0)], false, &out);
+    poll::register(&req);
+    assert!(req.signal_state(&a, flags));
+    assert!(req.any_signalled());
+    poll::complete(&req, STATUS_SUCCESS);
+    assert_eq!(*out.lock(), Some((STATUS_SUCCESS, alloc::vec![PollSignal { handle: 0x10, flags: AFD_POLL_CONNECT, status: 0 }])));
+}
+
+#[test]
+fn issue_scan_keeps_a_readiness_signal() {
+    let a = NtSocket::new(0);
+    let out = Arc::new(Spinlock::new(None));
+    let req = poll_req(&a, &[(&a, !0)], false, &out);
+    poll::register(&req);
+    assert!(req.signal(&a, AFD_POLL_READ | AFD_POLL_CONNECT, 0));
+    assert!(!req.signal_state(&a, AFD_POLL_CONNECT), "an entry the dispatch signalled keeps its flags");
+    poll::complete(&req, STATUS_SUCCESS);
+    assert_eq!(*out.lock(), Some((STATUS_SUCCESS, alloc::vec![PollSignal { handle: 0x10, flags: AFD_POLL_READ | AFD_POLL_CONNECT, status: 0 }])));
+}
+
+#[test]
+fn held_poll_naming_a_socket_twice_reports_the_first_entry_only() {
+    let a = NtSocket::new(0);
+    let out = Arc::new(Spinlock::new(None));
+    let req = poll_req(&a, &[(&a, AFD_POLL_READ), (&a, AFD_POLL_READ)], false, &out);
+    poll::register(&req);
+    req.set_pending();
+    poll::signal_socket(&a, AFD_POLL_READ, 0);
+    assert_eq!(*out.lock(), Some((STATUS_SUCCESS, alloc::vec![PollSignal { handle: 0x10, flags: AFD_POLL_READ, status: 0 }])));
+}
+
+#[test]
+fn issue_time_signal_reports_every_entry_naming_the_socket() {
+    let a = NtSocket::new(0);
+    let out = Arc::new(Spinlock::new(None));
+    let req = poll_req(&a, &[(&a, AFD_POLL_WRITE), (&a, AFD_POLL_WRITE | AFD_POLL_CONNECT)], false, &out);
+    poll::register(&req);
+    assert!(req.signal(&a, AFD_POLL_WRITE | AFD_POLL_CONNECT, 0));
+    poll::complete(&req, STATUS_SUCCESS);
+    assert_eq!(*out.lock(), Some((STATUS_SUCCESS, alloc::vec![PollSignal { handle: 0x10, flags: AFD_POLL_WRITE, status: 0 },
+        PollSignal { handle: 0x11, flags: AFD_POLL_WRITE | AFD_POLL_CONNECT, status: 0 }])));
+}

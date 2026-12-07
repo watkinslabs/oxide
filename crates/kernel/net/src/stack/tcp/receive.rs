@@ -230,8 +230,8 @@ impl NetStack {
                     };
                     entry.release_syn_backlog();
                     super::tcp_listener::remove_tcp_entry_exact(&tables, &key, &entry);
-                    if let Some(seg) = rst {
-                        let _ = self.send_tcp_segment_in(net_ns, dst_ip, src_ip, &seg, 0,
+                    for seg in &rst {
+                        let _ = self.send_tcp_segment_in(net_ns, dst_ip, src_ip, seg, 0,
                             entry.bound_iface(), TcpTxPolicy::Entry(&entry));
                     }
                     return Ok(());

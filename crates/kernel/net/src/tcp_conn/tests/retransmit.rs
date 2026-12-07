@@ -10,10 +10,10 @@ fn graceful_close_local_then_remote() {
     let ack = client.input(lo_ip(), lo_ip(), &synack).unwrap().unwrap();
     let _ = server.input(lo_ip(), lo_ip(), &ack).unwrap();
 
-    let fin = client.local_close().unwrap();
+    let fin = client.local_close().unwrap().remove(0);
     assert_eq!(client.state, crate::tcp_state::TcpState::FinWait1);
     let server_ack = server.input(lo_ip(), lo_ip(), &fin).unwrap().unwrap();
-    let server_fin = server.local_close().unwrap();
+    let server_fin = server.local_close().unwrap().remove(0);
     assert_eq!(server.state, crate::tcp_state::TcpState::LastAck);
     let client_ack = client.input(lo_ip(), lo_ip(), &server_fin).unwrap().unwrap();
     let _ = server.input(lo_ip(), lo_ip(), &client_ack).unwrap();

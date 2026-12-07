@@ -384,7 +384,8 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
     let device = object.device_file().is_some();
     let cancelled = pipe.as_ref().is_some_and(|endpoint| crate::nt_pipe::cancel(cur, endpoint, ex, io))
         || (device && crate::nt_driver_io::cancel(cur, &object, ex, io))
-        || object.mailslot_end().is_some_and(|end| crate::nt_mailslot::cancel(cur, &end, ex, io));
+        || object.mailslot_end().is_some_and(|end| crate::nt_mailslot::cancel(cur, &end, ex, io))
+        || object.socket().is_some_and(|socket| crate::nt_afd::cancel(cur, socket, ex, io));
     let directory_watch = crate::nt_directory_notify::cancel(cur, &object, ex, io);
     let registry_watch = object.kind() == sched::nt_object::NtObjectType::Key
         && crate::nt_registry::cancel(&object, cur.thread_group.leader_pid().tid, cur.tid, io);

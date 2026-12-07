@@ -369,3 +369,14 @@ Same knobs as F1689; baseline reused from F1689 after2. Boot 1 `after1` = 790302
 | ws2_32:sock | timeout, 160 failed | timeout, 30 failed | timeout, 30 failed | pass | sock.c:1083 x128 gone (KI-1962); do_test 0 short stream (KI-1965) then port held (KI-1963); sock.c:2608 KI-1967 |
 | rpcrt4:server | crash (1722 at server.c:2828) | crash, unchanged | crash, unchanged | pass | KI-1964 |
 | ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |
+
+## B4014 Windows socket stream loss and AFD follow-ups (KI-1965, KI-1966, KI-1964), 2026-12-07
+
+Same knobs as B4012, WINETEST_MODULES=ws2_32,rpcrt4; before = B4012 after2b. Boot 1 `after1` = 1b8a1ad31 (FIN behind unsent tail) + 7fc7dd85d (poll issue scan state flags) + b1a97c46f (NtCancelIoFile reaches sockets); boot 2 `after2` = + ee18a5bd0 (normal read steps over out-of-line urgent byte) + 745615c48 (CLOSE-WAIT processes ACKs) + 8095a5cbb (held poll completes on first entry), with WINETEST_REPORT_SUCCESS=rpcrt4:server. Logs `/home/nd/oxide/lane-scratch/B4014/after1`, `/home/nd/oxide/lane-scratch/B4014/after2`.
+
+| unit | B4012 after2b | after1 | after2 | baseline | note |
+|---|---|---|---|---|---|
+| ws2_32:afd | crash (0xc0000005 after afd.c:1784), 50 failed | fail, 49 failed, runs to end (1325 checks) | fail, 34 failed, runs to end | pass | crash gone; 385/444/871/944/1041-1287/1607-1616/1775-1784 pass; rest KI-1966 |
+| ws2_32:sock | timeout, 30 failed | timeout, 10 failed | timeout, 12 failed | pass | sock.c:498/501 short stream gone (KI-1965 fixed); after1 still held the port after sock.c:1169; after2 runs on to oob/mixed tests (577/853), one do_test 0..2 still times out (KI-1973); 1596/1712/2608 unchanged |
+| rpcrt4:server | crash (1722 at server.c:2828) | timeout | timeout | pass | tcp_basic child now fails its first connect (1722) and the parent hangs; not attributed (KI-1964) |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |

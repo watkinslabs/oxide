@@ -316,8 +316,8 @@ impl NetStack {
             }
             let rst = req.open_conn().drop_close();
             drop_request(tables, &key, req);
-            if let Some(segment) = rst {
-                let _ = self.send_tcp_segment_in(net_ns, dst_ip, src_ip, &segment, 0,
+            for segment in &rst {
+                let _ = self.send_tcp_segment_in(net_ns, dst_ip, src_ip, segment, 0,
                     req.bound_iface(), TcpTxPolicy::Listener(listener));
             }
             return Ok(());

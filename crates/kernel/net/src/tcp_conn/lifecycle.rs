@@ -7,6 +7,9 @@ use crate::tcp_state::{TcpEvent, TcpState};
 use crate::tcp_conn::types::{TcpCongestionControl, TcpTelemetry, OWN_MSS_DEFAULT, RCV_MSS_DEFAULT, RCV_MSS_MIN};
 use crate::tcp_hdr::flags;
 
+/// Link MTU the close-time push sizes segments for, as every output caller does.
+const FIN_PUSH_MTU: usize = 1500;
+
 impl TcpConn {
     /// Build a brand-new client TCB. State starts CLOSED; caller
     /// then calls `active_open` to emit the initial SYN.
@@ -22,6 +25,7 @@ impl TcpConn {
             rcv_read_seq: 0,
             window: 65535,
             send_buf: alloc::collections::VecDeque::new(),
+            fin_queued: false,
             recv_buf: crate::tcp_conn::types::RecvBuf::default(),
             urgent: None,
             oob_consumed: None,
@@ -139,6 +143,7 @@ impl TcpConn {
             rcv_read_seq: 0,
             window: 65535,
             send_buf: alloc::collections::VecDeque::new(),
+            fin_queued: false,
             recv_buf: crate::tcp_conn::types::RecvBuf::default(),
             urgent: None,
             oob_consumed: None,
@@ -245,37 +250,57 @@ impl TcpConn {
 
     /// F161: graceful close (RST mid-handshake / FIN Established).
     /// # C: O(1)
-    pub fn drop_close(&mut self) -> Option<Vec<u8>> {
+    pub fn drop_close(&mut self) -> Vec<Vec<u8>> {
         match self.state {
             TcpState::SynSent | TcpState::SynRecv => {
                 let seg = self.build_segment(flags::RST, &[]);
                 self.state = TcpState::Closed;
-                Some(seg)
+                alloc::vec![seg]
             }
-            TcpState::Established | TcpState::CloseWait => self.local_close().ok(),
-            _ => None,
+            TcpState::Established | TcpState::CloseWait => self.local_close().unwrap_or_default(),
+            _ => Vec::new(),
         }
     }
 
-    /// Local close: emit FIN, transition out of ESTABLISHED.
-    /// # C: O(1)
-    pub fn local_close(&mut self) -> Result<Vec<u8>, TcpConnError> {
+    /// Local close: transition out of ESTABLISHED and queue the FIN after
+    /// every byte already accepted for sending. With nothing untransmitted the
+    /// FIN goes now; otherwise it rides the last data segment, pushed here
+    /// without Nagle and later by ACK-driven output. Returns the segments to
+    /// transmit now. # C: O(send_buf)
+    pub fn local_close(&mut self) -> Result<Vec<Vec<u8>>, TcpConnError> {
         let evt = match self.state {
             TcpState::Established => TcpEvent::LocalClose,
             TcpState::CloseWait   => TcpEvent::LocalClose,
             _ => return Err(TcpConnError::BadState),
         };
         let new_state = crate::tcp_state::transition(self.state, evt).ok_or(TcpConnError::BadState)?;
+        if !self.send_buf.is_empty() {
+            self.state = new_state;
+            self.fin_queued = true;
+            self.note_fastopen_ofo_fin_blackhole();
+            return Ok(self.output(FIN_PUSH_MTU, true, false));
+        }
         let seg = self.build_segment(flags::FIN | flags::ACK, &[]);
         self.snd_nxt = self.snd_nxt.wrapping_add(1);
         self.state = new_state;
         self.note_fastopen_ofo_fin_blackhole();
-        Ok(seg)
+        Ok(alloc::vec![seg])
+    }
+
+    /// LAST-ACK input: the ACK advances the send side; the connection closes
+    /// once everything sent, FIN included, is acknowledged. # C: O(retx_q)
+    pub(crate) fn last_ack_input(&mut self, ack: u32, window: u16) -> Result<Option<Vec<u8>>, TcpConnError> {
+        self.advance_snd_una(ack);
+        self.trim_retx_acked(ack);
+        self.snd_wnd = u32::from(window) << self.rcv_wscale;
+        if self.fin_queued || self.snd_una != self.snd_nxt { return Ok(None); }
+        self.state = crate::tcp_state::transition(self.state, TcpEvent::RecvFinAck).ok_or(TcpConnError::BadState)?;
+        Ok(None)
     }
 
     /// Apply Linux TCP send shutdown: cancel an active open without a FIN,
     /// otherwise emit at most one FIN for an established connection. # C: O(1)
-    pub fn shutdown_write(&mut self) -> Result<Option<Vec<u8>>, TcpConnError> {
+    pub fn shutdown_write(&mut self) -> Result<Option<Vec<Vec<u8>>>, TcpConnError> {
         match self.state {
             TcpState::SynSent => {
                 self.state = TcpState::Closed;

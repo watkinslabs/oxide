@@ -60,7 +60,7 @@ impl TcpConn {
     }
 
     /// Advance the cumulative ACK and retain Linux's monotonic byte total. # C: O(1)
-    fn advance_snd_una(&mut self, ack: u32) {
+    pub(crate) fn advance_snd_una(&mut self, ack: u32) {
         let delta = ack.wrapping_sub(self.snd_una);
         if delta != 0 && (delta & 0x8000_0000) == 0 {
             self.bytes_acked = self.bytes_acked.saturating_add(delta as u64);
@@ -68,7 +68,7 @@ impl TcpConn {
         }
     }
 
-    fn trim_retx_acked(&mut self, ack: u32) {
+    pub(crate) fn trim_retx_acked(&mut self, ack: u32) {
         while let Some(front) = self.retx_q.front_mut() {
             let len = front.payload.len() as u32 +
                 if (front.flags & (flags::SYN | flags::FIN)) != 0 { 1 } else { 0 };
@@ -355,7 +355,8 @@ impl TcpConn {
                 self.rsk = crate::tcp_conn::reqsk::ReqSock::default();
                 Ok(None)
             }
-            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2 => {
+            // CLOSE-WAIT still takes acknowledgements; data after the peer's FIN is not queued.
+            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2 | TcpState::CloseWait => {
                 if self.ts_enabled {
                     if let Some((tsval, _)) = crate::tcp_hdr::parse_ts_option(seg) {
                         let diff = tsval.wrapping_sub(self.ts_recent);
@@ -368,7 +369,7 @@ impl TcpConn {
                     }
                 }
                 self.snd_wnd = (hdr.window as u32) << self.rcv_wscale;
-                let payload = &seg[hdr.payload_offset()..];
+                let payload = if self.state == TcpState::CloseWait { &[][..] } else { &seg[hdr.payload_offset()..] };
                 // A segment lying entirely before the receive window is an old
                 // duplicate, and RFC 9293 §3.10.7.4 answers it with an
                 // acknowledgement rather than silence: that is how a peer
@@ -485,11 +486,7 @@ impl TcpConn {
                 }
                 Ok(emit_fin_ack)
             }
-            TcpState::LastAck if (hdr.flags & flags::ACK) != 0 => {
-                self.state = crate::tcp_state::transition(self.state, TcpEvent::RecvFinAck)
-                    .ok_or(TcpConnError::BadState)?;
-                Ok(None)
-            }
+            TcpState::LastAck if (hdr.flags & flags::ACK) != 0 => self.last_ack_input(hdr.ack, hdr.window),
             _ => Ok(None),
         }
     }

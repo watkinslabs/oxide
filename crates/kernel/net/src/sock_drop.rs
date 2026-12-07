@@ -63,20 +63,20 @@ impl InetSocket {
                     use crate::tcp_state::TcpState;
                     let rst = c.build_keepalive_probe_with_flag(flags::RST);
                     c.state = TcpState::Closed;
-                    Some(rst)
+                    alloc::vec![rst]
                 } else {
                     c.drop_close()
                 };
-                if attempt && s.is_some() {
+                if attempt && !s.is_empty() {
                     crate::mib::bump(entry.net_ns(), crate::mib::Mib::TcpAttemptFails);
                 }
                 (s, c.local.ip, c.remote.ip, crate::stack::ecn_tos(&c))
             };
             stk.drain_tcp_fastopen_client(entry);
-            if let Some(seg_bytes) = seg {
-                let _ = stk.send_tcp_entry_segment_in(entry, src, dst, &seg_bytes, tos);
-                drain_loopback();
+            for seg_bytes in &seg {
+                let _ = stk.send_tcp_entry_segment_in(entry, src, dst, seg_bytes, tos);
             }
+            if !seg.is_empty() { drain_loopback(); }
             entry.poll_subs.sleep().wake_all();
         }
         // Linux `reuseport_detach_sock`: leaving the bind key leaves the group.

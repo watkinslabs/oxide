@@ -195,3 +195,15 @@ pub(super) fn connect_seconds(socket: &NtSocket) -> u32 {
 
 /// Status of host error `errno`. # C: O(1)
 pub(super) fn status_of(errno: i32) -> u32 { ntstatus(errno) }
+
+/// `NtCancelIoFile` (`ex` false: the calling thread's requests) or
+/// `NtCancelIoFileEx` (the process's, one status block or all) on a socket
+/// handle: held operations and the polls issued through it end
+/// `STATUS_CANCELLED`; true when any matched. # C: O(ops + N_polls)
+pub(crate) fn cancel(cur: &sched::Task, socket: &Arc<NtSocket>, ex: bool, io: Option<u64>) -> bool {
+    use sched::nt_object::{IoCancel, STATUS_CANCELLED};
+    let pid = cur.thread_group.leader_pid().tid;
+    let scope = if ex { IoCancel::Process { pid, io_status: io } } else { IoCancel::Thread { pid, tid: cur.tid } };
+    let held = socket.cancel(scope, STATUS_CANCELLED);
+    sched::nt_object::socket::poll::cancel(socket, scope, STATUS_CANCELLED) | held
+}

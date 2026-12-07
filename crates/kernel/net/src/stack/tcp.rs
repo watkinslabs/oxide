@@ -69,7 +69,7 @@ impl NetStack {
             let (result, commit) = copy(&snapshot.bytes)?;
             {
                 let mut conn = entry.conn.lock();
-                conn.commit_recv_snapshot(&snapshot, commit, peek, inline);
+                conn.commit_recv_snapshot(&snapshot, commit, peek);
             }
             let mut conn = entry.conn.lock();
             let after = conn.current_rcv_window() as u32;
@@ -103,9 +103,9 @@ impl NetStack {
         Ok(Some(byte))
     }
 
-    /// Graceful close: emit FIN; demux drives the rest. # C: O(1)
+    /// Graceful close: queue the FIN behind unsent data; demux drives the rest. # C: O(send_buf)
     pub fn tcp_close(&self, entry: &Arc<TcpEntry>) -> NetResult<()> {
-        let (seg, src, dst, tos) = {
+        let (segs, src, dst, tos) = {
             let mut c = entry.conn.lock();
             let s = c.local_close().map_err(|_| NetError::Eio)?;
             (s, c.local.ip, c.remote.ip, ecn_tos(&c))
@@ -114,11 +114,17 @@ impl NetStack {
         super::tcp_fastopen::drain_client(self, entry, now_ns);
         // What this connection measured about the path outlives it.
         super::tcp_metrics::record_to_cache(entry, now_ns);
-        let result = self.send_tcp_segment_in(entry.net_ns(), src, dst, &seg, tos,
-            entry.bound_iface(), TcpTxPolicy::Entry(entry));
-        if result.is_ok() { stamp_last_sent(entry, 1); }
+        let result = self.send_tcp_segments(entry, src, dst, &segs, tos);
         self.refresh_tcp_timers(entry);
-        result?;
+        result
+    }
+
+    /// Transmit `segs` in order, stopping at the first failure. # C: O(segs)
+    fn send_tcp_segments(&self, entry: &Arc<TcpEntry>, src: IpAddr, dst: IpAddr, segs: &[Vec<u8>], tos: u8) -> NetResult<()> {
+        for seg in segs {
+            self.send_tcp_segment_in(entry.net_ns(), src, dst, seg, tos, entry.bound_iface(), TcpTxPolicy::Entry(entry))?;
+            stamp_last_sent(entry, 1);
+        }
         Ok(())
     }
 
@@ -140,10 +146,8 @@ impl NetStack {
             (segment, cancel_open, conn.local.ip, conn.remote.ip, ecn_tos(&conn))
         };
         if cancel_open { self.tcp_disconnect_entry(entry); return Ok(true); }
-        if let Some(segment) = segment {
-            let result = self.send_tcp_segment_in(entry.net_ns(), src, dst, &segment, tos,
-                entry.bound_iface(), TcpTxPolicy::Entry(entry.as_ref()));
-            if result.is_ok() { stamp_last_sent(entry, 1); }
+        if let Some(segments) = segment {
+            let result = self.send_tcp_segments(entry, src, dst, &segments, tos);
             self.refresh_tcp_timers(entry);
             result?;
         }

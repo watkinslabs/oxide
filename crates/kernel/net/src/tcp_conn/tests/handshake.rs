@@ -57,7 +57,7 @@ fn receive_snapshot_commits_only_after_process_copy() {
     let snapshot = server.snapshot_recv_with_offset_oob(8, 0, true).unwrap();
     assert_eq!(&snapshot.bytes, b"snapshot");
     assert_eq!(server.recv_buf.len, 8, "snapshot does not consume state");
-    server.commit_recv_snapshot(&snapshot, snapshot.bytes.len(), false, true);
+    server.commit_recv_snapshot(&snapshot, snapshot.bytes.len(), false);
     assert_eq!(server.recv_buf.len, 0, "commit consumes only after copy succeeds");
 }
 
