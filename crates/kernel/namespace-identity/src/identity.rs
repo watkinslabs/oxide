@@ -101,6 +101,10 @@ impl NamespacePin {
     pub(crate) fn from_arc(inner: Arc<Namespace>) -> Self { Self { inner } }
     /// Compare exact canonical identities. # C: O(1)
     pub fn ptr_eq(left: &Self, right: &Self) -> bool { Arc::ptr_eq(&left.inner, &right.inner) }
+    /// Compare a passive pin with an active owner without retaining either. # C: O(1)
+    pub fn ptr_eq_ref(pin: &Self, owner: &NamespaceRef) -> bool {
+        Arc::ptr_eq(&pin.inner, &owner.inner)
+    }
     /// Explicitly acquire active membership, including first activation. # C: O(depth)
     pub fn activate(&self) -> NamespaceRef { registry::acquire_active(Arc::clone(&self.inner)) }
     /// Acquire active membership only if already active. # C: O(log N)
