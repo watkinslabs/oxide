@@ -15,9 +15,18 @@ fn require_privilege(current: &sched::Task, luid: u64) -> Result<(), u64> {
 fn finish(reply: Option<Reply>) -> u64 {
     match reply {
         Some(Reply::Success) => STATUS_SUCCESS,
-        Some(reply) => reply_status(reply),
-        None => STATUS_UNSUCCESSFUL,
+        Some(reply) => { let code = match reply { Reply::Failure(code) => u64::from(code), _ => u64::MAX }; let status = reply_status(reply); if status == STATUS_UNSUCCESSFUL { refused(code); } status }
+        None => { refused(u64::MAX - 1); STATUS_UNSUCCESSFUL }
     }
+}
+
+/// One hive service the registry owner answered with no NT status of its
+/// own: `reply` is the owner's failure code, all-ones for an unexpected
+/// reply kind and all-ones-less-one for a lost exchange. # C: O(1)
+fn refused(reply: u64) {
+    klog::write_raw(b"[WINDOWS-NT-REG-HIVE] unsuccessful reply=");
+    klog::write_hex_u64(reply);
+    klog::write_raw(b"\n");
 }
 
 /// `NtSaveKey(key, file)`: the privilege, then the key (no right needed),
