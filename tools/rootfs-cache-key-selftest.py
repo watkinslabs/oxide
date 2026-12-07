@@ -25,6 +25,12 @@ def main():
             path = root / name / "input"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
+        probes = root / MODULE.PROBE_WORKSPACE
+        probes.parent.mkdir(parents=True, exist_ok=True)
+        probes.write_text('[workspace]\nresolver = "2"\nmembers = ["probe"]\n')
+        (probes.parent / "probe/src").mkdir(parents=True)
+        (probes.parent / "probe/Cargo.toml").write_text('[package]\nname = "probe"\nversion = "0.1.0"\nedition = "2021"\n')
+        (probes.parent / "probe/src/lib.rs").write_text("")
         source = root / "profile-x86_64-root.img"
         source.write_bytes(b"packed-root")
         memo = root / "memo"

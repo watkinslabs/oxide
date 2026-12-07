@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -23,6 +24,10 @@ ROOTFS_ENV = (
     "OXIDE_MESA_LOADER_DRIVER_OVERRIDE",
 )
 INPUT_ROOTS = ("tools/xtask/src/rootfs_disks", "userspace")
+# The probe binaries staged into the root (nt-host among them) also compile
+# every local crate they link: the native-thread ABI version, for one, lives
+# in a kernel crate outside `userspace`.
+PROBE_WORKSPACE = "userspace/probes/Cargo.toml"
 INPUT_FILES = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tools/xtask/Cargo.toml",
     "tools/xtask/src/rootfs.rs", "tools/xtask/src/rootfs_disks.rs",
@@ -59,11 +64,35 @@ def file_digest(path, memo):
     return value
 
 
+def linked_local_crates(metadata):
+    """Directories of local packages reachable from the workspace members
+    through normal or build dependencies; dev-only edges are not linked."""
+    local = {p["id"]: Path(p["manifest_path"]).parent for p in metadata["packages"] if p["source"] is None}
+    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
+    seen, stack = set(), list(metadata["workspace_members"])
+    while stack:
+        package = stack.pop()
+        if package in seen: continue
+        seen.add(package)
+        for dep in nodes[package]["deps"]:
+            if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]): stack.append(dep["pkg"])
+    return sorted({local[package] for package in seen if package in local})
+
+
+def probe_roots(repo):
+    result = subprocess.run(["cargo", "metadata", "--format-version", "1", "--offline",
+                             "--manifest-path", str(repo / PROBE_WORKSPACE)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    if result.returncode:
+        raise ValueError(f"cargo metadata {PROBE_WORKSPACE} failed: {result.stderr.strip()}")
+    return linked_local_crates(json.loads(result.stdout))
+
+
 def input_files(repo):
     files = [repo / name for name in INPUT_FILES]
-    for name in INPUT_ROOTS:
-        files.extend(path for path in (repo / name).rglob("*")
-            if path.is_file() and "target" not in path.relative_to(repo / name).parts)
+    for root in [repo / name for name in INPUT_ROOTS] + probe_roots(repo):
+        files.extend(path for path in root.rglob("*")
+            if path.is_file() and "target" not in path.relative_to(root).parts)
     return sorted(set(files))
 
 
@@ -82,7 +111,7 @@ def app_archives(repo):
 
 def fingerprint(repo, source, arch, memo):
     digest = hashlib.sha256()
-    add(digest, "schema", "oxide-rootfs-cache-v1")
+    add(digest, "schema", "oxide-rootfs-cache-v2")
     add(digest, "arch", arch)
     add(digest, "source-name", source.name)
     add(digest, "source-sha256", file_digest(source, memo))
