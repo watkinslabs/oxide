@@ -8,10 +8,14 @@ mkdir -p "$common/oxide-build-cache"
 tmp="$(mktemp -d "$common/oxide-build-cache/selftest.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 lane="$(git -C "$root" symbolic-ref --short HEAD)"
-mkdir -p "$tmp/lanes/$lane/host/debug" "$tmp/lanes/inactive/host"
+mkdir -p "$tmp/lanes/$lane/host/debug" "$tmp/lanes/$lane/kernel-x86_64" \
+    "$tmp/lanes/$lane/kernel-aarch64" "$tmp/lanes/inactive/host"
+for class in host kernel-x86_64 kernel-aarch64; do
+    printf '{}\n' >"$tmp/lanes/$lane/$class/.rustc_info.json"
+done
 printf 'seed-control\n' >"$tmp/lanes/$lane/host/debug/seed-control"
 
-(cd "$root" && OXIDE_BUILD_CACHE_DIR="$tmp" tools/lane-cache.sh seed-host >/dev/null)
+(cd "$root" && OXIDE_BUILD_CACHE_DIR="$tmp" tools/lane-cache.sh seed >/dev/null)
 [ -f "$tmp/seeds/host/debug/seed-control" ] || {
     echo "lane-cache-selftest: seed omitted a completed artifact" >&2
     exit 1

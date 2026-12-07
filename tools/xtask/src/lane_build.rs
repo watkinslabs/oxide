@@ -51,12 +51,10 @@ fn kernel_target_dir_at(cache: &Path, lane: &str, arch: &str) -> PathBuf {
 
 /// Cargo command using the stable-path wrapper and this lane's arch target.
 pub(crate) fn cargo(repo: &Path, arch: &str) -> Result<Command, u8> {
-    let target = kernel_target_dir(repo, arch)?;
-    std::fs::create_dir_all(&target)
-        .map_err(|e| { eprintln!("xtask lane-build: mkdir {} failed: {e}", target.display()); 1u8 })?;
+    let _ = kernel_target_dir(repo, arch)?;
     let mut command = Command::new(repo.join("tools/lane-cargo.sh"));
     command.env("OXIDE_LANE_SOURCE", repo);
-    command.env("CARGO_TARGET_DIR", target);
+    command.env("OXIDE_BUILD_CLASS", format!("kernel-{arch}"));
     Ok(command)
 }
 

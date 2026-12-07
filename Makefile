@@ -86,13 +86,14 @@ all: build
 build-cache-status:
 	./tools/lane-cache.sh status
 build-cache-seed:
-	./tools/lane-cache.sh seed-host
+	./tools/lane-cache.sh seed
 build-cache-gc:
 	./tools/lane-cache.sh gc
 build-cache-gc-apply:
 	./tools/lane-cache.sh gc-apply
 build-cache-selftest:
 	./tools/lane-cache-selftest.sh
+	python3 tools/rootfs-cache-key-selftest.py
 
 # Compile the C module ABI assertions which pair with the Rust mirror tests.
 kpi-layout:

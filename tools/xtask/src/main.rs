@@ -10,6 +10,7 @@ mod lane_build;
 mod path;
 mod stats;
 mod rootfs;
+mod rootfs_cache;
 mod rootfs_glibc;
 mod rootfs_disks;
 mod winetest;

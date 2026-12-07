@@ -18,25 +18,34 @@ status() {
             btrfs filesystem du -s "$path" 2>/dev/null | tail -n 1 | sed 's/^/         btrfs /' || true
         fi
     done
+    for path in "$state/rootfs"/*; do
+        [ -d "$path" ] || continue
+        size="$(du -sh "$path" | awk '{print $1}')"
+        printf '%-8s %-36s %s\n' rootfs "${path##*/}" "$size"
+        if command -v btrfs >/dev/null 2>&1; then
+            btrfs filesystem du -s "$path" 2>/dev/null | tail -n 1 | sed 's/^/         btrfs /' || true
+        fi
+    done
 }
 
-seed_host() {
-    target="$(OXIDE_BUILD_CLASS=host "$repo/tools/lane-cargo.sh" __oxide-target-path)"
+seed_class() (
+    class="$1"
+    target="$(OXIDE_BUILD_CLASS="$class" "$repo/tools/lane-cargo.sh" __oxide-target-path)"
     lane="${OXIDE_LANE_ID:-$(git symbolic-ref --quiet --short HEAD 2>/dev/null || printf 'detached-%s' "$(git rev-parse --short=12 HEAD)")}"
-    seed="$state/seeds/host"
+    seed="$state/seeds/$class"
     if [ -e "$seed" ]; then
-        echo "lane-cache: host seed already exists: $seed" >&2
+        echo "lane-cache: $class seed already exists: $seed"
+        return 0
+    fi
+    if [ ! -f "$target/.rustc_info.json" ]; then
+        echo "lane-cache: $class target has no completed Cargo profile: $target" >&2
         return 1
     fi
-    if [ ! -d "$target/debug" ]; then
-        echo "lane-cache: host target has no completed debug profile: $target" >&2
-        return 1
-    fi
-    exec 9>"$state/locks/seed-host.lock"
+    exec 9>"$state/locks/seed-$class.lock"
     flock 9
     exec 8>"$state/locks/lane-$lane.lock"
     flock -x 8
-    tmp="$state/seeds/.host-$$"
+    tmp="$state/seeds/.$class-$$"
     mkdir "$tmp"
     if ! cp -a --reflink=always "$target/." "$tmp/"; then
         rm -rf -- "$tmp"
@@ -44,7 +53,13 @@ seed_host() {
         return 1
     fi
     mv "$tmp" "$seed"
-    echo "lane-cache: published immutable host seed: $seed"
+    echo "lane-cache: published immutable $class seed: $seed"
+)
+
+seed_all() {
+    seed_class host
+    seed_class kernel-x86_64
+    seed_class kernel-aarch64
 }
 
 protected_lanes() {
@@ -82,8 +97,8 @@ gc_lanes() {
 
 case "${1:-status}" in
     status) status ;;
-    seed-host) seed_host ;;
+    seed) seed_all ;;
     gc) gc_lanes 0 ;;
     gc-apply) gc_lanes 1 ;;
-    *) echo "usage: $0 {status|seed-host|gc|gc-apply}" >&2; exit 2 ;;
+    *) echo "usage: $0 {status|seed|gc|gc-apply}" >&2; exit 2 ;;
 esac
