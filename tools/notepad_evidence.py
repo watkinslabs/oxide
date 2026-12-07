@@ -180,6 +180,17 @@ def upscaled(path):
     return target
 
 
+def greyscale(path):
+    """A luminance-only copy of `path`. A coloured outline around a word -- the
+    focus ring of a default push button -- makes sparse-text OCR drop the word
+    inside it; the same glyphs read in luminance alone."""
+    from PIL import Image
+    target = Path(f"{path}.grey.png")
+    with Image.open(path) as image:
+        image.convert("L").save(target)
+    return target
+
+
 # Glyph pairs OCR confuses in a monospaced face; folded on both sides so a
 # misread digit cannot fail a token that is painted correctly.
 OCR_FOLD = str.maketrans({"B": "8", "b": "8", "O": "0", "o": "0", "l": "1", "I": "1", "|": "1", "S": "5", "s": "5"})

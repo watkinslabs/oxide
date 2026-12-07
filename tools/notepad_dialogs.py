@@ -2,7 +2,7 @@
 import re
 import time
 from pathlib import Path
-from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled
+from notepad_evidence import _tsv_words, frame_extent, crop_image, menu_bar_word, OCR_FOLD, upscaled, greyscale
 
 PAINT_SECONDS = 30
 
@@ -33,12 +33,15 @@ def dialog_rect(path, title):
 
 
 def control_word(path, rect, caption):
-    """Require a caption below the title, wholly inside the dialog."""
+    """Require a caption below the title, wholly inside the dialog. The frame
+    is read in colour, then in luminance: a default button's focus ring hides
+    its caption from the colour read (`greyscale`)."""
     left, top, right, bottom = rect
-    for text, x, y, width, height, _ in _tsv_words(path):
-        if words(text.translate(OCR_FOLD)) == words(caption.translate(OCR_FOLD)) and left <= x and x + width <= right \
-                and top + 20 < y and y + height <= bottom:
-            return x + width // 2, y + height // 2
+    for source in (lambda: path, lambda: greyscale(path)):
+        for text, x, y, width, height, _ in _tsv_words(source()):
+            if words(text.translate(OCR_FOLD)) == words(caption.translate(OCR_FOLD)) and left <= x and x + width <= right \
+                    and top + 20 < y and y + height <= bottom:
+                return x + width // 2, y + height // 2
     return None
 
 
