@@ -168,7 +168,6 @@ fn dispatch_routed_syscall(entry: (Option<u64>, u64), nr: u64, args: &SyscallArg
     if let Some(rv) = dispatch_route_a(nr, args) { return rv; }
     if let Some(rv) = dispatch_route_b(nr, args) { return rv; }
     if let Some(rv) = dispatch_route_c(nr, args) { return rv; }
-    if let Some(rv) = sched::cred::cred_dispatch(nr, args) { return rv; }
     if let Some(rv) = sched::timers::timer_dispatch(nr, args) { return rv; }
     if let Some(rv) = crate::perms::perms_dispatch(nr, args) { return rv; }
     if let Some(rv) = ::fs::keyring::keyring_dispatch(nr, args) { return rv; }
