@@ -377,6 +377,6 @@ Same knobs as B4012, WINETEST_MODULES=ws2_32,rpcrt4; before = B4012 after2b. Boo
 | unit | B4012 after2b | after1 | after2 | baseline | note |
 |---|---|---|---|---|---|
 | ws2_32:afd | crash (0xc0000005 after afd.c:1784), 50 failed | fail, 49 failed, runs to end (1325 checks) | fail, 34 failed, runs to end | pass | crash gone; 385/444/871/944/1041-1287/1607-1616/1775-1784 pass; rest KI-1966 |
-| ws2_32:sock | timeout, 30 failed | timeout, 10 failed | timeout, 15 failed | pass | sock.c:498/501 short stream gone (KI-1965 fixed); after1 still held the port after sock.c:1169; after2 runs on to oob/mixed tests (577/853), one do_test 0..2 still times out (KI-1973); 1596/1712/2608 unchanged |
+| ws2_32:sock | timeout, 30 failed | timeout, 10 failed | timeout, 12 failed | pass | sock.c:498/501 short stream gone (KI-1965 fixed); after1 still held the port after sock.c:1169; after2 runs on to oob/mixed tests (577/853), one do_test 0..2 still times out (KI-1973); 1596/1712/2608 unchanged |
 | rpcrt4:server | crash (1722 at server.c:2828) | timeout | timeout | pass | tcp_basic child now fails its first connect (1722) and the parent hangs; not attributed (KI-1964) |
 | ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |
