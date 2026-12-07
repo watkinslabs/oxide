@@ -112,7 +112,7 @@ fn a_child_starts_with_its_creators_descriptors_as_exec_leaves_them() {
     let kept = parent.install_limit(socket_file(), vfs::OpenFlags::empty(), 16).unwrap();
     let dropped = parent.install_limit(socket_file(), vfs::OpenFlags::O_CLOEXEC, 16).unwrap();
     let child = child_descriptors(&parent);
-    assert!(alloc::sync::Arc::ptr_eq(&child.get(kept).unwrap(), &parent.get(kept).unwrap()));
+    assert!(vfs::FileRef::ptr_eq(&child.get(kept).unwrap(), &parent.get(kept).unwrap()));
     assert!(child.get(dropped).is_err(), "close-on-exec descriptors do not reach the child");
     assert!(parent.get(dropped).is_ok(), "the creator keeps its own table");
 }

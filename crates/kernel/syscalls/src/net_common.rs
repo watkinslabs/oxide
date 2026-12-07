@@ -188,7 +188,7 @@ mod tests {
         }, |file| file.expect("resolved file"));
 
         assert_eq!(lookups.load(Ordering::Relaxed), 1);
-        assert!(Arc::ptr_eq(&observed, &expected));
+        assert!(vfs::FileRef::ptr_eq(&observed, &expected));
     }
 
     #[test]

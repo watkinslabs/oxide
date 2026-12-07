@@ -14,6 +14,9 @@ use vfs::fs::FileSystem;
 #[path = "../src/nt_file_status.rs"]
 mod nt_file_status;
 #[allow(dead_code)]
+#[path = "../src/nt_file_name_syntax.rs"]
+mod nt_file_name_syntax;
+#[allow(dead_code)]
 #[path = "../src/nt_file_policy.rs"]
 mod nt_file_policy;
 #[allow(dead_code)]

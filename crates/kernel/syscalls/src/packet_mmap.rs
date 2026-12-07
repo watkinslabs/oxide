@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn packet_vma_retains_socket_file_until_final_backing_drop() {
         let (socket, file) = fixture();
-        let weak = Arc::downgrade(&file);
+        let weak = vfs::FileRef::downgrade(&file);
         let backing = backing(&file, 0, 4096, pmm::mmap_flags::MAP_SHARED)
             .unwrap().unwrap();
         drop(file); drop(socket);

@@ -160,7 +160,7 @@ fn sys_unshare_files_detaches_shared_descriptor_table() {
     // SAFETY: SERIAL keeps the current hosted task and its owner slot stable.
     let private = unsafe { task.fd_table_ref().unwrap().clone() };
     assert!(!Arc::ptr_eq(&private, &peer));
-    assert!(Arc::ptr_eq(&private.get(descriptor).unwrap(), &peer.get(descriptor).unwrap()));
+    assert!(vfs::FileRef::ptr_eq(&private.get(descriptor).unwrap(), &peer.get(descriptor).unwrap()));
 
     private.close(descriptor).unwrap();
     assert!(private.get(descriptor).is_err());

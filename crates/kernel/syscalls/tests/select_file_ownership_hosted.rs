@@ -126,8 +126,8 @@ fn production_select_retains_file_across_close_and_exact_reuse() {
     assert_eq!(production_select::sys_select(&args), 1);
     closer.join().unwrap();
     assert_ne!(readfds[(fd / 8) as usize] & (1u8 << (fd & 7)), 0);
-    assert!(Arc::ptr_eq(&fdt.get(fd).unwrap(), &replacement));
-    assert!(!Arc::ptr_eq(&fdt.get(fd).unwrap(), &original));
+    assert!(vfs::FileRef::ptr_eq(&fdt.get(fd).unwrap(), &replacement));
+    assert!(!vfs::FileRef::ptr_eq(&fdt.get(fd).unwrap(), &original));
 
     production_select::set_test_current(None);
     *GATES.lock().unwrap() = None;
