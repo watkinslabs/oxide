@@ -1,5 +1,6 @@
 // Synchronization primitives per docs/06§3 + `06§4`. Crate-level home
-// for Spinlock, LockClass, IrqGate, PerCpu. RwLock + SeqLock + RCU
+// for Spinlock, LockClass, IrqGate, PerCpu, and intrusive TaskWorkLink.
+// RwLock + SeqLock + RCU
 // land alongside their first consumers in the dep order from
 // `boot-flow.md`.
 
@@ -30,6 +31,7 @@ mod rwlock;
 mod irq_spinlock;
 pub use irq_spinlock::IrqSpinlock;
 mod seqlock;
+mod task_work;
 /// Serialisation for the tests that install or read the process-global
 /// preempt gate; see `test_serial::gate`.
 #[cfg(test)]
@@ -40,6 +42,7 @@ pub use percpu::{
     CacheLine, CpuLocalSource, NoopCpuLocal, PerCpu, CACHELINE_BYTES, MAX_CPUS,
 };
 pub use seqlock::SeqLock;
+pub use task_work::TaskWorkLink;
 pub use rcu::{
     call_rcu, note_qs, pending_callbacks, rcu_barrier, rcu_process_callbacks, set_cpu_hooks,
     rcu_read_lock, set_wait_hooks, synchronize_rcu, wait_epoch, RcuCallback, RcuReadGuard,

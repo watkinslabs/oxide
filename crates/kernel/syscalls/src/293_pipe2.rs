@@ -54,12 +54,15 @@ pub fn sys_pipe2(args: &SyscallArgs) -> i64 {
     // write into it at all.
     if notification { ::fs::watch_queue::attach(&inode); }
     let dentry = vfs::dcache::d_alloc_pseudo("pipe", inode.clone(), &crate::anon_dname::PIPE_OPS);
+    let file_cred = match sched::cred::vfs_file_cred_for(cur) {
+        Some(cred) => cred, None => return -(Errno::Esrch.as_i32() as i64),
+    };
     let mut r_oflags = OpenFlags::O_RDONLY;
     let mut w_oflags = OpenFlags::O_WRONLY;
     if (flags & O_NONBLOCK) != 0 { r_oflags |= OpenFlags::O_NONBLOCK; w_oflags |= OpenFlags::O_NONBLOCK; }
     if (flags & O_DIRECT) != 0 { w_oflags |= OpenFlags::O_DIRECT; }
-    let r_file = File::new(inode.clone(), dentry.clone(), r_oflags);
-    let w_file = File::new(inode, dentry, w_oflags);
+    let r_file = File::new_anonymous(inode.clone(), dentry.clone(), r_oflags, file_cred.clone());
+    let w_file = File::new_anonymous(inode, dentry, w_oflags, file_cred);
     let reserve_flags = OpenFlags::from_bits_retain(flags & O_CLOEXEC);
     let r_fd = match fdt.get_unused_fd_flags(reserve_flags, cur.nofile_soft()) {
         Ok(fd) => fd,

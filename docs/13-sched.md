@@ -381,7 +381,7 @@ Task work has one per-task callback queue and notification owner. Landlock cross
 
 | Boundary | Contract |
 |---|---|
-| Preparation | Allocate callback storage in process context before publishing asynchronous work. |
+| Preparation | Allocate callback storage in process context before publishing asynchronous work; VFS final-put owners embed their callback header in the retiring object. |
 | Admission | Nonallocating atomic-head publication and empty-to-closed transition share one owner; rejection returns the unqueued payload. |
 | Execution | Owning task stack, IRQs enabled, no queue lock across callbacks; detach before execution; execute each detached callback stack in reverse admission order and permit callback requeue. |
 | Notification | One tagged atomic head carries callback readiness and worker interruption; clearing one cannot erase another; empty and closed states preserve worker notification. |

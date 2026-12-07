@@ -8,12 +8,13 @@ static DELAYED: Deferred<Mount> = Deferred::new();
 // SAFETY: this link belongs exclusively to the mount and survives logical retirement.
 unsafe impl Linked for Mount {
     fn link(&self) -> &Link<Self> { &self.retirement }
+    fn finish(mount: Arc<Self>) { mount.cleanup(); }
 }
 
 /// Publish executor hooks and wake any pre-install batch. # C: O(1)
 pub fn set_mount_cleanup_hooks(hooks: &'static Hooks<Mount>) { DELAYED.install(hooks); }
 
-/// Reserve a callback in the new object. # C: O(1)
+/// Embed the callback link in the new object. # C: O(1)
 pub(super) fn new_link() -> Link<Mount> { DELAYED.new_link() }
 
 /// Publish the final put to its executor. # C: O(contention)

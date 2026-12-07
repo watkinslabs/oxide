@@ -10,6 +10,7 @@ struct Item {
 // SAFETY: this link is a unique, stable field in each Item.
 unsafe impl Linked for Item {
     fn link(&self) -> &Link<Self> { &self.link }
+    fn finish(_: Arc<Self>) { unreachable!("test items use explicit fallback drain") }
 }
 
 #[test]

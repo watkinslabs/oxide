@@ -1,6 +1,7 @@
 //! Observe final-rights publication through the real datagram receive path.
 #![cfg(feature = "hosted")]
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering::SeqCst}};
+use std::{ptr::NonNull, sync::{Arc, atomic::{AtomicUsize, Ordering::SeqCst}}};
+use sync::TaskWorkLink;
 use net::{sock::{InetSocket, SockKind}, recv_result::RecvOptions};
 use vfs::{Dentry, File, FileOps, FileType, InodeBuilder, InodeHold, OpenFlags,
     default_inode_ops, mk_mode};
@@ -9,16 +10,12 @@ static PUTS: AtomicUsize = AtomicUsize::new(0);
 static ATOMIC_PUTS: AtomicUsize = AtomicUsize::new(0);
 static RELEASES: AtomicUsize = AtomicUsize::new(0);
 
-struct Admission;
-impl vfs::cleanup::TaskWork<vfs::FileHandle> for Admission {
-    fn queue(self: Box<Self>, file: Arc<vfs::FileHandle>) -> Result<(), Arc<vfs::FileHandle>> {
-        PUTS.fetch_add(1, SeqCst);
-        if sched::preempt::in_atomic() { ATOMIC_PUTS.fetch_add(1, SeqCst); }
-        Err(file)
-    }
+fn queue(_: NonNull<TaskWorkLink>) -> Result<(), ()> {
+    PUTS.fetch_add(1, SeqCst);
+    if sched::preempt::in_atomic() { ATOMIC_PUTS.fetch_add(1, SeqCst); }
+    Err(())
 }
-fn reserve() -> Option<Box<dyn vfs::cleanup::TaskWork<vfs::FileHandle>>> { Some(Box::new(Admission)) }
-static HOOKS: vfs::cleanup::Hooks<vfs::FileHandle> = vfs::cleanup::Hooks::new(reserve, || {});
+static HOOKS: vfs::cleanup::Hooks<vfs::FileHandle> = vfs::cleanup::Hooks::new(queue, || {});
 
 struct Backend;
 impl FileOps for Backend {

@@ -8,12 +8,13 @@ static DELAYED: Deferred<FileHandle> = Deferred::new();
 // SAFETY: the retirement link belongs exclusively to this stable description.
 unsafe impl Linked for FileHandle {
     fn link(&self) -> &Link<Self> { &self.retirement }
+    fn finish(file: Arc<Self>) { file.finish_fput(); }
 }
 
-/// Install task-work reservation and the reserved fallback worker kick. # C: O(1)
+/// Install task-work admission and the fallback worker kick. # C: O(1)
 pub fn set_file_cleanup_hooks(hooks: &'static Hooks<FileHandle>) { DELAYED.install(hooks); }
 
-/// Reserve a callback in the new object. # C: O(1)
+/// Embed the callback link in the new object. # C: O(1)
 pub(super) fn new_link() -> Link<FileHandle> { DELAYED.new_link() }
 
 /// Publish the final put to its executor. # C: O(contention)

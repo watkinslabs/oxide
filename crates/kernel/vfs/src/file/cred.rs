@@ -7,6 +7,7 @@ use namespace_identity::{NamespaceKind, NamespaceRef};
 use crate::namei::Cred;
 
 /// Retained opener credentials for one open file description.
+#[derive(Clone)]
 pub struct FileCred {
     dac: Cred,
     user_namespace: NamespaceRef,
@@ -24,7 +25,7 @@ impl FileCred {
         Self { dac, user_namespace, cap_effective, security: BTreeMap::new() }
     }
 
-    /// Initial-user-namespace root snapshot for anonymous/internal files. # C: O(1)
+    /// Initial-user-namespace root snapshot for kernel-owned internal files. # C: O(1)
     pub fn root() -> Self {
         Self::new(Cred::root(), namespace_identity::initial(NamespaceKind::User), u64::MAX)
     }

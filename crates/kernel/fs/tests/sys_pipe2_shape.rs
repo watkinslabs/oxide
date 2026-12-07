@@ -130,6 +130,26 @@ fn pipe_zero_flags_installs_read_and_write_ends_after_copyout() {
 }
 
 #[test]
+fn pipe_ends_retain_the_creators_credentials() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset();
+    let fdt = Arc::new(FdTable::new());
+    let task = install_current_with_fdt(Some(Arc::clone(&fdt)));
+    task.security.creds.fsuid.store(1234, Ordering::Release);
+    task.security.creds.fsgid.store(1235, Ordering::Release);
+    let mut out = [-1i32; 2];
+
+    assert_eq!(pipe2_syscall::sys_pipe2(&args(out.as_mut_ptr() as u64, 0)), 0);
+    task.security.creds.fsuid.store(0, Ordering::Release);
+    task.security.creds.fsgid.store(0, Ordering::Release);
+    let rf = fdt.get(out[0]).expect("read end installed");
+    let wf = fdt.get(out[1]).expect("write end installed");
+    assert_eq!((rf.f_cred().uid, rf.f_cred().gid), (1234, 1235));
+    assert_eq!((wf.f_cred().uid, wf.f_cred().gid), (1234, 1235));
+    reset();
+}
+
+#[test]
 fn pipe2_flags_apply_to_correct_endpoints() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset();
