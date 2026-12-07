@@ -7,7 +7,7 @@ use hal::{MmuOps, Pa, PageSize, Va, PAGE_SIZE_BYTES};
 use sync::Spinlock;
 
 use crate::tree::VmaTree;
-use crate::vma::{VmaBacking, VmaProt};
+use crate::vma::{VmaBacking, VmaFlags, VmaProt};
 use crate::{Error, KResult};
 
 use super::super::AddressSpace;
@@ -47,6 +47,9 @@ impl AddressSpace {
             let copy_backing = match vma.backing {
                 VmaBacking::Anonymous       => true,
                 VmaBacking::KernelBytes { .. } => writable,
+                // A private mapping of shared kernel pages carries its own
+                // copies, which the child must receive.
+                VmaBacking::KernelPages { .. } => writable && vma.flags.contains(VmaFlags::PRIVATE),
                 _                           => false,
             };
             if !copy_backing { continue; }

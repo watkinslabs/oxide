@@ -101,9 +101,10 @@ fn unix_call_handoff_requires_room_for_the_entire_epilogue() {
 #[test]
 fn apc_continuation_restores_saved_context_and_jumps_to_rip() {
     let bytes = encode_x64_apc_continuation();
-    assert_eq!(bytes.len(), 14 * 5 + 10 + 3);
-    assert_eq!(&bytes[0..4], &[0x48, 0x8b, 0x44, 0x24]);
-    assert!(bytes.windows(5).any(|window| window == [0x4c, 0x8b, 0x5c, 0x24, 0xa0]));
+    assert_eq!(bytes.len(), 16 * 8 + 3);
+    assert_eq!(&bytes[0..8], &[0x48, 0x8b, 0x84, 0x24, 0x20, 0, 0, 0], "mov rax, [rsp+0x20] with a 32-bit displacement");
+    assert!(bytes.windows(8).any(|window| window == [0x4c, 0x8b, 0x9c, 0x24, 0xa0, 0, 0, 0]), "mov r11, [rsp+0xa0]");
+    assert!(bytes.windows(8).any(|window| window == [0x48, 0x8b, 0xa4, 0x24, 0xa8, 0, 0, 0]), "mov rsp, [rsp+0xa8]");
     assert!(bytes.ends_with(&[0x41, 0xff, 0xe3]));
 }
 
@@ -125,10 +126,27 @@ fn exception_stack_contract_matches_wine_layout_and_alignment() {
 
 #[test]
 fn exception_frame_range_is_one_writable_transaction() {
-    assert!(valid_x64_exception_frame_range(0x7000, 0x6000, 0x8000, true));
-    assert!(!valid_x64_exception_frame_range(0x7000, 0x6000, 0x8000, false));
-    assert!(!valid_x64_exception_frame_range(0x7000, 0x6000, 0x75bf, true));
-    assert!(!valid_x64_exception_frame_range(u64::MAX - 0x10, 0, u64::MAX, true));
+    let one = |start, end, writable| move |at: u64| (at >= start && at < end).then_some((start, end, writable));
+    assert!(valid_x64_exception_frame_range(0x7000, one(0x6000, 0x8000, true)));
+    assert!(!valid_x64_exception_frame_range(0x7000, one(0x6000, 0x8000, false)));
+    assert!(!valid_x64_exception_frame_range(0x7000, one(0x6000, 0x75bf, true)));
+    assert!(!valid_x64_exception_frame_range(u64::MAX - 0x10, one(0, u64::MAX, true)));
+}
+
+/// A frame straddling two adjacent writable mappings (a stack split by a
+/// per-page protection change) is deliverable; a hole or a read-only
+/// neighbour refuses it.
+#[test]
+fn exception_frame_range_spans_adjacent_writable_mappings() {
+    let split = |upper: bool| move |at: u64| match at {
+        0x6000..=0x6fff => Some((0x6000, 0x7000, true)),
+        0x7000..=0x7fff => Some((0x7000, 0x8000, upper)),
+        _ => None,
+    };
+    assert!(valid_x64_exception_frame_range(0x6c00, split(true)));
+    assert!(!valid_x64_exception_frame_range(0x6c00, split(false)));
+    let hole = |at: u64| (0x6000..0x7000).contains(&at).then_some((0x6000, 0x7000, true));
+    assert!(!valid_x64_exception_frame_range(0x6c00, hole));
 }
 
 #[test]

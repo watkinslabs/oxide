@@ -32,12 +32,29 @@ impl GdiManager {
         // An open path records the segment instead of rasterizing it.
         if self.path_recording(dc)? {self.path_line_to(dc,end.0,end.1)?;return self.set_text_position(dc,end).map(|_|());}
         let state=shared.unwrap_or(self.pen_raster_state(dc)?);
-        let pen=self.stroke_pen(dc,state)?;
         let start=state.device_point(state.position)?;let device_end=state.device_point(end)?;
-        let mut target=self.raster_dc(dc)?;
-        stroke(&mut target,pen,state,start,device_end,0)?;
-        drop(target);
+        // The run's bounds are added whatever the stroke itself achieves.
+        let drawn=self.stroke_line(dc,state,start,device_end);
+        self.accumulate_line_bounds(dc,state,&[start,device_end])?;
+        drawn?;
         if shared.is_none(){self.set_text_position(dc,end)?;}
+        Ok(())
+    }
+    fn stroke_line(&mut self,dc:u32,state:PenRasterState,start:(i32,i32),end:(i32,i32))->Result<(),GdiError>{
+        let pen=self.stroke_pen(dc,state)?;
+        let mut target=self.raster_dc(dc)?;
+        stroke(&mut target,pen,state,start,end,0)
+    }
+    /// Add a stroked run's reach, clipped to the visible raster, to the DC's
+    /// accumulated bounds. # C: O(DCs + pens + N_points)
+    fn accumulate_line_bounds(&mut self,dc:u32,state:PenRasterState,points:&[(i32,i32)])->Result<(),GdiError>{
+        let index=self.dcs.iter().position(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?;
+        let pen=self.pen_description(self.dcs[index].1.pen,state.pen_color)?;
+        let reach=super::bounds::pen_reach(&pen.log,super::bounds::device_width(&pen.log,pen.style==PS_NULL));
+        let run=super::bounds::line_run_bounds(reach,points);
+        let clip=self.raster_dc(dc)?.bounds();
+        let clipped=Rect{left:run.left.max(clip.left),top:run.top.max(clip.top),right:run.right.min(clip.right),bottom:run.bottom.min(clip.bottom)};
+        self.dcs[index].1.attr.accumulate_bounds(clipped);
         Ok(())
     }
     /// Rectangle never changes current position. # C: O(DCs + objects + clipped area)

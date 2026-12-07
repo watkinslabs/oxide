@@ -244,3 +244,104 @@ B3991 (KI-1868/1869) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,ke
 | ntdll:pipe, kernel32:pipe | crash | crash | KI-1872 |
 | ntdll:change, kernel32:change | 4 / 7 | 4 / 6 | KI-1872 |
 | kernel32:mailslot | 82 | 82 | KI-1900 |
+
+## 10
+
+B3994 (KI-1870) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, two boots, 2026-12-06; before = B3991 run. Logs `/home/nd/oxide/lane-scratch/B3994/run/oxide/logs` (boot 2), `/home/nd/oxide/lane-scratch/B3994/run-boot1/oxide/logs` (boot 1). Every other ntdll/kernel32 unit exit code unchanged.
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:virtual | 27 / crash | 3 / crash (placeholders, then memset on the unallocated region) | KI-1912 |
+| kernel32:virtual | 3146 / crash | 3088 / crash at virtual.c:431 (NOACCESS commit cannot be reprotected) | KI-1910, KI-1911, KI-1914, KI-1386 |
+| kernel32:fiber | 0 / crash | 0 / pass (32985 checks) | KI-1870 |
+| kernel32:heap | 0 / exit 0 at heap.c:1655 | unchanged | KI-1913 |
+
+## 11
+
+B3992 (KI-1872/1890/1900) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3991 run (§9), run1 = after the APC, change-record, mailslot and pipe-information fixes, run2 = final (2cea92b10). Logs `/home/nd/oxide/lane-scratch/B3992/run{1,2}/oxide/logs`. Two boots.
+
+| Unit | Before failed / exit | Run1 | Run2 failed / exit | Row |
+|---|---|---|---|---|
+| ntdll:pipe | 1 / crash | 47 | 7 / 0x07 | KI-1872; rest KI-1910 |
+| kernel32:pipe | 0 / crash | 173 | 12 / 0x0c | KI-1872; rest KI-1910 |
+| ntdll:change | 4 | 0 / pass | 0 / pass | KI-1872 |
+| kernel32:change | 6 / crash | 2 | 1 | KI-1872; rest KI-1910 |
+| kernel32:mailslot | 82 | 0 / pass | 0 / pass | KI-1900 |
+| ntdll:om | 209 | 193 | 109 | KI-1900, KI-1890; rest other rows |
+| ntdll:file | 300 / crash | 741 / ran to end | 578 / ran to end | KI-1900 (mailslot); rest file-I/O rows |
+| kernel32:sync | 5 / crash | 93776 / ran to end | 34442 / ran to end | KI-1907 (cross-process VM) |
+
+Root cause of every crash: the user-APC continuation loaded its saved slots past 0x7f with sign-extended 8-bit displacements, so any APC (QueueUserAPC, I/O completion APCs, ReadFileEx/ReadDirectoryChangesW routines) resumed at a garbage RIP. Fixed in b2c8cab93.
+
+## 12
+
+B3996 (KI-1876) before/after: `make winetest-x86`, 2026-12-06; before = WINETEST_MODULES=gdi32,user32 on the branch base (first full gdi32/user32 measurement: 14/14 and 24/24 units), after = gdi32,user32,ole32 at 81d953495 (dcba7809c + b31d680d5). Logs `/home/nd/oxide/lane-scratch/B3996/{before,after}/share/out/logs`. Two boots. 2da93efff (bitmap selection sets the visible rectangle, which clamps the read-back bounds to 1x1 in the after run: `Got (98,98)-(1,1)`) is hosted-tested only, not in either boot. Units not listed: failed count and exit unchanged.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| gdi32:pen | 676 / 0xff | 69 / 0x45 | LOGPEN/EXTLOGPEN records, extended pen type |
+| gdi32:bitmap | 33539 / crash | 26815 / crash | selected-surface query; crash KI-1928 |
+| gdi32:brush | 591 / 0xff | 513 / 0xff | LOGBRUSH records; pattern pixels KI-1928 |
+| gdi32:clipping | 16 / 0x12 | 6 / 0x08 | polygon regions; desktop parent KI-1924, xform KI-0494 |
+| gdi32:dc | 1102 / 0xff | 1097 / 0xff | line bounds (left/top now correct; right/bottom need 2da93efff); KI-1922, KI-1925, KI-1926 |
+| gdi32:dib | 221 / crash | 209 / crash | KI-1928 |
+| gdi32:gdiobj | 9 / assert at 255 | 21 / ran to end | GetObject/GetCurrentObject; rest is the handle table's Object pointer, always NULL by design |
+| user32:class | 329 / crash 0xc0000008 | 187 / timeout (child processes ran) | clipboard-format-name buffer; KI-1927 |
+| user32:clipboard | 142 / 0x85 | 141 / 0x84 | KI-1924 |
+| user32:msg | 566 / timeout | 582 / timeout | timeout point moved |
+| ole32 (before = F1687 run) | clipboard 8, compobj 12 crash, dragdrop 56 | 6, 4, 0 | other lanes' changes included; not attributed |
+
+## 13
+
+B3995 (KI-1386, KI-1910..1913, KI-1923) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3994 boot 2. Boots 1 and 2 halted on a PMM double free during kernel32:virtual (KI-1923, a pagefile view outliving its section); one debug-pmm evidence boot named it; the final run (93355ac7c) completed with no kernel fault. Logs `/home/nd/oxide/lane-scratch/B3995/run/oxide/logs` (final), `share1`, `share2`, `evidence` beside it.
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:virtual | 3 / crash at the placeholder memset | 739 / crash after virtual.c:2831; placeholder block passes except MemoryRegionInformation (684-702) and 722; rest are stack-commit and cross-process checks now reached | KI-1912 |
+| kernel32:virtual | 3088 / crash at virtual.c:431 | 1569 / crash after virtual.c:4833; 417-431, 3936, 4272, 4279 and shared_memory_ro (4565/4567) pass; left: 4320/4326 write-copy on read-only views (KI-1919), 4346/4355 commit on anonymous views (KI-1930), cross-process (KI-1914) | KI-1910, KI-1911, KI-1386 |
+| kernel32:heap | 0 / exit 0 at heap.c:1655 | 9 / completes (300928 checks) | KI-1913 |
+| kernel32:fiber | 0 / pass | 0 / pass | - |
+
+## 13
+
+B3998 (KI-1899/1901/1903/1818) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3992 run2 (§11), after = 6e6720861 merged state. Logs `/home/nd/oxide/lane-scratch/B3998/run/oxide/logs` (final), `run1` (before the alias lookup). Two boots. Units not listed: unchanged or changed by other merged lanes (virtual, fiber, pipe, threadpool); kernel32:sync varies run to run (34442 / 93776 / 96138), KI-1907.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| ntdll:path | 36 / 0x24 | 0 / pass | NT name element syntax (a48a53e62), KI-1901 |
+| ntdll:directory | 144 / 0x90 | 12 / 0x0c | search snapshot, 8.3 aliases, records, reparse tags (1c038a77c); rest KI-1932 |
+| ntdll:file | 578 / 0xff | 384 / 0xff | read/write offsets and reporting (e288606fe); rest KI-1933 |
+| ntdll:om | 109 / 0x6d | 105 / 0x69 | KI-1899 no-file-info fixed; `nul` share KI-1931 |
+| kernel32:directory | 10 | 0 / pass | 1c038a77c |
+| kernel32:path | 6 / 0x0b | 0 / pass | 8.3 aliases + alias lookup (6e6720861); run1 without lookup: 13 |
+| kernel32:change | 1 | 0 / pass | |
+
+## 14
+
+B4001 (KI-1907, KI-1914) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3998 run (§13 second table; kernel32:virtual and ntdll:virtual before = B3995 final, §13 first table), after = 06afa5224 (run1 = 03e16d34f, cross-process resolver only). Logs `/home/nd/oxide/lane-scratch/B4001/run/oxide/logs` (final), `run1` beside it. Two boots. Units not listed: unchanged; kernel32:change 0 -> 2 (change.c:81 missed notification) and ntdll:threadpool 8 -> 12 (timing waits; 14 in the B3995 run) are not attributed to this lane.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| kernel32:sync | 59186-96138 / 0xff | 3 / 0x03 | remote allocate/free in apc_deadlock (03e16d34f); rest KI-1938 |
+| kernel32:virtual | 1569 / crash after 4833 | 1514 / crash after 4833 | virtual.c:100-357 (VirtualAllocEx/FreeEx/ProtectEx/QueryEx, Read/WriteProcessMemory on a child) all pass; 161-238 needed 06afa5224 (moved-byte count, protection operation bits) |
+| ntdll:virtual | 739 / crash after 2831 | 741 / runs to completion (exit 0) | cross-process checks reached; remaining failures are stack commit, zero_bits placement, MemoryRegionInformation |
+| kernel32:process | 112 / timeout | 106 / timeout | |
+
+## 15
+
+B4004 (KI-1889, KI-1891, KI-1894) before/after: `make winetest-x86` WINETEST_MODULES=advapi32,ole32,oleaut32,rpcrt4, WINETEST_REPORT_SUCCESS=advapi32:crypt,advapi32:service,ole32:compobj, 2026-12-06, baseline reused from B3989 run2. Before = branch base 217166096 (deadline floor 30 s; registry, compobj, storage32, olefont, olepicture hit that budget while another lane booted). After = 985b67cfa+fe89c11ae (deadline floor 120 s). Totals: before 30/42 pass, after 32/42 (baseline 41/42). Logs `/home/nd/oxide/lane-scratch/B4004/{before,after}`.
+
+| Unit | Before | After | Fix / row |
+|---|---|---|---|
+| advapi32:crypt | crash after crypt.c:156 (AV probe inside __TRY ended the process) | pass, 0 failures | exception frame may span adjacent writable stack VMAs (985b67cfa); KI-1889 fixed |
+| advapi32:service | pass (749 checks, 0 failures) | pass | already fixed before this lane; KI-1889 fixed |
+| advapi32:registry | timeout (budget) | fail: 1605/1629 (same as B3989), 4540-4551 | KI-1891: hive loads, reply lost to a signal-interrupted exchange |
+| ole32:compobj | timeout (budget; B3989 crashed after 3228) | crash after 4306; 3225-3228 pass | MWMO_WAITALL/ALERTABLE (353db4837); 3059 fixed after the boot (dbec281d1, hosted only); rest KI-1894 |
+| rpcrt4:cstub | crash (1353 CALLPENDING, 1394 0x800706be) | pass | follows the message-wait fix (server's CoWaitForMultipleHandles) |
+| ole32:storage32 | timeout (budget) | pass | budget only |
+| oleaut32:olefont | timeout (budget) | fail 14 | KI-1946 |
+| oleaut32:olepicture | timeout (budget) | crash after 741 | KI-1946 |
+| rpcrt4:rpc / server | fail / crash: RpcServerUseProtseqEp(ncacn_ip_tcp) 1720 | unchanged | KI-1943 (no AFD socket server) |
+| ole32:ole2 / clipboard / usrmarshal | fail (EMF) | unchanged | KI-1945 |
+
+Verification boot (B4004 3rd boot, ee5ad3e32 = with dbec281d1): WINETEST_UNITS=ole32:compobj,user32:msg,user32:input,user32:win vs B3996 after-run. compobj 3059 passes (6 failed checks remain, crash after 4306). user32:msg 582 → 575 failed (timeout in both, same last line 12900); user32:win 47 → 47; user32:input 1302 → 1313 (new: 6365-6432 cursor positions (0,0), 4338/4501/4514/5993/6005). Notepad acceptance: A1-A3, R1, R2 PASS; R3 FAIL (About-vacated area not repainted). dbec281d1 reverted (9ffb22fc6); KI-1894. Logs `/home/nd/oxide/lane-scratch/B4004/{verify,notepad}`.

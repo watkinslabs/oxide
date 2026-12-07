@@ -28,6 +28,34 @@ mod df {
     const PER_PFN_MAX: usize = 1 << 21;
     static PER_PFN_LOC: [AtomicUsize; PER_PFN_MAX] = [const { AtomicUsize::new(0) }; PER_PFN_MAX];
 
+    /// Reference-release ring: every mapping, object or table release of a
+    /// frame, by entry call site, whether or not it frees. A double free
+    /// names the two releases that both took the count to zero.
+    const RR_CAP: usize = 4096;
+    static RR_PFN: [AtomicU64; RR_CAP] = [const { AtomicU64::new(u64::MAX) }; RR_CAP];
+    static RR_LOC: [AtomicUsize; RR_CAP] = [const { AtomicUsize::new(0) }; RR_CAP];
+    static RR_HEAD: AtomicUsize = AtomicUsize::new(0);
+
+    /// Record one reference release of `pfn` entered at `loc`. # C: O(1).
+    pub fn note_release(pfn: u64, loc: &'static core::panic::Location<'static>) {
+        let i = RR_HEAD.fetch_add(1, Ordering::Relaxed) % RR_CAP;
+        RR_PFN[i].store(pfn, Ordering::Relaxed);
+        RR_LOC[i].store(loc as *const _ as usize, Ordering::Relaxed);
+    }
+
+    fn dump_releases(pfn: u64) {
+        let head = RR_HEAD.load(Ordering::Relaxed);
+        klog::write_raw(b"[PMM-DF]   reference acquisitions (refs.rs inc_ref) and releases of this pfn (oldest first):\n");
+        for n in 0..RR_CAP {
+            let i = (head + n) % RR_CAP;
+            if RR_PFN[i].load(Ordering::Relaxed) == pfn {
+                klog::write_raw(b"[PMM-DF]     ~ ");
+                print_loc(RR_LOC[i].load(Ordering::Relaxed));
+                klog::write_raw(b"\n");
+            }
+        }
+    }
+
     /// Record a frame free: `pfn` freed at `loc` (original caller). # C: O(1).
     pub fn note(pfn: u64, loc: &'static core::panic::Location<'static>) {
         let i = DF_HEAD.fetch_add(1, Ordering::Relaxed) % DF_CAP;
@@ -76,6 +104,7 @@ mod df {
         if !found { klog::write_raw(b"[PMM-DF]     (none in ring - freed >1024 frees ago)\n"); }
         // PER-PFN table: the last freer of this exact frame, retained regardless
         // of how old the free is — THE premature-free call-site we need.
+        dump_releases(pfn);
         let lf = last_freer(pfn);
         if lf != 0 {
             klog::write_raw(b"[PMM-DF]   >>> LAST FREER (per-pfn, never lost): ");
@@ -104,4 +133,14 @@ pub(super) fn df_dump(pfn: u64, cur: &'static core::panic::Location<'static>) {
     df::dump(pfn, cur);
     #[cfg(not(feature = "debug-pmm"))]
     { let _ = (pfn, cur); }
+}
+
+/// Record one reference release (no-op without `debug-pmm`). # C: O(1).
+#[inline]
+#[track_caller]
+pub(crate) fn note_release(pa: u64) {
+    #[cfg(feature = "debug-pmm")]
+    df::note_release(pa / hal::PAGE_SIZE_BYTES, core::panic::Location::caller());
+    #[cfg(not(feature = "debug-pmm"))]
+    { let _ = pa; }
 }

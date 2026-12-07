@@ -57,15 +57,11 @@ pub struct TaskCore {
     /// SMP `on_cpu` (Linux): true while executing on a CPU; set on switch-to,
     /// cleared in finish_task_switch after register save; remote ttwu spins on it.
     pub on_cpu:   AtomicBool,
-    /// Linux `TIF_NEED_RESCHED` (`thread_info::flags`), per-TASK — never
-    /// per-CPU. `__resched_curr` stamps the flag on
-    /// `rq->curr`'s thread_info, and `__schedule` clears it on `prev`
-    /// (`clear_tsk_need_resched(prev)`), so a tick that lands while THIS task
-    /// is descheduled is charged to whoever was actually running. A per-CPU
-    /// flag makes the resumed task inherit a request that was not its own —
-    /// which the return-to-user work loop then re-services on every pass,
-    /// re-scheduling immediately after being given the CPU (B1476).
-    pub need_resched: AtomicBool,
+    /// Linux `thread_info::flags`: one admission word for every return-to-user
+    /// work item. Payloads remain in their owning queues/state; this word says
+    /// whether the executor must inspect them. `sched::exit_to_user` owns all
+    /// mutation so no independent fast-path cache can drift from a producer.
+    pub(crate) thread_flags: AtomicU32,
     /// Frozen acknowledgement. Set only by the target at a safe checkpoint;
     /// once set, the enqueue chokepoint holds it off every runqueue.
     pub frozen:   AtomicBool,
@@ -166,7 +162,7 @@ pub struct TaskCore {
     pub in_iowait: AtomicBool,
     pub(crate) prev_cputime: crate::cpustat::PreviousCpuTime,
     pub last_syscall_nr: AtomicU32, // diag: last syscall nr entered (u32::MAX=none); stamped in diag::note_syscall
-    pub nsyscalls: AtomicU64,        // diag: monotonic syscall-entry count (sysrq/watchdog dump)
+    pub nsyscalls: AtomicU64,        // diag: current-task writer; atomic sysrq/watchdog snapshots
     /// Linux `task_struct::min_flt` / `maj_flt` — page faults resolved without
     /// and with a backing-store read. Feed `/proc/<pid>/stat` fields 10/12 and
     /// `PERF_COUNT_SW_PAGE_FAULTS{,_MIN,_MAJ}`.

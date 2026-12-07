@@ -106,11 +106,10 @@ impl ExecPlan {
 /// # Lk: takes the task's label lock, releases it before any check
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub fn exec_plan(task: &crate::Task, file_sid: Sid, nosuid: bool) -> Result<ExecPlan, Errno> {
-    let (old, staged) = {
-        let mut label = task.security.selinux_label.lock();
+    let (old, staged) = task.security.update_selinux_label(|label| {
         let staged = label.exec.take();
         (label.sid, staged)
-    };
+    });
     if !selinux_runtime::active() { return Ok(ExecPlan::inert()); }
 
     let class_process = selinux::uapi::classmap::class_by_name(CLASS_PROCESS);
@@ -154,7 +153,7 @@ pub fn exec_plan(task: &crate::Task, file_sid: Sid, nosuid: bool) -> Result<Exec
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub fn exec_commit(task: &crate::Task, plan: &ExecPlan) {
     let ExecDomain::Enter(new) = plan.domain else { return };
-    task.security.selinux_label.lock().enter(new);
+    task.security.update_selinux_label(|label| label.enter(new));
 }
 
 /// Label an executable image carries, or the unlabelled SID. # C: O(1)

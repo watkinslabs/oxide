@@ -4,7 +4,9 @@
 /// Wait for an already-available message rather than only for a new one.
 #[allow(dead_code)] // KI-0711
 pub(crate) const MWMO_INPUTAVAILABLE: u32 = 0x0004;
-#[allow(dead_code)] // KI-0711
+/// Every object and the queue at once; the queue joins the wait-all set.
+pub(crate) const MWMO_WAITALL: u32 = 0x0001;
+/// A user APC queued to the thread ends the wait.
 pub(crate) const MWMO_ALERTABLE: u32 = 0x0002;
 /// The queue occupies one wait slot, so a caller may name at most one fewer.
 pub(crate) const MAXIMUM_WAIT_OBJECTS: u32 = 64;
@@ -14,6 +16,14 @@ pub(crate) const WAIT_IO_COMPLETION: u32 = 0x0000_00c0;
 pub(crate) const WAIT_FAILED: u32 = 0xffff_ffff;
 pub(crate) const INFINITE: u32 = 0xffff_ffff;
 pub(crate) const ERROR_INVALID_PARAMETER: u32 = 87;
+
+/// The select a message wait's flags ask for. # C: O(1)
+pub(crate) const fn select_op(flags: u32) -> sched::nt_object::SelectOp {
+    if flags & MWMO_WAITALL != 0 { sched::nt_object::SelectOp::All } else { sched::nt_object::SelectOp::Any }
+}
+
+/// Whether a queued user APC ends the message wait. # C: O(1)
+pub(crate) const fn alertable(flags: u32) -> bool { flags & MWMO_ALERTABLE != 0 }
 
 /// A count leaving no slot for the queue handle refuses the wait. # C: O(1)
 pub(crate) const fn count_admitted(count: u32) -> bool { count < MAXIMUM_WAIT_OBJECTS }

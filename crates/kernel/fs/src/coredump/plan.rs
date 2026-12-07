@@ -53,9 +53,9 @@ pub fn seg_prot(p: VmaProt) -> u32 {
     f
 }
 
-/// The object behind a mapping, as `NT_FILE` names it. A mapping with no
-/// directory entry behind it contributes no entry, which is why anonymous
-/// shared memory never appears in the table.
+/// The object behind a mapping, as `NT_FILE` names it. Every file-backed
+/// mapping with a path contributes, pseudo files included (shared-anonymous
+/// memory as `/dev/zero (deleted)`, SysV segments as `/SYSV<key> (deleted)`).
 fn planned_file(vma: &Vma, page_size: u64) -> Option<PlannedFile> {
     let VmaBacking::File { backing, off } = &vma.backing else { return None };
     let path = backing.map_path()?;

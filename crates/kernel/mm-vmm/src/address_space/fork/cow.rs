@@ -250,12 +250,17 @@ impl AddressSpace {
             // VMA range. Read-only File pages (.text/.rodata) stay
             // shared forever; writable File pages (.data) get the
             // same RO-remap + COW-on-first-write treatment as anon.
+            // A private mapping of shared kernel pages holds both kinds of
+            // leaf: the shared pages still mapped read-only and its own
+            // copies. The child inherits both, exactly as mapped; re-faulting
+            // from the backing would hand it the shared page in place of the
+            // parent's copy.
             let share_pages = matches!(
                 vma.backing,
                 VmaBacking::Anonymous
                 | VmaBacking::KernelBytes { .. }
                 | VmaBacking::File { .. }
-            );
+            ) || (matches!(vma.backing, VmaBacking::KernelPages { .. }) && vma.flags.contains(VmaFlags::PRIVATE));
             if !share_pages { continue; }
             let keeps_wp = crate::uffd::child_keeps_wp(
                 vma.flags & VmaFlags::UFFD_MASK,

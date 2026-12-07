@@ -84,6 +84,9 @@ pub const DRM_IOCTL_MODE_CLOSEFB:           u64 = 0xc00864d0;
 // Sync-object ioctls and wire structs (`47§19`) live in their own child.
 mod syncobj;
 pub use syncobj::*;
+// Vblank counter/event ioctls and wire structs (`47§11`).
+mod vblank;
+pub use vblank::*;
 
 // PRIME (DMA-BUF)
 pub const DRM_IOCTL_PRIME_HANDLE_TO_FD: u64 = 0xc00c642d;

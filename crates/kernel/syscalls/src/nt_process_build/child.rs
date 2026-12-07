@@ -119,6 +119,9 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
     ids.process.bind_process(&child.thread_group);
     ids.thread.bind_thread(&child);
     child.parent_tid.store(cur.tid, Ordering::Release);
+    if let Some(parent) = sched::live::current_arc() {
+        child.set_parent_weak(Some(Arc::downgrade(&parent)));
+    }
     child.exit_signal.store(sched::signum::Signum::Sigchld as u8, Ordering::Release);
     child.inherit_fs_context_from(cur, false);
     child.set_pgrp(cur.pgrp());

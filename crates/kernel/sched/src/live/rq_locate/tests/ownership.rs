@@ -232,7 +232,7 @@ fn queued_promotion_marks_remote_current_for_preemption() {
     change_class(&cpus, &wakee,
         SchedClass::Rt { prio: 99, policy: SchedPolicy::Fifo });
 
-    assert!(current.need_resched.load(Ordering::Acquire),
+    assert!(crate::preempt::resched::test_tsk_need_resched(&current),
         "promoting queued work above rq->curr did not request preemption");
 }
 
@@ -261,7 +261,7 @@ fn running_change_accounts_elapsed_time_before_reweighting() {
         "elapsed execution was not settled before the weight mutation");
     assert_eq!(current.sched.se.vruntime.load(Ordering::Acquire), 10,
         "elapsed execution was retroactively charged at the new weight");
-    assert!(current.need_resched.load(Ordering::Acquire));
+    assert!(crate::preempt::resched::test_tsk_need_resched(&current));
 }
 
 #[test]

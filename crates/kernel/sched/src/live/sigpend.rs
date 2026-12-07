@@ -58,6 +58,7 @@ pub fn zap_other_threads() {
             // event either.
             t.security.stop_pending.store(false, Ordering::Release);
             t.security.cont_pending.store(false, Ordering::Release);
+            crate::exit_to_user::set(&t, crate::exit_to_user::work::SIGPENDING);
             signal_wake_up(&t);
         }
     }
@@ -103,6 +104,7 @@ pub fn complete_signal(leader_tid: u32, sig: u32) -> bool {
         if sig == Signum::Sigkill as u32 {
             super::registry::wake_if_stopped(t, crate::jobctl::WakeKind::Kill);
         }
+        crate::exit_to_user::set(t, crate::exit_to_user::work::SIGPENDING);
         signal_wake_up(t);
         true
     };

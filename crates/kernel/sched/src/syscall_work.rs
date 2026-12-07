@@ -11,7 +11,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::Task;
 
 /// Linux `SYSCALL_WORK_SYSCALL_TRACEPOINT`.
-pub const TRACEPOINT: u32 = 1 << 0;
+pub const TRACEPOINT: u32 = 1 << 1;
+/// Linux `SYSCALL_WORK_SYSCALL_USER_DISPATCH`.
+pub const USER_DISPATCH: u32 = 1 << 5;
 
 /// Global registration state used only to reconcile tasks entering REG.
 /// The per-task word, not this global, is the syscall hot-path owner.
@@ -40,16 +42,37 @@ pub(crate) fn reconcile_new_task(task: &Task) {
 /// # C: O(1)
 #[inline]
 pub fn tracepoint_pending(task: Option<&Task>) -> bool {
-    task.map_or(false, |t| t.security.syscall_work.load(Ordering::Acquire) & TRACEPOINT != 0)
+    snapshot(task) & TRACEPOINT != 0
+}
+
+/// Does this task have syscall-user-dispatch entry/exit work enabled? # C: O(1)
+#[inline]
+pub fn user_dispatch_pending(task: Option<&Task>) -> bool {
+    snapshot(task) & USER_DISPATCH != 0
+}
+
+/// Snapshot the task's syscall work once at an entry or exit boundary. # C: O(1)
+#[inline(always)]
+pub fn snapshot(task: Option<&Task>) -> u32 {
+    task.map_or(0, |t| t.security.syscall_work.load(Ordering::Acquire))
 }
 
 /// Update one task's work word without disturbing future syscall-work bits.
 /// # C: O(1)
 pub(crate) fn set_task_tracepoint(task: &Task, active: bool) {
+    set(task, TRACEPOINT, active);
+}
+
+/// Publish syscall-user-dispatch activation with its semantic state. # C: O(1)
+pub fn set_user_dispatch(task: &Task, active: bool) {
+    set(task, USER_DISPATCH, active);
+}
+
+fn set(task: &Task, bit: u32, active: bool) {
     if active {
-        task.security.syscall_work.fetch_or(TRACEPOINT, Ordering::Release);
+        task.security.syscall_work.fetch_or(bit, Ordering::Release);
     } else {
-        task.security.syscall_work.fetch_and(!TRACEPOINT, Ordering::Release);
+        task.security.syscall_work.fetch_and(!bit, Ordering::Release);
     }
 }
 
@@ -57,4 +80,26 @@ pub(crate) fn set_task_tracepoint(task: &Task, active: bool) {
 /// syscall entry must use [`tracepoint_pending`] instead. # C: O(1)
 pub fn tracepoint_active() -> bool {
     TRACEPOINT_ACTIVE.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SchedClass;
+
+    #[test]
+    fn user_dispatch_and_tracepoint_own_distinct_linux_bits() {
+        let task = Task::new(0x1950, "syscall-work", SchedClass::Normal { weight: 1024 });
+        assert_eq!(TRACEPOINT, 1 << 1);
+        assert_eq!(USER_DISPATCH, 1 << 5);
+        assert_eq!(snapshot(Some(&task)), 0);
+        set_user_dispatch(&task, true);
+        assert_eq!(snapshot(Some(&task)), USER_DISPATCH);
+        set_task_tracepoint(&task, true);
+        assert_eq!(snapshot(Some(&task)), USER_DISPATCH | TRACEPOINT);
+        set_user_dispatch(&task, false);
+        assert_eq!(snapshot(Some(&task)), TRACEPOINT);
+        set_task_tracepoint(&task, false);
+        assert_eq!(snapshot(Some(&task)), 0);
+    }
 }

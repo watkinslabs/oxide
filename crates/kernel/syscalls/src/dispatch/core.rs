@@ -15,16 +15,16 @@ use super::route_c::dispatch_route_c;
 /// at the current task's syscall-work word and never enters the AtomicPtr hook
 /// wrapper. # C: O(1)
 #[inline]
-fn fire_sys_enter_if_armed(task: Option<&sched::Task>, nr: u32, args: &SyscallArgs) {
-    if !sched::syscall_work::tracepoint_pending(task) { return; }
+fn fire_sys_enter_if_armed(work: u32, nr: u32, args: &SyscallArgs) {
+    if work & sched::syscall_work::TRACEPOINT == 0 { return; }
     syscall::tracepoint::fire_sys_enter(nr, args);
 }
 
 /// Linux `syscall_exit_work` tracepoint leg. Re-read the task word at exit: an
 /// event may have been enabled or disabled while this syscall slept. # C: O(1)
 #[inline]
-fn fire_sys_exit_if_armed(task: Option<&sched::Task>, nr: u32, rv: i64, args: &SyscallArgs) {
-    if !sched::syscall_work::tracepoint_pending(task) { return; }
+fn fire_sys_exit_if_armed(work: u32, nr: u32, rv: i64, args: &SyscallArgs) {
+    if work & sched::syscall_work::TRACEPOINT == 0 { return; }
     syscall::tracepoint::fire_sys_exit(nr, rv, args);
 }
 
@@ -168,7 +168,6 @@ fn dispatch_routed_syscall(entry: (Option<u64>, u64), nr: u64, args: &SyscallArg
     if let Some(rv) = dispatch_route_a(nr, args) { return rv; }
     if let Some(rv) = dispatch_route_b(nr, args) { return rv; }
     if let Some(rv) = dispatch_route_c(nr, args) { return rv; }
-    if let Some(rv) = sched::cred::cred_dispatch(nr, args) { return rv; }
     if let Some(rv) = sched::timers::timer_dispatch(nr, args) { return rv; }
     if let Some(rv) = crate::perms::perms_dispatch(nr, args) { return rv; }
     if let Some(rv) = ::fs::keyring::keyring_dispatch(nr, args) { return rv; }
@@ -216,6 +215,7 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     debug_ssh! { crate::signal_trace::dispatch_entry(orig_nr, nr); }
     let args = SyscallArgs { a0, a1, a2, a3, a4, a5 };
     let is_nt_entry = crate::nt_dispatch::decode_entry(nr, args).is_some();
+    let entry_work = if is_nt_entry { 0 } else { sched::syscall_work::snapshot(dispatch_task) };
     #[cfg(feature = "debug-syscost")]
     drop(setup);
     #[cfg(feature = "debug-syscost")]
@@ -223,30 +223,6 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     let entry = if is_nt_entry {
         (None, nr)
     } else {
-    // Linux rseq syscall-entry work revokes a current slice grant before any
-    // tracer, filter, or syscall body can observe this kernel entry.
-    sched::rseq::slice_syscall_enter(nr);
-    if let Some(c) = dispatch_task {
-        c.note_syscall(nr as u32);
-        // Per-syscall checkpoint (state.md: stack-guard-wipe hunt) — `current_ref`
-        // alone only checks at scheduler-internal touchpoints (~a dozen call
-        // sites), giving a multi-second resolution window on when a hit
-        // actually happened. Every syscall entry, for every task, gives
-        // per-syscall resolution instead: a no-op when the guard is intact
-        // (the common case), and on a hit, bisects the wipe to "between this
-        // task's last two syscalls" rather than "somewhere in the last several
-        // seconds of boot".
-        c.debug_check_canary("syscall_entry");
-    }
-    #[cfg(feature = "debug-sshd")]
-    trace_sshd_listener_enter(nr, &args);
-    #[cfg(feature = "debug-swap")]
-    trace_swapon_process(b"enter", nr, None);
-    fire_sys_enter_if_armed(dispatch_task, nr as u32, &args);
-    debug_syscall! { sched::trace::entry(nr, a0, a1, a2, a3); }
-    debug_gnome_syscall! { sched::trace::entry(nr, a0, a1, a2, a3); }
-    #[cfg(feature = "debug-desktop")]
-    trace_mutter_syscall(b"enter", nr, a0, a1, a2, a3, a4, a5, None);
     // seccomp sees the syscall number AS THE CALLING ABI NUMBERS IT. This
     // dispatcher remaps aarch64's generic-ABI number onto the x86_64 numbering
     // it dispatches on (`aarch64_nr_to_x86` above), but that is an internal
@@ -260,18 +236,35 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // A dispatched call's ABI is whatever foreign personality the userspace
     // handler emulates, so neither a tracer nor a cBPF filter compiled for
     // THIS ABI may be shown its arguments.
-    if let Some(rv) = super::user_dispatch::user_dispatch_gate(orig_nr, a0) {
-        drop(process_irqs);
-        return rv;
+    let user_dispatch_rv = if entry_work & sched::syscall_work::USER_DISPATCH != 0 {
+        super::user_dispatch::user_dispatch_gate(dispatch_task, orig_nr, a0)
+    } else { None };
+    match user_dispatch_rv {
+        Some(rv) => (Some(rv), orig_nr),
+        None => {
+            // Linux rseq syscall-entry work revokes a current slice grant
+            // before ptrace, seccomp, or the syscall body can observe entry.
+            sched::rseq::slice_syscall_enter(nr);
+            if let Some(c) = dispatch_task {
+                c.note_syscall(nr as u32);
+                // Per-syscall checkpoint: a no-op unless the task's stack
+                // guard was hit since its previous kernel entry.
+                c.debug_check_canary("syscall_entry");
+            }
+            #[cfg(feature = "debug-sshd")]
+            trace_sshd_listener_enter(nr, &args);
+            #[cfg(feature = "debug-swap")]
+            trace_swapon_process(b"enter", nr, None);
+            debug_syscall! { sched::trace::entry(nr, a0, a1, a2, a3); }
+            debug_gnome_syscall! { sched::trace::entry(nr, a0, a1, a2, a3); }
+            #[cfg(feature = "debug-desktop")]
+            trace_mutter_syscall(b"enter", nr, a0, a1, a2, a3, a4, a5, None);
+            // The ptrace entry stop runs BEFORE seccomp, and the number is
+            // re-read afterwards so the filter judges a tracer's rewrite.
+            // Kept out of line so its locals do not deepen the ARM stack.
+            syscall_entry_work(dispatch_task, orig_nr, &args)
+        }
     }
-    // The ptrace entry stop runs BEFORE seccomp, and the number is re-read
-    // afterwards, so a tracer's rewrite is what the filter judges and what the
-    // dispatcher runs. The reverse order let a tracer substitute a call the
-    // filter had already approved under a different number.
-    // Kept in its own non-inlined frame: its locals would otherwise sum into
-    // this function's, which sits on the deepest aarch64 syscall chain the
-    // stack gate measures. The entry work is a shallow sibling of the routes.
-    syscall_entry_work(dispatch_task, orig_nr, &args)
     };
     #[cfg(feature = "debug-syscost")]
     drop(work);
@@ -279,6 +272,7 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     let nr = if entry.1 == orig_nr { nr } else { syscall::arm_abi::aarch64_nr_to_x86(entry.1) };
     #[cfg(not(target_arch = "aarch64"))]
     let nr = entry.1;
+    if entry.0.is_none() { fire_sys_enter_if_armed(entry_work, nr as u32, &args); }
     #[cfg(feature = "debug-syscost")]
     let __syscost = crate::syscost::start();
     #[cfg(feature = "debug-startlat")]
@@ -303,7 +297,10 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // runs once, at the final return, per docs/38 restart ABI.
     #[cfg(feature = "debug-syscall-return")]
     let return_task = sched::live::current();
-    if !is_nt_entry {
+    let exit_work = if is_nt_entry { 0 } else { sched::syscall_work::snapshot(dispatch_task) };
+    let user_dispatched = crate::dispatch_entry_order::user_dispatch_rolled_back(exit_work,
+        || super::user_dispatch::rolled_back_this_syscall(dispatch_task));
+    if !is_nt_entry && !user_dispatched {
     #[cfg(feature = "debug-syscall-return")]
     if let Some(task) = return_task {
         sched::diag::syscall_return_stage(task, sched::diag::SYSCALL_RETURN_STAGE_AFTER_DISPATCH);
@@ -314,7 +311,7 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     debug_gnome_syscall! { sched::trace::ret(nr, rv); }
     #[cfg(feature = "debug-desktop")]
     trace_mutter_syscall(b"exit", nr, a0, a1, a2, a3, a4, a5, Some(rv));
-    fire_sys_exit_if_armed(dispatch_task, nr as u32, rv, &args);
+    fire_sys_exit_if_armed(exit_work, nr as u32, rv, &args);
     debug_sched! {
         klog::write_raw(b"[INFO]  syscall: nr=");
         klog::write_hex_u64(nr);
@@ -348,12 +345,7 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     if let Some(task) = return_task {
         sched::diag::syscall_return_stage(task, sched::diag::SYSCALL_RETURN_STAGE_AFTER_RSEQ);
     }
-    // A syscall rolled back by user dispatch never reached the kernel's ABI,
-    // so its exit-side tracer work is skipped for the same reason the entry
-    // side was.
-    if !super::user_dispatch::rolled_back_this_syscall() {
-        ptrace_syscall_stop_if_armed(rv as u64, false);
-    }
+    ptrace_syscall_stop_if_armed(rv as u64, false);
     #[cfg(feature = "debug-syscall-return")]
     if let Some(task) = return_task {
         sched::diag::syscall_return_stage(task, sched::diag::SYSCALL_RETURN_STAGE_AFTER_PTRACE);

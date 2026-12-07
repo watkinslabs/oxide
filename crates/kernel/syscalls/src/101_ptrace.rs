@@ -184,6 +184,7 @@ fn resume(target: &Arc<sched::Task>, request: u64, data: u64) -> Result<(), Errn
 fn clear_trap_latch(target: &sched::Task) {
     let jc = target.security.jobctl.load(Ordering::Acquire);
     target.security.jobctl.store(sched::jobctl::resume_clears(jc), Ordering::Release);
+    sched::exit_to_user::reconcile_signal(target);
 }
 
 /// PTRACE_DETACH. Same `valid_signal` gate as resume, and the same

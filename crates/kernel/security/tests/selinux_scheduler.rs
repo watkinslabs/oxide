@@ -14,7 +14,7 @@ fn task(tid: u32) -> Task {
     let task = Task::new(tid, "selinux-scheduler-test", SchedClass::Normal { weight: 1024 });
     task.security.creds.cap_effective.store(0, Ordering::Release);
     task.security.creds.cap_permitted.store(0, Ordering::Release);
-    task.security.selinux_label.lock().sid = SID_USER;
+    task.security.update_selinux_label(|label| label.sid = SID_USER);
     task
 }
 

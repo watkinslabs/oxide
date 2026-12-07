@@ -110,15 +110,13 @@ fn native_section_object(call: NtCall) -> Option<NtObjectCall> {
 #[cfg(target_os = "oxide-kernel")]
 use crate::nt_section_image::SEC_IMAGE;
 #[cfg(target_os = "oxide-kernel")]
-const MEM_RESERVE: u32 = 0x2000;
-#[cfg(target_os = "oxide-kernel")]
-const MEM_COMMIT: u32 = 0x1000;
-#[cfg(target_os = "oxide-kernel")]
-const MEM_TOP_DOWN: u32 = 0x100000;
-#[cfg(target_os = "oxide-kernel")]
-const MEM_WRITE_WATCH: u32 = 0x00200000;
-#[cfg(target_os = "oxide-kernel")]
 const MEMORY_BASIC_INFORMATION_CLASS: u32 = 0;
+/// Flags the extended view unmap admits: the transient-boost hint and the
+/// placeholder-preserving bit.
+#[cfg(target_os = "oxide-kernel")]
+const UNMAP_VIEW_EX_FLAGS: u32 = MEM_UNMAP_WITH_TRANSIENT_BOOST | elf_load::nt_memory::MEM_PRESERVE_PLACEHOLDER;
+#[cfg(target_os = "oxide-kernel")]
+const MEM_UNMAP_WITH_TRANSIENT_BOOST: u32 = 0x0000_0001;
 #[cfg(target_os = "oxide-kernel")]
 const STATUS_SUCCESS: u64 = 0;
 #[cfg(target_os = "oxide-kernel")]
@@ -319,9 +317,9 @@ fn dispatch_service(call: NtCall) -> u64 {
     }
     if call.service == syscall::nt::NtService::NtFlushInstructionCache {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 != CURRENT_PROCESS { return STATUS_INVALID_PARAMETER; }
-        // x86 instruction and data caches are coherent; Wine likewise treats
-        // this operation as a successful no-op on x86/x86_64.
+        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+        // x86 instruction and data caches are coherent, so the flush is a
+        // successful no-op for every process handle, the caller's or another's.
         return STATUS_SUCCESS;
     }
     if call.service == syscall::nt::NtService::NtGetContextThread {
@@ -377,24 +375,6 @@ fn dispatch_service(call: NtCall) -> u64 {
     if call.service == syscall::nt::NtService::NtImpersonateAnonymousToken {
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        return STATUS_NOT_IMPLEMENTED;
-    }
-    if call.service == syscall::nt::NtService::NtLoadKey {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-        // Registry hive loading needs a typed request in the userspace
-        // registry owner; accepting the ABI without that transaction would
-        // discard the hive, so fail closed until that owner is added.
-        return STATUS_NOT_IMPLEMENTED;
-    }
-    if call.service == syscall::nt::NtService::NtSaveKey {
-        let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-        if !cur.is_nt_personality() || call.args.a0 == 0 || call.args.a1 == 0 {
-            return STATUS_INVALID_PARAMETER;
-        }
-        // A successful save requires the canonical registry-key owner to
-        // serialize its hive into the caller's writable VFS file. Neither
-        // handle can be interpreted safely by the current NT object layer.
         return STATUS_NOT_IMPLEMENTED;
     }
     if call.service == syscall::nt::NtService::NtSetInformationObject {
@@ -532,7 +512,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         }
         return STATUS_SUCCESS;
     }
-    if matches!(call.service, nt::NtService::MapViewOfSection | nt::NtService::NtMapViewOfSectionEx) {
+    let map_view_type = if matches!(call.service, nt::NtService::MapViewOfSection | nt::NtService::NtMapViewOfSectionEx) {
         // The allocation type is the ninth argument of the ten-argument form
         // and the sixth of the extended one. A frame word the caller never
         // wrote is not an argument, so an unreadable word reads as zero.
@@ -540,7 +520,9 @@ fn dispatch_service(call: NtCall) -> u64 {
         let raw = if extended { call.args.a5 }
             else { stack_argument(crate::nt_memory_args::MAP_VIEW_ALLOCATION_TYPE_ARG).unwrap_or(0) };
         if let Some(status) = crate::nt_memory_args::map_view_allocation_type_refusal(raw, extended) { return status; }
-    }
+        crate::nt_memory_args::allocation_type(raw)
+    } else { 0 };
+    let replace_placeholder = map_view_type & elf_load::nt_memory::request::MEM_REPLACE_PLACEHOLDER != 0;
     let object_call = if matches!(call.service, nt::NtService::CreateSection | nt::NtService::NtCreateSectionEx | nt::NtService::MapViewOfSection | nt::NtService::NtMapViewOfSectionEx) {
         native_section_object(call)
     } else { nt::decode_object(call).ok() };
@@ -637,21 +619,24 @@ fn dispatch_service(call: NtCall) -> u64 {
             }
             NtObjectCall::MapViewOfSection { section, process, base, zero_bits, offset, size, protect }
             | NtObjectCall::MapViewOfSectionNative { section, process, base, zero_bits, offset, size, protect } => {
-                if !crate::nt_process_handles::permits_current_process(process, &cur, crate::nt_process_handles::PROCESS_VM_OPERATION)
-                    || !elf_load::nt_memory::section_offset_admitted(offset) { return STATUS_INVALID_PARAMETER; }
-                if zero_bits > 21 && zero_bits < 32 { return STATUS_INVALID_PARAMETER; }
-                // SAFETY: the running NT task owns its current address-space
-                // slot for this syscall; the clone keeps the VMM state alive.
-                let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
+                // A view replacing a placeholder needs only page alignment.
+                let offset_admitted = if replace_placeholder { offset & (hal::PAGE_SIZE_BYTES - 1) == 0 } else { elf_load::nt_memory::section_offset_admitted(offset) };
+                if !offset_admitted || (zero_bits > 21 && zero_bits < 32) { return STATUS_INVALID_PARAMETER; }
+                // The view is placed in the process the handle names (`process_memory`).
+                let space = match crate::nt_process_handles::process_memory(process, &cur, crate::nt_process_policy::memory_service_access(false)) { Ok(space) => space, Err(status) => return status };
+                let mm = space.mm.clone();
                 let required_access = match crate::nt_section_image::map_view_access(protect) {
                     Ok(access) => access,
                     Err(status) => return status,
                 };
-                let Ok(protection) = elf_load::nt_memory::windows_protection(protect) else { return STATUS_INVALID_PARAMETER; };
+                let Ok(page_protection) = elf_load::nt_memory::PageProtection::from_word(protect) else { return STATUS_INVALID_PARAMETER; };
+                let protection = page_protection.prot;
                 let native = sched::nt_object::NtHandle::from_raw(section);
                 let object = match table.get_checked(native, Some(sched::nt_object::NtObjectType::Section), required_access) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
                 let Some(section) = object.section() else { return STATUS_INVALID_HANDLE; };
-                if elf_load::nt_memory::section_view_protection(section.protection(), protection).is_err() { return STATUS_INVALID_PARAMETER; }
+                // A write-copy view writes only its own copies: it needs read access.
+                let access = if page_protection.write_copy() { protection.difference(vmm::VmaProt::WRITE) } else { protection };
+                if elf_load::nt_memory::section_view_protection(section.protection(), access).is_err() { return STATUS_INVALID_PARAMETER; }
                 if offset >= section.size() as u64 { return STATUS_INVALID_PARAMETER; }
                 let requested = match uaccess::get_user_u64(base.as_u64()) { Ok(0) => None, Ok(raw) => hal::UserVirtAddr::new(raw), Err(_) => return STATUS_INVALID_PARAMETER };
                 // An image view is laid out section by section, so it owns the
@@ -667,10 +652,11 @@ fn dispatch_service(call: NtCall) -> u64 {
                         let _ = pmm::user_as::munmap_in(&mm, mapped, len);
                         return STATUS_INVALID_PARAMETER;
                     }
-                    if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::image_mapped(&task, &mm, mapped.as_u64(), section.file()); }
+                    if let Some(task) = space.event_task(&cur) { crate::nt_debug_object::image_mapped(&task, &mm, mapped.as_u64(), section.file()); }
                     return status;
                 }
-                if requested.map(|address| address.as_u64() & 0xffff != 0).unwrap_or(false) { return STATUS_MAPPED_ALIGNMENT; }
+                let base_mask = if replace_placeholder { hal::PAGE_SIZE_BYTES - 1 } else { elf_load::nt_memory::ALLOCATION_GRANULARITY - 1 };
+                if requested.map(|address| address.as_u64() & base_mask != 0).unwrap_or(false) { return STATUS_MAPPED_ALIGNMENT; }
                 if let Some(address) = requested {
                     let valid = if zero_bits == 0 { true }
                         else if zero_bits < 32 { address.as_u64() >> (32 - zero_bits) == 0 }
@@ -685,10 +671,18 @@ fn dispatch_service(call: NtCall) -> u64 {
                 // A view base the kernel chooses sits on the allocation
                 // granularity, like every other region it places.
                 let placement = match requested {
+                    Some(address) if replace_placeholder => {
+                        if let Err(refusal) = elf_load::nt_memory::placeholder::check_replace(&mm, address, requested_size as usize) {
+                            return crate::nt_memory_args::allocation_refusal_status(refusal);
+                        }
+                        vmm::MmapPlacement::ReplacePlaceholder(address)
+                    }
                     Some(address) => vmm::MmapPlacement::FixedNoReplace(address),
+                    None if replace_placeholder => return STATUS_INVALID_PARAMETER,
                     None => vmm::MmapPlacement::AdvisoryAligned { hint: None, align: elf_load::nt_memory::ALLOCATION_GRANULARITY },
                 };
-                let Some(source) = crate::nt_section_memory::view_source(&section, offset) else { return STATUS_INVALID_PARAMETER; };
+                let placeholder = if replace_placeholder { elf_load::nt_memory::placeholder::VIEW_PLACEHOLDER } else { vmm::VmaFlags::empty() };
+                let Some(source) = crate::nt_section_memory::view_source(&section, offset, page_protection.write_copy()) else { return STATUS_INVALID_PARAMETER; };
                 let (backing, sharing) = match source {
                     crate::nt_section_memory::ViewSource::File(file) => (vmm::VmaBacking::File {
                         backing: crate::mmap_file::InodeFileBacking::new(file, alloc::vec::Vec::new()), off: offset,
@@ -697,12 +691,12 @@ fn dispatch_service(call: NtCall) -> u64 {
                 };
                 // A view retains the section's mapping share claim (its file).
                 let mapped = match mm.mmap_with_may_at_file(placement, requested_size as usize, protection, protection,
-                    sharing | vmm::VmaFlags::NT_SECTION_VIEW, backing, section.view_file()) {
+                    sharing | vmm::VmaFlags::NT_SECTION_VIEW | placeholder, backing, section.view_file()) {
                     Ok(mapped) => mapped,
                     Err(vmm::MmapError::Exists) => return STATUS_CONFLICTING_ADDRESSES,
                     Err(vmm::MmapError::Vmm(_)) => return STATUS_NO_MEMORY,
                 };
-                if !mm.set_mapping_origin(mapped) {
+                if !mm.set_mapping_origin(mapped, page_protection.recorded()) {
                     let _ = elf_load::nt_unmap::unmap_range(&mm, mapped, requested_size as usize);
                     return STATUS_NO_MEMORY;
                 }
@@ -714,10 +708,8 @@ fn dispatch_service(call: NtCall) -> u64 {
                 STATUS_SUCCESS
             }
             NtObjectCall::UnmapViewOfSection { process, base } => {
-                if !crate::nt_process_handles::permits_current_process(process, &cur, crate::nt_process_handles::PROCESS_VM_OPERATION) { return STATUS_INVALID_PARAMETER; }
-                // SAFETY: the running NT task owns its current address-space
-                // slot for this syscall; the clone keeps the VMM state alive.
-                let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
+                let space = match crate::nt_process_handles::process_memory(process, &cur, crate::nt_process_policy::memory_service_access(false)) { Ok(space) => space, Err(status) => return status };
+                let mm = space.mm.clone();
                 let Some(base) = hal::UserVirtAddr::new(base) else { return STATUS_INVALID_PARAMETER; };
                 let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
                 if !vma.flags.contains(vmm::VmaFlags::NT_SECTION_VIEW) || vma.mapping_origin.is_none() { return STATUS_MEMORY_NOT_ALLOCATED; }
@@ -727,23 +719,26 @@ fn dispatch_service(call: NtCall) -> u64 {
                 // The extent no longer holds PE text; a record left behind
                 // would keep answering for whatever maps here next.
                 elf_load::pe_modules::unregister(mm.root_pa(), start.as_u64());
-                if image { if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
+                if image { if let Some(task) = space.event_task(&cur) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
                 STATUS_SUCCESS
             }
             NtObjectCall::UnmapViewOfSectionEx { process, base, flags } => {
-                if !crate::nt_process_handles::permits_current_process(process, &cur, crate::nt_process_handles::PROCESS_VM_OPERATION)
-                    || flags != 0 { return STATUS_INVALID_PARAMETER; }
-                let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
+                if flags & !UNMAP_VIEW_EX_FLAGS != 0 { return STATUS_INVALID_PARAMETER; }
+                let preserve = flags & elf_load::nt_memory::MEM_PRESERVE_PLACEHOLDER != 0;
+                let space = match crate::nt_process_handles::process_memory(process, &cur, crate::nt_process_policy::memory_service_access(false)) { Ok(space) => space, Err(status) => return status };
+                let mm = space.mm.clone();
                 let Some(base) = hal::UserVirtAddr::new(base) else { return STATUS_INVALID_PARAMETER; };
                 let Some(vma) = mm.find_vma(base) else { return STATUS_MEMORY_NOT_ALLOCATED; };
                 if !vma.flags.contains(vmm::VmaFlags::NT_SECTION_VIEW) || vma.mapping_origin.is_none() { return STATUS_MEMORY_NOT_ALLOCATED; }
                 let Ok((start, len)) = mm.mapping_origin_extent(vma.mapping_origin.unwrap()) else { return STATUS_MEMORY_NOT_ALLOCATED; };
+                if preserve && !elf_load::nt_memory::placeholder::view_preservable(vma.flags) { return STATUS_CONFLICTING_ADDRESSES; }
                 let image = vma.flags.contains(vmm::VmaFlags::NT_IMAGE_VIEW);
                 if elf_load::nt_unmap::unmap_range(&mm, start, len).is_err() { return STATUS_MEMORY_NOT_ALLOCATED; }
+                if preserve && elf_load::nt_memory::placeholder::restore_free(&mm, start, len).is_err() { return STATUS_NO_MEMORY; }
                 // The extent no longer holds PE text; a record left behind
                 // would keep answering for whatever maps here next.
                 elf_load::pe_modules::unregister(mm.root_pa(), start.as_u64());
-                if image { if let Some(task) = sched::registry::lookup(cur.tid) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
+                if image { if let Some(task) = space.event_task(&cur) { crate::nt_debug_object::report(&task, sched::nt_object::DebugData::UnloadDll { base: start.as_u64() }); } }
                 STATUS_SUCCESS
             }
             NtObjectCall::QuerySection { section, class, info, length, return_length } => {
@@ -808,6 +803,10 @@ fn dispatch_service(call: NtCall) -> u64 {
         let count = stack_argument(crate::nt_memory_args::ALLOCATE_EX_COUNT_ARG).unwrap_or(0);
         if !crate::nt_memory_args::extended_parameters_admitted(call.args.a5, count) { return STATUS_INVALID_PARAMETER; }
     }
+    let extended = call.service == nt::NtService::NtAllocateVirtualMemoryEx;
+    if call.service == nt::NtService::ProtectVirtualMemory {
+        if let Some(status) = crate::nt_memory_args::protect_old_protect_refusal(call.args.a4) { return status; }
+    }
     let call = match nt::decode_memory(call) {
         Ok(call) => call,
         Err(_) => return STATUS_INVALID_PARAMETER,
@@ -818,48 +817,38 @@ fn dispatch_service(call: NtCall) -> u64 {
         | NtMemoryCall::Flush { process, .. } | NtMemoryCall::Lock { process, .. }
         | NtMemoryCall::Unlock { process, .. } => *process,
     };
-    let required_access = match &call {
-        NtMemoryCall::Query { .. } => crate::nt_process_handles::PROCESS_QUERY_INFORMATION_ACCESS,
-        _ => crate::nt_process_handles::PROCESS_VM_OPERATION,
-    };
+    let required_access = crate::nt_process_policy::memory_service_access(matches!(call, NtMemoryCall::Query { .. }));
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
-    if !crate::nt_process_handles::permits_current_process(process, &cur, required_access) { return STATUS_INVALID_PARAMETER; }
-    // SAFETY: the running task is the sole mm mutator during its syscall;
-    // clone_mm pins the address space for the complete adapter operation.
-    let Some(mm) = (unsafe { cur.mm_ref() }).map(|mm| mm.clone()) else { return STATUS_INVALID_PARAMETER; };
+    // Every service acts on the address space the handle names, the
+    // caller's or another process's, through the same owner below.
+    let space = match crate::nt_process_handles::process_memory(process, &cur, required_access) { Ok(space) => space, Err(status) => return status };
+    // Locking marks resident frames through the running CPU's own tables,
+    // so it serves only the caller's address space (KI row: remote lock).
+    if space.remote.is_some() && matches!(call, NtMemoryCall::Lock { .. } | NtMemoryCall::Unlock { .. }) { return STATUS_INVALID_PARAMETER; }
+    let mm = space.mm;
     match call {
-        NtMemoryCall::Allocate { base, size, allocation_type, protect, .. } => {
-            let write_watch = allocation_type & MEM_WRITE_WATCH != 0;
-            let allocation_flags = allocation_type & !(MEM_TOP_DOWN | MEM_WRITE_WATCH);
-            let creates_region = allocation_flags == MEM_RESERVE | MEM_COMMIT
-                || allocation_flags == MEM_COMMIT
-                || allocation_flags == MEM_RESERVE;
-            if !creates_region { return STATUS_INVALID_PARAMETER; }
-            let size_ptr = size.as_u64();
-            let requested_base = match uaccess::get_user_u64(base.as_u64()) {
-                Ok(0) => None,
-                Ok(raw) => Some(raw),
-                Err(_) => return STATUS_INVALID_PARAMETER,
+        NtMemoryCall::Allocate { base, size, zero_bits, allocation_type, protect, .. } => {
+            let (base_ptr, size_ptr) = (base.as_u64(), size.as_u64());
+            let Ok(requested_base) = uaccess::get_user_u64(base_ptr) else { return STATUS_INVALID_PARAMETER; };
+            let Ok(requested_size) = uaccess::get_user_u64(size_ptr) else { return STATUS_INVALID_PARAMETER; };
+            let request = match elf_load::nt_memory::request::admit(zero_bits, requested_base, requested_size, allocation_type, protect, extended) {
+                Ok(request) => request,
+                Err(refusal) => return crate::nt_memory_args::admission_refusal_status(refusal),
             };
-            let requested_size = match uaccess::get_user_u64(size_ptr) { Ok(size) => size, Err(_) => return STATUS_INVALID_PARAMETER };
-            let reserving = allocation_flags & MEM_RESERVE != 0;
-            let (requested_base, size) = match elf_load::nt_memory::normalize_allocation_range(requested_base, requested_size, reserving) {
-                Ok(range) => range,
-                Err(_) => return STATUS_INVALID_PARAMETER,
+            let resetting = matches!(request.op, elf_load::nt_memory::request::AllocOp::Reset { .. });
+            let protection = if resetting { elf_load::nt_memory::PageProtection::from_prot(vmm::VmaProt::empty()) } else {
+                match elf_load::nt_memory::PageProtection::from_word(protect) { Ok(protection) => protection, Err(_) => return crate::nt_section_share::STATUS_INVALID_PAGE_PROTECTION }
             };
-            let protection = match elf_load::nt_memory::windows_protection(protect) { Ok(protection) => protection, Err(_) => return STATUS_INVALID_PARAMETER };
-            let allocation = match if allocation_flags == MEM_COMMIT {
-                elf_load::nt_memory::allocate_or_commit(&mm, requested_base, size, protection)
-            } else {
-                elf_load::nt_memory::allocate_with_write_watch(&mm, requested_base, size, protection, allocation_flags == (MEM_RESERVE | MEM_COMMIT), write_watch)
-            } {
+            let allocation = match elf_load::nt_memory::allocate_virtual(&mm, request, protection) {
                 Ok(allocation) => allocation,
                 Err(refusal) => return crate::nt_memory_args::allocation_refusal_status(refusal),
             };
-            if uaccess::put_user_u64(base.as_u64(), allocation.base.as_u64()).is_err()
+            if uaccess::put_user_u64(base_ptr, allocation.base.as_u64()).is_err()
                 || uaccess::put_user_u64(size_ptr, allocation.size as u64).is_err() {
-                let _ = elf_load::nt_memory::free(&mm, allocation);
+                // Only a region this call created is undone; a commit or reset
+                // changed pages of a region the caller already owned.
+                if matches!(request.op, elf_load::nt_memory::request::AllocOp::Region { .. }) { let _ = elf_load::nt_memory::free(&mm, allocation); }
                 return STATUS_INVALID_PARAMETER;
             }
             STATUS_SUCCESS
@@ -885,11 +874,22 @@ fn dispatch_service(call: NtCall) -> u64 {
                 Ok(range) => range,
                 Err(_) => return STATUS_INVALID_PARAMETER,
             };
-            let protection = match elf_load::nt_memory::windows_protection(protect) { Ok(protection) => protection, Err(_) => return STATUS_INVALID_PARAMETER };
-            let old = match elf_load::nt_memory::protect(&mm, base, size, protection) { Ok(old) => old, Err(_) => return STATUS_INVALID_PARAMETER };
+            let refused = |status: u64| {
+                // A refused change still reports no access as the old protection.
+                let _ = uaccess::put_user_u32(old_protect.as_u64(), elf_load::nt_memory::windows_protection_word(vmm::VmaProt::empty()));
+                status
+            };
+            let protection = match elf_load::nt_memory::PageProtection::from_word(protect) {
+                Ok(protection) => protection,
+                Err(_) => return refused(crate::nt_section_share::STATUS_INVALID_PAGE_PROTECTION),
+            };
+            let old = match elf_load::nt_memory::protect_virtual(&mm, base, size, protection) {
+                Ok(old) => old,
+                Err(refusal) => return refused(crate::nt_memory_args::protect_refusal_status(refusal)),
+            };
             if uaccess::put_user_u64(base_ptr, base.as_u64()).is_err()
                 || uaccess::put_user_u64(size_ptr, size as u64).is_err()
-                || uaccess::put_user_u32(old_protect.as_u64(), elf_load::nt_memory::windows_protection_word(old)).is_err() { return STATUS_INVALID_PARAMETER; }
+                || uaccess::put_user_u32(old_protect.as_u64(), old).is_err() { return STATUS_INVALID_PARAMETER; }
             STATUS_SUCCESS
         }
         NtMemoryCall::Query { process, address, info_class, info, info_size, return_length } => {

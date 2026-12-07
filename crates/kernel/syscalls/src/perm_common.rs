@@ -98,22 +98,28 @@ pub(crate) fn prlimit_perm_check(cur: &sched::Task, target: &sched::Task) -> boo
 /// and would otherwise pass an effective-set-only test, letting any user load
 /// kernel modules by first calling `unshare(CLONE_NEWUSER)`.
 /// # C: O(1)
+#[inline]
+fn capable_once(policy: impl FnOnce() -> bool, in_initial_userns: impl FnOnce() -> bool) -> bool {
+    policy() && in_initial_userns()
+}
+
 pub(crate) fn capable(cur: &sched::Task, cap: u32) -> bool {
     // A task with no published namespace set is in the initial namespace by
     // definition (the state of early boot, before the set exists) — the same
     // `is_none_or(is_initial)` reading `sched::live::in_initial_pid_namespace`
     // uses. Treating "no namespace yet" as "not initial" would deny PID 1 the
     // capability it demonstrably holds.
-    cur.has_cap(cap)
-        && selinux_runtime::check::capability(selinux_runtime::task::current_sid(), cap, true).is_ok()
-        && cur.namespace_owner(namespace_identity::NamespaceKind::User)
-              .is_none_or(|ns| ns.is_initial())
+    let guard = sync::rcu_read_lock();
+    let user_ns = cur.security.creds.user_namespace_rcu(&guard);
+    let initial = user_ns.is_initial();
+    let sid = cur.security.selinux_label_rcu(&guard).sid;
+    capable_once(|| cur.has_cap_in_admission(cap, initial, sid), || initial)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::sync::atomic::Ordering;
+    use core::{cell::Cell, sync::atomic::Ordering};
 
     fn task(tid: u32, uid: u32) -> sched::Task {
         let t = sched::Task::new(tid, "perm-test", sched::SchedClass::Normal { weight: 1024 });
@@ -132,6 +138,14 @@ mod tests {
 
     fn grant(t: &sched::Task, cap: u32) {
         t.security.creds.cap_effective.fetch_or(1u64 << cap, Ordering::Release);
+    }
+
+    #[test]
+    fn capable_evaluates_policy_once_and_then_initial_namespace_scope() {
+        let calls = Cell::new(0);
+        assert!(capable_once(|| { calls.set(calls.get() + 1); true }, || true));
+        assert_eq!(calls.get(), 1);
+        assert!(!capable_once(|| true, || false));
     }
 
     // --- sig_perm_check ---------------------------------------------

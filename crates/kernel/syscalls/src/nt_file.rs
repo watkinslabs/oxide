@@ -24,13 +24,11 @@ const STATUS_NOT_FOUND: u64 = 0xc000_0225;
 const STATUS_END_OF_FILE: u64 = 0xc000_0011;
 const FILE_READ_DATA: u32 = 0x0001;
 const FILE_WRITE_DATA: u32 = 0x0002;
-const FILE_LIST_DIRECTORY: u32 = 0x0001;
 const FILE_APPEND_DATA: u32 = 0x0004;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
 /// The reserved byte offset that asks a read or write to use the file's own
 /// position rather than an absolute one.
-const FILE_USE_FILE_POINTER_POSITION: i64 = -2;
 const MAX_NT_IO: usize = 16 * 1024 * 1024;
 const FILE_BASIC_INFORMATION: u32 = 4;
 const FILE_STANDARD_INFORMATION: u32 = 5;
@@ -53,7 +51,6 @@ const FILE_ATTRIBUTE_TAG_INFORMATION: u32 = 35;
 const FILE_PIPE_INFORMATION: u32 = 23;
 const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
-const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
 const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
@@ -71,8 +68,8 @@ pub fn dispatch(call: NtFileCall) -> u64 {
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     match call {
-        NtFileCall::QueryAttributes { attributes, information } => query_attributes(cur, attributes.as_u64(), information.as_u64()),
-        NtFileCall::QueryFullAttributes { attributes, information } => query_full_attributes(cur, attributes.as_u64(), information.as_u64()),
+        NtFileCall::QueryAttributes { attributes, information } => crate::nt_file_attributes::query(cur, attributes.as_u64(), information.as_u64(), false),
+        NtFileCall::QueryFullAttributes { attributes, information } => crate::nt_file_attributes::query(cur, attributes.as_u64(), information.as_u64(), true),
         NtFileCall::Create { request } => open_create(cur, request.as_u64()),
         NtFileCall::Open { request } => open_existing(cur, request.as_u64(), false),
         NtFileCall::Read { request } => io(cur, request.as_u64(), false),
@@ -102,6 +99,7 @@ pub fn dispatch_native(call: NtCall) -> Option<u64> {
     if let Some(result) = crate::nt_file_lock::dispatch_native(call) { return Some(result); }
     match call.service {
         NtService::NtCreateNamedPipeFile => Some(crate::nt_pipe::create(call)),
+        NtService::CreateMailslotFile => Some(crate::nt_mailslot::create(call)),
         NtService::FsControlFile => Some(native_fs_control(call)),
         NtService::CreateFile => Some(native_create(call)),
         NtService::OpenFile => Some(native_open(call)),
@@ -251,27 +249,32 @@ fn native_io(call: NtCall, write: bool) -> u64 {
     let Some(length) = crate::nt_dispatch::stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
     let Some(offset_ptr) = crate::nt_dispatch::stack_argument(7) else { return STATUS_INVALID_PARAMETER; };
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
-    let Some(request) = crate::nt_file_sig::file_io(args, length, offset_ptr) else { return STATUS_INVALID_PARAMETER; };
+    let Some(request) = crate::nt_file_sig::file_io(args, length, offset_ptr) else { return STATUS_ACCESS_VIOLATION; };
     let offset = if request.offset_ptr == 0 { None } else {
         let Ok(raw) = uaccess::get_user_u64(request.offset_ptr) else { return STATUS_ACCESS_VIOLATION; };
-        // An explicit byte offset of zero names the first byte of the file; only
-        // the reserved position value asks for the file's own pointer.
-        if raw as i64 == FILE_USE_FILE_POINTER_POSITION { None } else { Some(raw) }
+        Some(raw as i64)
     };
     let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2,
         apc_context: call.args.a3, io_status: request.io_status, buffer: request.buffer };
     native_io_values(cur, request.file, report, request.length, offset, write)
 }
 
+/// `offset`: the offset argument (`None`: no pointer). # C: O(length)
 fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report::IoReport,
-                    length: u32, offset: Option<u64>, write: bool) -> u64 {
+                    length: u32, offset: Option<i64>, write: bool) -> u64 {
     let (event, io_status, buffer) = (report.event, report.io_status, report.buffer);
-    let required = if write { FILE_WRITE_DATA } else { FILE_READ_DATA };
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
-    let object = match table.get_checked(native, None, required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+    // A write handle without write-data access may append.
+    let checked = if write {
+        table.get_checked(native, None, FILE_WRITE_DATA).map(|object| (object, false))
+            .or_else(|error| if u64::from(error.status()) == STATUS_ACCESS_DENIED {
+                table.get_checked(native, None, FILE_APPEND_DATA).map(|object| (object, true)) } else { Err(error) })
+    } else { table.get_checked(native, None, FILE_READ_DATA).map(|object| (object, false)) };
+    let (object, append) = match checked { Ok(found) => found, Err(error) => return u64::from(error.status()) };
     let event_status = validate_io_event(cur, event);
     if event_status != STATUS_SUCCESS { return event_status; }
+    if !write && !crate::nt_file_rw::writable(buffer, length) { return STATUS_ACCESS_VIOLATION; }
     if let Some(console) = object.condrv() {
         let reply = match crate::nt_condrv::file_io(cur, console, buffer, length, write) { Ok(reply) => reply, Err(status) => return status };
         let status = u64::from(reply.status);
@@ -282,38 +285,12 @@ fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report:
     if let Some(endpoint) = object.pipe_endpoint() {
         return crate::nt_pipe::io(cur, &object, &endpoint, report, length as usize, write);
     }
-    if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, offset, write); }
+    if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::io(cur, &object, &end, report, length as usize, write); }
+    let position = offset.filter(|at| *at != crate::nt_file_rw_policy::FILE_USE_FILE_POINTER_POSITION).map(|at| at as u64);
+    if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, position, write); }
     if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
-    let mut data = vec![0u8; length as usize];
-    let result = if write {
-        if uaccess::copy_from_user(&mut data, buffer).is_err() { return STATUS_ACCESS_VIOLATION; }
-        match offset { None => file.write(&data).map(|n| n as u64),
-            Some(at) => file.pwrite(&data, at as i64).map(|n| n as u64) }
-    } else {
-        let result = match offset { None => file.read(&mut data), Some(at) => file.pread(&mut data, at as i64) };
-        if let Ok(n) = result { if uaccess::copy_to_user(buffer, &data[..n]).is_err() { return STATUS_ACCESS_VIOLATION; } }
-        result.map(|n| n as u64)
-    };
-    let file_options = object.file_info().map_or(0, |info| info.options);
-    match result {
-        Ok(0) => {
-            write_io_status(io_status, STATUS_END_OF_FILE, 0);
-            post_completion(&object, io_status, STATUS_END_OF_FILE, 0); signal_io_event(cur, event);
-            crate::nt_file_async_policy::regular_file_return_status(file_options,
-                sched::nt_object::NtFileInfo::FD_TYPE_FILE, STATUS_END_OF_FILE, write)
-        }
-        Ok(bytes) => {
-            write_io_status(io_status, STATUS_SUCCESS, bytes);
-            post_completion(&object, io_status, STATUS_SUCCESS, bytes); signal_io_event(cur, event);
-            crate::nt_file_async_policy::regular_file_return_status(file_options,
-                sched::nt_object::NtFileInfo::FD_TYPE_FILE, STATUS_SUCCESS, write)
-        }
-        Err(error) => {
-            let status = crate::nt_file_policy::status_from_errno(-(error as i64));
-            write_io_status(io_status, status, 0); post_completion(&object, io_status, status, 0); signal_io_event(cur, event); status
-        }
-    }
+    crate::nt_file_rw::transfer(cur, &object, &file, report, length, offset, write, append)
 }
 
 /// The six register-or-frame argument slots of one native NT service call, in
@@ -358,7 +335,7 @@ fn native_query_directory(call: NtCall) -> u64 {
     }
     let Some(request) = crate::nt_file_sig::directory_enumeration(native_args(call), tail) else { return STATUS_INVALID_PARAMETER; };
     let Some(mask) = search_mask(request.mask) else { return STATUS_ACCESS_VIOLATION; };
-    query_directory_values(cur, request.directory, request.io_status, request.buffer,
+    crate::nt_dir_enum::query(cur, request.directory, request.io_status, request.buffer,
         request.length, request.class, (mask, request.single_entry, request.restart))
 }
 
@@ -370,34 +347,6 @@ fn search_mask(name: u64) -> Option<Option<alloc::vec::Vec<u16>>> {
     let mut bytes = vec![0u8; len];
     if len != 0 { uaccess::copy_from_user(&mut bytes, read_u64_at(name, record::NAME_BUFFER).ok()?).ok()?; }
     Some(Some(bytes.chunks_exact(2).map(|p| u16::from_ne_bytes([p[0], p[1]])).collect()))
-}
-
-fn query_attributes(cur: &sched::Task, attributes: u64, information: u64) -> u64 {
-    if attributes == 0 || information == 0 { return STATUS_ACCESS_VIOLATION; }
-    let table = cur.thread_group.nt_handles();
-    let Some(path) = object_path_with_root(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
-    let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
-        crate::nt_path::windows_lookup_flags());
-    let vp = match lookup { Ok(vp) => vp, Err(rv) => return lookup_failure_status(&path, rv) };
-    let file_type = vp.inode().file_type();
-    if file_type != vfs::FileType::Regular && file_type != vfs::FileType::Directory { return STATUS_INVALID_INFO_CLASS; }
-    let mut out = [0u8; crate::nt_file_info::BASIC_SIZE];
-    nt_stat(vp.inode()).put_basic(&mut out);
-    if uaccess::copy_to_user(information, &out).is_err() { STATUS_ACCESS_VIOLATION } else { STATUS_SUCCESS }
-}
-
-fn query_full_attributes(cur: &sched::Task, attributes: u64, information: u64) -> u64 {
-    if attributes == 0 || information == 0 { return STATUS_ACCESS_VIOLATION; }
-    let table = cur.thread_group.nt_handles();
-    let Some(path) = object_path_with_root(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
-    let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path,
-        crate::nt_path::windows_lookup_flags());
-    let vp = match lookup { Ok(vp) => vp, Err(rv) => return lookup_failure_status(&path, rv) };
-    let file_type = vp.inode().file_type();
-    if file_type != vfs::FileType::Regular && file_type != vfs::FileType::Directory { return STATUS_INVALID_INFO_CLASS; }
-    let mut out = [0u8; crate::nt_file_info::NETWORK_OPEN_SIZE];
-    nt_stat(vp.inode()).put_network_open(&mut out);
-    if uaccess::copy_to_user(information, &out).is_err() { STATUS_ACCESS_VIOLATION } else { STATUS_SUCCESS }
 }
 
 fn flush(cur: &sched::Task, handle: u32, io_status: u64) -> u64 {
@@ -433,7 +382,8 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
     let pipe = object.pipe_endpoint();
     let device = object.device_file().is_some();
     let cancelled = pipe.as_ref().is_some_and(|endpoint| crate::nt_pipe::cancel(cur, endpoint, ex, io))
-        || (device && crate::nt_driver_io::cancel(cur, &object, ex, io));
+        || (device && crate::nt_driver_io::cancel(cur, &object, ex, io))
+        || object.mailslot_end().is_some_and(|end| crate::nt_mailslot::cancel(cur, &end, ex, io));
     let directory_watch = crate::nt_directory_notify::cancel(cur, &object, ex, io);
     let registry_watch = object.kind() == sched::nt_object::NtObjectType::Key
         && crate::nt_registry::cancel(&object, cur.thread_group.leader_pid().tid, cur.tid, io);
@@ -444,19 +394,28 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
     status
 }
 
-fn cancel_synchronous(cur: &sched::Task, handle: u64, _io: Option<u64>, io_status: u64) -> u64 {
+/// `NtCancelSynchronousIoFile`: cancel the operations the thread `handle`
+/// names blocks on in this process (one status block or all); the status
+/// is also written to `io_status`. # C: O(N_objects × N_ops)
+fn cancel_synchronous(cur: &sched::Task, handle: u64, io: Option<u64>, io_status: u64) -> u64 {
     if io_status == 0 { return STATUS_ACCESS_VIOLATION; }
-    let table = cur.thread_group.nt_handles();
-    let valid = if handle == u64::MAX - 1 {
-        true
-    } else if handle <= u32::MAX as u64 {
-        let native = sched::nt_object::NtHandle::from_raw(handle as u32);
-        table.get(native, 0).map(|object| object.kind() == sched::nt_object::NtObjectType::Thread).unwrap_or(false)
-    } else { false };
-    if !valid { return STATUS_INVALID_HANDLE; }
-    if uaccess::put_user_u64(io_status, STATUS_NOT_FOUND).is_err() || put_io_status_information(io_status, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
-    STATUS_NOT_FOUND
+    let tid = if handle == u64::MAX - 1 { Ok(cur.tid) } else if handle > u32::MAX as u64 { Err(STATUS_INVALID_HANDLE) } else {
+        cur.thread_group.nt_handles().get_checked(sched::nt_object::NtHandle::from_raw(handle as u32), Some(sched::nt_object::NtObjectType::Thread), THREAD_TERMINATE)
+            .map_err(|error| u64::from(error.status()))
+            .and_then(|object| object.task().map(|task| task.tid).ok_or(STATUS_INVALID_HANDLE))
+    };
+    let status = match tid {
+        Err(status) => status,
+        Ok(tid) => {
+            let scope = sched::nt_object::IoCancel::Blocking { pid: cur.thread_group.leader_pid().tid, tid, io_status: io };
+            if cur.thread_group.cancel_nt_io(scope) { STATUS_SUCCESS } else { STATUS_NOT_FOUND }
+        }
+    };
+    if uaccess::put_user_u64(io_status, status).is_err() || put_io_status_information(io_status, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
+    status
 }
+/// `THREAD_TERMINATE`: the right a synchronous cancel needs on the thread.
+const THREAD_TERMINATE: u32 = 0x0001;
 
 fn read_u16(addr: u64) -> Result<u16, u64> { uaccess::get_user_u16(addr).map_err(|_| STATUS_INVALID_PARAMETER) }
 fn read_u16_at(addr: u64, offset: u64) -> Result<u16, u64> { read_u16(addr.checked_add(offset).ok_or(STATUS_INVALID_PARAMETER)?) }
@@ -550,20 +509,29 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
         if status != STATUS_SUCCESS { report_open_failure(owner, "<named-pipe>", status); }
         return inherit_on_success(cur, status, output, attrs);
     }
+    if let Some(status) = crate::nt_mailslot::open(cur, output, desired, attrs, sharing, disposition.rejects_existing()) { return inherit_on_success(cur, status, output, attrs); }
     if let Some(status) = crate::nt_condrv::open_at_root(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
+    // A by-id open's name is the binary id, not a path.
+    let by_id = options & crate::nt_file_name_syntax::FILE_OPEN_BY_FILE_ID != 0;
+    let syntax = match object_name(attrs).filter(|_| !by_id).map(|(root, raw)| (crate::nt_file_name_syntax::check(&raw, root != 0), raw)) {
+        Some((Err(status), raw)) => { report_open_failure(owner, &raw, status); return status; }
+        Some((Ok(syntax), _)) => syntax,
+        None => Default::default(),
+    };
     if let Some(status) = object_name(attrs).and_then(|(root, raw)| crate::nt_device_io::open_dos_device(cur, output,
         desired, sharing, options, disposition.rejects_existing(), attrs, root, &raw)) { return inherit_on_success(cur, status, output, attrs); }
     let Some(path) = object_path_with_root(attrs, &cur.thread_group.nt_handles()) else {
         report_open_failure(owner, "<undecodable-object-name>", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     };
+    let path = crate::nt_dir_enum::expand_aliases(cur, &path);
     if crate::nt_device_io::names_object(&path) {
         if let Some(status) = crate::nt_condrv::open_named(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
     }
     let device = crate::nt_device_io::device_named(attrs, &path, &cur.thread_group.nt_handles());
     let status = match device {
         Some(device) => crate::nt_device_io::open(cur, output, desired, sharing, options, disposition.rejects_existing(), device),
-        None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition),
+        None => open_path_resolved(cur, output, desired, &path, options, sharing, file_attributes, disposition, syntax),
     };
     if status != STATUS_SUCCESS { report_open_failure(owner, &path, status); }
     inherit_on_success(cur, status, output, attrs)
@@ -585,11 +553,12 @@ fn inherit_on_success(cur: &sched::Task, status: u64, output: u64, attrs: u64) -
 /// File open of a device backed by Unix path `path` (`\Device\Null`): the
 /// open is of that path, as an existing file. # C: O(path)
 pub(crate) fn open_unix_device(cur: &sched::Task, output: u64, desired: u32, path: &str, options: u32, sharing: u32) -> u64 {
-    open_path_resolved(cur, output, desired, path, options, sharing, 0, CreateDisposition::Open)
+    open_path_resolved(cur, output, desired, path, options, sharing, 0, CreateDisposition::Open, Default::default())
 }
 
 fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, options: u32,
-             sharing: u32, file_attributes: u32, disposition: CreateDisposition) -> u64 {
+             sharing: u32, file_attributes: u32, disposition: CreateDisposition,
+             syntax: crate::nt_file_name_syntax::NameSyntax) -> u64 {
     if sharing & !0x7 != 0 { return STATUS_INVALID_PARAMETER; }
     let delete = match crate::nt_file_policy::delete_on_close_admission(options, desired) {
         Some(delete) => delete,
@@ -645,6 +614,7 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
     // write access was asked for; the reference reaches the same result by
     // retrying the failed writable open.
     let is_directory = resolved.inode().file_type() == vfs::FileType::Directory;
+    if let Some(status) = crate::nt_file_status::trailing_separator_status(syntax.trailing_separator, options, is_directory) { return status; }
     // The directory options are answered from what the name turned out to be,
     // never from its spelling.
     if let Some(status) = crate::nt_file_status::directory_option_status(options, is_directory) { return status; }
@@ -688,6 +658,11 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
         return STATUS_INVALID_PARAMETER;
     }
     if let Some(rollback) = rollback { rollback.set_armed(false); }
+    if created {
+        let readonly = u32::from(resolved.inode().i_mode()) & 0o222 == 0;
+        let word = crate::nt_file_policy::created_attribute_word(file_attributes, is_directory, readonly);
+        if let Some(word) = vfs::WindowsFileAttributes::from_raw(word, is_directory) { resolved.inode().set_windows_attributes(word); }
+    }
     STATUS_SUCCESS
 }
 
@@ -698,46 +673,14 @@ fn io(cur: &sched::Task, addr: u64, write: bool) -> u64 {
             NtFileIoRequest { handle, event, io_status, buffer, length, offset },
         _ => return STATUS_INVALID_PARAMETER,
     };
-    if request.io_status == 0 || request.buffer == 0 || request.length as usize > MAX_NT_IO {
-        return STATUS_INVALID_PARAMETER;
-    }
-    let required = if write { FILE_WRITE_DATA } else { FILE_READ_DATA };
-    let native = sched::nt_object::NtHandle::from_raw(request.handle);
-    let table = cur.thread_group.nt_handles();
-    let object = match table.get_checked(native, None, required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
-    let event_status = validate_io_event(cur, request.event as u64);
-    if event_status != STATUS_SUCCESS { return event_status; }
-    let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
-    let mut data = vec![0u8; request.length as usize];
-    let result = if write {
-        if uaccess::copy_from_user(&mut data, request.buffer).is_err() { return STATUS_INVALID_PARAMETER; }
-        file.write(&data).map(|n| n as u64)
-    } else {
-        let result = if request.offset == 0 { file.read(&mut data) } else {
-            let Ok(offset) = read_u64(request.offset) else { return STATUS_INVALID_PARAMETER; };
-            file.pread(&mut data, offset as i64)
-        };
-        if let Ok(n) = result { if uaccess::copy_to_user(request.buffer, &data[..n]).is_err() { return STATUS_INVALID_PARAMETER; } }
-        result.map(|n| n as u64)
+    if request.io_status == 0 { return STATUS_ACCESS_VIOLATION; }
+    let offset = if request.offset == 0 { None } else {
+        let Ok(raw) = read_u64(request.offset) else { return STATUS_ACCESS_VIOLATION; };
+        Some(raw as i64)
     };
-    match result {
-        Ok(0) => {
-            write_io_status(request.io_status, STATUS_END_OF_FILE, 0);
-            post_completion(&object, request.io_status, STATUS_END_OF_FILE, 0); signal_io_event(cur, request.event as u64);
-            STATUS_END_OF_FILE
-        }
-        Ok(bytes) => {
-            write_io_status(request.io_status, STATUS_SUCCESS, bytes);
-            post_completion(&object, request.io_status, STATUS_SUCCESS, bytes); signal_io_event(cur, request.event as u64);
-            STATUS_SUCCESS
-        }
-        Err(error) => {
-            let status = crate::nt_file_policy::status_from_errno(-(error as i64));
-            write_io_status(request.io_status, status, 0);
-            post_completion(&object, request.io_status, status, 0); signal_io_event(cur, request.event as u64);
-            status
-        }
-    }
+    let report = crate::nt_io_report::IoReport { event: u64::from(request.event), apc: 0, apc_context: 0,
+        io_status: request.io_status, buffer: request.buffer };
+    native_io_values(cur, request.handle, report, request.length, offset, write)
 }
 
 pub(crate) fn write_io_status(addr: u64, status: u64, information: u64) {
@@ -788,24 +731,30 @@ fn query_information(cur: &sched::Task, addr: u64) -> u64 {
 
 fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
+    if class != crate::nt_file_name::UNIX_NAME_INFORMATION {
+        if let Some(status) = crate::nt_file_default_info::class_status(class) { write_io_status(io_status, u64::from(status), 0); return u64::from(status); }
+    }
+    if let Some(status) = crate::nt_file_default_info::pseudo_handle_status(handle) { return u64::from(status); }
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     if class == crate::nt_file_name::UNIX_NAME_INFORMATION { return crate::nt_file_name_vfs::query_unix_name(&table, native, io_status, information, length); }
     let object = match table.get_checked(native, None, 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.condrv().is_some() { return u64::from(crate::nt_condrv::file_information()); }
-    if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
-        let Some(endpoint) = object.pipe_endpoint() else { return STATUS_INVALID_PARAMETER; };
-        let needed = if class == FILE_PIPE_INFORMATION { 8 } else { 40 };
-        if (length as usize) < needed { return STATUS_INFO_LENGTH_MISMATCH; }
-        let out = match crate::nt_pipe::query(&endpoint, class == FILE_PIPE_LOCAL_INFORMATION) { Ok(out) => out, Err(status) => return u64::from(status) };
-        if uaccess::copy_to_user(information, &out).is_err() { return STATUS_ACCESS_VIOLATION; }
-        write_io_status(io_status, STATUS_SUCCESS, needed as u64);
-        return STATUS_SUCCESS;
-    }
+    if let Some(status) = crate::nt_pipe::default_information(&table, native, &object, class, information, length, io_status) { return status; }
+    if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::query_information(&end, class, information, length, io_status); }
     if let Some(endpoint) = object.pipe_endpoint() {
-        if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status) { return status; }
+        let read_attributes = table.get(native, crate::nt_pipe_info::FILE_READ_ATTRIBUTES).is_some();
+        if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status, read_attributes) { return status; }
+        return u64::from(crate::nt_file_default_info::STATUS_NOT_IMPLEMENTED);
     }
-    let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
+    if object.fs_device().is_some() { return u64::from(crate::nt_pipe_info::unanswered_status(class, length)); }
+    if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
+        // Another object with no file behind it is the wrong type; a file
+        // is not a pipe.
+        return if object.file().is_some() { STATUS_INVALID_PARAMETER } else { crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH };
+    }
+    // An object with no file behind it answers no file class.
+    let Some(file) = object.file() else { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; };
     if class == FILE_MODE_INFORMATION {
         if length < core::mem::size_of::<u32>() as u32 {
             write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
@@ -901,9 +850,11 @@ fn set_information(cur: &sched::Task, addr: u64) -> u64 {
 
 fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
+    if let Some(status) = crate::nt_file_default_info::pseudo_handle_status(handle) { return u64::from(status); }
     if let Some(status) = crate::nt_file_completion::set(&cur.thread_group.nt_handles(), handle, class, information, length, io_status) { return status; }
     if let Some(status) = crate::nt_file_disposition::set(cur, handle, class, information, length, io_status) { return status; }
     if length < 8 { return STATUS_INVALID_PARAMETER; }
+    if class == sched::nt_object::mailslot_uapi::FILE_MAILSLOT_SET_INFORMATION { return crate::nt_mailslot::set_information(cur, handle, information, io_status); }
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     let required = crate::nt_file_policy::set_information_access(class);
@@ -931,11 +882,18 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
             return STATUS_NOT_SUPPORTED;
         }
         let is_directory = file.inode().file_type() == vfs::FileType::Directory;
-        let Some(windows_attributes) = vfs::WindowsFileAttributes::from_raw(attributes, is_directory)
+        let Some(windows_attributes) = vfs::WindowsFileAttributes::from_raw(crate::nt_file_policy::basic_attribute_word(attributes, is_directory), is_directory)
             .or_else(|| (attributes == 0).then(|| vfs::WindowsFileAttributes::initial(is_directory, false))) else {
             return STATUS_INVALID_PARAMETER;
         };
-        if attributes != 0 { file.inode().set_windows_attributes(windows_attributes); }
+        if attributes != 0 {
+            file.inode().set_windows_attributes(windows_attributes);
+            // The read-only attribute is the file's write permission.
+            let stat = file.inode().getattr(&vfs::idmap::Idmap::identity());
+            let mode = crate::nt_file_policy::basic_attribute_mode(stat.mode as u32, attributes, is_directory, cur.umask() as u32);
+            let rv = crate::perms_common::do_chmod(&vfs::VfsPath::from_file(&file), mode as u16);
+            if rv < 0 { return crate::nt_file_policy::status_from_errno(rv); }
+        }
         let mut ia = vfs::Iattr { ctime: vfs::Timespec64::ZERO, ..Default::default() };
         if let Some(value) = crate::nt_file_policy::filetime_to_timespec(atime as i64) {
             ia.valid |= vfs::ATTR_ATIME | vfs::ATTR_ATIME_SET; ia.atime = value;
@@ -980,133 +938,7 @@ fn query_directory(cur: &sched::Task, addr: u64) -> u64 {
             (handle, io_status, information, length, class),
         _ => return STATUS_INVALID_PARAMETER,
     };
-    query_directory_values(cur, handle, io_status, information, length, class, (None, false, false))
-}
-
-/// `search` = (`FileName` filter, `ReturnSingleEntry`, `RestartScan`); the
-/// filter's lifetime is decided by `nt_dir_query::plan`.
-fn query_directory_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32,
-                          search: (Option<alloc::vec::Vec<u16>>, bool, bool)) -> u64 {
-    if io_status == 0 || information == 0 {
-        return STATUS_INVALID_PARAMETER;
-    }
-    let Some(layout) = crate::nt_file_policy::directory_info_layout(class) else { return STATUS_INVALID_INFO_CLASS; };
-    // FILE_NAMES_INFORMATION has a fixed 12-byte header.  NT validates the
-    // caller's buffer contract before touching the directory cursor; doing
-    // this here also prevents a zero-sized emitter from being mistaken for an
-    // exhausted directory.
-    if length < layout.header as u32 {
-        write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
-        return STATUS_INFO_LENGTH_MISMATCH;
-    }
-    let native = sched::nt_object::NtHandle::from_raw(handle);
-    let table = cur.thread_group.nt_handles();
-    let object = match table.get_checked(native, None, FILE_LIST_DIRECTORY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
-    let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
-    if file.inode().file_type() != vfs::FileType::Directory { return STATUS_INVALID_PARAMETER; }
-    let parent_ino = file.dentry().parent().and_then(|d| d.inode()).map(|i| i.ino())
-        .unwrap_or_else(|| file.inode().ino());
-    let plan = crate::nt_dir_query::plan(object.dir_query_mask(), search.0, search.2);
-    object.set_dir_query_mask(plan.mask.clone());
-    if plan.rewind { file.set_pos(0); }
-    let mut emitter = NameEmitter::new(length as usize, layout, plan.mask, search.1);
-    let (result, next_pos) = vfs::readdir_dots(file.as_ref(), file.inode().ino(), parent_ino,
-        file.pos(), &mut emitter);
-    if result.is_err() { return STATUS_INVALID_PARAMETER; }
-    if emitter.bytes.is_empty() {
-        // A directory with entries and a buffer too small for the first
-        // record is not exhausted.  Wine preserves the NT distinction here:
-        // callers grow the buffer on STATUS_BUFFER_TOO_SMALL, while
-        // STATUS_NO_MORE_FILES terminates enumeration.
-        if emitter.attempted {
-            write_io_status(io_status, STATUS_BUFFER_TOO_SMALL, 0);
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-        // Entries the filter rejected were consumed: the cursor moves past them.
-        file.set_pos(next_pos);
-        let status = crate::nt_dir_query::empty_status(plan.fresh);
-        write_io_status(io_status, status, 0);
-        return status;
-    }
-    file.set_pos(next_pos);
-    fill_directory_stats(file.as_ref(), &mut emitter);
-    if uaccess::copy_to_user(information, &emitter.bytes).is_err() {
-        return STATUS_INVALID_PARAMETER;
-    }
-    write_io_status(io_status, STATUS_SUCCESS, emitter.bytes.len() as u64);
-    STATUS_SUCCESS
-}
-
-struct NameEmitter {
-    bytes: alloc::vec::Vec<u8>,
-    capacity: usize,
-    last: Option<usize>,
-    attempted: bool,
-    layout: crate::nt_file_policy::DirectoryInfoLayout,
-    mask: Option<alloc::vec::Vec<u16>>,
-    single: bool,
-    /// (record offset, entry name) awaiting stat fields once the directory
-    /// walk has returned and released the directory.
-    pending: alloc::vec::Vec<(usize, String)>,
-}
-
-impl NameEmitter {
-    fn new(capacity: usize, layout: crate::nt_file_policy::DirectoryInfoLayout,
-           mask: Option<alloc::vec::Vec<u16>>, single: bool) -> Self {
-        Self { bytes: alloc::vec::Vec::new(), capacity, last: None, attempted: false, layout, mask, single,
-            pending: alloc::vec::Vec::new() }
-    }
-}
-
-impl vfs::DirEmit for NameEmitter {
-    fn emit(&mut self, name: &str, _ino: u64, _kind: vfs::FileType, _next_pos: u64) -> bool {
-        // A filtered-out entry is consumed; after a single requested entry the
-        // next one stays for the following query.
-        if !crate::nt_dir_query::admits(self.mask.as_deref(), name) { return true; }
-        if self.single && self.last.is_some() { return false; }
-        self.attempted = true;
-        let utf16: alloc::vec::Vec<u16> = name.encode_utf16().collect();
-        let Some(name_bytes) = utf16.len().checked_mul(2) else { return false; };
-        let Some(record_len) = self.layout.header.checked_add(name_bytes) else {
-            return false;
-        };
-        let Some(aligned) = record_len.checked_add(7).map(|value| value & !7) else { return false; };
-        let Some(remaining) = self.capacity.checked_sub(self.bytes.len()) else { return false; };
-        if aligned > remaining { return false; }
-        let offset = self.bytes.len();
-        if let Some(last) = self.last {
-            let delta = (offset - last) as u32;
-            self.bytes[last..last + 4].copy_from_slice(&delta.to_ne_bytes());
-        }
-        let Some(end) = offset.checked_add(aligned) else { return false; };
-        self.bytes.resize(end, 0);
-        self.bytes[offset + 4..offset + 8].copy_from_slice(&0u32.to_ne_bytes());
-        let name_length_end = self.layout.name_length + 4;
-        self.bytes[offset + self.layout.name_length..offset + name_length_end].copy_from_slice(&(name_bytes as u32).to_ne_bytes());
-        // Every class but FileNamesInformation carries the stat fields.
-        if self.layout.attributes.is_some() { self.pending.push((offset, String::from(name))); }
-        for (index, unit) in utf16.iter().enumerate() {
-            let start = offset + self.layout.name + index * 2;
-            self.bytes[start..start + 2].copy_from_slice(&unit.to_ne_bytes());
-        }
-        self.last = Some(offset);
-        true
-    }
-}
-
-/// Fill each emitted record's stat fields from its entry, stat'ed as an NT
-/// open of that name would be: a final symlink is followed, and a dangling
-/// one reports the link itself. # C: O(entries × dir-lookup)
-fn fill_directory_stats(dir: &vfs::File, emitter: &mut NameEmitter) {
-    let base = vfs::VfsPath::from_file(dir);
-    let dir_dev = vfs::generic_fillattr(dir.inode(), &vfs::IDENTITY).dev;
-    for (offset, name) in core::mem::take(&mut emitter.pending) {
-        let Ok(entry) = crate::pathresolve::resolve_entry(&base, &name, true)
-            .or_else(|_| crate::pathresolve::resolve_entry(&base, &name, false)) else { continue; };
-        let stat = vfs::generic_fillattr(entry.inode(), &vfs::IDENTITY);
-        crate::nt_file_info::NtFileStat::entry(&stat, entry.inode().windows_attributes().raw(), dir_dev)
-            .put_directory(&mut emitter.bytes[offset..], emitter.layout.file_id);
-    }
+    crate::nt_dir_enum::query(cur, handle, io_status, information, length, class, (None, false, false))
 }
 
 fn put_i64(out: &mut [u8], offset: usize, value: i64) {
@@ -1114,7 +946,7 @@ fn put_i64(out: &mut [u8], offset: usize, value: i64) {
 }
 
 /// The one stat source for every NT information record of `inode`. # C: O(1)
-fn nt_stat(inode: &vfs::Inode) -> crate::nt_file_info::NtFileStat {
+pub(crate) fn nt_stat(inode: &vfs::Inode) -> crate::nt_file_info::NtFileStat {
     crate::nt_file_info::NtFileStat::new(&vfs::generic_fillattr(inode, &vfs::IDENTITY), inode.windows_attributes().raw())
 }
 
@@ -1126,7 +958,7 @@ fn object_path(attrs: u64) -> Option<String> {
     crate::nt_path::normalize_absolute_path(&path)
 }
 
-fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHandleTable) -> Option<String> {
+pub(crate) fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHandleTable) -> Option<String> {
     if !crate::nt_object_name::attributes_declare_a_name(read_u32_at(attrs, crate::nt_object_name::ATTRIBUTES_LENGTH).ok()?) { return None; }
     let root = read_u64_at(attrs, crate::nt_object_name::ATTRIBUTES_ROOT_DIRECTORY).ok()?;
     let (_, raw) = object_name(attrs)?;
@@ -1141,7 +973,7 @@ fn object_path_with_root(attrs: u64, table: &sched::nt_object::NtHandleTable) ->
     crate::nt_path::resolve_object_path(Some(&base), &path)
 }
 
-fn object_name(attrs: u64) -> Option<(u64, String)> {
+pub(crate) fn object_name(attrs: u64) -> Option<(u64, String)> {
     use crate::nt_object_name as record;
     let name = read_u64_at(attrs, record::ATTRIBUTES_OBJECT_NAME).ok()?;
     if name == 0 { return None; }

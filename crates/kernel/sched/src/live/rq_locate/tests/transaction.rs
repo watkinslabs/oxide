@@ -150,7 +150,7 @@ fn pi_waiter_promotion_rekeys_real_rq_and_preempts_current() {
     assert_eq!(owner.sched_class(), rt(70));
     assert!(owner.on_rq.is_queued(Ordering::Acquire));
     assert!(owner.on_class_rq.load(Ordering::Acquire));
-    assert!(current.need_resched.load(Ordering::Acquire),
+    assert!(crate::preempt::resched::test_tsk_need_resched(&current),
         "PI promotion above current did not request preemption");
     assert_eq!(rq.inner.lock().peek_next_task().tid, owner.tid,
         "PI promotion changed scalar priority without moving the ready node");

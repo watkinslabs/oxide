@@ -61,3 +61,16 @@ fn an_unbounded_vertical_span_is_refused_rather_than_scanned() {
     let tall = [p(0, i32::MIN / 2), p(4, i32::MIN / 2), p(4, i32::MAX / 2), p(0, i32::MAX / 2), p(1, 0)];
     assert_eq!(poly_polygon_region(&tall, &[5], ALTERNATE), Err(GdiError::HandleLimit));
 }
+
+#[test]
+fn degenerate_and_overflowing_polygons_yield_empty_regions_not_failures() {
+    let zero = [p(0, 0); 3];
+    let mixed = [p(0, 0), p(0, 0), p(0, 0), p(6, 6), p(6, 6), p(6, 6)];
+    let line = [p(1, 0), p(11, 0), p(21, 0)];
+    assert!(poly_polygon_region(&zero, &[3], ALTERNATE).unwrap().is_empty());
+    assert!(poly_polygon_region(&line, &[3], ALTERNATE).unwrap().is_empty());
+    assert!(poly_polygon_region(&mixed, &[3, 3], ALTERNATE).unwrap().is_empty());
+    // Two edges each spanning half the coordinate range wrap the scanline sum.
+    let overflow = [p(0, 0), p(1, 0), p(0, i32::MIN)];
+    assert!(poly_polygon_region(&overflow, &[3], ALTERNATE).unwrap().is_empty());
+}

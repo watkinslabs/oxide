@@ -16,7 +16,7 @@ mod owner;
 use owner::new_entry;
 #[path = "nt_gdi/bitmap.rs"]
 mod bitmap;
-pub(crate) use bitmap::{caret_image_for_current, create_bitmap_for_current, create_pattern_brush_for_current, create_display_dc_for_current, copy_bitmap_for_current};
+pub(crate) use bitmap::{caret_image_for_current, create_bitmap_for_current, create_pattern_brush_for_current, create_dib_pattern_brush_for_current, create_display_dc_for_current, copy_bitmap_for_current};
 
 #[path = "nt_gdi/section.rs"]
 mod section;

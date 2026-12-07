@@ -226,7 +226,9 @@ pub fn acquire_mapping_ref(pa: u64) -> bool {
 /// Release one PMM page held solely by a movable kernel object such as a
 /// zsmalloc zspage. It has no user PTE mapping; its object reference is the
 /// canonical lifetime owner. # C: O(1) amortised
+#[track_caller]
 pub fn release_object_frame(pa: u64) {
+    crate::buddy::note_release(pa);
     // SAFETY: zsmalloc calls this only after its table no longer exposes the
     // frame and after its provider page lock has been released.
     unsafe { super::refs::dec_object_ref_and_maybe_free_frame(pa); }

@@ -5,6 +5,9 @@ use super::stock::{StockDescription, StockStyle};
 #[path = "brush/pattern.rs"]
 mod pattern;
 pub use pattern::{SharedDcColors, Fill, fill, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE};
+#[path = "brush/logical.rs"]
+mod logical;
+pub use logical::{LogBrush, LOGBRUSH_BYTES, BS_DIBPATTERN, BS_PATTERN, xrgb_colorref};
 
 pub const TYPE_BRUSH: u32 = 0x10_0000;
 const WHITE_BRUSH: u32 = 0;
@@ -15,12 +18,19 @@ const PATTERN_MASK: u8 = 0x0f;
 pub enum BrushStyle { Solid(u32), Hollow, Pattern, Hatch { style: u32, color: u32 } }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Brush { pub style: BrushStyle, pattern: Option<BitmapPattern>, deleted: bool }
+pub struct Brush { pub style: BrushStyle, pattern: Option<BitmapPattern>, log: LogBrush, deleted: bool }
 
 impl GdiManager {
     /// Store an XRGB solid brush in the process object owner. # C: O(1)
     pub fn create_solid_brush(&mut self, color: u32) -> Result<u32, GdiError> {
         self.create_brush(BrushStyle::Solid(color & RGB_MASK))
+    }
+
+    /// A solid brush keeps the COLORREF it was created with, high byte
+    /// included, for its logical record. # C: O(1)
+    pub fn create_solid_brush_colorref(&mut self, colorref: u32) -> Result<u32, GdiError> {
+        let style = BrushStyle::Solid(xrgb_colorref(colorref & RGB_MASK));
+        self.push_brush(Brush { style, pattern: None, log: LogBrush { style: logical::BS_SOLID, color: colorref, hatch: 0 }, deleted: false })
     }
 
     /// A hatch style past the last drawn one still names a brush inside the
@@ -44,15 +54,26 @@ impl GdiManager {
 
     /// Allocate a typed brush identity, never reusing a deleted slot. # C: O(1)
     pub fn create_brush(&mut self, style: BrushStyle) -> Result<u32, GdiError> {
-        self.push_brush(Brush { style, pattern: None, deleted: false })
+        self.push_brush(Brush { style, pattern: None, log: LogBrush::of_style(style), deleted: false })
     }
 
     /// A pattern brush copies the bitmap bits at creation; the source bitmap
     /// may be deleted immediately afterwards and the pattern still paints.
     /// # C: O(bitmaps + pattern pixels)
     pub fn create_pattern_brush(&mut self, bitmap: u32) -> Result<u32, GdiError> {
+        self.create_pattern_brush_log(bitmap, LogBrush { style: BS_PATTERN, color: 0, hatch: u64::from(bitmap) })
+    }
+
+    /// A DIB pattern brush realises its packed DIB through a transient bitmap;
+    /// its logical record names the caller's packed DIB, not that bitmap.
+    /// # C: O(bitmaps + pattern pixels)
+    pub fn create_dib_pattern_brush(&mut self, bitmap: u32, packed_dib: u64) -> Result<u32, GdiError> {
+        self.create_pattern_brush_log(bitmap, LogBrush { style: BS_DIBPATTERN, color: 0, hatch: packed_dib })
+    }
+
+    fn create_pattern_brush_log(&mut self, bitmap: u32, log: LogBrush) -> Result<u32, GdiError> {
         let pattern = self.bitmap_pattern(bitmap)?;
-        self.push_brush(Brush { style: BrushStyle::Pattern, pattern: Some(pattern), deleted: false })
+        self.push_brush(Brush { style: BrushStyle::Pattern, pattern: Some(pattern), log, deleted: false })
     }
 
     fn push_brush(&mut self, brush: Brush) -> Result<u32, GdiError> {

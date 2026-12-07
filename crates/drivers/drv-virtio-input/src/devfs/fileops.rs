@@ -46,6 +46,27 @@ impl EvdevFileOps {
     }
 }
 
+/// `[PL] KRD`: a reader took a keyboard key event (code, value) out of the
+/// evdev queue — the compositor's wake latency after `KEY`.
+#[cfg(feature = "debug-present-lat")]
+fn trace_keys(events: &[u8]) {
+    const TYPE_OFF: usize = 16;
+    const CODE_OFF: usize = 18;
+    const VALUE_OFF: usize = 20;
+    const MAX_KEY: u16 = 0x100;
+    if klog::latwin::active().is_none() { return; }
+    let comm = sched::live::current().map(|t| t.comm_bytes()).unwrap_or([0; 16]);
+    for ev in events.chunks_exact(INPUT_EVENT_BYTES) {
+        let ty = u16::from_le_bytes([ev[TYPE_OFF], ev[TYPE_OFF + 1]]);
+        let code = u16::from_le_bytes([ev[CODE_OFF], ev[CODE_OFF + 1]]);
+        let value = i32::from_le_bytes([ev[VALUE_OFF], ev[VALUE_OFF + 1], ev[VALUE_OFF + 2], ev[VALUE_OFF + 3]]);
+        if ty == input::EV_KEY && code < MAX_KEY { klog::latwin::emit(b"KRD", &comm, code as u64, value as u64); }
+    }
+}
+#[cfg(not(feature = "debug-present-lat"))]
+#[inline(always)]
+fn trace_keys(_events: &[u8]) {}
+
 impl FileOps for EvdevFileOps {
     fn read(&self, _inode: &Inode, _off: u64, _buf: &mut [u8]) -> KResult<usize> {
         Err(VfsError::Enodev)
@@ -59,7 +80,7 @@ impl FileOps for EvdevFileOps {
             if !opened.is_live() {
                 return Err(VfsError::Enodev);
             }
-            if let Some(len) = opened.try_pop_bytes(buf) { return Ok(len); }
+            if let Some(len) = opened.try_pop_bytes(buf) { trace_keys(&buf[..len]); return Ok(len); }
             if signal_pending() { return Err(VfsError::Eintr); }
             // SAFETY: process-context evdev read publishes the current task before scheduling.
             unsafe { opened.queue().waiters.prepare_to_wait_interruptible(); }
@@ -86,7 +107,9 @@ impl FileOps for EvdevFileOps {
         if !opened.is_live() {
             return Err(VfsError::Enodev);
         }
-        opened.try_pop_bytes(buf).ok_or(VfsError::Eagain)
+        let len = opened.try_pop_bytes(buf).ok_or(VfsError::Eagain)?;
+        trace_keys(&buf[..len]);
+        Ok(len)
     }
 
     fn write(&self, _inode: &Inode, _off: u64, _buf: &[u8]) -> KResult<usize> {

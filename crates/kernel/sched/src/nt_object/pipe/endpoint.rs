@@ -11,14 +11,11 @@ use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::instance::{NtPipeInstance, NtPipeLocalInfo, NtPipePeek, NtPipeSide};
-use super::io::{Issued, PipeOp};
+use super::io::{IoIssuer, Issued, PipeOp};
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] use super::io::Retirement;
 use super::super::IoCancel;
 use super::named::NtPipe;
 use super::uapi::{CLIENT_PROCESS_ID, FILE_SYNCHRONOUS_IO, FILE_SYNCHRONOUS_IO_ALERT, SERVER_PROCESS_ID, STATUS_ILLEGAL_FUNCTION, STATUS_INFO_LENGTH_MISMATCH, STATUS_NOT_SUPPORTED};
-
-/// How a synchronous issuer's wait for its operation ended.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Retirement { Retired, UserApc, Killed }
 
 pub struct NtPipeEndpoint {
     instance: Arc<NtPipeInstance>,
@@ -44,8 +41,6 @@ impl NtPipeEndpoint {
     pub fn side(&self) -> NtPipeSide { self.side }
     pub fn pipe(&self) -> &Arc<NtPipe> { self.instance.pipe() }
     pub fn instance(&self) -> &Arc<NtPipeInstance> { &self.instance }
-    /// Whether this handle's I/O completes before the service returns.
-    pub fn synchronous(&self) -> bool { self.options & FILE_SYNCHRONOUS_IO != 0 }
 
     pub fn read(&self, capacity: usize, op: PipeOp) -> Issued { self.instance.read(self.side, self.generation, capacity, op) }
     pub fn write(&self, data: Vec<u8>, op: PipeOp) -> Issued { self.instance.write(self.side, self.generation, data, op) }
@@ -74,8 +69,6 @@ impl NtPipeEndpoint {
         self.instance.cancel(self.side, self.generation, |op| cancel.matches(op.owner()))
     }
 
-    /// Retire one held operation as cancelled. # C: O(ops)
-    pub fn cancel_op(&self, id: u64) -> bool { self.instance.cancel(self.side, self.generation, |op| op.id() == id) }
 
     /// Record the process that opened this end. # C: O(1)
     pub fn set_process(&self, pid: u32) { self.instance.pids[self.side_index()].store(pid, Ordering::Release); }
@@ -102,29 +95,18 @@ impl NtPipeEndpoint {
         self.instance.set_modes(self.side, self.generation, read_mode, completion_mode)
     }
     pub fn local_information(&self) -> Result<NtPipeLocalInfo, u32> { self.instance.local_information(self.side, self.generation) }
+    /// Whether this is a client end its server has since disconnected. # C: O(1)
+    pub fn disconnected_client(&self) -> bool { self.side == NtPipeSide::Client && !self.instance.is_current(self.side, self.generation) }
+}
 
-    /// Whether a synchronous wait on this end is alertable. # C: O(1)
-    pub fn alertable(&self) -> bool { self.options & FILE_SYNCHRONOUS_IO_ALERT != 0 }
-
-    /// Block until `done` holds after an operation through this end retired,
-    /// or, on an alertable end (`apc`), until a user APC is queued: the
-    /// operation then stays pending and reports when it retires. Only a
-    /// fatal signal otherwise ends the wait. # Sleeps: yes
+impl IoIssuer for NtPipeEndpoint {
+    fn synchronous(&self) -> bool { self.options & FILE_SYNCHRONOUS_IO != 0 }
+    fn alertable(&self) -> bool { self.options & FILE_SYNCHRONOUS_IO_ALERT != 0 }
+    fn cancel_op(&self, id: u64) -> bool { self.instance.cancel(self.side, self.generation, |op| op.id() == id) }
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub unsafe fn wait_retired(&self, mut done: impl FnMut() -> bool, apc: Option<&crate::nt_apc::Queue>) -> Retirement {
-        let mut alerted = false;
-        // SAFETY: the caller is a native NT service in process context holding
-        // no pipe lock; retirement wakes the instance wait list after unlock.
-        let outcome = unsafe { crate::live::wait_event(&self.instance.waiters, crate::WaitState::Killable, 0, || 0, || {
-            if done() { return true; }
-            alerted = apc.is_some_and(|queue| queue.alertable_pending(timekeeper::monotonic_ns()));
-            alerted
-        }) };
-        match outcome {
-            crate::WaitOutcome::Ready if alerted && !done() => Retirement::UserApc,
-            crate::WaitOutcome::Ready => Retirement::Retired,
-            _ => Retirement::Killed,
-        }
+    unsafe fn wait_retired(&self, done: impl FnMut() -> bool, apc: Option<&crate::nt_apc::Queue>, deadline_ns: u64) -> Retirement {
+        // SAFETY: forwarded contract; retirement wakes the instance wait list after unlock.
+        unsafe { super::io::wait_retired_on(&self.instance.waiters, done, apc, deadline_ns) }
     }
 }
 

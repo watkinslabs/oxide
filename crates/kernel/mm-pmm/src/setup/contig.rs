@@ -169,6 +169,7 @@ pub fn free_contig_object(pa: u64, order: crate::Order) {
 /// # C: O(1) amortised (PMM buddy free).
 #[track_caller]
 pub unsafe fn free_one_frame(pa: u64) {
+    crate::buddy::note_release(pa);
     // debug-zerotrap: an armed sentinel frame being FREED while its owning
     // process still maps it is itself the bug — disarm (the poison/realloc
     // zeroing that follows is then legit) but leave a trace via trap(0-len).

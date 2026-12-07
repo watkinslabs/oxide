@@ -13,9 +13,7 @@ use vfs::{default_inode_ops, mk_mode, DirContext, FileOps, FileType, Inode, Inod
 const HOSTNAME_FILE_MODE: u16 = 0o644;
 const SELF_FD_DIR_MODE: u16 = 0o555;
 
-/// `/proc/self/maps` per `19§4`. Walks the current task's AddressSpace VMA
-/// tree and emits one line per VMA in `<start>-<end> <perms> <off> 00:00
-/// <ino> <path>` form. v1 path/offset/inode are stubs.
+/// `/proc/self/maps` per `19§4`: one `maps_line` per VMA of the current task.
 fn maps_body() -> Vec<u8> {
     let mut out = Vec::with_capacity(1024);
     let cur = match sched::live::current() {
@@ -27,50 +25,15 @@ fn maps_body() -> Vec<u8> {
         Some(m) => m.clone(),
         None => return out,
     };
-    let start_brk = mm.start_brk();
-    let brk = mm.brk();
-    let start_stack = mm.start_stack();
-    for vma in mm.snapshot_vmas() {
-        push_hex(&mut out, vma.start.as_u64());
-        out.push(b'-');
-        push_hex(&mut out, vma.end.as_u64());
-        out.push(b' ');
-        // perms: rwx + p/s (private/shared) per Linux man page.
-        let p = vma.prot;
-        out.push(if p.contains(vmm::VmaProt::READ) { b'r' } else { b'-' });
-        out.push(if p.contains(vmm::VmaProt::WRITE) { b'w' } else { b'-' });
-        out.push(if p.contains(vmm::VmaProt::EXEC) { b'x' } else { b'-' });
-        out.push(if vma.flags.contains(vmm::VmaFlags::SHARED) { b's' } else { b'p' });
-        push(&mut out, b" 00000000 00:00 0 ");
-        // Linux `get_vma_name` precedence, shared with the other maps
-        // renderer so the two cannot disagree: [heap], then [stack], then the
-        // name prctl(PR_SET_VMA_ANON_NAME) attached.
-        match crate::maps_name::tag_for(crate::maps_name::VmaFacts {
-            initial_heap: matches!(vma.backing, vmm::VmaBacking::Anonymous)
-                && crate::maps_name::is_initial_heap(
-                    vma.start.as_u64(), vma.end.as_u64(), start_brk, brk),
-            initial_stack: crate::maps_name::is_initial_stack(
-                vma.start.as_u64(), vma.end.as_u64(), start_stack),
-            has_anon_name: vma.anon_name.is_some(),
-        }) {
-            crate::maps_name::VmaTag::Heap => push(&mut out, b"[heap]"),
-            crate::maps_name::VmaTag::Stack => push(&mut out, b"[stack]"),
-            crate::maps_name::VmaTag::AnonName => {
-                push(&mut out, b"[anon:");
-                if let Some(name) = vma.anon_name.as_ref() { push(&mut out, name.as_bytes()); }
-                push(&mut out, b"]");
-            }
-            crate::maps_name::VmaTag::None => {}
-        }
-        out.push(b'\n');
-    }
+    let facts = crate::maps_line::MmFacts { start_brk: mm.start_brk(), brk: mm.brk(), start_stack: mm.start_stack() };
+    for vma in mm.snapshot_vmas() { crate::maps_line::render_vma(&mut out, &vma, facts); }
     out
 }
 
 /// `/proc/self/maps` inode. # C: O(1)
 pub fn make_proc_self_maps() -> InodeRef { crate::dyn_file::make_gen_file(crate::ids::SELF_MAPS, maps_body) }
 
-/// Append `n` as lowercase hex (no `0x`) to `v`. Shared by the self/ + pid maps inodes.
+/// Append `n` as lowercase hex (no `0x`) to `v`.
 /// # C: O(hex digits)
 pub(crate) fn push_hex(v: &mut Vec<u8>, mut n: u64) {
     if n == 0 {

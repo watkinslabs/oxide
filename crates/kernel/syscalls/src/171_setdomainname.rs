@@ -192,8 +192,10 @@ pub fn write_uts_name(args: &syscall::SyscallArgs, field: UtsField) -> i64 {
     // capability is required in the user namespace that OWNS the UTS namespace
     // being written, NOT merely present in the caller's effective set. Without
     // the scoping, a task that unshared a user namespace could rename the host.
-    let permitted = nscg::proc_ns::has_cap_for(&cur, &owner.owner_user_namespace(),
-        sched::cap::SYS_ADMIN);
+    let permitted = nscg::proc_ns::has_cap_for_equal_id(
+        &cur, owner.owner_user_namespace_id(), sched::cap::SYS_ADMIN)
+        .unwrap_or_else(|| nscg::proc_ns::has_cap_for(
+            &cur, &owner.owner_user_namespace(), sched::cap::SYS_ADMIN));
     let len = match crate::uts_policy::check_uts_set(args.a1, permitted) {
         Ok(len) => len,
         Err(e)  => return -(e.as_i32() as i64),

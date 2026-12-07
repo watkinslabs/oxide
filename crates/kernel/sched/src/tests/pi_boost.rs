@@ -233,7 +233,7 @@ fn donor_key_snapshot_does_not_settle_or_requeue_a_running_waiter() {
     assert_eq!(waiter.sched.se.exec_start.load(Ordering::Acquire), 1);
     assert_eq!(waiter.sched.se.sum_exec_runtime.load(Ordering::Acquire), 0,
         "a PI key read must not run sched_change accounting");
-    assert!(!waiter.need_resched.load(Ordering::Acquire));
+    assert!(!crate::preempt::resched::test_tsk_need_resched(&waiter));
 
     rq.current.store(core::ptr::null_mut(), Ordering::Release);
     waiter.on_cpu.store(false, Ordering::Release);

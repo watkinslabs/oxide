@@ -131,6 +131,20 @@ pub fn new_queue(ns: NamespaceId, key: i32, id: i32, seq: u16, msgflg: i32, cred
     })
 }
 
+/// Every live queue of `ns`, ascending by index (`/proc/sysvipc/msg`).
+/// # C: O(max_idx)
+/// # Lk: msg registry, then each queue's state, never both at once
+pub fn proc_rows(ns: NamespaceId) -> Vec<crate::sysv::proc_show::MsgRow> {
+    let queues = REG.lock().all(ns);
+    queues.iter().map(|q| {
+        let st = q.state.lock();
+        crate::sysv::proc_show::MsgRow {
+            perm: crate::sysv::proc_show::PermRow::of(&q.perm), cbytes: st.cbytes, qnum: st.qnum,
+            lspid: st.lspid, lrpid: st.lrpid, stime: st.stime, rtime: st.rtime, ctime: st.ctime,
+        }
+    }).collect()
+}
+
 /// The calling task's IPC namespace registry key. # C: O(1)
 pub fn current_ns() -> Result<NamespaceId, Errno> {
     crate::ipc_namespace::current_key().map_err(|_| Errno::Einval)

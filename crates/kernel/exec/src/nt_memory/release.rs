@@ -17,8 +17,8 @@
 //! |---|---|
 //! | `MEM_DECOMMIT` | range (size 0: whole allocation) becomes reserved, frames dropped |
 //! | `MEM_RELEASE` | range (size 0: whole allocation) unmapped; a remainder after it is re-based |
-//! | `MEM_RELEASE \| MEM_PRESERVE_PLACEHOLDER` | size 0: `InvalidParameter3`; else `ConflictingAddresses` (no placeholder allocations exist) |
-//! | `MEM_RELEASE \| MEM_COALESCE_PLACEHOLDERS` | size 0: `InvalidParameter3`; else `ConflictingAddresses` |
+//! | `MEM_RELEASE \| MEM_PRESERVE_PLACEHOLDER` | size 0: `InvalidParameter3`; not from a placeholder, or the whole of a free one: `ConflictingAddresses`; else the range becomes a free placeholder of its own, frames dropped, a remainder after it re-based |
+//! | `MEM_RELEASE \| MEM_COALESCE_PLACEHOLDERS` | size 0: `InvalidParameter3`; base not the allocation base, or not two or more free placeholders tiling the range exactly: `ConflictingAddresses`; else one placeholder based at base |
 //! | `MEM_COALESCE_PLACEHOLDERS` | `InvalidParameter4` |
 
 use hal::UserVirtAddr;
@@ -79,8 +79,25 @@ pub fn free_virtual(as_: &AddressSpace, addr: u64, size: u64, free_type: u32)
             }
             Ok((base, len))
         }
-        t if t == MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER || t == MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS => {
-            if size == 0 { Err(FreeRefusal::InvalidParameter3) } else { Err(FreeRefusal::ConflictingAddresses) }
+        t if t == MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER => {
+            if size == 0 { return Err(FreeRefusal::InvalidParameter3); }
+            let end = base.as_u64() + len as u64;
+            if !region.placeholder || (region.free_placeholder && base == region.start && end == region.end.as_u64()) {
+                return Err(FreeRefusal::ConflictingAddresses);
+            }
+            let end = UserVirtAddr::new(end).ok_or(FreeRefusal::InvalidParameter)?;
+            let noaccess = vmm::NtProtect::both(super::protection::PAGE_NOACCESS);
+            as_.nt_preserve_placeholder(base, end, region.end, noaccess).map_err(|_| FreeRefusal::ConflictingAddresses)?;
+            crate::nt_unmap::discard_range(as_, base, len).map_err(|_| FreeRefusal::InvalidParameter)?;
+            if region.write_watch { as_.unregister_write_watch(base.as_u64(), len); }
+            Ok((base, len))
+        }
+        t if t == MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS => {
+            if size == 0 { return Err(FreeRefusal::InvalidParameter3); }
+            if base != region.start { return Err(FreeRefusal::ConflictingAddresses); }
+            let end = base.as_u64().checked_add(len as u64).and_then(UserVirtAddr::new).ok_or(FreeRefusal::ConflictingAddresses)?;
+            as_.nt_coalesce_placeholders(base, end).map_err(|_| FreeRefusal::ConflictingAddresses)?;
+            Ok((base, len))
         }
         MEM_COALESCE_PLACEHOLDERS => Err(FreeRefusal::InvalidParameter4),
         _ => Err(FreeRefusal::InvalidParameter),

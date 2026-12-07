@@ -34,12 +34,30 @@ impl InodeFileBacking {
     }
 }
 
-/// Give shared-anonymous and SysV memory a single open file description at creation.
+/// Pseudo-file name of the shmem object a `MAP_SHARED|MAP_ANONYMOUS` mapping
+/// is built on; maps render it `/dev/zero (deleted)`.
+pub(crate) const SHARED_ANON_NAME: &str = "dev/zero";
+/// Pseudo-file name of the hugetlbfs object behind `MAP_HUGETLB|MAP_ANONYMOUS`;
+/// maps render it `/anon_hugepage (deleted)`.
+pub(crate) const ANON_HUGEPAGE_NAME: &str = "anon_hugepage";
+
+/// Give shared-anonymous and SysV memory a single open file description at
+/// creation, on an unhashed pseudo dentry called `name` (rendered
+/// `/<name> (deleted)`, like every never-linked pseudo file).
 /// # C: O(1)
-pub(crate) fn anonymous_file(created: vfs::InodeHold) -> vfs::FileRef {
+pub fn anonymous_file(created: vfs::InodeHold, name: &str) -> vfs::FileRef {
     let inode = created.inode();
-    let dentry = vfs::dcache::d_alloc_pseudo("anon", inode.clone(), &crate::anon_dname::MEMFD_OPS);
+    let dentry = vfs::dcache::d_alloc_pseudo(name, inode.clone(), &crate::anon_dname::MEMFD_OPS);
     vfs::File::new_anonymous(inode.clone(), dentry, vfs::OpenFlags::O_RDWR, sched::cred::current_vfs_file_cred())
+}
+
+/// Backing for an [`anonymous_file`]: its map path is the pseudo dentry's
+/// rendered name, which `/proc/<pid>/maps` and a core dump's file table show.
+/// # C: O(name.len())
+pub fn anonymous_backing(created: vfs::InodeHold, name: &str) -> Arc<InodeFileBacking> {
+    let file = anonymous_file(created, name);
+    let path = file.dentry().dentry_path(None).into_bytes();
+    InodeFileBacking::new(file, path)
 }
 
 const PAGE: usize = 4096;

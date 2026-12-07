@@ -25,6 +25,8 @@ mkdir -p "$out"
 xcc="${CC:-gcc}"
 xstrip="${STRIP:-strip}"
 arch="${1:-all}"
+tmp=""
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT HUP INT TERM
 
 common="-nostdlib -shared -fPIC -fno-stack-protector
         -Wl,--hash-style=sysv
@@ -94,33 +96,49 @@ validate() {
     test "$actual" = "$expected"
 }
 
+# Publish only when the ELF bytes changed. Replacing an identical include_bytes!
+# input dirties the syscalls crate and forces both fat-LTO kernel links again.
+publish() {
+    candidate="$1" destination="$2"
+    if [ -f "$destination" ] && cmp -s "$candidate" "$destination"; then
+        rm -f "$candidate"
+        echo "vdso: unchanged $(basename "$destination")"
+    else
+        mv -f "$candidate" "$destination"
+    fi
+}
+
 build_x86() {
     need "$xcc"; need "$xstrip"; need readelf
     echo "vdso: building vdso-x86_64.so"
+    tmp="$out/.vdso-x86_64.so.$$"
     "$xcc" $common -Wl,--version-script="$here/vdso-x86_64.map" \
         -Wl,-soname,linux-vdso.so.1 -Wl,--build-id=none \
-        -o "$out/vdso-x86_64.so" "$here/vdso-x86_64.S"
+        -o "$tmp" "$here/vdso-x86_64.S"
     "$xstrip" --strip-debug --remove-section=.comment --remove-section=.note \
-        "$out/vdso-x86_64.so"
-    validate "$out/vdso-x86_64.so" "Advanced Micro Devices X86-64" "LINUX_2.6" \
+        "$tmp"
+    validate "$tmp" "Advanced Micro Devices X86-64" "LINUX_2.6" \
         "$(printf '%s@@LINUX_2.6\n' __vdso_clock_getres __vdso_clock_gettime \
             __vdso_getcpu __vdso_gettimeofday __vdso_time \
             | sort)"
+    publish "$tmp" "$out/vdso-x86_64.so"
 }
 
 build_arm() {
     pick_arm
     need "$acc"; need "$astrip"; need readelf
     echo "vdso: building vdso-aarch64.so (aarch64-unknown-linux-gnu, $acc)"
+    tmp="$out/.vdso-aarch64.so.$$"
     "$acc" $aflags $common \
         -Wl,--version-script="$here/vdso-aarch64.map" \
         -Wl,-soname,linux-vdso.so.1 -Wl,--build-id=none \
-        -o "$out/vdso-aarch64.so" "$here/vdso-aarch64.S"
+        -o "$tmp" "$here/vdso-aarch64.S"
     "$astrip" --strip-debug --remove-section=.comment --remove-section=.note \
-        "$out/vdso-aarch64.so"
-    validate "$out/vdso-aarch64.so" "AArch64" "LINUX_2.6.39" \
+        "$tmp"
+    validate "$tmp" "AArch64" "LINUX_2.6.39" \
         "$(printf '%s@@LINUX_2.6.39\n' __kernel_clock_getres __kernel_clock_gettime \
             __kernel_gettimeofday __kernel_rt_sigreturn | sort)"
+    publish "$tmp" "$out/vdso-aarch64.so"
 }
 
 case "$arch" in

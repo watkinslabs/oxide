@@ -143,6 +143,19 @@ pub fn lookup_idx(ns: NamespaceId, idx: i32) -> Option<Arc<SemSet>> {
     REG.lock().ids.lookup_idx(ns, idx)
 }
 
+/// Every live set of `ns`, ascending by index (`/proc/sysvipc/sem`).
+/// # C: O(max_idx)
+/// # Lk: sem registry, then each set's state, never both at once
+pub fn proc_rows(ns: NamespaceId) -> Vec<crate::sysv::proc_show::SemRow> {
+    let sets = REG.lock().ids.all(ns);
+    sets.iter().map(|set| {
+        let (otime, ctime) = { let st = set.state.lock(); (st.otime, st.ctime) };
+        crate::sysv::proc_show::SemRow {
+            perm: crate::sysv::proc_show::PermRow::of(&set.perm), nsems: set.nsems as u64, otime, ctime,
+        }
+    }).collect()
+}
+
 /// `(ids.in_use, used_sems, max_idx)` for `SEM_INFO`. # C: O(1)
 pub fn info_counters(ns: NamespaceId) -> (usize, usize, i64) {
     let g = REG.lock();

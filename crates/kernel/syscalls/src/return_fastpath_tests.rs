@@ -10,9 +10,13 @@ fn production_syscall_return_has_no_timer_walk_or_ungated_diag_ring() {
 fn disabled_syscall_tracepoints_stop_at_the_per_task_work_test() {
     let dispatch = include_str!("dispatch/core.rs");
     assert!(dispatch.contains(
-        "if !sched::syscall_work::tracepoint_pending(task) { return; }\n    syscall::tracepoint::fire_sys_enter"));
+        "if work & sched::syscall_work::TRACEPOINT == 0 { return; }\n    syscall::tracepoint::fire_sys_enter"));
     assert!(dispatch.contains(
-        "if !sched::syscall_work::tracepoint_pending(task) { return; }\n    syscall::tracepoint::fire_sys_exit"));
+        "if work & sched::syscall_work::TRACEPOINT == 0 { return; }\n    syscall::tracepoint::fire_sys_exit"));
+    assert!(dispatch.contains(
+        "let entry_work = if is_nt_entry { 0 } else { sched::syscall_work::snapshot(dispatch_task) };"));
+    assert!(dispatch.contains(
+        "let exit_work = if is_nt_entry { 0 } else { sched::syscall_work::snapshot(dispatch_task) };"));
     assert_eq!(dispatch.matches("syscall::tracepoint::fire_sys_enter").count(), 1,
         "entry firing has no bypass around the work-bit owner");
     assert_eq!(dispatch.matches("syscall::tracepoint::fire_sys_exit").count(), 1,
@@ -56,8 +60,37 @@ fn syscall_process_irqs_close_before_return_work() {
     assert!(enable < route, "IRQs enabled before ordinary syscall work");
     assert!(route < close, "IRQs stay enabled through syscall work");
     assert!(close < exit, "IRQs masked before return-work flag checks");
-    assert!(dispatch.contains("drop(process_irqs);\n        return rv;"),
-        "early user-dispatch return closes the IRQ guard");
+    assert!(!dispatch.contains("drop(process_irqs);\n        return rv;"),
+        "user dispatch must retain the normal exit-to-user work loop");
+    assert!(dispatch.contains("Some(rv) => (Some(rv), orig_nr)"),
+        "a dispatched call skips its body through the ordinary skip outcome");
+    assert!(dispatch.contains("user_dispatch_rolled_back(exit_work,\n        || super::user_dispatch::rolled_back_this_syscall(dispatch_task))"),
+        "on_dispatch is consumed only under the task's syscall-work bit");
+}
+
+#[test]
+fn zero_return_work_never_calls_the_slow_executor() {
+    let source = include_str!("exit_to_user.rs");
+    let front = source.split("pub unsafe fn exit_to_user_mode_loop")
+        .nth(1).expect("inlined return-work front end")
+        .split("/// The out-of-line executor").next().expect("front-end boundary");
+    assert!(source.contains("#[inline(always)]\npub unsafe fn exit_to_user_mode_loop"),
+        "the one-word gate must inline into syscall/IRQ return callers");
+    let snapshot = front.find("sched::exit_to_user::snapshot").expect("one thread-flags read");
+    let zero = front.find("if w & work::MASK == 0 && !restart").expect("zero-work branch");
+    let slow = front.find("exit_to_user_mode_loop_slow").expect("cold executor call");
+    assert!(snapshot < zero && zero < slow, "read once, branch, then call only for work");
+    assert!(source.contains("#[inline(never)]\nunsafe fn exit_to_user_mode_loop_slow"),
+        "large work executor must stay out of ordinary syscall instruction cache");
+}
+
+#[test]
+fn shmget_name_allocation_is_owned_by_the_lazy_create_callback() {
+    let source = include_str!("029_shmget.rs");
+    let callback = source.find("|want| {").expect("lazy backing callback");
+    let name = source.find("segment_file_name(key)").expect("segment name construction");
+    assert!(callback < name,
+        "lookup and error paths must not allocate a name for a backing file they never create");
 }
 
 #[test]

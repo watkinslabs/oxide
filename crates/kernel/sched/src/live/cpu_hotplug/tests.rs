@@ -45,7 +45,7 @@ fn persistent_evacuation_moves_multiple_queued_and_targets_current() {
     assert_eq!(result, Evacuation { moved: 2, current_target: Some(TARGET) });
     assert_eq!(source.inner.lock().nr_running(), 0);
     assert_eq!(target.inner.lock().nr_running(), 2);
-    assert!(current.need_resched.load(Ordering::Acquire));
+    assert!(crate::preempt::resched::test_tsk_need_resched(&current));
 }
 
 #[test]

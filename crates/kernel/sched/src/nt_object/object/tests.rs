@@ -46,3 +46,23 @@ fn a_view_holds_the_section_mapping_claim_until_unmapped() {
     mm.munmap(base, 0x1000).unwrap();
     assert!(super::NtFileShare::claim(&file, FILE_WRITE_DATA, SHARE_READ).is_some(), "the last view released it");
 }
+
+/// A view of a pagefile-backed section keeps the section's pages alive after
+/// the section itself is gone: the store is released with the last view.
+#[test]
+fn a_view_keeps_a_pagefile_sections_pages_after_the_section_closes() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    struct Frames;
+    impl Drop for Frames { fn drop(&mut self) { RELEASED.store(true, Ordering::SeqCst); } }
+    let pages: alloc::sync::Arc<[u64]> = alloc::sync::Arc::from(alloc::vec![0x10_0000u64]);
+    let section = super::NtSection::new(0x1000, super::SectionMemory::new(pages.clone(), alloc::sync::Arc::new(Frames))).unwrap();
+    let mm = vmm::AddressSpace::new(0).unwrap();
+    let base = hal::UserVirtAddr::new(0x4300_0000).unwrap();
+    mm.mmap_with_may_at_file(vmm::MmapPlacement::FixedNoReplace(base), 0x1000, vmm::VmaProt::READ, vmm::VmaProt::READ,
+        vmm::VmaFlags::SHARED | vmm::VmaFlags::NT_SECTION_VIEW, vmm::VmaBacking::KernelPages { pages, off: 0 }, section.view_file()).unwrap();
+    drop(section);
+    assert!(!RELEASED.load(Ordering::SeqCst), "the view keeps the pages it maps");
+    mm.munmap(base, 0x1000).unwrap();
+    assert!(RELEASED.load(Ordering::SeqCst), "the last view released them");
+}

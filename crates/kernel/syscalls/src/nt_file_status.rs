@@ -97,9 +97,28 @@ pub(crate) const fn directory_option_status(options: u32, is_directory: bool) ->
     None
 }
 
+/// A name spelled with a trailing separator that opened a non-directory
+/// without `FILE_DIRECTORY_FILE` is malformed; with the option, the
+/// directory check answers. # C: O(1)
+pub(crate) const fn trailing_separator_status(trailing: bool, options: u32, is_directory: bool) -> Option<u64> {
+    if trailing && !is_directory && options & FILE_DIRECTORY_FILE == 0 { Some(crate::nt_file_name_syntax::STATUS_OBJECT_NAME_INVALID) } else { None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `kernel32.dll\` is malformed for a plain or non-directory open, a
+    /// directory-only open reports the type, and a directory accepts it.
+    #[test]
+    fn trailing_separator_refuses_a_non_directory() {
+        let invalid = Some(crate::nt_file_name_syntax::STATUS_OBJECT_NAME_INVALID);
+        assert_eq!(trailing_separator_status(true, FILE_NON_DIRECTORY_FILE, false), invalid);
+        assert_eq!(trailing_separator_status(true, 0, false), invalid);
+        assert_eq!(trailing_separator_status(true, FILE_DIRECTORY_FILE, false), None);
+        assert_eq!(trailing_separator_status(true, 0, true), None);
+        assert_eq!(trailing_separator_status(false, 0, false), None);
+    }
 
     /// A device link opens its device; a missing DOS-device name is a
     /// missing name, never a malformed one; another object is no file.

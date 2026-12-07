@@ -206,6 +206,9 @@ pub fn register_static_files() {
     // ~70 scattered imperative `register("/proc/sys/...")` calls.
     crate::ctl::register_sysctl_table(boot_id);
 
+    // /proc/sysvipc/{shm,sem,msg} — the SysV IPC census `ipcs` reads.
+    crate::sysvipc::register();
+
     // /proc/net/* — Linux networking surface. Entries with live kernel table
     // backing use procfs inodes, not static header snapshots.
     crate::reg::register("/proc/net/dev", crate::net::make_proc_net_dev());

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use super::*;
 use crate::nt_object::{DirWatch, DirWatchEnd, NtHandleTable, NtObjectType};
 
-fn owner(tid: u32, port_bound: bool) -> IoOwner { IoOwner { pid: 5, tid, io_status: 0x100, port_bound } }
+fn owner(tid: u32, port_bound: bool) -> IoOwner { IoOwner { pid: 5, tid, io_status: 0x100, port_bound, blocking: false } }
 
 #[test]
 fn a_thread_end_spares_port_only_operations() {
@@ -20,6 +20,17 @@ fn a_thread_end_spares_port_only_operations() {
     assert!(IoCancel::PortClose { pid: 5 }.matches(owner(8, true)));
     assert!(!IoCancel::PortClose { pid: 5 }.matches(owner(8, false)));
     assert!(!IoCancel::PortClose { pid: 6 }.matches(owner(8, true)));
+}
+
+#[test]
+fn a_synchronous_cancel_takes_only_the_threads_blocking_operations() {
+    let blocking = IoOwner { blocking: true, ..owner(9, false) };
+    let scope = |io_status| IoCancel::Blocking { pid: 5, tid: 9, io_status };
+    assert!(scope(None).matches(blocking));
+    assert!(scope(Some(0x100)).matches(blocking));
+    assert!(!scope(Some(0x200)).matches(blocking), "another status block");
+    assert!(!scope(None).matches(owner(9, false)), "an overlapped operation of the thread");
+    assert!(!IoCancel::Blocking { pid: 5, tid: 8, io_status: None }.matches(blocking), "another thread");
 }
 
 fn watch(log: &Arc<Mutex<Vec<u32>>>, port_bound: bool) -> DirWatch {

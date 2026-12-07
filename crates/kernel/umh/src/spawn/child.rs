@@ -54,8 +54,9 @@ pub fn start(info: &mut SubprocessInfo) -> Result<Arc<sched::Task>, i32> {
     initialize_fs(&fs);
     drop(fs);
     task.exit_signal.store(sched::Signum::Sigchld as u8, core::sync::atomic::Ordering::Release);
-    if let Some(worker) = sched::live::current() {
+    if let Some(worker) = sched::live::current_arc() {
         task.parent_tid.store(worker.tid, core::sync::atomic::Ordering::Release);
+        task.set_parent_weak(Some(Arc::downgrade(&worker)));
     }
 
     // The caller's customisation runs against a process that exists but has no

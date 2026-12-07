@@ -96,6 +96,9 @@ Render-node-allowed: `VERSION`, `GET_CAP`, `MODE_GETRESOURCES`, `MODE_GETCONNECT
 | `DRM_IOCTL_MODE_ATOMIC` | `0xc03864bc` | atomic commit: arrays of (object, property, value) tuples |
 | `DRM_IOCTL_MODE_CREATEPROPBLOB` | `0xc01064bd` | upload a blob (mode, gamma table, etc.) → blob_id |
 | `DRM_IOCTL_MODE_DESTROYPROPBLOB` | `0xc00464be` | release blob |
+| `DRM_IOCTL_WAIT_VBLANK` | `0xc018643a` | query / block until / queue `DRM_EVENT_VBLANK` at a vblank count (§11) |
+| `DRM_IOCTL_CRTC_GET_SEQUENCE` | `0xc018643b` | crtc's current vblank count + CLOCK_MONOTONIC ns (§11) |
+| `DRM_IOCTL_CRTC_QUEUE_SEQUENCE` | `0xc018643c` | queue `DRM_EVENT_CRTC_SEQUENCE` at a vblank count (§11) |
 
 ## 7 Capability flags (`DRM_CAP_*`)
 
@@ -168,6 +171,11 @@ Render-node-allowed: `VERSION`, `GET_CAP`, `MODE_GETRESOURCES`, `MODE_GETCONNECT
    };
    ```
 4. `read(/dev/dri/card0)` returns events FIFO; `poll(POLLIN)` blocks/wakes on event presence.
+5. Vblank source: per-CRTC counter ticking every mode frame duration (`htotal*vtotal/clock`) while the CRTC scans out; enable bumps the count by 1, disable freezes it. Timestamps are CLOCK_MONOTONIC.
+6. Every commit on an active CRTC completes at the next vblank; its flip event carries that vblank's count + timestamp. CRTC off: event sent at once with the frozen count. Disable sends armed events with the frozen count.
+7. Nonblocking commit / `PAGE_FLIP` while the previous commit is pending → `EBUSY`; blocking commit waits for the previous, then its own vblank. `PAGE_FLIP` with no bound primary fb → `EBUSY`.
+8. Plane `IN_FENCE_FD`: -1 = none; else a sync_file fd (`EINVAL` otherwise, or a second in-fence on one plane); the plane is not reprogrammed before it signals.
+9. Event space 4096 B per file (queued + armed); a reservation past it → `ENOMEM`.
 
 ## 12 EDID + connector properties
 

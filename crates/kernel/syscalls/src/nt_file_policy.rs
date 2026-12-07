@@ -100,6 +100,10 @@ pub(crate) const fn file_mode_from_options(options: u32) -> u32 {
         | FILE_SYNCHRONOUS_IO_NONALERT)
 }
 
+/// Byte offsets of one directory record class. `ea_size` carries the
+/// reparse tag in the non-extended classes; `reparse_tag` is the extended
+/// classes' own field; `short_name` is the alias length byte, the alias
+/// follows two bytes later.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DirectoryInfoLayout {
     pub(crate) header: usize,
@@ -108,29 +112,37 @@ pub(crate) struct DirectoryInfoLayout {
     pub(crate) attributes: Option<usize>,
     pub(crate) ea_size: Option<usize>,
     pub(crate) file_id: Option<usize>,
+    pub(crate) short_name: Option<usize>,
+    pub(crate) reparse_tag: Option<usize>,
+}
+
+const fn dir_layout(header: usize, ea_size: Option<usize>, file_id: Option<usize>, short_name: Option<usize>) -> DirectoryInfoLayout {
+    DirectoryInfoLayout { header, name_length: 60, name: header, attributes: Some(56), ea_size, file_id, short_name, reparse_tag: None }
 }
 
 /// Select the NT directory record layout consumed by the VFS emitter. # C: O(1)
 pub(crate) const fn directory_info_layout(class: u32) -> Option<DirectoryInfoLayout> {
     match class {
-        FILE_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 64, name_length: 60, name: 64,
-            attributes: Some(56), ea_size: None, file_id: None }),
-        FILE_FULL_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 68, name_length: 60, name: 68,
-            attributes: Some(56), ea_size: Some(64), file_id: None }),
-        FILE_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 94, name_length: 60, name: 94,
-            attributes: Some(56), ea_size: Some(64), file_id: None }),
+        FILE_DIRECTORY_INFORMATION => Some(dir_layout(64, None, None, None)),
+        FILE_FULL_DIRECTORY_INFORMATION => Some(dir_layout(68, Some(64), None, None)),
+        FILE_BOTH_DIRECTORY_INFORMATION => Some(dir_layout(94, Some(64), None, Some(68))),
         FILE_NAMES_INFORMATION => Some(DirectoryInfoLayout { header: 12, name_length: 8, name: 12,
-            attributes: None, ea_size: None, file_id: None }),
-        FILE_ID_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 104, name_length: 60, name: 104,
-            attributes: Some(56), ea_size: Some(64), file_id: Some(96) }),
-        FILE_ID_FULL_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 80, name_length: 60, name: 80,
-            attributes: Some(56), ea_size: Some(64), file_id: Some(72) }),
-        FILE_ID_GLOBAL_TX_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 92, name_length: 60, name: 92,
-            attributes: Some(56), ea_size: None, file_id: Some(64) }),
-        FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 114, name_length: 60, name: 114,
-            attributes: Some(56), ea_size: Some(64), file_id: Some(72) }),
+            attributes: None, ea_size: None, file_id: None, short_name: None, reparse_tag: None }),
+        FILE_ID_BOTH_DIRECTORY_INFORMATION => Some(dir_layout(104, Some(64), Some(96), Some(68))),
+        FILE_ID_FULL_DIRECTORY_INFORMATION => Some(dir_layout(80, Some(64), Some(72), None)),
+        FILE_ID_GLOBAL_TX_DIRECTORY_INFORMATION => Some(dir_layout(92, None, Some(64), None)),
+        FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { reparse_tag: Some(68), ..dir_layout(114, None, Some(72), Some(88)) }),
         _ => None,
     }
+}
+
+/// Attributes a create records beyond the type and write permission: the
+/// hidden and system bits it was asked for.
+const CREATE_KEPT_ATTRIBUTES: u32 = vfs::FILE_ATTRIBUTE_HIDDEN | vfs::FILE_ATTRIBUTE_SYSTEM;
+
+/// Windows attribute word of a newly created file. # C: O(1)
+pub(crate) const fn created_attribute_word(file_attributes: u32, directory: bool, readonly: bool) -> u32 {
+    vfs::WindowsFileAttributes::initial(directory, readonly).raw() | (file_attributes & CREATE_KEPT_ATTRIBUTES)
 }
 
 /// NT creation time uses the VFS birth time when the owner stores one. A VFS
@@ -230,11 +242,12 @@ pub(crate) const fn delete_on_close_read_only(may_create: bool, mode: u32) -> bo
 
 /// Handle access `NtSetInformationFile` demands for one information class.
 /// Moving the file pointer needs no right at all: a handle opened for reading
-/// alone seeks with `SetFilePointerEx`. Renaming and disposition are delete
-/// operations; pipe modes are attributes. # C: O(1)
+/// alone seeks with `SetFilePointerEx`. Basic information needs none either:
+/// `SetFileAttributesW` opens with `SYNCHRONIZE` alone. Renaming and
+/// disposition are delete operations; pipe modes are attributes. # C: O(1)
 pub(crate) const fn set_information_access(class: u32) -> u32 {
     match class {
-        SET_INFO_BASIC => SET_ACCESS_WRITE_ATTRIBUTES,
+        SET_INFO_BASIC => 0,
         // Judged per end by `pipe_information_access` once the end is known.
         SET_INFO_PIPE => 0,
         SET_INFO_RENAME | SET_INFO_DISPOSITION | SET_INFO_RENAME_EX | SET_INFO_DISPOSITION_EX => SET_ACCESS_DELETE,
@@ -244,6 +257,35 @@ pub(crate) const fn set_information_access(class: u32) -> u32 {
         _ => SET_ACCESS_WRITE_DATA,
     }
 }
+/// The attribute word a `FileBasicInformation` set stores, as the
+/// reference derives a file's attributes: a file is always archive, a
+/// directory always a directory; read-only holds for a file only; hidden and
+/// system are kept; every other bit (`FILE_ATTRIBUTE_NORMAL`, `TEMPORARY`,
+/// ...) is dropped, so no value is refused. 0 leaves the attributes
+/// unchanged. # C: O(1)
+pub(crate) const fn basic_attribute_word(raw: u32, is_directory: bool) -> u32 {
+    if raw == 0 { return 0; }
+    let kept = raw & (ATTRIBUTE_HIDDEN | ATTRIBUTE_SYSTEM);
+    if is_directory { ATTRIBUTE_DIRECTORY | kept } else { ATTRIBUTE_ARCHIVE | kept | (raw & ATTRIBUTE_READONLY) }
+}
+/// The permission bits a `FileBasicInformation` set leaves on the file, as
+/// the reference derives them: read-only clears every write bit of a file
+/// (a directory keeps its mode); otherwise the owner may read and write, and
+/// write follows read for group and others, within the umask. # C: O(1)
+pub(crate) const fn basic_attribute_mode(mode: u32, attributes: u32, is_directory: bool, umask: u32) -> u32 {
+    let perm = mode & 0o7777;
+    if attributes & ATTRIBUTE_READONLY != 0 {
+        if is_directory { perm } else { perm & !0o222 }
+    } else {
+        perm | ((0o600 | ((perm & 0o044) >> 1)) & !umask)
+    }
+}
+const ATTRIBUTE_READONLY: u32 = 0x0001;
+const ATTRIBUTE_HIDDEN: u32 = 0x0002;
+const ATTRIBUTE_SYSTEM: u32 = 0x0004;
+const ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+const ATTRIBUTE_ARCHIVE: u32 = 0x0020;
+
 /// Handle access `FilePipeInformation` demands of one pipe end: the server
 /// end's modes are its attributes; a client end sets its own read and
 /// completion modes with any handle. # C: O(1)
@@ -368,7 +410,7 @@ mod tests {
         const READ_ONLY: u32 = 0x0012_0089;
         assert_eq!(set_information_access(14), 0, "position");
         assert_eq!(READ_ONLY & set_information_access(14), set_information_access(14));
-        assert_eq!(set_information_access(4), 0x0100, "basic");
+        assert_eq!(set_information_access(4), 0, "basic: SetFileAttributesW holds SYNCHRONIZE alone");
         assert_eq!(set_information_access(23), 0, "pipe: judged per end");
         assert_eq!(pipe_information_access(true), 0x0100, "pipe server end");
         assert_eq!(pipe_information_access(false), 0, "pipe client end");
@@ -377,6 +419,26 @@ mod tests {
         assert_eq!(set_information_access(20), 0x0002, "end of file");
         assert_eq!(set_information_access(19), 0x0002, "allocation");
         assert_ne!(READ_ONLY & set_information_access(20), set_information_access(20));
+    }
+
+    #[test]
+    fn basic_attributes_set_the_mode_as_the_reference_does() {
+        assert_eq!(basic_attribute_mode(0o100644, 0x01, false, 0o022), 0o444, "read-only clears every write bit");
+        assert_eq!(basic_attribute_mode(0o040755, 0x01, true, 0o022), 0o755, "a directory keeps its mode");
+        assert_eq!(basic_attribute_mode(0o100444, 0x80, false, 0o022), 0o644, "writable within the umask");
+        assert_eq!(basic_attribute_mode(0o100444, 0x80, false, 0o002), 0o664, "write follows read for the group");
+        assert_eq!(basic_attribute_mode(0o100400, 0x20, false, 0o022), 0o600);
+    }
+
+    #[test]
+    fn basic_attributes_drop_what_the_inode_word_does_not_carry() {
+        assert_eq!(basic_attribute_word(0x80, false), 0x20, "FILE_ATTRIBUTE_NORMAL alone: an archive file");
+        assert_eq!(basic_attribute_word(0x81, false), 0x21, "NORMAL with READONLY");
+        assert_eq!(basic_attribute_word(0x81, true), 0x10, "a directory is never read-only");
+        assert_eq!(basic_attribute_word(0x10 | 0x02, false), 0x22, "the directory bit follows the type");
+        assert_eq!(basic_attribute_word(0x06, true), 0x16, "hidden and system are kept");
+        assert_eq!(basic_attribute_word(0, false), 0, "zero changes nothing");
+        assert_eq!(basic_attribute_word(0x100, false), 0x20, "TEMPORARY is not stored");
     }
 
     #[test]
@@ -479,6 +541,17 @@ mod tests {
         let stat = vfs::Kstat { mode: 0o100_444, mtime: vfs::Timespec64::from_secs(22),
             ctime: vfs::Timespec64::from_secs(99), ..Default::default() };
         assert_eq!(creation_time(&stat), vfs::Timespec64::from_secs(22));
+    }
+
+    /// A create keeps hidden and system; read-only follows the mode and
+    /// other bits are not recorded.
+    #[test]
+    fn created_files_keep_hidden_and_system() {
+        use vfs::{FILE_ATTRIBUTE_ARCHIVE as A, FILE_ATTRIBUTE_DIRECTORY as D, FILE_ATTRIBUTE_HIDDEN as H, FILE_ATTRIBUTE_SYSTEM as S};
+        assert_eq!(created_attribute_word(H, false, false), A | H);
+        assert_eq!(created_attribute_word(S | 0x80, false, false), A | S);
+        assert_eq!(created_attribute_word(H, true, false), D | H);
+        assert_eq!(created_attribute_word(0x80, false, true), A | FILE_ATTRIBUTE_READONLY);
     }
 
     #[test]

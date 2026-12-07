@@ -54,3 +54,12 @@ fn a_truncated_argument_list_decodes_nothing_rather_than_reading_past_its_end() 
     assert_eq!(decode(ROUND_RECT, &[7, 1, 2, 30, 40]), None);
     assert_eq!(route(0x1234, &[7], |_| 1), None);
 }
+
+#[test]
+fn the_region_form_reads_its_fill_mode_where_the_others_read_a_device_context() {
+    let args = [2, 0x7fff_0000_1000, 0x7fff_0000_2000, 3, u64::from(ipc::win32_gdi::POLY_POLYGON_RGN)];
+    assert_eq!(decode(POLY_POLY_DRAW, &args), Some(Call::PolygonRegion { mode: 2, points: 0x7fff_0000_1000,
+        counts: 0x7fff_0000_2000, runs: 3 }));
+    let draw = [0x0001_0040, 0x1000, 0x2000, 1, u64::from(ipc::win32_gdi::POLY_POLYGON)];
+    assert!(matches!(decode(POLY_POLY_DRAW, &draw), Some(Call::PolyPolyDraw { dc: 0x0001_0040, .. })));
+}

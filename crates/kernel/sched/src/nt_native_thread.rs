@@ -65,6 +65,30 @@ pub struct Child {
     pub system: bool,
 }
 
+/// The stack a thread's exit releases. The TEB's deallocation-stack word
+/// names it, and a fiber switch moves that word to the running fiber's stack:
+/// a thread that exits while running a fiber releases that fiber's stack and
+/// leaves its own to the fiber still owning it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExitStack {
+    /// The stack the thread was created with: `[stack, stack + size)`.
+    Created { stack: u64, size: u64 },
+    /// The allocation based at the address the TEB names.
+    Allocation(u64),
+    /// The TEB names no stack.
+    None,
+}
+
+impl Child {
+    /// Which stack an exit releases, given the TEB's deallocation-stack word.
+    /// # C: O(1)
+    pub fn exit_stack(&self, deallocation: u64) -> ExitStack {
+        if deallocation == 0 { return ExitStack::None; }
+        if deallocation >= self.stack && deallocation - self.stack < self.size { ExitStack::Created { stack: self.stack, size: self.size } }
+        else { ExitStack::Allocation(deallocation) }
+    }
+}
+
 pub struct State {
     pub generation: u64, pub request: Option<Request>, pub child: Option<Child>,
     /// Architecture syscall frame saved at native ENTER, never a second task context.

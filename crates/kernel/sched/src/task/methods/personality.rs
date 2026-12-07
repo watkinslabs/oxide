@@ -7,6 +7,7 @@ impl Task {
     /// # C: O(1)
     pub fn set_nt_personality(&self, enabled: bool) {
         self.security.nt_personality.store(enabled, Ordering::Release);
+        crate::exit_to_user::assign(self, crate::exit_to_user::work::NT, enabled);
     }
 
     /// Read the execution personality selected for this task.

@@ -61,10 +61,10 @@ fn execute(ordinal: u64, call: Call) -> u64 {
             Ok(handle) => match publish_new(handle, |state| state.delete_object(handle)) {
                 Ok(()) => u64::from(handle), Err(_) => 0 },
         },
-        Call::ExtCreatePen { style, width, brush_style, color, style_count, style_bits } => {
+        Call::ExtCreatePen { style, width, brush_style, color: colorref, client_hatch, style_count, style_bits } => {
             let Some(entries) = read_style_entries(style_bits, style_count) else { return 0; };
-            let Ok(color) = syscall::nt_gdi_client::colorref_to_xrgb(color) else { return 0; };
-            match with_state(|state| state.create_ext_pen(style, width, brush_style, color, &entries)) {
+            let Ok(color) = syscall::nt_gdi_client::colorref_to_xrgb(colorref) else { return 0; };
+            match with_state(|state| state.create_ext_pen_logged(style, width, brush_style, color, &entries, colorref, client_hatch)) {
                 Err(_) => failure(ordinal),
                 Ok(handle) => match publish_new(handle, |state| state.delete_pen(handle)) {
                     Ok(()) => u64::from(handle), Err(_) => 0 },

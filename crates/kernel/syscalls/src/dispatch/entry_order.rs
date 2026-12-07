@@ -56,5 +56,13 @@ where F: FnOnce(u64) -> Option<u64>
     }
 }
 
+/// Consume the user-dispatch rollback latch only when the exit work snapshot
+/// says that facility is active. # C: O(1)
+pub fn user_dispatch_rolled_back<F>(work: u32, take: F) -> bool
+where F: FnOnce() -> bool
+{
+    work & sched::syscall_work::USER_DISPATCH != 0 && take()
+}
+
 #[cfg(test)]
 #[path = "entry_order/tests.rs"] mod tests;

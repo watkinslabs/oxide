@@ -5,13 +5,18 @@ use super::*;
 const UNICODE_STRING_MAXIMUM: u64 = 2;
 const UNICODE_STRING_BUFFER: u64 = 8;
 
-/// Write one atom's name into a caller's `UNICODE_STRING`, answering the units
-/// written. # C: O(N_atoms + N_name)
-pub(crate) fn atom_name(atom: u16, string: u64, maximum_bytes: i32) -> u64 {
-    if string == 0 { return 0; }
-    let Ok(capacity) = uaccess::get_user_u16(string + UNICODE_STRING_MAXIMUM) else { return 0; };
-    let Ok(buffer) = uaccess::get_user_u64(string + UNICODE_STRING_BUFFER) else { return 0; };
-    let capacity = if maximum_bytes > 0 { maximum_bytes as u64 as u16 } else { capacity };
+/// Write one atom's name into the target, answering the units written.
+/// # C: O(N_atoms + N_name)
+pub(crate) fn atom_name(atom: u16, target: NameTarget) -> u64 {
+    let (buffer, capacity) = match target {
+        NameTarget::Buffer { buffer, capacity_bytes } => (buffer, capacity_bytes),
+        NameTarget::CountedString(string) => {
+            if string == 0 { return 0; }
+            let Ok(capacity) = uaccess::get_user_u16(string + UNICODE_STRING_MAXIMUM) else { return 0; };
+            let Ok(buffer) = uaccess::get_user_u64(string + UNICODE_STRING_BUFFER) else { return 0; };
+            (buffer, capacity)
+        }
+    };
     write_name(atom, buffer, capacity)
 }
 
@@ -43,7 +48,7 @@ fn write_name(atom: u16, buffer: u64, capacity_bytes: u16) -> u64 {
 /// # C: O(N_atoms + N_name)
 pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
     match ordinal {
-        GET_ATOM_NAME => Some(atom_name(args[0] as u32 as u16, args[1], 0)),
+        GET_ATOM_NAME => Some(atom_name(args[0] as u32 as u16, NameTarget::CountedString(args[1]))),
         _ => None,
     }
 }

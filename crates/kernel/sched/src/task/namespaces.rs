@@ -314,6 +314,12 @@ impl Task {
         self.namespaces.lock().as_ref().map(|set| set.mount.id())
     }
 
+    /// User namespace owning the current mount namespace, without retaining
+    /// either owner beyond the task namespace lock. # C: O(1)
+    pub fn mount_namespace_owner_user_id(&self) -> Option<NamespaceId> {
+        self.namespaces.lock().as_ref().map(|set| set.mount.owner_user_namespace_id())
+    }
+
 
     /// Retain the concrete current mount namespace owner.
     /// # C: O(1)

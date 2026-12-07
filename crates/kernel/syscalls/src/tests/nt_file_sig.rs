@@ -79,7 +79,7 @@ fn a_page_sized_read_survives_a_stale_length_word() {
     // The byte offset is a pointer to a sixty-four-bit value, never a count.
     assert_eq!(decoded.offset_ptr, 0x6000);
     assert_eq!(file_io([0x44, 0, 0, 0, 0, 0x5000], 16, 0), None);
-    assert_eq!(file_io([0x44, 0, 0, 0, 0x4000, 0], 16, 0), None);
+    assert_eq!(file_io([0x44, 0, 0, 0, 0x4000, 0], 16, 0).map(|io| io.buffer), Some(0));
 }
 
 #[test]

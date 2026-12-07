@@ -84,76 +84,26 @@ unsafe fn frame_retval(regs: *const UserRegs) -> i64 {
     { unsafe { (*regs).gp[0] as i64 } }
 }
 
-/// Linux `read_thread_flags() & EXIT_TO_USER_MODE_WORK`, read with interrupts
-/// masked so the value the loop acts on cannot go stale before the final
-/// re-check (`exit_to_user_mode_prepare`'s `lockdep_assert_irqs_disabled`).
-/// # C: O(1)
-fn work_flags(cur: &sched::Task) -> u32 {
-    // `should_resched` is the ONE owner of "a reschedule is wanted AND this is
-    // a safe point"; it is a pure read, so the flag is consumed only by the
-    // pass that actually schedules. The flag it reads is `TIF_NEED_RESCHED` on
-    // THIS task (`sched::preempt::resched`), so a tick charged to whoever ran
-    // while this task was off the CPU cannot come back as another pass.
-    let need_resched = sched::preempt::should_resched();
-    // Both pending sets, exactly as `take_lowest_pending` reads them — the
-    // "is there work" question and the "which signal" answer must never
-    // disagree, or the loop either spins on a signal it cannot dequeue or
-    // returns to userspace with a deliverable one still queued.
-    let pending = sched::live::sigpend::all_pending(cur);
-    let blocked = cur.sigmask.load(Ordering::Acquire);
-    // Task work is consumed on the owning task before ordinary signals.
-    let notify_signal = sched::task_work::pending(cur);
-    // `NOTIFY_RESUME` is Linux's `resume_user_mode_work()`. Never set on this
-    // port: task work uses NOTIFY_SIGNAL and there is no blkcg/memcg
-    // association to release, so nothing can raise it.
-    //
-    // `RSEQ` is the rseq user-area writeback. It reports a STANDING condition
-    // (the thread registered an rseq area), which is exactly why Linux keeps
-    // `_TIF_RSEQ` out of `EXIT_TO_USER_MODE_WORK_LOOP` — as a loop condition
-    // it never clears and every return burns the pass bound. It rides along on
-    // a pass another item earned; the syscall tail calls `rseq_writeback()`
-    // directly before this loop, so a return with no other work still gets it.
-    let rseq = cur.security.rseq_ptr.load(Ordering::Acquire) != 0;
-    let freeze = sched::live::freezer::freeze_requested(cur);
-    let trace_trap = cur.security.jobctl.load(Ordering::Acquire) & sched::jobctl::TRAP_STOP != 0;
-    let flags = sched::exit_to_user::work_flags(need_resched, pending, blocked,
-                                    notify_signal, false, rseq, freeze);
-    if trace_trap { flags | work::SIGPENDING } else { flags }
-}
-
 /// Build the native x86-64 user APC trampoline on the target's user stack.
 /// The callback is dequeued only after every user write and the saved frame
-/// rewrite succeeds, so an invalid stack cannot consume queued work.
+/// rewrite succeeds, so an invalid stack cannot consume queued work. `rax` is
+/// the value the interrupted context resumes with: a syscall's return value,
+/// which the frame's `rax` slot (the service number) does not hold.
 #[cfg(target_arch = "x86_64")]
-unsafe fn deliver_nt_apc(regs: *mut UserRegs) -> bool {
-    const FRAME_BYTES: u64 = 0xc0;
-    const SHADOW_BYTES: u64 = 0x20;
+unsafe fn deliver_nt_apc(regs: *mut UserRegs, rax: u64) -> bool {
     let Some(task) = sched::live::current() else { return false; };
     if !task.is_nt_personality() { return false; }
     let Some(apc) = task.nt_apc_queue.peek_deliverable() else { return false; };
+    // SAFETY: deliver_nt_apc's caller passes the live return-to-user frame this pass owns exclusively.
     let frame = unsafe { &mut *regs };
     if apc.routine == 0 || !uaccess::access_ok(apc.routine, 1) { return false; }
-    let Some(callback_rsp) = frame.rsp.checked_sub(FRAME_BYTES)
-        .map(|value| (value & !0xf) | 8) else { return false; };
-    if !uaccess::access_ok(callback_rsp, FRAME_BYTES as usize) { return false; }
     let Some(continuation) = crate::nt_loader_proc::support_root(&task)
         .and_then(elf_load::pe_loader::nt_support::apc_continuation) else { return false; };
-    let put = |offset: u64, value: u64| -> bool {
-        uaccess::put_user_u64(callback_rsp.checked_add(offset).unwrap_or(0), value).is_ok()
-    };
-    if !put(0, continuation) { return false; }
-    for offset in (8..SHADOW_BYTES).step_by(8) { if !put(offset, 0) { return false; } }
-    // Absolute offsets from callback_rsp; the continuation executes after RET
-    // and therefore addresses these as +0x20..+0xa8 from its RSP.
-    let saved = [
-        (0x28, frame.rax), (0x30, frame.rbx), (0x38, frame.rcx),
-        (0x40, frame.rdx), (0x48, frame.rsi), (0x50, frame.rdi),
-        (0x58, frame.r8), (0x60, frame.r9), (0x68, frame.r10),
-        (0x70, frame.r11), (0x80, frame.r12), (0x88, frame.r13),
-        (0x90, frame.r14), (0x98, frame.r15), (0xa0, frame.rbp),
-        (0xa8, frame.rip), (0xb0, frame.rsp),
-    ];
-    for (offset, value) in saved { if !put(offset, value) { return false; } }
+    let Some(callback_rsp) = crate::nt_apc_frame::callback_rsp(frame.rsp) else { return false; };
+    if !uaccess::access_ok(callback_rsp, crate::nt_apc_frame::FRAME_BYTES as usize) { return false; }
+    let image = crate::nt_apc_frame::image(continuation, [rax, frame.rbx, frame.rcx, frame.rdx, frame.rsi, frame.rdi,
+        frame.r8, frame.r9, frame.r10, frame.r12, frame.r13, frame.r14, frame.r15, frame.rbp], frame.rip, frame.rsp);
+    if uaccess::copy_to_user(callback_rsp, &image).is_err() { return false; }
     frame.rip = apc.routine;
     frame.rsp = callback_rsp;
     frame.rcx = apc.argument1;
@@ -164,7 +114,7 @@ unsafe fn deliver_nt_apc(regs: *mut UserRegs) -> bool {
 }
 
 #[cfg(target_arch = "aarch64")]
-unsafe fn deliver_nt_apc(_regs: *mut UserRegs) -> bool { false }
+unsafe fn deliver_nt_apc(_regs: *mut UserRegs, _rax: u64) -> bool { false }
 
 /// Deliver one pending Windows exception into the user dispatcher. The frame
 /// build lives in its own module; this loop only owns the decision to run it.
@@ -180,7 +130,7 @@ unsafe fn deliver_nt_exception(regs: *mut UserRegs) -> bool {
 #[cfg(target_arch = "aarch64")]
 unsafe fn deliver_nt_exception(_regs: *mut UserRegs) -> bool { false }
 
-/// Linux `exit_to_user_mode_loop(regs, ti_work)`.
+/// Linux `__exit_to_user_mode_prepare()` and `exit_to_user_mode_loop()`.
 ///
 /// `syscall_rv` is `Some` only on the syscall return path — Linux's
 /// "did we come from a system call?" (`syscall_get_nr(regs) != -1` inside
@@ -203,12 +153,45 @@ unsafe fn deliver_nt_exception(_regs: *mut UserRegs) -> bool { false }
 /// # C: O(1) per pass; passes bounded by `sched::exit_to_user::MAX_PASSES`
 /// # Ctx: return-to-user
 /// # Sleeps: yes — `schedule()` and a faulting frame write both can
+#[inline(always)]
 pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64>, from_irq: bool) -> u64 {
-    let from_syscall = syscall_rv.is_some();
-    // No interrupted syscall ⇒ the return-value register is ordinary user
-    // state, and a signal frame built here must record what is actually in it.
+    let current = sched::live::current();
+    let w = current.map(sched::exit_to_user::snapshot).unwrap_or(0);
+    let restart = syscall_rv.is_some_and(syscall::restart::is_restart_code);
+
+    // Linux's common return path is exactly one `read_thread_flags()` and one
+    // unlikely branch. Do not enter the large executor merely to discover
+    // that an ordinary syscall has no reschedule, signal, task work, freezer,
+    // rseq event, or native-personality hook pending.
+    if w & work::MASK == 0 && !restart {
+        return finish_user_return(syscall_rv.unwrap_or(0), None);
+    }
+
+    // No interrupted syscall means the return-value register is ordinary user
+    // state. Read it only on the slow path, when signal/native work may need to
+    // preserve it in a user frame; IRQ and fork fast returns ignore the value.
     // SAFETY: caller's contract — `regs` is this return's live entry frame.
-    let mut rv = match syscall_rv { Some(v) => v, None => unsafe { frame_retval(regs) } };
+    let rv = match syscall_rv { Some(v) => v, None => unsafe { frame_retval(regs) } };
+    // SAFETY: this wrapper forwards the caller's live-frame and return-context
+    // guarantees to the cold executor unchanged.
+    let (rv, arch_retval) = unsafe {
+        exit_to_user_mode_loop_slow(regs, rv, syscall_rv.is_some(), from_irq, current, w)
+    };
+    finish_user_return(rv, arch_retval)
+}
+
+/// The out-of-line executor reached only when the canonical work word (or a
+/// syscall restart sentinel) says work is owed.
+/// # SAFETY: same contract as [`exit_to_user_mode_loop`].
+#[inline(never)]
+unsafe fn exit_to_user_mode_loop_slow(
+    regs: *mut UserRegs,
+    mut rv: i64,
+    from_syscall: bool,
+    from_irq: bool,
+    mut current: Option<&'static sched::Task>,
+    mut w: u32,
+) -> (i64, Option<u64>) {
     // Linux enters `arch_do_signal_or_restart` on `_TIF_SIGPENDING`; a syscall
     // that returned an ERESTART* sentinel needs the same entry even when the
     // signal was consumed elsewhere (group-exit latch, a racing dequeue), which
@@ -232,7 +215,7 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
     let mut syscall_pass = from_syscall;
     let mut passes: u32 = 0;
     loop {
-        let current = sched::live::current();
+        if w & work::MASK == 0 && !owe_signal_arm { break; }
         if let Some(task) = current {
             // SAFETY: this loop owns the actual live frame on every IRQ,
             // exception and syscall return; native restoration never uses a stale syscall frame.
@@ -243,7 +226,6 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
                 syscall_pass = false;
             }
         }
-        let w = current.map(work_flags).unwrap_or(0);
         // Only NT tasks deliver native callbacks. Keep the native termination
         // hook above independent and sample task state anew after every pass.
         let callbacks = current.filter(|t| t.is_nt_personality() && t.nt_native_thread.lock().callbacks_ready());
@@ -297,7 +279,7 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
         } else if apc_pending {
             // SAFETY: the loop owns the live user frame and runs with the
             // current task's user address space active.
-            let _ = unsafe { deliver_nt_apc(regs) };
+            let _ = unsafe { deliver_nt_apc(regs, rv as u64) };
         }
         if want_signal {
             owe_signal_arm = false;
@@ -308,16 +290,32 @@ pub unsafe fn exit_to_user_mode_loop(regs: *mut UserRegs, syscall_rv: Option<i64
             if out.arch_retval.is_some() { arch_retval = out.arch_retval; }
             syscall_pass = false;
         }
-        if (w & work::RSEQ) != 0 { crate::proc::rseq_writeback(); }
         // Linux `local_irq_disable()` before re-reading the flags: without it a
         // signal posted between the last check and the `iretq`/`eret` waits for
         // the next kernel entry, which for a spin loop is never.
         // SAFETY: restores the interrupt state this pass saved.
         unsafe { ArchIrqGate::restore(flags); }
+        current = sched::live::current();
+        w = current.map(sched::exit_to_user::refresh).unwrap_or(0);
     }
     if passes >= sched::exit_to_user::MAX_PASSES {
         klog::write_raw(b"[BUG] exit_to_user_mode_loop: work never cleared\n");
     }
+    // Linux excludes `_TIF_RSEQ` from the repeat mask, then consumes the event
+    // once after ordinary return work settles. Oxide's IRQ path performs the
+    // actual PC fixup directly; this event publishes migrated CPU ids and must
+    // never become a standing registration bit.
+    if let Some(task) = current {
+        if sched::exit_to_user::take(task, work::RSEQ) { crate::proc::rseq_writeback(); }
+    }
+    (rv, arch_retval)
+}
+
+/// Architecture return preparation shared by the fast and slow paths.
+/// Keeping this separate leaves the common executor gate tiny while retaining
+/// the mandatory LDT/I/O-bitmap convergence checks on every user return.
+#[inline(always)]
+fn finish_user_return(rv: i64, arch_retval: Option<u64>) -> u64 {
     // Linux's `install_ldt` IPIs every CPU in the mm's cpumask so a sibling
     // thread sees a new descriptor immediately. This port has no general
     // cross-CPU call — the only IPI vector is the TLB shootdown's single-slot
