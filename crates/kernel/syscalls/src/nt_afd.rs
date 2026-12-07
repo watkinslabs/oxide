@@ -42,7 +42,7 @@ mod poll;
 mod sockopt;
 
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use control::dispatch;
+pub(crate) use control::{cancel, dispatch};
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use data::file_io;
 
