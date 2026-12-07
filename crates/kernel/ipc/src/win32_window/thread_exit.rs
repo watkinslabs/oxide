@@ -18,6 +18,8 @@ impl WindowManager {
     /// Return string-atom releases for the removed ownership closure. # C: O(windows³ + properties)
     pub fn exit_thread_with_property_atoms(&mut self,tid:u64)->(Vec<WindowId>,Vec<u16>) {
         let mut atoms=Vec::new();
+        // The desktop window outlives the thread that adopted it.
+        self.detach_desktop_root(tid);
         let mut pending:Vec<_>=self.windows.iter().filter_map(|(id,r)|(r.owner_tid==tid).then_some(*id)).collect();
         loop {
             let mut changed=false;

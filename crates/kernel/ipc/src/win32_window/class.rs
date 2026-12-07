@@ -151,6 +151,11 @@ impl WindowManager {
             LongPtrError::NoMemory => WindowError::NoMemory,
             _ => WindowError::InvalidParent,
         })?;
+        // A parentless desktop-class window, while the desktop window has no
+        // thread, is the desktop window itself (`31fl§6`).
+        let extra = if parent.is_none() && atom == DESKTOP_CLASS_ATOM {
+            match self.adopt_desktop_root(owner_tid, wndproc, unicode, extra) { Ok(root) => return Ok(root), Err(extra) => extra }
+        } else { extra };
         let window = self.create(owner_tid, parent, wndproc)?;
         let entry = &mut self.windows.iter_mut().find(|(id, _)| *id == window).ok_or(WindowError::NoSuchWindow)?.1;
         entry.class_atom = Some(atom);

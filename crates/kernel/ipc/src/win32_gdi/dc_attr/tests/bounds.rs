@@ -65,7 +65,7 @@ fn enabling_and_disabling_together_is_refused() {
 fn an_accumulate_request_converts_its_rectangle_to_device_space() {
     let mut attr = DcAttr::new();
     attr.set_vis_rect(100, 100);
-    attr.vport_ext = Size { cx: 2, cy: 2 };
+    attr.page.vport_ext = Size { cx: 2, cy: 2 };
     attr.update_xforms();
     attr.set_bounds_rect(Some(Rect { left: 1, top: 2, right: 3, bottom: 4 }), DCB_ACCUMULATE);
     assert_eq!(attr.bounds, Rect { left: 2, top: 4, right: 6, bottom: 8 });

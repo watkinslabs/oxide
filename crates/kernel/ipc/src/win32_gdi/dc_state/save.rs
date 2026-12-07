@@ -29,8 +29,8 @@ impl GdiManager {
         let state = &mut self.dcs[index].1;
         state.saved.try_reserve(1).map_err(|_| GdiError::HandleLimit)?;
         state.saved.push(level);
-        state.attr.save_level = state.saved.len() as u32;
-        Ok(state.attr.save_level)
+        state.attr.page.save_level = state.saved.len() as u32;
+        Ok(state.attr.page.save_level)
     }
 
     /// Restore a saved level, discarding it and every level above it. A
@@ -39,7 +39,7 @@ impl GdiManager {
     pub fn restore_dc(&mut self, dc: u32, level: i32) -> Result<(), GdiError> {
         let index = self.dcs.iter().position(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
         self.dcs[index].1.ensure_active()?;
-        let depth = self.dcs[index].1.attr.save_level as i32;
+        let depth = self.dcs[index].1.attr.page.save_level as i32;
         if level == 0 || level.saturating_abs() > depth { return Err(GdiError::InvalidDimensions); }
         let level = if level < 0 { depth + level + 1 } else { level };
         let state = &mut self.dcs[index].1;
@@ -48,7 +48,8 @@ impl GdiManager {
         // moves it; the pixel format likewise outlives the level that saw it.
         let vis_rect = state.attr.vis_rect;
         let pixel_format = state.attr.pixel_format;
-        state.attr = DcAttr { vis_rect, pixel_format, save_level: level as u32 - 1, ..restored.attr };
+        state.attr = DcAttr { vis_rect, pixel_format, ..restored.attr };
+        state.attr.page.save_level = level as u32 - 1;
         state.text = restored.text;
         state.font = restored.font;
         state.brush = restored.brush;
@@ -66,7 +67,7 @@ impl GdiManager {
     pub fn clear_saved_dc(&mut self, dc: u32) -> Result<(), GdiError> {
         let (_, state) = self.dcs.iter_mut().find(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
         state.saved.clear();
-        state.attr.save_level = 0;
+        state.attr.page.save_level = 0;
         Ok(())
     }
 }

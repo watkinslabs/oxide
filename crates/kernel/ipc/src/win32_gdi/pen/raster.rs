@@ -22,7 +22,7 @@ impl GdiManager {
         let state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         state.ensure_active()?;
         let text=self.text_state(dc)?.attributes;
-        Ok(PenRasterState{position:text.current_position,origin:(0,0),rop:13,clockwise:false,
+        Ok(PenRasterState{position:text.current_position,origin:(0,0),rop:state.attr.page.rop_mode as u16,clockwise:state.attr.page.arc_direction==crate::win32_gdi::AD_CLOCKWISE,
             pen_color:state.dc_pen_color,brush_color:state.dc_brush_color,
             background:text.background,opaque:text.background_mode==2})
     }

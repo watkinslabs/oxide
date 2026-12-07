@@ -1,6 +1,6 @@
 //! Kernel binding: the canonical owner answers, then results reach user memory.
 use super::{Call, MAX_ARGUMENTS, argument_count, failure};
-use crate::nt_gdi::dc_state::{publish_new, retire, with_state};
+use crate::nt_gdi::dc_state::{publish_new, retire, with_dc_page, with_state};
 use ipc::win32_gdi::{Rect, GDI_ERROR};
 
 /// Four little-endian LONG fields.
@@ -18,13 +18,13 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
 fn execute(ordinal: u64, call: Call) -> u64 {
     match call {
         Call::Constant(value) => value,
-        Call::SaveDc { dc } => u64::from(with_state(|state| state.save_dc(dc)).unwrap_or(0)),
-        Call::RestoreDc { dc, level } => u64::from(with_state(|state| state.restore_dc(dc, level)).is_ok()),
-        Call::ResetDc { dc } => u64::from(with_state(|state| state.reset_device_mode(dc)).unwrap_or(false)),
-        Call::SetLayout { dc, layout } => match with_state(|state| state.set_layout(dc, layout)) {
+        Call::SaveDc { dc } => u64::from(with_dc_page(dc, |state| state.save_dc(dc)).unwrap_or(0)),
+        Call::RestoreDc { dc, level } => u64::from(with_dc_page(dc, |state| state.restore_dc(dc, level)).is_ok()),
+        Call::ResetDc { dc } => u64::from(with_dc_page(dc, |state| state.reset_device_mode(dc)).unwrap_or(false)),
+        Call::SetLayout { dc, layout } => match with_dc_page(dc, |state| state.set_layout(dc, layout)) {
             Ok(previous) => u64::from(previous), Err(_) => u64::from(GDI_ERROR) },
         Call::GetBoundsRect { dc, rect, flags } => {
-            match with_state(|state| state.get_bounds_rect(dc, rect != 0, flags)) {
+            match with_dc_page(dc, |state| state.get_bounds_rect(dc, rect != 0, flags)) {
                 Err(_) => 0,
                 Ok((result, value)) => match value {
                     Some(value) if !write_rect(rect, value) => 0,
@@ -34,19 +34,19 @@ fn execute(ordinal: u64, call: Call) -> u64 {
         }
         Call::SetBoundsRect { dc, rect, flags } => {
             let supplied = if rect == 0 { None } else { match read_rect(rect) { Some(value) => Some(value), None => return 0 } };
-            with_state(|state| state.set_bounds_rect(dc, supplied, flags)).map(u64::from).unwrap_or(0)
+            with_dc_page(dc, |state| state.set_bounds_rect(dc, supplied, flags)).map(u64::from).unwrap_or(0)
         }
-        Call::GetMiterLimit { dc, limit } => match with_state(|state| state.miter_limit(dc)) {
+        Call::GetMiterLimit { dc, limit } => match with_dc_page(dc, |state| state.miter_limit(dc)) {
             Err(_) => 0,
             Ok(value) => u64::from(limit == 0 || write_float(limit, value)),
         },
         Call::SetMiterLimit { dc, limit_bits, previous } => {
-            match with_state(|state| state.set_miter_limit(dc, limit_bits)) {
+            match with_dc_page(dc, |state| state.set_miter_limit(dc, limit_bits)) {
                 Err(_) => 0,
                 Ok(value) => u64::from(previous == 0 || write_float(previous, value)),
             }
         }
-        Call::SetPixelFormat { dc, format } => u64::from(with_state(|state| state.set_pixel_format(dc, format)).unwrap_or(false)),
+        Call::SetPixelFormat { dc, format } => u64::from(with_dc_page(dc, |state| state.set_pixel_format(dc, format)).unwrap_or(false)),
         Call::CreateClientObj { kind } => match with_state(|state| state.create_client_obj(kind)) {
             Err(_) => 0,
             Ok(handle) => match publish_new(handle, |state| state.delete_client_obj(handle)) {

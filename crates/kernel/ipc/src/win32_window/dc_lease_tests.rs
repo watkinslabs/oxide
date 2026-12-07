@@ -109,13 +109,13 @@ fn an_empty_desktop_rectangle_leases_nothing_visible() {
 /// `GetDC(NULL)` end to end against the GDI owner: the backing is acquired at
 /// the extent the lease context names, the lease comes out of it, and the
 /// resulting DC answers text metrics. Re-deriving the extent from a window
-/// record failed here, because no process's window manager holds the desktop:
-/// the call returned NULL, and a caller measuring text through it (a combo
+/// record failed here, because the asking process's window manager need not
+/// hold the desktop: the call returned NULL, and a caller measuring text through it (a combo
 /// sizing its edit from the screen DC) read an uninitialised extent.
 #[test]
 fn a_desktop_get_dc_is_backed_at_the_desktop_extent_and_measures_text() {
     let screen = rect(0, 0, 1024, 768);
-    let desktop = crate::win32_window::handle_space::desktop_handle(0);
+    let desktop = crate::win32_window::handle_space::server_window_handle(0);
     let context = DcLeaseContext::desktop(desktop, screen).unwrap();
     // The old source of truth: a window record in the asking process.
     let manager = WindowManager::new();

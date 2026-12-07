@@ -428,6 +428,26 @@ Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | kernel32:debugger | timeout at 757 | timeout | timeout, 29 failed | pass | KI-1883 open: winedbg waits in the remote break-in creation; crashing child parked at the suspend checkpoint |
 | kernel32:console | not run | 3 failed | 3 failed | pass | unchanged (6230: no console handle under the runner) |
 
+## B4024 desktop window record + DC_ATTR ownership (KI-1922, KI-1924), 2026-12-07
+
+`make winetest-x86`, before = B3996 after-run. Boot 1 (`run`, 03130f45d, no desktop-process launch): WINETEST_MODULES=user32,gdi32 units clipboard/win/monitor/mapping/dc/clipping — gdi32 module never ran (9p `units.tsv` read EIO in the guest). Boot 2 (`run2`, same kernel): gdi32 mapping/dc/clipping. Both boots ran without the desktop process, which retired the display after wineboot (GetDC(0)/CreateDC DISPLAY NULL); b8926c9bd restores the launch, unbooted (KI-2013). Logs `/home/nd/oxide/lane-scratch/B4024/{run,run2}`.
+
+| Unit | Before failed / exit | After failed / exit | Note |
+|---|---|---|---|
+| user32:clipboard | 132 / 0x84 | 42 / 0x2a | no error-1400 left (KI-1924); rest KI-2005 |
+| user32:win | 47 / assert win.c:2613 | 83 / timeout | runs past the MDI assert (desktop parent accepted); no new failure before 2613; 5056 passes |
+| user32:monitor | 88 lines / 0x6c | 88 lines / 0x6c | unchanged |
+| gdi32:mapping | 70 / 0x46 | 175 / 0xaf | SetMapMode/SetLayout pass (113-128, 278); 394-714 on GetDC(0) NULL without the desktop process (KI-2013) |
+| gdi32:dc | 1097 / 0xff | 161 / 0xa2 | not comparable: CreateDC("DISPLAY") NULL at dc.c:44 (KI-2013) |
+| gdi32:clipping | 6 / 0x08 | 23 / 0x19 | clipping.c:36 CreateWindow(parent desktop) passes; 287+ GetDC(NULL) NULL (KI-2013) |
+
+Verification boot 3 (`run3`, 11e65b538 = with the restored desktop-process launch), WINETEST_MODULES=gdi32,user32 units mapping/dc/clipping/clipboard/win: halted at 10.46 s on an unhandled #DE (vector 0) right after the first user32 init following wineboot, before any unit ran (KI-2014); the dump is cut at `[FAULT] vec=00` because the harness kills on the token (KI-2015). KI-2013 stays open. Log `/home/nd/oxide/lane-scratch/B4024/run3/boot/uart.log`.
+
+Verification boot 4 (`run4`, 90604ca9c = harness drains the fault dump, desktop record per-monitor aware): halted at 7.6 s on a kernel task-stack overflow (#DF, guard page hit, repeated KAlloc::alloc frames x11) right after explorer initialised user32, before any unit ran. The boot-3 "vec=00" was the harness cutting the dump (KI-2015, fixed); the fault is KI-2014. No unit results; KI-2013 open. Log `/home/nd/oxide/lane-scratch/B4024/run4/boot/uart.log`.
+
+Verification boot 5 (`run5`, 7ab243139 = resolve_for_current frame 5120 B -> 160 B; nt-desktop-launch chain 17112 B -> 12152 B): boots clean, no fault, all units ran. Same results as run2: clipboard 51 / 0x2a (before 141), win 83 / timeout (before 47 / assert at 2613), mapping 175 / 0xaf (before 70), dc 161 / 0xa2 (before 1097; CreateDC DISPLAY NULL at dc.c:44), clipping 23 / 0x19 (before 6; GetDC(NULL) NULL at 287). Display DCs remain KI-2013. Log `/home/nd/oxide/lane-scratch/B4024/run5/boot/uart.log`.
+
+Discriminating boot of origin/main 108f794bb (`main-run`, detached worktree), gdi32:dc + gdi32:mapping: dc 165 / 0xa6 (CreateDC DISPLAY NULL at dc.c:44), mapping 176 / 0xb0 (GetDC(0) NULL from 394). The display-DC failure is pre-existing on main (KI-2013), not a B4024 regression. Log `/home/nd/oxide/lane-scratch/B4024/main-run/boot/uart.log`.
 ## B4026 NT suspended main thread / debugger remote creation (KI-1884, KI-1883), 2026-12-07
 
 `make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:process,kernel32:debugger,ntdll:thread,ntdll:exception, WINETEST_REPORT_SUCCESS on process/debugger/thread, deadline floor and ceiling 180 s, baseline reused from B4021 run2. Before = B4021 run2. `run1` = 3b4e15cfe (native start and system work are held by no NT suspension; the initial thread enters the runtime thunk through the kernel `START` op; NtCreateUserProcess and factory creation complete at the child's start entry; remote creation runs on an NT thread). One boot. Logs `/home/nd/oxide/lane-scratch/B4026/run1`.

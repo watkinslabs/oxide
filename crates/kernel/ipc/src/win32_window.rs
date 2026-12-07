@@ -89,6 +89,9 @@ mod map_points;
 pub use map_points::{pack_offset, WindowsOffset};
 #[path = "win32_window/tree.rs"]
 mod tree;
+#[path = "win32_window/desktop_root.rs"]
+mod desktop_root;
+pub use desktop_root::{DESKTOP_ROOT_STYLE, THREADLESS};
 pub use tree::{point_in_rect, HwndListFilter, CWP_ALL, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE,
     CWP_SKIPTRANSPARENT, GA_PARENT, GA_ROOT, GA_ROOTOWNER, HTCLIENT, HTERROR, HTNOWHERE, HTTRANSPARENT};
 #[path = "win32_window/defer.rs"]
