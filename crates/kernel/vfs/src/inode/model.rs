@@ -9,7 +9,7 @@ use sync::{Inode as InodeClass, RwLock, Spinlock};
 use crate::file_ops::FileOps;
 use crate::inode_ops::InodeOps;
 use crate::mapping::AddressSpaceOps;
-use crate::poll_subs::{PollSourceSlot, PollSubscribers};
+use crate::poll_subs::PollSubscribers;
 use crate::timespec::Timespec64;
 use crate::quota::InodeDquots;
 use crate::superblock::SuperBlock;
@@ -140,7 +140,7 @@ pub struct Inode {
     /// `i_crypt_info` — the canonical inode's one fscrypt-owned information
     /// slot. The filesystem supplies context I/O but cannot keep another cache.
     pub(super) i_crypt_info:   Spinlock<Option<Arc<dyn Any + Send + Sync>>, InodeClass>,
-    pub(super) poll_subs:      Option<PollSourceSlot>,
+    pub(super) poll_subs:      Option<Arc<PollSubscribers>>,
     pub(super) seal_carrier:   Option<Arc<dyn SealCarrier>>,
     pub(super) owner_persist:  Option<Arc<dyn OwnerPersist>>,
     pub(super) i_link:         Option<Box<[u8]>>,
@@ -222,8 +222,7 @@ impl Inode {
             i_private: Arc::clone(&self.i_private),
             // A superblock clone is a distinct inode and resolves its own key.
             i_crypt_info: Spinlock::new(None),
-            poll_subs: self.poll_subs.as_ref()
-                .map(|_| PollSourceSlot::owned(Arc::new(PollSubscribers::new()))),
+            poll_subs: self.poll_subs.as_ref().map(|_| Arc::new(PollSubscribers::new())),
             seal_carrier: self.seal_carrier.clone(),
             owner_persist: self.owner_persist.clone(),
             i_link: self.i_link.clone(),

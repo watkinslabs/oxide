@@ -1,6 +1,7 @@
 // 007 poll — one syscall, one file (docs/53 §0). Moved verbatim from poll.rs.
 
 extern crate alloc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
@@ -196,7 +197,7 @@ pub(crate) fn sys_poll_deadline(fds_ptr: u64, nfds: u64, deadline_ns: Option<u64
     // only its subscribers — no global broadcast. Subscribe once, up front,
     // so a transition between scans still wakes us.
     let waiter = PollWaiter::new();
-    let mut subbed: Vec<vfs::PollSourceRef> = Vec::new();
+    let mut subbed: Vec<Arc<vfs::PollSubscribers>> = Vec::new();
     for file in files.iter().flatten() {
         if let Some(s) = file.poll_subscribers() {
             waiter.subscribe(&s);

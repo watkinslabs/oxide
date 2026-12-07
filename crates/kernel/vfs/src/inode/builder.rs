@@ -9,7 +9,7 @@ use sync::{Inode as InodeClass, RwLock, Spinlock};
 use crate::file_ops::FileOps;
 use crate::inode_ops::InodeOps;
 use crate::mapping::AddressSpaceOps;
-use crate::poll_subs::{PollSource, PollSourceSlot, PollSubscribers};
+use crate::poll_subs::PollSubscribers;
 use crate::quota::InodeDquots;
 use crate::superblock::SuperBlock;
 use crate::timespec::Timespec64;
@@ -44,7 +44,7 @@ pub struct InodeBuilder {
     mapping:      Option<Arc<dyn AddressSpaceOps>>,
     file_rmap:    Option<Arc<vmm::FileRmap>>,
     private:      Option<Arc<dyn Any + Send + Sync>>,
-    poll_subs:    Option<PollSourceSlot>,
+    poll_subs:    Option<Arc<PollSubscribers>>,
     seal_carrier: Option<Arc<dyn SealCarrier>>,
     owner_persist:Option<Arc<dyn OwnerPersist>>,
     link:         Option<Box<[u8]>>,
@@ -95,17 +95,8 @@ impl InodeBuilder {
     pub fn mapping(mut self, m: Arc<dyn AddressSpaceOps>) -> Self { self.mapping = Some(m); self }
     pub fn file_rmap(mut self, rmap: Arc<vmm::FileRmap>) -> Self { self.file_rmap = Some(rmap); self }
     pub fn private(mut self, p: Arc<dyn Any + Send + Sync>) -> Self { self.private = Some(p); self }
-    pub fn poll_subs(mut self, p: PollSubscribers) -> Self {
-        self.poll_subs = Some(PollSourceSlot::owned(Arc::new(p))); self
-    }
-    pub fn poll_subs_arc(mut self, p: Arc<PollSubscribers>) -> Self {
-        self.poll_subs = Some(PollSourceSlot::owned(p)); self
-    }
-    /// Install one private owner and its embedded subscriber set. # C: O(1)
-    pub fn private_poll_source<T: Any + Send + Sync + PollSource>(mut self, p: Arc<T>) -> Self {
-        self.poll_subs = Some(PollSourceSlot::embedded(p.subscribers()));
-        self.private = Some(p); self
-    }
+    pub fn poll_subs(mut self, p: PollSubscribers) -> Self { self.poll_subs = Some(Arc::new(p)); self }
+    pub fn poll_subs_arc(mut self, p: Arc<PollSubscribers>) -> Self { self.poll_subs = Some(p); self }
     pub fn seal_carrier(mut self, c: Arc<dyn SealCarrier>) -> Self { self.seal_carrier = Some(c); self }
     /// Install a backend chown write-through ([`OwnerPersist`]) — a synthesized
     /// inode (cgroupfs) uses it so `chown(2)` persists to the backing store. # C: O(1)

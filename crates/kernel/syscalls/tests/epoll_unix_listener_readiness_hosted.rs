@@ -123,7 +123,7 @@ fn listener_file(listener: &Arc<UnixListener>) -> vfs::FileRef {
     let dentry = Dentry::new_root(Arc::clone(&inode));
     let file = File::new(inode, dentry, OpenFlags::O_RDWR);
     assert!(net::bind_file(&file, &sock));
-    assert!(vfs::Inode::poll_source(file.inode()).is_some());
+    assert!(file.inode().poll_subscribers_arc().is_some());
     file
 }
 

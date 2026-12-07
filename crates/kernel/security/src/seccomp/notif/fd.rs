@@ -9,7 +9,7 @@ use alloc::sync::Arc;
 
 use syscall::errno::Errno;
 use vfs::{File, FileOps, FileType, Inode, InodeBuilder, InodeRef, KResult, OpenFlags};
-use vfs::{VfsError, default_inode_ops, mk_mode};
+use vfs::{PollSubscribers, VfsError, default_inode_ops, mk_mode};
 
 use super::listener::{self, Listener};
 
@@ -42,8 +42,8 @@ impl FileOps for ListenerFileOps {
     }
 
     /// # C: O(1)
-    fn poll_subscribers(&self, file: &File) -> Option<vfs::PollSourceRef> {
-        listener_of_inode(file.inode()).map(|l| l.poll_subs.clone().into())
+    fn poll_subscribers(&self, file: &File) -> Option<Arc<PollSubscribers>> {
+        listener_of_inode(file.inode()).map(|l| l.poll_subs.clone())
     }
 
     /// Last close of the listener: no supervisor can answer through it again.

@@ -15,7 +15,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use crate::file::File;
 use crate::inode::{Inode, no_data_op_errno, POLL_IN, POLL_OUT};
-use crate::poll_subs::PollSourceRef;
+use crate::poll_subs::PollSubscribers;
 use crate::types::{FileType, KResult, VfsError};
 mod ioctl; pub use ioctl::*;
 mod fsmap;
@@ -214,8 +214,8 @@ pub trait FileOps: Send + Sync {
     /// Most backends use the inode's fixed source; task-relative backends such
     /// as signalfd override this to select the current caller's source.
     /// # C: O(1)
-    fn poll_subscribers(&self, file: &File) -> Option<PollSourceRef> {
-        Inode::poll_source(file.inode())
+    fn poll_subscribers(&self, file: &File) -> Option<Arc<PollSubscribers>> {
+        file.inode().poll_subscribers_arc()
     }
 
     /// Earliest monotonic deadline at which `poll_open_file` can become ready

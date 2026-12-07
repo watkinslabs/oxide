@@ -156,9 +156,9 @@ fn parented_nodes_publish_their_canonical_sysfs_relative_address() {
 fn card_inode_shares_the_subscriber_set_the_event_queue_notifies() {
     let card_id = CARD_POLL_CARD_ID;
     let inode = super::super::publication::make_card_inode(card_id);
-    let on_inode = vfs::Inode::poll_source(&inode).expect("card inode has no poll subscribers");
+    let on_inode = inode.poll_subscribers_arc().expect("card inode has no poll subscribers");
     let notified = super::super::publication::card_poll_subs(card_id);
-    assert_eq!(on_inode.identity(), Arc::as_ptr(&notified).cast(),
+    assert!(Arc::ptr_eq(&on_inode, &notified),
             "card inode subscriber set is not the one queue_flip_event notifies");
 }
 

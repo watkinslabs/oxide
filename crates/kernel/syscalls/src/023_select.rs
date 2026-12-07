@@ -2,6 +2,7 @@
 #![cfg(any(target_os = "oxide-kernel", test))]
 
 extern crate alloc;
+use alloc::sync::Arc;
 use syscall::SyscallArgs;
 use syscall::errno::Errno;
 use crate::poll::poll_common::monotonic_ns;
@@ -199,7 +200,7 @@ pub(crate) fn sys_select_with_deadline(args: &SyscallArgs, deadline_ns: Option<u
     // wait queue (PollSubscribers). The fd's readiness transition `notify()`s
     // only its subscribers — no global broadcast.
     let waiter = crate::poll::poll_common::PollWaiter::new();
-    let mut subbed: alloc::vec::Vec<vfs::PollSourceRef> = alloc::vec::Vec::new();
+    let mut subbed: alloc::vec::Vec<Arc<vfs::PollSubscribers>> = alloc::vec::Vec::new();
     for entry in &selected {
         if let Some(s) = entry.file.poll_subscribers() {
             waiter.subscribe(&s);

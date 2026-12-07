@@ -110,10 +110,6 @@ pub struct PollSubscribers {
     gen: AtomicU64,
 }
 
-mod source;
-pub use source::{PollSource, PollSourceRef};
-pub(crate) use source::PollSourceSlot;
-
 impl PollSubscribers {
     /// # C: O(1)
     pub const fn new() -> Self {

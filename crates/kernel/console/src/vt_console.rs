@@ -136,10 +136,10 @@ impl FileOps for ConsoleFileOps {
     /// the queue the RX path actually notifies. Resolving here rather than
     /// stamping `poll_subs` on the inode is what keeps `/dev/tty0` correct
     /// across a VT switch — one list, owned by the tty. # C: O(1)
-    fn poll_subscribers(&self, file: &File) -> Option<vfs::PollSourceRef> {
+    fn poll_subscribers(&self, file: &File) -> Option<Arc<vfs::PollSubscribers>> {
         let v = file_vt(file);
         let v = if v == 0 { console_vt(file.inode()).ok()? } else { v };
-        Some(vt_tty::vt_tty(if v == 0 { foreground_vt() } else { v }).poll_subs_arc().into())
+        Some(vt_tty::vt_tty(if v == 0 { foreground_vt() } else { v }).poll_subs_arc())
     }
 
     fn write_file(&self, file: &File, _off: u64, buf: &[u8]) -> KResult<usize> {
@@ -263,11 +263,11 @@ impl FileOps for SystemConsoleFileOps {
     /// so its poll waiters must land on THAT tty's `read_wait` — the same
     /// resolution `poll`/`read` use, evaluated per call because the serial tty
     /// does not exist until `static_console::install`. # C: O(1)
-    fn poll_subscribers(&self, _file: &File) -> Option<vfs::PollSourceRef> {
+    fn poll_subscribers(&self, _file: &File) -> Option<Arc<vfs::PollSubscribers>> {
         match cmdline::preferred_console() {
             cmdline::ConsoleKind::Null => None,
-            cmdline::ConsoleKind::Serial => crate::static_console::poll_subscribers().map(Into::into),
-            cmdline::ConsoleKind::Vt(_) => Some(vt_tty::vt_tty(foreground_vt()).poll_subs_arc().into()),
+            cmdline::ConsoleKind::Serial => crate::static_console::poll_subscribers(),
+            cmdline::ConsoleKind::Vt(_) => Some(vt_tty::vt_tty(foreground_vt()).poll_subs_arc()),
         }
     }
 }

@@ -82,7 +82,7 @@ fn abstract_names_are_byte_identity_not_utf8_strings() {
 /// inode subscriber list, the single owner of that fact. Returns the list to
 /// subscribe test wake counters on, plus the file keeping the binding alive.
 fn watch_listener(listener: &Arc<crate::unix_sock::UnixListener>)
-    -> (vfs::PollSourceRef, vfs::FileRef)
+    -> (Arc<vfs::PollSubscribers>, vfs::FileRef)
 {
     let sock = Arc::new(crate::sock::InetSocket::new_unix());
     *sock.kind.lock() = crate::sock::SockKind::UnixListener(listener.clone());
@@ -90,7 +90,7 @@ fn watch_listener(listener: &Arc<crate::unix_sock::UnixListener>)
     let dentry = vfs::Dentry::new(None, alloc::string::String::from("socket"), inode.clone());
     let file = vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR);
     assert!(crate::unix_sock::bind_file(&file, &sock));
-    let subs = vfs::Inode::poll_source(file.inode()).expect("socket inode carries its list");
+    let subs = file.inode().poll_subscribers_arc().expect("socket inode carries its list");
     (subs, file)
 }
 #[test]
@@ -224,7 +224,7 @@ fn stream_write_wakes_the_peer_through_its_bound_file() {
         files.push(file);
     }
     let reader = WakeCounter::new();
-    vfs::Inode::poll_source(files[1].inode()).expect("socket inode carries its list")
+    files[1].inode().poll_subscribers_arc().expect("socket inode carries its list")
         .subscribe_mask(1, wake_ref(&reader), vfs::POLL_IN);
     assert_eq!(pair.write(UnixEnd::A, b"ping").unwrap(), 4);
     assert_eq!(hits(&reader), 1, "a write must wake the peer end's watcher");
@@ -248,7 +248,7 @@ fn dgram_delivery_wakes_the_receiver_through_its_bound_file() {
     let file = vfs::File::new(inode, dentry, vfs::OpenFlags::O_RDWR);
     assert!(crate::unix_sock::bind_file(&file, &sock));
     let reader = WakeCounter::new();
-    vfs::Inode::poll_source(file.inode()).expect("socket inode carries its list")
+    file.inode().poll_subscribers_arc().expect("socket inode carries its list")
         .subscribe_mask(1, wake_ref(&reader), vfs::POLL_IN);
     queue.try_push(crate::unix_sock::UnixDgram {
         payload: b"<6>hello".to_vec(),
@@ -281,7 +281,7 @@ fn listen_after_bind_rebinds_the_wake_route_across_the_kind_switch() {
     // listen(2): the kind switch, then the syscall layer's rebind.
     crate::sock::listen(&sock, 16).expect("listen");
     assert!(crate::unix_sock::bind_file(&file, &sock));
-    let subs = vfs::Inode::poll_source(file.inode()).expect("socket inode carries its list");
+    let subs = file.inode().poll_subscribers_arc().expect("socket inode carries its list");
     let acceptable = WakeCounter::new();
     subs.subscribe_mask(1, wake_ref(&acceptable), vfs::POLL_IN);
     let _client = registry.connect("/run/probe/io.test").expect("connect");

@@ -1,9 +1,11 @@
 //! Open character/block device file-operation dispatch.
 
+use alloc::sync::Arc;
+
 use crate::file::File;
 use crate::file_ops::{FileOps, stream_write_iter_with};
 use crate::inode::Inode;
-use crate::poll_subs::PollSourceRef;
+use crate::poll_subs::PollSubscribers;
 use crate::types::{FileType, KResult, VfsError};
 
 use super::{OpenedDevice, device_data, lookup_blkdev, lookup_chrdev};
@@ -170,10 +172,10 @@ impl FileOps for DeviceFileOps {
         }
     }
 
-    fn poll_subscribers(&self, file: &File) -> Option<PollSourceRef> {
+    fn poll_subscribers(&self, file: &File) -> Option<Arc<PollSubscribers>> {
         match file.opened_device() {
             Some(OpenedDevice::Char { devt, ops }) => ops.poll_subscribers_file(devt, file),
-            Some(OpenedDevice::Block { .. }) => Inode::poll_source(file.inode()),
+            Some(OpenedDevice::Block { .. }) => file.inode().poll_subscribers_arc(),
             None => None,
         }
     }

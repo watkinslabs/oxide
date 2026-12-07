@@ -7,13 +7,13 @@ use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use crate::file_ops::FileOps;
 use crate::inode_ops::InodeOps;
 use crate::mapping::AddressSpaceOps;
-use crate::poll_subs::{PollSourceRef, PollSourceSlot, PollSubscribers};
+use crate::poll_subs::PollSubscribers;
 use crate::superblock::SuperBlock;
 use crate::timespec::Timespec64;
 use crate::types::{FileType, KResult, Umode, S_IFMT};
 
 use super::flags::{I_CTIME_QUERIED, I_FREEING, I_WILL_FREE};
-use super::model::{Inode, InodeRef, SealCarrier};
+use super::model::{Inode, SealCarrier};
 
 /// `i_security` value meaning no label has been resolved yet. No SID is zero,
 /// so the sentinel cannot collide with a real label.
@@ -322,13 +322,12 @@ impl Inode {
     /// Clear resolved encryption state during final inode eviction. # C: O(1)
     pub fn clear_crypt_info(&self) { *self.i_crypt_info.lock() = None; }
     /// Per-inode epoll subscribers. # C: O(1)
-    pub fn poll_subscribers(&self) -> Option<&PollSubscribers> {
-        self.poll_subs.as_ref().map(PollSourceSlot::subscribers)
-    }
-    /// Retain an inode's direct or embedded subscriber set. # C: O(1)
-    pub fn poll_source(inode: &InodeRef) -> Option<PollSourceRef> {
-        inode.poll_subs.as_ref().map(|source| source.reference(inode))
-    }
+    pub fn poll_subscribers(&self) -> Option<&PollSubscribers> { self.poll_subs.as_deref() }
+    /// Clone the `Arc` backing the per-inode epoll subscriber set — a backend
+    /// (FUSE `/dev/fuse`) whose channel state must notify the SAME subscriber set
+    /// the poller registered on adopts this into its shared connection object.
+    /// # C: O(1)
+    pub fn poll_subscribers_arc(&self) -> Option<Arc<PollSubscribers>> { self.poll_subs.clone() }
     /// memfd seal-store carrier. # C: O(1)
     pub fn as_seal_carrier(&self) -> Option<&dyn SealCarrier> { self.seal_carrier.as_deref() }
     /// memfd seal word. # C: O(1)

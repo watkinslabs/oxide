@@ -77,8 +77,8 @@ impl vfs::CharDevOps for ControlCharOps {
         } else { 0 })
     }
 
-    fn poll_subscribers_file(&self, _devt: vfs::Devt, _file: &vfs::File) -> Option<vfs::PollSourceRef> {
-        Some(global_eventq().into())
+    fn poll_subscribers_file(&self, _devt: vfs::Devt, _file: &vfs::File) -> Option<Arc<PollSubscribers>> {
+        Some(global_eventq())
     }
 
     fn can_poll(&self, _devt: vfs::Devt) -> bool { true }

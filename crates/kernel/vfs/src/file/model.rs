@@ -332,7 +332,7 @@ impl File {
 
     /// Wait source selected by `f_op->poll` registration for this caller.
     /// # C: O(1)
-    pub fn poll_subscribers(&self) -> Option<crate::PollSourceRef> {
+    pub fn poll_subscribers(&self) -> Option<Arc<crate::PollSubscribers>> {
         self.f_op.poll_subscribers(self)
     }
 
