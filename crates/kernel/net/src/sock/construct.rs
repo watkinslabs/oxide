@@ -64,6 +64,8 @@ impl InetSocket {
             local_ip6: Spinlock::new(crate::Ipv6Addr([0; 16])), peer6: Arc::new(Spinlock::new(None)),
             peer6_scope: core::sync::atomic::AtomicU32::new(0),
             fastopen_deferred: Spinlock::new(None),
+            conn_state: core::sync::atomic::AtomicU8::new(super::connect_state::SS_UNCONNECTED),
+            user_locks: core::sync::atomic::AtomicU8::new(0),
             owner, security_class: class,
             receive_timestamp_ns: core::sync::atomic::AtomicU64::new(crate::sock::SOCKET_TIMESTAMP_UNSET),
             receive_timestamp_enabled: core::sync::atomic::AtomicBool::new(false),
@@ -192,6 +194,10 @@ impl InetSocket {
             listener.owner.clone()));
         let family = listener.family.load(core::sync::atomic::Ordering::Acquire);
         sock.family.store(family, core::sync::atomic::Ordering::Release);
+        // An accepted child is connected and inherits the listener's bind locks.
+        sock.set_conn_state(super::connect_state::SS_CONNECTED);
+        sock.user_locks.store(listener.user_locks.load(core::sync::atomic::Ordering::Acquire),
+            core::sync::atomic::Ordering::Release);
         entry.register_poll_subs(&sock.poll_subs);
         let bound_ifindex = entry.bound_iface().map(crate::NetIfaceId::raw).unwrap_or_default();
         {

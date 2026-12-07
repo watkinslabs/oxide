@@ -18,9 +18,15 @@ pub fn current_vfs_cred() -> vfs::Cred {
 /// # C: O(1)
 pub fn current_vfs_file_cred() -> vfs::FileCred {
     let Some(task) = crate::current() else { return vfs::FileCred::root(); };
+    vfs_file_cred_for(task).unwrap_or_else(vfs::FileCred::root)
+}
+
+/// Retain one task's complete opener credentials for a VFS file. # C: O(1)
+pub fn vfs_file_cred_for(task: &crate::Task) -> Option<vfs::FileCred> {
     let effective = task.security.creds.cap_effective.load(Ordering::Acquire);
-    let Some(user_namespace) = task.namespace_owner(namespace_identity::NamespaceKind::User) else {
-        return vfs::FileCred::root();
-    };
-    vfs::FileCred::new(current_vfs_cred(), user_namespace, effective)
+    let user_namespace = task.namespace_owner(namespace_identity::NamespaceKind::User)?;
+    Some(vfs::FileCred::new(task.security.creds.to_vfs_cred(
+        task.security.creds.fsuid.load(Ordering::Acquire),
+        task.security.creds.fsgid.load(Ordering::Acquire), effective), user_namespace, effective)
+        .with_security(task.security.landlock_domain.lock().clone()))
 }

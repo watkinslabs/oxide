@@ -22,7 +22,7 @@ fn blocking_tcp_connect_parks_on_the_transport_queue_and_wakes_established() {
         let waiter_finished = finished.clone();
         let join = scope.spawn(move || {
             let result = super::tcp_connect_wait::connect_wait_established(
-                &waiter_sock, &waiter_entry);
+                &waiter_sock, &waiter_entry, crate::NetError::Einprogress);
             waiter_finished.store(true, Ordering::Release);
             result
         });

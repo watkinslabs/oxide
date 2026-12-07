@@ -124,6 +124,11 @@ pub struct InetSocket {
     /// SYN has gone out: it waits for the write that will supply the payload
     /// to put in it. Holds the addresses that write opens with.
     pub fastopen_deferred: Spinlock<Option<DeferredConnect>, SockLockClass>,
+    /// Linux `socket.state` (`connect_state::SS_*`): what the last `connect`
+    /// reported, independent of the transport state.
+    pub(crate) conn_state: core::sync::atomic::AtomicU8,
+    /// Linux `sk_userlocks` bind bits (`connect_state::BIND_*_LOCK`).
+    pub(crate) user_locks: core::sync::atomic::AtomicU8,
     pub recv_waiters: crate::sock_wait::SockWaitQueue,
     /// Calls waiting to connect this socket, independent of target listener.
     pub connect_waiters: crate::sock_wait::SockWaitQueue,

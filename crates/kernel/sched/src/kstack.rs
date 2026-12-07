@@ -141,7 +141,7 @@ pub use classify::{Span, StackKind, span_of};
 static SLOT_TAG: [AtomicU8; MAX_STACKS] =
     [const { AtomicU8::new(classify::TAG_NONE) }; MAX_STACKS];
 
-fn tag_slot(slot: usize, tag: u8) {
+pub(crate) fn tag_slot(slot: usize, tag: u8) {
     if slot < MAX_STACKS { SLOT_TAG[slot].store(tag, Ordering::Release); }
 }
 
@@ -152,12 +152,12 @@ fn tag_slot(slot: usize, tag: u8) {
 /// register dump, across several sessions. Lock-free — one atomic load and
 /// arithmetic — so it is safe from the fault path.
 /// # C: O(1)
-/// The most-repeated code address on a slot's stack, with its count.
-///
-/// Reads the stack's own words, so it must only be called on a slot that is
-/// mapped — which the faulting one is. Lock-free.
+/// The most-repeated code address on a slot's stack, with its count; `(0, 0)`
+/// for a freed slot, whose pages are unmapped (`classify::is_mapped`).
+/// Lock-free.
 /// # C: O(KSTACK_BYTES/8)
 pub fn stack_top_repeat(span: &Span) -> (u64, u32) {
+    if !classify::is_mapped(slot_kind(span.slot)) { return (0, 0); }
     let n = ((span.stack_hi - span.stack_lo) / 8) as usize;
     // SAFETY: [stack_lo, stack_hi) is this slot's mapped stack; reading it as words is a plain aligned read of memory that is mapped for the kernel's lifetime once handed out.
     let words = unsafe { core::slice::from_raw_parts(span.stack_lo as *const u64, n) };
@@ -199,7 +199,11 @@ pub(crate) fn kernel_text_bounds() -> (u64, u64) {
 /// # C: O(1)
 pub fn describe_fault(va: u64) -> Option<(StackKind, Span)> {
     let span = span_of(va)?;
-    Some((classify::kind_from_tag(SLOT_TAG[span.slot].load(Ordering::Acquire)), span))
+    Some((slot_kind(span.slot), span))
+}
+
+fn slot_kind(slot: usize) -> StackKind {
+    classify::kind_from_tag(SLOT_TAG.get(slot).map_or(classify::TAG_NONE, |t| t.load(Ordering::Acquire)))
 }
 
 /// `fn() -> Option<pa>` and `fn(pa)` frame hooks, installed by kmain from pmm.

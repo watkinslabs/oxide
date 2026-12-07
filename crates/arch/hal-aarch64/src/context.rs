@@ -120,6 +120,9 @@ fn trampoline_kernel_addr() -> u64 {
 }
 
 impl Context for ContextAArch64 {
+    /// # C: O(1)
+    fn saved_sp(&self) -> u64 { self.sp }
+
     /// Build a kernel-thread context that, on first `switch`-to,
     /// returns into `oxide_trampoline_kernel` (lr loaded from `lr`
     /// field). The trampoline reads `entry` from `x19` and `arg`

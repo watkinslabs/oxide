@@ -335,3 +335,19 @@ fn stack_connect_to_closed_port_is_refused() {
     assert_eq!(client.conn.lock().state, TcpState::Closed);
     assert_eq!(client.error_snapshot(), syscall::errno::Errno::Econnrefused as i32);
 }
+
+/// Closing a socket whose SYN is unanswered sends nothing and leaves the
+/// connection CLOSED; closing a SYN-RECV request still resets it.
+#[test]
+fn close_in_syn_sent_sends_no_reset() {
+    let mut c = TcpConn::new_client(ep(lo(), 5000), ep(lo(), 80), 1000);
+    c.active_open().unwrap();
+    assert_eq!(c.state, TcpState::SynSent);
+    assert!(c.drop_close().is_empty());
+    assert_eq!(c.state, TcpState::Closed);
+
+    let mut r = TcpConn::new_client(ep(lo(), 5001), ep(lo(), 80), 1000);
+    r.state = TcpState::SynRecv;
+    let rst = r.drop_close().pop().expect("a request torn down is reset");
+    assert_ne!(hdr(&rst).flags & flags::RST, 0);
+}

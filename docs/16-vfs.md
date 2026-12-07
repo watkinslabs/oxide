@@ -69,7 +69,7 @@ Dirent-mutation notification hooks: `set_dirent_create_hook` / `set_dirent_delet
 ```rust
 struct FileHandle {
     logical: AtomicUsize,       // Linux f_count boundary
-    retirement: Link<Self>,     // final fput work in the same allocation
+    retirement: Link<Self>,     // embedded final-fput task-work node
     description: File,          // stable Linux struct-file equivalent
 }
 struct FileRef { /* one logical reference to FileHandle */ }
@@ -77,7 +77,7 @@ struct FdTable { files: Vec<Option<FileRef>>, cloexec: BitVec }
 struct File { inode:Arc<dyn Inode>, pos:AtomicU64, flags:AtomicU32, dentry:Arc<Dentry> }
 ```
 
-Per-process; shared via `CLONE_FILES`. Each handle retains one stable private description allocation; logical weak promotion stops at final put. The final internal put transfers that original description to task work or the shared worker pool; backend release, dput and iput run unlocked in sleepable context. Ordinary close removes the slot and flushes outside the table lock, then completes its own final put before returning. Duplication and nonfinal puts change only the logical reference count.
+Per-process; shared via `CLONE_FILES`. Each handle retains one stable private description allocation; logical weak promotion stops at final put. Its embedded callback header enters the task-work queue without another allocation; rejection transfers the same handle to the shared worker pool. Backend release, dput and iput run unlocked in sleepable context. Ordinary close removes the slot and flushes outside the table lock, then completes its own final put before returning. Duplication and nonfinal puts change only the logical reference count.
 
 ## 6 Mount table
 
