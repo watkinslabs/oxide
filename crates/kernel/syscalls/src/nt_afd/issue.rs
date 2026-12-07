@@ -1,12 +1,13 @@
 //! Issue one socket operation and report it. A result known before the
 //! service returns is reported at once, except an error, which only the
 //! service status carries (unless the request was already marked pending).
-//! An operation that must wait is held on one of the socket's queues; an
-//! overlapped handle returns `STATUS_PENDING`, a synchronous one blocks
-//! until the operation retires.
+//! An operation that must wait is held on one of the socket's queues; one
+//! that retired before the service returns reports its final status, else
+//! an overlapped handle returns `STATUS_PENDING` and a synchronous one
+//! blocks until it retires (`socket::handoff`).
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use sched::nt_object::socket::uapi::{STATUS_INVALID_PARAMETER, STATUS_PENDING};
+use sched::nt_object::socket::uapi::STATUS_INVALID_PARAMETER;
 use sched::nt_object::socket::{NtSocket, Queue, SockAsync, SockOp};
 use sched::nt_object::{IoOwner, NtObject, NtPipeRetirement};
 use sync::{Spinlock, TaskList as SlotLock};
@@ -80,7 +81,8 @@ impl Call<'_> {
     }
 
     fn wait(&self, on: &Arc<NtSocket>, op: &Arc<SockOp>, retired: &Arc<Spinlock<Option<u32>, SlotLock>>) -> u64 {
-        if !self.synchronous() { return u64::from(STATUS_PENDING); }
+        use sched::nt_object::socket::handoff::{handoff, Handoff};
+        if let Handoff::Return(status) = handoff(*retired.lock(), self.synchronous()) { return u64::from(status); }
         let alertable = self.options() & FILE_SYNCHRONOUS_IO_ALERT != 0;
         // SAFETY: native NT service in process context; no socket lock is held here.
         match unsafe { on.wait_retired(|| retired.lock().is_some(), alertable.then_some(&self.cur.nt_apc_queue), 0) } {

@@ -52,7 +52,8 @@ pub(super) fn poll(call: &Call) -> u64 {
         if req.any_signalled() { poll::complete(&req, STATUS_SUCCESS); }
         else { super::pump::arm_poll_timer(deadline); }
     }
-    if !call.synchronous() { return status(STATUS_PENDING); }
+    use sched::nt_object::socket::handoff::{handoff, Handoff};
+    if let Handoff::Return(st) = handoff(*retired.lock(), call.synchronous()) { return status(st); }
     // SAFETY: native NT service in process context; no socket lock is held here.
     let _ = unsafe { call.socket.wait_retired(|| retired.lock().is_some(), None, 0) };
     let done = *retired.lock();

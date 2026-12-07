@@ -1,0 +1,26 @@
+//! What a socket service returns once its request is handed to the server.
+//! A request that retired before the handoff returns its final status on
+//! any handle (its report is already delivered); one still held returns
+//! `STATUS_PENDING` on an overlapped handle, and a synchronous handle waits
+//! for it.
+
+use super::uapi::STATUS_PENDING;
+
+/// Outcome of handing a request off.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Handoff {
+    /// Return this status now.
+    Return(u32),
+    /// Block until the request retires.
+    Wait,
+}
+
+/// Handoff of a request whose final status is `retired` (`None` while
+/// held), issued on a `synchronous` handle or not. # C: O(1)
+pub const fn handoff(retired: Option<u32>, synchronous: bool) -> Handoff {
+    match (retired, synchronous) {
+        (Some(status), _) => Handoff::Return(status),
+        (None, true) => Handoff::Wait,
+        (None, false) => Handoff::Return(STATUS_PENDING),
+    }
+}
