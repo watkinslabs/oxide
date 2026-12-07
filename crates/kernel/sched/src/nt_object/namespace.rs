@@ -46,6 +46,8 @@ struct Namespace {
     pipe_dir: Option<Arc<NtObject>>,
     /// Mailslot device directory: below it the rest of a path is one name.
     mailslot_dir: Option<Arc<NtObject>>,
+    /// Socket device: it consumes whatever name remains below it.
+    socket_device: Option<Arc<NtObject>>,
     next_id: AtomicU64,
 }
 
@@ -88,7 +90,7 @@ pub enum SymbolicLinkResolutionError {
 }
 
 static OBJECT_NAMESPACE: Spinlock<Namespace, TaskListClass> = Spinlock::new(Namespace {
-    root: None, pipe_dir: None, mailslot_dir: None, next_id: AtomicU64::new(1),
+    root: None, pipe_dir: None, mailslot_dir: None, socket_device: None, next_id: AtomicU64::new(1),
 });
 
 fn equal(left: &str, right: &str) -> bool { same_name(left, right, true) }
@@ -114,6 +116,19 @@ fn relative_components(path: &str) -> Result<Vec<&str>, SymbolicLinkResolutionEr
     let components: Vec<&str> = path.split('\\').collect();
     if components.iter().any(|component| component.is_empty()) { return Err(SymbolicLinkResolutionError::InvalidPath); }
     Ok(components)
+}
+
+/// Elements of a name being opened. An empty element is kept: the walk
+/// rejects it where a directory parses it, not below a device that
+/// consumes the rest of the name. # C: O(len)
+fn name_elements(name: &NsName) -> Result<Vec<&str>, SymbolicLinkResolutionError> {
+    match name {
+        NsName::Absolute(path) if !path.starts_with('\\') => Err(SymbolicLinkResolutionError::InvalidPath),
+        NsName::Absolute(path) if path == "\\" => Ok(Vec::new()),
+        NsName::Absolute(path) => Ok(path[1..].split('\\').collect()),
+        NsName::Below(_, relative) if relative.is_empty() => Ok(Vec::new()),
+        NsName::Below(_, relative) => Ok(relative.split('\\').collect()),
+    }
 }
 
 fn make_path(components: &[String]) -> String {
@@ -142,22 +157,24 @@ pub fn resolve_symbolic_links_as(path: &str, insensitive: bool) -> Result<String
 /// name absolute; a relative target stays below the same base.
 /// # C: O(depth × N_namespace)
 pub fn resolve_name(name: NsName, insensitive: bool, parent_only: bool) -> Result<NsName, SymbolicLinkResolutionError> {
-    let (mut base, initial) = match &name {
-        NsName::Absolute(path) => (None, path_components(path)?),
-        NsName::Below(dir, relative) => (Some(Arc::clone(dir)), if relative.is_empty() { Vec::new() } else { relative_components(relative)? }),
-    };
+    let initial = name_elements(&name)?;
+    let mut base = match &name { NsName::Absolute(_) => None, NsName::Below(dir, _) => Some(Arc::clone(dir)) };
     let mut components: Vec<String> = initial.into_iter().map(String::from).collect();
     let leaf = if parent_only { components.pop() } else { None };
     let mut depth = 0;
+    let mut consumed = false;
     loop {
         let mut trail = Trail::new();
         let mut namespace = OBJECT_NAMESPACE.lock();
         seed(&mut namespace);
         let mut replacement = None;
         for index in 0..components.len() {
+            if components[index].is_empty() { drop(namespace); return Err(SymbolicLinkResolutionError::InvalidPath); }
             let prefix = match &base { None => NsName::Absolute(make_path(&components[..=index])), Some(dir) => NsName::Below(Arc::clone(dir), components[..=index].join("\\")) };
             let Some(object) = find(&mut namespace, &prefix, insensitive, &mut trail) else { continue; };
             trail.push(Arc::clone(&object));
+            // The rest of the name belongs to a device that consumes it.
+            if walk::consumes_rest(&namespace, &object) { components.truncate(index + 1); consumed = true; break; }
             if object.kind() != NtObjectType::SymbolicLink { continue; }
             if depth >= MAX_SYMBOLIC_LINK_DEPTH { drop(namespace); return Err(SymbolicLinkResolutionError::Depth); }
             let Some(link) = object.symbolic_link() else { drop(namespace); return Err(SymbolicLinkResolutionError::InvalidPath); };
@@ -177,7 +194,10 @@ pub fn resolve_name(name: NsName, insensitive: bool, parent_only: bool) -> Resul
         drop(namespace);
         drop(trail);
         if replacement.is_none() {
-            components.extend(leaf);
+            if !consumed {
+                if leaf.as_deref() == Some("") { return Err(SymbolicLinkResolutionError::InvalidPath); }
+                components.extend(leaf);
+            }
             return Ok(match base { None => NsName::Absolute(make_path(&components)), Some(dir) => NsName::Below(dir, components.join("\\")) });
         }
     }
