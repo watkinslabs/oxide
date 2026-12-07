@@ -34,10 +34,27 @@ impl StallClock {
     }
 }
 
-/// Clock words; `CHECKING` admits one checker at a time.
-static SEQ: AtomicU64 = AtomicU64::new(u64::MAX);
-static SINCE: AtomicU64 = AtomicU64::new(0);
-static NEXT: AtomicU64 = AtomicU64::new(0);
+/// One [`StallClock`] in atomics; `CHECKING` admits one checker at a time.
+struct ClockCell { seq: AtomicU64, since: AtomicU64, next: AtomicU64 }
+
+impl ClockCell {
+    const fn new() -> Self { Self { seq: AtomicU64::new(u64::MAX), since: AtomicU64::new(0), next: AtomicU64::new(0) } }
+    fn step(&self, open: Option<u64>, now: u64) -> Option<u64> {
+        let mut c = StallClock { seq: self.seq.load(Ordering::Relaxed), since: self.since.load(Ordering::Relaxed),
+                                 next: self.next.load(Ordering::Relaxed) };
+        let due = c.step(open, now);
+        self.seq.store(c.seq, Ordering::Relaxed);
+        self.since.store(c.since, Ordering::Relaxed);
+        self.next.store(c.next, Ordering::Relaxed);
+        due
+    }
+}
+
+/// Open grace period clock.
+static GP: ClockCell = ClockCell::new();
+/// Running callback invocation clock: one invocation that never returns
+/// (a sleeping callback) delays every queued callback and `rcu_barrier`.
+static INVOKE: ClockCell = ClockCell::new();
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 /// Drain-tick hook. A busy drain state skips this sample; the period's
@@ -51,15 +68,24 @@ pub fn check(now: u64) {
         sync::GpState::Open(p) => Some(p),
     };
     if CHECKING.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() { return; }
-    let mut clock = StallClock { seq: SEQ.load(Ordering::Relaxed), since: SINCE.load(Ordering::Relaxed),
-                                 next: NEXT.load(Ordering::Relaxed) };
-    let due = clock.step(probe.map(|p| p.seq), now);
-    SEQ.store(clock.seq, Ordering::Relaxed);
-    SINCE.store(clock.since, Ordering::Relaxed);
-    NEXT.store(clock.next, Ordering::Relaxed);
+    let due = GP.step(probe.map(|p| p.seq), now);
+    let invoke_due = INVOKE.step(sync::invoke_probe(), now);
     CHECKING.store(false, Ordering::Release);
     if let (Some(age), Some(p)) = (due, probe) { report(&p, age); }
+    if let Some(age) = invoke_due { report_invoke(age); }
 }
+
+#[cfg(target_os = "oxide-kernel")]
+fn report_invoke(age: u64) {
+    klog::write_raw(b"rcu: INFO: callback invocation stalled: age_ms=");
+    klog::write_dec_u64(age / 1_000_000);
+    klog::write_raw(b" pending=");
+    klog::write_dec_u64(sync::pending_callbacks() as u64);
+    klog::write_raw(b"\n");
+}
+
+#[cfg(not(target_os = "oxide-kernel"))]
+fn report_invoke(_age: u64) {}
 
 #[cfg(target_os = "oxide-kernel")]
 fn report(p: &sync::GpProbe, age: u64) {

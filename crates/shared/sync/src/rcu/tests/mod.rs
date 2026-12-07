@@ -140,3 +140,6 @@ fn stall_probe_names_the_cpu_that_owes_the_open_period() {
     let _held = STATE.lock();
     assert_eq!(gp_probe(), GpState::Busy);
 }
+
+#[path = "invoke.rs"]
+mod invoke;
