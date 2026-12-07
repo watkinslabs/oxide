@@ -148,13 +148,8 @@ impl WindowManager {
         let queued = self.queues.iter().find(|(owner, _)| *owner == tid).map_or(0, |(_, queue)| queue.wake_bits());
         queued | if self.thread_has_pending_paint(tid) { QS_PAINT } else { 0 }
     }
-    /// Whether a message wait is satisfied: queued work in `wake_mask`, or a
-    /// class in `changed_mask` that arrived since the thread last looked.
-    /// # C: O(N_queues + N_messages + N_windows)
-    pub fn queue_satisfies(&self, tid: u64, wake_mask: u32, changed_mask: u32) -> bool {
-        let changed = self.queues.iter().find(|(owner, _)| *owner == tid).map_or(0, |(_, queue)| queue.changed_bits());
-        self.pending_status(tid) & wake_mask != 0 || changed & changed_mask != 0
-    }
+    /// Whether any pending class satisfies a requested wait mask. # C: O(N_queues + N_messages + N_windows)
+    pub fn queue_satisfies(&self, tid: u64, mask: u32) -> bool { self.pending_status(tid) & mask != 0 }
 }
 
 #[cfg(test)]
