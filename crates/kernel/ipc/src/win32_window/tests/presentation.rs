@@ -1,4 +1,6 @@
 use super::*;
+/// A per-monitor-aware context value, as the desktop window is created with.
+const DPI_CONTEXT_FIXTURE: u32 = 0x22;
 
 #[test]
 fn readiness_is_owned_by_window_creation_ack_and_lifetime() {
@@ -89,7 +91,7 @@ fn set_visible_is_the_style_bit_and_nothing_else() {
 fn only_windows_the_display_acknowledged_owe_it_a_destroy() {
     let mut state = WindowManager::new();
     let shown = state.create(7, None, 0).unwrap();
-    let root = state.create_desktop_root(crate::win32_window::WindowRect { left: 0, top: 0, right: 640, bottom: 480 }).unwrap();
+    let root = state.create_desktop_root(crate::win32_window::WindowRect { left: 0, top: 0, right: 640, bottom: 480 }, DPI_CONTEXT_FIXTURE).unwrap();
     let message = state.create(7, None, 0).unwrap();
     let child = state.create(7, Some(shown), 0).unwrap();
     let other = state.create(8, None, 0).unwrap();

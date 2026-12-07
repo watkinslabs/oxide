@@ -35,7 +35,7 @@ fn desktop_state(desktop: &sched::nt_object::NtDesktop) -> ipc::win32_window::Wi
     let mut state = ipc::win32_window::WindowManager::new_in_block(take_block());
     let rect = crate::nt_wine_window::metrics::virtual_screen_rect(crate::nt_compositor::monitors_current)
         .unwrap_or(ipc::win32_window::WindowRect { left: 0, top: 0, right: 0, bottom: 0 });
-    if let Ok(root) = state.create_desktop_root(rect) { let _ = desktop.publish_root(root.raw()); }
+    if let Ok(root) = state.create_desktop_root(rect, crate::nt_wine_window::dpi_context::PER_MONITOR_AWARE) { let _ = desktop.publish_root(root.raw()); }
     state
 }
 

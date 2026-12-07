@@ -1,4 +1,6 @@
 use super::*;
+/// A per-monitor-aware context value, as the desktop window is created with.
+const DPI_CONTEXT_FIXTURE: u32 = 0x22;
 use crate::win32_window::styles::{WS_CHILD, WS_POPUP, WS_EX_NOPARENTNOTIFY};
 
 fn child_of(manager: &mut WindowManager, parent: WindowId, id: u64) -> WindowId {
@@ -84,7 +86,7 @@ fn parent_notify_gone_window_tells_nobody() {
 fn desktop_window_post_is_refused_and_queues_nothing() {
     use crate::win32_window::{handle_space::owner_block, MessageFilter, QueueResult, WinMessage, WindowError, WindowRect};
     let mut manager = WindowManager::new_in_block(owner_block(0));
-    let desktop = manager.create_desktop_root(WindowRect { left: 0, top: 0, right: 640, bottom: 480 }).unwrap();
+    let desktop = manager.create_desktop_root(WindowRect { left: 0, top: 0, right: 640, bottom: 480 }, DPI_CONTEXT_FIXTURE).unwrap();
     let top = manager.create(7, None, 0x1000).unwrap();
     let message = WinMessage { hwnd: Some(desktop), message: 0x0210, wparam: 1, lparam: i64::from(top.raw()) };
     assert_eq!(manager.post_to_window(desktop, message), Err(WindowError::NoSuchWindow));

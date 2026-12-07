@@ -1,4 +1,6 @@
 use super::*;
+/// A per-monitor-aware context value, as the desktop window is created with.
+const DPI_CONTEXT_FIXTURE: u32 = 0x22;
 use super::super::styles::{GW_CHILD,GW_HWNDNEXT};
 const TID:u64=37;
 const NOREDRAW:u32=0x0008;
@@ -106,7 +108,7 @@ fn a_child_named_as_owner_stands_for_its_top_level_ancestor(){
 }
 #[test]
 fn the_desktop_named_as_owner_leaves_the_window_unowned_and_a_child_is_never_owned(){
-    let(mut s,root,a,_)=setup();let desktop=s.create_desktop_root(crate::win32_window::WindowRect { left: 0, top: 0, right: 640, bottom: 480 }).unwrap();
+    let(mut s,root,a,_)=setup();let desktop=s.create_desktop_root(crate::win32_window::WindowRect { left: 0, top: 0, right: 640, bottom: 480 }, DPI_CONTEXT_FIXTURE).unwrap();
     let popup=s.create(TID,None,0).unwrap();
     assert_eq!(s.set_popup_owner(popup,Some(desktop)),Ok(()));assert_eq!(s.get(popup).unwrap().owner,None);
     assert_eq!(s.set_popup_owner(a,Some(root)),Err(WindowError::InvalidParent));assert_eq!(s.get(a).unwrap().owner,None);

@@ -9,9 +9,10 @@ pub const DESKTOP_ROOT_STYLE: u32 = WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS
 
 impl WindowManager {
     /// Create this window state's desktop window: owned by no thread, no
-    /// procedure, class `#32769`, window and client rectangle `rect`.
+    /// procedure, class `#32769`, window and client rectangle `rect`, DPI
+    /// awareness `dpi_context` (the reference creates it per-monitor aware).
     /// Refused when the state already has one. # C: O(N_windows)
-    pub fn create_desktop_root(&mut self, rect: WindowRect) -> Result<WindowId, WindowError> {
+    pub fn create_desktop_root(&mut self, rect: WindowRect, dpi_context: u32) -> Result<WindowId, WindowError> {
         if self.desktop_root().is_some() { return Err(WindowError::InvalidParent); }
         let queued = self.queues.iter().any(|(tid, _)| *tid == THREADLESS);
         let id = self.create(THREADLESS, None, 0)?;
@@ -21,6 +22,7 @@ impl WindowManager {
         entry.class_atom = Some(DESKTOP_CLASS_ATOM);
         entry.style = DESKTOP_ROOT_STYLE;
         entry.desktop_root = true;
+        entry.dpi_context = dpi_context;
         self.set_rect(id, rect)?;
         let entry = &mut self.windows.iter_mut().find(|(window, _)| *window == id).ok_or(WindowError::NoSuchWindow)?.1;
         entry.client_rect = Some(rect);
