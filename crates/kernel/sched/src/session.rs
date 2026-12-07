@@ -73,14 +73,11 @@ fn is_callers_group_leader(p: &Task, cur: &Task) -> bool {
 /// A parent outside the caller's pid namespace — or already gone, as for pid 1
 /// whose parent is the kernel — reports 0, exactly as `task_tgid_vnr` does when
 /// the pid has no number in that namespace.
-/// # C: O(log N_tasks)
+/// # C: O(pid-namespace depth); # Lk: TaskList (parent link, momentary)
 pub fn getppid(cur: &Task) -> u32 {
-    let ptid = cur.parent_tid.load(Ordering::Acquire);
-    let Some(parent) = registry::lookup(ptid) else { return 0 };
+    let Some(parent) = cur.parent() else { return 0 };
     let ns = pid_ns(cur);
-    let leader_tid = parent.tgid.load(Ordering::Acquire);
-    let leader = registry::lookup(leader_tid).unwrap_or(parent);
-    leader.pid.visible_tid(&ns).unwrap_or_else(|| process_vpid(&leader))
+    parent.thread_group.leader_nr_in_or_tid(&ns)
 }
 
 /// Linux `do_getpgid`: `pid == 0` means the caller; any other pid must resolve
