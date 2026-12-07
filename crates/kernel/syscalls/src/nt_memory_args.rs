@@ -119,6 +119,14 @@ pub const fn allocation_refusal_status(refusal: elf_load::nt_memory::NtStatus) -
     }
 }
 
+pub const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
+
+/// A protection change with no word to report the old protection through is
+/// refused before anything else is read. # C: O(1)
+pub const fn protect_old_protect_refusal(old_protect: u64) -> Option<u64> {
+    if old_protect == 0 { Some(STATUS_ACCESS_VIOLATION) } else { None }
+}
+
 /// A protection change over pages that are reserved, not committed.
 pub const STATUS_NOT_COMMITTED: u64 = 0xc000_002d;
 pub const STATUS_PRIVILEGE_NOT_HELD: u64 = 0xc000_0061;

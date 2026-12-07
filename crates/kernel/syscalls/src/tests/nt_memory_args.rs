@@ -122,3 +122,11 @@ fn admission_and_protect_refusals_answer_the_reference_statuses() {
     assert_eq!(protect_refusal_status(S::NotMapped), 0xc000_000d);
     assert_eq!(protect_refusal_status(S::InvalidParameter), 0xc000_000d);
 }
+
+/// A protection change without an old-protection word faults before any other
+/// argument is examined.
+#[test]
+fn protect_without_old_protect_word_is_an_access_violation() {
+    assert_eq!(protect_old_protect_refusal(0), Some(0xc000_0005));
+    assert_eq!(protect_old_protect_refusal(0x7fff_0000), None);
+}

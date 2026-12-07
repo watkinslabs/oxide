@@ -801,6 +801,9 @@ fn dispatch_service(call: NtCall) -> u64 {
         if !crate::nt_memory_args::extended_parameters_admitted(call.args.a5, count) { return STATUS_INVALID_PARAMETER; }
     }
     let extended = call.service == nt::NtService::NtAllocateVirtualMemoryEx;
+    if call.service == nt::NtService::ProtectVirtualMemory {
+        if let Some(status) = crate::nt_memory_args::protect_old_protect_refusal(call.args.a4) { return status; }
+    }
     let call = match nt::decode_memory(call) {
         Ok(call) => call,
         Err(_) => return STATUS_INVALID_PARAMETER,
