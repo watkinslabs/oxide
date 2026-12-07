@@ -272,3 +272,21 @@ B3992 (KI-1872/1890/1900) before/after: `make winetest-x86` WINETEST_MODULES=ntd
 | kernel32:sync | 5 / crash | 93776 / ran to end | 34442 / ran to end | KI-1907 (cross-process VM) |
 
 Root cause of every crash: the user-APC continuation loaded its saved slots past 0x7f with sign-extended 8-bit displacements, so any APC (QueueUserAPC, I/O completion APCs, ReadFileEx/ReadDirectoryChangesW routines) resumed at a garbage RIP. Fixed in b2c8cab93.
+
+## 12
+
+B3996 (KI-1876) before/after: `make winetest-x86`, 2026-12-06; before = WINETEST_MODULES=gdi32,user32 on the branch base (first full gdi32/user32 measurement: 14/14 and 24/24 units), after = gdi32,user32,ole32 at 81d953495 (dcba7809c + b31d680d5). Logs `/home/nd/oxide/lane-scratch/B3996/{before,after}/share/out/logs`. Two boots. 2da93efff (bitmap selection sets the visible rectangle, which clamps the read-back bounds to 1x1 in the after run: `Got (98,98)-(1,1)`) is hosted-tested only, not in either boot. Units not listed: failed count and exit unchanged.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| gdi32:pen | 676 / 0xff | 69 / 0x45 | LOGPEN/EXTLOGPEN records, extended pen type |
+| gdi32:bitmap | 33539 / crash | 26815 / crash | selected-surface query; crash KI-1928 |
+| gdi32:brush | 591 / 0xff | 513 / 0xff | LOGBRUSH records; pattern pixels KI-1928 |
+| gdi32:clipping | 16 / 0x12 | 6 / 0x08 | polygon regions; desktop parent KI-1924, xform KI-0494 |
+| gdi32:dc | 1102 / 0xff | 1097 / 0xff | line bounds (left/top now correct; right/bottom need 2da93efff); KI-1922, KI-1925, KI-1926 |
+| gdi32:dib | 221 / crash | 209 / crash | KI-1928 |
+| gdi32:gdiobj | 9 / assert at 255 | 21 / ran to end | GetObject/GetCurrentObject; rest is the handle table's Object pointer, always NULL by design |
+| user32:class | 329 / crash 0xc0000008 | 187 / timeout (child processes ran) | clipboard-format-name buffer; KI-1927 |
+| user32:clipboard | 142 / 0x85 | 141 / 0x84 | KI-1924 |
+| user32:msg | 566 / timeout | 582 / timeout | timeout point moved |
+| ole32 (before = F1687 run) | clipboard 8, compobj 12 crash, dragdrop 56 | 6, 4, 0 | other lanes' changes included; not attributed |
