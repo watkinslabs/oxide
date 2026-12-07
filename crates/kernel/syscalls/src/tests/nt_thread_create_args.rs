@@ -62,6 +62,13 @@ fn flags_this_kernel_does_not_act_on_are_not_a_refusal() {
 }
 
 #[test]
+fn only_the_freeze_bypass_flag_exempts_the_thread_from_process_suspension() {
+    assert!(bypasses_process_freeze(THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE));
+    assert!(!bypasses_process_freeze(THREAD_CREATE_FLAGS_CREATE_SUSPENDED | THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER
+        | THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH | THREAD_CREATE_FLAGS_SKIP_LOADER_INIT | THREAD_CREATE_FLAGS_LOADER_WORKER));
+}
+
+#[test]
 fn a_reservation_wider_than_an_address_but_short_of_a_mask_is_refused() {
     assert!(!zero_bits_refused(0));
     assert!(!zero_bits_refused(21));

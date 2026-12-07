@@ -32,10 +32,11 @@ pub fn process_members(tgid: u32) -> alloc::vec::Vec<Arc<Task>> {
 
 /// Suspend (`true`) or resume (`false`) process `tgid` by one level of its
 /// process-wide depth, apart from each thread's own: the first level stops
-/// every member, the last wakes each one no longer suspended. A resume of a
-/// process not suspended is nothing. # C: O(N_tasks)
+/// every member it reaches, the last wakes each one no longer suspended. A
+/// resume of a process not suspended is nothing. The debug-event freeze's
+/// depth; `NtSuspendProcess` is `suspend_process_threads`. # C: O(N_tasks)
 pub fn suspend_process(tgid: u32, suspend: bool) {
-    let members = process_members(tgid);
+    let members: alloc::vec::Vec<Arc<Task>> = process_members(tgid).into_iter().filter(|task| task.nt_process_suspendable()).collect();
     let Some(group) = members.first().map(|task| Arc::clone(&task.thread_group)) else { return };
     let depth = &group.nt_process_suspend;
     if suspend {
@@ -43,6 +44,19 @@ pub fn suspend_process(tgid: u32, suspend: bool) {
     } else if depth.fetch_update(core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Acquire, |depth| depth.checked_sub(1)) == Ok(1) {
         for task in &members { resume_task(task); }
     }
+}
+
+/// `NtSuspendProcess` (`true`) / `NtResumeProcess` (`false`): one level of
+/// each member's own depth, as a thread suspend or resume of each, passing
+/// by the threads process suspension does not reach. A thread at its limit
+/// keeps its count and the call reports the overflow (`Err`) once every
+/// other member is suspended. # C: O(N_tasks + N_cpus)
+pub fn suspend_process_threads(tgid: u32, suspend: bool) -> Result<(), ()> {
+    let mut result = Ok(());
+    for task in process_members(tgid).iter().filter(|task| task.nt_process_suspendable()) {
+        if !suspend { resume_thread(task); } else if task.nt_suspend().is_err() { result = Err(()); }
+    }
+    result
 }
 
 /// `NtResumeThread`: one level of the thread's own depth, returning the own
@@ -145,6 +159,43 @@ mod tests {
         assert_eq!(checkpoint_step(true, false, false), CheckpointStep::Park);
         assert_eq!(checkpoint_step(false, false, true), CheckpointStep::Leave);
         assert_eq!(checkpoint_step(true, true, true), CheckpointStep::Leave);
+    }
+
+    /// A thread created to bypass process freezes owes no checkpoint to its
+    /// process's depth, only to its own.
+    #[test]
+    fn process_depth_passes_by_a_bypassing_thread() {
+        let task = Arc::new(Task::new(98_424, "nt-bypass", crate::SchedClass::Normal { weight: 1024 }));
+        task.thread_group.nt_process_suspend.store(1, core::sync::atomic::Ordering::Release);
+        assert!(task.nt_suspend_requested());
+        task.nt_thread_info.bypass_process_suspend();
+        assert!(!task.nt_suspend_requested(), "process suspension does not reach a bypassing thread");
+        assert_eq!(task.nt_suspend(), Ok(0));
+        assert!(task.nt_suspend_requested(), "its own depth still suspends it");
+    }
+
+    /// `NtSuspendProcess` raises each reached member's own depth and
+    /// `NtResumeProcess` lowers it; the bypassing thread keeps none, so the
+    /// thread that froze its own process can resume it.
+    #[test]
+    fn process_suspend_is_one_level_of_each_members_own_depth() {
+        let leader = Arc::new(Task::new(98_425, "nt-proc-leader", crate::SchedClass::Normal { weight: 1024 }));
+        let bypass = Arc::new(Task::new(98_426, "nt-proc-bypass", crate::SchedClass::Normal { weight: 1024 }));
+        bypass.tgid.store(leader.tid, core::sync::atomic::Ordering::Release);
+        bypass.nt_thread_info.bypass_process_suspend();
+        // Asleep in an ordinary wait: a resume has no placement to make.
+        leader.set_sleep_state(crate::WaitState::Interruptible);
+        bypass.set_sleep_state(crate::WaitState::Interruptible);
+        crate::registry::insert(&leader);
+        crate::registry::insert(&bypass);
+        assert_eq!(suspend_process_threads(leader.tid, true), Ok(()));
+        assert_eq!(leader.nt_own_suspend_count(), 1, "a process suspend is a thread suspend of the member");
+        assert_eq!(bypass.nt_own_suspend_count(), 0);
+        assert!(!bypass.nt_suspend_requested());
+        assert_eq!(suspend_process_threads(leader.tid, false), Ok(()));
+        assert_eq!(leader.nt_own_suspend_count(), 0);
+        while leader.nt_suspend().is_ok() {}
+        assert_eq!(suspend_process_threads(leader.tid, true), Err(()), "a member at its limit reports the overflow");
     }
 
     #[test]

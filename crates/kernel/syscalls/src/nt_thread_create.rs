@@ -138,6 +138,8 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
         Err(_) => { undo(); return Err(STATUS_NO_MEMORY); }
     };
     client.bind_thread(&child);
+    // Before publication: the thread may freeze its own process at once.
+    if abi::bypasses_process_freeze(a.flags) { child.nt_thread_info.bypass_process_suspend(); }
     let published = core::cell::Cell::new(None);
     let result = crate::nt_thread_lifecycle::publish(
         &child, table, abi::granted_access(a.desired_access), suspended,

@@ -37,7 +37,8 @@ impl Task {
     }
 
     /// Whether this task owes an NT suspension checkpoint: its own depth,
-    /// or its process's for any thread but a system thread. # C: O(1)
+    /// or its process's for any thread but a system thread or one created
+    /// to bypass process freezes. # C: O(1)
     /// A dying thread owes none: once its process is exiting (the group-exit
     /// latch a fatal signal or a process termination sets) or the thread has
     /// entered its exit path, a suspension no longer holds it, as Linux never
@@ -45,8 +46,15 @@ impl Task {
     /// fatal signal that woke it from the checkpoint is already consumed.
     pub fn nt_suspend_requested(&self) -> bool {
         let requested = self.nt_suspend_count.load(Ordering::Acquire) != 0
-            || self.thread_group.nt_process_suspend.load(Ordering::Acquire) != 0 && !self.nt_native_thread.lock().system_thread();
+            || self.thread_group.nt_process_suspend.load(Ordering::Acquire) != 0 && self.nt_process_suspendable();
         requested && !self.exiting.load(Ordering::Acquire) && self.thread_group.group_exit_status().is_none()
+    }
+
+    /// Whether process-wide suspension reaches this thread: neither a
+    /// system thread (`31n§2`) nor one created to bypass process freezes.
+    /// # C: O(1)
+    pub fn nt_process_suspendable(&self) -> bool {
+        !self.nt_thread_info.bypasses_process_suspend() && !self.nt_native_thread.lock().system_thread()
     }
 
     /// Claim the single activation of an off-runqueue NT child. # C: O(1)
