@@ -67,6 +67,33 @@ pub fn threads_to_kill(members: &[u32], caller: u32) -> impl Iterator<Item = u32
     members.iter().copied().filter(move |&tid| tid != caller)
 }
 
+/// The `NtCurrentProcess()` pseudo-handle.
+pub const CURRENT_PROCESS_HANDLE: u64 = u64::MAX;
+/// A process handle whose process has no address space left.
+pub const STATUS_PROCESS_IS_TERMINATING: u64 = 0xc000_010a;
+
+/// Right a virtual-memory service needs on its process handle: a query
+/// needs the limited query right; allocate, free, protect, flush, lock,
+/// unlock and section map/unmap need VM operation. # C: O(1)
+pub const fn memory_service_access(query: bool) -> u32 {
+    if query { crate::nt_access::PROCESS_QUERY_LIMITED_INFORMATION } else { crate::nt_access::PROCESS_VM_OPERATION }
+}
+
+/// Select the address space one NT virtual-memory service operates on. The
+/// pseudo-handle and a handle naming the caller's own process select the
+/// caller's; any other process handle selects that process's, and one whose
+/// address space is gone is terminating. `lookup` resolves a table handle,
+/// with the service's right, to its process id and address space or to the
+/// handle's own failure status (an invalid, wrong-type or under-privileged
+/// handle reports that, never an invalid parameter). # C: O(1) + `lookup`
+pub fn memory_target<T>(raw: u64, caller_process: u32, caller: T,
+                        lookup: impl FnOnce(u64) -> Result<(u32, Option<T>), u64>) -> Result<T, u64> {
+    if raw == CURRENT_PROCESS_HANDLE { return Ok(caller); }
+    let (process, space) = lookup(raw)?;
+    if process == caller_process { return Ok(caller); }
+    space.ok_or(STATUS_PROCESS_IS_TERMINATING)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,3 +192,7 @@ mod tests {
 #[cfg(test)]
 #[path = "nt_process_create/policy.rs"]
 mod create_policy_tests;
+
+#[cfg(test)]
+#[path = "nt_process_policy/memory_target_tests.rs"]
+mod memory_target_tests;
