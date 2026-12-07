@@ -16,6 +16,7 @@ pub(crate) fn query(cur: &sched::Task, attributes: u64, information: u64, full: 
     let table = cur.thread_group.nt_handles();
     if let Some(Err(status)) = crate::nt_file::object_name(attributes).map(|(root, raw)| crate::nt_file_name_syntax::check(&raw, root != 0)) { return status; }
     let Some(path) = crate::nt_file::object_path_with_root(attributes, &table) else { return STATUS_INVALID_PARAMETER; };
+    let path = crate::nt_dir_enum::expand_aliases(cur, &path);
     let lookup = crate::pathresolve::resolve_at_path(crate::pathresolve::AT_FDCWD, &path, crate::nt_path::windows_lookup_flags());
     let vp = match lookup { Ok(vp) => vp, Err(rv) => return crate::nt_file::lookup_failure_status(&path, rv) };
     let file_type = vp.inode().file_type();

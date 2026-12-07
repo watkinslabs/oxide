@@ -89,6 +89,20 @@ pub(crate) fn short_name(name: &[u16]) -> Vec<u16> {
     out.into_iter().map(upper).collect()
 }
 
+/// Whether path element `name` has the shape of a generated alias (legal
+/// 8.3, at least 8 characters, `~` fifth): only such a name is looked up
+/// among the directory's aliases. # C: O(name)
+pub(crate) fn names_alias(name: &str) -> bool {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    units.len() >= 8 && units[4] == b'~' as u16 && legal_8dot3(&units)
+}
+
+/// The entry of `entries` whose alias is `alias`, without case. # C: O(entries × name)
+pub(crate) fn alias_target<I: IntoIterator<Item = String>>(entries: I, alias: &str) -> Option<String> {
+    let want: Vec<u16> = alias.encode_utf16().map(upper).collect();
+    entries.into_iter().find(|entry| { let short = short_name(&entry.encode_utf16().collect::<Vec<_>>()); !short.is_empty() && short == want })
+}
+
 /// Directory order: upcased UTF-16 units, ties broken ordinally. # C: O(name)
 pub(crate) fn compare(a: &str, b: &str) -> Ordering {
     let (ua, ub) = (a.encode_utf16(), b.encode_utf16());

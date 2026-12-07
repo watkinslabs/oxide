@@ -178,3 +178,16 @@ fn reparse_tags_mark_directory_links_and_mount_points() {
     assert_eq!(reparse_tag_of(false, true, || false), 0);
     assert_eq!(reparse_tag_of(false, false, || panic!("not asked")), 0);
 }
+
+/// An alias-shaped element resolves to the entry whose alias it is, in any
+/// case; other names are never alias lookups.
+#[test]
+fn aliases_resolve_to_their_long_names() {
+    let alias = s(&short_name(&w("longdirectoryname")));
+    assert!(names_alias(&alias));
+    assert!(!names_alias("shortdir") && !names_alias("longdirectoryname") && !names_alias("a~b"));
+    let entries = || ["shortdir", "longdirectoryname", "pathtest.pth"].iter().map(|n| n.to_string());
+    assert_eq!(alias_target(entries(), &alias).as_deref(), Some("longdirectoryname"));
+    assert_eq!(alias_target(entries(), &alias.to_lowercase()).as_deref(), Some("longdirectoryname"));
+    assert_eq!(alias_target(entries(), "ABCD~XYZ"), None);
+}

@@ -524,6 +524,7 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
         report_open_failure(owner, "<undecodable-object-name>", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     };
+    let path = crate::nt_dir_enum::expand_aliases(cur, &path);
     if crate::nt_device_io::names_object(&path) {
         if let Some(status) = crate::nt_condrv::open_named(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
     }
