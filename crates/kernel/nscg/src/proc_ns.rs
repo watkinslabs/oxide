@@ -257,23 +257,38 @@ pub fn user_ns_is_ancestor(ancestor: &NamespacePin, descendant: &NamespacePin) -
 /// target is not a descendant, which is a refusal.
 /// # C: O(depth)
 pub fn has_cap_for(cur: &sched::Task, target_user_ns: &NamespacePin, cap: u32) -> bool {
-    let cur_ns = cur.security.creds.user_namespace();
-    let cred_ns = cur_ns.pin();
+    let guard = sync::rcu_read_lock();
+    let cred_ns = cur.security.creds.user_namespace_rcu(&guard);
+    let cred_id = cred_ns.id();
+    let cred_is_initial = cred_ns.is_initial();
+    let sid = cur.security.selinux_label_rcu(&guard).sid;
     let euid = cur.security.creds.euid.load(core::sync::atomic::Ordering::Acquire);
     let mut ns = target_user_ns.clone();
     loop {
-        if NamespacePin::ptr_eq(&cred_ns, &ns) {
-            return cur.has_cap(cap);
+        if cred_id == ns.id() {
+            return cur.has_cap_in_admission(cap, cred_is_initial, sid);
         }
         let Some(parent) = ns.parent() else { return false };
-        if NamespacePin::ptr_eq(&cred_ns, &parent)
+        if cred_id == parent.id()
             && user_namespace::owner_euid(&ns) == Ok(Some(euid))
         {
-            return selinux_runtime::check::capability(
-                cur.security.selinux_label.lock().sid, cap, false).is_ok();
+            return selinux_runtime::check::capability(sid, cap, false).is_ok();
         }
         ns = parent;
     }
+}
+
+/// Decide the common equal-owner arm from a stable namespace identity without
+/// retaining the target owner. `None` asks the caller to supply the concrete
+/// namespace for the uncommon ancestry walk. # C: O(1)
+pub fn has_cap_for_equal_id(cur: &sched::Task, target_id: namespace_identity::NamespaceId,
+    cap: u32) -> Option<bool>
+{
+    let guard = sync::rcu_read_lock();
+    let cred_ns = cur.security.creds.user_namespace_rcu(&guard);
+    if cred_ns.id() != target_id { return None; }
+    let sid = cur.security.selinux_label_rcu(&guard).sid;
+    Some(cur.has_cap_in_admission(cap, cred_ns.is_initial(), sid))
 }
 
 /// Check `cur`'s capability against the immutable user namespace retained by

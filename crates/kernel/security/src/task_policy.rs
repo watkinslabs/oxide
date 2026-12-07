@@ -23,8 +23,9 @@ fn capability_setscheduler(caller: &sched::Task, target: &sched::Task) -> Result
 }
 
 fn selinux_setscheduler(caller: &sched::Task, target: &sched::Task) -> Result<(), i64> {
-    let ssid = caller.security.selinux_label.lock().sid;
-    let tsid = target.security.selinux_label.lock().sid;
+    let guard = sync::rcu_read_lock();
+    let ssid = caller.security.selinux_label_rcu(&guard).sid;
+    let tsid = target.security.selinux_label_rcu(&guard).sid;
     selinux_runtime::check::class_permissions(ssid, tsid, "process", &["setsched"])
 }
 

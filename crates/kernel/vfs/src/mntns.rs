@@ -162,6 +162,11 @@ impl MntNamespace {
         self.identity.owner_user_namespace()
     }
 
+    /// Stable user-namespace owner identity without retaining it. # C: O(1)
+    pub fn owner_user_namespace_id(&self) -> namespace_identity::NamespaceId {
+        self.identity.owner_user_namespace_id()
+    }
+
     /// Pin the canonical mount namespace identity without extending activity. # C: O(1)
     pub fn namespace_identity(&self) -> namespace_identity::NamespacePin {
         self.identity.clone()

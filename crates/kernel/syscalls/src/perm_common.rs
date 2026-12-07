@@ -109,11 +109,11 @@ pub(crate) fn capable(cur: &sched::Task, cap: u32) -> bool {
     // `is_none_or(is_initial)` reading `sched::live::in_initial_pid_namespace`
     // uses. Treating "no namespace yet" as "not initial" would deny PID 1 the
     // capability it demonstrably holds.
-    capable_once(
-        || cur.has_cap(cap),
-        || cur.namespace_owner(namespace_identity::NamespaceKind::User)
-            .is_none_or(|ns| ns.is_initial()),
-    )
+    let guard = sync::rcu_read_lock();
+    let user_ns = cur.security.creds.user_namespace_rcu(&guard);
+    let initial = user_ns.is_initial();
+    let sid = cur.security.selinux_label_rcu(&guard).sid;
+    capable_once(|| cur.has_cap_in_admission(cap, initial, sid), || initial)
 }
 
 #[cfg(test)]
