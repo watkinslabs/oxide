@@ -136,6 +136,18 @@ impl WaitList {
         self.check_pending_after_park();
     }
 
+    /// Timed killable [`prepare_to_wait`] (Linux `TASK_KILLABLE`): only a
+    /// fatal signal wakes it early. # SAFETY: see that method.
+    /// # C: O(1)
+    #[track_caller]
+    pub unsafe fn prepare_to_wait_killable_with_deadline(&self, deadline_ns: u64) {
+        crate::park_site::note(core::panic::Location::caller());
+        // SAFETY: forwards the prepared-wait contract with the caller's
+        // absolute deadline and the killable signal wake mask.
+        unsafe { self.park_with_wait_state(deadline_ns, WaitState::Killable); }
+        if super::sigpend::signal_pending_state_self(WaitState::Killable) { self.wake_current_after_park(); }
+    }
+
     /// Arm a deadline for the running task's existing prepared wait without
     /// re-publishing it. # SAFETY: the caller prepared this task on this list,
     /// still has not scheduled, and will drop its resource gate before doing so.
@@ -268,11 +280,14 @@ impl WaitList {
     /// task was publishing itself Sleeping must not be missed.
     /// # C: O(1)
     fn check_pending_after_park(&self) {
-        if super::sigpend::interruptible_work_pending_self() {
-            if let Some(cur) = super::schedule::current() {
-                if let Some(task) = crate::registry::lookup(cur.tid) {
-                    super::sigpend::wake_if_sleeping(&task);
-                }
+        if super::sigpend::interruptible_work_pending_self() { self.wake_current_after_park(); }
+    }
+
+    /// Make the just-published running task runnable again. # C: O(log N)
+    fn wake_current_after_park(&self) {
+        if let Some(cur) = super::schedule::current() {
+            if let Some(task) = crate::registry::lookup(cur.tid) {
+                super::sigpend::wake_if_sleeping(&task);
             }
         }
     }

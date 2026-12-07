@@ -84,7 +84,7 @@ extern "C" fn reader(arg: usize) -> ! {
             if !binding.live() { return Err(TransportError::Disconnected); }
             // An interrupted partial record cannot be exposed or restarted
             // from its header; terminate the connection on receive errors.
-            binding.socket.read_kernel(buf).map_err(|_| TransportError::Disconnected)
+            binding.socket.read_kernel(buf, sched::WaitState::Interruptible).map_err(|_| TransportError::Disconnected)
         }) {
             Ok(record) => record,
             // Disconnected here is a clean end of stream: the peer process

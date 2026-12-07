@@ -6,7 +6,7 @@ pub type InodeRwsemWriteGuard<'a> = crate::rwsem::VfsRwsemWriteGuard<'a, sync::I
 
 /// Install scheduler wait hooks for every VFS sleeping rwsem. # C: O(1)
 pub fn set_inode_rwsem_wait_hooks(
-    park: fn(usize, bool), schedule: fn(), wake: fn(usize, bool),
+    park: fn(usize, bool, u32), schedule: fn(), wake: fn(usize, bool),
 ) {
     crate::rwsem::set_vfs_rwsem_wait_hooks(park, schedule, wake);
 }

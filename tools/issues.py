@@ -245,7 +245,9 @@ def cmd_release_claim(rid, expected_branch):
 def cmd_fix(rid, sha):
     lines, rows = load(ledger_path())
     i, c = find(rows, rid)
-    if status_kw(c) == "FIXED":
+    # A bare `FIXED` (no sha) was flipped by hand and never archived: record
+    # the fixing sha and move it now, the step `--check` asks for.
+    if status_kw(c) == "FIXED" and c[1].strip() != "FIXED":
         sys.exit(f"issues: {rid} already {c[1]}")
     c[1] = f"FIXED {sha}"
     del lines[i]

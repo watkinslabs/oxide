@@ -32,18 +32,28 @@ pub fn park_writer(key: usize) {
     crate::park_site::note(core::panic::Location::caller());
 }
 
-/// Register a rwsem waiter in its reader or writer FIFO. # C: O(log N)
+/// Register a rwsem waiter in its reader or writer FIFO, recording the lock
+/// and the owner word that blocks it for the hung-task report
+/// (`hung_task_set_blocker`). # C: O(log N)
 #[track_caller]
-pub fn park_rwsem(key: usize, writer: bool) {
+pub fn park_rwsem(key: usize, writer: bool, owner: u32) {
+    if let Some(cur) = super::schedule::current() { cur.rwsem_blocker.set(key, writer, owner); }
     if writer { park_writer(key); } else { park_reader(key); }
     crate::park_site::note(core::panic::Location::caller());
 }
 
-/// Schedule after VFS registered current and dropped the rwsem gate. # C: sleeps
+/// Schedule after VFS registered current and dropped the rwsem gate; the
+/// task runs again, so its blocker record ends (`hung_task_clear_blocker`).
+/// # C: sleeps
 pub fn schedule_after_park() {
     // SAFETY: caller is parked on an inode wait list and holds no rwsem gate.
     unsafe { schedule(); }
+    if let Some(cur) = super::schedule::current() { cur.rwsem_blocker.clear(); }
 }
+
+/// Running task id for rwsem owner words (`sync::rwsem_owner`); 0 before the
+/// scheduler runs. # C: O(1)
+pub fn current_owner_id() -> u32 { super::schedule::current().map(|t| t.tid).unwrap_or(0) }
 
 /// Wake all tasks waiting for this inode state transition. # C: O(N_waiters)
 pub fn wake(key: usize) {

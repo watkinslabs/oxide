@@ -824,9 +824,6 @@ fn dispatch_service(call: NtCall) -> u64 {
     // Every service acts on the address space the handle names, the
     // caller's or another process's, through the same owner below.
     let space = match crate::nt_process_handles::process_memory(process, &cur, required_access) { Ok(space) => space, Err(status) => return status };
-    // Locking marks resident frames through the running CPU's own tables,
-    // so it serves only the caller's address space (KI row: remote lock).
-    if space.remote.is_some() && matches!(call, NtMemoryCall::Lock { .. } | NtMemoryCall::Unlock { .. }) { return STATUS_INVALID_PARAMETER; }
     let mm = space.mm;
     match call {
         NtMemoryCall::Allocate { base, size, zero_bits, allocation_type, protect, .. } => {
