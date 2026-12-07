@@ -438,3 +438,14 @@ Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | kernel32:debugger | timeout at 757, 37 passes | timeout after 1749, 746 passes | pass | KI-1883 hang fixed (winedbg remote break-in completes); open: 1457 event pid (KI-1883), AeDebug test-exe debugger never runs (KI-2008), single step after breakpoint (KI-2007) |
 | ntdll:thread | 1 failed | 1 failed | pass | unchanged (451) |
 | ntdll:exception | 0 failed | 0 failed | exit 5 | unchanged |
+
+## B4025 remote mlock owner, killable registry calls (KI-1934, KI-1891), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll,advapi32, WINETEST_UNITS=kernel32:virtual,ntdll:virtual,advapi32:registry,kernel32:process, standard deadlines. Kernel = db33fb0c2 (one mlock owner for any mm; remote NtLock/UnlockVirtualMemory admitted) + 08c3e805f (registry gate and reply reads killable) on origin/main 8669ee70c. Before = B4001 (virtual units), B4004 (registry), B4016 run2 (process). Boot `run1` hung system-wide before any unit finished (KI-2009); boot `run2` (same image) ran every unit. Logs `/home/nd/oxide/lane-scratch/B4025/run1`, `/home/nd/oxide/lane-scratch/B4025/run2`.
+
+| unit | before | run2 | baseline | note |
+|---|---|---|---|---|
+| advapi32:registry | fail: 1605/1629, 4540-4551 | timeout at 31 s (deadline 30 s) after registry.c:4516, 18 failed (3190-3253 WOW64 views) | fail | KI-1891 fixed: 1605/1629 pass, no `[WINDOWS-NT-REG-HIVE] unsuccessful reply`; cut before Perflib by the 30 s deadline (KI-2012) |
+| kernel32:virtual | 1514 / crash after 4833 | 1513 / exit 0xc0000005 after 4650 | pass | VirtualLock/VirtualUnlock 2653-2824 pass; remote lock not exercised by any unit (hosted only) |
+| ntdll:virtual | 741 / exit 0 | 741 / exit 0 | pass | unchanged |
+| kernel32:process | timeout, 139 failed | timeout, 92 failed | pass | not triaged here |
