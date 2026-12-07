@@ -20,6 +20,11 @@ fn errno(e: Errno) -> i64 { -(e.as_i32() as i64) }
 /// `setsockopt(fd, IPPROTO_TCP, ...)`. # C: O(optlen)
 pub(super) fn set(sock: &Arc<InetSocket>, optname: u64, optval: u64, optlen: u32) -> i64 {
     let arg = match import(optname, optval, optlen) { Ok(a) => a, Err(e) => return errno(e) };
+    set_arg(sock, optname, arg)
+}
+
+/// One `IPPROTO_TCP` write of an imported argument. # C: O(1)
+pub(super) fn set_arg(sock: &Arc<InetSocket>, optname: u64, arg: Arg) -> i64 {
     let env = env_for(sock);
     let action = match set::admit(optname, arg, env) { Ok(a) => a, Err(e) => return errno(e) };
     apply(sock, &action)

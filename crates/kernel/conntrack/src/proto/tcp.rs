@@ -165,6 +165,9 @@ pub fn packet(track: &mut TcpTrack, dir: u8, seg: &TcpSeg, status: u32,
         TCP_CONNTRACK_CLOSE if index == TCP_RST_SET => {
             skip_window = rst_path(track, dir, seg, old_state, status, sysctl,
                                    &mut new_state);
+            // A RST below the peer's highest ACK is refused outright; the
+            // entry keeps its state.
+            if new_state == TCP_CONNTRACK_MAX { return (TcpVerdict::Invalid, delta); }
         }
         _ => {}
     }

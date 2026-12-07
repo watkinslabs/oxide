@@ -46,11 +46,23 @@ use uapi::*;
 /// caller's own credentials. Each protocol level has its own table, and an
 /// AF_UNIX socket has none at all above SOL_SOCKET. # C: O(1)
 pub fn sys_getsockopt(args: &SyscallArgs) -> i64 {
-    let _fd     = args.a0;
+    let fd      = args.a0;
     let level   = args.a1;
     let optname = args.a2;
     let optval  = args.a3;
     let optlen_p = args.a4;
+    let file = match fd_file(fd) {
+        Some(file) => file,
+        None => return -(Errno::Ebadf.as_i32() as i64),
+    };
+    getsockopt_file(fd, file, level, optname, optval, optlen_p)
+}
+
+/// `getsockopt` on an open description: the value goes to user address
+/// `optval`, its length through the user `int` at `optlen_p`; `fd` only
+/// names the description in traces. # C: O(1)
+#[cfg_attr(not(feature = "debug-dbus"), allow(unused_variables))]
+pub(crate) fn getsockopt_file(fd: u64, file: vfs::FileRef, level: u64, optname: u64, optval: u64, optlen_p: u64) -> i64 {
     let out = OptOut::new(optval, optlen_p);
     let u64_back = |val: u64| -> i64 {
         const VSOCK_BUFFER_OPTION_BYTES: usize = core::mem::size_of::<u64>();
@@ -86,10 +98,6 @@ pub fn sys_getsockopt(args: &SyscallArgs) -> i64 {
             return -(Errno::Efault.as_i32() as i64);
         }
         0
-    };
-    let file = match fd_file(_fd) {
-        Some(file) => file,
-        None => return -(Errno::Ebadf.as_i32() as i64),
     };
     if level == SOL_SOCKET && optname == SO_ERROR {
         let target = match crate::recvmsg::from_file(file.clone()) {
@@ -188,7 +196,7 @@ pub fn sys_getsockopt(args: &SyscallArgs) -> i64 {
         #[cfg(feature = "debug-dbus")]
         {
             klog::write_raw(b"[PEERCRED fd=");
-            klog::write_dec_u64(_fd);
+            klog::write_dec_u64(fd);
             klog::write_raw(b" -> pid=");
             klog::write_dec_u64(snapshot.map(|(pid, _, _)| pid as u64).unwrap_or(0));
             klog::write_raw(b" src=");

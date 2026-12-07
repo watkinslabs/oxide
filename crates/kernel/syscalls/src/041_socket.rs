@@ -40,23 +40,38 @@ pub(crate) fn admit_created_socket(inode: &vfs::InodeRef) -> Result<(), i64> {
 
 /// `socket(domain, type, protocol)` slot 41. # C: O(1)
 pub fn sys_socket(args: &SyscallArgs) -> i64 {
-    let domain = args.a0 as u32;
-    let raw    = args.a1 as u32;
-    let proto  = args.a2 as u32;
-    let identity = match create_identity(domain, raw) {
-        Ok(identity) => identity,
-        Err(e) => return -(e.as_i32() as i64),
-    };
     let cur = match sched::live::current() {
         Some(c) => c, None => return -(Errno::Ebadf.as_i32() as i64),
     };
+    let (file, cloexec) = match create_socket_file(cur, args.a0 as u32, args.a1 as u32, args.a2 as u32) {
+        Ok(created) => created,
+        Err(error) => return error,
+    };
+    // SAFETY: running task on this CPU; sole reader of fd_table slot.
+    let fdt = match unsafe { cur.fd_table_ref() } {
+        Some(t) => t.clone(), None => return -(Errno::Ebadf.as_i32() as i64),
+    };
+    match crate::socket_fd::install(&fdt, file, cur.nofile_soft(), cloexec) {
+        Ok(fd) => fd as i64,
+        Err(e) => -(e as i64),
+    }
+}
+
+/// Create one socket open description for `cur`: the work of `socket(2)`
+/// short of the descriptor install. Returns the file and whether the type
+/// word asked for close-on-exec. # C: O(1)
+pub(crate) fn create_socket_file(cur: &sched::Task, domain: u32, raw: u32, proto: u32) -> Result<(vfs::FileRef, bool), i64> {
+    let identity = match create_identity(domain, raw) {
+        Ok(identity) => identity,
+        Err(e) => return Err(-(e.as_i32() as i64)),
+    };
     let net_namespace = match cur.network_namespace_snapshot() {
         Some(namespace) => namespace,
-        None => return -(Errno::Esrch.as_i32() as i64),
+        None => return Err(-(Errno::Esrch.as_i32() as i64)),
     };
     let opener_user_ns = match cur.namespace_owner(namespace_identity::NamespaceKind::User) {
         Some(namespace) => namespace,
-        None => return -(Errno::Esrch.as_i32() as i64),
+        None => return Err(-(Errno::Esrch.as_i32() as i64)),
     };
     let opener_caps = cur.security.creds.cap_effective.load(core::sync::atomic::Ordering::Acquire);
     let env = net::socket_create::CreateEnv {
@@ -73,7 +88,7 @@ pub fn sys_socket(args: &SyscallArgs) -> i64 {
     };
     let spec = match net::socket_create::plan_identity(identity, proto, env, admitted) {
         Ok(s) => s,
-        Err(e) => return -(e.as_i32() as i64),
+        Err(e) => return Err(-(e.as_i32() as i64)),
     };
     let inode: vfs::InodeRef = if spec.family == net::socket_args::AF_BLUETOOTH {
         // The family's own admission already ran inside `plan`; this only
@@ -85,15 +100,15 @@ pub fn sys_socket(args: &SyscallArgs) -> i64 {
         match bluetooth::sock::plan_create(spec.protocol, spec.typ, env.has_net_raw) {
             Ok(bluetooth::sock::BtSocket::Hci) => bluetooth::sock::make_hci_socket_inode(
                 Arc::new(bluetooth::sock::HciSocketFile::new())),
-            Ok(_) => return -(Errno::Eprotonosupport.as_i32() as i64),
-            Err(e) => return -(e.as_i32() as i64),
+            Ok(_) => return Err(-(Errno::Eprotonosupport.as_i32() as i64)),
+            Err(e) => return Err(-(e.as_i32() as i64)),
         }
     } else if spec.family == AF_VSOCK {
         net::vsock_socket::make_vsock_socket_inode(Arc::new(
             net::vsock_socket::VsockSocket::new_type_in(spec.typ, net_namespace.clone())))
     } else if spec.family == AF_NETLINK {
         if !::netlink::protocol_registered(spec.protocol) {
-            return -(Errno::Eprotonosupport.as_i32() as i64);
+            return Err(-(Errno::Eprotonosupport.as_i32() as i64));
         }
         let nl_proto = spec.protocol as u16;
         let sock = Arc::new(::netlink::NetlinkSocket::new_with_cred(nl_proto, &net_namespace,
@@ -160,31 +175,24 @@ pub fn sys_socket(args: &SyscallArgs) -> i64 {
                 InetSocket::new_packet_in(proto_be.swap_bytes(), spec.typ as u8,
                     net_namespace.clone())
             }
-            (AF_INET, _) | (AF_INET6, _) | (AF_UNIX, _) => return -(Errno::Esocktnosupport.as_i32() as i64),
-            _ => return -(Errno::Eafnosupport.as_i32() as i64),
+            (AF_INET, _) | (AF_INET6, _) | (AF_UNIX, _) => return Err(-(Errno::Esocktnosupport.as_i32() as i64)),
+            _ => return Err(-(Errno::Eafnosupport.as_i32() as i64)),
         };
         let inet = Arc::new(inet);
         if spec.family == AF_PACKET { net::sock::register_packet(&inet); }
         net::sock::make_inet_socket_inode(inet)
     };
-    if let Err(error) = admit_created_socket(&inode) { return error; }
-    // SAFETY: running task on this CPU; sole reader of fd_table slot.
-    let fdt = match unsafe { cur.fd_table_ref() } {
-        Some(t) => t.clone(), None => return -(Errno::Ebadf.as_i32() as i64),
-    };
+    if let Err(error) = admit_created_socket(&inode) { return Err(error); }
     let dentry = vfs::dcache::d_alloc_pseudo("socket", Arc::clone(&inode), &crate::anon_dname::SOCKET_OPS);
     // F198: sockets are RW by spec — File::write needs O_RDWR.
     let mut fl = OpenFlags::O_RDWR;
     if spec.nonblock { fl |= OpenFlags::O_NONBLOCK; }
     let file_cred = match crate::pathresolve::file_cred_for(&cur) {
-        Some(cred) => cred, None => return -(Errno::Esrch.as_i32() as i64),
+        Some(cred) => cred, None => return Err(-(Errno::Esrch.as_i32() as i64)),
     };
     let file = File::new_anonymous(inode, dentry, fl, file_cred);
     if let Some(sock) = crate::net_common::inode_as_inet_socket(file.inode()) {
         net::bind_file(&file, &sock);
     }
-    match crate::socket_fd::install(&fdt, file, cur.nofile_soft(), spec.cloexec) {
-        Ok(fd) => fd as i64,
-        Err(e) => -(e as i64),
-    }
+    Ok((file, spec.cloexec))
 }

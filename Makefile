@@ -325,14 +325,13 @@ qemu-x86:
 # (DOOM Retro, vkQuake, the D3D12 test). Own build namespace, host audio via
 # PipeWire, unscaled GL window so the pointer lines up. Override guest RAM and
 # CPUs with GAMES_MEM/GAMES_SMP; GAMES_PAD=/dev/input/eventN passes a host pad.
-# GAMES_RES=WxH sets the scanout (default: the host monitor's mode, else
-# 1920x1080); the window opens full-screen (Ctrl+Alt+F leaves). GAMES_FULLSCREEN=0
-# keeps a plain window.
+# GAMES_RES=WxH sets the scanout (default 1920x1080); the window is a plain
+# window. GAMES_FULLSCREEN=1 opens it full-screen (Ctrl+Alt+F leaves).
 GAMES_MEM ?= 12G
 GAMES_SMP ?= 8
 GAMES_PAD ?=
-GAMES_RES ?= $(or $(shell xrandr --current 2>/dev/null | awk '/\*/{print $$1; exit}'),1920x1080)
-GAMES_FULLSCREEN ?= 1
+GAMES_RES ?= 1920x1080
+GAMES_FULLSCREEN ?= 0
 qemu-x86-games:
 	$(TRIM_ROOTFS_CACHE)
 	OXIDE_WINDOWS_NOTEPAD_SMOKE=1 OXIDE_WINE_PROFILE=release OXIDE_QUICKBOOT_PROFILE=gnome \

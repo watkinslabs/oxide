@@ -98,6 +98,10 @@ impl Delivery {
         }
     }
 
+    /// Write `bytes` to `va` in the issuing process, ahead of the report
+    /// (scattered receive data, a returned address). # C: O(bytes)
+    pub(crate) fn write(&self, va: u64, bytes: &[u8]) { write_user(&self.mm, va, bytes); }
+
     /// Write `data`, the status block, then APC or port, then event. # C: O(data)
     pub(crate) fn deliver(self, status: u32, information: u64, data: &[u8]) {
         let report = self.report;

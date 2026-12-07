@@ -119,6 +119,29 @@ pub fn sys_bind(args: &SyscallArgs) -> i64 {
         Some(file) => file,
         None => return -(Errno::Ebadf.as_i32() as i64),
     };
+    // The descriptor is judged a socket before its address is copied: a
+    // non-socket answers ENOTSOCK whatever the address looks like.
+    if crate::netlink_fd::from_file(file.clone()).is_none() && vsock_from_file(file.clone()).is_none()
+        && socket_from_file(file.clone()).is_none()
+    {
+        trace_enotsock_at(fd, b"bind");
+        return -(Errno::Enotsock.as_i32() as i64);
+    }
+    let copied_len = match move_sockaddr_to_kernel_shape(addr_p, addrlen) {
+        Ok(n) => n,
+        Err(error) => return error,
+    };
+    let storage = match copy_sockaddr(addr_p, copied_len) {
+        Ok(storage) => storage,
+        Err(error) => return error,
+    };
+    bind_file(file, storage, copied_len)
+}
+
+/// `bind` on an open socket description with an imported address of
+/// `copied_len` bytes: the work of `bind(2)` past the user copy.
+/// # C: O(1)
+pub(crate) fn bind_file(file: vfs::FileRef, mut storage: net::SockaddrStorage, copied_len: usize) -> i64 {
     enum Target {
         Netlink(crate::netlink_fd::NetlinkFileRef),
         Vsock(crate::net_common::VsockFileRef),
@@ -131,16 +154,7 @@ pub fn sys_bind(args: &SyscallArgs) -> i64 {
     } else if let Some(target) = socket_from_file(file) {
         Target::Inet(target)
     } else {
-        trace_enotsock_at(fd, b"bind");
         return -(Errno::Enotsock.as_i32() as i64);
-    };
-    let copied_len = match move_sockaddr_to_kernel_shape(addr_p, addrlen) {
-        Ok(n) => n,
-        Err(error) => return error,
-    };
-    let mut storage = match copy_sockaddr(addr_p, copied_len) {
-        Ok(storage) => storage,
-        Err(error) => return error,
     };
     // The generic bind security decision, above the family branch and above
     // every address-shape screen: the hook reads the socket's namespace and

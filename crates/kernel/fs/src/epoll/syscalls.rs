@@ -4,7 +4,6 @@ use core::sync::atomic::Ordering;
 use super::{
     epoll_inode_of, make_epoll_inode, EpItem, EPOLL_CTL_ADD,
     EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLL_EVENT_SIZE,
-    NEXT_SUB_ID,
 };
 use super::policy::{ctl_precheck, op_has_event, CtlTarget};
 use super::scan::{scan_once, validate_events_out};
@@ -150,7 +149,7 @@ pub fn sys_epoll_ctl(args: &syscall::SyscallArgs) -> i64 {
             if !vfs::epoll_limits::charge_watch(ep.owner_uid) {
                 return -(Errno::Enospc.as_i32() as i64);
             }
-            let sub_id = NEXT_SUB_ID.fetch_add(1, Ordering::Relaxed);
+            let sub_id = vfs::next_subscriber_id();
             let poll_source = target_file.poll_subscribers();
             let item = EpItem::new(&ep, fd, sub_id, events, data, target_file.clone(), poll_source);
             ep.reserve_ready_for(entries.len() + 1);

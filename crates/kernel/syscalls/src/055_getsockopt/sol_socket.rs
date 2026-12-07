@@ -91,3 +91,12 @@ pub(crate) fn answer_bindtodevice(base: &net::SockBase, namespace: u64, optval: 
     }
     0
 }
+
+/// One SOL_SOCKET value of an internet socket, read for the kernel itself
+/// after the same option-read admission a user read passes. Errors are
+/// negated errnos. # C: O(1)
+pub(crate) fn kernel_value(sock: &Arc<InetSocket>, optname: u64) -> Result<get::Value, i64> {
+    net::socket_security::option::check_inet(sock, net::socket_security::option::Access::Get,
+        super::uapi::SOL_SOCKET as i32, optname as i32).map_err(crate::net_errno::errno_from_neterr)?;
+    get::value(optname, core::mem::size_of::<get::Value>() as i32, &sock.opts.base, &view(sock)).map_err(errno)
+}

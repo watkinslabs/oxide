@@ -24,6 +24,12 @@ pub fn sys_setsockopt(args: &SyscallArgs) -> i64 {
         Some(file) => file,
         None => return -(Errno::Ebadf.as_i32() as i64),
     };
+    setsockopt_file(fd, file, level, optname, optval, signed_optlen)
+}
+
+/// `setsockopt` on an open description; `fd` only names it in traces.
+/// The value is read from user address `optval`. # C: O(1)
+pub(crate) fn setsockopt_file(fd: u64, file: vfs::FileRef, level: u64, optname: u64, optval: u64, signed_optlen: i32) -> i64 {
     if level == SOL_SOCKET && matches!(optname, SO_ATTACH_BPF | SO_ATTACH_FILTER
         | SO_DETACH_FILTER | SO_LOCK_FILTER)
     {
@@ -286,4 +292,30 @@ pub(super) fn classic_filter_program(header: (usize, u64)) -> Result<net::bpf_fi
     Ok(net::bpf_filter::FilterProgram {
         kind: net::bpf_filter::FilterKind::Classic, insns,
     })
+}
+
+/// A kernel-supplied option value.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum KernelOpt { Int(i32), Linger { on: i32, seconds: i32 } }
+
+/// `setsockopt` of a kernel-supplied value on an internet socket, through
+/// the same admission and per-level tables as a user write. # C: O(1)
+pub(crate) fn setsockopt_kernel(file: &vfs::FileRef, level: u64, optname: u64, value: KernelOpt) -> i64 {
+    let Some(sock) = crate::net_common::inode_as_inet_socket(file.inode()) else { return -(Errno::Enotsock.as_i32() as i64); };
+    if let Err(error) = net::socket_security::option::check_inet(
+        &sock, net::socket_security::option::Access::Set, level as i32, optname as i32)
+    { return errno_from_neterr(error); }
+    let int_len = core::mem::size_of::<i32>() as u32;
+    match value {
+        KernelOpt::Linger { on, seconds } if level == SOL_SOCKET =>
+            super::sol_socket::set_arg(&sock, optname, net::sock_opts::sol_socket::set::Arg::Linger { on, seconds }),
+        KernelOpt::Linger { .. } => -(Errno::Enoprotoopt.as_i32() as i64),
+        KernelOpt::Int(v) => match level {
+            SOL_SOCKET => super::sol_socket::set_arg(&sock, optname, net::sock_opts::sol_socket::set::Arg::Int(v)),
+            IPPROTO_IP => super::ip::set_int(&sock, optname, v, int_len),
+            IPPROTO_IPV6 => super::ipv6::set_int(&sock, optname, v, int_len),
+            IPPROTO_TCP => super::tcp::set_arg(&sock, optname, net::sock_opts::sol_tcp::set::Arg::Int(v)),
+            _ => -(Errno::Enoprotoopt.as_i32() as i64),
+        },
+    }
 }

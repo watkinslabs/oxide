@@ -69,6 +69,13 @@ pub(crate) fn post_message_for_current(hwnd: u64, message: u32, wparam: u64, lpa
     super::super::owner::post_to_owner(id, ipc::win32_window::WinMessage { hwnd: Some(id), message, wparam, lparam })
 }
 
+/// Post one message to a window from the kernel itself, with no calling
+/// thread: the socket server's message-select notifications. # C: O(N_nt_processes + N_windows + N_queues)
+pub(crate) fn post_message_from_kernel(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> bool {
+    let Some(id) = super::super::valid_window(hwnd) else { return false; };
+    super::super::owner::post_to_owner(id, ipc::win32_window::WinMessage { hwnd: Some(id), message, wparam, lparam })
+}
+
 /// Arm one system timer on a window of the calling process. # C: O(N_timers)
 pub(crate) fn set_system_timer_for_current(hwnd: u64, id: u64, timeout_ms: u32) -> bool {
     let Some(window) = super::super::valid_window(hwnd) else { return false; };

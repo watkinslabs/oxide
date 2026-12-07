@@ -1,7 +1,8 @@
 //! Kernel-owned NT devices: a file open of a device's object name and its
 //! control requests. The mount point manager answers from `nt_mount_mgr`
 //! over the caller's drive roots; console-device handles go to `nt_condrv`;
-//! driver-owned devices and their files go to `nt_driver_io` (`31gi`).
+//! driver-owned devices and their files go to `nt_driver_io` (`31gi`);
+//! an open of the socket device is a socket, whose controls go to `nt_afd`.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -65,7 +66,11 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, sharing: u32, o
     if let Some(path) = device.unix_device() { return crate::nt_file::open_unix_device(cur, output, desired, path, options, sharing); }
     if device.driver_device().is_some() { return crate::nt_driver_io::open(cur, output, desired, sharing, options, &device); }
     let table = cur.thread_group.nt_handles();
-    let Some(handle) = table.insert(device, crate::nt_file_policy::granted_access(desired)) else {
+    // Every open of the socket device is a new, not yet created socket.
+    let object = if sched::nt_object::object_name(&device).as_deref() == Some(sched::nt_object::namespace::AFD_DEVICE) {
+        table.new_socket(options)
+    } else { device };
+    let Some(handle) = table.insert(object, crate::nt_file_policy::granted_access(desired)) else {
         return STATUS_INVALID_PARAMETER;
     };
     if uaccess::put_user_u64(output, u64::from(handle.raw())).is_err() {
@@ -83,6 +88,13 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if !cur.is_nt_personality() { return None; }
     let table = cur.thread_group.nt_handles();
     let object = table.get(sched::nt_object::NtHandle::from_raw(call.args.a0 as u32), 0)?;
+    if let Some(socket) = object.socket().cloned() {
+        let mut tail = [0u64; 4];
+        for (index, slot) in tail.iter_mut().enumerate() { *slot = crate::nt_dispatch::stack_argument(6 + index)?; }
+        let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
+        let Some(request) = crate::nt_file_sig::device_control(args, tail) else { return Some(STATUS_INVALID_PARAMETER); };
+        return Some(crate::nt_afd::dispatch(&cur, object, socket, &request, call.args.a2));
+    }
     let driver = object.device_file().is_some();
     if object.kind() != sched::nt_object::NtObjectType::Device && !driver { return None; }
     let mut tail = [0u64; 4];

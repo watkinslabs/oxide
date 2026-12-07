@@ -13,11 +13,15 @@ pub(crate) fn insert(children: &mut BTreeMap<String, InodeRef>) {
     let reg = crate::reg::proc_reg();
     reg.ensure_dir_path("sys");
     reg.ensure_dir_path("net");
-    reg.ensure_dir_path(crate::sysvipc::DIR);
     children.insert("sys".to_string(), alloc::sync::Arc::clone(&reg.lookup_path("sys").unwrap()));
     children.insert("net".to_string(), alloc::sync::Arc::clone(&reg.lookup_path("net").unwrap()));
-    children.insert(crate::sysvipc::DIR.to_string(),
-                    alloc::sync::Arc::clone(&reg.lookup_path(crate::sysvipc::DIR).unwrap()));
+    // `/proc/sysvipc` exists wherever its file bindings are built.
+    #[cfg(any(target_os = "oxide-kernel", test))]
+    {
+        reg.ensure_dir_path(crate::sysvipc::DIR);
+        children.insert(crate::sysvipc::DIR.to_string(),
+                        alloc::sync::Arc::clone(&reg.lookup_path(crate::sysvipc::DIR).unwrap()));
+    }
     children.insert("fs".to_string(), alloc::sync::Arc::clone(&crate::fs_dir::proc_fs_inode()));
 }
 
