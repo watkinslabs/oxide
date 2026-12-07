@@ -87,7 +87,7 @@ const USER_RIP_POST_SYSRET: u64 = USER_CODE_VA + (USER_BLOB.len() as u64) - 2;
 
 /// Handler that watches for `#UD` from user at the ud2 tripwire —
 /// confirms full ring0→ring3→ring0 round-trip via syscall+sysretq.
-fn user_sysret_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
+fn user_sysret_handler(regs: &mut hal_x86_64::PtRegs, cr2: u64) -> bool {
     let (vec, rip) = (regs.vector, regs.rip);
     // Delegate demand-paging first per `11§5`: any user #PF whose VA
     // lies inside a registered VMA gets resolved by `user_as`. If

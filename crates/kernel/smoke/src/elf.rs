@@ -22,7 +22,7 @@ const USER_STACK_LEN: u64 = EXEC_USER_STACK_LEN;
 
 /// User-page fault handler: demand-paging for PIE relocs + stack/heap growth.
 /// # C: O(1) typical
-fn user_fault_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
+fn user_fault_handler(regs: &mut hal_x86_64::PtRegs, cr2: u64) -> bool {
     let err = regs.error;
     if pmm::user_as::user_fault_handler(regs, cr2) {
         return true; // resolved: demand-page / COW / stack-grow → retry the insn

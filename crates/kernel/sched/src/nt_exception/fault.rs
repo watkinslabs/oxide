@@ -15,8 +15,16 @@
 //   `Raised`    — one classified exception plus its record encoder.
 //   `x86_64`    — IDT vector + `#PF` error-code decode.
 //   `aarch64`   — ESR_EL1 exception-class + WnR decode.
+//   `protection` — x86-64 user `#GP`/`#NP` decode (software interrupts,
+//                  privileged instructions).
+//   `gs_base`   — x86-64 `gs:` fault retried after restoring the TEB base.
 
 use super::EXCEPTION_RECORD_BYTES;
+
+#[path = "fault/protection.rs"]
+pub mod protection;
+#[path = "fault/gs_base.rs"]
+pub mod gs_base;
 
 /// `EXCEPTION_RECORD` field offsets. Part of the user ABI: the record is
 /// copied verbatim into the dispatcher frame the runtime reads.
@@ -132,10 +140,8 @@ pub mod x86_64 {
             fc::TRAP_BR => Raised::simple(STATUS_ARRAY_BOUNDS_EXCEEDED, pc),
             fc::TRAP_UD => Raised::simple(STATUS_ILLEGAL_INSTRUCTION, pc),
             fc::TRAP_SS => Raised::simple(STATUS_STACK_OVERFLOW, pc),
-            // A segment-not-present or protection fault names no linear
-            // address. Deciding PRIVILEGED_INSTRUCTION instead needs the
-            // faulting opcode decoded, which this layer does not read.
-            fc::TRAP_NP | fc::TRAP_GP => access_violation(READ_FAULT, NO_FAULT_ADDRESS, pc),
+            // A segment-not-present or protection fault needs its error
+            // code, registers and instruction bytes: `protection::decode`.
             fc::TRAP_AC => Raised::simple(STATUS_DATATYPE_MISALIGNMENT, pc),
             // Naming the specific x87/SSE condition needs the status word;
             // the invalid-operation code is the reference's own default when
@@ -219,10 +225,22 @@ pub mod aarch64 {
 /// # C: O(1)
 pub fn publish_for_current(raised: Option<Raised>) -> bool {
     let Some(raised) = raised else { return false; };
-    let Some(current) = crate::current() else { return false; };
-    if !current.is_nt_personality() { return false; }
-    current.nt_exception.publish(super::Pending::from_hardware(raised.record())).is_ok()
+    publish_chance(raised, true)
 }
+
+/// `publish_for_current` for a raise whose chance the trap decides: a
+/// fast-fail reaches the debugger as a second chance and is never dispatched
+/// to the thread's own handlers. # C: O(1)
+pub fn publish_chance(raised: Raised, first_chance: bool) -> bool {
+    if !current_is_nt() { return false; }
+    let Some(current) = crate::current() else { return false; };
+    let pending = super::Pending { record: raised.record(), context: None, first_chance };
+    current.nt_exception.publish(pending).is_ok()
+}
+
+/// Whether the running thread reports traps through the Windows personality.
+/// # C: O(1)
+pub fn current_is_nt() -> bool { crate::current().is_some_and(|current| current.is_nt_personality()) }
 
 #[cfg(test)]
 #[path = "fault/tests.rs"]

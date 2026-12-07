@@ -100,6 +100,8 @@ pub mod nt_termination;
 pub mod nt_exit;
 pub mod rlimit;
 pub mod ioport;
+#[cfg(target_arch = "x86_64")]
+pub mod data_selectors;
 pub mod ioprio;
 mod class_queue;
 mod intrusive_tree;

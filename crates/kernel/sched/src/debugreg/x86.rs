@@ -110,10 +110,13 @@ pub fn trap_status(cause: u64, dr7: u64) -> u64 {
 }
 
 /// A thread's debug registers in `CONTEXT` order (`Dr0`..`Dr3`, `Dr6`,
-/// `Dr7`), the status in architectural polarity. # C: O(1)
+/// `Dr7`). `Dr6` is the virtual status as the thread holds it — zero for a
+/// thread no trap or context write touched, the cause bits after a #DB, a
+/// context write's value verbatim — not the architectural image with its
+/// reserved ones that `ptrace` reports (`status`). # C: O(1)
 pub fn context_values(t: &Task) -> [u64; 6] {
     let a = super::addrs(t);
-    [a[0], a[1], a[2], a[3], status(t), super::get(t, super::CONTROL_IDX)]
+    [a[0], a[1], a[2], a[3], super::get(t, super::STATUS_IDX), super::get(t, super::CONTROL_IDX)]
 }
 
 /// Set every debug register from `CONTEXT` order values: DR7 disabled first,
@@ -125,7 +128,7 @@ pub fn set_context_values(t: &Task, values: &[u64; 6]) -> Result<(), Dr7Error> {
     if context_values(t) == *values { return Ok(()); }
     set_control(t, empty_control())?;
     for (slot, addr) in values[..NR_ADDR].iter().copied().enumerate() { set_addr(t, slot, addr)?; }
-    set_status(t, values[4]);
+    super::put(t, STATUS, values[4]);
     set_control(t, values[5])
 }
 

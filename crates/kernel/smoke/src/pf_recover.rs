@@ -39,7 +39,7 @@ static HANDLER_FIRED: AtomicBool = AtomicBool::new(false);
 /// rather than spin.
 static HANDLED_ONCE: AtomicBool = AtomicBool::new(false);
 
-fn pf_recover_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
+fn pf_recover_handler(regs: &mut hal_x86_64::PtRegs, cr2: u64) -> bool {
     if regs.vector != 14 || cr2 != FAULT_VA {
         return false;
     }

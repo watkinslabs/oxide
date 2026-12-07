@@ -20,9 +20,9 @@ use crate::pt_regs::PtRegs;
 /// is in. The returned `bool` is the recovery signal: `true` =
 /// asm pops the frame and `iretq`s (CPU retries the faulting
 /// instruction); `false` = asm halts forever.
-pub type FaultHandler = fn(&PtRegs, u64) -> bool;
+pub type FaultHandler = fn(&mut PtRegs, u64) -> bool;
 
-fn default_handler(_regs: &PtRegs, _cr2: u64) -> bool { false }
+fn default_handler(_regs: &mut PtRegs, _cr2: u64) -> bool { false }
 
 static FAULT_HANDLER: core::sync::atomic::AtomicPtr<()> =
     core::sync::atomic::AtomicPtr::new(default_handler as *const () as *mut ());
@@ -129,7 +129,7 @@ pub unsafe fn install_fault_handler(h: FaultHandler) -> FaultHandler {
 }
 
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-fn dispatch(regs: &PtRegs, cr2: u64) -> bool {
+fn dispatch(regs: &mut PtRegs, cr2: u64) -> bool {
     let p = FAULT_HANDLER.load(core::sync::atomic::Ordering::Acquire);
     // SAFETY: non-null by initialisation; written only by `install_fault_handler` with valid `FaultHandler` values.
     let handler = unsafe { core::mem::transmute::<*mut (), FaultHandler>(p) };

@@ -265,6 +265,8 @@ pub(crate) unsafe fn schedule_round(keep_irqs_disabled: bool, mode: SchedMode) {
         // swap_current; prev_ref aliases the outgoing one. Context switch at
         // CPL=0, preempt-off, so this CPU's debug registers are ours.
         unsafe { crate::debugreg::x86::switch_to(prev_ref, rq.current_ref()); }
+        // SAFETY: as above — the switch owns this CPU's DS/ES (`__switch_to`).
+        unsafe { crate::data_selectors::switch_to(prev_ref, rq.current_ref()); }
     }
     // The aarch64 counterpart: DBGBVR/DBGBCR + DBGWVR/DBGWCR follow their
     // task, so a `NT_ARM_HW_BREAK`-armed watchpoint fires for the tracee that

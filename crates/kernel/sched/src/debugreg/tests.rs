@@ -149,6 +149,23 @@ mod x86 {
         assert_eq!(bridge::context_values(&t)[5], 0x115);
     }
 
+    /// `CONTEXT.Dr6` is the thread's own status: zero before any trap, the
+    /// value a context write stored, never the reserved-ones image `ptrace`
+    /// reads back for the same untouched thread.
+    #[test]
+    fn context_status_is_zero_for_an_untouched_thread_and_round_trips() {
+        let t = task();
+        assert_eq!(bridge::context_values(&t)[4], 0);
+        assert_eq!(bridge::status(&t), 0xffff_0ff0, "ptrace keeps the architectural polarity");
+        for dr6 in [0, 0xffff_ffff, 1 << 14, 0b0001] {
+            bridge::set_context_values(&t, &[0, 0, 0, 0, dr6, 0x400]).expect("unarmed");
+            assert_eq!(bridge::context_values(&t)[4], dr6);
+        }
+        bridge::set_context_values(&t, &[0, 0, 0, 0, 0, 0x400]).expect("unarmed");
+        crate::debugreg::record_status(&t, bridge::trap_status(1 << 14, 0));
+        assert_eq!(bridge::context_values(&t)[4], 1 << 14, "a single step reports BS");
+    }
+
     #[test]
     fn the_unarmed_control_value_is_the_architectural_reset_value() {
         assert_eq!(bridge::empty_control() & DR7_ENABLE_MASK, 0);

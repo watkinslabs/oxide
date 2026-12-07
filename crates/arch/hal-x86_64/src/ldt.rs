@@ -177,5 +177,19 @@ pub unsafe fn clear(cpu: usize) {
     LOADED[cpu].store(0, Ordering::Release);
 }
 
+/// Load the null LDT during this CPU's descriptor-table setup (the
+/// reference's `cpu_init` -> `load_mm_ldt(&init_mm)`). The architectural reset
+/// image of LDTR is a USABLE table at base 0, so until this runs an LDT
+/// selector loaded by user code makes the CPU read a descriptor from linear
+/// address `selector & !7` instead of raising `#GP(selector)`.
+/// # SAFETY: CPL 0, during per-CPU bring-up, before any user context runs.
+/// # C: O(1)
+pub unsafe fn load_null() {
+    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+    // SAFETY: loading the null selector into LDTR is architecturally defined
+    // and requires no descriptor.
+    unsafe { core::arch::asm!("lldt {0:x}", in(reg) 0u16, options(nostack, preserves_flags)); }
+}
+
 #[cfg(test)]
 mod tests;

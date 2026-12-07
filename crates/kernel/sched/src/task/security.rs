@@ -77,6 +77,11 @@ pub struct TaskSecurity {
     /// does not exist.
     #[cfg(target_arch = "aarch64")]
     pub pkey_rights: AtomicU64,
+    /// The reference's `thread.ds`/`thread.es`: this thread's DS and ES as of
+    /// its last switch-out, packed (`data_selectors`). Live in the CPU while
+    /// the thread runs.
+    #[cfg(target_arch = "x86_64")]
+    pub data_selectors: AtomicU32,
 
     /// Linux `thread.features` / `thread.features_locked` — the CET
     /// shadow-stack facilities (`ARCH_SHSTK_SHSTK`, `ARCH_SHSTK_WRSS`) this
