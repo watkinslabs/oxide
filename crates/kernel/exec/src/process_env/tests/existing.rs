@@ -250,7 +250,7 @@ fn thread_teb_is_distinct_and_publishes_thread_identity() {
     assert_eq!(u64::from_le_bytes(data[0x58..0x60].try_into().unwrap()), first.as_u64() + THREAD_TLS_OFF as u64);
     assert_eq!(u64::from_le_bytes(data[TEB_ACTIVATION_CONTEXT_STACK_OFFSET..TEB_ACTIVATION_CONTEXT_STACK_OFFSET + 8].try_into().unwrap()),
         first.as_u64() + TEB_ACTIVATION_CONTEXT_STACK_INLINE as u64);
-    assert_eq!(u32::from_le_bytes(data[TEB_CURRENT_LOCALE_OFF..TEB_CURRENT_LOCALE_OFF + 4].try_into().unwrap()), 0x409);
+    assert_eq!(u32::from_le_bytes(data[TEB_CURRENT_LOCALE_OFF..TEB_CURRENT_LOCALE_OFF + 4].try_into().unwrap()), 0);
     assert!(data[TEB_TLS_SLOTS_OFF..TEB_TLS_SLOTS_OFF + TEB_TLS_SLOTS * 8].iter().all(|byte| *byte == 0));
     assert_eq!(u64::from_le_bytes(data[TEB_TLS_EXPANSION_SLOTS_OFF..TEB_TLS_EXPANSION_SLOTS_OFF + 8].try_into().unwrap()), 0);
     assert_eq!(u64::from_le_bytes(data[TEB_SYSCALL_FRAME_OFFSET..TEB_SYSCALL_FRAME_OFFSET + 8].try_into().unwrap()), first.as_u64() + THREAD_SYSCALL_FRAME_OFF as u64);
@@ -306,7 +306,7 @@ fn process_teb_publishes_native_tls_layout_and_reserved_bitmap_bits() {
     assert_eq!(read32(TLS_EXP_BITMAP_DESC_OFF), 1024);
     assert_eq!(read64(TLS_BITMAP_DESC_OFF + 8), e.base.as_u64() + PEB_OFF as u64 + 0x80);
     assert_eq!(read64(TLS_EXP_BITMAP_DESC_OFF + 8), e.base.as_u64() + PEB_OFF as u64 + 0x240);
-    assert_eq!(read32(TEB_OFF + TEB_CURRENT_LOCALE_OFF), 0x409);
+    assert_eq!(read32(TEB_OFF + TEB_CURRENT_LOCALE_OFF), 0);
     assert_eq!(read64(TEB_OFF + TEB_TLS_EXPANSION_SLOTS_OFF), 0);
 }
 

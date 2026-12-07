@@ -9,6 +9,7 @@
 //! debug_options builds the WINEDEBUG channel table published above the PEB;
 //! publish updates catalog-owned regions; runtime provides bounded environment views;
 //! startup publishes creator-supplied STARTUPINFO fields and strings;
+//! system_facts writes the OS version, critical-section timeout and heap defaults every PEB starts with;
 //! api_set maps the catalog's API-set namespace as the process `PEB.ApiSetMap`.
 mod layout;
 mod api_set;
@@ -18,6 +19,7 @@ mod user_shared_time;
 mod user_shared_frame;
 mod builder;
 mod thread_teb;
+mod system_facts;
 mod startup;
 mod debug_options;
 mod publish;
