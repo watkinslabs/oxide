@@ -24,6 +24,9 @@ pub(crate) struct OwnedRequest {
     pub handles: crate::nt_process_create::handles::ChildHandles,
     /// The creator's startup fields; `None` publishes the defaults.
     pub startup: Option<OwnedStartup>,
+    /// The token the child's primary token duplicates: the creator's, or the
+    /// creation's explicit one.
+    pub token: Arc<sched::nt_object::NtToken>,
 }
 
 /// Creator startup fields copied out of its process parameters.
@@ -50,7 +53,7 @@ impl OwnedStartup {
 pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     -> Result<(Arc<sched::Task>, PeLaunchContinuation), u64> {
     let OwnedRequest { parent, image, image_path, command, environment, current_directory,
-        current_directory_handle, handles, startup } = request;
+        current_directory_handle, handles, startup, token } = request;
     let crate::nt_process_create::handles::ChildHandles { table: handles, console: console_handle, standard: standard_handles } = handles;
     let environment_refs: Vec<(&str, &str)> = environment.iter().map(|(name, value)|
         (name.as_str(), value.as_str())).collect();
@@ -85,15 +88,19 @@ pub(crate) fn build_child(cur: &sched::Task, request: OwnedRequest)
     // real host pathname; without one the bytes came from the rootfs blob and
     // name no file a reader could open.
     let host_path = vp.as_ref().map(|_| image.as_str());
-    assemble_child(cur, tid, ids, continuation, ChildIdentity { image_path: &image_path, host_path, command: &command },
-        runtime, handles, parent.as_deref())
+    let identity = ChildIdentity { image_path: &image_path, host_path, command: &command, file: vp.as_ref(), token: &token };
+    assemble_child(cur, tid, ids, continuation, identity, runtime, handles, parent.as_deref())
 }
 
 /// NT client ids reserved for the child's process and initial thread.
 struct ChildIds { process: sched::nt_cid::Reservation, thread: sched::nt_cid::Reservation }
 
-/// Names the assembled child publishes as its identity.
-struct ChildIdentity<'a> { image_path: &'a str, host_path: Option<&'a str>, command: &'a str }
+/// Names the assembled child publishes as its identity, the image file its
+/// exec credential transition reads, and the token its primary token copies.
+struct ChildIdentity<'a> {
+    image_path: &'a str, host_path: Option<&'a str>, command: &'a str,
+    file: Option<&'a vfs::VfsPath>, token: &'a sched::nt_object::NtToken,
+}
 
 /// Build the unpublished task around a prepared image. Its own frame
 /// (`noinline_for_stack`): the registry socket and task records it builds are
@@ -108,9 +115,11 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
 
     // Everything above is private and fallible.  From here the task is built
     // unpublished, so a caller cannot observe an image without its PEB/TEB.
-    // SAFETY: new_user_task_unpublished builds a task nobody can observe until
+    // The child is its creator's fork that execs this image (`31e§2`): it
+    // starts with the creator's credentials and confinement.
+    // SAFETY: new_nt_process_unpublished builds a task nobody can observe until
     // publish_new_task; every failure below drops it unpublished.
-    let child = match unsafe { sched::live::new_user_task_unpublished(tid, 0, 0,
+    let child = match unsafe { sched::live::new_nt_process_unpublished(tid,
         "nt-process", Arc::clone(&prepared.mm)) } {
         Ok(task) => task,
         Err(_) => return Err(NO_MEMORY),
@@ -124,6 +133,15 @@ fn assemble_child(cur: &sched::Task, tid: u32, ids: ChildIds, continuation: PeLa
     }
     child.exit_signal.store(sched::signum::Signum::Sigchld as u8, Ordering::Release);
     child.inherit_fs_context_from(cur, false);
+    // The exec half: the image's credential and domain transition, decided
+    // on the child's inherited identity as an execve of it would be.
+    let creds = super::exec::decide_exec_box(&child, identity.file).map_err(crate::nt_file_status::status_from_errno)?;
+    let selinux = super::exec::decide_selinux_box(&child, identity.file).map_err(crate::nt_file_status::status_from_errno)?;
+    crate::exec_transition::commit_creds(&child, &creds);
+    crate::exec_transition::selinux_commit(&child, &selinux);
+    // Its primary token is a duplicate of the creation's token, installed
+    // before anything can derive one from its credentials.
+    sched::nt_object::inherit_process_token(&child.thread_group, identity.token);
     child.set_pgrp(cur.pgrp());
     child.set_session(cur.session());
     child.inherit_audit_identity(cur);

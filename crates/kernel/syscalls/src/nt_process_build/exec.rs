@@ -219,12 +219,12 @@ fn close_stdio(stdio: &mut Option<NtStandardHandles>, table: &sched::nt_object::
 }
 
 #[inline(never)]
-fn decide_exec_box(cur: &sched::Task, file: Option<&vfs::VfsPath>) -> Result<alloc::boxed::Box<crate::exec_creds::ExecTransition>, i64> {
+pub(super) fn decide_exec_box(cur: &sched::Task, file: Option<&vfs::VfsPath>) -> Result<alloc::boxed::Box<crate::exec_creds::ExecTransition>, i64> {
     crate::exec_transition::decide(cur, file).map(alloc::boxed::Box::new).map_err(|e| -(e.as_i32() as i64))
 }
 
 #[inline(never)]
-fn decide_selinux_box(cur: &sched::Task, file: Option<&vfs::VfsPath>) -> Result<alloc::boxed::Box<sched::selinux_label::ExecPlan>, i64> {
+pub(super) fn decide_selinux_box(cur: &sched::Task, file: Option<&vfs::VfsPath>) -> Result<alloc::boxed::Box<sched::selinux_label::ExecPlan>, i64> {
     crate::exec_transition::selinux_decide(cur, file).map(alloc::boxed::Box::new).map_err(|e| -(e.as_i32() as i64))
 }
 

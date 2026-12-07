@@ -7,7 +7,11 @@ goes to the journal. The harness instead sets the variables in the session
 user's service-manager environment and restarts the unit; `systemctl restart`
 on a `Type=notify` unit returns only once the new bridge has bound the
 display, so the marker printed after it is the readiness signal. A root
-journal follower copies the unit's lines to the acceptance UART.
+journal follower copies the unit's lines to the acceptance UART live, and the
+end of the run dumps the unit's whole journal once (KI-2055): the follower
+was seen printing only the boot-time history, so the dump is what reaches the
+log, and comparing the two tells a follow-wake failure from lines journald
+never stored.
 """
 import re
 
@@ -15,6 +19,12 @@ UNIT = "oxide-windows-desktop.service"
 MARKER = "[WINDOWS-NOTEPAD] desktop-service status="
 READY = MARKER + "0\n"
 STATUS = re.compile(re.escape(MARKER) + r"(\d+)\r?\n")
+JOURNAL_PREFIX = "[BRIDGE-JOURNAL] "
+JOURNAL_END = "[WINDOWS-NOTEPAD] bridge-journal-end lines="
+JOURNAL_DONE = re.compile(re.escape(JOURNAL_END) + r"(\d+)\r?\n")
+# The newest lines of the unit's journal the dump prints; the total is
+# reported with the end marker so a truncated dump says so.
+JOURNAL_TAIL = 4000
 
 
 def settings(readback=False, trace=False):
@@ -46,4 +56,21 @@ def status(text):
     """Exit status the guest reported for the apply, or `None` before it has.
     The console echoes the typed command, whose `$?` never matches."""
     found = STATUS.search(text)
+    return None if found is None else int(found.group(1))
+
+
+def journal_dump():
+    """Root-shell command printing the unit's journal for this boot, each line
+    prefixed, then the end marker with the total line count."""
+    unit = UNIT.encode()
+    return (b'journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=' + unit
+            + b' | tail -n ' + str(JOURNAL_TAIL).encode() + b" | sed 's/^/" + JOURNAL_PREFIX.encode() + b"/'; "
+            b'echo "' + JOURNAL_END.encode() + b'$(journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=' + unit
+            + b' | wc -l)"\n')
+
+
+def journal_lines(text):
+    """Total lines the dump reported, or `None` before it has finished. The
+    console echoes the typed command, whose `$(...)` never matches."""
+    found = JOURNAL_DONE.search(text)
     return None if found is None else int(found.group(1))

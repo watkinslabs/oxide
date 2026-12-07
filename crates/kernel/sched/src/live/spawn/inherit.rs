@@ -21,9 +21,7 @@ use crate::Task;
 /// # C: O(N_seccomp_filters + N_landlock_rules)
 pub(crate) fn inherit_from_parent(task: &mut Task) {
     let Some(parent) = crate::live::current() else { return };
-    // SAFETY: parent is the running task on this CPU (single-mutator
-    // invariant per `13§5`); `task` is local and not yet scheduled.
-    unsafe { task.security.creds = parent.security.creds.snapshot(); }
+    inherit_identity(task, parent);
     // oom_score_adj is inherited across fork and CLONE_THREAD exactly as
     // Linux copies it in dup_task_struct.
     task.oom_score_adj.store(parent.oom_score_adj(), Ordering::Release);
@@ -75,15 +73,6 @@ pub(crate) fn inherit_from_parent(task: &mut Task) {
     // `PR_SET_SYSCALL_USER_DISPATCH` is NOT inherited: `copy_process` runs
     // `clear_syscall_work_syscall_user_dispatch(tsk)`, so a fork child starts
     // with dispatch off (a fresh `Task` already does).
-    // PR_SET_NO_NEW_PRIVS is INHERITED across fork/clone and never cleared
-    // (Linux `dup_task_struct` copies the PFA bit; `copy_seccomp` re-asserts
-    // it). Without this a no-new-privs sandbox could fork and the child
-    // would run WITHOUT the restriction — it could then exec a setuid
-    // binary or gain file capabilities, which is the whole thing the flag
-    // exists to prevent.
-    if parent.security.no_new_privs.load(Ordering::Acquire) {
-        task.security.no_new_privs.store(true, Ordering::Release);
-    }
     // `arch_prctl` per-thread arch state. Linux carries all of it in
     // `thread_info::flags` and `thread_struct`, both of which `dup_task_struct`
     // copies wholesale, so a fork child inherits them and only `execve` clears
@@ -108,6 +97,30 @@ pub(crate) fn inherit_from_parent(task: &mut Task) {
     task.security.shstk_locked.store(parent.security.shstk_locked.load(Ordering::Acquire), Ordering::Release);
     // The child's visible numbers are NOT seeded here: they are drawn from the
     // PID namespace it ends up in, which clone only publishes afterwards.
+}
+
+/// The security identity fork copies: credentials (Linux `copy_creds`), the
+/// no-new-privs promise, seccomp, io_uring confinement, Landlock and the MAC
+/// label. One owner for every creation path that makes a process of the
+/// running task's identity — fork/clone, and the NT process builder, whose
+/// child is a fork-then-exec of its creator (`31e§2`).
+///
+/// # SAFETY: `task` is unpublished, so this is its sole writer; `parent` is
+/// the running task (single-mutator per `13§5`).
+/// # C: O(N_seccomp_filters + N_landlock_rules)
+pub(crate) fn inherit_identity(task: &mut Task, parent: &Task) {
+    // SAFETY: parent is the running task on this CPU (single-mutator
+    // invariant per `13§5`); `task` is local and not yet scheduled.
+    unsafe { task.security.creds = parent.security.creds.snapshot(); }
+    // PR_SET_NO_NEW_PRIVS is INHERITED across fork/clone and never cleared
+    // (Linux `dup_task_struct` copies the PFA bit; `copy_seccomp` re-asserts
+    // it). Without this a no-new-privs sandbox could fork and the child
+    // would run WITHOUT the restriction — it could then exec a setuid
+    // binary or gain file capabilities, which is the whole thing the flag
+    // exists to prevent.
+    if parent.security.no_new_privs.load(Ordering::Acquire) {
+        task.security.no_new_privs.store(true, Ordering::Release);
+    }
     // Seccomp is INHERITED across fork/clone and PRESERVED across execve
     // (Linux `copy_seccomp` in `copy_process`; execve never clears it).
     // Without this a seccomp-sandboxed process could fork() and the child
@@ -162,3 +175,7 @@ fn inherit_fpu_state(task: &Task, parent: &Task) {
         core::ptr::copy_nonoverlapping(src, dst, crate::ARCH_FPU_SIZE);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/identity.rs"]
+mod tests;

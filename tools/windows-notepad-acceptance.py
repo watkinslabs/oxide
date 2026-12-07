@@ -560,8 +560,48 @@ def drive_menu(conn):
     print("windows-notepad-acceptance: A6 PASS (menu opens under the item that was pressed)")
 
 
+# Bound on the end-of-run bridge journal dump: the dump follows a run that may
+# have failed, and must not turn a failure into a hang.
+JOURNAL_DUMP_SECONDS = 60
+
+
+def dump_bridge_journal(uart, reader, guest=None):
+    """One-shot copy of the bridge's journal onto the UART log (KI-2055).
+    Best effort: a guest that cannot answer leaves the run's verdict as is."""
+    if uart is None:
+        return
+    try:
+        uart.sendall(session_service.journal_dump())
+        until = time.monotonic() + JOURNAL_DUMP_SECONDS
+        while time.monotonic() < until:
+            lines = session_service.journal_lines(guest_output(reader, guest, session_service.JOURNAL_END))
+            if lines is not None:
+                print(f"windows-notepad-acceptance: bridge journal dumped ({lines} lines)")
+                return
+            time.sleep(0.1)
+        print("windows-notepad-acceptance: bridge journal dump did not finish", file=sys.stderr)
+    except (OSError, SystemExit):
+        print("windows-notepad-acceptance: bridge journal dump unavailable", file=sys.stderr)
+
+
 def run_desktop_checks(uart, reader, qmp_sock, deadline, guest=None):
-    """Drive the desktop checks; the caller owns the reader and the log."""
+    """Drive the desktop checks, then dump the bridge journal whether or not
+    they passed; the caller owns the reader and the log."""
+    try:
+        drive_desktop_checks(uart, reader, qmp_sock, deadline, guest)
+    except SystemExit:
+        dump_bridge_journal(uart, reader, guest)
+        raise
+    dump_bridge_journal(uart, reader, guest)
+    # `quit` kills the VM where it stands, leaving the root image holding
+    # whatever was in flight; the guest that ran this acceptance owns the same
+    # image the next run boots. Raise the power button instead and let systemd
+    # unmount, exactly as a real machine shuts down. main() bounds the wait.
+    qmp(qmp_sock, guest_powerdown.POWERDOWN)
+
+
+def drive_desktop_checks(uart, reader, qmp_sock, deadline, guest=None):
+    """A1-A5 in order."""
     launch_on_desktop(uart, reader, qmp_sock, deadline, guest)
     for marker in MILESTONES:
         wait_marker(reader, marker, deadline, guest)
@@ -605,11 +645,6 @@ def run_desktop_checks(uart, reader, qmp_sock, deadline, guest=None):
     if "[WINDOWS-NOTEPAD] runtime-exit status=0" not in reader.text():
         die("Notepad runtime exited without status 0")
     print("windows-notepad-acceptance: A4/A5 PASS (close, exit)")
-    # `quit` kills the VM where it stands, leaving the root image holding
-    # whatever was in flight; the guest that ran this acceptance owns the same
-    # image the next run boots. Raise the power button instead and let systemd
-    # unmount, exactly as a real machine shuts down. main() bounds the wait.
-    qmp(qmp_sock, guest_powerdown.POWERDOWN)
 
 
 def main():

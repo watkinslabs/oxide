@@ -189,19 +189,7 @@ pub(crate) fn selinux_commit(cur: &sched::Task, plan: &sched::selinux_label::Exe
 /// cannot fail — Linux commits in `begin_new_exec` for the same reason.
 /// # C: O(1)
 pub(crate) fn commit(cur: &sched::Task, t: &ExecTransition) {
-    let c = &cur.security.creds;
-    let n = &t.new;
-    c.euid.store(n.euid, Ordering::Release);
-    c.suid.store(n.suid, Ordering::Release);
-    c.fsuid.store(n.fsuid, Ordering::Release);
-    c.egid.store(n.egid, Ordering::Release);
-    c.sgid.store(n.sgid, Ordering::Release);
-    c.fsgid.store(n.fsgid, Ordering::Release);
-    c.cap_permitted.store(n.cap_permitted, Ordering::Release);
-    c.cap_effective.store(n.cap_effective, Ordering::Release);
-    c.cap_inheritable.store(n.cap_inheritable, Ordering::Release);
-    c.cap_ambient.store(n.cap_ambient, Ordering::Release);
-    c.securebits.store(n.securebits, Ordering::Release);
+    commit_creds(cur, t);
     // `me->personality &= ~bprm->per_clear` — a privileged image never inherits
     // ADDR_NO_RANDOMIZE / READ_IMPLIES_EXEC / MMAP_PAGE_ZERO / ADDR_COMPAT_LAYOUT
     // that the caller pre-armed.
@@ -217,7 +205,6 @@ pub(crate) fn commit(cur: &sched::Task, t: &ExecTransition) {
     // flags whose exec rule is architecture-specific (TSC trap, tagged-address
     // ABI). Owned by sched so the two arches cannot drift apart here.
     sched::exec_flush::flush_thread_flags(cur);
-    cur.security.dumpable.store(t.dumpable, Ordering::Release);
     // Landlock's `bprm_creds_prepare`: the layer set this EXECUTION enforced
     // is empty for a program that has just replaced the one that enforced it,
     // so its denials fall under the new-execution reporting rule rather than
@@ -233,6 +220,28 @@ pub(crate) fn commit(cur: &sched::Task, t: &ExecTransition) {
     // euid/fsuid/capability transition above lands.
     fs::keyring::exec_keys(cur.tid, fs::keyring::process_key_identity(
         cur.tgid.load(Ordering::Acquire), cur.security.vtgid.load(Ordering::Acquire)));
+}
+
+/// The credential half of the commit: the decided ids, capability sets,
+/// securebits and dumpability, stored on `task`. The whole exec commit runs it
+/// on the exec'ing task; the NT process builder runs it alone on its
+/// unpublished child, whose image is exec'd without replacing a running one
+/// (`31e§2`). Touches no live CPU state. # C: O(1)
+pub(crate) fn commit_creds(task: &sched::Task, t: &ExecTransition) {
+    let c = &task.security.creds;
+    let n = &t.new;
+    c.euid.store(n.euid, Ordering::Release);
+    c.suid.store(n.suid, Ordering::Release);
+    c.fsuid.store(n.fsuid, Ordering::Release);
+    c.egid.store(n.egid, Ordering::Release);
+    c.sgid.store(n.sgid, Ordering::Release);
+    c.fsgid.store(n.fsgid, Ordering::Release);
+    c.cap_permitted.store(n.cap_permitted, Ordering::Release);
+    c.cap_effective.store(n.cap_effective, Ordering::Release);
+    c.cap_inheritable.store(n.cap_inheritable, Ordering::Release);
+    c.cap_ambient.store(n.cap_ambient, Ordering::Release);
+    c.securebits.store(n.securebits, Ordering::Release);
+    task.security.dumpable.store(t.dumpable, Ordering::Release);
 }
 
 /// Draw this exec's address randomisation (`aslr::ExecRnd`).

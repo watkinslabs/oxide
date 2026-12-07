@@ -125,3 +125,24 @@ fn an_image_with_no_host_path_publishes_no_executable() {
     let bytes = child.comm_bytes();
     assert_eq!(&bytes[..11], b"notepad.exe", "comm still comes from the Windows name");
 }
+
+/// KI-2054: an NT child is its creator's fork that execs the image. It is
+/// built by the constructor that inherits the creator's credentials, takes the
+/// image's exec credential transition, and carries a duplicate of the
+/// creation's token before any lookup could derive one from credentials;
+/// both creators hand that token in.
+#[test]
+fn child_inherits_creator_identity_before_publication() {
+    let child = include_str!("../../src/nt_process_build/child.rs");
+    assert!(!child.contains("new_user_task_unpublished("), "an NT child must not start from the root task defaults");
+    let build = child.find("sched::live::new_nt_process_unpublished(tid,").expect("identity-inheriting constructor");
+    let commit = child.find("crate::exec_transition::commit_creds(&child, &creds);").expect("exec credential transition");
+    let token = child.find("sched::nt_object::inherit_process_token(&child.thread_group, identity.token);").expect("creation token");
+    let hook = child.find("crate::nt_process_create::identity::publish(&child").unwrap();
+    assert!(build < commit && commit < hook && token < hook);
+    let create = include_str!("../../src/nt_process_create.rs");
+    assert!(create.contains("startup: Some(startup), token };"), "NtCreateUserProcess hands its chosen token to the build");
+    assert!(!create.contains("inherit_process_token("), "the build is the one token owner");
+    let desktop = include_str!("../../src/nt_process_create/desktop_launch.rs");
+    assert!(desktop.contains("token: sched::nt_object::process_token(&cur)"), "the desktop process runs the requester's token");
+}

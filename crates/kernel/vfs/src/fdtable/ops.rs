@@ -100,8 +100,8 @@ impl FdTable {
         }
     }
     pub fn get(&self, fd: i32) -> KResult<crate::FileRef> {
-        let g = self.inner.lock();
         if fd < 0 { return Err(VfsError::Ebadf); }
+        let g = self.inner.lock();
         let i = fd as usize;
         match g.files.get(i).and_then(|s| s.clone()) {
             Some(f) => Ok(f),
