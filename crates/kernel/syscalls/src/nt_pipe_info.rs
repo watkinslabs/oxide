@@ -48,6 +48,24 @@ pub(crate) const fn admit(class: u32, length: u32, read_attributes: bool) -> Res
 }
 const STATUS_INVALID_PARAMETER: u32 = 0xc000_000d;
 
+/// `FileFsDeviceInformation`, the one volume class a pipe end answers.
+pub(crate) const FILE_FS_DEVICE_INFORMATION: u32 = 4;
+const FILE_DEVICE_NAMED_PIPE: u32 = 0x0000_0011;
+const FILE_DEVICE_ALLOW_APPCONTAINER_TRAVERSAL: u32 = 0x0002_0000;
+const STATUS_BUFFER_TOO_SMALL: u32 = 0xc000_0023;
+const STATUS_NOT_IMPLEMENTED: u32 = 0xc000_0002;
+
+/// `NtQueryVolumeInformationFile` on a pipe end: the named-pipe device
+/// type for `FileFsDeviceInformation`, nothing else. # C: O(1)
+pub(crate) fn volume_information(class: u32, length: u32) -> Result<[u8; 8], u32> {
+    if class != FILE_FS_DEVICE_INFORMATION { return Err(STATUS_NOT_IMPLEMENTED); }
+    if length < 8 { return Err(STATUS_BUFFER_TOO_SMALL); }
+    let mut out = [0u8; 8];
+    out[0..4].copy_from_slice(&FILE_DEVICE_NAMED_PIPE.to_le_bytes());
+    out[4..8].copy_from_slice(&FILE_DEVICE_ALLOW_APPCONTAINER_TRAVERSAL.to_le_bytes());
+    Ok(out)
+}
+
 /// `FileNameInformation` for pipe `name` into `capacity` bytes: the full
 /// name length is reported; a name that does not fit is cut with
 /// `STATUS_BUFFER_OVERFLOW`. # C: O(name)
@@ -108,6 +126,15 @@ mod tests {
         assert_eq!(admit(5, 23, true), Err(STATUS_INFO_LENGTH_MISMATCH));
         assert_eq!(admit(9, 7, true), Err(STATUS_INFO_LENGTH_MISMATCH));
         assert_eq!(admit(9, 8, false), Ok(()), "the name needs no right");
+    }
+
+    #[test]
+    fn a_pipe_end_is_a_named_pipe_device_for_its_volume() {
+        let out = volume_information(FILE_FS_DEVICE_INFORMATION, 128).unwrap();
+        assert_eq!(&out[0..4], &0x11u32.to_le_bytes());
+        assert_eq!(&out[4..8], &0x0002_0000u32.to_le_bytes());
+        assert_eq!(volume_information(FILE_FS_DEVICE_INFORMATION, 7), Err(STATUS_BUFFER_TOO_SMALL));
+        assert_eq!(volume_information(1, 128), Err(STATUS_NOT_IMPLEMENTED));
     }
 
     #[test]
