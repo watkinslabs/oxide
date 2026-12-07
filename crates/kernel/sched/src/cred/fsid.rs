@@ -26,8 +26,9 @@ use super::userns;
 /// # C: O(extents); # Lk: TaskList
 pub(crate) fn setfsuid_on(cur: &Task, uid: u32) -> i64 {
     let previous = cur.security.creds.fsuid.load(Ordering::Acquire);
-    let reported = userns::to_ns(cur, IdMapKind::Uid, previous) as i64;
-    let Some(uid) = userns::to_host(cur, IdMapKind::Uid, uid) else { return reported; };
+    let (reported, uid) = userns::fsid_pair(cur, IdMapKind::Uid, previous, uid);
+    let reported = reported as i64;
+    let Some(uid) = uid else { return reported; };
     let allowed = uid == cur.security.creds.ruid.load(Ordering::Acquire)
         || uid == cur.security.creds.euid.load(Ordering::Acquire)
         || uid == cur.security.creds.suid.load(Ordering::Acquire)
@@ -53,8 +54,9 @@ pub fn sys_setfsuid(args: &SyscallArgs) -> i64 {
 /// # C: O(extents); # Lk: TaskList
 pub(crate) fn setfsgid_on(cur: &Task, gid: u32) -> i64 {
     let previous = cur.security.creds.fsgid.load(Ordering::Acquire);
-    let reported = userns::to_ns(cur, IdMapKind::Gid, previous) as i64;
-    let Some(gid) = userns::to_host(cur, IdMapKind::Gid, gid) else { return reported; };
+    let (reported, gid) = userns::fsid_pair(cur, IdMapKind::Gid, previous, gid);
+    let reported = reported as i64;
+    let Some(gid) = gid else { return reported; };
     let allowed = gid == cur.security.creds.rgid.load(Ordering::Acquire)
         || gid == cur.security.creds.egid.load(Ordering::Acquire)
         || gid == cur.security.creds.sgid.load(Ordering::Acquire)
