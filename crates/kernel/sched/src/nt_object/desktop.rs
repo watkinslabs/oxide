@@ -14,7 +14,7 @@ mod process;
 pub use process::ProcessDesktop;
 #[path = "desktop/desktop_process.rs"]
 mod desktop_process;
-pub use desktop_process::{close_after_detach, RootRequest};
+pub use desktop_process::close_after_detach;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DesktopError { WrongType, WrongStation, Busy, InvalidWindow, MissingRoot, NotAttached }
@@ -37,7 +37,7 @@ pub struct NtDesktop {
     /// Processes attached by default membership (`ProcessDesktop`); the
     /// desktop is in use until the last one detaches.
     users: core::sync::atomic::AtomicUsize,
-    /// The desktop's window with its desktop process: launch, root owner and
+    /// The desktop's window with its desktop process: root, root owner and
     /// pending close, under one lock.
     process: Spinlock<desktop_process::DesktopProcess, TaskListClass>,
     /// Where this desktop's display is reached: the `NAME=value` pairs its

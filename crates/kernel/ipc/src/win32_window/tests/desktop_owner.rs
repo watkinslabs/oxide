@@ -28,14 +28,12 @@ fn integral_class_names_are_their_own_atom() {
 #[test]
 fn desktop_record_is_not_a_top_level_sibling_or_notifier() {
     let mut manager = WindowManager::new_in_block(owner_block(0));
-    let desktop = manager.create(7, None, 0x10).unwrap();
+    let desktop = manager.create_desktop_root(crate::win32_window::WindowRect { left: 0, top: 0, right: 640, bottom: 480 }).unwrap();
     let top = manager.create(7, None, 0x20).unwrap();
-    manager.set_desktop_root(desktop).unwrap();
     assert!(manager.get(desktop).unwrap().desktop_root);
     assert_eq!(manager.position_siblings(None), alloc::vec![top]);
     assert_eq!(manager.desktop_notify(desktop, Lifetime::Create), None);
-    let child = manager.create(7, Some(top), 0x30).unwrap();
-    assert_eq!(manager.set_desktop_root(child), Err(WindowError::InvalidParent));
+    assert_eq!(manager.create_desktop_root(crate::win32_window::WindowRect { left: 0, top: 0, right: 640, bottom: 480 }), Err(WindowError::InvalidParent));
 }
 
 /// Every window whose parent is the desktop posts it, popup and overlapped

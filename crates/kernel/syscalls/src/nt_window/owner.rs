@@ -5,7 +5,7 @@ use ipc::win32_window::handle_space;
 
 /// Blocks of the system-wide handle space already handed to a desktop's
 /// window state. The window server's own block is never handed out: it holds
-/// the thread-less desktop and message roots.
+/// the message-only top windows.
 static BLOCKS_TAKEN: AtomicU32 = AtomicU32::new(0);
 
 /// Take the next block of the system-wide handle space. # C: O(1)
@@ -20,11 +20,29 @@ fn desktop_view(group: &Arc<sched::thread_group::ThreadGroup>) -> ipc::win32_win
     let desktop = group.nt_default_desktop.lock().object().and_then(|object| object.desktop());
     let members = Arc::downgrade(group);
     let Some(desktop) = desktop else { return WindowView::private(ipc::win32_window::WindowManager::new_in_block(take_block())).for_group(members); };
-    let shared = desktop.windows_or_init(|| Arc::new(DesktopWindows::new(take_block())));
+    let shared = desktop.windows_or_init(|| Arc::new(DesktopWindows::from_state(desktop_state(&desktop))));
     match shared.downcast::<DesktopWindows>() {
         Ok(windows) => WindowView::new(windows).for_group(members),
         Err(_) => WindowView::private(ipc::win32_window::WindowManager::new_in_block(take_block())).for_group(members),
     }
+}
+
+/// A desktop's window state as the desktop starts it: its thread-less
+/// desktop window covering the display the desktop is shown on (empty while
+/// no display is bound), published as the desktop's window (`31fl§6`).
+/// # C: O(monitors); # Lk: desktop windows slot, under GUI
+fn desktop_state(desktop: &sched::nt_object::NtDesktop) -> ipc::win32_window::WindowManager {
+    let mut state = ipc::win32_window::WindowManager::new_in_block(take_block());
+    let rect = crate::nt_wine_window::metrics::virtual_screen_rect(crate::nt_compositor::monitors_current)
+        .unwrap_or(ipc::win32_window::WindowRect { left: 0, top: 0, right: 0, bottom: 0 });
+    if let Ok(root) = state.create_desktop_root(rect) { let _ = desktop.publish_root(root.raw()); }
+    state
+}
+
+/// Build `desktop`'s window state, and with it its desktop window, when it
+/// has none yet. # C: O(monitors) on first use
+pub(crate) fn ensure_desktop_windows(desktop: &sched::nt_object::NtDesktop) {
+    let _ = desktop.windows_or_init(|| Arc::new(ipc::win32_window::DesktopWindows::from_state(desktop_state(desktop))));
 }
 
 /// The queue wait list IS the process NT-object fanout list, so a thread
