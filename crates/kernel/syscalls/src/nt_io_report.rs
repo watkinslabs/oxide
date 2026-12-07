@@ -78,6 +78,16 @@ impl Delivery {
         self.deliver(status, information, data);
     }
 
+    /// End an operation that reports nothing: only its waiters are released,
+    /// the caller's event or else the object's sync. # C: O(1)
+    pub(crate) fn release_waiters(self) {
+        match (&self.event, &self.fd_sync) {
+            (Some(event), _) => { event.set(); }
+            (None, Some(sync)) => { sync.set(); }
+            (None, None) => {}
+        }
+    }
+
     /// Write `data`, the status block, then APC or port, then event. # C: O(data)
     pub(crate) fn deliver(self, status: u32, information: u64, data: &[u8]) {
         let report = self.report;

@@ -21,7 +21,7 @@ pub const SESSIONS: &str = "\\Sessions";
 pub const SESSION_BNO_LINKS: &str = "\\Sessions\\BNOLINKS";
 
 /// Root-level directories.
-const DIRECTORIES: [&str; 14] = ["\\", "\\KnownDlls", BASE_NAMED_OBJECTS, "\\KernelObjects", "\\Device", "\\Device\\NamedPipe", OBJECT_TYPES,
+const DIRECTORIES: [&str; 15] = ["\\", "\\KnownDlls", BASE_NAMED_OBJECTS, "\\KernelObjects", "\\Device", "\\Device\\NamedPipe", MAILSLOT_DEVICE, OBJECT_TYPES,
     "\\??", SESSIONS, SESSION_BNO_LINKS, "\\Windows", "\\Windows\\WindowStations", "\\Driver", "\\NLS"];
 
 /// Kernel memory-condition events: low ones start reset, high ones set.
@@ -38,7 +38,7 @@ pub const OBJECT_TYPES: &str = "\\ObjectTypes";
 pub const NULL_DEVICE: &str = "\\Device\\Null";
 const NULL_DEVICE_PATH: &str = "/dev/null";
 /// Mailslot device; every mailslot is named below it.
-pub const MAILSLOT_DEVICE: &str = "\\Device\\MailSlot";
+pub const MAILSLOT_DEVICE: &str = super::super::mailslot::uapi::MAILSLOT_DEVICE;
 /// Socket device a Winsock provider opens.
 pub const AFD_DEVICE: &str = "\\Device\\Afd";
 /// DOS names of the null and mailslot devices.
@@ -59,6 +59,7 @@ fn push(namespace: &mut Namespace, path: String, make: impl FnOnce(u64) -> Arc<N
         return;
     };
     if name.absolute() == Some(super::super::pipe::uapi::NAMED_PIPE_DEVICE) { namespace.pipe_dir = Some(Arc::clone(&object)); }
+    if name.absolute() == Some(MAILSLOT_DEVICE) { namespace.mailslot_dir = Some(Arc::clone(&object)); }
     tree::link(namespace, &parent, leaf, &object, true);
 }
 
@@ -110,7 +111,6 @@ pub(super) fn seed(namespace: &mut Namespace) {
     push(namespace, super::super::condrv::CONDRV_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
     for (path, target) in CONSOLE_LINKS { link(namespace, path.into(), target.into()); }
     push(namespace, NULL_DEVICE.into(), |id| NtObject::new_unix_device(id, NULL_DEVICE_PATH));
-    push(namespace, MAILSLOT_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
     push(namespace, AFD_DEVICE.into(), |id| NtObject::new(NtObjectType::Device, id));
     for (path, target) in DOS_DEVICE_LINKS { link(namespace, path.into(), target.into()); }
     for name in super::super::TYPE_NAMES {

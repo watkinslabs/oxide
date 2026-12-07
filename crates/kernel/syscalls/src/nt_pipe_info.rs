@@ -1,28 +1,52 @@
-//! File information a named-pipe end answers besides its pipe classes:
-//! `FileNameInformation` (the pipe name below the device, with a leading
-//! separator) and `FileStandardInformation` (both quotas allocated, the
-//! bytes available to read as the end of file). Ungated record layout.
+//! File information a named-pipe end answers: `FileNameInformation` (the
+//! pipe name below the device, with a leading separator),
+//! `FileStandardInformation` (both quotas allocated, the bytes available to
+//! read as the end of file), and the pipe classes. Ungated record layout and
+//! admission.
 
 use alloc::vec::Vec;
 
 pub(crate) const FILE_NAME_INFORMATION: u32 = 9;
 pub(crate) const FILE_STANDARD_INFORMATION: u32 = 5;
+pub(crate) const FILE_PIPE_INFORMATION: u32 = 23;
+pub(crate) const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
 /// `FILE_NAME_INFORMATION` header plus its one-character name array.
 const NAME_INFORMATION_SIZE: u32 = 8;
+const PIPE_INFORMATION_SIZE: u32 = 8;
+const PIPE_LOCAL_INFORMATION_SIZE: u32 = 40;
+/// `FILE_READ_ATTRIBUTES`: every class but the name reads the end's attributes.
+pub(crate) const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+const STATUS_ACCESS_DENIED: u32 = 0xc000_0022;
 const NAME_LENGTH_FIELD: usize = 4;
 const STANDARD_INFORMATION_SIZE: u32 = 24;
 const STATUS_SUCCESS: u32 = 0;
 const STATUS_BUFFER_OVERFLOW: u32 = 0x8000_0005;
 const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xc000_0004;
 
-/// Whether a pipe end answers `class` here. # C: O(1)
-pub(crate) const fn answers(class: u32) -> bool { class == FILE_NAME_INFORMATION || class == FILE_STANDARD_INFORMATION }
-
-/// A record shorter than the class's fixed part. # C: O(1)
-pub(crate) const fn length_status(class: u32, length: u32) -> Option<u32> {
-    let size = if class == FILE_NAME_INFORMATION { NAME_INFORMATION_SIZE } else { STANDARD_INFORMATION_SIZE };
-    if length < size { Some(STATUS_INFO_LENGTH_MISMATCH) } else { None }
+/// Fixed record size of a class a pipe end answers; `None` for others. # C: O(1)
+pub(crate) const fn record_size(class: u32) -> Option<u32> {
+    match class {
+        FILE_NAME_INFORMATION => Some(NAME_INFORMATION_SIZE),
+        FILE_STANDARD_INFORMATION => Some(STANDARD_INFORMATION_SIZE),
+        FILE_PIPE_INFORMATION => Some(PIPE_INFORMATION_SIZE),
+        FILE_PIPE_LOCAL_INFORMATION => Some(PIPE_LOCAL_INFORMATION_SIZE),
+        _ => None,
+    }
 }
+
+/// Whether a pipe end answers `class` here. # C: O(1)
+pub(crate) const fn answers(class: u32) -> bool { record_size(class).is_some() }
+
+/// Admission of one query: a record shorter than the class's fixed part
+/// first, then `FILE_READ_ATTRIBUTES` on the handle for every class but the
+/// name. A disconnected end is judged after this. # C: O(1)
+pub(crate) const fn admit(class: u32, length: u32, read_attributes: bool) -> Result<(), u32> {
+    let Some(size) = record_size(class) else { return Err(STATUS_INVALID_PARAMETER); };
+    if length < size { return Err(STATUS_INFO_LENGTH_MISMATCH); }
+    if class != FILE_NAME_INFORMATION && !read_attributes { return Err(STATUS_ACCESS_DENIED); }
+    Ok(())
+}
+const STATUS_INVALID_PARAMETER: u32 = 0xc000_000d;
 
 /// `FileNameInformation` for pipe `name` into `capacity` bytes: the full
 /// name length is reported; a name that does not fit is cut with
@@ -80,9 +104,19 @@ mod tests {
         assert_eq!(&out[8..16], &7u64.to_le_bytes());
         assert_eq!(&out[16..20], &1u32.to_le_bytes());
         assert_eq!(&out[20..24], &[0, 0, 0, 0]);
-        assert!(answers(9) && answers(5) && !answers(4));
-        assert_eq!(length_status(5, 23), Some(STATUS_INFO_LENGTH_MISMATCH));
-        assert_eq!(length_status(9, 7), Some(STATUS_INFO_LENGTH_MISMATCH));
-        assert_eq!(length_status(9, 8), None);
+        assert!(answers(9) && answers(5) && answers(23) && answers(24) && !answers(4) && !answers(25));
+        assert_eq!(admit(5, 23, true), Err(STATUS_INFO_LENGTH_MISMATCH));
+        assert_eq!(admit(9, 7, true), Err(STATUS_INFO_LENGTH_MISMATCH));
+        assert_eq!(admit(9, 8, false), Ok(()), "the name needs no right");
+    }
+
+    #[test]
+    fn pipe_classes_need_read_attributes_after_the_length_check() {
+        for class in [FILE_PIPE_INFORMATION, FILE_PIPE_LOCAL_INFORMATION, FILE_STANDARD_INFORMATION] {
+            assert_eq!(admit(class, 64, false), Err(STATUS_ACCESS_DENIED), "class {class}");
+            assert_eq!(admit(class, 64, true), Ok(()));
+        }
+        assert_eq!(admit(FILE_PIPE_LOCAL_INFORMATION, 39, false), Err(STATUS_INFO_LENGTH_MISMATCH), "length before access");
+        assert_eq!(admit(FILE_PIPE_INFORMATION, 7, true), Err(STATUS_INFO_LENGTH_MISMATCH));
     }
 }

@@ -64,6 +64,7 @@ impl NtObject {
     /// holds them; true when any matched. # C: O(N_ops)
     pub fn cancel_io(self: &Arc<Self>, scope: IoCancel) -> bool {
         let mut any = self.pipe_endpoint().is_some_and(|endpoint| endpoint.cancel(scope));
+        any |= self.mailslot_end().is_some_and(|end| end.cancel(scope));
         if self.device_file().is_some() { any |= !super::driver::NtDeviceManager::cancel(self, scope).is_empty(); }
         any |= self.cancel_dir_watches(scope, STATUS_CANCELLED);
         if let Some(key) = self.registry_key() { any |= key.cancel(scope, STATUS_CANCELLED); }

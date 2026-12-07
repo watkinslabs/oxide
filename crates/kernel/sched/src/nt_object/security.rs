@@ -37,10 +37,12 @@ impl Default for SecurityCell { fn default() -> Self { Self::new() } }
 
 impl NtObject {
     /// The cell holding this object's descriptor; `None` for a key or a
-    /// file, whose descriptors other owners answer. # C: O(1)
+    /// file, whose descriptors other owners answer, except a mailslot end,
+    /// which answers its mailslot's. # C: O(1)
     pub fn security(&self) -> Option<&SecurityCell> {
         match self.kind {
-            NtObjectType::Key | NtObjectType::File => None,
+            NtObjectType::File => self.mailslot_end.as_ref().map(|end| end.slot().security()),
+            NtObjectType::Key => None,
             NtObjectType::Process => self.task.as_ref().map(|task| &task.thread_group.nt_security),
             NtObjectType::Thread => self.task.as_ref().map(|task| &task.nt_security),
             NtObjectType::Token => self.token.as_ref().map(|token| token.security()),

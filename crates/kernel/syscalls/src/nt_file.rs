@@ -102,6 +102,7 @@ pub fn dispatch_native(call: NtCall) -> Option<u64> {
     if let Some(result) = crate::nt_file_lock::dispatch_native(call) { return Some(result); }
     match call.service {
         NtService::NtCreateNamedPipeFile => Some(crate::nt_pipe::create(call)),
+        NtService::CreateMailslotFile => Some(crate::nt_mailslot::create(call)),
         NtService::FsControlFile => Some(native_fs_control(call)),
         NtService::CreateFile => Some(native_create(call)),
         NtService::OpenFile => Some(native_open(call)),
@@ -282,6 +283,7 @@ fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report:
     if let Some(endpoint) = object.pipe_endpoint() {
         return crate::nt_pipe::io(cur, &object, &endpoint, report, length as usize, write);
     }
+    if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::io(cur, &object, &end, report, length as usize, write); }
     if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, offset, write); }
     if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
@@ -433,7 +435,8 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
     let pipe = object.pipe_endpoint();
     let device = object.device_file().is_some();
     let cancelled = pipe.as_ref().is_some_and(|endpoint| crate::nt_pipe::cancel(cur, endpoint, ex, io))
-        || (device && crate::nt_driver_io::cancel(cur, &object, ex, io));
+        || (device && crate::nt_driver_io::cancel(cur, &object, ex, io))
+        || object.mailslot_end().is_some_and(|end| crate::nt_mailslot::cancel(cur, &end, ex, io));
     let directory_watch = crate::nt_directory_notify::cancel(cur, &object, ex, io);
     let registry_watch = object.kind() == sched::nt_object::NtObjectType::Key
         && crate::nt_registry::cancel(&object, cur.thread_group.leader_pid().tid, cur.tid, io);
@@ -550,6 +553,7 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
         if status != STATUS_SUCCESS { report_open_failure(owner, "<named-pipe>", status); }
         return inherit_on_success(cur, status, output, attrs);
     }
+    if let Some(status) = crate::nt_mailslot::open(cur, output, desired, attrs, sharing, disposition.rejects_existing()) { return inherit_on_success(cur, status, output, attrs); }
     if let Some(status) = crate::nt_condrv::open_at_root(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
     if let Some(status) = object_name(attrs).and_then(|(root, raw)| crate::nt_device_io::open_dos_device(cur, output,
         desired, sharing, options, disposition.rejects_existing(), attrs, root, &raw)) { return inherit_on_success(cur, status, output, attrs); }
@@ -793,17 +797,15 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
     if class == crate::nt_file_name::UNIX_NAME_INFORMATION { return crate::nt_file_name_vfs::query_unix_name(&table, native, io_status, information, length); }
     let object = match table.get_checked(native, None, 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.condrv().is_some() { return u64::from(crate::nt_condrv::file_information()); }
-    if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
-        let Some(endpoint) = object.pipe_endpoint() else { return STATUS_INVALID_PARAMETER; };
-        let needed = if class == FILE_PIPE_INFORMATION { 8 } else { 40 };
-        if (length as usize) < needed { return STATUS_INFO_LENGTH_MISMATCH; }
-        let out = match crate::nt_pipe::query(&endpoint, class == FILE_PIPE_LOCAL_INFORMATION) { Ok(out) => out, Err(status) => return u64::from(status) };
-        if uaccess::copy_to_user(information, &out).is_err() { return STATUS_ACCESS_VIOLATION; }
-        write_io_status(io_status, STATUS_SUCCESS, needed as u64);
-        return STATUS_SUCCESS;
-    }
+    if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::query_information(&end, class, information, length, io_status); }
     if let Some(endpoint) = object.pipe_endpoint() {
-        if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status) { return status; }
+        let read_attributes = table.get(native, crate::nt_pipe_info::FILE_READ_ATTRIBUTES).is_some();
+        if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status, read_attributes) { return status; }
+    }
+    if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
+        // Another object with no file behind it is the wrong type; a file
+        // is not a pipe.
+        return if object.file().is_some() { STATUS_INVALID_PARAMETER } else { crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH };
     }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
     if class == FILE_MODE_INFORMATION {
@@ -904,6 +906,7 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
     if let Some(status) = crate::nt_file_completion::set(&cur.thread_group.nt_handles(), handle, class, information, length, io_status) { return status; }
     if let Some(status) = crate::nt_file_disposition::set(cur, handle, class, information, length, io_status) { return status; }
     if length < 8 { return STATUS_INVALID_PARAMETER; }
+    if class == sched::nt_object::mailslot_uapi::FILE_MAILSLOT_SET_INFORMATION { return crate::nt_mailslot::set_information(cur, handle, information, io_status); }
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     let required = crate::nt_file_policy::set_information_access(class);

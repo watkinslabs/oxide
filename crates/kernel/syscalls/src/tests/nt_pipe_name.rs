@@ -11,9 +11,10 @@ fn dos_pipe_names_reach_the_device_with_nested_components() {
 }
 
 #[test]
-fn trailing_separator_names_the_device_itself() {
-    assert_eq!(classify(None, "\\??\\PIPE\\", resolve), Some(PipeTarget::Device));
-    assert_eq!(classify(None, "\\??\\pipe", resolve), Some(PipeTarget::Device));
+fn trailing_separator_names_the_device_root_and_none_the_device_itself() {
+    assert_eq!(classify(None, "\\??\\PIPE\\", resolve), Some(PipeTarget::Device { root: true }));
+    assert_eq!(classify(None, "\\??\\pipe", resolve), Some(PipeTarget::Device { root: false }));
+    assert_eq!(classify(None, "\\Device\\NamedPipe", resolve), Some(PipeTarget::Device { root: false }));
     assert_eq!(classify(None, "\\??\\pipe\\x\\", resolve), None);
 }
 

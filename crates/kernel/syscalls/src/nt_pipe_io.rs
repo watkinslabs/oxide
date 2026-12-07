@@ -1,14 +1,15 @@
-//! Issue one pipe operation and deliver its result to the issuing process.
+//! Issue one pipe or mailslot operation and deliver its result to the
+//! issuing process.
 //!
 //! Every operation reports through `nt_io_report` when it retires. An
 //! overlapped handle returns `STATUS_PENDING`; a synchronous one parks the
-//! issuing thread until the operation retires, or, on an alert handle,
-//! until a user APC is queued.
+//! issuing thread until the operation retires, until its deadline passes,
+//! or, on an alert handle, until a user APC is queued.
 
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use sched::nt_object::{IoOwner, NtPipeEndpoint, NtPipeIssued as Issued, NtPipeRetirement, PipeOp, PipeResult};
+use sched::nt_object::{IoOwner, NtIoIssuer, NtPipeIssued as Issued, NtPipeRetirement, PipeOp, PipeResult};
 use crate::nt_io_report::{Delivery, IoReport};
 use sync::{Spinlock, TaskList as PipeSlotLock};
 
@@ -16,10 +17,19 @@ use sched::nt_object::pipe_uapi::{STATUS_CANCELLED, STATUS_PENDING};
 const STATUS_USER_APC: u32 = 0x0000_00c0;
 
 
+/// A synchronous wait's deadline (monotonic ns, 0 none) and the status an
+/// operation still held at it fails with.
+#[derive(Copy, Clone)]
+pub(crate) struct Deadline { pub at_ns: u64, pub status: u32 }
+
+impl Deadline { pub(crate) const NONE: Self = Self { at_ns: 0, status: STATUS_CANCELLED }; }
+
 /// Issue one operation through `endpoint` and report it. Returns the status
-/// the service returns. # Sleeps: yes (synchronous handles)
-pub(crate) fn issue(cur: &sched::Task, object: &Arc<sched::nt_object::NtObject>, endpoint: &NtPipeEndpoint,
-                    report: IoReport, start: impl FnOnce(PipeOp) -> Issued) -> u64 {
+/// the service returns. A synchronous operation still held at `deadline` is
+/// withdrawn and fails with its status without reporting through the status
+/// block. # Sleeps: yes (synchronous handles)
+pub(crate) fn issue<T: NtIoIssuer>(cur: &sched::Task, object: &Arc<sched::nt_object::NtObject>, endpoint: &T,
+                    report: IoReport, deadline: Deadline, start: impl FnOnce(PipeOp) -> Issued) -> u64 {
     let Some(delivery) = Delivery::new(cur, object, report) else { return u64::from(sched::nt_object::pipe_uapi::STATUS_INVALID_PARAMETER); };
     let owner = IoOwner::issued(cur, object, report.io_status, report.apc_context, report.event);
     delivery.arm();
@@ -43,8 +53,17 @@ pub(crate) fn issue(cur: &sched::Task, object: &Arc<sched::nt_object::NtObject>,
         // alert handle; an APC leaves the operation pending.
         Issued::Pending => {
             // SAFETY: native NT service in process context; no pipe lock is held here.
-            match unsafe { endpoint.wait_retired(|| retired.lock().is_some(), endpoint.alertable().then_some(&cur.nt_apc_queue)) } {
+            match unsafe { endpoint.wait_retired(|| retired.lock().is_some(), endpoint.alertable().then_some(&cur.nt_apc_queue), deadline.at_ns) } {
                 NtPipeRetirement::Retired => u64::from(retired.lock().unwrap_or(STATUS_CANCELLED)),
+                NtPipeRetirement::TimedOut => {
+                    // Withdrawn while its report is still ours to drop; one
+                    // that retired meanwhile has already reported.
+                    let held = pending.lock().take();
+                    match held {
+                        Some(delivery) => { endpoint.cancel_op(id); delivery.release_waiters(); u64::from(deadline.status) }
+                        None => u64::from(retired.lock().unwrap_or(deadline.status)),
+                    }
+                }
                 NtPipeRetirement::UserApc => { cur.nt_apc_queue.request_delivery(); u64::from(STATUS_USER_APC) }
                 NtPipeRetirement::Killed => { endpoint.cancel_op(id); u64::from(retired.lock().unwrap_or(STATUS_CANCELLED)) }
             }
