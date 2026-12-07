@@ -12,6 +12,8 @@ mod coverage;
 mod raster;
 #[path="pen/ext.rs"]
 mod ext;
+#[path="pen/bounds.rs"]
+mod bounds;
 #[path="pen/logical.rs"]
 mod logical;
 pub use logical::{PenLog, TYPE_EXTPEN, LOGPEN_BYTES, EXTLOGPEN_BYTES};
