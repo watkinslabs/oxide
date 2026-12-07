@@ -31,6 +31,7 @@ fn desktop_view(group: &Arc<sched::thread_group::ThreadGroup>) -> ipc::win32_win
 /// desktop window covering the display the desktop is shown on (empty while
 /// no display is bound), published as the desktop's window (`31fl§6`).
 /// # C: O(monitors); # Lk: desktop windows slot, under GUI
+#[inline(never)]
 fn desktop_state(desktop: &sched::nt_object::NtDesktop) -> ipc::win32_window::WindowManager {
     let mut state = ipc::win32_window::WindowManager::new_in_block(take_block());
     let rect = crate::nt_wine_window::metrics::virtual_screen_rect(crate::nt_compositor::monitors_current)
@@ -40,7 +41,11 @@ fn desktop_state(desktop: &sched::nt_object::NtDesktop) -> ipc::win32_window::Wi
 }
 
 /// Build `desktop`'s window state, and with it its desktop window, when it
-/// has none yet. # C: O(monitors) on first use
+/// has none yet. Never inlined: the state is built as a ~3 KiB temporary,
+/// and inlined into `resolve_for_current` it stayed reserved across the
+/// desktop-process launch that follows, overflowing the task stack (KI-2014;
+/// pinned by the `nt-desktop-launch` stack chain). # C: O(monitors) on first use
+#[inline(never)]
 pub(crate) fn ensure_desktop_windows(desktop: &sched::nt_object::NtDesktop) {
     let _ = desktop.windows_or_init(|| Arc::new(ipc::win32_window::DesktopWindows::from_state(desktop_state(desktop))));
 }
