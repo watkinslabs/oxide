@@ -38,14 +38,14 @@ pub(crate) fn native_ready(task: &Task) -> bool {
 /// The handle is written at `output`, or with `output` zero handed back.
 /// # C: O(1) plus the factory callback; # Sleeps: yes
 pub(crate) fn begin(task: &Task, output: u64, start: u64, parameter: u64, stack_size: u64, suspended: bool,
-    access: u32, system: bool) -> (u64, Option<u32>) {
+    access: u32, system: bool, create_flags: u32) -> (u64, Option<u32>) {
     let Some((entry, return_entry, _)) = factory(task) else { return (abi::NOT_READY, None); };
     let generation = {
         let mut state = task.nt_native_thread.lock();
         if state.request.is_some() { return (abi::INVALID, None); }
         let Some(generation) = state.generation.checked_add(1) else { return (abi::INVALID, None); };
         state.generation = generation;
-        state.request = Some(Request { generation, output, start, parameter, stack_size, suspended, child: None, access, system, published: None });
+        state.request = Some(Request { generation, output, start, parameter, stack_size, suspended, child: None, access, system, create_flags, published: None });
         generation
     };
     let request = abi::FactoryRequest { creator: task.tid as u64, generation };
@@ -61,5 +61,5 @@ pub(crate) fn begin(task: &Task, output: u64, start: u64, parameter: u64, stack_
 pub(crate) fn create_system(task: &Task, output: u64, start: u64, parameter: u64, access: u32) -> u64 {
     if !task.is_nt_personality() || output == 0 || hal::UserVirtAddr::new(start).is_none() { return abi::INVALID; }
     let Some(stack_size) = crate::nt_process_policy::thread_stack_size(0) else { return abi::INVALID; };
-    begin(task, output, start, parameter, stack_size, false, crate::nt_thread_create_args::granted_access(access), true).0
+    begin(task, output, start, parameter, stack_size, false, crate::nt_thread_create_args::granted_access(access), true, 0).0
 }

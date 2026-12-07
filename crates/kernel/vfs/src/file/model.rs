@@ -18,10 +18,10 @@ impl File {
     /// Stable address for open-description identity consumers. # C: O(1)
     pub fn identity(&self) -> usize { self as *const File as usize }
 
-    /// Anonymous-inode / early-boot constructor: no vfsmount (`mnt_id=0`)
-    /// and root credentials. Used by every anon fd (pipe/eventfd/socket/
-    /// memfd/timerfd/…) where there is no mount the file was opened
-    /// through — exactly Linux's `anon_inode` files.
+    /// Kernel-internal / early-boot constructor: no vfsmount (`mnt_id=0`)
+    /// and initial-user-namespace root credentials. User-created anonymous
+    /// files must use [`File::new_anonymous`] with an opener snapshot so later
+    /// operations retain the credentials that created the description.
     /// # C: O(1)
     pub fn new(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags) -> FileRef {
         Self::new_anonymous(inode, dentry, flags, FileCred::root())

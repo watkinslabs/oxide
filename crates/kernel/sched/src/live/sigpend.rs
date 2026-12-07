@@ -232,6 +232,12 @@ pub fn wake_if_sleeping(task: &alloc::sync::Arc<crate::Task>) {
 /// # C: O(log N)
 pub fn signal_wake_up(task: &alloc::sync::Arc<crate::Task>) {
     if signal_pending_state(task, task.sleep_wait_state()) { wake_if_sleeping(task); }
+    if task.claim_nt_fatal_start() {
+        // SAFETY: the Runnable-to-Waking claim excludes the creator's and
+        // system work's initial placement; this Arc pins the task through it.
+        unsafe { super::ttwu::place_runnable(alloc::sync::Arc::clone(task), crate::preempt::hardirq_count() != 0); }
+        return;
+    }
     if task.state() != crate::TaskState::Runnable { return; }
     let target_cpu = task.cpu.load(Ordering::Acquire);
     if target_cpu == u16::MAX || target_cpu as usize >= cpu::MAX_CPUS { return; }

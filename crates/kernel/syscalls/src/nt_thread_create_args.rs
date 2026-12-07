@@ -27,7 +27,6 @@ pub const THREAD_CREATE_FLAGS_LOADER_WORKER: u32 = 0x0000_0010;
 /// The new thread does not run loader initialisation.
 pub const THREAD_CREATE_FLAGS_SKIP_LOADER_INIT: u32 = 0x0000_0020;
 /// The new thread runs even while the process is frozen.
-#[allow(dead_code)] // creation behaviour this personality does not act on; never a refusal
 pub const THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE: u32 = 0x0000_0040;
 
 /// One decoded creation request.
@@ -76,6 +75,11 @@ pub const fn starts_suspended(flags: u32) -> bool {
 /// `ThreadHideFromDebugger` set would leave it. # C: O(1)
 pub const fn hidden_from_debugger(flags: u32) -> bool {
     flags & THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER != 0
+}
+
+/// Whether process-wide suspension passes the new thread by. # C: O(1)
+pub const fn bypasses_process_freeze(flags: u32) -> bool {
+    flags & THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE != 0
 }
 
 pub const STATUS_SUCCESS: u64 = 0;

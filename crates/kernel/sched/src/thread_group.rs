@@ -284,6 +284,9 @@ pub struct ThreadGroup {
 }
 struct ThreadGroupState {
     live: u32,
+    /// Live members past their exit report (`exit_report_last`), not yet
+    /// retired.
+    exit_reported: u32,
     pending_leader: Option<Arc<Task>>,
 }
 // SAFETY: the only interior-mutable field is `posix_timers`, whose every access
@@ -343,7 +346,7 @@ impl ThreadGroup {
             exec_update: crate::rwsem::RwSem::new(()),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
             exec_wait: crate::live::WaitList::new(),
-            state: Spinlock::new(ThreadGroupState { live: 1, pending_leader: None }),
+            state: Spinlock::new(ThreadGroupState { live: 1, exit_reported: 0, pending_leader: None }),
             nt_sched: Spinlock::new(crate::nt::NtProcessState::new()),
             group_exit_code: AtomicI32::new(GROUP_EXIT_UNSET),
             nt_exit_code: crate::nt_exit::ProcessExitCode::new(),

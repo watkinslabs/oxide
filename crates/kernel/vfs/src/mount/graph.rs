@@ -146,7 +146,44 @@ fn rendered_path_for(parent_id: u64, d: &Arc<Dentry>) -> String {
 /// Render a pinned path and report whether its mount and dentry ancestry
 /// reached the supplied root. With no root, walk to the top. # C: O(depth)
 pub fn render_path_from_root(path: &crate::VfsPath, root: Option<&crate::VfsPath>) -> (String, bool) {
+    // Linux's common case never takes mount_lock: when pwd and root name the
+    // same vfsmount, prepend_path() only walks borrowed d_parent/d_name links
+    // under RCU + rename_lock. Do the same here. The old generic renderer took
+    // MOUNT_WRITE, cloned every dentry and component name into a Vec, then
+    // copied them all again into a second String even though no mount boundary
+    // could be crossed.
+    if let Some(root) = root.filter(|root| root.mnt_id() == path.mnt_id()) {
+        return render_same_mount(path.dentry(), root.dentry());
+    }
     render_ancestry(path.mount_pin().map(|p| p.mount()), path.dentry(), root)
+}
+
+/// Prepend a same-mount ancestry directly into one allocation. Component bytes
+/// are appended in reverse while walking leaf-to-root, then the whole buffer is
+/// reversed once. This is the safe Rust equivalent of Linux's backwards
+/// `prepend_path()` buffer: no per-component Arc/String clones, no temporary
+/// parts Vec, and no mount-topology writer lock. # C: O(depth + path length)
+fn render_same_mount(leaf: &Arc<Dentry>, root: &Arc<Dentry>) -> (String, bool) {
+    let mut reversed = Vec::with_capacity(crate::path::PATH_MAX);
+    let reached = crate::dcache::read_rename_consistent(|| {
+        reversed.clear();
+        let guard = sync::rcu_read_lock();
+        let mut d: &Dentry = leaf.as_ref();
+        loop {
+            if core::ptr::eq(d, root.as_ref()) { return true; }
+            let (parent, name) = d.parent_and_name_rcu(&guard);
+            let Some(parent) = parent else { return false; };
+            reversed.extend(name.as_bytes().iter().rev().copied());
+            reversed.push(b'/');
+            d = parent.as_ref();
+        }
+    });
+    if reversed.is_empty() { reversed.push(b'/'); }
+    else { reversed.reverse(); }
+    // Dentry names enter the cache as `str`; reversing twice preserves UTF-8.
+    // SAFETY: every appended byte came from a valid UTF-8 component, separators
+    // are ASCII, and the final reversal restores each component's byte order.
+    (unsafe { String::from_utf8_unchecked(reversed) }, reached)
 }
 
 /// Render an indexed path for callers that only have a mount id. # C: O(depth + log mounts)

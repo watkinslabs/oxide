@@ -25,6 +25,22 @@ fn closing_the_last_port_handle_abandons_its_removers() {
     assert_eq!(unsafe { port.wait(&remover, epoch, 0, || 0, None) }, PortWait::Abandoned);
 }
 
+/// The last handle's close satisfies a wait on the port itself, through
+/// the object's own readiness; a removal that empties the queue ends it.
+#[test]
+fn closing_the_last_port_handle_signals_the_port() {
+    let table = NtHandleTable::new();
+    let object = table.new_completion_port(0);
+    let port = object.completion().unwrap();
+    let handle = table.insert(object.clone(), 0).unwrap();
+    assert!(!object.is_signaled());
+    assert!(table.close(handle));
+    assert!(object.is_signaled(), "a thread waiting on the closed port is released");
+    port.post(PACKET);
+    assert_eq!(port.try_remove(), Some(PACKET));
+    assert!(!object.is_signaled(), "the removal that empties the queue resets the signal");
+}
+
 /// A packet posted while a remover waits is handed to it: a thread that
 /// calls remove afterwards finds nothing to steal, and the woken remover
 /// owns the packet.

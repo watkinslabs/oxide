@@ -391,3 +391,16 @@ Same knobs as B4014 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | ws2_32:sock | timeout, 12 failed (hung at sock.c:1169) | timeout at sock.c:8991 | timeout at sock.c:9037 | pass | all do_test waits at sock.c:1169 pass (KI-1973 fixed); run1 hung on connects to a closed port (KI-1982, fixed run2); run2 stops at reconnect-after-refusal EALREADY (KI-1984), 8988 KI-1985; 788 failed lines in newly reached sections (KI-1986) |
 | rpcrt4:server | timeout | crash (exit 0x6be in test_reconnect; tcp_basic child past the 1335 wait) | pass (2226 checks, 0 failed) | pass | tcp_basic child still traces Exception 1722 (KI-1964, open: no IPv4 listener on the port) |
 | ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |
+
+## B4016 NT thread/process hangs (KI-1883, KI-1884, KI-1885, KI-1902), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:process,debugger,sync + ntdll:thread,sync,exception, WINETEST_REPORT_SUCCESS on process/debugger/thread. Before = B4001 final (§14). Boot 1 `run1` = 065f7ae4a (completion-port last close signals the port) + 5ba8a6201 (NtSuspendProcess per thread, freeze bypass) + 0d8ed001f (never-run thread context = startup record) + 0ae265237 (fatal signal starts a never-run suspended child) + 6c87af42c (exit-process debug event from the last exiting member), standard deadlines; boot 2 `run2` = + df94ae781 (freeze bypass through the native thread factory), deadline floor and ceiling 180 s. Not boot-verified: 7367fa31f (factory threads take TEB loader flags; thread.c:448-452). Logs `/home/nd/oxide/lane-scratch/B4016/run1`, `/home/nd/oxide/lane-scratch/B4016/run2`.
+
+| unit | B4001 | run1 | run2 (180 s) | baseline | note |
+|---|---|---|---|---|---|
+| ntdll:sync | timeout, 0 failed | completes, 1 failed (857) | completes, 0 failed | pass | KI-1902 fixed: test_completion_port_scheduling waited on a port whose last handle closed; 857 one-off child wait (KI-1990) |
+| ntdll:thread | timeout, 0 failed | timeout after thread.c:305 | completes, 15 failed | pass | KI-1885 fixed: test_thread_bypass_process_freeze froze itself; left 329-354 NtAllocateReserveObject/NtQueueApcThreadEx unpublished (KI-1988), 369 (KI-0839), 448-452 skip-thread-attach on factory threads (7367fa31f, unverified) |
+| kernel32:process | timeout, 106 failed | timeout, 45 children | timeout, 45 children, 139 failed | pass | stops after pseudoconsole_cui[0] at both deadlines: ClosePseudoConsole wait (KI-1987); SuspendProcessState/NewThread never reached (KI-1884 open, fixes unverified) |
+| kernel32:debugger | timeout, 0 failed | timeout at 757 | timeout, 29 failed | pass | crash_and_winedbg and crash_and_debug: the AeDebug debugger child never releases the crashing child, even without attach (KI-1883 open) |
+| kernel32:sync | ran to end, 3 failed | 3 failed | 3 failed | 2 failed | unchanged |
+| ntdll:exception | 11 failed lines, exit 0 | exit 0 | exit 0 | exit 5 | unchanged; 3204-3207 debug registers (KI-1989) |
