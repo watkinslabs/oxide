@@ -5,6 +5,11 @@ extern crate alloc;
 #[path = "../src/nt_window/tests/hook_chain/environment.rs"]
 mod environment;
 use environment::{sched, timekeeper, Spinlock, GuiLockClass};
+mod nt_window {
+    pub mod client_ids {
+        pub(crate) fn client_tid(tid:u64)->u64{tid}
+    }
+}
 #[path = "../src/nt_window/tests/hook_chain/families.rs"]
 mod families;
 #[path = "../src/nt_window/tests/hook_chain/cases.rs"]

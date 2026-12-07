@@ -133,6 +133,9 @@ impl<T> Lock<T>{fn lock(&self)->Guard<'_,T>{
 mod nt_window {
     use super::*;
     pub(crate) use crate::{paint_callbacks,paint_prepare};
+    pub mod client_ids {
+        pub(crate) fn client_tid(tid:u64)->u64{tid}
+    }
     pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub windows:win32_window::WindowView,pub redraw:redraw::Queue,pub sent:send::Queue,pub wait:Arc<live::WaitList>,pub paint_callbacks:paint_callbacks::Queue}
     pub static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
 }

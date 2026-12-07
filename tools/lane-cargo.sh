@@ -5,7 +5,20 @@
 set -euo pipefail
 
 repo="${OXIDE_LANE_SOURCE:-$(git rev-parse --show-toplevel)}"
-target="${CARGO_TARGET_DIR:?lane-cargo: CARGO_TARGET_DIR must name the lane target}"
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+    target="$CARGO_TARGET_DIR"
+else
+    lane="${OXIDE_LANE_ID:-$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null || printf 'detached-%s' "$(git -C "$repo" rev-parse --short=12 HEAD)")}"
+    case "$lane" in
+        ''|.|..|*[!A-Za-z0-9._-]*) echo "lane-cargo: unsafe lane name: $lane" >&2; exit 2 ;;
+    esac
+    class="${OXIDE_BUILD_CLASS:-host}"
+    case "$class" in
+        ''|.|..|*[!A-Za-z0-9._-]*) echo "lane-cargo: unsafe build class: $class" >&2; exit 2 ;;
+    esac
+    common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)"
+    target="$common/oxide-build-cache/lanes/$lane/$class"
+fi
 mkdir -p "$target"
 target="$(realpath "$target")"
 

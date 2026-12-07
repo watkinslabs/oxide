@@ -74,7 +74,7 @@ TRIM_ROOTFS_CACHE  = $(XTASK) gc --keep 1000000 --cache-keep $(ROOTFS_CACHE_KEEP
         smoke-ata-identity smoke-ata-identity-x86 smoke-ata-identity-arm \
         smoke-ata-sat smoke-ata-sat-x86 smoke-ata-sat-arm \
         smoke-usb-scsi smoke-usb-scsi-x86 smoke-usb-scsi-arm \
-        hosted-gate test-build-gate test-build-check-selftest \
+        hosted-gate hosted-gate-affected test-build-gate test-build-gate-affected test-build-check-selftest \
         smoke-hostshare smoke-hostshare-x86 smoke-hostshare-arm smoke-windows-notepad-x86 windows-notepad-acceptance-x86 winetest-x86 windows-nt-transition-test \
         smoke-ping smoke-ping-x86 smoke-ping-arm smoke-network-native-pci-x86 \
         stack-gate-baseline-x86 stack-gate-baseline-arm stack-report \
@@ -784,9 +784,13 @@ feature-gate-atexit:
 # `cfg(test)`, and both kernel builds turn it on through `target_os`. B1660
 # reached main red for `cargo check -p net` with every one of them green.
 #
-# ~5 s when nothing changed, ~12 s after a core crate is touched, on 24 jobs.
+# Branch pushes use the affected closure; CI calls this complete sweep.
 hosted-gate:
 	$(WARNING_RUN) ./tools/hosted-check.sh
+
+hosted-gate-affected:
+	@test -n "$(CHANGED_FILE_LIST)" || { echo "CHANGED_FILE_LIST is required" >&2; exit 2; }
+	$(WARNING_RUN) ./tools/hosted-check.sh --changed-file-list "$(CHANGED_FILE_LIST)"
 
 # The same isolation, one step further along: BUILD each crate's test targets
 # with only that crate's own features. `cargo check -p <crate>` compiles no
@@ -796,12 +800,19 @@ hosted-gate:
 # `cargo test --workspace`, where a sibling's dev-dependency unified
 # `sched/hosted` on.
 #
-# ~2 s when nothing changed, ~2.5 min from a fully cold target directory.
+# Branch pushes build the graph once plus the affected closure; CI calls the
+# complete isolation sweep.
 test-build-gate:
 	$(WARNING_RUN) ./tools/test-build-check.sh
 
+test-build-gate-affected:
+	@test -n "$(CHANGED_FILE_LIST)" || { echo "CHANGED_FILE_LIST is required" >&2; exit 2; }
+	$(WARNING_RUN) ./tools/test-build-check.sh --changed-file-list "$(CHANGED_FILE_LIST)"
+
 test-build-check-selftest:
+	./tools/hosted-check-selftest.sh
 	./tools/test-build-check-selftest.sh
+	python3 tools/affected-packages-selftest.py
 
 # Regenerate the allowlists. Reasons must be edited in by hand afterwards —
 # the gate refuses an entry that is not under a `#` reason block.
