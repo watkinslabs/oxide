@@ -50,6 +50,12 @@ pub fn x64_get_context(out: &mut [u8; CONTEXT_BYTES], regs: &X64Registers,
     let groups = served_groups(requested, floating.is_some());
     let mut full = x64_context(regs, user_ds);
     if let Some(image) = floating { x64_write_floating(&mut full, image); }
+    copy_groups(out, &full, groups);
+}
+
+/// Copy `groups` of the complete record `full` into `out` and set its
+/// `ContextFlags` to the architecture tag plus those groups. # C: O(1)
+fn copy_groups(out: &mut [u8; CONTEXT_BYTES], full: &[u8; CONTEXT_BYTES], groups: u32) {
     if groups & CONTEXT_CONTROL != 0 {
         for (offset, len) in [(CTX_SEG_CS, 2), (CTX_SEG_SS, 2), (CTX_EFLAGS, 4), (GENERAL[RSP_INDEX], 8), (CTX_RIP, 8)] {
             out[offset..offset + len].copy_from_slice(&full[offset..offset + len]);
@@ -67,6 +73,70 @@ pub fn x64_get_context(out: &mut [u8; CONTEXT_BYTES], regs: &X64Registers,
         out[image.clone()].copy_from_slice(&full[image]);
     }
     out[CTX_FLAGS..CTX_FLAGS + 4].copy_from_slice(&(CONTEXT_AMD64 | groups).to_le_bytes());
+}
+
+/// Whether a resume frame is a thread's start entry: the runtime's
+/// initialization thunk entered with the startup record's address, 16-byte
+/// aligned, in the first argument register and the stack one return slot
+/// below it. Such a thread has run nothing of its own: its context is the
+/// record the thunk resumes, not the frame. # C: O(1)
+pub const fn at_start_entry(rip: u64, rsp: u64, rcx: u64, init_thunk: u64) -> bool {
+    rip == init_thunk && rcx != 0 && rcx % START_RECORD_ALIGN == 0 && rsp == rcx.wrapping_sub(START_RETURN_SLOT)
+}
+
+/// Alignment of the startup record below the stack pointer it resumes on.
+pub const START_RECORD_ALIGN: u64 = 16;
+/// Bytes the start entry's stack pointer sits below the record.
+pub const START_RETURN_SLOT: u64 = 8;
+
+/// Where the startup record resuming on `rsp` lives, and the entry stack
+/// pointer below it: the record directly below `rsp` rounded down to its
+/// alignment, so the bytes at and above `rsp` stay the caller's. `None` when
+/// the stack pointer leaves no room. # C: O(1)
+pub const fn start_record_at(rsp: u64) -> Option<(u64, u64)> {
+    let Some(record) = (rsp & !(START_RECORD_ALIGN - 1)).checked_sub(CONTEXT_BYTES as u64) else { return None; };
+    let Some(entry) = record.checked_sub(START_RETURN_SLOT) else { return None; };
+    Some((record, entry))
+}
+
+/// `NtGetContextThread` of a thread at its start entry: the groups asked
+/// for, from its startup record. # C: O(1)
+pub fn x64_get_start_context(out: &mut [u8; CONTEXT_BYTES], record: &[u8; CONTEXT_BYTES]) {
+    let requested = u32::from_le_bytes(out[CTX_FLAGS..CTX_FLAGS + 4].try_into().unwrap());
+    copy_groups(out, record, served_groups(requested, true));
+}
+
+/// `NtSetContextThread` of a thread at its start entry: the groups
+/// `context` names written into its startup `record`. The record keeps its
+/// selectors, as a resumed frame does. # C: O(1)
+pub fn x64_set_start_context(record: &mut [u8; CONTEXT_BYTES], context: &[u8; CONTEXT_BYTES]) {
+    let flags = u32::from_le_bytes(context[CTX_FLAGS..CTX_FLAGS + 4].try_into().unwrap());
+    if flags & CONTEXT_CONTROL != 0 {
+        for (offset, len) in [(CTX_EFLAGS, 4), (GENERAL[RSP_INDEX], 8), (CTX_RIP, 8)] {
+            record[offset..offset + len].copy_from_slice(&context[offset..offset + len]);
+        }
+    }
+    if flags & CONTEXT_INTEGER != 0 {
+        for (index, offset) in GENERAL.iter().copied().enumerate() {
+            if index != RSP_INDEX { record[offset..offset + 8].copy_from_slice(&context[offset..offset + 8]); }
+        }
+    }
+    if flags & CONTEXT_FLOATING_POINT != 0 {
+        let mut image = [0u8; X64_FLT_SAVE_BYTES];
+        image.copy_from_slice(&context[CTX_FLT_SAVE..CTX_FLT_SAVE + X64_FLT_SAVE_BYTES]);
+        x64_write_floating(record, &image);
+    }
+}
+
+/// The stack pointer a startup record resumes on. # C: O(1)
+pub fn start_resume_rsp(record: &[u8; CONTEXT_BYTES]) -> u64 { read_u64(record, GENERAL[RSP_INDEX]) }
+
+/// The instruction pointer a startup record resumes at. # C: O(1)
+pub fn start_resume_rip(record: &[u8; CONTEXT_BYTES]) -> u64 { read_u64(record, CTX_RIP) }
+
+/// The `MXCSR` a startup record's floating-point image installs. # C: O(1)
+pub fn start_mxcsr(record: &[u8; CONTEXT_BYTES]) -> u32 {
+    u32::from_le_bytes(record[CTX_MXCSR..CTX_MXCSR + 4].try_into().unwrap())
 }
 
 /// What a set produced: the registers to resume with and, when the
