@@ -84,8 +84,8 @@ fn a_burst_of_keys_is_retrieved_before_the_paint_the_typing_damaged() {
                 if found.message == WM_CHAR && !invalidated {
                     invalidated = true;
                     state.redraw_tree(edit, Some(&region), RDW_INVALIDATE | RDW_ERASE, |_, _, region| region.try_copy()).unwrap();
-                    assert!(state.queue_satisfies(TID, QS_PAINT), "the damage is a wake reason for the parked pump");
-                    assert!(state.queue_satisfies(TID, QS_ALLINPUT), "the paint counts inside the pump's own mask");
+                    assert!(state.queue_satisfies(TID, QS_PAINT, QS_PAINT), "the damage is a wake reason for the parked pump");
+                    assert!(state.queue_satisfies(TID, QS_ALLINPUT, QS_ALLINPUT), "the paint counts inside the pump's own mask");
                 }
             }
             other => panic!("the queue emptied without a paint after {keys} keys: {other:?}"),

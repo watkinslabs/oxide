@@ -56,11 +56,10 @@ fn execute(ordinal: u64, call: Call) -> u64 {
             if with_state(|state| state.delete_client_obj(handle)).is_err() { return 0; }
             u64::from(retire(handle).is_ok())
         }
-        Call::CreateMetafileDc => match with_state(|state| state.create_metafile_dc()) {
-            Err(_) => 0,
-            Ok(handle) => match publish_new(handle, |state| state.delete_object(handle)) {
-                Ok(()) => u64::from(handle), Err(_) => 0 },
-        },
+        // Published as a DC, attribute block included: the client finds its
+        // recording state through that block, so a bare handle entry would
+        // make every metafile DC unusable.
+        Call::CreateMetafileDc => crate::nt_gdi::create_display_dc_for_current(0, 0, super::OPEN_METAFILE_DC).map(u64::from).unwrap_or(0),
         Call::ExtCreatePen { style, width, brush_style, color: colorref, client_hatch, style_count, style_bits } => {
             let Some(entries) = read_style_entries(style_bits, style_count) else { return 0; };
             let Ok(color) = syscall::nt_gdi_client::colorref_to_xrgb(colorref) else { return 0; };

@@ -165,3 +165,11 @@ fn message_wait_flags_reach_the_select(){
     assert_eq!((boundary::wait_live::msg_wait(1,0,0,QS_KEY,wait_policy::MWMO_WAITALL|wait_policy::MWMO_ALERTABLE) as u32),wait_policy::WAIT_TIMEOUT);
     assert_eq!((*LAST_OP.lock().unwrap(),LAST_ALERTABLE.load(Ordering::SeqCst)),(Some(nt_object::SelectOp::All),true));
 }
+#[test]
+fn a_looked_at_post_ends_only_an_input_available_wait(){
+    let _serial=SERIAL.lock().unwrap();setup();
+    GUI.lock()[0].windows.lock().post_quit(2,0);
+    assert_eq!(boundary::status::queue_status_for_current(QS_ALLPOSTMESSAGE),Some(0x01000100));
+    assert_eq!((boundary::wait_live::msg_wait(0,0,1,QS_ALLPOSTMESSAGE,0) as u32),wait_policy::WAIT_TIMEOUT);
+    assert_eq!((boundary::wait_live::msg_wait(0,0,1,QS_ALLPOSTMESSAGE,wait_policy::MWMO_INPUTAVAILABLE) as u32),wait_policy::queue_result(0));
+}

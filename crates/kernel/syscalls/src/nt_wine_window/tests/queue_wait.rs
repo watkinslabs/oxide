@@ -25,11 +25,11 @@ fn an_infinite_timeout_has_no_deadline_and_a_finite_one_converts_to_nanoseconds(
 }
 
 #[test]
-fn only_an_input_available_wait_consults_the_queue_first() {
-    assert!(!checks_before_waiting(0));
-    assert!(!checks_before_waiting(MWMO_ALERTABLE));
-    assert!(checks_before_waiting(MWMO_INPUTAVAILABLE));
-    assert!(checks_before_waiting(MWMO_INPUTAVAILABLE | MWMO_ALERTABLE));
+fn only_an_input_available_wait_is_satisfied_by_queued_input() {
+    assert_eq!(wake_mask(0, 0xff), 0);
+    assert_eq!(wake_mask(MWMO_ALERTABLE, 0xff), 0);
+    assert_eq!(wake_mask(MWMO_INPUTAVAILABLE, 0xff), 0xff);
+    assert_eq!(wake_mask(MWMO_INPUTAVAILABLE | MWMO_ALERTABLE, 0x08), 0x08);
 }
 
 #[test]

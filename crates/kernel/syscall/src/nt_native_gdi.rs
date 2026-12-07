@@ -18,8 +18,12 @@ pub const TRANSPARENT: u32 = 1;
 pub const BACKGROUND_OPAQUE: u32 = 2;
 pub const TOKEN: u64 = 0x4e54_4744_4954;
 pub const MAX_UNITS: u32 = 4096;
-pub const MAX_HEIGHT: i32 = 256;
-pub const MAX_WIDTH: i32 = 256;
+/// Logical font height and width bounds. Font realization itself has no
+/// small ceiling (an OLE font scaled by its ratio asks for heights in the
+/// thousands); raster memory is bounded separately by the text tile budget,
+/// so these only keep scaled em sizes within 16-bit glyph coordinates.
+pub const MAX_HEIGHT: i32 = i16::MAX as i32;
+pub const MAX_WIDTH: i32 = i16::MAX as i32;
 pub const OPAQUE: u32 = 2;
 pub const CLIPPED: u32 = 4;
 pub const GLYPH_INDEX: u32 = 0x10;
