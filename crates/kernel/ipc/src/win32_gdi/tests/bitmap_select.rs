@@ -140,3 +140,14 @@ fn a_memory_context_reports_the_depth_of_the_surface_it_selected() {
     assert_eq!(gdi.memory_dc_surface_bpp(window), Ok(None));
     assert_eq!(gdi.memory_dc_surface_bpp(0x99), Err(GdiError::NoSuchObject));
 }
+
+#[test]
+fn selecting_a_bitmap_makes_its_extent_the_visible_rectangle() {
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(1, 1).unwrap();
+    let bitmap = gdi.create_bitmap(256, 128, 1, 1, None).unwrap();
+    gdi.select_bitmap(dc, bitmap).unwrap();
+    assert_eq!(gdi.dc_attr(dc).unwrap().vis_rect, crate::win32_gdi::Rect { left: 0, top: 0, right: 256, bottom: 128 });
+    gdi.select_bitmap(dc, DEFAULT_BITMAP_HANDLE).unwrap();
+    assert_eq!(gdi.dc_attr(dc).unwrap().vis_rect, crate::win32_gdi::Rect { left: 0, top: 0, right: 1, bottom: 1 });
+}

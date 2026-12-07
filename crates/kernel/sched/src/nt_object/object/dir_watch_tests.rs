@@ -15,7 +15,7 @@ const SPEC: NotifySpec = NotifySpec { filter: 1, subtree: false, want_data: true
 
 fn watch(log: &Log, _filter: u32, tid: u32) -> DirWatch {
     let log = Arc::clone(log);
-    DirWatch::new(IoOwner { pid: 1, tid, io_status: 0x100, port_bound: false }, Box::new(move |end| {
+    DirWatch::new(IoOwner { pid: 1, tid, io_status: 0x100, port_bound: false, blocking: false }, Box::new(move |end| {
         match end {
             DirWatchEnd::Changes(records) => for record in records { log.lock().unwrap().push((record.action, record.name.clone())); },
             DirWatchEnd::Status(status) => log.lock().unwrap().push((status, String::new())),

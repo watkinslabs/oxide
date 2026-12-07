@@ -42,7 +42,7 @@ impl PipeOp {
     }
     pub fn id(&self) -> u64 { self.id }
     pub fn owner(&self) -> IoOwner { self.owner }
-    pub(super) fn finish(self, result: PipeResult) { (self.completion)(result) }
+    pub(in super::super) fn finish(self, result: PipeResult) { (self.completion)(result) }
 }
 
 /// Outcome of issuing one operation.
@@ -56,8 +56,9 @@ pub enum Issued {
     Pending,
 }
 
-/// Operations retired under a pipe lock, run after the lock is released.
-pub(super) struct Retired {
+/// Operations retired under a pipe or mailslot lock, run after the lock is
+/// released.
+pub(in super::super) struct Retired {
     pub own: Option<u64>,
     pub own_result: Option<PipeResult>,
     pub list: Vec<(PipeOp, PipeResult)>,
@@ -74,5 +75,49 @@ impl Retired {
     pub fn run(self) -> Option<PipeResult> {
         for (op, result) in self.list { op.finish(result); }
         self.own_result
+    }
+}
+
+/// How a synchronous issuer's wait for its operation ended.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Retirement { Retired, UserApc, Killed, TimedOut }
+
+/// A handle object operations are issued through: whether its I/O completes
+/// before the service returns, how a synchronous issuer waits, and how one
+/// held operation is withdrawn.
+pub trait IoIssuer {
+    /// Whether this handle's I/O completes before the service returns.
+    fn synchronous(&self) -> bool;
+    /// Whether a synchronous wait on this handle is alertable.
+    fn alertable(&self) -> bool;
+    /// Retire one held operation as cancelled. # C: O(ops)
+    fn cancel_op(&self, id: u64) -> bool;
+    /// Block until `done` holds after an operation retired, until
+    /// `deadline_ns` passes (0: never), or, when `apc` is given, until a
+    /// user APC is queued; only a fatal signal otherwise ends the wait.
+    /// # Sleeps: yes
+    /// # Safety: process context holding no pipe or mailslot lock.
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    unsafe fn wait_retired(&self, done: impl FnMut() -> bool, apc: Option<&crate::nt_apc::Queue>, deadline_ns: u64) -> Retirement;
+}
+
+/// Shared synchronous wait over `waiters`. # Sleeps: yes
+/// # Safety: process context holding no lock `waiters` is woken under.
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+pub(in super::super) unsafe fn wait_retired_on(waiters: &crate::live::WaitList, mut done: impl FnMut() -> bool,
+                                               apc: Option<&crate::nt_apc::Queue>, deadline_ns: u64) -> Retirement {
+    let mut alerted = false;
+    // SAFETY: the caller is process context holding no pipe or mailslot
+    // lock; retirement wakes `waiters` after its lock is released.
+    let outcome = unsafe { crate::live::wait_event(waiters, crate::WaitState::Killable, deadline_ns, timekeeper::monotonic_ns, || {
+        if done() { return true; }
+        alerted = apc.is_some_and(|queue| queue.alertable_pending(timekeeper::monotonic_ns()));
+        alerted
+    }) };
+    match outcome {
+        crate::WaitOutcome::Ready if alerted && !done() => Retirement::UserApc,
+        crate::WaitOutcome::Ready => Retirement::Retired,
+        crate::WaitOutcome::TimedOut => Retirement::TimedOut,
+        crate::WaitOutcome::Interrupted => Retirement::Killed,
     }
 }

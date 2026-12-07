@@ -42,6 +42,11 @@ PARALLEL = int(ENV.get("WINETEST_PARALLEL", "4"))
 JOBS = ENV.get("WINETEST_JOBS", str(os.cpu_count() or 8))
 REPORT = Path(ENV.get("WINETEST_REPORT", ROOT / "scratch/winetest-matrix.md"))
 BUILD_ID = ENV.get("WINETEST_BUILD_ID", "winetest")
+# Optional `module:unit,...` subset of the inventory; empty runs every unit.
+UNITS = ENV.get("WINETEST_UNITS", "")
+# `module:unit,...` whose passing checks also print, locating a crash between
+# two checks; the units' own deadlines still apply.
+REPORT_SUCCESS = ENV.get("WINETEST_REPORT_SUCCESS", "")
 SMP = ENV.get("WINETEST_SMP", "4")
 MEM = ENV.get("WINETEST_MEM", "6G")
 SESSION_WAIT = int(ENV.get("WINETEST_SESSION_WAIT", "300"))
@@ -186,7 +191,7 @@ def oxide(units_tsv):
     shutil.copy(units_tsv, share / "units.tsv")
     for s in ("guest-run.sh", "guest-module.sh"):
         shutil.copy(ROOT / "tools/winetest" / s, share / s)
-    (share / "guest-config.sh").write_text(f"T={UNIT_TIMEOUT}\nP={PARALLEL}\nSESSION_WAIT={SESSION_WAIT}\n")
+    (share / "guest-config.sh").write_text(f"T={UNIT_TIMEOUT}\nP={PARALLEL}\nSESSION_WAIT={SESSION_WAIT}\nR={REPORT_SUCCESS}\n")
     (share / "deadlines.tsv").write_text(deadlines_text())
     os.chmod(share, 0o777)
     os.chmod(share / "out", 0o777)
@@ -196,7 +201,8 @@ def oxide(units_tsv):
     if (ROOT / "target/builds" / BUILD_ID / "root-x86_64.img").is_file() and ENV.get("WINETEST_REBUILD_ROOTFS") != "1":
         env["OXIDE_SKIP_ROOTFS"] = "1"
     log("prepare image")
-    xtask("image", "--arch", "x86_64", "--id", BUILD_ID, env=env)
+    features = ENV.get("WINETEST_KERNEL_FEATURES", "")
+    xtask("image", "--arch", "x86_64", "--id", BUILD_ID, *(["--features", features] if features else []), env=env)
 
     run = OUT / "boot"
     run.mkdir(parents=True, exist_ok=True)
@@ -304,6 +310,10 @@ def main():
     build_wine()
     units_tsv = OUT / "units.tsv"
     xtask("winetest-units", "--build", str(BUILD), "--modules", MODULES, "--out", str(units_tsv))
+    if UNITS:
+        want = set(UNITS.split(","))
+        rows = [r for r in units_tsv.read_text().splitlines() if f"{r.split(chr(9))[0]}:{r.split(chr(9))[-1]}" in want]
+        units_tsv.write_text("".join(r + "\n" for r in rows))
     with cf.ThreadPoolExecutor(2) as pool:
         b = pool.submit(baseline, units_tsv)
         o = pool.submit(oxide, units_tsv)

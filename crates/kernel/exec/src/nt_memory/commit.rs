@@ -7,12 +7,12 @@
 //! committed unless its pages are reserved.
 use alloc::vec::Vec;
 use hal::UserVirtAddr;
-use vmm::{AddressSpace, VmaFlags, VmaProt};
-use super::NtStatus;
+use vmm::{AddressSpace, VmaFlags};
+use super::{NtStatus, PageProtection};
 
 /// One VMA's facts the commit decision reads.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct Segment { pub start: u64, pub end: u64, pub reserved: bool, pub origin: Option<u64>, pub view: bool }
+pub struct Segment { pub start: u64, pub end: u64, pub reserved: bool, pub origin: Option<u64>, pub view: bool, pub free_placeholder: bool }
 
 /// One change the commit makes: reserved pages committed, or committed pages
 /// given the requested protection.
@@ -32,6 +32,7 @@ pub fn plan(start: u64, end: u64, segments: &[Segment]) -> Result<Vec<Step>, NtS
         if segment.start != cursor && !(segment.start <= cursor && cursor < segment.end) { return Err(NtStatus::NotMapped); }
         if segment.origin != Some(origin) { return Err(NtStatus::NotMapped); }
         if segment.view && !segment.reserved { return Err(NtStatus::AlreadyCommitted); }
+        if segment.free_placeholder { return Err(NtStatus::ConflictingAddresses); }
         let step_end = segment.end.min(end);
         steps.try_reserve(1).map_err(|_| NtStatus::NoMemory)?;
         steps.push(if segment.reserved { Step::Commit { start: cursor, end: step_end } } else { Step::Protect { start: cursor, end: step_end } });
@@ -52,7 +53,8 @@ fn segments(as_: &AddressSpace, start: u64, end: u64) -> Vec<Segment> {
         if out.try_reserve(1).is_err() { break; }
         out.push(Segment { start: vma.start.as_u64(), end: vma.end.as_u64(), reserved: vma.flags.contains(VmaFlags::NT_RESERVED),
             origin: vma.mapping_origin.map(|origin| origin.as_u64()),
-            view: vma.flags.intersects(VmaFlags::NT_SECTION_VIEW | VmaFlags::NT_IMAGE_VIEW) });
+            view: vma.flags.intersects(VmaFlags::NT_SECTION_VIEW | VmaFlags::NT_IMAGE_VIEW),
+            free_placeholder: vma.flags.contains(VmaFlags::NT_FREE_PLACEHOLDER) });
         cursor = vma.end.as_u64();
     }
     out
@@ -60,14 +62,18 @@ fn segments(as_: &AddressSpace, start: u64, end: u64) -> Vec<Segment> {
 
 /// Commit `size` bytes at `base` inside one allocation with `protection`.
 /// # C: O(K log N_vmas + pages)
-pub fn commit(as_: &AddressSpace, base: UserVirtAddr, size: usize, protection: VmaProt) -> Result<(), NtStatus> {
+pub fn commit(as_: &AddressSpace, base: UserVirtAddr, size: usize, protection: PageProtection) -> Result<(), NtStatus> {
     let start = base.as_u64();
     let end = start.checked_add(size as u64).ok_or(NtStatus::InvalidParameter)?;
-    for step in plan(start, end, &segments(as_, start, end))? {
+    let steps = plan(start, end, &segments(as_, start, end))?;
+    let first = as_.find_vma(base).ok_or(NtStatus::NotMapped)?;
+    let protection = super::allocate::admit_protection(&first, protection)?;
+    for step in steps {
         let (first, last, reserved) = match step { Step::Commit { start, end } => (start, end, true), Step::Protect { start, end } => (start, end, false) };
         let address = UserVirtAddr::new(first).ok_or(NtStatus::InvalidParameter)?;
         let length = (last - first) as usize;
-        let result = if reserved { as_.commit_reserved(address, length, protection) } else { as_.mprotect_region(address, length, protection).map(|_| ()) };
+        let result = if reserved { as_.commit_reserved(address, length, protection.prot, protection.word) }
+            else { as_.mprotect_region(address, length, protection.prot, protection.word).map(|_| ()) };
         result.map_err(|error| match error { vmm::Error::Fault => NtStatus::NotMapped, _ => NtStatus::InvalidParameter })?;
     }
     Ok(())

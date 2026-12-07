@@ -133,7 +133,7 @@ pub(super) fn capget_marshal(args: &SyscallArgs, load: impl FnOnce(i32) -> Resul
 /// capset has NO such case: `cap_validate_magic` failing there is reported
 /// unconditionally.
 /// # C: O(1)
-pub(super) fn sys_capget(args: &SyscallArgs) -> i64 {
+pub fn sys_capget(args: &SyscallArgs) -> i64 {
     capget_marshal(args, cap_load_target)
 }
 
@@ -183,7 +183,7 @@ pub(super) fn capset_on(cur: &crate::Task, args: &SyscallArgs) -> i64 {
 /// the calling task (pid==0 or pid==`task_pid_vnr(current)`); the admission
 /// rules themselves are `cap_policy::capset_check`.
 /// # C: O(1)
-pub(super) fn sys_capset(args: &SyscallArgs) -> i64 {
+pub fn sys_capset(args: &SyscallArgs) -> i64 {
     match crate::live::current() {
         Some(c) => capset_on(c, args),
         None => -(Errno::Esrch.as_i32() as i64),

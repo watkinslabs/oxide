@@ -105,6 +105,21 @@ pub mod x86_64 {
         FaultSignal { signo: SIGSEGV, code }
     }
 
+    /// Whether a `#PF` is a user-mode access to a kernel-half address. No
+    /// mapping can resolve it, and it is still the faulting task's error: a
+    /// bad area reported to the task, never an unhandled kernel fault.
+    /// # C: O(1)
+    pub fn user_kernel_half(err: u64, addr: u64) -> bool { err & PF_USER != 0 && addr >= crate::USER_VA_END }
+
+    /// `#PF` classification at `addr`: a kernel-half address is SEGV_MAPERR
+    /// whatever the error code says (the bad-area path reports no access
+    /// error for memory the task has no mapping of); a user address is
+    /// [`page_fault`]. # C: O(1)
+    pub fn page_fault_at(err: u64, addr: u64) -> FaultSignal {
+        if addr >= crate::USER_VA_END { return FaultSignal { signo: SIGSEGV, code: code::SEGV_MAPERR }; }
+        page_fault(err)
+    }
+
     /// Every non-`#PF` synchronous trap taken from user mode.
     ///
     /// The signal choice is the architecture's, not ours: `#UD` is SIGILL with

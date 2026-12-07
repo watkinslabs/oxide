@@ -1,0 +1,11 @@
+# C1634 lane build/cache architecture
+
+| Status | Branch | Stage | Exit condition |
+|---|---|---|---|
+| DONE | C1634-lane-build-cache | Kernel artifacts | `make x86` and `make arm` keep their interface, build through stable-path lane isolation into distinct per-arch targets, never stage rootfs media, and publish the ELF consumed by analysis gates. Cold dual release build: 205.97 s wall with both fat-LTO links concurrent; unchanged warm build: 0.50 s. |
+| DONE | C1634-lane-build-cache | Gate scheduling | x86/ARM builds make real concurrent progress; pre-push computes changed packages plus reverse dependants, builds the unified test graph once, then isolates only that closure. Full isolation remains available for CI. A syscalls change selects 6 crates: cold hosted/test-build 44.8/82.0 s; warm 1.2/4.8 s. RED controls prove selection and diagnostics. |
+| DONE | C1634-lane-build-cache | Image profiles | Packed roots remain immutable. A fingerprint over packed bytes, staging/probe inputs, tools, overlay environment, and application archives owns each finalized root/home pair; namespaces receive atomic reflink clones. GNOME+Windows cold/warm: 31.4/0.47 s; GNOME ARM: 6.1/0.22 s. Default and games normalize to one payload key; all measured namespace images have 0 exclusive bytes. |
+| DONE | C1634-lane-build-cache | Cache lifecycle | Make targets report usage, publish immutable host/x86/ARM seeds, dry-run reclamation, and explicitly reclaim only inactive lane caches. Shared locks protect running Cargo and checked-out lanes. The current 33.44 GiB apparent lane is 0 exclusive; a fresh x86 target check cloned 1.73 GiB and completed in 9.48 s with 272 KiB exclusive. |
+| DONE | C1634-lane-build-cache | Qualification | Cold/warm timings and Btrfs exclusive-byte measurements recorded. Full xtask suite: 167 pass, 1 ignored. One final concurrent boot per arch: x86 reached basic.target in 13 s; ARM answered the userspace probe in 25 s; both passed serial RX. |
+
+Constraints: the Makefile remains the public interface; QEMU/KVM stays host-side; worktrees never share a writable Cargo target; full images are not copied when a kernel-only artifact is requested; absence of optional compiler-cache tooling must degrade to a correct local build, not a failed build.

@@ -33,7 +33,7 @@ pub(crate) fn create_solid_brush_for_current(color: u32) -> Result<u32, u64> {
             None => { entries.push(new_entry(&cur.thread_group)); entries.len() - 1 }
         };
         let entry = &mut entries[index];
-        let handle = entry.state.create_solid_brush(colorref_xrgb(color)).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        let handle = entry.state.create_solid_brush_colorref(color).map_err(|_| STATUS_INVALID_PARAMETER)?;
         (handle, entry.client)
     };
     publication::publish_created(handle, |handle| {

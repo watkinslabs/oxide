@@ -2,7 +2,8 @@
 //!
 //! Module manifest: `tree` directory objects and the parent-pinning name;
 //! `walk` name comparison and path placement; `seed` the boot namespace;
-//! `lifetime` handle counts; `named_pipe` pipe names below the pipe device;
+//! `lifetime` handle counts; `named_pipe` pipe names below the pipe device; `mailslot` mailslot names
+//! below the mailslot device;
 //! `desktop` station and desktop publication.
 
 use alloc::{string::String, sync::Arc, vec::Vec};
@@ -19,6 +20,9 @@ pub(super) use lifetime::{retain_handle, release_handle};
 
 #[path = "namespace/named_pipe.rs"]
 mod named_pipe;
+#[path = "namespace/mailslot.rs"]
+mod mailslot;
+pub use mailslot::{create_mailslot, create_unnamed_mailslot, lookup_mailslot, mailslot_name};
 pub use named_pipe::{create_unnamed_pipe, create_pipe_instance, pipe_name, published_pipe_name, release_pipe_instance};
 
 #[path = "namespace/walk.rs"]
@@ -40,6 +44,8 @@ struct Namespace {
     root: Option<Arc<NtObject>>,
     /// Named-pipe device directory: below it the rest of a path is one name.
     pipe_dir: Option<Arc<NtObject>>,
+    /// Mailslot device directory: below it the rest of a path is one name.
+    mailslot_dir: Option<Arc<NtObject>>,
     next_id: AtomicU64,
 }
 
@@ -82,7 +88,7 @@ pub enum SymbolicLinkResolutionError {
 }
 
 static OBJECT_NAMESPACE: Spinlock<Namespace, TaskListClass> = Spinlock::new(Namespace {
-    root: None, pipe_dir: None, next_id: AtomicU64::new(1),
+    root: None, pipe_dir: None, mailslot_dir: None, next_id: AtomicU64::new(1),
 });
 
 fn equal(left: &str, right: &str) -> bool { same_name(left, right, true) }

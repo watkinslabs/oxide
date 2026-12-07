@@ -68,9 +68,10 @@ fn the_client_object_type_is_a_full_dword_and_its_handle_a_gdi_slot() {
 
 #[test]
 fn the_extended_pen_reads_its_style_array_from_the_seventh_and_eighth_arguments() {
-    let args = [0x0001_0007, 5, 0, 0x00ff_0000, 0, 0, 3, 0x1_0000_4000, 0, 0, 0];
+    let args = [0x0001_0007, 5, 0, 0x00ff_0000, 0x7fff_0000_1234, 0, 3, 0x1_0000_4000, 0, 0, 0];
+    // The fifth argument is the caller's own hatch, kept whole for the logical record.
     assert_eq!(call(EXT_CREATE_PEN, &args), Some(Call::ExtCreatePen {
-        style: 0x0001_0007, width: 5, brush_style: 0, color: 0x00ff_0000,
+        style: 0x0001_0007, width: 5, brush_style: 0, color: 0x00ff_0000, client_hatch: 0x7fff_0000_1234,
         style_count: 3, style_bits: 0x1_0000_4000 }));
     // A truncated argument list decodes nothing rather than reading past its end.
     assert_eq!(call(EXT_CREATE_PEN, &args[..6]), None);

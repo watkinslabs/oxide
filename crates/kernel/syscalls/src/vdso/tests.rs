@@ -2,8 +2,8 @@ use elf_load::vdso::map_into;
 use hal::UserVirtAddr;
 use vmm::{AddressSpace, VmaBacking, VmaProt};
 
-const X86: &[u8] = include_bytes!("../../vdso/vdso-x86_64.so");
-const ARM: &[u8] = include_bytes!("../../vdso/vdso-aarch64.so");
+const X86: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vdso/vdso-x86_64.so"));
+const ARM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vdso/vdso-aarch64.so"));
 const PAGE: usize = hal::PAGE_SIZE_BYTES as usize;
 
 fn mapped_image_keeps_metadata(blob: &[u8], machine: u16) {

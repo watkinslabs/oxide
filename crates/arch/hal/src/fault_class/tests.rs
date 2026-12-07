@@ -22,6 +22,19 @@ mod x86 {
                    FaultSignal { signo: SIGSEGV_, code: code::SEGV_ACCERR });
     }
 
+    /// A user write through a kernel-half pointer is the task's own bad
+    /// area: SEGV_MAPERR even though the kernel page is present (PF_PROT).
+    #[test]
+    fn a_user_fault_at_a_kernel_half_address_is_a_maperr_bad_area() {
+        let addr = 0xffff_ffff_dead_bee0;
+        assert!(user_kernel_half(PF_USER | PF_WRITE | PF_PROT, addr));
+        assert!(user_kernel_half(PF_USER, crate::USER_VA_END));
+        assert!(!user_kernel_half(PF_WRITE, addr), "a kernel-mode fault is not the task's");
+        assert!(!user_kernel_half(PF_USER, crate::USER_VA_END - 1));
+        assert_eq!(page_fault_at(PF_USER | PF_WRITE | PF_PROT, addr), FaultSignal { signo: SIGSEGV_, code: code::SEGV_MAPERR });
+        assert_eq!(page_fault_at(PF_USER | PF_PROT, 0x1000), FaultSignal { signo: SIGSEGV_, code: code::SEGV_ACCERR });
+    }
+
     #[test]
     fn an_invalid_opcode_is_sigill_illopn_not_sigsegv() {
         assert_eq!(trap(TRAP_UD), FaultSignal { signo: SIGILL_, code: code::ILL_ILLOPN });

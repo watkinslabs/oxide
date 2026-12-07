@@ -26,6 +26,14 @@ pub(crate) fn create_pattern_brush_for_current(bitmap: u32) -> Result<u32, u64> 
         |state, handle| state.delete_brush(handle)).map_err(status)
 }
 
+/// A DIB pattern brush realised from a transient bitmap; its logical record
+/// names the caller's packed DIB. # C: O(processes + pattern pixels)
+pub(crate) fn create_dib_pattern_brush_for_current(bitmap: u32, packed_dib: u64) -> Result<u32, u64> {
+    lifecycle::create_object_for_current(
+        |state| state.create_dib_pattern_brush(bitmap, packed_dib),
+        |state, handle| state.delete_brush(handle)).map_err(status)
+}
+
 /// A display DC covers the whole virtual screen and is the caller's to delete,
 /// unlike the cached window leases GetDC hands out.
 /// # C: O(processes + surface pixels)

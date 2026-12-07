@@ -19,9 +19,11 @@ mod named;
 pub mod uapi;
 
 pub use config::NtPipeConfig;
-pub use endpoint::{NtPipeEndpoint, Retirement as NtPipeRetirement};
+pub use endpoint::NtPipeEndpoint;
 pub use instance::{NtPipeInstance, NtPipeLocalInfo, NtPipePeek, NtPipeSide};
-pub use io::{Issued, PipeCompletion, PipeOp, PipeResult};
+pub use io::{IoIssuer, Issued, PipeCompletion, PipeOp, PipeResult, Retirement as NtPipeRetirement};
+pub(super) use io::Retired;
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] pub(super) use io::wait_retired_on;
 pub use named::{NtPipe, NtPipeWait};
 
 #[cfg(test)]

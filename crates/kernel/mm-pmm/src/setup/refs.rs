@@ -2,7 +2,9 @@ use super::*;
 #[cfg(feature = "debug-atexit")]
 use super::metadata::dec_ctx_root;
 
+#[track_caller]
 pub unsafe fn inc_ref(pa: u64) {
+    crate::buddy::note_release(pa);
     if let Some(meta) = page_meta() {
         let pfn = hal::Pfn(pa / hal::PAGE_SIZE_BYTES);
         #[cfg(feature = "debug-atexit")]
@@ -369,6 +371,7 @@ pub(super) unsafe fn finish_mapping_ref(pa: u64, zero: bool) {
 
 #[track_caller]
 pub unsafe fn dec_and_maybe_free_frame(pa: u64) {
+    crate::buddy::note_release(pa);
     // SAFETY: forwards the public function's reference-ownership contract.
     unsafe { let _ = dec_mapping_ref(pa, true); }
 }

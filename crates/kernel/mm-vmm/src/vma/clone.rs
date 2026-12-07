@@ -25,6 +25,7 @@ impl Clone for Vma {
             // parent's mbind(2) policy across fork.
             mempolicy: self.mempolicy,
             mapping_origin: self.mapping_origin,
+            nt_protect: self.nt_protect,
         }
     }
 }
@@ -81,6 +82,7 @@ impl Vma {
             // `__split_vma` → `vma_dup_policy`: both halves keep the policy.
             mempolicy: self.mempolicy,
             mapping_origin: self.mapping_origin,
+            nt_protect: self.nt_protect,
         }
     }
 }

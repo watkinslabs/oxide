@@ -11,14 +11,15 @@ cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 if [ "${1:-}" = metadata ]; then
-    printf '%s\n' '{"packages":[{"name":"diagnostic-fixture"}]}'
+    root="$(pwd)"
+    printf '%s\n' "{\"workspace_root\":\"$root\",\"workspace_members\":[\"fixture\"],\"packages\":[{\"id\":\"fixture\",\"name\":\"diagnostic-fixture\",\"manifest_path\":\"$root/Cargo.toml\"}],\"resolve\":{\"nodes\":[{\"id\":\"fixture\",\"deps\":[]}]}}"
     exit 0
 fi
-count=0
-[ ! -f "$FAKE_CARGO_COUNT" ] || count="$(cat "$FAKE_CARGO_COUNT")"
-count=$((count + 1))
-printf '%s\n' "$count" >"$FAKE_CARGO_COUNT"
-if [ "$count" -eq 1 ]; then
+if [ "${2:-}" = --workspace ]; then
+    printf '%s\n' workspace >"$FAKE_WORKSPACE_RAN"
+    exit 0
+fi
+if [ "${1:-}" = test ]; then
     echo "error: couldn't create a temp dir: No such file or directory (os error 2)" >&2
     exit 1
 fi
@@ -27,8 +28,8 @@ EOF
 chmod +x "$tmp/bin/cargo"
 
 set +e
-output="$(PATH="$tmp/bin:$PATH" FAKE_CARGO_COUNT="$tmp/count" \
-    TEST_BUILD_CHECK_JOBS=1 "$root/tools/test-build-check.sh" 2>&1)"
+output="$(PATH="$tmp/bin:$PATH" OXIDE_CARGO="$tmp/bin/cargo" \
+    FAKE_WORKSPACE_RAN="$tmp/workspace-ran" "$root/tools/test-build-check.sh" 2>&1)"
 status=$?
 set -e
 
@@ -55,6 +56,11 @@ esac
 
 grep -Fq 'source tree unavailable' "$root/tools/test-build-check.sh" || {
     echo "test-build-check-selftest: missing deleted-worktree diagnostic" >&2
+    exit 1
+}
+
+[ -f "$tmp/workspace-ran" ] || {
+    echo "test-build-check-selftest: workspace graph did not run first" >&2
     exit 1
 }
 

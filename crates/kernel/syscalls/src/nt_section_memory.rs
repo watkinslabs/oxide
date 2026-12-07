@@ -27,11 +27,14 @@ pub(crate) enum ViewSource {
 }
 
 /// A pagefile-backed view maps the section's own pages shared, so every view
-/// and every DIB over the section is one store; a file view maps its file.
-/// None for a section with neither. # C: O(1)
-pub(crate) fn view_source(section: &NtSection, off: u64) -> Option<ViewSource> {
+/// and every DIB over the section is one store; a write-copy view maps them
+/// private, so its first write to a page copies it (a private mapping of
+/// shared memory). A file view maps its file. None for a section with
+/// neither. # C: O(1)
+pub(crate) fn view_source(section: &NtSection, off: u64, write_copy: bool) -> Option<ViewSource> {
     if let Some(memory) = section.memory() {
-        return Some(ViewSource::Mapped(vmm::VmaBacking::KernelPages { pages: memory.pages(), off: off as usize }, vmm::VmaFlags::SHARED));
+        let sharing = if write_copy { vmm::VmaFlags::PRIVATE } else { vmm::VmaFlags::SHARED };
+        return Some(ViewSource::Mapped(vmm::VmaBacking::KernelPages { pages: memory.pages(), off: off as usize }, sharing));
     }
     section.file().map(ViewSource::File)
 }

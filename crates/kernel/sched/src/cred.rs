@@ -16,7 +16,6 @@
 // - userns:   `make_kuid`/`from_kuid_munged` — the one place a uid/gid
 //             crosses between userspace numbering and internal ids.
 // - snapshot: the one `current_cred()` -> `vfs::Cred` construction site.
-// - dispatch: cred slot table for `syscall_glue.rs`.
 // - caps:     capget/capset user-memory marshalling + target resolution.
 // - cap_policy: the pure `cap_validate_magic` / `cap_capset` decision logic.
 // - tests:    hosted coverage of every transition, errno, and error order.
@@ -25,7 +24,6 @@ mod cap_policy;
 mod caps;
 mod capfix;
 mod commit;
-mod dispatch;
 mod fsid;
 mod gid;
 mod groups;
@@ -37,7 +35,7 @@ mod userns;
 #[cfg(test)] mod tests;
 
 pub use commit::{set_suid_dumpable, suid_dumpable};
-pub use dispatch::cred_dispatch;
+pub use caps::{sys_capget, sys_capset};
 pub use fsid::{sys_setfsgid, sys_setfsuid};
 pub use gid::{sys_getegid, sys_getgid, sys_setgid, sys_setregid, sys_setresgid};
 pub use groups::{sys_getgroups, sys_setgroups};

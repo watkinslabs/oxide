@@ -15,11 +15,11 @@ pub const STATUS_HANDLES_CLOSED: u32 = 0x8000_000a;
 pub const STATUS_CANCELLED: u32 = 0xc000_0120;
 
 /// Identity used by cancellation: issuing process, issuing thread, the
-/// caller's IO_STATUS_BLOCK address, and whether the operation reports
-/// only through a completion port (a port-bound object, a completion
-/// value, no event).
+/// caller's IO_STATUS_BLOCK address, whether the operation reports only
+/// through a completion port (a port-bound object, a completion value, no
+/// event), and whether its issuer blocks until it retires.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct IoOwner { pub pid: u32, pub tid: u32, pub io_status: u64, pub port_bound: bool }
+pub struct IoOwner { pub pid: u32, pub tid: u32, pub io_status: u64, pub port_bound: bool, pub blocking: bool }
 
 impl IoOwner {
     /// The owner of an operation `cur` issues on `object`; the object is
@@ -27,7 +27,7 @@ impl IoOwner {
     pub fn issued(cur: &crate::Task, object: &Arc<NtObject>, io_status: u64, apc_context: u64, event: u64) -> Self {
         cur.thread_group.note_nt_io(object);
         let port_bound = object.file_completion().is_some() && apc_context != 0 && event == 0;
-        Self { pid: cur.thread_group.leader_pid().tid, tid: cur.tid, io_status, port_bound }
+        Self { pid: cur.thread_group.leader_pid().tid, tid: cur.tid, io_status, port_bound, blocking: false }
     }
 }
 
@@ -44,6 +44,9 @@ pub enum IoCancel {
     /// Process `pid` closed its last handle to an object other processes
     /// keep: its operations that report only through a completion port.
     PortClose { pid: u32 },
+    /// `NtCancelSynchronousIoFile`: the operations thread `tid` of process
+    /// `pid` blocks on, one status block or all.
+    Blocking { pid: u32, tid: u32, io_status: Option<u64> },
 }
 
 impl IoCancel {
@@ -55,6 +58,8 @@ impl IoCancel {
             Self::Process { pid, io_status: Some(io) } => owner.pid == pid && owner.io_status == io,
             Self::ThreadExit { pid, tid } => owner.pid == pid && owner.tid == tid && !owner.port_bound,
             Self::PortClose { pid } => owner.pid == pid && owner.port_bound,
+            Self::Blocking { pid, tid, io_status } => owner.pid == pid && owner.tid == tid && owner.blocking
+                && match io_status { Some(io) => owner.io_status == io, None => true },
         }
     }
 }
@@ -64,6 +69,7 @@ impl NtObject {
     /// holds them; true when any matched. # C: O(N_ops)
     pub fn cancel_io(self: &Arc<Self>, scope: IoCancel) -> bool {
         let mut any = self.pipe_endpoint().is_some_and(|endpoint| endpoint.cancel(scope));
+        any |= self.mailslot_end().is_some_and(|end| end.cancel(scope));
         if self.device_file().is_some() { any |= !super::driver::NtDeviceManager::cancel(self, scope).is_empty(); }
         any |= self.cancel_dir_watches(scope, STATUS_CANCELLED);
         if let Some(key) = self.registry_key() { any |= key.cancel(scope, STATUS_CANCELLED); }
@@ -79,9 +85,12 @@ pub fn thread_exited(task: &crate::Task) {
     task.thread_group.cancel_nt_io(IoCancel::ThreadExit { pid: task.thread_group.leader_pid().tid, tid: task.tid });
 }
 
-/// Cancel `scope` on every object of `objects` still alive. # C: O(N_objects × N_ops)
-pub fn cancel_all(objects: &[Weak<NtObject>], scope: IoCancel) {
-    for object in objects.iter().filter_map(Weak::upgrade) { object.cancel_io(scope); }
+/// Cancel `scope` on every object of `objects` still alive; true when any
+/// operation matched. # C: O(N_objects × N_ops)
+pub fn cancel_all(objects: &[Weak<NtObject>], scope: IoCancel) -> bool {
+    let mut any = false;
+    for object in objects.iter().filter_map(Weak::upgrade) { any |= object.cancel_io(scope); }
+    any
 }
 
 #[cfg(test)]
