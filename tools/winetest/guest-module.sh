@@ -23,6 +23,18 @@ snapshot() {
             echo "    stack $(head -12 "$t/stack" 2>/dev/null | sed 's/^\[<0>\] //' | tr '\n' ' ')"
         done
     done
+    # A process whose first thread has exited is not listed, though its
+    # other threads live on: probe the thread ids past the first listed one.
+    listed=" $(ls /proc | grep -E '^[0-9]+$' | tr '\n' ' ') "
+    lo=$(echo $listed | tr ' ' '\n' | sort -n | awk '$1 > 1000 {print; exit}')
+    hi=$(echo $listed | tr ' ' '\n' | sort -n | tail -1)
+    [ -n "$lo" ] && for tid in $(seq "$lo" $((hi + 500))); do
+        [ -d "/proc/$tid" ] || continue
+        case "$listed" in *" $tid "*) continue ;; esac
+        tg=$(awk '/^Tgid:/ {print $2}' /proc/$tid/status 2>/dev/null)
+        case "$listed" in *" $tg "*) continue ;; esac
+        echo "== hidden tid $tid tgid=$tg $(cut -d' ' -f2,3 /proc/$tid/stat 2>/dev/null) wchan=$(cat /proc/$tid/wchan 2>/dev/null) syscall=$(cat /proc/$tid/syscall 2>/dev/null)"
+    done
 }
 rm -f "$W/logs/$m"/*.snap
 grep "^$m	" "$S/units.tsv" | while IFS='	' read -r mod exe unit; do
