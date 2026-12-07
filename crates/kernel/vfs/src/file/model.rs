@@ -30,19 +30,30 @@ impl File {
     /// Construct an anonymous description with explicit opener credentials. # C: O(1)
     pub fn new_anonymous(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags, cred: FileCred) -> FileRef {
         let f_op = inode.i_fop_ref();
-        Self::new_owned(inode, dentry, flags, None, cred, f_op, true)
+        Self::new_owned(inode, dentry, flags, None, cred, f_op, true, true)
+    }
+
+    /// Clone a second anonymous pseudo-file description from an existing one.
+    /// Linux `alloc_file_clone()` reuses the first endpoint's resolved path,
+    /// operations table, mapping, and credential identity rather than resolving
+    /// those owners again. The returned description is distinct (its own flags,
+    /// cursor, refcount, and release), exactly as the two ends of a pipe require.
+    /// # C: O(1)
+    pub fn clone_anonymous(base: &File, flags: OpenFlags) -> FileRef {
+        Self::new_owned(base.inode.clone(), base.dentry.clone(), flags, None,
+            base.f_cred.clone(), base.f_op.clone(), true, true)
     }
 
     /// Open through the already-owned path, including after namespace detach. # C: O(1)
     pub fn new_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred) -> FileRef {
         Self::new_owned(path.inode().clone(), path.dentry().clone(), flags,
-            path.mount_pin().cloned(), cred, path.inode().i_fop_ref(), true)
+            path.mount_pin().cloned(), cred, path.inode().i_fop_ref(), true, false)
     }
 
     /// Bind an overriding operation table while retaining the original path. # C: O(1)
     pub fn new_path_fop(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
         Self::new_owned(path.inode().clone(), path.dentry().clone(), flags, path.mount_pin().cloned(), cred,
-            OperationRef::owned(f_op), true)
+            OperationRef::owned(f_op), true, false)
     }
 
     /// Allocate the pathname-open description before `f_op->open` has
@@ -52,7 +63,7 @@ impl File {
     pub(super) fn new_unopened_path_fop(path: &crate::VfsPath, flags: OpenFlags,
         cred: FileCred, f_op: OperationRef<dyn FileOps>) -> FileRef {
         Self::new_owned(path.inode().clone(), path.dentry().clone(), flags,
-            path.mount_pin().cloned(), cred, f_op, false)
+            path.mount_pin().cloned(), cred, f_op, false, false)
     }
 
     /// Full `f_path`-carrying constructor (Linux `struct file` with
@@ -73,7 +84,7 @@ impl File {
             Some(crate::mount::MountPin::by_id(mnt_id).ok_or(crate::VfsError::Estale)?)
         };
         let f_op = inode.i_fop_ref();
-        Ok(Self::new_owned(inode, dentry, flags, pin, cred, f_op, true))
+        Ok(Self::new_owned(inode, dentry, flags, pin, cred, f_op, true, false))
     }
 
     /// Mark this fd as the sole holder of anonymous mount `mnt_id` (Linux
@@ -105,12 +116,12 @@ impl File {
         let pin = if mnt_id == 0 { None } else {
             Some(crate::mount::MountPin::by_id(mnt_id).ok_or(crate::VfsError::Estale)?)
         };
-        Ok(Self::new_owned(inode, dentry, flags, pin, cred, OperationRef::owned(f_op), true))
+        Ok(Self::new_owned(inode, dentry, flags, pin, cred, OperationRef::owned(f_op), true, false))
     }
 
     fn new_owned(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags,
         mnt: Option<crate::mount::MountPin>, cred: FileCred, f_op: OperationRef<dyn FileOps>,
-        opened: bool) -> FileRef {
+        opened: bool, pseudo: bool) -> FileRef {
         let mut f_mode = fmode_from_flags(flags);
         if opened { f_mode |= Fmode::OPENED; }
         // Linux's O_PATH branch installs `empty_fops`: the description is
@@ -196,7 +207,7 @@ impl File {
             epoll_links: Spinlock::new(alloc::vec::Vec::new()),
             landlock_access: AtomicU64::new(u64::MAX),
         });
-        if opened { fire_open_hook(file.inode(), file.dentry()); }
+        if opened && !pseudo { fire_open_hook(file.inode(), file.dentry()); }
         file
     }
 

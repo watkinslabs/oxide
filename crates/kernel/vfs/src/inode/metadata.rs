@@ -324,12 +324,14 @@ impl Inode {
     /// Clear resolved encryption state during final inode eviction. # C: O(1)
     pub fn clear_crypt_info(&self) { *self.i_crypt_info.lock() = None; }
     /// Per-inode epoll subscribers. # C: O(1)
-    pub fn poll_subscribers(&self) -> Option<&PollSubscribers> { self.poll_subs.as_deref() }
+    pub fn poll_subscribers(&self) -> Option<&PollSubscribers> { self.poll_subs.get() }
     /// Clone the `Arc` backing the per-inode epoll subscriber set — a backend
     /// (FUSE `/dev/fuse`) whose channel state must notify the SAME subscriber set
     /// the poller registered on adopts this into its shared connection object.
     /// # C: O(1)
-    pub fn poll_subscribers_arc(&self) -> Option<Arc<PollSubscribers>> { self.poll_subs.clone() }
+    pub fn poll_subscribers_arc(&self) -> Option<Arc<PollSubscribers>> {
+        self.pollable.then(|| self.poll_subs.get_or_init(|| Arc::new(PollSubscribers::new())))
+    }
     /// memfd seal-store carrier. # C: O(1)
     pub fn as_seal_carrier(&self) -> Option<&dyn SealCarrier> { self.seal_carrier.as_deref() }
     /// memfd seal word. # C: O(1)
