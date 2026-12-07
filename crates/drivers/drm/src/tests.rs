@@ -24,8 +24,8 @@ fn default_caps_all_one_or_set() {
     // A depth is the driver's to name; the core answers zero for a driver that
     // names none, and never a bit count.
     assert_eq!(default_cap(DRM_CAP_DUMB_PREFERRED_DEPTH), 0);
-    assert_eq!(default_cap(DRM_CAP_VBLANK_HIGH_CRTC), 0);
-    assert_eq!(default_cap(DRM_CAP_CRTC_IN_VBLANK_EVENT), 0);
+    assert_eq!(default_cap(DRM_CAP_VBLANK_HIGH_CRTC), 1);
+    assert_eq!(default_cap(DRM_CAP_CRTC_IN_VBLANK_EVENT), 1);
     // Every device gets the core's 64x64 cursor size, including the ones with
     // no cursor plane at all: a display server sizes its cursor buffer object
     // from these before it can discover whether the cursor ioctls work.
@@ -249,8 +249,8 @@ fn unregister_drops_only_that_card_runtime_state() {
     crate::crtc::set_owner(card1, 0x2000);
     crate::crtc::set_current_fb_for_tests(card0, 77);
     crate::crtc::set_current_fb_for_tests(card1, 88);
-    crate::crtc::queue_flip_event(card0, 0x1000, crtc_id_for(0), 0xaaaa);
-    crate::crtc::queue_flip_event(card1, 0x2000, crtc_id_for(0), 0xbbbb);
+    crate::crtc::send_event(card0, 0x1000, crate::vblank::state::build(crate::vblank::state::Kind::Flip { crtc_id: crtc_id_for(0), user_data: 0xaaaa }, 0, 0));
+    crate::crtc::send_event(card1, 0x2000, crate::vblank::state::build(crate::vblank::state::Kind::Flip { crtc_id: crtc_id_for(0), user_data: 0xbbbb }, 0, 0));
     crate::dumb::TABLES.lock().fbs.push(crate::dumb::FbObj {
         card_id: card0, fb_id: 77, owner_token: 0, bound: false, w: 4, h: 4, pixel_format: DRM_FORMAT_XRGB8888,
         handles: [0; 4], pitches: [16, 0, 0, 0], offsets: [0; 4], scanout_res_id: 0,

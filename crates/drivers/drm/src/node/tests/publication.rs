@@ -159,7 +159,7 @@ fn card_inode_shares_the_subscriber_set_the_event_queue_notifies() {
     let on_inode = inode.poll_subscribers_arc().expect("card inode has no poll subscribers");
     let notified = super::super::publication::card_poll_subs(card_id);
     assert!(Arc::ptr_eq(&on_inode, &notified),
-            "card inode subscriber set is not the one queue_flip_event notifies");
+            "card inode subscriber set is not the one send_event notifies");
 }
 
 /// An empty DRM event queue returns `EAGAIN` for `O_NONBLOCK` and waits

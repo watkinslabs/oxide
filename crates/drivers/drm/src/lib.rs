@@ -58,3 +58,4 @@ pub mod modeset;
 pub mod std_modes;
 pub mod node;
 pub mod syncobj;
+pub mod vblank;

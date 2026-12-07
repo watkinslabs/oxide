@@ -29,8 +29,6 @@ fn drm_get_cap_clamps_unsupported_driver_advertisements() {
         crate::DRM_CAP_ASYNC_PAGE_FLIP,
         crate::DRM_CAP_ADDFB2_MODIFIERS,
         crate::DRM_CAP_PAGE_FLIP_TARGET,
-        crate::DRM_CAP_VBLANK_HIGH_CRTC,
-        crate::DRM_CAP_CRTC_IN_VBLANK_EVENT,
         crate::DRM_CAP_SYNCOBJ,
         crate::DRM_CAP_SYNCOBJ_TIMELINE,
     ];
@@ -39,6 +37,14 @@ fn drm_get_cap_clamps_unsupported_driver_advertisements() {
         let mut req = [capability, u64::MAX];
         assert_eq!(handle_drm_ioctl(&card, DRM_IOCTL_GET_CAP, req.as_mut_ptr() as u64), Some(0));
         assert_eq!(req[1], 0);
+    }
+
+    // The vblank core answers both vblank extensions for every modeset device,
+    // whatever the driver's own table says.
+    for capability in [crate::DRM_CAP_VBLANK_HIGH_CRTC, crate::DRM_CAP_CRTC_IN_VBLANK_EVENT] {
+        let mut req = [capability, 0];
+        assert_eq!(handle_drm_ioctl(&card, DRM_IOCTL_GET_CAP, req.as_mut_ptr() as u64), Some(0));
+        assert_eq!(req[1], 1);
     }
 
     // PRIME is the core's answer whatever the driver reports.

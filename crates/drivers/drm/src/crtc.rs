@@ -71,7 +71,29 @@ static OWNERS: Spinlock<alloc::vec::Vec<u64>, CrtcLockClass> = Spinlock::new(all
 struct EventQueue {
     card_id: u32,
     token:   u64,
-    queue:   VecDeque<crate::DrmEventVblank>,
+    queue:   VecDeque<QueuedEvent>,
+}
+
+/// One record in a file's event queue. Every DRM event this driver sends is a
+/// 32-byte record; `read()` copies whole records only.
+#[derive(Copy, Clone, Debug)]
+pub enum QueuedEvent {
+    /// `drm_event_vblank` — `DRM_EVENT_VBLANK` or `DRM_EVENT_FLIP_COMPLETE`.
+    Vblank(crate::DrmEventVblank),
+    /// `drm_event_crtc_sequence` — `DRM_EVENT_CRTC_SEQUENCE`.
+    Seq(crate::DrmEventCrtcSequence),
+}
+
+impl QueuedEvent {
+    /// The record's wire bytes. # C: O(1)
+    fn bytes(&self) -> &[u8] {
+        match self {
+            // SAFETY: DrmEventVblank is repr(C) POD (all integer fields); viewing the borrowed value as its own bytes is a valid reinterpretation.
+            QueuedEvent::Vblank(e) => unsafe { core::slice::from_raw_parts(e as *const _ as *const u8, core::mem::size_of_val(e)) },
+            // SAFETY: DrmEventCrtcSequence is repr(C) POD (all integer fields); viewing the borrowed value as its own bytes is a valid reinterpretation.
+            QueuedEvent::Seq(e) => unsafe { core::slice::from_raw_parts(e as *const _ as *const u8, core::mem::size_of_val(e)) },
+        }
+    }
 }
 
 /// Queued page-flip completion events to be drained by the requesting card
@@ -118,6 +140,7 @@ pub(crate) fn set_current_fb(card_id: u32, fb_id: u32) {
     current[idx] = fb_id;
     drop(current);
     crate::dumb::replace_bound_fb(card_id, old_id, fb_id);
+    crate::vblank::scanout_changed(card_id, old_id, fb_id);
 }
 
 #[cfg(test)]
@@ -126,10 +149,9 @@ pub(crate) fn set_current_fb_for_tests(card_id: u32, fb_id: u32) {
 }
 
 fn clear_current_fb(card_id: u32) {
-    if let Some(fb_id) = CURRENT_FB.lock().get_mut(card_id as usize) {
-        *fb_id = 0;
-    }
+    let old_id = CURRENT_FB.lock().get_mut(card_id as usize).map_or(0, |fb_id| core::mem::replace(fb_id, 0));
     set_current_mode_blob(card_id, 0);
+    crate::vblank::scanout_changed(card_id, old_id, 0);
 }
 
 pub fn current_fb(card_id: u32) -> u32 {
@@ -174,27 +196,20 @@ pub fn clear_card_state(card_id: u32) {
     clear_owner(card_id);
     clear_current_fb(card_id);
     EVENTS.lock().retain(|q| q.card_id != card_id);
+    crate::vblank::state::drop_card(card_id);
 }
 
 /// Drop unread flip events for one open file description. Called from the
 /// DRM file release path. # C: O(event queues)
 pub fn clear_file_events(card_id: u32, token: u64) {
     EVENTS.lock().retain(|q| q.card_id != card_id || q.token != token);
+    crate::vblank::state::drop_file(card_id, token);
 }
 
-/// Queue a DRM_EVENT_FLIP_COMPLETE for `crtc_id` carrying `user_data`.
-/// Drained by the requesting card fd's read(). # C: O(event queues)
-pub fn queue_flip_event(card_id: u32, token: u64, crtc_id: u32, user_data: u64) {
-    let ev = crate::DrmEventVblank {
-        base: crate::DrmEvent {
-            ty: crate::DRM_EVENT_FLIP_COMPLETE,
-            length: core::mem::size_of::<crate::DrmEventVblank>() as u32,
-        },
-        user_data,
-        tv_sec: 0, tv_usec: 0,
-        sequence: 0,
-        crtc_id,
-    };
+/// Append a completed event to the file's queue and wake its readers (Linux
+/// `drm_send_event_locked`). Vblank, flip and sequence events all arrive here
+/// from the vblank owner (`crate::vblank`). # C: O(event queues)
+pub fn send_event(card_id: u32, token: u64, ev: QueuedEvent) {
     {
         let mut events = EVENTS.lock();
         if let Some(q) = events.iter_mut().find(|q| q.card_id == card_id && q.token == token) {
@@ -214,11 +229,16 @@ pub fn queue_flip_event(card_id: u32, token: u64, crtc_id: u32, user_data: u64) 
     #[cfg(target_os = "oxide-kernel")]
     event_waiters(card_id).wake_all();
     #[cfg(feature = "debug-present-lat")]
-    crate::present_lat::mark(b"EVQ", crtc_id as u64, user_data);
+    if let QueuedEvent::Vblank(e) = ev { crate::present_lat::mark(b"EVQ", e.crtc_id as u64, e.user_data); }
+}
+
+/// Records queued for one file, for its event-space reservation. # C: O(event queues)
+pub fn queued_len(card_id: u32, token: u64) -> usize {
+    EVENTS.lock().iter().find(|q| q.card_id == card_id && q.token == token).map_or(0, |q| q.queue.len())
 }
 
 /// Per-card sleepers in `drm_read` — Linux `file_priv->event_wait`.
-/// Woken by `queue_flip_event` after the event is queued and the `EVENTS`
+/// Woken by `send_event` after the event is queued and the `EVENTS`
 /// lock is dropped. Per-card rather than per-file: a wake is a hint, and each
 /// sleeper re-checks its own `(card_id, token)` queue on wake, so a spurious
 /// wake costs one re-check (Linux's `wait_event_interruptible` is the same
@@ -249,7 +269,7 @@ fn event_waiters(card_id: u32) -> alloc::sync::Arc<sched::live::wait_list::WaitL
 /// there is no minimum-`count` guard in `drm_read`.
 ///
 /// The emptiness test and the park enqueue are ONE critical section over
-/// `EVENTS`, because `queue_flip_event` pushes under that same lock before it
+/// `EVENTS`, because `send_event` pushes under that same lock before it
 /// wakes — so its push+wake cannot land between "we saw empty" and "we are on
 /// the wait list" (same rule as `pipe::ring::read_blocking`, B1422).
 /// # C: O(events) + park
@@ -275,14 +295,14 @@ pub fn drain_events_blocking(card_id: u32, token: u64, buf: &mut [u8], nonblock:
             }
             // SAFETY: running task; preempt-off; park bumps the Arc and marks
             // Sleeping while the EVENTS lock is still held, so a racing
-            // queue_flip_event's push+wake cannot land between the emptiness
+            // send_event's push+wake cannot land between the emptiness
             // check above and this enqueue.
             unsafe { event_waiters(card_id).prepare_to_wait_interruptible(); }
         }
         drop(events);
         #[cfg(target_os = "oxide-kernel")]
         // SAFETY: process context; runqueue installed; preempt-off; current is
-        // Sleeping until queue_flip_event wakes it. EVENTS lock dropped above.
+        // Sleeping until send_event wakes it. EVENTS lock dropped above.
         unsafe { sched::live::schedule::schedule(); }
         #[cfg(not(target_os = "oxide-kernel"))]
         return Err(vfs::VfsError::Eagain);
@@ -294,15 +314,14 @@ pub fn drain_events_blocking(card_id: u32, token: u64, buf: &mut [u8], nonblock:
 fn drain_locked(events: &mut Vec<EventQueue>, idx: usize, buf: &mut [u8]) -> usize {
     #[cfg(feature = "debug-present-lat")]
     crate::present_lat::mark(b"EVR", events[idx].queue.len() as u64, 0);
-    let rec = core::mem::size_of::<crate::DrmEventVblank>();
     let mut off = 0usize;
     let q = &mut events[idx];
-    while off + rec <= buf.len() {
-        let ev = match q.queue.pop_front() { Some(e) => e, None => break };
-        // SAFETY: DrmEventVblank is repr(C) POD (all integer fields); reading its bytes as a [u8; rec] is a valid reinterpretation of an owned stack value.
-        let bytes: &[u8] = unsafe { core::slice::from_raw_parts(&ev as *const _ as *const u8, rec) };
-        buf[off..off + rec].copy_from_slice(bytes);
-        off += rec;
+    while let Some(ev) = q.queue.front() {
+        let bytes = ev.bytes();
+        if off + bytes.len() > buf.len() { break; }
+        buf[off..off + bytes.len()].copy_from_slice(bytes);
+        off += bytes.len();
+        q.queue.pop_front();
     }
     if q.queue.is_empty() { events.remove(idx); }
     off
@@ -313,26 +332,11 @@ fn drain_locked(events: &mut Vec<EventQueue>, idx: usize, buf: &mut [u8]) -> usi
 /// left queued). 0 if the buffer is too small for one record or none
 /// pending — matching Linux `drm_read`. # C: O(event queues + events)
 pub fn drain_events(card_id: u32, token: u64, buf: &mut [u8]) -> usize {
-    let rec = core::mem::size_of::<crate::DrmEventVblank>();
-    let mut off = 0usize;
     let mut events = EVENTS.lock();
     let Some(idx) = events.iter().position(|q| q.card_id == card_id && q.token == token) else {
         return 0;
     };
-    let q = &mut events[idx];
-    while off + rec <= buf.len() {
-        let ev = match q.queue.pop_front() { Some(e) => e, None => break };
-        // SAFETY: DrmEventVblank is repr(C) POD (all integer fields); reading its bytes as a [u8; rec] is a valid reinterpretation of an owned stack value.
-        let bytes: &[u8] = unsafe {
-            core::slice::from_raw_parts(&ev as *const _ as *const u8, rec)
-        };
-        buf[off..off + rec].copy_from_slice(bytes);
-        off += rec;
-    }
-    if q.queue.is_empty() {
-        events.remove(idx);
-    }
-    off
+    drain_locked(&mut events, idx, buf)
 }
 
 /// True iff at least one flip event is pending (for poll/POLLIN).
