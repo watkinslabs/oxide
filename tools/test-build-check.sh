@@ -1,71 +1,68 @@
 #!/usr/bin/env bash
-# test-build-check: BUILD every workspace crate's test targets ON ITS OWN,
-# with that crate's own default features.
-#
-# The gap this closes, measured not theorised: `cargo test -p procfs` did not
-# build at all on main. Its 155 tests only ever ran under
-# `cargo test --workspace`, where another member's dev-dependency turned on
-# `sched/hosted` through cargo's feature unification. `hosted-gate` did not
-# catch it because `cargo check -p <crate>` COMPILES NO TEST TARGETS — the
-# `#[cfg(test)]` tree, the `tests/` directory and every dev-dependency are
-# outside what `cargo check` builds. So a crate whose tests do not compile in
-# isolation passes `hosted-gate`, `make test`, both kernel builds and CI, and
-# the only signal is a lane that happens to run `cargo test -p <that crate>`.
-#
-# `--no-run` and not a run: the defect class is a BUILD failure, and building
-# the test binaries is the whole cost. Running them is `make test`'s job.
-#
-# TEST_BUILD_CHECK_JOBS caps parallel invocations (default: half the CPUs).
-# Cargo holds an exclusive lock on the target directory while it builds, so the
-# jobs overlap on resolution and queue on codegen; the cap is about leaving a
-# shared box room for other lanes, not about throughput.
-set -uo pipefail
+# Build the unified workspace test graph once, then build test targets in
+# feature isolation. With no arguments the isolation sweep covers every
+# workspace crate; --changed-file-list limits it to the affected closure.
+set -euo pipefail
 
-repo_dir="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" || {
+repo="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)" || {
     echo "test-build-check: source tree unavailable (worktree was removed or moved)" >&2
     exit 125
 }
-if [ ! -f "$repo_dir/Cargo.toml" ]; then
+if [ ! -f "$repo/Cargo.toml" ]; then
     echo "test-build-check: source tree unavailable (Cargo.toml is missing)" >&2
     exit 125
 fi
-cd "$repo_dir" || {
+cd "$repo" || {
     echo "test-build-check: source tree unavailable (cannot enter worktree)" >&2
     exit 125
 }
-
-jobs="${TEST_BUILD_CHECK_JOBS:-$(( $(nproc 2>/dev/null || echo 4) / 2 ))}"
-[ "$jobs" -lt 1 ] && jobs=1
-
-crates="$(cargo metadata --no-deps --format-version 1 \
-    | python3 -c 'import json,sys; print("\n".join(p["name"] for p in json.load(sys.stdin)["packages"]))')"
-
-if [ -z "$crates" ]; then
-    echo "test-build-check: cargo metadata produced no workspace members" >&2
-    exit 1
+cargo_bin="${OXIDE_CARGO:-$repo/tools/lane-cargo.sh}"
+changed_file=""
+if [ "${1:-}" = "--changed-file-list" ]; then
+    changed_file="${2:?test-build-check: --changed-file-list requires a path}"
+elif [ "$#" -ne 0 ]; then
+    echo "usage: $0 [--changed-file-list PATH]" >&2
+    exit 2
 fi
 
-count="$(echo "$crates" | grep -c .)"
-log_dir="$(mktemp -d)" || {
-    echo "test-build-check: cannot create diagnostic-log directory" >&2
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+"$cargo_bin" metadata --format-version 1 >"$tmp/metadata.json"
+if ! "$cargo_bin" test --workspace --no-run --quiet >"$tmp/workspace.log" 2>&1; then
+    echo "test-build-check: FAIL — unified workspace test graph does not build:" >&2
+    sed 's/^/  /' "$tmp/workspace.log" >&2
     exit 1
-}
-trap 'rm -rf "$log_dir"' EXIT
-failed="$(echo "$crates" | xargs -P "$jobs" -I '{}' \
-    sh -c '
-        log="$2/$1.log"
-        if cargo test --no-run --quiet -p "$1" >"$log" 2>&1; then
-            rm -f "$log"
-        else
-            printf "%s\n" "$1"
-        fi
-    ' _ '{}' "$log_dir")"
+fi
+if [ -n "$changed_file" ]; then
+    crates="$(python3 tools/affected-packages.py --metadata "$tmp/metadata.json" \
+        --changed-file-list "$changed_file")"
+    scope="affected"
+else
+    crates="$(python3 - "$tmp/metadata.json" <<'PY'
+import json,sys
+m=json.load(open(sys.argv[1]))
+members=set(m["workspace_members"])
+print("\n".join(sorted(p["name"] for p in m["packages"] if p["id"] in members)))
+PY
+)"
+    scope="all"
+fi
+
+count=0
+failed=""
+while IFS= read -r crate; do
+    [ -n "$crate" ] || continue
+    count=$((count + 1))
+    if ! "$cargo_bin" test --no-run --quiet -p "$crate" >"$tmp/$crate.log" 2>&1; then
+        failed="$failed $crate"
+    fi
+done <<<"$crates"
 
 if [ -n "$failed" ]; then
     echo "test-build-check: FAIL — these crates' test targets do not build on their own:" >&2
-    for name in $failed; do
-        echo "  --- cargo test --no-run -p $name ---" >&2
-        log="$log_dir/$name.log"
+    for crate in $failed; do
+        echo "  --- cargo test --no-run -p $crate ---" >&2
+        log="$tmp/$crate.log"
         if grep -q "couldn't create a temp dir" "$log" \
             && grep -Eq 'No such file or directory|os error 2' "$log"; then
             echo "  classification: infrastructure failure: target directory vanished" >&2
@@ -77,4 +74,4 @@ if [ -n "$failed" ]; then
     exit 1
 fi
 
-echo "test-build-check: PASS — $count crates build their test targets in isolation ($jobs jobs)"
+echo "test-build-check: PASS — workspace graph + $count $scope crates in isolation"

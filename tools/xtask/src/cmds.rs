@@ -3,7 +3,6 @@
 // (`docs/08§7`). All items here are crate-private; main.rs reaches
 // them via `use crate::cmds::*`.
 
-use std::ffi::OsStr;
 use std::process::Command;
 
 // ---------------------------------------------------------------------------
@@ -22,29 +21,6 @@ pub(crate) fn cmd_spec_lint(rest: &[String]) -> Result<(), u8> {
 // kernel
 // ---------------------------------------------------------------------------
 
-/// Build phase: regenerate and validate the `include_bytes!`-consumed vDSO
-/// before the kernel compiles. These are gitignored build artifacts: the
-/// vDSO is assembled from `vdso/*.S` (vdso/build.sh); the rootfs is generated
-/// by `xtask rootfs`. (The hand-rolled smoke ELFs have no source and stay
-/// tracked.) docs/53.
-pub(crate) fn ensure_blobs(arch: &str, rest: &[String], skip_rootfs: bool) -> Result<(), u8> {
-    eprintln!("xtask: build and validate vDSO ({arch})");
-    let mut c = Command::new("sh");
-    c.arg("crates/kernel/syscalls/vdso/build.sh").arg(arch);
-    run(c)?;
-    // Compile-only CI still builds and validates the real vDSO, then skips the
-    // local rootfs artifact required only by the boot gate.
-    if skip_rootfs || std::env::var_os("OXIDE_STUB_BLOBS").is_some() { return Ok(()); }
-    let id = parse_arg(rest, "--id");
-    let repo = crate::image_qemu::repo_root();
-    let img = crate::buildns::blobs_dir(&repo, id.as_deref()).join(format!("root-{arch}.img"));
-    if !img.exists() {
-        eprintln!("xtask: rootfs ({arch}) missing -> xtask rootfs");
-        crate::cmd_rootfs(rest)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn cmd_kernel(rest: &[String]) -> Result<(), u8> {
     let arch = parse_arg(rest, "--arch").ok_or_else(|| {
         eprintln!("xtask kernel: --arch <x86_64|aarch64> required");
@@ -57,7 +33,8 @@ pub(crate) fn cmd_kernel(rest: &[String]) -> Result<(), u8> {
     // inside `#[cfg(feature = …)]` blocks is invisible to a default build, so
     // the routine gate needs a cheap way to compile it on both arches.
     let check_only = rest.iter().any(|a| a == "--check");
-    ensure_blobs(&arch, rest, check_only)?;
+    // The syscalls build script owns per-target vDSO generation. Kernel
+    // compilation consumes no guest disk; image/grub stage media separately.
     let profile = parse_arg(rest, "--profile").unwrap_or("release".into());
     let features = parse_arg(rest, "--features");
     let target = match arch.as_str() {
@@ -70,13 +47,13 @@ pub(crate) fn cmd_kernel(rest: &[String]) -> Result<(), u8> {
         "aarch64" => ("boot-aarch64", "kernel-bin-aarch64"),
         _ => unreachable!(),
     };
-    // `--clean-kernel`: `cargo clean -p <pkg>` the kernel packages in the SHARED
-    // target/ so they recompile from scratch (rules out stale compiled
+    // `--clean-kernel`: `cargo clean -p <pkg>` the kernel packages in this
+    // lane+architecture target so they recompile from scratch (rules out stale
     // artifacts). Default absent reuses valid Cargo artifacts without cleaning.
     let clean_kernel = rest.iter().any(|a| a == "--clean-kernel");
     if clean_kernel {
-        let mut k = Command::new("cargo");
-        use_shared_kernel_target(&mut k);
+        let repo = crate::image_qemu::repo_root();
+        let mut k = crate::lane_build::cargo(&repo, &arch)?;
         k.args([
             "clean",
             "-Z", "unstable-options",
@@ -89,12 +66,10 @@ pub(crate) fn cmd_kernel(rest: &[String]) -> Result<(), u8> {
         ]);
         run(k)?;
     }
-    // Always build in the DEFAULT target/ (no CARGO_TARGET_DIR override) so
-    // Cargo reuses compiled artifacts across ids — only crates that changed
-    // recompile. Build lock serializes builds, so sharing target/ is safe. An
-    // id'd build then snapshots its ELF below. Profile codegen is non-incremental.
-    let mut c = Command::new("cargo");
-    use_shared_kernel_target(&mut c);
+    // One writable target per lane+architecture: concurrent arch builds make
+    // real progress, and another worktree can never poison this lane's state.
+    let repo = crate::image_qemu::repo_root();
+    let mut c = crate::lane_build::cargo(&repo, &arch)?;
     c.args([
         if check_only { "check" } else { "build" },
         "-Z", "build-std=core,compiler_builtins,alloc",
@@ -112,33 +87,26 @@ pub(crate) fn cmd_kernel(rest: &[String]) -> Result<(), u8> {
     }
     run(c)?;
     if check_only { return Ok(()); }
-    // Snapshot: copy the freshly built ELF from the shared cargo build location
+    // Snapshot: copy the freshly built ELF from the lane cargo build location
     // into the build's namespace (`target/builds/<id-or-"default">/...`) so a
     // running instance boots a stable ISO decoupled from later builds that reuse
-    // the shared target/. C90: EVERY build snapshots, incl. the no-id `default`.
+    // its writable target. C90: EVERY build snapshots, incl. no-id `default`.
     {
         let prof_dir = if profile == "dev" { "debug" } else { profile.as_str() };
-        let repo = crate::image_qemu::repo_root();
-        let src = crate::buildns::kernel_elf_build(&repo, &arch, prof_dir);
+        let src = crate::lane_build::kernel_elf(&repo, &arch, prof_dir)?;
         let dst = crate::buildns::kernel_elf(&repo, id.as_deref(), &arch, prof_dir);
         if let Some(p) = dst.parent() {
             std::fs::create_dir_all(p).map_err(|e| { eprintln!("xtask: snapshot mkdir failed: {e}"); 1u8 })?;
         }
-        std::fs::copy(&src, &dst).map_err(|e| {
-            eprintln!("xtask: snapshot copy {} -> {} failed: {e}", src.display(), dst.display());
-            1u8
+        let mut clone = Command::new("cp");
+        clone.arg("--reflink=auto").arg("-f").arg(&src).arg(&dst);
+        run(clone).map_err(|code| {
+            eprintln!("xtask: snapshot clone {} -> {} failed", src.display(), dst.display());
+            code
         })?;
     }
     Ok(())
 }
-
-/// Force kernel compilation into the shared repository target directory that
-/// `kernel_elf_build` snapshots. An inherited override would build elsewhere
-/// and then silently copy a stale ELF from `target/` into the requested image.
-fn use_shared_kernel_target(command: &mut Command) {
-    command.env_remove("CARGO_TARGET_DIR");
-}
-
 
 // ---------------------------------------------------------------------------
 // test
@@ -221,21 +189,4 @@ pub(crate) fn parse_arg(args: &[String], flag: &str) -> Option<String> {
         }
     }
     None
-}
-
-#[allow(dead_code)]
-fn _osstr_keepalive(_: &OsStr) {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kernel_build_cannot_inherit_a_different_snapshot_directory() {
-        let mut command = Command::new("cargo");
-        command.env("CARGO_TARGET_DIR", "/tmp/wrong-kernel-target");
-        use_shared_kernel_target(&mut command);
-        let entry = command.get_envs().find(|(key, _)| *key == OsStr::new("CARGO_TARGET_DIR"));
-        assert!(matches!(entry, Some((_, None))));
-    }
 }
