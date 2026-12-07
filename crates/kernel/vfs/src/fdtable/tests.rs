@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use core::time::Duration;
 
 use crate::{Dentry, FdTable, File, FileType, InodeBuilder, InodeRef, OpenFlags, VfsError};
 use crate::{default_file_ops, default_inode_ops, mk_mode};
@@ -9,6 +10,24 @@ fn file(ino: u64) -> crate::FileRef {
     ).build();
     let dentry = Dentry::new_root(Arc::clone(&inode));
     File::new(inode, dentry, OpenFlags::O_RDWR)
+}
+
+#[test]
+fn negative_get_rejects_without_fdtable_lock() {
+    let table = Arc::new(FdTable::new());
+    let held = table.inner.lock();
+    let worker_table = Arc::clone(&table);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        ready_tx.send(()).unwrap();
+        tx.send(worker_table.get(-1)).unwrap();
+    });
+
+    ready_rx.recv().unwrap();
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), Err(VfsError::Ebadf)));
+    drop(held);
+    worker.join().unwrap();
 }
 
 #[test]
