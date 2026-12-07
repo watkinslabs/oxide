@@ -165,6 +165,11 @@ defaulted one wins silently. `userxattr` forces `redirect_dir=nofollow` and
 - Per-inode `i_rwsem`: sleeping read/write exclusion for filesystem operations, distinct from the reference/state spinlock.
 - Xattr set/remove, including access/default ACL mutations, hold the target inode's exclusive `i_rwsem` across policy and backend publication. Syscall mount-write admission precedes this lock; filesystem xattr hooks enter with it held and do not reacquire it.
 - Mount table: RCU + spinlock, class `MountTable`.
+- Path rendering follows Linux's `prepend_path` shape. When root and pwd are on
+  one mount, the reader walks borrowed immutable parent/name bindings under one
+  RCU section and the rename sequence, prepending into one bounded buffer; it
+  does not take the mount writer lock or clone dentries/component strings.
+  Cross-mount rendering additionally snapshots mount topology.
 - FD table: per-process spinlock, class `FdTable`.
 - Spinlock order: `MountTable` < `Dentry` < `Inode` < `FdTable` < `Superblock`.
 - Cross-directory rename holds the superblock's sleeping topology lock through dcache publication. Both parents must have a common ancestor. An ancestor parent locks first; unrelated parents lock in call order. A same-parent rename takes only that parent's exclusive `i_rwsem`.

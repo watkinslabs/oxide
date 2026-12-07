@@ -46,6 +46,19 @@ impl Drop for Location {
 }
 
 impl Dentry {
+    /// Borrow the coherent parent/name binding under an existing RCU read
+    /// section. Path renderers use this to walk the ancestry without cloning
+    /// one `Arc` and one `String` per component. The returned references may
+    /// not outlive `guard`; a rename retires the displaced binding only after
+    /// every overlapping reader has quiesced. # C: O(1)
+    pub fn parent_and_name_rcu<'a>(
+        &'a self,
+        guard: &'a sync::RcuReadGuard,
+    ) -> (Option<&'a Arc<Dentry>>, &'a str) {
+        let binding = self.location.read(guard);
+        (binding.parent.as_ref(), binding.name.name())
+    }
+
     /// Take a coherent parent/name snapshot for mount rendering and namespace
     /// mutations. The owned pair may outlive the read-side critical section.
     /// # C: O(name length)
