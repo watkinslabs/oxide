@@ -40,3 +40,11 @@ fn short_records_report_per_class() {
     assert_eq!(length_status(FILE_IO_COMPLETION_NOTIFICATION_INFORMATION, 4), None);
     assert!(is_completion_class(30) && is_completion_class(41) && !is_completion_class(13));
 }
+
+#[test]
+fn the_handle_signal_follows_the_modes_when_the_signal_is_due() {
+    assert!(signals_handle(Some(0)));
+    assert!(signals_handle(Some(0x1)), "skipping the port keeps the handle signal");
+    assert!(!signals_handle(Some(0x2)));
+    assert!(signals_handle(None));
+}

@@ -41,8 +41,11 @@ impl NtObject {
     /// open. # C: O(1)
     pub fn overlapped(&self) -> Option<bool> {
         match self.kind {
-            NtObjectType::File => Some(self.file_info.is_some_and(|info| info.options & FILE_SYNCHRONOUS_IO == 0)),
-            NtObjectType::NamedPipe => self.pipe_endpoint.as_ref().map(|endpoint| !endpoint.synchronous()),
+            NtObjectType::File => match self.mailslot_end.as_ref().and_then(|end| end.reader()) {
+                Some(reader) => Some(!super::super::NtIoIssuer::synchronous(reader)),
+                None => Some(self.file_info.is_some_and(|info| info.options & FILE_SYNCHRONOUS_IO == 0)),
+            },
+            NtObjectType::NamedPipe => self.pipe_endpoint.as_ref().map(|endpoint| !super::super::NtIoIssuer::synchronous(endpoint.as_ref())),
             NtObjectType::Device => self.device_file().map(|open| open.options() & FILE_SYNCHRONOUS_IO == 0),
             _ => None,
         }

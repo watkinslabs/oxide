@@ -11,7 +11,7 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 
@@ -26,8 +26,10 @@ pub(crate) struct Delivery {
     mm: Arc<vmm::AddressSpace>,
     event: Option<Arc<sched::nt_object::NtEvent>>,
     /// The object's own sync: unsignaled while the operation is queued, set
-    /// at completion when no caller event takes the signal.
-    fd_sync: Option<Arc<sched::nt_object::NtEvent>>,
+    /// at completion when no caller event takes the signal, unless the
+    /// object skips its signal at that moment.
+    /// Weak: a held operation never keeps its object alive.
+    fd_sync: Option<(Weak<sched::nt_object::NtObject>, Arc<sched::nt_object::NtEvent>)>,
     port: Option<(Arc<sched::nt_object::NtCompletionPort>, u64)>,
     /// The object skips the port for an operation that never returned pending.
     skip_immediate: bool,
@@ -37,7 +39,7 @@ pub(crate) struct Delivery {
 
 impl Delivery {
     /// Capture `report` for an operation `cur` issues on `object`. # C: O(1)
-    pub(crate) fn new(cur: &sched::Task, object: &sched::nt_object::NtObject, report: IoReport) -> Option<Self> {
+    pub(crate) fn new(cur: &sched::Task, object: &Arc<sched::nt_object::NtObject>, report: IoReport) -> Option<Self> {
         // SAFETY: the issuing task is current; its mm slot is stable while it runs this service.
         let mm = unsafe { cur.mm_ref() }?.clone();
         let event = if report.event == 0 || report.event > u32::MAX as u64 { None } else {
@@ -50,7 +52,7 @@ impl Delivery {
         if port.is_some() && report.apc != 0 { return None; }
         let thread = sched::nt_apc::ApcThread::new(sched::registry::lookup(cur.tid)?);
         let skip_immediate = object.completion_modes() & sched::nt_object::FILE_SKIP_COMPLETION_PORT_ON_SUCCESS != 0;
-        let fd_sync = if object.completion_modes() & sched::nt_object::FILE_SKIP_SET_EVENT_ON_HANDLE != 0 { None } else { object.sync() };
+        let fd_sync = object.sync().map(|sync| (Arc::downgrade(object), sync));
         Some(Self { mm, event, fd_sync, port, skip_immediate, thread, report })
     }
 
@@ -68,7 +70,7 @@ impl Delivery {
     /// object's sync while it is queued. # C: O(1)
     pub(crate) fn arm(&self) {
         if let Some(event) = &self.event { event.reset(); }
-        if let Some(sync) = &self.fd_sync { sync.reset(); }
+        if let Some(sync) = self.object_sync() { sync.reset(); }
     }
 
     /// Deliver an operation that completed before the service returned:
@@ -76,6 +78,24 @@ impl Delivery {
     pub(crate) fn deliver_immediate(mut self, status: u32, information: u64, data: &[u8]) {
         if self.skip_immediate { self.port = None; }
         self.deliver(status, information, data);
+    }
+
+    /// The object's sync while the object signals it: setting
+    /// `FILE_SKIP_SET_EVENT_ON_HANDLE` stops this for operations already
+    /// queued too. # C: O(1)
+    fn object_sync(&self) -> Option<&Arc<sched::nt_object::NtEvent>> {
+        let (object, sync) = self.fd_sync.as_ref()?;
+        crate::nt_file_completion_policy::signals_handle(object.upgrade().map(|object| object.completion_modes())).then_some(sync)
+    }
+
+    /// End an operation that reports nothing: only its waiters are released,
+    /// the caller's event or else the object's sync. # C: O(1)
+    pub(crate) fn release_waiters(self) {
+        match (&self.event, self.object_sync()) {
+            (Some(event), _) => { event.set(); }
+            (None, Some(sync)) => { sync.set(); }
+            (None, None) => {}
+        }
     }
 
     /// Write `data`, the status block, then APC or port, then event. # C: O(data)
@@ -94,7 +114,7 @@ impl Delivery {
                 port.post(sched::nt_object::NtCompletionPacket { key: *key, overlapped: report.apc_context, status, information });
             }
         }
-        match (&self.event, &self.fd_sync) {
+        match (&self.event, self.object_sync()) {
             (Some(event), _) => { event.set(); }
             (None, Some(sync)) => { sync.set(); }
             (None, None) => {}

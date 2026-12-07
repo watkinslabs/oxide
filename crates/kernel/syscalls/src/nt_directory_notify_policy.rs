@@ -72,18 +72,30 @@ pub fn paired_actions(records: &[(u32, u32)]) -> alloc::vec::Vec<u32> {
 /// entries into at most `length` bytes; more than fits, or nothing, is
 /// `STATUS_NOTIFY_ENUM_DIR`. # C: O(total name length)
 pub fn encode_records(records: &[(u32, &str)], length: usize) -> Result<alloc::vec::Vec<u8>, u64> {
-    let total: usize = records.iter().map(|(_, name)| record_size(name)).sum();
-    if records.is_empty() || total > length { return Err(STATUS_NOTIFY_ENUM_DIR); }
-    let mut bytes = alloc::vec![0u8; total];
-    let mut at = 0;
-    for (index, (action, name)) in records.iter().enumerate() {
-        let size = encode_record(name, *action, &mut bytes[at..]).ok_or(STATUS_NOTIFY_ENUM_DIR)?;
-        let next = if index + 1 == records.len() { 0 } else { size as u32 };
-        bytes[at..at + 4].copy_from_slice(&next.to_le_bytes());
-        at += size;
+    if records.is_empty() { return Err(STATUS_NOTIFY_ENUM_DIR); }
+    let mut bytes = alloc::vec::Vec::new();
+    let mut last = 0;
+    for (action, name) in records {
+        let left = length - bytes.len();
+        if left < NOTIFY_RECORD_MIN { return Err(STATUS_NOTIFY_ENUM_DIR); }
+        let units: alloc::vec::Vec<u16> = name.encode_utf16().collect();
+        // A name that fills or overruns the space left is not reported.
+        if units.len() >= (left - NOTIFY_NAME_OFFSET) / 2 { return Err(STATUS_NOTIFY_ENUM_DIR); }
+        last = bytes.len();
+        let size = NOTIFY_NAME_OFFSET + units.len() * 2;
+        bytes.extend_from_slice(&(size as u32).to_le_bytes());
+        bytes.extend_from_slice(&action.to_le_bytes());
+        bytes.extend_from_slice(&((units.len() * 2) as u32).to_le_bytes());
+        for unit in units { bytes.extend_from_slice(&unit.to_le_bytes()); }
     }
+    bytes[last..last + 4].fill(0);
     Ok(bytes)
 }
+
+/// `FILE_NOTIFY_INFORMATION` header before the name.
+const NOTIFY_NAME_OFFSET: usize = 12;
+/// `sizeof(FILE_NOTIFY_INFORMATION)`: space below which no record is written.
+const NOTIFY_RECORD_MIN: usize = 16;
 
 pub const fn valid_filter(filter: u32) -> bool {
     filter != 0 && filter & !FILE_NOTIFY_ALL == 0
@@ -111,23 +123,6 @@ pub fn relative_name(inner_first: &[String], leaf: &str) -> String {
     for component in inner_first.iter().rev() { name.push_str(component); name.push('\\'); }
     name.push_str(leaf);
     name
-}
-
-pub fn record_size(leaf: &str) -> usize {
-    (12 + leaf.encode_utf16().count() * 2 + 3) & !3
-}
-
-pub fn encode_record(leaf: &str, action: u32, out: &mut [u8]) -> Option<usize> {
-    let size = record_size(leaf);
-    if out.len() < size { return None; }
-    out[..size].fill(0);
-    out[4..8].copy_from_slice(&action.to_le_bytes());
-    let name_len = (leaf.encode_utf16().count() * 2) as u32;
-    out[8..12].copy_from_slice(&name_len.to_le_bytes());
-    for (index, unit) in leaf.encode_utf16().enumerate() {
-        out[12 + index * 2..14 + index * 2].copy_from_slice(&unit.to_le_bytes());
-    }
-    Some(size)
 }
 
 #[cfg(test)]
@@ -163,14 +158,15 @@ mod tests {
     }
 
     #[test]
-    fn records_are_aligned_and_report_utf16_byte_length() {
-        let mut out = [0u8; 32];
-        let size = encode_record("é", 1, &mut out).unwrap();
-        assert_eq!(size, record_size("é"));
-        assert_eq!(size % 4, 0);
-        assert_eq!(&out[4..8], &1u32.to_le_bytes());
-        assert_eq!(&out[8..12], &2u32.to_le_bytes());
-        assert_eq!(&out[12..14], &0x00e9u16.to_le_bytes());
+    fn records_are_packed_and_report_utf16_byte_length() {
+        let bytes = encode_records(&[(FILE_ACTION_ADDED, "hoo")], 4096).unwrap();
+        assert_eq!(bytes.len(), 0x12, "one 3-unit name: 12-byte header plus 6 bytes, no padding");
+        assert_eq!(&bytes[0..4], &0u32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &FILE_ACTION_ADDED.to_le_bytes());
+        assert_eq!(&bytes[8..12], &6u32.to_le_bytes());
+        let bytes = encode_records(&[(FILE_ACTION_ADDED, "é")], 64).unwrap();
+        assert_eq!(&bytes[8..12], &2u32.to_le_bytes());
+        assert_eq!(&bytes[12..14], &0x00e9u16.to_le_bytes());
     }
 
     #[test]
@@ -192,16 +188,14 @@ mod tests {
     #[test]
     fn records_chain_and_overflow_is_enum_dir() {
         let bytes = encode_records(&[(FILE_ACTION_ADDED, "a"), (FILE_ACTION_REMOVED, "bc")], 64).unwrap();
-        assert_eq!(&bytes[0..4], &16u32.to_le_bytes(), "the first entry chains to the next");
-        assert_eq!(&bytes[16..20], &0u32.to_le_bytes(), "the last entry ends the chain");
-        assert_eq!(&bytes[20..24], &FILE_ACTION_REMOVED.to_le_bytes());
-        assert_eq!(encode_records(&[(FILE_ACTION_ADDED, "a")], 15), Err(STATUS_NOTIFY_ENUM_DIR));
+        assert_eq!(&bytes[0..4], &14u32.to_le_bytes(), "the first entry chains to the next, unpadded");
+        assert_eq!(&bytes[14..18], &0u32.to_le_bytes(), "the last entry ends the chain");
+        assert_eq!(&bytes[18..22], &FILE_ACTION_REMOVED.to_le_bytes());
+        assert_eq!(bytes.len(), 30);
+        assert_eq!(encode_records(&[(FILE_ACTION_ADDED, "a")], 15), Err(STATUS_NOTIFY_ENUM_DIR), "under one record");
+        assert_eq!(encode_records(&[(FILE_ACTION_ADDED, "hoo")], 0x10), Err(STATUS_NOTIFY_ENUM_DIR), "a name that does not fit");
+        assert_eq!(encode_records(&[(FILE_ACTION_ADDED, "ab")], 0x10), Err(STATUS_NOTIFY_ENUM_DIR), "a name that exactly fills the space");
+        assert_eq!(encode_records(&[(FILE_ACTION_ADDED, "a")], 0x10).map(|bytes| bytes.len()), Ok(14));
         assert_eq!(encode_records(&[], 64), Err(STATUS_NOTIFY_ENUM_DIR), "no records: enumerate the directory");
-    }
-
-    #[test]
-    fn short_output_is_rejected() {
-        let mut out = [0u8; 15];
-        assert!(encode_record("file", 2, &mut out).is_none());
     }
 }

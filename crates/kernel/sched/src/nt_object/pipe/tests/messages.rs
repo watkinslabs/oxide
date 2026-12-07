@@ -32,6 +32,31 @@ fn byte_read_spans_messages() {
 }
 
 #[test]
+fn a_zero_length_message_wakes_one_byte_mode_read() {
+    let (server, client) = connected(true);
+    let log = log();
+    assert_eq!(client.read(0, op(&log, 2, 0x10)), Issued::Pending);
+    assert_eq!(client.read(1, op(&log, 2, 0x18)), Issued::Pending);
+    server.write(Vec::new(), op(&log, 1, 0x20));
+    assert_eq!(*log.lock().unwrap(), [PipeResult::transferred(STATUS_SUCCESS, 0)],
+        "the empty message completes the first read; the second stays held");
+    server.write(b"x".to_vec(), op(&log, 1, 0x28));
+    assert_eq!(log.lock().unwrap()[1], PipeResult { status: STATUS_SUCCESS, information: 1, data: b"x".to_vec() });
+}
+
+#[test]
+fn a_byte_mode_read_stops_at_its_size_before_an_empty_message() {
+    let (server, client) = connected(true);
+    let log = log();
+    server.write(b"abc".to_vec(), op(&log, 1, 0x10));
+    server.write(Vec::new(), op(&log, 1, 0x18));
+    server.write(b"de".to_vec(), op(&log, 1, 0x20));
+    assert_eq!(client.read(3, op(&log, 2, 0x28)), data(STATUS_SUCCESS, b"abc"));
+    assert_eq!(client.peek(16).unwrap().available, 2);
+    assert_eq!(client.read(10, op(&log, 2, 0x30)), data(STATUS_SUCCESS, b"de"), "the empty message is passed over");
+}
+
+#[test]
 fn zero_length_read_waits_for_data_without_consuming_it() {
     let (server, client) = connected(true);
     let log = log();
@@ -147,4 +172,16 @@ fn cancelled_held_write_drops_its_message() {
     assert!(server.cancel(IoCancel::Process { pid: 7, io_status: Some(0x10) }));
     assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_CANCELLED)]);
     assert_eq!(client.peek(8).unwrap().available, 0);
+}
+
+#[test]
+fn cancelling_the_held_write_releases_the_writers_flush() {
+    let (server, client) = connected(false);
+    let log = log();
+    let big = alloc::vec![7u8; 200];
+    assert_eq!(server.write(big, op(&log, 1, 0x10)), Issued::Pending, "the write exceeds the reader's buffer");
+    assert_eq!(server.flush(op(&log, 1, 0x18)), Issued::Pending);
+    assert!(server.cancel(IoCancel::Process { pid: 7, io_status: Some(0x10) }));
+    assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_CANCELLED), PipeResult::status(STATUS_SUCCESS)],
+        "the write is cancelled, then the flush finds the queue empty");
 }

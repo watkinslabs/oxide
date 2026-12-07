@@ -101,9 +101,10 @@ fn unix_call_handoff_requires_room_for_the_entire_epilogue() {
 #[test]
 fn apc_continuation_restores_saved_context_and_jumps_to_rip() {
     let bytes = encode_x64_apc_continuation();
-    assert_eq!(bytes.len(), 14 * 5 + 10 + 3);
-    assert_eq!(&bytes[0..4], &[0x48, 0x8b, 0x44, 0x24]);
-    assert!(bytes.windows(5).any(|window| window == [0x4c, 0x8b, 0x5c, 0x24, 0xa0]));
+    assert_eq!(bytes.len(), 16 * 8 + 3);
+    assert_eq!(&bytes[0..8], &[0x48, 0x8b, 0x84, 0x24, 0x20, 0, 0, 0], "mov rax, [rsp+0x20] with a 32-bit displacement");
+    assert!(bytes.windows(8).any(|window| window == [0x4c, 0x8b, 0x9c, 0x24, 0xa0, 0, 0, 0]), "mov r11, [rsp+0xa0]");
+    assert!(bytes.windows(8).any(|window| window == [0x48, 0x8b, 0xa4, 0x24, 0xa8, 0, 0, 0]), "mov rsp, [rsp+0xa8]");
     assert!(bytes.ends_with(&[0x41, 0xff, 0xe3]));
 }
 

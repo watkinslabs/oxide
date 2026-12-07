@@ -60,7 +60,8 @@ pub(super) fn place(ns: &mut Namespace, name: &NsName, insensitive: bool, trail:
         }
     };
     loop {
-        let pipe_device = ns.pipe_dir.as_ref().is_some_and(|dir| Arc::ptr_eq(dir, &current));
+        // Below the named-pipe and mailslot devices the rest is one name.
+        let pipe_device = [&ns.pipe_dir, &ns.mailslot_dir].iter().any(|dir| dir.as_ref().is_some_and(|dir| Arc::ptr_eq(dir, &current)));
         let (leaf, tail) = match rest.find('\\') { Some(at) if !pipe_device => (&rest[..at], Some(&rest[at + 1..])), _ => (rest, None) };
         if leaf.is_empty() { return Place::Missing(NamedObjectState::ParentMissing); }
         let found = tree::child(ns, &current, leaf, insensitive);

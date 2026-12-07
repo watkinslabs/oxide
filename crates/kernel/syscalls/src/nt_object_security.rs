@@ -49,8 +49,7 @@ pub(crate) fn resolve(cur: &sched::Task, raw: u32, access: u32) -> Result<Arc<Nt
 
 /// The descriptor an object reports. # C: O(descriptor)
 pub(crate) fn descriptor_of(cur: &sched::Task, object: &NtObject) -> Option<ntsec::Descriptor> {
-    if object.kind() == NtObjectType::File {
-        let file = object.file()?;
+    if let Some(file) = object.file().filter(|_| object.kind() == NtObjectType::File) {
         let stat = file.inode().getattr(&vfs::idmap::Idmap::identity());
         let group = sched::nt_object::process_token(cur).subject().primary_group;
         return Some(policy::file_descriptor(stat.mode as u32, stat.uid, &group));
@@ -63,7 +62,7 @@ pub(crate) fn descriptor_of(cur: &sched::Task, object: &NtObject) -> Option<ntse
 fn query(cur: &sched::Task, raw: u32, info: u32, out: u64, length: u32, return_length: Option<u64>) -> u64 {
     let bytes = match key_or(cur, raw, ntsec::access::query_rights(info),
         |handle| crate::nt_registry::security::key_query(cur, handle, info),
-        |object| Ok(policy::answer(descriptor_of(cur, &object).as_ref(), info))) {
+        |object| { pipe_connected(&object)?; Ok(policy::answer(descriptor_of(cur, &object).as_ref(), info)) }) {
         Ok(bytes) => bytes, Err(status) => return status,
     };
     let required = bytes.len() as u32;
@@ -80,17 +79,24 @@ fn set(cur: &sched::Task, raw: u32, info: u32, descriptor: u64) -> u64 {
     let Ok(incoming) = policy::set_incoming(captured, info) else { return STATUS_INVALID_SECURITY_DESCR; };
     let result = key_or(cur, raw, ntsec::access::set_rights(info),
         |handle| match crate::nt_registry::security::key_set(cur, handle, info, &bytes) { STATUS_SUCCESS => Ok(()), status => Err(status) },
-        |object| store(cur, &object, &incoming, info));
+        |object| { pipe_connected(&object)?; store(cur, &object, &incoming, info) });
     match result { Ok(()) => STATUS_SUCCESS, Err(status) => status }
 }
+
+/// A client pipe end cut off by its server's disconnect answers no
+/// security (`STATUS_PIPE_DISCONNECTED`); the server end still does. # C: O(1)
+fn pipe_connected(object: &NtObject) -> Result<(), u64> {
+    if object.pipe_endpoint().is_some_and(|endpoint| endpoint.disconnected_client()) { return Err(STATUS_PIPE_DISCONNECTED); }
+    Ok(())
+}
+const STATUS_PIPE_DISCONNECTED: u64 = 0xc000_00b0;
 
 /// Store a set on a non-key object: a file's DACL becomes its mode; a
 /// token never takes a label; every other object stores the parts in its
 /// cell, defaulted from the caller's process token. # C: O(descriptor)
 fn store(cur: &sched::Task, object: &NtObject, incoming: &ntsec::Descriptor, info: u32) -> Result<(), u64> {
     let subject = sched::nt_object::process_token(cur).subject();
-    if object.kind() == NtObjectType::File {
-        let Some(file) = object.file() else { return Ok(()); };
+    if let Some(file) = object.file().filter(|_| object.kind() == NtObjectType::File) {
         let stat = file.inode().getattr(&vfs::idmap::Idmap::identity());
         let owner = ntsec::sid::unix_id(stat.uid);
         let Some(mode) = policy::file_set(info, incoming, stat.mode as u32, &owner, &subject) else { return Ok(()); };

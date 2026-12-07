@@ -16,6 +16,16 @@ const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const STATUS_INVALID_PARAMETER_3: u64 = 0xc000_00f1;
 const STATUS_SUCCESS: u64 = 0;
 
+/// Whether a completion signals the object's own sync: the modes are read
+/// when the signal is due, so `FILE_SKIP_SET_EVENT_ON_HANDLE` set while an
+/// operation is held stops its signal too. A gone object signals nothing
+/// it could be waited on through. # C: O(1)
+pub(crate) const fn signals_handle(modes: Option<u32>) -> bool {
+    match modes { Some(modes) => modes & SKIP_SET_EVENT_ON_HANDLE == 0, None => true }
+}
+/// `FILE_SKIP_SET_EVENT_ON_HANDLE`.
+const SKIP_SET_EVENT_ON_HANDLE: u32 = 0x2;
+
 /// Whether `class` is one of the two completion classes. # C: O(1)
 pub(crate) const fn is_completion_class(class: u32) -> bool {
     class == FILE_COMPLETION_INFORMATION || class == FILE_IO_COMPLETION_NOTIFICATION_INFORMATION
