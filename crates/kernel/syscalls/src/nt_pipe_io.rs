@@ -37,9 +37,14 @@ pub(crate) fn issue<T: NtIoIssuer>(cur: &sched::Task, object: &Arc<sched::nt_obj
     let retired: Arc<Spinlock<Option<u32>, PipeSlotLock>> = Arc::new(Spinlock::new(None));
     let (later, finished) = (Arc::clone(&pending), Arc::clone(&retired));
     let op = PipeOp::new(owner, Box::new(move |result| {
+        // The issuer is marked retired before the operation's own APC is
+        // queued, so that APC cannot end a synchronous alertable wait early.
         let delivery = later.lock().take();
-        if let Some(delivery) = delivery { delivery.deliver(result.status, result.information as u64, &result.data); }
-        *finished.lock() = Some(result.status);
+        let status = result.status;
+        match delivery {
+            Some(delivery) => delivery.deliver_with(status, result.information as u64, &result.data, || *finished.lock() = Some(status)),
+            None => *finished.lock() = Some(status),
+        }
     }));
     let id = op.id();
     // The completion owns the delivery record only once the operation is
