@@ -98,18 +98,15 @@ fn getcwd_reports_the_installed_directory_path() {
 }
 
 #[test]
-fn getcwd_renders_the_dentry_pair_not_a_captured_string() {
+fn getcwd_renders_the_canonical_dentry_pair() {
     let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = tree();
     let task = install_current("cwd-live");
     let (a, _a_dentry, _a_inode) = child_path(&t, &t.root_dentry, &t.root_inode, "real", DIR_MODE);
 
-    // Install the pwd with a DELIBERATELY WRONG rendered string alongside the
-    // correct `(mnt, dentry)` pair. Linux has no such string — `getcwd` walks
-    // the dentry chain every call — so the answer must come from the pair.
-    task.set_fs_cwd(String::from("/stale-and-wrong"), a);
-    assert_eq!(task.fs_context_snapshot().expect("live task fs").cwd(), "/stale-and-wrong",
-        "fixture must actually hold a divergent cached string");
+    task.set_fs_cwd(a);
+    assert_eq!(task.fs_context_snapshot().expect("live task fs").cwd(), "/real",
+        "filesystem snapshots derive names from the canonical VFS path");
     assert_eq!(getcwd_path().expect("cwd"), "/real",
         "getcwd must render the live (vfsmount, dentry) pair, never a captured path string");
     clear_current();
@@ -195,7 +192,7 @@ fn getcwd_tracks_mount_identity_across_bind_and_lazy_detach() {
     assert_ne!(cwd.mnt_id(), root.mnt_id());
 
     let task = install_current("cwd-detach");
-    task.set_fs_root("/".into(), root);
+    task.set_fs_root(root);
     assert_eq!(set_fs_pwd(cwd, &Cred::root()), 0);
     assert_eq!(getcwd_path().unwrap(), "/alias/leaf");
     assert_eq!(mount::unregister_top(&mp, true), 1);
@@ -204,8 +201,8 @@ fn getcwd_tracks_mount_identity_across_bind_and_lazy_detach() {
     // The harness keeps its task descriptor alive. Release its namespace paths.
     let t = tree();
     let reset = VfsPath::new(ANON_MNT, t.root_dentry, Arc::clone(&t.root_inode), None).unwrap();
-    task.set_fs_root("/".into(), reset.clone());
-    task.set_fs_cwd("/".into(), reset);
+    task.set_fs_root(reset.clone());
+    task.set_fs_cwd(reset);
     clear_current();
     mount::set_current_ns_provider(vfs::mntns::initial);
     mount::drain_delayed_mounts();

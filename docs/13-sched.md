@@ -22,7 +22,7 @@ Ordinary exec preserves `SIG_IGN` and resets caught handlers and action metadata
 signal honors these dispositions. A forced synchronous fault can explicitly
 restore its default action and unblock the signal before queueing it.
 
-Task filesystem contexts own coherent VFS root/pwd paths. The optional task slot is detached after files close and before terminal notification; zombie allocation observers do not retain filesystem resources, while other CLONE_FS users keep their own references. Lookup snapshots retain those paths under the context lock without mount-registry acquisition. Replacement releases displaced paths after unlocking. Namespace remap acquires both destination paths before publication and commits both or neither. Pivot fixup receives pre-retained exact paths and performs no fallible identity reconstruction after topology commit.
+Task filesystem contexts own one RCU-published coherent VFS root/pwd pair; no rendered path is authoritative state. The optional task owner is RCU-published and detaches after files close and before terminal notification; zombie allocation observers do not retain filesystem resources after the overlapping read section, while other CLONE_FS users keep their own references. Current lookup and rendering borrow one publication without mount-registry acquisition. Writers serialize immutable replacements and retire displaced path pins after a grace period. Namespace remap acquires both destination paths before one publication and commits both or neither. Pivot fixup receives pre-retained exact paths and performs no fallible identity reconstruction after topology commit.
 
 ## 2
 
