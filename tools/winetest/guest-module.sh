@@ -14,6 +14,17 @@ m="$1"
 mkdir -p "$W/logs/$m" "$O/logs/$m"
 chmod 0777 "$W/logs" "$W/logs/$m"
 rm -f "$W/results-$m.tsv"
+snapshot() {
+    for d in /proc/[0-9]*; do
+        { tr '\0' ' ' < "$d/cmdline"; cat "$d/comm"; } 2>/dev/null | grep -qi '\.exe' || continue
+        echo "== pid ${d#/proc/} $(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
+        for t in "$d"/task/*; do
+            echo "  tid ${t##*/} $(cut -d' ' -f3 "$t/stat" 2>/dev/null) wchan=$(cat "$t/wchan" 2>/dev/null) syscall=$(cat "$t/syscall" 2>/dev/null)"
+            echo "    stack $(head -12 "$t/stack" 2>/dev/null | sed 's/^\[<0>\] //' | tr '\n' ' ')"
+        done
+    done
+}
+rm -f "$W/logs/$m"/*.snap
 grep "^$m	" "$S/units.tsv" | while IFS='	' read -r mod exe unit; do
     t0=$(date +%s)
     # Per-unit deadline from stock-Wine timing (run.py writes deadlines.tsv); $T otherwise.
@@ -22,11 +33,18 @@ grep "^$m	" "$S/units.tsv" | while IFS='	' read -r mod exe unit; do
     case ",$R," in *",$m:$unit,"*) rs=1 ;; *) rs=0 ;; esac
     log="$W/logs/$m/$unit.log"
     rm -f "$log"
+    # Hang snapshot: just before the deadline, record every Windows-image
+    # task's state, park site and saved syscall, so a timeout names where
+    # each process is blocked instead of only that it was.
+    ( sleep $((tu > 3 ? tu - 2 : 1)); snapshot > "$W/logs/$m/$unit.snap" 2>&1 ) &
+    snap=$!
     $RUNAS sh -c "cd '$W' && WINEDEBUG=-all WINETEST_INTERACTIVE=0 WINETEST_REPORT_SUCCESS=$rs timeout -k 5 $((tu + 20)) ./wtrun.exe 'C:\\winetest\\logs\\$m\\$unit.log' $((tu * 1000)) 'C:\\winetest\\$exe' '$unit'" > "$W/logs/$m/$unit.host" 2>&1 < /dev/null
     rc=$?
+    kill "$snap" 2>/dev/null; wait "$snap" 2>/dev/null
     pkill -KILL -f "$exe" 2>/dev/null
     [ -f "$log" ] || : > "$log"
     cat "$W/logs/$m/$unit.host" >> "$log"
+    [ -s "$W/logs/$m/$unit.snap" ] && cp "$W/logs/$m/$unit.snap" "$O/logs/$m/$unit.snap"
     cp "$log" "$O/logs/$m/$unit.log"
     printf '%s\t%s\t%s\t%s\n' "$m" "$unit" "$rc" "$(( $(date +%s) - t0 ))" >> "$W/results-$m.tsv"
     cp "$W/results-$m.tsv" "$O/results-$m.tsv"
