@@ -12,6 +12,7 @@
 // - `vsock_addr`: AF_VSOCK send-destination admission.
 // - `oob`: AF_UNIX out-of-band send division.
 // - `stream_source`: AF_UNIX stream send that copies one admitted record at a time.
+// - `present_scan`: `[PL]` key/present message matcher for AF_UNIX stream payloads.
 // - `packet`: AF_PACKET message transmission.
 // - `batch`: lazy sendmmsg import/publication policy.
 // - `receive`: SCM_RIGHTS receive descriptor publication.
@@ -34,6 +35,8 @@ extern crate alloc;
 extern crate std;
 
 mod address;
+#[cfg(any(test, feature = "debug-present-lat"))]
+pub mod present_scan;
 mod batch;
 mod cmsg_walk;
 mod control;

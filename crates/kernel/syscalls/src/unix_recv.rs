@@ -12,6 +12,22 @@ use crate::recv_user::RecvUser;
 /// Stream reads this large are drains of a frame-sized send.
 #[cfg(feature = "debug-present-lat")]
 const PRESENT_LAT_READ_BYTES: usize = 16 * 1024;
+/// Largest received span the `[PL]` message scan inspects.
+#[cfg(feature = "debug-present-lat")]
+const PRESENT_SCAN_MAX_BYTES: usize = 64 * 1024;
+
+/// `[PL]` receive-side scan of the `copied` bytes a read took from `parts`.
+#[cfg(feature = "debug-present-lat")]
+fn present_scan_parts(parts: &[&[u8]], copied: usize) {
+    if copied == 0 || copied > PRESENT_SCAN_MAX_BYTES || klog::latwin::active().is_none() { return; }
+    let mut buf = alloc::vec::Vec::with_capacity(copied);
+    for part in parts {
+        let take = (copied - buf.len()).min(part.len());
+        buf.extend_from_slice(&part[..take]);
+        if buf.len() == copied { break; }
+    }
+    socket::present_scan::trace(&buf, false);
+}
 
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
@@ -191,7 +207,7 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
                     let t = klog::monotonic_ns().unwrap_or(0);
                     let copied = user.copy_payload_parts(total, parts)?;
                     #[cfg(feature = "debug-present-lat")]
-                    { lat_copy = klog::monotonic_ns().unwrap_or(0) - t; }
+                    { lat_copy = klog::monotonic_ns().unwrap_or(0) - t; present_scan_parts(parts, copied); }
                     Ok::<_, i64>((copied, copied))
                 });
                 #[cfg(feature = "debug-present-lat")]

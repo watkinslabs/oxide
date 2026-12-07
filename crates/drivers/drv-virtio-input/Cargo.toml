@@ -38,6 +38,7 @@ hal-aarch64 = { path = "../../arch/hal-aarch64" }
 [features]
 default = []
 debug-boot = []
+debug-present-lat = ["klog/present-lat"]  # [PL] KRD: evdev reads of keyboard key events
 
 [lints]
 workspace = true
