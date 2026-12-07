@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 875** — 858 `OPEN`, 17 `IN-PROGRESS`.
+**Live issue count: 876** — 859 `OPEN`, 17 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1319,3 +1319,4 @@ representation, including every subauthority.
 | KI-1931 | OPEN | DEFECT | low | Wine conformance: CreateFile("nul", GENERIC_WRITE, share 0) fails ERROR_SHARING_VIOLATION (32); the reference never applies share checks to the null device, so ntdll:om test_query_object falls through to an invalid handle (om.c:2018-2021, 6 checks) | winetest-x86 B3998 2026-12-06 (/home/nd/oxide/lane-scratch/B3998/run/oxide/logs/ntdll) om.log: om.c:2018 CreateFile failed (32); 2019-2021 follow from the invalid handle. Owner: \Device\Null open path (open_unix_device -> open_path_resolved share claim). | nt |
 | KI-1932 | OPEN | MISSING | low | NT reparse points: FSCTL_SET_REPARSE_POINT on a file answers STATUS_INVALID_HANDLE; no stored reparse data/tag, so directory records cannot report a custom tag (EaSize/ReparsePointTag) and FileIdInformation (class 59) is unanswered | winetest-x86 B3998 2026-12-06 (/home/nd/oxide/lane-scratch/B3998/run/oxide/logs/ntdll) directory.log: directory.c:1446 set reparse point c0000008, 1449/1468, 1568-1625 (tag 0, EaSize, FileId mismatch vs FileIdInformation) = 12 remaining checks of ntdll:directory (was 144). | nt |
 | KI-1933 | OPEN | DEFECT | med | Wine conformance: ntdll:file 384 failures remain after B3998 (was 578): completion-port/APC on non-file paths (4266-4403), FileStatInformation/FileIdInformation classes unimplemented (4486-4614), FileModeInformation on some handles (4784), delete/disposition (595-605), directory creation in drive root ACCESS_DENIED (206-214) | winetest-x86 B3998 2026-12-06 (/home/nd/oxide/lane-scratch/B3998/run/oxide/logs/ntdll) file.log 2835 tests, 384 failures; top lines file.c:4983 x12, 4785 x4, 4266-4388 x3 each. Read/write offset/iosb/append batch fixed in e288606fe. | nt |
+| KI-1937 | OPEN | INFRA | high | Current main cannot build the syscalls integration-test suite after NT file-name modules were split | On origin/main 7431be007 and B4002, cargo test -p syscalls capable_evaluates_policy_once_and_then_initial_namespace_scope fails compiling tests/nt_file_info_hosted.rs because included src/nt_file_status.rs resolves crate::nt_file_name_syntax twice but that integration-test crate does not declare the module. cargo test -p syscalls --lib runs the focused hosted test successfully. This is independent of B4002 source. | syscalls-tests |
