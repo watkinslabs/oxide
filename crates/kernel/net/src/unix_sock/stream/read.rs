@@ -104,7 +104,7 @@ impl UnixPair {
     /// MUST `schedule()` after a `Parked` return (the ring lock is released
     /// here). # C: O(min(max, queue))
     pub fn read_or_park(&self, end: UnixEnd, max: usize, deadline_ns: u64, passcred: bool,
-        inline: bool) -> ReadOutcome {
+        inline: bool, state: sched::WaitState) -> ReadOutcome {
         let read_ring = match end {
             UnixEnd::A => &self.b_to_a,
             UnixEnd::B => &self.a_to_b,
@@ -128,7 +128,7 @@ impl UnixPair {
         // SAFETY: running task on this CPU; preempt-off owned by the syscall
         // stub; park_with_deadline marks Sleeping + enqueues on the WaitList;
         // the ring lock is dropped below and the caller owns the schedule().
-        unsafe { self.reader_waiters(end).prepare_to_wait_interruptible_with_deadline(deadline_ns); }
+        unsafe { self.reader_waiters(end).prepare_to_wait_state_with_deadline(deadline_ns, state); }
         drop(g);
         ReadOutcome::Parked
     }

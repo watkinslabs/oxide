@@ -50,6 +50,14 @@ impl SockWaitQueue {
         PARKED.with(|p| *p.borrow_mut() = Some((key, flag, deadline_ns)));
     }
 
+    /// Publication in a signal wake mask; a host thread carries no signals,
+    /// so every mask parks the same way. # SAFETY: as the interruptible form.
+    /// # C: O(1)
+    pub unsafe fn prepare_to_wait_state_with_deadline(&self, deadline_ns: u64, _state: sched::WaitState) {
+        // SAFETY: forwards the caller's publication contract unchanged.
+        unsafe { self.prepare_to_wait_interruptible_with_deadline(deadline_ns); }
+    }
+
     /// Yield until this thread's flag is set or its expiry passes.
     /// # SAFETY: signature parity with the kernel realisation; the caller must
     /// hold no lock a waker needs, exactly as on the kernel target.
