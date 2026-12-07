@@ -49,8 +49,10 @@ pub const CONTEXT_FULL: u32 = 0x0010_0000 | 0x1 | 0x2 | 0x4 | 0x8;
 /// new process fail its selector check.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct UserSelectors { pub cs: u16, pub ss: u16 }
-/// The reserved bit the flags register always carries set.
-pub const EFLAGS_RESERVED: u64 = 0x0000_0002;
+/// A new thread's flags: interrupts enabled, nothing else. The always-set
+/// bit 1 is the resume path's to supply, as it supplies every
+/// kernel-owned flag bit (`EFlags` 0x200 is what a new thread reports).
+pub const EFLAGS_INIT: u64 = 0x0000_0200;
 /// Reset `MXCSR`: every exception masked, round to nearest.
 pub const MXCSR_INIT: u32 = 0x1f80;
 /// Startup x87 control word: every exception masked, round to nearest,
@@ -84,7 +86,7 @@ pub fn write_startup_context(context: &mut [u8; CONTEXT_BYTES], start_routine: u
     put16(context, CTX_SEG_ES, selectors.ss);
     put16(context, CTX_SEG_FS, 0);
     put16(context, CTX_SEG_GS, 0);
-    put32(context, CTX_EFLAGS, EFLAGS_RESERVED as u32);
+    put32(context, CTX_EFLAGS, EFLAGS_INIT as u32);
     // The thunk may rewrite the entry in the first argument register before
     // it resumes; the thread-start routine reads both registers.
     put64(context, CTX_RCX, entry);

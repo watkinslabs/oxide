@@ -7,6 +7,7 @@
 // - `migrate` owns switch-time affinity eviction of the outgoing task.
 // - `switch` owns the context-switch engine, finish-task-switch tail, and yield path.
 // - `ownership` owns the post-mortem for the `on_cpu` ownership assertion.
+// - `resume_stack` refuses to resume a task on a freed kernel stack, naming it.
 // - `ctxprobe` (aarch64, debug-armctx) owns the fatal-fault register-corruption
 //   post-mortem: the context save/restore ring + the hal fault-dump hook.
 
@@ -21,6 +22,7 @@ mod lifecycle;
 pub mod migrate;
 mod ownership;
 mod provenance;
+mod resume_stack;
 mod switch;
 
 pub use active_mm::park_active_mm;

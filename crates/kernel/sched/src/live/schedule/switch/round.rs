@@ -213,6 +213,8 @@ pub(crate) unsafe fn schedule_round(keep_irqs_disabled: bool, mode: SchedMode) {
     let prev_ctx_ptr: *mut ArchCtx = unsafe { prev_ref.arch_ctx_ptr::<ArchCtx>() };
     // SAFETY: next_arc aliases the next Task's arch_ctx; will be active on this CPU after swap_current; size fits per compile-time assert.
     let next_ctx_ptr: *const ArchCtx = unsafe { next_arc.arch_ctx_ptr::<ArchCtx>() };
+    // SAFETY: next_ctx_ptr aliases the picked task's arch_ctx; the task is off-CPU and claimed by this round, so its saved state is stable.
+    super::super::resume_stack::check(prev_ref, &next_arc, unsafe { (*next_ctx_ptr).saved_sp() }, me as u32);
 
 
     #[cfg(feature = "debug-lockdep")]

@@ -57,11 +57,12 @@ fn clear_disarms_every_slot() {
 }
 
 #[test]
-fn a_db_cause_accumulates_into_the_status_shadow() {
+fn each_db_replaces_the_status_shadow_with_its_own_causes() {
     let t = task();
     record_status(&t, 0b0001);
-    record_status(&t, 0b0100);
-    assert_eq!(get(&t, 6), 0b0101, "a tracer reads WHY each trap fired");
+    assert_eq!(get(&t, 6), 0b0001);
+    record_status(&t, 1 << 14);
+    assert_eq!(get(&t, 6), 1 << 14, "a single step after a breakpoint hit reports only the step");
 }
 
 // The validation ladder is x86-only: aarch64 has no `struct user` debug window.
@@ -120,6 +121,32 @@ mod x86 {
             bridge::set_status(&t, v);
             assert_eq!(bridge::status(&t), v, "DR6 write of {v:#x} must read back");
         }
+    }
+
+    /// A #DB reports the step bit and the hits of enabled slots only.
+    #[test]
+    fn a_trap_status_keeps_the_step_and_enabled_slot_hits() {
+        let bs = 1u64 << 14;
+        assert_eq!(bridge::trap_status(bs | 0b0101, 0b01), bs | 0b0001, "slot 2 is not enabled");
+        assert_eq!(bridge::trap_status(0b0100 | (1 << 13), 0b10_0000), 0b0100, "G2 enables slot 2; BD is not reported");
+        assert_eq!(bridge::trap_status(0b1111, 0), 0);
+    }
+
+    /// The `CONTEXT` debug group: addresses, status in architectural
+    /// polarity and DR7 round-trip; a refused DR7 leaves every slot off.
+    #[test]
+    fn context_debug_values_round_trip_and_a_refusal_leaves_slots_disabled() {
+        let t = task();
+        let set = [0x4242_4240, 0, 0x126b_b070, 0x0bad_bad0, 0xffff_0ff0, 0xffff_0115];
+        bridge::set_context_values(&t, &set).expect("4-byte read/write watchpoints on aligned user addresses");
+        assert_eq!(bridge::context_values(&t), set);
+        assert!(armed(&t));
+        let misaligned = [0x4242_4242, 0, 0x126b_b070, 0x0bad_bad0, 0, 0xffff_0115];
+        assert!(bridge::set_context_values(&t, &misaligned).is_err());
+        assert!(!armed(&t), "DR7 is disabled before the addresses change");
+        let execute = [0x4242_4242, 0, 0x100f_0fe7, 0x0abe_babe, 0, 0x115];
+        bridge::set_context_values(&t, &execute).expect("execute breakpoints take any alignment");
+        assert_eq!(bridge::context_values(&t)[5], 0x115);
     }
 
     #[test]

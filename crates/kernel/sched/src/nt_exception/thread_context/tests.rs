@@ -18,7 +18,7 @@ fn flags(bytes: &[u8; CONTEXT_BYTES]) -> u32 { u32::from_le_bytes(bytes[CTX_FLAG
 #[test]
 fn a_full_get_reports_every_register_at_its_context_offset() {
     let mut out = asking(CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER);
-    x64_get_context(&mut out, &regs(), None, 0x2b);
+    x64_get_context(&mut out, &regs(), None, None, 0x2b);
     assert_eq!(read_u64(&out, 0x78), 1);
     assert_eq!(read_u64(&out, 0xf0), 16);
     assert_eq!(read_u64(&out, 0x98), 0x7000);
@@ -32,7 +32,7 @@ fn a_full_get_reports_every_register_at_its_context_offset() {
 #[test]
 fn a_get_touches_only_the_groups_it_names() {
     let mut out = asking(CONTEXT_AMD64 | CONTEXT_INTEGER);
-    x64_get_context(&mut out, &regs(), None, 0x2b);
+    x64_get_context(&mut out, &regs(), None, None, 0x2b);
     assert_eq!(read_u64(&out, 0x78), 1);
     assert_eq!(read_u64(&out, 0x98), 0xeeee_eeee_eeee_eeee, "Rsp is control");
     assert_eq!(read_u64(&out, 0xf8), 0xeeee_eeee_eeee_eeee, "Rip is control");
@@ -44,11 +44,11 @@ fn a_get_touches_only_the_groups_it_names() {
 #[test]
 fn an_unreachable_fpu_image_is_left_out_of_the_reported_flags() {
     let mut out = asking(CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_FLOATING_POINT);
-    x64_get_context(&mut out, &regs(), None, 0x2b);
+    x64_get_context(&mut out, &regs(), None, None, 0x2b);
     assert_eq!(flags(&out), CONTEXT_AMD64 | CONTEXT_CONTROL);
     let image = [0x11u8; X64_FLT_SAVE_BYTES];
     let mut out = asking(CONTEXT_AMD64 | CONTEXT_FLOATING_POINT);
-    x64_get_context(&mut out, &regs(), Some(&image), 0x2b);
+    x64_get_context(&mut out, &regs(), Some(&image), None, 0x2b);
     assert_eq!(flags(&out), CONTEXT_AMD64 | CONTEXT_FLOATING_POINT);
     assert_eq!(out[0x100..0x300], image[..]);
 }
@@ -77,7 +77,7 @@ fn a_set_applies_only_the_groups_it_names() {
 #[test]
 fn a_get_then_set_round_trips() {
     let mut out = asking(CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER);
-    x64_get_context(&mut out, &regs(), None, 0x2b);
+    x64_get_context(&mut out, &regs(), None, None, 0x2b);
     assert_eq!(x64_apply_context(&out, &X64Registers::default()).regs, X64Registers { cs: 0, ss: 0, ..regs() });
 }
 
@@ -123,7 +123,7 @@ fn a_thread_at_its_start_reports_and_takes_its_startup_record() {
     let mut record = [0u8; CONTEXT_BYTES];
     pe::nt_context::write_startup_context(&mut record, 0x7ff0_2000, 0x1400_1000, 0x3000, 0x5_ffd8, selectors);
     let mut out = asking(CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT);
-    x64_get_start_context(&mut out, &record);
+    x64_get_start_context(&mut out, &record, &[0; 6]);
     assert_eq!(flags(&out), CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT);
     assert_eq!((read_u64(&out, 0xf8), read_u64(&out, 0x80), read_u64(&out, 0x88)), (0x7ff0_2000, 0x1400_1000, 0x3000),
         "the start routine with entry and argument, not the thunk");
@@ -138,4 +138,41 @@ fn a_thread_at_its_start_reports_and_takes_its_startup_record() {
     x64_set_start_context(&mut record, &set);
     assert_eq!((start_resume_rip(&record), start_resume_rsp(&record), read_u64(&record, 0x80)), (0x7ff0_9000, 0x5_ff98, 0x77));
     assert_eq!(u16::from_le_bytes(record[0x38..0x3a].try_into().unwrap()), 0x33, "selectors are not taken");
+}
+
+/// `CONTEXT_ALL` (control, integer, segments, floating point, debug) is
+/// served whole: the debug group carries `Dr0`..`Dr3`, `Dr6`, `Dr7` at
+/// 0x48..0x70 and is named in the reported flags.
+#[test]
+fn a_get_of_context_all_serves_the_debug_registers() {
+    const CONTEXT_ALL: u32 = CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT | CONTEXT_DEBUG_REGISTERS;
+    assert_eq!(CONTEXT_ALL, 0x0010_001f);
+    let debug = [0x4242_4240, 0x11, 0x126b_b070, 0x0bad_bad0, 0xffff_0ff1, 0xffff_0115];
+    let image = [0u8; X64_FLT_SAVE_BYTES];
+    let mut out = asking(CONTEXT_ALL);
+    x64_get_context(&mut out, &regs(), Some(&image), Some(&debug), 0x2b);
+    assert_eq!(flags(&out), CONTEXT_ALL);
+    assert_eq!([0x48, 0x50, 0x58, 0x60, 0x68, 0x70].map(|at| read_u64(&out, at)), debug);
+    let mut out = asking(CONTEXT_ALL);
+    x64_get_context(&mut out, &regs(), Some(&image), None, 0x2b);
+    assert_eq!(flags(&out), CONTEXT_ALL & !CONTEXT_DEBUG_REGISTERS, "an unreachable debug group is left out");
+    assert_eq!(read_u64(&out, 0x48), 0xeeee_eeee_eeee_eeee);
+    let selectors = pe::nt_context::UserSelectors { cs: 0x33, ss: 0x2b };
+    let mut record = [0u8; CONTEXT_BYTES];
+    pe::nt_context::write_startup_context(&mut record, 0x7ff0_2000, 0x1400_1000, 0x3000, 0x5_ffd8, selectors);
+    let mut out = asking(CONTEXT_ALL);
+    x64_get_start_context(&mut out, &record, &debug);
+    assert_eq!(flags(&out), CONTEXT_ALL, "a new thread's context answers CONTEXT_ALL whole");
+    assert_eq!(read_u64(&out, 0x70), 0xffff_0115);
+}
+
+/// A set names the debug group only through its flags.
+#[test]
+fn a_set_carries_debug_registers_only_when_named() {
+    let mut context = [0u8; CONTEXT_BYTES];
+    for (index, at) in [0x48, 0x50, 0x58, 0x60, 0x68, 0x70].into_iter().enumerate() { context[at..at + 8].copy_from_slice(&(index as u64 + 1).to_le_bytes()); }
+    context[CTX_FLAGS..CTX_FLAGS + 4].copy_from_slice(&(CONTEXT_AMD64 | CONTEXT_CONTROL).to_le_bytes());
+    assert_eq!(x64_requested_debug(&context), None);
+    context[CTX_FLAGS..CTX_FLAGS + 4].copy_from_slice(&(CONTEXT_AMD64 | CONTEXT_DEBUG_REGISTERS).to_le_bytes());
+    assert_eq!(x64_requested_debug(&context), Some([1, 2, 3, 4, 5, 6]));
 }

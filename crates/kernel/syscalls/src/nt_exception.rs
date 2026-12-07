@@ -44,10 +44,7 @@ fn raise_from_user(current: &sched::Task, record: u64, context: u64, first_chanc
     };
     let rip = image.registers[crate::nt_context_image::RestoreImage::RIP];
     let rsp = image.registers[crate::nt_context_image::RestoreImage::RSP];
-    if hal::UserVirtAddr::new(rip).is_none() || hal::UserVirtAddr::new(rsp).is_none()
-        || image.rflags & 0x2 == 0 || image.rflags & 0x3000 != 0 {
-        return STATUS_INVALID_PARAMETER;
-    }
+    if hal::UserVirtAddr::new(rip).is_none() || hal::UserVirtAddr::new(rsp).is_none() { return STATUS_INVALID_PARAMETER; }
     if !sched::nt_exception::exception_record_header_valid(&record_bytes) { return STATUS_INVALID_PARAMETER; }
     match sched::nt_exception::raise_disposition(&record_bytes, first_chance != 0) {
         sched::nt_exception::Disposition::Dispatch =>
