@@ -265,6 +265,8 @@ pub unsafe fn install_kernel_gdt() {
         // returns normally after CS reload. Preconditions on IRQ
         // mask and single-CPU handed down from this fn's contract.
         unsafe { oxide_gdt_load_and_reload(&pointer); }
+        // SAFETY: per-CPU bring-up at CPL 0, no user context yet.
+        unsafe { crate::ldt::load_null(); }
     }
     let _ = pointer;
 }
@@ -295,6 +297,8 @@ pub unsafe fn load_kernel_gdt_for_ap() {
         // shared GDT. Note: this clobbers GS — the AP MUST re-set its per-CPU
         // GS_BASE (set_percpu_base) AFTER this call.
         unsafe { oxide_gdt_load_and_reload(&pointer); }
+        // SAFETY: per-CPU bring-up at CPL 0, no user context yet.
+        unsafe { crate::ldt::load_null(); }
     }
 }
 
