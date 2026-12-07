@@ -84,8 +84,8 @@ fn a_posted_copy_of_an_input_message_counts_as_a_post() {
     let window = state.create(7, None, 0).unwrap();
     state.post_to_window(window, WinMessage { hwnd: Some(window), message: 0x0100, wparam: 0x41, lparam: 0 }).unwrap();
     assert_eq!(state.pending_status(7), QS_POSTED);
-    assert!(!state.queue_satisfies(7, QS_KEY));
-    assert!(state.queue_satisfies(7, QS_POSTMESSAGE));
+    assert!(!state.queue_satisfies(7, QS_KEY, QS_KEY));
+    assert!(state.queue_satisfies(7, QS_POSTMESSAGE, QS_POSTMESSAGE));
 }
 
 #[test]
@@ -93,9 +93,9 @@ fn a_hardware_post_counts_as_input() {
     let mut state = WindowManager::new();
     let window = state.create(7, None, 0).unwrap();
     state.post_input_to_window(window, WinMessage { hwnd: Some(window), message: 0x0100, wparam: 0x41, lparam: 0 }).unwrap();
-    assert!(state.queue_satisfies(7, QS_KEY));
-    assert!(!state.queue_satisfies(7, QS_POSTMESSAGE));
-    assert!(state.queue_satisfies(7, QS_ALLINPUT));
+    assert!(state.queue_satisfies(7, QS_KEY, QS_KEY));
+    assert!(!state.queue_satisfies(7, QS_POSTMESSAGE, QS_POSTMESSAGE));
+    assert!(state.queue_satisfies(7, QS_ALLINPUT, QS_ALLINPUT));
 }
 
 #[test]
@@ -105,8 +105,8 @@ fn an_expired_timer_reports_the_timer_class() {
     state.set_timer(7, Some(window), WM_TIMER, 1, 10, 0, 0).unwrap();
     assert_eq!(state.pending_status(7), 0);
     state.expire_timers(10_000_000);
-    assert!(state.queue_satisfies(7, QS_TIMER));
-    assert!(!state.queue_satisfies(7, QS_POSTMESSAGE));
+    assert!(state.queue_satisfies(7, QS_TIMER, QS_TIMER));
+    assert!(!state.queue_satisfies(7, QS_POSTMESSAGE, QS_POSTMESSAGE));
 }
 
 #[test]
@@ -115,12 +115,26 @@ fn a_posted_quit_reports_the_post_class() {
     state.create(7, None, 0).unwrap();
     assert_eq!(state.pending_status(7), 0);
     state.post_quit(7, 3);
-    assert!(state.queue_satisfies(7, QS_POSTMESSAGE));
+    assert!(state.queue_satisfies(7, QS_POSTMESSAGE, QS_POSTMESSAGE));
 }
 
 #[test]
 fn an_unknown_thread_has_no_pending_class() {
     let state = WindowManager::new();
     assert_eq!(state.pending_status(99), 0);
-    assert!(!state.queue_satisfies(99, QS_ALLINPUT));
+    assert!(!state.queue_satisfies(99, QS_ALLINPUT, QS_ALLINPUT));
+}
+
+/// Without the queued-input wake mask a wait answers only arrivals: once
+/// the thread has looked at the queue (its changed bits cleared), a message
+/// it left queued no longer satisfies the wait; the wake mask still sees it.
+#[test]
+fn a_looked_at_message_satisfies_only_a_queued_input_wait() {
+    let mut state = WindowManager::new();
+    let window = state.create(7, None, 0).unwrap();
+    state.post_to_window(window, WinMessage { hwnd: Some(window), message: 0x0400, wparam: 0, lparam: 0 }).unwrap();
+    assert!(state.queue_satisfies(7, 0, QS_ALLPOSTMESSAGE), "a new arrival satisfies the changed mask");
+    let _ = state.queue_status(7, QS_ALLPOSTMESSAGE);
+    assert!(!state.queue_satisfies(7, 0, QS_ALLPOSTMESSAGE), "a looked-at message is not an arrival");
+    assert!(state.queue_satisfies(7, QS_ALLPOSTMESSAGE, QS_ALLPOSTMESSAGE), "queued input still satisfies the wake mask");
 }
