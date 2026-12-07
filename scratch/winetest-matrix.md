@@ -488,3 +488,14 @@ B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report
 | gdi32:mapping | 175 | 8 | GetDC(0) passes (394-714); left 320-328 clip box |
 | gdi32:clipping | 25 | 5 | GetDC(NULL) passes; left 259 ExtCreateRegion, 137, 383 |
 | user32:monitor | 128 | 108 | first failure monitor.c:153 DeviceKey |
+
+## B4031 AFD connected-UDP select, complete-async completion (KI-1991, KI-1994; KI-1992, KI-1999 narrowed), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused from B4019 run1, WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server. Before = B4019 run1. `run1` = 023d443b6 (poll issue scan polls each entry's own interest through the pump's poll-event owner; complete-async delivers error statuses through the completion path). One boot. Logs `/home/nd/oxide/lane-scratch/B4031/run1`.
+
+| unit | B4019 run1 | run1 | baseline | note |
+|---|---|---|---|---|
+| ws2_32:sock | timeout at 13588, 810 failed | timeout at 13588, 212 failed | pass | KI-1991 fixed (3179/3302, 512 lines); KI-1994 fixed (6056-6085, 6284-6314); also gone: 1169, 8892, 11564-11668; no new failing line; is_message=1 set unchanged: message select arrives with no window (KI-1992 narrowed to message-only window creation) |
+| ws2_32:afd | fail, 26 failed lines | fail, 18 failed lines | pass | 914-923 and 1424 now pass; no new failing line |
+| rpcrt4:server | crash 0x6be after 2591 | same | pass | KI-1999: ncacn_np call fails in test_reconnect's 32-thread phase; named pipes, not AFD |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |

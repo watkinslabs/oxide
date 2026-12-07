@@ -183,3 +183,16 @@ fn interface_info_record() {
     let lo = interface_info(WS_IFF_UP | WS_IFF_LOOPBACK, [127, 0, 0, 1], [255, 0, 0, 0]);
     assert_eq!(&lo[28..52], &[0u8; 24][..], "no broadcast address without the flag");
 }
+
+#[test]
+fn completion_path_carries_errors_only_for_event_select_and_complete_async() {
+    // An overlapped unsupported ioctl is completed through the client's
+    // complete-async code with STATUS_NOT_SUPPORTED: the port packet / APC
+    // must carry it. Ordinary codes report an immediate error only in the
+    // service status.
+    assert!(reports_error_as_completion(IOCTL_AFD_WINE_COMPLETE_ASYNC));
+    assert!(reports_error_as_completion(IOCTL_AFD_EVENT_SELECT));
+    for code in [IOCTL_AFD_BIND, IOCTL_AFD_LISTEN, IOCTL_AFD_RECV, IOCTL_AFD_POLL, IOCTL_AFD_GET_EVENTS, IOCTL_AFD_WINE_CREATE] {
+        assert!(!reports_error_as_completion(code), "{code:#x}");
+    }
+}
