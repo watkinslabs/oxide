@@ -449,3 +449,12 @@ Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | kernel32:virtual | 1514 / crash after 4833 | 1513 / exit 0xc0000005 after 4650 | pass | VirtualLock/VirtualUnlock 2653-2824 pass; remote lock not exercised by any unit (hosted only) |
 | ntdll:virtual | 741 / exit 0 | 741 / exit 0 | pass | unchanged |
 | kernel32:process | timeout, 139 failed | timeout, 92 failed | pass | not triaged here |
+
+B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report names the rwsem owner): run3/run4 invalid (stale rootfs, every unit "native factory registration failed", KI-2020); run5 (WINETEST_REBUILD_ROOTFS=1) and run6 clean, no hung task. Logs `/home/nd/oxide/lane-scratch/B4025/run{5,6}`, uart copies `run{1..6}-uart.log`. Boots with B4025: 3 clean of 4 valid (run1 hung, KI-2009).
+
+| unit | run5 | run6 | note |
+|---|---|---|---|
+| advapi32:registry | timeout at 31 s, 18 failed | exit 22 at 24 s, 22 failed, 7345 tests | 1605/1629 pass in both; completing within the 30 s deadline is timing (KI-2012) |
+| kernel32:virtual | 1514 / exit 0xc0000005 | 1513 / exit 0xc0000005 | as run2 |
+| ntdll:virtual | 741 / exit 0 | 741 / exit 0 | unchanged |
+| kernel32:process | timeout, 66 failed | timeout, 116 failed | not triaged here |
