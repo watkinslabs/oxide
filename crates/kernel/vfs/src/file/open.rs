@@ -114,7 +114,7 @@ pub fn open_file_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred,
         let mut file = File::new_unopened_path_fop(path, file_flags, cred, f_op);
         if write_ref {
             // The description has not been published or passed to its open hook.
-            let desc = Arc::get_mut(&mut file).and_then(super::FileHandle::unpublished_mut).ok_or(VfsError::Ebusy)?;
+            let desc = file.unpublished_mut().ok_or(VfsError::Ebusy)?;
             if let Some(m) = desc.vfsmount() {
                 crate::mount::mnt_get_write_access(&m)?;
                 desc.f_mode |= super::Fmode::WRITER;
@@ -126,9 +126,7 @@ pub fn open_file_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred,
         // but skips close/release.  O_PATH crosses the transition without a
         // backend callback and carries empty fops, exactly as Linux does.
         {
-            let desc = Arc::get_mut(&mut file)
-                .and_then(super::FileHandle::unpublished_mut)
-                .ok_or(VfsError::Ebusy)?;
+            let desc = file.unpublished_mut().ok_or(VfsError::Ebusy)?;
             desc.f_mode |= super::Fmode::OPENED;
         }
         // Direct opens require the backend's real cache-bypass capability.

@@ -274,7 +274,69 @@ pub enum VmaBacking {
 /// satisfies it through the blanket implementation.
 pub trait VmaFile: Send + Sync {}
 impl<T: Send + Sync> VmaFile for T {}
-pub type VmaFileRef = Arc<dyn VmaFile>;
+
+/// One VMA owner without imposing `Arc` on the subsystem that owns it.
+/// Ordinary MM owners use `Shared`; VFS supplies its one-pointer logical file
+/// reference through `from_raw_owner`, avoiding an adapter allocation.
+pub enum VmaFileRef {
+    Shared(Arc<dyn VmaFile>),
+    Raw {
+        ptr: core::ptr::NonNull<()>,
+        clone_raw: unsafe fn(core::ptr::NonNull<()>) -> core::ptr::NonNull<()>,
+        drop_raw: unsafe fn(core::ptr::NonNull<()>),
+    },
+}
+
+// SAFETY: Shared carries an Arc to a Send+Sync owner. Raw constructors promise
+// the same property and supply thread-safe clone/drop operations.
+unsafe impl Send for VmaFileRef {}
+unsafe impl Sync for VmaFileRef {}
+
+impl VmaFileRef {
+    pub fn shared<T: VmaFile + 'static>(owner: Arc<T>) -> Self { Self::Shared(owner) }
+
+    /// Whether both values retain the same open-description owner. # C: O(1)
+    pub fn ptr_eq(left: &Self, right: &Self) -> bool {
+        match (left, right) {
+            (Self::Shared(a), Self::Shared(b)) => Arc::ptr_eq(a, b),
+            (Self::Raw { ptr: a, .. }, Self::Raw { ptr: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
+    /// # Safety
+    /// `ptr` must own one live Send+Sync reference. The callbacks must clone
+    /// and release exactly that reference representation and remain valid for
+    /// every copy of this value.
+    pub unsafe fn from_raw_owner(
+        ptr: core::ptr::NonNull<()>,
+        clone_raw: unsafe fn(core::ptr::NonNull<()>) -> core::ptr::NonNull<()>,
+        drop_raw: unsafe fn(core::ptr::NonNull<()>),
+    ) -> Self {
+        Self::Raw { ptr, clone_raw, drop_raw }
+    }
+}
+
+impl Clone for VmaFileRef {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Shared(owner) => Self::Shared(Arc::clone(owner)),
+            Self::Raw { ptr, clone_raw, drop_raw } => Self::Raw {
+                // SAFETY: Raw's constructor contract applies to every clone.
+                ptr: unsafe { clone_raw(*ptr) }, clone_raw: *clone_raw, drop_raw: *drop_raw,
+            },
+        }
+    }
+}
+
+impl Drop for VmaFileRef {
+    fn drop(&mut self) {
+        if let Self::Raw { ptr, drop_raw, .. } = self {
+            // SAFETY: this value owns exactly one raw reference.
+            unsafe { drop_raw(*ptr); }
+        }
+    }
+}
 
 /// Single virtual memory area. `start` ≤ `va` < `end` covers this VMA.
 /// Per `11§4`. `rss` is the per-VMA resident-page count.
@@ -455,7 +517,7 @@ impl Vma {
         if self.pkey != next.pkey { return false; }
         if self.flags != next.flags { return false; }
         match (&self.vm_file, &next.vm_file) {
-            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+            (Some(a), Some(b)) if VmaFileRef::ptr_eq(a, b) => {}
             (None, None) => {}
             _ => return false,
         }

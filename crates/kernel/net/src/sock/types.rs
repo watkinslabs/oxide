@@ -169,7 +169,7 @@ impl core::ops::Deref for InetSocket {
 impl InetSocket {
     /// Associate the socket with its owning open file description. # C: O(1)
     pub fn set_file(&self, file: &vfs::FileRef) {
-        *self.file.lock() = Arc::downgrade(file);
+        *self.file.lock() = vfs::FileRef::downgrade(file);
         // A TCP connection is notified of urgent arrival from the receive
         // path, which never holds the socket, so the transport entry carries
         // the same description (Linux reaches it as `sk->sk_socket->file`).

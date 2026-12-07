@@ -67,7 +67,7 @@ pub(crate) fn export(card_id: u32, token: u64, h: u32) -> Option<vfs::FileRef> {
     if !t.ref_handle(card_id, obj) { return None; }
     let b = t.find_buf_object(card_id, obj)?;
     let file = buffer::export(Arc::new(GemExport { card_id, obj }), b.size, Arc::clone(&b.resv));
-    t.set_export(card_id, obj, Arc::downgrade(&file));
+    t.set_export(card_id, obj, vfs::FileRef::downgrade(&file));
     Some(file)
 }
 
@@ -104,6 +104,6 @@ pub(crate) fn import(card_id: u32, token: u64, obj: u32, file: &vfs::FileRef) ->
     // Counted, never upgraded: a strong reference dropped here could be the
     // dma-buf's last and release the object under this lock.
     let (resource_id, cached) = (b.resource_id, b.dma_buf.as_ref().is_some_and(|w| w.strong_count() != 0));
-    if !cached { t.set_export(card_id, obj, Arc::downgrade(file)); }
+    if !cached { t.set_export(card_id, obj, vfs::FileRef::downgrade(file)); }
     Some((h, Some(resource_id)))
 }

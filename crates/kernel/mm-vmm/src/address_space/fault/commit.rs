@@ -10,7 +10,7 @@ pub(super) fn vma_matches(live: &Vma, expected: &Vma) -> bool {
         _ => false,
     };
     let same_file = match (&live.vm_file, &expected.vm_file) {
-        (Some(a), Some(b)) => alloc::sync::Arc::ptr_eq(a, b),
+        (Some(a), Some(b)) => crate::vma::VmaFileRef::ptr_eq(a, b),
         (None, None) => true,
         _ => false,
     };

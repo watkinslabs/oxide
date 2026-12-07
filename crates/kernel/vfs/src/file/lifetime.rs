@@ -1,6 +1,4 @@
 extern crate alloc;
-use alloc::sync::Arc;
-
 use core::sync::atomic::Ordering;
 
 use crate::inode::InodeRef;
@@ -8,11 +6,6 @@ use crate::types::OpenFlags;
 
 use super::{FileRef, dnotify_unregister, fasync_unregister, lease_unregister, File, F_UNLCK, O_ASYNC};
 use super::hooks::{close_hooks, flock_release_hook};
-
-impl File {
-    /// Complete the private final release in unlocked, sleepable context. # C: O(file teardown)
-    pub fn finish_fput(self: Arc<Self>) { drop(self); }
-}
 
 impl Drop for File {
     fn drop(&mut self) {
@@ -103,7 +96,7 @@ impl Drop for File {
 /// per-reference clone hook (`fire_clone_hook`), which the fd-table dup paths
 /// invoke separately for pipe writer/reader accounting.
 /// # C: O(1)
-pub fn get_file(file: &FileRef) -> FileRef { Arc::clone(file) }
+pub fn get_file(file: &FileRef) -> FileRef { file.clone() }
 
 /// Linux `fput()` — drop one reference to an open file description,
 /// decrementing `f_count`. Taking the handle BY MOVE makes the decrement

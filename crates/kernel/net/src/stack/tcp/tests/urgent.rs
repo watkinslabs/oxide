@@ -130,7 +130,7 @@ fn binding_the_socket_publishes_the_description_to_its_connection() {
     let file = owner_file(1010);
     sock.set_file(&file);
     let bound = e.owner_file().expect("the connection names the bound description");
-    assert!(Arc::ptr_eq(&bound, &file), "and it is the SAME description the socket has");
+    assert!(vfs::FileRef::ptr_eq(&bound, &file), "and it is the SAME description the socket has");
 }
 
 // The description reaches the transport entry, which is what lets the receive

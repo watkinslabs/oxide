@@ -43,7 +43,7 @@ fn last_file_put_defers_original_description_until_unlocked_drain() {
     let (file, probe) = observed_file();
     let description: &File = &file;
     let identity = description as *const File as usize;
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     let guard = probe.caller_lock.lock().unwrap();
     drop(file);
     assert_eq!(probe.calls.load(SeqCst), 0, "final fput called backend release under caller lock");
@@ -61,7 +61,7 @@ fn last_file_put_defers_original_description_until_unlocked_drain() {
 fn close_sync_completes_release_only_on_last_duplicate() {
     let _executor = EXECUTOR.lock().unwrap();
     let (file, probe) = observed_file();
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     let table = vfs::FdTable::new();
     let first = table.alloc(file).unwrap();
     let second = table.dup(first).unwrap();
@@ -72,6 +72,25 @@ fn close_sync_completes_release_only_on_last_duplicate() {
     table.close_sync(second).unwrap();
     assert_eq!(probe.calls.load(SeqCst), 1);
     assert!(weak.upgrade().is_none());
+    vfs::file::drain_delayed_files();
+    assert_eq!(probe.calls.load(SeqCst), 1);
+}
+
+#[test]
+fn vma_owner_is_the_same_file_allocation_and_releases_on_last_fragment() {
+    let _executor = EXECUTOR.lock().unwrap();
+    let (file, probe) = observed_file();
+    let weak = vfs::FileRef::downgrade(&file);
+    let owner = file.into_vma_file();
+    let fragment = owner.clone();
+
+    assert!(vmm::VmaFileRef::ptr_eq(&owner, &fragment));
+    assert!(weak.upgrade().is_some(), "VMA owner lost its file reference");
+    drop(owner);
+    assert!(weak.upgrade().is_some(), "one VMA fragment must retain vm_file");
+    drop(fragment);
+    assert!(weak.upgrade().is_none(), "last VMA fragment must perform final put");
+    assert_eq!(probe.calls.load(SeqCst), 0, "VMA drop ran release inline");
     vfs::file::drain_delayed_files();
     assert_eq!(probe.calls.load(SeqCst), 1);
 }
@@ -89,7 +108,7 @@ fn socket_bh_final_file_put_reaches_original_backend_only_in_worker() {
     let socket = Arc::new(sync::Spinlock::<(), sync::Socket>::new(()));
     let (file, probe) = file_with_probe(ReleaseProbe { socket: Some(socket.clone()), ..Default::default() });
     let identity = file.identity();
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     {
         let _socket = socket.lock_bh::<sched::bh::SchedBh>();
         assert!(sched::preempt::in_interrupt());

@@ -150,7 +150,7 @@ fn read_without_a_control_buffer_stops_after_a_rights_bearing_segment() {
     assert_eq!(pair.read(UnixEnd::B, 64), b"aaa");
     assert_eq!(pair.read(UnixEnd::B, 64), b"bbb");
     // The discarded descriptor is released, not requeued and not leaked.
-    assert_eq!(alloc::sync::Arc::strong_count(&file), 1);
+    assert_eq!(vfs::FileRef::strong_count(&file), 1);
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn a_partly_drained_segment_gives_up_its_descriptors_immediately() {
     let file = super::anon_file();
     pair.write_with_fds(UnixEnd::A, b"abcdef", alloc::vec![file.clone()]).unwrap();
     assert_eq!(pair.read(UnixEnd::B, 2), b"ab");
-    assert_eq!(alloc::sync::Arc::strong_count(&file), 1,
+    assert_eq!(vfs::FileRef::strong_count(&file), 1,
         "descriptors go with the first byte handed over without a cmsg");
     let (rest, files, _) = pair.read_stream(UnixEnd::B, 64);
     assert_eq!(rest, b"cdef");

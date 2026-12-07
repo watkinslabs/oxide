@@ -292,9 +292,9 @@ mod tests {
     fn an_occupied_slot_reports_busy_rather_than_replacing_its_registration() {
         let t = task(8003);
         let first = ring(1);
-        t.io_uring_ring_install(0, Arc::clone(&first)).expect("free slot");
+        t.io_uring_ring_install(0, first.clone()).expect("free slot");
         assert_eq!(t.io_uring_ring_install(0, ring(2)).err(), Some(Errno::Ebusy));
-        assert!(Arc::ptr_eq(&t.io_uring_ring_lookup(0).expect("still there"), &first),
+        assert!(vfs::FileRef::ptr_eq(&t.io_uring_ring_lookup(0).expect("still there"), &first),
             "a refused registration must not have displaced the live one");
     }
 
@@ -325,12 +325,12 @@ mod tests {
     fn teardown_drops_every_registration_and_its_file_reference() {
         let t = task(8006);
         let held = ring(1);
-        t.io_uring_ring_install(2, Arc::clone(&held)).expect("free slot");
-        t.io_uring_ring_install(9, Arc::clone(&held)).expect("free slot");
-        assert_eq!(Arc::strong_count(&held), 3);
+        t.io_uring_ring_install(2, held.clone()).expect("free slot");
+        t.io_uring_ring_install(9, held.clone()).expect("free slot");
+        assert_eq!(vfs::FileRef::strong_count(&held), 3);
         t.io_uring_rings_drain();
         assert_eq!(t.io_uring_rings_registered(), 0);
-        assert_eq!(Arc::strong_count(&held), 1,
+        assert_eq!(vfs::FileRef::strong_count(&held), 1,
             "exit must release the ring files, not merely forget the slots");
     }
 }

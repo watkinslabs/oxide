@@ -67,7 +67,7 @@ fn self_cycle() -> (Arc<UnixPair>, vfs::FileRef, vfs::WeakFile, Arc<crate::sock:
     let pair = UnixPair::new();
     let (file, socket) = socket_file(crate::sock::SockKind::Unix(pair.clone(), UnixEnd::A),
         &pair.gc_node(UnixEnd::A));
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     pair.write_with_rights(UnixEnd::B, b"cycle", classify_files(alloc::vec![file.clone()])).unwrap();
     (pair, file, weak, socket)
 }
@@ -77,7 +77,7 @@ fn self_cycle_is_collected() {
     let _guard = test_guard();
     let pair = UnixPair::new();
     let file = bound(&pair, UnixEnd::A);
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     let rights = classify_files(alloc::vec![file.clone()]);
     pair.write_with_rights(UnixEnd::B, b"self", rights).unwrap();
     drop(file);
@@ -97,8 +97,8 @@ fn cross_socket_scc_is_collected() {
     let b = UnixPair::new();
     let fa = bound(&a, UnixEnd::A);
     let fb = bound(&b, UnixEnd::A);
-    let wa = Arc::downgrade(&fa);
-    let wb = Arc::downgrade(&fb);
+    let wa = vfs::FileRef::downgrade(&fa);
+    let wb = vfs::FileRef::downgrade(&fb);
     a.write_with_rights(UnixEnd::B, b"a", classify_files(alloc::vec![fb.clone()])).unwrap();
     b.write_with_rights(UnixEnd::B, b"b", classify_files(alloc::vec![fa.clone()])).unwrap();
     drop(fa);
@@ -118,8 +118,8 @@ fn pending_collector_request_runs_second_pass() {
     let b = UnixPair::new();
     let fa = bound(&a, UnixEnd::A);
     let fb = bound(&b, UnixEnd::A);
-    let wa = Arc::downgrade(&fa);
-    let wb = Arc::downgrade(&fb);
+    let wa = vfs::FileRef::downgrade(&fa);
+    let wb = vfs::FileRef::downgrade(&fb);
     a.write_with_rights(UnixEnd::B, b"a", classify_files(alloc::vec![fb.clone()])).unwrap();
     b.write_with_rights(UnixEnd::B, b"b", classify_files(alloc::vec![fa.clone()])).unwrap();
     drop(fa);
@@ -131,7 +131,7 @@ fn pending_collector_request_runs_second_pass() {
 
     let c = UnixPair::new();
     let file = bound(&c, UnixEnd::A);
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     c.write_with_rights(UnixEnd::B, b"c", classify_files(alloc::vec![file.clone()])).unwrap();
     drop(file);
 
@@ -158,7 +158,7 @@ fn requester_retries_when_owner_reaches_idle_after_running_load() {
 
     let pair = UnixPair::new();
     let file = bound(&pair, UnixEnd::A);
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     pair.write_with_rights(UnixEnd::B, b"race", classify_files(alloc::vec![file.clone()])).unwrap();
     drop(file);
 
@@ -269,7 +269,7 @@ fn unwinding_collector_owner_restores_collection() {
 
     let pair = UnixPair::new();
     let file = bound(&pair, UnixEnd::A);
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     pair.write_with_rights(UnixEnd::B, b"cycle", classify_files(alloc::vec![file.clone()])).unwrap();
     drop(file);
     collect_scm_rights();
@@ -286,7 +286,7 @@ fn paused_collector_guard_restores_collection_on_drop() {
 
     let pair = UnixPair::new();
     let file = bound(&pair, UnixEnd::A);
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     pair.write_with_rights(UnixEnd::B, b"cycle", classify_files(alloc::vec![file.clone()])).unwrap();
     drop(file);
     collect_scm_rights();
@@ -311,7 +311,7 @@ fn external_root_preserves_entire_cross_socket_scc() {
     let got_a = b.read_stream(UnixEnd::A, 8).1;
     assert_eq!(got_b.len(), 1);
     assert_eq!(got_a.len(), 1);
-    assert!(Arc::ptr_eq(&got_a[0], &fa), "one external file root marks the complete SCC");
+    assert!(vfs::FileRef::ptr_eq(&got_a[0], &fa), "one external file root marks the complete SCC");
 }
 
 #[test]
@@ -320,8 +320,8 @@ fn duplicate_edges_count_multiplicity_and_mixed_batch_drops_whole() {
     let pair = UnixPair::new();
     let socket = bound(&pair, UnixEnd::A);
     let ordinary = anon_file();
-    let ws = Arc::downgrade(&socket);
-    let wo = Arc::downgrade(&ordinary);
+    let ws = vfs::FileRef::downgrade(&socket);
+    let wo = vfs::FileRef::downgrade(&ordinary);
     let rights = classify_files(alloc::vec![socket.clone(), socket.clone(), ordinary.clone()]);
     pair.write_with_rights(UnixEnd::B, b"mixed", rights).unwrap();
     drop(socket);
@@ -341,7 +341,7 @@ fn discarding_last_reachable_edge_collects_new_garbage() {
     let cycle = UnixPair::new();
     let root_file = bound(&root, UnixEnd::A);
     let cycle_file = bound(&cycle, UnixEnd::A);
-    let weak = Arc::downgrade(&cycle_file);
+    let weak = vfs::FileRef::downgrade(&cycle_file);
     cycle.write_with_rights(UnixEnd::B, b"cycle", classify_files(alloc::vec![cycle_file.clone()])).unwrap();
     root.write_with_rights(UnixEnd::B, b"edge", classify_files(alloc::vec![cycle_file.clone()])).unwrap();
     drop(cycle_file);
@@ -364,7 +364,7 @@ fn pending_accept_pin_transfers_until_file_binding() {
     register_file(&listener_file, &listener.gc_node());
     let pair = registry.connect("\0gc-pending").unwrap();
     let file = bound(&pair, UnixEnd::A);
-    let weak = Arc::downgrade(&file);
+    let weak = vfs::FileRef::downgrade(&file);
     pair.write_with_rights(UnixEnd::B, b"pending", classify_files(alloc::vec![file.clone()])).unwrap();
     drop(file);
 
@@ -389,7 +389,7 @@ fn listener_pending_cycle_without_file_root_is_collected() {
     listener.listen(0, crate::sysctl::DEFAULT_SOMAXCONN);
     let listener_file = anon_file();
     register_file(&listener_file, &listener.gc_node());
-    let weak = Arc::downgrade(&listener_file);
+    let weak = vfs::FileRef::downgrade(&listener_file);
     let pair = registry.connect("\0gc-listener-cycle").unwrap();
     pair.write_with_rights(UnixEnd::B, b"listener", classify_files(alloc::vec![listener_file.clone()])).unwrap();
     drop(listener_file);

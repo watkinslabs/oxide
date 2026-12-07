@@ -109,7 +109,7 @@ pub fn sys_epoll_ctl(args: &syscall::SyscallArgs) -> i64 {
     let target = CtlTarget {
         can_poll: target_file.can_poll(),
         is_epoll: target_ep.is_some(),
-        is_self:  Arc::ptr_eq(&target_file, &epfile),
+        is_self:  vfs::FileRef::ptr_eq(&target_file, &epfile),
     };
     let may_block_suspend = cur.has_cap(sched::cap::BLOCK_SUSPEND);
     let events = match ctl_precheck(op, ep_opt.is_some(), target, events, may_block_suspend) {

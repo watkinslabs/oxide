@@ -47,7 +47,7 @@ fn last_vma_keeps_the_open_file_and_detached_mount_alive() {
     let file = vfs::file::open_file_at(inode.clone(), dentry.clone(), vfs::OpenFlags::O_RDWR,
         mount.mnt_id, vfs::FileCred::root(), None).unwrap();
     assert_eq!(inode.write(4096, b"still mapped").unwrap(), 12);
-    let original = Arc::downgrade(&file);
+    let original = vfs::FileRef::downgrade(&file);
     let fds = vfs::FdTable::new();
     let fd = fds.alloc(file).unwrap();
     let mm = AddressSpace::new(0).unwrap();

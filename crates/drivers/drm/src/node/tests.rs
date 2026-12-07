@@ -203,7 +203,7 @@ fn record_boot(driver_key: ScanoutDriverKey) -> u32 {
 
         clear_master_owner(0);
         let owner = open_file(make_card_inode(0));
-        let owner_dup = Arc::clone(&owner);
+        let owner_dup = owner.clone();
         let other = open_file(make_card_inode(0));
 
         assert_eq!(handle_drm_ioctl(&owner, DRM_IOCTL_SET_MASTER, 0), Some(0));

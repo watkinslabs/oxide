@@ -32,7 +32,7 @@ fn child_shares_same_arc_and_bumps_f_count() {
 
     let a = parent.get(fd).unwrap();
     let b = child.get(fd).unwrap();
-    assert!(Arc::ptr_eq(&a, &b), "fork shares the SAME open file description");
+    assert!(vfs::FileRef::ptr_eq(&a, &b), "fork shares the SAME open file description");
 
     // parent slot + child slot + the two local handles `a`,`b`.
     assert_eq!(a.f_count(), count_before + 2,

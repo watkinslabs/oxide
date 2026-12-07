@@ -186,13 +186,13 @@ fn listener_close_resets_all_unaccepted_clients() {
     let held = anon_file();
     first.write_with_fds(UnixEnd::B, b"queued", alloc::vec![held.clone()]).unwrap();
     second.write_with_fds(UnixEnd::B, b"queued", alloc::vec![held.clone()]).unwrap();
-    assert_eq!(Arc::strong_count(&held), 3);
+    assert_eq!(vfs::FileRef::strong_count(&held), 3);
     assert_eq!(listener.pending_len(), 2);
 
     registry.unbind(path);
 
     assert_eq!(listener.pending_len(), 0, "close drains the accept queue");
-    assert_eq!(Arc::strong_count(&held), 1, "close drops queued SCM_RIGHTS outside ring locks");
+    assert_eq!(vfs::FileRef::strong_count(&held), 1, "close drops queued SCM_RIGHTS outside ring locks");
     assert!(matches!(registry.connect(path), Err(UnixConnectError::Refused)));
     for client in [&first, &second] {
         assert!(client.peer_gone(UnixEnd::B));

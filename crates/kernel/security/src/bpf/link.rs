@@ -90,7 +90,7 @@ impl BpfRawTracepointPrimer {
             .expect("BPF raw-tracepoint primer inode");
         *link.name.lock() = Some(name);
         settle_link_id(self.id, &self.inode);
-        self.fdt.fd_install(self.fd, Arc::clone(&self.file));
+        self.fdt.fd_install(self.fd, self.file.clone());
         self.settled = true;
         self.fd as i64
     }
@@ -263,7 +263,7 @@ impl BpfCgroupLinkPrimer {
             .expect("BPF cgroup primer inode");
         link.attached.store(true, Ordering::Release);
         settle_link_id(self.id, &self.inode);
-        self.fdt.fd_install(self.fd, Arc::clone(&self.file));
+        self.fdt.fd_install(self.fd, self.file.clone());
         self.settled = true;
         self.fd as i64
     }

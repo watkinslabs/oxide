@@ -83,7 +83,7 @@ fn vm_file_survives_split_fork_and_parent_unmap() {
     let start = uva(0x4100_0000);
     let owner = Arc::new(OpenDescription);
     let weak = Arc::downgrade(&owner);
-    let vm_file: VmaFileRef = owner.clone();
+    let vm_file = VmaFileRef::shared(owner.clone());
     mm.mmap_with_may_at_file(
         MmapPlacement::FixedNoReplace(start), 3 * PAGE, r_w(), r_w(),
         VmaFlags::SHARED,
@@ -110,8 +110,8 @@ fn vm_file_identity_participates_in_vma_merge() {
     let mm = AddressSpace::new(0).unwrap();
     let start = uva(0x4200_0000);
     let backing = fake_backing();
-    let first: VmaFileRef = Arc::new(OpenDescription);
-    let second: VmaFileRef = Arc::new(OpenDescription);
+    let first = VmaFileRef::shared(Arc::new(OpenDescription));
+    let second = VmaFileRef::shared(Arc::new(OpenDescription));
     let second_tail = second.clone();
     mm.mmap_with_may_at_file(
         MmapPlacement::FixedNoReplace(start), PAGE, VmaProt::READ, VmaProt::READ,

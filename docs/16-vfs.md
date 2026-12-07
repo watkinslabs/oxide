@@ -67,7 +67,12 @@ Dirent-mutation notification hooks: `set_dirent_create_hook` / `set_dirent_delet
 ## 5 FD table
 
 ```rust
-type FileRef = Arc<FileHandle>; // logical open-description owner
+struct FileHandle {
+    logical: AtomicUsize,       // Linux f_count boundary
+    retirement: Link<Self>,     // final fput work in the same allocation
+    description: File,          // stable Linux struct-file equivalent
+}
+struct FileRef { /* one logical reference to FileHandle */ }
 struct FdTable { files: Vec<Option<FileRef>>, cloexec: BitVec }
 struct File { inode:Arc<dyn Inode>, pos:AtomicU64, flags:AtomicU32, dentry:Arc<Dentry> }
 ```

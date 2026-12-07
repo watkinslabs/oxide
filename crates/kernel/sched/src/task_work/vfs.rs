@@ -1,13 +1,13 @@
 //! Schedule final VFS puts on the current task or the process-context worker pool.
 use super::{add_current, add_resume, Arc, Box, Callback, Node, Task, TaskWork};
 use crate::live::workqueue::StaticWork;
-use vfs::{cleanup::{Hooks, TaskWork as ReservedWork}, mount::Mount, File};
+use vfs::{cleanup::{Hooks, TaskWork as ReservedWork}, mount::Mount, FileHandle};
 
 impl Callback for Mount {
     fn run(self: Arc<Self>, _: &Task, _: TaskWork) { self.cleanup(); }
 }
 
-impl Callback for File {
+impl Callback for FileHandle {
     fn run(self: Arc<Self>, _: &Task, _: TaskWork) { self.finish_fput(); }
 }
 
@@ -17,8 +17,8 @@ impl ReservedWork<Mount> for Node {
     }
 }
 
-impl ReservedWork<File> for Node {
-    fn queue(self: Box<Self>, file: Arc<File>) -> Result<(), Arc<File>> {
+impl ReservedWork<FileHandle> for Node {
+    fn queue(self: Box<Self>, file: Arc<FileHandle>) -> Result<(), Arc<FileHandle>> {
         queue_file(TaskWork(self), file, crate::current)
     }
 }
@@ -43,7 +43,7 @@ static DELAYED_MNTPUT: StaticWork = StaticWork::new(drain_mounts, 0);
 static DELAYED_FPUT: StaticWork = StaticWork::new(drain_files, 0);
 
 static MOUNT_HOOKS: Hooks<Mount> = Hooks::new(reserve, || DELAYED_MNTPUT.schedule());
-static FILE_HOOKS: Hooks<File> = Hooks::new(reserve, || DELAYED_FPUT.schedule());
+static FILE_HOOKS: Hooks<FileHandle> = Hooks::new(reserve, || DELAYED_FPUT.schedule());
 
 /// Install task-work reservations and worker wakeups before VFS publication.
 /// # C: O(1) on an active CPU, O(CPUs) if a pending wake is redirected

@@ -55,11 +55,11 @@ fn stream_release_discards_unread_rights_after_peer_data_then_resets() {
     let file = anon_file();
     pair.write(UnixEnd::A, b"reply").unwrap();
     pair.write_with_fds(UnixEnd::B, b"request", alloc::vec![file.clone()]).unwrap();
-    assert_eq!(Arc::strong_count(&file), 2);
+    assert_eq!(vfs::FileRef::strong_count(&file), 2);
 
     pair.release_end(UnixEnd::A);
 
-    assert_eq!(Arc::strong_count(&file), 1, "dead endpoint releases unread SCM_RIGHTS");
+    assert_eq!(vfs::FileRef::strong_count(&file), 1, "dead endpoint releases unread SCM_RIGHTS");
     assert_eq!(pair.read(UnixEnd::B, 64), b"reply");
     assert!(pair.take_reset(UnixEnd::B), "reset follows queued peer data");
     assert!(pair.is_eof(UnixEnd::B));

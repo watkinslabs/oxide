@@ -88,7 +88,7 @@ impl GcNode {
     /// userspace holds no descriptor for, which is exactly the case Linux's
     /// `sk_send_sigurg` skips. # C: O(1)
     pub fn owner_file(&self) -> Option<vfs::FileRef> {
-        self.0.owner.lock().file.as_ref().and_then(Weak::upgrade)
+        self.0.owner.lock().file.as_ref().and_then(vfs::WeakFile::upgrade)
     }
 
     /// Typed socket owning this receive queue. File and socket are resolved at
@@ -99,8 +99,8 @@ impl GcNode {
 
     #[cfg(test)]
     pub(crate) fn is_bound_to(&self, file: &vfs::FileRef) -> bool {
-        self.0.owner.lock().file.as_ref().and_then(Weak::upgrade)
-            .is_some_and(|bound| Arc::ptr_eq(&bound, file))
+        self.0.owner.lock().file.as_ref().and_then(vfs::WeakFile::upgrade)
+            .is_some_and(|bound| vfs::FileRef::ptr_eq(&bound, file))
     }
 
     /// Represent kernel ownership of another receive queue. # C: O(1)
@@ -185,7 +185,7 @@ impl Drop for GcBatch {
 pub fn register_file(file: &vfs::FileRef, receiver: &GcNode) {
     let socket = file.inode().i_private().clone().downcast::<crate::sock::InetSocket>()
         .map(|socket| Arc::downgrade(&socket)).unwrap_or_else(|_| Weak::new());
-    *receiver.0.owner.lock() = GcOwner { file: Some(Arc::downgrade(file)), socket };
+    *receiver.0.owner.lock() = GcOwner { file: Some(vfs::FileRef::downgrade(file)), socket };
     if HOOK_SET.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         vfs::set_file_ref_drop_hook(collect);
     }
@@ -219,7 +219,7 @@ pub fn classify_files(files: Vec<vfs::FileRef>) -> GcRights {
         }).collect()
     };
     let targets: Vec<Option<u64>> = files.iter().map(|file| {
-        let ptr = Arc::as_ptr(file) as usize;
+        let ptr = vfs::FileRef::as_ptr(file) as usize;
         let bound = bindings.iter().find(|(bound, _)| *bound == ptr).map(|(_, node)| node.id());
         #[cfg(target_os = "oxide-kernel")]
         let bound = bound.or_else(|| {
@@ -322,7 +322,7 @@ fn collect_once() {
             let files = batch.files.lock();
             for (i, file) in files.iter().enumerate() {
                 if batch.targets.get(i).and_then(|t| *t).is_some() {
-                    *multiplicity.entry(Arc::as_ptr(file) as usize).or_insert(0) += 1;
+                    *multiplicity.entry(vfs::FileRef::as_ptr(file) as usize).or_insert(0) += 1;
                 }
             }
         }
@@ -355,7 +355,7 @@ fn collect_once() {
                 let files = batch.files.lock();
                 for (target, file) in batch.targets.iter().zip(files.iter()) {
                     if target.is_none() { continue; }
-                    let ptr = Arc::as_ptr(file) as usize;
+                    let ptr = vfs::FileRef::as_ptr(file) as usize;
                     for (id, bound) in &bindings {
                         if *bound == ptr && marked.insert(*id, ()).is_none() { changed = true; }
                     }
