@@ -521,3 +521,5 @@ B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report
 | user32:clipboard | 42 / 0x2a | 42 / 0x2a | identical failing-line set |
 | user32:win | 83 / timeout (test_mdi, before test_hwnd_message) | not measured | KI-2030 |
 | user32:msg | 575 / timeout | not measured | KI-2030 |
+
+KI-2030 attribution: boot `run3` (branch on a quiet box, UNIT_TIMEOUT 600, budget 1640 s) and boot `main-ab` (3ac9f98cc, the same main without this change, same settings) both stall the same way: user32:msg activity stops at ~81-83 s, then RCU grace periods never complete, so no unit log is written back and user32:win never starts. The wedge is on main, not caused by the message-only change. Logs `/home/nd/oxide/lane-scratch/B4034/run3`, `/home/nd/oxide/lane-scratch/B4034/main-ab`.
