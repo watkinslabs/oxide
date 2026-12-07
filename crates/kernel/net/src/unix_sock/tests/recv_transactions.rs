@@ -28,7 +28,7 @@ fn stream_callback_error_rolls_back_payload_and_rights() {
     let (data, files, _) = pair.read_stream(UnixEnd::B, 64);
     assert_eq!(data, b"stream");
     assert_eq!(files.len(), 1);
-    assert!(alloc::sync::Arc::ptr_eq(&files[0], &file));
+    assert!(vfs::FileRef::ptr_eq(&files[0], &file));
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn stream_peek_clones_rights_without_consuming_queue() {
         Ok::<_, ()>((data.len(), data.len()))
     }).unwrap().unwrap();
     assert_eq!(peeked.len(), 1);
-    assert!(alloc::sync::Arc::ptr_eq(&peeked[0], &file));
+    assert!(vfs::FileRef::ptr_eq(&peeked[0], &file));
     let (data, consumed, _) = pair.read_stream(UnixEnd::B, 64);
     assert_eq!(data, b"peek");
     assert_eq!(consumed.len(), 1);
@@ -154,7 +154,7 @@ fn dgram_record_keeps_rights_and_sender_in_one_queue_entry() {
     let (_, msg, source) = queue.recv_with(false, |_, _, rights| Ok::<_, ()>(rights)).unwrap().unwrap();
     assert_eq!(source.map(|addr| addr.display), Some(sender.display));
     assert_eq!(msg.fds.len(), 1);
-    assert!(alloc::sync::Arc::ptr_eq(&msg.fds[0], &file));
+    assert!(vfs::FileRef::ptr_eq(&msg.fds[0], &file));
     assert!(queue.pop().is_none());
 }
 
@@ -168,7 +168,7 @@ fn dgram_peek_returns_rights_without_consuming_record() {
     queue.try_push(msg).unwrap();
     let (_, peeked, _) = queue.recv_with(true, |_, _, rights| Ok::<_, ()>(rights)).unwrap().unwrap();
     assert_eq!(peeked.fds.len(), 1);
-    assert!(alloc::sync::Arc::ptr_eq(&peeked.fds[0], &file));
+    assert!(vfs::FileRef::ptr_eq(&peeked.fds[0], &file));
     let (_, consumed, _) = queue.recv_with(false, |_, _, rights| Ok::<_, ()>(rights)).unwrap().unwrap();
     assert_eq!(consumed.fds.len(), 1);
 }

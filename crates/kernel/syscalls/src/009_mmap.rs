@@ -147,7 +147,7 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
         let file = match fdt.get(fd as i32) {
             Ok(f) => f, Err(_) => return -(Errno::Ebadf.as_i32() as i64),
         };
-        vm_file = Some(file.clone());
+        vm_file = Some(file.clone().into_vma_file());
         if let Err(e) = ::fs::inotify::check_mmap_perm(&file.inode(), offset, args.a1) {
             return -(e.as_i32() as i64);
         }
@@ -250,9 +250,9 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
                 drm::VramCache::Uncached => vmm::PhysCacheMode::Device,
                 drm::VramCache::WriteCombine => vmm::PhysCacheMode::WriteCombine,
             };
-            let owner: vmm::VmaFileRef = alloc::sync::Arc::new(DrmVramVmaOwner {
+            let owner = vmm::VmaFileRef::shared(alloc::sync::Arc::new(DrmVramVmaOwner {
                 _file: vm_file.clone(), _obj: window.obj,
-            });
+            }));
             return match pmm::user_as::glue_mmap_with_file(args.a0, args.a1, prot, args.a3, fd as i64, 0,
                 Some(owner), None, Some((window.pa, cache)), None, None, may_prot, vmm::VmaFlags::empty()) {
                 Ok(va) => va as i64,

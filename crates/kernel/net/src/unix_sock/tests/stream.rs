@@ -248,14 +248,14 @@ fn stream_fds_bind_to_their_write_not_an_earlier_one() {
     let fd = anon_file();
     // msg1 (no fds) then msg2 (one fd), coalesced in the ring.
     p.write(UnixEnd::A, b"AAAA").unwrap();
-    p.write_with_fds(UnixEnd::A, b"BBBB", alloc::vec![alloc::sync::Arc::clone(&fd)]).unwrap();
+    p.write_with_fds(UnixEnd::A, b"BBBB", alloc::vec![fd.clone()]).unwrap();
 
     // The run ends AFTER the descriptor-bearing write's bytes, so one receive
     // takes both writes and the fd rides the bytes it was sent with.
     let (b1, f1, _) = p.read_stream(UnixEnd::B, 64);
     assert_eq!(&b1[..], b"AAAABBBB", "same sender, no earlier descriptors: one receive");
     assert_eq!(f1.len(), 1, "the fd arrives with the receive covering its own bytes");
-    assert!(alloc::sync::Arc::ptr_eq(&f1[0], &fd));
+    assert!(vfs::FileRef::ptr_eq(&f1[0], &fd));
 
     // The fd is delivered once and never re-delivered.
     let (b2, f2, _) = p.read_stream(UnixEnd::B, 64);
@@ -270,7 +270,7 @@ fn stream_read_stops_short_of_a_write_that_follows_descriptors() {
     // receive: descriptors never straddle two receives.
     let p = UnixPair::new();
     let fd = anon_file();
-    p.write_with_fds(UnixEnd::A, b"AAAA", alloc::vec![alloc::sync::Arc::clone(&fd)]).unwrap();
+    p.write_with_fds(UnixEnd::A, b"AAAA", alloc::vec![fd.clone()]).unwrap();
     p.write(UnixEnd::A, b"BBBB").unwrap();
     let (b1, f1, _) = p.read_stream(UnixEnd::B, 64);
     assert_eq!(&b1[..], b"AAAA", "read capped after the fd-bearing write");
@@ -299,11 +299,11 @@ fn stream_fd_on_first_byte_delivers_immediately() {
     let _serial = test_guard();
     let p = UnixPair::new();
     let fd = anon_file();
-    p.write_with_fds(UnixEnd::A, b"HELLO", alloc::vec![alloc::sync::Arc::clone(&fd)]).unwrap();
+    p.write_with_fds(UnixEnd::A, b"HELLO", alloc::vec![fd.clone()]).unwrap();
     let (b, f, _) = p.read_stream(UnixEnd::B, 64);
     assert_eq!(&b[..], b"HELLO");
     assert_eq!(f.len(), 1);
-    assert!(alloc::sync::Arc::ptr_eq(&f[0], &fd));
+    assert!(vfs::FileRef::ptr_eq(&f[0], &fd));
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn stream_partial_read_delivers_fd_once_with_first_chunk() {
     let _serial = test_guard();
     let p = UnixPair::new();
     let fd = anon_file();
-    p.write_with_fds(UnixEnd::A, b"XYZW", alloc::vec![alloc::sync::Arc::clone(&fd)]).unwrap();
+    p.write_with_fds(UnixEnd::A, b"XYZW", alloc::vec![fd.clone()]).unwrap();
     let (b1, f1, _) = p.read_stream(UnixEnd::B, 2); // partial
     assert_eq!(&b1[..], b"XY");
     assert_eq!(f1.len(), 1, "fd rides the first byte of its write");
@@ -325,7 +325,7 @@ fn stream_fd_only_message_transfers_nothing() {
     let _serial = test_guard();
     let p = UnixPair::new();
     let fd = anon_file();
-    assert_eq!(p.write_with_fds(UnixEnd::A, b"", alloc::vec![alloc::sync::Arc::clone(&fd)]).unwrap(), 0);
+    assert_eq!(p.write_with_fds(UnixEnd::A, b"", alloc::vec![fd.clone()]).unwrap(), 0);
     let (b, f, _) = p.read_stream(UnixEnd::B, 64);
     assert!(b.is_empty());
     assert!(f.is_empty(), "Linux stream SCM requires at least one payload byte");
@@ -343,7 +343,7 @@ fn stream_read_with_fds_never_returns_empty_when_bytes_present() {
     let p = UnixPair::new();
     let fd = anon_file();
     // fd rides the FIRST byte — the exact case B541 stalled on.
-    p.write_with_fds(UnixEnd::A, b"PAYLOAD", alloc::vec![alloc::sync::Arc::clone(&fd)]).unwrap();
+    p.write_with_fds(UnixEnd::A, b"PAYLOAD", alloc::vec![fd.clone()]).unwrap();
     let got = p.read(UnixEnd::B, 64);
     assert_eq!(&got[..], b"PAYLOAD", "read() must return bytes, never park with data buffered");
     // fd was dropped (no cmsg buffer on a plain read) and NOT left dangling
@@ -362,15 +362,15 @@ fn stream_read_drops_only_passed_fds_keeps_future_ones() {
     let p = UnixPair::new();
     let fd1 = anon_file();
     let fd2 = anon_file();
-    p.write_with_fds(UnixEnd::A, b"AAAA", alloc::vec![alloc::sync::Arc::clone(&fd1)]).unwrap();
-    p.write_with_fds(UnixEnd::A, b"BBBB", alloc::vec![alloc::sync::Arc::clone(&fd2)]).unwrap();
+    p.write_with_fds(UnixEnd::A, b"AAAA", alloc::vec![fd1.clone()]).unwrap();
+    p.write_with_fds(UnixEnd::A, b"BBBB", alloc::vec![fd2.clone()]).unwrap();
     let got = p.read(UnixEnd::B, 8);
     assert_eq!(&got[..], b"AAAA", "a descriptor-bearing segment ends the receive");
-    assert_eq!(alloc::sync::Arc::strong_count(&fd1), 1, "fd1 released, not requeued");
+    assert_eq!(vfs::FileRef::strong_count(&fd1), 1, "fd1 released, not requeued");
     let (b2, f2, _) = p.read_stream(UnixEnd::B, 64);
     assert_eq!(&b2[..], b"BBBB");
     assert_eq!(f2.len(), 1, "fd2 stayed bound to its own bytes");
-    assert!(alloc::sync::Arc::ptr_eq(&f2[0], &fd2));
+    assert!(vfs::FileRef::ptr_eq(&f2[0], &fd2));
 }
 
 #[test]

@@ -110,7 +110,7 @@ fn fdtable_dup_shares_file_and_mnt() {
     let a = t.alloc(f).unwrap();
     let b = t.dup(a).unwrap();
     assert_ne!(a, b);
-    assert!(Arc::ptr_eq(&t.get(a).unwrap(), &t.get(b).unwrap()));
+    assert!(crate::FileRef::ptr_eq(&t.get(a).unwrap(), &t.get(b).unwrap()));
     assert_eq!(t.get(b).unwrap().mnt_id(), mount.mnt_id);
     crate::mount::dissolve_anon(&mount);
 }

@@ -87,7 +87,7 @@ pub fn issue(req: &Arc<IoReq>) -> Option<super::dispatch::OpOutcome> {
         Err(e) => return Some(super::dispatch::OpOutcome::res(-(e.as_i32() as i64))),
     };
     let Some(abi_file) = vfs::opened_chrdev_uring_file_new(&file) else { return Some(super::dispatch::OpOutcome::res(-(Errno::Eopnotsupp.as_i32() as i64))); };
-    let state = ExternalCmd::new(Arc::clone(req), owner, callback_slot, Arc::clone(&file), abi_file);
+    let state = ExternalCmd::new(Arc::clone(req), owner, callback_slot, file.clone(), abi_file);
     // The driver's reference: taken here, released by the terminal completion.
     let raw = Arc::into_raw(state);
     // SAFETY: raw names the retained ExternalCmd whose first member is the

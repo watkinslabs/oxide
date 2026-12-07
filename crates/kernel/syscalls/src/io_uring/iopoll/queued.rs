@@ -352,7 +352,7 @@ pub fn issue(req: &Arc<IoReq>) -> Result<bool, Errno> {
     } else { RwDir::Read })?;
     let off = if effect.append { file.inode().size() }
         else if req.sqe.off == u64::MAX { file.pos() } else { req.sqe.off };
-    let completion_file = Arc::clone(&file);
+    let completion_file = file.clone();
     let completion_off = off;
     q.issued_at.store(timekeeper::monotonic_ns(), Ordering::Release);
     let io = DirectIo {

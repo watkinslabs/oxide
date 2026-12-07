@@ -20,7 +20,7 @@ pub struct PeRuntimeModule {
 /// when they hold the same open description.
 #[derive(Clone)]
 pub struct ImageFile(pub vfs::FileRef);
-impl PartialEq for ImageFile { fn eq(&self, other: &Self) -> bool { alloc::sync::Arc::ptr_eq(&self.0, &other.0) } }
+impl PartialEq for ImageFile { fn eq(&self, other: &Self) -> bool { vfs::FileRef::ptr_eq(&self.0, &other.0) } }
 impl Eq for ImageFile {}
 impl core::fmt::Debug for ImageFile {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str("ImageFile") }

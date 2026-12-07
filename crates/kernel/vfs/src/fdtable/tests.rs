@@ -19,12 +19,12 @@ fn dup_file_min_limit_keeps_pinned_file_after_source_reuse() {
 
     table.close(source).unwrap();
     let replacement = file(2);
-    assert_eq!(table.alloc(Arc::clone(&replacement)).unwrap(), source);
+    assert_eq!(table.alloc(replacement.clone()).unwrap(), source);
 
     let duplicated = table.dup_file_min_limit(&pinned, 0, false, 8).unwrap();
     assert_eq!(duplicated, 1);
-    assert!(Arc::ptr_eq(&table.get(duplicated).unwrap(), &pinned));
-    assert!(!Arc::ptr_eq(&table.get(duplicated).unwrap(), &replacement));
+    assert!(crate::FileRef::ptr_eq(&table.get(duplicated).unwrap(), &pinned));
+    assert!(!crate::FileRef::ptr_eq(&table.get(duplicated).unwrap(), &replacement));
 }
 
 #[test]
@@ -35,19 +35,19 @@ fn dup_file_min_limit_publishes_lowest_fd_and_cloexec_together() {
     let reserved = table.get_unused_fd_flags(OpenFlags::empty(), 8).unwrap();
     let fd2 = table.alloc(file(5)).unwrap();
     table.close(fd2).unwrap();
-    let refs = Arc::strong_count(&pinned);
+    let refs = crate::FileRef::strong_count(&pinned);
 
     let duplicated = table.dup_file_min_limit(&pinned, fd0, true, fd2 as usize + 1).unwrap();
     let installed = table.get(duplicated).unwrap();
     assert_eq!(reserved, 1);
     assert_eq!(duplicated, fd2, "live reservation is not available for duplication");
     assert!(table.cloexec(duplicated).unwrap());
-    assert!(Arc::ptr_eq(&installed, &pinned));
-    assert_eq!(Arc::strong_count(&pinned), refs + 2, "fd plus temporary get reference");
-    let refs_after_install = Arc::strong_count(&pinned);
+    assert!(crate::FileRef::ptr_eq(&installed, &pinned));
+    assert_eq!(crate::FileRef::strong_count(&pinned), refs + 2, "fd plus temporary get reference");
+    let refs_after_install = crate::FileRef::strong_count(&pinned);
     assert_eq!(table.dup_file_min_limit(&pinned, -1, false, 8), Err(VfsError::Einval));
     assert_eq!(table.dup_file_min_limit(&pinned, 8, false, 8), Err(VfsError::Einval));
-    assert_eq!(Arc::strong_count(&pinned), refs_after_install, "failed duplication adds no reference");
+    assert_eq!(crate::FileRef::strong_count(&pinned), refs_after_install, "failed duplication adds no reference");
     table.put_unused_fd(reserved);
 }
 

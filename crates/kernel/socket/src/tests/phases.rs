@@ -18,7 +18,7 @@ fn classification_retains_original_file_across_fd_reuse() {
     let replacement = file(vfs::OpenFlags::O_RDWR | vfs::OpenFlags::O_NONBLOCK);
     assert_eq!(table.alloc(replacement.clone()).unwrap(), fd);
     assert!(!target.nonblock());
-    assert!(!Arc::ptr_eq(target.file(), &replacement));
+    assert!(!vfs::FileRef::ptr_eq(target.file(), &replacement));
 }
 
 struct Single { target: vfs::FileRef, imported: bool }

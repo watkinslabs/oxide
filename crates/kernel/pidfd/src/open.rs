@@ -18,7 +18,7 @@ impl Prepared {
 
     /// Publish the prepared file into its reserved descriptor slot. # C: O(1)
     pub fn commit(mut self) -> i32 {
-        self.table.fd_install(self.fd, Arc::clone(&self.file));
+        self.table.fd_install(self.fd, self.file.clone());
         self.committed = true;
         self.fd
     }

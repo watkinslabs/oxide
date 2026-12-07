@@ -88,7 +88,6 @@ pub(super) use readahead::{FileRa, DEFAULT_RA_PAGES, PAGE_SIZE};
 /// Backing handle for an open file. Shared through `FileRef` so dup / fork
 /// share the position cursor per POSIX (`15§2`).
 pub struct File {
-    retirement: crate::cleanup::Link<File>,
     inode:  InodeRef,
     /// `file->f_op` (Linux `struct file.f_op`) — the `file_operations` vtable
     /// SNAPSHOTTED from `inode->i_fop` at open. The data path

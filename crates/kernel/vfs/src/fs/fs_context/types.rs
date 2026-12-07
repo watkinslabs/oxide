@@ -1,7 +1,6 @@
 extern crate alloc;
 
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::types::VfsError;
@@ -58,7 +57,7 @@ impl PartialEq for FsValue {
         match (self, other) {
             (FsValue::Flag, FsValue::Flag) => true,
             (FsValue::String(a), FsValue::String(b)) => a == b,
-            (FsValue::File { fd: a, file: fa }, FsValue::File { fd: b, file: fb }) => a == b && Arc::ptr_eq(fa, fb),
+            (FsValue::File { fd: a, file: fa }, FsValue::File { fd: b, file: fb }) => a == b && crate::FileRef::ptr_eq(fa, fb),
             (FsValue::Filename { path: pa, dirfd: da, empty: ea }, FsValue::Filename { path: pb, dirfd: db, empty: eb }) => pa == pb && da == db && ea == eb,
             (FsValue::Blob(a), FsValue::Blob(b)) => a == b,
             _ => false,

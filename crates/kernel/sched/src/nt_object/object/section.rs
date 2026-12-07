@@ -108,9 +108,10 @@ impl NtSection {
     /// shared-memory object it maps). # C: O(1)
     pub fn view_file(&self) -> Option<vmm::VmaFileRef> {
         match (&self.image_map, &self.memory) {
-            (Some(map), _) => Some(super::super::image_map::view_file(self.file_share.clone().map(|claim| claim as vmm::VmaFileRef), map)),
-            (None, Some(memory)) => Some(Arc::new(memory.owner()) as vmm::VmaFileRef),
-            (None, None) => self.file_share.clone().map(|claim| claim as vmm::VmaFileRef),
+            (Some(map), _) => Some(super::super::image_map::view_file(
+                self.file_share.clone().map(vmm::VmaFileRef::shared), map)),
+            (None, Some(memory)) => Some(vmm::VmaFileRef::shared(Arc::new(memory.owner()))),
+            (None, None) => self.file_share.clone().map(vmm::VmaFileRef::shared),
         }
     }
     /// An image section's mapping record. # C: O(1)

@@ -71,7 +71,7 @@ fn concurrent_writes_do_not_interleave_pos() {
     let f = file_for(&rec);
     let mut hs = Vec::new();
     for _ in 0..N {
-        let f = Arc::clone(&f);
+        let f = f.clone();
         hs.push(thread::spawn(move || { f.write(&[0u8; L]).unwrap(); }));
     }
     for h in hs { h.join().unwrap(); }
@@ -91,7 +91,7 @@ fn concurrent_reads_do_not_interleave_pos() {
     let f = file_for(&rec);
     let mut hs = Vec::new();
     for _ in 0..N {
-        let f = Arc::clone(&f);
+        let f = f.clone();
         hs.push(thread::spawn(move || { let mut b = [0u8; L]; f.read(&mut b).unwrap(); }));
     }
     for h in hs { h.join().unwrap(); }
@@ -125,7 +125,7 @@ fn non_seekable_skips_pos_lock() {
     let f = file_for(&rec);
     let mut hs = Vec::new();
     for _ in 0..N {
-        let f = Arc::clone(&f);
+        let f = f.clone();
         hs.push(thread::spawn(move || { f.write(&[0u8; L]).unwrap(); }));
     }
     for h in hs { h.join().unwrap(); }

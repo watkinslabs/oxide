@@ -38,7 +38,7 @@ fn each_command_maps_to_distinct_typed_value() {
     assert_eq!(FsParameter::flag("ro").value, FsValue::Flag);
     assert_eq!(FsParameter::string("size", "64m").value, FsValue::String("64m".to_string()));
     let f = auxfile();
-    assert_eq!(FsParameter::fd("fd", 7, Arc::clone(&f)).value, FsValue::File { fd: 7, file: f });
+    assert_eq!(FsParameter::fd("fd", 7, f.clone()).value, FsValue::File { fd: 7, file: f });
     assert_eq!(FsParameter::path("upperdir", "/a").value,
         FsValue::Filename { path: "/a".to_string(), dirfd: AT_FDCWD, empty: false });
     assert_eq!(FsParameter::path_empty("dir", "").value,
@@ -55,13 +55,13 @@ fn typed_accessors_round_trip_and_reject_wrong_type() {
     assert_eq!(s.as_blob(), None);
 
     let file = auxfile();
-    let f = FsParameter::fd("k", 11, Arc::clone(&file));
+    let f = FsParameter::fd("k", 11, file.clone());
     assert_eq!(f.as_fd(), Some(11));
     assert_eq!(f.as_str(), None);
     // `param->file` travels with `param->dirfd`: the fd-typed parameter carries
     // the PINNED description, so a filesystem that wants the file (e.g. a
     // FUSE or autofs-style backend) never re-looks-up the fd.
-    assert!(Arc::ptr_eq(f.as_file().expect("fd param carries its file"), &file));
+    assert!(vfs::FileRef::ptr_eq(f.as_file().expect("fd param carries its file"), &file));
     assert!(s.as_file().is_none());
 
     let p = FsParameter::path_empty("k", "/mnt");

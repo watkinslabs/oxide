@@ -23,7 +23,7 @@ fn an_injection_installs_where_the_request_says_and_replaces_what_is_there() {
     // Chosen number, over an occupied slot.
     let replacement = file();
     assert_eq!(fdt.replace_fd(0, replacement.clone(), vfs::OpenFlags::O_CLOEXEC, 8), Ok(0));
-    assert!(Arc::ptr_eq(&fdt.get(0).unwrap(), &replacement));
+    assert!(vfs::FileRef::ptr_eq(&fdt.get(0).unwrap(), &replacement));
     assert_eq!(fdt.cloexec(0), Ok(true));
     // Unchosen: the lowest free number.
     assert_eq!(fdt.install_limit(file(), vfs::OpenFlags::empty(), 8), Ok(1));

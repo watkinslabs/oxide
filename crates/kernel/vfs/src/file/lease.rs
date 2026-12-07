@@ -58,10 +58,10 @@ static DNOTIFY_WATCHERS: Spinlock<Vec<super::WeakFile>, NotifyReg> = Spinlock::n
 /// `F_SETLEASE` after `File::set_lease` records a non-`F_UNLCK` type. # C: O(N)
 pub fn lease_register(file: &super::FileRef) {
     let mut l = LEASE_HOLDERS.lock();
-    let p = Arc::as_ptr(file);
+    let p = super::FileRef::as_ptr(file);
     l.retain(|w| w.upgrade().is_some());
-    if !l.iter().any(|w| w.upgrade().is_some_and(|f| Arc::as_ptr(&f) == p)) {
-        l.push(Arc::downgrade(file));
+    if !l.iter().any(|w| w.upgrade().is_some_and(|f| super::FileRef::as_ptr(&f) == p)) {
+        l.push(super::FileRef::downgrade(file));
     }
     LEASE_COUNT.store(l.len(), Ordering::Release);
 }
@@ -105,10 +105,10 @@ pub fn lease_conflict(inode: &InodeRef, breaker_flavour: i32, breaker_writes: bo
 /// lease may be added while a break is outstanding. # C: O(N) leased fds
 pub fn add_lease_conflict(file: &super::FileRef, ty: i32) -> bool {
     if LEASE_COUNT.load(Ordering::Acquire) == 0 { return false; }
-    let p = Arc::as_ptr(file);
+    let p = super::FileRef::as_ptr(file);
     let l = LEASE_HOLDERS.lock();
     l.iter().filter_map(|w| w.upgrade())
-        .filter(|f| Arc::as_ptr(f) != p && Arc::ptr_eq(&f.inode, &file.inode))
+        .filter(|f| super::FileRef::as_ptr(f) != p && Arc::ptr_eq(&f.inode, &file.inode))
         .any(|f| policy::add_lease_conflicts_with_holder(ty, f.lease_word()))
 }
 
@@ -157,10 +157,10 @@ pub fn lease_force_break(inode: &InodeRef, breaker_flavour: i32, breaker_writes:
 /// `dnotify_struct`). Idempotent; called when a non-zero mask is armed. # C: O(N)
 pub fn dnotify_register(file: &super::FileRef) {
     let mut l = DNOTIFY_WATCHERS.lock();
-    let p = Arc::as_ptr(file);
+    let p = super::FileRef::as_ptr(file);
     l.retain(|w| w.upgrade().is_some());
-    if !l.iter().any(|w| w.upgrade().is_some_and(|f| Arc::as_ptr(&f) == p)) {
-        l.push(Arc::downgrade(file));
+    if !l.iter().any(|w| w.upgrade().is_some_and(|f| super::FileRef::as_ptr(&f) == p)) {
+        l.push(super::FileRef::downgrade(file));
     }
     DNOTIFY_COUNT.store(l.len(), Ordering::Release);
 }

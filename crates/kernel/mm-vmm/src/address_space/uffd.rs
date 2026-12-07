@@ -97,7 +97,7 @@ impl UffdVma {
             _ => false,
         };
         let same_file = match (&self.vm_file, &live.vm_file) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (Some(a), Some(b)) => crate::vma::VmaFileRef::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
@@ -320,7 +320,7 @@ fn project(v: &crate::vma::Vma) -> UffdVma {
         modes: v.flags & VmaFlags::UFFD_MASK,
         ctx: v.uffd.clone(),
         file,
-        vm_file: v.vm_file.as_ref().map(Arc::clone),
+        vm_file: v.vm_file.clone(),
         anon_vma: v.anon_vma.as_ref().map(Arc::clone),
     }
 }

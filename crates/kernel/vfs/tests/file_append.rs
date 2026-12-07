@@ -116,7 +116,7 @@ fn concurrent_appends_do_not_overwrite() {
     let f = append_file(&ino, OpenFlags::O_WRONLY);
     let mut hs = Vec::new();
     for _ in 0..N {
-        let f = Arc::clone(&f);
+        let f = f.clone();
         hs.push(thread::spawn(move || { f.write(&[0xAB; L]).unwrap(); }));
     }
     for h in hs { h.join().unwrap(); }
