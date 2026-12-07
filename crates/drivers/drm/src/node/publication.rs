@@ -192,7 +192,7 @@ pub(super) fn make_card_inode(card_id: u32) -> vfs::InodeRef {
 /// Per-card epoll subscriber set, shared between the card inode and the event
 /// queue that wakes it. The inode adopts this exact `Arc` (`poll_subs_arc`, the
 /// same arrangement `/dev/fuse` uses) so a waiter subscribes to the object
-/// `crtc::queue_flip_event` notifies — a second set would leave every poller
+/// `crtc::send_event` notifies — a second set would leave every poller
 /// registered on something nothing ever wakes.
 /// # C: O(cards)
 pub(crate) fn card_poll_subs(card_id: u32) -> Arc<vfs::PollSubscribers> {
@@ -394,7 +394,8 @@ mod tests {
         // Linux `drm_read` never returns 0 on an EMPTY queue: `-EAGAIN` for
         // O_NONBLOCK, otherwise it sleeps on `event_wait`. 0 would be EOF.
         assert_eq!(owner.read(&mut buf), Err(vfs::VfsError::Eagain));
-        crate::crtc::queue_flip_event(CARD, file_token(&owner), 7, 0xfeed_beef);
+        crate::crtc::send_event(CARD, file_token(&owner), crate::vblank::state::build(
+            crate::vblank::state::Kind::Flip { crtc_id: 7, user_data: 0xfeed_beef }, 0, 0));
 
         assert_eq!(owner.poll(), vfs::POLL_IN | vfs::POLL_OUT);
         assert_eq!(owner_dup.poll(), vfs::POLL_IN | vfs::POLL_OUT);

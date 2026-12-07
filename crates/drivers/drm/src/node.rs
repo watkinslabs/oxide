@@ -489,6 +489,7 @@ pub fn handle_drm_ioctl(file: &File, req: u64, arg: u64) -> Option<i64> {
             crate::syncobj::Caller { card_id, token }, req, arg, user_size)),
         DRM_IOCTL_PRIME_HANDLE_TO_FD => Some(prime::handle_to_fd(card_id, token, arg)),
         DRM_IOCTL_PRIME_FD_TO_HANDLE => Some(prime::fd_to_handle(driver, card_id, token, arg)),
+        r if crate::vblank::is_vblank_ioctl(r) => Some(crate::vblank::ioctl(card_id, driver.as_ref(), token, req, arg)),
         r if virtgpu::is_virtgpu_ioctl(r) => Some(virtgpu::ioctl(driver, req, arg, card_id, token, user_size)),
         _ => Some(-(Errno::Enotty.as_i32() as i64)),
     }
