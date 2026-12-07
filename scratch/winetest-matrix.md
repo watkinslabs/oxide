@@ -244,3 +244,14 @@ B3991 (KI-1868/1869) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,ke
 | ntdll:pipe, kernel32:pipe | crash | crash | KI-1872 |
 | ntdll:change, kernel32:change | 4 / 7 | 4 / 6 | KI-1872 |
 | kernel32:mailslot | 82 | 82 | KI-1900 |
+
+## 10
+
+B3994 (KI-1870) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, two boots, 2026-12-06; before = B3991 run. Logs `/home/nd/oxide/lane-scratch/B3994/run/oxide/logs` (boot 2), `/home/nd/oxide/lane-scratch/B3994/run-boot1/oxide/logs` (boot 1). Every other ntdll/kernel32 unit exit code unchanged.
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:virtual | 27 / crash | 3 / crash (placeholders, then memset on the unallocated region) | KI-1912 |
+| kernel32:virtual | 3146 / crash | 3088 / crash at virtual.c:431 (NOACCESS commit cannot be reprotected) | KI-1910, KI-1911, KI-1914, KI-1386 |
+| kernel32:fiber | 0 / crash | 0 / pass (32985 checks) | KI-1870 |
+| kernel32:heap | 0 / exit 0 at heap.c:1655 | unchanged | KI-1913 |
