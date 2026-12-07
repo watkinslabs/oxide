@@ -47,6 +47,8 @@ UNITS = ENV.get("WINETEST_UNITS", "")
 # `module:unit,...` whose passing checks also print, locating a crash between
 # two checks; the units' own deadlines still apply.
 REPORT_SUCCESS = ENV.get("WINETEST_REPORT_SUCCESS", "")
+# Debug-channel specification every guest unit runs with (stock runs stay quiet).
+WINEDEBUG = ENV.get("WINETEST_WINEDEBUG", "-all")
 SMP = ENV.get("WINETEST_SMP", "4")
 MEM = ENV.get("WINETEST_MEM", "6G")
 SESSION_WAIT = int(ENV.get("WINETEST_SESSION_WAIT", "300"))
@@ -191,7 +193,7 @@ def oxide(units_tsv):
     shutil.copy(units_tsv, share / "units.tsv")
     for s in ("guest-run.sh", "guest-module.sh"):
         shutil.copy(ROOT / "tools/winetest" / s, share / s)
-    (share / "guest-config.sh").write_text(f"T={UNIT_TIMEOUT}\nP={PARALLEL}\nSESSION_WAIT={SESSION_WAIT}\nR={REPORT_SUCCESS}\n")
+    (share / "guest-config.sh").write_text(f"T={UNIT_TIMEOUT}\nP={PARALLEL}\nSESSION_WAIT={SESSION_WAIT}\nR={REPORT_SUCCESS}\nD='{WINEDEBUG}'\n")
     (share / "deadlines.tsv").write_text(deadlines_text())
     os.chmod(share, 0o777)
     os.chmod(share / "out", 0o777)
