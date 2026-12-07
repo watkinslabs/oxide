@@ -24,13 +24,19 @@ pub fn tick_is_qs(from_user: bool, count: u32) -> bool {
     from_user || count == HARDIRQ_OFFSET
 }
 
-/// Accounting-tick hook: record the interrupted context.
+/// Accounting-tick hook: record the interrupted context and report a QS
+/// when it was quiescent.
 /// # C: O(1)
 /// # Ctx: timer hardirq
-pub fn tick(cpu: usize, from_user: bool, count: u32) {
+pub fn tick(cpu: usize, from_user: bool, count: u32) { tick_with(cpu, from_user, count, sync::note_qs) }
+
+/// [`tick`] with the QS reporter supplied (hosted tests observe it).
+/// # C: O(1)
+pub fn tick_with(cpu: usize, from_user: bool, count: u32, note_qs: impl FnOnce()) {
     if let Some(slot) = TICK_CTX.get(cpu) {
         slot.store(if from_user { TICK_FROM_USER } else { 0 } | count, Ordering::Relaxed);
     }
+    if tick_is_qs(from_user, count) { note_qs(); }
 }
 
 /// `cpu`'s last recorded tick context. # C: O(1)

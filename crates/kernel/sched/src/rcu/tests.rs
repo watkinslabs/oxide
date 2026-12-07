@@ -1,4 +1,4 @@
-use super::qs::tick_is_qs;
+use super::qs::{last_tick, tick_is_qs, tick_with, TICK_FROM_USER};
 use super::stall::{StallClock, STALL_FIRST_NS, STALL_REPEAT_NS};
 use crate::preempt::{HARDIRQ_OFFSET, SOFTIRQ_OFFSET};
 
@@ -34,4 +34,15 @@ fn stall_clock_restarts_when_the_period_completes() {
     assert_eq!(c.step(Some(8), STALL_FIRST_NS), None, "a new period is not stalled");
     assert_eq!(c.step(None, 2 * STALL_FIRST_NS), None);
     assert_eq!(c.step(Some(8), 2 * STALL_FIRST_NS), None, "idle between periods resets");
+}
+
+#[test]
+fn accounting_tick_reports_a_qs_for_a_cpu_that_never_switches() {
+    let mut noted = 0;
+    for _ in 0..3 { tick_with(5, true, HARDIRQ_OFFSET + 1, || noted += 1); }
+    assert_eq!(noted, 3, "every user-mode tick is a quiescent state");
+    assert_eq!(last_tick(5), TICK_FROM_USER | (HARDIRQ_OFFSET + 1));
+    tick_with(5, false, HARDIRQ_OFFSET + 1, || noted += 1);
+    assert_eq!(noted, 3, "a preempt-disabled kernel tick is not");
+    assert_eq!(last_tick(5), HARDIRQ_OFFSET + 1);
 }
