@@ -96,7 +96,6 @@ fn report(p: &sync::GpProbe, age: u64) {
                         else { b" last-tick=kernel count=0x" });
         klog::write_hex_u64((tick & !super::qs::TICK_FROM_USER) as u64);
         klog::write_raw(b"\n");
-        crate::diag::nmi::poke_cpu(cpu as u32);
     }
 }
 
