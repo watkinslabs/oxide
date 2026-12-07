@@ -230,11 +230,12 @@ pub(crate) const fn delete_on_close_read_only(may_create: bool, mode: u32) -> bo
 
 /// Handle access `NtSetInformationFile` demands for one information class.
 /// Moving the file pointer needs no right at all: a handle opened for reading
-/// alone seeks with `SetFilePointerEx`. Renaming and disposition are delete
-/// operations; pipe modes are attributes. # C: O(1)
+/// alone seeks with `SetFilePointerEx`. Basic information needs none either:
+/// `SetFileAttributesW` opens with `SYNCHRONIZE` alone. Renaming and
+/// disposition are delete operations; pipe modes are attributes. # C: O(1)
 pub(crate) const fn set_information_access(class: u32) -> u32 {
     match class {
-        SET_INFO_BASIC => SET_ACCESS_WRITE_ATTRIBUTES,
+        SET_INFO_BASIC => 0,
         // Judged per end by `pipe_information_access` once the end is known.
         SET_INFO_PIPE => 0,
         SET_INFO_RENAME | SET_INFO_DISPOSITION | SET_INFO_RENAME_EX | SET_INFO_DISPOSITION_EX => SET_ACCESS_DELETE,
@@ -368,7 +369,7 @@ mod tests {
         const READ_ONLY: u32 = 0x0012_0089;
         assert_eq!(set_information_access(14), 0, "position");
         assert_eq!(READ_ONLY & set_information_access(14), set_information_access(14));
-        assert_eq!(set_information_access(4), 0x0100, "basic");
+        assert_eq!(set_information_access(4), 0, "basic: SetFileAttributesW holds SYNCHRONIZE alone");
         assert_eq!(set_information_access(23), 0, "pipe: judged per end");
         assert_eq!(pipe_information_access(true), 0x0100, "pipe server end");
         assert_eq!(pipe_information_access(false), 0, "pipe client end");
