@@ -306,13 +306,16 @@ pub(crate) fn setsockopt_kernel(file: &vfs::FileRef, level: u64, optname: u64, v
         &sock, net::socket_security::option::Access::Set, level as i32, optname as i32)
     { return errno_from_neterr(error); }
     let int_len = core::mem::size_of::<i32>() as u32;
-    match (level, value) {
-        (SOL_SOCKET, KernelOpt::Int(v)) => super::sol_socket::set_arg(&sock, optname, net::sock_opts::sol_socket::set::Arg::Int(v)),
-        (SOL_SOCKET, KernelOpt::Linger { on, seconds }) =>
+    match value {
+        KernelOpt::Linger { on, seconds } if level == SOL_SOCKET =>
             super::sol_socket::set_arg(&sock, optname, net::sock_opts::sol_socket::set::Arg::Linger { on, seconds }),
-        (IPPROTO_IP, KernelOpt::Int(v)) => super::ip::set_int(&sock, optname, v, int_len),
-        (IPPROTO_IPV6, KernelOpt::Int(v)) => super::ipv6::set_int(&sock, optname, v, int_len),
-        (IPPROTO_TCP, KernelOpt::Int(v)) => super::tcp::set_arg(&sock, optname, net::sock_opts::sol_tcp::set::Arg::Int(v)),
-        _ => -(Errno::Enoprotoopt.as_i32() as i64),
+        KernelOpt::Linger { .. } => -(Errno::Enoprotoopt.as_i32() as i64),
+        KernelOpt::Int(v) => match level {
+            SOL_SOCKET => super::sol_socket::set_arg(&sock, optname, net::sock_opts::sol_socket::set::Arg::Int(v)),
+            IPPROTO_IP => super::ip::set_int(&sock, optname, v, int_len),
+            IPPROTO_IPV6 => super::ipv6::set_int(&sock, optname, v, int_len),
+            IPPROTO_TCP => super::tcp::set_arg(&sock, optname, net::sock_opts::sol_tcp::set::Arg::Int(v)),
+            _ => -(Errno::Enoprotoopt.as_i32() as i64),
+        },
     }
 }

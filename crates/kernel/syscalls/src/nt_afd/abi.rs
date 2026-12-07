@@ -58,18 +58,12 @@ pub const IOCTL_AFD_WINE_SET_SO_SNDTIMEO: u32 = wine_ioc(238);
 pub const IOCTL_AFD_WINE_GET_IP_DONTFRAGMENT: u32 = wine_ioc(242);
 pub const IOCTL_AFD_WINE_SET_IP_DONTFRAGMENT: u32 = wine_ioc(243);
 pub const IOCTL_AFD_WINE_SET_IPV6_V6ONLY: u32 = wine_ioc(280);
-pub const IOCTL_AFD_WINE_GET_IPX_PTYPE: u32 = wine_ioc(281);
-pub const IOCTL_AFD_WINE_SET_IPX_PTYPE: u32 = wine_ioc(282);
-pub const IOCTL_AFD_WINE_GET_IRLMP_ENUMDEVICES: u32 = wine_ioc(283);
 pub const IOCTL_AFD_WINE_GET_SO_CONNECT_TIME: u32 = wine_ioc(292);
 pub const IOCTL_AFD_WINE_GET_SO_EXCLUSIVEADDRUSE: u32 = wine_ioc(297);
 pub const IOCTL_AFD_WINE_SET_SO_EXCLUSIVEADDRUSE: u32 = wine_ioc(298);
 
-/// Whether `code` is a socket-device control code at all. # C: O(1)
-pub fn is_afd_code(code: u32) -> bool {
-    let device = code >> 16;
-    device == FILE_DEVICE_BEEP || device == FILE_DEVICE_NETWORK
-}
+/// Device type of the private control codes.
+pub const AFD_PRIVATE_DEVICE: u32 = FILE_DEVICE_NETWORK;
 
 /// Status carrying a Winsock error the way the object server reports one.
 pub const fn win32_status(error: u32) -> u32 { 0xc001_0000 | error }
@@ -77,15 +71,11 @@ pub const fn win32_status(error: u32) -> u32 { 0xc001_0000 | error }
 /// Windows `MSG_*` receive and send flags.
 pub const WS_MSG_OOB: u32 = 0x0001;
 pub const WS_MSG_PEEK: u32 = 0x0002;
-pub const WS_MSG_WAITALL: u32 = 0x0008;
-pub const WS_MSG_PARTIAL: u32 = 0x8000;
-pub const WS_MSG_TRUNC: u32 = 0x0100;
 pub const WS_MSG_CTRUNC: u32 = 0x0200;
 /// `IOCTL_AFD_RECV` message and receive flags.
 pub const AFD_MSG_NOT_OOB: u32 = 0x0020;
 pub const AFD_MSG_OOB: u32 = 0x0040;
 pub const AFD_MSG_PEEK: u32 = 0x0080;
-pub const AFD_MSG_WAITALL: u32 = 0x4000;
 pub const AFD_RECV_FORCE_ASYNC: u32 = 0x2;
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> { Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?)) }

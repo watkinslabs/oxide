@@ -6,6 +6,7 @@
 //! - state: Windows-side socket state and its readiness/event decisions.
 //! - object: the socket object, its host socket and held operations.
 //! - poll: system-wide `IOCTL_AFD_POLL` requests.
+//! - bound: Winsock address-reuse decisions for TCP binds.
 //! - tests: hosted coverage of the decisions and the poll registry.
 
 pub mod uapi;
@@ -13,6 +14,7 @@ pub mod status;
 mod state;
 mod object;
 pub mod poll;
+pub mod bound;
 
 pub use state::{afd_poll_flag_to_win32, Conn, Queued, SockMessage, SockState, WinAddr};
 /// The last handle to `socket` closed: pending accept and connect requests
@@ -24,6 +26,7 @@ pub fn last_handle_closed(socket: &alloc::sync::Arc<NtSocket>) {
     socket.terminate(&[Queue::Read, Queue::Write, Queue::IfChange], crate::nt_object::STATUS_HANDLES_CLOSED);
     socket.deferred.lock().take();
     socket.watch.lock().take();
+    bound::release(&core::mem::take(&mut *socket.bound.lock()));
 }
 
 pub use object::{Attempt, NtSocket, Queue, SockAsync, SockInner, SockOp, SockQueues, CLOSE_CANCEL_STATUS};

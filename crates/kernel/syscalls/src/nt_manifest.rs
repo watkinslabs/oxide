@@ -121,6 +121,8 @@ mod nt_dos_links;
 mod nt_mount_mgr;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_device_io;
+// Windows socket server (`\Device\Afd` sockets): ABI ungated, server gated.
+mod nt_afd;
 mod nt_condrv_policy;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_condrv;

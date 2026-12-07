@@ -8,7 +8,7 @@
 //! pump retires it after the attempt.
 
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use sync::{Spinlock, TaskList as SockLock};
 use super::state::SockState;
 use super::uapi::STATUS_CANCELLED;
@@ -18,7 +18,14 @@ static NEXT_OP: AtomicU64 = AtomicU64::new(1);
 
 /// Outcome of one attempt of a held operation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Attempt { Pending, Done { status: u32, info: u64 } }
+pub enum Attempt {
+    /// Not ready; stays queued.
+    Pending,
+    /// Retires with this result.
+    Done { status: u32, info: u64 },
+    /// Leaves this socket's queue, still held on another socket's.
+    Detach,
+}
 
 /// The work of one held operation; implemented by the socket I/O owner.
 pub trait SockAsync: Send {
@@ -37,16 +44,26 @@ pub struct SockOp {
     pub deadline_ns: u64,
     pub deadline_status: u32,
     cancelled: AtomicU32,
+    retired: AtomicBool,
     body: Spinlock<Option<Box<dyn SockAsync>>, SockLock>,
 }
 
 impl SockOp {
     pub fn new(owner: IoOwner, deadline_ns: u64, deadline_status: u32, body: Box<dyn SockAsync>) -> Arc<Self> {
         Arc::new(Self { id: NEXT_OP.fetch_add(1, Ordering::Relaxed), owner, deadline_ns, deadline_status,
-            cancelled: AtomicU32::new(0), body: Spinlock::new(Some(body)) })
+            cancelled: AtomicU32::new(0), retired: AtomicBool::new(false), body: Spinlock::new(Some(body)) })
     }
     /// Take the body for an attempt; `None` once retired or taken. # C: O(1)
     pub fn take(&self) -> Option<Box<dyn SockAsync>> { self.body.lock().take() }
+    /// Take the body to retire it; later takes and attempts see it retired. # C: O(1)
+    pub fn take_to_retire(&self) -> Option<Box<dyn SockAsync>> {
+        let mut body = self.body.lock();
+        let taken = body.take();
+        if taken.is_some() { self.retired.store(true, Ordering::Release); }
+        taken
+    }
+    /// Whether the operation has been retired. # C: O(1)
+    pub fn is_retired(&self) -> bool { self.retired.load(Ordering::Acquire) }
     /// Return the body after an attempt that stays pending. # C: O(1)
     pub fn put_back(&self, body: Box<dyn SockAsync>) { *self.body.lock() = Some(body); }
     /// Status a cancellation asked this operation to end with; 0 none. # C: O(1)
@@ -89,6 +106,14 @@ impl SockQueues {
         list.retain(|op| op.id != id);
         list.len() != before
     }
+    /// Drop retired operations an other socket's retirement left here. # C: O(ops)
+    pub fn purge(&mut self) {
+        for queue in [Queue::Read, Queue::Write, Queue::Accept, Queue::Connect, Queue::AcceptRecv, Queue::IfChange] {
+            self.get_mut(queue).retain(|op| !op.is_retired());
+        }
+    }
+    /// Whether `queue` holds a live operation. # C: O(ops)
+    pub fn has(&self, queue: Queue) -> bool { self.get(queue).iter().any(|op| !op.is_retired()) }
     fn all(&self) -> impl Iterator<Item = (Queue, &Arc<SockOp>)> {
         [Queue::Read, Queue::Write, Queue::Accept, Queue::Connect, Queue::AcceptRecv, Queue::IfChange].into_iter()
             .flat_map(move |queue| self.get(queue).iter().map(move |op| (queue, op)))
@@ -117,8 +142,12 @@ pub struct NtSocket {
     pump: AtomicU8,
     /// Socket a deferred accept hands out next (`IOCTL_AFD_WINE_DEFER`).
     pub deferred: Spinlock<Option<Arc<super::super::NtObject>>, SockLock>,
+    /// A deferred pump is queued and has not started.
+    pub work_queued: AtomicBool,
     /// Host readiness subscription owned by the socket I/O owner.
-    pub watch: Spinlock<Option<Box<dyn Send + Sync>>, SockLock>,
+    pub watch: Spinlock<Option<Box<dyn core::any::Any + Send + Sync>>, SockLock>,
+    /// TCP addresses this socket holds in the reuse registry.
+    pub bound: Spinlock<Vec<super::bound::BoundAddr>, SockLock>,
     /// The poll request this socket's exclusive polls defer to (0: none).
     pub main_poll: AtomicU64,
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
@@ -129,7 +158,7 @@ impl NtSocket {
     pub fn new(options: u32) -> Arc<Self> {
         Arc::new(Self { inner: Spinlock::new(SockInner { st: SockState::new(), q: SockQueues::default() }),
             native: Spinlock::new(None), options: AtomicU32::new(options), pump: AtomicU8::new(PUMP_IDLE),
-            deferred: Spinlock::new(None), watch: Spinlock::new(None), main_poll: AtomicU64::new(0),
+            deferred: Spinlock::new(None), work_queued: AtomicBool::new(false), watch: Spinlock::new(None), bound: Spinlock::new(Vec::new()), main_poll: AtomicU64::new(0),
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] waiters: crate::live::WaitList::new() })
     }
 
@@ -155,6 +184,9 @@ impl NtSocket {
         self.pump.store(PUMP_RUNNING, Ordering::Release);
         true
     }
+
+    /// Remove `op` from `queue` without retiring it. # C: O(ops)
+    pub fn detach(&self, queue: Queue, op: &SockOp) { self.inner.lock().q.remove(queue, op.id); }
 
     /// Queue `op` on `queue`. # C: O(1)
     pub fn queue(&self, queue: Queue, op: Arc<SockOp>) { self.inner.lock().q.get_mut(queue).push_back(op); }
@@ -187,14 +219,54 @@ impl NtSocket {
         any
     }
 
+    /// Retire `op` whose body the caller took for an attempt that finished
+    /// (or that a cancellation marked meanwhile): it leaves `queue`, reports
+    /// `status`/`info`, and blocked issuers wake. # C: O(ops)
+    pub fn finish_op(&self, queue: Queue, op: &SockOp, body: Box<dyn SockAsync>, status: u32, info: u64) {
+        op.retired.store(true, Ordering::Release);
+        self.inner.lock().q.remove(queue, op.id);
+        body.finish(status, info);
+        #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] self.waiters.wake_all();
+    }
+
     /// Mark each operation and finish those not being attempted. # C: O(ops)
     fn retire(&self, held: Vec<(Queue, Arc<SockOp>)>, status: u32) {
         for (queue, op) in held {
             op.request_cancel(status);
-            let Some(body) = op.take() else { continue };
+            let Some(body) = op.take_to_retire() else { continue };
             self.inner.lock().q.remove(queue, op.id);
             body.finish(op.cancel_status(), 0);
             #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] self.waiters.wake_all();
+        }
+    }
+}
+
+impl Drop for NtSocket {
+    fn drop(&mut self) { super::bound::release(&core::mem::take(&mut *self.bound.lock())); }
+}
+
+#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+impl NtSocket {
+    /// Block until `done` holds, until `deadline_ns` (0: never) passes, or,
+    /// when `apc` is given, until a user APC is queued; only a fatal signal
+    /// otherwise ends the wait. Retirement wakes `waiters`. # Sleeps: yes
+    /// # Safety: process context holding no socket lock.
+    pub unsafe fn wait_retired(&self, mut done: impl FnMut() -> bool, apc: Option<&crate::nt_apc::Queue>,
+                               deadline_ns: u64) -> crate::nt_object::NtPipeRetirement {
+        use crate::nt_object::NtPipeRetirement as Retirement;
+        let mut alerted = false;
+        // SAFETY: the caller is process context holding no socket lock;
+        // retirement wakes `waiters` after its locks are released.
+        let outcome = unsafe { crate::live::wait_event(&self.waiters, crate::WaitState::Killable, deadline_ns, timekeeper::monotonic_ns, || {
+            if done() { return true; }
+            alerted = apc.is_some_and(|queue| queue.alertable_pending(timekeeper::monotonic_ns()));
+            alerted
+        }) };
+        match outcome {
+            crate::WaitOutcome::Ready if alerted && !done() => Retirement::UserApc,
+            crate::WaitOutcome::Ready => Retirement::Retired,
+            crate::WaitOutcome::TimedOut => Retirement::TimedOut,
+            crate::WaitOutcome::Interrupted => Retirement::Killed,
         }
     }
 }

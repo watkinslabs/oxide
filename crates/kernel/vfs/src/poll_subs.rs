@@ -14,7 +14,7 @@
 extern crate alloc;
 use alloc::sync::Weak;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList as PollLockClass};
 
 /// Wait-queue state can be entered from a device wake callback. Linux protects
@@ -86,6 +86,12 @@ pub struct Subscription {
 /// site that emits one of these wakes every subscriber even if none
 /// asked for it.
 const ALWAYS_WAKE: u32 = crate::inode::POLL_ERR | crate::inode::POLL_HUP;
+
+static NEXT_SUBSCRIBER_ID: AtomicU32 = AtomicU32::new(1);
+
+/// A subscriber id no other live subscription uses: every subscriber of
+/// every source draws from this one counter. # C: O(1)
+pub fn next_subscriber_id() -> u32 { NEXT_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed) }
 
 /// Per-Inode subscriber list. Held in Spinlock so concurrent
 /// epoll_ctl + event-emit can race safely (UP single-CPU today;

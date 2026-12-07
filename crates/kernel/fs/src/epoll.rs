@@ -506,8 +506,6 @@ pub fn install_epoll_broadcast() {
 }
 
 static NEXT_EPOLL_ID: AtomicU32 = AtomicU32::new(0);
-/// Monotonic per-epitem subscription id source (see `EpItem::sub_id`).
-pub(super) static NEXT_SUB_ID: AtomicU32 = AtomicU32::new(1);
 
 /// `make_epoll_inode()` — a CharDev pseudo-inode; registered in the global
 /// table so epoll_ctl/wait reach its state by id. # C: O(1)

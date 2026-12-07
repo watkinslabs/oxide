@@ -3,7 +3,7 @@
 
 use super::state::*;
 use super::uapi::*;
-use super::status::{ntstatus, wsa_error};
+use super::status::{client_ntstatus, ntstatus, wsa_error};
 use syscall::errno::Errno;
 use vfs::{POLL_ERR, POLL_HUP, POLL_IN, POLL_OUT, POLL_PRI};
 
@@ -178,4 +178,7 @@ fn errno_maps() {
     assert_eq!(wsa_error(Errno::Einprogress as i32), WSAEWOULDBLOCK);
     assert_eq!(wsa_error(Errno::Enoent as i32), WSAEFAULT);
     assert_eq!(wsa_error(0), 0);
+    assert_eq!(client_ntstatus(Errno::Eaddrnotavail as i32), STATUS_INVALID_PARAMETER);
+    assert_eq!(client_ntstatus(Errno::Edestaddrreq as i32), STATUS_INVALID_CONNECTION);
+    assert_eq!(client_ntstatus(Errno::Econnreset as i32), STATUS_CONNECTION_RESET);
 }

@@ -37,6 +37,18 @@ pub fn ntstatus(errno: i32) -> u32 {
     }
 }
 
+/// NTSTATUS for host `errno` as the data path and the pass-through options
+/// report it: a missing destination is an invalid connection, an
+/// unavailable address an invalid parameter. # C: O(1)
+pub fn client_ntstatus(errno: i32) -> u32 {
+    match errno {
+        x if x == e(Errno::Edestaddrreq) => STATUS_INVALID_CONNECTION,
+        x if x == e(Errno::Eaddrnotavail) => STATUS_INVALID_PARAMETER,
+        x if x == e(Errno::Enodev) => STATUS_UNSUCCESSFUL,
+        x => ntstatus(x),
+    }
+}
+
 /// Winsock error for host `errno`; an unmapped error is `WSAEFAULT`. # C: O(1)
 pub fn wsa_error(errno: i32) -> u32 {
     match errno {

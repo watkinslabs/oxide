@@ -132,3 +132,39 @@ fn poll_cancel_matches_issuer_and_scope() {
     assert!(poll::cancel(&a, IoCancel::Process { pid: 1, io_status: None }, STATUS_CANCELLED));
     assert_eq!(*out.lock(), Some((STATUS_CANCELLED, Vec::new())));
 }
+
+fn v4(port: u16, addr: [u8; 4]) -> super::bound::BoundAddr {
+    let mut bytes = [0u8; 16];
+    bytes[..4].copy_from_slice(&addr);
+    super::bound::BoundAddr { v6: false, port, addr: bytes }
+}
+
+#[test]
+fn tcp_bind_conflicts_follow_reuse_and_exclusive_rules() {
+    use super::bound::{check, register, release};
+    let a = v4(40001, [127, 0, 0, 1]);
+    assert_eq!(check(&a, false, false, true), None);
+    let held = register(&a, false, false, true);
+    assert_eq!(check(&a, false, false, true), Some(STATUS_SHARING_VIOLATION));
+    assert_eq!(check(&a, false, true, true), Some(STATUS_ACCESS_DENIED), "reuse cannot share an exclusive bind");
+    assert_eq!(check(&v4(40001, [10, 0, 0, 1]), false, false, true), None, "another address of the port is free");
+    assert_eq!(check(&v4(40001, [0; 4]), true, false, true), Some(STATUS_SHARING_VIOLATION), "an exclusive any-address bind covers the port");
+    release(&held);
+    assert_eq!(check(&a, false, false, true), None);
+    let shared = register(&a, false, true, true);
+    assert_eq!(check(&a, false, true, true), None, "two reuse binds share");
+    release(&shared);
+}
+
+#[test]
+fn dual_stack_bind_claims_the_mapped_ipv4_address() {
+    use super::bound::{check, register, release, BoundAddr};
+    let mut mapped = [0u8; 16];
+    mapped[10] = 0xff; mapped[11] = 0xff; mapped[12..].copy_from_slice(&[127, 0, 0, 2]);
+    let v6 = BoundAddr { v6: true, port: 40002, addr: mapped };
+    let held = register(&v6, false, false, false);
+    assert_eq!(held.len(), 2);
+    assert_eq!(check(&v4(40002, [127, 0, 0, 2]), false, false, true), Some(STATUS_SHARING_VIOLATION));
+    release(&held);
+    assert_eq!(check(&v4(40002, [127, 0, 0, 2]), false, false, true), None);
+}

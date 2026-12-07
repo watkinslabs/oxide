@@ -29,8 +29,6 @@ impl UnixAddr {
     /// The port in network order bytes. # C: O(1)
     pub fn port(&self) -> u16 { u16::from_be_bytes([self.bytes[2], self.bytes[3]]) }
     pub fn set_port(&mut self, port: u16) { self.bytes[2..4].copy_from_slice(&port.to_be_bytes()); }
-    pub fn scope_id(&self) -> u32 { u32::from_ne_bytes(self.bytes[24..28].try_into().unwrap_or([0; 4])) }
-    pub fn set_scope_id(&mut self, scope: u32) { self.bytes[24..28].copy_from_slice(&scope.to_ne_bytes()); }
 }
 
 /// Host address for Windows address `win` (`sockaddr_to_unix`); `None` for
@@ -99,4 +97,35 @@ pub fn any_addr(ws_family: u16) -> Option<UnixAddr> {
     out.bytes[..2].copy_from_slice(&(family as u16).to_ne_bytes());
     out.len = len;
     Some(out)
+}
+
+/// `sizeof(INTERFACE_INFO)`: flags, then address, broadcast address and
+/// netmask, each a 24-byte `sockaddr_gen`.
+pub const INTERFACE_INFO_BYTES: usize = 76;
+const SOCKADDR_GEN_BYTES: usize = 24;
+/// Windows `IFF_*` interface flags.
+pub const WS_IFF_UP: u32 = 0x01;
+pub const WS_IFF_BROADCAST: u32 = 0x02;
+pub const WS_IFF_LOOPBACK: u32 = 0x04;
+pub const WS_IFF_POINTTOPOINT: u32 = 0x08;
+pub const WS_IFF_MULTICAST: u32 = 0x10;
+
+/// One `INTERFACE_INFO` for IPv4 address `addr` with netmask `mask`
+/// (network order) and Windows flags `flags`; the broadcast address is
+/// filled only for a broadcast interface. # C: O(1)
+pub fn interface_info(flags: u32, addr: [u8; 4], mask: [u8; 4]) -> [u8; INTERFACE_INFO_BYTES] {
+    let mut out = [0u8; INTERFACE_INFO_BYTES];
+    out[..4].copy_from_slice(&flags.to_le_bytes());
+    let mut put = |slot: usize, ip: [u8; 4]| {
+        let at = 4 + slot * SOCKADDR_GEN_BYTES;
+        out[at..at + 2].copy_from_slice(&WS_AF_INET.to_le_bytes());
+        out[at + 4..at + 8].copy_from_slice(&ip);
+    };
+    put(0, addr);
+    if flags & WS_IFF_BROADCAST != 0 {
+        let bcast = core::array::from_fn(|i| addr[i] | !mask[i]);
+        put(1, bcast);
+    }
+    put(2, mask);
+    out
 }

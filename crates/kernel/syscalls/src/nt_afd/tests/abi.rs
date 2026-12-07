@@ -17,8 +17,7 @@ fn control_codes() {
     assert_eq!(IOCTL_AFD_GET_EVENTS, 0x0001_208b);
     assert_eq!(IOCTL_AFD_WINE_CREATE, 0x0012_0320);
     assert_eq!(IOCTL_AFD_WINE_SET_SO_EXCLUSIVEADDRUSE, 0x0012_04a8);
-    assert!(is_afd_code(IOCTL_AFD_WINE_FIONBIO) && is_afd_code(IOCTL_AFD_BIND));
-    assert!(!is_afd_code(0x0009_0000));
+    assert_eq!(IOCTL_AFD_WINE_FIONBIO >> 16, AFD_PRIVATE_DEVICE);
 }
 
 #[test]
@@ -71,7 +70,7 @@ fn ipv6_address_changes_only_family() {
     win[8..24].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
     win[24..28].copy_from_slice(&3u32.to_le_bytes());
     let unix = win_to_unix(&win).unwrap();
-    assert_eq!((unix.family(), unix.port(), unix.scope_id()), (net::socket_args::AF_INET6 as u16, 443, 3));
+    assert_eq!((unix.family(), unix.port(), &unix.bytes[24..28]), (net::socket_args::AF_INET6 as u16, 443, &3u32.to_le_bytes()[..]));
     assert_eq!(unix_to_win(unix.as_bytes(), 28).unwrap(), win);
     assert_eq!(win_to_unix(&win[..27]), None);
 }
@@ -170,4 +169,17 @@ fn events_record() {
     let out = encode_events(AFD_POLL_HUP, &status);
     assert_eq!(out.len(), GET_EVENTS_BYTES);
     assert_eq!(&out[16..20], &STATUS_CONNECTION_RESET.to_le_bytes());
+}
+
+#[test]
+fn interface_info_record() {
+    let rec = interface_info(WS_IFF_UP | WS_IFF_BROADCAST, [192, 168, 1, 5], [255, 255, 255, 0]);
+    assert_eq!(rec.len(), INTERFACE_INFO_BYTES);
+    assert_eq!(&rec[..4], &(WS_IFF_UP | WS_IFF_BROADCAST).to_le_bytes());
+    assert_eq!(&rec[4..6], &2u16.to_le_bytes());
+    assert_eq!(&rec[8..12], &[192, 168, 1, 5]);
+    assert_eq!(&rec[32..36], &[192, 168, 1, 255], "broadcast = addr | ~mask");
+    assert_eq!(&rec[56..60], &[255, 255, 255, 0]);
+    let lo = interface_info(WS_IFF_UP | WS_IFF_LOOPBACK, [127, 0, 0, 1], [255, 0, 0, 0]);
+    assert_eq!(&lo[28..52], &[0u8; 24][..], "no broadcast address without the flag");
 }
