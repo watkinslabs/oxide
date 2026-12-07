@@ -13,6 +13,8 @@ use crate::tcp_hdr::flags;
 pub(crate) struct RecvSnapshot {
     pub(crate) bytes: Vec<u8>,
     pub(crate) take: usize,
+    /// An out-of-line urgent byte stepped over ahead of `bytes` (0 or 1).
+    pub(crate) skip: usize,
 }
 
 impl TcpConn {
@@ -169,16 +171,30 @@ impl TcpConn {
     pub(crate) fn snapshot_recv_with_offset_oob(&self, max: usize, offset: usize,
         inline: bool) -> Option<RecvSnapshot>
     {
-        let mut limit = self.recv_buf.len;
-        if !inline {
-            if let Some((seq, _)) = self.urgent {
-                let mark = seq.wrapping_sub(self.rcv_read_seq) as usize;
-                if mark < limit { limit = mark; }
-            }
+        let (skip, limit) = self.urgent_window(offset, inline);
+        let start = offset + skip;
+        if start >= limit { return None; }
+        let take = core::cmp::min(max, limit - start);
+        Some(RecvSnapshot { bytes: self.recv_buf.bytes(start, take), take, skip })
+    }
+
+    /// Where a normal read from `offset` may run with urgent data out of
+    /// line: it stops before a later mark, and a read standing at the mark
+    /// steps over the urgent byte (`skip`) to the data behind it. Returns
+    /// `(skip, limit)`. # C: O(1)
+    fn urgent_window(&self, offset: usize, inline: bool) -> (usize, usize) {
+        let len = self.recv_buf.len;
+        if inline { return (0, len); }
+        let Some((seq, _)) = self.urgent else { return (0, len) };
+        let mark = seq.wrapping_sub(self.rcv_read_seq) as usize;
+        if mark == offset && mark < len { (1, len) } else if mark > offset && mark < len { (0, mark) } else { (0, len) }
+    }
+
+    /// Retire the urgent byte once the stream read position passed it. # C: O(1)
+    fn retire_passed_urgent(&mut self) {
+        if let Some((seq, _)) = self.urgent {
+            if (seq.wrapping_sub(self.rcv_read_seq) as i32) < 0 { self.urgent = None; }
         }
-        if offset >= limit { return None; }
-        let take = core::cmp::min(max, limit - offset);
-        Some(RecvSnapshot { bytes: self.recv_buf.bytes(offset, take), take })
     }
 
     /// Commit bytes from a previously captured receive snapshot. Packet
@@ -186,20 +202,15 @@ impl TcpConn {
     /// reader can consume the prefix while `TcpEntry::recv_gate` is held.
     /// # C: O(1)
     pub(crate) fn commit_recv_snapshot(&mut self, snapshot: &RecvSnapshot,
-        commit: usize, peek: bool, inline: bool)
+        commit: usize, peek: bool)
     {
         if peek { return; }
         let consumed = core::cmp::min(commit, snapshot.take);
+        let consumed = if consumed != 0 { consumed + snapshot.skip } else { 0 };
         self.recv_buf.consume(consumed);
         self.rcv_read_seq = self.rcv_read_seq.wrapping_add(consumed as u32);
         if consumed != 0 { self.note_rcv_space_at(crate::tcp_conn::ka_now_ns()); }
-        if inline {
-            if let Some((seq, _)) = self.urgent {
-                if (seq.wrapping_sub(self.rcv_read_seq) as i32) < 0 {
-                    self.urgent = None;
-                }
-            }
-        }
+        self.retire_passed_urgent();
     }
 
     /// Inspect one receive prefix and drain it only after callback success. # C: O(max)
@@ -228,30 +239,9 @@ impl TcpConn {
     pub fn recv_with_offset_oob<R, E>(&mut self, max: usize, peek: bool, offset: usize,
         inline: bool, copy: impl FnOnce(&[u8]) -> Result<(R, usize), E>) -> Result<Option<R>, E>
     {
-        let mut limit = self.recv_buf.len;
-        if !inline {
-            if let Some((seq, _)) = self.urgent {
-                let mark = seq.wrapping_sub(self.rcv_read_seq) as usize;
-                if mark < limit { limit = mark; }
-            }
-        }
-        if offset >= limit { return Ok(None); }
-        let take = core::cmp::min(max, limit - offset);
-        let out = self.recv_buf.bytes(offset, take);
-        let (copied, commit) = copy(&out)?;
-        if !peek {
-            let consumed = core::cmp::min(commit, take);
-            self.recv_buf.consume(consumed);
-            self.rcv_read_seq = self.rcv_read_seq.wrapping_add(consumed as u32);
-            if consumed != 0 { self.note_rcv_space_at(crate::tcp_conn::ka_now_ns()); }
-            if inline {
-                if let Some((seq, _)) = self.urgent {
-                    if (seq.wrapping_sub(self.rcv_read_seq) as i32) < 0 {
-                        self.urgent = None;
-                    }
-                }
-            }
-        }
+        let Some(snapshot) = self.snapshot_recv_with_offset_oob(max, offset, inline) else { return Ok(None) };
+        let (copied, commit) = copy(&snapshot.bytes)?;
+        self.commit_recv_snapshot(&snapshot, commit, peek);
         Ok(Some(copied))
     }
 

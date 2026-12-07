@@ -69,7 +69,7 @@ impl NetStack {
             let (result, commit) = copy(&snapshot.bytes)?;
             {
                 let mut conn = entry.conn.lock();
-                conn.commit_recv_snapshot(&snapshot, commit, peek, inline);
+                conn.commit_recv_snapshot(&snapshot, commit, peek);
             }
             let mut conn = entry.conn.lock();
             let after = conn.current_rcv_window() as u32;
