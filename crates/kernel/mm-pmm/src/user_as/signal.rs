@@ -40,6 +40,7 @@ pub fn force_user_fault_x86(regs: &mut hal_x86_64::PtRegs, cr2: u64,
     let (vec, err, pc) = (regs.vector, regs.error, regs.rip);
     use hal::fault_class::x86_64 as fc;
     if (vec == fc::TRAP_GP || vec == fc::TRAP_NP) && nt_protection_fault(regs) { return true; }
+    if vec == fc::TRAP_PF && nt_gs_base_repaired(regs) { return true; }
     let (arch_cls, addr) = if vec == fc::TRAP_PF { (fc::page_fault_at(err, cr2), cr2) }
                            else { (fc::trap(vec), fc::trap_addr(vec, pc)) };
     let Some(cls) = resolver_signal(failure, arch_cls) else { return true; };
@@ -85,6 +86,34 @@ fn nt_protection_fault(regs: &mut hal_x86_64::PtRegs) -> bool {
             true
         }
     }
+}
+
+/// An unresolved `#PF` of a Windows thread whose GS base no longer names its
+/// TEB, at a `gs:`-prefixed instruction: restore the base and retry instead
+/// of raising (`sched::nt_exception::fault::gs_base`). The saved switch
+/// context is updated with the live register, as `ARCH_SET_GS` does.
+/// # C: O(INSN_BYTES + page faults)
+#[cfg(target_arch = "x86_64")]
+fn nt_gs_base_repaired(regs: &hal_x86_64::PtRegs) -> bool {
+    use sched::nt_exception::fault::{gs_base, protection::INSN_BYTES};
+    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return false; };
+    let teb = task.nt_teb();
+    // SAFETY: fault path at CPL 0; reads the shadow user GS base only.
+    let base = unsafe { hal_x86_64::get_user_gs_base() };
+    let mut insn = [0u8; INSN_BYTES];
+    // SAFETY: `insn` is a live kernel buffer of `INSN_BYTES`; the copy
+    // recovers user faults through the exception table.
+    let len = INSN_BYTES - unsafe { uaccess::raw_copy_from_user(insn.as_mut_ptr(), regs.rip, INSN_BYTES) };
+    if !gs_base::repairs(regs.error, regs.cs == hal_x86_64::USER_CS_SELECTOR, base, teb, &insn[..len]) { return false; }
+    // SAFETY: `teb` is this thread's user TEB address; the shadow GS base is
+    // promoted to the live base by the exit `swapgs`, and the switch context
+    // is single-mutator for the running task.
+    unsafe {
+        hal_x86_64::set_user_gs_base(teb);
+        let ctx: *mut hal_x86_64::ContextX86_64 = task.arch_ctx_ptr();
+        (*ctx).gs_base = teb;
+    }
+    true
 }
 
 /// Handle one trapped user cache operation. Keep the EL0 permission check and

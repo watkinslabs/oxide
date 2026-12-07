@@ -17,11 +17,14 @@
 //   `aarch64`   — ESR_EL1 exception-class + WnR decode.
 //   `protection` — x86-64 user `#GP`/`#NP` decode (software interrupts,
 //                  privileged instructions).
+//   `gs_base`   — x86-64 `gs:` fault retried after restoring the TEB base.
 
 use super::EXCEPTION_RECORD_BYTES;
 
 #[path = "fault/protection.rs"]
 pub mod protection;
+#[path = "fault/gs_base.rs"]
+pub mod gs_base;
 
 /// `EXCEPTION_RECORD` field offsets. Part of the user ABI: the record is
 /// copied verbatim into the dispatcher frame the runtime reads.
