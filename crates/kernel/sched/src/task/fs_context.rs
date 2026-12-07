@@ -1,15 +1,14 @@
 //! Task filesystem-context ownership (`fs_struct` analogue).
 //!
-//! One `FsContext` owns the rendered diagnostic paths and the canonical VFS
-//! root/pwd paths.  Callers receive cloned snapshots only; no raw task path
-//! storage escapes this module.
+//! One `FsContext` owns the canonical VFS root/pwd paths. Readers borrow an
+//! immutable publication under RCU; writers replace the publication and
+//! retire the old path pins after the overlapping readers finish.
 
-use alloc::string::String;
 use alloc::sync::Arc;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use sync::{Spinlock, TaskList as TaskListClass};
+use sync::RcuReadGuard;
 use vfs::VfsPath;
 
 /// `S_IRWXUGO` — the only bits `umask(2)` retains (Linux: `mask & S_IRWXUGO`).
@@ -19,27 +18,25 @@ pub const UMASK_MASK: u32 = 0o777;
 /// Boot/init `fs_struct.umask` before any `umask(2)` call.
 const UMASK_DEFAULT: u32 = 0o022;
 
-/// Owned snapshot of one filesystem context.  The VFS paths retain their
-/// dentry/inode references, so a lookup may use the snapshot after its lock is
-/// released.  Mount lifetime ownership is supplied by the VFS path contract.
+/// Owned snapshot of one filesystem context. The VFS paths retain their
+/// dentry/inode references after the RCU read section ends. Mount lifetime
+/// ownership is supplied by the VFS path contract.
 #[derive(Clone)]
 pub struct FsContextSnapshot {
-    cwd:     String,
     cwd_vfs: Option<VfsPath>,
-    root:    String,
     root_vfs: Option<VfsPath>,
     umask:   u32,
 }
 
 impl FsContextSnapshot {
-    /// Rendered current directory retained for getcwd/proc rendering. # C: O(len)
-    pub fn cwd(&self) -> String { self.cwd.clone() }
+    /// Rendered current directory derived from the canonical VFS path. # C: O(depth)
+    pub fn cwd(&self) -> alloc::string::String { render(&self.cwd_vfs) }
 
     /// Current directory path retained for name resolution. # C: O(1)
     pub fn cwd_vfs(&self) -> Option<VfsPath> { self.cwd_vfs.clone() }
 
-    /// Rendered chroot path retained for diagnostics/proc rendering. # C: O(len)
-    pub fn root(&self) -> String { self.root.clone() }
+    /// Rendered chroot path derived from the canonical VFS path. # C: O(depth)
+    pub fn root(&self) -> alloc::string::String { render(&self.root_vfs) }
 
     /// Chroot path retained for absolute name resolution. # C: O(1)
     pub fn root_vfs(&self) -> Option<VfsPath> { self.root_vfs.clone() }
@@ -48,18 +45,16 @@ impl FsContextSnapshot {
     pub fn umask(&self) -> u32 { self.umask }
 }
 
+#[derive(Clone)]
 struct FsContextState {
-    cwd:     String,
     cwd_vfs: Option<VfsPath>,
-    root:    String,
     root_vfs: Option<VfsPath>,
 }
 
 impl FsContextState {
     fn snapshot(&self, umask: u32) -> FsContextSnapshot {
         FsContextSnapshot {
-            cwd: self.cwd.clone(), cwd_vfs: self.cwd_vfs.clone(),
-            root: self.root.clone(), root_vfs: self.root_vfs.clone(),
+            cwd_vfs: self.cwd_vfs.clone(), root_vfs: self.root_vfs.clone(),
             umask,
         }
     }
@@ -67,10 +62,10 @@ impl FsContextState {
 
 /// Linux-shaped shared filesystem owner (`struct fs_struct`).  Task cloning
 /// either shares this `Arc` for `CLONE_FS` or constructs a new owner from a
-/// snapshot.  The state lock serializes root/pwd replacement with remote
-/// pivot-root repointing and snapshot acquisition.
+/// snapshot. One writer lock serializes immutable root/pwd publications;
+/// readers borrow one coherent publication under RCU.
 pub struct FsContext {
-    state: Spinlock<FsContextState, TaskListClass>,
+    state: super::rcu_owner::RcuOwner<FsContextState>,
     /// Linux `fs_struct.umask`. It lives HERE, not on the task, because
     /// `umask(2)` mutates the shared filesystem owner: every `CLONE_FS`
     /// sibling (which is every thread of a process) observes one mask, and
@@ -90,53 +85,51 @@ impl FsContext {
     /// mounted (Linux's pre-`init_mount_tree` window). # C: O(log N)
     pub fn new() -> Self {
         let root = vfs::mount::root_path_for_ns(vfs::mount::current_ns());
-        Self { state: Spinlock::new(FsContextState {
-            cwd: String::from("/"), cwd_vfs: root.clone(),
-            root: String::from("/"), root_vfs: root,
+        Self { state: super::rcu_owner::RcuOwner::new(FsContextState {
+            cwd_vfs: root.clone(), root_vfs: root,
         }), umask: AtomicU32::new(UMASK_DEFAULT) }
     }
 
     /// Construct an independent filesystem owner from an owned snapshot. # C: O(1)
     pub fn from_snapshot(snapshot: FsContextSnapshot) -> Self {
-        Self { state: Spinlock::new(FsContextState {
-            cwd: snapshot.cwd, cwd_vfs: snapshot.cwd_vfs,
-            root: snapshot.root, root_vfs: snapshot.root_vfs,
+        Self { state: super::rcu_owner::RcuOwner::new(FsContextState {
+            cwd_vfs: snapshot.cwd_vfs, root_vfs: snapshot.root_vfs,
         }), umask: AtomicU32::new(snapshot.umask) }
     }
 
-    /// Clone one coherent root/pwd snapshot while holding the owner lock. # C: O(1)
+    /// Clone one coherent root/pwd RCU publication. # C: O(1)
     pub fn snapshot(&self) -> FsContextSnapshot {
         let umask = self.umask.load(Ordering::Acquire);
-        self.state.lock().snapshot(umask)
+        let guard = sync::rcu_read_lock();
+        self.state.read(&guard).snapshot(umask)
     }
 
-    /// Pin one coherent root/cwd pair without copying either rendered string. # C: O(1)
+    /// Pin one coherent root/cwd pair. # C: O(1)
     pub fn path_pair(&self) -> (Option<VfsPath>, Option<VfsPath>) {
-        let state = self.state.lock();
+        let guard = sync::rcu_read_lock();
+        let state = self.state.read(&guard);
         (state.root_vfs.clone(), state.cwd_vfs.clone())
     }
 
-    /// Pin a distinct root/pwd pair for path rendering. `None` means pwd is
-    /// absent or already names the exact root mount+dentry. # C: O(1)
-    pub fn distinct_path_pair(&self) -> Option<(Option<VfsPath>, VfsPath)> {
-        let state = self.state.lock();
-        let pwd = state.cwd_vfs.as_ref()?;
-        if state.root_vfs.as_ref().is_some_and(|root| {
-            root.mnt_id() == pwd.mnt_id() && Arc::ptr_eq(root.dentry(), pwd.dentry())
-        }) { return None; }
-        Some((state.root_vfs.clone(), pwd.clone()))
+    /// Borrow the coherent root/pwd pair from one RCU publication. # C: O(1)
+    fn with_paths<R>(&self, guard: &RcuReadGuard,
+        f: impl FnOnce(Option<&VfsPath>, Option<&VfsPath>) -> R) -> R {
+        let state = self.state.read(guard);
+        f(state.root_vfs.as_ref(), state.cwd_vfs.as_ref())
     }
 
-    /// Read the live `fs_struct.pwd` path without cloning the diagnostic cwd
-    /// and root strings that a full snapshot carries for proc/getcwd users.
-    /// # C: O(1)
-    pub fn cwd_vfs(&self) -> Option<VfsPath> { self.state.lock().cwd_vfs.clone() }
+    /// Read the live `fs_struct.pwd` path. # C: O(1)
+    pub fn cwd_vfs(&self) -> Option<VfsPath> {
+        let guard = sync::rcu_read_lock();
+        self.state.read(&guard).cwd_vfs.clone()
+    }
 
-    /// Read the live `fs_struct.root` path without cloning diagnostic strings.
-    /// Path lookup uses this Linux `struct path` pair directly on every
-    /// pathname syscall; the rendered root remains owned by the full snapshot
-    /// for proc/getcwd consumers. # C: O(1)
-    pub fn root_vfs(&self) -> Option<VfsPath> { self.state.lock().root_vfs.clone() }
+    /// Read the live `fs_struct.root` path. Path lookup uses this VFS identity
+    /// directly on every pathname syscall. # C: O(1)
+    pub fn root_vfs(&self) -> Option<VfsPath> {
+        let guard = sync::rcu_read_lock();
+        self.state.read(&guard).root_vfs.clone()
+    }
 
     /// `umask(2)`: install `mask & S_IRWXUGO` and return
     /// the PREVIOUS mask. # C: O(1)
@@ -148,63 +141,60 @@ impl FsContext {
     pub fn umask(&self) -> u32 { self.umask.load(Ordering::Acquire) }
 
     /// Replace the current working directory after lookup completed. # C: O(1)
-    pub fn set_cwd(&self, cwd: String, cwd_vfs: VfsPath) {
-        let old = {
-            let mut state = self.state.lock();
-            (core::mem::replace(&mut state.cwd, cwd), state.cwd_vfs.replace(cwd_vfs))
-        };
-        drop(old);
+    pub fn set_cwd(&self, cwd_vfs: VfsPath) {
+        self.state.update(move |state| (FsContextState {
+            cwd_vfs: Some(cwd_vfs), root_vfs: state.root_vfs.clone(),
+        }, ()))
     }
 
     /// Replace the chroot root after lookup and permission checks completed. # C: O(1)
-    pub fn set_root(&self, root: String, root_vfs: VfsPath) {
-        let old = {
-            let mut state = self.state.lock();
-            (core::mem::replace(&mut state.root, root), state.root_vfs.replace(root_vfs))
-        };
-        drop(old);
+    pub fn set_root(&self, root_vfs: VfsPath) {
+        self.state.update(move |state| (FsContextState {
+            cwd_vfs: state.cwd_vfs.clone(), root_vfs: Some(root_vfs),
+        }, ()))
     }
 
     /// Repoint root and pwd that refer exactly to a pivoted mount root. # C: O(1)
     pub fn repoint_old_root(&self, old: &VfsPath, replacement: &VfsPath) {
-        let displaced = {
-            let mut state = self.state.lock();
-            let root = repoint(&mut state.root_vfs, old, replacement);
-            let cwd = repoint(&mut state.cwd_vfs, old, replacement);
-            (root, cwd)
-        };
-        drop(displaced);
+        self.state.update(|state| {
+            let mut next = state.clone();
+            repoint(&mut next.root_vfs, old, replacement);
+            repoint(&mut next.cwd_vfs, old, replacement);
+            (next, ())
+        })
     }
 
-    /// Acquire both destination mounts before committing a namespace remap.
-    /// Revalidate the source pair against concurrent chdir, chroot or pivot. # C: O(retries × map)
+    /// Acquire both destination mounts and publish one namespace remap. # C: O(map)
     pub fn remap_mount_ids(&self, mount_map: &[(u64, u64)]) -> vfs::KResult<()> {
-        loop {
-            let (root, cwd) = self.path_pair();
-            let new_paths = remap_pair(&root, &cwd, mount_map);
-            let mut state = self.state.lock();
-            if !same_path(&root, &state.root_vfs) || !same_path(&cwd, &state.cwd_vfs) {
-                drop(state);
-                continue;
-            }
-            let (new_root, new_cwd) = new_paths?;
-            let old_root = new_root.and_then(|path| state.root_vfs.replace(path));
-            let old_cwd = new_cwd.and_then(|path| state.cwd_vfs.replace(path));
-            drop(state);
-            drop((old_root, old_cwd));
-            return Ok(());
-        }
+        self.state.try_update(|state| {
+            let (new_root, new_cwd) = remap_pair(&state.root_vfs, &state.cwd_vfs, mount_map)?;
+            Ok((FsContextState {
+                root_vfs: new_root.or_else(|| state.root_vfs.clone()),
+                cwd_vfs: new_cwd.or_else(|| state.cwd_vfs.clone()),
+            }, ()))
+        })
     }
 }
 
 impl super::Task {
     /// Obtain the shared Linux-style filesystem owner. # C: O(1)
-    pub fn fs_context(&self) -> Option<Arc<FsContext>> { self.fs_context.lock().clone() }
+    pub fn fs_context(&self) -> Option<Arc<FsContext>> {
+        let guard = sync::rcu_read_lock();
+        self.fs_context.read(&guard).clone()
+    }
 
-    /// Detach this task's fs_struct. The final sharer puts root and pwd
-    /// after releasing the task slot lock. # C: O(1) + final path release
+    /// Run one current-task root/pwd read under a single RCU section. # C: O(1) + f
+    pub fn with_fs_paths<R>(&self,
+        f: impl FnOnce(Option<&VfsPath>, Option<&VfsPath>) -> R) -> Option<R> {
+        let guard = sync::rcu_read_lock();
+        let fs = self.fs_context.read(&guard).as_ref()?;
+        Some(fs.with_paths(&guard, f))
+    }
+
+    /// Detach this task's fs_struct; the final sharer's paths retire after the
+    /// overlapping RCU readers finish. # C: O(1) + deferred final path release
     pub fn exit_fs(&self) {
-        let old = self.fs_context.lock().take();
+        let old = self.fs_context.update(|current| (None, current.clone()));
         drop(old);
     }
 
@@ -236,7 +226,7 @@ impl super::Task {
     pub fn inherit_fs_context_from(&self, parent: &super::Task, share: bool) {
         let inherited = parent.fs_context();
         let context = inherited.map(|fs| if share { fs } else { Arc::new(FsContext::from_snapshot(fs.snapshot())) });
-        let old = core::mem::replace(&mut *self.fs_context.lock(), context);
+        let old = self.fs_context.update(move |current| (context, current.clone()));
         drop(old);
     }
 
@@ -245,11 +235,10 @@ impl super::Task {
     pub fn unshare_fs_context(&self) {
         let Some(current) = self.fs_context() else { return };
         let replacement = Arc::new(FsContext::from_snapshot(current.snapshot()));
-        let old = {
-            let mut slot = self.fs_context.lock();
-            if slot.is_none() { return; }
-            slot.replace(replacement)
-        };
+        let old = self.fs_context.update(move |slot| {
+            if slot.is_none() { return (None, None); }
+            (Some(replacement), slot.clone())
+        });
         drop(old);
     }
 
@@ -261,7 +250,8 @@ impl super::Task {
     /// EVERY sharer, including a `CLONE_FS` thread in the caller's own group.
     /// # C: O(1)
     pub fn fs_context_users(&self) -> usize {
-        self.fs_context.lock().as_ref().map_or(0, Arc::strong_count)
+        let guard = sync::rcu_read_lock();
+        self.fs_context.read(&guard).as_ref().map_or(0, Arc::strong_count)
     }
 
     /// Whether two tasks reference the same `CLONE_FS` owner. # C: O(1)
@@ -291,10 +281,10 @@ impl super::Task {
     }
 
     /// Replace the current working directory after successful lookup. # C: O(1)
-    pub fn set_fs_cwd(&self, cwd: String, cwd_vfs: VfsPath) { self.fs_context().expect("chdir requires live fs").set_cwd(cwd, cwd_vfs); }
+    pub fn set_fs_cwd(&self, cwd_vfs: VfsPath) { self.fs_context().expect("chdir requires live fs").set_cwd(cwd_vfs); }
 
     /// Replace the chroot resolution root after successful lookup. # C: O(1)
-    pub fn set_fs_root(&self, root: String, root_vfs: VfsPath) { self.fs_context().expect("chroot requires live fs").set_root(root, root_vfs); }
+    pub fn set_fs_root(&self, root_vfs: VfsPath) { self.fs_context().expect("chroot requires live fs").set_root(root_vfs); }
 
     /// `umask(2)`: swap the shared filesystem owner's mask, returning the
     /// previous one. # C: O(1)
@@ -316,21 +306,17 @@ impl super::Task {
     }
 }
 
+fn render(path: &Option<VfsPath>) -> alloc::string::String {
+    path.as_ref().map_or_else(|| alloc::string::String::from("/"),
+        |path| vfs::mount::render_path_from_root(path, None).0)
+}
+
 fn repoint(slot: &mut Option<VfsPath>, old: &VfsPath, new: &VfsPath) -> Option<VfsPath> {
     let path = slot.as_ref()?;
     if path.mnt_id() == old.mnt_id() && Arc::ptr_eq(path.dentry(), old.dentry()) {
         return slot.replace(new.clone());
     }
     None
-}
-
-fn same_path(left: &Option<VfsPath>, right: &Option<VfsPath>) -> bool {
-    match (left, right) {
-        (Some(a), Some(b)) => a.mnt_id() == b.mnt_id() && Arc::ptr_eq(a.dentry(), b.dentry())
-            && Arc::ptr_eq(a.inode(), b.inode()) && a.last_component == b.last_component,
-        (None, None) => true,
-        _ => false,
-    }
 }
 
 fn remap_pair(root: &Option<VfsPath>, cwd: &Option<VfsPath>, map: &[(u64, u64)])
