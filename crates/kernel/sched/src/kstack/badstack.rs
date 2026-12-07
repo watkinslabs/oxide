@@ -54,6 +54,7 @@ pub fn report(sp: u64) {
     klog::write_raw(b" x");
     klog::write_dec_u64(count as u64);
     klog::write_raw(b"\n");
+    if !classify::is_mapped(kind) { return; }
     let n = ((span.stack_hi - span.stack_lo) / 8) as usize;
     // SAFETY: [stack_lo, stack_hi) is the faulting slot's mapped stack; reading it as words is an aligned read of memory mapped for as long as the slot is handed out.
     let words = unsafe { core::slice::from_raw_parts(span.stack_lo as *const u64, n) };
