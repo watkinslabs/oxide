@@ -68,3 +68,39 @@ fn a_thread_less_desktop_never_arms_a_close() {
     let _ = app.nt_default_desktop.lock().detach();
     assert_eq!(super::close_after_detach(&payload, &object, &app), None);
 }
+
+/// The first request finding the thread-less root with no desktop process
+/// starts one; a second requester waits for it; the starter itself is
+/// answered at once; once settled no request launches again.
+#[test]
+fn a_threadless_root_launches_the_desktop_process_once() {
+    use super::RootRequest;
+    let object = desktop(); let payload = object.desktop().unwrap();
+    payload.publish_root(5).unwrap();
+    let (app, other, shell) = (process(10), process(11), process(12));
+    assert!(matches!(payload.request_root(&app), RootRequest::Launch));
+    assert!(matches!(payload.request_root(&other), RootRequest::Wait(None)));
+    payload.launch_started(&shell);
+    assert!(matches!(payload.request_root(&other), RootRequest::Wait(Some(group)) if Arc::ptr_eq(&group, &shell)));
+    assert!(matches!(payload.request_root(&shell), RootRequest::Ready));
+    assert!(payload.adopt_root(5, &shell));
+    assert!(matches!(payload.request_root(&other), RootRequest::Ready));
+    payload.launch_settled();
+    drop(shell);
+    assert!(matches!(payload.request_root(&app), RootRequest::Ready), "settled: no relaunch");
+}
+
+#[test]
+fn an_abandoned_or_vanished_launch_is_retried_until_settled() {
+    use super::RootRequest;
+    let object = desktop(); let payload = object.desktop().unwrap();
+    payload.publish_root(5).unwrap();
+    let app = process(10);
+    assert!(matches!(payload.request_root(&app), RootRequest::Launch));
+    payload.launch_abandoned();
+    assert!(matches!(payload.request_root(&app), RootRequest::Launch));
+    { let shell = process(12); payload.launch_started(&shell); }
+    assert!(matches!(payload.request_root(&app), RootRequest::Launch));
+    payload.launch_settled();
+    assert!(matches!(payload.request_root(&app), RootRequest::Ready));
+}

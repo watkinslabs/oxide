@@ -15,6 +15,7 @@ use crate::nt_process_create_attrs as attrs;
 mod desktop;
 pub(crate) mod handles;
 mod startup;
+pub(crate) mod desktop_launch;
 
 const SUCCESS: u64 = 0;
 /// `DEBUG_PROCESS_ASSIGN`.

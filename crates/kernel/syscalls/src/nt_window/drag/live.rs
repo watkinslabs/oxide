@@ -100,9 +100,11 @@ fn wait_for_input_idle(process: u64, timeout_ms: u32) -> u64 {
 /// process handle with the idle event. Both wake the calling process's own
 /// wait list — the latch directly, the process's end through a wait block on
 /// its process object — so a process that dies before going idle ends the
-/// wait at once. Sends to the waiting thread run during the wait.
+/// wait at once. The desktop-process launch waits on the process it started
+/// through this same owner (`31fl§6`). Sends to the waiting thread run
+/// during the wait.
 /// # C: O(N_nt_processes); # Sleeps: yes
-pub(super) fn wait_group_input_idle(target: Arc<sched::thread_group::ThreadGroup>, timeout_ms: u32) -> IdleWake {
+pub(crate) fn wait_group_input_idle(target: Arc<sched::thread_group::ThreadGroup>, timeout_ms: u32) -> IdleWake {
     let Some(waiter) = with_entry_wait() else { return IdleWake::Failed; };
     // Registered before the first check, so an end racing it is observed.
     let Some(process) = sched::nt_object::watch_process(&target, &waiter) else { return IdleWake::ProcessEnded; };

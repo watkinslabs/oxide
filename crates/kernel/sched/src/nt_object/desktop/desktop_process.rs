@@ -1,18 +1,37 @@
 //! The desktop process (`31fl§6`): which process runs a desktop's window and
 //! when the desktop is closed under it.
 //!
-//! The desktop window exists with the desktop's window state, thread-less;
-//! a process whose thread creates a parentless desktop-class window adopts
-//! it. Once that owner is the desktop's only attached process, the desktop is
-//! closed after a grace period that any new attachment cancels.
+//! The desktop window exists with the desktop's window state, thread-less.
+//! The first request that finds it with no desktop process starts one, whose
+//! parentless desktop-class window adopts it; the desktop process keeps the
+//! desktop (and its display) alive. Once that owner is the desktop's only
+//! attached process, the desktop is closed after a grace period that any new
+//! attachment cancels.
 use alloc::sync::{Arc, Weak};
 use crate::thread_group::ThreadGroup;
 use super::{DesktopRoot, NtDesktop};
+
+/// Whether a desktop process is being, or has been, started.
+#[derive(Default)]
+enum Launch { #[default] Idle, Starting, Running(Weak<ThreadGroup>), Settled }
+
+/// What one desktop-window request must do before answering the root.
+pub enum RootRequest {
+    /// The desktop process exists (or was already tried): answer the root.
+    Ready,
+    /// No desktop process: the caller starts one, then reports
+    /// `launch_started` or `launch_abandoned`, waits, and reports
+    /// `launch_settled`.
+    Launch,
+    /// A desktop process is starting; wait for it (`None`: not yet created).
+    Wait(Option<Arc<ThreadGroup>>),
+}
 
 /// The desktop's window and its desktop-process state, under one lock.
 #[derive(Default)]
 pub(super) struct DesktopProcess {
     pub(super) root: Option<DesktopRoot>,
+    launch: Launch,
     /// The process whose thread adopted the desktop's window.
     owner: Option<Weak<ThreadGroup>>,
     /// Armed close generation; zero when no close is pending.
@@ -21,6 +40,36 @@ pub(super) struct DesktopProcess {
 }
 
 impl NtDesktop {
+    /// Decide one desktop-window request from `caller`. # C: O(1)
+    pub fn request_root(&self, caller: &Arc<ThreadGroup>) -> RootRequest {
+        let mut process = self.process.lock();
+        if process.owner.as_ref().is_some_and(|owner| owner.strong_count() != 0) { return RootRequest::Ready; }
+        match &process.launch {
+            Launch::Settled => RootRequest::Ready,
+            Launch::Starting => RootRequest::Wait(None),
+            Launch::Running(group) => match group.upgrade() {
+                // The starting desktop process asks before it has created the
+                // window that would adopt the root.
+                Some(group) if Arc::ptr_eq(&group, caller) => RootRequest::Ready,
+                Some(group) if group.group_exit_status().is_none() => RootRequest::Wait(Some(group)),
+                _ => { process.launch = Launch::Starting; RootRequest::Launch }
+            },
+            Launch::Idle => { process.launch = Launch::Starting; RootRequest::Launch }
+        }
+    }
+    /// The desktop process the `Launch` answer asked for now exists. # C: O(1)
+    pub fn launch_started(&self, group: &Arc<ThreadGroup>) {
+        let mut process = self.process.lock();
+        if matches!(process.launch, Launch::Starting) { process.launch = Launch::Running(Arc::downgrade(group)); }
+    }
+    /// The desktop process could not be started. # C: O(1)
+    pub fn launch_abandoned(&self) {
+        let mut process = self.process.lock();
+        if matches!(process.launch, Launch::Starting) { process.launch = Launch::Idle; }
+    }
+    /// The starter's wait ended: whatever the desktop process did, the root
+    /// answers from now on without another launch. # C: O(1)
+    pub fn launch_settled(&self) { self.process.lock().launch = Launch::Settled; }
     /// `owner`'s thread adopted `hwnd`, this desktop's thread-less window:
     /// it is now the desktop process. False when `hwnd` is not the desktop's
     /// window or a process already owns it. # C: O(1)

@@ -5,4 +5,4 @@
 #[path = "drag/live.rs"]
 mod live;
 #[cfg(target_os = "oxide-kernel")]
-pub(crate) use live::{mark_idle_for_current, route};
+pub(crate) use live::{mark_idle_for_current, route, wait_group_input_idle};
