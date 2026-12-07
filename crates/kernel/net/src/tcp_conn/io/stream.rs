@@ -43,9 +43,12 @@ impl TcpConn {
             local_mss
         };
         let mut out = Vec::new();
-        if !self.state.is_established() && self.state != TcpState::CloseWait {
+        // After a send-side close only the tail its FIN waits behind moves.
+        if !self.state.is_established() && self.state != TcpState::CloseWait && !self.fin_queued {
             return out;
         }
+        // Neither Nagle nor cork holds the segment that carries the final FIN.
+        let (nodelay, cork) = if self.fin_queued { (true, false) } else { (nodelay, cork) };
         if !nodelay && !self.retx_q.is_empty() && self.send_buf.len() < mss {
             return out;
         }
@@ -64,11 +67,15 @@ impl TcpConn {
             for _ in 0..take {
                 chunk.push(self.send_buf.pop_front().unwrap());
             }
-            let seg = self.build_segment(flags::PSH | flags::ACK, &chunk);
-            self.snd_nxt = self.snd_nxt.wrapping_add(take as u32);
+            let fin = self.fin_queued && self.send_buf.is_empty();
+            let seg_flags = flags::PSH | flags::ACK | if fin { flags::FIN } else { 0 };
+            let seq = self.snd_nxt;
+            let seg = self.build_segment(seg_flags, &chunk);
+            self.snd_nxt = self.snd_nxt.wrapping_add(take as u32 + u32::from(fin));
+            if fin { self.fin_queued = false; }
             self.retx_q.push_back(crate::tcp_conn::UnackedSegment {
-                seq: self.snd_nxt.wrapping_sub(take as u32),
-                flags: flags::PSH | flags::ACK,
+                seq,
+                flags: seg_flags,
                 payload: chunk,
                 last_sent_ns: 0,
                 delivered_at_send: 0, delivered_mstamp_ns: 0, first_sent_ns: 0, delivery_app_limited: false,

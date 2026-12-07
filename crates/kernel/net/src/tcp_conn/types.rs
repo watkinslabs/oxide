@@ -112,6 +112,9 @@ pub struct TcpConn {
     pub rcv_read_seq: u32,
     pub window:  u16,
     pub send_buf: VecDeque<u8>,
+    /// A send-side close queued its FIN behind untransmitted `send_buf` bytes;
+    /// it rides the segment that carries the last of them.
+    pub fin_queued: bool,
     pub recv_buf: RecvBuf,
     /// Latest TCP urgent byte and its stream sequence; syscall OOB delivery consumes it later.
     pub urgent: Option<(u32, u8)>,

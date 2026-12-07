@@ -60,7 +60,7 @@ impl TcpConn {
     }
 
     /// Advance the cumulative ACK and retain Linux's monotonic byte total. # C: O(1)
-    fn advance_snd_una(&mut self, ack: u32) {
+    pub(crate) fn advance_snd_una(&mut self, ack: u32) {
         let delta = ack.wrapping_sub(self.snd_una);
         if delta != 0 && (delta & 0x8000_0000) == 0 {
             self.bytes_acked = self.bytes_acked.saturating_add(delta as u64);
@@ -68,7 +68,7 @@ impl TcpConn {
         }
     }
 
-    fn trim_retx_acked(&mut self, ack: u32) {
+    pub(crate) fn trim_retx_acked(&mut self, ack: u32) {
         while let Some(front) = self.retx_q.front_mut() {
             let len = front.payload.len() as u32 +
                 if (front.flags & (flags::SYN | flags::FIN)) != 0 { 1 } else { 0 };
@@ -485,11 +485,7 @@ impl TcpConn {
                 }
                 Ok(emit_fin_ack)
             }
-            TcpState::LastAck if (hdr.flags & flags::ACK) != 0 => {
-                self.state = crate::tcp_state::transition(self.state, TcpEvent::RecvFinAck)
-                    .ok_or(TcpConnError::BadState)?;
-                Ok(None)
-            }
+            TcpState::LastAck if (hdr.flags & flags::ACK) != 0 => self.last_ack_input(hdr.ack, hdr.window),
             _ => Ok(None),
         }
     }

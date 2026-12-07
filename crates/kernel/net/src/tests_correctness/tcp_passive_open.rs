@@ -112,3 +112,97 @@ fn b1454_loopback_accepted_socket_delivers_a_small_nagle_write() {
     for _ in 0..3 { stack.drain_loopback(iface, &lo_dev); }
     assert_eq!(stack.tcp_recv(&client, 64), b"hello");
 }
+
+
+fn ki1965_pair(port: u16) -> (NetStack, NetIfaceId, alloc::sync::Arc<crate::loopback::LoopbackDev>, alloc::sync::Arc<crate::stack::TcpEntry>, alloc::sync::Arc<crate::stack::TcpEntry>) {
+    let stack = NetStack::new();
+    let (iface, lo_dev) = stack.register_loopback();
+    let listener = stack.tcp_listen(lo(), port, true).unwrap();
+    let client = stack.tcp_connect(lo(), 50_000 + port, lo(), port).unwrap();
+    for _ in 0..3 { stack.drain_loopback(iface, &lo_dev); }
+    let server = stack.tcp_accept(&listener).expect("accepted");
+    (stack, iface, lo_dev, client, server)
+}
+
+/// A send-side shutdown queues its FIN behind data the connection accepted
+/// but has not transmitted (a Nagle-held tail): the peer reads every byte,
+/// then end of stream.
+#[test]
+fn ki1965_shutdown_fin_follows_unsent_tail() {
+    let _domain = crate::hosted_fixture::init_net_domain();
+    let (stack, iface, lo_dev, client, server) = ki1965_pair(95);
+    let data: Vec<u8> = (0..384u32).map(|i| i as u8).collect();
+    for unit in data.chunks(128) { assert_eq!(stack.tcp_send(&client, unit, 65_536, false, false), Ok(128)); }
+    assert!(!client.conn.lock().send_buf.is_empty(), "the tail is held while the first write is unacknowledged");
+    assert_eq!(stack.tcp_shutdown(&client, true), Ok(false));
+    let mut got = Vec::new();
+    for _ in 0..16 {
+        stack.drain_loopback(iface, &lo_dev);
+        got.extend_from_slice(&stack.tcp_recv(&server, 64));
+    }
+    assert_eq!(got, data, "every byte written before the shutdown arrives");
+    assert!(client.conn.lock().send_buf.is_empty(), "the tail and the FIN were transmitted");
+}
+
+/// KI-1965 shape: the client writes 128-byte units, part of them before the
+/// server accepts, and the server reads 64-byte units; every byte arrives
+/// once, in order.
+#[test]
+fn ki1965_stream_written_before_accept_arrives_whole() {
+    let _domain = crate::hosted_fixture::init_net_domain();
+    let stack = NetStack::new();
+    let (iface, lo_dev) = stack.register_loopback();
+    let listener = stack.tcp_listen(lo(), 94, true).unwrap();
+    let client = stack.tcp_connect(lo(), 50_094, lo(), 94).unwrap();
+    for _ in 0..3 { stack.drain_loopback(iface, &lo_dev); }
+    const TOTAL: usize = 32 * 1024;
+    let data: Vec<u8> = (0..TOTAL).map(|i| (i / 2048) as u8 + b'A').collect();
+    let mut sent = 0;
+    // Before accept: 24 sends land in the child's receive queue.
+    for _ in 0..24 {
+        sent += stack.tcp_send(&client, &data[sent..sent + 128], 65_536, false, false).unwrap();
+        stack.drain_loopback(iface, &lo_dev);
+    }
+    let server = stack.tcp_accept(&listener).expect("accepted");
+    let mut got = Vec::new();
+    while got.len() < TOTAL {
+        if sent < TOTAL {
+            if let Ok(n) = stack.tcp_send(&client, &data[sent..(sent + 128).min(TOTAL)], 65_536, false, false) { sent += n; }
+        }
+        for _ in 0..2 { stack.drain_loopback(iface, &lo_dev); }
+        let chunk = stack.tcp_recv(&server, 64);
+        if chunk.is_empty() && sent == TOTAL { for _ in 0..4 { stack.drain_loopback(iface, &lo_dev); } if stack.tcp_recv(&server, 0).is_empty() && got.len() < TOTAL && stack.tcp_recv(&server, 64).is_empty() { break; } }
+        got.extend_from_slice(&chunk);
+    }
+    assert_eq!(got.len(), TOTAL, "stream length");
+    assert!(got == data, "stream content");
+}
+
+/// Passive close with an untransmitted tail: LAST-ACK holds the connection
+/// until the FIN behind the tail is acknowledged, not at the first data ACK.
+#[test]
+fn ki1965_passive_close_delivers_tail_before_closing() {
+    let _domain = crate::hosted_fixture::init_net_domain();
+    let (stack, iface, lo_dev, client, server) = ki1965_pair(96);
+    assert_eq!(stack.tcp_shutdown(&client, true), Ok(false));
+    for _ in 0..3 { stack.drain_loopback(iface, &lo_dev); }
+    assert_eq!(server.conn.lock().state, crate::tcp_state::TcpState::CloseWait);
+    let data: Vec<u8> = (0..384u32).map(|i| (i * 7) as u8).collect();
+    for unit in data.chunks(128) { assert_eq!(stack.tcp_send(&server, unit, 65_536, false, false), Ok(128)); }
+    assert!(!server.conn.lock().send_buf.is_empty());
+    // A one-unit window: the close sends one segment and the rest of the tail
+    // and the FIN follow the peer's ACKs.
+    server.conn.lock().snd_wnd = 128;
+    stack.tcp_close(&server).unwrap();
+    assert!(!server.conn.lock().send_buf.is_empty(), "the window holds the tail");
+    let mut got = Vec::new();
+    for _ in 0..16 {
+        stack.drain_loopback(iface, &lo_dev);
+        let c = server.conn.lock();
+        if c.fin_queued || c.snd_una != c.snd_nxt { assert_eq!(c.state, crate::tcp_state::TcpState::LastAck, "a data ACK does not close LAST-ACK"); }
+        drop(c);
+        got.extend_from_slice(&stack.tcp_recv(&client, 64));
+    }
+    assert_eq!(got, data);
+    assert_eq!(server.conn.lock().state, crate::tcp_state::TcpState::Closed, "the FIN's ACK closes LAST-ACK");
+}
