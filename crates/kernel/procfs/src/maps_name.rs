@@ -1,4 +1,4 @@
-// The pathname column of `/proc/<pid>/maps` for an anonymous VMA.
+// The pathname column of `/proc/<pid>/maps`.
 //
 // Linux `get_vma_name` fixes the precedence, and it is not obvious: the
 // initial heap wins, then the initial stack, and only then the name
@@ -15,6 +15,10 @@
 /// Which pseudo-tag the pathname column carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmaTag {
+    /// The mapped file's path (`vm_file` set, no anon name).
+    FilePath,
+    /// `[anon_shmem:NAME]` — a named shared-anonymous (file-backed) mapping.
+    AnonShmem,
     /// `vma_is_initial_heap` — the anonymous VMA covering `brk`.
     Heap,
     /// `vma_is_initial_stack` — the VMA containing the initial stack pointer.
@@ -28,6 +32,8 @@ pub enum VmaTag {
 /// The facts `get_vma_name` decides from, for an anonymous VMA.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VmaFacts {
+    /// The VMA maps a file (`vma->vm_file`), shmem pseudo files included.
+    pub has_file: bool,
     /// `vma_is_initial_heap(vma)`.
     pub initial_heap: bool,
     /// `vma_is_initial_stack(vma)`.
@@ -36,9 +42,11 @@ pub struct VmaFacts {
     pub has_anon_name: bool,
 }
 
-/// Linux `get_vma_name` for a VMA with no backing file.
+/// Linux `get_vma_name`. A file outranks every tag: `[heap]`/`[stack]` are
+/// only ever decided for a VMA with no file behind it.
 /// # C: O(1)
 pub fn tag_for(f: VmaFacts) -> VmaTag {
+    if f.has_file { return if f.has_anon_name { VmaTag::AnonShmem } else { VmaTag::FilePath }; }
     if f.initial_heap { return VmaTag::Heap; }
     if f.initial_stack { return VmaTag::Stack; }
     if f.has_anon_name { return VmaTag::AnonName; }
@@ -76,12 +84,22 @@ mod tests {
     #[test]
     fn heap_beats_stack_beats_anon_name() {
         assert_eq!(tag_for(VmaFacts { initial_heap: true, initial_stack: true,
-                                      has_anon_name: true }), VmaTag::Heap);
+                                      has_anon_name: true, has_file: false }), VmaTag::Heap);
         assert_eq!(tag_for(VmaFacts { initial_stack: true, has_anon_name: true,
                                       ..VmaFacts::default() }), VmaTag::Stack);
         assert_eq!(tag_for(VmaFacts { has_anon_name: true, ..VmaFacts::default() }),
                    VmaTag::AnonName);
         assert_eq!(tag_for(VmaFacts::default()), VmaTag::None);
+    }
+
+    /// A file-backed VMA renders its path even where it overlaps the heap or
+    /// stack facts, and a named shared-anonymous VMA renders `[anon_shmem:]`.
+    #[test]
+    fn a_file_outranks_heap_stack_and_anon_name() {
+        assert_eq!(tag_for(VmaFacts { has_file: true, initial_heap: true, initial_stack: true,
+                                      has_anon_name: false }), VmaTag::FilePath);
+        assert_eq!(tag_for(VmaFacts { has_file: true, has_anon_name: true,
+                                      ..VmaFacts::default() }), VmaTag::AnonShmem);
     }
 
     /// The bug this module exists to stop: a name on an ordinary anonymous

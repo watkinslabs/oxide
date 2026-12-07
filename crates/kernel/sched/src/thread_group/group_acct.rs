@@ -19,9 +19,22 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use syscall::rusage::{bytes_to_blocks, Rusage};
 
+/// Linux `struct task_io_accounting`: the seven `/proc/<pid>/io` counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IoAcct {
+    pub rchar: u64, pub wchar: u64, pub syscr: u64, pub syscw: u64,
+    pub read_bytes: u64, pub write_bytes: u64, pub cancelled_write_bytes: u64,
+}
+
 /// Whole-process fault / block-I/O / context-switch counters.
 #[derive(Default)]
 pub struct GroupAcct {
+    /// Character I/O of every thread, live or exited (`signal_struct::ioac`
+    /// plus each live thread's `ioac`), charged with the per-task counter.
+    rchar:          AtomicU64,
+    wchar:          AtomicU64,
+    syscr:          AtomicU64,
+    syscw:          AtomicU64,
     min_flt:        AtomicU64,
     maj_flt:        AtomicU64,
     io_read_bytes:  AtomicU64,
@@ -37,6 +50,7 @@ impl GroupAcct {
     /// # C: O(1)
     pub const fn new() -> Self {
         Self {
+            rchar: AtomicU64::new(0), wchar: AtomicU64::new(0), syscr: AtomicU64::new(0), syscw: AtomicU64::new(0),
             min_flt:       AtomicU64::new(0), maj_flt:        AtomicU64::new(0),
             io_read_bytes: AtomicU64::new(0), io_write_bytes: AtomicU64::new(0),
             nvcsw:         AtomicU64::new(0), nivcsw:         AtomicU64::new(0),
@@ -49,6 +63,29 @@ impl GroupAcct {
     pub fn charge_fault(&self, major: bool) {
         if major { self.maj_flt.fetch_add(1, Ordering::Relaxed); }
         else     { self.min_flt.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    /// One `read`-family call that returned `ret` (`add_rchar` + `inc_syscr`). # C: O(1)
+    pub fn charge_read_call(&self, ret: i64) {
+        if ret >= 0 { self.rchar.fetch_add(ret as u64, Ordering::Relaxed); }
+        self.syscr.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One `write`-family call that returned `ret` (`add_wchar` + `inc_syscw`). # C: O(1)
+    pub fn charge_write_call(&self, ret: i64) {
+        if ret >= 0 { self.wchar.fetch_add(ret as u64, Ordering::Relaxed); }
+        self.syscw.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whole-process `/proc/<pid>/io` totals. Nothing here charges cancelled
+    /// writeback, so that counter reads 0 for the group as for each task. # C: O(1)
+    pub fn io_snapshot(&self) -> IoAcct {
+        IoAcct {
+            rchar: self.rchar.load(Ordering::Relaxed), wchar: self.wchar.load(Ordering::Relaxed),
+            syscr: self.syscr.load(Ordering::Relaxed), syscw: self.syscw.load(Ordering::Relaxed),
+            read_bytes: self.io_read_bytes.load(Ordering::Relaxed),
+            write_bytes: self.io_write_bytes.load(Ordering::Relaxed), cancelled_write_bytes: 0,
+        }
     }
 
     /// # C: O(1)
@@ -94,6 +131,15 @@ impl GroupAcct {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Character I/O sums every call of every thread; an errored call counts
+    /// as a call but moves no bytes.
+    #[test]
+    fn character_io_counts_calls_and_successful_bytes() {
+        let g = GroupAcct::new();
+        g.charge_read_call(100); g.charge_read_call(-11); g.charge_write_call(4096); g.charge_write_call(0);
+        assert_eq!(g.io_snapshot(), IoAcct { rchar: 100, wchar: 4096, syscr: 2, syscw: 2, ..IoAcct::default() });
+    }
 
     #[test]
     fn faults_and_switches_land_in_the_linux_named_counter() {

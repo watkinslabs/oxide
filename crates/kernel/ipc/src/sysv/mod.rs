@@ -15,12 +15,14 @@
 //!   `block`  — park/deadline/signal classification for the sleeping ops.
 //!   `sem`    — semget/semop/semtimedop/semctl + SEM_UNDO.
 //!   `msg`    — msgget/msgsnd/msgrcv/msgctl.
+//!   `proc_show` — `/proc/sysvipc/{shm,sem,msg}` bodies.
 
 pub mod block;
 pub mod ids;
 pub mod limits;
 pub mod msg;
 pub mod perm;
+pub mod proc_show;
 pub mod sem;
 pub mod uapi;
 pub mod user;

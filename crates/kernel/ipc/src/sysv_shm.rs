@@ -18,17 +18,20 @@ use sync::{Spinlock, TaskList as ShmLockClass};
 //   huge         — `SHM_HUGETLB` granule/size/permission decisions
 //   shmctl       — `shmctl(2)` commands (tests in `shmctl/tests.rs`)
 //   shmdt        — `shmdt(2)` attachment geometry
+//   name         — `SYSV<key>` name of the segment's shmem file
 pub mod creator;
 pub mod huge;
+mod name;
 pub mod rmid_forced;
 pub mod rules;
 mod shmctl;
 mod shmdt;
 mod unmap;
 pub use self::creator::exit_shm;
+pub use self::name::segment_file_name;
 pub use self::huge::{hugetlb_shm_group, set_hugetlb_shm_group};
 pub use self::rmid_forced::{set_shm_rmid_forced, shm_rmid_forced, RMID_FORCED_BOUNDS};
-pub use self::shmctl::sys_shmctl;
+pub use self::shmctl::{proc_rows, sys_shmctl};
 pub use self::shmdt::sys_shmdt;
 
 pub(super) const IPC_PRIVATE: i32 = 0;

@@ -12,6 +12,21 @@ use crate::recv_user::RecvUser;
 /// Stream reads this large are drains of a frame-sized send.
 #[cfg(feature = "debug-present-lat")]
 const PRESENT_LAT_READ_BYTES: usize = 16 * 1024;
+/// `[PL]` receive-side scan of the `copied` bytes a read took from `parts`.
+/// Runs under the stream queue lock: each part is scanned in place into a
+/// fixed hit list (no allocation, no console output); the caller emits after
+/// the lock is dropped.
+#[cfg(feature = "debug-present-lat")]
+fn present_scan_parts(parts: &[&[u8]], copied: usize, held: &mut socket::present_scan::Held) {
+    if copied == 0 || klog::latwin::active().is_none() { return; }
+    let mut left = copied;
+    for part in parts {
+        let take = left.min(part.len());
+        held.scan(&part[..take]);
+        left -= take;
+        if left == 0 { break; }
+    }
+}
 
 fn err(e: Errno) -> i64 { -(e.as_i32() as i64) }
 
@@ -185,15 +200,19 @@ pub(crate) fn recvmsg(sock: &Arc<InetSocket>, nonblock: bool, user: &RecvUser, f
                 let lat_t0 = klog::monotonic_ns().unwrap_or(0);
                 #[cfg(feature = "debug-present-lat")]
                 let mut lat_copy = 0u64;
+                #[cfg(feature = "debug-present-lat")]
+                let mut held = socket::present_scan::Held::default();
                 // Each queued record's payload goes straight to the user buffer.
                 let read = pair.read_stream_parts(end, user.capacity - total, peek, offset, passcred, committed.as_ref().map(Option::as_ref), inline, |parts, _, _| {
                     #[cfg(feature = "debug-present-lat")]
                     let t = klog::monotonic_ns().unwrap_or(0);
                     let copied = user.copy_payload_parts(total, parts)?;
                     #[cfg(feature = "debug-present-lat")]
-                    { lat_copy = klog::monotonic_ns().unwrap_or(0) - t; }
+                    { lat_copy = klog::monotonic_ns().unwrap_or(0) - t; present_scan_parts(parts, copied, &mut held); }
                     Ok::<_, i64>((copied, copied))
                 });
+                #[cfg(feature = "debug-present-lat")]
+                socket::present_scan::emit(held.hits(), false);
                 #[cfg(feature = "debug-present-lat")]
                 if let Ok(Some((copied, _, _))) = &read {
                     if *copied >= PRESENT_LAT_READ_BYTES && klog::latwin::active().is_some() {
