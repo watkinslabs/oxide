@@ -3,6 +3,7 @@
 //! Module manifest:
 //! - uapi: poll bits, event flags, families, statuses and Winsock errors.
 //! - status: host errno as NTSTATUS and as Winsock error.
+//! - handoff: what a service returns once its request is held or retired.
 //! - state: Windows-side socket state and its readiness/event decisions.
 //! - object: the socket object, its host socket and held operations.
 //! - poll: system-wide `IOCTL_AFD_POLL` requests.
@@ -11,6 +12,7 @@
 
 pub mod uapi;
 pub mod status;
+pub mod handoff;
 mod state;
 mod object;
 pub mod poll;
@@ -37,3 +39,6 @@ mod state_tests;
 #[cfg(test)]
 #[path = "socket/tests/queue.rs"]
 mod queue_tests;
+#[cfg(test)]
+#[path = "socket/tests/handoff.rs"]
+mod handoff_tests;

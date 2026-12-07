@@ -43,7 +43,8 @@ pub(super) enum Place { Found(Arc<NtObject>), Free(Arc<NtObject>, String), Missi
 /// directory element before the last is `ParentMissing`, a non-directory
 /// element `ParentNotDirectory`. Every reference taken on the way is left in
 /// `trail` so the caller drops it after releasing the namespace lock. Below
-/// the named-pipe device the rest of the path is one pipe name.
+/// the named-pipe device the rest of the path is one pipe name; below the
+/// socket device it is consumed and the device is the object found.
 /// # C: O(depth × children)
 pub(super) fn place(ns: &mut Namespace, name: &NsName, insensitive: bool, trail: &mut Vec<Arc<NtObject>>) -> Place {
     let (mut current, mut rest) = match name {
@@ -74,9 +75,16 @@ pub(super) fn place(ns: &mut Namespace, name: &NsName, insensitive: bool, trail:
         };
         let Some(next) = found else { return Place::Missing(NamedObjectState::ParentMissing); };
         trail.push(Arc::clone(&next));
+        if consumes_rest(ns, &next) { return Place::Found(next); }
         if !tree::is_container(next.kind()) { return Place::Missing(NamedObjectState::ParentNotDirectory); }
         current = next; rest = tail;
     }
+}
+
+/// Whether `object` is a device that consumes the whole name left below it
+/// (the socket device): every such name opens the device. # C: O(1)
+pub(super) fn consumes_rest(ns: &Namespace, object: &Arc<NtObject>) -> bool {
+    ns.socket_device.as_ref().is_some_and(|device| Arc::ptr_eq(device, object))
 }
 
 /// Object named exactly `name`, links not followed. # C: O(depth × children)

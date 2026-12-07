@@ -80,29 +80,35 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, sharing: u32, o
     STATUS_SUCCESS
 }
 
-/// `NtDeviceIoControlFile` on a device handle; other handles fall through
-/// to the file-control owner. # C: O(drives + transfer)
+/// `NtDeviceIoControlFile`: the handle picks the owner
+/// (`nt_device_control::owner`). # C: O(drives + transfer)
 pub fn dispatch(call: NtCall) -> Option<u64> {
+    use crate::nt_device_control::{owner, unclaimed_file_control, ControlOwner};
     if call.service != NtService::DeviceIoControlFile { return None; }
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return None; }
     let table = cur.thread_group.nt_handles();
-    let object = table.get(sched::nt_object::NtHandle::from_raw(call.args.a0 as u32), 0)?;
-    if let Some(socket) = object.socket().cloned() {
-        let mut tail = [0u64; 4];
-        for (index, slot) in tail.iter_mut().enumerate() { *slot = crate::nt_dispatch::stack_argument(6 + index)?; }
-        let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
-        let Some(request) = crate::nt_file_sig::device_control(args, tail) else { return Some(STATUS_INVALID_PARAMETER); };
-        return Some(crate::nt_afd::dispatch(&cur, object, socket, &request, call.args.a2));
-    }
-    let driver = object.device_file().is_some();
-    if object.kind() != sched::nt_object::NtObjectType::Device && !driver { return None; }
+    let object = table.get(sched::nt_object::NtHandle::from_raw(call.args.a0 as u32), 0);
+    let target = owner(object.as_deref());
+    let object = match (target, object) {
+        (ControlOwner::Fail(status), _) => return Some(status),
+        (_, Some(object)) => object,
+        (_, None) => return Some(crate::nt_file_status::STATUS_INVALID_HANDLE),
+    };
     let mut tail = [0u64; 4];
     for (index, slot) in tail.iter_mut().enumerate() { *slot = crate::nt_dispatch::stack_argument(6 + index)?; }
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
     let Some(request) = crate::nt_file_sig::device_control(args, tail) else { return Some(STATUS_INVALID_PARAMETER); };
+    if let Some(socket) = object.socket().cloned() { return Some(crate::nt_afd::dispatch(&cur, object, socket, &request, call.args.a2)); }
     let access = crate::nt_file_policy::ioctl_access(request.code);
     if let Err(error) = table.get_checked(sched::nt_object::NtHandle::from_raw(call.args.a0 as u32), None, access) { return Some(u64::from(error.status())); }
+    if target == ControlOwner::File {
+        let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2, apc_context: request.apc_context,
+            io_status: request.io_status, buffer: 0 };
+        return Some(crate::nt_pipe::fs_control(&cur, &object, request.code, report, request.input, request.input_length as usize,
+            request.output, request.output_length as usize).unwrap_or_else(unclaimed_file_control));
+    }
+    let driver = target == ControlOwner::DriverFile;
     if driver {
         let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2, apc_context: request.apc_context,
             io_status: request.io_status, buffer: 0 };

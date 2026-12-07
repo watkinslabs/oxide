@@ -358,6 +358,8 @@ fn permanent_device_link_outlives_its_handle_and_reaches_the_device() {
 
 #[path = "sessions.rs"]
 mod sessions;
+#[path = "socket_device.rs"]
+mod socket_device;
 
 /// A name holds its parent directory: a temporary directory whose own last
 /// outside reference is gone stays linked while a named child lives in it,

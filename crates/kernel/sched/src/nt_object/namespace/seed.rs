@@ -60,6 +60,7 @@ fn push(namespace: &mut Namespace, path: String, make: impl FnOnce(u64) -> Arc<N
     };
     if name.absolute() == Some(super::super::pipe::uapi::NAMED_PIPE_DEVICE) { namespace.pipe_dir = Some(Arc::clone(&object)); }
     if name.absolute() == Some(MAILSLOT_DEVICE) { namespace.mailslot_dir = Some(Arc::clone(&object)); }
+    if name.absolute() == Some(AFD_DEVICE) { namespace.socket_device = Some(Arc::clone(&object)); }
     tree::link(namespace, &parent, leaf, &object, true);
 }
 

@@ -358,3 +358,14 @@ Verification boot (B4004 3rd boot, ee5ad3e32 = with dbec281d1): WINETEST_UNITS=o
 | ws2_32:afd | not measured (every AFD ioctl failed) | crash, 23 failed checks | pass | KI-1961 (sub-name open), KI-1962 |
 | ws2_32:sock | not measured (socket() failed) | timeout, 160 failed checks | pass | KI-1962, KI-1963 (re-bind EADDRINUSE loop to the deadline) |
 | rpcrt4 cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
+
+## B4012 Windows socket follow-ups (KI-1961..1964), 2026-12-07
+
+Same knobs as F1689; baseline reused from F1689 after2. Boot 1 `after1` = 790302b01 + 9732ebe57 (KI-1961, KI-1962); boot 2 `after2b` = + 3cf8066bc (KI-1968 handoff). Logs `/home/nd/oxide/lane-scratch/B4012/after1`, `/home/nd/oxide/lane-scratch/B4012/after2b`.
+
+| unit | F1689 | after1 | after2b | baseline | note |
+|---|---|---|---|---|---|
+| ws2_32:afd | crash, 23 failed | timeout, 90 failed | crash (0xc0000005 after afd.c:1784), 50 failed, 8 s | pass | afd.c:136/142/219 sub-name opens pass (KI-1961); afd.c:280/325/364 pass (KI-1968); rest KI-1966 |
+| ws2_32:sock | timeout, 160 failed | timeout, 30 failed | timeout, 30 failed | pass | sock.c:1083 x128 gone (KI-1962); do_test 0 short stream (KI-1965) then port held (KI-1963); sock.c:2608 KI-1967 |
+| rpcrt4:server | crash (1722 at server.c:2828) | crash, unchanged | crash, unchanged | pass | KI-1964 |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |
