@@ -20,11 +20,15 @@ fn clock_error(error: ClockError) -> i64 {
     }
 }
 
-/// `lock_timer()` — an id naming no timer of this process is EINVAL.
-fn lookup(slots: &mut slots::TimerTable, id: u64) -> Result<(usize, &mut PosixTimer), i64> {
-    let id = id as i32;
+/// ABI `timer_t` validation performed before timer ownership or locking.
+fn timer_id(raw: u64) -> Result<usize, i64> {
+    let id = raw as i32;
     if id < 0 { return Err(err(Errno::Einval)); }
-    let id = id as usize;
+    Ok(id as usize)
+}
+
+/// `lock_timer()` — an id naming no timer of this process is EINVAL.
+fn lookup(slots: &mut slots::TimerTable, id: usize) -> Result<(usize, &mut PosixTimer), i64> {
     slots.get_mut(id).map(|t| (id, t)).ok_or(err(Errno::Einval))
 }
 
@@ -118,12 +122,13 @@ pub fn sys_timer_create(args: &SyscallArgs) -> i64 {
 pub fn sys_timer_settime(args: &SyscallArgs) -> i64 {
     if args.a2 == 0 { return err(Errno::Einval); }
     let new = match uapi::read_itimerspec(args.a2) { Ok(new) => new, Err(error) => return error };
+    let id = match timer_id(args.a0) { Ok(id) => id, Err(error) => return error };
     let current = match current() { Ok(current) => current, Err(error) => return error };
     let owner = clock::timer_owner(current);
     let mut guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let (id, timer) = match lookup(slots, args.a0) { Ok(t) => t, Err(error) => return error };
+    let (id, timer) = match lookup(slots, id) { Ok(t) => t, Err(error) => return error };
     let old = runtime::setting(timer, id, owner.task());
     let absolute = args.a1 & uapi::TIMER_ABSTIME != 0;
     let domain = arm_domain(timer.clock, absolute);
@@ -151,12 +156,13 @@ pub fn sys_timer_settime(args: &SyscallArgs) -> i64 {
 
 /// Linux timer_gettime work function. # C: O(log N + wall queue update)
 pub fn sys_timer_gettime(args: &SyscallArgs) -> i64 {
+    let id = match timer_id(args.a0) { Ok(id) => id, Err(error) => return error };
     let current = match current() { Ok(current) => current, Err(error) => return error };
     let owner = clock::timer_owner(current);
     let mut guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let (id, timer) = match lookup(slots, args.a0) { Ok(t) => t, Err(error) => return error };
+    let (id, timer) = match lookup(slots, id) { Ok(t) => t, Err(error) => return error };
     let setting = runtime::setting(timer, id, owner.task());
     runtime::sync_wall_locked(&mut guard, owner.task().tid, id, timer, owner.weak());
     drop(guard);
@@ -168,12 +174,13 @@ pub fn sys_timer_gettime(args: &SyscallArgs) -> i64 {
 
 /// Linux timer_getoverrun cached last-delivered read. # C: O(log N + wall queue update)
 pub fn sys_timer_getoverrun(args: &SyscallArgs) -> i64 {
+    let id = match timer_id(args.a0) { Ok(id) => id, Err(error) => return error };
     let current = match current() { Ok(current) => current, Err(error) => return error };
     let owner = clock::timer_owner(current);
     let mut guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let (id, timer) = match lookup(slots, args.a0) { Ok(t) => t, Err(error) => return error };
+    let (id, timer) = match lookup(slots, id) { Ok(t) => t, Err(error) => return error };
     let overrun = runtime::overrun(timer, id, owner.task());
     runtime::sync_wall_locked(&mut guard, owner.task().tid, id, timer, owner.weak());
     drop(guard);
@@ -183,17 +190,41 @@ pub fn sys_timer_getoverrun(args: &SyscallArgs) -> i64 {
 
 /// Linux timer_delete work function. # C: O(N + wall queue update)
 pub fn sys_timer_delete(args: &SyscallArgs) -> i64 {
+    let id = match timer_id(args.a0) { Ok(id) => id, Err(error) => return error };
     let current = match current() { Ok(current) => current, Err(error) => return error };
     let owner = clock::timer_owner(current);
     let mut guard = backend::lock();
     // SAFETY: STATE serializes all process-wide POSIX timer slot access.
     let slots = unsafe { &mut *current.thread_group.posix_timers.get() };
-    let id = args.a0 as i32;
-    if id < 0 || slots.remove(id as usize).is_none() { return err(Errno::Einval); }
-    guard.wall.remove(owner.task().tid, id as usize);
+    if slots.remove(id).is_none() { return err(Errno::Einval); }
+    guard.wall.remove(owner.task().tid, id);
     drop(guard);
     runtime::reprogram_posix_timers();
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(id: u64) -> SyscallArgs {
+        SyscallArgs { a0: id, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0 }
+    }
+
+    #[test]
+    fn invalid_id_precedes_current_task_and_timer_locking() {
+        let invalid = args(u64::MAX);
+        assert_eq!(sys_timer_gettime(&invalid), err(Errno::Einval));
+        assert_eq!(sys_timer_getoverrun(&invalid), err(Errno::Einval));
+        assert_eq!(sys_timer_delete(&invalid), err(Errno::Einval));
+    }
+
+    #[test]
+    fn timer_id_uses_the_abi_int_width() {
+        assert_eq!(timer_id(i32::MAX as u64), Ok(i32::MAX as usize));
+        assert_eq!(timer_id(u64::MAX), Err(err(Errno::Einval)));
+        assert_eq!(timer_id(1u64 << 32), Ok(0));
+    }
 }
 
 /// Dispatch one POSIX timer syscall number. # C: O(SLOTS)
