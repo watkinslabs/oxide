@@ -2,7 +2,7 @@
 //! final status on an overlapped handle too (a zero-timeout poll succeeds at
 //! once); one still held pends or waits.
 
-use super::handoff::{attempted_in_request, handoff, Handoff};
+use super::handoff::{attempted_in_request, handoff, retired_at_handoff, Handoff};
 use super::Queue;
 use super::uapi::{STATUS_PENDING, STATUS_SUCCESS};
 
@@ -27,4 +27,12 @@ fn a_queued_connect_is_left_to_the_poll_loop() {
     for queue in [Queue::Read, Queue::Write, Queue::Accept, Queue::AcceptRecv, Queue::IfChange] {
         assert!(attempted_in_request(queue));
     }
+}
+
+#[test]
+fn a_queued_connect_retired_early_still_hands_off_pending() {
+    let early = retired_at_handoff(Queue::Connect, Some(STATUS_SUCCESS));
+    assert_eq!(handoff(early, false), Handoff::Return(STATUS_PENDING));
+    assert_eq!(handoff(early, true), Handoff::Wait);
+    assert_eq!(retired_at_handoff(Queue::Read, Some(STATUS_SUCCESS)), Some(STATUS_SUCCESS));
 }

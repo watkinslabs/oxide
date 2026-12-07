@@ -31,3 +31,11 @@ pub const fn handoff(retired: Option<u32>, synchronous: bool) -> Handoff {
 /// loop, so even an outcome already known (a loopback refusal) reports
 /// pending first; the other queues try their I/O at once. # C: O(1)
 pub const fn attempted_in_request(queue: Queue) -> bool { !matches!(queue, Queue::Connect) }
+
+/// The retirement the handoff may report for a request on `queue`. One the
+/// request did not attempt was pending when the server answered, even when
+/// the poll loop retired it before the issuer looked, so its completion
+/// reaches the issuer only through the status block, event and APC. # C: O(1)
+pub const fn retired_at_handoff(queue: Queue, retired: Option<u32>) -> Option<u32> {
+    if attempted_in_request(queue) { retired } else { None }
+}
