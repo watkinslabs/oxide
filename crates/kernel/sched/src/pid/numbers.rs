@@ -12,6 +12,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
 
 use namespace_identity::{NamespaceKind, NamespacePin, NamespaceRef, PidNumberError};
 
@@ -112,11 +113,9 @@ impl PidIdentity {
     /// `namespace` does not number it at all (it is not an ancestor-or-self of
     /// the identity's own namespace). # C: O(depth)
     pub fn nr_in(&self, namespace: &NamespaceRef) -> u32 {
-        let guard = self.mappings.lock();
-        let Some(mappings) = guard.as_ref() else { return 0 };
-        let want = namespace.pin();
+        let Some(mappings) = self.mapping_entries() else { return 0 };
         for mapping in mappings.iter() {
-            if NamespacePin::ptr_eq(&mapping.namespace, &want) { return mapping.nr; }
+            if NamespacePin::ptr_eq_ref(&mapping.namespace, namespace) { return mapping.nr; }
         }
         0
     }
@@ -147,12 +146,10 @@ impl PidIdentity {
     /// order `/proc/<pid>/status` reports them. Empty when `namespace` does
     /// not number this identity. # C: O(depth)
     pub fn nr_chain_from(&self, namespace: &NamespaceRef) -> Vec<u32> {
-        let guard = self.mappings.lock();
-        let Some(mappings) = guard.as_ref() else { return Vec::new() };
-        let want = namespace.pin();
+        let Some(mappings) = self.mapping_entries() else { return Vec::new() };
         let mut index = None;
         for (position, mapping) in mappings.iter().enumerate() {
-            if NamespacePin::ptr_eq(&mapping.namespace, &want) {
+            if NamespacePin::ptr_eq_ref(&mapping.namespace, namespace) {
                 index = Some(position);
                 break;
             }
@@ -164,8 +161,7 @@ impl PidIdentity {
     /// Namespace owners this identity is numbered in, innermost first.
     /// # C: O(depth)
     pub fn namespaces(&self) -> Vec<NamespacePin> {
-        let guard = self.mappings.lock();
-        let Some(mappings) = guard.as_ref() else { return Vec::new() };
+        let Some(mappings) = self.mapping_entries() else { return Vec::new() };
         let mut owners = Vec::with_capacity(mappings.len());
         for mapping in mappings.iter() {
             owners.push(mapping.namespace.clone());
@@ -177,8 +173,7 @@ impl PidIdentity {
     /// publication uses these as the PID-namespace point-lookup keys.
     /// # C: O(depth)
     pub(crate) fn mapping_keys(&self) -> Vec<(u64, u32)> {
-        let guard = self.mappings.lock();
-        let Some(mappings) = guard.as_ref() else { return Vec::new() };
+        let Some(mappings) = self.mapping_entries() else { return Vec::new() };
         mappings.iter().map(|mapping|
             (mapping.namespace.id().as_u64(), mapping.nr)).collect()
     }
@@ -186,18 +181,22 @@ impl PidIdentity {
     /// Depth of the namespace chain this identity is numbered in; 0 before any
     /// numbering is published. # C: O(1)
     pub fn depth(&self) -> usize {
-        self.mappings.lock().as_ref().map_or(0, |mappings| mappings.len())
+        self.mapping_entries().map_or(0, <[PidMapping]>::len)
     }
 
     /// Whether numbers were published. # C: O(1)
     pub fn mappings_configured(&self) -> bool {
-        self.mappings.lock().is_some()
+        !self.mappings.load(Ordering::Acquire).is_null()
     }
 
     /// Return every number this identity took to the namespace that owns it.
     /// # C: O(depth log N_held)
-    pub(super) fn release_numbers(&self) {
-        let Some(mappings) = self.mappings.lock().take() else { return };
+    pub(super) fn release_numbers(&mut self) {
+        let slot = self.mappings.get_mut();
+        if slot.is_null() { return; }
+        // SAFETY: PidIdentity destruction is exclusive, and this pointer was
+        // produced once by Box::into_raw in install_mappings.
+        let mappings = unsafe { Box::from_raw(core::mem::replace(slot, core::ptr::null_mut())) };
         for mapping in mappings.iter() {
             if !mapping.owned { continue }
             mapping.namespace.pid_numbers().free(mapping.nr);
@@ -205,10 +204,27 @@ impl PidIdentity {
     }
 
     fn install_mappings(&self, mappings: Vec<PidMapping>) -> Result<(), PidMappingError> {
-        let mut slot = self.mappings.lock();
-        if slot.is_some() { return Err(PidMappingError::AlreadyConfigured); }
-        *slot = Some(mappings.into_boxed_slice());
-        Ok(())
+        let candidate = Box::into_raw(Box::new(mappings));
+        match self.mappings.compare_exchange(core::ptr::null_mut(), candidate,
+            Ordering::Release, Ordering::Acquire)
+        {
+            Ok(_) => Ok(()),
+            Err(_) => {
+                // SAFETY: failed publication leaves candidate owned only by
+                // this call; no reader could have observed its pointer.
+                unsafe { drop(Box::from_raw(candidate)); }
+                Err(PidMappingError::AlreadyConfigured)
+            }
+        }
+    }
+
+    #[inline]
+    fn mapping_entries(&self) -> Option<&[PidMapping]> {
+        let ptr = self.mappings.load(Ordering::Acquire);
+        if ptr.is_null() { return None; }
+        // SAFETY: successful installation never replaces the allocation, and
+        // exclusive PidIdentity destruction cannot overlap this shared borrow.
+        Some(unsafe { &*ptr }.as_slice())
     }
 
     fn free_pending(&self, chain: &[NamespacePin], numbers: &[u32]) {

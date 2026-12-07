@@ -263,6 +263,16 @@ impl RunqueueInner {
         }
     }
 
+    /// Keep a runnable current task out of the class tree when no queued task
+    /// can replace it. Linux's fair picker compares `curr` with queued entities
+    /// instead of inserting and immediately removing `curr`. # C: O(1)
+    pub(crate) fn retain_current_without_pick(&self, task: &Task) -> bool {
+        if self.nr_running() != 0 || task.frozen.load(core::sync::atomic::Ordering::Acquire)
+            || matches!(task.sched_class(), SchedClass::Deadline) { return false; }
+        task.rt_requeue_tail.store(false, core::sync::atomic::Ordering::Release);
+        true
+    }
+
     /// Pick + remove the next task per `13§7`. Falls back to the per-CPU
     /// idle task if both class queues are empty.
     /// # C: O(log N) (CFS path) / O(1) (RT path)
