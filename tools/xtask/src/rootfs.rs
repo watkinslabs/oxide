@@ -18,13 +18,5 @@ pub(crate) fn cmd_rootfs(rest: &[String]) -> Result<(), u8> {
     let id = parse_arg(rest, "--id");
     if let Some(ref id) = id { crate::buildns::validate(id)?; }
     let blobs = crate::buildns::blobs_dir(&repo, id.as_deref());
-    std::fs::create_dir_all(&blobs).map_err(|e| { eprintln!("mkdir blobs: {e}"); 1u8 })?;
-
-    // glibc boot disk (compose oxide CLI package set, cached; pack via mkfs -d).
-    let img = blobs.join(format!("root-{arch}.img"));
-    crate::rootfs_glibc::build_glibc_root_img(&repo, &arch, &img)?;
-
-    // Standalone home/nvme/ahci disks the qemu launch attaches as virtio-blk.
-    crate::rootfs_disks::build_disks(&blobs, &arch)?;
-    Ok(())
+    crate::rootfs_cache::stage(&repo, &blobs, &arch)
 }

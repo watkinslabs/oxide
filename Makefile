@@ -74,13 +74,26 @@ TRIM_ROOTFS_CACHE  = $(XTASK) gc --keep 1000000 --cache-keep $(ROOTFS_CACHE_KEEP
         smoke-ata-identity smoke-ata-identity-x86 smoke-ata-identity-arm \
         smoke-ata-sat smoke-ata-sat-x86 smoke-ata-sat-arm \
         smoke-usb-scsi smoke-usb-scsi-x86 smoke-usb-scsi-arm \
-        hosted-gate test-build-gate test-build-check-selftest \
+        hosted-gate hosted-gate-affected test-build-gate test-build-gate-affected test-build-check-selftest \
         smoke-hostshare smoke-hostshare-x86 smoke-hostshare-arm smoke-windows-notepad-x86 windows-notepad-acceptance-x86 winetest-x86 windows-nt-transition-test \
         smoke-ping smoke-ping-x86 smoke-ping-arm smoke-network-native-pci-x86 \
         stack-gate-baseline-x86 stack-gate-baseline-arm stack-report \
+        build-cache-status build-cache-seed build-cache-gc build-cache-gc-apply build-cache-selftest \
         clean clean-builds help
 
 all: build
+
+build-cache-status:
+	./tools/lane-cache.sh status
+build-cache-seed:
+	./tools/lane-cache.sh seed
+build-cache-gc:
+	./tools/lane-cache.sh gc
+build-cache-gc-apply:
+	./tools/lane-cache.sh gc-apply
+build-cache-selftest:
+	./tools/lane-cache-selftest.sh
+	python3 tools/rootfs-cache-key-selftest.py
 
 # Compile the C module ABI assertions which pair with the Rust mirror tests.
 kpi-layout:
@@ -89,7 +102,8 @@ kpi-layout:
 
 # ---- builds ---------------------------------------------------------------
 
-build: x86 arm
+build:
+	$(MAKE) -j2 x86 arm
 
 x86:
 	$(WARNING_RUN) $(XTASK) kernel --arch x86_64  $(if $(FEATURES),--features $(FEATURES),)
@@ -97,7 +111,8 @@ x86:
 arm:
 	$(WARNING_RUN) $(XTASK) kernel --arch aarch64 $(if $(FEATURES),--features $(FEATURES),)
 
-build-debug: x86-debug arm-debug
+build-debug:
+	$(MAKE) -j2 x86-debug arm-debug
 
 x86-debug:
 	$(WARNING_RUN) $(XTASK) kernel --arch x86_64  --features debug-all
@@ -607,14 +622,14 @@ smoke-cmdline: smoke-cmdline-x86 smoke-cmdline-arm
 
 # WHICH ELF THE STACK GATES READ (B1632)
 # --------------------------------------
-# The RELEASE, default-feature kernel each arch's build target produces —
+# The RELEASE, default-feature kernel snapshot each arch target produces —
 # exactly what CI's `stack gates` job builds — and never target/artifacts.
 # target/artifacts holds whatever build last EXPORTED: `make qemu-*` builds
 # with `--features debug-boot`, whose frames and crate hashes both differ, so
 # gating that file made the verdict depend on which build ran last. The gates
 # therefore depend on the arch build target and read its output directly.
-KERNEL_ELF_x86_64 ?= target/x86_64-unknown-oxide-kernel/release/oxide-x86_64
-KERNEL_ELF_aarch64 ?= target/aarch64-unknown-oxide-kernel/release/oxide-aarch64
+KERNEL_ELF_x86_64 ?= target/builds/default/x86_64-unknown-oxide-kernel/release/oxide-x86_64
+KERNEL_ELF_aarch64 ?= target/builds/default/aarch64-unknown-oxide-kernel/release/oxide-aarch64
 
 # A target check parses but does not assemble `global_asm!`; a linked kernel can
 # therefore be the first artifact able to prove each faultable user atomic has
@@ -782,9 +797,13 @@ feature-gate-atexit:
 # `cfg(test)`, and both kernel builds turn it on through `target_os`. B1660
 # reached main red for `cargo check -p net` with every one of them green.
 #
-# ~5 s when nothing changed, ~12 s after a core crate is touched, on 24 jobs.
+# Branch pushes use the affected closure; CI calls this complete sweep.
 hosted-gate:
 	$(WARNING_RUN) ./tools/hosted-check.sh
+
+hosted-gate-affected:
+	@test -n "$(CHANGED_FILE_LIST)" || { echo "CHANGED_FILE_LIST is required" >&2; exit 2; }
+	$(WARNING_RUN) ./tools/hosted-check.sh --changed-file-list "$(CHANGED_FILE_LIST)"
 
 # The same isolation, one step further along: BUILD each crate's test targets
 # with only that crate's own features. `cargo check -p <crate>` compiles no
@@ -794,12 +813,19 @@ hosted-gate:
 # `cargo test --workspace`, where a sibling's dev-dependency unified
 # `sched/hosted` on.
 #
-# ~2 s when nothing changed, ~2.5 min from a fully cold target directory.
+# Branch pushes build the graph once plus the affected closure; CI calls the
+# complete isolation sweep.
 test-build-gate:
 	$(WARNING_RUN) ./tools/test-build-check.sh
 
+test-build-gate-affected:
+	@test -n "$(CHANGED_FILE_LIST)" || { echo "CHANGED_FILE_LIST is required" >&2; exit 2; }
+	$(WARNING_RUN) ./tools/test-build-check.sh --changed-file-list "$(CHANGED_FILE_LIST)"
+
 test-build-check-selftest:
+	./tools/hosted-check-selftest.sh
 	./tools/test-build-check-selftest.sh
+	python3 tools/affected-packages-selftest.py
 
 # Regenerate the allowlists. Reasons must be edited in by hand afterwards —
 # the gate refuses an entry that is not under a `#` reason block.
