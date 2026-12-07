@@ -47,6 +47,8 @@ UNITS = ENV.get("WINETEST_UNITS", "")
 # `module:unit,...` whose passing checks also print, locating a crash between
 # two checks; the units' own deadlines still apply.
 REPORT_SUCCESS = ENV.get("WINETEST_REPORT_SUCCESS", "")
+# Debug-channel specification every guest unit runs with (stock runs stay quiet).
+WINEDEBUG = ENV.get("WINETEST_WINEDEBUG", "-all")
 SMP = ENV.get("WINETEST_SMP", "4")
 MEM = ENV.get("WINETEST_MEM", "6G")
 SESSION_WAIT = int(ENV.get("WINETEST_SESSION_WAIT", "300"))
@@ -173,6 +175,18 @@ def qmp(path, cmd):
     s.close()
 
 
+def image_env(environ):
+    """Environment for `xtask image`. The root disk is always staged through
+    xtask's finalized-rootfs cache, keyed on the content of every input it
+    packs (`tools/rootfs-cache-key.py`): unchanged inputs reuse the finalized
+    image, changed ones rebuild it. An existing namespace image is never
+    reused on its own: it may predate the guest userspace the kernel expects."""
+    env = dict(environ, OXIDE_WINDOWS_NOTEPAD_SMOKE="1", OXIDE_QUICKBOOT_PROFILE="gnome", OXIDE_SERIAL_SHELL="1",
+               OXIDE_WINE_PROFILE=environ.get("OXIDE_WINE_PROFILE", "release"))
+    env.pop("OXIDE_SKIP_ROOTFS", None)
+    return env
+
+
 def oxide(units_tsv):
     out_dir = OUT / "oxide"
     if ENV.get("WINETEST_REUSE_OXIDE") == "1" and results_complete(out_dir):
@@ -191,15 +205,12 @@ def oxide(units_tsv):
     shutil.copy(units_tsv, share / "units.tsv")
     for s in ("guest-run.sh", "guest-module.sh"):
         shutil.copy(ROOT / "tools/winetest" / s, share / s)
-    (share / "guest-config.sh").write_text(f"T={UNIT_TIMEOUT}\nP={PARALLEL}\nSESSION_WAIT={SESSION_WAIT}\nR={REPORT_SUCCESS}\n")
+    (share / "guest-config.sh").write_text(f"T={UNIT_TIMEOUT}\nP={PARALLEL}\nSESSION_WAIT={SESSION_WAIT}\nR={REPORT_SUCCESS}\nD='{WINEDEBUG}'\n")
     (share / "deadlines.tsv").write_text(deadlines_text())
     os.chmod(share, 0o777)
     os.chmod(share / "out", 0o777)
 
-    env = dict(ENV, OXIDE_WINDOWS_NOTEPAD_SMOKE="1", OXIDE_QUICKBOOT_PROFILE="gnome", OXIDE_SERIAL_SHELL="1",
-               OXIDE_WINE_PROFILE=ENV.get("OXIDE_WINE_PROFILE", "release"))
-    if (ROOT / "target/builds" / BUILD_ID / "root-x86_64.img").is_file() and ENV.get("WINETEST_REBUILD_ROOTFS") != "1":
-        env["OXIDE_SKIP_ROOTFS"] = "1"
+    env = image_env(ENV)
     log("prepare image")
     features = ENV.get("WINETEST_KERNEL_FEATURES", "")
     xtask("image", "--arch", "x86_64", "--id", BUILD_ID, *(["--features", features] if features else []), env=env)

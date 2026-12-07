@@ -202,8 +202,13 @@ pub fn mm_pkey_free(a: &PkeyArch, st: &mut PkeyState, pkey: i32) -> bool {
 /// find-set-then-maybe-clear sequence is not a single RMW; Linux serialises
 /// the same sequence under `mmap_write_lock`.
 pub struct PkeyContext {
-    st: Spinlock<PkeyState, AddressSpaceClass>,
-    arch: Spinlock<PkeyArch, AddressSpaceClass>,
+    inner: Spinlock<PkeyContextState, AddressSpaceClass>,
+}
+
+#[derive(Copy, Clone)]
+struct PkeyContextState {
+    st: PkeyState,
+    arch: PkeyArch,
 }
 
 impl PkeyContext {
@@ -211,7 +216,7 @@ impl PkeyContext {
     /// # C: O(1)
     pub(super) fn new() -> Self {
         let arch = runtime_arch();
-        Self { st: Spinlock::new(PkeyState::new(&arch)), arch: Spinlock::new(arch) }
+        Self { inner: Spinlock::new(PkeyContextState { st: PkeyState::new(&arch), arch }) }
     }
 
     /// `arch_dup_pkeys` — the child mm inherits the parent's allocation map
@@ -219,11 +224,11 @@ impl PkeyContext {
     /// the mappings those keys protect.
     /// # C: O(1)
     pub(super) fn forked(src: &Self) -> Self {
-        Self { st: Spinlock::new(*src.st.lock()), arch: Spinlock::new(*src.arch.lock()) }
+        Self { inner: Spinlock::new(*src.inner.lock()) }
     }
 
     /// The hardware shape captured when this mm was created. # C: O(1)
-    pub fn arch(&self) -> PkeyArch { *self.arch.lock() }
+    pub fn arch(&self) -> PkeyArch { self.inner.lock().arch }
 
     /// Model a boot on which the rights register IS live. The hosted build
     /// has no such register, so every consumer of the key ladder would
@@ -231,8 +236,7 @@ impl PkeyContext {
     /// # C: O(1)
     #[cfg(test)]
     pub fn force_arch_for_test(&self, a: PkeyArch) {
-        *self.arch.lock() = a;
-        *self.st.lock() = PkeyState::new(&a);
+        *self.inner.lock() = PkeyContextState { st: PkeyState::new(&a), arch: a };
     }
 
     /// Run one `mm_pkey_*` sequence with the state locked, the way Linux runs
@@ -240,8 +244,16 @@ impl PkeyContext {
     /// # C: O(1) plus `f`
     /// # Lk: AddressSpace acquired
     pub fn with_state<R>(&self, f: impl FnOnce(&mut PkeyState) -> R) -> R {
-        let mut g = self.st.lock();
-        f(&mut g)
+        f(&mut self.inner.lock().st)
+    }
+
+    /// Run one allocation sequence with its immutable architecture descriptor
+    /// from the same context snapshot. # C: O(1) plus `f`
+    /// # Lk: AddressSpace acquired
+    pub fn with_arch_state<R>(&self, f: impl FnOnce(PkeyArch, &mut PkeyState) -> R) -> R {
+        let mut g = self.inner.lock();
+        let arch = g.arch;
+        f(arch, &mut g.st)
     }
 }
 
