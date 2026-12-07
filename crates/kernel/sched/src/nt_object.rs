@@ -11,6 +11,7 @@
 //! - condrv: console device server, console and screen-buffer objects.
 //! - driver: driver-host device manager, devices, device files and IRPs.
 //! - mutant/timer/completion/token/job/activation/pipe: typed object state.
+//! - socket: Windows socket objects (`\Device\Afd`), their state and held operations.
 //! - debug: debug objects, their event queues and the debugged-process links.
 //! - io_cancel: cancellation scope of a pending I/O operation and the
 //!   object server's own cancellations (thread end, last process handle).
@@ -48,6 +49,7 @@ mod registry_key;
 mod registry_endpoint;
 mod security;
 mod select;
+pub mod socket;
 mod system_process;
 mod timer;
 mod token;
@@ -90,6 +92,7 @@ pub use pipe::{uapi as pipe_uapi, IoIssuer as NtIoIssuer, Issued as NtPipeIssued
 pub use io_cancel::{cancel_all as cancel_all_io, thread_exited as nt_thread_exited, IoCancel, IoOwner, STATUS_CANCELLED, STATUS_HANDLES_CLOSED};
 pub use timer::{NtTimer, TimerApc, TimerClock, TIMEOUT_INFINITE};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+pub use socket::NtSocket;
 pub use select::acquire as acquire_mutant;
 pub use select::{earliest as earliest_deadline, waitable, Satisfied, Select, SelectOp, SelectOutcome, WaitSlot};
 pub use token::{allocate_luid, effective_token, inherit_process_token, process_token, set_process_token, set_thread_token, thread_token,

@@ -286,6 +286,7 @@ fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report:
         return crate::nt_pipe::io(cur, &object, &endpoint, report, length as usize, write);
     }
     if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::io(cur, &object, &end, report, length as usize, write); }
+    if let Some(socket) = object.socket() { return crate::nt_afd::file_io(cur, &object, socket, report, length, write); }
     let position = offset.filter(|at| *at != crate::nt_file_rw_policy::FILE_USE_FILE_POINTER_POSITION).map(|at| at as u64);
     if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, position, write); }
     if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }

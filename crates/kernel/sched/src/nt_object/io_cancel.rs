@@ -73,6 +73,10 @@ impl NtObject {
         if self.device_file().is_some() { any |= !super::driver::NtDeviceManager::cancel(self, scope).is_empty(); }
         any |= self.cancel_dir_watches(scope, STATUS_CANCELLED);
         if let Some(key) = self.registry_key() { any |= key.cancel(scope, STATUS_CANCELLED); }
+        if let Some(socket) = self.socket() {
+            any |= socket.cancel(scope, STATUS_CANCELLED);
+            any |= super::socket::poll::cancel(socket, scope, STATUS_CANCELLED);
+        }
         any
     }
 }

@@ -36,6 +36,11 @@ pub(super) fn set(sock: &Arc<InetSocket>, optname: u64, optval: u64, optlen: u32
     // the number is classified: four bytes when the caller supplies them,
     // otherwise one, otherwise the value is zero.
     let val = match import(optval, optlen) { Ok(v) => v, Err(e) => return e };
+    set_int(sock, optname, val, optlen)
+}
+
+/// One `IPPROTO_IP` write of an imported byte-or-int operand. # C: O(1)
+pub(super) fn set_int(sock: &Arc<InetSocket>, optname: u64, val: i32, optlen: u32) -> i64 {
     // The unicast interface option resolves a device before it is judged.
     if optname == IP_UNICAST_IF { return set_unicast_if(sock, val, optlen); }
     let caps = super::sol_socket::caps_for(sock);

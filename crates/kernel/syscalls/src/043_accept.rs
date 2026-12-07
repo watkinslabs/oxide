@@ -159,20 +159,35 @@ fn accept_common(args: &SyscallArgs, flags: u64) -> i64 {
             Err(error) => refuse!(error),
         }
     } else { accepted };
+    match accepted_file(cur, accepted, acc_flags.nonblock) {
+        Ok(file) => publish(file),
+        Err(error) => refuse!(error),
+    }
+}
+
+/// The open description of one accepted connection, owned by `cur`. # C: O(1)
+fn accepted_file(cur: &sched::Task, accepted: net::sock::Accepted, nonblock: bool) -> Result<vfs::FileRef, i64> {
     let unix_gc_pin = accepted.unix_gc_pin;
     let inode: vfs::InodeRef = net::sock::make_inet_socket_inode(accepted.new_sock);
     let dentry = vfs::dcache::d_alloc_pseudo("socket", Arc::clone(&inode), &crate::anon_dname::SOCKET_OPS);
     let mut fl = vfs::OpenFlags::O_RDWR;
-    if acc_flags.nonblock { fl |= vfs::OpenFlags::O_NONBLOCK; }
-    let file_cred = match crate::pathresolve::file_cred_for(&cur) {
-        Some(cred) => cred, None => refuse!(-(Errno::Esrch.as_i32() as i64)),
-    };
+    if nonblock { fl |= vfs::OpenFlags::O_NONBLOCK; }
+    let Some(file_cred) = crate::pathresolve::file_cred_for(cur) else { return Err(-(Errno::Esrch.as_i32() as i64)); };
     let file = vfs::File::new_anonymous(inode, dentry, fl, file_cred);
     if let Some(sock) = crate::net_common::inode_as_inet_socket(file.inode()) {
         net::bind_file(&file, &sock);
     }
     drop(unix_gc_pin);
-    publish(file)
+    Ok(file)
+}
+
+/// One accept attempt on internet listener `file` that never waits: the
+/// accepted connection as a nonblocking open description owned by `cur`,
+/// or `EAGAIN` when no connection is queued. # C: O(1)
+pub(crate) fn accept_file_nonblock(cur: &sched::Task, file: &vfs::FileRef) -> Result<vfs::FileRef, i64> {
+    let Some(sock) = crate::net_common::inode_as_inet_socket(file.inode()) else { return Err(-(Errno::Enotsock.as_i32() as i64)); };
+    let accepted = net::sock::accept(&sock).map_err(errno_from_neterr)?;
+    accepted_file(cur, accepted, true)
 }
 
 fn accepted_peer_sockaddr(sock: &net::sock::InetSocket) -> EncodedSockaddr {

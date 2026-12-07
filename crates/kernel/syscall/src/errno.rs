@@ -98,6 +98,10 @@ pub enum Errno {
     Eprotonosupport   = 93,
     Esocktnosupport   = 94,
     Enotconn          = 107,
+    /// Send after the write side shut down.
+    Eshutdown         = 108,
+    /// A connection dropped on a network reset.
+    Enetreset         = 102,
     /// A zoned block drive already holds its limit of OPEN zones; closing one
     /// makes the same write succeed.
     Etoomanyrefs      = 109,

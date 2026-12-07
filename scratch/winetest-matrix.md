@@ -345,3 +345,16 @@ B4004 (KI-1889, KI-1891, KI-1894) before/after: `make winetest-x86` WINETEST_MOD
 | ole32:ole2 / clipboard / usrmarshal | fail (EMF) | unchanged | KI-1945 |
 
 Verification boot (B4004 3rd boot, ee5ad3e32 = with dbec281d1): WINETEST_UNITS=ole32:compobj,user32:msg,user32:input,user32:win vs B3996 after-run. compobj 3059 passes (6 failed checks remain, crash after 4306). user32:msg 582 → 575 failed (timeout in both, same last line 12900); user32:win 47 → 47; user32:input 1302 → 1313 (new: 6365-6432 cursor positions (0,0), 4338/4501/4514/5993/6005). Notepad acceptance: A1-A3, R1, R2 PASS; R3 FAIL (About-vacated area not repainted). dbec281d1 reverted (9ffb22fc6); KI-1894. Logs `/home/nd/oxide/lane-scratch/B4004/{verify,notepad}`.
+
+## F1689 Windows socket server (KI-1943), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, kernel a517dd99b + 2a02e3ac1 (conntrack RST fix). Baseline = same Wine 11.16 build on host. The first boot (a517dd99b alone) panicked in conntrack before any unit ran (KI-1960, fixed); figures are from the second. Logs `/home/nd/oxide/lane-scratch/F1689/after2`.
+
+| unit | before (B4004, no socket server) | after | baseline | note |
+|---|---|---|---|---|
+| rpcrt4:rpc | fail, 3 failed checks (1720 at rpc.c:242/1015/1046) | pass, 0 failed (16501 checks) | pass | ncacn_ip_tcp endpoint now created |
+| rpcrt4:server | crash (server.c:2308 1720) | crash: children pass (169, 12 checks, 0 failed); one child raises 1722 at server.c:2828, parent times out (server.c:1335) | pass | KI-1964 |
+| ws2_32:protocol | not measured | pass, 0 failed (8131 checks) | pass | |
+| ws2_32:afd | not measured (every AFD ioctl failed) | crash, 23 failed checks | pass | KI-1961 (sub-name open), KI-1962 |
+| ws2_32:sock | not measured (socket() failed) | timeout, 160 failed checks | pass | KI-1962, KI-1963 (re-bind EADDRINUSE loop to the deadline) |
+| rpcrt4 cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |

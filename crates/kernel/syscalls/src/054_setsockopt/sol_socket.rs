@@ -107,6 +107,13 @@ pub(super) fn set(sock: &Arc<InetSocket>, optname: u64, optval: u64, optlen: u32
         ArgClass::Devmem => return devmem_dontneed(sock, personality, optval, optlen),
         _ => {}
     }
+    set_arg(sock, optname, arg)
+}
+
+/// One SOL_SOCKET write of an imported argument of a value-carried class
+/// (not the reuseport program or device-memory token classes). # C: O(1)
+pub(crate) fn set_arg(sock: &Arc<InetSocket>, optname: u64, arg: Arg) -> i64 {
+    let personality = net::sock_opts::describe(sock);
     let env = sock.opts.base.set_env(caps_for(sock));
     let action = match net::sock_opts::sol_socket::set::admit(optname, arg, personality, env) {
         Ok(action) => action,
