@@ -23,7 +23,7 @@ ROOTFS_ENV = (
     "OXIDE_INPUT_DELIVERY_SMOKE", "OXIDE_MUTTER_DEBUG", "OXIDE_CLUTTER_DEBUG",
     "OXIDE_MESA_LOADER_DRIVER_OVERRIDE",
 )
-INPUT_ROOTS = ("tools/xtask/src/rootfs_disks", "userspace")
+INPUT_ROOTS = ("tools/xtask/src/rootfs_disks", "tools/xtask/src/windows_setup_image", "userspace")
 # The probe binaries staged into the root (nt-host among them) also compile
 # every local crate they link: the native-thread ABI version, for one, lives
 # in a kernel crate outside `userspace`.
@@ -31,7 +31,7 @@ PROBE_WORKSPACE = "userspace/probes/Cargo.toml"
 INPUT_FILES = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tools/xtask/Cargo.toml",
     "tools/xtask/src/rootfs.rs", "tools/xtask/src/rootfs_disks.rs",
-    "tools/xtask/src/rootfs_glibc.rs",
+    "tools/xtask/src/rootfs_glibc.rs", "tools/xtask/src/windows_setup_image.rs",
 )
 VALUE_ENV = {"OXIDE_MUTTER_DEBUG", "OXIDE_CLUTTER_DEBUG", "OXIDE_MESA_LOADER_DRIVER_OVERRIDE"}
 

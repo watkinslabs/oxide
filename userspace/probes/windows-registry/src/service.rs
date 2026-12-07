@@ -65,6 +65,7 @@ pub fn serve_listener(listener: UnixListener, store: RegistryStore, limits: Serv
     let notifier = Arc::new(Notifier::default());
     let active = Arc::new(AtomicUsize::new(0));
     spawn_lazy_writer(Arc::clone(&store))?;
+    crate::shutdown::spawn_stop_writer(Arc::clone(&store))?;
     loop {
         let (stream, _) = match listener.accept() {
             Ok(connection) => connection,

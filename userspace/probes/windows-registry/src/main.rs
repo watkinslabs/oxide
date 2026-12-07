@@ -25,6 +25,8 @@ const MACHINE_DIR_MODE: u32 = 0o755;
 const MACHINE_SOCKET_MODE: u32 = 0o666;
 
 fn main() -> ExitCode {
+    // Before any thread: the stop writer commits on the service manager's stop.
+    if let Err(error) = windows_registry::shutdown::block_stop_signal() { eprintln!("registryd: stop signal: {error}"); return ExitCode::from(1); }
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
     if args.first().is_some_and(|arg| arg.as_os_str() == MACHINE_FLAG) {
         let (socket, database) = match &args[1..] {

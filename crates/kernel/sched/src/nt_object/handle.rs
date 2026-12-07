@@ -249,11 +249,13 @@ impl NtHandleTable {
         NtObject::new_section(id, NtSection::from_file_with_share_and_protection(file, size, flags, protection, share))
     }
 
-    /// Wrap one parsed image in an image-attributed section object. # C: O(1)
+    /// Wrap one parsed image in an image-attributed section object; views
+    /// hold `pages_share` when the image is laid out from another file.
+    /// # C: O(1)
     pub fn new_image_section(&self, image: Arc<pe::ImageSection>, file: vfs::FileRef, pages: Arc<dyn vmm::FileBacking>, flags: u32,
-        share: Option<Arc<NtFileShare>>) -> Arc<NtObject> {
+        share: Option<Arc<NtFileShare>>, pages_share: Option<Arc<NtFileShare>>) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
-        NtObject::new_section(id, NtSection::from_image(image, file, pages, flags, share))
+        NtObject::new_section(id, NtSection::from_image(image, file, pages, flags, share, pages_share))
     }
 
     /// Allocate a symbolic-link object with one immutable target. # C: O(1)

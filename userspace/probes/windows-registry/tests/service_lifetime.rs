@@ -219,3 +219,33 @@ fn a_run_of_sets_does_not_commit_the_database_once_per_set() {
     send_frame(&mut later, &value_request(registry_wire::QUERY, same, "Value46"));
     expect_dword(&mut later, SETS - 1);
 }
+
+/// The service manager's stop (`SIGTERM`) commits what the lazy writer has
+/// not, while a client is still connected and before any lazy interval ends,
+/// and the service exits successfully.
+#[test]
+fn a_stop_commits_pending_sets_before_the_service_exits() {
+    let mut fixture = Fixture::new();
+    let socket = fixture.directory.join("registry.sock"); let database = fixture.directory.join("registry.db");
+    let pid = fixture.spawn();
+    wait_until("daemon socket", || { assert!(fixture.children[0].try_wait().unwrap().is_none()); socket.exists() });
+    let mut client = UnixStream::connect(&socket).unwrap();
+    request_handle(&mut client, registry_wire::CREATE, "Software");
+    let key = request_handle(&mut client, registry_wire::CREATE, "Software\\StopCommit");
+    let opened = database_identity(&database);
+    set_dword(&mut client, key, "pending", 29);
+    // SAFETY: kill sends SIGTERM to the daemon this fixture spawned and still owns.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    wait_until("daemon stopped", || fixture.children[0].try_wait().unwrap().is_some());
+    assert!(fixture.children[0].try_wait().unwrap().unwrap().success(), "a committed stop is a clean exit");
+    assert_ne!(database_identity(&database), opened, "the stop committed the database");
+    drop(client);
+    fixture.spawn();
+    // The stopped owner's socket file remains; the restart binds a new one.
+    let mut later = None;
+    wait_until("restarted daemon socket", || { assert!(fixture.children[1].try_wait().unwrap().is_none()); later = UnixStream::connect(&socket).ok(); later.is_some() });
+    let mut later = later.unwrap();
+    let same = request_handle(&mut later, registry_wire::OPEN, "Software\\StopCommit");
+    send_frame(&mut later, &value_request(registry_wire::QUERY, same, "pending"));
+    expect_dword(&mut later, 29);
+}

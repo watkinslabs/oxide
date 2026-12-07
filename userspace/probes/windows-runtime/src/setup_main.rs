@@ -28,6 +28,8 @@ fn main() -> ExitCode {
 }
 
 fn setup() -> Result<(), String> {
+    // Before any thread: a stop commits the setup account's HKCU (`31ac§3`).
+    windows_registry::shutdown::block_stop_signal().map_err(|error| format!("stop signal: {error}"))?;
     // Read before any child starts: only this process reports readiness.
     let notify = std::env::var(service_ready::NOTIFY_SOCKET).ok();
     // SAFETY: setup() runs on the main thread before any thread is spawned, so
