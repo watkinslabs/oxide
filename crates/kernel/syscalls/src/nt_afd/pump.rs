@@ -158,7 +158,7 @@ fn terminate(socket: &Arc<NtSocket>, queues: &[Queue], status: u32) -> bool {
 /// make progress. # Sleeps: may
 fn pass(socket: &Arc<NtSocket>) -> bool {
     let now = timekeeper::monotonic_ns();
-    let mut changed = expire(socket, now);
+    let changed = expire(socket, now);
     let Some(file) = socket.native() else { return changed };
     shutdown_drained(socket, &file);
     let oobinline = native::oobinline(&file);
@@ -171,14 +171,23 @@ fn pass(socket: &Arc<NtSocket>) -> bool {
         inner.st.interest(queued, polled)
     });
     let Some(interest) = interest else { return changed };
-    let mut event = native::poll(&file) & (interest | POLL_ERR | POLL_HUP);
+    let event = native::poll(&file) & (interest | POLL_ERR | POLL_HUP);
     if event == 0 { return changed; }
+    changed | poll_event(socket, &file, event, now)
+}
+
+/// Host readiness `event` delivered to the socket: error absorption, state
+/// transition, held operations, selected events, then polls. The pump's
+/// passes and a poll request's issue scan both enter here. # Sleeps: may
+pub(super) fn poll_event(socket: &Arc<NtSocket>, file: &vfs::FileRef, mut event: u32, now: u64) -> bool {
+    let oobinline = native::oobinline(file);
+    let mut changed = false;
     let mut error = 0;
     if event & (POLL_ERR | POLL_HUP) != 0 {
-        let so_error = native::take_error(&file);
+        let so_error = native::take_error(file);
         error = socket.with(|inner| inner.st.absorb_error(so_error, Some(&mut event)));
     }
-    let peek = if socket.with(|inner| inner.st.needs_hangup_peek(event)) { Some(native::peek_one(&file)) } else { None };
+    let peek = if socket.with(|inner| inner.st.needs_hangup_peek(event)) { Some(native::peek_one(file)) } else { None };
     let (prev, mut event) = socket.with(|inner| { let prev = inner.st.conn; (prev, inner.st.transition(event, peek, &mut error, now)) });
     changed |= dispatch_asyncs(socket, &mut event, error);
     let (set, messages, flags) = socket.with(|inner| {
@@ -188,7 +197,7 @@ fn pass(socket: &Arc<NtSocket>) -> bool {
     if let Some(select) = set { select.set(); }
     for message in messages { super::control::post_message(message); }
     poll::signal_socket(socket, flags, ntstatus(error));
-    shutdown_drained(socket, &file);
+    shutdown_drained(socket, file);
     changed
 }
 

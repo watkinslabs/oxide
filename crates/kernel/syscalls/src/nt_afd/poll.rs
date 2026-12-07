@@ -38,17 +38,21 @@ pub(super) fn poll(call: &Call) -> u64 {
     owner.blocking = call.synchronous();
     let req = PollReq::new(owner, exclusive, timeout, deadline, &call.socket, entries, completion);
     poll::register(&req);
+    // Issue scan: each entry's own interest is polled and delivered as a
+    // host event (even an empty one: state flags such as connected answer
+    // without readiness); the pump's watch set plays no part.
+    let now = timekeeper::monotonic_ns();
     for socket in req.sockets() {
-        super::pump::kick(&socket);
-        let (connect_error, mask) = socket.with(|inner| {
-            (if inner.st.conn != Conn::Connecting { inner.st.errors[AFD_POLL_BIT_CONNECT_ERR] } else { 0 }, req.mask_for(&socket))
-        });
+        let mask = req.mask_for(&socket);
+        if let Some(file) = socket.native() {
+            let oobinline = super::native::oobinline(&file);
+            let revents = super::native::poll(&file);
+            if let Some(event) = socket.with(|inner| inner.st.issue_scan_event(mask, oobinline, revents)) {
+                super::pump::poll_event(&socket, &file, event, now);
+            }
+        }
+        let connect_error = socket.with(|inner| if inner.st.conn != Conn::Connecting { inner.st.errors[AFD_POLL_BIT_CONNECT_ERR] } else { 0 });
         if connect_error != 0 && mask & AFD_POLL_CONNECT_ERR != 0 { req.signal(&socket, AFD_POLL_CONNECT_ERR, ntstatus(connect_error)); }
-        // The issue scan dispatches even an empty host event: state flags
-        // (connected, reset) answer without any readiness.
-        let oobinline = socket.native().is_some_and(|file| super::native::oobinline(&file));
-        let state_flags = socket.with(|inner| inner.st.poll_flags(0, oobinline));
-        req.signal_state(&socket, state_flags);
     }
     if params.timeout == 0 || req.any_signalled() { poll::complete(&req, STATUS_SUCCESS); }
     else {
@@ -57,6 +61,8 @@ pub(super) fn poll(call: &Call) -> u64 {
         if req.any_signalled() { poll::complete(&req, STATUS_SUCCESS); }
         else { super::pump::arm_poll_timer(deadline); }
     }
+    // Reselect: the pump re-reads what each socket waits for.
+    for socket in req.sockets() { super::pump::kick(&socket); }
     use sched::nt_object::socket::handoff::{handoff, Handoff};
     if let Handoff::Return(st) = handoff(*retired.lock(), call.synchronous()) { return status(st); }
     // SAFETY: native NT service in process context; no socket lock is held here.
