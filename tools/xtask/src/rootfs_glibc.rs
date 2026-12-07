@@ -36,7 +36,7 @@ pub(crate) fn build_glibc_root_img(repo: &Path, arch: &str, img: &Path) -> Resul
 
 /// Locate `$OXIDE_IMAGES_DIR/output/<profile>-<arch>-root.img` (images dir
 /// defaults to the sibling `../images`).
-fn packed_image(repo: &Path, arch: &str) -> Result<PathBuf, u8> {
+pub(crate) fn packed_image(repo: &Path, arch: &str) -> Result<PathBuf, u8> {
     let profile = std::env::var("OXIDE_QUICKBOOT_PROFILE").unwrap_or_else(|_| DEFAULT_PROFILE.into());
     let images = std::env::var("OXIDE_IMAGES_DIR")
         .map(PathBuf::from)

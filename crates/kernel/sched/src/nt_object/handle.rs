@@ -144,6 +144,16 @@ impl NtHandleTable {
         Arc::new(NtObject { pipe: Some(pipe), pipe_endpoint: Some(Arc::new(endpoint)), event: Some(super::object::fd_sync()), ..NtObject::bare(NtObjectType::NamedPipe, id) })
     }
 
+    /// A writer handle object on a mailslot. # C: O(1)
+    pub fn new_mailslot_writer(&self, writer: super::NtMailslotWriter) -> Arc<NtObject> {
+        NtObject::new_mailslot_end(self.next_object_id.fetch_add(1, Ordering::Relaxed), super::NtMailslotEnd::Writer(writer))
+    }
+
+    /// A file object opening a file-system device itself. # C: O(1)
+    pub fn new_fs_device_file(&self, device: super::NtFsDevice) -> Arc<NtObject> {
+        NtObject::new_fs_device_file(self.next_object_id.fetch_add(1, Ordering::Relaxed), device)
+    }
+
     /// Allocate a waitable NT timer with a stable identity. # C: O(1)
     pub fn new_timer(&self, manual_reset: bool) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
@@ -556,6 +566,7 @@ fn release(object: &Arc<NtObject>) -> bool {
         if let Some(debug) = object.debug() { super::debug_close(&debug); }
         if let Some(port) = object.completion() { port.last_handle_closed(); }
         if let Some(endpoint) = object.pipe_endpoint() { endpoint.close_end(); }
+        if let Some(end) = object.mailslot_end() { end.close_end(); }
         if let Some(key) = object.registry_key() { key.last_handle_closed(super::STATUS_HANDLES_CLOSED); }
         object.close_dir_watches();
         if object.device_file().is_some() {

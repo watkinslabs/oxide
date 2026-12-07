@@ -5,8 +5,8 @@
 // HARD INVARIANT (C90): there is ONE scheme — every build lives under
 // `target/builds/<id>`. The no-id build is simply the `default` namespace
 // (`id == None` ≡ `"default"`); there is no special-case `kernel/blobs` or
-// `target/blobs` dir anymore. The shared cargo compile output stays at the
-// canonical `target/<arch>-unknown-oxide-kernel/...` (see `kernel_elf_build`).
+// `target/blobs` dir anymore. Cargo compile output lives in the lane cache;
+// completed ELFs are cloned into this stable namespace.
 
 use std::path::{Path, PathBuf};
 
@@ -92,17 +92,7 @@ pub(crate) fn arm_image(repo: &Path, id: Option<&str>) -> PathBuf {
 /// Per-build kernel ELF SNAPSHOT path (where a build's ELF is copied to):
 /// `<target_dir(id)>/<arch>-unknown-oxide-kernel/<prof_dir>/oxide-<arch>`.
 /// Every build (incl. the `default` no-id one) snapshots here; this is NOT the
-/// cargo working dir — that is `kernel_elf_build` (the shared compile output).
+/// cargo working dir — that lives in the lane+architecture cache.
 pub(crate) fn kernel_elf(repo: &Path, id: Option<&str>, arch: &str, prof_dir: &str) -> PathBuf {
     target_dir(repo, id).join(format!("{arch}-unknown-oxide-kernel/{prof_dir}/oxide-{arch}"))
-}
-
-/// SHARED build output path — where cargo actually writes the kernel ELF when
-/// building in the plain `target/` (no `CARGO_TARGET_DIR` override):
-/// `target/<arch>-unknown-oxide-kernel/<prof_dir>/oxide-<arch>`. This is the
-/// cargo working dir, NOT a namespace (so Cargo artifacts are reused across
-/// ids); EVERY build — including the `default` no-id one — then snapshots
-/// this ELF into `kernel_elf(repo, id, ..)` under `target/builds/<id>/`.
-pub(crate) fn kernel_elf_build(repo: &Path, arch: &str, prof_dir: &str) -> PathBuf {
-    repo.join("target").join(format!("{arch}-unknown-oxide-kernel/{prof_dir}/oxide-{arch}"))
 }

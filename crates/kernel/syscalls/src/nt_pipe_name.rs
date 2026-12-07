@@ -2,7 +2,8 @@
 //!
 //! A name reaches the named-pipe device through the object namespace (the
 //! DOS `PIPE` link, or a root handle naming the device). The device itself
-//! is named with a trailing separator; anything below it is one pipe name.
+//! is named without a trailing separator, its root directory with one;
+//! anything below it is one pipe name.
 
 use alloc::string::String;
 
@@ -11,8 +12,9 @@ use sched::nt_object::pipe_uapi::{NAMED_PIPE_DEVICE, STATUS_INVALID_PARAMETER};
 /// What one open or create names on the named-pipe device.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PipeTarget {
-    /// The device directory, as `FSCTL_PIPE_WAIT` opens it.
-    Device,
+    /// The device itself; `root` when named with a trailing separator, the
+    /// root directory `FSCTL_PIPE_WAIT` is issued on.
+    Device { root: bool },
     /// One pipe, by its resolved object path.
     Pipe(String),
 }
@@ -20,15 +22,23 @@ pub enum PipeTarget {
 fn device(path: &str) -> bool { path.eq_ignore_ascii_case(NAMED_PIPE_DEVICE) }
 
 /// Classify `name` (relative to `root` when present) after `resolve` follows
-/// object-namespace links. `None`: the name is not on the pipe device.
-/// # C: O(path × links)
+/// object-namespace links. Separators ending the name are not resolved:
+/// on the device they name its root directory, below it they belong to the
+/// pipe name (`wine-test\` and `\` are pipe names). `None`: the name is
+/// not on the pipe device. # C: O(path × links)
 pub fn classify(root: Option<&str>, name: &str, resolve: impl Fn(&str) -> Option<String>) -> Option<PipeTarget> {
-    let (body, trailing) = match name.strip_suffix('\\') { Some(body) if !body.is_empty() => (body, true), _ => (name, false) };
-    let path = if body.is_empty() { crate::nt_directory_abi::normalize_path(root?)? } else { crate::nt_directory_abi::join_path(root, body).ok()? };
-    let resolved = resolve(&path)?;
-    if device(&resolved) { return Some(PipeTarget::Device); }
-    if trailing || sched::nt_object::namespace::pipe_name(&resolved).is_none() { return None; }
-    Some(PipeTarget::Pipe(resolved))
+    let trimmed = name.trim_end_matches('\\');
+    let (head, trailing) = match (trimmed.is_empty(), name.is_empty()) {
+        (false, _) => (crate::nt_directory_abi::join_path(root, trimmed).ok()?, &name[trimmed.len()..]),
+        (true, true) => (crate::nt_directory_abi::normalize_path(root?)?, ""),
+        (true, false) => (crate::nt_directory_abi::normalize_path(root?)?, name),
+    };
+    let mut path = resolve(&head)?;
+    path.push_str(trailing);
+    if device(&path) { return Some(PipeTarget::Device { root: false }); }
+    if path.len() == NAMED_PIPE_DEVICE.len() + 1 && device(&path[..NAMED_PIPE_DEVICE.len()]) { return Some(PipeTarget::Device { root: true }); }
+    sched::nt_object::namespace::pipe_name(&path)?;
+    Some(PipeTarget::Pipe(path))
 }
 
 /// `FILE_PIPE_WAIT_FOR_BUFFER` header bytes before the name.

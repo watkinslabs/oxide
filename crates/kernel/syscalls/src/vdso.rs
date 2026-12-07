@@ -2,9 +2,9 @@
 #![cfg(target_os = "oxide-kernel")]
 
 #[cfg(target_arch = "x86_64")]
-pub const VDSO_BLOB: &[u8] = include_bytes!("../vdso/vdso-x86_64.so");
+pub const VDSO_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vdso/vdso-x86_64.so"));
 #[cfg(target_arch = "aarch64")]
-pub const VDSO_BLOB: &[u8] = include_bytes!("../vdso/vdso-aarch64.so");
+pub const VDSO_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vdso/vdso-aarch64.so"));
 
 #[cfg(target_arch = "x86_64")]
 const MACHINE: u16 = elf::EM_X86_64;

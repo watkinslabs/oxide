@@ -120,6 +120,9 @@ mod nt_thread_create;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_thread_remote;
 mod nt_thread_context;
+// Frame image of a native x86-64 user APC; its builder runs on x86-64 only.
+#[cfg_attr(not(all(target_os = "oxide-kernel", target_arch = "x86_64")), allow(dead_code))]
+mod nt_apc_frame;
 mod nt_apc_queue;
 mod nt_write_watch;
 #[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]

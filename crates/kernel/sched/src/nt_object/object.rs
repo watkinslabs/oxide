@@ -89,6 +89,10 @@ pub struct NtObject {
     pub(crate) kernel_death: super::driver::KernelObjectDeath,
     /// Unix path a file open of this device opens (`\Device\Null`).
     pub(super) unix_device: Option<&'static str>,
+    /// Mailslot reading end or writer; `None` for every other object.
+    pub(super) mailslot_end: Option<Arc<super::NtMailslotEnd>>,
+    /// An open of a file-system device itself; `None` for every other object.
+    pub(super) fs_device: Option<NtFsDevice>,
     /// Stored descriptor of an object whose identity is this object
     /// (`NtObject::security` names the cell of every other kind).
     pub(super) security: super::SecurityCell,
@@ -133,7 +137,7 @@ impl NtSymbolicLink {
 
 impl NtObject {
     pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), kernel_death: super::driver::KernelObjectDeath::new(), unix_device: None, security: super::SecurityCell::new() }
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), kernel_death: super::driver::KernelObjectDeath::new(), unix_device: None, mailslot_end: None, fs_device: None, security: super::SecurityCell::new() }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
@@ -352,6 +356,38 @@ impl NtObject {
     }
     /// Return the console-device payload. # C: O(1)
     pub fn condrv(&self) -> Option<&super::condrv::ConDrvObject> { self.condrv.as_ref() }
+}
+
+/// A file-system device an open names itself: the open is a file object,
+/// whose generic rights map as a file's. The named-pipe device named with a
+/// trailing separator opens its root directory, which `FSCTL_PIPE_WAIT`
+/// is issued on.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum NtFsDevice { NamedPipe, NamedPipeRoot, Mailslot }
+
+impl NtFsDevice {
+    /// The device's object path. # C: O(1)
+    pub const fn path(self) -> &'static str {
+        match self { Self::NamedPipe | Self::NamedPipeRoot => super::pipe::uapi::NAMED_PIPE_DEVICE, Self::Mailslot => super::mailslot::uapi::MAILSLOT_DEVICE }
+    }
+}
+
+impl NtObject {
+    /// A file object opening device `device` itself; waits find it signaled.
+    /// # C: O(1)
+    pub fn new_fs_device_file(id: u64, device: NtFsDevice) -> Arc<Self> {
+        Arc::new(Self { fs_device: Some(device), event: Some(fd_sync()), ..Self::bare(NtObjectType::File, id) })
+    }
+    /// The device a device-file object opens. # C: O(1)
+    pub fn fs_device(&self) -> Option<NtFsDevice> { self.fs_device }
+    /// A mailslot end's file object; waits observe its own sync. # C: O(1)
+    pub fn new_mailslot_end(id: u64, end: super::NtMailslotEnd) -> Arc<Self> {
+        Arc::new(Self { mailslot_end: Some(Arc::new(end)), event: Some(fd_sync()), ..Self::bare(NtObjectType::File, id) })
+    }
+    /// The mailslot end of a mailslot or writer handle. # C: O(1)
+    pub fn mailslot_end(&self) -> Option<Arc<super::NtMailslotEnd>> { self.mailslot_end.clone() }
+    /// The mailslot a mailslot or writer handle names. # C: O(1)
+    pub fn mailslot(&self) -> Option<Arc<super::NtMailslot>> { self.mailslot_end.as_ref().map(|end| Arc::clone(end.slot())) }
 }
 
 /// Internal sync of a file or pipe end: manual-reset, signaled while no

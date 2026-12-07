@@ -255,3 +255,20 @@ B3994 (KI-1870) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel3
 | kernel32:virtual | 3146 / crash | 3088 / crash at virtual.c:431 (NOACCESS commit cannot be reprotected) | KI-1910, KI-1911, KI-1914, KI-1386 |
 | kernel32:fiber | 0 / crash | 0 / pass (32985 checks) | KI-1870 |
 | kernel32:heap | 0 / exit 0 at heap.c:1655 | unchanged | KI-1913 |
+
+## 11
+
+B3992 (KI-1872/1890/1900) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3991 run (§9), run1 = after the APC, change-record, mailslot and pipe-information fixes, run2 = final (2cea92b10). Logs `/home/nd/oxide/lane-scratch/B3992/run{1,2}/oxide/logs`. Two boots.
+
+| Unit | Before failed / exit | Run1 | Run2 failed / exit | Row |
+|---|---|---|---|---|
+| ntdll:pipe | 1 / crash | 47 | 7 / 0x07 | KI-1872; rest KI-1910 |
+| kernel32:pipe | 0 / crash | 173 | 12 / 0x0c | KI-1872; rest KI-1910 |
+| ntdll:change | 4 | 0 / pass | 0 / pass | KI-1872 |
+| kernel32:change | 6 / crash | 2 | 1 | KI-1872; rest KI-1910 |
+| kernel32:mailslot | 82 | 0 / pass | 0 / pass | KI-1900 |
+| ntdll:om | 209 | 193 | 109 | KI-1900, KI-1890; rest other rows |
+| ntdll:file | 300 / crash | 741 / ran to end | 578 / ran to end | KI-1900 (mailslot); rest file-I/O rows |
+| kernel32:sync | 5 / crash | 93776 / ran to end | 34442 / ran to end | KI-1907 (cross-process VM) |
+
+Root cause of every crash: the user-APC continuation loaded its saved slots past 0x7f with sign-extended 8-bit displacements, so any APC (QueueUserAPC, I/O completion APCs, ReadFileEx/ReadDirectoryChangesW routines) resumed at a garbage RIP. Fixed in b2c8cab93.

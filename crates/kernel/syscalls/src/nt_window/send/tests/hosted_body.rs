@@ -105,6 +105,9 @@ impl<T> Drop for Guard<'_,T>{fn drop(&mut self){GUI_DEPTH.with(|d|d.set(d.get()-
 impl<T> Lock<T>{fn lock(&self)->Guard<'_,T>{let guard=self.0.lock().unwrap();GUI_DEPTH.with(|d|d.set(d.get()+1));Guard(guard)}}
 mod nt_window {
     use super::*;
+    pub mod client_ids {
+        pub(crate) fn client_tid(tid:u64)->u64{tid}
+    }
     pub struct GuiEntry{pub group:Weak<thread_group::ThreadGroup>,pub windows:win32_window::View,pub sent:send::Queue,pub wait:Arc<live::WaitList>}
     pub static GUI:Lock<Vec<GuiEntry>>=Lock(Mutex::new(Vec::new()));
 }

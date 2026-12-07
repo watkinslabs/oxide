@@ -13,9 +13,10 @@ impl ThreadGroup {
         if !objects.iter().any(|held| core::ptr::eq(held.as_ptr(), Arc::as_ptr(object))) { objects.push(Arc::downgrade(object)); }
     }
 
-    /// Cancel `scope` on every object this process issued I/O on. # C: O(N_objects × N_ops)
-    pub fn cancel_nt_io(&self, scope: IoCancel) {
+    /// Cancel `scope` on every object this process issued I/O on; true
+    /// when any operation matched. # C: O(N_objects × N_ops)
+    pub fn cancel_nt_io(&self, scope: IoCancel) -> bool {
         let objects: alloc::vec::Vec<Weak<NtObject>> = self.nt_io.lock().clone();
-        crate::nt_object::cancel_all_io(&objects, scope);
+        crate::nt_object::cancel_all_io(&objects, scope)
     }
 }

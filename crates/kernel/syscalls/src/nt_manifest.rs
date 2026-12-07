@@ -134,8 +134,17 @@ mod nt_pipe;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_pipe_io;
 mod nt_pipe_name;
-// Name and standard information records of a pipe end.
+// Name, standard and pipe information records of a pipe end.
 mod nt_pipe_info;
+// Information every file handle answers whatever owns its object.
+#[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
+mod nt_file_default_info;
+// Mailslots: `nt_mailslot` is the service shim, `nt_mailslot_policy` its
+// ungated decisions.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_mailslot;
+#[cfg_attr(not(target_os = "oxide-kernel"), allow(dead_code))]
+mod nt_mailslot_policy;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
 mod nt_process_image;
 #[cfg(target_os = "oxide-kernel")]
