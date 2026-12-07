@@ -24,7 +24,15 @@ pub(crate) fn connect_udp6_locked(sock: &InetSocket, local_port: &mut Option<u16
     if local_port.is_none() {
         crate::landlock_addr::check_autobind_udp(sock)?;
     }
+    let dst_ip = crate::sock::connect_dest::v6(dst_ip, *sock.local_ip6.lock());
     let iface = scoped_iface(sock, dst_ip, scope_id)?;
+    // A native IPv6 connect settles the source from the route and publishes
+    // it as the socket's name when `bind` left the address open.
+    let native_source = if dst_ip.to_v4_mapped().is_none()
+        && sock.local_ip6.lock().is_unspecified()
+    {
+        udp6_connect_source(sock, dst_ip, iface)?
+    } else { None };
     // Linux's mapped-IPv4 connect uses the IPv4 route and publishes its
     // selected source as a mapped IPv6 socket name before getsockname can
     // observe the socket. Leaving this as `::` violates getaddrinfo's
@@ -52,6 +60,8 @@ pub(crate) fn connect_udp6_locked(sock: &InetSocket, local_port: &mut Option<u16
     }
     if let Some(source) = mapped_source {
         *sock.local_ip6.lock() = crate::Ipv6Addr::from_v4_mapped(source);
+    } else if let Some(source) = native_source {
+        *sock.local_ip6.lock() = source;
     }
     *sock.peer6.lock() = Some((dst_ip, port));
     sock.peer6_scope.store(scope_id, core::sync::atomic::Ordering::Release);
@@ -189,6 +199,20 @@ fn sendto_v4_mapped(sock: &InetSocket, dst_ip: crate::Ipv4Addr, dst_port: u16,
 
 /// Choose the IPv4 source shared by mapped IPv6 `connect` and `sendto`.
 /// # C: O(route lookup)
+/// Source a native IPv6 datagram connect to `dst` settles; multicast keeps
+/// per-send selection. # C: O(routes)
+fn udp6_connect_source(sock: &InetSocket, dst: crate::Ipv6Addr, iface: Option<crate::NetIfaceId>)
+    -> Result<Option<crate::Ipv6Addr>, NetError>
+{
+    if dst.is_multicast() { return Ok(None); }
+    if dst == crate::Ipv6Addr::LOOPBACK { return Ok(Some(crate::Ipv6Addr::LOOPBACK)); }
+    match iface {
+        Some(iface) => Ok(stack().v6_select_source_with_prefs(iface, dst, None,
+            sock.opts.ipv6.srcprefs())),
+        None => crate::sock::v6_source::v6_connect_source(sock, dst).map(Some),
+    }
+}
+
 fn mapped_v4_source(sock: &InetSocket, dst_ip: crate::Ipv4Addr,
                     bound: Option<crate::NetIfaceId>) -> Result<crate::Ipv4Addr, NetError> {
     let local = *sock.local_ip6.lock();

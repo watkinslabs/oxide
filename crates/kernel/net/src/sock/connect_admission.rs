@@ -3,12 +3,17 @@
 use alloc::sync::Arc;
 
 use super::{ConnectAdmission, InetSocket, NetError, RemoteAddr, SockKind, SockLockClass};
+use super::connect_state::ConnectStep;
 
 enum ConnectKind {
     Udp,
     Tcp,
     Raw4(Arc<crate::raw4::Raw4Endpoint>),
     Raw6(Arc<crate::raw6::Raw6Endpoint>),
+    /// A connect issued while this connection's handshake is in flight.
+    Await(Arc<crate::stack::TcpEntry>),
+    /// The attempt completed since the last connect, which reports it.
+    Settled,
 }
 
 /// Successful generic/TCP-state admission retaining the socket lifecycle lock.
@@ -33,21 +38,36 @@ pub fn preflight_connect_admitted(sock: &InetSocket, _admission: ConnectAdmissio
     if sock.released.load(core::sync::atomic::Ordering::Acquire) {
         return Err(NetError::Einval);
     }
-    let (kind, protocol) = match &*sock.kind.lock() {
+    let kind = sock.kind.lock();
+    let (kind, protocol) = match &*kind {
         SockKind::Udp => (ConnectKind::Udp, Some(crate::addr::IpProto::Udp as u32)),
-        // A socket whose handshake is deferred has already committed its
-        // destination, so a second `connect` is answered the way one on a
-        // connecting socket is rather than opening a second connection.
-        SockKind::TcpInit if sock.fastopen_deferred.lock().is_some() =>
-            return Err(NetError::Eisconn),
-        SockKind::TcpInit => (ConnectKind::Tcp, Some(crate::addr::IpProto::Tcp as u32)),
-        SockKind::TcpConn(entry) => {
-            if entry.conn.lock().state == crate::tcp_state::TcpState::Established {
-                return Err(NetError::Eisconn);
+        SockKind::TcpInit | SockKind::TcpConn(_) | SockKind::TcpListener(_) => {
+            let step = super::connect_state::connect_step(sock.conn_state(),
+                super::connect_state::transport(&kind), sock.fastopen_deferred.lock().is_some());
+            let entry = match &*kind { SockKind::TcpConn(entry) => Some(entry.clone()), _ => None };
+            drop(kind);
+            match (step, entry) {
+                (ConnectStep::Start, _) =>
+                    (ConnectKind::Tcp, Some(crate::addr::IpProto::Tcp as u32)),
+                (ConnectStep::Fail(error), _) => return Err(error),
+                (ConnectStep::Await, Some(entry)) => (ConnectKind::Await(entry), None),
+                (ConnectStep::Complete, _) => {
+                    sock.set_conn_state(super::connect_state::SS_CONNECTED);
+                    (ConnectKind::Settled, None)
+                }
+                (ConnectStep::Reap, Some(entry)) => {
+                    let error = crate::sock_error::terminal_connect_error(sock.error.take());
+                    if !sock.released.load(core::sync::atomic::Ordering::Acquire) {
+                        let mut local_port = local_port;
+                        super::tcp_disconnect::tcp_disconnect_locked(sock, &mut local_port, &entry);
+                    }
+                    return Err(error);
+                }
+                // A deferred fast-open handshake has no connection to wait on
+                // or reap; the ladder reports it before reaching these.
+                (ConnectStep::Await | ConnectStep::Reap, None) => return Err(NetError::Einval),
             }
-            return Err(NetError::Ealready);
         }
-        SockKind::TcpListener(_) => return Err(NetError::Einval),
         SockKind::Raw4(endpoint) => (ConnectKind::Raw4(endpoint.clone()), None),
         SockKind::Raw6(endpoint) => (ConnectKind::Raw6(endpoint.clone()), None),
         _ => return Err(NetError::Einval),
@@ -114,6 +134,7 @@ impl ConnectTransaction<'_> {
             super::fastopen_result::Opened::Deferred
         } else { super::fastopen_result::Opened::Started };
         super::fastopen_result::write_open_result(opened)?;
+        sock.set_conn_state(super::connect_state::SS_CONNECTING);
         match open {
             super::tcp_lifecycle::TcpOpen::Opened { entry, carried } => Ok((entry, carried)),
             super::tcp_lifecycle::TcpOpen::Deferred => unreachable!(),
@@ -134,6 +155,7 @@ impl ConnectTransaction<'_> {
             }
             (ConnectKind::Udp, RemoteAddr::Inet { ip, port }) => {
                 sock.ensure_bound_locked(&mut local_port)?;
+                let ip = super::connect_dest::v4(ip, *sock.local_ip.lock());
                 *sock.peer.lock() = Some((ip, port));
                 Ok(())
             }
@@ -176,6 +198,12 @@ impl ConnectTransaction<'_> {
                 drop(local_port);
                 finish_tcp_connect(sock, open, nonblock)
             }
+            (ConnectKind::Await(entry), _) => {
+                drop(local_port);
+                if nonblock { return Err(NetError::Ealready); }
+                super::tcp_connect_wait::connect_wait_established(sock, &entry, NetError::Ealready)
+            }
+            (ConnectKind::Settled, _) => Ok(()),
             (ConnectKind::Raw4(endpoint), RemoteAddr::Inet { ip, .. }) => {
                 let iface = super::iface::v4_egress_iface(sock)?;
                 if ip.is_broadcast() && sock.opts.base.broadcast.load(
@@ -208,6 +236,7 @@ fn apply_tcp6_scope(sock: &InetSocket, ip: crate::Ipv6Addr, scope_id: u32)
 
 fn finish_tcp_connect(sock: &InetSocket, open: super::tcp_lifecycle::TcpOpen,
                       nonblock: bool) -> Result<(), NetError> {
+    sock.set_conn_state(super::connect_state::SS_CONNECTING);
     let opened = if open.entry().is_none() {
         super::fastopen_result::Opened::Deferred
     } else { super::fastopen_result::Opened::Started };
@@ -215,7 +244,8 @@ fn finish_tcp_connect(sock: &InetSocket, open: super::tcp_lifecycle::TcpOpen,
         super::fastopen_result::ConnectResult::Return => Ok(()),
         super::fastopen_result::ConnectResult::Einprogress => Err(NetError::Einprogress),
         super::fastopen_result::ConnectResult::Wait =>
-            super::tcp_connect_wait::connect_wait_established(sock, open.entry().unwrap()),
+            super::tcp_connect_wait::connect_wait_established(sock, open.entry().unwrap(),
+                NetError::Einprogress),
     }
 }
 

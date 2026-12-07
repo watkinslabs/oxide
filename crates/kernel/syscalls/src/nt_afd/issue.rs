@@ -70,7 +70,8 @@ impl Call<'_> {
         owner.blocking = self.synchronous();
         let op = SockOp::new(owner, deadline_ns, deadline_status, body(reporter));
         self.socket.queue(queue, Arc::clone(&op));
-        super::pump::kick(&self.socket);
+        if sched::nt_object::socket::handoff::attempted_in_request(queue) { super::pump::kick(&self.socket); }
+        else { super::pump::defer(&self.socket); }
         self.wait(&self.socket, &op, &retired)
     }
 

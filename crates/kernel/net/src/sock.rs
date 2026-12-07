@@ -36,6 +36,9 @@
 // - accept_finalize: accepted-child copy-out completion and failure release.
 // - accept_admit: protocol accept-operation and state refusal ladder.
 // - connect_admission: lifecycle-locked INET connect preflight and commit.
+// - connect_state: socket-level connect state, the stream connect ladder, bind locks.
+// - connect_dest: the peer an unspecified datagram connect destination names.
+// - tcp_disconnect: return a TCP socket to CLOSE, keeping only bind-locked names.
 // - legacy_ioctl: protocol-owned terminal results for legacy socket ioctls.
 // - ops: bind/connect/listen/accept lifecycle work functions.
 // - send: protocol send dispatch and per-socket defaults.
@@ -94,7 +97,7 @@ mod connect_security;
 mod admission;
 mod bind_policy;
 mod tcp_ip_options;
-mod v6_source;
+pub(crate) mod v6_source;
 mod fastopen_result;
 mod accept_finalize;
 mod accept_admit;
@@ -103,6 +106,9 @@ pub use txmeta::{sock_mark, sock_priority, tx_meta};
 pub mod tx_tstamp;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 mod connect_admission;
+pub mod connect_state;
+pub mod connect_dest;
+mod tcp_disconnect;
 // The blocking active-open wait: park until the handshake settles.
 pub(crate) mod tcp_connect_wait;
 mod tcp_rcvbuf;
@@ -120,6 +126,10 @@ mod send;
 mod unix_connect_tests;
 #[cfg(test)]
 mod tcp_connect_wait_tests;
+#[cfg(test)]
+mod tcp_connect_state_tests;
+#[cfg(test)]
+mod ops_tests;
 #[cfg(test)]
 mod packet_tests;
 #[cfg(test)]
