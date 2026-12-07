@@ -124,7 +124,7 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let handles = handles::plan(parent_task.thread_group.nt_handles(), policy::inherits_process_handles(c.process_flags as u32),
         list, console_handle, standard_handles);
     let request = crate::nt_process_build::child::OwnedRequest { parent: parent.clone(), image, image_path, command, environment, current_directory,
-        current_directory_handle, handles, startup: Some(startup) };
+        current_directory_handle, handles, startup: Some(startup), token };
     let (child, continuation) = match crate::nt_process_build::child::build_child(cur, request) { Ok(built) => built, Err(status) => return status };
     if let Some(sd) = process_sd.as_ref() {
         child.thread_group.nt_security.store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
@@ -167,7 +167,6 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
         let _ = table.close(process);
         return crate::nt_job_abi::job_error_status(error);
     }
-    sched::nt_object::inherit_process_token(&child.thread_group, &token);
     // The child is debugged by the explicit object (its children too unless
     // refused), else by its creator's when the creator debugs its children.
     sched::nt_object::debug_place_new_process(&child.thread_group, &parent_task.thread_group, debug, policy::refuses_debug_inherit(c.process_flags as u32));
