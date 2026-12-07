@@ -266,8 +266,9 @@ pub struct TcpConn {
     /// `TCP_SYNCNT`: how many times the initial SYN is retransmitted before
     /// the connection attempt is abandoned.
     pub syn_retries: u32,
-    /// `TCP_LINGER2`: how long the connection may hold FIN-WAIT-2 before it
-    /// is torn down. `0` = leave the state as soon as it is entered.
+    /// `TCP_LINGER2`: how long an orphan may hold FIN-WAIT-2 before it is
+    /// torn down. `0` = negative (reset instead of holding);
+    /// `LINGER2_DEFAULT_NS` = the namespace's `tcp_fin_timeout`.
     pub linger2_ns: u64,
     /// `TCP_THIN_LINEAR_TIMEOUTS`: retransmit a thin stream on a flat timer
     /// instead of doubling it, so a one-segment flow recovers in one RTO.
@@ -327,6 +328,16 @@ pub struct TcpConn {
     /// SYN-ACK timer's accounting and the `TCP_DEFER_ACCEPT` deferral. Unarmed
     /// on every connection that was never a request.
     pub rsk: crate::tcp_conn::reqsk::ReqSock,
+    /// No file refers to the socket any more (the last descriptor closed):
+    /// the connection finishes its close alone, under the orphan FIN-WAIT-2
+    /// timeout and retransmit ceiling.
+    pub orphan: bool,
+    /// The owner shut down or closed its receive side. New payload arriving
+    /// in FIN-WAIT-1/2 is then answered with a reset, not queued.
+    pub rcv_shutdown: bool,
+    /// Millisecond clock (wrapping) of the last out-of-window or challenge
+    /// acknowledgement sent, for `tcp_invalid_ratelimit`; zero = none yet.
+    pub last_oow_ack_ms: u32,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -334,6 +345,13 @@ pub enum TcpConnError {
     BadState,
     BadHdr,
     Reset,
+    /// A new SYN reached a TIME-WAIT connection that may be recycled for a
+    /// listener; the caller closes the hold only when one exists
+    /// (`time_wait_syn_unclaimed` answers it otherwise).
+    TimeWaitSyn,
+    /// A closed or receive-shut connection refused what the segment carried:
+    /// the connection is closed and the segment is answered with a reset.
+    AbortOnData,
 }
 
 /// Wire format constant from `TCP_HDR_MIN_LEN`; exported because it is used
@@ -351,8 +369,9 @@ pub const DELACK_ATO_MIN_NS: u64 = 40_000_000;
 /// data retransmits before an established connection is.
 pub const SYN_RETRIES_DEFAULT: u32 = 6;
 pub const DATA_RETRIES_DEFAULT: u32 = 15;
-/// FIN-WAIT-2 hold time a connection runs with until `TCP_LINGER2` names one.
-pub const LINGER2_DEFAULT_NS: u64 = 60_000_000_000;
+/// `linger2_ns` while `TCP_LINGER2` is unset (0): the orphan FIN-WAIT-2
+/// hold is the namespace's `net.ipv4.tcp_fin_timeout`, read when it is used.
+pub const LINGER2_DEFAULT_NS: u64 = u64::MAX;
 
 #[cfg(test)]
 mod size_tests {

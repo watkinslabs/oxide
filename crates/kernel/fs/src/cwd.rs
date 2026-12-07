@@ -7,6 +7,7 @@
 extern crate alloc;
 
 use alloc::string::String;
+use alloc::sync::Arc;
 
 use syscall::errno::Errno;
 use vfs::{FileType, VfsPath};
@@ -32,24 +33,22 @@ pub fn getcwd_path() -> Result<String, i64> {
     let Some(cur) = sched::current() else {
         return Err(-(Errno::Einval.as_i32() as i64));
     };
-    let fs = cur.fs_context().ok_or(-(Errno::Enoent.as_i32() as i64))?;
-    // The ancestry walk's first comparison is pwd against root. Resolve that
-    // identity while the fs-context lock already protects both pointers, so
-    // the overwhelmingly common root cwd neither clones paths nor enters the
-    // mount topology renderer.
-    let Some((root, pwd)) = fs.distinct_path_pair() else { return Ok(String::from("/")) };
-    if pwd.dentry().is_unlinked() { return Err(-(Errno::Enoent.as_i32() as i64)); }
-    let (suffix, reached) = vfs::mount::render_path_from_root(&pwd, root.as_ref());
-    let rendered = if reached { suffix } else {
-        let mut path = String::from(UNREACHABLE_PREFIX);
-        path.push_str(&suffix);
-        path
-    };
-    // Linux measures the NUL-terminated length against PATH_MAX.
-    if rendered.len() + 1 > vfs::path::PATH_MAX {
-        return Err(-(Errno::Enametoolong.as_i32() as i64));
-    }
-    Ok(rendered)
+    cur.with_fs_paths(|root, pwd| {
+        let Some(pwd) = pwd else { return Ok(String::from("/")) };
+        if root.is_some_and(|root| root.mnt_id() == pwd.mnt_id()
+            && Arc::ptr_eq(root.dentry(), pwd.dentry())) { return Ok(String::from("/")); }
+        if pwd.dentry().is_unlinked() { return Err(-(Errno::Enoent.as_i32() as i64)); }
+        let (suffix, reached) = vfs::mount::render_path_from_root(pwd, root);
+        let rendered = if reached { suffix } else {
+            let mut path = String::from(UNREACHABLE_PREFIX);
+            path.push_str(&suffix);
+            path
+        };
+        if rendered.len() + 1 > vfs::path::PATH_MAX {
+            return Err(-(Errno::Enametoolong.as_i32() as i64));
+        }
+        Ok(rendered)
+    }).ok_or(-(Errno::Enoent.as_i32() as i64))?
 }
 
 /// `set_fs_pwd` half of `chdir(2)` / `fchdir(2)`: require a
@@ -67,8 +66,7 @@ pub fn set_fs_pwd(path: VfsPath, cred: &vfs::Cred) -> i64 {
     if let Err(e) = vfs::inode_permission(path.inode(), vfs::MAY_EXEC, cred) {
         return -(e as i64);
     }
-    let (rendered, _) = vfs::mount::render_path_from_root(&path, None);
-    cur.set_fs_cwd(rendered, path);
+    cur.set_fs_cwd(path);
     0
 }
 
@@ -100,7 +98,6 @@ pub fn set_fs_root(path: VfsPath, cred: &vfs::Cred, permitted: impl FnOnce() -> 
         return -(e as i64);
     }
     if !permitted() { return -(Errno::Eperm.as_i32() as i64); }
-    let (rendered, _) = vfs::mount::render_path_from_root(&path, None);
-    cur.set_fs_root(rendered, path);
+    cur.set_fs_root(path);
     0
 }

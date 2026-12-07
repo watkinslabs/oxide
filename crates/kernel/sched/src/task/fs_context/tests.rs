@@ -1,5 +1,7 @@
 use super::*;
 use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::sync::Arc;
 use vfs::{ActiveSuper, FileType, InodeBuilder, InodeHold, SimpleSuperOps, SuperBlock};
 use vfs::fs::{FsFlags, FsType};
 use vfs::mount::{create_anon_mount, dissolve_anon, drain_delayed_mounts, Mount};
@@ -21,6 +23,11 @@ fn active_super() -> ActiveSuper {
         "path-remap".into(), Arc::new(())))).unwrap()
 }
 
+fn finish_rcu() {
+    sync::synchronize_rcu();
+    sync::rcu_process_callbacks();
+}
+
 #[test]
 fn fs_context_namespace_remap_transfers_pins_or_keeps_both_old_paths() {
     let active = active_super();
@@ -29,8 +36,9 @@ fn fs_context_namespace_remap_transfers_pins_or_keeps_both_old_paths() {
     let first = create_anon_mount(active, 0, 0, None).unwrap();
 
     let owner = FsContext::new();
-    owner.set_root("/".into(), mounted_root(&first));
-    owner.set_cwd("/".into(), mounted_root(&second));
+    owner.set_root(mounted_root(&first));
+    owner.set_cwd(mounted_root(&second));
+    finish_rcu();
     dissolve_anon(&stale);
     drain_delayed_mounts();
     let result = owner.remap_mount_ids(&[(first.mnt_id, second.mnt_id), (second.mnt_id, stale.mnt_id)]);
@@ -42,6 +50,7 @@ fn fs_context_namespace_remap_transfers_pins_or_keeps_both_old_paths() {
     dissolve_anon(&first);
     assert!(first.mnt_root().is_some());
     owner.remap_mount_ids(&[(first.mnt_id, second.mnt_id)]).unwrap();
+    finish_rcu();
     assert_eq!(owner.root_vfs().unwrap().mnt_id(), second.mnt_id);
     assert_eq!((first.mnt_count(), second.mnt_count()), (0, 2));
     drain_delayed_mounts();
@@ -59,13 +68,15 @@ fn zombie_task_observers_do_not_retain_shared_root_and_pwd() {
     let mount = create_anon_mount(active_super(), 0, 0, None).unwrap();
     let task = Arc::new(Task::new(24885, "fs-exit", SchedClass::Normal { weight: 1024 }));
     let peer = Arc::new(Task::new(24886, "fs-sharer", SchedClass::Normal { weight: 1024 }));
-    task.set_fs_root("/".into(), mounted_root(&mount));
-    task.set_fs_cwd("/".into(), mounted_root(&mount));
+    task.set_fs_root(mounted_root(&mount));
+    task.set_fs_cwd(mounted_root(&mount));
     peer.inherit_fs_context_from(&task, true);
+    finish_rcu();
     dissolve_anon(&mount);
     assert_eq!(mount.mnt_count(), 2);
 
     crate::live::mark_done(&task);
+    finish_rcu();
     assert_eq!(task.state(), TaskState::Zombie);
     assert!(task.fs_cwd_vfs().is_none() && task.fs_root_vfs().is_none());
     assert_eq!(peer.fs_context_users(), 1);
@@ -73,9 +84,31 @@ fn zombie_task_observers_do_not_retain_shared_root_and_pwd() {
     assert_eq!(mount.mnt_count(), 2);
 
     peer.mark_done();
+    finish_rcu();
     assert_eq!(peer.state(), TaskState::Zombie);
     assert!(peer.fs_context().is_none());
     assert_eq!(mount.mnt_count(), 0);
     drain_delayed_mounts();
     assert_eq!(mount.sb().s_active(), 0);
+}
+
+#[test]
+fn fs_context_replacement_keeps_an_overlapping_path_read_alive() {
+    let active = active_super();
+    let first = create_anon_mount(ActiveSuper::acquire(active.sb()).unwrap(), 0, 0, None).unwrap();
+    let second = create_anon_mount(active, 0, 0, None).unwrap();
+    let owner = FsContext::new();
+    owner.set_cwd(mounted_root(&first));
+    finish_rcu();
+
+    let guard = sync::rcu_read_lock();
+    owner.with_paths(&guard, |_root, pwd| {
+        let old = pwd.expect("published pwd");
+        owner.set_cwd(mounted_root(&second));
+        assert_eq!(old.mnt_id(), first.mnt_id, "overlapping reader retains the old publication");
+    });
+    drop(guard);
+    finish_rcu();
+    assert_eq!(owner.cwd_vfs().unwrap().mnt_id(), second.mnt_id,
+        "a later reader observes the replacement");
 }

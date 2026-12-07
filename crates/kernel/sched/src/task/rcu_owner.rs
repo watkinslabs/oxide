@@ -49,11 +49,18 @@ impl<T: Send + Sync + 'static> RcuOwner<T> {
     /// The closure sees the immutable current value and returns the next value
     /// plus its caller result. Readers remain entirely lockless.
     pub(crate) fn update<R>(&self, f: impl FnOnce(&T) -> (T, R)) -> R {
+        self.try_update(|old| Ok::<_, core::convert::Infallible>(f(old)))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    /// Build and publish a replacement, or leave the current publication
+    /// untouched when the writer rejects the update. # C: O(1) plus deferred destruction
+    pub(crate) fn try_update<R, E>(&self, f: impl FnOnce(&T) -> Result<(T, R), E>) -> Result<R, E> {
         let _writer = self.writer.lock();
         let prev = self.current.load(Ordering::Acquire);
         // SAFETY: the writer lock prevents a concurrent swap and the current
         // allocation cannot be retired until this writer replaces it.
-        let (value, result) = f(unsafe { &*prev });
+        let (value, result) = f(unsafe { &*prev })?;
         let next = Box::into_raw(Box::new(value));
         let prev = self.current.swap(next, Ordering::AcqRel);
         // SAFETY: this swap transferred the original Box to this writer. No
@@ -61,7 +68,7 @@ impl<T: Send + Sync + 'static> RcuOwner<T> {
         // by the grace period.
         let retired = unsafe { Box::from_raw(prev) };
         sync::call_rcu(Box::new(move || drop(retired)));
-        result
+        Ok(result)
     }
 
     /// Replace an owner that has not been published to readers yet. # C: O(1)

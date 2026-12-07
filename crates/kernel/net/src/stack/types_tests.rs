@@ -23,6 +23,12 @@ fn shared_network_state_lock_excludes_network_bottom_halves() {
     assert_eq!(sched::preempt::softirq_count(), 0);
 }
 
+struct WakeCounter(core::sync::atomic::AtomicUsize);
+
+impl vfs::EpollNotify for WakeCounter {
+    fn notify(&self) { self.0.fetch_add(1, core::sync::atomic::Ordering::AcqRel); }
+}
+
 const TEST_SNDBUF: usize = crate::sock::TCP_SNDBUF_DEFAULT as usize;
 
 #[test]
@@ -91,9 +97,12 @@ fn tcp_close_wakes_poll_subscribers() {
     let entry = TcpEntry::new(TcpConn::new_client(local, remote, 4));
     let poll = Arc::new(vfs::PollSubscribers::new());
     entry.register_poll_subs(&poll);
-    let before = poll.generation();
+    // A source with no subscriber publishes nothing, so the observer is a
+    // real subscriber and the proof is that it was notified.
+    let seen = Arc::new(WakeCounter(core::sync::atomic::AtomicUsize::new(0)));
+    poll.subscribe(1, Arc::downgrade(&(seen.clone() as Arc<dyn vfs::EpollNotify>)));
     entry.close_and_wake();
-    assert!(poll.generation() > before);
+    assert_eq!(seen.0.load(core::sync::atomic::Ordering::Acquire), 1);
     assert_ne!(entry.poll_mask(TEST_SNDBUF) & vfs::POLL_HUP, 0);
 }
 

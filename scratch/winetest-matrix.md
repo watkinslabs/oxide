@@ -380,3 +380,14 @@ Same knobs as B4012, WINETEST_MODULES=ws2_32,rpcrt4; before = B4012 after2b. Boo
 | ws2_32:sock | timeout, 30 failed | timeout, 10 failed | timeout, 12 failed | pass | sock.c:498/501 short stream gone (KI-1965 fixed); after1 still held the port after sock.c:1169; after2 runs on to oob/mixed tests (577/853), one do_test 0..2 still times out (KI-1973); 1596/1712/2608 unchanged |
 | rpcrt4:server | crash (1722 at server.c:2828) | timeout | timeout | pass | tcp_basic child now fails its first connect (1722) and the parent hangs; not attributed (KI-1964) |
 | ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |
+
+## B4015 TCP close states (KI-1971, KI-1973, KI-1964), 2026-12-07
+
+Same knobs as B4014 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused), WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server; before = B4014 after2. Boot 1 `run1` = a2dcb4331 (close-side state machine, RFC 5961 resets, orphan close, tcp_poll readiness); boot 2 `run2` = + 5288bd238 (reset for segments reaching no socket, KI-1982). Logs `/home/nd/oxide/lane-scratch/B4015/run1`, `/home/nd/oxide/lane-scratch/B4015/run2`.
+
+| unit | B4014 after2 | run1 | run2 | baseline | note |
+|---|---|---|---|---|---|
+| ws2_32:afd | fail, 34 failed | fail, 25 failed | fail, 25 failed | pass | afd.c:1416-1421 (close_with_rst reaches the peer as AFD_POLL_RESET) and 2067-2096 now pass; rest KI-1966 |
+| ws2_32:sock | timeout, 12 failed (hung at sock.c:1169) | timeout at sock.c:8991 | timeout at sock.c:9037 | pass | all do_test waits at sock.c:1169 pass (KI-1973 fixed); run1 hung on connects to a closed port (KI-1982, fixed run2); run2 stops at reconnect-after-refusal EALREADY (KI-1984), 8988 KI-1985; 788 failed lines in newly reached sections (KI-1986) |
+| rpcrt4:server | timeout | crash (exit 0x6be in test_reconnect; tcp_basic child past the 1335 wait) | pass (2226 checks, 0 failed) | pass | tcp_basic child still traces Exception 1722 (KI-1964, open: no IPv4 listener on the port) |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |

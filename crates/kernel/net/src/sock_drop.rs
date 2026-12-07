@@ -51,31 +51,29 @@ impl InetSocket {
             use crate::sock_opts::sol_socket::{Scalar, flag};
             let linger_on = self.opts.base.generic.flag(flag::LINGER);
             let linger_s  = self.opts.base.generic.scalar(Scalar::LingerSeconds);
-            let (seg, src, dst, tos) = {
+            let (seg, queued, src, dst, tos) = {
                 let mut c = entry.conn.lock();
                 let attempt = matches!(c.state, crate::tcp_state::TcpState::SynSent
                     | crate::tcp_state::TcpState::SynRecv);
-                // F194: SO_LINGER on + timeout=0 = abortive close (RST)
-                // regardless of conn state. Otherwise the usual FIN/RST
-                // pick from drop_close.
-                let s = if linger_on && linger_s <= 0 {
-                    use crate::tcp_hdr::flags;
-                    use crate::tcp_state::TcpState;
-                    let rst = c.build_keepalive_probe_with_flag(flags::RST);
-                    c.state = TcpState::Closed;
-                    alloc::vec![rst]
-                } else {
-                    c.drop_close()
-                };
+                let before = c.retx_q.len();
+                // F194: SO_LINGER on + timeout=0 = abortive close; otherwise
+                // the orphaning close (FIN, or RST over unread data).
+                let s = if linger_on && linger_s <= 0 { c.linger_abort() } else { c.drop_close() };
                 if attempt && !s.is_empty() {
                     crate::mib::bump(entry.net_ns(), crate::mib::Mib::TcpAttemptFails);
                 }
-                (s, c.local.ip, c.remote.ip, crate::stack::ecn_tos(&c))
+                let queued = c.retx_q.len().saturating_sub(before);
+                (s, queued, c.local.ip, c.remote.ip, crate::stack::ecn_tos(&c))
             };
             stk.drain_tcp_fastopen_client(entry);
             for seg_bytes in &seg {
                 let _ = stk.send_tcp_entry_segment_in(entry, src, dst, seg_bytes, tos);
             }
+            // What went onto the retransmit queue is timed from now, and the
+            // orphan's timers (FIN retransmit, FIN-WAIT-2 hold, removal of a
+            // closed connection) are armed from its new state.
+            crate::stack::stamp_last_sent_public(entry, queued);
+            stk.refresh_tcp_timers(entry);
             if !seg.is_empty() { drain_loopback(); }
             entry.poll_subs.sleep().wake_all();
         }

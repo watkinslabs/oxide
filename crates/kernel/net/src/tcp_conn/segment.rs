@@ -62,7 +62,7 @@ impl TcpConn {
         self.build_segment_at(self.snd_nxt, flags::PSH | flags::ACK | flags::URG, payload, 1)
     }
 
-    fn build_segment_at(&self, seq: u32, flag_bits: u8, payload: &[u8], urg_ptr: u16) -> Vec<u8> {
+    pub(crate) fn build_segment_at(&self, seq: u32, flag_bits: u8, payload: &[u8], urg_ptr: u16) -> Vec<u8> {
         let timestamp = self.ts_enabled.then(|| (
             crate::tcp_conn::tcp_now_ms().wrapping_add(self.ts_off), self.ts_recent));
         let option_len = segment_opts::SegmentOptions { timestamp, sacks: &[] }.encoded_len();

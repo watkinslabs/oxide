@@ -383,8 +383,8 @@ fn mntns_install(owner: &vfs::mntns::MntNamespaceRef, cur: &sched::Task) -> i64 
         let _ = cur.replace_mount_namespace(old);
         return -(Errno::Einval.as_i32() as i64);
     };
-    cur.set_fs_root(alloc::string::String::from("/"), path.clone());
-    cur.set_fs_cwd(alloc::string::String::from("/"), path);
+    cur.set_fs_root(path.clone());
+    cur.set_fs_cwd(path);
     0
 }
 
