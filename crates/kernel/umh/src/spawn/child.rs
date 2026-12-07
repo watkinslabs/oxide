@@ -85,8 +85,8 @@ fn initialize_fs(fs: &sched::task::FsContext) {
     fs.swap_umask(UMH_UMASK);
     let ns = vfs::mount::current_ns();
     if let Some(root) = vfs::mount::root_path_for_ns(ns) {
-        fs.set_root(alloc::string::String::from("/"), root.clone());
-        fs.set_cwd(alloc::string::String::from("/"), root);
+        fs.set_root(root.clone());
+        fs.set_cwd(root);
     }
 }
 
