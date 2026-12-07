@@ -90,3 +90,52 @@ fn the_owner_follows_where_the_target_is() {
     assert_eq!(owner(false, true), Owner::Stopped);
     assert_eq!(owner(false, false), Owner::Target);
 }
+
+/// A thread that never ran is entered at the runtime's thunk with its
+/// startup record one return slot above the stack; any other frame is the
+/// thread's own context.
+#[test]
+fn the_start_entry_is_the_thunk_with_its_record_above_the_stack() {
+    let (thunk, record) = (0x7ff0_1000, 0x5_fff0);
+    assert!(at_start_entry(thunk, record - 8, record, thunk));
+    assert!(!at_start_entry(thunk + 1, record - 8, record, thunk), "past the thunk's first instruction");
+    assert!(!at_start_entry(thunk, record - 16, record, thunk), "the thunk already moved its stack");
+    assert!(!at_start_entry(thunk, record - 7, record + 1, thunk), "a record is aligned");
+    assert!(!at_start_entry(thunk, u64::MAX - 7, 0, thunk));
+}
+
+/// The record a start resumes on `rsp` sits wholly below it, aligned, with
+/// the entry stack one slot below; the reference places a new thread's
+/// record the same way from its own initial stack pointer.
+#[test]
+fn the_start_record_sits_below_the_stack_it_resumes_on() {
+    assert_eq!(start_record_at(0x6_0000 - 0x28), Some((0x6_0000 - 0x30 - CONTEXT_BYTES as u64, 0x6_0000 - 0x38 - CONTEXT_BYTES as u64)));
+    let (record, entry) = start_record_at(0x6_0000 - 0x68).unwrap();
+    assert!(record + CONTEXT_BYTES as u64 <= 0x6_0000 - 0x68 && record % 16 == 0 && entry == record - 8);
+    assert_eq!(start_record_at(0x100), None);
+}
+
+/// A get of a thread at its start entry reports its startup record; a set
+/// rewrites the named groups of that record and keeps its selectors.
+#[test]
+fn a_thread_at_its_start_reports_and_takes_its_startup_record() {
+    let selectors = pe::nt_context::UserSelectors { cs: 0x33, ss: 0x2b };
+    let mut record = [0u8; CONTEXT_BYTES];
+    pe::nt_context::write_startup_context(&mut record, 0x7ff0_2000, 0x1400_1000, 0x3000, 0x5_ffd8, selectors);
+    let mut out = asking(CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT);
+    x64_get_start_context(&mut out, &record);
+    assert_eq!(flags(&out), CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT);
+    assert_eq!((read_u64(&out, 0xf8), read_u64(&out, 0x80), read_u64(&out, 0x88)), (0x7ff0_2000, 0x1400_1000, 0x3000),
+        "the start routine with entry and argument, not the thunk");
+    assert_eq!((read_u64(&out, 0x78), read_u64(&out, 0x90), read_u64(&out, 0x98)), (0, 0, 0x5_ffd8));
+    assert_eq!(start_mxcsr(&out), 0x1f80);
+    let mut set = out;
+    set[0xf8..0x100].copy_from_slice(&0x7ff0_9000u64.to_le_bytes());
+    set[0x98..0xa0].copy_from_slice(&0x5_ff98u64.to_le_bytes());
+    set[0x80..0x88].copy_from_slice(&0x77u64.to_le_bytes());
+    set[0x38..0x3a].copy_from_slice(&0x23u16.to_le_bytes());
+    set[CTX_FLAGS..CTX_FLAGS + 4].copy_from_slice(&(CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER).to_le_bytes());
+    x64_set_start_context(&mut record, &set);
+    assert_eq!((start_resume_rip(&record), start_resume_rsp(&record), read_u64(&record, 0x80)), (0x7ff0_9000, 0x5_ff98, 0x77));
+    assert_eq!(u16::from_le_bytes(record[0x38..0x3a].try_into().unwrap()), 0x33, "selectors are not taken");
+}

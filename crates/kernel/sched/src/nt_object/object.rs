@@ -320,13 +320,13 @@ impl NtObject {
 
     /// Readiness under the held dispatcher lock. A process or thread object
     /// is signaled once its termination completes, a completion port while
-    /// it holds a packet, a keyed event always. # C: O(1)
+    /// it holds a packet or after its last handle closed, a keyed event always. # C: O(1)
     pub(super) fn is_signaled_locked(&self, tid: u64, now_ns: u64) -> bool {
         if let Some(event) = self.event.as_ref() { return event.is_signaled(); }
         if let Some(semaphore) = self.semaphore.as_ref() { return semaphore.is_signaled(); }
         if let Some(mutant) = self.mutant.as_ref() { return mutant.is_signaled_for(tid); }
         if let Some(timer) = self.timer.as_ref() { return timer.is_signaled_locked(now_ns); }
-        if let Some(port) = self.completion.as_ref() { return port.depth() != 0; }
+        if let Some(port) = self.completion.as_ref() { return port.is_signaled(); }
         if self.keyed_event.is_some() { return true; }
         self.termination().is_some_and(|done| done.is_complete())
     }

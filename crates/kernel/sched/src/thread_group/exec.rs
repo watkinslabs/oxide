@@ -10,6 +10,17 @@ impl ThreadGroup {
     /// True after every exec sibling completed switched-out retirement. # C: O(1)
     pub fn exec_siblings_gone(&self) -> bool { self.state.lock().live == 1 }
 
+    /// One exiting member passes its exit report: whether it is the last
+    /// live member to, every other having passed it already. Threads that
+    /// exit together each count once under the membership lock, so exactly
+    /// one of them reports the process's exit, as the reference reports it
+    /// from its last running thread. # C: O(1)
+    pub fn exit_report_last(&self) -> bool {
+        let mut state = self.state.lock();
+        state.exit_reported += 1;
+        state.exit_reported >= state.live
+    }
+
     /// Wait killably until no sibling can still execute against the outgoing mm.
     /// # SAFETY: process context on the running exec task with no scheduler lock held.
     /// # C: O(N_wakeups)
@@ -32,6 +43,7 @@ impl ThreadGroup {
             let waitable = {
                 let mut state = self.state.lock();
                 state.live -= 1;
+                state.exit_reported = state.exit_reported.saturating_sub(1);
                 if state.live == 0 { crate::nt_exit::group_dead(self, &task); true }
                 else { state.pending_leader = Some(Arc::clone(&task)); false }
             };
@@ -46,6 +58,7 @@ impl ThreadGroup {
             let pending_leader = {
                 let mut state = self.state.lock();
                 state.live -= 1;
+                state.exit_reported = state.exit_reported.saturating_sub(1);
                 if state.live == 0 { crate::nt_exit::group_dead(self, &task); state.pending_leader.take() } else { None }
             };
             release_reference(task);
@@ -76,3 +89,7 @@ impl ThreadGroup {
         self.nt_process_done.complete();
     }
 }
+
+#[cfg(test)]
+#[path = "tests/exec.rs"]
+mod tests;

@@ -12,6 +12,9 @@ use crate::Task;
 pub struct State {
     description: Spinlock<Vec<u16>, TaskListClass>,
     debugger_hidden: AtomicBool,
+    /// Created to run on while its process is frozen: process-wide
+    /// suspension does not reach it.
+    bypass_process_suspend: AtomicBool,
     /// Window-procedure and hook callbacks this thread is nested in; only
     /// the thread itself changes them.
     winproc_depth: AtomicU32,
@@ -21,7 +24,7 @@ pub struct State {
 impl State {
     /// Create the default native thread state. # C: O(1)
     pub fn new() -> Self {
-        Self { description: Spinlock::new(Vec::new()), debugger_hidden: AtomicBool::new(false),
+        Self { description: Spinlock::new(Vec::new()), debugger_hidden: AtomicBool::new(false), bypass_process_suspend: AtomicBool::new(false),
             winproc_depth: AtomicU32::new(0), hook_depth: AtomicU32::new(0) }
     }
 
@@ -38,6 +41,13 @@ impl State {
 
     /// Read the NT debugger-hidden state. # C: O(1)
     pub fn debugger_hidden(&self) -> bool { self.debugger_hidden.load(Ordering::Acquire) }
+
+    /// Exempt the thread from process-wide suspension; set once, before
+    /// the thread is published. # C: O(1)
+    pub fn bypass_process_suspend(&self) { self.bypass_process_suspend.store(true, Ordering::Release); }
+
+    /// Whether process-wide suspension passes this thread by. # C: O(1)
+    pub fn bypasses_process_suspend(&self) -> bool { self.bypass_process_suspend.load(Ordering::Acquire) }
 
     /// Nested window-procedure callback counter. # C: O(1)
     pub fn winproc_depth(&self) -> &AtomicU32 { &self.winproc_depth }

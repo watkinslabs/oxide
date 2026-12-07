@@ -2,8 +2,9 @@
 //! and open the next process of the system's process walk.
 //!
 //! A process suspend is a thread suspend of each of its threads except the
-//! system threads, which never take part in process suspension (`31n§2`);
-//! a thread at its suspend limit keeps its count. The walk orders processes
+//! system threads, which never take part in process suspension (`31n§2`),
+//! and the threads created to bypass process freezes; a thread at its
+//! suspend limit keeps its count and the call reports the overflow. The walk orders processes
 //! by process id; a process whose open is refused is passed over.
 
 use alloc::{sync::Arc, vec::Vec};
@@ -13,6 +14,8 @@ use crate::nt_thread_enum;
 
 const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
 const CURRENT_PROCESS: u32 = 0xffff_ffff;
+/// A member was already at its suspend limit.
+const STATUS_SUSPEND_COUNT_EXCEEDED: u64 = 0xc000_004a;
 /// The walk has passed the last process.
 const STATUS_NO_MORE_ENTRIES: u64 = 0x8000_001a;
 
@@ -28,8 +31,10 @@ pub(super) fn suspend_or_resume(call: syscall::nt::NtCall, suspend: bool) -> u64
     let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let target = match process(&cur, call.args.a0, PROCESS_SUSPEND_RESUME) { Ok(target) => target, Err(status) => return status };
-    sched::live::nt_suspend::suspend_process(target.tgid.load(Ordering::Acquire), suspend);
-    STATUS_SUCCESS
+    match sched::live::nt_suspend::suspend_process_threads(target.tgid.load(Ordering::Acquire), suspend) {
+        Ok(()) => STATUS_SUCCESS,
+        Err(()) => STATUS_SUSPEND_COUNT_EXCEEDED,
+    }
 }
 
 /// Every NT process, by process id. # C: O(N_tasks)
