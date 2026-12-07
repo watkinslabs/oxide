@@ -102,6 +102,11 @@ pub(crate) mod nt_atom_name;
 pub(crate) mod nt_registry_request;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
+// NtQueryDirectoryFile search snapshot, 8.3 aliases and record emission,
+// and its directory-reading adapter.
+mod nt_dir_listing;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_dir_enum;
 // NtQuery(Full)AttributesFile by name.
 #[cfg(target_os = "oxide-kernel")]
 mod nt_file_attributes;

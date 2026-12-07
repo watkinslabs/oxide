@@ -18,6 +18,8 @@ use crate::nt_file_status::{STATUS_INVALID_PARAMETER, STATUS_OBJECT_NAME_NOT_FOU
 
 pub(crate) const STATUS_OBJECT_NAME_INVALID: u64 = 0xc000_0033;
 pub(crate) const STATUS_OBJECT_PATH_SYNTAX_BAD: u64 = 0xc000_003b;
+/// Create option: the name is a binary file id, exempt from name syntax.
+pub(crate) const FILE_OPEN_BY_FILE_ID: u32 = 0x0000_2000;
 
 /// Longest single directory entry name, in UTF-16 units.
 const MAX_ENTRY_LEN: usize = 255;

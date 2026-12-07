@@ -24,7 +24,6 @@ const STATUS_NOT_FOUND: u64 = 0xc000_0225;
 const STATUS_END_OF_FILE: u64 = 0xc000_0011;
 const FILE_READ_DATA: u32 = 0x0001;
 const FILE_WRITE_DATA: u32 = 0x0002;
-const FILE_LIST_DIRECTORY: u32 = 0x0001;
 const FILE_APPEND_DATA: u32 = 0x0004;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
@@ -53,7 +52,6 @@ const FILE_ATTRIBUTE_TAG_INFORMATION: u32 = 35;
 const FILE_PIPE_INFORMATION: u32 = 23;
 const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
-const STATUS_INVALID_INFO_CLASS: u64 = 0xc000_0003;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
 const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
@@ -360,7 +358,7 @@ fn native_query_directory(call: NtCall) -> u64 {
     }
     let Some(request) = crate::nt_file_sig::directory_enumeration(native_args(call), tail) else { return STATUS_INVALID_PARAMETER; };
     let Some(mask) = search_mask(request.mask) else { return STATUS_ACCESS_VIOLATION; };
-    query_directory_values(cur, request.directory, request.io_status, request.buffer,
+    crate::nt_dir_enum::query(cur, request.directory, request.io_status, request.buffer,
         request.length, request.class, (mask, request.single_entry, request.restart))
 }
 
@@ -536,7 +534,9 @@ fn open_path(cur: &sched::Task, output: u64, desired: u32, attrs: u64, options: 
     }
     if let Some(status) = crate::nt_mailslot::open(cur, output, desired, attrs, sharing, disposition.rejects_existing()) { return inherit_on_success(cur, status, output, attrs); }
     if let Some(status) = crate::nt_condrv::open_at_root(cur, output, desired, attrs) { return inherit_on_success(cur, status, output, attrs); }
-    let syntax = match object_name(attrs).map(|(root, raw)| (crate::nt_file_name_syntax::check(&raw, root != 0), raw)) {
+    // A by-id open's name is the binary id, not a path.
+    let by_id = options & crate::nt_file_name_syntax::FILE_OPEN_BY_FILE_ID != 0;
+    let syntax = match object_name(attrs).filter(|_| !by_id).map(|(root, raw)| (crate::nt_file_name_syntax::check(&raw, root != 0), raw)) {
         Some((Err(status), raw)) => { report_open_failure(owner, &raw, status); return status; }
         Some((Ok(syntax), _)) => syntax,
         None => Default::default(),
@@ -680,6 +680,11 @@ fn open_path_resolved(cur: &sched::Task, output: u64, desired: u32, path: &str, 
         return STATUS_INVALID_PARAMETER;
     }
     if let Some(rollback) = rollback { rollback.set_armed(false); }
+    if created {
+        let readonly = u32::from(resolved.inode().i_mode()) & 0o222 == 0;
+        let word = crate::nt_file_policy::created_attribute_word(file_attributes, is_directory, readonly);
+        if let Some(word) = vfs::WindowsFileAttributes::from_raw(word, is_directory) { resolved.inode().set_windows_attributes(word); }
+    }
     STATUS_SUCCESS
 }
 
@@ -987,133 +992,7 @@ fn query_directory(cur: &sched::Task, addr: u64) -> u64 {
             (handle, io_status, information, length, class),
         _ => return STATUS_INVALID_PARAMETER,
     };
-    query_directory_values(cur, handle, io_status, information, length, class, (None, false, false))
-}
-
-/// `search` = (`FileName` filter, `ReturnSingleEntry`, `RestartScan`); the
-/// filter's lifetime is decided by `nt_dir_query::plan`.
-fn query_directory_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32,
-                          search: (Option<alloc::vec::Vec<u16>>, bool, bool)) -> u64 {
-    if io_status == 0 || information == 0 {
-        return STATUS_INVALID_PARAMETER;
-    }
-    let Some(layout) = crate::nt_file_policy::directory_info_layout(class) else { return STATUS_INVALID_INFO_CLASS; };
-    // FILE_NAMES_INFORMATION has a fixed 12-byte header.  NT validates the
-    // caller's buffer contract before touching the directory cursor; doing
-    // this here also prevents a zero-sized emitter from being mistaken for an
-    // exhausted directory.
-    if length < layout.header as u32 {
-        write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
-        return STATUS_INFO_LENGTH_MISMATCH;
-    }
-    let native = sched::nt_object::NtHandle::from_raw(handle);
-    let table = cur.thread_group.nt_handles();
-    let object = match table.get_checked(native, None, FILE_LIST_DIRECTORY) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
-    let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
-    if file.inode().file_type() != vfs::FileType::Directory { return STATUS_INVALID_PARAMETER; }
-    let parent_ino = file.dentry().parent().and_then(|d| d.inode()).map(|i| i.ino())
-        .unwrap_or_else(|| file.inode().ino());
-    let plan = crate::nt_dir_query::plan(object.dir_query_mask(), search.0, search.2);
-    object.set_dir_query_mask(plan.mask.clone());
-    if plan.rewind { file.set_pos(0); }
-    let mut emitter = NameEmitter::new(length as usize, layout, plan.mask, search.1);
-    let (result, next_pos) = vfs::readdir_dots(file.as_ref(), file.inode().ino(), parent_ino,
-        file.pos(), &mut emitter);
-    if result.is_err() { return STATUS_INVALID_PARAMETER; }
-    if emitter.bytes.is_empty() {
-        // A directory with entries and a buffer too small for the first
-        // record is not exhausted.  Wine preserves the NT distinction here:
-        // callers grow the buffer on STATUS_BUFFER_TOO_SMALL, while
-        // STATUS_NO_MORE_FILES terminates enumeration.
-        if emitter.attempted {
-            write_io_status(io_status, STATUS_BUFFER_TOO_SMALL, 0);
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-        // Entries the filter rejected were consumed: the cursor moves past them.
-        file.set_pos(next_pos);
-        let status = crate::nt_dir_query::empty_status(plan.fresh);
-        write_io_status(io_status, status, 0);
-        return status;
-    }
-    file.set_pos(next_pos);
-    fill_directory_stats(file.as_ref(), &mut emitter);
-    if uaccess::copy_to_user(information, &emitter.bytes).is_err() {
-        return STATUS_INVALID_PARAMETER;
-    }
-    write_io_status(io_status, STATUS_SUCCESS, emitter.bytes.len() as u64);
-    STATUS_SUCCESS
-}
-
-struct NameEmitter {
-    bytes: alloc::vec::Vec<u8>,
-    capacity: usize,
-    last: Option<usize>,
-    attempted: bool,
-    layout: crate::nt_file_policy::DirectoryInfoLayout,
-    mask: Option<alloc::vec::Vec<u16>>,
-    single: bool,
-    /// (record offset, entry name) awaiting stat fields once the directory
-    /// walk has returned and released the directory.
-    pending: alloc::vec::Vec<(usize, String)>,
-}
-
-impl NameEmitter {
-    fn new(capacity: usize, layout: crate::nt_file_policy::DirectoryInfoLayout,
-           mask: Option<alloc::vec::Vec<u16>>, single: bool) -> Self {
-        Self { bytes: alloc::vec::Vec::new(), capacity, last: None, attempted: false, layout, mask, single,
-            pending: alloc::vec::Vec::new() }
-    }
-}
-
-impl vfs::DirEmit for NameEmitter {
-    fn emit(&mut self, name: &str, _ino: u64, _kind: vfs::FileType, _next_pos: u64) -> bool {
-        // A filtered-out entry is consumed; after a single requested entry the
-        // next one stays for the following query.
-        if !crate::nt_dir_query::admits(self.mask.as_deref(), name) { return true; }
-        if self.single && self.last.is_some() { return false; }
-        self.attempted = true;
-        let utf16: alloc::vec::Vec<u16> = name.encode_utf16().collect();
-        let Some(name_bytes) = utf16.len().checked_mul(2) else { return false; };
-        let Some(record_len) = self.layout.header.checked_add(name_bytes) else {
-            return false;
-        };
-        let Some(aligned) = record_len.checked_add(7).map(|value| value & !7) else { return false; };
-        let Some(remaining) = self.capacity.checked_sub(self.bytes.len()) else { return false; };
-        if aligned > remaining { return false; }
-        let offset = self.bytes.len();
-        if let Some(last) = self.last {
-            let delta = (offset - last) as u32;
-            self.bytes[last..last + 4].copy_from_slice(&delta.to_ne_bytes());
-        }
-        let Some(end) = offset.checked_add(aligned) else { return false; };
-        self.bytes.resize(end, 0);
-        self.bytes[offset + 4..offset + 8].copy_from_slice(&0u32.to_ne_bytes());
-        let name_length_end = self.layout.name_length + 4;
-        self.bytes[offset + self.layout.name_length..offset + name_length_end].copy_from_slice(&(name_bytes as u32).to_ne_bytes());
-        // Every class but FileNamesInformation carries the stat fields.
-        if self.layout.attributes.is_some() { self.pending.push((offset, String::from(name))); }
-        for (index, unit) in utf16.iter().enumerate() {
-            let start = offset + self.layout.name + index * 2;
-            self.bytes[start..start + 2].copy_from_slice(&unit.to_ne_bytes());
-        }
-        self.last = Some(offset);
-        true
-    }
-}
-
-/// Fill each emitted record's stat fields from its entry, stat'ed as an NT
-/// open of that name would be: a final symlink is followed, and a dangling
-/// one reports the link itself. # C: O(entries × dir-lookup)
-fn fill_directory_stats(dir: &vfs::File, emitter: &mut NameEmitter) {
-    let base = vfs::VfsPath::from_file(dir);
-    let dir_dev = vfs::generic_fillattr(dir.inode(), &vfs::IDENTITY).dev;
-    for (offset, name) in core::mem::take(&mut emitter.pending) {
-        let Ok(entry) = crate::pathresolve::resolve_entry(&base, &name, true)
-            .or_else(|_| crate::pathresolve::resolve_entry(&base, &name, false)) else { continue; };
-        let stat = vfs::generic_fillattr(entry.inode(), &vfs::IDENTITY);
-        crate::nt_file_info::NtFileStat::entry(&stat, entry.inode().windows_attributes().raw(), dir_dev)
-            .put_directory(&mut emitter.bytes[offset..], emitter.layout.file_id);
-    }
+    crate::nt_dir_enum::query(cur, handle, io_status, information, length, class, (None, false, false))
 }
 
 fn put_i64(out: &mut [u8], offset: usize, value: i64) {
