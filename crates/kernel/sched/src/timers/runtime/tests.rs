@@ -13,6 +13,8 @@ fn successful_arm(_: u64) -> bool { true }
 
 #[test]
 fn failed_arm_is_retried_instead_of_cached_as_hardware_state() {
+    // The deadline programmer is process-global: the deadline timer tests install their own.
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let deadline = super::clock::monotonic_now_ns().saturating_add(1_000_000_000);
     FAILED_CALLS.store(0, Ordering::Relaxed);
     super::install_deadline_programmer(failed_arm);

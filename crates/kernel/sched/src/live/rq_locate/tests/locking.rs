@@ -5,6 +5,7 @@ use std::time::Duration;
 
 #[test]
 fn already_held_task_pi_waits_out_migration_and_revalidates() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Arc::new(Cpus::new(&[REMOTE_CPU]));
     let task = normal_task(81);
     task.cpu.store(REMOTE_CPU as u16, Ordering::Release);
@@ -28,6 +29,7 @@ fn already_held_task_pi_waits_out_migration_and_revalidates() {
 
 #[test]
 fn full_task_rq_lock_drops_task_pi_while_waiting_for_migration() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let cpus = Arc::new(Cpus::new(&[REMOTE_CPU]));
     let task = normal_task(82);
     task.cpu.store(REMOTE_CPU as u16, Ordering::Release);

@@ -85,6 +85,7 @@ fn wait_until_locked(owner: &Task) -> bool {
 
 #[test]
 fn an_unboosted_task_reports_its_own_class_as_its_base() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let t = Task::new(7, "t", rt(30));
     assert!(!is_boosted(&t));
     assert_eq!(base_class(&t), rt(30));
@@ -92,6 +93,7 @@ fn an_unboosted_task_reports_its_own_class_as_its_base() {
 
 #[test]
 fn a_boosted_task_reports_normal_not_inherited_class() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let t = Task::new(8, "t", fair(1024));
     // PI changes only canonical effective priority; normal priority remains
     // the task's configured base.
@@ -104,6 +106,7 @@ fn a_boosted_task_reports_normal_not_inherited_class() {
 
 #[test]
 fn fork_does_not_inherit_a_pi_donation() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let parent = Task::new(9, "parent", fair(1024));
     parent.set_sched_class(rt(80));
     let mut child = Task::new(10, "child", fair(1024));
@@ -127,6 +130,7 @@ fn fair_owner_borrows_concrete_deadline_donor() {
 
 #[test]
 fn later_deadline_owner_borrows_earlier_donor_then_restores() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let owner = dl_donor(13, 400);
     let early = dl_donor(14, 200);
     let late = dl_donor(15, 600);
@@ -329,6 +333,7 @@ fn positive_control_stale_precompute_would_demote_newer_base() {
 
 #[test]
 fn weaker_base_change_under_donation_preserves_queue_position() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let owner = Arc::new(Task::new(OWNER_TID + 3, "owner", fair(1024)));
     owner.sched.store_effective_class(rt(50));
     let update = crate::SchedUpdate {

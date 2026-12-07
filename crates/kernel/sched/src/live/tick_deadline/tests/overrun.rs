@@ -5,6 +5,7 @@ use core::sync::atomic::Ordering;
 
 #[test]
 fn inert_timer_service_never_opens_entity_publication() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let task = Task::new(9910, "timer-inert", SchedClass::Normal { weight: 1024 });
     let before = task.sched.dl.publication_generation();
     assert_eq!(crate::live::service_task_timers(&task, 0), 0);
@@ -13,6 +14,7 @@ fn inert_timer_service_never_opens_entity_publication() {
 
 #[test]
 fn overrun_consumption_waits_for_owning_runqueue() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let task = Arc::new(Task::new(9911, "timer-overrun", SchedClass::Deadline));
     task.set_state(TaskState::Runnable);
     task.cpu.store(0, Ordering::Release);
