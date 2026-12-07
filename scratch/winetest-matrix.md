@@ -326,3 +326,22 @@ B4001 (KI-1907, KI-1914) before/after: `make winetest-x86` WINETEST_MODULES=ntdl
 | kernel32:virtual | 1569 / crash after 4833 | 1514 / crash after 4833 | virtual.c:100-357 (VirtualAllocEx/FreeEx/ProtectEx/QueryEx, Read/WriteProcessMemory on a child) all pass; 161-238 needed 06afa5224 (moved-byte count, protection operation bits) |
 | ntdll:virtual | 739 / crash after 2831 | 741 / runs to completion (exit 0) | cross-process checks reached; remaining failures are stack commit, zero_bits placement, MemoryRegionInformation |
 | kernel32:process | 112 / timeout | 106 / timeout | |
+
+## 15
+
+B4004 (KI-1889, KI-1891, KI-1894) before/after: `make winetest-x86` WINETEST_MODULES=advapi32,ole32,oleaut32,rpcrt4, WINETEST_REPORT_SUCCESS=advapi32:crypt,advapi32:service,ole32:compobj, 2026-12-06, baseline reused from B3989 run2. Before = branch base 217166096 (deadline floor 30 s; registry, compobj, storage32, olefont, olepicture hit that budget while another lane booted). After = 985b67cfa+fe89c11ae (deadline floor 120 s). Totals: before 30/42 pass, after 32/42 (baseline 41/42). Logs `/home/nd/oxide/lane-scratch/B4004/{before,after}`.
+
+| Unit | Before | After | Fix / row |
+|---|---|---|---|
+| advapi32:crypt | crash after crypt.c:156 (AV probe inside __TRY ended the process) | pass, 0 failures | exception frame may span adjacent writable stack VMAs (985b67cfa); KI-1889 fixed |
+| advapi32:service | pass (749 checks, 0 failures) | pass | already fixed before this lane; KI-1889 fixed |
+| advapi32:registry | timeout (budget) | fail: 1605/1629 (same as B3989), 4540-4551 | KI-1891: hive loads, reply lost to a signal-interrupted exchange |
+| ole32:compobj | timeout (budget; B3989 crashed after 3228) | crash after 4306; 3225-3228 pass | MWMO_WAITALL/ALERTABLE (353db4837); 3059 fixed after the boot (dbec281d1, hosted only); rest KI-1894 |
+| rpcrt4:cstub | crash (1353 CALLPENDING, 1394 0x800706be) | pass | follows the message-wait fix (server's CoWaitForMultipleHandles) |
+| ole32:storage32 | timeout (budget) | pass | budget only |
+| oleaut32:olefont | timeout (budget) | fail 14 | KI-1946 |
+| oleaut32:olepicture | timeout (budget) | crash after 741 | KI-1946 |
+| rpcrt4:rpc / server | fail / crash: RpcServerUseProtseqEp(ncacn_ip_tcp) 1720 | unchanged | KI-1943 (no AFD socket server) |
+| ole32:ole2 / clipboard / usrmarshal | fail (EMF) | unchanged | KI-1945 |
+
+Verification boot (B4004 3rd boot, ee5ad3e32 = with dbec281d1): WINETEST_UNITS=ole32:compobj,user32:msg,user32:input,user32:win vs B3996 after-run. compobj 3059 passes (6 failed checks remain, crash after 4306). user32:msg 582 → 575 failed (timeout in both, same last line 12900); user32:win 47 → 47; user32:input 1302 → 1313 (new: 6365-6432 cursor positions (0,0), 4338/4501/4514/5993/6005). Notepad acceptance: A1-A3, R1, R2 PASS; R3 FAIL (About-vacated area not repainted). dbec281d1 reverted (9ffb22fc6); KI-1894. Logs `/home/nd/oxide/lane-scratch/B4004/{verify,notepad}`.

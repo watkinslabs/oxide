@@ -23,9 +23,9 @@ pub(crate) fn route(ordinal: u64, args: &[u64]) -> Option<u64> {
             crate::nt_window::client_ids::kernel_tid(u64::from(arg(0) as u32)) as u32, arg(1) as u32, arg(2), arg(3))),
         queue_raw::REPLY_MESSAGE => Some(reply(arg(0))),
         queue_raw::MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX =>
-            Some(msg_wait(arg(0) as u32, arg(1), arg(2) as u32, arg(3) as u32)),
+            Some(msg_wait(arg(0) as u32, arg(1), arg(2) as u32, arg(3) as u32, arg(4) as u32)),
         queue_raw::WAIT_MESSAGE => {
-            let status = msg_wait(0, 0, wait::INFINITE, queue_status::QS_ALLINPUT);
+            let status = msg_wait(0, 0, wait::INFINITE, queue_status::QS_ALLINPUT, 0);
             // A restart code passes through; any other status is one value.
             Some(if status > u64::from(u32::MAX) { status } else { wait::wait_message_result(status as u32) })
         }

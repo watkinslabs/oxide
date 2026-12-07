@@ -126,10 +126,27 @@ fn exception_stack_contract_matches_wine_layout_and_alignment() {
 
 #[test]
 fn exception_frame_range_is_one_writable_transaction() {
-    assert!(valid_x64_exception_frame_range(0x7000, 0x6000, 0x8000, true));
-    assert!(!valid_x64_exception_frame_range(0x7000, 0x6000, 0x8000, false));
-    assert!(!valid_x64_exception_frame_range(0x7000, 0x6000, 0x75bf, true));
-    assert!(!valid_x64_exception_frame_range(u64::MAX - 0x10, 0, u64::MAX, true));
+    let one = |start, end, writable| move |at: u64| (at >= start && at < end).then_some((start, end, writable));
+    assert!(valid_x64_exception_frame_range(0x7000, one(0x6000, 0x8000, true)));
+    assert!(!valid_x64_exception_frame_range(0x7000, one(0x6000, 0x8000, false)));
+    assert!(!valid_x64_exception_frame_range(0x7000, one(0x6000, 0x75bf, true)));
+    assert!(!valid_x64_exception_frame_range(u64::MAX - 0x10, one(0, u64::MAX, true)));
+}
+
+/// A frame straddling two adjacent writable mappings (a stack split by a
+/// per-page protection change) is deliverable; a hole or a read-only
+/// neighbour refuses it.
+#[test]
+fn exception_frame_range_spans_adjacent_writable_mappings() {
+    let split = |upper: bool| move |at: u64| match at {
+        0x6000..=0x6fff => Some((0x6000, 0x7000, true)),
+        0x7000..=0x7fff => Some((0x7000, 0x8000, upper)),
+        _ => None,
+    };
+    assert!(valid_x64_exception_frame_range(0x6c00, split(true)));
+    assert!(!valid_x64_exception_frame_range(0x6c00, split(false)));
+    let hole = |at: u64| (0x6000..0x7000).contains(&at).then_some((0x6000, 0x7000, true));
+    assert!(!valid_x64_exception_frame_range(0x6c00, hole));
 }
 
 #[test]
