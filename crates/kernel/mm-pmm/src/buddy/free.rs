@@ -25,6 +25,9 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
         kassert!(pfn.0 < self.pfn_max, "pmm free pfn out of range");
         kassert!(pfn.0 & ((1u64 << order.0) - 1) == 0, "pmm free pfn misaligned for order");
         if order.0 == 0 {
+            // Name both freers before the page-set check halts on the second.
+            #[cfg(feature = "debug-pmm")]
+            if (0..=MAX_ORDER).any(|o| self.buddy_marked(pfn.0, o)) { df_dump(pfn.0, loc); }
             df_note(pfn.0, loc);
             self.free_to_pcp(pfn.0);
             return;

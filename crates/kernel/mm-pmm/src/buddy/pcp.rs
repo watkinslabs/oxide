@@ -145,7 +145,7 @@ impl<B: PageBacking, I: IrqGate> Pmm<B, I> {
     fn pcp_mark(&self, pfn: u64) { let (word, bit) = self.pcp_word_bit(pfn); kassert!(word.fetch_or(bit, Ordering::AcqRel) & bit == 0, "pmm double free in per-cpu pageset"); }
     fn pcp_unmark(&self, pfn: u64) { let (word, bit) = self.pcp_word_bit(pfn); kassert!(word.fetch_and(!bit, Ordering::AcqRel) & bit != 0, "pmm per-cpu pageset bitmap missing page"); }
     pub(super) fn pcp_marked(&self, pfn: u64) -> bool { let (word, bit) = self.pcp_word_bit(pfn); word.load(Ordering::Acquire) & bit != 0 }
-    fn buddy_marked(&self, pfn: u64, order: u8) -> bool { self.buddy_bitmaps[order as usize][((pfn >> order) >> 6) as usize].load(Ordering::Acquire) & (1u64 << ((pfn >> order) & 63)) != 0 }
+    pub(super) fn buddy_marked(&self, pfn: u64, order: u8) -> bool { self.buddy_bitmaps[order as usize][((pfn >> order) >> 6) as usize].load(Ordering::Acquire) & (1u64 << ((pfn >> order) & 63)) != 0 }
     fn pcp_type(&self, pfn: u64) -> MigrateType { self.pageblocks.get(pfn) }
 
     fn pcp_watermark_ok(&self, zone: usize, highest: usize, wmark: AllocWmark) -> bool {

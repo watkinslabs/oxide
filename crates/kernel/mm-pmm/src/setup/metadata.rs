@@ -351,7 +351,9 @@ pub fn unpublish_file_cache_page(pa: u64) -> bool {
 /// # Ctx: process
 /// # Sleeps: no
 /// # C: O(1)
+#[track_caller]
 pub unsafe fn rmap_aware_dec_and_maybe_free(pa: u64) {
+    crate::buddy::note_release(pa);
     const FINAL_PTE_MAPCOUNT: u32 = 1;
     let pfn = hal::Pfn(pa / hal::PAGE_SIZE_BYTES);
     let managed = page_meta().and_then(|meta| meta.get(pfn)).is_some();
