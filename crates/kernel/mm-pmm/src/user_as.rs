@@ -14,6 +14,7 @@
 // `swap_in` owns the one authoritative swap-PTE-to-RAM restoration path.
 // `swapoff` owns live-area drain orchestration across all address spaces.
 // `accounting` owns PTE-derived resident/swap observation for procfs.
+// `mlock` owns the mlock-family VMA transition, present-frame LRU moves and populate for any mm.
 
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
@@ -44,6 +45,7 @@ mod unmap;
 mod mremap;
 mod diag;
 mod prefault;
+mod mlock;
 mod rlimit_as;
 
 pub use accounting::{range_memory_stats, RangeMemoryStats};
@@ -87,4 +89,5 @@ pub use unmap::{zap_vma_leaves, evict_foreign_pages_in_range, evict_pages_in_ran
 pub use mremap::move_pages;
 #[cfg(target_arch = "x86_64")]
 pub use diag::diag_verify_file_pages;
+pub use mlock::{mlock_fixup, mlockall, mm_populate, munlockall};
 pub use prefault::{prefault_stack, prefault_user_range, prefault_user_range_with_access};

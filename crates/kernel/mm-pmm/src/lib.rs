@@ -52,6 +52,7 @@ mod page_meta;
 pub mod native_bvec;
 pub mod hugetlb;
 pub mod reclaim;
+pub mod mlock_pages;
 pub mod shrinker;
 pub mod movable;
 pub mod watermark;
