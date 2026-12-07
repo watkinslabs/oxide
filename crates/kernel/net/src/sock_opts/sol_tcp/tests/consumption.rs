@@ -65,11 +65,12 @@ fn the_syn_retransmit_count_reaches_the_connection_that_enforces_it() {
 fn the_orphan_lifetime_decides_when_the_half_closed_connection_is_reaped() {
     let (opts, mut c) = (SockOpts::default(), conn());
     write(&opts, &mut c, TCP_LINGER2, 5);
-    assert!(!c.linger2_expired(0, 4 * NS_PER_S));
-    assert!(c.linger2_expired(0, 5 * NS_PER_S));
+    let sysctl = 60 * NS_PER_S;
+    assert!(!c.linger2_expired(0, 4 * NS_PER_S, sysctl));
+    assert!(c.linger2_expired(0, 5 * NS_PER_S, sysctl));
     // The negative sentinel means the state is left the moment it is entered.
     write(&opts, &mut c, TCP_LINGER2, -1);
-    assert!(c.linger2_expired(0, 0));
+    assert!(c.linger2_expired(0, 0, sysctl));
 }
 
 #[test]

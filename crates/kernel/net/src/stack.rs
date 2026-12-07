@@ -15,6 +15,7 @@
 // - tcp: TCP active open, send/recv/close, retry, and demux.
 // - tcp_timer: socket-owned write, delayed-ACK, keepalive, and cleanup timers.
 // - tcp_open: public active-open and disconnect entry points.
+// - tcp_reset: the reset answering a segment no socket owns.
 // - tcp_tx: socket-owned TCP PMTU policy and family transmit dispatch.
 // - tcp_metrics: the two moments a connection reads and writes the
 //   per-destination metrics cache.
@@ -104,6 +105,8 @@ mod tcp;
 mod tcp_timer;
 mod tcp_fastopen;
 mod tcp_listener_deliver;
+mod tcp_reset;
+pub(crate) use tcp_reset::no_socket_reply;
 mod tcp_syncookies;
 mod tcp_synproxy;
 #[cfg(test)]

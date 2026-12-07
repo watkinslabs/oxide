@@ -90,3 +90,26 @@ impl TcpState {
             Self::CloseWait | Self::LastAck | Self::TimeWait)
     }
 }
+
+/// The state the socket's owner observes (`TCP_INFO`): a connection that
+/// entered TIME-WAIT has handed the 4-tuple to the timewait hold and is
+/// itself CLOSED. # C: O(1)
+pub const fn owner_state(s: TcpState) -> TcpState {
+    if matches!(s, TcpState::TimeWait) { TcpState::Closed } else { s }
+}
+
+/// Readiness a state contributes through the shutdown it implies (`tcp_poll`):
+/// the peer's FIN (or a reset) shuts the receive side, this side's FIN (or a
+/// reset) the send side. Receive-shut reads `POLLIN|POLLRDHUP`, send-shut is
+/// writable so the writer collects `EPIPE`, both is `POLLHUP`. A CLOSED
+/// connection is shut both ways. # C: O(1)
+pub const fn shutdown_poll_mask(s: TcpState) -> u32 {
+    use TcpState::*;
+    let rcv = matches!(s, CloseWait | LastAck | Closing | TimeWait | Closed);
+    let snd = matches!(s, FinWait1 | FinWait2 | LastAck | Closing | TimeWait | Closed);
+    let mut mask = 0;
+    if rcv { mask |= vfs::POLL_IN | vfs::POLL_RDHUP; }
+    if snd { mask |= vfs::POLL_OUT | vfs::POLL_WRNORM; }
+    if rcv && snd { mask |= vfs::POLL_HUP; }
+    mask
+}

@@ -157,12 +157,9 @@ impl NetStack {
             // now carries `POLL_PRI`, and is not raised here.
             if urgent { crate::sock::oob_notify::sk_send_sigurg(entry.owner_file()); }
             super::tcp_fastopen::drain_client(self, &entry, crate::tcp_conn::ka_now_ns());
-            let pre_syn = pre_state == crate::tcp_state::TcpState::SynSent;
             let resp = match input {
                 Ok(resp) => resp,
                 Err(crate::tcp_conn::TcpConnError::Reset) => {
-                    let eno = if pre_syn { syscall::errno::Errno::Econnrefused }
-                        else { syscall::errno::Errno::Econnreset };
                     if matches!(pre_state, crate::tcp_state::TcpState::SynSent
                         | crate::tcp_state::TcpState::SynRecv)
                     {
@@ -172,12 +169,46 @@ impl NetStack {
                     {
                         crate::mib::bump(net_ns, crate::mib::Mib::TcpEstabResets);
                     }
-                    entry.set_error(eno as i32);
+                    if let Some(eno) = crate::tcp_conn::io::reset_errno(pre_state) {
+                        entry.set_error(eno as i32);
+                    }
                     // A fast-open connection the peer reset is what a forged
                     // source address produces, so its charge against the
                     // listener's bound outlives it.
                     entry.release_fastopen_qlen(true);
                     None
+                }
+                // Data the closed or receive-shut side refused: the connection
+                // is gone and the segment is answered with a reset.
+                Err(crate::tcp_conn::TcpConnError::AbortOnData) => {
+                    if let Some(eno) = crate::tcp_conn::io::reset_errno(pre_state) {
+                        entry.set_error(eno as i32);
+                    }
+                    let payload_len = seg.len().saturating_sub(hdr.payload_offset());
+                    let end = crate::tcp_conn::synrecv::end_seq(hdr.seq, payload_len, hdr.flags);
+                    Some(entry.conn.lock().build_rst_reply(hdr.flags, hdr.ack, end))
+                }
+                // A newer SYN for a TIME-WAIT 4-tuple: with a listener on the
+                // port the hold is released and the SYN goes to it; without
+                // one the hold stays and acknowledges the SYN.
+                Err(crate::tcp_conn::TcpConnError::TimeWaitSyn) => {
+                    let listening = {
+                        let g = tables.tcp_listens.lock();
+                        super::tcp_listener::lookup_listen_bucket(&g, dst_ip, hdr.dst_port).is_some()
+                    };
+                    if !listening {
+                        let ack = entry.conn.lock().time_wait_syn_unclaimed(crate::tcp_conn::ka_now_ns());
+                        let _ = self.send_tcp_segment_in(net_ns, dst_ip, src_ip, &ack, 0,
+                            entry.bound_iface(), TcpTxPolicy::Entry(&entry));
+                        self.refresh_tcp_timers(&entry);
+                        return Ok(());
+                    }
+                    entry.conn.lock().state = crate::tcp_state::TcpState::Closed;
+                    entry.release_backlog();
+                    super::tcp_listener::remove_tcp_entry_exact(&tables, &key, &entry);
+                    entry.poll_subs.sleep().wake_all();
+                    return self.deliver_tcp_to_listener(net_ns, iface, src_ip, dst_ip, seg,
+                        packet, &hdr, key, &tables, hop, ipv6);
                 }
                 Err(_) => return Err(NetError::Einval),
             };

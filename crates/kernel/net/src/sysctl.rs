@@ -198,6 +198,13 @@ pub fn tcp_ecn_in(ns: u64) -> i64 {
     value_in(ns, NetSysctlKey::TcpEcn).unwrap_or(2)
 }
 
+/// `net.ipv4.tcp_fin_timeout` in seconds: the orphan FIN-WAIT-2 hold, and
+/// what `TCP_LINGER2` reads back while unset. # C: O(log N)
+pub fn tcp_fin_timeout_s_in(ns: u64) -> i32 {
+    value_in(ns, NetSysctlKey::TcpFinTimeout)
+        .unwrap_or(crate::sock_opts::sol_tcp::TCP_FIN_TIMEOUT_S as i64) as i32
+}
+
 /// Read a live namespace by numeric key without creating state. # C: O(log N)
 pub fn value_in(ns: u64, key: NetSysctlKey) -> Option<i64> {
     crate::net_ns::state_by_id(ns).map(|state| state.sysctls.get(key))
