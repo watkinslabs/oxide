@@ -11,7 +11,6 @@ const STATUS_INVALID_CID: u64 = 0xc000_000b;
 const STATUS_INVALID_HANDLE: u64 = 0xc000_0008;
 const PROCESS_TERMINATE: u32 = 0x0000_0001;
 pub(crate) const PROCESS_CREATE_THREAD: u32 = 0x0000_0002;
-pub(crate) const PROCESS_VM_OPERATION: u32 = 0x0000_0008;
 pub(crate) const PROCESS_QUERY_INFORMATION_ACCESS: u32 = 0x0000_0400;
 
 /// Open a task identity into the caller's process-local NT handle table.
@@ -115,14 +114,33 @@ pub(crate) fn process_task(raw: u64, table: &sched::nt_object::NtHandleTable, ac
     object.task().ok_or(STATUS_INVALID_HANDLE)
 }
 
-/// Validate a process pseudo-handle or native handle against one caller's
-/// canonical process group. # C: O(1)
-pub(crate) fn permits_current_process(raw: u64, cur: &sched::Task, access: u32) -> bool {
-    if raw == u64::MAX { return true; }
+/// The address space one NT virtual-memory service acts on, and the process
+/// it belongs to when that is not the caller's.
+pub(crate) struct ProcessMemory { pub mm: alloc::sync::Arc<vmm::AddressSpace>, pub remote: Option<alloc::sync::Arc<sched::Task>> }
+
+impl ProcessMemory {
+    /// The task whose process receives this service's debug events. # C: O(1)
+    pub fn event_task(&self, cur: &sched::Task) -> Option<alloc::sync::Arc<sched::Task>> {
+        self.remote.clone().or_else(|| sched::registry::lookup(cur.tid))
+    }
+}
+
+/// Resolve a process pseudo-handle or native handle, checked for `access`,
+/// to the address space a virtual-memory service operates on: the caller's
+/// own for its own process, the named process's otherwise
+/// (`nt_process_policy::memory_target`). The returned reference pins that
+/// address space against exit and exec for the whole service.
+/// # C: O(1); # Lk: the target task's mm pin lock
+pub(crate) fn process_memory(raw: u64, cur: &sched::Task, access: u32) -> Result<ProcessMemory, u64> {
+    let caller = cur.clone_mm().ok_or(STATUS_INVALID_PARAMETER)?;
+    let caller_process = cur.tgid.load(core::sync::atomic::Ordering::Acquire);
     let table = cur.thread_group.nt_handles();
-    let Ok(target) = process_task(raw, table, access) else { return false; };
-    target.tgid.load(core::sync::atomic::Ordering::Acquire)
-        == cur.tgid.load(core::sync::atomic::Ordering::Acquire)
+    crate::nt_process_policy::memory_target(raw, caller_process, ProcessMemory { mm: caller, remote: None }, |raw| {
+        let target = process_task(raw, table, access)?;
+        let process = target.tgid.load(core::sync::atomic::Ordering::Acquire);
+        let mm = target.clone_mm();
+        Ok((process, mm.map(|mm| ProcessMemory { mm, remote: Some(target) })))
+    })
 }
 
 /// The attributes word of an optional `OBJECT_ATTRIBUTES`. # C: O(1)
