@@ -198,6 +198,24 @@ core::arch::global_asm!(
     "    js   oxide_fault_body",         // bit 63 set ⇒ kernel base already live
     "    swapgs",
     "    mov  ebx, 1",
+    // From user mode (#DB/NMI/#MC; never #DF, whose cause may be the task
+    // stack itself) the handler runs on the task's kernel stack, not the
+    // per-CPU IST: the frame moves to the entry top, where every other user
+    // entry puts it. The work loop below can sleep (a debug-event wait, a
+    // ptrace stop, a faulting frame write) and the task can migrate; an IST
+    // frame would be reused by the next entry on this CPU and is not the
+    // frame a debugger or tracer reads and writes (`entry_top` minus the
+    // frame). rsi/rdi/rcx are already saved in the frame being copied.
+    "    test byte ptr [rsp + 0x90], 3", // PtRegs.cs
+    "    jz   oxide_fault_body",
+    "    cmp  qword ptr [rsp + 0x78], {vec_df}", // PtRegs.vector
+    "    je   oxide_fault_body",
+    "    mov  rsi, rsp",
+    "    mov  rdi, gs:[{kstack_off}]",
+    "    sub  rdi, {frame_bytes}",
+    "    mov  rsp, rdi",
+    "    mov  ecx, {frame_words}",
+    "    rep  movsq",
     ".size oxide_fault_paranoid, . - oxide_fault_paranoid",
 
     ".type  oxide_fault_body, @function",
@@ -265,6 +283,10 @@ core::arch::global_asm!(
     "    iretq",
     ".size oxide_fault_body, . - oxide_fault_body",
     msr_gs_base = const crate::msr::IA32_GS_BASE,
+    vec_df = const crate::fault::paranoid::VEC_DF,
+    kstack_off = const crate::syscall::PERCPU_SYSCALL_KSTACK_OFF,
+    frame_bytes = const crate::PT_REGS_BYTES,
+    frame_words = const crate::PT_REGS_BYTES / 8,
 );
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]

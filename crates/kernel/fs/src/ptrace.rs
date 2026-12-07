@@ -81,8 +81,9 @@ fn x86_user_trap_hook(regs: &mut hal_x86_64::PtRegs) -> bool {
     // hit the tracee already consumed.
     #[allow(unused_mut, unused_assignments)]
     let mut code = hal::siginfo::code::TRAP_TRACE;
+    let mut ptrace_step = false;
     if let Some(cur) = sched::current() {
-        cur.security.singlestep.store(0, Ordering::Release);
+        ptrace_step = cur.security.singlestep.swap(0, Ordering::AcqRel) != 0;
         #[cfg(target_os = "oxide-kernel")]
         {
             // SAFETY: #DB dispatch from CPL=3 with interrupts masked, so this
@@ -91,6 +92,10 @@ fn x86_user_trap_hook(regs: &mut hal_x86_64::PtRegs) -> bool {
         }
     }
     let _ = code;
+    // A Windows thread reports the trap through its own exception
+    // dispatcher, debugger first; DR6 is already recorded for its context.
+    if sched::nt_exception::fault::publish_for_current(
+        sched::nt_exception::fault::x86_64::debug_trap(ptrace_step, regs.rip)) { return true; }
     #[cfg(target_os = "oxide-kernel")]
     sched::live::force_sig_fault(sched::signum::Signum::Sigtrap, code, regs.rip, 0);
     true

@@ -146,3 +146,10 @@ fn an_arm_breakpoint_record_names_the_trapping_instruction() {
     assert_eq!(raised.address, PC);
     assert_eq!(raised.count, 1);
 }
+
+#[test]
+fn a_user_debug_trap_is_a_single_step_at_the_next_instruction_unless_ptrace_armed_it() {
+    let raised = x86_64::debug_trap(false, PC).unwrap();
+    assert_eq!((raised.code, raised.address, raised.count), (STATUS_SINGLE_STEP, PC, 0));
+    assert_eq!(x86_64::debug_trap(true, PC), None);
+}

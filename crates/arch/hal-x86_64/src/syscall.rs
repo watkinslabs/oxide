@@ -100,7 +100,7 @@ static SYSCALL_KSTACK: SyscallKStack = SyscallKStack(UnsafeCell::new([0u8; 4096]
 //             `set_syscall_kstack` on every switch; was OXIDE_SYSCALL_KSTACK)
 //   gs:[16] — transient user-RSP scratch within entry (was
 //             OXIDE_SYSCALL_USER_RSP_SAVE)
-const PERCPU_SYSCALL_KSTACK_OFF: usize = 8;
+pub(crate) const PERCPU_SYSCALL_KSTACK_OFF: usize = 8;
 const PERCPU_SYSCALL_USER_RSP_OFF: usize = 16;
 #[path = "syscall/current_task.rs"]
 mod current_task;
