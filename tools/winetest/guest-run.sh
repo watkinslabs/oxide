@@ -2,7 +2,8 @@
 # Guest side of `make winetest-x86`, started from the serial debug shell after
 # the host share is mounted at /mnt/wt. Copies the test executables onto the
 # system drive, adopts the graphical session (user32/gdi32 units need its
-# display) when one comes up, then runs the modules $P at a time.
+# display) when one comes up and its Windows desktop is bound, then runs the
+# modules $P at a time.
 S=/mnt/wt
 W=/windows/c/winetest
 O=$S/out
@@ -25,7 +26,15 @@ if [ "$#" -eq 1 ]; then
     if [ -n "$groups" ]; then grp="--groups $groups"; else grp="--clear-groups"; fi
     RUNAS="nsenter --target $1 --env setpriv --reuid $uid --regid $gid $grp --"
     chown -R "$uid:$gid" "$W"
-    echo "session gnome-shell pid=$1 uid=$uid gid=$gid groups=$groups" > "$O/session.txt"
+    # The session process exists long before the Windows desktop has a
+    # display: a unit started before its owner binds finds none (no display
+    # DC, no monitor). The owner's unit is Type=notify and active once bound.
+    while [ "$i" -lt "$SESSION_WAIT" ]; do
+        $RUNAS systemctl --user is-active --quiet oxide-windows-desktop.service && break
+        sleep 2; i=$((i + 2))
+    done
+    display=$($RUNAS systemctl --user is-active oxide-windows-desktop.service 2>&1)
+    echo "session gnome-shell pid=$1 uid=$uid gid=$gid groups=$groups display=$display after=${i}s" > "$O/session.txt"
 else
     RUNAS=""
     echo "session none (root, no display)" > "$O/session.txt"

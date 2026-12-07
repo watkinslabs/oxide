@@ -222,10 +222,11 @@ fn account_service_text() -> &'static str {
 
 /// The session desktop's display owner: one per graphical session, bound for
 /// its lifetime. The service manager restarts it when its display goes, with
-/// no start limit: the session's desktop has no other display.
+/// no start limit: the session's desktop has no other display. `Type=notify`:
+/// the unit is active once the display is bound, not once the owner runs.
 fn session_desktop_text() -> &'static str {
     "[Unit]\nDescription=Windows session desktop display\nPartOf=graphical-session.target\nAfter=graphical-session.target\nStartLimitIntervalSec=0\n\n\
-     [Service]\nExecStart=/usr/local/bin/windows-desktop\nRestart=on-failure\nRestartSec=2\n\n\
+     [Service]\nType=notify\nExecStart=/usr/local/bin/windows-desktop\nRestart=on-failure\nRestartSec=2\n\n\
      [Install]\nWantedBy=graphical-session.target\n"
 }
 
@@ -288,6 +289,8 @@ mod tests {
         let text = session_desktop_text();
         assert!(text.contains(&format!("ExecStart={SESSION_DESKTOP_BIN}\n")));
         assert!(text.contains("WantedBy=graphical-session.target\n") && text.contains("PartOf=graphical-session.target\n"));
+        // Active means bound: a start ordered after the unit has a display.
+        assert!(text.contains("[Service]\nType=notify\n"));
         assert!(USER_SESSION_WANTS.ends_with("graphical-session.target.wants"));
     }
 
