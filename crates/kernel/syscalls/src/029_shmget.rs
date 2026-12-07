@@ -29,7 +29,7 @@ fn huge_setup_errno(e: ::fs::hugetlbfs::HugetlbSetupError) -> Errno {
 const SHM_FILE_PERM: u16 = 0o777;
 
 /// Build the object a new segment is backed by. # C: O(pages) for a huge file
-fn make_backing(want: ipc::sysv_shm::SegBacking)
+fn make_backing(want: ipc::sysv_shm::SegBacking, name: &str)
     -> Result<Arc<dyn vmm::FileBacking>, Errno>
 {
     let inode = match want {
@@ -46,8 +46,7 @@ fn make_backing(want: ipc::sysv_shm::SegBacking)
             }
         }
     };
-    Ok(crate::mmap_file::InodeFileBacking::new(
-        crate::mmap_file::anonymous_file(inode), alloc::vec::Vec::new()))
+    Ok(crate::mmap_file::anonymous_backing(inode, name))
 }
 
 /// `sys_shmget(key, size, shmflg)` — slot 29.
@@ -61,5 +60,6 @@ pub fn sys_shmget(args: &SyscallArgs) -> i64 {
     let cpid = sched::live::current()
         .map(|c| c.security.vtgid.load(core::sync::atomic::Ordering::Acquire))
         .unwrap_or(0);
-    ipc::sysv_shm::shmget_with_backing(key, size, flg, cpid, make_backing)
+    let name = ipc::sysv_shm::segment_file_name(key);
+    ipc::sysv_shm::shmget_with_backing(key, size, flg, cpid, |want| make_backing(want, &name))
 }

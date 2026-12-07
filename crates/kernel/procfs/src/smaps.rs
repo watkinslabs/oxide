@@ -58,24 +58,15 @@ pub fn build_for_pid(tid: u32) -> Vec<u8> {
 
 fn build_from_mm(mm: &vmm::AddressSpace) -> Vec<u8> {
     let mut out = Vec::with_capacity(4096);
+    let facts = crate::maps_line::MmFacts { start_brk: mm.start_brk(), brk: mm.brk(), start_stack: mm.start_stack() };
     for vma in mm.snapshot_vmas() {
         let kb = (vma.end.as_u64() - vma.start.as_u64()) / KIB_BYTES;
         let page_stats = pmm::user_as::range_memory_stats(mm, vma.start, vma.end);
         let rss_kb = page_stats.resident_pages * (hal::PAGE_SIZE_BYTES / KIB_BYTES);
         let swap_kb = page_stats.swapped_pages * (hal::PAGE_SIZE_BYTES / KIB_BYTES);
         let is_anon = matches!(vma.backing, vmm::VmaBacking::Anonymous);
-        // Header line — same as maps.
-        push_hex(&mut out, vma.start.as_u64());
-        out.push(b'-');
-        push_hex(&mut out, vma.end.as_u64());
-        out.push(b' ');
-        out.push(if vma.prot.contains(vmm::VmaProt::READ)  { b'r' } else { b'-' });
-        out.push(if vma.prot.contains(vmm::VmaProt::WRITE) { b'w' } else { b'-' });
-        out.push(if vma.prot.contains(vmm::VmaProt::EXEC)  { b'x' } else { b'-' });
-        out.push(if vma.flags.contains(vmm::VmaFlags::SHARED) { b's' } else { b'p' });
-        push(&mut out, b" 00000000 00:00 0 ");
-        if vma.flags.contains(vmm::VmaFlags::GROWSDOWN) { push(&mut out, b"[stack]"); }
-        out.push(b'\n');
+        // Header line — the maps line itself.
+        crate::maps_line::render_vma(&mut out, &vma, facts);
         // Detail block.
         kv_kb(&mut out, b"Size:           ", kb);
         let page_kb = crate::smaps_page_size::for_backing(&vma.backing);
@@ -125,17 +116,6 @@ fn push_u64(v: &mut Vec<u8>, mut n: u64) {
     if n == 0 { v.push(b'0'); return; }
     let mut buf = [0u8; 20]; let mut i = 0;
     while n > 0 { buf[i] = b'0' + (n % 10) as u8; n /= 10; i += 1; }
-    while i > 0 { i -= 1; v.push(buf[i]); }
-}
-
-fn push_hex(v: &mut Vec<u8>, mut n: u64) {
-    if n == 0 { v.push(b'0'); return; }
-    let mut buf = [0u8; 16]; let mut i = 0;
-    while n > 0 {
-        let nib = (n & 0xf) as u8;
-        buf[i] = if nib < 10 { b'0' + nib } else { b'a' + (nib - 10) };
-        n >>= 4; i += 1;
-    }
     while i > 0 { i -= 1; v.push(buf[i]); }
 }
 

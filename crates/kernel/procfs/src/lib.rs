@@ -135,6 +135,7 @@ pub mod net_icmp;
 #[cfg(any(target_os = "oxide-kernel", test))] pub mod mem_render;
 #[cfg(any(target_os = "oxide-kernel", test))] pub mod pid_mem;
 pub mod maps_name;
+pub mod maps_line;
 pub mod fs_info;
 pub mod pid_file_policy;
 pub mod pid_mem_rw;
