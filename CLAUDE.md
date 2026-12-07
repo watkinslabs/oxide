@@ -211,6 +211,14 @@ A per-crate `cargo check` compiles NONE of a file carrying `#![cfg(target_os = "
 
 A green check that does not exercise what it claims converts an unknown into false assurance (confirmed: target-gated files cargo-check "passed" unbuilt; a set-based dup check structurally unable to find dups; a gate set compiling no feature-gated code). **Require a positive control:** plant the defect, confirm RED; restore, confirm GREEN; report both. Applies to new tests, new gates, and any coverage claim.
 
+## Suspect the harness first (HARD RULE)
+
+Before treating a failure or a regression as a kernel defect, rule out the harness: readiness races (units starting before a service is ready), deadlines, unit subsets that change timing, shared target dirs, stale or snapshot media, truncated logs. These recur. KI-2013 read as a GDI regression; the units started before the desktop service bound the display.
+
+- **Check readiness and timing first.** Compare when the failing step ran with when its dependency became ready. A failure that tracks unit order, subset size or load is a race until shown otherwise.
+- **Fix races with readiness signals, never sleeps.** Use `Type=notify`/`READY=1`, wait for active or for a log line, and record the measured gap.
+- **A "regression" needs a same-harness comparison:** same units, same order, same harness revision on both trees. A different subset is not a baseline.
+
 ## Never state a conclusion a proxy cannot support (HARD RULE)
 
 A timestamp, a count, an absence, or a single sample is evidence ABOUT the thing, not the thing. Repeat offenders: mtime read as build provenance (wrong); a grep of a nonexistent path read as a missing feature; one boot read as a rate; a ledger row read as the code (~two-thirds of claimed gaps were already closed). Before asserting X, ask what would be true if X were false and check THAT — reading the file beats reading its date; one hosted test beats three boots. If the check is expensive: **say "I observed A, which suggests B" — never "B"** when you only have A.

@@ -458,3 +458,14 @@ Discriminating boot of origin/main 108f794bb (`main-run`, detached worktree), gd
 | kernel32:debugger | timeout at 757, 37 passes | timeout after 1749, 746 passes | pass | KI-1883 hang fixed (winedbg remote break-in completes); open: 1457 event pid (KI-1883), AeDebug test-exe debugger never runs (KI-2008), single step after breakpoint (KI-2007) |
 | ntdll:thread | 1 failed | 1 failed | pass | unchanged (451) |
 | ntdll:exception | 0 failed | 0 failed | exit 5 | unchanged |
+
+## B4028 display DCs NULL in winetest (KI-2013), 2026-12-07
+
+`make winetest-x86` WINETEST_UNITS=gdi32:dc,gdi32:mapping,gdi32:clipping,user32:monitor, baseline reused. Cause: harness order, not a kernel regression. Before (`before`, 3344aed5f): `[WINDOWS-DISPLAY] bind` at 58.0 s, gdi32 units ran 47.8-55 s, so no connection served their desktop. B3996 passed dc.c:44 only because dc ran 14 s into a 14-unit gdi32 module. After (`after`, 9f97e7d4a): windows-desktop is `Type=notify` (ready = bound), guest waits for the unit active; bind 55.3 s, first unit 57.8 s. No-display behaviour itself: KI-2019. Logs `/home/nd/oxide/lane-scratch/B4028/{before,after}`.
+
+| Unit | Before failed | After failed | Note |
+|---|---|---|---|
+| gdi32:dc | 162 | 91 | dc.c:44 CreateDC("DISPLAY") passes; first failures dc.c:48 colours (as B3996) |
+| gdi32:mapping | 175 | 8 | GetDC(0) passes (394-714); left 320-328 clip box |
+| gdi32:clipping | 25 | 5 | GetDC(NULL) passes; left 259 ExtCreateRegion, 137, 383 |
+| user32:monitor | 128 | 108 | first failure monitor.c:153 DeviceKey |
