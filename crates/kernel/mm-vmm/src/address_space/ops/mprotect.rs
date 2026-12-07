@@ -98,9 +98,10 @@ impl AddressSpace {
 
     /// Serialize allocation and release of user protection keys with mapping
     /// changes that validate and install them. # C: O(1) plus callback
-    pub fn update_pkey_allocation<T>(&self, f: impl FnOnce(&mut super::super::pkeys::PkeyState) -> T) -> T {
+    pub fn update_pkey_allocation<T>(&self, f: impl FnOnce(super::super::pkeys::PkeyArch,
+        &mut super::super::pkeys::PkeyState) -> T) -> T {
         let _mapping = self.vmas.write();
-        self.pkeys().with_state(f)
+        self.pkeys().with_arch_state(f)
     }
 
     /// Commit pages of an NT reservation without exposing an intermediate

@@ -18,9 +18,10 @@ use crate::pkey;
 /// # Lk: mm pkey map acquired
 pub fn sys_pkey_free(args: &SyscallArgs) -> i64 {
     let cur = match sched::live::current() { Some(c) => c, None => return errno(Errno::Einval) };
-    // SAFETY: mm slot single-mutator per `13§5`; the Arc clone keeps this mm alive across the pkey-map update below.
-    let mm = match unsafe { cur.mm_ref() } { Some(m) => m.clone(), None => return errno(Errno::Einval) };
-    let abi = pkey::with_mm(pkey::ARCH, mm.pkeys().arch());
-    let r = mm.update_pkey_allocation(|st| pkey::pkey_free(&abi, st, args.a0 as i32));
+    // SAFETY: the running task cannot concurrently replace its own mm while this syscall executes.
+    let mm = match unsafe { cur.mm_ref() } { Some(m) => m, None => return errno(Errno::Einval) };
+    let r = mm.update_pkey_allocation(|arch, st| {
+        pkey::pkey_free(&pkey::with_mm(pkey::ARCH, arch), st, args.a0 as i32)
+    });
     match r { Ok(()) => 0, Err(e) => errno(e) }
 }
