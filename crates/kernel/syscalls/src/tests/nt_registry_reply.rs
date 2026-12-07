@@ -205,3 +205,14 @@ fn enumeration_refusal_keeps_the_service_status() {
     assert_eq!(keys_reply(Some(crate::nt_registry_frames::Reply::Success)), Err(STATUS_UNSUCCESSFUL));
     assert_eq!(keys_reply(Some(crate::nt_registry_frames::Reply::Keys(alloc::vec![syscall::registry_name::Name::from("a")]))), Ok(alloc::vec![syscall::registry_name::Name::from("a")]));
 }
+
+#[test]
+fn a_size_probe_without_a_buffer_writes_nothing_and_reports_the_ladder_status() {
+    // `NtQueryValueKey(.., NULL, 0, &len)` is the documented way to size a
+    // value: no buffer byte is written, so an absent buffer is not refused.
+    let record = value_query_record(ValueClass::Partial, &NAME, 1, b"abcd");
+    let probe = deliver(&record, 0, Ladder::HeaderIsMandatory);
+    assert_eq!((probe.prefix, probe.status), (0, STATUS_BUFFER_TOO_SMALL));
+    let probe = deliver(&record, 0, Ladder::OverflowOnly);
+    assert_eq!((probe.prefix, probe.status), (0, STATUS_BUFFER_OVERFLOW));
+}

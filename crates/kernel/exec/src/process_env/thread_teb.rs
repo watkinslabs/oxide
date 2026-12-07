@@ -40,7 +40,7 @@ pub fn build_thread_teb_with_stack(process_id: u32, thread_id: u32, peb: u64,
         base + TEB_ACTIVATION_CONTEXT_STACK_INLINE as u64);
     init_activation_list(&mut teb, 0, base);
     init_thread_scratch(&mut teb, 0, base);
-    put_u32(&mut teb, TEB_CURRENT_LOCALE_OFF, 0x409);
+    // TEB.CurrentLocale stays zero: the first locale query fills it in.
     // TlsSlots and TlsExpansionSlots are deliberately zero-initialized.  A
     // later TlsAlloc/TlsSetValue call owns their contents and must not inherit
     // values from the process that created this thread.

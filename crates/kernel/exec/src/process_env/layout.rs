@@ -29,6 +29,7 @@ pub(super) const THREAD_TLS_OFF: usize = 0x2000;
 pub(super) const THREAD_TLS_BYTES: usize = 0x800;
 pub(super) const TLS_OFF: usize = TEB_OFF + THREAD_TLS_OFF;
 // Module TLS vector and inline Win32 TLS slots have distinct storage.
+#[cfg(test)]
 pub(super) const TEB_CURRENT_LOCALE_OFF: usize = 0x108;
 // NT_TIB.FiberData carries a fixed non-zero constant on a freshly created
 // thread; a fiber-aware caller distinguishes it from a real fiber pointer.
@@ -98,6 +99,7 @@ pub(super) const PEB_PROCESS_HEAP_OFF: usize = 0x30;
 pub(super) const PEB_API_SET_MAP_OFF: usize = 0x68;
 /// PEB.ImageBaseAddress.
 pub(super) const PEB_IMAGE_BASE_OFF: usize = 0x10;
+pub(super) const PEB_LDR_OFF: usize = 0x18;
 pub(super) const PEB_NUMBER_OF_PROCESSORS_OFF: usize = 0xb8;
 pub(super) const PROCESS_HEAP_HANDLE: u64 = 1;
 // Descriptors follow the complete PEB, within its dedicated page.

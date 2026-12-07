@@ -163,7 +163,7 @@ fn register_runtime_images(as_: &AddressSpace, blob: &[u8], image: &PeLoadedImag
             file: file.map(crate::pe_modules::ImageFile),
         });
     }
-    crate::pe_modules::register(as_, &modules);
+    crate::pe_modules::register(as_, &modules, runtime.base);
     Ok(())
 }
 

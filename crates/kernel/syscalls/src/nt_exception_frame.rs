@@ -118,8 +118,7 @@ unsafe fn build_dispatch_frame(task: &sched::Task, regs: *mut UserRegs) -> Resul
         .and_then(|address| mm.find_vma(address))
         .map(|vma| (vma.start.as_u64(), vma.end.as_u64(), vma.prot.contains(vmm::VmaProt::WRITE))));
     if !writable { refused_frame(context_rsp, frame.stack, &mm); }
-    let dispatcher = crate::nt_loader_proc::module_base_by_name(&task, b"ntdll.dll")
-        .and_then(|ntdll| crate::nt_loader_proc::resolve_exported_routine_by_name(&task, ntdll, b"KiUserExceptionDispatcher"));
+    let dispatcher = crate::nt_loader_proc::system_routine(&task, b"KiUserExceptionDispatcher");
     let Some(dispatcher) = decide(&pending.record, writable, dispatcher)? else { return Ok(false); };
     let mut user_frame = [0u8; pe::nt_stub::X64_EXCEPTION_FRAME_BYTES as usize];
     user_frame[..context.len()].copy_from_slice(&context);

@@ -250,7 +250,7 @@ fn query_key_native(call: NtCall) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
     let key = call.args.a0 as u32; let class = crate::nt_ulong::ulong(call.args.a1) as u64; let info = call.args.a2;
     let length = crate::nt_ulong::ulong(call.args.a3) as u64; let result = call.args.a4;
-    if !current.is_nt_personality() || info == 0 { return STATUS_INVALID_PARAMETER; }
+    if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let Some(class) = crate::nt_registry_reply::KeyClass::from_raw(class) else { return STATUS_INVALID_PARAMETER; };
     let key = match remote_key_checked(&current, key, 0) { Ok(key) => key, Err(status) => return status };
     let (display, facts) = match key_facts(&key, key.remote()) { Ok(found) => found, Err(status) => return status };
@@ -279,7 +279,7 @@ fn enumerate_value_native(call: NtCall) -> u64 {
     let key = call.args.a0 as u32; let index = crate::nt_ulong::ulong(call.args.a1) as u64;
     let class = crate::nt_ulong::ulong(call.args.a2) as u64;
     let info = call.args.a3; let length = crate::nt_ulong::ulong(call.args.a4) as u64; let result = call.args.a5;
-    if !current.is_nt_personality() || info == 0 { return STATUS_INVALID_PARAMETER; }
+    if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     let Some(class) = crate::nt_registry_reply::ValueClass::from_raw(class) else { return STATUS_INVALID_PARAMETER; };
     let key = match remote_key_checked(&current, key, KEY_QUERY_VALUE) { Ok(key) => key, Err(status) => return status };
     let mut frame = Vec::new(); frame.push(registry_wire::ENUM_VALUES); frame.extend_from_slice(&key.remote().to_le_bytes());
@@ -294,7 +294,7 @@ fn enumerate_key_native(call: NtCall) -> u64 {
     let key = call.args.a0 as u32; let index = crate::nt_ulong::ulong(call.args.a1) as u64;
     let class = crate::nt_ulong::ulong(call.args.a2) as u64; let info = call.args.a3;
     let length = crate::nt_ulong::ulong(call.args.a4) as u64; let result = call.args.a5;
-    if !current.is_nt_personality() || info == 0 { return STATUS_INVALID_PARAMETER; }
+    if !current.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
     // The service that queries a key by handle reaches the same enumeration
     // with this index; as an enumeration index it is past every subkey.
     if index == u32::MAX as u64 { return STATUS_NO_MORE_ENTRIES; }
@@ -337,7 +337,7 @@ fn query_value_native(call: NtCall) -> u64 {
 
 fn query_value_parts(key: u32, name_ptr: u64, class: u64, info: u64, length: u64, result: u64) -> u64 {
     let Some(current) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
-    if !current.is_nt_personality() || name_ptr == 0 || info == 0 { return STATUS_INVALID_PARAMETER; }
+    if !current.is_nt_personality() || name_ptr == 0 { return STATUS_INVALID_PARAMETER; }
     let Some(units) = read_unicode_units(name_ptr) else { return STATUS_INVALID_PARAMETER; };
     // The name length is judged before the information class, so an
     // over-long name is reported as an absent value whatever was asked for.

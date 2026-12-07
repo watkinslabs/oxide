@@ -27,8 +27,7 @@ fn publish(current: &sched::Task, record: [u8; EXCEPTION_RECORD_BYTES], mut cont
 
 #[cfg(target_arch = "x86_64")]
 fn exception_dispatcher(current: &sched::Task) -> Option<u64> {
-    let ntdll = crate::nt_loader_proc::module_base_by_name(current, b"ntdll.dll")?;
-    crate::nt_loader_proc::resolve_exported_routine_by_name(current, ntdll, b"KiUserExceptionDispatcher")
+    crate::nt_loader_proc::system_routine(current, b"KiUserExceptionDispatcher")
 }
 
 #[cfg(target_arch = "x86_64")]
