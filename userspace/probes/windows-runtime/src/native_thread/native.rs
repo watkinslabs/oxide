@@ -11,6 +11,13 @@ pub fn install_factory(path: &Path) -> Result<(), u64> {
         super::platform::factory_return_address(), super::platform::pe_return_address(), abi::VERSION))
 }
 
+/// Leave the process's native start for the runtime's initialization thunk
+/// `entry`, on `stack` with the startup `record` (`START`): the kernel
+/// resumes the thread there and does not return. Returns the refusal.
+pub fn start_process(entry: u64, stack: u64, record: u64) -> u64 {
+    super::platform::call(abi::START, entry, stack, record, 0)
+}
+
 fn status(value: u64) -> Result<(), u64> { if value == 0 { Ok(()) } else { Err(value) } }
 
 impl Ops for Native {

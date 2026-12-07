@@ -8,7 +8,11 @@
 //! address space's own locks. The new thread's handle is then moved from
 //! the target's table to the caller's, carrying every thread right, and the
 //! caller, blocked meanwhile, writes it out. A caller of the target's own
-//! process runs the request in place.
+//! process runs the request in place. A target whose threads are all
+//! suspended (a debugger's freeze) runs it as system work: the creation and
+//! the native factory callback it makes complete while the runner stays
+//! suspended (`Task::nt_suspend_deferred`), and the new thread starts and
+//! stops at its start entry, so nothing waits on a target thread resuming.
 
 #![cfg(target_os = "oxide-kernel")]
 
@@ -51,14 +55,13 @@ fn in_target(task: &Task, args: &Args, caller: &NtHandleTable) -> Result<NtHandl
     moved.ok_or(STATUS_NO_MEMORY)
 }
 
-/// The target thread that runs the creation: the process's first live
-/// thread that is neither a system thread nor suspended, else its first live
-/// thread, which runs it as system work while suspended. # C: O(N_tasks)
+/// The target thread that runs the creation (`nt_suspend::creation_runner`).
+/// # C: O(N_tasks)
 fn runner(target: &ThreadGroup) -> Option<Arc<Task>> {
     let tgid = target.leader_task()?.tgid.load(Ordering::Acquire);
     let live: alloc::vec::Vec<Arc<Task>> = sched::registry::thread_group(tgid).into_iter().filter(|task| !task.reaped.load(Ordering::Acquire)
-        && !task.kernel_thread.load(Ordering::Acquire) && !task.nt_native_thread.lock().system_thread()).collect();
-    live.iter().find(|task| !task.nt_suspend_requested()).or(live.first()).cloned()
+        && !task.kernel_thread.load(Ordering::Acquire)).collect();
+    sched::live::nt_suspend::creation_runner(&live)
 }
 
 /// Create a thread in the process `target` names for the caller `cur`.

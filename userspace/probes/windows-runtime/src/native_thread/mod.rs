@@ -3,4 +3,4 @@
 mod gate;
 mod native;
 mod platform;
-pub use native::install_factory;
+pub use native::{install_factory, start_process};

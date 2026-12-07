@@ -41,16 +41,14 @@ fn run() -> Result<std::convert::Infallible, String> {
     let entry = hex(ENTRY)?;
     let stack = hex(STACK)?;
     // The runtime's initialization thunk reads its startup context from the
-    // first integer argument; this jump, not the kernel, enters it.
+    // first integer argument. The kernel enters it (`START`): the thread's
+    // native start ends there, so a suspended process's initial thread
+    // stops before the thunk's first instruction with that record as its
+    // context. A granted request does not return.
     let argument = hex(ARGUMENT).unwrap_or(0);
     release_host_fault_handlers();
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: the kernel supplied entry, stack and argument in this image's
-    // environment; the registration syscalls validated the native tables
-    // before this jump, which never returns to this frame.
-    unsafe { core::arch::asm!("mov rsp, {stack}; jmp {entry}", stack = in(reg) stack, entry = in(reg) entry, in("rcx") argument, options(noreturn)); }
-    #[cfg(not(target_arch = "x86_64"))]
-    { let _ = (entry, stack, argument); Err(String::from("the NT personality is x86-64 only")) }
+    let status = windows_runtime::native_thread::start_process(entry, stack, argument);
+    Err(format!("runtime entry refused: {status:#x}"))
 }
 
 fn hex(name: &str) -> Result<u64, String> {
