@@ -106,10 +106,15 @@ pub fn set_crtc(card_id: u32, card: &alloc::sync::Arc<dyn crate::DrmDriver>, arg
         && !user_ok(c.set_connectors_ptr, (c.count_connectors as u64) * 4) {
         return einval();
     }
+    // SETCRTC is a blocking commit: it waits for the previous commit's vblank
+    // and then for its own.
+    let pipe = crtc_idx as u32;
+    let _ = crate::vblank::begin_commit(card_id, pipe, false);
     if !(ops.present)(ops.driver_key, res_id, w, h, crate::node::DamageRect::full(w, h), upload) { return einval(); }
     crate::diag::record(crate::diag::Present::SetCrtc, c.fb_id, res_id);
     set_current_fb(card_id, c.fb_id);
     set_owner(card_id, token);
+    crate::vblank::finish_commit(card_id, pipe, token, None, false);
     0
 }
 
@@ -123,19 +128,24 @@ pub fn page_flip(card_id: u32, card: &alloc::sync::Arc<dyn crate::DrmDriver>, ar
     if !user_ok(arg, core::mem::size_of::<DrmModeCrtcPageFlip>() as u64) { return einval(); }
     let Ok(f) = crate::uarg::read_arg::<DrmModeCrtcPageFlip>(arg) else { return efault() };
     let count = card.crtc_ids().len();
-    if crtc_idx_of(f.crtc_id, count).is_none() { return einval(); }
+    let Some(pipe) = crtc_idx_of(f.crtc_id, count).map(|i| i as u32) else { return einval() };
     if f.fb_id == 0 { return einval(); }
     let ops = match scanout_ops(card_id) { Some(o) => o, None => return einval() };
+    // A flip needs a bound primary framebuffer to replace; an unbound one is
+    // EBUSY, as is a flip issued before the previous commit reached its vblank.
+    if current_fb(card_id) == 0 { return -(Errno::Ebusy.as_i32() as i64); }
     let (res_id, w, h, upload) = match fb_scanout_resource(card_id, ops, f.fb_id) { Some(v) => v, None => return einval() };
+    let event = (f.flags & crate::DRM_MODE_PAGE_FLIP_EVENT) != 0;
+    if event { if let Err(e) = crate::vblank::reserve_event(card_id, token) { return -(e.as_i32() as i64); } }
+    if let Err(e) = crate::vblank::begin_commit(card_id, pipe, true) { return -(e.as_i32() as i64); }
     if !(ops.present)(ops.driver_key, res_id, w, h, crate::node::DamageRect::full(w, h), upload) { return einval(); }
     #[cfg(feature = "debug-present-lat")]
     crate::present_lat::mark(b"KMS", f.fb_id as u64, res_id as u64);
     crate::diag::record(crate::diag::Present::Flip, f.fb_id, res_id);
     set_current_fb(card_id, f.fb_id);
     set_owner(card_id, token);
-    if (f.flags & crate::DRM_MODE_PAGE_FLIP_EVENT) != 0 {
-        queue_flip_event(card_id, token, f.crtc_id, f.user_data);
-    }
+    let kind = event.then_some(crate::vblank::state::Kind::Flip { crtc_id: f.crtc_id, user_data: f.user_data });
+    crate::vblank::finish_commit(card_id, pipe, token, kind, true);
     0
 }
 
@@ -181,6 +191,10 @@ mod tests {
         assert!(!is_owner(0, 0x1000));
     }
 
+    fn flip_ev(card: u32, token: u64, crtc_id: u32, user_data: u64) {
+        send_event(card, token, crate::vblank::state::build(crate::vblank::state::Kind::Flip { crtc_id, user_data }, 0, 0));
+    }
+
     #[test]
     fn flip_event_queue_drain() {
         const TOKEN_A: u64 = 0xA11C_E001;
@@ -193,9 +207,9 @@ mod tests {
         assert!(!has_events(0, TOKEN_A));
         assert!(!has_events(0, TOKEN_B));
         assert!(!has_events(1, TOKEN_A));
-        queue_flip_event(0, TOKEN_A, 1, 0xDEAD_BEEF);
-        queue_flip_event(0, TOKEN_A, 1, 0x1234_5678);
-        queue_flip_event(0, TOKEN_B, 1, 0xFEED_FACE);
+        flip_ev(0, TOKEN_A, 1, 0xDEAD_BEEF);
+        flip_ev(0, TOKEN_A, 1, 0x1234_5678);
+        flip_ev(0, TOKEN_B, 1, 0xFEED_FACE);
         assert!(has_events(0, TOKEN_A));
         assert!(has_events(0, TOKEN_B));
         assert!(!has_events(1, TOKEN_A));
@@ -228,9 +242,9 @@ mod tests {
         let mut scratch = [0u8; 4096];
         let _ = drain_events(0, TOKEN, &mut scratch);
         let rec = core::mem::size_of::<crate::DrmEventVblank>();
-        queue_flip_event(0, TOKEN, 1, 1);
-        queue_flip_event(0, TOKEN, 1, 2);
-        queue_flip_event(0, TOKEN, 1, 3);
+        flip_ev(0, TOKEN, 1, 1);
+        flip_ev(0, TOKEN, 1, 2);
+        flip_ev(0, TOKEN, 1, 3);
         // Buffer fits exactly two records → drains two, leaves one.
         let mut two = alloc::vec![0u8; 2 * rec];
         assert_eq!(drain_events(0, TOKEN, &mut two), 2 * rec);
@@ -247,7 +261,7 @@ mod tests {
         let _ = drain_events(2, TOKEN, &mut scratch);
         set_owner(2, 0x2000);
         set_current_fb(2, 17);
-        queue_flip_event(2, TOKEN, 1, 0xCAFE);
+        flip_ev(2, TOKEN, 1, 0xCAFE);
         assert_eq!(owner(2), 0x2000);
         assert_eq!(current_fb(2), 17);
         assert!(has_events(2, TOKEN));

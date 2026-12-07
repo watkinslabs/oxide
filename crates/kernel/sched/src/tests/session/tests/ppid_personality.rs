@@ -19,9 +19,52 @@ fn getppid_of_a_thread_reports_the_parent_process_not_the_parent_thread() {
     // The worker thread forked the child, so parent_tid names the WORKER.
     let child = proc(200);
     child.parent_tid.store(parent_worker.tid, Ordering::Release);
+    child.set_parent_weak(Some(Arc::downgrade(&parent_worker)));
     crate::registry::insert(&child);
     assert_eq!(session::getppid(&child), 100,
         "Linux reports task_tgid_vnr(real_parent), i.e. the parent PROCESS");
+}
+
+#[test]
+fn getppid_uses_the_owned_parent_link_without_a_registry_search() {
+    let _g = registry_test_lock();
+    crate::registry::clear_for_tests();
+    let parent = proc(300);
+    let child = proc(301);
+    child.parent_tid.store(parent.tid, Ordering::Release);
+    child.set_parent_weak(Some(Arc::downgrade(&parent)));
+    assert_eq!(session::getppid(&child), 300,
+        "the live real-parent link is sufficient; no global publication is required");
+}
+
+#[test]
+fn getppid_reads_the_parent_tgid_in_the_callers_pid_namespace() {
+    use namespace_identity::{allocate, initial, NamespaceKind};
+
+    let _g = registry_test_lock();
+    crate::registry::clear_for_tests();
+    let root = initial(NamespaceKind::Pid);
+    let user = initial(NamespaceKind::User);
+    let inner = allocate(NamespaceKind::Pid, user.clone(), Some(root.clone())).unwrap();
+    let sibling = allocate(NamespaceKind::Pid, user, Some(root)).unwrap();
+
+    let parent = proc(400);
+    assert!(parent.replace_namespace(inner.clone()).is_ok());
+    parent.alloc_pid_mappings(&[], true).unwrap();
+    let child = proc(401);
+    assert!(child.replace_namespace(inner.clone()).is_ok());
+    child.alloc_pid_mappings(&[], true).unwrap();
+    child.set_parent_weak(Some(Arc::downgrade(&parent)));
+    let inner_parent = parent.thread_group.leader_nr_in_or_tid(&inner);
+    assert_ne!(inner_parent, 0);
+    assert_eq!(session::getppid(&child), inner_parent);
+
+    let sibling_child = proc(402);
+    assert!(sibling_child.replace_namespace(sibling).is_ok());
+    sibling_child.alloc_pid_mappings(&[], true).unwrap();
+    sibling_child.set_parent_weak(Some(Arc::downgrade(&parent)));
+    assert_eq!(session::getppid(&sibling_child), 0,
+        "a sibling pid namespace cannot see the parent's process number");
 }
 
 #[test]

@@ -31,6 +31,7 @@ fn published(tid: u32) -> Arc<Task> {
 fn child_of(parent: &Arc<Task>, tid: u32) -> Arc<Task> {
     let c = proc(tid);
     c.parent_tid.store(parent.tid, Ordering::Release);
+    c.set_parent_weak(Some(Arc::downgrade(parent)));
     c.set_pgrp(parent.pgrp());
     c.set_session(parent.session());
     crate::registry::insert(&c);
