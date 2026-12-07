@@ -113,10 +113,12 @@ pub fn clear(t: &Task) {
     while i < SLOTS { sh.regs[i].store(0, Ordering::Release); i += 1; }
 }
 
-/// Accumulate the cause bits of a #DB into the task's DR6 shadow, so its
-/// tracer can read WHY the trap fired after the fact. # C: O(1)
+/// Record the cause bits of a #DB as the task's DR6 shadow, so its tracer
+/// can read WHY the trap fired. Each user #DB starts the virtual status
+/// afresh: the value names this trap's causes, not every trap since the last
+/// write. # C: O(1)
 pub fn record_status(t: &Task, cause: u64) {
-    if let Some(sh) = t.security.debugregs.get_or_init() { sh.regs[STATUS].fetch_or(cause, Ordering::AcqRel); }
+    if let Some(sh) = t.security.debugregs.get_or_init() { sh.regs[STATUS].store(cause, Ordering::Release); }
 }
 
 #[cfg(target_arch = "x86_64")]

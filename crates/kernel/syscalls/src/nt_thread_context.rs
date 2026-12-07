@@ -21,7 +21,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 use sched::nt_exception::context::{X64Registers, X64_FLT_SAVE_BYTES};
 use sched::nt_exception::thread_context::{at_start_entry, owner, start_mxcsr, start_record_at, start_resume_rip, start_resume_rsp,
-    x64_apply_context, x64_get_context, x64_get_start_context, x64_set_start_context, Owner};
+    x64_apply_context, x64_get_context, x64_get_start_context, x64_requested_debug, x64_set_start_context, Owner};
 use sched::nt_exception::CONTEXT_BYTES;
 use sched::{task_work, Task};
 use sync::{Spinlock, TaskList as TaskListClass};
@@ -85,10 +85,22 @@ unsafe fn write_fpu(task: &Task, running: bool, image: &Fpu) {
     }
 }
 
+/// Set `task`'s debug registers from the debug group `record` names, before
+/// any other group: a refused value changes nothing else. The running task
+/// loads them at once; any other loads them when next switched in.
+fn set_debug(task: &Task, running: bool, record: &[u8; CONTEXT_BYTES]) -> Result<(), u64> {
+    let Some(values) = x64_requested_debug(record) else { return Ok(()); };
+    sched::debugreg::x86::set_context_values(task, &values).map_err(|_| STATUS_INVALID_PARAMETER)?;
+    // SAFETY: a running `task` is the one on this CPU, in its own system work or service.
+    if running { unsafe { sched::debugreg::x86::install_current(task) }; }
+    Ok(())
+}
+
 /// Run `op` against `task`'s saved entry frame and FPU image, `record` the
 /// caller's `CONTEXT`. # SAFETY: `task` is current (`running`) or quiescent.
 unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_BYTES]) -> Result<(), u64> {
     let mut frame = crate::ptrace::frame::read(task).ok_or(STATUS_ACCESS_DENIED)?;
+    if matches!(op, Op::Set) { set_debug(task, running, record)?; }
     if running && task.thread_group.nt_thread_start().is_some_and(|start| at_start_entry(frame.rip, frame.rsp, frame.rcx, start.init_thunk)) {
         return on_start_record(task, &mut frame, op, record);
     }
@@ -97,7 +109,8 @@ unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_
         Op::Get => {
             // SAFETY: perform's own contract — `task` is current or quiescent.
             let floating = unsafe { read_fpu(task, running) };
-            x64_get_context(record, &regs, Some(&floating), hal_x86_64::USER_SS_SELECTOR as u16);
+            let debug = sched::debugreg::x86::context_values(task);
+            x64_get_context(record, &regs, Some(&floating), Some(&debug), hal_x86_64::USER_SS_SELECTOR as u16);
         }
         Op::Set => {
             let applied = x64_apply_context(record, &regs);
@@ -126,7 +139,7 @@ unsafe fn perform(task: &Task, running: bool, op: Op, record: &mut [u8; CONTEXT_
 fn on_start_record(task: &Task, frame: &mut hal_x86_64::PtRegs, op: Op, record: &mut [u8; CONTEXT_BYTES]) -> Result<(), u64> {
     let mut start: alloc::boxed::Box<[u8; CONTEXT_BYTES]> = alloc::vec![0u8; CONTEXT_BYTES].into_boxed_slice().try_into().map_err(|_| STATUS_NO_MEMORY)?;
     uaccess::copy_from_user(&mut start[..], frame.rcx).map_err(|_| STATUS_ACCESS_DENIED)?;
-    if matches!(op, Op::Get) { x64_get_start_context(record, &start); return Ok(()); }
+    if matches!(op, Op::Get) { x64_get_start_context(record, &start, &sched::debugreg::x86::context_values(task)); return Ok(()); }
     x64_set_start_context(&mut start, record);
     if hal::UserVirtAddr::new(start_resume_rip(&start)).is_none() || hal::UserVirtAddr::new(start_resume_rsp(&start)).is_none() {
         return Err(STATUS_INVALID_PARAMETER);

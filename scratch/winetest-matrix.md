@@ -415,3 +415,15 @@ Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | ws2_32:afd | fail, 25 failed | fail, 32 failed | pass | not triaged here (KI-1966) |
 | rpcrt4:server | pass (tcp_basic child Exception 1722) | crash, exit 0x6be after server.c:2591 | pass | tcp_basic child passes 168 checks (KI-1964 fixed); later crash KI-1999 |
 | ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
+
+## B4021 NT conpty/debugger/context (KI-1883, KI-1884, KI-1987, KI-1988, KI-1989), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:process,debugger,console + ntdll:thread,exception, WINETEST_REPORT_SUCCESS on process/debugger/thread; every unit now leaves `<unit>.snap` (per-task state, park site, syscall, stack) when it nears its deadline. Before = B4016 run2. `run1` = 8a5cf68f2 (APC reserve objects) + aa3473e76 (debug registers, EFlags), standard deadlines; `run2` = + 2ad47cffb (native termination ends killable waits) + a1234166e (reverted after this run), deadline floor and ceiling 180 s. Logs `/home/nd/oxide/lane-scratch/B4021/run1`, `/home/nd/oxide/lane-scratch/B4021/run2`.
+
+| unit | B4016 run2 | run1 | run2 (180 s) | baseline | note |
+|---|---|---|---|---|---|
+| ntdll:thread | 15 failed | 1 failed | 1 failed | pass | KI-1988/KI-0839 fixed (329-369); 451 left (7367fa31f area) |
+| ntdll:exception | 11 failed lines, exit 0 | 0 failed | 0 failed | exit 5 | KI-1989 fixed: debug registers kept, hw breakpoint + single-step test 3403 passes |
+| kernel32:process | timeout after pseudoconsole_cui[0] | timeout (47 s deadline) at pseudoconsole_cui[0] | timeout at 4157, 169 failed | pass | KI-1987 fixed: 30 pseudoconsole contexts run; now hangs in test_SuspendProcessState (KI-1884: suspended main thread context is not its start record) |
+| kernel32:debugger | timeout at 757 | timeout | timeout, 29 failed | pass | KI-1883 open: winedbg waits in the remote break-in creation; crashing child parked at the suspend checkpoint |
+| kernel32:console | not run | 3 failed | 3 failed | pass | unchanged (6230: no console handle under the runner) |
