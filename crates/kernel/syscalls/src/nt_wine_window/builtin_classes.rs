@@ -63,6 +63,25 @@ pub(crate) const BUILTINS: [Builtin; 14] = [
     Builtin { name: "#32769", style: CS_DBLCLKS, extra: 0, brush: COLOR_BACKGROUND + 1, proc_index: PROC_DESKTOP, cursor: NO_CURSOR },
 ];
 
+/// Every `BUILTINS` entry, one bit each.
+pub(crate) const ALL_BUILTINS: u32 = (1 << BUILTINS.len()) - 1;
+
+/// The classes registered when user32 publishes its procedure arrays, before
+/// any desktop window is resolved: the desktop class and the message-only
+/// window class, so either can be looked up and created by a process that
+/// has not resolved its desktop window. The rest wait for that.
+/// # C: O(builtins)
+pub(crate) const fn desktop_builtins() -> u32 {
+    let mut mask = 0;
+    let mut index = 0;
+    while index < BUILTINS.len() {
+        let proc_index = BUILTINS[index].proc_index;
+        if proc_index == PROC_DESKTOP || proc_index == PROC_MESSAGE { mask |= 1 << index; }
+        index += 1;
+    }
+    mask
+}
+
 /// Register every builtin whose procedure the array provides; `procedure`
 /// reads one array entry, `cursor` loads one shared OEM cursor, `register`
 /// admits one class. A cursor that will not load still registers its class:
@@ -71,16 +90,18 @@ pub(crate) const BUILTINS: [Builtin; 14] = [
 #[cfg(test)]
 pub(crate) fn register_all(mut procedure: impl FnMut(usize) -> Option<u64>, mut cursor: impl FnMut(u32) -> Option<u64>,
     mut register: impl FnMut(&Builtin, u64, u64) -> bool) -> usize {
-    register_reporting(&mut procedure, &mut cursor, &mut register, &mut |_| {})
+    register_reporting(ALL_BUILTINS, &mut procedure, &mut cursor, &mut register, &mut |_| {})
 }
 
-/// The same registration, reporting the name of every builtin it could not
-/// register. A skipped class is invisible in the count, and a window of it can
-/// never be created afterwards. # C: O(builtins)
-pub(crate) fn register_reporting(procedure: &mut impl FnMut(usize) -> Option<u64>, cursor: &mut impl FnMut(u32) -> Option<u64>,
+/// The same registration over the entries `which` names (bit per entry),
+/// reporting the name of every builtin it could not register. A skipped class
+/// is invisible in the count, and a window of it can never be created
+/// afterwards. # C: O(builtins)
+pub(crate) fn register_reporting(which: u32, procedure: &mut impl FnMut(usize) -> Option<u64>, cursor: &mut impl FnMut(u32) -> Option<u64>,
     register: &mut impl FnMut(&Builtin, u64, u64) -> bool, skipped: &mut impl FnMut(&'static str)) -> usize {
     let mut registered = 0;
-    for builtin in &BUILTINS {
+    for (index, builtin) in BUILTINS.iter().enumerate() {
+        if which & (1 << index) == 0 { continue; }
         let Some(wndproc) = procedure(builtin.proc_index).filter(|proc| *proc != 0) else { skipped(builtin.name); continue; };
         let class_cursor = if builtin.cursor == NO_CURSOR { 0 } else { cursor(builtin.cursor).unwrap_or(0) };
         if register(builtin, wndproc, class_cursor) { registered += 1; } else { skipped(builtin.name); }

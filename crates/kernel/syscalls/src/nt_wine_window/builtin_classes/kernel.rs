@@ -3,9 +3,10 @@
 use super::*;
 extern crate alloc;
 
+/// Register the builtins `which` names from the published W array.
 /// # C: O(builtins) plus bounded usercopy
-pub(crate) fn register_for_current(procs_w: u64) -> usize {
-    register_reporting(
+pub(crate) fn register_for_current(which: u32, procs_w: u64) -> usize {
+    register_reporting(which,
         &mut |index| procs_w.checked_add(index as u64 * PROC_ENTRY_BYTES).and_then(|address| uaccess::get_user_u64(address).ok()),
         &mut crate::nt_window::shared_oem_cursor_for_current,
         &mut |builtin, wndproc, cursor| {
@@ -21,14 +22,23 @@ pub(crate) fn register_for_current(procs_w: u64) -> usize {
         })
 }
 
-/// Register the builtin classes of this process if they are not registered
-/// yet. The reference reaches this from every path that resolves the desktop
-/// window, window creation included, so a process that never asks for the
-/// desktop window by name still gets its controls.
+/// Register the desktop and message-only window classes of this process,
+/// as the reference does when user32 publishes its procedure arrays: a
+/// process can then look up and create either before resolving its desktop
+/// window. # C: O(builtins) plus bounded usercopy
+pub(crate) fn register_desktop_classes() {
+    let Some((procs_w, which)) = crate::nt_window::claim_builtins_for_current(desktop_builtins()) else { return; };
+    let _ = register_for_current(which, procs_w);
+}
+
+/// Register the builtin classes of this process not registered yet. The
+/// reference reaches this from every path that resolves the desktop window,
+/// window creation included, so a process that never asks for the desktop
+/// window by name still gets its controls.
 /// # C: O(builtins) plus bounded usercopy
 pub(crate) fn ensure_registered() {
-    let Some(procs_w) = crate::nt_window::claim_builtin_registration_for_current() else { return; };
-    let registered = register_for_current(procs_w);
+    let Some((procs_w, which)) = crate::nt_window::claim_builtins_for_current(ALL_BUILTINS) else { return; };
+    let registered = register_for_current(which, procs_w);
     klog::write_raw(b"[WINDOWS-BUILTIN-CLASSES] registered=");
     klog::write_hex_u64(registered as u64);
     klog::write_raw(b"\n");

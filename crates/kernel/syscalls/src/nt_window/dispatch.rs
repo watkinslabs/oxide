@@ -72,6 +72,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         // The desktop window as a parent is no parent here, whichever owner
         // holds it (`31fl§6`); read before the lock as well.
         let desktop_parent = match operation { NtWindowCall::Create { parent, .. } => parent <= u64::from(u32::MAX) && super::desktop::is_desktop_window_for_current(parent as u32), _ => false };
+        // The message-only top window as a parent makes a message-only window.
+        let message_parent = match operation { NtWindowCall::Create { parent, .. } => parent != 0 && super::desktop::message_root_for_current().map(u64::from) == Some(parent), _ => false };
         let (result, wake, sleep) = {
             let mut entries = GUI.lock();
             let index = owner::entry_index(&mut entries, &group);
@@ -88,9 +90,10 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     // parent, and the reference replaces that parent with
                     // none: the desktop belongs to no process, so a window
                     // parented to it is a window with no parent here.
-                    let parent = if parent == 0 || desktop_parent || ipc::win32_window::handle_space::is_server_handle(parent as u32) { None }
+                    let parent = if parent == 0 || desktop_parent || message_parent { None }
                         else { match ipc::win32_window::WindowId::from_raw(parent as u32) { Some(parent) => Some(parent), None => return Some(STATUS_INVALID_HANDLE) } };
                     let result = match state.create(cur.tid as u64, parent, wndproc) {
+                        Ok(window) if message_parent && state.set_message_only(window).is_err() => { let _ = state.destroy(window); STATUS_INVALID_PARAMETER }
                         Ok(window) => { let _ = state.set_creation_dpi_context(window, creation_dpi.unwrap_or(0)); window.raw() as u64 }
                         Err(_) => STATUS_INVALID_PARAMETER };
                     state.note_queue_access(cur.tid as u64, timekeeper::monotonic_ns());

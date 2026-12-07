@@ -20,6 +20,10 @@ impl WindowManager {
         let mut found = Vec::new();
         match (filter.window, filter.children) {
             (None, _) => for id in self.siblings_top_first(None) { self.append_hwnd(&mut found, id, filter.thread); },
+            // The message-only top window parents the message-only windows.
+            (Some(window), true) if self.get(window).is_some_and(|record| record.message_root) => {
+                for id in self.message_windows().into_iter().rev() { self.append_hwnd(&mut found, id, filter.thread); self.append_descendants(&mut found, id, filter.thread); }
+            }
             (Some(window), true) => self.append_descendants(&mut found, window, filter.thread),
             (Some(window), false) => {
                 if self.get(window).is_none() { return found; }
@@ -90,19 +94,30 @@ impl WindowManager {
     }
 
     /// SetParent: move one window under a new parent, answering the parent it
-    /// left. A window cannot become a descendant of itself, and the caller's
-    /// own thread must own it. # C: O(N_windows²)
+    /// left (`parent_or_root`). None or the desktop window makes it a
+    /// top-level window, the message-only top window a message-only one. A
+    /// root cannot move, a window cannot become a descendant of itself, and
+    /// the caller's own thread must own it. # C: O(N_windows²)
     pub fn set_parent(&mut self, tid: u64, id: WindowId, parent: Option<WindowId>)
         -> Result<Option<WindowId>, WindowError> {
         let record = self.get(id).ok_or(WindowError::NoSuchWindow)?;
+        if record.is_root() { return Err(WindowError::InvalidParameter); }
         if record.owner_tid != tid { return Err(WindowError::WrongThread); }
-        if let Some(parent) = parent {
-            self.get(parent).ok_or(WindowError::InvalidParent)?;
-            if parent == id || self.is_child(id, parent) { return Err(WindowError::InvalidParent); }
-        }
-        let old = record.parent;
-        if old == parent { return Ok(old); }
-        self.reparent(id, parent)?;
+        let (target, message) = match parent {
+            None => (None, false),
+            Some(parent) => {
+                let named = self.get(parent).ok_or(WindowError::InvalidParent)?;
+                if named.desktop_root { (None, false) }
+                else if named.message_root { (None, true) }
+                else if parent == id || self.is_child(id, parent) { return Err(WindowError::InvalidParent); }
+                else { (Some(parent), false) }
+            }
+        };
+        let old = self.parent_or_root(id);
+        if record.parent == target && record.message_only == message { return Ok(old); }
+        self.reparent(id, target)?;
+        let entry = &mut self.windows.iter_mut().find(|(window, _)| *window == id).ok_or(WindowError::NoSuchWindow)?.1;
+        entry.message_only = message;
         Ok(old)
     }
 
