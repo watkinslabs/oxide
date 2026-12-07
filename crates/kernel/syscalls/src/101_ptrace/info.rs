@@ -198,6 +198,7 @@ pub fn set_sud_config(target: &Task, size: u64, data: u64) -> Result<i64, Errno>
     let rec = sysinfo::sud_decode(&buf);
     let cfg = sched::prctl::sud::classify_set(rec.mode, rec.offset, rec.len, rec.selector)?;
     target.security.syscall_dispatch.install(&cfg);
+    sched::syscall_work::set_user_dispatch(target, cfg.on);
     Ok(0)
 }
 

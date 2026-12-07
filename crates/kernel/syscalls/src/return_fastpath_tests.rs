@@ -10,13 +10,57 @@ fn production_syscall_return_has_no_timer_walk_or_ungated_diag_ring() {
 fn disabled_syscall_tracepoints_stop_at_the_per_task_work_test() {
     let dispatch = include_str!("dispatch/core.rs");
     assert!(dispatch.contains(
-        "if !sched::syscall_work::tracepoint_pending(task) { return; }\n    syscall::tracepoint::fire_sys_enter"));
+        "if work & sched::syscall_work::TRACEPOINT == 0 { return; }\n    syscall::tracepoint::fire_sys_enter"));
     assert!(dispatch.contains(
         "if !sched::syscall_work::tracepoint_pending(task) { return; }\n    syscall::tracepoint::fire_sys_exit"));
     assert_eq!(dispatch.matches("syscall::tracepoint::fire_sys_enter").count(), 1,
         "entry firing has no bypass around the work-bit owner");
     assert_eq!(dispatch.matches("syscall::tracepoint::fire_sys_exit").count(), 1,
         "exit firing has no bypass around the work-bit owner");
+}
+
+#[test]
+fn common_syscall_entry_branches_once_before_all_slow_work() {
+    let dispatch = include_str!("dispatch/core.rs");
+    assert_eq!(dispatch.matches("sched::syscall_work::entry_work(dispatch_task)").count(), 1);
+    let load = dispatch.find("let entry_work = if is_nt_entry").expect("entry-work snapshot");
+    let fast = dispatch[load..].find("if entry_work == 0 { (None, orig_nr) } else {")
+        .expect("zero-work fast branch") + load;
+    let user = dispatch[fast..].find("entry_work & sched::syscall_work::USER_DISPATCH")
+        .expect("user-dispatch work bit") + fast;
+    let rseq = dispatch[fast..].find("entry_work & sched::syscall_work::RSEQ_SLICE")
+        .expect("rseq work bit") + fast;
+    let slow = dispatch[fast..].find("syscall_entry_work(dispatch_task, entry_work")
+        .expect("slow entry helper") + fast;
+    let trace = dispatch[slow..].find("fire_sys_enter_if_armed(entry_work")
+        .expect("entry tracepoint after slow decisions") + slow;
+    assert!(load < fast && fast < user && user < rseq && rseq < slow && slow < trace);
+}
+
+#[test]
+fn uncommon_entry_producers_publish_their_work_bits() {
+    let ptrace = include_str!("101_ptrace.rs");
+    let ptrace_stop = include_str!("101_ptrace/stop.rs");
+    let ptrace_entry = include_str!("dispatch/ptrace.rs");
+    assert!(ptrace.matches("sched::syscall_work::arm_ptrace").count() >= 2);
+    assert!(ptrace_stop.contains("sched::syscall_work::arm_ptrace"));
+    assert!(ptrace_entry.contains("sched::syscall_work::take_ptrace"));
+    assert!(!ptrace.contains("ptrace_syscall_armed.store"));
+    assert!(!ptrace_stop.contains("ptrace_syscall_armed.store"));
+    assert!(!ptrace_entry.contains("ptrace_syscall_armed.swap"));
+
+    let seccomp = include_str!("../../security/src/seccomp/entry.rs");
+    assert_eq!(seccomp.matches("sched::syscall_work::set_seccomp").count(), 3);
+    let rseq = include_str!("../../sched/src/rseq.rs");
+    assert!(rseq.contains("crate::syscall_work::set_rseq_slice(cur, true)"));
+    assert!(rseq.matches("crate::syscall_work::set_rseq_slice(cur, false)").count() >= 3);
+    assert!(include_str!("../../sched/src/prctl/apply.rs")
+        .contains("crate::syscall_work::set_user_dispatch(cur, cfg.on)"));
+    assert!(include_str!("101_ptrace/info.rs")
+        .contains("sched::syscall_work::set_user_dispatch(target, cfg.on)"));
+    let exec = include_str!("execve_common.rs");
+    assert!(exec.contains("sched::syscall_work::set_user_dispatch(cur, false)"));
+    assert!(exec.contains("sched::syscall_work::set_rseq_slice(cur, false)"));
 }
 
 #[test]
@@ -56,8 +100,11 @@ fn syscall_process_irqs_close_before_return_work() {
     assert!(enable < route, "IRQs enabled before ordinary syscall work");
     assert!(route < close, "IRQs stay enabled through syscall work");
     assert!(close < exit, "IRQs masked before return-work flag checks");
-    assert!(dispatch.contains("drop(process_irqs);\n        return rv;"),
-        "early user-dispatch return closes the IRQ guard");
+    let user = dispatch.find("user_dispatch_gate(orig_nr, a0)").expect("user-dispatch gate");
+    let user_close = dispatch[user..].find("drop(process_irqs);").expect("user-dispatch IRQ close") + user;
+    let user_return = dispatch[user_close..].find("return rv;").expect("user-dispatch return") + user_close;
+    assert!(user < user_close && user_close < user_return,
+        "early user-dispatch return closes the IRQ guard first");
 }
 
 #[test]

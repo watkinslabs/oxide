@@ -25,7 +25,7 @@ pub(super) fn ptrace_syscall_stop_if_armed(rax: u64, entry: bool) -> bool {
     use crate::s101_ptrace_event as event;
     let cur = match sched::live::current() { Some(c) => c, None => return false };
     if cur.traced_by.load(Ordering::Acquire) == 0 { return false; }
-    if !cur.security.ptrace_syscall_armed.swap(false, Ordering::AcqRel) { return false; }
+    if !sched::syscall_work::take_ptrace(cur) { return false; }
     cur.security.ptrace_stop_rax.store(rax, Ordering::Release);
     // Linux `ptrace_report_syscall`: the stop signal reported through
     // wait(2) is `SIGTRAP | 0x80` when PTRACE_O_TRACESYSGOOD is set, which is

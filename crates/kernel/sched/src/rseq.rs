@@ -23,6 +23,7 @@ const ENOTSUPP: i64 = 524;
 fn clear_slice_grant(cur: &crate::Task) {
     cur.security.rseq_slice_granted.store(false, Ordering::Release);
     cur.security.rseq_slice_expires_ns.store(0, Ordering::Release);
+    crate::syscall_work::set_rseq_slice(cur, false);
 }
 
 fn clear_slice_ctrl(cur: &crate::Task) {
@@ -125,6 +126,7 @@ pub fn try_grant_slice(from_irq: bool, blocked: bool) -> bool {
     cur.security.rseq_slice_granted.store(true, Ordering::Release);
     cur.security.rseq_slice_expires_ns.store(
         crate::rseq_slice::grant_deadline(timekeeper::monotonic_ns()), Ordering::Release);
+    crate::syscall_work::set_rseq_slice(cur, true);
     crate::timers::reprogram_local();
     true
 }
@@ -212,6 +214,7 @@ pub fn sys_rseq(args: &SyscallArgs) -> i64 {
             cur.security.rseq_slice_granted.store(false, Ordering::Release);
             cur.security.rseq_slice_expires_ns.store(0, Ordering::Release);
             cur.security.rseq_slice_yielded.store(false, Ordering::Release);
+            crate::syscall_work::set_rseq_slice(cur, false);
             0
         }
         abi::RseqAction::Register => {
@@ -232,6 +235,7 @@ pub fn sys_rseq(args: &SyscallArgs) -> i64 {
             cur.security.rseq_slice_granted.store(false, Ordering::Release);
             cur.security.rseq_slice_expires_ns.store(0, Ordering::Release);
             cur.security.rseq_slice_yielded.store(false, Ordering::Release);
+            crate::syscall_work::set_rseq_slice(cur, false);
             // Linux `rseq_force_update()`: publish the real ids before the
             // syscall returns so the first critical section already sees a
             // usable `cpu_id`.

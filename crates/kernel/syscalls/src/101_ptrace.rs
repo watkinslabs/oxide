@@ -165,7 +165,7 @@ fn resume(target: &Arc<sched::Task>, request: u64, data: u64) -> Result<(), Errn
     // touching any state.
     if !decide::valid_signal(data) { return Err(Errno::Eio); }
     target.security.singlestep.store(u32::from(request == uapi::SINGLESTEP), Ordering::Release);
-    target.security.ptrace_syscall_armed.store(request == uapi::SYSCALL, Ordering::Release);
+    sched::syscall_work::arm_ptrace(target, request == uapi::SYSCALL);
     // `child->exit_code = data` — the cell `stop_code` already is. The
     // tracee's `last_siginfo` is NOT cleared here: `PTRACE_SETSIGINFO` may
     // have rewritten the record this very resume is about to deliver, and the
@@ -196,7 +196,7 @@ fn detach(target: &Arc<sched::Task>, data: u64) -> Result<(), Errno> {
     target.traced_by.store(0, Ordering::Release);
     target.security.ptrace_seized.store(false, Ordering::Release);
     target.ptrace_options.store(0, Ordering::Release);
-    target.security.ptrace_syscall_armed.store(false, Ordering::Release);
+    sched::syscall_work::arm_ptrace(target, false);
     target.security.singlestep.store(0, Ordering::Release);
     // Drop the ATTACH-induced SIGSTOP unless the tracer asked for a signal.
     if data == 0 {

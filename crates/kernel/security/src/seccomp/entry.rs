@@ -132,6 +132,7 @@ fn do_seccomp_inner(op: u64, flags: u64, uargs: u64) -> Result<i64, Errno> {
             if !install::may_assign_mode(cur.security.seccomp_mode.load(Ordering::Acquire) as u32,
                                          SECCOMP_MODE_STRICT) { return Err(Errno::Einval); }
             cur.security.seccomp_mode.store(SECCOMP_MODE_STRICT as u8, Ordering::Release);
+            sched::syscall_work::set_seccomp(&cur, true);
             Ok(0)
         }
         SECCOMP_SET_MODE_FILTER => set_mode_filter(&cur, flags, uargs),
@@ -230,6 +231,7 @@ fn attach(cur: &sched::Task, prog: Vec<u64>, flags: u64, listener: Option<u64>)
     };
     cur.security.seccomp_filters.lock().push(f);
     cur.security.seccomp_mode.store(SECCOMP_MODE_FILTER as u8, Ordering::Release);
+    sched::syscall_work::set_seccomp(cur, true);
     if flags & SECCOMP_FILTER_FLAG_TSYNC != 0 { sync_threads(cur); }
     Ok(0)
 }
@@ -278,6 +280,7 @@ fn sync_threads(cur: &sched::Task) {
         if t.security.seccomp_mode.load(Ordering::Acquire) as u32 == SECCOMP_MODE_DISABLED {
             t.security.seccomp_mode.store(SECCOMP_MODE_FILTER as u8, Ordering::Release);
         }
+        sched::syscall_work::set_seccomp(&t, true);
     }
 }
 

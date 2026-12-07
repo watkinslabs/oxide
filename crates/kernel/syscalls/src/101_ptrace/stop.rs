@@ -197,7 +197,7 @@ pub fn exit_ptrace(tracer_tid: u32) {
         t.traced_by.store(0, Ordering::Release);
         t.ptrace_options.store(0, Ordering::Release);
         t.security.ptrace_seized.store(false, Ordering::Release);
-        t.security.ptrace_syscall_armed.store(false, Ordering::Release);
+        sched::syscall_work::arm_ptrace(&t, false);
         t.security.singlestep.store(0, Ordering::Release);
         *t.ptrace_siginfo.lock() = None;
         // A tracee that ALREADY died was notified to its tracer, not to its
