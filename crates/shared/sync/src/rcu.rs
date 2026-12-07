@@ -31,6 +31,8 @@ use alloc::vec::Vec;
 use crate::{CacheLine, KMalloc, Spinlock, MAX_CPUS};
 
 mod drain;
+mod stall;
+pub use stall::{cpu_qs, gp_probe, GpProbe, GpState};
 
 /// Deferred-reclaim callback. `Send` because the drain may run it on a
 /// different CPU than the `call_rcu`; `'static` because it outlives the

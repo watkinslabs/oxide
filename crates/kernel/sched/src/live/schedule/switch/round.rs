@@ -43,6 +43,10 @@ pub(crate) unsafe fn schedule_round(keep_irqs_disabled: bool, mode: SchedMode) {
         crate::preempt::preempt_enable_no_check();
         return;
     }
+    // Every schedule round is a quiescent state, switch or not: `recover`
+    // admitted only the scheduler's own level, so no read-side section is
+    // open. A re-pick or retained current never reaches finish_task_switch.
+    sync::note_qs();
 
     let rq = match global() {
         Some(r) => r,

@@ -58,8 +58,10 @@ fn draw_icon_ex(hdc: u64, x0: i32, y0: i32, icon: u64, width: i32, height: i32,
     let (x, y) = raw::offscreen_origin(offscreen.is_some(), x0, y0);
     run_passes(dest, x, y, width, height, mem_dc, frame, flags, colors);
     if let Some((dc, bitmap)) = offscreen {
+        // Read before `with_gdi`: the GDI owner lock is not reentrant.
+        let background = background_of(dc);
         let _ = crate::nt_gdi::with_gdi(|state| state.bit_blt(hdc as u32, x0, y0, width, height, dc, 0, 0,
-            ipc::win32_gdi::SRCCOPY, colors, background_of(dc)));
+            ipc::win32_gdi::SRCCOPY, colors, background));
         let _ = crate::nt_gdi::delete_paint_dc_current(dc);
         let _ = crate::nt_gdi::delete_paint_dc_current(bitmap);
     }
