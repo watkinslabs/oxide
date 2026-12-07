@@ -173,3 +173,15 @@ fn cancelled_held_write_drops_its_message() {
     assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_CANCELLED)]);
     assert_eq!(client.peek(8).unwrap().available, 0);
 }
+
+#[test]
+fn cancelling_the_held_write_releases_the_writers_flush() {
+    let (server, client) = connected(false);
+    let log = log();
+    let big = alloc::vec![7u8; 200];
+    assert_eq!(server.write(big, op(&log, 1, 0x10)), Issued::Pending, "the write exceeds the reader's buffer");
+    assert_eq!(server.flush(op(&log, 1, 0x18)), Issued::Pending);
+    assert!(server.cancel(IoCancel::Process { pid: 7, io_status: Some(0x10) }));
+    assert_eq!(*log.lock().unwrap(), [PipeResult::status(STATUS_CANCELLED), PipeResult::status(STATUS_SUCCESS)],
+        "the write is cancelled, then the flush finds the queue empty");
+}

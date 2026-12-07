@@ -956,7 +956,14 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
             .or_else(|| (attributes == 0).then(|| vfs::WindowsFileAttributes::initial(is_directory, false))) else {
             return STATUS_INVALID_PARAMETER;
         };
-        if attributes != 0 { file.inode().set_windows_attributes(windows_attributes); }
+        if attributes != 0 {
+            file.inode().set_windows_attributes(windows_attributes);
+            // The read-only attribute is the file's write permission.
+            let stat = file.inode().getattr(&vfs::idmap::Idmap::identity());
+            let mode = crate::nt_file_policy::basic_attribute_mode(stat.mode as u32, attributes, is_directory, cur.umask() as u32);
+            let rv = crate::perms_common::do_chmod(&vfs::VfsPath::from_file(&file), mode as u16);
+            if rv < 0 { return crate::nt_file_policy::status_from_errno(rv); }
+        }
         let mut ia = vfs::Iattr { ctime: vfs::Timespec64::ZERO, ..Default::default() };
         if let Some(value) = crate::nt_file_policy::filetime_to_timespec(atime as i64) {
             ia.valid |= vfs::ATTR_ATIME | vfs::ATTR_ATIME_SET; ia.atime = value;

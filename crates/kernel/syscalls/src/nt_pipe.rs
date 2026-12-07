@@ -24,14 +24,21 @@ const ATTRIBUTES_NAME: u64 = 16;
 const MAX_ATTRIBUTE_NAME: usize = 64;
 
 /// The root directory's path and the name `attrs` carries: a root handle
-/// names an object directory or a file-system device. # C: O(path)
+/// names an object directory or the pipe device's root directory.
+/// # C: O(path)
 pub(crate) fn open_name(cur: &sched::Task, attrs: u64) -> Option<(Option<String>, String)> {
     let root = uaccess::get_user_u64(attrs.checked_add(ATTRIBUTES_ROOT)?).ok()?;
     let name = crate::nt_directory::read_name(uaccess::get_user_u64(attrs.checked_add(ATTRIBUTES_NAME)?).ok()?)?;
     let root_path: Option<String> = if root == 0 { None } else {
         if root > u32::MAX as u64 { return None; }
         let object = cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0)?;
-        Some(object.fs_device().map(|device| String::from(device.path())).or_else(|| sched::nt_object::directory_path(&object))?)
+        // Names resolve below the pipe device's root directory, not below a
+        // device opened itself.
+        match object.fs_device() {
+            Some(sched::nt_object::NtFsDevice::NamedPipeRoot) => Some(String::from(NAMED_PIPE_DEVICE)),
+            Some(_) => return None,
+            None => Some(sched::nt_object::directory_path(&object)?),
+        }
     };
     Some((root_path, name))
 }
@@ -225,6 +232,8 @@ fn complete_now(cur: &sched::Task, object: &Arc<NtObject>, report: IoReport, sta
     let Some(delivery) = crate::nt_io_report::Delivery::new(cur, object, report) else { return u64::from(STATUS_INVALID_PARAMETER); };
     delivery.arm();
     if status & crate::nt_pipe_info::SEVERITY_ERROR == crate::nt_pipe_info::SEVERITY_ERROR { return u64::from(status); }
+    // Output owed to a missing buffer faults as the copy to it would.
+    if !data.is_empty() && report.buffer == 0 { return u64::from(STATUS_ACCESS_VIOLATION); }
     delivery.deliver_immediate(status, data.len() as u64, data);
     u64::from(status)
 }

@@ -293,6 +293,9 @@ impl NtPipeInstance {
             inner.listen = keep;
         }
         found |= inner.ends[peer(index)].queue.cancel_writers(&select, STATUS_CANCELLED, &mut retired);
+        // A cancelled write that empties the peer's queue releases this
+        // end's held flushes, as a read draining it would.
+        Self::pump(&mut inner, peer(index), &mut retired);
         drop(inner);
         self.finish(retired);
         found

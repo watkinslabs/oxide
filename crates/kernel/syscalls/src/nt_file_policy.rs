@@ -256,6 +256,18 @@ pub(crate) const fn basic_attribute_word(raw: u32, is_directory: bool) -> u32 {
     let kept = raw & (ATTRIBUTE_HIDDEN | ATTRIBUTE_SYSTEM);
     if is_directory { ATTRIBUTE_DIRECTORY | kept } else { ATTRIBUTE_ARCHIVE | kept | (raw & ATTRIBUTE_READONLY) }
 }
+/// The permission bits a `FileBasicInformation` set leaves on the file, as
+/// the reference derives them: read-only clears every write bit of a file
+/// (a directory keeps its mode); otherwise the owner may read and write, and
+/// write follows read for group and others, within the umask. # C: O(1)
+pub(crate) const fn basic_attribute_mode(mode: u32, attributes: u32, is_directory: bool, umask: u32) -> u32 {
+    let perm = mode & 0o7777;
+    if attributes & ATTRIBUTE_READONLY != 0 {
+        if is_directory { perm } else { perm & !0o222 }
+    } else {
+        perm | ((0o600 | ((perm & 0o044) >> 1)) & !umask)
+    }
+}
 const ATTRIBUTE_READONLY: u32 = 0x0001;
 const ATTRIBUTE_HIDDEN: u32 = 0x0002;
 const ATTRIBUTE_SYSTEM: u32 = 0x0004;
@@ -395,6 +407,15 @@ mod tests {
         assert_eq!(set_information_access(20), 0x0002, "end of file");
         assert_eq!(set_information_access(19), 0x0002, "allocation");
         assert_ne!(READ_ONLY & set_information_access(20), set_information_access(20));
+    }
+
+    #[test]
+    fn basic_attributes_set_the_mode_as_the_reference_does() {
+        assert_eq!(basic_attribute_mode(0o100644, 0x01, false, 0o022), 0o444, "read-only clears every write bit");
+        assert_eq!(basic_attribute_mode(0o040755, 0x01, true, 0o022), 0o755, "a directory keeps its mode");
+        assert_eq!(basic_attribute_mode(0o100444, 0x80, false, 0o022), 0o644, "writable within the umask");
+        assert_eq!(basic_attribute_mode(0o100444, 0x80, false, 0o002), 0o664, "write follows read for the group");
+        assert_eq!(basic_attribute_mode(0o100400, 0x20, false, 0o022), 0o600);
     }
 
     #[test]
