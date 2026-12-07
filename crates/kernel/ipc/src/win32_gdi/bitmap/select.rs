@@ -54,6 +54,9 @@ impl GdiManager {
         state.bitmap = Some(bitmap);
         state.width = width;
         state.height = height;
+        // The visible rectangle is the selected surface: accumulated bounds
+        // are clipped to it.
+        state.attr.set_vis_rect(width, height);
         state.clip = None;
         state.paint_clip = None;
         self.collect_deleted_bitmaps();

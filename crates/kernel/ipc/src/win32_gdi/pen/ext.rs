@@ -1,6 +1,6 @@
 //! Extended pen admission: the style, width and brush combinations a pen may
 //! carry, decided before any handle is allocated.
-use super::{GdiManager, GdiError, DashPattern, PS_NULL};
+use super::{GdiManager, GdiError, DashPattern, PS_NULL, PenLog, TYPE_EXTPEN};
 
 /// Which of the nine line styles the pen draws.
 pub const PS_STYLE_MASK: u32 = 0x0000_000f;
@@ -19,6 +19,10 @@ pub const PS_INSIDEFRAME: u32 = 6;
 pub const BS_SOLID: u32 = 0;
 /// No brush fill at all.
 pub const BS_NULL: u32 = 1;
+/// Bitmap pattern brush.
+const BS_PATTERN: u32 = 3;
+/// Packed-DIB pattern brush named by pointer.
+const BS_DIBPATTERNPT: u32 = 6;
 
 /// The longest dash pattern a user-styled pen may carry.
 pub const MAX_STYLE_ENTRIES: usize = 16;
@@ -75,8 +79,22 @@ pub fn admit_ext_pen(style: u32, width: u32, brush_style: u32, color: u32, style
 impl GdiManager {
     /// Create an extended pen, or report the stock null pen the request
     /// resolves to. # C: O(N_style_entries + pens)
+    /// `colorref` and `hatch` are the caller's own brush colour and client
+    /// hatch, kept for the pen's logical record. # C: O(N_style_entries + pens)
+    pub fn create_ext_pen_logged(&mut self, style: u32, width: u32, brush_style: u32, color: u32,
+        style_entries: &[u32], colorref: u32, hatch: u64) -> Result<u32, GdiError> {
+        self.create_ext_pen_inner(style, width, brush_style, color, style_entries, Some((colorref, hatch)))
+    }
+
+    /// Extended pen whose logical colour derives from the XRGB one. # C: O(N_style_entries + pens)
     pub fn create_ext_pen(&mut self, style: u32, width: u32, brush_style: u32, color: u32,
         style_entries: &[u32]) -> Result<u32, GdiError> {
+        self.create_ext_pen_inner(style, width, brush_style, color, style_entries, None)
+    }
+
+    fn create_ext_pen_inner(&mut self, style: u32, width: u32, brush_style: u32, color: u32,
+        style_entries: &[u32], logical: Option<(u32, u64)>) -> Result<u32, GdiError> {
+        let full_style = style;
         let geometric = style & PS_TYPE_MASK == PS_GEOMETRIC;
         match admit_ext_pen(style, width, brush_style, color, style_entries)? {
             ExtPenRequest::Null => self.create_pen(PS_NULL as i32, 0, color),
@@ -89,7 +107,13 @@ impl GdiManager {
                     PS_USERSTYLE => DashPattern::new(style_entries, if geometric { 1 } else { COSMETIC_STYLE_SCALE }),
                     _ => DashPattern::default(),
                 };
-                self.create_pen_pattern(style, width as i32, color, pattern)
+                let (colorref, hatch) = logical.unwrap_or((super::super::brush::xrgb_colorref(color), 0));
+                // A pattern brush keeps no colour in the record.
+                let colorref = if matches!(brush_style, BS_PATTERN | BS_DIBPATTERNPT) { 0 } else { colorref };
+                let mut log = PenLog { style: full_style, width, brush_style, color: colorref, hatch,
+                    entries: [0; MAX_STYLE_ENTRIES], count: style_entries.len().min(MAX_STYLE_ENTRIES) as u8, ext: true };
+                for (slot, entry) in log.entries.iter_mut().zip(style_entries) { *slot = *entry; }
+                self.create_pen_pattern(style, width as i32, color, pattern, log, TYPE_EXTPEN)
             }
         }
     }

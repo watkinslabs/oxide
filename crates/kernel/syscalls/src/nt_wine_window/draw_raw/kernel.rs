@@ -40,6 +40,18 @@ fn execute(call: Call) -> u64 {
             let Some(points) = read_points(points, total) else { return 0; };
             u64::from(with_state(|state| state.poly_poly_draw(dc, &points, &counts, function)).is_ok())
         }
+        Call::PolygonRegion { mode, points, counts, runs } => {
+            let Some(counts) = read_counts(counts, runs) else { return 0; };
+            let total: u64 = counts.iter().map(|count| u64::from(*count)).sum();
+            if total > MAX_POINTS { return 0; }
+            let Ok(total) = u32::try_from(total) else { return 0; };
+            let Some(points) = read_points(points, total) else { return 0; };
+            let runs: alloc::vec::Vec<usize> = counts.iter().map(|count| *count as usize).collect();
+            use ipc::win32_gdi::region::scan;
+            let points: alloc::vec::Vec<scan::Point> = points.iter().map(|point| scan::Point { x: point.x, y: point.y }).collect();
+            let Ok(region) = scan::poly_polygon_region(&points, &runs, mode) else { return 0; };
+            crate::nt_gdi::create_region_for_current(region).map(u64::from).unwrap_or(0)
+        }
     }
 }
 
