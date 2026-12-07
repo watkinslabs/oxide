@@ -116,7 +116,7 @@ fn stack_allocation(info: u64, length: u32) -> u64 {
         Ok(request) => request,
         Err(refusal) => return crate::nt_memory_args::admission_refusal_status(refusal),
     };
-    let Ok(protection) = elf_load::nt_memory::windows_protection(PAGE_READWRITE) else { return INVALID_PARAMETER; };
+    let Ok(protection) = elf_load::nt_memory::PageProtection::from_word(PAGE_READWRITE) else { return INVALID_PARAMETER; };
     let allocation = match elf_load::nt_memory::allocate_virtual(&mm, request, protection) {
         Ok(allocation) => allocation,
         Err(refusal) => return crate::nt_memory_args::allocation_refusal_status(refusal),

@@ -39,7 +39,7 @@ pub fn force_user_fault_x86(regs: &hal_x86_64::PtRegs, cr2: u64,
                             failure: Option<vmm::fault_signal::FaultFailure>) -> bool {
     let (vec, err, pc) = (regs.vector, regs.error, regs.rip);
     use hal::fault_class::x86_64 as fc;
-    let (arch_cls, addr) = if vec == fc::TRAP_PF { (fc::page_fault(err), cr2) }
+    let (arch_cls, addr) = if vec == fc::TRAP_PF { (fc::page_fault_at(err, cr2), cr2) }
                            else { (fc::trap(vec), fc::trap_addr(vec, pc)) };
     let Some(cls) = resolver_signal(failure, arch_cls) else { return true; };
     // A Windows thread reports this through its own exception dispatcher, and

@@ -4,7 +4,7 @@
 //! claimed with a no-replace fixed mapping, which refuses a hole another
 //! thread filled in the meantime.
 use hal::UserVirtAddr;
-use vmm::{AddressSpace, VmaProt};
+use vmm::AddressSpace;
 
 use super::{allocate_with_write_watch, NtAllocation, NtStatus, ALLOCATION_GRANULARITY};
 use super::request::LOWEST_USER_ADDRESS;
@@ -36,7 +36,7 @@ pub fn free_slot(mapped: &[(u64, u64)], len: u64, lo: u64, hi: u64, align: u64, 
 
 /// Place a new private region of `size` bytes ending at or below `limit`
 /// (inclusive highest address). # C: O(N_vmas) per attempt
-pub fn allocate_below(as_: &AddressSpace, limit: u64, size: usize, protection: VmaProt, committed: bool,
+pub fn allocate_below(as_: &AddressSpace, limit: u64, size: usize, protection: super::PageProtection, committed: bool,
     write_watch: bool, top_down: bool) -> Result<NtAllocation, NtStatus> {
     let hi = limit.saturating_add(1).min(hal::USER_VA_END);
     for _ in 0..PLACEMENT_RETRIES {

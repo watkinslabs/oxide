@@ -201,7 +201,8 @@ def oxide(units_tsv):
     if (ROOT / "target/builds" / BUILD_ID / "root-x86_64.img").is_file() and ENV.get("WINETEST_REBUILD_ROOTFS") != "1":
         env["OXIDE_SKIP_ROOTFS"] = "1"
     log("prepare image")
-    xtask("image", "--arch", "x86_64", "--id", BUILD_ID, env=env)
+    features = ENV.get("WINETEST_KERNEL_FEATURES", "")
+    xtask("image", "--arch", "x86_64", "--id", BUILD_ID, *(["--features", features] if features else []), env=env)
 
     run = OUT / "boot"
     run.mkdir(parents=True, exist_ok=True)

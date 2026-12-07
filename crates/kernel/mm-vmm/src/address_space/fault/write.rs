@@ -138,6 +138,30 @@ impl AddressSpace {
                     }
                 }
             }
+            // A shared mapping of refcounted kernel pages (a pagefile-backed
+            // section view): its leaves ARE the store, so a write fault on a
+            // leaf a protection change left read-only makes that same frame
+            // writable in place (Linux `wp_page_shared`). Copying would fork
+            // this mapping away from every other mapper and install a frame
+            // no reverse map owns.
+            if vma.flags.contains(VmaFlags::SHARED)
+                && matches!(vma.backing, VmaBacking::KernelPages { .. } | VmaBacking::KernelFrame { .. }) {
+                let Some((src_pa, _)) = cur else {
+                    // SAFETY: privileged TLB invalidation; the refault fills from the backing.
+                    unsafe { M::flush_va(Va(va_page)); }
+                    return Ok(());
+                };
+                let cur_pa = src_pa.0 & !(PAGE_SIZE_BYTES - 1);
+                let tree = self.vmas.read();
+                if !tree.find_containing(va).is_some_and(|live| super::commit::vma_matches(live, &vma)) { return Ok(()); }
+                let _pt = self.lock_page_table();
+                if M::translate(Va(va_page)) == cur {
+                    // SAFETY: the leaf still names cur_pa under both guards; the
+                    // same frame is re-installed with the mapping's own rights.
+                    unsafe { M::map(Va(va_page), Pa(cur_pa), vma.page_flags(), PageSize::P4K); }
+                }
+                return Ok(());
+            }
             // MAP_SHARED of a page-frame-backed file (memfd/tmpfs): a write
             // fault must make the SHARED frame itself writable in place (Linux
             // shmem dirty path) — never COW-copy, or this write diverges from

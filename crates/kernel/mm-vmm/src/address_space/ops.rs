@@ -12,6 +12,8 @@ use super::AddressSpace;
 
 mod mprotect;
 mod nt_region;
+mod nt_placeholder;
+pub(crate) use nt_placeholder::free_placeholder_exact;
 mod zap;
 pub use mprotect::{install_mprotect_backend, MprotectBackend, MprotectGrow, MprotectStep};
 pub use nt_region::NtRegion;
@@ -154,12 +156,13 @@ impl AddressSpace {
         g.find_containing(va).cloned()
     }
 
-    /// Mark one newly-created VMA as the origin of a Windows section view.
-    /// The marker is VMM-owned and is copied by every later split.
-    /// # C: O(log N)
-    pub fn set_mapping_origin(&self, va: UserVirtAddr) -> bool {
+    /// Mark one newly-created VMA as the origin of a Windows section view and
+    /// record its protection words. Both are VMM-owned and copied by every
+    /// later split. # C: O(log N)
+    pub fn set_mapping_origin(&self, va: UserVirtAddr, nt: crate::vma::NtProtect) -> bool {
         self.vmas.write().find_containing_mut(va).map(|vma| {
             vma.mapping_origin = Some(va);
+            vma.nt_protect = nt;
             true
         }).unwrap_or(false)
     }

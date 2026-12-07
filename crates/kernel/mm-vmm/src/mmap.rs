@@ -10,6 +10,10 @@ pub enum MmapPlacement {
     AdvisoryAligned { hint: Option<hal::UserVirtAddr>, align: u64 },
     Fixed(hal::UserVirtAddr),
     FixedNoReplace(hal::UserVirtAddr),
+    /// Occupy exactly one Windows free placeholder region based at the
+    /// address, or fail with `Exists`. The placeholder holds no pages, so it
+    /// is detached under the same write guard the new VMA is inserted under.
+    ReplacePlaceholder(hal::UserVirtAddr),
 }
 
 /// mmap-specific result needed by the syscall ABI without polluting every VMM

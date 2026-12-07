@@ -3,7 +3,7 @@
 use hal::UserVirtAddr;
 
 use crate::hole::hole_clear;
-use crate::vma::{FileBackingError, FileMmapSetup, Vma, VmaBacking, VmaFileRef, VmaFlags, VmaProt};
+use crate::vma::{FileBackingError, FileMmapSetup, NtProtect, Vma, VmaBacking, VmaFileRef, VmaFlags, VmaProt};
 use crate::{Error, KResult, MdweAdmission, MmapError, MmapPlacement};
 use crate::tree::VmaTree;
 
@@ -14,7 +14,7 @@ use super::AddressSpace;
 /// The NT allocation a new VMA belongs to: none, its own (it is the origin),
 /// or one placed earlier at the given base.
 #[derive(Clone, Copy)]
-pub(super) enum Origin { None, Own, At(UserVirtAddr) }
+pub(super) enum Origin { None, Own(NtProtect), At(UserVirtAddr) }
 
 pub(super) enum MdweMode {
     Check,
@@ -130,11 +130,12 @@ impl AddressSpace {
     /// Place one NT allocation: a VMA whose mapping origin is its own start,
     /// set before insertion so it never merges with a neighbouring mapping.
     /// Later protection and commit splits keep the origin, which is how the
-    /// allocation's extent and base stay answerable.
-    /// # C: as [`Self::mmap_with_may_at`]
+    /// allocation's extent and base stay answerable. `nt` is recorded on the
+    /// VMA at birth. # C: as [`Self::mmap_with_may_at`]
+    #[allow(clippy::too_many_arguments)]
     pub fn mmap_nt_region(&self, placement: MmapPlacement, len: usize, prot: VmaProt, may_prot: VmaProt,
-        flags: VmaFlags, backing: VmaBacking) -> Result<UserVirtAddr, MmapError> {
-        self.mmap_with_may_at_inner(placement, len, prot, may_prot, flags, backing, None, MdweMode::Check, Origin::Own)
+        flags: VmaFlags, backing: VmaBacking, nt: NtProtect) -> Result<UserVirtAddr, MmapError> {
+        self.mmap_with_may_at_inner(placement, len, prot, may_prot, flags, backing, None, MdweMode::Check, Origin::Own(nt))
     }
 
     /// Place one VMA and retain the open description that established it.
@@ -353,7 +354,8 @@ impl AddressSpace {
             vma.vm_file = vm_file.map(alloc::sync::Arc::clone);
             // An NT allocation's members carry its origin from birth, so the
             // insertion cannot merge one into a neighbour it does not belong to.
-            vma.mapping_origin = match origin { Origin::None => None, Origin::Own => Some(start_va), Origin::At(base) => Some(base) };
+            vma.mapping_origin = match origin { Origin::None => None, Origin::Own(_) => Some(start_va), Origin::At(base) => Some(base) };
+            if let Origin::Own(nt) = origin { vma.nt_protect = nt; }
             vma
         };
         tree.insert(added.clone()).map_err(|_| Error::Inval)?;
@@ -390,6 +392,13 @@ impl AddressSpace {
                 let end = end_of(h, len_u64)?;
                 if !hole_clear(tree, h, end) { return Err(MmapError::Exists); }
                 (h, None)
+            }
+            MmapPlacement::ReplacePlaceholder(h) => {
+                validate_aligned(h)?;
+                if !aligned_for_backing(h) { return Err(Error::Inval.into()); }
+                let end = end_of(h, len_u64)?;
+                if !super::ops::free_placeholder_exact(tree, h, end) { return Err(MmapError::Exists); }
+                (h, Some(end))
             }
             MmapPlacement::Advisory(hint) | MmapPlacement::AdvisoryAligned { hint, .. } => {
                 let from_hint = match hint {

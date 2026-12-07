@@ -290,3 +290,14 @@ B3996 (KI-1876) before/after: `make winetest-x86`, 2026-12-06; before = WINETEST
 | user32:clipboard | 142 / 0x85 | 141 / 0x84 | KI-1924 |
 | user32:msg | 566 / timeout | 582 / timeout | timeout point moved |
 | ole32 (before = F1687 run) | clipboard 8, compobj 12 crash, dragdrop 56 | 6, 4, 0 | other lanes' changes included; not attributed |
+
+## 13
+
+B3995 (KI-1386, KI-1910..1913, KI-1923) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3994 boot 2. Boots 1 and 2 halted on a PMM double free during kernel32:virtual (KI-1923, a pagefile view outliving its section); one debug-pmm evidence boot named it; the final run (93355ac7c) completed with no kernel fault. Logs `/home/nd/oxide/lane-scratch/B3995/run/oxide/logs` (final), `share1`, `share2`, `evidence` beside it.
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:virtual | 3 / crash at the placeholder memset | 739 / crash after virtual.c:2831; placeholder block passes except MemoryRegionInformation (684-702) and 722; rest are stack-commit and cross-process checks now reached | KI-1912 |
+| kernel32:virtual | 3088 / crash at virtual.c:431 | 1569 / crash after virtual.c:4833; 417-431, 3936, 4272, 4279 and shared_memory_ro (4565/4567) pass; left: 4320/4326 write-copy on read-only views (KI-1919), 4346/4355 commit on anonymous views (KI-1930), cross-process (KI-1914) | KI-1910, KI-1911, KI-1386 |
+| kernel32:heap | 0 / exit 0 at heap.c:1655 | 9 / completes (300928 checks) | KI-1913 |
+| kernel32:fiber | 0 / pass | 0 / pass | - |

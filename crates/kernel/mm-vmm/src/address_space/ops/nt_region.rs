@@ -11,6 +11,10 @@ pub struct NtRegion {
     pub origin: Option<UserVirtAddr>,
     pub private: bool,
     pub write_watch: bool,
+    /// Every fragment came from a placeholder; a release may return it to one.
+    pub placeholder: bool,
+    /// Every fragment is a free placeholder.
+    pub free_placeholder: bool,
 }
 
 fn private_fragment(v: &Vma) -> bool {
@@ -28,6 +32,8 @@ impl AddressSpace {
         let mut region = NtRegion {
             start: vma.start, end: vma.end, origin: vma.mapping_origin,
             private: private_fragment(vma), write_watch: vma.flags.contains(VmaFlags::NT_WRITE_WATCH),
+            placeholder: vma.flags.contains(VmaFlags::NT_PLACEHOLDER),
+            free_placeholder: vma.flags.contains(VmaFlags::NT_FREE_PLACEHOLDER),
         };
         let Some(origin) = vma.mapping_origin else { return Some(region) };
         for (_, v) in tree.map.range(..vma.start).rev() {
@@ -35,12 +41,16 @@ impl AddressSpace {
             region.start = v.start;
             region.private &= private_fragment(v);
             region.write_watch |= v.flags.contains(VmaFlags::NT_WRITE_WATCH);
+            region.placeholder &= v.flags.contains(VmaFlags::NT_PLACEHOLDER);
+            region.free_placeholder &= v.flags.contains(VmaFlags::NT_FREE_PLACEHOLDER);
         }
         for (_, v) in tree.map.range(vma.end..) {
             if v.start != region.end || v.mapping_origin != Some(origin) { break; }
             region.end = v.end;
             region.private &= private_fragment(v);
             region.write_watch |= v.flags.contains(VmaFlags::NT_WRITE_WATCH);
+            region.placeholder &= v.flags.contains(VmaFlags::NT_PLACEHOLDER);
+            region.free_placeholder &= v.flags.contains(VmaFlags::NT_FREE_PLACEHOLDER);
         }
         Some(region)
     }
