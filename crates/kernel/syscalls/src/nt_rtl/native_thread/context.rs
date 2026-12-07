@@ -47,6 +47,9 @@ pub(super) fn enter(task: &Task) -> u64 {
     // SAFETY: complete active register frame fits the aligned task-owned buffer.
     unsafe { core::ptr::copy_nonoverlapping(frame.cast::<u8>(), saved.as_mut_ptr().cast::<u8>(), core::mem::size_of::<Registers>()); }
     state.resume = Some(saved);
+    drop(state);
+    // At its start entry: the native start ends (`Attachment::finish_start`).
+    task.nt_native_thread.finish_start();
     // SAFETY: only this child consumes its prepared entry/stack on syscall return.
     unsafe {
         #[cfg(target_arch = "x86_64")]
@@ -70,8 +73,42 @@ fn enter_native(task: &Task, frame: *mut Registers) -> u64 {
     // SAFETY: complete active register frame fits the aligned task-owned buffer.
     unsafe { core::ptr::copy_nonoverlapping(frame.cast::<u8>(), saved.as_mut_ptr().cast::<u8>(), core::mem::size_of::<Registers>()); }
     state.resume = Some(saved);
+    drop(state);
+    task.nt_native_thread.finish_start();
     abi::ENTERED_NATIVE
 }
+
+/// `START`: the process's initial thread, its native start done, resumes at
+/// the runtime's initialization thunk with its startup record — the start
+/// entry every thread has (`nt_thread_start`). Through the kernel, so the
+/// thread's native start ends here and a suspension holds it before the
+/// thunk's first instruction. # C: O(1)
+pub(super) fn start(task: &Task, entry: u64, stack: u64, record: u64) -> u64 {
+    let frame = registers();
+    let attached = task.nt_native_thread.lock().child.is_some();
+    let init_thunk = task.thread_group.nt_thread_start().map(|start| start.init_thunk);
+    if frame.is_null() || !sched::nt_native_thread::start_admitted(task.nt_native_thread.starting(), attached, init_thunk, entry, stack, record) {
+        return abi::INVALID;
+    }
+    // SAFETY: the live syscall frame of this thread, consumed by its return.
+    if !unsafe { resume_at_start(frame, entry, stack, record) } { return abi::INVALID; }
+    task.nt_native_thread.finish_start();
+    abi::SUCCESS
+}
+
+/// Point the syscall frame at the start entry. # SAFETY: `frame` is the
+/// current thread's live syscall frame.
+#[cfg(target_arch = "x86_64")]
+unsafe fn resume_at_start(frame: *mut Registers, entry: u64, stack: u64, record: u64) -> bool {
+    // SAFETY: forwarded caller contract.
+    unsafe { (*frame).rip = entry; (*frame).rsp = stack; (*frame).rcx = record; }
+    true
+}
+
+/// The NT personality is x86-64 only: no start entry to resume.
+/// # SAFETY: none required; the frame is not touched.
+#[cfg(target_arch = "aarch64")]
+unsafe fn resume_at_start(_frame: *mut Registers, _entry: u64, _stack: u64, _record: u64) -> bool { false }
 
 pub(super) fn return_native(task: &Task, status: u32) -> u64 {
     let frame = registers();

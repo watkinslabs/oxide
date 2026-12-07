@@ -427,3 +427,14 @@ Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | kernel32:process | timeout after pseudoconsole_cui[0] | timeout (47 s deadline) at pseudoconsole_cui[0] | timeout at 4157, 169 failed | pass | KI-1987 fixed: 30 pseudoconsole contexts run; now hangs in test_SuspendProcessState (KI-1884: suspended main thread context is not its start record) |
 | kernel32:debugger | timeout at 757 | timeout | timeout, 29 failed | pass | KI-1883 open: winedbg waits in the remote break-in creation; crashing child parked at the suspend checkpoint |
 | kernel32:console | not run | 3 failed | 3 failed | pass | unchanged (6230: no console handle under the runner) |
+
+## B4026 NT suspended main thread / debugger remote creation (KI-1884, KI-1883), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:process,kernel32:debugger,ntdll:thread,ntdll:exception, WINETEST_REPORT_SUCCESS on process/debugger/thread, deadline floor and ceiling 180 s, baseline reused from B4021 run2. Before = B4021 run2. `run1` = 3b4e15cfe (native start and system work are held by no NT suspension; the initial thread enters the runtime thunk through the kernel `START` op; NtCreateUserProcess and factory creation complete at the child's start entry; remote creation runs on an NT thread). One boot. Logs `/home/nd/oxide/lane-scratch/B4026/run1`.
+
+| unit | B4021 run2 | run1 | baseline | note |
+|---|---|---|---|---|
+| kernel32:process | timeout at 4157, 169 failed | completes in 32 s, 152 failed | pass | KI-1884 fixed: suspended main thread context is its startup record (4039-4135 pass), resumed child connects the pipe; newly reached 4157-end; left PEB/TEB pre-loader fields KI-2006, 1287/4784/4934/4954 not triaged |
+| kernel32:debugger | timeout at 757, 37 passes | timeout after 1749, 746 passes | pass | KI-1883 hang fixed (winedbg remote break-in completes); open: 1457 event pid (KI-1883), AeDebug test-exe debugger never runs (KI-2008), single step after breakpoint (KI-2007) |
+| ntdll:thread | 1 failed | 1 failed | pass | unchanged (451) |
+| ntdll:exception | 0 failed | 0 failed | exit 5 | unchanged |

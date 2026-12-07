@@ -14,6 +14,7 @@ pub(crate) fn dispatch(call: NtCall) -> Option<u64> {
         abi::RETURN => super::context::return_native(cur, a.a1 as u32),
         abi::RELEASE => super::lifecycle::release(cur),
         abi::CREATE_SYSTEM => super::creation::create_system(cur, a.a1, a.a3, a.a4, a.a5 as u32),
+        abi::START => super::context::start(cur, a.a1, a.a3, a.a4),
         _ => abi::INVALID,
     })
 }

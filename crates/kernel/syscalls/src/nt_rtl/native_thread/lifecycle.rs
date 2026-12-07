@@ -94,6 +94,8 @@ pub(super) fn release(task: &Task) -> u64 {
 
 /// Canonical do_exit hook after userspace pthread teardown, before mm release. # C: O(log N_vmas)
 pub(crate) fn cleanup_at_exit(task: &Task) {
+    // An exit ends a native start that never reached PE: its creator waits.
+    task.nt_native_thread.finish_start();
     let Some(child) = task.nt_native_thread.lock().take_exiting_child() else { return; };
     // SAFETY: terminal task owns its mm until the canonical exit path drops it.
     let Some(mm) = (unsafe { task.mm_ref() }) else { return; };

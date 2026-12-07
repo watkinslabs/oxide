@@ -48,6 +48,17 @@ impl Task {
         let requested = self.nt_suspend_count.load(Ordering::Acquire) != 0
             || self.thread_group.nt_process_suspend.load(Ordering::Acquire) != 0 && self.nt_process_suspendable();
         requested && !self.exiting.load(Ordering::Acquire) && self.thread_group.group_exit_status().is_none()
+            && !self.nt_suspend_deferred()
+    }
+
+    /// Native work an NT suspension waits out, on the thread's way to a
+    /// PE-visible state: its native start before it enters PE (the work an
+    /// NT kernel does before a thread's first instruction), or system work
+    /// with the native callbacks it makes. Neither parks at the checkpoint
+    /// nor has its wakes held; the suspension holds the thread at its next
+    /// return to user mode after. # C: O(1)
+    pub fn nt_suspend_deferred(&self) -> bool {
+        self.nt_native_thread.starting() || self.nt_system_work.load(Ordering::Acquire) != 0
     }
 
     /// Whether process-wide suspension reaches this thread: neither a
