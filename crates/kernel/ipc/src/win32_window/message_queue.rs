@@ -10,7 +10,11 @@ impl MessageQueue {
     /// # C: O(1)
     pub fn post_input_at(&mut self, message: WinMessage, time: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         if self.messages.len() >= MESSAGE_QUEUE_LIMIT { return Err(QueueError::Full); }
-        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits: queue_status::hardware_bit(message.message), time, pos, raw: None });
+        let bits = queue_status::hardware_bit(message.message);
+        // Every arrival marks its class changed, input included: an
+        // arrival-only message wait answers to these bits.
+        self.changed |= bits;
+        self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits, time, pos, raw: None });
         Ok(())
     }
     /// # C: O(1)

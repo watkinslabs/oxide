@@ -29,3 +29,15 @@ fn an_empty_run_and_a_metrics_query_measure_to_nothing_legitimately() {
     assert!(!output(0, 0, 0).degenerate_extent(&request(0, MEASURE_METRICS)),
         "a metrics query carries no extent to collapse");
 }
+
+/// A metrics query for a font scaled far past a screen size is admitted: an
+/// OLE font at a 10:10 ratio realizes 18 points as a 635-pixel em, and its
+/// size property is computed from these metrics (KI-1946).
+#[test]
+fn a_large_font_metrics_query_is_admitted() {
+    for height in [-635, -2117, 2117, -MAX_HEIGHT] {
+        assert!(MeasureRequest { height, ..request(0, MEASURE_METRICS) }.valid(), "height {height}");
+    }
+    assert!(MeasureRequest { width: 1000, ..request(0, MEASURE_METRICS) }.valid());
+    assert!(!MeasureRequest { height: MAX_HEIGHT + 1, ..request(0, MEASURE_METRICS) }.valid());
+}

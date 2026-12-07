@@ -557,3 +557,22 @@ Harness: `progress 0/4` is by design (the counter prints only at multiples of 10
 | kernel32:debugger | 189 failed, completes | timeout, 8 failed | 1741-1744, 1796, 1980-2184 cascade gone (stray int 0x2d thread); 1748 CreateRemoteThread 87 after uncontinued EXIT_THREAD (KI-2046); 1962 NO_MEMORY leaves 19 workers, 2006 loops to deadline (KI-2047); 691 (KI-2048); 559 passes |
 | kernel32:process | 145 failed | 151 failed | not in scope; same console/std-handle families |
 | ntdll:thread | 1 failed (451) | 1 failed (451) | unchanged |
+
+## B4047 COM/OLE conformance: message wait arrivals, EMF DC, large fonts (KI-1894, KI-1945, KI-1946), 2026-12-07
+
+`tools/winetest/run.py` deadline floor 120 s, kernel 0cc39e628 (39b638894 arrival-only msg wait + hardware changed bits; 775670cc1 EMF DC published with DC attributes; 0cc39e628 native text heights to 32767). `run1`: every ole32 (14) and oleaut32 (10) unit + user32:input, user32:msg, gdi32:metafile, 4 modules parallel. `run2`: ole32:dragdrop, ole32:clipboard, user32:input with WINETEST_PARALLEL=1 (attribution). Before = B4004 after-run (ole32/oleaut32), B3996 after-run (user32:input, gdi32:metafile), B4004 verify (user32:msg). Logs `/home/nd/oxide/lane-scratch/B4047/{run1,run2}`.
+
+| unit | before | after | note |
+|---|---|---|---|
+| ole32:compobj | crash after 4306, 9 failed | pass, 0 failed (1228 checks) | KI-1894 fixed: 3059 and the implicit-MTA cascade (4350/4391/4413/4432/4306) pass |
+| ole32:usrmarshal | 5 failed (EMF 12 bytes) | pass | KI-1945 fixed |
+| ole32:ole2 | 13 failed (TYMED_ENHMF 0x8007000e) | pass | KI-1945 |
+| ole32:clipboard | 6 failed | 2 failed | 912/1478/1705/1707 (EMF) pass; 1116/1134 WM_DRAWCLIPBOARD remain (KI-2005 family) |
+| ole32:dragdrop | 0 failed | run1 91 failed, run2 0 failed | run1 = cursor contention with parallel user32:input (KI-2059), not the kernel |
+| ole32 other 9 units | pass | pass | unchanged |
+| oleaut32:olefont | 14 failed | 2 failed | KI-1946: size checks pass; 1211/1216 face substitution (KI-2057) |
+| oleaut32:olepicture | crash after 741, 7 failed | 2 failed, completes | EMF picture/save pass; 741/991 IDI_APPLICATION icon (KI-2056) |
+| oleaut32 other 8 units | pass | pass | unchanged |
+| gdi32:metafile | 291 failed | 140 failed | CreateEnhMetaFile works; EMF DC drawing ops remain (KI-2058) |
+| user32:input | 1302 (B3996), 1313 (B4004 verify, wait change without changed bits) | run1 1278, run2 1300 | run2 vs B3996: no new failing line, 1879/1895 now pass; B4004-verify 6365-6432 (0,0) not reproduced |
+| user32:msg | 575 / timeout | 526 / timeout | no regression |
