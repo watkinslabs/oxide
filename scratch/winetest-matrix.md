@@ -440,3 +440,5 @@ Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | gdi32:mapping | 70 / 0x46 | 175 / 0xaf | SetMapMode/SetLayout pass (113-128, 278); 394-714 on GetDC(0) NULL without the desktop process (KI-2013) |
 | gdi32:dc | 1097 / 0xff | 161 / 0xa2 | not comparable: CreateDC("DISPLAY") NULL at dc.c:44 (KI-2013) |
 | gdi32:clipping | 6 / 0x08 | 23 / 0x19 | clipping.c:36 CreateWindow(parent desktop) passes; 287+ GetDC(NULL) NULL (KI-2013) |
+
+Verification boot 3 (`run3`, 11e65b538 = with the restored desktop-process launch), WINETEST_MODULES=gdi32,user32 units mapping/dc/clipping/clipboard/win: halted at 10.46 s on an unhandled #DE (vector 0) right after the first user32 init following wineboot, before any unit ran (KI-2014); the dump is cut at `[FAULT] vec=00` because the harness kills on the token (KI-2015). KI-2013 stays open. Log `/home/nd/oxide/lane-scratch/B4024/run3/boot/uart.log`.
