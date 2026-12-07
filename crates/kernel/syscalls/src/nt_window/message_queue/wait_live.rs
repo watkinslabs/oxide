@@ -3,9 +3,10 @@ use super::super::*;
 use crate::nt_wine_window::queue_raw::wait;
 
 /// The thread's message queue as the wait slot after the objects: ready
-/// for work in the named classes or an elapsed system timer, expiring at the
-/// queue's next timer.
-struct QueueSlot { group: Arc<sched::thread_group::ThreadGroup>, tid: u64, mask: u32, next: Option<u64> }
+/// for work in the named classes that arrived since the thread last looked
+/// (any queued work in them for `MWMO_INPUTAVAILABLE`) or an elapsed system
+/// timer, expiring at the queue's next timer.
+struct QueueSlot { group: Arc<sched::thread_group::ThreadGroup>, tid: u64, wake: u32, mask: u32, next: Option<u64> }
 
 impl sched::nt_object::WaitSlot for QueueSlot {
     fn ready(&mut self, now: u64) -> bool {
@@ -17,7 +18,7 @@ impl sched::nt_object::WaitSlot for QueueSlot {
         entry.windows.lock().expire_timers(now);
         let (timer_pending, park) = entry.windows.lock().message_wait_timers(self.tid, self.mask, now);
         self.next = park;
-        super::ready::queue(entry, self.tid, self.mask) || timer_pending
+        super::ready::queue(entry, self.tid, self.wake, self.mask) || timer_pending
     }
     fn deadline(&mut self) -> Option<u64> { self.next }
 }
@@ -45,7 +46,7 @@ pub(crate) fn msg_wait(count: u32, handles: u64, timeout_ms: u32, mask: u32, fla
     let tid = cur.tid as u64;
     let deadline = crate::nt_wait::message_deadline(&cur, timeout_ms, wait::deadline_ns(timekeeper::monotonic_ns(), timeout_ms));
     let mut select = sched::nt_object::Select::new(objects, wait::select_op(flags), tid);
-    let mut slot = QueueSlot { group: Arc::clone(&cur.thread_group), tid, mask, next: None };
+    let mut slot = QueueSlot { group: Arc::clone(&cur.thread_group), tid, wake: wait::wake_mask(flags, mask), mask, next: None };
     // SAFETY: msg_wait holds owned wait-list and object references; the queue
     // owner wakes the same process wait list the objects signal.
     let apc = wait::alertable(flags).then_some(&cur.nt_apc_queue);

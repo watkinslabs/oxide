@@ -2,7 +2,6 @@
 //! and `WaitMessage`. Queue-status classification belongs to the queue owner.
 
 /// Wait for an already-available message rather than only for a new one.
-#[allow(dead_code)] // KI-0711
 pub(crate) const MWMO_INPUTAVAILABLE: u32 = 0x0004;
 /// Every object and the queue at once; the queue joins the wait-all set.
 pub(crate) const MWMO_WAITALL: u32 = 0x0001;
@@ -40,9 +39,10 @@ pub(crate) const fn deadline_ns(now_ns: u64, timeout_ms: u32) -> Option<u64> {
     Some(now_ns.saturating_add((timeout_ms as u64).saturating_mul(1_000_000)))
 }
 
-/// A wait that already accepts available input consults the queue before parking. # C: O(1)
-#[allow(dead_code)] // KI-0711
-pub(crate) const fn checks_before_waiting(flags: u32) -> bool { flags & MWMO_INPUTAVAILABLE != 0 }
+/// Classes whose queued (not only newly arrived) work satisfies the wait:
+/// all of `mask` for `MWMO_INPUTAVAILABLE`, else none, so a message the
+/// thread has already looked at no longer ends the wait. # C: O(1)
+pub(crate) const fn wake_mask(flags: u32, mask: u32) -> u32 { if flags & MWMO_INPUTAVAILABLE != 0 { mask } else { 0 } }
 
 /// A message wait latches the process input-idle state before it parks,
 /// unless it is a sender waiting for its reply: that thread is blocked in a
