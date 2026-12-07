@@ -75,6 +75,7 @@ pub mod exit_to_user;
 pub mod syscall_work;
 pub mod landlock_tsync;
 pub mod task_work;
+mod user_account;
 pub mod selinux_label;
 pub mod pid;
 pub mod thread_group;
@@ -149,6 +150,7 @@ pub use task::{cap, securebits, ArchFpuBuf, Creds, FairPriority, GroupList, Load
     SyscallSnapshot, interruptible_work_pending, SleepWake, WaitOutcome, WaitState,
     signal_pending_state, PiBlockedOn, Task, TaskPiState, TaskState, TASK_COMM_LEN, SUID_DUMP_DISABLE,
     SUID_DUMP_ROOT, SUID_DUMP_USER, RT_QUEUE_CAP, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK};
+pub use user_account::{user_account, UserAccount};
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub use live::NtWaitOutcome;
 

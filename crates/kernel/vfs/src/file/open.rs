@@ -108,7 +108,9 @@ pub fn open_file_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred,
                 return Err(VfsError::Erofs);
             }
         }
-        let f_op = fop_override.unwrap_or_else(|| path.inode().i_fop().clone());
+        let f_op = fop_override
+            .map(crate::OperationRef::owned)
+            .unwrap_or_else(|| path.inode().i_fop_ref());
         let mut file = File::new_unopened_path_fop(path, file_flags, cred, f_op);
         if write_ref {
             // The description has not been published or passed to its open hook.

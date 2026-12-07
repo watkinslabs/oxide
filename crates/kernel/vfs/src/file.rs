@@ -92,11 +92,11 @@ pub struct File {
     inode:  InodeRef,
     /// `file->f_op` (Linux `struct file.f_op`) — the `file_operations` vtable
     /// SNAPSHOTTED from `inode->i_fop` at open. The data path
-    /// (read/write/read_iter/…) dispatches through this cached `Arc` rather than
+    /// (read/write/read_iter/…) dispatches through this cached table rather than
     /// re-reading `inode.i_fop()` each call, matching Linux's per-`struct file`
     /// `f_op` (a device open may even install a different `f_op` than the
     /// inode's; the snapshot is the open-time binding). # C: O(1)
-    f_op: Arc<dyn FileOps>,
+    f_op: crate::OperationRef<dyn FileOps>,
     dentry: Arc<Dentry>,
     /// The open description pins its mount through final inode release.
     mnt: Option<crate::mount::MountPin>,

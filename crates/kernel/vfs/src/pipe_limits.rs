@@ -11,8 +11,6 @@
 // No target gate: every admission decision here is hosted-testable.
 
 use core::sync::atomic::{AtomicI64, Ordering};
-use alloc::vec::Vec;
-use sync::{Spinlock, TaskList as TaskListClass};
 
 /// Ring pages a pipe is created with, and the unit every charge is counted in.
 pub const PIPE_DEF_BUFFERS: i64 = 16;
@@ -65,31 +63,42 @@ pub fn too_many_hard(user_bufs: i64) -> bool {
     hard != 0 && user_bufs > hard
 }
 
-/// One user's live pipe-page charge.
-struct UserBufs { uid: u32, pages: i64 }
-
-static CHARGES: Spinlock<Vec<UserBufs>, TaskListClass> = Spinlock::new(Vec::new());
-
-/// Move `uid`'s charge from `old` to `new` pages and report the resulting
-/// total. Both directions go through here, so a release is a charge of less.
-/// # C: O(N_users)
-pub fn account(uid: u32, old: i64, new: i64) -> i64 {
-    let mut g = CHARGES.lock();
-    let idx = match g.iter().position(|c| c.uid == uid) {
-        Some(i) => i,
-        None => { g.push(UserBufs { uid, pages: 0 }); g.len() - 1 }
-    };
-    g[idx].pages += new - old;
-    if g[idx].pages < 0 { g[idx].pages = 0; }
-    let total = g[idx].pages;
-    if total == 0 { g.remove(idx); }
-    total
+/// Move one retained user's charge from `old` to `new` pages. # C: O(1)
+pub fn account(counter: &AtomicI64, old: i64, new: i64) -> i64 {
+    let delta = new - old;
+    let mut observed = counter.load(Ordering::Acquire);
+    loop {
+        let replacement = observed.saturating_add(delta).max(0);
+        match counter.compare_exchange_weak(
+            observed, replacement, Ordering::AcqRel, Ordering::Acquire,
+        ) {
+            Ok(_) => return replacement,
+            Err(actual) => observed = actual,
+        }
+    }
 }
 
-/// Live charge for `uid`. # C: O(N_users)
-pub fn charged(uid: u32) -> i64 {
-    let g = CHARGES.lock();
-    g.iter().find(|c| c.uid == uid).map(|c| c.pages).unwrap_or(0)
+/// Live charge on a retained user account. # C: O(1)
+pub fn charged(counter: &AtomicI64) -> i64 { counter.load(Ordering::Acquire) }
+
+/// Admit and charge one new pipe as a single accounting transaction.
+///
+/// Linux's `account_pipe_buffers(user, 0, pipe_bufs)` updates the canonical
+/// user's counter before testing the resulting total. The compare/exchange
+/// loop makes admission and charging one transaction without a global lock.
+/// # C: O(1) expected
+pub fn charge_new(counter: &AtomicI64, caps: PipeCaps) -> Option<i64> {
+    let mut observed = counter.load(Ordering::Acquire);
+    loop {
+        let pages = alloc_pages(observed, caps)?;
+        let replacement = observed.saturating_add(pages);
+        match counter.compare_exchange_weak(
+            observed, replacement, Ordering::AcqRel, Ordering::Acquire,
+        ) {
+            Ok(_) => return Some(pages),
+            Err(actual) => observed = actual,
+        }
+    }
 }
 
 /// A caller's standing for the two admission ladders below.
@@ -153,6 +162,25 @@ pub fn resize_ok(cur_pages: i64, want_pages: i64, already_charged: i64, caps: Pi
         return Err(crate::VfsError::Eperm);
     }
     Ok(())
+}
+
+/// Atomically admit and publish one pipe resize against its retained user's
+/// canonical counter. Concurrent pipes owned by the same uid cannot each pass
+/// a limit using the same stale total. # C: O(1) expected
+pub fn resize_charge(counter: &AtomicI64, old_pages: i64, new_pages: i64, caps: PipeCaps)
+    -> Result<i64, crate::VfsError>
+{
+    let mut observed = counter.load(Ordering::Acquire);
+    loop {
+        resize_ok(old_pages, new_pages, observed, caps)?;
+        let replacement = observed.saturating_sub(old_pages).saturating_add(new_pages);
+        match counter.compare_exchange_weak(
+            observed, replacement, Ordering::AcqRel, Ordering::Acquire,
+        ) {
+            Ok(_) => return Ok(replacement),
+            Err(actual) => observed = actual,
+        }
+    }
 }
 
 #[cfg(test)]
