@@ -272,3 +272,14 @@ B3992 (KI-1872/1890/1900) before/after: `make winetest-x86` WINETEST_MODULES=ntd
 | kernel32:sync | 5 / crash | 93776 / ran to end | 34442 / ran to end | KI-1907 (cross-process VM) |
 
 Root cause of every crash: the user-APC continuation loaded its saved slots past 0x7f with sign-extended 8-bit displacements, so any APC (QueueUserAPC, I/O completion APCs, ReadFileEx/ReadDirectoryChangesW routines) resumed at a garbage RIP. Fixed in b2c8cab93.
+
+## 11
+
+B3995 (KI-1386, KI-1910..1913) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, two boots, 2026-12-06; before = B3994 boot 2. Both boots halted on a kernel PMM double free while kernel32:virtual ran (KI-1923), so the run produced no report and kernel32:virtual/volume have no result. Logs `/home/nd/oxide/lane-scratch/B3995/share1/out/logs` (boot 1), `/home/nd/oxide/lane-scratch/B3995/run/share/out/logs` (boot 2, includes 9bfeb6c10).
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:virtual | 3 / crash at the placeholder memset | 739 / crash after virtual.c:2831; placeholder block (reserve, replace, preserve, split, coalesce) passes except MemoryRegionInformation (684-702) and 722 | KI-1912 |
+| kernel32:heap | 0 / exit 0 at heap.c:1655 | 9 / completes (300928 checks); kernel-half write now an access violation | KI-1913 |
+| kernel32:virtual | 3088 / crash at virtual.c:431 | no log: kernel panic (PMM double free) during the unit | KI-1910, KI-1911, KI-1386, KI-1923 |
+| kernel32:fiber | 0 / pass | 0 / pass | - |
