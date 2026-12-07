@@ -2,6 +2,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use namespace_identity::NamespaceRef;
 use sync::{Spinlock, TaskList as TaskListClass, ThreadGroupSched};
 pub mod child_acct;
 mod exec;
@@ -435,6 +436,12 @@ impl ThreadGroup {
     /// leader `Task` and is what a peer-credential snapshot must retain to name
     /// the process after its numeric pid is recycled. # C: O(1)
     pub fn leader_pid(&self) -> Arc<PidIdentity> { self.leader.clone() }
+    /// Linux `task_tgid_nr_ns()`: read the process number from the pinned
+    /// group identity without cloning it or resolving the leader task.
+    /// # C: O(pid-namespace depth)
+    pub fn leader_nr_in_or_tid(&self, namespace: &NamespaceRef) -> u32 {
+        self.leader.nr_in_or_tid(namespace)
+    }
     /// `prctl(PR_GET_CHILD_SUBREAPER)`. # C: O(1)
     pub fn is_child_subreaper(&self) -> bool { self.is_child_subreaper.load(Ordering::Acquire) }
     /// `prctl(PR_SET_CHILD_SUBREAPER, arg2)` — Linux

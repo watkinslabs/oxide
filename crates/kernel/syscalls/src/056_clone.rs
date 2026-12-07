@@ -305,15 +305,8 @@ pub fn sys_clone_dispatch(req: CloneRequest<'_>) -> i64 {
     // inherits the caller's parent link; otherwise the caller becomes parent.
     if (flags & CLONE_PARENT) != 0 {
         child.set_parent_weak(cur.parent_weak());
-    } else if let Some(rq) = sched::live::global() {
-        let raw = rq.current.load(Ordering::Acquire);
-        if !raw.is_null() {
-            // SAFETY: rq.current was installed via Arc::into_raw in `Runqueue::new` / `swap_current`; bumping the strong count is sound because the conceptual Arc held by current is alive while we run on it.
-            unsafe { alloc::sync::Arc::increment_strong_count(raw); }
-            // SAFETY: matching from_raw consumes the bumped count.
-            let parent_arc = unsafe { alloc::sync::Arc::from_raw(raw) };
-            child.set_parent_weak(Some(alloc::sync::Arc::downgrade(&parent_arc)));
-        }
+    } else if let Some(parent) = sched::live::current_arc() {
+        child.set_parent_weak(Some(alloc::sync::Arc::downgrade(&parent)));
     }
     fd_table::inherit(cur, &child, flags);
     io_context::inherit(cur, &child, flags);
