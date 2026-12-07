@@ -8,7 +8,7 @@
 //! - instance: one server instance and its connection state machine.
 //! - named: the named pipe shared by its instances.
 //! - endpoint: one handle object's view of an instance end.
-//! - tests: hosted coverage of the state machine.
+//! - tests: hosted coverage of the state machine, many clients included.
 
 mod config;
 mod endpoint;
@@ -32,3 +32,6 @@ mod connection_tests;
 #[cfg(test)]
 #[path = "pipe/tests/messages.rs"]
 mod message_tests;
+#[cfg(test)]
+#[path = "pipe/tests/concurrency.rs"]
+mod concurrency_tests;

@@ -103,13 +103,20 @@ impl Delivery {
     pub(crate) fn write(&self, va: u64, bytes: &[u8]) { write_user(&self.mm, va, bytes); }
 
     /// Write `data`, the status block, then APC or port, then event. # C: O(data)
-    pub(crate) fn deliver(self, status: u32, information: u64, data: &[u8]) {
+    pub(crate) fn deliver(self, status: u32, information: u64, data: &[u8]) { self.deliver_with(status, information, data, || {}); }
+
+    /// `deliver`, running `retire` once the status block is written and
+    /// before the APC is queued: a synchronous issuer that waits alertably
+    /// sees its operation retired before it can see the operation's own APC,
+    /// so the APC never ends that wait as `STATUS_USER_APC`. # C: O(data)
+    pub(crate) fn deliver_with(self, status: u32, information: u64, data: &[u8], retire: impl FnOnce()) {
         let report = self.report;
         if !data.is_empty() && report.buffer != 0 { write_user(&self.mm, report.buffer, data); }
         let mut block = [0u8; 16];
         block[..8].copy_from_slice(&u64::from(status).to_le_bytes());
         block[8..].copy_from_slice(&information.to_le_bytes());
         if report.io_status != 0 { write_user(&self.mm, report.io_status, &block); }
+        retire();
         if report.apc != 0 {
             let apc = sched::nt_apc::Apc { routine: report.apc, argument1: report.apc_context, argument2: report.io_status, argument3: 0, flags: 0 };
             let _ = self.thread.queue(apc);

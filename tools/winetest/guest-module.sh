@@ -50,7 +50,7 @@ grep "^$m	" "$S/units.tsv" | while IFS='	' read -r mod exe unit; do
     # each process is blocked instead of only that it was.
     ( sleep $((tu > 3 ? tu - 2 : 1)); snapshot > "$W/logs/$m/$unit.snap" 2>&1 ) &
     snap=$!
-    $RUNAS sh -c "cd '$W' && WINEDEBUG=-all WINETEST_INTERACTIVE=0 WINETEST_REPORT_SUCCESS=$rs timeout -k 5 $((tu + 20)) ./wtrun.exe 'C:\\winetest\\logs\\$m\\$unit.log' $((tu * 1000)) 'C:\\winetest\\$exe' '$unit'" > "$W/logs/$m/$unit.host" 2>&1 < /dev/null
+    $RUNAS sh -c "cd '$W' && WINEDEBUG=$D WINETEST_INTERACTIVE=0 WINETEST_REPORT_SUCCESS=$rs timeout -k 5 $((tu + 20)) ./wtrun.exe 'C:\\winetest\\logs\\$m\\$unit.log' $((tu * 1000)) 'C:\\winetest\\$exe' '$unit'" > "$W/logs/$m/$unit.host" 2>&1 < /dev/null
     rc=$?
     kill "$snap" 2>/dev/null; wait "$snap" 2>/dev/null
     pkill -KILL -f "$exe" 2>/dev/null
