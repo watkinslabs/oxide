@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 886** — 868 `OPEN`, 18 `IN-PROGRESS`.
+**Live issue count: 885** — 867 `OPEN`, 18 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1329,4 +1329,3 @@ representation, including every subauthority.
 | KI-1957 | OPEN | DEFECT | low | Windows socket bind of an IPv6 address with sin6_scope_id 0 does not substitute the interface index owning that address (Windows default scope); link-local binds fail | crates/kernel/syscalls/src/nt_afd/conn.rs bind(); the object server looks the address up among the host interfaces before bind | F1689-nt-afd-socket-server |
 | KI-1958 | OPEN | MISSING | low | Windows raw ICMP socket falling back to a host ping (datagram) socket lacks the reply fixups: no IP header synthesized, echo id/checksum not restored on receive | crates/kernel/syscalls/src/nt_afd/conn.rs create() fallback + data.rs try_recv; the client side rebuilds the IP header and restores the sent echo id | F1689-nt-afd-socket-server |
 | KI-1959 | OPEN | MISSING | med | Windows socket server: IOCTL_AFD_WINE_TRANSMIT (TransmitFile) answers STATUS_NOT_SUPPORTED; no file/head/tail transmit is carried | crates/kernel/syscalls/src/nt_afd/data.rs transmit(); the object server sends head, file and tail through the socket write queue | F1689-nt-afd-socket-server |
-| KI-1960 | OPEN | DEFECT | critical | conntrack TCP: a RST below the peer highest ACK stored TCP_CONNTRACK_MAX (10) as the entry state instead of refusing the segment; the next segment indexed the 10-column state table at 10 and panicked the kernel | uart: [PANIC] crates/kernel/conntrack/src/proto/tcp.rs:117 index out of bounds: the len is 10 but the index is 10, during the F1689 ws2_32/rpcrt4 winetest boot (/home/nd/oxide/lane-scratch/F1689/after/boot/uart.log). rst_path set new_state=MAX and returned false; the reference returns invalid at that point. Test reset_below_the_peers_highest_ack_is_invalid_and_keeps_the_state: red without the fix, green with it. | F1689-nt-afd-socket-server |
