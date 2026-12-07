@@ -132,40 +132,57 @@ impl Select {
     pub unsafe fn wait(&mut self, list: &Arc<crate::live::WaitList>, deadline_ns: u64, now: impl Fn() -> u64,
                        apc: Option<&crate::nt_apc::Queue>) -> SelectOutcome {
         // SAFETY: forwarded contract.
-        unsafe { self.wait_with(list, deadline_ns, now, apc, &mut NoSlot) }
+        unsafe { self.wait_slots(list, deadline_ns, now, apc, None) }
     }
 
     /// [`Self::wait`] with one more slot after the objects (`slot`, a
-    /// message queue): it is tested after every object and satisfies the
-    /// select as index `objects().len()`. Its own expiry joins the park
+    /// message queue). A wait-any tests it after every object and answers it
+    /// as index `objects().len()`; a wait-all also requires it, without
+    /// consuming it, and answers index 0. Its own expiry joins the park
     /// deadline. # Sleeps: yes
     /// # SAFETY: as [`Self::wait`]; `list` is also the list the slot's
     /// producer wakes.
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     pub unsafe fn wait_with(&mut self, list: &Arc<crate::live::WaitList>, deadline_ns: u64, now: impl Fn() -> u64,
                             apc: Option<&crate::nt_apc::Queue>, slot: &mut dyn WaitSlot) -> SelectOutcome {
+        // SAFETY: forwarded contract.
+        unsafe { self.wait_slots(list, deadline_ns, now, apc, Some(slot)) }
+    }
+
+    /// One pass: satisfy the objects, then the slot. A wait-all holding a
+    /// slot is satisfied only while the slot is ready too. # C: O(N)
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    fn pass(&mut self, at: u64, slot: &mut Option<&mut dyn WaitSlot>) -> Option<Satisfied> {
+        let slot_ready = |slot: &mut Option<&mut dyn WaitSlot>| slot.as_mut().is_some_and(|slot| slot.ready(at));
+        match self.op {
+            SelectOp::All if slot.is_some() => if slot_ready(slot) { self.try_satisfy(at) } else { None },
+            SelectOp::All => self.try_satisfy(at),
+            SelectOp::Any => self.try_satisfy(at).or_else(|| slot_ready(slot).then_some(Satisfied { index: self.objects.len(), abandoned: false })),
+        }
+    }
+
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    unsafe fn wait_slots(&mut self, list: &Arc<crate::live::WaitList>, deadline_ns: u64, now: impl Fn() -> u64,
+                         apc: Option<&crate::nt_apc::Queue>, mut slot: Option<&mut dyn WaitSlot>) -> SelectOutcome {
         let _watches = self.watch(list);
-        let extra = Satisfied { index: self.objects.len(), abandoned: false };
         loop {
             let at = now();
-            if let Some(satisfied) = self.try_satisfy(at) { return SelectOutcome::Satisfied(satisfied); }
-            if slot.ready(at) { return SelectOutcome::Satisfied(extra); }
+            if let Some(satisfied) = self.pass(at, &mut slot) { return SelectOutcome::Satisfied(satisfied); }
             if apc.is_some_and(|queue| queue.alertable_pending(at)) { return SelectOutcome::UserApc; }
             if deadline_ns != 0 && at >= deadline_ns { return SelectOutcome::TimedOut; }
-            let objects = earliest(earliest(deadline_ns, self.timer_deadline()), slot.deadline());
+            let objects = earliest(earliest(deadline_ns, self.timer_deadline()), slot.as_mut().and_then(|slot| slot.deadline()));
             let park = earliest(objects, apc.and_then(|queue| queue.next_timer_due()));
-            let this = &*self;
+            let (this, op) = (&*self, self.op);
             // SAFETY: forwarded contract; the predicate only reads the objects,
             // the slot and the APC queue, none of which a waker holds locked.
             let outcome = unsafe { crate::live::wait_event_interruptible_until(list, park, &now, || {
                 let at = now();
-                this.ready(at) || slot.ready(at) || apc.is_some_and(|queue| queue.alertable_pending(at))
+                let slot_ready = slot.as_mut().is_some_and(|slot| slot.ready(at));
+                let objects = match (op, slot.is_some()) { (SelectOp::All, true) => slot_ready && this.ready(at), (SelectOp::All, false) => this.ready(at), (SelectOp::Any, _) => this.ready(at) || slot_ready };
+                objects || apc.is_some_and(|queue| queue.alertable_pending(at))
             }) };
             if outcome == crate::WaitOutcome::Interrupted {
-                let at = now();
-                if let Some(satisfied) = self.try_satisfy(at) { return SelectOutcome::Satisfied(satisfied); }
-                if slot.ready(at) { return SelectOutcome::Satisfied(extra); }
-                return SelectOutcome::Interrupted;
+                return match self.pass(now(), &mut slot) { Some(satisfied) => SelectOutcome::Satisfied(satisfied), None => SelectOutcome::Interrupted };
             }
         }
     }
@@ -178,14 +195,6 @@ pub trait WaitSlot {
     fn ready(&mut self, now_ns: u64) -> bool;
     /// The slot's next expiry, as of its last `ready`. # C: O(1)
     fn deadline(&mut self) -> Option<u64>;
-}
-
-/// The absent slot of a plain select.
-struct NoSlot;
-
-impl WaitSlot for NoSlot {
-    fn ready(&mut self, _now_ns: u64) -> bool { false }
-    fn deadline(&mut self) -> Option<u64> { None }
 }
 
 /// Acquire `mutant`, a kernel-held mutant object, for thread `tid`: a

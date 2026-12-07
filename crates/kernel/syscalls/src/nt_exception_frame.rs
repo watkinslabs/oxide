@@ -108,10 +108,10 @@ unsafe fn build_dispatch_frame(task: &sched::Task, regs: *mut UserRegs) -> Resul
     let rip = image.registers[crate::nt_context_image::RestoreImage::RIP];
     let context_rsp = image.registers[crate::nt_context_image::RestoreImage::RSP];
     let Some(frame) = pe::nt_stub::x64_exception_frame(context_rsp, 0) else { return refuse(); };
-    let writable = hal::UserVirtAddr::new(frame.stack).and_then(|address| mm.find_vma(address))
-        .is_some_and(|stack| pe::nt_stub::valid_x64_exception_frame_range(frame.stack, stack.start.as_u64(),
-                                                                         stack.end.as_u64(),
-                                                                         stack.prot.contains(vmm::VmaProt::WRITE)));
+    let writable = pe::nt_stub::valid_x64_exception_frame_range(frame.stack, |at| hal::UserVirtAddr::new(at)
+        .and_then(|address| mm.find_vma(address))
+        .map(|vma| (vma.start.as_u64(), vma.end.as_u64(), vma.prot.contains(vmm::VmaProt::WRITE))));
+    if !writable { refused_frame(context_rsp, frame.stack, &mm); }
     let dispatcher = crate::nt_loader_proc::module_base_by_name(&task, b"ntdll.dll")
         .and_then(|ntdll| crate::nt_loader_proc::resolve_exported_routine_by_name(&task, ntdll, b"KiUserExceptionDispatcher"));
     let Some(dispatcher) = decide(&pending.record, writable, dispatcher)? else { return Ok(false); };
@@ -152,6 +152,30 @@ unsafe fn resume_at(context: &[u8; CONTEXT_BYTES], regs: *mut UserRegs) {
     }
     regs.rip = r[R::RIP];
     regs.rsp = r[R::RSP];
+}
+
+/// One record of an exception frame the thread's stack cannot hold: the
+/// thread ends with the exception, so the mapping it hit is named here.
+/// # C: O(log N_vmas)
+fn refused_frame(rsp: u64, stack: u64, mm: &vmm::AddressSpace) {
+    klog::write_raw(b"[WINDOWS-PE-EXCEPTION-STACK] rsp=");
+    klog::write_hex_u64(rsp);
+    klog::write_raw(b" frame=");
+    klog::write_hex_u64(stack);
+    for at in [stack, rsp] {
+        match hal::UserVirtAddr::new(at).and_then(|address| mm.find_vma(address)) {
+            Some(vma) => {
+                klog::write_raw(b" vma=");
+                klog::write_hex_u64(vma.start.as_u64());
+                klog::write_raw(b"-");
+                klog::write_hex_u64(vma.end.as_u64());
+                klog::write_raw(b"/");
+                klog::write_hex_u64(vma.prot.bits() as u64);
+            }
+            None => klog::write_raw(b" vma=none"),
+        }
+    }
+    klog::write_raw(b"\n");
 }
 
 /// Whether two frames hold the same user register set. # C: O(1)

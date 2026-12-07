@@ -117,10 +117,20 @@ pub fn x64_exception_frame(user_rsp: u64, xstate_bytes: u64) -> Option<X64Except
     })
 }
 
-/// Prove that the complete dispatcher frame is contained by one writable VMA
-/// before a caller performs its single user-memory transaction.
-pub fn valid_x64_exception_frame_range(stack: u64, vma_start: u64, vma_end: u64, writable: bool) -> bool {
-    writable && stack >= vma_start && stack.checked_add(X64_EXCEPTION_FRAME_BYTES).is_some_and(|end| end <= vma_end)
+/// Prove that every byte of the dispatcher frame lies in writable mappings,
+/// which may be several adjacent VMAs (a stack whose protection was changed
+/// page by page), before a caller performs its single user-memory
+/// transaction. `vma(address)` names the mapping holding `address` as
+/// `(start, end, writable)`. # C: O(VMAs spanned)
+pub fn valid_x64_exception_frame_range(stack: u64, mut vma: impl FnMut(u64) -> Option<(u64, u64, bool)>) -> bool {
+    let Some(end) = stack.checked_add(X64_EXCEPTION_FRAME_BYTES) else { return false; };
+    let mut at = stack;
+    while at < end {
+        let Some((start, next, writable)) = vma(at) else { return false; };
+        if !writable || at < start || next <= at { return false; }
+        at = next;
+    }
+    true
 }
 
 /// Encode Wine's Unix-call dispatcher ABI: `(unixlib_handle, code, args)` in

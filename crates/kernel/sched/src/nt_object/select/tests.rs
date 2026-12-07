@@ -235,3 +235,19 @@ fn the_slot_after_the_objects_answers_last() {
     // SAFETY: as above; the abandoned mutant is free.
     assert_eq!(unsafe { abandoned.wait_with(&list, 0, || 1, None, &mut Slot(true)) }, super::SelectOutcome::Satisfied(Satisfied { index: 1, abandoned: true }));
 }
+
+/// A wait-all with a slot is satisfied only while every object and the slot
+/// are ready; it consumes every object, never the slot, and answers index 0.
+#[test]
+fn a_wait_all_slot_joins_the_set() {
+    let table = NtHandleTable::new();
+    let list = Arc::new(crate::live::WaitList::new());
+    let (first, second) = (table.new_semaphore(1, 1), table.new_semaphore(1, 1));
+    let mut select = Select::new(vec![first.clone(), second.clone()], SelectOp::All, TID);
+    // SAFETY: hosted; the deadline has passed, so no pass parks.
+    assert_eq!(unsafe { select.wait_with(&list, 1, || 1, None, &mut Slot(false)) }, super::SelectOutcome::TimedOut, "an idle slot holds the set");
+    assert!(first.is_signaled() && second.is_signaled(), "a refused wait-all consumes nothing");
+    // SAFETY: as above; every member is ready.
+    assert_eq!(unsafe { select.wait_with(&list, 1, || 1, None, &mut Slot(true)) }, super::SelectOutcome::Satisfied(Satisfied { index: 0, abandoned: false }));
+    assert!(!first.is_signaled() && !second.is_signaled(), "a satisfied wait-all consumes every object");
+}
