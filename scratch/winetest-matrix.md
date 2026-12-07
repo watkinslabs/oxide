@@ -298,6 +298,6 @@ B3995 (KI-1386, KI-1910..1913, KI-1923) before/after: `make winetest-x86` WINETE
 | Unit | Before failed / exit | After failed / exit | Row |
 |---|---|---|---|
 | ntdll:virtual | 3 / crash at the placeholder memset | 739 / crash after virtual.c:2831; placeholder block passes except MemoryRegionInformation (684-702) and 722; rest are stack-commit and cross-process checks now reached | KI-1912 |
-| kernel32:virtual | 3088 / crash at virtual.c:431 | 1569 / crash after virtual.c:4833; 417-431, 3936, 4272, 4279 and shared_memory_ro (4565/4567) pass; left: 4320/4326 write-copy on read-only views (KI-1919), 4346/4355 commit on anonymous views, cross-process (KI-1914) | KI-1910, KI-1911, KI-1386 |
+| kernel32:virtual | 3088 / crash at virtual.c:431 | 1569 / crash after virtual.c:4833; 417-431, 3936, 4272, 4279 and shared_memory_ro (4565/4567) pass; left: 4320/4326 write-copy on read-only views (KI-1919), 4346/4355 commit on anonymous views (KI-1930), cross-process (KI-1914) | KI-1910, KI-1911, KI-1386 |
 | kernel32:heap | 0 / exit 0 at heap.c:1655 | 9 / completes (300928 checks) | KI-1913 |
 | kernel32:fiber | 0 / pass | 0 / pass | - |

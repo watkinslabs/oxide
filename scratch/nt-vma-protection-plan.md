@@ -4,10 +4,10 @@ Rows: KI-1910, KI-1911, KI-1912, KI-1913, KI-1386. User-approved mm scope 2026-1
 
 | Status | Item | Branch |
 |---|---|---|
-| IMPL, boot-blocked KI-1923 | per-VMA NT protection words (KI-1910, KI-1911) | B3995-nt-vma-protection-placeholders |
-| IMPL, boot-blocked KI-1923 | placeholder regions (KI-1912) | B3995-nt-vma-protection-placeholders |
-| IMPL, boot-blocked KI-1923 | x86 user fault at kernel-half address (KI-1913) | B3995-nt-vma-protection-placeholders |
-| IMPL, boot-blocked KI-1923 | write-copy pagefile view = private COW over KernelPages (KI-1386) | B3995-nt-vma-protection-placeholders |
+| DONE (guest-verified; residuals KI-1919, KI-1930) | per-VMA NT protection words (KI-1910, KI-1911) | B3995-nt-vma-protection-placeholders |
+| DONE (guest-verified; residuals KI-1919, KI-1930) | placeholder regions (KI-1912) | B3995-nt-vma-protection-placeholders |
+| DONE (guest-verified; residuals KI-1919, KI-1930) | x86 user fault at kernel-half address (KI-1913) | B3995-nt-vma-protection-placeholders |
+| DONE (guest-verified; residuals KI-1919, KI-1930) | write-copy pagefile view = private COW over KernelPages (KI-1386) | B3995-nt-vma-protection-placeholders |
 
 ## 1 Field
 
