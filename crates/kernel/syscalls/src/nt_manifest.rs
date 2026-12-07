@@ -119,6 +119,8 @@ mod nt_file_name_syntax;
 mod nt_dos_drive;
 mod nt_dos_links;
 mod nt_mount_mgr;
+// Owner of a device control by handle, ungated; `nt_device_io` applies it.
+mod nt_device_control;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_device_io;
 // Windows socket server (`\Device\Afd` sockets): ABI ungated, server gated.
