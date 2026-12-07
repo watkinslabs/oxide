@@ -59,15 +59,22 @@ class DialogChecks:
 
     def wait(self, label, predicate):
         end = min(self.deadline, time.monotonic() + PAINT_SECONDS)
+        # Every distinct rejected frame is kept: a blinking caret or cursor
+        # alternates frames, and the last one alone hides what the other showed.
+        rejected = {}
         while True:
             if self.guest is not None and self.guest.poll() is not None:
                 self.runner.die(f"QEMU exited during {label}")
-            path, _ = self.runner.screenshot(self.conn, label)
+            path, digest = self.runner.screenshot(self.conn, label)
             result = predicate(path)
             if result:
                 return path, result
+            if digest not in rejected:
+                kept = path.with_name(f"{path.stem}-rejected-{digest[:12]}{path.suffix}")
+                kept.write_bytes(path.read_bytes())
+                rejected[digest] = kept
             if time.monotonic() >= end:
-                self.runner.die(f"{label} was not visibly verified; retained {path}")
+                self.runner.die(f"{label} was not visibly verified; retained {', '.join(map(str, rejected.values()))}")
             time.sleep(0.25)
 
     def dialog(self, label, title, captions):

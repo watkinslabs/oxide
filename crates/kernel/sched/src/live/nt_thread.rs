@@ -1,4 +1,5 @@
-//! Native NT thread construction, kept separate from Linux spawn paths.
+//! Native NT thread and process construction, kept separate from Linux spawn
+//! paths; the identity each inherits is fork's (`spawn/inherit.rs`).
 
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
@@ -66,5 +67,20 @@ pub unsafe fn new_nt_thread_unpublished(
         (*regs).retval = argument;
         (*regs).x18_x29[0] = teb;
     }
+    Ok(task)
+}
+
+/// Build an unpublished NT process task created by the running task: a
+/// fork-then-exec of its creator (`31e§2`), so it carries the creator's
+/// credentials and confinement exactly as a fork child does; the image's exec
+/// credential transition is the caller's. Without a running creator (boot) it
+/// keeps the `Task::new_user` defaults, as fork does.
+/// # SAFETY: same preconditions as [`new_user_task_unpublished`].
+/// # C: O(stack_size + N_seccomp_filters + N_landlock_rules)
+/// # Ctx: process
+pub unsafe fn new_nt_process_unpublished(tid: u32, name: &'static str, mm: Arc<AddressSpace>) -> Result<Arc<Task>, SpawnError> {
+    // SAFETY: forwarded caller contract; the task stays unpublished.
+    let mut task = unsafe { new_user_task_unpublished(tid, 0, 0, name, mm)? };
+    if let Some(creator) = crate::live::current() { inherit::inherit_identity(dup::unique_mut(&mut task), creator); }
     Ok(task)
 }

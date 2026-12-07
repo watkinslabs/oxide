@@ -1,6 +1,7 @@
 """Reject absent captions and title-only save/load evidence without a boot."""
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -170,13 +171,21 @@ class DialogEvidenceTests(unittest.TestCase):
         self.assertIn(("dot",), sent)
         self.assertIn(("minus",), sent)
 
-    def test_missing_dialog_fails_at_deadline_and_keeps_last_frame(self):
-        runner = SimpleNamespace(screenshot=lambda conn, label: ("last-frame.ppm", "hash"),
+    def test_missing_dialog_fails_at_deadline_and_keeps_every_rejected_frame(self):
+        import tempfile, itertools
+        tmp = Path(tempfile.mkdtemp(prefix="dialog-frames-"))
+        frames = itertools.cycle([b"caret-on", b"caret-off"])
+        def screenshot(conn, label):
+            path = tmp / "screen-about.ppm"
+            data = next(frames)
+            path.write_bytes(data)
+            return path, ("a" if data == b"caret-on" else "b") * 64
+        runner = SimpleNamespace(screenshot=screenshot,
                                  die=lambda message: (_ for _ in ()).throw(RuntimeError(message)))
-        check = dialogs.DialogChecks(runner, None, 0)
-        with self.assertRaisesRegex(RuntimeError, "retained last-frame.ppm"):
+        check = dialogs.DialogChecks(runner, None, time.monotonic() + 0.6)
+        with self.assertRaisesRegex(RuntimeError, "retained .*rejected-aaaa.*rejected-bbbb"):
             check.wait("about", lambda path: None)
-
+        self.assertEqual((tmp / ("screen-about-rejected-" + "b" * 12 + ".ppm")).read_bytes(), b"caret-off")
 
 if __name__ == "__main__":
     unittest.main()

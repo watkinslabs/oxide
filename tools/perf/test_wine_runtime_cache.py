@@ -17,6 +17,8 @@ class RuntimeCacheTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.write('tools/build-wine-runtime.sh', BUILDER.read_text(), executable=True)
         self.write('tools/wine-version', '11.16\n')
+        # The import gate has its own fixture; this one exercises the cache.
+        self.write('tools/wine-unix-ntdll-check.py', 'import sys\nsys.exit(0)\n')
         self.write('headers.rpm', 'headers-v1')
         self.write('upstream/wine-11.16/VERSION', 'Wine version 11.16\n')
         self.write('upstream/wine-11.16/value', 'original\n')
@@ -25,7 +27,7 @@ class RuntimeCacheTests(unittest.TestCase):
         self.write('bin/clang', '#!/bin/sh\nexit 0\n', executable=True)
         self.write('bin/rpm2cpio', '#!/bin/sh\ncat "$1"\n', executable=True)
         self.write('bin/cpio', '#!/bin/sh\nmkdir -p usr/x86_64-w64-mingw32/sys-root/mingw/include\ncat > usr/header-input\n', executable=True)
-        self.write('bin/nm', '#!/bin/sh\nprintf "wine_oxide_attach_thread\\n"\n', executable=True)
+        self.write('bin/nm', '#!/bin/sh\nprintf "wine_oxide_attach_thread\\n__wine_get_vulkan_driver\\n"\n', executable=True)
         self.write('bin/make', '''#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -33,8 +35,9 @@ args = sys.argv[1:]
 if 'install' in args:
     dest = Path(next(a.split('=', 1)[1] for a in args if a.startswith('DESTDIR='))) / 'usr/local'
     value = (Path(os.environ['OXIDE_WINE_WORK']) / ('wine-11.16-' + os.environ.get('OXIDE_WINE_PROFILE', 'release')) / 'value').read_text()
-    for name in ('lib/wine/x86_64-windows/notepad.exe', 'lib/wine/x86_64-windows/ntdll.dll',
-                 'lib/wine/x86_64-unix/ntdll.so', 'lib/wine/x86_64-unix/win32u.so', 'share/wine/nls/test.nls'):
+    for name in ('lib/wine/x86_64-windows/notepad.exe', 'lib/wine/x86_64-windows/ntdll.dll', 'lib/wine/x86_64-windows/wineboot.exe',
+                 'lib/wine/x86_64-unix/ntdll.so', 'lib/wine/x86_64-unix/win32u.so', 'share/wine/nls/test.nls',
+                 'share/wine/fonts/test.ttf', 'share/wine/winmd/test.winmd', 'share/wine/wine.inf'):
         p = dest / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(value)
@@ -111,6 +114,17 @@ if 'install' in args:
         self.assertIn('-O0 -g -DOXIDE_WINE_DIAGNOSTICS=1', flags)
         self.assertEqual((release / 'wine-profile').read_text(), 'release\n')
         self.assertNotEqual((release / 'wine-build-id').read_text(), (debug / 'wine-build-id').read_text())
+
+    def test_default_source_is_the_pinned_commit_archive(self):
+        # KI-1729: the runtime builds from the commit tools/wine-source-commit
+        # names, never from an archive no pin names.
+        commit = 'a' * 40
+        self.write('tools/wine-source-commit', commit + '\n')
+        del self.env['OXIDE_WINE_TARBALL']
+        self.run_builder(expected=1)
+        (self.root / 'vendor/wine').mkdir(parents=True)
+        (self.root / 'source.tar.xz').rename(self.root / f'vendor/wine/wine-{commit}.tar')
+        self.assertEqual(self.run_builder(), 'original\n')
 
     def test_invalid_profile_fails_before_preparing_sources(self):
         self.env['OXIDE_WINE_PROFILE'] = 'deubg'
