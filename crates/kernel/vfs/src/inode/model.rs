@@ -134,8 +134,8 @@ pub struct Inode {
     /// without scanning every inotify/fanotify group in the system. Counts,
     /// rather than a lossy OR mask, make removal and mask replacement exact.
     pub(super) i_fsnotify_mask_counts: [AtomicU32; 32],
-    pub(super) i_op:           Arc<dyn InodeOps>,
-    pub(super) i_fop:          Arc<dyn FileOps>,
+    pub(super) i_op:           crate::OperationRef<dyn InodeOps>,
+    pub(super) i_fop:          crate::OperationRef<dyn FileOps>,
     pub(super) i_private:      Arc<dyn Any + Send + Sync>,
     /// `i_crypt_info` — the canonical inode's one fscrypt-owned information
     /// slot. The filesystem supplies context I/O but cannot keep another cache.
@@ -217,8 +217,8 @@ impl Inode {
             i_wb_err: crate::errseq::Errseq::new(),
             i_file_rmap: vmm::FileRmap::new(),
             i_fsnotify_mask_counts: [const { AtomicU32::new(0) }; 32],
-            i_op: Arc::clone(&self.i_op),
-            i_fop: Arc::clone(&self.i_fop),
+            i_op: self.i_op.clone(),
+            i_fop: self.i_fop.clone(),
             i_private: Arc::clone(&self.i_private),
             // A superblock clone is a distinct inode and resolves its own key.
             i_crypt_info: Spinlock::new(None),

@@ -1,7 +1,8 @@
 use alloc::sync::Arc;
+use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use namespace_identity::{NamespaceKind, NamespaceRef};
-use sync::{Namespace as NamespaceLock, Spinlock, TaskList as TaskListClass};
+use sync::{Spinlock, TaskList as TaskListClass};
 
 use super::Task;
 
@@ -9,6 +10,33 @@ use super::Task;
 /// gid list (`groups_alloc`/`groups_sort`). `None` is the
 /// empty list (Linux `init_groups`, `ngroups == 0`) and costs no allocation.
 pub type GroupList = Option<Arc<[u32]>>;
+
+/// Retained `cred->user` owner.
+///
+/// A task is the sole writer of its credentials, and the only readers of this
+/// field are that task's pipe creation, credential commit and fork snapshot
+/// paths. Keeping the retained pointer directly in the credential makes the
+/// steady-state operation the same refcount clone as `get_uid`; UID changes
+/// still resolve the canonical owner before replacing it.
+struct UserOwner(UnsafeCell<Arc<crate::UserAccount>>);
+
+impl UserOwner {
+    fn new(owner: Arc<crate::UserAccount>) -> Self { Self(UnsafeCell::new(owner)) }
+
+    /// Clone or refresh the current task's retained owner. # C: O(1) steady state
+    fn get(&self, uid: u32) -> Arc<crate::UserAccount> {
+        // SAFETY: credential mutation and fork snapshot run on the credential's
+        // owning task; no second CPU may mutate this per-task slot concurrently.
+        let owner = unsafe { &mut *self.0.get() };
+        if owner.uid() != uid { *owner = crate::user_account(uid); }
+        owner.clone()
+    }
+}
+
+// SAFETY: `UserOwner::get` is reachable only through the per-task credential
+// paths described above. The contained `Arc` is itself Send + Sync.
+unsafe impl Send for UserOwner {}
+unsafe impl Sync for UserOwner {}
 
 /// Linux securebits (`SECBIT_*`) and their `_LOCKED` companions.
 ///
@@ -77,7 +105,9 @@ pub mod securebits {
 
 pub struct Creds {
     /// Capability/keyring namespace retained until final credential release.
-    user_ns: Spinlock<NamespaceRef, NamespaceLock>,
+    user_ns: super::rcu_owner::RcuOwner<NamespaceRef>,
+    /// Canonical resource owner for `ruid` (Linux `cred->user`).
+    user: UserOwner,
     pub ruid:  AtomicU32,
     pub euid:  AtomicU32,
     pub suid:  AtomicU32,
@@ -115,7 +145,9 @@ impl Creds {
     /// # C: O(1)
     pub fn root() -> Self {
         Self {
-            user_ns: Spinlock::new(namespace_identity::initial(NamespaceKind::User)),
+            user_ns: super::rcu_owner::RcuOwner::new(
+                namespace_identity::initial(NamespaceKind::User)),
+            user: UserOwner::new(crate::user_account(0)),
             ruid: AtomicU32::new(0), euid: AtomicU32::new(0),
             suid: AtomicU32::new(0), fsuid: AtomicU32::new(0),
             rgid: AtomicU32::new(0), egid: AtomicU32::new(0),
@@ -146,7 +178,10 @@ impl Creds {
     pub unsafe fn snapshot(&self) -> Self {
         use core::sync::atomic::Ordering::Relaxed;
         let out = Self {
-            user_ns: Spinlock::new(self.user_namespace()),
+            user_ns: super::rcu_owner::RcuOwner::new(self.user_namespace()),
+            // SAFETY: the running parent is the sole credential owner while
+            // constructing its unpublished child snapshot.
+            user: UserOwner::new(unsafe { self.user_account() }),
             ruid:  AtomicU32::new(self.ruid.load(Relaxed)),
             euid:  AtomicU32::new(self.euid.load(Relaxed)),
             suid:  AtomicU32::new(self.suid.load(Relaxed)),
@@ -167,11 +202,41 @@ impl Creds {
     }
 
     /// Retain the credential namespace capabilities are interpreted in. # C: O(1)
-    pub fn user_namespace(&self) -> NamespaceRef { self.user_ns.lock().clone() }
+    pub fn user_namespace(&self) -> NamespaceRef {
+        let guard = sync::rcu_read_lock();
+        self.user_namespace_rcu(&guard).clone()
+    }
+
+    /// Borrow the credential namespace under the caller's read-side lifetime.
+    /// Capability admission uses this instead of taking a lock and retaining
+    /// the same namespace more than once. # C: O(1)
+    pub fn user_namespace_rcu<'a>(&'a self, guard: &'a sync::RcuReadGuard)
+        -> &'a NamespaceRef
+    {
+        self.user_ns.read(guard)
+    }
+
+    /// Retain the canonical resource owner for the current real uid.
+    /// Direct test/setup writes to `ruid` are healed lazily; production
+    /// credential commits refresh the owner eagerly. # C: O(1) steady state
+    /// # Safety
+    /// The caller must be the task that owns these credentials, or must hold
+    /// an equivalent exclusion that prevents that task from changing its real
+    /// uid until the clone completes.
+    pub unsafe fn user_account(&self) -> Arc<crate::UserAccount> {
+        let uid = self.ruid.load(Ordering::Acquire);
+        self.user.get(uid)
+    }
+
+    /// Rebind `cred->user` after a real-uid transition. # C: O(log N_users)
+    pub(crate) fn refresh_user_account(&self) {
+        // SAFETY: credential commit executes on the credential's owning task.
+        drop(unsafe { self.user_account() });
+    }
 
     /// Install the namespace of a newly committed credential transition. # C: O(1)
     pub(crate) fn replace_user_namespace(&self, namespace: NamespaceRef) -> NamespaceRef {
-        core::mem::replace(&mut *self.user_ns.lock(), namespace)
+        self.user_ns.replace(namespace)
     }
 
     /// Share the current supplementary group list (Linux `get_group_info`).
@@ -303,14 +368,24 @@ impl Task {
     /// actually exercised privilege rather than merely possessing it.
     /// # C: O(1)
     pub fn has_cap(&self, cap: u32) -> bool {
+        let guard = sync::rcu_read_lock();
+        let init_namespace = self.security.creds.user_namespace_rcu(&guard).is_initial();
+        let sid = self.security.selinux_label_rcu(&guard).sid;
+        self.has_cap_in_admission(cap, init_namespace, sid)
+    }
+
+    /// Capability decision after the caller has already borrowed the current
+    /// credential namespace. This keeps the equal-namespace `ns_capable` arm
+    /// on one RCU snapshot instead of reacquiring the namespace owner.
+    pub fn has_cap_in_admission(&self, cap: u32, init_namespace: bool,
+        sid: selinux::sidtab::Sid) -> bool
+    {
         if !self.security.creds.has_cap(cap) { return false; }
         // `security_capable()` is part of the capability answer, not a
         // caller-specific add-on.  The reference gives the LSM the task's
         // subject credentials and distinguishes the initial user namespace's
         // `capability` class from a nested namespace's `cap_userns` class.
-        let init_namespace = self.security.creds.user_namespace().is_initial();
-        if selinux_runtime::check::capability(self.security.selinux_label.lock().sid, cap,
-            init_namespace).is_err() { return false; }
+        if selinux_runtime::check::capability(sid, cap, init_namespace).is_err() { return false; }
         self.used_superpriv.store(true, core::sync::atomic::Ordering::Relaxed);
         true
     }

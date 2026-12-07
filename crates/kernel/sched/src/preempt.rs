@@ -440,7 +440,9 @@ impl Drop for PreemptGuard {
 pub fn _test_reset() {
     preempt_count_set(0);
     resched::_test_reset_anchor(this_cpu());
-    if let Some(t) = crate::live::current() { t.need_resched.store(false, Ordering::Release); }
+    if let Some(t) = crate::live::current() {
+        crate::exit_to_user::clear(t, crate::exit_to_user::work::NEED_RESCHED);
+    }
 }
 
 #[cfg(test)]

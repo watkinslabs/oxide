@@ -60,6 +60,7 @@ impl CredIdentity {
 /// A task with no mm (kernel thread) keeps the shared init dumpability.
 /// # C: O(1); # Lk: TaskList
 pub(super) fn commit_creds(cur: &Task, old: CredIdentity) {
+    cur.security.creds.refresh_user_account();
     crate::ucounts::recharge_after_setuid(cur);
     let now = CredIdentity::capture(cur);
     // Linux `commit_creds`: `if (!uid_eq(new->fsuid, old->fsuid))

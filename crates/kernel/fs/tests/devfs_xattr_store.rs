@@ -38,8 +38,7 @@ fn get(ino: &InodeRef, name: &str) -> Result<Vec<u8>, i64> {
 /// side door could not satisfy it.
 fn dev_node(name: &str) -> vfs::InodeHold {
     let root = devfs::instance().root().expect("devtmpfs has a mount root");
-    let op = alloc::sync::Arc::clone(root.i_op());
-    op.lookup(&root, name).expect("the node resolves under /dev")
+    root.i_op().lookup(&root, name).expect("the node resolves under /dev")
 }
 
 /// Publish a node under `/dev` through the registration funnel every driver's

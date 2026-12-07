@@ -25,6 +25,12 @@ use syscall::errno::Errno;
 /// Linux `may_mount()`. # C: O(userns depth)
 pub(crate) fn may_mount() -> bool {
     let Some(cur) = sched::live::current() else { return false; };
+    let Some(owner_id) = cur.mount_namespace_owner_user_id() else { return false; };
+    if let Some(answer) = nscg::proc_ns::has_cap_for_equal_id(
+        &cur, owner_id, sched::cap::SYS_ADMIN)
+    {
+        return answer;
+    }
     match cur.mount_namespace_snapshot() {
         Some(mnt_ns) => nscg::proc_ns::has_cap_for(
             &cur, &mnt_ns.owner_user_namespace(), sched::cap::SYS_ADMIN),
@@ -46,10 +52,10 @@ pub(crate) fn may_mount_or_eperm() -> Option<i64> {
 /// that one and not the other. # C: O(userns depth)
 pub(crate) fn cap_sys_admin_in_current_user_ns() -> bool {
     let Some(cur) = sched::live::current() else { return false; };
-    let Some(user_ns) = cur.namespace_owner(namespace_identity::NamespaceKind::User) else {
-        return false;
-    };
-    nscg::proc_ns::has_cap_for(&cur, &user_ns.pin(), sched::cap::SYS_ADMIN)
+    let guard = sync::rcu_read_lock();
+    let initial = cur.security.creds.user_namespace_rcu(&guard).is_initial();
+    let sid = cur.security.selinux_label_rcu(&guard).sid;
+    cur.has_cap_in_admission(sched::cap::SYS_ADMIN, initial, sid)
 }
 
 /// Linux `capable(CAP_SYS_ADMIN)` — `ns_capable(&init_user_ns, CAP_SYS_ADMIN)`.
@@ -82,11 +88,9 @@ pub(crate) fn cap_sys_admin_in_sb_user_ns(sb: &vfs::SuperBlock) -> bool {
 /// scheduler fact; `vfs::mount` owns only the mount tree. # C: O(1)
 pub(crate) fn current_user_ns_differs_from_mount_ns_owner() -> bool {
     let Some(cur) = sched::live::current() else { return false; };
-    let Some(mnt_ns) = cur.mount_namespace_snapshot() else { return false; };
-    let Some(user_ns) = cur.namespace_owner(namespace_identity::NamespaceKind::User) else {
-        return false;
-    };
-    !namespace_identity::NamespacePin::ptr_eq(&user_ns.pin(), &mnt_ns.owner_user_namespace())
+    let Some(owner_id) = cur.mount_namespace_owner_user_id() else { return false; };
+    let guard = sync::rcu_read_lock();
+    cur.security.creds.user_namespace_rcu(&guard).id() != owner_id
 }
 
 /// The two capability facts Linux `mount_capable` chooses between, sampled once

@@ -31,7 +31,7 @@ fn fifo_tick_charges_a_complete_delayed_interval_before_returning() {
         "a delayed FIFO tick discarded uninterrupted runtime");
     assert_eq!(task.sched.se.exec_start.load(Ordering::Acquire), START + 6 * TICK_NS,
         "FIFO tick did not restart accounting before its policy return");
-    assert!(!task.need_resched.load(Ordering::Acquire),
+    assert!(!crate::preempt::resched::test_tsk_need_resched(&task),
         "runtime accounting changed FIFO's no-timeslice policy");
 }
 

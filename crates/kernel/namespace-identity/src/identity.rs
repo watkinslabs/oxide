@@ -157,6 +157,13 @@ impl Namespace {
             Owner::Ref(owner) => owner.clone(),
         }
     }
+    /// Stable identity of the user namespace owner without retaining it. # C: O(1)
+    pub fn owner_user_namespace_id(&self) -> NamespaceId {
+        match &self.owner_user_namespace {
+            Owner::InitialUser => NamespaceId(0),
+            Owner::Ref(owner) => owner.id(),
+        }
+    }
     pub fn parent(&self) -> Option<NamespacePin> { self.parent.clone() }
     /// Numbering authority this PID namespace owns. # C: O(1)
     pub fn pid_numbers(&self) -> &crate::pid_numbers::PidNumberSpace { &self.pid_numbers }

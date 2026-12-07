@@ -61,6 +61,7 @@ pub mod writeback;
 pub mod timespec;
 pub mod types;
 pub mod open_flags;
+mod operation_ref;
 pub mod uapi;
 pub mod poll_subs;
 pub mod pseudo_ino;
@@ -98,7 +99,9 @@ pub use file::{arm_tty_audit, set_tty_audit_hook, tty_audit_armed, TtyAuditFacts
 pub use inode::{Inode, InodeBuilder, InodeHold, InodeRef, SealCarrier, F_ALL_SEALS, F_SEAL_EXEC, F_SEAL_FUTURE_WRITE, F_SEAL_GROW, F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_WRITE, FileAttr, FiemapExtent, FileLockContext, nt_lock_range, NtLockCompletion, NtLockGrant, NtLockRange, STATUS_FILE_LOCK_CONFLICT, STATUS_RANGE_NOT_LOCKED, FlockKind, FlockTry, RECORD_END_MAX, RecordLock, RecordOwner, RecordTry, record_lock_block_on, record_lock_unblock, WindowsFileShare, WindowsShareContext, WindowsCloseContext, WindowsDeferredUnlink, WindowsFileAttributes, mapping_claim, FILE_APPEND_DATA, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_EXECUTE, FILE_READ_DATA, FILE_WRITE_DATA, DELETE, GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, SHARE_DELETE, SHARE_READ, SHARE_WRITE, get_next_ino, generic_update_time, inode_unlock, lock_rename, lock_two_nondirectories, unlock_rename, RenameLockGuard, TwoInodeLockGuard, prepare_create_owner_mode, prepare_symlink_owner, I_DIRTY, I_DIRTY_ALL, I_DIRTY_INODE, I_DIRTY_SYNC, I_DIRTY_TIME, I_NEW, I_FREEING, I_LINKABLE, S_IMMUTABLE, S_APPEND, S_NOATIME, S_SWAPFILE, S_SYNC, S_ATIME, S_MTIME, S_CTIME, S_VERSION, POLL_IN, POLL_OUT, POLL_HUP, POLL_ERR, POLL_PRI, POLL_NVAL, POLL_RDNORM, POLL_WRNORM, POLL_RDHUP};
 pub use file_ops::{MoveExtentOutcome, MoveExtentRequest};
 pub use fileattr::{FileAttrSource, clear_fileattr_hooks, fileattr_fill_flags, fileattr_fill_xflags, fileattr_get, fileattr_prepare_set, fileattr_set, set_fileattr_hooks};
-pub use inode_ops::{InodeOps, DefaultInodeOps, default_inode_ops, mk_mode, CreateCtx};
+pub use inode_ops::{InodeOps, DefaultInodeOps, default_inode_ops, default_inode_ops_ref,
+                    default_inode_ops_static, mk_mode, CreateCtx};
+pub use operation_ref::OperationRef;
 pub use xattr::{SimpleXattrs, XattrAccounting, XattrError, XattrSlot};
 pub use file_ops::*;
 #[cfg(feature = "debug-getdents")]

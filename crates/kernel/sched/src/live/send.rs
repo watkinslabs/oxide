@@ -117,6 +117,7 @@ fn send_irq(t: &Task, info: SigInfo, target: SigTarget, stamp: Option<&crate::si
         SigTarget::Thread  => { t.sigpending.fetch_or(bit, Ordering::Release); }
         SigTarget::Process => t.thread_group.publish_shared(sig),
     }
+    crate::exit_to_user::set(t, crate::exit_to_user::work::SIGPENDING);
     true
 }
 
@@ -274,6 +275,7 @@ fn publish(t: &Arc<Task>, sig: u32, bit: u64, target: SigTarget) {
     match target {
         SigTarget::Thread => {
             t.sigpending.fetch_or(bit, Ordering::Release);
+            crate::exit_to_user::set(t, crate::exit_to_user::work::SIGPENDING);
             // `complete_signal`: `signal_wake_up(t, sig == SIGKILL)`. Only the
             // kill resumes a STOPPED task — `TASK_STOPPED` carries
             // `TASK_WAKEKILL` and nothing else. Waking a stopped task for any
@@ -347,5 +349,6 @@ fn resume_group(t: &Task) {
 fn trap_notify(t: &Arc<Task>) {
     let (new, wake) = crate::jobctl::trap_notify(t.security.jobctl.load(Ordering::Acquire));
     t.security.jobctl.store(new, Ordering::Release);
+    crate::exit_to_user::reconcile_signal(t);
     if wake { super::registry::wake_if_stopped(t, crate::jobctl::WakeKind::Cont); }
 }

@@ -6,6 +6,10 @@
 // parallel, so each case restores every limit it moves and uses its own uid.
 
 use super::*;
+use alloc::sync::Arc;
+use std::sync::Barrier;
+use std::thread;
+use sync::{Spinlock, TaskList as TaskListClass};
 
 /// The tunables are process-global; the hosted harness runs these cases in
 /// parallel threads. Every case that moves a limit holds this first, so one
@@ -116,11 +120,51 @@ fn growing_past_a_user_limit_is_eperm_not_a_clamp() {
 #[test]
 fn the_charge_is_per_user_and_saturates_at_zero() {
     let _serial = SERIALIZE.lock();
-    let (a, b) = (92_101u32, 92_102u32);
-    assert_eq!(account(a, 0, 16), 16);
-    assert_eq!(account(a, 16, 64), 64, "a resize moves the charge, it does not add one");
-    assert_eq!(charged(b), 0, "b's account is its own");
-    assert_eq!(account(a, 64, 0), 0);
-    assert_eq!(account(a, 16, 0), 0, "a double release mints no credit");
-    assert_eq!(charged(a), 0);
+    let (a, b) = (AtomicI64::new(0), AtomicI64::new(0));
+    assert_eq!(account(&a, 0, 16), 16);
+    assert_eq!(account(&a, 16, 64), 64, "a resize moves the charge, it does not add one");
+    assert_eq!(charged(&b), 0, "b's account is its own");
+    assert_eq!(account(&a, 64, 0), 0);
+    assert_eq!(account(&a, 16, 0), 0, "a double release mints no credit");
+    assert_eq!(charged(&a), 0);
+}
+
+#[test]
+fn new_pipe_admission_and_charge_are_one_transaction() {
+    let _serial = SERIALIZE.lock();
+    let counter = AtomicI64::new(0);
+    set_user_pages_soft(0);
+    set_user_pages_hard(PIPE_DEF_BUFFERS);
+
+    assert_eq!(charge_new(&counter, PipeCaps::unprivileged()), Some(PIPE_DEF_BUFFERS));
+    assert_eq!(charge_new(&counter, PipeCaps::unprivileged()), None,
+        "the second creator observes the first creator's charge");
+    assert_eq!(charged(&counter), PIPE_DEF_BUFFERS);
+
+    assert_eq!(account(&counter, PIPE_DEF_BUFFERS, 0), 0);
+    restore();
+}
+
+#[test]
+fn concurrent_creators_cannot_both_spend_one_hard_limit() {
+    let _serial = SERIALIZE.lock();
+    set_user_pages_soft(0);
+    set_user_pages_hard(PIPE_DEF_BUFFERS);
+    let counter = Arc::new(AtomicI64::new(0));
+    let start = Arc::new(Barrier::new(3));
+    let mut joins = std::vec::Vec::new();
+    for _ in 0..2 {
+        let counter = counter.clone();
+        let start = start.clone();
+        joins.push(thread::spawn(move || {
+            start.wait();
+            charge_new(&counter, PipeCaps::unprivileged())
+        }));
+    }
+    start.wait();
+    let admitted = joins.into_iter().map(|join| join.join().unwrap())
+        .filter(Option::is_some).count();
+    assert_eq!(admitted, 1);
+    assert_eq!(charged(&counter), PIPE_DEF_BUFFERS);
+    restore();
 }

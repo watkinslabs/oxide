@@ -10,6 +10,7 @@ use crate::file_ops::FileOps;
 use crate::inode::InodeRef;
 use crate::namei::Cred;
 use crate::types::{FileType, OpenFlags};
+use crate::OperationRef;
 
 use super::{FileHandle, FileRef, fire_open_hook, fasync_register, fasync_unregister, fmode_from_flags, File, FileCred, FileRaState, Fmode, DEFAULT_RA_PAGES, O_ASYNC, SETFL_MASK};
 
@@ -28,18 +29,20 @@ impl File {
 
     /// Construct an anonymous description with explicit opener credentials. # C: O(1)
     pub fn new_anonymous(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags, cred: FileCred) -> FileRef {
-        let f_op = inode.i_fop().clone();
+        let f_op = inode.i_fop_ref();
         Self::new_owned(inode, dentry, flags, None, cred, f_op, true)
     }
 
     /// Open through the already-owned path, including after namespace detach. # C: O(1)
     pub fn new_path(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred) -> FileRef {
-        Self::new_path_fop(path, flags, cred, path.inode().i_fop().clone())
+        Self::new_owned(path.inode().clone(), path.dentry().clone(), flags,
+            path.mount_pin().cloned(), cred, path.inode().i_fop_ref(), true)
     }
 
     /// Bind an overriding operation table while retaining the original path. # C: O(1)
     pub fn new_path_fop(path: &crate::VfsPath, flags: OpenFlags, cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
-        Self::new_owned(path.inode().clone(), path.dentry().clone(), flags, path.mount_pin().cloned(), cred, f_op, true)
+        Self::new_owned(path.inode().clone(), path.dentry().clone(), flags, path.mount_pin().cloned(), cred,
+            OperationRef::owned(f_op), true)
     }
 
     /// Allocate the pathname-open description before `f_op->open` has
@@ -47,7 +50,7 @@ impl File {
     /// Linux's `alloc_empty_file` has the same boundary: `FMODE_OPENED` stays
     /// clear until `do_dentry_open` crosses the backend-open transition.
     pub(super) fn new_unopened_path_fop(path: &crate::VfsPath, flags: OpenFlags,
-        cred: FileCred, f_op: Arc<dyn FileOps>) -> FileRef {
+        cred: FileCred, f_op: OperationRef<dyn FileOps>) -> FileRef {
         Self::new_owned(path.inode().clone(), path.dentry().clone(), flags,
             path.mount_pin().cloned(), cred, f_op, false)
     }
@@ -66,8 +69,11 @@ impl File {
         cred: FileCred,
     ) -> crate::KResult<FileRef> {
         // D2: default binding snapshots `inode->i_fop` into `file->f_op`.
-        let f_op = inode.i_fop().clone();
-        Self::new_at_fop(inode, dentry, flags, mnt_id, cred, f_op)
+        let pin = if mnt_id == 0 { None } else {
+            Some(crate::mount::MountPin::by_id(mnt_id).ok_or(crate::VfsError::Estale)?)
+        };
+        let f_op = inode.i_fop_ref();
+        Ok(Self::new_owned(inode, dentry, flags, pin, cred, f_op, true))
     }
 
     /// Mark this fd as the sole holder of anonymous mount `mnt_id` (Linux
@@ -99,11 +105,11 @@ impl File {
         let pin = if mnt_id == 0 { None } else {
             Some(crate::mount::MountPin::by_id(mnt_id).ok_or(crate::VfsError::Estale)?)
         };
-        Ok(Self::new_owned(inode, dentry, flags, pin, cred, f_op, true))
+        Ok(Self::new_owned(inode, dentry, flags, pin, cred, OperationRef::owned(f_op), true))
     }
 
     fn new_owned(inode: InodeRef, dentry: Arc<Dentry>, flags: OpenFlags,
-        mnt: Option<crate::mount::MountPin>, cred: FileCred, f_op: Arc<dyn FileOps>,
+        mnt: Option<crate::mount::MountPin>, cred: FileCred, f_op: OperationRef<dyn FileOps>,
         opened: bool) -> FileRef {
         let mut f_mode = fmode_from_flags(flags);
         if opened { f_mode |= Fmode::OPENED; }
@@ -111,7 +117,7 @@ impl File {
         // opened for fsnotify/close purposes, but no inode backend was opened
         // and therefore no inode backend release may run.
         let f_op = if f_mode.contains(Fmode::PATH) {
-            crate::default_file_ops()
+            crate::default_file_ops_ref()
         } else {
             f_op
         };
@@ -283,7 +289,10 @@ impl File {
     /// `f_op` — the vtable this open file description was bound to at open
     /// (Linux `file->f_op`, which a `f_op->open` may have swapped away from
     /// `inode->i_fop`). # C: O(1)
-    pub fn f_op(&self) -> &Arc<dyn FileOps> { &self.f_op }
+    pub fn f_op(&self) -> &dyn FileOps { &*self.f_op }
+
+    /// Stable operation-table data pointer for identity checks. # C: O(1)
+    pub fn f_op_ptr(&self) -> *const dyn FileOps { self.f_op.as_ptr() }
 
     /// `f_cred` — opener's credential snapshot. # C: O(1)
     pub fn f_cred(&self) -> &crate::namei::Cred { self.f_cred.dac() }

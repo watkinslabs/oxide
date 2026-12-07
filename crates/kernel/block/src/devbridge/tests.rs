@@ -158,7 +158,7 @@ fn f_op_iopoll_on_an_open_block_description_reaches_the_driver() {
     let node = make_device_node_inode(1, FileType::BlockDev, devt, 0o660, Arc::downgrade(&sb));
     let file = File::new(node.clone(), vfs::dcache::d_obtain_alias(vfs::InodeHold::acquire(&node)), OpenFlags::empty());
     file.open_hook().expect("block description opens");
-    let fop = file.inode().i_fop().clone();
+    let fop = file.inode().i_fop_ref();
     assert_eq!(fop.iopoll(&file), Some(1), "f_op->iopoll reaches the driver's poll");
     assert_eq!(fop.iopoll(&file), Some(0));
     drop(file);

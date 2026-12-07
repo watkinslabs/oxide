@@ -95,8 +95,10 @@ impl InheritedTrace {
         use core::sync::atomic::Ordering;
         if self.seized {
             child.security.jobctl.fetch_or(sched::jobctl::TRAP_STOP, Ordering::Release);
+            sched::exit_to_user::set(child, sched::exit_to_user::work::SIGPENDING);
         } else {
             child.sigpending.fetch_or(sched::Signum::Sigstop.bit(), Ordering::Release);
+            sched::exit_to_user::set(child, sched::exit_to_user::work::SIGPENDING);
         }
     }
 }

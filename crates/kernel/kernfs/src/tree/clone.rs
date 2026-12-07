@@ -15,11 +15,11 @@ impl PseudoDir {
     /// ino) but its OWN mutable owner/mode so per-namespace chmod/chown does not
     /// leak. # C: O(1)
     fn clone_device_leaf(leaf: &InodeRef) -> vfs::InodeHold {
-        let inode = InodeBuilder::new(
+        let inode = InodeBuilder::new_ref(
             leaf.ino(),
             leaf.i_mode() as u32,
-            Arc::clone(leaf.i_op()),
-            Arc::clone(leaf.i_fop()),
+            leaf.i_op_ref(),
+            leaf.i_fop_ref(),
         )
         .rdev(leaf.rdev())
         .fsid(leaf.fsid())

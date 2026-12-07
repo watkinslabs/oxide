@@ -48,7 +48,7 @@ pub fn new_fs_context_file(fc: FsContext, cred: FileCred, make_dentry: impl FnOn
 
 /// Validate the actual description before fetching user pointers. # C: O(1)
 pub fn is_fs_context_file(file: &File) -> bool {
-    Arc::as_ptr(file.f_op()).cast::<()>() == OPS.load(Ordering::Acquire).cast::<()>()
+    file.f_op_ptr().cast::<()>() == OPS.load(Ordering::Acquire).cast::<()>()
         && file.private_data() != 0
 }
 

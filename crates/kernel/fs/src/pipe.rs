@@ -166,6 +166,8 @@ impl FileOps for PipeFileOps {
     fn fasync_file(&self, fd: i32, file: &vfs::FileRef, on: bool) -> KResult<()> { file.set_fasync_state(fd, on); Ok(()) }
 }
 
+static PIPE_FILE_OPS: PipeFileOps = PipeFileOps;
+
 // Named FIFO (S_IFIFO) — open-time reader/writer rendezvous + fops.
 //
 // A named pipe is a filesystem inode (tmpfs/ext4/devnode `mknod`) whose on-disk

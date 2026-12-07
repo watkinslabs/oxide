@@ -107,7 +107,7 @@ fn running_demotion_requests_a_reschedule() {
     state.deadline = 30_000_000;
     current.sched.dl.store_sched(&state);
     drop(change);
-    assert!(current.need_resched.load(Ordering::Acquire));
+    assert!(crate::preempt::resched::test_tsk_need_resched(&current));
 }
 
 #[test]
