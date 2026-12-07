@@ -185,3 +185,86 @@ fn fork_cow_three_way_data_isolation() {
 
 /// COW handler bridges refcount as u32; wrap the i64 tracker.
 fn rc_get_u32(pa: u64) -> u32 { rc_get(pa).max(0) as u32 }
+
+const READ_MISS: FaultKind = FaultKind::NotPresent { access: FaultAccess::Read };
+
+fn mk_kernel_pages(root: u64, va: u64, pages: &[u64], flags: VmaFlags) -> Arc<AddressSpace> {
+    let as_ = AddressSpace::new(root).expect("AS::new");
+    as_.mmap(Some(hal::UserVirtAddr::new(va).unwrap()), pages.len() * 0x1000, VmaProt::READ | VmaProt::WRITE, flags,
+        VmaBacking::KernelPages { pages: Arc::from(pages), off: 0 }, true).expect("mmap");
+    as_
+}
+
+fn fault(as_: &AddressSpace, va: u64, kind: FaultKind) {
+    // SAFETY: hosted handler over MultiMmu; the active root is the caller's.
+    unsafe { as_.handle_page_fault_cow::<MultiMmu, _, _, _>(hal::UserVirtAddr::new(va).unwrap(), kind, 0,
+        fresh_pa_opt, rc_get_u32, rc_dec).unwrap(); }
+}
+
+/// A private mapping of shared kernel pages reads the shared page, but its
+/// first write lands in a private copy: the shared page — what every other
+/// mapping of the section reads — never changes.
+#[test]
+fn a_private_kernel_pages_mapping_copies_on_first_write() {
+    reset();
+    let (root, va) = (0x4000, 0x20_0000u64);
+    let shared = fresh_pa();
+    // The section's own reference plus the one the read fault's mapping
+    // takes (this wrapper's inc_ref is a no-op, so it is seeded here).
+    rc_set(shared, 2);
+    write_tag(shared, b"SECT");
+    let as_ = mk_kernel_pages(root, va, &[shared], VmaFlags::PRIVATE);
+    activate_root(root);
+    fault(&as_, va, READ_MISS);
+    let (pa, flags) = MultiMmu::translate(Va(va)).unwrap();
+    assert_eq!(pa.0 & !0xfff, shared, "a read maps the shared page");
+    assert!(!flags.contains(PageFlags::WRITE), "a private mapping maps the shared page read-only");
+    fault(&as_, va, WRITE);
+    let copy = cur_pa(va);
+    assert_ne!(copy, shared, "the first write copies");
+    assert_eq!(&read_tag(copy), b"SECT", "the copy starts with the shared bytes");
+    write_tag(copy, b"MINE");
+    assert_eq!(&read_tag(shared), b"SECT", "the shared page is untouched");
+    assert_eq!(rc_get(shared), 1, "the copy dropped this mapping's reference to the shared page");
+}
+
+/// A shared mapping of the same pages writes in place.
+#[test]
+fn a_shared_kernel_pages_mapping_writes_the_shared_page() {
+    reset();
+    let (root, va) = (0x5000, 0x30_0000u64);
+    let shared = fresh_pa();
+    rc_set(shared, 1);
+    let as_ = mk_kernel_pages(root, va, &[shared], VmaFlags::SHARED);
+    activate_root(root);
+    fault(&as_, va, READ_MISS);
+    let (pa, flags) = MultiMmu::translate(Va(va)).unwrap();
+    assert_eq!((pa.0 & !0xfff, flags.contains(PageFlags::WRITE)), (shared, true));
+}
+
+/// A forked child of a private mapping inherits the parent's copy, not the
+/// shared page, and its own write copies again: parent, child and the
+/// section each keep their own bytes.
+#[test]
+fn a_fork_of_a_private_kernel_pages_mapping_inherits_the_copies() {
+    reset();
+    let (pr, cr, va) = (0x6000, 0x7000, 0x40_0000u64);
+    let (s0, s1) = (fresh_pa(), fresh_pa());
+    rc_set(s0, 1); rc_set(s1, 1);
+    write_tag(s0, b"SEC0"); write_tag(s1, b"SEC1");
+    let parent = mk_kernel_pages(pr, va, &[s0, s1], VmaFlags::PRIVATE);
+    activate_root(pr);
+    fault(&parent, va, READ_MISS);
+    fault(&parent, va, WRITE);
+    write_tag(cur_pa(va), b"PAR0");
+    fault(&parent, va + 0x1000, READ_MISS);
+    let child = parent.fork_cow_pages::<MultiMmu, _>(cr, 0, rc_inc).expect("fork");
+    activate_root(cr);
+    assert_eq!(&read_tag(cur_pa(va)), b"PAR0", "the child sees the parent's copy");
+    assert_eq!(cur_pa(va + 0x1000), s1, "an uncopied page stays the shared page");
+    fault(&child, va + 0x1000, WRITE);
+    write_tag(cur_pa(va + 0x1000), b"CHD1");
+    activate_root(pr);
+    assert_eq!(&read_tag(cur_pa(va + 0x1000)), b"SEC1", "the child's write is its own");
+    assert_eq!(&read_tag(s1), b"SEC1");
+}
