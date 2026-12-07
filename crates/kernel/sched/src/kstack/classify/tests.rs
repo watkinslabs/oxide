@@ -194,3 +194,38 @@ fn non_text_words_are_not_frames() {
     let mut out = [0u64; 8];
     assert_eq!(text_frames(&w, TL, TH, &mut out), 0);
 }
+
+/// KI-2000: a `#DF` at the switch's `ret` with rsp in a freed slot; the fault
+/// printer then scanned that slot's unmapped stack and faulted until the
+/// runaway guard halted it, losing the register dump. Slots here are high and
+/// distinct so concurrent tests never share a tag.
+const FREED_SLOT: usize = MAX_STACKS - 3;
+const LIVE_SLOT: usize = MAX_STACKS - 2;
+
+#[test]
+fn a_freed_slot_is_neither_mapped_nor_resumable() {
+    let sp = slot_base(FREED_SLOT as u64) + GUARD + 0x800;
+    crate::kstack::tag_slot(FREED_SLOT, TAG_NONE);
+    let found = crate::kstack::describe_fault(sp);
+    assert_eq!(found.map(|(kind, _)| kind), Some(StackKind::Unowned));
+    assert!(!resumable(found), "resume on a freed slot must be refused");
+}
+
+#[test]
+fn a_live_slot_and_an_address_outside_the_window_are_resumable() {
+    let sp = slot_base(LIVE_SLOT as u64) + GUARD + 0x800;
+    crate::kstack::tag_slot(LIVE_SLOT, TAG_TASK);
+    assert!(resumable(crate::kstack::describe_fault(sp)));
+    assert!(resumable(crate::kstack::describe_fault(KSTACK_VA_BASE - 0x1000)), "boot/idle stacks are not judged");
+    crate::kstack::tag_slot(LIVE_SLOT, TAG_IRQ);
+    assert!(resumable(crate::kstack::describe_fault(sp)));
+}
+
+/// The hosted process has nothing mapped in the kstack window, so a scan that
+/// reads a freed slot crashes this test binary instead of returning.
+#[test]
+fn the_fault_printer_does_not_read_a_freed_slot() {
+    crate::kstack::tag_slot(FREED_SLOT, TAG_NONE);
+    let span = span_of(slot_base(FREED_SLOT as u64) + GUARD).expect("inside the window");
+    assert_eq!(crate::kstack::stack_top_repeat(&span), (0, 0));
+}

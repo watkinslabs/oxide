@@ -34,6 +34,10 @@ pub trait Context: Sized {
     /// # C: O(1)
     /// # Ctx: process|irq-return path; preempt-off
     unsafe fn switch(prev: *mut Self, next: *const Self);
+
+    /// Stack pointer `switch` resumes this context on.
+    /// # C: O(1)
+    fn saved_sp(&self) -> u64;
 }
 
 // ---------------------------------------------------------------------------

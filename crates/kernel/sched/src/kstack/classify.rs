@@ -107,6 +107,22 @@ pub const fn kind_from_tag(tag: u8) -> StackKind {
     match tag { TAG_IRQ => StackKind::Irq, TAG_TASK => StackKind::Task, _ => StackKind::Unowned }
 }
 
+/// Whether a slot's stack pages may be read. A slot is tagged only after its
+/// pages are mapped and untagged before they are unmapped, so an untagged slot
+/// may have no translation: reading it from the fault printer faults again.
+/// # C: O(1)
+pub const fn is_mapped(kind: StackKind) -> bool { !matches!(kind, StackKind::Unowned) }
+
+/// Whether a task may be resumed on `sp`, given what the window says about it.
+/// An address outside the window (boot and idle stacks) is not judged; one
+/// inside it must name a live slot. Resuming on a freed slot pops a return
+/// address from an unmapped page: `#PF` with no stack to push its frame on,
+/// then `#DF`.
+/// # C: O(1)
+pub const fn resumable(found: Option<(StackKind, Span)>) -> bool {
+    match found { Some((kind, _)) => is_mapped(kind), None => true }
+}
+
 
 /// Distinct return sites tracked when asking what filled a stack. Runaway
 /// nesting repeats ONE site thousands of times, so a small table finds it.

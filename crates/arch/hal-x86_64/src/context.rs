@@ -183,6 +183,9 @@ fn trampoline_kernel_addr() -> u64 {
 }
 
 impl Context for ContextX86_64 {
+    /// # C: O(1)
+    fn saved_sp(&self) -> u64 { self.rsp }
+
     /// Build a kernel-thread context that, on first `switch`-to,
     /// jumps to `oxide_trampoline_kernel` which loads `entry` from
     /// `r12` and `arg` from `r13` and tail-jumps to `entry(arg)`.
