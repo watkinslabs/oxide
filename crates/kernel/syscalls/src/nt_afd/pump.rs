@@ -160,6 +160,7 @@ fn pass(socket: &Arc<NtSocket>) -> bool {
     let now = timekeeper::monotonic_ns();
     let mut changed = expire(socket, now);
     let Some(file) = socket.native() else { return changed };
+    shutdown_drained(socket, &file);
     let oobinline = native::oobinline(&file);
     let polls = poll::interest(socket);
     let interest = socket.with(|inner| {
@@ -187,7 +188,19 @@ fn pass(socket: &Arc<NtSocket>) -> bool {
     if let Some(select) = set { select.set(); }
     for message in messages { super::control::post_message(message); }
     poll::signal_socket(socket, flags, ntstatus(error));
+    shutdown_drained(socket, &file);
     changed
+}
+
+/// A send-side shutdown waiting for queued sends happens once they drain. # C: O(ops)
+fn shutdown_drained(socket: &Arc<NtSocket>, file: &vfs::FileRef) {
+    const SHUT_WR: u32 = 1;
+    let due = socket.with(|inner| {
+        let due = inner.st.wr_shutdown_pending && !inner.q.has(Queue::Write);
+        if due { inner.st.wr_shutdown_pending = false; }
+        due
+    });
+    if due { native::shutdown(file, SHUT_WR); }
 }
 
 /// Run the held operations host readiness `event` lets progress, removing

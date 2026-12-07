@@ -140,17 +140,19 @@ pub(super) fn recv(call: &Call, dest: RecvDest, force_async: bool) -> u64 {
         st.reset_events(if dest.oob { AFD_POLL_OOB } else { AFD_POLL_READ });
         (decision, st.nonblocking, timeout)
     });
-    super::control::reselect(&call.socket);
+    // The reset events are reselected once the immediate receive consumed
+    // what it could, so data it took is not reported again.
+    let reselect = || super::control::reselect(&call.socket);
     let mut decision = decision;
     if decision == STATUS_ALERTED {
         let write = |va: u64, bytes: &[u8]| { let _ = uaccess::copy_to_user(va, bytes); };
         match try_recv(&file, &dest, &write) {
-            Ok((st, info)) => return call.reply(st, info, &[], false),
+            Ok((st, info)) => { let rv = call.reply(st, info, &[], false); reselect(); return rv; }
             Err(errno) if eagain(errno) && (force_async || !nonblocking) => decision = STATUS_PENDING,
-            Err(errno) => return call.reply(status_of(errno), 0, &[], false),
+            Err(errno) => { let rv = call.reply(status_of(errno), 0, &[], false); reselect(); return rv; }
         }
     }
-    if decision != STATUS_PENDING { return status(decision); }
+    if decision != STATUS_PENDING { reselect(); return status(decision); }
     let deadline = if timeout_ms != 0 { timekeeper::monotonic_ns().saturating_add(u64::from(timeout_ms) * NS_PER_MS) } else { 0 };
     call.hold(Queue::Read, deadline, STATUS_IO_TIMEOUT, |reporter| Box::new(RecvOp { reporter: Some(reporter), dest }))
 }
