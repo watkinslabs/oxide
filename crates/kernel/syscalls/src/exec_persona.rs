@@ -49,6 +49,10 @@ pub(crate) fn arch_setup_new_exec(cur: &sched::Task) {
         // on a CPU with no CPUID-faulting mechanism.
         unsafe { hal_x86_64::set_cpuid_faulting(false); }
     }
+    // `start_thread`'s `loadsegment(ds/es)`: the image's ABI pair — null for
+    // a Linux image, the user data selector for a Windows one.
+    #[cfg(target_arch = "x86_64")]
+    sched::data_selectors::start_image(cur, cur.is_nt_personality());
     let reset = crate::arch_prctl_abi::shstk::ShstkState::after_exec();
     cur.security.shstk_features.store(reset.features, Ordering::Release);
     cur.security.shstk_locked.store(reset.locked, Ordering::Release);

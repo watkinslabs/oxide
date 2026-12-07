@@ -81,15 +81,9 @@ fn each_named_x86_trap_maps_to_its_windows_status() {
 }
 
 #[test]
-fn a_protection_fault_reports_no_linear_address() {
+fn a_protection_fault_is_left_to_the_protection_decode() {
     use hal::fault_class::x86_64 as fc;
-    for vec in [fc::TRAP_GP, fc::TRAP_NP] {
-        let raised = x86_64::trap(vec, PC).unwrap();
-        assert_eq!(raised.code, STATUS_ACCESS_VIOLATION);
-        assert_eq!(raised.count, 2);
-        assert_eq!(raised.parameters[0], READ_FAULT);
-        assert_eq!(raised.parameters[1], NO_FAULT_ADDRESS);
-    }
+    for vec in [fc::TRAP_GP, fc::TRAP_NP] { assert_eq!(x86_64::trap(vec, PC), None); }
 }
 
 #[test]

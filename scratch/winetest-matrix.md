@@ -544,3 +544,16 @@ Harness: `progress 0/4` is by design (the counter prints only at multiples of 10
 | kernel32:debugger | timeout after 1749, 746 passes | completes in 91 s, 1790 passed, 189 failed | KI-2007 fixed: 1719-1729 single steps pass; KI-2008 fixed: AeDebug test-exe debugger runs (718/722 pass in every mode); new frontier KI-2037 (1741, 1980-2184, 559, 691) |
 | kernel32:process | 152 failed | 145 failed | KI-2006 fixed: 4103-4149 pass; left console/std-handle 1644-1724 (KI-1881), 3400-3443, 1287 |
 | ntdll:exception | exit 5, 1-line log | crash at int 0x2d | KI-2034, KI-2035 |
+
+## B4044 NT #GP decode, CONTEXT Dr6/segments, null LDT (KI-2034, KI-2035, KI-2037 narrowed), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=ntdll:exception,kernel32:debugger,kernel32:process,ntdll:thread, REPORT_SUCCESS on debugger/exception, deadline floor and ceiling 180 s, baseline reused from B4030 run2. Logs `/home/nd/oxide/lane-scratch/B4044/run{1,2}`.
+
+`run1` = 6368426d3: kernel halt in ntdll:exception prot_fault entry 16 (`mov $0xbeef,%gs`): LDTR was the CPU reset image (base 0), the descriptor read faulted as supervisor (KI-2051). Fixed c79ed315f. `run2` = c79ed315f, no kernel fault.
+
+| unit | B4030 run2 | B4044 run2 | note |
+|---|---|---|---|
+| ntdll:exception | crash at int 0x2d, 20 failed | crash at prot_fault entry 36, 17 failed | KI-2034 fixed (9572-9593 pass, prot_fault int 0x2c/0x2d/privileged/LDT-selector entries 0-35 pass); KI-2035 fixed (3442-3470 segments, 9338/9420 Dr6 pass); left Wow64 9443-9537, FP codes 3512-3516/2697/2576 (KI-2050), GS-base crash at entry 36 (KI-2049, fix f7e68a753 not boot-verified) |
+| kernel32:debugger | 189 failed, completes | timeout, 8 failed | 1741-1744, 1796, 1980-2184 cascade gone (stray int 0x2d thread); 1748 CreateRemoteThread 87 after uncontinued EXIT_THREAD (KI-2046); 1962 NO_MEMORY leaves 19 workers, 2006 loops to deadline (KI-2047); 691 (KI-2048); 559 passes |
+| kernel32:process | 145 failed | 151 failed | not in scope; same console/std-handle families |
+| ntdll:thread | 1 failed (451) | 1 failed (451) | unchanged |

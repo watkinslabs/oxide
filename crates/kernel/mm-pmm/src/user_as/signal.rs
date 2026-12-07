@@ -35,10 +35,12 @@
 /// signal (`vmm::fault_signal`).
 /// # C: O(1)
 #[cfg(target_arch = "x86_64")]
-pub fn force_user_fault_x86(regs: &hal_x86_64::PtRegs, cr2: u64,
+pub fn force_user_fault_x86(regs: &mut hal_x86_64::PtRegs, cr2: u64,
                             failure: Option<vmm::fault_signal::FaultFailure>) -> bool {
     let (vec, err, pc) = (regs.vector, regs.error, regs.rip);
     use hal::fault_class::x86_64 as fc;
+    if (vec == fc::TRAP_GP || vec == fc::TRAP_NP) && nt_protection_fault(regs) { return true; }
+    if vec == fc::TRAP_PF && nt_gs_base_repaired(regs) { return true; }
     let (arch_cls, addr) = if vec == fc::TRAP_PF { (fc::page_fault_at(err, cr2), cr2) }
                            else { (fc::trap(vec), fc::trap_addr(vec, pc)) };
     let Some(cls) = resolver_signal(failure, arch_cls) else { return true; };
@@ -52,6 +54,65 @@ pub fn force_user_fault_x86(regs: &hal_x86_64::PtRegs, cr2: u64,
     let sp = regs.rsp;
     sched::signal_report::report_user_fault(signum_from(cls.signo).as_u8() as u32, addr, pc, sp, err, vma_at(pc));
     raise(cls, addr);
+    true
+}
+
+/// A Windows thread's user `#GP`/`#NP`: the software interrupts with a native
+/// NT gate (debug service, assertion, fast-fail), a privileged instruction,
+/// or an access violation (`sched::nt_exception::fault::protection`). The
+/// decode may move the interrupted PC — past a completed debug service, or to
+/// the breakpoint's resume address before the context is captured. `false`
+/// for a thread without the NT personality, which takes the signal.
+/// # C: O(INSN_BYTES + page faults)
+#[cfg(target_arch = "x86_64")]
+fn nt_protection_fault(regs: &mut hal_x86_64::PtRegs) -> bool {
+    use sched::nt_exception::fault::{self as nt, protection::{self as gp, Protection}};
+    if !nt::current_is_nt() { return false; }
+    let mut insn = [0u8; gp::INSN_BYTES];
+    // Only a zero error code consults the bytes; a short read leaves the
+    // readable prefix, which is all the decode inspects.
+    let len = if regs.error == 0 {
+        // SAFETY: `insn` is a live kernel buffer of `INSN_BYTES`; the copy
+        // recovers user faults through the exception table.
+        gp::INSN_BYTES - unsafe { uaccess::raw_copy_from_user(insn.as_mut_ptr(), regs.rip, gp::INSN_BYTES) }
+    } else { 0 };
+    let interrupted = gp::Interrupted { pc: regs.rip, rax: regs.rax, rcx: regs.rcx,
+                                        cs64: regs.cs == hal_x86_64::USER_CS_SELECTOR };
+    match gp::decode(regs.error, interrupted, &insn[..len]) {
+        Protection::Resume { advance } => { regs.rip = regs.rip.wrapping_add(advance); true }
+        Protection::Raise { raised, advance, first_chance } => {
+            if !nt::publish_chance(raised, first_chance) { return false; }
+            regs.rip = regs.rip.wrapping_add(advance);
+            true
+        }
+    }
+}
+
+/// An unresolved `#PF` of a Windows thread whose GS base no longer names its
+/// TEB, at a `gs:`-prefixed instruction: restore the base and retry instead
+/// of raising (`sched::nt_exception::fault::gs_base`). The saved switch
+/// context is updated with the live register, as `ARCH_SET_GS` does.
+/// # C: O(INSN_BYTES + page faults)
+#[cfg(target_arch = "x86_64")]
+fn nt_gs_base_repaired(regs: &hal_x86_64::PtRegs) -> bool {
+    use sched::nt_exception::fault::{gs_base, protection::INSN_BYTES};
+    let Some(task) = sched::live::current().filter(|task| task.is_nt_personality()) else { return false; };
+    let teb = task.nt_teb();
+    // SAFETY: fault path at CPL 0; reads the shadow user GS base only.
+    let base = unsafe { hal_x86_64::get_user_gs_base() };
+    let mut insn = [0u8; INSN_BYTES];
+    // SAFETY: `insn` is a live kernel buffer of `INSN_BYTES`; the copy
+    // recovers user faults through the exception table.
+    let len = INSN_BYTES - unsafe { uaccess::raw_copy_from_user(insn.as_mut_ptr(), regs.rip, INSN_BYTES) };
+    if !gs_base::repairs(regs.error, regs.cs == hal_x86_64::USER_CS_SELECTOR, base, teb, &insn[..len]) { return false; }
+    // SAFETY: `teb` is this thread's user TEB address; the shadow GS base is
+    // promoted to the live base by the exit `swapgs`, and the switch context
+    // is single-mutator for the running task.
+    unsafe {
+        hal_x86_64::set_user_gs_base(teb);
+        let ctx: *mut hal_x86_64::ContextX86_64 = task.arch_ctx_ptr();
+        (*ctx).gs_base = teb;
+    }
     true
 }
 

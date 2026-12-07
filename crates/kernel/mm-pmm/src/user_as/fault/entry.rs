@@ -11,7 +11,7 @@ mod faultdiag;
 
 /// # C: O(log N_vmas) + O(walk depth) on demand-page; O(1) reject
 #[cfg(target_arch = "x86_64")]
-pub fn user_fault_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
+pub fn user_fault_handler(regs: &mut hal_x86_64::PtRegs, cr2: u64) -> bool {
     let (vec, err, rip) = (regs.vector, regs.error, regs.rip);
     if vec != 14 {
         // B44: non-#PF traps (#GP, #UD, #DE, #SS, #AC, ...). If they

@@ -19,7 +19,7 @@ pub use entry::user_fault_handler;
 /// `debug-faultcost` wrapper: time every architecture fault entry and split
 /// resolved from unresolved. # C: entry cost plus two clock reads
 #[cfg(all(feature = "debug-faultcost", target_arch = "x86_64"))]
-pub fn user_fault_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
+pub fn user_fault_handler(regs: &mut hal_x86_64::PtRegs, cr2: u64) -> bool {
     let err = regs.error;
     let t0 = crate::faultcost::start();
     let handled = entry::user_fault_handler(regs, cr2);

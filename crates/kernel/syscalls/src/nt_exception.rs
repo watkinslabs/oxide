@@ -45,13 +45,9 @@ fn raise_from_user(current: &sched::Task, record: u64, context: u64, first_chanc
     let rsp = image.registers[crate::nt_context_image::RestoreImage::RSP];
     if hal::UserVirtAddr::new(rip).is_none() || hal::UserVirtAddr::new(rsp).is_none() { return STATUS_INVALID_PARAMETER; }
     if !sched::nt_exception::exception_record_header_valid(&record_bytes) { return STATUS_INVALID_PARAMETER; }
-    match sched::nt_exception::raise_disposition(&record_bytes, first_chance != 0) {
-        sched::nt_exception::Disposition::Dispatch =>
-            publish(current, record_bytes, context_bytes, true),
-        // The dispatcher has already refused this exception; publishing it
-        // again would re-enter the same dispatcher forever.
-        sched::nt_exception::Disposition::Terminate(status) => { let _ = crate::nt_process_handles::exit_current_process(current, status as u32); STATUS_SUCCESS }
-    }
+    // A second chance reaches the debugger, then ends the process at
+    // delivery (`raise_disposition`) instead of re-entering the dispatcher.
+    publish(current, record_bytes, context_bytes, first_chance != 0)
 }
 
 pub fn dispatch(call: NtCall) -> Option<u64> {

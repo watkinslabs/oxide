@@ -104,6 +104,10 @@ unsafe fn build_dispatch_frame(task: &sched::Task, regs: *mut UserRegs) -> Resul
         // SAFETY: as above; the debugger's writes completed before it continued.
         edited = !same_registers(&before, unsafe { &*regs });
     }
+    // A second chance the debugger did not continue ends the process: the
+    // thread's own handlers already refused it, or (a fast-fail) never get it.
+    if let sched::nt_exception::Disposition::Terminate(status) =
+        sched::nt_exception::raise_disposition(&pending.record, pending.first_chance) { return Err(status); }
     // SAFETY: caller's contract — `regs` is this pass's live entry frame and no other consumer owns it.
     let mut context = match pending.context.filter(|_| !edited) { Some(context) => context, None => unsafe { capture(&task, regs) } };
     let refuse = || decide(&pending.record, false, None).map(|_| false);
