@@ -89,7 +89,8 @@ kpi-layout:
 
 # ---- builds ---------------------------------------------------------------
 
-build: x86 arm
+build:
+	$(MAKE) -j2 x86 arm
 
 x86:
 	$(WARNING_RUN) $(XTASK) kernel --arch x86_64  $(if $(FEATURES),--features $(FEATURES),)
@@ -97,7 +98,8 @@ x86:
 arm:
 	$(WARNING_RUN) $(XTASK) kernel --arch aarch64 $(if $(FEATURES),--features $(FEATURES),)
 
-build-debug: x86-debug arm-debug
+build-debug:
+	$(MAKE) -j2 x86-debug arm-debug
 
 x86-debug:
 	$(WARNING_RUN) $(XTASK) kernel --arch x86_64  --features debug-all
@@ -607,14 +609,14 @@ smoke-cmdline: smoke-cmdline-x86 smoke-cmdline-arm
 
 # WHICH ELF THE STACK GATES READ (B1632)
 # --------------------------------------
-# The RELEASE, default-feature kernel each arch's build target produces —
+# The RELEASE, default-feature kernel snapshot each arch target produces —
 # exactly what CI's `stack gates` job builds — and never target/artifacts.
 # target/artifacts holds whatever build last EXPORTED: `make qemu-*` builds
 # with `--features debug-boot`, whose frames and crate hashes both differ, so
 # gating that file made the verdict depend on which build ran last. The gates
 # therefore depend on the arch build target and read its output directly.
-KERNEL_ELF_x86_64 ?= target/x86_64-unknown-oxide-kernel/release/oxide-x86_64
-KERNEL_ELF_aarch64 ?= target/aarch64-unknown-oxide-kernel/release/oxide-aarch64
+KERNEL_ELF_x86_64 ?= target/builds/default/x86_64-unknown-oxide-kernel/release/oxide-x86_64
+KERNEL_ELF_aarch64 ?= target/builds/default/aarch64-unknown-oxide-kernel/release/oxide-aarch64
 
 # A target check parses but does not assemble `global_asm!`; a linked kernel can
 # therefore be the first artifact able to prove each faultable user atomic has

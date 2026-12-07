@@ -6,6 +6,7 @@ mod cmds;
 mod gc;
 mod conformance;
 mod image_qemu;
+mod lane_build;
 mod path;
 mod stats;
 mod rootfs;
