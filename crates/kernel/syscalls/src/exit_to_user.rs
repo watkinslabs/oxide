@@ -232,7 +232,7 @@ unsafe fn exit_to_user_mode_loop_slow(
         let apc_pending = callbacks.is_some_and(|t| t.nt_apc_queue.delivery_pending());
         let exception_pending = callbacks.is_some_and(|t| t.nt_exception.is_pending());
         let nt_suspend_pending = callbacks.is_some_and(|t| !t.nt_creation_pending.load(Ordering::Acquire)
-            && sched::live::nt_suspend::checkpoint_applies(t.nt_suspend_requested(), t.nt_system_work.load(Ordering::Acquire)));
+            && t.nt_suspend_requested());
         let want_notify = (w & work::NOTIFY_SIGNAL) != 0;
         let want_freeze = (w & work::FREEZE) != 0;
         let want_signal = (w & work::SIGPENDING) != 0 || owe_signal_arm || want_notify;

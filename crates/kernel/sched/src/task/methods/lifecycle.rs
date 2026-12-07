@@ -99,7 +99,6 @@ impl Task {
                 suspend_task: AtomicBool::new(false),
                 nt_suspend_count: AtomicU32::new(0),
                 nt_suspend_ack: AtomicBool::new(false),
-                nt_system_work: AtomicU32::new(0),
                 nt_wake_pending: AtomicBool::new(false),
                 nt_debug_stopped: AtomicBool::new(false),
                 yield_pending: AtomicBool::new(false),

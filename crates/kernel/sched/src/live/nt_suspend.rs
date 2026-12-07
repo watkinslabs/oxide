@@ -108,12 +108,6 @@ pub const fn checkpoint_step(requested: bool, fatal: bool, work_pending: bool) -
     if !requested || fatal { CheckpointStep::Leave } else if work_pending { CheckpointStep::RunWork } else { CheckpointStep::Park }
 }
 
-/// Whether a return to user mode stops at the NT suspend checkpoint: a
-/// suspension is requested and the thread is not running system work there
-/// (whose user-mode callbacks return to user mode while it stays
-/// suspended). # C: O(1)
-pub const fn checkpoint_applies(requested: bool, system_work_depth: u32) -> bool { requested && system_work_depth == 0 }
-
 /// Consume a pending NT suspension only at a return-to-user safe point.
 /// System work queued while suspended (`add_system_work`) runs here, then
 /// the task suspends again. Answers whether the thread slept here.
@@ -121,7 +115,7 @@ pub const fn checkpoint_applies(requested: bool, system_work_depth: u32) -> bool
 /// # SAFETY: caller is the running task on its own stack, with no lock held.
 pub unsafe fn suspend_current_if_requested() -> bool {
     let Some(cur) = super::current() else { return false };
-    if !checkpoint_applies(cur.nt_suspend_requested(), cur.nt_system_work.load(core::sync::atomic::Ordering::Acquire)) { return false; }
+    if !cur.nt_suspend_requested() { return false; }
     // A fatal signal ends the thread instead: the return path delivers it.
     if cur.nt_fatal_signal_pending() { return false; }
     // `/proc/<pid>/wchan` names this checkpoint, not the last wait the
@@ -142,9 +136,7 @@ pub unsafe fn suspend_current_if_requested() -> bool {
             CheckpointStep::RunWork => {
                 cur.nt_suspend_ack.store(false, core::sync::atomic::Ordering::Release);
                 let _ = cur.cas_state(TaskState::Sleeping, TaskState::Runnable);
-                cur.nt_system_work.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
                 crate::task_work::run(cur);
-                cur.nt_system_work.fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
             }
             CheckpointStep::Park => {
                 // SAFETY: the task published its off-rq state at this safe checkpoint.
@@ -167,16 +159,6 @@ mod tests {
         assert_eq!(checkpoint_step(true, false, false), CheckpointStep::Park);
         assert_eq!(checkpoint_step(false, false, true), CheckpointStep::Leave);
         assert_eq!(checkpoint_step(true, true, true), CheckpointStep::Leave);
-    }
-
-    /// System work at the checkpoint (a remote thread creation through the
-    /// native factory's user-mode callback) returns to user mode while the
-    /// thread stays suspended; only outside it does the checkpoint stop.
-    #[test]
-    fn system_work_returns_to_user_without_the_checkpoint() {
-        assert!(checkpoint_applies(true, 0));
-        assert!(!checkpoint_applies(true, 1));
-        assert!(!checkpoint_applies(false, 0));
     }
 
     /// A thread created to bypass process freezes owes no checkpoint to its
