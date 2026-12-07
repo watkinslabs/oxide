@@ -109,7 +109,7 @@ pub use file_completion::{CompletionRefusal, FILE_SKIP_COMPLETION_PORT_ON_SUCCES
 #[path = "object/dir_query.rs"]
 mod dir_query;
 pub(crate) use dir_query::DirState;
-pub use dir_query::{ChangeRecord, DirWatch, DirWatchEnd, NotifySpec};
+pub use dir_query::{ChangeRecord, DirName, DirSearch, DirWatch, DirWatchEnd, NotifySpec};
 #[path = "object/section.rs"]
 mod section;
 pub use section::{NtSection, SectionMemory};
