@@ -4,7 +4,7 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-use alloc::{string::String, sync::Arc};
+use alloc::{string::String, sync::Arc, vec::Vec};
 use sched::nt_object::{pipe_uapi::*, IoCancel, NtIoIssuer, NtObject, NtPipeConfig, NtPipeEndpoint, NtPipeWait};
 use syscall::nt::NtCall;
 
@@ -107,7 +107,7 @@ pub(crate) fn create(call: NtCall) -> u64 {
         pipe.security().store(sd, crate::nt_named_create::ALL_PARTS, Some(&sched::nt_object::process_token(cur).subject()));
     }
     let endpoint = NtPipeEndpoint::server(pipe.start_instance(), request.options);
-    endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
+    endpoint.set_process(sched::nt_cid::process_id(&cur.thread_group));
     let object = cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint);
     // `CreatePipe` with an inheritable security attribute marks the server
     // (read) end inheritable through `OBJ_INHERIT`.
@@ -131,11 +131,17 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, opt
         if server.side() != sched::nt_object::NtPipeSide::Server { return None; }
         return Some(u64::from(match NtPipeEndpoint::connect(server.pipe(), desired, options) {
             Ok(endpoint) => {
-                endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
+                endpoint.set_process(sched::nt_cid::process_id(&cur.thread_group));
                 put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0)
             }
             Err(status) => status,
         }));
+    }
+    // Nothing is named below a pipe end.
+    if let Some(root) = uaccess::get_user_u64(attrs.checked_add(ATTRIBUTES_ROOT)?).ok().filter(|root| *root != 0 && *root <= u32::MAX as u64) {
+        if cur.thread_group.nt_handles().get(sched::nt_object::NtHandle::from_raw(root as u32), 0).is_some_and(|object| object.pipe_endpoint().is_some()) {
+            return Some(u64::from(STATUS_OBJECT_NAME_INVALID));
+        }
     }
     let status = match target(cur, attrs)? {
         // The device itself opens as a file object, as the reference's
@@ -150,7 +156,7 @@ pub(crate) fn open(cur: &sched::Task, output: u64, desired: u32, attrs: u64, opt
             Some(_) if rejects_existing => STATUS_OBJECT_NAME_COLLISION,
             Some(pipe) => match NtPipeEndpoint::connect(&pipe, desired, options) {
                 Ok(endpoint) => {
-                    endpoint.set_process(cur.tgid.load(core::sync::atomic::Ordering::Acquire));
+                    endpoint.set_process(sched::nt_cid::process_id(&cur.thread_group));
                     put_handle(cur, output, cur.thread_group.nt_handles().new_named_pipe_endpoint(endpoint), desired, 0)
                 }
                 Err(status) => status,
@@ -192,33 +198,35 @@ pub(crate) fn fs_control(cur: &sched::Task, object: &Arc<NtObject>, code: u32, r
         _ => {}
     }
     let endpoint = object.pipe_endpoint()?;
-    let status = match code {
+    let (status, data) = match code {
         FSCTL_PIPE_LISTEN => return Some(issue(cur, object, endpoint.as_ref(), IoReport { buffer: 0, ..report }, Deadline::NONE, |op| endpoint.listen(op))),
-        FSCTL_PIPE_DISCONNECT => endpoint.disconnect(),
-        FSCTL_PIPE_IMPERSONATE => impersonate(cur, endpoint.side()),
-        FSCTL_PIPE_PEEK => peek(&endpoint, output, output_length, report.io_status),
-        FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE => {
-            let Some(name) = user_bytes(input, input_length.min(MAX_ATTRIBUTE_NAME)) else { return Some(u64::from(STATUS_ACCESS_VIOLATION)); };
-            match endpoint.connection_attribute(&name, output_length) {
-                Ok(value) => {
-                    if uaccess::copy_to_user(output, &value).is_err() { return Some(u64::from(STATUS_ACCESS_VIOLATION)); }
-                    if report.io_status != 0 { crate::nt_file::write_io_status(report.io_status, 0, value.len() as u64); }
-                    return Some(u64::from(STATUS_SUCCESS));
-                }
-                Err(status) => status,
-            }
-        }
         FSCTL_PIPE_TRANSCEIVE => {
             if input_length > MAX_PIPE_IO || output_length > MAX_PIPE_IO { return Some(u64::from(STATUS_INVALID_PARAMETER)); }
             let Some(data) = user_bytes(input, input_length) else { return Some(u64::from(STATUS_ACCESS_VIOLATION)); };
             return Some(issue(cur, object, endpoint.as_ref(), IoReport { buffer: output, ..report }, Deadline::NONE, |op| endpoint.transceive(data, output_length, op)));
         }
-        _ => STATUS_NOT_SUPPORTED,
+        FSCTL_PIPE_DISCONNECT => (endpoint.disconnect(), Vec::new()),
+        FSCTL_PIPE_IMPERSONATE => (impersonate(cur, endpoint.side()), Vec::new()),
+        FSCTL_PIPE_PEEK => peek(&endpoint, output_length),
+        FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE => {
+            let Some(name) = user_bytes(input, input_length.min(MAX_ATTRIBUTE_NAME)) else { return Some(u64::from(STATUS_ACCESS_VIOLATION)); };
+            match endpoint.connection_attribute(&name, output_length) { Ok(value) => (STATUS_SUCCESS, value.to_vec()), Err(status) => (status, Vec::new()) }
+        }
+        _ => (STATUS_NOT_SUPPORTED, Vec::new()),
     };
-    if status == STATUS_SUCCESS && code != FSCTL_PIPE_PEEK && report.io_status != 0 {
-        crate::nt_file::write_io_status(report.io_status, 0, 0);
-    }
-    Some(u64::from(status))
+    Some(complete_now(cur, object, IoReport { buffer: output, ..report }, status, &data))
+}
+
+/// Report a control that completed before the service returns: an error
+/// reports nothing; otherwise the output, status block, APC or port and
+/// event are delivered as for any completion. The caller's event is reset
+/// either way. # C: O(data)
+fn complete_now(cur: &sched::Task, object: &Arc<NtObject>, report: IoReport, status: u32, data: &[u8]) -> u64 {
+    let Some(delivery) = crate::nt_io_report::Delivery::new(cur, object, report) else { return u64::from(STATUS_INVALID_PARAMETER); };
+    delivery.arm();
+    if status & crate::nt_pipe_info::SEVERITY_ERROR == crate::nt_pipe_info::SEVERITY_ERROR { return u64::from(status); }
+    delivery.deliver_immediate(status, data.len() as u64, data);
+    u64::from(status)
 }
 
 /// `FSCTL_PIPE_IMPERSONATE`: the server thread impersonates at the
@@ -233,17 +241,16 @@ fn impersonate(cur: &sched::Task, side: sched::nt_object::NtPipeSide) -> u32 {
     }
 }
 
-fn peek(endpoint: &NtPipeEndpoint, output: u64, output_length: usize, io_status: u64) -> u32 {
-    if output_length < PEEK_HEADER { return STATUS_INFO_LENGTH_MISMATCH; }
-    let peek = match endpoint.peek(output_length.min(MAX_PIPE_IO) - PEEK_HEADER) { Ok(peek) => peek, Err(status) => return status };
+/// `FSCTL_PIPE_PEEK` record: `FILE_PIPE_PEEK_BUFFER` and the data. # C: O(data)
+fn peek(endpoint: &NtPipeEndpoint, output_length: usize) -> (u32, Vec<u8>) {
+    if output_length < PEEK_HEADER { return (STATUS_INFO_LENGTH_MISMATCH, Vec::new()); }
+    let peek = match endpoint.peek(output_length.min(MAX_PIPE_IO) - PEEK_HEADER) { Ok(peek) => peek, Err(status) => return (status, Vec::new()) };
     let mut bytes = alloc::vec![0u8; PEEK_HEADER + peek.data.len()];
     bytes[0..4].copy_from_slice(&peek.state.to_le_bytes());
     bytes[4..8].copy_from_slice(&(peek.available.min(u32::MAX as usize) as u32).to_le_bytes());
     bytes[12..16].copy_from_slice(&(peek.message_length.min(u32::MAX as usize) as u32).to_le_bytes());
     bytes[PEEK_HEADER..].copy_from_slice(&peek.data);
-    if uaccess::copy_to_user(output, &bytes).is_err() { return STATUS_ACCESS_VIOLATION; }
-    if io_status != 0 { crate::nt_file::write_io_status(io_status, u64::from(peek.status), bytes.len() as u64); }
-    peek.status
+    (peek.status, bytes)
 }
 
 /// Controls on the device: `FSCTL_PIPE_WAIT` on its root directory; the
@@ -257,6 +264,7 @@ fn device_control(code: u32, report: IoReport, input: u64, input_length: usize, 
         }
         FSCTL_PIPE_WAIT | FSCTL_PIPE_LISTEN | FSCTL_PIPE_IMPERSONATE => STATUS_ILLEGAL_FUNCTION,
         FSCTL_PIPE_DISCONNECT | FSCTL_PIPE_TRANSCEIVE => STATUS_PIPE_DISCONNECTED,
+        FSCTL_PIPE_QUERY_CLIENT_PROCESS => STATUS_INVALID_PARAMETER,
         _ => STATUS_NOT_SUPPORTED,
     };
     if report.io_status != 0 { crate::nt_file::write_io_status(report.io_status, u64::from(status), 0); }
@@ -325,6 +333,28 @@ pub(crate) fn default_information(table: &sched::nt_object::NtHandleTable, nativ
     crate::nt_file::write_io_status(io_status, u64::from(STATUS_SUCCESS), record.len() as u64);
     Some(u64::from(STATUS_SUCCESS))
 }
+
+/// `ObjectNameInformation` of a pipe end (its pipe's path; an unpublished
+/// pipe has none), a mailslot (its path) or a device opened itself (the
+/// device, its root with a trailing separator); `None` for other objects,
+/// a writer included. # C: O(N_pipes)
+pub(crate) fn file_object_name(object: &NtObject) -> Option<Result<String, u32>> {
+    if let Some(endpoint) = object.pipe_endpoint() {
+        return Some(match sched::nt_object::published_pipe_name(endpoint.pipe()) {
+            Some(name) => Ok(alloc::format!("{NAMED_PIPE_DEVICE}\\{name}")),
+            None => Err(STATUS_OBJECT_PATH_INVALID),
+        });
+    }
+    if let Some(device) = object.fs_device() {
+        let mut name = String::from(device.path());
+        if device == sched::nt_object::NtFsDevice::NamedPipeRoot { name.push('\\'); }
+        return Some(Ok(name));
+    }
+    if object.mailslot_end().is_some_and(|end| end.reader().is_some()) { return sched::nt_object::object_name(object).map(Ok); }
+    None
+}
+/// `STATUS_OBJECT_PATH_INVALID`: a pipe published under no name.
+const STATUS_OBJECT_PATH_INVALID: u32 = 0xc000_0039;
 
 /// Word positions in `FILE_PIPE_LOCAL_INFORMATION`.
 const LOCAL_INBOUND_QUOTA: usize = 4;

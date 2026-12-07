@@ -14,6 +14,8 @@ pub(crate) const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
 const NAME_INFORMATION_SIZE: u32 = 8;
 const PIPE_INFORMATION_SIZE: u32 = 8;
 const PIPE_LOCAL_INFORMATION_SIZE: u32 = 40;
+/// Severity bits of an NT error status: a completion that reports nothing.
+pub(crate) const SEVERITY_ERROR: u32 = 0xc000_0000;
 /// `FILE_READ_ATTRIBUTES`: every class but the name reads the end's attributes.
 pub(crate) const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 const STATUS_ACCESS_DENIED: u32 = 0xc000_0022;
@@ -47,6 +49,12 @@ pub(crate) const fn admit(class: u32, length: u32, read_attributes: bool) -> Res
     Ok(())
 }
 const STATUS_INVALID_PARAMETER: u32 = 0xc000_000d;
+
+/// A class a device opened itself does not answer: a record shorter than a
+/// sized class is refused for its length first. # C: O(1)
+pub(crate) const fn unanswered_status(class: u32, length: u32) -> u32 {
+    match record_size(class) { Some(size) if length < size => STATUS_INFO_LENGTH_MISMATCH, _ => STATUS_NOT_IMPLEMENTED }
+}
 
 /// `FileFsDeviceInformation`, the one volume class a pipe end answers.
 pub(crate) const FILE_FS_DEVICE_INFORMATION: u32 = 4;
@@ -126,6 +134,13 @@ mod tests {
         assert_eq!(admit(5, 23, true), Err(STATUS_INFO_LENGTH_MISMATCH));
         assert_eq!(admit(9, 7, true), Err(STATUS_INFO_LENGTH_MISMATCH));
         assert_eq!(admit(9, 8, false), Ok(()), "the name needs no right");
+    }
+
+    #[test]
+    fn a_device_refuses_a_short_sized_record_before_the_class() {
+        assert_eq!(unanswered_status(FILE_NAME_INFORMATION, 0), STATUS_INFO_LENGTH_MISMATCH);
+        assert_eq!(unanswered_status(FILE_NAME_INFORMATION, 512), STATUS_NOT_IMPLEMENTED);
+        assert_eq!(unanswered_status(4, 0), STATUS_NOT_IMPLEMENTED, "an unsized class");
     }
 
     #[test]

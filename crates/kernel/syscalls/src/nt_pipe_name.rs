@@ -22,15 +22,23 @@ pub enum PipeTarget {
 fn device(path: &str) -> bool { path.eq_ignore_ascii_case(NAMED_PIPE_DEVICE) }
 
 /// Classify `name` (relative to `root` when present) after `resolve` follows
-/// object-namespace links. `None`: the name is not on the pipe device.
-/// # C: O(path × links)
+/// object-namespace links. Separators ending the name are not resolved:
+/// on the device they name its root directory, below it they belong to the
+/// pipe name (`wine-test\` and `\` are pipe names). `None`: the name is
+/// not on the pipe device. # C: O(path × links)
 pub fn classify(root: Option<&str>, name: &str, resolve: impl Fn(&str) -> Option<String>) -> Option<PipeTarget> {
-    let (body, trailing) = match name.strip_suffix('\\') { Some(body) if !body.is_empty() => (body, true), _ => (name, false) };
-    let path = if body.is_empty() { crate::nt_directory_abi::normalize_path(root?)? } else { crate::nt_directory_abi::join_path(root, body).ok()? };
-    let resolved = resolve(&path)?;
-    if device(&resolved) { return Some(PipeTarget::Device { root: trailing }); }
-    if trailing || sched::nt_object::namespace::pipe_name(&resolved).is_none() { return None; }
-    Some(PipeTarget::Pipe(resolved))
+    let trimmed = name.trim_end_matches('\\');
+    let (head, trailing) = match (trimmed.is_empty(), name.is_empty()) {
+        (false, _) => (crate::nt_directory_abi::join_path(root, trimmed).ok()?, &name[trimmed.len()..]),
+        (true, true) => (crate::nt_directory_abi::normalize_path(root?)?, ""),
+        (true, false) => (crate::nt_directory_abi::normalize_path(root?)?, name),
+    };
+    let mut path = resolve(&head)?;
+    path.push_str(trailing);
+    if device(&path) { return Some(PipeTarget::Device { root: false }); }
+    if path.len() == NAMED_PIPE_DEVICE.len() + 1 && device(&path[..NAMED_PIPE_DEVICE.len()]) { return Some(PipeTarget::Device { root: true }); }
+    sched::nt_object::namespace::pipe_name(&path)?;
+    Some(PipeTarget::Pipe(path))
 }
 
 /// `FILE_PIPE_WAIT_FOR_BUFFER` header bytes before the name.

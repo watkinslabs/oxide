@@ -15,7 +15,16 @@ fn trailing_separator_names_the_device_root_and_none_the_device_itself() {
     assert_eq!(classify(None, "\\??\\PIPE\\", resolve), Some(PipeTarget::Device { root: true }));
     assert_eq!(classify(None, "\\??\\pipe", resolve), Some(PipeTarget::Device { root: false }));
     assert_eq!(classify(None, "\\Device\\NamedPipe", resolve), Some(PipeTarget::Device { root: false }));
-    assert_eq!(classify(None, "\\??\\pipe\\x\\", resolve), None);
+    assert_eq!(classify(None, "\\Device\\NamedPipe\\", resolve), Some(PipeTarget::Device { root: true }));
+}
+
+#[test]
+fn separators_ending_a_name_below_the_device_belong_to_the_pipe_name() {
+    assert_eq!(classify(None, "\\??\\pipe\\x\\", resolve), Some(PipeTarget::Pipe("\\Device\\NamedPipe\\x\\".into())));
+    assert_eq!(classify(None, "\\Device\\NamedPipe\\\\", resolve), Some(PipeTarget::Pipe("\\Device\\NamedPipe\\\\".into())),
+        "a pipe named by one separator");
+    assert_eq!(classify(None, "\\Device\\NamedPipe\\wine-test\\", resolve), Some(PipeTarget::Pipe("\\Device\\NamedPipe\\wine-test\\".into())));
+    assert_eq!(classify(None, "\\Device\\NamedPipe\\wine-test", resolve), Some(PipeTarget::Pipe("\\Device\\NamedPipe\\wine-test".into())));
 }
 
 #[test]

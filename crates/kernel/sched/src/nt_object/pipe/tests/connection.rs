@@ -260,3 +260,15 @@ fn an_unnamed_pipe_is_reached_through_its_server_end() {
     let client = NtPipeEndpoint::connect(server.pipe(), GENERIC_READ | GENERIC_WRITE, 0).unwrap();
     assert!(Arc::ptr_eq(client.instance(), server.instance()));
 }
+
+#[test]
+fn a_client_cut_off_by_disconnect_is_disconnected_but_not_by_server_close() {
+    let (server, client) = connected(false);
+    assert!(!client.disconnected_client() && !server.disconnected_client());
+    assert_eq!(server.disconnect(), STATUS_SUCCESS);
+    assert!(client.disconnected_client(), "the server's disconnect cuts the client off");
+    assert!(!server.disconnected_client(), "a server end is never a disconnected client");
+    let (server, client) = connected(false);
+    server.close_end();
+    assert!(!client.disconnected_client(), "a closed server leaves the client's pipe");
+}

@@ -115,6 +115,8 @@ pub const FSCTL_PIPE_TRANSCEIVE: u32 = 0x0011_c017;
 pub const FSCTL_PIPE_WAIT: u32 = 0x0011_0018;
 /// `FSCTL_PIPE_IMPERSONATE`: function 7, buffered, any access.
 pub const FSCTL_PIPE_IMPERSONATE: u32 = 0x0011_001c;
+/// `FSCTL_PIPE_QUERY_CLIENT_PROCESS`: function 9, buffered, any access.
+pub const FSCTL_PIPE_QUERY_CLIENT_PROCESS: u32 = 0x0011_0024;
 /// `FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE`: function 12, buffered, any access.
 pub const FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE: u32 = 0x0011_0030;
 /// Connection attribute names, with their terminator.

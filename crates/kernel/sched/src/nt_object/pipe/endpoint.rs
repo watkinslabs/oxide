@@ -95,6 +95,8 @@ impl NtPipeEndpoint {
         self.instance.set_modes(self.side, self.generation, read_mode, completion_mode)
     }
     pub fn local_information(&self) -> Result<NtPipeLocalInfo, u32> { self.instance.local_information(self.side, self.generation) }
+    /// Whether this is a client end its server has since disconnected. # C: O(1)
+    pub fn disconnected_client(&self) -> bool { self.side == NtPipeSide::Client && !self.instance.is_current(self.side, self.generation) }
 }
 
 impl IoIssuer for NtPipeEndpoint {

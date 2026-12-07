@@ -817,7 +817,7 @@ fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, info
         if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status, read_attributes) { return status; }
         return u64::from(crate::nt_file_default_info::STATUS_NOT_IMPLEMENTED);
     }
-    if object.fs_device().is_some() { return u64::from(crate::nt_file_default_info::STATUS_NOT_IMPLEMENTED); }
+    if object.fs_device().is_some() { return u64::from(crate::nt_pipe_info::unanswered_status(class, length)); }
     if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
         // Another object with no file behind it is the wrong type; a file
         // is not a pipe.

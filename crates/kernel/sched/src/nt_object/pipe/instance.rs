@@ -95,6 +95,9 @@ impl NtPipeInstance {
         side == NtPipeSide::Server || (inner.linked || inner.ends[CLIENT].state == FILE_PIPE_CLOSING_STATE) && inner.generation == generation
     }
 
+    /// Whether `generation` still addresses end `side`. # C: O(1)
+    pub(super) fn is_current(&self, side: NtPipeSide, generation: u64) -> bool { Self::current(&self.inner.lock(), side, generation) }
+
     /// Attach a client to this instance if it is still listening; retires
     /// pending listens. Returns the new connection's generation. # C: O(listens)
     pub(super) fn accept(&self) -> Option<u64> {
