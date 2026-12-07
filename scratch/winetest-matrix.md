@@ -499,3 +499,14 @@ B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report
 | ws2_32:afd | fail, 26 failed lines | fail, 18 failed lines | pass | 914-923 and 1424 now pass; no new failing line |
 | rpcrt4:server | crash 0x6be after 2591 | same | pass | KI-1999: ncacn_np call fails in test_reconnect's 32-thread phase; named pipes, not AFD |
 | ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
+
+## B4035 named pipes under RPC load (KI-1999 narrowed, KI-1915 fixed, KI-2024 filed), 2026-12-07
+
+`make winetest-x86`, unit timeout 300 s, deadline floor 120 s, WINETEST_REPORT_SUCCESS=rpcrt4:server, WINETEST_WINEDEBUG=+pid,warn+rpc (new knob). Before = B4031 run1 (rpcrt4), B3992 run2 (pipe units). `run1` = f59ba2423 (no kernel change; rpcrt4:server only); `run2` = c63283ee4 (no kernel change; four units). Not boot-verified: f0f139970 (KI-2024). Logs `/home/nd/oxide/lane-scratch/B4035/run1`, `/home/nd/oxide/lane-scratch/B4035/run2`. Two boots.
+
+| unit | before | run1 | run2 | baseline | note |
+|---|---|---|---|---|---|
+| rpcrt4:server | crash 0x6be after 2591 | pass (2271 checks) | crash 0x6be after 2591 | pass | KI-1999 intermittent (3/5 crash); run2 client response-header read fails with an error status, server sees no failure |
+| rpcrt4:rpc | pass | — | pass | pass | |
+| kernel32:pipe | 12 failed (2874 x4, 3131 x6, 3468, 3483) | — | pass (38455 checks) | pass | KI-1915 fixed by 9e7edf3dd |
+| ntdll:pipe | 7 failed (1688-1702, 2810) | — | 6 failed (515, 519, 1824, 1827 + 2) | pass | old lines pass; new lines are KI-2024 (own APC ends sync wait as STATUS_USER_APC), fixed unverified in f0f139970 |
