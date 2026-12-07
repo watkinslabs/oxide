@@ -7,9 +7,9 @@ fn w(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
 /// First entry a single-name search returns from `listing`, skipping the dot
 /// entries at a drive root, as the user-mode find-first walk consumes it.
 fn find_first<'a>(listing: &[&'a str], name: &str, root: bool) -> Option<&'a str> {
-    let p = plan(None, Some(w(name)), true);
+    let mask = w(name);
     listing.iter().copied()
-        .filter(|entry| admits(p.mask.as_deref(), entry))
+        .filter(|entry| matches(entry, &mask))
         .find(|entry| !(root && (*entry == "." || *entry == "..")))
 }
 
@@ -69,32 +69,4 @@ fn dot_dot_matches_as_dot() {
     assert!(matches("..", &w(".")));
     assert!(matches(".", &w(".")));
     assert!(!matches("..", &w("..")));
-}
-
-#[test]
-fn no_mask_admits_every_entry() {
-    assert!(admits(None, "."));
-    assert!(admits(None, "anything"));
-}
-
-#[test]
-fn first_query_fixes_the_filter_and_rewinds() {
-    assert_eq!(plan(None, Some(w("a*")), false), QueryPlan { mask: Some(w("a*")), rewind: true, fresh: true });
-    assert_eq!(plan(None, Some(Vec::new()), false), QueryPlan { mask: None, rewind: true, fresh: true });
-    assert_eq!(plan(None, None, false), QueryPlan { mask: None, rewind: true, fresh: true });
-}
-
-#[test]
-fn later_queries_ignore_a_new_name_unless_restarting_with_it() {
-    assert_eq!(plan(Some(Some(w("a*"))), Some(w("b*")), false), QueryPlan { mask: Some(w("a*")), rewind: false, fresh: false });
-    assert_eq!(plan(Some(Some(w("a*"))), None, true), QueryPlan { mask: Some(w("a*")), rewind: true, fresh: false });
-    assert_eq!(plan(Some(Some(w("a*"))), Some(w("b*")), true), QueryPlan { mask: Some(w("b*")), rewind: true, fresh: false });
-    assert_eq!(plan(Some(None), Some(w("b*")), true), QueryPlan { mask: Some(w("b*")), rewind: true, fresh: false });
-    assert_eq!(plan(Some(None), Some(w("b*")), false), QueryPlan { mask: None, rewind: false, fresh: false });
-}
-
-#[test]
-fn empty_result_status_distinguishes_no_match_from_exhaustion() {
-    assert_eq!(empty_status(true), STATUS_NO_SUCH_FILE);
-    assert_eq!(empty_status(false), STATUS_NO_MORE_FILES);
 }

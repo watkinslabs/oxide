@@ -301,3 +301,17 @@ B3995 (KI-1386, KI-1910..1913, KI-1923) before/after: `make winetest-x86` WINETE
 | kernel32:virtual | 3088 / crash at virtual.c:431 | 1569 / crash after virtual.c:4833; 417-431, 3936, 4272, 4279 and shared_memory_ro (4565/4567) pass; left: 4320/4326 write-copy on read-only views (KI-1919), 4346/4355 commit on anonymous views (KI-1930), cross-process (KI-1914) | KI-1910, KI-1911, KI-1386 |
 | kernel32:heap | 0 / exit 0 at heap.c:1655 | 9 / completes (300928 checks) | KI-1913 |
 | kernel32:fiber | 0 / pass | 0 / pass | - |
+
+## 13
+
+B3998 (KI-1899/1901/1903/1818) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3992 run2 (§11), after = 6e6720861 merged state. Logs `/home/nd/oxide/lane-scratch/B3998/run/oxide/logs` (final), `run1` (before the alias lookup). Two boots. Units not listed: unchanged or changed by other merged lanes (virtual, fiber, pipe, threadpool); kernel32:sync varies run to run (34442 / 93776 / 96138), KI-1907.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| ntdll:path | 36 / 0x24 | 0 / pass | NT name element syntax (a48a53e62), KI-1901 |
+| ntdll:directory | 144 / 0x90 | 12 / 0x0c | search snapshot, 8.3 aliases, records, reparse tags (1c038a77c); rest KI-1932 |
+| ntdll:file | 578 / 0xff | 384 / 0xff | read/write offsets and reporting (e288606fe); rest KI-1933 |
+| ntdll:om | 109 / 0x6d | 105 / 0x69 | KI-1899 no-file-info fixed; `nul` share KI-1931 |
+| kernel32:directory | 10 | 0 / pass | 1c038a77c |
+| kernel32:path | 6 / 0x0b | 0 / pass | 8.3 aliases + alias lookup (6e6720861); run1 without lookup: 13 |
+| kernel32:change | 1 | 0 / pass | |

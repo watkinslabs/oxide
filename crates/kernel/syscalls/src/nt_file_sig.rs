@@ -64,9 +64,10 @@ pub(crate) struct FileIo {
 
 /// Decode the nine `NtReadFile`/`NtWriteFile` arguments. The byte count is the
 /// seventh; the byte offset and the lock key that follow it are pointers.
+/// No status block is refused here; the buffer is judged after the handle.
 /// # C: O(1)
 pub(crate) const fn file_io(args: [u64; 6], length: u64, offset_ptr: u64) -> Option<FileIo> {
-    if args[4] == 0 || args[5] == 0 { return None; }
+    if args[4] == 0 { return None; }
     Some(FileIo { file: handle(args[0]), event: args[1], io_status: args[4], buffer: args[5],
         length: ulong(length), offset_ptr })
 }

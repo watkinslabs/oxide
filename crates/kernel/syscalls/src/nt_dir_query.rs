@@ -1,10 +1,5 @@
-//! `NtQueryDirectoryFile` search state: the `FileName` filter, its lifetime on
-//! the directory file object, and the empty-result status. Ungated so the
-//! decisions are hosted-testable; the gated adapter owns the cursor and copy.
-//!
-//! Filter lifetime: the first query on a file object fixes its filter; later
-//! queries ignore the supplied name unless `RestartScan` names a different
-//! one. A restart, or the query that fixes the filter, starts at entry zero.
+//! `NtQueryDirectoryFile` `FileName` filter matching with NT wildcard
+//! semantics; the search snapshot that applies it is `nt_dir_listing`.
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -22,57 +17,25 @@ const DOS_QM: u16 = b'>' as u16;
 const DOS_DOT: u16 = b'"' as u16;
 const DOT: u16 = b'.' as u16;
 
-/// The filter one query applies and where its cursor starts.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct QueryPlan {
-    /// Filter to store back on the file object; `None` = every entry.
-    pub mask: Option<Vec<u16>>,
-    /// Rewind the directory cursor before reading.
-    pub rewind: bool,
-    /// This query established the file object's search state.
-    pub fresh: bool,
-}
-
-/// Decide the filter and start position from the stored state (`None` = the
-/// object was never queried) and this call's `FileName` and `RestartScan`.
-/// An empty supplied name is no name. # C: O(mask)
-pub(crate) fn plan(stored: Option<Option<Vec<u16>>>, supplied: Option<Vec<u16>>, restart: bool) -> QueryPlan {
-    let supplied = supplied.filter(|mask| !mask.is_empty());
-    match stored {
-        None => QueryPlan { mask: supplied, rewind: true, fresh: true },
-        Some(mask) => match supplied {
-            Some(new) if restart && mask.as_deref() != Some(&new[..]) =>
-                QueryPlan { mask: Some(new), rewind: true, fresh: false },
-            _ => QueryPlan { mask, rewind: restart, fresh: false },
-        },
-    }
-}
-
-/// Status of a query that returned no entry: the query that first searched a
-/// file object reports that nothing matched; any later one that the
-/// enumeration ended. # C: O(1)
-pub(crate) const fn empty_status(fresh: bool) -> u64 {
-    if fresh { STATUS_NO_SUCH_FILE } else { STATUS_NO_MORE_FILES }
-}
-
-/// Whether one enumerated entry is returned under the query's filter.
-/// # C: O(name * mask) typical
-pub(crate) fn admits(mask: Option<&[u16]>, name: &str) -> bool { mask.is_none_or(|mask| matches(name, mask)) }
-
 /// Whether directory entry `name` passes `mask`, with NT wildcard semantics
 /// (`*`, `?`, `<`, `>`, `"`) and case-insensitive comparison. `..` matches as
 /// `.`. # C: O(name * mask) typical
 pub(crate) fn matches(name: &str, mask: &[u16]) -> bool {
-    let mut units: Vec<u16> = name.encode_utf16().collect();
-    if units.len() == 2 && units[0] == DOT && units[1] == DOT { units.truncate(1); }
-    match_part(&units, mask)
+    let units: Vec<u16> = name.encode_utf16().collect();
+    match_units(&units, mask)
+}
+
+/// `matches` over UTF-16 units (an 8.3 alias). # C: O(name * mask) typical
+pub(crate) fn match_units(units: &[u16], mask: &[u16]) -> bool {
+    let units = if units.len() == 2 && units[0] == DOT && units[1] == DOT { &units[..1] } else { units };
+    match_part(units, mask)
 }
 
 fn is_wildcard(c: u16) -> bool { matches!(c, STAR | QUESTION | DOS_STAR | DOS_QM | DOS_DOT) }
 
 /// Simple uppercase of one UTF-16 unit; units with no single-unit mapping
 /// compare as themselves. # C: O(1)
-fn upper(c: u16) -> u16 {
+pub(crate) fn upper(c: u16) -> u16 {
     let Some(ch) = char::from_u32(c as u32) else { return c; };
     let mut up = ch.to_uppercase();
     match (up.next(), up.next()) {

@@ -38,6 +38,10 @@ pub(crate) mod nt_file_trace;
 pub(crate) mod wintrace;
 pub(crate) mod nt_object_name;
 mod nt_file_async_policy;
+// Regular-file read/write start offset and reporting rules.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_file_rw;
+mod nt_file_rw_policy;
 mod nt_file_scatter_policy;
 mod nt_file_gather_policy;
 mod nt_file_volume_abi;
@@ -102,6 +106,16 @@ pub(crate) mod nt_atom_name;
 pub(crate) mod nt_registry_request;
 pub(crate) mod nt_directory_notify_policy;
 mod nt_path;
+// NtQueryDirectoryFile search snapshot, 8.3 aliases and record emission,
+// and its directory-reading adapter.
+mod nt_dir_listing;
+#[cfg(target_os = "oxide-kernel")]
+mod nt_dir_enum;
+// NtQuery(Full)AttributesFile by name.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_file_attributes;
+// NT file-name element syntax checked before every file-name lookup.
+mod nt_file_name_syntax;
 mod nt_dos_drive;
 mod nt_dos_links;
 mod nt_mount_mgr;
