@@ -118,6 +118,18 @@ fn reset_after_established_closes() {
 }
 
 #[test]
+fn reset_below_the_peers_highest_ack_is_invalid_and_keeps_the_state() {
+    let mut f = Flow::new();
+    f.send(0, 1000, 0, TCPHDR_SYN, 0);
+    f.send(1, 5000, 1001, TCPHDR_SYN | TCPHDR_ACK, 0);
+    f.send(0, 1001, 5001, TCPHDR_ACK, 100);
+    f.send(1, 5001, 1101, TCPHDR_ACK, 0);
+    let v = f.send(0, 900, 5001, TCPHDR_RST, 0);
+    assert_eq!(v, TcpVerdict::Invalid);
+    assert_eq!(f.state(), TCP_CONNTRACK_ESTABLISHED, "an invalid RST leaves no out-of-table state behind");
+}
+
+#[test]
 fn a_bare_ack_cannot_open_a_flow_when_pickup_is_off() {
     let mut t = TcpTrack::default();
     let strict = TcpSysctl { loose: false, ..TcpSysctl::default() };
