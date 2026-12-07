@@ -442,3 +442,5 @@ Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadlin
 | gdi32:clipping | 6 / 0x08 | 23 / 0x19 | clipping.c:36 CreateWindow(parent desktop) passes; 287+ GetDC(NULL) NULL (KI-2013) |
 
 Verification boot 3 (`run3`, 11e65b538 = with the restored desktop-process launch), WINETEST_MODULES=gdi32,user32 units mapping/dc/clipping/clipboard/win: halted at 10.46 s on an unhandled #DE (vector 0) right after the first user32 init following wineboot, before any unit ran (KI-2014); the dump is cut at `[FAULT] vec=00` because the harness kills on the token (KI-2015). KI-2013 stays open. Log `/home/nd/oxide/lane-scratch/B4024/run3/boot/uart.log`.
+
+Verification boot 4 (`run4`, 90604ca9c = harness drains the fault dump, desktop record per-monitor aware): halted at 7.6 s on a kernel task-stack overflow (#DF, guard page hit, repeated KAlloc::alloc frames x11) right after explorer initialised user32, before any unit ran. The boot-3 "vec=00" was the harness cutting the dump (KI-2015, fixed); the fault is KI-2014. No unit results; KI-2013 open. Log `/home/nd/oxide/lane-scratch/B4024/run4/boot/uart.log`.
