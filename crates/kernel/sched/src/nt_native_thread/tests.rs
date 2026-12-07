@@ -100,3 +100,16 @@ fn a_termination_kick_breaks_the_targets_interruptible_wait() {
     assert!(task.sleep_wake().interrupted(), "a pending termination must end the sleep");
     assert_eq!(task.deliverable_signals(), 0, "no user-visible signal is queued");
 }
+
+/// Exit releases the stack the TEB's deallocation word names: the created
+/// stack while the thread runs on it, a fiber's allocation after a switch to
+/// that fiber, nothing when the word is cleared.
+#[test]
+fn exit_releases_the_stack_the_teb_names_not_the_created_one() {
+    let c = child();
+    assert_eq!(c.exit_stack(0x10000), ExitStack::Created { stack: 0x10000, size: 0x10000 });
+    assert_eq!(c.exit_stack(0x1f000), ExitStack::Created { stack: 0x10000, size: 0x10000 });
+    assert_eq!(c.exit_stack(0x7f00_0000), ExitStack::Allocation(0x7f00_0000), "a fiber's stack leaves the created one to its fiber");
+    assert_eq!(c.exit_stack(0x20000), ExitStack::Allocation(0x20000), "just past the created stack");
+    assert_eq!(c.exit_stack(0), ExitStack::None);
+}

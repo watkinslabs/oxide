@@ -115,7 +115,37 @@ pub const fn allocation_refusal_status(refusal: elf_load::nt_memory::NtStatus) -
         S::ConflictingAddresses => STATUS_CONFLICTING_ADDRESSES,
         S::NotMapped => STATUS_NOT_MAPPED_VIEW,
         S::AlreadyCommitted => STATUS_ALREADY_COMMITTED,
+        S::NotCommitted => STATUS_NOT_COMMITTED,
     }
+}
+
+pub const STATUS_ACCESS_VIOLATION: u64 = 0xc000_0005;
+
+/// A protection change with no word to report the old protection through is
+/// refused before anything else is read. # C: O(1)
+pub const fn protect_old_protect_refusal(old_protect: u64) -> Option<u64> {
+    if old_protect == 0 { Some(STATUS_ACCESS_VIOLATION) } else { None }
+}
+
+/// A protection change over pages that are reserved, not committed.
+pub const STATUS_NOT_COMMITTED: u64 = 0xc000_002d;
+pub const STATUS_PRIVILEGE_NOT_HELD: u64 = 0xc000_0061;
+
+/// The status an allocation refused at admission answers with. # C: O(1)
+pub const fn admission_refusal_status(refusal: elf_load::nt_memory::request::AllocRefusal) -> u64 {
+    use elf_load::nt_memory::request::AllocRefusal as R;
+    match refusal {
+        R::InvalidParameter => STATUS_INVALID_PARAMETER,
+        R::InvalidParameter3 => STATUS_INVALID_PARAMETER_3,
+        R::PrivilegeNotHeld => STATUS_PRIVILEGE_NOT_HELD,
+    }
+}
+
+/// The status a refused protection change answers with: a range outside one
+/// region names no view the change can apply to. # C: O(1)
+pub const fn protect_refusal_status(refusal: elf_load::nt_memory::NtStatus) -> u64 {
+    use elf_load::nt_memory::NtStatus as S;
+    match refusal { S::NotCommitted => STATUS_NOT_COMMITTED, _ => STATUS_INVALID_PARAMETER }
 }
 
 /// The status a refused virtual-memory free answers with. # C: O(1)

@@ -88,8 +88,18 @@ pub(crate) fn cleanup_at_exit(task: &Task) {
     let Some(child) = task.nt_native_thread.lock().take_exiting_child() else { return; };
     // SAFETY: terminal task owns its mm until the canonical exit path drops it.
     let Some(mm) = (unsafe { task.mm_ref() }) else { return; };
+    // The TEB's deallocation-stack word, read before the TEB goes: a fiber
+    // switch moves it to the running fiber's stack.
+    let deallocation = task.nt_teb().checked_add(elf_load::process_env::TEB_DEALLOCATION_STACK_OFF as u64)
+        .and_then(|at| uaccess::get_user_u64(at).ok()).unwrap_or(child.stack);
     if let Some(teb) = hal::UserVirtAddr::new(task.nt_teb()) { let _ = elf_load::process_env::unmap_thread_teb(teb, mm); }
-    if let Some(stack) = hal::UserVirtAddr::new(child.stack) { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, child.size as usize); }
+    match child.exit_stack(deallocation) {
+        sched::nt_native_thread::ExitStack::Created { stack, size } => if let Some(stack) = hal::UserVirtAddr::new(stack) {
+            let _ = elf_load::nt_unmap::unmap_range(&mm, stack, size as usize);
+        },
+        sched::nt_native_thread::ExitStack::Allocation(base) => { let _ = elf_load::nt_memory::free_virtual(mm, base, 0, elf_load::nt_memory::MEM_RELEASE); }
+        sched::nt_native_thread::ExitStack::None => {}
+    }
     task.set_nt_teb(0);
     task.nt_creation_pending.store(false, Ordering::Release);
 }
