@@ -57,6 +57,27 @@ pub fn sys_connect(args: &SyscallArgs) -> i64 {
     };
     // The descriptor is judged a socket before its address is copied: a
     // non-socket answers ENOTSOCK whatever the address looks like.
+    if crate::netlink_fd::from_file(file.clone()).is_none() && vsock_from_file(file.clone()).is_none()
+        && inode_as_inet_socket(file.inode()).is_none()
+    {
+        trace_enotsock_at(fd, b"connect");
+        return -(Errno::Enotsock.as_i32() as i64);
+    }
+    let copied_len = match move_sockaddr_to_kernel_shape(addr_p, addrlen) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+    let storage = match copy_sockaddr(addr_p, copied_len) {
+        Ok(storage) => storage,
+        Err(error) => return error,
+    };
+    connect_file(file, storage, copied_len)
+}
+
+/// `connect` on an open socket description with an imported address of
+/// `copied_len` bytes: the work of `connect(2)` past the user copy.
+/// # C: O(1)
+pub(crate) fn connect_file(file: vfs::FileRef, mut storage: net::SockaddrStorage, copied_len: usize) -> i64 {
     enum Target {
         Netlink(crate::netlink_fd::NetlinkFileRef),
         Vsock(crate::net_common::VsockFileRef),
@@ -69,16 +90,7 @@ pub fn sys_connect(args: &SyscallArgs) -> i64 {
     } else if let Some(sock) = inode_as_inet_socket(file.inode()) {
         Target::Inet(sock)
     } else {
-        trace_enotsock_at(fd, b"connect");
         return -(Errno::Enotsock.as_i32() as i64);
-    };
-    let copied_len = match move_sockaddr_to_kernel_shape(addr_p, addrlen) {
-        Ok(n) => n,
-        Err(e) => return e,
-    };
-    let mut storage = match copy_sockaddr(addr_p, copied_len) {
-        Ok(storage) => storage,
-        Err(error) => return error,
     };
     // The generic connect security decision, above the family branch and
     // above every address-shape screen. One token, whatever the family.

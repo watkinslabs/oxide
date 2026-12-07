@@ -43,6 +43,13 @@ pub(super) fn set(sock: &Arc<InetSocket>, optname: u64, optval: u64, optlen: u32
     // This level reads a whole `int` or nothing at all: a short operand is
     // simply zero, never a byte.
     let val = match import(optval, optlen) { Ok(v) => v, Err(e) => return errno(e) };
+    set_int(sock, optname, val, optlen)
+}
+
+/// One `IPPROTO_IPV6` write of an imported `int` operand. # C: O(1)
+pub(super) fn set_int(sock: &Arc<InetSocket>, optname: u64, val: i32, optlen: u32) -> i64 {
+    if let Err(e) = require_v6(sock) { return e; }
+    let caps = super::sol_socket::caps_for(sock);
     let sock_view = net::sock_opts::describe_ipv6(sock);
     match optname {
         IPV6_MULTICAST_IF => return set_multicast_if(sock, val, optlen, sock_view),

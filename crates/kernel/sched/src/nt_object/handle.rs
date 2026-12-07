@@ -181,6 +181,12 @@ impl NtHandleTable {
         NtObject::duplicate_token(id, token)
     }
 
+    /// A fresh Windows socket file object (an open of `\\Device\\Afd`). # C: O(1)
+    pub fn new_socket(&self, options: u32) -> Arc<NtObject> {
+        let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
+        NtObject::new_socket(id, super::NtSocket::new(options), options)
+    }
+
     /// Wrap one VFS open description in a process-local NT object. # C: O(1)
     pub fn new_file(&self, file: vfs::FileRef) -> Arc<NtObject> {
         let id = self.next_object_id.fetch_add(1, Ordering::Relaxed);
@@ -568,6 +574,7 @@ fn release(object: &Arc<NtObject>) -> bool {
         if let Some(endpoint) = object.pipe_endpoint() { endpoint.close_end(); }
         if let Some(end) = object.mailslot_end() { end.close_end(); }
         if let Some(key) = object.registry_key() { key.last_handle_closed(super::STATUS_HANDLES_CLOSED); }
+        if let Some(socket) = object.socket() { super::socket::last_handle_closed(socket); }
         object.close_dir_watches();
         if object.device_file().is_some() {
             super::driver::NtDeviceManager::file_closed(object, crate::current().and_then(super::driver::NtDeviceManager::requester));

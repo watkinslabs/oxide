@@ -93,6 +93,8 @@ pub struct NtObject {
     pub(super) mailslot_end: Option<Arc<super::NtMailslotEnd>>,
     /// An open of a file-system device itself; `None` for every other object.
     pub(super) fs_device: Option<NtFsDevice>,
+    /// Windows socket payload (`\\Device\\Afd` open); `None` for every other object.
+    pub(super) socket: Option<Arc<super::NtSocket>>,
     /// Stored descriptor of an object whose identity is this object
     /// (`NtObject::security` names the cell of every other kind).
     pub(super) security: super::SecurityCell,
@@ -137,7 +139,7 @@ impl NtSymbolicLink {
 
 impl NtObject {
     pub(super) fn bare(kind: NtObjectType, id: u64) -> Self {
-        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), kernel_death: super::driver::KernelObjectDeath::new(), unix_device: None, mailslot_end: None, fs_device: None, security: super::SecurityCell::new() }
+        Self { kind, id, event: None, semaphore: None, mutant: None, timer: None, completion: None, activation: None, token: None, job: None, pipe: None, pipe_endpoint: None, file: None, file_info: None, section: None, symbolic_link: None, task: None, file_share: None, delete_on_close: None, file_open: None, desktop: None, keyed_event: None, handle_refs: core::sync::atomic::AtomicU32::new(0), file_completion: Spinlock::new(FileCompletion::NONE), dir_query: Spinlock::new(DirState::NEW), condrv: None, driver: None, registry_key: None, debug: None, ns: super::namespace::NsCell::new(), type_count: type_info::TypeCount::new(kind), kernel_death: super::driver::KernelObjectDeath::new(), unix_device: None, mailslot_end: None, fs_device: None, socket: None, security: super::SecurityCell::new() }
     }
     /// Create one immutable native object identity. # C: O(1)
     pub fn new(kind: NtObjectType, id: u64) -> Arc<Self> {
@@ -202,6 +204,13 @@ impl NtObject {
     }
     /// Create a device whose file open opens Unix path `path`. # C: O(1)
     pub fn new_unix_device(id: u64, path: &'static str) -> Arc<Self> { Arc::new(Self { unix_device: Some(path), ..Self::bare(NtObjectType::Device, id) }) }
+    /// Create a Windows socket file object; waits on it observe its sync. # C: O(1)
+    pub fn new_socket(id: u64, socket: Arc<super::NtSocket>, options: u32) -> Arc<Self> {
+        let info = NtFileInfo { fd_type: NtFileInfo::FD_TYPE_SOCKET, cacheable: 0, options };
+        Arc::new(Self { socket: Some(socket), file_info: Some(info), event: Some(fd_sync()), ..Self::bare(NtObjectType::File, id) })
+    }
+    /// The socket a socket file object carries. # C: O(1)
+    pub fn socket(&self) -> Option<&Arc<super::NtSocket>> { self.socket.as_ref() }
     /// Unix path a file open of this device opens. # C: O(1)
     pub fn unix_device(&self) -> Option<&'static str> { self.unix_device }
     /// Handles to this object across every process table. # C: O(1)

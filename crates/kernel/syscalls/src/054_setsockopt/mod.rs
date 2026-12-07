@@ -21,3 +21,4 @@ mod uapi;
 mod vsock;
 
 pub use main::sys_setsockopt;
+pub(crate) use main::{setsockopt_file, setsockopt_kernel, KernelOpt};
