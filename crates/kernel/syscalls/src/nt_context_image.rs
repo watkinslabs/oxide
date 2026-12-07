@@ -10,7 +10,9 @@ const CONTEXT_DEBUG_REGISTERS: u32 = 0x0000_0010;
 const CONTEXT_XSTATE: u32 = 0x0000_0040;
 const CONTEXT_HIGH_FLAGS: u32 = 0xd800_0000;
 const CONTEXT_SUPPORTED: u32 = CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_INTEGER
-    | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT | CONTEXT_HIGH_FLAGS;
+    | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT | CONTEXT_DEBUG_REGISTERS | CONTEXT_HIGH_FLAGS;
+/// `Dr0`, `Dr1`, `Dr2`, `Dr3`, `Dr6`, `Dr7`.
+const DEBUG_OFFSETS: [usize; 6] = [0x48, 0x50, 0x58, 0x60, 0x68, 0x70];
 const CONTEXT_CS_OFFSET: usize = 0x38;
 const CONTEXT_SS_OFFSET: usize = 0x42;
 
@@ -22,6 +24,8 @@ pub(crate) struct RestoreImage {
     pub ss: u16,
     pub registers: [u64; 17],
     pub floating: Option<[u8; 512]>,
+    /// `Dr0`..`Dr3`, `Dr6`, `Dr7` when the record names the debug group.
+    pub debug: Option<[u64; 6]>,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -48,14 +52,13 @@ impl RestoreImage {
 
     pub fn has_integer(&self) -> bool { self.flags & CONTEXT_INTEGER != 0 }
 
-    /// Validate control state before it becomes a user return frame.
+    /// Validate control state before it becomes a user return frame. The
+    /// flags word is not refused: the resume path keeps the kernel-owned bits
+    /// (bit 1, IF, IOPL, NT, VM, VIF, VIP) and takes only the user-modifiable
+    /// ones, as a signal return does.
     /// # C: O(1)
     pub fn validate_user_return(&self, user_cs: u64, user_ss: u64) -> Result<(), Error> {
         if self.cs as u64 != user_cs || self.ss as u64 != user_ss { return Err(Error::Invalid); }
-        // IOPL, NT, VM, VIF and VIP are kernel-owned; bit 1 is architecturally set.
-        if self.rflags & 0x2 == 0 || (self.rflags as u64 & 0x0000_0000_0000_7000) != 0 {
-            return Err(Error::Invalid);
-        }
         Ok(())
     }
 }
@@ -64,7 +67,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<RestoreImage, Error> {
     if bytes.len() != CONTEXT_BYTES { return Err(Error::Invalid); }
     let flags = read_u32(bytes, 0x30)?;
     if flags & CONTEXT_AMD64 != CONTEXT_AMD64 || flags & CONTEXT_CONTROL == 0 { return Err(Error::Invalid); }
-    if flags & (CONTEXT_XSTATE | CONTEXT_DEBUG_REGISTERS) != 0 { return Err(Error::Unsupported); }
+    if flags & CONTEXT_XSTATE != 0 { return Err(Error::Unsupported); }
     if flags & !CONTEXT_SUPPORTED != 0 { return Err(Error::Invalid); }
     let offsets = [0x78, 0x80, 0x88, 0x90, 0x98, 0xa0, 0xa8, 0xb0, 0xb8,
         0xc0, 0xc8, 0xd0, 0xd8, 0xe0, 0xe8, 0xf0, 0xf8];
@@ -75,9 +78,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<RestoreImage, Error> {
         image.copy_from_slice(bytes.get(0x100..0x300).ok_or(Error::Invalid)?);
         Some(image)
     } else { None };
+    let debug = if flags & CONTEXT_DEBUG_REGISTERS != 0 {
+        let mut values = [0u64; 6];
+        for (slot, offset) in values.iter_mut().zip(DEBUG_OFFSETS) { *slot = read_u64(bytes, offset)?; }
+        Some(values)
+    } else { None };
     Ok(RestoreImage { flags, rflags: read_u32(bytes, 0x44)?,
         cs: read_u16(bytes, CONTEXT_CS_OFFSET)?, ss: read_u16(bytes, CONTEXT_SS_OFFSET)?,
-        registers, floating })
+        registers, floating, debug })
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, Error> {
@@ -128,25 +136,38 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unowned_debug_and_xstate_components() {
-        for unsupported in [CONTEXT_DEBUG_REGISTERS, CONTEXT_XSTATE] {
-            let mut bytes = full();
-            let flags = CONTEXT_AMD64 | CONTEXT_CONTROL | unsupported;
-            bytes[0x30..0x34].copy_from_slice(&flags.to_le_bytes());
-            assert_eq!(decode(&bytes), Err(Error::Unsupported));
-        }
+    fn rejects_unowned_xstate_component() {
+        let mut bytes = full();
+        bytes[0x30..0x34].copy_from_slice(&(CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_XSTATE).to_le_bytes());
+        assert_eq!(decode(&bytes), Err(Error::Unsupported));
+    }
+
+    /// The debug group is carried, `Dr0`..`Dr3`, `Dr6`, `Dr7` from 0x48.
+    #[test]
+    fn carries_the_debug_group_only_when_named() {
+        let mut bytes = full();
+        for (index, offset) in DEBUG_OFFSETS.into_iter().enumerate() { bytes[offset..offset + 8].copy_from_slice(&(index as u64 + 0x10).to_le_bytes()); }
+        assert_eq!(decode(&bytes).unwrap().debug, None);
+        bytes[0x30..0x34].copy_from_slice(&(CONTEXT_AMD64 | CONTEXT_CONTROL | CONTEXT_DEBUG_REGISTERS).to_le_bytes());
+        assert_eq!(decode(&bytes).unwrap().debug, Some([0x10, 0x11, 0x12, 0x13, 0x14, 0x15]));
     }
 
     #[test]
-    fn accepts_only_native_user_segments_and_safe_flags() {
+    fn accepts_only_native_user_segments_and_any_flags_word() {
         let image = decode(&full()).unwrap();
         assert!(image.validate_user_return(0x4b, 0x43).is_ok());
         let mut bad = full();
         bad[CONTEXT_CS_OFFSET..CONTEXT_CS_OFFSET + 2].copy_from_slice(&0x23u16.to_le_bytes());
         assert_eq!(decode(&bad).unwrap().validate_user_return(0x4b, 0x43), Err(Error::Invalid));
-        let mut bad = full();
-        bad[0x44..0x48].copy_from_slice(&0x3202u32.to_le_bytes());
-        assert_eq!(decode(&bad).unwrap().validate_user_return(0x4b, 0x43), Err(Error::Invalid));
+        // IOPL set, bit 1 clear, or only IF: the resume path sanitises the
+        // word (keeps the kernel-owned bits) instead of refusing the record.
+        for rflags in [0x3202u32, 0x200, 0x0] {
+            let mut word = full();
+            word[0x44..0x48].copy_from_slice(&rflags.to_le_bytes());
+            assert_eq!(decode(&word).unwrap().validate_user_return(0x4b, 0x43), Ok(()));
+            let resumed = hal::uregs::x86_64::sigreturn_eflags(0x202, u64::from(rflags));
+            assert_eq!(resumed & 0x3202, 0x202, "bit 1 and IF kept, IOPL never taken");
+        }
     }
 
     #[test]

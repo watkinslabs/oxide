@@ -70,6 +70,13 @@ fn restore_context(current: &sched::Task, target: u64, test_alert: bool) -> u64 
         }
         let frame = hal_x86_64::current_pt_regs();
         if frame.is_null() { return STATUS_INVALID_PARAMETER; }
+        // The debug group is a set of the thread's own debug registers,
+        // refused before any other register changes.
+        if let Some(debug) = image.debug {
+            if sched::debugreg::x86::set_context_values(current, &debug).is_err() { return STATUS_INVALID_PARAMETER; }
+            // SAFETY: `current` is the task running this system service.
+            unsafe { sched::debugreg::x86::install_current(current) };
+        }
         // SAFETY: the active syscall frame and current task FPU image are
         // single-owner state while this task executes the native syscall.
         let regs = unsafe { &mut *frame };
