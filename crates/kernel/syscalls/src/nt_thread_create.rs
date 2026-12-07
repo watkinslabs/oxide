@@ -92,7 +92,7 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
     if runtime.is_none() { return Err(STATUS_INVALID_PARAMETER); }
     if crate::nt_native_thread::factory(cur).is_some() {
         let (status, published) = crate::nt_native_thread::begin(cur, a.handle, a.start, a.parameter, stack_size, suspended,
-            abi::granted_access(a.desired_access), false, abi::bypasses_process_freeze(a.flags));
+            abi::granted_access(a.desired_access), false, a.flags);
         return if status == abi::STATUS_SUCCESS { Ok(published) } else { Err(status) };
     }
     // SAFETY: the running NT task owns this address-space slot;

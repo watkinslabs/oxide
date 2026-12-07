@@ -25,6 +25,13 @@ pub(super) fn prepare(task: &Task, creator: u64, generation: u64, output: u64) -
         Err(_) => { let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); return abi::NO_MEMORY; }
     };
     let rollback = || { let _ = elf_load::process_env::unmap_thread_teb(teb, &mm); let _ = elf_load::nt_unmap::unmap_range(&mm, stack, request.stack_size as usize); };
+    // The loader flags the creation asks for, as the direct path sets them.
+    let loader = crate::nt_thread_create_args::teb_loader_flags(request.create_flags);
+    if loader != 0 {
+        let at = teb.as_u64() + crate::nt_thread_create_args::TEB_SAME_FLAGS_OFFSET;
+        let word = uaccess::get_user_u16(at).map(|old| old | loader);
+        if word.and_then(|word| uaccess::copy_to_user(at, &word.to_le_bytes())).is_err() { rollback(); return abi::NO_MEMORY; }
+    }
     // Prepared: TEB, PEB, then the native start and parameter of a system thread (zero otherwise).
     let (native_start, native_parameter) = if request.system { (request.start, request.parameter) } else { (0, 0) };
     let words = [teb.as_u64(), parent.nt_peb(), native_start, native_parameter];
@@ -56,7 +63,7 @@ pub(super) fn publish(parent: &Task) -> u64 {
     }
     drop(state);
     // Before publication: the thread may freeze its own process at once.
-    if request.bypass_freeze { child.nt_thread_info.bypass_process_suspend(); }
+    if crate::nt_thread_create_args::bypasses_process_freeze(request.create_flags) { child.nt_thread_info.bypass_process_suspend(); }
     let table = parent.thread_group.nt_handles();
     match crate::nt_thread_lifecycle::publish(&child, &table, request.access, request.suspended,
         |handle| if request.output == 0 {
