@@ -164,7 +164,7 @@ impl Task {
             },
             task_work: crate::task_work::Queue::new(),
             security: TaskSecurity {
-                landlock_domain: Spinlock::new(None),
+                landlock_domain: super::super::rcu_owner::RcuOwner::new(None),
                 // A thread with no address space has never run user code and
                 // carries the kernel's own label; a user task starts in the
                 // policy's init domain until an execve transitions it. `62§5`.
@@ -293,7 +293,7 @@ impl Task {
             park_site: crate::park_site::ParkSite::new(),
             hung_last_switch_count: AtomicU64::new(0),
             hung_last_switch_ns: AtomicU64::new(0),
-            namespaces:      Spinlock::new(Some(TaskNamespaces::initial())),
+            namespaces:      super::super::rcu_owner::RcuOwner::new(Some(TaskNamespaces::initial())),
             traced_by:       AtomicU32::new(0),
             ptrace_options:  AtomicU32::new(0),
             ptrace_eventmsg: AtomicU64::new(0),
