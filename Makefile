@@ -78,9 +78,21 @@ TRIM_ROOTFS_CACHE  = $(XTASK) gc --keep 1000000 --cache-keep $(ROOTFS_CACHE_KEEP
         smoke-hostshare smoke-hostshare-x86 smoke-hostshare-arm smoke-windows-notepad-x86 windows-notepad-acceptance-x86 winetest-x86 windows-nt-transition-test \
         smoke-ping smoke-ping-x86 smoke-ping-arm smoke-network-native-pci-x86 \
         stack-gate-baseline-x86 stack-gate-baseline-arm stack-report \
+        build-cache-status build-cache-seed build-cache-gc build-cache-gc-apply build-cache-selftest \
         clean clean-builds help
 
 all: build
+
+build-cache-status:
+	./tools/lane-cache.sh status
+build-cache-seed:
+	./tools/lane-cache.sh seed-host
+build-cache-gc:
+	./tools/lane-cache.sh gc
+build-cache-gc-apply:
+	./tools/lane-cache.sh gc-apply
+build-cache-selftest:
+	./tools/lane-cache-selftest.sh
 
 # Compile the C module ABI assertions which pair with the Rust mirror tests.
 kpi-layout:

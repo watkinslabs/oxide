@@ -5,19 +5,50 @@
 set -euo pipefail
 
 repo="${OXIDE_LANE_SOURCE:-$(git rev-parse --show-toplevel)}"
+lane="${OXIDE_LANE_ID:-$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null || printf 'detached-%s' "$(git -C "$repo" rev-parse --short=12 HEAD)")}"
+case "$lane" in
+    ''|.|..|*[!A-Za-z0-9._-]*) echo "lane-cargo: unsafe lane name: $lane" >&2; exit 2 ;;
+esac
+state="${OXIDE_BUILD_CACHE_DIR:-$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/oxide-build-cache}"
+mkdir -p "$state/locks" "$state/sccache"
+state="$(realpath "$state")"
+exec 8>"$state/locks/lane-$lane.lock"
+flock -s 8
+
+auto_target=0
 if [ -n "${CARGO_TARGET_DIR:-}" ]; then
     target="$CARGO_TARGET_DIR"
 else
-    lane="${OXIDE_LANE_ID:-$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null || printf 'detached-%s' "$(git -C "$repo" rev-parse --short=12 HEAD)")}"
-    case "$lane" in
-        ''|.|..|*[!A-Za-z0-9._-]*) echo "lane-cargo: unsafe lane name: $lane" >&2; exit 2 ;;
-    esac
     class="${OXIDE_BUILD_CLASS:-host}"
     case "$class" in
         ''|.|..|*[!A-Za-z0-9._-]*) echo "lane-cargo: unsafe build class: $class" >&2; exit 2 ;;
     esac
-    common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)"
-    target="$common/oxide-build-cache/lanes/$lane/$class"
+    target="$state/lanes/$lane/$class"
+    auto_target=1
+fi
+
+if [ "${1:-}" = __oxide-target-path ]; then
+    printf '%s\n' "$target"
+    exit 0
+fi
+
+if [ "$auto_target" = 1 ] && [ ! -d "$target" ]; then
+    exec 7>"$state/locks/init-$lane-$class.lock"
+    flock 7
+    if [ ! -d "$target" ]; then
+        mkdir -p "$(dirname "$target")"
+        if [ -d "$state/seeds/$class" ]; then
+            init="$target.init-$$"
+            if ! cp -a --reflink=always "$state/seeds/$class" "$init"; then
+                rm -rf -- "$init"
+                echo "lane-cargo: failed to clone immutable $class seed" >&2
+                exit 1
+            fi
+            mv "$init" "$target"
+        else
+            mkdir -p "$target"
+        fi
+    fi
 fi
 mkdir -p "$target"
 target="$(realpath "$target")"
@@ -32,10 +63,6 @@ if ! command -v bwrap >/dev/null 2>&1; then
     echo "lane-cargo: bwrap unavailable; using host paths (correct, cache reuse reduced)" >&2
     exec cargo "$@"
 fi
-
-state="${OXIDE_BUILD_CACHE_DIR:-$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/oxide-build-cache}"
-mkdir -p "$state/sccache"
-state="$(realpath "$state")"
 
 args=(
     --die-with-parent
