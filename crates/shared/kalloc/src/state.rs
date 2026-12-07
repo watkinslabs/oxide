@@ -55,10 +55,7 @@ impl AllocState {
 /// `init` once at boot before any allocation.
 pub struct KAlloc {
     pub(crate) inner: Spinlock<AllocState, KMalloc>,
-    pub(crate) magazines: sizeclass::Magazines,
     initialized: AtomicBool,
-    #[cfg(test)]
-    pub(crate) class_slow_ops: AtomicU64,
     pub(crate) grow_hook: AtomicU64,
     /// Arch IRQ save-and-disable hook (`fn() -> u64`, returns the prior flags).
     /// `0` = not installed → no-op (early boot runs IRQ-off already).
@@ -117,10 +114,7 @@ impl KAlloc {
     pub const fn new() -> Self {
         Self {
             inner: Spinlock::new(AllocState::new()),
-            magazines: sizeclass::Magazines::new(),
             initialized: AtomicBool::new(false),
-            #[cfg(test)]
-            class_slow_ops: AtomicU64::new(0),
             grow_hook: AtomicU64::new(GROW_HOOK_NONE),
             irq_save: AtomicU64::new(0),
             irq_restore: AtomicU64::new(0),
@@ -192,11 +186,6 @@ impl KAlloc {
         let cpu = current() as usize;
         assert!(cpu < MAX_CPUS, "kalloc context cpu out of range");
         cpu
-    }
-
-    #[cfg(test)]
-    pub(crate) fn note_class_slow_op(&self) {
-        self.class_slow_ops.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Set up the allocator over `[start, start + size)`.

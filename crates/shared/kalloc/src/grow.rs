@@ -146,19 +146,7 @@ impl KAlloc {
     /// free list the classes exist to keep short.
     /// # C: O(F × N) in freed objects F and holes N
     fn shrink_classes_and_alloc(&self, carve_layout: Layout) -> *mut u8 {
-        let cpu = self.context_cpu();
         let mut g = self.inner.lock();
-        // SAFETY: the caller's allocation IRQ guard keeps execution on `cpu`;
-        // moving its cached objects under the global owner precedes coalescing.
-        unsafe { self.magazines.with_local(cpu, |m| {
-            for i in 0..sizeclass::CLASS_SIZES.len() {
-                while let Some(p) = m.pop(i, self.slub_debug_poison_enabled()) {
-                    // SAFETY: the local magazine transfers this free class-i
-                    // object to the global class list under its owning lock.
-                    g.classes.push(i, p.as_ptr(), self.slub_debug_poison_enabled());
-                }
-            }
-        }) };
         if !Self::drain_classes(&mut g) { return ptr::null_mut(); }
         match g.holes.alloc(carve_layout) {
             Some(p) => {
@@ -170,7 +158,7 @@ impl KAlloc {
         }
     }
 
-    /// Return every free object held by the global size classes to the hole list, so
+    /// Return every free object held by the size classes to the hole list, so
     /// coalescing can rebuild the large contiguous holes a big request needs.
     /// Linux does the equivalent under memory pressure (`kmem_cache_shrink`,
     /// `discard_slab`); without it a cache that once served many small objects

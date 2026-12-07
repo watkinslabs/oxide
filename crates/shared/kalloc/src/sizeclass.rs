@@ -23,9 +23,7 @@
 // block is individually known to the hole list.
 
 use core::alloc::Layout;
-use core::cell::UnsafeCell;
 use core::ptr::NonNull;
-use sync::MAX_CPUS;
 
 const POISON_FREE: u8 = 0x6b;
 
@@ -75,11 +73,6 @@ pub const SLAB_BYTES: usize = 32 * 1024;
 /// still makes progress instead of reporting OOM with free space available.
 pub const SLAB_FALLBACK_BYTES: [usize; 3] = [SLAB_BYTES, 4096, 0];
 
-/// Objects retained per CPU and size class before a batched global flush.
-pub const MAG_SIZE: usize = 32;
-/// Objects moved per full-magazine flush. Keeping half local avoids thrash.
-pub const MAG_FLUSH: usize = MAG_SIZE / 2;
-
 /// Class serving `layout`, or `None` to leave it to the hole list. The SINGLE
 /// routing predicate: `dealloc` re-evaluates it on the same `Layout` Rust
 /// guarantees it is given, so an object can never be pushed to a class it was
@@ -109,65 +102,6 @@ pub fn class_index(_layout: Layout) -> Option<usize> { None }
 /// too), so the lists cost no side storage.
 pub struct SizeClasses {
     heads: [*mut u8; CLASS_SIZES.len()],
-}
-
-/// One CPU's bounded size-class freelists. IRQ-off keeps its owner on this CPU.
-pub struct MagazineClasses {
-    classes: SizeClasses,
-    lens: [u8; CLASS_SIZES.len()],
-}
-
-impl MagazineClasses {
-    const fn new() -> Self {
-        Self { classes: SizeClasses::new(), lens: [0; CLASS_SIZES.len()] }
-    }
-
-    /// Pop one local object. # C: O(1)
-    pub fn pop(&mut self, i: usize, poison: bool) -> Option<NonNull<u8>> {
-        let p = self.classes.pop(i, poison)?;
-        self.lens[i] -= 1;
-        Some(p)
-    }
-
-    /// Retain one local object, returning it unchanged when full. # C: O(1)
-    /// # SAFETY: `p` is a free object carved for class `i`.
-    pub unsafe fn push(&mut self, i: usize, p: *mut u8, poison: bool) -> Result<(), *mut u8> {
-        if self.lens[i] as usize == MAG_SIZE { return Err(p); }
-        // SAFETY: caller transfers one class-i free object to this magazine.
-        unsafe { self.classes.push(i, p, poison); }
-        self.lens[i] += 1;
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn len(&self, i: usize) -> usize { self.lens[i] as usize }
-}
-
-#[repr(C, align(64))]
-struct CpuMagazine(UnsafeCell<MagazineClasses>);
-
-/// Runtime-indexed per-CPU magazines for the boot-installed CPU-id hook.
-pub struct Magazines {
-    slots: [CpuMagazine; MAX_CPUS],
-}
-
-// SAFETY: callers access only the current CPU's slot with IRQs disabled; that
-// excludes migration and same-CPU interrupt re-entry for the complete borrow.
-unsafe impl Sync for Magazines {}
-
-impl Magazines {
-    /// Construct empty per-CPU magazines. # C: O(MAX_CPUS)
-    pub const fn new() -> Self {
-        Self { slots: [const { CpuMagazine(UnsafeCell::new(MagazineClasses::new())) }; MAX_CPUS] }
-    }
-
-    /// Borrow the current CPU's magazine while the caller keeps IRQs off.
-    /// # SAFETY: `cpu` is the current stable CPU and IRQs remain disabled.
-    pub unsafe fn with_local<R>(&self, cpu: usize, f: impl FnOnce(&mut MagazineClasses) -> R) -> R {
-        debug_assert!(cpu < MAX_CPUS);
-        // SAFETY: caller guarantees this CPU is the slot's exclusive accessor.
-        f(unsafe { &mut *self.slots[cpu].0.get() })
-    }
 }
 
 // SAFETY: every `heads` pointer addresses a block this allocator owns and is
