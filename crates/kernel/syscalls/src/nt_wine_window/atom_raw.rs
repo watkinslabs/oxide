@@ -32,6 +32,19 @@ pub(crate) const fn name_fit(available: usize, maximum_units: usize) -> Option<u
     Some(if available > maximum_units - 1 { maximum_units - 1 } else { available })
 }
 
+/// Where an atom-name query writes. The atom-name call names a counted string
+/// whose capacity field bounds the write; the clipboard-format call passes the
+/// destination buffer itself, and its character count becomes the byte
+/// capacity of the string built from it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NameTarget { CountedString(u64), Buffer { buffer: u64, capacity_bytes: u16 } }
+
+/// Clipboard-format name target: the count truncates to the 16-bit capacity
+/// field it is stored in. # C: O(1)
+pub(crate) const fn format_name_target(buffer: u64, maxlen: i32) -> NameTarget {
+    NameTarget::Buffer { buffer, capacity_bytes: maxlen as u16 }
+}
+
 #[cfg(target_os = "oxide-kernel")]
 #[path = "atom_raw/kernel.rs"]
 pub(crate) mod kernel;

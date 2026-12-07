@@ -1,6 +1,10 @@
 //! Read-only canonical identity snapshots for client ABI publication.
 use super::*;
 
+/// Selected-object query kind naming the bitmap surface.
+const TYPE_SURFACE: u32 = 0x05_0000;
+const TYPE_PALETTE: u32 = 0x08_0000;
+
 /// Widest record an object query answers: a DIBSECTION.
 pub const OBJECT_QUERY_BYTES: usize = bitmap::DIBSECTION_BYTES;
 
@@ -17,13 +21,28 @@ impl ObjectQuery {
 
 impl GdiManager {
     /// Object query dispatched by the handle's kind: a bitmap answers its
-    /// BITMAP or DIBSECTION record, every other kind the font owner's.
+    /// BITMAP or DIBSECTION record, a brush its LOGBRUSH, a pen its LOGPEN or
+    /// EXTLOGPEN, a palette its entry count, a font its LOGFONTW. Kinds with
+    /// no record (DCs, regions) answer nothing.
     /// # C: O(objects)
     pub fn query_object(&self, handle: u32, count: i32, has_buffer: bool) -> Result<ObjectQuery, GdiError> {
         if handle == DEFAULT_BITMAP_HANDLE || self.bitmaps.iter().any(|(id, _)| *id == handle) {
             return self.query_bitmap(handle, count, has_buffer);
         }
+        if self.is_brush(handle) { return self.query_brush(handle, count, has_buffer); }
+        if self.is_pen(handle) { return self.query_pen(handle, count, has_buffer); }
+        if self.palette_count(handle).is_some() { return self.query_palette(handle, count, has_buffer); }
         self.query_font(handle, count, has_buffer)
+    }
+
+    /// A palette's record is its 16-bit entry count. # C: O(palettes)
+    pub fn query_palette(&self, handle: u32, count: i32, has_buffer: bool) -> Result<ObjectQuery, GdiError> {
+        const WORD_BYTES: usize = 2;
+        let entries = self.palette_count(handle).ok_or(GdiError::NoSuchObject)?;
+        let mut query = ObjectQuery::empty();
+        query.bytes[..WORD_BYTES].copy_from_slice(&(entries as u16).to_le_bytes());
+        query.count = if !has_buffer || count < 0 { WORD_BYTES } else { (count as usize).min(WORD_BYTES) };
+        Ok(query)
     }
 
     /// Read selected identity using internal GDI type bits, never public OBJ indices.
@@ -34,7 +53,11 @@ impl GdiManager {
         match kind {
             TYPE_FONT => Some(state.font.unwrap_or(DEFAULT_DC_FONT_HANDLE)),
             TYPE_BRUSH => state.brush.or_else(|| self.stock_object(0).map(|stock| stock.handle)),
-            TYPE_PEN => Some(state.pen),
+            TYPE_PEN | TYPE_EXTPEN => Some(state.pen),
+            TYPE_PALETTE => Some(state.palette.unwrap_or(DEFAULT_PALETTE_HANDLE)),
+            // The surface type names the selected bitmap; a memory DC starts
+            // with the stock one-pixel bitmap.
+            TYPE_SURFACE => state.bitmap.or((DcKind::of_handle(dc) == Some(DcKind::Memory)).then_some(DEFAULT_BITMAP_HANDLE)),
             _ => None,
         }
     }

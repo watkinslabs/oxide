@@ -38,6 +38,9 @@ pub(crate) enum Call {
     RoundRect { dc: u32, bounds: Bounds, ellipse: (i32, i32) },
     PolyDraw { dc: u32, points: u64, types: u64, count: u32 },
     PolyPolyDraw { dc: u32, points: u64, counts: u64, runs: u32, function: u32 },
+    /// The region-building form takes no device context: its first argument
+    /// is the polygon fill mode and it answers a region handle.
+    PolygonRegion { mode: i32, points: u64, counts: u64, runs: u32 },
 }
 
 /// # C: O(N_family_ordinals)
@@ -68,6 +71,11 @@ pub(crate) fn decode(ordinal: u64, args: &[u64]) -> Option<Call> {
         POLY_POLY_DRAW => {
             let runs = *args.get(3)?;
             if runs > MAX_POINTS { return None; }
+            let function = *args.get(4)? as u32;
+            if function == ipc::win32_gdi::POLY_POLYGON_RGN {
+                return Some(Call::PolygonRegion { mode: *args.first()? as u32 as i32, points: *args.get(1)?,
+                    counts: *args.get(2)?, runs: runs as u32 });
+            }
             Call::PolyPolyDraw { dc: dc(0)?, points: *args.get(1)?, counts: *args.get(2)?,
                 runs: runs as u32, function: *args.get(4)? as u32 }
         }

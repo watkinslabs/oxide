@@ -151,7 +151,7 @@ fn create_dib_brush(data: u64, usage: u32) -> u64 {
     let stored = crate::nt_gdi::with_gdi(|state| state.put_dib_rows(handle, &info.header, &info.table, info.masks,
         &source, 0, info.header.height.unsigned_abs()));
     if stored.is_err() { let _ = crate::nt_gdi::delete_paint_dc_current(handle); return 0; }
-    let brush = crate::nt_gdi::create_pattern_brush_for_current(handle).unwrap_or(0);
+    let brush = crate::nt_gdi::create_dib_pattern_brush_for_current(handle, data).unwrap_or(0);
     let _ = crate::nt_gdi::delete_paint_dc_current(handle);
     u64::from(brush)
 }

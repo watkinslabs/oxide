@@ -45,3 +45,13 @@ fn a_name_longer_than_the_buffer_is_truncated_to_leave_room_for_the_terminator()
 fn the_integral_boundary_matches_the_first_string_atom() {
     assert_eq!(MAXINTATOM, 0xc000);
 }
+
+#[test]
+fn a_clipboard_format_name_writes_the_passed_buffer_bounded_by_its_count_as_bytes() {
+    // The buffer argument is the destination itself, never a counted string to read.
+    assert_eq!(format_name_target(0x7fff_0000_1000, 256), NameTarget::Buffer { buffer: 0x7fff_0000_1000, capacity_bytes: 256 });
+    // The character count is stored in a byte-sized capacity: 256 units allow 127 name units.
+    let NameTarget::Buffer { capacity_bytes, .. } = format_name_target(1, 256) else { panic!() };
+    assert_eq!(name_fit(200, capacity_bytes as usize / 2), Some(127));
+    assert_eq!(format_name_target(1, 0x1_0005), NameTarget::Buffer { buffer: 1, capacity_bytes: 5 });
+}

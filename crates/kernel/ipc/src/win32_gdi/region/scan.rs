@@ -58,6 +58,9 @@ fn insert<T>(out: &mut Vec<T>, index: usize, value: T) -> Result<(), GdiError> {
 fn build_edge_table(points: &[Point], counts: &[usize]) -> Result<EdgeTable, GdiError> {
     let mut table = EdgeTable { edges: Vec::new(), buckets: Vec::new(), ymin: i32::MAX, ymax: i32::MIN };
     let mut base = 0usize;
+    // Scanlines the edges span, as the unsigned sum the reference keeps: a
+    // sum that wraps yields an empty table, so the region is empty, not refused.
+    let mut total = 0u32;
     for count in counts {
         let count = *count;
         if base + count > points.len() { return Err(GdiError::InvalidDimensions); }
@@ -71,6 +74,10 @@ fn build_edge_table(points: &[Point], counts: &[usize]) -> Result<EdgeTable, Gdi
             previous = current;
             if bottom.y == top.y { continue; }
             let dy = bottom.y.wrapping_sub(top.y);
+            let Some(sum) = total.checked_add(dy as u32) else {
+                return Ok(EdgeTable { edges: Vec::new(), buckets: Vec::new(), ymin: i32::MAX, ymax: i32::MIN });
+            };
+            total = sum;
             let edge = Edge { ymax: bottom.y - 1, bres: Bres::init(dy, top.x, bottom.x), clockwise };
             let index = table.edges.len();
             push(&mut table.edges, edge)?;

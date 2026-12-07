@@ -273,13 +273,31 @@ B3992 (KI-1872/1890/1900) before/after: `make winetest-x86` WINETEST_MODULES=ntd
 
 Root cause of every crash: the user-APC continuation loaded its saved slots past 0x7f with sign-extended 8-bit displacements, so any APC (QueueUserAPC, I/O completion APCs, ReadFileEx/ReadDirectoryChangesW routines) resumed at a garbage RIP. Fixed in b2c8cab93.
 
-## 11
+## 12
 
-B3995 (KI-1386, KI-1910..1913) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, two boots, 2026-12-06; before = B3994 boot 2. Both boots halted on a kernel PMM double free while kernel32:virtual ran (KI-1923), so the run produced no report and kernel32:virtual/volume have no result. Logs `/home/nd/oxide/lane-scratch/B3995/share1/out/logs` (boot 1), `/home/nd/oxide/lane-scratch/B3995/run/share/out/logs` (boot 2, includes 9bfeb6c10).
+B3996 (KI-1876) before/after: `make winetest-x86`, 2026-12-06; before = WINETEST_MODULES=gdi32,user32 on the branch base (first full gdi32/user32 measurement: 14/14 and 24/24 units), after = gdi32,user32,ole32 at 81d953495 (dcba7809c + b31d680d5). Logs `/home/nd/oxide/lane-scratch/B3996/{before,after}/share/out/logs`. Two boots. 2da93efff (bitmap selection sets the visible rectangle, which clamps the read-back bounds to 1x1 in the after run: `Got (98,98)-(1,1)`) is hosted-tested only, not in either boot. Units not listed: failed count and exit unchanged.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| gdi32:pen | 676 / 0xff | 69 / 0x45 | LOGPEN/EXTLOGPEN records, extended pen type |
+| gdi32:bitmap | 33539 / crash | 26815 / crash | selected-surface query; crash KI-1928 |
+| gdi32:brush | 591 / 0xff | 513 / 0xff | LOGBRUSH records; pattern pixels KI-1928 |
+| gdi32:clipping | 16 / 0x12 | 6 / 0x08 | polygon regions; desktop parent KI-1924, xform KI-0494 |
+| gdi32:dc | 1102 / 0xff | 1097 / 0xff | line bounds (left/top now correct; right/bottom need 2da93efff); KI-1922, KI-1925, KI-1926 |
+| gdi32:dib | 221 / crash | 209 / crash | KI-1928 |
+| gdi32:gdiobj | 9 / assert at 255 | 21 / ran to end | GetObject/GetCurrentObject; rest is the handle table's Object pointer, always NULL by design |
+| user32:class | 329 / crash 0xc0000008 | 187 / timeout (child processes ran) | clipboard-format-name buffer; KI-1927 |
+| user32:clipboard | 142 / 0x85 | 141 / 0x84 | KI-1924 |
+| user32:msg | 566 / timeout | 582 / timeout | timeout point moved |
+| ole32 (before = F1687 run) | clipboard 8, compobj 12 crash, dragdrop 56 | 6, 4, 0 | other lanes' changes included; not attributed |
+
+## 13
+
+B3995 (KI-1386, KI-1910..1913, KI-1923) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3994 boot 2. Boots 1 and 2 halted on a PMM double free during kernel32:virtual (KI-1923, a pagefile view outliving its section); one debug-pmm evidence boot named it; the final run (93355ac7c) completed with no kernel fault. Logs `/home/nd/oxide/lane-scratch/B3995/run/oxide/logs` (final), `share1`, `share2`, `evidence` beside it.
 
 | Unit | Before failed / exit | After failed / exit | Row |
 |---|---|---|---|
-| ntdll:virtual | 3 / crash at the placeholder memset | 739 / crash after virtual.c:2831; placeholder block (reserve, replace, preserve, split, coalesce) passes except MemoryRegionInformation (684-702) and 722 | KI-1912 |
-| kernel32:heap | 0 / exit 0 at heap.c:1655 | 9 / completes (300928 checks); kernel-half write now an access violation | KI-1913 |
-| kernel32:virtual | 3088 / crash at virtual.c:431 | no log: kernel panic (PMM double free) during the unit | KI-1910, KI-1911, KI-1386, KI-1923 |
+| ntdll:virtual | 3 / crash at the placeholder memset | 739 / crash after virtual.c:2831; placeholder block passes except MemoryRegionInformation (684-702) and 722; rest are stack-commit and cross-process checks now reached | KI-1912 |
+| kernel32:virtual | 3088 / crash at virtual.c:431 | 1569 / crash after virtual.c:4833; 417-431, 3936, 4272, 4279 and shared_memory_ro (4565/4567) pass; left: 4320/4326 write-copy on read-only views (KI-1919), 4346/4355 commit on anonymous views, cross-process (KI-1914) | KI-1910, KI-1911, KI-1386 |
+| kernel32:heap | 0 / exit 0 at heap.c:1655 | 9 / completes (300928 checks) | KI-1913 |
 | kernel32:fiber | 0 / pass | 0 / pass | - |
