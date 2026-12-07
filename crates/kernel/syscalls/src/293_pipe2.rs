@@ -61,8 +61,11 @@ pub fn sys_pipe2(args: &SyscallArgs) -> i64 {
     let mut w_oflags = OpenFlags::O_WRONLY;
     if (flags & O_NONBLOCK) != 0 { r_oflags |= OpenFlags::O_NONBLOCK; w_oflags |= OpenFlags::O_NONBLOCK; }
     if (flags & O_DIRECT) != 0 { w_oflags |= OpenFlags::O_DIRECT; }
-    let r_file = File::new_anonymous(inode.clone(), dentry.clone(), r_oflags, file_cred.clone());
+    // Linux `create_pipe_files()` builds one pseudo file and clones the other
+    // from it (`alloc_file_pseudo` + `alloc_file_clone`), so path/fops/creds are
+    // resolved once while each endpoint remains a distinct open description.
     let w_file = File::new_anonymous(inode, dentry, w_oflags, file_cred);
+    let r_file = File::clone_anonymous(&w_file, r_oflags);
     let reserve_flags = OpenFlags::from_bits_retain(flags & O_CLOEXEC);
     let r_fd = match fdt.get_unused_fd_flags(reserve_flags, cur.nofile_soft()) {
         Ok(fd) => fd,

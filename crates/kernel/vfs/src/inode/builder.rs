@@ -46,6 +46,7 @@ pub struct InodeBuilder {
     lazy_file_rmap: bool,
     private:      Option<Arc<dyn Any + Send + Sync>>,
     poll_subs:    Option<Arc<PollSubscribers>>,
+    lazy_poll_subs: bool,
     seal_carrier: Option<Arc<dyn SealCarrier>>,
     owner_persist:Option<Arc<dyn OwnerPersist>>,
     link:         Option<Box<[u8]>>,
@@ -67,7 +68,7 @@ impl InodeBuilder {
             ino, mode, i_op, i_fop, sb: Weak::new(), size: 0, blocks: 0, nlink: None, uid: 0, gid: 0,
             projid: 0, flags: 0, rdev: 0, generation: None, fsid: 0, atime: Timespec64::ZERO, mtime: Timespec64::ZERO, ctime: Timespec64::ZERO, btime: None,
             version: 0, mapping: None, file_rmap: None, lazy_file_rmap: false,
-            private: None, poll_subs: None, seal_carrier: None,
+            private: None, poll_subs: None, lazy_poll_subs: false, seal_carrier: None,
             owner_persist: None, link: None, xattrs: None, xattr_account: None,
         }
     }
@@ -101,6 +102,10 @@ impl InodeBuilder {
     pub fn private(mut self, p: Arc<dyn Any + Send + Sync>) -> Self { self.private = Some(p); self }
     pub fn poll_subs(mut self, p: PollSubscribers) -> Self { self.poll_subs = Some(Arc::new(p)); self }
     pub fn poll_subs_arc(mut self, p: Arc<PollSubscribers>) -> Self { self.poll_subs = Some(p); self }
+    /// Advertise a poll source whose queue is allocated only when a consumer
+    /// first asks to subscribe. Event sites can still probe it without
+    /// allocating. # C: O(1)
+    pub fn lazy_poll_subs(mut self) -> Self { self.lazy_poll_subs = true; self }
     pub fn seal_carrier(mut self, c: Arc<dyn SealCarrier>) -> Self { self.seal_carrier = Some(c); self }
     /// Install a backend chown write-through ([`OwnerPersist`]) — a synthesized
     /// inode (cgroupfs) uses it so `chown(2)` persists to the backing store. # C: O(1)
@@ -167,7 +172,8 @@ impl InodeBuilder {
             i_fop: self.i_fop,
             i_private: self.private.unwrap_or_else(|| Arc::new(())),
             i_crypt_info: Spinlock::new(None),
-            poll_subs: self.poll_subs,
+            pollable: self.lazy_poll_subs || self.poll_subs.is_some(),
+            poll_subs: crate::lazy_arc::LazyArc::new(self.poll_subs),
             seal_carrier: self.seal_carrier,
             owner_persist: self.owner_persist,
             i_link: self.link,

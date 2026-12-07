@@ -36,6 +36,19 @@ impl<T> LazyArc<T> {
         // SAFETY: the increment above transferred one strong reference here.
         unsafe { Arc::from_raw(raw) }
     }
+
+    /// Borrow the published owner without creating it. The slot's retained
+    /// strong reference outlives this shared borrow. # C: O(1)
+    pub(crate) fn get(&self) -> Option<&T> {
+        let raw = self.owner.load(Ordering::Acquire);
+        if raw.is_null() {
+            None
+        } else {
+            // SAFETY: publication installs one retained Arc reference which is
+            // released only by `LazyArc::drop`; `&self` keeps the slot alive.
+            Some(unsafe { &*raw })
+        }
+    }
 }
 
 impl<T> Drop for LazyArc<T> {

@@ -39,7 +39,6 @@ unsafe impl GlobalAlloc for CountingAllocator {
         unsafe { System.dealloc(ptr, layout); }
     }
 }
-
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
@@ -138,7 +137,6 @@ fn invalid_flags_precede_current_and_copyout() {
     assert_eq!(out, [-1, -1]);
     reset();
 }
-
 #[test]
 fn pipe_zero_flags_installs_read_and_write_ends_after_copyout() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -159,6 +157,11 @@ fn pipe_zero_flags_installs_read_and_write_ends_after_copyout() {
     let first_rmap = rf.inode().file_rmap();
     let second_rmap = rf.inode().file_rmap();
     assert!(Arc::ptr_eq(&first_rmap, &second_rmap), "lazy rmap has one owner");
+    assert!(rf.inode().poll_subscribers().is_none(), "unwatched pipe has no poll allocation");
+    let first_poll = rf.poll_subscribers().expect("pipe is pollable");
+    let second_poll = wf.poll_subscribers().expect("both endpoints share the poll source");
+    assert!(Arc::ptr_eq(&first_poll, &second_poll), "lazy poll source has one owner");
+    assert!(rf.inode().poll_subscribers().is_some(), "subscription lookup publishes the source");
     assert_eq!(wf.write(b"x"), Ok(1));
     let mut b = [0u8; 1];
     assert_eq!(rf.read(&mut b), Ok(1));
@@ -315,7 +318,7 @@ fn pipe_efault_skips_reverse_map_allocation() {
     let measured = measure_allocations(|| pipe2_syscall::sys_pipe2(
         &args(out.as_mut_ptr() as u64, 0)));
     assert_eq!(measured.0, -(Errno::Efault.as_i32() as i64));
-    assert_eq!(measured.1, 7, "pipe metadata allocation count");
+    assert_eq!(measured.1, 6, "pipe metadata allocation count");
     reset();
 }
 
