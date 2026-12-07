@@ -118,7 +118,7 @@ pub use threaded_irq::{request as request_threaded_irq, free as free_threaded_ir
 pub use send::{force_fatal_sig, force_sig_fault, force_sig_pkey_fault, force_sig_info_to_task, send_sig_priv_group,
                send_sig_priv_self, send_sig_self_info, send_signal, SendErr};
 pub use sigpend::{
-    deliverable_signals, deliverable_signals_self, interruptible_work_pending_self,
+    deliverable_signals, deliverable_signals_self, interruptible_work_pending_self, signal_pending_state_self,
     fatal_kill_pending, fatal_kill_pending_self,
     send_signal_self, signal_wake_up,
     wake_if_sleeping, vfork_done,

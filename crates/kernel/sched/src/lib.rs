@@ -267,6 +267,8 @@ pub mod live;
 #[cfg(target_os = "oxide-kernel")] pub mod compat;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))] pub mod cred;
 pub mod hung_task;
+/// The sleeping rwsem a task is parked on, for the hung-task report.
+pub mod rwsem_blocker;
 #[cfg(all(feature = "hosted", not(target_os = "oxide-kernel")))]
 pub mod hosted_test;
 pub mod vfork_completion;

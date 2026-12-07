@@ -1,8 +1,17 @@
 use super::*;
 use super::super::NtSection;
 
+/// Directory listings clone an Arc of every child they visit: a listing in one
+/// test would otherwise hold a sibling test's object past its last handle, so
+/// the namespace tests that assert unlink-on-last-close run one at a time.
+pub(super) fn namespace_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn seeded_namespace_resolves_standard_directories_case_insensitively() {
+    let _ns = namespace_test_lock();
     let object = lookup_directory("\\knowndlls").unwrap();
     assert_eq!(object.kind(), NtObjectType::Directory);
     assert_eq!(directory_path(&object).as_deref(), Some("\\KnownDlls"));
@@ -10,6 +19,7 @@ fn seeded_namespace_resolves_standard_directories_case_insensitively() {
 
 #[test]
 fn root_lists_only_immediate_directory_children() {
+    let _ns = namespace_test_lock();
     let root = lookup_directory("\\").unwrap();
     let entries = directory_entries(&root);
     assert!(entries.iter().any(|(name, kind)| name == "KnownDlls" && kind == "Directory"));
@@ -18,11 +28,13 @@ fn root_lists_only_immediate_directory_children() {
 
 #[test]
 fn unknown_directory_does_not_create_namespace_state() {
+    let _ns = namespace_test_lock();
     assert!(lookup_directory("\\NoSuchDirectory").is_none());
 }
 
 #[test]
 fn a_same_id_foreign_object_is_not_a_namespace_directory() {
+    let _ns = namespace_test_lock();
     let table = super::super::NtHandleTable::new();
     let foreign = table.new_object(NtObjectType::Directory);
     assert!(directory_path(&foreign).is_none());
@@ -30,6 +42,7 @@ fn a_same_id_foreign_object_is_not_a_namespace_directory() {
 
 #[test]
 fn opening_a_seeded_directory_returns_a_queryable_process_handle() {
+    let _ns = namespace_test_lock();
     let table = super::super::NtHandleTable::new();
     let handle = table.open_directory("\\KnownDlls", 1).unwrap();
     let object = table.get(handle, 1).unwrap();
@@ -39,6 +52,7 @@ fn opening_a_seeded_directory_returns_a_queryable_process_handle() {
 
 #[test]
 fn published_object_name_is_canonical_and_unnamed_objects_have_none() {
+    let _ns = namespace_test_lock();
     let named = lookup_directory("\\KnownDlls").unwrap();
     assert_eq!(object_name(&named).as_deref(), Some("\\KnownDlls"));
     let unnamed = NtObject::new(NtObjectType::Event, 9901);
@@ -47,6 +61,7 @@ fn published_object_name_is_canonical_and_unnamed_objects_have_none() {
 
 #[test]
 fn named_event_creation_reuses_identity_and_rejects_type_collision() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\f1450_event";
     let (first, first_state) = create_event(path, false, false);
     let (second, second_state) = create_event(path, true, true);
@@ -65,6 +80,7 @@ fn named_event_creation_reuses_identity_and_rejects_type_collision() {
 
 #[test]
 fn named_semaphore_creation_reuses_identity_and_reports_as_semaphore() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\f1452_semaphore";
     let (first, first_state) = create_semaphore(path, 1, 2);
     let (second, second_state) = create_semaphore(path, 0, 4);
@@ -78,6 +94,7 @@ fn named_semaphore_creation_reuses_identity_and_reports_as_semaphore() {
 
 #[test]
 fn temporary_named_object_name_survives_until_last_handle_closes() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\f1477_temporary_event";
     let (object, state) = create_event(path, false, false);
     assert_eq!(state, NamedObjectState::Created);
@@ -99,6 +116,7 @@ fn temporary_named_object_name_survives_until_last_handle_closes() {
 /// not one handle table's: the two tables here are two processes.
 #[test]
 fn one_process_closing_its_handle_does_not_unlink_an_object_another_still_holds() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\b3613_two_process_event";
     let (object, state) = create_event(path, false, false);
     assert_eq!(state, NamedObjectState::Created);
@@ -122,6 +140,7 @@ fn one_process_closing_its_handle_does_not_unlink_an_object_another_still_holds(
 /// not unlink what another process still holds either.
 #[test]
 fn a_process_exiting_does_not_unlink_an_object_another_process_still_holds() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\b3613_exiting_process_event";
     let (object, _) = create_event(path, false, false);
     make_temporary(&object);
@@ -139,6 +158,7 @@ fn a_process_exiting_does_not_unlink_an_object_another_process_still_holds() {
 
 #[test]
 fn permanent_named_object_survives_final_handle_until_made_temporary() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\f1477_permanent";
     let (object, state) = create_event(path, false, false);
     assert_eq!(state, NamedObjectState::Created);
@@ -163,6 +183,7 @@ fn section_memory(pages: usize) -> crate::nt_object::SectionMemory {
 
 #[test]
 fn named_section_publication_reuses_identity_and_reports_as_section() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\f1453_section";
     let first = NtObject::new_section(9001, NtSection::new(4096, section_memory(1)).unwrap());
     let second = NtObject::new_section(9002, NtSection::new(8192, section_memory(2)).unwrap());
@@ -178,6 +199,7 @@ fn named_section_publication_reuses_identity_and_reports_as_section() {
 
 #[test]
 fn named_mutant_publication_reuses_identity_and_reports_as_mutant() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\f1454_mutant";
     let first = NtObject::new_mutant(9101, None);
     let second = NtObject::new_mutant(9102, None);
@@ -193,6 +215,7 @@ fn named_mutant_publication_reuses_identity_and_reports_as_mutant() {
 
 #[test]
 fn named_timer_publication_reuses_identity_and_reports_as_timer() {
+    let _ns = namespace_test_lock();
     let path = "\\BaseNamedObjects\\f1455_timer";
     let first = NtObject::new_timer(9201, true);
     let second = NtObject::new_timer(9202, false);
@@ -208,6 +231,7 @@ fn named_timer_publication_reuses_identity_and_reports_as_timer() {
 
 #[test]
 fn named_symbolic_link_publication_reuses_identity_and_preserves_target() {
+    let _ns = namespace_test_lock();
     let path = "\\??\\f1456_link";
     let first = NtObject::new_symbolic_link(9301, "\\Device\\HarddiskVolume1".into());
     let second = NtObject::new_symbolic_link(9302, "\\Device\\Other".into());
@@ -224,6 +248,7 @@ fn named_symbolic_link_publication_reuses_identity_and_preserves_target() {
 
 #[test]
 fn symbolic_link_walk_replaces_link_and_retains_suffix_case_insensitively() {
+    let _ns = namespace_test_lock();
     let target = NtObject::new_symbolic_link(9401, "\\Device\\HarddiskVolume1".into());
     let (_link, state) = publish("\\??\\walk_link", target);
     assert_eq!(state, NamedObjectState::Created);
@@ -233,6 +258,7 @@ fn symbolic_link_walk_replaces_link_and_retains_suffix_case_insensitively() {
 
 #[test]
 fn symbolic_link_walk_bounds_cycles_and_long_chains() {
+    let _ns = namespace_test_lock();
     let first = NtObject::new_symbolic_link(9402, "\\??\\walk_b".into());
     let second = NtObject::new_symbolic_link(9403, "\\??\\walk_a".into());
     let walk_a = publish("\\??\\walk_a", first); assert_eq!(walk_a.1, NamedObjectState::Created);
@@ -254,6 +280,7 @@ fn symbolic_link_walk_bounds_cycles_and_long_chains() {
 
 #[test]
 fn symbolic_link_walk_does_not_follow_the_link_when_target_is_not_in_path() {
+    let _ns = namespace_test_lock();
     let link = NtObject::new_symbolic_link(9404, "\\Device\\Target".into());
     let (_link, state) = publish("\\??\\walk_leaf", link); assert_eq!(state, NamedObjectState::Created);
     assert_eq!(resolve_symbolic_links("\\??\\walk_leaf").unwrap(), "\\Device\\Target");
@@ -261,6 +288,7 @@ fn symbolic_link_walk_does_not_follow_the_link_when_target_is_not_in_path() {
 
 #[test]
 fn dos_devices_is_the_root_link_to_the_dos_device_directory() {
+    let _ns = namespace_test_lock();
     assert!(lookup_directory(DOS_DEVICES_LINK).is_none());
     let link = lookup_object(DOS_DEVICES_LINK, NtObjectType::SymbolicLink).unwrap();
     assert_eq!(link.symbolic_link().unwrap().target(), DOS_DEVICES);
@@ -274,6 +302,7 @@ fn dos_devices_is_the_root_link_to_the_dos_device_directory() {
 
 #[test]
 fn parent_resolution_follows_linked_directories_but_not_the_leaf() {
+    let _ns = namespace_test_lock();
     let leaf = NtObject::new_symbolic_link(9601, "\\Device\\Leaf".into());
     assert_eq!(publish("\\??\\parent_leaf", leaf).1, NamedObjectState::Created);
     assert_eq!(resolve_parent_symbolic_links("\\DosDevices\\parent_leaf").unwrap(), "\\??\\parent_leaf");
@@ -284,6 +313,7 @@ fn parent_resolution_follows_linked_directories_but_not_the_leaf() {
 
 #[test]
 fn mount_manager_device_is_reached_through_its_dos_name() {
+    let _ns = namespace_test_lock();
     let device = lookup_object(MOUNT_MANAGER_DEVICE, NtObjectType::Device).unwrap();
     assert_eq!(resolve_symbolic_links("\\??\\mountpointmanager").unwrap(), MOUNT_MANAGER_DEVICE);
     assert_eq!(resolve_symbolic_links("\\DosDevices\\MountPointManager").unwrap(), MOUNT_MANAGER_DEVICE);
@@ -297,6 +327,7 @@ fn mount_manager_device_is_reached_through_its_dos_name() {
 
 #[test]
 fn console_dos_names_reach_the_console_device_names() {
+    let _ns = namespace_test_lock();
     assert!(lookup_object(crate::nt_object::condrv::CONDRV_DEVICE, NtObjectType::Device).is_some());
     assert_eq!(resolve_symbolic_links("\\??\\CONIN$").unwrap(), "\\Device\\ConDrv\\CurrentIn");
     assert_eq!(resolve_symbolic_links("\\??\\conout$").unwrap(), "\\Device\\ConDrv\\CurrentOut");
@@ -310,6 +341,7 @@ fn console_dos_names_reach_the_console_device_names() {
 /// afresh and runs setup again.
 #[test]
 fn boot_event_name_lives_as_long_as_a_handle_to_it() {
+    let _ns = namespace_test_lock();
     let path = "\\KernelObjects\\__wineboot_event";
     let (event, state) = create_event(path, true, false);
     assert_eq!(state, NamedObjectState::Created, "the seeded directory admits the boot event");
@@ -339,6 +371,7 @@ fn boot_event_name_lives_as_long_as_a_handle_to_it() {
 /// device through the link.
 #[test]
 fn permanent_device_link_outlives_its_handle_and_reaches_the_device() {
+    let _ns = namespace_test_lock();
     let device_path = "\\Device\\b3909_hid_pdo";
     let link_path = "\\??\\HID#VID_045E&PID_028E&XI_00#b3909#{6c53d5fd-6480-440f-b618-476750c5e1a6}";
     let table = super::super::NtHandleTable::new();
@@ -366,6 +399,7 @@ mod socket_device;
 /// and goes with that child.
 #[test]
 fn a_named_child_pins_its_temporary_parent_directory() {
+    let _ns = namespace_test_lock();
     let dir_path = "\\BaseNamedObjects\\b3922_private_dir";
     let child_path = "\\BaseNamedObjects\\b3922_private_dir\\child";
     let (dir, state) = publish(dir_path, NtObject::new(NtObjectType::Directory, 9901));
@@ -386,6 +420,7 @@ fn a_named_child_pins_its_temporary_parent_directory() {
 /// object type's own name.
 #[test]
 fn directory_listing_has_no_self_entry_and_names_every_type() {
+    let _ns = namespace_test_lock();
     let root = lookup_directory("\\").unwrap();
     assert!(directory_entries(&root).iter().all(|(name, _)| !name.is_empty()));
     let (_keyed, _) = create_keyed_event("\\BaseNamedObjects\\b3922_keyed");
@@ -398,6 +433,7 @@ fn directory_listing_has_no_self_entry_and_names_every_type() {
 /// them, and one type object per type.
 #[test]
 fn boot_namespace_seeds_the_well_known_devices_and_type_objects() {
+    let _ns = namespace_test_lock();
     let null = lookup_object(NULL_DEVICE, NtObjectType::Device).unwrap();
     assert_eq!(null.unix_device(), Some("/dev/null"));
     assert!(lookup_object(MAILSLOT_DEVICE, NtObjectType::Directory).is_some(), "the mailslot device holds the mailslot names");

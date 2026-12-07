@@ -172,6 +172,7 @@ fn numeric_tgid_reuse_cannot_join_retained_group_identity() {
 
 #[test]
 fn concurrent_leader_and_final_thread_retirement_cannot_lose_leader() {
+    let _guard = registry_test_lock();
     let ns = initial(NamespaceKind::Pid);
     let leader = task(170, &ns, &[75], 75);
     let member = thread(171, &ns, &[76], &leader);
@@ -195,6 +196,7 @@ fn concurrent_leader_and_final_thread_retirement_cannot_lose_leader() {
 
 #[test]
 fn uncommitted_clone_member_cannot_block_group_exit() {
+    let _guard = registry_test_lock();
     let ns = initial(NamespaceKind::Pid);
     let leader = task(180, &ns, &[77], 77);
     let mut failed = Task::new(181, "failed-clone", SchedClass::Normal { weight: 1024 });
@@ -209,6 +211,7 @@ fn uncommitted_clone_member_cannot_block_group_exit() {
 
 #[test]
 fn thread_group_reports_exact_live_singleton_state() {
+    let _guard = registry_test_lock();
     let ns = initial(NamespaceKind::Pid);
     let leader = task(182, &ns, &[78], 78);
     assert!(leader.thread_group.is_single_member());

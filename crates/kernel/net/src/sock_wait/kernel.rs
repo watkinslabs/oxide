@@ -21,6 +21,22 @@ impl SockWaitQueue {
         unsafe { self.inner.prepare_to_wait_interruptible_with_deadline(deadline_ns); }
     }
 
+    /// Lock-coupled publication in `state`: a killable wait ends early only
+    /// for a fatal signal (Linux `TASK_KILLABLE`).
+    /// # SAFETY: as [`Self::prepare_to_wait_interruptible_with_deadline`].
+    /// # C: O(N armed)
+    pub unsafe fn prepare_to_wait_state_with_deadline(&self, deadline_ns: u64, state: sched::WaitState) {
+        // SAFETY: forwards the caller's prepared-wait contract unchanged with
+        // the signal wake mask it selected.
+        unsafe {
+            match state {
+                sched::WaitState::Interruptible => self.inner.prepare_to_wait_interruptible_with_deadline(deadline_ns),
+                sched::WaitState::Killable => self.inner.prepare_to_wait_killable_with_deadline(deadline_ns),
+                sched::WaitState::Uninterruptible => self.inner.prepare_to_wait_with_deadline(deadline_ns),
+            }
+        }
+    }
+
     /// Yield until a wake lands or the published expiry fires — the reference
     /// stack's `schedule_timeout` step.
     /// # SAFETY: caller is at a safe schedule point: no lock held that a waker

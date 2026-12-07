@@ -208,11 +208,11 @@ fn current_transport() -> Option<Arc<dyn sched::nt_object::NtRegistryTransport>>
 
 impl crate::nt_registry_exchange::Stream for KernelStream {
     fn send(&self, bytes: &[u8]) -> Result<usize, Fault> { self.0.write_kernel(bytes).map_err(fault) }
-    fn receive(&self, bytes: &mut [u8]) -> Result<usize, Fault> { self.0.read_kernel(bytes).map_err(fault) }
+    fn receive(&self, bytes: &mut [u8]) -> Result<usize, Fault> { self.0.read_kernel(bytes, crate::nt_registry_exchange::REPLY_WAIT).map_err(fault) }
 }
 
-/// A wait a signal broke off leaves the stream intact; anything else is a
-/// stream error. # C: O(1)
+/// A wait a fatal signal broke off (the only one `REPLY_WAIT` admits) leaves
+/// the stream intact; anything else is a stream error. # C: O(1)
 fn fault(error: VfsError) -> Fault {
     if matches!(error, VfsError::Erestartsys | VfsError::Eintr) { Fault::Interrupted } else { Fault::Broken }
 }
@@ -230,7 +230,7 @@ impl crate::nt_registry_exchange::Stream for TracedStream {
         self.inner.0.write_kernel(bytes).map_err(|error| { self.note(b"send", error as i64); fault(error) })
     }
     fn receive(&self, bytes: &mut [u8]) -> Result<usize, Fault> {
-        match self.inner.0.read_kernel(bytes) {
+        match self.inner.0.read_kernel(bytes, crate::nt_registry_exchange::REPLY_WAIT) {
             Ok(0) => { self.note(b"eof", 0); Ok(0) }
             Ok(count) => Ok(count),
             Err(error) => { self.note(b"receive", error as i64); Err(fault(error)) }

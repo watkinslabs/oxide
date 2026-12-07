@@ -12,7 +12,7 @@ fn update(p: DlParams) -> SchedUpdate {
 
 struct Global;
 impl Global {
-    fn claim() -> (Self, std::sync::MutexGuard<'static, ()>) {
+    fn claim() -> (Self, crate::tests::common::HostedGuard) {
         let guard = crate::tests::common::hosted_global_test_lock();
         inactive::clear_for_tests();
         crate::deadline::replenish::clear_for_tests();

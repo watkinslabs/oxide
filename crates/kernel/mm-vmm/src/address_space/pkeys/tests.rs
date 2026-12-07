@@ -91,7 +91,8 @@ fn arm64_walks_keys_in_order_when_the_hardware_gate_is_lifted() {
 fn context_forks_the_map_verbatim() {
     let parent = PkeyContext::new();
     parent.with_state(|s| { s.map = 0x25; s.execute_only = 3; });
-    let child = PkeyContext::forked(&parent);
+    // SAFETY: this focused test exclusively owns both contexts and has no concurrent state mutator.
+    let child = unsafe { PkeyContext::forked(&parent) };
     assert_eq!(child.with_state(|s| (s.map, s.execute_only)), (0x25, 3));
     // ... and is thereafter independent (`dup_mm` copies, it does not share).
     child.with_state(|s| { s.map = 0; s.execute_only = EXEC_ONLY_UNSET; });

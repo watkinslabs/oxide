@@ -55,7 +55,7 @@ mod exe_path;
 mod parent_arc;
 mod pi;
 mod proc_strings;
-mod rcu_owner;
+pub(crate) mod rcu_owner;
 mod rlimits;
 mod fd_table;
 mod mm_slot;
@@ -435,6 +435,9 @@ pub struct Task {
     /// owed. See [`crate::hung_task`].
     pub hung_last_switch_count: AtomicU64,
     pub hung_last_switch_ns: AtomicU64,
+    /// Sleeping rwsem this task is parked on and its owner then; see
+    /// [`crate::rwsem_blocker`].
+    pub rwsem_blocker: crate::rwsem_blocker::RwsemBlocker,
 
     /// Immutable non-network namespace set published through one RCU owner.
     /// `None` after task exit, even while identity or a pidfd retains Task.

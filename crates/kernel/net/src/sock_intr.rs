@@ -151,6 +151,16 @@ pub fn signal_pending_self() -> bool { sched::live::interruptible_work_pending_s
 #[cfg(not(target_os = "oxide-kernel"))]
 pub fn signal_pending_self() -> bool { false }
 
+/// Whether the running task must leave a socket wait published in `state`
+/// (Linux `signal_pending_state`): any signal work for an interruptible
+/// wait, only a fatal signal for a killable one. # C: O(pending sets)
+#[cfg(target_os = "oxide-kernel")]
+pub fn signal_pending_state_self(state: sched::WaitState) -> bool { sched::live::signal_pending_state_self(state) }
+
+/// Hosted builds have no task carrying signals. # C: O(1)
+#[cfg(not(target_os = "oxide-kernel"))]
+pub fn signal_pending_state_self(_state: sched::WaitState) -> bool { false }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -76,8 +76,7 @@ fn is_callers_group_leader(p: &Task, cur: &Task) -> bool {
 /// # C: O(pid-namespace depth); # Lk: TaskList (parent link, momentary)
 pub fn getppid(cur: &Task) -> u32 {
     let Some(parent) = cur.parent() else { return 0 };
-    let ns = pid_ns(cur);
-    parent.thread_group.leader_nr_in_or_tid(&ns)
+    cur.with_pid_namespace(|ns, _guard| parent.thread_group.leader_nr_in_or_tid(ns))
 }
 
 /// Linux `do_getpgid`: `pid == 0` means the caller; any other pid must resolve
@@ -85,14 +84,16 @@ pub fn getppid(cur: &Task) -> u32 {
 /// # C: O(log N_tasks) init-ns; O(N_tasks) otherwise
 pub fn getpgid(cur: &Task, pid: i32) -> Result<u32, Errno> {
     let target = if pid == 0 { None } else { Some(lookup_user_pid(cur, pid).ok_or(Errno::Esrch)?) };
-    Ok(target.as_deref().unwrap_or(cur).pgrp().nr_in_or_tid(&pid_ns(cur)))
+    let target = target.as_deref().unwrap_or(cur);
+    Ok(cur.with_pid_namespace(|ns, guard| target.thread_group.pgrp_nr_in_or_tid(ns, guard)))
 }
 
 /// Linux `SYSCALL_DEFINE1(getsid)`. Same shape as `getpgid`, on the session id.
 /// # C: O(log N_tasks) init-ns; O(N_tasks) otherwise
 pub fn getsid(cur: &Task, pid: i32) -> Result<u32, Errno> {
     let target = if pid == 0 { None } else { Some(lookup_user_pid(cur, pid).ok_or(Errno::Esrch)?) };
-    Ok(target.as_deref().unwrap_or(cur).session().nr_in_or_tid(&pid_ns(cur)))
+    let target = target.as_deref().unwrap_or(cur);
+    Ok(cur.with_pid_namespace(|ns, guard| target.thread_group.session_nr_in_or_tid(ns, guard)))
 }
 
 /// Resolve a userspace-supplied positive pid inside the caller's pid namespace.

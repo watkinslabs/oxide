@@ -9,7 +9,7 @@
 // Deliberately free of any `target_os` gate so the hosted suite can exercise
 // BOTH arch descriptors regardless of host arch.
 
-use sync::{AddressSpace as AddressSpaceClass, Spinlock};
+use core::cell::UnsafeCell;
 
 /// Per-arch facts protection-key helpers need for one particular boot-time
 /// hardware decision. The architecture enables the register before any user
@@ -202,28 +202,40 @@ pub fn mm_pkey_free(a: &PkeyArch, st: &mut PkeyState, pkey: i32) -> bool {
 /// find-set-then-maybe-clear sequence is not a single RMW; Linux serialises
 /// the same sequence under `mmap_write_lock`.
 pub struct PkeyContext {
-    st: Spinlock<PkeyState, AddressSpaceClass>,
-    arch: Spinlock<PkeyArch, AddressSpaceClass>,
+    st: UnsafeCell<PkeyState>,
+    arch: UnsafeCell<PkeyArch>,
 }
+
+// SAFETY: live state mutation and fork snapshots require the owning mm's VMA
+// lock; the architecture descriptor is immutable after mm construction.
+unsafe impl Sync for PkeyContext {}
+// SAFETY: moving an unpublished context transfers its cells exclusively;
+// published access remains serialized by the owning mm's VMA lock.
+unsafe impl Send for PkeyContext {}
 
 impl PkeyContext {
     /// `init_new_context`'s pkey initialisation for a brand-new mm.
     /// # C: O(1)
     pub(super) fn new() -> Self {
         let arch = runtime_arch();
-        Self { st: Spinlock::new(PkeyState::new(&arch)), arch: Spinlock::new(arch) }
+        Self { st: UnsafeCell::new(PkeyState::new(&arch)), arch: UnsafeCell::new(arch) }
     }
 
     /// `arch_dup_pkeys` — the child mm inherits the parent's allocation map
     /// and its execute-only dedication verbatim, because the child inherits
     /// the mappings those keys protect.
     /// # C: O(1)
-    pub(super) fn forked(src: &Self) -> Self {
-        Self { st: Spinlock::new(*src.st.lock()), arch: Spinlock::new(*src.arch.lock()) }
+    pub(super) unsafe fn forked(src: &Self) -> Self {
+        // SAFETY: caller holds the source mm's VMA read or write lock, excluding every state mutator.
+        let st = unsafe { *src.st.get() };
+        Self { st: UnsafeCell::new(st), arch: UnsafeCell::new(src.arch()) }
     }
 
     /// The hardware shape captured when this mm was created. # C: O(1)
-    pub fn arch(&self) -> PkeyArch { *self.arch.lock() }
+    pub fn arch(&self) -> PkeyArch {
+        // SAFETY: production contexts never mutate arch after construction; the test setter runs before sharing the mm.
+        unsafe { *self.arch.get() }
+    }
 
     /// Model a boot on which the rights register IS live. The hosted build
     /// has no such register, so every consumer of the key ladder would
@@ -231,17 +243,32 @@ impl PkeyContext {
     /// # C: O(1)
     #[cfg(test)]
     pub fn force_arch_for_test(&self, a: PkeyArch) {
-        *self.arch.lock() = a;
-        *self.st.lock() = PkeyState::new(&a);
+        // SAFETY: test setup owns this unpublished mm and installs the descriptor before any concurrent access.
+        unsafe {
+            *self.arch.get() = a;
+            *self.st.get() = PkeyState::new(&a);
+        }
     }
 
     /// Run one `mm_pkey_*` sequence with the state locked, the way Linux runs
     /// them under `mmap_write_lock`.
     /// # C: O(1) plus `f`
     /// # Lk: AddressSpace acquired
+    #[cfg(test)]
     pub fn with_state<R>(&self, f: impl FnOnce(&mut PkeyState) -> R) -> R {
-        let mut g = self.st.lock();
-        f(&mut g)
+        // SAFETY: focused context tests own their context and never share it with another thread.
+        unsafe { self.with_state_locked(f) }
+    }
+
+    /// Run one pkey-state operation while the caller owns the mapping lock.
+    /// # Safety
+    /// Caller holds this context's mm VMA write lock, excluding every state
+    /// mutator, or exclusively owns an unpublished context.
+    /// # C: O(1) plus `f`
+    /// # Lk: caller holds AddressSpace write
+    pub(crate) unsafe fn with_state_locked<R>(&self, f: impl FnOnce(&mut PkeyState) -> R) -> R {
+        // SAFETY: the caller's VMA write ownership supplies the sole mutable access to this state cell.
+        unsafe { f(&mut *self.st.get()) }
     }
 }
 

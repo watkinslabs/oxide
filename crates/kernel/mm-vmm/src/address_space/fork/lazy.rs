@@ -54,7 +54,8 @@ impl AddressSpace {
             // mm_cpumask on mm init; the activating CPU sets its bit).
             cpumask: cpu::AtomicCpuMask::new(),
             mm_layout: super::super::mmfields::MmLayout::forked(&self.mm_layout),
-            pkeys: super::super::pkeys::PkeyContext::forked(&self.pkeys),
+            // SAFETY: `src` holds the parent VMA read lock across this complete context snapshot.
+            pkeys: unsafe { super::super::pkeys::PkeyContext::forked(&self.pkeys) },
             accounting,
             ldt,
             write_watch: super::super::write_watch::WriteWatchLock::new(super::super::write_watch::WriteWatchState::new()),

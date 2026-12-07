@@ -459,6 +459,25 @@ Discriminating boot of origin/main 108f794bb (`main-run`, detached worktree), gd
 | ntdll:thread | 1 failed | 1 failed | pass | unchanged (451) |
 | ntdll:exception | 0 failed | 0 failed | exit 5 | unchanged |
 
+## B4025 remote mlock owner, killable registry calls (KI-1934, KI-1891), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll,advapi32, WINETEST_UNITS=kernel32:virtual,ntdll:virtual,advapi32:registry,kernel32:process, standard deadlines. Kernel = db33fb0c2 (one mlock owner for any mm; remote NtLock/UnlockVirtualMemory admitted) + 08c3e805f (registry gate and reply reads killable) on origin/main 8669ee70c. Before = B4001 (virtual units), B4004 (registry), B4016 run2 (process). Boot `run1` hung system-wide before any unit finished (KI-2009); boot `run2` (same image) ran every unit. Logs `/home/nd/oxide/lane-scratch/B4025/run1`, `/home/nd/oxide/lane-scratch/B4025/run2`.
+
+| unit | before | run2 | baseline | note |
+|---|---|---|---|---|
+| advapi32:registry | fail: 1605/1629, 4540-4551 | timeout at 31 s (deadline 30 s) after registry.c:4516, 18 failed (3190-3253 WOW64 views) | fail | KI-1891 fixed: 1605/1629 pass, no `[WINDOWS-NT-REG-HIVE] unsuccessful reply`; cut before Perflib by the 30 s deadline (KI-2012) |
+| kernel32:virtual | 1514 / crash after 4833 | 1513 / exit 0xc0000005 after 4650 | pass | VirtualLock/VirtualUnlock 2653-2824 pass; remote lock not exercised by any unit (hosted only) |
+| ntdll:virtual | 741 / exit 0 | 741 / exit 0 | pass | unchanged |
+| kernel32:process | timeout, 139 failed | timeout, 92 failed | pass | not triaged here |
+
+B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report names the rwsem owner): run3/run4 invalid (stale rootfs, every unit "native factory registration failed", KI-2020); run5 (WINETEST_REBUILD_ROOTFS=1) and run6 clean, no hung task. Logs `/home/nd/oxide/lane-scratch/B4025/run{5,6}`, uart copies `run{1..6}-uart.log`. Boots with B4025: 3 clean of 4 valid (run1 hung, KI-2009).
+
+| unit | run5 | run6 | note |
+|---|---|---|---|
+| advapi32:registry | timeout at 31 s, 18 failed | exit 22 at 24 s, 22 failed, 7345 tests | 1605/1629 pass in both; completing within the 30 s deadline is timing (KI-2012) |
+| kernel32:virtual | 1514 / exit 0xc0000005 | 1513 / exit 0xc0000005 | as run2 |
+| ntdll:virtual | 741 / exit 0 | 741 / exit 0 | unchanged |
+| kernel32:process | timeout, 66 failed | timeout, 116 failed | not triaged here |
 ## B4028 display DCs NULL in winetest (KI-2013), 2026-12-07
 
 `make winetest-x86` WINETEST_UNITS=gdi32:dc,gdi32:mapping,gdi32:clipping,user32:monitor, baseline reused. Cause: harness order, not a kernel regression. Before (`before`, 3344aed5f): `[WINDOWS-DISPLAY] bind` at 58.0 s, gdi32 units ran 47.8-55 s, so no connection served their desktop. B3996 passed dc.c:44 only because dc ran 14 s into a 14-unit gdi32 module. After (`after`, 9f97e7d4a): windows-desktop is `Type=notify` (ready = bound), guest waits for the unit active; bind 55.3 s, first unit 57.8 s. No-display behaviour itself: KI-2019. Logs `/home/nd/oxide/lane-scratch/B4028/{before,after}`.
@@ -469,3 +488,25 @@ Discriminating boot of origin/main 108f794bb (`main-run`, detached worktree), gd
 | gdi32:mapping | 175 | 8 | GetDC(0) passes (394-714); left 320-328 clip box |
 | gdi32:clipping | 25 | 5 | GetDC(NULL) passes; left 259 ExtCreateRegion, 137, 383 |
 | user32:monitor | 128 | 108 | first failure monitor.c:153 DeviceKey |
+
+## B4031 AFD connected-UDP select, complete-async completion (KI-1991, KI-1994; KI-1992, KI-1999 narrowed), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused from B4019 run1, WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server. Before = B4019 run1. `run1` = 023d443b6 (poll issue scan polls each entry's own interest through the pump's poll-event owner; complete-async delivers error statuses through the completion path). One boot. Logs `/home/nd/oxide/lane-scratch/B4031/run1`.
+
+| unit | B4019 run1 | run1 | baseline | note |
+|---|---|---|---|---|
+| ws2_32:sock | timeout at 13588, 810 failed | timeout at 13588, 212 failed | pass | KI-1991 fixed (3179/3302, 512 lines); KI-1994 fixed (6056-6085, 6284-6314); also gone: 1169, 8892, 11564-11668; no new failing line; is_message=1 set unchanged: message select arrives with no window (KI-1992 narrowed to message-only window creation) |
+| ws2_32:afd | fail, 26 failed lines | fail, 18 failed lines | pass | 914-923 and 1424 now pass; no new failing line |
+| rpcrt4:server | crash 0x6be after 2591 | same | pass | KI-1999: ncacn_np call fails in test_reconnect's 32-thread phase; named pipes, not AFD |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
+
+## B4035 named pipes under RPC load (KI-1999 narrowed, KI-1915 fixed, KI-2024 filed), 2026-12-07
+
+`make winetest-x86`, unit timeout 300 s, deadline floor 120 s, WINETEST_REPORT_SUCCESS=rpcrt4:server, WINETEST_WINEDEBUG=+pid,warn+rpc (new knob). Before = B4031 run1 (rpcrt4), B3992 run2 (pipe units). `run1` = f59ba2423 (no kernel change; rpcrt4:server only); `run2` = c63283ee4 (no kernel change; four units). Not boot-verified: f0f139970 (KI-2024). Logs `/home/nd/oxide/lane-scratch/B4035/run1`, `/home/nd/oxide/lane-scratch/B4035/run2`. Two boots.
+
+| unit | before | run1 | run2 | baseline | note |
+|---|---|---|---|---|---|
+| rpcrt4:server | crash 0x6be after 2591 | pass (2271 checks) | crash 0x6be after 2591 | pass | KI-1999 intermittent (3/5 crash); run2 client response-header read fails with an error status, server sees no failure |
+| rpcrt4:rpc | pass | — | pass | pass | |
+| kernel32:pipe | 12 failed (2874 x4, 3131 x6, 3468, 3483) | — | pass (38455 checks) | pass | KI-1915 fixed by 9e7edf3dd |
+| ntdll:pipe | 7 failed (1688-1702, 2810) | — | 6 failed (515, 519, 1824, 1827 + 2) | pass | old lines pass; new lines are KI-2024 (own APC ends sync wait as STATUS_USER_APC), fixed unverified in f0f139970 |

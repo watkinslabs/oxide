@@ -1,6 +1,6 @@
-use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
-use core::sync::atomic::{AtomicBool, Ordering};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 
 use sync::{Spinlock, TaskList as TaskListClass};
@@ -11,7 +11,9 @@ use crate::Task;
 /// Canonical PID identity retained independently of a task allocation.
 pub struct PidIdentity {
     pub tid: u32,
-    pub(super) mappings: Spinlock<Option<Box<[super::PidMapping]>>, TaskListClass>,
+    /// Immutable namespace-number array. Installed once before registry
+    /// publication, then read directly for the identity's lifetime.
+    pub(super) mappings: AtomicPtr<Vec<super::PidMapping>>,
     group_leader: AtomicBool,
     task: Spinlock<Option<Weak<Task>>, TaskListClass>,
     task_exited: AtomicBool,
@@ -58,7 +60,7 @@ impl PidIdentity {
     pub fn new(tid: u32) -> Self {
         Self {
             tid,
-            mappings: Spinlock::new(None),
+            mappings: AtomicPtr::new(core::ptr::null_mut()),
             group_leader: AtomicBool::new(true),
             task: Spinlock::new(None),
             task_exited: AtomicBool::new(false),

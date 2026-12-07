@@ -33,6 +33,8 @@ fn released_addresses_merge_back_into_the_range() {
 /// and the address returns to the range with the last holder.
 #[test]
 fn an_image_keeps_one_address_until_its_last_holder_goes() {
+    // The image address range is process-wide: serialise the tests that allocate from it.
+    let _serial = crate::tests::common::hosted_global_test_lock();
     const KEY: u64 = 0xfeed_0001;
     let section = NtImageMap::for_image(KEY);
     let view = NtImageMap::for_image(KEY);
@@ -56,6 +58,8 @@ fn an_image_keeps_one_address_until_its_last_holder_goes() {
 /// view maps the image, and returns to the range when the view is unmapped.
 #[test]
 fn an_image_address_is_released_with_the_last_view_vma() {
+    // The image address range is process-wide: serialise the tests that allocate from it.
+    let _serial = crate::tests::common::hosted_global_test_lock();
     use vmm::{AddressSpace, MmapPlacement, VmaBacking, VmaFlags, VmaProt};
     const KEY: u64 = 0xfeed_0100;
     let section = NtImageMap::for_image(KEY);

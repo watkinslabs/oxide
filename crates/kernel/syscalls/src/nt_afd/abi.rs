@@ -214,6 +214,14 @@ pub fn event_select(input: &[u8]) -> Option<(u64, u32)> {
 }
 
 /// `struct afd_message_select_params`: handle, window, message, mask.
+/// Codes whose result is delivered through the request's completion path
+/// (status block, APC or port packet, event) even when it is an error:
+/// event select is pending from the start, and the client's complete-async
+/// code exists to report a status it already decided as a completion. # C: O(1)
+pub const fn reports_error_as_completion(code: u32) -> bool {
+    code == IOCTL_AFD_EVENT_SELECT || code == IOCTL_AFD_WINE_COMPLETE_ASYNC
+}
+
 pub fn message_select(input: &[u8]) -> Option<(u32, u32, u32, u32)> {
     if input.len() < 16 { return None; }
     Some((u32_at(input, 0)?, u32_at(input, 4)?, u32_at(input, 8)?, u32_at(input, 12)?))

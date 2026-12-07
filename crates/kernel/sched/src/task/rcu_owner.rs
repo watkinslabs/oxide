@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use sync::{Namespace, RcuReadGuard, Spinlock};
+use sync::{LockClass, Namespace, RcuReadGuard, Spinlock};
 
 /// An immutable value published through one atomic pointer.
 ///
@@ -12,12 +12,12 @@ use sync::{Namespace, RcuReadGuard, Spinlock};
 /// after every overlapping reader has crossed a quiescent state.  This is the
 /// same publication shape as VFS dentry bindings and Linux's RCU credential /
 /// namespace pointers.
-pub(crate) struct RcuOwner<T: Send + Sync + 'static> {
+pub(crate) struct RcuOwner<T: Send + Sync + 'static, C: LockClass = Namespace> {
     current: AtomicPtr<T>,
-    writer: Spinlock<(), Namespace>,
+    writer: Spinlock<(), C>,
 }
 
-impl<T: Send + Sync + 'static> RcuOwner<T> {
+impl<T: Send + Sync + 'static, C: LockClass> RcuOwner<T, C> {
     /// Publish the initial value. # C: O(1)
     pub(crate) fn new(value: T) -> Self {
         Self {
@@ -98,7 +98,7 @@ impl<T: Send + Sync + 'static> RcuOwner<T> {
     }
 }
 
-impl<T: Send + Sync + 'static> Drop for RcuOwner<T> {
+impl<T: Send + Sync + 'static, C: LockClass> Drop for RcuOwner<T, C> {
     fn drop(&mut self) {
         // SAFETY: exclusive destruction of the owner. Task destruction has no
         // new readers; allocations retired by earlier swaps are independent.
@@ -126,7 +126,7 @@ mod tests {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let drops = Arc::new(AtomicU32::new(0));
-        let owner = RcuOwner::new(Probe { value: 11, drops: drops.clone() });
+        let owner: RcuOwner<Probe> = RcuOwner::new(Probe { value: 11, drops: drops.clone() });
 
         let guard = sync::rcu_read_lock();
         let displaced = owner.read(&guard);
@@ -138,8 +138,8 @@ mod tests {
         assert_eq!(drops.load(Ordering::Acquire), 0, "replacement does not reclaim inline");
         drop(guard);
 
-        sync::synchronize_rcu();
-        sync::rcu_process_callbacks();
+        // A concurrent test's drainer may hold the queue; wait for every callback queued so far.
+        sync::rcu_barrier();
         assert_eq!(drops.load(Ordering::Acquire), 1, "old publication retires after grace");
         let guard = sync::rcu_read_lock();
         assert_eq!(owner.read(&guard).value, 29, "new readers observe the replacement");

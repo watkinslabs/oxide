@@ -19,7 +19,7 @@ const MS: u64 = 1_000_000;
 
 /// The hosted clock and the replenishment queue are process-global; serialise
 /// so parallel test execution does not observe another test's time.
-struct DlGlobal(std::sync::MutexGuard<'static, ()>);
+struct DlGlobal(crate::tests::common::HostedGuard);
 impl Drop for DlGlobal {
     fn drop(&mut self) {
         super::inactive::clear_for_tests();

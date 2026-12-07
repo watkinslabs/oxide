@@ -22,6 +22,7 @@ fn running_fifo() -> (Arc<Task>, Runqueue) {
 
 #[test]
 fn fifo_tick_charges_a_complete_delayed_interval_before_returning() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let (task, rq) = running_fifo();
 
     super::task_tick_with_clock(&task, &rq, || START + TICK_NS);
@@ -37,6 +38,7 @@ fn fifo_tick_charges_a_complete_delayed_interval_before_returning() {
 
 #[test]
 fn fifo_tick_establishes_an_uninitialised_stamp_without_false_runtime() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let (task, rq) = running_fifo();
     task.sched.se.exec_start.store(0, Ordering::Release);
 
@@ -50,6 +52,7 @@ fn fifo_tick_establishes_an_uninitialised_stamp_without_false_runtime() {
 
 #[test]
 fn fifo_tick_rejects_a_backward_clock_without_moving_the_stamp() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let (task, rq) = running_fifo();
     let future = START + 2 * TICK_NS;
     task.sched.se.exec_start.store(future, Ordering::Release);
@@ -63,6 +66,7 @@ fn fifo_tick_rejects_a_backward_clock_without_moving_the_stamp() {
 
 #[test]
 fn deadline_tick_holds_owner_across_snapshot_and_store() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     use alloc::sync::Arc;
     let task = Arc::new(crate::Task::new(9913, "dl-tick", crate::SchedClass::Deadline));
     let rq = crate::live::runqueue::Runqueue::new(0,

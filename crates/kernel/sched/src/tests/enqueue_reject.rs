@@ -27,6 +27,7 @@ fn rejected_deadline(tid: u32) -> Arc<Task> {
 
 #[test]
 fn rejected_deadline_enqueue_clears_waking_and_migrating() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut rq = RunqueueInner::new(7, idle(700));
     let task = rejected_deadline(701);
 
@@ -40,6 +41,7 @@ fn rejected_deadline_enqueue_clears_waking_and_migrating() {
 
 #[test]
 fn positive_control_deadline_rejection_alone_retains_transition_state() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let task = rejected_deadline(702);
 
     assert!(!deadline::live::on_wakeup_enqueue(&task));
@@ -52,6 +54,7 @@ fn positive_control_deadline_rejection_alone_retains_transition_state() {
 
 #[test]
 fn frozen_rejection_clears_waking_and_migrating() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut rq = RunqueueInner::new(8, idle(800));
     let task = Arc::new(Task::new(801, "frozen", SchedClass::Normal { weight: 1024 }));
     task.set_state(TaskState::Sleeping);
@@ -67,6 +70,7 @@ fn frozen_rejection_clears_waking_and_migrating() {
 
 #[test]
 fn duplicate_rejection_restores_existing_queued_owner() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut rq = RunqueueInner::new(9, idle(900));
     let task = Arc::new(Task::new(901, "queued", SchedClass::Normal { weight: 1024 }));
     assert!(rq.enqueue(Arc::clone(&task)));
@@ -83,6 +87,7 @@ fn duplicate_rejection_restores_existing_queued_owner() {
 
 #[test]
 fn losing_cross_rq_enqueue_preserves_owner_cpu_until_a_real_move() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let mut source = RunqueueInner::new(10, idle(1_010));
     let mut contender = RunqueueInner::new(11, idle(1_011));
     let task = Arc::new(Task::new(1_012, "owned", SchedClass::Normal { weight: 1024 }));
@@ -106,6 +111,7 @@ fn losing_cross_rq_enqueue_preserves_owner_cpu_until_a_real_move() {
 
 #[test]
 fn runqueue_initializes_idle_cpu_before_queued_ownership() {
+    let _serial = crate::tests::common::hosted_global_test_lock();
     let task = idle(1_000);
     assert_eq!(task.cpu.load(Ordering::Acquire), u16::MAX);
     assert!(!task.on_rq.load(Ordering::Acquire));
