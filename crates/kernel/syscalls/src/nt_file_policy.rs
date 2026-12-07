@@ -245,6 +245,23 @@ pub(crate) const fn set_information_access(class: u32) -> u32 {
         _ => SET_ACCESS_WRITE_DATA,
     }
 }
+/// The attribute word a `FileBasicInformation` set stores, as the
+/// reference derives a file's attributes: a file is always archive, a
+/// directory always a directory; read-only holds for a file only; hidden and
+/// system are kept; every other bit (`FILE_ATTRIBUTE_NORMAL`, `TEMPORARY`,
+/// ...) is dropped, so no value is refused. 0 leaves the attributes
+/// unchanged. # C: O(1)
+pub(crate) const fn basic_attribute_word(raw: u32, is_directory: bool) -> u32 {
+    if raw == 0 { return 0; }
+    let kept = raw & (ATTRIBUTE_HIDDEN | ATTRIBUTE_SYSTEM);
+    if is_directory { ATTRIBUTE_DIRECTORY | kept } else { ATTRIBUTE_ARCHIVE | kept | (raw & ATTRIBUTE_READONLY) }
+}
+const ATTRIBUTE_READONLY: u32 = 0x0001;
+const ATTRIBUTE_HIDDEN: u32 = 0x0002;
+const ATTRIBUTE_SYSTEM: u32 = 0x0004;
+const ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+const ATTRIBUTE_ARCHIVE: u32 = 0x0020;
+
 /// Handle access `FilePipeInformation` demands of one pipe end: the server
 /// end's modes are its attributes; a client end sets its own read and
 /// completion modes with any handle. # C: O(1)
@@ -378,6 +395,17 @@ mod tests {
         assert_eq!(set_information_access(20), 0x0002, "end of file");
         assert_eq!(set_information_access(19), 0x0002, "allocation");
         assert_ne!(READ_ONLY & set_information_access(20), set_information_access(20));
+    }
+
+    #[test]
+    fn basic_attributes_drop_what_the_inode_word_does_not_carry() {
+        assert_eq!(basic_attribute_word(0x80, false), 0x20, "FILE_ATTRIBUTE_NORMAL alone: an archive file");
+        assert_eq!(basic_attribute_word(0x81, false), 0x21, "NORMAL with READONLY");
+        assert_eq!(basic_attribute_word(0x81, true), 0x10, "a directory is never read-only");
+        assert_eq!(basic_attribute_word(0x10 | 0x02, false), 0x22, "the directory bit follows the type");
+        assert_eq!(basic_attribute_word(0x06, true), 0x16, "hidden and system are kept");
+        assert_eq!(basic_attribute_word(0, false), 0, "zero changes nothing");
+        assert_eq!(basic_attribute_word(0x100, false), 0x20, "TEMPORARY is not stored");
     }
 
     #[test]

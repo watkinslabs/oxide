@@ -31,7 +31,7 @@ impl Deadline { pub(crate) const NONE: Self = Self { at_ns: 0, status: STATUS_CA
 pub(crate) fn issue<T: NtIoIssuer>(cur: &sched::Task, object: &Arc<sched::nt_object::NtObject>, endpoint: &T,
                     report: IoReport, deadline: Deadline, start: impl FnOnce(PipeOp) -> Issued) -> u64 {
     let Some(delivery) = Delivery::new(cur, object, report) else { return u64::from(sched::nt_object::pipe_uapi::STATUS_INVALID_PARAMETER); };
-    let owner = IoOwner::issued(cur, object, report.io_status, report.apc_context, report.event);
+    let owner = IoOwner { blocking: endpoint.synchronous(), ..IoOwner::issued(cur, object, report.io_status, report.apc_context, report.event) };
     delivery.arm();
     let pending: Arc<Spinlock<Option<Delivery>, PipeSlotLock>> = Arc::new(Spinlock::new(None));
     let retired: Arc<Spinlock<Option<u32>, PipeSlotLock>> = Arc::new(Spinlock::new(None));
@@ -69,6 +69,20 @@ pub(crate) fn issue<T: NtIoIssuer>(cur: &sched::Task, object: &Arc<sched::nt_obj
             }
         }
         Issued::Done(result) => match pending.lock().take() { Some(delivery) => report_now(delivery, result), None => u64::from(result.status) },
+    }
+}
+
+/// An issuer whose operations the caller always waits for, non-alertably,
+/// whatever its handle's mode (`NtFlushBuffersFile`).
+pub(crate) struct Blocking<'a, T>(pub &'a T);
+
+impl<T: NtIoIssuer> NtIoIssuer for Blocking<'_, T> {
+    fn synchronous(&self) -> bool { true }
+    fn alertable(&self) -> bool { false }
+    fn cancel_op(&self, id: u64) -> bool { self.0.cancel_op(id) }
+    unsafe fn wait_retired(&self, done: impl FnMut() -> bool, _: Option<&sched::nt_apc::Queue>, deadline_ns: u64) -> NtPipeRetirement {
+        // SAFETY: forwarded contract, without user APC delivery.
+        unsafe { self.0.wait_retired(done, None, deadline_ns) }
     }
 }
 

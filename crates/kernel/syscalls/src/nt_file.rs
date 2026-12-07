@@ -447,19 +447,28 @@ fn cancel(cur: &sched::Task, handle: u32, ex: bool, io: Option<u64>, io_status: 
     status
 }
 
-fn cancel_synchronous(cur: &sched::Task, handle: u64, _io: Option<u64>, io_status: u64) -> u64 {
+/// `NtCancelSynchronousIoFile`: cancel the operations the thread `handle`
+/// names blocks on in this process (one status block or all); the status
+/// is also written to `io_status`. # C: O(N_objects × N_ops)
+fn cancel_synchronous(cur: &sched::Task, handle: u64, io: Option<u64>, io_status: u64) -> u64 {
     if io_status == 0 { return STATUS_ACCESS_VIOLATION; }
-    let table = cur.thread_group.nt_handles();
-    let valid = if handle == u64::MAX - 1 {
-        true
-    } else if handle <= u32::MAX as u64 {
-        let native = sched::nt_object::NtHandle::from_raw(handle as u32);
-        table.get(native, 0).map(|object| object.kind() == sched::nt_object::NtObjectType::Thread).unwrap_or(false)
-    } else { false };
-    if !valid { return STATUS_INVALID_HANDLE; }
-    if uaccess::put_user_u64(io_status, STATUS_NOT_FOUND).is_err() || put_io_status_information(io_status, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
-    STATUS_NOT_FOUND
+    let tid = if handle == u64::MAX - 1 { Ok(cur.tid) } else if handle > u32::MAX as u64 { Err(STATUS_INVALID_HANDLE) } else {
+        cur.thread_group.nt_handles().get_checked(sched::nt_object::NtHandle::from_raw(handle as u32), Some(sched::nt_object::NtObjectType::Thread), THREAD_TERMINATE)
+            .map_err(|error| u64::from(error.status()))
+            .and_then(|object| object.task().map(|task| task.tid).ok_or(STATUS_INVALID_HANDLE))
+    };
+    let status = match tid {
+        Err(status) => status,
+        Ok(tid) => {
+            let scope = sched::nt_object::IoCancel::Blocking { pid: cur.thread_group.leader_pid().tid, tid, io_status: io };
+            if cur.thread_group.cancel_nt_io(scope) { STATUS_SUCCESS } else { STATUS_NOT_FOUND }
+        }
+    };
+    if uaccess::put_user_u64(io_status, status).is_err() || put_io_status_information(io_status, 0).is_err() { return STATUS_ACCESS_VIOLATION; }
+    status
 }
+/// `THREAD_TERMINATE`: the right a synchronous cancel needs on the thread.
+const THREAD_TERMINATE: u32 = 0x0001;
 
 fn read_u16(addr: u64) -> Result<u16, u64> { uaccess::get_user_u16(addr).map_err(|_| STATUS_INVALID_PARAMETER) }
 fn read_u16_at(addr: u64, offset: u64) -> Result<u16, u64> { read_u16(addr.checked_add(offset).ok_or(STATUS_INVALID_PARAMETER)?) }
@@ -792,22 +801,30 @@ fn query_information(cur: &sched::Task, addr: u64) -> u64 {
 
 fn query_information_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
+    if class != crate::nt_file_name::UNIX_NAME_INFORMATION {
+        if let Some(status) = crate::nt_file_default_info::class_status(class) { write_io_status(io_status, u64::from(status), 0); return u64::from(status); }
+    }
+    if let Some(status) = crate::nt_file_default_info::pseudo_handle_status(handle) { return u64::from(status); }
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
     if class == crate::nt_file_name::UNIX_NAME_INFORMATION { return crate::nt_file_name_vfs::query_unix_name(&table, native, io_status, information, length); }
     let object = match table.get_checked(native, None, 0) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
     if object.condrv().is_some() { return u64::from(crate::nt_condrv::file_information()); }
+    if let Some(status) = crate::nt_pipe::default_information(&table, native, &object, class, information, length, io_status) { return status; }
     if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::query_information(&end, class, information, length, io_status); }
     if let Some(endpoint) = object.pipe_endpoint() {
         let read_attributes = table.get(native, crate::nt_pipe_info::FILE_READ_ATTRIBUTES).is_some();
         if let Some(status) = crate::nt_pipe::file_information(&endpoint, class, information, length, io_status, read_attributes) { return status; }
+        return u64::from(crate::nt_file_default_info::STATUS_NOT_IMPLEMENTED);
     }
+    if object.fs_device().is_some() { return u64::from(crate::nt_file_default_info::STATUS_NOT_IMPLEMENTED); }
     if class == FILE_PIPE_INFORMATION || class == FILE_PIPE_LOCAL_INFORMATION {
         // Another object with no file behind it is the wrong type; a file
         // is not a pipe.
         return if object.file().is_some() { STATUS_INVALID_PARAMETER } else { crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH };
     }
-    let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
+    // An object with no file behind it answers no file class.
+    let Some(file) = object.file() else { return crate::nt_file_status::STATUS_OBJECT_TYPE_MISMATCH; };
     if class == FILE_MODE_INFORMATION {
         if length < core::mem::size_of::<u32>() as u32 {
             write_io_status(io_status, STATUS_INFO_LENGTH_MISMATCH, 0);
@@ -903,6 +920,7 @@ fn set_information(cur: &sched::Task, addr: u64) -> u64 {
 
 fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, information: u64, length: u32, class: u32) -> u64 {
     if io_status == 0 || information == 0 { return STATUS_INVALID_PARAMETER; }
+    if let Some(status) = crate::nt_file_default_info::pseudo_handle_status(handle) { return u64::from(status); }
     if let Some(status) = crate::nt_file_completion::set(&cur.thread_group.nt_handles(), handle, class, information, length, io_status) { return status; }
     if let Some(status) = crate::nt_file_disposition::set(cur, handle, class, information, length, io_status) { return status; }
     if length < 8 { return STATUS_INVALID_PARAMETER; }
@@ -934,7 +952,7 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
             return STATUS_NOT_SUPPORTED;
         }
         let is_directory = file.inode().file_type() == vfs::FileType::Directory;
-        let Some(windows_attributes) = vfs::WindowsFileAttributes::from_raw(attributes, is_directory)
+        let Some(windows_attributes) = vfs::WindowsFileAttributes::from_raw(crate::nt_file_policy::basic_attribute_word(attributes, is_directory), is_directory)
             .or_else(|| (attributes == 0).then(|| vfs::WindowsFileAttributes::initial(is_directory, false))) else {
             return STATUS_INVALID_PARAMETER;
         };

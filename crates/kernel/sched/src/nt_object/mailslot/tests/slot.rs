@@ -17,7 +17,7 @@ fn log() -> Log { Arc::new(Mutex::new(Vec::new())) }
 
 fn op(log: &Log, tid: u32) -> PipeOp {
     let log = Arc::clone(log);
-    PipeOp::new(IoOwner { pid: 7, tid, io_status: 0x10, port_bound: false }, Box::new(move |result| log.lock().unwrap().push(result)))
+    PipeOp::new(IoOwner { pid: 7, tid, io_status: 0x10, port_bound: false, blocking: false }, Box::new(move |result| log.lock().unwrap().push(result)))
 }
 
 fn data(bytes: &[u8]) -> Issued { Issued::Done(PipeResult { status: STATUS_SUCCESS, information: bytes.len(), data: bytes.to_vec() }) }

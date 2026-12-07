@@ -5,7 +5,7 @@
 #![cfg(target_os = "oxide-kernel")]
 
 use alloc::{string::String, sync::Arc};
-use sched::nt_object::{pipe_uapi::*, IoCancel, NtObject, NtPipeConfig, NtPipeEndpoint, NtPipeWait};
+use sched::nt_object::{pipe_uapi::*, IoCancel, NtIoIssuer, NtObject, NtPipeConfig, NtPipeEndpoint, NtPipeWait};
 use syscall::nt::NtCall;
 
 use crate::nt_io_report::IoReport;
@@ -170,9 +170,10 @@ pub(crate) fn io(cur: &sched::Task, object: &Arc<NtObject>, endpoint: &NtPipeEnd
     issue(cur, object, endpoint, report, Deadline::NONE, |op| endpoint.read(length, op))
 }
 
-/// `NtFlushBuffersFile` on a pipe end. # Sleeps: yes (synchronous handles)
+/// `NtFlushBuffersFile` on a pipe end: it waits for the peer to drain even
+/// on an overlapped handle. # Sleeps: yes
 pub(crate) fn flush(cur: &sched::Task, object: &Arc<NtObject>, endpoint: &NtPipeEndpoint, io_status: u64) -> u64 {
-    issue(cur, object, endpoint, IoReport { event: 0, apc: 0, apc_context: 0, io_status, buffer: 0 }, Deadline::NONE, |op| endpoint.flush(op))
+    issue(cur, object, &crate::nt_pipe_io::Blocking(endpoint), IoReport { event: 0, apc: 0, apc_context: 0, io_status, buffer: 0 }, Deadline::NONE, |op| endpoint.flush(op))
 }
 
 /// `NtCancelIoFile` (`ex == false`) or `NtCancelIoFileEx`. # C: O(ops)
@@ -305,6 +306,26 @@ pub(crate) fn file_information(endpoint: &NtPipeEndpoint, class: u32, informatio
     crate::nt_file::write_io_status(io_status, u64::from(status), bytes.len() as u64);
     Some(u64::from(status))
 }
+/// The default classes (`nt_file_default_info`) for a pipe end, a mailslot
+/// end or a device opened itself; `None` for other objects and classes.
+/// # C: O(1)
+pub(crate) fn default_information(table: &sched::nt_object::NtHandleTable, native: sched::nt_object::NtHandle, object: &NtObject,
+                                  class: u32, information: u64, length: u32, io_status: u64) -> Option<u64> {
+    use crate::nt_file_default_info as info;
+    if !info::answers(class) { return None; }
+    let (synchronous, alertable) = if let Some(endpoint) = object.pipe_endpoint() { (endpoint.synchronous(), endpoint.alertable()) }
+        else if let Some(end) = object.mailslot_end() { (end.synchronous(), end.alertable()) }
+        else if object.fs_device().is_some() { (false, false) }
+        else { return None; };
+    let access = table.access(native).unwrap_or(0);
+    let record = match info::encode(class, length, access, info::mode(synchronous, alertable), object.completion_modes()) {
+        Ok(record) => record, Err(status) => return Some(u64::from(status)),
+    };
+    if uaccess::copy_to_user(information, &record).is_err() { return Some(u64::from(STATUS_ACCESS_VIOLATION)); }
+    crate::nt_file::write_io_status(io_status, u64::from(STATUS_SUCCESS), record.len() as u64);
+    Some(u64::from(STATUS_SUCCESS))
+}
+
 /// Word positions in `FILE_PIPE_LOCAL_INFORMATION`.
 const LOCAL_INBOUND_QUOTA: usize = 4;
 const LOCAL_READ_AVAILABLE: usize = 5;
