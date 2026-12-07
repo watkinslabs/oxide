@@ -45,7 +45,7 @@ impl WindowManager {
     /// # C: O(N_windows)
     pub fn desktop_notify(&self, window: WindowId, event: Lifetime) -> Option<(u64, i64)> {
         let record = self.get(window)?;
-        if record.parent.is_some() || record.message_only || record.desktop_root { return None; }
+        if record.parent.is_some() || record.message_only || record.is_root() { return None; }
         Some((u64::from(event.message()), i64::from(window.raw())))
     }
 }

@@ -59,7 +59,7 @@ impl ActivationHost for Live {
     fn is_window(&mut self, hwnd: u64) -> bool { record(hwnd).is_some() }
     fn style(&mut self, hwnd: u64) -> u32 { record(hwnd).map_or(0, |record| record.style) }
     fn parent(&mut self, hwnd: u64) -> u64 { raw(record(hwnd).and_then(|record| record.parent)) }
-    fn message_only(&mut self, hwnd: u64) -> bool { record(hwnd).is_some_and(|record| record.parent.is_none() && record.message_only) }
+    fn message_only(&mut self, hwnd: u64) -> bool { record(hwnd).is_some_and(|record| record.parent.is_none() && (record.message_only || record.message_root)) }
     fn root(&mut self, hwnd: u64) -> u64 {
         let Some(window) = valid_window(hwnd) else { return 0; };
         raw(GUI.lock().iter().find_map(|entry| { let state = entry.windows.desktop().lock(); state.get(window).and_then(|_| state.ancestor(window, GA_ROOT)) }))

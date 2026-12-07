@@ -88,7 +88,7 @@ pub(super) fn snapshot(state: &WindowManager, hwnd: u64) -> Option<Snapshot> {
         parent: record.parent.or(record.owner).map_or(0, |id| id.raw() as u64), title, visible: record.is_visible(), ready: record.presentation_ready,
         // A message-only window has no place on the display, nor has the
         // desktop's own window: the host desktop presents (`31fl§6`).
-        displayed: !record.message_only && !record.desktop_root,
+        displayed: !record.message_only && !record.is_root(),
         extended: if record.parent.is_none() { state.window_extended_frame(window) } else { None },
         opacity: state.window_opacity(window),
         style: record.style, ex_style: record.ex_style, top_level: record.parent.is_none() })

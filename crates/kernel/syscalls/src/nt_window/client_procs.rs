@@ -16,23 +16,26 @@ pub(crate) fn publish_client_procs_for_current(procs_w: u64) -> bool {
     with_entry(|entry| { entry.client_procs_w = procs_w; true }).unwrap_or(false)
 }
 
-/// Claim the one builtin-class registration of this process, answering the
-/// published array exactly once. A process whose user32 published nothing has
-/// nothing to register and never claims. # C: O(processes)
-pub(crate) fn claim_builtin_registration_for_current() -> Option<u64> {
+/// Claim the builtin classes of `wanted` (bit per `BUILTINS` entry) this
+/// process has not claimed yet, answering the published array and the bits
+/// now claimed; each class is claimed once, registered or not. A process
+/// whose user32 published nothing has nothing to register and never claims.
+/// # C: O(processes)
+pub(crate) fn claim_builtins_for_current(wanted: u32) -> Option<(u64, u32)> {
     with_entry(|entry| {
-        if entry.builtins_registered || entry.client_procs_w == 0 { return None; }
-        entry.builtins_registered = true;
-        Some(entry.client_procs_w)
+        let fresh = wanted & !entry.builtins_claimed;
+        if entry.client_procs_w == 0 || fresh == 0 { return None; }
+        entry.builtins_claimed |= fresh;
+        Some((entry.client_procs_w, fresh))
     }).flatten()
 }
 
 /// Claim the one client-side builtin-class initialisation callback. Only a
-/// process whose classes are registered owes it, and it is owed once.
+/// process whose every builtin class is claimed owes it, and it is owed once.
 /// # C: O(processes)
 pub(crate) fn claim_init_builtin_classes_callback_for_current() -> bool {
     with_entry(|entry| {
-        if entry.init_callback_issued || !entry.builtins_registered { return false; }
+        if entry.init_callback_issued || entry.builtins_claimed != crate::nt_wine_window::builtin_classes::ALL_BUILTINS { return false; }
         entry.init_callback_issued = true;
         true
     }).unwrap_or(false)

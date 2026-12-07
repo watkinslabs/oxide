@@ -510,3 +510,16 @@ B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report
 | rpcrt4:rpc | pass | — | pass | pass | |
 | kernel32:pipe | 12 failed (2874 x4, 3131 x6, 3468, 3483) | — | pass (38455 checks) | pass | KI-1915 fixed by 9e7edf3dd |
 | ntdll:pipe | 7 failed (1688-1702, 2810) | — | 6 failed (515, 519, 1824, 1827 + 2) | pass | old lines pass; new lines are KI-2024 (own APC ends sync wait as STATUS_USER_APC), fixed unverified in f0f139970 |
+
+## B4034 message-only windows (KI-1992, KI-1297), 2026-12-07
+
+`tools/winetest/run.py`, unit timeout 300 s, deadline floor 120 s, kernel 6092c0e21. Boot `run1`: WINETEST_UNITS=ws2_32:sock,user32:clipboard,user32:win,user32:msg — sock and clipboard used the 1040 s budget, win/msg not run. Boot `run2`: user32:win,user32:msg — runner wedged at 0/2 after msg activity stopped at 83 s, no logs written back (KI-2030). Logs `/home/nd/oxide/lane-scratch/B4034/run1`, `/home/nd/oxide/lane-scratch/B4034/run2`.
+
+| Unit | Before (B4031 run1 / B4024 run5) | After | Note |
+|---|---|---|---|
+| ws2_32:sock | timeout at 13588, 212 failed | crash 0xc0000005 after 11459, 103 failed | is_message=1 set 6601-7488 (~130 lines) passes: CreateWindow("Message", HWND_MESSAGE) finds its class at user32 init (KI-1992 fixed); left 7331/7351 OOB-as-FD_READ (KI-2027); new 11455-11459 completion-port abort timeout + NULL deref crash, not attributed (KI-2028) |
+| user32:clipboard | 42 / 0x2a | 42 / 0x2a | identical failing-line set |
+| user32:win | 83 / timeout (test_mdi, before test_hwnd_message) | not measured | KI-2030 |
+| user32:msg | 575 / timeout | not measured | KI-2030 |
+
+KI-2030 attribution: boot `run3` (branch on a quiet box, UNIT_TIMEOUT 600, budget 1640 s) and boot `main-ab` (3ac9f98cc, the same main without this change, same settings) both stall the same way: user32:msg activity stops at ~81-83 s, then RCU grace periods never complete, so no unit log is written back and user32:win never starts. The wedge is on main, not caused by the message-only change. Logs `/home/nd/oxide/lane-scratch/B4034/run3`, `/home/nd/oxide/lane-scratch/B4034/main-ab`.

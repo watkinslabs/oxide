@@ -4,8 +4,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use ipc::win32_window::handle_space;
 
 /// Blocks of the system-wide handle space already handed to a desktop's
-/// window state. The window server's own block is never handed out: it holds
-/// the message-only top windows.
+/// window state. The window server's own block is never handed out.
 static BLOCKS_TAKEN: AtomicU32 = AtomicU32::new(0);
 
 /// Take the next block of the system-wide handle space. # C: O(1)
@@ -27,16 +26,25 @@ fn desktop_view(group: &Arc<sched::thread_group::ThreadGroup>) -> ipc::win32_win
     }
 }
 
+/// Class name of the message-only top window.
+const MESSAGE_CLASS: &[u16] = &[b'M' as u16, b'e' as u16, b's' as u16, b's' as u16, b'a' as u16, b'g' as u16, b'e' as u16];
+
 /// A desktop's window state as the desktop starts it: its thread-less
 /// desktop window covering the display the desktop is shown on (empty while
-/// no display is bound), published as the desktop's window (`31fl§6`).
-/// # C: O(monitors); # Lk: desktop windows slot, under GUI
+/// no display is bound), published as the desktop's window (`31fl§6`), and
+/// its thread-less message-only top window, published as the parent
+/// HWND_MESSAGE names. The message root holds a reference on the `Message`
+/// class name's user atom for the desktop's life, as the reference's does.
+/// # C: O(monitors); # Lk: desktop windows slot, under GUI, then USER_ATOMS
 #[inline(never)]
 fn desktop_state(desktop: &sched::nt_object::NtDesktop) -> ipc::win32_window::WindowManager {
     let mut state = ipc::win32_window::WindowManager::new_in_block(take_block());
     let rect = crate::nt_wine_window::metrics::virtual_screen_rect(crate::nt_compositor::monitors_current)
         .unwrap_or(ipc::win32_window::WindowRect { left: 0, top: 0, right: 0, bottom: 0 });
-    if let Ok(root) = state.create_desktop_root(rect, crate::nt_wine_window::dpi_context::PER_MONITOR_AWARE) { let _ = desktop.publish_root(root.raw()); }
+    let dpi = crate::nt_wine_window::dpi_context::PER_MONITOR_AWARE;
+    if let Ok(root) = state.create_desktop_root(rect, dpi) { let _ = desktop.publish_root(root.raw()); }
+    let atom = USER_ATOMS.lock().add_class_atom(MESSAGE_CLASS);
+    if let Some(root) = atom.and_then(|atom| state.create_message_root(atom, dpi).ok()) { let _ = desktop.publish_message_root(root.raw()); }
     state
 }
 
@@ -57,7 +65,7 @@ pub(crate) fn ensure_desktop_windows(desktop: &sched::nt_object::NtDesktop) {
 fn new_entry(group: &Arc<sched::thread_group::ThreadGroup>) -> GuiEntry {
     GuiEntry { group: Arc::downgrade(group), windows: desktop_view(group),
         menus: ipc::win32_menu::MenuManager::new(), accelerators: ipc::win32_accel::AcceleratorTables::new(), dpi_context: 0, wait: group.nt_handles().waiter_list(),
-        foreground: false, native: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_registered: false, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: false, key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0, clip_cache: ipc::win32_window::ClientCache::new() }
+        foreground: false, native: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_claimed: 0, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: false, key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0, clip_cache: ipc::win32_window::ClientCache::new() }
 
 }
 
