@@ -145,6 +145,19 @@ pub mod x86_64 {
         };
         Some(raised)
     }
+
+    /// A user-mode `#DB` (trap flag or debug-register hit), `pc` the
+    /// instruction after the one that retired.
+    ///
+    /// `None` when a ptrace single step armed the trap: the tracer owns that
+    /// stop and receives its SIGTRAP. Otherwise the reference runtime turns
+    /// the same trap into `EXCEPTION_SINGLE_STEP` at the next instruction,
+    /// which a debugger sees first.
+    /// # C: O(1)
+    pub fn debug_trap(ptrace_step: bool, pc: u64) -> Option<Raised> {
+        if ptrace_step { return None; }
+        trap(fc::TRAP_DB, pc)
+    }
 }
 
 pub mod aarch64 {

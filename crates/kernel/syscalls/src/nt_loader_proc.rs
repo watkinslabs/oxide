@@ -18,15 +18,15 @@ const MODULE_BASE_NAME_OFFSET: u64 = 0x58;
 
 
 
-/// Resolve one export by its already validated byte name for kernel-owned
-/// return-to-user dispatchers. # C: O(export table)
-pub(crate) fn resolve_exported_routine_by_name(cur: &sched::Task, module: u64, name: &[u8]) -> Option<u64> {
-    let (module_size, _) = module_info(cur, module)?;
-    resolve_export(cur, module, module_size, Some(name), 0, 0)
-        .and_then(|address| callable_win32_export(cur, address))
+/// Resolve one export of the system runtime (ntdll) for a kernel-owned
+/// return-to-user dispatcher. The runtime is the image the process start
+/// mapped and recorded, so the answer does not depend on the loader lists the
+/// runtime builds in user memory during its own initialization.
+/// # C: O(export table)
+pub(crate) fn system_routine(cur: &sched::Task, name: &[u8]) -> Option<u64> {
+    let (base, size) = elf_load::pe_modules::runtime(support_root(cur)?)?;
+    resolve_export(cur, base, size, Some(name), 0, 0).and_then(|address| callable_win32_export(cur, address))
 }
-
-
 
 fn module_info(cur: &sched::Task, module: u64) -> Option<(u32, bool)> {
     let peb = read_u64_checked(cur.nt_teb().checked_add(TEB_PEB_OFFSET)?)?;
@@ -59,7 +59,6 @@ fn callable_win32_export(_cur: &sched::Task, _address: u64) -> Option<u64> { Non
 /// continuations and dispatchers live in a region of the kernel's own, not at
 /// an offset from any module, so every consumer looks them up by this key.
 /// # C: O(1)
-#[cfg(target_arch = "x86_64")]
 pub(crate) fn support_root(cur: &sched::Task) -> Option<u64> {
     // SAFETY: cur is the running Task in a syscall path; its address space
     // cannot be torn down while this borrow of mm_ref is live.

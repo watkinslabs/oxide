@@ -151,8 +151,7 @@ extern "C" fn oxide_nt_callback_exit_work(frame: *mut UserRegs) -> u64 {
 }
 
 fn dispatcher(task: &Task) -> Option<u64> {
-    let ntdll = crate::nt_loader_proc::module_base_by_name(task, b"ntdll.dll")?;
-    crate::nt_loader_proc::resolve_exported_routine_by_name(task, ntdll, DISPATCHER)
+    crate::nt_loader_proc::system_routine(task, DISPATCHER)
 }
 
 #[cfg(target_arch = "x86_64")]

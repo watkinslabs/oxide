@@ -152,33 +152,35 @@ pub fn build_with_modules_and_params(input: &EnvironmentInput<'_>, modules: &[Nt
     build_with_modules_and_params_and_stack(input, modules, params, 0, 0, as_)
 }
 
-/// Who creates the process heap and publishes it in the PEB.
+/// Who builds the loader state of the PEB: the process heap, the module
+/// lists (`LdrData`) and the TLS bitmaps.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ProcessHeapOwner {
-    /// The kernel owns the heap and publishes its handle before the image
-    /// runs, because the image's allocator is the kernel's own service page.
+pub enum LoaderOwner {
+    /// The kernel publishes all three before the image runs, because the
+    /// image's allocator is the kernel's own service page.
     Kernel,
-    /// The user-mode runtime creates the process heap during its own
-    /// initialization and writes the handle into the block itself. The field
-    /// stays zero until it does; a handle written here would be a second,
-    /// disagreeing owner of the same slot.
+    /// The user-mode runtime builds them during its own initialization and
+    /// writes the pointers into the block itself. Until it does the fields
+    /// are zero, which is what another process reading a suspended child
+    /// observes; a value written here would be a second, disagreeing owner
+    /// of the same slots.
     Runtime,
 }
 
 /// Build process parameters and publish the canonical stack VMA in NT_TIB.
 /// # C: O(image_path + command_line + environment + N_modules)
 pub fn build_with_modules_and_params_and_stack(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<'_>], params: &NtProcessParameters<'_>, stack_base: u64, stack_top: u64, as_: &AddressSpace) -> Result<NtProcessEnvironment, Error> {
-    build_with_heap_owner(input, modules, params, stack_base, stack_top, as_, ProcessHeapOwner::Kernel)
+    build_with_loader_owner(input, modules, params, stack_base, stack_top, as_, LoaderOwner::Kernel)
 }
 
 /// Build the initial environment for a process whose user-mode runtime owns
 /// the process heap.
 /// # C: O(image_path + command_line + environment + N_modules)
 pub fn build_for_runtime_loader(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<'_>], params: &NtProcessParameters<'_>, stack_base: u64, stack_top: u64, as_: &AddressSpace) -> Result<NtProcessEnvironment, Error> {
-    build_with_heap_owner(input, modules, params, stack_base, stack_top, as_, ProcessHeapOwner::Runtime)
+    build_with_loader_owner(input, modules, params, stack_base, stack_top, as_, LoaderOwner::Runtime)
 }
 
-fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<'_>], params: &NtProcessParameters<'_>, stack_base: u64, stack_top: u64, as_: &AddressSpace, heap: ProcessHeapOwner) -> Result<NtProcessEnvironment, Error> {
+fn build_with_loader_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<'_>], params: &NtProcessParameters<'_>, stack_base: u64, stack_top: u64, as_: &AddressSpace, loader: LoaderOwner) -> Result<NtProcessEnvironment, Error> {
     if modules.is_empty() || modules.len() > MAX_MODULES { return Err(Error::Einval); }
     let (stack_base, stack_top) = if stack_base == 0 && stack_top != 0 {
         let top = UserVirtAddr::new(stack_top).ok_or(Error::Einval)?;
@@ -242,11 +244,11 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     let base = reservation.as_u64();
     let mut block = vec![0u8; block_bytes];
     put_u64(&mut block, PEB_OFF + PEB_IMAGE_BASE_OFF, input.image_base);
-    put_u64(&mut block, PEB_OFF + 0x18, base + LDR_OFF as u64);
+    let kernel_loader = loader == LoaderOwner::Kernel;
+    if kernel_loader { put_u64(&mut block, PEB_OFF + PEB_LDR_OFF, base + LDR_OFF as u64); }
     put_u64(&mut block, PEB_OFF + 0x20, base + PARAM_OFF as u64);
-    // Left zero when the runtime owns the heap: its loader initialization
-    // creates the process heap and publishes the handle in this slot.
-    if heap == ProcessHeapOwner::Kernel { put_u64(&mut block, PEB_OFF + PEB_PROCESS_HEAP_OFF, PROCESS_HEAP_HANDLE); }
+    if kernel_loader { put_u64(&mut block, PEB_OFF + PEB_PROCESS_HEAP_OFF, PROCESS_HEAP_HANDLE); }
+    super::system_facts::write(&mut block[PEB_OFF..PEB_OFF + PEB_BLOCK_BYTES]);
     put_u32(&mut block, PEB_OFF + PEB_NUMBER_OF_PROCESSORS_OFF, processor_count());
     put_u64(&mut block, PEB_OFF + PEB_API_SET_MAP_OFF, api_set_map);
     // Debug-channel options two pages above the PEB, where the runtime looks
@@ -259,22 +261,23 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
     put_u32(&mut block, PARAM_OFF, PARAM_SIZE);
     put_u32(&mut block, PARAM_OFF + 4, PARAM_SIZE);
     put_u32(&mut block, PARAM_OFF + 8, PARAM_FLAGS_NORMALIZED);
-    put_u64(&mut block, PEB_OFF + 0x78, 0);
-    // PEB.TlsBitmap/TlsExpansionBitmap are RTL_BITMAP pointers at these
-    // x86-64 offsets. Wine's kernelbase TlsAlloc depends on both descriptors
-    // being valid before any DLL process-attach routine asks for a TLS slot.
-    put_u64(&mut block, PEB_OFF + 0x78, base + TLS_BITMAP_DESC_OFF as u64);
-    // TlsBitmapBits is two ULONGs (64 slots), not an RTL_BITMAP header. The
-    // header is out-of-line and points back at this inline bit storage.
-    put_u32(&mut block, PEB_OFF + 0x80, 0x0001_0001);
-    put_u32(&mut block, PEB_OFF + 0x84, 0);
-    put_u64(&mut block, PEB_OFF + 0x238, base + TLS_EXP_BITMAP_DESC_OFF as u64);
+    if kernel_loader {
+        // PEB.TlsBitmap/TlsExpansionBitmap are RTL_BITMAP pointers at these
+        // x86-64 offsets; TLS allocation needs both descriptors valid before
+        // any DLL process-attach routine asks for a slot.
+        put_u64(&mut block, PEB_OFF + 0x78, base + TLS_BITMAP_DESC_OFF as u64);
+        // TlsBitmapBits is two ULONGs (64 slots), not an RTL_BITMAP header. The
+        // header is out-of-line and points back at this inline bit storage.
+        put_u32(&mut block, PEB_OFF + 0x80, 0x0001_0001);
+        put_u32(&mut block, PEB_OFF + 0x84, 0);
+        put_u64(&mut block, PEB_OFF + 0x238, base + TLS_EXP_BITMAP_DESC_OFF as u64);
+        // TlsExpansionBitmapBits is 32 ULONGs (1024 slots), initially clear.
+        put_u32(&mut block, TLS_BITMAP_DESC_OFF, 64);
+        put_u64(&mut block, TLS_BITMAP_DESC_OFF + 8, base + PEB_OFF as u64 + 0x80);
+        put_u32(&mut block, TLS_EXP_BITMAP_DESC_OFF, 1024);
+        put_u64(&mut block, TLS_EXP_BITMAP_DESC_OFF + 8, base + PEB_OFF as u64 + 0x240);
+    }
     put_u32(&mut block, PEB_OFF + PEB_SESSION_ID, syscall::nt_exec::INTERACTIVE_SESSION);
-    // TlsExpansionBitmapBits is 32 ULONGs (1024 slots), initially clear.
-    put_u32(&mut block, TLS_BITMAP_DESC_OFF, 64);
-    put_u64(&mut block, TLS_BITMAP_DESC_OFF + 8, base + PEB_OFF as u64 + 0x80);
-    put_u32(&mut block, TLS_EXP_BITMAP_DESC_OFF, 1024);
-    put_u64(&mut block, TLS_EXP_BITMAP_DESC_OFF + 8, base + PEB_OFF as u64 + 0x240);
     put_u64(&mut block, TEB_OFF + 0x30, base + TEB_OFF as u64);
     put_u64(&mut block, TEB_OFF + TEB_STACK_BASE_OFF, stack_top);
     put_u64(&mut block, TEB_OFF + TEB_STACK_LIMIT_OFF, stack_base);
@@ -285,7 +288,7 @@ fn build_with_heap_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInput<
         base + TEB_OFF as u64 + TEB_ACTIVATION_CONTEXT_STACK_INLINE as u64);
     init_activation_list(&mut block, TEB_OFF, base + TEB_OFF as u64);
     init_thread_scratch(&mut block, TEB_OFF, base + TEB_OFF as u64);
-    put_u32(&mut block, TEB_OFF + TEB_CURRENT_LOCALE_OFF, 0x409);
+    // TEB.CurrentLocale stays zero: the first locale query fills it in.
     put_u64(&mut block, TEB_OFF + TEB_DEALLOCATION_STACK_OFF, stack_base);
     // The fixed TEB block contains all 64 native TLS slots inline.  The
     // expansion pointer stays NULL until a slot >= 64 is requested, matching
@@ -435,3 +438,7 @@ mod arena_tests;
 /// queries by (its random source reads one record per processor).
 /// # C: O(1)
 pub fn processor_count() -> u32 { cpu::count().max(1) }
+
+#[cfg(test)]
+#[path = "tests/loader_owner.rs"]
+mod loader_owner_tests;

@@ -523,3 +523,24 @@ B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report
 | user32:msg | 575 / timeout | not measured | KI-2030 |
 
 KI-2030 attribution: boot `run3` (branch on a quiet box, UNIT_TIMEOUT 600, budget 1640 s) and boot `main-ab` (3ac9f98cc, the same main without this change, same settings) both stall the same way: user32:msg activity stops at ~81-83 s, then RCU grace periods never complete, so no unit log is written back and user32:win never starts. The wedge is on main, not caused by the message-only change. Logs `/home/nd/oxide/lane-scratch/B4034/run3`, `/home/nd/oxide/lane-scratch/B4034/main-ab`.
+
+## B4030 NT single step, AeDebug, pre-loader PEB (KI-2007, KI-2008, KI-2006), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:debugger,kernel32:process,ntdll:exception,ntdll:thread, REPORT_SUCCESS on process/debugger/thread, deadline floor and ceiling 180 s, baseline reused from B4026 run1. `run1` = 2c3886dbd. One boot. Logs `/home/nd/oxide/lane-scratch/B4030/run1`.
+
+| unit | B4026 run1 | run1 | note |
+|---|---|---|---|
+| kernel32:debugger | timeout after 1749 | not reported | reached its 180 s deadline, then the guest `pkill` blocked on an mm rwsem with kernel32_test.exe and an NT child (KI-2033, KI-2009 signature); log never copied |
+| kernel32:process | 152 failed | not run | same wedge |
+| ntdll:exception | exit 5, 1-line log | crash, 21 failed | runs further: Dr6 ffff0ff0 (KI-2035), int 0x2d becomes AV (KI-2034) |
+| ntdll:thread | 1 failed (451) | 1 failed (451) | unchanged |
+
+Harness: `progress 0/4` is by design (the counter prints only at multiples of 10). Fixes KI-2006/2007/2008 are hosted-verified only.
+
+`run2` = 439775511 (run1 tree + origin/main incl. ed2b464fc hung-task holder report), units kernel32:debugger,kernel32:process,ntdll:exception. One boot, no wedge (zero hung-task reports; KI-2033 did not recur). Logs `/home/nd/oxide/lane-scratch/B4030/run2`.
+
+| unit | B4026 run1 | run2 | note |
+|---|---|---|---|
+| kernel32:debugger | timeout after 1749, 746 passes | completes in 91 s, 1790 passed, 189 failed | KI-2007 fixed: 1719-1729 single steps pass; KI-2008 fixed: AeDebug test-exe debugger runs (718/722 pass in every mode); new frontier KI-2037 (1741, 1980-2184, 559, 691) |
+| kernel32:process | 152 failed | 145 failed | KI-2006 fixed: 4103-4149 pass; left console/std-handle 1644-1724 (KI-1881), 3400-3443, 1287 |
+| ntdll:exception | exit 5, 1-line log | crash at int 0x2d | KI-2034, KI-2035 |
