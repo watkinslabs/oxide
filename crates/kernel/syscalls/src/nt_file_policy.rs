@@ -100,6 +100,10 @@ pub(crate) const fn file_mode_from_options(options: u32) -> u32 {
         | FILE_SYNCHRONOUS_IO_NONALERT)
 }
 
+/// Byte offsets of one directory record class. `ea_size` carries the
+/// reparse tag in the non-extended classes; `reparse_tag` is the extended
+/// classes' own field; `short_name` is the alias length byte, the alias
+/// follows two bytes later.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DirectoryInfoLayout {
     pub(crate) header: usize,
@@ -108,29 +112,37 @@ pub(crate) struct DirectoryInfoLayout {
     pub(crate) attributes: Option<usize>,
     pub(crate) ea_size: Option<usize>,
     pub(crate) file_id: Option<usize>,
+    pub(crate) short_name: Option<usize>,
+    pub(crate) reparse_tag: Option<usize>,
+}
+
+const fn dir_layout(header: usize, ea_size: Option<usize>, file_id: Option<usize>, short_name: Option<usize>) -> DirectoryInfoLayout {
+    DirectoryInfoLayout { header, name_length: 60, name: header, attributes: Some(56), ea_size, file_id, short_name, reparse_tag: None }
 }
 
 /// Select the NT directory record layout consumed by the VFS emitter. # C: O(1)
 pub(crate) const fn directory_info_layout(class: u32) -> Option<DirectoryInfoLayout> {
     match class {
-        FILE_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 64, name_length: 60, name: 64,
-            attributes: Some(56), ea_size: None, file_id: None }),
-        FILE_FULL_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 68, name_length: 60, name: 68,
-            attributes: Some(56), ea_size: Some(64), file_id: None }),
-        FILE_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 94, name_length: 60, name: 94,
-            attributes: Some(56), ea_size: Some(64), file_id: None }),
+        FILE_DIRECTORY_INFORMATION => Some(dir_layout(64, None, None, None)),
+        FILE_FULL_DIRECTORY_INFORMATION => Some(dir_layout(68, Some(64), None, None)),
+        FILE_BOTH_DIRECTORY_INFORMATION => Some(dir_layout(94, Some(64), None, Some(68))),
         FILE_NAMES_INFORMATION => Some(DirectoryInfoLayout { header: 12, name_length: 8, name: 12,
-            attributes: None, ea_size: None, file_id: None }),
-        FILE_ID_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 104, name_length: 60, name: 104,
-            attributes: Some(56), ea_size: Some(64), file_id: Some(96) }),
-        FILE_ID_FULL_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 80, name_length: 60, name: 80,
-            attributes: Some(56), ea_size: Some(64), file_id: Some(72) }),
-        FILE_ID_GLOBAL_TX_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 92, name_length: 60, name: 92,
-            attributes: Some(56), ea_size: None, file_id: Some(64) }),
-        FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { header: 114, name_length: 60, name: 114,
-            attributes: Some(56), ea_size: Some(64), file_id: Some(72) }),
+            attributes: None, ea_size: None, file_id: None, short_name: None, reparse_tag: None }),
+        FILE_ID_BOTH_DIRECTORY_INFORMATION => Some(dir_layout(104, Some(64), Some(96), Some(68))),
+        FILE_ID_FULL_DIRECTORY_INFORMATION => Some(dir_layout(80, Some(64), Some(72), None)),
+        FILE_ID_GLOBAL_TX_DIRECTORY_INFORMATION => Some(dir_layout(92, None, Some(64), None)),
+        FILE_ID_EXTD_BOTH_DIRECTORY_INFORMATION => Some(DirectoryInfoLayout { reparse_tag: Some(68), ..dir_layout(114, None, Some(72), Some(88)) }),
         _ => None,
     }
+}
+
+/// Attributes a create records beyond the type and write permission: the
+/// hidden and system bits it was asked for.
+const CREATE_KEPT_ATTRIBUTES: u32 = vfs::FILE_ATTRIBUTE_HIDDEN | vfs::FILE_ATTRIBUTE_SYSTEM;
+
+/// Windows attribute word of a newly created file. # C: O(1)
+pub(crate) const fn created_attribute_word(file_attributes: u32, directory: bool, readonly: bool) -> u32 {
+    vfs::WindowsFileAttributes::initial(directory, readonly).raw() | (file_attributes & CREATE_KEPT_ATTRIBUTES)
 }
 
 /// NT creation time uses the VFS birth time when the owner stores one. A VFS
@@ -529,6 +541,17 @@ mod tests {
         let stat = vfs::Kstat { mode: 0o100_444, mtime: vfs::Timespec64::from_secs(22),
             ctime: vfs::Timespec64::from_secs(99), ..Default::default() };
         assert_eq!(creation_time(&stat), vfs::Timespec64::from_secs(22));
+    }
+
+    /// A create keeps hidden and system; read-only follows the mode and
+    /// other bits are not recorded.
+    #[test]
+    fn created_files_keep_hidden_and_system() {
+        use vfs::{FILE_ATTRIBUTE_ARCHIVE as A, FILE_ATTRIBUTE_DIRECTORY as D, FILE_ATTRIBUTE_HIDDEN as H, FILE_ATTRIBUTE_SYSTEM as S};
+        assert_eq!(created_attribute_word(H, false, false), A | H);
+        assert_eq!(created_attribute_word(S | 0x80, false, false), A | S);
+        assert_eq!(created_attribute_word(H, true, false), D | H);
+        assert_eq!(created_attribute_word(0x80, false, true), A | FILE_ATTRIBUTE_READONLY);
     }
 
     #[test]

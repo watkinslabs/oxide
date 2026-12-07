@@ -1,5 +1,5 @@
 //! Directory state carried by the NT file object, shared by every handle to
-//! one open: the search filter the latest query established, and the
+//! one open: the directory search (filter, snapshot, position), and the
 //! directory's change notification (`NtNotifyChangeDirectoryFile`).
 //!
 //! The first change wait fixes the directory's filter, subtree flag and
@@ -50,9 +50,20 @@ impl DirWatch {
     pub fn finish(self, end: DirWatchEnd<'_>) { (self.complete)(end) }
 }
 
+/// One directory entry of a search snapshot: its name and generated 8.3
+/// alias (empty when the name is already a legal 8.3 name).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirName { pub long: String, pub short: Vec<u16> }
+
+/// A directory search: the filter the snapshot was taken with, the
+/// snapshot (`.`/`..` first, then sorted), and the next entry to return.
+/// Independent of the file position.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DirSearch { pub mask: Option<Vec<u16>>, pub names: Vec<DirName>, pub pos: usize }
+
 /// Per-object directory state. # Lk: dir_query
 pub(crate) struct DirState {
-    mask: Option<Option<Vec<u16>>>,
+    search: Option<DirSearch>,
     spec: Option<NotifySpec>,
     /// A change arrived that no wait has taken yet.
     changed: bool,
@@ -61,15 +72,16 @@ pub(crate) struct DirState {
 }
 
 impl DirState {
-    pub(crate) const NEW: Self = Self { mask: None, spec: None, changed: false, records: VecDeque::new(), watches: VecDeque::new() };
+    pub(crate) const NEW: Self = Self { search: None, spec: None, changed: false, records: VecDeque::new(), watches: VecDeque::new() };
 }
 
 impl NtObject {
-    /// Stored filter: `None` = never queried, `Some(None)` = every entry.
-    /// # C: O(mask); # Lk: dir_query
-    pub fn dir_query_mask(&self) -> Option<Option<Vec<u16>>> { self.dir_query.lock().mask.clone() }
-    /// Record the filter the latest query established. # C: O(1); # Lk: dir_query
-    pub fn set_dir_query_mask(&self, mask: Option<Vec<u16>>) { self.dir_query.lock().mask = Some(mask); }
+    /// Take the directory search for one query (`None` = never searched);
+    /// the query reads the directory and stats entries without the lock and
+    /// hands the search back with `put_dir_search`. # C: O(1); # Lk: dir_query
+    pub fn take_dir_search(&self) -> Option<DirSearch> { self.dir_query.lock().search.take() }
+    /// Store the search a query advanced. # C: O(1); # Lk: dir_query
+    pub fn put_dir_search(&self, search: DirSearch) { self.dir_query.lock().search = Some(search); }
 
     /// Queue a change wait; the first one fixes `spec`. A change already
     /// queued completes it at once. # C: O(records); # Lk: dir_query
