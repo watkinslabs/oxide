@@ -1,6 +1,6 @@
 //! Attribute reads and writes the device-context state ordinals project.
 use super::{DcAttr, GdiError, GdiManager};
-use crate::win32_gdi::{DeviceGeometry, Rect, Xform, Point, Size, LAYOUT_RTL, MM_ANISOTROPIC};
+use crate::win32_gdi::{DeviceGeometry, PageAttr, Rect, Xform, Point, Size, LAYOUT_RTL, MM_ANISOTROPIC, GM_ADVANCED};
 
 /// A layout query that cannot resolve its device context reports this. It is
 /// the same sentinel every GDI call uses for an unusable result.
@@ -20,28 +20,64 @@ impl GdiManager {
         Ok(&mut self.dcs[index].1.attr)
     }
 
+    /// The client-visible fields as this context holds them now. # C: O(DCs)
+    pub fn page_attr(&self, dc: u32) -> Result<PageAttr, GdiError> { Ok(self.dc_attr(dc)?.page) }
+
+    /// Take the client-visible fields from the context's client record before
+    /// an operation that reads them: the record is their store. # C: O(DCs)
+    pub fn load_page(&mut self, dc: u32, page: PageAttr) -> Result<(), GdiError> {
+        self.dc_attr_mut(dc)?.page = page;
+        Ok(())
+    }
+
+    /// Install a mapping mode, reporting the one it replaced; an unknown mode
+    /// changes nothing and is refused with the previous mode. # C: O(DCs)
+    pub fn set_map_mode(&mut self, dc: u32, mode: u32, device: DeviceGeometry) -> Result<u32, (u32, GdiError)> {
+        let attr = self.dc_attr_mut(dc).map_err(|error| (0, error))?;
+        let previous = attr.page.map_mode;
+        if attr.set_map_mode(mode, device) { Ok(previous) } else { Err((previous, GdiError::InvalidDimensions)) }
+    }
+
+    /// Install a graphics mode, reporting the one it replaced. The same mode
+    /// is always admitted; otherwise only compatible and advanced exist.
+    /// Returning to compatible keeps the world transform. # C: O(DCs)
+    pub fn set_graphics_mode(&mut self, dc: u32, mode: u32) -> Result<u32, (u32, GdiError)> {
+        let attr = self.dc_attr_mut(dc).map_err(|error| (0, error))?;
+        let previous = attr.page.graphics_mode;
+        if mode != previous && (mode == 0 || mode > GM_ADVANCED) { return Err((previous, GdiError::InvalidDimensions)); }
+        attr.page.graphics_mode = mode;
+        Ok(previous)
+    }
+
+    /// Install a binary raster operation, reporting the one it replaced; the
+    /// value is stored as given. # C: O(DCs)
+    pub fn set_rop2(&mut self, dc: u32, rop: u32) -> Result<u32, GdiError> {
+        let attr = self.dc_attr_mut(dc)?;
+        Ok(core::mem::replace(&mut attr.page.rop_mode, rop))
+    }
+
     /// Report the previous layout and install the new one. Right-to-left
     /// layout forces the anisotropic mapping mode. # C: O(DCs)
     pub fn set_layout(&mut self, dc: u32, layout: u32) -> Result<u32, GdiError> {
         let attr = self.dc_attr_mut(dc)?;
-        let previous = attr.layout;
-        attr.layout = layout;
+        let previous = attr.page.layout;
+        attr.page.layout = layout;
         if layout != previous {
-            if layout & LAYOUT_RTL != 0 { attr.map_mode = MM_ANISOTROPIC; }
+            if layout & LAYOUT_RTL != 0 { attr.page.map_mode = MM_ANISOTROPIC; }
             attr.update_xforms();
         }
         Ok(previous)
     }
 
     /// Read the miter limit. # C: O(DCs)
-    pub fn miter_limit(&self, dc: u32) -> Result<f32, GdiError> { Ok(self.dc_attr(dc)?.miter_limit) }
+    pub fn miter_limit(&self, dc: u32) -> Result<f32, GdiError> { Ok(self.dc_attr(dc)?.page.miter_limit) }
 
     /// Install a miter limit, reporting the previous one. The argument arrives
     /// as the raw bit pattern of a single-precision float. # C: O(DCs)
     pub fn set_miter_limit(&mut self, dc: u32, limit_bits: u32) -> Result<f32, GdiError> {
         let attr = self.dc_attr_mut(dc)?;
-        let previous = attr.miter_limit;
-        attr.miter_limit = f32::from_bits(limit_bits);
+        let previous = attr.page.miter_limit;
+        attr.page.miter_limit = f32::from_bits(limit_bits);
         Ok(previous)
     }
 
@@ -64,8 +100,8 @@ impl GdiManager {
     /// the origin before the move. # C: O(DCs)
     pub fn offset_viewport_org(&mut self, dc: u32, delta: (i32, i32), device: DeviceGeometry) -> Result<Point, GdiError> {
         let attr = self.dc_attr_mut(dc)?;
-        let previous = attr.vport_org;
-        attr.vport_org = Point { x: previous.x.wrapping_add(delta.0), y: previous.y.wrapping_add(delta.1) };
+        let previous = attr.page.vport_org;
+        attr.page.vport_org = Point { x: previous.x.wrapping_add(delta.0), y: previous.y.wrapping_add(delta.1) };
         attr.compute_xform_coefficients(device);
         Ok(previous)
     }
@@ -74,8 +110,8 @@ impl GdiManager {
     /// origin it replaced. # C: O(DCs)
     pub fn set_viewport_org(&mut self, dc: u32, origin: Point, device: DeviceGeometry) -> Result<Point, GdiError> {
         let attr = self.dc_attr_mut(dc)?;
-        let previous = attr.vport_org;
-        attr.vport_org = origin;
+        let previous = attr.page.vport_org;
+        attr.page.vport_org = origin;
         attr.compute_xform_coefficients(device);
         Ok(previous)
     }
@@ -147,3 +183,6 @@ impl GdiManager {
 #[cfg(test)]
 #[path = "tests/attrs.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests/page_fields.rs"]
+mod page_fields;

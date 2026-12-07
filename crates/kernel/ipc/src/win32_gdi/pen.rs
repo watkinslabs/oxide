@@ -95,6 +95,13 @@ impl GdiManager {
         let previous=self.dcs[index].1.pen;self.dcs[index].1.pen=pen;
         self.collect_deleted_pens();Ok(previous)
     }
+    /// Install the DC pen colour of a context with no client record,
+    /// reporting the one it replaced. # C: O(DCs)
+    pub fn set_dc_pen_color(&mut self,dc:u32,color:u32)->Result<u32,GdiError> {
+        let state=&mut self.dcs.iter_mut().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
+        state.ensure_active()?;
+        Ok(core::mem::replace(&mut state.dc_pen_color,color&0x00ff_ffff))
+    }
     /// Snapshot selected logical pen from the canonical DC. # C: O(DCs + pens)
     pub fn selected_pen(&self,dc:u32)->Result<Pen,GdiError> {
         let state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;

@@ -63,7 +63,7 @@ mod pen;
 #[path = "nt_gdi/polygon.rs"]
 mod polygon;
 pub(crate) use polygon::fill_polygon_for_current;
-pub(crate) use pen::{create_pen_for_current, select_pen_for_current, pen_line_for_current, pen_rectangle_for_current};
+pub(crate) use pen::{create_pen_for_current, select_pen_for_current, pen_line_for_current, pen_rectangle_for_current, set_dc_pen_color_for_current};
 pub(crate) use dc_query::dc_query_value;
 #[path = "nt_gdi/dc_caps.rs"]
 mod dc_caps;
@@ -85,7 +85,7 @@ pub(crate) use brush::{create_solid_brush_for_current, select_brush_for_current,
 #[path = "nt_gdi/text.rs"]
 mod text;
 pub(crate) use text::{text_snapshot_for_current, text_metrics_for_current,
-    set_text_attribute_for_current, set_text_position_for_current, move_viewport_org_for_current, set_justification_for_current, blend_surface_for_current};
+    set_text_attribute_for_current, set_text_position_for_current, move_viewport_org_for_current, blend_surface_for_current};
 
 const STATUS_SUCCESS: u64 = 0;
 const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;

@@ -26,6 +26,8 @@ pub(crate) const OPAQUE: u32 = 2;
 pub(crate) const TA_LEFT_TOP: u32 = 0;
 #[path = "gdi_raw/text_output.rs"]
 pub(crate) mod text_output;
+#[path = "gdi_raw/dc_dword.rs"]
+pub(crate) mod dc_dword;
 
 #[cfg(target_os = "oxide-kernel")]
 #[path = "gdi_raw/kernel.rs"]

@@ -10,11 +10,10 @@ pub(crate) fn query_current(hwnd: u32, kind: RectKind, requested_dpi: u32)
 {
     let cur = sched::live::current()?;
     if !cur.is_nt_personality() { return None; }
-    // The desktop window's rectangle is the desktop's own, and both the
-    // window and the client rectangle are it: thread-less (a server handle)
-    // or the desktop process's window alike (`31fl§6`).
-    if ipc::win32_window::handle_space::is_server_handle(hwnd) || super::desktop::is_desktop_window_for_current(hwnd) {
-        if super::desktop::resolve_for_current() != Some(hwnd) { return None; }
+    // The desktop window's rectangle is the display's, read from the display
+    // owner as it is now; both the window and the client rectangle are it,
+    // thread-less or adopted alike (`31fl§6`).
+    if super::desktop::is_desktop_window_for_current(hwnd) {
         return crate::nt_wine_window::metrics::virtual_screen_rect(crate::nt_compositor::monitors_current);
     }
     let source_dpi = drm::primary_system_dpi();

@@ -12,9 +12,9 @@ fn zero_metadata_roundtrips_through_production_codec(){
 #[test]
 fn empty_metadata_keeps_transform_and_mode_error_order(){
     let dc_handle=TYPE_DC|64;let mut bytes=encode_dc_attr(dc_handle,0,0,DcText::default()).unwrap();
-    bytes[dc::MAP_MODE..dc::MAP_MODE+4].copy_from_slice(&2u32.to_le_bytes());
+    bytes[dc::WND_EXT..dc::WND_EXT+4].copy_from_slice(&2u32.to_le_bytes());
     assert_eq!(decode_text(&bytes,dc_handle),Err(Error::UnsupportedTransform));
-    bytes[dc::MAP_MODE..dc::MAP_MODE+4].copy_from_slice(&1u32.to_le_bytes());
+    bytes[dc::WND_EXT..dc::WND_EXT+4].copy_from_slice(&1u32.to_le_bytes());
     bytes[dc::BACKGROUND_MODE..dc::BACKGROUND_MODE+2].copy_from_slice(&0u16.to_le_bytes());
     assert_eq!(decode_text(&bytes,dc_handle),Err(Error::BackgroundMode));
     bytes[dc::DISABLED..dc::DISABLED+4].copy_from_slice(&1u32.to_le_bytes());
