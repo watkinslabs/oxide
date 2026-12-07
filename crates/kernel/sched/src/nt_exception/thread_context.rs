@@ -18,6 +18,13 @@ pub const CONTEXT_INTEGER: u32 = 0x0002;
 pub const CONTEXT_SEGMENTS: u32 = 0x0004;
 /// `FltSave` and `MxCsr`.
 pub const CONTEXT_FLOATING_POINT: u32 = 0x0008;
+/// `Dr0`..`Dr3`, `Dr6`, `Dr7`.
+pub const CONTEXT_DEBUG_REGISTERS: u32 = 0x0010;
+/// `Dr0`, `Dr1`, `Dr2`, `Dr3`, `Dr6`, `Dr7` offsets.
+pub const DEBUG_OFFSETS: [usize; 6] = [0x48, 0x50, 0x58, 0x60, 0x68, 0x70];
+
+/// A thread's debug registers in record order: `Dr0`..`Dr3`, `Dr6`, `Dr7`.
+pub type DebugRegisters = [u64; 6];
 
 /// `Rax`..`R15` offsets, in `X64Registers` general order.
 const GENERAL: [usize; 16] = [0x78, 0x80, 0x88, 0x90, 0x98, 0xa0, 0xa8, 0xb0, 0xb8, 0xc0, 0xc8, 0xd0, 0xd8, 0xe0, 0xe8, 0xf0];
@@ -32,12 +39,27 @@ fn read_u64(bytes: &[u8; CONTEXT_BYTES], offset: usize) -> u64 {
 
 /// The groups the caller asked for that this record can carry. `floating`
 /// is false when the thread's FPU image is not reachable from where the
-/// record is read; that group is then left out rather than reported stale.
+/// record is read, `debug` when its debug registers are not; such a group is
+/// then left out rather than reported stale.
 /// # C: O(1)
-pub fn served_groups(context_flags: u32, floating: bool) -> u32 {
+pub fn served_groups(context_flags: u32, floating: bool, debug: bool) -> u32 {
     let mut groups = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS;
     if floating { groups |= CONTEXT_FLOATING_POINT; }
+    if debug { groups |= CONTEXT_DEBUG_REGISTERS; }
     context_flags & groups
+}
+
+/// Write `debug` into the debug-register group of `record`. # C: O(1)
+pub fn x64_write_debug(record: &mut [u8; CONTEXT_BYTES], debug: &DebugRegisters) {
+    for (offset, value) in DEBUG_OFFSETS.iter().copied().zip(debug) { record[offset..offset + 8].copy_from_slice(&value.to_le_bytes()); }
+}
+
+/// The debug registers `context` sets: `Some` only when its `ContextFlags`
+/// names that group. # C: O(1)
+pub fn x64_requested_debug(context: &[u8; CONTEXT_BYTES]) -> Option<DebugRegisters> {
+    let flags = u32::from_le_bytes(context[CTX_FLAGS..CTX_FLAGS + 4].try_into().unwrap());
+    if flags & CONTEXT_DEBUG_REGISTERS == 0 { return None; }
+    Some(DEBUG_OFFSETS.map(|offset| read_u64(context, offset)))
 }
 
 /// Fill the requested groups of `out` from `regs` and `floating`, leaving
@@ -45,11 +67,12 @@ pub fn served_groups(context_flags: u32, floating: bool) -> u32 {
 /// architecture tag plus the groups filled (`NtGetContextThread`).
 /// # C: O(1)
 pub fn x64_get_context(out: &mut [u8; CONTEXT_BYTES], regs: &X64Registers,
-    floating: Option<&[u8; X64_FLT_SAVE_BYTES]>, user_ds: u16) {
+    floating: Option<&[u8; X64_FLT_SAVE_BYTES]>, debug: Option<&DebugRegisters>, user_ds: u16) {
     let requested = u32::from_le_bytes(out[CTX_FLAGS..CTX_FLAGS + 4].try_into().unwrap());
-    let groups = served_groups(requested, floating.is_some());
+    let groups = served_groups(requested, floating.is_some(), debug.is_some());
     let mut full = x64_context(regs, user_ds);
     if let Some(image) = floating { x64_write_floating(&mut full, image); }
+    if let Some(debug) = debug { x64_write_debug(&mut full, debug); }
     copy_groups(out, &full, groups);
 }
 
@@ -67,6 +90,9 @@ fn copy_groups(out: &mut [u8; CONTEXT_BYTES], full: &[u8; CONTEXT_BYTES], groups
         }
     }
     if groups & CONTEXT_SEGMENTS != 0 { out[DATA_SEGMENTS].copy_from_slice(&full[DATA_SEGMENTS]); }
+    if groups & CONTEXT_DEBUG_REGISTERS != 0 {
+        for offset in DEBUG_OFFSETS { out[offset..offset + 8].copy_from_slice(&full[offset..offset + 8]); }
+    }
     if groups & CONTEXT_FLOATING_POINT != 0 {
         out[CTX_MXCSR..CTX_MXCSR + 4].copy_from_slice(&full[CTX_MXCSR..CTX_MXCSR + 4]);
         let image = CTX_FLT_SAVE..CTX_FLT_SAVE + X64_FLT_SAVE_BYTES;
@@ -100,10 +126,13 @@ pub const fn start_record_at(rsp: u64) -> Option<(u64, u64)> {
 }
 
 /// `NtGetContextThread` of a thread at its start entry: the groups asked
-/// for, from its startup record. # C: O(1)
-pub fn x64_get_start_context(out: &mut [u8; CONTEXT_BYTES], record: &[u8; CONTEXT_BYTES]) {
+/// for, from its startup record and, for the debug group, the thread's
+/// debug registers. # C: O(1)
+pub fn x64_get_start_context(out: &mut [u8; CONTEXT_BYTES], record: &[u8; CONTEXT_BYTES], debug: &DebugRegisters) {
     let requested = u32::from_le_bytes(out[CTX_FLAGS..CTX_FLAGS + 4].try_into().unwrap());
-    copy_groups(out, record, served_groups(requested, true));
+    let mut full = *record;
+    x64_write_debug(&mut full, debug);
+    copy_groups(out, &full, served_groups(requested, true, true));
 }
 
 /// `NtSetContextThread` of a thread at its start entry: the groups

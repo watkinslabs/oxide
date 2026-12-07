@@ -92,8 +92,54 @@ pub unsafe fn take_trap(t: &Task) -> i32 {
     // reader of this CPU's DR6.
     let raw = unsafe { hal_x86_64::debugreg::hw::store_dr6() };
     let cause = dr6::normalize(raw) & dr6::DR6_CAUSE_MASK;
-    super::record_status(t, cause);
+    super::record_status(t, trap_status(cause, super::get(t, super::CONTROL_IDX)));
     dr6::si_code_for(cause)
+}
+
+/// The virtual status one user #DB leaves: the single-step bit, plus the hit
+/// bit of each slot the task's DR7 enables. Hardware also reports matches of
+/// disabled slots; no breakpoint of the task's fired there. # C: O(NR_ADDR)
+pub fn trap_status(cause: u64, dr7: u64) -> u64 {
+    let mut keep = dr6::DR6_BS;
+    let mut slot = 0;
+    while slot < NR_ADDR {
+        if dr7 & (0b11 << (2 * slot)) != 0 { keep |= dr6::DR6_B0 << slot; }
+        slot += 1;
+    }
+    cause & keep
+}
+
+/// A thread's debug registers in `CONTEXT` order (`Dr0`..`Dr3`, `Dr6`,
+/// `Dr7`), the status in architectural polarity. # C: O(1)
+pub fn context_values(t: &Task) -> [u64; 6] {
+    let a = super::addrs(t);
+    [a[0], a[1], a[2], a[3], status(t), super::get(t, super::CONTROL_IDX)]
+}
+
+/// Set every debug register from `CONTEXT` order values: DR7 disabled first,
+/// then the addresses and the status, DR7 last, so no slot is ever enabled
+/// against an address it was not validated with. A refused write leaves the
+/// slots disabled. # C: O(NR_ADDR)
+pub fn set_context_values(t: &Task, values: &[u64; 6]) -> Result<(), Dr7Error> {
+    // Resuming an exception context hands back the values it was given.
+    if context_values(t) == *values { return Ok(()); }
+    set_control(t, empty_control())?;
+    for (slot, addr) in values[..NR_ADDR].iter().copied().enumerate() { set_addr(t, slot, addr)?; }
+    set_status(t, values[4]);
+    set_control(t, values[5])
+}
+
+/// Load the running task's debug registers into this CPU after it changed
+/// them itself; a later switch reloads them from the same shadow.
+/// # SAFETY: `t` is the task running on this CPU, at CPL=0.
+/// # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+pub unsafe fn install_current(t: &Task) {
+    let _pinned = crate::preempt::PreemptGuard::new();
+    let regs = snapshot(t);
+    // SAFETY: preemption is off, so no switch interleaves; `t` runs here
+    // and its shadow is what the next switch would install.
+    unsafe { hal_x86_64::debugreg::hw::load(&regs); }
 }
 
 /// The DR7 value a task with no breakpoints holds. Exposed so the shadow's

@@ -18,13 +18,12 @@ pub const QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC: u32 = 0x0000_0001;
 pub const QUEUE_USER_APC_CALLBACK_DATA_CONTEXT: u32 = 0x0001_0000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum QueueFlagsError { Unknown, CallbackDataContext }
+pub enum QueueFlagsError { CallbackDataContext }
 
 /// Admit only flag forms whose callback frame is owned by the native return
-/// path; callback-data delivery needs a distinct Windows frame layout.
+/// path; callback-data delivery needs a distinct Windows frame layout. Bits
+/// other than the two defined ones carry no meaning and are ignored.
 pub fn validate_queue_flags(flags: u32) -> Result<(), QueueFlagsError> {
-    let known = QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC | QUEUE_USER_APC_CALLBACK_DATA_CONTEXT;
-    if flags & !known != 0 { return Err(QueueFlagsError::Unknown); }
     if flags & QUEUE_USER_APC_CALLBACK_DATA_CONTEXT != 0 { return Err(QueueFlagsError::CallbackDataContext); }
     Ok(())
 }
@@ -41,9 +40,41 @@ pub struct Apc {
 /// Owner of a record queued with no owning object.
 const NO_OWNER: u64 = 0;
 
+/// A user-APC reserve object: storage for one queued APC. While an APC
+/// queued through it is still queued the reserve is bound, and a second
+/// queue through it is refused.
+pub struct ApcReserve { bound: AtomicBool }
+
+impl ApcReserve {
+    pub const fn new() -> Self { Self { bound: AtomicBool::new(false) } }
+    /// Bind the reserve to one APC; `None` while another holds it. # C: O(1)
+    pub fn try_bind(self: &alloc::sync::Arc<Self>) -> Option<ReserveBinding> {
+        self.bound.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        Some(ReserveBinding(alloc::sync::Arc::clone(self)))
+    }
+    /// Whether an APC holds the reserve. # C: O(1)
+    pub fn is_bound(&self) -> bool { self.bound.load(Ordering::Acquire) }
+}
+
+impl Default for ApcReserve {
+    fn default() -> Self { Self::new() }
+}
+
+/// One APC's hold on its reserve, released when the APC leaves its queue:
+/// dequeued for delivery, or discarded with the thread.
+pub struct ReserveBinding(alloc::sync::Arc<ApcReserve>);
+
+impl Drop for ReserveBinding {
+    fn drop(&mut self) { self.0.bound.store(false, Ordering::Release); }
+}
+
+/// One queued record: its owning object (`NO_OWNER` for none), the APC and
+/// the reserve it holds.
+struct Record { owner: u64, apc: Apc, _reserve: Option<ReserveBinding> }
+
 pub struct Queue {
-    /// Queued records and the object owning each (`NO_OWNER` for none).
-    records: Spinlock<VecDeque<(u64, Apc)>, TaskListClass>,
+    /// Queued records in FIFO order.
+    records: Spinlock<VecDeque<Record>, TaskListClass>,
     delivery_requested: AtomicBool,
     /// Timers whose expiry queues an APC on this thread.
     timers: Spinlock<alloc::vec::Vec<Weak<crate::nt_object::NtTimer>>, TaskListClass>,
@@ -65,7 +96,16 @@ impl Queue {
         if queue.len() >= MAX_QUEUED || queue.try_reserve(1).is_err() {
             return Err(apc);
         }
-        queue.push_back((NO_OWNER, apc));
+        queue.push_back(Record { owner: NO_OWNER, apc, _reserve: None });
+        Ok(())
+    }
+
+    /// Queue `apc` holding `reserve`, which is released when the record
+    /// leaves the queue; a refused push releases it at once. # C: O(1)
+    pub fn push_reserved(&self, apc: Apc, reserve: ReserveBinding) -> Result<(), Apc> {
+        let mut queue = self.records.lock();
+        if queue.len() >= MAX_QUEUED || queue.try_reserve(1).is_err() { return Err(apc); }
+        queue.push_back(Record { owner: NO_OWNER, apc, _reserve: Some(reserve) });
         Ok(())
     }
 
@@ -73,9 +113,9 @@ impl Queue {
     /// still queued: one owner has at most one queued APC. # C: O(N_queued)
     pub fn push_owned(&self, owner: u64, apc: Apc) -> Result<(), Apc> {
         let mut queue = self.records.lock();
-        if let Some(index) = queue.iter().position(|(held, _)| *held == owner) { queue.remove(index); }
+        if let Some(index) = queue.iter().position(|record| record.owner == owner) { queue.remove(index); }
         if queue.len() >= MAX_QUEUED || queue.try_reserve(1).is_err() { return Err(apc); }
-        queue.push_back((owner, apc));
+        queue.push_back(Record { owner, apc, _reserve: None });
         Ok(())
     }
 
@@ -90,7 +130,7 @@ impl Queue {
     pub fn remove_timer(&self, owner: u64) {
         self.timers.lock().retain(|held| held.upgrade().is_some_and(|timer| timer.apc_owner() != owner));
         let mut queue = self.records.lock();
-        queue.retain(|(held, _)| *held != owner);
+        queue.retain(|record| record.owner != owner);
         if queue.is_empty() { self.delivery_requested.store(false, Ordering::Release); }
     }
 
@@ -119,13 +159,13 @@ impl Queue {
     /// Remove the oldest APC at a user APC delivery point.
     pub fn pop(&self) -> Option<Apc> {
         let mut queue = self.records.lock();
-        let apc = queue.pop_front().map(|(_, apc)| apc);
+        let apc = queue.pop_front().map(|record| record.apc);
         if queue.is_empty() { self.delivery_requested.store(false, Ordering::Release); }
         apc
     }
 
     pub fn peek(&self) -> Option<Apc> {
-        self.records.lock().front().map(|(_, apc)| *apc)
+        self.records.lock().front().map(|record| record.apc)
     }
 
     pub fn len(&self) -> usize {
@@ -156,7 +196,7 @@ impl Queue {
 
     pub fn peek_deliverable(&self) -> Option<Apc> {
         if !self.delivery_requested.load(Ordering::Acquire) { return None; }
-        self.records.lock().front().map(|(_, apc)| *apc)
+        self.records.lock().front().map(|record| record.apc)
     }
 }
 
@@ -234,12 +274,31 @@ mod tests {
     }
 
     #[test]
-    fn queue_flags_reject_unowned_callback_frame_and_unknown_bits() {
+    fn queue_flags_reject_the_unowned_callback_frame_and_ignore_undefined_bits() {
         assert!(validate_queue_flags(0).is_ok());
         assert!(validate_queue_flags(QUEUE_USER_APC_FLAGS_SPECIAL_USER_APC).is_ok());
         assert_eq!(validate_queue_flags(QUEUE_USER_APC_CALLBACK_DATA_CONTEXT),
             Err(QueueFlagsError::CallbackDataContext));
-        assert_eq!(validate_queue_flags(0x8000_0000), Err(QueueFlagsError::Unknown));
+        assert!(validate_queue_flags(0x8000_0002).is_ok(), "undefined bits carry no meaning");
+    }
+
+    /// A reserve holds one queued APC: bound while queued, free again once
+    /// the record is dequeued for delivery or discarded with its queue.
+    #[test]
+    fn a_reserve_is_bound_while_its_apc_is_queued() {
+        let reserve = alloc::sync::Arc::new(ApcReserve::new());
+        let queue = Queue::new();
+        let apc = Apc { routine: 1, argument1: 0x1234, argument2: 0x5678, argument3: 0xdead_beef, flags: 0 };
+        let binding = reserve.try_bind().expect("a fresh reserve binds");
+        assert!(reserve.try_bind().is_none(), "a bound reserve refuses a second APC");
+        assert!(queue.push_reserved(apc, binding).is_ok());
+        assert!(reserve.is_bound());
+        assert_eq!(queue.pop(), Some(apc));
+        assert!(!reserve.is_bound(), "dequeued for delivery releases it");
+        let again = Queue::new();
+        assert!(again.push_reserved(apc, reserve.try_bind().unwrap()).is_ok());
+        drop(again);
+        assert!(!reserve.is_bound(), "a discarded queue releases it");
     }
 
     #[test]

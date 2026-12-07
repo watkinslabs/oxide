@@ -9,7 +9,7 @@
 use syscall::nt::NtService as S;
 
 /// `(export name, service)` for every system service the kernel serves.
-pub const SERVICES: [(&[u8], S); 202] = [
+pub const SERVICES: [(&[u8], S); 204] = [
     (b"NtAccessCheck", S::NtAccessCheck),
     (b"NtAddAtom", S::AddAtom),
     (b"NtAdjustGroupsToken", S::NtAdjustGroupsToken),
@@ -17,6 +17,7 @@ pub const SERVICES: [(&[u8], S); 202] = [
     (b"NtAlertMultipleThreadByThreadId", S::NtAlertMultipleThreadByThreadId),
     (b"NtAlertThreadByThreadId", S::NtAlertThreadByThreadId),
     (b"NtAllocateLocallyUniqueId", S::NtAllocateLocallyUniqueId),
+    (b"NtAllocateReserveObject", S::NtAllocateReserveObject),
     (b"NtAllocateVirtualMemory", S::AllocateVirtualMemory),
     (b"NtAllocateVirtualMemoryEx", S::NtAllocateVirtualMemoryEx),
     (b"NtAlpcCreatePort", S::NtAlpcCreatePort),
@@ -150,6 +151,7 @@ pub const SERVICES: [(&[u8], S); 202] = [
     (b"NtQueryVirtualMemory", S::QueryVirtualMemory),
     (b"NtQueryVolumeInformationFile", S::NtQueryVolumeInformationFile),
     (b"NtQueueApcThread", S::NtQueueApcThread),
+    (b"NtQueueApcThreadEx", S::NtQueueApcThreadEx),
     (b"NtQueueApcThreadEx2", S::NtQueueApcThreadEx2),
     (b"NtRaiseException", S::NtRaiseException),
     (b"NtReadFile", S::ReadFile),

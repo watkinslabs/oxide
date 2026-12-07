@@ -4,6 +4,7 @@
 
 use crate::arch_frame::UserRegs;
 use sched::nt_exception::context::{x64_context, x64_dispatch_rflags, x64_write_context_ex, x64_write_floating, X64Registers, X64_FLT_SAVE_BYTES};
+use sched::nt_exception::thread_context::{x64_write_debug, CONTEXT_DEBUG_REGISTERS};
 use sched::nt_exception::CONTEXT_BYTES;
 
 /// The interrupted register set the dispatcher frame reports.
@@ -36,6 +37,11 @@ unsafe fn capture(task: &sched::Task, regs: *const UserRegs) -> [u8; CONTEXT_BYT
         core::ptr::copy_nonoverlapping(state, floating.as_mut_ptr(), X64_FLT_SAVE_BYTES);
     }
     x64_write_floating(&mut context, &floating);
+    // The dispatched context carries the thread's debug registers, so a
+    // handler reads why a #DB fired and its edits reach `NtContinue`.
+    x64_write_debug(&mut context, &sched::debugreg::x86::context_values(task));
+    let flags = u32::from_le_bytes(context[pe::nt_context::CTX_FLAGS..pe::nt_context::CTX_FLAGS + 4].try_into().unwrap()) | CONTEXT_DEBUG_REGISTERS;
+    context[pe::nt_context::CTX_FLAGS..pe::nt_context::CTX_FLAGS + 4].copy_from_slice(&flags.to_le_bytes());
     context
 }
 

@@ -41,8 +41,7 @@ fn the_startup_context_resumes_the_thread_start_routine_with_entry_and_argument(
     assert_eq!(at16(CTX_FLT_SAVE + FXSAVE_FCW), 0x027f);
     assert_eq!((at16(CTX_SEG_CS), at16(CTX_SEG_SS)), (selectors.cs, selectors.ss));
     assert_eq!((at16(CTX_SEG_DS), at16(CTX_SEG_ES)), (selectors.ss, selectors.ss));
-    // A resumed context with the reserved flag clear is not a valid flags word.
-    assert_eq!(at32(CTX_EFLAGS) as u64 & EFLAGS_RESERVED, EFLAGS_RESERVED);
+    assert_eq!(at32(CTX_EFLAGS) as u64, EFLAGS_INIT, "a new thread reports EFlags 0x200");
     // Nothing else is claimed: the debug registers stay zero and unadvertised.
     assert_eq!(at64(CTX_RAX), 0);
 }
