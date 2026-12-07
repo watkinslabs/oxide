@@ -12,6 +12,9 @@ mod coverage;
 mod raster;
 #[path="pen/ext.rs"]
 mod ext;
+#[path="pen/logical.rs"]
+mod logical;
+pub use logical::{PenLog, TYPE_EXTPEN, LOGPEN_BYTES, EXTLOGPEN_BYTES};
 pub use ext::{admit_ext_pen, ExtPenRequest, PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, MAX_STYLE_ENTRIES};
 pub use raster::PenRasterState;
 
@@ -48,31 +51,35 @@ impl DashPattern {
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub struct Pen {pub style:u32,pub width:u32,pub color:u32,pub pattern:DashPattern,deleted:bool}
+pub struct Pen {pub style:u32,pub width:u32,pub color:u32,pub pattern:DashPattern,pub log:PenLog,deleted:bool}
 
 impl GdiManager {
     /// Null creation returns its immutable stock identity. # C: O(1) amortized
     pub fn create_pen(&mut self,style:i32,width:i32,color:u32)->Result<u32,GdiError> {
         if style==PS_NULL as i32 {return Ok(stock_object(8).ok_or(GdiError::NoSuchObject)?.handle);}
         if !(0..=PS_INSIDEFRAME as i32).contains(&style) {return Err(GdiError::InvalidDimensions);}
-        self.create_pen_pattern(style as u32,width,color,DashPattern::default())
+        let log=PenLog::plain(style as u32,width.unsigned_abs(),color);
+        self.create_pen_pattern(style as u32,width,color,DashPattern::default(),log,TYPE_PEN)
     }
 
     /// Create a pen whose dashes come from an explicit pattern rather than
     /// from its line style's table. # C: O(1) amortized
-    pub(super) fn create_pen_pattern(&mut self,style:u32,width:i32,color:u32,pattern:DashPattern)->Result<u32,GdiError> {
+    /// `log` is the record an object query answers; `kind` the handle type
+    /// (plain or extended pen) the caller's object-type query reports.
+    pub(super) fn create_pen_pattern(&mut self,style:u32,width:i32,color:u32,pattern:DashPattern,log:PenLog,kind:u32)->Result<u32,GdiError> {
         if color>0xffffff {return Err(GdiError::InvalidDimensions);}
         let width=width.checked_abs().ok_or(GdiError::InvalidDimensions)? as u32;
         self.pens.try_reserve(1).map_err(|_|GdiError::HandleLimit)?;
-        let handle=self.allocate(TYPE_PEN)?;
-        self.pens.push((handle,Pen {style,width,color,pattern,deleted:false}));Ok(handle)
+        let handle=self.allocate(kind)?;
+        self.pens.push((handle,Pen {style,width,color,pattern,log,deleted:false}));Ok(handle)
     }
     /// DC_PEN color is supplied by its owning DC, not mutated stock metadata. # C: O(pens)
     pub fn pen_description(&self,handle:u32,dc_color:u32)->Result<Pen,GdiError> {
         if let Some(description)=self.stock_description(handle) {
             return match description {
                 StockDescription::Pen(p)=>Ok(Pen {style:if p.style==StockStyle::Null {PS_NULL}else{PS_SOLID},
-                    width:p.width as u32,color:if p.dc_color {dc_color}else{p.color},pattern:DashPattern::default(),deleted:false}),
+                    width:p.width as u32,color:if p.dc_color {dc_color}else{p.color},pattern:DashPattern::default(),
+                    log:self.pen_log(handle)?,deleted:false}),
                 _=>Err(GdiError::NoSuchObject),
             };
         }

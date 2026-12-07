@@ -104,11 +104,12 @@ pub use projection::{ObjectQuery, OBJECT_QUERY_BYTES};
 #[path = "win32_gdi/tests/font_lifetime.rs"]
 mod font_lifetime_tests;
 pub use stock::{stock_object, stock_by_handle, StockDescription, StockObject, StockFont, StockBrush, StockPen, StockStyle, DEFAULT_DC_FONT_HANDLE, DEFAULT_PALETTE, DEFAULT_PALETTE_HANDLE, DEFAULT_BITMAP, DEFAULT_BITMAP_HANDLE};
-pub use brush::{Brush, BrushStyle, SharedDcColors, TYPE_BRUSH, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE};
+pub use brush::{Brush, BrushStyle, SharedDcColors, TYPE_BRUSH, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE, LogBrush, LOGBRUSH_BYTES};
 #[path = "win32_gdi/pen.rs"]
 mod pen;
 pub use pen::{Pen, PenRasterState, DashPattern, TYPE_PEN, DEFAULT_DC_PEN_HANDLE, admit_ext_pen, ExtPenRequest,
-    PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, MAX_STYLE_ENTRIES};
+    PS_STYLE_MASK, PS_TYPE_MASK, PS_GEOMETRIC, PS_USERSTYLE, PS_ALTERNATE, BS_SOLID, BS_NULL, MAX_STYLE_ENTRIES,
+    PenLog, TYPE_EXTPEN, LOGPEN_BYTES, EXTLOGPEN_BYTES};
 pub use handles::{FIRST_DYNAMIC_SLOT, HANDLE_TYPE_MASK, SLOT_LIMIT, SLOT_MASK, TYPE_DC, TYPE_ENHMETADC, TYPE_FONT, TYPE_MEMDC};
 pub use text_state::{TextAttribute, TextAttributes, TextState};
 
