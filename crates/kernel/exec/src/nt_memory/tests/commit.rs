@@ -7,7 +7,7 @@ use super::super::commit::{plan, Segment, Step};
 const BASE: u64 = 0x4000_0000;
 const P: u64 = PAGE as u64;
 
-fn segment(start: u64, end: u64, reserved: bool) -> Segment { Segment { start, end, reserved, origin: Some(BASE), view: false } }
+fn segment(start: u64, end: u64, reserved: bool) -> Segment { Segment { start, end, reserved, origin: Some(BASE), view: false, free_placeholder: false } }
 
 #[test]
 fn plan_commits_reserved_pages_and_reprotects_committed_ones_across_splits() {

@@ -7,6 +7,8 @@ use super::super::request::*;
 const NOACCESS: u32 = 0x01;
 const RW: u32 = 0x04;
 
+fn pp(word: u32) -> PageProtection { PageProtection::from_word(word).unwrap() }
+
 #[test]
 fn zero_bits_limit_counts_leading_bits_below_32_and_reads_a_mask_above() {
     assert_eq!(zero_bits_limit(0), 0);
@@ -78,42 +80,42 @@ fn allocation_under_zero_bits_lands_below_the_limit() {
     // VMM's search puts it; one with a limit lands at or below the limit.
     for zero_bits in 1..=14u64 {
         let req = admit(zero_bits, 0, 0x1000, MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN, RW, false).unwrap();
-        let a = allocate_virtual(&as_, req, VmaProt::READ | VmaProt::WRITE).unwrap();
+        let a = allocate_virtual(&as_, req, pp(RW)).unwrap();
         assert_eq!(a.base.as_u64() >> (32 - zero_bits), 0, "zero bits {zero_bits}: {:#x}", a.base.as_u64());
         assert_eq!(a.base.as_u64() % ALLOCATION_GRANULARITY, 0);
         assert_eq!(free(&as_, a), NtStatus::Success);
     }
     for zero_bits in [16u64, 20, 21] {
         let req = admit(zero_bits, 0, 0x1000, MEM_RESERVE | MEM_COMMIT, RW, false).unwrap();
-        assert_eq!(allocate_virtual(&as_, req, VmaProt::READ | VmaProt::WRITE), Err(NtStatus::NoMemory), "zero bits {zero_bits}");
+        assert_eq!(allocate_virtual(&as_, req, pp(RW)), Err(NtStatus::NoMemory), "zero bits {zero_bits}");
     }
 }
 
 #[test]
 fn protect_names_reserved_pages_not_committed_and_foreign_ranges_invalid() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
-    let rw = VmaProt::READ | VmaProt::WRITE;
+    let rw = pp(RW);
     let req = admit(0, 0x4000_0000, 0xfffc, MEM_RESERVE, RW, false).unwrap();
     let a = allocate_virtual(&as_, req, rw).unwrap();
     assert_eq!(protect_virtual(&as_, a.base, 0x10000, rw), Err(NtStatus::NotCommitted));
     let commit = admit(0, 0x4000_0000, 0x1000, MEM_COMMIT, RW, false).unwrap();
     allocate_virtual(&as_, commit, rw).unwrap();
-    assert_eq!(protect_virtual(&as_, a.base, 0x10000, VmaProt::READ), Err(NtStatus::NotCommitted), "partly committed");
-    assert_eq!(protect_virtual(&as_, a.base, 0x1000, VmaProt::READ), Ok(rw));
-    assert_eq!(protect_virtual(&as_, a.base, 0x11000, VmaProt::READ), Err(NtStatus::InvalidParameter), "past the region");
-    assert_eq!(protect_virtual(&as_, UserVirtAddr::new(0x5000_0000).unwrap(), 0x1000, VmaProt::READ), Err(NtStatus::InvalidParameter), "no region");
+    assert_eq!(protect_virtual(&as_, a.base, 0x10000, pp(0x02)), Err(NtStatus::NotCommitted), "partly committed");
+    assert_eq!(protect_virtual(&as_, a.base, 0x1000, pp(0x02)), Ok(RW));
+    assert_eq!(protect_virtual(&as_, a.base, 0x11000, pp(0x02)), Err(NtStatus::InvalidParameter), "past the region");
+    assert_eq!(protect_virtual(&as_, UserVirtAddr::new(0x5000_0000).unwrap(), 0x1000, pp(0x02)), Err(NtStatus::InvalidParameter), "no region");
 }
 
 #[test]
 fn reset_names_one_region_and_keeps_its_state() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
     let req = admit(0, 0x4000_0000, 0x10000, MEM_RESERVE, RW, false).unwrap();
-    allocate_virtual(&as_, req, VmaProt::READ | VmaProt::WRITE).unwrap();
-    allocate_virtual(&as_, admit(0, 0x4000_0000, 0x1000, MEM_COMMIT, RW, false).unwrap(), VmaProt::READ | VmaProt::WRITE).unwrap();
-    let ok = allocate_virtual(&as_, admit(0, 0x4000_1000, 0x1000, MEM_RESET, NOACCESS, false).unwrap(), VmaProt::empty()).unwrap();
+    allocate_virtual(&as_, req, pp(RW)).unwrap();
+    allocate_virtual(&as_, admit(0, 0x4000_0000, 0x1000, MEM_COMMIT, RW, false).unwrap(), pp(RW)).unwrap();
+    let ok = allocate_virtual(&as_, admit(0, 0x4000_1000, 0x1000, MEM_RESET, NOACCESS, false).unwrap(), pp(NOACCESS)).unwrap();
     assert_eq!((ok.base.as_u64(), ok.size), (0x4000_1000, 0x1000));
     assert!(!query(&as_, ok.base).unwrap().committed, "a reset never commits");
     assert!(query(&as_, UserVirtAddr::new(0x4000_0000).unwrap()).unwrap().committed);
-    assert_eq!(allocate_virtual(&as_, admit(0, 0x4000_f000, 0x2000, MEM_RESET, NOACCESS, false).unwrap(), VmaProt::empty()), Err(NtStatus::NotMapped));
-    assert_eq!(allocate_virtual(&as_, admit(0, 0x5000_0000, 0x1000, MEM_RESET, NOACCESS, false).unwrap(), VmaProt::empty()), Err(NtStatus::NotMapped));
+    assert_eq!(allocate_virtual(&as_, admit(0, 0x4000_f000, 0x2000, MEM_RESET, NOACCESS, false).unwrap(), pp(NOACCESS)), Err(NtStatus::NotMapped));
+    assert_eq!(allocate_virtual(&as_, admit(0, 0x5000_0000, 0x1000, MEM_RESET, NOACCESS, false).unwrap(), pp(NOACCESS)), Err(NtStatus::NotMapped));
 }

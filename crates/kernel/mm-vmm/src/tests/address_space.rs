@@ -445,7 +445,7 @@ fn windows_section_view_unmap_removes_all_protection_fragments() {
     let origin = UserVirtAddr::new(0x4000_0000).unwrap();
     a.mmap(Some(origin), 3 * PAGE, r_w(), VmaFlags::PRIVATE | VmaFlags::NT_SECTION_VIEW,
         VmaBacking::KernelBytes { data: alloc::sync::Arc::from(&ELF_BLOB[..]), off: 0 }, false).unwrap();
-    assert!(a.set_mapping_origin(origin));
+    assert!(a.set_mapping_origin(origin, crate::NtProtect::NONE));
     let middle = UserVirtAddr::new(origin.as_u64() + PAGE as u64).unwrap();
     a.mprotect(middle, PAGE, VmaProt::READ).unwrap();
     assert_eq!(a.find_vma(middle).unwrap().mapping_origin, Some(origin));
@@ -459,7 +459,7 @@ fn windows_section_view_extent_spans_every_fragment_and_refuses_gaps() {
     let origin = UserVirtAddr::new(0x4000_0000).unwrap();
     a.mmap(Some(origin), 3 * PAGE, r_w(), VmaFlags::PRIVATE | VmaFlags::NT_SECTION_VIEW,
         VmaBacking::KernelBytes { data: alloc::sync::Arc::from(&ELF_BLOB[..]), off: 0 }, false).unwrap();
-    assert!(a.set_mapping_origin(origin));
+    assert!(a.set_mapping_origin(origin, crate::NtProtect::NONE));
     let middle = UserVirtAddr::new(origin.as_u64() + PAGE as u64).unwrap();
     a.mprotect(middle, PAGE, VmaProt::READ).unwrap();
     assert_eq!(a.mapping_origin_extent(origin).unwrap(), (origin, 3 * PAGE));

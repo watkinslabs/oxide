@@ -28,10 +28,16 @@ impl AddressSpace {
         let off = (va_page - vma.start.as_u64()) as usize + backing_off;
         let index = off / PAGE_SIZE_BYTES as usize;
         let pa = *pages.get(index).ok_or(crate::Error::Inval)?;
+        // A private mapping of these shared pages maps each one read-only;
+        // the first write takes the private copy-on-write arm, so the write
+        // lands in this mapping's own anonymous page and never in the store
+        // every other mapper reads (a private mapping of shared memory).
+        let mut flags = vma.page_flags();
+        if vma.flags.contains(crate::vma::VmaFlags::PRIVATE) { flags.remove(hal::PageFlags::WRITE); }
         inc_ref(pa);
         let installed = unsafe {
             self.map_if_absent::<M>(
-                vma, Va(va_page), Pa(pa), vma.page_flags(), PageSize::P4K,
+                vma, Va(va_page), Pa(pa), flags, PageSize::P4K,
             )
         };
         if installed != Ok(true) { dec_ref(pa); }

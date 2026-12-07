@@ -30,7 +30,7 @@ fn allocation_query_protect_and_exact_free_follow_one_vma() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
     let a = allocate(&as_, Some(UserVirtAddr::new(0x4000_0000).unwrap()), PAGE * 2, VmaProt::READ | VmaProt::WRITE, true).unwrap();
     let q = query(&as_, UserVirtAddr::new(0x4000_1000).unwrap()).unwrap();
-    assert_eq!(q.base.as_u64(), 0x4000_1000); assert_eq!(q.size, PAGE); assert_eq!(q.may_protection, VmaProt::READ | VmaProt::WRITE);
+    assert_eq!(q.base.as_u64(), 0x4000_1000); assert_eq!(q.size, PAGE); assert_eq!(q.may_protection, VmaProt::READ | VmaProt::WRITE | VmaProt::EXEC); assert_eq!(q.allocation_word, 0x04);
     assert_eq!(protect(&as_, a.base, a.size, VmaProt::READ).unwrap(), VmaProt::READ | VmaProt::WRITE);
     assert_eq!(free(&as_, a), NtStatus::Success); assert_eq!(query(&as_, a.base), Err(NtStatus::NotMapped));
 }
@@ -133,7 +133,7 @@ fn reserved_allocation_is_visible_without_being_committed() {
     let q = query(&as_, a.base).unwrap();
     assert!(!q.committed);
     assert_eq!(q.protection, VmaProt::empty());
-    assert_eq!(q.may_protection, VmaProt::READ | VmaProt::WRITE);
+    assert_eq!((q.may_protection, q.allocation_word), (VmaProt::READ | VmaProt::WRITE | VmaProt::EXEC, 0x04));
     assert_eq!(free(&as_, a), NtStatus::Success);
 }
 
@@ -175,16 +175,16 @@ fn supplied_base_commit_promotes_only_the_requested_reserved_range() {
 fn a_reservation_can_be_committed_whole_at_the_address_it_returned() {
     const REGION: usize = 0x1_0000;
     let as_ = AddressSpace::new(0x40_000).unwrap();
-    let protection = super::windows_protection(0x04).unwrap();
+    let protection = PageProtection::from_word(0x04).unwrap();
     let reserved = allocate_with_write_watch(&as_, None, REGION, protection, false, false)
         .expect("a growable heap reserves its region before committing any of it");
     assert!(reserved.reserved);
-    let committed = allocate_or_commit(&as_, Some(reserved.base), REGION, protection)
+    let committed = allocate_or_commit(&as_, Some(reserved.base), REGION, protection.prot)
         .expect("the whole reservation commits at the base the reservation returned");
     assert_eq!(committed.base, reserved.base, "a commit never relocates its reservation");
     assert_eq!(committed.size, REGION);
     assert!(!committed.reserved);
-    assert_eq!(query(&as_, reserved.base).unwrap().protection, protection);
+    assert_eq!(query(&as_, reserved.base).unwrap().protection, protection.prot);
 }
 
 
@@ -231,7 +231,7 @@ fn the_basic_record_places_every_field_where_a_64_bit_query_reads_it() {
     let info = NtMemoryInfo {
         base: UserVirtAddr::new(0x4000_1000).unwrap(), allocation_base: UserVirtAddr::new(0x4000_0000).unwrap(),
         size: 0x3000, protection: VmaProt::READ, may_protection: VmaProt::READ | VmaProt::WRITE | VmaProt::EXEC,
-        committed: true, mapped_view: true, image_view: true,
+        committed: true, mapped_view: true, image_view: true, protect_word: 0x02, allocation_word: 0x40,
     };
     let bytes = encode_basic_information(&info);
     assert_eq!(bytes.len(), BASIC_MEMORY_INFORMATION_BYTES);
@@ -253,7 +253,7 @@ fn an_image_view_a_data_view_and_a_private_region_report_three_kinds() {
     let base = NtMemoryInfo {
         base: UserVirtAddr::new(0x4000_0000).unwrap(), allocation_base: UserVirtAddr::new(0x4000_0000).unwrap(),
         size: PAGE, protection: VmaProt::READ, may_protection: VmaProt::READ,
-        committed: true, mapped_view: false, image_view: false,
+        committed: true, mapped_view: false, image_view: false, protect_word: 0x02, allocation_word: 0x02,
     };
     let kind = |info: &NtMemoryInfo| u32::from_le_bytes(encode_basic_information(info)[40..44].try_into().unwrap());
     assert_eq!(kind(&base), 0x0002_0000);
@@ -268,7 +268,7 @@ fn reserved_and_free_regions_report_no_page_protection() {
     let reserved = NtMemoryInfo {
         base: UserVirtAddr::new(0x4000_0000).unwrap(), allocation_base: UserVirtAddr::new(0x4000_0000).unwrap(),
         size: PAGE, protection: VmaProt::empty(), may_protection: VmaProt::READ | VmaProt::WRITE,
-        committed: false, mapped_view: false, image_view: false,
+        committed: false, mapped_view: false, image_view: false, protect_word: 0x01, allocation_word: 0x04,
     };
     let bytes = encode_basic_information(&reserved);
     assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 0x2000);
@@ -288,7 +288,7 @@ fn reserved_and_free_regions_report_no_page_protection() {
 #[test]
 fn a_section_view_and_a_write_watch_allocation_are_distinguishable() {
     let as_ = AddressSpace::new(0x40_000).unwrap();
-    let watched = allocate_with_write_watch(&as_, None, PAGE, VmaProt::READ | VmaProt::WRITE, true, true).unwrap();
+    let watched = allocate_with_write_watch(&as_, None, PAGE, PageProtection::from_word(0x04).unwrap(), true, true).unwrap();
     let info = query(&as_, watched.base).unwrap();
     assert!(!info.mapped_view, "a private write-watch allocation is not a section view");
     assert!(!info.image_view);
@@ -304,7 +304,7 @@ fn a_protect_may_cross_protection_splits_inside_one_region_but_not_leave_it() {
     let as_ = AddressSpace::new(0x40_000).unwrap();
     let origin = UserVirtAddr::new(0x4000_0000).unwrap();
     let view = allocate(&as_, Some(origin), PAGE * 4, VmaProt::READ | VmaProt::WRITE | VmaProt::EXEC, true).unwrap();
-    assert!(as_.set_mapping_origin(view.base));
+    assert!(as_.set_mapping_origin(view.base, vmm::NtProtect::NONE));
     let second = UserVirtAddr::new(origin.as_u64() + PAGE as u64).unwrap();
     // Split the region into three VMAs, as installing per-section
     // protections over an image view does.
@@ -322,16 +322,18 @@ fn query_keeps_section_view_origin_after_protection_split() {
     let as_ = AddressSpace::new(0x20_000).unwrap();
     let origin = UserVirtAddr::new(0x4000_0000).unwrap();
     let a = allocate(&as_, Some(origin), PAGE * 3, VmaProt::READ | VmaProt::WRITE, true).unwrap();
-    assert!(as_.set_mapping_origin(a.base));
+    assert!(as_.set_mapping_origin(a.base, vmm::NtProtect::both(0x04)));
     let middle = UserVirtAddr::new(origin.as_u64() + PAGE as u64).unwrap();
     assert_eq!(protect(&as_, middle, PAGE, VmaProt::READ).unwrap(), VmaProt::READ | VmaProt::WRITE);
     let q = query(&as_, middle).unwrap();
     assert_eq!(q.allocation_base, origin);
     assert_eq!(q.protection, VmaProt::READ);
-    assert_eq!(q.may_protection, VmaProt::READ | VmaProt::WRITE, "a reprotect never narrows the region's allocation protection");
+    assert_eq!((q.protect_word, q.allocation_word), (0x02, 0x04), "a reprotect never narrows the region's allocation protection");
 }
 
 mod release;
 mod commit;
 mod request;
 mod placement;
+mod protection;
+mod placeholder;

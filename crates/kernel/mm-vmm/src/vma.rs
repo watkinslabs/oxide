@@ -20,6 +20,8 @@ mod clone;
 mod backing;
 mod mmap_setup;
 mod gup;
+mod nt;
+pub use nt::NtProtect;
 pub use backing::{FileBacking, FileBackingError, SharedFrame};
 pub use mmap_setup::FileMmapSetup;
 pub use gup::RemoteAccess;
@@ -168,6 +170,12 @@ bitflags::bitflags! {
         /// section by section from a PE. A query of such an address reports
         /// an image region rather than a plain mapped one.
         const NT_IMAGE_VIEW = 1 << 23;
+        /// Windows placeholder allocation: born from a placeholder, so a
+        /// release may return it to one.
+        const NT_PLACEHOLDER = 1 << 24;
+        /// Windows free placeholder: reserved address space that only a
+        /// replacing allocation or view may occupy; never committed.
+        const NT_FREE_PLACEHOLDER = 1 << 25;
     }
 }
 
@@ -312,6 +320,8 @@ pub struct Vma {
     /// Origin of the complete Windows section view. VMA splits retain this
     /// value so query/unmap operate on the view, not one fragment.
     pub mapping_origin: Option<UserVirtAddr>,
+    /// Windows page and allocation protection words; zero when unrecorded.
+    pub nt_protect: NtProtect,
 }
 
 impl core::fmt::Debug for Vma {
@@ -333,6 +343,7 @@ impl core::fmt::Debug for Vma {
             .field("uffd", &self.uffd.is_some())
             .field("mempolicy", &self.mempolicy)
             .field("mapping_origin", &self.mapping_origin)
+            .field("nt_protect", &self.nt_protect)
             .finish()
     }
 }
@@ -382,6 +393,7 @@ impl Vma {
             uffd: None,
             mempolicy: None,
             mapping_origin: None,
+            nt_protect: NtProtect::NONE,
         }
     }
 
@@ -428,6 +440,7 @@ impl Vma {
         if self.prot != next.prot { return false; }
         if self.may_prot != next.may_prot { return false; }
         if self.mapping_origin != next.mapping_origin { return false; }
+        if self.nt_protect != next.nt_protect { return false; }
         if self.anon_pgoff.checked_add(self.len_bytes() / hal::PAGE_SIZE_BYTES) != Some(next.anon_pgoff) {
             return false;
         }

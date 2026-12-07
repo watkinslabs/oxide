@@ -34,6 +34,13 @@ pub fn user_fault_handler(regs: &hal_x86_64::PtRegs, cr2: u64) -> bool {
     }
     let kind = match classify_x86_pf(err, cr2) {
         Some(k) => k,
+        // A user-mode access to a kernel-half address has no mapping to
+        // resolve but is the task's fault: a bad area (SIGSEGV/SEGV_MAPERR,
+        // or the NT access violation), as the aarch64 entry already reports.
+        None if hal::fault_class::x86_64::user_kernel_half(err, cr2) => {
+            signal::trace_user_fault_x86(regs, cr2);
+            return force_user_fault_x86(regs, cr2, Some(vmm::fault_signal::FaultFailure::BadArea));
+        }
         None    => return false,
     };
     // Linux `FAULT_FLAG_USER`: #PF error-code bit 2 (U/S) is set when the

@@ -20,11 +20,12 @@ use crate::vma::Vma;
 use crate::Error;
 
 mod anon_name;
+mod nt;
 mod lookup;
 mod links;
 pub(crate) use links::Span;
 // Module manifest: anon_name = PR_SET_VMA_ANON_NAME range writer;
-// policy = mbind(2)/set_mempolicy_home_node(2) range writers.
+// policy = mbind(2)/set_mempolicy_home_node(2) range writers; nt = NT range editor.
 mod policy;
 #[path = "tree_ranges.rs"]
 mod ranges;

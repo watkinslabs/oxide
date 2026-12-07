@@ -68,7 +68,7 @@ pub use file_rmap::{
 pub use migration::{migration_attach_marker, migration_begin, migration_drop_marker_mapping, migration_finish, migration_pending_then, migration_restore_marker_mapping};
 pub use mmap_event::{set_mmap_event_hook, MmapEventHook};
 pub use recency::vma_has_recency;
-pub use vma::{EXEC_STACK_VMA_FLAGS, FaultAccess, FaultKind, FileBacking, FileBackingError, FileMmapSetup, RemoteAccess, SharedFrame, Vma, VmaBacking, VmaFile, VmaFileRef, VmaFlags, VmaProt};
+pub use vma::{EXEC_STACK_VMA_FLAGS, FaultAccess, FaultKind, FileBacking, FileBackingError, FileMmapSetup, NtProtect, RemoteAccess, SharedFrame, Vma, VmaBacking, VmaFile, VmaFileRef, VmaFlags, VmaProt};
 pub use tree::{HomeNodeErr, VmaTree};
 pub use uffd::{UffdContext, UffdEvent, UffdEventKind, UffdFaultKind};
 pub use vm_ops::{set_shm_vm_ops, VmaOpsFn};

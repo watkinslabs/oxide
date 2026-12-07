@@ -45,16 +45,18 @@ impl AddressSpace {
         self.mprotect_checked(addr, len, prot, read_implies_exec, MprotectGrow::None, || true, &mut |_, _| Ok(()), key_for, |_| {})
     }
 
-    /// Check that an NT range belongs to one allocation and report its original
-    /// first-page protection under the same mapping guard as the change. # C: O(K * N_vmas + pages)
-    pub fn mprotect_region(&self, addr: UserVirtAddr, len: usize, prot: VmaProt) -> KResult<VmaProt> {
+    /// Check that an NT range belongs to one allocation, change it to `prot`
+    /// with page word `page` (0 records none), and report the first page's
+    /// original protection and word under the same mapping guard.
+    /// # C: O(K * N_vmas + pages)
+    pub fn mprotect_region(&self, addr: UserVirtAddr, len: usize, prot: VmaProt, page: u8) -> KResult<(VmaProt, u8)> {
         validate_len(len)?;
         validate_aligned(addr)?;
         let end = end_of(addr, len as u64)?;
         let mut tree = self.vmas.write();
         let first = tree.find_containing(addr).ok_or(Error::Fault)?;
         if first.flags.contains(VmaFlags::NT_RESERVED) { return Err(Error::Inval); }
-        let old = first.prot;
+        let old = (first.prot, first.nt_protect.page);
         let origin = first.mapping_origin;
         let mut cursor = first.end;
         while cursor < end {
@@ -63,6 +65,7 @@ impl AddressSpace {
             cursor = v.end;
         }
         self.protect_locked(&mut tree, addr, end, prot, false, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {})?;
+        if page != 0 { tree.edit_range(addr, end, |v| v.nt_protect.page = page); }
         Ok(old)
     }
 
@@ -101,16 +104,22 @@ impl AddressSpace {
     }
 
     /// Commit pages of an NT reservation without exposing an intermediate
-    /// permission/commit-state mismatch. # C: O(K * N_vmas + pages)
-    pub fn commit_reserved(&self, addr: UserVirtAddr, len: usize, prot: VmaProt) -> KResult<()> {
+    /// permission/commit-state mismatch; `page` is the committed pages' word
+    /// (0 records none). A free placeholder is never committed.
+    /// # C: O(K * N_vmas + pages)
+    pub fn commit_reserved(&self, addr: UserVirtAddr, len: usize, prot: VmaProt, page: u8) -> KResult<()> {
         validate_len(len)?;
         validate_aligned(addr)?;
         let end = end_of(addr, len as u64)?;
         let mut tree = self.vmas.write();
         let vma = tree.find_containing(addr).ok_or(Error::Fault)?;
-        if !vma.flags.contains(VmaFlags::NT_RESERVED) || end > vma.end { return Err(Error::Inval); }
+        if !vma.flags.contains(VmaFlags::NT_RESERVED) || vma.flags.contains(VmaFlags::NT_FREE_PLACEHOLDER)
+            || end > vma.end { return Err(Error::Inval); }
         self.protect_locked(&mut tree, addr, end, prot, false, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {})?;
-        tree.update_flags_range(addr, end, VmaFlags::empty(), VmaFlags::NT_RESERVED);
+        tree.edit_range(addr, end, |v| {
+            v.flags.remove(VmaFlags::NT_RESERVED);
+            if page != 0 { v.nt_protect.page = page; }
+        });
         Ok(())
     }
 
@@ -129,7 +138,7 @@ impl AddressSpace {
         Ok(())
     }
 
-    fn protect_locked(&self, tree: &mut VmaTree, addr: UserVirtAddr, end: UserVirtAddr,
+    pub(super) fn protect_locked(&self, tree: &mut VmaTree, addr: UserVirtAddr, end: UserVirtAddr,
         requested: VmaProt, read_implies_exec: bool, security: &mut dyn FnMut(&Vma, VmaProt) -> KResult<()>,
         key_for: &mut dyn FnMut(&Vma) -> u8, mut phase: impl FnMut(bool)) -> KResult<()> {
         // SAFETY: only static machine operations may be published in BACKEND.

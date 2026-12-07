@@ -102,11 +102,15 @@ impl NtSection {
     pub fn flags(&self) -> u32 { self.flags }
     /// What a view of this section retains as its mapped file: the
     /// section's mapping share claim, so a view keeps the file's mapping
-    /// sharing in force after the section's last handle closes. # C: O(1)
+    /// sharing in force after the section's last handle closes; for a
+    /// pagefile-backed section, the owner of its pages, so a view keeps the
+    /// store it maps alive after the section closes (a mapping pins the
+    /// shared-memory object it maps). # C: O(1)
     pub fn view_file(&self) -> Option<vmm::VmaFileRef> {
-        match &self.image_map {
-            Some(map) => Some(super::super::image_map::view_file(self.file_share.clone().map(|claim| claim as vmm::VmaFileRef), map)),
-            None => self.file_share.clone().map(|claim| claim as vmm::VmaFileRef),
+        match (&self.image_map, &self.memory) {
+            (Some(map), _) => Some(super::super::image_map::view_file(self.file_share.clone().map(|claim| claim as vmm::VmaFileRef), map)),
+            (None, Some(memory)) => Some(Arc::new(memory.owner()) as vmm::VmaFileRef),
+            (None, None) => self.file_share.clone().map(|claim| claim as vmm::VmaFileRef),
         }
     }
     /// An image section's mapping record. # C: O(1)
