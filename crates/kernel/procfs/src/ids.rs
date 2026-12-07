@@ -75,6 +75,10 @@ pub(crate) const SYS_RANDOM_UUID: u64 = 0x3000_1D03;
 pub(crate) const KEYS: u64 = 0x3000_1D04;
 /// `/proc/key-users` — the per-uid key charge table.
 pub(crate) const KEY_USERS: u64 = 0x3000_1D05;
+/// `/proc/sysvipc/{shm,sem,msg}`.
+pub(crate) const SYSVIPC_SHM: u64 = 0x3000_1D06;
+pub(crate) const SYSVIPC_SEM: u64 = 0x3000_1D07;
+pub(crate) const SYSVIPC_MSG: u64 = 0x3000_1D08;
 pub(crate) const CPU_ROOT: u64 = HOSTNAME;
 pub(crate) const CPU_ATTR_ONLINE: u64 = 0x3000_1C01;
 pub(crate) const CPU_ATTR_OFFLINE: u64 = 0x3000_1C02;

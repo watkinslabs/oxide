@@ -65,6 +65,7 @@ pub mod sysrq;
 #[cfg(target_os = "oxide-kernel")] pub mod pressure;
 #[cfg(any(target_os = "oxide-kernel", test))] pub mod limits_render;
 #[cfg(any(target_os = "oxide-kernel", test))] pub mod keys;
+#[cfg(any(target_os = "oxide-kernel", test))] pub mod sysvipc;
 pub mod proc_dointvec;
 pub mod proc_handler;
 pub mod proc_handler_netstr;

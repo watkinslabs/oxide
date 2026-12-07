@@ -311,3 +311,4 @@ fn shmat_overlap_requires_remap() {
 
 mod recreate;
 mod name;
+mod proc_rows;
