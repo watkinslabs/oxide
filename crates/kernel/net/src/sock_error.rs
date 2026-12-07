@@ -17,6 +17,7 @@ pub(crate) fn pending_net_error(errno: i32) -> NetError {
     else if errno == Errno::Enobufs as i32 { NetError::Enobufs }
     else if errno == Errno::Eaddrnotavail as i32 { NetError::Eaddrnotavail }
     else if errno == Errno::Etimedout as i32 { NetError::Etimedout }
+    else if errno == Errno::Epipe as i32 { NetError::Epipe }
     else { NetError::Eio }
 }
 

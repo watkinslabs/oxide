@@ -146,7 +146,7 @@ pub fn to_conn(opts: &SockOpts, conn: &mut TcpConn) {
     };
     conn.linger2_ns = match tcp.linger2_s.load(Ordering::Acquire) {
         v if v < 0 => 0,
-        0 => TCP_FIN_TIMEOUT_S as u64 * NS_PER_S,
+        0 => crate::tcp_conn::LINGER2_DEFAULT_NS,
         v => v as u64 * NS_PER_S,
     };
     conn.window_clamp = match tcp.window_clamp.load(Ordering::Acquire) {

@@ -90,8 +90,9 @@ fn shutdown_admitted(sock: &InetSocket, how: ShutdownHow) -> Result<(), NetError
                 return Ok(());
             }
             if how.read() {
-                let c = entry.conn.lock();
-                drop(c);
+                // RCV_SHUTDOWN reaches the transport: in FIN-WAIT-1/2 new
+                // data is then refused with a reset.
+                entry.conn.lock().rcv_shutdown = true;
                 entry.poll_subs.sleep().wake_all();
             }
             if how.write() {

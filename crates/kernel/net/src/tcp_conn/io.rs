@@ -3,6 +3,8 @@
 //! Module manifest:
 //! - stream.rs : the socket-facing side — queued sends turned into segments,
 //!               and the receive buffer handed to readers.
+//! - close.rs  : reset admission, the close-side state moves and TIME-WAIT.
+//! - text.rs   : in-order/out-of-order segment text and acknowledgement apply.
 
 use alloc::vec::Vec;
 
@@ -11,6 +13,9 @@ use crate::tcp_state::{TcpEvent, TcpState};
 use crate::tcp_hdr::flags;
 
 mod stream;
+mod close;
+mod text;
+pub use close::{reset_errno, RstVerdict, ORPHAN_RETRIES, TIME_WAIT_NS};
 
 /// A congestion echo counts only on a non-SYN acknowledgement: the echo bit on
 /// a SYN or SYN-ACK carries the capability negotiation, not a congestion
@@ -20,28 +25,6 @@ fn ecn_echo_ack(hdr: &crate::tcp_hdr::TcpHdr) -> bool {
 }
 
 impl TcpConn {
-    fn rst_acceptable(&self, hdr: crate::tcp_hdr::TcpHdr) -> bool {
-        match self.state {
-            TcpState::SynSent => {
-                if (hdr.flags & flags::ACK) == 0 { return false; }
-                let outstanding = self.snd_nxt.wrapping_sub(self.snd_una);
-                let acknowledged = hdr.ack.wrapping_sub(self.snd_una);
-                acknowledged != 0 && acknowledged <= outstanding
-            }
-            TcpState::SynRecv | TcpState::Established | TcpState::FinWait1
-            | TcpState::FinWait2 | TcpState::CloseWait | TcpState::Closing
-            | TcpState::LastAck | TcpState::TimeWait => {
-                let window = (self.current_rcv_window() as u32) << self.snd_wscale;
-                if window == 0 { hdr.seq == self.rcv_nxt }
-                else {
-                    let offset = hdr.seq.wrapping_sub(self.rcv_nxt);
-                    offset < window && (offset & 0x8000_0000) == 0
-                }
-            }
-            TcpState::Listen | TcpState::Closed => false,
-        }
-    }
-
     fn append_recv_payload(&mut self, seq: u32, payload: &[u8], timestamp_ns: u64) {
         let mut start = 0usize;
         for index in 0..payload.len() {
@@ -172,17 +155,7 @@ impl TcpConn {
             seg.len().saturating_sub(hdr.payload_offset()));
         self.ka_count = 0;
         if (hdr.flags & flags::RST) != 0 {
-            if !self.rst_acceptable(hdr) {
-                // A reset out of sequence on a fast-opened connection that
-                // has received nothing is what a middlebox interfering with
-                // fast open looks like; a peer refusing the connection sends
-                // one in sequence. The reset itself is still ignored.
-                if self.fastopen_reset_is_blackhole() { self.fastopen_confirming = false;
-                    self.fastopen_blackhole_seen = true; }
-                return Ok(None);
-            }
-            self.state = TcpState::Closed;
-            return Err(TcpConnError::Reset);
+            return self.rst_input(&hdr, crate::tcp_conn::ka_now_ns());
         }
         match self.state {
             TcpState::Listen if (hdr.flags & flags::SYN) != 0 => {
@@ -355,8 +328,11 @@ impl TcpConn {
                 self.rsk = crate::tcp_conn::reqsk::ReqSock::default();
                 Ok(None)
             }
-            // CLOSE-WAIT still takes acknowledgements; data after the peer's FIN is not queued.
-            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2 | TcpState::CloseWait => {
+            TcpState::TimeWait => self.time_wait_input(&hdr, seg, crate::tcp_conn::ka_now_ns()),
+            // Once the peer's FIN is in (CLOSE-WAIT, CLOSING, LAST-ACK) only
+            // acknowledgements are taken; data after that FIN is not queued.
+            TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2 | TcpState::CloseWait
+            | TcpState::Closing | TcpState::LastAck => {
                 if self.ts_enabled {
                     if let Some((tsval, _)) = crate::tcp_hdr::parse_ts_option(seg) {
                         let diff = tsval.wrapping_sub(self.ts_recent);
@@ -368,100 +344,55 @@ impl TcpConn {
                         }
                     }
                 }
-                self.snd_wnd = (hdr.window as u32) << self.rcv_wscale;
-                let payload = if self.state == TcpState::CloseWait { &[][..] } else { &seg[hdr.payload_offset()..] };
+                let fin_seen = matches!(self.state,
+                    TcpState::CloseWait | TcpState::Closing | TcpState::LastAck);
+                let payload = if fin_seen { &[][..] } else { &seg[hdr.payload_offset()..] };
+                let now_ns = crate::tcp_conn::ka_now_ns();
+                // A receive-shut FIN-WAIT connection (closed, or SHUT_RD)
+                // answers new data with a reset instead of queueing it.
+                if self.refuses_data_after_close(&hdr, payload.len()) {
+                    self.state = TcpState::Closed;
+                    return Err(TcpConnError::AbortOnData);
+                }
                 // A segment lying entirely before the receive window is an old
                 // duplicate, and RFC 9293 §3.10.7.4 answers it with an
                 // acknowledgement rather than silence: that is how a peer
-                // answers a keepalive probe, and how it answers the SYN-ACK a
+                // answers a keepalive probe, how it answers the SYN-ACK a
                 // listener retransmits to a connection it is still holding at
-                // the request stage.
+                // the request stage, and how a retransmitted FIN whose ACK was
+                // lost is answered. Its acknowledgement is still applied first.
                 if payload.is_empty()
                     && (hdr.seq.wrapping_sub(self.rcv_nxt) & 0x8000_0000) != 0
                 {
+                    self.snd_wnd = (hdr.window as u32) << self.rcv_wscale;
+                    if (hdr.flags & flags::ACK) != 0 { self.apply_ack(&hdr, seg, 0); }
+                    if self.fin_ack_transitions(now_ns)? { return Ok(None); }
                     return Ok(Some(self.build_ack_with_sack()));
                 }
+                self.snd_wnd = (hdr.window as u32) << self.rcv_wscale;
                 let urgent = if (hdr.flags & flags::URG) != 0 && hdr.urg_ptr != 0 && !payload.is_empty() {
                     let index = hdr.urg_ptr.saturating_sub(1) as usize;
                     (index < payload.len()).then(|| (hdr.seq.wrapping_add(index as u32), payload[index]))
                 } else { None };
-                let has_fin = (hdr.flags & flags::FIN) != 0;
+                let has_fin = (hdr.flags & flags::FIN) != 0 && !fin_seen;
                 let mut received_fin = false;
                 if !payload.is_empty() || has_fin {
-                    if !payload.is_empty() {
-                        self.note_rcv_mss(payload.len());
-                        self.data_segs_in = self.data_segs_in.saturating_add(1);
-                    }
-                    if hdr.seq == self.rcv_nxt {
-                        if !payload.is_empty() {
-                            self.receive_payload(hdr.seq, payload, timestamp_ns);
-                        }
-                        if let Some(urgent) = urgent {
-                            self.urgent = Some(urgent);
-                            self.oob_consumed = None;
-                        }
-                        self.rcv_nxt = self.rcv_nxt.wrapping_add(payload.len() as u32);
-                        received_fin = has_fin;
-                        while !received_fin {
-                            let Some((&seq, _)) = self.ooo_buf.iter().next() else { break; };
-                            if seq != self.rcv_nxt { break; }
-                            let segment = self.ooo_buf.remove(&seq).unwrap();
-                            let len = segment.payload.len() as u32;
-                            self.receive_payload(seq, &segment.payload, segment.timestamp_ns);
-                            if let Some(urgent) = segment.urgent {
-                                self.urgent = Some(urgent);
-                                self.oob_consumed = None;
-                            }
-                            self.rcv_nxt = self.rcv_nxt.wrapping_add(len);
-                            received_fin = segment.fin;
-                        }
-                        self.rcv_autotune();
-                        self.note_rcv_rtt_at(crate::tcp_conn::ka_now_ns());
-                    } else {
-                        let diff = hdr.seq.wrapping_sub(self.rcv_nxt);
-                        if (diff & 0x8000_0000) == 0 && diff != 0 {
-                            const OOO_CAP: usize = 64 * 1024;
-                            let used: usize = self.ooo_buf.values().map(|segment| segment.payload.len()).sum();
-                            if used + payload.len() <= OOO_CAP {
-                                if let alloc::collections::btree_map::Entry::Vacant(entry) = self.ooo_buf.entry(hdr.seq) {
-                                    entry.insert(crate::tcp_conn::OutOfOrderSegment {
-                                        payload: payload.to_vec(), timestamp_ns, urgent, fin: has_fin,
-                                    });
-                                    self.rcv_ooopack = self.rcv_ooopack.saturating_add(1);
-                                    self.note_fastopen_ofo_fin_blackhole();
-                                }
-                            }
-                        }
-                    }
+                    received_fin = self.accept_segment_text(&hdr, payload, urgent, has_fin, timestamp_ns);
                 }
                 if (hdr.flags & flags::ACK) != 0 {
-                    let acked = hdr.ack.wrapping_sub(self.snd_una);
-                    self.advance_snd_una(hdr.ack);
-                    self.note_delivery_acked_at(hdr.ack, crate::tcp_conn::ka_now_ns(), ecn_echo_ack(&hdr));
-                    self.cc_on_ack(acked, payload.len() as u32);
-                    if self.ecn_enabled && (hdr.flags & flags::ECE) != 0 {
-                        crate::tcp_cc::on_ece(self);
-                    }
-                    if self.ecn_enabled && (hdr.flags & flags::CWR) != 0 {
-                        self.send_ece = false;
-                    }
-                    let blocks = crate::tcp_hdr::parse_sack_option(seg);
-                    if !blocks.is_empty() {
-                        self.apply_sack(&blocks);
-                    }
-                    self.trim_retx_acked(hdr.ack);
-                    self.refresh_chrono_at(crate::tcp_conn::ka_now_ns());
+                    self.apply_ack(&hdr, seg, payload.len() as u32);
+                    // CLOSING and LAST-ACK end on the acknowledgement of
+                    // this side's FIN; the rest of the segment is consumed.
+                    if self.fin_ack_transitions(now_ns)? { return Ok(None); }
                 }
                 let mut emit_fin_ack = None;
                 if received_fin {
                     self.rcv_nxt = self.rcv_nxt.wrapping_add(1);
-                    let evt = match self.state {
-                        TcpState::Established => TcpEvent::RecvFin,
-                        TcpState::FinWait1 => TcpEvent::RecvFin,
-                        TcpState::FinWait2 => TcpEvent::RecvFin,
-                        _ => TcpEvent::RecvFin,
-                    };
-                    self.state = crate::tcp_state::transition(self.state, evt).unwrap_or(self.state);
+                    if self.state == TcpState::FinWait2 { self.enter_time_wait(now_ns); }
+                    else {
+                        self.state = crate::tcp_state::transition(self.state, TcpEvent::RecvFin)
+                            .unwrap_or(self.state);
+                    }
                     emit_fin_ack = Some(self.build_segment(flags::ACK, &[]));
                 }
                 if !payload.is_empty() && emit_fin_ack.is_none() {
@@ -475,8 +406,7 @@ impl TcpConn {
                     // reply it can ride on or the delayed-ACK deadline, which
                     // its socket-owned delayed-ACK timer stamps and enforces.
                     self.ack_pending = true;
-                    self.ack_deadline_ns = crate::tcp_conn::ka_now_ns()
-                        .saturating_add(self.delack_ato_ns());
+                    self.ack_deadline_ns = now_ns.saturating_add(self.delack_ato_ns());
                     return Ok(None);
                 }
                 if emit_fin_ack.is_some() {
@@ -486,7 +416,6 @@ impl TcpConn {
                 }
                 Ok(emit_fin_ack)
             }
-            TcpState::LastAck if (hdr.flags & flags::ACK) != 0 => self.last_ack_input(hdr.ack, hdr.window),
             _ => Ok(None),
         }
     }

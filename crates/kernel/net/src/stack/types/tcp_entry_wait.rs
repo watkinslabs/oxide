@@ -98,15 +98,7 @@ impl TcpEntry {
         // what `select`'s exception set and `EPOLLPRI` report, and what the
         // fasync half classifies as `SIGURG` rather than `SIGIO`.
         if c.has_urgent() { mask |= vfs::POLL_PRI; }
-        if c.state == crate::tcp_state::TcpState::Closed {
-            mask |= vfs::POLL_IN | vfs::POLL_HUP;
-        } else if c.state == crate::tcp_state::TcpState::CloseWait {
-            mask |= vfs::POLL_IN | vfs::POLL_RDHUP;
-        } else if c.state.is_closing() && !matches!(c.state,
-            crate::tcp_state::TcpState::FinWait1 | crate::tcp_state::TcpState::FinWait2) {
-            mask |= vfs::POLL_HUP;
-        }
-        mask
+        mask | crate::tcp_state::shutdown_poll_mask(c.state)
     }
 
     /// Push a locked `SO_RCVBUF` down to the connection's advertised receive

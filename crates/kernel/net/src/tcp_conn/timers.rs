@@ -121,10 +121,13 @@ impl TcpConn {
         now_ns.saturating_sub(self.first_unacked_ns) >= self.user_timeout_ns
     }
 
-    /// Whether FIN-WAIT-2 has been held past `TCP_LINGER2`. `entered_ns` is
-    /// when the state was entered. # C: O(1)
-    pub fn linger2_expired(&self, entered_ns: u64, now_ns: u64) -> bool {
-        now_ns.saturating_sub(entered_ns) >= self.linger2_ns
+    /// Whether an orphan has held FIN-WAIT-2 past its hold (`fin_time_ns`
+    /// over the namespace's `fin_timeout_ns`); a negative `TCP_LINGER2`
+    /// (stored as zero) holds it not at all. `entered_ns` is when the hold
+    /// began. # C: O(1)
+    pub fn linger2_expired(&self, entered_ns: u64, now_ns: u64, fin_timeout_ns: u64) -> bool {
+        self.linger2_ns == 0
+            || now_ns.saturating_sub(entered_ns) >= self.fin_time_ns(fin_timeout_ns)
     }
 
 }
