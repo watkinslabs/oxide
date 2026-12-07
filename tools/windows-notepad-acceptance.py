@@ -22,6 +22,7 @@ import notepad_cadence
 from notepad_dialogs import DialogChecks
 from notepad_redraw import RedrawChecks
 from notepad_desktop_diagnostics import DesktopDiagnostics
+import notepad_session_service as session_service
 from screenshot_evidence import screenshot_completed, record_screenshot
 from notepad_evidence import token_in_notepad_window, locate_notepad_window, image_size, crop_image, menu_bar_word
 from gnome_overview import overview_showing, pill_stats, window_activated
@@ -285,10 +286,8 @@ def type_token(conn):
     type_text(conn, TOKEN)
 
 
-def desktop_launch_command(readback=False, gdi_trace=False, wine_debug=""):
+def desktop_launch_command(gdi_trace=False, wine_debug=""):
     settings = []
-    if readback:
-        settings.append(b'OXIDE_COMPOSITOR_READBACK=1')
     if gdi_trace:
         settings.append(b'OXIDE_GDI_TRACE=1')
     if wine_debug:
@@ -302,14 +301,33 @@ def desktop_launch_command(readback=False, gdi_trace=False, wine_debug=""):
                                  b'env ' + b' '.join(settings) + b' /windows/c/windows/system32/notepad.exe')
 
 
+def apply_desktop_service_settings(uart, reader, deadline, guest=None):
+    """Compositor knobs go to the bridge's own service, before the launch
+    that first draws through it (KI-2043)."""
+    command = session_service.command(session_service.settings(
+        os.environ.get("OXIDE_NOTEPAD_READBACK", "0") == "1",
+        os.environ.get("OXIDE_NOTEPAD_COMPOSITOR_TRACE", "0") == "1"))
+    if command is None:
+        return
+    uart.sendall(command)
+    while time.monotonic() < deadline:
+        status = session_service.status(guest_output(reader, guest, session_service.MARKER))
+        if status is not None:
+            if status != 0:
+                die(f"desktop service settings not applied: status={status}")
+            return
+        time.sleep(0.05)
+    die(f"missing guest marker {session_service.MARKER}")
+
+
 def launch_on_desktop(uart, reader, qmp_sock, deadline, guest=None):
     wait_marker(reader, "sh-5.2#", deadline, guest)
     wait_marker(reader, "Entering running state", deadline, guest)
     wait_for_rendered_desktop(qmp_sock, deadline, DesktopDiagnostics(uart), reader)
     leave_overview(qmp_sock, deadline, "launch")
+    apply_desktop_service_settings(uart, reader, deadline, guest)
     screenshot(qmp_sock, "gnome-before-notepad")
-    uart.sendall(desktop_launch_command(os.environ.get("OXIDE_NOTEPAD_READBACK", "0") == "1",
-                                       os.environ.get("OXIDE_NOTEPAD_GDI_TRACE", "0") == "1",
+    uart.sendall(desktop_launch_command(os.environ.get("OXIDE_NOTEPAD_GDI_TRACE", "0") == "1",
                                        os.environ.get("OXIDE_NOTEPAD_WINEDEBUG", "")))
 
 

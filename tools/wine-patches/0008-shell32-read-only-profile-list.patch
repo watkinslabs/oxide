@@ -1,0 +1,25 @@
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -2501,6 +2501,12 @@
+ 
+     lRet = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, NULL, 0,
+      KEY_ALL_ACCESS, NULL, pKey, &disp);
++    /* Oxide: a standard user's token reads the machine profile list but may
++     * not write it; Windows resolves a standard user's shell folders from the
++     * same key, so read access is enough to expand the profile variables. */
++    if (lRet == ERROR_ACCESS_DENIED)
++        lRet = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0,
++         KEY_READ, pKey);
+     return HRESULT_FROM_WIN32(lRet);
+ }
+ 
+@@ -2536,7 +2542,8 @@
+         lRet = RegSetValueExW(profilesKey, szValueName, 0, REG_EXPAND_SZ,
+                               (LPBYTE)szValue,
+                               (lstrlenW(szValue) + 1) * sizeof(WCHAR));
+-        if (lRet)
++        /* Oxide: a read-only profile list keeps the default unsaved. */
++        if (lRet && lRet != ERROR_ACCESS_DENIED)
+             hr = HRESULT_FROM_WIN32(lRet);
+         else
+             hr = S_OK;
