@@ -24,9 +24,9 @@ const SYS_USER_DISPATCH: i32 = 2;
 /// what that leaves in the return register is architecture-specific — see
 /// `crate::syscall_rollback`.
 /// # C: O(1)
-pub(super) fn user_dispatch_gate(nr: u64, a0: u64) -> Option<u64> {
-    let cur = sched::live::current()?;
-    let cfg = cur.security.syscall_dispatch.armed()?;
+pub(super) fn user_dispatch_gate(cur: Option<&sched::Task>, nr: u64, a0: u64) -> Option<u64> {
+    let cur = cur?;
+    let cfg = cur.security.syscall_dispatch.config();
     let pc = crate::arch_frame::current_user_pc();
     // Only read the selector byte when the range test did not already exempt
     // this PC — the common in-dispatcher case must not touch user memory.
@@ -38,7 +38,7 @@ pub(super) fn user_dispatch_gate(nr: u64, a0: u64) -> Option<u64> {
         Action::Run => None,
         Action::Dispatch => {
             cur.security.syscall_dispatch.set_on_dispatch();
-            raise_sigsys(nr, pc);
+            raise_sigsys(cur, nr, pc);
             Some(crate::syscall_rollback::rolled_back_return(nr, a0))
         }
         // `force_exit_sig(SIGSYS)` / `force_exit_sig(SIGSEGV)` — these are
@@ -55,15 +55,14 @@ pub(super) fn user_dispatch_gate(nr: u64, a0: u64) -> Option<u64> {
 /// interpreted, so the tracer/audit exit work is skipped for it exactly as
 /// the entry work was.
 /// # C: O(1)
-pub(super) fn rolled_back_this_syscall() -> bool {
-    sched::live::current().is_some_and(|c| c.security.syscall_dispatch.take_on_dispatch())
+pub(super) fn rolled_back_this_syscall(cur: Option<&sched::Task>) -> bool {
+    cur.is_some_and(|c| c.security.syscall_dispatch.take_on_dispatch())
 }
 
 /// `trigger_sigsys()` — a CATCHABLE `SIGSYS` carrying the trapping PC and the
 /// syscall number, which is the whole point: the userspace dispatcher's
 /// handler reads `si_syscall` to decide what to emulate.
-fn raise_sigsys(nr: u64, pc: u64) {
-    let Some(cur) = sched::live::current() else { return };
+fn raise_sigsys(cur: &sched::Task, nr: u64, pc: u64) {
     let Some(cur) = sched::registry::lookup(cur.tid) else { return };
     let info = sched::SigInfo {
         signo: Signum::Sigsys as u32,

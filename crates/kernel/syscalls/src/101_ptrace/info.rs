@@ -168,13 +168,15 @@ pub fn seccomp_get_metadata(cur: &Task, target: &Task, size: u64, data: u64)
 /// # C: O(1)
 pub fn get_sud_config(target: &Task, size: u64, data: u64) -> Result<i64, Errno> {
     sysinfo::sud_size_ok(size)?;
-    let armed = target.security.syscall_dispatch.armed();
-    let cfg = match armed {
-        Some(c) => sysinfo::SudConfig {
+    let cfg = match sched::syscall_work::user_dispatch_pending(Some(target)) {
+        true => {
+            let c = target.security.syscall_dispatch.config();
+            sysinfo::SudConfig {
             mode: sysinfo::PR_SYS_DISPATCH_ON,
             selector: c.selector, offset: c.offset, len: c.len,
-        },
-        None => sysinfo::SudConfig { mode: sysinfo::PR_SYS_DISPATCH_OFF, ..Default::default() },
+            }
+        }
+        false => sysinfo::SudConfig { mode: sysinfo::PR_SYS_DISPATCH_OFF, ..Default::default() },
     };
     let bytes = sysinfo::sud_encode(&cfg);
     if crate::userbuf::validate_user_buf_writable(data, sysinfo::SUD_SIZEOF as u64, 1).is_err() {
@@ -198,6 +200,7 @@ pub fn set_sud_config(target: &Task, size: u64, data: u64) -> Result<i64, Errno>
     let rec = sysinfo::sud_decode(&buf);
     let cfg = sched::prctl::sud::classify_set(rec.mode, rec.offset, rec.len, rec.selector)?;
     target.security.syscall_dispatch.install(&cfg);
+    sched::syscall_work::set_user_dispatch(target, cfg.on);
     Ok(0)
 }
 

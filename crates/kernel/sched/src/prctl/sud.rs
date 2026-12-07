@@ -113,7 +113,6 @@ pub fn decide(cfg: &Config, pc: u64, selector_byte: Option<u8>) -> Action {
 /// syscall-dispatch owner reads a single coherent record.
 #[derive(Debug)]
 pub struct SyscallUserDispatch {
-    on: AtomicBool,
     offset: AtomicU64,
     len: AtomicU64,
     selector: AtomicU64,
@@ -129,7 +128,6 @@ impl SyscallUserDispatch {
     /// A task with dispatch off. # C: O(1)
     pub const fn new() -> Self {
         Self {
-            on: AtomicBool::new(false),
             offset: AtomicU64::new(0),
             len: AtomicU64::new(0),
             selector: AtomicU64::new(0),
@@ -143,25 +141,22 @@ impl SyscallUserDispatch {
         self.len.store(cfg.len, Ordering::Release);
         self.selector.store(cfg.selector, Ordering::Release);
         self.on_dispatch.store(false, Ordering::Release);
-        self.on.store(cfg.on, Ordering::Release);
     }
 
-    /// Snapshot for the per-syscall predicate. `None` when dispatch is off,
-    /// which is the common case and costs one relaxed load. # C: O(1)
-    pub fn armed(&self) -> Option<Config> {
-        if !self.on.load(Ordering::Acquire) { return None; }
-        Some(Config {
+    /// Snapshot the registration after the syscall-work owner reported it
+    /// active. # C: O(1)
+    pub fn config(&self) -> Config {
+        Config {
             on: true,
             offset: self.offset.load(Ordering::Acquire),
             len: self.len.load(Ordering::Acquire),
             selector: self.selector.load(Ordering::Acquire),
-        })
+        }
     }
 
     /// Linux `clear_syscall_work_syscall_user_dispatch` — execve and a fresh
     /// fork child both start with dispatch OFF. # C: O(1)
     pub fn clear(&self) {
-        self.on.store(false, Ordering::Release);
         self.on_dispatch.store(false, Ordering::Release);
     }
 
