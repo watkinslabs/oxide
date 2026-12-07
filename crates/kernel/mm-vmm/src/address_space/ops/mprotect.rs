@@ -42,7 +42,8 @@ impl AddressSpace {
     /// Apply permissions with the process personality and key policy. # C: O(K * N_vmas + pages)
     pub fn mprotect_user(&self, addr: UserVirtAddr, len: usize, prot: VmaProt,
         read_implies_exec: bool, key_for: &mut dyn FnMut(&Vma) -> u8) -> KResult<()> {
-        self.mprotect_checked(addr, len, prot, read_implies_exec, MprotectGrow::None, || true, &mut |_, _| Ok(()), key_for, |_| {})
+        self.mprotect_checked(addr, len, prot, read_implies_exec, MprotectGrow::None, |_| true,
+            &mut |_, _| Ok(()), &mut |_, v| key_for(v), |_| {})
     }
 
     /// Check that an NT range belongs to one allocation, change it to `prot`
@@ -72,28 +73,34 @@ impl AddressSpace {
     /// Apply per-VMA access checks before each committed prefix step. The phase
     /// observer records page-table time without controlling publication. # C: O(K * N_vmas + pages)
     pub fn mprotect_checked(&self, addr: UserVirtAddr, len: usize, prot: VmaProt,
-        read_implies_exec: bool, grow: MprotectGrow, key_allocated: impl FnOnce() -> bool,
+        read_implies_exec: bool, grow: MprotectGrow,
+        key_allocated: impl FnOnce(&mut super::super::pkeys::PkeyState) -> bool,
         security: &mut dyn FnMut(&Vma, VmaProt) -> KResult<()>,
-        key_for: &mut dyn FnMut(&Vma) -> u8, phase: impl FnMut(bool)) -> KResult<()> {
+        key_for: &mut dyn FnMut(&mut super::super::pkeys::PkeyState, &Vma) -> u8,
+        phase: impl FnMut(bool)) -> KResult<()> {
         validate_len(len)?;
         validate_aligned(addr)?;
         let end = end_of(addr, len as u64).map_err(|_| Error::NoMem)?;
         let mut tree = self.vmas.write();
-        if !key_allocated() { return Err(Error::Inval); }
-        let addr = match grow {
-            MprotectGrow::None => addr,
-            MprotectGrow::Down => {
-                let first = tree.find_containing(addr).or_else(|| tree.map.range(addr..end).next().map(|(_, v)| v))
-                    .ok_or(Error::NoMem)?;
-                if !first.flags.contains(VmaFlags::GROWSDOWN) { return Err(Error::Inval); }
-                first.start
-            }
-            MprotectGrow::Up => {
-                tree.find_containing(addr).ok_or(Error::NoMem)?;
-                return Err(Error::Inval);
-            }
-        };
-        self.protect_locked(&mut tree, addr, end, prot, read_implies_exec, security, key_for, phase)
+        // SAFETY: `tree` is this mm's VMA write guard and remains live across the complete pkey-state operation.
+        unsafe { self.pkeys().with_state_locked(|st| {
+            if !key_allocated(st) { return Err(Error::Inval); }
+            let addr = match grow {
+                MprotectGrow::None => addr,
+                MprotectGrow::Down => {
+                    let first = tree.find_containing(addr).or_else(|| tree.map.range(addr..end).next().map(|(_, v)| v))
+                        .ok_or(Error::NoMem)?;
+                    if !first.flags.contains(VmaFlags::GROWSDOWN) { return Err(Error::Inval); }
+                    first.start
+                }
+                MprotectGrow::Up => {
+                    tree.find_containing(addr).ok_or(Error::NoMem)?;
+                    return Err(Error::Inval);
+                }
+            };
+            self.protect_locked(&mut tree, addr, end, prot, read_implies_exec, security,
+                &mut |v| key_for(st, v), phase)
+        }) }
     }
 
     /// Serialize allocation and release of user protection keys with mapping
@@ -101,7 +108,9 @@ impl AddressSpace {
     pub fn update_pkey_allocation<T>(&self, f: impl FnOnce(super::super::pkeys::PkeyArch,
         &mut super::super::pkeys::PkeyState) -> T) -> T {
         let _mapping = self.vmas.write();
-        self.pkeys().with_arch_state(f)
+        let arch = self.pkeys().arch();
+        // SAFETY: `_mapping` is this mm's VMA write guard and excludes every pkey-state mutator.
+        unsafe { self.pkeys().with_state_locked(|st| f(arch, st)) }
     }
 
     /// Commit pages of an NT reservation without exposing an intermediate

@@ -250,9 +250,9 @@ fn mprotect_growsdown_uses_the_first_intersecting_vma_and_rejects_an_invalid_key
     mm.mmap_with_may(Some(base), 2 * PAGE, VmaProt::READ, ALL,
         private() | VmaFlags::GROWSDOWN, VmaBacking::Anonymous, true).unwrap();
     mm.mprotect_checked(va(0x41000), 2 * PAGE, VmaProt::WRITE, false,
-        crate::MprotectGrow::Down, || true, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {}).unwrap();
+        crate::MprotectGrow::Down, |_| true, &mut |_, _| Ok(()), &mut |_, v| v.pkey, |_| {}).unwrap();
     assert_eq!(mm.find_vma(base).unwrap().prot, VmaProt::WRITE);
     assert_eq!(mm.find_vma(va(0x43000)).unwrap().prot, VmaProt::READ);
     assert_eq!(mm.mprotect_checked(va(0x40000), PAGE, VmaProt::READ, false,
-        crate::MprotectGrow::None, || false, &mut |_, _| Ok(()), &mut |v| v.pkey, |_| {}), Err(Error::Inval));
+        crate::MprotectGrow::None, |_| false, &mut |_, _| Ok(()), &mut |_, v| v.pkey, |_| {}), Err(Error::Inval));
 }

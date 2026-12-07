@@ -54,11 +54,10 @@ pub fn do_mprotect_pkey(args: &SyscallArgs, pkey: i32) -> i64 {
     // so it runs inside the walk rather than once for the whole range.
     let prot_exec_only = requested == vmm::VmaProt::EXEC;
     let mut rights = crate::pkey::LiveRights;
-    let mut key_for = |v: &vmm::Vma| -> u8 {
-        mm.pkeys().with_state(|st| vmm::pkeys::arch_override_mprotect_pkey(
-            &pkey_arch, st, prot_exec_only,
+    let mut key_for = |st: &mut vmm::pkeys::PkeyState, v: &vmm::Vma| -> u8 {
+        vmm::pkeys::arch_override_mprotect_pkey(&pkey_arch, st, prot_exec_only,
             vmm::pkeys::VmaKeyView { pkey: v.pkey, access_is_exec_only: v.prot == vmm::VmaProt::EXEC },
-            pkey, &mut rights)) as u8
+            pkey, &mut rights) as u8
     };
     #[cfg(feature = "debug-syscost")]
     let vma_phase = crate::syscost_phase::Phase::start(crate::syscost_phase::PH_MPROTECT_TRANSACTION);
@@ -66,7 +65,7 @@ pub fn do_mprotect_pkey(args: &SyscallArgs, pkey: i32) -> i64 {
     let mut pte_phase = None;
     let outcome = mm.mprotect_checked(
         ua, len, requested, sched::personality::read_implies_exec(cur), grow,
-        || mm.pkeys().with_state(|st| crate::pkey::pkey_mprotect_allows(&pkey_abi, st, pkey)),
+        |st| crate::pkey::pkey_mprotect_allows(&pkey_abi, st, pkey),
         &mut |vma, prot| match &vma.backing {
             vmm::VmaBacking::File { backing, .. } => backing.mprotect(
                 vma.flags.contains(vmm::VmaFlags::SHARED), prot.contains(vmm::VmaProt::EXEC),
