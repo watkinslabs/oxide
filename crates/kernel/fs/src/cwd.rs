@@ -6,7 +6,6 @@
 
 extern crate alloc;
 
-use alloc::borrow::Cow;
 use alloc::string::String;
 
 use syscall::errno::Errno;
@@ -29,16 +28,16 @@ const UNREACHABLE_PREFIX: &str = "(unreachable)";
 /// A pwd outside the caller's root renders `"(unreachable)"`-prefixed rather
 /// than failing. The `ERANGE`/`EFAULT` half belongs to the copy-out and stays
 /// in the shim. # C: O(depth)
-pub fn getcwd_path() -> Result<Cow<'static, str>, i64> {
+pub fn getcwd_path() -> Result<String, i64> {
     let Some(cur) = sched::current() else {
         return Err(-(Errno::Einval.as_i32() as i64));
     };
+    let fs = cur.fs_context().ok_or(-(Errno::Enoent.as_i32() as i64))?;
     // The ancestry walk's first comparison is pwd against root. Resolve that
     // identity while the fs-context lock already protects both pointers, so
     // the overwhelmingly common root cwd neither clones paths nor enters the
     // mount topology renderer.
-    let pair = cur.fs_distinct_path_pair().ok_or(-(Errno::Enoent.as_i32() as i64))?;
-    let Some((root, pwd)) = pair else { return Ok(Cow::Borrowed("/")) };
+    let Some((root, pwd)) = fs.distinct_path_pair() else { return Ok(String::from("/")) };
     if pwd.dentry().is_unlinked() { return Err(-(Errno::Enoent.as_i32() as i64)); }
     let (suffix, reached) = vfs::mount::render_path_from_root(&pwd, root.as_ref());
     let rendered = if reached { suffix } else {
@@ -50,7 +49,7 @@ pub fn getcwd_path() -> Result<Cow<'static, str>, i64> {
     if rendered.len() + 1 > vfs::path::PATH_MAX {
         return Err(-(Errno::Enametoolong.as_i32() as i64));
     }
-    Ok(Cow::Owned(rendered))
+    Ok(rendered)
 }
 
 /// `set_fs_pwd` half of `chdir(2)` / `fchdir(2)`: require a
