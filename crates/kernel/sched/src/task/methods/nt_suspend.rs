@@ -98,6 +98,16 @@ impl Task {
         self.cas_state(crate::TaskState::Runnable, crate::TaskState::Waking).is_ok()
     }
 
+    /// Claim the first activation of an NT child that never ran, for a
+    /// fatal signal: a suspended child is off every runqueue, and only
+    /// running lets it take the signal and exit, as a termination ends a
+    /// suspension. # C: O(1)
+    pub fn claim_nt_fatal_start(&self) -> bool {
+        if self.nt_creation_pending.load(Ordering::Acquire) || !self.nt_fatal_signal_pending()
+            || self.on_rq.load(Ordering::Acquire) || self.on_cpu.load(Ordering::Acquire) { return false; }
+        self.cas_state(crate::TaskState::Runnable, crate::TaskState::Waking).is_ok()
+    }
+
     /// Claim a sleeping task for the final NT resume. # C: O(1)
     /// A fatal signal is pending: SIGKILL, which a fatal default action
     /// becomes. It ends an NT suspension as it ends a stopped task. # C: O(N_sig)
@@ -164,6 +174,22 @@ mod tests {
         assert!(unstarted.claim_nt_system_start());
         assert_eq!(unstarted.state(), TaskState::Waking);
         assert!(!unstarted.claim_nt_system_start(), "one activation");
+    }
+
+    /// A suspended child that never ran starts for a fatal signal, once;
+    /// without one it stays where its creator left it.
+    #[test]
+    fn a_fatal_signal_starts_a_suspended_child_that_never_ran() {
+        let task = alloc::sync::Arc::new(Task::new(98_435, "nt-fatal-start", SchedClass::Normal { weight: 1024 }));
+        assert_eq!(task.nt_suspend(), Ok(0));
+        assert!(!task.claim_nt_fatal_start(), "no fatal signal pending");
+        task.nt_creation_pending.store(true, Ordering::Release);
+        task.sigpending.fetch_or(crate::signum::Signum::Sigkill.bit(), Ordering::Release);
+        assert!(!task.claim_nt_fatal_start(), "the creator has not published it");
+        task.nt_creation_pending.store(false, Ordering::Release);
+        assert!(task.claim_nt_fatal_start());
+        assert_eq!(task.state(), TaskState::Waking);
+        assert!(!task.claim_nt_fatal_start(), "one activation");
     }
 
     /// A suspended thread killed out of its checkpoint sleeps again on its
