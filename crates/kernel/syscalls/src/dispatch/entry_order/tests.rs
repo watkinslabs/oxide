@@ -66,3 +66,21 @@ fn a_skipped_call_still_carries_a_value_to_userspace() {
     let errno = (-1i64) as u64;
     assert_eq!(entry_work(false, READ, ENOSYS, |_| Some(errno)), EntryOutcome::Skip(errno));
 }
+
+#[test]
+fn disabled_user_dispatch_never_touches_the_rollback_latch() {
+    let touched = Cell::new(false);
+    assert!(!user_dispatch_rolled_back(0, || { touched.set(true); true }));
+    assert!(!touched.get(), "ordinary syscall exit stops at the work-word test");
+}
+
+#[test]
+fn enabled_user_dispatch_consumes_the_latch_once() {
+    let calls = Cell::new(0);
+    assert!(user_dispatch_rolled_back(sched::syscall_work::USER_DISPATCH, || {
+        calls.set(calls.get() + 1);
+        true
+    }));
+    assert_eq!(calls.get(), 1);
+    assert!(!user_dispatch_rolled_back(sched::syscall_work::USER_DISPATCH, || false));
+}

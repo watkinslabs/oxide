@@ -10,9 +10,13 @@ fn production_syscall_return_has_no_timer_walk_or_ungated_diag_ring() {
 fn disabled_syscall_tracepoints_stop_at_the_per_task_work_test() {
     let dispatch = include_str!("dispatch/core.rs");
     assert!(dispatch.contains(
-        "if !sched::syscall_work::tracepoint_pending(task) { return; }\n    syscall::tracepoint::fire_sys_enter"));
+        "if work & sched::syscall_work::TRACEPOINT == 0 { return; }\n    syscall::tracepoint::fire_sys_enter"));
     assert!(dispatch.contains(
-        "if !sched::syscall_work::tracepoint_pending(task) { return; }\n    syscall::tracepoint::fire_sys_exit"));
+        "if work & sched::syscall_work::TRACEPOINT == 0 { return; }\n    syscall::tracepoint::fire_sys_exit"));
+    assert!(dispatch.contains(
+        "let entry_work = if is_nt_entry { 0 } else { sched::syscall_work::snapshot(dispatch_task) };"));
+    assert!(dispatch.contains(
+        "let exit_work = if is_nt_entry { 0 } else { sched::syscall_work::snapshot(dispatch_task) };"));
     assert_eq!(dispatch.matches("syscall::tracepoint::fire_sys_enter").count(), 1,
         "entry firing has no bypass around the work-bit owner");
     assert_eq!(dispatch.matches("syscall::tracepoint::fire_sys_exit").count(), 1,
@@ -56,8 +60,12 @@ fn syscall_process_irqs_close_before_return_work() {
     assert!(enable < route, "IRQs enabled before ordinary syscall work");
     assert!(route < close, "IRQs stay enabled through syscall work");
     assert!(close < exit, "IRQs masked before return-work flag checks");
-    assert!(dispatch.contains("drop(process_irqs);\n        return rv;"),
-        "early user-dispatch return closes the IRQ guard");
+    assert!(!dispatch.contains("drop(process_irqs);\n        return rv;"),
+        "user dispatch must retain the normal exit-to-user work loop");
+    assert!(dispatch.contains("Some(rv) => (Some(rv), orig_nr)"),
+        "a dispatched call skips its body through the ordinary skip outcome");
+    assert!(dispatch.contains("user_dispatch_rolled_back(exit_work,\n        || super::user_dispatch::rolled_back_this_syscall(dispatch_task))"),
+        "on_dispatch is consumed only under the task's syscall-work bit");
 }
 
 #[test]
