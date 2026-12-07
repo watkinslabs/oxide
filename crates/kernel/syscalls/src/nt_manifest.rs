@@ -38,6 +38,10 @@ pub(crate) mod nt_file_trace;
 pub(crate) mod wintrace;
 pub(crate) mod nt_object_name;
 mod nt_file_async_policy;
+// Regular-file read/write start offset and reporting rules.
+#[cfg(target_os = "oxide-kernel")]
+mod nt_file_rw;
+mod nt_file_rw_policy;
 mod nt_file_scatter_policy;
 mod nt_file_gather_policy;
 mod nt_file_volume_abi;

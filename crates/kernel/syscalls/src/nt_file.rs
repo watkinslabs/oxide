@@ -29,7 +29,6 @@ const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
 /// The reserved byte offset that asks a read or write to use the file's own
 /// position rather than an absolute one.
-const FILE_USE_FILE_POINTER_POSITION: i64 = -2;
 const MAX_NT_IO: usize = 16 * 1024 * 1024;
 const FILE_BASIC_INFORMATION: u32 = 4;
 const FILE_STANDARD_INFORMATION: u32 = 5;
@@ -250,27 +249,32 @@ fn native_io(call: NtCall, write: bool) -> u64 {
     let Some(length) = crate::nt_dispatch::stack_argument(6) else { return STATUS_INVALID_PARAMETER; };
     let Some(offset_ptr) = crate::nt_dispatch::stack_argument(7) else { return STATUS_INVALID_PARAMETER; };
     let args = [call.args.a0, call.args.a1, call.args.a2, call.args.a3, call.args.a4, call.args.a5];
-    let Some(request) = crate::nt_file_sig::file_io(args, length, offset_ptr) else { return STATUS_INVALID_PARAMETER; };
+    let Some(request) = crate::nt_file_sig::file_io(args, length, offset_ptr) else { return STATUS_ACCESS_VIOLATION; };
     let offset = if request.offset_ptr == 0 { None } else {
         let Ok(raw) = uaccess::get_user_u64(request.offset_ptr) else { return STATUS_ACCESS_VIOLATION; };
-        // An explicit byte offset of zero names the first byte of the file; only
-        // the reserved position value asks for the file's own pointer.
-        if raw as i64 == FILE_USE_FILE_POINTER_POSITION { None } else { Some(raw) }
+        Some(raw as i64)
     };
     let report = crate::nt_io_report::IoReport { event: request.event, apc: call.args.a2,
         apc_context: call.args.a3, io_status: request.io_status, buffer: request.buffer };
     native_io_values(cur, request.file, report, request.length, offset, write)
 }
 
+/// `offset`: the offset argument (`None`: no pointer). # C: O(length)
 fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report::IoReport,
-                    length: u32, offset: Option<u64>, write: bool) -> u64 {
+                    length: u32, offset: Option<i64>, write: bool) -> u64 {
     let (event, io_status, buffer) = (report.event, report.io_status, report.buffer);
-    let required = if write { FILE_WRITE_DATA } else { FILE_READ_DATA };
     let native = sched::nt_object::NtHandle::from_raw(handle);
     let table = cur.thread_group.nt_handles();
-    let object = match table.get_checked(native, None, required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
+    // A write handle without write-data access may append.
+    let checked = if write {
+        table.get_checked(native, None, FILE_WRITE_DATA).map(|object| (object, false))
+            .or_else(|error| if u64::from(error.status()) == STATUS_ACCESS_DENIED {
+                table.get_checked(native, None, FILE_APPEND_DATA).map(|object| (object, true)) } else { Err(error) })
+    } else { table.get_checked(native, None, FILE_READ_DATA).map(|object| (object, false)) };
+    let (object, append) = match checked { Ok(found) => found, Err(error) => return u64::from(error.status()) };
     let event_status = validate_io_event(cur, event);
     if event_status != STATUS_SUCCESS { return event_status; }
+    if !write && !crate::nt_file_rw::writable(buffer, length) { return STATUS_ACCESS_VIOLATION; }
     if let Some(console) = object.condrv() {
         let reply = match crate::nt_condrv::file_io(cur, console, buffer, length, write) { Ok(reply) => reply, Err(status) => return status };
         let status = u64::from(reply.status);
@@ -282,38 +286,11 @@ fn native_io_values(cur: &sched::Task, handle: u32, report: crate::nt_io_report:
         return crate::nt_pipe::io(cur, &object, &endpoint, report, length as usize, write);
     }
     if let Some(end) = object.mailslot_end() { return crate::nt_mailslot::io(cur, &object, &end, report, length as usize, write); }
-    if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, offset, write); }
+    let position = offset.filter(|at| *at != crate::nt_file_rw_policy::FILE_USE_FILE_POINTER_POSITION).map(|at| at as u64);
+    if object.device_file().is_some() { return crate::nt_driver_io::io(cur, &object, report, length, position, write); }
     if length as usize > MAX_NT_IO { return STATUS_INVALID_PARAMETER; }
     let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
-    let mut data = vec![0u8; length as usize];
-    let result = if write {
-        if uaccess::copy_from_user(&mut data, buffer).is_err() { return STATUS_ACCESS_VIOLATION; }
-        match offset { None => file.write(&data).map(|n| n as u64),
-            Some(at) => file.pwrite(&data, at as i64).map(|n| n as u64) }
-    } else {
-        let result = match offset { None => file.read(&mut data), Some(at) => file.pread(&mut data, at as i64) };
-        if let Ok(n) = result { if uaccess::copy_to_user(buffer, &data[..n]).is_err() { return STATUS_ACCESS_VIOLATION; } }
-        result.map(|n| n as u64)
-    };
-    let file_options = object.file_info().map_or(0, |info| info.options);
-    match result {
-        Ok(0) => {
-            write_io_status(io_status, STATUS_END_OF_FILE, 0);
-            post_completion(&object, io_status, STATUS_END_OF_FILE, 0); signal_io_event(cur, event);
-            crate::nt_file_async_policy::regular_file_return_status(file_options,
-                sched::nt_object::NtFileInfo::FD_TYPE_FILE, STATUS_END_OF_FILE, write)
-        }
-        Ok(bytes) => {
-            write_io_status(io_status, STATUS_SUCCESS, bytes);
-            post_completion(&object, io_status, STATUS_SUCCESS, bytes); signal_io_event(cur, event);
-            crate::nt_file_async_policy::regular_file_return_status(file_options,
-                sched::nt_object::NtFileInfo::FD_TYPE_FILE, STATUS_SUCCESS, write)
-        }
-        Err(error) => {
-            let status = crate::nt_file_policy::status_from_errno(-(error as i64));
-            write_io_status(io_status, status, 0); post_completion(&object, io_status, status, 0); signal_io_event(cur, event); status
-        }
-    }
+    crate::nt_file_rw::transfer(cur, &object, &file, report, length, offset, write, append)
 }
 
 /// The six register-or-frame argument slots of one native NT service call, in
@@ -695,46 +672,14 @@ fn io(cur: &sched::Task, addr: u64, write: bool) -> u64 {
             NtFileIoRequest { handle, event, io_status, buffer, length, offset },
         _ => return STATUS_INVALID_PARAMETER,
     };
-    if request.io_status == 0 || request.buffer == 0 || request.length as usize > MAX_NT_IO {
-        return STATUS_INVALID_PARAMETER;
-    }
-    let required = if write { FILE_WRITE_DATA } else { FILE_READ_DATA };
-    let native = sched::nt_object::NtHandle::from_raw(request.handle);
-    let table = cur.thread_group.nt_handles();
-    let object = match table.get_checked(native, None, required) { Ok(object) => object, Err(error) => return u64::from(error.status()) };
-    let event_status = validate_io_event(cur, request.event as u64);
-    if event_status != STATUS_SUCCESS { return event_status; }
-    let Some(file) = object.file() else { return STATUS_INVALID_HANDLE; };
-    let mut data = vec![0u8; request.length as usize];
-    let result = if write {
-        if uaccess::copy_from_user(&mut data, request.buffer).is_err() { return STATUS_INVALID_PARAMETER; }
-        file.write(&data).map(|n| n as u64)
-    } else {
-        let result = if request.offset == 0 { file.read(&mut data) } else {
-            let Ok(offset) = read_u64(request.offset) else { return STATUS_INVALID_PARAMETER; };
-            file.pread(&mut data, offset as i64)
-        };
-        if let Ok(n) = result { if uaccess::copy_to_user(request.buffer, &data[..n]).is_err() { return STATUS_INVALID_PARAMETER; } }
-        result.map(|n| n as u64)
+    if request.io_status == 0 { return STATUS_ACCESS_VIOLATION; }
+    let offset = if request.offset == 0 { None } else {
+        let Ok(raw) = read_u64(request.offset) else { return STATUS_ACCESS_VIOLATION; };
+        Some(raw as i64)
     };
-    match result {
-        Ok(0) => {
-            write_io_status(request.io_status, STATUS_END_OF_FILE, 0);
-            post_completion(&object, request.io_status, STATUS_END_OF_FILE, 0); signal_io_event(cur, request.event as u64);
-            STATUS_END_OF_FILE
-        }
-        Ok(bytes) => {
-            write_io_status(request.io_status, STATUS_SUCCESS, bytes);
-            post_completion(&object, request.io_status, STATUS_SUCCESS, bytes); signal_io_event(cur, request.event as u64);
-            STATUS_SUCCESS
-        }
-        Err(error) => {
-            let status = crate::nt_file_policy::status_from_errno(-(error as i64));
-            write_io_status(request.io_status, status, 0);
-            post_completion(&object, request.io_status, status, 0); signal_io_event(cur, request.event as u64);
-            status
-        }
-    }
+    let report = crate::nt_io_report::IoReport { event: u64::from(request.event), apc: 0, apc_context: 0,
+        io_status: request.io_status, buffer: request.buffer };
+    native_io_values(cur, request.handle, report, request.length, offset, write)
 }
 
 pub(crate) fn write_io_status(addr: u64, status: u64, information: u64) {
