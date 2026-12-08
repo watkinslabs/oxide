@@ -24,6 +24,7 @@
 // `registry_path.rs` — which hive an NT key path selects; the registry
 // service and the NT boundary resolve link reparses through it.
 // `registry_name.rs` — lossless registry name text and its fold order.
+// `xfeature.rs` — x86 xstate component numbering and user-feature masks.
 
 #![no_std]
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -64,6 +65,7 @@ pub mod tracepoint;
 pub mod userptr;
 pub mod uts;
 pub mod wait;
+pub mod xfeature;
 
 pub use args::SyscallArgs;
 pub use errno::{Errno, KResult};

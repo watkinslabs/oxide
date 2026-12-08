@@ -53,11 +53,13 @@ grep -q 'init=/usr/local/bin/oxide-perf-init' "$run/grub-stage/boot/grub/grub.cf
 grub2-mkrescue -o "$run/oxide.iso" "$run/grub-stage"
 e2fsck -fn "$run/base.img"
 sha256sum "$run/grub-stage/boot/oxide-x86_64" "$run/base.img" >> "$run/inputs.sha256"
+# Both guests run the one `-cpu` policy (xtask; honours OXIDE_QEMU_CPU).
+cpu=$(cargo run -q -p xtask -- qemu-cpu --accel kvm)
 rc=0
 for guest in "${guests[@]}"; do
   cp --sparse=always --reflink=auto "$run/base.img" "$run/$guest.img"
   truncate -s 256M "$run/$guest-evidence.img"
-  common=(-machine q35 -accel kvm -cpu Haswell-v4 -smp 4 -m 4G -display none -no-reboot -monitor none
+  common=(-machine q35 -accel kvm -cpu "$cpu" -smp 4 -m 4G -display none -no-reboot -monitor none
           -chardev "socket,id=uart,path=$run/$guest.uart,server=on,wait=off,logfile=$run/$guest.serial" -serial chardev:uart
           -qmp "unix:$run/$guest.qmp,server=on,wait=off" -nic none
           -drive "format=raw,if=none,id=root,file=$run/$guest.img" -device virtio-blk-pci,drive=root,bus=pcie.0,serial=oxide-root,disable-legacy=on,num-queues=2

@@ -59,10 +59,12 @@ pub use context::{ContextX86_64, ForkRegs};
 pub use nt_callback::publish_entry_stack;
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub use nt_callback::{nt_callback_enter, nt_callback_resume};
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub use cpu::{rdmsr, rdmsr_safe, wrmsr, wrmsr_safe};
 pub use cpu::{acpi_mwait, get_user_fs_base, get_user_gs_base, halt, mmio_barrier, safe_halt, set_user_fs_base, set_user_gs_base, writeback_invalidate_cache, X86CpuOps};
 pub use cpuid_fault::{cpuid_fault_kind, cpuid_fault_supported, cpuid_faulting_enabled, set_cpuid_faulting,
     CPUID_FAULT_AMD, CPUID_FAULT_INTEL, CPUID_FAULT_NONE};
-pub use cpuid::{acpi_mwait_supported, brand as cpuid_brand, family_model as cpuid_family_model, hypervisor_present, initial_apic_id, vendor as cpuid_vendor};
+pub use cpuid::{acpi_mwait_supported, initial_apic_id};
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub use pkru::{arch_max_pkey, ospke_enabled, pkru_init_value, pkru_write_default, read_pkru, setup_pku, write_pkru};
 pub use debugreg::{validate_addr as validate_dr_addr, validate_dr7, DebugRegs, Dr6Status,
@@ -74,7 +76,7 @@ pub use fault::{
 };
 pub use fpu::{
     fpu_disable, fpu_enable, fpu_restore, fpu_save, fpu_status, mxcsr_feature_mask, mxcsr_mask_init,
-    seed_initial_pkru, xsave_active, xsave_area_bytes, xsave_xcr0, xstate_init, XSAVE_MAX_BYTES,
+    seed_initial_pkru, user_xfeatures, xsave_active, xsave_area_bytes, xsave_xcr0, xstate_init, XSAVE_MAX_BYTES,
     FpuStateX86_64, FPU_OWNER, FPU_STATE_BYTES,
 };
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
@@ -115,7 +117,8 @@ pub use syscall::{
 };
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub use timer::read_rtc_unix_secs;
-pub use timer::{set_tsc_khz, tsc_khz, X86TimerOps};
+pub use clocksource::tsc_khz;
+pub use timer::X86TimerOps;
 pub use tsd::{cr4_with_tsd, set_tsd, CR4_TSD};
 pub use tss::{
     install_tss, install_tss_for_cpu, set_rsp0, setup_ist_stacks, tss_base_addr, Tss64,

@@ -12,8 +12,15 @@ pub const HPET_CFG_ENABLE: u32 = 1 << 0;
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 mod imp {
-    /// # C: O(1)
-    pub fn tsc() -> u64 { crate::timer::rdtsc() }
+    /// Time-stamp counter: the one `rdtsc` in the kernel. # C: O(1)
+    #[inline]
+    pub fn tsc() -> u64 {
+        let lo: u32; let hi: u32;
+        // SAFETY: `rdtsc` is unprivileged (CR4.TSD clear), reads no memory
+        // and writes only EAX/EDX.
+        unsafe { core::arch::asm!("rdtsc", lateout("eax") lo, lateout("edx") hi, options(nomem, nostack, preserves_flags)); }
+        ((hi as u64) << 32) | (lo as u64)
+    }
     /// # C: O(1)
     pub fn mmio32(va: u64) -> u32 {
         // SAFETY: `va` is a register of the HPET block mapped Device-attr by

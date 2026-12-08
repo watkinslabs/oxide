@@ -1,5 +1,6 @@
 use crate::clocksource::freq::*;
 use crate::cpucaps::{CpuIdent, Vendor};
+use crate::msr::{MSR_FSB_FREQ, MSR_IA32_PERF_STATUS, MSR_PLATFORM_INFO};
 
 fn intel(model: u32, max_basic: u32) -> CpuIdent {
     CpuIdent { vendor: Vendor::Intel, family: 6, model, max_basic, ..CpuIdent::EMPTY }

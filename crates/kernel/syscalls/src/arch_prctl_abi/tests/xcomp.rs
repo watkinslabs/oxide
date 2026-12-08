@@ -1,4 +1,5 @@
 use crate::arch_prctl_abi::xcomp::*;
+use syscall::xfeature::*;
 use syscall::errno::Errno;
 
 const EINVAL: i64 = -(Errno::Einval.as_i32() as i64);
@@ -19,12 +20,12 @@ fn xfeature_max_is_one_past_the_highest_named_component() {
 
 #[test]
 fn xcomp_supported_falls_back_to_x87_sse_without_xsave() {
-    assert_eq!(xcomp_supported(false, 0), XFEATURE_MASK_FPSSE);
-    assert_eq!(xcomp_supported(false, 0b1110_0111), XFEATURE_MASK_FPSSE,
+    assert_eq!(user_xfeatures(false, 0), XFEATURE_MASK_FPSSE);
+    assert_eq!(user_xfeatures(false, 0b1110_0111), XFEATURE_MASK_FPSSE,
                "a stale XCR0 must not be reported by an FXSAVE-only kernel");
     // With XSAVE on, the live XCR0 is the answer, always including x87+SSE.
-    assert_eq!(xcomp_supported(true, 0b1110_0111), 0b1110_0111);
-    assert_eq!(xcomp_supported(true, 0b1110_0100), 0b1110_0111);
+    assert_eq!(user_xfeatures(true, 0b1110_0111), 0b1110_0111);
+    assert_eq!(user_xfeatures(true, 0b1110_0100), 0b1110_0111);
 }
 
 #[test]
@@ -34,9 +35,9 @@ fn xcomp_supported_drops_components_outside_the_user_set() {
     let pt = 1u64 << 8;      // XFEATURE_PT — supervisor
     let cet_user = 1u64 << 11;
     let lbr = 1u64 << 15;
-    assert_eq!(xcomp_supported(true, 0b111 | pt | cet_user | lbr), 0b111);
+    assert_eq!(user_xfeatures(true, 0b111 | pt | cet_user | lbr), 0b111);
     // ...while every genuinely user-visible component survives.
-    assert_eq!(xcomp_supported(true, XFEATURE_MASK_USER_SUPPORTED),
+    assert_eq!(user_xfeatures(true, XFEATURE_MASK_USER_SUPPORTED),
                XFEATURE_MASK_USER_SUPPORTED);
 }
 
@@ -68,7 +69,7 @@ fn permission_is_support_minus_the_dynamic_components() {
 fn permission_equals_support_when_the_cpu_has_no_dynamic_state() {
     // The oxide case: no AMX in XCR0, so PERM and SUPP coincide — but by the
     // rule, not by construction.
-    let supported = xcomp_supported(true, 0b1110_0111);
+    let supported = user_xfeatures(true, 0b1110_0111);
     assert_eq!(xcomp_permitted(supported, 0), supported);
 }
 

@@ -23,7 +23,9 @@ for disk in root test scratch evidence; do
     disks+=(-drive "if=none,id=$disk,file=$out/$disk.img,format=raw"
             -device "virtio-blk-pci,drive=$disk,serial=fstests-$disk,bus=pcie.0,disable-legacy=on")
 done
-qemu-system-x86_64 -machine q35 -accel kvm -cpu Haswell-v4 -smp 2 -m 4G -no-reboot -display none \
+# The `-cpu` model is xtask's single policy (honours OXIDE_QEMU_CPU).
+cpu=$(cd "$here/../../.." && cargo run -q -p xtask -- qemu-cpu --accel kvm)
+qemu-system-x86_64 -machine q35 -accel kvm -cpu "$cpu" -smp 2 -m 4G -no-reboot -display none \
     -qmp "unix:$out/qmp.sock,server=on,wait=off" \
     -device virtio-rng-pci,bus=pcie.0,disable-legacy=on -nic none -monitor none -serial "file:$out/serial.log" "${disks[@]}" "${boot[@]}" >"$out/qemu.log" 2>&1 &
 pid=$!

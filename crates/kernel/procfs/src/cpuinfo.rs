@@ -33,9 +33,9 @@ fn body() -> Vec<u8> {
     #[cfg(target_arch = "x86_64")]
     fn block(out: &mut Vec<u8>, i: usize) {
         use core::fmt::Write;
-        let vendor = hal_x86_64::cpuid_vendor();
-        let brand  = hal_x86_64::cpuid_brand();
-        let (fam, model, stepping) = hal_x86_64::cpuid_family_model();
+        let id = hal_x86_64::cpucaps::ident();
+        let (vendor, brand) = (id.vendor_id, id.brand);
+        let (fam, model, stepping) = (id.family, id.model, id.stepping);
         let mhz = hal_x86_64::tsc_khz() / 1000;
         let _ = write!(VecFmt(out),
             "processor\t: {i}\n\

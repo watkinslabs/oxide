@@ -70,13 +70,31 @@ pub const IA32_ARCH_CAPABILITIES: u32 = 0x0000_010A;
 /// `IA32_MISC_ENABLE`; bit 0 = fast-string enable.
 pub const IA32_MISC_ENABLE: u32 = 0x0000_01A0;
 pub const MISC_ENABLE_FAST_STRING: u64 = 1 << 0;
+/// Atom `FSB_FREQ`: bus-clock index for the TSC frequency table.
+pub const MSR_FSB_FREQ: u32 = 0x0000_00CD;
+/// `PLATFORM_INFO`: bits 15:8 max non-turbo ratio; bit 31 CPUID faulting.
+pub const MSR_PLATFORM_INFO: u32 = 0x0000_00CE;
+pub const PLATFORM_INFO_CPUID_FAULT: u64 = 1 << 31;
+/// `MISC_FEATURES_ENABLES`; bit 0 arms CPUID faulting.
+pub const MISC_FEATURES_ENABLES: u32 = 0x0000_0140;
+pub const MISC_FEATURES_ENABLES_CPUID_FAULT: u64 = 1 << 0;
+/// `IA32_PERF_STATUS`; bits 44:40 the Atom bus ratio.
+pub const MSR_IA32_PERF_STATUS: u32 = 0x0000_0198;
+/// `IA32_PERF_CTL`: Enhanced SpeedStep target P-state.
+pub const IA32_PERF_CTL: u32 = 0x0000_0199;
+/// `IA32_TSC_DEADLINE`: absolute TSC compare for the LAPIC deadline timer.
+pub const IA32_TSC_DEADLINE: u32 = 0x0000_06E0;
+/// AMD `PERF_CTL`: hardware P-state control.
+pub const AMD_PERF_CTL: u32 = 0xC001_0062;
 /// AMD machine-check bank 4 mask; bit 10 masks GART table-walk errors.
 pub const AMD64_MC4_MASK: u32 = 0xC001_0048;
 pub const AMD64_MC4_MASK_GART_TLB_WALK_BIT: u32 = 10;
-/// AMD `HWCR`: bit 6 TLB flush filter disable, bit 30 IRPERF enable.
+/// AMD `HWCR`: bit 6 TLB flush filter disable, bit 30 IRPERF enable,
+/// bit 35 ring-3 CPUID disable.
 pub const K7_HWCR: u32 = 0xC001_0015;
 pub const K7_HWCR_FFDIS_BIT: u32 = 6;
 pub const K7_HWCR_IRPERF_EN_BIT: u32 = 30;
+pub const K7_HWCR_CPUID_USER_DIS: u64 = 1 << 35;
 /// AMD `VM_CR`; bit 4 = SVM disabled by firmware.
 pub const AMD_VM_CR: u32 = 0xC001_0114;
 pub const VM_CR_SVM_DIS: u64 = 1 << 4;

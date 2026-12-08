@@ -16,7 +16,6 @@ use crate::acpi::fadt::{self, CstateRegisters, FADT_WBINVD, Gas, SPACE_SYSTEM_IO
 const BUS_MASTER_STATUS: u64 = 1 << 4;
 const BUS_MASTER_RELOAD: u64 = 1 << 1;
 const ARBITRATION_DISABLE: u64 = 1;
-const INTEL_VENDOR: [u8; 12] = *b"GenuineIntel";
 
 /// One fixed I/O register after port width and range validation.
 #[derive(Copy, Clone)]
@@ -117,7 +116,7 @@ impl C3Config {
 /// Build and register every complete ACPI C-state ladder. # C: O(AML²)
 pub(super) fn init() -> usize {
     if !cpuidle::idle::generic::is_generic() { return 0; }
-    let intel = hal_x86_64::cpuid_vendor() == INTEL_VENDOR;
+    let intel = hal_x86_64::cpucaps::ident().vendor == hal_x86_64::cpucaps::Vendor::Intel;
     let count = cpu::count() as usize;
     let Some(mut tables) = firmware_tables(count) else { return 0; };
     let has_c3 = tables.iter().flatten().any(|state| state.cstate == 3);
@@ -135,7 +134,7 @@ pub(super) fn init() -> usize {
     let idle_tables: Vec<Vec<IdleState>> = tables.iter().map(|table| table.iter()
         .map(|state| state.state.clone()).collect()).collect();
     if idle_tables.iter().all(|table| table.len() == 1 && table[0].entry == Entry::Halt) { return 0; }
-    let timer_wait = if intel && !hal_x86_64::hypervisor_present() {
+    let timer_wait = if intel && !caps(hal_x86_64::cpucaps::feature::HYPERVISOR) {
         fadt::cstate_registers_published().and_then(|registers| io_register(registers.pm_timer, Some(32)))
     } else { None };
     if !cpuidle::driver::unregister() { return 0; }

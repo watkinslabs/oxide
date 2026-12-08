@@ -5,6 +5,7 @@
 // comes from the record, MSRs and the PIT through injected readers.
 
 use crate::cpucaps::{CpuIdent, Vendor};
+use crate::msr::{MSR_FSB_FREQ, MSR_IA32_PERF_STATUS, MSR_PLATFORM_INFO};
 
 /// Tick rate the LAPIC timer period is expressed in; one jiffy is the
 /// scheduler accounting tick (`TICK_NSEC`, 10 ms).
@@ -18,9 +19,6 @@ const MODEL_GOLDMONT_D: u32 = 0x5f;
 /// Denverton reports no crystal; its crystal is 25 MHz.
 const GOLDMONT_D_CRYSTAL_KHZ: u32 = 25_000;
 
-pub const MSR_FSB_FREQ: u32 = 0xcd;
-pub const MSR_PLATFORM_INFO: u32 = 0xce;
-pub const MSR_IA32_PERF_STATUS: u32 = 0x198;
 /// Reference clock the Atom FSB multiplier/divider pairs scale.
 const TSC_REFERENCE_KHZ: u32 = 100_000;
 

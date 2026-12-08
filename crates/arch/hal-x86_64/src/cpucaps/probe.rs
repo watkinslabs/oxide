@@ -18,13 +18,13 @@ pub trait Probe {
 /// Read-modify-write one MSR bit through the fault-tolerant accessors:
 /// `None` = MSR faulted, `Some(false)` = already in state, `Some(true)` =
 /// changed. # C: O(1)
-pub fn msr_change_bit(p: &mut impl Probe, msr: u32, bit: u32, set: bool) -> Option<bool> {
+pub fn msr_change_bit(p: &mut dyn Probe, msr: u32, bit: u32, set: bool) -> Option<bool> {
     let v = p.rdmsr(msr)?;
     let n = if set { v | 1 << bit } else { v & !(1 << bit) };
     if n == v { return Some(false); }
     if p.wrmsr(msr, n) { Some(true) } else { None }
 }
 /// # C: O(1)
-pub fn msr_set_bit(p: &mut impl Probe, msr: u32, bit: u32) -> Option<bool> { msr_change_bit(p, msr, bit, true) }
+pub fn msr_set_bit(p: &mut dyn Probe, msr: u32, bit: u32) -> Option<bool> { msr_change_bit(p, msr, bit, true) }
 /// # C: O(1)
-pub fn msr_clear_bit(p: &mut impl Probe, msr: u32, bit: u32) -> Option<bool> { msr_change_bit(p, msr, bit, false) }
+pub fn msr_clear_bit(p: &mut dyn Probe, msr: u32, bit: u32) -> Option<bool> { msr_change_bit(p, msr, bit, false) }

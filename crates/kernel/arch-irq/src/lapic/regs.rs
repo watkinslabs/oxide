@@ -8,8 +8,6 @@
 // Timer LVT + IRQ wiring rides alongside the IDT vector binding +
 // EOI helper that follow this PR.
 
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-use core::arch::asm;
 #[cfg(target_arch = "x86_64")]
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -207,36 +205,7 @@ pub unsafe fn eoi() {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub(crate) unsafe fn rdmsr(idx: u32) -> u64 {
-    let lo: u32; let hi: u32;
-    // SAFETY: rdmsr at CPL=0 with valid MSR index; no memory effect.
-    unsafe {
-        asm!(
-            "rdmsr",
-            in("ecx") idx,
-            out("eax") lo,
-            out("edx") hi,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    ((hi as u64) << 32) | (lo as u64)
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub(crate) unsafe fn wrmsr(idx: u32, val: u64) {
-    let lo = val as u32;
-    let hi = (val >> 32) as u32;
-    // SAFETY: wrmsr at CPL=0 with valid MSR index + caller-validated value; no memory effect.
-    unsafe {
-        asm!(
-            "wrmsr",
-            in("ecx") idx,
-            in("eax") lo,
-            in("edx") hi,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-}
+pub(crate) use hal_x86_64::{rdmsr, wrmsr};
 
 /// This CPU's local APIC ID — LAPIC reg 0x20, bits 24-31 (xAPIC).
 /// Used by AP bring-up to identify the BSP (skip self) off the MADT.

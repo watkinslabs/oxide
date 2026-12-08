@@ -75,7 +75,7 @@ pub unsafe fn register_acpi_pm(port: u16) { PM_PORT.store(port as u32, Relaxed);
 /// Register the TSC at the calibrated rate; `must_verify` puts it under the
 /// watchdog. # C: O(1)
 pub fn register_tsc(must_verify: bool) {
-    let khz = crate::timer::tsc_khz() as u64;
+    let khz = super::tsc::tsc_khz() as u64;
     if khz == 0 { return; }
     publish(Cs::Tsc, khz * 1000, if must_verify { F_MUST_VERIFY } else { 0 });
 }
@@ -91,7 +91,7 @@ pub fn is_unstable(cs: Cs) -> bool { UNSTABLE.load(Relaxed) & cs.bit() != 0 }
 /// # C: O(1)
 /// # Ctx: any, including NMI
 pub fn monotonic_ns() -> u64 {
-    let khz = crate::timer::tsc_khz();
+    let khz = super::tsc::tsc_khz();
     loop {
         let s = SEQ.load(Acquire);
         let l = &LATCH[(s & 1) as usize];

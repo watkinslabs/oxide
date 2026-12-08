@@ -3,6 +3,7 @@
 // applies to a user-supplied image.
 
 use super::*;
+use syscall::xfeature::XFEATURE_MASK_PKRU;
 
 /// A plausible XSAVE area for x87+SSE+AVX+AVX512 on a modern CPU.
 const AREA: usize = 2696;
@@ -191,14 +192,14 @@ fn pkru_component_round_trips_through_sigreturn() {
     const INTERRUPTED_PKRU: u32 = 0x5555_5554;
     let mut img = good_image();
     wr32(&mut img, PKRU_OFF, INTERRUPTED_PKRU);
-    let bv = rd64(&img, XFEATURES_OFF) | XFEATURE_PKRU;
+    let bv = rd64(&img, XFEATURES_OFF) | XFEATURE_MASK_PKRU;
     wr64(&mut img, XFEATURES_OFF, bv);
     let sw = read_sw_bytes(&img).unwrap();
     let check = check_xstate_in_sigframe(&sw, read_trailer(&img, sw.xstate_size as usize), AREA);
     let mut out = [0u8; N];
     assert!(build_restore_image(&img, &mut out, check, XCR0, MXCSR_MASK, true));
     assert_eq!(read_u32(&out, PKRU_OFF), INTERRUPTED_PKRU);
-    assert_ne!(rd64(&out, XFEATURES_OFF) & XFEATURE_PKRU, 0);
+    assert_ne!(rd64(&out, XFEATURES_OFF) & XFEATURE_MASK_PKRU, 0);
 }
 
 /// The degraded arm: only the legacy 512 bytes survive, every extended

@@ -31,6 +31,7 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | DONE | B4089 | CPU-model regression matrix: `make cpu-matrix-x86` / `tools/cpu-matrix-x86.sh` (models × SMP × KVM + TCG control); results `§2` | — | KI-2199 |
 | DONE | B4089 | Signal-handler entry resets user xstate to init, PKRU to default (`sched::fpu_user`) | `fpu__clear_user_states` in signal delivery | KI-2208 |
 | OPEN | — | Firefox crash on `-cpu host` (KI-2138 on B4075): not reproduced; xstate preserved (probe); KI-2209 FIXED B4090 (clone(CLONE_NEWNET) held the netns state map, NET_RX on the same CPU spun on it; both netns locks now BH-safe); open: KI-2210 #DF on released kstack, startup SIGSEGV in libxul (2/5 launches, B4090 v3) | B4090 | KI-2212 |
+| DONE | B4093 | Coherence pass: vendor ops table, CPUID_FAULT/EST/HW_PSTATE capabilities, one MSR accessor + number table, one xfeature table + `user_xfeatures`, TSC rate/PIT/rdtsc in the clocksource owner, one `-cpu` policy (`§3`) | cpu_dev table, cpufeature bits, msr-index, enum xfeature, tsc owner | KI-2229..KI-2233 |
 
 ## 2 Matrix
 
@@ -53,7 +54,54 @@ Target: `basic.target` via `tools/boot-smoke.sh x86`, `-smp 2` unless noted, KVM
 | host, SMP 4 (GNOME + Firefox) | 6 boots reached GNOME | `tools/guest-xstate-check.py`; xstate probe PASS; Firefox: KI-2212, #DF KI-2210; wedge KI-2209 fixed (B4090 v3: 5 launches, no wedge) |
 | qemu64 SMP 4 | NOT RUN | boot budget; host SMP 4 covered by the GNOME runs |
 
+| qemu64, SMP 2 (B4093) | PASS 13 s | FXSAVE path; vendor ops table, CPUID_FAULT capability, clocksource `tsc` with watchdog |
+| Skylake-Client, SMP 2 (B4093) | PASS 11 s | xcr0=0x7 area=1048 (R1557: 832; KI-2233) |
+| Icelake-Server, SMP 2 (B4093) | PASS 13 s | xcr0=0x2e7 area=2440 |
+| EPYC-Genoa, SMP 2 (B4093) | PASS 11 s | xcr0=0x2e7 area=2440 |
+| host, SMP 2 (B4093) | PASS 11 s | xcr0=0x2e7 area=2440 |
+
 R1557 rows at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.
 B4089 rows: one attempt per case, `WINDOWS_NOTEPAD=0`, timeout 240 s, branch kernel at cf4b572025. SMP reaches QEMU through boot-smoke `SMP=` → `xtask grub --smp`; the kept serial logs carry no CPU count, so the in-guest CPU count is not independently confirmed. Logs: `/home/nd/oxide/lane-scratch/B4089/matrix/`.
 
 B4088 clock rows (`tools/boot-smoke.sh x86 240`, KVM, SMP 2, alive probe timing `sleep 5`): EPYC-Genoa PASS, `lapic` one-shot rating 150, calibrated bus 1.000 GHz PM-referenced; qemu64 PASS, `lapic` one-shot rating 100 `c3stop`; Skylake-Client PASS, `lapic-deadline`; host PASS, `lapic-deadline`. Clocksource tsc (PIT 4.2 GHz) with HPET watchdog on every model, no demotion. Guest uptime across `sleep 5`: 5.02–5.04 s; host-timed on `host`: 5.032 s. Logs: session scratchpad `B4088-<model>.serial`.
+
+B4093 rows: `tools/cpu-matrix-x86.sh` one attempt per case, KVM, timeout 240 s, branch kernel at 0bbdf20166 (ELF carries `cpucaps::vendor`/`hygon` symbols). Logs: `/home/nd/oxide/lane-scratch/B4093/matrix/`.
+
+## 3 Coherence audit (B4093)
+
+Reference shape per area vs the tree after R1557/B4088/B4089/B4090/B4091. Action `B4093` = fixed in this lane (old site deleted); a KI = filed with its migration.
+
+| Area | Site | Divergence | Reference shape | Action |
+|---|---|---|---|---|
+| CPU ident | `cpucaps/identify.rs` `match c.id.vendor` ×2 | scattered vendor `if`s instead of an ops table | one `cpu_dev` per vendor (early_init/bsp_init/init), selected once by vendor string | B4093: `cpucaps::vendor::CpuDev` table (`CPU_DEVS`, `cpu_dev`, `dev_of`); pipeline calls `(dev.early_init)`/`bsp_init`/`init` |
+| CPU ident | `cpucaps/feature.rs` `VENDOR_IDS`/`vendor_of` | second vendor-string table beside the vendor code | `c_ident` strings live in each `cpu_dev` | B4093: strings moved into `CpuDev.ident`; `feature.rs` keeps only the enum |
+| CPU ident | `cpucaps/decode.rs` `vendor_init` | vendor step (invariant TSC → CONSTANT/NONSTOP_TSC) inside the pure decoder | each vendor's early_init sets it | B4093: `vendor::early_init_tsc` from Intel/AMD/Hygon/Centaur/Zhaoxin early hooks; decoder vendor-free (pinned by test) |
+| CPU ident | `amd::bsp_init` vendor guard; Hygon = inline microcode read in identify | special-case path | Hygon has its own `cpu_dev` | B4093: `cpucaps/hygon.rs` device; AMD guard deleted |
+| CPU ident | `identify::saves_cpuid_fn1` | AMD suspend match in the generic pipeline | AMD family match beside the AMD code | B4093: moved to `amd.rs` |
+| CPU ident | `CpuIdent::amd_ext21_eax` | duplicate of capability word 20 (not intersected) | one capability word | B4093: field deleted; `GP_ON_USER_CPUID` feature |
+| CPU ident | Intel P4/Core CONSTANT_TSC model rule, MISC_FEATURES shadow, Centaur/Zhaoxin init | missing hook bodies | per-vendor early/init | KI-2231 (Hygon/AMD: KI-2221) |
+| CPU ident | `cpuid.rs` `vendor()`/`family_model()`/`brand()`/`hypervisor_present()` | compatibility shims over the record | `boot_cpu_data` fields, `boot_cpu_has` | B4093: shims deleted; procfs, power, kmain, boot_debug, nt_info, cpuidle read `cpucaps::ident()`/`has()` |
+| CPU ident | `cpuid.rs::initial_apic_id` via `fault.rs::fault_cpu` | runtime CPUID per fault report | per-CPU number from bring-up | KI-2232 |
+| Feature consumers | `cpuid_fault.rs` lazy `KIND` cache + own `rdmsr_safe(PLATFORM_INFO)` | second registry + raw MSR feature probe outside identification | `X86_FEATURE_CPUID_FAULT` set in Intel misc-features init / AMD init; toggle by vendor | B4093: `CPUID_FAULT` capability set by `intel::init`/`amd::init`; `cpuid_fault_kind` = record + vendor; cache deleted |
+| Feature consumers | `cpufreq.rs` `backend_from_cpuid` (vendor strings, raw leaf 1 / 8000_0007 words) | raw probe + vendor-string test | `cpu_has(EST)`, `cpu_has(HW_PSTATE)`, EST first | B4093: `EST`/`HW_PSTATE` features (HW_PSTATE scattered from 8000_0007h); `backend_of(est, hw_pstate)` |
+| Feature consumers | `syscall.rs` CSTAR, `firmware/.../cpuidle/x86.rs`, `nt_info/arch_x86.rs` | vendor-string byte compares | `x86_vendor == X86_VENDOR_*` | B4093: `cpucaps::Vendor` compares; 0 vendor-string compares left outside `vendor.rs` |
+| Feature consumers | `exec/.../processor_features.rs` hosted `local()` | second CPUID→feature mapper | one decoder | B4093: hosted path runs `cpucaps::decode`+`sanitize`; kernel and hosted share `from_record` |
+| MSR access | private `rdmsr`/`wrmsr` asm in `syscall.rs`, `cpufreq.rs`, `cpuid_fault.rs`, `regs.rs::read_efer`, `timer.rs` (TSC deadline), `arch-irq/lapic/regs.rs`; `rdmsr_safe` homed in `cpuid_fault.rs` | six copies of one primitive | one msr accessor set | B4093: `cpu::{rdmsr, wrmsr, rdmsr_safe, wrmsr_safe}` only (re-exported for arch-irq); copies deleted |
+| MSR access | MSR numbers in `cpuid_fault.rs::msr`, `cpufreq.rs`, `clocksource/freq.rs`, `timer.rs` | numbers outside the MSR table | one msr-index table | B4093: all in `msr.rs` |
+| CPU bugs | `cpucaps/bugs.rs` bug set; errata in vendor init | matches | one bug set, errata in vendor init | none; mitigation module absent: KI-2215..KI-2220 |
+| xstate | `XFEATURE_MASK_FPSSE` ×3 (`signal/xstate.rs`, `sanitize.rs`, syscalls `xcomp.rs`), AVX512/AMX in `fpu/plan.rs`, component numbers + user masks in syscalls `xcomp.rs` | four copies of the component table | one `enum xfeature` + masks | B4093: `syscall::xfeature` (ABI crate, both arches); hal fpu/plan/signal/sanitize and syscalls import it |
+| xstate | `arch_prctl_abi::xcomp_supported(xsave_active, xcr0)` in the slot | supported-set policy outside the FPU owner | `fpu_user_cfg.max_features` from fpu init | B4093: `hal_x86_64::user_xfeatures()` (FPU owner) over `xfeature::user_xfeatures`; ARCH_GET_XCOMP_SUPP/PERM read it |
+| xstate | `fpu.rs` CPUID.0Dh read after XSETBV | raw CPUID | xstate init reads 0Dh after programming XCR0 | none (inside the owner) |
+| xstate | per-task buffer `ARCH_FPU_SIZE` 4096, XSAVEOPT/C/S selection | fixed size | dynamic fpstate sized from CPUID | KI-2193, KI-2194 |
+| Clocks | `timer.rs` `TSC_KHZ`/`set_tsc_khz`/`calibrate_tsc_khz`/`rdtsc`/`pio_*` | TSC rate, PIT gate and counter outside the clocksource owner | `tsc_khz`, PIT calibration in the TSC code | B4093: `clocksource/tsc.rs` (`tsc_khz`, PIT gate via `io`), `clocksource/hw::tsc` the one `rdtsc`; timer.rs keeps RTC + TimerOps |
+| Clocks | `crng/src/hw.rs` inline `rdtsc` | raw counter read | `get_cycles` | B4093: reads `clocksource::hw::tsc()` |
+| Clocks | `X86TimerOps::set_oneshot` writes `IA32_TSC_DEADLINE`; called by the lapic clockevent | device programming split across HAL trait and clockevent | lapic deadline `set_next_event` inside the clockevent device | KI-2230 |
+| Clocks | `procfs/cpuinfo.rs` `cpu MHz` = `tsc_khz` | different source | APERF/MPERF or cpu_khz | KI-2232 |
+| Clocks | clocksource rating/watchdog/selection, clockevent rating/per-CPU, LAPIC calibration in `clockevent/x86.rs` | matches | one framework each | none; open gaps KI-2201..KI-2205 |
+| HWCAP/cpuinfo/NT | `AT_HWCAP` = word 0; cpuinfo flags/bugs from `FLAGS`/`BUG_FLAGS`; NT vector from record | matches | derived from `boot_cpu_data` | B4093: cpuinfo/NT identity read `cpucaps::ident()` directly; `est`, `cpuid_fault`, `hw_pstate` now named flags |
+| QEMU model | `tools/accept.py`, `tools/s3-resume-gate.py`, `tools/perf/paired-guests.sh`, `tools/conformance/fstests/run.sh` hard-code `-cpu Haswell-v4` | second `-cpu` policy | one rule | B4093: all ask `xtask qemu-cpu`; `qemu-native-q35-accept.sh` (`-S`, device realization only) passes no `-cpu` |
+| netns | `net/src/net_ns/state.rs` `NET_NS` id-keyed map | second registry beside `NetworkNamespace` | per-net state on the namespace object via the device/socket pointer | KI-2229 (3-step migration) |
+
+Counts: CPU ident 9 (7 fixed), feature consumers 4 (4), MSR access 2 (2), bugs 0, xstate 4 (2; 2 already filed), clocks 5 (2; 2 filed), HWCAP/NT 1 (1), QEMU 1 (1), netns 1 (filed).
+
+Grep proof (B4093 tip): `grep -rnE '__cpuid|cpuid_count\(' --include=*.rs crates | grep -v /tests/ | grep -vE 'cpucaps/|hal-x86_64/src/cpuid.rs|hal-x86_64/src/fpu.rs'` → 2 lines, neither a feature probe: `exec` hosted `local()` feeding `cpucaps::decode`, `membarrier` serializing `cpuid(0)`. MSR instruction sites outside `cpu.rs`: only `global_asm!` entry/trampoline paths (context switch FS/GS, fault stub GS read, AP/resume EFER). Feature-MSR reads outside `cpucaps`: 0 (`clocksource/freq.rs` `PLATFORM_INFO` ratio read is TSC calibration). Vendor-string compares outside `cpucaps/vendor.rs`: 0.

@@ -63,7 +63,7 @@ fn cpu_record_and_emulated_architecture() {
 fn x86_feature_word_reads_the_published_vector_and_vendor() {
     let mut vector = [0u8; 64];
     vector[14] = 1; vector[28] = 1;
-    let bits = crate::nt_info::arch::x86_features(&vector, b"GenuineIntel");
+    let bits = crate::nt_info::arch::x86_features(&vector, hal_x86_64::cpucaps::Vendor::Intel);
     assert_eq!(bits & 0x2001_3dfe, 0x2001_3dfe);
     assert_ne!(bits & 0x0010_0000, 0);
     assert_ne!(bits & 0x1_0000_0000, 0);
