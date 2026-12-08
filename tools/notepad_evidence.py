@@ -164,7 +164,14 @@ def token_in_notepad_window(path, token, crop_path=None):
         return False, None
     target = Path(crop_path) if crop_path else Path(f"{path}.notepad-crop.png")
     crop_image(path, rect, target)
-    return ocr_contains(ocr_text(upscaled(target)), token), rect
+    return text_in_crop(target, token), rect
+
+
+def text_in_crop(crop, text):
+    """Whether `text` reads in one crop of the document face. The one reader
+    for document text: at screen scale Tesseract misreads its 8-pixel digits
+    (5 as 8) and splits a token where the caret stands inside it (B4063)."""
+    return ocr_contains(ocr_text(upscaled(crop)), text)
 
 
 # Tesseract misreads the 8-pixel document face at screen scale (9 read as 0).
@@ -178,6 +185,49 @@ def upscaled(path):
     with Image.open(path) as image:
         image.resize((image.width * OCR_SCALE, image.height * OCR_SCALE), Image.LANCZOS).save(target)
     return target
+
+
+# A menu's selection bar: a saturated, not-light colour across this share of
+# a row's pixels.
+SELECTION_SATURATION = 80
+SELECTION_ROW_SHARE = 8
+
+
+def _selected(pixel):
+    return max(pixel) - min(pixel) > SELECTION_SATURATION and sum(pixel) < 600
+
+
+def selection_text(path):
+    """OCR of the highlighted item of a menu crop, `""` when none is. A menu
+    opened from the keyboard selects its first item, light text on the
+    selection colour, which a read of the whole crop loses (B4063: File's
+    New). The bar is cut out and its light glyphs read as dark on white."""
+    from PIL import Image
+    with Image.open(path) as image:
+        image = image.convert("RGB")
+        width, height = image.size
+        px = image.load()
+        rows = [y for y in range(height) if sum(_selected(px[x, y]) for x in range(width)) > width // SELECTION_ROW_SHARE]
+        if not rows:
+            return ""
+        top, bottom = rows[0], rows[0]
+        while bottom + 1 in rows:
+            bottom += 1
+        xs = [x for x in range(width) if _selected(px[x, (top + bottom) // 2])]
+        band = image.crop((xs[0], top, xs[-1] + 1, bottom + 1))
+    glyphs = Image.new("L", band.size, 255)
+    src, out = band.load(), glyphs.load()
+    for y in range(band.height):
+        for x in range(band.width):
+            r, g, b = src[x, y]
+            level = (r * 299 + g * 587 + b * 114) // 1000
+            if not _selected(src[x, y]) and level > 60:
+                out[x, y] = 255 - level
+    target = Path(f"{path}.selection.png")
+    glyphs.resize((glyphs.width * OCR_SCALE, glyphs.height * OCR_SCALE), Image.LANCZOS).save(target)
+    result = subprocess.run(["tesseract", str(target), "stdout", "--psm", "7"], check=False,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=20)
+    return result.stdout.lower()
 
 
 def greyscale(path):
