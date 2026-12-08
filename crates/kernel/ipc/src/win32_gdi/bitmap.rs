@@ -171,6 +171,10 @@ pub fn encode(bpp: u32, color: u32, table: &[Rgb], masks: [u32; 3]) -> u32 {
 }
 
 impl BitmapPattern {
+    /// A monochrome device-dependent pattern: no colour table, its indices
+    /// naming the destination's text and background colours. # C: O(1)
+    pub fn takes_dc_colors(&self) -> bool { self.bpp == 1 && self.table.is_empty() }
+
     /// Resolve one pattern cell to XRGB. A monochrome pattern carries no
     /// colour table, so its two indices name the destination's text and
     /// background colours. # C: O(table)
