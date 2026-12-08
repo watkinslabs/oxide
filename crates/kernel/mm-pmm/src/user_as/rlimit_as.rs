@@ -7,6 +7,7 @@
 // gathers, per `docs/53`.
 
 use syscall::errno::Errno;
+use hal::UserVirtAddr;
 use vmm::AddressSpace;
 
 /// This task's `(soft, _)` pair for one resource, or `RLIM_INFINITY` when
@@ -48,12 +49,15 @@ pub fn admit_as_growth(as_: &AddressSpace, grow_bytes: u64) -> Result<(), i64> {
 }
 
 /// [`admit_as_growth`] against the address space the running task maps.
+/// `replaces` is a MAP_FIXED start: Linux charges only the net growth
+/// (`map->pglen - vms->nr_pages`), so bytes already mapped there are free.
 /// A context with no current task (boot anchor) has no limit to enforce.
 /// # C: O(N_vmas) when a finite limit is set, O(1) otherwise
-pub fn admit_current_as_growth(grow_bytes: u64) -> Result<(), i64> {
+pub fn admit_current_as_growth(grow_bytes: u64, replaces: Option<UserVirtAddr>) -> Result<(), i64> {
     if soft_limit(sched::rlimit::rlim::AS) == sched::rlimit::INFINITY { return Ok(()); }
     let Some(cur) = sched::live::current() else { return Ok(()) };
     // SAFETY: syscall / fault context — the running task on this CPU is the sole writer of its mm slot.
     let Some(mm) = (unsafe { cur.mm_ref() }) else { return Ok(()) };
-    admit_as_growth(mm, grow_bytes)
+    let replaced = replaces.map_or(0, |start| mm.mapped_bytes_in(start, grow_bytes));
+    admit_as_growth(mm, grow_bytes - replaced)
 }

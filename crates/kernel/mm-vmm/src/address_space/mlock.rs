@@ -141,4 +141,13 @@ impl AddressSpace {
             .map(|v| v.end.as_u64() - v.start.as_u64())
             .fold(0u64, |a, b| a.saturating_add(b))
     }
+
+    /// Mapped bytes within `[start, start+len)`: the part of a MAP_FIXED
+    /// request Linux `may_expand_vm` does not charge as growth. # C: O(log N + K)
+    pub fn mapped_bytes_in(&self, start: UserVirtAddr, len: u64) -> u64 {
+        let (lo, hi) = (start.as_u64(), start.as_u64().saturating_add(len));
+        self.vmas.read().intersecting(start, hi)
+            .map(|v| v.end.as_u64().min(hi) - v.start.as_u64().max(lo))
+            .fold(0u64, |a, b| a.saturating_add(b))
+    }
 }
