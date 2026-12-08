@@ -641,3 +641,40 @@ KI-1350: guest probe shows the 6.0 activation context binds C:\windows\winsxs\am
 | unit kill | dom process survived TerminateProcess + SIGKILL into the next unit | no survivor | KI-2095: other-process termination zaps every thread |
 
 Teardown `system_powerdown` timeout (KI-2040) recurs, pre-existing on every run since B4054.
+
+## B4085 Office DLL conformance: riched20, usp10, msi, msxml3, gdiplus, windowscodecs, uxtheme (KI-2173..KI-2184), 2026-12-08
+
+`tools/winetest/run.py` WINETEST_MODULES=riched20,usp10,msi,msxml3,gdiplus,windowscodecs,uxtheme (all 50 units), WINETEST_BASELINE_DLLOVERRIDES= (empty). One headless boot, kernel c85acf066 (origin/main). Wine 11.16, per-unit timeout 120 s, 4 modules in parallel. Baseline (same build, host, Xvfb): 49/50 pass, msi:install 1 failed check. Oxide: 30 pass, 6 fail, 6 crash, 3 timeout, 5 not run. Raw: /home/nd/oxide/lane-scratch/B4085/run1.
+
+| unit | oxide | oxide failed / checks | host failed / checks | cause |
+|---|---|---|---|---|
+| riched20:editor | fail 0xff | 440 / 10701 | 0 / 10699 | CreateWindowEx NULL on full display queue (KI-2173, fixed) |
+| riched20:richole | crash 0xc0000005 | 2 / — | 0 / 181430 | KI-2173 (NULL window, then null deref) |
+| riched20:txtsrv | fail 1 | 1 / 215 | 0 / 215 | KI-2182 |
+| usp10:usp10 | crash 0xc0000135 | 0 / — | 0 / 16711 | forwarder-only builtin DLL not loaded (KI-2176) |
+| msi:action | crash 0xc0000005 | 1102 / — | 0 / 3556 | 1603 install cascade, elevated child lacks HKCU Shell Folders (KI-2178) |
+| msi:install | fail 0xff | 417 / 4456 | 1 / 4481 | KI-2178 |
+| msi:msi | fail 0x6a | 106 / 4514 | 0 / 4601 | KI-2178 |
+| msi:package | fail 8 | 7 / 4635 | 0 / 4635 | KI-2179 |
+| msi:automation, db, format, patch, record, source, suminfo | pass | 0 | 0 | automation 865 vs 1036 and patch 124 vs 293 checks (skips) |
+| msxml3:httpreq | timeout | 0 / no output | 0 / 417 | KI-2181 |
+| msxml3:domdoc, saxreader, schema, xmldoc, xmlparser, xmlview | pass | 0 | 0 | |
+| gdiplus:font | crash 0xc000008e | 0 / no output | 0 / 770 | FP trap in a user callback, resume at unmapped rip (KI-2175) |
+| gdiplus:brush | timeout | 0 / no output | 0 / 1178 | KI-2175 (same fault at 23.559 s) |
+| gdiplus:graphics | timeout | 0 / no output | 0 / 5610 | KI-2175; its kill coincided with the GNOME session ending (KI-2177) |
+| gdiplus:image, matrix | crash (nsenter) | not started | 0 / 6046, 115 | KI-2177 harness lost the session |
+| gdiplus:metafile, pathiterator, pen, region, stringformat | not run | — | 0 | KI-2177 (metafile hung the runner; budget expired) |
+| gdiplus:customlinecap, graphicspath | pass | 0 | 0 | |
+| windowscodecs:bitmap | fail 10 | 10 / 659 | 0 / 659 | GetIconInfo(NULL) last error (KI-2174, fixed, 1); 8 bpp DIB pixels read zero (KI-2180, 9) |
+| windowscodecs: 14 other units | pass | 0 | 0 | bmpformat, converter, dds, gif, ico, info, jpeg, metadata, palette, png, propertybag, stream, tiff, wmp |
+| uxtheme:system | pass | 0 / 22250 | 0 / 22252 | |
+
+Also filed: KI-2183 (a frame submitted to a full queue is dropped, not back-pressured).
+
+Verification boot (fixed units only; kernel 812ef1fb9 = c85acf066 + the two fixes; raw /home/nd/oxide/lane-scratch/B4085/run2; baseline 3/3 pass):
+
+| unit | before (run1) | after (run2) | note |
+|---|---|---|---|
+| riched20:editor | 440 failed / 10701 | 32 failed / 10699 | KI-2173 fixed: 0 `WINDOWS-WINDOW-CREATE-FAIL` lines (41 before); remaining 32 are scrollbar page/range and EM_SCROLL (KI-2184) |
+| riched20:richole | crash 0xc0000005 | 1 failed / 181430 | KI-2173 |
+| windowscodecs:bitmap | 10 failed | 10 failed | KI-2174 unchanged (line 760 still S_OK); KI-2180 open |

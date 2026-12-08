@@ -22,6 +22,16 @@ pub enum Completion { Pending, Presented, Failed(u32) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settled { Presented, Carried, Refused { opcode: Opcode, status: u32 } }
 pub(super) struct Prepared { bytes: Vec<u8>, hwnd: u64, opcode: Opcode }
+
+/// Whether an awaited submission refused with `result` waits for the desktop
+/// to drain the queue and retries. A full queue is back pressure, not a
+/// refusal: a display client's request waits for its connection's output to
+/// drain, and a window creation never fails because the display is behind.
+/// Only a record no queue could ever hold is refused outright. # C: O(1)
+#[cfg_attr(not(any(test, target_os = "oxide-kernel")), allow(dead_code))]
+pub(super) fn waits_for_room(result: &Result<u64, TransportError>, charge: usize) -> bool {
+    matches!(result, Err(TransportError::Full)) && Queue::admissible(charge)
+}
 /// Frame payload offset of its damage rectangle, after extent, stride and format.
 const FRAME_DAMAGE_OFFSET: usize = 16;
 struct Entry { sequence: u64, hwnd: u64, opcode: Opcode, charge: usize, bytes: Option<Vec<u8>>, result: Completion, sent: bool, ack: Option<u32>, awaited: bool }
@@ -34,6 +44,9 @@ impl Prepared {
             .map_err(|error| if error == wire::Error::Allocation { TransportError::NoMemory } else { TransportError::Invalid })?;
         Ok(Self { bytes, hwnd, opcode })
     }
+    /// Queue bytes this record holds once admitted. # C: O(1)
+    #[cfg_attr(not(any(test, target_os = "oxide-kernel")), allow(dead_code))]
+    pub(super) fn charge(&self) -> usize { self.bytes.len() }
 }
 
 impl Queue {
@@ -45,6 +58,12 @@ impl Queue {
         queue.entries.try_reserve_exact(wire::MAX_QUEUED_RECORDS).map_err(|_| TransportError::NoMemory)?;
         Ok(queue)
     }
+    /// Whether a record of `charge` bytes fits the queue as it stands. # C: O(1)
+    pub fn has_room(&self, charge: usize) -> bool {
+        self.entries.len() < wire::MAX_QUEUED_RECORDS && charge <= wire::MAX_QUEUED_BYTES.saturating_sub(self.bytes)
+    }
+    /// Whether a record of `charge` bytes fits an empty queue. # C: O(1)
+    pub const fn admissible(charge: usize) -> bool { charge <= wire::MAX_QUEUED_BYTES }
     /// Payload copy and validation have already finished outside the queue lock.
     /// `awaited` records whether a caller will consume this record's completion:
     /// an unawaited one releases its slot the moment it settles, because no
@@ -52,7 +71,7 @@ impl Queue {
     pub(super) fn enqueue_prepared(&mut self, prepared: &mut Option<Prepared>, awaited: bool) -> Result<u64, TransportError> {
         if self.dead { return Err(TransportError::Disconnected); }
         let charge = prepared.as_ref().ok_or(TransportError::Invalid)?.bytes.len();
-        if self.entries.len() >= wire::MAX_QUEUED_RECORDS || charge > wire::MAX_QUEUED_BYTES.saturating_sub(self.bytes) { return Err(TransportError::Full); }
+        if !self.has_room(charge) { return Err(TransportError::Full); }
         let sequence = self.next;
         let next = sequence.checked_add(1).ok_or(TransportError::Full)?;
         self.entries.try_reserve(1).map_err(|_| TransportError::NoMemory)?;
