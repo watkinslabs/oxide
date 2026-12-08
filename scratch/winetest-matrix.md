@@ -642,7 +642,7 @@ KI-1350: guest probe shows the 6.0 activation context binds C:\windows\winsxs\am
 
 Teardown `system_powerdown` timeout (KI-2040) recurs, pre-existing on every run since B4054.
 
-## B4085 Office DLL conformance: riched20, usp10, msi, msxml3, gdiplus, windowscodecs, uxtheme (KI-2173..KI-2183), 2026-12-08
+## B4085 Office DLL conformance: riched20, usp10, msi, msxml3, gdiplus, windowscodecs, uxtheme (KI-2173..KI-2184), 2026-12-08
 
 `tools/winetest/run.py` WINETEST_MODULES=riched20,usp10,msi,msxml3,gdiplus,windowscodecs,uxtheme (all 50 units), WINETEST_BASELINE_DLLOVERRIDES= (empty). One headless boot, kernel c85acf066 (origin/main). Wine 11.16, per-unit timeout 120 s, 4 modules in parallel. Baseline (same build, host, Xvfb): 49/50 pass, msi:install 1 failed check. Oxide: 30 pass, 6 fail, 6 crash, 3 timeout, 5 not run. Raw: /home/nd/oxide/lane-scratch/B4085/run1.
 
@@ -670,3 +670,11 @@ Teardown `system_powerdown` timeout (KI-2040) recurs, pre-existing on every run 
 | uxtheme:system | pass | 0 / 22250 | 0 / 22252 | |
 
 Also filed: KI-2183 (a frame submitted to a full queue is dropped, not back-pressured).
+
+Verification boot (fixed units only; kernel 812ef1fb9 = c85acf066 + the two fixes; raw /home/nd/oxide/lane-scratch/B4085/run2; baseline 3/3 pass):
+
+| unit | before (run1) | after (run2) | note |
+|---|---|---|---|
+| riched20:editor | 440 failed / 10701 | 32 failed / 10699 | KI-2173 fixed: 0 `WINDOWS-WINDOW-CREATE-FAIL` lines (41 before); remaining 32 are scrollbar page/range and EM_SCROLL (KI-2184) |
+| riched20:richole | crash 0xc0000005 | 1 failed / 181430 | KI-2173 |
+| windowscodecs:bitmap | 10 failed | 10 failed | KI-2174 unchanged (line 760 still S_OK); KI-2180 open |
