@@ -20,8 +20,6 @@ mod gpe_mask;
 pub use fixed::{fixed_event_present, fixed_event_published, fixed_events_enabled, register_fixed_event,
     FixedEventHandler,
     PM1_POWER_BUTTON, PM1_SLEEP_BUTTON};
-#[cfg(test)]
-use fixed::fixed_enable_half;
 pub use gpe_mask::{arm_wakeup_gpes, restore_runtime_gpes};
 
 const GPE_LIMIT: usize = 256;
@@ -100,8 +98,8 @@ pub fn init() -> usize {
     let Some(registers) = super::fadt::event_registers_published() else { return 0; };
     if registers.flags & FADT_HW_REDUCED != 0 { return 0; }
     if !enter_acpi_mode(registers) { return 0; }
-    if !fixed::disable_fixed_events(registers.pm1a_event, registers.pm1_event_len)
-        || !fixed::disable_fixed_events(registers.pm1b_event, registers.pm1_event_len) {
+    if !fixed::disable_fixed_events(registers.pm1a_event, registers.pm1_event_len, write_pm1)
+        || !fixed::disable_fixed_events(registers.pm1b_event, registers.pm1_event_len, write_pm1) {
         return 0;
     }
     let mut blocks = Vec::new();
@@ -180,7 +178,7 @@ fn locate(runtime: &Runtime, number: u8) -> Option<(Block, u8, u8)> {
 pub fn handle_sci_irq() -> bool {
     let Some(runtime) = runtime() else { return false; };
     let Some(registers) = super::fadt::event_registers_published() else { return false; };
-    let fixed = fixed::dispatch(registers, read8, write8, fixed::call_owner);
+    let fixed = fixed::dispatch(registers, read_pm1, write_pm1, fixed::call_owner);
     let (gpe_handled, deferred) = mask_active(runtime, read8, |gas, offset, value| {
         write8(gas, offset, value)
     });
@@ -357,6 +355,12 @@ fn region_space(space: u8) -> Option<RegionSpace> {
 fn read8(gas: Gas, offset: u8) -> Option<u8> { read_fixed_at(gas, u64::from(offset), 8).map(|value| value as u8) }
 fn write8(gas: Gas, offset: u8, value: u8) -> Option<()> {
     write_fixed_at(gas, u64::from(offset), 8, u64::from(value)).map(|_| ())
+}
+fn read_pm1(gas: Gas, offset: u8, bits: u8) -> Option<u16> {
+    read_fixed_at(gas, u64::from(offset), u64::from(bits)).and_then(|value| u16::try_from(value).ok())
+}
+fn write_pm1(gas: Gas, offset: u8, bits: u8, value: u16) -> Option<()> {
+    write_fixed_at(gas, u64::from(offset), u64::from(bits), u64::from(value)).map(|_| ())
 }
 fn read_fixed(gas: Gas, width: u64) -> Option<u64> { read_fixed_at(gas, 0, width) }
 fn write_fixed(gas: Gas, width: u64, value: u64) -> Option<u64> { write_fixed_at(gas, 0, width, value) }

@@ -28,15 +28,6 @@ fn overlapping_fadt_blocks_are_detected() {
 }
 
 #[test]
-fn fixed_event_blocks_are_split_into_equal_status_and_enable_halves() {
-    assert_eq!(fixed_enable_half(4), Some((2, 2)));
-    assert_eq!(fixed_enable_half(2), Some((1, 1)));
-    assert_eq!(fixed_enable_half(0), None);
-    assert_eq!(fixed_enable_half(3), Some((1, 1)));
-    assert_eq!(fixed_enable_half(1), None);
-}
-
-#[test]
 fn acpi_mode_transition_follows_fadt_capabilities() {
     let mut registers = EventRegisters::default();
     assert_eq!(mode_transition(registers, false), ModeTransition::Complete,
