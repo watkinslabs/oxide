@@ -73,11 +73,43 @@ fn each_named_x86_trap_maps_to_its_windows_status() {
                         (fc::TRAP_BR, STATUS_ARRAY_BOUNDS_EXCEEDED),
                         (fc::TRAP_UD, STATUS_ILLEGAL_INSTRUCTION),
                         (fc::TRAP_SS, STATUS_STACK_OVERFLOW),
-                        (fc::TRAP_AC, STATUS_DATATYPE_MISALIGNMENT),
-                        (fc::TRAP_MF, STATUS_FLOAT_INVALID_OPERATION),
-                        (fc::TRAP_XF, STATUS_FLOAT_INVALID_OPERATION)] {
+                        (fc::TRAP_AC, STATUS_DATATYPE_MISALIGNMENT)] {
         assert_eq!(x86_64::trap(vec, PC).unwrap().code, code, "vector {vec}");
     }
+    // A floating-point trap is never classified without its status word.
+    assert_eq!(x86_64::trap(fc::TRAP_MF, PC), None);
+    assert_eq!(x86_64::trap(fc::TRAP_XF, PC), None);
+}
+
+#[test]
+fn a_simd_trap_names_its_condition_and_carries_the_mxcsr() {
+    use hal::fault_class::x86_64::{self as fc, FpStatus};
+    // The divide-by-zero, invalid and overflow MXCSR images a SIMD fault
+    // test observes, each with that condition's mask bit cleared.
+    for (mxcsr, code) in [(0x1d87, STATUS_FLOAT_DIVIDE_BY_ZERO), (0x1f03, STATUS_FLOAT_INVALID_OPERATION),
+                          (0x1baa, STATUS_FLOAT_OVERFLOW), (0x1790, STATUS_FLOAT_UNDERFLOW),
+                          (0x0fa0, STATUS_FLOAT_INEXACT_RESULT)] {
+        let raised = x86_64::math_error(fc::TRAP_XF, FpStatus { cwd: 0x27f, swd: 0, mxcsr }, PC).unwrap();
+        assert_eq!((raised.code, raised.address, raised.count), (code, PC, 2), "mxcsr {mxcsr:#x}");
+        assert_eq!(raised.parameters[..2], [0, u64::from(mxcsr)]);
+    }
+}
+
+#[test]
+fn an_x87_trap_carries_no_parameters_and_a_stack_fault_is_a_stack_check() {
+    use hal::fault_class::x86_64::{self as fc, FpStatus};
+    let x87 = |cwd, swd| FpStatus { cwd, swd, mxcsr: 0x1f80 };
+    let raised = x86_64::math_error(fc::TRAP_MF, x87(0x27b, 0x84), PC).unwrap();
+    assert_eq!((raised.code, raised.count), (STATUS_FLOAT_DIVIDE_BY_ZERO, 0));
+    assert_eq!(x86_64::math_error(fc::TRAP_MF, x87(0x27e, 0xc1), PC).unwrap().code, STATUS_FLOAT_STACK_CHECK);
+    assert_eq!(x86_64::math_error(fc::TRAP_MF, x87(0x27e, 0x81), PC).unwrap().code, STATUS_FLOAT_INVALID_OPERATION);
+}
+
+#[test]
+fn a_spurious_floating_point_trap_raises_nothing() {
+    use hal::fault_class::x86_64::{self as fc, FpStatus};
+    assert_eq!(x86_64::math_error(fc::TRAP_XF, FpStatus { cwd: 0x27f, swd: 0, mxcsr: 0x1fbf }, PC), None);
+    assert_eq!(x86_64::math_error(fc::TRAP_MF, FpStatus { cwd: 0x27f, swd: 0x3f, mxcsr: 0 }, PC), None);
 }
 
 #[test]

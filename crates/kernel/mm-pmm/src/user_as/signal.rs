@@ -41,7 +41,12 @@ pub fn force_user_fault_x86(regs: &mut hal_x86_64::PtRegs, cr2: u64,
     use hal::fault_class::x86_64 as fc;
     if (vec == fc::TRAP_GP || vec == fc::TRAP_NP) && nt_protection_fault(regs) { return true; }
     if vec == fc::TRAP_PF && nt_gs_base_repaired(regs) { return true; }
+    // A floating-point trap's condition is in the FPU status, read before
+    // anything can run on this FPU; with no unmasked flag raised the trap is
+    // spurious and the instruction is retried without a report.
+    let math = (vec == fc::TRAP_MF || vec == fc::TRAP_XF).then(hal_x86_64::fpu_status);
     let (arch_cls, addr) = if vec == fc::TRAP_PF { (fc::page_fault_at(err, cr2), cr2) }
+                           else if let Some(st) = math { let Some(cls) = fc::math_error(vec, st) else { return true; }; (cls, pc) }
                            else { (fc::trap(vec), fc::trap_addr(vec, pc)) };
     let Some(cls) = resolver_signal(failure, arch_cls) else { return true; };
     // A Windows thread reports this through its own exception dispatcher, and
@@ -49,8 +54,10 @@ pub fn force_user_fault_x86(regs: &mut hal_x86_64::PtRegs, cr2: u64,
     // exception arriving before any disposition is reset. Nothing else about
     // the fault changes — the same trap, the same classification decision.
     use sched::nt_exception::fault::x86_64 as nt;
-    if sched::nt_exception::fault::publish_for_current(
-        if vec == fc::TRAP_PF { Some(nt::page_fault(err, cr2, pc)) } else { nt::trap(vec, pc) }) { return true; }
+    let raised = if vec == fc::TRAP_PF { Some(nt::page_fault(err, cr2, pc)) }
+                 else if let Some(st) = math { nt::math_error(vec, st, pc) }
+                 else { nt::trap(vec, pc) };
+    if sched::nt_exception::fault::publish_for_current(raised) { return true; }
     let sp = regs.rsp;
     sched::signal_report::report_user_fault(signum_from(cls.signo).as_u8() as u32, addr, pc, sp, err, vma_at(pc));
     raise(cls, addr);

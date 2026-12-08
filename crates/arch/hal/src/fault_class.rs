@@ -125,7 +125,8 @@ pub mod x86_64 {
     /// The signal choice is the architecture's, not ours: `#UD` is SIGILL with
     /// ILL_ILLOPN, `#DE` is SIGFPE/FPE_INTDIV, `#AC` is SIGBUS/BUS_ADRALN, and
     /// the segment traps (`#TS`, `#SS`) are SIGBUS/SIGSEGV with no `si_code`
-    /// classification at all.
+    /// classification at all. `#MF`/`#XM` name their condition in the FPU
+    /// status and are classified by [`math_error`] alone.
     /// # C: O(1)
     pub fn trap(vec: u64) -> FaultSignal {
         match vec {
@@ -140,9 +141,7 @@ pub mod x86_64 {
             TRAP_NP => FaultSignal { signo: SIGBUS,  code: SI_KERNEL },
             TRAP_SS => FaultSignal { signo: SIGBUS,  code: SI_KERNEL },
             TRAP_GP => FaultSignal { signo: SIGSEGV, code: SI_KERNEL },
-            TRAP_MF => FaultSignal { signo: SIGFPE,  code: code::FPE_FLTUNK },
             TRAP_AC => FaultSignal { signo: SIGBUS,  code: code::BUS_ADRALN },
-            TRAP_XF => FaultSignal { signo: SIGFPE,  code: code::FPE_FLTUNK },
             TRAP_CP => FaultSignal { signo: SIGSEGV, code: code::SEGV_CPERR },
             _       => FaultSignal { signo: SIGSEGV, code: SI_KERNEL },
         }
@@ -157,6 +156,47 @@ pub mod x86_64 {
             TRAP_DE | TRAP_UD | TRAP_MF | TRAP_XF | TRAP_BP | TRAP_DB | TRAP_BR => pc,
             _ => 0,
         }
+    }
+
+    /// Exception-flag bits shared by the x87 status/control words and the low
+    /// six bits of `MXCSR` (Intel SDM Vol. 1 §8.1.3, §8.1.5, §10.2.3).
+    pub const FP_INVALID: u16 = 0x001;
+    pub const FP_DENORMAL: u16 = 0x002;
+    pub const FP_ZERO_DIVIDE: u16 = 0x004;
+    pub const FP_OVERFLOW: u16 = 0x008;
+    pub const FP_UNDERFLOW: u16 = 0x010;
+    pub const FP_PRECISION: u16 = 0x020;
+    /// x87 status word `SF`: the invalid operation was a register-stack
+    /// overflow or underflow.
+    pub const FSW_STACK_FAULT: u16 = 0x040;
+    /// `MXCSR` mask bits sit this far above their flag bits.
+    pub const MXCSR_MASK_SHIFT: u32 = 7;
+
+    /// The floating-point status a `#MF`/`#XM` is decoded from, read from
+    /// the faulting thread's live FPU before anything else touches it.
+    #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+    pub struct FpStatus { pub cwd: u16, pub swd: u16, pub mxcsr: u32 }
+
+    /// `si_code` of a user `#MF` (x87) or `#XM` (SIMD): the first unmasked
+    /// raised condition in invalid, divide-by-zero, overflow,
+    /// denormal-or-underflow, precision order. `0` when no unmasked flag is
+    /// raised — a spurious trap that raises no signal and retries.
+    /// # C: O(1)
+    pub fn fp_exception_code(vec: u64, st: FpStatus) -> i32 {
+        let err = if vec == TRAP_MF { st.swd & !st.cwd }
+                  else { (!(st.mxcsr >> MXCSR_MASK_SHIFT) & st.mxcsr) as u16 };
+        if err & FP_INVALID != 0 { code::FPE_FLTINV }
+        else if err & FP_ZERO_DIVIDE != 0 { code::FPE_FLTDIV }
+        else if err & FP_OVERFLOW != 0 { code::FPE_FLTOVF }
+        else if err & (FP_DENORMAL | FP_UNDERFLOW) != 0 { code::FPE_FLTUND }
+        else if err & FP_PRECISION != 0 { code::FPE_FLTRES }
+        else { 0 }
+    }
+
+    /// Signal of a user `#MF`/`#XM`: SIGFPE with the decoded `si_code`, or
+    /// `None` for a spurious trap. # C: O(1)
+    pub fn math_error(vec: u64, st: FpStatus) -> Option<FaultSignal> {
+        match fp_exception_code(vec, st) { 0 => None, code => Some(FaultSignal { signo: SIGFPE, code }) }
     }
 }
 
