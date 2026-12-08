@@ -42,25 +42,35 @@ pub fn send_signal_self(sig: Signum) { super::send::send_sig_priv_self(sig); }
 /// # C: O(N_threads)
 pub fn zap_other_threads() {
     let cur = match super::schedule::current() { Some(c) => c, None => return };
-    let tgid = cur.tgid.load(Ordering::Acquire);
-    let self_tid = cur.tid;
-    for (_vtid, tid) in crate::registry::thread_entries(tgid) {
-        if tid == self_tid { continue; }
-        if let Some(t) = crate::registry::lookup(tid) {
-            t.sigpending.fetch_or(Signum::Sigkill.bit(), Ordering::Release);
-            // Linux `task_clear_jobctl_pending(t, JOBCTL_PENDING_MASK)` runs
-            // BEFORE the wake: a queued group-stop or ptrace trap must not
-            // re-stop (or re-trap) a thread we just killed.
-            t.security.jobctl.store(crate::jobctl::clear_pending(t.security.jobctl.load(Ordering::Acquire),
-                crate::jobctl::PENDING_MASK | crate::jobctl::LISTENING), Ordering::Release);
-            super::registry::wake_if_stopped(&t, crate::jobctl::WakeKind::Kill);
-            // Resuming a thread so it can die is not a `wait4(WCONTINUED)`
-            // event either.
-            t.security.stop_pending.store(false, Ordering::Release);
-            t.security.cont_pending.store(false, Ordering::Release);
-            crate::exit_to_user::set(&t, crate::exit_to_user::work::SIGPENDING);
-            signal_wake_up(&t);
-        }
+    zap_threads(cur.tgid.load(Ordering::Acquire), Some(cur.tid));
+}
+
+/// Linux `complete_signal`'s group-fatal arm, for a kill another task
+/// carries out (`NtTerminateProcess` of another process): the latch winner
+/// posts SIGKILL to EVERY thread of group `tgid`, the leader included, and
+/// wakes each. Waking one thread is not enough: its own fatal path finds the
+/// group exit already latched and zaps nobody, so the rest live on.
+/// # C: O(N_threads)
+pub fn zap_thread_group(tgid: u32) { zap_threads(tgid, None); }
+
+/// Post SIGKILL to every thread of `tgid` except `except`, numbered in the
+/// caller's pid namespace or not. # C: O(N_threads)
+fn zap_threads(tgid: u32, except: Option<u32>) {
+    for t in crate::registry::thread_group(tgid) {
+        if Some(t.tid) == except { continue; }
+        t.sigpending.fetch_or(Signum::Sigkill.bit(), Ordering::Release);
+        // Linux `task_clear_jobctl_pending(t, JOBCTL_PENDING_MASK)` runs
+        // BEFORE the wake: a queued group-stop or ptrace trap must not
+        // re-stop (or re-trap) a thread we just killed.
+        t.security.jobctl.store(crate::jobctl::clear_pending(t.security.jobctl.load(Ordering::Acquire),
+            crate::jobctl::PENDING_MASK | crate::jobctl::LISTENING), Ordering::Release);
+        super::registry::wake_if_stopped(&t, crate::jobctl::WakeKind::Kill);
+        // Resuming a thread so it can die is not a `wait4(WCONTINUED)`
+        // event either.
+        t.security.stop_pending.store(false, Ordering::Release);
+        t.security.cont_pending.store(false, Ordering::Release);
+        crate::exit_to_user::set(&t, crate::exit_to_user::work::SIGPENDING);
+        signal_wake_up(&t);
     }
 }
 

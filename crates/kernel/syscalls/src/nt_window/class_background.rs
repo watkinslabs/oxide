@@ -33,10 +33,12 @@ fn register_class_with_icon(desc: ipc::win32_window::ClassRegistration<'_>) -> R
     let module = if desc.module != 0 || desc.builtin { desc.module } else { process_image_base().unwrap_or(0) };
     let atom = if ipc::win32_window::integral_atom(desc.name).is_some() { 0 } else { USER_ATOMS.lock().add_class_atom(desc.name).ok_or(WindowError::InvalidParameter)? };
     // A versioned name also takes a reference on the unprefixed name, which
-    // is the atom the class reports.
+    // is the atom the class reports; an integral base name ("#1234") is its
+    // own atom and takes no table reference.
     let versioned = desc.name_offset != 0 && desc.name_offset < desc.name.len() && atom != 0;
+    let base = &desc.name[if versioned { desc.name_offset } else { 0 }..];
     let info_atom = if !versioned { 0 } else {
-        let added = USER_ATOMS.lock().add_class_atom(&desc.name[desc.name_offset..]);
+        let added = ipc::win32_window::base_atom(base, |name| USER_ATOMS.lock().add_class_atom(name));
         match added { Some(info_atom) => info_atom, None => { USER_ATOMS.lock().release_class_atom(atom); return Err(WindowError::InvalidParameter); } }
     };
     let result = with_entry(|entry| entry.windows.lock().register_class_desc(ipc::win32_window::ClassRegistration {

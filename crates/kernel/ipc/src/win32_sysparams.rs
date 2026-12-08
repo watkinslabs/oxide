@@ -70,6 +70,9 @@ pub struct SystemParameters {
     /// the face the stock description names.
     nonclient_fonts: [Option<[u8; LOGFONTW_BYTES]>; NONCLIENT_FACES],
     wallpaper: alloc::vec::Vec<u16>,
+    /// Work area a client set (left, top, right, bottom), absent while the
+    /// primary monitor's own work area answers.
+    work_area: Option<[i32; 4]>,
 }
 
 impl Default for SystemParameters { fn default() -> Self { Self::new() } }
@@ -81,7 +84,7 @@ impl SystemParameters {
         let mut values = [0; ENTRIES.len()];
         let mut index = 0;
         while index < ENTRIES.len() { values[index] = ENTRIES[index].default; index += 1; }
-        Self { values, icon_font: None, nonclient_fonts: [None; NONCLIENT_FACES], wallpaper: alloc::vec::Vec::new() }
+        Self { values, icon_font: None, nonclient_fonts: [None; NONCLIENT_FACES], wallpaper: alloc::vec::Vec::new(), work_area: None }
     }
 
     /// The stored value of one slot, still in its own quoting. # C: O(1)
@@ -98,6 +101,14 @@ impl SystemParameters {
 
     /// The stored wallpaper path, empty until one is written. # C: O(1)
     pub fn wallpaper(&self) -> &[u16] { &self.wallpaper }
+
+    /// The work area the get action answers: the one a client set, else the
+    /// primary monitor's. # C: O(1)
+    pub fn work_area(&self, monitor: Option<[i32; 4]>) -> Option<[i32; 4]> { self.work_area.or(monitor) }
+
+    /// Record the work area the set action carries; every later get answers it.
+    /// # C: O(1)
+    pub fn set_work_area(&mut self, rect: [i32; 4]) { self.work_area = Some(rect); }
 
     /// Decode one reading action into what the caller must write back.
     /// `pointer` says whether the call carries a `pvParam`, which the

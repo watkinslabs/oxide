@@ -159,6 +159,14 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   `Environment` `TEMP`/`TMP`); an absent per-account database is created from it and
   re-secured for its account: the root takes the account root descriptor
   and every key below it the descriptor inheritance assigns.
+- Logon: the account service's hive load is the account's logon. Before
+  serving any caller it replaces HKCU `Volatile Environment` with a volatile
+  key holding `APPDATA`, `CLIENTNAME`, `USERPROFILE`, `HOMEPATH`, `HOMEDRIVE`,
+  `USERNAME`, `HOMESHARE`, `LOCALAPPDATA`, `USERDOMAIN`, `LOGONSERVER` and
+  `SESSIONNAME`, from the account's profile record, its `User Shell Folders`
+  (`%USERPROFILE%` expanded; absent folders `AppData\Roaming` and
+  `AppData\Local` below the profile) and `ActiveComputerName`. It is the
+  key's only writer; every process environment reads it (`31e§5`).
 - The system endpoint is socket-activated: the service manager owns
   `/run/oxide/windows/registry.sock` (mode 0666) and passes the listener;
   `registryd --machine` binds it itself only when none is passed.

@@ -59,7 +59,7 @@ impl WindowManager {
         }
     }
 
-    /// FindWindowEx: the first sibling after `after` whose class atom and
+    /// FindWindowEx: the first sibling after `after` whose class base atom and
     /// title both match, the title without regard to case. A class atom of zero
     /// matches any class; a title of none matches any title, and an empty
     /// title matches only a window whose text is empty. # C: O(N_windows² + N_title)
@@ -84,7 +84,10 @@ impl WindowManager {
         };
         siblings[start..].iter().copied().find(|id| {
             let Some(record) = self.get(*id) else { return false };
-            if class_atom != 0 && record.class_atom != Some(class_atom) { return false; }
+            // A window answers to its class's base atom, which a versioned
+            // class keeps beside the atom of its full name.
+            let base = self.window_class(*id).map(|class| class.info_atom).or(record.class_atom);
+            if class_atom != 0 && base != Some(class_atom) { return false; }
             match title {
                 None => true,
                 // Titles compare without regard to case.

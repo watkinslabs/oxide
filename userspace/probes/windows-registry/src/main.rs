@@ -54,8 +54,40 @@ fn main() -> ExitCode {
         Err(error) => { eprintln!("registryd: socket activation: {error}"); return ExitCode::from(1); }
     };
     if let Some(parent) = database.parent() { if let Err(error) = fs::create_dir_all(parent) { eprintln!("cannot prepare {}: {error}", parent.display()); return ExitCode::from(1); } }
-    let store = RegistryStore::open_account_exclusive(database, &default_user);
+    let store = RegistryStore::open_account_exclusive(database, &default_user).map(|mut store| { logon(&mut store, &machine); store });
     run(socket, database, store, Role::Account { machine }, None, passed)
+}
+
+/// Loading the account hive is the logon: write its volatile environment
+/// before the first caller is served. A machine service that cannot be
+/// reached, or an account with no profile record, leaves the key unwritten
+/// and is reported. # C: O(1) requests
+fn logon(store: &mut RegistryStore, machine: &Path) {
+    use windows_registry::logon::{machine_facts, volatile_values, Logon};
+    // SAFETY: getuid reads the calling process's credentials and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let Some(user) = account_name(uid) else { eprintln!("registryd: logon: uid {uid} has no account"); return; };
+    let (profile, computer) = match machine_facts(machine, uid) {
+        Ok(Some(facts)) => facts,
+        Ok(None) => { eprintln!("registryd: logon: uid {uid} has no profile record"); return; }
+        Err(error) => { eprintln!("registryd: logon: {}: {error}", machine.display()); return; }
+    };
+    let (app_data, local_app_data) = store.logon_shell_folders();
+    let values = volatile_values(&Logon { user, profile, computer, app_data, local_app_data });
+    if let Err(error) = store.write_logon_environment(&values) { eprintln!("registryd: logon: volatile environment: {error:?}"); }
+}
+
+/// Account name of `uid` from the password database. # C: O(1)
+fn account_name(uid: u32) -> Option<String> {
+    let mut buffer = vec![0u8; 16384];
+    // SAFETY: an all-zero passwd is a valid out-record that getpwuid_r fills.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: getpwuid_r writes only into the local record and buffer, whose sizes are passed.
+    let status = unsafe { libc::getpwuid_r(uid, &mut entry, buffer.as_mut_ptr().cast(), buffer.len(), &mut result) };
+    if status != 0 || result.is_null() { return None; }
+    // SAFETY: a successful lookup leaves pw_name NUL-terminated inside `buffer`, which is still live.
+    Some(unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }.to_str().ok()?.to_owned())
 }
 
 fn run(socket: &Path, database: &Path, store: Result<RegistryStore, windows_registry::Error>, role: Role, mode: Option<u32>, passed: Option<UnixListener>) -> ExitCode {

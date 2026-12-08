@@ -68,3 +68,33 @@ fn a_class_is_changed_only_by_its_own_process() {
     assert_eq!(state.set_class_long_as(mine, GCL_CBWNDEXTRA, 4096, 4, false), Ok(0));
     assert!(state.set_class_long_as(mine, GCLP_WNDPROC, 0x5000, 8, false).is_ok());
 }
+
+#[test]
+fn a_window_search_matches_a_versioned_class_by_its_base_atom_only() {
+    let mut manager = WindowManager::new();
+    let full = name("4.3.2.1!WineTestClass");
+    let base = MIN_STRING_ATOM + 9;
+    manager.register_class_desc(ClassRegistration { name_offset: 8, info_atom: base, ..desc(&full) }).unwrap();
+    let window = manager.create_class_from(7, None, &full, 0).unwrap();
+    assert_eq!(manager.find_child(None, None, base, None), Some(window));
+    // The full name's own atom names no window: a search by the versioned
+    // spelling finds nothing.
+    assert_eq!(manager.find_child(None, None, ATOM, None), None);
+    // Positive control: an unversioned class is found by its one atom.
+    let plain = name("Plain");
+    manager.register_class_desc(ClassRegistration { atom: ATOM + 1, ..desc(&plain) }).unwrap();
+    let other = manager.create_class_from(7, None, &plain, 0).unwrap();
+    assert_eq!(manager.find_child(None, None, ATOM + 1, None), Some(other));
+}
+
+#[test]
+fn search_and_base_atoms_read_integral_names_as_their_own_atom() {
+    let table = |name: &[u16]| (name == self::name("WineTestClass").as_slice()).then_some(MIN_STRING_ATOM + 3);
+    assert_eq!(search_atom(&name("#1234"), table), Some(1234));
+    assert_eq!(search_atom(&name("WineTestClass"), table), Some(MIN_STRING_ATOM + 3));
+    assert_eq!(search_atom(&name("4.3.2.1!WineTestClass"), table), None);
+    let mut added = false;
+    assert_eq!(base_atom(&name("#1234"), |_| { added = true; Some(MIN_STRING_ATOM) }), Some(1234));
+    assert!(!added, "an integral base name takes no table reference");
+    assert_eq!(base_atom(&name("Button"), |_| Some(MIN_STRING_ATOM + 4)), Some(MIN_STRING_ATOM + 4));
+}
