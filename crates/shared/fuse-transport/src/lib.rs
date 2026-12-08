@@ -28,6 +28,12 @@ pub trait FuseReplySink: Send + Sync {
     /// `unique` matches nothing outstanding is DROPPED, not an error: that is
     /// what a duplicate or post-abort reply looks like. # C: O(frame)
     fn deliver(&self, frame: &[u8]);
+    /// Complete request `unique` with the reply its transport matched to it by
+    /// the transport's own token (the virtqueue chain the request rode), not
+    /// by the frame. `None`, or a frame whose header disagrees with its length
+    /// or names another `unique`, fails the request with `-EIO`. A request no
+    /// longer outstanding is left alone. # C: O(frame)
+    fn complete(&self, unique: u64, frame: Option<&[u8]>);
     /// The server is gone. Every outstanding request fails and every waiter
     /// wakes. Idempotent. # C: O(N_inflight)
     fn disconnect(&self);
