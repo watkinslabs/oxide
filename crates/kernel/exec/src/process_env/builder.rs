@@ -28,7 +28,10 @@ pub struct EnvironmentInput<'a> {
     pub image_size: u32,
     pub image_path: &'a str,
     pub command_line: &'a str,
-    pub environment: &'a [(&'a str, &'a str)],
+    /// The environment block's strings in order, each carried whole: a
+    /// creator's block is copied as it is, an entry without a `NAME=` part
+    /// included, never re-split into names and values.
+    pub environment: &'a [&'a str],
     pub process_id: u32,
     pub thread_id: u32,
     /// The process API-set namespace published as `PEB.ApiSetMap`; `None`
@@ -200,12 +203,12 @@ fn build_with_loader_owner(input: &EnvironmentInput<'_>, modules: &[NtModuleInpu
     let image_path = utf16(input.image_path)?;
     let command_line = utf16(input.command_line)?;
     let mut env = Vec::new();
-    for &(name, value) in input.environment {
-        if name.contains('\0') || value.contains('\0') { return Err(Error::Einval); }
-        env.extend(utf16(&(String::from(name) + "=" + value))?);
+    for &entry in input.environment {
+        if entry.is_empty() || entry.contains('\0') { return Err(Error::Einval); }
+        env.extend(utf16(entry)?);
     }
     // The Windows environment block is terminated by two WCHAR NULs: one
-    // terminates the final `NAME=VALUE` string and one terminates the block.
+    // terminates the final string and one terminates the block.
     // `utf16` already supplies the first terminator for non-empty input; an
     // empty environment still needs both explicitly.
     env.push(0);

@@ -85,14 +85,17 @@ account directory name is the account name the start publishes (`31e§5`)
 
 ## 2 Machine tree
 
-Windows writes `C:\windows` and the machine hive once, at OS setup, with
-administrator authority; accounts only read them. Oxide has one system drive
-shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
+Windows writes `C:\windows` and the machine hive at OS setup; its folders'
+descriptors grant Administrators modify (full control inherited by every
+folder below) while shipped files keep installer-only descriptors, so a
+standard account only reads the tree and an administrator adds to it. Oxide
+has one system drive shared by every account, so the same split applies
+(`31ab§3`, `31ac§3`); the administrators group is `wheel` (gid 10, `31ad`).
 
 | NT path | Unix path | Owner, mode | Created by, when |
 |---|---|---|---|
-| `C:\windows` | `/windows/c/windows` | root, 0755 | image staging |
-| `C:\windows\system32` | `/windows/c/windows/system32` | root, 0755, real directory | image staging, with a root-owned copy of every runtime module; machine setup refreshes |
+| `C:\windows` | `/windows/c/windows` | root:wheel, 03775 | image staging; machine setup grants |
+| `C:\windows\system32` | `/windows/c/windows/system32` | root:wheel, 03775, real directory | image staging, with a root-owned copy of every runtime module; machine setup refreshes and grants |
 | `C:\windows\inf`, `Fonts`, `globalization\sorting`, `system32\drivers\etc`, `system32\spool\...`, `system32\winmetadata`, NLS tables, module placeholders | below `C:\windows` | root | machine setup (`wine.inf` install) |
 | `C:\Program Files`, `C:\Program Files\Common Files`, common shell folders | `/windows/c/...` | root | machine setup |
 | machine configuration directory: install record `.update-timestamp`, machine hive | `/var/lib/oxide/windows` | root, 0755; record 0644 | machine setup |
@@ -151,9 +154,15 @@ shared by every account, so the same split applies (`31ab§3`, `31ac§3`).
   the runtime directory. A view of such a file maps and claims the runtime
   module, so the `system32` file is writable once its section closes and an
   install rewrites loaded modules without a sharing violation.
-- No account process writes the machine tree: an account session reads the
-  record but cannot open it for writing, which the installer treats as
-  already installed (`31ab§3`).
+- Administrators grant: after every completed install, machine setup gives
+  each directory of `C:\windows` group `wheel` and mode bits 03020 (group
+  write, setgid so new entries keep the group, sticky so an administrator
+  removes or replaces only entries it owns); files and links are untouched.
+  An administrator account moves or creates files there as on Windows; a
+  standard account cannot (`windows-runtime::machine_tree`).
+- No account process writes the install record: an account session reads it
+  but cannot open it for writing, which the installer treats as already
+  installed (`31ab§3`).
 - The account's `HKLM\...\ProfileList\<SID>` (`ProfileImagePath`, `Flags`)
   is machine state written by `windows-profile <uid>` (root) with the profile
   directory, as the Windows profile service records it at first logon; the

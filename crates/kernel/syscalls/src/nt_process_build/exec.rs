@@ -89,7 +89,9 @@ struct Start<'a> {
 fn commit(cur: &sched::Task, start: Start<'_>, runtime: ProcessRuntime) -> Result<(), i64> {
     let Start { image_path: path, unix_path, blob, pages, file, vp, command_line, environment } = start;
     let exec_vp = Some(vp);
-    let environment: Vec<(&str, &str)> = environment.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+    // The block a parentless start publishes is built from names and values.
+    let entries: Vec<alloc::string::String> = environment.iter().map(|(name, value)| alloc::format!("{name}={value}")).collect();
+    let environment: Vec<&str> = entries.iter().map(alloc::string::String::as_str).collect();
     let table = cur.thread_group.nt_handles();
     let mut stdio = inherit_nt_standard_handles(cur);
     // A process started from a Unix task begins in that task's working

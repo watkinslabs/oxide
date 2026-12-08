@@ -60,18 +60,18 @@ pub(crate) fn inherit_desktop_membership(parent: &sched::Task, child: &sched::Ta
 /// Dispatch the real child-image transaction.  Only the x86-64 native path
 /// is exposed: this kernel deliberately does not promise a 32-bit Windows ABI.
 pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
-    let Ok(c) = syscall::nt::decode_user_process(call, stack) else { return INVALID_PARAMETER; };
-    let Some(cur) = sched::live::current() else { return INVALID_PARAMETER; };
+    let Ok(c) = syscall::nt::decode_user_process(call, stack) else { return refused(b"decode"); };
+    let Some(cur) = sched::live::current() else { return refused(b"no-current"); };
     if !cur.is_nt_personality()
         || !policy::valid_process_create_flags(c.process_flags as u32)
         || c.thread_flags & !CREATE_SUSPENDED != 0
         || !crate::nt_process_handles::valid_object_attributes(c.process_attributes)
         || !crate::nt_process_handles::valid_object_attributes(c.thread_attributes) {
-        return INVALID_PARAMETER;
+        return refused(b"flags");
     }
     // PS_CREATE_INFO.Size is not read: both user-mode creation paths leave
     // it uninitialized, and the record is only written below.
-    let Some(records) = attribute_records(c.attribute_list) else { return INVALID_PARAMETER; };
+    let Some(records) = attribute_records(c.attribute_list) else { return refused(b"attribute-list"); };
     let attrs = match attrs::admit(&records, policy::inherits_process_handles(c.process_flags as u32)) {
         Ok(attrs) => attrs, Err(status) => return status,
     };
@@ -116,10 +116,10 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
             .and_then(|object| object.debug().ok_or(INVALID_HANDLE)) { Ok(debug) => Some(debug), Err(status) => return status },
         None => None,
     };
-    let Some((image, image_path)) = image_paths(attrs.image_name) else { return INVALID_PARAMETER; };
-    let Some((command, environment, current_directory, current_directory_handle, console_handle, standard_handles)) =
-        process_parameters(c.process_parameters) else { return INVALID_PARAMETER; };
-    let Some(startup) = startup::read(c.process_parameters.as_u64()) else { return INVALID_PARAMETER; };
+    let Some((image, image_path)) = image_paths(attrs.image_name) else { return refused(b"image-name"); };
+    let (command, environment, current_directory, current_directory_handle, console_handle, standard_handles) =
+        match process_parameters(c.process_parameters) { Ok(fields) => fields, Err(stage) => return refused(stage) };
+    let Some(startup) = startup::read(c.process_parameters.as_u64()) else { return refused(b"startup"); };
     let list = match attrs.handle_list { Some(record) => match handles::read_list(record) { Ok(list) => Some(list), Err(status) => return status }, None => None };
     let handles = handles::plan(parent_task.thread_group.nt_handles(), policy::inherits_process_handles(c.process_flags as u32),
         list, console_handle, standard_handles);
@@ -145,19 +145,19 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     let _ = table.set_flags(thread, crate::nt_named_create::handle_flags(crate::nt_process_handles::attribute_word(c.thread_attributes)));
     if uaccess::put_user_u64(c.process_handle.as_u64(), u64::from(process.raw())).is_err()
         || uaccess::put_user_u64(c.thread_handle.as_u64(), u64::from(thread.raw())).is_err() {
-        let _ = table.close(thread); let _ = table.close(process); return INVALID_PARAMETER;
+        let _ = table.close(thread); let _ = table.close(process); return refused(b"handle-output");
     }
     // PS_CREATE_INFO.SuccessState is the canonical handoff from the kernel
     // process transaction to Wine's RtlCreateUserProcess caller. Keep every
     // field inside the caller-declared 88-byte x64 record initialized; a
     // state-only write leaves stale parameter pointers visible on reuse.
     if !write_create_success(c.create_info.as_u64(), &continuation.prepared().process.environment) {
-        let _ = table.close(thread); let _ = table.close(process); return INVALID_PARAMETER;
+        let _ = table.close(thread); let _ = table.close(process); return refused(b"create-info");
     }
     if !write_output_attributes(&child, &attrs) {
         let _ = table.close(thread);
         let _ = table.close(process);
-        return INVALID_PARAMETER;
+        return refused(b"output-attributes");
     }
     // The child joins its creator's job chain and the listed jobs last, so no
     // later failure can leave an unstarted process counted in a job.
@@ -189,6 +189,16 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     SUCCESS
 }
 
+/// Name the step that refused a creation with `STATUS_INVALID_PARAMETER`:
+/// the status line names only the service, and eight steps answer alike.
+/// # C: O(1)
+pub(crate) fn refused(stage: &'static [u8]) -> u64 {
+    klog::write_raw(b"[WINDOWS-PE-CREATE-REFUSED] stage=");
+    klog::write_raw(stage);
+    klog::write_raw(b"\n");
+    INVALID_PARAMETER
+}
+
 fn write_create_success(address: u64, environment: &elf_load::process_env::NtProcessEnvironment) -> bool {
     uaccess::put_user_u64(address + 8, PS_CREATE_SUCCESS).is_ok()
         && uaccess::put_user_u32(address + 16, 0).is_ok()
@@ -213,15 +223,17 @@ fn read_u64(address: u64) -> Option<u64> { uaccess::get_user_u64(address).ok() }
 /// Copy the normalized RTL process parameters before creating the child.
 /// The returned strings own their storage so no parent address-space pointer
 /// survives the transaction.
-fn process_parameters(params: syscall::UserPtr<u8>) -> Option<(String, Vec<(String, String)>, String, u64, u64, [u64; 3])> {
-    let command = unicode_field(params.as_u64(), PARAM_COMMAND_LINE_OFF)?;
-    let environment = read_environment(read_u64(params.as_u64() + PARAM_ENVIRONMENT_OFF)?)?;
-    let current_directory = unicode_field(params.as_u64(), PARAM_CURRENT_DIRECTORY_OFF)?;
-    let current_directory_handle = read_u64(params.as_u64() + PARAM_CURRENT_DIRECTORY_HANDLE_OFF)?;
-    let console_handle = read_u64(params.as_u64() + 0x10)?;
-    let standard_handles = [read_u64(params.as_u64() + 0x20)?,
-        read_u64(params.as_u64() + 0x28)?, read_u64(params.as_u64() + 0x30)?];
-    Some((command, environment, current_directory, current_directory_handle,
+/// A refusal names the field that could not be read.
+fn process_parameters(params: syscall::UserPtr<u8>) -> Result<(String, Vec<String>, String, u64, u64, [u64; 3]), &'static [u8]> {
+    let command = unicode_field(params.as_u64(), PARAM_COMMAND_LINE_OFF).ok_or(b"command-line".as_slice())?;
+    let environment = read_u64(params.as_u64() + PARAM_ENVIRONMENT_OFF).and_then(read_environment).ok_or(b"environment".as_slice())?;
+    let current_directory = unicode_field(params.as_u64(), PARAM_CURRENT_DIRECTORY_OFF).ok_or(b"current-directory".as_slice())?;
+    let words = || -> Option<(u64, u64, [u64; 3])> {
+        Some((read_u64(params.as_u64() + PARAM_CURRENT_DIRECTORY_HANDLE_OFF)?, read_u64(params.as_u64() + 0x10)?,
+            [read_u64(params.as_u64() + 0x20)?, read_u64(params.as_u64() + 0x28)?, read_u64(params.as_u64() + 0x30)?]))
+    };
+    let (current_directory_handle, console_handle, standard_handles) = words().ok_or(b"handles".as_slice())?;
+    Ok((command, environment, current_directory, current_directory_handle,
         console_handle, standard_handles))
 }
 
@@ -235,7 +247,7 @@ fn unicode_field(base: u64, offset: u64) -> Option<String> {
     crate::nt_process_parameters::decode_utf16(&units)
 }
 
-fn read_environment(pointer: u64) -> Option<Vec<(String, String)>> {
+fn read_environment(pointer: u64) -> Option<Vec<String>> {
     if pointer == 0 { return Some(Vec::new()); }
     const MAX_ENVIRONMENT_BYTES: usize = 1024 * 1024;
     let mut units = Vec::new();

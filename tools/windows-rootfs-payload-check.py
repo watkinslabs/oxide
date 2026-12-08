@@ -31,7 +31,10 @@ MIN_AGREEING_MODULES = 4
 # directory (31x§2) holding a copy of every runtime module, which the kernel
 # loads as the runtime module of the same name.
 DOS_SYSTEM32 = "/windows/c/windows/system32"
-SYSTEM32_MODE = "0755"
+# Machine directory: root-owned, group wheel (the administrators group),
+# group-writable, setgid and sticky (31x§2).
+SYSTEM32_MODE = "03775"
+SYSTEM32_GID = "10"
 DOS_DRIVE_Z = "/windows/z"
 UNIX_ROOT = "/"
 # Modules no launch-time catalog supplies: user32 loads imm32 from its DllMain
@@ -123,8 +126,8 @@ def system32_problem(stat_text):
         return "is not a directory (a link would let setup rewrite the runtime modules)"
     mode = re.search(r"Mode:\s+(\d+)", stat_text)
     owner = re.search(r"User:\s+(\d+)\s+Group:\s+(\d+)", stat_text)
-    if not mode or mode[1] != SYSTEM32_MODE or not owner or owner[1] != "0" or owner[2] != "0":
-        return f"is not root-owned mode {SYSTEM32_MODE}"
+    if not mode or mode[1] != SYSTEM32_MODE or not owner or owner[1] != "0" or owner[2] != SYSTEM32_GID:
+        return f"is not root-owned group {SYSTEM32_GID} mode {SYSTEM32_MODE}"
     return None
 
 

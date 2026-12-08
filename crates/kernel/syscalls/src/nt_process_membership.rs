@@ -25,6 +25,19 @@ pub(crate) enum DesktopMembershipError {
     NoChildHandle,
 }
 
+impl DesktopMembershipError {
+    /// The refusal's name in a creation refusal report. # C: O(1)
+    #[cfg_attr(not(all(target_os = "oxide-kernel", target_arch = "x86_64")), allow(dead_code))]
+    pub(crate) const fn stage(self) -> &'static [u8] {
+        match self {
+            Self::MissingStation => b"membership-missing-station", Self::MissingDesktop => b"membership-missing-desktop",
+            Self::WrongType => b"membership-wrong-type", Self::WrongStation => b"membership-wrong-station",
+            Self::ConflictingStation => b"membership-conflicting-station", Self::ConflictingDesktop => b"membership-conflicting-desktop",
+            Self::InvalidHandle => b"membership-invalid-handle", Self::NoChildHandle => b"membership-no-child-handle",
+        }
+    }
+}
+
 /// One source-table admission. The Arc retains object lifetime while the
 /// access mask preserves the rights granted by the source handle.
 #[derive(Clone)]
