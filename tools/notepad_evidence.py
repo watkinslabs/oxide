@@ -251,6 +251,46 @@ def ocr_contains(text, token):
     return token in text or token.translate(OCR_FOLD) in text.translate(OCR_FOLD)
 
 
+# A mnemonic rule is a one-row stroke at least this wide; the contrast is the
+# luminance step separating it from the rows above and below.
+RULE_MIN_WIDTH = 3
+RULE_CONTRAST = 60
+
+
+def without_rules(path):
+    """A copy of `path` with every free-standing one-row horizontal stroke
+    painted over with the row above it. A menu draws a mnemonic rule one row
+    under the baseline with a clear row between, and OCR reads the rule into
+    the glyph above (the ruled S of Status reads S$: KI-2116). A glyph's own
+    bar joins a stem in the next or previous row, so its run is not
+    free-standing and is kept. Menu reads only: a hyphen is such a stroke."""
+    from PIL import Image
+    target = Path(f"{path}.norule.png")
+    with Image.open(path) as source:
+        image = source.convert("RGB")
+    out = image.copy()
+    px, dst = image.load(), out.load()
+    width, height = image.size
+    lum = [[sum(px[x, y]) // 3 for x in range(width)] for y in range(height)]
+
+    def free(x, y):
+        here, above, below = lum[y][x], lum[y - 1][x], lum[y + 1][x]
+        return abs(here - above) > RULE_CONTRAST and abs(here - below) > RULE_CONTRAST \
+            and abs(above - below) <= RULE_CONTRAST
+
+    for y in range(1, height - 1):
+        x = 0
+        while x < width:
+            start, ink = x, lum[y][x]
+            while x < width and abs(lum[y][x] - ink) <= RULE_CONTRAST:
+                x += 1
+            if RULE_MIN_WIDTH <= x - start < width and all(free(i, y) for i in range(start, x)):
+                for i in range(start, x):
+                    dst[i, y] = px[i, y - 1]
+    out.save(target)
+    return target
+
+
 # A menu bar sits within this many pixels of the top of the window frame.
 MENU_BAND_DEPTH = 120
 
