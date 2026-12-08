@@ -7,7 +7,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{read8, runtime, write8, EventRegisters, Gas, FADT_HW_REDUCED};
+use super::{read_pm1, runtime, write_pm1, EventRegisters, Gas, FADT_HW_REDUCED};
 use crate::acpi::fadt::{FADT_POWER_BUTTON, FADT_SLEEP_BUTTON};
 
 const FIXED_EVENT_COUNT: usize = 16;
@@ -23,22 +23,31 @@ pub type FixedEventHandler = fn();
 static FIXED_HANDLERS: [AtomicUsize; FIXED_EVENT_COUNT] =
     [const { AtomicUsize::new(0) }; FIXED_EVENT_COUNT];
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(super) struct FixedSlot { pub(super) status: u8, pub(super) enable: u8, pub(super) bit: u8 }
+/// PM1 status and enable are each one register of half the event block,
+/// accessed at full register width: a byte access to the upper half of a
+/// 16-bit PM1 register is not a defined access, and chipsets drop it.
+pub(super) const PM1_REGISTER_BITS: u8 = 16;
+const PM1_REGISTER_BYTES: u8 = PM1_REGISTER_BITS / 8;
 
-/// Status/enable byte offsets and bit of `event` inside a PM1 block of
+/// One PM1 status or enable register value.
+pub(super) type Pm1Value = u16;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(super) struct FixedSlot { pub(super) status: u8, pub(super) enable: u8, pub(super) bit: Pm1Value }
+
+/// Status/enable register offsets and bit of `event` inside a PM1 block of
 /// `pm1_len` bytes. # C: O(1)
 pub(super) fn fixed_slot(event: u8, pm1_len: u8) -> Option<FixedSlot> {
-    let (enable_base, count) = fixed_enable_half(pm1_len)?;
-    let offset = event / 8;
-    if offset >= count { return None; }
-    Some(FixedSlot { status: offset, enable: enable_base + offset, bit: 1 << (event % 8) })
+    let enable = pm1_enable_offset(pm1_len)?;
+    if usize::from(event) >= FIXED_EVENT_COUNT { return None; }
+    Some(FixedSlot { status: 0, enable, bit: 1 << event })
 }
 
-pub(super) fn fixed_enable_half(bytes: u8) -> Option<(u8, u8)> {
-    let registers = bytes / 2;
-    if registers == 0 { return None; }
-    Some((registers, registers))
+/// Byte offset of the PM1 enable register: the second half of the block.
+/// A half narrower than one PM1 register describes no usable block. # C: O(1)
+pub(super) fn pm1_enable_offset(bytes: u8) -> Option<u8> {
+    let half = bytes / 2;
+    (half >= PM1_REGISTER_BYTES).then_some(half)
 }
 
 /// Whether the FADT declares `event` as PM1 fixed hardware. A button the FADT
@@ -69,7 +78,7 @@ pub fn register_fixed_event(event: u8, handler: FixedEventHandler) -> bool {
     }
     if runtime().is_none() { return true; }
     let Some(registers) = crate::acpi::fadt::event_registers_published() else { return true; };
-    if enable_event(registers, event, read8, write8) { return true; }
+    if enable_event(registers, event, read_pm1, write_pm1) { return true; }
     slot.store(0, Ordering::Release);
     false
 }
@@ -93,7 +102,7 @@ pub(super) fn enable_registered(registers: EventRegisters) -> usize {
     for (event, slot) in FIXED_HANDLERS.iter().enumerate() {
         let Ok(event) = u8::try_from(event) else { continue; };
         if fixed_handler(event).is_none() { continue; }
-        if enable_event(registers, event, read8, write8) { enabled += 1; }
+        if enable_event(registers, event, read_pm1, write_pm1) { enabled += 1; }
         else { slot.store(0, Ordering::Release); }
     }
     ENABLED_AT_INIT.store(enabled, Ordering::Release);
@@ -105,15 +114,15 @@ fn blocks(registers: EventRegisters) -> impl Iterator<Item = Gas> {
 }
 
 fn read_both(registers: EventRegisters, offset: u8,
-    read: &mut impl FnMut(Gas, u8) -> Option<u8>) -> Option<u8> {
+    read: &mut impl FnMut(Gas, u8, u8) -> Option<Pm1Value>) -> Option<Pm1Value> {
     let mut value = 0;
-    for gas in blocks(registers) { value |= read(gas, offset)?; }
+    for gas in blocks(registers) { value |= read(gas, offset, PM1_REGISTER_BITS)?; }
     Some(value)
 }
 
-fn write_both(registers: EventRegisters, offset: u8, value: u8,
-    write: &mut impl FnMut(Gas, u8, u8) -> Option<()>) -> Option<()> {
-    for gas in blocks(registers) { write(gas, offset, value)?; }
+fn write_both(registers: EventRegisters, offset: u8, value: Pm1Value,
+    write: &mut impl FnMut(Gas, u8, u8, Pm1Value) -> Option<()>) -> Option<()> {
+    for gas in blocks(registers) { write(gas, offset, PM1_REGISTER_BITS, value)?; }
     Some(())
 }
 
@@ -122,8 +131,8 @@ fn write_both(registers: EventRegisters, offset: u8, value: u8,
 pub(super) fn enable_event(
     registers: EventRegisters,
     event: u8,
-    mut read: impl FnMut(Gas, u8) -> Option<u8>,
-    mut write: impl FnMut(Gas, u8, u8) -> Option<()>,
+    mut read: impl FnMut(Gas, u8, u8) -> Option<Pm1Value>,
+    mut write: impl FnMut(Gas, u8, u8, Pm1Value) -> Option<()>,
 ) -> bool {
     if !fixed_event_present(registers.flags, event) { return false; }
     let Some(slot) = fixed_slot(event, registers.pm1_event_len) else { return false; };
@@ -135,41 +144,40 @@ pub(super) fn enable_event(
 }
 
 /// Disable every PM1 fixed source until an owner enables it. Disabled
-/// sources cannot hold the shared SCI asserted. # C: O(PM1 bytes)
-pub(super) fn disable_fixed_events(gas: Gas, bytes: u8) -> bool {
+/// sources cannot hold the shared SCI asserted. # C: O(1)
+pub(super) fn disable_fixed_events(
+    gas: Gas,
+    bytes: u8,
+    mut write: impl FnMut(Gas, u8, u8, Pm1Value) -> Option<()>,
+) -> bool {
     if gas.address == 0 { return true; }
-    let Some((enable, registers)) = fixed_enable_half(bytes) else { return false; };
-    for index in 0..registers {
-        if write8(gas, enable + index, 0).is_none() { return false; }
-    }
-    true
+    let Some(enable) = pm1_enable_offset(bytes) else { return false; };
+    write(gas, enable, PM1_REGISTER_BITS, 0).is_some()
 }
 
 /// SCI fixed-event detect. Each event active in both status and enable has
 /// its write-one-to-clear status bit cleared BEFORE its owner runs, so a
 /// press during the handler latches again. An active event without an owner
 /// is cleared and disabled and does not count as handled.
-/// # C: O(PM1 bytes) # Ctx: hard IRQ
+/// # C: O(PM1 bits) # Ctx: hard IRQ
 pub(super) fn dispatch(
     registers: EventRegisters,
-    mut read: impl FnMut(Gas, u8) -> Option<u8>,
-    mut write: impl FnMut(Gas, u8, u8) -> Option<()>,
+    mut read: impl FnMut(Gas, u8, u8) -> Option<Pm1Value>,
+    mut write: impl FnMut(Gas, u8, u8, Pm1Value) -> Option<()>,
     mut call: impl FnMut(u8) -> bool,
 ) -> bool {
-    let Some((enable_base, count)) = fixed_enable_half(registers.pm1_event_len) else { return false; };
+    let Some(enable_offset) = pm1_enable_offset(registers.pm1_event_len) else { return false; };
+    let Some(status) = read_both(registers, 0, &mut read) else { return false; };
+    let Some(mut enable) = read_both(registers, enable_offset, &mut read) else { return false; };
+    let active = status & enable;
     let mut handled = false;
-    for offset in 0..count {
-        let Some(status) = read_both(registers, offset, &mut read) else { continue; };
-        let Some(mut enable) = read_both(registers, enable_base + offset, &mut read) else { continue; };
-        let active = status & enable;
-        for bit_index in 0..8u8 {
-            let bit = 1u8 << bit_index;
-            if active & bit == 0 { continue; }
-            let _ = write_both(registers, offset, bit, &mut write);
-            if call(offset * 8 + bit_index) { handled = true; continue; }
-            enable &= !bit;
-            let _ = write_both(registers, enable_base + offset, enable, &mut write);
-        }
+    for event in 0..PM1_REGISTER_BITS {
+        let bit: Pm1Value = 1 << event;
+        if active & bit == 0 { continue; }
+        let _ = write_both(registers, 0, bit, &mut write);
+        if call(event) { handled = true; continue; }
+        enable &= !bit;
+        let _ = write_both(registers, enable_offset, enable, &mut write);
     }
     handled
 }
