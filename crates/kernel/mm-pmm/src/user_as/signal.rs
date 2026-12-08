@@ -59,6 +59,9 @@ pub fn force_user_fault_x86(regs: &mut hal_x86_64::PtRegs, cr2: u64,
                  else { nt::trap(vec, pc) };
     if sched::nt_exception::fault::publish_for_current(raised) { return true; }
     let sp = regs.rsp;
+    #[cfg(feature = "debug-vmahist")]
+    sched::diag::vmahist::fatal_fault(signum_from(cls.signo).as_u8() as u32, addr,
+        [pc, sp, regs.rax, regs.rbx, regs.rcx, regs.rdx, regs.rsi, regs.rdi, regs.rbp, regs.r8]);
     sched::signal_report::report_user_fault(signum_from(cls.signo).as_u8() as u32, addr, pc, sp, err, vma_at(pc));
     raise(cls, addr);
     true

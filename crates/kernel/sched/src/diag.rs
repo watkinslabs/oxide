@@ -16,6 +16,8 @@ pub mod percpu;
 pub mod ring;
 mod syscall_names;
 pub mod sysrq;
+#[cfg(feature = "debug-vmahist")]
+pub mod vmahist;
 pub mod watchdog;
 
 #[cfg(target_os = "oxide-kernel")]

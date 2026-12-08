@@ -66,6 +66,7 @@ debug-hw-watchpoint = []
 debug-vmm = []
 debug-irq = []
 debug-boot = []
+debug-vmahist = ["sched/debug-vmahist"]  # [VMAHIST] dump at a fatal user fault
 debug-faultdiag = []  # [FAULT-ARM-VMA]/[FAULT-RESOLVE] per-page-fault VMA + resolve-failure trace
 debug-displaystack = []
 debug-mount = []  # [mnt] ZAP tracer: log MADV_DONTNEED/munmap ranges (diagnose spurious lock-page zap)
