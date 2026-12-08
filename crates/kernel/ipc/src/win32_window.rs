@@ -14,6 +14,8 @@ mod compositor_queue;
 mod keyboard;
 #[path = "win32_window/key_target.rs"]
 mod key_target;
+#[path = "win32_window/destroy_hide.rs"]
+pub mod destroy_hide;
 use keyboard::{KeyboardState, QueuedMessage};
 #[path = "win32_window/focus.rs"]
 mod focus;
@@ -432,7 +434,7 @@ pub mod class_info_abi;
 
 #[path = "win32_window/class_find.rs"]
 mod class_find;
-pub use class_find::{CS_GLOBALCLASS, MAX_CLASS_EXTRA, instance_matches, registration_is_local, extra_size_admitted};
+pub use class_find::{CS_GLOBALCLASS, MAX_CLASS_EXTRA, instance_matches, registration_is_local, extra_size_admitted, module_may_register};
 pub use class::{integral_atom, DESKTOP_CLASS_ATOM, MIN_STRING_ATOM};
 
 #[path = "win32_window/class_types.rs"]
