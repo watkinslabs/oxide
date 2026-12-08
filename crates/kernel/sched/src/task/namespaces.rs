@@ -251,13 +251,23 @@ impl Task {
         if self.pid.mappings_configured() { return; }
         let Some(namespace) = self.namespace_owner(NamespaceKind::Pid) else { return };
         if !namespace.is_initial() { return; }
-        // The number this task is known by: its own thread number, else the
-        // process number a leader was stamped with, else the internal tid for
-        // a kernel thread that took neither.
-        let mut nr = self.security.vtid.load(core::sync::atomic::Ordering::Acquire);
-        if nr == 0 { nr = self.security.vtgid.load(core::sync::atomic::Ordering::Acquire); }
-        if nr == 0 { nr = self.tid; }
-        let _ = self.pid.configure_mappings(&namespace, &[nr]);
+        // The number this task is known by: its own stamped thread number, or
+        // the process number a leader was stamped with. A task that took
+        // neither (a kernel thread, a thread built outside clone) draws a fresh
+        // one from the namespace. Its internal tid is never a candidate: that
+        // counter is not the namespace's, so reusing it would give the task a
+        // number the allocator may already have handed to another process.
+        use core::sync::atomic::Ordering;
+        let vtid = self.security.vtid.load(Ordering::Acquire);
+        let vtgid = self.security.vtgid.load(Ordering::Acquire);
+        let leader = self.tgid.load(Ordering::Acquire) == self.tid;
+        let stamped = if vtid != 0 { vtid } else if leader { vtgid } else { 0 };
+        if stamped != 0 {
+            if vtid == 0 { self.security.vtid.store(stamped, Ordering::Release); }
+            let _ = self.pid.configure_mappings(&namespace, &[stamped]);
+            return;
+        }
+        let _ = self.alloc_pid_mappings(&[], leader && vtgid == 0);
     }
 
     /// Current namespace identity for `kind`.

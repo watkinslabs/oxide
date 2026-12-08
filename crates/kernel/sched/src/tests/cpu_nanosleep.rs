@@ -27,9 +27,13 @@ const PROCESS_CPUTIME: ClockSpec =
 /// The request `userspace/wait_diff/cputime.c` issues.
 const SLEEP_NS: u64 = 300_000_000;
 
+/// The fixtures name tasks to the clock encoding by pid, so each is numbered
+/// with its tid: an unstamped task would draw an unrelated fresh pid.
 fn leader(tid: u32) -> Arc<Task> {
     let task = Arc::new(Task::new(tid, "cpusleep", SchedClass::Normal { weight: 1024 }));
     task.tgid.store(tid, Ordering::Release);
+    task.security.vtgid.store(tid, Ordering::Release);
+    task.security.vtid.store(tid, Ordering::Release);
     crate::registry::insert(&task);
     task
 }
@@ -39,6 +43,8 @@ fn leader(tid: u32) -> Arc<Task> {
 fn sibling_of(leader: &Task, tid: u32, name: &'static str) -> Task {
     let mut task = Task::new(tid, name, SchedClass::Normal { weight: 1024 });
     task.tgid.store(leader.tgid.load(Ordering::Acquire), Ordering::Release);
+    task.security.vtgid.store(leader.tid, Ordering::Release);
+    task.security.vtid.store(tid, Ordering::Release);
     task.join_thread_group(Arc::clone(&leader.thread_group));
     task
 }
@@ -156,6 +162,8 @@ fn a_perthread_sleep_clock_resolves_only_within_the_callers_thread_group() {
     let task = leader(0x7220);
     let sibling = Arc::new(Task::new(0x7221, "sibling", SchedClass::Normal { weight: 1024 }));
     sibling.tgid.store(0x7220, Ordering::Release);
+    sibling.security.vtgid.store(0x7220, Ordering::Release);
+    sibling.security.vtid.store(0x7221, Ordering::Release);
     crate::registry::insert(&sibling);
     let stranger = leader(0x7230);
 

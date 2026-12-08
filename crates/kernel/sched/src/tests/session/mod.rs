@@ -3,9 +3,9 @@
 // order they fire in, the pid==0/pgid==0 aliases, session-leader and
 // cross-session cases, and `personality(2)`'s query form.
 //
-// Hosted fixtures have no vtgid stamped, so `process_vpid` falls back to the
-// internal tgid and `lookup_in_namespace`'s initial-namespace shortcut resolves
-// tids directly — the tid IS the pid for these tests.
+// Fixtures are numbered with their tid (`vtid`, and `vtgid` for a process), so
+// the tid IS the pid for these tests. The registry never resolves a pid
+// through the internal tid itself.
 
 use super::common::registry_test_lock;
 use crate::personality;
@@ -16,7 +16,10 @@ use core::sync::atomic::Ordering;
 use syscall::errno::Errno;
 
 fn proc(tid: u32) -> Arc<Task> {
-    Arc::new(Task::new(tid, "p", SchedClass::Normal { weight: 1024 }))
+    let t = Arc::new(Task::new(tid, "p", SchedClass::Normal { weight: 1024 }));
+    t.security.vtgid.store(tid, Ordering::Release);
+    t.security.vtid.store(tid, Ordering::Release);
+    t
 }
 
 /// One published process: its own thread group, its own pgrp+session, no parent.
@@ -43,6 +46,8 @@ fn thread_in(leader: &Arc<Task>, tid: u32) -> Arc<Task> {
     let mut t = Task::new(tid, "t", SchedClass::Normal { weight: 1024 });
     t.join_thread_group(Arc::clone(&leader.thread_group));
     t.tgid.store(leader.tid, Ordering::Release);
+    t.security.vtgid.store(leader.tid, Ordering::Release);
+    t.security.vtid.store(tid, Ordering::Release);
     let t = Arc::new(t);
     crate::registry::insert(&t);
     t

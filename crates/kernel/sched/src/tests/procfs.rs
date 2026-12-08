@@ -158,9 +158,12 @@ fn display_vpid_resolves_vtgid_not_internal_tid() {
     init.security.vtgid.store(1, Ordering::Release);
     crate::registry::insert(&init);
     assert_eq!(crate::registry::display_vpid(0xC0DE_0002), 1);
+    // An unstamped kernel thread is numbered by the namespace, not by its tid.
     let kth = Arc::new(Task::new(42, "kworker", SchedClass::Normal { weight: 1024 }));
     crate::registry::insert(&kth);
-    assert_eq!(crate::registry::display_vpid(42), 42);
+    let kpid = kth.security.vtgid.load(Ordering::Acquire);
+    assert_ne!(kpid, 0);
+    assert_eq!(crate::registry::display_vpid(42), kpid as u64);
     assert_eq!(crate::registry::display_vpid(9999), 9999);
 }
 
@@ -230,8 +233,8 @@ fn reaped_task_is_not_resolved_by_user_pid_lookup() {
     crate::registry::insert(&t);
     let namespace = namespace_identity::initial(namespace_identity::NamespaceKind::Pid);
     assert!(crate::registry::lookup_in_namespace(&namespace, 60).is_some());
-    assert!(crate::registry::lookup_in_namespace(&namespace, t.tid).is_some());
+    assert!(crate::registry::lookup_in_namespace(&namespace, t.tid).is_none(),
+        "the internal tid is no namespace's pid");
     t.reaped.store(true, Ordering::Release);
     assert!(crate::registry::lookup_in_namespace(&namespace, 60).is_none());
-    assert!(crate::registry::lookup_in_namespace(&namespace, t.tid).is_none());
 }

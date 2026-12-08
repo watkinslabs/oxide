@@ -288,6 +288,8 @@ pub unsafe extern "C" fn oxide_syscall_dispatch(
     // console line that would itself dominate the measurement.
     let __pump_start = crate::nt_window::pump_profile::start();
     let rv = dispatch_routed_syscall(entry, nr, &args);
+    #[cfg(feature = "debug-vmahist")]
+    sched::diag::vmahist::record_syscall(nr, [a0, a1, a2, a3, a4], rv);
     #[cfg(feature = "debug-syscost")]
     let ret_work = phase(crate::syscost_phase::PH_RETURN_WORK);
     crate::nt_window::pump_profile::charge(__pump_start, nr);

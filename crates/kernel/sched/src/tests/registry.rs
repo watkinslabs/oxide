@@ -271,7 +271,7 @@ fn concurrent_insert_and_lookup_from_multiple_threads() {
             // (including this one) concurrently looks tids up.
             let mut owned: AVec<Arc<Task>> = AVec::with_capacity(PER_THREAD as usize);
             for i in 0..PER_THREAD {
-                let tid = w * 10_000 + i;
+                let tid = w * 10_000 + i + 1;
                 let t = leader(tid, tid);
                 crate::registry::insert(&t);
                 owned.push(t);
@@ -279,7 +279,7 @@ fn concurrent_insert_and_lookup_from_multiple_threads() {
             // Look up every tid this thread just inserted — must all resolve
             // even while other threads are concurrently inserting/locking.
             for i in 0..PER_THREAD {
-                let tid = w * 10_000 + i;
+                let tid = w * 10_000 + i + 1;
                 assert!(crate::registry::lookup(tid).is_some(), "own insert must be visible");
             }
             owned
@@ -307,7 +307,7 @@ fn thread_group_reaches_every_thread_including_unnumbered_ones() {
     crate::registry::clear_for_tests();
     let l = leader(100, 100);
     let m1 = member(101, 100, 100, 101);
-    // vtid 0 = numbered by no namespace the reader can see.
+    // vtid 0 = no thread number stamped; publication numbers it.
     let m2 = member(102, 100, 100, 0);
     // A thread of a different process must not be swept in.
     let other = leader(200, 200);
@@ -318,11 +318,9 @@ fn thread_group_reaches_every_thread_including_unnumbered_ones() {
     tids.sort_unstable();
     assert_eq!(&tids[..], &[100, 101, 102]);
 
-    // The reporting view omits the unnumbered thread, which is why the two
-    // are separate functions.
-    let reported: AVec<u32> = crate::registry::thread_entries(100)
-        .into_iter().map(|(_, real)| real).collect();
-    assert!(!reported.contains(&102));
+    // Publication gave the thread its own number, never its process's.
+    let reported: AVec<(u32, u32)> = crate::registry::thread_entries(100);
+    assert!(reported.iter().any(|&(nr, real)| real == 102 && nr != 100), "{reported:?}");
 
     assert_eq!(crate::registry::thread_group(200).len(), 1);
     assert!(crate::registry::thread_group(999).is_empty());

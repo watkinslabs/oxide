@@ -77,9 +77,10 @@ pub(crate) fn commit_untracked_nt_task(task: &Task) {
 }
 
 
-fn lookup_init_pid(pid: u32) -> Option<alloc::sync::Arc<crate::Task>> {
-    let namespace = namespace_identity::initial(namespace_identity::NamespaceKind::Pid);
-    crate::registry::lookup_in_namespace(&namespace, pid)
+/// The cgroup tree keys members by internal tid (`commit_new_task(task.tid)`),
+/// which only the tid index resolves. # C: O(log N_tasks)
+fn lookup_member(tid: u32) -> Option<alloc::sync::Arc<crate::Task>> {
+    crate::registry::lookup(tid)
 }
 
 /// Cumulative CPU time consumed by every member of `pids` (sum of each
@@ -88,7 +89,7 @@ fn lookup_init_pid(pid: u32) -> Option<alloc::sync::Arc<crate::Task>> {
 fn members_runtime_ns(pids: &[u64]) -> u64 {
     let mut total = 0u64;
     for &p in pids {
-        if let Some(t) = lookup_init_pid(p as u32) {
+        if let Some(t) = lookup_member(p as u32) {
             total = total.saturating_add(t.sched.se.sum_exec_runtime.load(Ordering::Acquire));
         }
     }
@@ -110,7 +111,7 @@ pub fn tick(now_ns: u64) {
             cgroup::CpuAction::Throttle => {
                 if !g.throttled {
                     for &p in &g.pids {
-                        if let Some(t) = lookup_init_pid(p as u32) {
+                        if let Some(t) = lookup_member(p as u32) {
                             crate::live::freeze_task(&t);
                         }
                     }
@@ -121,7 +122,7 @@ pub fn tick(now_ns: u64) {
             cgroup::CpuAction::Refill { new_base_ns } => {
                 if g.throttled {
                     for &p in &g.pids {
-                        if let Some(t) = lookup_init_pid(p as u32) {
+                        if let Some(t) = lookup_member(p as u32) {
                             crate::live::unfreeze_task(&t);
                         }
                     }
@@ -145,7 +146,7 @@ pub fn kill_hook(pid: u64, sig: i32) {
     // Linux `cgroup_kill` -> `group_send_sig_info(SIGKILL, SEND_SIG_PRIV, task,
     // PIDTYPE_TGID)` — process-directed and kernel-generated, so it reaches a
     // thread that has not blocked it and a SIG_IGN disposition cannot eat it.
-    if let Some(t) = lookup_init_pid(pid as u32) {
+    if let Some(t) = lookup_member(pid as u32) {
         crate::live::send_sig_priv_group(&t, sig as u32);
     }
 }
@@ -153,7 +154,7 @@ pub fn kill_hook(pid: u64, sig: i32) {
 /// cgroup.freeze: freeze (`v`) / thaw the global-tid `pid` task.
 /// # C: O(N) registry lookup + runqueue op
 pub fn freeze_hook(pid: u64, v: bool) {
-    if let Some(t) = lookup_init_pid(pid as u32) {
+    if let Some(t) = lookup_member(pid as u32) {
         if v { crate::live::freeze_task(&t); } else { crate::live::unfreeze_task(&t); }
     }
 }
@@ -167,7 +168,7 @@ pub fn freeze_hook(pid: u64, v: bool) {
 /// # C: O(N) registry lookup + O(N_cpus) relocate
 pub fn cpuset_hook(pid: u64, mask: cpu::CpuMask) {
     if mask.is_empty() { return; }
-    if let Some(t) = lookup_init_pid(pid as u32) {
+    if let Some(t) = lookup_member(pid as u32) {
         // A `SCHED_DEADLINE` task's reservation was admitted against the whole
         // span the class schedules over. A cpuset that would confine it to less
         // is not applied: honouring it would leave admitted bandwidth booked

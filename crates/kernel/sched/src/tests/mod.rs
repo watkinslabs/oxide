@@ -70,6 +70,7 @@ mod procfs;
 mod queues;
 mod sched_state_ownership;
 mod task_rq_lock;
+mod pid_collision;
 mod registry;
 mod rlimit_cpu;
 mod rlimit_prio;

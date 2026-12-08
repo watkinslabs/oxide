@@ -215,6 +215,7 @@ debug-displaystack = ["ipc/debug-displaystack", "pmm/debug-displaystack", "sched
 debug-noreclaim = ["pmm/debug-noreclaim"]  # DIAG: leak freed frames — confirm free-while-mapped aliasing is the wedge.
 debug-fwm = ["pmm/debug-fwm"]  # DIAG: [FWM] pinpoint the free-while-mapped caller at as_teardown.
 debug-leak-teardown = ["pmm/debug-leak-teardown"]  # BISECT premature-free path
+debug-vmahist = ["pmm/debug-vmahist", "syscalls/debug-vmahist", "sched/debug-vmahist"]  # [VMAHIST] map-change history + VMA window + stack at a user SIGSEGV/SIGBUS
 debug-cow = ["pmm/debug-cow", "vmm/debug-cow"]  # runtime COW-corruption detector ([COW-CORRUPT]/[COW-LEAK]/[COW-RC]/[POISON]) — checksum RO-shared anon frames, poison freed frames, assert refcount==live-PTE
 debug-eio = ["ext4/debug-eio"]  # [EXT4-EIO] name the filesystem error behind each EIO ext4 hands a caller
 debug-fillverify = ["ext4/debug-fillverify"]  # ext4 page-cache integrity ([FILLRACE]/[FRAME-CORRUPT])

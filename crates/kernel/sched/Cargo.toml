@@ -90,6 +90,7 @@ debug-percpu = []
 debug-preempt = ["sync/debug-preempt"]
 debug-getdents = []
 debug-syscall-return = []
+debug-vmahist = ["vmm/debug-vmahist"]  # [VMAHIST] map-change history + VMA window at a user SIGSEGV/SIGBUS
 debug-taskdump = ["debug-watchdog"]  # [sysrq]-style periodic all-task dump (state/last-syscall/futex/exe) every 20s — catches a single wedged task (e.g. hung udev-worker) while the system otherwise progresses
 debug-polktrace = []  # [POL] live per-syscall (nr/ret) stream for polkitd only — locate the authority-init stall before RequestName
 # F205 SSH-relay diagnostic — toggled from kernel/Cargo.toml's
