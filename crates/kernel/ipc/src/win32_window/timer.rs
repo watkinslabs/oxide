@@ -75,6 +75,8 @@ impl WindowManager {
         };
         self.timers.try_reserve(1).map_err(|_| WindowError::NoMemory)?;
         self.timers.push(WindowTimer { owner_tid: owner, hwnd, message, id, period_ns, due_ns: now_ns.saturating_add(period_ns), proc });
+        // The owner's wait parks until its earliest timer: a new one may be earlier.
+        self.signal_queue(owner, QS_TIMER);
         Ok(id)
     }
 

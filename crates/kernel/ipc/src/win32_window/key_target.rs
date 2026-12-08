@@ -51,6 +51,8 @@ impl WindowManager {
             }
             queue.messages.push_back(entry);
         }
+        // A key now addressed to another window may satisfy a filtered wait.
+        if queue.messages.iter().any(|entry| entry.key.is_some()) { queue.signal(super::queue_status::QS_KEY); }
     }
 }
 

@@ -26,8 +26,9 @@ impl sched::nt_object::WaitSlot for QueueSlot {
 /// Wait until one of the named objects signals (every object and the queue
 /// for `MWMO_WAITALL`), the queue holds work in one of the named classes, a
 /// user APC arrives (`MWMO_ALERTABLE`) or the timeout expires: one select
-/// whose last slot is the queue, parked on the process wait list both
-/// signal. A Linux signal restarts the wait with its deadline kept.
+/// whose last slot is the queue, parked on the thread's queue list, which
+/// the objects and the queue's changes in the named classes wake. A Linux
+/// signal restarts the wait with its deadline kept.
 /// # C: O(N_objects + N_queued); # Sleeps: yes
 pub(crate) fn msg_wait(count: u32, handles: u64, timeout_ms: u32, mask: u32, flags: u32) -> u64 {
     if !wait::count_admitted(count) {
@@ -42,13 +43,14 @@ pub(crate) fn msg_wait(count: u32, handles: u64, timeout_ms: u32, mask: u32, fla
         crate::nt_rtl::set_last_win32_error(wait::ERROR_INVALID_PARAMETER as u64);
         return u64::from(wait::WAIT_FAILED);
     };
-    let Some(wait_list) = super::live::with_entry(|entry, _| Arc::clone(&entry.wait)) else { return u64::from(wait::WAIT_FAILED); };
     let tid = cur.tid as u64;
+    let (wake, changed) = (wait::wake_mask(flags, mask), mask);
+    let Some(wait_list) = super::live::with_entry(|entry, tid| entry.windows.lock().queue_wait(tid, wake, changed)) else { return u64::from(wait::WAIT_FAILED); };
     let deadline = crate::nt_wait::message_deadline(&cur, timeout_ms, wait::deadline_ns(timekeeper::monotonic_ns(), timeout_ms));
     let mut select = sched::nt_object::Select::new(objects, wait::select_op(flags), tid);
-    let mut slot = QueueSlot { group: Arc::clone(&cur.thread_group), tid, wake: wait::wake_mask(flags, mask), mask, next: None };
-    // SAFETY: msg_wait holds owned wait-list and object references; the queue
-    // owner wakes the same process wait list the objects signal.
+    let mut slot = QueueSlot { group: Arc::clone(&cur.thread_group), tid, wake, mask: changed, next: None };
+    // SAFETY: msg_wait holds owned wait-list and object references; the
+    // queue's changes wake the same thread queue list the objects signal.
     let apc = wait::alertable(flags).then_some(&cur.nt_apc_queue);
     let outcome = unsafe { select.wait_with(&wait_list, deadline.unwrap_or(0), timekeeper::monotonic_ns, apc, &mut slot) };
     if outcome == sched::nt_object::SelectOutcome::UserApc { cur.nt_apc_queue.request_delivery(); }

@@ -92,16 +92,10 @@ impl ActivationHost for Live {
     fn display_activate(&mut self, hwnd: u64, _previous: u64) { let _ = bridge::publish_position_current(hwnd, None, true); }
 }
 
-fn wake_current() {
-    let wait = { let mut entries = GUI.lock(); current_index(&mut entries).map(|index| Arc::clone(&entries[index].wait)) };
-    if let Some(wait) = wait { wait.wake_all(); }
-}
-
 /// NtUserSetActiveWindow: the previous active window, zero with the Win32
 /// error set when refused. # C: as `flow::set_active_window`; # Sleeps: yes
 pub(crate) fn set_active_window_for_current(hwnd: u64) -> u64 {
     let answer = flow::set_active_window_call(&mut Live, hwnd);
-    wake_current();
     match answer { Ok(previous) => previous, Err(error) => { crate::nt_rtl::set_last_win32_error(u64::from(error)); 0 } }
 }
 
@@ -110,7 +104,6 @@ pub(crate) fn set_active_window_for_current(hwnd: u64) -> u64 {
 /// # C: as `flow::set_active_window`; # Sleeps: yes
 pub(crate) fn set_active_window_message_for_current(hwnd: u64, window: u64, new_active_thread: u64) -> u64 {
     let answer = flow::set_active_window_message(&mut Live, hwnd, window, new_active_thread);
-    wake_current();
     answer
 }
 
@@ -118,7 +111,6 @@ pub(crate) fn set_active_window_message_for_current(hwnd: u64, window: u64, new_
 /// when refused. # C: as `flow::set_focus`; # Sleeps: yes
 pub(crate) fn set_focus_for_current(hwnd: u64) -> u64 {
     let answer = flow::set_focus(&mut Live, hwnd);
-    wake_current();
     super::super::position::dropdown_trace::focus(hwnd, *answer.as_ref().unwrap_or(&0));
     match answer { Ok(previous) => previous, Err(error) => { crate::nt_rtl::set_last_win32_error(u64::from(error)); 0 } }
 }
@@ -127,14 +119,12 @@ pub(crate) fn set_focus_for_current(hwnd: u64) -> u64 {
 /// click. # C: as `flow::set_foreground_window`; # Sleeps: yes
 pub(crate) fn activate_for_current(root: WindowId, mouse: bool) -> bool {
     let done = flow::set_foreground_window(&mut Live, u64::from(root.raw()), mouse, false);
-    wake_current();
     done
 }
 
 /// NtUserSetForegroundWindow. # C: as `flow::set_foreground_window`; # Sleeps: yes
 pub(crate) fn set_foreground_window(hwnd: u64) -> bool {
     let done = flow::set_foreground_window(&mut Live, hwnd, false, false);
-    wake_current();
     done
 }
 
@@ -142,7 +132,6 @@ pub(crate) fn set_foreground_window(hwnd: u64) -> bool {
 /// makes (`NtUserSetForegroundWindowInternal`). # C: as `flow::set_foreground_window`; # Sleeps: yes
 pub(crate) fn set_foreground_internal(hwnd: u64) -> bool {
     let done = flow::set_foreground_window(&mut Live, hwnd, false, true);
-    wake_current();
     done
 }
 
@@ -166,7 +155,6 @@ pub(crate) fn display_focus_for_current(hwnd: u64, focused: bool) {
     if !focused && crate::nt_window::user_input::release_clip_for_current() {
         let _ = crate::nt_window::bridge::publish_clip_cursor_current(hwnd, None);
     }
-    wake_current();
 }
 
 /// activate_other_window: hand activation from `hwnd` (hidden, destroyed,
@@ -175,5 +163,4 @@ pub(crate) fn display_focus_for_current(hwnd: u64, focused: bool) {
 pub(crate) fn activate_other_window_for_current(hwnd: u64) {
     let next = valid_window(hwnd).and_then(|window| with_current(|state| state.activation_successor(window)).flatten());
     flow::activate_other_window(&mut Live, hwnd, raw(next));
-    wake_current();
 }

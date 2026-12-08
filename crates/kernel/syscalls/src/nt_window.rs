@@ -143,7 +143,7 @@ const STATUS_ALERTED: u64 = 0x0000_0101;
 
 struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>,
     /// This process's access to its desktop's one window tree (`owner`).
-    windows: ipc::win32_window::WindowView, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, wait: Arc<sched::live::WaitList>, foreground: bool,
+    windows: ipc::win32_window::WindowView, menus: ipc::win32_menu::MenuManager, accelerators: ipc::win32_accel::AcceleratorTables, dpi_context: u32, foreground: bool,
     /// Last window call found no compositor binding: native input path.
     native: bool,
     /// Position transactions running on this process's threads that a nested
@@ -180,9 +180,10 @@ struct GuiEntry { group: Weak<sched::thread_group::ThreadGroup>,
     /// key transition is an ordinary or a system message, and which character
     /// message the text following it becomes.
     sys_key: key_message::SysKeyLatch,
-    /// Latched once any thread of this process has drained its input, which is
-    /// what an input-idle wait on the process waits for. Nothing clears it.
-    idle: bool,
+    /// Manual-reset event set once any thread of this process has drained its
+    /// input, which is what an input-idle wait on the process waits for.
+    /// Nothing resets it.
+    idle: Arc<sched::nt_object::NtObject>,
     /// The retrieval-time hardware ladder of the thread processing an input
     /// message, parked here while the window procedure one of its steps
     /// entered runs.

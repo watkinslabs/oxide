@@ -1,7 +1,7 @@
 //! Queue wake bits, thread-state classes and mouse tracking for the calling
 //! thread.
 use ipc::win32_window::{MouseTracking, ThreadState, WindowId};
-use super::super::owner::{current_tid, with_state, with_state_mut, with_state_waking};
+use super::super::owner::{current_tid, with_state, with_state_mut};
 
 /// Answer one thread-state class. The default IME window class answers zero
 /// because no thread owns one until an IME window is created; the foreground
@@ -98,7 +98,7 @@ pub(crate) fn inject_mouse_for_current(ev_type: u16, code: u16, value: i32) -> b
 
 /// Inject one key transition on the focused window. # C: O(N_windows + N_queues)
 pub(crate) fn inject_key_for_current(vkey: u16, pressed: bool) -> bool {
-    with_state_waking(|state| state.post_focused_key(vkey, pressed, false).is_ok()).unwrap_or(false)
+    with_state_mut(|state| state.post_focused_key(vkey, pressed, false).is_ok()).unwrap_or(false)
 }
 
 /// Window handle validation shared with the raw entry. # C: O(1)

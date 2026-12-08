@@ -164,6 +164,7 @@ pub mod in_send;
 pub use in_send::{receive_flags, ReceivedSend, ISMEX_NOSEND, ISMEX_REPLIED, ISMEX_SEND};
 #[path = "win32_window/queue_status.rs"]
 pub mod queue_status;
+#[path = "win32_window/queue_wait.rs"] pub mod queue_wait;
 pub use queue_status::{hardware_bit, queue_status_result, thread_state, ThreadState, QS_ALLINPUT, QS_ALLPOSTMESSAGE, QS_INPUT, QS_KEY, QS_MOUSEBUTTON, QS_PAINT, QS_POSTED, QS_SENDMESSAGE, QS_SMRESULT, QS_TIMER};
 #[path = "win32_window/kbd_tables.rs"]
 pub mod kbd_tables;
@@ -307,7 +308,7 @@ pub struct MessageQueue { next_message_id: u64, messages: VecDeque<QueuedMessage
     /// Handle and record of the `WM_INPUT` last retrieved, and the last handle issued (`rawinput::queue`).
     raw_current: Option<(u64, rawinput::RawRecord)>, raw_handle: u32,
     /// Process key of the thread that owns this queue (`process_scope`).
-    process: u64 }
+    process: u64, wait: queue_wait::QueueWait }
 
 mod message_queue;
 

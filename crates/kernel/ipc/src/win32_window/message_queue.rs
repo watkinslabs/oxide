@@ -13,7 +13,7 @@ impl MessageQueue {
         let bits = queue_status::hardware_bit(message.message);
         // Every arrival marks its class changed, input included: an
         // arrival-only message wait answers to these bits.
-        self.changed |= bits;
+        self.set_bits(bits);
         self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits, time, pos, raw: None });
         Ok(())
     }
@@ -28,7 +28,7 @@ impl MessageQueue {
     /// Enqueue one message with the tick count and position it is stamped with. # C: O(1)
     pub fn post_with_bits_at(&mut self, message: WinMessage, bits: u32, time: u32, pos: (i32, i32)) -> Result<(), QueueError> {
         if self.messages.len() >= MESSAGE_QUEUE_LIMIT { return Err(QueueError::Full); }
-        self.changed |= bits;
+        self.set_bits(bits);
         self.messages.push_back(QueuedMessage { id: 0, message, key: None, bits, time, pos, raw: None });
         Ok(())
     }
@@ -64,7 +64,7 @@ impl MessageQueue {
             bottom: self.caret.y.saturating_add(self.caret.height) }))
     }
     /// # C: O(1)
-    pub fn post_quit(&mut self, code: i32) { self.quit = Some(code); self.changed |= queue_status::QS_POSTED; }
+    pub fn post_quit(&mut self, code: i32) { self.quit = Some(code); self.set_bits(queue_status::QS_POSTED); }
     pub(super) fn quit_pending(&self) -> bool { self.quit.is_some() }
     /// The pending quit, whenever posted messages are selected: no window
     /// or message-range filter applies to it (KI-0917).
