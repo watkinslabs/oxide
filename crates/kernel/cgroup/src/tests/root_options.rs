@@ -69,8 +69,8 @@ fn the_initial_namespace_sees_the_whole_hierarchy() {
 /// child's event shows up in its parent's `memory.events`.
 #[test]
 fn by_default_memory_events_reports_the_subtree() {
-    let (mut t, parent, child) = events_tree();
-    t.record_memory_event(child, MemoryEvent::High);
+    let (t, parent, child) = events_tree();
+    t.memcg(child).unwrap().record(MemoryEvent::High);
 
     assert_eq!(t.subtree_memory_events(parent).high, 1, "the parent counts its child's event");
     assert_eq!(t.local_memory_events(parent).high, 0, "...but not as its OWN");
@@ -81,9 +81,9 @@ fn by_default_memory_events_reports_the_subtree() {
 /// always the node's own counts, whatever the mount flags say.
 #[test]
 fn the_local_events_file_is_always_this_cgroups_own_counts() {
-    let (mut t, parent, child) = events_tree();
-    t.record_memory_event(child, MemoryEvent::Max);
-    t.record_memory_event(parent, MemoryEvent::High);
+    let (t, parent, child) = events_tree();
+    t.memcg(child).unwrap().record(MemoryEvent::Max);
+    t.memcg(parent).unwrap().record(MemoryEvent::High);
 
     assert_eq!(s(&t.read_file(parent, "memory.events.local").expect("local file")),
         "low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n",

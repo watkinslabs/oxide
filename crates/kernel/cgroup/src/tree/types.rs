@@ -6,7 +6,8 @@ use vfs::{Ino, InodeRef, PollSubscribers, VfsError};
 use alloc::sync::Arc;
 
 use super::bpf_types::CgroupBpfState;
-use super::controllers::ALL;
+use super::controllers::{ALL, MEMORY};
+use crate::memcg::{MemCg, MemcgIndex};
 use super::hugetlb_types::{HierarchyKind, HugetlbState};
 
 pub type KResult<T> = core::result::Result<T, VfsError>;
@@ -53,6 +54,8 @@ pub enum MemoryEvent { Low, High, Max, Oom, OomKill }
 pub enum MemoryCharge {
     Charged { crossed_high: bool },
     Max { limit_cgid: u64 },
+    /// No live memcg: unknown cgid, or its directory is being removed.
+    Offline,
 }
 
 /// A pressure transition exported by the leaf cgroup owner.  `High` is
@@ -230,19 +233,14 @@ pub struct Node {
     /// Monotonic generation advanced by every cgroup.kill affecting this node.
     pub kill_seq: u64,
     // memory controller (bytes)
-    pub mem_max: Option<u64>,
-    pub mem_high: Option<u64>,
     pub mem_low: u64,
     pub mem_min: u64,
-    pub swap_max: Option<u64>,
     pub mem_oom_group: bool,
     pub zswap_max: Option<u64>,
-    pub memory: MemoryStats,
-    pub memory_events: MemoryEvents,
-    /// Bytes of anonymous memory whose canonical swap slot is charged to
-    /// this memcg. The slot, rather than a task, owns this charge so fork,
-    /// migration, and swap-in cannot double-account or lose it.
-    pub swap_current: u64,
+    /// Sole owner of usage, `memory.max`/`high`/`swap.max`, stat classes and
+    /// events. Swap slots and pages, not tasks, hold its charges, so fork,
+    /// migration and swap-in cannot double-account or lose them.
+    pub memcg: Arc<MemCg>,
     // cpu controller
     pub cpu_weight: u32,
     pub cpu_quota: Option<u64>,
@@ -271,7 +269,8 @@ pub struct Node {
 }
 
 impl Node {
-    pub(super) fn new(cgid: u64, ino: Ino, name: String, parent: Option<u64>, avail: u8) -> Self {
+    pub(super) fn new(cgid: u64, ino: Ino, name: String, parent: Option<u64>, avail: u8,
+                      parent_memcg: Option<Arc<MemCg>>) -> Self {
         Self {
             dir_ino: ino, file_inos: BTreeMap::new(), file_objects: BTreeMap::new(),
             events_poll: Arc::new(PollSubscribers::new()),
@@ -283,10 +282,8 @@ impl Node {
             subtree_control: 0, avail, frozen: false,
             pids_max: None, pids_peak: 0, pids_events: 0, pids_events_local: 0,
             pids_forkfail_local: 0, kill_seq: 0,
-            mem_max: None, mem_high: None, mem_low: 0, mem_min: 0,
-            swap_max: None, mem_oom_group: false, zswap_max: None,
-            memory: MemoryStats::default(), memory_events: MemoryEvents::default(),
-            swap_current: 0,
+            mem_low: 0, mem_min: 0, mem_oom_group: false, zswap_max: None,
+            memcg: Arc::new(MemCg::new(cgid, parent_memcg, avail & MEMORY != 0)),
             cpu_weight: 100, cpu_quota: None, cpu_period: 100_000,
             cpu_runtime_base_ns: 0, cpu_period_start_ns: 0, cpu_throttled: false,
             io_max: String::new(), io_weight: 100,
@@ -319,6 +316,9 @@ pub struct Tree {
     /// semantics differ between the two read it rather than carrying a second
     /// copy of the answer.
     pub(super) hierarchy: HierarchyKind,
+    /// Lock-free reader index this tree publishes its memcgs to; `None` for
+    /// a private tree that no charge path resolves through.
+    pub(super) memcg_index: Option<&'static MemcgIndex>,
 }
 
 pub const ROOT: u64 = 1;
@@ -329,7 +329,14 @@ impl Tree {
     pub const fn new() -> Self {
         Self { nodes: BTreeMap::new(), dying: BTreeMap::new(), next_id: ROOT, next_ino: ROOT, proc_cg: BTreeMap::new(),
                thread_cg: BTreeMap::new(), exited_procs: BTreeSet::new(), mounted: false,
-               hierarchy: HierarchyKind::V2 }
+               hierarchy: HierarchyKind::V2, memcg_index: None }
+    }
+
+    /// Empty tree whose memcgs are published to `index`. # C: O(1)
+    pub const fn with_memcg_index(index: &'static MemcgIndex) -> Self {
+        let mut t = Self::new();
+        t.memcg_index = Some(index);
+        t
     }
 
     /// True once the hierarchy is mounted.
@@ -340,12 +347,23 @@ impl Tree {
     /// # C: O(1)
     pub fn mount_root(&mut self) -> bool {
         if self.mounted { return false; }
-        self.nodes.entry(ROOT).or_insert_with(|| Node::new(ROOT, ROOT, String::new(), None, ALL));
+        self.install_root();
         self.next_id = ROOT + 1;
         self.next_ino = ROOT + 1;
         self.mounted = true;
         true
     }
+
+    /// Create and publish the root node if absent. # C: O(1)
+    pub(super) fn install_root(&mut self) {
+        if self.nodes.contains_key(&ROOT) { return; }
+        let root = Node::new(ROOT, ROOT, String::new(), None, ALL, None);
+        if let Some(ix) = self.memcg_index { ix.publish(&root.memcg); }
+        self.nodes.insert(ROOT, root);
+    }
+
+    /// Memory counter owner of a live cgroup. # C: O(log n)
+    pub fn memcg(&self, id: u64) -> Option<&Arc<MemCg>> { self.nodes.get(&id).map(|n| &n.memcg) }
 
     /// Borrow a node by id.
     /// # C: O(log n)

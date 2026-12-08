@@ -62,11 +62,11 @@ impl Tree {
                 format!("max {}\n", count)
             }
             "memory.current" => format!("{}\n", self.subtree_mem(id)),
-            "memory.max" => { let mut o = fmt_max(n.mem_max); o.push('\n'); o }
-            "memory.high" => { let mut o = fmt_max(n.mem_high); o.push('\n'); o }
+            "memory.max" => { let mut o = fmt_max(n.memcg.max()); o.push('\n'); o }
+            "memory.high" => { let mut o = fmt_max(n.memcg.high()); o.push('\n'); o }
             "memory.low" => format!("{}\n", n.mem_low),
             "memory.min" => format!("{}\n", n.mem_min),
-            "memory.swap.max" => { let mut o = fmt_max(n.swap_max); o.push('\n'); o }
+            "memory.swap.max" => { let mut o = fmt_max(n.memcg.swap_max()); o.push('\n'); o }
             "memory.swap.current" => format!("{}\n", self.subtree_swap(id)),
             "memory.oom.group" => format!("{}\n", n.mem_oom_group as u8),
             "memory.zswap.max" => { let mut o = fmt_max(n.zswap_max); o.push('\n'); o }
@@ -135,11 +135,11 @@ impl Tree {
         let t = buf.trim();
         match file {
             "pids.max" => n.pids_max = parse_max(t).ok_or(VfsError::Einval)?,
-            "memory.max" => n.mem_max = parse_max(t).ok_or(VfsError::Einval)?,
-            "memory.high" => n.mem_high = parse_max(t).ok_or(VfsError::Einval)?,
+            "memory.max" => n.memcg.set_max(parse_max(t).ok_or(VfsError::Einval)?),
+            "memory.high" => n.memcg.set_high(parse_max(t).ok_or(VfsError::Einval)?),
             "memory.low" => n.mem_low = t.parse().map_err(|_| VfsError::Einval)?,
             "memory.min" => n.mem_min = t.parse().map_err(|_| VfsError::Einval)?,
-            "memory.swap.max" => n.swap_max = parse_max(t).ok_or(VfsError::Einval)?,
+            "memory.swap.max" => n.memcg.set_swap_max(parse_max(t).ok_or(VfsError::Einval)?),
             "memory.oom.group" => {
                 n.mem_oom_group = match t {
                     "0" => false,
