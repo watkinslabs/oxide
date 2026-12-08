@@ -170,6 +170,12 @@ pub fn irq_exit() {
 /// # C: O(1)
 pub fn in_serving_softirq() -> bool { (preempt_count() & SOFTIRQ_OFFSET) != 0 }
 
+/// True in process context (Linux `in_task()`): neither a hard IRQ nor a
+/// softirq handler is running on this CPU. A task with bottom halves merely
+/// disabled is still in task context.
+/// # C: O(1)
+pub fn in_task() -> bool { (preempt_count() & (HARDIRQ_MASK | SOFTIRQ_OFFSET)) == 0 }
+
 /// True in any bottom-half/hard-IRQ context (Linux `in_interrupt()`):
 /// softirq OR hardirq field non-zero. Softirq-drain re-entry guard and the
 /// sleeping-primitive refusal check.

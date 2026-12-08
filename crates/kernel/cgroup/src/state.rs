@@ -7,7 +7,11 @@ use crate::{inode::make_cg_file, tree::{MemoryPressure, MemoryPressureResult, Tr
 /// the registered `SIGNAL_HOOK` for `cgroup.kill`.
 pub(crate) const SIGKILL: i32 = 9;
 
-pub(crate) static TREE: Spinlock<Tree, TaskListClass> = Spinlock::new(Tree::new());
+/// Lock-free cgid -> memcg index for the hierarchy below; charge paths read
+/// it instead of `TREE`.
+pub(crate) static MEMCG_INDEX: crate::memcg::MemcgIndex = crate::memcg::MemcgIndex::new();
+
+pub(crate) static TREE: Spinlock<Tree, TaskListClass> = Spinlock::new(Tree::with_memcg_index(&MEMCG_INDEX));
 
 /// The hierarchy root's flag word (Linux `cgrp_dfl_root.flags`). cgroup v2 has
 /// ONE default root, so these are hierarchy-wide rather than per-mount: a

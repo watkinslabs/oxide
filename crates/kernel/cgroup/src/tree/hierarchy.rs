@@ -4,7 +4,9 @@ use alloc::vec::Vec;
 use vfs::VfsError;
 
 use super::bpf_types::CgroupBpfAttachType;
-use super::controllers::{CORE_FILES, NONROOT_FILES, controller_files, ctrl_bit};
+use alloc::sync::Arc;
+
+use super::controllers::{CORE_FILES, MEMORY, NONROOT_FILES, controller_files, ctrl_bit};
 use super::types::{KResult, Node, ROOT, Tree};
 use vfs::Ino;
 use vfs::InodeRef;
@@ -57,15 +59,17 @@ impl Tree {
     /// # C: O(log n)
     pub fn create(&mut self, parent: u64, name: &str) -> KResult<(u64, u8)> {
         if name.is_empty() || name.contains('/') { return Err(VfsError::Einval); }
-        let avail = {
+        let (avail, parent_memcg) = {
             let p = self.nodes.get(&parent).ok_or(VfsError::Enoent)?;
             if p.children.contains_key(name) { return Err(VfsError::Eexist); }
-            p.subtree_control
+            (p.subtree_control, Arc::clone(&p.memcg))
         };
         let id = self.next_id;
         let ino = self.alloc_ino()?;
         self.next_id += 1;
-        self.nodes.insert(id, Node::new(id, ino, name.to_string(), Some(parent), avail));
+        let node = Node::new(id, ino, name.to_string(), Some(parent), avail, Some(parent_memcg));
+        if let Some(ix) = self.memcg_index { ix.publish(&node.memcg); }
+        self.nodes.insert(id, node);
         self.nodes.get_mut(&parent).unwrap().children.insert(name.to_string(), id);
         for attach_type in CgroupBpfAttachType::ALL {
             self.rebuild_bpf_attach(id, attach_type);
@@ -84,12 +88,13 @@ impl Tree {
             if !n.children.is_empty() || self.dying.values().any(|d| d.parent == Some(id))
                 || !n.procs.is_empty() || n.threads != 0
                 || n.fork_pins != 0
-                || n.memory.total() != 0 || n.swap_current != 0 {
+                || !n.memcg.set_offline() {
                 return Err(VfsError::Ebusy);
             }
             (n.parent.unwrap(), n.name.clone())
         };
         self.nodes.get_mut(&parent).unwrap().children.remove(&name);
+        if let Some(ix) = self.memcg_index { ix.unpublish(id); }
         let node = self.nodes.remove(&id).unwrap();
         if node.hugetlb.has_charges() { self.dying.insert(id, node); }
         Ok(())
@@ -120,7 +125,10 @@ impl Tree {
         self.nodes.get_mut(&id).unwrap().subtree_control = set;
         let kids: Vec<u64> = self.nodes.get(&id).unwrap().children.values().copied().collect();
         for k in &kids {
-            if let Some(c) = self.nodes.get_mut(k) { c.avail = set; }
+            if let Some(c) = self.nodes.get_mut(k) {
+                c.avail = set;
+                c.memcg.set_enforced(set & MEMORY != 0);
+            }
         }
         Ok(set)
     }

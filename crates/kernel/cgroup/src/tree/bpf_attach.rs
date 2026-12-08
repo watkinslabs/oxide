@@ -1,4 +1,3 @@
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -9,8 +8,7 @@ use super::bpf_types::{
     BpfAttachPosition, BpfAttachQuery, BpfDeviceError, BpfDeviceMode, BpfDeviceQuery,
     CgroupBpfAttachType, CgroupBpfRuntime, MAX_BPF_ATTACH_PROGS,
 };
-use super::controllers::ALL;
-use super::types::{Node, ROOT, Tree};
+use super::types::{ROOT, Tree};
 
 impl Tree {
     /// Validate the target at cgroup-fd resolution time. # C: O(log nodes)
@@ -335,8 +333,7 @@ impl Tree {
     }
 
     fn ensure_bpf_root(&mut self) {
-        self.nodes.entry(ROOT)
-            .or_insert_with(|| Node::new(ROOT, ROOT, String::new(), None, ALL));
+        self.install_root();
         if self.next_id <= ROOT { self.next_id = ROOT + 1; }
         if self.next_ino <= ROOT { self.next_ino = ROOT + 1; }
     }
