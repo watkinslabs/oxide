@@ -1,6 +1,6 @@
 # Known issues
 
-**Live issue count: 1006** — 987 `OPEN`, 19 `IN-PROGRESS`.
+**Live issue count: 1007** — 988 `OPEN`, 19 `IN-PROGRESS`.
 
 
 | Id | Status | Class | Sev | Issue | Evidence | Owner |
@@ -1450,3 +1450,4 @@ representation, including every subauthority.
 | KI-2219 | OPEN | DEFECT | med | AMD erratum 400 (C1E) not handled: BUG_AMD_E400 is set (K8 rev >= 0x41/2, 10h >= 2/1; qemu64 hits it) but the post-ACPI MSR_K8_INT_PENDING_MSG C1E check that sets BUG_AMD_APIC_C1E, marks the TSC unstable and routes idle through a broadcast tick is absent; LAPIC timer stops in C1E on affected real machines. | B4091: needs ACPI-ready hook + HPET broadcast clockevent (KI-2200). | - |
 | KI-2220 | OPEN | DEFECT | low | BUG_SYSRET_SS_ATTRS and BUG_NULL_SEG are set (AMD) but not consumed: Linux reloads SS with the kernel data selector on context switch for SYSRET_SS_ATTRS, and for NULL_SEG writes a non-zero base before nulling FS/GS so the stale base cannot leak. | B4091: grep finds no consumer in hal-x86_64/sched. Context-switch owner is B4090. | - |
 | KI-2221 | OPEN | MISSING | low | AMD identification gaps: rdrand=force boot option (hal has no cmdline access), Hygon init (family 18h null-seg/errata), EFER.TCE enable (needs the page-table-free flush discipline audited first), Zen2 spectral chicken (paired with untrain-ret), LS_CFG SSBD on 15h-17h, IBPB_BRTYPE/SBPB probe. | B4091: deliberately not applied in cpucaps::amd; each is a Linux init step. | - |
+| KI-2222 | OPEN | DEFECT | med | EPYC-Genoa SMP2 KVM boot wedged once at systemd-zram-setup (serial silent from 6.37 s to the 240 s deadline; lapic one-shot clockevent, no TSC-deadline); immediate rerun of the same kernel passed in 11 s. 1/2 on B4091; cause not diagnosed, B4091 change not excluded. | B4091 9348cefd16: /home/nd/oxide/lane-scratch/B4091/matrix/EPYC-Genoa-smp2-kvm.serial (FAIL) vs /home/nd/oxide/lane-scratch/B4091/genoa2 (PASS). A sibling lane QEMU was running at the same time. Needs N-boot measurement on main against this branch (KI-2209 wedge class?). | - |
