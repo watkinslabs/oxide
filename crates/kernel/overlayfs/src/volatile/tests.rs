@@ -71,3 +71,60 @@ fn an_upper_layer_that_is_not_a_directory_is_refused() {
     assert_eq!(super::volatile_over(lower, not_a_dir, work).err(),
         Some(syscall::errno::Errno::Enotdir));
 }
+
+/// Uid and gid of the live image's desktop user, which owns its home.
+const USER: u32 = 1000;
+/// The umask a login session creates under.
+const SESSION_UMASK: u16 = 0o022;
+/// A home directory only its owner may enter.
+const HOME_MODE: u16 = 0o700;
+
+/// An unprivileged task's credential.
+fn user() -> vfs::Cred {
+    vfs::Cred { uid: USER, gid: USER, cap_dac_override: false, cap_dac_read_search: false,
+                cap_fowner: false, cap_chown: false, cap_fsetid: false, groups: vfs::GroupList::empty() }
+}
+
+/// A composed root whose image carries `home/oxide`, owned by the user and
+/// closed to everyone else, as the live image ships it.
+fn composed_home() -> (vfs::InodeHold, alloc::sync::Arc<crate::OverlayFs>) {
+    let lower = layer(1);
+    let home = mkpath(&lower, "home/oxide");
+    home.set_owner(USER, USER).unwrap();
+    home.set_perm(HOME_MODE).unwrap();
+    let volatile = layer(2);
+    let fs = super::volatile_over(lower, mkpath(&volatile, "upper"), mkpath(&volatile, "work"))
+        .expect("compose a volatile root");
+    let home = lookup(&fs.root_inode(), "home/oxide").expect("home is visible");
+    (home, fs)
+}
+
+/// The object a user creates is the user's, with the user's umask applied,
+/// whichever credential the overlay writes the upper layer with.
+#[test]
+fn a_user_owns_what_it_creates_in_its_home() {
+    let (home, _fs) = composed_home();
+    let cred = user();
+    let ctx = CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: SESSION_UMASK };
+    let local = home.mkdir(".local", 0o777, &ctx).expect("mkdir in the user's own home");
+    assert_eq!((local.uid(), local.gid()), (Some(USER), Some(USER)));
+    assert_eq!(local.perm(), Some(0o755));
+    let file = home.create_child(".bashrc-local", 0o666, &ctx).expect("create in the user's own home");
+    assert_eq!((file.uid(), file.gid(), file.perm()), (Some(USER), Some(USER), Some(0o644)));
+}
+
+/// What the live desktop session does first: make `~/.local`, then make and
+/// watch a directory inside it. Each step needs write and search on the
+/// directory the previous step made.
+#[test]
+fn a_user_can_build_a_tree_under_a_directory_it_just_made() {
+    let (home, _fs) = composed_home();
+    let cred = user();
+    let ctx = CreateCtx { idmap: &vfs::IDENTITY, cred: &cred, umask: SESSION_UMASK };
+    let local = home.mkdir(".local", 0o777, &ctx).unwrap();
+    vfs::inode_permission(&local, vfs::MAY_WRITE | vfs::MAY_EXEC, &cred)
+        .expect("the user may write the directory it made");
+    let share = local.mkdir("share", 0o777, &ctx).expect("mkdir under it");
+    vfs::inode_permission(&share, vfs::MAY_READ | vfs::MAY_EXEC, &cred)
+        .expect("the user may read and search it");
+}

@@ -114,6 +114,17 @@ impl Ops {
         Ops::make(&self.alloc, ino, mode, rdev, link)
     }
 
+    /// Build a new object of type `ftype` in `dir` the way a real filesystem
+    /// does: owner from the context's credential and the parent, permission
+    /// bits less the context's umask. # C: O(1)
+    fn owned(&self, dir: &Inode, mode: u32, ftype: u16, c: &CreateCtx, rdev: u32) -> InodeHold {
+        let (uid, gid, m) = vfs::prepare_create_owner_mode(c.idmap, dir, mode as u16, 0o7777, ftype,
+            c.cred, c.umask);
+        let child = self.child(m as u32, rdev, None);
+        child.set_owner(uid, gid).expect("a fresh test inode takes its owner");
+        child
+    }
+
     /// Insert `child` under `name`, refusing to replace. # C: O(log n)
     fn insert(&self, dir: &Inode, name: &str, child: InodeHold) -> KResult<InodeHold> {
         let n = node_of(dir);
@@ -148,23 +159,25 @@ impl InodeOps for Ops {
 
     fn dir_is_empty(&self, inode: &Inode) -> bool { node_of(inode).kids.lock().is_empty() }
 
-    fn create(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
-        let child = self.child((mode & !S_IFMT as u32) | S_IFREG as u32, 0, None);
+    fn create(&self, inode: &Inode, name: &str, mode: u32, c: &CreateCtx) -> KResult<InodeHold> {
+        let child = self.owned(inode, mode, S_IFREG, c, 0);
         self.insert(inode, name, child)
     }
 
-    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, _c: &CreateCtx) -> KResult<InodeHold> {
-        let child = self.child((mode & !S_IFMT as u32) | S_IFDIR as u32, 0, None);
+    fn mkdir(&self, inode: &Inode, name: &str, mode: u32, c: &CreateCtx) -> KResult<InodeHold> {
+        let child = self.owned(inode, mode, S_IFDIR, c, 0);
         self.insert(inode, name, child)
     }
 
-    fn mknod(&self, inode: &Inode, name: &str, mode: u16, rdev: u32, _c: &CreateCtx) -> KResult<()> {
-        let child = self.child(mode as u32, rdev, None);
+    fn mknod(&self, inode: &Inode, name: &str, mode: u16, rdev: u32, c: &CreateCtx) -> KResult<()> {
+        let child = self.owned(inode, mode as u32, mode & S_IFMT, c, rdev);
         self.insert(inode, name, child).map(|_| ())
     }
 
-    fn symlink(&self, inode: &Inode, name: &str, target: &[u8], _c: &CreateCtx) -> KResult<()> {
+    fn symlink(&self, inode: &Inode, name: &str, target: &[u8], c: &CreateCtx) -> KResult<()> {
         let child = self.child(S_IFLNK as u32 | 0o777, 0, Some(target));
+        let (uid, gid) = vfs::prepare_symlink_owner(c.idmap, inode, c.cred);
+        child.set_owner(uid, gid)?;
         self.insert(inode, name, child).map(|_| ())
     }
 
@@ -204,8 +217,8 @@ impl InodeOps for Ops {
         Ok(())
     }
 
-    fn tmpfile(&self, _inode: &Inode, mode: u32, _ctx: &CreateCtx) -> KResult<InodeHold> {
-        let child = self.child((mode & !S_IFMT as u32) | S_IFREG as u32, 0, None);
+    fn tmpfile(&self, inode: &Inode, mode: u32, ctx: &CreateCtx) -> KResult<InodeHold> {
+        let child = self.owned(inode, mode, S_IFREG, ctx, 0);
         child.drop_nlink();
         Ok(child)
     }
