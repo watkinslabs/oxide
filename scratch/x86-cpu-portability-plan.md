@@ -19,10 +19,12 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | DONE | B4088 | Clocksource: HPET / acpi_pm, TSC watchdog, unstable-TSC demotion; TSC frequency order 15h/16h/MSR/PIT/reference | clocksource rating + watchdog | KI-2190 |
 | OPEN | — | Watchdog inter-CPU skew check; kvm-clock; refined TSC calibration; HPET/PM resume rebase; PIT/HPET global clockevent | clocksource watchdog remote pass, pvclock, refine work | KI-2201..KI-2205 |
 | OPEN | — | PCID/INVPCID per-AS ASIDs with flush fallback | PCID with INVPCID or CR3-based flush | KI-2191 |
-| OPEN | — | SMEP/SMAP/UMIP enable (CR4 + STAC/CLAC in uaccess) | setup_smep/smap/umip when present | KI-2192 |
+| DONE | B4091 | SMEP enable | setup_smep when present | KI-2192 |
+| OPEN | — | SMAP (STAC/CLAC in uaccess) ; UMIP + user SGDT/SIDT/SMSW/SLDT/STR emulation | setup_smap / setup_umip + #GP emulation | KI-2213, KI-2214 |
 | OPEN | — | AMX: ARCH_REQ_XCOMP_PERM + XFD dynamic fpstate; per-task fpstate sized from CPUID (drop 4096 const) | dynamic fpstate, XFD first-use trap, permission | KI-2193 |
 | OPEN | — | XSAVEOPT/XSAVEC/XSAVES selection | xsave variant alternatives | KI-2194 |
-| OPEN | — | CPU-bug list + mitigations (speculation, TSC-deadline microcode errata, RDRAND after resume) | X86_BUG bits + mitigation selection | KI-2195 |
+| DONE | B4091 | CPU bug bits (affected-CPU tables + ARCH_CAPABILITIES), microcode revision, TSC-deadline microcode errata, AMD init errata (incl. Zenbleed, erratum 1386, RDRAND hide + S3 carry), Intel microcode errata; `/proc/cpuinfo` bugs | bug derivation + vendor init | KI-2195 |
+| OPEN | — | vulnerabilities sysfs + mitigation selection; mechanisms (KPTI, VERW, retpoline/rethunk, IBPB/STIBP/SSBD, eIBRS, swapgs fence); old-microcode table; E400 C1E; SYSRET_SS/NULL_SEG consumers; AMD init gaps | mitigation select/update/apply | KI-2215..KI-2221 |
 | OPEN | — | aarch64 cpufeature record from ID_AA64* with system-wide safe-value sanitize; HWCAP from it | arm64 cpufeature | KI-2196 |
 | OPEN | — | NX/TSC/APIC floor deviation | NX optional via supported-PTE mask; PIC path | KI-2197 |
 | DONE | B4089 | `run-smokes.sh` and qemu-mcp ask `xtask qemu-cpu` (the one `-cpu` policy; honours `OXIDE_QEMU_CPU`) | — | KI-2198 |
