@@ -19,6 +19,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use hal::{kassert, pt_walker, MmuOps, Pa, PageFlags, PageSize, Va};
 use hal::pt_walker::PtWalker;
 use hal::table_frames::alloc_frame;
+use sync::{PageTable, Spinlock};
 use crate::vmm::PtWalkerX86;
 
 /// Bottom (4 KiB) level of the shared four-level walk.
@@ -35,6 +36,15 @@ const PAGE_MASK: u64 = hal::PAGE_SIZE_BYTES - 1;
 /// publishes via the HHDM response). 0 = uninitialised; the boot
 /// path calls `set_hhdm_offset` once with the real value.
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
+
+/// First address of the upper canonical half: kernel mappings, whose lower
+/// tables every root shares.
+const KERNEL_HALF_BASE: u64 = 0xffff_8000_0000_0000;
+
+/// Kernel page-table population lock (`init_mm.page_table_lock`): serializes
+/// linking a missing table into the shared kernel half (`map`). Leaves at
+/// distinct VAs need no lock; user-half tables use the per-AS PT lock.
+static KERNEL_PT_WRITE: Spinlock<(), PageTable> = Spinlock::new(());
 
 
 /// Set the kernel HHDM offset for `MmuOps` walks. Idempotent only
@@ -186,39 +196,23 @@ impl MmuOps for X86Mmu {
         };
         kassert!(va.0 % page_bytes == 0, "MmuOps::map va not aligned to page size");
         kassert!(pa.0 % page_bytes == 0, "MmuOps::map pa not aligned to page size");
-        // SAFETY: caller asserts MmuOps::map preconditions; HHDM
-        // covers page-table memory; frame allocator returns kernel-
-        // owned frames; the leaf packer encodes a leaf bit pattern
-        // appropriate to `size`.
-        // SAFETY: caller asserts MmuOps::map preconditions.
-        let r = unsafe {
-            pt_walker::map_at_level::<PtWalkerX86, _>(va.0, leaf_level, leaf, hhdm,
-                || alloc_frame(PtWalkerX86::read_pt_base(va.0)))
-        };
+        // SAFETY: privileged read of the active root selected for `va`.
+        let root = unsafe { PtWalkerX86::read_pt_base(va.0) };
+        // Linux kernel-table population: the spare is allocated outside the
+        // lock; the walk rechecks and publishes under it. Every root shares the
+        // kernel half's lower tables, so two CPUs mapping fresh kernel VAs in
+        // one region would otherwise both link a table and lose the first.
+        let r = hal::table_frames::with_spare(root, |spare| {
+            let _pt = (va.0 >= KERNEL_HALF_BASE).then(|| KERNEL_PT_WRITE.lock_irqsave::<crate::X86IrqGate>());
+            // SAFETY: caller asserts MmuOps::map preconditions; HHDM covers
+            // page-table memory; kernel-half population is serialized by
+            // KERNEL_PT_WRITE and user-half by the caller's per-AS PT lock.
+            unsafe { pt_walker::install_leaf_with_spare::<PtWalkerX86>(root, va.0, leaf_level, leaf, hhdm, spare) }
+        });
+        // A different present frame displaced at `va` (COW copy,
+        // MAP_FIXED-over-existing) is returned so the mm layer can `dec_ref` it.
         let displaced = match r {
-            // Slot was empty, or already held the SAME pa (a pure permission
-            // rewrite: fork W-strip / shmem RO→RW). No frame displaced.
-            Ok(()) => None,
-            // F157-A1: a DIFFERENT present frame occupies the slot (COW copy,
-            // MAP_FIXED-over-existing, demand-fault over a stale leaf). Tear
-            // the old leaf down, capture its PA so the mm layer can `dec_ref`
-            // the displaced frame, then install the new one. Previously this
-            // arm silently dropped the old PA → refcount > live-PTE count →
-            // leak/free-while-mapped aliasing (the RANK-1 boot corruption).
-            Err(pt_walker::WalkErr::AlreadyMapped) => {
-                // SAFETY: same-VA unmap-then-map sequence; PT lock per the
-                // outer caller; no concurrent reader on UP single-CPU.
-                let old = unsafe { pt_walker::unmap_at_va::<PtWalkerX86>(va.0, hhdm) };
-                // SAFETY: re-install over the now-empty slot; preconditions as above.
-                let r2 = unsafe {
-                    pt_walker::map_at_level::<PtWalkerX86, _>(
-                        va.0, leaf_level, leaf, hhdm,
-                        || alloc_frame(PtWalkerX86::read_pt_base(va.0)),
-                    )
-                };
-                kassert!(r2.is_ok(), "MmuOps::map remap-after-unmap failed");
-                old.map(|(old_leaf, _lvl)| Pa(old_leaf & PtWalkerX86::PHYS_MASK))
-            }
+            Ok(old) => old.map(|raw| Pa(raw & PtWalkerX86::PHYS_MASK)),
             Err(_) => {
                 kassert!(false, "MmuOps::map walker failure");
                 None

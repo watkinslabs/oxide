@@ -8,12 +8,6 @@ const TEST_LEAF_PA: u64 = 0x4000;
 const TEST_BLOCK_PA: u64 = 2 << 20;
 
 #[test]
-fn map_err_distinct() {
-    assert_ne!(MapErr::AllocFailed, MapErr::HitHugePage);
-    assert_ne!(MapErr::HitHugePage, MapErr::AlreadyMapped);
-}
-
-#[test]
 fn host_walker_pack_unpack_roundtrip() {
     let pa = 0xdead_b000_u64;
     let leaf = PtWalkerX86::pack_device_leaf(pa);

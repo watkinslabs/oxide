@@ -140,7 +140,7 @@ pub unsafe fn install_swap_4k_at_root<W: PtWalker, F: FnMut() -> Option<u64>>(
 }
 
 /// Install a Device-attr 4 KiB leaf `va → pa` in the active 4-level
-/// page-table tree. Walks via HHDM, allocating intermediate tables
+/// page-table tree (hosted walker fixture). Walks via HHDM, allocating intermediate tables
 /// from `alloc_pa` as needed; zero-initializes new tables before
 /// linking so partial walks behave as "not present".
 ///
@@ -155,6 +155,7 @@ pub unsafe fn install_swap_4k_at_root<W: PtWalker, F: FnMut() -> Option<u64>>(
 /// CPU, IRQ-off context (no concurrent walkers).
 /// # C: O(walk depth) = O(4)
 /// # Ctx: pre-init, IRQ-off, single-CPU
+#[cfg(test)]
 pub unsafe fn map_device_4k<W: PtWalker, F: FnMut() -> Option<u64>>(
     va: u64,
     pa: u64,
@@ -187,81 +188,15 @@ pub unsafe fn map_device_4k<W: PtWalker, F: FnMut() -> Option<u64>>(
     Ok(())
 }
 
-/// Install a 4 KiB leaf with arch-neutral flags `va → pa`. Mirrors
-/// `map_device_4k`'s walk discipline; the only difference is the
-/// leaf bit pattern comes from `W::pack_4k_leaf(pa, flags)` rather
-/// than the hardcoded device-attr packer. Used by `MmuOps::map`
-/// per `20§5`/`21§5`.
-///
-/// # SAFETY: same contract as `map_device_4k`.
-/// # C: O(walk depth) = O(4)
-/// # Ctx: pre-init or under PT lock; single-CPU walker.
-pub unsafe fn map_4k<W: PtWalker, F: FnMut() -> Option<u64>>(
-    va: u64,
-    pa: u64,
-    flags: crate::PageFlags,
-    hhdm_offset: u64,
-    mut alloc_pa: F,
-) -> Result<(), WalkErr> {
-    // SAFETY: privileged read; legal in kernel mode.
-    let l0_pa = unsafe { W::read_pt_base(va) };
-
-    let i_l0 = ((va >> L0_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l1 = ((va >> L1_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l2 = ((va >> L2_SHIFT) & TABLE_IDX_MASK) as usize;
-    let i_l3 = ((va >> L3_SHIFT) & TABLE_IDX_MASK) as usize;
-
-    // SAFETY: per fn contract; mirrors `map_device_4k`'s body.
-    unsafe {
-        let l1_pa = walk_or_alloc::<W, _>(l0_pa, i_l0, hhdm_offset, &mut alloc_pa)?;
-        let l2_pa = walk_or_alloc::<W, _>(l1_pa, i_l1, hhdm_offset, &mut alloc_pa)?;
-        let l3_pa = walk_or_alloc::<W, _>(l2_pa, i_l2, hhdm_offset, &mut alloc_pa)?;
-        let l3_va = (hhdm_offset.wrapping_add(l3_pa)) as *mut u64;
-        let slot = l3_va.add(i_l3);
-        let cur = ptr::read_volatile(slot);
-        if W::is_valid(cur) && (cur & W::PHYS_MASK) != (pa & W::PHYS_MASK) {
-            return Err(WalkErr::AlreadyMapped);
-        }
-        ptr::write_volatile(slot, W::pack_4k_leaf(pa, flags));
-        W::flush_va(va);
-    }
-    Ok(())
-}
-
-/// Install a leaf at the requested level — `1` = 1 GiB block (L1),
-/// `2` = 2 MiB block (L2), `3` = 4 KiB page (L3). The walker
-/// descends to the parent of `leaf_level`, allocating intermediate
-/// tables as it goes, then writes `leaf` at the parent table's
-/// index for `va`.
-///
-/// `va` and the embedded `pa` in `leaf` must be aligned to the
-/// page size implied by `leaf_level` (caller satisfies; checked by
-/// the `MmuOps::map` wrapper via `kassert!`).
-///
-/// # SAFETY: same contract as `map_4k`.
-/// # C: O(leaf_level) — at most 4
-/// # Ctx: pre-init or under PT lock; single-CPU walker.
-pub unsafe fn map_at_level<W: PtWalker, F: FnMut() -> Option<u64>>(
-    va: u64,
-    leaf_level: u8,
-    leaf: u64,
-    hhdm_offset: u64,
-    mut alloc_pa: F,
-) -> Result<(), WalkErr> {
-    // SAFETY: privileged read; legal in kernel mode.
-    let root_pa = unsafe { W::read_pt_base(va) };
-    // SAFETY: delegated; root_pa is the active root.
-    unsafe { map_at_level_with_root::<W, _>(root_pa, va, leaf_level, leaf, hhdm_offset, &mut alloc_pa) }
-}
-
-/// Like `map_at_level` but installs into the tree rooted at
-/// `root_pa` instead of reading from the active CR3 / TTBR0.
+/// Install a leaf at `leaf_level` (`1` = 1 GiB block, `2` = 2 MiB block,
+/// `3` = 4 KiB page) into the tree rooted at `root_pa`, allocating missing
+/// intermediate tables from `alloc_pa`.
 /// Used by `AddressSpace::fork` per docs/11§7 to populate child
 /// page tables without temporarily activating them.
 ///
-/// # SAFETY: caller asserts (a) `root_pa` is a valid kernel-owned
-/// PT root, (b) other map_at_level preconditions per the
-/// active-root form. Single-CPU walker; per-AS PT lock held.
+/// # SAFETY: caller asserts `root_pa` is a valid kernel-owned PT root,
+/// `hhdm_offset` covers its tables, and it holds the lock serializing
+/// population of `root_pa` (per-AS PT lock, or the kernel PT lock).
 /// # C: O(leaf_level)
 pub unsafe fn map_at_level_with_root<W: PtWalker, F: FnMut() -> Option<u64>>(
     root_pa: u64,
@@ -302,14 +237,14 @@ pub unsafe fn map_at_level_with_root<W: PtWalker, F: FnMut() -> Option<u64>>(
 /// If empty, allocate + zero-init + link a fresh child table and
 /// return its PA. If present and a non-bottom-level leaf, error.
 ///
-/// # SAFETY: see `map_device_4k`.
+/// # SAFETY: caller holds the lock serializing population of this table.
 unsafe fn walk_or_alloc<W: PtWalker, F: FnMut() -> Option<u64>>(
     parent_pa: u64,
     idx: usize,
     hhdm_offset: u64,
     alloc_pa: &mut F,
 ) -> Result<u64, WalkErr> {
-    // SAFETY: parent_pa references a 4 KiB-aligned table page; HHDM maps it into kernel VA; single-CPU/IRQs-off per `map_device_4k`'s contract.
+    // SAFETY: parent_pa references a 4 KiB-aligned table page; HHDM maps it into kernel VA; the caller's page-table lock excludes concurrent population.
     unsafe {
         let parent_va = (hhdm_offset.wrapping_add(parent_pa)) as *mut u64;
         let slot = parent_va.add(idx);

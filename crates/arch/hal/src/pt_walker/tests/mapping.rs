@@ -109,7 +109,7 @@ use super::harness::*;
         let pa = 0x0000_0000_dee0_0000_u64;             // 2 MiB-aligned
         let leaf = HostWalker::pack_block_leaf(pa, crate::PageFlags::READ | crate::PageFlags::WRITE);
         // SAFETY: hosted test; synthetic root + boxed children owned by this scope.
-        let r = unsafe { map_at_level::<HostWalker, _>(va, 2, leaf, 0, &mut alloc) };
+        let r = unsafe { map_at_level_with_root::<HostWalker, _>(HostWalker::read_pt_base(va), va, 2, leaf, 0, &mut alloc) };
         assert_eq!(r, Ok(()));
         assert_eq!(allocated, 2, "L1 + L2 tables allocated; L3 skipped");
         let i_l0 = ((va >> L0_SHIFT) & TABLE_IDX_MASK) as usize;
@@ -143,7 +143,7 @@ use super::harness::*;
         let pa = 0x0000_0000_4000_0000_u64;             // 1 GiB-aligned
         let leaf = HostWalker::pack_block_leaf(pa, crate::PageFlags::READ);
         // SAFETY: hosted test; synthetic root + boxed children owned by this scope.
-        let r = unsafe { map_at_level::<HostWalker, _>(va, 1, leaf, 0, &mut alloc) };
+        let r = unsafe { map_at_level_with_root::<HostWalker, _>(HostWalker::read_pt_base(va), va, 1, leaf, 0, &mut alloc) };
         assert_eq!(r, Ok(()));
         assert_eq!(allocated, 1, "L1 table allocated; L2/L3 skipped");
     }
@@ -162,7 +162,7 @@ use super::harness::*;
         let pa = 0x0000_0000_dee0_0000_u64;
         let leaf = HostWalker::pack_block_leaf(pa, crate::PageFlags::READ | crate::PageFlags::WRITE);
         // SAFETY: hosted test; SERIAL mutex serializes the FAKE_ROOT static accessed by HostWalker.
-        let r = unsafe { map_at_level::<HostWalker, _>(va, 2, leaf, 0, &mut alloc) };
+        let r = unsafe { map_at_level_with_root::<HostWalker, _>(HostWalker::read_pt_base(va), va, 2, leaf, 0, &mut alloc) };
         assert_eq!(r, Ok(()));
 
         // Pick an in-block offset whose only set bits are below the
@@ -193,7 +193,7 @@ use super::harness::*;
         let pa = 0x0000_0000_dee0_0000_u64;
         let leaf = HostWalker::pack_block_leaf(pa, crate::PageFlags::READ);
         // SAFETY: hosted test; SERIAL mutex serializes the FAKE_ROOT static accessed by HostWalker.
-        let _ = unsafe { map_at_level::<HostWalker, _>(va, 2, leaf, 0, &mut alloc) };
+        let _ = unsafe { map_at_level_with_root::<HostWalker, _>(HostWalker::read_pt_base(va), va, 2, leaf, 0, &mut alloc) };
 
         // SAFETY: hosted test; SERIAL mutex serializes the FAKE_ROOT static accessed by HostWalker.
         let u = unsafe { unmap_at_va::<HostWalker>(va, 0) };
