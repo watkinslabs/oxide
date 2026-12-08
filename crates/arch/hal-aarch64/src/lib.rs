@@ -317,7 +317,8 @@ pub fn set_cntfrq_khz(freq: u32) {
 pub fn cntfrq_khz() -> u32 { CNTFRQ_KHZ.load(Ordering::Relaxed) }
 
 /// Read CNTVCT_EL0 — virtual count register, monotonic since reset.
-fn read_cntvct() -> u64 {
+/// # C: O(1)
+pub fn read_cntvct() -> u64 {
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
     {
         let v: u64;
@@ -350,36 +351,6 @@ impl TimerOps for ArmTimerOps {
         let khz = CNTFRQ_KHZ.load(Ordering::Relaxed);
         if khz == 0 { return Nanos(0); }
         Nanos(hal::time::counter_ns(read_cntvct(), khz))
-    }
-
-    /// # SAFETY: writes `CNTV_CVAL_EL0` (compare value); caller owns
-    /// `CNTV_CTL_EL0.ENABLE` per `23§4`.
-    /// # C: O(1)
-    unsafe fn set_oneshot(deadline_ns: Nanos) -> bool {
-        let khz = CNTFRQ_KHZ.load(Ordering::Relaxed);
-        if khz == 0 { return false; }
-        #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-        {
-        // CNTV_CVAL is an absolute counter compare, while the API receives
-        // CLOCK_MONOTONIC absolute time. Convert the remaining interval and
-        // add it to the current counter, as Linux's clockevent layer does.
-        let delta_ns = deadline_ns.0.saturating_sub(Self::monotonic_ns().0);
-        let cycles = ((delta_ns as u128).saturating_mul(khz as u128)
-            / 1_000_000).min(u64::MAX as u128) as u64;
-        let target = read_cntvct().saturating_add(cycles.max(1));
-        crate::timer::set_period(0);
-        // SAFETY: this PE owns CNTV_CVAL/CTL and its virtual timer PPI is enabled.
-        unsafe {
-            core::arch::asm!("msr cntv_cval_el0, {v:x}", v = in(reg) target,
-                options(nomem, nostack, preserves_flags));
-            let enabled: u64 = 1;
-            core::arch::asm!("msr cntv_ctl_el0, {v:x}", v = in(reg) enabled,
-                options(nomem, nostack, preserves_flags));
-        }
-        true
-        }
-        #[cfg(not(all(target_arch = "aarch64", target_os = "oxide-kernel")))]
-        { let _ = deadline_ns; true }
     }
 
     /// # C: O(1)

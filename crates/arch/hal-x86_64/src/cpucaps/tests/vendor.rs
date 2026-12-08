@@ -17,6 +17,7 @@ impl Probe for Msrs {
     fn wrmsr(&mut self, r: u32, _: u64) -> bool { self.0.iter().any(|(k, _)| *k == r) }
     fn cpuid(&mut self, _: u32, _: u32) -> (u32, u32, u32, u32) { (0, 0, 0, 0) }
     fn null_seg_clears_base(&mut self) -> bool { false }
+    fn set_misc_shadow(&mut self, _: u64) {}
 }
 
 fn cpu(vendor_id: &[u8; 12], family: u32, model: u32, feats: &[Feature]) -> CpuCaps {

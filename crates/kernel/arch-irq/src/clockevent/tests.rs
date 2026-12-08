@@ -1,3 +1,4 @@
+extern crate std;
 use super::choose::*;
 
 #[test]
@@ -53,4 +54,51 @@ fn oneshot_counts_scale_and_clamp() {
     assert_eq!(delta_count(1_000, period), 62);
     assert_eq!(delta_count(0, period), MIN_DELTA);
     assert_eq!(delta_count(u64::MAX, period), MAX_DELTA);
+}
+
+#[test]
+fn deadline_cycles_follow_the_device_rate_and_minimum() {
+    // 3 GHz TSC: 1 ms is 3,000,000 cycles, a multiple of the divisor.
+    assert_eq!(deadline_cycles(1_000_000, 3_000_000), 3_000_000);
+    // Below the device minimum the deadline is MIN_DELTA ticks away.
+    assert_eq!(deadline_cycles(0, 3_000_000), MIN_DELTA as u64 * TSC_DIVISOR);
+    assert_eq!(deadline_cycles(10, 3_000_000), MIN_DELTA as u64 * TSC_DIVISOR);
+    // Saturates rather than wrapping the TSC add.
+    assert_eq!(deadline_cycles(u64::MAX, u32::MAX), (u64::MAX / TSC_DIVISOR) * TSC_DIVISOR);
+    // Generic timer: 25 MHz counter, 1 ms = 25,000 ticks.
+    assert_eq!(ns_to_ticks(1_000_000, 25_000_000, MIN_DELTA as u64, u64::MAX), 25_000);
+}
+
+/// Every `.rs` file under `dir`, skipping test trees.
+fn sources(dir: &std::path::Path, out: &mut std::vec::Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() { if p.file_name().is_some_and(|n| n != "tests" && n != "target") { sources(&p, out); } }
+        else if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "tests.rs") { out.push(p); }
+    }
+}
+
+/// Files under `crates/` with a line containing every needle, relative to `crates/`.
+fn files_naming(needles: &[&str]) -> std::vec::Vec<std::string::String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut all = std::vec::Vec::new();
+    for sub in ["arch", "kernel", "drivers", "shared"] { sources(&root.join(sub), &mut all); }
+    let mut hits: std::vec::Vec<_> = all.iter()
+        .filter(|p| std::fs::read_to_string(p).is_ok_and(|s| s.lines().any(|l| needles.iter().all(|n| l.contains(n)))))
+        .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned()).collect();
+    hits.sort();
+    hits
+}
+
+#[test]
+fn clockevent_devices_are_the_only_deadline_writers() {
+    // The TSC-deadline MSR: numbered once in the MSR table, written only by
+    // the LAPIC device (arm + shutdown).
+    assert_eq!(files_naming(&["const IA32_TSC_DEADLINE"]), ["arch/hal-x86_64/src/msr.rs"]);
+    assert_eq!(files_naming(&["wrmsr", "TSC_DEADLINE"]), ["kernel/arch-irq/src/lapic/timer.rs"]);
+    // The generic-timer compare: one register accessor the aarch64
+    // clockevent arm calls.
+    assert_eq!(files_naming(&["cntv_cval_el0"]), ["arch/hal-aarch64/src/timer.rs"]);
+    // No HAL timer trait method arms a device.
+    assert!(files_naming(&["fn set_oneshot"]).is_empty());
 }

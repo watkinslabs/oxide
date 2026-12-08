@@ -73,7 +73,7 @@ unsafe fn prepare_boot_info() -> &'static boot_info::BootInfo {
     // SAFETY: single-CPU boot, IRQs masked; GDT in place so STAR's kernel CS=0x10 / SS=0x18 selectors are valid; sets IA32_LSTAR to oxide_syscall_entry, EFER.SCE=1, FMASK clears IF/DF/AC on entry. User-side `syscall` becomes legal but no user task exists pre-userspace_smoke.
     unsafe { hal_x86_64::install_syscall_msrs(); }
     // SAFETY: single-CPU boot; CR0/CR4 writes legal at CPL=0; enables CR0.MP + clears CR0.EM + sets CR4.OSFXSR/OSXMMEXCPT so user-mode SSE/SSE2 instructions execute (musl libc startup uses SSE2 movq/punpcklqdq).
-    unsafe { hal_x86_64::enable_cpu_features(true); }
+    unsafe { hal_x86_64::enable_cpu_features(true, 0); }
     // Linux `pat_cpu_init`: install the same cache-mode table before any
     // driver or user VMA can publish a write-combining leaf. Unsupported
     // hardware retains the architectural table and WC safely falls back to

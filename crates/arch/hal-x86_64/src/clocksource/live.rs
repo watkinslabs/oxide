@@ -1,7 +1,8 @@
 // The live clocksource set: registration, current selection, the monotonic
 // read every `X86TimerOps::monotonic_ns` caller goes through, the
 // accumulation that keeps a narrow counter from wrapping between reads, and
-// the watchdog run from the timekeeping tick (`20§12`).
+// the watchdog (frequency + inter-CPU skew) run from the timekeeping tick
+// (`20§12`).
 //
 // The current source and its base are published through a two-copy latch:
 // a reader picks the copy the sequence count names and retries only if the
@@ -153,14 +154,15 @@ pub fn mark_tsc_unstable(reason: &'static [u8]) {
 /// # C: O(1)
 pub fn resume() { WD_RESET.store(true, Release); }
 
-/// Timekeeping tick, timekeeper CPU: watchdog, re-selection, and an
+/// Timekeeping tick, timekeeper CPU: watchdog (frequency, then skew
+/// against the next CPU in `online` via `kick`), re-selection, and an
 /// accumulation step that keeps a narrow counter's delta in range.
-/// # C: O(FREQ_RETRIES)
+/// # C: O(FREQ_RETRIES) + one bounded skew handshake
 /// # Ctx: timer IRQ, IRQs masked
-pub fn tick(now_ns: u64) {
+pub fn tick(now_ns: u64, online: &[u64], kick: &mut dyn FnMut(u32) -> bool) {
     if now_ns >= WD_NEXT_NS.load(Relaxed) {
         WD_NEXT_NS.store(now_ns + watchdog::INTERVAL_NS, Relaxed);
-        run_watchdog();
+        run_watchdog(online, kick);
     }
     select();
     let cs = current();
@@ -175,7 +177,7 @@ pub fn tick(now_ns: u64) {
     release_writer();
 }
 
-fn run_watchdog() {
+fn run_watchdog(online: &[u64], kick: &mut dyn FnMut(u32) -> bool) {
     let all = descs();
     let (Some(cs), Some(wd_cs)) = (all[Cs::Tsc as usize], rating::watchdog(&all)) else { return };
     if !cs.must_verify || is_unstable(Cs::Tsc) || wd_cs == Cs::Tsc { return; }
@@ -190,6 +192,16 @@ fn run_watchdog() {
         klog::write_raw(b" interval ns="); klog::write_dec_u64(wd_ns);
         klog::write_raw(b" tsc interval ns="); klog::write_dec_u64(cs_ns);
         klog::write_raw(b"\n");
+        mark_tsc_unstable(b"clocksource watchdog");
+        return;
+    }
+    if r != WdResult::Success { return; }
+    let me = <crate::X86CpuOps as hal::CpuOps>::current_cpu();
+    if let Some((cpu, watchdog::SKEW_SKEWED, ts)) = super::smp::skew_round(me, online, kick) {
+        klog::write_raw(b"clocksource: Marking clocksource tsc unstable due to inter CPU skew\nclocksource: CPU");
+        klog::write_dec_u64(me as u64); klog::write_raw(b" "); klog::write_dec_u64(ts[0]);
+        klog::write_raw(b" CPU"); klog::write_dec_u64(cpu as u64); klog::write_raw(b" "); klog::write_dec_u64(ts[1]);
+        klog::write_raw(b" (cycles)\n");
         mark_tsc_unstable(b"clocksource watchdog");
     }
 }

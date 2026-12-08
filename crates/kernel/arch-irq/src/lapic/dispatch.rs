@@ -148,7 +148,9 @@ unsafe extern "C" fn oxide_irq_dispatch(regs: *mut hal_x86_64::PtRegs) {
             if crate::tick::is_timekeeper() {
                 // Clocksource upkeep (`20§12`): watchdog, re-selection after a
                 // demotion, narrow-counter accumulation.
-                hal_x86_64::clocksource::tick(hal_x86_64::clocksource::monotonic_ns());
+                hal_x86_64::clocksource::tick(hal_x86_64::clocksource::monotonic_ns(),
+                    ::cpu::smp::online_cpumask().as_words(),
+                    &mut |c| crate::call_fn::call_single_async(c, hal::smp_call::CallKind::TscSkew, 0));
                 // SAFETY: timer ISR ctx with IRQs masked; BSP-owned timer hook.
                 unsafe { crate::tick_poll(from_user); }
                 // Global wall-timer queue: one CPU only. Running it on every

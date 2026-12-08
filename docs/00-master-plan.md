@@ -41,7 +41,7 @@ pub trait MmuOps {
   fn flush_tlb_va(va); fn flush_tlb_all();
 }
 pub trait IrqOps   { /* mask/unmask/eoi/send_ipi; `22§6` */ }
-pub trait TimerOps { /* monotonic_ns, set_oneshot; `23§6` */ }
+pub trait TimerOps { /* monotonic_ns, freq_khz; clockevent programming belongs to the tick device, `20§12.3` */ }
 pub trait Context  {
   unsafe fn switch(prev:*mut Self, next:*const Self);   // `14`
   fn new_kernel(stack_top:*mut u8, entry:extern "C" fn(usize)->!, arg:usize) -> Self;

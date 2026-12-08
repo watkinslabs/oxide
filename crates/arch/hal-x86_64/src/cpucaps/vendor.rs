@@ -5,7 +5,7 @@
 use super::decode::CpuCaps;
 use super::feature::*;
 use super::probe::Probe;
-use super::{amd, hygon, intel};
+use super::{amd, centaur, hygon, intel, zhaoxin};
 
 /// CPUID.8000_0007h EDX bit 8: TSC runs at a constant rate in every P/C-state.
 pub const POWER_INVARIANT_TSC: u32 = 1 << 8;
@@ -34,15 +34,25 @@ pub fn early_init_tsc(c: &mut CpuCaps) {
     if c.id.x86_power & POWER_INVARIANT_TSC != 0 { c.set(CONSTANT_TSC); c.set(NONSTOP_TSC); }
 }
 
-fn early_tsc_only(c: &mut CpuCaps, _: &mut dyn Probe) { early_init_tsc(c); }
+/// Architectural performance-monitoring leaf: EAX[7:0] version, EAX[15:8]
+/// general counters.
+const CPUID_LEAF_PERFMON: u32 = 0x0a;
+
+/// `ARCH_PERFMON` when leaf 0Ah reports a version and more than one general
+/// counter (Intel, Centaur, Zhaoxin init). # C: O(1)
+pub fn init_arch_perfmon(c: &mut CpuCaps, p: &mut dyn Probe) {
+    if c.id.max_basic < CPUID_LEAF_PERFMON { return; }
+    let eax = p.cpuid(CPUID_LEAF_PERFMON, 0).0;
+    if eax & 0xff != 0 && (eax >> 8) & 0xff > 1 { c.set(ARCH_PERFMON); }
+}
 
 /// Supported vendors.
 pub static CPU_DEVS: &[CpuDev] = &[
     CpuDev { vendor: Vendor::Intel, ident: &[b"GenuineIntel"], early_init: intel::early, bsp_init: nop_bsp, init: intel::init },
     CpuDev { vendor: Vendor::Amd, ident: &[b"AuthenticAMD", b"AMDisbetter!"], early_init: amd::early, bsp_init: amd::bsp_init, init: amd::init },
     CpuDev { vendor: Vendor::Hygon, ident: &[b"HygonGenuine"], early_init: hygon::early, bsp_init: nop_bsp, init: nop_init },
-    CpuDev { vendor: Vendor::Zhaoxin, ident: &[b"  Shanghai  "], early_init: early_tsc_only, bsp_init: nop_bsp, init: nop_init },
-    CpuDev { vendor: Vendor::Centaur, ident: &[b"CentaurHauls"], early_init: early_tsc_only, bsp_init: nop_bsp, init: nop_init },
+    CpuDev { vendor: Vendor::Zhaoxin, ident: &[b"  Shanghai  "], early_init: zhaoxin::early, bsp_init: nop_bsp, init: zhaoxin::init },
+    CpuDev { vendor: Vendor::Centaur, ident: &[b"CentaurHauls"], early_init: centaur::early, bsp_init: nop_bsp, init: centaur::init },
 ];
 
 /// Unrecognised vendor: no hooks.

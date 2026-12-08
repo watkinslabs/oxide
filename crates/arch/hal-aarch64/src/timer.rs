@@ -190,6 +190,23 @@ pub unsafe fn timer_periodic(period: u32) {
     }
 }
 
+/// Arm this PE's virtual timer `ticks` counter ticks from now: one-shot
+/// (period cleared), compare = CNTVCT + `ticks`, ENABLE=1, IMASK=0.
+/// # SAFETY: caller runs on this PE and owns its virtual timer; INTID 27 is
+/// enabled.
+/// # C: O(1)
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+pub unsafe fn set_next_event(ticks: u64) {
+    set_period(0);
+    let cval = crate::read_cntvct().wrapping_add(ticks);
+    // SAFETY: per fn contract — this PE's CNTV_CVAL/CTL; sysreg writes legal at EL1, no memory effect.
+    unsafe {
+        core::arch::asm!("msr cntv_cval_el0, {v:x}", v = in(reg) cval, options(nomem, nostack, preserves_flags));
+        let on: u64 = 0b01;
+        core::arch::asm!("msr cntv_ctl_el0, {c}", c = in(reg) on, options(nomem, nostack, preserves_flags));
+    }
+}
+
 /// Disarm this PE's virtual timer before CPU hotplug power-down. # C: O(1)
 /// # SAFETY: caller runs on this PE with IRQs masked and owns its timer state.
 #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]

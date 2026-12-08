@@ -17,6 +17,7 @@ use alloc::boxed::Box;
 
 use boot_info::BootInfo;
 mod hotplug;
+mod tsc_sync;
 pub use hotplug::{disable_secondary_cpus, enable_secondary_cpus};
 
 /// Per-AP context the boot CPU publishes in the trampoline data block.
@@ -125,7 +126,7 @@ unsafe fn ap_main_x86(percpu_base: u64, logical_cpu_id: u32) -> ! {
     // _start_rust right after install_syscall_msrs; the AP must match.
     // SAFETY: AP at CPL=0, long mode; privileged CR0/CR4 writes legal; this AP
     // is the sole writer of its own CR0/CR4 (the regs are per-CPU).
-    unsafe { hal_x86_64::enable_cpu_features(false); }
+    unsafe { hal_x86_64::enable_cpu_features(false, logical_cpu_id); }
     ap_stage(logical_cpu_id, AP_STAGE_SSE);
 
     // PAT is per-CPU. Install the BSP's Linux-compatible table before this AP
@@ -224,6 +225,7 @@ unsafe fn ap_main_x86(percpu_base: u64, logical_cpu_id: u32) -> ! {
         // shootdown sender targets it (and waits for its ACK). Set AFTER the
         // LAPIC + IDT are live so the AP can actually service a shootdown IPI.
         // This AP is the sole writer for its own online bit.
+        tsc_sync::target(logical_cpu_id);
         ::cpu::smp::mark_online(logical_cpu_id as u32);
         ap_stage(logical_cpu_id, AP_STAGE_ONLINE);
         // 6. Enter the idle→schedule loop with IRQs on (sti) — replaces the
@@ -466,15 +468,7 @@ pub unsafe fn bring_up_aps_x86(_info: &BootInfo) -> usize {
             continue;
         }
         // Wait (bounded) for the AP to increment the online count.
-        let mut spins = 0u32;
-        while ::cpu::smp::online_count() == before && spins < hotplug::AP_ONLINE_SPINS {
-            spins = spins.wrapping_add(1);
-            // SAFETY: pause is a microarch hint, no side effects.
-            unsafe { core::arch::asm!("pause", options(nomem, nostack, preserves_flags)); }
-        }
-        if ::cpu::smp::online_count() > before {
-            started += 1;
-        }
+        if hotplug::wait_online(|| ::cpu::smp::online_count() > before) { started += 1; }
         // Always report where this AP got to. An AP that never reaches
         // `AP_STAGE_ONLINE` is invisible in `aps_started` alone, and the AP
         // cannot log for itself before its IDT + GS base exist.

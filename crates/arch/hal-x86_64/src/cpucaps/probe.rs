@@ -13,6 +13,9 @@ pub trait Probe {
     fn cpuid(&mut self, leaf: u32, sub: u32) -> (u32, u32, u32, u32);
     /// Does loading the null selector into FS clear the FS base? # C: O(1)
     fn null_seg_clears_base(&mut self) -> bool;
+    /// Install this CPU's `MISC_FEATURES_ENABLES` software copy (Intel
+    /// init); the CPUID-fault toggle edits it afterwards. # C: O(1)
+    fn set_misc_shadow(&mut self, v: u64);
 }
 
 /// Read-modify-write one MSR bit through the fault-tolerant accessors:

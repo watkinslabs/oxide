@@ -6,6 +6,7 @@ extern crate std;
 mod freq;
 mod watchdog;
 mod live;
+mod sync;
 
 /// Serializes tests that touch the process-global TSC rate and live set.
 pub(crate) static TIME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

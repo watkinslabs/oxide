@@ -78,6 +78,8 @@ pub fn init_tsc_clocksource(packages: u32) {
         tsc_adjust: cpucaps::has(f::TSC_ADJUST), reliable: cpucaps::has(f::TSC_RELIABLE),
         intel: cpucaps::ident().vendor == cpucaps::Vendor::Intel, packages,
     };
+    super::smp::adjust_boot(<crate::X86CpuOps as hal::CpuOps>::current_cpu());
+    super::smp::set_unsynchronized(rating::tsc_unsynchronized(t));
     if rating::tsc_unsynchronized(t) { live::mark_tsc_unstable(b"TSCs unsynchronized"); }
     live::register_tsc(rating::tsc_must_verify(t));
     live::select();
@@ -129,7 +131,7 @@ pub unsafe fn init_acpi_pm(port: u16) -> bool {
     if !verify::pm_consistent(read, delay_us) {
         klog::write_raw(b"acpi_pm: PM-Timer failed consistency check; disabled\n"); return false;
     }
-    // SAFETY: per fn contract.
+    // SAFETY: per fn contract — `port` is the FADT PM timer block.
     unsafe { live::register_acpi_pm(port); }
     true
 }

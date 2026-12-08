@@ -266,13 +266,17 @@ pub fn mmio_barrier() {
 /// HAL is wired up.
 pub struct X86CpuOps;
 
+/// `AT_HWCAP2` bit 0: ring-3 MONITOR/MWAIT enabled.
+pub const HWCAP2_RING3MWAIT: u64 = 1 << 0;
+
 impl CpuOps for X86CpuOps {
     /// `AT_HWCAP`: the common CPUID.1 EDX capability word (`20§2.3`).
     /// # C: O(1)
     fn cpu_hwcap() -> u64 { crate::cpucaps::words()[crate::cpucaps::feature::W_1_EDX] as u64 }
 
-    /// x86_64 has no second ELF hardware-capability word. # C: O(1)
-    fn cpu_hwcap2() -> u64 { 0 }
+    /// `AT_HWCAP2`: ring-3 MWAIT when enabled; FSGSBASE stays clear
+    /// (`20§2.3`). # C: O(1)
+    fn cpu_hwcap2() -> u64 { if crate::cpucaps::has(crate::cpucaps::feature::RING3MWAIT) { HWCAP2_RING3MWAIT } else { 0 } }
 
     /// # C: O(1)
     fn cpu_min_sigstksz() -> u64 { crate::min_sigstksz() as u64 }

@@ -38,6 +38,7 @@ impl Probe for Fake {
         (0, 0, if hidden { self.ecx1 & !(1 << 30) } else { self.ecx1 }, 0)
     }
     fn null_seg_clears_base(&mut self) -> bool { self.null_clears }
+    fn set_misc_shadow(&mut self, _: u64) {}
 }
 
 fn cpu(vendor: Vendor, family: u32, model: u32, stepping: u32, feats: &[Feature]) -> CpuCaps {
@@ -144,6 +145,7 @@ impl Probe for RevProbe {
         self.0.cpuid(l, s)
     }
     fn null_seg_clears_base(&mut self) -> bool { false }
+    fn set_misc_shadow(&mut self, _: u64) {}
 }
 
 #[test]

@@ -2,19 +2,6 @@ use crate::arch_prctl_abi::cpuid::*;
 use syscall::errno::Errno;
 
 #[test]
-fn cpuid_fault_capability_comes_from_the_platform_info_bit() {
-    // Linux derives `X86_FEATURE_CPUID_FAULT` on an Intel part from
-    // `MSR_PLATFORM_INFO` bit 31 and nothing else.
-    assert!(intel_platform_info_has_cpuid_fault(1u64 << 31));
-    assert!(intel_platform_info_has_cpuid_fault(u64::MAX));
-    assert!(!intel_platform_info_has_cpuid_fault(0));
-    assert!(!intel_platform_info_has_cpuid_fault(!(1u64 << 31)));
-    // A neighbouring bit must not be mistaken for it.
-    assert!(!intel_platform_info_has_cpuid_fault(1u64 << 30));
-    assert!(!intel_platform_info_has_cpuid_fault(1u64 << 32));
-}
-
-#[test]
 fn get_cpuid_mode_reports_per_task_state_not_a_constant() {
     assert_eq!(get_cpuid_mode(false), 1, "cpuid executable -> 1");
     assert_eq!(get_cpuid_mode(true), 0, "cpuid faulting -> 0");
@@ -58,34 +45,6 @@ fn set_then_get_cpuid_round_trips() {
         other => panic!("expected Arm, got {other:?}"),
     }
     assert_eq!(get_cpuid_mode(nocpuid), 1, "after ARCH_SET_CPUID(1)");
-}
-
-#[test]
-fn intel_arming_touches_only_the_cpuid_fault_bit() {
-    // `set_cpuid_faulting` read-modify-writes MSR_MISC_FEATURES_ENABLES; the
-    // neighbouring RING3MWAIT bit must survive both directions.
-    let ring3mwait = 1u64 << 1;
-    assert_eq!(intel_misc_features_with_fault(ring3mwait, true), ring3mwait | 1);
-    assert_eq!(intel_misc_features_with_fault(ring3mwait | 1, false), ring3mwait);
-    assert_eq!(intel_misc_features_with_fault(0, true), 1);
-    assert_eq!(intel_misc_features_with_fault(1, false), 0);
-}
-
-#[test]
-fn amd_arming_uses_hwcr_bit_35() {
-    let other = 1u64 << 18;
-    assert_eq!(amd_hwcr_with_fault(other, true), other | (1 << 35));
-    assert_eq!(amd_hwcr_with_fault(other | (1 << 35), false), other);
-    assert_eq!(MSR_K7_HWCR_CPUID_USER_DIS_BIT, 35);
-}
-
-#[test]
-fn the_msr_numbers_are_the_architectural_ones() {
-    assert_eq!(MSR_PLATFORM_INFO, 0xCE);
-    assert_eq!(MSR_MISC_FEATURES_ENABLES, 0x140);
-    assert_eq!(MSR_K7_HWCR, 0xC001_0015);
-    assert_eq!(MSR_PLATFORM_INFO_CPUID_FAULT_BIT, 31);
-    assert_eq!(MSR_MISC_FEATURES_ENABLES_CPUID_FAULT_BIT, 0);
 }
 
 #[test]

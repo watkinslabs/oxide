@@ -236,15 +236,16 @@ pub unsafe fn enable_sse(is_bsp: bool) {
 ///
 /// `is_bsp` is what makes the follow work: the BSP builds the capability
 /// record (`20§2.2`) and every optional-feature decision reads it; an AP only
-/// enforces the floor and intersects its own CPUID into the record.
+/// enforces the floor and intersects its own CPUID into the record. `cpu` is
+/// this CPU's logical id (its per-CPU base may not be installed yet).
 ///
 /// # SAFETY: privileged CR0/CR4 writes, legal at CPL=0; called once per CPU
 /// before that CPU runs user code, and the control registers are per-CPU.
 /// # C: O(1)
-pub unsafe fn enable_cpu_features(is_bsp: bool) {
+pub unsafe fn enable_cpu_features(is_bsp: bool, cpu: u32) {
     // SAFETY: per fn-level contract — each call is this CPU's own single pre-userspace enablement.
     unsafe {
-        if is_bsp { crate::cpucaps::init_boot(); } else { crate::cpucaps::init_secondary(); }
+        if is_bsp { crate::cpucaps::init_boot(cpu); } else { crate::cpucaps::init_secondary(cpu); }
         enable_sse(is_bsp);
         crate::pkru::setup_pku(is_bsp);
         setup_smep();

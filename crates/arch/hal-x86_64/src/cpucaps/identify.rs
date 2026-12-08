@@ -1,14 +1,15 @@
 // Identification pipeline after CPUID decode + sanitize (`20§2.4`), in the
 // order the vendor ABI fixes: speculation enumeration MSR, vendor early
 // step (microcode), boot-CPU vendor step, bug derivation (boot CPU only),
-// vendor init errata, then the boot-CPU TSC-deadline microcode check.
+// vendor init errata, the boot-CPU TSC-deadline microcode check, then TSX
+// control (boot decides, secondaries apply).
 // Vendor steps run through the `vendor::CpuDev` decode selected.
 // Pure over `Probe`; `live` runs it on every CPU.
 
 use super::decode::CpuCaps;
 use super::feature::*;
 use super::probe::Probe;
-use super::{bugs, intel, sanitize, vendor};
+use super::{bugs, intel, sanitize, tsx, vendor};
 use crate::msr as m;
 
 /// What identification withdrew that the boot log should name.
@@ -33,5 +34,6 @@ pub fn identify(c: &mut CpuCaps, p: &mut dyn Probe, boot: bool, rdrand_force: bo
         w.deadline_min_microcode = super::matching::first(intel::DEADLINE_MICROCODE, &c.id);
         sanitize::clear(c, TSC_DEADLINE_TIMER);
     }
+    if boot { tsx::boot(c, p, tsx::DEFAULT_MODE); } else { tsx::ap(c, p, tsx::state()); }
     w
 }
