@@ -45,6 +45,9 @@ const ICONINFO_HOTSPOT_Y: usize = 8;
 const ICONINFO_MASK: usize = 16;
 const ICONINFO_COLOR: usize = 24;
 
+/// Last error of an icon query whose handle names no cursor or icon object.
+pub(crate) const ERROR_INVALID_CURSOR_HANDLE: u64 = 1402;
+
 /// Frames a fill request may carry, bounding the record read from user space.
 pub(crate) const MAX_FRAMES: usize = 256;
 /// Characters a resource name may carry.
@@ -56,6 +59,13 @@ pub(crate) const fn integer_resource(buffer: u64) -> Option<u16> {
     if buffer > u16::MAX as u64 { return None; }
     Some(buffer as u16)
 }
+
+/// An icon-info query's object: the record, or the last error the failed
+/// query leaves when the handle names no cursor or icon object. A caller
+/// turning that error into an `HRESULT` reads it, so a silent failure reads
+/// as success. # C: O(1)
+#[cfg_attr(not(any(test, target_os = "oxide-kernel")), allow(dead_code))]
+pub(crate) fn icon_info_object<R>(record: Option<R>) -> Result<R, u64> { record.ok_or(ERROR_INVALID_CURSOR_HANDLE) }
 
 /// Encode one `ICONINFO`. # C: O(1)
 pub(crate) fn encode_icon_info(info: IconInfo) -> [u8; ICONINFO_BYTES] {
