@@ -22,6 +22,8 @@ const PAGE_MASK: u32 = 0xfff;
 /// `IMAGE_LOAD_CONFIG_DIRECTORY64.Size` and `.CHPEMetadataPointer`.
 const CFG_SIZE_END: usize = 4;
 const CFG_CHPE_METADATA: usize = 0xc8;
+/// `IMAGE_LOAD_CONFIG_DIRECTORY32.CHPEMetadataPointer`.
+const CFG32_CHPE_METADATA: usize = 0x7c;
 const CFG_BYTES: usize = 0x140;
 const EXPORT_DIRECTORY_BYTES: usize = 40;
 const EXPORT_NAME_FIELD: usize = 12;
@@ -91,7 +93,7 @@ pub fn server_image(image: &Image<'_>, file_size: u64) -> Result<ServerImage, Er
     let signature = raw.get(SIGNATURE_OFFSET..).unwrap_or(&[]);
     let wine_builtin = signature.starts_with(BUILTIN_SIGNATURE) && signature.get(BUILTIN_SIGNATURE.len()) == Some(&0);
     let wine_fakedll = signature.starts_with(FAKEDLL_SIGNATURE) && signature.get(FAKEDLL_SIGNATURE.len()) == Some(&0);
-    let reader = DirReader { raw, sections: &image.sections, align_mask };
+    let reader = DirReader::of(image);
     let dir = |index: usize| image.directories.get(index).copied().filter(|d| d.rva != 0 && d.size != 0);
     let (mut version, mut export_name) = (Vec::new(), Vec::new());
     if wine_builtin || wine_fakedll {
@@ -102,7 +104,10 @@ pub fn server_image(image: &Image<'_>, file_size: u64) -> Result<ServerImage, Er
     let is_hybrid = dir(LOAD_CONFIG_DIRECTORY).and_then(|cfg| reader.load(cfg.rva, cfg.size, CFG_BYTES)).is_some_and(|bytes| {
         if bytes.len() < CFG_SIZE_END { return false; }
         let len = bytes.len().min(u32at(bytes, 0).unwrap_or(0) as usize);
-        bytes.get(..len).and_then(|b| u64at(b, CFG_CHPE_METADATA)).is_some_and(|ptr| ptr != 0)
+        let field = bytes.get(..len);
+        // PE32 carries the 32-bit directory, its pointer a 32-bit word.
+        if image.pe32 { field.and_then(|b| u32at(b, CFG32_CHPE_METADATA)).is_some_and(|ptr| ptr != 0) }
+        else { field.and_then(|b| u64at(b, CFG_CHPE_METADATA)).is_some_and(|ptr| ptr != 0) }
     });
     Ok(ServerImage {
         base: image.image_base, entry_point: image.entry_rva, map_size, alignment: image.section_alignment,
@@ -113,12 +118,16 @@ pub fn server_image(image: &Image<'_>, file_size: u64) -> Result<ServerImage, Er
 }
 
 /// Directory reads through section file extents, as the section's creator reads them.
-struct DirReader<'a> { raw: &'a [u8], sections: &'a [Section], align_mask: u32 }
+pub(crate) struct DirReader<'a> { raw: &'a [u8], sections: &'a [Section], align_mask: u32 }
 
 impl<'a> DirReader<'a> {
+    /// The reader over one parsed image's file bytes. # C: O(1)
+    pub(crate) fn of(image: &'a Image<'a>) -> Self {
+        Self { raw: image.raw, sections: &image.sections, align_mask: image.section_alignment.saturating_sub(1).max(PAGE_MASK) }
+    }
     /// Up to `max` bytes of the `size`-byte directory at `va`, from the first
     /// section whose mapped extent holds it whole. # C: O(N_sections)
-    fn load(&self, va: u32, size: u32, max: usize) -> Option<&'a [u8]> {
+    pub(crate) fn load(&self, va: u32, size: u32, max: usize) -> Option<&'a [u8]> {
         if va == 0 || size == 0 { return None; }
         for sec in self.sections {
             if va < sec.virtual_address { continue; }

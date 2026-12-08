@@ -230,3 +230,21 @@ fn every_staged_executable_maps_as_a_start_image() {
     assert!(count > 0, "no staged executable");
     assert!(failed.is_empty(), "{failed:?}");
 }
+
+/// An AnyCPU IL-only executable (PE32, i386) maps as a start image at its
+/// preferred base and moved away from it: the process start path takes it
+/// as Windows x64 does, its runtime converting the headers in place.
+#[test]
+fn a_pe32_il_only_executable_maps_as_a_start_image() {
+    let blob = pe::fixture::il_only_image(pe::fixture::COMIMAGE_FLAGS_ILONLY);
+    let file = file_of(&blob);
+    let as_ = AddressSpace::new(0x40_000).unwrap();
+    let first = map_start_image(&blob, &as_, &[], Some(&file), None).expect("IL-only start image");
+    assert_eq!(first.base, pe::fixture::IL_ONLY_BASE);
+    assert_eq!(first.entry.as_u64(), pe::fixture::IL_ONLY_BASE + pe::fixture::IL_ONLY_ENTRY_RVA as u64);
+    let bytes = frames::read_view(&as_, UserVirtAddr::new(first.base).unwrap(), 0x4000);
+    assert_eq!(&bytes[..2], b"MZ");
+    assert_eq!(&bytes[pe::fixture::IL_ONLY_ENTRY_RVA as usize..][..2], &[0xff, 0x25]);
+    let moved = map_start_image(&blob, &as_, &[], Some(&file), None).expect("IL-only start image away from its base");
+    assert_ne!(moved.base, first.base);
+}

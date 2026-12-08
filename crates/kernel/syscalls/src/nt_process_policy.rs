@@ -30,8 +30,11 @@ pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 
 /// Whether a PE image names a machine this system has no subsystem for
 /// (there is no 32-bit layer): process creation answers such an image with
-/// `STATUS_INVALID_IMAGE_FORMAT`, the status an image section of it gets.
-/// Anything that is not a PE header is left to the image loader. # C: O(1)
+/// `STATUS_INVALID_IMAGE_FORMAT`. The one exemption is a native-ready image
+/// (PE32 IL-only code without a 32-bit requirement, `pe::image_info`): it
+/// starts as a 64-bit process whose runtime converts its headers and enters
+/// through the managed runtime. Anything that is not a PE header is left to
+/// the image loader. # C: O(N_sections)
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn foreign_machine(blob: &[u8]) -> bool {
     const E_LFANEW: usize = 0x3c;
@@ -39,7 +42,8 @@ pub fn foreign_machine(blob: &[u8]) -> bool {
     let read = |at: usize, len: usize| blob.get(at..at.checked_add(len)?);
     let Some(pe) = read(E_LFANEW, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) else { return false };
     if !blob.starts_with(b"MZ") || read(pe, 4) != Some(PE_SIGNATURE) { return false; }
-    read(pe + 4, 2).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) != IMAGE_FILE_MACHINE_AMD64)
+    let foreign = read(pe + 4, 2).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) != IMAGE_FILE_MACHINE_AMD64);
+    foreign && !pe::parse(blob).and_then(|image| pe::image_information(&image, blob.len() as u64)).is_ok_and(|info| info.native_ready())
 }
 
 /// Validate the process-scoped CLIENT_ID shape used by NtOpenProcess. # C: O(1)
@@ -200,6 +204,23 @@ mod tests {
         let mut truncated = pe_with_machine(IMAGE_FILE_MACHINE_I386);
         truncated.truncate(0x85);
         assert!(!foreign_machine(&truncated));
+    }
+
+    /// The process image record is the image section's own encoding, the
+    /// size the process information class table names.
+    #[test]
+    fn the_process_image_record_is_the_section_record() {
+        assert_eq!(pe::SECTION_IMAGE_INFORMATION_BYTES, crate::nt_info::process_query::IMAGE_INFORMATION_BYTES as usize);
+    }
+
+    /// An AnyCPU IL-only image starts as a 64-bit process; an IL-only image
+    /// that requires 32 bits, or a mixed-mode one, stays foreign.
+    #[test]
+    fn a_native_ready_il_only_image_is_not_foreign() {
+        use pe::fixture::{il_only_image, COMIMAGE_FLAGS_32BITREQUIRED, COMIMAGE_FLAGS_ILONLY};
+        assert!(!foreign_machine(&il_only_image(COMIMAGE_FLAGS_ILONLY)));
+        assert!(foreign_machine(&il_only_image(COMIMAGE_FLAGS_ILONLY | COMIMAGE_FLAGS_32BITREQUIRED)));
+        assert!(foreign_machine(&il_only_image(0)));
     }
 
     #[test]

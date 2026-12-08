@@ -116,6 +116,8 @@ net = { path = "../net", features = ["hosted"] }
 # `sched::live` (runqueue, registry, sched_fork) is kernel-gated; the hosted
 # feature turns it on so `sched_policy`'s decision tests run under cargo test.
 sched = { path = "../sched", features = ["hosted"] }
+# PE image fixtures (`pe::fixture`) for the image-admission decisions.
+pe = { path = "../../shared/pe", features = ["hosted"] }
 
 [features]
 debug-fsync-latency = []  # [EXT4-FSYNC] syscall return diagnostics for filesystem setattr

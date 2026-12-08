@@ -2,7 +2,14 @@ use alloc::{vec, vec::Vec};
 use core::convert::TryInto;
 
 pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
+/// The one 32-bit machine an image section admits: a 64-bit process loads
+/// such an image only as IL-only code (`image_info` ComPlus flags).
+pub const IMAGE_FILE_MACHINE_I386: u16 = 0x014c;
 pub const IMAGE_NT_OPTIONAL_HDR64_MAGIC: u16 = 0x20b;
+pub const IMAGE_NT_OPTIONAL_HDR32_MAGIC: u16 = 0x10b;
+/// Optional-header extent up to the data directories, PE32+ and PE32.
+const OPT_FIXED_64: usize = 112;
+const OPT_FIXED_32: usize = 96;
 pub const IMAGE_DIRECTORY_ENTRY_EXPORT: usize = 0;
 pub const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
 pub const IMAGE_DIRECTORY_ENTRY_EXCEPTION: usize = 3;
@@ -17,6 +24,7 @@ pub const IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT: usize = 13;
 const DELAY_DESCRIPTOR_BYTES: u32 = 32;
 const DELAY_DESCRIPTOR_NAME_OFFSET: usize = 4;
 pub const IMAGE_REL_BASED_ABSOLUTE: u16 = 0;
+pub const IMAGE_REL_BASED_HIGHLOW: u16 = 3;
 pub const IMAGE_REL_BASED_DIR64: u16 = 10;
 const UNW_FLAG_EHANDLER: u8 = 0x01;
 const UNW_FLAG_UHANDLER: u8 = 0x02;
@@ -80,6 +88,9 @@ pub struct OwnedModule { pub name: Vec<u8>, pub blob: Vec<u8> }
     pub section_alignment: u32, pub file_alignment: u32, pub size_of_image: u32,
     pub size_of_headers: u32, pub sections: Vec<Section>,
     pub directories: [DataDirectory; DIRECTORY_COUNT],
+    /// COFF machine and optional-header format: `pe32` is the 32-bit
+    /// (`IMAGE_FILE_MACHINE_I386`) layout, otherwise PE32+ for AMD64.
+    pub machine: u16, pub pe32: bool,
 }
 
 /// Copy a runtime-supplied dependency graph into owned blobs. This is the
@@ -286,15 +297,18 @@ impl<'a> Image<'a> {
         if name.len() > MAX_FORWARDER_MODULE_NAME { return Err(Error::Einval); }
         Ok(Some(name))
     }
-    /// Decode one descriptor's 64-bit import lookup table. # C: O(thunk count + symbol bytes)
+    /// Decode one descriptor's import lookup table: 64-bit entries, 32-bit
+    /// for a PE32 image. # C: O(thunk count + symbol bytes)
     pub fn import_thunks(&self, import: &Import<'a>) -> Result<Vec<ImportThunk<'a>>, Error> {
         let table = if import.original_first_thunk != 0 { import.original_first_thunk } else { import.first_thunk };
+        let (width, ordinal_flag) = if self.pe32 { (4u32, 0x8000_0000u64) } else { (8u32, 0x8000_0000_0000_0000u64) };
         let mut out = Vec::new();
-        for index in 0..self.size_of_image / 8 {
-            let rva = table.checked_add(index.checked_mul(8).ok_or(Error::Einval)?).ok_or(Error::Einval)?;
-            let value = u64(self.rva_range(rva, 8)?, 0)?;
+        for index in 0..self.size_of_image / width {
+            let rva = table.checked_add(index.checked_mul(width).ok_or(Error::Einval)?).ok_or(Error::Einval)?;
+            let bytes = self.rva_range(rva, width)?;
+            let value = if self.pe32 { u32(bytes, 0)? as u64 } else { u64(bytes, 0)? };
             if value == 0 { return Ok(out); }
-            if value & 0x8000_0000_0000_0000 != 0 {
+            if value & ordinal_flag != 0 {
                 out.push(ImportThunk::Ordinal((value & 0xffff) as u16));
             } else {
                 let name_rva = u32::try_from(value).map_err(|_| Error::Einval)?;
@@ -461,9 +475,10 @@ impl<'a> Image<'a> {
         if index >= exports.function_count { return Ok(None); }
         Ok(Some(index))
     }
-    /// # C: O(1)
+    /// The PE32+ TLS directory. A PE32 image has none a 64-bit process
+    /// runs: its header conversion keeps no TLS directory. # C: O(1)
     pub fn tls(&self) -> Result<Option<TlsDirectory>, Error> {
-        let d = self.directories[IMAGE_DIRECTORY_ENTRY_TLS]; if d.size == 0 { return Ok(None); } let b = self.rva_range(d.rva, 40)?;
+        let d = self.directories[IMAGE_DIRECTORY_ENTRY_TLS]; if d.size == 0 || self.pe32 { return Ok(None); } let b = self.rva_range(d.rva, 40)?;
         Ok(Some(TlsDirectory { start_raw: u64(b, 0)?, end_raw: u64(b, 8)?, index: u64(b, 16)?, callbacks: u64(b, 24)?, zero_fill: u32(b, 32)?, characteristics: u32(b, 36)? }))
     }
     /// Decode the image-relative TLS callback addresses. The callback array
@@ -482,9 +497,9 @@ impl<'a> Image<'a> {
         }
         Err(Error::Einval)
     }
-    /// # C: O(exception directory bytes)
+    /// The x64 runtime-function table; a PE32 image carries none. # C: O(exception directory bytes)
     pub fn exception_functions(&self) -> Result<Vec<RuntimeFunction>, Error> {
-        let d = self.directories[IMAGE_DIRECTORY_ENTRY_EXCEPTION]; if d.size == 0 { return Ok(Vec::new()); } if d.size % 12 != 0 { return Err(Error::Einval); }
+        let d = self.directories[IMAGE_DIRECTORY_ENTRY_EXCEPTION]; if d.size == 0 || self.pe32 { return Ok(Vec::new()); } if d.size % 12 != 0 { return Err(Error::Einval); }
         let mut out = Vec::with_capacity((d.size / 12) as usize); let mut previous_end = 0;
         for i in 0..d.size / 12 {
             let b = self.rva_range(d.rva.checked_add(i * 12).ok_or(Error::Einval)?, 12)?;
@@ -684,18 +699,27 @@ pub fn parse(raw: &[u8]) -> Result<Image<'_>, Error> {
     let pe = u32(raw, 0x3c)? as usize;
     if raw.get(pe..pe.checked_add(4).ok_or(Error::Einval)?) != Some(b"PE\0\0") { return Err(Error::Enoexec); }
     let coff = pe + 4;
-    if u16(raw, coff)? != IMAGE_FILE_MACHINE_AMD64 { return Err(Error::Enoexec); }
+    let machine = u16(raw, coff)?;
     let nsec = u16(raw, coff + 2)? as usize; let opt_size = u16(raw, coff + 16)? as usize;
-    if nsec == 0 || nsec > 96 { return Err(Error::Einval); }
     let opt = coff.checked_add(20).ok_or(Error::Einval)?; let opt_end = opt.checked_add(opt_size).ok_or(Error::Einval)?;
-    if opt_end > raw.len() || opt_size < 112 || u16(raw, opt)? != IMAGE_NT_OPTIONAL_HDR64_MAGIC { return Err(Error::Enoexec); }
-    let image_base = u64(raw, opt + 24)?; let section_alignment = u32(raw, opt + 32)?; let file_alignment = u32(raw, opt + 36)?;
+    // The optional-header magic selects the layout; each layout admits only
+    // its own machine width.
+    let pe32 = match (u16(raw, opt).unwrap_or(0), machine) {
+        (IMAGE_NT_OPTIONAL_HDR64_MAGIC, IMAGE_FILE_MACHINE_AMD64) => false,
+        (IMAGE_NT_OPTIONAL_HDR32_MAGIC, IMAGE_FILE_MACHINE_I386) => true,
+        _ => return Err(Error::Enoexec),
+    };
+    if nsec == 0 || nsec > 96 { return Err(Error::Einval); }
+    let fixed = if pe32 { OPT_FIXED_32 } else { OPT_FIXED_64 };
+    if opt_end > raw.len() || opt_size < fixed { return Err(Error::Enoexec); }
+    let image_base = if pe32 { u32(raw, opt + 28)? as u64 } else { u64(raw, opt + 24)? };
+    let section_alignment = u32(raw, opt + 32)?; let file_alignment = u32(raw, opt + 36)?;
     let size_of_image = u32(raw, opt + 56)?; let size_of_headers = u32(raw, opt + 60)?;
     if !valid_alignment(section_alignment, PAGE) || !valid_alignment(file_alignment, 1) || file_alignment > section_alignment || size_of_image == 0 || size_of_image % section_alignment != 0 || size_of_headers == 0 || size_of_headers > size_of_image || size_of_headers as usize > raw.len() { return Err(Error::Einval); }
-    let ndir = (u32(raw, opt + 108)? as usize).min(DIRECTORY_COUNT); let dir_end = opt.checked_add(112 + ndir * 8).ok_or(Error::Einval)?;
+    let ndir = (u32(raw, opt + fixed - 4)? as usize).min(DIRECTORY_COUNT); let dir_end = opt.checked_add(fixed + ndir * 8).ok_or(Error::Einval)?;
     if dir_end > opt_end { return Err(Error::Einval); }
     let mut directories = [DataDirectory { rva: 0, size: 0 }; DIRECTORY_COUNT];
-    for (i, d) in directories.iter_mut().enumerate().take(ndir) { d.rva = u32(raw, opt + 112 + i * 8)?; d.size = u32(raw, opt + 116 + i * 8)?; if d.size != 0 && i != IMAGE_DIRECTORY_ENTRY_SECURITY { range_in_image(d.rva, d.size, size_of_image)?; } }
+    for (i, d) in directories.iter_mut().enumerate().take(ndir) { d.rva = u32(raw, opt + fixed + i * 8)?; d.size = u32(raw, opt + fixed + 4 + i * 8)?; if d.size != 0 && i != IMAGE_DIRECTORY_ENTRY_SECURITY { range_in_image(d.rva, d.size, size_of_image)?; } }
     let table = opt_end; let table_end = table.checked_add(nsec * 40).ok_or(Error::Einval)?;
     if table_end > raw.len() || table_end as u32 > size_of_headers { return Err(Error::Einval); }
     let mut sections: Vec<Section> = Vec::with_capacity(nsec); let mut max_end = size_of_headers;
@@ -717,7 +741,7 @@ pub fn parse(raw: &[u8]) -> Result<Image<'_>, Error> {
         let end = s.virtual_address.saturating_add(s.virtual_size.max(s.raw_size));
         entry_rva >= s.virtual_address && entry_rva < end
     }) { return Err(Error::Einval); }
-    Ok(Image { raw, image_base, entry_rva, section_alignment, file_alignment, size_of_image, size_of_headers, sections, directories })
+    Ok(Image { raw, image_base, entry_rva, section_alignment, file_alignment, size_of_image, size_of_headers, sections, directories, machine, pe32 })
 }
 
 /// # C: O(relocation bytes)
@@ -727,7 +751,7 @@ pub fn apply_relocations(image: &mut [u8], parsed: &Image<'_>, new_base: u64) ->
     let d = parsed.directories[IMAGE_DIRECTORY_ENTRY_BASERELOC]; let end = d.rva.checked_add(d.size).ok_or(Error::Einval)? as usize; let mut at = d.rva as usize;
     if end > image.len() { return Err(Error::Einval); } let delta = new_base.wrapping_sub(parsed.image_base);
     while at < end { if end - at < 8 { return Err(Error::Einval); } let page = read32(image, at)?; let block = read32(image, at + 4)? as usize; if block < 8 || block % 2 != 0 || at.checked_add(block).filter(|&e| e <= end).is_none() { return Err(Error::Einval); }
-        for i in 0..(block - 8) / 2 { let item = read16(image, at + 8 + i * 2)?; let target = page.checked_add((item & 0xfff) as u32).ok_or(Error::Einval)? as usize; match item >> 12 { IMAGE_REL_BASED_ABSOLUTE => {}, IMAGE_REL_BASED_DIR64 => { let value = read64(image, target)?; write64(image, target, value.wrapping_add(delta))?; }, _ => return Err(Error::Unsupported) } } at += block;
+        for i in 0..(block - 8) / 2 { let item = read16(image, at + 8 + i * 2)?; let target = page.checked_add((item & 0xfff) as u32).ok_or(Error::Einval)? as usize; match item >> 12 { IMAGE_REL_BASED_ABSOLUTE => {}, IMAGE_REL_BASED_DIR64 => { let value = read64(image, target)?; write64(image, target, value.wrapping_add(delta))?; }, IMAGE_REL_BASED_HIGHLOW => { let value = read32(image, target)?; write32(image, target, value.wrapping_add(delta as u32))?; }, _ => return Err(Error::Unsupported) } } at += block;
     }
     Ok(())
 }
@@ -742,3 +766,4 @@ fn read16(b: &[u8], o: usize) -> Result<u16, Error> { u16(b, o) }
 fn read32(b: &[u8], o: usize) -> Result<u32, Error> { u32(b, o) }
 fn read64(b: &[u8], o: usize) -> Result<u64, Error> { u64(b, o) }
 fn write64(b: &mut [u8], o: usize, v: u64) -> Result<(), Error> { b.get_mut(o..o + 8).ok_or(Error::Einval)?.copy_from_slice(&v.to_le_bytes()); Ok(()) }
+fn write32(b: &mut [u8], o: usize, v: u32) -> Result<(), Error> { b.get_mut(o..o + 4).ok_or(Error::Einval)?.copy_from_slice(&v.to_le_bytes()); Ok(()) }
