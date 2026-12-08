@@ -9,7 +9,6 @@
 
 #![cfg(target_os = "oxide-kernel")]
 
-use sched::signum::Signum;
 use syscall::restart::RestartAction;
 use super::UserRegs;
 
@@ -22,21 +21,6 @@ use super::UserRegs;
 #[inline]
 fn restore_saved_sigmask() {
     if let Some(cur) = sched::live::current() { cur.restore_saved_sigmask(); }
-}
-
-/// SIG_DFL sentinel (Linux uapi `sa_handler` convention).
-const SIG_DFL: u64 = 0;
-
-/// Whether this dequeued signal takes the job-control stop arm rather than
-/// building a handler frame: SIGSTOP always (uncatchable), and
-/// SIGTSTP/SIGTTIN/SIGTTOU only while their disposition is still SIG_DFL.
-/// # C: O(1)
-fn takes_jobctl_stop(sig: u32, handler: u64) -> bool {
-    if sig == Signum::Sigstop as u32 { return true; }
-    let jobctl = sig == Signum::Sigtstp as u32
-        || sig == Signum::Sigttin as u32
-        || sig == Signum::Sigttou as u32;
-    jobctl && handler == SIG_DFL
 }
 
 /// Result of one `arch_do_signal_or_restart` call.
@@ -73,52 +57,39 @@ pub unsafe fn do_signal_or_restart(regs: *mut UserRegs, rv: i64, from_syscall: b
             }
         }
     }
-    let Some(p) = crate::signal::take_lowest_pending() else {
+    // Linux `get_signal`'s loop: a job-control stop, an ignored disposition
+    // and a tracer-cancelled signal are consumed here and the next pending
+    // signal is taken against the SAME interrupted syscall return. Only a
+    // drained set reaches the no-handler restart (`crate::get_signal`).
+    let taken = crate::get_signal::run(
+        || {
+            let p = crate::signal::take_lowest_pending()?;
+            debug_ssh! { crate::signal_trace::deliver_taken(&p); }
+            #[cfg(feature = "debug-zram-lifecycle")]
+            crate::signal_trace::zram_lifecycle_deliver(&p);
+            // The ptrace arm sits BETWEEN `dequeue_signal` and the disposition
+            // switch, so the tracer sees the signal before any handler, SIG_IGN
+            // or stop acts on it; `None` = cancelled or re-posted.
+            Some(ptrace_signal(p))
+        },
+        |p| crate::get_signal::step(p.sig, p.handler),
+        |p| sched::live::stop::stop_until_cont_sig(p.sig as u8),
+    );
+    let Some(p) = taken else {
         // Linux `arch_do_signal_or_restart` with `get_signal()` returning 0:
-        // the interrupting signal was consumed elsewhere (group-exit latch,
-        // stop/cont, a racing dequeue), so the interrupted call restarts. A
-        // blocking syscall only emits ERESTART* when a deliverable signal
-        // existed, and `take_lowest_pending` clears the pending bit before the
-        // restart, so this cannot spin.
+        // nothing left to deliver, so the interrupted call restarts. A blocking
+        // syscall only emits ERESTART* when a deliverable signal existed, and
+        // `take_lowest_pending` clears each pending bit it takes, so this
+        // cannot spin. A stop builds no handler frame either: every ERESTART*
+        // code restarts, ERESTART_RESTARTBLOCK through `restart_syscall(2)`.
         debug_ssh! { crate::signal_trace::deliver_blocked(); }
         restore_saved_sigmask();
         // SAFETY: forwarded contract — `regs` is the live entry frame.
         return unsafe { no_handler_restart(regs, rv, from_syscall) };
     };
-    debug_ssh! { crate::signal_trace::deliver_taken(&p); }
-    #[cfg(feature = "debug-zram-lifecycle")]
-    crate::signal_trace::zram_lifecycle_deliver(&p);
-    // Linux `get_signal`: the ptrace arm sits BETWEEN `dequeue_signal` and the
-    // disposition switch, so the tracer sees the signal before any handler,
-    // SIG_IGN or job-control stop acts on it — and whatever it names on resume
-    // is what the switch below then acts on.
-    let p = match ptrace_signal(p) {
-        Some(p) => p,
-        // `if (!signr) continue;` — the tracer cancelled it, or it had to be
-        // re-posted. Nothing is delivered on this pass; the return-to-user work
-        // loop re-reads the pending set and dequeues the next signal, which is
-        // what Linux's `continue` does inside `get_signal`'s own loop.
-        None => {
-            restore_saved_sigmask();
-            // SAFETY: forwarded contract — `regs` is the live entry frame.
-            return unsafe { no_handler_restart(regs, rv, from_syscall) };
-        }
-    };
-    if takes_jobctl_stop(p.sig, p.handler) {
-        restore_saved_sigmask();
-        sched::live::stop::stop_until_cont_sig(p.sig as u8);
-        // A job-control stop builds NO handler frame, so Linux's
-        // `arch_do_signal_or_restart` arm applies once the task resumes:
-        // every ERESTART* code restarts, ERESTART_RESTARTBLOCK through
-        // `restart_syscall(2)`. Returning the raw `rv` here would leak the
-        // internal -512/-514/-516 sentinels to userspace as bogus errnos.
-        // SAFETY: forwarded contract — the live entry frame is owned here.
-        return unsafe { no_handler_restart(regs, rv, from_syscall) };
-    }
     // Linux's restart decision (`handle_signal` vs `arch_do_signal_or_restart`)
-    // keys on whether a HANDLER FRAME was actually built. SIG_DFL and SIG_IGN
-    // dispositions take the no-handler arm, which restarts every ERESTART* code
-    // instead of reporting a spurious EINTR.
+    // keys on whether a HANDLER FRAME was actually built. A fatal SIG_DFL
+    // takes the no-handler arm (it does not return).
     let handler_ran = crate::signal::runs_user_handler(&p);
     let sa_restart = (p.flags & crate::signal_dispatch::SA_RESTART) != 0;
     let action = if from_syscall {
@@ -145,8 +116,8 @@ pub unsafe fn do_signal_or_restart(regs: *mut UserRegs, rv: i64, from_syscall: b
             arch_retval: if sig_rv != 0 { Some(sig_rv) } else { None },
         };
     }
-    // No handler frame: SIG_DFL / SIG_IGN. `dispatch_pending` may not return at
-    // all here (a fatal default action exits the thread group).
+    // No handler frame: a fatal SIG_DFL, which `dispatch_pending` turns into a
+    // thread-group exit.
     // SAFETY: forwarded contract — the live entry frame is owned here.
     unsafe { no_handler_restart(regs, rv, from_syscall) }
 }
@@ -158,7 +129,7 @@ pub unsafe fn do_signal_or_restart(regs: *mut UserRegs, rv: i64, from_syscall: b
 /// never-taken branch, which is why the whole thing is behind a single
 /// `stops_for_tracer` test rather than a call.
 ///
-/// `None` = deliver nothing this pass (the tracer cancelled the signal, or it
+/// `None` = consumed; the `get_signal` loop dequeues again (the tracer cancelled the signal, or it
 /// was re-posted because it is now blocked or the task is dying).
 /// # Sleeps: yes when the task is traced — it parks in the stop.
 /// # C: O(1) untraced; O(N_schedule) traced

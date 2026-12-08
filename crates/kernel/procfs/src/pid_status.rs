@@ -14,21 +14,6 @@ use core::sync::atomic::Ordering;
 
 use crate::status_render::{render, Status};
 
-/// Signals 1..=64 whose action is `SIG_IGN`, and those with a real handler
-/// (Linux `collect_sigign_sigcatch`). # C: O(64)
-fn sigign_sigcatch(task: &sched::Task) -> (u64, u64) {
-    const NSIG: u32 = 64;
-    let (mut ign, mut cgt) = (0u64, 0u64);
-    let actions = task.sigactions_ref();
-    for sig in 1..=NSIG {
-        let act = actions.get(sig);
-        let bit = 1u64 << (sig - 1);
-        if act.is_ignored() { ign |= bit; }
-        else if act.is_caught() { cgt |= bit; }
-    }
-    (ign, cgt)
-}
-
 /// Linux `files_fdtable(p->files)->max_fds`. # C: O(1)
 fn fd_size(task: &sched::Task) -> u64 {
     // SAFETY: read-only capacity probe of the task's fd table; `fd_table_ref`
@@ -49,7 +34,7 @@ pub fn body(tid: u32, owner: &namespace_identity::NamespaceRef) -> Vec<u8> {
     let c = &task.security.creds;
     let group_list = c.group_list();
     let groups: &[u32] = group_list.as_deref().unwrap_or(&[]);
-    let (sig_ign, sig_cgt) = sigign_sigcatch(&task);
+    let (sig_ign, sig_cgt) = crate::pid_stat::sigign_sigcatch(&task);
     // Linux `/proc/pid/status`: `SigPnd` is the THREAD-private set and `ShdPnd`
     // the process-wide one (`signal_struct::shared_pending`), which this kernel
     // keeps on the `ThreadGroup`.
