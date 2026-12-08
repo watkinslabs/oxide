@@ -36,6 +36,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         if process == u64::MAX { return None; }
         let Some(cur) = sched::live::current() else { return Some(STATUS_INVALID_PARAMETER); };
         if !cur.is_nt_personality() { return Some(STATUS_INVALID_PARAMETER); }
+        crate::wintrace::process_exit(u64::from(cur.tid), process, u64::from(status));
         if crate::nt_process_policy::terminates_other_threads_only(process) {
             terminate_other_threads(&cur, status);
             return Some(STATUS_SUCCESS);

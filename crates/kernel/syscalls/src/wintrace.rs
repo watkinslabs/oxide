@@ -75,3 +75,18 @@ pub(crate) fn registry_exchange(stage: &'static [u8], errno: i64) {
     }
 }
 
+
+/// One NtTerminateProcess by thread `tid`: the process handle (0 = every
+/// other thread, before process detach) and the exit code. # C: O(1)
+#[cfg_attr(not(feature = "debug-wintrace"), allow(unused_variables))]
+pub(crate) fn process_exit(tid: u64, handle: u64, code: u64) {
+    #[cfg(feature = "debug-wintrace")] {
+        klog::write_raw(b"[WINDOWS-PROCESS-EXIT] tid=");
+        klog::write_hex_u64(tid);
+        klog::write_raw(b" handle=");
+        klog::write_hex_u64(handle);
+        klog::write_raw(b" code=");
+        klog::write_hex_u64(code);
+        klog::write_raw(b"\n");
+    }
+}
