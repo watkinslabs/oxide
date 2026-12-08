@@ -21,7 +21,7 @@ impl GdiManager {
         let mut bits = Vec::new();
         bits.try_reserve_exact(bitmap.bits().len()).map_err(|_| GdiError::HandleLimit)?;
         bits.extend_from_slice(bitmap.bits());
-        let copy = BitmapPattern { width, height, bpp: bitmap.bpp, stride: bitmap.stride(), bits, table };
+        let copy = BitmapPattern { width, height, bpp: bitmap.bpp, stride: bitmap.stride(), bits, table, pal: Vec::new() };
         let colors = TextAttributes::default();
         let mut out = Vec::new();
         out.try_reserve_exact(count).map_err(|_| GdiError::HandleLimit)?;

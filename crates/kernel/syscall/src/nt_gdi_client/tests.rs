@@ -258,3 +258,14 @@ fn a_clip_box_reads_back_through_the_fill_translation() {
     assert_eq!(logical_clip_box(device, (0, 0)), Some(device));
     assert_eq!(logical_clip_box((i32::MAX, 0, i32::MAX, 0), (-1, 0)), None);
 }
+
+/// A retired handle's clear leaves the entry of the object now reusing its
+/// slot: only the entry carrying the handle's own unique word is named.
+#[test]
+fn entry_bytes_name_only_the_handle_with_their_unique_word() {
+    let live = 0x0130_0041;
+    let entry = HandleEntry::for_handle(live, 7, 0).unwrap().encode().unwrap();
+    assert!(HandleEntry::bytes_name(&entry, live));
+    assert!(!HandleEntry::bytes_name(&entry, 0x0030_0041));
+    assert!(!HandleEntry::bytes_name(&[0; ENTRY_SIZE], live));
+}

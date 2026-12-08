@@ -52,7 +52,7 @@ impl GdiManager {
         Ok(state.brush.unwrap_or(self.stock_object(WHITE_BRUSH).ok_or(GdiError::NoSuchObject)?.handle))
     }
 
-    /// Allocate a typed brush identity, never reusing a deleted slot. # C: O(1)
+    /// Allocate a typed brush identity. # C: O(1)
     pub fn create_brush(&mut self, style: BrushStyle) -> Result<u32, GdiError> {
         self.push_brush(Brush { style, pattern: None, log: LogBrush::of_style(style), deleted: false })
     }
@@ -73,6 +73,10 @@ impl GdiManager {
 
     fn create_pattern_brush_log(&mut self, bitmap: u32, log: LogBrush) -> Result<u32, GdiError> {
         let pattern = self.bitmap_pattern(bitmap)?;
+        self.push_pattern_brush(pattern, log)
+    }
+
+    pub(super) fn push_pattern_brush(&mut self, pattern: BitmapPattern, log: LogBrush) -> Result<u32, GdiError> {
         self.push_brush(Brush { style: BrushStyle::Pattern, pattern: Some(pattern), log, deleted: false })
     }
 
@@ -128,8 +132,12 @@ impl GdiManager {
 
     /// Parent DC deletion calls this after removing its selection. # C: O(brushes * DCs)
     pub fn collect_deleted_brushes(&mut self) {
-        let dcs = &self.dcs;
-        self.brushes.retain(|(id, brush)| !brush.deleted || dcs.iter().any(|(_, dc)| dc.brush == Some(*id)));
+        let Self { dcs, brushes, slots, .. } = self;
+        brushes.retain(|(id, brush)| {
+            let keep = !brush.deleted || dcs.iter().any(|(_, dc)| dc.brush == Some(*id));
+            if !keep { slots.release(*id); }
+            keep
+        });
     }
 
     /// The DC_BRUSH colour this context resolves the stock brush with. # C: O(DCs)
@@ -179,7 +187,8 @@ impl GdiManager {
         let style = self.brush_style(handle, colors.brush)?;
         let uses_brush = table & PATTERN_MASK != (table >> 4) & PATTERN_MASK;
         if style == BrushStyle::Hollow && uses_brush { return Ok(()); }
-        let fill = pattern::fill(style, self.brush_pattern(handle), colors)?;
+        let realized = self.realized_pattern(dc, handle)?;
+        let fill = pattern::fill(style, realized.as_ref(), colors)?;
         let mut target = self.raster_dc(dc)?;
         let clip = target.bounds();
         let (left, right) = super::blt::signed_span(x, width, clip.left, clip.right);

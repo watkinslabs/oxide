@@ -9,7 +9,7 @@ impl GdiManager {
         if state.lease.as_ref().is_some_and(|lease|lease.owner!=LeaseOwner::Cached){return Ok(());}
         self.revoke_matching(|lease|lease.backing==dc);
         let index=self.dcs.iter().position(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?;
-        let (_,state)=self.dcs.remove(index);
+        let (handle,state)=self.dcs.remove(index);self.slots.release(handle);
         if let Some(region)=state.lease.and_then(|lease|lease.clip_handle){let _=self.delete_region(region);}
         self.window_dcs.retain(|(_,backing)|*backing!=dc);
         self.collect_lease_selections();Ok(())
@@ -25,7 +25,7 @@ impl GdiManager {
     /// # C: O(DCs + selected objects)
     pub fn revoke_dc_lease(&mut self,dc:u32)->Result<(),GdiError>{
         let index=self.dcs.iter().position(|(id,state)|*id==dc&&state.lease.is_some()).ok_or(GdiError::NoSuchObject)?;
-        let (_,state)=self.dcs.remove(index);
+        let (handle,state)=self.dcs.remove(index);self.slots.release(handle);
         if let Some(region)=state.lease.and_then(|lease|lease.clip_handle){let _=self.delete_region(region);}
         self.collect_lease_selections();Ok(())
     }
@@ -34,7 +34,7 @@ impl GdiManager {
         let mut index=0;
         while index<self.dcs.len(){
             if self.dcs[index].1.lease.as_ref().is_some_and(&mut matches){
-                let (_,state)=self.dcs.remove(index);
+                let (handle,state)=self.dcs.remove(index);self.slots.release(handle);
                 if let Some(region)=state.lease.and_then(|lease|lease.clip_handle){let _=self.delete_region(region);}
             }else{index+=1;}
         }

@@ -133,7 +133,7 @@ impl GdiManager {
     /// Region consumers own snapshots; deleting an identity never invalidates those copies. # C: O(regions)
     pub fn delete_region(&mut self, handle: u32) -> Result<(), GdiError> {
         let index = self.regions.iter().position(|(id,_)| *id == handle).ok_or(GdiError::NoSuchObject)?;
-        self.regions.remove(index); Ok(())
+        self.regions.remove(index); self.slots.release(handle); Ok(())
     }
 }
 

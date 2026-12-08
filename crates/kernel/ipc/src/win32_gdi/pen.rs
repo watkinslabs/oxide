@@ -123,8 +123,12 @@ impl GdiManager {
     }
     /// DC destruction and reset call after releasing their selection. # C: O(pens * DCs)
     pub fn collect_deleted_pens(&mut self) {
-        let dcs=&self.dcs;
-        self.pens.retain(|(handle,pen)|!pen.deleted || dcs.iter().any(|(_,dc)|dc.pen==*handle));
+        let Self { dcs, pens, slots, .. } = self;
+        pens.retain(|(handle,pen)| {
+            let keep = !pen.deleted || dcs.iter().any(|(_,dc)|dc.pen==*handle);
+            if !keep { slots.release(*handle); }
+            keep
+        });
     }
 }
 

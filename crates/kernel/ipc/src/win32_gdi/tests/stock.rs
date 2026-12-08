@@ -55,9 +55,9 @@ fn unsupported_types_and_forged_stock_identities_are_not_objects() {
 #[test]
 fn stock_queries_do_not_consume_dynamic_slots_or_create_mutable_fonts() {
     let mut owner = GdiManager::new();
-    let before = (owner.next, owner.fonts.len(), owner.brushes.len(), owner.dcs.len(), owner.window_dcs.len());
+    let before = (owner.slots.next, owner.fonts.len(), owner.brushes.len(), owner.dcs.len(), owner.window_dcs.len());
     for _ in 0..100 { for index in 0..24 { let _ = owner.stock_object(index); } }
-    assert_eq!((owner.next, owner.fonts.len(), owner.brushes.len(), owner.dcs.len(), owner.window_dcs.len()), before);
+    assert_eq!((owner.slots.next, owner.fonts.len(), owner.brushes.len(), owner.dcs.len(), owner.window_dcs.len()), before);
     assert_eq!(owner.create_dc(1, 1).unwrap() & super::super::SLOT_MASK, super::super::FIRST_DYNAMIC_SLOT);
 }
 
@@ -78,7 +78,7 @@ fn default_dc_selects_system_font_and_stock_deletion_preserves_selection() {
 #[test]
 fn delete_stock_is_successful_and_immutable_but_forged_stock_is_not() {
     let mut owner = GdiManager::new();
-    let before = (owner.next, owner.fonts.len(), owner.brushes.len(), owner.dcs.len(), owner.window_dcs.len());
+    let before = (owner.slots.next, owner.fonts.len(), owner.brushes.len(), owner.dcs.len(), owner.window_dcs.len());
     for index in 0..20 {
         if let Some(stock) = stock_object(index) {
             assert_eq!(owner.delete_object(stock.handle), Ok(()));
@@ -86,7 +86,7 @@ fn delete_stock_is_successful_and_immutable_but_forged_stock_is_not() {
         }
     }
     assert_eq!(owner.delete_object(DEFAULT_DC_FONT_HANDLE ^ TYPE_FONT), Err(super::super::GdiError::NoSuchObject));
-    assert_eq!((owner.next, owner.fonts.len(), owner.brushes.len(), owner.dcs.len(), owner.window_dcs.len()), before);
+    assert_eq!((owner.slots.next, owner.fonts.len(), owner.brushes.len(), owner.dcs.len(), owner.window_dcs.len()), before);
 }
 
 #[test]

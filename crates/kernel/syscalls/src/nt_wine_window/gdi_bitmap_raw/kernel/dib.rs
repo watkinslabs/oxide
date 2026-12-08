@@ -1,8 +1,8 @@
 //! Device-independent bitmap ingress: fetch the caller's header, colour table
 //! and bits, then let the canonical owner build or transfer the image.
 use alloc::vec::Vec;
-use ipc::win32_gdi::{DibHeader, Rgb, BI_BITFIELDS, BITFIELD_BYTES, CORE_HEADER_BYTES, DIB_RGB_COLORS,
-    INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, SRCCOPY};
+use ipc::win32_gdi::{DibHeader, Rgb, BI_BITFIELDS, BITFIELD_BYTES, CORE_HEADER_BYTES, DIB_PAL_COLORS, DIB_RGB_COLORS,
+    INFO_HEADER_BYTES, PALETTE_INDEX_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, SRCCOPY};
 use super::super::{Operation, Rect};
 
 /// The bitmap the caller initialises is written at creation.
@@ -142,6 +142,7 @@ fn set_di_bits(bitmap: u32, start: u32, lines: u32, bits: u64, info: u64) -> u64
 }
 
 fn create_dib_brush(data: u64, usage: u32) -> u64 {
+    if usage == DIB_PAL_COLORS { if let Some(brush) = create_pal_dib_brush(data) { return brush; } }
     let Some(info) = read_info(data) else { return 0; };
     if !info.header.is_valid(false) { return 0; }
     let Some(len) = image_bytes(&info.header) else { return 0; };
@@ -154,6 +155,29 @@ fn create_dib_brush(data: u64, usage: u32) -> u64 {
     let brush = crate::nt_gdi::create_dib_pattern_brush_for_current(handle, data).unwrap_or(0);
     let _ = crate::nt_gdi::delete_paint_dc_current(handle);
     u64::from(brush)
+}
+
+/// A palette-index pattern keeps its indices for the palette selected where it
+/// paints. None when the depth has no colour table: the RGB path then serves.
+/// # C: O(table + bits)
+fn create_pal_dib_brush(data: u64) -> Option<u64> {
+    let size = uaccess::get_user_u32(data).ok()?;
+    let span = if size == CORE_HEADER_BYTES { CORE_HEADER_BYTES } else { INFO_HEADER_BYTES } as usize;
+    let mut header_bytes = [0u8; INFO_HEADER_BYTES as usize];
+    uaccess::copy_from_user(&mut header_bytes[..span], data).ok()?;
+    let header = DibHeader::parse(&header_bytes[..span])?;
+    let entries = header.supplied_colors().min(MAX_COLOR_TABLE) as usize;
+    if entries == 0 || header.compression == BI_BITFIELDS { return None; }
+    if !header.is_valid(false) { return Some(0); }
+    let layout = header.info_layout(size, DIB_PAL_COLORS);
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(entries * PALETTE_INDEX_BYTES).ok()?;
+    raw.resize(entries * PALETTE_INDEX_BYTES, 0);
+    uaccess::copy_from_user(&mut raw, data.checked_add(layout.table as u64)?).ok()?;
+    let indices: Vec<u16> = raw.chunks_exact(PALETTE_INDEX_BYTES).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let Some(len) = image_bytes(&header) else { return Some(0); };
+    let Some(bits) = read_bits(data.checked_add(layout.bits as u64)?, len) else { return Some(0); };
+    Some(u64::from(crate::nt_gdi::create_pal_dib_pattern_brush_for_current(header, &indices, &bits, data).unwrap_or(0)))
 }
 
 fn get_dibits(dc: u64, bitmap: u64, start: u32, lines: u32, bits: u64, info: u64, usage: u32) -> u64 {

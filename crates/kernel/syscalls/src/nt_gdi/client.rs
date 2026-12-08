@@ -198,6 +198,9 @@ impl ClientBinding {
         self.validate_current()?;
         let entry_address = abi::entry_address(self.table_base, handle & 0xffff)
             .map_err(|_| ClientError::InvalidBinding)?;
+        let mut entry = [0u8; abi::ENTRY_SIZE];
+        uaccess::copy_from_user(&mut entry, entry_address).map_err(|_| ClientError::UserCopy)?;
+        if !abi::HandleEntry::bytes_name(&entry, handle) { return Ok(()); }
         memory::zero(entry_address, abi::ENTRY_SIZE)?;
         if ((handle & abi::HANDLE_TYPE_MASK) >> 16) as u8 & 0x1f == 1 {
             let attr_address = self.dc_attr_address(handle)?;

@@ -1,5 +1,6 @@
 //! Canonical GDI handle identity. Client table entries project these identities.
 use super::{DcKind, GdiError, GdiManager};
+use alloc::vec::Vec;
 
 pub const FIRST_DYNAMIC_SLOT: u32 = 64;
 pub const SLOT_LIMIT: u32 = 0x10000;
@@ -13,13 +14,52 @@ pub const TYPE_MEMDC: u32 = 0x410000;
 pub const HANDLE_TYPE_MASK: u32 = 0x007f0000;
 pub const TYPE_FONT: u32 = 0x0a0000;
 
-impl GdiManager {
+/// Handle generation: bits 24..30, the high byte of the client entry's unique
+/// word. Stays below bit 31 so a handle is a positive 32-bit value.
+const GENERATION_SHIFT: u32 = 24;
+const GENERATION_WRAP: u8 = 0x80;
+
+/// Slot allocator: a freed slot is reused before an unused one, and every reuse
+/// advances the slot's generation so a stale handle never names the new
+/// object. Free-list capacity is reserved when a fresh slot is taken, so a
+/// release never allocates. # Lk: GdiManager owner lock.
+#[derive(Debug)]
+pub(super) struct HandleSlots { pub(super) next: u32, free: Vec<u32>, generation: Vec<u8> }
+
+impl HandleSlots {
+    pub(super) const fn new() -> Self { Self { next: FIRST_DYNAMIC_SLOT, free: Vec::new(), generation: Vec::new() } }
+
+    /// Identity for a new object of extended type `kind`. # C: O(1) amortized
     pub(super) fn allocate(&mut self, kind: u32) -> Result<u32, GdiError> {
-        if self.next >= SLOT_LIMIT { return Err(GdiError::HandleLimit); }
-        let slot = self.next;
-        self.next += 1;
-        Ok(kind | slot)
+        let slot = match self.free.pop() {
+            Some(slot) => slot,
+            None => {
+                if self.next >= SLOT_LIMIT { return Err(GdiError::HandleLimit); }
+                let fresh = (self.next - FIRST_DYNAMIC_SLOT + 1) as usize;
+                self.free.try_reserve(fresh.saturating_sub(self.free.len())).map_err(|_| GdiError::HandleLimit)?;
+                self.generation.try_reserve(fresh.saturating_sub(self.generation.len())).map_err(|_| GdiError::HandleLimit)?;
+                self.generation.resize(fresh, 0);
+                self.next += 1;
+                return Ok((kind & HANDLE_TYPE_MASK) | (self.next - 1));
+            }
+        };
+        let generation = &mut self.generation[(slot - FIRST_DYNAMIC_SLOT) as usize];
+        *generation = generation.wrapping_add(1);
+        if *generation == GENERATION_WRAP { *generation = 1; }
+        Ok((kind & HANDLE_TYPE_MASK) | (u32::from(*generation) << GENERATION_SHIFT) | slot)
     }
+
+    /// Return a removed object's slot for reuse. Stock and never-allocated
+    /// slots are ignored. # C: O(1)
+    pub(super) fn release(&mut self, handle: u32) {
+        let slot = handle & SLOT_MASK;
+        if slot < FIRST_DYNAMIC_SLOT || slot >= self.next { return; }
+        if self.free.len() < self.free.capacity() { self.free.push(slot); }
+    }
+}
+
+impl GdiManager {
+    pub(super) fn allocate(&mut self, kind: u32) -> Result<u32, GdiError> { self.slots.allocate(kind) }
 
     /// What a live device context draws on, read from its handle's extended
     /// type: the handle identity is the one owner of the kind. # C: O(DCs)

@@ -49,7 +49,7 @@ fn system_brush_deletion_never_removes_unselected_or_selected_identity() {
 #[test]
 fn system_brush_handle_exhaustion_never_publishes_fake_cache_entry() {
     let mut state = GdiManager::new();
-    state.next = super::super::SLOT_LIMIT;
+    state.slots.next = super::super::SLOT_LIMIT;
     assert_eq!(state.system_brush(SystemColor::Window), Err(GdiError::HandleLimit));
     assert!(!state.is_system_brush(0));
     assert!(state.system_brushes.handles.iter().all(Option::is_none));
