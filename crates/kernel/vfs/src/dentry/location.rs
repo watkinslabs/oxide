@@ -34,7 +34,8 @@ impl Location {
         // SAFETY: the swap transfers the original Box to this writer. The
         // callback owns the Box until its readers have quiesced.
         let retired = unsafe { Box::from_raw(prev) };
-        sync::call_rcu(Box::new(move || drop(retired)));
+        // The binding owns a parent reference whose final dput may block.
+        sync::queue_rcu_work(Box::new(move || drop(retired)));
     }
 }
 

@@ -31,7 +31,10 @@ fn put(id: u64) -> Option<Entry> {
 /// Even a sleepable last put may be nested under a VFS inode semaphore.
 pub(super) fn retire(removed: Option<Entry>) {
     if let Some(entry) = removed {
-        sync::call_rcu(alloc::boxed::Box::new(move || retire_from_callback(Some(entry))));
+        // GROUPS and the runqueue group offline take locks process context
+        // holds without masking softirqs: retire from a worker, not the
+        // RCU softirq.
+        sync::queue_rcu_work(alloc::boxed::Box::new(move || retire_from_callback(Some(entry))));
     }
 }
 
@@ -74,7 +77,7 @@ impl Drop for GroupSlot {
         if crate::preempt::in_atomic() || crate::preempt::irqs_disabled() {
             // The callback owns this slot's logical use. If final, it already
             // runs on the retirement side of the required grace period.
-            sync::call_rcu(alloc::boxed::Box::new(move || retire_from_callback(put(id))));
+            sync::queue_rcu_work(alloc::boxed::Box::new(move || retire_from_callback(put(id))));
         } else {
             drop(GroupHold(id));
         }
