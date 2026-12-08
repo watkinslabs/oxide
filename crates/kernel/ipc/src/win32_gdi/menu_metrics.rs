@@ -74,6 +74,7 @@ impl GdiManager {
 
 /// Serialises the tests that read the session-wide menu face against the one
 /// that replaces it, because the face is one record for the whole session.
+/// # C: O(1)
 #[cfg(test)]
 pub fn face_test_lock() -> &'static Spinlock<(), TaskList> {
     static LOCK: Spinlock<(), TaskList> = Spinlock::new(());
@@ -82,6 +83,7 @@ pub fn face_test_lock() -> &'static Spinlock<(), TaskList> {
 
 /// Realize the profile's menu face as a fixed-pitch fixture, the one every
 /// test measuring a menu reads; the caller holds `face_test_lock`.
+/// # C: O(REALIZED_FACES)
 #[cfg(test)]
 pub fn fixture_menu_face() -> MenuMetrics {
     if let Some(font) = menu_font() { super::publish_realized_face(font, FaceCells::uniform(6, 15, 12)); }
