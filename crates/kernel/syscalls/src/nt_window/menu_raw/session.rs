@@ -7,13 +7,29 @@ use ipc::win32_menu::track_loop::TrackLoop;
 
 
 /// The cancellation record the tracking thread publishes: which window owns
-/// the menu, the window showing the top menu once it is open, and whether
-/// `NtUserEndMenu` has asked the loop to stop.
-pub(crate) struct MenuCancel { pub owner: u64, pub top_popup: u64, pub exit: bool }
+/// the menu, the window showing the top menu once it is open, whether the top
+/// menu is the owner's menu bar, and whether `NtUserEndMenu` has asked the loop
+/// to stop.
+pub(crate) struct MenuCancel { pub owner: u64, pub top_popup: u64, pub exit: bool, pub bar: bool }
 
 impl MenuCancel {
+    /// A popup menu's tracking. # C: O(1)
+    pub(crate) const fn new(owner: u64) -> Self { Self { owner, top_popup: 0, exit: false, bar: false } }
+    /// A menu bar's or system menu's tracking from its owner. # C: O(1)
+    pub(crate) const fn bar(owner: u64) -> Self { Self { owner, top_popup: 0, exit: false, bar: true } }
+
+    /// The window the active menu is drawn in: the owner for a menu bar, which
+    /// is drawn in place, else the window showing the top popup once open.
     /// # C: O(1)
-    pub(crate) const fn new(owner: u64) -> Self { Self { owner, top_popup: 0, exit: false } }
+    pub(crate) const fn active_window(&self) -> u64 { if self.bar { self.owner } else { self.top_popup } }
+
+    /// DestroyWindow of `hwnd` ends tracking first when the active menu is
+    /// drawn in it, so the loop never outlives the window its menu belongs to.
+    /// # C: O(1)
+    pub(crate) fn end_for_destroy(&mut self, hwnd: u64) -> Option<u64> {
+        if hwnd == 0 || hwnd != self.active_window() { return None; }
+        self.end()
+    }
 
     /// `NtUserEndMenu`: raise the stop flag once, answering the window whose
     /// queue wakes the loop, or `None` when the loop is already leaving.

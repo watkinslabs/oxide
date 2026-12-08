@@ -34,6 +34,12 @@ pub(crate) fn cancel_mode(hwnd: u64) -> u64 {
     wake(with_entry(|entry| entry.menu_tracking.as_mut()?.end_for(hwnd)).flatten())
 }
 
+/// DestroyWindow's menu step: end the tracked menu when it is drawn in
+/// `hwnd`, before any destruction message is sent. # C: O(N_windows); # Sleeps: yes
+pub(crate) fn end_for_destroy(hwnd: u64) -> u64 {
+    wake(with_entry(|entry| entry.menu_tracking.as_mut()?.end_for_destroy(hwnd)).flatten())
+}
+
 /// `NtUserEndMenu`: cancel any menu this thread is tracking, telling the
 /// tracking window to leave its modal loop. # C: O(N_windows); # Sleeps: yes
 fn end_menu() -> u64 { wake(with_entry(|entry| entry.menu_tracking.as_mut()?.end()).flatten()) }

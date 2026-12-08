@@ -92,3 +92,27 @@ fn reopening_a_menu_replaces_its_window_rather_than_duplicating_it() {
     assert_eq!(session.innermost_first(), alloc::vec![(1, 101)]);
     assert_eq!(session.window_of(1), Some(101));
 }
+
+#[test]
+fn destroying_the_window_a_bar_menu_is_drawn_in_ends_its_tracking() {
+    // A bar is drawn in its owner, so the owner is the active menu window
+    // from the start; any other window of the thread leaves it open.
+    let mut cancel = MenuCancel::bar(7);
+    assert_eq!(cancel.end_for_destroy(0), None);
+    assert_eq!(cancel.end_for_destroy(9), None);
+    assert!(!cancel.exit);
+    assert_eq!(cancel.end_for_destroy(7), Some(7));
+    assert!(cancel.exit);
+    assert_eq!(cancel.end_for_destroy(7), None);
+}
+
+#[test]
+fn destroying_a_popup_menus_owner_leaves_it_to_the_window_showing_it() {
+    // A popup is drawn in its own window: before that opens nothing is
+    // active, and afterwards only that window's destruction ends tracking.
+    let mut cancel = MenuCancel::new(7);
+    assert_eq!(cancel.end_for_destroy(7), None);
+    cancel.top_popup = 11;
+    assert_eq!(cancel.end_for_destroy(7), None);
+    assert_eq!(cancel.end_for_destroy(11), Some(7));
+}
