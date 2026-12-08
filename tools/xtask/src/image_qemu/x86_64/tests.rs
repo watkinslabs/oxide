@@ -76,3 +76,13 @@ fn a_named_host_input_node_passes_through_as_a_virtio_input_device() {
     assert_eq!(input_host_device(Some("/tmp/x")), None, "only an input node");
     assert_eq!(input_host_device(Some("/dev/input/event1,id=x")), None, "no injected device options");
 }
+
+#[test]
+fn cpu_model_defaults_to_host_under_kvm_and_honours_the_override() {
+    use super::x86_cpu::{x86_cpu_model, TCG_DEFAULT_CPU};
+    assert_eq!(x86_cpu_model(None, "kvm"), "host");
+    assert_eq!(x86_cpu_model(None, "tcg"), TCG_DEFAULT_CPU);
+    assert_eq!(x86_cpu_model(Some("qemu64"), "kvm"), "qemu64");
+    assert_eq!(x86_cpu_model(Some(" EPYC-Genoa "), "tcg"), "EPYC-Genoa");
+    assert_eq!(x86_cpu_model(Some(""), "kvm"), "host");
+}

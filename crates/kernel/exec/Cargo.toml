@@ -20,6 +20,10 @@ vmm      = { path = "../mm-vmm" }
 pmm      = { path = "../mm-pmm" }
 sync     = { path = "../../shared/sync" }
 
+# The processor-feature vector reads the x86 capability record (`20§2.2`).
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+hal-x86_64 = { path = "../../arch/hal-x86_64" }
+
 [features]
 debug-boot = []
 debug-faultdiag = []  # compare exec file pages against parsed ELF bytes

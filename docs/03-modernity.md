@@ -1,6 +1,6 @@
 # 03 Modernity Charter
 
-FROZEN 2026-05-02. Dep:`02`,`08`.
+FROZEN 2026-12-08. Dep:`02`,`08`.
 
 Linux-compatible at modern userspace ABI. Pre-2015 / 4.x-era stuff dropped unless named reason. glibc≥2.34 runs; libc5 doesn't.
 
@@ -137,8 +137,9 @@ Dropped protos: DCCP, SCTP, L2TP, RDS, TIPC.
 - GRUB both arches: multiboot2 x86 / EFI-stub arm64 Image under EDK2 (U-Boot `booti` also accepted). No multiboot1, no BIOS int 13h.
 - No real mode/v8086/A20/segmentation. Long mode at first instr.
 - No 32-bit kernel/syscall ABI. 32-bit binary → `ENOEXEC` at loader.
-- IRQ ctrl: x2APIC x86 (xAPIC fallback only on pre-Nehalem, effectively unsupported); GICv3+ arm (GICv2 dropped).
-- Timers: TSC-deadline + invariant TSC x86 (mandatory; pre-Nehalem unsupported); Generic Timer arm. HPET sanity-check only; no PIT; RTC only for wall-seed at boot.
+- IRQ ctrl: x2APIC x86 with xAPIC fallback (`20§11.1`); GICv3+ arm (GICv2 dropped).
+- Timers: TSC x86, TSC-deadline when enumerated, LAPIC tick otherwise (`20§12`); Generic Timer arm. PIT for TSC calibration only; RTC only for wall-seed at boot.
+- CPU floor: x86-64-v1; every newer feature a detected layer (`20§2`).
 - PCI: PCIe ECAM. No `0xCF8/CFC`. MSI-X mandatory in shipped drivers; INTx fallback.
 - Storage: NVMe + virtio-blk first-class; AHCI supported; IDE/PATA never.
 - Net: virtio-net, igc/ice, mlx5; r8169 if contrib. No 10/100Mb-only chips.

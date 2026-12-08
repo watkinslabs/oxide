@@ -33,13 +33,6 @@ pub const MAX_PKEY_NO_OSPKE: u16 = 1;
 /// CR4.PKE — enables PKU and makes `RDPKRU`/`WRPKRU` legal.
 pub const CR4_PKE: u64 = 1 << 22;
 
-/// `CPUID.(EAX=7,ECX=0):ECX.PKU` — the CPU implements protection keys.
-pub const CPUID7_ECX_PKU: u32 = 1 << 3;
-/// `CPUID.(EAX=7,ECX=0):ECX.OSPKE` — the OS has set CR4.PKE. Hardware sets
-/// this bit as a consequence, so it reads back the enablement rather than the
-/// capability.
-pub const CPUID7_ECX_OSPKE: u32 = 1 << 4;
-
 /// The PKRU a thread starts with: every key EXCEPT key 0 access-disabled.
 ///
 /// Deliberately the most restrictive value, so a thread cloned early in a
@@ -119,12 +112,6 @@ pub const fn pkru_set_pkey_access(pkru: u32, pkey: u16, disable_access: bool, di
     (pkru & !pkru_mask(pkey)) | (bits << pkru_shift(pkey))
 }
 
-/// Does `ecx` from `CPUID.(EAX=7,ECX=0)` report PKU? # C: O(1)
-pub const fn cpuid_has_pku(ecx: u32) -> bool { ecx & CPUID7_ECX_PKU != 0 }
-
-/// Does `ecx` report OSPKE, i.e. did CR4.PKE take? # C: O(1)
-pub const fn cpuid_has_ospke(ecx: u32) -> bool { ecx & CPUID7_ECX_OSPKE != 0 }
-
 /// CR4 with PKE set. # C: O(1)
 pub const fn cr4_with_pke(cr4: u64) -> u64 { cr4 | CR4_PKE }
 
@@ -198,11 +185,10 @@ pub fn pkru_write_default() { write_pkru(pkru_init_value()); }
 /// `setup_pku()` — per-CPU PKU enablement, run from the SAME point on the BSP
 /// and on every AP.
 ///
-/// The BSP decides: it reads CPUID for PKU and latches the answer. An AP does
-/// NOT re-decide — it either follows the BSP's latch or does nothing, so a
-/// heterogeneous package can never leave half the CPUs enforcing keys and half
-/// ignoring them. Setting CR4.PKE makes the hardware report OSPKE, which is
-/// then the bit every later decision reads.
+/// The BSP decides from the capability record (`20§2.2`) and records OSPKE
+/// there once CR4.PKE is set. An AP does NOT re-decide — it follows the BSP's
+/// latch, so a heterogeneous package can never leave half the CPUs enforcing
+/// keys and half ignoring them.
 ///
 /// # SAFETY: privileged CR4 write, legal at CPL=0; called once per CPU before
 /// that CPU runs user code, and CR4 is per-CPU so each CPU is its own writer.
@@ -212,11 +198,7 @@ pub unsafe fn setup_pku(is_bsp: bool) {
     // SAFETY: per fn-level contract — CR4 write is legal at CPL=0, this CPU is the sole writer of its own CR4, and it runs pre-userspace.
     unsafe {
         if is_bsp {
-            // Leaf 7 has to exist before its subleaf 0 means anything.
-            let (max_leaf, _, _, _) = crate::cpuid::cpuid(0);
-            if max_leaf < 7 { return; }
-            let (_, _, ecx7, _) = crate::cpuid::cpuid_count(7, 0);
-            if !cpuid_has_pku(ecx7) { return; }
+            if !crate::cpucaps::has(crate::cpucaps::feature::PKU) { return; }
         } else if !ospke_enabled() {
             return;
         }
@@ -225,18 +207,9 @@ pub unsafe fn setup_pku(is_bsp: bool) {
         cr4 = cr4_with_pke(cr4);
         core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
         if is_bsp {
-            // Confirm the hardware accepted it rather than trusting the write.
-            let (_, _, ecx7, _) = crate::cpuid::cpuid_count(7, 0);
-            if !cpuid_has_ospke(ecx7) {
-                cr4 = cr4_without_pke(cr4);
-                core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
-                return;
-            }
+            crate::cpucaps::set(crate::cpucaps::feature::OSPKE);
             OSPKE.store(true, Ordering::Relaxed);
-            // One line per detected CPU feature, as the kernel reports every
-            // other optional facility it turns on. Absence prints nothing, so
-            // the line's PRESENCE is the proof CR4.PKE took — the CPUID bit
-            // that produced it only reads back after the write landed.
+            // One line per optional facility the kernel turns on.
             klog::write_raw(b"[cpu] detected: Memory Protection Keys for Userspace (PKU/OSPKE), ");
             klog::write_dec_u64(MAX_PKEY_OSPKE as u64);
             klog::write_raw(b" keys\n");

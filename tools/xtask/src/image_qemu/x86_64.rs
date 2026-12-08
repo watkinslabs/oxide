@@ -5,6 +5,7 @@ use crate::run;
 use super::common::{ensure_ahci_extra_img, ensure_ahci_img, ensure_nvme_extra_img, ensure_nvme_img, ensure_usb_storage_img, ensure_virtio_blk_extra_img, ssh_fwd_netdev, which};
 #[path = "x86_display.rs"] mod x86_display;
 use x86_display::display_plan;
+#[path = "x86_cpu.rs"] mod x86_cpu;
 
 const X86_OVMF_CODE: &str = "/usr/share/OVMF/OVMF_CODE.fd";
 const X86_OVMF_VARS: &str = "/usr/share/OVMF/OVMF_VARS.fd";
@@ -217,6 +218,7 @@ pub(super) fn qemu_run_grub_x86_64(
     let accel = if std::env::var("OXIDE_QEMU_TCG").is_err()
         && std::path::Path::new("/dev/kvm").exists()
     { "kvm" } else { "tcg" };
+    let cpu = x86_cpu::x86_cpu_model(std::env::var(x86_cpu::CPU_ENV).ok().as_deref(), accel);
     // Headless (CI / boot-smoke / login-smoke): a `stdio,signal=off`
     // chardev so piped stdin reaches the guest UART RX byte-for-byte (the
     // login-smoke feeds a FIFO this way). Plain `-serial stdio`
@@ -335,7 +337,7 @@ pub(super) fn qemu_run_grub_x86_64(
     c.args([
         "-machine", machine.as_str(),
         "-accel", accel,
-        "-cpu", "Haswell-v4",
+        "-cpu", cpu.as_str(),
         "-smp", &smp_str,
         "-m", memory.as_str(),
         "-cdrom", iso.to_str().unwrap(),
@@ -472,7 +474,7 @@ pub(super) fn qemu_run_grub_x86_64(
     }
     let firmware = if uefi { "OVMF" } else { "SeaBIOS" };
     let profile_name = match profile { HardwareProfile::Default => "default", HardwareProfile::NativePci => "native-pci" };
-    eprintln!("xtask grub: launching qemu ({firmware}→GRUB→multiboot2), profile={profile_name}, smp={smp}, accel={accel}, headless={headless}");
+    eprintln!("xtask grub: launching qemu ({firmware}→GRUB→multiboot2), profile={profile_name}, smp={smp}, accel={accel}, cpu={cpu}, headless={headless}");
     run(c)
 }
 

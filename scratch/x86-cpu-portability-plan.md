@@ -1,0 +1,45 @@
+# x86 CPU portability plan
+
+Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`, `20§12`. Order: plain x86-64 boots first, then each newer feature layers on a working baseline.
+
+## 1 Items
+
+| Status | Branch | Item | Linux mechanism mirrored | Row |
+|---|---|---|---|---|
+| DONE | R1557 | Capability record `cpucaps`: decode, vendor init, dependency-closure sanitize, RDRAND self-test, floor check BSP+AP, AP intersection; arch consumers migrated | per-CPU capability words, cpuid dependency table, boot-CPU ∩ secondaries, verify-CPU floor | — |
+| DONE | R1557 | Kernel codegen `cpu = x86-64` (was v3) | kernel built `-march=x86-64` | — |
+| DONE | R1557 | Boot HHDM 2 MiB fallback without PDPE1GB; usable RAM clipped to 64 GiB window | direct map uses GB pages only when GBPAGES | KI-2188 (follow-up) |
+| DONE | R1557 | RDRAND gated + self-test | RDRAND sanity test at identify | — |
+| DONE | R1557 | TSC-deadline gated by feature; periodic fallback no longer restarts | LAPIC timer mode chosen from TSC_DEADLINE_TIMER | — |
+| DONE | R1557 | xstate plan: XCR0 from CPUID.0Dh within buffer, withdraw dropped features, APs follow BSP | xstate init: max features → clear features of disabled components | — |
+| DONE | R1557 | `OXIDE_QEMU_CPU` (`x86_cpu_model`), default host/KVM, Haswell-v4/TCG | — | — |
+| DONE | R1557 | `AT_HWCAP` = CPUID.1 EDX; `/proc/cpuinfo` flags from record; NT feature vector from record | ELF_HWCAP = capability word 0; cpuinfo renders capability flags | — |
+| OPEN | — | Direct map sized from the memory map (remove 64 GiB clip on no-GBPAGES) | kernel physical mapping init over e820 RAM ranges | KI-2188 |
+| OPEN | — | Calibrated LAPIC one-shot clockevent when no TSC-deadline; HPET broadcast when no ARAT | lapic one-shot + calibration against PM timer/HPET | KI-2189 |
+| OPEN | — | Clocksource: HPET / acpi_pm, TSC watchdog, unstable-TSC demotion | clocksource rating + watchdog | KI-2190 |
+| OPEN | — | PCID/INVPCID per-AS ASIDs with flush fallback | PCID with INVPCID or CR3-based flush | KI-2191 |
+| OPEN | — | SMEP/SMAP/UMIP enable (CR4 + STAC/CLAC in uaccess) | setup_smep/smap/umip when present | KI-2192 |
+| OPEN | — | AMX: ARCH_REQ_XCOMP_PERM + XFD dynamic fpstate; per-task fpstate sized from CPUID (drop 4096 const) | dynamic fpstate, XFD first-use trap, permission | KI-2193 |
+| OPEN | — | XSAVEOPT/XSAVEC/XSAVES selection | xsave variant alternatives | KI-2194 |
+| OPEN | — | CPU-bug list + mitigations (speculation, TSC-deadline microcode errata, RDRAND after resume) | X86_BUG bits + mitigation selection | KI-2195 |
+| OPEN | — | aarch64 cpufeature record from ID_AA64* with system-wide safe-value sanitize; HWCAP from it | arm64 cpufeature | KI-2196 |
+| OPEN | — | NX/TSC/APIC floor deviation | NX optional via supported-PTE mask; PIC path | KI-2197 |
+| OPEN | — | `run-smokes.sh` and qemu-mcp TCG default hardcode Haswell-v4 | — | KI-2198 |
+| OPEN | — | CPU-model regression matrix in CI (models × SMP 1/2/4/8 × KVM + TCG control) | — | KI-2199 |
+
+## 2 Matrix
+
+Target: `basic.target` via `tools/boot-smoke.sh x86`, `-smp 2` unless noted, KVM.
+
+| Model | Result | Evidence |
+|---|---|---|
+| qemu64 (AMD sig, no XSAVE/1G/TSC-deadline) | PASS 11 s | optional: x2apic only; FXSAVE path; periodic tick |
+| Nehalem (x86-64-v2 proxy; QEMU here has no `x86-64-v2` model) | PASS 11 s | optional: x2apic only |
+| Skylake-Client | PASS 11 s | xcr0=0x7 area=832; tsc_deadline, pcid, smep/smap, avx2 |
+| Icelake-Server | PASS 11 s | xcr0=0x2e7 area=2440 (host layout under KVM) |
+| Icelake-Server,vendor=GenuineIntel | PASS 11 s | Intel vendor path (PAT, CPUID-fault MSR probe) |
+| EPYC-Genoa | PASS 11 s | xcr0=0x2e7 area=2440; no tsc_deadline → periodic tick |
+| host (Threadripper 7960X, Zen 4) | PASS 11 s | xcr0=0x2e7 area=2440; avx512f, pku, pdpe1gb |
+| SMP 1/4/8, TCG control | NOT RUN | KI-2199 |
+
+All at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.

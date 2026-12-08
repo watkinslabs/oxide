@@ -3,6 +3,12 @@ use crate::lapic_shutdown::{timer_stop_register, TimerStopRegister};
 
 const TIMER_VECTOR: u32 = hal_x86_64::VEC_TIMER as u32;
 const LVT_MODE_DEADLINE: u32 = 2 << 17;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+const LVT_MODE_PERIODIC: u32 = 1 << 17;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+const LVT_MODE_MASK: u32 = 3 << 17;
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+const LVT_MASKED: u32 = 1 << 16;
 const IA32_TSC_DEADLINE: u32 = 0x6e0;
 
 /// Disarm the LAPIC timer through the register for its current LVT mode.
@@ -40,8 +46,18 @@ pub unsafe fn timer_disarm() {
 pub unsafe fn timer_periodic(initial_count: u32) -> bool {
     // SAFETY: caller owns this enabled LAPIC timer register transition.
     unsafe { write_register(REG_TIMER_DIV, 0b1011)
-        && write_register(REG_LVT_TIMER, 0x40 | (1 << 17))
+        && write_register(REG_LVT_TIMER, TIMER_VECTOR | LVT_MODE_PERIODIC)
         && write_register(REG_TIMER_INIT, initial_count) }
+}
+
+/// Whether this CPU's LAPIC timer already runs periodic, unmasked, on the
+/// timer vector — rewriting TMICT would restart the period. # C: O(1)
+/// # SAFETY: LAPIC is enabled on this CPU.
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub unsafe fn timer_is_periodic() -> bool {
+    // SAFETY: per fn contract — read of this CPU's enabled LVT timer register.
+    matches!(unsafe { read_register(REG_LVT_TIMER) },
+        Some(v) if v & (0xff | LVT_MODE_MASK | LVT_MASKED) == TIMER_VECTOR | LVT_MODE_PERIODIC)
 }
 
 /// Select TSC-deadline delivery for this CPU's installed timer vector. # C: O(1)
@@ -49,6 +65,9 @@ pub unsafe fn timer_periodic(initial_count: u32) -> bool {
 /// # Ctx: local CPU, IRQ-off or timer IRQ
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub unsafe fn timer_deadline_mode() -> bool {
+    // Without TSC-deadline the mode field value is reserved: x2APIC #GPs the
+    // LVT write. The periodic tick is the clock event then (`20§12`).
+    if !hal_x86_64::cpucaps::has(hal_x86_64::cpucaps::feature::TSC_DEADLINE_TIMER) { return false; }
     // Linux writes LVTT first when entering deadline mode.  TMICT is ignored
     // in this mode and must not be touched again after the transition.
     // SAFETY: caller owns this enabled LAPIC timer register transition.

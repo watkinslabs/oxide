@@ -1,6 +1,6 @@
 # 07 Toolchain + Targets
 
-FROZEN 2026-08-05. Dep:`02`,`08`.
+FROZEN 2026-12-08. Dep:`02`,`08`.
 
 One pinned nightly. Two custom target JSONs (kernel×2). Three build profiles. `panic=abort` everywhere kernel.
 
@@ -50,7 +50,7 @@ No userspace profile here: userspace binaries are Fedora RPM builds (`29a§2`), 
 
 ```json
 {
-  "arch":"x86_64", "code-model":"kernel", "cpu":"x86-64-v3",
+  "arch":"x86_64", "code-model":"kernel", "cpu":"x86-64",
   "data-layout":"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
   "disable-redzone":true,
   "features":"-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float",
@@ -67,7 +67,7 @@ No userspace profile here: userspace binaries are Fedora RPM builds (`29a§2`), 
 }
 ```
 
-ISA floor `x86-64-v3` (Haswell+) per `03§7`. SSE/AVX off (kernel doesn't save them). Lazy FPU save in `14§7`. `code-model=kernel` for upper-half RIP-relative. `disable-redzone` so IRQ handlers don't clobber SysV scratch zone. Static reloc; KASLR via boot relocation (`27§9`).
+ISA floor `x86-64` (v1) per `20§2.1`; newer ISA is runtime-detected (`20§2.2`). SSE/AVX off (kernel doesn't save them). Lazy FPU save in `14§7`. `code-model=kernel` for upper-half RIP-relative. `disable-redzone` so IRQ handlers don't clobber SysV scratch zone. Static reloc; KASLR via boot relocation (`27§9`).
 
 ### 3.2 `aarch64-unknown-oxide-kernel`
 

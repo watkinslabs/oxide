@@ -19,8 +19,10 @@ fn program(deadline_ns: u64) -> bool {
         };
         if !armed {
             // SAFETY: this CPU owns its local LAPIC timer.  The fallback is
-            // deliberately periodic and therefore guarantees a retry path.
-            unsafe { let _ = crate::lapic::timer_periodic(1_000_000); }
+            // deliberately periodic and therefore guarantees a retry path; a
+            // timer already periodic is left running, or frequent rearms
+            // would restart its period and starve the tick (`20§12`).
+            unsafe { if !crate::lapic::timer_is_periodic() { let _ = crate::lapic::timer_periodic(1_000_000); } }
         }
         return armed;
     }

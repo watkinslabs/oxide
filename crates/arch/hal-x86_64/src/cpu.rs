@@ -200,10 +200,9 @@ pub fn mmio_barrier() {
 pub struct X86CpuOps;
 
 impl CpuOps for X86CpuOps {
-    /// x86_64 userspace detects features via the `CPUID` instruction
-    /// directly (glibc/musl ignore `AT_HWCAP` here), so advertise 0.
+    /// `AT_HWCAP`: the common CPUID.1 EDX capability word (`20§2.3`).
     /// # C: O(1)
-    fn cpu_hwcap() -> u64 { 0 }
+    fn cpu_hwcap() -> u64 { crate::cpucaps::words()[crate::cpucaps::feature::W_1_EDX] as u64 }
 
     /// x86_64 has no second ELF hardware-capability word. # C: O(1)
     fn cpu_hwcap2() -> u64 { 0 }

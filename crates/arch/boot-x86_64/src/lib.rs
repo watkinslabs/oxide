@@ -25,6 +25,7 @@ extern crate alloc;
 #[cfg(any(test, feature = "hosted"))]
 extern crate std;
 
+pub mod hhdm_window;
 pub mod mb2;
 pub mod uart;
 

@@ -378,6 +378,7 @@ version = "0.1.0"
 name = "crng"
 version = "0.1.0"
 dependencies = [
+ "hal-x86_64",
  "sync",
 ]
 
@@ -1010,6 +1011,7 @@ dependencies = [
  "elf",
  "ext4",
  "hal",
+ "hal-x86_64",
  "klog",
  "pe",
  "pmm",
