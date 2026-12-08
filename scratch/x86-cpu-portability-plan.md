@@ -17,7 +17,9 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | OPEN | — | Direct map sized from the memory map (remove 64 GiB clip on no-GBPAGES) | kernel physical mapping init over e820 RAM ranges | KI-2188 |
 | DONE | B4088 | Calibrated LAPIC one-shot clockevent when no TSC-deadline; no-ARAT timer-stop C-states marked and skipped (HPET broadcast: KI-2200) | lapic one-shot + calibration against PM timer/HPET | KI-2189 |
 | DONE | B4088 | Clocksource: HPET / acpi_pm, TSC watchdog, unstable-TSC demotion; TSC frequency order 15h/16h/MSR/PIT/reference | clocksource rating + watchdog | KI-2190 |
-| OPEN | — | Watchdog inter-CPU skew check; kvm-clock; refined TSC calibration; HPET/PM resume rebase; PIT/HPET global clockevent | clocksource watchdog remote pass, pvclock, refine work | KI-2201..KI-2205 |
+| DONE | B4095 | Watchdog inter-CPU skew round; AP bring-up TSC warp test + TSC_ADJUST store/align/compensate | clocksource watchdog remote skew, check_tsc_sync_source/target, tsc_store_and_check_tsc_adjust | KI-2201 |
+| OPEN | — | kvm-clock; refined TSC calibration; HPET/PM resume rebase; PIT/HPET global clockevent | pvclock, refine work | KI-2202..KI-2205 |
+| DONE | B4095 | Intel/Centaur/Zhaoxin vendor hook bodies (TSC model rules, fast strings, MISC_FEATURES shadow, PadLock, word 5), TSX control; clockevent-owned deadline arming (TimerOps::set_oneshot deleted) | early_init_intel/init_intel, init_intel_misc_features, tsx_init/tsx_ap_init, centaur/zhaoxin init, lapic_next_deadline | KI-2230, KI-2231 |
 | OPEN | — | PCID/INVPCID per-AS ASIDs with flush fallback | PCID with INVPCID or CR3-based flush | KI-2191 |
 | DONE | B4091 | SMEP enable | setup_smep when present | KI-2192 |
 | OPEN | — | SMAP (STAC/CLAC in uaccess) ; UMIP + user SGDT/SIDT/SMSW/SLDT/STR emulation | setup_smap / setup_umip + #GP emulation | KI-2213, KI-2214 |
@@ -60,10 +62,20 @@ Target: `basic.target` via `tools/boot-smoke.sh x86`, `-smp 2` unless noted, KVM
 | EPYC-Genoa, SMP 2 (B4093) | PASS 11 s | xcr0=0x2e7 area=2440 |
 | host, SMP 2 (B4093) | PASS 11 s | xcr0=0x2e7 area=2440 |
 
+| qemu64, SMP 2 (B4095) | PASS 11 s | `TSC synchronization [CPU#0 -> CPU#1]: passed` (no TSC_ADJUST: warp test ran); periodic tick path |
+| Skylake-Client, SMP 2 (B4095) | PASS 11 s | warp test passed; `lapic-deadline` armed by the clockevent |
+| Skylake-Client,vendor=GenuineIntel, SMP 2 (B4095) | PASS 11 s | Intel hooks under KVM (MISC_FEATURES reset via shadow, TSX, fast strings); warp test passed |
+| Icelake-Server,vendor=GenuineIntel, SMP 2 (B4095) | PASS 11 s | Intel hooks; xcr0=0x2e7 area=2440; warp test passed |
+| EPYC-Genoa, SMP 2 (B4095) | PASS 11 s | calibrated `lapic` one-shot; warp test passed |
+| host, SMP 2 (B4095) | PASS 11 s | TSC_ADJUST sibling path (no warp test, as for a same-package CPU); watchdog on, no skew demotion |
+| host, SMP 8 (B4095) | PASS 11 s | 7 APs via TSC_ADJUST sibling path; watchdog skew rounds across 8 CPUs, no demotion |
+
 R1557 rows at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.
 B4089 rows: one attempt per case, `WINDOWS_NOTEPAD=0`, timeout 240 s, branch kernel at cf4b572025. SMP reaches QEMU through boot-smoke `SMP=` → `xtask grub --smp`; the kept serial logs carry no CPU count, so the in-guest CPU count is not independently confirmed. Logs: `/home/nd/oxide/lane-scratch/B4089/matrix/`.
 
 B4088 clock rows (`tools/boot-smoke.sh x86 240`, KVM, SMP 2, alive probe timing `sleep 5`): EPYC-Genoa PASS, `lapic` one-shot rating 150, calibrated bus 1.000 GHz PM-referenced; qemu64 PASS, `lapic` one-shot rating 100 `c3stop`; Skylake-Client PASS, `lapic-deadline`; host PASS, `lapic-deadline`. Clocksource tsc (PIT 4.2 GHz) with HPET watchdog on every model, no demotion. Guest uptime across `sleep 5`: 5.02–5.04 s; host-timed on `host`: 5.032 s. Logs: session scratchpad `B4088-<model>.serial`.
+
+B4095 rows: `tools/cpu-matrix-x86.sh` one attempt per case, KVM, timeout 240 s, branch kernel at fef14ba631 (serial carries the new `TSC synchronization` line). Logs: `/home/nd/oxide/lane-scratch/B4095/matrix/`.
 
 B4093 rows: `tools/cpu-matrix-x86.sh` one attempt per case, KVM, timeout 240 s, branch kernel at 0bbdf20166 (ELF carries `cpucaps::vendor`/`hygon` symbols). Logs: `/home/nd/oxide/lane-scratch/B4093/matrix/`.
 
@@ -79,7 +91,7 @@ Reference shape per area vs the tree after R1557/B4088/B4089/B4090/B4091. Action
 | CPU ident | `amd::bsp_init` vendor guard; Hygon = inline microcode read in identify | special-case path | Hygon has its own `cpu_dev` | B4093: `cpucaps/hygon.rs` device; AMD guard deleted |
 | CPU ident | `identify::saves_cpuid_fn1` | AMD suspend match in the generic pipeline | AMD family match beside the AMD code | B4093: moved to `amd.rs` |
 | CPU ident | `CpuIdent::amd_ext21_eax` | duplicate of capability word 20 (not intersected) | one capability word | B4093: field deleted; `GP_ON_USER_CPUID` feature |
-| CPU ident | Intel P4/Core CONSTANT_TSC model rule, MISC_FEATURES shadow, Centaur/Zhaoxin init | missing hook bodies | per-vendor early/init | KI-2231 (Hygon/AMD: KI-2221) |
+| CPU ident | Intel P4/Core CONSTANT_TSC model rule, MISC_FEATURES shadow, Centaur/Zhaoxin init | missing hook bodies | per-vendor early/init | B4095 (KI-2231 fixed; Hygon/AMD: KI-2221) |
 | CPU ident | `cpuid.rs` `vendor()`/`family_model()`/`brand()`/`hypervisor_present()` | compatibility shims over the record | `boot_cpu_data` fields, `boot_cpu_has` | B4093: shims deleted; procfs, power, kmain, boot_debug, nt_info, cpuidle read `cpucaps::ident()`/`has()` |
 | CPU ident | `cpuid.rs::initial_apic_id` via `fault.rs::fault_cpu` | runtime CPUID per fault report | per-CPU number from bring-up | KI-2232 |
 | Feature consumers | `cpuid_fault.rs` lazy `KIND` cache + own `rdmsr_safe(PLATFORM_INFO)` | second registry + raw MSR feature probe outside identification | `X86_FEATURE_CPUID_FAULT` set in Intel misc-features init / AMD init; toggle by vendor | B4093: `CPUID_FAULT` capability set by `intel::init`/`amd::init`; `cpuid_fault_kind` = record + vendor; cache deleted |
@@ -95,7 +107,7 @@ Reference shape per area vs the tree after R1557/B4088/B4089/B4090/B4091. Action
 | xstate | per-task buffer `ARCH_FPU_SIZE` 4096, XSAVEOPT/C/S selection | fixed size | dynamic fpstate sized from CPUID | KI-2193, KI-2194 |
 | Clocks | `timer.rs` `TSC_KHZ`/`set_tsc_khz`/`calibrate_tsc_khz`/`rdtsc`/`pio_*` | TSC rate, PIT gate and counter outside the clocksource owner | `tsc_khz`, PIT calibration in the TSC code | B4093: `clocksource/tsc.rs` (`tsc_khz`, PIT gate via `io`), `clocksource/hw::tsc` the one `rdtsc`; timer.rs keeps RTC + TimerOps |
 | Clocks | `crng/src/hw.rs` inline `rdtsc` | raw counter read | `get_cycles` | B4093: reads `clocksource::hw::tsc()` |
-| Clocks | `X86TimerOps::set_oneshot` writes `IA32_TSC_DEADLINE`; called by the lapic clockevent | device programming split across HAL trait and clockevent | lapic deadline `set_next_event` inside the clockevent device | KI-2230 |
+| Clocks | `X86TimerOps::set_oneshot` writes `IA32_TSC_DEADLINE`; called by the lapic clockevent | device programming split across HAL trait and clockevent | lapic deadline `set_next_event` inside the clockevent device | B4095: clockevent converts, `lapic::timer_next_deadline` writes; `set_oneshot` deleted on both arches; duplicate MSR number in `lapic/timer.rs` deleted (KI-2230 fixed) |
 | Clocks | `procfs/cpuinfo.rs` `cpu MHz` = `tsc_khz` | different source | APERF/MPERF or cpu_khz | KI-2232 |
 | Clocks | clocksource rating/watchdog/selection, clockevent rating/per-CPU, LAPIC calibration in `clockevent/x86.rs` | matches | one framework each | none; open gaps KI-2201..KI-2205 |
 | HWCAP/cpuinfo/NT | `AT_HWCAP` = word 0; cpuinfo flags/bugs from `FLAGS`/`BUG_FLAGS`; NT vector from record | matches | derived from `boot_cpu_data` | B4093: cpuinfo/NT identity read `cpucaps::ident()` directly; `est`, `cpuid_fault`, `hw_pstate` now named flags |
