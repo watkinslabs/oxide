@@ -44,6 +44,17 @@ WORDPAD_EXEC = f"Exec={DOS_SYSTEM32}/wordpad.exe"
 # An image the exec door runs carries the execute bit.
 EXECUTABLE_MODE = "0755"
 
+# The .NET runtime and HTML engine the runtime's data directory supplies:
+# the shared add-on releases this Wine searches for, reached through the
+# selected profile's mono/ and gecko/ links. Machine setup installs the .NET
+# support package from the first; HTML views load the second in place.
+DATA_DIR = "/usr/local/share/oxide/windows"
+ADDON_FILES = (
+    f"{DATA_DIR}/mono/wine-mono-11.3.0/bin/libmono-2.0-x86_64.dll",
+    f"{DATA_DIR}/mono/wine-mono-11.3.0/support/winemono-support.msi",
+    f"{DATA_DIR}/gecko/wine-gecko-2.47.4-x86_64/VERSION",
+)
+
 REQUIRED_FILES = (
     "/usr/local/lib/oxide/nt-host",
     "/usr/local/bin/windows-compositor",
@@ -63,7 +74,7 @@ REQUIRED_FILES = (
     VERSION_STAMP,
     "/usr/share/applications/oxide-notepad.desktop",
     "/usr/share/applications/oxide-wordpad.desktop",
-)
+) + ADDON_FILES
 # The retired start path: a launcher, its wrapper and the binfmt_misc rule
 # routing a PE to it. None may remain (31e§1).
 RETIRED_FILES = (
