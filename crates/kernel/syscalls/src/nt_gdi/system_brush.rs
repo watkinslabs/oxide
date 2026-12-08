@@ -42,7 +42,7 @@ pub(crate) fn system_color_brush_for_current(role: ipc::win32_gdi::SystemColor) 
 /// # C: O(processes + objects)
 fn system_color_object_for_current(role: ipc::win32_gdi::SystemColor,
     object: impl FnOnce(&mut ipc::win32_gdi::GdiManager, u32) -> Result<u32, ipc::win32_gdi::GdiError>) -> Result<u32, u64> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
     let current = sched::live::current().ok_or(STATUS_INVALID_HANDLE)?;
     let group = Arc::downgrade(&current.thread_group);
     let pid = client::current_process_id().map_err(|_| STATUS_INVALID_HANDLE)?;
@@ -57,8 +57,8 @@ fn system_color_object_for_current(role: ipc::win32_gdi::SystemColor,
         (object(&mut entry.state, value).map_err(|_| STATUS_INVALID_PARAMETER)?, entry.client)
     };
     if let Some(binding) = binding {
-        if binding.publish_handle(handle, pid).is_err() {
-            binding.delete_handle(handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
+        if binding.publish_handle(&gate, handle, pid).is_err() {
+            binding.delete_handle(&gate, handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
             return Err(STATUS_INVALID_PARAMETER);
         }
     }

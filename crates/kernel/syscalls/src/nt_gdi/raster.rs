@@ -104,7 +104,7 @@ pub(crate) fn create_halftone_palette_for_current() -> Result<u32, u64> {
 /// Selection can retire a handle that was deleted while selected, so the
 /// client projection drops it in the same transaction. # C: O(processes + DCs + bitmaps)
 pub(crate) fn select_bitmap_for_current(dc: u64, bitmap: u64) -> Result<u32, u64> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
     let (_, binding) = text::snapshot_binding(dc)?;
     let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
     let bitmap = u32::try_from(bitmap).map_err(|_| STATUS_INVALID_HANDLE)?;
@@ -115,7 +115,7 @@ pub(crate) fn select_bitmap_for_current(dc: u64, bitmap: u64) -> Result<u32, u64
     // Deselecting a deleted section frees it; its mapping goes with it.
     super::reap_section_views_current();
     if !live {
-        if let Some(binding) = binding { binding.delete_handle(previous).map_err(|_| STATUS_INVALID_PARAMETER)?; }
+        if let Some(binding) = binding { binding.delete_handle(&gate, previous).map_err(|_| STATUS_INVALID_PARAMETER)?; }
     }
     Ok(previous)
 }
