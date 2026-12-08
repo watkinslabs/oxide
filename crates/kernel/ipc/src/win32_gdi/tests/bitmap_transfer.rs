@@ -117,9 +117,9 @@ fn a_caller_image_draws_straight_onto_a_device_context() {
     let masks = crate::win32_gdi::default_masks(32);
     let bits = [0, 0, 0xff, 0, 0, 0xff, 0, 0];
     let whole = BltCoords { x: 0, y: 0, width: 2, height: 1 };
-    assert_eq!(gdi.draw_dib(dc, whole, whole, &head, &[], masks, &bits, 0, 1, SRCCOPY, colors(), COLORONCOLOR), Ok(1));
+    assert_eq!(gdi.draw_dib(dc, whole, whole, &head, &[], masks, &bits, 0, 1, SRCCOPY, colors(), COLORONCOLOR, None), Ok(1));
     assert_eq!(gdi.pixels(dc).unwrap(), &[0x00ff_0000, 0x0000_ff00]);
-    assert_eq!(gdi.draw_dib(99, whole, whole, &head, &[], masks, &bits, 0, 1, SRCCOPY, colors(), COLORONCOLOR), Err(GdiError::NoSuchObject));
+    assert_eq!(gdi.draw_dib(99, whole, whole, &head, &[], masks, &bits, 0, 1, SRCCOPY, colors(), COLORONCOLOR, None), Err(GdiError::NoSuchObject));
 }
 
 /// A read-back with a depth and no destination answers the image size of the

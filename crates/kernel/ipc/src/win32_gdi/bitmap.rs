@@ -13,7 +13,8 @@
 //! `pal_pattern.rs` owns pattern brushes whose colours are palette indices;
 //! `dib_pattern.rs` owns pattern brushes copied from a caller's packed DIB;
 //! `pixel_color.rs` owns colour to destination pixel and the monochrome rules;
-//! `stretch_dib.rs` owns the extents of a device-independent stretch.
+//! `stretch_dib.rs` owns the extents of a device-independent stretch;
+//! `rle.rs` owns expanding a run-length-compressed image.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
 #[path = "bitmap/pixels.rs"]
@@ -47,6 +48,9 @@ mod pixel_color;
 #[path = "bitmap/stretch_dib.rs"]
 mod stretch_dib;
 pub use stretch_dib::stretch_dib_geometry;
+#[path = "bitmap/rle.rs"]
+mod rle;
+pub use rle::{RleImage, expand_rle};
 pub use pixel_color::{DcColor, colorref_xrgb, mono_key};
 pub use section::{SectionBits, SectionRun, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};

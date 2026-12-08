@@ -52,13 +52,17 @@ pub fn signed_span(origin: i32, size: i32, low: i32, high: i32) -> (i32, i32) {
 }
 
 /// One immutable source raster and the rule for reducing several source pixels
-/// to one destination pixel.
-pub struct Sampler<'a> { pub pixels: &'a [u32], pub width: i32, pub height: i32, pub mode: StretchMode }
+/// to one destination pixel. `written`, when present, marks the source pixels
+/// an image actually supplies; the others are clipped out of the copy.
+pub struct Sampler<'a> { pub pixels: &'a [u32], pub width: i32, pub height: i32, pub mode: StretchMode,
+    pub written: Option<&'a [bool]> }
 
 impl Sampler<'_> {
     fn pixel(&self, x: i32, y: i32) -> Option<u32> {
         if x < 0 || y < 0 || x >= self.width || y >= self.height { return None; }
-        self.pixels.get(y as usize * self.width as usize + x as usize).copied()
+        let index = y as usize * self.width as usize + x as usize;
+        if self.written.is_some_and(|written| !written.get(index).copied().unwrap_or(false)) { return None; }
+        self.pixels.get(index).copied()
     }
 
     /// Source range one destination column or row maps to, in source units.

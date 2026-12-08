@@ -25,7 +25,7 @@ impl GdiManager {
         let is_stored = stored.is_some();
         let (source_width, source_height, source) = match stored { Some(raster) => raster,
             None => self.blt_source_raster(src, dst, colors, source_background).ok_or(GdiError::NoSuchObject)? };
-        let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
+        let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR, written: None };
         let (dst_rect, src_rect) = (BltCoords { x, y, width, height }, BltCoords { x: src_x, y: src_y, width, height });
         self.add_clipped_bounds(dst, super::span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;

@@ -145,10 +145,11 @@ impl GdiManager {
 
     /// Draw caller image rows straight onto a device context, through the same
     /// raster operation and stretch sampling a context-to-context copy uses.
-    /// # C: O(destination pixels)
+    /// `written`, for an expanded run-length image, clips the copy to the
+    /// pixels its stream supplied. # C: O(destination pixels)
     pub fn draw_dib(&mut self, dc: u32, dst: BltCoords, src: BltCoords, header: &DibHeader, table: &[Rgb],
         masks: [u32; 3], bits: &[u8], start: u32, lines: u32, code: u32, colors: SharedDcColors,
-        mode: StretchMode) -> Result<u32, GdiError> {
+        mode: StretchMode, written: Option<&[bool]>) -> Result<u32, GdiError> {
         let image = DibImage::new(header, table, masks, bits);
         let height = header.height.checked_abs().ok_or(GdiError::InvalidDimensions)?;
         let (_, top, bottom, result) = transfer_band(header.top_down(), height, start, lines);
@@ -159,7 +160,8 @@ impl GdiManager {
             let inside = row >= top && row < bottom;
             raster.push(if inside { image.pixel(column, row).unwrap_or(0) } else { 0 });
         } }
-        self.blt_raster(dc, dst, src, &raster, header.width, height, code, colors, mode)?;
+        if dst.width == 0 || dst.height == 0 || src.width == 0 || src.height == 0 { return Err(GdiError::InvalidDimensions); }
+        self.blt_values(dc, dst, src, &raster, header.width, height, code, colors, mode, false, written)?;
         Ok(result)
     }
 }
