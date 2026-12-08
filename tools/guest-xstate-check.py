@@ -11,7 +11,7 @@ Firefox runs with its crash reporter disabled so a crashing process takes the
 default action and the kernel's unhandled-signal report names the signal, the
 faulting IP and the mapping it sits in.
 
-Usage: tools/guest-xstate-check.py --cpu host --share DIR --out DIR [--smp 4] [--watch 120] [--launches N] [--url URL]
+Usage: tools/guest-xstate-check.py --cpu host --share DIR --out DIR [--smp 4] [--watch 120] [--launches N] [--url URL] [--probe "prog args"]
 Exit: 0 probe PASS and Firefox alive with no fatal-signal report; 1 otherwise.
 """
 import argparse, hashlib, json, os, re, select, shutil, signal, socket, subprocess, sys, time
@@ -37,6 +37,7 @@ def parse_args():
     p.add_argument("--launches", type=int, default=1, help="sequential Firefox launches (fresh profile each)")
     p.add_argument("--boot-timeout", type=int, default=600)
     p.add_argument("--url", action="append", default=[], help="Firefox tab opened before the local page; the first is selected (repeatable)")
+    p.add_argument("--probe", action="append", default=[], help="extra share program run as the user after the xstate probe; exit 0 = PASS (repeatable)")
     p.add_argument("--share", required=True, help="host dir holding xstate-preserve, index.html, videos")
     p.add_argument("--out", required=True, help="host dir for logs and screenshots")
     return p.parse_args()
@@ -171,6 +172,12 @@ def main():
         say("probe:\n" + "\n".join(probe))
         result["probe"] = probe
         if rc != 0: ok = False
+        for extra in a.probe:
+            out, rc = g.run(f"runuser -u oxide -- /tmp/xs/{extra}", settle=120)
+            lines = [l for l in out.splitlines() if l.startswith(extra.split()[0] + ":")]
+            say(f"probe {extra} rc={rc}:\n" + "\n".join(lines))
+            result.setdefault("extra", {})[extra] = {"rc": rc, "lines": lines}
+            if rc != 0: ok = False
         while time.time() < deadline:
             out, rc = g.run("systemctl is-active graphical.target; pidof gnome-shell; "
                             "test -S /run/user/1000/wayland-0", settle=5)
