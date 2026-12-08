@@ -135,6 +135,20 @@ impl Select {
         unsafe { self.wait_slots(list, deadline_ns, now, apc, None) }
     }
 
+    /// A dispatcher wait, objects with no message queue: it parks on a wait
+    /// list of its own, which only its objects' signals wake (with a queued
+    /// APC or a Linux signal, which wake the thread itself). Another object
+    /// of the same process signalling, or a message queued for one of its
+    /// threads, never wakes it. # Sleeps: yes
+    /// # SAFETY: as [`Self::wait`].
+    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
+    pub unsafe fn wait_dispatcher(&mut self, deadline_ns: u64, now: impl Fn() -> u64,
+                                  apc: Option<&crate::nt_apc::Queue>) -> SelectOutcome {
+        let list = Arc::new(crate::live::WaitList::new());
+        // SAFETY: forwarded contract; the list lives for the whole wait.
+        unsafe { self.wait(&list, deadline_ns, now, apc) }
+    }
+
     /// [`Self::wait`] with one more slot after the objects (`slot`, a
     /// message queue). A wait-any tests it after every object and answers it
     /// as index `objects().len()`; a wait-all also requires it, without
@@ -198,14 +212,14 @@ pub trait WaitSlot {
 }
 
 /// Acquire `mutant`, a kernel-held mutant object, for thread `tid`: a
-/// select with no deadline and no APC; false when a Linux signal ended it.
-/// # Sleeps: yes
+/// dispatcher select with no deadline and no APC; false when a Linux signal
+/// ended it. # Sleeps: yes
 /// # SAFETY: as [`Select::wait`].
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-pub unsafe fn acquire(mutant: &Arc<NtObject>, tid: u64, list: &Arc<crate::live::WaitList>) -> bool {
+pub unsafe fn acquire(mutant: &Arc<NtObject>, tid: u64) -> bool {
     let mut select = Select::new(alloc::vec![Arc::clone(mutant)], SelectOp::Any, tid);
     // SAFETY: forwarded contract.
-    matches!(unsafe { select.wait(list, 0, timekeeper::monotonic_ns, None) }, SelectOutcome::Satisfied(_))
+    matches!(unsafe { select.wait_dispatcher(0, timekeeper::monotonic_ns, None) }, SelectOutcome::Satisfied(_))
 }
 
 /// Earliest of a wait deadline (0: none) and an optional expiry. # C: O(1)

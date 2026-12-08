@@ -1,6 +1,7 @@
-//! Dispatcher wait blocks. A multi-object wait parks on its own process's
-//! wait list; every object it names records that list here for the wait's
-//! duration, and the object's signal wakes it — whichever process signals.
+//! Dispatcher wait blocks. A wait parks on a list it owns (a message wait,
+//! on its process's queue list); every object it names records that list
+//! here for the wait's duration, and the object's signal wakes it, whichever
+//! process signals, and wakes no wait that does not name the object.
 
 use alloc::{sync::Arc, vec::Vec};
 use sync::{Spinlock, TaskList as TaskListClass};
@@ -44,6 +45,13 @@ impl WaitBlocks {
 impl WaitBlocks {
     /// Lists woken over this registry's lifetime.
     pub fn woken(&self) -> usize { self.woken.load(core::sync::atomic::Ordering::Relaxed) }
+    /// Whether `list` is registered here.
+    pub fn holds(&self, list: &Arc<WaitList>) -> bool { self.lists.lock().iter().any(|held| Arc::ptr_eq(held, list)) }
+    /// Whether this registry and `other` hold a list in common.
+    pub fn shares_list(&self, other: &WaitBlocks) -> bool {
+        let other = other.lists.lock().clone();
+        self.lists.lock().iter().any(|held| other.iter().any(|list| Arc::ptr_eq(held, list)))
+    }
 }
 
 impl Default for WaitBlocks { fn default() -> Self { Self::new() } }

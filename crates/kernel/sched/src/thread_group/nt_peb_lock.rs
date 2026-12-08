@@ -9,8 +9,8 @@ impl ThreadGroup {
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     pub fn acquire_peb_lock(&self, tid: u64) -> bool {
         // SAFETY: called from process context by a thread of this group; the
-        // lock object and the group's wait list outlive the wait.
-        unsafe { crate::nt_object::acquire_mutant(&self.nt_peb_lock, tid, &self.nt_handles().waiter_list()) }
+        // lock object outlives the wait.
+        unsafe { crate::nt_object::acquire_mutant(&self.nt_peb_lock, tid) }
     }
 
     /// Release one level of `tid`'s PEB lock; false when `tid` does not own it. # C: O(1)

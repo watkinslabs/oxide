@@ -17,12 +17,13 @@ const NS_PER_MS: u64 = 1_000_000;
 /// Wait out one poll interval without spinning. The wait is not alertable: no
 /// message arrives to end it early. # C: one timed sleep
 fn wait_out_poll() {
-    let Some(current) = sched::live::current() else { return; };
-    let table = current.thread_group.nt_handles();
+    if sched::live::current().is_none() { return; }
+    // A list nothing else wakes: no object or message of the process ends the sleep.
+    let list = sched::live::WaitList::new();
     let deadline = timekeeper::monotonic_ns().saturating_add(SPOOL_POLL_MS.saturating_mul(NS_PER_MS));
-    // SAFETY: wait_event_interruptible_until parks the calling task on the
-    // process handle-table wait list until the deadline; no borrow outlives it.
-    let _ = unsafe { sched::live::wait_event_interruptible_until(table.waiters(), deadline, timekeeper::monotonic_ns, || false) };
+    // SAFETY: wait_event_interruptible_until parks the calling task on this
+    // frame's own wait list until the deadline; the list outlives the wait.
+    let _ = unsafe { sched::live::wait_event_interruptible_until(&list, deadline, timekeeper::monotonic_ns, || false) };
 }
 
 fn execute(call: Call) -> u64 {
