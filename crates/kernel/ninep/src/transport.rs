@@ -25,6 +25,10 @@ pub trait ReplySink: Send + Sync {
     /// whose tag matches nothing outstanding is dropped, not an error: that is
     /// what a duplicate or post-flush reply looks like. # C: O(frame)
     fn deliver(&self, frame: &[u8]);
+    /// Complete `req` with `frame`: the reply a transport matched to its
+    /// request by its own token (the virtqueue chain the request rode), not by
+    /// the frame's tag. A request already terminal is left alone. # C: O(frame)
+    fn complete(&self, req: &Arc<Request>, frame: &[u8]);
     /// The peer is gone. Every outstanding request fails and every waiter
     /// wakes. Idempotent. # C: O(N_inflight)
     fn disconnect(&self);
