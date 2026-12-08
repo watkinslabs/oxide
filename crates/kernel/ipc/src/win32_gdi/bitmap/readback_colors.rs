@@ -1,12 +1,15 @@
 //! The colour information one bitmap read-back converts with and hands back.
 //!
 //! The caller's own colour table never takes part in a read-back: an image of
-//! the bitmap's own depth receives the bitmap's table, or the channel masks it
-//! decodes with, and any other indexed depth receives that depth's default
-//! table. Both reach the caller's header block on every admitted read-back
-//! with a depth, with or without a destination for the rows.
+//! the bitmap's own depth receives the bitmap's table, or, when the caller asked
+//! for bitfields, the channel masks it decodes with; any other indexed depth
+//! receives that depth's default table. Both reach the caller's header block on
+//! every admitted read-back with a depth, with or without a destination for the
+//! rows. A direct-colour request without bitfields has no colour words behind
+//! its header, so nothing is written there: a one-entry info block on the stack
+//! must not take three masks.
 use alloc::vec::Vec;
-use super::{DibHeader, GdiError, GdiManager, Rgb, DIB_RGB_COLORS, pixels};
+use super::{DibHeader, GdiError, GdiManager, Rgb, BI_BITFIELDS, DIB_RGB_COLORS, pixels};
 
 /// What a read-back resolves rows with and writes back. `table` is written at
 /// the header's colour-table offset; `masks` at the info header's end. Neither
@@ -25,7 +28,7 @@ pub fn readback_colors(bitmap: (u32, &[Rgb], [u32; 3]), header: &DibHeader, usag
                 let own = if table.is_empty() { pixels::default_table(d).ok_or(GdiError::HandleLimit)? } else { table.to_vec() };
                 ReadbackColors { table: Some(own), masks: None }
             }
-            16 | 32 => ReadbackColors { table: None, masks: Some(masks) },
+            16 | 32 if header.compression == BI_BITFIELDS => ReadbackColors { table: None, masks: Some(masks) },
             _ => ReadbackColors::default(),
         });
     }

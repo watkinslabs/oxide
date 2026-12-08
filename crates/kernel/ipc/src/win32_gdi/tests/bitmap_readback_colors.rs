@@ -52,7 +52,7 @@ fn another_indexed_depth_receives_its_default_table() {
 #[test]
 fn a_direct_depth_of_its_own_kind_hands_back_the_objects_masks() {
     let masks = [0xf800, 0x07e0, 0x001f];
-    assert_eq!(readback_colors((16, &[], masks), &header(8, 8, 16, BI_RGB), DIB_RGB_COLORS).unwrap(),
+    assert_eq!(readback_colors((16, &[], masks), &header(8, 8, 16, BI_BITFIELDS), DIB_RGB_COLORS).unwrap(),
         ReadbackColors { table: None, masks: Some(masks) });
     let rgb = [0xff_0000, 0xff00, 0xff];
     assert_eq!(readback_colors((32, &[], rgb), &header(8, 8, 32, BI_BITFIELDS), DIB_RGB_COLORS).unwrap().masks, Some(rgb));
@@ -63,4 +63,15 @@ fn a_direct_depth_of_its_own_kind_hands_back_the_objects_masks() {
 #[test]
 fn palette_indices_take_no_rgb_table() {
     assert_eq!(readback_colors((1, &black_white(), [0; 3]), &header(8, 8, 1, BI_RGB), DIB_PAL_COLORS).unwrap(), ReadbackColors::default());
+}
+
+/// A direct-colour request without bitfields gets no colour words back: the
+/// caller's BITMAPINFO may hold a single RGBQUAD, and three masks written
+/// there land on whatever the caller keeps after it (KI-2080).
+#[test]
+fn a_direct_depth_requested_without_bitfields_receives_no_masks() {
+    let rgb = [0xff_0000, 0xff00, 0xff];
+    assert_eq!(readback_colors((32, &[], rgb), &header(1, 1, 32, BI_RGB), DIB_RGB_COLORS).unwrap(), ReadbackColors::default());
+    assert_eq!(readback_colors((16, &[], [0xf800, 0x07e0, 0x001f]), &header(8, 8, 16, BI_RGB), DIB_RGB_COLORS).unwrap(),
+        ReadbackColors::default());
 }
