@@ -82,6 +82,12 @@ impl HandleEntry {
     pub fn client_matches(self, handle: u32) -> bool {
         self.kind != 0 && (handle >> 16 == 0 || handle >> 16 == self.unique as u32)
     }
+    /// Whether undecoded entry bytes still carry `handle`'s unique word: a
+    /// retired handle never clears the entry of the object reusing its slot.
+    /// # C: O(1)
+    pub fn bytes_name(bytes: &[u8; ENTRY_SIZE], handle: u32) -> bool {
+        bytes[14] != 0 && get16(bytes, 12) == (handle >> 16) as u16
+    }
     /// # C: O(1)
     pub fn extended_type(self) -> u8 { self.unique as u8 & 0x7f }
     /// # C: O(1)

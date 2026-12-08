@@ -72,6 +72,7 @@ fn an_offscreen_draw_starts_at_its_own_origin_and_a_direct_one_at_the_request() 
 #[test]
 fn only_a_brush_tagged_handle_selects_the_offscreen_path() {
     assert!(is_brush(ipc::win32_gdi::TYPE_BRUSH as u64 | 7));
+    assert!(is_brush(ipc::win32_gdi::TYPE_BRUSH as u64 | 0x0500_0007));
     assert!(!is_brush(ipc::win32_gdi::TYPE_DC as u64 | 7));
     assert!(!is_brush(ipc::win32_gdi::TYPE_FONT as u64 | 7));
     assert!(!is_brush(0));

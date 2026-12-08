@@ -95,8 +95,12 @@ impl GdiManager {
 
     /// Parent DC destruction calls this after dropping its selected font. # C: O(fonts * DCs)
     pub fn collect_deleted_fonts(&mut self) {
-        let dcs = &self.dcs;
-        self.fonts.retain(|(id, record)| !record.deleted || dcs.iter().any(|(_, dc)| dc.font == Some(*id)));
+        let Self { dcs, fonts, slots, .. } = self;
+        fonts.retain(|(id, record)| {
+            let keep = !record.deleted || dcs.iter().any(|(_, dc)| dc.font == Some(*id));
+            if !keep { slots.release(*id); }
+            keep
+        });
     }
 
     /// Select a live font and return the previous canonical identity. # C: O(fonts * DCs)

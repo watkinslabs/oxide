@@ -34,6 +34,15 @@ pub(crate) fn create_dib_pattern_brush_for_current(bitmap: u32, packed_dib: u64)
         |state, handle| state.delete_brush(handle)).map_err(status)
 }
 
+/// A `DIB_PAL_COLORS` pattern brush from its header, palette indices and bits.
+/// # C: O(processes + bits)
+pub(crate) fn create_pal_dib_pattern_brush_for_current(header: ipc::win32_gdi::DibHeader, indices: &[u16], bits: &[u8],
+    packed_dib: u64) -> Result<u32, u64> {
+    lifecycle::create_object_for_current(
+        |state| state.create_pal_dib_pattern_brush(&header, indices, bits, packed_dib),
+        |state, handle| state.delete_brush(handle)).map_err(status)
+}
+
 /// A display DC covers the whole virtual screen and is the caller's to delete,
 /// unlike the cached window leases GetDC hands out.
 /// # C: O(processes + surface pixels)

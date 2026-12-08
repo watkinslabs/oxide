@@ -196,7 +196,7 @@ impl GdiManager {
     fn realized_brush_fill(&self, dc: u32, colors: SharedDcColors) -> Result<super::brush::Fill, GdiError> {
         let handle = self.selected_brush_handle(dc)?;
         let style = self.brush_style(handle, colors.brush)?;
-        super::brush::fill(style, self.brush_pattern(handle), colors)
+        super::brush::fill(style, self.realized_pattern(dc, handle)?.as_ref(), colors)
     }
 }
 
