@@ -199,6 +199,7 @@ version = "0.1.0"
 name = "crng"
 version = "0.1.0"
 dependencies = [
+ "hal-x86_64",
  "sync",
 ]
 
