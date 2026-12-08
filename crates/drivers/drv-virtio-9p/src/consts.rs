@@ -19,10 +19,6 @@ pub(crate) const BUFFER_ORDER: pmm::Order = pmm::Order(5);
 /// can carry in either direction.
 pub(crate) const BUFFER_BYTES: usize = (1usize << BUFFER_ORDER.0) * hal::PAGE_SIZE_BYTES as usize;
 
-/// Spins to wait for the device to complete one request before giving up.
-/// Bounded so a wedged device fails the mount instead of hanging the caller
-/// forever with no diagnosis.
-pub(crate) const COMPLETION_POLL_BUDGET: u32 = 20_000_000;
 
 const WANTED_FEATURES: u64 = virtio::VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG;
 

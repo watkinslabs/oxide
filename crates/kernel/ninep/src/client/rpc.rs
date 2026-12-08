@@ -12,11 +12,21 @@ use crate::uapi::op;
 use super::req::{ReqStatus, Request};
 use super::Client;
 
+/// State a caller parks in for a reply: only a fatal signal ends the wait. An
+/// ordinary one (a shell's `SIGCHLD`) must not abandon a request the server is
+/// still answering; the caller's handler runs once the reply is in.
+pub const REPLY_WAIT: sched::WaitState = sched::WaitState::Killable;
+
 impl ReplySink for Client {
     /// # C: O(frame + log N_inflight)
     fn deliver(&self, frame: &[u8]) {
         let Ok((hdr, _)) = split_header(frame) else { return };
         let Some(req) = self.tags.lookup(hdr.tag) else { return };
+        if req.complete(frame) { self.reply_wait.wake_all(); }
+    }
+
+    /// # C: O(frame)
+    fn complete(&self, req: &Arc<Request>, frame: &[u8]) {
         if req.complete(frame) { self.reply_wait.wake_all(); }
     }
 
@@ -127,7 +137,7 @@ impl Client {
             // wake `reply_wait`; no lock a completer needs is held across this
             // sleep, so the wakeup cannot be missed or deadlocked against.
             let outcome = unsafe {
-                sched::live::wait_event_interruptible(&self.reply_wait,
+                sched::live::wait_event(&self.reply_wait, REPLY_WAIT, 0, || 0,
                     || req.is_done() || self.is_dead())
             };
             if outcome == sched::WaitOutcome::Interrupted { return Err(NpError::Interrupted); }

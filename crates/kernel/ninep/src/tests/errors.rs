@@ -107,3 +107,10 @@ fn protocol_faults_map_to_distinct_vfs_errors() {
     assert_eq!(VfsError::from(NpError::NoMemory), VfsError::Enomem);
     assert_eq!(VfsError::from(NpError::Disconnected), VfsError::Eio);
 }
+
+#[test]
+fn only_a_fatal_signal_ends_a_reply_wait() {
+    // An ordinary signal (the reading shell's SIGCHLD) must leave the request
+    // outstanding; a killed task abandons it and the client flushes the tag.
+    assert_eq!(crate::client::rpc::REPLY_WAIT, sched::WaitState::Killable);
+}

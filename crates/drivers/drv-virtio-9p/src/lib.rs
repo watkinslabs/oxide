@@ -4,6 +4,7 @@
 //   * `consts`    — device id, feature bits, buffer geometry.
 //   * `config`    — the mount-tag field in the device configuration.
 //   * `registry`  — bound devices, their DMA staging buffers, the tag directory.
+//   * `inflight`  — chain ownership: the request each published head carries.
 //   * `transport` — one session's virtqueue face, implementing `ninep::Transport`.
 //   * `factory`   — publishing `trans=virtio` into the 9P transport directory.
 //
@@ -17,6 +18,7 @@ extern crate alloc;
 pub mod consts;
 pub mod config;
 mod registry;
+mod inflight;
 mod transport;
 mod factory;
 
@@ -28,3 +30,6 @@ pub use factory::{open_tag, register_transport, unregister_transport};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "tests/inflight.rs"]
+mod tests_inflight;
