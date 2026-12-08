@@ -52,28 +52,23 @@ fn drag_detect(hwnd: u64, x: i32, y: i32) -> u64 {
     }
 }
 
-/// Latch that the calling process has drained its input and wake every thread
-/// parked on an input-idle wait. The latch is never cleared, as the event the
-/// reference signals here is manual reset and reset by nothing.
-/// # C: O(N_nt_processes)
+/// Set the calling process's input-idle event: it has drained its input.
+/// The event is manual reset and reset by nothing; setting it wakes only the
+/// waits registered on it, outside the GUI lock. # C: O(N_nt_processes + N_waits)
 pub(crate) fn mark_idle_for_current() {
     let Some(cur) = sched::live::current().filter(|task| task.is_nt_personality()) else { return; };
     let group = Arc::clone(&cur.thread_group);
-    let mut waiters = Vec::new();
-    {
-        let mut entries = GUI.lock();
-        entries.retain(|entry| entry.group.upgrade().is_some());
-        let Some(entry) = entries.iter_mut().find(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, &group))) else { return; };
-        if entry.idle { return; }
-        entry.idle = true;
-        for entry in entries.iter() { if waiters.try_reserve(1).is_ok() { waiters.push(Arc::clone(&entry.wait)); } }
-    }
-    for wait in waiters { wait.wake_all(); }
+    let Some(idle) = idle_event(&group) else { return; };
+    if let Some(event) = idle.event().filter(|event| !event.is_signaled()) { event.set(); }
 }
 
-/// Whether one process has latched its input-idle state. # C: O(N_nt_processes)
-fn process_is_idle(group: &Arc<sched::thread_group::ThreadGroup>) -> bool {
-    GUI.lock().iter().any(|entry| entry.group.upgrade().is_some_and(|candidate| Arc::ptr_eq(&candidate, group)) && entry.idle)
+/// The input-idle event of `group`'s process record, created with the record.
+/// # C: O(N_nt_processes)
+fn idle_event(group: &Arc<sched::thread_group::ThreadGroup>) -> Option<Arc<sched::nt_object::NtObject>> {
+    if group.group_exit_status().is_some() { return None; }
+    let mut entries = GUI.lock();
+    let index = crate::nt_window::owner::entry_index(&mut entries, group);
+    Some(Arc::clone(&entries[index].idle))
 }
 
 /// Resolve the named process, then wait until it drains its input, ends, or
@@ -96,24 +91,26 @@ fn wait_for_input_idle(process: u64, timeout_ms: u32) -> u64 {
 }
 
 /// Wait until `target` drains its input, ends, or `timeout_ms` passes: one
-/// wait on the process and its idle latch, as the reference's wait names the
-/// process handle with the idle event. Both wake the calling process's own
-/// wait list — the latch directly, the process's end through a wait block on
-/// its process object — so a process that dies before going idle ends the
-/// wait at once. The desktop-process launch waits on the process it started
-/// through this same owner (`31fl§6`). Sends to the waiting thread run
-/// during the wait.
+/// wait on the process and its idle event, with sent work for the calling
+/// thread, as the reference's wait names the process handle with the idle
+/// event and the sent-message class. The calling thread parks on its own
+/// queue, which both objects' wait blocks and its sent work wake, so a
+/// process that dies before going idle ends the wait at once. The
+/// desktop-process launch waits on the process it started through this same
+/// owner (`31fl§6`). Sends to the waiting thread run during the wait.
 /// # C: O(N_nt_processes); # Sleeps: yes
 pub(crate) fn wait_group_input_idle(target: Arc<sched::thread_group::ThreadGroup>, timeout_ms: u32) -> IdleWake {
-    let Some(waiter) = with_entry_wait() else { return IdleWake::Failed; };
-    // Registered before the first check, so an end racing it is observed.
+    let Some(waiter) = sent_wait() else { return IdleWake::Failed; };
+    // Registered before the first check, so an end or an idle racing it is observed.
     let Some(process) = sched::nt_object::watch_process(&target, &waiter) else { return IdleWake::ProcessEnded; };
+    let Some(idle) = idle_event(&target) else { return IdleWake::ProcessEnded; };
+    let Some(_idle_block) = sched::nt_object::watch_object(&idle, &waiter) else { return IdleWake::Failed; };
     let ended = |group: &Arc<sched::thread_group::ThreadGroup>| group.group_exit_status().is_some() || process.object().is_signaled();
     let start = timekeeper::monotonic_ns();
     let deadline = wait::deadline_ns(start, timeout_ms);
     loop {
         if ended(&target) { return IdleWake::ProcessEnded; }
-        if process_is_idle(&target) { return IdleWake::Idle; }
+        if idle.is_signaled() { return IdleWake::Idle; }
         // Sends to this thread run while it waits, as the reference's wait
         // on QS_SENDMESSAGE does: a child sending to its launcher would
         // otherwise never go idle.
@@ -124,23 +121,25 @@ pub(crate) fn wait_group_input_idle(target: Arc<sched::thread_group::ThreadGroup
             return IdleWake::TimedOut;
         }
         let group = Arc::clone(&target);
-        // SAFETY: wait_group_input_idle owns the wait-list, the process wait
-        // block and the thread-group references for the whole park and
-        // rechecks the idle latch and the process's end after every wake.
+        // SAFETY: wait_group_input_idle owns the queue list, both wait
+        // blocks and the thread-group and event references for the whole
+        // park and rechecks the idle event and the process's end after every wake.
         let outcome = unsafe { sched::live::wait_event_interruptible_until(&waiter, deadline.unwrap_or(0), timekeeper::monotonic_ns,
-            || ended(&group) || process_is_idle(&group) || super::super::send::has_current()) };
+            || ended(&group) || idle.is_signaled() || super::super::send::has_current()) };
         if outcome != sched::task::WaitOutcome::Ready && outcome != sched::task::WaitOutcome::TimedOut {
             return IdleWake::Failed;
         }
     }
 }
 
-/// The calling process's own wait list, which every idle latch wakes.
-/// # C: O(N_nt_processes)
-fn with_entry_wait() -> Option<Arc<sched::live::WaitList>> {
+/// The calling thread's queue list, set to wait for sent work.
+/// # C: O(N_nt_processes + N_queues)
+fn sent_wait() -> Option<Arc<sched::live::WaitList>> {
+    use ipc::win32_window::QS_SENDMESSAGE;
     let cur = sched::live::current()?;
     let group = Arc::clone(&cur.thread_group);
     let mut entries = GUI.lock();
     let index = crate::nt_window::owner::entry_index(&mut entries, &group);
-    Some(Arc::clone(&entries[index].wait))
+    let list = entries[index].windows.lock().queue_wait(cur.tid as u64, QS_SENDMESSAGE, QS_SENDMESSAGE);
+    Some(list)
 }

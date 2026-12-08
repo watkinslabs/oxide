@@ -2,8 +2,6 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sync::{Spinlock, TaskList as TaskListClass};
 
-#[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-use crate::live::WaitList;
 use super::{namespace, lookup_directory, NtCompletionPort, NtDeleteOnClose, NtFileInfo, NtFileShare,
     NtJob, NtObject, NtObjectType, NtPipeEndpoint, NtSection, NtToken};
 
@@ -62,11 +60,6 @@ pub struct NtHandleTable {
     /// Process id of the owning process (0: none), the scope a close's
     /// cancellation names.
     pid: u32,
-    /// The single per-process wait list: every synchronizable object this
-    /// table holds and every window queue of the same process signal here, so
-    /// one wait covers both (`31i§1` fanout).
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    waiters: Arc<WaitList>,
 }
 
 impl NtHandleTable {
@@ -77,9 +70,7 @@ impl NtHandleTable {
     pub fn for_process(pid: u32) -> Self {
         static NEXT_TABLE: AtomicU64 = AtomicU64::new(1);
         Self { entries: Spinlock::new(Vec::new()), terminated: AtomicBool::new(false), next_object_id: AtomicU64::new(1),
-            id: NEXT_TABLE.fetch_add(1, Ordering::Relaxed), pid,
-            #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-            waiters: Arc::new(WaitList::new()) }
+            id: NEXT_TABLE.fetch_add(1, Ordering::Relaxed), pid }
     }
 
     /// Allocate a fresh stable object identity from this process. # C: O(1)
@@ -499,12 +490,6 @@ impl NtHandleTable {
         if result.is_none() { release(&object); }
         result
     }
-
-    /// The process list a message wait parks on: the window message queues
-    /// wake it, and the objects that wait names register it. A dispatcher
-    /// wait parks on a list of its own instead. # C: O(1)
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub fn waiter_list(&self) -> Arc<WaitList> { Arc::clone(&self.waiters) }
 }
 
 impl NtHandleTable {

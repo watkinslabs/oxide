@@ -1,4 +1,5 @@
 use super::*;
+use ipc::win32_window::queue_wait::RETRIEVAL_CLASSES;
 #[path="retrieval_status.rs"] mod retrieval_status;
 
 
@@ -21,7 +22,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
     if let NtWindowCall::ExtendFrame { hwnd, left, right, top, bottom } = operation { return Some(dwm_frame::extend_for_current(hwnd, left, right, top, bottom)); }
     // The display places the surface with no GUI lock held (`client_surface.rs`).
     if let NtWindowCall::ClientSurface { hwnd, xid, bind } = operation { return Some(client_surface::bind_for_current(hwnd, xid, bind)); }
-    // Every post has one owner, which wakes the receiving process.
+    // Every post has one owner; the receiving thread's queue wakes it.
     if let NtWindowCall::Post { hwnd, message, wparam, lparam } = operation {
         return Some(match message_queue::post_message_current(hwnd, message, wparam, lparam as u64) {
             Ok(()) => STATUS_SUCCESS,
@@ -74,11 +75,10 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         let desktop_parent = match operation { NtWindowCall::Create { parent, .. } => parent <= u64::from(u32::MAX) && super::desktop::is_desktop_window_for_current(parent as u32), _ => false };
         // The message-only top window as a parent makes a message-only window.
         let message_parent = match operation { NtWindowCall::Create { parent, .. } => parent != 0 && super::desktop::message_root_for_current().map(u64::from) == Some(parent), _ => false };
-        let (result, wake, sleep) = {
+        let (result, sleep) = {
             let mut entries = GUI.lock();
             let index = owner::entry_index(&mut entries, &group);
             entries[index].native = native;
-            let wait = Arc::clone(&entries[index].wait);
             let state = &mut entries[index].windows.lock();
             state.expire_timers(timekeeper::monotonic_ns());
             match operation {
@@ -97,7 +97,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                         Ok(window) => { let _ = state.set_creation_dpi_context(window, creation_dpi.unwrap_or(0)); window.raw() as u64 }
                         Err(_) => STATUS_INVALID_PARAMETER };
                     state.note_queue_access(cur.tid as u64, timekeeper::monotonic_ns());
-                    (Some(result), None, None)
+                    (Some(result), None)
                 }
                 // Answered before the lock by the one destruction owner.
                 NtWindowCall::Destroy { .. } => return Some(STATUS_INVALID_PARAMETER),
@@ -109,8 +109,8 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     if let Some(found) = state.peek_posted_with_flags(cur.tid as u64, filter, remove & !ipc::win32_window::queue_status::PM_REMOVE) {
                         if copy_message(message, found, state.message_stamp(cur.tid as u64)).is_err() { return Some(STATUS_INVALID_PARAMETER); }
                         if remove & ipc::win32_window::queue_status::PM_REMOVE != 0 { let _ = state.peek_posted_with_flags(cur.tid as u64, filter, remove); }
-                        (Some(STATUS_SUCCESS), None, None)
-                    } else { (Some(STATUS_NO_MORE_ENTRIES), None, None) }
+                        (Some(STATUS_SUCCESS), None)
+                    } else { (Some(STATUS_NO_MORE_ENTRIES), None) }
                 }
                 NtWindowCall::Get { message, hwnd, first, last } => {
                     let Some(filter) = message_filter(state, hwnd, first, last) else { return Some(STATUS_INVALID_HANDLE); };
@@ -124,25 +124,25 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                             // it and ignored it.
                             hardware::note_get(found);
                             if copy_message(message, found, state.message_stamp(cur.tid as u64)).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-                            (Some(STATUS_SUCCESS), None, None)
+                            (Some(STATUS_SUCCESS), None)
                         }
                         ipc::win32_window::QueueResult::Quit(code) => {
                             crate::wintrace::get_message(0, u64::from(ipc::win32_window::WM_QUIT));
                             if copy_message(message, ipc::win32_window::WinMessage { hwnd: None, message: ipc::win32_window::WM_QUIT, wparam: code as u64, lparam: 0 }, state.message_stamp(cur.tid as u64)).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-                            (Some(0), None, None)
+                            (Some(0), None)
                         }
                         ipc::win32_window::QueueResult::Empty => {
                             // A drained queue that still owes a paint means the
                             // damage exists but the paint selection rejected it,
                             // which no other trace can tell from no damage at all.
                             trace_idle(state, cur.tid as u64);
-                            (None, None, Some((wait, filter)))
+                            (None, Some((state.queue_wait(cur.tid as u64, RETRIEVAL_CLASSES, RETRIEVAL_CLASSES), filter)))
                         }
                     }
                 }
                 NtWindowCall::PostQuit { code } => {
                     state.post_quit(cur.tid as u64, code);
-                    (Some(STATUS_SUCCESS), Some(wait), None)
+                    (Some(STATUS_SUCCESS), None)
                 }
                 // Answered before the lock by the one activation owner.
                 NtWindowCall::SetFocus { .. } => return Some(STATUS_INVALID_PARAMETER),
@@ -155,7 +155,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                         Err(ipc::win32_window::WindowError::QueueFull) => STATUS_QUOTA_EXCEEDED,
                         Err(_) => STATUS_INVALID_HANDLE,
                     };
-                    (Some(result), Some(wait), None)
+                    (Some(result), None)
                 }
                 NtWindowCall::SetTimer { hwnd, id, timeout_ms, proc } => {
                     if hwnd > u32::MAX as u64 || id == 0 { return Some(STATUS_INVALID_PARAMETER); }
@@ -164,12 +164,12 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                         Ok(value) => value,
                         Err(_) => STATUS_INVALID_HANDLE,
                     };
-                    (Some(result), None, None)
+                    (Some(result), None)
                 }
                 NtWindowCall::KillTimer { hwnd, id } => {
                     if hwnd > u32::MAX as u64 || id == 0 { return Some(STATUS_INVALID_PARAMETER); }
                     let window = if hwnd == 0 { None } else { Some(match ipc::win32_window::WindowId::from_raw(hwnd as u32) { Some(window) => window, None => return Some(STATUS_INVALID_HANDLE) }) };
-                    (Some(state.kill_timer(cur.tid as u64, window, ipc::win32_window::WM_TIMER, id) as u64), None, None)
+                    (Some(state.kill_timer(cur.tid as u64, window, ipc::win32_window::WM_TIMER, id) as u64), None)
                 }
                 NtWindowCall::GetRect { hwnd, rect } => {
                     let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };
@@ -178,7 +178,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     let mut bytes = [0u8; 16];
                     for (index, field) in native.iter().enumerate() { bytes[index * 4..index * 4 + 4].copy_from_slice(field); }
                     if uaccess::copy_to_user(rect.as_u64(), &bytes).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-                    (Some(STATUS_SUCCESS), None, None)
+                    (Some(STATUS_SUCCESS), None)
                 }
                 NtWindowCall::SetRect { hwnd, rect } => {
                     let Some(window) = ipc::win32_window::WindowId::from_raw(hwnd as u32) else { return Some(STATUS_INVALID_HANDLE); };
@@ -186,12 +186,12 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     if uaccess::copy_from_user(&mut bytes, rect.as_u64()).is_err() { return Some(STATUS_INVALID_PARAMETER); }
                     let field = |index: usize| i32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
                     let value = ipc::win32_window::WindowRect { left: field(0), top: field(1), right: field(2), bottom: field(3) };
-                    (Some(match state.set_rect(window, value) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None, None)
+                    (Some(match state.set_rect(window, value) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None)
                 }
                 NtWindowCall::SetRectValues { hwnd, left, top, right, bottom } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     let value = ipc::win32_window::WindowRect { left, top, right, bottom };
-                    (Some(match state.set_rect(window, value) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None, None)
+                    (Some(match state.set_rect(window, value) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None)
                 }
                 NtWindowCall::GetText { hwnd, text, count } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
@@ -207,23 +207,23 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                         let address = text.as_u64().checked_add(copied as u64 * 2).unwrap_or(0);
                         if address == 0 || uaccess::copy_to_user(address, &[0, 0]).is_err() { return Some(STATUS_INVALID_PARAMETER); }
                     }
-                    (Some(copied as u64), None, None)
+                    (Some(copied as u64), None)
                 }
                 NtWindowCall::SetText { hwnd, text } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     let Some(value) = def_window_proc::text::read_caller_text(text.as_u64(), false) else { return Some(STATUS_INVALID_PARAMETER); };
                     if state.set_text(window, &value).is_err() { return Some(STATUS_INVALID_PARAMETER); }
-                    (Some(STATUS_SUCCESS), None, None)
+                    (Some(STATUS_SUCCESS), None)
                 }
                 NtWindowCall::GetClientRect { hwnd, rect } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     let Some(value) = state.client_rect(window) else { return Some(STATUS_INVALID_HANDLE); };
-                    (Some(copy_rect(rect, value)), None, None)
+                    (Some(copy_rect(rect, value)), None)
                 }
                 NtWindowCall::GetParent { hwnd } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     let Some(record) = state.get(window) else { return Some(STATUS_INVALID_HANDLE); };
-                    (Some(record.parent.map(|parent| parent.raw() as u64).unwrap_or(0)), None, None)
+                    (Some(record.parent.map(|parent| parent.raw() as u64).unwrap_or(0)), None)
                 }
                 // Answered before the lock by their one owners.
                 NtWindowCall::Show { .. } | NtWindowCall::ExtendFrame { .. } | NtWindowCall::ClientSurface { .. } => return Some(STATUS_INVALID_PARAMETER),
@@ -231,7 +231,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
                     let requested = rect.and_then(|pointer| read_rect(pointer));
                     if rect.is_some() && requested.is_none() { return Some(STATUS_INVALID_PARAMETER); }
-                    (Some(match state.invalidate_rect(window, requested, erase) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None, None)
+                    (Some(match state.invalidate_rect(window, requested, erase) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None)
                 }
                 NtWindowCall::BeginPaint { hwnd, rect } => {
                     let _ = (hwnd, rect);
@@ -239,7 +239,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 }
                 NtWindowCall::EndPaint { hwnd } => {
                     let Some(window) = valid_window(hwnd) else { return Some(STATUS_INVALID_HANDLE); };
-                    (Some(match state.end_paint(window) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None, None)
+                    (Some(match state.end_paint(window) { Ok(()) => STATUS_SUCCESS, Err(_) => STATUS_INVALID_HANDLE }), None)
                 }
             }
         };
@@ -248,7 +248,6 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
                 return Some(create::create_window_for_current(hwnd, CreateStructArgs::empty(*parent), CreateReturnConvention::NativeStatus, show_window::policy::SW_SHOW));
             }
         }
-        if let Some(wait) = wake { wait.wake_all(); }
         let published = if result.is_some_and(|status| status <= 1) {
             match operation {
                 NtWindowCall::SetText { hwnd, .. } => bridge::publish_title_current(hwnd),
@@ -267,7 +266,7 @@ pub fn dispatch(call: NtCall) -> Option<u64> {
         // process creator's input-idle wait ends here, not at its timeout.
         drag::mark_idle_for_current();
         let deadline = caret::blink::retrieval_deadline_for_current().unwrap_or(0);
-        // SAFETY: GUI snapshots are released before dispatch parks on the owned process wait list.
+        // SAFETY: GUI snapshots are released before dispatch parks on the owned thread queue list.
         let outcome = unsafe { sched::live::wait_event_interruptible_until(&wait, deadline, timekeeper::monotonic_ns, || {
             let mut entries = GUI.lock();
             entries.retain(|entry| entry.group.upgrade().is_some());

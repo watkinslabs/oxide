@@ -11,7 +11,7 @@ impl WindowManager{
         let Some(record)=self.get(id) else{return;};let tid=record.owner_tid;
         let pending=self.thread_has_pending_paint(tid);
         if let Some((_,queue))=self.queues.iter_mut().find(|(owner,_)|*owner==tid){
-            if pending{queue.changed|=QS_PAINT;}else{queue.changed&=!QS_PAINT;}
+            if pending{queue.set_bits(QS_PAINT);}else{queue.changed&=!QS_PAINT;}
         }
     }
 }

@@ -74,19 +74,20 @@ fn send_as(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_B
         drop(state);
         if r.process!=e.windows.process(){(Route::Process{process:r.process,target},None)}
         else if target==cur.tid as u64{(Route::Here,None)}else{
-            let Some((_,reply))=e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam,record})else{return Err(Failed::Refused);};
-            (Route::Thread,Some((reply,Arc::clone(&e.wait))))
+            let own=e.windows.lock().queue_wait(cur.tid as u64,reply_classes(how),reply_classes(how));
+            let Some((_,reply))=e.sent.admit_waited(cur.tid as u64,target,Message{hwnd,message,wparam,lparam,record},own)else{return Err(Failed::Refused);};
+            (Route::Thread,Some(reply))
         }
     };
     match route{
         Route::Here=>Ok(deliver(hwnd,message,wparam,lparam,record,SENT_HERE)),
-        Route::Thread=>{let Some((reply,wait))=queued else{return Err(Failed::Refused);};wait.wake_all();wait_until(reply,how)}
+        Route::Thread=>{let Some(reply)=queued else{return Err(Failed::Refused);};wait_until(reply,how)}
         Route::Process{process,target}=>send_foreign(cur.tid as u64,&cur.thread_group,process,target,Message{hwnd,message,wparam,lparam,record},ansi,how),
     }
 }
 /// A waited send to another process's window (KI-1762): the record the
 /// lParam names is packed from this process's memory, queued on the
-/// receiving thread's queue, and this thread waits on its own list, running
+/// receiving thread's queue, and this thread waits on its own queue, running
 /// its own incoming sends, until the reply comes back; the reply record is
 /// then copied into this process's lParam. # Sleeps: yes
 fn send_foreign(tid:u64,group:&Arc<sched::thread_group::ThreadGroup>,process:u64,target:u64,m:Message,ansi:bool,how:Wait)->Result<u64,Failed>{
@@ -100,16 +101,15 @@ fn send_foreign(tid:u64,group:&Arc<sched::thread_group::ThreadGroup>,process:u64
     };
     let shape=packed.as_ref().map(|p|Marshalled{reply:p.reply,ansi:p.ansi,..Marshalled::default()});
     let id=u32::try_from(m.hwnd).ok().and_then(WindowId::from_raw).ok_or(Failed::Refused)?;
-    let (reply,wait)={
+    let reply={
         let mut entries=GUI.lock();
-        let own=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(group))).map(|e|Arc::clone(&e.wait)).ok_or(Failed::Refused)?;
+        let own=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(group))).map(|e|e.windows.lock().queue_wait(tid,reply_classes(how),reply_classes(how))).ok_or(Failed::Refused)?;
         let e=entries.iter_mut().find(|e|e.windows.process()==process&&e.group.upgrade().is_some()).ok_or(Failed::Refused)?;
         // The window may have gone, or changed hands, while the record was packed.
         if e.windows.lock().get(id).map(|r|r.owner_tid)!=Some(target){return Err(Failed::Refused);}
         let (_,reply)=e.sent.admit_foreign(tid,target,m,packed,own).ok_or(Failed::Refused)?;
-        (reply,Arc::clone(&e.wait))
+        reply
     };
-    wait.wake_all();
     let result=wait_until(Arc::clone(&reply),how)?;
     if let Some(shape)=shape{
         let mut data=reply.take_data();
@@ -126,15 +126,12 @@ pub(crate) fn notify_record_current(hwnd:u64,message:u32,wparam:u64,record:[u8;R
 fn notify(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_BYTES]>)->bool{
     let Some(cur)=sched::live::current().filter(|cur|cur.is_nt_personality())else{return false;};
     let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return false;};
-    let wait={
-        let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return false;};
-        let Some(r)=e.windows.lock().get(id)else{return false;};let target=r.owner_tid;
-        // Another process's window takes its notification through `notify_any`.
-        if r.process!=e.windows.process(){return false;}
-        if e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam,record}).is_none(){return false;}
-        Arc::clone(&e.wait)
-    };
-    wait.wake_all();true
+    let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return false;};
+    let Some(r)=e.windows.lock().get(id)else{return false;};let target=r.owner_tid;
+    // Another process's window takes its notification through `notify_any`.
+    if r.process!=e.windows.process(){return false;}
+    let queued=e.sent.admit(cur.tid as u64,target,Message{hwnd,message,wparam,lparam,record}).is_some();
+    queued
 }
 /// SendNotifyMessage to any process's window: the calling process's window
 /// as `notify_current`, another process's as work its thread runs with no
@@ -143,38 +140,33 @@ fn notify(hwnd:u64,message:u32,wparam:u64,lparam:u64,record:Option<[u8;RECORD_BY
 pub(crate) fn notify_any(hwnd:u64,message:u32,wparam:u64,lparam:u64)->bool{
     let Some(cur)=sched::live::current().filter(|cur|cur.is_nt_personality())else{return false;};
     let Some(id)=u32::try_from(hwnd).ok().and_then(WindowId::from_raw)else{return false;};
-    let wait={
+    {
         let mut entries=GUI.lock();
         // The process that created the window, on whichever desktop holds it.
         let Some(process)=entries.iter().find_map(|e|e.windows.desktop().lock().get(id).map(|r|r.process))else{return false;};
         let Some(index)=entries.iter().position(|e|e.windows.process()==process)else{return false;};
         let e=&mut entries[index];
-        if e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)){None}else{
+        if !e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)){
             let Some(target)=e.windows.lock().get(id).map(|r|r.owner_tid)else{return false;};
-            if !e.sent.admit_unwaited(target,hwnd,message,wparam,lparam){return false;}
-            Some(Arc::clone(&e.wait))
+            return e.sent.admit_unwaited(target,hwnd,message,wparam,lparam);
         }
-    };
-    let Some(wait)=wait else{return notify(hwnd,message,wparam,lparam,None);};
-    wait.wake_all();true
+    }
+    notify(hwnd,message,wparam,lparam,None)
 }
 /// Post onto the hook owner's existing queue, including another process's queue.
 /// # C: O(processes + queues + windows); # Sleeps: no
 pub(crate) fn post_event(hook:ipc::win32_hook::Hook,event:super::super::HookNotification)->bool{
     let target=hook.owner;
-    let wait={
-        let mut entries=GUI.lock();
-        let window=u32::try_from(event.hwnd).ok().and_then(WindowId::from_raw);
-        let window_thread=window.and_then(|id|entries.iter().find_map(|entry|entry.windows.desktop().lock().get(id).map(|record|record.owner_tid)));
-        // The queue's own process: every process on a desktop sees its queue.
-        let Some(entry)=entries.iter_mut().find(|entry|entry.group.upgrade().is_some()
-            &&entry.windows.desktop().lock().queue_process(target)==Some(entry.windows.process()))else{return false;};
-        let message=Message{hwnd:event.hwnd,message:event.event,wparam:event.object_id as u32 as u64,lparam:event.child_id as u32 as u64,record:None};
-        let payload=super::work::Event{hook,thread:event.thread,time:event.time,cancel_on_destroy:window_thread==Some(target)};
-        if entry.sent.admit_event(target,message,payload).is_none(){return false;}
-        Arc::clone(&entry.wait)
-    };
-    wait.wake_all();true
+    let mut entries=GUI.lock();
+    let window=u32::try_from(event.hwnd).ok().and_then(WindowId::from_raw);
+    let window_thread=window.and_then(|id|entries.iter().find_map(|entry|entry.windows.desktop().lock().get(id).map(|record|record.owner_tid)));
+    // The queue's own process: every process on a desktop sees its queue.
+    let Some(entry)=entries.iter_mut().find(|entry|entry.group.upgrade().is_some()
+        &&entry.windows.desktop().lock().queue_process(target)==Some(entry.windows.process()))else{return false;};
+    let message=Message{hwnd:event.hwnd,message:event.event,wparam:event.object_id as u32 as u64,lparam:event.child_id as u32 as u64,record:None};
+    let payload=super::work::Event{hook,thread:event.thread,time:event.time,cancel_on_destroy:window_thread==Some(target)};
+    let queued=entry.sent.admit_event(target,message,payload).is_some();
+    queued
 }
 /// Acquires GUI; do not call from GUI-locked predicates. # C: O(processes + sends)
 pub(crate) fn has_current()->bool{
@@ -190,7 +182,7 @@ pub(crate) fn pump_current()->bool{
         let Some(work)=e.sent.start(cur.tid as u64,None)else{return false;};
         let owned=u32::try_from(work.message.hwnd).ok().and_then(WindowId::from_raw)
             .and_then(|id|e.windows.lock().get(id)).is_some_and(|r|r.owner_tid==cur.tid as u64);
-        let foreign=work.reply.waker().is_some();(work,owned,foreign)
+        let foreign=work.foreign;(work,owned,foreign)
     };
     let mut data=alloc::vec::Vec::new();
     let result=if work.reply.result().is_some(){None}else if work.event.is_some(){deliver_event(&work);None}
@@ -218,21 +210,29 @@ fn deliver_event(work:&Work){
 }
 fn finish(token:u64,result:Option<u64>,data:alloc::vec::Vec<u8>){
     let Some(cur)=sched::live::current()else{return;};
-    let (wait,waker)={let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return;};
-        let reply=e.sent.finish_with(cur.tid as u64,token,result,data);(Arc::clone(&e.wait),reply.and_then(|reply|reply.waker()))};
-    wait.wake_all();if let Some(waker)=waker{waker.wake_all();}super::super::paint_callbacks::reap_retired_current();
+    let waker={let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return;};
+        e.sent.finish_with(cur.tid as u64,token,result,data).and_then(|reply|reply.waker())};
+    // The settled reply wakes its sender's queue, in whichever process.
+    if let Some(waker)=waker{waker.wake_all();}super::super::paint_callbacks::reap_retired_current();
 }
 /// Wait for one reply, servicing incoming sends meanwhile; 0 when the reply
 /// was cancelled. The wait loop's contract, driven directly by its tests.
 /// # C: O(sends) per wake plus the procedures; # Sleeps: yes
 #[cfg(test)]
 pub(crate) fn wait_reply(reply:Arc<Reply>)->u64{wait_until(reply,Wait::default()).unwrap_or(0)}
+/// Classes a waited send's sender answers to: its reply, and sent work
+/// unless the send blocks. # C: O(1)
+fn reply_classes(how:Wait)->u32{
+    use ipc::win32_window::{QS_SENDMESSAGE,QS_SMRESULT};
+    QS_SMRESULT|if how.block{0}else{QS_SENDMESSAGE}
+}
 /// Wait for one reply as `how` says: running this thread's own incoming
 /// sends meanwhile unless it blocks, and giving up at its deadline. A reply
 /// given up on is cancelled, so a later answer is dropped. # Sleeps: yes
 fn wait_until(reply:Arc<Reply>,how:Wait)->Result<u64,Failed>{
     let Some(cur)=sched::live::current()else{return Err(Failed::Refused);};
-    let wait={let entries=GUI.lock();let Some(e)=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Err(Failed::Refused);};Arc::clone(&e.wait)};
+    let wait={let entries=GUI.lock();let Some(e)=entries.iter().find(|e|e.group.ptr_eq(&Arc::downgrade(&cur.thread_group)))else{return Err(Failed::Refused);};
+        let own=e.windows.lock().queue_wait(cur.tid as u64,reply_classes(how),reply_classes(how));own};
     loop{
         if let Some(value)=reply.outcome(){return value.map_err(|()|Failed::Refused);}
         if !how.block&&pump_current(){continue;}
@@ -240,15 +240,15 @@ fn wait_until(reply:Arc<Reply>,how:Wait)->Result<u64,Failed>{
             reply.cancel();
             return match reply.outcome(){Some(Ok(value))=>Ok(value),_=>Err(Failed::Timeout)};
         }
-        // SAFETY: wait_until retains owned reply/wait references and rechecks
+        // SAFETY: wait_until retains owned reply/queue-list references and rechecks
         // completion plus canonical sent readiness without holding the GUI lock.
         unsafe{sched::live::wait_event_uninterruptible_until(&wait,how.deadline_ns,timekeeper::monotonic_ns,||reply.result().is_some()||(!how.block&&has_current()));}
     }
 }
 fn cancel(group:&Arc<sched::thread_group::ThreadGroup>,f:impl FnOnce(&mut Queue)->alloc::vec::Vec<Arc<sched::live::WaitList>>){
-    let (wait,wakers)={let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(group)))else{return;};
-        let wakers=f(&mut e.sent);(Arc::clone(&e.wait),wakers)};
-    wait.wake_all();for waker in wakers{waker.wake_all();}super::super::paint_callbacks::reap_retired_current();
+    let wakers={let mut entries=GUI.lock();let Some(e)=entries.iter_mut().find(|e|e.group.ptr_eq(&Arc::downgrade(group)))else{return;};f(&mut e.sent)};
+    // Each cancelled reply wakes its sender's queue.
+    for waker in wakers{waker.wake_all();}super::super::paint_callbacks::reap_retired_current();
 }
 /// After canonical thread revocation, outside GUI. # C: O(processes + sends)
 pub(crate) fn cancel_thread(group:&Arc<sched::thread_group::ThreadGroup>,tid:u64){cancel(group,|q|q.cancel_thread(tid));}

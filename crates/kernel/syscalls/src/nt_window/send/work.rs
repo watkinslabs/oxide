@@ -14,19 +14,29 @@ pub(super) struct Message {pub hwnd:u64,pub message:u32,pub wparam:u64,pub lpara
 pub(super) struct Event {pub hook:ipc::win32_hook::Hook,pub thread:u32,pub time:u32,pub cancel_on_destroy:bool}
 /// `packed`, when present, is a send from another process: the lParam is the
 /// record it carries and the reply goes back through `reply`'s record.
+/// `foreign`: the sender runs in another process.
 #[derive(Clone)]
 pub(super) struct Work {pub token:u64,pub sender:u64,pub target:u64,pub message:Message,pub event:Option<Arc<Event>>,pub reply:Arc<Reply>,
-    pub packed:Option<Arc<Packed>>,active:bool,cancelled:bool}
+    pub packed:Option<Arc<Packed>>,pub foreign:bool,active:bool,cancelled:bool}
 /// The record a send from another process carries: the packed lParam the
 /// receiving callback takes (`winproc::cross`), its reply bound, a large
 /// payload placed apart, and the sender's encoding.
 pub(crate) struct Packed {pub bytes:Vec<u8>,pub reply:usize,pub extra:Option<Vec<u8>>,pub ansi:bool}
 // Per-recipient status shares the existing sent-owner thread lifetime records.
 struct Thread {tid:u64,changed:bool,exiting:bool}
-pub(crate) struct Queue {next:u64,work:Vec<Work>,threads:Vec<Thread>}
+/// `signalled`: threads given work since their queues were last signalled.
+pub(crate) struct Queue {next:u64,work:Vec<Work>,threads:Vec<Thread>,signalled:Vec<u64>}
 impl Queue {
     /// # C: O(1)
-    pub(crate) fn new()->Self{Self{next:1,work:Vec::new(),threads:Vec::new()}}
+    pub(crate) fn new()->Self{Self{next:1,work:Vec::new(),threads:Vec::new(),signalled:Vec::new()}}
+    /// Whether work arrived for a thread whose queue is not yet signalled. # C: O(1)
+    pub(crate) fn has_signalled(&self)->bool{!self.signalled.is_empty()}
+    /// Signal the sent-work class on each thread given work since the last
+    /// call, on `state`, the desktop window state holding the threads'
+    /// queues. Caller holds the GUI lock. # C: O(N_signalled * N_queues)
+    pub(crate) fn signal_into(&mut self,state:&mut ipc::win32_window::WindowManager){
+        for tid in self.signalled.drain(..){state.signal_queue(tid,ipc::win32_window::QS_SENDMESSAGE);}
+    }
     /// GUI-locked readiness; takes no additional lock. # C: O(sends)
     pub(crate) fn has_for_tid(&self,tid:u64)->bool{self.work.iter().any(|w|w.target==tid&&!w.active)}
     /// Report queued sent work and clear only the requested changed class. # C: O(N_work + N_changed)
@@ -55,26 +65,34 @@ impl Queue {
         if self.threads.try_reserve(1).is_err(){return;}
         self.threads.push(Thread{tid,changed:false,exiting:true});
     }
-    /// Queue one send for `target`; refused for a retiring target or a full inbox. # C: O(N_threads)
+    /// Queue one send for `target` that no thread waits on; refused for a
+    /// retiring target or a full inbox. # C: O(N_threads)
     pub(super) fn admit(&mut self,sender:u64,target:u64,message:Message)->Option<(u64,Arc<Reply>)>{
-        self.admit_with(sender,target,message,Reply::new(),None)
+        self.admit_with(sender,target,message,Reply::new(),None,false)
+    }
+    /// Queue one send thread `sender` of this process waits on: its reply
+    /// wakes `waker`, the sender's queue list. # C: O(N_threads)
+    pub(super) fn admit_waited(&mut self,sender:u64,target:u64,message:Message,waker:Arc<sched::live::WaitList>)->Option<(u64,Arc<Reply>)>{
+        self.admit_with(sender,target,message,Reply::with_waker(waker),None,false)
     }
     /// Queue one send another process's thread `sender` waits on: its reply
-    /// wakes `waker`, the sender's own list, and carries `packed`'s reply
+    /// wakes `waker`, the sender's queue list, and carries `packed`'s reply
     /// record back. # C: O(N_threads)
     pub(super) fn admit_foreign(&mut self,sender:u64,target:u64,message:Message,packed:Option<Packed>,
         waker:Arc<sched::live::WaitList>)->Option<(u64,Arc<Reply>)>{
         let packed=match packed{Some(packed)=>Some(Arc::new(packed)),None=>None};
-        self.admit_with(sender,target,message,Reply::with_waker(waker),packed)
+        self.admit_with(sender,target,message,Reply::with_waker(waker),packed,true)
     }
-    fn admit_with(&mut self,sender:u64,target:u64,message:Message,reply:Reply,packed:Option<Arc<Packed>>)->Option<(u64,Arc<Reply>)>{
+    fn admit_with(&mut self,sender:u64,target:u64,message:Message,reply:Reply,packed:Option<Arc<Packed>>,foreign:bool)->Option<(u64,Arc<Reply>)>{
         let thread=self.threads.iter().position(|thread|thread.tid==target);
         if thread.is_some_and(|index|self.threads[index].exiting){return None;}
         let next=self.next.checked_add(1)?;
         if thread.is_none()&&self.threads.try_reserve(1).is_err(){return None;}
         if self.work.len()>=LIMIT||self.work.try_reserve(1).is_err(){return None;}
+        if !self.signalled.contains(&target)&&self.signalled.try_reserve(1).is_err(){return None;}
         let reply=Arc::new(reply);let token=self.next;self.next=next;
-        self.work.push(Work{token,sender,target,message,event:None,reply:reply.clone(),packed,active:false,cancelled:false});
+        self.work.push(Work{token,sender,target,message,event:None,reply:reply.clone(),packed,foreign,active:false,cancelled:false});
+        if !self.signalled.contains(&target){self.signalled.push(target);}
         if let Some(index)=thread{self.threads[index].changed=true;}
         else{self.threads.push(Thread{tid:target,changed:true,exiting:false});}Some((token,reply))
     }
@@ -129,13 +147,12 @@ impl Queue {
         let i=self.work.iter().position(|w|w.target==tid&&w.token==token&&w.active)?;
         let w=self.work.remove(i);if let Some(result)=result.filter(|_|!w.cancelled){w.reply.complete_with(result,data);}else{w.reply.cancel();}Some(w.reply)
     }
-    /// Cancel `w`'s reply, keeping the waker of a sender in another process,
-    /// which this queue's own list does not reach. # C: O(1)
+    /// Cancel `w`'s reply, keeping the waiting sender's queue list. # C: O(1)
     fn cancel_reply(w:&Work,wakers:&mut Vec<Arc<sched::live::WaitList>>){
         w.reply.cancel();
         if let Some(waker)=w.reply.waker(){if wakers.try_reserve(1).is_ok(){wakers.push(waker);}}
     }
-    /// Answers the wakers of other processes' senders whose replies it cancelled.
+    /// Answers the queue lists of the senders whose replies it cancelled.
     pub(super) fn cancel_thread(&mut self,tid:u64)->Vec<Arc<sched::live::WaitList>>{
         let mut wakers=Vec::new();
         self.threads.retain(|thread|thread.tid!=tid);
@@ -144,7 +161,7 @@ impl Queue {
             if w.sender==tid&&w.event.is_none(){if w.active{w.cancelled=true;return true;}w.reply.cancel();return false;}true
         });self.clear_drained();wakers
     }
-    /// Answers the wakers of other processes' senders whose replies it cancelled.
+    /// Answers the queue lists of the senders whose replies it cancelled.
     pub(super) fn cancel_window(&mut self,hwnd:u64)->Vec<Arc<sched::live::WaitList>>{
         let mut wakers=Vec::new();
         self.work.retain_mut(|w|{if w.message.hwnd!=hwnd||w.event.as_ref().is_some_and(|event|!event.cancel_on_destroy){return true;}if w.active{w.cancelled=true;true}else{Self::cancel_reply(w,&mut wakers);false}});self.clear_drained();wakers
@@ -155,3 +172,6 @@ impl Queue {
 
 #[cfg(test)]
 #[path="tests/status.rs"]mod status_tests;
+
+#[cfg(test)]
+#[path="tests/signal.rs"]mod signal_tests;

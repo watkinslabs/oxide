@@ -58,14 +58,14 @@ pub(crate) fn ensure_desktop_windows(desktop: &sched::nt_object::NtDesktop) {
     let _ = desktop.windows_or_init(|| Arc::new(ipc::win32_window::DesktopWindows::from_state(desktop_state(desktop))));
 }
 
-/// The queue wait list IS the process NT-object fanout list, so a thread
-/// parked in `MsgWaitForMultipleObjectsEx` is woken by a queue post and by an
-/// object another thread signals, from one wait.
+/// A new process record: its threads' message waits park on their own
+/// queues (`ipc::win32_window::queue_wait`); its input-idle state is a
+/// manual-reset event, set once and reset by nothing.
 #[inline(never)]
 fn new_entry(group: &Arc<sched::thread_group::ThreadGroup>) -> GuiEntry {
     GuiEntry { group: Arc::downgrade(group), windows: desktop_view(group),
-        menus: ipc::win32_menu::MenuManager::new(), accelerators: ipc::win32_accel::AcceleratorTables::new(), dpi_context: 0, wait: group.nt_handles().waiter_list(),
-        foreground: false, native: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_claimed: 0, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: false, key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0, clip_cache: ipc::win32_window::ClientCache::new() }
+        menus: ipc::win32_menu::MenuManager::new(), accelerators: ipc::win32_accel::AcceleratorTables::new(), dpi_context: 0,
+        foreground: false, native: false, positions: Vec::new(), sent: send::Queue::new(), redraw: redraw::Queue::new(), paint_callbacks: paint_callbacks::Queue::new(), client_procs_w: 0, builtins_claimed: 0, init_callback_issued: false, contexts: ipc::win32_imc::InputContexts::new(), defer: ipc::win32_window::DeferBatches::new(), startup_info_flags: 0, process_layout: 0, startup_show_window: 0, startup_info_loaded: false, menu_tracking: None, menu_track: None, idle: group.nt_handles().new_event(true, false), key_menu: ipc::win32_window::nonclient_menu::KeyMenuLatch::default(), sys_key: super::key_message::SysKeyLatch::default(), hardware: None, last_click: None, thunk_lock: 0, clip_cache: ipc::win32_window::ClientCache::new() }
 
 }
 
@@ -120,14 +120,6 @@ pub(super) fn current_tid() -> Option<u64> {
     sched::live::current().filter(|task| task.is_nt_personality()).map(|task| task.tid as u64)
 }
 
-/// The wait lists of every process on the desktop entry `index` is attached
-/// to: a change to the desktop's window state can queue work for any of its
-/// threads, and each process parks on its own list. # C: O(N_nt_processes)
-pub(in crate::nt_window) fn desktop_waits(entries: &[GuiEntry], index: usize) -> Vec<Arc<sched::live::WaitList>> {
-    let Some(this) = entries.get(index) else { return Vec::new(); };
-    entries.iter().filter(|entry| entry.windows.same_desktop(&this.windows)).map(|entry| Arc::clone(&entry.wait)).collect()
-}
-
 /// Index of the entry of the process that created `window`, on whichever
 /// desktop holds it. # C: O(N_nt_processes * N_windows)
 pub(in crate::nt_window) fn window_owner_index(entries: &[GuiEntry], window: ipc::win32_window::WindowId) -> Option<usize> {
@@ -135,37 +127,15 @@ pub(in crate::nt_window) fn window_owner_index(entries: &[GuiEntry], window: ipc
     entries.iter().position(|entry| entry.windows.process() == process && entry.group.strong_count() > 0)
 }
 
-/// Run one closure against the calling NT process's GUI state and wake every
-/// thread parked on its desktop's queues, as any state change that queues a
-/// message must: the message may be for another process's thread.
-/// # C: O(N_nt_processes + N_waiters)
-pub(super) fn with_state_waking<T>(f: impl FnOnce(&mut ipc::win32_window::WindowManager) -> T) -> Option<T> {
-    let cur = sched::live::current().filter(|task| task.is_nt_personality())?;
-    let group = Arc::clone(&cur.thread_group);
-    let (value, waits) = {
-        let mut entries = GUI.lock();
-        let index = entry_index(&mut entries, &group);
-        let value = f(&mut entries[index].windows.lock());
-        (value, desktop_waits(&entries, index))
-    };
-    for wait in waits { wait.wake_all(); }
-    Some(value)
-}
-
-
-/// Post `message` to `window` on whichever desktop holds it and wake the
-/// threads of that desktop. The thread-less desktop window has no queue and
-/// is refused, as is a window no desktop holds any longer.
+/// Post `message` to `window` on whichever desktop holds it; the post wakes
+/// the window's thread. The thread-less desktop window has no queue and is
+/// refused, as is a window no desktop holds any longer.
 /// Needs no calling task: the desktop close posts from a worker.
 /// # C: O(N_nt_processes + N_windows + N_queues); # Ctx: no GUI lock held
 pub(in crate::nt_window) fn post_to_owner(window: ipc::win32_window::WindowId, message: ipc::win32_window::WinMessage) -> bool {
-    let waits = {
-        let mut entries = GUI.lock();
-        entries.retain(|entry| entry.group.upgrade().is_some());
-        let Some(index) = window_owner_index(&entries, window) else { return false; };
-        if entries[index].windows.lock().post_to_window(window, message).is_err() { return false; }
-        desktop_waits(&entries, index)
-    };
-    for wait in waits { wait.wake_all(); }
-    true
+    let mut entries = GUI.lock();
+    entries.retain(|entry| entry.group.upgrade().is_some());
+    let Some(index) = window_owner_index(&entries, window) else { return false; };
+    let posted = entries[index].windows.lock().post_to_window(window, message).is_ok();
+    posted
 }
