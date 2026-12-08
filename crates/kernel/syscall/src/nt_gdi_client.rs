@@ -115,6 +115,10 @@ pub fn entry_address(base: u64, slot: u32) -> Result<u64, Error> { slot_address(
 /// Address from retained mapping + canonical slot, not client UserPointer. # C: O(1)
 pub fn dc_attr_address(base: u64, slot: u32) -> Result<u64, Error> { slot_address(base, slot, DC_ATTR_SIZE) }
 
+/// The text and background colours are the COLORREFs the record holds, every
+/// form included (an RGB value, PALETTEINDEX, DIBINDEX, PALETTERGB): the
+/// reference keeps them as set and resolves them only when drawing, against
+/// the context's palette and destination (`31fk§4`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DcText {
     pub foreground: u32, pub background: u32, pub alignment: u32,
@@ -135,7 +139,6 @@ pub fn colorref_to_xrgb(value: u32) -> Result<u32, Error> {
 pub fn xrgb_to_colorref(value: u32) -> Result<u32, Error> { colorref_to_xrgb(value) }
 
 fn validate_text(text: DcText) -> Result<(), Error> {
-    colorref_to_xrgb(text.foreground)?; colorref_to_xrgb(text.background)?;
     if !matches!(text.background_mode, TRANSPARENT | OPAQUE) { return Err(Error::BackgroundMode); }
     if text.alignment & !ALIGN_MASK != 0 || !matches!(text.alignment & 6, 0 | 2 | 6)
         || !matches!(text.alignment & 0x18, 0 | 8 | 0x18) { return Err(Error::Alignment); }
@@ -149,9 +152,9 @@ pub fn encode_dc_attr(handle: u32, width: i32, height: i32, text: DcText) -> Res
     validate_text(text)?;
     let mut out = [0; DC_ATTR_SIZE];
     put32(&mut out, dc::HDC, handle);
-    put32(&mut out, dc::BACKGROUND_COLOR, xrgb_to_colorref(text.background)?);
+    put32(&mut out, dc::BACKGROUND_COLOR, text.background);
     put32(&mut out, dc::BRUSH_COLOR, RGB_MASK);
-    put32(&mut out, dc::TEXT_COLOR, xrgb_to_colorref(text.foreground)?);
+    put32(&mut out, dc::TEXT_COLOR, text.foreground);
     put32(&mut out, dc::CUR_POS, text.current_position.0 as u32);
     put32(&mut out, dc::CUR_POS + 4, text.current_position.1 as u32);
     for offset in [dc::GRAPHICS_MODE, dc::ARC_DIRECTION, dc::MAP_MODE, dc::WND_EXT, dc::WND_EXT + 4,
@@ -233,8 +236,7 @@ fn decode_text_inner(bytes: &[u8], expected_handle: u32, translated: bool) -> Re
     let left = get32(bytes, dc::VIS_RECT) as i32; let top = get32(bytes, dc::VIS_RECT + 4) as i32;
     let right = get32(bytes, dc::VIS_RECT + 8) as i32; let bottom = get32(bytes, dc::VIS_RECT + 12) as i32;
     size::visible_rect(left, top, right, bottom)?;
-    let text = DcText { foreground: colorref_to_xrgb(get32(bytes, dc::TEXT_COLOR))?,
-        background: colorref_to_xrgb(get32(bytes, dc::BACKGROUND_COLOR))?,
+    let text = DcText { foreground: get32(bytes, dc::TEXT_COLOR), background: get32(bytes, dc::BACKGROUND_COLOR),
         alignment: get16(bytes, dc::TEXT_ALIGN) as u32, background_mode: get16(bytes, dc::BACKGROUND_MODE) as u32,
         current_position: (get32(bytes, dc::CUR_POS) as i32, get32(bytes, dc::CUR_POS + 4) as i32) };
     validate_text(text)?;

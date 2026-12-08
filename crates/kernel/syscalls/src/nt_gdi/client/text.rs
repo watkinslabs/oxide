@@ -19,8 +19,8 @@ pub(super) fn set_attribute(binding: ClientBinding, handle: u32, attribute: u32,
     let mut bytes = binding.read_text_attr(handle)?;
     let (current, _) = abi::decode_text_with_origin(&bytes, handle).map_err(|_| ClientError::Codec)?;
     let (offset, width, old, encoded) = match attribute {
-        FOREGROUND => (abi::dc::TEXT_COLOR, 4, current.foreground, abi::xrgb_to_colorref(value).map_err(|_| ClientError::Codec)?),
-        BACKGROUND => (abi::dc::BACKGROUND_COLOR, 4, current.background, abi::xrgb_to_colorref(value).map_err(|_| ClientError::Codec)?),
+        FOREGROUND => (abi::dc::TEXT_COLOR, 4, current.foreground, value),
+        BACKGROUND => (abi::dc::BACKGROUND_COLOR, 4, current.background, value),
         BACKGROUND_MODE if value == 1 || value == 2 => (abi::dc::BACKGROUND_MODE, 2, current.background_mode, value),
         ALIGNMENT => {
             let mut candidate = current; candidate.alignment = value;

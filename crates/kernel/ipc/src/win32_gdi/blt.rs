@@ -15,7 +15,7 @@ mod blend;
 mod mask;
 #[path = "blt/mono.rs"]
 mod mono;
-pub use rop::{rop3, rop_uses_source, signed_span, StretchMode, BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE};
+pub use rop::{rop2, rop3, rop_uses_source, signed_span, StretchMode, BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE};
 pub use blend::{BlendFunction, TriVertex, GradientMode, AC_SRC_OVER, AC_SRC_ALPHA,
     GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_FILL_TRIANGLE};
 pub use pixel::{FLOODFILLBORDER, FLOODFILLSURFACE};
@@ -69,6 +69,10 @@ impl GdiManager {
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
             return Err(GdiError::InvalidDimensions);
         }
+        // A halftone stretch averages colour channels, which stored values do not carry.
+        if let Some((width, height, source)) = (mode != HALFTONE).then(|| self.blt_stored_source(src, dst)).flatten() {
+            return self.blt_values(dst, dst_rect, src_rect, &source, width, height, code, colors, mode, true, None);
+        }
         let (source_width, source_height, source) = self.blt_source_raster(src, dst, colors, source_background)
             .ok_or(GdiError::NoSuchObject)?;
         self.blt_raster(dst, dst_rect, src_rect, &source, source_width, source_height, code, colors, mode)
@@ -81,12 +85,22 @@ impl GdiManager {
     /// # C: O(DCs + clipped pixels)
     pub fn blt_raster(&mut self, dst: u32, dst_rect: BltCoords, src_rect: BltCoords, source: &[u32],
         source_width: i32, source_height: i32, code: u32, colors: SharedDcColors, mode: StretchMode) -> Result<(), GdiError> {
+        self.blt_values(dst, dst_rect, src_rect, source, source_width, source_height, code, colors, mode, false, None)
+    }
+
+    /// The truth-table owner: `source` holds XRGB colours, or the
+    /// destination's own stored values when `stored`; `written` clips the
+    /// copy to the source pixels an image supplies. Pattern and source are
+    /// combined with the destination as stored values. # C: O(DCs + clipped pixels)
+    pub(crate) fn blt_values(&mut self, dst: u32, dst_rect: BltCoords, src_rect: BltCoords, source: &[u32],
+        source_width: i32, source_height: i32, code: u32, colors: SharedDcColors, mode: StretchMode, stored: bool,
+        written: Option<&[bool]>) -> Result<(), GdiError> {
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 {
             return Err(GdiError::InvalidDimensions);
         }
         let table = (code >> 16) as u8;
         let fill = self.realized_brush_fill(dst, colors)?;
-        let sample = rop::Sampler { pixels: source, width: source_width, height: source_height, mode };
+        let sample = rop::Sampler { pixels: source, width: source_width, height: source_height, mode, written };
         self.add_clipped_bounds(dst, span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();
@@ -95,7 +109,9 @@ impl GdiManager {
         for y in top..bottom { for x in left..right {
             let Some(source_pixel) = sample.at(dst_rect, src_rect, x, y) else { continue; };
             let Some(pattern) = fill.color(x, y) else { continue; };
-            target.update(x, y, |old| rop3(table, pattern, source_pixel, old));
+            let source_pixel = if stored { source_pixel } else { target.pixel_value(source_pixel) };
+            let pattern = target.pixel_value(pattern);
+            target.update_stored(x, y, |old| rop3(table, pattern, source_pixel, old));
         } }
         Ok(())
     }
@@ -118,7 +134,7 @@ impl GdiManager {
         }
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 { return Ok(()); }
         let (source_width, source_height, source) = self.dc_pixel_snapshot(src).ok_or(GdiError::NoSuchObject)?;
-        let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
+        let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR, written: None };
         self.add_clipped_bounds(dst, span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();
@@ -153,7 +169,7 @@ impl GdiManager {
         // refused rather than converted.
         let argb_source = self.dc_source_is_argb(src).ok_or(GdiError::NoSuchObject)?;
         if blend.alpha_format & AC_SRC_ALPHA != 0 && !argb_source { return Err(GdiError::InvalidDimensions); }
-        let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
+        let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR, written: None };
         self.add_clipped_bounds(dst, span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();

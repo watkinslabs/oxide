@@ -12,7 +12,9 @@
 //! the colour table or masks a DIB read-back converts with and hands back;
 //! `pal_pattern.rs` owns pattern brushes whose colours are palette indices;
 //! `dib_pattern.rs` owns pattern brushes copied from a caller's packed DIB;
-//! `pixel_color.rs` owns colour to destination pixel and the monochrome rules.
+//! `pixel_color.rs` owns colour to destination pixel and the monochrome rules;
+//! `stretch_dib.rs` owns the extents of a device-independent stretch;
+//! `rle.rs` owns expanding a run-length-compressed image.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
 #[path = "bitmap/pixels.rs"]
@@ -43,6 +45,12 @@ mod pal_pattern;
 mod dib_pattern;
 #[path = "bitmap/pixel_color.rs"]
 mod pixel_color;
+#[path = "bitmap/stretch_dib.rs"]
+mod stretch_dib;
+pub use stretch_dib::stretch_dib_geometry;
+#[path = "bitmap/rle.rs"]
+mod rle;
+pub use rle::{RleImage, expand_rle};
 pub use pixel_color::{DcColor, colorref_xrgb, mono_key};
 pub use section::{SectionBits, SectionRun, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
@@ -171,6 +179,10 @@ pub fn encode(bpp: u32, color: u32, table: &[Rgb], masks: [u32; 3]) -> u32 {
 }
 
 impl BitmapPattern {
+    /// A monochrome device-dependent pattern: no colour table, its indices
+    /// naming the destination's text and background colours. # C: O(1)
+    pub fn takes_dc_colors(&self) -> bool { self.bpp == 1 && self.table.is_empty() }
+
     /// Resolve one pattern cell to XRGB. A monochrome pattern carries no
     /// colour table, so its two indices name the destination's text and
     /// background colours. # C: O(table)

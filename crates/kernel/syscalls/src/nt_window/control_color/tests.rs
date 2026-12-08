@@ -50,6 +50,7 @@ fn control_color_text_and_background_follow_the_current_session_colours() {
     let brush = apply(WM_CTLCOLORSTATIC, |field, color| state.borrow_mut().set_text_attribute(dc, field, color),
         |role| table.value(role), |role| state.borrow_mut().system_brush_value(role, table.value(role))).unwrap() as u32;
     let text = state.borrow().text_state(dc).unwrap().attributes;
-    assert_eq!((text.foreground, text.background), (0x0012_3456, 0x00f5_f5f5));
-    assert_eq!(state.borrow().brush_style(brush, 0), Ok(ipc::win32_gdi::BrushStyle::Solid(text.background)));
+    // The attributes hold the COLORREFs of the session colours the brush carries.
+    assert_eq!((text.foreground, text.background), (0x0056_3412, 0x00f5_f5f5));
+    assert_eq!(state.borrow().brush_style(brush, 0), Ok(ipc::win32_gdi::BrushStyle::Solid(0x00f5_f5f5)));
 }

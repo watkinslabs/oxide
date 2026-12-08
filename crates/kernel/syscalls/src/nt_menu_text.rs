@@ -51,13 +51,14 @@ pub(crate) fn underline(rect: MenuRect, units: &[u16], mnemonic: usize, align: M
 /// callback payload, which is placed after the record is built, so this
 /// record is admitted by `kernel_payload_bytes` and not by the user-facing
 /// `valid`. # C: O(1)
+/// `foreground` and `background` are XRGB, already resolved for the context.
 pub(crate) fn request(dc: u64, rect: MenuRect, units: &[u16], align: MenuTextAlign, cells: &FaceCells, foreground: u32,
-    state: &TextState) -> TextRequest {
+    background: u32, state: &TextState) -> TextRequest {
     let font = state.font;
     let (x, y) = origin(rect, units, align, cells);
     TextRequest { version: VERSION, size: core::mem::size_of::<TextRequest>() as u32,
         dc, x, y, flags: 0, count: units.len() as u32, text: 0, advances: 0, rect: [0; 4],
-        height: font.height, width: font.width, weight: font.weight, italic: font.italic as u32, foreground, background: state.attributes.background,
+        height: font.height, width: font.width, weight: font.weight, italic: font.italic as u32, foreground, background,
         has_rect: 0, reserved: 0, background_mode: TRANSPARENT, alignment: state.attributes.alignment,
         current_x: state.attributes.current_position.0, current_y: state.attributes.current_position.1,
         break_extra: state.break_extra, break_rem: state.break_rem }

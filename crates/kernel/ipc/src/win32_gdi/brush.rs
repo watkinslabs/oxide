@@ -7,6 +7,8 @@ mod pattern;
 pub use pattern::{SharedDcColors, Fill, hatch_rows, HS_DIAGCROSS, HS_API_MAX, OPAQUE};
 #[path = "brush/logical.rs"]
 mod logical;
+#[path = "brush/dither.rs"]
+mod dither;
 pub use logical::{LogBrush, LOGBRUSH_BYTES, BS_DIBPATTERN, BS_PATTERN, xrgb_colorref};
 
 pub const TYPE_BRUSH: u32 = 0x10_0000;
@@ -171,9 +173,19 @@ impl GdiManager {
     /// through the background rule; a monochrome device-dependent pattern
     /// copies its bits unchanged into a monochrome bitmap with no colour table
     /// and takes the destination's text and background colours everywhere else.
+    /// A colour pattern on any one-bit destination, and a solid colour other
+    /// than black or white on a table-less one, are dithered (`brush/dither.rs`).
     /// # C: O(DCs + bitmaps + pattern pixels)
     pub(super) fn realize_brush(&self, dc: u32, handle: u32, style: BrushStyle, colors: SharedDcColors) -> Result<pattern::Fill, GdiError> {
         let mut colors = colors;
+        (colors.text, colors.background) = (self.dc_rgb(dc, colors.text), self.dc_rgb(dc, colors.background));
+        let mono = self.dc_mono_table(dc);
+        if let (BrushStyle::Solid(color), true) = (style, self.dc_is_table_less_mono(dc)) {
+            if dither::solid_needs_dither(color) {
+                return Ok(pattern::Fill::Tiled { width: dither::SOLID_EXTENT, height: dither::SOLID_EXTENT,
+                    cells: dither::solid_cells(color)?, origin: colors.brush_origin });
+            }
+        }
         let style = match style {
             BrushStyle::Solid(color) => BrushStyle::Solid(self.dc_foreground(dc, color, colors.background)),
             BrushStyle::Hatch { style, color } => {
@@ -186,7 +198,18 @@ impl GdiManager {
         if style == BrushStyle::Pattern && self.dc_is_table_less_mono(dc) {
             if let Some(table) = self.dc_mono_table(dc) { (colors.text, colors.background) = (table[0].xrgb(), table[1].xrgb()); }
         }
-        pattern::fill(style, self.realized_pattern(dc, handle)?.as_ref(), colors)
+        let realized = self.realized_pattern(dc, handle)?;
+        let mut fill = pattern::fill(style, realized.as_ref(), colors)?;
+        // A colour pattern reaches a one-bit destination dithered.
+        if let (Some(table), Some(pattern), pattern::Fill::Tiled { width, cells, .. }) = (mono, realized.as_ref(), &mut fill) {
+            if !pattern.takes_dc_colors() {
+                for (index, cell) in cells.iter_mut().enumerate() {
+                    let (x, y) = ((index % *width as usize) as i32, (index / *width as usize) as i32);
+                    *cell = dither::pattern_cell(&table, *cell, x, y);
+                }
+            }
+        }
+        Ok(fill)
     }
 
     fn pat_blt_color(&mut self, dc: u32, x: i32, y: i32, width: i32, height: i32, rop: u32, shared: Option<SharedDcColors>) -> Result<(), GdiError> {
@@ -208,7 +231,8 @@ impl GdiManager {
         let (top, bottom) = super::blt::signed_span(y, height, clip.top, clip.bottom);
         for row in top..bottom { for col in left..right {
             let Some(cell) = fill.color(col, row) else { continue; };
-            target.update(col, row, |old| super::blt::rop3(table, cell, 0, old));
+            let cell = target.pixel_value(cell);
+            target.update_stored(col, row, |old| super::blt::rop3(table, cell, 0, old));
         } }
         Ok(())
     }

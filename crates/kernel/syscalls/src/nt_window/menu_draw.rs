@@ -48,9 +48,11 @@ fn text(dc: u64, rect: MenuRect, drawn: &DisplayText, color: SystemColor, align:
         fill(dc, rule, color);
     }
     let foreground = crate::nt_gdi::system_color_value(color);
-    let saved = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::Foreground, foreground).ok();
+    let saved = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::Foreground,
+        ipc::win32_gdi::colorref_xrgb(foreground)).ok();
+    let background = crate::nt_gdi::with_gdi(|gdi| Ok(gdi.dc_rgb(dc as u32, state.attributes.background))).unwrap_or(0);
     let saved_mode = crate::nt_gdi::set_text_attribute_for_current(dc, ipc::win32_gdi::TextAttribute::BackgroundMode, TRANSPARENT).ok();
-    let request = crate::nt_menu_text::request(dc, rect, units, align, &cells, foreground, &state);
+    let request = crate::nt_menu_text::request(dc, rect, units, align, &cells, foreground, background, &state);
     let drawn = crate::nt_native_gdi::begin_kernel_text(request, units);
     bar_trace! {
         klog::write_raw(b"[WINDOWS-MENU-BAR] run dc="); klog::write_hex_u64(dc);

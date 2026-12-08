@@ -3,7 +3,8 @@ use super::{Font, GdiError, GdiManager};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextAttributes {
-    /// Internal colors are XRGB, not Win32 COLORREF byte order.
+    /// COLORREFs as set, every form included; resolved at each use
+    /// (`GdiManager::dc_rgb`).
     pub foreground: u32,
     pub background: u32,
     pub background_mode: u32,
@@ -45,8 +46,8 @@ impl GdiManager {
         let (_, state) = self.dcs.iter_mut().find(|(handle, _)| *handle == dc).ok_or(GdiError::NoSuchObject)?;
         state.ensure_active()?;
         let field = match attribute {
-            TextAttribute::Foreground if value <= 0x00ff_ffff => &mut state.text.foreground,
-            TextAttribute::Background if value <= 0x00ff_ffff => &mut state.text.background,
+            TextAttribute::Foreground => &mut state.text.foreground,
+            TextAttribute::Background => &mut state.text.background,
             TextAttribute::BackgroundMode if value == 1 || value == 2 => &mut state.text.background_mode,
             TextAttribute::Alignment if valid_alignment(value) => &mut state.text.alignment,
             _ => return Err(GdiError::InvalidText),
@@ -123,10 +124,13 @@ mod tests {
         assert_eq!(gdi.set_text_position(dc, (-3, 4)), Ok((0, 0)));
         let old = gdi.text_state(dc).unwrap();
         for (kind, value) in [(TextAttribute::BackgroundMode, 3), (TextAttribute::Alignment, 4),
-            (TextAttribute::Foreground, 0x0100_0000), (TextAttribute::Alignment, u32::MAX)] {
+            (TextAttribute::Alignment, u32::MAX)] {
             assert_eq!(gdi.set_text_attribute(dc, kind, value), Err(GdiError::InvalidText));
             assert_eq!(gdi.text_state(dc).unwrap(), old);
         }
+        // A palette index is kept as set, not refused or flattened.
+        assert_eq!(gdi.set_text_attribute(dc, TextAttribute::Background, 0x0100_0009), Ok(0x00ff_ffff));
+        assert_eq!(gdi.text_state(dc).unwrap().attributes.background, 0x0100_0009);
         assert_eq!(gdi.text_state(0), Err(GdiError::NoSuchObject));
         gdi.delete_object(dc).unwrap();
         assert_eq!(gdi.text_state(dc), Err(GdiError::NoSuchObject));
