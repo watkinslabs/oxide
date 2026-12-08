@@ -31,6 +31,9 @@ pub struct PeProcess {
     /// The runtime module's thread-start entries; every created thread enters
     /// through them. Only a runtime handover records them.
     pub thread_start: Option<pe::nt_context::RuntimeThreadStart>,
+    /// The initial thread's startup record, which the launch path writes into
+    /// its stack before the thread runs. Only a runtime handover has one.
+    pub startup_record: Option<crate::pe_runtime_loader::startup_stack::StartupRecord>,
 }
 pub(crate) fn executable_entry(as_: &AddressSpace, entry: UserVirtAddr) -> bool {
     as_.find_vma(entry).is_some_and(|vma| vma.prot.contains(VmaProt::EXEC))

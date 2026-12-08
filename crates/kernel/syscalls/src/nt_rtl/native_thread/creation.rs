@@ -72,6 +72,6 @@ pub(crate) fn begin(task: &Task, output: u64, start: u64, parameter: u64, stack_
 /// at creation. # C: O(1) plus the factory callback; # Sleeps: yes
 pub(crate) fn create_system(task: &Task, output: u64, start: u64, parameter: u64, access: u32) -> u64 {
     if !task.is_nt_personality() || output == 0 || hal::UserVirtAddr::new(start).is_none() { return abi::INVALID; }
-    let Some(stack_size) = crate::nt_process_policy::thread_stack_size(0) else { return abi::INVALID; };
+    let Some(stack_size) = crate::nt_process_policy::thread_stack_size(0, 0, crate::nt_info::image_stack(task)) else { return abi::INVALID; };
     begin(task, output, start, parameter, stack_size, false, crate::nt_thread_create_args::granted_access(access), true, 0).0
 }

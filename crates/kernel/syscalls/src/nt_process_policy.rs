@@ -2,15 +2,23 @@
 
 /// Native thread-stack reservation floor and allocation granularity. Wine's
 /// 64-bit NT path applies both before creating the thread's TEB.
-pub const NT_THREAD_DEFAULT_STACK: u64 = 1 << 20;
 pub const NT_THREAD_MIN_STACK: u64 = 1 << 20;
 pub const NT_THREAD_MAX_STACK: u64 = 64 << 20;
 pub const NT_THREAD_STACK_GRANULARITY: u64 = 64 << 10;
 
-/// Normalize an NtCreateThreadEx stack reservation before mapping it. # C: O(1)
-pub fn thread_stack_size(requested: u64) -> Option<u64> {
-    let requested = if requested == 0 { NT_THREAD_DEFAULT_STACK } else { requested };
-    let size = requested.max(NT_THREAD_MIN_STACK);
+/// The process image's stack header fields (`SizeOfStackReserve`,
+/// `SizeOfStackCommit`): what a thread creation that names no size gets.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct ImageStack { pub reserve: u64, pub commit: u64 }
+
+/// Normalize an NtCreateThreadEx stack request before mapping it: a zero
+/// reservation or commit takes the process image's header value, the larger
+/// of the two is reserved, raised to the floor and rounded to the allocation
+/// granularity. # C: O(1)
+pub fn thread_stack_size(reserve: u64, commit: u64, image: ImageStack) -> Option<u64> {
+    let reserve = if reserve == 0 { image.reserve } else { reserve };
+    let commit = if commit == 0 { image.commit } else { commit };
+    let size = reserve.max(commit).max(NT_THREAD_MIN_STACK);
     let rounded = size.checked_add(NT_THREAD_STACK_GRANULARITY - 1)?
         & !(NT_THREAD_STACK_GRANULARITY - 1);
     (rounded <= NT_THREAD_MAX_STACK).then_some(rounded)
@@ -143,10 +151,26 @@ mod tests {
 
     #[test]
     fn thread_stack_uses_native_floor_and_granularity() {
-        assert_eq!(thread_stack_size(0), Some(NT_THREAD_DEFAULT_STACK));
-        assert_eq!(thread_stack_size(0x1000), Some(NT_THREAD_MIN_STACK));
-        assert_eq!(thread_stack_size(NT_THREAD_MIN_STACK + 1),
+        let none = ImageStack::default();
+        assert_eq!(thread_stack_size(0, 0, none), Some(NT_THREAD_MIN_STACK));
+        assert_eq!(thread_stack_size(0x1000, 0, none), Some(NT_THREAD_MIN_STACK));
+        assert_eq!(thread_stack_size(NT_THREAD_MIN_STACK + 1, 0, none),
             Some(NT_THREAD_MIN_STACK + NT_THREAD_STACK_GRANULARITY));
+    }
+
+    /// A creation naming no size takes the image header's reservation (a
+    /// 2 MiB image gives 2 MiB threads, the observable `reserved` size of a
+    /// default thread); a named commit alone keeps the image reservation when
+    /// that is larger, and a named reservation wins over the image.
+    #[test]
+    fn unnamed_sizes_come_from_the_image_header() {
+        let image = ImageStack { reserve: 0x20_0000, commit: 0x1000 };
+        assert_eq!(thread_stack_size(0, 0, image), Some(0x20_0000));
+        assert_eq!(thread_stack_size(0, 0x4000, image), Some(0x20_0000));
+        assert_eq!(thread_stack_size(0, 0x30_0000, image), Some(0x30_0000));
+        assert_eq!(thread_stack_size(0x11_0000, 0, image), Some(0x11_0000));
+        assert_eq!(thread_stack_size(0x10_0000, 0x10_0000, image), Some(0x10_0000));
+        assert_eq!(thread_stack_size(0, 0, ImageStack { reserve: 0x10_8000, commit: 0 }), Some(0x11_0000));
     }
 
     #[test]
@@ -156,7 +180,7 @@ mod tests {
         assert!(NT_THREAD_MIN_STACK >= startup_stack::MIN_START_STACK_BYTES,
             "the floor must admit the extent the runtime writes before it resumes");
         for requested in [0, 1, 0x1000, NT_THREAD_MIN_STACK, NT_THREAD_MAX_STACK] {
-            let size = thread_stack_size(requested).expect("the request must be admitted");
+            let size = thread_stack_size(requested, 0, ImageStack::default()).expect("the request must be admitted");
             let placed = startup_stack::place(TOP - size, TOP).expect("the stack must carry a startup context");
             assert!(placed.scrub_floor >= TOP - size);
         }
@@ -164,9 +188,11 @@ mod tests {
 
     #[test]
     fn thread_stack_rejects_values_that_round_past_native_limit() {
-        assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK), Some(NT_THREAD_MAX_STACK));
-        assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK + 1), None);
-        assert_eq!(thread_stack_size(u64::MAX), None);
+        let none = ImageStack::default();
+        assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK, 0, none), Some(NT_THREAD_MAX_STACK));
+        assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK + 1, 0, none), None);
+        assert_eq!(thread_stack_size(u64::MAX, 0, none), None);
+        assert_eq!(thread_stack_size(0, u64::MAX, none), None);
     }
 
     /// Handle 0 spares the caller and kills the rest; a table handle or

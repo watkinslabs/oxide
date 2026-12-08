@@ -112,6 +112,22 @@ pub fn image_information(cur: &Task, target: &Task) -> Result<[u8; image_policy:
     Ok(image_policy::encode(facts))
 }
 
+/// The main image's stack header fields, which a thread creation naming
+/// no size takes (`nt_process_policy::thread_stack_size`). An unreadable
+/// header names none. # C: O(1)
+pub fn image_stack(task: &Task) -> crate::nt_process_policy::ImageStack {
+    const OPTIONAL_HEADER_OFF: u64 = 24;
+    const STACK_RESERVE_OFF: u64 = 72;
+    const STACK_COMMIT_OFF: u64 = 80;
+    let reader = Reader::of(task, task);
+    let header = || -> Option<(u64, u64)> {
+        let image = reader.u64(task.nt_peb().checked_add(0x10)?)?;
+        let optional = image.checked_add(reader.u32(image.checked_add(0x3c)?)? as u64)?.checked_add(OPTIONAL_HEADER_OFF)?;
+        Some((reader.u64(optional.checked_add(STACK_RESERVE_OFF)?)?, reader.u64(optional.checked_add(STACK_COMMIT_OFF)?)?))
+    };
+    header().map_or_else(Default::default, |(reserve, commit)| crate::nt_process_policy::ImageStack { reserve, commit })
+}
+
 fn contains_code(reader: &Reader, nt: u64, optional_size: u64, count: usize) -> bool {
     const MAX_SECTIONS: usize = 96;
     const SECTION_BYTES: u64 = 40;

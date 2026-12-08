@@ -48,9 +48,10 @@ pub struct RuntimeHandover {
     pub entry: PeEntryState,
     /// Value the initialization thunk reads from the first argument register.
     pub context: UserVirtAddr,
-    /// The record itself, for the caller that materialises it in the address
-    /// space being built. Placement is decided here; the write needs a
-    /// populated foreign mapping, which only the kernel target can do.
+    /// The record itself, for the caller that writes it into the stack of the
+    /// address space being built (`PeProcess::startup_record`). Placement is
+    /// decided here; the write needs that space's pages populated, which only
+    /// the kernel target can do.
     pub context_image: alloc::boxed::Box<[u8; nt_context::CONTEXT_BYTES]>,
     pub startup: crate::pe_startup::PeStartupTransaction,
     /// The entries every thread of the process starts through.
@@ -67,6 +68,7 @@ impl RuntimeHandover {
             image: self.image, environment: self.environment, entry: self.entry,
             startup: self.startup,
             thread_start: Some(self.thread_start),
+            startup_record: Some(startup_stack::StartupRecord { context: self.context.as_u64(), image: self.context_image }),
         }
     }
 }
@@ -136,11 +138,9 @@ pub fn load(blob: &[u8], runtime_blob: &[u8], as_: &AddressSpace,
     let rsp = UserVirtAddr::new(started.stack_pointer).ok_or(pe::Error::Einval)?;
     let entry = PeEntryState { rip: init, rsp, rcx: context.as_u64(),
         gs_base: entry_state.gs_base, personality: ExecutionPersonality::Nt };
-    // The record is published the way every other process block is: content
-    // supplied at map time. Writing it into the address space being built
-    // would need that space's page tables to be the active ones, which they
-    // are not until the exec commits, and a child's never are.
-    publish_startup_context(as_, started.context, &context_image)?;
+    // The record is written into the stack by the caller: the stack stays the
+    // one allocation it was made as, so a query of any stack address reports
+    // that allocation's base, as a thread created later reports its own.
     let startup = crate::pe_startup::PeStartupTransaction::begin_with_transfer(as_, &image, &environment,
         stack_base, stack_top, &entry, init)?;
     Ok(RuntimeHandover { image, runtime, environment, entry, context, context_image, startup, thread_start })
@@ -164,28 +164,6 @@ fn register_runtime_images(as_: &AddressSpace, blob: &[u8], image: &PeLoadedImag
         });
     }
     crate::pe_modules::register(as_, &modules, runtime.base);
-    Ok(())
-}
-
-/// Map the pages the startup record occupies, carrying the record itself, over
-/// the stack range it was placed in. The rest of the stack stays anonymous, so
-/// the extent the runtime scrubs before it resumes is ordinary stack.
-/// # C: O(record pages)
-fn publish_startup_context(as_: &AddressSpace, context: u64,
-    image: &[u8; nt_context::CONTEXT_BYTES]) -> Result<(), pe::Error>
-{
-    let page = hal::PAGE_SIZE_BYTES;
-    let first = context & !(page - 1);
-    let last = context.checked_add(nt_context::CONTEXT_BYTES as u64).ok_or(pe::Error::Einval)?;
-    let end = last.checked_add(page - 1).ok_or(pe::Error::Einval)? & !(page - 1);
-    let bytes = end.checked_sub(first).ok_or(pe::Error::Einval)? as usize;
-    let offset = context.checked_sub(first).ok_or(pe::Error::Einval)? as usize;
-    let mut data = alloc::vec![0u8; bytes];
-    data.get_mut(offset..offset + nt_context::CONTEXT_BYTES).ok_or(pe::Error::Einval)?.copy_from_slice(image);
-    let at = UserVirtAddr::new(first).ok_or(pe::Error::Einval)?;
-    as_.mmap(Some(at), bytes, vmm::VmaProt::READ | vmm::VmaProt::WRITE, vmm::VmaFlags::PRIVATE,
-        vmm::VmaBacking::KernelBytes { data: alloc::sync::Arc::from(data.into_boxed_slice()), off: 0 }, true)
-        .map_err(|_| pe::Error::Einval)?;
     Ok(())
 }
 
