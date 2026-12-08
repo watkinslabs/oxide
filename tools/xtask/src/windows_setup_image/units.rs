@@ -45,13 +45,14 @@ pub(super) fn service_text() -> String {
 pub(super) fn script_text() -> String {
     let outputs = OUTPUTS.join(" ");
     format!("#!/bin/bash\nset -u\nshare={SHARE_DIR}\nmkdir -p \"$share\"\n\
-             mount -t 9p -o trans=virtio,version=9P2000.L,msize=131096 {SHARE_TAG} \"$share\" || exit 1\n\
+             mount -t 9p -o trans=virtio,version=9P2000.L,msize=131096 {SHARE_TAG} \"$share\" || \
+             {{ echo \"oxide-windows-setup-capture: share-mount-failed\" > /dev/kmsg; systemctl poweroff --no-block; exit 1; }}\n\
              status={DONE_OK}\nsystemctl is-active --quiet oxide-windows-setup.service || status=setup-failed\n\
              # A stop commits each registry store; nothing writes the outputs after it.\n\
              systemctl stop oxide-windows-setup.service oxide-windows-registry.service oxide-windows-registry.socket || status=stop-failed\n\
              tar --create --numeric-owner --file=\"$share/{ARCHIVE}\" --directory=/ {outputs} || status=archive-failed\n\
              find / -xdev \\( -path /proc -o -path /sys -o -path /run -o -path /dev \\) -prune -o -newer {MARK} -print > \"$share/{CHANGED}\" 2>&1\n\
-             sync\necho \"$status\" > \"$share/{DONE}\"\nsync\numount \"$share\"\nsystemctl poweroff --no-block\n")
+             sync\necho \"$status\" > \"$share/{DONE}\"\necho \"oxide-windows-setup-capture: $status\" > /dev/kmsg\nsync\numount \"$share\"\nsystemctl poweroff --no-block\n")
 }
 
 #[cfg(test)]
