@@ -9,7 +9,8 @@
 //! owns the BITMAP and DIBSECTION records an object query answers; `caret.rs`
 //! owns the XOR image a bitmap caret copies; `argb.rs` owns the ARGB
 //! readback of an icon's colour and mask bitmaps; `readback_colors.rs` owns
-//! the colour table or masks a DIB read-back converts with and hands back.
+//! the colour table or masks a DIB read-back converts with and hands back;
+//! `pal_pattern.rs` owns pattern brushes whose colours are palette indices.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
 #[path = "bitmap/pixels.rs"]
@@ -34,6 +35,8 @@ mod caret;
 mod argb;
 #[path = "bitmap/readback_colors.rs"]
 mod readback_colors;
+#[path = "bitmap/pal_pattern.rs"]
+mod pal_pattern;
 pub use section::{SectionBits, SectionRun, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
 pub use readback_colors::{ReadbackColors, readback_colors};
@@ -70,7 +73,10 @@ pub struct Bitmap { pub width: i32, pub height: i32, pub planes: u32, pub bpp: u
 
 /// Immutable copy of one bitmap's bits, taken when a pattern brush is created.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BitmapPattern { pub width: i32, pub height: i32, pub bpp: u32, stride: i32, bits: Vec<u8>, table: Vec<Rgb> }
+pub struct BitmapPattern { pub width: i32, pub height: i32, pub bpp: u32, stride: i32, bits: Vec<u8>, table: Vec<Rgb>,
+    /// Palette indices standing for the colour table of a `DIB_PAL_COLORS`
+    /// pattern; empty for every other pattern.
+    pal: Vec<u16> }
 
 /// Row stride of stored bitmap bits: 32-bit aligned. # C: O(1)
 pub fn dib_stride(width: i32, bpp: u32) -> Option<i32> {
@@ -225,7 +231,7 @@ impl GdiManager {
             table.try_reserve_exact(bitmap.table.len()).map_err(|_| GdiError::HandleLimit)?;
             table.extend_from_slice(&bitmap.table);
         }
-        Ok(BitmapPattern { width: bitmap.width, height: bitmap.height, bpp: bitmap.bpp, stride: bitmap.stride, bits, table })
+        Ok(BitmapPattern { width: bitmap.width, height: bitmap.height, bpp: bitmap.bpp, stride: bitmap.stride, bits, table, pal: Vec::new() })
     }
 
     /// Duplicate one bitmap object. An icon query hands the caller bitmaps it
@@ -263,9 +269,10 @@ impl GdiManager {
     /// reference releases the bits' virtual memory with the object.
     /// # C: O(bitmaps * DCs)
     pub fn collect_deleted_bitmaps(&mut self) {
-        let Self { dcs, bitmaps, retired_views, .. } = self;
+        let Self { dcs, bitmaps, retired_views, slots, .. } = self;
         bitmaps.retain(|(id, bitmap)| {
             let keep = !bitmap.deleted || dcs.iter().any(|(_, dc)| dc.bitmap == Some(*id));
+            if !keep { slots.release(*id); }
             // A refused reservation leaves the view mapped until the process exits.
             if !keep { if let Some(view) = bitmap.section().and_then(SectionBits::view) {
                 if retired_views.try_reserve(1).is_ok() { retired_views.push(view); }

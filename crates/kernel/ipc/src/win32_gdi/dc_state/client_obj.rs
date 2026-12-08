@@ -21,6 +21,7 @@ impl GdiManager {
     pub fn delete_client_obj(&mut self, handle: u32) -> Result<(), GdiError> {
         let index = self.client_objs.iter().position(|candidate| *candidate == handle).ok_or(GdiError::NoSuchObject)?;
         self.client_objs.remove(index);
+        self.slots.release(handle);
         Ok(())
     }
 

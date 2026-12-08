@@ -51,7 +51,7 @@ fn region_snapshot_and_dc_paint_coverage_survive_owner_replacement_and_deletion(
 #[test]
 fn failed_handle_allocation_does_not_publish_region_or_change_existing_objects() {
     let mut g=GdiManager::new(); let h=g.create_rect_region(rect(0,0,1,1)).unwrap();
-    let handles=g.live_handles(); g.next=crate::win32_gdi::SLOT_LIMIT;
+    let handles=g.live_handles(); g.slots.next=crate::win32_gdi::SLOT_LIMIT;
     assert_eq!(g.create_region(PaintRegion::default()),Err(GdiError::HandleLimit));
     assert_eq!(g.live_handles(),handles); assert_eq!(g.region_box(h),Ok((SIMPLE_REGION,rect(0,0,1,1))));
 }

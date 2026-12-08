@@ -263,6 +263,7 @@ impl GdiManager {
         if self.palettes.iter().all(|(id, _)| *id != handle) { return Err(GdiError::NoSuchObject); }
         self.unrealize_object(handle);
         self.palettes.retain(|(id, _)| *id != handle);
+        self.slots.release(handle);
         for (_, state) in self.dcs.iter_mut() { if state.palette == Some(handle) { state.palette = None; } }
         if self.primary_palette == Some(handle) { self.primary_palette = None; }
         Ok(())

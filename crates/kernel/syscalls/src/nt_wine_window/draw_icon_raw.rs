@@ -79,7 +79,7 @@ pub(crate) const fn offscreen_origin(offscreen: bool, x: i32, y: i32) -> (i32, i
 
 /// A handle names a brush when its type tag is the brush tag. # C: O(1)
 pub(crate) const fn is_brush(handle: u64) -> bool {
-    handle != 0 && (handle as u32) & !ipc::win32_gdi::SLOT_MASK == ipc::win32_gdi::TYPE_BRUSH
+    handle != 0 && (handle as u32) & (ipc::win32_gdi::HANDLE_TYPE_MASK | syscall::nt_gdi_client::HANDLE_STOCK) == ipc::win32_gdi::TYPE_BRUSH
         && handle <= u32::MAX as u64
 }
 
