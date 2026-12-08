@@ -1,7 +1,8 @@
 // SECTION_IMAGE_INFORMATION derivation for an image-attributed section.
 //
 // The record a section query returns is derived from the COFF file header and
-// the PE32+ optional header, plus the file's own size. Every field here is
+// the optional header (PE32+, or PE32 for an i386 image), plus the file's own
+// size and the runtime header's flags. Every field here is
 // observable through NtQuerySection(SectionImageInformation); the encoding is
 // the 64-byte 64-bit layout of that record.
 use crate::parser::{Error, Image};
@@ -14,10 +15,27 @@ pub const SECTION_IMAGE_INFORMATION_BYTES: usize = 64;
 pub const IMAGE_FLAGS_MAPPED_FLAT: u8 = 0x08;
 /// The image opted into a dynamic base and carries what a relocation needs.
 pub const IMAGE_FLAGS_DYNAMICALLY_RELOCATED: u8 = 0x04;
+/// A PE32 IL-only image a 64-bit process runs natively (no 32-bit requirement).
+pub const IMAGE_FLAGS_COMPLUS_NATIVE_READY: u8 = 0x01;
+/// The runtime header marks the image IL-only.
+pub const IMAGE_FLAGS_COMPLUS_IL_ONLY: u8 = 0x02;
+/// A PE32 IL-only image that prefers a 32-bit process.
+pub const IMAGE_FLAGS_COMPLUS_PREFER_32BIT: u8 = 0x20;
 
 const DLLCHARACTERISTICS_DYNAMIC_BASE: u16 = 0x0040;
 const FILE_RELOCS_STRIPPED: u16 = 0x0001;
 const COM_DESCRIPTOR_DIRECTORY: usize = 14;
+/// `IMAGE_COR20_HEADER`: its extent, runtime version fields and flags word.
+const COR20_HEADER_BYTES: usize = 72;
+const COR20_MAJOR: usize = 4;
+const COR20_MINOR: usize = 6;
+const COR20_FLAGS: usize = 16;
+/// The oldest runtime header whose flags are honoured: version 2.5.
+const COR_VERSION_MAJOR_V2: u16 = 2;
+const COR_VERSION_MINOR: u16 = 5;
+const COMIMAGE_FLAGS_ILONLY: u32 = 0x0000_0001;
+const COMIMAGE_FLAGS_32BITREQUIRED: u32 = 0x0000_0002;
+const COMIMAGE_FLAGS_32BITPREFERRED: u32 = 0x0002_0000;
 
 /// One image's loader-visible parameters, in the order the encoded record uses.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -60,6 +78,9 @@ impl ImageInformation {
     }
     /// Whether the image asked to be relocatable away from its preferred base. # C: O(1)
     pub fn dynamically_relocated(&self) -> bool { self.image_flags & IMAGE_FLAGS_DYNAMICALLY_RELOCATED != 0 }
+    /// Whether a 64-bit process runs this 32-bit image as its own machine:
+    /// IL-only code that does not require a 32-bit process. # C: O(1)
+    pub fn native_ready(&self) -> bool { self.image_flags & IMAGE_FLAGS_COMPLUS_NATIVE_READY != 0 }
 }
 
 /// Derive the image-information record for one parsed image. # C: O(N_sections)
@@ -76,8 +97,9 @@ pub fn image_information(image: &Image<'_>, file_size: u64) -> Result<ImageInfor
     let checksum = u32at(raw, opt + 64)?;
     let subsystem = u16at(raw, opt + 68)? as u32;
     let dll_characteristics = u16at(raw, opt + 70)?;
-    let maximum_stack_size = u64at(raw, opt + 72)?;
-    let committed_stack_size = u64at(raw, opt + 80)?;
+    // PE32 carries the stack fields as 32-bit words.
+    let (maximum_stack_size, committed_stack_size) = if image.pe32 { (u32at(raw, opt + 72)? as u64, u32at(raw, opt + 76)? as u64) }
+        else { (u64at(raw, opt + 72)?, u64at(raw, opt + 80)?) };
     let page = crate::image_view::PAGE_BYTES;
     // Code is present when the optional header says so, when there is an entry
     // point, when the alignment forces a flat mapping, or when any section
@@ -98,6 +120,7 @@ pub fn image_information(image: &Image<'_>, file_size: u64) -> Result<ImageInfor
     else if dll_characteristics & DLLCHARACTERISTICS_DYNAMIC_BASE != 0 && (has_relocs || contains_code) && !managed {
         image_flags |= IMAGE_FLAGS_DYNAMICALLY_RELOCATED;
     }
+    if managed { image_flags |= complus_flags(image); }
     Ok(ImageInformation {
         transfer_address: image.image_base.wrapping_add(image.entry_rva as u64), zero_bits: 0,
         maximum_stack_size, committed_stack_size,
@@ -105,6 +128,29 @@ pub fn image_information(image: &Image<'_>, file_size: u64) -> Result<ImageInfor
         image_characteristics, dll_characteristics, machine, contains_code, image_flags,
         loader_flags: u32::from(managed), file_size: file_size.min(u32::MAX as u64) as u32, checksum,
     })
+}
+
+/// The ComPlus image flags the runtime header names, read from the file
+/// through its section as the section's creator reads it. A header older
+/// than version 2.5 names none; only a PE32 image is native-ready or
+/// prefers 32-bit. # C: O(N_sections)
+fn complus_flags(image: &Image<'_>) -> u8 {
+    let dir = image.directories[COM_DESCRIPTOR_DIRECTORY];
+    let Some(bytes) = crate::server_image::DirReader::of(image).load(dir.rva, dir.size, COR20_HEADER_BYTES) else { return 0 };
+    if bytes.is_empty() { return 0; }
+    let mut header = [0u8; COR20_HEADER_BYTES];
+    header[..bytes.len()].copy_from_slice(bytes);
+    let word = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
+    let (major, minor) = (word(COR20_MAJOR), word(COR20_MINOR));
+    if major < COR_VERSION_MAJOR_V2 || (major == COR_VERSION_MAJOR_V2 && minor < COR_VERSION_MINOR) { return 0; }
+    let flags = u32::from_le_bytes([header[COR20_FLAGS], header[COR20_FLAGS + 1], header[COR20_FLAGS + 2], header[COR20_FLAGS + 3]]);
+    if flags & COMIMAGE_FLAGS_ILONLY == 0 { return 0; }
+    let mut out = IMAGE_FLAGS_COMPLUS_IL_ONLY;
+    if image.pe32 {
+        if flags & COMIMAGE_FLAGS_32BITREQUIRED == 0 { out |= IMAGE_FLAGS_COMPLUS_NATIVE_READY; }
+        if flags & COMIMAGE_FLAGS_32BITPREFERRED != 0 { out |= IMAGE_FLAGS_COMPLUS_PREFER_32BIT; }
+    }
+    out
 }
 
 fn u16at(b: &[u8], o: usize) -> Result<u16, Error> { Ok(u16::from_le_bytes(b.get(o..o + 2).ok_or(Error::Einval)?.try_into().map_err(|_| Error::Einval)?)) }

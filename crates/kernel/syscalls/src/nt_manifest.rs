@@ -181,7 +181,6 @@ mod nt_duplicate;
 #[cfg(target_os = "oxide-kernel")]
 mod nt_process_handles;
 mod nt_process_vm_counters;
-mod nt_process_image_policy;
 mod nt_process_command_line;
 // Parentless process start decisions (`31e§5`), ungated.
 #[cfg(any(test, target_arch = "x86_64"))]

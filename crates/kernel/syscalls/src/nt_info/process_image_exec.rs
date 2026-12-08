@@ -1,5 +1,6 @@
-//! Variable-length process records and the image-header record, read from
-//! the target's mapped image, its process parameters and its handle table.
+//! Variable-length process records, read from the target's process
+//! parameters and handle table, and the image record its main image section
+//! published at process start.
 
 extern crate alloc;
 
@@ -10,7 +11,7 @@ use super::exec_common::report;
 use super::process_query::Record;
 use super::records::{unicode_header, utf16_bytes};
 use super::status::{ACCESS_VIOLATION, INFO_LENGTH_MISMATCH, INVALID_HANDLE, INVALID_PARAMETER, SUCCESS};
-use crate::{nt_process_command_line as command_line, nt_process_image_policy as image_policy};
+use crate::nt_process_command_line as command_line;
 
 const UNICODE_HEADER_BYTES: u32 = 16;
 const TERMINATOR_BYTES: u32 = 2;
@@ -81,61 +82,24 @@ fn command_line(reader: &Reader, target: &Task, info: u64, length: u32, ret_len:
     report(ret_len, Some(required as u32), SUCCESS)
 }
 
-/// `SECTION_IMAGE_INFORMATION` of the process's main image, read from the
-/// headers the loader mapped. # C: O(sections)
-pub fn image_information(cur: &Task, target: &Task) -> Result<[u8; image_policy::BYTES], u64> {
-    let reader = Reader::of(cur, target);
-    const PE_SIGNATURE: u32 = 0x0000_4550;
-    const PE32_PLUS_MAGIC: u16 = 0x020b;
-    const MIN_OPTIONAL_HEADER: u16 = 112;
-    let bad = INVALID_PARAMETER;
-    let u16_at = |base: u64, off: u64| base.checked_add(off).and_then(|at| reader.u16(at)).ok_or(bad);
-    let u32_at = |base: u64, off: u64| base.checked_add(off).and_then(|at| reader.u32(at)).ok_or(bad);
-    let u64_at = |base: u64, off: u64| base.checked_add(off).and_then(|at| reader.u64(at)).ok_or(bad);
-    let image = u64_at(target.nt_peb(), 0x10)?;
-    let nt = image.checked_add(u32_at(image, 0x3c)? as u64).ok_or(bad)?;
-    if u32_at(nt, 0)? != PE_SIGNATURE { return Err(bad); }
-    let optional = nt.checked_add(24).ok_or(bad)?;
-    let (sections, optional_size) = (u16_at(nt, 6)?, u16_at(nt, 20)?);
-    if u16_at(optional, 0)? != PE32_PLUS_MAGIC || optional_size < MIN_OPTIONAL_HEADER { return Err(bad); }
-    let preferred = u64_at(optional, 24)?;
-    let facts = image_policy::Facts {
-        transfer: image.checked_add(u32_at(optional, 16)? as u64).ok_or(bad)?,
-        maximum_stack: u64_at(optional, 72)?, committed_stack: u64_at(optional, 80)?,
-        subsystem: u16_at(optional, 68)? as u32, subsystem_minor: u16_at(optional, 50)?, subsystem_major: u16_at(optional, 48)?,
-        os_major: u16_at(optional, 40)?, os_minor: u16_at(optional, 42)?,
-        image_characteristics: u16_at(nt, 22)?, dll_characteristics: u16_at(optional, 70)?,
-        machine: u16_at(nt, 4)?, contains_code: contains_code(&reader, nt, optional_size as u64, sections as usize),
-        image_flags: ((image != preferred) as u8) << 2 | (image <= u32::MAX as u64) as u8,
-        loader_flags: u32_at(optional, 104)?, image_size: u32_at(optional, 56)?, checksum: u32_at(optional, 64)?,
-    };
-    Ok(image_policy::encode(facts))
+/// `SECTION_IMAGE_INFORMATION` of the process's main image: the record its
+/// image section reported at its view when the process started
+/// (`pe_modules::process_image`), never the mapped headers, which an IL-only
+/// image's runtime rewrites in place. # C: O(1)
+pub fn image_information(target: &Task) -> Result<[u8; pe::SECTION_IMAGE_INFORMATION_BYTES], u64> {
+    process_image(target).map(|info| info.encode()).ok_or(INVALID_PARAMETER)
 }
 
 /// The main image's stack header fields, which a thread creation naming
-/// no size takes (`nt_process_policy::thread_stack_size`). An unreadable
-/// header names none. # C: O(1)
+/// no size takes (`nt_process_policy::thread_stack_size`). A process
+/// without a recorded image names none. # C: O(1)
 pub fn image_stack(task: &Task) -> crate::nt_process_policy::ImageStack {
-    const OPTIONAL_HEADER_OFF: u64 = 24;
-    const STACK_RESERVE_OFF: u64 = 72;
-    const STACK_COMMIT_OFF: u64 = 80;
-    let reader = Reader::of(task, task);
-    let header = || -> Option<(u64, u64)> {
-        let image = reader.u64(task.nt_peb().checked_add(0x10)?)?;
-        let optional = image.checked_add(reader.u32(image.checked_add(0x3c)?)? as u64)?.checked_add(OPTIONAL_HEADER_OFF)?;
-        Some((reader.u64(optional.checked_add(STACK_RESERVE_OFF)?)?, reader.u64(optional.checked_add(STACK_COMMIT_OFF)?)?))
-    };
-    header().map_or_else(Default::default, |(reserve, commit)| crate::nt_process_policy::ImageStack { reserve, commit })
+    process_image(task).map_or_else(Default::default, |info|
+        crate::nt_process_policy::ImageStack { reserve: info.maximum_stack_size, commit: info.committed_stack_size })
 }
 
-fn contains_code(reader: &Reader, nt: u64, optional_size: u64, count: usize) -> bool {
-    const MAX_SECTIONS: usize = 96;
-    const SECTION_BYTES: u64 = 40;
-    const CHARACTERISTICS_OFF: u64 = 36;
-    const CNT_CODE: u32 = 0x20;
-    let Some(table) = nt.checked_add(24).and_then(|value| value.checked_add(optional_size)) else { return false; };
-    (0..count.min(MAX_SECTIONS) as u64).any(|index| table.checked_add(index * SECTION_BYTES + CHARACTERISTICS_OFF)
-        .and_then(|at| reader.u32(at)).is_some_and(|flags| flags & CNT_CODE != 0))
+fn process_image(task: &Task) -> Option<pe::ImageInformation> {
+    task.clone_mm().and_then(|mm| elf_load::pe_modules::process_image(mm.root_pa()))
 }
 
 /// Reads the target's address space: the caller's own through the user
@@ -160,7 +124,6 @@ impl Reader {
         unsafe { pmm::user_as::read_foreign_user(mm, address, out, true) == out.len() }
     }
 
-    fn u16(&self, address: u64) -> Option<u16> { let mut b = [0u8; 2]; self.bytes(address, &mut b).then(|| u16::from_le_bytes(b)) }
     fn u32(&self, address: u64) -> Option<u32> { let mut b = [0u8; 4]; self.bytes(address, &mut b).then(|| u32::from_le_bytes(b)) }
     fn u64(&self, address: u64) -> Option<u64> { let mut b = [0u8; 8]; self.bytes(address, &mut b).then(|| u64::from_le_bytes(b)) }
 }

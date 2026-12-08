@@ -31,9 +31,15 @@ use super::*;
 }
 
 #[test] fn a_view_away_from_the_preferred_base_is_reported_and_still_established() {
-    assert_eq!(map_view_status(true), STATUS_SUCCESS);
-    assert_eq!(map_view_status(false), STATUS_IMAGE_NOT_AT_BASE);
-    assert!(view_established(map_view_status(false)), "the loader relocates a view it was given");
+    const AMD64: u16 = pe::IMAGE_FILE_MACHINE_AMD64;
+    assert_eq!(map_view_status(true, AMD64), STATUS_SUCCESS);
+    assert_eq!(map_view_status(false, AMD64), STATUS_IMAGE_NOT_AT_BASE);
+    assert!(view_established(map_view_status(false, AMD64)), "the loader relocates a view it was given");
+    // An i386 image's view reports the machine mismatch at or away from its
+    // base: the loader converts an IL-only image's headers on that status.
+    assert_eq!(map_view_status(true, pe::IMAGE_FILE_MACHINE_I386), STATUS_IMAGE_MACHINE_TYPE_MISMATCH);
+    assert_eq!(map_view_status(false, pe::IMAGE_FILE_MACHINE_I386), STATUS_IMAGE_MACHINE_TYPE_MISMATCH);
+    assert!(view_established(STATUS_IMAGE_MACHINE_TYPE_MISMATCH));
     assert!(view_established(STATUS_SUCCESS));
     assert!(!view_established(STATUS_INVALID_PARAMETER));
     assert!(!view_established(STATUS_SECTION_NOT_IMAGE));

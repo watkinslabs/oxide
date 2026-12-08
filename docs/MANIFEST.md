@@ -46,7 +46,7 @@ Authoritative index of every spec. Per `02§6`. Status changes update both file 
 | `29a-userspace-platform.md` | FROZEN | 2026-05-02 | `02`,`03`,`07`,`15`,`29`,`31`,`39`,`43` |
 | `30-io-uring.md` | FROZEN REVIEW | 2026-05-02 | `01`,`02`,`06`,`11`,`13`,`15`,`16`,`17`,`23`,`25` |
 | `31-elf-loader.md` | FROZEN | 2026-12-05 | `01`,`02`,`11`,`12`,`16`,`18`,`27` |
-| `31a-windows-pe-loader.md` | FROZEN | 2026-08-30 | `01`,`02`,`11`,`12`,`16`,`31` |
+| `31a-windows-pe-loader.md` | FROZEN | 2026-12-07 | `01`,`02`,`11`,`12`,`16`,`31` |
 | `31b-windows-process-environment.md` | FROZEN | 2026-12-01 | `01`,`02`,`06`,`11`,`14`,`31a`,`52` |
 | `31c-nt-memory.md` | FROZEN | 2026-08-31 | `01`,`02`,`06`,`11`,`31a`,`31b`,`53` |
 | `31d-nt-syscall-abi.md` | FROZEN | 2026-08-31 | `01`,`02`,`15`,`31c`,`53` |

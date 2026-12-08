@@ -164,6 +164,9 @@ fn register_runtime_images(as_: &AddressSpace, blob: &[u8], image: &PeLoadedImag
         });
     }
     crate::pe_modules::register(as_, &modules, runtime.base);
+    // The process image record is the main image section's, at its view.
+    let info = pe::image_information(&parsed[0], blob.len() as u64)?;
+    crate::pe_modules::set_process_image(as_, info.at_base(image.base, parsed[0].entry_rva));
     Ok(())
 }
 

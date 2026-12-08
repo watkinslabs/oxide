@@ -67,7 +67,7 @@ pub(crate) fn map_view(mm: &vmm::AddressSpace, image: &pe::ImageSection, pages: 
         base: mapped.as_u64(), size: len as u32,
         exception_rva: 0, exception_size: 0, exception_functions: Vec::new(),
         file: file.map(elf_load::pe_modules::ImageFile) });
-    Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()))))
+    Ok((mapped, len, decide::map_view_status(image.at_preferred_base(mapped.as_u64()), image.information.machine)))
 }
 
 /// Apply the builtin substitution to one image file's bytes, by the calling

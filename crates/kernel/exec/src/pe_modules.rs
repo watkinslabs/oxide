@@ -40,10 +40,11 @@ pub fn runtime_function_valid(begin: u32, end: u32, unwind_data: u32, image_size
     }
 }
 
-/// One address space's PE images, plus which of them is the system runtime
-/// (ntdll) the kernel enters user mode through.
+/// One address space's PE images, which of them is the system runtime
+/// (ntdll) the kernel enters user mode through, and the image information
+/// of the process's main image as its section described it at its view.
 #[derive(Default)]
-struct Space { modules: Vec<PeRuntimeModule>, runtime: Option<u64> }
+struct Space { modules: Vec<PeRuntimeModule>, runtime: Option<u64>, image: Option<pe::ImageInformation> }
 
 static MODULES: Spinlock<BTreeMap<u64, Space>, Modules> = Spinlock::new(BTreeMap::new());
 
@@ -55,7 +56,20 @@ static MODULES: Spinlock<BTreeMap<u64, Space>, Modules> = Spinlock::new(BTreeMap
 /// # C: O(N_modules)
 pub fn register(as_: &AddressSpace, modules: &[PeRuntimeModule], runtime: u64) {
     let runtime = modules.iter().any(|module| module.base == runtime).then_some(runtime);
-    MODULES.lock().insert(as_.root_pa(), Space { modules: modules.to_vec(), runtime });
+    MODULES.lock().insert(as_.root_pa(), Space { modules: modules.to_vec(), runtime, image: None });
+}
+
+/// Record the main image's information, rebased onto its view, for the
+/// process image queries: what the image section reported when the process
+/// started, never a re-read of headers the process may since have rewritten
+/// (an IL-only image's runtime converts them in place). # C: O(1)
+pub fn set_process_image(as_: &AddressSpace, info: pe::ImageInformation) {
+    MODULES.lock().entry(as_.root_pa()).or_default().image = Some(info);
+}
+
+/// The main image's recorded information. # C: O(1) plus the lock
+pub fn process_image(root: u64) -> Option<pe::ImageInformation> {
+    MODULES.lock().get(&root).and_then(|space| space.image)
 }
 
 /// Append one dynamically mapped PE to the address-space runtime metadata.
@@ -131,6 +145,23 @@ mod tests {
         assert_eq!(find(as_.root_pa(), 0x1400_9000), None);
         clear(as_.root_pa());
         assert_eq!(find(as_.root_pa(), 0x1400_1000), None);
+    }
+
+    /// The process image record survives until the address space's records
+    /// go, and a later registration (an exec) starts without one.
+    #[test]
+    fn the_process_image_record_is_the_one_published_for_the_space() {
+        let as_ = AddressSpace::new(0x9_0000).unwrap();
+        let blob = pe::fixture::il_only_image(pe::fixture::COMIMAGE_FLAGS_ILONLY);
+        let info = pe::image_information(&pe::parse(&blob).unwrap(), blob.len() as u64).unwrap().at_base(0x50_0000, 0x2040);
+        register(&as_, &[PeRuntimeModule { base: 0x50_0000, size: 0x4000, exception_rva: 0, exception_size: 0, exception_functions: Vec::new(), file: None }], 0);
+        assert_eq!(process_image(as_.root_pa()), None);
+        set_process_image(&as_, info);
+        assert_eq!(process_image(as_.root_pa()), Some(info));
+        assert_eq!(process_image(as_.root_pa()).unwrap().transfer_address, 0x50_2040);
+        register(&as_, &[], 0);
+        assert_eq!(process_image(as_.root_pa()), None);
+        clear(as_.root_pa());
     }
 
     #[test]
