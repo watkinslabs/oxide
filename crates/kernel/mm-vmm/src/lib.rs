@@ -145,6 +145,9 @@ mod torture_tests;
 // PT walker. Pins the F156 boot fix in place.
 #[cfg(test)]
 mod tests_rmap_cow;
+// mmap-semaphore discipline of the demand-fault path (no self-wait, no wedge).
+#[cfg(test)]
+mod tests_fault_lock;
 #[cfg(test)]
 mod tests_swap_fork;
 

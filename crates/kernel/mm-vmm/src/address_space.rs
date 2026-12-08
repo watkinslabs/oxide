@@ -54,6 +54,8 @@ mod saved_auxv;
 mod write_watch;
 mod ops;
 mod rwsem;
+#[cfg(test)]
+pub(crate) use rwsem::test_serial as rwsem_test_serial;
 pub mod uffd;
 pub mod pkeys;
 
