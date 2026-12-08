@@ -79,6 +79,10 @@ pub unsafe fn install_default_runqueue() {
     unsafe { build_and_install_runqueue(cpu, idle); }
     // SAFETY: install_default_runqueue is the per-CPU bring-up path; preempt_enable hook is read at every decrement-to-zero with appropriate barriers via the count atomic.
     unsafe { crate::preempt::set_schedule_hook(schedule_hook_trampoline); }
+    // Crates below `sched` take softirq-shared locks through `InstalledBh`;
+    // install its pair here, on the boot CPU before any softirq exists.
+    // SAFETY: SchedBh is the canonical spin_lock_bh gate.
+    unsafe { sync::install_bh_hooks(&SCHED_BH_HOOKS); }
     #[cfg(feature = "debug-smp")]
     {
         sync::set_spin_owner_hook(smp_spin_owner);
@@ -90,6 +94,12 @@ pub unsafe fn install_default_runqueue() {
     #[cfg(target_os = "oxide-kernel")]
     crate::register_timers();
 }
+
+/// `SchedBh` as the installable pair `sync::InstalledBh` forwards to.
+static SCHED_BH_HOOKS: sync::BhHooks = sync::BhHooks {
+    disable: <crate::bh::SchedBh as sync::BhGate>::disable,
+    enable: <crate::bh::SchedBh as sync::BhGate>::enable,
+};
 
 /// `debug-smp` spin-stall reporter installed into `sync`: emit a [SMP-STALL]
 /// banner naming the lock class and instance, its recorded owner, the waiter,
@@ -115,6 +125,10 @@ fn smp_spin_warn(rank: u16, lock: usize, owner: u64, iters: u64) {
     klog::write_raw(b" cpu=");
     klog::write_dec_u64(super::active_mm::sched_current_cpu() as u64);
     klog::write_raw(b"\n");
+    // Name what the owner is doing, not just who it is: every CPU dumps its
+    // interrupted frame chain through IF=0 (the reference's lock-timeout
+    // report backtraces the holder the same way).
+    crate::diag::nmi::backtrace_all();
 }
 
 /// Trampoline matching the `unsafe fn()` shape `crate::preempt` expects:

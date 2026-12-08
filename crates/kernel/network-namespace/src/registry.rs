@@ -69,6 +69,14 @@ static REGISTRY: Spinlock<Registry, Namespace> = Spinlock::new(Registry {
     by_id: BTreeMap::new(),
 });
 
+/// Every registry holder excludes local bottom halves: NET_RX resolves stored
+/// namespace IDs through `lookup_u64`, so a receive softirq interrupting a
+/// process-context holder on the same CPU would spin on this lock forever.
+/// # C: O(contention)
+fn registry() -> sync::LockBhGuard<'static, Registry, Namespace, sync::InstalledBh> {
+    REGISTRY.lock_bh::<sync::InstalledBh>()
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum AllocError { FinalDropCallbackMissing, IdExhausted, OwnerNotUserNamespace }
 
@@ -87,7 +95,7 @@ pub(crate) fn ns_id_error(error: namespace_identity::AllocError) -> AllocError {
 /// # Sleeps: no
 pub fn initial() -> NetworkNamespaceRef {
     {
-        let registry = REGISTRY.lock();
+        let registry = registry();
         if let Some(namespace) = registry.init.as_ref() { return Arc::clone(namespace); }
     }
     // Construct every allocating part before taking the publication lock.
@@ -107,7 +115,7 @@ pub fn initial() -> NetworkNamespaceRef {
         owner: Arc::downgrade(&namespace), final_drop,
     });
     {
-        let mut registry = REGISTRY.lock();
+        let mut registry = registry();
         if let Some(existing) = registry.init.as_ref() { return Arc::clone(existing); }
         assert!(registry.by_id.is_empty(), "network namespace registry published child before init");
         registry.by_id = initial_map;
@@ -139,7 +147,7 @@ pub fn allocate<H: namespace_identity::NamespaceHandle>(owner_user_namespace: H)
         canonical, active: Spinlock::new(None), peer_ids: Spinlock::new(BTreeMap::new()),
         _final_drop: final_drop_publisher,
     });
-    REGISTRY.lock().by_id.insert(namespace.id(),
+    registry().by_id.insert(namespace.id(),
         RegistryEntry::Live { owner: Arc::downgrade(&namespace), final_drop });
     *namespace.active.lock() = Some(namespace.canonical.activate());
     Ok(namespace)
@@ -147,16 +155,16 @@ pub fn allocate<H: namespace_identity::NamespaceHandle>(owner_user_namespace: H)
 
 /// Pin a live namespace by stable ID without reconstructing dead owners.
 /// # C: O(log N)
-/// # Ctx: process; caller holds no lock ranked `Namespace` or higher
+/// # Ctx: process or softirq (NET_RX); caller holds no lock ranked `Namespace` or higher
 /// # Lk: takes `Namespace` (rank 75)
 /// # Sleeps: no
 pub fn lookup(id: NetworkNamespaceId) -> Option<NetworkNamespaceRef> {
-    REGISTRY.lock().by_id.get(&id).and_then(RegistryEntry::lookup)
+    registry().by_id.get(&id).and_then(RegistryEntry::lookup)
 }
 
 /// Pin a live namespace from a subsystem's stored numeric key. This never
 /// reconstructs an owner after final drop. # C: O(log N)
-/// # Ctx: process; caller holds no lock ranked `Namespace` or higher
+/// # Ctx: process or softirq (NET_RX); caller holds no lock ranked `Namespace` or higher
 /// # Lk: takes `Namespace` (rank 75)
 /// # Sleeps: no
 pub fn lookup_u64(id: u64) -> Option<NetworkNamespaceRef> {
@@ -174,7 +182,7 @@ pub fn lookup_u64(id: u64) -> Option<NetworkNamespaceRef> {
 /// # Lk: takes `Namespace` (rank 75)
 /// # Sleeps: no
 pub fn take_dead_namespace_ids() -> alloc::vec::Vec<NetworkNamespaceId> {
-    let mut registry = REGISTRY.lock();
+    let mut registry = registry();
     let dead: alloc::vec::Vec<_> = registry.by_id.iter_mut()
         .filter_map(|(id, entry)| {
             if *id == INIT_ID { return None; }
@@ -189,7 +197,7 @@ pub fn take_dead_namespace_ids() -> alloc::vec::Vec<NetworkNamespaceId> {
 /// # Lk: takes `Namespace` (rank 75)
 /// # Sleeps: no
 pub fn finish_teardown(id: NetworkNamespaceId) -> bool {
-    let mut registry = REGISTRY.lock();
+    let mut registry = registry();
     if !registry.by_id.get(&id).is_some_and(RegistryEntry::is_claimed) {
         return false;
     }
@@ -199,6 +207,6 @@ pub fn finish_teardown(id: NetworkNamespaceId) -> bool {
 
 /// Acquire opaque ownership of an already-claimed namespace teardown. # C: O(log N)
 pub fn teardown_owner(id: NetworkNamespaceId) -> Option<NetworkNamespaceTeardown> {
-    REGISTRY.lock().by_id.get(&id).is_some_and(RegistryEntry::is_claimed)
+    registry().by_id.get(&id).is_some_and(RegistryEntry::is_claimed)
         .then_some(NetworkNamespaceTeardown { id })
 }

@@ -26,6 +26,9 @@ pub use lock_class::*;
 /// spinning CPU keep servicing cross-CPU work it owes.
 pub mod spin_relax;
 pub use spin_relax::{relax, set_spin_relax_hook, SpinRelaxFn};
+/// `spin_lock_bh` gate for crates below `sched`, forwarding to its installed pair.
+mod bh_hook;
+pub use bh_hook::{install_bh_hooks, BhHooks, InstalledBh};
 mod rcu;
 mod rwlock;
 mod irq_spinlock;

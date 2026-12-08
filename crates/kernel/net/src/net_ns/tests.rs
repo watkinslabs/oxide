@@ -290,3 +290,15 @@ fn namespace_teardown_removes_owned_state_only() {
         Ipv6Addr::LOOPBACK).is_some());
     assert!(!destroy_namespace_into(&stack, 0));
 }
+
+/// NET_RX reads namespace state through `NET_NS` (`sysctl::value_in` from TCP
+/// receive), so a process-context holder must have local bottom halves off.
+#[test]
+fn namespace_state_map_holder_excludes_local_bottom_halves() {
+    sched::preempt::_test_reset();
+    {
+        let _states = NET_NS.lock();
+        assert_eq!(sched::preempt::softirq_count(), sched::preempt::SOFTIRQ_DISABLE_OFFSET);
+    }
+    assert_eq!(sched::preempt::softirq_count(), 0);
+}
