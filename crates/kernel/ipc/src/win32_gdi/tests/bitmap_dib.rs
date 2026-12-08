@@ -225,7 +225,7 @@ fn a_large_header_alpha_image_keeps_its_alpha_in_a_section() {
     let whole = crate::win32_gdi::BltCoords { x: 0, y: 0, width: 2, height: 1 };
     let colors = crate::win32_gdi::SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) };
     assert_eq!(gdi.draw_dib(dc, whole, whole, &header, &[], masks, &info[layout.bits..], 0, 1,
-        crate::win32_gdi::SRCCOPY, colors, crate::win32_gdi::COLORONCOLOR), Ok(1));
+        crate::win32_gdi::SRCCOPY, colors, crate::win32_gdi::COLORONCOLOR, None), Ok(1));
     let stored = gdi.bitmap(section).unwrap();
     assert_eq!((stored.pixel(0, 0), stored.pixel(1, 0)), (Some(0x8030_2010), Some(0x0060_5040)));
 }
@@ -251,7 +251,7 @@ fn a_v4_header_toolbar_image_keeps_its_alpha_in_a_device_bitmap() {
     let whole = crate::win32_gdi::BltCoords { x: 0, y: 0, width: 2, height: 1 };
     let colors = crate::win32_gdi::SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) };
     assert_eq!(gdi.draw_dib(dc, whole, whole, &header, &[], masks, &info[layout.bits..], 0, 1,
-        crate::win32_gdi::SRCCOPY, colors, crate::win32_gdi::COLORONCOLOR), Ok(1));
+        crate::win32_gdi::SRCCOPY, colors, crate::win32_gdi::COLORONCOLOR, None), Ok(1));
     let stored = gdi.bitmap(ddb).unwrap();
     assert_eq!((stored.pixel(0, 0), stored.pixel(1, 0)), (Some(0x0100_0000), Some(0xff2e_3436)));
 }

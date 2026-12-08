@@ -28,12 +28,10 @@ fn move_failed_snapshot_or_copy_never_changes_position() {
 }
 
 #[test]
-fn dword_color_is_reversed_once_and_noncolor_retains_all_bits() {
-    for (encoding, input, expected) in [(OldValueEncoding::Xrgb, 0x123456, 0x563412),
-        (OldValueEncoding::RawDword, 0x563412, 0x563412),
-        (OldValueEncoding::RawDword, 0xffffffff, 0xffffffff)] {
-        assert_eq!(set_dword_result(0x1234, Ok(input), encoding, |pointer, old| {
-            assert_eq!(pointer, 0x1234); assert_eq!(old, expected); true
+fn dword_old_value_keeps_all_bits() {
+    for input in [0x0056_3412, 0x0100_0009, 0x10ff_0003, 0xffff_ffff] {
+        assert_eq!(set_dword_result(0x1234, Ok(input), |pointer, old| {
+            assert_eq!(pointer, 0x1234); assert_eq!(old, input); true
         }), 1);
     }
 }
@@ -44,10 +42,10 @@ fn dword_missing_or_faulting_copyout_keeps_canonical_mutation() {
     let dc = owner.create_dc(1, 1).unwrap();
     for pointer in [0, 0x1000] {
         let result = owner.set_text_attribute(dc, TextAttribute::Foreground, 0x123456).map_err(|_| 1);
-        assert_eq!(set_dword_result(pointer, result, OldValueEncoding::Xrgb, |_, _| {
+        assert_eq!(set_dword_result(pointer, result, |_, _| {
             assert_ne!(pointer, 0); false
         }), 0);
         assert_eq!(owner.text_state(dc).unwrap().attributes.foreground, 0x123456);
     }
-    assert_eq!(set_dword_result(1, Err(1), OldValueEncoding::RawDword, |_, _| unreachable!()), 0);
+    assert_eq!(set_dword_result(1, Err(1), |_, _| unreachable!()), 0);
 }

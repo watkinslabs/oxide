@@ -31,12 +31,12 @@ fn icon_frame(gdi: &mut GdiManager) -> (u32, u32) {
     let color = gdi.create_compatible_bitmap(display, 3, 1, 1, SURFACE_BITS_PER_PIXEL).unwrap();
     gdi.select_bitmap(scratch, color).unwrap();
     let bgra = [0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0xff, 0, 0xff];
-    gdi.draw_dib(scratch, whole, whole, &header(3, 1, 32), &[], [0; 3], &bgra, 0, 1, SRCCOPY, colors(), COLORONCOLOR).unwrap();
+    gdi.draw_dib(scratch, whole, whole, &header(3, 1, 32), &[], [0; 3], &bgra, 0, 1, SRCCOPY, colors(), COLORONCOLOR, None).unwrap();
     let mask = gdi.create_bitmap(3, 1, 1, 1, None).unwrap();
     gdi.select_bitmap(scratch, mask).unwrap();
     let table = [Rgb { red: 0, green: 0, blue: 0 }, Rgb { red: 0xff, green: 0xff, blue: 0xff }];
     let and_bits = [0b0100_0000u8, 0, 0, 0];
-    gdi.draw_dib(scratch, whole, whole, &header(3, 1, 1), &table, [0; 3], &and_bits, 0, 1, SRCCOPY, colors(), COLORONCOLOR).unwrap();
+    gdi.draw_dib(scratch, whole, whole, &header(3, 1, 1), &table, [0; 3], &and_bits, 0, 1, SRCCOPY, colors(), COLORONCOLOR, None).unwrap();
     gdi.delete_object(scratch).unwrap();
     (color, mask)
 }

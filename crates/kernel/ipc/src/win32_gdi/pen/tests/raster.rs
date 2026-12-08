@@ -13,8 +13,9 @@ fn line_commits_position_only_on_success_and_rop_truth_tables_are_exact(){
     // A wide pen strokes through its coverage region and commits the position.
     g.pen_line_to(dc,(0,3),None).unwrap();assert_eq!(g.text_state(dc).unwrap().attributes.current_position,(0,3));
     let p=0x123456;let d=0x654321;
-    let expected=[0,!(p|d),!p&d,!p,p&!d,!d,p^d,!(p&d),p&d,!(p^d),d,!p|d,p,p|!d,p|d,RGB];
-    for (index,value) in expected.into_iter().enumerate(){assert_eq!(rop2(index as u16+1,p,d),value&RGB);}
+    // The truth table covers every stored bit: R2_WHITE sets the whole word.
+    let expected=[0,!(p|d),!p&d,!p,p&!d,!d,p^d,!(p&d),p&d,!(p^d),d,!p|d,p,p|!d,p|d,u32::MAX];
+    for (index,value) in expected.into_iter().enumerate(){assert_eq!(rop2(index as u16+1,p,d),value);}
 }
 #[test]
 fn rectangle_fills_interior_outlines_once_and_preserves_position(){

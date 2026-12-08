@@ -8,7 +8,10 @@ const DARK: u32 = 0x0080_0000;
 const LIGHT: u32 = 0x00f0_f0f0;
 const WHITE: u32 = 0x00ff_ffff;
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: TEXT, background: BACKGROUND, background_mode: 2, brush_origin: (0, 0) } }
+/// The context's colours are COLORREFs; the constants above are XRGB.
+fn colors() -> SharedDcColors {
+    SharedDcColors { brush: 0, text: colorref_xrgb(TEXT), background: colorref_xrgb(BACKGROUND), background_mode: 2, brush_origin: (0, 0) }
+}
 
 /// A monochrome bitmap read into a colour context paints its clear bits in
 /// the destination's text colour and its set bits in its background colour.
@@ -54,7 +57,7 @@ fn a_background_coloured_pixel_with_alpha_clears_its_mask_bit() {
     let dst = gdi.create_dc(1, 1).unwrap();
     let mask = gdi.create_bitmap(3, 1, 1, 1, None).unwrap();
     gdi.select_bitmap(dst, mask).unwrap();
-    gdi.bit_blt(dst, 0, 0, 3, 1, src, 0, 0, SRCCOPY, colors(), 0x0065_4321).unwrap();
+    gdi.bit_blt(dst, 0, 0, 3, 1, src, 0, 0, SRCCOPY, colors(), colorref_xrgb(0x0065_4321)).unwrap();
     let bitmap = gdi.bitmap(mask).unwrap();
     assert_eq!((0..3).map(|x| bitmap.pixel(x, 0).unwrap()).collect::<alloc::vec::Vec<_>>(), [0, WHITE, 0]);
 }

@@ -3,11 +3,13 @@ use super::{GdiManager,GdiError,Pen,PS_NULL,PS_SOLID,PS_INSIDEFRAME,coverage,wid
 use crate::win32_window::{PaintRegion,WindowRect};
 use crate::win32_gdi::{Rect,BrushStyle};
 use crate::win32_gdi::dc_lease::DcRaster;
+use crate::win32_gdi::blt::rop2;
 const RGB:u32=0xffffff;
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub struct PenRasterState {
     pub position:(i32,i32),pub origin:(i64,i64),pub rop:u16,pub clockwise:bool,
+    /// `background` is the context's COLORREF until `stroke_pen` resolves it.
     pub pen_color:u32,pub brush_color:u32,pub background:u32,pub opaque:bool,
 }
 impl PenRasterState {
@@ -91,10 +93,10 @@ impl GdiManager {
             phase+=(i64::from(a.0)-i64::from(b.0)).abs().max((i64::from(a.1)-i64::from(b.1)).abs()) as u64;
         }
         if let BrushStyle::Solid(color)=brush {
-            let inset=i32::from(pen.style!=PS_NULL);let clip=target.bounds();
+            let inset=i32::from(pen.style!=PS_NULL);let clip=target.bounds();let color=target.pixel_value(color);
             let (right,bottom)=if pen.style==PS_NULL{(right+1,bottom+1)}else{(right,bottom)};
             for y in (top+inset).max(clip.top)..bottom.min(clip.bottom){
-                for x in (left+inset).max(clip.left)..right.min(clip.right){target.update(x,y,|old|rop2(state.rop,color,old));}
+                for x in (left+inset).max(clip.left)..right.min(clip.right){target.update_stored(x,y,|old|rop2(state.rop,color,old));}
             }
         }
         Ok(())
@@ -137,18 +139,19 @@ impl GdiManager {
         }
         let points=if state.origin==(0,0){points}else{&mapped};
         let mut target=self.raster_dc(dc)?;
-        let clip=target.bounds();
-        crate::win32_gdi::draw::fill_polygon(points,clip,mode,|x,y|{target.update(x,y,|old|rop2(state.rop,color,old));})
+        let clip=target.bounds();let color=target.pixel_value(color);
+        crate::win32_gdi::draw::fill_polygon(points,clip,mode,|x,y|{target.update_stored(x,y,|old|rop2(state.rop,color,old));})
     }
 
     /// The selected pen as this destination draws it: its colour and the
     /// opaque dash gaps beside it resolved for the destination's depth
     /// (`bitmap/pixel_color.rs`). # C: O(DCs + pens + bitmaps)
     fn stroke_pen(&self,dc:u32,state:PenRasterState)->Result<(Pen,PenRasterState),GdiError>{
-        if !(1..=16).contains(&state.rop)||state.pen_color>RGB||state.brush_color>RGB||state.background>RGB{return Err(GdiError::InvalidDimensions);}
+        if !(1..=16).contains(&state.rop)||state.pen_color>RGB||state.brush_color>RGB{return Err(GdiError::InvalidDimensions);}
         let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         dc_state.ensure_active()?;
         let mut pen=self.pen_description(dc_state.pen,state.pen_color)?;
+        let state=PenRasterState{background:self.dc_rgb(dc,state.background),..state};
         let background=self.dc_background(dc,pen.color,state.background);
         pen.color=self.dc_foreground(dc,pen.color,state.background);
         Ok((pen,PenRasterState{background,..state}))
@@ -159,7 +162,7 @@ impl GdiManager {
         let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         let handle=dc_state.brush.unwrap_or(self.stock_object(0).ok_or(GdiError::NoSuchObject)?.handle);
         Ok(match self.brush_style(handle,state.brush_color)? {
-            BrushStyle::Solid(color)=>BrushStyle::Solid(self.dc_foreground(dc,color,state.background)),other=>other})
+            BrushStyle::Solid(color)=>BrushStyle::Solid(self.dc_foreground(dc,color,self.dc_rgb(dc,state.background))),other=>other})
     }
 }
 /// Paint one wide stroke's coverage once with the pen colour. # C: O(N_points * region rectangles + area)
@@ -189,19 +192,20 @@ fn wide_rectangle(target:&mut DcRaster<'_>,pen:&Pen,state:PenRasterState,plan:wi
 }
 fn window_rect(rect:Rect)->WindowRect{WindowRect{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom}}
 fn paint_region(target:&mut DcRaster<'_>,region:&PaintRegion,state:PenRasterState,color:u32){
-    let clip=target.bounds();
+    let clip=target.bounds();let color=target.pixel_value(color);
     for rect in region.rects(){
         for y in rect.top.max(clip.top)..rect.bottom.min(clip.bottom){
-            for x in rect.left.max(clip.left)..rect.right.min(clip.right){target.update(x,y,|old|rop2(state.rop,color,old));}
+            for x in rect.left.max(clip.left)..rect.right.min(clip.right){target.update_stored(x,y,|old|rop2(state.rop,color,old));}
         }
     }
 }
 fn stroke(target:&mut DcRaster<'_>,pen:Pen,state:PenRasterState,start:(i32,i32),end:(i32,i32),phase:u64)->Result<(),GdiError>{
     if pen.style==PS_NULL{return Ok(());}
+    let (pen_value,background_value)=(target.pixel_value(pen.color),target.pixel_value(state.background));
     coverage::line(start,end,target.bounds(),|x,y,step|{
         let foreground=dash_on(pen,phase+step);
-        if foreground||state.opaque {let color=if foreground{pen.color}else{state.background};
-            target.update(x,y,|old|rop2(state.rop,color,old));}
+        if foreground||state.opaque {let color=if foreground{pen_value}else{background_value};
+            target.update_stored(x,y,|old|rop2(state.rop,color,old));}
         Ok(())
     })
 }
@@ -212,12 +216,6 @@ fn dash_on(pen:Pen,step:u64)->bool{
     let mut phase=step%pattern.iter().sum::<u64>();
     for (index,length) in pattern.iter().enumerate(){if phase<*length{return index%2==0;}phase-=length;}
     false
-}
-fn rop2(mode:u16,source:u32,destination:u32)->u32{
-    let table=mode-1;let mut result=0;
-    for index in 0..4 {if table&(1<<index)!=0 {
-        result|=if index&2!=0{source}else{!source}&if index&1!=0{destination}else{!destination};
-    }}result&RGB
 }
 
 #[cfg(test)]

@@ -35,6 +35,8 @@ impl GdiManager {
     pub fn blt_source_raster(&self, src: u32, dst: u32, colors: SharedDcColors, source_background: u32)
         -> Option<(i32, i32, Vec<u32>)> {
         let (src_mono, dst_mono) = (self.dc_is_table_less_mono(src), self.dc_is_table_less_mono(dst));
+        let colors = SharedDcColors { text: self.dc_rgb(dst, colors.text), background: self.dc_rgb(dst, colors.background), ..colors };
+        let source_background = self.dc_rgb(src, source_background);
         let source = self.dc_bitmap(src).and_then(|handle| self.bitmap(handle).ok());
         if let (true, false, Some(bitmap)) = (src_mono, dst_mono, source) {
             let (text, background) = (colors.text & RGB_MASK, colors.background & RGB_MASK);
@@ -50,6 +52,20 @@ impl GdiManager {
             for pixel in &mut raster { *pixel = if *pixel == key { MONO_SET } else { MONO_CLEAR }; }
         }
         Some((width, height, raster))
+    }
+}
+
+impl GdiManager {
+    /// Stored source values of a copy whose source and destination bitmaps
+    /// share one storage format: depth, channel masks and colour table. The
+    /// reference moves such values unconverted, so bits no channel names and
+    /// indices past the table survive the copy. None when the formats differ
+    /// or either context draws into its own surface. # C: O(DCs + bitmaps + source pixels)
+    pub fn blt_stored_source(&self, src: u32, dst: u32) -> Option<(i32, i32, Vec<u32>)> {
+        let source = self.bitmap(self.dc_bitmap(src)?).ok()?;
+        let target = self.bitmap(self.dc_bitmap(dst)?).ok()?;
+        if source.bpp != target.bpp || source.masks() != target.masks() || source.color_table() != target.color_table() { return None; }
+        map_stored(source, |raw| raw.unwrap_or(0))
     }
 }
 

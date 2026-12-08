@@ -24,6 +24,17 @@ pub fn rop3(table: u8, pattern: u32, source: u32, destination: u32) -> u32 {
     out
 }
 
+/// Apply one binary raster mode (R2_BLACK = 1 .. R2_WHITE = 16) across two
+/// whole stored words, pen first. # C: O(1)
+pub fn rop2(mode: u16, source: u32, destination: u32) -> u32 {
+    let table = mode.wrapping_sub(1);
+    let mut result = 0;
+    for index in 0..4 { if table & (1 << index) != 0 {
+        result |= if index & 2 != 0 { source } else { !source } & if index & 1 != 0 { destination } else { !destination };
+    } }
+    result
+}
+
 /// A code reads its source when its truth table distinguishes the two source
 /// values. # C: O(1)
 pub fn rop_uses_source(code: u32) -> bool {
@@ -41,13 +52,17 @@ pub fn signed_span(origin: i32, size: i32, low: i32, high: i32) -> (i32, i32) {
 }
 
 /// One immutable source raster and the rule for reducing several source pixels
-/// to one destination pixel.
-pub struct Sampler<'a> { pub pixels: &'a [u32], pub width: i32, pub height: i32, pub mode: StretchMode }
+/// to one destination pixel. `written`, when present, marks the source pixels
+/// an image actually supplies; the others are clipped out of the copy.
+pub struct Sampler<'a> { pub pixels: &'a [u32], pub width: i32, pub height: i32, pub mode: StretchMode,
+    pub written: Option<&'a [bool]> }
 
 impl Sampler<'_> {
     fn pixel(&self, x: i32, y: i32) -> Option<u32> {
         if x < 0 || y < 0 || x >= self.width || y >= self.height { return None; }
-        self.pixels.get(y as usize * self.width as usize + x as usize).copied()
+        let index = y as usize * self.width as usize + x as usize;
+        if self.written.is_some_and(|written| !written.get(index).copied().unwrap_or(false)) { return None; }
+        self.pixels.get(index).copied()
     }
 
     /// Source range one destination column or row maps to, in source units.

@@ -42,6 +42,28 @@ impl RasterTarget<'_> {
 }
 
 impl RasterTarget<'_> {
+    /// Stored value at one admitted position: the word on a direct surface,
+    /// the index or packed word on a bitmap. # C: O(1)
+    fn get_raw(&self, x: i32, y: i32) -> u32 {
+        match self {
+            Self::Surface{pixels,stride,..}=>pixels[y as usize*(*stride) as usize+x as usize],
+            Self::Bitmap{bits,rows,bpp,..}=>super::super::bitmap::pixels::raw_pixel(bits,*rows,*bpp,x,y).unwrap_or(0),
+        }
+    }
+    /// Stored value one XRGB colour encodes to. # C: O(colour table)
+    fn encode(&self, color: u32) -> u32 {
+        match self {
+            Self::Surface{..}=>color,
+            Self::Bitmap{table,bpp,masks,..}=>super::super::bitmap::encode(*bpp,color,table,*masks),
+        }
+    }
+    /// XRGB colour one stored value resolves to. # C: O(1)
+    fn decode(&self, raw: u32) -> u32 {
+        match self {
+            Self::Surface{..}=>raw,
+            Self::Bitmap{table,bpp,masks,..}=>super::super::bitmap::resolve(*bpp,raw,table,*masks),
+        }
+    }
     /// Store one raw value at an admitted position. # C: O(1)
     fn put_raw(&mut self, x: i32, y: i32, raw: u32) {
         match self {
@@ -78,6 +100,22 @@ impl DcRaster<'_> {
         let Some((dx,dy))=self.admit(x,y) else{return false;};
         let next=operation(self.target.get(dx,dy));
         self.target.put(dx,dy,next);
+        super::super::output::merge(&mut self.changed,Rect{left:dx,top:dy,right:dx+1,bottom:dy+1});true
+    }
+    /// Stored value one XRGB colour takes on this destination: what a raster
+    /// operation combines, since the reference applies its truth table to
+    /// the destination's stored pixel words, every stored bit included.
+    /// # C: O(colour table)
+    pub fn pixel_value(&self, color: u32) -> u32 { self.target.encode(color) }
+    /// XRGB colour one stored value of this destination names. # C: O(1)
+    pub fn value_color(&self, raw: u32) -> u32 { self.target.decode(raw) }
+    /// Combine one admitted position's stored value through `operation`, whose
+    /// operands are stored values (`pixel_value`); the result is stored as
+    /// the depth holds it. Admission as `update`. # C: O(region rectangles)
+    pub fn update_stored(&mut self, x: i32, y: i32, operation: impl FnOnce(u32)->u32) -> bool {
+        let Some((dx,dy))=self.admit(x,y) else{return false;};
+        let next=operation(self.target.get_raw(dx,dy));
+        self.target.put_raw(dx,dy,next);
         super::super::output::merge(&mut self.changed,Rect{left:dx,top:dy,right:dx+1,bottom:dy+1});true
     }
     /// Store one raw pixel value unconverted: a table index on an indexed
@@ -211,3 +249,7 @@ impl GdiManager {
         }Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/raster_stored_rop.rs"]
+mod tests;

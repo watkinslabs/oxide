@@ -4,8 +4,10 @@ use super::super::{GdiError, MAX_SURFACE_PIXELS};
 use super::super::bitmap::BitmapPattern;
 use super::BrushStyle;
 
-/// The DC attributes a brush can consume: three colours (XRGB), the background
-/// mode and the brush origin, the device point a pattern's first cell sits on.
+/// The DC attributes a brush can consume: three colours, the background mode
+/// and the brush origin, the device point a pattern's first cell sits on.
+/// `text` and `background` are the context's COLORREFs, resolved by each
+/// consumer against the context (`GdiManager::dc_rgb`); `brush` is XRGB.
 /// A bound client mirrors them in shared memory, so the caller supplies them
 /// rather than the owner reading a private copy that the client may already
 /// have replaced.

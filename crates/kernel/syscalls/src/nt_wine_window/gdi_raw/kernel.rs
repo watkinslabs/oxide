@@ -68,25 +68,24 @@ fn create_font(logfont: u64, size: u32, font_type: u32, flags: u32, data: u64) -
 }
 
 fn set_dc_dword(dc: u64, method: u32, value: u32, previous: u64) -> u64 {
-    use crate::nt_gdi_text_policy::{set_dword_result, OldValueEncoding};
+    use crate::nt_gdi_text_policy::set_dword_result;
     let store = |pointer, old| uaccess::put_user_u32(pointer, old).is_ok();
     let Some(method) = dword_method(method) else { return 0; };
     let attribute = match method {
-        Method::DcBrushColor => return set_dword_result(previous, crate::nt_gdi::set_dc_brush_color_for_current(dc, value), OldValueEncoding::RawDword, store),
-        Method::DcPenColor => return set_dword_result(previous, crate::nt_gdi::set_dc_pen_color_for_current(dc, value), OldValueEncoding::RawDword, store),
+        Method::DcBrushColor => return set_dword_result(previous, crate::nt_gdi::set_dc_brush_color_for_current(dc, value), store),
+        Method::DcPenColor => return set_dword_result(previous, crate::nt_gdi::set_dc_pen_color_for_current(dc, value), store),
         Method::MapMode => {
             let device = crate::nt_gdi::dc_state::device_geometry();
-            return set_dword_result(previous, page_field(dc, |state, dc| state.set_map_mode(dc, value, device).map_err(|_| ())), OldValueEncoding::RawDword, store);
+            return set_dword_result(previous, page_field(dc, |state, dc| state.set_map_mode(dc, value, device).map_err(|_| ())), store);
         }
-        Method::GraphicsMode => return set_dword_result(previous, page_field(dc, |state, dc| state.set_graphics_mode(dc, value).map_err(|_| ())), OldValueEncoding::RawDword, store),
-        Method::Rop2 => return set_dword_result(previous, page_field(dc, |state, dc| state.set_rop2(dc, value).map_err(|_| ())), OldValueEncoding::RawDword, store),
+        Method::GraphicsMode => return set_dword_result(previous, page_field(dc, |state, dc| state.set_graphics_mode(dc, value).map_err(|_| ())), store),
+        Method::Rop2 => return set_dword_result(previous, page_field(dc, |state, dc| state.set_rop2(dc, value).map_err(|_| ())), store),
         Method::BkColor => ipc::win32_gdi::TextAttribute::Background,
         Method::BkMode => ipc::win32_gdi::TextAttribute::BackgroundMode,
         Method::TextColor => ipc::win32_gdi::TextAttribute::Foreground,
         Method::TextAlign => ipc::win32_gdi::TextAttribute::Alignment,
     };
-    let encoding = if matches!(method, Method::BkColor | Method::TextColor) { OldValueEncoding::Xrgb } else { OldValueEncoding::RawDword };
-    set_dword_result(previous, crate::nt_gdi::set_text_attribute_for_current(dc, attribute, value), encoding, store)
+    set_dword_result(previous, crate::nt_gdi::set_text_attribute_for_current(dc, attribute, value), store)
 }
 
 /// Set one client-visible DC field through its record owner, answering the
@@ -146,14 +145,16 @@ pub(crate) fn ext_text_out(dc: u64, x: i32, y: i32, flags: u32, rect: u64, text:
     let alignment = state.attributes.alignment;
     let (x, y) = if alignment & syscall::nt_native_gdi::TA_UPDATECP != 0 { state.attributes.current_position } else { (x, y) };
     let has_rect = input.rect.is_some();
+    // The record's COLORREFs resolve against the context as the run is drawn.
+    let Ok((foreground, background)) = crate::nt_gdi::with_gdi(|gdi| Ok((gdi.dc_rgb(dc as u32, state.attributes.foreground),
+        gdi.dc_rgb(dc as u32, state.attributes.background)))) else { text_trace::refused(dc, b"colors"); return 0; };
     let mut raw_rect = [0u8; 16];
     if let Some(rect) = input.rect { if uaccess::copy_from_user(&mut raw_rect, rect).is_err() { text_trace::refused(dc, b"rect"); return 0; } }
     let mut request_rect = [0i32; 4];
     for (index, slot) in request_rect.iter_mut().enumerate() { *slot = i32::from_le_bytes(raw_rect[index * 4..index * 4 + 4].try_into().unwrap()); }
     let request = TextRequest { version: syscall::nt_native_gdi::VERSION, size: core::mem::size_of::<TextRequest>() as u32,
         dc, x, y, flags: input.flags, count: input.count, text: input.text, advances: input.advances.unwrap_or(0), rect: request_rect, height,
-        width, weight, italic, foreground: state.attributes.foreground,
-        background: state.attributes.background, has_rect: has_rect as u32, reserved: 0,
+        width, weight, italic, foreground, background, has_rect: has_rect as u32, reserved: 0,
         background_mode: state.attributes.background_mode, alignment: state.attributes.alignment,
         current_x: state.attributes.current_position.0, current_y: state.attributes.current_position.1,
         break_extra: state.break_extra, break_rem: state.break_rem };

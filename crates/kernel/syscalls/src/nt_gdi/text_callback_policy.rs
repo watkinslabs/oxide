@@ -1,18 +1,11 @@
-//! Raw text-state copyout ordering and canonical-to-Windows result encoding; 31ge§1.
+//! Raw text-state copyout ordering; 31ge§1.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum OldValueEncoding { Xrgb, RawDword }
-
-/// Owner result is obtained before this helper; failed copyout never rolls back mutation.
-/// # C: O(1) plus bounded four-byte copyout
-pub(crate) fn set_dword_result(previous: u64, result: Result<u32, u64>, encoding: OldValueEncoding,
-    write: impl FnOnce(u64, u32) -> bool) -> u64 {
+/// Owner result is obtained before this helper; failed copyout never rolls
+/// back mutation. The old value is reported as stored, colours included:
+/// they are COLORREFs in every form. # C: O(1) plus bounded four-byte copyout
+pub(crate) fn set_dword_result(previous: u64, result: Result<u32, u64>, write: impl FnOnce(u64, u32) -> bool) -> u64 {
     let Ok(old) = result else { return 0; };
     if previous == 0 { return 0; }
-    let old = match encoding {
-        OldValueEncoding::Xrgb => ((old & 0xff) << 16) | (old & 0xff00) | ((old >> 16) & 0xff),
-        OldValueEncoding::RawDword => old,
-    };
     u64::from(write(previous, old))
 }
 

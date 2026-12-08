@@ -78,13 +78,6 @@ pub(crate) enum Operation {
 fn signed(value: u64) -> i32 { value as u32 as i32 }
 fn dword(value: u64) -> u32 { value as u32 }
 
-/// Convert Win32 COLORREF (0x00bbggrr) to the internal XRGB order
-/// (0x00rrggbb). Only color fields use this conversion; handles and pointers
-/// remain full-width ABI values.
-pub(crate) fn colorref_to_xrgb(value: u32) -> u32 {
-    ((value & 0xff) << 16) | (value & 0xff00) | ((value >> 16) & 0xff)
-}
-
 /// Encode the real 60-byte TEXTMETRICW ABI. The native owner supplies every
 /// field; this adapter does not invent a 24-byte facade or silently truncate
 /// the output structure.
@@ -112,7 +105,7 @@ pub(crate) fn decode(ordinal: u64, args: &[u64; 9]) -> Option<Operation> {
         DELETE_OBJECT_APP => Operation::DeleteObject { handle: args[0] },
         HFONT_CREATE => Operation::HfontCreate { logfont: args[0], size: dword(args[1]), font_type: dword(args[2]), flags: dword(args[3]), data: args[4] },
         SELECT_FONT => Operation::SelectFont { dc: args[0], font: args[1] },
-        GET_SET_DC_DWORD => Operation::SetDcDword { dc: args[0], method: dword(args[1]), value: if dword(args[1]) == SET_BK_COLOR || dword(args[1]) == SET_TEXT_COLOR { colorref_to_xrgb(dword(args[2])) } else { dword(args[2]) }, previous: args[3] },
+        GET_SET_DC_DWORD => Operation::SetDcDword { dc: args[0], method: dword(args[1]), value: dword(args[2]), previous: args[3] },
         MOVE_TO => Operation::MoveTo { dc: args[0], x: signed(args[1]), y: signed(args[2]), previous: args[3] },
         GET_TEXT_METRICS_W => Operation::GetTextMetricsW { dc: args[0], metrics: args[1], flags: dword(args[2]) },
         GET_TEXT_EXTENT_EX_W => Operation::GetTextExtentExW { dc: args[0], text: args[1], count: signed(args[2]), max_extent: signed(args[3]), nfit: args[4], dx: args[5], extent: args[6], flags: dword(args[7]) },
@@ -157,9 +150,10 @@ mod tests {
     #[test]
     fn dc_attributes_convert_only_colorref_and_preserve_previous_pointer() {
         let args = [7, SET_TEXT_COLOR as u64, 0x0011_2233, 0x1_0000_0044, 0, 0, 0, 0, 0];
-        assert_eq!(decode(GET_SET_DC_DWORD, &args), Some(Operation::SetDcDword { dc: 7, method: SET_TEXT_COLOR, value: 0x0033_2211, previous: 0x1_0000_0044 }));
-        let args = [7, SET_BK_COLOR as u64, 0x0001_0203, 0x1_0000_0045, 0, 0, 0, 0, 0];
-        assert_eq!(decode(GET_SET_DC_DWORD, &args), Some(Operation::SetDcDword { dc: 7, method: SET_BK_COLOR, value: 0x0003_0201, previous: 0x1_0000_0045 }));
+        assert_eq!(decode(GET_SET_DC_DWORD, &args), Some(Operation::SetDcDword { dc: 7, method: SET_TEXT_COLOR, value: 0x0011_2233, previous: 0x1_0000_0044 }));
+        // A colour is the COLORREF as passed, a palette index included.
+        let args = [7, SET_BK_COLOR as u64, 0x0100_0009, 0x1_0000_0045, 0, 0, 0, 0, 0];
+        assert_eq!(decode(GET_SET_DC_DWORD, &args), Some(Operation::SetDcDword { dc: 7, method: SET_BK_COLOR, value: 0x0100_0009, previous: 0x1_0000_0045 }));
         let args = [7, SET_BK_MODE as u64, OPAQUE as u64, 8, 0, 0, 0, 0, 0];
         assert_eq!(decode(GET_SET_DC_DWORD, &args), Some(Operation::SetDcDword { dc: 7, method: SET_BK_MODE, value: OPAQUE, previous: 8 }));
         let args = [7, SET_TEXT_ALIGN as u64, TA_LEFT_TOP as u64, 9, 0, 0, 0, 0, 0];

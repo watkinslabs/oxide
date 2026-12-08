@@ -45,7 +45,7 @@ fn fill(dc: u64, rect: [i32; 4], color: SystemColor) {
 
 fn write_text(dc: u64, rect: [i32; 4], font: u64, text: u64, flags: u32) {
     let previous_font = if font != 0 { crate::nt_gdi::select_font_current(dc, font) } else { None };
-    let foreground = crate::nt_gdi::system_color_value(text_color(flags));
+    let foreground = ipc::win32_gdi::colorref_xrgb(crate::nt_gdi::system_color_value(text_color(flags)));
     let saved = crate::nt_gdi::set_text_attribute_for_current(dc, TextAttribute::Foreground, foreground).ok();
     let saved_mode = crate::nt_gdi::set_text_attribute_for_current(dc, TextAttribute::BackgroundMode, TRANSPARENT).ok();
     // Centred on the realized face's own cell height; a face the backend

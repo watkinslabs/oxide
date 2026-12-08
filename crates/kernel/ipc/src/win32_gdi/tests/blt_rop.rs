@@ -52,7 +52,7 @@ fn a_negative_extent_runs_back_from_its_origin_and_clamps_to_the_bound() {
 }
 
 fn sampler(pixels: &[u32], width: i32, height: i32, mode: StretchMode) -> Sampler<'_> {
-    Sampler { pixels, width, height, mode }
+    Sampler { pixels, width, height, mode, written: None }
 }
 
 #[test]

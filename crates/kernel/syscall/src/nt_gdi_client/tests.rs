@@ -52,15 +52,15 @@ fn direct_client_writes_supply_snapshot_not_cached_defaults() {
     put32(&mut bytes, 24, 0x00332211); put32(&mut bytes, 12, 0x00665544);
     put16(&mut bytes, 48, 0x011f); put16(&mut bytes, 50, 1);
     put32(&mut bytes, 28, (-19i32) as u32); put32(&mut bytes, 32, 73);
-    assert_eq!(decode_text(&bytes, TYPE_DC | 64), Ok(DcText { foreground: 0x112233,
-        background: 0x445566, alignment: 0x011f, background_mode: 1, current_position: (-19,73) }));
+    assert_eq!(decode_text(&bytes, TYPE_DC | 64), Ok(DcText { foreground: 0x00332211,
+        background: 0x00665544, alignment: 0x011f, background_mode: 1, current_position: (-19,73) }));
     assert_eq!(decode_text(&bytes, TYPE_DC | 65), Err(Error::Handle));
 }
 
 #[test]
 fn malformed_text_attributes_fail_before_callback() {
     let initial = encode_dc_attr(TYPE_DC | 64, 640, 480, DcText::default()).unwrap();
-    for (offset, value, error) in [(4,1,Error::Disabled),(24,0x01000001,Error::Color),
+    for (offset, value, error) in [(4,1,Error::Disabled),
         (108,2,Error::UnsupportedTransform),(100,1,Error::UnsupportedTransform),(44,1,Error::UnsupportedTransform),
         (80,u32::MAX,Error::Dimensions)] {
         let mut bytes = initial; put32(&mut bytes, offset, value);
@@ -75,6 +75,17 @@ fn malformed_text_attributes_fail_before_callback() {
         assert_eq!(decode_text(&bytes, TYPE_DC | 64), Err(Error::Alignment));
     }
     for n in 0..DC_ATTR_SIZE { assert_eq!(decode_text(&initial[..n], TYPE_DC | 64), Err(Error::Length)); }
+}
+
+#[test]
+fn text_and_background_colours_keep_every_colorref_form() {
+    // PALETTEINDEX, DIBINDEX and PALETTERGB survive the record unresolved.
+    for (text, background) in [(0x0100_0026, 0x0100_0009), (0x10ff_0003, 0x0200_ff00), (0xff12_3456, 0x0000_0000)] {
+        let value = DcText { foreground: text, background, ..DcText::default() };
+        let bytes = encode_dc_attr(TYPE_MEMDC | 64, 10, 20, value).unwrap();
+        assert_eq!((get32(&bytes, dc::TEXT_COLOR), get32(&bytes, dc::BACKGROUND_COLOR)), (text, background));
+        assert_eq!(decode_text(&bytes, TYPE_MEMDC | 64), Ok(value));
+    }
 }
 
 #[test]

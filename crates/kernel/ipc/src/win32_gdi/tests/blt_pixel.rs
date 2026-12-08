@@ -12,7 +12,8 @@ fn a_stored_pixel_reads_back_and_a_position_outside_the_surface_is_invalid() {
     assert_eq!(gdi.set_pixel(dc, 1, 1, 0x0056_3412), Ok(0x0012_3456));
     assert_eq!(gdi.get_pixel(dc, 1, 1), Ok(0x0012_3456));
     assert_eq!(gdi.get_pixel(dc, 0, 0), Ok(0));
-    assert_eq!(gdi.set_pixel(dc, 5, 0, 1), Ok(CLR_INVALID));
+    // A position the clip excludes stores nothing but still answers the colour.
+    assert_eq!(gdi.set_pixel(dc, 5, 0, 1), Ok(0x0001_0000));
     assert_eq!(gdi.get_pixel(dc, 5, 0), Ok(CLR_INVALID));
     assert_eq!(gdi.get_pixel(99, 0, 0), Err(GdiError::NoSuchObject));
 }
@@ -65,4 +66,19 @@ fn a_seed_that_does_not_admit_the_fill_or_an_unknown_type_paints_nothing() {
     assert_eq!(gdi.ext_flood_fill(dc, 0, 0, 0, 9, colors()), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.ext_flood_fill(dc, 9, 9, 0, FLOODFILLSURFACE, colors()), Err(GdiError::InvalidDimensions));
     assert_eq!(gdi.pixels(dc).unwrap(), &[0x00ff_0000, 0x00ff_0000]);
+}
+
+#[test]
+fn a_set_pixel_combines_the_stored_value_through_the_binary_raster_mode() {
+    const R2_NOT: u32 = 6;
+    const R2_XORPEN: u32 = 7;
+    let mut gdi = GdiManager::new();
+    let dc = gdi.create_dc(2, 1).unwrap();
+    gdi.blit_pixels(dc, 0, 0, 2, 1, 2, &[0x0011_2233, 0x0011_2233]).unwrap();
+    gdi.set_rop2(dc, R2_XORPEN).unwrap();
+    // The answer is the colour of the pen value, not of the combined result.
+    assert_eq!(gdi.set_pixel(dc, 0, 0, 0x00ff_ffff), Ok(0x00ff_ffff));
+    gdi.set_rop2(dc, R2_NOT).unwrap();
+    gdi.set_pixel(dc, 1, 0, 0).unwrap();
+    assert_eq!(gdi.pixels(dc).unwrap(), &[0x00ee_ddcc, 0xffee_ddcc]);
 }

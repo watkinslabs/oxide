@@ -39,7 +39,7 @@ fn masked_entry(gdi: &mut GdiManager, image: &[u32]) -> u32 {
     let load = gdi.create_dc(64, 64).unwrap();
     gdi.select_bitmap(load, section).unwrap();
     let bits: alloc::vec::Vec<u8> = image.iter().flat_map(|pixel| pixel.to_le_bytes()).collect();
-    gdi.draw_dib(load, whole, whole, &resource, &[], MASKS, &bits, 0, 1, SRCCOPY, colors(), HALFTONE).unwrap();
+    gdi.draw_dib(load, whole, whole, &resource, &[], MASKS, &bits, 0, 1, SRCCOPY, colors(), HALFTONE, None).unwrap();
     let mask = gdi.create_bitmap(width, 1, 1, 1, None).unwrap();
     let mask_dc = gdi.create_dc(64, 64).unwrap();
     gdi.select_bitmap(mask_dc, mask).unwrap();
