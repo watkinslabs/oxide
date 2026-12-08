@@ -101,6 +101,8 @@ impl RegistrySource for NtRegistry {
             Key::ProfileList => (String::from(r"\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList"), KEY_READ),
             Key::CurrentVersion => (String::from(r"\Registry\Machine\Software\Microsoft\Windows\CurrentVersion"), KEY_READ | KEY_WOW64_64KEY),
             Key::ComputerName => (String::from(r"\Registry\Machine\System\CurrentControlSet\Control\ComputerName\ActiveComputerName"), KEY_READ),
+            // The token user's profile record (`ProfileList\<SID>`).
+            Key::UserProfile => (format!(r"\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList\{}", token_user_sid()?), KEY_READ),
             // The account keys are created when absent, as the reference's
             // first process creates them.
             Key::UserEnvironment => return create_user_key("Environment"),
@@ -139,11 +141,7 @@ impl RegistrySource for NtRegistry {
 /// `\Registry\User\<token user SID>\<path>`, created when absent with full
 /// access. # C: O(path)
 fn create_user_key(path: &str) -> Option<u64> {
-    let mut buffer = [0u8; 128]; let mut length = 0u32;
-    if nt(NtService::QueryToken, [CURRENT_THREAD_EFFECTIVE_TOKEN, TOKEN_USER, buffer.as_mut_ptr() as u64, buffer.len() as u64, addr(&mut length), 0]) != STATUS_SUCCESS { return None; }
-    let sid = u64::from_le_bytes(buffer[..8].try_into().ok()?);
-    let start = sid.checked_sub(buffer.as_ptr() as u64)? as usize;
-    let name: Vec<u16> = format!(r"\Registry\User\{}\{path}", sid_text(buffer.get(start..)?)?).encode_utf16().collect();
+    let name: Vec<u16> = format!(r"\Registry\User\{}\{path}", token_user_sid()?).encode_utf16().collect();
     let string = unicode(&name);
     let mut attributes = object_attributes(OBJ_CASE_INSENSITIVE); attributes.name = addr_of(&string);
     let mut handle = 0u64;
@@ -151,6 +149,15 @@ fn create_user_key(path: &str) -> Option<u64> {
     // read from the caller's stack; this frame supplies it as null.
     let status = unsafe { nt7_null_disposition(NtService::CreateKey, [addr(&mut handle), u64::from(KEY_ALL_ACCESS), addr_of(&attributes), 0, 0, 0]) };
     (status == STATUS_SUCCESS).then_some(handle)
+}
+
+/// The effective token's user SID in string form. # C: O(1) services
+fn token_user_sid() -> Option<String> {
+    let mut buffer = [0u8; 128]; let mut length = 0u32;
+    if nt(NtService::QueryToken, [CURRENT_THREAD_EFFECTIVE_TOKEN, TOKEN_USER, buffer.as_mut_ptr() as u64, buffer.len() as u64, addr(&mut length), 0]) != STATUS_SUCCESS { return None; }
+    let sid = u64::from_le_bytes(buffer[..8].try_into().ok()?);
+    let start = sid.checked_sub(buffer.as_ptr() as u64)? as usize;
+    sid_text(buffer.get(start..)?)
 }
 
 /// `S-<revision>-<authority>-<sub>...` of a self-relative SID. # C: O(subs)

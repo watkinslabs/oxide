@@ -1,7 +1,9 @@
-//! The registry layer: every value of the machine `Environment`, the account
-//! `Environment` and `Volatile Environment` keys, then the profile, program
-//! files and computer-name variables, each read after the ones before it so
-//! an expandable value sees them.
+//! The registry layer: every value of the machine `Environment`, the
+//! account's profile directory as `USERPROFILE` (its profile list record, as
+//! a logon environment names the token user's profile before the account
+//! keys), every value of the account `Environment` and `Volatile Environment`
+//! keys, then the profile, program files and computer-name variables, each
+//! read after the ones before it so an expandable value sees them.
 
 use super::Block;
 
@@ -16,7 +18,11 @@ const PATH_SEPARATOR: u16 = b';' as u16;
 
 /// Keys the layer reads, in the order it reads them.
 #[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Key { MachineEnvironment, UserEnvironment, UserVolatileEnvironment, ProfileList, CurrentVersion, ComputerName }
+pub enum Key { MachineEnvironment, UserProfile, UserEnvironment, UserVolatileEnvironment, ProfileList, CurrentVersion, ComputerName }
+
+/// The account profile record's directory value.
+const PROFILE_IMAGE_PATH: &str = "ProfileImagePath";
+const USERPROFILE: &str = "USERPROFILE";
 
 /// One registry value: name and data as stored.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -36,12 +42,13 @@ pub trait RegistrySource {
 
 /// Apply the registry layer to `env`. # C: O(values × entries)
 pub fn add_registry<S: RegistrySource>(env: &mut Block, source: &mut S) {
-    for key in [Key::MachineEnvironment, Key::UserEnvironment, Key::UserVolatileEnvironment] {
-        let Some(handle) = source.open(key) else { continue };
-        let mut index = 0;
-        while let Some(value) = source.value_at(&handle, index) { add_variable(env, &value); index += 1; }
+    add_values(env, source, Key::MachineEnvironment);
+    // An account with no profile record keeps whatever the account keys name.
+    if let Some(handle) = source.open(Key::UserProfile) {
+        if let Some(path) = text_value(env, source, &handle, PROFILE_IMAGE_PATH) { set(env, USERPROFILE, &path); }
         source.close(handle);
     }
+    for key in [Key::UserEnvironment, Key::UserVolatileEnvironment] { add_values(env, source, key); }
     if let Some(handle) = source.open(Key::ProfileList) {
         if let Some(data) = text_value(env, source, &handle, "ProgramData") { set(env, "ALLUSERSPROFILE", &data); set(env, "ProgramData", &data); }
         if let Some(data) = text_value(env, source, &handle, "PUBLIC") { set(env, "PUBLIC", &data); }
@@ -63,6 +70,14 @@ pub fn add_registry<S: RegistrySource>(env: &mut Block, source: &mut S) {
         if let Some(name) = text_value(env, source, &handle, "COMPUTERNAME") { set(env, "COMPUTERNAME", &name); }
         source.close(handle);
     }
+}
+
+/// Every value of `key`, in enumeration order.
+fn add_values<S: RegistrySource>(env: &mut Block, source: &mut S, key: Key) {
+    let Some(handle) = source.open(key) else { return };
+    let mut index = 0;
+    while let Some(value) = source.value_at(&handle, index) { add_variable(env, &value); index += 1; }
+    source.close(handle);
 }
 
 /// One enumerated value: one trailing NUL is not data, an empty value sets

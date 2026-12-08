@@ -255,13 +255,10 @@ impl Backend {
     }
 
     fn create(&mut self, hwnd: u32, title: &[u16], rect: Rect, parent: u64, style: u32, ex_style: u32) -> Result<(), BackendError> {
-        use crate::styles::{WS_CHILD, WS_POPUP, WS_VISIBLE};
+        use crate::styles::WS_VISIBLE;
         let width = u32::try_from(rect.right - rect.left).map_err(|_| BackendError::InvalidCommand)?; let height = u32::try_from(rect.bottom - rect.top).map_err(|_| BackendError::InvalidCommand)?;
         if self.windows.contains_key(&hwnd) || width > u16::MAX as u32 || height > u16::MAX as u32 { return Err(BackendError::InvalidCommand); }
-        // WS_POPUP takes precedence when both bits are present.  Such a
-        // window is an owned top-level surface, not an X child; the owner is
-        // represented by WM_TRANSIENT_FOR below.
-        let is_child = style & (WS_CHILD | WS_POPUP) == WS_CHILD;
+        let is_child = crate::styles::x_child(style, parent);
         let (x_parent, x, y) = if is_child { let parent_hwnd = u32::try_from(parent).map_err(|_| BackendError::InvalidCommand)?; let parent_window = self.windows.get(&parent_hwnd).ok_or(BackendError::InvalidCommand)?; (parent_window.xid, rect.left, rect.top) } else { (self.root, rect.left, rect.top) };
         let xid = unsafe { ffi::xcb_generate_id(self.conn) }; let gc = unsafe { ffi::xcb_generate_id(self.conn) };
         // A window the window manager does not manage is override-redirect: no

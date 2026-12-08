@@ -88,7 +88,7 @@ fn the_registry_layer_follows_the_exec_doors_layers_in_reference_order() {
     assert_eq!(String::from_utf16_lossy(&env.entries()[0]), "=C:=C:\\work");
     assert_eq!(get(&env, "WINEUSERNAME").as_deref(), Some("alice"));
     // Keys are read in the reference's order and every one is closed.
-    assert_eq!(registry.opened, [Key::MachineEnvironment, Key::UserEnvironment, Key::UserVolatileEnvironment, Key::ProfileList, Key::CurrentVersion, Key::ComputerName]);
+    assert_eq!(registry.opened, [Key::MachineEnvironment, Key::UserProfile, Key::UserEnvironment, Key::UserVolatileEnvironment, Key::ProfileList, Key::CurrentVersion, Key::ComputerName]);
     assert_eq!(registry.open_now, 0);
 }
 
@@ -101,6 +101,43 @@ fn the_registry_layer_before_the_loader_variables_cannot_expand_them() {
     add_registry(&mut early, &mut machine());
     assert_eq!(get(&early, "TEMP").as_deref(), Some("%SystemRoot%\\temp"));
     assert_ne!(get(&early, "TEMP").as_deref(), Some("C:\\windows\\temp"));
+}
+
+/// A new account: its HKCU `Environment` names the temp directory through
+/// `%USERPROFILE%` and its `Volatile Environment` is empty, so the profile
+/// record of the token user is what makes `TEMP` its own.
+fn new_account(profile: Option<&str>) -> Fake {
+    let fake = Fake::default()
+        .with(Key::UserEnvironment, &[("TEMP", REG_EXPAND_SZ, "%USERPROFILE%\\AppData\\Local\\Temp"), ("TMP", REG_EXPAND_SZ, "%USERPROFILE%\\AppData\\Local\\Temp")])
+        .with(Key::UserVolatileEnvironment, &[]);
+    match profile { Some(path) => fake.with(Key::UserProfile, &[("ProfileImagePath", REG_EXPAND_SZ, path)]), None => fake }
+}
+
+#[test]
+fn the_token_users_profile_record_names_userprofile_before_the_account_keys() {
+    let mut env = kernel_block();
+    let mut registry = new_account(Some("%SystemDrive%\\users\\oxide"));
+    add_registry(&mut env, &mut registry);
+    assert_eq!(get(&env, "USERPROFILE").as_deref(), Some("C:\\users\\oxide"));
+    assert_eq!(get(&env, "TEMP").as_deref(), Some("C:\\users\\oxide\\AppData\\Local\\Temp"));
+    assert_eq!(get(&env, "TMP").as_deref(), Some("C:\\users\\oxide\\AppData\\Local\\Temp"));
+    assert_eq!(registry.open_now, 0);
+    // A logon's volatile environment still has the last word.
+    let mut env = kernel_block();
+    let mut registry = new_account(Some("C:\\users\\oxide")).with(Key::UserVolatileEnvironment, &[("USERPROFILE", REG_SZ, "D:\\roam")]);
+    add_registry(&mut env, &mut registry);
+    assert_eq!(get(&env, "USERPROFILE").as_deref(), Some("D:\\roam"));
+    assert_eq!(get(&env, "TEMP").as_deref(), Some("C:\\users\\oxide\\AppData\\Local\\Temp"));
+}
+
+/// Positive control: without the record the account's temp directory stays
+/// unexpanded, which the test above rejects.
+#[test]
+fn without_a_profile_record_the_account_temp_cannot_expand() {
+    let mut env = kernel_block();
+    add_registry(&mut env, &mut new_account(None));
+    assert_eq!(get(&env, "USERPROFILE"), None);
+    assert_eq!(get(&env, "TEMP").as_deref(), Some("%USERPROFILE%\\AppData\\Local\\Temp"));
 }
 
 #[test]
