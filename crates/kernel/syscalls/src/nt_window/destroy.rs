@@ -92,6 +92,8 @@ pub(crate) fn destroy_for_current(hwnd: u64) -> u64 {
     if super::access::with_state(|state| state.get(window).is_some_and(|record| record.is_root())).unwrap_or(false) { return STATUS_ACCESS_DENIED; }
     // The CBT hook may veto the destruction before anything happens to it.
     if winproc::call_cbt(HCBT_DESTROYWND, window.raw() as u64, CbtParam::Value(0)) { return STATUS_ACCESS_DENIED; }
+    // A menu drawn in the window ends before the window hears anything.
+    let _ = menu_raw::end_for_destroy_for_current(u64::from(window.raw()));
     // A child's parent hears of the destruction before anything happens to
     // it; the parent's procedure may destroy it first.
     parent_notify::notify_for_current(window, Lifetime::Destroy);

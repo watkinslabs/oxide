@@ -462,6 +462,7 @@ fn dispatch_service(call: NtCall) -> u64 {
         if process != CURRENT_PROCESS { return STATUS_INVALID_PARAMETER; }
         let Some(cur) = sched::live::current() else { return STATUS_INVALID_PARAMETER; };
         if !cur.is_nt_personality() { return STATUS_INVALID_PARAMETER; }
+        crate::wintrace::process_exit(u64::from(cur.tid), process, u64::from(status));
         return crate::nt_process_handles::exit_current_process(cur, status) as u64;
     }
     if call.service == nt::NtService::TerminateThread {

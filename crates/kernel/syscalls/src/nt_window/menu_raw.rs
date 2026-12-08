@@ -53,3 +53,5 @@ mod live;
 pub(crate) use live::route;
 #[cfg(target_os = "oxide-kernel")]
 pub(crate) use live::cancel_mode as cancel_mode_for_current;
+#[cfg(target_os = "oxide-kernel")]
+pub(crate) use live::end_for_destroy as end_for_destroy_for_current;
