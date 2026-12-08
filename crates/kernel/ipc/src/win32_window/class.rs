@@ -20,6 +20,18 @@ pub fn integral_atom(name: &[u16]) -> Option<u16> {
     }
     u16::try_from(value).ok().filter(|atom| *atom != 0)
 }
+/// The atom a window search by class name looks for: an integral name is its
+/// own atom, any other the user atom table's atom for exactly that name.
+/// # C: O(name) plus the table lookup
+pub fn search_atom(name: &[u16], table: impl FnOnce(&[u16]) -> Option<u16>) -> Option<u16> {
+    integral_atom(name).or_else(|| table(name))
+}
+/// The atom a versioned class reports, its base name's: an integral base
+/// name ("#1234") is its own atom, any other takes a table reference.
+/// # C: O(name) plus the table insert
+pub fn base_atom(base: &[u16], add: impl FnOnce(&[u16]) -> Option<u16>) -> Option<u16> {
+    integral_atom(base).or_else(|| add(base))
+}
 impl WindowManager {
     /// Register one process-local window class and retain its procedure. # C: O(N_classes)
     pub fn register_class(&mut self, name: &[u16], wndproc: u64) -> Result<u16, WindowError> {

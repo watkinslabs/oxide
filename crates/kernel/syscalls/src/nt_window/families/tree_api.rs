@@ -47,12 +47,13 @@ pub(crate) fn window_from_point_for_current(x: i32, y: i32) -> (u64, i32) {
     (raw(window), hittest)
 }
 
-/// FindWindowEx, resolving the class name to its atom first: the caller's
-/// own registration, else the system-wide atom another process's class
-/// holds. A class name that names no class matches nothing.
-/// # C: O(N_processes + N_windows² + N_user_atoms)
+/// FindWindowEx, resolving the class name to its atom first: an integral
+/// name is its own atom, any other the user atom table's atom for that exact
+/// name, which a window matches through its class's base atom; a versioned
+/// spelling therefore matches no window. A name the table does not hold
+/// matches nothing. # C: O(N_processes + N_windows² + N_user_atoms)
 pub(crate) fn find_window_for_current(parent: u64, after: u64, class: Option<&[u16]>, title: Option<&[u16]>) -> u64 {
-    let global = class.and_then(crate::nt_window::user_atom_find);
+    let named = class.map(|name| ipc::win32_window::search_atom(name, crate::nt_window::user_atom_find));
     let message = parent == crate::nt_wine_window::HWND_MESSAGE
         || parent != 0 && crate::nt_window::desktop::message_root_for_current().map(u64::from) == Some(parent);
     // No parent searches the desktop's top-level windows, then its
@@ -61,9 +62,10 @@ pub(crate) fn find_window_for_current(parent: u64, after: u64, class: Option<&[u
     let Some(parent) = tree_parent(parent) else { return 0; };
     let after = (after != 0).then(|| id(after)).flatten();
     raw(access::with_state(|state| {
-        let atom = match class {
+        let atom = match named {
             None => 0,
-            Some(name) => match state.class_info(name).map(|(atom, _, _)| atom).or(global) { Some(atom) => atom, None => return None },
+            Some(Some(atom)) => atom,
+            Some(None) => return None,
         };
         if message { return state.find_message_window(after, atom, title); }
         if !both { return state.find_child(parent, after, atom, title); }

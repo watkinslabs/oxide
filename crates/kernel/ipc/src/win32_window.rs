@@ -435,7 +435,7 @@ pub mod class_info_abi;
 #[path = "win32_window/class_find.rs"]
 mod class_find;
 pub use class_find::{CS_GLOBALCLASS, MAX_CLASS_EXTRA, instance_matches, registration_is_local, extra_size_admitted, module_may_register};
-pub use class::{integral_atom, DESKTOP_CLASS_ATOM, MIN_STRING_ATOM};
+pub use class::{base_atom, integral_atom, search_atom, DESKTOP_CLASS_ATOM, MIN_STRING_ATOM};
 
 #[path = "win32_window/class_types.rs"]
 mod class_types;
