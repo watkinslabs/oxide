@@ -1,25 +1,105 @@
 # Wine conformance matrix
 
-Status: MEASURED 2026-12-07. Suite: Wine conformance tests (Wine version 11.16), x86_64 PE, per-unit timeout 120s, 4 modules in parallel. oxide = one headless gnome boot, native PE start; baseline = same build on host Linux (Xvfb). Raw logs: /home/nd/oxide/lane-scratch/B4061/boot1.
+Status: PARTIAL 2026-12-06. Suite: Wine conformance tests (Wine 11.16), x86_64 PE, per-unit timeout 120s, 4 modules in parallel. oxide = one headless gnome boot (SMP 4, 6G), native PE start, image gnome-x86_64 with oxide-wine 11.16 release; baseline = the same Wine 11.16 build on host Linux 6.19 (Xvfb). Harness: `make winetest-x86`. Raw logs: /home/nd/oxide/lane-scratch/F1687/run/{oxide,baseline,measured,boot}.
+
+## 0
+
+Coverage of this run. The boot was cut early by operator decision; 93 of 233 units have full oxide output.
+
+| Module | Units | oxide data | baseline pass |
+|---|---|---|---|
+| ntdll, kernel32, kernelbase, advapi32 | 78 | full output, every unit | see §1 |
+| user32 | 4 of 24 | full output for 4 units; rest not measured | 19/24 |
+| gdi32 | 4 of 14 | full output for 4 units; rest not measured | 14/14 |
+| ole32 | 7 of 14 | full output for 7 units; rest not measured | 14/14 |
+| oleaut32, shell32, comctl32, comdlg32, rpcrt4, shlwapi | 0 | NOT MEASURED: ran under `cmd.exe /c` redirection, which exited 6 on oxide (partial std-handle triplet refused, KI-1877, fixed B3988); not re-run | 10/10, 13/19, 29/29, 5/5, 6/6, 10/11 |
+| msvcrt, ucrtbase, version | 23 | MEASURED in §5 (B3988 run; KI-1877 fixed) | 13/13, 8/8, 2/2 |
+
+Why output capture needed a runner: a PE started directly from a Unix shell has no standard handles bound to the shell's descriptors (KI-1419), so a Unix redirect captures nothing. `tools/winetest/wtrun.c` starts each unit with a log file as its standard output/error (parent-supplied handles) and enforces the deadline; that path works on oxide. Exit-code-only data from the first pass is not usable (cmd exit 6 / runner exit 125 for every unit) and is excluded.
 
 ## 1
 
-Per module. Outcome per unit: pass = exit 0 + summary; fail = failed checks; crash = no parent summary or abnormal exit; timeout = per-unit deadline; not-run = never reached.
+Per module, measured units only (baseline restricted to the same units). Outcome per unit: pass = exit 0 + summary; fail = failed checks; crash = no parent summary or abnormal exit; timeout = per-unit deadline; not-run = never reached.
 
 | Module | Units | oxide pass | fail | crash | timeout | not-run | oxide failed checks | base pass | fail | crash | timeout | base failed checks | oxide pass % | base pass % |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| kernel32 | 1 | 0 | 1 | 0 | 0 | 0 | 53 | 1 | 0 | 0 | 0 | 0 | 0% | 100% |
-| **total** | 1 | 0 | 1 | 0 | 0 | 0 | 53 | 1 | 0 | 0 | 0 | 0 | 0% | 100% |
+| ntdll | 27 | 8 | 9 | 7 | 3 | 0 | 1411 | 22 | 4 | 1 | 0 | 60 | 30% | 81% |
+| kernel32 | 33 | 7 | 13 | 8 | 5 | 0 | 3031 | 26 | 7 | 0 | 0 | 130 | 21% | 79% |
+| kernelbase | 6 | 4 | 2 | 0 | 0 | 0 | 70 | 6 | 0 | 0 | 0 | 0 | 67% | 100% |
+| advapi32 | 12 | 8 | 1 | 3 | 0 | 0 | 123 | 11 | 1 | 0 | 0 | 18 | 67% | 92% |
+| user32 | 4 | 1 | 2 | 1 | 0 | 0 | 183 | 4 | 0 | 0 | 0 | 0 | 25% | 100% |
+| gdi32 | 4 | 0 | 3 | 0 | 1 | 0 | 1711 | 4 | 0 | 0 | 0 | 0 | 0% | 100% |
+| ole32 | 7 | 3 | 2 | 2 | 0 | 0 | 64 | 7 | 0 | 0 | 0 | 0 | 43% | 100% |
+| **total** | 93 | 31 | 32 | 21 | 9 | 0 | 6593 | 80 | 12 | 1 | 0 | 208 | 33% | 86% |
 
-Checks executed: oxide 1240 / baseline 1321.
+Checks executed: oxide 8846109 / baseline 12407814.
 
 ## 2
 
-Oxide-only failures, ranked (1 units; lost units first, then by excess failed checks; top 60).
+Oxide-only failures, ranked (61 units; lost units first, then by excess failed checks; top 60).
 
 | # | Unit | oxide | base | +failed checks | files (+fails) | first oxide failure |
 |---|---|---|---|---|---|---|
-| 1 | kernel32:debugger | fail | pass | 53 | debugger.c:53 | debugger.c:718: Test failed: Timed out waiting for the debugger |
+| 1 | advapi32:crypt | crash | pass | 0 |  |  |
+| 2 | advapi32:registry | crash | fail | 0 |  | registry.c:1500: Test failed: Could not create key, got 5 |
+| 3 | advapi32:service | crash | pass | 0 |  |  |
+| 4 | gdi32:bitmap | timeout | pass | 0 | bitmap.c:19443 | bitmap.c:561: Test failed: GetDIBits didn't fill in the BITMAPCOREHEADER structure properly |
+| 5 | kernel32:change | crash | pass | 0 | change.c:7 | change.c:81: Test failed: Missed notification |
+| 6 | kernel32:debugger | timeout | pass | 0 | debugger.c:21 | debugger.c:1461: Test failed: dwDebugEventCode = -1 |
+| 7 | kernel32:fiber | crash | pass | 0 |  |  |
+| 8 | kernel32:file | timeout | fail | 0 | file.c:4052 | file.c:346: Test failed: couldn't change attributes on file |
+| 9 | kernel32:heap | crash | pass | 0 |  |  |
+| 10 | kernel32:loader | timeout | fail | 0 |  | loader.c:1503: Test failed: loading failed err 193 |
+| 11 | kernel32:module | crash | fail | 0 | module.c:64 | module.c:425: Test failed: Expected ERROR_FILE_INVALID, got 6 |
+| 12 | kernel32:pipe | crash | pass | 0 |  |  |
+| 13 | kernel32:process | timeout | pass | 0 | process.c:663 | process.c:694: Test failed: StartupInfoA:dwFlags expected 1, but got 0 |
+| 14 | kernel32:resource | crash | pass | 0 | resource.c:64 | resource.c:442: Test failed: MajorVersion wrong |
+| 15 | kernel32:sync | crash | fail | 0 |  | sync.c:3042: Test failed: got 0xc000000d |
+| 16 | kernel32:thread | timeout | fail | 0 | thread.c:2 | thread.c:2377: Test succeeded inside todo block: for info 16 expected STATUS_ACCESS_DENIED, got c0000022 (ret_len 0) |
+| 17 | kernel32:virtual | crash | pass | 0 | virtual.c:3810 | virtual.c:4567: Test failed: *p = deadbeef, expected 0 |
+| 18 | ntdll:alpc | crash | pass | 0 | alpc.c:12 | alpc.c:389: Test failed: Got unexpected status 0xc000001c. |
+| 19 | ntdll:file | crash | fail | 0 | file.c:248 | file.c:5051: Test failed: expected STATUS_OBJECT_TYPE_MISMATCH, got 0xc000000d |
+| 20 | ntdll:info | crash | pass | 0 | info.c:694 | info.c:667: Test failed: extended 1: i 0 (L"services.exe"): Unexpected TID low bits: 0000000000001139 |
+| 21 | ntdll:pipe | crash | pass | 0 | pipe.c:1 | pipe.c:291: Test failed: NtQueryInformationFile returned 0 |
+| 22 | ntdll:rtl | crash | pass | 0 | rtl.c:1 | rtl.c:237: Test failed: RtlQueryProcessDebugInformation returned 0 |
+| 23 | ntdll:sync | timeout | pass | 0 | sync.c:3 | sync.c:161: Test failed: NtSetEventBoostPriority failed: c000001c |
+| 24 | ntdll:thread | timeout | pass | 0 | thread.c:1 | thread.c:122: Test failed: Got unexpected dbg_hidden 0. |
+| 25 | ntdll:threadpool | timeout | fail | 0 | threadpool.c:174 | threadpool.c:243: Test failed: WaitForSingleObject returned 258 |
+| 26 | ntdll:virtual | crash | pass | 0 | virtual.c:27 | virtual.c:154: Test failed: NtAllocateVirtualMemory returned address: 00007F901CCD0000 |
+| 27 | ole32:compobj | crash | pass | 0 | compobj.c:12 | compobj.c:1527: Test failed: RegCreateKeyEx returned 5 |
+| 28 | ole32:marshal | crash | pass | 0 | marshal.c:1 | marshal.c:160: Test failed: CoCreateInstance failed with error 0x8000ffff |
+| 29 | user32:class | crash | pass | 0 | class.c:158 | class.c:1162: Test failed: expected 0, got 80 |
+| 30 | kernel32:locale | fail | pass | 2826 | locale.c:2826 | locale.c:2298: Test failed: 12: got CSTR_LESS_THAN, expected CSTR_GREATER_THAN |
+| 31 | gdi32:dc | fail | pass | 1102 | dc.c:1102 | dc.c:48: Test failed: wrong color 00345678 |
+| 32 | ntdll:om | fail | pass | 897 | om.c:897 | om.c:124: Test failed: NtOpenMutant should have failed with STATUS_OBJECT_TYPE_MISMATCH got(00000000) |
+| 33 | gdi32:brush | fail | pass | 591 | brush.c:591 | brush.c:64: Test failed: GetObject on solid white brush failed, error=203 |
+| 34 | user32:clipboard | fail | pass | 174 | clipboard.c:160 | clipboard.c:441: Test failed: wrong format name "" |
+| 35 | ntdll:directory | fail | pass | 144 | directory.c:144 | directory.c:324: Test failed: wrong result 22 L"wbem" L"atl.dll" |
+| 36 | ntdll:wow64 | fail | fail | 137 | wow64.c:137 | wow64.c:318: Test failed: current: wrong win32 entry 0000000000000000 / 00000001401EE430 |
+| 37 | ntdll:reg | fail | pass | 129 | reg.c:129 | reg.c:390: Test failed: Expected STATUS_ACCESS_VIOLATION, got: 0xc000000d |
+| 38 | advapi32:security | fail | pass | 123 | security.c:119 | security.c:5761: Test failed: 1: expected 0x120089, got 0x20003 |
+| 39 | kernel32:mailslot | fail | pass | 82 | mailslot.c:82 | mailslot.c:59: Test failed: error should be ERROR_INVALID_NAME |
+| 40 | kernelbase:process | fail | pass | 67 | process.c:67 | process.c:82: Test failed: CreateFile failed (32) |
+| 41 | ole32:dragdrop | fail | pass | 56 | dragdrop.c:56 | dragdrop.c:414: Test failed: unexpected call DS_GiveFeedback instead of DT_DragEnter |
+| 42 | ntdll:time | fail | fail | 51 | time.c:51 | time.c:127: Test failed: expected STATUS_ACCESS_VIOLATION, got c000000d |
+| 43 | ntdll:path | fail | pass | 36 | path.c:36 | path.c:736: Test failed: 3: got 0 / c0000033 for (null) + L"\\??\\C:\\\\\\windows\\system32\\kernel32.dll" |
+| 44 | kernel32:actctx | fail | pass | 34 | actctx.c:34 | actctx.c:4354: Test failed: tests[0] (0000000000000001 0x0000): expected error 0, got 14001 |
+| 45 | kernel32:time | fail | pass | 32 | time.c:32 | time.c:262: Test failed: GetTimeZoneInformation failed |
+| 46 | kernel32:volume | fail | pass | 22 | volume.c:22 | volume.c:186: Test succeeded inside todo block: got error 3 |
+| 47 | gdi32:clipping | fail | pass | 18 | clipping.c:18 | clipping.c:36: Test failed: CreateWindow failed |
+| 48 | kernel32:directory | fail | pass | 10 | directory.c:10 | directory.c:234: Test failed: CreateDirectoryA(C:\users\root\AppData\Local\Temp\Please Remove Me?): ret=1 err=183 |
+| 49 | kernel32:path | fail | fail | 9 | path.c:9 | path.c:233: Test failed: GetShortPathNAmeA did not return an 8.3 path |
+| 50 | user32:combo | fail | pass | 9 | combo.c:9 | combo.c:798: Test failed: Test 2, expected list height to be 0, got 16 |
+| 51 | ole32:clipboard | fail | pass | 8 | clipboard.c:8 | clipboard.c:912: Test failed: IDataObject_GetData failed with error 0x80040064 |
+| 52 | ntdll:atom | fail | pass | 7 | atom.c:7 | atom.c:474: Test failed: ok strings |
+| 53 | kernel32:profile | fail | pass | 4 | profile.c:4 | profile.c:559: Test failed: Expected FALSE, got 1 |
+| 54 | ntdll:change | fail | pass | 4 | change.c:4 | change.c:118: Test failed: information wrong |
+| 55 | kernel32:console | fail | pass | 3 | console.c:3 | console.c:6230: Test failed: Opening ConIn |
+| 56 | kernelbase:sync | fail | pass | 3 | sync.c:3 | sync.c:198: Test failed: NtQueryTimerResolution() failed (c000001c) |
+| 57 | kernel32:atom | fail | pass | 2 | atom.c:2 | atom.c:198: Test failed: wrong error conditions 6 for 0 |
+| 58 | kernel32:drive | fail | pass | 2 | drive.c:2 | drive.c:166: Test failed: GetDiskFreeSpaceA error 2 |
+| 59 | kernel32:environ | fail | pass | 2 | environ.c:2 | environ.c:78: Test failed: Failed to retrieve environment variable USERPROFILE, error 203 |
+| 60 | kernel32:power | fail | pass | 1 | power.c:1 | power.c:34: Test failed: expected TRUE |
 
 ## 3
 
@@ -27,4 +107,537 @@ Oxide-only units per module.
 
 | Module | lost (crash/timeout/not-run) | failing | units |
 |---|---|---|---|
-| kernel32 | 0 | 1 | debugger(fail) |
+| kernel32 | 13 | 13 | change(crash) debugger(timeout) fiber(crash) file(timeout) heap(crash) loader(timeout) module(crash) pipe(crash) process(timeout) resource(crash) sync(crash) thread(timeout) virtual(crash) locale(fail) mailslot(fail) actctx(fail) time(fail) volume(fail) directory(fail) path(fail) profile(fail) console(fail) atom(fail) drive(fail) environ(fail) power(fail) |
+| ntdll | 9 | 9 | alpc(crash) file(crash) info(crash) pipe(crash) rtl(crash) sync(timeout) thread(timeout) threadpool(timeout) virtual(crash) om(fail) directory(fail) wow64(fail) reg(fail) time(fail) path(fail) atom(fail) change(fail) env(fail) |
+| advapi32 | 3 | 1 | crypt(crash) registry(crash) service(crash) security(fail) |
+| gdi32 | 1 | 3 | bitmap(timeout) dc(fail) brush(fail) clipping(fail) |
+| ole32 | 2 | 2 | compobj(crash) marshal(crash) dragdrop(fail) clipboard(fail) |
+| user32 | 1 | 2 | class(crash) clipboard(fail) combo(fail) |
+| kernelbase | 0 | 2 | process(fail) sync(fail) |
+
+## 4
+
+Oxide-only failure groups (ledger), ranked by lost units then excess failed checks.
+
+| Rank | KI | Group | Lost units | Main evidence |
+|---|---|---|---|---|
+| 1 | KI-1871 | process/thread/debug | 7 | kernel32 process/debugger/thread, ntdll thread/threadpool timeouts; ntdll info/rtl crash |
+| 2 | KI-1870 | virtual memory/heap/fiber | 4 | ntdll+kernel32 virtual, heap, fiber crash |
+| 3 | KI-1873 | registry/security/COM activation | 5 | advapi32 registry/service/crypt, ole32 compobj/marshal crash; key create error 5 |
+| 4 | KI-1872 | pipes/mailslots/change notification | 3 | ntdll+kernel32 pipe, kernel32 change crash |
+| 5 | KI-1868 | NT status ladder | 1 | om +897, reg +129, directory +144, time +51 |
+| 6 | KI-1869 | unimplemented NT services | 2 | NtSetEventBoostPriority, NtQueryTimerResolution, ALPC (c000001c) |
+| 7 | KI-1874 | loader/module/resource/actctx | 3 | loader timeout err 193, module/resource crash |
+| 8 | KI-1876 | GDI/USER | 2 | gdi32 dc +1102, brush +591, bitmap timeout; user32 class crash |
+| 9 | KI-1875 | locale/time/env/volume | 0 | locale +2826, GetTimeZoneInformation fails, USERPROFILE unset |
+| 10 | KI-1877 | process start std handles, cmd /c | harness | CreateProcess stdin=INVALID_HANDLE_VALUE -> 87; cmd /c exit 6 |
+| — | KI-1878 | coverage | 140 units | modules not measured this boot (§0) |
+
+## 5
+
+B3988 re-run 2026-12-06 (ntdll, kernel32, msvcrt, ucrtbase, version; one boot; baseline reused). Raw logs: /home/nd/oxide/lane-scratch/B3988/run.
+
+| Module | Units | oxide pass | fail | crash | timeout | oxide failed checks | base pass |
+|---|---|---|---|---|---|---|---|
+| ntdll | 27 | 8 | 10 | 7 | 2 | 1438 | 22 |
+| kernel32 | 33 | 7 | 14 | 8 | 4 | 3040 | 26 |
+| msvcrt | 13 | 10 | 3 | 0 | 0 | 39 | 13 |
+| ucrtbase | 8 | 7 | 1 | 0 | 0 | 1 | 8 |
+| version | 2 | 1 | 1 | 0 | 0 | 3 | 2 |
+
+Affected units, before (§1 run) → after:
+
+| Unit | before | after | note |
+|---|---|---|---|
+| kernel32:process | timeout, 663 failed | timeout, 124 failed | STARTUPINFO propagation and partial std-handle triplet fixed; left: std-handle forwarding rule (KI-1881), toolhelp, console, suspended-child hang (KI-1884) |
+| kernel32:thread | timeout (TerminateThread) | completes (exit 9), 8 failed | left: new thread's x87 control word 0x37f, expected 0x27f |
+| ntdll:threadpool | timeout, 175 failed | completes, 28 failed | MAXLONGLONG wait timeout fixed |
+| ntdll:thread | timeout, 1 failed | timeout, 0 failed | dbg_hidden fixed; timeout cause open (KI-1885) |
+| kernel32:debugger | timeout, 21 failed | timeout, 2 failed | KI-1883 |
+| ntdll:info | crash | crash | client-id identity (KI-1880) |
+| ntdll:rtl | crash | crash | client-id identity (KI-1880) |
+| msvcrt / ucrtbase / version | not measured | 10/13, 7/8, 1/2 pass | measurable after KI-1877 |
+
+## 6
+
+B3989 re-run 2026-12-06 (advapi32, ole32, oleaut32, rpcrt4, shell32, comctl32, comdlg32, shlwapi; two boots, baseline reused). Both boots halted early on an ext4 file-cache panic (KI-1888): run1 reached 56/106 units, run2 (final tree minus the thread-exit watch fix) 35/106. Units now run with the desktop session's supplementary groups (wheel = Administrators), as the session's own processes do; before, nsenter dropped them and every unit ran as a standard user. Raw logs: /home/nd/oxide/lane-scratch/B3989/run1, /home/nd/oxide/lane-scratch/B3989/run2.
+
+| Unit | before (§1 run) | run1 | run2 | note |
+|---|---|---|---|---|
+| advapi32:registry | crash (create got 5) | 13 failed, completes | 8 failed, completes | key create/open/delete with view bits, deleted-key status, .Default unload, subtree notify fixed; left KI-1891 (RegLoadKey 31), KI-1892 (Perflib), thread-exit watch (fixed after run2, unverified) |
+| advapi32:security | 112 failed | 50 failed | not reached | NtAccessCheck absolute SD, implied process rights, no added SYNCHRONIZE fixed; Local SID + widened-dup check after run1 (unverified); left KI-1890, KI-1893 |
+| advapi32:crypt | crash | crash | crash | KI-1889 |
+| advapi32:service | crash | crash | not reached | KI-1889 |
+| ole32:compobj | crash (RegCreateKeyEx 5) | crash, 3 failed | crash, 3 failed | registry failures gone; left KI-1894 |
+| ole32:marshal | crash (CoCreateInstance 0x8000ffff) | exit 2 | pass, 0 failed | |
+| oleaut32 / rpcrt4 / shell32 | not measured | 7/10, 4/6, 8/19 pass | partial | first measurement |
+| comctl32 / comdlg32 / shlwapi | not measured | 2/29 reached | not reached | KI-1888 |
+
+## 7
+
+F1688 NT client-id table (KI-1880 fixed; KI-1867 view) 2026-12-06. Two boots, baseline reused. run1 (ntdll, kernel32, kernelbase; 4 parallel) halted on KI-1888 at 75 s after 4 units; run2 (ntdll only, 1 at a time, fresh rootfs) completed 27/27. Raw logs: /home/nd/oxide/lane-scratch/F1688/run/{boot1,out-boot1,oxide,boot}. kernel32/kernelbase not re-measured (KI-1888).
+
+| Unit | before (§2) | after (run2) | note |
+|---|---|---|---|
+| ntdll:info | crash at info.c:632/667 "Unexpected PID/TID low bits" | 0 low-bit failures; crash later at info.c:831 (SystemModuleInformation 0xc0000003 -> AV) | process/thread enumeration ids pass; remaining crash KI-1170 (KI-1896) |
+| ntdll:rtl | crash at rtl.c:237 RtlQueryProcessDebugInformation(tid) returned 0 | rtl.c:237/240 pass; runs to rtl.c:3111, then breakpoint exit 0x80000003 | residual KI-1895 |
+| other ntdll units | §2 | alpc exit 5, atom 7, change 4, directory 144, env 1, error/exception/generated/large_int/port/string/rtlbitmap/rtlstr/unwind pass, file 5, om 255, path 36, pipe 5, reg 125, sync/thread timeout, threadpool 5, time 52, virtual 5, wow64 141 | exit codes; not compared unit-by-unit to §2 |
+
+## 8
+
+B3990 re-run 2026-12-06 (same eight modules as §6; one boot; baseline reused from B3989 run1). First complete run of these modules: 106/106 units reached, no kernel fault (KI-1888 fixed). Raw logs: /home/nd/oxide/lane-scratch/B3990/run1.
+
+| Module | Units | oxide pass | fail | crash | timeout | not-run | oxide failed checks | base pass | fail | crash | timeout | base failed checks | oxide pass % | base pass % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| advapi32 | 12 | 8 | 2 | 2 | 0 | 0 | 48 | 11 | 1 | 0 | 0 | 18 | 67% | 92% |
+| ole32 | 14 | 10 | 2 | 2 | 0 | 0 | 19 | 14 | 0 | 0 | 0 | 0 | 71% | 100% |
+| oleaut32 | 10 | 7 | 1 | 2 | 0 | 0 | 14 | 10 | 0 | 0 | 0 | 0 | 70% | 100% |
+| rpcrt4 | 6 | 3 | 2 | 1 | 0 | 0 | 4 | 6 | 0 | 0 | 0 | 0 | 50% | 100% |
+| shell32 | 19 | 10 | 8 | 0 | 1 | 0 | 84 | 13 | 6 | 0 | 0 | 68 | 53% | 68% |
+| comctl32 | 29 | 8 | 16 | 3 | 2 | 0 | 2852 | 29 | 0 | 0 | 0 | 0 | 28% | 100% |
+| comdlg32 | 5 | 2 | 2 | 0 | 1 | 0 | 15 | 5 | 0 | 0 | 0 | 0 | 40% | 100% |
+| shlwapi | 11 | 9 | 2 | 0 | 0 | 0 | 2162 | 10 | 1 | 0 | 0 | 1 | 82% | 91% |
+| **total** | 106 | 57 | 35 | 10 | 4 | 0 | 5198 | 98 | 8 | 0 | 0 | 87 | 54% | 92% |
+
+Checks executed: oxide 3940402 / baseline 4262434.
+
+Oxide-only failures, ranked (lost units first, then excess failed checks; top 20):
+
+| # | Unit | oxide | base | +failed checks | files (+fails) | first oxide failure |
+|---|---|---|---|---|---|---|
+| 1 | advapi32:crypt | crash | pass | 0 |  |  |
+| 2 | advapi32:service | crash | pass | 0 |  |  |
+| 3 | comctl32:edit | timeout | pass | 0 | edit.c:5 | edit.c:81: Test failed: no win event hook support |
+| 4 | comctl32:listbox | crash | pass | 0 | listbox.c:16 | listbox.c:73: Test failed: no win event hook support |
+| 5 | comctl32:misc | crash | pass | 0 | misc.c:50 | misc.c:453: Test failed: System class SysAnimate32 has hInstance 00007FD089990000 |
+| 6 | comctl32:static | timeout | pass | 0 | static.c:14056 | static.c:130: Test failed: expected 2, got 0 |
+| 7 | comctl32:tab | crash | pass | 0 | tab.c:10 | tab.c:126: Test failed: no win event hook support |
+| 8 | comdlg32:filedlg | timeout | pass | 0 | filedlg.c:2 | filedlg.c:769: Test failed: Wrong height of dialog 287, expected more than 287 |
+| 9 | ole32:compobj | crash | pass | 0 | compobj.c:3 | compobj.c:3225: Test failed: expected RPC_S_CALLPENDING, got 0x00000000 |
+| 10 | ole32:usrmarshal | crash | pass | 0 |  |  |
+| 11 | oleaut32:olepicture | crash | pass | 0 | olepicture.c:7 | olepicture.c:741: Test failed: 3: got 0 |
+| 12 | oleaut32:typelib | crash | pass | 0 | typelib.c:2 | typelib.c:6884: Test failed: got 80028ca2 |
+| 13 | rpcrt4:server | crash | pass | 0 | server.c:1 | server.c:2308: Test failed: RpcServerUseProtseqEp(ncacn_ip_tcp) failed with status 1720 |
+| 14 | shell32:shlexec | timeout | fail | 0 |  |  |
+| 15 | comctl32:listview | fail | pass | 2258 | listview.c:2258 | listview.c:135: Test failed: no win event hook support |
+| 16 | shlwapi:istream | fail | pass | 2160 | istream.c:2160 | istream.c:54: Test failed: expected S_OK, got 0x00000001 |
+| 17 | comctl32:monthcal | fail | pass | 226 | monthcal.c:226 | monthcal.c:630: Test failed: failed to create parent wnd |
+| 18 | comctl32:updown | fail | pass | 203 | updown.c:203 | updown.c:1130: Test failed: Failed to create parent window! |
+| 19 | comctl32:propsheet | fail | pass | 69 | propsheet.c:69 | propsheet.c:1242: Test failed: bad window handle 0xffffffffffffffff |
+| 20 | advapi32:security | fail | pass | 42 | security.c:42 | security.c:5761: Test failed: 1: expected 0x120089, got 0x20003 |
+
+## 9
+
+B3991 (KI-1868/1869) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32,kernelbase, one boot, 2026-12-06; before = F1687 measured run. Logs `/home/nd/oxide/lane-scratch/B3991/run/share/out/logs`.
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:om | 897 / 0xff | 209 / 0xd1 | KI-1868; rest KI-1899, KI-1900 |
+| ntdll:reg | 129 / 0x81 | 115 / 0x73 | KI-1904 |
+| ntdll:time | 52 / 0x34 | 6 / 0x06 (tz indirect names) | KI-1869 |
+| ntdll:alpc | 12 / crash | 0 / pass | KI-1869 |
+| kernelbase:sync | 3 / 0x03 | 0 / pass | KI-1869 |
+| ntdll:sync | 3 / timeout | 0 / timeout | KI-1902 |
+| ntdll:path | 36 | 36 | KI-1901 |
+| ntdll:directory | 144 | 144 | KI-1903 |
+| ntdll:file | 300 / crash | 300 / crash (mailslot) | KI-1900 |
+| ntdll:pipe, kernel32:pipe | crash | crash | KI-1872 |
+| ntdll:change, kernel32:change | 4 / 7 | 4 / 6 | KI-1872 |
+| kernel32:mailslot | 82 | 82 | KI-1900 |
+
+## 10
+
+B3994 (KI-1870) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, two boots, 2026-12-06; before = B3991 run. Logs `/home/nd/oxide/lane-scratch/B3994/run/oxide/logs` (boot 2), `/home/nd/oxide/lane-scratch/B3994/run-boot1/oxide/logs` (boot 1). Every other ntdll/kernel32 unit exit code unchanged.
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:virtual | 27 / crash | 3 / crash (placeholders, then memset on the unallocated region) | KI-1912 |
+| kernel32:virtual | 3146 / crash | 3088 / crash at virtual.c:431 (NOACCESS commit cannot be reprotected) | KI-1910, KI-1911, KI-1914, KI-1386 |
+| kernel32:fiber | 0 / crash | 0 / pass (32985 checks) | KI-1870 |
+| kernel32:heap | 0 / exit 0 at heap.c:1655 | unchanged | KI-1913 |
+
+## 11
+
+B3992 (KI-1872/1890/1900) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3991 run (§9), run1 = after the APC, change-record, mailslot and pipe-information fixes, run2 = final (2cea92b10). Logs `/home/nd/oxide/lane-scratch/B3992/run{1,2}/oxide/logs`. Two boots.
+
+| Unit | Before failed / exit | Run1 | Run2 failed / exit | Row |
+|---|---|---|---|---|
+| ntdll:pipe | 1 / crash | 47 | 7 / 0x07 | KI-1872; rest KI-1910 |
+| kernel32:pipe | 0 / crash | 173 | 12 / 0x0c | KI-1872; rest KI-1910 |
+| ntdll:change | 4 | 0 / pass | 0 / pass | KI-1872 |
+| kernel32:change | 6 / crash | 2 | 1 | KI-1872; rest KI-1910 |
+| kernel32:mailslot | 82 | 0 / pass | 0 / pass | KI-1900 |
+| ntdll:om | 209 | 193 | 109 | KI-1900, KI-1890; rest other rows |
+| ntdll:file | 300 / crash | 741 / ran to end | 578 / ran to end | KI-1900 (mailslot); rest file-I/O rows |
+| kernel32:sync | 5 / crash | 93776 / ran to end | 34442 / ran to end | KI-1907 (cross-process VM) |
+
+Root cause of every crash: the user-APC continuation loaded its saved slots past 0x7f with sign-extended 8-bit displacements, so any APC (QueueUserAPC, I/O completion APCs, ReadFileEx/ReadDirectoryChangesW routines) resumed at a garbage RIP. Fixed in b2c8cab93.
+
+## 12
+
+B3996 (KI-1876) before/after: `make winetest-x86`, 2026-12-06; before = WINETEST_MODULES=gdi32,user32 on the branch base (first full gdi32/user32 measurement: 14/14 and 24/24 units), after = gdi32,user32,ole32 at 81d953495 (dcba7809c + b31d680d5). Logs `/home/nd/oxide/lane-scratch/B3996/{before,after}/share/out/logs`. Two boots. 2da93efff (bitmap selection sets the visible rectangle, which clamps the read-back bounds to 1x1 in the after run: `Got (98,98)-(1,1)`) is hosted-tested only, not in either boot. Units not listed: failed count and exit unchanged.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| gdi32:pen | 676 / 0xff | 69 / 0x45 | LOGPEN/EXTLOGPEN records, extended pen type |
+| gdi32:bitmap | 33539 / crash | 26815 / crash | selected-surface query; crash KI-1928 |
+| gdi32:brush | 591 / 0xff | 513 / 0xff | LOGBRUSH records; pattern pixels KI-1928 |
+| gdi32:clipping | 16 / 0x12 | 6 / 0x08 | polygon regions; desktop parent KI-1924, xform KI-0494 |
+| gdi32:dc | 1102 / 0xff | 1097 / 0xff | line bounds (left/top now correct; right/bottom need 2da93efff); KI-1922, KI-1925, KI-1926 |
+| gdi32:dib | 221 / crash | 209 / crash | KI-1928 |
+| gdi32:gdiobj | 9 / assert at 255 | 21 / ran to end | GetObject/GetCurrentObject; rest is the handle table's Object pointer, always NULL by design |
+| user32:class | 329 / crash 0xc0000008 | 187 / timeout (child processes ran) | clipboard-format-name buffer; KI-1927 |
+| user32:clipboard | 142 / 0x85 | 141 / 0x84 | KI-1924 |
+| user32:msg | 566 / timeout | 582 / timeout | timeout point moved |
+| ole32 (before = F1687 run) | clipboard 8, compobj 12 crash, dragdrop 56 | 6, 4, 0 | other lanes' changes included; not attributed |
+
+## 13
+
+B3995 (KI-1386, KI-1910..1913, KI-1923) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3994 boot 2. Boots 1 and 2 halted on a PMM double free during kernel32:virtual (KI-1923, a pagefile view outliving its section); one debug-pmm evidence boot named it; the final run (93355ac7c) completed with no kernel fault. Logs `/home/nd/oxide/lane-scratch/B3995/run/oxide/logs` (final), `share1`, `share2`, `evidence` beside it.
+
+| Unit | Before failed / exit | After failed / exit | Row |
+|---|---|---|---|
+| ntdll:virtual | 3 / crash at the placeholder memset | 739 / crash after virtual.c:2831; placeholder block passes except MemoryRegionInformation (684-702) and 722; rest are stack-commit and cross-process checks now reached | KI-1912 |
+| kernel32:virtual | 3088 / crash at virtual.c:431 | 1569 / crash after virtual.c:4833; 417-431, 3936, 4272, 4279 and shared_memory_ro (4565/4567) pass; left: 4320/4326 write-copy on read-only views (KI-1919), 4346/4355 commit on anonymous views (KI-1930), cross-process (KI-1914) | KI-1910, KI-1911, KI-1386 |
+| kernel32:heap | 0 / exit 0 at heap.c:1655 | 9 / completes (300928 checks) | KI-1913 |
+| kernel32:fiber | 0 / pass | 0 / pass | - |
+
+## 13
+
+B3998 (KI-1899/1901/1903/1818) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3992 run2 (§11), after = 6e6720861 merged state. Logs `/home/nd/oxide/lane-scratch/B3998/run/oxide/logs` (final), `run1` (before the alias lookup). Two boots. Units not listed: unchanged or changed by other merged lanes (virtual, fiber, pipe, threadpool); kernel32:sync varies run to run (34442 / 93776 / 96138), KI-1907.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| ntdll:path | 36 / 0x24 | 0 / pass | NT name element syntax (a48a53e62), KI-1901 |
+| ntdll:directory | 144 / 0x90 | 12 / 0x0c | search snapshot, 8.3 aliases, records, reparse tags (1c038a77c); rest KI-1932 |
+| ntdll:file | 578 / 0xff | 384 / 0xff | read/write offsets and reporting (e288606fe); rest KI-1933 |
+| ntdll:om | 109 / 0x6d | 105 / 0x69 | KI-1899 no-file-info fixed; `nul` share KI-1931 |
+| kernel32:directory | 10 | 0 / pass | 1c038a77c |
+| kernel32:path | 6 / 0x0b | 0 / pass | 8.3 aliases + alias lookup (6e6720861); run1 without lookup: 13 |
+| kernel32:change | 1 | 0 / pass | |
+
+## 14
+
+B4001 (KI-1907, KI-1914) before/after: `make winetest-x86` WINETEST_MODULES=ntdll,kernel32, 2026-12-06; before = B3998 run (§13 second table; kernel32:virtual and ntdll:virtual before = B3995 final, §13 first table), after = 06afa5224 (run1 = 03e16d34f, cross-process resolver only). Logs `/home/nd/oxide/lane-scratch/B4001/run/oxide/logs` (final), `run1` beside it. Two boots. Units not listed: unchanged; kernel32:change 0 -> 2 (change.c:81 missed notification) and ntdll:threadpool 8 -> 12 (timing waits; 14 in the B3995 run) are not attributed to this lane.
+
+| Unit | Before failed / exit | After failed / exit | Fix / row |
+|---|---|---|---|
+| kernel32:sync | 59186-96138 / 0xff | 3 / 0x03 | remote allocate/free in apc_deadlock (03e16d34f); rest KI-1938 |
+| kernel32:virtual | 1569 / crash after 4833 | 1514 / crash after 4833 | virtual.c:100-357 (VirtualAllocEx/FreeEx/ProtectEx/QueryEx, Read/WriteProcessMemory on a child) all pass; 161-238 needed 06afa5224 (moved-byte count, protection operation bits) |
+| ntdll:virtual | 739 / crash after 2831 | 741 / runs to completion (exit 0) | cross-process checks reached; remaining failures are stack commit, zero_bits placement, MemoryRegionInformation |
+| kernel32:process | 112 / timeout | 106 / timeout | |
+
+## 15
+
+B4004 (KI-1889, KI-1891, KI-1894) before/after: `make winetest-x86` WINETEST_MODULES=advapi32,ole32,oleaut32,rpcrt4, WINETEST_REPORT_SUCCESS=advapi32:crypt,advapi32:service,ole32:compobj, 2026-12-06, baseline reused from B3989 run2. Before = branch base 217166096 (deadline floor 30 s; registry, compobj, storage32, olefont, olepicture hit that budget while another lane booted). After = 985b67cfa+fe89c11ae (deadline floor 120 s). Totals: before 30/42 pass, after 32/42 (baseline 41/42). Logs `/home/nd/oxide/lane-scratch/B4004/{before,after}`.
+
+| Unit | Before | After | Fix / row |
+|---|---|---|---|
+| advapi32:crypt | crash after crypt.c:156 (AV probe inside __TRY ended the process) | pass, 0 failures | exception frame may span adjacent writable stack VMAs (985b67cfa); KI-1889 fixed |
+| advapi32:service | pass (749 checks, 0 failures) | pass | already fixed before this lane; KI-1889 fixed |
+| advapi32:registry | timeout (budget) | fail: 1605/1629 (same as B3989), 4540-4551 | KI-1891: hive loads, reply lost to a signal-interrupted exchange |
+| ole32:compobj | timeout (budget; B3989 crashed after 3228) | crash after 4306; 3225-3228 pass | MWMO_WAITALL/ALERTABLE (353db4837); 3059 fixed after the boot (dbec281d1, hosted only); rest KI-1894 |
+| rpcrt4:cstub | crash (1353 CALLPENDING, 1394 0x800706be) | pass | follows the message-wait fix (server's CoWaitForMultipleHandles) |
+| ole32:storage32 | timeout (budget) | pass | budget only |
+| oleaut32:olefont | timeout (budget) | fail 14 | KI-1946 |
+| oleaut32:olepicture | timeout (budget) | crash after 741 | KI-1946 |
+| rpcrt4:rpc / server | fail / crash: RpcServerUseProtseqEp(ncacn_ip_tcp) 1720 | unchanged | KI-1943 (no AFD socket server) |
+| ole32:ole2 / clipboard / usrmarshal | fail (EMF) | unchanged | KI-1945 |
+
+Verification boot (B4004 3rd boot, ee5ad3e32 = with dbec281d1): WINETEST_UNITS=ole32:compobj,user32:msg,user32:input,user32:win vs B3996 after-run. compobj 3059 passes (6 failed checks remain, crash after 4306). user32:msg 582 → 575 failed (timeout in both, same last line 12900); user32:win 47 → 47; user32:input 1302 → 1313 (new: 6365-6432 cursor positions (0,0), 4338/4501/4514/5993/6005). Notepad acceptance: A1-A3, R1, R2 PASS; R3 FAIL (About-vacated area not repainted). dbec281d1 reverted (9ffb22fc6); KI-1894. Logs `/home/nd/oxide/lane-scratch/B4004/{verify,notepad}`.
+
+## F1689 Windows socket server (KI-1943), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, kernel a517dd99b + 2a02e3ac1 (conntrack RST fix). Baseline = same Wine 11.16 build on host. The first boot (a517dd99b alone) panicked in conntrack before any unit ran (KI-1960, fixed); figures are from the second. Logs `/home/nd/oxide/lane-scratch/F1689/after2`.
+
+| unit | before (B4004, no socket server) | after | baseline | note |
+|---|---|---|---|---|
+| rpcrt4:rpc | fail, 3 failed checks (1720 at rpc.c:242/1015/1046) | pass, 0 failed (16501 checks) | pass | ncacn_ip_tcp endpoint now created |
+| rpcrt4:server | crash (server.c:2308 1720) | crash: children pass (169, 12 checks, 0 failed); one child raises 1722 at server.c:2828, parent times out (server.c:1335) | pass | KI-1964 |
+| ws2_32:protocol | not measured | pass, 0 failed (8131 checks) | pass | |
+| ws2_32:afd | not measured (every AFD ioctl failed) | crash, 23 failed checks | pass | KI-1961 (sub-name open), KI-1962 |
+| ws2_32:sock | not measured (socket() failed) | timeout, 160 failed checks | pass | KI-1962, KI-1963 (re-bind EADDRINUSE loop to the deadline) |
+| rpcrt4 cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
+
+## B4012 Windows socket follow-ups (KI-1961..1964), 2026-12-07
+
+Same knobs as F1689; baseline reused from F1689 after2. Boot 1 `after1` = 790302b01 + 9732ebe57 (KI-1961, KI-1962); boot 2 `after2b` = + 3cf8066bc (KI-1968 handoff). Logs `/home/nd/oxide/lane-scratch/B4012/after1`, `/home/nd/oxide/lane-scratch/B4012/after2b`.
+
+| unit | F1689 | after1 | after2b | baseline | note |
+|---|---|---|---|---|---|
+| ws2_32:afd | crash, 23 failed | timeout, 90 failed | crash (0xc0000005 after afd.c:1784), 50 failed, 8 s | pass | afd.c:136/142/219 sub-name opens pass (KI-1961); afd.c:280/325/364 pass (KI-1968); rest KI-1966 |
+| ws2_32:sock | timeout, 160 failed | timeout, 30 failed | timeout, 30 failed | pass | sock.c:1083 x128 gone (KI-1962); do_test 0 short stream (KI-1965) then port held (KI-1963); sock.c:2608 KI-1967 |
+| rpcrt4:server | crash (1722 at server.c:2828) | crash, unchanged | crash, unchanged | pass | KI-1964 |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |
+
+## B4014 Windows socket stream loss and AFD follow-ups (KI-1965, KI-1966, KI-1964), 2026-12-07
+
+Same knobs as B4012, WINETEST_MODULES=ws2_32,rpcrt4; before = B4012 after2b. Boot 1 `after1` = 1b8a1ad31 (FIN behind unsent tail) + 7fc7dd85d (poll issue scan state flags) + b1a97c46f (NtCancelIoFile reaches sockets); boot 2 `after2` = + ee18a5bd0 (normal read steps over out-of-line urgent byte) + 745615c48 (CLOSE-WAIT processes ACKs) + 8095a5cbb (held poll completes on first entry), with WINETEST_REPORT_SUCCESS=rpcrt4:server. Logs `/home/nd/oxide/lane-scratch/B4014/after1`, `/home/nd/oxide/lane-scratch/B4014/after2`.
+
+| unit | B4012 after2b | after1 | after2 | baseline | note |
+|---|---|---|---|---|---|
+| ws2_32:afd | crash (0xc0000005 after afd.c:1784), 50 failed | fail, 49 failed, runs to end (1325 checks) | fail, 34 failed, runs to end | pass | crash gone; 385/444/871/944/1041-1287/1607-1616/1775-1784 pass; rest KI-1966 |
+| ws2_32:sock | timeout, 30 failed | timeout, 10 failed | timeout, 12 failed | pass | sock.c:498/501 short stream gone (KI-1965 fixed); after1 still held the port after sock.c:1169; after2 runs on to oob/mixed tests (577/853), one do_test 0..2 still times out (KI-1973); 1596/1712/2608 unchanged |
+| rpcrt4:server | crash (1722 at server.c:2828) | timeout | timeout | pass | tcp_basic child now fails its first connect (1722) and the parent hangs; not attributed (KI-1964) |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |
+
+## B4015 TCP close states (KI-1971, KI-1973, KI-1964), 2026-12-07
+
+Same knobs as B4014 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused), WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server; before = B4014 after2. Boot 1 `run1` = a2dcb4331 (close-side state machine, RFC 5961 resets, orphan close, tcp_poll readiness); boot 2 `run2` = + 5288bd238 (reset for segments reaching no socket, KI-1982). Logs `/home/nd/oxide/lane-scratch/B4015/run1`, `/home/nd/oxide/lane-scratch/B4015/run2`.
+
+| unit | B4014 after2 | run1 | run2 | baseline | note |
+|---|---|---|---|---|---|
+| ws2_32:afd | fail, 34 failed | fail, 25 failed | fail, 25 failed | pass | afd.c:1416-1421 (close_with_rst reaches the peer as AFD_POLL_RESET) and 2067-2096 now pass; rest KI-1966 |
+| ws2_32:sock | timeout, 12 failed (hung at sock.c:1169) | timeout at sock.c:8991 | timeout at sock.c:9037 | pass | all do_test waits at sock.c:1169 pass (KI-1973 fixed); run1 hung on connects to a closed port (KI-1982, fixed run2); run2 stops at reconnect-after-refusal EALREADY (KI-1984), 8988 KI-1985; 788 failed lines in newly reached sections (KI-1986) |
+| rpcrt4:server | timeout | crash (exit 0x6be in test_reconnect; tcp_basic child past the 1335 wait) | pass (2226 checks, 0 failed) | pass | tcp_basic child still traces Exception 1722 (KI-1964, open: no IPv4 listener on the port) |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | pass | |
+
+## B4016 NT thread/process hangs (KI-1883, KI-1884, KI-1885, KI-1902), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:process,debugger,sync + ntdll:thread,sync,exception, WINETEST_REPORT_SUCCESS on process/debugger/thread. Before = B4001 final (§14). Boot 1 `run1` = 065f7ae4a (completion-port last close signals the port) + 5ba8a6201 (NtSuspendProcess per thread, freeze bypass) + 0d8ed001f (never-run thread context = startup record) + 0ae265237 (fatal signal starts a never-run suspended child) + 6c87af42c (exit-process debug event from the last exiting member), standard deadlines; boot 2 `run2` = + df94ae781 (freeze bypass through the native thread factory), deadline floor and ceiling 180 s. Not boot-verified: 7367fa31f (factory threads take TEB loader flags; thread.c:448-452). Logs `/home/nd/oxide/lane-scratch/B4016/run1`, `/home/nd/oxide/lane-scratch/B4016/run2`.
+
+| unit | B4001 | run1 | run2 (180 s) | baseline | note |
+|---|---|---|---|---|---|
+| ntdll:sync | timeout, 0 failed | completes, 1 failed (857) | completes, 0 failed | pass | KI-1902 fixed: test_completion_port_scheduling waited on a port whose last handle closed; 857 one-off child wait (KI-1990) |
+| ntdll:thread | timeout, 0 failed | timeout after thread.c:305 | completes, 15 failed | pass | KI-1885 fixed: test_thread_bypass_process_freeze froze itself; left 329-354 NtAllocateReserveObject/NtQueueApcThreadEx unpublished (KI-1988), 369 (KI-0839), 448-452 skip-thread-attach on factory threads (7367fa31f, unverified) |
+| kernel32:process | timeout, 106 failed | timeout, 45 children | timeout, 45 children, 139 failed | pass | stops after pseudoconsole_cui[0] at both deadlines: ClosePseudoConsole wait (KI-1987); SuspendProcessState/NewThread never reached (KI-1884 open, fixes unverified) |
+| kernel32:debugger | timeout, 0 failed | timeout at 757 | timeout, 29 failed | pass | crash_and_winedbg and crash_and_debug: the AeDebug debugger child never releases the crashing child, even without attach (KI-1883 open) |
+| kernel32:sync | ran to end, 3 failed | 3 failed | 3 failed | 2 failed | unchanged |
+| ntdll:exception | 11 failed lines, exit 0 | exit 0 | exit 0 | exit 5 | unchanged; 3204-3207 debug registers (KI-1989) |
+
+## B4019 TCP connect semantics (KI-1984, KI-1985, KI-1980, KI-1964, KI-1986), 2026-12-07
+
+Same knobs as B4015 (WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused from B4015 run2, WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server); before = B4015 run2. Boot `run1` = 689f8b49e (socket-level connect state, UDP6 connect source, queued AFD connect left to the pump, SYN-SENT close silent); boot `run2` = + 4efd790aa (queued connect hands off pending) faulted in the kernel before any unit ran (#DF in context switch, KI-2000). Logs `/home/nd/oxide/lane-scratch/B4019/run1`, `/home/nd/oxide/lane-scratch/B4019/run2`.
+
+| unit | B4015 run2 | run1 | baseline | note |
+|---|---|---|---|---|
+| ws2_32:sock | timeout at sock.c:9037, 788 failed | timeout at sock.c:13588, 810 failed | pass | 9037 (KI-1984), 8865/8988 (KI-1985) pass; 8892 still sync (race closed by 4efd790aa, not booted); newly reached 10994-13588 (KI-1997); clusters filed KI-1991..1996; one do_test wait at 1169 (KI-1998) |
+| ws2_32:afd | fail, 25 failed | fail, 32 failed | pass | not triaged here (KI-1966) |
+| rpcrt4:server | pass (tcp_basic child Exception 1722) | crash, exit 0x6be after server.c:2591 | pass | tcp_basic child passes 168 checks (KI-1964 fixed); later crash KI-1999 |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
+
+## B4021 NT conpty/debugger/context (KI-1883, KI-1884, KI-1987, KI-1988, KI-1989), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:process,debugger,console + ntdll:thread,exception, WINETEST_REPORT_SUCCESS on process/debugger/thread; every unit now leaves `<unit>.snap` (per-task state, park site, syscall, stack) when it nears its deadline. Before = B4016 run2. `run1` = 8a5cf68f2 (APC reserve objects) + aa3473e76 (debug registers, EFlags), standard deadlines; `run2` = + 2ad47cffb (native termination ends killable waits) + a1234166e (reverted after this run), deadline floor and ceiling 180 s. Logs `/home/nd/oxide/lane-scratch/B4021/run1`, `/home/nd/oxide/lane-scratch/B4021/run2`.
+
+| unit | B4016 run2 | run1 | run2 (180 s) | baseline | note |
+|---|---|---|---|---|---|
+| ntdll:thread | 15 failed | 1 failed | 1 failed | pass | KI-1988/KI-0839 fixed (329-369); 451 left (7367fa31f area) |
+| ntdll:exception | 11 failed lines, exit 0 | 0 failed | 0 failed | exit 5 | KI-1989 fixed: debug registers kept, hw breakpoint + single-step test 3403 passes |
+| kernel32:process | timeout after pseudoconsole_cui[0] | timeout (47 s deadline) at pseudoconsole_cui[0] | timeout at 4157, 169 failed | pass | KI-1987 fixed: 30 pseudoconsole contexts run; now hangs in test_SuspendProcessState (KI-1884: suspended main thread context is not its start record) |
+| kernel32:debugger | timeout at 757 | timeout | timeout, 29 failed | pass | KI-1883 open: winedbg waits in the remote break-in creation; crashing child parked at the suspend checkpoint |
+| kernel32:console | not run | 3 failed | 3 failed | pass | unchanged (6230: no console handle under the runner) |
+
+## B4024 desktop window record + DC_ATTR ownership (KI-1922, KI-1924), 2026-12-07
+
+`make winetest-x86`, before = B3996 after-run. Boot 1 (`run`, 03130f45d, no desktop-process launch): WINETEST_MODULES=user32,gdi32 units clipboard/win/monitor/mapping/dc/clipping — gdi32 module never ran (9p `units.tsv` read EIO in the guest). Boot 2 (`run2`, same kernel): gdi32 mapping/dc/clipping. Both boots ran without the desktop process, which retired the display after wineboot (GetDC(0)/CreateDC DISPLAY NULL); b8926c9bd restores the launch, unbooted (KI-2013). Logs `/home/nd/oxide/lane-scratch/B4024/{run,run2}`.
+
+| Unit | Before failed / exit | After failed / exit | Note |
+|---|---|---|---|
+| user32:clipboard | 132 / 0x84 | 42 / 0x2a | no error-1400 left (KI-1924); rest KI-2005 |
+| user32:win | 47 / assert win.c:2613 | 83 / timeout | runs past the MDI assert (desktop parent accepted); no new failure before 2613; 5056 passes |
+| user32:monitor | 88 lines / 0x6c | 88 lines / 0x6c | unchanged |
+| gdi32:mapping | 70 / 0x46 | 175 / 0xaf | SetMapMode/SetLayout pass (113-128, 278); 394-714 on GetDC(0) NULL without the desktop process (KI-2013) |
+| gdi32:dc | 1097 / 0xff | 161 / 0xa2 | not comparable: CreateDC("DISPLAY") NULL at dc.c:44 (KI-2013) |
+| gdi32:clipping | 6 / 0x08 | 23 / 0x19 | clipping.c:36 CreateWindow(parent desktop) passes; 287+ GetDC(NULL) NULL (KI-2013) |
+
+Verification boot 3 (`run3`, 11e65b538 = with the restored desktop-process launch), WINETEST_MODULES=gdi32,user32 units mapping/dc/clipping/clipboard/win: halted at 10.46 s on an unhandled #DE (vector 0) right after the first user32 init following wineboot, before any unit ran (KI-2014); the dump is cut at `[FAULT] vec=00` because the harness kills on the token (KI-2015). KI-2013 stays open. Log `/home/nd/oxide/lane-scratch/B4024/run3/boot/uart.log`.
+
+Verification boot 4 (`run4`, 90604ca9c = harness drains the fault dump, desktop record per-monitor aware): halted at 7.6 s on a kernel task-stack overflow (#DF, guard page hit, repeated KAlloc::alloc frames x11) right after explorer initialised user32, before any unit ran. The boot-3 "vec=00" was the harness cutting the dump (KI-2015, fixed); the fault is KI-2014. No unit results; KI-2013 open. Log `/home/nd/oxide/lane-scratch/B4024/run4/boot/uart.log`.
+
+Verification boot 5 (`run5`, 7ab243139 = resolve_for_current frame 5120 B -> 160 B; nt-desktop-launch chain 17112 B -> 12152 B): boots clean, no fault, all units ran. Same results as run2: clipboard 51 / 0x2a (before 141), win 83 / timeout (before 47 / assert at 2613), mapping 175 / 0xaf (before 70), dc 161 / 0xa2 (before 1097; CreateDC DISPLAY NULL at dc.c:44), clipping 23 / 0x19 (before 6; GetDC(NULL) NULL at 287). Display DCs remain KI-2013. Log `/home/nd/oxide/lane-scratch/B4024/run5/boot/uart.log`.
+
+Discriminating boot of origin/main 108f794bb (`main-run`, detached worktree), gdi32:dc + gdi32:mapping: dc 165 / 0xa6 (CreateDC DISPLAY NULL at dc.c:44), mapping 176 / 0xb0 (GetDC(0) NULL from 394). The display-DC failure is pre-existing on main (KI-2013), not a B4024 regression. Log `/home/nd/oxide/lane-scratch/B4024/main-run/boot/uart.log`.
+## B4026 NT suspended main thread / debugger remote creation (KI-1884, KI-1883), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:process,kernel32:debugger,ntdll:thread,ntdll:exception, WINETEST_REPORT_SUCCESS on process/debugger/thread, deadline floor and ceiling 180 s, baseline reused from B4021 run2. Before = B4021 run2. `run1` = 3b4e15cfe (native start and system work are held by no NT suspension; the initial thread enters the runtime thunk through the kernel `START` op; NtCreateUserProcess and factory creation complete at the child's start entry; remote creation runs on an NT thread). One boot. Logs `/home/nd/oxide/lane-scratch/B4026/run1`.
+
+| unit | B4021 run2 | run1 | baseline | note |
+|---|---|---|---|---|
+| kernel32:process | timeout at 4157, 169 failed | completes in 32 s, 152 failed | pass | KI-1884 fixed: suspended main thread context is its startup record (4039-4135 pass), resumed child connects the pipe; newly reached 4157-end; left PEB/TEB pre-loader fields KI-2006, 1287/4784/4934/4954 not triaged |
+| kernel32:debugger | timeout at 757, 37 passes | timeout after 1749, 746 passes | pass | KI-1883 hang fixed (winedbg remote break-in completes); open: 1457 event pid (KI-1883), AeDebug test-exe debugger never runs (KI-2008), single step after breakpoint (KI-2007) |
+| ntdll:thread | 1 failed | 1 failed | pass | unchanged (451) |
+| ntdll:exception | 0 failed | 0 failed | exit 5 | unchanged |
+
+## B4025 remote mlock owner, killable registry calls (KI-1934, KI-1891), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll,advapi32, WINETEST_UNITS=kernel32:virtual,ntdll:virtual,advapi32:registry,kernel32:process, standard deadlines. Kernel = db33fb0c2 (one mlock owner for any mm; remote NtLock/UnlockVirtualMemory admitted) + 08c3e805f (registry gate and reply reads killable) on origin/main 8669ee70c. Before = B4001 (virtual units), B4004 (registry), B4016 run2 (process). Boot `run1` hung system-wide before any unit finished (KI-2009); boot `run2` (same image) ran every unit. Logs `/home/nd/oxide/lane-scratch/B4025/run1`, `/home/nd/oxide/lane-scratch/B4025/run2`.
+
+| unit | before | run2 | baseline | note |
+|---|---|---|---|---|
+| advapi32:registry | fail: 1605/1629, 4540-4551 | timeout at 31 s (deadline 30 s) after registry.c:4516, 18 failed (3190-3253 WOW64 views) | fail | KI-1891 fixed: 1605/1629 pass, no `[WINDOWS-NT-REG-HIVE] unsuccessful reply`; cut before Perflib by the 30 s deadline (KI-2012) |
+| kernel32:virtual | 1514 / crash after 4833 | 1513 / exit 0xc0000005 after 4650 | pass | VirtualLock/VirtualUnlock 2653-2824 pass; remote lock not exercised by any unit (hosted only) |
+| ntdll:virtual | 741 / exit 0 | 741 / exit 0 | pass | unchanged |
+| kernel32:process | timeout, 139 failed | timeout, 92 failed | pass | not triaged here |
+
+B4025 follow-up boots after merging main 2e177df60 + ed2b464fc (hung-task report names the rwsem owner): run3/run4 invalid (stale rootfs, every unit "native factory registration failed", KI-2020); run5 (WINETEST_REBUILD_ROOTFS=1) and run6 clean, no hung task. Logs `/home/nd/oxide/lane-scratch/B4025/run{5,6}`, uart copies `run{1..6}-uart.log`. Boots with B4025: 3 clean of 4 valid (run1 hung, KI-2009).
+
+| unit | run5 | run6 | note |
+|---|---|---|---|
+| advapi32:registry | timeout at 31 s, 18 failed | exit 22 at 24 s, 22 failed, 7345 tests | 1605/1629 pass in both; completing within the 30 s deadline is timing (KI-2012) |
+| kernel32:virtual | 1514 / exit 0xc0000005 | 1513 / exit 0xc0000005 | as run2 |
+| ntdll:virtual | 741 / exit 0 | 741 / exit 0 | unchanged |
+| kernel32:process | timeout, 66 failed | timeout, 116 failed | not triaged here |
+## B4028 display DCs NULL in winetest (KI-2013), 2026-12-07
+
+`make winetest-x86` WINETEST_UNITS=gdi32:dc,gdi32:mapping,gdi32:clipping,user32:monitor, baseline reused. Cause: harness order, not a kernel regression. Before (`before`, 3344aed5f): `[WINDOWS-DISPLAY] bind` at 58.0 s, gdi32 units ran 47.8-55 s, so no connection served their desktop. B3996 passed dc.c:44 only because dc ran 14 s into a 14-unit gdi32 module. After (`after`, 9f97e7d4a): windows-desktop is `Type=notify` (ready = bound), guest waits for the unit active; bind 55.3 s, first unit 57.8 s. No-display behaviour itself: KI-2019. Logs `/home/nd/oxide/lane-scratch/B4028/{before,after}`.
+
+| Unit | Before failed | After failed | Note |
+|---|---|---|---|
+| gdi32:dc | 162 | 91 | dc.c:44 CreateDC("DISPLAY") passes; first failures dc.c:48 colours (as B3996) |
+| gdi32:mapping | 175 | 8 | GetDC(0) passes (394-714); left 320-328 clip box |
+| gdi32:clipping | 25 | 5 | GetDC(NULL) passes; left 259 ExtCreateRegion, 137, 383 |
+| user32:monitor | 128 | 108 | first failure monitor.c:153 DeviceKey |
+
+## B4031 AFD connected-UDP select, complete-async completion (KI-1991, KI-1994; KI-1992, KI-1999 narrowed), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=ws2_32,rpcrt4, unit timeout 300 s, deadline floor 120 s, baseline reused from B4019 run1, WINETEST_REPORT_SUCCESS=ws2_32:sock,rpcrt4:server. Before = B4019 run1. `run1` = 023d443b6 (poll issue scan polls each entry's own interest through the pump's poll-event owner; complete-async delivers error statuses through the completion path). One boot. Logs `/home/nd/oxide/lane-scratch/B4031/run1`.
+
+| unit | B4019 run1 | run1 | baseline | note |
+|---|---|---|---|---|
+| ws2_32:sock | timeout at 13588, 810 failed | timeout at 13588, 212 failed | pass | KI-1991 fixed (3179/3302, 512 lines); KI-1994 fixed (6056-6085, 6284-6314); also gone: 1169, 8892, 11564-11668; no new failing line; is_message=1 set unchanged: message select arrives with no window (KI-1992 narrowed to message-only window creation) |
+| ws2_32:afd | fail, 26 failed lines | fail, 18 failed lines | pass | 914-923 and 1424 now pass; no new failing line |
+| rpcrt4:server | crash 0x6be after 2591 | same | pass | KI-1999: ncacn_np call fails in test_reconnect's 32-thread phase; named pipes, not AFD |
+| ws2_32:protocol, rpcrt4 rpc/cstub/generated/ndr_marshall/rpc_async | pass | pass | pass | |
+
+## B4035 named pipes under RPC load (KI-1999 narrowed, KI-1915 fixed, KI-2024 filed), 2026-12-07
+
+`make winetest-x86`, unit timeout 300 s, deadline floor 120 s, WINETEST_REPORT_SUCCESS=rpcrt4:server, WINETEST_WINEDEBUG=+pid,warn+rpc (new knob). Before = B4031 run1 (rpcrt4), B3992 run2 (pipe units). `run1` = f59ba2423 (no kernel change; rpcrt4:server only); `run2` = c63283ee4 (no kernel change; four units). Not boot-verified: f0f139970 (KI-2024). Logs `/home/nd/oxide/lane-scratch/B4035/run1`, `/home/nd/oxide/lane-scratch/B4035/run2`. Two boots.
+
+| unit | before | run1 | run2 | baseline | note |
+|---|---|---|---|---|---|
+| rpcrt4:server | crash 0x6be after 2591 | pass (2271 checks) | crash 0x6be after 2591 | pass | KI-1999 intermittent (3/5 crash); run2 client response-header read fails with an error status, server sees no failure |
+| rpcrt4:rpc | pass | — | pass | pass | |
+| kernel32:pipe | 12 failed (2874 x4, 3131 x6, 3468, 3483) | — | pass (38455 checks) | pass | KI-1915 fixed by 9e7edf3dd |
+| ntdll:pipe | 7 failed (1688-1702, 2810) | — | 6 failed (515, 519, 1824, 1827 + 2) | pass | old lines pass; new lines are KI-2024 (own APC ends sync wait as STATUS_USER_APC), fixed unverified in f0f139970 |
+
+## B4034 message-only windows (KI-1992, KI-1297), 2026-12-07
+
+`tools/winetest/run.py`, unit timeout 300 s, deadline floor 120 s, kernel 6092c0e21. Boot `run1`: WINETEST_UNITS=ws2_32:sock,user32:clipboard,user32:win,user32:msg — sock and clipboard used the 1040 s budget, win/msg not run. Boot `run2`: user32:win,user32:msg — runner wedged at 0/2 after msg activity stopped at 83 s, no logs written back (KI-2030). Logs `/home/nd/oxide/lane-scratch/B4034/run1`, `/home/nd/oxide/lane-scratch/B4034/run2`.
+
+| Unit | Before (B4031 run1 / B4024 run5) | After | Note |
+|---|---|---|---|
+| ws2_32:sock | timeout at 13588, 212 failed | crash 0xc0000005 after 11459, 103 failed | is_message=1 set 6601-7488 (~130 lines) passes: CreateWindow("Message", HWND_MESSAGE) finds its class at user32 init (KI-1992 fixed); left 7331/7351 OOB-as-FD_READ (KI-2027); new 11455-11459 completion-port abort timeout + NULL deref crash, not attributed (KI-2028) |
+| user32:clipboard | 42 / 0x2a | 42 / 0x2a | identical failing-line set |
+| user32:win | 83 / timeout (test_mdi, before test_hwnd_message) | not measured | KI-2030 |
+| user32:msg | 575 / timeout | not measured | KI-2030 |
+
+KI-2030 attribution: boot `run3` (branch on a quiet box, UNIT_TIMEOUT 600, budget 1640 s) and boot `main-ab` (3ac9f98cc, the same main without this change, same settings) both stall the same way: user32:msg activity stops at ~81-83 s, then RCU grace periods never complete, so no unit log is written back and user32:win never starts. The wedge is on main, not caused by the message-only change. Logs `/home/nd/oxide/lane-scratch/B4034/run3`, `/home/nd/oxide/lane-scratch/B4034/main-ab`.
+
+## B4030 NT single step, AeDebug, pre-loader PEB (KI-2007, KI-2008, KI-2006), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=kernel32:debugger,kernel32:process,ntdll:exception,ntdll:thread, REPORT_SUCCESS on process/debugger/thread, deadline floor and ceiling 180 s, baseline reused from B4026 run1. `run1` = 2c3886dbd. One boot. Logs `/home/nd/oxide/lane-scratch/B4030/run1`.
+
+| unit | B4026 run1 | run1 | note |
+|---|---|---|---|
+| kernel32:debugger | timeout after 1749 | not reported | reached its 180 s deadline, then the guest `pkill` blocked on an mm rwsem with kernel32_test.exe and an NT child (KI-2033, KI-2009 signature); log never copied |
+| kernel32:process | 152 failed | not run | same wedge |
+| ntdll:exception | exit 5, 1-line log | crash, 21 failed | runs further: Dr6 ffff0ff0 (KI-2035), int 0x2d becomes AV (KI-2034) |
+| ntdll:thread | 1 failed (451) | 1 failed (451) | unchanged |
+
+Harness: `progress 0/4` is by design (the counter prints only at multiples of 10). Fixes KI-2006/2007/2008 are hosted-verified only.
+
+`run2` = 439775511 (run1 tree + origin/main incl. ed2b464fc hung-task holder report), units kernel32:debugger,kernel32:process,ntdll:exception. One boot, no wedge (zero hung-task reports; KI-2033 did not recur). Logs `/home/nd/oxide/lane-scratch/B4030/run2`.
+
+| unit | B4026 run1 | run2 | note |
+|---|---|---|---|
+| kernel32:debugger | timeout after 1749, 746 passes | completes in 91 s, 1790 passed, 189 failed | KI-2007 fixed: 1719-1729 single steps pass; KI-2008 fixed: AeDebug test-exe debugger runs (718/722 pass in every mode); new frontier KI-2037 (1741, 1980-2184, 559, 691) |
+| kernel32:process | 152 failed | 145 failed | KI-2006 fixed: 4103-4149 pass; left console/std-handle 1644-1724 (KI-1881), 3400-3443, 1287 |
+| ntdll:exception | exit 5, 1-line log | crash at int 0x2d | KI-2034, KI-2035 |
+
+## B4044 NT #GP decode, CONTEXT Dr6/segments, null LDT (KI-2034, KI-2035, KI-2037 narrowed), 2026-12-07
+
+`make winetest-x86` WINETEST_MODULES=kernel32,ntdll, WINETEST_UNITS=ntdll:exception,kernel32:debugger,kernel32:process,ntdll:thread, REPORT_SUCCESS on debugger/exception, deadline floor and ceiling 180 s, baseline reused from B4030 run2. Logs `/home/nd/oxide/lane-scratch/B4044/run{1,2}`.
+
+`run1` = 6368426d3: kernel halt in ntdll:exception prot_fault entry 16 (`mov $0xbeef,%gs`): LDTR was the CPU reset image (base 0), the descriptor read faulted as supervisor (KI-2051). Fixed c79ed315f. `run2` = c79ed315f, no kernel fault.
+
+| unit | B4030 run2 | B4044 run2 | note |
+|---|---|---|---|
+| ntdll:exception | crash at int 0x2d, 20 failed | crash at prot_fault entry 36, 17 failed | KI-2034 fixed (9572-9593 pass, prot_fault int 0x2c/0x2d/privileged/LDT-selector entries 0-35 pass); KI-2035 fixed (3442-3470 segments, 9338/9420 Dr6 pass); left Wow64 9443-9537, FP codes 3512-3516/2697/2576 (KI-2050), GS-base crash at entry 36 (KI-2049, fix f7e68a753 not boot-verified) |
+| kernel32:debugger | 189 failed, completes | timeout, 8 failed | 1741-1744, 1796, 1980-2184 cascade gone (stray int 0x2d thread); 1748 CreateRemoteThread 87 after uncontinued EXIT_THREAD (KI-2046); 1962 NO_MEMORY leaves 19 workers, 2006 loops to deadline (KI-2047); 691 (KI-2048); 559 passes |
+| kernel32:process | 145 failed | 151 failed | not in scope; same console/std-handle families |
+| ntdll:thread | 1 failed (451) | 1 failed (451) | unchanged |
+
+## B4047 COM/OLE conformance: message wait arrivals, EMF DC, large fonts (KI-1894, KI-1945, KI-1946), 2026-12-07
+
+`tools/winetest/run.py` deadline floor 120 s, kernel 0cc39e628 (39b638894 arrival-only msg wait + hardware changed bits; 775670cc1 EMF DC published with DC attributes; 0cc39e628 native text heights to 32767). `run1`: every ole32 (14) and oleaut32 (10) unit + user32:input, user32:msg, gdi32:metafile, 4 modules parallel. `run2`: ole32:dragdrop, ole32:clipboard, user32:input with WINETEST_PARALLEL=1 (attribution). Before = B4004 after-run (ole32/oleaut32), B3996 after-run (user32:input, gdi32:metafile), B4004 verify (user32:msg). Logs `/home/nd/oxide/lane-scratch/B4047/{run1,run2}`.
+
+| unit | before | after | note |
+|---|---|---|---|
+| ole32:compobj | crash after 4306, 9 failed | pass, 0 failed (1228 checks) | KI-1894 fixed: 3059 and the implicit-MTA cascade (4350/4391/4413/4432/4306) pass |
+| ole32:usrmarshal | 5 failed (EMF 12 bytes) | pass | KI-1945 fixed |
+| ole32:ole2 | 13 failed (TYMED_ENHMF 0x8007000e) | pass | KI-1945 |
+| ole32:clipboard | 6 failed | 2 failed | 912/1478/1705/1707 (EMF) pass; 1116/1134 WM_DRAWCLIPBOARD remain (KI-2005 family) |
+| ole32:dragdrop | 0 failed | run1 91 failed, run2 0 failed | run1 = cursor contention with parallel user32:input (KI-2059), not the kernel |
+| ole32 other 9 units | pass | pass | unchanged |
+| oleaut32:olefont | 14 failed | 2 failed | KI-1946: size checks pass; 1211/1216 face substitution (KI-2057) |
+| oleaut32:olepicture | crash after 741, 7 failed | 2 failed, completes | EMF picture/save pass; 741/991 IDI_APPLICATION icon (KI-2056) |
+| oleaut32 other 8 units | pass | pass | unchanged |
+| gdi32:metafile | 291 failed | 140 failed | CreateEnhMetaFile works; EMF DC drawing ops remain (KI-2058) |
+| user32:input | 1302 (B3996), 1313 (B4004 verify, wait change without changed bits) | run1 1278, run2 1300 | run2 vs B3996: no new failing line, 1879/1895 now pass; B4004-verify 6365-6432 (0,0) not reproduced |
+| user32:msg | 575 / timeout | 526 / timeout | no regression |
+
+## B4054 comctl32 conformance (KI-1350 fixed, KI-1927 fixed, KI-2078..KI-2090 filed), 2026-12-07
+
+`tools/winetest/run.py` WINETEST_MODULES=comctl32,user32, units = all 29 comctl32 + user32:class, WINETEST_PROBES=nonvolatile,sxs_temp. Stock Wine baseline: 30/30 pass. Raw: /home/nd/oxide/lane-scratch/B4054/{before,after1,after2}.
+
+| boot | kernel | outcome |
+|---|---|---|
+| 1 (before) | 2efd784eb (origin/main) | all 30 units ran |
+| 2 (after1) | 48655fb76 (B4054 fixes) | animate + both probes ran; guest wedged at 65 s (KI-2078 klog lock held across preemption) |
+| 3 (after2) | 3a90e988b (main e43cdc614 + B4054) | wedged at 5 s in cgroup charge before any unit (KI-2079) |
+
+No unit has a guest after-result except animate (0 → 0). B4054 fixes are hosted-tested only (KI-2083).
+
+| unit | before failed / exit | mechanism | state |
+|---|---|---|---|
+| comctl32:static | 3529 / timeout | loop counter (ebx) jumps to 0xFF03, loop never ends | KI-2080 open; probe finds no clobbering call |
+| user32:class | 430 / 0xff | RealGetWindowClass (~116), GetClassInfoA got W proc (14), hInstance/cbSize/small icon (~12), builtin module (~20) | fixed, unverified (KI-2083) |
+| user32:class | (same) | TEMP unwritable → manifests (~80 cascade) | KI-2081 |
+| user32:class | (same) | class identity by atom, CreateWindow drops instance (~60) | KI-2082 |
+| comctl32:listview | 70 / 0x47 | destroy without WM_SHOWWINDOW/WM_WINDOWPOSCHANGING; WinEvent hook refused | fixed, unverified |
+| comctl32:misc | 55 / timeout | builtin hInstance not zero (38); TEMP (9); hang in themed background | fixed / KI-2081 / KI-2089 |
+| comctl32:listbox | 27 / 0x1b | TEMP (LB_DIR); WinEvent hook | KI-2081 / fixed |
+| comctl32:imagelist | 16 / 0x10 | 32-bit alpha bitmap loses RGB | KI-2085 |
+| comctl32:tab | 15 / 0x0f | focus messages through DefWindowProc; WinEvent hook | KI-2087 / fixed |
+| comctl32:status, header, rebar | 11, 8, 3 | parent client rect +8 x +34 | KI-2084 |
+| comctl32:treeview, monthcal | 10, 6 | destroy hide sequence | fixed, unverified |
+| comctl32:combo | 7 | CC32SubclassInfo property; Marlett heights | KI-2088 |
+| comctl32:button | 7 | no WM_KILLFOCUS to parent (focus left on destroyed child); WinEvent hook | fixed via destroy hide, unverified |
+| comctl32:edit | 2 / timeout | context-menu loop waits on posted WM_CAPTURECHANGED | fixed, unverified (KI-2090) |
+| comctl32:syslink | 2 / 0xc0000005 | ObjectFromLresult E_FAIL then null deref | KI-2086 |
+| comctl32:dpa | 1 / 0xc0000005 | StgCreateDocfile(NULL) in TEMP fails, null deref | KI-2081 |
+| propsheet 4, datetime 3, updown 2, trackbar 1, progress 1 | small | not classified | — |
+| 8 units | 0 | animate, ipaddress, mru, pager, subclass, taskdialog, toolbar, tooltips | pass |
+
+KI-1350: guest probe shows the 6.0 activation context binds C:\windows\winsxs\amd64_microsoft.windows.common-controls_…\comctl32.dll and LoadIconWithScaleDown resolves.
+
+## B4058 account temp/profile and Gecko browser window (KI-2081, KI-2096 fixed; KI-2099..KI-2101 filed), 2026-12-07
+
+`tools/winetest/run.py` WINETEST_MODULES=mshtml,user32,comctl32, WINETEST_UNITS=mshtml:{misc,dom,htmldoc},user32:class,comctl32:{misc,dpa}, WINETEST_PROBES=sxs_temp, WINETEST_BASELINE_DLLOVERRIDES= (stock Wine runs its own Mono/Gecko). One boot, kernel 9d78f72b8. Baseline 6/6 pass. Raw: /home/nd/oxide/lane-scratch/B4058/run1.
+
+| unit | before | after | note |
+|---|---|---|---|
+| probe:sxs_temp | TEMP=C:\users\root\..., 4 failed (B4054) | 0 failed, TEMP=C:\users\oxide\AppData\Local\Temp | KI-2081: Default hive TEMP/TMP generalized to %USERPROFILE%; USERPROFILE from token user's ProfileList record |
+| comctl32:dpa | 1 / 0xc0000005 (B4054) | pass (821 checks) | KI-2081 |
+| mshtml:misc | init_browser "Could not create window", 0xc0000005 (B4056) | pass (244 checks) | KI-2096: WS_CHILD of the desktop window now a display top level |
+| mshtml:dom | 36 failed (B4056) | 4 failed, timeout 120 s | Gecko document created; KI-2100 |
+| mshtml:htmldoc | 2 failed (B4056) | 3 failed, timeout 120 s | KI-2100 |
+| user32:class | 430 / 0xff (B4054) | ~30 failed, timeout (86 s vs 30 s deadline) | TEMP/manifest cascade gone; KI-2101, KI-2082 |
+| comctl32:misc | 55 / timeout (B4054) | 0 failed, timeout (84 s) | TEMP checks pass; hang KI-2089 |
+
+## B4059 logon environment, class versioning, work area, process kill (KI-2095, KI-2099, KI-2100, KI-2101 fixed; KI-2102..KI-2106 filed), 2026-12-07
+
+`tools/winetest/run.py` WINETEST_MODULES=mshtml,user32,kernel32,userenv, WINETEST_UNITS=mshtml:{dom,htmldoc},user32:class,kernel32:environ,userenv:userenv, WINETEST_PROBES=sxs_temp, WINETEST_REPORT_SUCCESS=mshtml:dom, WINETEST_BASELINE_DLLOVERRIDES=. One boot, kernel 276a8eefa. Baseline 6/6 pass. Harness now writes `<unit>.progress` (5 s samples), per-thread signal state in snapshots, `<unit>.survivor` after a kill. Raw: /home/nd/oxide/lane-scratch/B4059/boot1.
+
+| unit | before (B4058) | after | note |
+|---|---|---|---|
+| probe:sxs_temp | APPDATA, LOCALAPPDATA unset | all set (`C:\users\oxide\AppData\{Roaming,Local}`) | KI-2099: account service hive load writes volatile `Volatile Environment` |
+| kernel32:environ | not run | pass (432) | |
+| userenv:userenv | not run | pass (190) | |
+| user32:class | ~30 failed, killed at 86 s (30 s deadline) | 83 failed, ends in 16 s | versioned/actctx failures (1535/1561/2028-2315) gone (KI-2101); test_instances reached for the first time: 75 failures KI-2103; #32770 real class KI-2102 |
+| mshtml:dom | 4 failed (availHeight/availWidth E_FAIL), timeout | 0 failed, timeout (42.2k/44.1k checks) | KI-2100 work area fixed; per-document slowdown after 20 s KI-2104 |
+| mshtml:htmldoc | 3 failed, timeout | 0 failed, timeout in "edit load" | message wait never satisfied KI-2105 |
+| unit kill | dom process survived TerminateProcess + SIGKILL into the next unit | no survivor | KI-2095: other-process termination zaps every thread |
+
+Teardown `system_powerdown` timeout (KI-2040) recurs, pre-existing on every run since B4054.
