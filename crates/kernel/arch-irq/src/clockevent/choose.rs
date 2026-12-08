@@ -1,6 +1,7 @@
-// x86 LAPIC clockevent decisions (`20§12`): which LAPIC mode the tick
-// device runs in, its rating, the calibration arithmetic, and the one-shot
-// count for a delta. Pure; the hardware loop lives in `x86`.
+// LAPIC and generic-timer clockevent decisions (`20§12`, `21§12`): which
+// LAPIC mode the tick device runs in, its rating, the calibration arithmetic,
+// and the one-shot count or deadline cycles for a delta. Pure; the hardware
+// programming lives in `x86` and the aarch64 `deadline` arm.
 
 /// Tick rate the LAPIC period is counted in (scheduler `TICK_NSEC` = 10 ms).
 pub const HZ: u32 = 100;
@@ -123,4 +124,20 @@ pub fn delta_count(delta_ns: u64, period: u32) -> u32 {
     let per_jiffy = (period / APIC_DIVISOR) as u128;
     let n = delta_ns as u128 * per_jiffy / TICK_NSEC as u128;
     n.clamp(MIN_DELTA as u128, MAX_DELTA as u128) as u32
+}
+
+/// TSC cycles per tick of the deadline device: it runs at `tsc_khz * 1000 /
+/// TSC_DIVISOR` Hz with the one-shot minimum of `MIN_DELTA` ticks.
+pub const TSC_DIVISOR: u64 = 8;
+const NS_PER_SEC: u128 = 1_000_000_000;
+
+/// Device ticks for `delta_ns` at `hz`, clamped to `[min, max]`. # C: O(1)
+pub fn ns_to_ticks(delta_ns: u64, hz: u64, min: u64, max: u64) -> u64 {
+    (delta_ns as u128 * hz as u128 / NS_PER_SEC).clamp(min as u128, max as u128) as u64
+}
+
+/// TSC cycles to add to the current TSC for a `delta_ns` deadline. # C: O(1)
+pub fn deadline_cycles(delta_ns: u64, tsc_khz: u32) -> u64 {
+    let hz = tsc_khz as u64 * (1000 / TSC_DIVISOR);
+    ns_to_ticks(delta_ns, hz, MIN_DELTA as u64, u64::MAX / TSC_DIVISOR) * TSC_DIVISOR
 }

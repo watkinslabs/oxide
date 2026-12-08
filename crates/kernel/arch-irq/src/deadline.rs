@@ -1,23 +1,28 @@
-#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-use hal::{Nanos, TimerOps};
+// Scheduler deadline → this CPU's clockevent device. x86: the LAPIC owner
+// (`clockevent`). aarch64: the generic-timer device's `set_next_event` —
+// remaining interval converted at the counter rate, added to CNTVCT.
 
+/// Arm the aarch64 virtual timer for `deadline_ns` (CLOCK_MONOTONIC).
+/// # C: O(1)
+#[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
+fn program_cntv(deadline_ns: u64) -> bool {
+    use hal::TimerOps;
+    let khz = hal_aarch64::cntfrq_khz();
+    if khz == 0 { return false; }
+    let delta = deadline_ns.saturating_sub(hal_aarch64::ArmTimerOps::monotonic_ns().0);
+    let ticks = crate::clockevent::choose::ns_to_ticks(delta, khz as u64 * 1000,
+        crate::clockevent::choose::MIN_DELTA as u64, u64::MAX);
+    // SAFETY: this CPU owns CNTV_CVAL/CTL and INTID 27 is enabled during timer bring-up.
+    unsafe { hal_aarch64::timer::set_next_event(ticks); }
+    true
+}
 
 fn program(deadline_ns: u64) -> bool {
     // The tick-device owner chose the LAPIC mode (`20§12`).
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     return crate::clockevent::program(deadline_ns);
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
-    {
-        if hal_aarch64::ArmTimerOps::freq_khz() == 0 { return false; }
-        // SAFETY: this CPU owns CNTV_CVAL/CTL and INTID 27 is enabled during timer bring-up.
-        let armed = unsafe { hal_aarch64::ArmTimerOps::set_oneshot(Nanos(deadline_ns)) };
-        if !armed {
-            // SAFETY: this PE owns its virtual timer.  Keep a periodic retry
-            // source if the one-shot compare could not be enabled.
-            unsafe { hal_aarch64::timer::timer_periodic(1_000_000); }
-        }
-        return armed;
-    }
+    return program_cntv(deadline_ns);
     #[cfg(not(target_os = "oxide-kernel"))]
     { let _ = deadline_ns; return false; }
 }

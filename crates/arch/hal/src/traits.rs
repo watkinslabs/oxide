@@ -379,19 +379,12 @@ pub trait IrqOps {
 // TimerOps (20§12 / 21§12)
 // ---------------------------------------------------------------------------
 
-/// Per-CPU monotonic timer (TSC-deadline on x86_64; CNTV on aarch64).
+/// Monotonic clock read. Clockevent programming (TSC-deadline, LAPIC
+/// one-shot, CNTV compare) belongs to the tick-device owner, not this trait.
 pub trait TimerOps {
     /// Monotonic timestamp from boot.
     /// # C: O(1) (single TSC/CNTV read)
     fn monotonic_ns() -> Nanos;
-
-    /// Arm the local one-shot for an absolute deadline in the timer's
-    /// monotonic-nanosecond domain. Returns false when the device cannot be
-    /// armed, so callers do not publish a scheduler deadline that hardware
-    /// will never deliver.
-    /// # SAFETY: caller manages the LVT/CNTV registers per 23.
-    /// # C: O(1)
-    unsafe fn set_oneshot(deadline_ns: Nanos) -> bool;
 
     /// Counter frequency in kHz (cached at boot).
     /// # C: O(1)

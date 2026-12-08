@@ -1,5 +1,6 @@
 // x86 LAPIC tick device: boot choice + calibration (BSP), per-CPU start,
-// and the one programming entry the scheduler's deadline hook calls.
+// and the one programming entry the scheduler's deadline hook calls; the
+// TSC-deadline and one-shot writes are this device's alone.
 
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering::Relaxed};
 
@@ -133,17 +134,29 @@ unsafe fn program_oneshot(deadline_ns: u64) -> bool {
     }
 }
 
+/// Arm the TSC deadline for `deadline_ns`: the remaining interval converted
+/// at the clocksource owner's `tsc_khz` and added to the current TSC.
+/// # SAFETY: LAPIC enabled; caller owns this CPU's timer registers.
+unsafe fn program_deadline(deadline_ns: u64) -> bool {
+    let khz = cs::tsc_khz();
+    // SAFETY: per fn contract — the LVT is put in deadline mode first.
+    if khz == 0 || !unsafe { crate::lapic::timer_deadline_mode() } { return false; }
+    let delta = deadline_ns.saturating_sub(cs::monotonic_ns());
+    // SAFETY: the LVT timer was put in TSC-deadline mode above.
+    unsafe { crate::lapic::timer_next_deadline(choose::deadline_cycles(delta, khz)); }
+    true
+}
+
 /// Arm this CPU's tick device for `deadline_ns` (CLOCK_MONOTONIC). A failed
 /// deadline transition or an uncalibrated device leaves a periodic tick
 /// running so the CPU is never stranded without an interrupt.
 /// # C: O(1)
 /// # Ctx: local CPU, IRQs masked or timer IRQ
 pub fn program(deadline_ns: u64) -> bool {
-    use hal::{Nanos, TimerOps};
     let ok = match mode() {
         Mode::None => return false,
-        // SAFETY: this CPU owns its enabled LAPIC timer; deadline mode verified first.
-        Mode::Deadline => unsafe { crate::lapic::timer_deadline_mode() && hal_x86_64::X86TimerOps::set_oneshot(Nanos(deadline_ns)) },
+        // SAFETY: this CPU owns its enabled LAPIC timer.
+        Mode::Deadline => unsafe { program_deadline(deadline_ns) },
         // SAFETY: this CPU owns its enabled LAPIC timer.
         Mode::Oneshot => unsafe { program_oneshot(deadline_ns) },
         Mode::Periodic => false,

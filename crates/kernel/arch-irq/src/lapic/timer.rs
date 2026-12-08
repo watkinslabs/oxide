@@ -9,7 +9,7 @@ const LVT_MODE_PERIODIC: u32 = 1 << 17;
 const LVT_MODE_MASK: u32 = 3 << 17;
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 const LVT_MASKED: u32 = 1 << 16;
-const IA32_TSC_DEADLINE: u32 = 0x6e0;
+use hal_x86_64::msr::IA32_TSC_DEADLINE;
 
 /// Disarm the LAPIC timer through the register for its current LVT mode.
 ///
@@ -32,6 +32,17 @@ pub unsafe fn timer_disarm() {
             unsafe { wrmsr(IA32_TSC_DEADLINE, 0) };
         }
     }
+}
+
+/// Arm the TSC deadline `cycles` TSC cycles after now: the deadline
+/// device's `set_next_event`. No fence: the compare is CPU-local.
+/// # SAFETY: this CPU's LVT timer is in TSC-deadline mode (`timer_deadline_mode`).
+/// # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+pub unsafe fn timer_next_deadline(cycles: u64) {
+    let target = hal_x86_64::clocksource::hw::tsc().wrapping_add(cycles);
+    // SAFETY: per fn contract — deadline mode makes the MSR the timer compare.
+    unsafe { wrmsr(IA32_TSC_DEADLINE, target) };
 }
 
 /// Configure the LAPIC timer in periodic mode unmasked at vector

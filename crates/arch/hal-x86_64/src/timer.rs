@@ -61,30 +61,6 @@ impl TimerOps for X86TimerOps {
     /// Current clocksource (`20§12`). # C: O(1)
     fn monotonic_ns() -> Nanos { Nanos(crate::clocksource::monotonic_ns()) }
 
-    /// # SAFETY: writes `IA32_TSC_DEADLINE` MSR via `wrmsr`; caller
-    /// owns LVT timer setup per `23§4` (one-shot, vector pre-bound).
-    /// # C: O(1)
-    unsafe fn set_oneshot(deadline_ns: Nanos) -> bool {
-        let khz = crate::clocksource::tsc_khz();
-        if khz == 0 { return false; }
-        #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-        {
-        // The API is CLOCK_MONOTONIC absolute time, but the MSR is an
-        // absolute TSC compare. Convert the remaining interval and add it to
-        // the current TSC, as Linux's clockevent path does. Direct conversion
-        // loses the TSC boot offset and can arm an already-expired deadline.
-        let delta_ns = deadline_ns.0.saturating_sub(Self::monotonic_ns().0);
-        let cycles = ((delta_ns as u128).saturating_mul(khz as u128)
-            / 1_000_000).min(u64::MAX as u128) as u64;
-        let target = crate::clocksource::hw::tsc().saturating_add(cycles.max(1));
-        // SAFETY: IA32_TSC_DEADLINE is valid after LAPIC LVT enters deadline mode.
-        unsafe { crate::cpu::wrmsr(crate::msr::IA32_TSC_DEADLINE, target); }
-        true
-        }
-        #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-        { let _ = deadline_ns; true }
-    }
-
     /// # C: O(1)
     fn freq_khz() -> u32 { crate::clocksource::tsc_khz() }
 }

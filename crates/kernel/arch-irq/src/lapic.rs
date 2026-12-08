@@ -19,4 +19,4 @@ pub use crate::lapic_encoding::{build_icr_lo, icr_lo_init_assert, icr_lo_init_de
 pub use ipi::{wait_icr_idle, wait_icr_idle_timeout, write_icr};
 pub use regs::{busy_wait_us, eoi, local_apic_id, LAPIC_BASE_VA};
 pub use crate::lapic_shutdown::apply::{restore_boot_irq_mode, shutdown};
-pub use timer::{timer_deadline_mode, timer_disarm, timer_is_periodic, timer_periodic, timer_smoke};
+pub use timer::{timer_deadline_mode, timer_disarm, timer_is_periodic, timer_next_deadline, timer_periodic, timer_smoke};
