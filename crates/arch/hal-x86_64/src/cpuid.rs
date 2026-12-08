@@ -1,6 +1,6 @@
-// CPUID primitives and identification accessors per `20§2.2`. Features and
-// identification come from the capability record (`cpucaps`); the raw
-// instruction remains for the record's decoder and per-CPU topology.
+// CPUID primitive per `20§2.2`. Features and identification are read from
+// the capability record (`cpucaps`); the raw instruction remains for the
+// record's decoder, the xstate owner and per-CPU topology.
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 use core::arch::asm;
@@ -58,35 +58,6 @@ pub fn initial_apic_id() -> u32 {
     { 0 }
 }
 
-/// Vendor string from CPUID leaf 0 (`EBX|EDX|ECX` = 12 ASCII bytes).
-/// # C: O(1)
-pub fn vendor() -> [u8; 12] {
-    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    { return crate::cpucaps::ident().vendor_id; }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-    { [0u8; 12] }
-}
-
-/// `(display_family, display_model, stepping)` per Intel SDM Vol 2A (the
-/// extended-family/model fold-in). `/proc/cpuinfo`.
-/// # C: O(1)
-pub fn family_model() -> (u32, u32, u32) {
-    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    { let id = crate::cpucaps::ident(); return (id.family, id.model, id.stepping); }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-    { (0, 0, 0) }
-}
-
-/// Brand string from CPUID leaves 0x80000002..0x80000004 (48 bytes
-/// ASCII, NUL-padded). `0` if extended leaves are unsupported.
-/// # C: O(1)
-pub fn brand() -> [u8; 48] {
-    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    { return crate::cpucaps::ident().brand; }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-    { [0u8; 48] }
-}
-
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "oxide-kernel")))]
 const CPUID_MWAIT: u32 = 5;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "oxide-kernel")))]
@@ -110,10 +81,6 @@ pub fn acpi_mwait_supported(hint: u32) -> bool {
     { let _ = hint; false }
 }
 
-/// True when the CPU is virtualized and port idle does not need an extra
-/// chipset-settle read. # C: O(1)
-pub fn hypervisor_present() -> bool { crate::cpucaps::has(crate::cpucaps::feature::HYPERVISOR) }
-
 /// Pure MWAIT feature admission, shared by the runtime probe and hosted
 /// regression tests. # C: O(1)
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "oxide-kernel")))]
@@ -131,17 +98,6 @@ fn mwait_supported_from_cpuid(max_leaf: u32, ecx: u32, edx: u32, hint: u32) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn vendor_returns_zeros_on_host() {
-        // Host fallback path emits a zero buffer.
-        assert_eq!(vendor(), [0u8; 12]);
-    }
-
-    #[test]
-    fn brand_returns_zeros_on_host() {
-        assert_eq!(brand(), [0u8; 48]);
-    }
 
     #[test]
     fn initial_apic_id_preserves_extended_ids_and_skips_empty_leaves() {

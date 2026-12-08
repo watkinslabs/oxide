@@ -1,68 +1,8 @@
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use hal::{Nanos, TimerOps};
 
 // ---------------------------------------------------------------------------
 // TimerOps (`20§12`)
 // ---------------------------------------------------------------------------
-
-/// TSC frequency in kHz, set by boot calibration (`23§3`). Zero means
-/// "not yet calibrated"; `monotonic_ns` returns 0 in that window so
-/// callers don't divide by zero.
-static TSC_KHZ: AtomicU32 = AtomicU32::new(0);
-// Written only by `X86TimerOps::set_oneshot`'s kernel-target arm.
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-const IA32_TSC_DEADLINE: u32 = 0x6e0;
-
-/// Boot-time hook: stash the TSC frequency in kHz. Calibration code
-/// (`23§3`) calls this once `freq` is known.
-/// # C: O(1)
-pub fn set_tsc_khz(freq: u32) {
-    TSC_KHZ.store(freq, Ordering::Relaxed);
-}
-
-/// Calibrated TSC frequency in kHz; zero before calibration.
-/// # C: O(1)
-pub fn tsc_khz() -> u32 { TSC_KHZ.load(Ordering::Relaxed) }
-
-/// Read TSC. # C: O(1)
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub(crate) fn rdtsc() -> u64 {
-    let lo: u32; let hi: u32;
-    // SAFETY: `rdtsc` is unprivileged at CPL=0, returns the
-    // 64-bit TSC across edx:eax. No memory effects.
-    unsafe {
-        core::arch::asm!(
-            "rdtsc",
-            lateout("eax") lo, lateout("edx") hi,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    ((hi as u64) << 32) | (lo as u64)
-}
-
-/// Read legacy I/O port `p` (8-bit). # SAFETY: caller asserts `p` is a
-/// real, side-effect-tolerable port (PIT 0x42/0x43, port-B 0x61).
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-unsafe fn pio_in8(p: u16) -> u8 {
-    let v: u8;
-    // SAFETY: single 8-bit port read; caller asserts `p` is a real port.
-    unsafe {
-        core::arch::asm!("in al, dx", out("al") v, in("dx") p,
-            options(nomem, nostack, preserves_flags));
-    }
-    v
-}
-
-/// Write legacy I/O port `p` (8-bit). # SAFETY: as `pio_in8`.
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-unsafe fn pio_out8(p: u16, v: u8) {
-    // SAFETY: single 8-bit port write; caller asserts `p` is a real port.
-    unsafe {
-        core::arch::asm!("out dx, al", in("dx") p, in("al") v,
-            options(nomem, nostack, preserves_flags));
-    }
-}
 
 /// Read the legacy CMOS/RTC wall clock (ports 0x70 index / 0x71 data) and
 /// return seconds since the Unix epoch. Used to initialise CLOCK_REALTIME at
@@ -73,9 +13,14 @@ unsafe fn pio_out8(p: u16, v: u8) {
 /// # C: O(1) (a bounded UIP spin)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub fn read_rtc_unix_secs() -> u64 {
-    // SAFETY: legacy CMOS RTC index/data ports; side-effect-tolerable byte reads.
-    unsafe {
-        let rd = |r: u8| -> u8 { pio_out8(0x70, r); pio_in8(0x71) };
+    const RTC_INDEX: u64 = 0x70;
+    const RTC_DATA: u64 = 0x71;
+    // Legacy CMOS RTC index/data ports; side-effect-tolerable byte accesses.
+    {
+        let rd = |r: u8| -> u8 {
+            let _ = crate::io::operation_region_access(RTC_INDEX, 8, Some(u64::from(r)));
+            crate::io::operation_region_access(RTC_DATA, 8, None).unwrap_or(0) as u8
+        };
         // Wait out an update-in-progress for a torn-read-free snapshot (bounded).
         let mut spins = 0u32;
         while rd(0x0A) & 0x80 != 0 { spins += 1; if spins > 2_000_000 { break; } }
@@ -110,43 +55,6 @@ pub fn read_rtc_unix_secs() -> u64 {
     }
 }
 
-/// TSC frequency in kHz against PIT channel 2 (one-shot gate): channel 2 in
-/// mode 0 for the full 65535-tick (~54.9 ms) window, bracketed with `rdtsc`;
-/// `kHz = tsc_delta * PIT_HZ / count / 1000`. Last early source of
-/// `clocksource::freq::determine`; 0 if the count never elapses (the
-/// clocksource init then calibrates against HPET/PM timer).
-/// # SAFETY: boot-only, single-CPU, IRQs masked. Legacy PIT (0x42/0x43)
-/// + port-B (0x61) are always present on PC-class (q35) machines; the
-/// speaker bit is forced off so no audible side effect.
-/// # C: O(1) — one ~55 ms PIT gate window, bounded spin.
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub unsafe fn calibrate_tsc_khz() -> u32 {
-    const PIT_HZ: u64 = 1_193_182;
-    const COUNT:  u16 = 0xFFFF; // ~54.925 ms
-    // SAFETY: boot-only single-CPU; legacy PIT (0x42/0x43) + port-B (0x61)
-    // always present on q35; speaker-data bit forced off (no sound).
-    unsafe {
-        // Port-B (0x61): clear speaker-data (bit1), set timer-2 gate (bit0).
-        let p61 = (pio_in8(0x61) & !0x02) | 0x01;
-        pio_out8(0x61, p61);
-        // Channel 2, lobyte+hibyte, mode 0 (interrupt-on-terminal-count),
-        // binary counting: 0b1011_0000 = 0xB0.
-        pio_out8(0x43, 0xB0);
-        pio_out8(0x42, (COUNT & 0xFF) as u8);
-        pio_out8(0x42, (COUNT >> 8) as u8);    // loading count starts mode-0
-        let start = rdtsc();
-        // Mode 0 drives OUT (port-B bit5) high when the count reaches 0.
-        // Bound the spin so a non-counting PIT can't hang boot.
-        let mut guard: u64 = 0;
-        while pio_in8(0x61) & 0x20 == 0 {
-            guard += 1;
-            if guard > 1_000_000_000 { return 0; }
-        }
-        let delta = rdtsc().wrapping_sub(start);
-        (delta.saturating_mul(PIT_HZ) / COUNT as u64 / 1000) as u32
-    }
-}
-
 pub struct X86TimerOps;
 
 impl TimerOps for X86TimerOps {
@@ -157,7 +65,7 @@ impl TimerOps for X86TimerOps {
     /// owns LVT timer setup per `23§4` (one-shot, vector pre-bound).
     /// # C: O(1)
     unsafe fn set_oneshot(deadline_ns: Nanos) -> bool {
-        let khz = TSC_KHZ.load(Ordering::Relaxed);
+        let khz = crate::clocksource::tsc_khz();
         if khz == 0 { return false; }
         #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
         {
@@ -168,15 +76,9 @@ impl TimerOps for X86TimerOps {
         let delta_ns = deadline_ns.0.saturating_sub(Self::monotonic_ns().0);
         let cycles = ((delta_ns as u128).saturating_mul(khz as u128)
             / 1_000_000).min(u64::MAX as u128) as u64;
-        let target = rdtsc().saturating_add(cycles.max(1));
-        let lo = target as u32;
-        let hi = (target >> 32) as u32;
+        let target = crate::clocksource::hw::tsc().saturating_add(cycles.max(1));
         // SAFETY: IA32_TSC_DEADLINE is valid after LAPIC LVT enters deadline mode.
-        unsafe {
-            core::arch::asm!("wrmsr", in("ecx") IA32_TSC_DEADLINE,
-                in("eax") lo, in("edx") hi,
-                options(nomem, nostack, preserves_flags));
-        }
+        unsafe { crate::cpu::wrmsr(crate::msr::IA32_TSC_DEADLINE, target); }
         true
         }
         #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
@@ -184,5 +86,5 @@ impl TimerOps for X86TimerOps {
     }
 
     /// # C: O(1)
-    fn freq_khz() -> u32 { TSC_KHZ.load(Ordering::Relaxed) }
+    fn freq_khz() -> u32 { crate::clocksource::tsc_khz() }
 }

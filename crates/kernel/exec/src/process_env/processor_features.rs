@@ -123,49 +123,35 @@ pub fn aarch64_features() -> [u8; PROCESSOR_FEATURE_MAX] {
     out
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-/// The vector from the kernel's capability record (`20§2.2`), so a feature
-/// the kernel withdrew (unsaved xstate, failed self-test) is not published.
-/// # C: O(1)
-pub fn local() -> [u8; PROCESSOR_FEATURE_MAX] {
-    use hal_x86_64::cpucaps::{self, feature::*};
-    const MXCSR_DAZ: u32 = 1 << 6;
-    let (w, cpu) = (cpucaps::words(), cpucaps::ident());
+#[cfg(target_arch = "x86_64")]
+/// The vector from capability words and identification (`20§2.2`), so a
+/// feature the kernel withdrew (unsaved xstate, failed self-test) is not
+/// published. # C: O(1)
+fn from_record(w: &[u32], cpu: &hal_x86_64::cpucaps::CpuIdent, denormals_are_zero: bool) -> [u8; PROCESSOR_FEATURE_MAX] {
+    use hal_x86_64::cpucaps::feature::*;
     x86_features(&X86Identification {
         max_leaf: cpu.max_basic, max_extended_leaf: cpu.max_ext,
         leaf1_ecx: w[W_1_ECX], leaf1_edx: w[W_1_EDX], leaf7_ebx: w[W_7_EBX], leaf7_ecx: w[W_7_ECX],
-        extended1_ecx: w[W_8001_ECX], extended1_edx: w[W_8001_EDX],
-        denormals_are_zero: hal_x86_64::mxcsr_feature_mask() & MXCSR_DAZ != 0,
+        extended1_ecx: w[W_8001_ECX], extended1_edx: w[W_8001_EDX], denormals_are_zero,
     })
 }
 
-#[cfg(all(target_arch = "x86_64", not(target_os = "oxide-kernel")))]
-/// Hosted harness: read this processor's identification words. # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+/// The vector from the kernel's capability record. # C: O(1)
 pub fn local() -> [u8; PROCESSOR_FEATURE_MAX] {
-    use core::arch::x86_64::__cpuid_count;
-    // Every leaf below is guarded by the maximum-leaf value CPUID itself reports.
-    let (basic, extended) = (__cpuid_count(0, 0), __cpuid_count(0x8000_0000, 0));
-    let mut id = X86Identification { max_leaf: basic.eax, max_extended_leaf: extended.eax, ..Default::default() };
-    if id.max_leaf >= 1 {
-        // CPUID leaf 1 is reported available by the maximum-leaf value
-        // read above; the instruction is unprivileged and writes no memory.
-        let leaf1 = __cpuid_count(1, 0);
-        id.leaf1_ecx = leaf1.ecx; id.leaf1_edx = leaf1.edx;
-        id.denormals_are_zero = denormals_are_zero();
-    }
-    if id.max_leaf >= 7 {
-        // CPUID leaf 7 subleaf 0 is reported available by the
-        // maximum-leaf value read above; the instruction writes no memory.
-        let leaf7 = __cpuid_count(7, 0);
-        id.leaf7_ebx = leaf7.ebx; id.leaf7_ecx = leaf7.ecx;
-    }
-    if id.max_extended_leaf >= 0x8000_0001 {
-        // extended leaf 1 is reported available by the maximum
-        // extended-leaf value read above; the instruction writes no memory.
-        let leaf = __cpuid_count(0x8000_0001, 0);
-        id.extended1_ecx = leaf.ecx; id.extended1_edx = leaf.edx;
-    }
-    x86_features(&id)
+    const MXCSR_DAZ: u32 = 1 << 6;
+    use hal_x86_64::cpucaps;
+    from_record(&cpucaps::words(), cpucaps::ident(), hal_x86_64::mxcsr_feature_mask() & MXCSR_DAZ != 0)
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_os = "oxide-kernel")))]
+/// Hosted harness: this processor through the capability decoder. # C: O(1)
+pub fn local() -> [u8; PROCESSOR_FEATURE_MAX] {
+    use hal_x86_64::cpucaps::{decode::decode, sanitize::sanitize};
+    // `decode` reads only leaves the maximum-leaf values admit.
+    let mut c = decode(|l, s| { let r = core::arch::x86_64::__cpuid_count(l, s); (r.eax, r.ebx, r.ecx, r.edx) });
+    sanitize(&mut c);
+    from_record(&c.words, &c.id, denormals_are_zero())
 }
 
 #[cfg(all(target_arch = "x86_64", not(target_os = "oxide-kernel")))]

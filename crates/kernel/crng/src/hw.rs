@@ -97,12 +97,7 @@ fn feat_rng_probe() -> bool {
 #[inline]
 pub fn cycles() -> u64 {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        let lo: u32; let hi: u32;
-        // SAFETY: RDTSC is unprivileged (CR4.TSD clear on this kernel), reads no memory, and writes only the named EAX/EDX outputs.
-        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack)); }
-        ((hi as u64) << 32) | lo as u64
-    }
+    { hal_x86_64::clocksource::hw::tsc() }
     #[cfg(all(target_arch = "aarch64", target_os = "oxide-kernel"))]
     {
         let v: u64;

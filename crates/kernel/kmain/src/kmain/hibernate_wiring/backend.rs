@@ -473,7 +473,8 @@ fn capture_arch(frame: &SavedFrame) -> KResult<u64> {
 fn arch_data(frame: &SavedFrame) -> KResult<[u8; 128]> {
     #[cfg(target_arch = "x86_64")]
     let words = {
-        let (family, model, stepping) = hal_x86_64::cpuid_family_model();
+        let id = hal_x86_64::cpucaps::ident();
+        let (family, model, stepping) = (id.family, id.model, id.stepping);
         let signature = ((family as u64) << 32) | ((model as u64) << 16) | stepping as u64;
         // SAFETY: the frame retains the state written by capture_arch.
         let state = unsafe { &*frame.as_ptr().cast() };

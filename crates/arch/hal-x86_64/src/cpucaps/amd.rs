@@ -2,7 +2,7 @@
 // per-CPU errata the vendor init applies (`20§2.4`). Pure over `Probe`.
 
 use super::bugs::*;
-use super::decode::CpuCaps;
+use super::decode::{CpuCaps, CpuIdent};
 use super::feature::*;
 use super::ids::*;
 use super::matching::{exact, min_microcode, Row};
@@ -50,9 +50,10 @@ const CPUID_LEAF1: u32 = 1;
 const LEAF1_ECX_RDRAND: u32 = 1 << 30;
 
 /// Early per-CPU step: the patch level. # C: O(1)
-pub fn early(c: &mut CpuCaps, p: &mut impl Probe) {
+pub fn early(c: &mut CpuCaps, p: &mut dyn Probe) {
     c.id.microcode = p.rdmsr(m::UCODE_REV).unwrap_or(0) as u32;
     if c.id.family == AMD_FAM_16H && c.id.model <= F16H_E793_LAST_MODEL { msr_set_bit(p, m::AMD64_LS_CFG, m::LS_CFG_F16H_E793_BIT); }
+    super::vendor::early_init_tsc(c);
 }
 
 /// Zen generation of an AMD family/model; `None` outside Zen or for an
@@ -73,7 +74,6 @@ pub fn zen_generation(family: u32, model: u32) -> Option<Feature> {
 /// enumeration. Every CPU runs it so APs carry the same synthetic bits.
 /// # C: O(table)
 pub fn bsp_init(c: &mut CpuCaps) {
-    if c.id.vendor != Vendor::Amd { return; }
     if let Some(z) = zen_generation(c.id.family, c.id.model) { c.set(z); }
     if c.has(HYPERVISOR) { return; }
     if c.has(ZEN3) || c.has(ZEN4) {
@@ -85,7 +85,7 @@ pub fn bsp_init(c: &mut CpuCaps) {
 /// suspend: clear the CPUID override bit, confirm CPUID no longer reports
 /// it, then withdraw the feature. Returns whether RDRAND was hidden.
 /// `force` keeps RDRAND (`rdrand=force`). # C: O(1)
-pub fn clear_rdrand_cpuid_bit(c: &mut CpuCaps, p: &mut impl Probe, force: bool) -> bool {
+pub fn clear_rdrand_cpuid_bit(c: &mut CpuCaps, p: &mut dyn Probe, force: bool) -> bool {
     if p.cpuid(CPUID_LEAF1, 0).2 & LEAF1_ECX_RDRAND == 0 || force { return false; }
     msr_clear_bit(p, m::AMD64_CPUID_FN_1, m::CPUID_FN_1_RDRAND_BIT);
     // A hypervisor may ignore the override; then RDRAND stays enumerated.
@@ -103,7 +103,7 @@ fn fix_erratum_1386(c: &mut CpuCaps) { if !min_microcode(ERRATUM_1386_MICROCODE,
 /// Zenbleed: set the FP backup fix bit unless the microcode carries the
 /// fix (then clear it). Bare metal with AVX only. Returns whether the
 /// chicken bit is now required. # C: O(table)
-pub fn zenbleed_check(c: &CpuCaps, p: &mut impl Probe) -> bool {
+pub fn zenbleed_check(c: &CpuCaps, p: &mut dyn Probe) -> bool {
     if c.has(HYPERVISOR) || !c.has(AVX) { return false; }
     let fixed = min_microcode(ZENBLEED_MICROCODE, &c.id);
     if fixed { msr_clear_bit(p, m::AMD64_DE_CFG, m::DE_CFG_ZEN2_FP_BACKUP_FIX_BIT); }
@@ -117,7 +117,7 @@ fn e400(c: &mut CpuCaps, model: u32, step: u32) {
 
 /// Per-CPU vendor init errata (every CPU, after bug derivation).
 /// # C: O(table)
-pub fn init(c: &mut CpuCaps, p: &mut impl Probe, rdrand_force: bool) {
+pub fn init(c: &mut CpuCaps, p: &mut dyn Probe, rdrand_force: bool) {
     let hv = c.has(HYPERVISOR);
     match c.id.family {
         AMD_FAM_K8 => {
@@ -185,14 +185,21 @@ pub fn init(c: &mut CpuCaps, p: &mut impl Probe, rdrand_force: bool) {
     c.set(BUG_SYSRET_SS_ATTRS);
     if c.has(IRPERF) { msr_set_bit(p, m::K7_HWCR, m::K7_HWCR_IRPERF_EN_BIT); }
     null_seg(c, p);
+    if c.has(GP_ON_USER_CPUID) { c.set(CPUID_FAULT); }
 }
 
 /// Null selector loads keep the old base unless the CPU enumerates
 /// otherwise; a guest trusts the enumeration; Zen2-era parts are probed.
 /// # C: O(1)
-pub fn null_seg(c: &mut CpuCaps, p: &mut impl Probe) {
+pub fn null_seg(c: &mut CpuCaps, p: &mut dyn Probe) {
     if c.has(NULL_SEL_CLR_BASE) { return; }
     if c.has(HYPERVISOR) { c.set(BUG_NULL_SEG); return; }
     if (c.id.family == AMD_FAM_17H || c.id.family == HYGON_FAM_18H) && p.null_seg_clears_base() { return; }
     c.set(BUG_NULL_SEG);
+}
+
+/// Families whose CPUID override MSR (RDRAND hide) must be carried across
+/// a sleep. # C: O(1)
+pub fn saves_cpuid_fn1(id: &CpuIdent) -> bool {
+    id.vendor == Vendor::Amd && (id.family == AMD_FAM_15H || id.family == AMD_FAM_16H)
 }

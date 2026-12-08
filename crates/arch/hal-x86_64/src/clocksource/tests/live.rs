@@ -13,7 +13,7 @@ const HPET_HZ: u64 = 100_000_000;
 fn setup(must_verify: bool) -> std::sync::MutexGuard<'static, ()> {
     let g = super::time_lock();
     reset_for_test();
-    crate::timer::set_tsc_khz(TSC_KHZ);
+    crate::clocksource::tsc::set_khz(TSC_KHZ);
     // SAFETY: hosted; the HPET and PM reads come from the injected counters.
     unsafe { register_hpet(0, HPET_HZ); register_acpi_pm(0); }
     register_tsc(must_verify);
@@ -64,7 +64,7 @@ fn an_unwatched_tsc_is_never_checked() {
 fn a_narrow_counter_is_accumulated_across_its_wrap() {
     let _g = super::time_lock();
     reset_for_test();
-    crate::timer::set_tsc_khz(TSC_KHZ);
+    crate::clocksource::tsc::set_khz(TSC_KHZ);
     // SAFETY: hosted; the PM reads come from the injected counter.
     unsafe { register_acpi_pm(0); }
     register_tsc(false);

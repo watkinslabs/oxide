@@ -38,7 +38,7 @@ pub(crate) fn boot_emit(bytes: &[u8]) {
 }
 
 /// klog clock thunk — surfaces `X86TimerOps::monotonic_ns` as the
-/// `klog::ClockFn` after `set_tsc_khz` calibration.
+/// `klog::ClockFn` after TSC calibration (`clocksource::tsc`).
 /// # C: O(1)
 pub(crate) fn now_ns_x86() -> u64 {
     use hal::TimerOps;
@@ -80,15 +80,16 @@ pub(crate) unsafe fn remap_and_mask_pic() {
     }
 }
 
-/// Boot-time CPU identification log. Reads CPUID leaves 0 (vendor)
-/// and 0x80000002..0x80000004 (brand) and emits both via klog.
+/// Boot-time CPU identification log: vendor and brand from the capability
+/// record.
 /// # C: O(1)
 #[cfg(feature = "debug-boot")]
 pub(crate) fn log_cpu_info() {
-    let v = hal_x86_64::cpuid_vendor();
+    let id = hal_x86_64::cpucaps::ident();
+    let v = id.vendor_id;
     klog::write_raw(b"[INFO]  cpu vendor: ");
     klog::write_raw(&v);
-    let b = hal_x86_64::cpuid_brand();
+    let b = id.brand;
     let brand_len = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     klog::write_raw(b"\n[INFO]  cpu brand: ");
     klog::write_raw(&b[..brand_len]);

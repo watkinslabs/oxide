@@ -24,7 +24,7 @@ pub fn lapic_period_hint() -> u32 { LAPIC_PERIOD_HINT.load(Relaxed) }
 
 /// Install a determined frequency: rate, record bits, LAPIC hint. # C: O(1)
 pub fn apply(fr: &TscFreq) {
-    crate::timer::set_tsc_khz(fr.khz);
+    super::tsc::set_khz(fr.khz);
     if fr.known { cpucaps::set(f::TSC_KNOWN_FREQ); }
     if fr.reliable { cpucaps::set(f::TSC_RELIABLE); }
     LAPIC_PERIOD_HINT.store(fr.lapic_period, Relaxed);
@@ -45,8 +45,8 @@ pub fn apply(fr: &TscFreq) {
 pub unsafe fn init_tsc_freq() {
     // SAFETY: per fn contract — BSP-only boot window; rdmsr_safe recovers
     // the #GP of an absent MSR, and the PIT gate is the boot-only method.
-    let fr = freq::determine(cpucaps::ident(), |m| unsafe { crate::cpuid_fault::rdmsr_safe(m) },
-        || unsafe { crate::timer::calibrate_tsc_khz() });
+    let fr = freq::determine(cpucaps::ident(), |m| unsafe { crate::cpu::rdmsr_safe(m) },
+        super::tsc::pit_calibrate_khz);
     if fr.khz != 0 { apply(&fr); }
 }
 
@@ -69,7 +69,7 @@ pub fn calibrate_against_reference() -> bool {
 /// current source. `packages` is the system package count. # C: O(N_CS)
 /// # Ctx: BSP boot, IRQs masked, HPET/PM timer registered
 pub fn init_tsc_clocksource(packages: u32) {
-    if crate::timer::tsc_khz() == 0 && !calibrate_against_reference() {
+    if super::tsc::tsc_khz() == 0 && !calibrate_against_reference() {
         live::mark_tsc_unstable(b"could not calculate TSC khz");
         cpucaps::clear(f::TSC_DEADLINE_TIMER);
     }
@@ -88,7 +88,7 @@ pub fn init_tsc_clocksource(packages: u32) {
 
 /// Busy-wait `us` microseconds on the TSC (spin count before calibration).
 fn delay_us(us: u32) {
-    let khz = crate::timer::tsc_khz() as u64;
+    let khz = super::tsc::tsc_khz() as u64;
     if khz == 0 { for _ in 0..us as u64 * SPINS_PER_US { core::hint::spin_loop(); } return; }
     let start = hw::tsc();
     while hw::tsc().wrapping_sub(start) < us as u64 * khz / 1000 { core::hint::spin_loop(); }

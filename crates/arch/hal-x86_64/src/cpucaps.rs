@@ -6,9 +6,11 @@
 //   matching — vendor/family/model/stepping table rows, first match.
 //   probe    — fault-tolerant MSR/CPUID access the pipeline needs.
 //   bugs     — bug-bit numbering, affected-CPU tables, derivation.
+//   vendor   — `CpuDev` ops table, selected once by vendor string.
 //   intel    — Intel microcode revision, microcode errata, init errata.
-//   amd      — AMD microcode level, Zen generation, init errata.
-//   identify — post-decode pipeline order; suspend-carried override MSR.
+//   amd      — AMD microcode level, Zen generation, init errata, suspend-carried override MSR.
+//   hygon    — Hygon early step.
+//   identify — post-decode pipeline order through the selected `CpuDev`.
 //   live     — the boot record: BSP init, AP intersect, `has`/`set`/`clear`.
 
 pub mod decode;
@@ -18,14 +20,16 @@ pub mod ids;
 pub mod matching;
 pub mod probe;
 pub mod bugs;
+pub mod vendor;
 pub mod intel;
 pub mod amd;
+pub mod hygon;
 pub mod identify;
 mod live;
 
 pub use decode::{CpuCaps, CpuIdent};
 pub use feature::{Feature, Vendor};
-pub use identify::saves_cpuid_fn1;
+pub use amd::saves_cpuid_fn1;
 pub use live::{clear, has, ident, init_boot, init_secondary, set, words};
 
 #[cfg(test)]

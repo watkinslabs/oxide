@@ -105,8 +105,12 @@ def run_once(repo: Path, blob: bytearray, corrupt: bool) -> tuple[bool, bytes, i
         assemble(repo, "tools/s3-resume-boot.asm", sector_path)
         boot_path.write_bytes(disk_image(sector_path.read_bytes(), blob,
                                          payload_path.read_bytes(), corrupt))
+        # The `-cpu` model is xtask's single policy (honours OXIDE_QEMU_CPU).
+        cpu = subprocess.check_output(
+            ["cargo", "run", "-q", "-p", "xtask", "--", "qemu-cpu", "--accel", "tcg"],
+            cwd=repo).decode().strip()
         cmd = [
-            "qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "Haswell-v4",
+            "qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", cpu,
             "-m", "32M", "-display", "none", "-serial", "none", "-monitor", "none",
             "-no-reboot", "-debugcon", "stdio",
             "-global", "isa-debugcon.iobase=0xe9",

@@ -139,8 +139,9 @@ fn current_cpu_signature() -> [u8; 24] {
     let mut out = [0u8; 24];
     #[cfg(target_arch = "x86_64")]
     {
-        out[..12].copy_from_slice(&hal_x86_64::cpuid_vendor());
-        let (family, model, stepping) = hal_x86_64::cpuid_family_model();
+        let id = hal_x86_64::cpucaps::ident();
+        out[..12].copy_from_slice(&id.vendor_id);
+        let (family, model, stepping) = (id.family, id.model, id.stepping);
         out[12..16].copy_from_slice(&family.to_le_bytes());
         out[16..20].copy_from_slice(&model.to_le_bytes());
         out[20..24].copy_from_slice(&stepping.to_le_bytes());

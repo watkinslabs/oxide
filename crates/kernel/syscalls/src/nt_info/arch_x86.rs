@@ -3,6 +3,7 @@
 
 use super::contract::{query, Class, Length::Minimum, Null::Fault, Target::Local};
 use super::system_query::Record;
+use hal_x86_64::cpucaps::Vendor;
 
 /// The 48-byte brand string and its terminator.
 pub const BRAND_STRING_BYTES: u32 = 49;
@@ -22,7 +23,7 @@ const X64_BASE_FEATURES: u64 = 0x2001_3dfe;
 
 /// x86-64 processor feature word from the published feature vector and the
 /// vendor identification. # C: O(1)
-pub fn x86_features(vector: &[u8], vendor: &[u8; 12]) -> u64 {
+pub fn x86_features(vector: &[u8], vendor: Vendor) -> u64 {
     let has = |slot: usize| vector.get(slot).is_some_and(|value| *value != 0);
     let mut features = X64_BASE_FEATURES;
     if has(PF_RDRAND) { features |= 0x1_0000_0000; }
@@ -31,7 +32,7 @@ pub fn x86_features(vector: &[u8], vendor: &[u8; 12]) -> u64 {
     if has(PF_SSE3) { features |= 0x0008_0000; }
     if has(PF_RDTSCP) { features |= 0x4_0000_0000; }
     if has(PF_FSGSBASE) { features |= 0x1000_0000; }
-    if vendor == b"AuthenticAMD" { features |= 0x0020_0000; } else if vendor == b"GenuineIntel" { features |= 0x0100_0000; }
+    match vendor { Vendor::Amd => features |= 0x0020_0000, Vendor::Intel => features |= 0x0100_0000, _ => {} }
     features
 }
 

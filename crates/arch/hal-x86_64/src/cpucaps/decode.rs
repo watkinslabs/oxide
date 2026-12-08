@@ -25,13 +25,13 @@ const LEAF_BRAND_LAST: u32 = 0x8000_0004;
 const LEAF_POWER: u32 = 0x8000_0007;
 const LEAF_ADDR_SIZES: u32 = 0x8000_0008;
 const LEAF_AMD_EXT21: u32 = 0x8000_0021;
-/// `x86_power` bit: TSC runs at a constant rate in every P/C-state.
-pub const POWER_INVARIANT_TSC: u32 = 1 << 8;
 /// Scattered bits: CPUID.7.2 EDX bit 4 (BHI_DIS_S control) and
 /// CPUID.8000_0021h ECX bits 1/2 (TSA-SQ / TSA-L1 not affected).
 const L72_EDX_BHI_CTRL: u32 = 1 << 4;
 const L8021_ECX_TSA_SQ_NO: u32 = 1 << 1;
 const L8021_ECX_TSA_L1_NO: u32 = 1 << 2;
+/// Scattered bit: CPUID.8000_0007h EDX bit 7 (hardware P-state control).
+const L87_EDX_HW_PSTATE: u32 = 1 << 7;
 /// CPUID.1Ah EAX bits 31:24: hybrid core type of the reading CPU.
 const HYBRID_TYPE_SHIFT: u32 = 24;
 /// Leaf-1 EAX family value that carries an extended family; families 6
@@ -64,8 +64,6 @@ pub struct CpuIdent {
     pub hyp_tsc_khz: u32,
     /// CPUID.8000_0007h EDX (`x86_power`).
     pub x86_power: u32,
-    /// CPUID.8000_0021h EAX (AMD extended features 2).
-    pub amd_ext21_eax: u32,
     /// Hybrid core type (CPUID.1Ah EAX[31:24]); 0 when not enumerated.
     pub cpu_type: u32,
     /// Microcode revision (Intel `UCODE_REV` high half, AMD patch level);
@@ -80,7 +78,7 @@ impl CpuIdent {
     pub const EMPTY: CpuIdent = CpuIdent {
         vendor: Vendor::Unknown, vendor_id: [0; 12], family: 0, model: 0, stepping: 0, max_basic: 0, max_ext: 0,
         brand: [0; 48], xfeatures: 0, xcomp: [(0, 0); XCOMP_N], mwait: (0, 0), tsc_ratio: (0, 0, 0), base_mhz: 0,
-        hyp_tsc_khz: 0, x86_power: 0, amd_ext21_eax: 0, cpu_type: 0, microcode: 0, arch_cap: 0,
+        hyp_tsc_khz: 0, x86_power: 0, cpu_type: 0, microcode: 0, arch_cap: 0,
     };
 }
 
@@ -112,7 +110,7 @@ pub fn decode(mut leaf: impl FnMut(u32, u32) -> (u32, u32, u32, u32)) -> CpuCaps
     c.id.vendor_id[0..4].copy_from_slice(&b.to_le_bytes());
     c.id.vendor_id[4..8].copy_from_slice(&d.to_le_bytes());
     c.id.vendor_id[8..12].copy_from_slice(&cx.to_le_bytes());
-    c.id.vendor = vendor_of(&c.id.vendor_id);
+    c.id.vendor = super::vendor::vendor_of(&c.id.vendor_id);
     if max >= LEAF_FEATURES {
         let (a, _, ecx, edx) = leaf(LEAF_FEATURES, 0);
         c.words[W_1_EDX] = edx; c.words[W_1_ECX] = ecx;
@@ -159,15 +157,17 @@ pub fn decode(mut leaf: impl FnMut(u32, u32) -> (u32, u32, u32, u32)) -> CpuCaps
             }
         }
     }
-    if ext >= LEAF_POWER { c.id.x86_power = leaf(LEAF_POWER, 0).3; }
+    if ext >= LEAF_POWER {
+        c.id.x86_power = leaf(LEAF_POWER, 0).3;
+        if c.id.x86_power & L87_EDX_HW_PSTATE != 0 { c.set(HW_PSTATE); }
+    }
     if ext >= LEAF_ADDR_SIZES { c.words[W_8008_EBX] = leaf(LEAF_ADDR_SIZES, 0).1; }
     if ext >= LEAF_AMD_EXT21 {
         let (a, _, ecx, _) = leaf(LEAF_AMD_EXT21, 0);
-        c.id.amd_ext21_eax = a; c.words[W_8021_EAX] = a;
+        c.words[W_8021_EAX] = a;
         if ecx & L8021_ECX_TSA_SQ_NO != 0 { c.set(TSA_SQ_NO); }
         if ecx & L8021_ECX_TSA_L1_NO != 0 { c.set(TSA_L1_NO); }
     }
-    vendor_init(&mut c);
     speculation_control(&mut c);
     c
 }
@@ -183,17 +183,6 @@ fn speculation_control(c: &mut CpuCaps) {
     if c.has(AMD_IBPB) { c.set(IBPB); }
     if c.has(AMD_STIBP) { c.set(STIBP); c.set(MSR_SPEC_CTRL); }
     if c.has(AMD_SSBD) { c.set(SSBD); c.set(MSR_SPEC_CTRL); c.words[VIRT_SSBD.word()] &= !VIRT_SSBD.mask(); }
-}
-
-/// Per-vendor early init: every supported vendor derives the constant and
-/// non-stop TSC properties from the invariant-TSC power bit. # C: O(1)
-fn vendor_init(c: &mut CpuCaps) {
-    match c.id.vendor {
-        Vendor::Intel | Vendor::Amd | Vendor::Hygon | Vendor::Zhaoxin | Vendor::Centaur => {
-            if c.id.x86_power & POWER_INVARIANT_TSC != 0 { c.set(CONSTANT_TSC); c.set(NONSTOP_TSC); }
-        }
-        Vendor::Unknown => {}
-    }
 }
 
 /// Leaf-1 EAX → `(display family, display model, stepping)` (SDM Vol 2A

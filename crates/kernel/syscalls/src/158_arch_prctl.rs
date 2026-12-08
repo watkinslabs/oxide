@@ -49,12 +49,9 @@ fn put_user_u64(ptr: u64, v: u64) -> i64 {
     0
 }
 
-/// The xstate feature mask this kernel actually saves and restores for user
-/// state, taken from the live XCR0 the FPU owner programmed.
+/// The user xstate features the FPU owner saves and restores.
 #[cfg(target_arch = "x86_64")]
-fn xcomp_mask() -> u64 {
-    arch_prctl_abi::xcomp_supported(hal_x86_64::xsave_active(), hal_x86_64::xsave_xcr0())
-}
+fn xcomp_mask() -> u64 { hal_x86_64::user_xfeatures() }
 
 /// Which CPUID-faulting mechanism the running CPU offers.
 #[cfg(target_arch = "x86_64")]

@@ -136,40 +136,6 @@ pub fn boot_syscall_kstack_top() -> u64 {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-unsafe fn wrmsr(msr: u32, val: u64) {
-    let lo = val as u32;
-    let hi = (val >> 32) as u32;
-    // SAFETY: `wrmsr` is privileged, legal at CPL=0; caller picks
-    // the MSR via `msr`. Only invoked from the boot-time installer.
-    unsafe {
-        core::arch::asm!(
-            "wrmsr",
-            in("ecx") msr,
-            in("eax") lo,
-            in("edx") hi,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-unsafe fn rdmsr(msr: u32) -> u64 {
-    let lo: u32;
-    let hi: u32;
-    // SAFETY: `rdmsr` is privileged, legal at CPL=0.
-    unsafe {
-        core::arch::asm!(
-            "rdmsr",
-            in("ecx") msr,
-            out("eax") lo,
-            out("edx") hi,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    ((hi as u64) << 32) | (lo as u64)
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 core::arch::global_asm!(
     ".section .text",
     ".globl oxide_syscall_entry",
@@ -484,13 +450,14 @@ pub unsafe fn install_syscall_msrs() {
         // SAFETY: privileged MSR writes at CPL=0; values are constructed
         // from kernel-controlled constants and entry symbols matching the GDT.
         unsafe {
+            use crate::cpu::{rdmsr, wrmsr};
             let efer = rdmsr(IA32_EFER);
             wrmsr(IA32_EFER, efer | EFER_SCE);
 
             let image = syscall_msr_image(
                 oxide_syscall_entry as *const () as usize as u64,
                 oxide_syscall32_ignore as *const () as usize as u64,
-                crate::cpuid::vendor() == *b"GenuineIntel",
+                crate::cpucaps::ident().vendor == crate::cpucaps::Vendor::Intel,
             );
             wrmsr(IA32_STAR, image.star);
             wrmsr(IA32_LSTAR, image.lstar);

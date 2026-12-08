@@ -63,7 +63,8 @@ pub fn validate_arch_header(bytes: &[u8; 128]) -> KResult<()> {
     {
         use hal_x86_64::hibernate as arch;
         let header = arch::ArchHeader::from_words(words::<9>(bytes)?);
-        let (family, model, stepping) = hal_x86_64::cpuid_family_model();
+        let id = hal_x86_64::cpucaps::ident();
+        let (family, model, stepping) = (id.family, id.model, id.stepping);
         let signature = ((family as u64) << 32) | ((model as u64) << 16) | stepping as u64;
         let current = arch::CurrentHeader { restore_entry_va: arch::restore_entry_va(),
             restore_entry_pa: arch::restore_entry_pa().ok_or(Error::Nodata)?,

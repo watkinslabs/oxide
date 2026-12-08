@@ -106,18 +106,19 @@ pub fn cpu_times() -> Vec<rec::CpuTimes> {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn brand() -> [u8; 48] { hal_x86_64::cpuid_brand() }
+fn brand() -> [u8; 48] { hal_x86_64::cpucaps::ident().brand }
 #[cfg(not(target_arch = "x86_64"))]
 fn brand() -> [u8; 48] { [0u8; 48] }
 
 #[cfg(target_arch = "x86_64")]
-fn feature_bits() -> u64 { super::arch::x86_features(&elf_load::process_env::processor_features::local(), &hal_x86_64::cpuid_vendor()) }
+fn feature_bits() -> u64 { super::arch::x86_features(&elf_load::process_env::processor_features::local(), hal_x86_64::cpucaps::ident().vendor) }
 #[cfg(not(target_arch = "x86_64"))]
 fn feature_bits() -> u64 { 0 }
 
 #[cfg(target_arch = "x86_64")]
 fn cpu_record(emulated: bool) -> [u8; 12] {
-    let (family, model, stepping) = hal_x86_64::cpuid_family_model();
+    let id = hal_x86_64::cpucaps::ident();
+    let (family, model, stepping) = (id.family, id.model, id.stepping);
     let architecture = if emulated { rec::emulated(rec::ARCHITECTURE_AMD64) } else { rec::ARCHITECTURE_AMD64 };
     rec::cpu(architecture, family as u16, ((model << 8) | stepping) as u16, processors() as u16, feature_bits() as u32)
 }
