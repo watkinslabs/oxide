@@ -404,11 +404,11 @@ fn publish_acpi_devices() {
         super::acpi_sci::install_fixed_events();
         firmware::acpi::events::set_sci_installer(super::acpi_sci::install);
         let gpes = firmware::acpi::events::init();
-        if gpes != 0 {
-            klog::write_raw(b"[BOOT]  acpi event GPEs=");
-            klog::write_dec_u64(gpes as u64);
-            klog::write_raw(b"\n");
-        }
+        klog::write_raw(b"[BOOT]  acpi event GPEs=");
+        klog::write_dec_u64(gpes as u64);
+        klog::write_raw(b" fixed=");
+        klog::write_dec_u64(firmware::acpi::events::fixed_events_enabled() as u64);
+        klog::write_raw(b"\n");
     }
 }
 

@@ -94,11 +94,13 @@ pub fn set_source_mask(irq: u32, mask: SourceMask, arg0: u64, arg1: u64) -> bool
     true
 }
 
-/// Adjust one MSI wake-depth owner. # C: O(1)
+/// Adjust one MSI wake-depth owner. `None` when no MSI owns `irq`: the same
+/// vector space also carries I/O APIC lines, whose wake depth belongs to the
+/// line descriptor. # C: O(1)
 pub(crate) fn set_wake(irq: u32, enabled: bool) -> Option<bool> {
     let descriptor = descriptor(irq)?;
     let mut state = descriptor.state.lock_irqsave::<Gate>();
-    if !state.installed { return Some(false); }
+    if !state.installed { return None; }
     if enabled {
         let Some(depth) = state.wake_depth.checked_add(1) else { return Some(false); };
         state.wake_depth = depth;
@@ -260,5 +262,21 @@ mod tests {
         assert_eq!(set_wake(irq, false), Some(true));
         resume_all();
         uninstall(irq);
+    }
+
+    fn line(_: u32) -> crate::IrqReport { crate::IrqReport::hard(crate::IrqRet::Handled) }
+
+    #[test]
+    fn a_line_vector_without_an_msi_owner_takes_wake_on_its_line_descriptor() {
+        let _serial = TEST_LOCK.lock().unwrap();
+        let irq = u32::from(hal_x86_64::VEC_MSI_POOL_FIRST + 5);
+        assert_eq!(set_wake(irq, true), None, "no MSI owns this vector");
+        crate::register_irq_line_handler(irq, line).unwrap();
+        assert_eq!(crate::irq_set_irq_wake(irq, true), Ok(()),
+            "an I/O APIC line (the ACPI SCI) can be a wakeup source");
+        assert_eq!(crate::irq_set_irq_wake(irq, false), Ok(()));
+        assert_eq!(crate::irq_set_irq_wake(irq, false), Err(()), "wake depth stays balanced");
+        crate::free_irq_line_handler(irq).unwrap();
+        assert_eq!(crate::irq_set_irq_wake(irq, true), Err(()), "no owner at all");
     }
 }

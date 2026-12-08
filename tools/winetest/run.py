@@ -62,6 +62,11 @@ MEM = ENV.get("WINETEST_MEM", "6G")
 SESSION_WAIT = int(ENV.get("WINETEST_SESSION_WAIT", "300"))
 BOOT_TIMEOUT = int(ENV.get("WINETEST_BOOT_TIMEOUT", "900"))
 SHUTDOWN_TIMEOUT = 60
+# Debug-shell command run after the units and before system_powerdown, its
+# output kept in uart.log: guest state the shutdown depends on.
+PRE_POWERDOWN = ENV.get("WINETEST_PRE_POWERDOWN", "")
+PRE_POWERDOWN_TIMEOUT = 60.0
+PRE_POWERDOWN_DONE = b"PRE-POWERDOWN-DONE"
 MINGW_CC = ENV.get("WINETEST_MINGW_CC", "x86_64-w64-mingw32-gcc")
 TAG = "winetest"
 PROMPT = b"sh-5.2#"
@@ -191,14 +196,30 @@ def baseline(units_tsv):
 
 
 def qmp(path, cmd):
+    """Run one QMP command; raise unless QEMU answers it with `return`.
+    Asynchronous event lines (system_powerdown emits POWERDOWN) may arrive
+    before the reply and are skipped."""
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(10)
     s.connect(str(path))
-    s.recv(65536)
-    for c in ({"execute": "qmp_capabilities"}, {"execute": cmd}):
-        s.sendall(json.dumps(c).encode() + b"\n")
-        s.recv(65536)
-    s.close()
+    f = s.makefile("rb")
+    f.readline()
+    try:
+        for c in ({"execute": "qmp_capabilities"}, {"execute": cmd}):
+            s.sendall(json.dumps(c).encode() + b"\n")
+            while True:
+                line = f.readline()
+                if not line:
+                    raise RuntimeError(f"QMP {cmd}: connection closed")
+                msg = json.loads(line)
+                if "event" in msg:
+                    continue
+                if "return" not in msg:
+                    raise RuntimeError(f"QMP {c['execute']} rejected: {line!r}")
+                break
+    finally:
+        f.close()
+        s.close()
 
 
 def image_env(environ):
@@ -256,14 +277,21 @@ def oxide(units_tsv):
                              "--id", BUILD_ID, "--run-existing"], cwd=ROOT, env=qenv, stdin=subprocess.DEVNULL,
                             stdout=qlog, stderr=subprocess.STDOUT, start_new_session=True)
     log(f"boot launcher pid={qemu.pid} (process group); uart log {uart_log}")
+    read = None
     try:
-        drive(qemu, uart_p, uart_log, share)
+        read = drive(qemu, uart_p, uart_log, share)
     finally:
         try:
             if qemu.poll() is None:
                 qmp(qmp_p, "system_powerdown")
-                qemu.wait(timeout=SHUTDOWN_TIMEOUT)
-                log("shutdown=powered-off")
+                t0 = time.monotonic()
+                # Keep recording the serial console: the shutdown is part of the run.
+                while qemu.poll() is None and time.monotonic() - t0 < SHUTDOWN_TIMEOUT:
+                    read() if read else time.sleep(0.5)
+                if qemu.poll() is None:
+                    log(f"powerdown failed: guest still running {SHUTDOWN_TIMEOUT}s after system_powerdown")
+                else:
+                    log(f"shutdown=powered-off after {time.monotonic() - t0:.1f}s")
         except Exception as e:  # noqa: BLE001 — any failure ends in the kill below
             log(f"powerdown failed: {e}")
         if qemu.poll() is None:
@@ -295,7 +323,25 @@ def drain_after_fault(read, now=time.monotonic, quiet=FAULT_DRAIN_QUIET, cap=FAU
             last = now()
 
 
+def pre_powerdown(read, send, buf, cmd, now=time.monotonic, timeout=PRE_POWERDOWN_TIMEOUT):
+    """Run `cmd` in the debug shell and read until its end marker or the
+    timeout. The marker is split in the sent line so the echo never matches."""
+    if not cmd:
+        return False
+    start = len(buf)
+    half = len(PRE_POWERDOWN_DONE) // 2
+    send(cmd.encode() + b"; echo " + PRE_POWERDOWN_DONE[:half] + b"''" + PRE_POWERDOWN_DONE[half:])
+    t0 = now()
+    while PRE_POWERDOWN_DONE not in buf[start:]:
+        if now() - t0 > timeout:
+            return False
+        read()
+    return True
+
+
 def drive(qemu, uart_p, uart_log, share):
+    """Boot to the debug shell, run the guest runner, and return the serial
+    reader so the caller keeps logging through shutdown."""
     deadline = time.monotonic() + BOOT_TIMEOUT
     while not uart_p.exists():
         if qemu.poll() is not None or time.monotonic() > deadline:
@@ -357,16 +403,19 @@ def drive(qemu, uart_p, uart_log, share):
     while not (share / "out/DONE").exists():
         if qemu.poll() is not None:
             log("guest exited before the runner finished")
-            return
+            return read
         if time.monotonic() > end:
             log("run budget exhausted; collecting partial results")
-            return
+            return read
         pump()
         n = sum(len(p.read_text().splitlines()) for p in (share / "out").glob("results-*.tsv"))
         if n != last and n % 10 == 0:
             log(f"progress {n}/{units}")
         last = n
     log("runner done")
+    if PRE_POWERDOWN:
+        log(f"pre-powerdown: {'done' if pre_powerdown(read, send, buf, PRE_POWERDOWN) else 'timed out'}")
+    return read
 
 
 def main():
