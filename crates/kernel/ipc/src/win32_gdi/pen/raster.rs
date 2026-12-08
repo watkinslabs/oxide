@@ -9,6 +9,7 @@ const RGB:u32=0xffffff;
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub struct PenRasterState {
     pub position:(i32,i32),pub origin:(i64,i64),pub rop:u16,pub clockwise:bool,
+    /// `background` is the context's COLORREF until `stroke_pen` resolves it.
     pub pen_color:u32,pub brush_color:u32,pub background:u32,pub opaque:bool,
 }
 impl PenRasterState {
@@ -146,10 +147,11 @@ impl GdiManager {
     /// opaque dash gaps beside it resolved for the destination's depth
     /// (`bitmap/pixel_color.rs`). # C: O(DCs + pens + bitmaps)
     fn stroke_pen(&self,dc:u32,state:PenRasterState)->Result<(Pen,PenRasterState),GdiError>{
-        if !(1..=16).contains(&state.rop)||state.pen_color>RGB||state.brush_color>RGB||state.background>RGB{return Err(GdiError::InvalidDimensions);}
+        if !(1..=16).contains(&state.rop)||state.pen_color>RGB||state.brush_color>RGB{return Err(GdiError::InvalidDimensions);}
         let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         dc_state.ensure_active()?;
         let mut pen=self.pen_description(dc_state.pen,state.pen_color)?;
+        let state=PenRasterState{background:self.dc_rgb(dc,state.background),..state};
         let background=self.dc_background(dc,pen.color,state.background);
         pen.color=self.dc_foreground(dc,pen.color,state.background);
         Ok((pen,PenRasterState{background,..state}))
@@ -160,7 +162,7 @@ impl GdiManager {
         let dc_state=&self.dcs.iter().find(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?.1;
         let handle=dc_state.brush.unwrap_or(self.stock_object(0).ok_or(GdiError::NoSuchObject)?.handle);
         Ok(match self.brush_style(handle,state.brush_color)? {
-            BrushStyle::Solid(color)=>BrushStyle::Solid(self.dc_foreground(dc,color,state.background)),other=>other})
+            BrushStyle::Solid(color)=>BrushStyle::Solid(self.dc_foreground(dc,color,self.dc_rgb(dc,state.background))),other=>other})
     }
 }
 /// Paint one wide stroke's coverage once with the pen colour. # C: O(N_points * region rectangles + area)

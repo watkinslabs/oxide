@@ -2,6 +2,8 @@
 //! nonclient painter walks: every text run must be a record the kernel-owned
 //! launch accepts, and its glyphs must start inside the band.
 use super::*;
+
+const WHITE: u32 = 0x00ff_ffff;
 use alloc::vec::Vec;
 use ipc::win32_gdi::{TextAttributes, TextState};
 use ipc::win32_menu::draw::{MenuDrawOp, MenuTextAlign};
@@ -57,7 +59,7 @@ fn runs() -> Vec<(MenuRect, Vec<u16>, TextRequest)> {
     plan.iter().filter_map(|op| match op {
         MenuDrawOp::Text { rect, position, .. } => {
             let drawn: Vec<u16> = LABELS[*position as usize].iter().map(|unit| *unit as u16).collect();
-            let request = request(BAND_DC, *rect, &drawn, MenuTextAlign::Center, &cells().cells, MENU_TEXT, &state);
+            let request = request(BAND_DC, *rect, &drawn, MenuTextAlign::Center, &cells().cells, MENU_TEXT, WHITE, &state);
             Some((*rect, drawn, request))
         }
         _ => None,
@@ -127,7 +129,7 @@ fn every_notepad_label_draws_without_its_prefix_and_rules_the_marked_character()
         // The run is measured from the drawn units, so it still fits the cell
         // the prefix-free measurement produced.
         let face = cells().cells;
-        let request = request(BAND_DC, *rect, &drawn.units, *align, &face, MENU_TEXT, &stock_state());
+        let request = request(BAND_DC, *rect, &drawn.units, *align, &face, MENU_TEXT, WHITE, &stock_state());
         assert_eq!(request.count as usize, expected.len());
         assert!(request.x >= rect.left && request.x + run_width(&drawn.units, &face) <= rect.right);
         // The rule sits under the marked character's own advance, below the
@@ -194,6 +196,6 @@ fn the_prefix_rule_hangs_under_the_measured_face_s_own_baseline() {
     assert!(rule.top > y + ascent - 1, "the rule is drawn below the last ink row, not through the glyph");
     assert_eq!(rule.bottom - rule.top, UNDERLINE_RULE);
     // The run the backend draws starts on that same origin, so glyphs and rule share it.
-    let request = request(BAND_DC, rect, &open, MenuTextAlign::Left, &face, MENU_TEXT, &stock_state());
+    let request = request(BAND_DC, rect, &open, MenuTextAlign::Left, &face, MENU_TEXT, WHITE, &stock_state());
     assert_eq!((request.x, request.y), (rule.left, y));
 }

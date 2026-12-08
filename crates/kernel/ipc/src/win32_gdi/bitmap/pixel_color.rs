@@ -86,6 +86,16 @@ impl GdiManager {
         DcColor::Rgb(colorref_xrgb(colorref & RGB_MASK))
     }
 
+    /// XRGB colour one COLORREF names on a context, before any mapping onto
+    /// the destination: the colour itself, the palette entry a PALETTEINDEX
+    /// selects, or the destination table entry a DIBINDEX selects (black
+    /// with no table or past it). Text and background colours stay
+    /// COLORREFs in their record and resolve here at each use.
+    /// # C: O(DCs + bitmaps + palettes)
+    pub fn dc_rgb(&self, dc: u32, colorref: u32) -> u32 {
+        match self.dc_colorref(dc, colorref) { DcColor::Rgb(color) => color, pixel => self.dc_resolved_xrgb(dc, pixel) }
+    }
+
     /// XRGB colour a pixel resolution stores on a context's destination,
     /// without the monochrome foreground rule: the colour itself on a direct
     /// surface. # C: O(DCs + bitmaps + table)

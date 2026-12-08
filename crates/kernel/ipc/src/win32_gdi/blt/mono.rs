@@ -35,6 +35,8 @@ impl GdiManager {
     pub fn blt_source_raster(&self, src: u32, dst: u32, colors: SharedDcColors, source_background: u32)
         -> Option<(i32, i32, Vec<u32>)> {
         let (src_mono, dst_mono) = (self.dc_is_table_less_mono(src), self.dc_is_table_less_mono(dst));
+        let colors = SharedDcColors { text: self.dc_rgb(dst, colors.text), background: self.dc_rgb(dst, colors.background), ..colors };
+        let source_background = self.dc_rgb(src, source_background);
         let source = self.dc_bitmap(src).and_then(|handle| self.bitmap(handle).ok());
         if let (true, false, Some(bitmap)) = (src_mono, dst_mono, source) {
             let (text, background) = (colors.text & RGB_MASK, colors.background & RGB_MASK);

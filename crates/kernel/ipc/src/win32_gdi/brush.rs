@@ -174,6 +174,7 @@ impl GdiManager {
     /// # C: O(DCs + bitmaps + pattern pixels)
     pub(super) fn realize_brush(&self, dc: u32, handle: u32, style: BrushStyle, colors: SharedDcColors) -> Result<pattern::Fill, GdiError> {
         let mut colors = colors;
+        (colors.text, colors.background) = (self.dc_rgb(dc, colors.text), self.dc_rgb(dc, colors.background));
         let style = match style {
             BrushStyle::Solid(color) => BrushStyle::Solid(self.dc_foreground(dc, color, colors.background)),
             BrushStyle::Hatch { style, color } => {

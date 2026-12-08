@@ -11,7 +11,7 @@ fn caption_query_copies_actual_colorref_once_without_changing_private_dc() {
     g.set_text_attribute(dc,TextAttribute::Background,0xabcdee).unwrap();
     g.set_text_attribute(dc,TextAttribute::BackgroundMode,1).unwrap();
     let before=g.text_state(dc).unwrap().attributes;let handles=g.live_handles();
-    for (method,expected) in [(9,0x563412),(1,0xeecdab),(2,1)] {
+    for (method,expected) in [(9,0x123456),(1,0xabcdee),(2,1)] {
         assert_eq!(route(GET_DC_DWORD,&[dc as u64,method|(0x1234<<32),0x123400001000],
             |h|g.text_state(u32::try_from(h).ok()?).ok().map(|s|s.attributes),policy::dc_query_value,
             |p,value|{assert_eq!(p,0x123400001000);assert_eq!(value,expected);true}),Some(1));

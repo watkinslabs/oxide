@@ -96,8 +96,8 @@ fn a_pen_on_a_monochrome_bitmap_follows_the_foreground_rule() {
         for color in [BLACK, WHITE, xrgb(0, 0x87, 0xff), xrgb(0x20, 0x30, 0x10), xrgb(0xf0, 0xf0, 0xf0)] {
             let mut gdi = GdiManager::new();
             let (dc, bitmap) = mono_dc(&mut gdi);
-            gdi.set_text_attribute(dc, TextAttribute::Foreground, text).unwrap();
-            gdi.set_text_attribute(dc, TextAttribute::Background, background).unwrap();
+            gdi.set_text_attribute(dc, TextAttribute::Foreground, colorref_xrgb(text)).unwrap();
+            gdi.set_text_attribute(dc, TextAttribute::Background, colorref_xrgb(background)).unwrap();
             let pen = gdi.create_pen(0, 1, color).unwrap();
             gdi.select_pen(dc, pen).unwrap();
             gdi.pen_line_to(dc, (16, 0), None).unwrap();
@@ -137,4 +137,22 @@ fn a_monochrome_section_keys_on_the_source_background_index() {
         gdi.bit_blt(dc, 0, 0, 16, 8, mem, 0, 0, SRCCOPY, colors, background).unwrap();
         assert_eq!(first_word(&gdi, bitmap), want, "background {background:06x}");
     }
+}
+
+/// A PALETTEINDEX background stays a palette index and resolves through the
+/// context's palette when the pen is drawn: default-palette entry 9 is nearest
+/// white, so a blue pen takes the opposite entry, black.
+#[test]
+fn a_palette_index_background_resolves_through_the_context_palette() {
+    let mut gdi = GdiManager::new();
+    let (dc, bitmap) = mono_dc(&mut gdi);
+    assert_eq!(gdi.dc_rgb(dc, 0x0100_0009) & 0x0080_8080, 0x0080_8080, "entry 9 is light");
+    gdi.set_text_attribute(dc, TextAttribute::Background, 0x0100_0009).unwrap();
+    let pen = gdi.create_pen(0, 1, xrgb(0, 0, 0xff)).unwrap();
+    gdi.select_pen(dc, pen).unwrap();
+    gdi.pen_line_to(dc, (16, 0), None).unwrap();
+    assert_eq!(first_word(&gdi, bitmap), [0, 0]);
+    // A DIBINDEX names the destination's own table entry.
+    assert_eq!(gdi.dc_rgb(dc, 0x10ff_0001), WHITE);
+    assert_eq!(gdi.dc_rgb(dc, 0x0056_3412), xrgb(0x12, 0x34, 0x56));
 }
