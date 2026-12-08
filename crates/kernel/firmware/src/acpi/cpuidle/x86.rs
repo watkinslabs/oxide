@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use cpuidle::{Entry, IdleOps, IdleState};
 use vfs::{KResult, VfsError};
 
-use super::decode::{CstState, decode_cst, with_c1_fallback};
+use super::decode::{CstState, decode_cst, mark_timer_stop, tsc_halts_in_idle, with_c1_fallback};
 use crate::acpi::aml_eval;
 use crate::acpi::fadt::{self, CstateRegisters, FADT_WBINVD, Gas, SPACE_SYSTEM_IO};
 
@@ -127,6 +127,11 @@ pub(super) fn init() -> usize {
     if has_c3 && c3.is_none() {
         for table in &mut tables { table.retain(|state| state.cstate != 3); }
     }
+    let caps = |f| hal_x86_64::cpucaps::has(f);
+    if tables.iter().any(|t| tsc_halts_in_idle(t, caps(hal_x86_64::cpucaps::feature::NONSTOP_TSC))) {
+        hal_x86_64::clocksource::mark_tsc_unstable(b"TSC halts in idle");
+    }
+    for table in &mut tables { mark_timer_stop(table, caps(hal_x86_64::cpucaps::feature::ARAT)); }
     let idle_tables: Vec<Vec<IdleState>> = tables.iter().map(|table| table.iter()
         .map(|state| state.state.clone()).collect()).collect();
     if idle_tables.iter().all(|table| table.len() == 1 && table[0].entry == Entry::Halt) { return 0; }

@@ -1,0 +1,81 @@
+// CPU identification constants: Intel family-6 model numbers and hybrid
+// core types, as CPUID.1 reports them (display model, `20§2.2` fold-in).
+
+pub const INTEL_FAM6: u32 = 6;
+/// CPUID.1Ah core type of an efficiency (Atom) core.
+pub const INTEL_CPU_TYPE_ATOM: u32 = 0x20;
+
+pub const INTEL_CORE_YONAH: u32 = 0x0e;
+pub const INTEL_SANDYBRIDGE: u32 = 0x2a;
+pub const INTEL_SANDYBRIDGE_X: u32 = 0x2d;
+pub const INTEL_IVYBRIDGE: u32 = 0x3a;
+pub const INTEL_IVYBRIDGE_X: u32 = 0x3e;
+pub const INTEL_HASWELL: u32 = 0x3c;
+pub const INTEL_HASWELL_X: u32 = 0x3f;
+pub const INTEL_HASWELL_L: u32 = 0x45;
+pub const INTEL_HASWELL_G: u32 = 0x46;
+pub const INTEL_BROADWELL: u32 = 0x3d;
+pub const INTEL_BROADWELL_G: u32 = 0x47;
+pub const INTEL_BROADWELL_X: u32 = 0x4f;
+pub const INTEL_BROADWELL_D: u32 = 0x56;
+pub const INTEL_SKYLAKE_L: u32 = 0x4e;
+pub const INTEL_SKYLAKE: u32 = 0x5e;
+pub const INTEL_SKYLAKE_X: u32 = 0x55;
+pub const INTEL_KABYLAKE_L: u32 = 0x8e;
+pub const INTEL_KABYLAKE: u32 = 0x9e;
+pub const INTEL_COMETLAKE: u32 = 0xa5;
+pub const INTEL_COMETLAKE_L: u32 = 0xa6;
+pub const INTEL_CANNONLAKE_L: u32 = 0x66;
+pub const INTEL_ICELAKE_X: u32 = 0x6a;
+pub const INTEL_ICELAKE_D: u32 = 0x6c;
+pub const INTEL_ICELAKE_L: u32 = 0x7e;
+pub const INTEL_ROCKETLAKE: u32 = 0xa7;
+pub const INTEL_TIGERLAKE_L: u32 = 0x8c;
+pub const INTEL_TIGERLAKE: u32 = 0x8d;
+pub const INTEL_SAPPHIRERAPIDS_X: u32 = 0x8f;
+pub const INTEL_EMERALDRAPIDS_X: u32 = 0xcf;
+pub const INTEL_GRANITERAPIDS_X: u32 = 0xad;
+pub const INTEL_LAKEFIELD: u32 = 0x8a;
+pub const INTEL_ALDERLAKE: u32 = 0x97;
+pub const INTEL_ALDERLAKE_L: u32 = 0x9a;
+pub const INTEL_RAPTORLAKE: u32 = 0xb7;
+pub const INTEL_RAPTORLAKE_P: u32 = 0xba;
+pub const INTEL_RAPTORLAKE_S: u32 = 0xbf;
+pub const INTEL_METEORLAKE_L: u32 = 0xaa;
+pub const INTEL_ARROWLAKE_H: u32 = 0xc5;
+pub const INTEL_ARROWLAKE: u32 = 0xc6;
+pub const INTEL_ARROWLAKE_U: u32 = 0xb5;
+pub const INTEL_LUNARLAKE_M: u32 = 0xbd;
+pub const INTEL_ATOM_BONNELL: u32 = 0x1c;
+pub const INTEL_ATOM_BONNELL_MID: u32 = 0x26;
+pub const INTEL_ATOM_SALTWELL: u32 = 0x36;
+pub const INTEL_ATOM_SALTWELL_MID: u32 = 0x27;
+pub const INTEL_ATOM_SALTWELL_TABLET: u32 = 0x35;
+pub const INTEL_ATOM_SILVERMONT: u32 = 0x37;
+pub const INTEL_ATOM_SILVERMONT_D: u32 = 0x4d;
+pub const INTEL_ATOM_SILVERMONT_MID: u32 = 0x4a;
+pub const INTEL_ATOM_SILVERMONT_MID2: u32 = 0x5a;
+pub const INTEL_ATOM_AIRMONT: u32 = 0x4c;
+pub const INTEL_ATOM_AIRMONT_NP: u32 = 0x75;
+pub const INTEL_ATOM_GOLDMONT: u32 = 0x5c;
+pub const INTEL_ATOM_GOLDMONT_D: u32 = 0x5f;
+pub const INTEL_ATOM_GOLDMONT_PLUS: u32 = 0x7a;
+pub const INTEL_ATOM_TREMONT_D: u32 = 0x86;
+pub const INTEL_ATOM_TREMONT: u32 = 0x96;
+pub const INTEL_ATOM_TREMONT_L: u32 = 0x9c;
+pub const INTEL_ATOM_GRACEMONT: u32 = 0xbe;
+pub const INTEL_ATOM_CRESTMONT_X: u32 = 0xaf;
+pub const INTEL_XEON_PHI_KNL: u32 = 0x57;
+pub const INTEL_XEON_PHI_KNM: u32 = 0x85;
+
+/// AMD families with model-specific errata or tables.
+pub const AMD_FAM_K8: u32 = 0x0f;
+pub const AMD_FAM_10H: u32 = 0x10;
+pub const AMD_FAM_11H: u32 = 0x11;
+pub const AMD_FAM_12H: u32 = 0x12;
+pub const AMD_FAM_15H: u32 = 0x15;
+pub const AMD_FAM_16H: u32 = 0x16;
+pub const AMD_FAM_17H: u32 = 0x17;
+pub const HYGON_FAM_18H: u32 = 0x18;
+pub const AMD_FAM_19H: u32 = 0x19;
+pub const AMD_FAM_1AH: u32 = 0x1a;

@@ -18,8 +18,10 @@ fn feature_numbers_follow_the_capability_word_abi() {
 #[test]
 fn flag_names_are_unique() {
     for (i, (fa, na)) in FLAGS.iter().enumerate() {
-        for (fb, nb) in &FLAGS[i + 1..] { assert!(fa != fb && na != nb, "duplicate flag {na}"); }
+        for (fb, nb) in &FLAGS[i + 1..] { assert!(fa != fb && (na.is_empty() || na != nb), "duplicate flag {na}"); }
     }
+    // `/proc/cpuinfo` prints in feature-number order.
+    for w in FLAGS.windows(2) { assert!(w[0].0 .0 < w[1].0 .0, "FLAGS out of feature order at {}", w[1].0 .0); }
 }
 
 #[test]

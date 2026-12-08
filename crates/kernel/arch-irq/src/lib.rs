@@ -392,6 +392,8 @@ mod lapic_encoding;
 // without a machine. Its `apply` child carries the target gate.
 pub mod lapic_shutdown;
 mod deadline;
+/// Tick-device (clockevent) owner: LAPIC mode choice, calibration, programming.
+pub mod clockevent;
 pub mod tick;
 pub use deadline::install as install_timer_deadline_hook;
 /// The single cross-CPU call implementation (TLB shootdown rides it). Its

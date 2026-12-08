@@ -146,6 +146,9 @@ unsafe extern "C" fn oxide_irq_dispatch(regs: *mut hal_x86_64::PtRegs) {
             // `local_apic_id() == boot_cpu_id()` here and a LOGICAL-vs-hardware
             // comparison on aarch64 — the duplicated policy in `skizm.md` 3.2.
             if crate::tick::is_timekeeper() {
+                // Clocksource upkeep (`20§12`): watchdog, re-selection after a
+                // demotion, narrow-counter accumulation.
+                hal_x86_64::clocksource::tick(hal_x86_64::clocksource::monotonic_ns());
                 // SAFETY: timer ISR ctx with IRQs masked; BSP-owned timer hook.
                 unsafe { crate::tick_poll(from_user); }
                 // Global wall-timer queue: one CPU only. Running it on every

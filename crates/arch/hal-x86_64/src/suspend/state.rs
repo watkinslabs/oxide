@@ -62,6 +62,11 @@ pub struct SavedCpuState {
     pub pat: u64,
     /// Vendor CPUID-fault MSR bit for the current thread (0/1).
     pub cpuid_faulting: u64,
+    /// AMD family 15h/16h CPUID override (`AMD64_CPUID_FN_1`): carries the
+    /// RDRAND hide across a sleep whose firmware does not restore it.
+    /// Valid only when `cpuid_fn1_saved` is 1.
+    pub cpuid_fn1: u64,
+    pub cpuid_fn1_saved: u64,
     pub fs_base: u64,
     /// `IA32_GS_BASE`: the per-CPU base the kernel dereferences `gs:` through.
     pub gs_base: u64,

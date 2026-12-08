@@ -4,3 +4,4 @@
 mod models;
 mod decode;
 mod xstate;
+mod errata;

@@ -247,6 +247,25 @@ pub unsafe fn enable_cpu_features(is_bsp: bool) {
         if is_bsp { crate::cpucaps::init_boot(); } else { crate::cpucaps::init_secondary(); }
         enable_sse(is_bsp);
         crate::pkru::setup_pku(is_bsp);
+        setup_smep();
+    }
+}
+
+/// CR4 with SMEP set when the record has it (`20§2.2`): ring 0 then faults
+/// on fetching from a user page. Pure for the hosted check. # C: O(1)
+pub const fn cr4_with_smep(cr4: u64, smep: bool) -> u64 { if smep { cr4 | crate::msr::CR4_SMEP } else { cr4 } }
+
+/// Enable SMEP on this CPU when every CPU so far has it.
+/// # SAFETY: privileged CR4 write at CPL=0, per-CPU, pre-userspace.
+/// # C: O(1)
+unsafe fn setup_smep() {
+    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+    // SAFETY: per fn contract — CR4 is this CPU's own register; SMEP only restricts ring-0 instruction fetch from user pages, which the kernel never performs.
+    unsafe {
+        let cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        let next = cr4_with_smep(cr4, crate::cpucaps::has(crate::cpucaps::feature::SMEP));
+        if next != cr4 { asm!("mov cr4, {}", in(reg) next, options(nomem, nostack, preserves_flags)); }
     }
 }
 

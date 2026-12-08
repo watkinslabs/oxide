@@ -15,13 +15,16 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | DONE | R1557 | `OXIDE_QEMU_CPU` (`x86_cpu_model`), default host/KVM, Haswell-v4/TCG | — | — |
 | DONE | R1557 | `AT_HWCAP` = CPUID.1 EDX; `/proc/cpuinfo` flags from record; NT feature vector from record | ELF_HWCAP = capability word 0; cpuinfo renders capability flags | — |
 | OPEN | — | Direct map sized from the memory map (remove 64 GiB clip on no-GBPAGES) | kernel physical mapping init over e820 RAM ranges | KI-2188 |
-| OPEN | — | Calibrated LAPIC one-shot clockevent when no TSC-deadline; HPET broadcast when no ARAT | lapic one-shot + calibration against PM timer/HPET | KI-2189 |
-| OPEN | — | Clocksource: HPET / acpi_pm, TSC watchdog, unstable-TSC demotion | clocksource rating + watchdog | KI-2190 |
+| DONE | B4088 | Calibrated LAPIC one-shot clockevent when no TSC-deadline; no-ARAT timer-stop C-states marked and skipped (HPET broadcast: KI-2200) | lapic one-shot + calibration against PM timer/HPET | KI-2189 |
+| DONE | B4088 | Clocksource: HPET / acpi_pm, TSC watchdog, unstable-TSC demotion; TSC frequency order 15h/16h/MSR/PIT/reference | clocksource rating + watchdog | KI-2190 |
+| OPEN | — | Watchdog inter-CPU skew check; kvm-clock; refined TSC calibration; HPET/PM resume rebase; PIT/HPET global clockevent | clocksource watchdog remote pass, pvclock, refine work | KI-2201..KI-2205 |
 | OPEN | — | PCID/INVPCID per-AS ASIDs with flush fallback | PCID with INVPCID or CR3-based flush | KI-2191 |
-| OPEN | — | SMEP/SMAP/UMIP enable (CR4 + STAC/CLAC in uaccess) | setup_smep/smap/umip when present | KI-2192 |
+| DONE | B4091 | SMEP enable | setup_smep when present | KI-2192 |
+| OPEN | — | SMAP (STAC/CLAC in uaccess) ; UMIP + user SGDT/SIDT/SMSW/SLDT/STR emulation | setup_smap / setup_umip + #GP emulation | KI-2213, KI-2214 |
 | OPEN | — | AMX: ARCH_REQ_XCOMP_PERM + XFD dynamic fpstate; per-task fpstate sized from CPUID (drop 4096 const) | dynamic fpstate, XFD first-use trap, permission | KI-2193 |
 | OPEN | — | XSAVEOPT/XSAVEC/XSAVES selection | xsave variant alternatives | KI-2194 |
-| OPEN | — | CPU-bug list + mitigations (speculation, TSC-deadline microcode errata, RDRAND after resume) | X86_BUG bits + mitigation selection | KI-2195 |
+| DONE | B4091 | CPU bug bits (affected-CPU tables + ARCH_CAPABILITIES), microcode revision, TSC-deadline microcode errata, AMD init errata (incl. Zenbleed, erratum 1386, RDRAND hide + S3 carry), Intel microcode errata; `/proc/cpuinfo` bugs | bug derivation + vendor init | KI-2195 |
+| OPEN | — | vulnerabilities sysfs + mitigation selection; mechanisms (KPTI, VERW, retpoline/rethunk, IBPB/STIBP/SSBD, eIBRS, swapgs fence); old-microcode table; E400 C1E; SYSRET_SS/NULL_SEG consumers; AMD init gaps | mitigation select/update/apply | KI-2215..KI-2221 |
 | OPEN | — | aarch64 cpufeature record from ID_AA64* with system-wide safe-value sanitize; HWCAP from it | arm64 cpufeature | KI-2196 |
 | OPEN | — | NX/TSC/APIC floor deviation | NX optional via supported-PTE mask; PIC path | KI-2197 |
 | DONE | B4089 | `run-smokes.sh` and qemu-mcp ask `xtask qemu-cpu` (the one `-cpu` policy; honours `OXIDE_QEMU_CPU`) | — | KI-2198 |
@@ -52,3 +55,5 @@ Target: `basic.target` via `tools/boot-smoke.sh x86`, `-smp 2` unless noted, KVM
 
 R1557 rows at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.
 B4089 rows: one attempt per case, `WINDOWS_NOTEPAD=0`, timeout 240 s, branch kernel at cf4b572025. SMP reaches QEMU through boot-smoke `SMP=` → `xtask grub --smp`; the kept serial logs carry no CPU count, so the in-guest CPU count is not independently confirmed. Logs: `/home/nd/oxide/lane-scratch/B4089/matrix/`.
+
+B4088 clock rows (`tools/boot-smoke.sh x86 240`, KVM, SMP 2, alive probe timing `sleep 5`): EPYC-Genoa PASS, `lapic` one-shot rating 150, calibrated bus 1.000 GHz PM-referenced; qemu64 PASS, `lapic` one-shot rating 100 `c3stop`; Skylake-Client PASS, `lapic-deadline`; host PASS, `lapic-deadline`. Clocksource tsc (PIT 4.2 GHz) with HPET watchdog on every model, no demotion. Guest uptime across `sleep 5`: 5.02–5.04 s; host-timed on `host`: 5.032 s. Logs: session scratchpad `B4088-<model>.serial`.

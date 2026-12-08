@@ -55,10 +55,9 @@ pub unsafe fn run_as_task(map_vdso: fn(&vmm::AddressSpace) -> Option<u64>) {
     }
     // SAFETY: handler fn is 'static; pre-init single-CPU swap.
     unsafe { hal_x86_64::install_fault_handler(user_fault_handler); }
-    // Arm the LAPIC periodic timer so preemption and deadline wakes run under
-    // userspace. UART RX is owned by the 8250 IRQ4 handler.
-    // SAFETY: LAPIC enabled by smoke_device_map_x86; same period as boot.
-    unsafe { let _ = arch_irq::lapic::timer_periodic(1_000_000); }
+    // Start the boot CPU's tick device so preemption and deadline wakes run
+    // under userspace. UART RX is owned by the 8250 IRQ4 handler.
+    arch_irq::clockevent::start_local();
     // IRQs stay masked across the init spawn below. PID 1 itself remains
     // unpublished until its descriptor table is installed, so secondary CPUs
     // cannot run the half-built task either.

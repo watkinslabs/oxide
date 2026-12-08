@@ -51,7 +51,7 @@ mod read;
 mod rsdp;
 mod tables;
 
-pub use fadt::{CstateRegisters, EventRegisters, Fadt, Gas, PowerOffAction, PowerRegisters, ResetAction, SPACE_SYSTEM_IO, SPACE_SYSTEM_MEMORY, cstate_registers, decode_fadt, event_registers, parse_fadt, power_registers, poweroff_action as build_poweroff_action, reset_action};
+pub use fadt::{CstateRegisters, EventRegisters, Fadt, Gas, PowerOffAction, PowerRegisters, ResetAction, SPACE_SYSTEM_IO, SPACE_SYSTEM_MEMORY, cstate_registers, decode_fadt, event_registers, parse_fadt, pm_timer_port, pm_timer_port_of, power_registers, poweroff_action as build_poweroff_action, reset_action};
 pub use facs::{Facs, WakingVectorWrites, facs, facs_pa, parse_facs, waking_vector_writes};
 pub use sleep_types::{SleepRegisters, SleepState, sleep_action, sleep_types, state_declared, wake_status_registers, PM1_WAKE_STATUS};
 pub use aml_handler::{RegionBackend, install_region_backend, system_memory_location};

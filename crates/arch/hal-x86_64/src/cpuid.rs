@@ -58,26 +58,6 @@ pub fn initial_apic_id() -> u32 {
     { 0 }
 }
 
-/// TSC frequency in kHz from an AUTHORITATIVE CPUID source, or 0 if none
-/// is available (caller then calibrates) — the x86 analogue of arm's
-/// `CNTFRQ_EL0`. Order: hypervisor timing leaf, core-crystal ratio (leaf
-/// 0x15), base frequency (leaf 0x16). Reads the capability record.
-/// # C: O(1)
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub fn tsc_khz_from_cpuid() -> u32 { tsc_khz_from(crate::cpucaps::ident()) }
-
-/// Pure TSC-kHz selection over a decoded record. # C: O(1)
-#[cfg(any(test, all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-pub fn tsc_khz_from(id: &crate::cpucaps::CpuIdent) -> u32 {
-    if id.hyp_tsc_khz != 0 { return id.hyp_tsc_khz; }
-    let (den, num, crystal_hz) = id.tsc_ratio;
-    if den != 0 && num != 0 && crystal_hz != 0 {
-        let khz = ((crystal_hz as u64).saturating_mul(num as u64) / den as u64 / 1000) as u32;
-        if khz != 0 { return khz; }
-    }
-    id.base_mhz.saturating_mul(1000)
-}
-
 /// Vendor string from CPUID leaf 0 (`EBX|EDX|ECX` = 12 ASCII bytes).
 /// # C: O(1)
 pub fn vendor() -> [u8; 12] {
@@ -178,18 +158,6 @@ mod tests {
             });
             assert_eq!(id, if source == 1 { 0x7a } else { 0x1234 });
         }
-    }
-
-    #[test]
-    fn tsc_khz_prefers_hypervisor_then_crystal_then_base() {
-        let mut id = crate::cpucaps::CpuIdent::EMPTY;
-        assert_eq!(tsc_khz_from(&id), 0);
-        id.base_mhz = 2100;
-        assert_eq!(tsc_khz_from(&id), 2_100_000);
-        id.tsc_ratio = (2, 176, 24_000_000);
-        assert_eq!(tsc_khz_from(&id), 2_112_000);
-        id.hyp_tsc_khz = 2_995_200;
-        assert_eq!(tsc_khz_from(&id), 2_995_200);
     }
 
     #[test]

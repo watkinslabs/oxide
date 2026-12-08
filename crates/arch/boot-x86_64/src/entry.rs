@@ -80,25 +80,11 @@ unsafe fn prepare_boot_info() -> &'static boot_info::BootInfo {
     // UC-.
     // SAFETY: BSP bring-up at CPL0 with IRQs masked owns this CPU's PAT MSR.
     let _ = unsafe { hal_x86_64::init_pat_for_cpu() };
-    // TSC calibration (`23§3`): measure the real TSC rate against PIT
-    // channel 2 so CLOCK_MONOTONIC tracks wall-clock (the hard-coded
-    // 2.4 GHz guess broke systemd's deadline math — its 5 s netlink
-    // timeouts misfired). Fall back to 2.4 GHz only if the PIT never
-    // counts (so monotonic_ns is never 0 = "no time").
-    // SAFETY: boot-only, single-CPU, IRQs masked; legacy PIT/port-61h
-    // I/O is always present on the q35 machine we target.
-    // TSC frequency, Linux order (`native_calibrate_tsc`): authoritative
-    // CPUID source first (hypervisor leaf 0x4000_0010 / crystal 0x15 /
-    // base 0x16 — the x86 analogue of arm's CNTFRQ_EL0), else PIT
-    // calibration, else the 2.4 GHz fallback. Sanity-clamp to a plausible
-    // 0.1–10 GHz so a bad TCG calibration can't poison the clock.
-    let cpuid_khz = hal_x86_64::tsc_khz_from_cpuid();
-    // SAFETY: boot-only, single-CPU, IRQs masked; calibrate_tsc_khz does
-    // legacy PIT/port-61h I/O that is always valid on the q35 target.
-    let cal_khz = if cpuid_khz != 0 { 0 } else { unsafe { hal_x86_64::calibrate_tsc_khz() } };
-    let mut tsc_khz = if cpuid_khz != 0 { cpuid_khz } else { cal_khz };
-    if !(100_000..=10_000_000).contains(&tsc_khz) { tsc_khz = 2_400_000; }
-    hal_x86_64::set_tsc_khz(tsc_khz);
+    // TSC frequency in the reference order (`20§12`): hypervisor timing
+    // leaf, CPUID.15h, CPUID.16h, Atom FSB MSRs, PIT gate. Nothing found
+    // leaves it 0; the clocksource init then calibrates against HPET/PM timer.
+    // SAFETY: boot-only, single-CPU, IRQs masked, capability record published.
+    unsafe { hal_x86_64::clocksource::init_tsc_freq(); }
     klog::set_clock_fn(boot_debug::now_ns_x86);
     debug_boot! { boot_debug::log_cpu_info(); }
     // SAFETY: boot path per fn contract; build_boot_info reads

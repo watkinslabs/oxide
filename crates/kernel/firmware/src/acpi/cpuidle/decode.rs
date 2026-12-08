@@ -33,6 +33,20 @@ pub struct CstState {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum DecodeError { Count }
 
+/// Without an always-running APIC timer the local timer is assumed to stop
+/// from C2 on (firmware may enter C3 in a published C2): those states are
+/// marked as needing a broadcast wakeup. # C: O(states)
+pub fn mark_timer_stop(states: &mut [CstState], arat: bool) {
+    if arat { return; }
+    for s in states.iter_mut().filter(|s| s.cstate >= C2) { s.state.flags |= cpuidle::uapi::FLAG_TIMER_STOP; }
+}
+
+/// Whether entering these states can halt the TSC: a state deeper than C1
+/// on a CPU without a non-stop TSC. # C: O(states)
+pub fn tsc_halts_in_idle(states: &[CstState], nonstop_tsc: bool) -> bool {
+    !nonstop_tsc && states.iter().any(|s| s.cstate > C1)
+}
+
 /// Validate and normalize an evaluated C-state package. Invalid individual
 /// rows are ignored, as firmware often carries an entry for an unavailable
 /// depth; an inconsistent outer count rejects the whole package. # C: O(rows)
@@ -193,5 +207,19 @@ mod tests {
         let states = decode_cst(&package, mwait).expect("package");
         assert_eq!(states.iter().map(|state| state.cstate).collect::<Vec<_>>(), [C1, C2]);
         assert_eq!(states[1].state.exit_latency_us(), 20);
+    }
+
+    #[test]
+    fn without_arat_every_state_from_c2_needs_a_broadcast_wakeup() {
+        let stop = cpuidle::uapi::FLAG_TIMER_STOP;
+        let mk = |c| CstState { cstate: c, state: state(c, 1, 0, Entry::Halt), skip_bus_master_status: false };
+        let mut t = vec![mk(C1), mk(C2), mk(C3)];
+        mark_timer_stop(&mut t, true);
+        assert!(t.iter().all(|s| s.state.flags & stop == 0));
+        mark_timer_stop(&mut t, false);
+        assert_eq!(t.iter().map(|s| s.state.flags & stop != 0).collect::<Vec<_>>(), [false, true, true]);
+        assert!(tsc_halts_in_idle(&t, false));
+        assert!(!tsc_halts_in_idle(&t, true));
+        assert!(!tsc_halts_in_idle(&t[..1], false));
     }
 }
