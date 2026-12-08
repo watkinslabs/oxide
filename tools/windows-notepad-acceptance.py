@@ -22,7 +22,7 @@ from notepad_fault_drain import drain as drain_fault
 import notepad_cadence
 import notepad_display
 import notepad_disk
-from notepad_dialogs import DialogChecks
+from notepad_dialogs import DialogChecks, menu_words
 from notepad_redraw import RedrawChecks
 from notepad_desktop_diagnostics import DesktopDiagnostics
 import notepad_session_service as session_service
@@ -553,7 +553,7 @@ def drive_menu(conn):
     opened, _ = screenshot(conn, "menu-open")
     crop = Path(f"{SCREEN}-menu-open-crop.png")
     crop_image(opened, box, crop)
-    text = " ".join(ocr_raw(crop).split())
+    text = " ".join(menu_words(ocr_raw, crop))
     print(f"menu: item={item} crop={crop} text={text!r}")
     missing = [name for name in MENU_ITEMS if name not in text]
     if missing:

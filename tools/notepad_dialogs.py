@@ -14,6 +14,13 @@ def words(text):
     return re.findall(r"[a-z0-9]+", text.lower())
 
 
+def menu_words(ocr_raw, crop):
+    """Words of one popup crop: the upscaled read holds the 8-pixel face
+    (Format's Font... under a mnemonic rule, KI-2111), the selection read the
+    highlighted first item a keyboard-opened menu shows (B4063)."""
+    return words(ocr_raw(upscaled(crop))) + words(ocr_raw(crop)) + words(selection_text(crop))
+
+
 def dialog_rect(path, title):
     """Locate a titled dialog, requiring measured chrome around its title."""
     from PIL import Image
@@ -234,7 +241,7 @@ class DialogChecks:
             crop = Path(f"{self.runner.SCREEN}-{title.lower()}-menu.png")
             def painted(frame):
                 crop_image(frame, box, crop)
-                text = words(self.runner.ocr_raw(crop)) + words(selection_text(crop))
+                text = menu_words(self.runner.ocr_raw, crop)
                 return all(word in text for word in expected)
             if painted(path):
                 self.runner.die(f"{title} menu evidence already present before opening; retained {crop}")
