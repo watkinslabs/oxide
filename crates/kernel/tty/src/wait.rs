@@ -37,6 +37,12 @@
 // queued before our re-check is seen by the re-check itself. Neither
 // interleaving sleeps forever.
 
+/// State a blocked tty reader sleeps in: Linux's line-discipline read waits
+/// `TASK_INTERRUPTIBLE`, so any deliverable signal ends it with `-ERESTARTSYS`.
+/// An uninterruptible reader is woken by input alone, so a shell parked in
+/// `read` sleeps through SIGHUP, SIGSTOP and SIGKILL.
+pub const READ_WAIT: sched::WaitState = sched::WaitState::Interruptible;
+
 /// Wait primitive driving a tty reader's block/wake. Three calls,
 /// matching Linux `prepare_to_wait` / `finish_wait` / `wake_up`.
 pub trait TtyWait {
@@ -245,7 +251,7 @@ pub mod kernel {
             // (balanced by wake_all's from_raw), marks it Sleeping, and
             // enqueues it; the matching park_commit issues schedule().
             // SAFETY: invoked by TtyStruct::read on the running task of this CPU under the tty port lock; preempt accounted by the schedule path.
-            unsafe { self.wl.prepare_to_wait() }
+            unsafe { self.wl.prepare_to_wait_state(super::READ_WAIT) }
         }
 
         fn park_abort(&self) {
@@ -257,7 +263,9 @@ pub mod kernel {
 
         fn park_commit(&self) {
             // current is Sleeping (set by park) so schedule() will not
-            // re-enqueue us — only a wake_all from receive_from_driver rouses us.
+            // re-enqueue us — a wake_all from receive_from_driver or a
+            // signal_wake_up (READ_WAIT is interruptible) rouses us.
+            self.wl.recheck_signal_after_park(super::READ_WAIT);
             // SAFETY: process context, runqueue installed, preempt-off at the syscall boundary; current task is Sleeping per park.
             unsafe { sched::live::schedule() }
         }
@@ -277,20 +285,13 @@ pub mod kernel {
             // already have made Runnable.
             unsafe {
                 self.wl.arm_current_prepared_deadline(deadline_ns);
+                self.wl.recheck_signal_after_park(super::READ_WAIT);
                 sched::live::schedule();
             }
         }
 
         fn should_interrupt(&self) -> bool {
-            use core::sync::atomic::Ordering;
-            match sched::live::current() {
-                Some(cur) => {
-                    let pending = cur.pending_signals();
-                    let mask = cur.sigmask.load(Ordering::Acquire);
-                    pending & !mask != 0
-                }
-                None => false,
-            }
+            sched::live::sigpend::signal_pending_state_self(super::READ_WAIT)
         }
 
         fn now_ns(&self) -> u64 {
@@ -307,3 +308,7 @@ pub mod kernel {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "wait/tests.rs"]
+mod tests;

@@ -1,4 +1,3 @@
-use tty::ReadOutcome;
 use vfs::{File, FileOps, Ino, Inode, InodeRef, KResult, VfsError};
 
 use crate::ids;
@@ -47,11 +46,7 @@ pub(crate) fn serial_read(gen: u64, buf: &mut [u8]) -> KResult<usize> {
     }
     if crate::static_console::hung_up_open(gen) { return Ok(tty::hangup::revoke::HUNG_UP_READ); }
     serial_jobctl(tty::jobctl::Access::Read)?;
-    match crate::static_console::read(buf) {
-        ReadOutcome::Bytes(n) => Ok(n),
-        ReadOutcome::Eof => Ok(0),
-        ReadOutcome::Interrupted => Err(VfsError::Eintr),
-    }
+    crate::static_console::read(buf).into_read_result()
 }
 
 /// Non-blocking read; empty ⇒ `Eagain`, revoked ⇒ EOF. # C: O(buf.len())

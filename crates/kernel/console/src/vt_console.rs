@@ -1,7 +1,6 @@
 use alloc::string::ToString;
 use alloc::sync::Arc;
 
-use tty::ReadOutcome;
 use vfs::{Dentry, FdTable, File, FileOps, Ino, Inode, InodeRef, KResult, OpenFlags, VfsError};
 
 use crate::devnum;
@@ -46,11 +45,7 @@ pub(crate) fn vt_read(vt: u8, ino: Ino, gen: u64, buf: &mut [u8]) -> KResult<usi
     }
     let tty = tty_of(vt);
     if !tty.hung_up_open(gen) { vt_jobctl(tty, ino, tty::jobctl::Access::Read)?; }
-    match tty.read_open(gen, buf) {
-        ReadOutcome::Bytes(n) => Ok(n),
-        ReadOutcome::Eof => Ok(0),
-        ReadOutcome::Interrupted => Err(VfsError::Eintr),
-    }
+    tty.read_open(gen, buf).into_read_result()
 }
 
 /// Non-blocking read of VT `vt` (empty ⇒ `Eagain`; revoked ⇒ EOF).

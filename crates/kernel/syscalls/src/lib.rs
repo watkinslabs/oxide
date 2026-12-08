@@ -149,6 +149,9 @@ pub mod arch_prctl_abi;
 // kernel-only and one wrong bit in the packing is a silent privilege bug.
 pub mod ldt_abi;
 pub mod obsolete;
+// `get_signal`'s dequeue loop: stop / ignore / deliver per dequeued signal.
+// Ungated because the return-to-user executor that runs it is kernel-only.
+pub mod get_signal;
 // `kexec_load`/`kexec_file_load` ABI edge: errno mapping, array sizing, the
 // pinned slot numbers and their aarch64 routes. Ungated because both slot
 // files are kernel-only, so tests written inside them would never run.
