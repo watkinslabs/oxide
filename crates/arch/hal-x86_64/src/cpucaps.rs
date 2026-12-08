@@ -14,6 +14,7 @@
 //   zhaoxin  — Zhaoxin early TSC rule, PadLock enables, word 5.
 //   tsx      — TSX control: boot decision, per-CPU application.
 //   identify — post-decode pipeline order through the selected `CpuDev`.
+//   topology — CPUID topology scan, per-CPU records, sibling masks, system counts.
 //   live     — the boot record: BSP init, AP intersect, `has`/`set`/`clear`.
 
 pub mod decode;
@@ -31,6 +32,7 @@ pub mod centaur;
 pub mod zhaoxin;
 pub mod tsx;
 pub mod identify;
+pub mod topology;
 mod live;
 
 pub use decode::{CpuCaps, CpuIdent};

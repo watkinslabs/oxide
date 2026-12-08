@@ -17,8 +17,10 @@ use alloc::boxed::Box;
 
 use boot_info::BootInfo;
 mod hotplug;
+pub(crate) mod topology;
 mod tsc_sync;
 pub use hotplug::{disable_secondary_cpus, enable_secondary_cpus};
+pub use topology::init_possible as init_topology;
 
 /// Per-AP context the boot CPU publishes in the trampoline data block.
 /// Layout is read-only after publish.
@@ -225,6 +227,7 @@ unsafe fn ap_main_x86(percpu_base: u64, logical_cpu_id: u32) -> ! {
         // shootdown sender targets it (and waits for its ACK). Set AFTER the
         // LAPIC + IDT are live so the AP can actually service a shootdown IPI.
         // This AP is the sole writer for its own online bit.
+        topology::starting(logical_cpu_id);
         tsc_sync::target(logical_cpu_id);
         ::cpu::smp::mark_online(logical_cpu_id as u32);
         ap_stage(logical_cpu_id, AP_STAGE_ONLINE);

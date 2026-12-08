@@ -421,6 +421,10 @@ fn init_pmm_and_arch(info: &BootInfo) {
         unsafe { hal_aarch64::install_badstack_probe(::sched::kstack::badstack::report); }
         #[cfg(target_arch = "x86_64")]
         smoke::device_map::smoke_device_map_x86(info.hhdm_offset);
+        // CPU topology (`20§2.6`): the MADT's APIC IDs give the package
+        // count the TSC trust rules read; the boot CPU links first.
+        #[cfg(target_arch = "x86_64")]
+        arch_irq::smp_x86::init_topology();
         // Clocksources and the tick device (`20§12`), after the HPET/LAPIC
         // mappings and the ACPI walk, before any AP or timer interrupt.
         #[cfg(target_arch = "x86_64")]

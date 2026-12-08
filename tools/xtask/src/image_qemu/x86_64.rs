@@ -194,7 +194,7 @@ pub(super) fn qemu_run_grub_x86_64(
     repo: &std::path::Path,
     id: Option<&str>,
     iso: &std::path::Path,
-    smp: u32,
+    smp: String,
 ) -> Result<(), u8> {
     let profile = HardwareProfile::from_env()?;
     let (_, native_root_ahci) = root_path(profile)?;
@@ -212,7 +212,7 @@ pub(super) fn qemu_run_grub_x86_64(
     let ahci_drive = format!("id=sata0,if=none,format=raw,file={}", ahci_img.display());
     let usb_scsi_img = ensure_usb_storage_img(repo, id, "x86_64");
     let usb_scsi_drive = format!("id=usb0,if=none,format=raw,file={}", usb_scsi_img.display());
-    let smp_str = smp.to_string();
+    let smp_str = smp.clone();
     // KVM by default; OXIDE_QEMU_TCG=1 forces TCG for the timing-sensitive
     // bugs that only repro under emulation.
     let accel = x86_cpu::default_accel();

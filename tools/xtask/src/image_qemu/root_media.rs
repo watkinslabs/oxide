@@ -40,9 +40,21 @@ pub(super) fn default_smp(arch: &str) -> u32 {
     if arch == "aarch64" { AARCH64_DEFAULT_SMP } else { X86_64_DEFAULT_SMP }
 }
 
-/// vCPU count from `--smp`, else the arch default. # C: O(1)
-pub(super) fn smp_for(arg: Option<String>, arch: &str) -> u32 {
-    arg.and_then(|s| s.parse().ok()).filter(|n: &u32| *n > 0).unwrap_or_else(|| default_smp(arch))
+/// QEMU `-smp` topology properties `--smp` may carry after the CPU count.
+const SMP_TOPOLOGY_KEYS: &[&str] = &["sockets", "dies", "clusters", "cores", "threads", "maxcpus"];
+
+/// `N` or `N,<key>=<M>,…` with N, M > 0 and known topology keys. # C: O(len)
+fn smp_valid(s: &str) -> bool {
+    let pos = |v: &str| v.parse::<u32>().is_ok_and(|n| n > 0);
+    let mut parts = s.split(',');
+    parts.next().is_some_and(pos)
+        && parts.all(|kv| kv.split_once('=').is_some_and(|(k, v)| SMP_TOPOLOGY_KEYS.contains(&k) && pos(v)))
+}
+
+/// QEMU `-smp` value from `--smp` (a vCPU count, optionally with a socket/
+/// die/core/thread topology), else the arch default count. # C: O(len)
+pub(super) fn smp_for(arg: Option<String>, arch: &str) -> String {
+    arg.filter(|s| smp_valid(s)).unwrap_or_else(|| default_smp(arch).to_string())
 }
 
 #[cfg(test)]

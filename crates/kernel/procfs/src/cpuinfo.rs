@@ -45,17 +45,15 @@ fn body() -> Vec<u8> {
              model name\t: {b}\n\
              stepping\t: {stepping}\n\
              cpu MHz\t\t: {mhz}\n\
-             cache size\t: 0 KB\n\
-             physical id\t: 0\n\
-             siblings\t: {n}\n\
-             core id\t\t: {i}\n\
-             cpu cores\t: {n}\n\
-             apicid\t\t: {i}\n\
-             fpu\t\t: yes\n\
+             cache size\t: 0 KB\n",
+            v = trim(&vendor), b = trim(&brand));
+        // Core lines from the topology owner (`20§2.6`).
+        crate::topology_render::cpuinfo_core(out, &crate::syscpu::topology::cpu_topo(i));
+        let _ = write!(VecFmt(out),
+            "fpu\t\t: yes\n\
              cpuid level\t: {lvl}\n\
              flags\t\t:",
-            v = trim(&vendor), b = trim(&brand), lvl = hal_x86_64::cpucaps::ident().max_basic,
-            n = (cpu::smp::online_count() as usize).clamp(1, cpu::MAX_CPUS));
+            lvl = hal_x86_64::cpucaps::ident().max_basic);
         // Flags are the common capability record (`20§2.2`), in word order.
         for (f, name) in hal_x86_64::cpucaps::feature::FLAGS {
             if hal_x86_64::cpucaps::has(*f) && !name.is_empty() { out.push(b' '); out.extend_from_slice(name.as_bytes()); }

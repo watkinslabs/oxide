@@ -7,6 +7,8 @@ mod xstate;
 mod errata;
 mod vendor;
 mod vendor_init;
+mod topology;
+mod topology_amd;
 
 /// Probe with no MSRs, no CPUID re-reads and no null-selector clear.
 pub(super) struct NoMsr;
