@@ -4,6 +4,7 @@ use sched::{SchedClass, Task};
 
 #[test]
 fn pid_stat_kernel_identity_survives_absent_user_mm() {
+    let _g = super::registry_guard();
     sched::registry::clear_for_tests();
     let task = Arc::new(Task::new(842, "identity", SchedClass::Normal { weight: 1024 }));
     sched::registry::insert(&task);

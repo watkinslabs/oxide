@@ -149,6 +149,43 @@ fn stall_probe_names_the_cpu_that_owes_the_open_period() {
     assert_eq!(gp_probe(), GpState::Busy);
 }
 
+/// Linux opens a grace period only for callbacks that need a future one.
+/// Callbacks whose period elapsed are invoked; the machine then goes idle
+/// rather than leaving an unneeded period open that nothing drives.
+#[test]
+fn retired_callbacks_leave_no_period_open() {
+    let _g = guard();
+    let ran = StdArc::new(AtomicBool::new(false));
+    let r2 = ran.clone();
+    call_rcu(Box::new(move || r2.store(true, Ordering::Release)));
+    for _ in 0..6 {
+        if ran.load(Ordering::Acquire) { break; }
+        note_qs();
+        drain_once();
+    }
+    assert!(ran.load(Ordering::Acquire));
+    assert_eq!(gp_probe(), GpState::Idle, "no period after the last callback retired");
+    assert!(!rcu_pending());
+}
+
+/// Only RCU core completes a period, so an open one must keep core raised
+/// even with no callback queued and no waiter (Linux `rcu_pending` while a
+/// grace period awaits this CPU).
+#[test]
+fn an_open_period_keeps_core_raised_until_it_completes() {
+    let _g = guard();
+    GP_REQUESTED.store(GP_SEQ.load(Ordering::Acquire) + 1, Ordering::Release);
+    drain::advance_gp();
+    assert!(matches!(gp_probe(), GpState::Open(_)));
+    GP_REQUESTED.store(0, Ordering::Release);
+    assert_eq!(pending_callbacks(), 0);
+    assert!(rcu_pending(), "an open period needs core processing to close");
+    note_qs();
+    drain_once();
+    assert_eq!(gp_probe(), GpState::Idle);
+    assert!(!rcu_pending());
+}
+
 #[path = "invoke.rs"]
 mod invoke;
 #[path = "batch.rs"]

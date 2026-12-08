@@ -74,6 +74,11 @@ static GP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// advances and keep opening periods until this target is reached.
 static GP_REQUESTED: AtomicU64 = AtomicU64::new(0);
 
+/// Mirror of the drain state's `active` (a grace period is in flight),
+/// readable from hard IRQ without the drain lock. Only RCU core completes a
+/// period, so an open one keeps core raised until it closes.
+static GP_ACTIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Changes when an RCU waiter must recheck its predicate.
 static WAIT_EPOCH: AtomicU64 = AtomicU64::new(0);
 type RcuWaitFn = fn(u64);
@@ -354,12 +359,14 @@ pub fn call_rcu(f: RcuCallback) {
     enqueue_callback(target, f);
 }
 
-/// Does RCU core processing have work: callbacks outstanding or a grace
-/// period requested (Linux `rcu_pending`)? The scheduler tick raises RCU
-/// softirq while this holds. # C: O(1)
+/// Does RCU core processing have work: callbacks outstanding, a grace
+/// period requested, or one in flight awaiting completion (Linux
+/// `rcu_pending`)? The scheduler tick raises RCU softirq while this holds.
+/// # C: O(1)
 /// # Ctx: any, including hard IRQ
 pub fn rcu_pending() -> bool {
     PENDING.load(Ordering::Acquire) != 0
+        || GP_ACTIVE.load(Ordering::Acquire)
         || GP_SEQ.load(Ordering::Acquire) < GP_REQUESTED.load(Ordering::Acquire)
 }
 
@@ -462,6 +469,7 @@ pub fn _test_reset() {
         st.active = false;
         st.waiting.clear();
     }
+    GP_ACTIVE.store(false, Ordering::Release);
     DONE.lock().clear();
     batch::reset();
     work::reset();
