@@ -1,4 +1,4 @@
-use super::{bootcon, cont, console, emit_bytes, emit_bytes_at, lock, now_ns, ratelimit, syslog};
+use super::{bootcon, cont, emit_bytes, emit_bytes_at, flush, irq, lock, logbuf, now_ns, ratelimit, syslog};
 
 #[cfg(test)]
 use super::test_claim;
@@ -23,7 +23,11 @@ pub fn ring_size() -> usize { RING.capacity.load(core::sync::atomic::Ordering::A
 /// # C: O(old capacity)
 pub fn install_ring_storage(storage: &'static mut [u8]) -> bool {
     if storage.len() <= ring_size() { return false; }
-    let h = lock::acquire();
+    // Console owner first (readers of ring bytes), then the store lock
+    // (writers): the swap must exclude both.
+    let _irq = irq::disable();
+    let owner = lock::acquire();
+    let h = logbuf::lock();
     let old_capacity = ring_size();
     let total = RING.total.load(core::sync::atomic::Ordering::Acquire);
     let old_ptr = ring_ptr();
@@ -38,11 +42,13 @@ pub fn install_ring_storage(storage: &'static mut [u8]) -> bool {
         }
     }
     RING.head.store(total % storage.len(), core::sync::atomic::Ordering::Release);
+    RING.front.store(total, core::sync::atomic::Ordering::Release);
     RING.storage.store(new_ptr, core::sync::atomic::Ordering::Release);
     // Publish capacity last so readers that observe it also observe the new
     // pointer and migrated bytes.
     RING.capacity.store(storage.len(), core::sync::atomic::Ordering::Release);
-    lock::release(h);
+    logbuf::unlock(h);
+    lock::release(owner);
     true
 }
 
@@ -69,6 +75,10 @@ struct DmesgRing {
     /// Exposing total lets readers detect "older bytes overwritten"
     /// without growing the buffer.
     total: core::sync::atomic::AtomicUsize,
+    /// End of the write in progress, raised BEFORE its bytes land (seqlock
+    /// write side). A reader that copied a range and then finds it at or past
+    /// `front - capacity` read bytes no writer had started to overwrite.
+    front: core::sync::atomic::AtomicUsize,
 }
 
 // SAFETY: DmesgRing's UnsafeCell access is mediated via Acquire/Release
@@ -85,6 +95,7 @@ static RING: DmesgRing = DmesgRing {
     capacity: core::sync::atomic::AtomicUsize::new(RING_BYTES),
     head: core::sync::atomic::AtomicUsize::new(0),
     total: core::sync::atomic::AtomicUsize::new(0),
+    front: core::sync::atomic::AtomicUsize::new(0),
 };
 
 #[inline]
@@ -106,6 +117,10 @@ pub(crate) fn ring_push(bytes: &[u8]) {
     // SAFETY: see DmesgRing's Sync impl — racy writes are tolerated;
     // total + head bound the readable window.
     let mut h = RING.head.load(Ordering::Relaxed);
+    let end = RING.total.load(Ordering::Acquire) + bytes.len();
+    RING.front.store(end, Ordering::SeqCst);
+    // Order the frontier before the overwrite it announces (`ring_intact_from`).
+    core::sync::atomic::fence(Ordering::SeqCst);
     for &b in bytes {
         // SAFETY: `h` is always below the active ring capacity.
         unsafe { *ptr.add(h) = b; }
@@ -114,6 +129,16 @@ pub(crate) fn ring_push(bytes: &[u8]) {
     }
     RING.head.store(h, Ordering::Release);
     RING.total.fetch_add(bytes.len(), Ordering::AcqRel);
+}
+
+/// Oldest position whose bytes no writer has begun to overwrite. A reader
+/// that copied `[cursor, ..)` and then finds `cursor >= ring_intact_from()`
+/// copied bytes that were intact for the whole copy. # C: O(1)
+pub(crate) fn ring_intact_from() -> usize {
+    use core::sync::atomic::Ordering;
+    core::sync::atomic::fence(Ordering::Acquire);
+    let front = RING.front.load(Ordering::Acquire);
+    front.saturating_sub(RING.capacity.load(Ordering::Acquire))
 }
 
 /// Read up to `out.len()` bytes from the ring. `cursor` is the
@@ -139,10 +164,11 @@ pub fn ring_read(cursor: usize, out: &mut [u8]) -> (usize, usize) {
     // SAFETY: DmesgRing has a Sync impl proven by single-writer head/tail
     // discipline; reader holds head Acquire.
     let ptr = ring_ptr();
-    let head = RING.head.load(Ordering::Acquire);
-    // Position of `start` in the ring: head - (total - start), mod RING_BYTES.
-    let back = total - start;
-    let begin = if back <= head { head - back } else { capacity - (back - head) };
+    // `head == total % capacity` at every quiescent point, so a stream
+    // position's slot is `position % capacity`. Deriving it from `head` and
+    // `total` instead reads two words a writer updates one after the other,
+    // and a reader between them lands `len` bytes off.
+    let begin = start % capacity;
     for i in 0..take {
         // SAFETY: `begin + i` is reduced modulo the active ring capacity.
         out[i] = unsafe { *ptr.add((begin + i) % capacity) };
@@ -166,19 +192,22 @@ pub fn write_raw(bytes: &[u8]) {
 pub fn write_primary_raw(bytes: &[u8]) {
     #[cfg(test)]
     test_claim::assert_claimed();
-    // Serialised too: an emergency diagnostic spliced by another CPU's normal
-    // output is exactly the message we can least afford to lose. Safe from a
-    // leaf-lock holder because acquisition is bounded and same-CPU reentrant.
-    //
     // Unbuffered by design: this route exists for callers that may not survive
-    // to emit a terminating `\n`, so its bytes must reach the wire now. Any
-    // partial line this CPU had pending is published first, on the same
-    // primary route, so the emergency text lands after it instead of inside it.
-    let h = lock::acquire();
-    cont::flush_local_primary();
-    ring_push(bytes);
-    console::primary_only(bytes);
-    lock::release(h);
+    // to emit a terminating `\n`, so its bytes are stored as a record now. Any
+    // partial line this CPU had pending is stored first, on the same primary
+    // route, so the emergency text lands after it instead of inside it.
+    {
+        let _irq = irq::disable();
+        let h = logbuf::lock();
+        cont::flush_local_primary();
+        let pos = ring_total();
+        ring_push(bytes);
+        logbuf::publish(pos, bytes.len(), syslog::LOGLEVEL_WARNING, cont::ROUTE_PRIMARY);
+        logbuf::unlock(h);
+    }
+    // Restricted pass: primary consoles only — never an allocating console
+    // from a caller that may hold a leaf allocator lock.
+    flush::console_flush(true);
 }
 
 /// Emit a 64-bit hexadecimal value through the lock-held diagnostic route.

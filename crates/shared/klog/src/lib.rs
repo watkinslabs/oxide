@@ -24,6 +24,14 @@ pub mod console_pm;
 pub mod lock;
 pub use lock::{clear_cpu_fn, set_cpu_fn, CpuFn};
 
+pub mod irq;
+pub use irq::{clear_irq_fns, set_irq_fns, IrqRestoreFn, IrqSaveFn};
+
+mod logbuf;
+
+pub mod flush;
+pub use flush::{flush_deferred, printk_nmi_enter, printk_nmi_exit};
+
 pub mod cont;
 pub use cont::{clear_caller_fn, set_caller_fn, CallerFn};
 
@@ -117,7 +125,9 @@ pub fn set_byte_sink(f: LogSink) {
 /// # C: O(1)
 #[cfg(test)]
 pub(crate) fn set_byte_sink_no_replay(f: LogSink) {
+    let _irq = irq::disable();
     let h = lock::acquire();
+    flush::drain_locked(false);
     bootcon::mark_shown_through_now();
     console::install_slot(console::SLOT_BYTE, f);
     bootcon::drop_boot_console();
@@ -268,9 +278,9 @@ fn write_dec(out: &mut [u8], mut v: u64, pad3: bool) -> usize {
     i
 }
 
-/// Emit `[<sec>.<frac3>] ` via the sink — seconds + millisecond
-/// fractional, padded to 3 digits.
-fn emit_timestamp(ns: u64, lvl: u32, route: u32) {
+/// Push `[<sec>.<frac3>] ` into the byte ring — seconds + millisecond
+/// fractional, padded to 3 digits. Part of the record that follows it.
+fn push_timestamp(ns: u64) {
     let secs = ns / 1_000_000_000;
     let ms   = (ns % 1_000_000_000) / 1_000_000;
     let mut buf = [0u8; 24];
@@ -281,48 +291,24 @@ fn emit_timestamp(ns: u64, lvl: u32, route: u32) {
     i += write_dec(&mut buf[i..], ms, true);
     buf[i] = b']'; i += 1;
     buf[i] = b' '; i += 1;
-    sink_route(&buf[..i], lvl, route);
+    ring_push(&buf[..i]);
 }
 
-/// Ring + the consoles selected by `route`. `ROUTE_PRIMARY` skips auxiliary
-/// consoles, which can allocate.
-#[inline]
-fn sink_route(bytes: &[u8], lvl: u32, route: u32) {
-    if route == cont::ROUTE_PRIMARY {
-        ring_push(bytes);
-        console::primary_only(bytes);
-        return;
-    }
-    invoke_sink(bytes, lvl);
-}
-
-/// Publish one assembled line (Linux `console_unlock`'s per-record write):
-/// timestamp if this starts a line, then the bytes, as one fan-out. Called by
-/// `cont` with the console lock held.
+/// Store one assembled line as a record (Linux `vprintk_store`): timestamp if
+/// this starts a line, then the bytes, as one contiguous ring run. Consoles
+/// print it later (`flush.rs`). Called by `cont` with the store lock held.
 /// # C: O(bytes.len())
 pub(crate) fn flush_line(bytes: &[u8], lvl: u32, route: u32) {
     if bytes.is_empty() { return; }
+    let pos = ring_total();
     if LINE_START.swap(false, core::sync::atomic::Ordering::AcqRel) {
-        if bootcon::printk_time() { if let Some(ns) = now_ns() { emit_timestamp(ns, lvl, route); } }
+        if bootcon::printk_time() { if let Some(ns) = now_ns() { push_timestamp(ns); } }
     }
-    sink_route(bytes, lvl, route);
+    ring_push(bytes);
+    logbuf::publish(pos, ring_total() - pos, lvl, route);
     if bytes[bytes.len() - 1] == b'\n' {
         LINE_START.store(true, core::sync::atomic::Ordering::Release);
-        boot_delay(lvl, route);
     }
-}
-
-#[inline]
-fn invoke_sink(bytes: &[u8], lvl: u32) {
-    ring_push(bytes);
-    // printk fan-out (Linux `console_unlock`): the dmesg ring first, then
-    // every registered console (reserved BYTE=serial, AUX=fbcon, then any
-    // `register_console` slots) in order. The transmute safety lives in
-    // `console::fan_out`. The ring is unconditional — `syslog(2)` READ_ALL
-    // must still see records the console gate dropped (Linux keeps every
-    // record in `prb` and only `suppress_message_printing` gates consoles).
-    if syslog::suppress_console(lvl) { return; }
-    console::fan_out(bytes);
 }
 
 fn emit_bytes(bytes: &[u8]) {
@@ -338,12 +324,17 @@ fn emit_bytes_at(bytes: &[u8], lvl: u32) {
     if bytes.is_empty() { return; }
     #[cfg(test)]
     test_claim::assert_claimed();
-    // The lock serialises THIS call; `cont` serialises the LINE. Every trace
-    // site in the tree builds one line from many calls, so per-call locking
-    // alone let two emitters splice mid-token (`cont.rs` header, B1474).
-    let h = lock::acquire();
-    cont::append(bytes, lvl, cont::ROUTE_FANOUT);
-    lock::release(h);
+    // Store under the short store lock; `cont` serialises the LINE (B1474),
+    // so a line built from many calls cannot be spliced by another emitter.
+    {
+        let _irq = irq::disable();
+        let h = logbuf::lock();
+        cont::append(bytes, lvl, cont::ROUTE_FANOUT);
+        logbuf::unlock(h);
+    }
+    // Print, unless another context owns the console — then it prints ours.
+    flush::console_flush(false);
+    if bytes[bytes.len() - 1] == b'\n' { boot_delay(lvl, cont::ROUTE_FANOUT); }
 }
 
 mod dmesg;
@@ -352,7 +343,7 @@ pub use dmesg::{
     write_hex_u64, write_primary_dec_u64, write_primary_hex_u64, write_primary_raw,
     write_raw,
 };
-pub(crate) use dmesg::ring_push;
+pub(crate) use dmesg::{ring_intact_from, ring_push};
 
 /// Format and emit one klog event: `[LEVEL] msg\n`. Falls through to
 /// a no-op when no sink is installed.
@@ -456,3 +447,7 @@ pub(crate) mod test_claim;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/console_owner.rs"]
+mod tests_console_owner;

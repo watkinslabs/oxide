@@ -35,6 +35,10 @@ pub unsafe fn tick_poll_combined(_from_user: bool) {
     // uncontended lock and one ring check while the queue is empty, and no port
     // I/O at all on a console that has no transmit queue.
     drv_serial::poll_tx_stall();
+    // Deferred console pass (Linux `defer_console_output` irq_work): records
+    // stored from NMI context, or left for the auxiliary consoles by a
+    // restricted pass, print here. One atomic swap when nothing is deferred.
+    klog::flush_deferred();
     // B1344: `reap_orphans` (B14 zombie subreap) and `tick_wake_expired`
     // (F169/B20 SO_*TIMEO + alarm/itimer deadline walker) moved OFF this
     // hard-IRQ tick into the ktimers process-context kthread

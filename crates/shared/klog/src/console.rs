@@ -170,7 +170,7 @@ pub fn unregister_console(f: ConsoleSink) {
 /// historical ordering, then the general slots in index order. A null /
 /// disabled slot is skipped — pre-registration emits are no-ops.
 /// # C: O(MAX_CONSOLES) sink calls
-#[inline]
+#[cfg(test)]
 pub(crate) fn fan_out(bytes: &[u8]) {
     let mut i = 0usize;
     while i < MAX_CONSOLES {
@@ -198,6 +198,17 @@ pub(crate) fn primary_only(bytes: &[u8]) {
     // the UART and allocates nothing, so it is safe from a leaf-lock holder.
     emit_slot(SLOT_BOOT, bytes);
     emit_slot(SLOT_BYTE, bytes);
+}
+
+/// Send a record to the auxiliary consoles: fbcon (`SLOT_AUX`) and every
+/// `register_console` slot, in index order. These may allocate.
+/// # C: O(MAX_CONSOLES) sink calls
+pub(crate) fn aux_only(bytes: &[u8]) {
+    let mut i = SLOT_AUX;
+    while i < MAX_CONSOLES {
+        emit_slot(i, bytes);
+        i += 1;
+    }
 }
 
 /// Installed switch that takes the console off an interrupt-driven transmit

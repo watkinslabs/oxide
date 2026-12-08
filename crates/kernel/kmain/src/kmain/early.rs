@@ -19,6 +19,23 @@ fn klog_cpu_id() -> u32 {
     #[cfg(target_arch = "aarch64")] { hal_aarch64::ArmCpuOps::current_cpu() }
 }
 
+/// Mask local interrupts for klog's record-store and console-owner sections.
+/// # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+fn klog_irq_save() -> u64 {
+    // SAFETY: klog pairs every save with `klog_irq_restore` on the same CPU
+    // inside one non-migrating critical section (`klog::irq::IrqOff`).
+    unsafe { hal::local_irq::save_disable() }
+}
+
+/// Restore the interrupt state `klog_irq_save` returned. # C: O(1)
+#[cfg(target_os = "oxide-kernel")]
+fn klog_irq_restore(flags: u64) {
+    // SAFETY: `flags` comes from the matching klog_irq_save on this CPU; klog
+    // drops its guard on the CPU that created it with interrupts still masked.
+    unsafe { hal::local_irq::restore(flags) }
+}
+
 /// Linux `printk_caller_id()`: the task pid in task
 /// context, `CALLER_ID_MASK + cpu` in interrupt context. klog's line assembly
 /// only joins a fragment to a pending line when this matches, so a hard IRQ
@@ -72,6 +89,9 @@ pub unsafe fn init(info: &BootInfo) {
     // …and an identity for the LINE, so a multi-call trace line cannot be
     // spliced by another caller's fragments (Linux `prb_reserve_in_last`).
     klog::set_caller_fn(klog_caller_id);
+    // Record store and console owner run with interrupts masked, so a holder
+    // is never preempted or re-entered by an IRQ on its own CPU (KI-2078).
+    klog::set_irq_fns(klog_irq_save, klog_irq_restore);
 
     boot_diag::log(info);
     pmm_boot::init(info);

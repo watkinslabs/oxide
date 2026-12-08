@@ -137,13 +137,13 @@ fn dispatch(regs: &mut PtRegs, cr2: u64) -> bool {
 }
 
 /// NMI backtrace: dump this CPU's id + RIP/RSP/RFLAGS + GPRs. Called from
-/// the vector-2 path on a cross-CPU backtrace poke. Print-only (caller
-/// resumes). hal-x86_64 can't read the sched task (would be a dep cycle),
+/// the vector-2 path on a backtrace poke; stored only, the tick prints it (the
+/// UART lock may be held here). hal-x86_64 can't read the sched task (cycle),
 /// so the cross-CPU detector prints the task; this adds the exact RIP.
 /// # C: O(1)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel", feature = "debug-watchdog"))]
 fn nmi_backtrace(f: &PtRegs) {
-    use hal::CpuOps;
+    use hal::CpuOps; klog::printk_nmi_enter();
     klog::write_primary_raw(b"[NMI-BT] cpu=");
     klog::write_primary_hex_u64(crate::X86CpuOps::current_cpu() as u64);
     klog::write_primary_raw(b" rip=");
@@ -180,7 +180,7 @@ fn nmi_backtrace(f: &PtRegs) {
             }
         }
     }
-    klog::write_primary_raw(b"\n");
+    klog::write_primary_raw(b"\n"); klog::printk_nmi_exit();
 }
 
 /// Snapshot the page-fault linear address while entry still masks IRQs.

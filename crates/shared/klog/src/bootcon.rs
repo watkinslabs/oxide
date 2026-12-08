@@ -50,11 +50,19 @@ pub const DEVKMSG_RATELIMIT: u32 = 2;
 /// few hundred instructions later.
 /// # C: O(bytes replayed)
 pub fn set_boot_console(f: crate::LogSink) {
-    let h = crate::lock::acquire();
-    let from = init_console_cursor(shown_through(), crate::ring_oldest());
-    console::install_slot_flags(console::SLOT_BOOT, f, console::CON_BOOT);
-    replay_into(f, from);
-    crate::lock::release(h);
+    {
+        let _irq = crate::irq::disable();
+        let h = crate::lock::acquire();
+        // Print what is stored first, so the replay below covers exactly the
+        // records the primary pass has consumed and the next pass covers the
+        // rest: nothing reaches `f` twice.
+        crate::flush::drain_locked(false);
+        let from = init_console_cursor(shown_through(), crate::ring_oldest());
+        console::install_slot_flags(console::SLOT_BOOT, f, console::CON_BOOT);
+        replay_into(f, from, crate::flush::primary_pos());
+        crate::lock::release(h);
+    }
+    crate::flush::console_flush(false);
 }
 
 /// Hand the primary wire to the real console `f` (`crate::set_byte_sink`).
@@ -65,26 +73,31 @@ pub fn set_boot_console(f: crate::LogSink) {
 /// install would reach nothing at all.
 /// # C: O(bytes replayed)
 pub(crate) fn handover_to_primary(f: crate::LogSink) {
-    let h = crate::lock::acquire();
-    let from = init_console_cursor(shown_through(), crate::ring_oldest());
-    console::install_slot(console::SLOT_BYTE, f);
-    // The boot console wrote to the same UART with none of the driver's
-    // locking, so leaving both live double-prints every line; the handover
-    // drops it — unless the boot line asked to keep it, which is the only way
-    // to see the handover window itself when the real console's own bring-up
-    // is what hangs.
-    drop_boot_console();
-    replay_into(f, from);
-    crate::lock::release(h);
+    {
+        let _irq = crate::irq::disable();
+        let h = crate::lock::acquire();
+        crate::flush::drain_locked(false);
+        let from = init_console_cursor(shown_through(), crate::ring_oldest());
+        console::install_slot(console::SLOT_BYTE, f);
+        // The boot console wrote to the same UART with none of the driver's
+        // locking, so leaving both live double-prints every line; the handover
+        // drops it — unless the boot line asked to keep it, which is the only way
+        // to see the handover window itself when the real console's own bring-up
+        // is what hangs.
+        drop_boot_console();
+        replay_into(f, from, crate::flush::primary_pos());
+        crate::lock::release(h);
+    }
+    crate::flush::console_flush(false);
 }
 
 /// Position the primary wire has displayed through, or `None` if nothing ever
-/// has. A live primary console has by definition seen every record so far, so
-/// it reports the current end of the stream rather than a stored cursor.
+/// has. A live primary console has seen every record the primary pass has
+/// consumed, so it reports that position rather than a stored cursor.
 /// # C: O(1)
 fn shown_through() -> Option<usize> {
     if console::slot_live(console::SLOT_BOOT) || console::slot_live(console::SLOT_BYTE) {
-        return Some(crate::ring_total());
+        return Some(crate::flush::primary_pos());
     }
     match SHOWN_THROUGH.load(Ordering::Acquire) {
         NEVER_SHOWN => None,
@@ -92,12 +105,12 @@ fn shown_through() -> Option<usize> {
     }
 }
 
-/// Freeze the displayed-through position at the current end of the stream.
-/// Called as a primary console goes away: from here the position no longer
-/// tracks `ring_total`, and it is what the next console replays from.
+/// Freeze the displayed-through position at what the primary pass has
+/// consumed. Called as a primary console goes away: from here the position no
+/// longer advances with the wire, and it is what the next console replays from.
 /// # C: O(1)
 pub(crate) fn mark_shown_through_now() {
-    SHOWN_THROUGH.store(crate::ring_total(), Ordering::Release);
+    SHOWN_THROUGH.store(crate::flush::primary_pos(), Ordering::Release);
 }
 
 /// Forget that anything was ever displayed, so the next console to register

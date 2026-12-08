@@ -1,40 +1,26 @@
-// Console output serialisation — Linux `console_lock`/`console_owner`.
+// Console ownership — Linux `console_lock` as printk takes it: a TRYLOCK.
 //
-// Without this, two CPUs inside `emit_bytes` interleave at arbitrary BYTE
-// boundaries: the shared `LINE_START` flag and the sink calls race, so a
-// timestamp from one CPU splices into the middle of another CPU's token. That
-// is not cosmetic — it corrupts the log we draw conclusions from (a boot
-// capture once reported 41,102s of "silence" inside a 295s boot purely from
-// spliced timestamps), and it is a real divergence: Linux serialises every
-// printk->console fan-out under `console_lock`, and each UART console write
-// additionally takes `port->lock`.
+// Emitters never wait for the console. A record is stored first (`logbuf.rs`),
+// then the emitter tries to become the console owner; if another context owns
+// it, that owner prints the new record before it lets go (`flush.rs`
+// rechecks after release), so a failed trylock defers the printing rather
+// than the emitter. The owner holds the console with local interrupts masked
+// (`irq.rs`), so it is never preempted or interrupted on its own CPU while
+// owning — the property whose absence wedged a guest when a preempted task
+// kept the console and every other CPU spun 40M iterations per line (KI-2078).
 //
-// klog has NO dependencies (`sync` depends on klog, so using `sync::Spinlock`
-// here would be a cycle), so this is a self-contained owner spinlock over
-// core atomics — which is also what Linux does for `console_owner`, and for
-// the same reason: printk must control its own reentrancy rather than inherit
-// a general lock's deadlock rules.
-//
-// Two deliberate properties, both chosen so the console can never wedge the
-// machine — a lock that deadlocks the log is worse than a spliced log:
-//   * Same-CPU reentrancy (an IRQ that klogs while that CPU is mid-emit) is
-//     detected by owner identity and proceeds WITHOUT blocking. Such nesting
-//     can still interleave, exactly as Linux's `console_owner` handover can,
-//     but it cannot deadlock.
-//   * Acquisition is bounded. A CPU that dies or panics holding the lock would
-//     otherwise silence the console permanently, so after `MAX_SPINS` we steal
-//     it and write anyway. Linux takes the same escape in
-//     `console_flush_on_panic`, which ignores the lock outright.
+// Registration paths (boot console, real console handover, ring storage
+// install) must exclude printing while they rewire the console set, so they
+// take the console with a bounded spin; the owner they wait for is running
+// with interrupts masked and only ever prints.
 
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
 /// Sentinel: lock is free.
 const NO_OWNER: u32 = u32::MAX;
 /// Sentinel: no cpu-id thunk installed yet (early boot, still UP).
-const UNKNOWN_CPU: u32 = u32::MAX - 1;
-/// Bounded acquisition, so a dead lock-holder cannot silence the console.
-/// Sized to dwarf a UART line write (poll-waiting on THRE) without being an
-/// unbounded wait.
+pub(crate) const UNKNOWN_CPU: u32 = u32::MAX - 1;
+/// Bounded registration wait, so a dead owner cannot wedge a registration.
 const MAX_SPINS: u32 = 40_000_000;
 
 static OWNER: AtomicU32 = AtomicU32::new(NO_OWNER);
@@ -58,7 +44,7 @@ pub fn clear_cpu_fn() {
 }
 
 /// # C: O(1)
-fn cpu_id() -> u32 {
+pub(crate) fn cpu_id() -> u32 {
     let raw = CPU_FN.load(Ordering::Acquire);
     if raw.is_null() { return UNKNOWN_CPU; }
     // SAFETY: CPU_FN is only ever populated by set_cpu_fn, which stores a
@@ -78,33 +64,42 @@ pub(crate) fn cpu_index() -> Option<usize> {
     Some(id as usize)
 }
 
-/// Held-token for `release`. `false` means "we did not take the lock, do not
-/// release it" — either same-CPU reentrancy or a bounded-spin steal.
-pub(crate) struct Held(bool);
+/// Console-owner token. Dropping it does not release; `release` does, so the
+/// owner's release-then-recheck ordering stays explicit at each call site.
+pub(crate) struct Owner(bool);
 
-/// Acquire console ownership, bounded. Never blocks indefinitely and never
-/// deadlocks against itself.
-/// # C: O(MAX_SPINS) worst case, O(1) uncontended
-pub(crate) fn acquire() -> Held {
+/// Try to become the console owner. Caller has masked local interrupts.
+/// # C: O(1)
+pub(crate) fn try_acquire() -> Option<Owner> {
     let me = cpu_id();
-    // Same-CPU nesting: proceed without blocking (see module header).
-    if me != UNKNOWN_CPU && OWNER.load(Ordering::Acquire) == me { return Held(false); }
+    OWNER.compare_exchange(NO_OWNER, me, Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| Owner(true))
+}
+
+/// Take the console for a registration change, bounded. Caller has masked
+/// local interrupts. Returns a non-releasing token after `MAX_SPINS` (a dead
+/// owner) or when this CPU already owns it (nested registration from a sink).
+/// # C: O(MAX_SPINS) worst case, O(1) uncontended
+pub(crate) fn acquire() -> Owner {
+    let me = cpu_id();
+    if me != UNKNOWN_CPU && OWNER.load(Ordering::Acquire) == me { return Owner(false); }
     let mut spins: u32 = 0;
     loop {
-        if OWNER.compare_exchange_weak(NO_OWNER, me, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            return Held(true);
-        }
+        if let Some(o) = try_acquire() { return o; }
         spins += 1;
-        if spins >= MAX_SPINS {
-            // Presumed-dead holder: write unserialised rather than go silent.
-            return Held(false);
-        }
+        if spins >= MAX_SPINS { return Owner(false); }
         core::hint::spin_loop();
     }
 }
 
-/// Release console ownership if this call actually took it.
-/// # C: O(1)
-pub(crate) fn release(h: Held) {
-    if h.0 { OWNER.store(NO_OWNER, Ordering::Release); }
+/// Release console ownership if `o` took it. SeqCst pairs with the record
+/// store's `HEAD` publish (`logbuf::publish`). # C: O(1)
+pub(crate) fn release(o: Owner) {
+    if o.0 { OWNER.store(NO_OWNER, Ordering::SeqCst); }
+}
+
+#[cfg(test)]
+impl Owner {
+    /// Releasing token for a test that must free a console it took on another
+    /// thread before failing. # C: O(1)
+    pub(crate) fn stolen_for_test() -> Owner { Owner(true) }
 }

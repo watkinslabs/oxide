@@ -98,6 +98,8 @@ fn reset() {
     crate::clear_clock_fn();
     crate::clear_cpu_fn();
     crate::clear_caller_fn();
+    crate::clear_irq_fns();
+    crate::flush::reset();
     crate::clear_kmsg_dump_hook();
     crate::initcall::set_enabled(false);
     crate::syslog::set_console_level(crate::syslog::CONSOLE_LOGLEVEL_DEBUG);

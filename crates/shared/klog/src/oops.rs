@@ -143,6 +143,9 @@ pub fn finish_panic_report(info: &core::panic::PanicInfo) {
     // drained by an interrupt publishes none of it once the panic path silences
     // its interrupt sources — which the crash boot below does.
     crate::to_polled_mode();
+    // Print without console ownership from here (Linux
+    // `console_flush_on_panic`): the owner may be the CPU that faulted.
+    crate::flush::enter_panic();
     report(info);
     // Snapshot the log for whatever is registered to keep it across the
     // restart. After the report, so the panic text is inside the snapshot,
