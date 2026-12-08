@@ -48,7 +48,9 @@ fn pattern_records_name_their_source_and_carry_no_colour() {
     let bitmap = gdi.create_bitmap(20, 20, 1, 1, None).unwrap();
     let brush = gdi.create_pattern_brush(bitmap).unwrap();
     assert_eq!(record(&gdi, brush, 16).1, LogBrush { style: BS_PATTERN, color: 0, hatch: u64::from(bitmap) });
-    let dib = gdi.create_dib_pattern_brush(bitmap, 0x7fff_1234_5000).unwrap();
+    let image = crate::win32_gdi::DibHeader { width: 1, height: 1, planes: 1, bit_count: 32, compression: crate::win32_gdi::BI_RGB,
+        size_image: 4, x_ppm: 0, y_ppm: 0, clr_used: 0, clr_important: 0, masks: [0; 3] };
+    let dib = gdi.create_dib_pattern_brush(&image, crate::win32_gdi::DIB_RGB_COLORS, &[], [0; 3], &[0; 4], 0x7fff_1234_5000).unwrap();
     assert_eq!(record(&gdi, dib, 16).1, LogBrush { style: BS_DIBPATTERN, color: 0, hatch: 0x7fff_1234_5000 });
 }
 

@@ -148,13 +148,7 @@ fn create_dib_brush(data: u64, usage: u32) -> u64 {
     let Some(len) = image_bytes(&info.header) else { return 0; };
     let Some(bits) = data.checked_add(info.header.info_layout(info.size, usage).bits as u64) else { return 0; };
     let Some(source) = read_bits(bits, len) else { return 0; };
-    let Ok(handle) = crate::nt_gdi::create_dib_section_for_current(info.header, usage, &info.table, info.masks) else { return 0; };
-    let stored = crate::nt_gdi::with_gdi(|state| state.put_dib_rows(handle, &info.header, &info.table, info.masks,
-        &source, 0, info.header.height.unsigned_abs()));
-    if stored.is_err() { let _ = crate::nt_gdi::delete_paint_dc_current(handle); return 0; }
-    let brush = crate::nt_gdi::create_dib_pattern_brush_for_current(handle, data).unwrap_or(0);
-    let _ = crate::nt_gdi::delete_paint_dc_current(handle);
-    u64::from(brush)
+    u64::from(crate::nt_gdi::create_dib_pattern_brush_for_current(&info.header, usage, &info.table, info.masks, &source, data).unwrap_or(0))
 }
 
 /// A palette-index pattern keeps its indices for the palette selected where it

@@ -16,25 +16,19 @@ impl<'a> DibImage<'a> {
         Self { header, table, masks, bits }
     }
 
-    fn stride(&self) -> Option<i32> { dib_stride(self.header.width, u32::from(self.header.bit_count)) }
-
     /// XRGB colour at one display position, where row zero is the top row
     /// whichever way the image stores its rows. # C: O(1)
     pub fn pixel(&self, x: i32, y: i32) -> Option<u32> {
-        let height = self.header.height.checked_abs()?;
-        if x < 0 || y < 0 || x >= self.header.width || y >= height { return None; }
-        let row = if self.header.top_down() { y } else { height - 1 - y };
-        let raw = pixels::raw_pixel(self.bits, self.stride()?, u32::from(self.header.bit_count), x, row)?;
+        if x >= self.header.width { return None; }
+        let raw = pixels::raw_pixel(self.bits, self.header.rows()?, u32::from(self.header.bit_count), x, y)?;
         Some(resolve(u32::from(self.header.bit_count), raw, self.table, self.masks))
     }
 
     /// Store one XRGB colour at a display position. # C: O(colour table)
     fn put_pixel(&self, bits: &mut [u8], x: i32, y: i32, color: u32) -> Option<()> {
-        let height = self.header.height.checked_abs()?;
-        if x < 0 || y < 0 || x >= self.header.width || y >= height { return None; }
-        let row = if self.header.top_down() { y } else { height - 1 - y };
+        if x >= self.header.width { return None; }
         let depth = u32::from(self.header.bit_count);
-        pixels::put_raw_pixel(bits, self.stride()?, depth, x, row, encode(depth, color, self.table, self.masks))
+        pixels::put_raw_pixel(bits, self.header.rows()?, depth, x, y, encode(depth, color, self.table, self.masks))
     }
 }
 

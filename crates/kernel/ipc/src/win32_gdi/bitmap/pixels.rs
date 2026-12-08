@@ -29,16 +29,30 @@ pub fn stores_alpha(bpp: u32, masks: [u32; 3]) -> bool { bpp == ARGB_BITS && mas
 /// Depths that address a colour table rather than carrying channels. # C: O(1)
 pub fn is_indexed(bpp: u32) -> bool { matches!(bpp, 1 | 4 | 8) }
 
-fn row_at(stride: i32, y: i32) -> Option<usize> {
-    if y < 0 || stride < 0 { return None; }
-    (y as usize).checked_mul(stride as usize)
+/// Row addressing of one stored image: the sole owner of where display row
+/// `y` (zero = top) lives. A bottom-up image keeps its rows in declared
+/// order, first stored row = bottom scan line, so row `y` starts at
+/// `(height - 1 - y) * stride`; a top-down image at `y * stride`. The process
+/// sees the same bytes through its bits pointer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rows { pub stride: i32, pub height: i32, pub bottom_up: bool }
+
+impl Rows {
+    /// Top-down rows: every device-dependent bitmap and every private copy. # C: O(1)
+    pub fn top_down(stride: i32, height: i32) -> Self { Self { stride, height, bottom_up: false } }
+    /// Byte offset of display row `y`; none outside the image. # C: O(1)
+    pub fn row(&self, y: i32) -> Option<usize> {
+        if y < 0 || y >= self.height || self.stride < 0 { return None; }
+        let stored = if self.bottom_up { self.height - 1 - y } else { y };
+        (stored as usize).checked_mul(self.stride as usize)
+    }
 }
 
 /// Raw stored value of one pixel: a colour-table index at indexed depths, the
 /// packed channel word otherwise. # C: O(1)
-pub fn raw_pixel(bits: &[u8], stride: i32, bpp: u32, x: i32, y: i32) -> Option<u32> {
+pub fn raw_pixel(bits: &[u8], rows: Rows, bpp: u32, x: i32, y: i32) -> Option<u32> {
     if x < 0 { return None; }
-    let row = row_at(stride, y)?;
+    let row = rows.row(y)?;
     let x = x as usize;
     Some(match bpp {
         1 => u32::from((bits.get(row + x / 8)? >> (7 - (x % 8))) & 1),
@@ -55,9 +69,9 @@ pub fn raw_pixel(bits: &[u8], stride: i32, bpp: u32, x: i32, y: i32) -> Option<u
 
 /// Store one raw pixel value, leaving neighbouring pixels of a sub-byte depth
 /// untouched. # C: O(1)
-pub fn put_raw_pixel(bits: &mut [u8], stride: i32, bpp: u32, x: i32, y: i32, value: u32) -> Option<()> {
+pub fn put_raw_pixel(bits: &mut [u8], rows: Rows, bpp: u32, x: i32, y: i32, value: u32) -> Option<()> {
     if x < 0 { return None; }
-    let row = row_at(stride, y)?;
+    let row = rows.row(y)?;
     let x = x as usize;
     match bpp {
         1 => { let byte = bits.get_mut(row + x / 8)?; let mask = 1u8 << (7 - (x % 8));

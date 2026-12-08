@@ -5,7 +5,7 @@ use super::*;
 /// the bitmap it selected, which is the sole storage for its own bits.
 pub enum RasterTarget<'a> {
     Surface { pixels: &'a mut [u32], stride: i32, height: i32 },
-    Bitmap { bits: &'a mut [u8], table: &'a [super::super::Rgb], stride: i32, width: i32, height: i32, bpp: u32, masks: [u32;3] },
+    Bitmap { bits: &'a mut [u8], table: &'a [super::super::Rgb], rows: super::super::Rows, width: i32, height: i32, bpp: u32, masks: [u32;3] },
 }
 
 impl RasterTarget<'_> {
@@ -17,8 +17,8 @@ impl RasterTarget<'_> {
     fn get(&self, x: i32, y: i32) -> u32 {
         match self {
             Self::Surface{pixels,stride,..}=>pixels[y as usize*(*stride) as usize+x as usize],
-            Self::Bitmap{bits,table,stride,bpp,masks,..}=>{
-                let raw=super::super::bitmap::pixels::raw_pixel(bits,*stride,*bpp,x,y).unwrap_or(0);
+            Self::Bitmap{bits,table,rows,bpp,masks,..}=>{
+                let raw=super::super::bitmap::pixels::raw_pixel(bits,*rows,*bpp,x,y).unwrap_or(0);
                 super::super::bitmap::resolve(*bpp,raw,table,*masks)
             }
         }
@@ -31,11 +31,11 @@ impl RasterTarget<'_> {
                 let pixel=&mut pixels[y as usize*(*stride) as usize+x as usize];
                 if *pixel==color{return false;} *pixel=color; true
             }
-            Self::Bitmap{bits,table,stride,bpp,masks,..}=>{
+            Self::Bitmap{bits,table,rows,bpp,masks,..}=>{
                 let raw=super::super::bitmap::encode(*bpp,color,table,*masks);
-                let old=super::super::bitmap::pixels::raw_pixel(bits,*stride,*bpp,x,y);
+                let old=super::super::bitmap::pixels::raw_pixel(bits,*rows,*bpp,x,y);
                 if old==Some(raw){return false;}
-                super::super::bitmap::pixels::put_raw_pixel(bits,*stride,*bpp,x,y,raw).is_some()
+                super::super::bitmap::pixels::put_raw_pixel(bits,*rows,*bpp,x,y,raw).is_some()
             }
         }
     }
@@ -129,9 +129,9 @@ impl GdiManager {
         let target=match selected{
             Some(handle)=>{
                 let bitmap=&mut bitmaps.iter_mut().find(|(id,_)|*id==handle).ok_or(GdiError::NoSuchObject)?.1;
-                let (stride,width,height,bpp,masks)=(bitmap.stride(),bitmap.width,bitmap.height,bitmap.bpp,bitmap.masks());
+                let (rows,width,height,bpp,masks)=(bitmap.rows(),bitmap.width,bitmap.height,bitmap.bpp,bitmap.masks());
                 let (bits,table)=bitmap.storage_mut();
-                RasterTarget::Bitmap{bits,table,stride,width,height,bpp,masks}
+                RasterTarget::Bitmap{bits,table,rows,width,height,bpp,masks}
             }
             None=>RasterTarget::Surface{stride:state.width,height:state.height,pixels:&mut state.pixels},
         };

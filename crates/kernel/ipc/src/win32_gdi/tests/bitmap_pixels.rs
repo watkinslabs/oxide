@@ -1,39 +1,41 @@
 //! Depth-wise pixel encode and decode; the packing every stored depth uses.
 use super::*;
 
+fn one(stride: i32) -> Rows { Rows::top_down(stride, 1) }
+
 #[test]
 fn sub_byte_depths_address_pixels_from_the_high_bits_of_each_byte() {
     let bits = [0b1010_0000u8, 0x00, 0x00, 0x00];
-    assert_eq!(raw_pixel(&bits, 4, 1, 0, 0), Some(1));
-    assert_eq!(raw_pixel(&bits, 4, 1, 1, 0), Some(0));
-    assert_eq!(raw_pixel(&bits, 4, 1, 2, 0), Some(1));
+    assert_eq!(raw_pixel(&bits, one(4), 1, 0, 0), Some(1));
+    assert_eq!(raw_pixel(&bits, one(4), 1, 1, 0), Some(0));
+    assert_eq!(raw_pixel(&bits, one(4), 1, 2, 0), Some(1));
     let nibbles = [0x3fu8, 0x00, 0x00, 0x00];
-    assert_eq!(raw_pixel(&nibbles, 4, 4, 0, 0), Some(3));
-    assert_eq!(raw_pixel(&nibbles, 4, 4, 1, 0), Some(0xf));
+    assert_eq!(raw_pixel(&nibbles, one(4), 4, 0, 0), Some(3));
+    assert_eq!(raw_pixel(&nibbles, one(4), 4, 1, 0), Some(0xf));
 }
 
 #[test]
 fn writes_at_sub_byte_depths_leave_the_neighbouring_pixel_alone() {
     let mut bits = [0x00u8; 4];
-    assert_eq!(put_raw_pixel(&mut bits, 4, 4, 1, 0, 0xa), Some(()));
+    assert_eq!(put_raw_pixel(&mut bits, one(4), 4, 1, 0, 0xa), Some(()));
     assert_eq!(bits[0], 0x0a);
-    assert_eq!(put_raw_pixel(&mut bits, 4, 4, 0, 0, 0x5), Some(()));
+    assert_eq!(put_raw_pixel(&mut bits, one(4), 4, 0, 0, 0x5), Some(()));
     assert_eq!(bits[0], 0x5a);
     let mut mono = [0xffu8; 4];
-    assert_eq!(put_raw_pixel(&mut mono, 4, 1, 3, 0, 0), Some(()));
+    assert_eq!(put_raw_pixel(&mut mono, one(4), 1, 3, 0, 0), Some(()));
     assert_eq!(mono[0], 0b1110_1111);
 }
 
 #[test]
 fn packed_depths_round_trip_through_their_byte_order() {
     let mut bits = [0u8; 16];
-    put_raw_pixel(&mut bits, 16, 24, 1, 0, 0x0012_3456).unwrap();
+    put_raw_pixel(&mut bits, one(16), 24, 1, 0, 0x0012_3456).unwrap();
     assert_eq!(&bits[3..6], &[0x56, 0x34, 0x12]);
-    assert_eq!(raw_pixel(&bits, 16, 24, 1, 0), Some(0x0012_3456));
-    put_raw_pixel(&mut bits, 16, 32, 2, 0, 0x89ab_cdef).unwrap();
-    assert_eq!(raw_pixel(&bits, 16, 32, 2, 0), Some(0x89ab_cdef));
-    put_raw_pixel(&mut bits, 16, 16, 0, 0, 0x1234).unwrap();
-    assert_eq!(raw_pixel(&bits, 16, 16, 0, 0), Some(0x1234));
+    assert_eq!(raw_pixel(&bits, one(16), 24, 1, 0), Some(0x0012_3456));
+    put_raw_pixel(&mut bits, one(16), 32, 2, 0, 0x89ab_cdef).unwrap();
+    assert_eq!(raw_pixel(&bits, one(16), 32, 2, 0), Some(0x89ab_cdef));
+    put_raw_pixel(&mut bits, one(16), 16, 0, 0, 0x1234).unwrap();
+    assert_eq!(raw_pixel(&bits, one(16), 16, 0, 0), Some(0x1234));
 }
 
 #[test]
@@ -75,10 +77,22 @@ fn indexed_depths_are_exactly_the_ones_with_a_default_table() {
 #[test]
 fn out_of_range_positions_and_unknown_depths_answer_nothing() {
     let mut bits = [0u8; 4];
-    assert_eq!(raw_pixel(&bits, 4, 8, -1, 0), None);
-    assert_eq!(raw_pixel(&bits, 4, 8, 0, -1), None);
-    assert_eq!(raw_pixel(&bits, 4, 8, 9, 0), None);
-    assert_eq!(raw_pixel(&bits, 4, 2, 0, 0), None);
-    assert_eq!(put_raw_pixel(&mut bits, 4, 8, 99, 0, 1), None);
-    assert_eq!(put_raw_pixel(&mut bits, 4, 2, 0, 0, 1), None);
+    assert_eq!(raw_pixel(&bits, one(4), 8, -1, 0), None);
+    assert_eq!(raw_pixel(&bits, one(4), 8, 0, -1), None);
+    assert_eq!(raw_pixel(&bits, one(4), 8, 9, 0), None);
+    assert_eq!(raw_pixel(&bits, one(4), 2, 0, 0), None);
+    assert_eq!(put_raw_pixel(&mut bits, one(4), 8, 99, 0, 1), None);
+    assert_eq!(put_raw_pixel(&mut bits, one(4), 2, 0, 0, 1), None);
+}
+
+#[test]
+fn bottom_up_rows_store_the_bottom_scan_line_first() {
+    let rows = Rows { stride: 4, height: 3, bottom_up: true };
+    assert_eq!((rows.row(0), rows.row(1), rows.row(2), rows.row(3), rows.row(-1)), (Some(8), Some(4), Some(0), None, None));
+    let mut bits = [0u8; 12];
+    put_raw_pixel(&mut bits, rows, 8, 1, 0, 0xaa).unwrap();
+    assert_eq!(bits[9], 0xaa);
+    assert_eq!(raw_pixel(&bits, rows, 8, 1, 0), Some(0xaa));
+    let down = Rows::top_down(4, 3);
+    assert_eq!((down.row(0), down.row(2), down.row(3)), (Some(0), Some(8), None));
 }

@@ -61,20 +61,10 @@ impl GdiManager {
     /// may be deleted immediately afterwards and the pattern still paints.
     /// # C: O(bitmaps + pattern pixels)
     pub fn create_pattern_brush(&mut self, bitmap: u32) -> Result<u32, GdiError> {
-        self.create_pattern_brush_log(bitmap, LogBrush { style: BS_PATTERN, color: 0, hatch: u64::from(bitmap) })
-    }
-
-    /// A DIB pattern brush realises its packed DIB through a transient bitmap;
-    /// its logical record names the caller's packed DIB, not that bitmap.
-    /// # C: O(bitmaps + pattern pixels)
-    pub fn create_dib_pattern_brush(&mut self, bitmap: u32, packed_dib: u64) -> Result<u32, GdiError> {
-        self.create_pattern_brush_log(bitmap, LogBrush { style: BS_DIBPATTERN, color: 0, hatch: packed_dib })
-    }
-
-    fn create_pattern_brush_log(&mut self, bitmap: u32, log: LogBrush) -> Result<u32, GdiError> {
         let pattern = self.bitmap_pattern(bitmap)?;
-        self.push_pattern_brush(pattern, log)
+        self.push_pattern_brush(pattern, LogBrush { style: BS_PATTERN, color: 0, hatch: u64::from(bitmap) })
     }
+
 
     pub(super) fn push_pattern_brush(&mut self, pattern: BitmapPattern, log: LogBrush) -> Result<u32, GdiError> {
         self.push_brush(Brush { style: BrushStyle::Pattern, pattern: Some(pattern), log, deleted: false })
