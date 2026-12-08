@@ -251,3 +251,28 @@ fn a_wait_all_slot_joins_the_set() {
     assert_eq!(unsafe { select.wait_with(&list, 1, || 1, None, &mut Slot(true)) }, super::SelectOutcome::Satisfied(Satisfied { index: 0, abandoned: false }));
     assert!(!first.is_signaled() && !second.is_signaled(), "a satisfied wait-all consumes every object");
 }
+
+/// Two dispatcher waits of one process, on different objects, park on lists
+/// of their own: neither registers the process list nor a list the other
+/// holds, so one object's signal wakes only the wait naming that object.
+#[test]
+fn a_dispatcher_wait_parks_on_a_list_of_its_own() {
+    let table = NtHandleTable::new();
+    let events = [table.new_event(false, false), table.new_event(false, false)];
+    let stop = Arc::new(AtomicU64::new(0));
+    let waits: alloc::vec::Vec<_> = events.iter().cloned().enumerate().map(|(n, event)| {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut select = Select::new(vec![event], SelectOp::Any, TID + n as u64);
+            // SAFETY: hosted; the deadline ends the wait once the test raises `stop`.
+            unsafe { select.wait_dispatcher(1, || stop.load(Ordering::Acquire), None) }
+        })
+    }).collect();
+    let blocks = [events[0].wait_blocks().unwrap(), events[1].wait_blocks().unwrap()];
+    while blocks.iter().any(|blocks| blocks.len() == 0) { std::thread::yield_now(); }
+    assert!(!blocks[0].shares_list(blocks[1]), "the two waits share a wait list");
+    assert!(blocks.iter().all(|blocks| !blocks.holds(&table.waiter_list())), "a dispatcher wait parked on the process list");
+    stop.store(1, Ordering::Release);
+    for wait in waits { assert_eq!(wait.join().unwrap(), super::SelectOutcome::TimedOut); }
+    assert!(blocks.iter().all(|blocks| blocks.len() == 0), "an ended wait leaves its registration behind");
+}

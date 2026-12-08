@@ -500,16 +500,9 @@ impl NtHandleTable {
         result
     }
 
-    /// Wake wait-multiple callers after a state-bearing object changes. # C: O(N_waiters)
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub fn wake_waiters(&self) { self.waiters.wake_all(); }
-
-    /// Return the process-local fanout list used by wait-multiple predicates. # C: O(1)
-    #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
-    pub fn waiters(&self) -> &WaitList { &self.waiters }
-
-    /// Share the process wait list with another signaller of the same process,
-    /// so a window message queue and the objects wake one list. # C: O(1)
+    /// The process list a message wait parks on: the window message queues
+    /// wake it, and the objects that wait names register it. A dispatcher
+    /// wait parks on a list of its own instead. # C: O(1)
     #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
     pub fn waiter_list(&self) -> Arc<WaitList> { Arc::clone(&self.waiters) }
 }
