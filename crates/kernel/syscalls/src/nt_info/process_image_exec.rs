@@ -1,5 +1,6 @@
-//! Variable-length process records and the image-header record, read from
-//! the target's mapped image, its process parameters and its handle table.
+//! Variable-length process records, read from the target's process
+//! parameters and handle table, and the image record its main image section
+//! published at process start.
 
 extern crate alloc;
 
