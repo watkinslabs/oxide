@@ -67,6 +67,16 @@ impl<K: Ord + Copy> KeyedWaitQueues<K> {
         }
     }
 
+    /// Remove the running task's registration on `key`, if still queued:
+    /// Linux `finish_wait` after a wake that did not dequeue it. # C: O(N_waiters + log N)
+    pub fn finish(&self, key: K) {
+        let queue = { self.queues.lock().get(&key).cloned() };
+        if let Some(queue) = queue {
+            queue.remove_current();
+            self.prune(key, &queue);
+        }
+    }
+
     /// Terminal completion: remove the registry's strong reference before
     /// waking every waiter.  A completed key cannot be registered again.
     /// # C: O(N_waiters + log N)
