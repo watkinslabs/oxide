@@ -131,7 +131,7 @@ pub mod cursor_pos;
 pub use cursor_pos::{clip_within, move_points_from, CursorPos, CURSOR_HISTORY};
 #[path = "win32_window/capture.rs"]
 pub mod capture;
-pub use capture::{CAPTURE_MENU, CAPTURE_MOVESIZE};
+pub use capture::{capture_changed, CAPTURE_MENU, CAPTURE_MOVESIZE, WM_CAPTURECHANGED};
 #[path = "win32_window/hotkey.rs"]
 pub mod hotkey;
 pub use hotkey::{Hotkey, HotkeyError, Hotkeys, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
