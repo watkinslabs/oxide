@@ -43,10 +43,9 @@ pub(crate) fn deadline(cur: &sched::Task, timeout: Option<syscall::UserPtr<i64>>
 /// select records its deadline and returns the unconditional restart code,
 /// so the signal is delivered and the same call re-enters. # Sleeps: yes
 pub(crate) fn run(cur: &sched::Task, select: &mut Select, alertable: bool, timeout: Option<syscall::UserPtr<i64>>, deadline_ns: u64) -> u64 {
-    let list = cur.thread_group.nt_handles().waiter_list();
     // SAFETY: NT dispatch is process context holding no lock; the select owns
-    // its object references and the process wait list outlives the wait.
-    let outcome = unsafe { select.wait(&list, deadline_ns, timekeeper::monotonic_ns, alertable.then_some(&cur.nt_apc_queue)) };
+    // its object references and its own wait list.
+    let outcome = unsafe { select.wait_dispatcher(deadline_ns, timekeeper::monotonic_ns, alertable.then_some(&cur.nt_apc_queue)) };
     if outcome == sched::nt_object::SelectOutcome::UserApc { cur.nt_apc_queue.request_delivery(); }
     match decide::outcome_status(outcome) {
         Some(status) => status,

@@ -15,12 +15,11 @@ const BOOT_WAIT_NS: u64 = 5 * 60 * 1_000_000_000;
 /// signal restarts the exec. # Sleeps: yes
 pub(super) fn await_boot(cur: &sched::Task) -> Result<(), i64> {
     let Some(event) = sched::nt_object::lookup_object(BOOT_EVENT, sched::nt_object::NtObjectType::Event) else { return Ok(()); };
-    let list = cur.thread_group.nt_handles().waiter_list();
     let deadline = timekeeper::monotonic_ns().saturating_add(BOOT_WAIT_NS);
     let mut select = sched::nt_object::Select::new(alloc::vec![event], sched::nt_object::SelectOp::Any, cur.tid as u64);
     // SAFETY: exec runs in process context holding no lock; the select owns
-    // its object reference and the process wait list outlives the wait.
-    match unsafe { select.wait(&list, deadline, timekeeper::monotonic_ns, None) } {
+    // its object reference and its own wait list.
+    match unsafe { select.wait_dispatcher(deadline, timekeeper::monotonic_ns, None) } {
         sched::nt_object::SelectOutcome::Interrupted => Err(syscall::restart::restart_nointr()),
         _ => Ok(()),
     }
