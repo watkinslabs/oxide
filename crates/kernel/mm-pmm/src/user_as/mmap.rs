@@ -149,11 +149,7 @@ pub fn glue_mmap_with_file(
     // mapped size and charges the NET growth (`map->pglen - vms->nr_pages`):
     // the bytes a MAP_FIXED replacement takes over are not new, so re-mapping
     // a range over itself is free.
-    let replaced = match (want_fixed && !want_no_replace, hint) {
-        (true, Some(start)) => current_mapped_bytes_in(start, len_aligned as u64),
-        _ => 0,
-    };
-    admit_current_as_growth(len_aligned as u64 - replaced)?;
+    admit_current_as_growth(len_aligned as u64, if want_fixed && !want_no_replace { hint } else { None })?;
     let vma_backing = match (kframe, kpages, phys_range, backing) {
         // The two kernel-backed forms are mutually exclusive ownership
         // contracts: one VMA cannot carry both a single frame and a page run.
@@ -235,16 +231,6 @@ pub fn glue_mmap_with_file(
         Err(vmm::MmapError::Vmm(vmm::Error::Perm)) => Err(-(Errno::Eperm.as_i32() as i64)),
         Err(vmm::MmapError::Vmm(_)) => Err(-(Errno::Enomem.as_i32() as i64)),
     }
-}
-
-/// Bytes of `[start, start+len)` the running task's mm already maps.
-/// # C: O(log N + K)
-fn current_mapped_bytes_in(start: UserVirtAddr, len: u64) -> u64 {
-    if let Some(cur) = sched::live::current() {
-        // SAFETY: syscall runs against the current task's stable mm slot.
-        if let Some(mm) = unsafe { cur.mm_ref() } { return mm.mapped_bytes_in(start, len); }
-    }
-    with(|as_| as_.mapped_bytes_in(start, len)).unwrap_or(0)
 }
 
 /// Populate the current task's user page tables over `[start,start+len)`.
