@@ -126,6 +126,10 @@ pub unsafe fn deliver_with_info(regs: *mut UserRegs, handler: u64, restorer: u64
             })
         };
         if !ok { bad_sigframe(); }
+        // Linux `handle_signal` → `fpu__clear_user_states`: the handler starts
+        // with user xstate at init and PKRU at the default rights; the frame
+        // just written carries the interrupted state for `rt_sigreturn`.
+        if let Some(c) = cur { sched::fpu_user::clear_user_states(c); }
         0
     }
     #[cfg(target_arch = "aarch64")]

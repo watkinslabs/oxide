@@ -68,6 +68,8 @@ pub mod preempt;
 mod fpu_hibernate;
 #[cfg(any(target_os = "oxide-kernel", test, feature = "hosted"))]
 pub use fpu_hibernate::{flush_current_fpu_for_hibernate, restore_current_fpu_after_hibernate};
+// Reset of the running task's user FP/SIMD state to init (signal entry, exec).
+pub mod fpu_user;
 // Why a task is parked in the freezer — cgroup, system sleep, or both.
 pub mod freeze_reason;
 // Per-mm LDT <-> LDTR glue (Linux `switch_ldt`); no-op on aarch64.

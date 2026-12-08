@@ -25,8 +25,10 @@ Spec: `20§2` (floor, capability record, optional layers), `20§9.1`, `20§11.1`
 | OPEN | — | CPU-bug list + mitigations (speculation, TSC-deadline microcode errata, RDRAND after resume) | X86_BUG bits + mitigation selection | KI-2195 |
 | OPEN | — | aarch64 cpufeature record from ID_AA64* with system-wide safe-value sanitize; HWCAP from it | arm64 cpufeature | KI-2196 |
 | OPEN | — | NX/TSC/APIC floor deviation | NX optional via supported-PTE mask; PIC path | KI-2197 |
-| OPEN | — | `run-smokes.sh` and qemu-mcp TCG default hardcode Haswell-v4 | — | KI-2198 |
-| OPEN | — | CPU-model regression matrix in CI (models × SMP 1/2/4/8 × KVM + TCG control) | — | KI-2199 |
+| DONE | B4089 | `run-smokes.sh` and qemu-mcp ask `xtask qemu-cpu` (the one `-cpu` policy; honours `OXIDE_QEMU_CPU`) | — | KI-2198 |
+| DONE | B4089 | CPU-model regression matrix: `make cpu-matrix-x86` / `tools/cpu-matrix-x86.sh` (models × SMP × KVM + TCG control); results `§2` | — | KI-2199 |
+| DONE | B4089 | Signal-handler entry resets user xstate to init, PKRU to default (`sched::fpu_user`) | `fpu__clear_user_states` in signal delivery | KI-2208 |
+| OPEN | — | Firefox crash on `-cpu host` (KI-2138 on B4075): not reproduced; xstate preserved (probe); open leads KI-2209 forkserver-clone IPI wedge, KI-2210 #DF on released kstack, one unexplained parent SIGSEGV | — | KI-2212 |
 
 ## 2 Matrix
 
@@ -41,6 +43,15 @@ Target: `basic.target` via `tools/boot-smoke.sh x86`, `-smp 2` unless noted, KVM
 | Icelake-Server,vendor=GenuineIntel | PASS 11 s | Intel vendor path (PAT, CPUID-fault MSR probe) |
 | EPYC-Genoa | PASS 11 s | xcr0=0x2e7 area=2440; no tsc_deadline → periodic tick |
 | host (Threadripper 7960X, Zen 4) | PASS 11 s | xcr0=0x2e7 area=2440; avx512f, pku, pdpe1gb |
-| SMP 1/4/8, TCG control | NOT RUN | KI-2199 |
+| qemu64, SMP 1 | PASS 13 s | B4089 `tools/cpu-matrix-x86.sh`; FXSAVE path (no XSAVE) |
+| qemu64, SMP 8 | PASS 23 s | FXSAVE path |
+| host, SMP 1 | PASS 11 s | xcr0=0x2e7 area=2440 |
+| host, SMP 8 | PASS 11 s | xcr0=0x2e7 area=2440 |
+| qemu64, SMP 2, TCG | PASS 19 s | userspace alive probe answered on serial; FXSAVE path |
+| host, SMP 4 (GNOME + Firefox) | 6 boots reached GNOME | `tools/guest-xstate-check.py`; xstate probe PASS; Firefox: KI-2212, wedge KI-2209, #DF KI-2210 |
+| qemu64 SMP 4 | NOT RUN | boot budget; host SMP 4 covered by the GNOME runs |
 
-All at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.
+R1557 rows at `-smp 2`, KVM, `tools/boot-smoke.sh x86 240` (`Reached target basic.target` + serial RX probe, guest powered off). Logs: session scratchpad `R1557-<model>.serial`.
+B4089 rows: one attempt per case, `WINDOWS_NOTEPAD=0`, timeout 240 s, branch kernel at cf4b572025. SMP reaches QEMU through boot-smoke `SMP=` → `xtask grub --smp`; the kept serial logs carry no CPU count, so the in-guest CPU count is not independently confirmed. Logs: `/home/nd/oxide/lane-scratch/B4089/matrix/`.
+
+B4088 clock rows (`tools/boot-smoke.sh x86 240`, KVM, SMP 2, alive probe timing `sleep 5`): EPYC-Genoa PASS, `lapic` one-shot rating 150, calibrated bus 1.000 GHz PM-referenced; qemu64 PASS, `lapic` one-shot rating 100 `c3stop`; Skylake-Client PASS, `lapic-deadline`; host PASS, `lapic-deadline`. Clocksource tsc (PIT 4.2 GHz) with HPET watchdog on every model, no demotion. Guest uptime across `sleep 5`: 5.02–5.04 s; host-timed on `host`: 5.032 s. Logs: session scratchpad `B4088-<model>.serial`.
