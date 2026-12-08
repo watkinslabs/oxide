@@ -10,7 +10,9 @@ use alloc::sync::Arc;
 use crate::driver::Driver;
 use crate::governor::{Reflection, SelectInput, Selection};
 use crate::limits::LATENCY_UNLIMITED_NS;
-use crate::usage::{record_entry, record_rejection};
+use crate::state::IdleState;
+use crate::uapi::FLAG_TIMER_STOP;
+use crate::usage::{record_entry, record_rejection, StateUsage};
 
 /// What one idle cycle did.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -87,6 +89,32 @@ pub fn reflect(driver: &Arc<Driver>, cpu: usize, reflection: &Reflection, tick_n
     });
 }
 
+/// Deepest enabled state above the first whose exit latency is at most
+/// `max_latency_ns` and which carries none of `forbidden`; 0 when none
+/// qualifies. # C: O(N_states)
+pub fn find_deepest_state(states: &[IdleState], usage: &[StateUsage], max_latency_ns: u64, forbidden: u32) -> usize {
+    let (mut latency_req, mut ret) = (0, 0);
+    for (i, s) in states.iter().enumerate().skip(1) {
+        let disabled = usage.get(i).is_some_and(|u| !u.enabled());
+        if disabled || s.exit_latency_ns <= latency_req || s.exit_latency_ns > max_latency_ns
+            || s.flags & forbidden != 0 { continue; }
+        latency_req = s.exit_latency_ns;
+        ret = i;
+    }
+    ret
+}
+
+/// State actually entered for a selection. A state that stops the local
+/// timer needs a broadcast clockevent to wake the CPU; none is registered
+/// (`20§12`), so it is replaced by the deepest state that keeps its timer
+/// within the same exit latency. # C: O(N_states)
+pub fn entry_index(states: &[IdleState], usage: &[StateUsage], index: usize) -> usize {
+    match states.get(index) {
+        Some(s) if s.flags & FLAG_TIMER_STOP != 0 => find_deepest_state(states, usage, s.exit_latency_ns, FLAG_TIMER_STOP),
+        _ => index,
+    }
+}
+
 /// Run one whole idle cycle. `now_ns` is read either side of the entry, so the
 /// measured residency is the sleep and not the decision that preceded it.
 /// # C: O(N_states)
@@ -94,10 +122,12 @@ pub fn idle_cycle(driver: &Arc<Driver>, conditions: &Conditions, now_ns: fn() ->
                   -> Option<Cycle>
 {
     let selection = select(driver, conditions)?;
-    let state = driver.states_for(conditions.cpu)?.get(selection.index)?;
+    let states = driver.states_for(conditions.cpu)?;
+    let index = driver.with_device(conditions.cpu, |d| entry_index(states, &d.usage, selection.index))?;
+    let state = states.get(index)?;
 
     let started = now_ns();
-    let entered = driver.ops().enter(conditions.cpu, selection.index, state).ok();
+    let entered = driver.ops().enter(conditions.cpu, index, state).ok();
     let measured_ns = now_ns().saturating_sub(started);
 
     let tick_wakeup = entered.is_some() && !conditions.tick_stopped
@@ -108,7 +138,7 @@ pub fn idle_cycle(driver: &Arc<Driver>, conditions: &Conditions, now_ns: fn() ->
         tick_wakeup,
         poll_time_limit: false,
     };
-    reflect(driver, conditions.cpu, &reflection, conditions.tick_ns, selection.index);
+    reflect(driver, conditions.cpu, &reflection, conditions.tick_ns, index);
     Some(Cycle { selection, entered, measured_ns: reflection.measured_ns, tick_wakeup })
 }
 

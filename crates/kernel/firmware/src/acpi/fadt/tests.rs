@@ -294,3 +294,19 @@ fn an_implausible_declared_bit_width_does_not_withhold_a_reset() {
     let f = parse_fadt(&t[..V6_LEN]).unwrap();
     assert_eq!(reset_action(&f), Some(ResetAction::PortIo { port: 0x0cf9, value: 0x0e }));
 }
+
+#[test]
+fn the_pm_timer_is_an_io_port_on_a_full_acpi_platform_only() {
+    let io = Gas { space_id: SPACE_SYSTEM_IO, bit_width: 32, bit_offset: 0, access_width: 3, address: 0x608 };
+    let mut r = CstateRegisters { pm_timer: io, ..CstateRegisters::default() };
+    assert_eq!(pm_timer_port_of(&r), Some(0x608));
+    r.flags = FADT_HW_REDUCED;
+    assert_eq!(pm_timer_port_of(&r), None);
+    r.flags = 0;
+    r.pm_timer = Gas { space_id: SPACE_SYSTEM_MEMORY, ..io };
+    assert_eq!(pm_timer_port_of(&r), None);
+    r.pm_timer = Gas { address: 0x1_0000, ..io };
+    assert_eq!(pm_timer_port_of(&r), None);
+    r.pm_timer = Gas { address: 0, ..io };
+    assert_eq!(pm_timer_port_of(&r), None);
+}

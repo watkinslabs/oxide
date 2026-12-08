@@ -1,11 +1,13 @@
 use super::{device_flags, map_ecam_window, ECAM_BASE_VA, ECAM_WINDOW_BYTES, KERNEL_DEVICE_BASE};
 use hal::{MmuOps, Pa, PageSize, Va};
 
-/// HPET phys base on QEMU q35 (matches MADT log).
+/// Kernel VA of the firmware-reported HPET block (ACPI `HPET` table), once
+/// `smoke_device_map_x86` mapped it. # C: O(1)
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
-const HPET_PHYS: u64 = 0xfed0_0000;
-#[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
-const HPET_VA: u64 = KERNEL_DEVICE_BASE | (HPET_PHYS & 0xFFFF_FFFF);
+pub fn hpet_va() -> Option<u64> {
+    let pa = firmware::hpet_pa();
+    (pa != 0).then_some(KERNEL_DEVICE_BASE | (pa & 0xFFFF_FFFF))
+}
 
 /// LAPIC phys base (matches MADT `madt lapic_pa=…`).
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))]
@@ -26,17 +28,10 @@ const LAPIC_VA: u64 = KERNEL_DEVICE_BASE | (LAPIC_PHYS & 0xFFFF_FFFF);
 pub fn smoke_device_map_x86(_hhdm: u64) {
     use arch_irq::lapic;
     use hal_x86_64::mmu_ops::X86Mmu;
-    // SAFETY: single-CPU, IRQs off, PMM owns its frames; we splice
-    // a 4 KiB Device-attr leaf into the kernel-half of the live
-    // PML4 via the live MmuOps state.
-    unsafe { <X86Mmu as MmuOps>::map(Va(HPET_VA), Pa(HPET_PHYS), device_flags(), PageSize::P4K); }
-    debug_vmm! {
-        // SAFETY: HPET_VA was just mapped Device-attr; the read is
-        // a volatile MMIO load of HPET_GCAP_ID at offset 0.
-        let cap = unsafe { core::ptr::read_volatile(HPET_VA as *const u32) };
-        klog::write_raw(b"[INFO]  device-map: hpet cap=");
-        klog::write_hex_u64(cap as u64);
-        klog::write_raw(b"\n");
+    if let Some(va) = hpet_va() {
+        // SAFETY: single-CPU, IRQs off, PMM owns its frames; the firmware
+        // HPET block gets a 4 KiB Device-attr leaf in the device window.
+        unsafe { <X86Mmu as MmuOps>::map(Va(va), Pa(firmware::hpet_pa()), device_flags(), PageSize::P4K); }
     }
 
     // LAPIC enable. Map → set IA32_APIC_BASE.E + SVR.SW_ENABLE → log

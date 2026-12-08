@@ -212,10 +212,10 @@ unsafe fn ap_main_x86(percpu_base: u64, logical_cpu_id: u32) -> ! {
                 None => klog::write_raw(b"[IRQSTK] AP hardirq stack alloc failed; on task stack\n"),
             }
         }
-        // 4. Arm this AP's LAPIC timer (same period as the BSP's elf path) so
+        // 4. Start this AP's tick device (`clockevent`, chosen by the BSP) so
         //    it preempts + wakes from idle. The LAPIC MMIO VA aliases per-CPU.
         ap_stage(logical_cpu_id, AP_STAGE_TSS);
-        let _ = crate::lapic::timer_periodic(1_000_000);
+        crate::clockevent::start_local();
         ap_stage(logical_cpu_id, AP_STAGE_TIMER);
         // 5. Mark ourselves online only after the per-CPU scheduler and timer
         //    state exists. The BSP may send a resched IPI immediately after

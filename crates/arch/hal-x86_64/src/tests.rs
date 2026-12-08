@@ -50,6 +50,7 @@ use sync::{Buddy, IrqGate, Spinlock};
 
     #[test]
     fn x86_timer_returns_zero_until_calibrated() {
+        let _g = crate::clocksource::tests::time_lock();
         // TSC_KHZ defaults to 0 across tests in this suite; the host
         // counter increments but the result is `tsc * 1e6 / 0` which
         // we short-circuit to 0.
@@ -61,6 +62,7 @@ use sync::{Buddy, IrqGate, Spinlock};
 
     #[test]
     fn x86_timer_after_set_tsc_khz_is_nonzero() {
+        let _g = crate::clocksource::tests::time_lock();
         // Host fallback: rdtsc returns a strictly-increasing counter,
         // so once a freq is set, monotonic_ns advances.
         set_tsc_khz(1_000_000); // 1 GHz

@@ -52,7 +52,8 @@ features! {
     SYSCALL = (W_8001_EDX, 11, "syscall"); NX = (W_8001_EDX, 20, "nx");
     MMXEXT = (W_8001_EDX, 22, "mmxext"); FXSR_OPT = (W_8001_EDX, 25, "fxsr_opt");
     GBPAGES = (W_8001_EDX, 26, "pdpe1gb"); RDTSCP = (W_8001_EDX, 27, "rdtscp"); LM = (W_8001_EDX, 29, "lm");
-    CONSTANT_TSC = (W_SYNTH, 8, "constant_tsc"); NONSTOP_TSC = (W_SYNTH, 24, "nonstop_tsc");
+    CONSTANT_TSC = (W_SYNTH, 8, "constant_tsc"); TSC_RELIABLE = (W_SYNTH, 23, "tsc_reliable");
+    NONSTOP_TSC = (W_SYNTH, 24, "nonstop_tsc"); TSC_KNOWN_FREQ = (W_SYNTH, 31, "tsc_known_freq");
     XMM3 = (W_1_ECX, 0, "pni"); PCLMULQDQ = (W_1_ECX, 1, "pclmulqdq"); SSSE3 = (W_1_ECX, 9, "ssse3");
     FMA = (W_1_ECX, 12, "fma"); CX16 = (W_1_ECX, 13, "cx16"); PCID = (W_1_ECX, 17, "pcid");
     XMM4_1 = (W_1_ECX, 19, "sse4_1"); XMM4_2 = (W_1_ECX, 20, "sse4_2"); X2APIC = (W_1_ECX, 21, "x2apic");
@@ -62,7 +63,7 @@ features! {
     RDRAND = (W_1_ECX, 30, "rdrand"); HYPERVISOR = (W_1_ECX, 31, "hypervisor");
     LAHF_LM = (W_8001_ECX, 0, "lahf_lm"); SVM = (W_8001_ECX, 2, "svm"); ABM = (W_8001_ECX, 5, "abm");
     SSE4A = (W_8001_ECX, 6, "sse4a"); PREFETCHW = (W_8001_ECX, 8, "3dnowprefetch");
-    FSGSBASE = (W_7_EBX, 0, "fsgsbase"); BMI1 = (W_7_EBX, 3, "bmi1"); AVX2 = (W_7_EBX, 5, "avx2");
+    FSGSBASE = (W_7_EBX, 0, "fsgsbase"); TSC_ADJUST = (W_7_EBX, 1, "tsc_adjust"); BMI1 = (W_7_EBX, 3, "bmi1"); AVX2 = (W_7_EBX, 5, "avx2");
     SMEP = (W_7_EBX, 7, "smep"); BMI2 = (W_7_EBX, 8, "bmi2"); ERMS = (W_7_EBX, 9, "erms");
     INVPCID = (W_7_EBX, 10, "invpcid"); AVX512F = (W_7_EBX, 16, "avx512f"); AVX512DQ = (W_7_EBX, 17, "avx512dq");
     RDSEED = (W_7_EBX, 18, "rdseed"); ADX = (W_7_EBX, 19, "adx"); SMAP = (W_7_EBX, 20, "smap");

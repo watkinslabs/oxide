@@ -21,7 +21,7 @@ mod x86;
 #[cfg(target_arch = "aarch64")]
 pub use arm::smoke_device_map_arm;
 #[cfg(target_arch = "x86_64")]
-pub use x86::smoke_device_map_x86;
+pub use x86::{hpet_va, smoke_device_map_x86};
 
 /// Kernel device-mapping base VA. Per `21§5` we carve a 4 GiB
 /// sub-region of L4 slot 0x1FE: `VA = KERNEL_DEVICE_BASE | (pa & 0xFFFFFFFF)`.

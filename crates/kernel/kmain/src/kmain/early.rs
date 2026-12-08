@@ -421,6 +421,11 @@ fn init_pmm_and_arch(info: &BootInfo) {
         unsafe { hal_aarch64::install_badstack_probe(::sched::kstack::badstack::report); }
         #[cfg(target_arch = "x86_64")]
         smoke::device_map::smoke_device_map_x86(info.hhdm_offset);
+        // Clocksources and the tick device (`20§12`), after the HPET/LAPIC
+        // mappings and the ACPI walk, before any AP or timer interrupt.
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: BSP boot, IRQs masked, LAPIC just enabled, HPET just mapped.
+        unsafe { arch_irq::clockevent::init_time(smoke::device_map::hpet_va()); }
         #[cfg(target_arch = "aarch64")]
         smoke::device_map::smoke_device_map_arm(info.hhdm_offset);
         // SAFETY: the four debug-vmm smokes each require an initialised MmuOps

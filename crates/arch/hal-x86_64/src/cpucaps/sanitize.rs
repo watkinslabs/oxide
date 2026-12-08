@@ -26,6 +26,9 @@ pub const FLOOR: &[Feature] = &[
 
 /// Bits that report kernel-enabled CR4 state rather than hardware.
 const OS_STATE: [Feature; 2] = [OSPKE, OSXSAVE];
+/// Synthetic bits the kernel forces from boot-CPU findings (TSC frequency
+/// source); every CPU inherits them, so an AP passes them through.
+const FORCED: [Feature; 2] = [TSC_KNOWN_FREQ, TSC_RELIABLE];
 
 /// XCR0 bits x87 and SSE: an XSAVE implementation must enumerate both.
 const XFEATURE_MASK_FPSSE: u64 = 0b11;
@@ -65,10 +68,11 @@ pub fn missing_floor(c: &CpuCaps) -> u32 {
 }
 
 /// Words an AP contributes to the shared record: the AP's own words, with
-/// OS-state bits the BSP already owns passed through. # C: O(NWORDS)
+/// OS-state and forced synthetic bits the BSP already owns passed through.
+/// # C: O(NWORDS)
 pub fn secondary_words(ap: &CpuCaps) -> [u32; NWORDS] {
     let mut w = ap.words;
-    for f in OS_STATE { w[f.word()] |= f.mask(); }
+    for f in OS_STATE.into_iter().chain(FORCED) { w[f.word()] |= f.mask(); }
     w
 }
 

@@ -390,6 +390,18 @@ pub(crate) fn cstate_registers_published() -> Option<CstateRegisters> {
     *CSTATE_REGISTERS.lock()
 }
 
+/// ACPI PM timer I/O port: absent on hardware-reduced platforms; only an
+/// I/O-space block is a usable PM timer. # C: O(1)
+pub fn pm_timer_port_of(registers: &CstateRegisters) -> Option<u16> {
+    if registers.flags & FADT_HW_REDUCED != 0 { return None; }
+    let gas = registers.pm_timer;
+    if gas.space_id != SPACE_SYSTEM_IO || gas.address == 0 { return None; }
+    u16::try_from(gas.address).ok()
+}
+
+/// PM timer port of the published FADT. # C: O(1)
+pub fn pm_timer_port() -> Option<u16> { cstate_registers_published().as_ref().and_then(pm_timer_port_of) }
+
 fn system_register(gas: Gas) -> Option<Gas> {
     if gas.address == 0 { return None; }
     match gas.space_id {
