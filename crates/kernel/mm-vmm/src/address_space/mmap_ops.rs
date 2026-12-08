@@ -208,6 +208,7 @@ impl AddressSpace {
         backing: &VmaBacking,
         fixed: bool,
         source: (&Vma, UserVirtAddr),
+        notices: &mut super::UnmapNotices,
     ) -> KResult<UserVirtAddr> {
         let placement = match (fixed, hint) {
             (true, Some(address)) => MmapPlacement::Fixed(address),
@@ -215,7 +216,7 @@ impl AddressSpace {
             (false, hint) => MmapPlacement::Advisory(hint),
         };
         self.mmap_with_may_at_inner_locked(
-            tree, retired, placement, len, prot, may_prot, flags, backing, None,
+            tree, retired, notices, placement, len, prot, may_prot, flags, backing, None,
             MdweMode::Preserve, Some(source), Origin::None,
         ).map_err(|error| match error {
             MmapError::Vmm(error) => error,
@@ -239,9 +240,15 @@ impl AddressSpace {
         // Both the incoming backing (including rejection) and displaced mappings
         // outlive the write guard. Their final file release can enter filesystem I/O.
         let mut retired = crate::tree::RetiredVmas::new();
+        let mut notices = super::UnmapNotices::new();
         let mut tree = self.vmas.write();
-        self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, placement, len, prot, may_prot,
-            flags, &backing, vm_file.as_ref(), mdwe, None, origin)
+        let placed = self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, &mut notices, placement,
+            len, prot, may_prot, flags, &backing, vm_file.as_ref(), mdwe, None, origin);
+        drop(tree);
+        drop(retired);
+        // A replaced range is unmapped even when the insert then fails.
+        super::complete_unmap_notices(notices);
+        placed
     }
 
     /// The same insertion transaction with the VMA write guard supplied by a
@@ -252,6 +259,7 @@ impl AddressSpace {
         &self,
         tree: &mut VmaTree,
         retired: &mut crate::tree::RetiredVmas,
+        notices: &mut super::UnmapNotices,
         placement: MmapPlacement,
         len: usize,
         prot: VmaProt,
@@ -329,14 +337,13 @@ impl AddressSpace {
             _ => None,
         };
         if let Some(end) = replace_end {
-            // Linux checks MDWE before `__mmap_region` removes MAP_FIXED
-            // overlaps. A denied W+X request must leave the old mapping intact.
-            if tree.any_sealed(start_va, end) { return Err(Error::Perm.into()); }
-            // Linux `vm_ops->may_split`: a MAP_FIXED landing part-way across a
-            // mapping whose object refuses splitting fails the whole mmap and
-            // leaves the old mapping intact.
-            if tree.refuses_split(start_va, end) { return Err(Error::Inval.into()); }
-            self.detach_vma_range(tree, start_va, end.as_u64(), retired);
+            // Linux `__mmap_region`: MDWE precedes the MAP_FIXED teardown, so a
+            // denied W+X request leaves the old mapping intact; so do a sealed
+            // range and a part-way cut of an object that refuses splitting.
+            // The teardown runs inside this write transaction: leaves cleared
+            // while the old VMAs are in the tree, then detached, then the new
+            // VMA inserted below. No concurrent mmap can be handed the range.
+            self.replace_locked(tree, start_va, end.as_u64(), retired, notices)?;
         }
         let added = if let Some((original, old)) = source {
             let mut relocated = original.clone();

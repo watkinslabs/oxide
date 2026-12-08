@@ -149,25 +149,30 @@ impl AddressSpace {
         move_pages: &mut dyn FnMut(u64, u64, usize) -> KResult<()>,
         zap: &mut dyn FnMut(&crate::Vma, core::ops::Range<u64>),
     ) -> KResult<UserVirtAddr> {
-        let mut notifications = alloc::vec::Vec::new();
-        let mut teardown = |tree: &crate::VmaTree, start: u64, len: u64| {
-            let addr = UserVirtAddr::new(start).ok_or(Error::Inval)?;
-            let end = start.checked_add(len).ok_or(Error::Inval)?;
-            let watchers = self.zap_locked(tree, addr, end, true, zap)?;
-            if !watchers.is_empty() { notifications.push((watchers, UffdEvent::Unmap { start, end })); }
-            Ok(())
-        };
+        let mut notices = crate::address_space::UnmapNotices::new();
         let result = self.remap_transaction(old, old_size, new_size, maymove, fixed, dontunmap,
-            new_addr, move_pages, &mut teardown);
-        for (watchers, event) in notifications { crate::address_space::uffd::uffd_change_complete(watchers, event); }
+            new_addr, move_pages, zap, &mut notices);
+        crate::address_space::complete_unmap_notices(notices);
         result
+    }
+
+    /// Clear the source tail a shrinking move drops, inside the transaction.
+    fn zap_tail_locked(&self, tree: &crate::VmaTree, start: u64, len: u64,
+        zap: &mut dyn FnMut(&crate::Vma, core::ops::Range<u64>),
+        notices: &mut crate::address_space::UnmapNotices) -> KResult<()> {
+        let addr = UserVirtAddr::new(start).ok_or(Error::Inval)?;
+        let end = start.checked_add(len).ok_or(Error::Inval)?;
+        let watchers = self.zap_locked(tree, addr, end, true, zap)?;
+        if !watchers.is_empty() { notices.push((watchers, UffdEvent::Unmap { start, end })); }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     fn remap_transaction(&self, old: UserVirtAddr, old_size: usize, new_size: usize,
         maymove: bool, fixed: bool, dontunmap: bool, new_addr: Option<UserVirtAddr>,
         move_pages: &mut dyn FnMut(u64, u64, usize) -> KResult<()>,
-        zap: &mut dyn FnMut(&crate::VmaTree, u64, u64) -> KResult<()>) -> KResult<UserVirtAddr> {
+        zap: &mut dyn FnMut(&crate::Vma, core::ops::Range<u64>),
+        notices: &mut crate::address_space::UnmapNotices) -> KResult<UserVirtAddr> {
         if old.as_u64() & (hal::PAGE_SIZE_BYTES - 1) != 0 || new_size == 0 {
             return Err(Error::Inval);
         }
@@ -192,14 +197,6 @@ impl AddressSpace {
             let delta = old.as_u64() - src_vma.start.as_u64();
             let moved_backing = rebase_backing(&src_vma.backing, delta);
             let hint = new_addr;
-            if fixed {
-                if let Some(destination) = hint {
-                    if let Err(e) = zap(&vmas, destination.as_u64(), new_size as u64) {
-                        remap_failed(watch);
-                        return Err(e);
-                    }
-                }
-            }
             let new_va = match self.mmap_preserving_prot_locked(
                 &mut vmas, &mut retired,
                 hint,
@@ -210,6 +207,7 @@ impl AddressSpace {
                 &moved_backing,
                 fixed,
                 (&src_vma, old),
+                notices,
             ) {
                 Ok(v) => v,
                 Err(e) => { remap_failed(watch); return Err(e); }
@@ -253,7 +251,7 @@ impl AddressSpace {
             let drop_va = old.as_u64() + new_size as u64;
             if let Some(da) = UserVirtAddr::new(drop_va) {
                 if let Some(end) = UserVirtAddr::new(old.as_u64() + old_size as u64) {
-                    zap(&vmas, drop_va, (old_size - new_size) as u64)?;
+                    self.zap_tail_locked(&vmas, drop_va, (old_size - new_size) as u64, zap, notices)?;
                     self.munmap_locked(&mut vmas, da, end.as_u64(), &mut retired)?;
                 }
             }
@@ -282,14 +280,6 @@ impl AddressSpace {
         let delta = old.as_u64() - src_vma.start.as_u64();
         let moved_backing = rebase_backing(&src_vma.backing, delta);
         let hint = if fixed { new_addr.or(Some(old)) } else { None };
-        if fixed {
-            if let Some(destination) = hint {
-                if let Err(e) = zap(&vmas, destination.as_u64(), new_size as u64) {
-                    remap_failed(watch);
-                    return Err(e);
-                }
-            }
-        }
         let new_va = match self.mmap_preserving_prot_locked(
             &mut vmas, &mut retired,
             hint,
@@ -300,6 +290,7 @@ impl AddressSpace {
             &moved_backing,
             fixed,
             (&src_vma, old),
+            notices,
         ) {
             Ok(v) => v,
             Err(e) => { remap_failed(watch); return Err(e); }
@@ -316,7 +307,7 @@ impl AddressSpace {
             return Err(e);
         }
         if old_size > new_size {
-            zap(&vmas, old.as_u64() + new_size as u64, (old_size - new_size) as u64)?;
+            self.zap_tail_locked(&vmas, old.as_u64() + new_size as u64, (old_size - new_size) as u64, zap, notices)?;
         }
         let old_end_va = old.as_u64() + old_size as u64;
         let _ = self.munmap_locked(&mut vmas, old, old_end_va, &mut retired);
