@@ -14,6 +14,7 @@
 //! Module manifest:
 //! - `node`: what an inode of this filesystem is, and the type it presents.
 //! - `ops`:  the inode and file operations, which are one vector here.
+//! - `pages`: a regular file's page cache and address space.
 //! - `sb`:   `statfs` and the option tail.
 
 use alloc::string::{String, ToString};
@@ -29,6 +30,7 @@ use crate::volume::{MountError, Volume};
 
 pub mod node;
 pub mod ops;
+pub mod pages;
 pub mod sb;
 
 /// May the caller park rather than spin?
@@ -62,6 +64,11 @@ pub struct SquashFs {
     /// same work, for exactly this reason.
     volume: sched::live::Mutex<Volume<BlockSource>>,
     source: String,
+    /// Every regular file's pages, keyed by inode number: the one place a
+    /// file's decompressed bytes are kept.
+    pages: block::PageCache,
+    /// The image's data block size, read without the volume's lock.
+    block_size: u32,
     /// Held so the superblock operations can reach the filesystem they belong
     /// to, which the `&self` those operations are asked for cannot.
     me: Weak<SquashFs>,
@@ -85,9 +92,12 @@ impl SquashFs {
         let src = BlockSource::new(dev).with_sector_size(VOLUME_SECTOR);
         let volume = Volume::mount_with(src, opts).map_err(mount_to_vfs)?;
         let source = source.to_string();
+        let block_size = volume.superblock().block_size;
         Ok(Arc::new_cyclic(|me| Self {
             volume: sched::live::Mutex::new(volume),
             source,
+            pages: block::PageCache::new(),
+            block_size,
             me: me.clone(),
         }))
     }
@@ -160,7 +170,7 @@ impl vfs::fs::FileSystem for SquashFs {
     fn name(&self) -> &str { SQUASHFS_NAME }
     fn magic(&self) -> u64 { crate::uapi::SQUASHFS_SUPER_MAGIC }
     fn fs_flags(&self) -> vfs::fs::FsFlags { vfs::fs::FsFlags::FS_REQUIRES_DEV }
-    fn block_size(&self) -> u32 { self.volume().superblock().block_size }
+    fn block_size(&self) -> u32 { self.block_size }
     /// The root directory, for a caller that grafts this filesystem without
     /// having resolved a root of its own — which is what mounting an image AS
     /// the root does. Without it such a mount has no tree to walk at all.
@@ -177,13 +187,20 @@ impl vfs::fs::FileSystem for SquashFs {
 /// Read the whole of `path` from a mounted image. Exists for a boot-time
 /// caller that wants one file without a mount point. # C: O(file bytes)
 pub fn read_path(fs: &SquashFs, path: &str) -> KResult<alloc::vec::Vec<u8>> {
-    let v = fs.volume();
-    let mut node = v.read_inode(v.root_reference()).map_err(errno_to_vfs)?;
-    for part in path.split('/') {
-        if part.is_empty() || part == "." { continue; }
-        let hit = v.lookup(&node, part).map_err(errno_to_vfs)?;
-        node = v.read_inode(hit.reference).map_err(errno_to_vfs)?;
-    }
+    let node = {
+        let v = fs.volume();
+        let mut node = v.read_inode(v.root_reference()).map_err(errno_to_vfs)?;
+        for part in path.split('/') {
+            if part.is_empty() || part == "." { continue; }
+            let hit = v.lookup(&node, part).map_err(errno_to_vfs)?;
+            node = v.read_inode(hit.reference).map_err(errno_to_vfs)?;
+        }
+        node
+    };
     if matches!(node.kind, crate::volume::Kind::Dir { .. }) { return Err(VfsError::Eisdir); }
-    v.read_whole(&node).map_err(errno_to_vfs)
+    let n = usize::try_from(node.size).map_err(|_| VfsError::Eio)?;
+    let mut out = alloc::vec![0u8; n];
+    let got = fs.read_cached(&node, 0, &mut out).map_err(errno_to_vfs)?;
+    out.truncate(got);
+    Ok(out)
 }

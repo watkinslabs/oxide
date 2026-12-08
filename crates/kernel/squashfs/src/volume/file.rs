@@ -62,22 +62,23 @@ impl<S: SectorSource> Volume<S> {
     /// `expected` is what the FILE says this block holds — the block size, or
     /// the remainder for a final block with no fragment. A sparse block is
     /// that many zero bytes and is never fetched.
+    ///
+    /// Not cached here: the mounted file's page cache keeps every page of a
+    /// block this decompresses, so a second copy of the block would be a
+    /// second owner of the same bytes.
     /// # C: O(block bytes)
     fn read_data_block(&self, node: &Inode, index: u64, expected: usize)
         -> Result<Arc<Vec<u8>>, Errno> {
         let (at, len) = self.block_location(node, index)?;
         if len.is_sparse() { return Ok(Arc::new(alloc::vec![0u8; expected])); }
-        if let Some(hit) = self.data_cache_get(at) { return Ok(hit); }
         let mut raw = alloc::vec![0u8; len.on_disk];
         self.read_at(at, &mut raw)?;
-        let out = if len.compressed {
-            Arc::new(self.read_result(self.sb.codec.decompress_exact(&raw, expected))?)
+        if len.compressed {
+            Ok(Arc::new(self.read_result(self.sb.codec.decompress_exact(&raw, expected))?))
         } else {
             if raw.len() != expected { return Err(Errno::Eio); }
-            Arc::new(raw)
-        };
-        self.data_cache_put(at, &out);
-        Ok(out)
+            Ok(Arc::new(raw))
+        }
     }
 
     /// The decompressed contents of a fragment block, whole.
@@ -102,42 +103,50 @@ impl<S: SectorSource> Volume<S> {
         Ok(out)
     }
 
+    /// The decompressed block holding block `index` of a file, plus the window
+    /// `[base, end)` of it this file owns. A fragment block holds several
+    /// files' tails, so its window is this file's tail only; a data block's
+    /// window is all of it.
+    /// # C: O(block bytes)
+    pub fn block_window(&self, node: &Inode, index: u64) -> Result<(Arc<Vec<u8>>, usize, usize), Errno> {
+        let Kind::Reg { fragment, .. } = &node.kind else { return Err(Errno::Eisdir) };
+        let bs = u64::from(self.sb.block_size);
+        let last = node.size / bs;
+        if index > last { return Err(Errno::Eio); }
+        if index == last && fragment.is_some() {
+            let frag = fragment.as_ref().ok_or(Errno::Eio)?;
+            let whole = self.read_fragment_block(frag)?;
+            let tail = usize::try_from(node.size % bs).map_err(|_| Errno::Eio)?;
+            let base = frag.offset as usize;
+            let end = base.checked_add(tail).ok_or(Errno::Eio)?;
+            if end > whole.len() { return Err(Errno::Eio); }
+            return Ok((whole, base, end));
+        }
+        let expected = if index == last {
+            usize::try_from(node.size % bs).map_err(|_| Errno::Eio)?
+        } else {
+            self.sb.block_size as usize
+        };
+        if expected == 0 { return Err(Errno::Eio); }
+        let whole = self.read_data_block(node, index, expected)?;
+        let end = whole.len();
+        Ok((whole, 0, end))
+    }
+
     /// Read `buf.len()` bytes of a file starting at `off`, returning how many
     /// were produced. A read past the end produces none.
     /// # C: O(bytes read + blocks touched)
     pub fn read_file(&self, node: &Inode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
-        let Kind::Reg { fragment, .. } = &node.kind else { return Err(Errno::Eisdir) };
+        if !matches!(node.kind, Kind::Reg { .. }) { return Err(Errno::Eisdir) }
         if off >= node.size { return Ok(0); }
         let bs = u64::from(self.sb.block_size);
         let want = core::cmp::min(buf.len() as u64, node.size - off) as usize;
-        let last = node.size / bs;
         let mut done = 0usize;
         while done < want {
             let at = off + done as u64;
             let index = at / bs;
             let within = usize::try_from(at % bs).map_err(|_| Errno::Eio)?;
-            // The cached block, plus the window of it this file owns. A
-            // fragment block holds several files' tails, so the window is not
-            // the whole block; a data block's window is all of it.
-            let (chunk, base, end) = if index == last && fragment.is_some() {
-                let frag = fragment.as_ref().ok_or(Errno::Eio)?;
-                let whole = self.read_fragment_block(frag)?;
-                let tail = usize::try_from(node.size % bs).map_err(|_| Errno::Eio)?;
-                let base = frag.offset as usize;
-                let end = base.checked_add(tail).ok_or(Errno::Eio)?;
-                if end > whole.len() { return Err(Errno::Eio); }
-                (whole, base, end)
-            } else {
-                let expected = if index == last {
-                    usize::try_from(node.size % bs).map_err(|_| Errno::Eio)?
-                } else {
-                    self.sb.block_size as usize
-                };
-                if expected == 0 { return Err(Errno::Eio); }
-                let whole = self.read_data_block(node, index, expected)?;
-                let end = whole.len();
-                (whole, 0, end)
-            };
+            let (chunk, base, end) = self.block_window(node, index)?;
             let window = &chunk[base..end];
             if within >= window.len() { return Err(Errno::Eio); }
             let take = core::cmp::min(want - done, window.len() - within);

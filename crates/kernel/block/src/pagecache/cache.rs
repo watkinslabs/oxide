@@ -155,8 +155,13 @@ impl PageCache {
         // The cap is on the whole cache, the atomic check is on this mapping:
         // what the other inodes hold is subtracted first, then this mapping's
         // own ceiling is enforced together with the insert.
-        let elsewhere = self.cached_count().saturating_sub(map.nrpages());
-        let Some(cap) = max_pages.checked_sub(elsewhere) else { return false; };
+        // An uncapped offer has no ceiling to measure against, so it skips the
+        // walk over every mapping the count costs.
+        let cap = if max_pages == usize::MAX { usize::MAX } else {
+            let elsewhere = self.cached_count().saturating_sub(map.nrpages());
+            let Some(cap) = max_pages.checked_sub(elsewhere) else { return false; };
+            cap
+        };
         let page = CachedPage::new(inode, page_offset, data);
         page.set_tag(tag);
         let index = index_of(page_offset);
