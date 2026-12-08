@@ -88,7 +88,7 @@ fn the_brush_fill_covers_a_square_of_the_destination_width() {
 #[test]
 fn every_icon_pass_runs_black_on_white_whatever_the_caller_selected() {
     let caller = ipc::win32_gdi::SharedDcColors { brush: 0x00123456, text: 0x00abcdef,
-        background: 0x00fedcba, background_mode: 2 };
+        background: 0x00fedcba, background_mode: 2, brush_origin: (0, 0) };
     let used = icon_colors(caller);
     assert_eq!(used.text, 0);
     assert_eq!(used.background, 0x00ff_ffff);

@@ -269,3 +269,11 @@ fn entry_bytes_name_only_the_handle_with_their_unique_word() {
     assert!(!HandleEntry::bytes_name(&entry, 0x0030_0041));
     assert!(!HandleEntry::bytes_name(&[0; ENTRY_SIZE], live));
 }
+
+#[test]
+fn the_brush_origin_reads_both_signed_coordinates_of_its_record_field() {
+    let mut bytes = [0u8; DC_ATTR_SIZE];
+    bytes[dc::BRUSH_ORG..dc::BRUSH_ORG + 4].copy_from_slice(&(-3i32).to_le_bytes());
+    bytes[dc::BRUSH_ORG + 4..dc::BRUSH_ORG + 8].copy_from_slice(&7i32.to_le_bytes());
+    assert_eq!(brush_origin(&bytes), (-3, 7));
+}

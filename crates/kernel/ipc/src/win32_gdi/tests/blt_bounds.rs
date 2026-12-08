@@ -6,7 +6,7 @@ const DCB_ENABLE: u32 = 0x0004;
 const DCB_RESET: u32 = 0x0001;
 const DCB_DISABLE: u32 = 0x0008;
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 fn accumulating(width: i32, height: i32) -> (GdiManager, u32) {
     let mut gdi = GdiManager::new();

@@ -184,6 +184,12 @@ pub fn decode_fill(bytes: &[u8], expected_handle: u32) -> Result<(DcText, u32, (
     Ok((text, colorref_to_xrgb(get32(bytes, dc::BRUSH_COLOR))?, origin))
 }
 
+/// The brush origin a client recorded: the device point a pattern brush's
+/// first cell sits on. # C: O(1)
+pub fn brush_origin(bytes: &[u8]) -> (i32, i32) {
+    (get32(bytes, dc::BRUSH_ORG) as i32, get32(bytes, dc::BRUSH_ORG + 4) as i32)
+}
+
 /// A clip box found on the device, in the logical coordinates the record's
 /// MM_TEXT translation names it by: the box an application reads back and
 /// fills lands, through that same translation, on the pixels it clips to.

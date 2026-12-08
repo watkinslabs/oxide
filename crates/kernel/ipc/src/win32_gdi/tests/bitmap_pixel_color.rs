@@ -114,7 +114,7 @@ fn a_monochrome_pattern_copies_its_bits_into_a_table_less_monochrome_bitmap() {
     let pattern = gdi.create_bitmap(16, 8, 1, 1, Some(&PATTERN_ROWS)).unwrap();
     let brush = gdi.create_pattern_brush(pattern).unwrap();
     gdi.select_brush(dc, brush).unwrap();
-    let colors = SharedDcColors { brush: 0, text: WHITE, background: BLACK, background_mode: 2 };
+    let colors = SharedDcColors { brush: 0, text: WHITE, background: BLACK, background_mode: 2, brush_origin: (0, 0) };
     gdi.pat_blt_shared_colors(dc, 0, 0, 16, 16, PATCOPY, colors).unwrap();
     assert_eq!(first_word(&gdi, bitmap), [0x55, 0x55]);
 }
@@ -133,7 +133,7 @@ fn a_monochrome_section_keys_on_the_source_background_index() {
         let section = mono_section(&mut gdi, table);
         let mem = gdi.create_dc(1, 1).unwrap();
         gdi.select_bitmap(mem, section).unwrap();
-        let colors = SharedDcColors { brush: 0, text: BLACK, background: WHITE, background_mode: 2 };
+        let colors = SharedDcColors { brush: 0, text: BLACK, background: WHITE, background_mode: 2, brush_origin: (0, 0) };
         gdi.bit_blt(dc, 0, 0, 16, 8, mem, 0, 0, SRCCOPY, colors, background).unwrap();
         assert_eq!(first_word(&gdi, bitmap), want, "background {background:06x}");
     }

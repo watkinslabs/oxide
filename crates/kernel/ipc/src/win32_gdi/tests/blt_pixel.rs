@@ -2,7 +2,7 @@
 use super::*;
 use crate::win32_gdi::{GdiManager, GdiError, CLR_INVALID, SharedDcColors, Rect};
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 #[test]
 fn a_stored_pixel_reads_back_and_a_position_outside_the_surface_is_invalid() {

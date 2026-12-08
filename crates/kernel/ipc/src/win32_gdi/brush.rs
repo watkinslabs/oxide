@@ -195,7 +195,7 @@ impl GdiManager {
         let state = &self.dcs.iter().find(|(id, _)| *id == dc).ok_or(GdiError::NoSuchObject)?.1;
         state.ensure_active()?;
         let colors = shared.unwrap_or(SharedDcColors { brush: state.dc_brush_color, text: state.text.foreground,
-            background: state.text.background, background_mode: state.text.background_mode });
+            background: state.text.background, background_mode: state.text.background_mode, brush_origin: (0, 0) });
         let handle = state.brush.unwrap_or(self.stock_object(WHITE_BRUSH).ok_or(GdiError::NoSuchObject)?.handle);
         let style = self.brush_style(handle, colors.brush)?;
         let uses_brush = table & PATTERN_MASK != (table >> 4) & PATTERN_MASK;

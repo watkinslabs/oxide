@@ -8,7 +8,7 @@ const DARK: u32 = 0x0080_0000;
 const LIGHT: u32 = 0x00f0_f0f0;
 const WHITE: u32 = 0x00ff_ffff;
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: TEXT, background: BACKGROUND, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: TEXT, background: BACKGROUND, background_mode: 2, brush_origin: (0, 0) } }
 
 /// A monochrome bitmap read into a colour context paints its clear bits in
 /// the destination's text colour and its set bits in its background colour.

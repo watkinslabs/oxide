@@ -223,7 +223,7 @@ fn a_large_header_alpha_image_keeps_its_alpha_in_a_section() {
     let section = gdi.create_dib_section(DibHeader::parse(&info_header(2, 1, 32, BI_RGB)).unwrap(), DIB_RGB_COLORS, &[], [0; 3]).unwrap();
     gdi.select_bitmap(dc, section).unwrap();
     let whole = crate::win32_gdi::BltCoords { x: 0, y: 0, width: 2, height: 1 };
-    let colors = crate::win32_gdi::SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 };
+    let colors = crate::win32_gdi::SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) };
     assert_eq!(gdi.draw_dib(dc, whole, whole, &header, &[], masks, &info[layout.bits..], 0, 1,
         crate::win32_gdi::SRCCOPY, colors, crate::win32_gdi::COLORONCOLOR), Ok(1));
     let stored = gdi.bitmap(section).unwrap();
@@ -249,7 +249,7 @@ fn a_v4_header_toolbar_image_keeps_its_alpha_in_a_device_bitmap() {
     let ddb = gdi.create_bitmap(2, 1, 1, 32, None).unwrap();
     gdi.select_bitmap(dc, ddb).unwrap();
     let whole = crate::win32_gdi::BltCoords { x: 0, y: 0, width: 2, height: 1 };
-    let colors = crate::win32_gdi::SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 };
+    let colors = crate::win32_gdi::SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) };
     assert_eq!(gdi.draw_dib(dc, whole, whole, &header, &[], masks, &info[layout.bits..], 0, 1,
         crate::win32_gdi::SRCCOPY, colors, crate::win32_gdi::COLORONCOLOR), Ok(1));
     let stored = gdi.bitmap(ddb).unwrap();

@@ -14,7 +14,7 @@ fn header(width: i32, height: i32, bit_count: u16, compression: u32) -> DibHeade
     DibHeader::parse(&bytes).unwrap()
 }
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 #[test]
 fn a_plan_covers_every_byte_with_the_smallest_power_of_two_run() {
