@@ -54,9 +54,21 @@ fn failure_count_caps_at_255() {
 }
 
 #[test]
-fn deadline_statuses_are_timeouts() {
-    assert_eq!(classify("atom", RC_TIMEOUT, PASS).outcome, Outcome::Timeout);
-    assert_eq!(classify("atom", RC_TIMEOUT_KILLED, "").outcome, Outcome::Timeout);
+fn the_runners_deadline_line_is_a_timeout() {
+    let wtrun = format!("{PASS}{WTRUN_TIMEOUT}\n");
+    assert_eq!(classify("atom", 124, &wtrun).outcome, Outcome::Timeout);
+    let coreutils = "timeout: sending signal TERM to command \u{2018}wine\u{2019}\n";
+    assert_eq!(classify("atom", 124, coreutils).outcome, Outcome::Timeout);
+    assert_eq!(classify("atom", 137, coreutils).outcome, Outcome::Timeout);
+}
+
+#[test]
+fn a_failure_count_equal_to_a_deadline_status_is_a_failure() {
+    // comctl32:misc once reported 137 failures and was read as a kill.
+    for fails in [124u64, 137] {
+        let log = format!("0104:misc: 2549 tests executed (33 marked as todo, 0 as flaky, {fails} failures), 0 skipped.\nwtrun: exit=0x{fails:08x}\n");
+        assert_eq!(classify("misc", fails as i32, &log).outcome, Outcome::Fail, "{fails}");
+    }
 }
 
 #[test]

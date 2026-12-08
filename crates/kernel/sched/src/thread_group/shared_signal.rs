@@ -137,3 +137,12 @@ impl ThreadGroup {
 pub fn wants_signal(blocked: u64, bit: u64, unblockable: bool) -> bool {
     unblockable || (blocked & bit) == 0
 }
+
+/// Linux `wants_signal()`'s state half: an exiting thread takes nothing, and a
+/// stopped or traced one only SIGKILL — a SIGTERM to a stopped process waits
+/// for the SIGCONT. Linux's further preference for a running thread or one
+/// without `TIF_SIGPENDING` only picks among eligible threads and is not
+/// modelled. # C: O(1)
+pub fn wants_signal_state(sig_is_kill: bool, stopped_or_traced: bool, exiting: bool) -> bool {
+    !exiting && (sig_is_kill || !stopped_or_traced)
+}

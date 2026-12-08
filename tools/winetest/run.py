@@ -180,7 +180,7 @@ def baseline(units_tsv):
         for mod, exe, unit in (r for r in rows if r[0] == m):
             t0 = time.monotonic()
             with open(out / "logs" / m / f"{unit}.log", "wb") as f:
-                rc = subprocess.run(["timeout", "-k", "5", str(UNIT_TIMEOUT), wine, str(test_exe(m, exe)), unit],
+                rc = subprocess.run(["timeout", "--verbose", "-k", "5", str(UNIT_TIMEOUT), wine, str(test_exe(m, exe)), unit],
                                     env=env, cwd=prefix, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
             res.append(f"{m}\t{unit}\t{rc}\t{int(time.monotonic() - t0)}\n")
         subprocess.run([str(BUILD / "server/wineserver"), "-k"], env=env)

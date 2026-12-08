@@ -101,6 +101,20 @@ pub fn sig_ignored(handler: u64, sig: u32, blocked: u64, ptraced: bool) -> bool 
     handler_ignored(handler, sig)
 }
 
+/// Linux `complete_signal`'s group-fatal test, applied once a thread that can
+/// take `sig` was found: SIG_DFL whose default action terminates WITHOUT a
+/// core dump (`sig_fatal && !sig_kernel_coredump`). Such a send starts the
+/// group exit at once — SIGKILL on every thread — so a killable wait ends on
+/// it instead of on the later SIGKILL. A traced receiver is exempt except for
+/// SIGKILL (the tracer must see the signal first), and so is a
+/// `SIGNAL_UNKILLABLE` pid-namespace init, which is reached only by a SIGKILL.
+/// # C: O(1)
+pub fn group_fatal(handler: u64, sig: u32, ptraced: bool, unkillable: bool) -> bool {
+    let kill = sig == Signum::Sigkill as u32;
+    if (ptraced || unkillable) && !kill { return false; }
+    handler == SIG_DFL && signum::default_action(sig) == DefaultAction::Term
+}
+
 /// Linux `prepare_signal`'s flush arm: sending a job-control STOP discards a
 /// pending SIGCONT and vice versa, because the two are mutually contradictory
 /// states. Returns the pending mask the receiver must drop before the new

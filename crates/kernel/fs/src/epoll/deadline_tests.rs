@@ -58,7 +58,7 @@ fn watching(deadline_ns: u64) -> (InodeRef, Arc<EpollData>, vfs::FileRef) {
     let dentry = vfs::Dentry::new_root(Arc::clone(&inode));
     let file = File::new(inode, dentry, vfs::OpenFlags::O_RDONLY);
     let item = EpItem::new(&ep, MEMBER_FD, MEMBER_SUB_ID, vfs::POLL_IN, 0,
-        Arc::clone(&file), None);
+        file.clone(), None);
     ep.entries.lock().push(item);
     (ep_inode, ep, file)
 }

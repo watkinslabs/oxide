@@ -336,6 +336,15 @@ fn wants_signal_ignores_the_mask_for_sigkill_and_sigstop() {
     assert!(wants_signal(u64::MAX, Signum::Sigstop.bit(), true));
 }
 
+#[test]
+fn wants_signal_state_skips_exiting_threads_and_stopped_ones_except_for_sigkill() {
+    use crate::thread_group::shared_signal::wants_signal_state;
+    assert!(wants_signal_state(false, false, false));
+    assert!(!wants_signal_state(false, true, false), "a SIGTERM waits for the SIGCONT");
+    assert!(wants_signal_state(true, true, false), "SIGKILL reaches a stopped thread");
+    assert!(!wants_signal_state(true, false, true), "an exiting thread takes nothing");
+}
+
 // --- rt_sigsuspend saved-mask handshake -------------------------------------
 
 #[test]

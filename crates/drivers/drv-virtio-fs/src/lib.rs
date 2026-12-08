@@ -5,6 +5,7 @@
 //   * `consts`    — device id, queue layout, buffer geometry.
 //   * `config`    — the mount-tag field in the device configuration.
 //   * `registry`  — bound devices, their DMA staging buffers, the tag directory.
+//   * `inflight`  — which request owns which published descriptor chain.
 //   * `transport` — one connection's virtqueue face, implementing the FUSE seam.
 //
 // The FUSE protocol itself lives in the filesystem crate; nothing here decodes
@@ -18,6 +19,7 @@ extern crate alloc;
 pub mod consts;
 pub mod config;
 mod registry;
+mod inflight;
 mod transport;
 
 pub use config::{parse_tag, TagError};
@@ -33,3 +35,6 @@ pub fn open_tag(tag: &str) -> Option<fuse_transport::FuseTransportRef> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "tests/inflight.rs"]
+mod tests_inflight;
