@@ -26,11 +26,12 @@ pub(crate) fn create_pattern_brush_for_current(bitmap: u32) -> Result<u32, u64> 
         |state, handle| state.delete_brush(handle)).map_err(status)
 }
 
-/// A DIB pattern brush realised from a transient bitmap; its logical record
-/// names the caller's packed DIB. # C: O(processes + pattern pixels)
-pub(crate) fn create_dib_pattern_brush_for_current(bitmap: u32, packed_dib: u64) -> Result<u32, u64> {
+/// A DIB pattern brush holding its own copy of the caller's packed DIB; its
+/// logical record names that packed DIB. # C: O(processes + pattern bytes)
+pub(crate) fn create_dib_pattern_brush_for_current(header: &ipc::win32_gdi::DibHeader, usage: u32, table: &[ipc::win32_gdi::Rgb],
+    masks: [u32; 3], bits: &[u8], packed_dib: u64) -> Result<u32, u64> {
     lifecycle::create_object_for_current(
-        |state| state.create_dib_pattern_brush(bitmap, packed_dib),
+        |state| state.create_dib_pattern_brush(header, usage, table, masks, bits, packed_dib),
         |state, handle| state.delete_brush(handle)).map_err(status)
 }
 

@@ -10,7 +10,8 @@
 //! owns the XOR image a bitmap caret copies; `argb.rs` owns the ARGB
 //! readback of an icon's colour and mask bitmaps; `readback_colors.rs` owns
 //! the colour table or masks a DIB read-back converts with and hands back;
-//! `pal_pattern.rs` owns pattern brushes whose colours are palette indices.
+//! `pal_pattern.rs` owns pattern brushes whose colours are palette indices;
+//! `dib_pattern.rs` owns pattern brushes copied from a caller's packed DIB.
 use alloc::vec::Vec;
 use super::{GdiError, GdiManager, MAX_SURFACE_PIXELS, TextAttributes};
 #[path = "bitmap/pixels.rs"]
@@ -37,13 +38,15 @@ mod argb;
 mod readback_colors;
 #[path = "bitmap/pal_pattern.rs"]
 mod pal_pattern;
+#[path = "bitmap/dib_pattern.rs"]
+mod dib_pattern;
 pub use section::{SectionBits, SectionRun, SectionView, Storage, section_plan, SECTION_PAGE_BYTES};
 pub use query::{BITMAP_BYTES, DIBSECTION_BYTES};
 pub use readback_colors::{ReadbackColors, readback_colors};
 pub use transfer::{DibImage, DibReadback, dib_band_bytes, dib_readback, transfer_band};
 pub use dib::{DibHeader, InfoLayout, PALETTE_INDEX_BYTES, BI_RGB, BI_RLE8, BI_RLE4, BI_BITFIELDS, DIB_RGB_COLORS, DIB_PAL_COLORS, DIB_PAL_INDICES,
     CORE_HEADER_BYTES, INFO_HEADER_BYTES, RGBQUAD_BYTES, RGBTRIPLE_BYTES, BITFIELD_BYTES};
-pub use pixels::Rgb;
+pub use pixels::{Rgb, Rows};
 
 pub const TYPE_BITMAP: u32 = 0x09_0000;
 /// Either extent past this is refused before every other admission check.
@@ -69,11 +72,13 @@ pub struct Bitmap { pub width: i32, pub height: i32, pub planes: u32, pub bpp: u
     /// A DIB section carries its header, colour table and channel masks; a
     /// device-dependent bitmap carries none of them.
     pub dib: Option<DibHeader>,
-    stride: i32, bits: Storage, table: Vec<Rgb>, deleted: bool }
+    rows: Rows, bits: Storage, table: Vec<Rgb>, deleted: bool }
 
 /// Immutable copy of one bitmap's bits, taken when a pattern brush is created.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BitmapPattern { pub width: i32, pub height: i32, pub bpp: u32, stride: i32, bits: Vec<u8>, table: Vec<Rgb>,
+pub struct BitmapPattern { pub width: i32, pub height: i32, pub bpp: u32, rows: Rows, bits: Vec<u8>, table: Vec<Rgb>,
+    /// Channel masks a direct-colour pattern decodes with.
+    masks: [u32; 3],
     /// Palette indices standing for the colour table of a `DIB_PAL_COLORS`
     /// pattern; empty for every other pattern.
     pal: Vec<u16> }
@@ -105,7 +110,9 @@ impl Bitmap {
     /// # C: O(1)
     pub fn bits(&self) -> &[u8] { &self.bits }
     /// # C: O(1)
-    pub fn stride(&self) -> i32 { self.stride }
+    pub fn stride(&self) -> i32 { self.rows.stride }
+    /// Where each display row lives in the stored bits. # C: O(1)
+    pub fn rows(&self) -> Rows { self.rows }
     /// # C: O(1)
     pub fn color_table(&self) -> &[Rgb] { &self.table }
     /// Mutable bits beside the immutable colour table they resolve through:
@@ -129,14 +136,14 @@ impl Bitmap {
     /// XRGB colour of one pixel, or none outside the bitmap. # C: O(1)
     pub fn pixel(&self, x: i32, y: i32) -> Option<u32> {
         if x >= self.width || y >= self.height { return None; }
-        let raw = pixels::raw_pixel(&self.bits, self.stride, self.bpp, x, y)?;
+        let raw = pixels::raw_pixel(&self.bits, self.rows, self.bpp, x, y)?;
         Some(resolve(self.bpp, raw, &self.table, self.masks()))
     }
     /// Store one XRGB colour, encoding it for this depth. # C: O(table)
     pub fn put_pixel(&mut self, x: i32, y: i32, color: u32) -> Option<()> {
         if x >= self.width || y >= self.height { return None; }
         let raw = encode(self.bpp, color, &self.table, self.masks());
-        pixels::put_raw_pixel(&mut self.bits, self.stride, self.bpp, x, y, raw)
+        pixels::put_raw_pixel(&mut self.bits, self.rows, self.bpp, x, y, raw)
     }
 }
 
@@ -165,11 +172,11 @@ impl BitmapPattern {
     /// background colours. # C: O(table)
     pub fn pixel(&self, x: i32, y: i32, text: u32, background: u32) -> Option<u32> {
         if x < 0 || y < 0 || x >= self.width || y >= self.height { return None; }
-        let raw = pixels::raw_pixel(&self.bits, self.stride, self.bpp, x, y)?;
+        let raw = pixels::raw_pixel(&self.bits, self.rows, self.bpp, x, y)?;
         if self.bpp == 1 && self.table.is_empty() {
             return Some(if raw == MONO_TEXT_INDEX { text & RGB_MASK } else { background & RGB_MASK });
         }
-        Some(resolve(self.bpp, raw, &self.table, default_masks(self.bpp)))
+        Some(resolve(self.bpp, raw, &self.table, self.masks))
     }
 }
 
@@ -197,7 +204,7 @@ impl GdiManager {
         if let Some(bits) = bits { copy_rows(&mut storage, stride, width_bytes, height, bits); }
         let table = if pixels::is_indexed(bpp) { pixels::default_table(bpp).ok_or(GdiError::HandleLimit)? } else { Vec::new() };
         self.push_bitmap(Bitmap { width, height, planes, bpp, width_bytes, size: (0, 0), dib: None,
-            stride, bits: Storage::Heap(storage), table, deleted: false })
+            rows: Rows::top_down(stride, height), bits: Storage::Heap(storage), table, deleted: false })
     }
 
     pub(super) fn push_bitmap(&mut self, bitmap: Bitmap) -> Result<u32, GdiError> {
@@ -217,7 +224,8 @@ impl GdiManager {
         self.bitmaps.iter_mut().find(|(id, _)| *id == handle).map(|(_, bitmap)| bitmap).ok_or(GdiError::NoSuchObject)
     }
 
-    /// Take the immutable bits copy a pattern brush owns for its lifetime.
+    /// Take the immutable bits copy a pattern brush owns for its lifetime; the
+    /// copy keeps the source's row order.
     /// A monochrome device-dependent bitmap hands over no colour table so the
     /// pattern keeps resolving through the destination's text colours.
     /// # C: O(width*height)
@@ -231,21 +239,22 @@ impl GdiManager {
             table.try_reserve_exact(bitmap.table.len()).map_err(|_| GdiError::HandleLimit)?;
             table.extend_from_slice(&bitmap.table);
         }
-        Ok(BitmapPattern { width: bitmap.width, height: bitmap.height, bpp: bitmap.bpp, stride: bitmap.stride, bits, table, pal: Vec::new() })
+        Ok(BitmapPattern { width: bitmap.width, height: bitmap.height, bpp: bitmap.bpp, rows: bitmap.rows, bits, table,
+            masks: bitmap.masks(), pal: Vec::new() })
     }
 
     /// Duplicate one bitmap object. An icon query hands the caller bitmaps it
     /// owns and deletes, never the icon object's own. Rows are repacked from
-    /// the stored stride to the caller stride `create_bitmap` expects.
-    /// # C: O(width*height)
+    /// the stored rows, top row first, to the caller stride `create_bitmap`
+    /// expects. # C: O(width*height)
     pub fn copy_bitmap(&mut self, handle: u32) -> Result<u32, GdiError> {
         let source = self.bitmap(handle)?;
         let (width, height, planes, bpp) = (source.width, source.height, source.planes, source.bpp);
-        let (stride, width_bytes) = (source.stride as usize, source.width_bytes as usize);
+        let width_bytes = source.width_bytes as usize;
         let mut packed = Vec::new();
         packed.try_reserve(width_bytes.saturating_mul(height as usize)).map_err(|_| GdiError::HandleLimit)?;
-        for row in 0..height as usize {
-            let start = row.saturating_mul(stride);
+        for row in 0..height {
+            let Some(start) = source.rows.row(row) else { break; };
             let end = start.saturating_add(width_bytes).min(source.bits.len());
             if start >= end { break; }
             packed.extend_from_slice(&source.bits[start..end]);
@@ -321,3 +330,6 @@ fn copy_rows(storage: &mut [u8], stride: i32, width_bytes: i32, height: i32, bit
 #[cfg(test)]
 #[path = "tests/bitmap.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests/bitmap_rows.rs"]
+mod rows_tests;

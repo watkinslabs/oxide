@@ -1,7 +1,7 @@
 //! Device-independent bitmap headers, admission and sections; 31fk§4.
 use alloc::vec::Vec;
 use alloc::sync::Arc;
-use super::{Bitmap, GdiError, GdiManager, Rgb, SectionBits, SectionRun, Storage, dib_stride, pixels};
+use super::{Bitmap, GdiError, GdiManager, Rgb, Rows, SectionBits, SectionRun, Storage, dib_stride, pixels};
 
 /// Header compressions this owner names.
 pub const BI_RGB: u32 = 0;
@@ -68,6 +68,12 @@ impl DibHeader {
 
     /// A negative header height stores its rows top down. # C: O(1)
     pub fn top_down(&self) -> bool { self.height < 0 }
+
+    /// Row addressing of an image stored in this header's declared order. # C: O(1)
+    pub fn rows(&self) -> Option<Rows> {
+        let stride = dib_stride(self.width, u32::from(self.bit_count))?;
+        Some(Rows { stride, height: self.height.checked_abs()?, bottom_up: !self.top_down() })
+    }
 
     /// Admission mirrors the reference's format check: positive width, non-zero
     /// height, a plane count, a depth the stride arithmetic survives, and a
@@ -168,9 +174,11 @@ impl GdiManager {
             if masks.iter().any(|mask| *mask == 0) { return Err(GdiError::InvalidDimensions); }
             header.masks = masks;
         } else { header.masks = super::default_masks(bpp); }
-        let stride = dib_stride(header.width, bpp).ok_or(GdiError::InvalidDimensions)?;
+        // The section keeps the declared row order: a bottom-up header's first
+        // stored row is its bottom scan line, as the process reads it.
+        let rows = header.rows().ok_or(GdiError::InvalidDimensions)?;
+        let (stride, height) = (rows.stride, rows.height);
         let width_bytes = stride;
-        let height = header.height.checked_abs().ok_or(GdiError::InvalidDimensions)?;
         let size = i64::from(stride).checked_mul(i64::from(height)).ok_or(GdiError::InvalidDimensions)?;
         if size > super::MAX_BITMAP_BYTES { return Err(GdiError::InvalidDimensions); }
         // The bits live in a mappable run, as the reference keeps them in the
@@ -185,7 +193,7 @@ impl GdiManager {
         for index in 0..entries as usize { stored.push(table.get(index).copied().unwrap_or_default()); }
         header.clr_used = entries;
         self.push_bitmap(Bitmap { width: header.width, height, planes: u32::from(header.planes), bpp,
-            width_bytes, size: (0, 0), dib: Some(header), stride, bits: Storage::Section(storage), table: stored, deleted: false })
+            width_bytes, size: (0, 0), dib: Some(header), rows, bits: Storage::Section(storage), table: stored, deleted: false })
     }
 
     /// Read the colour table of the DIB selected into one device context. # C: O(DCs + count)

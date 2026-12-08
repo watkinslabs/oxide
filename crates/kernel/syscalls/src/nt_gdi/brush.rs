@@ -23,7 +23,7 @@ pub(super) fn with_owner<R>(action: impl FnOnce(&mut GdiManager) -> Result<R, Gd
 
 /// COLORREF input becomes XRGB at the ABI boundary. # C: O(processes)
 pub(crate) fn create_solid_brush_for_current(color: u32) -> Result<u32, u64> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
     let cur = sched::live::current().ok_or(STATUS_INVALID_HANDLE)?;
     let group = Arc::downgrade(&cur.thread_group);
     let (handle, binding) = {
@@ -39,19 +39,19 @@ pub(crate) fn create_solid_brush_for_current(color: u32) -> Result<u32, u64> {
     publication::publish_created(handle, |handle| {
         if let Some(binding) = binding {
             let pid = client::current_process_id().map_err(|_| STATUS_INVALID_HANDLE)?;
-            binding.publish_handle(handle, pid).map_err(|_| STATUS_INVALID_PARAMETER)?;
+            binding.publish_handle(&gate, handle, pid).map_err(|_| STATUS_INVALID_PARAMETER)?;
         }
         Ok(())
     }, |handle| {
         with_owner(|state| state.delete_brush(handle))?;
-        if let Some(binding) = binding { binding.delete_handle(handle).map_err(|_| STATUS_INVALID_PARAMETER)?; }
+        if let Some(binding) = binding { binding.delete_handle(&gate, handle).map_err(|_| STATUS_INVALID_PARAMETER)?; }
         Ok(())
     })
 }
 
 /// Resolve both typed identities against the current process owner. # C: O(processes + DCs + brushes)
 pub(crate) fn select_brush_for_current(dc: u64, brush: u64) -> Result<u32, u64> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
     let (_, binding) = text::snapshot_binding(dc)?;
     let dc = u32::try_from(dc).map_err(|_| STATUS_INVALID_HANDLE)?;
     let brush = u32::try_from(brush).map_err(|_| STATUS_INVALID_HANDLE)?;
@@ -60,7 +60,7 @@ pub(crate) fn select_brush_for_current(dc: u64, brush: u64) -> Result<u32, u64> 
         Ok((previous, state.contains_object(previous)))
     })?;
     publication::finish_selection(previous, live, |handle| {
-        if let Some(binding) = binding { binding.delete_handle(handle).map_err(|_| STATUS_INVALID_PARAMETER)?; }
+        if let Some(binding) = binding { binding.delete_handle(&gate, handle).map_err(|_| STATUS_INVALID_PARAMETER)?; }
         Ok(())
     })
 }

@@ -11,6 +11,7 @@ mod client;
 #[path = "nt_gdi/lifecycle.rs"]
 mod lifecycle;
 pub(crate) use lifecycle::initialize_for_current as initialize_client_for_current;
+pub(crate) use lifecycle::{create_object_for_current, delete_with_for_current, LifecycleError};
 #[path = "nt_gdi/owner.rs"]
 mod owner;
 use owner::new_entry;

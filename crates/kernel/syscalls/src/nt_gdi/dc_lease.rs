@@ -8,7 +8,7 @@ mod projection;
 /// Caller validates canonical HWND teardown; all projection deletion follows GDI unlock.
 /// # C: O(processes + DCs + selected objects)
 pub(crate) fn revoke_window_leases_for_current(hwnd: u32) -> Result<(), u64> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
     let current = sched::live::current().filter(|current| current.is_nt_personality()).ok_or(STATUS_INVALID_HANDLE)?;
     let group = Arc::downgrade(&current.thread_group);
     let (binding, removed) = {
@@ -20,7 +20,7 @@ pub(crate) fn revoke_window_leases_for_current(hwnd: u32) -> Result<(), u64> {
     };
     let mut result = Ok(());
     if let Some(binding) = binding { for handle in removed {
-        if binding.delete_handle(handle).is_err() { result = Err(STATUS_INVALID_PARAMETER); }
+        if binding.delete_handle(&gate, handle).is_err() { result = Err(STATUS_INVALID_PARAMETER); }
     } }
     result
 }
@@ -29,7 +29,7 @@ pub(crate) fn revoke_window_leases_for_current(hwnd: u32) -> Result<(), u64> {
 pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
     let Some(context) = crate::nt_window::dc_lease_context_for_current(hwnd, flags) else { return 0; };
     let Ok(backing) = lifecycle::acquire_lease_backing_for_current(&context) else { return 0; };
-    let Ok(_gate) = lifecycle::ClientGate::acquire_current() else { return 0; };
+    let Ok(gate) = lifecycle::ClientGate::acquire_current() else { return 0; };
     let Some(current) = sched::live::current().filter(|current| current.is_nt_personality()) else { return 0; };
     let Ok(pid) = client::current_process_id() else { return 0; };
     let group = Arc::downgrade(&current.thread_group);
@@ -48,8 +48,8 @@ pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
     };
     let (dc, state, binding, removed, reused) = prepared;
     if let Some(binding) = binding {
-        let published = removed.into_iter().all(|id| binding.delete_handle(id).is_ok())
-            && projection::acquire(&binding, dc, pid, state, reused).is_ok();
+        let published = removed.into_iter().all(|id| binding.delete_handle(&gate, id).is_ok())
+            && projection::acquire(&binding, &gate, dc, pid, state, reused).is_ok();
         if !published {
             let removed = {
                 let mut entries = GDI.lock();
@@ -59,8 +59,8 @@ pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
                     before.into_iter().filter(|id| !entry.state.contains_object(*id)).collect::<Vec<_>>()
                 } else { Vec::new() }
             };
-            for handle in removed { let _ = binding.delete_handle(handle); }
-            let _ = binding.delete_handle(dc);
+            for handle in removed { let _ = binding.delete_handle(&gate, handle); }
+            let _ = binding.delete_handle(&gate, dc);
             return 0;
         }
     }
@@ -71,7 +71,7 @@ pub(crate) fn get_dc_ex_for_current(hwnd: u32, region: u32, flags: u32) -> u64 {
 pub(crate) fn release_dc_lease_for_current(dc: u32) -> bool { release_current(dc,false) }
 
 fn release_current(dc:u32,paint:bool)->bool{
-    let Ok(_gate) = lifecycle::ClientGate::acquire_current() else { return false; };
+    let Ok(gate) = lifecycle::ClientGate::acquire_current() else { return false; };
     let Some(current) = sched::live::current().filter(|current| current.is_nt_personality()) else { return false; };
     let group = Arc::downgrade(&current.thread_group);
     let (binding, state, removed, reset) = {
@@ -86,7 +86,7 @@ fn release_current(dc:u32,paint:bool)->bool{
     };
     if let Some(binding) = binding {
         let Ok(pid) = client::current_process_id() else { return false; };
-        return removed.into_iter().all(|id| binding.delete_handle(id).is_ok()) && projection::release(&binding, dc, pid, state, reset).is_ok();
+        return removed.into_iter().all(|id| binding.delete_handle(&gate, id).is_ok()) && projection::release(&binding, &gate, dc, pid, state, reset).is_ok();
     }
     true
 }
