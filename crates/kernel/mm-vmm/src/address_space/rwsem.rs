@@ -250,6 +250,14 @@ impl<T> DerefMut for MmapWriteGuard<'_, T> {
     }
 }
 
+/// Process-global wait hooks: hosted tests that contend one of these locks
+/// serialize on this. # C: O(1)
+#[cfg(test)]
+pub(crate) fn test_serial() -> &'static std::sync::Mutex<()> {
+    static SERIAL: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    SERIAL.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,10 +273,7 @@ mod tests {
         STATE.get_or_init(|| (Mutex::new(WaitState { parked: 0, wake: false, owner: 0 }), Condvar::new()))
     }
 
-    fn serial() -> &'static Mutex<()> {
-        static SERIAL: OnceLock<Mutex<()>> = OnceLock::new();
-        SERIAL.get_or_init(|| Mutex::new(()))
-    }
+    fn serial() -> &'static Mutex<()> { super::test_serial() }
 
     fn park_reader(_key: usize, _writer: bool, owner: u32) {
         let (lock, cv) = state();

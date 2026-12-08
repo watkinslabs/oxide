@@ -48,7 +48,18 @@ pub fn park_rwsem(key: usize, writer: bool, owner: u32) {
 pub fn schedule_after_park() {
     // SAFETY: caller is parked on an inode wait list and holds no rwsem gate.
     unsafe { schedule(); }
-    if let Some(cur) = super::schedule::current() { cur.rwsem_blocker.clear(); }
+    finish_rwsem_wait();
+}
+
+/// `finish_wait` for a rwsem waiter: drop current's own registration before it
+/// retries. A wake from another source (signal, NT APC) leaves the entry
+/// queued, and a later writer handoff (`wake_one`) would spend itself on this
+/// task wherever it then sleeps, stranding the real waiter. A waiter the
+/// rwsem woke was already popped, so this is then a no-op. # C: O(N_waiters)
+pub fn finish_rwsem_wait() {
+    let Some(cur) = super::schedule::current() else { return };
+    if let Some(on) = cur.rwsem_blocker.get() { WAITERS.finish((on.key, on.as_writer)); }
+    cur.rwsem_blocker.clear();
 }
 
 /// Running task id for rwsem owner words (`sync::rwsem_owner`); 0 before the
@@ -70,53 +81,5 @@ pub fn wake_rwsem(key: usize, writers_waiting: bool) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::sync::Arc;
-    use core::sync::atomic::Ordering;
-    use crate::live::runqueue::{self, Runqueue};
-    use crate::{SchedClass, Task, TaskState, WaitState};
-
-    const EMPTY_KEY: usize = usize::MAX;
-
-    #[test]
-    fn wake_prunes_an_empty_keyed_wait_list() {
-        let _g = crate::tests::common::hosted_global_test_lock();
-        // Other hosted tests use this process-global queue map concurrently;
-        // assert the key's lifecycle rather than a racy whole-map count.
-        let key = EMPTY_KEY - 0x1000;
-        assert!(!WAITERS.has_queue((key, false)));
-        WAITERS.prepare((key, false));
-        wake(key);
-        assert!(!WAITERS.has_queue((key, false)));
-    }
-
-    #[test]
-    fn file_lock_park_publishes_interruptible_and_admits_a_fake_freezer_wake() {
-        let _g = crate::tests::common::hosted_global_test_lock();
-        const KEY: usize = usize::MAX - 1;
-        let task = Arc::new(Task::new(0x72f1, "file-lock-wait",
-            SchedClass::Normal { weight: 1024 }));
-        task.kernel_thread.store(false, Ordering::Release);
-        let idle = Arc::new(Task::new(0xffff_72f1, "idle", SchedClass::Idle));
-        // SAFETY: hosted test owns CPU0's transient runqueue for this focused
-        // publication control and uninstalls it before returning.
-        unsafe { runqueue::install_global(Runqueue::new(0, idle)); }
-        let rq = runqueue::global().expect("just installed");
-        // SAFETY: hosted model owns this runqueue; no context switch races it.
-        let _ = unsafe { rq.swap_current(Arc::clone(&task)) };
-
-        park_interruptible(KEY);
-        assert_eq!(task.state(), TaskState::Sleeping);
-        assert_eq!(task.sleep_wait_state(), WaitState::Interruptible);
-        task.freeze_reasons.store(crate::freeze_reason::SLEEP, Ordering::Release);
-        assert_eq!(task.deliverable_signals(), 0);
-        assert!(crate::signal_pending_state(&task, task.sleep_wait_state()),
-            "the published wait state must admit the freezer's fake signal wake");
-
-        task.set_state(TaskState::Runnable);
-        wake(KEY);
-        // SAFETY: paired with this test's isolated install above.
-        unsafe { runqueue::uninstall_global(); }
-    }
-}
+#[path = "inode_wait/tests.rs"]
+mod tests;
