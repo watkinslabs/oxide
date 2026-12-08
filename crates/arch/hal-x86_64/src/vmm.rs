@@ -1,16 +1,14 @@
-// x86_64 page-table walker per `20§5`. Splices a Device-attr 4 KiB
-// leaf into the live PML4 (CR3) tree.
+// x86_64 page-table walker bit semantics per `20§5`.
 //
 // The walk loop is shared with aarch64 in `hal::pt_walker`; this
 // file supplies the x86 bit semantics + privileged-register access
-// via the `PtWalker` trait. Per `07§5` no-`dyn`-on-HAL: the
-// `map_device_4k` shim is generic-only at the call site and
-// monomorphizes to a single instance per arch.
+// via the `PtWalker` trait. Per `07§5` no-`dyn`-on-HAL the walker
+// is generic and monomorphizes to a single instance per arch.
 //
 // PCD|PWT remains PAT slot 3 (Strong UC) after the kernel installs Linux's
 // PAT layout. Write-combining uses slot 1 and write-through uses slot 7.
 
-use hal::pt_walker::{self, PtWalker, WalkErr};
+use hal::pt_walker::PtWalker;
 
 const P_BIT:  u64 = 1 << 0;
 const RW_BIT: u64 = 1 << 1;
@@ -53,30 +51,6 @@ const UFFD_WP_BIT: u64 = 1 << 57;
 // neither.
 const PTE_MARKER: u64 = 1 << 10;
 const PTE_MARKER_KIND_SHIFT: u8 = 12;
-
-/// Errors `map_device_4k` can return. Mirrors `WalkErr` 1:1; kept
-/// as a separate type so callers don't depend on the hal-internal
-/// generic walker's enum directly.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum MapErr {
-    /// Frame allocator returned `None` mid-walk.
-    AllocFailed,
-    /// An intermediate entry exists but is a 1 GiB / 2 MiB huge
-    /// page (PS=1). We don't break those apart in this routine.
-    HitHugePage,
-    /// Leaf already present at `va` and points elsewhere.
-    AlreadyMapped,
-}
-
-impl From<WalkErr> for MapErr {
-    fn from(e: WalkErr) -> Self {
-        match e {
-            WalkErr::AllocFailed   => MapErr::AllocFailed,
-            WalkErr::HitHugeOrBlock => MapErr::HitHugePage,
-            WalkErr::AlreadyMapped => MapErr::AlreadyMapped,
-        }
-    }
-}
 
 /// x86_64 walker bit semantics.
 pub struct PtWalkerX86;
@@ -242,33 +216,6 @@ impl PtWalker for PtWalkerX86 {
         hal::pt_walker::PteMarker::from_bits(
             ((raw >> PTE_MARKER_KIND_SHIFT) as u32) & hal::pt_walker::PteMarker::MASK)
     }
-}
-
-/// Install a 4 KiB Device-attr (PCD|PWT, NX) mapping `va → pa` in
-/// the active PML4 tree. Walks via HHDM, allocating intermediate
-/// PDPT/PD/PT pages from `alloc_pa` as needed.
-///
-/// `alloc_pa()` returns the physical address of a fresh, zero-able
-/// page-aligned frame. Caller (kernel) typically wraps PMM:
-/// `|| pmm.alloc(Order(0)).ok().map(|pfn| pfn.0 * 4096)`.
-///
-/// # SAFETY: caller asserts (a) `va` is canonical and not currently
-/// owned by another subsystem, (b) `pa` is a real device MMIO base,
-/// (c) `hhdm_offset` covers all RAM that holds page-table memory,
-/// (d) `alloc_pa` returns frames the kernel exclusively owns. Single-
-/// CPU, IRQ-off context.
-/// # C: O(walk depth) = O(4)
-/// # Ctx: pre-init, IRQ-off, single-CPU
-pub unsafe fn map_device_4k<F: FnMut() -> Option<u64>>(
-    va: u64,
-    pa: u64,
-    hhdm_offset: u64,
-    alloc_pa: F,
-) -> Result<(), MapErr> {
-    // SAFETY: delegated to the generic walker; preconditions mirror
-    // ours per its trait contract.
-    unsafe { pt_walker::map_device_4k::<PtWalkerX86, _>(va, pa, hhdm_offset, alloc_pa) }
-        .map_err(MapErr::from)
 }
 
 /// Whether a present leaf permits instruction fetch in kernel mode.

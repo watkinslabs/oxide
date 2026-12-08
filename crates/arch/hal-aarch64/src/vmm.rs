@@ -1,5 +1,4 @@
-// aarch64 page-table walker per `21§5`. Splices a Device-nGnRnE
-// 4 KiB leaf into the live TTBR1_EL1 tree.
+// aarch64 page-table walker bit semantics per `21§5`.
 //
 // The walk loop is shared with x86_64 in `hal::pt_walker`; this
 // file supplies the arm bit semantics + privileged-register access
@@ -9,7 +8,7 @@
 // Device-nGnRE, Attr1 = Normal WB, Attr2 = Normal NC. Linux uses Normal NC
 // for `pgprot_writecombine`, so framebuffer mappings select AttrIdx 2.
 
-use hal::pt_walker::{self, PtWalker, WalkErr};
+use hal::pt_walker::PtWalker;
 
 pub mod linear;
 
@@ -61,27 +60,6 @@ const UFFD_WP_BIT: u64 = 1 << 58;
 // 1 and 11 and a marker sets neither.
 const PTE_MARKER: u64 = 1 << 10;
 const PTE_MARKER_KIND_SHIFT: u8 = 12;
-
-/// Errors `map_device_4k` can return. Mirrors `WalkErr` 1:1.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum MapErr {
-    /// Frame allocator returned `None` mid-walk.
-    AllocFailed,
-    /// An intermediate entry is a BLOCK descriptor (huge page).
-    HitBlockDescriptor,
-    /// Leaf already present and points elsewhere.
-    AlreadyMapped,
-}
-
-impl From<WalkErr> for MapErr {
-    fn from(e: WalkErr) -> Self {
-        match e {
-            WalkErr::AllocFailed    => MapErr::AllocFailed,
-            WalkErr::HitHugeOrBlock => MapErr::HitBlockDescriptor,
-            WalkErr::AlreadyMapped  => MapErr::AlreadyMapped,
-        }
-    }
-}
 
 /// aarch64 walker bit semantics. The TTBR1_EL1 path is what we
 /// install kernel-VA mappings into; TTBR0_EL1 (user) rides a
@@ -306,26 +284,6 @@ impl PtWalker for PtWalkerArm {
         hal::pt_walker::PteMarker::from_bits(
             ((raw >> PTE_MARKER_KIND_SHIFT) as u32) & hal::pt_walker::PteMarker::MASK)
     }
-}
-
-/// Install a 4 KiB Device-nGnRnE mapping `va → pa` into TTBR1_EL1.
-///
-/// # SAFETY: caller asserts (a) `va` is in TTBR1 range and not
-/// owned by another subsystem, (b) `pa` is a real device MMIO base,
-/// (c) `hhdm_offset` covers RAM that holds page tables, (d)
-/// `alloc_pa` returns kernel-owned frames. Single-CPU, IRQ-off.
-/// # C: O(walk depth) = O(4)
-/// # Ctx: pre-init, IRQ-off, single-CPU
-pub unsafe fn map_device_4k<F: FnMut() -> Option<u64>>(
-    va: u64,
-    pa: u64,
-    hhdm_offset: u64,
-    alloc_pa: F,
-) -> Result<(), MapErr> {
-    // SAFETY: delegated to the generic walker; preconditions mirror
-    // ours per its trait contract.
-    unsafe { pt_walker::map_device_4k::<PtWalkerArm, _>(va, pa, hhdm_offset, alloc_pa) }
-        .map_err(MapErr::from)
 }
 
 /// Whether a valid descriptor permits instruction fetch at EL1.
