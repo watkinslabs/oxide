@@ -488,6 +488,18 @@ def _build_image(arch: str, build_id: str, features: str = "",
     return img
 
 
+def _x86_cpu_model(accel: str) -> str:
+    """The x86 `-cpu` model for `accel`, from xtask's single policy
+    (`xtask qemu-cpu`): `OXIDE_QEMU_CPU` when set, else host under KVM and
+    the TCG default model under TCG."""
+    proc = subprocess.run(["cargo", "run", "--quiet", "-p", "xtask", "--", "qemu-cpu", "--accel", accel],
+                          cwd=REPO_ROOT, capture_output=True, text=True)
+    model = proc.stdout.strip()
+    if proc.returncode != 0 or not model:
+        raise RuntimeError(f"xtask qemu-cpu failed (exit {proc.returncode}): {proc.stderr.strip()}")
+    return model
+
+
 def _kernel_elf(arch: str, build_id: str) -> Path:
     """The kernel ELF GDB needs for symbols. xtask writes it under the
     namespace: target/builds/<id>/<triple>/release/oxide-<arch>."""
@@ -536,7 +548,8 @@ def qemu_start(arch: str, name: str | None = None, features: str = "",
                  x86 host is always tcg regardless of this flag.
       mem        guest RAM (`-m`, default "2G").
       cpu        override the -cpu model (default: kvm→"host",
-                 x86 tcg→"Haswell-v4", arm→"cortex-a72").
+                 x86 → `xtask qemu-cpu` (OXIDE_QEMU_CPU, else
+                 host/KVM, TCG default model), arm→"cortex-a72").
       paused     start halted under the gdb stub (`-S`) so you can set
                  breakpoints before the first instruction (default True).
                  False = run immediately (still gdb-attachable).
@@ -610,7 +623,7 @@ def qemu_start(arch: str, name: str | None = None, features: str = "",
             # ran, so qemu_screen never captured the virtio-gpu fbcon scanout.
             # `img` is the GRUB ISO (-cdrom + -boot d); the rootfs is a
             # separate modern virtio-blk-pci drive (lockstep with aarch64).
-            x86_cpu = cpu or ("host" if eff_accel == "kvm" else "Haswell-v4")
+            x86_cpu = cpu or _x86_cpu_model(eff_accel)
             x86_accel = ["-enable-kvm"] if eff_accel == "kvm" else ["-accel", "tcg"]
             qemu_cmd = [
                 qemu_bin,

@@ -24,6 +24,12 @@ run_one() {
   img="$(cd "$repo" && cargo run -q -p xtask -- path iso --arch "$arch")" || return 2
   root_img="$(cd "$repo" && cargo run -q -p xtask -- path root-img --arch "$arch")" || return 2
   home_img="$(cd "$repo" && cargo run -q -p xtask -- path home-img --arch "$arch")" || return 2
+  # This runner launches without an accelerator (TCG); the `-cpu` model is
+  # xtask's single policy, so OXIDE_QEMU_CPU selects it here as everywhere.
+  local x86_cpu=""
+  if [ "$arch" = "x86_64" ]; then
+    x86_cpu="$(cd "$repo" && cargo run -q -p xtask -- qemu-cpu --accel tcg)" || return 2
+  fi
   if [ ! -f "$img" ]; then
     echo "no boot ISO at $img — run 'cargo run -p xtask -- image --arch $arch --features debug-all' first" >&2
     return 2
@@ -50,7 +56,7 @@ run_one() {
     # Stage-2: ROOT + HOME disks as virtio-blk; kernel IDs each by serial
     # (oxide-root / oxide-home) via GET_ID.
     qemu_args=(qemu-system-x86_64
-      -machine q35 -cpu Haswell-v4 -m 2G
+      -machine q35 -cpu "$x86_cpu" -m 2G
       -cdrom "$img" -boot d
       -drive "if=none,id=root,format=raw,file=$root_img"
       -device "virtio-blk-pci,drive=root,bus=pcie.0,serial=oxide-root,disable-legacy=on,num-queues=2"
