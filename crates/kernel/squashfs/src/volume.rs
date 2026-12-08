@@ -71,7 +71,9 @@ pub struct Volume<S: SectorSource> {
     xattr_table: u64,
     /// How many xattr identifiers the table describes.
     xattr_ids: u32,
-    cache: sync::Spinlock<BTreeMap<u64, (Vec<u8>, u64)>, sync::TaskList>,
+    /// Decompressed metadata blocks, keyed by medium address. Its lock is
+    /// held only to find or file an entry, never across a read or a decode.
+    cache: sync::Spinlock<BTreeMap<u64, (alloc::sync::Arc<[u8]>, u64)>, sync::TaskList>,
     /// Decompressed fragment blocks, keyed by the medium address the
     /// block was read from — unique per block in an immutable image — with the
     /// running byte total the clear threshold is measured against.
@@ -178,9 +180,9 @@ impl<S: SectorSource> Volume<S> {
     }
 
     /// # C: O(log N), amortised O(1)
-    fn meta_cache_put(&self, block: u64, data: &[u8], next: u64) {
+    fn meta_cache_put(&self, block: u64, data: &alloc::sync::Arc<[u8]>, next: u64) {
         let mut cache = self.cache.lock();
         if cache.len() >= META_CACHE_BLOCKS { cache.clear(); }
-        cache.insert(block, (data.to_vec(), next));
+        cache.insert(block, (data.clone(), next));
     }
 }

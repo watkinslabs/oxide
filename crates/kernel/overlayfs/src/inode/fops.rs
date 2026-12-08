@@ -5,6 +5,9 @@
 //! to the writable layer, so the object and its data are brought there first.
 //! That is the whole of the copy-on-write behaviour, and it is why opening a
 //! container image read-only copies nothing at all.
+//!
+//! A MAPPING is the real object's: the overlay names the open backing file a
+//! mapping maps, so faults reach that object's own page cache.
 
 extern crate alloc;
 
@@ -12,7 +15,7 @@ use alloc::string::String;
 
 use vfs::file_ops::{DirContext, FileOps};
 use vfs::types::FileType;
-use vfs::{Dentry, File, Inode, InodeHold, InodeRef, KResult, OpenFlags, VfsError};
+use vfs::{Dentry, File, Inode, InodeHold, KResult, OpenFlags, VfsError};
 
 use crate::readdir;
 
@@ -20,13 +23,17 @@ use super::node::{ovl_of, refresh};
 use super::ops::{copy_up_chain, real_of, OvlOps};
 
 impl FileOps for OvlOps {
-    fn mmap_shared_frame(&self, inode: &Inode, off: u64) -> KResult<Option<vfs::SharedFrame>> {
-        real_of(inode, true).ok_or(VfsError::Eio)?.mmap_shared_frame(off)
-    }
-
-    fn mmap_page_mkwrite(&self, inode: &InodeRef, off: u64) -> KResult<()> {
-        super::ops::copy_up_with_data(inode).map_err(super::ops::err)?;
-        real_of(inode, false).ok_or(VfsError::Erofs)?.mmap_page_mkwrite(off)
+    /// A mapping is made of the real object's pages: its faults reach that
+    /// object's own page cache, and every mapper of the object shares them.
+    /// A description open for writing is copied up first, as an open for
+    /// writing is, so a shared write never lands in a lower layer.
+    /// # Ctx: process # Sleeps: y # C: O(1); copy-up O(file)
+    fn mmap_backing_file(&self, file: &File) -> KResult<Option<vfs::FileRef>> {
+        let write = file.f_mode().contains(vfs::Fmode::WRITE);
+        if write { super::ops::copy_up_with_data(file.inode()).map_err(super::ops::err)?; }
+        let real = real_of(file.inode(), true).ok_or(VfsError::Eio)?;
+        let flags = if write { OpenFlags::O_RDWR } else { OpenFlags::O_RDONLY };
+        Ok(Some(backing_file(real, flags, file.file_cred().clone())))
     }
 
     fn supports_remap_file_range(&self) -> bool { true }
@@ -46,8 +53,8 @@ impl FileOps for OvlOps {
         }
         let source = real_of(src.inode(), true).ok_or(VfsError::Eio)?;
         let target = real_of(dst.inode(), false).ok_or(VfsError::Erofs)?;
-        let source_file = backing_file(source, OpenFlags::O_RDONLY);
-        let target_file = backing_file(target, OpenFlags::O_RDWR);
+        let source_file = backing_file(source, OpenFlags::O_RDONLY, vfs::FileCred::root());
+        let target_file = backing_file(target, OpenFlags::O_RDWR, vfs::FileCred::root());
         source_file.remap_file_range(src_off, &target_file, dst_off, len, flags)
     }
 
@@ -97,6 +104,8 @@ impl FileOps for OvlOps {
     }
 }
 
-fn backing_file(inode: InodeHold, flags: OpenFlags) -> vfs::FileRef {
-    File::new(inode.inode().clone(), Dentry::new(None, String::new(), inode.inode().clone()), flags)
+/// An open description of a real object, for an operation the overlay hands
+/// to it (Linux `backing_file_open`), under the credentials `cred`. # C: O(1)
+fn backing_file(inode: InodeHold, flags: OpenFlags, cred: vfs::FileCred) -> vfs::FileRef {
+    File::new_anonymous(inode.inode().clone(), Dentry::new(None, String::new(), inode.inode().clone()), flags, cred)
 }

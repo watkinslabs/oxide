@@ -85,3 +85,5 @@ mod options;
 
 #[path = "tests/mapped_layers.rs"]
 mod mapped_layers;
+#[path = "tests/mmap.rs"]
+mod mmap;

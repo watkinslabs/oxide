@@ -6,8 +6,8 @@
 //! discarding the rest would make the next fault in the same block pay the
 //! codec again. A page the cache already holds is not refiled.
 //!
-//! A hit takes no lock of the volume's: only a miss runs the codec, and only
-//! the codec needs the volume.
+//! A hit decodes nothing; a miss decodes its block without any filesystem-wide
+//! lock, so misses on different CPUs decode in parallel.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;

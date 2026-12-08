@@ -9,6 +9,7 @@
 //   write_source.rs — deferred-copy write iterator shared with syscall importers.
 //   direct.rs — queued direct-transfer shapes; fsmap.rs — reverse-map shapes.
 //   move_extent.rs — typed two-file extent-move request/outcome.
+//   default.rs — the table bound when a filesystem installs none.
 
 extern crate alloc;
 use alloc::sync::Arc;
@@ -22,6 +23,7 @@ mod fsmap;
 pub use fsmap::{FsmapKey, FsmapRecord, FsmapRequest, FsmapSummary,
     FMH_OF_DEV_T, FMR_OF_LAST, FMR_OF_SPECIAL_OWNER};
 mod move_extent; pub use move_extent::{MoveExtentOutcome, MoveExtentRequest};
+mod default; pub use default::{default_file_ops, default_file_ops_ref, default_file_ops_static, DefaultFileOps};
 mod dir; pub use dir::{DirContext, DirEmit, HoleOrData};
 #[cfg(feature = "debug-getdents")]
 pub use dir::DirDebugBackend;
@@ -302,6 +304,12 @@ pub trait FileOps: Send + Sync {
     fn move_extents(&self, _orig: &File, _donor: &File, _request: MoveExtentRequest) -> MoveExtentOutcome
     { MoveExtentOutcome::error(VfsError::Enotty) }
 
+    /// `f_op->mmap` of a stacking filesystem (`backing_file_mmap`): the open
+    /// file whose pages a mapping of `file` is made of. The mapping keeps
+    /// `file` as its name and identity. `None` (default) maps `file` itself.
+    /// # Ctx: process # Sleeps: y # C: backend-dependent
+    fn mmap_backing_file(&self, _file: &File) -> KResult<Option<crate::FileRef>> { Ok(None) }
+
     /// `MAP_SHARED` page-cache frame for page-aligned file offset `off`. Default
     /// forwards through the inode's `i_mapping` (one per-inode address space);
     /// `None` → the fault handler copies via `read` into a private frame.
@@ -488,24 +496,3 @@ pub trait FileOps: Send + Sync {
     /// # C: O(1)
     fn fdinfo_extra(&self, _inode: &Inode, _out: &mut Vec<u8>) {}
 }
-
-/// The "no f_op installed" default vtable (Linux `def_blk_fops`-less inode):
-/// every method takes its trait default. Bound as `i_fop` on inodes whose data
-/// path is the generic `S_IFMT` behaviour (directories with only `i_op->lookup`,
-/// metadata-only pseudo nodes). # C: O(1)
-pub struct DefaultFileOps;
-impl FileOps for DefaultFileOps {}
-
-static DEFAULT_FILE_OPS: DefaultFileOps = DefaultFileOps;
-
-/// Immortal default table for static operation references. # C: O(1)
-pub fn default_file_ops_ref() -> crate::OperationRef<dyn FileOps> {
-    crate::OperationRef::static_ref(&DEFAULT_FILE_OPS)
-}
-
-/// Immortal default table as a direct reference. # C: O(1)
-pub fn default_file_ops_static() -> &'static dyn FileOps { &DEFAULT_FILE_OPS }
-
-/// Dynamically owned default vtable for compatibility with dynamic-table APIs.
-/// Prefer [`default_file_ops_ref`] on inode construction paths. # C: O(1)
-pub fn default_file_ops() -> Arc<dyn FileOps> { Arc::new(DefaultFileOps) }

@@ -23,19 +23,25 @@ pub(crate) fn create(table: &sched::nt_object::NtHandleTable, file: u32, file_ac
     let file = crate::nt_section_file::section_file(table, file, file_access)?;
     let size = vfs::generic_fillattr(file.inode(), &vfs::IDENTITY).size as u64;
     if size == 0 { return Err(decide::STATUS_INVALID_FILE_FOR_SECTION); }
-    let blob = read_file(&image_pages(&file), size).ok_or(decide::STATUS_INVALID_FILE_FOR_SECTION)?;
+    let blob = read_file(&image_pages_status(&file)?, size).ok_or(decide::STATUS_INVALID_FILE_FOR_SECTION)?;
     let (blob, source) = select_image_bytes(blob, &file, &file.dentry().absolute_path(), unixlib, false)?;
     let image = pe::image_section(&blob, size).map_err(|_| decide::STATUS_INVALID_IMAGE_FORMAT)?;
     decide::image_section_size(requested, image.size() as u64)?;
     let claim = crate::nt_section_file::claim(&file, flags, file_access)?;
     let pages_claim = if Arc::ptr_eq(source.inode(), file.inode()) { None }
         else { Some(crate::nt_section_file::claim(&source, flags, file_access)?) };
-    Ok(table.new_image_section(Arc::new(image), file, image_pages(&source), flags, Some(claim), pages_claim))
+    Ok(table.new_image_section(Arc::new(image), file, image_pages_status(&source)?, flags, Some(claim), pages_claim))
 }
 
 /// The backing an image view maps `file`'s pages through. # C: O(1)
-pub(crate) fn image_pages(file: &vfs::FileRef) -> Arc<dyn vmm::FileBacking> {
+pub(crate) fn image_pages(file: &vfs::FileRef) -> Result<Arc<dyn vmm::FileBacking>, vfs::VfsError> {
     crate::mmap_file::InodeFileBacking::new(file.clone(), file.dentry().absolute_path())
+        .map(|b| b as Arc<dyn vmm::FileBacking>)
+}
+
+/// [`image_pages`] with its failure as an NT status. # C: O(1)
+fn image_pages_status(file: &vfs::FileRef) -> Result<Arc<dyn vmm::FileBacking>, u64> {
+    image_pages(file).map_err(|e| crate::nt_file_policy::status_from_errno(crate::namei_common::errno_from_vfs(e)))
 }
 
 /// Map one image section's view into the current address space, placing every

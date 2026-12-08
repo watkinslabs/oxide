@@ -7,6 +7,7 @@
 //! `(block, offset)` cursor, and the cursor is what the caller keeps — reading
 //! a structure ADVANCES it to whatever follows.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use sectors::SectorSource;
@@ -33,8 +34,11 @@ impl Cursor {
 }
 
 /// One decompressed metadata block and where the next one starts.
+///
+/// The block is shared with the cache that holds it: a structure read takes
+/// only the bytes it asked for, never a copy of the whole block.
 pub struct MetaBlock {
-    pub data: Vec<u8>,
+    pub data: Arc<[u8]>,
     pub next: u64,
 }
 
@@ -81,6 +85,7 @@ impl<S: SectorSource> Volume<S> {
             raw
         };
         if data.is_empty() || data.len() > METADATA_SIZE { return Err(Errno::Eio); }
+        let data: Arc<[u8]> = Arc::from(data);
         self.meta_cache_put(block, &data, next);
         Ok(MetaBlock { data, next })
     }

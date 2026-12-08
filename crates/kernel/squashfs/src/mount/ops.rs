@@ -1,7 +1,7 @@
 //! The inode and file operations of a mounted image.
 //!
 //! One vector serves both: an inode and an open file need the same two things
-//! here — the parsed inode and the volume's lock.
+//! here — the parsed inode and the volume.
 //!
 //! Every mutating slot is left at its default, which answers `EPERM`, exactly
 //! as a filesystem without the operation does. That is not an omission: the
@@ -33,11 +33,9 @@ impl SquashOps {
 impl InodeOps for SquashOps {
     fn lookup(&self, inode: &Inode, name: &str) -> KResult<vfs::InodeHold> {
         let n = Self::node(inode)?;
-        let hit = {
-            let v = n.fs.volume();
-            v.lookup(&n.node, name).map_err(errno_to_vfs)?
-        };
-        let child = n.fs.volume().read_inode(hit.reference).map_err(errno_to_vfs)?;
+        let v = n.fs.volume();
+        let hit = v.lookup(&n.node, name).map_err(errno_to_vfs)?;
+        let child = v.read_inode(hit.reference).map_err(errno_to_vfs)?;
         build(&n.fs, child)
     }
 
@@ -96,10 +94,7 @@ impl FileOps for SquashOps {
             && !ctx.emit("..", u64::from(parent), FileType::Directory, SYNTHETIC_ENTRIES) {
             return Ok(());
         }
-        let entries = {
-            let v = n.fs.volume();
-            v.read_dir_from(&n.node, ctx.pos).map_err(errno_to_vfs)?
-        };
+        let entries = n.fs.volume().read_dir_from(&n.node, ctx.pos).map_err(errno_to_vfs)?;
         for entry in entries {
             if ctx.pos >= entry.next_pos { continue; }
             let ftype = dirent_type(entry.type_word).ok_or(VfsError::Eio)?;

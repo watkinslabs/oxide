@@ -33,17 +33,6 @@ pub mod ops;
 pub mod pages;
 pub mod sb;
 
-/// May the caller park rather than spin?
-///
-/// Mirrors the block layer's own guard: a sleeping acquire needs a task to
-/// park, and the idle task reads blocks. # C: O(1)
-#[cfg(target_os = "oxide-kernel")]
-fn can_sleep() -> bool { sched::current().is_some() && !sched::preempt::in_atomic() }
-
-/// Hosted, every caller is an ordinary test thread. # C: O(1)
-#[cfg(not(target_os = "oxide-kernel"))]
-fn can_sleep() -> bool { true }
-
 /// The one name this filesystem is registered under.
 pub const SQUASHFS_NAME: &str = "squashfs";
 
@@ -54,20 +43,16 @@ const VOLUME_SECTOR: u32 = 1;
 
 /// A mounted squashfs filesystem.
 pub struct SquashFs {
-    /// One lock: the metadata cache is shared, and a decompression under it is
-    /// what every reader is waiting for.
-    ///
-    /// SLEEPING, not a spinlock. Every read through it reaches the block layer
-    /// and parks until the device completes, and a spinlock disables preemption
-    /// — so a spinlock here made every single lookup and every page fill sleep
-    /// in atomic context. Linux's squashfs holds a mutex across exactly the
-    /// same work, for exactly this reason.
-    volume: sched::live::Mutex<Volume<BlockSource>>,
+    /// The mounted image. No filesystem-wide lock: the image is immutable, and
+    /// the volume's only shared state — its metadata and fragment caches — is
+    /// locked per lookup and never across a medium read or a decode. Lookups,
+    /// directory reads and block decodes on different CPUs run in parallel.
+    volume: Volume<BlockSource>,
     source: String,
     /// Every regular file's pages, keyed by inode number: the one place a
     /// file's decompressed bytes are kept.
     pages: block::PageCache,
-    /// The image's data block size, read without the volume's lock.
+    /// The image's data block size.
     block_size: u32,
     /// Held so the superblock operations can reach the filesystem they belong
     /// to, which the `&self` those operations are asked for cannot.
@@ -94,7 +79,7 @@ impl SquashFs {
         let source = source.to_string();
         let block_size = volume.superblock().block_size;
         Ok(Arc::new_cyclic(|me| Self {
-            volume: sched::live::Mutex::new(volume),
+            volume,
             source,
             pages: block::PageCache::new(),
             block_size,
@@ -102,25 +87,8 @@ impl SquashFs {
         }))
     }
 
-    /// The mounted volume, for this crate's operations.
-    ///
-    /// Parks when the caller may sleep and spins on `try_lock` when it may
-    /// not. A filesystem read reaches this from process context nearly always,
-    /// but not only: the idle task reads blocks, and parking there has no task
-    /// to park. `try_lock` is the one form legal without a sleepable context,
-    /// so the rare caller that cannot sleep waits without one.
-    /// # C: O(1) uncontended
-    pub(crate) fn volume(&self) -> sched::live::MutexGuard<'_, Volume<BlockSource>> {
-        if can_sleep() {
-            // SAFETY: process context with no spinlock held, which is what the
-            // sleeping acquire requires and what `can_sleep` has just checked.
-            return unsafe { self.volume.lock() };
-        }
-        loop {
-            if let Some(g) = self.volume.try_lock() { return g; }
-            sync::relax();
-        }
-    }
+    /// The mounted volume, for this crate's operations. # C: O(1)
+    pub(crate) fn volume(&self) -> &Volume<BlockSource> { &self.volume }
 
     /// Always false: the format records no way to change an image in place.
     /// # C: O(1)

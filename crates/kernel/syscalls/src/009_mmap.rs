@@ -388,7 +388,10 @@ pub fn kernel_mmap(args: &SyscallArgs) -> i64 {
                 // a core dump can tell a debugger which object to reopen for
                 // the pages it did not carry.
                 let map_path = file.dentry().dentry_path(None);
-                backing = Some(crate::mmap_file::InodeFileBacking::new(file, map_path.into_bytes()));
+                backing = match crate::mmap_file::InodeFileBacking::new(file, map_path.into_bytes()) {
+                    Ok(b) => Some(b),
+                    Err(e) => return crate::namei_common::errno_from_vfs(e),
+                };
             },
         },
         }
