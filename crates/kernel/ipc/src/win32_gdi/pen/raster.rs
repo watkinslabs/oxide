@@ -56,15 +56,11 @@ impl GdiManager {
     }
     /// Add a stroked run's reach, clipped to the visible raster, to the DC's
     /// accumulated bounds. # C: O(DCs + pens + N_points)
-    fn accumulate_line_bounds(&mut self,dc:u32,state:PenRasterState,points:&[(i32,i32)])->Result<(),GdiError>{
+    pub(crate) fn accumulate_line_bounds(&mut self,dc:u32,state:PenRasterState,points:&[(i32,i32)])->Result<(),GdiError>{
         let index=self.dcs.iter().position(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?;
         let pen=self.pen_description(self.dcs[index].1.pen,state.pen_color)?;
         let reach=super::bounds::pen_reach(&pen.log,super::bounds::device_width(&pen.log,pen.style==PS_NULL));
-        let run=super::bounds::line_run_bounds(reach,points);
-        let clip=self.raster_dc(dc)?.bounds();
-        let clipped=Rect{left:run.left.max(clip.left),top:run.top.max(clip.top),right:run.right.min(clip.right),bottom:run.bottom.min(clip.bottom)};
-        self.dcs[index].1.attr.accumulate_bounds(clipped);
-        Ok(())
+        self.add_clipped_bounds(dc,super::bounds::line_run_bounds(reach,points))
     }
     /// Rectangle never changes current position. # C: O(DCs + objects + clipped area)
     pub fn pen_rectangle(&mut self,dc:u32,rect:Rect,shared:Option<PenRasterState>)->Result<(),GdiError>{
@@ -80,12 +76,15 @@ impl GdiManager {
         let rect=Rect{left,top,right,bottom};
         let (left,right)=(rect.left.min(rect.right),rect.left.max(rect.right));
         let (top,bottom)=(rect.top.min(rect.bottom),rect.top.max(rect.bottom));
-        let mut target=self.raster_dc(dc)?;
         if left==right||top==bottom{return Ok(());}
+        // The outline's corner pixels, widened by the pen's reach, are the bounds.
+        let corners=if state.clockwise{[(right-1,bottom-1),(left,bottom-1),(left,top),(right-1,top)]}
+            else{[(right-1,top),(left,top),(left,bottom-1),(right-1,bottom-1)]};
+        self.accumulate_line_bounds(dc,state,&corners)?;
+        let mut target=self.raster_dc(dc)?;
         if let Some(plan)=plan{return wide_rectangle(&mut target,&pen,state,plan,brush,Rect{left,top,right,bottom});}
         let (right,bottom)=(right-1,bottom-1);
-        let points=if state.clockwise{[(right,bottom),(left,bottom),(left,top),(right,top)]}
-            else{[(right,top),(left,top),(left,bottom),(right,bottom)]};
+        let points=corners;
         let mut phase=0;
         for index in 0..4 {let a=points[index];let b=points[(index+1)%4];
             stroke(&mut target,pen,state,a,b,phase)?;

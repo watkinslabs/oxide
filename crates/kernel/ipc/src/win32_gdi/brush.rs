@@ -199,6 +199,7 @@ impl GdiManager {
         let handle = state.brush.unwrap_or(self.stock_object(WHITE_BRUSH).ok_or(GdiError::NoSuchObject)?.handle);
         let style = self.brush_style(handle, colors.brush)?;
         let uses_brush = table & PATTERN_MASK != (table >> 4) & PATTERN_MASK;
+        self.add_clipped_bounds(dc, super::blt::span_rect(super::BltCoords { x, y, width, height }))?;
         if style == BrushStyle::Hollow && uses_brush { return Ok(()); }
         let fill = self.realize_brush(dc, handle, style, colors)?;
         let mut target = self.raster_dc(dc)?;

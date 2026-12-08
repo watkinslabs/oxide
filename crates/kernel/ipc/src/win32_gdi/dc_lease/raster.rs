@@ -158,6 +158,18 @@ impl GdiManager {
         };
         Ok(DcRaster{target,origin,clip,pending:&mut state.pending_output,changed:None})
     }
+    /// Add one drawn device rectangle, cut to the context's clip extents, to the
+    /// bounds it accumulates. Every drawing primitive reports the geometric
+    /// rectangle it covers, whatever its pixels end up changing; nothing is
+    /// recorded while accumulation is off. # C: O(DCs + region operations)
+    pub fn add_clipped_bounds(&mut self,dc:u32,rect:Rect)->Result<(),GdiError>{
+        let index=self.dcs.iter().position(|(id,_)|*id==dc).ok_or(GdiError::NoSuchObject)?;
+        if !self.dcs[index].1.attr.bounds_enabled{return Ok(());}
+        let Some(clip)=self.dc_raster_clip(dc)?.bounds() else{return Ok(());};
+        let clipped=Rect{left:rect.left.max(clip.left),top:rect.top.max(clip.top),right:rect.right.min(clip.right),bottom:rect.bottom.min(clip.bottom)};
+        self.dcs[index].1.attr.accumulate_bounds(clipped);
+        Ok(())
+    }
     /// Presentation reads window backing, not an empty lease-local allocation. # C: O(DCs)
     pub fn dc_backing_surface(&self,dc:u32)->Option<(i32,i32,&[u32])>{
         let state=&self.dcs.iter().find(|(id,_)|*id==dc)?.1;
