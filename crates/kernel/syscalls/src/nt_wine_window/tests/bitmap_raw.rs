@@ -73,7 +73,7 @@ fn a_display_open_yields_device_depth_compatible_bitmaps_that_keep_icon_colour()
     // Two dark-but-not-black pixels: amber and teal, stored blue-green-red-alpha.
     let bgra = [0x00, 0x80, 0xc0, 0xff, 0x80, 0x80, 0x00, 0xff];
     let whole = BltCoords { x: 0, y: 0, width: 2, height: 1 };
-    let colors = SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 };
+    let colors = SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) };
     gdi.draw_dib(scratch, whole, whole, &header, &[], [0; 3], &bgra, 0, 1, SRCCOPY, colors, COLORONCOLOR).unwrap();
     let bitmap = gdi.bitmap(color).unwrap();
     assert_eq!(bitmap.pixel(0, 0).map(|pixel| pixel & 0x00ff_ffff), Some(0x00c0_8000));

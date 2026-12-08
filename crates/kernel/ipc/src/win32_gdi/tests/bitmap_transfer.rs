@@ -13,7 +13,7 @@ fn header(width: i32, height: i32, bit_count: u16) -> DibHeader {
     DibHeader::parse(&bytes).unwrap()
 }
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 #[test]
 fn a_bottom_up_image_reads_its_last_stored_row_as_the_top_display_row() {

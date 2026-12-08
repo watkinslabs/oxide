@@ -16,7 +16,7 @@ const NOTSRCAND: u32 = 0x0022_0326;
 const V4_HEADER_BYTES: u32 = 108;
 const MASKS: [u32; 3] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff];
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 fn header(size: u32, width: i32, height: i32, compression: u32) -> DibHeader {
     let mut bytes = [0u8; V4_HEADER_BYTES as usize];

@@ -2,7 +2,7 @@ use super::*;
 use crate::win32_gdi::{GdiManager, Rect};
 
 const PATCOPY: u32 = 0x00f0_0021;
-const COLORS: SharedDcColors = SharedDcColors { brush: 0, text: 0x0011_2233, background: 0x0044_5566, background_mode: OPAQUE };
+const COLORS: SharedDcColors = SharedDcColors { brush: 0, text: 0x0011_2233, background: 0x0044_5566, background_mode: OPAQUE, brush_origin: (0, 0) };
 /// Two rows of a 2x2 monochrome checker: 0b10.. then 0b01.., 32-bit aligned.
 const CHECKER: [u8; 4] = [0x80, 0x00, 0x40, 0x00];
 
@@ -54,4 +54,24 @@ fn pat_blt_through_a_pattern_brush_paints_the_tiled_cells() {
     let (text, background) = (gdi.pixels(dc).unwrap()[1], gdi.pixels(dc).unwrap()[0]);
     assert_ne!(text, background);
     assert_eq!(gdi.pixels(dc).unwrap(), &[background, text, text, background]);
+}
+
+#[test]
+fn a_pattern_and_a_hatch_tile_from_the_brush_origin() {
+    let mut gdi = GdiManager::new();
+    let brush = checker(&mut gdi);
+    let shifted = SharedDcColors { brush_origin: (1, 1), ..COLORS };
+    let fill = fill(BrushStyle::Pattern, gdi.brush_pattern(brush), shifted).unwrap();
+    // The first cell (background) sits on the origin, not on device (0, 0).
+    assert_eq!(fill.color(1, 1), Some(COLORS.background));
+    assert_eq!(fill.color(0, 0), Some(COLORS.background));
+    assert_eq!(fill.color(1, 0), Some(COLORS.text));
+    let hatch = fill_hatch(shifted);
+    // A horizontal hatch's line is its fourth row: device row 4 under origin 1.
+    assert_eq!(hatch.color(0, 4), Some(0x0000_00ff));
+    assert_eq!(hatch.color(0, 3), Some(COLORS.background));
+}
+
+fn fill_hatch(colors: SharedDcColors) -> Fill {
+    fill(BrushStyle::Hatch { style: HS_HORIZONTAL, color: 0x0000_00ff }, None, colors).unwrap()
 }

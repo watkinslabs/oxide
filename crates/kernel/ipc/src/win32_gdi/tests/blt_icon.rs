@@ -8,7 +8,7 @@ const RED: u32 = 0x00ff_0000;
 const GREEN: u32 = 0x0000_ff00;
 const OPAQUE: u32 = 0xff00_0000;
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 fn header(width: i32, height: i32, bit_count: u16) -> DibHeader {
     let mut bytes = [0u8; 40];

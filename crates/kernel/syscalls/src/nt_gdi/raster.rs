@@ -35,7 +35,8 @@ pub(crate) fn raster_dc(dc: u64) -> Result<RasterDc, u64> {
     let bytes = binding.read_text_attr(handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
     let attrs = syscall::nt_gdi_client::decode_raster(&bytes, handle).map_err(|_| STATUS_INVALID_PARAMETER)?;
     Ok(RasterDc { colors: SharedDcColors { brush: attrs.brush, text: attrs.text.foreground,
-        background: attrs.text.background, background_mode: attrs.text.background_mode },
+        background: attrs.text.background, background_mode: attrs.text.background_mode,
+        brush_origin: syscall::nt_gdi_client::brush_origin(&bytes) },
         mode: attrs.stretch_mode, origin: attrs.origin })
 }
 
@@ -44,8 +45,9 @@ pub(crate) fn owner_colors(dc: u32) -> Result<SharedDcColors, u64> {
     with_gdi(|state| {
         let text = state.text_state(dc)?;
         let brush = state.dc_brush_color(dc)?;
+        // An unbound client has no attribute page to record a brush origin in.
         Ok(SharedDcColors { brush, text: text.attributes.foreground, background: text.attributes.background,
-            background_mode: text.attributes.background_mode })
+            background_mode: text.attributes.background_mode, brush_origin: (0, 0) })
     })
 }
 

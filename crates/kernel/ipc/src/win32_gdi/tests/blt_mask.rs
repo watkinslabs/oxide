@@ -1,7 +1,7 @@
 //! Masked and parallelogram copies.
 use super::super::{GdiManager, GdiError, SharedDcColors, SRCCOPY};
 
-fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2 } }
+fn colors() -> SharedDcColors { SharedDcColors { brush: 0, text: 0, background: 0x00ff_ffff, background_mode: 2, brush_origin: (0, 0) } }
 
 /// A one-by-eight monochrome mask whose leftmost two cells are set.
 fn mask(gdi: &mut GdiManager) -> u32 { gdi.create_bitmap(4, 1, 1, 1, Some(&[0b1100_0000, 0])).unwrap() }

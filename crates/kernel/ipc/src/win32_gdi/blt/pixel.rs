@@ -1,6 +1,6 @@
 //! Single-pixel access and flood fill; 31fk§4.
 use alloc::vec::Vec;
-use super::super::{GdiError, GdiManager, CLR_INVALID};
+use super::super::{DcColor, GdiError, GdiManager, Rect, CLR_INVALID};
 
 /// Flood fill stops at a border colour, or spreads across one surface colour.
 pub const FLOODFILLBORDER: u32 = 0;
@@ -16,12 +16,21 @@ impl GdiManager {
         Ok(target.read(x, y).map_or(CLR_INVALID, |color| color & RGB_MASK))
     }
 
-    /// Store one clipped device pixel, answering the colour actually stored.
-    /// A position the clip excludes stores nothing. # C: O(DCs + region rectangles)
-    pub fn set_pixel(&mut self, dc: u32, x: i32, y: i32, color: u32) -> Result<u32, GdiError> {
-        let color = color & RGB_MASK;
+    /// Store one clipped device pixel of a COLORREF resolved for this
+    /// destination (`bitmap/pixel_color.rs`; no monochrome foreground rule),
+    /// answering the XRGB colour actually stored. A position the clip excludes
+    /// stores nothing. # C: O(DCs + region rectangles + palette)
+    pub fn set_pixel(&mut self, dc: u32, x: i32, y: i32, colorref: u32) -> Result<u32, GdiError> {
+        // A raw value lands unconverted only in a bitmap's own storage.
+        let resolved = self.dc_colorref(dc, colorref);
+        let raw = match resolved { DcColor::Pixel(raw) if self.dc_bitmap(dc).is_some() => Some(raw), _ => None };
+        let color = match resolved { DcColor::Rgb(color) => color, pixel => self.dc_resolved_xrgb(dc, pixel) };
+        if let (Some(right), Some(bottom)) = (x.checked_add(1), y.checked_add(1)) {
+            self.add_clipped_bounds(dc, Rect { left: x, top: y, right, bottom })?;
+        }
         let mut target = self.raster_dc(dc)?;
-        if !target.update(x, y, |_| color) { return Ok(CLR_INVALID); }
+        let stored = match raw { Some(raw) => target.update_raw(x, y, raw), None => target.update(x, y, |_| color) };
+        if !stored { return Ok(CLR_INVALID); }
         Ok(target.read(x, y).map_or(CLR_INVALID, |stored| stored & RGB_MASK))
     }
 
@@ -46,6 +55,7 @@ impl GdiManager {
         let mut pending = Vec::new();
         pending.try_reserve(1).map_err(|_| GdiError::HandleLimit)?;
         pending.push((x, y));
+        let mut filled = super::super::empty_bounds();
         while let Some((x, y)) = pending.pop() {
             if x < clip.left || x >= clip.right || y < clip.top || y >= clip.bottom { continue; }
             let slot = (y - clip.top) as usize * span + (x - clip.left) as usize;
@@ -53,12 +63,15 @@ impl GdiManager {
             visited[slot] = true;
             let Some(current) = target.read(x, y) else { continue; };
             if !admits(current & RGB_MASK) { continue; }
+            // The filled area counts toward the bounds whatever the brush paints there.
+            super::super::add_bounds_rect(&mut filled, &Rect { left: x, top: y, right: x + 1, bottom: y + 1 });
             let Some(paint) = fill.color(x, y) else { continue; };
             target.update(x, y, |_| paint);
             pending.try_reserve(4).map_err(|_| GdiError::HandleLimit)?;
             for step in [(1, 0), (-1, 0), (0, 1), (0, -1)] { pending.push((x + step.0, y + step.1)); }
         }
-        Ok(())
+        drop(target);
+        self.add_clipped_bounds(dc, filled)
     }
 }
 

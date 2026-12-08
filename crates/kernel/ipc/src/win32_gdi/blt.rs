@@ -87,6 +87,7 @@ impl GdiManager {
         let table = (code >> 16) as u8;
         let fill = self.realized_brush_fill(dst, colors)?;
         let sample = rop::Sampler { pixels: source, width: source_width, height: source_height, mode };
+        self.add_clipped_bounds(dst, span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();
         let (left, right) = rop::signed_span(dst_rect.x, dst_rect.width, clip.left, clip.right);
@@ -118,6 +119,7 @@ impl GdiManager {
         if dst_rect.width == 0 || dst_rect.height == 0 || src_rect.width == 0 || src_rect.height == 0 { return Ok(()); }
         let (source_width, source_height, source) = self.dc_pixel_snapshot(src).ok_or(GdiError::NoSuchObject)?;
         let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
+        self.add_clipped_bounds(dst, span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();
         let (left, right) = rop::signed_span(dst_rect.x, dst_rect.width, clip.left, clip.right);
@@ -152,6 +154,7 @@ impl GdiManager {
         let argb_source = self.dc_source_is_argb(src).ok_or(GdiError::NoSuchObject)?;
         if blend.alpha_format & AC_SRC_ALPHA != 0 && !argb_source { return Err(GdiError::InvalidDimensions); }
         let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
+        self.add_clipped_bounds(dst, span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();
         let (left, right) = rop::signed_span(dst_rect.x, dst_rect.width, clip.left, clip.right);
@@ -168,6 +171,9 @@ impl GdiManager {
     /// reference names. # C: O(DCs + covered pixels)
     pub fn gradient_fill(&mut self, dc: u32, vertices: &[TriVertex], indexes: &[u32], mode: GradientMode) -> Result<(), GdiError> {
         let shapes = blend::gradient_shapes(vertices, indexes, mode).ok_or(GdiError::InvalidDimensions)?;
+        let mut covered = super::empty_bounds();
+        for shape in &shapes { super::add_bounds_rect(&mut covered, &shape.bounds()); }
+        self.add_clipped_bounds(dc, covered)?;
         let mut target = self.raster_dc(dc)?;
         let clip = target.bounds();
         for shape in &shapes {
@@ -196,8 +202,15 @@ impl GdiManager {
     fn realized_brush_fill(&self, dc: u32, colors: SharedDcColors) -> Result<super::brush::Fill, GdiError> {
         let handle = self.selected_brush_handle(dc)?;
         let style = self.brush_style(handle, colors.brush)?;
-        super::brush::fill(style, self.realized_pattern(dc, handle)?.as_ref(), colors)
+        self.realize_brush(dc, handle, style, colors)
     }
+}
+
+/// Device rectangle a possibly mirrored destination extent covers. # C: O(1)
+pub(super) fn span_rect(coords: BltCoords) -> Rect {
+    let (left, right) = rop::signed_span(coords.x, coords.width, i32::MIN, i32::MAX);
+    let (top, bottom) = rop::signed_span(coords.y, coords.height, i32::MIN, i32::MAX);
+    Rect { left, top, right, bottom }
 }
 
 /// Bounding rectangle helpers shared by the gradient shapes. # C: O(1)
@@ -221,3 +234,7 @@ mod icon_tests;
 #[cfg(test)]
 #[path = "tests/blt_imagelist.rs"]
 mod imagelist_tests;
+
+#[cfg(test)]
+#[path = "tests/blt_bounds.rs"]
+mod bounds_tests;

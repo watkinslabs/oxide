@@ -25,6 +25,7 @@ impl GdiManager {
             .ok_or(GdiError::NoSuchObject)?;
         let sample = rop::Sampler { pixels: &source, width: source_width, height: source_height, mode: COLORONCOLOR };
         let (dst_rect, src_rect) = (BltCoords { x, y, width, height }, BltCoords { x: src_x, y: src_y, width, height });
+        self.add_clipped_bounds(dst, super::span_rect(dst_rect))?;
         let mut target = self.raster_dc(dst)?;
         let clip = target.bounds();
         for row in y.max(clip.top)..(y + height).min(clip.bottom) {

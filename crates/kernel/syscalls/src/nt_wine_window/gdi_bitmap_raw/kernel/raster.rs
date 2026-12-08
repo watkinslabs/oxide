@@ -74,7 +74,7 @@ pub(super) fn dispatch(operation: Operation) -> u64 {
         }
         Operation::SetPixel { dc, x, y, color } => {
             let Some((handle, x, y)) = device_point(dc, x, y) else { return u64::from(CLR_INVALID); };
-            match crate::nt_gdi::with_gdi(|state| state.set_pixel(handle, x, y, colorref_xrgb(color))) {
+            match crate::nt_gdi::with_gdi(|state| state.set_pixel(handle, x, y, color)) {
                 Ok(stored) => u64::from(xrgb_colorref(stored)), Err(_) => u64::from(CLR_INVALID),
             }
         }
