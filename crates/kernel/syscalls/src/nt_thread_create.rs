@@ -84,7 +84,7 @@ fn spawn_thread(cur: &sched::Task, table: &sched::nt_object::NtHandleTable, a: &
         klog::write_hex_u64(a.parameter);
         klog::write_raw(b"\n");
     }
-    let Some(stack_size) = crate::nt_process_policy::thread_stack_size(abi::stack_request(a)) else { return Err(STATUS_INVALID_PARAMETER); };
+    let Some(stack_size) = crate::nt_process_policy::thread_stack_size(a.stack_reserve, a.stack_commit, crate::nt_info::image_stack(cur)) else { return Err(STATUS_INVALID_PARAMETER); };
     let suspended = abi::starts_suspended(a.flags);
     // Every thread starts through the runtime's entries (`nt_thread_start`);
     // a process that recorded none starts no thread on either path.

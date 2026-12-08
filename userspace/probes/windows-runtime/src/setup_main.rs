@@ -81,7 +81,10 @@ fn setup() -> Result<(), String> {
         Ok(Response::Success) => {}
         other => return Err(format!("setup account flush: {other:?}")),
     }
-    let keys = export_default_user(Path::new(SETUP_DATABASE), Path::new(DEFAULT_USER_HIVE)).map_err(|error| format!("{DEFAULT_USER_HIVE}: {error:?}"))?;
+    // Values naming the setup account's own profile are generalized to the
+    // profile of whichever account the hive is copied into.
+    let profile = windows_runtime::profile_list::profile_path(&account);
+    let keys = export_default_user(Path::new(SETUP_DATABASE), &profile, Path::new(DEFAULT_USER_HIVE)).map_err(|error| format!("{DEFAULT_USER_HIVE}: {error:?}"))?;
     eprintln!("windows-setup: default user hive keys={keys}");
     // The profile the installer built for the setup account, under the name
     // the installer published, becomes the Default profile template.

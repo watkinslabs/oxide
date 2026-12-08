@@ -49,6 +49,7 @@ fn perform_at(call: Call, dpi: u32) -> u64 {
         return high_contrast(call);
     }
     if let Some(result) = window_owned(call) { return result; }
+    if let Some(result) = work_area(call) { return result; }
     let pointer = call.ptr != 0;
     let request = parameters().lock().read(call.action, dpi, pointer);
     if request != Request::Refused { return answer(call, dpi, request); }
@@ -81,6 +82,31 @@ fn window_owned(call: Call) -> Option<u64> {
         a::GET_MOUSE_HOVER_TIME => match settings::mouse_hover_time_for_current() {
             Some(value) => write_words(call.ptr, &[value]), None => FALSE },
         a::SET_MOUSE_HOVER_TIME => { settings::set_mouse_hover_time(call.val); TRUE }
+        _ => return None,
+    })
+}
+
+/// The work area: the get answers the rectangle a set recorded, else the
+/// primary monitor's work area; both need a rectangle pointer.
+/// # C: O(N_monitors) plus one rectangle usercopy
+fn work_area(call: Call) -> Option<u64> {
+    use ipc::win32_sysparams::action as a;
+    use crate::nt_wine_window::two_param::{work_rect, Rect, RECT_BYTES};
+    Some(match call.action {
+        a::SET_WORK_AREA => {
+            let mut raw = [0u8; RECT_BYTES];
+            if call.ptr == 0 || uaccess::copy_from_user(&mut raw, call.ptr).is_err() { return Some(FALSE); }
+            let Some(rect) = Rect::decode(&raw) else { return Some(FALSE); };
+            parameters().lock().set_work_area([rect.left, rect.top, rect.right, rect.bottom]);
+            TRUE
+        }
+        a::GET_WORK_AREA => {
+            if call.ptr == 0 { return Some(FALSE); }
+            let monitor = crate::nt_compositor::monitors_current().as_deref().and_then(crate::nt_wine_window::metrics::primary)
+                .map(|monitor| { let r = work_rect(&monitor); [r.left, r.top, r.right, r.bottom] });
+            let Some([left, top, right, bottom]) = parameters().lock().work_area(monitor) else { return Some(FALSE); };
+            u64::from(uaccess::copy_to_user(call.ptr, &Rect { left, top, right, bottom }.encode()).is_ok())
+        }
         _ => return None,
     })
 }

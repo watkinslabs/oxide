@@ -2,11 +2,13 @@ use super::*;
 use vmm::{VmaBacking, VmaFlags, VmaProt};
 use alloc::vec::Vec;
 
-const CATALOG: &str = "target/artifacts/wine/x86_64/x86_64-windows";
+/// Staged catalog directories: the profiled layout the build exports now,
+/// then the older unprofiled one.
+const CATALOGS: [&str; 2] = ["target/artifacts/wine/x86_64-release/x86_64-windows", "target/artifacts/wine/x86_64/x86_64-windows"];
 
 fn staged(name: &str) -> Option<Vec<u8>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(CATALOG).join(name);
-    if path.is_file() { std::fs::read(path).ok() } else { None }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    CATALOGS.iter().map(|catalog| root.join(catalog).join(name)).find(|path| path.is_file()).and_then(|path| std::fs::read(path).ok())
 }
 
 /// A selector pair chosen to match nothing any operating system publishes, so
@@ -59,14 +61,19 @@ fn the_handover_maps_two_images_and_enters_the_runtimes_initialization_thunk() {
     assert_eq!(handover.entry.rcx, handover.context.as_u64());
     assert_eq!(handover.entry.personality, ExecutionPersonality::Nt);
 
-    // The context lives on the thread stack, in a writable mapping carrying
-    // its own content, with the extent the thunk scrubs below it writable too
-    // and inside the same stack. The address space being built is never the
-    // active one, so the record cannot be written into it after the fact.
+    // The context lives on the thread stack, and the stack stays the one
+    // anonymous allocation it was made as: the record is written into its
+    // pages by the launch path, never mapped over them. A query of any stack
+    // address, the record's page included, reports the stack's base as its
+    // allocation base (a runtime measures its stack reservation that way).
     let vma = as_.find_vma(handover.context).expect("the startup context must be mapped");
     assert!(vma.prot.contains(VmaProt::READ | VmaProt::WRITE));
-    assert!(matches!(vma.backing, VmaBacking::KernelBytes { .. }), "the record is published with its content");
-    assert!(vma.start.as_u64() >= stack_base && vma.end.as_u64() <= stack_top, "the record is on the stack");
+    assert!(matches!(vma.backing, VmaBacking::Anonymous), "the record page is ordinary stack");
+    assert_eq!((vma.start.as_u64(), vma.end.as_u64()), (stack_base, stack_top), "the stack is one mapping");
+    for probe in [stack_base, handover.context.as_u64(), stack_top - 1] {
+        let info = crate::nt_memory::query(&as_, hal::UserVirtAddr::new(probe).unwrap()).expect("stack address must query");
+        assert_eq!(info.allocation_base.as_u64(), stack_base, "one allocation from base to top");
+    }
     let placed = startup_stack::place(stack_base, stack_top).expect("the stack must carry a record");
     for probe in [placed.scrub_floor, placed.stack_pointer, placed.context] {
         let at = hal::UserVirtAddr::new(probe).expect("every probed stack address is canonical");
@@ -88,8 +95,15 @@ fn the_handover_maps_two_images_and_enters_the_runtimes_initialization_thunk() {
     assert_eq!(at64(nt_context::CTX_RSP), stack_top - startup_stack::START_STACK_GAP);
     assert!(at64(nt_context::CTX_RSP) > placed.context);
 
+    // The record leaves the loader with the process, for the launch path.
+    let context = handover.context.as_u64();
+    let image = handover.context_image.clone();
+    let process = handover.into_process();
+    let record = process.startup_record.as_ref().expect("a runtime handover carries its startup record");
+    assert_eq!((record.context, &record.image), (context, &image));
+
     // The runtime owns the heap now: the block must not name one.
-    assert_eq!(process_env::peb_process_heap(&as_, &handover.environment), Some(0));
+    assert_eq!(process_env::peb_process_heap(&as_, &process.environment), Some(0));
 
     // And the module's numbering reached the entry table on the way through.
     assert!(syscall::nt::ordinals::installed());
@@ -315,7 +329,8 @@ fn the_handover_publishes_the_callers_console_and_standard_handles() {
 fn every_staged_executable_hands_over_with_the_runtime_module() {
     let _guard = crate::nt_ordinals::TABLE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(runtime_blob) = staged("ntdll.dll") else { return };
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(CATALOG);
+    let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let Some(dir) = CATALOGS.iter().map(|catalog| root_dir.join(catalog)).find(|dir| dir.join("ntdll.dll").is_file()) else { return };
     let mut failed = Vec::new();
     let mut root = 0x200_000u64;
     for entry in std::fs::read_dir(dir).unwrap().flatten() {

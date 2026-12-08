@@ -44,9 +44,8 @@ impl PeStartupTransaction {
             if rsp < stack_base
                 || rsp.checked_add(super::process_env::X64_SHADOW_SPACE + super::process_env::X64_RETURN_SLOT).ok_or(Error::Einval)? > stack_top { return Err(Error::Einval); }
             // The stack is writable over its whole extent and starts where the
-            // caller says it does. It is not required to be one mapping: the
-            // startup record occupies the top of it and is published with its
-            // content, which is a mapping of its own inside the same extent.
+            // caller says it does. Mapping layers (a merged neighbour, a later
+            // protection change) may split it, so each piece is checked.
             let mut at = stack_base;
             while at < stack_top {
                 let address = UserVirtAddr::new(at).ok_or(Error::Einval)?;

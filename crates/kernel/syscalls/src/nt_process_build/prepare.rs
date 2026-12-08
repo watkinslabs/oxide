@@ -90,12 +90,13 @@ pub(crate) fn prepare(cur: &sched::Task, request: ImageRequest<'_>, runtime: &su
     let files = elf_load::pe_runtime_loader::ImageFiles { image: file, runtime: runtime.runtime_file.clone(),
         image_pages: pages.as_ref().map(crate::nt_image_section::image_pages),
         runtime_pages: runtime.runtime_pages.as_ref().map(crate::nt_image_section::image_pages) };
-    const STACK_BYTES: usize = 8 * 1024 * 1024;
-    // The runtime's thread-start path scrubs a fixed extent below the startup
-    // context before it resumes; the initial stack has to carry it.
-    const _: () = assert!(STACK_BYTES as u64 >= elf_load::pe_runtime_loader::startup_stack::MIN_START_STACK_BYTES);
+    // The initial thread's stack is sized like every other thread's: from the
+    // image header's reservation and commit (`thread_stack_size`, whose floor
+    // carries the extent the runtime's thread-start path scrubs).
     let enoexec = || -(syscall::errno::Errno::Enoexec.as_i32() as i64);
-    let (as_, stack, stack_top) = build_pe_address_space(cur, STACK_BYTES, replace_current)?;
+    let stack_bytes = crate::nt_process_policy::thread_stack_size(0, 0, image_stack(blob))
+        .ok_or_else(|| refused(b"stack-size", None))? as usize;
+    let (as_, stack, stack_top) = build_pe_address_space(cur, stack_bytes, replace_current)?;
     let input = elf_load::process_env::EnvironmentInput {
         // A native side reads its channels from its inherited Unix
         // environment, never from the Windows block this request carries.
@@ -128,7 +129,8 @@ pub(crate) fn prepare(cur: &sched::Task, request: ImageRequest<'_>, runtime: &su
     // context in the first argument register.
     let (entry, stack_pointer) = prepare_native_bootstrap(&as_, bootstrap, NativeEntry {
         pe_entry: startup.transfer_entry.as_u64(), pe_stack: startup.stack_pointer.as_u64(),
-        teb: startup.teb.as_u64(), peb: startup.peb.as_u64(), pe_argument: process.entry.rcx, initial }, &rnd, enoexec())?;
+        teb: startup.teb.as_u64(), peb: startup.peb.as_u64(), pe_argument: process.entry.rcx, initial,
+        record: process.startup_record.as_ref() }, &rnd, enoexec())?;
     Ok(alloc::boxed::Box::new(PreparedPeProcess { mm: as_, stack, stack_top, initial_entry: entry,
         initial_stack: stack_pointer, initial_argument: process.entry.rcx, process }))
 }
@@ -149,8 +151,17 @@ fn load_with_runtime(blob: &[u8], runtime_blob: &[u8], as_: &alloc::sync::Arc<vm
     Ok(handover.into_process())
 }
 
+/// The image header's stack fields; an image that does not parse names none
+/// (its load refuses it). # C: O(image headers)
+fn image_stack(blob: &[u8]) -> crate::nt_process_policy::ImageStack {
+    pe::parse(blob).ok().and_then(|image| pe::image_information(&image, blob.len() as u64).ok())
+        .map_or_else(Default::default, |info| crate::nt_process_policy::ImageStack { reserve: info.maximum_stack_size, commit: info.committed_stack_size })
+}
+
 /// Where the native side hands over and what it is told about the process.
-struct NativeEntry { pe_entry: u64, pe_stack: u64, teb: u64, peb: u64, pe_argument: u64, initial: bool }
+struct NativeEntry<'a> { pe_entry: u64, pe_stack: u64, teb: u64, peb: u64, pe_argument: u64, initial: bool,
+    /// The initial thread's startup record, written into its stack.
+    record: Option<&'a elf_load::pe_runtime_loader::startup_stack::StartupRecord> }
 
 /// Variable telling the native side it starts a parentless process.
 const INITIAL_PROCESS: &[u8] = b"OXIDE_NT_INITIAL_PROCESS";
@@ -159,7 +170,7 @@ const UNIXLIB_ENTRY: &[u8] = b"OXIDE_WINE_UNIXLIB_PATH";
 
 fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap: &sched::nt_bootstrap::NtBootstrap,
     entry: NativeEntry, rnd: &aslr::ExecRnd, enoexec: i64) -> Result<(u64, u64), i64> {
-    let NativeEntry { pe_entry, pe_stack, teb, peb, pe_argument, initial } = entry;
+    let NativeEntry { pe_entry, pe_stack, teb, peb, pe_argument, initial, record } = entry;
     const BOOTSTRAP_STACK_BYTES: usize = 2 * 1024 * 1024;
     let stack = as_.mmap(None, BOOTSTRAP_STACK_BYTES, vmm::VmaProt::READ | vmm::VmaProt::WRITE,
         vmm::EXEC_STACK_VMA_FLAGS, vmm::VmaBacking::Anonymous, false).map_err(|_| enoexec)?;
@@ -214,7 +225,10 @@ fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap
     // preemption is disabled for the explicit-root page population interval.
     unsafe { <hal_x86_64::mmu_ops::X86Mmu as MmuOps>::activate(as_.root_pa()); }
     let prefault = pmm::user_as::prefault_user_range(as_, plan.start(), plan.write_len()).is_ok();
-    let layout = if prefault {
+    // The startup record goes into the PE stack's own pages: the stack stays
+    // one allocation, which is what a query of a stack address reports.
+    let recorded = record.is_none_or(|record| write_startup_record(as_, record));
+    let layout = if prefault && recorded {
         elf_load::stack::build_user_stack_in(as_, plan, &argv, &envp, &image, &random16,
             winlayout::NT_HOST.as_bytes(), 0, 0, 0, elf_load::stack::AuxCreds::default(), 0)
     } else { None };
@@ -226,6 +240,10 @@ fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap
         klog::write_raw(b"[WINDOWS-PE-BOOTSTRAP-FAIL] stage=stack-prefault\n");
         return Err(enoexec);
     }
+    if !recorded {
+        klog::write_raw(b"[WINDOWS-PE-BOOTSTRAP-FAIL] stage=startup-record\n");
+        return Err(enoexec);
+    }
     let layout = match layout {
         Some(layout) => layout,
         None => {
@@ -234,6 +252,18 @@ fn prepare_native_bootstrap(as_: &alloc::sync::Arc<vmm::AddressSpace>, bootstrap
         }
     };
     Ok((image.user_ip(), layout.sp))
+}
+
+/// Populate the record's stack pages and copy the record in. Runs with `as_`
+/// active and preemption disabled (`prepare_native_bootstrap`), the only way
+/// the population path reaches a space that is not yet the task's own.
+/// # C: O(record pages)
+fn write_startup_record(as_: &vmm::AddressSpace, record: &elf_load::pe_runtime_loader::startup_stack::StartupRecord) -> bool {
+    let bytes = &record.image[..];
+    pmm::user_as::prefault_user_range_with_access(as_, record.context, bytes.len() as u64, vmm::FaultAccess::Write).is_ok()
+        // SAFETY: the target is the unpublished replacement whose record pages
+        // were just populated writable; `bytes` is kernel-owned.
+        && unsafe { pmm::user_as::write_foreign_user(as_, record.context, bytes, true) } == bytes.len()
 }
 
 fn log_bootstrap_failure(stage: &'static [u8], error: elf_load::LoadError) {

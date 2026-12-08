@@ -10,7 +10,7 @@ use super::*;
 use super::winproc::{self, call_window_proc, CallKind, LParam};
 use super::winproc::cbt::{CbtParam, HCBT_CREATEWND};
 use ipc::win32_window::Lifetime;
-use super::create_lifecycle::{after_create, after_nc_create, serialize_create_struct, CreateTransition};
+use super::create_lifecycle::{after_create, after_nc_create, create_record, CreateTransition};
 
 #[path = "create/nccalcsize.rs"]
 mod nccalcsize;
@@ -107,7 +107,9 @@ pub(crate) fn create_window_for_current(hwnd: u64, params: CreateStructArgs, con
     if wndproc == 0 { reject(b"no-wndproc", hwnd, 0); destroy::abandon_for_current(hwnd); return failure; }
     // The CBT hook sees the window before any message; its veto frees the
     // handle without one.
-    let mut create_struct = serialize_create_struct(params);
+    // `lpszClass` is the caller's atom, or the class's own base name.
+    let base_name = crate::nt_window::window_class_name_for_current(hwnd);
+    let mut create_struct = create_record(params, base_name.as_deref(), winproc::KERNEL_LPARAM);
     if winproc::call_cbt(HCBT_CREATEWND, hwnd, CbtParam::Create(&mut create_struct)) {
         reject(b"cbt-veto", hwnd, 0);
         if let Some(window) = valid_window(hwnd) { destroy::discard_for_current(window); }

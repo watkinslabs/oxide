@@ -95,7 +95,7 @@ fn produce(record: Record, cur: &Task, target: &Task) -> (Vec<u8>, Option<u64>) 
         Record::Wow64 => 0u64.to_le_bytes().to_vec(),
         Record::ExecuteFlags => records::NATIVE_EXECUTE_FLAGS.to_le_bytes().to_vec(),
         Record::Cookie => records::cookie(cookie_seed(), target.nt_peb()).to_le_bytes().to_vec(),
-        Record::ImageInformation => match super::process_image_exec::image_information(cur, target) {
+        Record::ImageInformation => match super::process_image_exec::image_information(target) {
             Ok(record) => record.to_vec(),
             Err(status) => return (Vec::new(), Some(status)),
         },

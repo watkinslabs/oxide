@@ -112,14 +112,6 @@ fn the_handle_is_granted_what_was_asked_with_generic_rights_mapped() {
 }
 
 #[test]
-fn the_stack_is_the_larger_of_reservation_and_commit() {
-    let a = args(REGISTERS, [0, 0, 0x30_0000, 0x10_0000, 0]);
-    assert_eq!(stack_request(&a), 0x30_0000);
-    let a = args(REGISTERS, [0, 0, 0, 0, 0]);
-    assert_eq!(stack_request(&a), 0);
-}
-
-#[test]
 fn the_attribute_list_answers_client_id_and_environment_block() {
     // Two records, the shape the Win32 creation wrapper passes.
     let total = ATTRIBUTE_LIST_HEADER_BYTES + 2 * ATTRIBUTE_BYTES;

@@ -58,6 +58,26 @@ pub(crate) fn serialize_create_struct(params: CreateStructArgs) -> [u8; CREATE_S
     bytes
 }
 
+/// Offset of `lpszClass` in the x86-64 `CREATESTRUCTW`.
+pub(crate) const CREATE_STRUCT_CLASS: usize = 64;
+/// Values at or below this are resource ordinals, not string pointers.
+const MAX_INT_RESOURCE: u64 = 0xffff;
+
+/// The record both creation messages and the creation hook see. A caller that
+/// named its class by atom sees that atom in `lpszClass`; a caller that named
+/// it by string sees the class's own base name, never a versioned spelling
+/// the caller typed, so the name follows the record and `lpszClass` addresses
+/// it at `record_address` (where the record is mapped) plus its offset.
+/// # C: O(name)
+pub(crate) fn create_record(params: CreateStructArgs, base_name: Option<&[u16]>, record_address: u64) -> alloc::vec::Vec<u8> {
+    let mut record = alloc::vec::Vec::from(serialize_create_struct(params));
+    let Some(name) = base_name.filter(|_| params.class > MAX_INT_RESOURCE) else { return record; };
+    let class = record_address.wrapping_add(CREATE_STRUCT_BYTES as u64);
+    record[CREATE_STRUCT_CLASS..CREATE_STRUCT_CLASS + 8].copy_from_slice(&class.to_le_bytes());
+    for unit in name.iter().chain(core::iter::once(&0)) { record.extend_from_slice(&unit.to_le_bytes()); }
+    record
+}
+
 impl CreateStructArgs {
     /// A zeroed direct native create request remains ABI-shaped and carries no
     /// borrowed caller pointers; the raw Wine adapter supplies real fields.
@@ -119,6 +139,22 @@ mod tests {
         assert_eq!(u64::from_le_bytes(bytes[56..64].try_into().unwrap()), 10);
         assert_eq!(u32::from_le_bytes(bytes[72..76].try_into().unwrap()), 12);
         assert!(bytes[76..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn record_class_is_the_base_name_for_a_string_caller_and_the_atom_otherwise() {
+        const AT: u64 = 0xffff_c000_0000_0000;
+        let name: alloc::vec::Vec<u16> = "WineTestClass".encode_utf16().collect();
+        let string = CreateStructArgs { lp_create_params: 0, instance: 0, menu: 0, parent: 0, cy: 0, cx: 0, y: 0, x: 0, style: 0, name: 0, class: 0x7fff_0000, ex_style: 0 };
+        let record = create_record(string, Some(&name), AT);
+        assert_eq!(u64::from_le_bytes(record[64..72].try_into().unwrap()), AT + 80);
+        let text: alloc::vec::Vec<u16> = record[80..].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+        assert_eq!(&text[..name.len()], &name[..]);
+        assert_eq!(text[name.len()..], [0]);
+        let atom = CreateStructArgs { class: 1234, ..string };
+        let record = create_record(atom, Some(&name), AT);
+        assert_eq!(record.len(), 80);
+        assert_eq!(u64::from_le_bytes(record[64..72].try_into().unwrap()), 1234);
     }
 
     #[test]

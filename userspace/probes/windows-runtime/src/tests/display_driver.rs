@@ -28,7 +28,7 @@ fn setup_selection_reaches_a_new_account() {
     // A second setup run rewrites the same value.
     record(&mut client).unwrap();
     assert_eq!(client.execute(Request::Flush { key: windows_registry::Registry::root_handle(Root::CurrentUser) }).unwrap(), Response::Success);
-    export_default_user(&database, &hive).unwrap();
+    export_default_user(&database, r"C:\users\root", &hive).unwrap();
     let account = RegistryStore::open_account_exclusive(&base.join("account.db"), &hive).unwrap();
     let key = account.registry().open_key(Root::CurrentUser, DRIVERS_KEY).unwrap();
     assert_eq!(account.registry().query_value(&key, GRAPHICS_VALUE), Ok(graphics_value()));

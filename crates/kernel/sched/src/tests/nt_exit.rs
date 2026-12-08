@@ -87,3 +87,29 @@ fn a_process_object_signals_when_its_last_thread_ends_not_its_leader() {
     assert_eq!(process.wait_blocks().unwrap().woken(), 1);
     assert_eq!(group.nt_exit_code.get(), Some(9), "the last thread's code is the process code");
 }
+
+/// Terminating another process kills every thread at once. A kill that only
+/// woke one thread left the rest alive: the woken thread's own fatal path
+/// found the group exit already latched by the termination and zapped nobody.
+#[cfg(feature = "hosted")]
+#[test]
+fn terminating_another_process_posts_the_kill_to_every_thread() {
+    let _g = crate::tests::common::registry_test_lock();
+    crate::registry::clear_for_tests();
+    let leader = task(0x7b00);
+    leader.tgid.store(0x7b00, Ordering::Release);
+    let members: alloc::vec::Vec<Arc<Task>> = (1..4).map(|n| { let t = task(0x7b00 + n); t.tgid.store(0x7b00, Ordering::Release); t }).collect();
+    // A thread of another process is not touched.
+    let other = task(0x7c00);
+    other.tgid.store(0x7c00, Ordering::Release);
+    // Queued tasks: the wake has nothing to place on this host.
+    for t in core::iter::once(&leader).chain(&members).chain([&other]) { t.on_rq.store(true, Ordering::Release); crate::registry::insert(t); }
+    kill_process(&leader.thread_group, 0xc000_013a);
+    let kill = crate::signum::Signum::Sigkill.bit();
+    for t in core::iter::once(&leader).chain(&members) {
+        assert_ne!(t.sigpending.load(Ordering::Acquire) & kill, 0, "thread {:#x} was not killed", t.tid);
+    }
+    assert_eq!(other.sigpending.load(Ordering::Acquire) & kill, 0);
+    assert_eq!(leader.thread_group.nt_exit_code.get(), Some(0xc000_013a));
+    crate::registry::clear_for_tests();
+}

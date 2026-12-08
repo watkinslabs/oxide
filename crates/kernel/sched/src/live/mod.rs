@@ -122,7 +122,7 @@ pub use sigpend::{
     fatal_kill_pending, fatal_kill_pending_self,
     send_signal_self, signal_wake_up,
     wake_if_sleeping, vfork_done,
-    zap_other_threads, Signum,
+    zap_other_threads, zap_thread_group, Signum,
 };
 pub use freezer::{frozen_self, freeze_task, freeze_task_for, unfreeze_task, unfreeze_task_for};
 pub use tick_deadline::{post_expired_timer_signals, service_task_timers,

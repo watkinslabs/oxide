@@ -611,3 +611,33 @@ No unit has a guest after-result except animate (0 → 0). B4054 fixes are hoste
 | 8 units | 0 | animate, ipaddress, mru, pager, subclass, taskdialog, toolbar, tooltips | pass |
 
 KI-1350: guest probe shows the 6.0 activation context binds C:\windows\winsxs\amd64_microsoft.windows.common-controls_…\comctl32.dll and LoadIconWithScaleDown resolves.
+
+## B4058 account temp/profile and Gecko browser window (KI-2081, KI-2096 fixed; KI-2099..KI-2101 filed), 2026-12-07
+
+`tools/winetest/run.py` WINETEST_MODULES=mshtml,user32,comctl32, WINETEST_UNITS=mshtml:{misc,dom,htmldoc},user32:class,comctl32:{misc,dpa}, WINETEST_PROBES=sxs_temp, WINETEST_BASELINE_DLLOVERRIDES= (stock Wine runs its own Mono/Gecko). One boot, kernel 9d78f72b8. Baseline 6/6 pass. Raw: /home/nd/oxide/lane-scratch/B4058/run1.
+
+| unit | before | after | note |
+|---|---|---|---|
+| probe:sxs_temp | TEMP=C:\users\root\..., 4 failed (B4054) | 0 failed, TEMP=C:\users\oxide\AppData\Local\Temp | KI-2081: Default hive TEMP/TMP generalized to %USERPROFILE%; USERPROFILE from token user's ProfileList record |
+| comctl32:dpa | 1 / 0xc0000005 (B4054) | pass (821 checks) | KI-2081 |
+| mshtml:misc | init_browser "Could not create window", 0xc0000005 (B4056) | pass (244 checks) | KI-2096: WS_CHILD of the desktop window now a display top level |
+| mshtml:dom | 36 failed (B4056) | 4 failed, timeout 120 s | Gecko document created; KI-2100 |
+| mshtml:htmldoc | 2 failed (B4056) | 3 failed, timeout 120 s | KI-2100 |
+| user32:class | 430 / 0xff (B4054) | ~30 failed, timeout (86 s vs 30 s deadline) | TEMP/manifest cascade gone; KI-2101, KI-2082 |
+| comctl32:misc | 55 / timeout (B4054) | 0 failed, timeout (84 s) | TEMP checks pass; hang KI-2089 |
+
+## B4059 logon environment, class versioning, work area, process kill (KI-2095, KI-2099, KI-2100, KI-2101 fixed; KI-2102..KI-2106 filed), 2026-12-07
+
+`tools/winetest/run.py` WINETEST_MODULES=mshtml,user32,kernel32,userenv, WINETEST_UNITS=mshtml:{dom,htmldoc},user32:class,kernel32:environ,userenv:userenv, WINETEST_PROBES=sxs_temp, WINETEST_REPORT_SUCCESS=mshtml:dom, WINETEST_BASELINE_DLLOVERRIDES=. One boot, kernel 276a8eefa. Baseline 6/6 pass. Harness now writes `<unit>.progress` (5 s samples), per-thread signal state in snapshots, `<unit>.survivor` after a kill. Raw: /home/nd/oxide/lane-scratch/B4059/boot1.
+
+| unit | before (B4058) | after | note |
+|---|---|---|---|
+| probe:sxs_temp | APPDATA, LOCALAPPDATA unset | all set (`C:\users\oxide\AppData\{Roaming,Local}`) | KI-2099: account service hive load writes volatile `Volatile Environment` |
+| kernel32:environ | not run | pass (432) | |
+| userenv:userenv | not run | pass (190) | |
+| user32:class | ~30 failed, killed at 86 s (30 s deadline) | 83 failed, ends in 16 s | versioned/actctx failures (1535/1561/2028-2315) gone (KI-2101); test_instances reached for the first time: 75 failures KI-2103; #32770 real class KI-2102 |
+| mshtml:dom | 4 failed (availHeight/availWidth E_FAIL), timeout | 0 failed, timeout (42.2k/44.1k checks) | KI-2100 work area fixed; per-document slowdown after 20 s KI-2104 |
+| mshtml:htmldoc | 3 failed, timeout | 0 failed, timeout in "edit load" | message wait never satisfied KI-2105 |
+| unit kill | dom process survived TerminateProcess + SIGKILL into the next unit | no survivor | KI-2095: other-process termination zaps every thread |
+
+Teardown `system_powerdown` timeout (KI-2040) recurs, pre-existing on every run since B4054.

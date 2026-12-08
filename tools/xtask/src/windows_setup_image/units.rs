@@ -13,6 +13,14 @@ pub(super) const SHARE_TAG: &str = "hostshare";
 /// Files the guest leaves in the share.
 pub(super) const ARCHIVE: &str = "windows-setup.tar";
 pub(super) const CHANGED: &str = "changed-paths.txt";
+/// The setup service's journal, the installer's own diagnostics included.
+pub(super) const SETUP_JOURNAL: &str = "setup-journal.txt";
+/// Host variable naming a Windows debug-channel spec for the capture boot's
+/// installer (`WINEDEBUG` syntax); unset, the installer's default channels.
+pub(super) const DEBUG_ENV: &str = "OXIDE_WINDOWS_SETUP_WINEDEBUG";
+/// Drop-in carrying that spec, staged only into the capture's scratch image.
+pub(super) const DEBUG_DROPIN_DIR: &str = "/etc/systemd/system/oxide-windows-setup.service.d";
+pub(super) const DEBUG_DROPIN: &str = "60-capture-debug.conf";
 pub(super) const DONE: &str = "DONE";
 /// `DONE` text of a capture that completed.
 pub(super) const DONE_OK: &str = "ok";
@@ -51,8 +59,16 @@ pub(super) fn script_text() -> String {
              # A stop commits each registry store; nothing writes the outputs after it.\n\
              systemctl stop oxide-windows-setup.service oxide-windows-registry.service oxide-windows-registry.socket || status=stop-failed\n\
              tar --create --numeric-owner --file=\"$share/{ARCHIVE}\" --directory=/ {outputs} || status=archive-failed\n\
+             journalctl --no-pager -b -o short-monotonic -u oxide-windows-setup.service > \"$share/{SETUP_JOURNAL}\" 2>&1\n\
              find / -xdev \\( -path /proc -o -path /sys -o -path /run -o -path /dev \\) -prune -o -newer {MARK} -print > \"$share/{CHANGED}\" 2>&1\n\
              sync\necho \"$status\" > \"$share/{DONE}\"\necho \"oxide-windows-setup-capture: $status\" > /dev/kmsg\nsync\numount \"$share\"\nsystemctl poweroff --no-block\n")
+}
+
+/// The capture-only drop-in giving the installer `spec` as its debug
+/// channels; `None` for a spec systemd could not carry verbatim. # C: O(spec)
+pub(super) fn debug_dropin_text(spec: &str) -> Option<String> {
+    let plain = !spec.is_empty() && spec.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+-,_.".contains(&byte));
+    plain.then(|| format!("[Service]\nEnvironment=WINEDEBUG={spec}\n"))
 }
 
 #[cfg(test)]

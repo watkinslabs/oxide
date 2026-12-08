@@ -25,6 +25,9 @@ const KNOWN_ATTRIBUTES: u32 =
 
 pub const STATUS_SUCCESS: u64 = 0;
 pub const STATUS_IMAGE_NOT_AT_BASE: u64 = 0x4000_0003;
+/// A view of an image whose machine is not the process's: established, and
+/// reported so the loader can convert an IL-only image's headers.
+pub const STATUS_IMAGE_MACHINE_TYPE_MISMATCH: u64 = 0x4000_000e;
 pub const STATUS_INVALID_PARAMETER: u64 = 0xc000_000d;
 pub const STATUS_INVALID_FILE_FOR_SECTION: u64 = 0xc000_0020;
 pub const STATUS_SECTION_TOO_BIG: u64 = 0xc000_0040;
@@ -70,10 +73,12 @@ pub fn image_section_size(requested: u64, map_size: u64) -> Result<u64, u64> {
 }
 
 /// A view of an image that did not reach the image's preferred base is
-/// reported, not refused: reporting it is what lets the loader relocate.
-/// # C: O(1)
-pub const fn map_view_status(at_preferred_base: bool) -> u64 {
-    if at_preferred_base { STATUS_SUCCESS } else { STATUS_IMAGE_NOT_AT_BASE }
+/// reported, not refused: reporting it is what lets the loader relocate. A
+/// view of another machine's image (the process machine is AMD64) reports
+/// the mismatch instead, which takes precedence. # C: O(1)
+pub const fn map_view_status(at_preferred_base: bool, image_machine: u16) -> u64 {
+    if image_machine != pe::IMAGE_FILE_MACHINE_AMD64 { STATUS_IMAGE_MACHINE_TYPE_MISMATCH }
+    else if at_preferred_base { STATUS_SUCCESS } else { STATUS_IMAGE_NOT_AT_BASE }
 }
 
 /// Whether a reported status left a usable view behind. # C: O(1)

@@ -47,7 +47,7 @@ fn a_process_without_recorded_runtime_entries_starts_no_thread() {
 #[test]
 fn every_admitted_stack_size_carries_the_startup_record() {
     for requested in [0u64, 0x1000, 0x1_0000, 0x10_0000, 0x40_0000] {
-        let size = crate::nt_process_policy::thread_stack_size(requested).expect("admitted");
+        let size = crate::nt_process_policy::thread_stack_size(requested, 0, crate::nt_process_policy::ImageStack::default()).expect("admitted");
         let started = started(size);
         assert_eq!(field(&started.image, CTX_RIP), RUNTIME.start_routine);
     }

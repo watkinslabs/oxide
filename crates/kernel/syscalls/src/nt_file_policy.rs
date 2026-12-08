@@ -316,12 +316,12 @@ pub(crate) const fn filetime_to_timespec(value: i64) -> Option<Timespec64> {
     Some(Timespec64::new((seconds - NT_FILETIME_EPOCH_SECONDS as u64) as i64, nanos as u32))
 }
 
-/// Validate the fields still owned by the NT boundary. Creation/change time
-/// remain kernel-owned; the VFS inode validates the Windows attribute word. # C: O(1)
-pub(crate) const fn file_basic_unsupported_fields(
-    creation: i64, change: i64,
-) -> bool {
-    (creation != 0 && creation != -1) || (change != 0 && change != -1)
+/// The times a `FileBasicInformation` set applies: last access and last
+/// write. A creation or change time is accepted and not stored (the VFS has
+/// no settable birth time); refusing it fails every `SetFileTime` that names
+/// a creation time, an installer's cabinet extraction among them. # C: O(1)
+pub(crate) const fn basic_set_times(_creation: i64, atime: i64, mtime: i64, _change: i64) -> (Option<Timespec64>, Option<Timespec64>) {
+    (filetime_to_timespec(atime), filetime_to_timespec(mtime))
 }
 
 // Standalone path-inclusion tests compile this policy owner without the NT
@@ -458,10 +458,12 @@ mod tests {
     }
 
     #[test]
-    fn file_basic_rejects_fields_that_cannot_be_discarded() {
-        assert!(!file_basic_unsupported_fields(0, -1));
-        assert!(file_basic_unsupported_fields(1, 0));
-        assert!(file_basic_unsupported_fields(0, 1));
+    fn file_basic_accepts_creation_and_change_times_and_applies_access_and_write() {
+        const T: i64 = 116444736000000000 + 10_000_000;
+        let one = Some(Timespec64::new(1, 0));
+        assert_eq!(basic_set_times(T, 0, T, 0), (None, one), "SetFileTime(creation, NULL, write)");
+        assert_eq!(basic_set_times(T, T, T, T), (one, one));
+        assert_eq!(basic_set_times(-1, -1, 0, -1), (None, None), "leave-unchanged values change nothing");
     }
 
     /// The runtime opens its working directory for traverse alone and opens a

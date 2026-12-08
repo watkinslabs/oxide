@@ -92,8 +92,9 @@ pub(crate) fn ensure(repo: &Path, id: Option<&str>, arch: &str, iso: &Path) -> R
     fs::rename(&staged, &root).map_err(|_| 1u8)?;
     eprintln!("xtask windows-setup: set up {} ({entries} entries, {:.0}s)", root.display(), started.elapsed().as_secs_f64());
     // The capture boot's console and changed-path list stay with the build.
-    for (name, kept) in [("capture-boot.log", "windows-setup-capture.log"), (units::CHANGED, "windows-setup-changed-paths.txt")] {
-        let source = if name == units::CHANGED { scratch.join("share").join(name) } else { scratch.join(name) };
+    for (name, kept) in [("capture-boot.log", "windows-setup-capture.log"), (units::CHANGED, "windows-setup-changed-paths.txt"),
+        (units::SETUP_JOURNAL, "windows-setup-journal.txt")] {
+        let source = if name == "capture-boot.log" { scratch.join(name) } else { scratch.join("share").join(name) };
         let _ = fs::copy(source, blobs.join(kept));
     }
     let _ = fs::remove_dir_all(&scratch);
@@ -111,6 +112,13 @@ fn stage_units(image: &Path, scratch: &Path) -> Result<(), u8> {
     fs::write(&host, units::script_text()).map_err(|_| 1u8)?;
     commands.push_str(&format!("rm {path}\nwrite {} {path}\nsif {path} mode 0100755\n", host.display(), path = units::SCRIPT));
     commands.push_str(&format!("rm {link}\nsymlink {link} {}/{}\n", units::UNIT_DIR, units::TARGET, link = units::DEFAULT_TARGET));
+    if let Ok(spec) = std::env::var(units::DEBUG_ENV) {
+        let Some(text) = units::debug_dropin_text(&spec) else { eprintln!("xtask windows-setup: {} {spec:?} is not a channel spec", units::DEBUG_ENV); return Err(2) };
+        let host = scratch.join(units::DEBUG_DROPIN);
+        fs::write(&host, text).map_err(|_| 1u8)?;
+        commands.push_str(&format!("mkdir {dir}\nrm {dir}/{name}\nwrite {} {dir}/{name}\nsif {dir}/{name} mode 0100644\n",
+            host.display(), dir = units::DEBUG_DROPIN_DIR, name = units::DEBUG_DROPIN));
+    }
     let list = scratch.join("units.debugfs");
     fs::write(&list, commands).map_err(|_| 1u8)?;
     run_debugfs_script(image, &list, &scratch.join("units.log"))

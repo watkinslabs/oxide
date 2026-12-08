@@ -106,7 +106,7 @@ pub(crate) fn monitor_info(handle: u64, cb_size: u32, monitors: &[Monitor], prim
     if size != MONITORINFO_BYTES && size != MONITORINFOEXW_BYTES { return None; }
     let (index, monitor) = monitor_for_handle(handle, monitors)?;
     let area = Rect::from_monitor(monitor.monitor);
-    let work = Rect::from_monitor(monitor.workarea).intersect(area).unwrap_or(area);
+    let work = work_rect(&monitor);
     let mut out = Vec::with_capacity(size);
     out.extend_from_slice(&cb_size.to_le_bytes());
     out.extend_from_slice(&area.encode());
@@ -119,6 +119,13 @@ pub(crate) fn monitor_info(handle: u64, cb_size: u32, monitors: &[Monitor], prim
         for unit in name { out.extend_from_slice(&unit.to_le_bytes()); }
     }
     Some(out)
+}
+
+/// One monitor's work area: the part of its reported work area inside the
+/// monitor, the whole monitor when none of it is. # C: O(1)
+pub(crate) fn work_rect(monitor: &Monitor) -> Rect {
+    let area = Rect::from_monitor(monitor.monitor);
+    Rect::from_monitor(monitor.workarea).intersect(area).unwrap_or(area)
 }
 
 /// Union of every monitor rectangle. # C: O(monitors)

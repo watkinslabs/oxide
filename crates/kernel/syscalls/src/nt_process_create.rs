@@ -154,7 +154,7 @@ pub fn dispatch(call: NtCall, stack: [u64; 5]) -> u64 {
     if !write_create_success(c.create_info.as_u64(), &continuation.prepared().process.environment) {
         let _ = table.close(thread); let _ = table.close(process); return INVALID_PARAMETER;
     }
-    if !write_output_attributes(&cur, &child, &attrs) {
+    if !write_output_attributes(&child, &attrs) {
         let _ = table.close(thread);
         let _ = table.close(process);
         return INVALID_PARAMETER;
@@ -280,7 +280,7 @@ fn image_paths(record: Option<attrs::PsAttribute>) -> Option<(String, String)> {
 
 /// Fill the caller's output records: each receives at most its slot size and
 /// reports the bytes written through its optional return-length pointer.
-fn write_output_attributes(cur: &sched::Task, child: &sched::Task, attrs: &attrs::CreateAttributes) -> bool {
+fn write_output_attributes(child: &sched::Task, attrs: &attrs::CreateAttributes) -> bool {
     let put = |record: attrs::PsAttribute, bytes: &[u8]| -> bool {
         let n = attrs::output_bytes(record.size, bytes.len() as u64);
         uaccess::copy_to_user(record.value, &bytes[..n as usize]).is_ok()
@@ -293,7 +293,7 @@ fn write_output_attributes(cur: &sched::Task, child: &sched::Task, attrs: &attrs
         if !put(record, &id) { return false; }
     }
     if let Some(record) = attrs.image_info {
-        let Ok(info) = crate::nt_info::image_information(cur, child) else { return false; };
+        let Ok(info) = crate::nt_info::image_information(child) else { return false; };
         if !put(record, &info) { return false; }
     }
     true
