@@ -14,10 +14,14 @@
 //
 // SAFETY / leak model: `call_rcu` NEVER blocks and is lock-free on the
 // enqueue side (Treiber MPSC), so it is callable from any context
-// (including IRQ + a `Dentry::drop` holding the dcache lock). The drain
-// (`rcu_process_callbacks`) runs in process context from `ksoftirqd` and
-// as a bounded fallback from the timer tick; it `try_lock`s the drain
-// state so it can never deadlock a lock-free enqueuer. Reliability nets
+// (including IRQ + a `Dentry::drop` holding the dcache lock). Callbacks are
+// invoked only by RCU core processing (`drain::rcu_core`), which runs as the
+// RCU softirq: raised from the scheduler tick while callbacks or a grace
+// period are outstanding (`rcu_pending`), re-raised while elapsed callbacks
+// remain past a throttled batch (`batch`), and handed to `ksoftirqd` by the
+// softirq restart gate under load. Callbacks must not sleep; sleepable
+// release goes through `queue_rcu_work` (`work`). The core `try_lock`s the
+// drain state so it can never deadlock a lock-free enqueuer.
 // A stalled CPU delays reclamation; it never licenses reclaiming objects the
 // CPU might still read. Blocking callers park on the scheduler-owned wait
 // hook until grace-period progress or callback retirement changes the epoch.
@@ -25,14 +29,19 @@
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::{CacheLine, KMalloc, Spinlock, MAX_CPUS};
 
+pub mod batch;
 mod drain;
 mod stall;
+mod work;
+pub use drain::rcu_core;
 pub use stall::{cpu_qs, gp_probe, invoke_probe, GpProbe, GpState};
+pub use work::{queue_rcu_work, set_core_hooks};
 
 /// Deferred-reclaim callback. `Send` because the drain may run it on a
 /// different CPU than the `call_rcu`; `'static` because it outlives the
@@ -76,6 +85,8 @@ static WAKE_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 /// RCU barrier uses an entrained callback, not a global-empty test, so new
 /// callbacks cannot prolong an already-started barrier.
 static PENDING: AtomicUsize = AtomicUsize::new(0);
+/// Callbacks invoked since boot (Linux `n_cbs_invoked`). Diagnostics.
+static INVOKED: AtomicU64 = AtomicU64::new(0);
 
 // ---- MPSC incoming ring (Treiber stack) -----------------------------------
 struct Node {
@@ -215,6 +226,10 @@ static STATE: Spinlock<DrainState, KMalloc> = Spinlock::new(DrainState {
     waiting: Vec::new(),
 });
 
+/// Elapsed callbacks awaiting invocation (Linux done segment). Taken only by
+/// the `DRAIN_ACTIVE` holder, one short critical section per callback.
+static DONE: Spinlock<VecDeque<RcuCallback>, KMalloc> = Spinlock::new(VecDeque::new());
+
 // ---- CPU-topology hooks (installed at boot; default = UP, boot CPU only) ---
 // `sync` is arch-neutral (depends only on the `hal` trait crate), so the
 // real `current_cpu` / `online_mask` are injected via fn-pointer hooks the
@@ -334,8 +349,18 @@ pub fn note_qs() {
 /// # C: O(1) amortized
 pub fn call_rcu(f: RcuCallback) {
     let target = GP_SEQ.load(Ordering::Acquire) + 2;
-    PENDING.fetch_add(1, Ordering::AcqRel);
+    let queued = PENDING.fetch_add(1, Ordering::AcqRel) + 1;
+    batch::note_enqueue(queued);
     enqueue_callback(target, f);
+}
+
+/// Does RCU core processing have work: callbacks outstanding or a grace
+/// period requested (Linux `rcu_pending`)? The scheduler tick raises RCU
+/// softirq while this holds. # C: O(1)
+/// # Ctx: any, including hard IRQ
+pub fn rcu_pending() -> bool {
+    PENDING.load(Ordering::Acquire) != 0
+        || GP_SEQ.load(Ordering::Acquire) < GP_REQUESTED.load(Ordering::Acquire)
 }
 
 /// True iff every online CPU has passed a QS since `snap` was taken.
@@ -352,10 +377,6 @@ fn all_quiesced(snap: &[u64; MAX_CPUS], mask: [u64; CPU_MASK_WORDS]) -> bool {
     true
 }
 
-#[cfg(test)]
-fn drain_once() -> usize { drain::drain_once() }
-
-pub fn rcu_process_callbacks() { drain::drain_callbacks(); }
 
 /// Block until a full grace period elapses (Linux `synchronize_rcu`).
 /// The caller is quiescent by definition (it is not inside an
@@ -408,7 +429,7 @@ pub fn rcu_barrier() {
     while !done.load(Ordering::Acquire) {
         note_qs();
         let epoch = wait_epoch();
-        rcu_process_callbacks();
+        work::invoke_rcu_core();
         if !done.load(Ordering::Acquire) { wait_for_progress(epoch); }
     }
     BARRIER_ACTIVE.store(false, Ordering::Release);
@@ -419,6 +440,9 @@ pub fn rcu_barrier() {
 pub fn pending_callbacks() -> usize {
     PENDING.load(Ordering::Acquire)
 }
+
+/// Callbacks invoked since boot. # C: O(1)
+pub fn invoked_callbacks() -> u64 { INVOKED.load(Ordering::Acquire) }
 
 /// Reset all RCU state. Hosted-test-only.
 /// # C: O(MAX_CPUS)
@@ -438,9 +462,13 @@ pub fn _test_reset() {
         st.active = false;
         st.waiting.clear();
     }
+    DONE.lock().clear();
+    batch::reset();
+    work::reset();
     GP_SEQ.store(0, Ordering::Release);
     GP_REQUESTED.store(0, Ordering::Release);
     PENDING.store(0, Ordering::Release);
+    INVOKED.store(0, Ordering::Release);
     INCOMING_GENERATION.store(0, Ordering::Release);
     BARRIER_ACTIVE.store(false, Ordering::Release);
     BARRIER_INSTALL.store(0, Ordering::Release);

@@ -57,6 +57,7 @@ pub fn account_timer_irq(from_user: bool) {
         crate::live::preempt::task_tick();
         let cpu = this_cpu();
         crate::rcu::qs::tick(cpu, from_user, crate::preempt::preempt_count());
+        crate::rcu::invoke::clock_irq();
         let idle = crate::live::runqueue::global().is_none_or(|rq| rq.curr_is_idle());
         let bucket = if from_user { &USER } else if idle { &IDLE } else { &SYS };
         bucket[cpu].fetch_add(1, Ordering::Relaxed);

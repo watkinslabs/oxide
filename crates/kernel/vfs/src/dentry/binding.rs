@@ -98,7 +98,9 @@ impl Dentry {
         let old = unsafe { Arc::from_raw(old) };
         if let Some(f) = self.d_op.and_then(|o| o.d_iput) { f(self, old.clone()); }
         if held { dentry_iput(old.clone()); }
-        sync::call_rcu(Box::new(move || drop(old)));
+        // The last inode reference releases filesystem-private state that
+        // may block: drop it in a worker after the grace period.
+        sync::queue_rcu_work(Box::new(move || drop(old)));
         true
     }
 

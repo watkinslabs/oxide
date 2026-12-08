@@ -127,7 +127,9 @@ pub(crate) extern "C" fn kvfree(ptr: *mut u8) {
 
 pub(crate) extern "C" fn kvfree_call_rcu(_head: *mut c_void, ptr: *mut c_void) {
     let addr = ptr as usize;
-    sync::call_rcu(Box::new(move || {
+    // vfree unmaps and shoots down TLBs, which may block: free in a worker
+    // after the grace period, as the batched kvfree_rcu path does.
+    sync::queue_rcu_work(Box::new(move || {
         let ptr = addr as *mut u8;
         if !vmalloc_backend::free(ptr) {
             // SAFETY: kvfree_call_rcu retains the same allocator-pointer contract until this callback frees ptr.

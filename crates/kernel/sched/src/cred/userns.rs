@@ -47,6 +47,20 @@ pub(crate) fn to_ns(cur: &Task, kind: IdMapKind, host_id: u32) -> u32 {
     user_namespace::resolve_to_ns(&owner, kind, host_id).unwrap_or(kind.overflow().value())
 }
 
+/// Translate the old filesystem id out and the requested id in through one
+/// immutable credential namespace snapshot. # C: O(extents)
+pub(crate) fn fsid_pair(cur: &Task, kind: IdMapKind, host_id: u32, ns_id: u32)
+    -> (u32, Option<u32>)
+{
+    let guard = sync::rcu_read_lock();
+    let owner = cur.security.creds.user_namespace_rcu(&guard);
+    let reported = user_namespace::resolve_to_ns(owner, kind, host_id)
+        .unwrap_or(kind.overflow().value());
+    let requested = user_namespace::resolve_to_host(owner, kind, ns_id)
+        .unwrap_or(None);
+    (reported, requested)
+}
+
 /// Linux `make_kuid(ns, 0)` — the internal id of the SUPERUSER inside this
 /// task's user namespace, which is what `cap_emulate_setxuid` compares the
 /// uid triple against. `None` when the namespace maps no id 0 at all, in

@@ -1,6 +1,6 @@
-//! Grace-period completion is independent of callback invocation: a sleeping
-//! callback, or one that itself waits for a grace period, must not hold every
-//! period behind it (single CPU, the effectively-UP default hooks).
+//! Grace-period completion is independent of callback invocation: a callback
+//! that overruns its batch must not hold every period behind it (single CPU,
+//! the effectively-UP default hooks).
 
 use super::*;
 use std::sync::mpsc;
@@ -37,16 +37,6 @@ fn sleeping_callback_does_not_hold_the_next_grace_period() {
     waiter.join().unwrap();
     assert!(completed, "synchronize_rcu waited behind a sleeping callback");
     assert!(GP_SEQ.load(Ordering::Acquire) >= seq0 + 2);
-}
-
-#[test]
-fn callback_that_waits_for_a_grace_period_completes() {
-    let _g = guard();
-    let (done_tx, done_rx) = mpsc::channel();
-    call_rcu(Box::new(move || { synchronize_rcu(); done_tx.send(()).unwrap(); }));
-    let inv = invoker(1);
-    assert!(done_rx.recv_timeout(LIMIT).is_ok(), "nested synchronize_rcu deadlocked its own invoker");
-    inv.join().unwrap();
 }
 
 #[test]

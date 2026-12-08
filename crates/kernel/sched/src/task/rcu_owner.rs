@@ -67,7 +67,10 @@ impl<T: Send + Sync + 'static, C: LockClass> RcuOwner<T, C> {
         // later writer can receive the same pointer, and readers are protected
         // by the grace period.
         let retired = unsafe { Box::from_raw(prev) };
-        sync::call_rcu(Box::new(move || drop(retired)));
+        // A displaced value may hold the last reference to a path, mount
+        // namespace or user namespace whose release blocks; RCU callbacks may
+        // not, so the drop runs in a worker after the grace period.
+        sync::queue_rcu_work(Box::new(move || drop(retired)));
         Ok(result)
     }
 

@@ -110,7 +110,9 @@ impl DentryHashTable {
                     unsafe { (*prev).next.store(next, core::sync::atomic::Ordering::Release); }
                 }
                 let addr = node as usize;
-                sync::call_rcu(Box::new(move || {
+                // The node owns a dentry reference; a final dput evicts the
+                // inode and may block, so the free runs in a worker.
+                sync::queue_rcu_work(Box::new(move || {
                     // SAFETY: the node was unlinked before this callback was
                     // queued, and the grace period protects all readers.
                     unsafe { drop(Box::from_raw(addr as *mut HashNode)); }

@@ -220,11 +220,12 @@ fn call_rcu_callback_runs_after_grace_period() {
     let (r2, n2) = (ran.clone(), n.clone());
     crate::call_rcu(Box::new(move || { r2.store(true, Ordering::Release); n2.fetch_add(1, Ordering::AcqRel); }));
 
-    crate::rcu_process_callbacks();
+    let pass = || { let _ = sync::rcu_core(&sync::rcu_batch::Unthrottled); };
+    pass();
     assert!(!ran.load(Ordering::Acquire), "callback ran before any quiescent state");
     for _ in 0..6 {
         crate::rcu_note_qs();
-        crate::rcu_process_callbacks();
+        pass();
     }
     assert!(ran.load(Ordering::Acquire), "callback runs after a grace period");
     assert_eq!(n.load(Ordering::Acquire), 1, "callback ran exactly once (no leak / no double-run)");

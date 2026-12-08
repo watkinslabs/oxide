@@ -140,7 +140,7 @@ pub fn queue_work(func: WorkFn, arg: usize) -> bool {
 /// The caller provides exclusive hosted worker control of a valid CPU pool
 /// and a sleepable context with interrupts enabled and no locks held.
 /// # C: O(staged work × CPUs + queued work) plus callback costs
-#[cfg(feature = "hosted")]
+#[cfg(any(test, feature = "hosted"))]
 pub unsafe fn drain_hosted(cpu: usize) {
     super::incoming::install();
     // SAFETY: hosted worker control includes the lock-free process handoff
