@@ -98,33 +98,71 @@ pub fn post_group_signal(target: &alloc::sync::Arc<crate::Task>, sig: u32,
 /// rather than rousing a thread that could not take it.
 ///
 /// `leader_tid` is the group's INTERNAL leader tid (`Task::tgid`), which is how
-/// the registry keys threads. The mask rule itself lives ungated in
-/// `thread_group::shared_signal::wants_signal` so it is hosted-tested; only the
-/// registry walk is here.
+/// the registry keys threads. The rules live ungated in
+/// `thread_group::shared_signal` (`wants_signal`, `wants_signal_state`) and
+/// `sigsend::group_fatal`; only the registry walk is here.
 /// # C: O(N_threads)
 pub fn complete_signal(leader_tid: u32, sig: u32) -> bool {
-    use crate::thread_group::shared_signal::wants_signal;
-    let Some(bit) = crate::signum::bit_for(sig) else { return false };
-    let unblockable = crate::signum::is_unblockable(sig);
-    let wake = |t: &alloc::sync::Arc<crate::Task>| {
-        if !wants_signal(t.sigmask.load(Ordering::Acquire), bit, unblockable) { return false; }
-        // `signal_wake_up(t, sig == SIGKILL)` — see `send::publish`. A STOPPED
-        // task is only resumed by the kill; every other signal waits for the
-        // SIGCONT (or, for a tracee, for the tracer) that ends the stop.
-        if sig == Signum::Sigkill as u32 {
-            super::registry::wake_if_stopped(t, crate::jobctl::WakeKind::Kill);
-        }
-        crate::exit_to_user::set(t, crate::exit_to_user::work::SIGPENDING);
-        signal_wake_up(t);
-        true
+    if crate::signum::bit_for(sig).is_none() { return false; }
+    let wants = |t: &alloc::sync::Arc<crate::Task>| wants_signal(t, sig);
+    let leader = crate::registry::lookup(leader_tid);
+    let target = match leader.as_ref().filter(|l| wants(l)) {
+        Some(l) => Some(l.clone()),
+        None => crate::registry::thread_entries(leader_tid).into_iter()
+            .filter(|(_vtid, tid)| *tid != leader_tid)
+            .filter_map(|(_vtid, tid)| crate::registry::lookup(tid))
+            .find(|t| wants(t)),
     };
-    if let Some(l) = crate::registry::lookup(leader_tid) { if wake(&l) { return true; } }
-    for (_vtid, tid) in crate::registry::thread_entries(leader_tid) {
-        if tid == leader_tid { continue; }
-        if let Some(t) = crate::registry::lookup(tid) { if wake(&t) { return true; } }
+    let Some(t) = target else { return false };
+    if start_fatal_group_exit(leader.as_ref().unwrap_or(&t), sig) { return true; }
+    // `signal_wake_up(t, sig == SIGKILL)` — see `send::publish`. A STOPPED
+    // task is only resumed by the kill; every other signal waits for the
+    // SIGCONT (or, for a tracee, for the tracer) that ends the stop.
+    if sig == Signum::Sigkill as u32 {
+        super::registry::wake_if_stopped(&t, crate::jobctl::WakeKind::Kill);
     }
-    false
+    crate::exit_to_user::set(&t, crate::exit_to_user::work::SIGPENDING);
+    signal_wake_up(&t);
+    true
 }
+
+/// Linux `wants_signal(sig, t)`: `t` can take `sig` now — not blocked, not
+/// exiting, and not stopped or traced unless `sig` is SIGKILL.
+/// # C: O(1)
+pub(crate) fn wants_signal(t: &crate::Task, sig: u32) -> bool {
+    use crate::thread_group::shared_signal::{wants_signal, wants_signal_state};
+    let Some(bit) = crate::signum::bit_for(sig) else { return false };
+    wants_signal(t.sigmask.load(Ordering::Acquire), bit, crate::signum::is_unblockable(sig))
+        && wants_signal_state(sig == Signum::Sigkill as u32, t.state() == crate::TaskState::Stopped,
+                              t.exiting.load(Ordering::Acquire))
+}
+
+/// Linux `complete_signal`'s group-fatal arm, once a thread that can take
+/// `sig` was found: a send whose delivery would kill the group (decided by the
+/// ungated `sigsend::group_fatal`) latches the group exit with `sig`'s status
+/// and posts SIGKILL to every thread now. Without it a killable wait —
+/// `fatal_signal_pending` — slept through a handler-less SIGTERM until a
+/// later SIGKILL. `p` is the task the sender named (the leader for a
+/// process-directed send); the disposition is the group's. `true` = the group
+/// is going down and every thread has been woken.
+/// # C: O(N_threads)
+pub(crate) fn start_fatal_group_exit(p: &alloc::sync::Arc<crate::Task>, sig: u32) -> bool {
+    let handler = p.sigactions_ref().get(sig).handler;
+    let ptraced = p.traced_by.load(Ordering::Acquire) != 0;
+    if !crate::sigsend::group_fatal(handler, sig, ptraced, signal_unkillable(p)) { return false; }
+    // `signal->flags = SIGNAL_GROUP_EXIT; group_exit_code = sig;
+    // group_stop_count = 0`: every thread reports `sig`, not the SIGKILL that
+    // carries it out, and no group stop survives the exit.
+    let _ = p.thread_group.group_exit(crate::signum::killed_status(sig));
+    p.thread_group.end_group_stop();
+    zap_thread_group(p.tgid.load(Ordering::Acquire));
+    true
+}
+
+/// Linux `signal->flags & SIGNAL_UNKILLABLE`: the init of a pid namespace
+/// (global init included) never dies of a SIG_DFL signal other than SIGKILL.
+/// # C: O(1)
+fn signal_unkillable(p: &crate::Task) -> bool { super::zombies::is_namespace_init(p) }
 
 /// Linux `signalfd_notify(t, sig)`: a signal that no thread can take by
 /// HANDLER is still an event for the process' `signalfd` / `sigwaitinfo` /

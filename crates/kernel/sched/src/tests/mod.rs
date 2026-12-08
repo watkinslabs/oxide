@@ -76,6 +76,7 @@ mod rlimit_prio;
 mod selinux_label;
 mod session;
 mod send_signal;
+mod fatal_promotion;
 mod ptrace_attach;
 mod sigpending;
 mod signals;
