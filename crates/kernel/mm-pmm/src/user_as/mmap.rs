@@ -53,7 +53,7 @@ pub fn glue_mmap(
 /// Canonical fd-backed mmap entry. `vm_file` is Linux's VMA-level open-file
 /// owner and remains present regardless of whether pages come from a file
 /// fault backend, kernel page array, or PFN range.
-/// # C: VMA placement plus fixed-range unmap when replacing and up to one fault per page when populating.
+/// # C: VMA placement, in-transaction leaf teardown of a MAP_FIXED overlap, and up to one fault per page when populating.
 #[allow(clippy::too_many_arguments)]
 pub fn glue_mmap_with_file(
     addr: u64,
@@ -96,23 +96,17 @@ pub fn glue_mmap_with_file(
     // stray fault in a hole below one silently extended the stack over the
     // hole instead of SIGSEGV-ing. Only an explicit MAP_GROWSDOWN grows.
     let want_grows_down = flags & MAP_GROWSDOWN != 0;
-    // MAP_FIXED is destructive per 11§6: tear down the overlap
-    // (PTEs + frames + TLB) via glue_munmap, then insert exactly through the
-    // canonical VMM placement mode.
+    // MAP_FIXED is destructive per 11§6. The VMM `Fixed` placement tears the
+    // overlap down (leaves, frames, TLB) and inserts the new VMA in ONE mmap
+    // write transaction; a separate munmap first would let a concurrent mmap
+    // be handed the range and then be silently replaced.
     let mdwe_admission = if want_fixed && !want_no_replace {
         Some(mdwe_admit_current(requested_prot)?)
     } else {
         None
     };
-    if want_fixed && !want_no_replace {
-        // mseal(2): glue_munmap answers -EPERM for a sealed range. Discarding
-        // it left the sealed VMAs mapped but let the placement below replace
-        // them anyway; propagate so MAP_FIXED over a sealed range fails.
-        let rv = glue_munmap(addr, len_aligned as u64);
-        if rv < 0 { return Err(rv); }
-    }
-    // MAP_FIXED is not an advisory hint: after clearing the destination
-    // range above, the VMM must either place the VMA exactly there or fail.
+    // MAP_FIXED is not an advisory hint: the VMM must either place the VMA
+    // exactly there (replacing any overlap; a sealed overlap is EPERM) or fail.
     // Falling back to another hole corrupts ELF loader layout because ld.so
     // computes later segment addresses relative to the requested base.
     let placement = match (want_no_replace, want_fixed, hint) {
@@ -152,10 +146,14 @@ pub fn glue_mmap_with_file(
         if let Err(e) = e { return Err(-(e.as_i32() as i64)); }
     }
     // Linux `__mmap_region` -> `may_expand_vm`: RLIMIT_AS bounds the mm's TOTAL
-    // mapped size. Run after the MAP_FIXED teardown above, so what is charged
-    // is the NET growth (`map->pglen - vms->nr_pages`) and re-mapping a range
-    // over itself is free.
-    admit_current_as_growth(len_aligned as u64)?;
+    // mapped size and charges the NET growth (`map->pglen - vms->nr_pages`):
+    // the bytes a MAP_FIXED replacement takes over are not new, so re-mapping
+    // a range over itself is free.
+    let replaced = match (want_fixed && !want_no_replace, hint) {
+        (true, Some(start)) => current_mapped_bytes_in(start, len_aligned as u64),
+        _ => 0,
+    };
+    admit_current_as_growth(len_aligned as u64 - replaced)?;
     let vma_backing = match (kframe, kpages, phys_range, backing) {
         // The two kernel-backed forms are mutually exclusive ownership
         // contracts: one VMA cannot carry both a single frame and a page run.
@@ -237,6 +235,16 @@ pub fn glue_mmap_with_file(
         Err(vmm::MmapError::Vmm(vmm::Error::Perm)) => Err(-(Errno::Eperm.as_i32() as i64)),
         Err(vmm::MmapError::Vmm(_)) => Err(-(Errno::Enomem.as_i32() as i64)),
     }
+}
+
+/// Bytes of `[start, start+len)` the running task's mm already maps.
+/// # C: O(log N + K)
+fn current_mapped_bytes_in(start: UserVirtAddr, len: u64) -> u64 {
+    if let Some(cur) = sched::live::current() {
+        // SAFETY: syscall runs against the current task's stable mm slot.
+        if let Some(mm) = unsafe { cur.mm_ref() } { return mm.mapped_bytes_in(start, len); }
+    }
+    with(|as_| as_.mapped_bytes_in(start, len)).unwrap_or(0)
 }
 
 /// Populate the current task's user page tables over `[start,start+len)`.

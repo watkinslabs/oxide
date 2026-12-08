@@ -46,6 +46,7 @@ pub(super) fn current_cpu_idx() -> usize {
 pub unsafe fn init(hhdm_offset: u64) {
     vmm::install_mprotect_backend(&super::mprotect::BACKEND);
     vmm::set_truncate_unmap_hook(super::unmap_truncated_file_range);
+    vmm::install_unmap_leaves_hook(super::zap_vma_leaves);
     if !GLOBAL_AS_PTR.load(Ordering::Acquire).is_null() {
         return;
     }

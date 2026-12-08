@@ -93,9 +93,8 @@ pub fn sys_mremap(args: &SyscallArgs) -> i64 {
     let new_ua = if implies_new_addr || new_addr != 0 { UserVirtAddr::new(new_addr) } else { None };
     let dontunmap = (flags & MREMAP_DONTUNMAP) != 0;
     // MREMAP_FIXED discards any existing mapping at the destination (Linux
-    // semantic). AddressSpace::mmap(fixed) only clears the VMA side — the
-    // PTEs must be torn down here or the new mapping silently aliases the
-    // old frames (present leaves never fault).
+    // semantic): the VMM `Fixed` placement clears its leaves and VMAs inside
+    // the same mremap write transaction that inserts the moved VMA.
     if (flags & MREMAP_FIXED) != 0 {
         let Some(new_fixed) = new_ua else { return einval };
         if mm.range_sealed(new_fixed, new_size) { return -(Errno::Eperm.as_i32() as i64); }

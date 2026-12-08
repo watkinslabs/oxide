@@ -33,12 +33,14 @@ impl AddressSpace {
         // Displaced or unwound members outlive the write guard: their final
         // file release can enter filesystem I/O.
         let mut retired = crate::tree::RetiredVmas::new();
+        // Members are placed no-replace: nothing is unmapped, nothing announced.
+        let mut notices = super::UnmapNotices::new();
         let mut tree = self.vmas.write();
         let (base, replace_end) = self.place(&tree, placement, len as u64, align)?;
         if replace_end.is_some() { return Err(Error::Inval.into()); }
         for piece in pieces {
             let at = UserVirtAddr::new(base.as_u64() + piece.off as u64).ok_or(Error::Inval)?;
-            let placed = self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, MmapPlacement::FixedNoReplace(at),
+            let placed = self.mmap_with_may_at_inner_locked(&mut tree, &mut retired, &mut notices, MmapPlacement::FixedNoReplace(at),
                 piece.len, piece.prot, may_prot, flags, &piece.backing, vm_file.as_ref(), MdweMode::Check, None, Origin::At(base));
             if let Err(error) = placed {
                 self.detach_vma_range(&mut tree, base, at.as_u64(), &mut retired);

@@ -16,6 +16,8 @@ mod nt_placeholder;
 pub(crate) use nt_placeholder::free_placeholder_exact;
 mod zap;
 pub use mprotect::{install_mprotect_backend, MprotectBackend, MprotectGrow, MprotectStep};
+pub use zap::{install_unmap_leaves_hook, UnmapLeavesHook};
+pub(crate) use zap::{complete_unmap_notices, UnmapNotices};
 pub use nt_region::NtRegion;
 
 impl AddressSpace {
