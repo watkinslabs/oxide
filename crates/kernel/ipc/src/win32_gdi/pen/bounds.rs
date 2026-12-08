@@ -1,11 +1,7 @@
 //! Drawing bounds a line run adds: each vertex widened by the pen's reach.
 use super::{PenLog, PS_GEOMETRIC, PS_TYPE_MASK};
+use super::ext::{PS_ENDCAP_MASK, PS_ENDCAP_SQUARE, PS_JOIN_MASK, PS_JOIN_MITER};
 use crate::win32_gdi::{Rect, empty_bounds, add_bounds_rect};
-
-const PS_ENDCAP_MASK: u32 = 0x0f00;
-const PS_ENDCAP_SQUARE: u32 = 0x0100;
-const PS_JOIN_MASK: u32 = 0xf000;
-const PS_JOIN_MITER: u32 = 0x2000;
 
 /// Device width a pen strokes with: zero means one pixel, a null pen none.
 /// # C: O(1)
