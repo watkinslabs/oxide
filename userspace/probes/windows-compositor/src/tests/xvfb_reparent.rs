@@ -42,3 +42,19 @@ fn combo_list_reparents_on_the_wire_and_keeps_its_drawable(){
     assert!(backend.handle_command(BridgeCommand::Reparent{hwnd:2,parent:0,rect}).is_err(),"native rejection cannot be acknowledged");
     unsafe{ffi::xcb_disconnect(conn);}
 }
+
+/// A WS_CHILD window created under the desktop window (an embedded browser's
+/// hidden container) travels with parent 0 and is a top level on the root,
+/// unmanaged; a WS_CHILD naming a window it does not know is refused.
+#[test]
+fn a_child_styled_window_of_the_desktop_is_a_top_level(){
+    let server=xvfb();let mut backend=Backend::connect(Some(&server.display)).unwrap();
+    let (conn,root)=unsafe{connect(&server.display)};
+    let rect=Rect{left:0,top:0,right:100,bottom:100};
+    let style=crate::styles::WS_CHILD|0x0400_0000|0x0200_0000;
+    backend.handle_command(BridgeCommand::Create{hwnd:7,parent:0,style,ex_style:0,title:vec![],rect}).unwrap();
+    let xid=backend.xid_for(7).unwrap();
+    assert!(unsafe{child_order(conn,root)}.contains(&xid));
+    assert!(unsafe{crate::xvfb_harness::override_redirect(conn,xid)},"a child-styled top level is not managed");
+    assert!(backend.handle_command(BridgeCommand::Create{hwnd:8,parent:99,style,ex_style:0,title:vec![],rect}).is_err());
+}
