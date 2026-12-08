@@ -258,9 +258,9 @@ fn current_task() -> Option<Arc<Task>> {
 /// Every live task in `cgid`'s subtree.
 /// # C: O(subtree)
 fn subtree_tasks(cgid: u64) -> Vec<Arc<Task>> {
-    let namespace = namespace_identity::initial(namespace_identity::NamespaceKind::Pid);
+    // The tree keys members by internal tid, which only the tid index resolves.
     cgroup::subtree_pids(cgid).into_iter()
-        .filter_map(|pid| crate::registry::lookup_in_namespace(&namespace, pid as u32))
+        .filter_map(|tid| crate::registry::lookup(tid as u32))
         .collect()
 }
 
