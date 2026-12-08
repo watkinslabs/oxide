@@ -41,7 +41,8 @@ pub fn with_spare<T>(
     })
 }
 
-fn with_allocator<T>(
+/// [`with_spare`] over explicit allocate/free hooks. # C: O(walk depth × allocation cost)
+pub(crate) fn with_allocator<T>(
     mut attempt: impl FnMut(&mut Option<u64>) -> Result<T, WalkErr>,
     mut alloc: impl FnMut() -> Option<u64>, mut free: impl FnMut(u64),
 ) -> Result<T, WalkErr> {

@@ -106,10 +106,6 @@ impl MmuOps for ArmMmu {
     /// # C: O(walk depth) = O(4)
     /// # Ctx: pre-init or under PT lock.
     unsafe fn map(va: Va, pa: Pa, flags: PageFlags, size: PageSize) -> Option<Pa> {
-        // Mapping can be reached from hard-IRQ-adjacent paths.  Mask local
-        // IRQs while holding the shared TTBR1 writer lock so this CPU cannot
-        // recursively enter a page-table walk from an interrupt.
-        let _pt = KERNEL_PT_WRITE.lock_irqsave::<crate::ArmIrqGate>();
         let hhdm = HHDM_OFFSET.load(Ordering::Acquire);
         kassert!(hhdm != 0, "MmuOps::map called before set_hhdm_offset");
         let (leaf_level, page_bytes, leaf) = match size {
@@ -119,34 +115,23 @@ impl MmuOps for ArmMmu {
         };
         kassert!(va.0 % page_bytes == 0, "MmuOps::map va not aligned to page size");
         kassert!(pa.0 % page_bytes == 0, "MmuOps::map pa not aligned to page size");
-        // SAFETY: caller asserts MmuOps::map preconditions; HHDM
-        // covers page-table memory; frame allocator returns kernel-
-        // owned frames; the leaf packer encodes a leaf bit pattern
-        // appropriate to `size`.
-        let r = unsafe {
-            pt_walker::map_at_level::<PtWalkerArm, _>(va.0, leaf_level, leaf, hhdm,
-                || alloc_frame(PtWalkerArm::read_pt_base(va.0)))
-        };
+        // SAFETY: privileged read of the active root selected for `va`.
+        let root = unsafe { PtWalkerArm::read_pt_base(va.0) };
+        // Linux kernel-table population: the spare is allocated outside the
+        // lock; the walk rechecks and publishes under it.
+        let r = hal::table_frames::with_spare(root, |spare| {
+            // Mapping can be reached from hard-IRQ-adjacent paths.  Mask local
+            // IRQs while holding the shared TTBR1 writer lock so this CPU cannot
+            // recursively enter a page-table walk from an interrupt.
+            let _pt = KERNEL_PT_WRITE.lock_irqsave::<crate::ArmIrqGate>();
+            // SAFETY: caller asserts MmuOps::map preconditions; HHDM covers
+            // page-table memory; table population is serialized by KERNEL_PT_WRITE.
+            unsafe { pt_walker::install_leaf_with_spare::<PtWalkerArm>(root, va.0, leaf_level, leaf, hhdm, spare) }
+        });
+        // A different present frame displaced at `va` is returned so the mm
+        // layer can `dec_ref` it.
         let displaced = match r {
-            // Empty slot, or same-pa permission rewrite (fork W-strip / shmem
-            // RO→RW): no frame displaced.
-            Ok(()) => None,
-            // F157-A1: a DIFFERENT present frame occupies the slot. Tear it
-            // down, capture its PA for the mm layer to `dec_ref`, reinstall.
-            // Mirrors x86; the old silent-replace leaked the displaced frame.
-            Err(pt_walker::WalkErr::AlreadyMapped) => {
-                // SAFETY: same-VA unmap-then-map; PT lock per outer caller.
-                let old = unsafe { pt_walker::unmap_at_va::<PtWalkerArm>(va.0, hhdm) };
-                // SAFETY: re-install over the now-empty slot; preconditions as above.
-                let r2 = unsafe {
-                    pt_walker::map_at_level::<PtWalkerArm, _>(
-                        va.0, leaf_level, leaf, hhdm,
-                        || alloc_frame(PtWalkerArm::read_pt_base(va.0)),
-                    )
-                };
-                kassert!(r2.is_ok(), "MmuOps::map remap-after-unmap failed");
-                old.map(|(old_leaf, _lvl)| Pa(old_leaf & PtWalkerArm::PHYS_MASK))
-            }
+            Ok(old) => old.map(|raw| Pa(raw & PtWalkerArm::PHYS_MASK)),
             Err(_) => {
                 kassert!(false, "MmuOps::map walker failure");
                 None

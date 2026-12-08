@@ -7,12 +7,6 @@ use super::*;
 const TEST_LEAF_PA: u64 = 0x4000;
 const TEST_BLOCK_PA: u64 = 2 << 20;
 
-#[test]
-fn map_err_distinct() {
-    assert_ne!(MapErr::AllocFailed, MapErr::HitBlockDescriptor);
-    assert_ne!(MapErr::HitBlockDescriptor, MapErr::AlreadyMapped);
-}
-
 /// A bottom-level child must be spelled as a page, not as a block: the same
 /// descriptor bit means "block" above the bottom level and "page" at it, so
 /// a verbatim copy produces a descriptor the walker treats as invalid.
