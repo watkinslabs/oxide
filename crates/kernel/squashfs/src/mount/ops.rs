@@ -77,7 +77,7 @@ impl InodeOps for SquashOps {
 impl FileOps for SquashOps {
     fn read(&self, inode: &Inode, off: u64, buf: &mut [u8]) -> KResult<usize> {
         let n = SquashOps::node(inode)?;
-        n.fs.volume().read_file(&n.node, off, buf).map_err(errno_to_vfs)
+        n.fs.read_cached(&n.node, off, buf).map_err(errno_to_vfs)
     }
 
     /// The two names a listing does not store are emitted first, which is why

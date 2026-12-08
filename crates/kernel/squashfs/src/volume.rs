@@ -42,17 +42,15 @@ pub use meta::Cursor;
 /// entry cannot exist and eviction order buys nothing.
 const META_CACHE_BLOCKS: usize = 64;
 
-/// How many bytes of decompressed DATA blocks one volume keeps.
+/// How many bytes of decompressed FRAGMENT blocks one volume keeps.
 ///
-/// A page fault fills 4 KiB, and without this every one of them decompresses
-/// the whole block containing it — thirty-two codec runs per block at the
-/// tool's default block size, and two hundred and fifty-six at the format's
-/// maximum. A boot reads the same few blocks of the same few libraries over
-/// and over, so a small cache removes nearly all of that work.
+/// A fragment block packs many files' tails, so reading the tails of a
+/// directory's small files decompresses the same block once per file without
+/// this. Whole data blocks are not kept here: a mounted file's page cache
+/// holds every page of each block it decompresses.
 ///
-/// Cleared wholesale when it fills, for the reason the metadata cache is: a
-/// mounted image never changes, so no entry can be stale and eviction order
-/// buys nothing over the cost of tracking it.
+/// Cleared wholesale when it fills: a mounted image never changes, so no entry
+/// can be stale and eviction order buys nothing over the cost of tracking it.
 const DATA_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// A mounted squashfs volume.
@@ -74,7 +72,7 @@ pub struct Volume<S: SectorSource> {
     /// How many xattr identifiers the table describes.
     xattr_ids: u32,
     cache: sync::Spinlock<BTreeMap<u64, (Vec<u8>, u64)>, sync::TaskList>,
-    /// Decompressed data and fragment blocks, keyed by the medium address the
+    /// Decompressed fragment blocks, keyed by the medium address the
     /// block was read from — unique per block in an immutable image — with the
     /// running byte total the clear threshold is measured against.
     data_cache: sync::Spinlock<(BTreeMap<u64, alloc::sync::Arc<Vec<u8>>>, usize), sync::TaskList>,
@@ -162,12 +160,12 @@ impl<S: SectorSource> Volume<S> {
     pub fn has_xattrs(&self) -> bool { self.xattr_ids != 0 }
 
     /// # C: O(1)
-    /// A decompressed data block already read from `at`. # C: O(log N)
+    /// A decompressed fragment block already read from `at`. # C: O(log N)
     pub(super) fn data_cache_get(&self, at: u64) -> Option<alloc::sync::Arc<Vec<u8>>> {
         self.data_cache.lock().0.get(&at).cloned()
     }
 
-    /// Keep a decompressed data block read from `at`. # C: O(log N)
+    /// Keep a decompressed fragment block read from `at`. # C: O(log N)
     pub(super) fn data_cache_put(&self, at: u64, bytes: &alloc::sync::Arc<Vec<u8>>) {
         let mut g = self.data_cache.lock();
         if g.1 >= DATA_CACHE_BYTES { g.0.clear(); g.1 = 0; }

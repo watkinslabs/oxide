@@ -13,7 +13,7 @@ use vfs::{mk_mode, FileOps, FileType, InodeBuilder, InodeOps, KResult};
 use crate::uapi::itype;
 use crate::volume::{Inode, Kind};
 
-use super::{errno_to_vfs, ops::SquashOps, SquashFs};
+use super::{errno_to_vfs, ops::SquashOps, pages::SquashMapping, SquashFs};
 
 /// One inode of a mounted image.
 pub struct SquashNode {
@@ -80,6 +80,9 @@ pub(crate) fn build(fs: &Arc<SquashFs>, node: Inode) -> KResult<vfs::InodeHold> 
         .times(t, t, t);
     if let Kind::Symlink { target } = &node.kind {
         builder = builder.link(target.clone().into_boxed_slice());
+    }
+    if matches!(node.kind, Kind::Reg { .. }) {
+        builder = builder.mapping(Arc::new(SquashMapping { fs: Arc::clone(fs), node: node.clone() }));
     }
     builder = builder.private(Arc::new(SquashNode { fs: Arc::clone(fs), node }));
     Ok(vfs::InodeHold::adopt(builder.build()))
