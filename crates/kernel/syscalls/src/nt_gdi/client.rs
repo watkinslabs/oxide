@@ -7,6 +7,7 @@
 
 
 use syscall::nt_gdi_client as abi;
+use super::lifecycle::ClientGate;
 
 #[path = "client/memory.rs"]
 pub(super) mod memory;
@@ -122,13 +123,17 @@ impl ClientBinding {
 
     /// Publish a canonical DC.  Attributes are initialized before the handle
     /// entry becomes visible, matching Wine's lookup ordering.
-    pub fn publish_dc(&self, handle: u32, process_id: u16, width: i32, height: i32,
+    ///
+    /// Every entry publish and clear takes `&ClientGate`: the process gate
+    /// serialises them, so a clear's read-check-zero never interleaves with a
+    /// publish into the same reused slot.
+    pub fn publish_dc(&self, gate: &ClientGate, handle: u32, process_id: u16, width: i32, height: i32,
         text: abi::DcText) -> Result<(), ClientError> {
         self.validate_current()?;
-        self.publish_dc_unchecked(handle, process_id, width, height, text)
+        self.publish_dc_unchecked(gate, handle, process_id, width, height, text)
     }
 
-    pub(crate) fn publish_dc_unchecked(&self, handle: u32, process_id: u16, width: i32, height: i32,
+    pub(crate) fn publish_dc_unchecked(&self, _gate: &ClientGate, handle: u32, process_id: u16, width: i32, height: i32,
         text: abi::DcText) -> Result<(), ClientError> {
         let attr = abi::encode_dc_attr(handle, width, height, text).map_err(|_| ClientError::Codec)?;
         let attr_address = self.dc_attr_address(handle)?;
@@ -147,10 +152,10 @@ impl ClientBinding {
     /// Publish a canonical owner snapshot when a DC is created or rebound.
     /// Font identity remains in the canonical owner; only shared DC text
     /// attributes cross this projection boundary.
-    pub fn publish_dc_state(&self, handle: u32, process_id: u16,
+    pub fn publish_dc_state(&self, gate: &ClientGate, handle: u32, process_id: u16,
         state: ipc::win32_gdi::TextState) -> Result<(), ClientError> {
         let attrs = state.attributes;
-        self.publish_dc(handle, process_id, state.width, state.height, abi::DcText {
+        self.publish_dc(gate, handle, process_id, state.width, state.height, abi::DcText {
             foreground: attrs.foreground, background: attrs.background,
             alignment: attrs.alignment, background_mode: attrs.background_mode,
             current_position: attrs.current_position,
@@ -159,12 +164,12 @@ impl ClientBinding {
 
     /// Publish a non-DC canonical handle.  No native/private object pointer
     /// is projected; the owner supplies only the canonical handle identity.
-    pub fn publish_handle(&self, handle: u32, process_id: u16) -> Result<(), ClientError> {
+    pub fn publish_handle(&self, gate: &ClientGate, handle: u32, process_id: u16) -> Result<(), ClientError> {
         self.validate_current()?;
-        self.publish_handle_unchecked(handle, process_id)
+        self.publish_handle_unchecked(gate, handle, process_id)
     }
 
-    pub(crate) fn publish_handle_unchecked(&self, handle: u32, process_id: u16) -> Result<(), ClientError> {
+    pub(crate) fn publish_handle_unchecked(&self, _gate: &ClientGate, handle: u32, process_id: u16) -> Result<(), ClientError> {
         let entry = abi::HandleEntry::for_handle(handle, process_id, 0)
             .map_err(|_| ClientError::Codec)?.encode().map_err(|_| ClientError::Codec)?;
         let address = abi::entry_address(self.table_base, handle & 0xffff)
@@ -176,13 +181,13 @@ impl ClientBinding {
     /// have no native pointer payload; the shared codec preserves their stock
     /// bit from the canonical handle.
     #[allow(dead_code)] // KI-0709
-    pub fn publish_stock(&self, handle: u32, process_id: u16) -> Result<(), ClientError> {
-        self.publish_handle(handle, process_id)
+    pub fn publish_stock(&self, gate: &ClientGate, handle: u32, process_id: u16) -> Result<(), ClientError> {
+        self.publish_handle(gate, handle, process_id)
     }
 
     #[allow(dead_code)] // KI-0709
-    pub(crate) fn publish_stock_unchecked(&self, handle: u32, process_id: u16) -> Result<(), ClientError> {
-        self.publish_handle_unchecked(handle, process_id)
+    pub(crate) fn publish_stock_unchecked(&self, gate: &ClientGate, handle: u32, process_id: u16) -> Result<(), ClientError> {
+        self.publish_handle_unchecked(gate, handle, process_id)
     }
 
     pub(crate) fn claim_peb(&self) -> Result<(), ClientError> {
@@ -194,7 +199,9 @@ impl ClientBinding {
     }
 
     /// Clear a projection after the canonical owner has deleted the object.
-    pub fn delete_handle(&self, handle: u32) -> Result<(), ClientError> {
+    /// The entry is cleared only while it still names `handle`; the gate keeps
+    /// that check and the clear one step against any publish.
+    pub fn delete_handle(&self, _gate: &ClientGate, handle: u32) -> Result<(), ClientError> {
         self.validate_current()?;
         let entry_address = abi::entry_address(self.table_base, handle & 0xffff)
             .map_err(|_| ClientError::InvalidBinding)?;

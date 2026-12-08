@@ -25,7 +25,7 @@ pub(crate) fn create_rect_region_for_current(rect: Rect) -> Result<u32,u64> {
 }
 
 pub(super) fn create_with(operation: impl FnOnce(&mut ipc::win32_gdi::GdiManager) -> Result<u32,ipc::win32_gdi::GdiError>) -> Result<u32,u64> {
-    let _gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
+    let gate = lifecycle::ClientGate::acquire_current().map_err(|_| STATUS_INVALID_HANDLE)?;
     let current = sched::live::current().ok_or(STATUS_INVALID_HANDLE)?;
     let group = Arc::clone(&current.thread_group);
     let bound = {
@@ -41,7 +41,7 @@ pub(super) fn create_with(operation: impl FnOnce(&mut ipc::win32_gdi::GdiManager
         (entries[index].client,handle)
     };
     if let (Some(binding),Some(pid)) = (binding,pid) {
-        lifecycle::publish_or_rollback(binding,handle, || binding.publish_handle(handle,pid), || {
+        lifecycle::publish_or_rollback(&gate,binding,handle, || binding.publish_handle(&gate,handle,pid), || {
             let mut entries = GDI.lock();
             let index = lifecycle::entry_for_current(&mut entries,&group).map_err(|_| ipc::win32_gdi::GdiError::NoSuchObject)?;
             entries[index].state.delete_region(handle)

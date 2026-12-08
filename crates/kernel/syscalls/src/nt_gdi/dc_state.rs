@@ -44,33 +44,6 @@ pub(crate) fn with_dc_page<R>(dc: u32, operation: impl FnOnce(&mut GdiManager) -
     result
 }
 
-/// Publish a newly created object into the client handle table, rolling the
-/// creation back when the table refuses it. # C: O(processes + objects)
-pub(crate) fn publish_new(handle: u32, remove: impl Fn(&mut GdiManager) -> Result<(), GdiError>) -> Result<(), GdiError> {
-    let current = sched::live::current().ok_or(GdiError::NoSuchObject)?;
-    let group = Arc::clone(&current.thread_group);
-    let binding = { let mut entries = GDI.lock();
-        let index = lifecycle::entry_for_current(&mut entries, &group).map_err(|_| GdiError::NoSuchObject)?;
-        entries[index].client };
-    let Some(binding) = binding else { return Ok(()); };
-    let pid = client::current_process_id().map_err(|_| GdiError::NoSuchObject)?;
-    lifecycle::publish_or_rollback(binding, handle, || binding.publish_handle(handle, pid), || {
-        let mut entries = GDI.lock();
-        let index = lifecycle::entry_for_current(&mut entries, &group).map_err(|_| GdiError::NoSuchObject)?;
-        remove(&mut entries[index].state)
-    }).map_err(|_| GdiError::NoSuchObject)
-}
-
-/// Retire a handle from the client table after its object owner released it.
-/// # C: O(processes)
-pub(crate) fn retire(handle: u32) -> Result<(), GdiError> {
-    let current = sched::live::current().ok_or(GdiError::NoSuchObject)?;
-    let binding = { let entries = GDI.lock();
-        entries.iter().find(|entry| entry.group.ptr_eq(&Arc::downgrade(&current.thread_group)))
-            .and_then(|entry| entry.client) };
-    match binding { Some(binding) => binding.delete_handle(handle).map_err(|_| GdiError::NoSuchObject), None => Ok(()) }
-}
-
 /// The device geometry the mapping modes read, taken from the same capability
 /// table the device-capability ordinal answers from. # C: O(monitors)
 pub(crate) fn device_geometry() -> ipc::win32_gdi::DeviceGeometry {

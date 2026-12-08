@@ -3,31 +3,27 @@
 //! context each time the brush paints, so a later palette selection recolours
 //! the same brush.
 use alloc::vec::Vec;
-use super::{dib_stride, BitmapPattern, DibHeader, GdiError, GdiManager, Rgb};
+use super::{BitmapPattern, DibHeader, GdiError, GdiManager, Rgb};
 use super::super::brush::{LogBrush, BS_DIBPATTERN};
 use super::super::palette::PaletteEntry;
 
 impl BitmapPattern {
-    /// A palette-index pattern from one packed DIB's indices and bits, stored
-    /// top-down. Only an indexed depth carries a colour table. # C: O(bits)
+    /// A palette-index pattern from one packed DIB's indices and bits, kept in
+    /// the header's row order. Only an indexed depth carries a colour table.
+    /// # C: O(bits)
     pub fn from_pal_dib(header: &DibHeader, indices: &[u16], bits: &[u8]) -> Option<Self> {
         let bpp = u32::from(header.bit_count);
         if !super::pixels::is_indexed(bpp) || indices.is_empty() { return None; }
-        let stride = dib_stride(header.width, bpp)?;
-        let height = header.height.checked_abs()?;
-        let row = usize::try_from(stride).ok()?;
-        let len = row.checked_mul(height as usize)?;
+        let rows = header.rows()?;
+        let len = usize::try_from(rows.stride).ok()?.checked_mul(rows.height as usize)?;
         if bits.len() < len { return None; }
         let mut stored = Vec::new();
         stored.try_reserve_exact(len).ok()?;
-        for y in 0..height as usize {
-            let source = if header.top_down() { y } else { height as usize - 1 - y };
-            stored.extend_from_slice(&bits[source * row..source * row + row]);
-        }
+        stored.extend_from_slice(&bits[..len]);
         let mut pal = Vec::new();
         pal.try_reserve_exact(indices.len()).ok()?;
         pal.extend_from_slice(indices);
-        Some(Self { width: header.width, height, bpp, stride, bits: stored, table: Vec::new(), pal })
+        Some(Self { width: header.width, height: rows.height, bpp, rows, bits: stored, table: Vec::new(), masks: [0; 3], pal })
     }
 
     /// The pattern with its colour table taken from `entries`, each index
@@ -45,7 +41,7 @@ impl BitmapPattern {
         let mut bits = Vec::new();
         bits.try_reserve_exact(self.bits.len()).ok()?;
         bits.extend_from_slice(&self.bits);
-        Some(Self { width: self.width, height: self.height, bpp: self.bpp, stride: self.stride, bits, table, pal: Vec::new() })
+        Some(Self { width: self.width, height: self.height, bpp: self.bpp, rows: self.rows, bits, table, masks: self.masks, pal: Vec::new() })
     }
 }
 

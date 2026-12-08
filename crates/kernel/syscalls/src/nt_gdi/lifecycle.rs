@@ -92,8 +92,8 @@ pub fn create_dc_with_for_current(width: i32, height: i32, construct: ipc::win32
     };
     if let (Some(binding), Some(pid)) = (binding, pid) {
       if let Err(error) = publish_or_rollback(
-          binding, handle,
-          || binding.publish_dc_state(handle, pid, state),
+          &gate, binding, handle,
+          || binding.publish_dc_state(&gate, handle, pid, state),
           || { let mut entries = super::GDI.lock(); let index = entry_for_current(&mut entries, &group).map_err(|_| ipc::win32_gdi::GdiError::NoSuchObject)?; entries[index].state.delete_object(handle) }) {
         return Err(error);
       }
@@ -104,10 +104,10 @@ pub fn create_dc_with_for_current(width: i32, height: i32, construct: ipc::win32
 
 enum RollbackFailure<E> { Projection(ClientError), Canonical(E) }
 
-pub(super) fn publish_or_rollback<E>(binding: ClientBinding, handle: u32,
+pub(super) fn publish_or_rollback<E>(gate: &ClientGate, binding: ClientBinding, handle: u32,
     publish: impl FnOnce() -> Result<(), ClientError>, canonical_rollback: impl FnOnce() -> Result<(), E>) -> Result<(), LifecycleError<E>> {
     let rollback = || {
-        let projection = binding.delete_handle(handle);
+        let projection = binding.delete_handle(gate, handle);
         let canonical = canonical_rollback();
         match (projection, canonical) {
             (Err(error), _) => Err(RollbackFailure::Projection(error)),
@@ -147,8 +147,8 @@ pub fn create_font_record_for_current(record: ipc::win32_gdi::FontRecord) -> Res
     };
     if let (Some(binding), Some(pid)) = (binding, pid) {
         if let Err(error) = publish_or_rollback(
-            binding, handle,
-            || binding.publish_handle(handle, pid),
+            &gate, binding, handle,
+            || binding.publish_handle(&gate, handle, pid),
             || { let mut entries = super::GDI.lock(); let index = entry_for_current(&mut entries, &group).map_err(|_| ipc::win32_gdi::GdiError::NoSuchObject)?; entries[index].state.delete_font(handle) }) {
             return Err(error);
         }
@@ -172,7 +172,7 @@ pub fn select_font_for_current(dc: u32, font: u32) -> Result<u32, LifecycleError
         (binding, previous, removed)
     };
     if let Some(binding) = binding {
-        for handle in removed { binding.delete_handle(handle).map_err(LifecycleError::Client)?; }
+        for handle in removed { binding.delete_handle(&gate, handle).map_err(LifecycleError::Client)?; }
     }
     drop(gate);
     Ok(previous)
@@ -224,9 +224,10 @@ fn acquire_sized_window_dc_for_current(hwnd: u32, width: i32, height: i32) -> Re
       } else {
         let pid = pid.ok_or(LifecycleError::Client(ClientError::InvalidBinding))?;
         if let Err(error) = publish_or_rollback(
+            &gate,
             binding,
             handle,
-            || binding.publish_dc_state(handle, pid, state),
+            || binding.publish_dc_state(&gate, handle, pid, state),
             || {
                 let mut entries = super::GDI.lock();
                 let index = entry_for_current(&mut entries, &group)
@@ -243,6 +244,13 @@ fn acquire_sized_window_dc_for_current(hwnd: u32, width: i32, height: i32) -> Re
 }
 
 pub fn delete_object_for_current(handle: u32) -> Result<(), LifecycleError<ipc::win32_gdi::GdiError>> {
+    delete_with_for_current(|state| state.delete_object(handle))
+}
+
+/// Run one canonical deletion and clear every handle it retired from the
+/// client table, all under the process gate. # C: O(processes + objects)
+pub fn delete_with_for_current(delete: impl FnOnce(&mut ipc::win32_gdi::GdiManager) -> Result<(), ipc::win32_gdi::GdiError>)
+    -> Result<(), LifecycleError<ipc::win32_gdi::GdiError>> {
     let gate = ClientGate::acquire_current().map_err(LifecycleError::Client)?;
     let current = sched::live::current().ok_or(LifecycleError::Client(ClientError::NoCurrentProcess))?;
     let group = Arc::clone(&current.thread_group);
@@ -251,7 +259,7 @@ pub fn delete_object_for_current(handle: u32) -> Result<(), LifecycleError<ipc::
         let index = entry_for_current(&mut entries, &group).map_err(LifecycleError::Client)?;
         let binding = entries[index].client;
         let before = entries[index].state.live_handles();
-        entries[index].state.delete_object(handle).map_err(LifecycleError::Canonical)?;
+        delete(&mut entries[index].state).map_err(LifecycleError::Canonical)?;
         let after = entries[index].state.live_handles();
         let removed = before.into_iter().filter(|candidate| !after.contains(candidate)).collect::<Vec<_>>();
         (binding, removed)
@@ -259,7 +267,7 @@ pub fn delete_object_for_current(handle: u32) -> Result<(), LifecycleError<ipc::
     // A freed DIB section's bits leave the process with the object.
     super::reap_section_views_current();
     if let Some(binding) = binding {
-        for removed_handle in removed { binding.delete_handle(removed_handle).map_err(LifecycleError::Client)?; }
+        for removed_handle in removed { binding.delete_handle(&gate, removed_handle).map_err(LifecycleError::Client)?; }
     }
     drop(gate);
     Ok(())
@@ -283,7 +291,7 @@ pub fn destroy_window_dc_for_current(hwnd: u32, handle: u32) -> Result<(), Lifec
         (binding, removed)
     };
     if let Some(binding) = binding {
-        for removed_handle in removed { binding.delete_handle(removed_handle).map_err(LifecycleError::Client)?; }
+        for removed_handle in removed { binding.delete_handle(&gate, removed_handle).map_err(LifecycleError::Client)?; }
     }
     drop(gate);
     Ok(())
@@ -337,7 +345,7 @@ pub fn initialize_for_current() -> Result<(), ClientError> {
 
 /// Use this when the caller already owns the process PEB gate. It never waits
 /// recursively on `nt_peb_lock`.
-fn initialize_client_for_current_with_gate(_gate: &ClientGate, plan: &InitialProjectionPlan) -> Result<ClientBinding, ClientError> {
+fn initialize_client_for_current_with_gate(gate: &ClientGate, plan: &InitialProjectionPlan) -> Result<ClientBinding, ClientError> {
     if plan.objects().is_empty() { return Err(ClientError::InvalidBinding); }
     let current = sched::live::current().ok_or(ClientError::NoCurrentProcess)?;
     if current.nt_peb() == 0 { return Err(ClientError::NoCurrentProcess); }
@@ -346,8 +354,8 @@ fn initialize_client_for_current_with_gate(_gate: &ClientGate, plan: &InitialPro
     let binding = allocate_unpublished()?;
     for object in plan.objects() {
         let result = match *object {
-            InitialObject::Handle { handle, process_id } => binding.publish_handle_unchecked(handle, process_id),
-            InitialObject::Dc { handle, process_id, state } => binding.publish_dc_unchecked(handle, process_id, state.width, state.height,
+            InitialObject::Handle { handle, process_id } => binding.publish_handle_unchecked(gate, handle, process_id),
+            InitialObject::Dc { handle, process_id, state } => binding.publish_dc_unchecked(gate, handle, process_id, state.width, state.height,
                 syscall::nt_gdi_client::DcText { foreground: state.attributes.foreground, background: state.attributes.background,
                     alignment: state.attributes.alignment, background_mode: state.attributes.background_mode,
                     current_position: state.attributes.current_position }),

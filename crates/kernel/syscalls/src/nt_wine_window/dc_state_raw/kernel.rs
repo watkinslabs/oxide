@@ -1,6 +1,7 @@
 //! Kernel binding: the canonical owner answers, then results reach user memory.
 use super::{Call, MAX_ARGUMENTS, argument_count, failure};
-use crate::nt_gdi::dc_state::{publish_new, retire, with_dc_page, with_state};
+use crate::nt_gdi::dc_state::with_dc_page;
+use crate::nt_gdi::{create_object_for_current, delete_with_for_current, LifecycleError};
 use ipc::win32_gdi::{Rect, GDI_ERROR};
 
 /// Four little-endian LONG fields.
@@ -47,15 +48,11 @@ fn execute(ordinal: u64, call: Call) -> u64 {
             }
         }
         Call::SetPixelFormat { dc, format } => u64::from(with_dc_page(dc, |state| state.set_pixel_format(dc, format)).unwrap_or(false)),
-        Call::CreateClientObj { kind } => match with_state(|state| state.create_client_obj(kind)) {
-            Err(_) => 0,
-            Ok(handle) => match publish_new(handle, |state| state.delete_client_obj(handle)) {
-                Ok(()) => u64::from(handle), Err(_) => 0 },
-        },
-        Call::DeleteClientObj { handle } => {
-            if with_state(|state| state.delete_client_obj(handle)).is_err() { return 0; }
-            u64::from(retire(handle).is_ok())
-        }
+        // Creation and its client-table entry are one step under the process
+        // gate, as is deletion and the entry's clear.
+        Call::CreateClientObj { kind } => create_object_for_current(|state| state.create_client_obj(kind),
+            |state, handle| state.delete_client_obj(handle)).map(u64::from).unwrap_or(0),
+        Call::DeleteClientObj { handle } => u64::from(delete_with_for_current(|state| state.delete_client_obj(handle)).is_ok()),
         // Published as a DC, attribute block included: the client finds its
         // recording state through that block, so a bare handle entry would
         // make every metafile DC unusable.
@@ -63,10 +60,11 @@ fn execute(ordinal: u64, call: Call) -> u64 {
         Call::ExtCreatePen { style, width, brush_style, color: colorref, client_hatch, style_count, style_bits } => {
             let Some(entries) = read_style_entries(style_bits, style_count) else { return 0; };
             let Ok(color) = syscall::nt_gdi_client::colorref_to_xrgb(colorref) else { return 0; };
-            match with_state(|state| state.create_ext_pen_logged(style, width, brush_style, color, &entries, colorref, client_hatch)) {
-                Err(_) => failure(ordinal),
-                Ok(handle) => match publish_new(handle, |state| state.delete_pen(handle)) {
-                    Ok(()) => u64::from(handle), Err(_) => 0 },
+            match create_object_for_current(|state| state.create_ext_pen_logged(style, width, brush_style, color, &entries, colorref, client_hatch),
+                |state, handle| state.delete_pen(handle)) {
+                Ok(handle) => u64::from(handle),
+                Err(LifecycleError::Canonical(_)) => failure(ordinal),
+                Err(_) => 0,
             }
         }
     }

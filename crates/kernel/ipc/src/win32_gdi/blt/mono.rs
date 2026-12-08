@@ -40,7 +40,7 @@ impl GdiManager {
             let mut raster = Vec::new();
             raster.try_reserve_exact(count).ok()?;
             for y in 0..height { for x in 0..width {
-                let index = pixels::raw_pixel(bitmap.bits(), bitmap.stride(), MONO_BPP, x, y).unwrap_or(0);
+                let index = pixels::raw_pixel(bitmap.bits(), bitmap.rows(), MONO_BPP, x, y).unwrap_or(0);
                 raster.push(if index == 0 { colors.text & RGB_MASK } else { colors.background & RGB_MASK });
             } }
             return Some((width, height, raster));

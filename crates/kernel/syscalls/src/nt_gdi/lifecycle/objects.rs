@@ -26,7 +26,7 @@ pub fn create_object_for_current(create: impl FnOnce(&mut GdiManager) -> Result<
         (binding, handle)
     };
     if let (Some(binding), Some(pid)) = (binding, pid) {
-        if let Err(error) = publish_or_rollback(binding, handle, || binding.publish_handle(handle, pid), || {
+        if let Err(error) = publish_or_rollback(&gate, binding, handle, || binding.publish_handle(&gate, handle, pid), || {
             let mut entries = super::super::GDI.lock();
             let index = entry_for_current(&mut entries, &group).map_err(|_| GdiError::NoSuchObject)?;
             rollback(&mut entries[index].state, handle)
