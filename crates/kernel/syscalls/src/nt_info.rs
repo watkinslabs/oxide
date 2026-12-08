@@ -34,6 +34,7 @@
 #[cfg(target_os = "oxide-kernel")] #[path = "nt_info/process_query_exec.rs"] mod process_query_exec;
 #[cfg(target_os = "oxide-kernel")] #[path = "nt_info/process_image_exec.rs"] mod process_image_exec;
 #[cfg(all(target_os = "oxide-kernel", target_arch = "x86_64"))] pub(crate) use process_image_exec::image_information;
+#[cfg(target_os = "oxide-kernel")] pub(crate) use process_image_exec::image_stack;
 #[cfg(target_os = "oxide-kernel")] #[path = "nt_info/process_set_exec.rs"] mod process_set_exec;
 #[cfg(target_os = "oxide-kernel")] #[path = "nt_info/thread_query_exec.rs"] mod thread_query_exec;
 #[cfg(target_os = "oxide-kernel")] #[path = "nt_info/thread_set_exec.rs"] mod thread_set_exec;

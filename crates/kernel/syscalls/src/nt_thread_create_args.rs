@@ -162,13 +162,6 @@ pub const fn granted_access(desired: u32) -> u32 {
     access
 }
 
-/// The stack the new thread is given before normalisation: the larger of its
-/// reservation and its commit, either of which may be zero.
-/// # C: O(1)
-pub const fn stack_request(a: &Args) -> u64 {
-    if a.stack_reserve > a.stack_commit { a.stack_reserve } else { a.stack_commit }
-}
-
 /// Attribute-list layout: one address-sized total length, then 32-byte
 /// records of attribute, size, value and return-length pointer.
 pub const ATTRIBUTE_LIST_HEADER_BYTES: u64 = 8;

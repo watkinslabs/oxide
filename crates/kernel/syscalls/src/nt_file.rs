@@ -53,7 +53,6 @@ const FILE_PIPE_LOCAL_INFORMATION: u32 = 24;
 const STATUS_BUFFER_TOO_SMALL: u64 = 0xc000_0023;
 const STATUS_INFO_LENGTH_MISMATCH: u64 = 0xc000_0004;
 const STATUS_BUFFER_OVERFLOW: u64 = 0x8000_0005;
-const STATUS_NOT_SUPPORTED: u64 = 0xc000_00bb;
 const FSCTL_GET_OBJECT_ID: u32 = 0x0009_009c;
 const EVENT_MODIFY_STATE: u32 = 0x0002;
 const REGISTRY_HIVE_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -880,9 +879,6 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
         let Ok(mtime) = read_u64_at(information, 16) else { return STATUS_INVALID_PARAMETER; };
         let Ok(change) = read_u64_at(information, 24) else { return STATUS_INVALID_PARAMETER; };
         let Ok(attributes) = read_u32_at(information, 32) else { return STATUS_INVALID_PARAMETER; };
-        if crate::nt_file_policy::file_basic_unsupported_fields(creation as i64, change as i64) {
-            return STATUS_NOT_SUPPORTED;
-        }
         let is_directory = file.inode().file_type() == vfs::FileType::Directory;
         let Some(windows_attributes) = vfs::WindowsFileAttributes::from_raw(crate::nt_file_policy::basic_attribute_word(attributes, is_directory), is_directory)
             .or_else(|| (attributes == 0).then(|| vfs::WindowsFileAttributes::initial(is_directory, false))) else {
@@ -897,10 +893,11 @@ fn set_information_values(cur: &sched::Task, handle: u32, io_status: u64, inform
             if rv < 0 { return crate::nt_file_policy::status_from_errno(rv); }
         }
         let mut ia = vfs::Iattr { ctime: vfs::Timespec64::ZERO, ..Default::default() };
-        if let Some(value) = crate::nt_file_policy::filetime_to_timespec(atime as i64) {
+        let (atime, mtime) = crate::nt_file_policy::basic_set_times(creation as i64, atime as i64, mtime as i64, change as i64);
+        if let Some(value) = atime {
             ia.valid |= vfs::ATTR_ATIME | vfs::ATTR_ATIME_SET; ia.atime = value;
         }
-        if let Some(value) = crate::nt_file_policy::filetime_to_timespec(mtime as i64) {
+        if let Some(value) = mtime {
             ia.valid |= vfs::ATTR_MTIME | vfs::ATTR_MTIME_SET; ia.mtime = value;
         }
         if ia.valid != 0 {

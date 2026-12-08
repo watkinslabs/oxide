@@ -63,6 +63,16 @@ pub fn place(stack_base: u64, stack_top: u64) -> Option<StartupStack> {
     Some(StartupStack { context, stack_pointer, scrub_floor })
 }
 
+/// The initial thread's record and where it goes: written into the stack's
+/// own anonymous pages, never mapped over them, so the stack remains one
+/// allocation from its base to its top.
+#[derive(Debug, Eq, PartialEq)]
+pub struct StartupRecord {
+    /// Address of the record on the stack.
+    pub context: u64,
+    pub image: alloc::boxed::Box<[u8; CONTEXT_BYTES]>,
+}
+
 /// Where a new thread enters user mode and the record it enters with.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ThreadEntry {

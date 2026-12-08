@@ -2,18 +2,44 @@
 
 /// Native thread-stack reservation floor and allocation granularity. Wine's
 /// 64-bit NT path applies both before creating the thread's TEB.
-pub const NT_THREAD_DEFAULT_STACK: u64 = 1 << 20;
 pub const NT_THREAD_MIN_STACK: u64 = 1 << 20;
 pub const NT_THREAD_MAX_STACK: u64 = 64 << 20;
 pub const NT_THREAD_STACK_GRANULARITY: u64 = 64 << 10;
 
-/// Normalize an NtCreateThreadEx stack reservation before mapping it. # C: O(1)
-pub fn thread_stack_size(requested: u64) -> Option<u64> {
-    let requested = if requested == 0 { NT_THREAD_DEFAULT_STACK } else { requested };
-    let size = requested.max(NT_THREAD_MIN_STACK);
+/// The process image's stack header fields (`SizeOfStackReserve`,
+/// `SizeOfStackCommit`): what a thread creation that names no size gets.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct ImageStack { pub reserve: u64, pub commit: u64 }
+
+/// Normalize an NtCreateThreadEx stack request before mapping it: a zero
+/// reservation or commit takes the process image's header value, the larger
+/// of the two is reserved, raised to the floor and rounded to the allocation
+/// granularity. # C: O(1)
+pub fn thread_stack_size(reserve: u64, commit: u64, image: ImageStack) -> Option<u64> {
+    let reserve = if reserve == 0 { image.reserve } else { reserve };
+    let commit = if commit == 0 { image.commit } else { commit };
+    let size = reserve.max(commit).max(NT_THREAD_MIN_STACK);
     let rounded = size.checked_add(NT_THREAD_STACK_GRANULARITY - 1)?
         & !(NT_THREAD_STACK_GRANULARITY - 1);
     (rounded <= NT_THREAD_MAX_STACK).then_some(rounded)
+}
+
+/// COFF machine of the one architecture this system runs.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
+
+/// Whether a PE image names a machine this system has no subsystem for
+/// (there is no 32-bit layer): process creation answers such an image with
+/// `STATUS_INVALID_IMAGE_FORMAT`, the status an image section of it gets.
+/// Anything that is not a PE header is left to the image loader. # C: O(1)
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn foreign_machine(blob: &[u8]) -> bool {
+    const E_LFANEW: usize = 0x3c;
+    const PE_SIGNATURE: &[u8] = b"PE\0\0";
+    let read = |at: usize, len: usize| blob.get(at..at.checked_add(len)?);
+    let Some(pe) = read(E_LFANEW, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) else { return false };
+    if !blob.starts_with(b"MZ") || read(pe, 4) != Some(PE_SIGNATURE) { return false; }
+    read(pe + 4, 2).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) != IMAGE_FILE_MACHINE_AMD64)
 }
 
 /// Validate the process-scoped CLIENT_ID shape used by NtOpenProcess. # C: O(1)
@@ -143,10 +169,48 @@ mod tests {
 
     #[test]
     fn thread_stack_uses_native_floor_and_granularity() {
-        assert_eq!(thread_stack_size(0), Some(NT_THREAD_DEFAULT_STACK));
-        assert_eq!(thread_stack_size(0x1000), Some(NT_THREAD_MIN_STACK));
-        assert_eq!(thread_stack_size(NT_THREAD_MIN_STACK + 1),
+        let none = ImageStack::default();
+        assert_eq!(thread_stack_size(0, 0, none), Some(NT_THREAD_MIN_STACK));
+        assert_eq!(thread_stack_size(0x1000, 0, none), Some(NT_THREAD_MIN_STACK));
+        assert_eq!(thread_stack_size(NT_THREAD_MIN_STACK + 1, 0, none),
             Some(NT_THREAD_MIN_STACK + NT_THREAD_STACK_GRANULARITY));
+    }
+
+    /// A creation naming no size takes the image header's reservation (a
+    /// 2 MiB image gives 2 MiB threads, the observable `reserved` size of a
+    /// default thread); a named commit alone keeps the image reservation when
+    /// that is larger, and a named reservation wins over the image.
+    fn pe_with_machine(machine: u16) -> alloc::vec::Vec<u8> {
+        let mut blob = alloc::vec![0u8; 0x100];
+        blob[..2].copy_from_slice(b"MZ");
+        blob[0x3c] = 0x80;
+        blob[0x80..0x84].copy_from_slice(b"PE\0\0");
+        blob[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+        blob
+    }
+
+    /// An i386 image (the 32-bit helpers an installer ships) is a foreign
+    /// machine; an AMD64 image and anything that is not a PE are not decided here.
+    #[test]
+    fn a_non_amd64_image_is_a_foreign_machine() {
+        const IMAGE_FILE_MACHINE_I386: u16 = 0x014c;
+        assert!(foreign_machine(&pe_with_machine(IMAGE_FILE_MACHINE_I386)));
+        assert!(!foreign_machine(&pe_with_machine(IMAGE_FILE_MACHINE_AMD64)));
+        assert!(!foreign_machine(b"#!/bin/sh\n"));
+        let mut truncated = pe_with_machine(IMAGE_FILE_MACHINE_I386);
+        truncated.truncate(0x85);
+        assert!(!foreign_machine(&truncated));
+    }
+
+    #[test]
+    fn unnamed_sizes_come_from_the_image_header() {
+        let image = ImageStack { reserve: 0x20_0000, commit: 0x1000 };
+        assert_eq!(thread_stack_size(0, 0, image), Some(0x20_0000));
+        assert_eq!(thread_stack_size(0, 0x4000, image), Some(0x20_0000));
+        assert_eq!(thread_stack_size(0, 0x30_0000, image), Some(0x30_0000));
+        assert_eq!(thread_stack_size(0x11_0000, 0, image), Some(0x11_0000));
+        assert_eq!(thread_stack_size(0x10_0000, 0x10_0000, image), Some(0x10_0000));
+        assert_eq!(thread_stack_size(0, 0, ImageStack { reserve: 0x10_8000, commit: 0 }), Some(0x11_0000));
     }
 
     #[test]
@@ -156,7 +220,7 @@ mod tests {
         assert!(NT_THREAD_MIN_STACK >= startup_stack::MIN_START_STACK_BYTES,
             "the floor must admit the extent the runtime writes before it resumes");
         for requested in [0, 1, 0x1000, NT_THREAD_MIN_STACK, NT_THREAD_MAX_STACK] {
-            let size = thread_stack_size(requested).expect("the request must be admitted");
+            let size = thread_stack_size(requested, 0, ImageStack::default()).expect("the request must be admitted");
             let placed = startup_stack::place(TOP - size, TOP).expect("the stack must carry a startup context");
             assert!(placed.scrub_floor >= TOP - size);
         }
@@ -164,9 +228,11 @@ mod tests {
 
     #[test]
     fn thread_stack_rejects_values_that_round_past_native_limit() {
-        assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK), Some(NT_THREAD_MAX_STACK));
-        assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK + 1), None);
-        assert_eq!(thread_stack_size(u64::MAX), None);
+        let none = ImageStack::default();
+        assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK, 0, none), Some(NT_THREAD_MAX_STACK));
+        assert_eq!(thread_stack_size(NT_THREAD_MAX_STACK + 1, 0, none), None);
+        assert_eq!(thread_stack_size(u64::MAX, 0, none), None);
+        assert_eq!(thread_stack_size(0, u64::MAX, none), None);
     }
 
     /// Handle 0 spares the caller and kills the rest; a table handle or
