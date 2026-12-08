@@ -35,7 +35,7 @@ pub use notifier::{Notifier, Sink};
 pub use security::{machine_root, account_root};
 pub use ntsec;
 pub use route::MACHINE_TAG;
-pub use default_user::{export_default_user, EXCLUDED as DEFAULT_USER_EXCLUDED};
+pub use default_user::{export_default_user, generalize_profile, EXCLUDED as DEFAULT_USER_EXCLUDED};
 pub use limits::{REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME};
 use registry::*;
 use walk::Walk;

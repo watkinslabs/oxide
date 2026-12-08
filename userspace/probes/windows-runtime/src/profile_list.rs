@@ -19,9 +19,12 @@ const LOCAL_PROFILE_FLAGS: u32 = 0;
 /// # C: O(1)
 pub fn account_sid(uid: u32) -> String { windows_registry::ntsec::sid::unix_id(uid).to_string() }
 
+/// NT path of account `name`'s profile directory. # C: O(name)
+pub fn profile_path(name: &str) -> String { format!(r"{USERS_NT}\{name}") }
+
 /// Machine subkey and values recorded for one account. # C: O(name)
 pub fn entry(uid: u32, name: &str) -> (String, [(&'static str, Value); 2]) {
-    let path: Vec<u8> = format!(r"{USERS_NT}\{name}").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let path: Vec<u8> = profile_path(name).encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
     (format!(r"{PROFILE_LIST}\{}", account_sid(uid)), [
         ("ProfileImagePath", Value { kind: ValueType::String, data: path }),
         ("Flags", Value { kind: ValueType::Dword, data: LOCAL_PROFILE_FLAGS.to_le_bytes().to_vec() }),

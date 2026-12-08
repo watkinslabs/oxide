@@ -153,7 +153,10 @@ FROZEN 2026-09-06. Dep:`01`,`03`,`29a`,`31ab`,`31ad`,`31x`,`52`,`53`. Provides: 
   less `Volatile Environment` (rewritten per logon) and `Software\Microsoft\
   Windows\CurrentVersion\Explorer\Shell Folders` (expanded paths naming the
   setup account's profile; shell folder resolution rebuilds it from `User
-  Shell Folders`); an absent per-account database is created from it and
+  Shell Folders`), with every other `REG_SZ`/`REG_EXPAND_SZ` value whose
+  text is the setup account's profile directory or lies below it rewritten
+  as `REG_EXPAND_SZ` `%USERPROFILE%<rest>` (the setup shell's expanded
+  `Environment` `TEMP`/`TMP`); an absent per-account database is created from it and
   re-secured for its account: the root takes the account root descriptor
   and every key below it the descriptor inheritance assigns.
 - The system endpoint is socket-activated: the service manager owns
