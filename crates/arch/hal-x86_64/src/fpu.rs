@@ -3,39 +3,34 @@
 // fault-driven save/restore handler reads `FPU_OWNER`, saves the
 // prior owner's state to its `FpuStateX86_64`, loads the current
 // task's state, and updates `FPU_OWNER`.
-//
-// v1 lands the data + asm primitives; the actual #NM fault handler
-// rides alongside the IDT setup in `22§*`. `FpuStateX86_64` is
-// FXSAVE-shaped (512 B) — XSAVE / AVX expansion to ~832 B comes
-// once the boot path enables CR4.OSXSAVE + queries XCR0.
+// `FpuStateX86_64` names the 512 B legacy region of the per-task buffer;
+// XSAVE selection (`plan`) sizes the full area from CPUID.0Dh.
 
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-use crate::cpuid::{cpuid, cpuid_count};
+use crate::cpuid::cpuid_count;
+
+pub mod plan;
 
 /// FXSAVE area size per Intel SDM Vol. 1 Tab. 10-2.
 pub const FPU_STATE_BYTES: usize = 512;
 
-/// Hard cap on the XSAVE area this HAL will use — the full x87+SSE+AVX+
-/// AVX512 state (512 legacy + 64 header + 256 AVX + 64 opmask + 512
-/// ZMM_Hi256 + 1024 Hi16_ZMM ≈ 2432); 4096 leaves headroom. The per-task
-/// `ArchFpuBuf` area (`sched::ARCH_FPU_SIZE`) is heap-allocated 64-aligned
-/// and MUST be ≥ this — so, unlike an inline-in-`Task` buffer, enabling the
-/// full state costs only heap, never a by-value `Task` bloat. Linux/Redox
-/// both keep the xstate off the task struct for exactly this reason.
-// Bounds the XSAVE area inside `xstate_init`, which is kernel-target-only.
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+/// Per-task XSAVE buffer bytes (`sched::ARCH_FPU_SIZE`, `20§9.1`). The
+/// largest `XCR0_WANT` standard-format area is AVX-512 + PKRU: PKRU ends at
+/// 2696 on every enumerated Intel and AMD part, so 4096 holds it; `plan`
+/// drops any component a future layout places beyond it.
 pub const XSAVE_MAX_BYTES: usize = 4096;
 
-/// XCR0 components the kernel context-switches, intersected with CPU-
-/// supported (CPUID.0Dh:EAX): x87(0)|SSE(1)|AVX(2)|opmask(5)|ZMM_Hi256(6)|
-/// Hi16_ZMM(7)|PKRU(9). We save the FULL user state the CPU offers so glibc's AVX/AVX512
-/// IFUNC paths — which it selects via `xgetbv(XCR0)` — are all correct
-/// across a mid-SIMD-loop preemption (the Linux way).
+/// XCR0 components the kernel may enable: x87|SSE|AVX|opmask|ZMM_Hi256|
+/// Hi16_ZMM|PKRU. AMX TILECFG/TILEDATA are absent: they are dynamic,
+/// permission-gated state (`20§9.1`).
 // Masked against CPUID.0Dh:EAX inside `xstate_init`, which is kernel-target-only.
 #[cfg(any(all(target_arch = "x86_64", target_os = "oxide-kernel"), test))]
 const XCR0_WANT: u64 = 0b10_1110_0111;
+#[cfg(test)]
+/// # C: O(1)
+pub(crate) fn xcr0_want_for_test() -> u64 { XCR0_WANT }
 
 /// PKRU state layout. Its feature bit and standard-format ABI live in the
 /// xstate signal module; CPUID supplies the component's offset.
@@ -108,10 +103,8 @@ pub fn xsave_area_bytes() -> usize { XSAVE_AREA_BYTES.load(Ordering::Acquire) }
 /// # C: O(1)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 pub fn xstate_component_layout(feature: u32) -> Option<(usize, usize)> {
-    if feature < 2 || feature >= 64 || !xsave_active() { return None; }
-    // SAFETY: CPUID leaf 0Dh is queried only after xstate initialization
-    // enabled XSAVE; it has no memory effects or privilege requirement.
-    let (size, offset, _, _) = unsafe { cpuid_count(0x0d, feature) };
+    if feature < 2 || feature >= 64 || !xsave_active() || xsave_xcr0() & (1 << feature) == 0 { return None; }
+    let (size, offset) = *crate::cpucaps::ident().xcomp.get(feature as usize)?;
     if size == 0 || offset < FPU_STATE_BYTES as u32 { return None; }
     Some((offset as usize, size as usize))
 }
@@ -143,26 +136,28 @@ fn seed_pkru_component(img: &mut [u8], off: usize, pkru: u32) -> bool {
     true
 }
 
-/// Enable full extended-state (AVX/AVX512) context-switching on THIS CPU.
-/// Called once per CPU at boot from `enable_sse` (BSP + each AP), AFTER
-/// CR4.OSFXSR. Sets CR4.OSXSAVE then `xsetbv` XCR0 to the CPU-supported
-/// components the kernel saves. Without this, `fpu_save`/`fpu_restore`
-/// use FXSAVE (x87+SSE only) and drop YMM/ZMM across a switch — which
-/// silently corrupts glibc's AVX `memcpy`/`memcmp`/`strcmp` when a
-/// preemption lands mid-SIMD-loop (systemd-hwdb trie-dedup bloat +
-/// intermittent desktop SIGSEGVs). glibc gates AVX on OSXSAVE+`xgetbv`,
-/// so enabling XCR0 here is also what makes glibc's fast paths legal.
+/// Enable extended-state context switching on THIS CPU, after CR4.OSFXSR.
+/// The BSP chooses XCR0 once from the capability record (`20§9.1`): every
+/// supported component in `XCR0_WANT` whose standard-format area fits the
+/// per-task buffer. Components left out have their features withdrawn from
+/// the record, so neither userspace (`xgetbv`) nor `/proc/cpuinfo` sees a
+/// feature whose state the context switch would drop. APs program the BSP's
+/// XCR0. Without XSAVE the FXSAVE path stays in force.
 ///
 /// # SAFETY: privileged CR4/XSETBV writes, legal at CPL=0; called once
 /// per CPU pre-userspace; CR4/XCR0 are per-CPU so each CPU is sole writer.
 /// # C: O(1)
-pub unsafe fn xstate_init() {
+pub unsafe fn xstate_init(is_bsp: bool) {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
-        // CPUID.01h:ECX bit 26 = XSAVE. Absent ⇒ keep the FXSAVE path.
-        // SAFETY: cpuid is unprivileged, no memory effects.
-        let (_, _, ecx1, _) = unsafe { cpuid(1) };
-        if ecx1 & (1 << 26) == 0 { return; }
+        use crate::cpucaps::{self, feature};
+        if !cpucaps::has(feature::XSAVE) { return; }
+        if !is_bsp && !XSAVE_ENABLED.load(Ordering::Acquire) { return; }
+        let id = cpucaps::ident();
+        let plan = if is_bsp { plan::plan(id.xfeatures, &id.xcomp, XCR0_WANT, XSAVE_MAX_BYTES) } else {
+            plan::XstatePlan { xcr0: XSAVE_XCR0.load(Ordering::Acquire), area: XSAVE_AREA_BYTES.load(Ordering::Acquire),
+                pkru_off: PKRU_XSAVE_OFF.load(Ordering::Acquire) }
+        };
         let prev_cr4: u64;
         // SAFETY: set CR4.OSXSAVE (bit 18) so XGETBV/XSETBV/XSAVE are legal;
         // read-modify-write touches no other CR4 bit; per-CPU register.
@@ -173,58 +168,41 @@ pub unsafe fn xstate_init() {
             cr4 |= 1u64 << 18;
             core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
         }
-        // Supported XCR0 low bits: CPUID.(EAX=0Dh,ECX=0):EAX. Mask to the
-        // components we save; x87|SSE are mandatory (XSETBV #GPs without them).
-        // SAFETY: cpuid unprivileged, no memory effects.
-        let (eax0d, _, _, _) = unsafe { cpuid_count(0x0d, 0) };
-        let mut xcr0: u64 = ((eax0d as u64) & XCR0_WANT) | 0b11;
-        let mut pkru_off = 0usize;
-        if xcr0 & XFEATURE_PKRU != 0 {
-            // CPUID.0Dh:9 describes the standard-format PKRU component.
-            // Do not advertise it in XCR0 unless the image can carry it.
-            // SAFETY: cpuid is unprivileged, no memory effects.
-            let (size, off, _, _) = unsafe { cpuid_count(0x0d, 9) };
-            let end = (off as usize).checked_add(size as usize);
-            if size < PKRU_STATE_BYTES as u32 || end.is_none_or(|v| v > XSAVE_MAX_BYTES) {
-                xcr0 &= !XFEATURE_PKRU;
-            } else {
-                pkru_off = off as usize;
-            }
-        }
-        // SAFETY: XSETBV(ECX=0) loads XCR0 from EDX:EAX; xcr0 includes x87|SSE
-        // and only CPU-supported bits, so no #GP; OSXSAVE set just above.
+        // SAFETY: XSETBV(ECX=0) loads XCR0 from EDX:EAX; the plan includes
+        // x87|SSE, only CPU-supported bits and only XSETBV-legal groupings.
         unsafe {
             core::arch::asm!(
                 "xsetbv",
                 in("ecx") 0u32,
-                in("eax") (xcr0 as u32),
-                in("edx") ((xcr0 >> 32) as u32),
+                in("eax") (plan.xcr0 as u32),
+                in("edx") ((plan.xcr0 >> 32) as u32),
                 options(nostack, preserves_flags),
             );
         }
-        // With XCR0 now set, CPUID.0Dh:EBX = area size for the enabled set.
+        if !is_bsp { return; }
+        // CPUID.0Dh:EBX now reports the area XSAVE writes for the enabled set.
         // SAFETY: cpuid unprivileged, no memory effects.
         let (_, ebx0d, _, _) = unsafe { cpuid_count(0x0d, 0) };
-        let area = ebx0d as usize;
-        // Only arm the XSAVE path if the area fits the per-task backing.
-        if area == 0 || area > XSAVE_MAX_BYTES { return; }
-        XSAVE_AREA_BYTES.store(area, Ordering::Release);
-        XSAVE_XCR0.store(xcr0, Ordering::Release);
-        PKRU_XSAVE_OFF.store(pkru_off, Ordering::Release);
-        XSAVE_ENABLED.store(true, Ordering::Release);
-        // One-time boot confirmation (BSP fires first). Names the pre-existing
-        // OSXSAVE (what the bootloader left → whether glibc was already using AVX),
-        // the CPU's supported XCR0 set, the XCR0 we programmed, and the area size.
-        static LOGGED: AtomicBool = AtomicBool::new(false);
-        if !LOGGED.swap(true, Ordering::AcqRel) {
-            klog::write_raw(b"[XSTATE] xsave=on pre_osxsave=");
-            klog::write_dec_u64(((prev_cr4 >> 18) & 1) as u64);
-            klog::write_raw(b" cpuid0d_eax="); klog::write_hex_u64(eax0d as u64);
-            klog::write_raw(b" xcr0="); klog::write_hex_u64(xcr0);
-            klog::write_raw(b" area="); klog::write_dec_u64(area as u64);
-            klog::write_raw(b"\n");
+        hal::kassert!(ebx0d as usize <= XSAVE_MAX_BYTES, "XSAVE area for the planned XCR0 exceeds the per-task buffer");
+        let area = plan.area.max(ebx0d as usize);
+        for (mask, f) in [(crate::signal::xstate::XFEATURE_MASK_YMM, feature::AVX), (plan::XFEATURE_MASK_AVX512, feature::AVX512F),
+                          (plan::XFEATURE_MASK_AMX, feature::AMX_TILE), (XFEATURE_PKRU, feature::PKU)] {
+            if plan.xcr0 & mask != mask { cpucaps::clear(f); }
         }
+        XSAVE_AREA_BYTES.store(area, Ordering::Release);
+        XSAVE_XCR0.store(plan.xcr0, Ordering::Release);
+        PKRU_XSAVE_OFF.store(plan.pkru_off, Ordering::Release);
+        XSAVE_ENABLED.store(true, Ordering::Release);
+        cpucaps::set(feature::OSXSAVE);
+        klog::write_raw(b"[XSTATE] xsave=on pre_osxsave=");
+        klog::write_dec_u64(((prev_cr4 >> 18) & 1) as u64);
+        klog::write_raw(b" supported="); klog::write_hex_u64(id.xfeatures);
+        klog::write_raw(b" xcr0="); klog::write_hex_u64(plan.xcr0);
+        klog::write_raw(b" area="); klog::write_dec_u64(area as u64);
+        klog::write_raw(b"\n");
     }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
+    { let _ = is_bsp; }
 }
 
 /// Saved FPU state, viewed as the 512 B FXSAVE legacy region. 64-byte

@@ -1,36 +1,9 @@
-// CPUID feature/identification reads per `20§7`.
-//
-// Unprivileged at any CPL on x86_64. Vendor string (leaf 0) and
-// brand string (leaves 0x80000002..0x80000004) are exposed for boot
-// logging; richer feature decode rides alongside `cpuid_features` in
-// a follow-up.
+// CPUID primitives and identification accessors per `20§2.2`. Features and
+// identification come from the capability record (`cpucaps`); the raw
+// instruction remains for the record's decoder and per-CPU topology.
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 use core::arch::asm;
-
-/// Raw `cpuid` invocation; returns (eax, ebx, ecx, edx).
-/// # SAFETY: `cpuid` is unprivileged; no memory effects.
-/// # C: O(1)
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub(crate) unsafe fn cpuid(leaf: u32) -> (u32, u32, u32, u32) {
-    let (a, b, c, d): (u32, u32, u32, u32);
-    // SAFETY: `cpuid` reads CPU identification registers; no
-    // privilege required, no memory effects, no flag changes.
-    unsafe {
-        asm!(
-            "push rbx",
-            "cpuid",
-            "mov {b:e}, ebx",
-            "pop rbx",
-            inout("eax") leaf => a,
-            b = out(reg) b,
-            out("ecx") c,
-            out("edx") d,
-            options(nostack, preserves_flags),
-        );
-    }
-    (a, b, c, d)
-}
 
 /// `cpuid` with an explicit subleaf in ECX; returns (eax, ebx, ecx, edx).
 /// # SAFETY: `cpuid` is unprivileged; no memory effects.
@@ -86,88 +59,40 @@ pub fn initial_apic_id() -> u32 {
 }
 
 /// TSC frequency in kHz from an AUTHORITATIVE CPUID source, or 0 if none
-/// is available (caller then calibrates). Mirrors Linux
-/// `native_calibrate_tsc` order — this is the x86 analogue of arm's
-/// `CNTFRQ_EL0`: the value is provided, not measured.
-///   1. Hypervisor leaf 0x4000_0010 EAX = TSC kHz (KVM/Hyper-V/VMware).
-///   2. Leaf 0x15 (core-crystal): TSC_hz = crystal(ECX) * num(EBX)/den(EAX).
-///   3. Leaf 0x16 EAX = base MHz (coarse fallback).
+/// is available (caller then calibrates) — the x86 analogue of arm's
+/// `CNTFRQ_EL0`. Order: hypervisor timing leaf, core-crystal ratio (leaf
+/// 0x15), base frequency (leaf 0x16). Reads the capability record.
 /// # C: O(1)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-pub fn tsc_khz_from_cpuid() -> u32 {
-    // 1. Hypervisor-provided TSC kHz (the VM fast path). Leaf
-    //    0x4000_0000 EAX = highest hypervisor leaf.
-    // SAFETY: cpuid unprivileged, no memory effects.
-    let (hyp_max, _, _, _) = unsafe { cpuid_count(0x4000_0000, 0) };
-    if hyp_max >= 0x4000_0010 {
-        // SAFETY: cpuid is unprivileged with no memory effects; leaf
-        // 0x4000_0010 availability is gated by hyp_max read just above.
-        let (tsc_khz, _apic_khz, _, _) = unsafe { cpuid_count(0x4000_0010, 0) };
-        if tsc_khz != 0 { return tsc_khz; }
+pub fn tsc_khz_from_cpuid() -> u32 { tsc_khz_from(crate::cpucaps::ident()) }
+
+/// Pure TSC-kHz selection over a decoded record. # C: O(1)
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "oxide-kernel")))]
+pub fn tsc_khz_from(id: &crate::cpucaps::CpuIdent) -> u32 {
+    if id.hyp_tsc_khz != 0 { return id.hyp_tsc_khz; }
+    let (den, num, crystal_hz) = id.tsc_ratio;
+    if den != 0 && num != 0 && crystal_hz != 0 {
+        let khz = ((crystal_hz as u64).saturating_mul(num as u64) / den as u64 / 1000) as u32;
+        if khz != 0 { return khz; }
     }
-    // Highest standard leaf.
-    // SAFETY: cpuid is unprivileged with no memory effects; leaf 0 is
-    // present on every 64-bit-capable CPU.
-    let (max_std, _, _, _) = unsafe { cpuid_count(0, 0) };
-    // 2. Core-crystal-clock ratio (leaf 0x15).
-    if max_std >= 0x15 {
-        // SAFETY: cpuid is unprivileged with no memory effects; leaf 0x15
-        // availability is gated by max_std read just above.
-        let (den, num, crystal_hz, _) = unsafe { cpuid_count(0x15, 0) };
-        if den != 0 && num != 0 && crystal_hz != 0 {
-            // TSC_hz = crystal_hz * num / den ; → kHz.
-            let hz = (crystal_hz as u64).saturating_mul(num as u64) / den as u64;
-            let khz = (hz / 1000) as u32;
-            if khz != 0 { return khz; }
-        }
-    }
-    // 3. Base frequency MHz (leaf 0x16).
-    if max_std >= 0x16 {
-        // SAFETY: cpuid is unprivileged with no memory effects; leaf 0x16
-        // availability is gated by max_std read just above.
-        let (base_mhz, _, _, _) = unsafe { cpuid_count(0x16, 0) };
-        if base_mhz != 0 { return base_mhz.saturating_mul(1000); }
-    }
-    0
+    id.base_mhz.saturating_mul(1000)
 }
 
 /// Vendor string from CPUID leaf 0 (`EBX|EDX|ECX` = 12 ASCII bytes).
 /// # C: O(1)
 pub fn vendor() -> [u8; 12] {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        let mut v = [0u8; 12];
-        // SAFETY: leaf 0 always present on any 64-bit-capable CPU.
-        let (_, b, c, d) = unsafe { cpuid(0) };
-        v[0..4].copy_from_slice(&b.to_le_bytes());
-        v[4..8].copy_from_slice(&d.to_le_bytes());
-        v[8..12].copy_from_slice(&c.to_le_bytes());
-        return v;
-    }
+    { return crate::cpucaps::ident().vendor_id; }
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
     { [0u8; 12] }
 }
 
-/// `(display_family, display_model, stepping)` from CPUID leaf 1 EAX, per
-/// Intel SDM Vol 2A (the extended-family/model fold-in). `/proc/cpuinfo`.
+/// `(display_family, display_model, stepping)` per Intel SDM Vol 2A (the
+/// extended-family/model fold-in). `/proc/cpuinfo`.
 /// # C: O(1)
 pub fn family_model() -> (u32, u32, u32) {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        // SAFETY: leaf 1 is present on every 64-bit-capable CPU; cpuid is
-        // unprivileged with no memory effects.
-        let (a, _, _, _) = unsafe { cpuid(1) };
-        let base_family = (a >> 8) & 0xf;
-        let base_model  = (a >> 4) & 0xf;
-        let stepping    = a & 0xf;
-        let ext_family  = (a >> 20) & 0xff;
-        let ext_model   = (a >> 16) & 0xf;
-        let family = if base_family == 0xf { base_family + ext_family } else { base_family };
-        let model  = if base_family == 0x6 || base_family == 0xf {
-            (ext_model << 4) | base_model
-        } else { base_model };
-        return (family, model, stepping);
-    }
+    { let id = crate::cpucaps::ident(); return (id.family, id.model, id.stepping); }
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
     { (0, 0, 0) }
 }
@@ -177,25 +102,7 @@ pub fn family_model() -> (u32, u32, u32) {
 /// # C: O(1)
 pub fn brand() -> [u8; 48] {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        let mut buf = [0u8; 48];
-        // Probe support: leaf 0x80000000 returns the highest extended
-        // leaf in EAX. Need ≥ 0x80000004 for the brand string.
-        // SAFETY: cpuid is unprivileged at any CPL with no memory effects; leaf 0x80000000 is safe to query on any 64-bit CPU.
-        let (max_ext, _, _, _) = unsafe { cpuid(0x8000_0000) };
-        if max_ext >= 0x8000_0004 {
-            for (i, leaf) in (0x8000_0002u32..=0x8000_0004u32).enumerate() {
-                // SAFETY: extended leaf support probed above; cpuid has no memory effect or privilege requirement.
-                let (a, b, c, d) = unsafe { cpuid(leaf) };
-                let off = i * 16;
-                buf[off..off + 4].copy_from_slice(&a.to_le_bytes());
-                buf[off + 4..off + 8].copy_from_slice(&b.to_le_bytes());
-                buf[off + 8..off + 12].copy_from_slice(&c.to_le_bytes());
-                buf[off + 12..off + 16].copy_from_slice(&d.to_le_bytes());
-            }
-        }
-        return buf;
-    }
+    { return crate::cpucaps::ident().brand; }
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
     { [0u8; 48] }
 }
@@ -216,12 +123,8 @@ const MWAIT_CSTATE_MASK: u32 = 0xf;
 pub fn acpi_mwait_supported(hint: u32) -> bool {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
-        // SAFETY: CPUID leaf zero is available on every x86_64 CPU.
-        let (max, _, _, _) = unsafe { cpuid(0) };
-        if max < CPUID_MWAIT { return false; }
-        // SAFETY: the maximum-leaf query admitted leaf five.
-        let (_, _, ecx, edx) = unsafe { cpuid(CPUID_MWAIT) };
-        return mwait_supported_from_cpuid(max, ecx, edx, hint);
+        let id = crate::cpucaps::ident();
+        return mwait_supported_from_cpuid(id.max_basic, id.mwait.0, id.mwait.1, hint);
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
     { let _ = hint; false }
@@ -229,16 +132,7 @@ pub fn acpi_mwait_supported(hint: u32) -> bool {
 
 /// True when the CPU is virtualized and port idle does not need an extra
 /// chipset-settle read. # C: O(1)
-pub fn hypervisor_present() -> bool {
-    #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-    {
-        // SAFETY: leaf one exists on every x86_64 CPU.
-        let (_, _, ecx, _) = unsafe { cpuid(1) };
-        return ecx & (1 << 31) != 0;
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
-    { false }
-}
+pub fn hypervisor_present() -> bool { crate::cpucaps::has(crate::cpucaps::feature::HYPERVISOR) }
 
 /// Pure MWAIT feature admission, shared by the runtime probe and hosted
 /// regression tests. # C: O(1)
@@ -284,6 +178,18 @@ mod tests {
             });
             assert_eq!(id, if source == 1 { 0x7a } else { 0x1234 });
         }
+    }
+
+    #[test]
+    fn tsc_khz_prefers_hypervisor_then_crystal_then_base() {
+        let mut id = crate::cpucaps::CpuIdent::EMPTY;
+        assert_eq!(tsc_khz_from(&id), 0);
+        id.base_mhz = 2100;
+        assert_eq!(tsc_khz_from(&id), 2_100_000);
+        id.tsc_ratio = (2, 176, 24_000_000);
+        assert_eq!(tsc_khz_from(&id), 2_112_000);
+        id.hyp_tsc_khz = 2_995_200;
+        assert_eq!(tsc_khz_from(&id), 2_995_200);
     }
 
     #[test]

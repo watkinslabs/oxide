@@ -1,7 +1,8 @@
 // Hardware entropy sources, per `27`. Moved here from
 // `syscalls::hwrng` so the CSPRNG and its seed material have ONE owner.
 //
-// x86_64: RDRAND (Ivy Bridge+; non-faulting, unprivileged).
+// x86_64: RDRAND, optional (`20§2.2`): executed only when the capability
+// record reports it; the boot self-test clears an unreliable source.
 //
 // aarch64: RNDR is ARMv8.5 FEAT_RNG (ID_AA64ISAR0_EL1[63:60] != 0). Executing
 // `MRS RNDR` without the feature is UNDEFINED — a kernel halt on cortex-a72
@@ -29,10 +30,11 @@ const HW_RETRIES: usize = 16;
 pub fn hw_random_u64() -> Option<u64> {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
+        if !hal_x86_64::cpucaps::has(hal_x86_64::cpucaps::feature::RDRAND) { return None; }
         for _ in 0..HW_RETRIES {
             let v: u64;
             let ok: u8;
-            // SAFETY: RDRAND is non-faulting + unprivileged; reads no memory; writes only the named output regs; setc captures the carry flag the instruction publishes per Intel SDM Vol 2A RDRAND.
+            // SAFETY: RDRAND is enumerated (checked above), non-faulting + unprivileged; reads no memory; writes only the named output regs; setc captures the carry flag the instruction publishes per Intel SDM Vol 2A RDRAND.
             unsafe {
                 core::arch::asm!(
                     "rdrand {v}",

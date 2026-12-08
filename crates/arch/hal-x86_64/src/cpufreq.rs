@@ -1,8 +1,5 @@
 //! x86 fixed-hardware ACPI performance-state access.
 
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-use crate::cpuid::cpuid;
-
 /// Fixed-hardware interface the processor advertises for ACPI P-state control.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum PstateBackend { Intel, Amd }
@@ -30,19 +27,9 @@ const AMD_CONTROL_MASK: u64 = 0x7;
 pub fn pstate_backend() -> Option<PstateBackend> {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
-        // SAFETY: CPUID is unprivileged and has no memory side effects.
-        let (max_std, ebx, ecx, edx) = unsafe { cpuid(0) };
-        let vendor = vendor_bytes(ebx, ecx, edx);
-        // SAFETY: leaf 1 exists on every x86_64 processor.
-        let (_, _, leaf1_ecx, _) = unsafe { cpuid(1) };
-        // SAFETY: the extended-root leaf exists on every x86_64 processor.
-        let (max_extended, _, _, _) = unsafe { cpuid(0x8000_0000) };
-        let amd_power_edx = if max_extended >= CPUID_AMD_POWER {
-            // SAFETY: the preceding maximum-leaf query admitted this leaf.
-            let (_, _, _, edx) = unsafe { cpuid(CPUID_AMD_POWER) };
-            edx
-        } else { 0 };
-        return backend_from_cpuid(vendor, max_std, leaf1_ecx, max_extended, amd_power_edx);
+        let id = crate::cpucaps::ident();
+        let leaf1_ecx = crate::cpucaps::words()[crate::cpucaps::feature::W_1_ECX];
+        return backend_from_cpuid(id.vendor_id, id.max_basic, leaf1_ecx, id.max_ext, id.x86_power);
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
     { None }
@@ -104,17 +91,6 @@ fn backend_from_cpuid(vendor: [u8; 12], max_std: u32, leaf1_ecx: u32,
         return Some(PstateBackend::Amd);
     }
     None
-}
-
-/// CPUID vendor text is EBX, EDX, ECX rather than register-order text.
-/// # C: O(1)
-#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-fn vendor_bytes(ebx: u32, ecx: u32, edx: u32) -> [u8; 12] {
-    let mut value = [0u8; 12];
-    value[0..4].copy_from_slice(&ebx.to_le_bytes());
-    value[4..8].copy_from_slice(&edx.to_le_bytes());
-    value[8..12].copy_from_slice(&ecx.to_le_bytes());
-    value
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]

@@ -90,19 +90,6 @@ fn the_last_key_fits_in_the_register() {
     assert!(!pkru_allows_read(pkru, MAX_PKEY_OSPKE - 1));
 }
 
-// PKU is CPUID.(7,0):ECX bit 3, OSPKE is bit 4. OSPKE reports the OS's
-// enablement, not the CPU's capability, so a CPU with PKU and no CR4.PKE
-// reports one and not the other.
-#[test]
-fn pku_and_ospke_are_distinct_cpuid_bits() {
-    assert!(cpuid_has_pku(CPUID7_ECX_PKU));
-    assert!(!cpuid_has_ospke(CPUID7_ECX_PKU));
-    assert!(cpuid_has_ospke(CPUID7_ECX_OSPKE));
-    assert!(!cpuid_has_pku(CPUID7_ECX_OSPKE));
-    assert!(!cpuid_has_pku(0));
-    assert!(!cpuid_has_ospke(0));
-}
-
 // CR4.PKE is bit 22, and setting it must not disturb the other CR4 bits the
 // boot path already established (OSFXSR, OSXMMEXCPT, OSXSAVE).
 #[test]

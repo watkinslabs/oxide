@@ -32,8 +32,7 @@ mod msr {
     pub const MISC_FEATURES_ENABLES_CPUID_FAULT: u64 = 1 << 0;
     pub const K7_HWCR: u32 = 0xC001_0015;
     pub const K7_HWCR_CPUID_USER_DIS: u64 = 1 << 35;
-    /// CPUID leaf carrying AMD's `GP_ON_USER_CPUID` bit, and the bit itself.
-    pub const CPUID_LEAF_AMD_EXT_FEATURES: u32 = 0x8000_0021;
+    /// AMD `GP_ON_USER_CPUID`, CPUID.8000_0021h EAX (`CpuIdent::amd_ext21_eax`).
     pub const CPUID_AMD_GP_ON_USER_CPUID: u32 = 1 << 17;
 }
 
@@ -44,7 +43,7 @@ static KIND: AtomicU8 = AtomicU8::new(CPUID_FAULT_UNPROBED);
 /// Which CPUID-faulting mechanism this CPU offers, probing on first call.
 /// `CPUID_FAULT_NONE` is Linux's `!boot_cpu_has(X86_FEATURE_CPUID_FAULT)`,
 /// the condition `ARCH_SET_CPUID` answers ENODEV for.
-/// # C: O(1) amortised — one `cpuid` + at most one `rdmsr` on first call
+/// # C: O(1) amortised — at most one `rdmsr` on first call
 pub fn cpuid_fault_kind() -> u8 {
     let cached = KIND.load(Ordering::Acquire);
     if cached != CPUID_FAULT_UNPROBED { return cached; }
@@ -79,13 +78,9 @@ pub fn cpuid_faulting_enabled() -> bool {
 
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
 fn probe() -> u8 {
-    // SAFETY: `cpuid` is unprivileged with no memory effect; leaf 0 returns
-    // the vendor string in EBX/EDX/ECX.
-    let (_, ebx, ecx, edx) = unsafe { crate::cpuid::cpuid(0) };
-    // "GenuineIntel" / "AuthenticAMD" in EBX,EDX,ECX order.
-    let intel = ebx == 0x756e_6547 && edx == 0x4965_6e69 && ecx == 0x6c65_746e;
-    let amd = ebx == 0x6874_7541 && edx == 0x6974_6e65 && ecx == 0x444d_4163;
-    if intel {
+    use crate::cpucaps::Vendor;
+    let id = crate::cpucaps::ident();
+    if id.vendor == Vendor::Intel {
         // SAFETY: `rdmsr_safe` recovers through `__ex_table` if the MSR is
         // unimplemented; it reads no memory and writes no CPU state.
         if let Some(v) = unsafe { rdmsr_safe(msr::PLATFORM_INFO) } {
@@ -93,16 +88,7 @@ fn probe() -> u8 {
         }
         return CPUID_FAULT_NONE;
     }
-    if amd {
-        // SAFETY: `cpuid` is unprivileged; leaf 0x80000000 reports the highest
-        // extended leaf, which must be checked before reading 0x80000021.
-        let (max_ext, _, _, _) = unsafe { crate::cpuid::cpuid(0x8000_0000) };
-        if max_ext >= msr::CPUID_LEAF_AMD_EXT_FEATURES {
-            // SAFETY: leaf is within the CPU-reported extended range.
-            let (eax, _, _, _) = unsafe { crate::cpuid::cpuid(msr::CPUID_LEAF_AMD_EXT_FEATURES) };
-            if eax & msr::CPUID_AMD_GP_ON_USER_CPUID != 0 { return CPUID_FAULT_AMD; }
-        }
-    }
+    if id.vendor == Vendor::Amd && id.amd_ext21_eax & msr::CPUID_AMD_GP_ON_USER_CPUID != 0 { return CPUID_FAULT_AMD; }
     CPUID_FAULT_NONE
 }
 

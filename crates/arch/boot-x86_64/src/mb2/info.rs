@@ -13,6 +13,7 @@ use boot_info::{BootFramebuffer, BootMemKind, BootMemRegion};
     extern "C" {
         static mb2_saved_magic: u64;
         static mb2_saved_info: u64;
+        static mb2_hhdm_limit: u64;
         static __kernel_end: u8;
 }
     /// True when a multiboot2 loader (GRUB) entered through the
@@ -24,6 +25,12 @@ use boot_info::{BootFramebuffer, BootMemKind, BootMemRegion};
         // the compiler assuming it never changed from its zero init.
         let m = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(mb2_saved_magic)) };
         (m as u32) == MB2_BOOTLOADER_MAGIC
+    }
+
+    /// Physical extent the trampoline's HHDM maps (`mb2_hhdm_limit`).
+    fn hhdm_limit() -> u64 {
+        // SAFETY: 'static BSS slot written once by the trampoline.
+        unsafe { core::ptr::read_volatile(core::ptr::addr_of!(mb2_hhdm_limit)) }
     }
 
     fn info_va() -> u64 {
@@ -149,7 +156,9 @@ use boot_info::{BootFramebuffer, BootMemKind, BootMemRegion};
                             let b = rd64(e);
                             let l = rd64(e + 8);
                             let mty = rd32(e + 16);
-                            n = push_carved(storage, n, b, l, map_kind(mty));
+                            let kind = map_kind(mty);
+                            let l = if kind == BootMemKind::Usable { crate::hhdm_window::usable_len(b, l, hhdm_limit()) } else { l };
+                            n = push_carved(storage, n, b, l, kind);
                             e += esz;
                         }
                     }

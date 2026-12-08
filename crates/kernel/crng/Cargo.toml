@@ -10,5 +10,9 @@ path = "src/lib.rs"
 [dependencies]
 sync = { path = "../../shared/sync" }
 
+# RDRAND is optional (`20§2.2`); the capability record gates it.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+hal-x86_64 = { path = "../../arch/hal-x86_64" }
+
 [lints]
 workspace = true

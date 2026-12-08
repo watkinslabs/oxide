@@ -14,8 +14,8 @@
 // symbol's physical address is therefore `sym - KB + KP`.
 //
 // Address-space layout the boot page tables install (2 MiB pages for the
-// identity + higher-half maps; 1 GiB pages for the HHDM — requires PDPE1GB,
-// universal on x86_64):
+// identity + higher-half maps; the HHDM uses 1 GiB pages when CPUID
+// enumerates PDPE1GB, else 2 MiB pages over a bounded window, `20§2.2`):
 //   - identity 0..1 GiB          : so the trampoline keeps executing at
 //                                  its ~2 MiB physical address the
 //                                  instant CR0.PG flips.
@@ -24,14 +24,12 @@
 //                                  offset is the crux — GRUB loaded us
 //                                  at KP, so VMA must map to LMA, NOT
 //                                  phys 0.
-//   - HHDM 0xFFFF8000_0000_0000.. -> phys 0..512 GiB (identity direct
-//                                  map via 512 × 1 GiB PDPTE pages — the
-//                                  whole direct map for any standard RAM
-//                                  size). The PMM derefs hhdm+pfn*4096 for
-//                                  every usable page, so the HHDM must
-//                                  span all RAM; a 1 GiB / 4 GiB cap
-//                                  faulted at large -m. Requires PDPE1GB
-//                                  (universal on x86_64).
+//   - HHDM 0xFFFF8000_0000_0000.. -> phys 0..512 GiB via 512 × 1 GiB
+//                                  PDPTE pages, or phys 0..HHDM_2M_GIB GiB
+//                                  via 2 MiB PDEs on a CPU without
+//                                  PDPE1GB. The PMM derefs hhdm+pfn*4096
+//                                  for every usable page, so usable RAM is
+//                                  clipped to `mb2_hhdm_limit`.
 
 #![allow(dead_code)]
 
@@ -45,6 +43,7 @@ core::arch::global_asm!(
     .set MB2_ARCH_I386, 0
     .set KB,            0xFFFFFFFF80000000   /* kernel VMA base */
     .set KP,            0x200000             /* kernel LMA base */
+    .set HHDM_2M_GIB,   64                   /* 2 MiB-page HHDM window, GiB */
 
     /* ---- Multiboot2 header ------------------------------------------ */
     .section .multiboot2_header, "a"
@@ -96,6 +95,9 @@ mb2_pdpt_high: .skip 4096
 mb2_pdpt_hhdm: .skip 4096
 mb2_pd_low:    .skip 4096
 mb2_pd_high:   .skip 4096
+mb2_pd_hhdm:   .skip 4096 * HHDM_2M_GIB
+    .global mb2_hhdm_limit
+mb2_hhdm_limit: .skip 8
     .global mb2_saved_magic
     .global mb2_saved_info
 mb2_saved_magic: .skip 8
@@ -178,13 +180,25 @@ _mb2_entry:
     mov $(mb2_pdpt_low - KB + KP), %edi
     mov %eax, (%edi)
 
+    /* HHDM. PDPE1GB (CPUID 8000_0001h EDX bit 26) selects 512 x 1 GiB
+       PDPTE pages; without it a 1 GiB PS bit is reserved (#PF RSVD), so
+       HHDM_2M_GIB GiB are mapped through 2 MiB PDEs. mb2_hhdm_limit records
+       the mapped extent for the memory-map builder. CPUID clobbers EBX,
+       whose MB2 pointer is already stashed. */
+    mov $0x80000000, %eax
+    cpuid
+    cmp $0x80000001, %eax
+    jb 5f
+    mov $0x80000001, %eax
+    cpuid
+    bt $26, %edx
+    jnc 5f
+
     /* pdpt_hhdm[0..511] = 1 GiB pages → HHDM covers phys 0..512 GiB, the
        whole direct map for any standard RAM size. 1 GiB page = PS bit (0x80)
-       in the PDPTE; entry i maps phys i*1 GiB. Requires PDPE1GB (universal on
-       x86_64 since ~2008). phys i*1 GiB exceeds 32 bits for i>=4, so split the
-       entry across low/high dwords: eax = low (= (i mod 4)*1 GiB, wraps every
-       4th entry), esi>>2 = high (= i/4). Unmapped-but-RAM-less ranges are
-       harmless — the PMM only ever derefs HHDM for seeded RAM PFNs. */
+       in the PDPTE; entry i maps phys i*1 GiB. phys i*1 GiB exceeds 32 bits
+       for i>=4, so split the entry across low/high dwords: eax = low
+       (= (i mod 4)*1 GiB, wraps every 4th entry), esi>>2 = high (= i/4). */
     mov $(mb2_pdpt_hhdm - KB + KP), %edi
     xor %eax, %eax
     xor %esi, %esi
@@ -200,6 +214,49 @@ _mb2_entry:
     inc %esi
     cmp $512, %esi
     jne 3b
+    mov $(mb2_hhdm_limit - KB + KP), %edi
+    movl $0, (%edi)
+    movl $(512 >> 2), 4(%edi)    /* 512 GiB = 0x80_0000_0000 */
+    jmp 6f
+
+5:
+    /* pd_hhdm: entry j maps phys j*2 MiB; high dword = j >> 11. */
+    mov $(mb2_pd_hhdm - KB + KP), %edi
+    xor %eax, %eax
+    mov $(HHDM_2M_GIB * 1024), %ecx
+    rep stosl
+    mov $(mb2_pd_hhdm - KB + KP), %edi
+    xor %eax, %eax
+    xor %esi, %esi
+7:
+    mov %eax, %edx
+    or  $0x83, %edx              /* P | W | PS (2 MiB page) */
+    mov %edx, (%edi)
+    mov %esi, %ecx
+    shr $11, %ecx
+    mov %ecx, 4(%edi)
+    add $0x200000, %eax
+    add $8, %edi
+    inc %esi
+    cmp $(HHDM_2M_GIB * 512), %esi
+    jne 7b
+    /* pdpt_hhdm[i] = pd_hhdm + i*4 KiB | P|W for i < HHDM_2M_GIB. */
+    mov $(mb2_pdpt_hhdm - KB + KP), %edi
+    mov $(mb2_pd_hhdm - KB + KP), %eax
+    or  $3, %eax
+    xor %esi, %esi
+8:
+    mov %eax, (%edi)
+    movl $0, 4(%edi)
+    add $4096, %eax
+    add $8, %edi
+    inc %esi
+    cmp $HHDM_2M_GIB, %esi
+    jne 8b
+    mov $(mb2_hhdm_limit - KB + KP), %edi
+    movl $0, (%edi)
+    movl $(HHDM_2M_GIB >> 2), 4(%edi)
+6:
 
     /* pdpt_high[510] = pd_high | P|W  (0xFFFFFFFF80000000 >> 30 & 511 = 510). */
     mov $(mb2_pd_high - KB + KP), %eax

@@ -172,7 +172,9 @@ pub const ARCH_CTX_SIZE: usize = 128;
 ///   x86_64 FXSAVE area = 512 B
 ///   aarch64 NEON V regs + FPCR/FPSR = 528 B
 /// Plus 16-byte alignment slack. 544 satisfies both with align(16).
-pub const ARCH_FPU_SIZE: usize = 4096; // heap-allocated 64-aligned XSAVE area; fits x87+SSE+AVX+AVX512 (~2.7KB) with slack
+pub const ARCH_FPU_SIZE: usize = 4096; // heap-allocated 64-aligned XSAVE area; the x86 XSAVE plan never exceeds it (`20§9.1`)
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(ARCH_FPU_SIZE >= hal_x86_64::XSAVE_MAX_BYTES, "per-task FPU buffer below the XSAVE plan cap");
 
 #[cfg(test)]
 mod tests;

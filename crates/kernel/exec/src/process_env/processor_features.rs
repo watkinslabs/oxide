@@ -123,8 +123,24 @@ pub fn aarch64_features() -> [u8; PROCESSOR_FEATURE_MAX] {
     out
 }
 
-#[cfg(target_arch = "x86_64")]
-/// Read this processor's identification words. # C: O(1)
+#[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
+/// The vector from the kernel's capability record (`20§2.2`), so a feature
+/// the kernel withdrew (unsaved xstate, failed self-test) is not published.
+/// # C: O(1)
+pub fn local() -> [u8; PROCESSOR_FEATURE_MAX] {
+    use hal_x86_64::cpucaps::{self, feature::*};
+    const MXCSR_DAZ: u32 = 1 << 6;
+    let (w, cpu) = (cpucaps::words(), cpucaps::ident());
+    x86_features(&X86Identification {
+        max_leaf: cpu.max_basic, max_extended_leaf: cpu.max_ext,
+        leaf1_ecx: w[W_1_ECX], leaf1_edx: w[W_1_EDX], leaf7_ebx: w[W_7_EBX], leaf7_ecx: w[W_7_ECX],
+        extended1_ecx: w[W_8001_ECX], extended1_edx: w[W_8001_EDX],
+        denormals_are_zero: hal_x86_64::mxcsr_feature_mask() & MXCSR_DAZ != 0,
+    })
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_os = "oxide-kernel")))]
+/// Hosted harness: read this processor's identification words. # C: O(1)
 pub fn local() -> [u8; PROCESSOR_FEATURE_MAX] {
     use core::arch::x86_64::__cpuid_count;
     // Every leaf below is guarded by the maximum-leaf value CPUID itself reports.
@@ -152,7 +168,7 @@ pub fn local() -> [u8; PROCESSOR_FEATURE_MAX] {
     x86_features(&id)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(target_os = "oxide-kernel")))]
 /// The denormals-are-zero control bit is writable exactly when the saved
 /// control-word mask says it is. # C: O(1)
 fn denormals_are_zero() -> bool {

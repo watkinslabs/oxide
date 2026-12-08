@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod context;
 mod cpu;
+pub mod cpucaps;
 mod cpuid;
 mod cpuid_fault;
 pub mod cpufreq;
@@ -73,7 +74,7 @@ pub use fault::{
 };
 pub use fpu::{
     fpu_disable, fpu_enable, fpu_restore, fpu_save, fpu_status, mxcsr_feature_mask, mxcsr_mask_init,
-    seed_initial_pkru, xsave_active, xsave_area_bytes, xsave_xcr0, xstate_init,
+    seed_initial_pkru, xsave_active, xsave_area_bytes, xsave_xcr0, xstate_init, XSAVE_MAX_BYTES,
     FpuStateX86_64, FPU_OWNER, FPU_STATE_BYTES,
 };
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]

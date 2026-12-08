@@ -1,6 +1,5 @@
-// /proc/cpuinfo — one block per online CPU, the Linux way. x86 fields come
-// from CPUID (vendor leaf 0, brand-string leaves 0x80000002..4, family/model
-// from leaf 1); aarch64 from MIDR_EL1 (ARM ARM D11.2.83). Replaces the old
+// /proc/cpuinfo — one block per online CPU, the Linux way. x86 fields and
+// flags come from the capability record (`20§2.2`); aarch64 from MIDR_EL1 (ARM ARM D11.2.83). Replaces the old
 // single static block that hid every AP behind `processor : 0`.
 #![cfg(target_os = "oxide-kernel")]
 
@@ -53,10 +52,15 @@ fn body() -> Vec<u8> {
              cpu cores\t: {n}\n\
              apicid\t\t: {i}\n\
              fpu\t\t: yes\n\
-             flags\t\t: fpu tsc msr pae cx8 apic sep mtrr cmov pat sse sse2 syscall lm\n\
-             \n",
-            v = trim(&vendor), b = trim(&brand),
+             cpuid level\t: {lvl}\n\
+             flags\t\t:",
+            v = trim(&vendor), b = trim(&brand), lvl = hal_x86_64::cpucaps::ident().max_basic,
             n = (cpu::smp::online_count() as usize).clamp(1, cpu::MAX_CPUS));
+        // Flags are the common capability record (`20§2.2`), in word order.
+        for (f, name) in hal_x86_64::cpucaps::feature::FLAGS {
+            if hal_x86_64::cpucaps::has(*f) { out.push(b' '); out.extend_from_slice(name.as_bytes()); }
+        }
+        out.extend_from_slice(b"\n\n");
     }
 
     #[cfg(target_arch = "aarch64")]

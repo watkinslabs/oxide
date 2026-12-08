@@ -9,9 +9,6 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use hal::PageFlags;
 
-#[cfg(any(all(target_arch = "x86_64", target_os = "oxide-kernel"), test))]
-const CPUID_1_EDX_PAT: u32 = 1 << 16;
-
 const MEMTYPE_UC: u64 = 0;
 const MEMTYPE_WC: u64 = 1;
 const MEMTYPE_WT: u64 = 4;
@@ -67,13 +64,6 @@ pub(crate) const PWT: u64 = 1 << 3;
 pub(crate) const PCD: u64 = 1 << 4;
 pub(crate) const PAT_4K: u64 = 1 << 7;
 pub(crate) const PAT_LARGE: u64 = 1 << 12;
-
-/// Test the architectural PAT feature bit returned by CPUID leaf 1.
-/// # C: O(1)
-#[cfg(any(all(target_arch = "x86_64", target_os = "oxide-kernel"), test))]
-pub const fn cpuid_has_pat(edx: u32) -> bool {
-    edx & CPUID_1_EDX_PAT != 0
-}
 
 /// Whether the BSP selected an enabled PAT layout.
 /// # C: O(1)
@@ -167,12 +157,9 @@ pub(crate) fn cache_flags(bits: u64, large: bool) -> PageFlags {
 pub unsafe fn init_for_cpu() -> bool {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     {
-        // SAFETY: CPUID is unprivileged and leaf 1 exists on x86_64.
-        let (_, _, _, edx) = unsafe { crate::cpuid::cpuid(1) };
-        let supported = cpuid_has_pat(edx);
-        let vendor = crate::cpuid::vendor();
-        let (family, model, _) = crate::cpuid::family_model();
-        let selected = select_mode(supported, vendor == *b"GenuineIntel", family, model);
+        let supported = crate::cpucaps::has(crate::cpucaps::feature::PAT);
+        let id = crate::cpucaps::ident();
+        let selected = select_mode(supported, id.vendor == crate::cpucaps::Vendor::Intel, id.family, id.model);
         let state = match PAT_STATE.compare_exchange(
             PAT_UNDECIDED,
             selected,
@@ -206,8 +193,6 @@ mod tests {
     fn linux_pat_layout_is_byte_exact() {
         assert_eq!(LINUX_PAT, 0x0407_0506_0007_0106);
         assert_eq!(LINUX_PAT_LEGACY, 0x0007_0106_0007_0106);
-        assert!(cpuid_has_pat(1 << 16));
-        assert!(!cpuid_has_pat(0));
     }
 
     #[test]

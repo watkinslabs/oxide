@@ -198,7 +198,7 @@ pub unsafe fn clear_cr4_fsgsbase() {
 /// per CPU at boot (BSP `_start_rust` + each AP `ap_main_x86`) before
 /// that CPU runs user code. CR0/CR4 are per-CPU registers.
 /// # C: O(1)
-pub unsafe fn enable_sse() {
+pub unsafe fn enable_sse(is_bsp: bool) {
     #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
     // SAFETY: per fn-level contract — privileged CR0/CR4 reads/writes legal at CPL=0; called once per CPU pre-userspace; CR0/CR4 are per-CPU so each CPU is the sole writer of its own.
     unsafe {
@@ -217,7 +217,7 @@ pub unsafe fn enable_sse() {
         // FXSAVE that drops YMM/ZMM. Must follow OSFXSR above. No-op on a
         // CPU without XSAVE (keeps the FXSAVE fallback). SAFETY: same
         // per-CPU-pre-userspace contract as this fn; CR4/XCR0 per-CPU.
-        crate::fpu::xstate_init();
+        crate::fpu::xstate_init(is_bsp);
         // Linux `fpu__init_system_mxcsr()`: cache this CPU's implemented MXCSR
         // bits. `rt_sigreturn` rejects a user MXCSR outside them, because
         // `fxrstor`/`xrstor64` #GP on a reserved MXCSR bit and that fault
@@ -226,15 +226,17 @@ pub unsafe fn enable_sse() {
         // clear here so the `fxsave` cannot #NM.
         crate::fpu::mxcsr_mask_init();
     }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "oxide-kernel")))]
+    { let _ = is_bsp; }
 }
 
 /// Per-CPU architectural enablement that must run on the BSP and on every AP,
 /// in that order. [`enable_sse`] does the unconditional part; this adds the
 /// features whose availability the BSP decides once and every AP then follows.
 ///
-/// `is_bsp` is what makes the follow work: only the BSP consults CPUID, so a
-/// package where some CPU lacks protection keys cannot end up with half its
-/// CPUs enforcing keys and half ignoring them.
+/// `is_bsp` is what makes the follow work: the BSP builds the capability
+/// record (`20§2.2`) and every optional-feature decision reads it; an AP only
+/// enforces the floor and intersects its own CPUID into the record.
 ///
 /// # SAFETY: privileged CR0/CR4 writes, legal at CPL=0; called once per CPU
 /// before that CPU runs user code, and the control registers are per-CPU.
@@ -242,7 +244,8 @@ pub unsafe fn enable_sse() {
 pub unsafe fn enable_cpu_features(is_bsp: bool) {
     // SAFETY: per fn-level contract — each call is this CPU's own single pre-userspace enablement.
     unsafe {
-        enable_sse();
+        if is_bsp { crate::cpucaps::init_boot(); } else { crate::cpucaps::init_secondary(); }
+        enable_sse(is_bsp);
         crate::pkru::setup_pku(is_bsp);
     }
 }

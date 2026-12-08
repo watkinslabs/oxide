@@ -58,24 +58,10 @@ static X2APIC_EOI: AtomicBool = AtomicBool::new(false);
 #[cfg(target_arch = "x86_64")]
 static X2APIC_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// CPUID.01h:ECX bit 21 — x2APIC supported by this CPU. Detection only; does
-/// not imply x2APIC mode is enabled. # C: O(1)
+/// x2APIC supported by every CPU up so far (capability record, `20§2.2`).
+/// Detection only; does not imply x2APIC mode is enabled. # C: O(1)
 #[cfg(all(target_arch = "x86_64", target_os = "oxide-kernel"))]
-fn x2apic_supported() -> bool {
-    let ecx: u32;
-    // SAFETY: `cpuid` is unprivileged with no memory effects; ebx is preserved
-    // across the call (LLVM reserves it), leaf 1 is present on every 64-bit CPU.
-    unsafe {
-        asm!(
-            "push rbx", "cpuid", "pop rbx",
-            inout("eax") 1u32 => _,
-            out("ecx") ecx,
-            out("edx") _,
-            options(nostack, preserves_flags),
-        );
-    }
-    (ecx & (1 << 21)) != 0
-}
+fn x2apic_supported() -> bool { hal_x86_64::cpucaps::has(hal_x86_64::cpucaps::feature::X2APIC) }
 
 /// Select the full local-APIC register interface for this CPU. Firmware that
 /// entered x2APIC mode disables the MMIO aperture, so every register access
