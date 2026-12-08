@@ -209,6 +209,13 @@ pub(crate) fn report_last_error(error: u32) {
 
 const TEB_LAST_ERROR_OFFSET: u64 = 0x68;
 
+/// The builtin control identity one window carries; zero when none.
+/// # C: O(N_processes + N_windows)
+pub(crate) fn window_fnid_for_current(hwnd: u64) -> Option<u16> {
+    let window = id(hwnd)?;
+    access::with_state(|state| state.window_fnid(window)).flatten()
+}
+
 /// Give one window the builtin control identity it belongs to. The class the
 /// identity names must be registered in the calling process, as the identity
 /// is the class's own; a window keeps the first identity it is given.

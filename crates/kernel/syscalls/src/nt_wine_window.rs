@@ -259,26 +259,37 @@ fn draw_menu_bar_temp(args: &[u64; 17]) -> u64 {
     rect.bottom.saturating_sub(rect.top) as u64
 }
 
+/// NtUserGetClassName. A buffer with no room beside the terminator is
+/// refused first; a real-class query of a window a builtin control claimed
+/// answers that control's class; an unknown window answers zero.
+/// # C: O(N_windows + N_classes + name)
 #[cfg(target_os = "oxide-kernel")]
 fn get_class_name(args: &[u64; 17]) -> u64 {
-    let Some(name) = crate::nt_window::window_class_name_for_current(args[0]) else { return STATUS_INVALID_PARAMETER; };
-    if args[2] == 0 { return STATUS_INVALID_PARAMETER; }
-    let Some(maximum_address) = message_field(args[2], 2) else { return STATUS_INVALID_PARAMETER; };
-    let Some(buffer_address) = message_field(args[2], 8) else { return STATUS_INVALID_PARAMETER; };
-    let Some(maximum) = read_user_u16(maximum_address) else { return STATUS_INVALID_PARAMETER; };
-    let Ok(buffer) = uaccess::get_user_u64(buffer_address) else { return STATUS_INVALID_PARAMETER; };
-    if buffer == 0 || maximum < 2 { return STATUS_INVALID_PARAMETER; }
-    let capacity = (maximum as usize / 2).saturating_sub(1);
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    if args[2] == 0 { return 0; }
+    let Some(maximum) = message_field(args[2], 2).and_then(read_user_u16) else { return 0; };
+    let Some(buffer) = message_field(args[2], 8).and_then(|address| uaccess::get_user_u64(address).ok()) else { return 0; };
+    let Some(capacity) = builtin_classes::class_name_capacity(maximum) else {
+        crate::nt_window::report_last_error(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    };
+    let fnid = if args[1] as u32 != 0 { crate::nt_window::window_fnid_for_current(args[0]).unwrap_or(0) } else { 0 };
+    let name: alloc::vec::Vec<u16> = if ipc::win32_window::fnid_proc_index(fnid).is_some() {
+        let Some(real) = builtin_classes::real_class_name(fnid) else { crate::nt_window::report_last_error(ERROR_INVALID_PARAMETER); return 0; };
+        real.encode_utf16().collect()
+    } else {
+        match crate::nt_window::window_class_name_for_current(args[0]) {
+            Some(name) => name,
+            None => { crate::nt_window::report_last_error(ERROR_INVALID_WINDOW_HANDLE); alloc::vec::Vec::new() }
+        }
+    };
+    if buffer == 0 { return 0; }
     let copied = name.len().min(capacity);
-    for (index, unit) in name.iter().take(copied).enumerate() {
-        let Some(offset) = (index as u64).checked_mul(2) else { return STATUS_INVALID_PARAMETER; };
-        let Some(address) = buffer.checked_add(offset) else { return STATUS_INVALID_PARAMETER; };
-        if uaccess::copy_to_user(address, &unit.to_le_bytes()).is_err() { return STATUS_INVALID_PARAMETER; }
-    }
-    let Some(offset) = (copied as u64).checked_mul(2) else { return STATUS_INVALID_PARAMETER; };
-    let Some(terminator) = buffer.checked_add(offset) else { return STATUS_INVALID_PARAMETER; };
-    if uaccess::copy_to_user(terminator, &[0, 0]).is_err() { return STATUS_INVALID_PARAMETER; }
-    if uaccess::copy_to_user(args[2], &(copied as u16 * 2).to_le_bytes()).is_err() { return STATUS_INVALID_PARAMETER; }
+    let mut bytes = alloc::vec::Vec::with_capacity((copied + 1) * 2);
+    for unit in name.iter().take(copied).chain(core::iter::once(&0)) { bytes.extend_from_slice(&unit.to_le_bytes()); }
+    if uaccess::copy_to_user(buffer, &bytes).is_err() { return 0; }
     copied as u64
 }
 
